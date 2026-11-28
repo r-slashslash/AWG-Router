@@ -225,6 +225,9 @@ it grows, so every user-visible change gets a new version.
   command again"; the own AWG container NATs clients also on the interface of its default route (with outgoing address
   networks Docker may rename it after a restart, П34); `awg-router uninstall` names clients the panel turned off (they
   stay off without it, П67).
+- **Installer: why Docker Compose didn't install** (#57). The warning about the GitHub download now carries the reason
+  (curl's error, or a file that doesn't match its pinned sha256); if no package works either, the error names the
+  package it tried and shows the last lines of `data/apt.log`, or says the system's repositories have no Compose v2.
 - **Routing fixes from the full audit of 1.25.0.** Domain rules: a manual change of an exit now reconnects their sites
   (a method shadowed by an attribute in `Sniffer`, П1); connections open before the redirect keep their path instead of
   getting the handler's mark and going past the exit (`ct status dnat accept`, a reject for the mark in `c_forward`, П2);

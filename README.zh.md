@@ -383,6 +383,9 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 <td align="center" valign="top" width="33%"><a href="https://github.com/Alex4003"><img src="https://github.com/Alex4003.png?size=128" width="72" alt=""><br><b>Alex4003</b></a><br>💡<br><sub>规则内的负载均衡 <a href="https://github.com/r-slashslash/AWG-Router/issues/53">#53</a>, 按规则统计流量 <a href="https://github.com/r-slashslash/AWG-Router/issues/54">#54</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/zabit-z"><img src="https://github.com/zabit-z.png?size=128" width="72" alt=""><br><b>zabit-z</b></a><br>💡<br><sub>通过 Cloudflare DNS 获取 Let's Encrypt 证书 <a href="https://github.com/r-slashslash/AWG-Router/pull/51">#51</a></sub></td>
 </tr>
+<tr>
+<td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>安装程序错误中说明 Docker Compose 未能安装的原因 <a href="https://github.com/r-slashslash/AWG-Router/issues/57">#57</a></sub></td>
+</tr>
 </table>
 
 🐛 发现并分析问题 · 💡 想法 · 💻 代码 · 🔍 在真实服务器上测试

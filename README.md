@@ -383,6 +383,9 @@ They found problems, traced them down to the line of code and suggested solution
 <td align="center" valign="top" width="33%"><a href="https://github.com/Alex4003"><img src="https://github.com/Alex4003.png?size=128" width="72" alt=""><br><b>Alex4003</b></a><br>💡<br><sub>load balancing inside a rule <a href="https://github.com/r-slashslash/AWG-Router/issues/53">#53</a>, traffic by rule <a href="https://github.com/r-slashslash/AWG-Router/issues/54">#54</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/zabit-z"><img src="https://github.com/zabit-z.png?size=128" width="72" alt=""><br><b>zabit-z</b></a><br>💡<br><sub>the Let's Encrypt certificate through Cloudflare DNS <a href="https://github.com/r-slashslash/AWG-Router/pull/51">#51</a></sub></td>
 </tr>
+<tr>
+<td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>why Docker Compose didn't install, in the installer's error <a href="https://github.com/r-slashslash/AWG-Router/issues/57">#57</a></sub></td>
+</tr>
 </table>
 
 🐛 found and explained problems · 💡 ideas · 💻 code · 🔍 testing on real servers

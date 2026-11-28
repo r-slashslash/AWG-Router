@@ -690,10 +690,14 @@ plugin_sum() { # $1 asset → its pinned sha256
 
 gh_plugin() { # $1 owner/repo, $2 tag, $3 asset, $4 plugin file, $5 pinned sha256 — download, check, install
   local tmp base="https://github.com/$1/releases/download/$2"
-  [[ "${5:-}" =~ ^[0-9a-f]{64}$ ]] || return 1          # no pinned sum for this file: nothing is installed
+  GH_WHY=""                                             # why it failed, for the warning (#57)
+  [[ "${5:-}" =~ ^[0-9a-f]{64}$ ]] || { GH_WHY="no pinned sha256 for $3"; return 1; }   # nothing is installed
   tmp=$(mktemp -d) || return 1
-  if curl -fsSL --retry 3 --max-time 600 -o "$tmp/bin" "$base/$3" 2>/dev/null \
-     && echo "$5  $tmp/bin" | sha256sum -c --status 2>/dev/null; then
+  if ! curl -fsSL --retry 3 --max-time 600 -o "$tmp/bin" "$base/$3" 2>"$tmp/err"; then
+    GH_WHY="$(tail -n 1 "$tmp/err")"
+  elif ! echo "$5  $tmp/bin" | sha256sum -c --status 2>/dev/null; then
+    GH_WHY="the file does not match its pinned sha256"
+  else
     install -D -m 0755 "$tmp/bin" "$PLUGINS/$4"; rm -rf "$tmp"; return 0
   fi
   rm -rf "$tmp"; return 1
@@ -1151,7 +1155,7 @@ plugin_pinned() { # $1 label, $2 owner/repo, $3 tag, $4 asset, $5 plugin file, $
   { [ -n "$cur" ] && ver_ge "$cur" "${3#v}"; } && return 0
   echo "  Installing $1 ${3#v}${cur:+ (installed: $cur)}…"
   gh_plugin "$2" "$3" "$4" "$5" "$(plugin_sum "$4")" && return 0
-  warn "Could not download $1 ${3#v} from GitHub"
+  warn "Could not download $1 ${3#v} from GitHub${GH_WHY:+ ($GH_WHY)}"
   return 1
 }
 dc_ver() { docker compose version --short 2>/dev/null | sed 's/^v//; s/[+-].*//'; }
@@ -1160,14 +1164,19 @@ dc_ver() { docker compose version --short 2>/dev/null | sed 's/^v//; s/[+-].*//'
   "docker-compose-linux-$DC_ARCH" docker-compose "$(dc_ver)"
 if ! docker compose version >/dev/null 2>&1; then
   # Ubuntu: docker-compose-v2; Docker's own repo: docker-compose-plugin; Debian 13: docker-compose 2.x
+  dc_pkg=""
   for p in docker-compose-v2 docker-compose-plugin; do
-    apt_has "$p" && apt_install "$p" && docker compose version >/dev/null 2>&1 && break
+    apt_has "$p" && dc_pkg="$p" && apt_install "$p" && docker compose version >/dev/null 2>&1 && break
   done
   if ! docker compose version >/dev/null 2>&1 \
      && LC_ALL=C apt-cache policy docker-compose 2>/dev/null | grep -q 'Candidate: 2\.'; then
-    apt_install docker-compose || true
+    dc_pkg=docker-compose; apt_install docker-compose || true
   fi
-  docker compose version >/dev/null 2>&1 || die "Failed to install Docker Compose"
+  if ! docker compose version >/dev/null 2>&1; then          # say why: the issue alone can't tell (#57)
+    [ -n "$dc_pkg" ] || die "Failed to install Docker Compose: the system's repositories have no Compose v2 package"
+    tail -n 15 "$APT_LOG" 2>/dev/null
+    die "Failed to install Docker Compose (package $dc_pkg), see $APT_LOG"
+  fi
 fi
 
 BX_MIN=0.17.0

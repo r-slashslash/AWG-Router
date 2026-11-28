@@ -469,6 +469,60 @@ class InstallerPluginsTest(unittest.TestCase):
         for _, _, var in upstream.INSTALL_PROGRAMS:
             self.assertIn(var, args)
 
+    def _bash(self, script, d):
+        return subprocess.run(["bash", "-c", "set -uo pipefail\nwarn() { printf 'WARN %s\\n' \"$1\"; }\n" + script],
+                              env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}"},
+                              capture_output=True, text=True, timeout=30)
+
+    def test_download_failure_says_why(self):
+        """#57: «Could not download … from GitHub» — с причиной: ошибкой curl или несовпавшей суммой (раньше
+        причину глотал 2>/dev/null, и по сообщению человека было не понять, что мешает)."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        fake = os.path.join(d, "curl")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\necho "Warning: Problem : timeout. Will retry" >&2\n'
+                    'echo "curl: (28) Operation timed out after 600000 milliseconds" >&2\nexit 28\n')
+        os.chmod(fake, 0o755)
+        script = (f'PLUGINS="{d}/plugins"; ' + self.fn("gh_plugin") + self.fn("plugin_sum")
+                  + self.fn("plugin_pinned")
+                  + 'plugin_pinned "Docker Compose" docker/compose v5.6.1 docker-compose-linux-x86_64 docker-compose ""'
+                  + '; echo "rc=$?"\n')
+        r = self._bash(script, d)
+        self.assertIn("rc=1", r.stdout)
+        self.assertIn("Could not download Docker Compose 5.6.1 from GitHub "
+                      "(curl: (28) Operation timed out after 600000 milliseconds)", r.stdout)
+        self.assertNotIn("unbound variable", r.stderr)
+        # файл скачался, но не тот
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { echo replaced > "$2"; }; shift; done\n')
+        r = self._bash(script, d)
+        self.assertIn("from GitHub (the file does not match its pinned sha256)", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(d, "plugins", "docker-compose")))
+
+    def test_compose_failure_shows_the_package_log(self):
+        """#57: Compose не встал ни с GitHub, ни из пакета — установщик называет пакет и показывает хвост журнала
+        apt (как при ошибке установки Docker); пакета Compose v2 в системе нет — так и говорит."""
+        a = self.sh.index("if ! docker compose version >/dev/null 2>&1; then\n  # Ubuntu:")
+        block = self.sh[a:self.sh.index("\nfi\n", a) + 4]
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        log = os.path.join(d, "apt.log")
+        stubs = (f'APT_LOG="{log}"; docker() {{ return 1; }}; die() {{ printf "DIE %s\\n" "$1"; exit 1; }}; '
+                 'apt-cache() { echo "  Candidate: $CAND"; }; '
+                 'apt_has() { [ "$1" = "$HAS" ]; }; '
+                 'apt_install() { echo "E: Unable to fetch some archives for $1" >> "$APT_LOG"; return 1; }\n')
+        r = self._bash("HAS=docker-compose-plugin; CAND=1.29.2-3; " + stubs + block, d)
+        self.assertIn("E: Unable to fetch some archives for docker-compose-plugin", r.stdout)
+        self.assertIn(f"DIE Failed to install Docker Compose (package docker-compose-plugin), see {log}", r.stdout)
+        r = self._bash("HAS=none; CAND=2.26.1-4; " + stubs + block, d)        # Debian 13: пакет docker-compose
+        self.assertIn(f"(package docker-compose), see {log}", r.stdout)
+        os.remove(log)
+        r = self._bash("HAS=none; CAND=1.29.2-3; " + stubs + block, d)        # Debian 12: только Compose v1
+        self.assertIn("DIE Failed to install Docker Compose: the system's repositories have no Compose v2 package",
+                      r.stdout)
+        self.assertFalse(os.path.exists(log))
+
 
 class InstallerEnvTest(unittest.TestCase):
     """П66: .env с паролем панели — 0600 и тогда, когда до обновления был 0644; AWGR_DOMAIN проверяется."""
