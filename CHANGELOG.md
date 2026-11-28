@@ -253,7 +253,9 @@ it grows, so every user-visible change gets a new version.
   pass: the pause after a crash (60 s) held them back when the server restarted within a minute of their start, and for
   up to a minute domain rules didn't act (their sites by the address rules, with Direct — past the exit) and DNS on the
   server didn't answer. A server interface without its tunnel address yet (the server coming up) blocks those clients'
-  web the same way instead of leaving the rules without the handler until the next pass. At a stop the rules without the
+  web the same way instead of leaving the rules without the handler until the next pass, catches DNS for the address in
+  the server's config (`Address`) instead of not at all, and lets the handler and DNS start at once when the address is
+  there. At a stop the rules without the
   handler go first, before the handler and DNS are stopped (each may take 5 s, Docker waits 10). `dnsproxy.py` writes the
   set before closing its clients (an idle TCP client held the exit until the panel killed it, and the file wasn't
   written), keeps a SIGHUP that comes while it loads, and its file goes when DNS on the server is turned off. One thread

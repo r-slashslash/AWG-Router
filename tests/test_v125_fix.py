@@ -1075,6 +1075,35 @@ class HungExitTest(unittest.TestCase):
         self.assertEqual([c[2] for c, _ in calls if c[:2] == ["awg", "show"]], ["awgr2"])
         self.assertEqual([e.health["u1"]["state"], e.health["u2"]["state"]], ["stale", "up"])
 
+    def test_unkillable_awg_two_passes(self):
+        """awg не убить: срок вышел, а вызов не вернулся. Второй проход не начинает к этому туннелю новый поток, туннель —
+        зависший, режим «по одному» продлевается (иначе через минуту общий ответ ушёл бы в поток прохода и повесил его)."""
+        import threading
+        from app import config
+        from app.engine import tunnels
+        e, st = self.engine(2)
+        e._awg_each_until = time.time() + 60
+        stuck = threading.Event()
+        self.addCleanup(stuck.set)
+        calls = []
+        hs = int(time.time()) - 5
+
+        def ns(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:3] == ["awg", "show", "awgr1"]:
+                stuck.wait(30)                              # срок не помогает: вызов не возвращается
+            return subprocess.CompletedProcess(cmd, 0, f"priv\tpub\t51820\toff\nPK\t(none)\t198.51.100.1:51820"
+                                                       f"\t0.0.0.0/0\t{hs}\t100\t200\t25\n", "")
+        t = mock.Mock(key="k")
+        t.ns.side_effect = ns
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(tunnels, "AWG_EACH_SECS", 0.2):
+            e._update_health(t, st)
+            e._awg_each_until = time.time() + 1          # почти кончился — зависший туннель должен продлить
+            e._update_health(t, st)
+        self.assertEqual(sum(1 for c in calls if c[:3] == ["awg", "show", "awgr1"]), 1)
+        self.assertGreater(e._awg_each_until, time.time() + tunnels.AWG_ALL_RETRY - 5)
+        self.assertEqual([e.health["u1"]["state"], e.health["u2"]["state"]], ["stale", "up"])
+
     def test_after_a_hang_the_pass_asks_one_by_one_for_a_while(self):
         """После зависшего общего ответа проходы не ждут его 10 с снова, пока не пройдёт AWG_ALL_RETRY без зависших."""
         from app import config

@@ -154,6 +154,44 @@ class WebBlockPlacesTest(unittest.TestCase):
         self.assertTrue(self.blocked(self.texts[-1]))
         self.assertEqual(getattr(self.e.sni_state.get("error"), "key", None), "sni.no_addr")
 
+    def test_no_address_dns_still_caught(self):
+        """Б-DNS (независимая проверка исправлений З): адреса у интерфейса ещё нет — перехват DNS берёт адрес из Address
+        конфига сервера; раньше его не было ни в правилах до туннелей, ни в конце прохода, и до следующего прохода DNS
+        клиентов шёл мимо выхода."""
+        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=True))
+        self.e.tunnel_addr = lambda tg: None
+        conf = "[Interface]\nPrivateKey = x\nAddress = 10.8.1.0/24\nListenPort = 51820\n"
+        self.t.read_file.side_effect = lambda p: conf if p == self.t.conf_path else "HOLD=awgr-hold"
+        self.o.reconcile(self.t)
+        self.assertGreaterEqual(len(self.texts), 2)
+        for txt in (self.texts[0], self.texts[-1]):
+            self.assertIn("dnat to 10.8.1.0:53", txt)
+
+    def test_no_address_on_the_same_target_resets_the_pause(self):
+        """Адрес пропал у той же цели (служба на хосте перезапускается): посредник и DNS остановили сами — когда адрес
+        появится, они запускаются сразу; с паузой «после падения» правила по доменам до минуты не действовали бы."""
+        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=True))
+        self.o.reconcile(self.t)
+        self.e.tunnel_addr = lambda tg: None
+        self.e._sni_retry = self.e._dns_retry = time.time() - 5        # оба запускали 5 с назад
+        self.o.reconcile(self.t)                                        # та же цель, адреса нет
+        self.assertEqual((self.e._sni_retry, self.e._dns_retry), (0.0, 0.0))
+
+    def test_crash_after_a_no_address_pass_as_before(self):
+        """После прохода без адреса посредник не запустился (упал при запуске) — как раньше, без блока: блок только пока
+        у сервера нет адреса."""
+        self.e.tunnel_addr = lambda tg: None
+        self.o.reconcile(self.t)
+        self.assertTrue(self.blocked(self.texts[-1]))
+        self.e.tunnel_addr = lambda tg: ("10.8.1.1", "10.8.1.0/24")
+        self.texts.clear()
+        from app.engine import sni as sni_mod
+        dead = mock.Mock(pid=4321, poll=lambda: 1)
+        with mock.patch.object(sni_mod.subprocess, "Popen", return_value=dead), mock.patch.object(sni_mod, "_trim_log"):
+            self.o.reconcile(self.t)
+        self.assertFalse(self.blocked(self.e.ruleset))                 # применённые правила
+        self.assertEqual(getattr(self.e.sni_state.get("error"), "key", None), "sni.start_failed")
+
     def test_hold_file(self):
         with mock.patch.object(self.e, "_sync_sni", return_value=10443):
             self.o.reconcile(self.t)
@@ -421,7 +459,11 @@ class SetFileProcessTest(unittest.TestCase):
         proc.send_signal(signal.SIGHUP)
         time.sleep(0.3)
         self.assertIsNone(proc.poll(), "SIGHUP до цикла событий завершил процесс")
-        # после раннего SIGHUP настройки читаются снова (load) — уже из обычного файла на месте FIFO
+        # после раннего SIGHUP настройки читаются снова (load) — уже из обычного файла на месте FIFO, с другим файлом
+        # счётчиков: по нему видно, что load был
+        cfg2 = json.loads(text)
+        cfg2["stats"] = os.path.join(d, "stats2.json")
+        _write(real, json.dumps(cfg2))
         w = threading.Thread(target=lambda: (_write(fifo, text), os.replace(real, fifo)))
         w.start()
         w.join(5)
@@ -436,6 +478,11 @@ class SetFileProcessTest(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertIn(f"add element ip awgr dom4 {{ {SITE} timeout", _read(log))
+        for _ in range(50):
+            if os.path.exists(os.path.join(d, "stats2.json")):
+                break
+            time.sleep(0.1)
+        self.assertTrue(os.path.exists(os.path.join(d, "stats2.json")), "ранний SIGHUP не перечитал настройки")
         os.unlink(os.path.join(d, "dns-set.json"))
         # клиент держит соединение по TCP, ничего не спрашивая: выход ждал его закрытия до CLIENT_TCP_IDLE (10 с), панель
         # через 5 с убивала процесс, и адреса не записывались (независимая проверка исправлений З)

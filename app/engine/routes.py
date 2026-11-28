@@ -454,8 +454,16 @@ class RoutesMixin:
         try:
             la = self.tunnel_addr(t)
         except Exception:  # noqa: BLE001 — интерфейса ещё нет (сервер поднимается)
+            la = None
+        if la:
+            return la[0]
+        # у интерфейса ещё нет адреса (сервер поднимается) — тот, что у него будет, из Address конфига сервера: иначе до
+        # следующего прохода DNS клиентов шёл бы куда угодно мимо выхода (независимая проверка исправлений З)
+        from .. import awgserver, users
+        try:
+            return users.panel_dns_addr(awgserver.parse(t.read_file(t.conf_path) or ""))
+        except Exception:  # noqa: BLE001
             return None
-        return la[0] if la else None
 
     def limit_rates(self, st: dict) -> dict[int, tuple[int, int]]:
         """Ограничения скорости правил для nftgen: {номер j: (к клиентам, от клиентов) байт/с; 0 — без ограничения}."""

@@ -204,6 +204,7 @@ class DnsMixin:
         la = self.tunnel_addr(t)
         if not la:
             self._stop_dns()
+            self._dns_retry = 0.0           # остановили сами (адреса ещё нет): когда появится — запустить сразу
             self.dns_state = {"state": "error", "error": Msg("dns.no_addr", iface=t.iface)}
             return
         listen, net = la
