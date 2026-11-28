@@ -588,5 +588,203 @@ class RollbackNoteTest(unittest.TestCase):
         self.assertIn('fetch_code "$_target" || exit 1\n    [ "$_update" = 1 ] && rollback_note "$_target"', sh)
 
 
+class DomWideTest(unittest.TestCase):
+    """З10: с «фильтром по DNS» после включения фильтра и после новых правил по доменам — DOM_WIDE_SECS (полчаса)
+    перехват всех 80/443 и QUIC их клиентов, как без фильтра: устройство, которое узнало адрес сайта раньше, ходит по
+    нему из своего кэша, не спрашивая DNS, и адреса нет в наборе — сайт шёл мимо обработчика (с «Напрямую» — с адреса
+    сервера). Окно — только по настройкам: перезапуск панели, правила «до панели» и состояние выходов его не открывают."""
+
+    def setUp(self):
+        from tests import test_v121f
+        from app import domains
+        from app.engine import routes
+        self.routes, self.domains = routes, domains
+        self.o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        self.o.setUp()
+        self.addCleanup(self.o.doCleanups)
+        self.e, self.t = self.o.e, self.o.t
+        self.e.store.mutate(_domain_rule)
+        self.lid = "dz2"
+        domains.save(self.lid, ["site.example"])
+        self.addCleanup(domains.delete, self.lid)
+        self.e.dns_state = {"state": "on"}
+        self.e.tunnel_addr = lambda tg: ("10.8.1.1", "10.8.1.0/24")
+        self.now = time.time()
+
+    def at(self, secs: float):
+        return mock.patch.object(self.routes.time, "time", return_value=self.now + secs)
+
+    def filter_on(self, on: bool = True):
+        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=True, dom_filter=on))
+
+    def narrow(self, secs: float = 0.0, e=None) -> bool:
+        """Перехват только адресов из набора (фильтр действует); False — перехват всех 80/443 клиента."""
+        e = e or self.e
+        with self.at(secs):
+            txt = e.build_ruleset(self.t, e.store.snapshot(), 10443)
+        pol = _chain(txt, "p_global")
+        self.assertIn("10443", txt)                     # посредник есть: правила по доменам действуют
+        self.assertNotIn(WEB[0], pol)                  # не блок З2
+        return "@dom4" in txt
+
+    def restart(self):
+        """Новый процесс панели с тем же состоянием."""
+        from app import engine
+        e = engine.Engine(self.e.store)
+        e.dns_state = {"state": "on"}
+        e.tunnel_addr = self.e.tunnel_addr
+        return e
+
+    def steady(self):
+        """Фильтр давно включён, правила давно те же."""
+        self.filter_on()
+        self.narrow()
+        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 1))
+
+    def test_turning_the_filter_on(self):
+        self.narrow()                                   # фильтр выключен: перехват всего, как всегда
+        self.filter_on()
+        self.assertFalse(self.narrow(1))
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS - 5))
+        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 5))
+
+    def test_dns_on_the_server_turned_on_with_the_checkbox_already_set(self):
+        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=False, dom_filter=True))
+        self.narrow()
+        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=True))
+        self.assertFalse(self.narrow(1))
+
+    def test_no_change_no_window(self):
+        self.steady()
+        for k in range(3):
+            self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10 + k))
+
+    def test_new_rule(self):
+        self.steady()
+        self.domains.save("dz3", ["other.example"])
+        self.addCleanup(self.domains.delete, "dz3")
+        self.e.store.mutate(lambda st: (st["lists"].append({"id": "dz3", "kind": "domains", "name": "o", "source": ""}),
+                                        st["routing"]["rules"].append({"id": "rz3", "lists": ["dz3"], "outbound": "up:u1",
+                                                                       "enabled": True, "comment": ""})))
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10))
+        self.assertTrue(self.narrow(2 * self.routes.DOM_WIDE_SECS + 20))
+
+    def test_site_added_to_the_list(self):
+        self.steady()
+        self.domains.save(self.lid, ["site.example", "new.example"])
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10))
+
+    def test_list_rewritten_with_the_same_sites(self):
+        """Ежедневное обновление списка переписывает файл и без перемен — окна нет."""
+        self.steady()
+        os.utime(self.domains.path_for(self.lid), (1, 1))
+        self.domains.save(self.lid, ["site.example"])
+        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10))
+
+    def test_rule_exit_changed(self):
+        self.steady()
+        self.e.store.mutate(lambda st: st["routing"]["rules"][0].update(outbound="block"))
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10))
+
+    def test_default_changed(self):
+        """«По умолчанию» сменился: правило, которое вело туда же, куда всё, начинает что-то менять (_policies)."""
+        self.steady()
+        self.e.store.mutate(lambda st: st["routing"].update(default="block"))
+        with self.at(self.routes.DOM_WIDE_SECS + 10):
+            self.assertTrue(self.e.dom_wide(self.e.store.snapshot()))
+
+    def test_client_with_own_rules(self):
+        pk = "CLIENTPK="
+        rule = lambda lid: {"id": "r" + lid, "lists": [lid], "outbound": "up:u1", "enabled": True, "comment": ""}  # noqa: E731
+        self.e.store.mutate(lambda st: st["clients"].update({pk: {"rules_mode": "custom", "rules": [rule(self.lid)]}}))
+        self.steady_state_only()
+        self.domains.save("dz3", ["other.example"])
+        self.addCleanup(self.domains.delete, "dz3")
+        self.e.store.mutate(lambda st: (st["lists"].append({"id": "dz3", "kind": "domains", "name": "o", "source": ""}),
+                                        st["clients"][pk]["rules"].append(rule("dz3"))))
+        with self.at(self.routes.DOM_WIDE_SECS + 10):
+            self.assertTrue(self.e.dom_wide(self.e.store.snapshot()))
+
+    def test_rule_removed_no_window(self):
+        self.domains.save("dz3", ["other.example"])
+        self.addCleanup(self.domains.delete, "dz3")
+        self.e.store.mutate(lambda st: (st["lists"].append({"id": "dz3", "kind": "domains", "name": "o", "source": ""}),
+                                        st["routing"]["rules"].append({"id": "rz3", "lists": ["dz3"], "outbound": "up:u1",
+                                                                       "enabled": True, "comment": ""})))
+        self.steady()
+        self.e.store.mutate(lambda st: st["routing"]["rules"].pop())
+        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10))
+
+    def test_panel_restart_keeps_the_window(self):
+        self.narrow()
+        self.filter_on()
+        self.assertFalse(self.narrow(1))
+        e = self.restart()
+        self.assertFalse(self.narrow(60, e))
+        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 5, e))
+
+    def test_panel_restart_does_not_open_it(self):
+        self.steady()
+        e = self.restart()
+        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))
+
+    def test_change_while_the_panel_was_stopped(self):
+        self.steady()
+        self.e.store.mutate(lambda st: st["routing"]["rules"][0].update(outbound="block"))
+        e = self.restart()
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))
+
+    def test_first_start_with_the_filter_on(self):
+        """Первый запуск с этим (обновление с 1.24.0): ни файла окна, ни набора с прошлого запуска — окно."""
+        self.filter_on()
+        self.assertFalse(os.path.exists(self.e._wide_path()))
+        self.assertFalse(self.narrow(1))
+
+    def test_broken_file(self):
+        self.steady()
+        with open(self.e._wide_path(), "w") as f:
+            f.write("{")
+        e = self.restart()
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))     # как первый запуск: окно, не падение
+
+    def test_off_and_on_again(self):
+        self.steady()
+        self.filter_on(False)
+        self.narrow(self.routes.DOM_WIDE_SECS + 10)
+        with open(self.e._wide_path()) as f:
+            self.assertFalse(json.load(f)["on"])
+        self.filter_on()
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 20))
+
+    def test_rules_before_the_panel_and_exit_state_do_not_open_it(self):
+        """Правила «до панели» (_holding: выходы — блок) и выход, который то подключается, то работает: правило по
+        доменам в _policies то выбрасывается, то возвращается — окно от этого не открывается."""
+        self.e.store.mutate(lambda st: st["routing"].update(default="up:u1"))
+        self.steady_state_only()
+        st = self.e.store.snapshot()
+        self.e._holding = threading.get_ident()
+        try:
+            with self.at(self.routes.DOM_WIDE_SECS + 10):
+                self.e.build_ruleset(self.t, st, None, hold=True)
+        finally:
+            self.e._holding = None
+        self.e.health = {"u1": {"healthy": True}}       # правило и «По умолчанию» — оба выход 1: правило выброшено
+        with self.at(self.routes.DOM_WIDE_SECS + 20):
+            self.assertFalse(self.e.dom_wide(st))
+        self.e.health = {}
+        with self.at(self.routes.DOM_WIDE_SECS + 30):
+            self.assertFalse(self.e.dom_wide(st))
+
+    def steady_state_only(self):
+        self.filter_on()
+        with self.at(0):
+            self.assertTrue(self.e.dom_wide(self.e.store.snapshot()))
+        with self.at(self.routes.DOM_WIDE_SECS + 1):
+            self.assertFalse(self.e.dom_wide(self.e.store.snapshot()))
+
+    def test_window_equals_the_set_minimum(self):
+        self.assertEqual(self.routes.DOM_WIDE_SECS, dnsproxy.SET_MIN)
+
+
 if __name__ == "__main__":
     unittest.main()

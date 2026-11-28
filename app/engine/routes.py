@@ -14,6 +14,9 @@ from ..store import Store
 from .common import RUN_DIR, log
 
 ROUTES_EVERY = 60                                # маршруты таблиц выходов ставятся заново не реже, с
+# З10: после включения «фильтра по DNS» и после новых правил по доменам — столько перехват всех 80/443 и QUIC их клиентов,
+# как без фильтра (= dnsproxy.SET_MIN: столько устройство может ходить по адресу сайта из своего кэша, не спрашивая DNS)
+DOM_WIDE_SECS = 1800
 CTFLUSH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ctflush.py")
 
 
@@ -437,9 +440,10 @@ class RoutesMixin:
         gp, cps = self._policies(st, labels)
         used = {lid for p in [gp, *cps.values()] for l, _ in p["rules"] for lid in l}
         lst = {lid: self._cidrs(lid) for lid in used}
+        wide = self.dom_wide(st)            # каждый раз, и без посредника: следит за галочкой и правилами (З10)
         return nftgen.generate(t.iface, lst, [] if hold else self._up_list(st), gp, cps, sniff_port,
                                frozenset() if hold else self.sticky_nums(),
-                               dom_filter=sniff_port is not None and self.dom_filter_on(st), quic=quic,
+                               dom_filter=sniff_port is not None and self.dom_filter_on(st) and not wide, quic=quic,
                                strict=sniff_port is None and self.strict(st), slots=self._sniff_slots, labels=labels,
                                limits=self.limit_rates(st) if labels else None,
                                # правила «до панели» — без путей адресов: после перезагрузки их ip rule ещё нет
@@ -496,6 +500,107 @@ class RoutesMixin:
         """…и DNS на сервере работает: без него набор адресов пуст, и правила по доменам не
         действовали бы совсем — тогда перехват, как без фильтра."""
         return self.dom_filter(st) and (self.dns_state or {}).get("state") == "on"
+
+    def dom_wide(self, st: dict) -> bool:
+        """З10: «фильтр по DNS» только что включили (галочка или DNS на сервере) или правила по доменам изменились так, что
+        у клиентов могли появиться новые сайты (правило, его выход, «По умолчанию», клиент со своими правилами, список в
+        правиле, новое содержимое списка), — DOM_WIDE_SECS перехват всех 80/443 и QUIC клиентов с правилами по доменам,
+        как без фильтра. Устройство, которое узнало адрес сайта раньше, ходит по нему из своего кэша, не спрашивая DNS,
+        и адреса нет в наборе: без этого сайт шёл бы мимо обработчика (с «Напрямую» — с адреса сервера). Набор тем
+        временем наполняется ответами DNS, как всегда. Что было и срок — в dom-wide.json рядом с состоянием: переживают
+        перезапуск панели; файла нет (первый запуск с этим, обновление с 1.24.0 — набора с прошлого запуска тоже нет) —
+        как будто фильтр был выключен. Только настройки, не состояние выходов: правила «до панели» и при остановке видят
+        то же, и перезапуск панели не открывает окно. True — перехват всего."""
+        on = self.dom_filter(st)
+        sig = self._dom_sig(st) if on else []
+        now = time.time()
+        w = getattr(self, "_dom_w", None)
+        if w is None:
+            w = self._dom_w = self._load_wide() or {"on": False, "sig": [], "until": 0.0, "first": True}
+        until = w["until"] if on else 0.0
+        if on and (not w["on"] or not set(sig) <= set(w["sig"])):
+            until = now + DOM_WIDE_SECS
+            log.info("DNS filter: turned on or new domain rules, all web of their clients goes to the handler for %d min",
+                     DOM_WIDE_SECS // 60)
+        new = {"on": on, "sig": sig, "until": until}
+        if new != w:
+            self._dom_w = new
+            self._save_wide(new)
+        return on and now < until
+
+    def _dom_sig(self, st: dict) -> list[tuple[str, ...]]:
+        """Правила по доменам в настройках: (клиент или «*» — общие правила, список, версия его файла, выход, балансировка)
+        и (клиент или «*», «», «», «По умолчанию», «»). Только настройки: по состоянию выходов (подключается, лежит)
+        правило то выбрасывается, то возвращается (_policies), и каждый запуск панели открывал бы окно."""
+        dl = self.domain_lists(st)
+        g = st["routing"]
+
+        def rules_of(rules) -> list[tuple[str, ...]]:
+            return [(lid, self._list_ver(lid), str(r.get("outbound")), ",".join(map(str, r.get("balance") or ())))
+                    for r in rules or () if r.get("enabled", True) for lid in r.get("lists") or () if lid in dl]
+        glob = rules_of(g.get("rules"))
+        out = {("*", *x) for x in glob}
+        if glob:
+            out.add(("*", "", "", str(g.get("default")), ""))
+        for pk, cp in (st.get("clients") or {}).items():
+            own = rules_of(cp.get("rules")) if cp.get("rules_mode") == "custom" else []
+            out |= {(pk, *x) for x in own}
+            if own or (glob and cp.get("rules_mode") != "custom"):
+                o = cp.get("outbound") or "inherit"
+                if o != "inherit" or own:
+                    out.add((pk, "", "", str(g.get("default")) if o == "inherit" else str(o), ""))
+        return sorted(out)
+
+    def _list_ver(self, lid: str) -> str:
+        """Версия файла списка доменов — по содержимому (ежедневное обновление переписывает файл и без перемен);
+        считается заново, только когда файл изменился."""
+        from .. import domains
+        import hashlib
+        path = domains.path_for(lid)
+        try:
+            s = os.stat(path)
+        except OSError:
+            return ""
+        memo = self.__dict__.setdefault("_lver", {})
+        key = (s.st_mtime_ns, s.st_size, s.st_ino)
+        if lid in memo and memo[lid][0] == key:
+            return memo[lid][1]
+        h = hashlib.sha256()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+        except OSError:
+            return ""
+        memo[lid] = (key, h.hexdigest()[:16])
+        return memo[lid][1]
+
+    def _wide_path(self) -> str:
+        store = getattr(self, "store", None)
+        return os.path.join(os.path.dirname(store.path) if store is not None else config.DATA_DIR, "dom-wide.json")
+
+    def _load_wide(self) -> dict | None:
+        try:
+            with open(self._wide_path()) as f:
+                d = json.load(f)
+            return {"on": bool(d["on"]), "sig": sorted(tuple(map(str, x)) for x in d["sig"]),
+                    "until": float(d["until"])}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _save_wide(self, w: dict) -> None:
+        path = self._wide_path()
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump(w, f)
+            os.replace(tmp, path)
+        except OSError:
+            log.warning("could not save %s", path)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
     def quic_wanted(self, sniff: int | None) -> bool:
         """Очередь QUIC в наборе правил: посредник работает и поднял её, а ядро её принимает."""

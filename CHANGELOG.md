@@ -240,30 +240,36 @@ it grows, so every user-visible change gets a new version.
   without an answer in 10 s asks each AWG tunnel on its own, all at once with a 2 s limit, and only the hung exit is stale
   (П27, З1 of the check of the fixes); a working address is checked again soon after the system network restarts (П29).
 - **Fixes from the check of the audit fixes** (leaks, install, update, rollback; З). While the panel isn't running,
-  domain rules no longer let their sites out by the address rules and Default (with Direct — from the server's address;
-  so since 1.21.0, З2): the rules before the tunnels (`_hold_rules`), the "before the panel" file and the ruleset left
-  when the panel stops put TCP 80/443 and UDP 443 of clients with domain rules into the block
-  (`nftgen.generate(sni_wait=True)`; all of them, not only `@dom4`: the set of a new table is empty). The stop ruleset is
-  also written when the handler had died before the stop; a handler that dies while the panel runs is handled as
+  domain rules no longer let their sites out by the address rules and Default (with Direct — from the server's
+  address; so since 1.21.0, З2): the rules before the tunnels (`_hold_rules`), the "before the panel" file and the
+  ruleset left when the panel stops put TCP 80/443 and UDP 443 of clients with domain rules into the block
+  (`nftgen.generate(sni_wait=True)`; all of them, not only `@dom4`: the set of a new table is empty). The stop ruleset
+  is also written when the handler had died before the stop; a handler that dies while the panel runs is handled as
   before. With **Domain rules only for addresses from this DNS's answers**, `dnsproxy.py` keeps the live addresses of
-  its set in `data/dns-set.json` (every 60 s when they changed, and on SIGTERM) and puts them back at start: devices use
-  an address from their cache for up to `SET_MIN` without asking again, and after a restart, an update or a reboot
-  connections to such sites went past the handler (З8). A SIGUSR1 that comes while `dnsproxy.py` is still loading no
+  its set in `data/dns-set.json` (every 60 s when they changed, and on SIGTERM) and puts them back at start: devices
+  use an address from their cache for up to `SET_MIN` without asking again, and after a restart, an update or a reboot
+  connections to such sites went past the handler (З8). Right after the filter is turned on (the box, or DNS on the
+  server with the box ticked) and after domain rules change (a rule, its exit, Default, a client's own rules, a list
+  in a rule, new contents of a list), all TCP 80/443 and QUIC of clients with domain rules go to the handler for
+  `DOM_WIDE_SECS` (30 min), as without the filter: a device that learned a site's address before keeps using it from
+  its cache, and the address isn't in the set (З10, owner's choice). Only the settings count, not the state of the
+  exits; the deadline is kept in `data/dom-wide.json` over a restart, and the first start with the filter on (the
+  update from 1.24.0, with no saved set) opens it too. A SIGUSR1 that comes while `dnsproxy.py` is still loading no
   longer ends it. A new target (the AWG server restarted) starts the domain handler and DNS on the server in the same
-  pass: the pause after a crash (60 s) held them back when the server restarted within a minute of their start, and for
-  up to a minute domain rules didn't act (their sites by the address rules, with Direct — past the exit) and DNS on the
-  server didn't answer. A server interface without its tunnel address yet (the server coming up) blocks those clients'
-  web the same way instead of leaving the rules without the handler until the next pass, catches DNS for the address in
-  the server's config (`Address`) instead of not at all, and lets the handler and DNS start at once when the address is
-  there. At a stop the rules without the
-  handler go first, before the handler and DNS are stopped (each may take 5 s, Docker waits 10). `dnsproxy.py` writes the
-  set before closing its clients (an idle TCP client held the exit until the panel killed it, and the file wasn't
-  written), keeps a SIGHUP that comes while it loads, and its file goes when DNS on the server is turned off. One thread
-  per AWG tunnel at most: an `awg` that can't be killed no longer leaves a new thread every pass. The address network is compared with the container's default route by its exact gateway
-  (`172.80.0.1` matched a route via `172.80.0.17`, З5). `awg-router update` to a release older than 1.25.0 on ARM says
-  first that the old installer's "did not come up … running again" is expected there (З6). Uninstall without the panel
-  image (an earlier uninstall removed it) no longer builds the panel just to run `app.uninstall` (`install.sh`,
-  `tests/e2e/cleanup.sh`, З9).
+  pass: the pause after a crash (60 s) held them back when the server restarted within a minute of their start, and
+  for up to a minute domain rules didn't act (their sites by the address rules, with Direct — past the exit) and DNS
+  on the server didn't answer. A server interface without its tunnel address yet (the server coming up) blocks those
+  clients' web the same way instead of leaving the rules without the handler until the next pass, catches DNS for the
+  address in the server's config (`Address`) instead of not at all, and lets the handler and DNS start at once when
+  the address is there. At a stop the rules without the handler go first, before the handler and DNS are stopped (each
+  may take 5 s, Docker waits 10). `dnsproxy.py` writes the set before closing its clients (an idle TCP client held the
+  exit until the panel killed it, and the file wasn't written), keeps a SIGHUP that comes while it loads, and its file
+  goes when DNS on the server is turned off. One thread per AWG tunnel at most: an `awg` that can't be killed no
+  longer leaves a new thread every pass. The address network is compared with the container's default route by its
+  exact gateway (`172.80.0.1` matched a route via `172.80.0.17`, З5). `awg-router update` to a release older than
+  1.25.0 on ARM says first that the old installer's "did not come up … running again" is expected there (З6).
+  Uninstall without the panel image (an earlier uninstall removed it) no longer builds the panel just to run
+  `app.uninstall` (`install.sh`, `tests/e2e/cleanup.sh`, З9).
 - **DNS fixes**: DoH and DoT sockets use `TCP_NODELAY` (40–150 ms less per query, П3); at most 32 TCP connections per
   client and an idle timeout (П43); DoH bodies over 64 KB, more than 100 control frames or a bad PING are refused (П44);
   an HTTP/3 connection is replaced after 1000 queries (memory, П45); a service name keeps one address (`min`), so the

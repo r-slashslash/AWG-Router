@@ -184,7 +184,10 @@ panel restarts names don't resolve rather than go another way.
 DNS on the server (`dnsproxy.py`) resolves names from domain rules through the rule's exit. With the DNS
 filter setting, only addresses that it returned for those names (the `dom4` set with timeouts, written by one nft
 transaction per batch that also renews the timeout of an address already there, refilled after every rebuild of the
-table and kept over a restart in `data/dns-set.json`) are redirected to the handler.
+table and kept over a restart in `data/dns-set.json`) are redirected to the handler. For `DOM_WIDE_SECS` (30 min)
+after the filter is turned on and after domain rules change in the settings (`Engine.dom_wide`, the deadline in
+`data/dom-wide.json`) all web of clients with domain rules goes to the handler, as without the filter: devices keep
+using addresses from their cache that aren't in the set.
 On the direct path only, when the shared servers don't answer (DoH/DoT is often cut in Russia, China and Iran), it
 asks the fallback DNS (`direct_fallback`: **Server → DNS → Fallback DNS for "Direct"**, `settings.fallback_dns_on` and
 `fallback_dns`; **Apply for …** fills in the country's DNS) and skips the shared servers for `DIRECT_RETRY`, then tries
