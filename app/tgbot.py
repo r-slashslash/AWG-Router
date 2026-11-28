@@ -1637,20 +1637,16 @@ class Bot:
     def _back_server(self, c: dict) -> list:
         return [(tr(c["lang"], "b_back_server"), "sv")]
 
-    def _menu_kb(self, c: dict, url: bool = True) -> dict:
+    def _menu_kb(self, c: dict) -> dict:
         L = c["lang"]
         b = lambda key, data: {"text": tr(L, key, False), "callback_data": data}
-        p = self.ops.panel() if url else {}
-        panel = ({"text": tr(L, "b_panel", False), "url": p["url"]} if p and not p.get("ssh")
-                 else b("b_panel", "pn"))
-        # «Обновить» — заново читает цифры в шапке меню
+        # «Обновить» — заново читает цифры в шапке меню. Кнопки «Панель» нет (владелец 2026-11-29): ссылка на панель —
+        # командой /panel; «pn» под старыми сообщениями меню по-прежнему открывает её экран
         return {"inline_keyboard": [[b("b_server", "sv"), b("b_clients", "cl:0")],
-                                    [panel, b("b_backup", "bk")],
-                                    [b("b_refresh", "m")]]}
+                                    [b("b_backup", "bk"), b("b_refresh", "m")]]}
 
     def show_menu(self, c: dict, msg: dict | None, note: str = "", move: bool = False) -> None:
-        """Главное меню. Кнопка «Панель» — сразу ссылка; если Telegram её не примет (адрес ему
-        не нравится), — экран со ссылкой."""
+        """Главное меню: картинка с цифрами и кнопки «Сервер», «Клиенты», «Копия», «Обновить»."""
         # адрес сервера — видно, какой это сервер, если ботов несколько
         L = c["lang"]
         d = self._menu_info()
@@ -1674,13 +1670,7 @@ class Bot:
             except OSError as e:
                 log.warning("telegram logo: %s", e)
                 self._send(c_, "<b>AWG Router</b>\n" + t_, m_, panel=True)
-        try:
-            show(c, text, self._menu_kb(c))
-        except notify.NotifyError as e:
-            if "url" not in str(e).lower():
-                raise
-            log.info("telegram: panel button refused (%s)", e)
-            show(c, text, self._menu_kb(c, url=False))
+        show(c, text, self._menu_kb(c))
 
     def show_panel(self, c: dict, msg: dict | None) -> None:
         L = c["lang"]

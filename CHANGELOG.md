@@ -3,7 +3,7 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
-## 1.25.0 — 2026-11-27
+## 1.25.0 — 2026-11-29
 
 - **Outgoing server addresses.** **Server → Additional outgoing addresses** takes other IPv4 addresses of this server
   (up to 16); the panel adds them to the system itself (host: `ip addr add … label <dev>:awgr`, recorded in
@@ -162,6 +162,8 @@ it grows, so every user-visible change gets a new version.
   the fallback DNS, then **Domain rules only for addresses from this DNS's answers**; the hints are shorter.
   **System → Panel address** no longer says it doesn't change client addresses.
 - The Telegram bot shows "direct — address".
+- The bot's menu has no **Panel** button: **Backup** and **Refresh** share the second row; the panel
+  link stays the `/panel` command, and the `pn` button under older menu messages still opens it.
 - **Panel texts are shorter**: about forty hints, placeholders and confirmations say the same in fewer words in all
   four languages (country rules, load balancing, lists, exits, server, clients, Telegram, sign-in code, updates,
   certificate, backup); "For example:" is gone from placeholders; client hints point to **Additional incoming

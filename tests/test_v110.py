@@ -55,9 +55,9 @@ class BotUiTest(unittest.TestCase):
         self.assertNotIn("keyboard", self.sent()[-1]["reply_markup"])
         m = self.menu()
         self.assertEqual([[t for t, _ in row] for row in m],
-                         [["🗄 Server", "👥 Clients"], ["🖥 Panel", "💾 Backup"], ["🔄 Refresh"]])   # 1.13.0
-        self.assertEqual(m[1][0][1], panel.panel_url())          # «Панель» — сразу ссылка
-        self.assertEqual(m[2][0][1], "m")                        # «Обновить» — заново рисует меню
+                         [["🗄 Server", "👥 Clients"], ["💾 Backup", "🔄 Refresh"]])   # 1.25.0: без «Панели»
+        self.assertEqual(m[1][0][1], "bk")
+        self.assertEqual(m[1][1][1], "m")                        # «Обновить» — заново рисует меню
         self.c["lang"] = "ru"
         self.run_updates(msg("/start", uid=2))
         self.assertEqual(self.menu()[0][0][0], "🗄 Сервер")

@@ -75,15 +75,16 @@ class BotTest(unittest.TestCase):
             self.assertIn("inline_keyboard", p["reply_markup"])
 
     def test_menu_layout_in_every_language(self):
-        rows = {"ru": [["🗄 Сервер", "👥 Клиенты"], ["🖥 Панель", "💾 Копия"], ["🔄 Обновить"]]}
+        rows = {"ru": [["🗄 Сервер", "👥 Клиенты"], ["💾 Копия", "🔄 Обновить"]]}   # 1.25.0: «Панели» в меню нет
         for i, lang in enumerate(tgbot.TEXTS):
             self.c["lang"] = lang
             self.run_updates(msg("/start", uid=i + 1))
             kbd = [[b["text"] for b in row] for row in self.sent()[-1]["reply_markup"]["inline_keyboard"]]
-            self.assertEqual([len(r) for r in kbd], [2, 2, 1])
+            self.assertEqual([len(r) for r in kbd], [2, 2])
             flat = [t for r in kbd for t in r]
             self.assertNotIn(tgbot.TEXTS[lang]["b_route"], flat)
-            self.assertIn(tgbot.TEXTS[lang]["b_panel"], flat)
+            self.assertNotIn(tgbot.TEXTS[lang]["b_panel"], flat)
+            self.assertEqual(flat[2:], [tgbot.TEXTS[lang]["b_backup"], tgbot.TEXTS[lang]["b_refresh"]])
             if lang in rows:
                 self.assertEqual(kbd, rows[lang])
 
@@ -123,7 +124,7 @@ class BotTest(unittest.TestCase):
         panel_msg, menu = self.sent()[-2:]
         self.assertIn(panel.panel_url(), panel_msg["text"])
         self.assertEqual(self.inline(panel_msg), ["m"])
-        self.assertIn("pn", self.inline(menu))                # в меню «Панель» — экран со ссылкой
+        self.assertNotIn("pn", self.inline(menu))             # 1.25.0: кнопки «Панель» в меню нет — ссылка /panel
 
     def test_panel_ssh_mode(self):
         with mock.patch.object(config, "PANEL_HOST", "127.0.0.1"):
