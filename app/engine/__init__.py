@@ -465,6 +465,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._stop_all()
                 self._stop_sni()
                 self._stop_dns()
+                # остановили сами (новая цель), а не упали: запустить сразу, без паузы после падения (60 с). Иначе после
+                # перезапуска сервера в первую минуту работы посредника правила по доменам до минуты не действовали
+                # (сайты из них — по правилам по адресам, с «Напрямую» — мимо выхода), а DNS на сервере молчал (проверка З)
+                self._sni_retry = self._dns_retry = 0.0
                 self.target = t
                 self.applied_hash = None
                 self._shape = {}

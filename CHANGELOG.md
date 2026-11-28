@@ -249,7 +249,10 @@ it grows, so every user-visible change gets a new version.
   its set in `data/dns-set.json` (every 60 s when they changed, and on SIGTERM) and puts them back at start: devices use
   an address from their cache for up to `SET_MIN` without asking again, and after a restart, an update or a reboot
   connections to such sites went past the handler (З8). A SIGUSR1 that comes while `dnsproxy.py` is still loading no
-  longer ends it. The address network is compared with the container's default route by its exact gateway
+  longer ends it. A new target (the AWG server restarted) starts the domain handler and DNS on the server in the same
+  pass: the pause after a crash (60 s) held them back when the server restarted within a minute of their start, and for
+  up to a minute domain rules didn't act (their sites by the address rules, with Direct — past the exit) and DNS on the
+  server didn't answer. The address network is compared with the container's default route by its exact gateway
   (`172.80.0.1` matched a route via `172.80.0.17`, З5). `awg-router update` to a release older than 1.25.0 on ARM says
   first that the old installer's "did not come up … running again" is expected there (З6). Uninstall without the panel
   image (an earlier uninstall removed it) no longer builds the panel just to run `app.uninstall` (`install.sh`,

@@ -222,6 +222,44 @@ def _dns_cfg(d: str, port: int = 5353, set_on: bool = True) -> str:
     return p
 
 
+class FreshTargetStartsHandlersTest(unittest.TestCase):
+    """Проверка З, место рядом с З2: перезапуск сервера (новая цель) в первую минуту после запуска посредника. Панель
+    сама останавливает посредник и DNS на сервере, а пауза «после падения» (60 с) не пускала их снова: до минуты правила
+    по доменам не действовали (сайты из них — по правилам по адресам, с «Напрямую» — с адреса сервера), DNS не отвечал.
+    Теперь на новой цели оба запускаются в том же проходе."""
+
+    def test_server_restart_soon_after_a_start(self):
+        from tests import test_v121f
+        o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        e = o.e
+        e.store.mutate(_domain_rule)
+        e.store.mutate(lambda st: st["settings"].update(panel_dns=True))
+        e.tunnel_addr = lambda tg: ("10.8.1.1", "10.8.1.0/24")
+        e._sni_retry = e._dns_retry = time.time() - 20          # посредник и DNS запустили 20 с назад
+        started = []
+
+        def popen(cmd, **kw):
+            started.append(os.path.basename(cmd[-2]))
+            return mock.Mock(pid=4321, poll=lambda: None)
+        texts = []
+        ns = o.ns
+
+        def keep(cmd, **kw):
+            if cmd[:2] == ["nft", "-f"] and cmd[2].endswith("ruleset.nft"):
+                texts.append(_read(cmd[2]))
+            return ns(cmd, **kw)
+        o.t.ns.side_effect = keep
+        from app.engine import dns as dns_mod, sni as sni_mod
+        with mock.patch.object(sni_mod.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(dns_mod, "_trim_log"), mock.patch.object(sni_mod, "_trim_log"):
+            o.reconcile(o.t)                                   # новая цель: контейнер сервера перезапустился
+        self.assertIn("sniproxy.py", started)
+        self.assertIn("dnsproxy.py", started)
+        self.assertIn("ct state new meta mark set", _chain(texts[-1], "p_global"))     # правила по доменам действуют
+
+
 class SetFileTest(unittest.TestCase):
     """З8: с «фильтром по DNS» живые адреса набора переживают перезапуск, обновление и перезагрузку: новый процесс
     dnsproxy.py берёт их из файла в папке данных и возвращает в набор первым resync. Раньше набор после перезапуска был
