@@ -564,7 +564,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             if strict != self.strict_on:
                 self.strict_on = strict
                 self.event("warn" if strict else "info", Msg("ev.dom_strict_on" if strict else "ev.dom_strict_off"))
-            text = self.build_ruleset(t, st, sniff, quic)
+            text = self.build_ruleset(t, st, sniff, quic, sni_wait=getattr(self, "_sni_wait", False))
             h = _sha(text)
             present = t.ns(["nft", "list", "chain", "ip", config.NFT_TABLE, "c_prerouting"],
                            check=False).returncode == 0
@@ -602,7 +602,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     # ядро без nft_queue (OpenVZ/LXC, урезанные сборки): QUIC у этих клиентов — блок, как раньше
                     self._quic_nft = False
                     self.event("warn", Msg("ev.quic_no_queue"))
-                    text = self.build_ruleset(t, st, sniff, False)
+                    text = self.build_ruleset(t, st, sniff, False, sni_wait=getattr(self, "_sni_wait", False))
                     h = _sha(text)
                     with open(path, "w") as f:
                         f.write(text)
@@ -655,7 +655,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         old, slots = getattr(self, attr, None), dict(self._sniff_slots)
         try:
             setattr(self, attr, False)
-            text = self.build_ruleset(t, st, sniff, quic)
+            text = self.build_ruleset(t, st, sniff, quic, sni_wait=getattr(self, "_sni_wait", False))
         finally:
             setattr(self, attr, old)
             # номера политик посредника — как были: пробный набор не должен их сдвигать
@@ -724,18 +724,14 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         else:
             with self.lock:
                 self._stop_all()
-                # DNS клиентов перенаправлен на DNS на сервере (П5): пока панели нет, имена не разрешаются, но и мимо
-                # выходов не уходят; с «Вернуть всё напрямую» (teardown выше) перенаправления нет
-                self._stop_dns()
                 had = self.sni is not None
-                if had:
-                    self._stop_sni()
                 t = self.target
                 if t and t.exists and not config.DRY_RUN:
                     # без sniproxy.py: у клиентов с правилами по доменам TCP 80/443 и QUIC — в блок, пока панели нет,
                     # а не по правилам по адресам (с «Напрямую» сайты из правила шли бы с адреса сервера, З2); с
                     # галочкой routing.strict — весь их трафик. И когда посредник упал до остановки: применённые
-                    # правила тогда без него, и правила по доменам не действовали бы всё время, пока панели нет
+                    # правила тогда без него, и правила по доменам не действовали бы всё время, пока панели нет.
+                    # Первыми, до остановки посредника и DNS (каждая — до 5 с): Docker ждёт панель 10 с
                     try:
                         if had or self.domain_rules_on(st):
                             p = os.path.join(RUN_DIR, "ruleset.nft")
@@ -744,3 +740,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                             t.ns(["nft", "-f", p], check=False, timeout=60)
                     except Exception:  # noqa: BLE001
                         log.exception("ruleset without sniproxy")
+                if had:
+                    self._stop_sni()
+                # DNS клиентов перенаправлен на DNS на сервере (П5): пока панели нет, имена не разрешаются, но и мимо
+                # выходов не уходят; с «Вернуть всё напрямую» (teardown выше) перенаправления нет
+                self._stop_dns()

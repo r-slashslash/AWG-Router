@@ -522,6 +522,9 @@ class TunnelsMixin:
                 pass
             ifaces.append(r.iface)
         out: dict[str, dict] = {}
+        # прошлый вопрос к туннелю ещё не кончился (awg не убить: модуль ядра в сбое, процесс в состоянии D) — нового потока
+        # не начинать, туннель считается зависшим: иначе каждый проход оставлял бы поток и два канала навсегда
+        busy = self.__dict__.setdefault("_awg_asking", {})
 
         def ask(iface: str) -> None:
             try:
@@ -532,9 +535,13 @@ class TunnelsMixin:
             except Exception as e:  # noqa: BLE001
                 log.info("awg show %s: %s", iface, e)
                 out[iface] = {}
-        threads = [threading.Thread(target=ask, args=(i,), name=f"awg-show-{i}", daemon=True) for i in ifaces]
-        for th in threads:
-            th.start()
+        threads = []
+        for i in ifaces:
+            if busy.get(i) is not None and busy[i].is_alive():
+                continue
+            busy[i] = threading.Thread(target=ask, args=(i,), name=f"awg-show-{i}", daemon=True)
+            busy[i].start()
+            threads.append(busy[i])
         end = time.monotonic() + AWG_EACH_SECS + 1
         for th in threads:
             th.join(max(0.0, end - time.monotonic()))

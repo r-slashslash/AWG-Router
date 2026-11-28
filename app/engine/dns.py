@@ -195,6 +195,11 @@ class DnsMixin:
                 self._stop_dns()
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
             self.dns_state = None
+            if not config.DRY_RUN:
+                try:
+                    os.unlink(DNS_SET_FILE)     # адреса сайтов из правил больше не нужны следующему запуску (З8)
+                except OSError:
+                    pass
             return
         la = self.tunnel_addr(t)
         if not la:

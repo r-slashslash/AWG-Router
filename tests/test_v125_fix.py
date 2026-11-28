@@ -968,10 +968,13 @@ class HungExitTest(unittest.TestCase):
                             for i in range(1, n + 1)]}
         return e, st
 
-    def target(self, hung: set[str], calls: list, sleep: bool = False):
-        """Цель, у которой общий ответ висит, а из туннелей висят `hung`; остальные — со свежим рукопожатием."""
+    def target(self, hung: set[str], calls: list, sleep: bool = False, delay: float = 0.0):
+        """Цель, у которой общий ответ висит, а из туннелей висят `hung`; остальные — со свежим рукопожатием (через delay
+        секунд, как настоящий nsenter + awg)."""
         def ns(cmd, **kw):
             calls.append((cmd, kw.get("timeout")))
+            if cmd[:2] == ["awg", "show"] and cmd[2] != "all" and delay:
+                time.sleep(delay)
             if cmd[:2] == ["awg", "show"]:
                 if cmd[2] == "all" or cmd[2] in hung:
                     if sleep:
@@ -1022,6 +1025,55 @@ class HungExitTest(unittest.TestCase):
             took = time.monotonic() - t0
         self.assertLess(took, 1.0)                           # по очереди — 1,2 с и больше
         self.assertEqual([e.health[f"u{i}"]["state"] for i in range(1, 5)], ["stale"] * 3 + ["up"])
+
+    def test_answers_that_take_time_are_waited_for(self):
+        """Ответ туннеля приходит не сразу (настоящий awg — десятки миллисекунд): проход ждёт его, а не считает зависшим
+        (поломка «не ждать потоки» уводила здоровый выход на резерв — независимая проверка исправлений З)."""
+        from app import config
+        e, st = self.engine(3)
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._update_health(self.target({"awgr1"}, [], delay=0.2), st)
+        self.assertEqual([e.health[f"u{i}"]["state"] for i in range(1, 4)], ["stale", "up", "up"])
+
+    def test_server_hung_not_the_exits(self):
+        """Общий ответ висит, а все туннели выходов отвечают (завис сервер или чужой интерфейс): следующие проходы
+        AWG_ALL_RETRY не ждут общий ответ 10 с снова."""
+        from app import config
+        e, st = self.engine(2)
+        calls = []
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._update_health(self.target(set(), calls), st)
+            calls.clear()
+            e._update_health(self.target(set(), calls), st)
+        self.assertNotIn(["awg", "show", "all", "dump"], [c for c, _ in calls])
+        self.assertEqual([e.health["u1"]["state"], e.health["u2"]["state"]], ["up", "up"])
+
+    def test_a_hung_tunnel_keeps_asking_one_by_one(self):
+        """Пока туннель висит, режим «по одному» продлевается: иначе раз в AWG_ALL_RETRY проход снова ждал бы общий ответ."""
+        from app import config
+        from app.engine import tunnels
+        e, st = self.engine(2)
+        e._awg_each_until = time.time() + 1                 # режим «по одному» вот-вот кончится
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._update_health(self.target({"awgr1"}, []), st)
+        self.assertGreater(e._awg_each_until, time.time() + tunnels.AWG_ALL_RETRY - 5)
+
+    def test_one_thread_per_tunnel(self):
+        """awg не убить (процесс в состоянии D): прошлый вопрос к туннелю ещё идёт — новый поток не начинается, туннель
+        зависший; потоки не копятся от прохода к проходу."""
+        import threading
+        from app import config
+        e, st = self.engine(2)
+        e._awg_each_until = time.time() + 60
+        stuck = threading.Event()
+        e._awg_asking = {"awgr1": threading.Thread(target=stuck.wait, daemon=True)}
+        e._awg_asking["awgr1"].start()
+        self.addCleanup(stuck.set)
+        calls = []
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._update_health(self.target(set(), calls), st)
+        self.assertEqual([c[2] for c, _ in calls if c[:2] == ["awg", "show"]], ["awgr2"])
+        self.assertEqual([e.health["u1"]["state"], e.health["u2"]["state"]], ["stale", "up"])
 
     def test_after_a_hang_the_pass_asks_one_by_one_for_a_while(self):
         """После зависшего общего ответа проходы не ждут его 10 с снова, пока не пройдёт AWG_ALL_RETRY без зависших."""

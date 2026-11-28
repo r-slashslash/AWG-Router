@@ -145,6 +145,15 @@ class WebBlockPlacesTest(unittest.TestCase):
             self.o.reconcile(self.t)
         self.assertFalse(self.blocked(self.texts[-1]))
 
+    def test_server_without_its_tunnel_address(self):
+        """Независимая проверка исправлений З, место Б: у интерфейса сервера ещё нет адреса (сервер поднимается после
+        перезапуска, смены порта, обновления своего контейнера) — посредник не упал, ему негде слушать: правила конца
+        прохода — с блоком 80/443, иначе интерфейс поднимался бы с правилами без блока до следующего прохода."""
+        self.e.tunnel_addr = lambda tg: None
+        self.o.reconcile(self.t)                    # настоящий _sync_sni
+        self.assertTrue(self.blocked(self.texts[-1]))
+        self.assertEqual(getattr(self.e.sni_state.get("error"), "key", None), "sni.no_addr")
+
     def test_hold_file(self):
         with mock.patch.object(self.e, "_sync_sni", return_value=10443):
             self.o.reconcile(self.t)
@@ -176,6 +185,24 @@ class WebBlockPlacesTest(unittest.TestCase):
         stop.assert_called_once()
         self.assertEqual(len(self.texts), 1)
         self.assertTrue(self.blocked(self.texts[0]))
+
+    def test_shutdown_rules_go_first(self):
+        """Правила без посредника — до остановки посредника и DNS (каждая до 5 с): Docker ждёт панель 10 с, и правила,
+        записанные последними, могли не успеть."""
+        order = []
+        self.e.target = self.t
+        self.t.ns.side_effect = lambda cmd, **kw: (order.append("rules") if cmd[:2] == ["nft", "-f"] else None,
+                                                   subprocess.CompletedProcess(cmd, 0, "", ""))[1]
+        self.e.sni = mock.Mock()
+        self.e.traffic = mock.Mock()
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(self.e, "_stop_sni", side_effect=lambda: order.append("sni")), \
+                mock.patch.object(self.e, "_stop_dns", side_effect=lambda: order.append("dns")), \
+                mock.patch.object(self.e, "_policies", return_value=({"rules": [], "default": "direct",
+                                                                       "domain": [(["dz2"], 1)]}, {})):
+            self.e.clients = []
+            self.e.shutdown()
+        self.assertEqual(order, ["rules", "sni", "dns"])
 
     def test_shutdown_after_the_handler_died(self):
         """Посредник упал до остановки (применённые правила без него): при остановке панели — тоже блок, а не правила по
@@ -257,6 +284,7 @@ class FreshTargetStartsHandlersTest(unittest.TestCase):
             o.reconcile(o.t)                                   # новая цель: контейнер сервера перезапустился
         self.assertIn("sniproxy.py", started)
         self.assertIn("dnsproxy.py", started)
+        self.assertEqual(json.loads(_read(dns_mod.DNS_CONF))["set_file"], dns_mod.DNS_SET_FILE)   # З8: панель передаёт файл
         self.assertIn("ct state new meta mark set", _chain(texts[-1], "p_global"))     # правила по доменам действуют
 
 
@@ -309,6 +337,12 @@ class SetFileTest(unittest.TestCase):
             f.write("{broken")
         self.assertEqual(dnsproxy.Proxy(self.conf).live, {})
 
+    def test_restored_timeout_capped(self):
+        now = time.time()
+        _write(os.path.join(self.d, "dns-set.json"), json.dumps({"set": ["awgr", "dom4"], "live": {SITE: now + 10 ** 7}}))
+        b = dnsproxy.Proxy(self.conf)
+        self.assertLessEqual(b.live[SITE], now + dnsproxy.SET_MAX + 5)
+
     def test_filter_off_forgets(self):
         """Фильтр выключили — в файле адресов нет: при следующем включении старые не вернутся."""
         a = dnsproxy.Proxy(self.conf)
@@ -341,8 +375,16 @@ class SetFileTest(unittest.TestCase):
     def test_engine_passes_the_file_in_the_data_folder(self):
         from app.engine import dns
         self.assertEqual(os.path.dirname(dns.DNS_SET_FILE), config.DATA_DIR)
-        src = _read(os.path.join(ROOT, "app", "engine", "dns.py"))
-        self.assertIn('"set_file": DNS_SET_FILE', src)
+
+    def test_dns_off_drops_the_file(self):
+        """DNS на сервере выключили — файла с адресами сайтов из правил на диске не остаётся."""
+        from app.engine import Engine, dns
+        e = Engine.__new__(Engine)
+        e.dns, e.dns_state = None, None
+        _write(dns.DNS_SET_FILE, "{}")
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._sync_dns(mock.Mock(), {"settings": {"panel_dns": False}})
+        self.assertFalse(os.path.exists(dns.DNS_SET_FILE))
 
 
 class SetFileProcessTest(unittest.TestCase):
@@ -376,7 +418,11 @@ class SetFileProcessTest(unittest.TestCase):
         proc.send_signal(signal.SIGUSR1)
         time.sleep(0.3)
         self.assertIsNone(proc.poll(), "SIGUSR1 до цикла событий завершил процесс")
-        w = threading.Thread(target=_write, args=(fifo, text))
+        proc.send_signal(signal.SIGHUP)
+        time.sleep(0.3)
+        self.assertIsNone(proc.poll(), "SIGHUP до цикла событий завершил процесс")
+        # после раннего SIGHUP настройки читаются снова (load) — уже из обычного файла на месте FIFO
+        w = threading.Thread(target=lambda: (_write(fifo, text), os.replace(real, fifo)))
         w.start()
         w.join(5)
         for _ in range(50):
@@ -391,8 +437,15 @@ class SetFileProcessTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertIn(f"add element ip awgr dom4 {{ {SITE} timeout", _read(log))
         os.unlink(os.path.join(d, "dns-set.json"))
+        # клиент держит соединение по TCP, ничего не спрашивая: выход ждал его закрытия до CLIENT_TCP_IDLE (10 с), панель
+        # через 5 с убивала процесс, и адреса не записывались (независимая проверка исправлений З)
+        idle = socket.create_connection(("127.0.0.1", port), 2)
+        self.addCleanup(idle.close)
+        time.sleep(0.3)
+        t0 = time.monotonic()
         proc.send_signal(signal.SIGTERM)
         proc.wait(5)
+        self.assertLess(time.monotonic() - t0, 3)
         self.assertIn(SITE, json.loads(_read(os.path.join(d, "dns-set.json")))["live"])
 
 

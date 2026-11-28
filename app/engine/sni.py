@@ -218,6 +218,7 @@ class SniMixin:
     def _sync_sni(self, t: system.Target, st: dict) -> int | None:
         """Держит sniproxy.py запущенным, пока в правилах есть списки доменов.
         → порт для nftables или None (правила по доменам сейчас не действуют)."""
+        self._sni_wait = False
         gp, cps = self._policies(st)
         up_nums = {u["num"] for u in self._up_list(st)}
         policies, client_map = nftgen.layout(gp, cps, up_nums, self.sticky_nums())
@@ -230,6 +231,10 @@ class SniMixin:
         if not la:
             self._stop_sni()
             self.sni_state = {"state": "error", "error": Msg("sni.no_addr", iface=t.iface)}
+            # у интерфейса сервера ещё нет адреса (сервер поднимается: перезапуск, смена порта, обновление своего
+            # контейнера) — посредник не упал, ему негде слушать: 80/443 и QUIC таких клиентов — в блок, как без панели
+            # (sni_wait). Иначе интерфейс поднимался бы с правилами без блока до следующего прохода (проверка З)
+            self._sni_wait = True
             return None
         listen, net = la
         if config.DRY_RUN:

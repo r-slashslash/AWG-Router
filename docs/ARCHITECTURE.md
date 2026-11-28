@@ -173,7 +173,9 @@ exits: the browser falls back to TCP, where the proxy gets the name) or "pass" t
 exit without that box rejects UDP 443 for everyone routed to it, not only for domain rules. The decision,
 "pass" included, goes into the conntrack mark for the rest of the connection. A ClientHello that doesn't come together in time
 and QUIC that isn't Initial are rejected; no listener (`bypass`) or no `nft_queue` in the kernel means QUIC is
-blocked for these clients, as before.
+blocked for these clients, as before. Where no panel runs the handler — the rules before the tunnels, the rules before
+the panel and the rules left when it stops — TCP 80/443 and UDP 443 of these clients are blocked
+(`nftgen.generate(sni_wait=True)`), so the sites of their domain rules never go by the address rules meanwhile.
 
 While DNS on the server is on, every DNS query of the clients goes to it: the ruleset has a `c_dns` chain (`nat`
 prerouting, `dstnat`) that redirects UDP and TCP port 53 from the clients' interface to any other address to
@@ -182,7 +184,7 @@ panel restarts names don't resolve rather than go another way.
 DNS on the server (`dnsproxy.py`) resolves names from domain rules through the rule's exit. With the DNS
 filter setting, only addresses that it returned for those names (the `dom4` set with timeouts, written by one nft
 transaction per batch that also renews the timeout of an address already there, refilled after every rebuild of the
-table) are redirected to the handler.
+table and kept over a restart in `data/dns-set.json`) are redirected to the handler.
 On the direct path only, when the shared servers don't answer (DoH/DoT is often cut in Russia, China and Iran), it
 asks the fallback DNS (`direct_fallback`: **Server → DNS → Fallback DNS for "Direct"**, `settings.fallback_dns_on` and
 `fallback_dns`; **Apply for …** fills in the country's DNS) and skips the shared servers for `DIRECT_RETRY`, then tries

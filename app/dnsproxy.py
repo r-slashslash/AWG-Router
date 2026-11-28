@@ -45,11 +45,13 @@ from __future__ import annotations
 import signal
 
 if __name__ == "__main__":
-    # SIGUSR1 (панель пересоздала таблицу — вернуть адреса набора) может прийти, пока процесс ещё загружается: по
-    # умолчанию сигнал завершил бы его, и DNS на сервере молчал бы до следующей попытки панели. До цикла событий он
-    # только запоминается, main делает resync (проверка З, З8)
+    # SIGUSR1 (панель пересоздала таблицу — вернуть адреса набора) и SIGHUP (новые настройки) могут прийти, пока процесс
+    # ещё загружается: по умолчанию сигнал завершил бы его, и DNS на сервере молчал бы до следующей попытки панели. До
+    # цикла событий они только запоминаются, main делает resync и load (проверка З, З8; как EARLY_HUP у sniproxy.py)
     _EARLY_USR1: list = []
+    _EARLY_HUP: list = []
     signal.signal(signal.SIGUSR1, lambda *_: _EARLY_USR1.append(1))
+    signal.signal(signal.SIGHUP, lambda *_: _EARLY_HUP.append(1))
 
 import asyncio
 import contextvars
@@ -63,6 +65,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
@@ -748,14 +751,19 @@ class Proxy:
         data = {"set": list(sig[0]) if sig[0] else None, "live": dict(self.live) if sig[0] else {}}
 
         def write():
+            # свой временный файл у каждой записи: запись в потоке и запись при остановке могут совпасть
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
             try:
-                tmp = f"{path}.tmp"
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, "w") as f:
                     json.dump(data, f)
                 os.replace(tmp, path)
             except OSError as e:
                 print(f"dnsproxy: {path}: {e}", flush=True)
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
         if now:
             write()
         else:
@@ -1628,12 +1636,20 @@ async def main(conf_path: str) -> None:
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
     print(f"dnsproxy: {listen}:{port}", flush=True)
+    if globals().get("_EARLY_HUP"):
+        proxy.load()            # SIGHUP, пришедший до цикла событий: настройки уже новые
     if proxy.live or globals().get("_EARLY_USR1"):
         proxy.resync()          # адреса с прошлого запуска (З8) или SIGUSR1, пришедший до цикла событий
     proxy.stats_loop()
     async with server:
         await stop.wait()
-    proxy.save_set(now=True)    # панель останавливается, перезапускается или обновляется: адреса — следующему запуску
+        # панель останавливается, перезапускается или обновляется: адреса — следующему запуску, сразу. Выход из async with
+        # ждёт закрытия соединений клиентов по TCP (Python 3.12.1+), простаивающее держится до CLIENT_TCP_IDLE (10 с), а
+        # панель ждёт 5 с и убивает процесс — запись после него не успевала (проверка исправлений З)
+        proxy.save_set(now=True)
+        close = getattr(server, "close_clients", None)      # Python 3.13+
+        if close:
+            close()
 
 
 if __name__ == "__main__":
