@@ -949,33 +949,95 @@ class DnsRedirectTest(unittest.TestCase):
 
 class HungExitTest(unittest.TestCase):
     """П27: завис amneziawg-go выхода (`awg show` не отвечает) — проход идёт, выход «stale», клиенты на резерве; раньше
-    каждый проход падал на TimeoutExpired и резерв не включался никогда."""
+    каждый проход падал на TimeoutExpired и резерв не включался никогда. З1 (проверка З): общий `awg show all dump`
+    завис из-за одного выхода — остальные спрашиваются по одному и работают; до исправления на резерв уходили все."""
 
-    def test_hung_awg_show(self):
-        from app import config
+    def engine(self, n: int):
         from app.engine import Engine
         from app.engine.common import UpRT
         e = Engine.__new__(Engine)
         e.health, e.events = {}, []
-        e.rt = {"u1": UpRT(1, "h", "k")}
-        e.rt["u1"].started = time.time() - 600
+        e.rt = {}
+        for i in range(1, n + 1):
+            e.rt[f"u{i}"] = UpRT(i, "h", "k")
+            e.rt[f"u{i}"].started = time.time() - 600
         e.event = lambda kind, msg: e.events.append(msg.key)
         e.parsed = lambda u: mock.Mock(kind="awg", rekey_after=120)
         e._fake = None
-        calls = []
+        st = {"upstreams": [{"id": f"u{i}", "num": i, "name": f"E{i}", "enabled": True, "fallback": "direct"}
+                            for i in range(1, n + 1)]}
+        return e, st
 
+    def target(self, hung: set[str], calls: list, sleep: bool = False):
+        """Цель, у которой общий ответ висит, а из туннелей висят `hung`; остальные — со свежим рукопожатием."""
         def ns(cmd, **kw):
-            calls.append(cmd)
+            calls.append((cmd, kw.get("timeout")))
             if cmd[:2] == ["awg", "show"]:
-                raise subprocess.TimeoutExpired(cmd, 10)
+                if cmd[2] == "all" or cmd[2] in hung:
+                    if sleep:
+                        time.sleep(kw["timeout"])           # как настоящий subprocess.run: ждёт весь срок
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                hs = int(time.time()) - 5
+                return subprocess.CompletedProcess(cmd, 0, f"priv\tpub\t51820\toff\nPK\t(none)\t198.51.100.1:51820"
+                                                           f"\t0.0.0.0/0\t{hs}\t100\t200\t25\n", "")
             return subprocess.CompletedProcess(cmd, 0, "", "")
         t = mock.Mock(key="k")
         t.ns.side_effect = ns
-        st = {"upstreams": [{"id": "u1", "num": 1, "name": "NL", "enabled": True, "fallback": "direct"}]}
+        return t
+
+    def test_hung_awg_show(self):
+        from app import config
+        e, st = self.engine(1)
+        calls = []
         with mock.patch.object(config, "DRY_RUN", False):
-            e._update_health(t, st)
+            e._update_health(self.target({"awgr1"}, calls), st)
         self.assertEqual(e.health["u1"]["state"], "stale")
-        self.assertEqual(sum(1 for c in calls if c[:2] == ["awg", "show"]), 1)   # не 10 с на каждый выход
+        shows = [c for c, _ in calls if c[:2] == ["awg", "show"]]
+        self.assertEqual(shows, [["awg", "show", "all", "dump"], ["awg", "show", "awgr1", "dump"]])
+
+    def test_one_hung_exit_does_not_take_the_others(self):
+        """З1: два выхода, общий ответ висит, туннель 1 висит, туннель 2 отвечает → выход 2 работает, выход 1 на резерве."""
+        from app import config
+        e, st = self.engine(2)
+        calls = []
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._update_health(self.target({"awgr1"}, calls), st)
+        self.assertEqual(e.health["u1"]["state"], "stale")
+        self.assertEqual(e.health["u2"]["state"], "up")
+        self.assertTrue(e.health["u2"]["healthy"])
+        from app.engine import tunnels
+        each = [kw for c, kw in calls if c[:2] == ["awg", "show"] and c[2] != "all"]
+        self.assertEqual(each, [tunnels.AWG_EACH_SECS] * 2)        # по одному — коротким сроком, не 10 с
+
+    def test_hung_tunnels_asked_at_once(self):
+        """Зависших несколько — проход не растягивается: туннели спрашиваются одновременно, с общим сроком."""
+        from app import config
+        from app.engine import tunnels
+        e, st = self.engine(4)
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(tunnels, "AWG_EACH_SECS", 0.4):
+            t = self.target({"awgr1", "awgr2", "awgr3"}, [], sleep=True)
+            e._awg_each_until = time.time() + 60          # общий ответ завис раньше: сразу по одному
+            t0 = time.monotonic()
+            e._update_health(t, st)
+            took = time.monotonic() - t0
+        self.assertLess(took, 1.0)                           # по очереди — 1,2 с и больше
+        self.assertEqual([e.health[f"u{i}"]["state"] for i in range(1, 5)], ["stale"] * 3 + ["up"])
+
+    def test_after_a_hang_the_pass_asks_one_by_one_for_a_while(self):
+        """После зависшего общего ответа проходы не ждут его 10 с снова, пока не пройдёт AWG_ALL_RETRY без зависших."""
+        from app import config
+        e, st = self.engine(2)
+        calls = []
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._update_health(self.target({"awgr1"}, calls), st)
+            calls.clear()
+            e._update_health(self.target({"awgr1"}, calls), st)
+            self.assertNotIn(["awg", "show", "all", "dump"], [c for c, _ in calls])
+            self.assertEqual(e.health["u2"]["state"], "up")
+            e._awg_each_until = time.time() - 1          # выход отвис, срок прошёл — снова общий ответ
+            calls.clear()
+            e._update_health(self.target(set(), calls), st)
+        self.assertIn(["awg", "show", "all", "dump"], [c for c, _ in calls])
 
 
 class AddressFixTest(unittest.TestCase):
@@ -1632,9 +1694,17 @@ class PerfFixTest(unittest.TestCase):
         self.assertEqual(len({r for s, r in got if s in pass_st}), 1)       # один и тот же результат: посчитан раз
 
     def test_hold_rules_not_from_the_pass(self):
-        """Правила «до панели» (выход → блок) не берутся из запомненных политик прохода."""
+        """Правила «до панели» (выход → блок) не берутся из запомненных политик прохода. Сравнивается содержимое (З3
+        проверки З): запомненное возвращается другим кортежем, и прежнее «не тот же объект» проходило и со сломанной
+        защитой."""
         import threading
         st = self.p.store.snapshot()
+        u = {"id": "uz3", "num": 9, "name": "z3", "enabled": True, "fallback": "direct", "config": ""}
+        st["upstreams"] = [*st["upstreams"], u]
+        st["routing"] = {**st["routing"], "default": "up:uz3", "rules": []}
+        health = dict(self.e.health)
+        self.e.health["uz3"] = {"state": "up", "healthy": True}
+        self.addCleanup(setattr, self.e, "health", health)
         self.e._pol_memo = {"st": st, "tid": threading.get_ident(), "v": {}}
         self.addCleanup(setattr, self.e, "_pol_memo", None)
         normal = self.e._policies(st)
@@ -1643,7 +1713,9 @@ class PerfFixTest(unittest.TestCase):
             held = self.e._policies(st)
         finally:
             self.e._holding = None
-        self.assertIsNot(held, normal)
+        self.assertEqual(normal[0]["default"], 9)               # в проходе — сам выход
+        self.assertEqual(held[0]["default"], "block")           # до панели — блок, не запомненное из прохода
+        self.assertNotEqual(held[0], normal[0])
 
     def test_speeds_only_for_clients_tab(self):
         from app.api import state as api_state

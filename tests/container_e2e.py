@@ -39,8 +39,10 @@ def sh(*cmd, check=True, **kw):
 
 
 def hold_rules() -> str:
-    """Правила «до панели», как их собирает панель (build_ruleset(hold=True)): выход 1 ещё без туннеля → блок."""
-    return nftgen.generate("awg0", {}, [], {"rules": [], "default": 1, "domain": []}, {}, None)
+    """Правила «до панели», как их собирает панель (build_ruleset(hold=True)): выход 1 ещё без туннеля → блок; правило
+    по доменам — 80/443 и QUIC в блок (З2): строки должен принять nft образа сервера."""
+    return nftgen.generate("awg0", {}, [], {"rules": [], "default": 1, "domain": [(["yt"], "direct")]}, {}, None,
+                           sni_wait=True)
 
 
 def run_container(data: str) -> None:
@@ -263,6 +265,8 @@ def main():
                         (table.stderr or table.stdout)[-300:]))
         results.append(("в правилах выход без туннеля — блок", "meta mark set" in table.stdout and "reject" in table.stdout,
                         table.stdout[-300:]))
+        results.append(("в правилах «до панели» 80/443 клиентов с правилами по доменам — блок (З2)",
+                        "tcp dport { 80, 443 } goto o_block" in table.stdout, table.stdout[-300:]))
         t0 = time.time()
         while NAME not in seen and time.time() - t0 < 10:
             time.sleep(0.2)

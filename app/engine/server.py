@@ -194,7 +194,8 @@ class ServerMixin:
         try:
             path = os.path.join(RUN_DIR, "ruleset.nft")
             with open(path, "w") as f:
-                f.write(self.build_ruleset(t, st, None))
+                # посредник запустится дальше в проходе: до этого сайты из правил по доменам — в блок, а не мимо (З2)
+                f.write(self.build_ruleset(t, st, None, sni_wait=True))
             t.ns(["nft", "-f", path], timeout=60)
         except Exception as e:  # noqa: BLE001  — обычное применение в конце прохода скажет об ошибке само
             log.warning("rules before tunnels: %s", e)

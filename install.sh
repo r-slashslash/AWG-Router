@@ -89,6 +89,17 @@ fetch_code() {
   local rc=$?; rm -rf "$tmp"; return $rc
 }
 
+# An update to a release older than 1.25.0 on ARM (a rollback): that release has no AmneziaWG server image for ARM, so
+# its installer says the new AmneziaWG container did not come up and starts the current one again. Say so first.
+rollback_note() {
+  local v
+  case "$(uname -m)" in aarch64|arm64) ;; *) return 0 ;; esac
+  v="$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$1/app/version.py" 2>/dev/null | head -1)"
+  [ -n "$v" ] && [ "$v" != 1.25.0 ] && [ "$(printf '%s\n1.25.0\n' "$v" | sort -V | head -1)" = "$v" ] || return 0
+  echo "Note: AWG Router $v has no AmneziaWG server image for ARM. If it says the new AmneziaWG container did not come up"
+  echo "and the old one is running again, that is expected: the server keeps working in its current container."
+}
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
@@ -105,6 +116,7 @@ fetch_code() {
     [ -f "$_target/docker-compose.yml" ] || _target="$INSTALL_DIR"
     echo "Downloading AWG Router from github.com/$REPO into $_target …"
     fetch_code "$_target" || exit 1
+    [ "$_update" = 1 ] && rollback_note "$_target"
     _args=()
     for a in "$@"; do [ "$a" = "--update" ] || _args+=("$a"); done
     # curl | bash: read the rest of this script off the pipe first, or curl ends the install with
@@ -525,7 +537,13 @@ uninstall() {
   fi
   cd "$DIR" || exit 1
   docker compose down >/dev/null 2>&1
-  docker compose run --rm --no-deps awg-router python3 -m app.uninstall
+  # The panel takes its rules off the AWG server itself. Without its image (an earlier uninstall removed it, after this
+  # same step) compose would build the whole panel here just for that.
+  if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    docker compose run --rm --no-deps awg-router python3 -m app.uninstall
+  else
+    ok "The panel image is gone: an earlier uninstall already took the panel's rules off the server"
+  fi
   # rules the AWG server applies at start until the panel takes over — without the panel they would stay
   rm -f "$SRV_DATA"/awgr-hold-*.nft "$SRV_DATA"/awgr-hold6-*.nft \
     "$(dirname "$HOSTCONF")"/awgr-hold-*.nft "$(dirname "$HOSTCONF")"/awgr-hold6-*.nft 2>/dev/null

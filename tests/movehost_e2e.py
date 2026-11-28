@@ -57,7 +57,9 @@ def hold_checks():
     out.append(("в службе есть ExecStartPre с правилами «до панели»", "ExecStartPre=-" in unit and "awgr-hold" in unit, ""))
     hold = os.path.join(config.HOST_AWG_DIR, system.HOLD_NAME.format(iface="awg0"))
     with open(hold, "w") as f:
-        f.write(nftgen.generate("awg0", {}, [], {"rules": [], "default": 1, "domain": []}, {}, None))
+        # с правилом по доменам (З2: 80/443 и QUIC в блок) — строки должен принять nft хоста
+        f.write(nftgen.generate("awg0", {}, [], {"rules": [], "default": 1, "domain": [(["yt"], "direct")]}, {}, None,
+                                sni_wait=True))
     try:
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)       # как после перезагрузки
         sh("systemctl", "restart", "awg-quick@awg0", check=False)

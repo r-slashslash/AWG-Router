@@ -723,17 +723,20 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # DNS клиентов перенаправлен на DNS на сервере (П5): пока панели нет, имена не разрешаются, но и мимо
                 # выходов не уходят; с «Вернуть всё напрямую» (teardown выше) перенаправления нет
                 self._stop_dns()
-                if self.sni:
+                had = self.sni is not None
+                if had:
                     self._stop_sni()
-                    t = self.target
-                    if t:
-                        # без sniproxy.py перенаправление в него оборвало бы HTTPS у клиентов с
-                        # правилами по доменам: оставляем только правила по адресам (с галочкой
-                        # routing.strict у этих клиентов — блок до запуска панели)
-                        try:
+                t = self.target
+                if t and t.exists and not config.DRY_RUN:
+                    # без sniproxy.py: у клиентов с правилами по доменам TCP 80/443 и QUIC — в блок, пока панели нет,
+                    # а не по правилам по адресам (с «Напрямую» сайты из правила шли бы с адреса сервера, З2); с
+                    # галочкой routing.strict — весь их трафик. И когда посредник упал до остановки: применённые
+                    # правила тогда без него, и правила по доменам не действовали бы всё время, пока панели нет
+                    try:
+                        if had or self.domain_rules_on(st):
                             p = os.path.join(RUN_DIR, "ruleset.nft")
                             with open(p, "w") as f:
-                                f.write(self.build_ruleset(t, st, None))
+                                f.write(self.build_ruleset(t, st, None, sni_wait=True))
                             t.ns(["nft", "-f", p], check=False, timeout=60)
-                        except Exception:  # noqa: BLE001
-                            log.exception("ruleset without sniproxy")
+                    except Exception:  # noqa: BLE001
+                        log.exception("ruleset without sniproxy")

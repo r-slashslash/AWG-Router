@@ -236,8 +236,24 @@ it grows, so every user-visible change gets a new version.
   address** blocks until the address path is up after a restart (П12, П17); a new server network without the panel's
   table gets a closed forward chain if the rules fail (П14); the cloud service address `100.100.100.200` (Alibaba) is
   closed like `169.254.0.0/16` (П33); the exit NAT runs at `srcnat - 1` (П49); address guards skip `lo` (П48); a port
-  change keeps `GwPriority` of address networks (П42); a hung `awg show` marks AWG exits stale instead of failing every
-  pass (П27); a working address is checked again soon after the system network restarts (П29).
+  change keeps `GwPriority` of address networks (П42); a hung `awg show` no longer fails every pass: `awg show all dump`
+  without an answer in 10 s asks each AWG tunnel on its own, all at once with a 2 s limit, and only the hung exit is stale
+  (П27, З1 of the check of the fixes); a working address is checked again soon after the system network restarts (П29).
+- **Fixes from the check of the audit fixes** (leaks, install, update, rollback; З). While the panel isn't running,
+  domain rules no longer let their sites out by the address rules and Default (with Direct — from the server's address;
+  so since 1.21.0, З2): the rules before the tunnels (`_hold_rules`), the "before the panel" file and the ruleset left
+  when the panel stops put TCP 80/443 and UDP 443 of clients with domain rules into the block
+  (`nftgen.generate(sni_wait=True)`; all of them, not only `@dom4`: the set of a new table is empty). The stop ruleset is
+  also written when the handler had died before the stop; a handler that dies while the panel runs is handled as
+  before. With **Domain rules only for addresses from this DNS's answers**, `dnsproxy.py` keeps the live addresses of
+  its set in `data/dns-set.json` (every 60 s when they changed, and on SIGTERM) and puts them back at start: devices use
+  an address from their cache for up to `SET_MIN` without asking again, and after a restart, an update or a reboot
+  connections to such sites went past the handler (З8). A SIGUSR1 that comes while `dnsproxy.py` is still loading no
+  longer ends it. The address network is compared with the container's default route by its exact gateway
+  (`172.80.0.1` matched a route via `172.80.0.17`, З5). `awg-router update` to a release older than 1.25.0 on ARM says
+  first that the old installer's "did not come up … running again" is expected there (З6). Uninstall without the panel
+  image (an earlier uninstall removed it) no longer builds the panel just to run `app.uninstall` (`install.sh`,
+  `tests/e2e/cleanup.sh`, З9).
 - **DNS fixes**: DoH and DoT sockets use `TCP_NODELAY` (40–150 ms less per query, П3); at most 32 TCP connections per
   client and an idle timeout (П43); DoH bodies over 64 KB, more than 100 control frames or a bad PING are refused (П44);
   an HTTP/3 connection is replaced after 1000 queries (memory, П45); a service name keeps one address (`min`), so the

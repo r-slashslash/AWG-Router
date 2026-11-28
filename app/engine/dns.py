@@ -16,6 +16,7 @@ from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_l
 DNSPROXY = os.path.join(APP_DIR, "dnsproxy.py")
 DNS_CONF = os.path.join(RUN_DIR, "dns.json")
 DNS_STATS = os.path.join(RUN_DIR, "dns-stats.json")
+DNS_SET_FILE = os.path.join(config.DATA_DIR, "dns-set.json")   # адреса набора фильтра по DNS для следующего запуска
 # адреса имён шифрованного своего и запасного DNS (dns.google): разбирает панель в своей сети, заново — раз в
 # NAME_EVERY, не разобралось — через NAME_RETRY (прежний адрес остаётся)
 NAME_EVERY, NAME_RETRY = 600.0, 60.0
@@ -214,7 +215,9 @@ class DnsMixin:
                # настроек не отвечают — имена клиентов, которые идут напрямую (и «Напрямую — адрес», его метки —
                # addr_marks), спрашиваются у него тем же путём
                "direct_fallback": self.dns_fallback(st),
-               "addr_marks": [nftgen.ADDR_LO, nftgen.ADDR_HI]}
+               "addr_marks": [nftgen.ADDR_LO, nftgen.ADDR_HI],
+               # живые адреса «фильтра по DNS» переживают перезапуск и обновление панели (папка данных, З8)
+               "set_file": DNS_SET_FILE}
         mt = {p: os.path.getmtime(p) if os.path.exists(p) else 0 for p in dom["lists"].values()}
         h = _sha(json.dumps([cfg, mt], sort_keys=True))
         key = f"{t.key}|{listen}"

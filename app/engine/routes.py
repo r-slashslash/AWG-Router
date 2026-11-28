@@ -425,11 +425,14 @@ class RoutesMixin:
         return ups
 
     def build_ruleset(self, t: system.Target, st: dict, sniff_port: int | None = None, quic: bool = False,
-                      hold: bool = False) -> str:
+                      hold: bool = False, sni_wait: bool = False) -> str:
         """quic — первые пакеты QUIC клиентов с правилами по доменам в очередь sniproxy.py (если
         ядро это умеет — иначе QUIC у них блокируется, как раньше). hold — как будто ни одного туннеля
         ещё нет (правила «до панели», _save_hold): трафик на выходы — в блок, «напрямую» — напрямую. Правила «до
-        панели» — без меток учёта по правилам: их ставит nft самого сервера, а ядро и nft там могут их не знать."""
+        панели» — без меток учёта по правилам: их ставит nft самого сервера, а ядро и nft там могут их не знать.
+        sni_wait (и hold) — посредника нет, потому что нет панели: правила до туннелей (_hold_rules), остановка
+        панели (shutdown); у клиентов с правилами по доменам TCP 80/443 и QUIC — в блок (З2). Посредник, который упал
+        при работающей панели (_sync_sni → None), — не здесь: там правила по доменам не действуют, как раньше."""
         labels = self.labels_on() and not hold
         gp, cps = self._policies(st, labels)
         used = {lid for p in [gp, *cps.values()] for l, _ in p["rules"] for lid in l}
@@ -441,7 +444,7 @@ class RoutesMixin:
                                limits=self.limit_rates(st) if labels else None,
                                # правила «до панели» — без путей адресов: после перезагрузки их ip rule ещё нет
                                addrs=None if hold else (getattr(self, "_addr_live", None) or {}),
-                               dns_to=self.dns_redirect(t, st))
+                               dns_to=self.dns_redirect(t, st), sni_wait=sniff_port is None and (hold or sni_wait))
 
     def dns_redirect(self, t: system.Target, st: dict) -> str | None:
         """Куда перенаправлять DNS клиентов (П5): адрес сервера в туннеле, пока включён «DNS на сервере», — и когда
@@ -469,6 +472,10 @@ class RoutesMixin:
         правилами по доменам, а посредника нет."""
         if sniff is not None or not self.strict(st):
             return False
+        return self.domain_rules_on(st)
+
+    def domain_rules_on(self, st: dict) -> bool:
+        """Есть клиенты, у которых правила по доменам что-то меняют (им нужен посредник)."""
         gp, cps = self._policies(st)
         return any(p.get("domain") for p in [gp, *cps.values()])
 

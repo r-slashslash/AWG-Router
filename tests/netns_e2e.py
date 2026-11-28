@@ -25,10 +25,19 @@ from app import config, nftgen, web  # noqa: E402
 NS = ["cli", "amz", "inet", "up1"]
 TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "metadata": "169.254.169.254"}
 SERVER = r"""
-import socket,sys
-s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("0.0.0.0",80)); s.listen(16)
-while True:
-    c,a=s.accept(); c.sendall((sys.argv[1]+" from "+a[0]).encode()); c.close()
+import socket,sys,threading
+def tcp(port):
+    s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("0.0.0.0",port)); s.listen(16)
+    while True:
+        c,a=s.accept(); c.sendall((sys.argv[1]+" from "+a[0]).encode()); c.close()
+def udp(addr):
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind((addr,443))
+    while True:
+        d,a=s.recvfrom(512); s.sendto((sys.argv[1]+" from "+a[0]).encode(),a)
+threading.Thread(target=tcp,args=(443,),daemon=True).start()
+for addr in sys.argv[2:]:
+    threading.Thread(target=udp,args=(addr,),daemon=True).start()
+tcp(80)
 """
 # DNS (UDP и TCP 53): отвечает своим именем и адресом спросившего — видно, кто ответил (П5 полной проверки 1.25.0)
 # UDP — на самом адресе сайта: сокет на 0.0.0.0 ответил бы с адреса интерфейса (172.20.0.1), и ответ не нашёл бы
@@ -96,10 +105,14 @@ print(json.dumps(out))
 """
 CLIENT = r"""
 import socket,sys
-s=socket.socket(); s.settimeout(2)
+port = int(sys.argv[3]) if len(sys.argv) > 3 else 80
+udp = len(sys.argv) > 4
+s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM); s.settimeout(2)
 if len(sys.argv) > 2: s.bind((sys.argv[2], 0))
 try:
-    s.connect((sys.argv[1],80)); print(s.recv(100).decode())
+    s.connect((sys.argv[1],port))
+    if udp: s.send(b"q")
+    print(s.recv(100).decode())
 except OSError as e: print("FAIL", type(e).__name__, e.errno)
 """
 
@@ -170,8 +183,9 @@ def setup():
                "  oifname \"eth0\" ip saddr 10.8.1.0/24 masquerade\n }\n}\n")
     procs = []
     for ns, name in (("inet", "DIRECT"), ("up1", "UP1")):
+        # UDP 443 — на самих адресах сайтов (как DNS ниже): ответ с адреса интерфейса conntrack сервера не узнал бы
         procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--",
-                                       sys.executable, "-c", SERVER, name]))
+                                       sys.executable, "-c", SERVER, name, *TARGETS.values()]))
     for ns, name, addr in (("inet", "DNS-INET", "8.8.8.8"), ("up1", "DNS-UP1", "8.8.8.8"), ("amz", "DNS-PANEL", "10.8.1.1")):
         procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--",
                                        sys.executable, "-c", DNS_SERVER, name, addr]))
@@ -186,13 +200,13 @@ def nft(ns, text):
     assert p.returncode == 0, p.stderr
 
 
-def panel_apply(global_policy, clients, upstream_alive=True, labels=False, balance=frozenset(), dns_to=None):
+def panel_apply(global_policy, clients, upstream_alive=True, labels=False, balance=frozenset(), dns_to=None, **kw):
     """То, что делает engine.reconcile() внутри контейнера Amnezia. labels — учёт трафика по правилам (1.24.0)."""
     for k in ("all", "default", "awgr1"):
         sysctl("amz", f"net.ipv4.conf.{k}.rp_filter", 2)
     ups = [{"num": 1, "snat": "10.8.1.3", "mtu": 1280}] if upstream_alive else []
     nft("amz", nftgen.generate("awg0", {"ru": ["77.88.0.0/18", "5.3.0.0/16"]}, ups,
-                               global_policy, clients, balance, labels=labels, dns_to=dns_to))
+                               global_policy, clients, None, balance, labels=labels, dns_to=dns_to, **kw))
     with NetNS("amz") as ip:
         table = config.TABLE_BASE + 1
         if not ip.get_rules(priority=config.RULE_PRIO_BASE + 1):
@@ -226,8 +240,9 @@ def check(label, ok):
     return ok
 
 
-def probe(target, src="10.8.1.2"):
-    return sh("cli", sys.executable, "-c", CLIENT, TARGETS[target], src, timeout=10).stdout.strip()
+def probe(target, src="10.8.1.2", port=80, udp=False):
+    return sh("cli", sys.executable, "-c", CLIENT, TARGETS[target], src, str(port), *(["udp"] if udp else []),
+              timeout=10).stdout.strip()
 
 
 def expect_dns(label, kind, dst, want):
@@ -237,11 +252,45 @@ def expect_dns(label, kind, dst, want):
     return ok
 
 
-def expect(label, target, want, src="10.8.1.2"):
-    got = probe(target, src)
+def expect(label, target, want, src="10.8.1.2", port=80, udp=False):
+    got = probe(target, src, port, udp)
     ok = got.startswith(want)
     print(f"{'OK ' if ok else 'BAD'} {label:58} {target:8} → {got}")
     return ok
+
+
+def web_without_handler():
+    """З2 проверки З: посредника нет, потому что нет панели (правила до туннелей, «до панели», остановка панели). У
+    клиента с правилом по доменам через выход («По умолчанию» — напрямую) TCP 80/443 и QUIC — отказ сразу, в основной
+    интерфейс не уходит ни пакета; остальной его трафик и клиент без правил по доменам — как раньше. Код до З2: сайт
+    из правила ответил бы напрямую (DIRECT)."""
+    res = []
+    nft("amz", "table ip z2 {\n chain p {\n  type filter hook postrouting priority 0; policy accept;\n"
+               '  oifname "eth0" ip saddr 10.8.1.2 tcp dport { 80, 443 } counter\n'
+               '  oifname "eth0" ip saddr 10.8.1.2 udp dport 443 counter\n }\n}\n')
+    dg = {"rules": [], "default": "direct", "domain": [(["yt"], 1)]}
+    for dom in (False, True):
+        how = " (фильтр по DNS)" if dom else ""
+        panel_apply(dg, {"10.8.1.3": {"rules": [], "default": "direct"}}, sni_wait=True, dom_filter=dom)
+        res += [expect(f"без посредника{how}: TCP 80 клиента с правилом по доменам — отказ", "foreign", "FAIL OSError 113"),
+                expect(f"без посредника{how}: TCP 443 — отказ", "foreign", "FAIL OSError 113", port=443),
+                expect(f"без посредника{how}: QUIC (UDP 443) — не отвечает", "foreign", "FAIL", port=443, udp=True),
+                expect_dns(f"без посредника{how}: остальное (DNS) — как раньше, напрямую", "udp", "8.8.8.8",
+                           "DNS-INET from 172.20.0.2"),
+                expect(f"без посредника{how}: клиент без правил по доменам — TCP 80 напрямую", "foreign", "DIRECT",
+                       src="10.8.1.3"),
+                expect(f"без посредника{how}: клиент без правил по доменам — TCP 443 напрямую", "foreign", "DIRECT",
+                       src="10.8.1.3", port=443)]
+    p = sh("amz", "nft", "-j", "list", "table", "ip", "z2")
+    pk = [r["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+          for r in (x.get("rule", {}).get("expr") or []) if "counter" in r]
+    res.append(check(f"без посредника: в основной интерфейс от клиента с правилом по доменам — 0 пакетов ({pk})",
+                     pk == [0, 0]))
+    assert sh("amz", "nft", "delete", "table", "ip", "z2").returncode == 0
+    # прежнее поведение — посредник упал при работающей панели (sni_wait нет): правила по доменам не действуют
+    panel_apply(dg, {})
+    res.append(expect("посредник упал при работающей панели: как раньше — по «По умолчанию»", "foreign", "DIRECT"))
+    return res
 
 
 def panel_dual_stack():
@@ -459,6 +508,7 @@ def main():
         panel_apply({"rules": [(["ru"], "direct")], "default": "direct"}, {})
         results += [expect_dns("DNS на сервере выключен: напрямую, как раньше", "udp", "8.8.8.8",
                                "DNS-INET from 172.20.0.2")]
+        results += web_without_handler()
         results += dns_fallback()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет
         panel_apply(g, {})

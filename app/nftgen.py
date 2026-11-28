@@ -268,7 +268,7 @@ EXIT_MASK = 0xFFFFFF00
 
 
 def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = False,
-                  outs=None, dom: bool = False, quic: bool = False, labels: bool = False) -> str:
+                  outs=None, dom: bool = False, quic: bool = False, labels: bool = False, web_block: bool = False) -> str:
     """Цепочка политики. sniff — у политики есть правила по доменам: её TCP 80/443 идёт в
     sniproxy.py, а QUIC (UDP 443) блокируется — кроме пакетов, которые разобрала по имени очередь
     (quic: метка «пропустить» — дальше обычные правила; остальные решения цепочка c_prerouting
@@ -277,11 +277,18 @@ def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = Fa
     outs — свои цепочки выходов (для q_* в hook output).
     labels — учёт по правилам: совпавшее правило ставит соединению метку conntrack со своим номером в политике
     (policy["slots"]), «По умолчанию» — RULE_DEFAULT_SLOT; по ним считает таблица racct_ruleset. У правила с
-    ограничением скорости (policy["lims"]) — ещё метки RULE_LIM_BASE + номер ограничения и RULE_LIM_ANY."""
+    ограничением скорости (policy["lims"]) — ещё метки RULE_LIM_BASE + номер ограничения и RULE_LIM_ANY.
+    web_block — посредника нет, потому что панели нет или она его ещё не запустила (generate: sni_wait): TCP 80/443 и
+    QUIC — в блок, а не по правилам по адресам и «По умолчанию» (З2)."""
     oc = outs or out_chain
     slots = policy.get("slots") if labels else None
     lims = (policy.get("lims") or ()) if labels else ()
     lines = [f"\tchain {name} {{"]
+    if web_block:
+        # все, не только новые и не только адреса из DOM_SET: набор в новой таблице пуст, а устройства ходят по адресам
+        # из своего кэша — сайт из правила ушёл бы по правилам по адресам, с «Напрямую» — с адреса сервера
+        lines.append(f"\t\ttcp dport {{ 80, 443 }} goto {oc('block')}")
+        lines.append(f"\t\tudp dport 443 goto {oc('block')}")
     if sniff:
         pre = f"ip daddr @{DOM_SET} " if dom else ""
         skip = f"meta mark != {config.QUIC_PASS_MARK:#x} " if quic else ""
@@ -441,9 +448,12 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
              balance: set[int] | frozenset = frozenset(), dom_filter: bool = False,
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
-             dns_to: str | None = None) -> str:
+             dns_to: str | None = None, sni_wait: bool = False) -> str:
     """sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
+    sni_wait — посредника нет, потому что нет панели (правила до туннелей, «до панели», при остановке): у клиентов с
+    правилами по доменам TCP 80/443 и QUIC — в блок (сайты в это время не открываются, но и мимо выхода не идут, З2);
+    остальной их трафик — по правилам по адресам и «По умолчанию». strict важнее (весь их трафик — в блок).
     balance — номера рабочих выходов балансировки: соединение, записанное в conntrack на один из них,
     остаётся на нём (цепочки ob_u*, выход Sticky в политике).
     dom_filter — перехватывать только адреса из набора DOM_SET (его наполняет dnsproxy.py).
@@ -521,7 +531,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
             out.append(f"\tchain {name} {{\n\t\tgoto o_block\n\t}}")
             continue
         out.append(_policy_chain(name, policies[name], available, name in marks, dom=dom_filter, quic=quic,
-                                 labels=labels))
+                                 labels=labels,
+                                 web_block=sni_wait and not sniff_port and bool(policies[name].get("domain"))))
     if quic:
         # вердикт QUIC с номером правила (биты QUIC_SLOT_MASK; их ставит sniproxy.py, только когда этот набор уже
         # стоит) — метка соединения для учёта; биты снимаются всегда: с ними метка выхода не совпала бы с ip rule

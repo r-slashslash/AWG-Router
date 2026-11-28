@@ -646,7 +646,9 @@ class AddrsMixin:
                     info = system.docker_get(f"/containers/{t.name}/json") or {}
                     attached = ((info.get("NetworkSettings") or {}).get("Networks") or {})
                 ep = attached.get(name) or {}
-                if ep.get("Gateway") and f"/{ep['Gateway']}" in self._ct_default(t).split(",")[0]:
+                # шлюз первого маршрута — точным сравнением: подстрокой шлюз 172.80.0.1 «находился» в маршруте через
+                # 172.80.0.17 (свои пулы Docker меньше /24), и рабочая сеть адреса отключалась (З5)
+                if ep.get("Gateway") and self._ct_default(t).split(",")[0].split("/", 1)[-1] == ep["Gateway"]:
                     # маршрут по умолчанию контейнера уже в сети адреса (смена порта без GwPriority, старый Docker после
                     # перезапуска): весь «Напрямую» шёл бы с этого адреса — отключить сеть (П42)
                     self._net_drop(t, name, True)

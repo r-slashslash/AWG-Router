@@ -7,8 +7,12 @@ DIR=/opt/awg-router
 
 if [ -f "$DIR/docker-compose.yml" ] && command -v docker >/dev/null; then
   (cd "$DIR" && docker compose down --remove-orphans) || true
-  # правила маршрутизации панели на сервере AWG — так же, как `awg-router uninstall`
-  (cd "$DIR" && timeout 120 docker compose run --rm --no-deps -T awg-router python3 -m app.uninstall) || true
+  # правила маршрутизации панели на сервере AWG — так же, как `awg-router uninstall`. Только если образ панели есть:
+  # после `awg-router uninstall` с оставленным сервером его нет, и compose собрал бы панель на месте (0,6 ГБ кэша
+  # сборки на VPS за два прогона, З9 проверки З), а правила уже убрало то удаление
+  if docker image inspect awg-router:latest >/dev/null 2>&1; then
+    (cd "$DIR" && timeout 120 docker compose run --rm --no-deps -T awg-router python3 -m app.uninstall) || true
+  fi
 fi
 if command -v docker >/dev/null; then
   for c in $(docker ps -aq --filter name='^awg-router$' --filter name='^amnezia-awg2' 2>/dev/null); do

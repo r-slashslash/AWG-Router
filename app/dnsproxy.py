@@ -33,12 +33,23 @@ TLS-соединения держатся открытыми (пул на пар
 Правило «блок» и выход, который сейчас не работает, — обычным путём клиента. Если задан набор
 nftables (dom.set), адреса A из ответа на такое имя добавляются в него на срок TTL, но не меньше
 SET_MIN: с ним панель перехватывает только соединения к этим адресам (режим «фильтр по DNS»).
-Набор пересоздаётся вместе с таблицей панели — по SIGUSR1 все живые адреса добавляются заново.
+Набор пересоздаётся вместе с таблицей панели — по SIGUSR1 все живые адреса добавляются заново. Живые адреса
+переживают и перезапуск панели (cfg set_file, раз в SET_SAVE_EVERY и при остановке): устройства ходят по адресам из
+своего кэша, не спрашивая имя снова (проверка З, З8).
 
 SIGHUP — перечитать настройки. Счётчики — в файл stats раз в 15 секунд (по свежести файла
 панель видит, что процесс не завис).
 """
 from __future__ import annotations
+
+import signal
+
+if __name__ == "__main__":
+    # SIGUSR1 (панель пересоздала таблицу — вернуть адреса набора) может прийти, пока процесс ещё загружается: по
+    # умолчанию сигнал завершил бы его, и DNS на сервере молчал бы до следующей попытки панели. До цикла событий он
+    # только запоминается, main делает resync (проверка З, З8)
+    _EARLY_USR1: list = []
+    signal.signal(signal.SIGUSR1, lambda *_: _EARLY_USR1.append(1))
 
 import asyncio
 import contextvars
@@ -47,7 +58,6 @@ import json
 import os
 import resource
 import secrets
-import signal
 import socket
 import ssl
 import struct
@@ -139,6 +149,7 @@ SET_FLUSH = 0.05
 # (счётчик set_late в stats).
 SET_WAIT = 1.0
 SET_LIVE_MAX = 200000       # живых адресов в памяти для повторного добавления; больше — старые забываются
+SET_SAVE_EVERY = 60         # с: живые адреса набора — в файл (cfg set_file) не чаще, если изменились; при остановке — сразу
 SET_TX_MIN = 1000           # адресов в транзакции nft, если он отказал по размеру (_nft_add); меньше не делим
 _set_tx = [0]               # предел адресов в одной транзакции nft: 0 — нет; ставит отказ nft по размеру
 
@@ -569,6 +580,9 @@ class Proxy:
         self.joins: dict[asyncio.Future, Asking] = {}    # общая задача → её запрос (ждущие, места, вторая попытка)
         self.followers = 0                               # ждущих сверх первого у всех вместе (Е3)
         self.load()
+        self._set_saved: tuple | None = None             # что записано в set_file (save_set)
+        self._set_save_at = time.monotonic()
+        self.restore_set()
 
     def load(self) -> None:
         with open(self.conf_path) as f:
@@ -683,6 +697,69 @@ class Proxy:
         self._flush_at = time.time()
         wait = self.__dict__.get("_last_flush", 0.0) + SET_FLUSH - time.monotonic()
         asyncio.get_running_loop().call_later(max(0.0, wait), self.flush)
+
+    def restore_set(self) -> None:
+        """Живые адреса набора с прошлого запуска (cfg set_file; проверка З, З8). Устройства ходят по адресу из своего
+        кэша до SET_MIN, не спрашивая имя снова, а новый процесс и новая таблица панели (перезапуск, обновление,
+        перезагрузка) начинают с пустого набора: соединения к сайтам из правил шли бы по правилам по адресам и «По
+        умолчанию», с «Напрямую» — с адреса сервера. Берутся только адреса того же набора, ещё не истёкшие, и только
+        настоящие IPv4: адрес идёт в текст команды nft. В набор — первым resync (main, SIGUSR1 после новой таблицы)."""
+        path, target = self.cfg.get("set_file"), self.dom.get("set")
+        if not path or not target:
+            return
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(d, dict) or d.get("set") != target or not isinstance(d.get("live"), dict):
+            return
+        now = time.time()
+        for a, t in d["live"].items():
+            if len(self.live) >= SET_LIVE_MAX:
+                break
+            try:
+                a, t = str(ipaddress.IPv4Address(a)), float(t)
+            except (ValueError, TypeError):
+                continue
+            if t > now + 5:
+                self.live[a] = min(t, now + SET_MAX)
+        self._set_saved = self._set_sig()
+
+    def _set_sig(self) -> tuple:
+        """Что изменилось бы в set_file: набор, сколько адресов и сколько отправлено в nftables (растёт при каждом новом
+        или продлённом адресе и при resync)."""
+        t = self.dom.get("set")
+        return tuple(t) if t else None, len(self.live), self.stats.get("set_added", 0)
+
+    def save_set(self, now: bool = False) -> None:
+        """Живые адреса набора — в set_file (restore_set при следующем запуске): раз в SET_SAVE_EVERY, если изменились, в
+        потоке (200 000 адресов — доли секунды), и при остановке (now) — сразу. Набор выключен — файл без адресов, чтобы
+        при следующем включении не вернулись старые."""
+        path = (getattr(self, "cfg", None) or {}).get("set_file")      # тесты собирают Proxy и через __new__
+        if not path:
+            return
+        sig = self._set_sig()
+        if sig == getattr(self, "_set_saved", None):
+            return
+        if not now and time.monotonic() - getattr(self, "_set_save_at", 0.0) < SET_SAVE_EVERY:
+            return
+        self._set_saved, self._set_save_at = sig, time.monotonic()
+        data = {"set": list(sig[0]) if sig[0] else None, "live": dict(self.live) if sig[0] else {}}
+
+        def write():
+            try:
+                tmp = f"{path}.tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    json.dump(data, f)
+                os.replace(tmp, path)
+            except OSError as e:
+                print(f"dnsproxy: {path}: {e}", flush=True)
+        if now:
+            write()
+        else:
+            asyncio.get_running_loop().run_in_executor(None, write)
 
     def resync(self) -> None:
         """SIGUSR1: панель пересоздала свою таблицу (а с ней пустой набор) — добавить все живые адреса."""
@@ -1499,6 +1576,7 @@ class Proxy:
                 os.replace(p + ".tmp", p)
             except OSError:
                 pass
+        self.save_set()
         asyncio.get_running_loop().call_later(STATS_EVERY, self.stats_loop)
 
 
@@ -1550,14 +1628,17 @@ async def main(conf_path: str) -> None:
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
     print(f"dnsproxy: {listen}:{port}", flush=True)
+    if proxy.live or globals().get("_EARLY_USR1"):
+        proxy.resync()          # адреса с прошлого запуска (З8) или SIGUSR1, пришедший до цикла событий
     proxy.stats_loop()
     async with server:
         await stop.wait()
+    proxy.save_set(now=True)    # панель останавливается, перезапускается или обновляется: адреса — следующему запуску
 
 
 if __name__ == "__main__":
     asyncio.run(main(sys.argv[1]))
     # Потоки запросов HTTP/3 и проверки пути (dohttp.run_h3) не прерываются и держали бы выход до своего срока (до 5 с,
     # а замёрзший сервер — ровно 5 с), а панель на SIGTERM ждёт 5 с и потом убивает процесс — под блокировкой прохода.
-    # Сохранять при выходе нечего (счётчики пишутся раз в STATS_EVERY), поэтому выходим сразу.
+    # Адреса набора записаны в main, счётчики пишутся раз в STATS_EVERY — выходим сразу.
     os._exit(0)

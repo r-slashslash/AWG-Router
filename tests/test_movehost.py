@@ -141,7 +141,7 @@ case "$1" in
            esac ;;
   cp)      exit "${CP_RC:-0}" ;;
   rm)      rm -f "$STATE/all/$3" "$STATE/run/$3" ;;
-  image)   exit 0 ;;
+  image)   [ -z "${NO_IMAGE:-}" ]; exit $? ;;
   compose) shift; case "$1" in
              run) for a in "$@"; do last="$a"; done
                   case "$*" in
@@ -294,6 +294,16 @@ class InstallerMoveTest(unittest.TestCase):
         self.assertIn("The AmneziaWG server in container amnezia-awg2", out)
         self.assertNotIn("docker rm -f", log)
         self.assertIn("do not delete", out)
+        self.assertIn("python3 -m app.uninstall", log)
+
+    def test_uninstall_without_the_panel_image_builds_nothing(self):
+        """З9 проверки З: повторное удаление (образа панели уже нет) не собирает панель на месте ради её правил — их
+        убрало прошлое удаление; файлы правил «до панели» убираются всё равно."""
+        self.container("amnezia-awg2", ours=True)
+        out, log = self.run_sh(self.uninstall_block(), answers="yes,1", NO_IMAGE="1")
+        self.assertNotIn("compose run", log)
+        self.assertIn("The panel image is gone", out)
+        out, log = self.run_sh(self.uninstall_block(), answers="yes,1")
         self.assertIn("python3 -m app.uninstall", log)
 
     def test_uninstall_removes_own_server(self):

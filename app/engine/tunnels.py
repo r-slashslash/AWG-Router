@@ -34,7 +34,8 @@ CLIENT_SPEED_PAUSE = 10  # с: замер не удался (сервер пер
 _speed_lock = threading.Lock()
 
 
-AWG_HUNG: dict = {}          # _pass_dumps: `awg show all dump` не ответил (у всех туннелей AWG — нет рукопожатия)
+AWG_EACH_SECS = 2.0      # с: общий `awg show all dump` завис — каждый туннель AWG спрашивается отдельно, все сразу, столько
+AWG_ALL_RETRY = 60       # с: после зависшего общего ответа (или туннеля) проходы спрашивают туннели по одному столько секунд
 
 
 class TunnelsMixin:
@@ -483,14 +484,19 @@ class TunnelsMixin:
         awg_on, socks_on = len(kinds - {"socks5"}) > 0, "socks5" in kinds
         dumps = links = None
         if awg_on:
-            try:
-                p = t.ns(["awg", "show", "all", "dump"], check=False, timeout=10)
-                dumps = system.parse_all_dump(p.stdout) if p.stdout else None
-            except subprocess.TimeoutExpired:
-                # завис amneziawg-go какого-то выхода (или сервера): каждый проход падал бы здесь, резерв не включался
-                # бы никогда. Нет ответа — у всех туннелей AWG нет рукопожатия: «stale», резерв (П27)
-                log.warning("awg show all: no answer in 10 s (a hung amneziawg-go?)")
-                dumps = AWG_HUNG
+            if time.time() < getattr(self, "_awg_each_until", 0):
+                dumps = self._dump_each(t, st)      # общий ответ недавно завис: не ждать его 10 с каждый проход
+            else:
+                try:
+                    p = t.ns(["awg", "show", "all", "dump"], check=False, timeout=10)
+                    dumps = system.parse_all_dump(p.stdout) if p.stdout else None
+                except subprocess.TimeoutExpired:
+                    # завис amneziawg-go какого-то выхода (или сервера): каждый проход падал бы здесь, резерв не
+                    # включался бы никогда (П27). Общий ответ не говорит, какой туннель завис, — спросить каждый
+                    # отдельно: иначе клиенты здоровых выходов уходили на резерв, с «Напрямую» — мимо выхода (З1)
+                    log.warning("awg show all: no answer in 10 s (a hung amneziawg-go?)")
+                    self._awg_each_until = time.time() + AWG_ALL_RETRY
+                    dumps = self._dump_each(t, st)
         if socks_on:
             p = t.ns(["ip", "-j", "-s", "link", "show"], check=False, timeout=10)
             try:
@@ -498,6 +504,48 @@ class TunnelsMixin:
             except (ValueError, AttributeError):
                 links = None
         return dumps, links
+
+    def _dump_each(self, t: system.Target, st: dict) -> dict[str, dict]:
+        """Рукопожатия каждого запущенного туннеля AWG своим `awg show <iface> dump` — все сразу, в своих потоках, с
+        общим сроком AWG_EACH_SECS: проход не растягивается на число зависших. Ответивший туннель — по своему ответу,
+        зависший — без пиров (нет рукопожатия: «stale», его клиенты на резерве). Хоть один завис — проходы ещё
+        AWG_ALL_RETRY спрашивают по одному, а не общим ответом (З1)."""
+        ifaces = []
+        for u in st["upstreams"]:
+            r = self.rt.get(u["id"])
+            if r is None or not u.get("enabled", True):
+                continue
+            try:
+                if self.parsed(u).kind == "socks5":
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            ifaces.append(r.iface)
+        out: dict[str, dict] = {}
+
+        def ask(iface: str) -> None:
+            try:
+                p = t.ns(["awg", "show", iface, "dump"], check=False, timeout=AWG_EACH_SECS)
+                out[iface] = system._parse_dump(p.stdout or "") if p.returncode == 0 else {}
+            except subprocess.TimeoutExpired:
+                pass                            # завис: в out нет — ниже {}
+            except Exception as e:  # noqa: BLE001
+                log.info("awg show %s: %s", iface, e)
+                out[iface] = {}
+        threads = [threading.Thread(target=ask, args=(i,), name=f"awg-show-{i}", daemon=True) for i in ifaces]
+        for th in threads:
+            th.start()
+        end = time.monotonic() + AWG_EACH_SECS + 1
+        for th in threads:
+            th.join(max(0.0, end - time.monotonic()))
+        hung = sorted(i for i in ifaces if i not in out)
+        if hung:
+            self._awg_each_until = time.time() + AWG_ALL_RETRY
+            if hung != getattr(self, "_awg_hung", []):
+                log.warning("awg show: no answer from %s in %s s (a hung amneziawg-go?)", ", ".join(hung),
+                            AWG_EACH_SECS)
+        self._awg_hung = hung
+        return {i: dict(out.get(i) or {}) for i in ifaces}
 
     def _update_health(self, t: system.Target, st: dict) -> None:
         now = time.time()
@@ -529,7 +577,7 @@ class TunnelsMixin:
                 # в демо второй туннель «мёртвый», чтобы было видно резервирование
                 self._fake.handshakes[r.iface] = now - (900 if r.num == 2 else 20)
             peers = (dumps or {}).get(r.iface)
-            if peers is None and dumps is not AWG_HUNG:   # нет в общем ответе — спросить сам туннель, как раньше
+            if peers is None:                   # нет в общем ответе — спросить сам туннель, как раньше
                 try:
                     p = t.ns(["awg", "show", r.iface, "dump"], check=False, timeout=10)
                     peers = system._parse_dump(p.stdout) if p.returncode == 0 else {}
