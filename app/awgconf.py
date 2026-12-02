@@ -19,7 +19,7 @@ QUICK_ONLY_KEYS = {"address", "dns", "mtu", "table", "preup", "postup",
 
 # Настройки локального интерфейса, которые в чужом конфиге выхода опасны:
 # FwMark может совпасть с метками маршрутизации панели (0x2000+N) и зациклить трафик,
-# ListenPort — занять порт сервера. Отбрасываем: порт туннеля выбирается случайно.
+# ListenPort — занять порт сервера. Сохраняем только для обратного выхода без Endpoint.
 LOCAL_ONLY_KEYS = {"fwmark", "listenport"}
 # ключи [Peer], которые знает awg setconf; [Interface] — awgserver.AWG_PARAMS и PrivateKey, FwMark, ListenPort (сверено с
 # src/config.c amneziawg-tools v3.1.20260812; новая версия AmneziaWG — сверить снова, DEVELOPMENT.md)
@@ -79,6 +79,7 @@ class UpstreamConf:
     version: str = ""
     kind: str = "awg"              # "awg" | "socks5"
     socks: dict = field(default_factory=dict)   # host, port, user, password
+    listen_port: int = 0
 
 
 SOCKS_MTU = 8500                   # как советует hev-socks5-tunnel: TCP он завершает сам
@@ -298,7 +299,15 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     if not KEY_RE.match(plow.get("publickey", "")):
         raise ConfigError(Msg("cfg.bad_pubkey"))
     endpoint = plow.get("endpoint", "")
-    if not endpoint or ":" not in endpoint:
+    listen_port = 0
+    if not endpoint:
+        port = ilow.get("listenport", "")
+        if not port:
+            raise ConfigError(Msg("cfg.no_endpoint"))
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise ConfigError(Msg("srv.bad_port"))
+        listen_port = int(port)
+    elif ":" not in endpoint:
         raise ConfigError(Msg("cfg.no_endpoint"))
 
     address = None
@@ -330,6 +339,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         out.append(f"{k} = {v}")
         if k.lower() != "privatekey":
             params[k] = v
+    if listen_port:
+        out.append(f"ListenPort = {listen_port}")
     out.append("")
     out.append("[Peer]")
     has_keepalive = False
@@ -348,6 +359,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         out.append(f"{k} = {v}")
     if not has_keepalive:
         out.append("PersistentKeepalive = 25")
+    if listen_port and not plow.get("allowedips"):
+        out.append("AllowedIPs = 0.0.0.0/0")
     setconf = "\n".join(out) + "\n"
 
     return UpstreamConf(
@@ -360,6 +373,7 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         rekey_after=_range_max(ilow.get("rekeyaftertime", ""), 120),
         params=params,
         version=protocol_version(ilow),
+        listen_port=listen_port,
     )
 
 

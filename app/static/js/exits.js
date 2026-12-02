@@ -25,7 +25,7 @@ function viewExits() {
         <div>${st}</div>
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
         <div class="kv">
-          <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(u.endpoint || "—")}</bdi></b></div>
+          <div><span>${esc(t(u.listen_port ? "srv.port" : "ex.server"))}</span><b><bdi>${esc(u.listen_port || u.endpoint || "—")}</bdi></b></div>
           ${u.kind === "socks5" ? `<div><span>${esc(t("ex.socks_user"))}</span><b><bdi>${esc(u.socks_user || t("ex.socks_noauth"))}</bdi></b></div>`
             : `<div><span>${esc(t("ex.address"))}</span><b><bdi>${esc(u.address || "—")}</bdi></b></div>`}
           ${acctOn()

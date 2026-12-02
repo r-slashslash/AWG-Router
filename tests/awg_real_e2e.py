@@ -249,6 +249,34 @@ def rules_check(net):
     return out
 
 
+def reverse_exit_check(net):
+    """Вход ждёт рукопожатия на заданном порту, в том числе после пересоздания туннеля."""
+    entry_priv, entry_pub = keypair()
+    exit_priv, exit_pub = keypair()
+    psk = awg("genpsk")
+    sc = awgserver.new_server(entry_priv, 51111, "10.8.1.0/24", awgserver.generate_params(True), wan_masq=False)
+    exit_ip = sc.next_ip()
+    peer = awgserver.Peer(exit_pub, psk, f"{exit_ip}/32")
+    sc.peers.append(peer)
+    entry = awgconf.parse_upstream(sc.render())
+    prof = awgserver.ClientProfile(host="192.0.2.1", port=51111, server_pub=entry_pub,
+                                   dns=[], mtu=1376, keepalive=25)
+    initiator = awgconf.parse_upstream(awgserver.client_conf(sc, prof, peer, exit_priv))
+
+    out = []
+    for label in ("первый запуск", "после пересоздания"):
+        net.up_awg(NS[0], "awgr3", entry.setconf, entry.address, 24, entry.mtu)
+        waiting = not handshake_ok(net, "awgr3", NS[0])
+        net.up_awg(NS[1], "awgc_rev", initiator.setconf, initiator.address, 32, initiator.mtu)
+        reply = net.ping(NS[1], entry.address)
+        port = net.nsrun(NS[0], "awg", "show", "awgr3", "listen-port").stdout.strip()
+        ok = waiting and port == "51111" and reply == "OK" and handshake_ok(net, "awgr3", NS[0])
+        out.append((f"Обратный выход AWG 3.1: {label}", ok, [waiting, port, reply]))
+        net.down_awg(NS[1], "awgc_rev")
+        net.down_awg(NS[0], "awgr3")
+    return out
+
+
 def main():
     net = Net()
     results = []
@@ -260,6 +288,7 @@ def main():
         results += scenario(net, "AWG 1.5/2", awgserver.generate_params(False), use_link=False)
         results += scenario(net, "Формат AmneziaVPN (10.8.1.0/24)", awgserver.generate_params(True),
                             use_link=True, amnezia_style=True)
+        results += reverse_exit_check(net)
     finally:
         net.close()
     for name, ok, detail in results:

@@ -35,6 +35,10 @@ def conf(endpoint: str) -> str:
             f"[Peer]\nPublicKey = {KEY}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\n")
 
 
+def reverse_conf(port="51111"):
+    return conf("").replace("Endpoint = \n", "").replace("[Interface]\n", f"[Interface]\nListenPort = {port}\n")
+
+
 def answer(ip, fam=socket.AF_INET):
     return [(fam, socket.SOCK_STREAM, 6, "", (ip, 0))]
 
@@ -115,6 +119,25 @@ class SetconfTest(unittest.TestCase):
         with mock.patch("socket.getaddrinfo", return_value=answer("203.0.113.7")):
             self.assertIn("endpoint = 203.0.113.7:30070\n", resolved(pc))
 
+    def test_reverse_accepts_fixed_port_without_endpoint(self):
+        text = reverse_conf().replace("AllowedIPs = 0.0.0.0/0\n", "")
+        pc = awgconf.parse_upstream(text)
+        self.assertEqual(pc.listen_port, 51111)
+        self.assertFalse(pc.endpoint)
+        self.assertIn("ListenPort = 51111\n", pc.setconf)
+        self.assertIn("AllowedIPs = 0.0.0.0/0\n", pc.setconf)
+        self.assertNotIn("Endpoint", pc.setconf)
+
+    def test_reverse_requires_valid_port(self):
+        for port in ("", "0", "65536", "-1", "abc"):
+            with self.subTest(port=port), self.assertRaises(awgconf.ConfigError):
+                awgconf.parse_upstream(reverse_conf(port))
+
+    def test_outbound_still_ignores_listen_port(self):
+        pc = awgconf.parse_upstream(reverse_conf() + "Endpoint = 203.0.113.5:51820\n")
+        self.assertEqual(pc.listen_port, 0)
+        self.assertNotIn("ListenPort", pc.setconf)
+
 
 class StartUpTest(unittest.TestCase):
     """_start_up: в `awg setconf` уходит IP, а при неудаче разбора интерфейс не создаётся."""
@@ -158,8 +181,42 @@ class StartUpTest(unittest.TestCase):
         self.assertFalse(any(c[:3] == ["ip", "link", "add"] for c in cmds))
         self.assertEqual(self.eng.rt, {})
 
+    def test_reverse_starts_without_resolving_an_endpoint(self):
+        self.pc = awgconf.parse_upstream(reverse_conf())
+        with mock.patch.object(awgconf, "resolve_host") as resolve:
+            text = self.run_start()
+        resolve.assert_not_called()
+        self.assertIn("ListenPort = 51111\n", text)
+        self.assertNotIn("Endpoint", text)
+        self.assertEqual(self.eng.rt["u1"].iface, "awgr2")
+
+    def test_busy_reverse_port_creates_no_interface(self):
+        self.pc = awgconf.parse_upstream(reverse_conf())
+        self.t.ns.return_value.stdout = "UNCONN 0 0 0.0.0.0:51111 0.0.0.0:*"
+        with self.assertRaises(system.SysError) as cm:
+            self.run_start()
+        self.assertEqual(cm.exception.msg.key, "sys.exit_port_busy")
+        self.t.ns.assert_called_with(["ss", "-Huan", "sport = :51111"])
+        self.assertEqual(self.eng.rt, {})
+
+    def test_reverse_can_not_use_dns_port(self):
+        self.pc = awgconf.parse_upstream(reverse_conf("53"))
+        with self.assertRaises(system.SysError) as cm:
+            self.run_start()
+        self.assertEqual(cm.exception.msg.key, "srv.port_dns")
+        self.assertEqual(self.eng.rt, {})
+
 
 class ProbeHostsTest(unittest.TestCase):
+    def test_reverse_is_excluded_from_dns_prefetch(self):
+        eng = engine.Engine.__new__(engine.Engine)
+        eng.rt, eng._up_fail = {}, {}
+        eng.parsed = lambda u: awgconf.parse_upstream(u["config"])
+        wanted = {"reverse": {"config": reverse_conf()}, "outbound": {"config": conf("relay.example.com:30070")}}
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(awgconf, "resolve_many") as resolve:
+            eng._prefetch_hosts(wanted, time.time())
+        resolve.assert_not_called()
+
     def test_many_in_parallel(self):
         def gai(host, *a):
             time.sleep(0.5)
@@ -229,6 +286,14 @@ class ReresolveTest(unittest.TestCase):
 
     def test_ip_endpoint_nothing(self):
         eng, t, r, u = self.make("198.51.100.4:51820")
+        self.run_it(eng, t, r, u, "198.51.100.4:51820")
+        t.ns.assert_not_called()
+        self.assertEqual(r.reresolved, 0.0)
+
+    def test_reverse_preserves_the_learned_endpoint(self):
+        eng, t, r, u = self.make()
+        pc = awgconf.parse_upstream(reverse_conf())
+        eng.parsed = lambda u: pc
         self.run_it(eng, t, r, u, "198.51.100.4:51820")
         t.ns.assert_not_called()
         self.assertEqual(r.reresolved, 0.0)
