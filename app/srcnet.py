@@ -95,6 +95,8 @@ class ConnectProxy:
     def _one(self, c: socket.socket) -> None:
         up = None
         try:
+            if c.getpeername()[0] != "127.0.0.1":   # слушает только 127.0.0.1; страховка — не открытый прокси (Л6.07)
+                return
             c.settimeout(30)
             head = b""
             while b"\r\n\r\n" not in head and len(head) < 8192:

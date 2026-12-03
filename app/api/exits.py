@@ -110,7 +110,7 @@ def add_upstream(req):
     rates = _exit_rates(body)
     with field("quic"):
         quic = checks.quic(body["quic"]) if "quic" in body else None
-    pc = checks.exit_config(body.get("config", ""))
+    pc = checks.exit_config(body.get("config", ""), strict=True)
     with field("name"):
         name = checks.name(body.get("name"))
 
@@ -190,7 +190,7 @@ def edit_upstream(req, uid):
                 else:
                     u.pop("bind", None)
         if body.get("config"):
-            pc = checks.exit_config(body["config"])
+            pc = checks.exit_config(body["config"], strict=True)
             # тип выхода не меняется: у AWG и SOCKS5 разные туннели, проверки и поля — это новый выход
             try:
                 old_kind = engine.parsed(u).kind

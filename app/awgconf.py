@@ -21,6 +21,9 @@ QUICK_ONLY_KEYS = {"address", "dns", "mtu", "table", "preup", "postup",
 # FwMark может совпасть с метками маршрутизации панели (0x2000+N) и зациклить трафик,
 # ListenPort — занять порт сервера. Отбрасываем: порт туннеля выбирается случайно.
 LOCAL_ONLY_KEYS = {"fwmark", "listenport"}
+# ключи [Peer], которые знает awg setconf; [Interface] — awgserver.AWG_PARAMS и PrivateKey, FwMark, ListenPort (сверено с
+# src/config.c amneziawg-tools v3.1.20260812; новая версия AmneziaWG — сверить снова, DEVELOPMENT.md)
+PEER_KEYS = {"publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive", "advancedsecurity"}
 
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 
@@ -262,7 +265,9 @@ def _range_max(v: str, default: int) -> int:
     return max(nums) if nums else default
 
 
-def parse_upstream(user_input: str) -> UpstreamConf:
+def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
+    """strict — сохранение из окна выхода: строка, которой awg setconf не знает, — ошибка. Проход и восстановление
+    копии разбирают как раньше (сохранённое не перепроверяется: копия с такой строкой не отказывается целиком)."""
     if is_socks(user_input):
         return parse_socks(user_input)
     text = extract_conf_text(user_input)
@@ -278,6 +283,13 @@ def parse_upstream(user_input: str) -> UpstreamConf:
 
     iface = ifaces[0][1]
     peer = peers[0][1]
+    # строка, которой awg setconf не знает («Foo = 1»), — ошибка у поля сейчас, а не выход, который сохранился и потом
+    # не запускается с ошибкой awg (мелочь проверки Л). Ключи — те же, что знает сервер панели (awgserver.AWG_PARAMS)
+    from . import awgserver
+    known_i = {k.lower() for k in awgserver.AWG_PARAMS} | {"privatekey"} | QUICK_ONLY_KEYS | LOCAL_ONLY_KEYS
+    for k, v in [(k, v) for k, v in iface if k.lower() not in known_i] + \
+            [(k, v) for k, v in peer if k.lower() not in PEER_KEYS] if strict else ():
+        raise ConfigError(Msg("cfg.bad_line", line=f"{k} = {v}"[:60]))
     ilow = {k.lower(): v for k, v in iface}
     plow = {k.lower(): v for k, v in peer}
 

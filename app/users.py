@@ -97,11 +97,20 @@ def check_flag(v) -> bool:
 
 
 def check_public_host(v) -> str:
-    """Внешний адрес сервера (адрес панели, сертификата и клиентов): IPv4, IPv6 (можно в []) или домен; "" — нет."""
+    """Внешний адрес сервера (адрес панели, сертификата и клиентов): IPv4, IPv6 (можно в []) или домен; "" — нет.
+    Та же проверка вида, что у дополнительных адресов (Л4.04): раньше проверялся только набор знаков, и «1.2.3.4:51820»,
+    «a:b», «-» сохранялись — а такой адрес можно выбрать клиенту, и его конфиг не подключится. Сохранённые значения не
+    перепроверяются."""
     h = str(v or "").strip()
-    if h and not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,253}", h):
-        raise UserError(Msg("srv.bad_host"))
-    return h.strip("[]")
+    if not h:
+        return ""
+    h = h.strip("[]")
+    try:
+        return str(ipaddress.ip_address(h.replace("%", " ")))     # без зоны IPv6: в ней ipaddress пропускает любой текст
+    except ValueError:
+        if not _HOSTNAME.fullmatch(h):
+            raise UserError(Msg("srv.bad_host")) from None
+    return h
 
 
 def check_client_dns(value, old_v6: bool = False) -> list[str]:
@@ -650,8 +659,10 @@ class ServerManager:
                 if awgserver.server_side_changed(old, sc.params()):
                     restart = True
             raw = body.get("port") or sc.port
-            # 1.5 и true int() молча делал портом 1: только целое число или строка из цифр
-            if isinstance(raw, bool) or not (isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit())):
+            # 1.5 и true int() молча делал портом 1: только целое число или строка из цифр ASCII («²» и «①» — тоже
+            # «цифры» для isdigit, а int() на них падал внутренней ошибкой, Л4.03; как у validate_params)
+            if isinstance(raw, bool) or not (isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isascii()
+                                                                    and raw.strip().isdigit())):
                 raise UserError(Msg("srv.bad_port"))
             port = int(raw)
             new_port = None
@@ -712,7 +723,10 @@ class ServerManager:
             else:
                 reconnect = False
             host_changed = self.client_host(self.e.store.snapshot()) != host_before
-            dns_changed = profile_dns(self.e.store.snapshot()["settings"], sc, self._dns_live()) != dns_before
+            # новые конфиги нужны, только если после сохранения «DNS на сервере» выключен: включённый перехватывает
+            # обычный DNS и прежних конфигов (П5), какой бы DNS в них ни был (Л10.03)
+            s_now = self.e.store.snapshot()["settings"]
+            dns_changed = profile_dns(s_now, sc, self._dns_live()) != dns_before and not s_now.get("panel_dns")
             changed_conf = sc.render() != (t.read_file(t.conf_path) or "")
             if changed_conf:
                 self._write(t, sc, None, restart=restart, port=new_port)
@@ -760,7 +774,7 @@ class ServerManager:
         return {"dns_enc": bad, "dns_mode": mode} if bad else None
 
     def _addr_changes(self, st: dict, patch: dict) -> dict | None:
-        """Что изменится от новых адресов, — до сохранения (окно «Да / Нет» в браузере): убранный исходящий адрес — где
+        """Что изменится от новых адресов, — до сохранения (вопрос в полосе «Сохранить»): убранный исходящий адрес — где
         он стоял (перейдёт на основной), смена основного — что на нём (переедет на новый), убранный входящий — у каких
         клиентов он в конфиге (им нужен новый конфиг). None — спрашивать не о чем."""
         out = {}

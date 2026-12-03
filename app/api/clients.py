@@ -21,7 +21,12 @@ def put_limits(req, pk):
     with checks.field("quota_gb"):            # поле «Лимит трафика» подсвечивается (П65)
         quota = checks.quota_gb(body.get("quota_gb"))
     period = checks.period(body.get("period"))
-    return {"ok": True, "enabled": apply_limits(pk, exp, quota, period, checks.rates(body))}
+    rates = {}
+    for k in ("rate_down", "rate_up"):          # поля теперь текстовые: неверное число — ошибка у своего поля
+        if k in body:
+            with checks.field(k):
+                rates[k] = checks.rate(body[k])
+    return {"ok": True, "enabled": apply_limits(pk, exp, quota, period, rates)}
 
 
 def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates: dict | None = None) -> bool:

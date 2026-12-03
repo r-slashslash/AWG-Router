@@ -1,17 +1,21 @@
 """Проверка новой версии на GitHub (раз в 6 часов).
 
 Ветка main: версия — тег последнего релиза (github.com/…/releases/latest переадресует на
-/releases/tag/vX.Y.Z), потому что install.sh ставит архив этого релиза. Если релиза нет или
-GitHub не ответил — app/version.py из ветки, как install.sh, который тогда берёт архив ветки.
+/releases/tag/vX.Y.Z), потому что install.sh ставит архив этого релиза. github.com не ответил — тот же
+вопрос к api.github.com (как install.sh с 1.19.3, fetch_code); app/version.py из ветки — только когда
+релизов нет совсем (404), как install.sh, который тогда берёт архив ветки. Не ответил и API — версия
+прежняя: иначе панель объявляла код ветки, ещё не выпущенный, а «Обновить» ставила прежний релиз (Л10.10).
 Другая ветка (AWGR_BRANCH): только app/version.py из неё.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from . import srcnet
@@ -23,6 +27,7 @@ REPO = os.environ.get("AWGR_REPO", "r-slashslash/AWG-Router")
 BRANCH = os.environ.get("AWGR_BRANCH", "main")
 URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/app/version.py"
 RELEASE_URL = f"https://github.com/{REPO}/releases/latest"
+API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 INTERVAL = 6 * 3600
 
 
@@ -34,6 +39,26 @@ def release_version() -> str:
     m = re.search(r"/releases/tag/v?(\d+(?:\.\d+)+)/?\Z", final)
     if not m:
         raise ValueError("no release")
+    return m.group(1)
+
+
+class NoRelease(Exception):
+    """У репозитория нет ни одного опубликованного релиза (API ответил 404)."""
+
+
+def api_release_version() -> str:
+    """Версия последнего релиза по api.github.com (поле tag_name); 404 — релизов нет (NoRelease)."""
+    req = urllib.request.Request(API_URL, headers={"Accept": "application/vnd.github+json"})
+    try:
+        with srcnet.urlopen(req, 20) as r:
+            data = json.loads(r.read(2 << 20).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise NoRelease() from None
+        raise
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)+)", str((data or {}).get("tag_name") or "") if isinstance(data, dict) else "")
+    if not m:
+        raise ValueError("no tag_name")
     return m.group(1)
 
 
@@ -53,6 +78,10 @@ def latest_version() -> str:
             return release_version()
         except Exception as e:  # noqa: BLE001
             log.info("latest release: %s", str(e)[:200])
+        try:
+            return api_release_version()
+        except NoRelease:
+            pass                        # релизов нет — install.sh берёт архив ветки, и версия — из неё
     return branch_version()
 
 

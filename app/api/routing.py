@@ -113,6 +113,10 @@ def trace_target(client: str | None, ip: str) -> dict:
                 try:
                     socket.getaddrinfo(ip, None, socket.AF_INET6)
                 except Exception:  # noqa: BLE001
+                    # вписан домен, но адрес не нашёлся (опечатка, DNS не ответил) — так и сказать: «укажите домен»
+                    # уводил искать причину не там (Л7.08); не похоже на домен — прежний текст
+                    if checks.HOSTNAME_RE.fullmatch(ip.lower().rstrip(".")):
+                        bad(Msg("err.name_unresolved", host=ip))
                     bad("err.ip_or_domain")
                 bad(Msg("tr.ipv6_only", host=ip))   # у домена только AAAA
         res = engine.trace(client, resolved, ip.lower().rstrip("."))

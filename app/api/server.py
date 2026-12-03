@@ -86,7 +86,7 @@ def put_server(req):
     except (UserError, MsgError) as e:
         bad(e.msg, field=server_field(e.msg))
     if "confirm" in res:
-        return res                     # браузер спросит «Да / Нет» и пришлёт снова (адреса не сохранены)
+        return res                     # браузер спросит в полосе «Сохранить» и пришлёт снова (адреса не сохранены)
     # адреса: проверить сейчас; сохранили снова — и неработавшие проверяются с начала
     if "out_hosts" in body or "extra_hosts" in body or "client_host" in body:
         st = store.snapshot()

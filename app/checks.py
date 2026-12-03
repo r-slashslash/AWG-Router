@@ -153,7 +153,7 @@ def outbound(st: dict, v, allow_inherit: bool = False) -> str:
         bad(Msg("err.unknown_address", value=a[:60]))
     if v.startswith("up:") and Store.upstream(st, v[3:]):
         return v
-    bad(Msg("err.unknown_outbound", value=v))
+    bad("err.unknown_outbound")         # без внутреннего номера (up:uaa7a3d) — человеку он ничего не говорит
 
 
 def bind(st: dict, v) -> str:
@@ -330,10 +330,11 @@ def exit_num(st: dict, num) -> int:
     return num
 
 
-def exit_config(text) -> awgconf.UpstreamConf:
-    """Конфиг выхода: AmneziaWG (.conf, vpn://) или socks5://."""
+def exit_config(text, strict: bool = False) -> awgconf.UpstreamConf:
+    """Конфиг выхода: AmneziaWG (.conf, vpn://) или socks5://. strict — из окна выхода: незнакомая awg строка — ошибка
+    у поля (из копии — как раньше)."""
     try:
-        return awgconf.parse_upstream(str(text or ""))
+        return awgconf.parse_upstream(str(text or ""), strict)
     except awgconf.ConfigError as e:
         # ошибка прокси — о полях SOCKS5, а не обо всех полях окна сразу (П65)
         bad(e.msg, field="socks" if getattr(e.msg, "key", "").startswith("cfg.socks") else "config")
