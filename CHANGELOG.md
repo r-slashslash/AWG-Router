@@ -5,8 +5,8 @@ it grows, so every user-visible change gets a new version.
 
 ## 1.26.0 — unreleased
 
-Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03) and six additions of the
-owner. Most important first.
+Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03), six additions of the
+owner and the fixes from the independent check of this release (14 findings, 2026-12-04). Most important first.
 
 - **DNS on the server closes DoT and DoQ (port 853) to clients.** Android with **Private DNS: automatic** (its default)
   asked its own servers over DoT past the server's DNS, so domain rules didn't see the names and the queries went past
@@ -17,9 +17,11 @@ owner. Most important first.
   in a browser or an app (port 443) can't be told from other HTTPS and goes the client's way, as the texts say.
 - **The server's Docker networks are closed to VPN clients.** Any client could reach other containers of the server by
   their internal addresses at any port, also services whose ports are not published. `c_forward` now refuses clients'
-  packets to the server's Docker networks (`dock4`, the list from Docker itself, re-read every minute, without a
-  network that overlaps the clients'); published ports (`ct status dnat`) and AmneziaDNS of the AmneziaVPN app (port 53)
-  work as before. **Server → Clients can reach this server's Docker containers** opens them (off by default, in backups).
+  packets to the server's Docker networks (`dock4`, the list from Docker itself, re-read when a container starts and
+  every minute, without a network that overlaps the clients'); published ports (the `ct status dnat` bit,
+  `ct status & dnat == 0` — `!= dnat` compares the whole field) and AmneziaDNS of the AmneziaVPN app (port 53, also while
+  it is stopped) work as before. Clients' packets to `127.0.0.0/8` are refused: Docker before 28 forwards ports
+  published on `127.0.0.1` from any interface, so a client could reach such a service on a host server (in 1.25.0 too). **Server → Clients can reach this server's Docker containers** opens them (off by default, in backups).
 - **Closed leaks past the exit**: the exit window no longer treats a rule with load balancing as a rule of its first exit
   (unticking deleted the whole rule; the window shows it as "In load balancing: …"); a SOCKS5 exit is down only after
   two failed checks in a row, the second 6 s after the first; a domain handler that can't start (port taken, lists
@@ -30,12 +32,17 @@ owner. Most important first.
   lives in its own small table `awgr_dom` written through netlink (`config.DOM_BIT` on the packets; the panel's chains
   match the bit), so a write takes ~12 ms with any network lists instead of 0.4–1.8 s and a rebuild of the panel's
   table never empties it; the AmneziaVPN app's container is started by the panel after a reboot, after its rules
-  (its restart policy is turned off and put back by **Send everything direct**, uninstall and a rollback below
-  1.26.0; `data/app-autostart.json`).
+  (until they are in the container's new network, the host drops VPN packets to its published port, `inet awgr_gate`,
+  at most 30 s); like Docker's own restart policy, the panel starts it again after a crash or an out-of-memory kill,
+  and leaves it stopped after `docker stop` (Docker's event log tells them apart; the exit code doesn't); its restart
+  policy is turned off and put back by **Send everything direct**, uninstall and a rollback below 1.26.0
+  (`data/app-autostart.json`; the running panel leaves it alone while an installer runs, so a slow rollback keeps it).
 - **Other security fixes**: **Find** Chat ID takes only the chat that sent the code shown on the page (`AWG-` and six
   digits, ten minutes) — before, a stranger writing to the bot between the owner's message and the press got panel
-  control; clients can't reach Azure's service address `168.63.129.16`; a restore with the server refuses client
-  `AllowedIPs` that are not a network, `/0` or without IPv4; a `clientsTable` of an odd shape no longer turns clients'
+  control; clients can't reach Azure's service address `168.63.129.16` (also through the domain handler: such
+  connections are never redirected to it, and it never connects to cloud service addresses); a restore with the server
+  refuses client `AllowedIPs` that are not a network, `/0`, larger than `/8`, without IPv4, or that together with the
+  other clients cover all of IPv4 or IPv6 (`0.0.0.0/1` + `128.0.0.0/1`); a `clientsTable` of an odd shape no longer turns clients'
   own settings off (an unreadable one is copied aside before it is rewritten); a new port is opened in ufw only after
   the port change succeeded; the release's SBOM runs in its own read-only job with syft pinned by digest; a rollback to
   a release of this project is checked against its `.sha256` and warns 15 s before going below 1.25.0.
@@ -48,10 +55,11 @@ owner. Most important first.
   a DNS that can only do plain DNS asks before saving; the hint names a certificate error in words.
 - **AmneziaWG server**: on the host `SaveConfig = true` is dropped when the panel writes the config or restores a
   backup (turned-off clients, I1–I5 and a port change were lost on every stop); after `nft flush ruleset` the panel puts
-  the server's NAT from `PostUp` back; a port change with no mark written doesn't start, and one cut off before the
+  the server's NAT from `PostUp` back (from every `PostUp` line, also when the flush happened while the panel was
+  stopped); a port change with no mark written doesn't start, and one cut off before the
   stop is undone at the panel's start (the mark keeps the container's Id and restart policy); Jc is at most 126 and
   S1–S4 at most 65000, tags typed in capitals are a field error, and a server that doesn't come up with new parameters
-  gets the old ones back; a restore of another subnet into the AmneziaVPN app's container is refused before anything is
+  gets the old ones back (also when the host's `systemctl restart` refuses them at once); a restore of another subnet into the AmneziaVPN app's container is refused before anything is
   written; saving **Server** sends only the fields changed on this page, so a tab left open no longer undoes changes
   made elsewhere.
 - **Installer**: a paused or restarting server container is no longer "no config" (an update replaced the app's server
@@ -72,11 +80,15 @@ owner. Most important first.
 - **Telegram bot** (owner's additions): **Server** is only its picture and buttons (the panel address is `/panel`);
   **Exits** is a picture — a numbered row per exit with a coloured dot, its state and ⭐ for the main one, **Direct**
   first, "⚖ Load balancing" instead of the star, numbered buttons under it; names in Cyrillic are drawn (the picture
-  font has Cyrillic now), Chinese or Persian names show only the number (`tgcard.exits`, text screen as before if the
+  font has Cyrillic and Western European accented letters now — Zürich, España; other accented letters lose the mark),
+  Chinese or Persian names show only the number (`tgcard.exits`, text screen as before if the
   picture fails); a client's config QR has the client's own caption, without the name, the file has none; the `vpn://`
-  key is its own `<pre>` block, so Telegram shows **Copy** under it.
+  key is its own `<pre>` block, so Telegram shows **Copy** under it. **Find** in a group shows the command to send
+  (`/code@<bot> AWG-…`: a bot that isn't a group admin sees only commands addressed to it); the bot and **Find** ask
+  Telegram for the same update types (it remembers the last list: **Find** muted the running bot's buttons for up to
+  25 s and the bot's list hid channel posts).
 - **Interface**: **Support!** link in the header (to `t.me/awgr_thanks_bot`, new tab, `noopener noreferrer`; only ♥ on a
-  phone); the tab row scrolls the open tab into view and fades at a cut edge; an orange "new configs" line under MTU and
+  phone, after the theme switch); the tab row scrolls the open tab into view and fades at a cut edge; an orange "new configs" line under MTU and
   keepalive; Esc on a question at the bottom of a window cancels only the question; a long rule name without spaces
   wraps on Overview; the route check says a name doesn't resolve instead of "enter an address or a domain", and its
   result and typed hours survive saving a rule; decimal fields take a comma (`1,5` was `15` in an English browser, and

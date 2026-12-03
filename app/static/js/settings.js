@@ -110,7 +110,7 @@ function bindTelegram() {
     if (r.code) {
       // в группе бот-неадминистратор видит только адресованные ему команды — для группы готовая строка (Т10)
       const code = `<bdi dir="ltr"><b>${esc(r.code)}</b></bdi>`;
-      line.innerHTML = r.bot ? th("tg.code_send_group", { code, cmd: `<bdi dir="ltr"><code>/code@${esc(r.bot)} ${esc(r.code)}</code></bdi>` })
+      line.innerHTML = r.bot ? th("tg.code_send_group", { code, cmd: `<bdi dir="ltr"><code class="nowrap">/code@${esc(r.bot)} ${esc(r.code)}</code></bdi>` })
         : th("tg.code_send", { code });
       line.hidden = false;
       return;

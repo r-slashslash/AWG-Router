@@ -556,7 +556,7 @@ class FindInGroupTest(FindByCodeTest):
 
     def test_page_and_texts(self):
         js = read("app", "static", "js", "settings.js")
-        self.assertIn('th("tg.code_send_group", { code, cmd: `<bdi dir="ltr"><code>/code@${esc(r.bot)}', js)
+        self.assertIn('th("tg.code_send_group", { code, cmd: `<bdi dir="ltr"><code class="nowrap">/code@${esc(r.bot)}', js)
         i18n = read("app", "static", "i18n.js")
         self.assertEqual(i18n.count('"tg.code_send_group":'), 4)
         self.assertNotIn("в группе — от любого участника", i18n)
