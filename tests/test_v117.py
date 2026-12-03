@@ -214,6 +214,13 @@ class StaleImagesTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(dest, "IMAGES")))
 
 
+def job(text: str, name: str) -> str:
+    """Задание workflow — от «  <name>:» до следующего задания (с 1.26.0 после draft идут sbom и sbom-sign)."""
+    a = text.index(f"\n  {name}:\n", text.index("\njobs:"))
+    m = re.compile(r"\n  (?:#|[\w-]+:\n)").search(text, a + 1)      # и без комментария над следующим
+    return text[a + 1:m.start() + 1 if m else len(text)]
+
+
 class WorkflowImagesTest(unittest.TestCase):
     """release.yml читается как текст: PyYAML нет в стандартной библиотеке."""
 
@@ -221,7 +228,7 @@ class WorkflowImagesTest(unittest.TestCase):
     def setUpClass(cls):
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
             cls.text = f.read()
-        draft = cls.text[cls.text.index("  draft:"):cls.text.index("  published:")]
+        draft = job(cls.text, "draft")
         cls.steps = {}
         for block in re.split(r"^      - ", draft, flags=re.M)[1:]:
             m = re.match(r"(?:name|uses): (.+)", block)
@@ -269,7 +276,7 @@ class WorkflowImagesTest(unittest.TestCase):
         self.assertEqual(wf_re, sh_re)
 
     def published_job(self) -> str:
-        return self.text[self.text.index("  published:"):]
+        return job(self.text, "published")
 
     @unittest.skipUnless(shutil.which("jq"), "needs jq")
     def test_published_job_keeps_the_draft_archive(self):

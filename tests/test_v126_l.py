@@ -2,6 +2,7 @@
 падает без своего исправления. python3 -m unittest tests.test_v126_l"""
 import asyncio
 import os
+import re
 import sys
 import tempfile
 import time
@@ -1029,6 +1030,62 @@ class FindByCodeTest(unittest.TestCase):
             js = f.read()
         self.assertIn('th("tg.code_send"', js)
         self.assertIn("if (r.code)", js)
+
+
+# ------------------------------------------------- Л5.01 список состава отдельным заданием, syft по отпечатку
+class ReleaseSbomTest(unittest.TestCase):
+    """syft (чужая программа) скачивался по метке версии и запускался в задании draft — с ключом на запись выпуска,
+    образов и подписью сборки. Теперь — отдельное задание только на чтение и образ syft по отпечатку."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.test_v117 import job
+        with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
+            cls.text = f.read()
+        cls.draft, cls.sbom, cls.sign = (job(cls.text, n) for n in ("draft", "sbom", "sbom-sign"))
+
+    def test_no_foreign_code_by_tag(self):
+        wf = os.path.join(ROOT, ".github", "workflows")
+        for n in os.listdir(wf):
+            with open(os.path.join(wf, n), encoding="utf-8") as f:
+                self.assertNotIn("anchore/sbom-action", f.read(), n)
+        self.assertNotIn("syft", self.draft)
+        self.assertNotIn("sbom-action", self.draft)
+        self.assertNotIn("attest-sbom", self.draft)
+
+    def test_sbom_job_reads_only(self):
+        perms = re.search(r"\n    permissions:\n((?:      .*\n)+)", self.sbom).group(1)
+        self.assertEqual(perms.split(), ["contents:", "read"])
+        self.assertIn("needs: draft", self.sbom)
+        self.assertRegex(self.sbom, r"SYFT: anchore/syft:v[\d.]+[\w-]*@sha256:[0-9a-f]{64}\n")
+        run = re.search(r"docker run ([^\n]*)", self.sbom).group(1)
+        for opt in ("-e ", "--env", "-v ", "--volume", "--mount", "--privileged", "--network host", "docker.sock"):
+            self.assertNotIn(opt, run)
+        self.assertIn("--cap-drop ALL", run)
+        self.assertNotIn("GH_TOKEN", self.sbom)
+        self.assertNotIn("github.token", self.sbom)
+        self.assertNotIn("uses: actions/checkout", self.sbom)
+
+    def test_signing_job_runs_no_foreign_code(self):
+        for ref in re.findall(r"uses: (\S+)", self.sign):
+            self.assertTrue(ref.startswith("actions/"), ref)
+        self.assertNotIn("docker run", self.sign)
+        self.assertNotIn("curl", self.sign)
+        self.assertIn("needs.sbom.outputs.ok == '1'", self.sign)
+        self.assertIn("gh release upload", self.sign)
+
+    def test_checkout_leaves_no_key(self):
+        for name in ("draft", "published"):
+            from tests.test_v117 import job
+            j = job(self.text, name)
+            self.assertRegex(j, r"uses: actions/checkout@\w+  # v\d+\n        with:\n(?:          .*\n)*?"
+                                r"          persist-credentials: false\n", name)
+
+    def test_stale_lists_removed_on_refresh(self):
+        self.assertIn('gh release delete-asset "$TAG" "$f" -y', self.draft)
+        self.assertIn("ok: ${{ steps.scan.outputs.ok }}", self.sbom)
+        for k in ("state", "tag", "repo", "panel", "server"):
+            self.assertRegex(self.draft, rf"\n      {k}: \$\{{\{{ steps\.\w+\.outputs\.\w+ \}}\}}\n")
 
 
 if __name__ == "__main__":

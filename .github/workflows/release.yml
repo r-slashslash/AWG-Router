@@ -55,6 +55,12 @@ jobs:
     if: github.event_name != 'release'
     needs: net
     runs-on: ubuntu-latest
+    outputs:                    # для заданий списка состава (sbom, sbom-sign)
+      state: ${{ steps.v.outputs.state }}
+      tag: ${{ steps.v.outputs.tag }}
+      repo: ${{ steps.img.outputs.repo }}
+      panel: ${{ steps.panel.outputs.digest }}
+      server: ${{ steps.server.outputs.digest }}
     permissions:
       contents: write
       packages: write
@@ -64,7 +70,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # ключ не остаётся в папке сборки (по умолчанию checkout оставляет его всем шагам задания для git): здесь git
+      # только читает, выпуск меняет gh со своим GH_TOKEN
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -185,8 +195,8 @@ jobs:
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # Подписанное происхождение (кто, из какого коммита и каким workflow собрал) и состав образов (SBOM).
-      # Проверка: gh attestation verify oci://ghcr.io/<владелец>/awg-router:<версия> -R <владелец>/AWG-Router
+      # Подписанное происхождение (кто, из какого коммита и каким workflow собрал); состав образов (SBOM) — заданиями
+      # sbom и sbom-sign ниже. Проверка: gh attestation verify oci://ghcr.io/<владелец>/awg-router:<версия> -R <владелец>/AWG-Router
       # Аттестации лежат отдельными объектами рядом с образом и манифест образа не меняют (поэтому
       # provenance: false выше остаётся). continue-on-error: сбой подписи не должен ронять выпуск.
       - name: Attest the panel image (provenance)
@@ -205,50 +215,6 @@ jobs:
         with:
           subject-name: ${{ steps.img.outputs.repo }}
           subject-digest: ${{ steps.server.outputs.digest }}
-          push-to-registry: true
-
-      - name: SBOM of the panel image
-        if: steps.v.outputs.state != 'published'
-        id: sbom_panel
-        continue-on-error: true
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
-        with:
-          image: ${{ steps.img.outputs.repo }}@${{ steps.panel.outputs.digest }}
-          format: spdx-json
-          output-file: sbom-panel.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: SBOM of the AmneziaWG server image
-        if: steps.v.outputs.state != 'published'
-        id: sbom_server
-        continue-on-error: true
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
-        with:
-          image: ${{ steps.img.outputs.repo }}@${{ steps.server.outputs.digest }}
-          format: spdx-json
-          output-file: sbom-server.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: Attest the panel SBOM
-        if: steps.v.outputs.state != 'published' && steps.sbom_panel.outcome == 'success'
-        continue-on-error: true
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
-        with:
-          subject-name: ${{ steps.img.outputs.repo }}
-          subject-digest: ${{ steps.panel.outputs.digest }}
-          sbom-path: sbom-panel.spdx.json
-          push-to-registry: true
-
-      - name: Attest the server SBOM
-        if: steps.v.outputs.state != 'published' && steps.sbom_server.outcome == 'success'
-        continue-on-error: true
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
-        with:
-          subject-name: ${{ steps.img.outputs.repo }}
-          subject-digest: ${{ steps.server.outputs.digest }}
-          sbom-path: sbom-server.spdx.json
           push-to-registry: true
 
       - name: Build the archive
@@ -284,13 +250,103 @@ jobs:
           if [ "${{ steps.v.outputs.state }}" = draft ]; then
             gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file notes.md
             gh release upload "$TAG" awg-router.tar.gz awg-router.tar.gz.sha256 --clobber
-            for f in sbom-panel.spdx.json sbom-server.spdx.json; do [ -s "$f" ] && gh release upload "$TAG" "$f" --clobber; done || true
+            # списки состава прошлого коммита — не к этим образам; новые приложит задание sbom-sign
+            for f in sbom-panel.spdx.json sbom-server.spdx.json; do gh release delete-asset "$TAG" "$f" -y 2>/dev/null || true; done
           else
             gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AWG Router $TAG" \
               --notes-file notes.md awg-router.tar.gz awg-router.tar.gz.sha256
-            for f in sbom-panel.spdx.json sbom-server.spdx.json; do [ -s "$f" ] && gh release upload "$TAG" "$f" --clobber; done || true
           fi
           echo "Draft $TAG is ready: open Releases and press Publish." >> "$GITHUB_STEP_SUMMARY"
+
+  # Список состава образов (SBOM) — отдельным заданием после черновика (Л5.01). syft — чужая программа; раньше её
+  # скачивал и запускал по метке версии (не по отпечатку) action Anchore для SBOM прямо в задании draft, где ключ на
+  # запись выпуска и образов и подпись сборки: переставленная метка подменила бы архив и образы с настоящей подписью.
+  # Здесь у задания только чтение, syft — из образа по отпечатку (как binfmt и BuildKit), в контейнер не передаются
+  # ни окружение, ни файлы раннера: он читает образ из реестра и пишет список в stdout. Новая версия — руками:
+  # hub.docker.com/v2/repositories/anchore/syft/tags/<метка> (поле digest).
+  sbom:
+    needs: draft
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ubuntu-latest
+    continue-on-error: true       # сбой списка не роняет выпуск
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.scan.outputs.ok }}
+    env:
+      SYFT: anchore/syft:v1.57.2-nonroot@sha256:00a4400827744854ef77b10679e38f991bf74fd20e3f03ffada8d6ee492520c3
+      REPO: ${{ needs.draft.outputs.repo }}
+      PANEL: ${{ needs.draft.outputs.panel }}
+      SERVER: ${{ needs.draft.outputs.server }}
+    steps:
+      - name: SBOM of both images (syft from an image pinned by digest)
+        id: scan
+        run: |
+          [[ "$REPO" =~ ^ghcr\.io/[a-z0-9][a-z0-9./_-]*$ ]] || { echo "::error::bad image name '$REPO'"; exit 1; }
+          scan() {
+            [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '$1'"; return 1; }
+            docker run --rm --cap-drop ALL --security-opt no-new-privileges "$SYFT" \
+              scan "registry:$REPO@$1" -o spdx-json -q > "$2"
+            jq -e '.spdxVersion and (.packages | length > 0)' "$2" >/dev/null || { echo "::error::$2 is not an SPDX list"; return 1; }
+          }
+          scan "$PANEL" sbom-panel.spdx.json
+          scan "$SERVER" sbom-server.spdx.json
+          ls -l sbom-*.spdx.json
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: sbom
+          path: sbom-*.spdx.json
+          retention-days: 5
+
+  # Подпись списков и их файлы в черновике — без чужого кода: только действия GitHub по SHA и gh/docker раннера.
+  # Файлы из задания sbom здесь только читаются как данные (jq) и подписываются.
+  sbom-sign:
+    needs: [draft, sbom]
+    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write             # файлы списков — в черновик
+      packages: write             # подпись — рядом с образом в ghcr.io
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.draft.outputs.tag }}
+      REPO: ${{ needs.draft.outputs.repo }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: sbom
+
+      - name: The lists are SPDX documents
+        run: |
+          for f in sbom-panel.spdx.json sbom-server.spdx.json; do
+            jq -e '.spdxVersion and (.packages | length > 0)' "$f" >/dev/null || { echo "::error::$f is not an SPDX list"; exit 1; }
+          done
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Attest the panel SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-name: ${{ needs.draft.outputs.repo }}
+          subject-digest: ${{ needs.draft.outputs.panel }}
+          sbom-path: sbom-panel.spdx.json
+          push-to-registry: true
+
+      - name: Attest the server SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-name: ${{ needs.draft.outputs.repo }}
+          subject-digest: ${{ needs.draft.outputs.server }}
+          sbom-path: sbom-server.spdx.json
+          push-to-registry: true
+
+      - name: Attach the lists to the draft
+        run: gh release upload "$TAG" sbom-panel.spdx.json sbom-server.spdx.json --clobber
 
   published:
     if: github.event_name == 'release'
@@ -303,6 +359,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
 
       - name: Tag must match VERSION
         run: |
