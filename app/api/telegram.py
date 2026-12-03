@@ -78,13 +78,15 @@ def telegram_detect(req):
     боту в нужный чат, второе нажатие берёт только чат с сообщением, где этот код (в группе и канале — от любого
     участника). Раньше брался чат, который писал боту последним: написал посторонний между сообщением владельца и
     «Найти» (имя бота видно в каждом приглашении клиента) — «Сохранить» не глядя отдавало ему управление панелью и копии
-    со всеми закрытыми ключами. → {"code"} (отправьте код) или {"id", "title"}."""
-    c = _tg_draft(req.json())
+    со всеми закрытыми ключами. fresh — страница этого кода ещё не показывала (открыли заново, другой браузер): новый
+    код, чтобы на экране всегда был тот, что ждёт сервер. → {"code"} (отправьте код) или {"id", "title"}."""
+    body = req.json()
+    c = _tg_draft(body)
     if not c["token"]:
         bad("err.tg_token")
     bid, now = c["token"].split(":", 1)[0], time.time()
     code, until = _codes.get(bid, ("", 0.0))
-    if not code or now > until:
+    if not code or now > until or (isinstance(body, dict) and body.get("fresh") is True):
         code = f"AWG-{secrets.randbelow(10 ** 6):06d}"          # 6 цифр: за 10 минут перебором не угадать
         _codes[bid] = (code, now + DETECT_SEEN)
         return {"code": code}

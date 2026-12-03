@@ -102,9 +102,11 @@ function bindTelegram() {
     refresh();
   });
   // «Найти» по коду подтверждения (Л6.03): первое нажатие — код, его отправляют боту в нужный чат, второе — этот чат
+  // fresh — код на этой странице ещё не показан: сервер даёт новый, а не ищет старый, которого человек не видел
   $("#tg-detect").onclick = busy("#tg-detect", async () => {
-    const r = await api("POST", "telegram/detect", { token: $("#tg-token").value.trim(), via: $("#tg-via").value });
     const line = $("#tg-code");
+    const r = await api("POST", "telegram/detect", { token: $("#tg-token").value.trim(), via: $("#tg-via").value,
+                                                     fresh: line.hidden });
     if (r.code) {
       line.innerHTML = th("tg.code_send", { code: `<bdi dir="ltr"><b>${esc(r.code)}</b></bdi>` });
       line.hidden = false;

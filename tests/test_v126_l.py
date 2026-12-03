@@ -1026,11 +1026,21 @@ class FindByCodeTest(unittest.TestCase):
         self.tg.updates = [u]
         self.assertEqual(self.detect(), {"id": "-100500", "title": "Admins"})
 
+    def test_fresh_gives_a_new_code(self):
+        """Страница, которая кода ещё не показывала (открыли заново), получает новый — на экране всегда тот, что ждут."""
+        cd = self.detect()["code"]
+        with mock.patch.object(tgapi, "bot", self.bot):
+            cd2 = tgapi.telegram_detect(t122.Req({"token": t122.TOKEN, "fresh": True}))["code"]
+        self.assertRegex(cd2, r"\AAWG-\d{6}\Z")
+        self.tg.updates = [t122.msg(cd, chat="1001", uid=1), t122.msg(cd2, chat="1002", uid=2)]
+        self.assertEqual(self.detect()["id"], "1002")                       # прежний код больше не годится
+
     def test_browser_shows_the_code(self):
         with open(os.path.join(ROOT, "app", "static", "js", "settings.js"), encoding="utf-8") as f:
             js = f.read()
         self.assertIn('th("tg.code_send"', js)
         self.assertIn("if (r.code)", js)
+        self.assertIn("fresh: line.hidden", js)
 
 
 # ------------------------------------------------- Л5.01 список состава отдельным заданием, syft по отпечатку
