@@ -22,6 +22,9 @@ import tempfile
 import threading
 import time
 
+# своя папка данных панели: без неё отметка смены порта (data/port-change.json) не пишется, а без отметки смены порта
+# нет (Л0.01) — тест смены порта шёл бы мимо неё
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import awgserver, nftgen, system  # noqa: E402
 from app.engine import Engine  # noqa: E402

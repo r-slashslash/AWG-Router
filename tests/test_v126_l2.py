@@ -238,5 +238,183 @@ class UninstallMainTest(unittest.TestCase):
         eng.teardown.assert_not_called()
 
 
+class PortMarkTest(unittest.TestCase):
+    """Л0.01: отметку смены порта (data/port-change.json) записать нельзя — смены нет: без отметки обрыв посреди смены
+    оставлял сервер выключенным навсегда (панель не знала, какой контейнер вернуть)."""
+
+    def run_change(self, mark_fails):
+        from unittest import mock
+        from app import system
+        from tests import test_v122
+        info = test_v122.ContainerPortTest.INFO
+        calls = []
+
+        def api(method, path, timeout=10, body=None):
+            calls.append((method, path.split("?")[0]))
+            if path.startswith("/containers/create"):
+                return {"Id": "new1"}
+            return {}
+        real_open = os.open
+
+        def bad_open(path, *a, **kw):
+            if str(path).endswith("port-change.json.tmp"):
+                raise OSError(28, "No space left on device")
+            return real_open(path, *a, **kw)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with mock.patch.object(system, "docker_api", api), mock.patch.object(system, "docker_get", lambda p: info), \
+                mock.patch.object(system, "_wait_iface", lambda n, i: True), \
+                mock.patch.object(system.config, "DATA_DIR", d), \
+                mock.patch.object(system.os, "open", bad_open if mark_fails else real_open):
+            try:
+                system.recreate_with_port("amnezia-awg2", "/opt/amnezia/awg", "awg0", 2098, 40000, "OLD CONF")
+                return None, calls
+            except system.SysError as e:
+                return e, calls
+
+    def test_no_mark_no_change(self):
+        err, calls = self.run_change(True)
+        self.assertEqual(err.msg.key, "srv.port_mark")
+        self.assertIn("No space left", err.msg.p["error"])
+        paths = [p for _, p in calls]
+        for step in ("/containers/amnezia-awg2/update", "/containers/amnezia-awg2/stop",
+                     "/containers/amnezia-awg2/rename", "/containers/create"):
+            self.assertNotIn(step, paths)                       # контейнер не трогали
+        self.assertIn(("PUT", "/containers/amnezia-awg2/archive"), calls)      # прежний конфиг обратно
+
+    def test_with_mark_the_change_goes_on(self):
+        err, calls = self.run_change(False)
+        self.assertIsNone(err)
+        self.assertIn(("POST", "/containers/amnezia-awg2/stop"), calls)
+
+    def test_error_at_the_port_field(self):
+        from unittest import mock
+        from app import system, users
+        from app.api import server as api_server
+
+        class T:
+            kind, conf_path, clients_table_path = "container", "/c/awg0.conf", "/c/clientsTable"
+            files = {"/c/awg0.conf": "OLD"}
+
+            def read_file(self, p):
+                return self.files.get(p)
+
+            def write_file(self, p, text, mode=0o600):
+                self.files[p] = text
+
+            def change_port(self, a, b, old):
+                raise system.SysError(system.Msg("srv.port_mark", error="[Errno 28] No space left on device"))
+        sm = users.ServerManager.__new__(users.ServerManager)
+        sm.e = mock.Mock()
+        sc = mock.Mock()
+        sc.render.return_value = "NEW"
+        with self.assertRaises(users.UserError) as cm:
+            sm._write(T(), sc, None, restart=True, port=(2098, 40000))
+        self.assertEqual(cm.exception.msg.key, "srv.port_mark")
+        self.assertEqual(api_server.server_field(cm.exception.msg), "port")
+
+
+class PortCutBeforeStopTest(unittest.TestCase):
+    """Л4.07: смену порта оборвали сразу после «без автозапуска», до остановки (панель упала) — прежний контейнер так и
+    работает, но в нём уже конфиг с новым портом. Панель после перезапуска стирала отметку: выдавала конфиги с портом,
+    которого Docker не открывает, а после перезагрузки сервер не поднимался. Теперь — прежний конфиг и автозапуск."""
+
+    def setUp(self):
+        from app import system
+        system._port_mark(None)
+        system.undone.clear()
+        self.addCleanup(system._port_mark, None)
+        self.addCleanup(system.undone.clear)
+
+    def discover(self, info, mark, installing=False, app_saved=None, get_fails=False):
+        from unittest import mock
+        from app import config, selfupdate, system
+        system._port_mark(mark)
+        calls = []
+
+        def api(method, path, timeout=10, body=None):
+            calls.append((method, path.split("?")[0], body))
+            return {}
+
+        def get(path):
+            if get_fails:
+                raise system.SysError("docker is not answering")
+            return info
+        with mock.patch.object(config, "AWG_MODE", "container"), mock.patch.object(config, "AWG_CONTAINER", ""), \
+                mock.patch.object(system, "docker_containers", lambda: ["amnezia-awg2"]), \
+                mock.patch.object(system, "docker_get", get), mock.patch.object(system, "docker_api", api), \
+                mock.patch.object(system, "_app_saved", lambda: app_saved or {}), \
+                mock.patch.object(system, "start_app_container", lambda: None), \
+                mock.patch.object(selfupdate, "installer_running", lambda: installing), \
+                mock.patch.object(system, "_container_target", lambda n: n):
+            self.assertEqual(system.discover(), "amnezia-awg2")
+        return calls, system._port_mark_get()
+
+    MARK = {"old": "amnezia-awg2-old-20261203-101010", "dir": "/opt/amnezia/awg", "iface": "awg0", "conf": "OLD CONF",
+            "id": "old-id", "policy": {"Name": "always"}}
+
+    def test_same_container_gets_its_config_and_autostart_back(self):
+        import io
+        import tarfile
+        from app import system
+        calls, mark = self.discover({"Id": "old-id", "HostConfig": {"RestartPolicy": {"Name": "no"}}}, self.MARK)
+        self.assertEqual([(m, p) for m, p, _ in calls],
+                         [("PUT", "/containers/amnezia-awg2/archive"), ("POST", "/containers/amnezia-awg2/update")])
+        with tarfile.open(fileobj=io.BytesIO(calls[0][2])) as tf:
+            self.assertEqual(tf.extractfile("awg0.conf").read(), b"OLD CONF")
+        self.assertEqual(calls[1][2], {"RestartPolicy": {"Name": "always"}})
+        self.assertEqual(mark, {})
+        self.assertEqual(system.undone, ["amnezia-awg2"])          # движок пишет событие
+
+    def test_app_container_by_its_id(self):
+        """Контейнеру приложения автозапуск выключает сама панель (Л10.01): прерванную смену видно только по Id, и
+        возвращается его прежняя политика — та, что была до смены («no»)."""
+        mk = {**self.MARK, "policy": {"Name": "no"}}
+        calls, mark = self.discover({"Id": "old-id", "HostConfig": {"RestartPolicy": {"Name": "no"}}}, mk,
+                                    app_saved={"amnezia-awg2": "always"})
+        self.assertEqual([(m, p) for m, p, _ in calls],
+                         [("PUT", "/containers/amnezia-awg2/archive"), ("POST", "/containers/amnezia-awg2/update")])
+        self.assertEqual(calls[1][2], {"RestartPolicy": {"Name": "no"}})
+        self.assertEqual(mark, {})
+
+    def test_new_container_means_the_change_ended(self):
+        calls, mark = self.discover({"Id": "new-id", "HostConfig": {"RestartPolicy": {"Name": "always"}}}, self.MARK)
+        self.assertEqual(calls, [])
+        self.assertEqual(mark, {})
+
+    def test_installer_mark_without_id(self):
+        """Обновление своего контейнера установщиком убили между «без автозапуска» и остановкой (Л4.07 доп. 1)."""
+        mk = {"old": "amnezia-awg2-prev-20261203-101010"}
+        calls, mark = self.discover({"Id": "x", "HostConfig": {"RestartPolicy": {"Name": "no"}}}, mk)
+        self.assertEqual([(m, p, b) for m, p, b in calls],
+                         [("POST", "/containers/amnezia-awg2/update", {"RestartPolicy": {"Name": "always"}})])
+        self.assertEqual(mark, {})
+        calls, mark = self.discover({"Id": "x", "HostConfig": {"RestartPolicy": {"Name": "always"}}}, mk)
+        self.assertEqual(calls, [])                                   # автозапуск на месте — смена дошла
+        self.assertEqual(mark, {})
+
+    def test_left_alone(self):
+        cases = {
+            # установщик ещё меняет контейнер: отметка — его, автозапуск «no» — его шаг
+            "работает установщик": dict(info={"Id": "old-id", "HostConfig": {"RestartPolicy": {"Name": "no"}}},
+                                        installing=True),
+            # контейнеру приложения автозапуск выключает сама панель (Л10.01)
+            "контейнер приложения": dict(info={"Id": "x", "HostConfig": {"RestartPolicy": {"Name": "no"}}},
+                                         mark={"old": "amnezia-awg2-old-20261203-101010"},
+                                         app_saved={"amnezia-awg2": "always"}),
+            "Docker не ответил": dict(info={}, get_fails=True),
+        }
+        for what, kw in cases.items():
+            with self.subTest(what):
+                mark_in = kw.pop("mark", self.MARK)
+                calls, mark = self.discover(mark=mark_in, **kw)
+                self.assertEqual([c for c in calls if c[1].endswith(("/update", "/archive"))], [])
+                if what != "контейнер приложения":
+                    self.assertEqual(mark, mark_in)                    # отметка остаётся
+
+    def test_engine_tells(self):
+        self.assertIn('Msg("ev.port_change_undone", name=system.undone.pop(0))', read("app", "engine", "__init__.py"))
+
+
 if __name__ == "__main__":
     unittest.main()

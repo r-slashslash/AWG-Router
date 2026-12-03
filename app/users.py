@@ -300,10 +300,12 @@ class ServerManager:
         if port:
             try:
                 t.change_port(port[0], port[1], old_conf)
-            except system.SysError:
+            except system.SysError as e:
                 if t.kind != "container":           # контейнер сам вернул прежний конфиг вместе с собой
                     self._put_back(t, old_conf, None)
                     t.restart()
+                if getattr(e.msg, "key", None) == "srv.port_mark":     # отметку не записать — смены не было (Л0.01)
+                    raise UserError(e.msg) from None
                 raise UserError(Msg("srv.port_failed", port=port[1])) from None
             if isinstance(t, system.HostTarget):
                 # в ufw — только после удачной смены: порт, занятый другой программой, оставался открытым в ufw, и та

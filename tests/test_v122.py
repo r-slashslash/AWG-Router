@@ -1034,8 +1034,10 @@ class ContainerPortTest(unittest.TestCase):
                 seen.append((system._port_mark_get(), mark and os.stat(system._port_mark_path()).st_mode & 0o777))
             with mock.patch.object(system, "_port_mark", rec):
                 err, calls = self.run_change(self.INFO, up=up)
+            # Id прежнего контейнера и его автозапуск — чтобы узнать смену, оборванную до остановки (Л4.07)
             self.assertEqual(seen, [({"old": "amnezia-awg2-old-T", "dir": "/opt/amnezia/awg", "iface": "awg0",
-                                      "conf": "OLD CONF"}, 0o600), ({}, None)], up)
+                                      "conf": "OLD CONF", "id": "abcdef1234567890",
+                                      "policy": {"Name": "always"}}, 0o600), ({}, None)], up)
             self.assertFalse(os.path.exists(system._port_mark_path()), up)
             self.assertEqual(err is None, up)
 
@@ -1726,9 +1728,12 @@ class RecoverRenamedTest(unittest.TestCase):
         from app import system
         for running, mark_old, kept in (("amnezia-awg2", "amnezia-awg2-old-20261119-045800", False),
                                         ("amnezia-awg", "amnezia-awg2-old-20261119-045800", True)):
-            system._port_mark({"old": mark_old, "dir": "/opt/amnezia/awg", "iface": "awg0", "conf": "OLD"})
+            system._port_mark({"old": mark_old, "dir": "/opt/amnezia/awg", "iface": "awg0", "conf": "OLD",
+                               "id": "old-id"})
+            new = {"Id": "new-id", "HostConfig": {"RestartPolicy": {"Name": "always"}}}     # новый контейнер
             with mock.patch.object(config, "AWG_MODE", "container"), mock.patch.object(config, "AWG_CONTAINER", ""), \
                     mock.patch.object(system, "docker_containers", lambda: [running]), \
+                    mock.patch.object(system, "docker_get", lambda p: new), \
                     mock.patch.object(system, "_container_target", lambda n: n):
                 self.assertEqual(system.discover(), running)
             self.assertEqual(bool(system._port_mark_get()), kept, running)

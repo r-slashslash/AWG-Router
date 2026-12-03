@@ -538,8 +538,16 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
     on_disk = any(m.get("Destination") == conf_dir for m in info.get("Mounts") or [])
     old = f"{name}-old-{_stamp()}"
     renamed, made = False, None
-    # конфиг с новым портом уже записан: оборвись смена посреди — recover_renamed вернёт прежнему контейнеру и его конфиг
-    _port_mark({"old": old, "dir": conf_dir, "iface": iface, "conf": old_conf})
+    # конфиг с новым портом уже записан: оборвись смена посреди — recover_renamed вернёт прежнему контейнеру и его конфиг.
+    # Отметку записать нельзя (диск полон) — смены нет (Л0.01): обрыв без неё оставлял сервер выключенным навсегда;
+    # контейнер не трогали, ему — прежний конфиг
+    err = _port_mark({"old": old, "dir": conf_dir, "iface": iface, "conf": old_conf, "id": info.get("Id"),
+                      "policy": policy})
+    if err:
+        if old_conf is not None:
+            _quiet("PUT", f"/containers/{q(name)}/archive?path={q(conf_dir)}",
+                   body=_tar_one(f"{iface}.conf", old_conf), timeout=30)
+        raise SysError(Msg("srv.port_mark", error=err[:200]))
     try:
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "no"}})
         docker_api("POST", f"/containers/{q(name)}/stop?t=3", timeout=40)     # освобождает порт
@@ -587,30 +595,79 @@ def _port_mark_path() -> str:
     return os.path.join(config.DATA_DIR, "port-change.json")
 
 
-def _port_mark(mark: dict | None) -> None:
+def _port_mark(mark: dict | None) -> str | None:
     """Идущая смена порта контейнера (data/port-change.json): имя прежнего контейнера и его конфиг (в нём ключ сервера —
-    как и state.json, только для root). None — смена закончилась."""
+    как и state.json, только для root). None — смена закончилась. Не записалась — текст ошибки."""
     p = _port_mark_path()
     try:
         if mark is None:
             if os.path.exists(p):
                 os.remove(p)
-            return
+            return None
         fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(mark, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(p + ".tmp", p)
+        return None
     except OSError as e:
         log.warning("port change mark: %s", e)
+        return str(e)
 
 
 def _port_mark_done(name: str) -> None:
     """Контейнер сервера с обычным именем работает — смена его порта закончилась (или панель упала уже после неё):
     отметка больше не нужна. Иначе, пропади он потом, recover_renamed вернул бы давний «-old-» со старым конфигом —
-    а у своего контейнера папка сервера общая, и в неё лёг бы прежний список клиентов."""
-    m = _RENAMED.fullmatch(str(_port_mark_get().get("old") or ""))
-    if m and m.group(1) == name:
+    а у своего контейнера папка сервера общая, и в неё лёг бы прежний список клиентов.
+    Но работать может и прежний контейнер, если смену оборвали сразу после «без автозапуска», до остановки (Л4.07): в нём
+    уже конфиг с новым портом, а Docker открывает прежний — панель выдавала бы конфиги, которые не подключаются, а после
+    перезагрузки сервер не поднимался. Такому — прежний конфиг и автозапуск (`_undo_cut`), отметка — только потом."""
+    mark = _port_mark_get()
+    m = _RENAMED.fullmatch(str(mark.get("old") or ""))
+    if not (m and m.group(1) == name):
+        return
+    from . import selfupdate          # selfupdate импортирует system: здесь — при вызове
+    if selfupdate.installer_running():
+        return                        # установщик сам меняет контейнер (refresh_own_server): отметка — его
+    try:
+        info = docker_get(f"/containers/{urllib.parse.quote(name)}/json") or {}
+    except (SysError, OSError):
+        return                        # не знаем, что с контейнером, — отметку не трогаем
+    if _cut_before_stop(name, info, mark):
+        _undo_cut(name, mark)
+    else:
         _port_mark(None)
+
+
+def _cut_before_stop(name: str, info: dict, mark: dict) -> bool:
+    """Работает тот же контейнер, что был до смены (её оборвали до остановки)? Отметка панели знает его Id; у отметки
+    установщика (и панели до 1.26.0) Id нет — тогда по выключенному автозапуску, если его не выключила сама панель
+    контейнеру приложения (app-autostart.json, Л10.01)."""
+    if mark.get("id"):
+        return info.get("Id") == mark["id"]
+    pol = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name")
+    return pol == "no" and name not in _app_saved()
+
+
+def _undo_cut(name: str, mark: dict) -> None:
+    """Смена прервалась до остановки: интерфейс так и работает на прежнем порту — вернуть прежний конфиг (если он
+    менялся) и автозапуск; перезапуск не нужен. Не вышло — отметка остаётся до следующего прохода."""
+    q = urllib.parse.quote
+    pol = mark.get("policy") if isinstance(mark.get("policy"), dict) and mark["policy"].get("Name") \
+        else {"Name": "always"}
+    try:
+        if isinstance(mark.get("conf"), str) and mark.get("dir") and mark.get("iface"):
+            docker_api("PUT", f"/containers/{q(name)}/archive?path={q(mark['dir'])}",
+                       body=_tar_one(f"{mark['iface']}.conf", mark["conf"]), timeout=30)
+        docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": pol})
+    except (SysError, OSError) as e:
+        log.warning("container %s: an interrupted port change could not be undone: %s", name, e)
+        return
+    log.warning("container %s: a port change was cut off before the stop — the previous config and the restart "
+                "policy are back", name)
+    _port_mark(None)
+    undone.append(name)
 
 
 def _port_mark_get() -> dict:
@@ -652,6 +709,7 @@ def _wait_iface(name: str, iface: str) -> bool:
 RECOVER_AFTER = 60
 _RENAMED = re.compile(r"(amnezia-awg2?)-(?:old|prev)-\d{8}-\d{6}")
 recovered: list[str] = []          # что вернули (движок пишет это в журнал событий)
+undone: list[str] = []             # кому вернули прежний конфиг после смены порта, оборванной до остановки (Л4.07)
 
 
 def _docker_time(s) -> float:
