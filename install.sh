@@ -100,6 +100,20 @@ rollback_note() {
   echo "and the old one is running again, that is expected: the server keeps working in its current container."
 }
 
+# The AmneziaVPN app's container: since 1.26.0 the panel turns off its Docker restart policy and starts it itself, after
+# its own rules (a container that came up first after a reboot let clients past the exits). Without the panel (uninstall)
+# or with an older one (rollback) nobody would start it after a reboot: its own policy goes back ($1 — the panel's folder).
+app_autostart_back() {
+  local f="$1/data/app-autostart.json" n p
+  [ -f "$f" ] && command -v docker >/dev/null 2>&1 || return 0
+  grep -o '"[A-Za-z0-9_.-]*": *"[a-z-]*\(:[0-9]*\)\?"' "$f" | tr -d '" ' | while IFS=: read -r n p c; do
+    [ -n "$n" ] && [ -n "$p" ] || continue
+    docker update --restart="$p${c:+:$c}" "$n" >/dev/null 2>&1 \
+      && echo "Container $n of the AmneziaVPN app starts on its own again (restart policy: $p)"
+  done
+  rm -f "$f"
+}
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
@@ -116,7 +130,14 @@ rollback_note() {
     [ -f "$_target/docker-compose.yml" ] || _target="$INSTALL_DIR"
     echo "Downloading AWG Router from github.com/$REPO into $_target …"
     fetch_code "$_target" || exit 1
-    [ "$_update" = 1 ] && rollback_note "$_target"
+    if [ "$_update" = 1 ]; then
+      rollback_note "$_target"
+      # a release before 1.26.0 does not start the app's container itself
+      _v="$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$_target/app/version.py" 2>/dev/null | head -1)"
+      if [ -n "$_v" ] && [ "$(printf '%s\n1.26.0\n' "$_v" | sort -V | head -1)" = "$_v" ] && [ "$_v" != 1.26.0 ]; then
+        app_autostart_back "$_target"
+      fi
+    fi
     _args=()
     for a in "$@"; do [ "$a" = "--update" ] || _args+=("$a"); done
     # curl | bash: read the rest of this script off the pipe first, or curl ends the install with
@@ -544,6 +565,7 @@ uninstall() {
   else
     ok "The panel image is gone: an earlier uninstall already took the panel's rules off the server"
   fi
+  app_autostart_back "$DIR"                 # the app's container starts on its own again (the panel did it, 1.26.0)
   # rules the AWG server applies at start until the panel takes over — without the panel they would stay
   rm -f "$SRV_DATA"/awgr-hold-*.nft "$SRV_DATA"/awgr-hold6-*.nft \
     "$(dirname "$HOSTCONF")"/awgr-hold-*.nft "$(dirname "$HOSTCONF")"/awgr-hold6-*.nft 2>/dev/null

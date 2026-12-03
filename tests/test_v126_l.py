@@ -744,5 +744,158 @@ class NetlinkBatchTest(unittest.TestCase):
         self.assertTrue(all(a for _t, a in types[1:-1]))
 
 
+# ------------------------------------------------- Л10.01 контейнер приложения AmneziaVPN после перезагрузки
+from app import system  # noqa: E402
+
+
+class FakeDocker:
+    """Docker API: контейнеры {имя: {"policy", "running", "status", "finished", "code"}}."""
+
+    def __init__(self, **cs):
+        self.cs, self.calls = cs, []
+
+    def get(self, path):
+        name = path.split("/")[2]
+        c = self.cs.get(name)
+        if c is None:
+            return None
+        return {"HostConfig": {"RestartPolicy": {"Name": c["policy"], "MaximumRetryCount": c.get("max", 0)}},
+                "State": {"Running": c["running"], "Status": c["status"], "FinishedAt": c.get("finished", ""),
+                          "ExitCode": c.get("code", 0)}}
+
+    def api(self, method, path, timeout=10, body=None):
+        self.calls.append((method, path, body))
+        name = path.split("/")[2].split("?")[0]
+        if path.endswith("/update"):
+            self.cs[name]["policy"] = body["RestartPolicy"]["Name"]
+        elif path.endswith("/start"):
+            self.cs[name].update(running=True, status="running")
+        return {}
+
+
+class AppAutostartTest(unittest.TestCase):
+    """Контейнер приложения AmneziaVPN после перезагрузки поднимался раньше панели и без её правил — клиенты секунды шли
+    напрямую. Панель выключает ему автозапуск Docker и запускает его сама, когда уже работает."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        self.d = FakeDocker(**{"amnezia-awg2": {"policy": "always", "running": True, "status": "running"}})
+        for p in (mock.patch.object(system, "APP_AUTOSTART", os.path.join(d, "app-autostart.json")),
+                  mock.patch.object(system, "docker_get", self.d.get),
+                  mock.patch.object(system, "docker_api", self.d.api),
+                  mock.patch.dict(system._app_kicked, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.c = self.d.cs["amnezia-awg2"]
+
+    def test_turned_off_once_and_again_if_the_app_puts_it_back(self):
+        self.assertTrue(system.app_autostart_off("amnezia-awg2"))
+        self.assertEqual(self.c["policy"], "no")
+        self.assertEqual(system._app_saved(), {"amnezia-awg2": "always"})
+        self.assertFalse(system.app_autostart_off("amnezia-awg2"))
+        self.c["policy"] = "unless-stopped"                   # приложение пересоздало сервер со своей политикой
+        self.assertTrue(system.app_autostart_off("amnezia-awg2"))
+        self.assertEqual(system._app_saved(), {"amnezia-awg2": "unless-stopped"})
+
+    def test_a_policy_of_no_from_the_user_is_left_alone(self):
+        self.c["policy"] = "no"
+        self.assertFalse(system.app_autostart_off("amnezia-awg2"))
+        self.assertEqual(system._app_saved(), {})
+
+    def test_put_back(self):
+        self.c.update(policy="on-failure", max=5)
+        system.app_autostart_off("amnezia-awg2")
+        system.app_autostart_back()
+        self.assertEqual(self.c["policy"], "on-failure")
+        self.assertEqual(self.d.calls[-1][2], {"RestartPolicy": {"Name": "on-failure", "MaximumRetryCount": 5}})
+        self.assertFalse(os.path.exists(system.APP_AUTOSTART))
+
+    def stopped(self, before_start: bool, code=0):
+        system.app_autostart_off("amnezia-awg2")
+        t = system.STARTED - 3600 if before_start else system.STARTED + 5
+        self.c.update(running=False, status="exited", code=code,
+                      finished=time.strftime("%Y-%m-%dT%H:%M:%S.000000000Z", time.gmtime(t)))
+
+    def test_started_after_a_reboot(self):
+        self.stopped(before_start=True)
+        self.assertEqual(system.start_app_container(), "amnezia-awg2")
+        self.assertTrue(self.c["running"])
+
+    def test_stopped_by_hand_while_the_panel_runs_is_left(self):
+        for code in (0, 137, 143):
+            self.stopped(before_start=False, code=code)
+            self.assertIsNone(system.start_app_container(), code)
+
+    def test_crash_while_the_panel_runs_is_restarted_not_too_often(self):
+        self.stopped(before_start=False, code=1)
+        self.assertEqual(system.start_app_container(), "amnezia-awg2")
+        self.c.update(running=False, status="exited")
+        self.assertIsNone(system.start_app_container())          # не чаще APP_KICK_EVERY
+
+    def test_discover_starts_it_first(self):
+        with open(os.path.join(ROOT, "app", "system.py"), encoding="utf-8") as f:
+            src = f.read()
+        body = src[src.index("def discover()"):src.index("# ===", src.index("def discover()"))]
+        self.assertLess(body.index("start_app_container()"), body.index("find_amnezia_container()"))
+
+
+class AppAutostartEngineTest(unittest.TestCase):
+    """Движок: только для контейнера приложения (у своего контейнера и на хосте правила «до панели» ставит сам сервер);
+    с «Вернуть всё напрямую» и при удалении панели — прежняя политика."""
+
+    def run_it(self, kind="container", hold=None, on_stop="keep"):
+        e = Engine.__new__(Engine)
+        e.event = mock.Mock()
+        t = mock.Mock(kind=kind)
+        t.name = "amnezia-awg2"
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(e, "_hold_path", return_value=hold), \
+                mock.patch.object(system, "app_autostart_off", return_value=True) as off, \
+                mock.patch.object(system, "app_autostart_back") as back:
+            e._app_autostart(t, {"settings": {"on_stop": on_stop}})
+        return off, back
+
+    def test_app_container(self):
+        off, back = self.run_it()
+        off.assert_called_once_with("amnezia-awg2")
+        back.assert_not_called()
+
+    def test_own_container_and_host_untouched(self):
+        for kw in ({"hold": "/opt/amnezia/awg/awgr-hold-awg0.nft"}, {"kind": "host"}):
+            off, back = self.run_it(**kw)
+            off.assert_not_called()
+            back.assert_not_called()
+
+    def test_restore_on_stop_puts_it_back(self):
+        off, back = self.run_it(on_stop="restore")
+        off.assert_not_called()
+        back.assert_called_once()
+
+    def test_teardown_puts_it_back(self):
+        from tests import test_v121f
+        o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.e.target = o.t
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(o.e, "_drop_hold"), \
+                mock.patch.object(o.e, "_clear_shaping"), mock.patch.object(o.e, "_input_rule"), \
+                mock.patch.object(system, "app_autostart_back") as back:
+            o.e.teardown()
+        back.assert_called_once()
+
+    def test_installer_puts_it_back(self):
+        """install.sh: при удалении панели и перед откатом на выпуск до 1.26.0 — прежняя политика (старая панель
+        контейнер приложения сама не запускает)."""
+        with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
+            src = f.read()
+        un = src[src.index("\nuninstall() {"):src.index("\n}", src.index("\nuninstall() {"))]
+        self.assertIn('app_autostart_back "$DIR"', un)
+        head = src[:src.index("# Started from a pipe")]
+        self.assertIn("app_autostart_back()", head)
+        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        self.assertIn('app_autostart_back "$_target"', upd)
+        self.assertIn("1.26.0", upd)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -591,7 +591,7 @@ class RollbackNoteTest(unittest.TestCase):
 
     def test_called_on_update(self):
         sh = _read(os.path.join(ROOT, "install.sh"))
-        self.assertIn('fetch_code "$_target" || exit 1\n    [ "$_update" = 1 ] && rollback_note "$_target"', sh)
+        self.assertIn('fetch_code "$_target" || exit 1\n    if [ "$_update" = 1 ]; then\n      rollback_note "$_target"', sh)
 
 
 class DomWideTest(unittest.TestCase):

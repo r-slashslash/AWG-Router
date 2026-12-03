@@ -636,6 +636,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     log.exception("dns filter table")
             self._pol_memo = None
             self._save_hold(t, st)
+            self._app_autostart(t, st)
             self._sync_rules(t)
             try:
                 self._run_drops(t, st)          # ручная смена пути: обрыв соединений, у которых он сменился (1.25.0)
@@ -697,6 +698,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             if t:
                 self._clear_shaping(t)
                 self._drop_hold(t)
+                if not config.DRY_RUN:
+                    try:
+                        system.app_autostart_back()     # контейнер приложения AmneziaVPN снова запускается сам (Л10.01)
+                    except Exception:  # noqa: BLE001
+                        log.exception("restart policy back")
                 t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.DOM_TABLE], check=False)   # «фильтр по DNS» (1.26.0)
                 self._dom_key = None

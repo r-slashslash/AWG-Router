@@ -717,6 +717,100 @@ def _start_created(name: str) -> str | None:
     return name
 
 
+# Контейнер приложения AmneziaVPN (1.26.0, Л10.01): правила «до панели» в нём ставить некому (свой start.sh у приложения),
+# и после перезагрузки он поднимался раньше панели — клиенты секунды шли напрямую, мимо выходов и «Блокировать». Панель
+# выключает ему автозапуск Docker (политика перезапуска «no») и запускает его сама, когда уже работает: её правила
+# встают в его сеть сразу (событие Docker и проход). Прежняя политика — в этом файле ({"имя": "always"}), её возвращают
+# «Вернуть всё напрямую», удаление панели и откат на выпуск до 1.26.0 (install.sh, app_autostart_back)
+APP_AUTOSTART = os.path.join(config.DATA_DIR, "app-autostart.json")
+STARTED = time.time()                # запуск панели: контейнер, остановленный раньше, — перезагрузка или перезапуск Docker
+_app_kicked: dict[str, float] = {}   # когда панель последний раз запускала контейнер (не чаще APP_KICK_EVERY)
+APP_KICK_EVERY = 30
+
+
+def _app_saved() -> dict[str, str]:
+    try:
+        with open(APP_AUTOSTART) as f:
+            d = json.load(f)
+        return {str(k): str(v) for k, v in d.items() if re.fullmatch(r"[a-z-]+(:\d+)?", str(v))} \
+            if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _app_save(d: dict[str, str]) -> None:
+    if not d:
+        try:
+            os.unlink(APP_AUTOSTART)
+        except FileNotFoundError:
+            pass
+        return
+    tmp = APP_AUTOSTART + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, APP_AUTOSTART)
+
+
+def app_autostart_off(name: str) -> bool:
+    """Выключить автозапуск контейнеру приложения AmneziaVPN, сначала запомнив прежнюю политику; приложение вернуло её
+    (переустановка сервера в нём) — снова. Политика «no» и так — ничего (своя у человека: тогда и не запускаем).
+    → True, если политику сменили."""
+    q = urllib.parse.quote
+    info = docker_get(f"/containers/{q(name)}/json") or {}
+    pol = (info.get("HostConfig") or {}).get("RestartPolicy") or {}
+    cur = pol.get("Name") or "no"
+    if cur == "no":
+        return False
+    n = int(pol.get("MaximumRetryCount") or 0)
+    saved = _app_saved()
+    saved[name] = f"{cur}:{n}" if cur == "on-failure" and n else cur
+    _app_save(saved)                                  # сначала запомнить: иначе вернуть было бы нечего
+    docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "no"}})
+    log.info("container %s: Docker restart policy %s → no, the panel starts it after its rules", name, cur)
+    return True
+
+
+def app_autostart_back() -> None:
+    """Вернуть контейнерам приложения прежнюю политику перезапуска («Вернуть всё напрямую», удаление панели)."""
+    saved = _app_saved()
+    q = urllib.parse.quote
+    for name, pol in list(saved.items()):
+        n, _, c = pol.partition(":")
+        try:
+            if docker_get(f"/containers/{q(name)}/json") is not None:
+                docker_api("POST", f"/containers/{q(name)}/update",
+                           body={"RestartPolicy": {"Name": n, **({"MaximumRetryCount": int(c)} if c else {})}})
+            saved.pop(name)
+        except (SysError, OSError) as e:
+            log.warning("container %s: could not put its restart policy back (%s): %s", name, pol, e)
+    _app_save(saved)
+
+
+def start_app_container() -> str | None:
+    """Контейнер приложения с выключенным панелью автозапуском стоит: запустить, как запустил бы Docker, — если он
+    остановился до запуска этой панели (перезагрузка, перезапуск Docker) или упал (код выхода не 0, 137, 143 — не
+    `docker stop`). Остановленный руками при работающей панели не трогаем. → имя или None."""
+    q = urllib.parse.quote
+    for name in _app_saved():
+        if time.time() - _app_kicked.get(name, 0.0) < APP_KICK_EVERY:
+            continue
+        try:
+            info = docker_get(f"/containers/{q(name)}/json")
+            st = (info or {}).get("State") or {}
+            if not info or st.get("Running") or st.get("Status") != "exited":
+                continue
+            if _docker_time(st.get("FinishedAt")) >= STARTED - 1 and st.get("ExitCode") in (0, 137, 143):
+                continue
+            _app_kicked[name] = time.time()
+            docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
+        except (SysError, OSError) as e:
+            log.warning("container %s: could not start it: %s", name, e)
+            continue
+        log.warning("container %s was stopped (reboot, Docker restart or a crash): started by the panel", name)
+        return name
+    return None
+
+
 def find_amnezia_container() -> str | None:
     if config.AWG_CONTAINER:
         return config.AWG_CONTAINER
@@ -731,6 +825,7 @@ def discover() -> Target:
     """Находит сервер AWG согласно AWG_MODE (auto | container | host)."""
     mode = config.AWG_MODE
     if mode in ("auto", "container"):
+        start_app_container()          # контейнер приложения после перезагрузки запускает панель (Л10.01)
         name = find_amnezia_container() or recover_renamed()
         if name:
             _port_mark_done(name)
