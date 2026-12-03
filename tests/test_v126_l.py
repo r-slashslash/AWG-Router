@@ -1340,5 +1340,131 @@ class SniTargetsTest(unittest.TestCase):
         self.assertEqual(os.stat(h.sni_mod.SNI_CONF).st_mode & 0o777, 0o600)
 
 
+# ------------------------------------------------- тесты области: DNS на сервере и «фильтр по DNS»
+from app import dnsaddr, dnsproxy  # noqa: E402
+from tests.test_v115 import a_reply, q_msg  # noqa: E402
+
+
+def _dns_proxy(**over):
+    import json as _json
+    d = tempfile.mkdtemp()
+    conf = os.path.join(d, "dns.json")
+    cfg = {"listen": "10.8.1.1", "port": 53, "clients": "10.8.1.0/24", "upstreams": ["1.1.1.1"], "encrypt": "plain",
+           "default": {"mark": 0, "tcp": False}, "routes": {}, **over}
+    with open(conf, "w") as f:
+        _json.dump(cfg, f)
+    return dnsproxy.Proxy(conf), conf
+
+
+class DnsAskTest(unittest.TestCase):
+    """Л2.11: общий сервер DNS = адрес самого DNS на сервере не спрашивается (один запрос рождал бы сотни). Л2.07: ответ с
+    чужим номером или на другой вопрос не принимается (подложный ответ по UDP)."""
+
+    def ask(self, p, server, reply_of=None):
+        sent = []
+
+        async def udp(out, srv, mark):
+            sent.append(srv)
+            return (reply_of or (lambda o: a_reply(o, ["203.0.113.5"])))(out)
+        p._udp = udp
+        m = q_msg("ya.ru")
+        return asyncio.run(p._ask(m, dnsproxy.parse_query(m), 0, False, (), server)), sent
+
+    def test_own_address_never_asked(self):
+        p, _ = _dns_proxy(upstreams=["10.8.1.1", "1.1.1.1"])
+        self.assertEqual(p.self_addr, "10.8.1.1")
+        self.assertEqual(self.ask(p, "10.8.1.1"), (None, []))
+        r, sent = self.ask(p, "1.1.1.1")
+        self.assertEqual(sent, ["1.1.1.1"])
+        self.assertIsNotNone(r)
+
+    def test_reply_must_match_id_and_question(self):
+        import struct
+        p, _ = _dns_proxy()
+        other_id = lambda o: a_reply(struct.pack("!H", struct.unpack("!H", o[:2])[0] ^ 1) + o[2:], ["203.0.113.5"])  # noqa: E731
+        self.assertIsNone(self.ask(p, "1.1.1.1", other_id)[0])
+        other_q = lambda o: a_reply(o[:2] + q_msg("evil.test")[2:], ["203.0.113.5"])                                # noqa: E731
+        self.assertIsNone(self.ask(p, "1.1.1.1", other_q)[0])
+        self.assertIsNotNone(self.ask(p, "1.1.1.1")[0])
+
+
+class DnsCacheKeyTest(unittest.TestCase):
+    """Л2.09: ответ на запрос без рекурсии (RD) и ответ одного пути не достаются из памяти другим. Л2.17: после смены
+    серверов DNS память ответов очищается."""
+
+    def resolve(self, p, msgs_routes):
+        asked = []
+
+        async def forward(query, q, mark, tcp, servers=()):
+            asked.append(mark)
+            return a_reply(query, ["203.0.113.%d" % (len(asked))])
+        p.forward = forward
+
+        async def go():
+            return [await p._resolve(m, dnsproxy.parse_query(m), r) for m, r in msgs_routes]
+        return asyncio.run(go()), asked
+
+    def test_no_recursion_kept_apart(self):
+        p, _ = _dns_proxy()
+        rd = q_msg("ya.ru")
+        no_rd = rd[:2] + b"\x00\x00" + rd[4:]
+        _, asked = self.resolve(p, [(rd, {"mark": 0}), (no_rd, {"mark": 0}), (rd, {"mark": 0})])
+        self.assertEqual(len(asked), 2)                                    # третий — из памяти, второй — нет
+
+    def test_paths_kept_apart(self):
+        p, _ = _dns_proxy()
+        p.is_direct = lambda mark: False
+        m = q_msg("ya.ru")
+        _, asked = self.resolve(p, [(m, {"mark": 0}), (m, {"mark": 0x1000}), (m, {"mark": 0x1000})])
+        self.assertEqual(asked, [0, 0x1000])
+
+    def test_new_servers_clear_the_cache(self):
+        import json as _json
+        p, conf = _dns_proxy()
+        self.resolve(p, [(q_msg("ya.ru"), {"mark": 0})])
+        self.assertTrue(p.cache)
+        with open(conf) as f:
+            cfg = _json.load(f)
+        p.load()                                                           # те же серверы — память на месте
+        self.assertTrue(p.cache)
+        cfg["upstreams"] = ["9.9.9.9"]
+        with open(conf, "w") as f:
+            _json.dump(cfg, f)
+        p.load()
+        self.assertEqual(p.cache, {})
+
+
+class DnsInputTest(unittest.TestCase):
+    """Л2.18: запрос с несколькими вопросами не принимается. Л2.16: запись своего DNS с пробелом в пути или длиннее 200
+    знаков отвергается."""
+
+    def test_one_question_only(self):
+        import struct
+        m = q_msg("ya.ru")
+        self.assertIsNotNone(dnsproxy.parse_query(m))
+        two = m[:4] + struct.pack("!H", 2) + m[6:] + m[12:]
+        self.assertIsNone(dnsproxy.parse_query(two))
+
+    def test_bad_entries(self):
+        self.assertEqual(dnsaddr.parse("https://dns.test/dns-query")["path"], "/dns-query")
+        self.assertEqual(len(dnsaddr.parse("https://dns.test/" + "a" * 180)["path"]), 181)       # до 200 знаков — можно
+        for raw in ("https://dns.test/dns query", "https://dns.test/" + "a" * 190):
+            with self.assertRaises(dnsaddr.DnsAddrError, msg=raw):
+                dnsaddr.parse(raw)
+
+
+class DomFilterNeedsDnsTest(unittest.TestCase):
+    """Л2.08: «фильтр по DNS» выключается, пока DNS на сервере не работает: иначе перехватывать по набору было бы нечем —
+    набор не пополняется, и сайты из правил по доменам шли бы мимо посредника."""
+
+    def test_off_while_dns_is_down(self):
+        from app.engine import Engine
+        e = Engine.__new__(Engine)
+        e.dom_filter = lambda st: True
+        for state, on in (("on", True), ("starting", False), ("error", False), (None, False)):
+            e.dns_state = {"state": state} if state else None
+            self.assertEqual(e.dom_filter_on({}), on, state)
+
+
 if __name__ == "__main__":
     unittest.main()
