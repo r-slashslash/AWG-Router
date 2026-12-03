@@ -1,4 +1,4 @@
-"""Картинки бота (1.24.0): главное меню и «Состояние» — PNG с цифрами вместо подписи под логотипом.
+"""Картинки бота (1.24.0): главное меню, «Состояние» и (1.26.0) «Выходы» — PNG с цифрами вместо подписи под логотипом.
 
 Шрифтов в стандартной библиотеке нет, поэтому надписи заготовлены заранее: tools/tgcard_atlas.py рисует в Chrome
 все постоянные слова на четырёх языках (персидские — уже справа налево и со связанными буквами), знаки ASCII
@@ -18,6 +18,7 @@ import json
 import os
 import re
 import struct
+import unicodedata
 import zlib
 
 ATLAS = os.path.join(os.path.dirname(__file__), "tgcard.atlas")
@@ -46,6 +47,12 @@ STYLES = {
 # знаки, из которых собираются меняющиеся значения (адреса, числа, версии)
 CHARS = "".join(chr(i) for i in range(32, 127)) + "·—…"
 GLYPH_STYLES = ("val", "of", "sval", "sof", "sub", "val48", "val42", "val36", "val30", "sval42", "sval36", "sval30")
+# имена выходов на картинке «Выходы» (ВЛ2, 1.26.0): латиница и кириллица; китайское или персидское имя не нарисовать
+# (тысячи знаков, буквы меняют форму в слове) — тогда на картинке только номер, имя — на кнопке
+CYR = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+NAME_STYLES = ("of", "sof", "sub")
+NAME_CHARS = CHARS + CYR
+EXITS_MAX = 30             # больше выходов — экран текстом: картинка вышла бы выше, чем Telegram её покажет
 HOST_STYLES = ("val", "val48", "val42", "val36", "val30")
 SHOST_STYLES = ("sval", "sval42", "sval36", "sval30")
 # Постоянные слова: стиль → ключи TEXTS бота. Из шаблона («{n} из {total}») берутся куски между {…}.
@@ -53,7 +60,7 @@ PHRASES = {
     "logo60": (), "logo52": (),
     "lab": ("pc_server", "pc_exits", "pc_version", "pc_clients", "pc_online", "pc_traffic"),
     "val": ("u_mb", "u_gb", "u_tb"),
-    "of": ("pc_of", "pc_none"),
+    "of": ("pc_of", "pc_none", "ex_direct", "px_up", "px_wait", "px_quota", "px_down", "px_off", "px_balance"),
     "slab": ("pc_version", "ps_awg", "ps_engine", "ps_v4", "ps_v6", "ps_dns", "ps_uptime", "ps_ram", "ps_online",
              "ps_month"),
     "sval": ("ps_kernel", "st_dns_plain", "ps_dns_off", "ps_dns_err", "ps_v4_wait", "ps_v4_fail", "up_dh", "up_hm",
@@ -80,6 +87,8 @@ ICONS = {
     "compass": '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5 5-2z"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "ram": '<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 17v3M12 17v3M17 17v3M7 10v4M12 10v4M17 10v4"/>',
+    "star": '<path d="M12 3.2l2.6 5.5 6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.5l6-.8z" fill="#fff"/>',
+    "scale": '<path d="M12 4v16M7 20h10M5 7h14"/><path d="M5 7l-3 6a3 3 0 0 0 6 0z"/><path d="M19 7l-3 6a3 3 0 0 0 6 0z"/>',
 }
 ICON_SIZES = (44, 40)
 # значок логотипа — готовые точки RGB на белом (кольцо поверх перемычки без шва); (ширина, высота) и стиль слова
@@ -97,6 +106,9 @@ GREEN = (14, 159, 110)       # значки
 GREEN_TEXT = (11, 138, 95)   # цифры: темнее — читаются на белом
 ORANGE = (180, 83, 9)
 RED = (200, 30, 30)
+GOLD = (226, 150, 0)          # звезда основного выхода
+DOTS = {"up": GREEN, "wait": (232, 140, 20), "quota": (232, 140, 20), "down": (217, 45, 32), "off": (160, 168, 184)}
+STATE_TEXT = {"up": GREEN_TEXT, "wait": ORANGE, "quota": ORANGE, "down": RED, "off": GRAY}
 PILL = {True: ((227, 245, 236), (11, 107, 74), (14, 159, 110)),     # фон, текст, точка
         False: ((253, 236, 236), (180, 35, 24), (217, 45, 32))}
 
@@ -122,7 +134,7 @@ def needed(texts: dict) -> dict[str, list[str]]:
                 for p in literals(texts[lang][k]):
                     out[f"{style}|{lang}|{p}"] = ["p", style, lang, p]
     for style in GLYPH_STYLES:
-        for ch in CHARS:
+        for ch in CHARS + (CYR if style in NAME_STYLES else ""):
             out[f"{style}|*|{ch}"] = ["g", style, "", ch]
     for word in {s for _, _, s in LOGOS.values()}:
         out[f"{word}|*|AWG Router"] = ["p", word, "", "AWG Router"]
@@ -576,5 +588,60 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     y = PAD_Y + HEAD
     for icon, key, value, s in rows:
         p.row(y, icon, lab(key), value, s, icon_size=40, icon_color=GREEN if icon == "online" else BLUE)
+        y += ROW_H
+    return p.cv.png()
+
+
+def exit_name(s) -> str | None:
+    """Имя выхода для картинки: знаки, которые есть в атласе (латиница, кириллица); значки и флаги (🇩🇪) выпадают.
+    Буква или цифра другого письма (китайское, персидское имя) — None: тогда на картинке только номер."""
+    kept = []
+    for ch in str(s or ""):
+        if ch in NAME_CHARS:
+            kept.append(ch)
+        elif unicodedata.category(ch)[0] in "LNP":
+            return None
+    t = " ".join("".join(kept).split())
+    return t or None
+
+
+def exits(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
+    """«Выходы» (ВЛ2, 1.26.0). d: balance (bool), rows — [(номер или None, состояние, имя или None, звезда)];
+    состояние: up | wait | quota | down | off | None («Напрямую»: без слова). Номер, цветная точка, имя, слово
+    состояния и ⭐ у основного; при балансировке звёзд нет, сверху строка «⚖ Балансировка»."""
+    rows = d["rows"]
+    if len(rows) > EXITS_MAX + 1:
+        raise CardError("too many exits")
+    n = len(rows) + (1 if d.get("balance") else 0)
+    h = PAD_Y + HEAD + n * ROW_H + PAD_Y
+    p = Painter(atlas or Atlas(), lang, h)
+    p.logo("menu", PAD_X, PAD_Y)
+    of = lambda pieces, color=INK: [Seg("of", color, pieces)]
+    num_w, star_w = 84, 56
+    y = PAD_Y + HEAD
+    if d.get("balance"):
+        p.row(y, "scale", of([_p(tx, "px_balance")]), [Seg("of", GRAY, [])])
+        y += ROW_H
+    dm = p.at.get(f"dot|{DOT}")
+    for num, state, name, star in rows:
+        p.cv.rect(PAD_X, y, W - 2 * PAD_X, 2, LINE)
+        mid = y + 2 + (ROW_H - 2) // 2
+        base = mid + round(44 * 0.36)
+        if num is not None:           # fa: без точки — справа налево «12.» читалось бы «.12»
+            p.text(of([("a", f"{num}" if p.rtl else f"{num}.")], GRAY), PAD_X + num_w - 18, base, end=True)
+        dx = PAD_X + num_w
+        x = W - dx - DOT if p.rtl else dx
+        p.cv.mask(dm, x + dm.x0, mid - DOT // 2 + dm.y0, DOTS[state or "up"])
+        nx = dx + DOT + 24
+        right = W - PAD_X - star_w
+        if star:
+            p.icon("star", 40, W - PAD_X - 40, mid - 20, GOLD)
+        if state:
+            sw = p.text(of([_p(tx, "px_" + state)], STATE_TEXT[state]), right, base, end=True)
+            right -= sw + VALUE_GAP
+        if num is None:
+            p.text(of([_p(tx, "ex_direct")]), nx, base)
+        elif name:
+            p.text(p.fit(name, NAME_STYLES, right - nx), nx, base)
         y += ROW_H
     return p.cv.png()

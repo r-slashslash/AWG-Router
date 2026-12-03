@@ -94,7 +94,6 @@ TEXTS = {
         "u_mb": "МБ", "u_gb": "ГБ", "u_tb": "ТБ",
         "ok_on": "▶️ «{name}» включён", "ok_off": "⏸ «{name}» выключен",
         "ok_days": "✅ «{name}» действует до {date}", "ok_gb": "✅ «{name}»: лимит {gb} ГБ",
-        "cfg_caption": "<b>{name}</b>: отсканируйте QR в AmneziaWG или AmneziaVPN или импортируйте файл.",
         "cfg_link": "Ключ для приложения AmneziaVPN (вставьте его при добавлении сервера):",
         "cfg_qr_big": "Конфиг слишком длинный для QR-кода — используйте файл.",
         "share": "🔗 Личная ссылка <b>{name}</b>:\n{url}\n\nПо ней можно скачать конфиг, отсканировать QR и "
@@ -141,7 +140,7 @@ TEXTS = {
                    "ссылка будут удалены. Отменить это нельзя.",
         "ok_deleted": "🗑 «{name}» удалён",
         "b_server": "🗄 Сервер", "b_back_server": "‹ Сервер",
-        "b_back_exits": "‹ Выходы", "sv_title": "🗄 <b>Сервер</b>\n<code>{host}</code>",
+        "b_back_exits": "‹ Выходы", "sv_title": "🗄 <b>Сервер</b>",
         "st_title": "📊 <b>Панель › Сервер</b>",
         "st_panel": "🏷 Версия панели: {version}", "st_panel_up": "🏷 Версия панели: {version} (доступна {latest})",
         "st_awg": "🛡 Версия AWG: {version}", "st_engine_kernel": "⚙️ Движок: модуль ядра {version}", "st_engine_go": "⚙️ Движок: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
@@ -160,6 +159,8 @@ TEXTS = {
         "st_bad": "⚠️ Статус: сервер AmneziaWG недоступен", "up_dh": "{d} дн. {h} ч",
         "up_hm": "{h} ч {m} мин", "ex_pick": "Нажмите на выход, чтобы проверить его или сделать основным.",
         "ex_direct": "Напрямую", "eo_default": "⭐ Основной выход",
+        "px_up": "работает", "px_wait": "подключается", "px_quota": "лимит исчерпан", "px_down": "не отвечает",
+        "px_off": "выключен", "px_balance": "Балансировка",
         "eo_month": "📶 Трафик за месяц: {size}", "eo_direct": "🏠 Через IP этого сервера",
         "b_probe_one": "🔍 Проверить выход", "b_make_default": "⭐ Сделать основным",
         "me_need_link": "🤖 Это бот VPN-сервера. Чтобы смотреть здесь свой доступ (состояние, трафик, срок и конфиг), откройте приглашение, которое вам прислали.\n\nНомер этого чата: <code>{chat}</code> — он нужен только владельцу сервера.",
@@ -218,7 +219,6 @@ TEXTS = {
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}” is on", "ok_off": "⏸ “{name}” is off",
         "ok_days": "✅ “{name}” works until {date}", "ok_gb": "✅ “{name}”: limit {gb} GB",
-        "cfg_caption": "<b>{name}</b>: scan the QR code in AmneziaWG or AmneziaVPN, or import the file.",
         "cfg_link": "Key for the AmneziaVPN app (paste it when adding a server):",
         "cfg_qr_big": "The config is too long for a QR code — use the file.",
         "share": "🔗 Personal link for <b>{name}</b>:\n{url}\n\nIt lets them download the config, scan the QR "
@@ -264,7 +264,7 @@ TEXTS = {
                    "link are removed. This cannot be undone.",
         "ok_deleted": "🗑 “{name}” deleted",
         "b_server": "🗄 Server", "b_back_server": "‹ Server",
-        "b_back_exits": "‹ Exits", "sv_title": "🗄 <b>Server</b>\n<code>{host}</code>",
+        "b_back_exits": "‹ Exits", "sv_title": "🗄 <b>Server</b>",
         "st_title": "📊 <b>Panel › Server</b>",
         "st_panel": "🏷 Panel version: {version}", "st_panel_up": "🏷 Panel version: {version} ({latest} available)",
         "st_awg": "🛡 AWG version: {version}", "st_engine_kernel": "⚙️ Engine: kernel module {version}", "st_engine_go": "⚙️ Engine: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
@@ -283,6 +283,8 @@ TEXTS = {
         "st_bad": "⚠️ Status: AmneziaWG server unavailable", "up_dh": "{d} d {h} h",
         "up_hm": "{h} h {m} min", "ex_pick": "Tap an exit to check it or make it the default.",
         "ex_direct": "Direct", "eo_default": "⭐ Default exit",
+        "px_up": "working", "px_wait": "connecting", "px_quota": "limit used up", "px_down": "not responding",
+        "px_off": "turned off", "px_balance": "Load balancing",
         "eo_month": "📶 Traffic this month: {size}", "eo_direct": "🏠 Through this server's IP",
         "b_probe_one": "🔍 Check exit", "b_make_default": "⭐ Make default",
         "me_need_link": "🤖 This is a VPN server's bot. To see your access here (status, traffic, expiry and config), open the invitation you were sent.\n\nThis chat's number: <code>{chat}</code> — only the server's owner needs it.",
@@ -341,7 +343,6 @@ TEXTS = {
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}”已启用", "ok_off": "⏸ “{name}”已停用",
         "ok_days": "✅ “{name}”有效期至 {date}", "ok_gb": "✅ “{name}”：限额 {gb} GB",
-        "cfg_caption": "<b>{name}</b>：在 AmneziaWG 或 AmneziaVPN 中扫描二维码，或导入文件。",
         "cfg_link": "AmneziaVPN 应用的密钥（添加服务器时粘贴）：",
         "cfg_qr_big": "配置太长，无法生成二维码——请使用文件。",
         "share": "🔗 <b>{name}</b> 的个人链接：\n{url}\n\n无需登录面板，即可通过它下载配置、扫描二维码并查看自己的流量。",
@@ -382,7 +383,7 @@ TEXTS = {
         "del_ask": "删除客户端 <b>{name}</b>？\n其配置将失效，有效期、限额和个人链接也会被删除。此操作无法撤销。",
         "ok_deleted": "🗑 “{name}”已删除",
         "b_server": "🗄 服务器", "b_back_server": "‹ 服务器",
-        "b_back_exits": "‹ 出口", "sv_title": "🗄 <b>服务器</b>\n<code>{host}</code>",
+        "b_back_exits": "‹ 出口", "sv_title": "🗄 <b>服务器</b>",
         "st_title": "📊 <b>面板 › 服务器</b>",
         "st_panel": "🏷 面板版本：{version}", "st_panel_up": "🏷 面板版本：{version}（可更新至 {latest}）",
         "st_awg": "🛡 AWG 版本：{version}", "st_engine_kernel": "⚙️ 引擎：内核模块 {version}", "st_engine_go": "⚙️ 引擎：amneziawg-go", "st_v4": "🌐 IPv4：<code>{ip}</code>",
@@ -401,6 +402,8 @@ TEXTS = {
         "st_bad": "⚠️ 状态：AmneziaWG 服务器不可用", "up_dh": "{d} 天 {h} 小时",
         "up_hm": "{h} 小时 {m} 分钟", "ex_pick": "点击出口可检查它或设为默认。",
         "ex_direct": "直连", "eo_default": "⭐ 默认出口",
+        "px_up": "正常", "px_wait": "连接中", "px_quota": "限额已用完", "px_down": "无响应",
+        "px_off": "已停用", "px_balance": "负载均衡",
         "eo_month": "📶 本月流量：{size}", "eo_direct": "🏠 通过本服务器的 IP",
         "b_probe_one": "🔍 检查出口", "b_make_default": "⭐ 设为默认",
         "me_need_link": "🤖 这是 VPN 服务器的机器人。要在这里查看你的访问（状态、流量、到期时间和配置），请打开发给你的邀请。\n\n本聊天的编号：<code>{chat}</code> —— 只有服务器所有者需要它。",
@@ -459,7 +462,6 @@ TEXTS = {
         "u_mb": "مگابایت", "u_gb": "گیگابایت", "u_tb": "ترابایت",
         "ok_on": "▶️ «{name}» فعال شد", "ok_off": "⏸ «{name}» غیرفعال شد",
         "ok_days": "✅ «{name}» تا {date} معتبر است", "ok_gb": "✅ «{name}»: سقف {gb} گیگابایت",
-        "cfg_caption": "<b>{name}</b>: QR را در AmneziaWG یا AmneziaVPN اسکن کنید یا فایل را وارد کنید.",
         "cfg_link": "کلید برای برنامهٔ AmneziaVPN (هنگام افزودن سرور آن را بچسبانید):",
         "cfg_qr_big": "پیکربندی برای QR بیش از حد بلند است — از فایل استفاده کنید.",
         "share": "🔗 پیوند شخصی <b>{name}</b>:\n{url}\n\nبا آن می‌توان بدون ورود به پنل پیکربندی را دریافت کرد، "
@@ -505,7 +507,7 @@ TEXTS = {
                    "شخصی آن حذف می‌شوند. این کار برگشت‌پذیر نیست.",
         "ok_deleted": "🗑 «{name}» حذف شد",
         "b_server": "🗄 سرور", "b_back_server": "سرور ›",
-        "b_back_exits": "خروجی‌ها ›", "sv_title": "🗄 <b>سرور</b>\n<code>{host}</code>",
+        "b_back_exits": "خروجی‌ها ›", "sv_title": "🗄 <b>سرور</b>",
         "st_title": "📊 <b>پنل › سرور</b>",
         "st_panel": "🏷 نسخهٔ پنل: {version}", "st_panel_up": "🏷 نسخهٔ پنل: {version} (نسخهٔ {latest} موجود است)",
         "st_awg": "🛡 نسخهٔ AWG: {version}", "st_engine_kernel": "⚙️ موتور: ماژول هسته {version}", "st_engine_go": "⚙️ موتور: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
@@ -524,6 +526,8 @@ TEXTS = {
         "st_bad": "⚠️ وضعیت: سرور AmneziaWG در دسترس نیست", "up_dh": "{d} روز {h} ساعت",
         "up_hm": "{h} ساعت {m} دقیقه", "ex_pick": "روی یک خروجی بزنید تا آن را بررسی یا اصلی کنید.",
         "ex_direct": "مستقیم", "eo_default": "⭐ خروجی اصلی",
+        "px_up": "کار می‌کند", "px_wait": "در حال اتصال", "px_quota": "سقف تمام شده", "px_down": "پاسخ نمی‌دهد",
+        "px_off": "خاموش", "px_balance": "توزیع بار",
         "eo_month": "📶 ترافیک این ماه: {size}", "eo_direct": "🏠 از طریق IP همین سرور",
         "b_probe_one": "🔍 بررسی خروجی", "b_make_default": "⭐ اصلی کردن",
         "me_need_link": "🤖 این ربات متعلق به یک سرور VPN است. برای دیدن دسترسی خود در اینجا (وضعیت، ترافیک، مهلت و پیکربندی) دعوتی را که برایتان فرستاده‌اند باز کنید.\n\nشمارهٔ این چت: <code>{chat}</code> — فقط مالک سرور به آن نیاز دارد.",
@@ -683,6 +687,12 @@ def notify_buttons(key: str, p: dict, lang: str) -> dict | None:
     if key in ("target_lost", "server_start_failed", "target_restarted"):
         return kb([(tr(lang, "b_status"), "st")])
     return None
+
+
+def vpn_key(L: str, link: str) -> str:
+    """Ключ vpn:// для приложения AmneziaVPN — отдельным моноширинным блоком (ВЛ4, 1.26.0): в Telegram под ним кнопка
+    «Копировать», строкой внутри сообщения на iOS его неудобно скопировать."""
+    return tr(L, "cfg_link") + "\n<pre>" + html.escape(link) + "</pre>"
 
 
 class BotError(Exception):
@@ -914,8 +924,7 @@ class Bot:
         notify.send_document(c["token"], cid, cfg.get("filename") or "awg.conf", cfg["conf"].encode(), caption,
                              c["via"], html=True)
         if cfg.get("link"):
-            notify.send(c["token"], cid, tr(L, "cfg_link") + "\n<code>" + html.escape(cfg["link"]) + "</code>",
-                        c["via"], html=True)
+            notify.send(c["token"], cid, vpn_key(L, cfg["link"]), c["via"], html=True)
 
     # ------------------------------------------------------------- напоминания клиентам
     def remind(self, key: str, pk: str) -> None:
@@ -1275,11 +1284,13 @@ class Bot:
 
     @staticmethod
     def _card(lang: str, kind: str, d: dict) -> bytes | None:
-        """PNG меню или «Состояния»; не вышло (нет атласа, слова) — None, и экран уходит текстом, как до 1.24.0."""
+        """PNG меню, «Состояния» или «Выходов»; не вышло (нет атласа, слова) — None, и экран уходит текстом, как до 1.24.0."""
         lang = lang if lang in TEXTS else "en"
         try:
             if kind == "menu":
                 return tgcard.menu(TEXTS[lang], lang, {**d, "traffic": size_parts(d["bytes"], lang)})
+            if kind == "exits":
+                return tgcard.exits(TEXTS[lang], lang, d)
             return tgcard.status(TEXTS[lang], lang, d)
         except Exception as e:  # noqa: BLE001 — картинка не должна ломать меню
             log.warning("telegram %s picture: %s", kind, e)
@@ -1707,9 +1718,11 @@ class Bot:
         return str(out)
 
     def show_server(self, c: dict, msg: dict | None) -> None:
-        """Раздел «Сервер»: состояние и выходы."""
+        """Раздел «Сервер»: состояние и выходы. Под картинкой меню — без подписи, только кнопки (ВЛ1, 1.26.0: адрес
+        панели — командой /panel); меню текстом (картинок нет) — заголовок «Сервер»."""
         L = c["lang"]
-        self._show(c, tr(L, "sv_title", host=self.ops.panel().get("host") or "—"),
+        photo = self._is_photo(msg) and (msg or {}).get("message_id") in self._panel_msgs   # подпись меняется на месте
+        self._show(c, "" if photo else tr(L, "sv_title"),
                    kb([(tr(L, "b_status"), "st"), (tr(L, "b_exits"), "ex")], self._back(c)), msg)
 
     def show_status(self, c: dict, msg: dict | None) -> None:
@@ -1907,10 +1920,31 @@ class Bot:
         if note:
             lines += ["", note]
         star = lambda out: " ⭐" if d == out else ""
+        # картинкой (ВЛ2, 1.26.0): строки с номерами, кнопки — с теми же номерами; не вышло — экран текстом, как раньше
+        png = self._card(L, "exits", {"balance": bal, "rows": [(None, None, None, d == "direct")] + [
+            (i, self._exit_state(u), tgcard.exit_name(u["name"]), d == "up:" + u["id"]) for i, u in enumerate(ups, 1)]})
+        if png is not None:
+            rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
+            rows += [[(f"{i}. {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for i, u in enumerate(ups, 1)]
+            rows.append([(tr(L, "b_refresh"), "ex")] + self._back_server(c))
+            cap = tr(L, "ex_pick") if ups else tr(L, "ex_none")
+            self._show_card(c, "exits", png, cap + ("\n\n" + note if note else ""), kb(*rows), msg)
+            return
         rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
         rows += [[(f"{self._exit_icon(u)} {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for u in ups]
         rows.append([(tr(L, "b_refresh"), "ex")] + self._back_server(c))
         self._show(c, "\n".join(lines), kb(*rows), msg)
+
+    def _exit_state(self, u: dict) -> str:
+        """Слово состояния на картинке «Выходы»: выключен, подключается, лимит исчерпан, работает, не отвечает."""
+        if not u.get("enabled", True):
+            return "off"
+        h = self.ops.health(u["id"])
+        if h.get("state") == "connecting":
+            return "wait"
+        if not h.get("healthy"):
+            return "down"
+        return "quota" if self.ops.over_quota(u) else "up"
 
     def show_exit(self, c: dict, uid: str, msg: dict | None, note: str = "") -> None:
         """Экран одного выхода ('direct' или id): состояние, трафик за месяц и две кнопки."""
@@ -1987,16 +2021,18 @@ class Bot:
                 raise BotError("gone") from None
             raise
         name = cfg.get("name") or pk[:8]
-        caption = tr(L, "cfg_caption", name=name)
+        # без имени клиента (ВЛ3, 1.26.0): QR — с той же подписью, что получает сам клиент, файл — без подписи (имя
+        # файла и так 8 цифр, users.conf_label); строка «QR не поместился» — когда она нужна
+        caption = ""
         try:
-            notify.send_photo(c["token"], c["chat_id"], qr.png(cfg["conf"]), caption, c["via"], html=True)
-            caption = html.escape(name, quote=False)    # подпись — разметка HTML: «Мама <3» иначе не отправится
+            notify.send_photo(c["token"], c["chat_id"], qr.png(cfg["conf"]), tr(L, "cfg_caption_me"), c["via"],
+                              html=True)
         except qr.QRTooBig:
-            caption += "\n" + tr(L, "cfg_qr_big")
+            caption = tr(L, "cfg_qr_big")
         notify.send_document(c["token"], c["chat_id"], cfg.get("filename") or "awg.conf",
                              cfg["conf"].encode(), caption, c["via"], html=True)
         if cfg.get("link"):
-            self._send(c, tr(L, "cfg_link") + "\n<code>" + html.escape(cfg["link"]) + "</code>")
+            self._send(c, vpn_key(L, cfg["link"]))
         self.ops.audit(Msg("tg.act_config", name=name))
 
     def do_share(self, c: dict, pk: str) -> str:
