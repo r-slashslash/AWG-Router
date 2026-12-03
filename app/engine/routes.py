@@ -456,10 +456,11 @@ class RoutesMixin:
     DOCKER_NETS_EVERY = 60          # с: сети Docker сервера перечитываются не чаще
 
     def docker_block(self, t: system.Target, st: dict) -> dict | None:
-        """Сети Docker этого сервера, закрытые клиентам (Л1.08): None — галочка «Клиенты видят контейнеры Docker этого
-        сервера» (settings.docker_visible) или сетей нет. Список — у самого Docker (раз в DOCKER_NETS_EVERY; не
-        ответил — прежний), без сетей, пересекающихся с сетью клиентов VPN."""
-        if st["settings"].get("docker_visible") or config.DRY_RUN:
+        """Сети Docker этого сервера для nftgen (Л1.08): закрыты клиентам, а с галочкой «Клиенты видят контейнеры Docker
+        этого сервера» (settings.docker_visible) — open, открыты; и так и так перенаправленное Docker в свой контейнер
+        идёт к нему, а не в выход (У6). None — сетей нет. Список — у самого Docker (раз в DOCKER_NETS_EVERY; не ответил —
+        прежний), без сетей, пересекающихся с сетью клиентов VPN."""
+        if config.DRY_RUN:
             return None
         now = time.time()
         got = getattr(self, "_dock", None)
@@ -476,7 +477,7 @@ class RoutesMixin:
         except (ValueError, TypeError, OSError):
             own = None
         nets = [n for n in got[1] if not (own and ipaddress.ip_network(n).overlaps(own))]
-        return {"nets": nets, "dns": got[2]} if nets else None
+        return {"nets": nets, "dns": got[2], "open": bool(st["settings"].get("docker_visible"))} if nets else None
 
     def docker_started(self) -> None:
         """Запустился контейнер (событие Docker): новая служба со своей сетью или перезапуск AmneziaDNS. Список сетей —

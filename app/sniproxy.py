@@ -64,6 +64,34 @@ SO_ORIGINAL_DST = 80
 # Служебные адреса облака (как nftgen.LINK_LOCAL и nftgen.CLOUD_ADDRS: правила их сюда не перенаправляют, Т1) — посредник
 # сам с ними не соединяется: его соединение идёт от имени сервера, а агент Azure открывает WireServer процессам root
 CLOUD_NETS = tuple(ipaddress.ip_network(n) for n in ("169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32"))
+# Адреса самого сервера в сети посредника (на хосте — его адреса; в контейнере сервера внешний адрес хоста — не его):
+# соединение к ним остаётся на сервере и идёт без выхода. С меткой выхода опубликованный порт Docker (DNAT в выводе)
+# уходил в туннель выхода с адресом контейнера — служба на сервере не открывалась у клиентов через выход (У6)
+OWN_EVERY = 30.0
+_own: dict = {"at": -OWN_EVERY, "ips": frozenset()}
+
+
+def own_addrs(path: str = "/proc/self/net/fib_trie") -> frozenset:
+    """Адреса этой сети (строки «/32 host LOCAL» таблицы маршрутов ядра), раз в OWN_EVERY. Не прочитать — пусто: как
+    раньше, по решению правил."""
+    now = time.monotonic()
+    if now - _own["at"] < OWN_EVERY:
+        return _own["ips"]
+    ips, last = set(), None
+    try:
+        with open(path) as f:
+            for line in f:
+                w = line.split()
+                if len(w) == 2 and w[0] in ("|--", "+--"):
+                    last = w[1]
+                elif last and w[:3] == ["/32", "host", "LOCAL"]:
+                    ips.add(last)
+    except OSError:
+        pass
+    _own.update(at=now, ips=frozenset(ips))
+    return _own["ips"]
+
+
 QUIC_HOLD = 0.1             # с: первый пакет QUIC ждёт продолжения ClientHello (Chrome режет его на 2–3)
 QUIC_FLOWS_MAX = 4096       # соединений QUIC, у которых ClientHello ещё собирается
 QUIC_DONE_TTL = 60.0        # с: решение по соединению (адреса и порты) помнится для его повторных первых пакетов
@@ -971,6 +999,8 @@ class Sniffer:
                 self.stats["by_list"][lid] = self.stats["by_list"].get(lid, 0) + 1
             if to.get("block"):
                 return
+            if (to.get("socks") or to.get("mark")) and dip in own_addrs():
+                to = {**to, "socks": None, "mark": 0}           # сам этот сервер — без выхода (У6)
             no_delay(sock)
             keepalive(sock)
             if lid:

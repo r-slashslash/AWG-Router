@@ -777,8 +777,10 @@ class FakeDocker:
         self.log_calls += 1
         q = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
         cid, since = json.loads(q["filters"][0])["container"][0], int(q["since"][0]) * 10 ** 9
+        # как настоящий Docker (24–28, проверка У): только события между since и until, по фильтрам контейнера и действия
+        until = int(q["until"][0]) * 10 ** 9 if "until" in q else 1 << 63
         return [{"id": i, "Action": a, "timeNano": ns} for i, a, ns in self.events
-                if i == cid and a in json.loads(q["filters"][0])["event"] and ns >= since]
+                if i == cid and a in json.loads(q["filters"][0])["event"] and since <= ns <= until]
 
     def stop_by_hand(self, name, at):
         """`docker stop`: событие «kill» и выход 137 (PID 1 контейнера приложения SIGTERM не слушает)."""
@@ -948,6 +950,10 @@ class DockerNetsTest(unittest.TestCase):
         for d in (None, {"nets": [], "dns": []}):
             txt, fwd = self.fwd(d)
             self.assertNotIn("dock4", txt)
+        txt, fwd = self.fwd({**self.NETS, "open": True})          # галочка: не закрыты, набор — для c_docker (У6)
+        self.assertNotIn("@dock4", fwd)
+        self.assertNotIn("@dock4 return", txt)
+        self.assertIn("chain c_docker", txt)
 
     def test_engine_setting_and_docker_list(self):
         e = Engine.__new__(Engine)
@@ -959,8 +965,9 @@ class DockerNetsTest(unittest.TestCase):
             got = e.docker_block(None, st)
             e.docker_block(None, st)
             self.assertEqual(dn.call_count, 1)                              # не каждый проход
-            self.assertEqual(got, {"nets": ["172.17.0.0/16"], "dns": ["172.29.172.254"]})   # без сети клиентов
-            self.assertIsNone(e.docker_block(None, {"settings": {"docker_visible": True}}))
+            self.assertEqual(got, {"nets": ["172.17.0.0/16"], "dns": ["172.29.172.254"], "open": False})  # без сети клиентов
+            # с галочкой сети открыты, но известны: опубликованный порт — к контейнеру, не в выход (У6)
+            self.assertEqual(e.docker_block(None, {"settings": {"docker_visible": True}})["open"], True)
 
     def test_docker_list(self):
         nets = [{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16"}, {"Subnet": "fd00::/64"}]}},
@@ -1005,9 +1012,10 @@ class FindByCodeTest(unittest.TestCase):
 
     def setUp(self):
         t122.bot_setup(self, clients=True)
-        p = mock.patch.dict(tgapi._codes, clear=True)
-        p.start()
-        self.addCleanup(p.stop)
+        for d in (tgapi._codes, tgapi._names):
+            p = mock.patch.dict(d, clear=True)
+            p.start()
+            self.addCleanup(p.stop)
 
     def detect(self):
         with mock.patch.object(tgapi, "bot", self.bot):

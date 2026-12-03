@@ -6,7 +6,8 @@ it grows, so every user-visible change gets a new version.
 ## 1.26.0 — unreleased
 
 Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03), six additions of the
-owner and the fixes from the independent check of this release (14 findings, 2026-12-04). Most important first.
+owner, the fixes from the independent check of this release (14 findings, 2026-12-04) and from the check of those fixes
+(8 findings, 2026-12-04). Most important first.
 
 - **DNS on the server closes DoT and DoQ (port 853) to clients.** Android with **Private DNS: automatic** (its default)
   asked its own servers over DoT past the server's DNS, so domain rules didn't see the names and the queries went past
@@ -22,6 +23,12 @@ owner and the fixes from the independent check of this release (14 findings, 202
   `ct status & dnat == 0` — `!= dnat` compares the whole field) and AmneziaDNS (port 53, also while
   it is stopped) work as before. Clients' packets to `127.0.0.0/8` are refused: Docker before 28 forwards ports
   published on `127.0.0.1` from any interface, so a client could reach such a service on a host server (in 1.25.0 too). **Server → Clients can reach this server's Docker containers** opens them (off by default, in backups).
+  On a server on the host a published port of the server's own address works for clients through an exit, **Direct —
+  address** and domain rules too (as in 1.25.0, the exit's mark was set before Docker's DNAT and the connection went
+  into the exit's tunnel with the container's address): `c_docker` (prerouting, `dstnat + 10`) takes the mark off a
+  client's connection that Docker redirected into its own network, except **Block**; the domain handler connects to an
+  address of its own network without the exit (`sniproxy.own_addrs`); with the checkbox ticked the panel still reads
+  the networks, but doesn't close them.
 - **Closed leaks past the exit**: the exit window no longer treats a rule with load balancing as a rule of its first exit
   (unticking deleted the whole rule; the window shows it as "In load balancing: …"); a SOCKS5 exit is down only after
   two failed checks in a row, the second 6 s after the first; a domain handler that can't start (port taken, lists
@@ -33,16 +40,24 @@ owner and the fixes from the independent check of this release (14 findings, 202
   match the bit), so a write takes ~12 ms with any network lists instead of 0.4–1.8 s and a rebuild of the panel's
   table never empties it; an AmneziaWG container the panel didn't make is started by the panel after a reboot, after its rules
   (until they are in the container's new network, the host drops VPN packets to its published port, `inet awgr_gate`,
-  at most 30 s); like Docker's own restart policy, the panel starts it again after a crash or an out-of-memory kill,
-  and leaves it stopped after `docker stop` (Docker's event log tells them apart; the exit code doesn't); its restart
-  policy is turned off and put back by **Send everything direct**, uninstall and a rollback below 1.26.0
-  (`data/app-autostart.json`; the running panel leaves it alone while an installer runs, so a slow rollback keeps it).
+  at most 30 s, only packets to the server itself); the same gate when the panel restarts such a container itself
+  (**Restart the AWG server**, server settings, a restore, "interface gone", an engine switch, a port change and its
+  rollback, a cut port change brought back) — before, a client that reconnected first went past the rules; like
+  Docker's own restart policy, the panel starts it again after a crash or an out-of-memory kill, and leaves it stopped
+  after `docker stop` (Docker's event log tells them apart; the exit code doesn't; the answer is kept in
+  `data/app-hand.json` with the Docker run it belongs to, so a panel restart or update an hour later — the panel's own
+  healthcheck rewrites Docker's log in ~43 minutes — doesn't start it, and a Docker restart or a reboot does); its
+  restart policy is turned off and put back by **Send everything direct**, uninstall and a rollback below 1.26.0
+  (`data/app-autostart.json`; the running panel leaves it alone while an installer runs, so a slow rollback keeps it;
+  the pass checks that and turns the policy off under a lock the rollback's installer takes for its mark,
+  `data/autostart.lock`, so a pass that looked just before the mark can't turn it off again).
 - **Other security fixes**: **Find** Chat ID takes only the chat that sent the code shown on the page (`AWG-` and six
   digits, ten minutes) — before, a stranger writing to the bot between the owner's message and the press got panel
   control; clients can't reach Azure's service address `168.63.129.16` (also through the domain handler: such
   connections are never redirected to it, and it never connects to cloud service addresses); a restore with the server
-  refuses client `AllowedIPs` that are not a network, `/0`, larger than `/8`, without IPv4, or that together with the
-  other clients cover all of IPv4 or IPv6 (`0.0.0.0/1` + `128.0.0.0/1`); a `clientsTable` of an odd shape no longer turns clients'
+  refuses client `AllowedIPs` that are not a network, `/0`, larger than `/8` (except the private IPv6 range `fc00::/7`
+  behind a router), without IPv4, or that together with the other clients cover all of IPv4 or IPv6 (`0.0.0.0/1` +
+  `128.0.0.0/1`); a `clientsTable` of an odd shape no longer turns clients'
   own settings off (an unreadable one is copied aside before it is rewritten); a new port is opened in ufw only after
   the port change succeeded; the release's SBOM runs in its own read-only job with syft pinned by digest; a rollback to
   a release of this project is checked against its `.sha256` and warns 15 s before going below 1.25.0.
@@ -56,7 +71,8 @@ owner and the fixes from the independent check of this release (14 findings, 202
 - **AmneziaWG server**: on the host `SaveConfig = true` is dropped when the panel writes the config or restores a
   backup (turned-off clients, I1–I5 and a port change were lost on every stop); after `nft flush ruleset` the panel puts
   the server's NAT from `PostUp` back (from every `PostUp` line, also when the flush happened while the panel was
-  stopped); a port change with no mark written doesn't start, and one cut off before the
+  stopped — not while `awg-quick@` is still starting: its `PostUp` comes last, and at boot with hundreds of clients
+  the rules ended up twice with a false "rules were flushed"); a port change with no mark written doesn't start, and one cut off before the
   stop is undone at the panel's start (the mark keeps the container's Id and restart policy); Jc is at most 126 and
   S1–S4 at most 65000, tags typed in capitals are a field error, and a server that doesn't come up with new parameters
   gets the old ones back (also when the host's `systemctl restart` refuses them at once); a restore of another subnet into an AmneziaWG container the panel didn't make is refused before anything is
@@ -84,7 +100,9 @@ owner and the fixes from the independent check of this release (14 findings, 202
   Chinese or Persian names show only the number (`tgcard.exits`, text screen as before if the
   picture fails); a client's config QR has the client's own caption, without the name, the file has none; the `vpn://`
   key is its own `<pre>` block, so Telegram shows **Copy** under it. **Find** in a group shows the command to send
-  (`/code@<bot> AWG-…`: a bot that isn't a group admin sees only commands addressed to it); the bot and **Find** ask
+  (`/code@<bot> AWG-…`: a bot that isn't a group admin sees only commands addressed to it; the bot's name is the one
+  the bot knows, or one `getMe` by the chosen path for at most 3 s — with Telegram silent the code waited 15 s and
+  more); the bot and **Find** ask
   Telegram for the same update types (it remembers the last list: **Find** muted the running bot's buttons for up to
   25 s and the bot's list hid channel posts).
 - **Interface**: **Support!** link in the header (to `t.me/awgr_thanks_bot`, new tab, `noopener noreferrer`; only ♥ on a
@@ -106,7 +124,9 @@ owner and the fixes from the independent check of this release (14 findings, 202
   the HTTP 504 of old updates, **Server in a container** (the panel's own AmneziaWG container and one it didn't make),
   the installer's question about the address in configs (ru/zh/fa). CHANGELOG 1.25.0 and its release notes: "every
   plain DNS query (port 53)", the rollback command as root, dates and button names; `docs/ARCHITECTURE.md` in six places.
-- **Tests**: 61 guards that no test caught now have one, each checked by breaking the guard; a single test file run
+- **Tests**: 61 guards that no test caught now have one, and five more of the fixes above (the gate's deadline,
+  Docker's event log window — the fake Docker answers like the real one, IPv6 pieces in a restore, AmneziaDNS's address
+  on a container start), each checked by breaking the guard; a single test file run
   alone runs all its classes (`unittest.main()` last); the rule-accounting test as root no longer deletes a real table;
   the domain handler sets its signal handlers before it listens (its test failed in 1–2 % of runs); the no-AI-mention
   test reads Dockerfiles too.

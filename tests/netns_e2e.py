@@ -311,6 +311,26 @@ def docker_ports():
                 check(f"сети Docker {how}: служба контейнера без публикации — {'отказ' if dock else 'открыта'} ({closed})",
                       closed.startswith("FAIL" if dock else "DIRECT"))]
     assert sh("amz", "nft", "delete", "table", "ip", "dk").returncode == 0
+    # У6 проверки У: сервер на хосте, опубликованный порт на внешнем адресе сервера (DNAT Docker к контейнеру). Метку выхода
+    # политика ставила раньше подмены адреса, и соединение клиента с «По умолчанию» — выход уходило в туннель выхода с
+    # адресом контейнера — служба не открывалась (так было и в 1.25.0). «Блокировать» — по-прежнему отказ
+    with NetNS("amz") as ip:
+        lo = ip.link_lookup(ifname="lo")[0]
+        ip.addr("add", index=lo, address="203.0.113.5", prefixlen=32)
+    nft("amz", "table ip dk {\n chain pre {\n  type nat hook prerouting priority dstnat; policy accept;\n"
+               "  ip daddr 203.0.113.5 tcp dport 8080 dnat to 172.20.0.1:80\n }\n}\n")
+    for how, dock in (("закрыты", {"nets": ["172.20.0.0/24"], "dns": []}),
+                      ("видны (галочка)", {"nets": ["172.20.0.0/24"], "dns": [], "open": True})):
+        panel_apply({"rules": [], "default": 1}, {}, docker=dock)
+        pub = go("203.0.113.5", 8080)
+        res.append(check(f"сети Docker {how}: клиент через выход — опубликованный порт на адресе сервера открыт ({pub})",
+                         pub.startswith("DIRECT")))
+    panel_apply({"rules": [], "default": "block"}, {}, docker={"nets": ["172.20.0.0/24"], "dns": []})
+    blk = go("203.0.113.5", 8080)
+    res.append(check(f"«Блокировать»: опубликованный порт на адресе сервера — отказ ({blk})", blk.startswith("FAIL")))
+    assert sh("amz", "nft", "delete", "table", "ip", "dk").returncode == 0
+    with NetNS("amz") as ip:
+        ip.addr("del", index=lo, address="203.0.113.5", prefixlen=32)
     return res
 
 

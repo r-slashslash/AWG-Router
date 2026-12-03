@@ -81,9 +81,10 @@ class FakeBot(FakeTG):
 
 def bot_setup(tc, **kw):
     tc.tg = FakeBot()
-    p = mock.patch.object(notify, "_post", tc.tg)
-    p.start()
-    tc.addCleanup(p.stop)
+    for name in ("_post", "_post_once"):            # _post_once — getMe «Найти» одним путём (У5)
+        p = mock.patch.object(notify, name, tc.tg)
+        p.start()
+        tc.addCleanup(p.stop)
     tgbot.STATE = os.path.join(tempfile.mkdtemp(), "tgbot.json")
     tc.bot = tgbot.Bot(panel.store, telegram.bot_ops)
     tc.c = cfg(**kw)

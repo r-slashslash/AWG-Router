@@ -662,9 +662,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._sync_dom_table(t, st, force=not present)
                 except Exception:  # noqa: BLE001
                     log.exception("dns filter table")
-                # и первый проход после запуска панели: правила могли сбросить, пока её не было (Т6). Только при поднятом
-                # интерфейсе — иначе правило встало бы раньше, чем его поставит сам сервер, и задвоилось бы
-                if t.kind == "host" and (flushed or (fresh and t.is_up())):
+                # и первый проход после запуска панели: правила могли сбросить, пока её не было (Т6). Только у поднятого
+                # сервера — иначе правило встало бы раньше, чем его поставит сам сервер, и задвоилось бы. «Поднят» — не
+                # «интерфейс есть»: PostUp awg-quick идёт последним, после маршрута на каждого клиента — при загрузке
+                # с сотнями клиентов панель успевала раньше, с ложным «правила сброшены» (У3)
+                if t.kind == "host" and (flushed or (fresh and t.is_up() and not getattr(t, "starting", bool)())):
                     self._host_nat_back(t)
             self._pol_memo = None
             self._save_hold(t, st)

@@ -518,8 +518,10 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     остальной их трафик — по правилам по адресам и «По умолчанию». strict важнее (весь их трафик — в блок).
     balance — номера рабочих выходов балансировки: соединение, записанное в conntrack на один из них,
     остаётся на нём (цепочки ob_u*, выход Sticky в политике).
-    docker — {"nets": [сети Docker сервера], "dns": [адреса AmneziaDNS]}: клиентам закрыт путь к контейнерам Docker
-        (Л1.08), кроме опубликованных портов (ct status dnat) и DNS приложения AmneziaVPN (порт 53); None — открыт.
+    docker — {"nets": [сети Docker сервера], "dns": [адреса AmneziaDNS], "open": галочка «Клиенты видят контейнеры
+        Docker»}: клиентам закрыт путь к контейнерам Docker (Л1.08), кроме опубликованных портов (ct status dnat) и DNS
+        приложения AmneziaVPN (порт 53); с open — открыт. И так и так соединение, которое Docker перенаправил в свой
+        контейнер (опубликованный порт), идёт к нему, а не в выход клиента (c_docker, У6). None — сетей нет.
     dom_filter — перехватывать только адреса из набора DOM_SET (его наполняет dnsproxy.py; набор и бит config.DOM_BIT —
         в своей таблице DOM_TABLE, dom_ruleset; здесь — только проверка бита).
     quic — первые пакеты QUIC таких клиентов идут в очередь ядра (sniproxy.py разбирает имя), а не
@@ -553,9 +555,10 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     quic = bool(quic and marks)
     out = [f"table ip {T}", f"delete table ip {T}", f"table ip {T} {{"]
     out.append(_set_block("local4", LOCAL_NETS))
-    dock = sorted(set((docker or {}).get("nets") or ()))
-    if dock:
-        out.append(_set_block("dock4", dock))
+    nets = sorted(set((docker or {}).get("nets") or ()))
+    dock = [] if (docker or {}).get("open") else nets         # закрытые клиентам (без галочки)
+    if nets:
+        out.append(_set_block("dock4", nets))
     for lid in sorted(available):
         out.append(_set_block(f"l_{lid}", lists[lid]))
     limits = {int(j): v for j, v in (limits or {}).items() if 0 <= int(j) < config.RULE_LIM_MAX} if labels else {}
@@ -597,6 +600,17 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
 \t\tip daddr @local4 return
 {closed}{quic_line}\t\tip saddr vmap @clients
 \t\tgoto p_global
+\t}}""")
+
+    if nets:
+        # Опубликованный порт службы в Docker этого сервера (на хосте: DNAT Docker к адресу сервера). Метку выхода политика
+        # ставит раньше (mangle + 10), чем Docker подменяет адрес (dstnat), и выбор маршрута по метке уводил соединение в
+        # туннель выхода с адресом контейнера — служба не открывалась у клиентов через выход и «Напрямую — адрес» (так
+        # было и в 1.25.0; проверка У, У6). Перенаправленное Docker в свой контейнер остаётся на этом сервере: метку
+        # снять до маршрута; «Блокировать» остаётся блоком
+        out.append(f"""\tchain c_docker {{
+\t\ttype filter hook prerouting priority dstnat + 10; policy accept;
+\t\tiifname "{wg_iface}" ct status dnat ip daddr @dock4 meta mark & 0xffff != {config.MARK_BLOCK:#x} meta mark set 0x0
 \t}}""")
 
     for name in sorted(policies, key=lambda n: (n != "p_global", n)):

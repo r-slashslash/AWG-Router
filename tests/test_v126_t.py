@@ -288,7 +288,7 @@ class AppGateTest(AppFixture):
         self.assertEqual(self.order[:2], [("nft", "nft -f"), ("docker", "start")])
         cmd, text = self.runs[0]
         self.assertEqual(cmd[:5], ["nsenter", "-t", "1", "-n", "--"])           # сеть хоста
-        self.assertIn("udp dport @ports drop", text)
+        self.assertIn("udp dport @ports fib daddr type local drop", text)     # только на сам сервер (А10)
         self.assertIn(f"37810 timeout {system.GATE_SECS}s", text)               # сам откроется, если панель упадёт
         self.assertIn("priority raw", text)                                      # раньше DNAT Docker
         system.gate_open()
@@ -458,13 +458,14 @@ class HostNatAtStartTest(unittest.TestCase):
     «Напрямую» не работало до перезапуска сервера AWG. Теперь первый проход на хосте проверяет NAT сервера (`-C`: в
     обычном случае ничего не добавит) — если интерфейс сервера поднят."""
 
-    def run_pass(self, kind="host", up=True):
+    def run_pass(self, kind="host", up=True, starting=False):
         from tests import test_v121f
         o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
         o.setUp()
         self.addCleanup(o.doCleanups)
         o.t.kind, o.t.key = kind, f"{kind}:awg0"
         o.t.is_up.return_value = up
+        o.t.starting.return_value = starting
         # адреса сервера на «хосте» трогали бы сеть самой машины, где идут тесты
         with mock.patch.object(o.e, "_host_nat_back") as back, mock.patch.object(o.e, "_addr_pass"):
             o.reconcile(o.t)

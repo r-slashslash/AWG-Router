@@ -105,12 +105,14 @@ def allowed_ips_ok(value: str) -> bool:
     (роутер «сайт-к-сайту») можно; строже («только /32 из подсети») отказало бы копиям серверов с такими клиентами."""
     nets = _allowed_nets(value)
     # сеть больше /8 за клиентом не бывает (у роутера «сайт-к-сайту» — 10.0.0.0/8, fd00::/8 и меньше): /1–/7 — тот же
-    # «весь интернет» частями (0.0.0.0/1 + 128.0.0.0/1 копируют из конфигов клиентов) или его заметная доля (Т12)
-    return bool(nets) and all(n.prefixlen >= ALLOWED_MIN_PREFIX for n in nets) and any(n.version == 4 for n in nets) \
-        and not covers_all(nets)
+    # «весь интернет» частями (0.0.0.0/1 + 128.0.0.0/1 копируют из конфигов клиентов) или его заметная доля (Т12). Кроме
+    # всей частной сети IPv6 fc00::/7 (её так и пишут у роутера) — это заведомо не интернет (проверка У, У4)
+    return bool(nets) and all(n.prefixlen >= ALLOWED_MIN_PREFIX or (n.version == 6 and n.subnet_of(ULA)) for n in nets) \
+        and any(n.version == 4 for n in nets) and not covers_all(nets)
 
 
 ALLOWED_MIN_PREFIX = 8
+ULA = ipaddress.ip_network("fc00::/7")
 
 
 def _allowed_nets(value: str) -> list:

@@ -303,14 +303,17 @@ class ServerMixin:
             if self._hold_path(t):
                 system.app_autostart_forget(t.name)     # свой контейнер под именем бывшего контейнера приложения (Т14)
                 return
-            if selfupdate.installer_running():
-                # идёт установщик: при возврате ниже 1.26.0 он уже вернул контейнеру автозапуск, а эта панель работает до
-                # конца возврата — выключила бы снова, и на старом выпуске контейнер после перезагрузки не поднялся (Т4)
-                return
-            if st["settings"].get("on_stop") == "restore":
-                system.app_autostart_back()
-            elif system.app_autostart_off(t.name):
-                self.event("info", Msg("ev.app_autostart", name=t.name))
+            # проверка «идёт установщик» и выключение — под общим с ним замком: проход, проверивший отметку за миг до
+            # неё, иначе выключал автозапуск уже после того, как установщик его вернул (У1)
+            with system.autostart_lock() as got:
+                if not got or selfupdate.installer_running():
+                    # идёт установщик: при возврате ниже 1.26.0 он уже вернул контейнеру автозапуск, а эта панель работает
+                    # до конца возврата — выключила бы снова, и на старом выпуске контейнер после перезагрузки не поднялся (Т4)
+                    return
+                if st["settings"].get("on_stop") == "restore":
+                    system.app_autostart_back()
+                elif system.app_autostart_off(t.name):
+                    self.event("info", Msg("ev.app_autostart", name=t.name))
         except Exception as e:  # noqa: BLE001 — сбой здесь не должен прерывать проход после новых правил
             log.warning("restart policy of %s: %s", getattr(t, "name", "?"), e)
 

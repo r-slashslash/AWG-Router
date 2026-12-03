@@ -118,13 +118,26 @@ def telegram_detect(req):
 
 def _bot_name(c: dict) -> dict:
     """Имя бота для готовой команды группы (Т10): в группе бот, если он не администратор, видит только адресованные ему
-    команды — код обычным сообщением до него не доходил. → {"bot": имя} или {} (Telegram не ответил — без команды)."""
-    try:
-        me = notify._call(c["token"], "getMe", {}, via=c["via"])
-    except Exception:  # noqa: BLE001
+    команды — код обычным сообщением до него не доходил. → {"bot": имя} или {} (Telegram не ответил — без команды).
+    Знакомое имя (бот запомнил своё, или его уже узнавали) — сразу; иначе один getMe выбранным путём не дольше
+    GETME_SECS: при молчащем Telegram код ждал его 15 с, а с запасными путями дольше (проверка У, У5)."""
+    bid = c["token"].split(":", 1)[0]
+    me = getattr(bot, "_st", {}).get("me") or {}
+    name = me.get("username") if me.get("bot") == bid else _names.get(bid)
+    if not name:
+        try:
+            me = notify._post_once(c["token"], "getMe", b"{}", "application/json", GETME_SECS, c["via"])
+        except Exception:  # noqa: BLE001
+            return {}
+        name = me.get("username") if isinstance(me, dict) else None
+    if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_]{3,64}", name)):
         return {}
-    name = me.get("username") if isinstance(me, dict) else None
-    return {"bot": name} if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_]{3,64}", name) else {}
+    _names[bid] = name
+    return {"bot": name}
+
+
+GETME_SECS = 3
+_names: dict[str, str] = {}             # номер бота (из токена) → его имя (getMe)
 
 
 DETECT_SEEN = 600           # код «Найти» и сообщения, которые бот видел, годятся 10 минут

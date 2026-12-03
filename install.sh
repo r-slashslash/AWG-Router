@@ -185,8 +185,9 @@ app_autostart_back() {
       # a release before 1.26.0 does not start the app's container itself
       _v="$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$_target/app/version.py" 2>/dev/null | head -1)"
       if [ -n "$_v" ] && [ "$(printf '%s\n1.26.0\n' "$_v" | sort -V | head -1)" = "$_v" ] && [ "$_v" != 1.26.0 ]; then
-        # the running panel leaves the policy alone while this mark is fresh (the older installer writes it again)
-        mkdir -p "$_target/data" && date +%s > "$_target/data/installing"
+        # the running panel leaves the policy alone while this mark is fresh (the older installer writes it again); it
+        # checks the mark and turns the policy off under this lock, so a pass that looked just before the mark ends first
+        mkdir -p "$_target/data" && { flock -w 30 8 2>/dev/null; date +%s > "$_target/data/installing"; } 8>>"$_target/data/autostart.lock"
         app_autostart_back "$_target"
       fi
     fi

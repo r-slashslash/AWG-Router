@@ -659,8 +659,8 @@ class HostNatAfterFlushTest(unittest.TestCase):
     def test_only_after_a_flush_on_the_host(self):
         src = read("app", "engine", "__init__.py")
         a = src.index("flushed = not present and bool(self.applied_hash)")
-        call = src.index('if t.kind == "host" and (flushed or (fresh and t.is_up())):\n'
-                         '                    self._host_nat_back(t)')
+        call = src.index('if t.kind == "host" and (flushed or (fresh and t.is_up() and not getattr(t, "starting", '
+                         'bool)())):\n                    self._host_nat_back(t)')
         self.assertLess(src.index('t.ns(["nft", "-f", path], timeout=60)', a), call)      # после удачного применения
         self.assertLess(call, src.index("self._save_hold(t, st)", call))
 
