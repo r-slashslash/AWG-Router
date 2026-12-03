@@ -169,16 +169,16 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     </div>
     ${S.rule_traffic && S.rule_traffic.state === "ok" || r.quota ? `<div class="row2">
       <label class="field"><span>${esc(t("rq.quota"))}</span>
-        <input type="number" id="rw-quota" data-field="rule_quota_${at}" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${r.quota ? +(r.quota / 1024 ** 3).toFixed(3) : ""}"></label>
+        <input type="text" id="rw-quota" data-field="rule_quota_${at}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${r.quota ? +(r.quota / 1024 ** 3).toFixed(3) : ""}"></label>
       <label class="field"><span>${esc(t("ex.quota_action"))}</span>
         <select id="rw-qa" data-field="rule_quota_action_${at}">${quotaOptions({ id: null, quota_action: r.quota_action || "notify" })}</select></label>
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t("rq.hint", { time: monthResetLocal() }))}</p>` : ""}
     ${S.rule_traffic && S.rule_traffic.limits || r.rate_down || r.rate_up ? `<div class="row2">
       <label class="field"><span>${esc(t("rs.down"))}</span>
-        <input type="number" id="rw-rd" data-field="rule_rate_down_${at}" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${r.rate_down || ""}"></label>
+        <input type="text" id="rw-rd" data-field="rule_rate_down_${at}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${r.rate_down || ""}"></label>
       <label class="field"><span>${esc(t("rs.up"))}</span>
-        <input type="number" id="rw-ru" data-field="rule_rate_up_${at}" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${r.rate_up || ""}"></label>
+        <input type="text" id="rw-ru" data-field="rule_rate_up_${at}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${r.rate_up || ""}"></label>
     </div>
     <p class="small ${S.rule_traffic && S.rule_traffic.limits ? "muted" : "warn-text"}" style="margin:-6px 0 14px">${esc(t(S.rule_traffic && S.rule_traffic.limits ? "rs.hint" : "rs.off"))}</p>` : ""}
     <label class="check"><input type="checkbox" id="rw-en" ${r.enabled !== false ? "checked" : ""}><span>${esc(t("re.enabled"))}</span></label>
@@ -365,12 +365,8 @@ function withRule(rules, i, r) {
   if (i === null) out.push(r); else out[i] = r;
   return out;
 }
-/** «DNS на сервере» для своего DNS страны. Выключен, а клиенты уже есть — спросить: в выданных конфигах прежний
-    DNS, им нужно заново отсканировать QR. false — человек отказался (ничего не применяем). */
-async function panelDnsAsk(rules, from) {
-  if (S.settings.panel_dns || (rules && !(rules._cc && rules.some((x) => x.dns && x.dns.length)))) return true;
-  return !S.clients.length || ask(t("cp.dns_confirm"), { from, warn: true });
-}
+/** «DNS на сервере» для своего DNS страны: без него DNS страны не работает. Без вопроса и при выданных конфигах —
+    включённый перехватывает обычный DNS и прежних конфигов (П5, Л10.03). */
 async function panelDnsOn(rules) {
   if (S.settings.panel_dns || (rules && !(rules._cc && rules.some((x) => x.dns && x.dns.length)))) return;
   try {
@@ -395,7 +391,9 @@ async function saveRules(rules) {
   const r = await api("PUT", "routing", { ...routingNow(), rules });
   toast(t("toast.rules_saved"));
   reconnectToast(r);
-  await refresh();
+  // правила сохраняются сразу: перерисовка вкладки не стирает набранное в «Проверке маршрута» и «Обновлять списки
+  // каждые» (Л7.10); прежний ответ проверки не возвращается — после правки он может быть уже неверен
+  await refreshKeep();
   return true;
 }
 /** выходы балансировки: галочки и состояние каждого */
@@ -454,7 +452,7 @@ function viewRouting() {
     <div class="panel panel-pad">
       <form class="trace-form" id="trace-form">
         <label class="field"><span>${esc(t("tr.client"))}</span><select id="t-client"><option value="">${esc(t("tr.any"))}</option>${S.clients.map((c) => `<option value="${esc(c.public_key)}">${esc(c.name || c.ip)} — ${esc(c.ip || "")}</option>`).join("")}</select></label>
-        <label class="field"><span>${esc(t("tr.address"))}</span><input type="text" id="t-ip" dir="ltr" placeholder="${esc(t("tr.address_ph"))}" required></label>
+        <label class="field"><span>${esc(t("tr.address"))}</span><input type="text" id="t-ip" data-field="trace_ip" dir="ltr" placeholder="${esc(t("tr.address_ph"))}"></label>
         <button class="btn primary" type="submit">${esc(t("btn.check"))}</button>
       </form>
       <div id="trace-out" class="trace-out"></div>
@@ -527,6 +525,11 @@ bind.routing = () => {
   $("#trace-form").onsubmit = async (e) => {
     e.preventDefault();
     const out = $("#trace-out");
+    // пустое поле — ошибка панели на её языке, а не подсказка браузера на его языке (Л7.18)
+    if (!$("#t-ip").value.trim()) {
+      out.innerHTML = `<p class="err">${esc(t("err.ip_or_domain"))}</p>`; markField({ field: "trace_ip" }, $("#trace-form"));
+      return;
+    }
     out.innerHTML = `<span class="muted">${esc(t("probe.checking"))}</span>`;
     try {
       const r = await api("POST", "trace", { client: $("#t-client").value, ip: $("#t-ip").value.trim() });

@@ -383,15 +383,15 @@ function editClient(pk, section = null) {
           <input type="date" id="c-exp" value="${esc(L.expires ? isoDay(L.expires) : "")}">
           <span class="hint">${esc(t("cl.expires_hint"))}</span></label>
         <div class="field"><span>${esc(t("cl.quota"))}</span>
-          <div class="input-btn"><input type="number" data-field="quota_gb" id="c-quota" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${L.quota ? +(L.quota / 1024 ** 3).toFixed(3) : ""}">
+          <div class="input-btn"><input type="text" data-field="quota_gb" id="c-quota" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${L.quota ? +(L.quota / 1024 ** 3).toFixed(3) : ""}">
             <select id="c-period" style="width:auto"><option value="month" ${L.period !== "total" ? "selected" : ""}>${esc(t("cl.per_month"))}</option><option value="total" ${L.period === "total" ? "selected" : ""}>${esc(t("cl.in_total"))}</option></select></div>
           <span class="hint">${esc(t("cl.quota_hint", { time: monthResetLocal() }))}</span></div>
       </div>
       <div class="row2">
         <label class="field"><span>${esc(t("cl.rate_down"))}</span>
-          <input type="number" id="c-rd" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${L.rate_down || ""}"></label>
+          <input type="text" data-field="rate_down" id="c-rd" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${L.rate_down || ""}"></label>
         <label class="field"><span>${esc(t("cl.rate_up"))}</span>
-          <input type="number" id="c-ru" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${L.rate_up || ""}"></label>
+          <input type="text" data-field="rate_up" id="c-ru" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${L.rate_up || ""}"></label>
       </div>
       <p class="small muted" style="margin:-6px 0 14px">${esc(t("cl.rate_hint"))}</p>
       <div class="manage-row">
@@ -547,7 +547,6 @@ function editClient(pk, section = null) {
   showView();
 
   $("#c-save").onclick = async () => {
-    if (badNumber(["c-quota", "c-rd", "c-ru"])) return;
     const btn = $("#c-save");
     if (btn.disabled) return;                    // до трёх запросов подряд: второе нажатие — второй набор (П62)
     btn.disabled = true;
@@ -561,7 +560,7 @@ function editClient(pk, section = null) {
       const rd = $("#c-rd").value.trim(), ru = $("#c-ru").value.trim();
       if (exp !== (L.expires || null) || q !== oldQ || per !== (L.period || "month")
           || rd !== String(L.rate_down || "") || ru !== String(L.rate_up || "")) {
-        const r = await api("PUT", "limits/" + encodeURIComponent(pk), { expires: exp, quota_gb: q === "" ? null : +q, period: per,
+        const r = await api("PUT", "limits/" + encodeURIComponent(pk), { expires: exp, quota_gb: q === "" ? null : q, period: per,
           rate_down: rd || null, rate_up: ru || null });
         if (r.enabled) toast(t("toast.client_enabled"));
       }

@@ -283,7 +283,14 @@ function showRestore(b) {
 function modalAction(btnId, inputId, fn) {
   const go = async () => {
     const code = codeDigits($("#" + inputId).value);
-    if (code.length !== 6) { $("#" + inputId).focus(); return; }
+    if (code.length !== 6) {
+      // кнопка не молчит: что не так и красная рамка у поля (Л7.19)
+      const el = $("#" + inputId);
+      toast(t("login.code_hint"), true);
+      el.dataset.field = el.dataset.field || inputId;
+      markField({ field: el.dataset.field }, el.parentElement || document);
+      return;
+    }
     $("#" + btnId).disabled = true;
     try { await fn(code); }
     catch (e) {

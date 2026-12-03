@@ -5,4 +5,6 @@ window.addEventListener("beforeunload", (e) => {
   if (routingDirty() || (tab === "server" && srvDirty())) { e.preventDefault(); e.returnValue = ""; }
 });
 applyStaticTexts();
+$("#tabs").addEventListener("scroll", tabsShow, { passive: true });
+window.addEventListener("resize", tabsShow);
 boot();

@@ -116,12 +116,14 @@ function ask(text, { from = null, ok = "", danger = false, warn = false } = {}) 
     const bar = $("#askbar"), hidden = foot ? [...foot.children].filter((x) => !x.hidden) : [];
     const onClose = () => done(false);
     const onKey = (e) => { if (e.key === "Escape") done(false); };
+    // Esc на вопросе внизу окна закрывает только вопрос, а не окно с набранным (Л7.12): браузер шлёт окну «cancel»
+    const onCancel = (e) => { e.preventDefault(); done(false); };
     function done(v) {
       if (askDone !== done) return;
       askDone = null;
       box.remove();
       hidden.forEach((x) => { x.hidden = false; });
-      if (foot) dlg.removeEventListener("close", onClose);
+      if (foot) { dlg.removeEventListener("close", onClose); dlg.removeEventListener("cancel", onCancel); }
       else { bar.hidden = true; document.removeEventListener("keydown", onKey); }
       resolve(v);
     }
@@ -130,6 +132,7 @@ function ask(text, { from = null, ok = "", danger = false, warn = false } = {}) 
       hidden.forEach((x) => { x.hidden = true; });
       foot.append(box);
       dlg.addEventListener("close", onClose);
+      dlg.addEventListener("cancel", onCancel);
     } else {
       bar.replaceChildren(box);
       bar.hidden = false;
@@ -179,17 +182,6 @@ async function api(method, path, body, timeoutMs = 0, headers = null) {
 
 /** Поле формы, о котором ошибка сервера (field в ответе; у полей — data-field): рамка, фокус, прокрутка к
  *  нему. Выделение снимается, как только поле правят. Поле скрыто (другой тип выхода) — только сообщение. */
-/** поле-число, в котором набрано не число («1e», «1-»): браузер отдаёт его как пустое, и лимит молча снимался бы.
-    Есть такое — подсветить, сказать и не сохранять (глубокая проверка 1.23.0) */
-function badNumber(ids) {
-  const el = ids.map((id) => $("#" + id)).find((x) => x && x.validity && x.validity.badInput);
-  if (!el) return false;
-  el.classList.add("invalid");
-  el.addEventListener("input", () => el.classList.remove("invalid"), { once: true });
-  el.focus();
-  toast(t("err.bad_value"), true);
-  return true;
-}
 function markField(err, root = document) {
   if (!err || !err.field || !root) return;
   const els = [...root.querySelectorAll("[data-field]")]
@@ -443,6 +435,7 @@ function drawThemeBtn() {
 window.addEventListener("awgr-theme", drawThemeBtn);
 function applyStaticTexts() {
   $$("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  $("#support").setAttribute("aria-label", t("top.support"));   // на телефоне видно только ♥ (ВЛ6)
   drawThemeBtn();
   $("#lang-login").outerHTML = langSelect("lang-login");
   $("#lang-top").outerHTML = langSelect("lang-top");
@@ -499,6 +492,15 @@ $("#login-form").addEventListener("submit", async (e) => {
 /* ================================================================ каркас */
 let lastTyping = 0;
 document.addEventListener("input", () => { lastTyping = Date.now(); }, true);
+// поля чисел с дробью (лимиты, скорости) — текстовые: «1,5» поле type=number в браузере на английском делало «15». Запятая
+// (и персидская «٫») сразу становится точкой; неверное число отвергает сервер ошибкой у поля
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (el.inputMode !== "decimal" || !/[,٫]/.test(el.value)) return;
+  const p = el.selectionStart;
+  el.value = el.value.replace(/[,٫]/g, ".");
+  el.setSelectionRange(p, p);
+}, true);
 document.addEventListener("focusin", (e) => { if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) lastTyping = Date.now(); }, true);
 // «Нет связи с панелью» — только после OFFLINE_AFTER неудачных опросов подряд: один пропуск на мобильной сети
 // не должен красить шапку в красный
@@ -714,7 +716,8 @@ function statusProblem() {
   if (!tg) return tm(S.target_error) || t("status.no_target");
   if (tg.exists === false) return t("srv.missing");
   if (S.target_error) return tm(S.target_error);
-  if (S.engine && S.engine.last_error) return t("banner.apply_error") + ": " + tm(S.engine.last_error);
+  // текст ключа уже кончается двоеточием (Л7.20: было «…правил:: …»)
+  if (S.engine && S.engine.last_error) return t("banner.apply_error") + " " + tm(S.engine.last_error);
   if (S.sni && S.sni.strict) return t("rt.strict_now");
   return null;
 }
@@ -745,6 +748,26 @@ function render(force = false) {
     if (keepCaret) { s2.focus(); try { s2.setSelectionRange(...keepCaret); } catch { /* поле без выделения */ } }
   }
   $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  tabsShow();
+}
+/** Строка вкладок на телефоне (Л7.22): открытая вкладка видна — строка сдвигается к ней только при смене вкладки (не
+    при каждом опросе: сдвинутая пальцем строка отскакивала бы), у края, за которым есть ещё вкладки, — затухание */
+let tabShown = null;
+function tabsShow() {
+  const row = $("#tabs");
+  if (!row) return;
+  if (tabShown !== tab) {
+    tabShown = tab;
+    const b = $('button[aria-selected="true"]', row);
+    if (b) {
+      const r = row.getBoundingClientRect(), x = b.getBoundingClientRect();
+      if (x.left < r.left + 28) row.scrollBy({ left: x.left - r.left - 28 });
+      else if (x.right > r.right - 28) row.scrollBy({ left: x.right - r.right + 28 });
+    }
+  }
+  const max = row.scrollWidth - row.clientWidth, x = Math.abs(row.scrollLeft);   // fa: scrollLeft ≤ 0
+  row.classList.toggle("fade-start", x > 2);
+  row.classList.toggle("fade-end", x < max - 2);
 }
 
 function banners() {

@@ -194,7 +194,7 @@ async function editUpstream(id) {
       <textarea data-field="config socks" id="u-conf" dir="ltr" spellcheck="false"></textarea>
       <span class="hint" id="u-conf-h"></span>
     </label>
-    <div class="field" id="u-filef"><input type="file" id="u-file" accept=".conf,.txt,.vpn" aria-label="${esc(t("ex.file"))}"></div>
+    <div class="field" id="u-filef"><span><label class="btn sm" for="u-file">${esc(t("ex.file"))}</label></span><input type="file" id="u-file" accept=".conf,.txt,.vpn" hidden></div>
     <fieldset class="subbox" id="u-route">
       <legend>${esc(t("ex.route_title"))}</legend>
       <p class="small muted" style="margin-top:0">${esc(t("ex.route_hint"))}</p>
@@ -215,16 +215,16 @@ async function editUpstream(id) {
       <span class="hint">${esc(t("ex.bind_hint"))}</span></label>` : ""}
     <div class="row2">
       <label class="field"><span>${esc(t("ex.quota"))}</span>
-        <input type="number" data-field="quota_gb" id="u-quota" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.quota ? +(u.quota / 1024 ** 3).toFixed(3) : ""}"></label>
+        <input type="text" data-field="quota_gb" id="u-quota" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.quota ? +(u.quota / 1024 ** 3).toFixed(3) : ""}"></label>
       <label class="field"><span>${esc(t("ex.quota_action"))}</span>
         <select data-field="quota_action" id="u-qa">${quotaOptions(u)}</select></label>
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t("ex.quota_hint", { time: monthResetLocal() }))}</p>
     <div class="row2">
       <label class="field"><span>${esc(t("ex.rate_down"))}</span>
-        <input type="number" data-field="rate_down" id="u-rd" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_down ? u.rate_down : ""}"></label>
+        <input type="text" data-field="rate_down" id="u-rd" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_down ? u.rate_down : ""}"></label>
       <label class="field"><span>${esc(t("ex.rate_up"))}</span>
-        <input type="number" data-field="rate_up" id="u-ru" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_up ? u.rate_up : ""}"></label>
+        <input type="text" data-field="rate_up" id="u-ru" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_up ? u.rate_up : ""}"></label>
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t("ex.rate_hint"))}</p>
   `, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
@@ -279,7 +279,6 @@ async function editUpstream(id) {
   };
   draw();
   $("#u-save").onclick = async () => {
-    if (badNumber(["u-quota", "u-rd", "u-ru"])) return;
     const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value,
       quota_gb: $("#u-quota").value.trim(), quota_action: $("#u-qa").value,
       rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null };

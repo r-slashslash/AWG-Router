@@ -77,9 +77,9 @@ function viewOverview() {
   </div>`;
 }
 /* Готовые правила стран (решение владельца 2026-11-19): пока общих правил нет совсем — «Применить для …» во всех
-   языках, первой страна языка интерфейса. Нажатие: при выданных клиентах и выключенном «DNS на сервере» — сначала
-   вопрос; затем список страны, список её доменов и два правила «Напрямую» (POST /api/country-preset), и DNS на
-   сервере включается: без него свой DNS страны не работает. */
+   языках, первой страна языка интерфейса. Нажатие: список страны, список её доменов и два правила «Напрямую» (POST
+   /api/country-preset), и DNS на сервере включается: без него свой DNS страны не работает. Вопроса нет и при выданных
+   конфигах: включённый DNS на сервере перехватывает обычный DNS и прежних (П5, Л10.03). */
 const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };
 function countryButtons() {
   if (S.routing.rules.length || !S.country_presets) return "";
@@ -89,7 +89,6 @@ function countryButtons() {
 }
 async function applyCountry(cc, b) {
   const pseudo = Object.assign([{ dns: S.country_presets[cc].dns }], { _cc: true });
-  if (!await panelDnsAsk(pseudo, b)) return;
   $$("[data-cp]").forEach((x) => { x.disabled = true; });
   try {
     await api("POST", "country-preset", { cc, apply: true });

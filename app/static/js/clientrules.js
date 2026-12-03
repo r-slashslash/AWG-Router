@@ -46,7 +46,7 @@ async function saveClientRules(c, patch) {
     outbound: p.outbound || "inherit", rules_mode: p.rules_mode || "inherit", rules: p.rules || [], note: p.note || "", ...patch });
   toast(t("toast.rules_saved"));
   reconnectToast(r);
-  await refresh();
+  await refreshKeep();                       // набранное на вкладке остаётся (Л7.10)
   return true;
 }
 /** новое правило клиента: окно правила с выбором клиента (pk — уже выбран: кнопка в карточке клиента) */
