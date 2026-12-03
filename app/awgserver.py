@@ -103,12 +103,34 @@ def allowed_ips_ok(value: str) -> bool:
     IPv6) и хотя бы один — IPv4 (адрес клиента). Неверное значение клало сервер (VPN ни у кого), а 0.0.0.0/0 у клиента
     уводил весь трафик самого сервера в туннель к нему (на хосте — ни связи, ни SSH, ни панели). Сети за клиентом
     (роутер «сайт-к-сайту») можно; строже («только /32 из подсети») отказало бы копиям серверов с такими клиентами."""
+    nets = _allowed_nets(value)
+    # сеть больше /8 за клиентом не бывает (у роутера «сайт-к-сайту» — 10.0.0.0/8, fd00::/8 и меньше): /1–/7 — тот же
+    # «весь интернет» частями (0.0.0.0/1 + 128.0.0.0/1 копируют из конфигов клиентов) или его заметная доля (Т12)
+    return bool(nets) and all(n.prefixlen >= ALLOWED_MIN_PREFIX for n in nets) and any(n.version == 4 for n in nets) \
+        and not covers_all(nets)
+
+
+ALLOWED_MIN_PREFIX = 8
+
+
+def _allowed_nets(value: str) -> list:
     parts = [a for a in re.split(r"[,\s]+", value or "") if a]
     try:
-        nets = [ipaddress.ip_network(a, strict=False) for a in parts]
+        return [ipaddress.ip_network(a, strict=False) for a in parts]
     except ValueError:
-        return False
-    return bool(nets) and all(n.prefixlen > 0 for n in nets) and any(n.version == 4 for n in nets)
+        return []
+
+
+def covers_all(nets) -> bool:
+    """Сети вместе покрывают весь IPv4 или весь IPv6 (/8 и меньше, но сотнями кусков, или у разных клиентов: сервер
+    на хосте ставит маршруты всех клиентов — его собственный трафик ушёл бы в туннель, Т12)."""
+    return any(any(n.prefixlen == 0 for n in ipaddress.collapse_addresses([x for x in nets if x.version == v]))
+               for v in (4, 6))
+
+
+def peers_cover_all(peers) -> bool:
+    """AllowedIPs всех клиентов вместе — весь интернет (копия: у каждого по отдельности — меньше)."""
+    return covers_all([n for p in peers for n in _allowed_nets(p.allowed_ips)])
 
 
 @dataclass

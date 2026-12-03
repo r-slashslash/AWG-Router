@@ -295,6 +295,25 @@ def web_without_handler():
     return res
 
 
+def docker_ports():
+    """Т3 проверки Т: сеть Docker сервера закрыта клиентам (Л1.08), а опубликованный порт открыт, как всем в интернете.
+    «Контейнер» — inet (172.20.0.1:80), «сеть Docker» — 172.20.0.0/24, публикация — DNAT 172.20.0.2:8080 → 172.20.0.1:80,
+    как ставит Docker для `-p 8080:80` на хосте. Код до Т3 (`ct status != dnat`) отказывал и опубликованному."""
+    def go(addr, port):
+        return sh("cli", sys.executable, "-c", CLIENT, addr, "10.8.1.2", str(port), timeout=10).stdout.strip()
+    nft("amz", "table ip dk {\n chain pre {\n  type nat hook prerouting priority dstnat; policy accept;\n"
+               "  ip daddr 172.20.0.2 tcp dport 8080 dnat to 172.20.0.1:80\n }\n}\n")
+    res = []
+    for how, dock in (("закрыты", {"nets": ["172.20.0.0/24"], "dns": []}), ("видны (галочка)", None)):
+        panel_apply({"rules": [], "default": "direct"}, {}, docker=dock)
+        pub, closed = go("172.20.0.2", 8080), go("172.20.0.1", 80)
+        res += [check(f"сети Docker {how}: опубликованный порт открыт ({pub})", pub.startswith("DIRECT")),
+                check(f"сети Docker {how}: служба контейнера без публикации — {'отказ' if dock else 'открыта'} ({closed})",
+                      closed.startswith("FAIL" if dock else "DIRECT"))]
+    assert sh("amz", "nft", "delete", "table", "ip", "dk").returncode == 0
+    return res
+
+
 def panel_dual_stack():
     """Панель слушает «все адреса» одним сокетом IPv6 и отвечает и по IPv4, и по IPv6 (issue #20).
     Здесь, а не в юнит-тестах: юнит-тесты на ветке идут и там, где IPv6 в ядре нет."""
@@ -521,6 +540,7 @@ def main():
                     expect("DNS на сервере выключен: TCP 853 — как раньше", "foreign", "DIRECT", port=853),
                     expect("DNS на сервере выключен: UDP 853 — как раньше", "foreign", "DIRECT", port=853, udp=True)]
         results += web_without_handler()
+        results += docker_ports()
         results += dns_fallback()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет
         panel_apply(g, {})

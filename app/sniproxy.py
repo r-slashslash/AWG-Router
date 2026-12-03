@@ -61,6 +61,9 @@ except ImportError:
 
 SO_MARK = 36
 SO_ORIGINAL_DST = 80
+# Служебные адреса облака (как nftgen.LINK_LOCAL и nftgen.CLOUD_ADDRS: правила их сюда не перенаправляют, Т1) — посредник
+# сам с ними не соединяется: его соединение идёт от имени сервера, а агент Azure открывает WireServer процессам root
+CLOUD_NETS = tuple(ipaddress.ip_network(n) for n in ("169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32"))
 QUIC_HOLD = 0.1             # с: первый пакет QUIC ждёт продолжения ClientHello (Chrome режет его на 2–3)
 QUIC_FLOWS_MAX = 4096       # соединений QUIC, у которых ClientHello ещё собирается
 QUIC_DONE_TTL = 60.0        # с: решение по соединению (адреса и порты) помнится для его повторных первых пакетов
@@ -947,6 +950,9 @@ class Sniffer:
                 # напрямую. Без совпадения по домену посредник соединился бы с этим адресом, то есть сам
                 # с собой, и так по кругу, пока не кончатся дескрипторы.
                 self.stats["direct"] = self.stats.get("direct", 0) + 1
+                return
+            if any(ipaddress.ip_address(dip) in n for n in CLOUD_NETS):
+                self.stats["cloud"] = self.stats.get("cloud", 0) + 1
                 return
             self.stats["conns"] += 1
             self.stats["active"] += 1

@@ -915,8 +915,8 @@ class DockerNetsTest(unittest.TestCase):
     def test_closed_except_published_ports_and_amnezia_dns(self):
         txt, fwd = self.fwd(self.NETS)
         self.assertIn("set dock4", txt)
-        self.assertIn('iifname "awg0" ip daddr @dock4 ip daddr != { 172.29.172.254 } ct status != dnat reject', fwd)
-        self.assertIn('ip daddr { 172.29.172.254 } th dport != 53 ct status != dnat reject', fwd)
+        self.assertIn('iifname "awg0" ip daddr @dock4 ip daddr != { 172.29.172.254 } ct status & dnat == 0 reject', fwd)
+        self.assertIn('ip daddr { 172.29.172.254 } th dport != 53 ct status & dnat == 0 reject', fwd)
         self.assertLess(fwd.index("@dock4"), fwd.index("meta mark"))            # раньше любых решений
 
     def test_open_when_visible_or_no_networks(self):

@@ -241,7 +241,9 @@ def _docker_lines(wg_iface: str, nets: list[str], dns) -> list[str]:
     вписывает клиентам приложение) — как раньше. Строки отказа — раньше любых решений c_forward."""
     if not nets:
         return []
-    rej = "ct status != dnat reject with icmp type admin-prohibited"
+    # признак «Docker перенаправил» — бит: `ct status != dnat` nft сравнивает со всем полем (там и CONFIRMED, и
+    # DST_NAT_DONE), условие истинно всегда — опубликованные порты на хосте были закрыты клиентам (Т3)
+    rej = "ct status & dnat == 0 reject with icmp type admin-prohibited"
     dns = sorted(set(dns))
     if not dns:
         return [f'\t\tiifname "{wg_iface}" ip daddr @dock4 {rej}']
@@ -577,6 +579,10 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     # решение запоминается в conntrack для остальных пакетов соединения. «Пропустить» тоже
     # запоминается (и идёт дальше, к обычным правилам политики): иначе пакеты после ответа сервера —
     # уже не «новые», в очередь не идут и без метки попали бы в строку блока QUIC политики
+    # закрытое клиентам (служебные адреса облака, сети Docker сервера) — без политики: такие пакеты идут прямо в
+    # c_forward к своему отказу. Политика с правилами по доменам перенаправила бы TCP 80/443 в посредника на самом
+    # сервере, а его соединение c_forward не видит — посредник доставал служебный адрес Azure от имени сервера (Т1)
+    closed = f"\t\tip daddr {{ {', '.join(CLOUD_ADDRS)} }} return\n" + ("\t\tip daddr @dock4 return\n" if dock else "")
     bits = config.QUIC_SLOT_MASK | config.RULE_LIM_MASK
     qlab = (f"\t\tudp dport 443 meta mark & {bits:#x} != 0x0 jump q_lab\n") if quic else ""
     quic_line = qlab + (f"\t\tudp dport 443 meta mark {config.QUIC_PASS_MARK:#x} "
@@ -589,7 +595,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
 \t\tiifname != "{wg_iface}" return
 \t\tip daddr @local4 return
-{quic_line}\t\tip saddr vmap @clients
+{closed}{quic_line}\t\tip saddr vmap @clients
 \t\tgoto p_global
 \t}}""")
 
@@ -629,6 +635,10 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         # служебный адрес облака (169.254.169.254): link-local входит в local4 и шёл бы с самого сервера при любом выходе
         f'\t\tiifname "{wg_iface}" ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
         *(f'\t\tiifname "{wg_iface}" ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),
+        # «только для самого сервера» (127.0.0.0/8): Docker до 28 перенаправляет и порты, опубликованные на 127.0.0.1
+        # (`-p 127.0.0.1:5432:5432`), с любого интерфейса — клиент VPN, пославший пакет на 127.0.0.1, доходил до такой
+        # службы на сервере «на хосте» (Т3). После перенаправления адрес уже контейнера — смотрим исходный
+        f'\t\tiifname "{wg_iface}" ct original ip daddr 127.0.0.0/8 reject with icmp type admin-prohibited',
         # «DNS на сервере» (Л2.06): DoT и DoQ (853) клиентов — отказ к любому адресу. Android с «Частным DNS:
         # автоматически» иначе находил DoT у второго DNS конфига (1.1.1.1) и спрашивал мимо сервера; с отказом он сразу
         # переходит на обычный DNS (порт 53), который перехватывает c_dns
@@ -682,7 +692,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
 \t\tiifname != "{wg_iface}" return
 \t\tudp dport != 443 return
 \t\tip daddr @local4 return
-\t\tmeta mark set meta mark & {config.DOM_BIT:#x}
+{closed}\t\tmeta mark set meta mark & {config.DOM_BIT:#x}
 \t\tct mark {{ {restore} }} meta mark set ct mark & {keep:#x} accept
 \t\tct state != new return
 \t\t{who}{dom}queue num {config.QUIC_QUEUE} bypass
