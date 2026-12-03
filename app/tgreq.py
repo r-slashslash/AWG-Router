@@ -71,25 +71,59 @@ def dns_answer(data, qid):
         return []
 
 
+def _recv_n(s, n):
+    data = b""
+    while len(data) < n:
+        chunk = s.recv(n - len(data))
+        if not chunk:
+            raise OSError("closed")
+        data += chunk
+    return data
+
+
+def _ask_udp(server, host, mark, timeout):
+    qid = secrets.randbelow(65535) + 1
+    s = _sock(mark, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((server, 53))                 # ответы только от этого сервера
+        s.send(dns_query(host, qid))
+        return dns_answer(s.recv(4096), qid)
+    finally:
+        s.close()
+
+
+def _ask_tcp(server, host, mark, timeout):
+    """Тот же запрос по TCP (длина — двумя байтами перед сообщением, RFC 1035 4.2.2)."""
+    qid = secrets.randbelow(65535) + 1
+    s = _sock(mark, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((server, 53))
+        q = dns_query(host, qid)
+        s.sendall(struct.pack(">H", len(q)) + q)
+        n = struct.unpack(">H", _recv_n(s, 2))[0]
+        return dns_answer(_recv_n(s, n), qid)
+    finally:
+        s.close()
+
+
 def resolve(host, mark, timeout=4, udp=False):
-    """udp — спросить 1.1.1.1 / 8.8.8.8 и без метки (а не резолвер сервера, который может подменять ответы)."""
+    """udp — спросить 1.1.1.1 / 8.8.8.8 и без метки (а не резолвер сервера, который может подменять ответы).
+    По UDP ответа нет — сразу тот же вопрос по TCP тем же путём (Л3.15): через выход SOCKS5 без UDP (UDP ASSOCIATE)
+    бот, списки и «Проверка маршрута» не работали совсем; мимо выхода по-прежнему ничего не идёт."""
     if not mark and not udp:
         return [a[4][0] for a in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)]
     last = None
     for server in DNS_SERVERS:
-        qid = secrets.randbelow(65535) + 1
-        s = _sock(mark, socket.SOCK_DGRAM)
-        s.settimeout(timeout)
-        try:
-            s.connect((server, 53))             # ответы только от этого сервера
-            s.send(dns_query(host, qid))
-            ips = dns_answer(s.recv(4096), qid)
-            if ips:
-                return ips
-        except OSError as e:
-            last = e
-        finally:
-            s.close()
+        for ask in (_ask_udp, _ask_tcp):
+            try:
+                ips = ask(server, host, mark, timeout)
+                if ips:
+                    return ips
+                break                           # ответ был, но без адресов — по TCP он тот же
+            except OSError as e:
+                last = e
     raise last or OSError(f"no DNS answer for {host}")
 
 

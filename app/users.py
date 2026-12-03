@@ -631,8 +631,11 @@ class ServerManager:
                 settings_patch["client_keepalive"] = check_keepalive(body["client_keepalive"])
             # браузер 1.25.0 сначала спрашивает (confirm: false), потом сохраняет (confirm: true); прежний — сохраняет
             # сразу. Спрашивает после проверки полей: ошибка в DNS — у поля, а не после «Да»
-            if body.get("confirm") is False and ("out_hosts" in body or "out_main" in body or "extra_hosts" in body):
-                ask = self._addr_changes(cur, settings_patch)
+            if body.get("confirm") is False:
+                ask = {}
+                if "out_hosts" in body or "out_main" in body or "extra_hosts" in body:
+                    ask.update(self._addr_changes(cur, settings_patch) or {})
+                ask.update(self._dns_enc_ask(cur, settings_patch) or {})
                 if ask:
                     return {"confirm": ask}
             # серверный конфиг
@@ -739,6 +742,22 @@ class ServerManager:
                 n = next((n for n in nets if ip and n.version == 4 and ipaddress.IPv4Address(ip) in n), None)
                 if n is not None:
                     raise UserError(Msg(key, value=a, net=str(n)))
+
+    def _dns_enc_ask(self, st: dict, patch: dict) -> dict | None:
+        """«DNS на сервере» с DoH или DoT, а адрес сервера DNS шифрования не умеет (DNS страны или провайдера: DNSPod,
+        Shecan), но без него отвечает — спросить до сохранения (Л2.05): иначе DNS на сервере не получал ни одного ответа.
+        Вопрос, а не отказ: шифрованный DNS бывает заблокирован, и честный адрес тогда тоже «не отвечает». Спрашивается,
+        только когда что-то из этого меняется (включили, другое шифрование, другие адреса)."""
+        old, new = st["settings"], {**st["settings"], **patch}
+        mode = dns_encrypt(new)
+        if not new.get("panel_dns") or mode not in ("doh", "dot"):
+            return None
+        servers = client_dns(new)
+        if old.get("panel_dns") and dns_encrypt(old) == mode and client_dns(old) == servers:
+            return None
+        bad = [a for a, (enc, plain) in getattr(self.e, "dns_probe", lambda s, m: {})(servers, mode).items()
+               if plain and not enc]
+        return {"dns_enc": bad, "dns_mode": mode} if bad else None
 
     def _addr_changes(self, st: dict, patch: dict) -> dict | None:
         """Что изменится от новых адресов, — до сохранения (окно «Да / Нет» в браузере): убранный исходящий адрес — где

@@ -1,5 +1,7 @@
 """Проверка выхода. Запускается внутри сети контейнера Amnezia:
     nsenter -t PID -n -- python3 probe.py <fwmark> [--udp] [--src=IP] [имя=IP ...]
+    nsenter -t PID -n -- python3 probe.py <fwmark> --beyond       (идёт ли трафик за туннелем выхода, Л3.11)
+    nsenter -t PID -n -- python3 probe.py <fwmark> --udp-only     (проходит ли UDP через выход SOCKS5, Л3.14)
 Помечает свои сокеты fwmark'ом, поэтому идёт тем же путём, что и трафик клиентов. --src (1.25.0) — сокеты
 привязаны к этому адресу сервера: так проверяется добавленный адрес (выходит ли с него интернет).
 Печатает JSON: внешний IP, страна, задержка, для --udp — проходит ли UDP (QUIC)."""
@@ -18,6 +20,8 @@ UDP = False
 HOSTS: dict = {}  # адреса, которые панель разобрала сама: резолвера контейнера Amnezia может не быть
 SRC = ""          # адрес отправителя (--src)
 TARGETS = ("1.1.1.1", "8.8.8.8")
+# за туннелем выхода — несколько известных адресов разных стран: у выхода в Китае или России часть закрыта (Л3.11)
+BEYOND = ("1.1.1.1", "8.8.8.8", "77.88.8.8", "223.5.5.5")
 
 
 def sock(host, port, timeout=6, kind=socket.SOCK_STREAM):
@@ -154,9 +158,82 @@ def udp_ok(timeout=3):
     return False
 
 
+def dns_ok(host, timeout=3) -> bool:
+    """Ответ на запрос DNS «. NS» по UDP (порт 53) — так ходят имена сайтов у клиентов без «DNS на сервере»."""
+    qid = os.urandom(2)
+    q = qid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x00" + struct.pack("!HH", 2, 1)
+    s, addr = sock(host, 53, timeout, socket.SOCK_DGRAM)
+    try:
+        for _ in range(2):
+            s.sendto(q, addr)
+            try:
+                data, _ = s.recvfrom(4096)
+            except socket.timeout:
+                continue
+            if data[:2] == qid:
+                return True
+    finally:
+        s.close()
+    return False
+
+
+def udp_only(timeout=3) -> dict:
+    """UDP через выход SOCKS5 (UDP ASSOCIATE прокси): DNS к нескольким серверам сразу, в потоках; не ответил ни один —
+    ещё QUIC к 443. Многие прокси UDP не умеют — у клиентов тогда не находились имена сайтов (Л3.14)."""
+    import threading
+    got = []
+
+    def one(host):
+        try:
+            if dns_ok(host, timeout):
+                got.append(host)
+        except OSError:
+            pass
+    ths = [threading.Thread(target=one, args=(h,), daemon=True) for h in BEYOND]
+    for th in ths:
+        th.start()
+    end = time.monotonic() + 2 * timeout + 1
+    for th in ths:
+        th.join(max(0.0, end - time.monotonic()))
+        if got:
+            break
+    return {"udp": bool(got) or udp_ok(timeout)}
+
+
+def beyond(timeout=5):
+    """Идёт ли трафик за туннелем: ответ на начало TLS любой из BEYOND — все сразу, в потоках. Рукопожатие туннеля
+    этого не говорит: программа на выходе жива, а интернета за ней нет — клиенты без связи, резерв не включался."""
+    import threading
+    got = []
+
+    def one(host):
+        try:
+            got.append((answer_ms(host, timeout=timeout), host))
+        except OSError:
+            pass
+    ths = [threading.Thread(target=one, args=(h,), daemon=True) for h in BEYOND]
+    for th in ths:
+        th.start()
+    end = time.monotonic() + timeout + 1
+    for th in ths:
+        th.join(max(0.0, end - time.monotonic()))
+        if got:
+            break
+    if not got:
+        return {"ok": False}
+    ms, host = min(got)
+    return {"ok": True, "ms": round(ms), "host": host}
+
+
 def main():
     global MARK, UDP, HOSTS, SRC
     MARK = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    if "--beyond" in sys.argv[2:]:
+        print(json.dumps(beyond()))
+        return
+    if "--udp-only" in sys.argv[2:]:
+        print(json.dumps(udp_only()))
+        return
     UDP = "--udp" in sys.argv[2:]
     SRC = next((a[6:] for a in sys.argv[2:] if a.startswith("--src=")), "")
     HOSTS = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a and not a.startswith("--"))

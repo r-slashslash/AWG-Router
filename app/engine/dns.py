@@ -11,7 +11,7 @@ import time
 from .. import config, dnsaddr, domains, nftgen, system
 from ..i18n import Msg
 from ..users import client_dns, dns_encrypt
-from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log
+from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, log
 
 DNSPROXY = os.path.join(APP_DIR, "dnsproxy.py")
 DNS_CONF = os.path.join(RUN_DIR, "dns.json")
@@ -151,6 +151,28 @@ class DnsMixin:
         """Запасной DNS пути «напрямую» для dnsproxy.py: записи из настроек, если галочка включена; иначе — нет его."""
         s = st["settings"]
         return self.dns_entries(s.get("fallback_dns")) if s.get("fallback_dns_on") else []
+
+    # адреса, которые в демо «умеют» DoH и DoT (остальные — как DNS провайдера: только без шифрования)
+    DEMO_ENC = {"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112", "77.88.8.8", "77.88.8.1",
+                "94.140.14.14", "94.140.15.15", "223.5.5.5", "223.6.6.6", "208.67.222.222", "208.67.220.220"}
+
+    def dns_probe(self, servers, mode: str) -> dict[str, list[bool]]:
+        """Сохранение «Сервера» (Л2.05): отвечают ли серверы DNS выбранным шифрованием и без него — из сети сервера AWG
+        («напрямую», как их спрашивает DNS на сервере). {адрес: [шифрованием, без]}; проверить нечем — {}."""
+        servers = list(servers)
+        if config.DRY_RUN:
+            return {s: [s in self.DEMO_ENC, True] for s in servers}
+        t = getattr(self, "target", None)
+        if not t or not servers:
+            return {}
+        try:
+            p = t.ns(["python3", DNSPROXY, "--probe"], input=json.dumps({"servers": servers, "mode": mode}),
+                     check=False, timeout=20)
+            got = json.loads(p.stdout or "{}")
+        except Exception as e:  # noqa: BLE001  — не проверилось: сохранять, как раньше
+            log.info("dns probe: %s", e)
+            return {}
+        return {s: [bool(v[0]), bool(v[1])] for s, v in got.items() if isinstance(v, list) and len(v) == 2}
 
     def dns_lookup(self, names, fresh: bool = False) -> dict[str, str]:
         """Адреса имён шифрованного своего и запасного DNS: {имя: IPv4}, не разобранных нет. Из кэша; устаревшие (и все —

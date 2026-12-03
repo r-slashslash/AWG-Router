@@ -667,7 +667,7 @@ def kb(*rows) -> dict:
 def notify_buttons(key: str, p: dict, lang: str) -> dict | None:
     """Кнопки под уведомлением (notify.Notifier.buttons_fn)."""
     pk, uid = p.get("pk"), p.get("uid")
-    if key == "exit_down" and uid:
+    if key in ("exit_down", "exit_no_traffic") and uid:
         return kb([(tr(lang, "b_check", False, name=p.get("name", "")), "pr:" + uid)],
                   [(tr(lang, "b_exits"), "ex")])
     if key.startswith("exit_quota") and uid:

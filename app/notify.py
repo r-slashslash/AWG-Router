@@ -62,6 +62,7 @@ TEXTS = {
         "test": "✅ Тестовое сообщение. Уведомления работают.",
         "late": "🕓 Событие произошло {time}: сообщение ждало, пока появится связь с Telegram.",
         "exit_down": "⚠️ Выход «{name}» перестал работать. Клиенты, которые шли через него, переключены на резервный выход.",
+        "exit_no_traffic": "⚠️ Выход «{name}» на связи, но трафик через него не проходит (нет интернета за выходом). Клиенты, которые шли через него, переключены на резервный выход.",
         "exit_up": "✅ Выход «{name}» снова работает.",
         "addr_down": "⚠️ Исходящий адрес {addr} перестал работать. Всё, что шло с него, заблокировано; выходы, которые подключались с него, — на резервных.",
         "addr_up": "✅ Исходящий адрес {addr} снова работает.",
@@ -123,6 +124,7 @@ TEXTS = {
         "test": "✅ Test message. Notifications are working.",
         "late": "🕓 This happened at {time}: the message waited until Telegram became reachable.",
         "exit_down": "⚠️ Exit “{name}” stopped working. Clients that used it have been switched to the fallback exit.",
+        "exit_no_traffic": "⚠️ Exit “{name}” answers, but no traffic gets through it (no internet behind the exit). Clients that used it have been switched to the fallback exit.",
         "exit_up": "✅ Exit “{name}” is working again.",
         "addr_down": "⚠️ Outgoing address {addr} stopped working. Everything that went from it is blocked; exits that connected from it are on their fallbacks.",
         "addr_up": "✅ Outgoing address {addr} is working again.",
@@ -184,6 +186,7 @@ TEXTS = {
         "test": "✅ 测试消息。通知功能正常。",
         "late": "🕓 事件发生于 {time}：消息一直等到能连上 Telegram 才发出。",
         "exit_down": "⚠️ 出口“{name}”已停止工作。经由它的客户端已切换到备用出口。",
+        "exit_no_traffic": "⚠️ 出口“{name}”有响应，但流量无法通过（出口后面没有互联网）。经由它的客户端已切换到备用出口。",
         "exit_up": "✅ 出口“{name}”已恢复工作。",
         "addr_down": "⚠️ 出站地址 {addr} 已停止工作。经由它的流量都已阻止；从它连接的出口已切换到备用。",
         "addr_up": "✅ 出站地址 {addr} 已恢复工作。",
@@ -245,6 +248,7 @@ TEXTS = {
         "test": "✅ پیام آزمایشی. اعلان‌ها کار می‌کنند.",
         "late": "🕓 این رویداد در {time} رخ داد: پیام تا برقراری ارتباط با تلگرام منتظر ماند.",
         "exit_down": "⚠️ خروجی «{name}» از کار افتاد. کلاینت‌هایی که از آن می‌رفتند به خروجی پشتیبان منتقل شدند.",
+        "exit_no_traffic": "⚠️ خروجی «{name}» پاسخ می‌دهد اما ترافیک از آن نمی‌گذرد (پشت خروجی اینترنت نیست). کلاینت‌هایی که از آن می‌رفتند به خروجی پشتیبان منتقل شدند.",
         "exit_up": "✅ خروجی «{name}» دوباره کار می‌کند.",
         "addr_down": "⚠️ آدرس خروجی {addr} از کار افتاد. هر چه از آن می‌رفت مسدود شد؛ خروجی‌هایی که از آن وصل می‌شدند روی پشتیبان هستند.",
         "addr_up": "✅ آدرس خروجی {addr} دوباره کار می‌کند.",
@@ -305,11 +309,12 @@ TEXTS = {
 }
 
 # событие движка → (категория, текст)
-STATE_PAIRS = {k: p for p in (("exit_down", "exit_up"), ("addr_down", "addr_up"), ("mem_high", "mem_ok"), ("cpu_high", "cpu_ok"),
+STATE_PAIRS = {k: p for p in (("exit_down", "exit_no_traffic", "exit_up"), ("addr_down", "addr_up"), ("mem_high", "mem_ok"), ("cpu_high", "cpu_ok"),
                                 ("dom_strict_on", "dom_strict_off")) for k in p}
 ENGINE_EVENTS = {
     "ev.container_recovered": ("server", "container_recovered"),
     "ev.upstream_failed": ("exit", "exit_down"),
+    "ev.upstream_no_traffic": ("exit", "exit_no_traffic"),      # на связи, а интернета за выходом нет (Л3.11)
     "ev.upstream_ok": ("exit", "exit_up"),
     "ev.addr_down": ("exit", "addr_down"),       # исходящий адрес сервера перестал работать (1.25.0)
     "ev.addr_up": ("exit", "addr_up"),

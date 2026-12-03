@@ -580,7 +580,8 @@ def drop_save_config(sc: "ServerConf") -> bool:
     """SaveConfig = true (так ставят многие руководства) на хосте: awg-quick при каждой остановке переписывает файл тем,
     что работает в интерфейсе, — пропадали выключенные клиенты (они только в файле), I1–I5 (комментарии) и смена порта и
     параметров (Л4.01). Конфиг хранит панель: строка убирается. → убрана ли."""
-    if not any(k == "SaveConfig" and v.strip().lower() == "true" for k, v in sc.iface):
+    if not isinstance(getattr(sc, "iface", None), list) or \
+            not any(k == "SaveConfig" and v.strip().lower() == "true" for k, v in sc.iface):
         return False
     sc.iface = [(k, v) for k, v in sc.iface if k != "SaveConfig"]
     return True

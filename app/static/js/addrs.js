@@ -170,6 +170,8 @@ function addrConfirmText(c) {
     to: c.to === "system" ? addrOf("direct@system") : c.to, where: tm(c.moved) + more(c.moved_n, c.moved.length) }));
   if (c.removed) parts.push(t("addr.confirm_removed", { where: tm(c.removed) + more(c.removed_n, c.removed.length) }));
   if (c.clients) parts.push(t("addr.confirm_clients", { where: tm(c.clients) + more(c.clients_n, c.clients.length) }));
+  // «DNS на сервере» с DoH/DoT, а адреса шифрования не умеют, но без него отвечают (Л2.05)
+  if (c.dns_enc) parts.push(t("srv.confirm_dns_enc", { addrs: c.dns_enc.join(sep("list")), mode: t("srv.pdns_mode_" + c.dns_mode) }));
   return parts.join("\n\n");
 }
 

@@ -825,5 +825,377 @@ class ServerSettingsGuardsTest(unittest.TestCase):
         self.assertEqual(t.read_file(t.conf_path), before)
 
 
+class _NowThread:
+    """Фоновая проверка выполняется сразу, в том же вызове."""
+
+    def __init__(self, target=None, name=None, daemon=None, args=()):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+class BeyondTunnelTest(unittest.TestCase):
+    """Л3.11: выход AWG «на связи» (рукопожатия идут), а трафик за ним не проходит — резерв не включался никогда. Теперь раз
+    в минуту — проверка за туннелем (с меткой выхода), три неудачи подряд — выход лежит, событие; одна удача — снова."""
+
+    def setUp(self):
+        import json as _json
+        from unittest import mock
+        from app import config
+        from app.engine import Engine, tunnels
+        from app.engine.common import UpRT
+        e = Engine.__new__(Engine)
+        e.health, e.rt, e._parsed, e._fake = {}, {}, {}, None
+        e.events, e.triggers = [], []
+        e.trigger = lambda: e.triggers.append(1)
+        e.event = lambda level, msg: e.events.append(msg.key)
+        e.parsed = lambda u: mock.Mock(kind="awg", rekey_after=120)
+        e._pass_dumps = lambda t, st: (None, None)
+        self.e, self.tunnels, self.config = e, tunnels, config
+        self.r = UpRT(4, "h", "k")
+        self.r.started = 100
+        e.rt["u1"] = self.r
+        self.st = {"upstreams": [{"id": "u1", "name": "NL", "enabled": True}]}
+        self.answers, self.probes = [], []
+        self.now = 1000.0
+        hs = lambda: int(self.now - 20)
+
+        def ns(cmd, **kw):
+            if cmd[0] == "awg":
+                return mock.Mock(returncode=0, stdout="PRIV\tPUB\t0\toff\nPEER\t(none)\t198.51.100.1:51820\t"
+                                                      f"0.0.0.0/0\t{hs()}\t1\t1\toff\n")
+            self.probes.append(cmd)
+            return mock.Mock(returncode=0, stdout=_json.dumps({"ok": self.answers.pop(0)}))
+        self.t = mock.Mock(ns=ns)
+        for p in (mock.patch.object(config, "DRY_RUN", False),
+                  mock.patch.object(tunnels.threading, "Thread", _NowThread),
+                  mock.patch.object(tunnels.time, "time", lambda: self.now)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def step(self, at, *answers):
+        self.now = at
+        self.answers = list(answers)
+        self.e._update_health(self.t, self.st)
+        self.assertEqual(self.answers, [], "проверок меньше, чем ждали")
+        return self.e.health["u1"]
+
+    def test_three_failures_in_a_row_mean_down(self):
+        self.assertTrue(self.step(1000, False)["healthy"])          # неудача 1
+        self.assertTrue(self.step(1030)["healthy"])                 # между проверками — не спрашивает
+        self.assertTrue(self.step(1060, False)["healthy"])          # неудача 2
+        self.assertEqual(self.e.events, [])
+        self.step(1120, False)                                      # неудача 3 — порог
+        self.assertTrue(self.e.triggers)                            # проход сразу
+        h = self.step(1121)
+        self.assertFalse(h["healthy"])
+        self.assertEqual((h["state"], h["error"].key), ("stale", "ex.no_traffic"))
+        self.assertEqual(self.e.events, ["ev.upstream_no_traffic"])
+        self.step(1181, True)                                       # ответ есть — снова работает
+        self.assertTrue(self.step(1182)["healthy"])
+        self.assertEqual(self.e.events, ["ev.upstream_no_traffic", "ev.upstream_ok"])
+        self.assertNotIn("error", self.e.health["u1"])
+
+    def test_success_resets_the_count(self):
+        self.step(1000, False)
+        self.step(1060, False)
+        self.step(1120, True)
+        self.step(1180, False)
+        self.step(1240, False)
+        self.assertTrue(self.step(1241)["healthy"])                 # две подряд — ещё не порог
+        self.assertEqual(self.e.events, [])
+
+    def test_probe_goes_through_the_exit(self):
+        from app import config
+        self.step(1000, True)
+        cmd = self.probes[0]
+        self.assertEqual(cmd[2:], [str(config.MARK_BASE + 4), "--beyond"])
+        self.assertTrue(cmd[1].endswith("probe.py"))
+
+    def test_restarted_tunnel_starts_afresh(self):
+        self.step(1000, False)
+        self.step(1060, False)
+        self.step(1120, False)
+        self.assertFalse(self.step(1121)["healthy"])
+        self.r.started = 1150                                       # туннель запущен заново
+        self.assertTrue(self.step(1151, True)["healthy"])
+
+    def test_no_check_without_a_handshake(self):
+        from unittest import mock
+        self.t.ns = lambda cmd, **kw: (self.probes.append(cmd) or mock.Mock(returncode=0, stdout="")) \
+            if cmd[0] != "awg" else mock.Mock(returncode=0, stdout="PRIV\tPUB\t0\toff\n")
+        self.step(1000)
+        self.assertEqual(self.probes, [])
+
+
+    def test_telegram_says_it_with_the_check_button(self):
+        from app import notify, tgbot
+        self.assertEqual(notify.ENGINE_EVENTS["ev.upstream_no_traffic"], ("exit", "exit_no_traffic"))
+        for lang in ("ru", "en", "zh", "fa"):
+            self.assertIn("{name}", notify.TEXTS[lang]["exit_no_traffic"], lang)
+        # «лёг» / «на связи, но без трафика» / «снова работает» — одна пара состояний: последнее всегда уходит
+        self.assertEqual(notify.STATE_PAIRS["exit_no_traffic"], notify.STATE_PAIRS["exit_up"])
+        kb = tgbot.notify_buttons("exit_no_traffic", {"uid": "u1", "name": "NL"}, "ru")
+        self.assertEqual(kb["inline_keyboard"][0][0]["callback_data"], "pr:u1")
+
+
+class BeyondProbeTest(unittest.TestCase):
+    """Л3.11, сторона probe.py: ответ любой из целей разных стран — трафик идёт."""
+
+    def test_probe_answers_from_any_target(self):
+        from unittest import mock
+        from app import probe
+
+        def answer(host, timeout=6):
+            if host != "223.5.5.5":
+                raise OSError("reset")
+            return 12.0
+        with mock.patch.object(probe, "answer_ms", answer):
+            self.assertEqual(probe.beyond(timeout=1), {"ok": True, "ms": 12, "host": "223.5.5.5"})
+        with mock.patch.object(probe, "answer_ms", side_effect=OSError("closed")):
+            self.assertEqual(probe.beyond(timeout=1), {"ok": False})
+        self.assertEqual(set(probe.BEYOND), {"1.1.1.1", "8.8.8.8", "77.88.8.8", "223.5.5.5"})
+
+
+class SocksUdpTest(unittest.TestCase):
+    """Л3.14: прокси без UDP — выход рабочий (TCP идёт), но панель это видит (сразу и раз в 5 минут) и говорит на карточке,
+    что без «DNS на сервере» у клиентов не найдутся имена сайтов."""
+
+    def setUp(self):
+        import json as _json
+        from unittest import mock
+        from app import config, socks
+        from app.engine import Engine, tunnels
+        from app.engine.common import UpRT
+        e = Engine.__new__(Engine)
+        e.health, e._socks_res, e._socks_busy, e._parsed = {}, {}, set(), {}
+        e.events, e.trigger = [], lambda: None
+        e.event = lambda level, msg: e.events.append(msg.key)
+        self.e, self.tunnels = e, tunnels
+        self.u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
+        self.r = UpRT(5, "h", "k")
+        self.r.socks_ip, self.r.started = "198.51.100.9", 0
+        self.udp, self.probes = [], []
+        self.now = 1000.0
+
+        def ns(cmd, **kw):
+            self.probes.append(cmd)
+            return mock.Mock(returncode=0, stdout=_json.dumps({"udp": self.udp.pop(0)}))
+        self.t = mock.Mock(ns=ns)
+        for p in (mock.patch.object(config, "DRY_RUN", False),
+                  mock.patch.object(tunnels.threading, "Thread", _NowThread),
+                  mock.patch.object(tunnels.time, "time", lambda: self.now),
+                  mock.patch.object(socks, "check_in", lambda t, conf, ip: {"ok": True, "ms": 5, "at": self.now,
+                                                                             "error": None})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def step(self, at, *udp):
+        self.now = at
+        self.udp = list(udp)
+        self.e._socks_health(self.t, self.u, self.r, at, links={self.r.iface: {}})
+        self.assertEqual(self.udp, [], "проверок UDP меньше, чем ждали")
+        return self.e.health["u1"]
+
+    def test_no_udp_is_seen_and_the_exit_stays(self):
+        from app import config
+        self.step(1000)                            # проверка прокси (TCP)
+        self.step(1001, False)                     # прокси работает — сразу и UDP
+        h = self.step(1002)
+        self.assertTrue(h["healthy"])
+        self.assertIs(h["udp"], False)
+        self.assertNotIn("ev.upstream_failed", self.e.events)
+        self.assertEqual(self.probes[0][2:], [str(config.MARK_BASE + 5), "--udp-only"])     # путём клиентов
+        for at in range(1060, 1001 + self.tunnels.UDP_EVERY, 60):                          # не чаще раза в 5 минут
+            self.assertIs(self.step(at)["udp"], False, at)
+        self.assertEqual(len(self.probes), 1)
+        self.step(1001 + self.tunnels.UDP_EVERY, True)
+        self.assertIs(self.step(1002 + self.tunnels.UDP_EVERY)["udp"], True)
+
+    def test_restarted_exit_is_checked_again(self):
+        self.step(1000)
+        self.step(1001, False)
+        self.r.started = 1500
+        self.step(1501)                            # новая проверка прокси после запуска
+        self.step(1502, True)
+        self.assertIs(self.step(1503)["udp"], True)
+
+    def test_card_line(self):
+        js = read("app", "static", "js", "exits.js")
+        self.assertIn('h.udp === false) st += `<div class="small warn-text">${esc(t(S.settings.panel_dns ? "ex.no_udp" '
+                      ': "ex.no_udp_dns"))}</div>`', js)
+
+
+
+class SocksUdpProbeTest(unittest.TestCase):
+    """Л3.14, сторона probe.py: DNS по UDP к нескольким серверам, не ответил ни один — QUIC."""
+
+    def test_probe_dns_then_quic(self):
+        from unittest import mock
+        from app import probe
+        with mock.patch.object(probe, "dns_ok", lambda h, timeout=3: h == "77.88.8.8"), \
+                mock.patch.object(probe, "udp_ok", side_effect=AssertionError("DNS ответил — QUIC не нужен")):
+            self.assertEqual(probe.udp_only(timeout=1), {"udp": True})
+        with mock.patch.object(probe, "dns_ok", side_effect=OSError("closed")), \
+                mock.patch.object(probe, "udp_ok", lambda timeout=3: False):
+            self.assertEqual(probe.udp_only(timeout=1), {"udp": False})
+
+
+class _DnsSock:
+    """socket.socket: по UDP молчит (прокси SOCKS5 без UDP ASSOCIATE), по TCP отвечает записью A — с длиной впереди."""
+    log: list = []
+    udp_answers = False
+
+    def __init__(self, fam, typ, *a):
+        import socket
+        self.tcp = typ == socket.SOCK_STREAM
+        self.sent, self.out = b"", b""
+
+    def setsockopt(self, *a):
+        _DnsSock.log.append(("opt", a[-1], "tcp" if self.tcp else "udp"))
+
+    def settimeout(self, t):
+        pass
+
+    def connect(self, addr):
+        _DnsSock.log.append(("connect", addr, "tcp" if self.tcp else "udp"))
+
+    def _answer(self, q):
+        import struct
+        return q[:2] + struct.pack(">HHHHH", 0x8180, 1, 1, 0, 0) + q[12:] + b"\xc0\x0c" + \
+            struct.pack(">HHIH", 1, 1, 60, 4) + bytes([149, 154, 167, 220])
+
+    def send(self, b):
+        self.sent = b
+        return len(b)
+
+    def sendall(self, b):
+        import struct
+        n = struct.unpack(">H", b[:2])[0]
+        a = self._answer(b[2:2 + n])
+        self.out = struct.pack(">H", len(a)) + a
+
+    def recv(self, n):
+        import socket
+        if not self.tcp:
+            if _DnsSock.udp_answers:
+                return self._answer(self.sent)
+            raise socket.timeout("timed out")
+        chunk, self.out = self.out[:n], self.out[n:]
+        return chunk
+
+    def close(self):
+        pass
+
+
+class NameOverTcpTest(unittest.TestCase):
+    """Л3.15: бот, списки и «Проверка маршрута» через выход SOCKS5 без UDP не работали совсем — имя искалось только по
+    UDP. Теперь по UDP молчат — тот же вопрос по TCP, тем же путём (с меткой выхода)."""
+
+    def setUp(self):
+        from unittest import mock
+        from app import tgreq
+        _DnsSock.log, _DnsSock.udp_answers = [], False
+        p = mock.patch.object(tgreq.socket, "socket", _DnsSock)
+        p.start()
+        self.addCleanup(p.stop)
+        self.tgreq = tgreq
+
+    def test_tcp_after_silent_udp(self):
+        self.assertEqual(self.tgreq.resolve("api.telegram.org", 0x2005), ["149.154.167.220"])
+        self.assertEqual([x for x in _DnsSock.log if x[0] == "connect"],
+                         [("connect", ("1.1.1.1", 53), "udp"), ("connect", ("1.1.1.1", 53), "tcp")])
+        self.assertEqual({x[1:] for x in _DnsSock.log if x[0] == "opt"}, {(0x2005, "udp"), (0x2005, "tcp")})
+
+    def test_udp_answer_is_enough(self):
+        _DnsSock.udp_answers = True
+        self.assertEqual(self.tgreq.resolve("api.telegram.org", 0x2005), ["149.154.167.220"])
+        self.assertNotIn("tcp", [x[2] for x in _DnsSock.log if x[0] == "connect"])
+
+
+class DnsEncProbeTest(unittest.TestCase):
+    """Л2.05: «DNS на сервере» с DoH (по умолчанию), а в «Серверах DNS» — DNS страны или провайдера без шифрования (DNSPod
+    119.29.29.29, Shecan): ни одного ответа, у клиентов не открывался ни один сайт по имени, а панель сохраняла без слова.
+    Теперь при сохранении — проверка обоими способами и вопрос, если без шифрования отвечает, а шифрованием — нет."""
+
+    def test_probe_with_the_real_code(self):
+        """dnsproxy.probe — теми же _enc и _udp, что у настоящих запросов: UDP отвечает, TLS на этом адресе нет."""
+        import asyncio
+        import socket
+        import threading
+        from app import dnsproxy
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.bind(("127.0.0.1", 0))
+        port = u.getsockname()[1]
+        self.addCleanup(u.close)
+
+        def answer():
+            u.settimeout(5)
+            try:
+                data, addr = u.recvfrom(512)
+                u.sendto(data[:2] + b"\x81\x80" + data[4:], addr)
+            except OSError:
+                pass
+        threading.Thread(target=answer, daemon=True).start()
+        got = asyncio.run(dnsproxy.probe(["127.0.0.1"], "dot", port=port))
+        self.assertEqual(got, {"127.0.0.1": [False, True]})
+
+    def manager(self, probe):
+        from unittest import mock
+        from app import users
+        sm = users.ServerManager.__new__(users.ServerManager)
+        sm.e = mock.Mock()
+        sm.e.dns_probe = mock.Mock(side_effect=probe)
+        return sm
+
+    def test_question_only_for_an_address_that_answers_plain(self):
+        sm = self.manager(lambda servers, mode: {"119.29.29.29": [False, True], "1.1.1.1": [True, True],
+                                                 "192.0.2.1": [False, False]})
+        st = {"settings": {"panel_dns": False, "client_dns": ["1.1.1.1"]}}
+        ask = sm._dns_enc_ask(st, {"panel_dns": True, "client_dns": ["119.29.29.29", "1.1.1.1", "192.0.2.1"]})
+        self.assertEqual(ask, {"dns_enc": ["119.29.29.29"], "dns_mode": "doh"})       # молчащий совсем — не о шифровании
+        sm.e.dns_probe.assert_called_once_with(["119.29.29.29", "1.1.1.1", "192.0.2.1"], "doh")
+
+    def test_no_question_when_nothing_changes_or_plain(self):
+        sm = self.manager(lambda servers, mode: {"119.29.29.29": [False, True]})
+        on = {"settings": {"panel_dns": True, "client_dns": ["119.29.29.29"], "panel_dns_enc": "doh"}}
+        self.assertIsNone(sm._dns_enc_ask(on, {"client_mtu": 1300}))                  # ничего из этого не менялось
+        self.assertIsNone(sm._dns_enc_ask(on, {"panel_dns_enc": "plain"}))             # без шифрования — спрашивать нечего
+        self.assertIsNone(sm._dns_enc_ask({"settings": {}}, {"client_dns": ["119.29.29.29"]}))   # DNS на сервере выключен
+        sm.e.dns_probe.assert_not_called()
+        self.assertEqual(sm._dns_enc_ask(on, {"panel_dns_enc": "dot"}), {"dns_enc": ["119.29.29.29"], "dns_mode": "dot"})
+
+    def test_save_asks_then_saves(self):
+        from unittest import mock
+        from app import lists, panel
+        if panel.engine.target is None:
+            with mock.patch.object(lists, "_fetch", side_effect=OSError("offline")):
+                panel.engine.reconcile()
+        st0 = panel.store.snapshot()["settings"]
+        keep = {k: st0.get(k) for k in ("panel_dns", "client_dns", "panel_dns_enc")}
+
+        def back(s):
+            for k, v in keep.items():
+                if v is None:
+                    s["settings"].pop(k, None)
+                else:
+                    s["settings"][k] = v
+        self.addCleanup(lambda: panel.store.mutate(back))
+        body = {"panel_dns": True, "client_dns": "119.29.29.29, 1.1.1.1", "panel_dns_enc": "doh"}
+        r = panel.engine.srv.update_server({**body, "confirm": False})
+        self.assertEqual(r, {"confirm": {"dns_enc": ["119.29.29.29"], "dns_mode": "doh"}})       # демо: DEMO_ENC
+        self.assertFalse(panel.store.snapshot()["settings"].get("panel_dns") and
+                         panel.store.snapshot()["settings"].get("client_dns") == ["119.29.29.29", "1.1.1.1"])
+        r = panel.engine.srv.update_server({**body, "confirm": True})                              # «Сохранить» ещё раз
+        self.assertNotIn("confirm", r)
+        self.assertEqual(panel.store.snapshot()["settings"]["client_dns"], ["119.29.29.29", "1.1.1.1"])
+
+    def test_browser_side(self):
+        js = read("app", "static", "js", "addrs.js") + read("app", "static", "js", "server.js")
+        self.assertIn('t("srv.confirm_dns_enc"', js)
+        self.assertIn('/certificate/i.test(d.upstream_error)', js)
+
+
 if __name__ == "__main__":
     unittest.main()

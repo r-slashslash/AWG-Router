@@ -634,12 +634,7 @@ class Proxy:
         for p in self.__dict__.setdefault("h3pools", {}).values():
             p.close()
         self.h3pools.clear()
-        self.ctx = ssl.create_default_context(cafile=cfg.get("ca_file") or None)   # ca_file — только в тестах
-        self.ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        # DoH: HTTP/2 или HTTP/1.1 — что выберет сервер (ALPN; Quad9 и Яндекс по HTTP/1.1 не отвечают, А1)
-        self.ctx_doh = ssl.create_default_context(cafile=cfg.get("ca_file") or None)
-        self.ctx_doh.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.ctx_doh.set_alpn_protocols(["h2", "http/1.1"])
+        self.ctx, self.ctx_doh = tls_contexts(cfg.get("ca_file") or None)      # ca_file — только в тестах
         if cfg.get("libssl") and dohttp.LIBSSL != (cfg["libssl"],):      # путь к libssl с QUIC — только в тестах
             dohttp.LIBSSL, dohttp._lib, dohttp._lib_tried = (cfg["libssl"],), None, False
         self.dom = cfg.get("dom") or {}
@@ -1663,6 +1658,41 @@ class UDPServer(asyncio.DatagramProtocol):
         self.transport.sendto(reply, addr)
 
 
+def tls_contexts(cafile: str | None = None) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """TLS для DoT и для DoH: DoH — HTTP/2 или HTTP/1.1, что выберет сервер (ALPN; Quad9 и Яндекс по HTTP/1.1 не отвечают,
+    А1)."""
+    ctx = ssl.create_default_context(cafile=cafile)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx_doh = ssl.create_default_context(cafile=cafile)
+    ctx_doh.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx_doh.set_alpn_protocols(["h2", "http/1.1"])
+    return ctx, ctx_doh
+
+
+async def probe(servers: list[str], mode: str, port: int = PORT, cafile: str | None = None) -> dict[str, list[bool]]:
+    """Сохранение «Сервера» (Л2.05): {адрес: [ответил выбранным шифрованием, ответил без шифрования]} — тем же кодом, что
+    у настоящих запросов, все адреса сразу. Адрес DNS страны или провайдера (DNSPod, Shecan) DoH/DoT не умеет: с ним «DNS
+    на сервере» не получал ни одного ответа, а панель сохраняла без слова."""
+    p = Proxy.__new__(Proxy)
+    p.cfg, p.pools, p.up_port = ({"upstream_port": port} if port != PORT else {}), {}, port
+    p.ctx, p.ctx_doh = tls_contexts(cafile)
+
+    async def ok(coro) -> bool:
+        try:
+            return bool(await asyncio.wait_for(coro, ENC_TIMEOUT))
+        except Exception:  # noqa: BLE001  — не ответил, не тот сертификат, оборвал: «нет»
+            return False
+
+    async def one(s: str):
+        enc = await ok(p._enc(check_query(), s, 0, mode)) if mode in ("doh", "dot") else True
+        return s, [enc, await ok(p._udp(check_query(), s, 0))]
+    try:
+        return dict(await asyncio.gather(*(one(s) for s in servers)))
+    finally:
+        for pool in p.pools.values():
+            pool.close()
+
+
 def raise_open_files_limit() -> None:
     """Мягкий предел открытых файлов, унаследованный от панели (бывает 1024), — до жёсткого, как у sniproxy.py."""
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -1703,6 +1733,10 @@ async def main(conf_path: str) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--probe"]:              # панель при сохранении «Сервера»: {"servers": [...], "mode": "doh"}
+        _d = json.loads(sys.stdin.read() or "{}")
+        print(json.dumps(asyncio.run(probe([str(x) for x in (_d.get("servers") or [])][:8], str(_d.get("mode"))))))
+        os._exit(0)
     asyncio.run(main(sys.argv[1]))
     # Потоки запросов HTTP/3 и проверки пути (dohttp.run_h3) не прерываются и держали бы выход до своего срока (до 5 с,
     # а замёрзший сервер — ровно 5 с), а панель на SIGTERM ждёт 5 с и потом убивает процесс — под блокировкой прохода.
