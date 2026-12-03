@@ -69,6 +69,11 @@ class ServerConfError(MsgError, ValueError):
     pass
 
 
+# Пределы меньше 65535: Jc от 127 amneziawg-go не принимает — новые конфиги не подключаются (Л4.05); S1–S4 от ~65 360
+# пакет рукопожатия не помещается в UDP, а S4 = 65535 роняет сервер (Л4.08). 65 000 — всё, что работает сейчас, проходит
+INT_MAX = {"Jc": 126, "S1": 65000, "S2": 65000, "S3": 65000, "S4": 65000}
+
+
 def canon(k: str) -> str:
     return _CANON.get(k.strip().lower(), k.strip())
 
@@ -354,6 +359,8 @@ def validate_params(p: dict[str, str]) -> dict[str, str]:
             if not (v.isascii() and v.isdigit()) or int(v) > 65535:        # «²» — isdigit(), но не число
                 raise ServerConfError(Msg("srv.bad_int", key=k))
             v = str(int(v))
+            if int(v) > INT_MAX.get(k, 65535):
+                raise ServerConfError(Msg("srv.int_max", key=k, max=INT_MAX[k]))
         elif kind in ("range", "hrange"):
             r = _parse_range(v)
             limit = 2 ** 32 - 1 if kind == "hrange" else 65535

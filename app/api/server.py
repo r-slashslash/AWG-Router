@@ -29,7 +29,8 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
                  "srv.port_dns": "port", "srv.bad_subnet": "address",
                  "srv.subnet_locked": "address", "srv.subnet_container": "address"}
-PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk")
+PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
+                "srv.int_max")
 
 
 def server_field(m) -> str | None:

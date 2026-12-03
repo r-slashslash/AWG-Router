@@ -73,7 +73,7 @@ def size(value: str, key: str = "I1") -> int:
         if not (tok.startswith("<") and tok.endswith(">") and len(tok) > 2):
             raise CPSError(Msg("srv.cps_text", key=key))
         name, _, arg = tok[1:-1].strip().partition(" ")
-        name, arg = name.lower(), arg.strip()
+        arg = arg.strip()      # имя тега — как введено: <R 10> amneziawg-go не принимает, конфиг не подключится (Л4.05)
         if name in ENGINE_ONLY:
             raise CPSError(Msg("srv.cps_unsupported", key=key, tag=f"<{name}>"))
         if name not in PORTABLE:

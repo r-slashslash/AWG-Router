@@ -326,6 +326,20 @@ class Target:
         """Есть ли интерфейс сервера в его сети (контейнер мог остаться без awg0, если упал amneziawg-go)."""
         return self.ns(["ip", "link", "show", self.iface], check=False).returncode == 0
 
+    def _iface_now(self) -> bool:
+        return self.is_up()
+
+    def stays_up(self, secs: float = None, hold: float = None) -> bool:
+        """После перезапуска: интерфейс сервера поднялся и не пропал через hold секунд — значения, которых AmneziaWG
+        не принимает, валят его сразу или сразу после подъёма (S4 = 65535, Л4.08)."""
+        end = time.monotonic() + (RESTART_UP_SECS if secs is None else secs)
+        while not self._iface_now():
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.5)
+        time.sleep(RESTART_HOLD if hold is None else hold)
+        return self._iface_now()
+
     def restart(self) -> None:
         raise NotImplementedError
 
@@ -363,6 +377,9 @@ class ContainerTarget(Target):
 
     def start(self) -> None:
         docker_api("POST", f"/containers/{urllib.parse.quote(self.name)}/start", timeout=40)
+
+    def _iface_now(self) -> bool:
+        return _iface_in(self.name, self.iface)          # после перезапуска у контейнера другой PID
 
     def change_port(self, old_port: int, new_port: int, old_conf: str | None) -> None:
         """Порт контейнера задан Docker'ом при создании: контейнер пересоздаётся с тем же содержимым и новым
@@ -449,6 +466,8 @@ def _container_target(name: str) -> ContainerTarget:
 # ------------------------------------------------- смена порта контейнера
 PORT_IMAGE = "awg-router-port"       # образы, снятые с контейнера без папки сервера на диске хоста (AmneziaVPN)
 PORT_UP_SECS = 15                    # сколько ждать интерфейс сервера в новом контейнере
+RESTART_UP_SECS = 20                 # после перезапуска с новыми настройками — сколько ждать интерфейс (stays_up)
+RESTART_HOLD = 2                     # и сколько он должен продержаться
 
 
 def recreate_body(info: dict, image: str, old_port: int, new_port: int) -> dict:
@@ -690,15 +709,20 @@ def _wait_iface(name: str, iface: str) -> bool:
     end = time.monotonic() + PORT_UP_SECS
     while time.monotonic() < end:
         time.sleep(1)
-        try:
-            pid = int(((docker_get(f"/containers/{urllib.parse.quote(name)}/json") or {}).get("State") or {})
-                      .get("Pid") or 0)
-            if pid and run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "show", iface],
-                           check=False, timeout=5).returncode == 0:
-                return True
-        except (SysError, OSError, subprocess.SubprocessError):
-            pass
+        if _iface_in(name, iface):
+            return True
     return False
+
+
+def _iface_in(name: str, iface: str) -> bool:
+    """Есть ли интерфейс в сети контейнера сейчас (PID — заново: после перезапуска он другой)."""
+    try:
+        pid = int(((docker_get(f"/containers/{urllib.parse.quote(name)}/json") or {}).get("State") or {})
+                  .get("Pid") or 0)
+        return bool(pid) and run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "show", iface],
+                                 check=False, timeout=5).returncode == 0
+    except (SysError, OSError, subprocess.SubprocessError):
+        return False
 
 
 # Смена порта (`<имя>-old-<время>`, recreate_with_port) и обновление своего контейнера установщиком
@@ -1036,6 +1060,9 @@ class DemoTarget(Target):
 
     def restart(self) -> None:
         self.log.append("docker restart amnezia-awg2")
+
+    def stays_up(self, secs: float = None, hold: float = None) -> bool:
+        return True
 
     def stop(self) -> None:
         self.log.append("docker stop amnezia-awg2")

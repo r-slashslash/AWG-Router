@@ -316,6 +316,17 @@ class ServerManager:
             return
         if restart:
             t.restart()
+            if old_conf is not None and not getattr(t, "stays_up", lambda: True)():
+                # новые настройки сервер не принял (значение, которое AmneziaWG не берёт, Л4.08): прежние обратно, как у
+                # смены порта, — иначе VPN не работал ни у кого, а панель перезапускала сервер по кругу
+                log.warning("the AWG server did not come up with the new settings: the previous config is back")
+                self._put_back(t, old_conf, old_rows)
+                try:
+                    t.restart()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("restart with the previous config: %s", e)
+                self.e.trigger()
+                raise UserError(Msg("srv.restart_failed"))
         else:
             try:
                 t.sync(sc)

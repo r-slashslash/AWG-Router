@@ -416,5 +416,123 @@ class PortCutBeforeStopTest(unittest.TestCase):
         self.assertIn('Msg("ev.port_change_undone", name=system.undone.pop(0))', read("app", "engine", "__init__.py"))
 
 
+class MaskingLimitsTest(unittest.TestCase):
+    """Л4.05, Л4.08, Л4.16: значения маскировки, с которыми AmneziaWG не работает, — ошибка у поля, а не «сохранено»."""
+
+    def err(self, params):
+        from app import awgserver
+        with self.assertRaises(awgserver.ServerConfError) as cm:
+            awgserver.validate_params(params)
+        return cm.exception.msg
+
+    def test_jc_and_s_limits(self):
+        from app import awgserver
+        from app.api import server as api_server
+        self.assertEqual(awgserver.validate_params({"Jc": "126", "S1": "65000", "S4": "65000"})["Jc"], "126")
+        m = self.err({"Jc": "127"})                  # amneziawg-go: «Protocol error», новые конфиги не подключаются
+        self.assertEqual((m.key, m.p), ("srv.int_max", {"key": "Jc", "max": 126}))
+        self.assertEqual(api_server.server_field(m), "params.Jc")
+        for k in ("S1", "S2", "S3", "S4"):           # пакет не помещается в UDP; S4 = 65535 роняет сервер
+            m = self.err({k: "65001"})
+            self.assertEqual((m.key, m.p), ("srv.int_max", {"key": k, "max": 65000}))
+        self.assertEqual(self.err({"Jmin": "65536"}).key, "srv.bad_int")       # прочие — как раньше, до 65535
+        self.assertEqual(awgserver.validate_params({"Jmin": "65"})["Jmin"], "65")
+
+    def test_superscript_digit(self):
+        """Л4.16: «²» — isdigit(), но int() его не берёт: ошибка у поля, а не 500."""
+        for v in ("²", "1²", "٣", "１"):
+            self.assertEqual(self.err({"S1": v}).key, "srv.bad_int", v)
+
+    def test_tags_as_typed(self):
+        from app import cps, checks
+        for bad in ("<R 10>", "<B 0xaabb>", "<b 0xaabb><R 5>"):
+            with self.assertRaises(cps.CPSError) as cm:
+                cps.size(bad)
+            self.assertEqual(cm.exception.msg.key, "srv.cps_tag", bad)
+        for ok in ("<r 10>", "< b 0xaabb>", "<b 0xaabb><t><rc 4>"):
+            cps.size(ok)
+        from app.web import HTTPError
+        with self.assertRaises(HTTPError) as cm:                      # своя маскировка клиента — та же проверка
+            checks.cps_entry("custom", {"I1": "<R 10>"})
+        self.assertEqual(cm.exception.detail.key, "srv.cps_tag")
+
+
+class RestartRollbackTest(unittest.TestCase):
+    """Л4.08: сервер не поднялся с новыми настройками — прежний конфиг обратно и ошибка (как у смены порта); раньше VPN не
+    работал ни у кого, а панель перезапускала сервер по кругу."""
+
+    def write(self, up):
+        from unittest import mock
+        from app import users
+
+        class T:
+            kind, conf_path, clients_table_path = "host", "/c/awg0.conf", "/c/clientsTable"
+
+            def __init__(self):
+                self.files = {"/c/awg0.conf": "OLD"}
+                self.restarts = []
+
+            def read_file(self, p):
+                return self.files.get(p)
+
+            def write_file(self, p, text, mode=0o600):
+                self.files[p] = text
+
+            def restart(self):
+                self.restarts.append(self.files["/c/awg0.conf"])
+
+            def stays_up(self):
+                return up
+        t = T()
+        sm = users.ServerManager.__new__(users.ServerManager)
+        sm.e = mock.Mock()
+        sc = mock.Mock()
+        sc.render.return_value = "NEW"
+        try:
+            sm._write(t, sc, None, restart=True)
+            return None, t
+        except users.UserError as e:
+            return e.msg.key, t
+
+    def test_bad_settings_put_back(self):
+        err, t = self.write(up=False)
+        self.assertEqual(err, "srv.restart_failed")
+        self.assertEqual(t.files["/c/awg0.conf"], "OLD")
+        self.assertEqual(t.restarts, ["NEW", "OLD"])                # и снова запущен с прежним
+
+    def test_good_settings_stay(self):
+        err, t = self.write(up=True)
+        self.assertIsNone(err)
+        self.assertEqual(t.files["/c/awg0.conf"], "NEW")
+        self.assertEqual(t.restarts, ["NEW"])
+
+    def test_stays_up_waits_for_the_interface_and_holds(self):
+        from unittest import mock
+        from app import system
+        t = system.HostTarget.__new__(system.HostTarget)
+        seq = iter([False, False, True, True])
+        with mock.patch.object(system.HostTarget, "is_up", lambda self: next(seq)), \
+                mock.patch.object(system.time, "sleep", lambda s: None):
+            self.assertTrue(t.stays_up(secs=5, hold=0))
+        seq = iter([True, False])                                   # поднялся и упал (S4 = 65535)
+        with mock.patch.object(system.HostTarget, "is_up", lambda self: next(seq)), \
+                mock.patch.object(system.time, "sleep", lambda s: None):
+            self.assertFalse(t.stays_up(secs=5, hold=0))
+
+    def test_container_asks_its_new_pid(self):
+        from unittest import mock
+        from app import system
+        t = system.ContainerTarget("amnezia-awg2", 111, "awg0", "/opt/amnezia/awg/awg0.conf", "x")
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append(cmd)
+            return mock.Mock(returncode=0)
+        with mock.patch.object(system, "docker_get", lambda p: {"State": {"Pid": 222}}), \
+                mock.patch.object(system, "run", run):
+            self.assertTrue(t._iface_now())
+        self.assertEqual(seen[0][:3], ["nsenter", "-t", "222"])
+
+
 if __name__ == "__main__":
     unittest.main()
