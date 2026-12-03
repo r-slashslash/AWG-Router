@@ -270,6 +270,8 @@ IP_LISTS = {"via": ["8.8.4.4/32", "9.9.9.9/32"]}
 
 def rules(policy, sniff=True, quic=False, strict=False, balance=frozenset(), labels=False, limits=None,
           dom_filter=False):
+    if dom_filter:                       # набор «фильтра по DNS» — в своей таблице (1.26.0, Л8.09), как ставит панель
+        nft("amz", nftgen.dom_ruleset("awg0"))
     nft("amz", nftgen.generate("awg0", IP_LISTS, UPS, policy, {}, config.SNI_PROXY_PORT if sniff else None,
                                balance, dom_filter=dom_filter, quic=quic, strict=strict, labels=labels, limits=limits))
 
@@ -449,9 +451,9 @@ def dns_filter(procs, pol):
         json.dump({"listen": "10.8.1.0", "port": 53, "clients": "10.8.1.0/24", "stats": stats,
                    "upstreams": ["172.20.0.2"], "encrypt": "plain", "default": {"mark": 0, "tcp": False},
                    "routes": {}, "dom": {"lists": {"dvid": os.path.join(TMP, "dvid.domains")}, "clients": {},
-                                         "set": [config.NFT_TABLE, nftgen.DOM_SET],
-                                         "policies": {n: [[["dvid"], {"mark": 0, "tcp": False}]] for n in policies}}},
-                  f)
+                                         "set": [nftgen.DOM_TABLE, nftgen.DOM_SET],
+                                         "policies": {n: [[["dvid"], {"mark": 0, "tcp": False}]] for n in policies}},
+                   "set_nl": True}, f)                 # как панель: запись через netlink, без программы nft
     code = os.environ.get("P31_DNSPROXY") or os.path.join(HERE, "..", "app", "dnsproxy.py")
     procs["dns"] = bg("amz", sys.executable, code, conf, log="dnsproxy")
     time.sleep(1.0)
@@ -460,7 +462,7 @@ def dns_filter(procs, pol):
         return sh("cli", sys.executable, "-c", CLIENT_DNS_HELLO, name, "10.8.1.0", timeout=15).stdout.strip()
 
     def in_set(ip):
-        return ip in sh("amz", "nft", "list", "set", "ip", config.NFT_TABLE, nftgen.DOM_SET).stdout
+        return ip in sh("amz", "nft", "list", "set", "ip", nftgen.DOM_TABLE, nftgen.DOM_SET).stdout
 
     check("фильтр по DNS: адреса до ответа в наборе нет", str(in_set("8.8.8.8")), "False")
     got = ask("foreign.test")
@@ -470,13 +472,24 @@ def dns_filter(procs, pol):
     check("…ответ DNS на новое имя — быстро (запись в набор, не 0,3 с ожидания)", str(ms), lambda g: 0 <= int(g) < 300)
     check("…адрес правда в наборе", str(in_set("8.8.8.8")), "True")
     check("…имя не из правила — по правилам адресов, как раньше", ask("ru.test"), lambda g: g.split()[2:3] == ["DIRECT"])
+    # Е5 (Л8.09): таблица панели пересоздаётся — набор в своей таблице остаётся, новое соединение к адресу (из кэша DNS на
+    # сервере, без новой записи) по-прежнему идёт через выход, без SIGUSR1 и resync
+    rules(pol, dom_filter=True)
+    check("Е5: после пересборки таблицы панели адрес ещё в наборе", str(in_set("8.8.8.8")), "True")
+    check("Е5: …и соединение к нему — через выход", ask("foreign.test"), lambda g: g.split()[2:3] == ["PROXY"])
+    # бит набора снимается до маршрутизации: клиент без правил по доменам идёт к адресу из набора «Напрямую» (o_direct), а
+    # не в отказ страховки c_forward
+    rules({"rules": [], "default": "direct"}, dom_filter=True)
+    check("бит набора: клиент без правил по доменам к адресу из набора — напрямую, не отказ", hello("8.8.8.8", "x.test"),
+          lambda g: "DIRECT" in g)
+    rules(pol, dom_filter=True)
     # панель пересобирает таблицу: nft ждёт, ответ — не дольше SET_WAIT (1 с), потом как раньше
     big = os.path.join(TMP, "big.nft")
     with open(big, "w") as f:
         f.write("table ip awgr_big {\n set s {\n  type ipv4_addr\n  elements = { ")
         f.write(", ".join(f"10.{i >> 16 & 255}.{i >> 8 & 255}.{i & 255}" for i in range(1, 300001)))
         f.write(" }\n }\n}\n")
-    sh("amz", "nft", "flush", "set", "ip", config.NFT_TABLE, nftgen.DOM_SET)
+    sh("amz", "nft", "flush", "set", "ip", nftgen.DOM_TABLE, nftgen.DOM_SET)
     sh("amz", "nft", "delete", "table", "ip", "awgr_big")
     rebuild = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", "nft", "-f", big])
     time.sleep(0.3)
@@ -491,6 +504,7 @@ def dns_filter(procs, pol):
     procs["dns"].wait(5)
     procs["dns-up"].terminate()
     procs["dns-up"].wait(5)
+    sh("amz", "nft", "delete", "table", "ip", nftgen.DOM_TABLE)
     rules(pol)
 
 
@@ -628,6 +642,16 @@ def main():
             procs["sni"] = start_sni(sni_conf(qpol, {"mark": nftgen.mark_for(1)}, qmark=nftgen.mark_for(1)))
             check("QUIC: сайт из правила → выход-туннель по метке (AWG; SOCKS5 с «Пропускать QUIC» — через UDP ASSOCIATE)",
                   quic("8.8.8.8"), "PROXY-UDP")
+            # Л2.01: 0-RTT версии 1 без бита «фиксированный» (RFC 9287) между первыми пакетами — «блок», а не «пропустить»:
+            # иначе решение уходило в conntrack, и всё соединение (повторы Initial с ClientHello) шло мимо выхода
+            zpath = os.path.join(TMP, "quic-0rtt.hex")
+            with open(QUIC_V1) as f:
+                ds = f.read().split()
+            zrtt = bytes([0x93]) + b"\x00\x00\x00\x01" + bytes([8]) + bytes(range(8)) + bytes(60)
+            with open(zpath, "w") as f:
+                f.write("\n".join([ds[0], zrtt.hex(), *ds[1:2]]))
+            check("QUIC: 0-RTT без бита между первыми пакетами — не мимо выхода (Л2.01)", quic("8.8.8.8", zpath, count=3),
+                  lambda g: g != "DIRECT-UDP" and not g.startswith("DIRECT"))
             # 1.24.0: номер правила в вердикте QUIC (биты QUIC_SLOT_MASK): q_lab ставит метку соединения и снимает биты
             # до маршрутизации — путь тот же, а таблица учёта по правилам видит трафик правила
             nft("amz", nftgen.racct_ruleset("awg0", [0, config.RULE_DEFAULT_SLOT]))

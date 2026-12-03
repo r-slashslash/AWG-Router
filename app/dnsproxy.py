@@ -69,10 +69,11 @@ import threading
 import time
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from . import dohttp
+    from . import dohttp, nftset
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import dohttp  # type: ignore[no-redef]  # noqa: E402
+    import nftset  # type: ignore[no-redef]  # noqa: E402
 
 SO_MARK = 36
 PORT = 53
@@ -155,6 +156,9 @@ SET_LIVE_MAX = 200000       # живых адресов в памяти для �
 SET_SAVE_EVERY = 60         # с: живые адреса набора — в файл (cfg set_file) не чаще, если изменились; при остановке — сразу
 SET_TX_MIN = 1000           # адресов в транзакции nft, если он отказал по размеру (_nft_add); меньше не делим
 _set_tx = [0]               # предел адресов в одной транзакции nft: 0 — нет; ставит отказ nft по размеру
+# запись в набор через netlink (nftset), а не программой nft (Л8.09): nft перед записью скачивает все списки сетей. Ставит
+# панель (cfg set_nl); тесты без него пишут через nft (subprocess.run подменяют)
+_set_nl = [False]
 NFT_ERR_EVERY = 60          # с: ошибка записи в набор — в журнал не чаще (остальные считаются)
 _nft_err = {"at": 0.0, "n": 0}
 
@@ -607,6 +611,7 @@ class Proxy:
         with open(self.conf_path) as f:
             cfg = json.load(f)
         self.net = ipaddress.ip_network(cfg["clients"]) if cfg.get("clients") else None
+        _set_nl[0] = bool(cfg.get("set_nl"))
         self.up_port = int(cfg.get("upstream_port") or PORT)     # не 53 — только в тестах
         # адрес этого DNS: свой DNS правила с ним спрашивал бы сам себя (domain_route его пропускает)
         self.self_addr = cfg.get("listen") if self.up_port == int(cfg.get("port") or PORT) else None
@@ -737,7 +742,10 @@ class Proxy:
                 d = json.load(f)
         except (OSError, ValueError):
             return
-        if not isinstance(d, dict) or d.get("set") != target or not isinstance(d.get("live"), dict):
+        # набор тот же по имени: в 1.25 он жил в таблице панели (awgr), с 1.26.0 — в своей (awgr_dom, Л8.09); иначе
+        # после обновления адреса прошлого запуска не вернулись бы
+        old = d.get("set") if isinstance(d, dict) else None
+        if not (isinstance(old, list) and len(old) == 2 and old[1] == target[1]) or not isinstance(d.get("live"), dict):
             return
         now = time.time()
         for a, t in d["live"].items():
@@ -874,7 +882,14 @@ class Proxy:
         наборе нет, и с ним — вся транзакция. Ядро применяет транзакцию целиком: адрес ни на миг не пропадает из набора.
         Одна команда nft и читает таблицу панели один раз (resync после пересборки — один процесс, а не по процессу на
         2000 адресов). Адреса в items не повторяются (ключи словаря): второй delete того же адреса отказал бы.
-        → текст ошибки или ""."""
+        Через netlink (nftset.write, cfg set_nl) — то же одной транзакцией, без программы nft; сокет netlink не открылся —
+        программой nft. → текст ошибки или ""."""
+        if _set_nl[0]:
+            try:
+                return nftset.write(table, name, items, timeout=10 + len(items) // 1000)
+            except OSError as e:
+                print(f"dnsproxy: netlink: {e}; writing with nft", flush=True)
+                _set_nl[0] = False
         lines = []
         for i in range(0, len(items), 2000):             # строка — не больше 2000 адресов
             part = items[i:i + 2000]

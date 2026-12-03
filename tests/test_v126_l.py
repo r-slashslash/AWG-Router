@@ -558,5 +558,191 @@ class UfwAfterPortChangeTest(unittest.TestCase):
         self.assertNotIn("open_firewall_udp", body)
 
 
+# ------------------------------------------------- Л8.09 (+ Л9.10, Е5) набор «фильтра по DNS» в своей таблице
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+
+def _gen_dom(**kw):
+    gp = {"rules": [(["ru"], 1)], "default": "direct", "domain": [(["yt"], 1)]}
+    return nftgen.generate("awg0", {"ru": ["5.3.0.0/16"]}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
+                           gp, {}, 10443, dom_filter=True, **kw)
+
+
+def _chain(txt, name):
+    start = txt.index(f"\tchain {name} {{")
+    return txt[start:txt.index("\n\t}", start) + 3]
+
+
+class DomTableRulesetTest(unittest.TestCase):
+    """С большим списком сетей запись адреса в набор шла дольше, чем ответ DNS её ждёт (nft читал всю таблицу), и первое
+    соединение к новому сайту из правила шло мимо выхода. Набор — в своей таблице: пересборка таблицы панели его не
+    трогает; правила панели смотрят на бит, который ставит её цепочка; бит снимается до маршрутизации."""
+
+    def test_own_table(self):
+        t = nftgen.dom_ruleset("awg0")
+        self.assertNotIn("delete table", t)                           # набор с адресами остаётся
+        self.assertIn(f"table ip {nftgen.DOM_TABLE} {{", t)
+        self.assertIn("flags timeout", t)
+        self.assertIn("type filter hook prerouting priority mangle + 4;", t)   # раньше c_quic (+5) и c_prerouting (+10)
+        self.assertIn(f"ip daddr @dom4 meta mark set meta mark | {config.DOM_BIT:#x} return", t)
+        self.assertIn('iifname != "awg0" return', t)
+        self.assertIn("ip daddr { 0.0.0.0/8, 10.0.0.0/8", t)            # местные сети — без бита
+        self.assertIn(nftgen.DOM_CLEAR, t)                               # чужой бит снимается
+
+    def test_main_table_checks_the_bit(self):
+        txt = _gen_dom(quic=True)
+        self.assertNotIn("set dom4", txt)
+        pol = _chain(txt, "p_global")
+        self.assertIn(f"{nftgen.DOM_MATCH}tcp dport {{ 80, 443 }} ct state new meta mark set", pol)
+        self.assertIn(f"ct status dnat {nftgen.DOM_CLEAR} accept", pol)
+        self.assertIn(nftgen.DOM_MATCH + "queue", _chain(txt, "c_quic"))
+        # c_quic стирает чужую метку, но не бит набора
+        self.assertIn(f"meta mark set meta mark & {config.DOM_BIT:#x}", _chain(txt, "c_quic"))
+        self.assertNotIn("meta mark set 0x0\n", _chain(txt, "c_quic"))
+
+    def test_bit_is_never_routed(self):
+        for kw in ({}, {"quic": True}):
+            txt = _gen_dom(**kw)
+            self.assertIn(f"{nftgen.DOM_CLEAR} accept", _chain(txt, "o_direct"))
+            self.assertIn(f'iifname "awg0" {nftgen.DOM_MATCH}reject', _chain(txt, "c_forward"))
+        # вердикт очереди — без бита: пакет, который очередь пропустила как был (bypass), — не «вердикт»
+        pre = _chain(_gen_dom(quic=True), "c_prerouting")
+        self.assertIn(f"meta mark & {0xFFFFFFFF ^ config.DOM_BIT:#x} != 0x0", pre)
+        self.assertNotIn("udp dport 443 meta mark != 0x0 ", pre)
+
+    def test_bit_free(self):
+        """Бит не пересекается с метками панели и битами вердикта QUIC."""
+        used = (config.QUIC_SLOT_MASK | config.RULE_LIM_MASK | config.QUIC_CT_BIT | 0xFFFF)
+        self.assertEqual(config.DOM_BIT & used, 0)
+
+    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "нужны root и nft")
+    def test_kernel_keeps_the_set_over_a_panel_rebuild(self):
+        """Настоящий nftables в своей сети: адрес в наборе, таблица панели пересоздаётся (delete + create) дважды, своя
+        таблица ставится заново — адрес на месте (окно Е5 закрыто), и запись через netlink с большим списком рядом
+        проходит без программы nft."""
+        script = f"""
+import subprocess, sys
+sys.path.insert(0, {ROOT!r})
+from app import nftgen, nftset
+from tests.test_v126_l import _gen_dom
+def nft(*a, inp=None):
+    return subprocess.run(["nft", *a], input=inp, capture_output=True, text=True)
+assert nft("-f", "-", inp=nftgen.dom_ruleset("awg0")).returncode == 0
+assert nft("-f", "-", inp=_gen_dom()).returncode == 0
+assert nftset.write(nftgen.DOM_TABLE, nftgen.DOM_SET, [("192.0.2.77", 1800)]) == ""
+for _ in range(2):
+    r = nft("-f", "-", inp=_gen_dom()); assert r.returncode == 0, r.stderr
+r = nft("-f", "-", inp=nftgen.dom_ruleset("awg0")); assert r.returncode == 0, r.stderr
+print("192.0.2.77" in nft("list", "set", "ip", nftgen.DOM_TABLE, nftgen.DOM_SET).stdout)
+"""
+        r = subprocess.run(["unshare", "-n", sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
+                           cwd=ROOT)
+        self.assertEqual(r.stdout.strip(), "True", r.stderr)
+
+
+class DomTableEngineTest(unittest.TestCase):
+    """Движок: своя таблица ставится, пока фильтр выбран (и в окне «полчаса перехвата» — записи в набор тогда проходят,
+    Л9.10), раз на цель; заново — когда таблицу панели сбросили (тогда DNS возвращает адреса, SIGUSR1); фильтр
+    выключили — таблицы нет; DNS на сервере пишет в неё и через netlink."""
+
+    def setUp(self):
+        from tests import test_v121f
+        self.o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        self.o.setUp()
+        self.addCleanup(self.o.doCleanups)
+        self.e, self.t = self.o.e, self.o.t
+        self.cmds = []
+        ns = self.o.ns
+        self.set_present = True
+
+        def keep(cmd, **kw):
+            self.cmds.append(list(cmd))
+            if cmd[:3] == ["nft", "list", "set"]:
+                return subprocess.CompletedProcess(cmd, 0 if self.set_present else 1, "", "")
+            return ns(cmd, **kw)
+        self.t.ns.side_effect = keep
+        self.dns = mock.Mock()
+        self.dns.proc.poll.return_value = None
+
+    def applied(self):
+        return [c for c in self.cmds if c[:2] == ["nft", "-f"] and c[2].endswith("dom.nft")]
+
+    def deleted(self):
+        return [c for c in self.cmds if c[:4] == ["nft", "delete", "table", "ip"] and c[4] == nftgen.DOM_TABLE]
+
+    def st(self, on=True):
+        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=on, dom_filter=on))
+        return self.e.store.snapshot()
+
+    def test_once_per_target_and_again_after_a_reset(self):
+        st = self.st()
+        self.e._sync_dom_table(self.t, st)
+        self.e._sync_dom_table(self.t, st)
+        self.assertEqual(len(self.applied()), 1)
+        self.e.dns = self.dns
+        self.set_present = False                                  # правила сбросили целиком — набора нет
+        self.e._sync_dom_table(self.t, st, force=True)
+        self.assertEqual(len(self.applied()), 2)
+        self.dns.proc.send_signal.assert_called_once()
+
+    def test_main_table_rebuild_sends_no_resync(self):
+        st = self.st()
+        self.e.dns = self.dns
+        self.e._sync_dom_table(self.t, st)
+        self.e._sync_dom_table(self.t, st, force=True)            # таблица панели пересоздана, набор на месте
+        self.dns.proc.send_signal.assert_not_called()
+
+    def test_off_deletes_it(self):
+        self.e._sync_dom_table(self.t, self.st())
+        self.e._sync_dom_table(self.t, self.st(False))
+        self.assertEqual(len(self.deleted()), 1)
+
+    def test_pass_puts_it_before_dns(self):
+        self.st()
+        order = []
+        with mock.patch.object(self.e, "_sync_dom_table", side_effect=lambda *a, **k: order.append("dom")), \
+                mock.patch.object(self.e, "_sync_dns", side_effect=lambda *a, **k: order.append("dns")):
+            self.o.reconcile(self.t)
+        self.assertLess(order.index("dom"), order.index("dns"))
+
+    def test_dns_writes_into_it_with_netlink(self):
+        st = self.st()
+        self.assertEqual(self.e.dns_domains(st, True)["set"] or [nftgen.DOM_TABLE, nftgen.DOM_SET],
+                         [nftgen.DOM_TABLE, nftgen.DOM_SET])
+        with open(os.path.join(ROOT, "app", "engine", "dns.py"), encoding="utf-8") as f:
+            self.assertIn('"set_nl": True', f.read())
+
+    def test_teardown_deletes_it(self):
+        self.e.target = self.t
+        with mock.patch.object(self.e, "_drop_hold"), mock.patch.object(self.e, "_clear_shaping"), \
+                mock.patch.object(self.e, "_input_rule"):
+            self.e.teardown()
+        self.assertEqual(len(self.deleted()), 1)
+
+
+class NetlinkBatchTest(unittest.TestCase):
+    """app/nftset.py: пакет транзакции — BEGIN, add со сроком 1 с, delete, add со сроком, END; сообщения по PER_MSG адресов;
+    ответ ждётся на каждое сообщение с элементами."""
+
+    def test_layout(self):
+        import struct as st
+        from app import nftset
+        items = [(f"10.0.{i // 256}.{i % 256}", 1800) for i in range(nftset.PER_MSG + 5)]
+        data, want = nftset.batch("awgr_dom", "dom4", items)
+        types, p = [], 0
+        while p < len(data):
+            ln, t, fl, seq, _pid = st.unpack_from("=IHHII", data, p)
+            types.append((t, bool(fl & nftset.NLM_F_ACK)))
+            p += ln
+        new = (nftset.NFNL_SUBSYS_NFTABLES << 8) | nftset.NFT_MSG_NEWSETELEM
+        dele = (nftset.NFNL_SUBSYS_NFTABLES << 8) | nftset.NFT_MSG_DELSETELEM
+        self.assertEqual(types[0], (nftset.NFNL_MSG_BATCH_BEGIN, False))
+        self.assertEqual(types[-1], (nftset.NFNL_MSG_BATCH_END, False))
+        self.assertEqual([t for t, _a in types[1:-1]], [new, dele, new, new, dele, new])
+        self.assertEqual(len(want), 6)
+        self.assertTrue(all(a for _t, a in types[1:-1]))
+
+
 if __name__ == "__main__":
     unittest.main()

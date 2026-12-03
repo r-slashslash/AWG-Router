@@ -319,6 +319,7 @@ class RealSetTest(unittest.TestCase):
         self.assertEqual(res["bad"], [], res)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(res["resync_nft_runs"], 1)
+        self.assertEqual(res["netlink"]["resync_nft_runs"], 0)          # через netlink — без программы nft (Л8.09)
 
 
 # ------------------------------------------------------------------ пробелы тестов (раздел 7 отчёта проверки Е)

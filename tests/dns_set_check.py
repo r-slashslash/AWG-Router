@@ -5,7 +5,11 @@ test_v125_p31e.RealSetTest (root) и из net-tests (задание dns-set: я�
 же сроком и с другим (ядро 6.8 повторный `add element` не продлевает никогда, 6.18 и 7.0 — только с другим сроком); адрес
 ни на миг не пропадает из набора, пока его записывают снова (транзакция целиком); новый и уже стоящий адрес — в одной
 пачке; запись через Proxy.remember — как у dnsproxy.py, когда адрес «записан 29 минут назад»; resync 20 000 адресов —
-одной транзакцией. Печатает JSON и выходит с кодом 1, если что-то не так."""
+одной транзакцией. Всё — дважды: программой nft и через netlink (app/nftset.py, так пишет панель с 1.26.0, Л8.09); и
+скорость записи одного адреса при большом списке сетей в соседней таблице (nft читает его целиком, netlink — нет).
+Печатает JSON и выходит с кодом 1, если что-то не так."""
+import ipaddress
+import statistics
 import asyncio
 import fcntl
 import json
@@ -43,7 +47,9 @@ def left(addr: str) -> float | None:
     return secs
 
 
-def main() -> dict:
+def checks(nl: bool) -> dict:
+    nft("delete", "table", "ip", "awgr")
+    dnsproxy._set_nl[0] = nl
     r = nft("-f", "-", inp=TABLE)
     assert r.returncode == 0, r.stderr
     res, bad = {"kernel": os.uname().release, "nft": nft("--version").stdout.strip()}, []
@@ -157,6 +163,41 @@ def main() -> dict:
     if res["resync_in_set"] != 20000:
         bad.append("resync")
     res["bad"] = bad
+    return res
+
+
+def speed() -> dict:
+    """Запись одного адреса, когда в соседней таблице список на 50 000 сетей (несмежных — nft их не склеит): программа nft
+    перед записью скачивает его целиком, netlink — нет (Л8.09)."""
+    nft("delete", "table", "ip", "awgr")
+    nets = ", ".join(str(ipaddress.IPv4Network((0x0B000000 + i * 512, 24))) for i in range(50000))
+    r = nft("-f", "-", inp=TABLE + "table ip awgr_big {\n\tset l {\n\t\ttype ipv4_addr\n\t\tflags interval\n"
+            f"\t\telements = {{ {nets} }}\n\t}}\n}}\n")
+    assert r.returncode == 0, r.stderr
+    out = {}
+    for nl in (False, True):
+        dnsproxy._set_nl[0] = nl
+        ts = []
+        for i in range(5):
+            t = time.monotonic()
+            err = dnsproxy.Proxy._nft_tx("awgr", "dom4", [(f"192.0.2.{50 + i}", 1800)])
+            ts.append(time.monotonic() - t)
+            assert not err, err
+        out["netlink_ms" if nl else "nft_ms"] = round(statistics.median(ts) * 1000, 1)
+    nft("delete", "table", "ip", "awgr_big")
+    return out
+
+
+def main() -> dict:
+    res = checks(False)
+    res["netlink"] = checks(True)
+    res["bad"] += ["netlink:" + x for x in res["netlink"]["bad"]]
+    if res["netlink"]["resync_nft_runs"]:
+        res["bad"].append("netlink:resync_used_nft")
+    res["speed"] = speed()
+    # запись не должна зависеть от списков: netlink быстрее и сам по себе не дольше SET_WAIT
+    if res["speed"]["netlink_ms"] > min(200.0, res["speed"]["nft_ms"]):
+        res["bad"].append("netlink_speed")
     return res
 
 

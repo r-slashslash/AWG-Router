@@ -595,14 +595,17 @@ class NftQuicTest(unittest.TestCase):
         self.assertIn("\t\tudp dport 443 goto o_block", t)
         self.assertNotIn("queue", t)
         self.assertNotIn("dom4", t)
+        self.assertNotIn(nftgen.DOM_MATCH, t.split("chain p_global {")[1].split("\n\t}")[0])
 
     def test_quic_and_filter(self):
         t = self.gen(quic=True, dom_filter=True)
         self.assertIn(f"queue num {_config.QUIC_QUEUE} bypass", t)
-        self.assertIn("ip saddr != @q_skip ip daddr @dom4 queue", t)
+        # набор — в своей таблице (Л8.09): здесь проверка бита, который она ставит
+        self.assertIn(f"ip saddr != @q_skip {nftgen.DOM_MATCH}queue", t)
         self.assertIn("elements = { 10.8.1.5 }", t)                    # у клиента своя политика без доменов
-        self.assertIn(f"ip daddr @dom4 udp dport 443 meta mark != {_config.QUIC_PASS_MARK:#x} goto o_block", t)
-        self.assertIn("ip daddr @dom4 tcp dport { 80, 443 } ct state new meta mark set", t)
+        self.assertIn(f"{nftgen.DOM_MATCH}udp dport 443 meta mark != {_config.QUIC_PASS_MARK:#x} goto o_block", t)
+        self.assertIn(f"{nftgen.DOM_MATCH}tcp dport {{ 80, 443 }} ct state new meta mark set", t)
+        self.assertNotIn("set dom4", t)
         self.assertIn(f"ct mark set meta mark | {_config.QUIC_CT_BIT:#x} accept", t)
         self.assertLess(t.index("ip daddr @local4 return\n\t\tudp dport 443 meta mark"), t.index("ip saddr vmap @clients"))
 
@@ -702,7 +705,7 @@ class EngineDomainDnsTest(DomainsAnyExitTest):
             self.assertIsNone(d["set"])
             d = panel.engine.dns_domains(st, with_set=True)
             self.assertEqual(d["policies"]["p_global"][1], [[self.lid], None])     # блок — и в набор
-            self.assertEqual(d["set"], [_config.NFT_TABLE, nftgen.DOM_SET])
+            self.assertEqual(d["set"], [nftgen.DOM_TABLE, nftgen.DOM_SET])
             self.assertEqual(panel.engine._quic_mark(st, "up:" + uid), nftgen.mark_for(num))
         self.assertEqual(panel.engine._quic_mark(st, "direct"), _config.QUIC_DIRECT_MARK)
         self.assertEqual(panel.engine._quic_mark(st, "block"), _config.MARK_BLOCK)

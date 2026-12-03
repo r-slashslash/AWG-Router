@@ -64,7 +64,7 @@ class WebBlockRulesetTest(unittest.TestCase):
         pol = _chain(txt, "p_global")
         for line in WEB:
             self.assertIn(line, pol)
-        self.assertNotIn("@dom4", txt)
+        self.assertNotIn(nftgen.DOM_MATCH, pol)
 
     def test_strict_still_blocks_everything(self):
         pol = _chain(_gen(sni_wait=True, strict=True), "p_global")
@@ -206,7 +206,7 @@ class WebBlockPlacesTest(unittest.TestCase):
             self.o.reconcile(self.t)
         texts = [c.args[1] for c in self.t.write_file.call_args_list if c.args[0].endswith("awgr-hold-awg0.nft")]
         self.assertTrue(self.blocked(texts[-1]))
-        self.assertNotIn("@dom4", texts[-1])
+        self.assertNotIn(nftgen.DOM_MATCH, _chain(texts[-1], "p_global"))
 
     def shutdown(self, sni):
         with mock.patch.object(self.e, "_sync_sni", return_value=10443):
@@ -369,8 +369,12 @@ class SetFileTest(unittest.TestCase):
                                                          "198.51.100.12": now - 10}}, f)
         self.assertEqual(list(dnsproxy.Proxy(self.conf).live), [SITE])
         with open(os.path.join(self.d, "dns-set.json"), "w") as f:
-            json.dump({"set": ["other", "dom4"], "live": {SITE: now + 600}}, f)
+            json.dump({"set": ["awgr", "other"], "live": {SITE: now + 600}}, f)
         self.assertEqual(dnsproxy.Proxy(self.conf).live, {})
+        # тот же набор из таблицы панели 1.25 — после обновления на 1.26.0 (своя таблица, Л8.09) адреса возвращаются
+        with open(os.path.join(self.d, "dns-set.json"), "w") as f:
+            json.dump({"set": ["awgr_old", "dom4"], "live": {SITE: now + 600}}, f)
+        self.assertEqual(list(dnsproxy.Proxy(self.conf).live), [SITE])
         with open(os.path.join(self.d, "dns-set.json"), "w") as f:
             f.write("{broken")
         self.assertEqual(dnsproxy.Proxy(self.conf).live, {})
@@ -627,7 +631,7 @@ class DomWideTest(unittest.TestCase):
         pol = _chain(txt, "p_global")
         self.assertIn("10443", txt)                     # посредник есть: правила по доменам действуют
         self.assertNotIn(WEB[0], pol)                  # не блок З2
-        return "@dom4" in txt
+        return nftgen.DOM_MATCH in pol                  # строка политики, а не страховка c_forward
 
     def restart(self, at: float = 0.0, set_file: bool = True):
         """Новый процесс панели с тем же состоянием. set_file — dnsproxy.py прошлого процесса при остановке записал файл

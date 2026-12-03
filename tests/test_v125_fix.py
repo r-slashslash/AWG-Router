@@ -232,9 +232,10 @@ class RulesetFixTest(unittest.TestCase):
         for dom in (False, True):
             txt = _ruleset(dom_filter=dom)
             pol = _chain(txt, "p_global")
-            pre = "ip daddr @dom4 " if dom else ""
+            from app import nftgen
+            pre = nftgen.DOM_MATCH if dom else ""
             self.assertIn(f"{pre}tcp dport {{ 80, 443 }} ct state new meta mark set 0xd000 accept", pol)
-            self.assertIn(f"{pre}tcp dport {{ 80, 443 }} ct status dnat accept", pol)
+            self.assertIn(f"{pre}tcp dport {{ 80, 443 }} ct status dnat {nftgen.DOM_CLEAR} accept", pol)
             self.assertNotIn("} meta mark set 0xd000", pol)
             self.assertIn('iifname "awg0" meta mark 0xd000 reject', _chain(txt, "c_forward"))
 
@@ -2105,8 +2106,11 @@ class QuicForeignMarkTest(unittest.TestCase):
                             {"rules": [], "default": 1, "domain": [(["d"], 1)]}, {}, 1234, frozenset(), quic=True)
         q = r[r.index("\tchain c_quic {"):]
         q = q[:q.index("\n\t}")]
-        self.assertLess(q.index("ip daddr @local4 return"), q.index("meta mark set 0x0"))
-        self.assertLess(q.index("meta mark set 0x0"), q.index("ct mark {"))
+        # чужая метка стирается; остаётся только бит набора «фильтра по DNS» (его ставит своя таблица, Л8.09)
+        from app import config
+        wipe = f"meta mark set meta mark & {config.DOM_BIT:#x}"
+        self.assertLess(q.index("ip daddr @local4 return"), q.index(wipe))
+        self.assertLess(q.index(wipe), q.index("ct mark {"))
 
 
 if __name__ == "__main__":
