@@ -3,7 +3,7 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
-## 1.26.0 — unreleased
+## 1.26.0 — 2026-12-04
 
 Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03), six additions of the
 owner, the fixes from the independent check of this release (14 findings, 2026-12-04) and from the check of those fixes
