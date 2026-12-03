@@ -177,9 +177,9 @@ class WebBlockPlacesTest(unittest.TestCase):
         self.o.reconcile(self.t)                                        # та же цель, адреса нет
         self.assertEqual((self.e._sni_retry, self.e._dns_retry), (0.0, 0.0))
 
-    def test_crash_after_a_no_address_pass_as_before(self):
-        """После прохода без адреса посредник не запустился (упал при запуске) — как раньше, без блока: блок только пока
-        у сервера нет адреса."""
+    def test_crash_after_a_no_address_pass_is_blocked(self):
+        """После прохода без адреса посредник не запустился (упал при запуске) — с 1.26.0 (Л1.09) тоже блок 80/443: не
+        запустившийся посредник — не «упал работающим» (до 1.26.0 здесь был «без блока, как раньше»)."""
         self.e.tunnel_addr = lambda tg: None
         self.o.reconcile(self.t)
         self.assertTrue(self.blocked(self.texts[-1]))
@@ -189,7 +189,7 @@ class WebBlockPlacesTest(unittest.TestCase):
         dead = mock.Mock(pid=4321, poll=lambda: 1)
         with mock.patch.object(sni_mod.subprocess, "Popen", return_value=dead), mock.patch.object(sni_mod, "_trim_log"):
             self.o.reconcile(self.t)
-        self.assertFalse(self.blocked(self.e.ruleset))                 # применённые правила
+        self.assertTrue(self.blocked(self.e.ruleset))                  # применённые правила
         self.assertEqual(getattr(self.e.sni_state.get("error"), "key", None), "sni.start_failed")
 
     def test_hold_file(self):

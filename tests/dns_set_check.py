@@ -119,7 +119,7 @@ def main() -> dict:
         first = left("192.0.2.4")
         nft("delete", "element", "ip", "awgr", "dom4", "{ 192.0.2.4 }")
         nft("add", "element", "ip", "awgr", "dom4", "{ 192.0.2.4 timeout 50s }")    # «осталось 50 с»
-        p.live["192.0.2.4"] = time.time() + 50
+        p.live["192.0.2.4"] = p.written["192.0.2.4"] = time.time() + 50
         p.remember(a_reply(q, ["192.0.2.4"], ttl=60))       # продление: ответ не ждёт, запись — следующей командой
         for _ in range(100):
             await asyncio.sleep(0.05)

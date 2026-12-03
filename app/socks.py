@@ -27,6 +27,7 @@ from .i18n import Msg
 HEV = "hev-socks5-tunnel"
 CHECK_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
 CHECK_EVERY = 60
+CHECK_RETRY = 6             # с: неудачная проверка рабочего прокси повторяется; лежит — после двух неудач подряд (Л3.13)
 CHECK_FRESH = 200           # результат проверки старше — выход считается неработающим
 
 REPLY = {1: "general failure", 2: "not allowed by ruleset", 3: "network unreachable",

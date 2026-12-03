@@ -574,7 +574,7 @@ class SetWriteTest(unittest.TestCase):
             await resolve(p, q_msg("www.youtube.com"))
             self.assertGreater(self.kernel.left("192.0.2.20"), 1700)
             self.kernel.elems["192.0.2.20"] = time.monotonic() + 50        # 29 минут спустя
-            p.live["192.0.2.20"] = time.time() + 50
+            p.live["192.0.2.20"] = p.written["192.0.2.20"] = time.time() + 50
             await resolve(p, q_msg("www.youtube.com", qid=2))
         self._run(go)
         self.assertEqual(len(self.calls), 2)

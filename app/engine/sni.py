@@ -215,6 +215,13 @@ class SniMixin:
         except OSError:
             return time.time() - d.started > SNI_HANG * 4
 
+    def _sni_beat_since(self, started: float) -> bool:
+        """Посредник дошёл до своего цикла: пульс есть и не старше его запуска (файл удаляется перед каждым запуском)."""
+        try:
+            return os.stat(SNI_BEAT).st_mtime >= started - 1
+        except OSError:
+            return False
+
     def _sync_sni(self, t: system.Target, st: dict) -> int | None:
         """Держит sniproxy.py запущенным, пока в правилах есть списки доменов.
         → порт для nftables или None (правила по доменам сейчас не действуют)."""
@@ -305,6 +312,9 @@ class SniMixin:
         if d and (d.key != key or d.proc.poll() is not None or self._sni_hung()):
             if d.key == key:
                 self.event("warn", Msg("ev.sni_died"))
+                # не дошёл до своего цикла (ни одного пульса: порт занят, списки не влезли в память) — не запустился,
+                # а не упал работающим (Л1.09)
+                self._sni_no_start = not self._sni_beat_since(d.started)
             self._stop_sni()
             d = None
         if d is None or d.cfg_hash != h:
@@ -316,7 +326,12 @@ class SniMixin:
             wait = 60 - (time.time() - self._sni_retry)
             if wait > 0:
                 # посредник недавно уже запускали и он остановился: следующая попытка позже
-                # (ошибку запуска с подробностями не затираем)
+                # (ошибку запуска с подробностями не затираем). Не смог запуститься — 80/443 и QUIC клиентов с правилами
+                # по доменам в блок, как без панели (sni_wait): причина (занятый порт, память) держится часами, и всё это
+                # время сайты из правил шли по «По умолчанию», с «Напрямую» — мимо выхода (Л1.09). Работающий посредник
+                # упал и ждёт паузу — как раньше, правила по доменам не действуют (решение владельца 2026-11-29, З2)
+                if getattr(self, "_sni_no_start", False):
+                    self._sni_wait = True
                 if not (self.sni_state and self.sni_state.get("state") == "error"
                         and getattr(self.sni_state.get("error"), "key", "") != "sni.restart_wait"):
                     self.sni_state = {"state": "error", "listen": listen,
@@ -343,6 +358,7 @@ class SniMixin:
                     tail = ""
                 self.sni_state = {"state": "error", "listen": listen, "error": Msg("sni.start_failed", detail=tail)}
                 self.event("error", Msg("ev.sni_failed", detail=tail))
+                self._sni_no_start = self._sni_wait = True      # не запустился: веб этих клиентов — в блок (Л1.09)
                 return None
             self.sni = HelperRT(proc, key, h)
             self._input_rule(t, "add")

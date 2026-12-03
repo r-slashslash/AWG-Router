@@ -203,10 +203,13 @@ def kind(datagram: bytes) -> str:
         return "other"
     if datagram[0] & 0x80:
         version = struct.unpack("!I", datagram[1:5])[0]
-        if version in INITIAL_TYPE and (datagram[0] >> 4) & 3 == INITIAL_TYPE[version]:
+        if version in INITIAL_TYPE:
             # и со сброшенным битом «фиксированный»: клиент вправе его сбросить (RFC 9287), а DTLS, WireGuard и
-            # OpenVPN с длинным заголовком и версией QUIC не спутать
-            return "initial"
+            # OpenVPN с длинным заголовком и версией QUIC не спутать. Другой тип той же версии (0-RTT, Handshake) без
+            # бита — тоже QUIC: как «не QUIC» он получал «пропустить», и это решение (qdone, conntrack) доставалось
+            # повторам Initial с ClientHello — сайт из правила шёл обычными правилами, мимо выхода (Л2.01). Неизвестную
+            # версию без бита не трогаем: так начинаются и пакеты звонков RTP (решение владельца 2026-12-03)
+            return "initial" if (datagram[0] >> 4) & 3 == INITIAL_TYPE[version] else "quic"
     if not datagram[0] & 0x40:
         return "other"                       # без бита «фиксированный» — не QUIC (RFC 9000 §17.2)
     return "quic"                            # короткий заголовок (соединение уже идёт), другой тип или версия

@@ -2394,6 +2394,7 @@ Object.assign(I18N.ru, {
   "ex.route_sites_hint": "По одному домену в строке, с поддоменами. Для HTTPS и HTTP.",
   "ex.route_dlists": "Списки доменов", "ex.route_nlists": "Списки сетей (страны, ASN, адреса)",
   "ex.route_default": "Весь остальной трафик — тоже через этот выход (выход по умолчанию)",
+  "ex.route_bal": "В балансировке: {rule} ({exits}) — меняется в окне правила",
   "re.new_list": "Создать список",
   "ev.sni_failed": "Обработчик правил по доменам не запустился: {detail}",
 });
@@ -2454,6 +2455,7 @@ Object.assign(I18N.en, {
   "ex.route_sites_hint": "One domain per line, with subdomains. For HTTPS and HTTP.",
   "ex.route_dlists": "Domain lists", "ex.route_nlists": "Network lists (countries, ASNs, addresses)",
   "ex.route_default": "All other traffic through this exit too (default exit)",
+  "ex.route_bal": "In load balancing: {rule} ({exits}) — changed in the rule window",
   "re.new_list": "Create a list",
   "ev.sni_failed": "The domain rule handler did not start: {detail}",
 });
@@ -2514,6 +2516,7 @@ Object.assign(I18N.zh, {
   "ex.route_sites_hint": "每行一个域名，含子域名。适用于 HTTPS 和 HTTP。",
   "ex.route_dlists": "域名列表", "ex.route_nlists": "网络列表（国家、ASN、地址）",
   "ex.route_default": "其余所有流量也经此出口（默认出口）",
+  "ex.route_bal": "在负载均衡中：{rule}（{exits}）——在规则窗口中修改",
   "re.new_list": "新建列表",
   "ev.sni_failed": "域名规则处理程序未能启动：{detail}",
 });
@@ -2574,6 +2577,7 @@ Object.assign(I18N.fa, {
   "ex.route_sites_hint": "در هر خط یک دامنه، همراه زیردامنه‌ها. برای HTTPS و HTTP.",
   "ex.route_dlists": "فهرست‌های دامنه", "ex.route_nlists": "فهرست‌های شبکه (کشورها، ASN، نشانی‌ها)",
   "ex.route_default": "بقیهٔ ترافیک هم از این خروجی (خروجی پیش‌فرض)",
+  "ex.route_bal": "در توزیع بار: {rule} ({exits}) — در پنجرهٔ قانون تغییر می‌کند",
   "re.new_list": "ساختن فهرست",
   "ev.sni_failed": "پردازشگر قانون‌های دامنه راه‌اندازی نشد: {detail}",
 });

@@ -63,11 +63,15 @@ def merge_exit_rules(st: dict, out: str, dl: list[str], nl: list[str], name: str
     поэтому меняются только они и только точечно. Снятый список убирается из правила (пустое
     правило — целиком), новый дописывается в первое включённое правило того же вида на этот выход,
     а если такого нет — в новое правило сразу после последнего правила на выход (иначе в начало).
-    Выключенные правила, подписи, порядок и правила на другие выходы не меняются."""
+    Выключенные правила, подписи, порядок и правила на другие выходы не меняются.
+    Правило с балансировкой — не правило этого выхода, даже если выход в нём первый (его `outbound` —
+    первый выход для панелей до 1.24.0): окно выхода его не трогает, оно меняется в своём окне (Л7.17 — снятая
+    галочка удаляла всё правило, и его сайты шли по «По умолчанию», с «Напрямую» — мимо выхода)."""
     dom = Engine.domain_lists(st)
     want = set(dl) | set(nl)
     rules = [dict(r) for r in st["routing"]["rules"]]
-    mine = lambda r: r["outbound"] == out and r.get("enabled", True)
+    whole = lambda r: r["outbound"] == out and not r.get("balance")
+    mine = lambda r: whole(r) and r.get("enabled", True)
     have = {lid for r in rules if mine(r) for lid in r["lists"]}
     for r in rules:
         if mine(r):
@@ -85,7 +89,7 @@ def merge_exit_rules(st: dict, out: str, dl: list[str], nl: list[str], name: str
             # без подписи: строка правила сама показывает, что ловит правило и куда ведёт
             new_rules.append({"lists": add, "outbound": out, "enabled": True, "comment": ""})
     if new_rules:
-        last = max((i for i, r in enumerate(keep) if r["outbound"] == out), default=-1)
+        last = max((i for i, r in enumerate(keep) if whole(r)), default=-1)
         keep[last + 1:last + 1] = new_rules
     return keep
 

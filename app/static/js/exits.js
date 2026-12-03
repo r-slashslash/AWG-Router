@@ -156,8 +156,16 @@ async function editUpstream(id) {
   }
   let kind = u ? (u.kind === "socks5" ? "socks5" : "awg") : "awg";
   const buf = { awg: kind === "awg" ? conf : "", socks5: kind === "socks5" ? conf : "" };
-  // что сейчас ведёт на этот выход в общих правилах
-  const routed = new Set(out ? S.routing.rules.filter((r) => r.outbound === out && r.enabled !== false).flatMap((r) => r.lists) : []);
+  // что сейчас ведёт на этот выход в общих правилах. Правило с балансировкой — не «через этот выход», даже если выход в
+  // нём первый: галочки у него нет, оно меняется в своём окне (Л7.17 — снятая галочка удаляла всё правило)
+  const whole = (r) => r.outbound === out && !(r.balance && r.balance.length);
+  const routed = new Set(out ? S.routing.rules.filter((r) => whole(r) && r.enabled !== false).flatMap((r) => r.lists) : []);
+  const balRules = u ? S.routing.rules.filter((r) => r.enabled !== false && (r.balance || []).includes(u.id)) : [];
+  const balLine = (r) => {
+    const name = ruleOwnName(r) || r.lists.map(listName).join(sep("list"));
+    const exits = r.balance.map((id) => (upstreamById(id) || {}).name).filter(Boolean).join(" + ");
+    return `<p class="small muted" data-rbal-ex>${th("ex.route_bal", { rule: `<bdi>${esc(name)}</bdi>`, exits: `<bdi>${esc(exits)}</bdi>` })}</p>`;
+  };
   const dlists = S.lists.filter((l) => l.kind === "domains" && l.id !== (u && u.own_list));
   const nlists = S.lists.filter((l) => l.kind !== "domains");
   const box = (l) => `<label class="check"><input type="checkbox" data-rl="${esc(l.id)}" ${routed.has(l.id) ? "checked" : ""}><span><bdi>${esc(listName(l.id))}</bdi></span></label>`;
@@ -192,6 +200,7 @@ async function editUpstream(id) {
         <span class="hint">${esc(t("ex.route_sites_hint"))}</span></label>
       ${group(t("ex.route_dlists"), dlists)}
       ${group(t("ex.route_nlists"), nlists)}
+      ${balRules.map(balLine).join("")}
       <label class="check"><input type="checkbox" id="u-rdef" ${out && S.routing.default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>
     </fieldset>
     <label class="field"><span>${esc(t("ex.fallback"))}</span>

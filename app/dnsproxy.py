@@ -155,6 +155,19 @@ SET_LIVE_MAX = 200000       # живых адресов в памяти для �
 SET_SAVE_EVERY = 60         # с: живые адреса набора — в файл (cfg set_file) не чаще, если изменились; при остановке — сразу
 SET_TX_MIN = 1000           # адресов в транзакции nft, если он отказал по размеру (_nft_add); меньше не делим
 _set_tx = [0]               # предел адресов в одной транзакции nft: 0 — нет; ставит отказ nft по размеру
+NFT_ERR_EVERY = 60          # с: ошибка записи в набор — в журнал не чаще (остальные считаются)
+_nft_err = {"at": 0.0, "n": 0}
+
+
+def _nft_error(err: str) -> None:
+    """Ошибка записи в набор — в журнал, но не на каждую пачку: неудачный адрес пишется снова со следующим ответом
+    (Л2.04), и при сбое, который держится, строки шли бы потоком."""
+    now = time.monotonic()
+    _nft_err["n"] += 1
+    if now - _nft_err["at"] >= NFT_ERR_EVERY:
+        more = f" (+{_nft_err['n'] - 1} more)" if _nft_err["n"] > 1 else ""
+        print(f"dnsproxy: nft: {err[:200]}{more}", flush=True)
+        _nft_err["at"], _nft_err["n"] = now, 0
 
 T_OPT, T_SOA, T_A, T_AAAA, T_NS = 41, 6, 1, 28, 2
 T_SVCB, T_HTTPS = 64, 65   # записи SVCB и HTTPS: в HTTPS браузер берёт ключи ECH
@@ -576,7 +589,10 @@ class Proxy:
         self.pools: dict[tuple, Pool] = {}
         self.dom_lists: dict[str, set[str]] = {}
         self._dom_files: dict[str, tuple] = {}       # путь → (признаки файла, разобранное): SIGHUP не разбирает заново
-        self.live: dict[str, float] = {}             # адрес → до какого времени (time.time) он в наборе
+        self.live: dict[str, float] = {}             # адрес → до какого времени (time.time) он жив (resync, set_file)
+        # адрес → до какого времени он точно в наборе (команда nft прошла). Отдельно от live (Л2.04): неудачная запись
+        # не должна считаться удачной, но адрес остаётся живым — его вернёт resync (окно «полчаса перехвата», посредник)
+        self.written: dict[str, float] = {}
         self.pending: dict[str, int] = {}            # адрес → секунд, ещё не отправленные в nftables
         self._flush_at = 0.0
         self.asking: dict[tuple, asyncio.Future] = {}    # одинаковые запросы в пути (Д1): ключ → общая задача
@@ -636,6 +652,7 @@ class Proxy:
         self.dom_lists, self._dom_files = lists, files
         if old and old.get("dom", {}).get("set") != self.dom.get("set"):
             self.live.clear()
+            self.__dict__.setdefault("written", {}).clear()
 
     def domain_route(self, ip: str, name: str):
         """Правило по доменам политики клиента, в чей список входит имя: (путь, серверы, в набор?) — разбирать
@@ -665,11 +682,14 @@ class Proxy:
             return None
         now = time.time()
         writing = self.__dict__.setdefault("writing", {})      # адрес → future команды, которая его добавляет
+        written = self.__dict__.setdefault("written", {})      # тесты собирают Proxy и через __new__
         need = []
         for addr, ttl in ips:
             secs = max(SET_MIN, min(int(ttl), SET_MAX))
-            until = self.live.get(addr, 0)
             w = writing.get(addr)
+            # «уже в наборе» — только если команда nft с ним прошла или ещё идёт: после неудачной записи (nft не уложился в
+            # срок, ошибка netlink) следующий ответ пишет адрес снова и ждёт записи (Л2.04)
+            until = max(written.get(addr, 0), self.live.get(addr, 0) if w is not None else 0)
             if w is not None and w not in need:
                 # команда, которая его добавляет, ещё идёт — ответ ждёт её: и когда адрес уже записан «почти на тот же
                 # срок», и когда этот ответ продлевает срок (TTL больше SET_MIN): до конца первой команды адреса в наборе
@@ -679,8 +699,10 @@ class Proxy:
                 continue
             self.pending[addr] = secs
             if len(self.live) >= SET_LIVE_MAX:
-                self.live.pop(next(iter(self.live)))
-            self.live[addr] = now + secs
+                gone = next(iter(self.live))
+                self.live.pop(gone)
+                written.pop(gone, None)
+            self.live[addr] = max(self.live.get(addr, 0), now + secs)
             batch = self.__dict__.get("_batch")
             if batch is None:
                 batch = self._batch = asyncio.get_running_loop().create_future()
@@ -773,6 +795,7 @@ class Proxy:
         """SIGUSR1: панель пересоздала свою таблицу (а с ней пустой набор) — добавить все живые адреса."""
         now = time.time()
         self.live = {a: t for a, t in self.live.items() if t > now + 5}
+        self.written = {}            # набор мог пересоздаться пустым: «записан» — только после этой записи
         for a, t in self.live.items():
             self.pending[a] = int(t - now)
         # сразу, без SET_FLUSH: пока набор пуст, соединения к сайтам из правил идут мимо обработчика
@@ -788,10 +811,18 @@ class Proxy:
         batch, self.pending = self.pending, {}
         done, self._batch = self.__dict__.get("_batch"), None
         writing = self.__dict__.setdefault("writing", {})
+        written = self.__dict__.setdefault("written", {})
         target = self.dom.get("set")
+        at = time.time()
 
         def finished(_f=None):
-            for a in batch:
+            try:
+                bad = set(_f.result()) if _f is not None else set(batch)
+            except Exception:  # noqa: BLE001
+                bad = set(batch)
+            for a, secs in batch.items():
+                if a not in bad and a in self.live:
+                    written[a] = max(written.get(a, 0), at + secs)      # в наборе до этого срока (ядро считает сроки)
                 if writing.get(a) is done:
                     writing.pop(a, None)
             if done is not None and not done.done():
@@ -809,14 +840,15 @@ class Proxy:
         return fut
 
     @staticmethod
-    def _nft_add(table: str, name: str, items: list) -> None:
+    def _nft_add(table: str, name: str, items: list) -> list[str]:
         """Адреса (адрес, срок) — в набор: одна транзакция nft на пачку (Е2 проверки исправлений П31). Слишком большую
         транзакцию nft не отправит, если у него нет CAP_NET_ADMIN в начальном пространстве имён (Docker в LXC): netlink
         берёт не больше net.core.wmem_max (по умолчанию ~5000 адресов), nft отвечает «Message too long» (musl — «too
         large»). Тогда — частями вдвое меньше, и этот предел запоминается (_set_tx) для следующих пачек. Отказ по размеру
         и у части SET_TX_MIN (меньше не делим) — запись кончается: остальные части такого же размера nft отверг бы так же,
-        а каждый запуск читает всю таблицу панели (со списком России — 135–160 мс на 1 vCPU)."""
-        lim, done = _set_tx[0] or len(items) or 1, 0
+        а каждый запуск читает всю таблицу панели (со списком России — 135–160 мс на 1 vCPU).
+        → адреса, которые записать не удалось (Л2.04: они не считаются записанными, следующий ответ пишет их снова)."""
+        lim, done, bad = _set_tx[0] or len(items) or 1, 0, []
         while done < len(items):
             part = items[done:done + lim]
             err = Proxy._nft_tx(table, name, part)
@@ -825,11 +857,13 @@ class Proxy:
                 lim = _set_tx[0] = max(SET_TX_MIN, len(part) // 2)
                 continue                                 # та же часть — вдвое меньшими транзакциями
             if err:
-                print(f"dnsproxy: nft: {err[:200]}", flush=True)
+                _nft_error(err)
+                bad += [a for a, _t in part]
             if big:
                 print(f"dnsproxy: nft: {len(items) - done} addresses not written", flush=True)
-                return
+                return bad + [a for a, _t in items[done + len(part):]]
             done += len(part)
+        return bad
 
     @staticmethod
     def _nft_tx(table: str, name: str, items: list) -> str:

@@ -685,7 +685,10 @@ class TunnelsMixin:
 
     def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, links: dict | None = None) -> None:
         """Выход SOCKS5 работает, если жив hev-socks5-tunnel и недавняя проверка прокси прошла.
-        Проверка идёт в фоне раз в минуту, чтобы не задерживать цикл."""
+        Проверка идёт в фоне раз в минуту, чтобы не задерживать цикл. Неудача после удачи (или первая после запуска
+        панели) сразу повторяется через CHECK_RETRY с, и выход лежит только после двух неудач подряд: купленные прокси
+        иногда не отвечают на одно соединение из многих, и одна такая неудача уводила клиентов на резерв на минуту, с
+        «Напрямую» — мимо выхода (Л3.13). Пока идёт повтор, в силе прежний результат."""
         uid = u["id"]
         if config.DRY_RUN:
             self._socks_res[uid] = {"ok": r.num != 2, "ms": 35, "at": now,
@@ -698,10 +701,15 @@ class TunnelsMixin:
 
             ip = r.socks_ip if not config.DRY_RUN else None
 
-            def run(uid=uid, conf=conf, ip=ip):
+            def run(uid=uid, conf=conf, ip=ip, prev=res):
                 try:
                     # из сети сервера AWG, как hev: из сети панели прокси может быть виден иначе
-                    self._socks_res[uid] = socks.check_in(t, conf, ip) if ip else socks.check(conf)
+                    ask = lambda: socks.check_in(t, conf, ip) if ip else socks.check(conf)
+                    got = ask()
+                    if not got["ok"] and (prev is None or prev["ok"]):
+                        time.sleep(socks.CHECK_RETRY)
+                        got = ask()
+                    self._socks_res[uid] = got
                 finally:
                     self._socks_busy.discard(uid)
                     ok = bool((self._socks_res.get(uid) or {}).get("ok"))
