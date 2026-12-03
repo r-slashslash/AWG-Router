@@ -3,12 +3,111 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
+## 1.26.0 — unreleased
+
+Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03) and six additions of the
+owner. Most important first.
+
+- **DNS on the server closes DoT and DoQ (port 853) to clients.** Android with **Private DNS: automatic** (its default)
+  asked its own servers over DoT past the server's DNS, so domain rules didn't see the names and the queries went past
+  the exit (checked by the owner on a phone). While DNS on the server is on, `c_forward` refuses TCP 853 with a reset
+  and UDP 853 with an ICMP error from the clients' interface to any address, also in the rules before the panel; the
+  phone then asks plain DNS, which the server answers. A phone with a server name typed into Private DNS resolves
+  nothing over the VPN — the hint under **DNS on the server** and the READMEs say to set it to automatic. DoH turned on
+  in a browser or an app (port 443) can't be told from other HTTPS and goes the client's way, as the texts say.
+- **The server's Docker networks are closed to VPN clients.** Any client could reach other containers of the server by
+  their internal addresses at any port, also services whose ports are not published. `c_forward` now refuses clients'
+  packets to the server's Docker networks (`dock4`, the list from Docker itself, re-read every minute, without a
+  network that overlaps the clients'); published ports (`ct status dnat`) and AmneziaDNS of the AmneziaVPN app (port 53)
+  work as before. **Server → Clients can reach this server's Docker containers** opens them (off by default, in backups).
+- **Closed leaks past the exit**: the exit window no longer treats a rule with load balancing as a rule of its first exit
+  (unticking deleted the whole rule; the window shows it as "In load balancing: …"); a SOCKS5 exit is down only after
+  two failed checks in a row, the second 6 s after the first; a domain handler that can't start (port taken, lists
+  don't fit in memory, dies before its first heartbeat) blocks TCP 80/443 and QUIC of clients with domain rules instead
+  of letting their sites go by address rules; QUIC v1/v2 long-header packets without the fixed bit (0-RTT, RFC 9287)
+  are QUIC; with **Domain rules only for addresses from this DNS's answers**, an address whose write failed is not
+  counted as written, the half hour of full interception opens after a rollback to 1.24 and back, and the address set
+  lives in its own small table `awgr_dom` written through netlink (`config.DOM_BIT` on the packets; the panel's chains
+  match the bit), so a write takes ~12 ms with any network lists instead of 0.4–1.8 s and a rebuild of the panel's
+  table never empties it; the AmneziaVPN app's container is started by the panel after a reboot, after its rules
+  (its restart policy is turned off and put back by **Send everything direct**, uninstall and a rollback below
+  1.26.0; `data/app-autostart.json`).
+- **Other security fixes**: **Find** Chat ID takes only the chat that sent the code shown on the page (`AWG-` and six
+  digits, ten minutes) — before, a stranger writing to the bot between the owner's message and the press got panel
+  control; clients can't reach Azure's service address `168.63.129.16`; a restore with the server refuses client
+  `AllowedIPs` that are not a network, `/0` or without IPv4; a `clientsTable` of an odd shape no longer turns clients'
+  own settings off (an unreadable one is copied aside before it is rewritten); a new port is opened in ufw only after
+  the port change succeeded; the release's SBOM runs in its own read-only job with syft pinned by digest; a rollback to
+  a release of this project is checked against its `.sha256` and warns 15 s before going below 1.25.0.
+- **Exits that looked fine but didn't carry traffic.** An AWG exit that answers handshakes but forwards nothing goes to
+  its fallback: once a minute the panel knocks through it at 1.1.1.1, 8.8.8.8, 77.88.8.8 and 223.5.5.5, three failures
+  in a row — down ("answers, but no traffic gets through"), counted only for an exit whose internet has answered with
+  this config (`data/beyond-seen.json`), so an exit into an office network without internet keeps working. A SOCKS5
+  proxy without UDP is shown on its card (checked at start and every 5 minutes) with the advice to turn on DNS on the
+  server; the bot, lists and checks through it ask names over TCP when UDP is silent. DNS on the server with DoH/DoT and
+  a DNS that can only do plain DNS asks before saving; the hint names a certificate error in words.
+- **AmneziaWG server**: on the host `SaveConfig = true` is dropped when the panel writes the config or restores a
+  backup (turned-off clients, I1–I5 and a port change were lost on every stop); after `nft flush ruleset` the panel puts
+  the server's NAT from `PostUp` back; a port change with no mark written doesn't start, and one cut off before the
+  stop is undone at the panel's start (the mark keeps the container's Id and restart policy); Jc is at most 126 and
+  S1–S4 at most 65000, tags typed in capitals are a field error, and a server that doesn't come up with new parameters
+  gets the old ones back; a restore of another subnet into the AmneziaVPN app's container is refused before anything is
+  written; saving **Server** sends only the fields changed on this page, so a tab left open no longer undoes changes
+  made elsewhere.
+- **Installer**: a paused or restarting server container is no longer "no config" (an update replaced the app's server
+  with new keys); one installer at a time (`/run/awg-router-install.lock`, taken before downloading); `apt_has` reads
+  `apt-cache` whole (with `| grep -q` under `pipefail` the answer was "no" almost every time: `ifb` and the distro's
+  Compose were never installed, #57); `awg-router uninstall` removes the server image too; `awg-router info` not as root
+  says "Run as root" without a grep error; a domain in another alphabet is refused with a hint about its punycode form.
+- **Works better**: a ClientHello split into more than 64 TLS records is closed as incomplete instead of being parsed
+  again after each record (one such program slowed HTTPS of every client with domain rules); the DNS cache keeps answers
+  that may come from the fallback DNS apart from names of rules whose exit is down; the route check keeps list networks
+  as 32-bit arrays and forgets deleted lists (8.0 → 0.8 MB per 100 000 networks); a hung `ip` command no longer ends the
+  pass before exit health; a domain list by link over 16 MB is refused before it is read; the client window, phone
+  install and 2FA work without the QR library (download and copy stay).
+- **Turning DNS on the server on needs no new configs**: queries to the old DNS in issued configs are answered
+  by the server. **Apply for …** no longer asks first, the orange "Clients will need new configs" under **DNS on the
+  server** and the DNS servers shows only when turning it off or changing the servers with it off, and the hints don't
+  say to give new configs.
+- **Telegram bot** (owner's additions): **Server** is only its picture and buttons (the panel address is `/panel`);
+  **Exits** is a picture — a numbered row per exit with a coloured dot, its state and ⭐ for the main one, **Direct**
+  first, "⚖ Load balancing" instead of the star, numbered buttons under it; names in Cyrillic are drawn (the picture
+  font has Cyrillic now), Chinese or Persian names show only the number (`tgcard.exits`, text screen as before if the
+  picture fails); a client's config QR has the client's own caption, without the name, the file has none; the `vpn://`
+  key is its own `<pre>` block, so Telegram shows **Copy** under it.
+- **Interface**: **Support!** link in the header (to `t.me/awgr_thanks_bot`, new tab, `noopener noreferrer`; only ♥ on a
+  phone); the tab row scrolls the open tab into view and fades at a cut edge; an orange "new configs" line under MTU and
+  keepalive; Esc on a question at the bottom of a window cancels only the question; a long rule name without spaces
+  wraps on Overview; the route check says a name doesn't resolve instead of "enter an address or a domain", and its
+  result and typed hours survive saving a rule; decimal fields take a comma (`1,5` was `15` in an English browser, and
+  `1e` cleared a limit); a 2FA code that is not six digits says so; the file button of the exit window and the empty
+  route check field no longer show the browser's own words; an exit config with a line AmneziaWG doesn't know is a field
+  error when saved (it used to be saved and the exit didn't start); "Unknown exit: up:…" is "Exit not found (deleted?) —
+  reload the page"; a port with non-ASCII digits and a panel address with junk are field errors, not "internal error";
+  the update check asks api.github.com when github.com doesn't answer and no longer announces the branch's version
+  while there is a release.
+- **Texts**: "handshake 31 s ago" is "last contact 31 s ago"; one word per meaning; the hint of **Domain rules only for
+  addresses from this DNS's answers** says why to turn it on; Persian isolates numbers and Latin words in a dozen more
+  hints; the English AS example is AS13335; no double colon after "Error"; the certificate through nginx/Apache says
+  that plain HTTP to the panel address serves only the challenge. READMEs ×4: **First steps**, port 80 must stay open
+  (renewals) and how to open ports in the server's own firewall (Oracle), what happens after an exit stops forwarding,
+  the HTTP 504 of old updates, **Server in a container** (the panel's own AmneziaWG container and the AmneziaVPN app's),
+  the installer's question about the address in configs (ru/zh/fa). CHANGELOG 1.25.0 and its release notes: "every
+  plain DNS query (port 53)", the rollback command as root, dates and button names; `docs/ARCHITECTURE.md` in six places.
+- **Tests**: 61 guards that no test caught now have one, each checked by breaking the guard; a single test file run
+  alone runs all its classes (`unittest.main()` last); the rule-accounting test as root no longer deletes a real table;
+  the domain handler sets its signal handlers before it listens (its test failed in 1–2 % of runs); the no-AI-mention
+  test reads Dockerfiles too.
+
+**Update.** The guard against two installers at once and the check of a rollback archive come with the installer of the
+version you have, so they work from the next update or rollback on; the other installer fixes work in this update.
+
 ## 1.25.0 — 2026-11-29
 
 - **Outgoing server addresses.** **Server → Additional outgoing addresses** takes other IPv4 addresses of this server
-  (up to 16); the panel adds them to the system itself (host: `ip addr add … label <dev>:awgr`, recorded in
-  `data/addrs.json` and `data/own-addrs`, re-added after a reboot, removed with the field or on uninstall; container
-  mode: a Docker network `zz-awgr-out-K` with `com.docker.network.host_ipv4`, attached to the AWG container) and checks
+  (up to 16); the panel adds them to the system itself in both modes (`ip addr add … label <dev>:awgr`, recorded in
+  `data/addrs.json` and `data/own-addrs`, re-added after a reboot, removed with the field or on uninstall; in container
+  mode also a Docker network `zz-awgr-out-K` with `com.docker.network.host_ipv4`, attached to the AWG container) and checks
   each: a probe through the address's mark must see the same address as a probe bound to it. **Server outgoing
   address** picks the main one (default — the system address). Every exit choice (Default, rules, their fallbacks and
   quota actions, clients and their own rules, exits' fallbacks and quota actions, the Telegram path) lists **Direct —
@@ -20,7 +119,7 @@ it grows, so every user-visible change gets a new version.
 - **An address that stops working blocks, never leaks.** Two failed checks of an address that worked → `failed`:
   what goes through it is blocked, its card on **Routing** is red, exit choices mark it "not working", an exit
   connecting from it counts as down and follows its fallback, and Telegram gets `addr_down`/`addr_up`. An address that
-  never worked is taken out of the system (`bad`) until the Server tab is saved again.
+  never worked is taken out of the system (`bad`) and tried again every 15 minutes or when the Server tab is saved.
 - **Exits connect from an address**: an exit's `bind` (**Connect from address** in its window, or the outgoing
   address window) puts the address's mark on the tunnel itself (`FwMark` in the AmneziaWG config, `mark` in
   hev-socks5-tunnel, `SO_MARK` in the SOCKS5 check). Under an exit through another server, exit choices say which
@@ -77,7 +176,7 @@ it grows, so every user-visible change gets a new version.
   minutes); a pooled DoH/DoT connection cancelled by the query deadline is closed instead of dropped; checks over
   HTTP/3 have 16 threads of their own (a frozen entry keeps its thread until its deadline, and with 4 the next checks
   queued and failed).
-- **Fixes from the independent check of P31.** A DoH/DoT connection cancelled right after its TLS handshake (the query
+- **Fixes from the independent check of the DNS path check.** A DoH/DoT connection cancelled right after its TLS handshake (the query
   deadline, or the path check cancelling its other queries) no longer leaves its descriptor number "used by transport"
   for up to 30 s: `open_conn` closed the socket the transport still owned, Linux gave that number to the next sockets,
   and under a burst of hundreds of names new connections failed, path checks failed in a row and Direct paths went to
@@ -98,7 +197,7 @@ it grows, so every user-visible change gets a new version.
 - **The DNS cache keeps the query flags apart** (RD, CD, EDNS, DO; found while fixing the above, as old as DNS on the
   server): a device that validates DNSSEC itself (systemd-resolved with `DNSSEC=yes`) got a cached answer without
   signatures when a phone had asked the name first, and the name failed for it.
-- **Fixes from the check of the P31 fixes.** With **Domain rules only for addresses from this DNS's answers**, an
+- **Fixes from the check of those fixes.** With **Domain rules only for addresses from this DNS's answers**, an
   address that devices keep asking for no longer drops out of the `dom4` set after `SET_MIN` (30 minutes) — so since
   1.24.0: a repeated `nft add element` doesn't renew the timeout of an element already in the set (Linux 6.8 never,
   6.18 and 7.0 only with another timeout), and for minutes connections to the site went by the address rules and
@@ -170,7 +269,7 @@ it grows, so every user-visible change gets a new version.
   addresses** (the old section name was left there). Ten texts of the old address fields, unused since the start of
   1.25.0, are removed.
 - **No browser pop-ups.** Every question before an action is the panel's own (`ask()` in `core.js`): a button on the
-  page asks in a bar at the top, like "Changes apply after saving" (`#askbar`, outside `main`, so polling doesn't
+  page asks in a bar at the top, like "Changes apply when you save" (`#askbar`, outside `main`, so polling doesn't
   redraw it); a button in a window asks at the bottom of that window in place of its buttons. Esc, closing the window,
   another question or another tab mean "no". Twenty-two `confirm()` calls are gone; only the browser's own "Leave
   site?" when closing a tab with unsaved changes stays. Leaving the Routing or Server tab with unsaved changes no
@@ -181,7 +280,7 @@ it grows, so every user-visible change gets a new version.
 - **An orange "Clients will need new configs."** appears under a field whose unsaved change needs them: port, subnet,
   server incoming address, DNS servers (with DNS on the server — the first one), **DNS on the server**, server-side
   obfuscation parameters; in the client window after changing its address or masking; in the incoming address window
-  while the ticks differ. The hints no longer say it all the time.
+  while the ticks differ, its own line: "Clients whose address changes need a new config". The hints no longer say it all the time.
 - **Overview**: "No rules — all traffic goes through the default exit."; the two hints under **Apply for …** are gone.
   **System → Domain and certificate** is **Certificate settings**, without the panel address line; **Get a certificate
   now** moved into that window.
@@ -207,10 +306,12 @@ it grows, so every user-visible change gets a new version.
   truncated answer goes to TCP), so the fallback DNS takes over in about 2 s instead of 7–14; the connection reset
   after a manual change keeps only clients' conntrack entries in memory; name lookups share one deadline; the
   in-panel question is cancelled by the tab row too.
-- **DNS on the server answers every DNS query of the clients** (owner's answer to the full audit of 1.25.0, П5): with
+- **DNS on the server answers every plain DNS query of the clients (port 53)** (owner's answer to the full audit of
+  1.25.0, П5): with
   it on, the ruleset gets a `c_dns` chain (`nat` prerouting, `dstnat`) that sends UDP and TCP port 53 from the clients'
   interface to any other address to `dnsproxy.py` on the server's tunnel address. The second DNS in client configs,
-  a DNS typed into a device and private addresses no longer go past the exit or unencrypted; old configs need no new
+  a DNS server typed into a device and private addresses no longer go past the exit or unencrypted; a device or an app
+  with its own encrypted DNS (DoH, DoT) still asks it directly, the way its traffic goes; old configs need no new
   import. The redirect stays in the rules before the panel: while the panel restarts, names don't resolve for a few
   seconds instead of going another way.
 - **AmneziaWG server image for arm64 too** (П4): `release.yml` builds `linux/amd64,linux/arm64`; the installer refuses
@@ -283,14 +384,15 @@ it grows, so every user-visible change gets a new version.
 - **Sign-in and web**: an empty password or session key file is made again (written atomically, П15); failed sign-ins
   count per /48 too (32), with one Telegram message per network (П16); `/api/restore` and `/api/backup/decrypt` take
   backups up to the backup limit through the middleware (П26); a full disk is "507 out of disk space" (П56); a body
-  that stops arriving is "408" (W6); wrong types in a backup are a clear refusal, and restored files stay 0600 (П57).
-- **Telegram**: a changed bot token resets `offset` (П28); **Direct — main** goes from the main address (П53); exit names
+  that stops arriving is "408" (W6); wrong types in a backup are a clear refusal, and restored files with secrets stay 0600 (`clientsTable`, without
+  secrets, is 0644; П57).
+- **Telegram**: a changed bot token resets `offset` (П28); **Direct** goes from the main address (П53); exit names
   with `&` and `<` are shown right, the status picture fits plain DNS, a refused saved picture is uploaded again
   instead of "Couldn't", and after a Chat ID change the bot no longer deletes a message in another chat (П54); the
   memory of sent notifications is pruned.
 - **Interface**: Persian isolates `vpn://`, `.conf`, `socks5://` (П38); messages in a window are at its top and close on
   click (П39); the rule window fits a phone (П40); route check says a cloud service address is closed and names
-  **Direct — address** in a balance step (П50); errors of **Apply rules again**, **Sign out**, **Generate new** are shown
+  **Direct — address** in a balance step (П50); errors of **Re-apply rules**, **Sign out**, **Generate new** are shown
   (П59); an expired session closes the window over the window (П60); typed fields survive closing a window (П61); an
   empty client name says so, and the client window isn't saved twice (П62); contrast of warnings, muted text and dark
   buttons (П63); **Add exit** on **Overview** opens the window (П64); the proxy port, quota and non-JSON errors are
@@ -424,7 +526,7 @@ it grows, so every user-visible change gets a new version.
   JSON objects without `RecursionError` (the limit is the C stack), and the check after it in `Request.json` raised one
   instead — such a request body was a 500, it is 400 again.
 
-## 1.23.0 — 2026-11-19
+## 1.23.0 — 2026-11-21
 
 - **No traffic past the exit while the panel starts** (found by the full audit; also in 1.22.0). The rules put in
   before the tunnels start (`_hold_rules`) are built before the first health check, and `Engine.resolve` sent an exit
@@ -1190,7 +1292,6 @@ it grows, so every user-visible change gets a new version.
   the AmneziaVPN container mode Docker gives the container no IPv6 by default), the exit now says so and what
   to do instead of hanging on "no connection"; README → Limitations shows how to turn on IPv6 in Docker. The
   check looks at the route, so servers with IPv6 in Docker keep working. Thanks to @paris19891 (#20).
-
 - **Moving the AWG server from its container to the host.** `awg-router reconfigure` (and the installer when
   it finds an Amnezia container) now offers to move the server to the host with the same files: keys, port,
   obfuscation parameters and clients stay, so client configs keep working (`app.movehost`; unattended —
