@@ -709,6 +709,8 @@ class Bot:
         self._denied: dict[str, float] = {}       # чужой чат → когда ответили «нет доступа»
         self._webhook_dropped = False
         self.last_chat: dict | None = None        # последний чат, написавший боту ({id, title, bot, t})
+        # последние сообщения боту ({id, title, bot, t, text}): «Найти» Chat ID ищет в них код подтверждения (Л6.03)
+        self.recent: collections.deque = collections.deque(maxlen=100)
         self._client_t: dict[str, float] = {}     # чат клиента → время последнего ответа (CLIENT_EVERY)
         self._cfg_t: dict[str, float] = {}        # чат клиента → когда отправили конфиг (CFG_EVERY)
         self._remind_q: queue.Queue = queue.Queue(maxsize=REMIND_MAX)
@@ -1092,6 +1094,7 @@ class Bot:
             self._save()
             if ch := self._seen(u):         # для «Найти» Chat ID: бот сам забирает сообщения раньше кнопки
                 self.last_chat = {**ch, "bot": c["token"].split(":", 1)[0], "t": time.time()}
+                self.recent.append({**self.last_chat, "text": notify.text_of(u)[:200]})
             if not live:
                 continue
             try:

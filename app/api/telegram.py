@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 from types import SimpleNamespace
 
@@ -73,28 +74,47 @@ def telegram_backup(req):
 
 @app.post("/api/telegram/detect")
 def telegram_detect(req):
+    """«Найти» Chat ID — по коду подтверждения (Л6.03): первое нажатие даёт код (AWG-NNNNNN), человек отправляет его
+    боту в нужный чат, второе нажатие берёт только чат с сообщением, где этот код (в группе и канале — от любого
+    участника). Раньше брался чат, который писал боту последним: написал посторонний между сообщением владельца и
+    «Найти» (имя бота видно в каждом приглашении клиента) — «Сохранить» не глядя отдавало ему управление панелью и копии
+    со всеми закрытыми ключами. → {"code"} (отправьте код) или {"id", "title"}."""
     c = _tg_draft(req.json())
     if not c["token"]:
         bad("err.tg_token")
+    bid, now = c["token"].split(":", 1)[0], time.time()
+    code, until = _codes.get(bid, ("", 0.0))
+    if not code or now > until:
+        code = f"AWG-{secrets.randbelow(10 ** 6):06d}"          # 6 цифр: за 10 минут перебором не угадать
+        _codes[bid] = (code, now + DETECT_SEEN)
+        return {"code": code}
+    has = lambda text: code.lower() in str(text or "").lower()   # noqa: E731
+
+    def accept(u):
+        ch = bot._seen(u)               # и здесь — без чатов клиентов и нажатий кнопок
+        return ch if ch and has(notify.text_of(u)) else None
     # Бот, который уже читает сообщения (управление или приглашения клиентов), забирает их сам — Telegram
-    # отдаёт их кому-то одному, а второй запрос в это время получает 409. Тогда — чат, который бот видел.
-    seen = bot.last_chat if bot.last_chat and bot.last_chat.get("bot") == c["token"].split(":", 1)[0] \
-        and time.time() - bot.last_chat.get("t", 0) < DETECT_SEEN else None
+    # отдаёт их кому-то одному, а второй запрос в это время получает 409. Тогда — сообщения, которые бот видел
+    seen = [{"id": m["id"], "title": m["title"]} for m in reversed(bot.recent)
+            if m.get("bot") == bid and now - m.get("t", 0) < DETECT_SEEN and has(m.get("text"))]
     try:
-        # и здесь — без чатов клиентов и нажатий кнопок: бот, который не читает сообщения (или ждёт после 409), оставляет
-        # их Telegram, и последним мог оказаться клиент — ему ушли бы уведомления, управление и копии с ключами
-        chat = notify.detect_chat(c["token"], c["via"], accept=bot._seen)
+        chats = notify.detect_chats(c["token"], c["via"], accept=accept)
     except notify.NotifyError as e:
         if not seen:
             bad(Msg("err.tg_failed", error=msg_of(e)), 502)
-        chat = None
-    chat = chat or (seen and {"id": seen["id"], "title": seen["title"]})
-    if not chat:
-        bad("err.tg_no_chat", 404)
-    return chat
+        chats = []
+    found = list({ch["id"]: ch for ch in [*chats, *seen]}.values())
+    if len(found) > 1:
+        _codes.pop(bid, None)           # код пришёл из двух чатов — ни один не берём, следующее нажатие — новый код
+        bad("err.tg_code_many", 409)
+    if not found:
+        bad(Msg("err.tg_no_code", code=code), 404)
+    _codes.pop(bid, None)
+    return found[0]
 
 
-DETECT_SEEN = 600           # чат, который бот видел, годится для «Найти» 10 минут: «напишите боту и нажмите»
+DETECT_SEEN = 600           # код «Найти» и сообщения, которые бот видел, годятся 10 минут
+_codes: dict[str, tuple[str, float]] = {}       # номер бота (из токена) → (код подтверждения «Найти», до какого времени)
 
 
 # --------------------------------------------------- управление из Telegram

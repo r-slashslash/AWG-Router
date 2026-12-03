@@ -714,14 +714,23 @@ def chat_of(u: dict) -> dict | None:
     return {"id": str(ch["id"]), "title": title}
 
 
-def detect_chat(token: str, via: str = "direct", accept=None) -> dict | None:
-    """Чат, из которого боту писали последним (чтобы не искать chat id вручную). accept(update) → чат или None —
-    какие годятся (tgbot.Bot._seen: не нажатия кнопок и не чаты клиентов по приглашению); без него — любой."""
-    upd = _call(token, "getUpdates", {"limit": 50, "timeout": 0}, via=via)
+def text_of(u: dict) -> str:
+    """Текст сообщения события getUpdates (и записи канала), подпись к файлу — тоже."""
+    m = u.get("message") or u.get("channel_post") or {}
+    return str((m.get("text") or m.get("caption") or "") if isinstance(m, dict) else "")
+
+
+def detect_chats(token: str, via: str = "direct", accept=None) -> list[dict]:
+    """Чаты, из которых боту писали (чтобы не искать chat id вручную), последние — первыми, без повторов.
+    accept(update) → чат или None — какие годятся (код подтверждения «Найти», не чаты клиентов, Л6.03)."""
+    upd = _call(token, "getUpdates", {"limit": 100, "timeout": 0, "allowed_updates": ["message", "channel_post"]},
+                via=via)
+    out, ids = [], set()
     for u in reversed(upd if isinstance(upd, list) else []):
-        if ch := (accept or chat_of)(u):
-            return ch
-    return None
+        if (ch := (accept or chat_of)(u)) and ch["id"] not in ids:
+            ids.add(ch["id"])
+            out.append(ch)
+    return out
 
 
 class Notifier:

@@ -967,5 +967,69 @@ class DockerNetsTest(unittest.TestCase):
         self.assertIn('for k in ("panel_dns", "dom_filter", "docker_visible"):', src)
 
 
+# ------------------------------------------------- Л6.03 «Найти» Chat ID по коду подтверждения
+from tests import test_v122 as t122  # noqa: E402
+from app.api import telegram as tgapi  # noqa: E402
+
+
+class FindByCodeTest(unittest.TestCase):
+    """«Найти» подставлял чат, который последним писал боту: посторонний между сообщением владельца и «Найти» получал
+    управление панелью и копии с ключами. Теперь — только чат с сообщением, где код с экрана."""
+
+    def setUp(self):
+        t122.bot_setup(self, clients=True)
+        p = mock.patch.dict(tgapi._codes, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def detect(self):
+        with mock.patch.object(tgapi, "bot", self.bot):
+            return tgapi.telegram_detect(t122.Req({"token": t122.TOKEN}))
+
+    def err(self):
+        with mock.patch.object(tgapi, "bot", self.bot):
+            return t122.code(lambda: tgapi.telegram_detect(t122.Req({"token": t122.TOKEN})))
+
+    def test_code_shape(self):
+        cd = self.detect()["code"]
+        self.assertRegex(cd, r"\AAWG-\d{6}\Z")
+
+    def test_stranger_after_the_owner_is_not_taken(self):
+        cd = self.detect()["code"]
+        self.tg.updates = [t122.msg(cd, chat="1001", uid=1), t122.msg("hi", chat="6666", uid=2)]
+        self.assertEqual(self.detect()["id"], "1001")
+
+    def test_no_code_yet(self):
+        self.detect()
+        self.tg.updates = [t122.msg("hi", chat="6666", uid=1)]
+        self.assertEqual(self.err(), (404, "err.tg_no_code"))
+
+    def test_code_from_two_chats_takes_none(self):
+        cd = self.detect()["code"]
+        self.tg.updates = [t122.msg(cd, chat="1001", uid=1), t122.msg(cd.lower(), chat="6666", uid=2)]
+        self.assertEqual(self.err(), (409, "err.tg_code_many"))
+        self.assertIn("code", self.detect())                                # дальше — новый код
+
+    def test_code_expires(self):
+        cd = self.detect()["code"]
+        bid = t122.TOKEN.split(":", 1)[0]
+        tgapi._codes[bid] = (cd, time.time() - 1)
+        self.tg.updates = [t122.msg(cd, chat="1001", uid=1)]
+        self.assertNotEqual(self.detect().get("code"), cd)                  # просроченный — новый, не чат
+
+    def test_group_from_any_member(self):
+        cd = self.detect()["code"]
+        u = t122.msg(cd, chat="-100500", uid=7)
+        u["message"]["chat"].update(type="supergroup", title="Admins")
+        self.tg.updates = [u]
+        self.assertEqual(self.detect(), {"id": "-100500", "title": "Admins"})
+
+    def test_browser_shows_the_code(self):
+        with open(os.path.join(ROOT, "app", "static", "js", "settings.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertIn('th("tg.code_send"', js)
+        self.assertIn("if (r.code)", js)
+
+
 if __name__ == "__main__":
     unittest.main()

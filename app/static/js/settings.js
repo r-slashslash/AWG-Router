@@ -21,7 +21,8 @@ function viewTelegram() {
       <div class="field"><span>${esc(t("tg.chat"))}</span>
         <div class="input-btn"><input type="text" data-field="chat_id" id="tg-chat" autocomplete="off" spellcheck="false" dir="ltr" value="${esc(c.chat_id || "")}">
           <button type="button" class="btn sm" id="tg-detect">${esc(t("tg.find"))}</button></div>
-        <span class="hint">${esc(t("tg.chat_hint"))}</span></div>
+        <span class="hint">${esc(t("tg.chat_hint"))}</span>
+        <div class="small" id="tg-code" hidden></div></div>
       <label class="field"><span>${esc(t("tg.lang"))}</span>
         <select id="tg-lang" style="max-width:220px">${Object.entries(LANGS).map(([k, v]) =>
           `<option value="${k}" ${k === (c.enabled || c.token_set ? c.lang : LANG) ? "selected" : ""}>${v.name}</option>`).join("")}</select></label>
@@ -100,8 +101,16 @@ function bindTelegram() {
     toast(t("tg.backup_sent"));
     refresh();
   });
+  // «Найти» по коду подтверждения (Л6.03): первое нажатие — код, его отправляют боту в нужный чат, второе — этот чат
   $("#tg-detect").onclick = busy("#tg-detect", async () => {
     const r = await api("POST", "telegram/detect", { token: $("#tg-token").value.trim(), via: $("#tg-via").value });
+    const line = $("#tg-code");
+    if (r.code) {
+      line.innerHTML = th("tg.code_send", { code: `<bdi dir="ltr"><b>${esc(r.code)}</b></bdi>` });
+      line.hidden = false;
+      return;
+    }
+    line.hidden = true;
     $("#tg-chat").value = r.id;
     toast(t("tg.found", { name: r.title || r.id }));
   });

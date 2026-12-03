@@ -797,45 +797,46 @@ class SshCommandTest(unittest.TestCase):
 
 # ======================================================================== вторая часть 1.22.0: 7, 8, 9, 10, 5
 class DetectSeenChatTest(unittest.TestCase):
-    """«Найти» Chat ID, когда бот уже сам читает сообщения (управление или приглашения клиентов)."""
+    """«Найти» Chat ID, когда бот уже сам читает сообщения (управление или приглашения клиентов). С 1.26.0 (Л6.03) — по
+    коду подтверждения: первое нажатие даёт код, второе берёт только чат, где есть сообщение с ним."""
+
+    def detect(self, token=TOKEN):
+        with mock.patch.object(telegram, "bot", self.bot):
+            return telegram.telegram_detect(Req({"token": token}))
 
     def test_chat_the_bot_saw(self):
         bot_setup(self, clients=True)
-        self.tg.updates = [msg("hi", chat="6006")]
+        cd = self.detect()["code"]
+        self.tg.updates = [msg("вот " + cd, chat="6006")]
         self.bot.poll_once(self.c, timeout=0)
         self.assertEqual(self.bot.last_chat["id"], "6006")
         self.tg.fail["getUpdates"] = notify.NotifyError("Conflict: terminated by other getUpdates request", code=409)
-        with mock.patch.object(telegram, "bot", self.bot):
-            r = telegram.telegram_detect(Req({"token": TOKEN}))
-        self.assertEqual(r["id"], "6006")
-        with mock.patch.object(telegram, "bot", self.bot):                # другой бот — не его чат
-            self.assertIsNotNone(code(lambda: telegram.telegram_detect(Req({"token": "987654321:" + "B" * 35}))))
+        self.assertEqual(self.detect()["id"], "6006")
+        self.assertIn("code", self.detect("987654321:" + "B" * 35))       # другой бот — его код, не этот чат
 
     def test_client_chat_not_found(self):
         """Проверка 1.22.0 (Н1): «Найти» не подставляет чат клиента — ни приглашение «/start <ключ>», ни его
-        кнопки, ни сообщения из привязанного чата. Иначе уведомления, управление и копии с ключами ушли бы ему."""
+        кнопки, ни сообщения из привязанного чата, даже с кодом. Иначе уведомления, управление и копии с ключами ушли бы
+        ему."""
         from tests.test_v19 import button
         panel.engine.reconcile()
         pk = clients.add_user(Req({"name": "find-client"}))["public_key"]
         panel.engine.reconcile()
         tok = next(k for k, v in panel.store.snapshot()["shares"].items() if v["pk"] == pk)
         bot_setup(self, clients=True)
-        self.tg.updates = [msg("hi", chat="1001", uid=1), msg("/start " + tok, chat="7007", uid=2)]
+        cd = self.detect()["code"]
+        self.tg.updates = [msg(cd, chat="1001", uid=1), msg("/start " + tok, chat="7007", uid=2)]
         self.bot.poll_once(self.c, timeout=0)
         self.assertIn("7007", self.bot._st.get("links") or {})               # клиент привязан
-        self.tg.updates = [button("me:r", chat="7007", uid=3), msg("привет", chat="7007", uid=4)]
+        self.tg.updates = [button("me:r", chat="7007", uid=3), msg(cd, chat="7007", uid=4)]
         self.bot.poll_once(self.c, timeout=0)
-        with mock.patch.object(telegram, "bot", self.bot):
-            self.assertEqual(telegram.telegram_detect(Req({"token": TOKEN}))["id"], "1001")
-        self.bot.last_chat["t"] -= telegram.DETECT_SEEN                         # давнее сообщение — не годится
-        with mock.patch.object(telegram, "bot", self.bot):
-            self.assertEqual(code(lambda: telegram.telegram_detect(Req({"token": TOKEN}))), (404, "err.tg_no_chat"))
-        # второй круг проверки: события, которые бот ещё не забрал (не читает сообщения или ждёт после 409), «Найти»
-        # получает от Telegram само — и там последним может быть клиент; берётся только чат, который годится
-        self.tg.updates = [msg("hi", chat="1002", uid=5), msg("привет", chat="7007", uid=6),
+        self.assertEqual(self.detect()["id"], "1001")
+        # второй круг проверки: события, которые бот ещё не забрал, «Найти» получает от Telegram само — и там клиент
+        # с тем же кодом не берётся
+        cd = self.detect()["code"]
+        self.tg.updates = [msg(cd, chat="1002", uid=5), msg(cd, chat="7007", uid=6),
                            button("me:r", chat="8008", uid=7), msg("/start " + tok, chat="9009", uid=8)]
-        with mock.patch.object(telegram, "bot", self.bot):
-            self.assertEqual(telegram.telegram_detect(Req({"token": TOKEN}))["id"], "1002")
+        self.assertEqual(self.detect()["id"], "1002")
 
     def test_chat_of_update(self):
         self.assertEqual(notify.chat_of({"channel_post": {"chat": {"id": -5, "title": "News"}}}),
