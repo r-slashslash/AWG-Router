@@ -969,7 +969,9 @@ class Proxy:
         # (DO). Они — и в ключе кэша: устройство, которое само проверяет DNSSEC (systemd-resolved с DNSSEC=yes), получало
         # из кэша ответ без подписей, если имя первым спросил телефон без них, и имя у него не открывалось.
         flags = (struct.unpack("!H", query[2:4])[0] & 0x0110, bool(q.get("edns")), bool(q.get("do")))
-        key = (mark, servers, q["name"], q["qtype"], q["qclass"], flags)
+        # и можно ли к запасному (Л2.02): ответ запасного, полученный обычным клиентом, доставался из кэша клиенту, у которого
+        # это имя — в правиле без пути (выход лежит), — в Иране и Китае подменённый местным DNS адрес на минуты
+        key = (mark, servers, q["name"], q["qtype"], q["qclass"], flags, bool(fallback))
         hit = self.cache.get(key)
         now = time.monotonic()
         if hit and hit[0] > now:
@@ -989,7 +991,7 @@ class Proxy:
         if fallback and not servers and self.is_direct(mark) and (getattr(self, "cfg", None) or {}).get("direct_fallback"):
             dp = self._dp(mark)
             stage = bool(dp.down or _busy(dp.probe))
-        wkey = key + (tcp, bool(fallback), stage)
+        wkey = key + (tcp, stage)
         asking = self.__dict__.setdefault("asking", {})          # тесты собирают Proxy и через __new__
         joins = self.__dict__.setdefault("joins", {})            # задача → её запрос (Asking)
         task = asking.get(wkey)

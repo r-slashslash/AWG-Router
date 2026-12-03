@@ -1237,5 +1237,228 @@ class HungIpTest(unittest.TestCase):
         self.assertEqual(e.health["s"]["state"], "up")
 
 
+class BigDomainListTest(unittest.TestCase):
+    """Л10.08: список доменов по ссылке в десятки мегабайт разбирался целиком (+600 МБ на 60 МБ текста), и только потом
+    — «больше 300 000 доменов»; на сервере с 1–2 ГБ панель убивалась, и после перезапуска — снова. Теперь больше 16 МБ —
+    отказ сразу, скачивание обрывается на пределе."""
+
+    def resp(self, data, headers):
+        import io
+        from unittest import mock
+        r = mock.MagicMock()
+        r.status = 200
+        body = io.BytesIO(data)
+        self.read = 0
+
+        def read1(n):
+            chunk = body.read1(n)
+            self.read += len(chunk)
+            return chunk
+        r.read1, r.headers = read1, headers
+        r.__enter__ = lambda s: r
+        r.__exit__ = lambda s, *a: False
+        return r
+
+    def fetch(self, data, headers=None):
+        from unittest import mock
+        from app import lists
+        parsed = []
+        real = lists.domains.parse
+        with mock.patch("urllib.request.urlopen", return_value=self.resp(data, headers or {})), \
+                mock.patch.object(lists.domains, "parse", lambda t: parsed.append(len(t)) or real(t)):
+            try:
+                return lists.fetch_domains({"source": "https://lists.example/big.txt"}), parsed
+            except lists.ListError as e:
+                return e, parsed
+
+    def test_over_16_mb_refused_before_parsing(self):
+        from app import lists
+        big = b"a.example.com\n" * (lists.DOMAINS_FETCH_MAX // 14 + 10)
+        err, parsed = self.fetch(big)
+        self.assertEqual(err.msg.key, "list.too_many_domains")
+        self.assertEqual([n for n in parsed if n], [])                        # текст ссылки не разбирался
+        self.assertLessEqual(self.read, lists.DOMAINS_FETCH_MAX + 65536)      # и не скачивался дальше предела
+        err, _ = self.fetch(b"x" * 10, {"Content-Length": str(lists.DOMAINS_FETCH_MAX + 1)})
+        self.assertEqual(err.msg.key, "list.too_many_domains")               # по длине из заголовка — сразу
+        self.assertEqual(self.read, 0)
+
+    def test_normal_list_as_before(self):
+        (names, errors), _ = self.fetch(b"a.example.com\nb.example.org\n")
+        self.assertEqual((sorted(names), errors), (["a.example.com", "b.example.org"], []))
+
+    def test_networks_keep_64_mb(self):
+        from app import lists
+        self.assertEqual(lists.FETCH_MAX, 64 * 1024 * 1024)
+        self.assertEqual(lists.DOMAINS_FETCH_MAX, 16 * 1024 * 1024)
+
+
+def _records(body: bytes, n: int) -> bytes:
+    """Тело ClientHello, разрезанное на n записей TLS (по куску на запись, остаток — в последней)."""
+    size = max(1, len(body) // n)
+    parts = [body[i * size:(i + 1) * size] for i in range(n - 1)] + [body[(n - 1) * size:]]
+    return b"".join(b"\x16\x03\x01" + len(p).to_bytes(2, "big") + p for p in parts if p)
+
+
+class FragmentedHelloTest(unittest.TestCase):
+    """Л2.03: ClientHello на тысячах крошечных записей посредник разбирал заново после каждой — десятки таких соединений
+    тормозили HTTPS всем клиентам с правилами по доменам. Больше 64 записей без целого ClientHello — закрыть как
+    недочитанное (не «имени нет»: сайт из списка ушёл бы по правилам по адресам)."""
+
+    def test_few_records_as_before(self):
+        from app import sniproxy
+        from tests.test_v112 import client_hello
+        body = client_hello("www.example.com")[5:]
+        for n in (1, 2, 3, sniproxy.TLS_RECORDS_MAX - 1):
+            self.assertEqual(sniproxy.tls_sni(_records(body, n)), "www.example.com", n)
+
+    def test_too_many_records(self):
+        from app import sniproxy
+        from tests.test_v112 import client_hello
+        body = client_hello("www.example.com")[5:]
+        data = _records(body, len(body))                          # по байту на запись
+        with self.assertRaises(sniproxy.Fragmented):
+            sniproxy.tls_sni(data)
+        with self.assertRaises(sniproxy.Fragmented):
+            sniproxy.tls_sni(data[:6 * 70])                       # и пока ClientHello не дошёл целиком (запись — 6 байт)
+
+    def test_peek_closes_it_as_incomplete(self):
+        import asyncio
+        import socket
+        from app import sniproxy
+        from tests.test_v112 import client_hello
+        body = client_hello("www.example.com")[5:]
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        a.setblocking(False)
+        b.sendall(_records(body, len(body))[:6 * 100])
+        data, name = asyncio.run(sniproxy.peek_name(a, 443))
+        self.assertIs(name, False)                                # недочитанное — закрыть, а не «имени нет»
+
+
+def _js(name: str) -> str:
+    with open(os.path.join(ROOT, "app", "static", "js", name), encoding="utf-8") as f:
+        return f.read()
+
+
+class ServerFormDiffTest(unittest.TestCase):
+    """Л4.06: «Сохранить» на вкладке «Сервер» отправляло все поля — сохранение из давно открытой вкладки молча
+    возвращало то, что поменяли на другом устройстве (DNS на сервере, запасной DNS, адреса, порт с перезапуском).
+    Теперь — только изменённое здесь, связанные поля вместе. Кусок обработчика выполняется в node на поддельной форме."""
+
+    START, END = "    const typed = (sel) =>", "    if (!SRV.subnet_locked && typed(\"#s-addr\")) body.address = addr;"
+
+    def _body(self, edits: dict, checks: dict | None = None, port: int = 51820, addr: str = "10.8.0.1/24",
+              changed: dict | None = None) -> dict:
+        import json
+        from tests.test_v125_fix import _node
+        js = _js("server.js")
+        i, j = js.index(self.START), js.index(self.END) + len(self.END)
+        orig = {"#s-in": "vpn.example.com", "#s-extra": "", "#s-out-main": "", "#s-out": "", "#s-dns": "1.1.1.1",
+                "#s-pdns-enc": "", "#s-fb-in": "8.8.8.8", "#s-mtu": "1376", "#s-ka": "25", "#s-port": "51820",
+                "#s-addr": "10.8.0.1/24"}
+        srv = {"panel_dns": True, "dom_filter": False, "docker_visible": False, "fallback_dns_on": True, "port": 51820,
+               "subnet_locked": False}
+        boxes = {"#s-pdns": True, "#s-domf": False, "#s-dock": False, "#s-fb": True, **(checks or {})}
+        code = f"""
+          const ORIG = {json.dumps(orig)}, VAL = Object.assign({{}}, ORIG, {json.dumps(edits)}), BOX = {json.dumps(boxes)};
+          const $ = (sel) => sel in BOX ? {{ checked: BOX[sel] }}
+            : sel in VAL ? {{ value: VAL[sel], dataset: {{ orig: ORIG[sel] }} }} : null;
+          const SRV = {json.dumps(srv)}, srvAddrAsk = false, port = {port}, addr = {json.dumps(addr)};
+          const changed = {json.dumps(changed or {})};
+          {js[i:j]}
+          process.stdout.write(JSON.stringify(body));"""
+        return json.loads(_node(code))
+
+    def test_nothing_changed_sends_nothing(self):
+        self.assertEqual(self._body({}), {"confirm": False})
+
+    def test_only_what_changed_here(self):
+        self.assertEqual(self._body({"#s-mtu": "1280"}), {"confirm": False, "client_mtu": 1280})
+        self.assertEqual(self._body({}, checks={"#s-dock": True}), {"confirm": False, "docker_visible": True})
+        b = self._body({}, port=51821)
+        self.assertEqual(b, {"confirm": False, "port": 51821})                # порт — только если меняли здесь
+        b = self._body({"#s-addr": "10.9.0.1/24"}, addr="10.9.0.1/24")
+        self.assertEqual(b, {"confirm": False, "address": "10.9.0.1/24"})
+        self.assertEqual(self._body({}, changed={"Jc": 5}), {"confirm": False, "params": {"Jc": 5}})
+
+    def test_related_fields_go_together(self):
+        b = self._body({"#s-fb-in": "9.9.9.9"})
+        self.assertEqual(b, {"confirm": False, "fallback_dns_on": True, "fallback_dns": "9.9.9.9"})
+        b = self._body({}, checks={"#s-pdns": False})
+        self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""})
+        b = self._body({"#s-extra": "b.example.com"})
+        self.assertEqual(b, {"confirm": False, "client_host": "vpn.example.com", "extra_hosts": "b.example.com"})
+
+    def test_locked_subnet_never_sent(self):
+        import re
+        js = _js("server.js")
+        self.assertTrue(re.search(r"!SRV\.subnet_locked && typed\(\"#s-addr\"\)", js))
+
+
+class QrWithoutLibraryTest(unittest.TestCase):
+    """Л9.12: библиотека QR-кодов не загрузилась — окна клиента, «Установить на телефон» и 2FA открываются без QR,
+    со «Скачать» и «Скопировать» (раньше вместо окна — «qrcode is not defined»)."""
+
+    def test_qr_image_without_library(self):
+        from tests.test_v125_fix import _fn, _node
+        js = _js("clients.js")
+        fn = _fn(js, "function qrImage(")
+        out = _node(f"const esc = (x) => x, t = (x) => x; let qrSeq = 0; {fn}; process.stdout.write(JSON.stringify(qrImage('x')));")
+        self.assertEqual(out, '""')
+
+
+class RuleNameCacheTest(unittest.TestCase):
+    """Л2.02: общие серверы замёрзли, обычный клиент спросил имя первым и получил ответ запасного — он лёг в кэш; клиент,
+    у которого это имя в правиле без пути, получал его из кэша (а спросив первым — SERVFAIL). Теперь — SERVFAIL в любом
+    порядке: кэш различает «можно к запасному» и «нельзя», как уже различало объединение одновременных запросов."""
+
+    def test_rule_name_after_normal_client(self):
+        from tests.test_v115 import q_msg
+        from tests.test_v125_p31 import Net, proxy, run, who
+        from tests.test_v125_p31d import resolve
+        net = Net()
+        net.mode["1.1.1.1"] = "freeze"
+        p = proxy(net)
+        p.dom["clients"] = {"10.8.1.8": "p_other"}
+
+        async def go():
+            normal = await resolve(p, q_msg("www.youtube.com", qid=1), "10.8.1.8")
+            rule = await resolve(p, q_msg("www.youtube.com", qid=2))
+            again = await resolve(p, q_msg("www.youtube.com", qid=3), "10.8.1.8")
+            return normal, rule, again
+        normal, rule, again = run(go)
+        self.assertEqual(who(normal), "fb")
+        self.assertEqual(who(rule), "SF")
+        self.assertEqual(who(again), "fb")                    # обычному — по-прежнему из кэша
+        self.assertEqual(p.stats.get("cached"), 1)
+
+
+class RouteCheckMemoryTest(unittest.TestCase):
+    """Л8.08: «Проверка маршрута» держала сети списков списками int Python (~36 байт на число) до перезапуска панели —
+    и удалённых тоже. Теперь array по 4 байта, удалённый список забывается при следующей проверке."""
+
+    def test_compact_and_forgets_deleted(self):
+        import array
+        from app import lists
+        lists.save_cidrs("l808a", lists.parse_cidrs("1.2.3.0/24\n8.8.8.0/24\n10.0.0.0/8"))
+        lists.save_cidrs("l808b", lists.parse_cidrs("9.9.9.0/24"))
+        self.addCleanup(lists.delete_cidrs, "l808a")
+        self.addCleanup(lists.delete_cidrs, "l808b")
+        m = lists.Matcher()
+        self.assertEqual(m.contains("l808a", "8.8.8.8"), "8.8.8.0/24")
+        self.assertEqual(m.contains("l808a", "10.255.255.255"), "10.0.0.0/8")
+        self.assertIsNone(m.contains("l808a", "8.8.9.1"))
+        self.assertEqual(m.contains("l808b", "9.9.9.9"), "9.9.9.0/24")
+        _, starts, ends = m._cache["l808a"]
+        self.assertIsInstance(starts, array.array)
+        self.assertIsInstance(ends, array.array)
+        self.assertEqual(starts.itemsize, 4)
+        lists.delete_cidrs("l808b")
+        self.assertIsNone(m.contains("l808a", "8.8.9.1"))
+        self.assertNotIn("l808b", m._cache)                  # удалённый список не держится
+        self.assertIsNone(m.contains("l808b", "9.9.9.9"))
+
+
 if __name__ == "__main__":
     unittest.main()

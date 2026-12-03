@@ -280,6 +280,9 @@ const QR_TARGET_CSS_PX = 300, QR_MIN_MODULE_PX = 3, QR_QUIET_MODULES = 4, QR_QUI
 const qrCodes = new WeakMap();
 let qrSeq = 0, qrLayoutWidth = 0;
 function qrImage(text) {
+  // файл библиотеки не загрузился (связь, блокировщик): окно без QR, но со «Скачать» и «Скопировать» — иначе вместо окна
+  // клиента (и «Установить на телефон», и 2FA) была ошибка, и конфиг было не отдать ни одним способом (Л9.12)
+  if (typeof qrcode === "undefined") return "";
   qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
   let qr = null;
   for (const lvl of ["M", "L"]) {

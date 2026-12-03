@@ -591,7 +591,7 @@ class ListFetchTest(unittest.TestCase):
 
     def test_via_exit(self):
         with mock.patch.object(lists, "_fetch_direct", side_effect=OSError("blocked")), \
-                mock.patch.object(lists, "alt_fetch", lambda url: ("2.0.0.0/16\n5.5.0.0/1", False)):
+                mock.patch.object(lists, "alt_fetch", lambda url, limit=None: ("2.0.0.0/16\n5.5.0.0/1", False)):
             self.assertEqual(lists._fetch("https://raw.example/l"), "2.0.0.0/16\n")
         with mock.patch.object(lists, "_fetch_direct", return_value=('{"data": 1}', False)):
             self.assertEqual(lists._fetch("https://stat.example/j", lines=False), '{"data": 1}')

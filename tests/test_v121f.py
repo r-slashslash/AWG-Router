@@ -798,7 +798,7 @@ class InterfaceTest(unittest.TestCase):
 
     def test_dns_filter_shows_save_bar(self):
         """Н32. Галочка «только для адресов из ответов этого DNS» показывает «Сохранить»."""
-        self.assertIn('["#s-pdns", "#s-domf"].forEach', self.js)
+        self.assertIn('["#s-pdns", "#s-domf", "#s-dock"].forEach', self.js)       # и галочка Docker (1.26.0)
 
     def test_lower_buttons_keep_edits(self):
         """Н33. «Сохранить» скорости и «Перезапустить сервер» не выбрасывают несохранённое выше."""

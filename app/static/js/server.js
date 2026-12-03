@@ -507,7 +507,7 @@ bind.server = () => {
     const el = $(sel); if (!el) return;
     el.dataset.orig = el.value; el.oninput = showBar; el.onchange = showBar;
   });
-  ["#s-pdns", "#s-domf"].forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });
+  ["#s-pdns", "#s-domf", "#s-dock"].forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });
   const fb = $("#s-fb");
   if (fb) fb.onchange = () => { $("#s-fb-in").disabled = !fb.checked; if (fb.checked) $("#s-fb-in").focus(); showBar(); };
 
@@ -560,15 +560,25 @@ bind.server = () => {
     // перезапуск сервера и клиенты из приложения AmneziaVPN — уже в полосе (srvBarWarn): «Сохранить» и есть «да».
     // Адреса (1.25.0): сначала сервер говорит, что переедет и где стоят убранные адреса (confirm: false) — это
     // встаёт в полосу, и второе «Сохранить» сохраняет
-    const body = { client_host: $("#s-in").value, extra_hosts: $("#s-extra").value,
-      out_main: $("#s-out-main").value, out_hosts: $("#s-out").value, confirm: !!srvAddrAsk, client_dns: $("#s-dns").value,
-      panel_dns: $("#s-pdns").checked, dom_filter: $("#s-domf").checked, panel_dns_enc: $("#s-pdns-enc").value,
-      docker_visible: $("#s-dock").checked,
-      fallback_dns_on: $("#s-fb").checked, fallback_dns: $("#s-fb-in").value,
-      client_mtu: +$("#s-mtu").value, client_keepalive: $("#s-ka").value.trim() };
+    // только изменённое здесь (Л4.06): сохранение из давно открытой вкладки слало все поля и молча возвращало то, что
+    // поменяли на другом устройстве (DNS на сервере, запасной DNS, адреса, порт). Связанные поля — вместе
+    const typed = (sel) => { const el = $(sel); return !!el && el.dataset.orig !== undefined && el.value !== el.dataset.orig; };
+    const flip = (sel, was) => { const el = $(sel); return !!el && el.checked !== !!was; };
+    const body = { confirm: !!srvAddrAsk };
+    if (typed("#s-in") || typed("#s-extra")) Object.assign(body, { client_host: $("#s-in").value, extra_hosts: $("#s-extra").value });
+    if (typed("#s-out-main") || typed("#s-out")) Object.assign(body, { out_main: $("#s-out-main").value, out_hosts: $("#s-out").value });
+    // DNS в конфигах клиентов зависит от «DNS на сервере» (адрес сервера и первый из серверов DNS)
+    if (typed("#s-dns") || typed("#s-pdns-enc") || flip("#s-pdns", SRV.panel_dns))
+      Object.assign(body, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
+    if (flip("#s-domf", SRV.dom_filter)) body.dom_filter = $("#s-domf").checked;
+    if (flip("#s-dock", SRV.docker_visible)) body.docker_visible = $("#s-dock").checked;
+    if (typed("#s-fb-in") || flip("#s-fb", SRV.fallback_dns_on))
+      Object.assign(body, { fallback_dns_on: $("#s-fb").checked, fallback_dns: $("#s-fb-in").value });
+    if (typed("#s-mtu")) body.client_mtu = +$("#s-mtu").value;
+    if (typed("#s-ka")) body.client_keepalive = $("#s-ka").value.trim();
     if (Object.keys(changed).length) body.params = changed;
-    body.port = port;
-    if (!SRV.subnet_locked) body.address = addr;
+    if (port !== SRV.port) body.port = port;
+    if (!SRV.subnet_locked && typed("#s-addr")) body.address = addr;
     $("#s-save").disabled = true;
     const edits = srvEdits;
     try {
