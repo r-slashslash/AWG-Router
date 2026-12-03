@@ -424,6 +424,8 @@ def restore_backup(req):
             if t.kind != "host" and cur is not None:
                 sc.set("ListenPort", str(cur.port))   # порт контейнера задан Docker'ом
             awgserver.upgrade_i1(sc)                  # старый I1 AmneziaVPN в копии
+            if t.kind == "host" and awgserver.drop_save_config(sc):     # Л4.01
+                engine.event("warn", Msg("ev.saveconfig_off"))
             t.write_file(t.conf_path, sc.render())
             for name, text in srv_files.items():
                 t.write_file(f"{t.dir}/{name}", text, 0o644 if name == "clientsTable" else 0o600)

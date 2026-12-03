@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, balance, config, domains, hostnet, limits, lists, nftgen, system
+from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, system
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
@@ -408,6 +408,24 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     s["alert"] = False
                     self.event("info", Msg(f"ev.{kind}_ok", pct=round(v)))
 
+    def _host_nat_back(self, t) -> None:
+        """Сброс правил на хосте стёр и NAT сервера AWG из его PostUp (iptables-nft): «Напрямую» не работало у всех
+        клиентов, пока сервер не перезапустят (Л1.05). Чего нет — поставить заново (проверка `-C`, затем как в PostUp)."""
+        try:
+            rules = awgserver.hook_rules(awgserver.parse(t.read_file(t.conf_path) or ""), t.iface)
+            if not rules:
+                return
+            # оболочка, как у awg-quick (адрес WAN в NAT панели — подстановкой); строки — из PostUp, который она и так
+            # выполняет от root при каждом запуске (из копии PostUp не берётся: safe_hooks)
+            script = "\n".join(f"if ! {{ {chk} ; }} >/dev/null 2>&1; then {{ {add} ; }} >/dev/null 2>&1 && echo AWGR_BACK; fi"
+                                for add, chk in rules)
+            back = t.native(["bash", "-c", script], check=False, timeout=30).stdout.count("AWGR_BACK")
+        except Exception:  # noqa: BLE001
+            log.exception("host NAT after a flush")
+            return
+        if back:
+            self.event("warn", Msg("ev.host_nat_back", n=back))
+
     def reconcile(self) -> None:
         try:
             self._watch_resources()
@@ -580,6 +598,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             h = _sha(text)
             present = t.ns(["nft", "list", "chain", "ip", config.NFT_TABLE, "c_prerouting"],
                            check=False).returncode == 0
+            # таблица стояла на этой цели и пропала — правила на хосте сбросили целиком (служба nftables, чужой скрипт)
+            flushed = not present and bool(self.applied_hash)
             if h != self.applied_hash or not present:
                 path = os.path.join(RUN_DIR, "ruleset.nft")
                 with open(path, "w") as f:
@@ -636,6 +656,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._sync_dom_table(t, st, force=not present)
                 except Exception:  # noqa: BLE001
                     log.exception("dns filter table")
+                if flushed and t.kind == "host":
+                    self._host_nat_back(t)
             self._pol_memo = None
             self._save_hold(t, st)
             self._app_autostart(t, st)

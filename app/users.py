@@ -294,6 +294,8 @@ class ServerManager:
             keep = f"{t.clients_table_path}.broken-{time.strftime('%Y%m%d-%H%M%S')}"
             t.write_file(keep, old_rows, 0o600)
             self.e.event("warn", Msg("ev.clients_table_kept", file=keep))
+        if t.kind == "host" and awgserver.drop_save_config(sc):
+            self.e.event("warn", Msg("ev.saveconfig_off"))
         t.write_file(t.conf_path, sc.render())
         if rows is not None:
             t.write_file(t.clients_table_path, awgserver.render_clients_table(rows), 0o644)

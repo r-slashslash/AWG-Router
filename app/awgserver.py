@@ -576,6 +576,16 @@ NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*\Z")
 PEER_EXTRA = {"Endpoint", "PersistentKeepalive"}     # что ещё бывает у клиента в конфиге сервера
 
 
+def drop_save_config(sc: "ServerConf") -> bool:
+    """SaveConfig = true (так ставят многие руководства) на хосте: awg-quick при каждой остановке переписывает файл тем,
+    что работает в интерфейсе, — пропадали выключенные клиенты (они только в файле), I1–I5 (комментарии) и смена порта и
+    параметров (Л4.01). Конфиг хранит панель: строка убирается. → убрана ли."""
+    if not any(k == "SaveConfig" and v.strip().lower() == "true" for k, v in sc.iface):
+        return False
+    sc.iface = [(k, v) for k, v in sc.iface if k != "SaveConfig"]
+    return True
+
+
 def foreign_ok(text: str, sc: ServerConf) -> bool:
     """Чужой конфиг сервера (резервная копия): то, что awg-quick прочтёт не так, как parse, — отказ. bash
     выбрасывает NUL («Post\\0Up» для него — PostUp, и safe_hooks его не узнал бы), а строка «[Interface] = x» в
@@ -622,6 +632,51 @@ def retarget_nat(sc: ServerConf, old_cidr: str, new_cidr: str) -> bool:
             sc.set(k, v.replace(f"-s {old_cidr} ", f"-s {new_cidr} "))
             hit = True
     return hit
+
+
+def _shell_parts(text: str) -> list[str]:
+    """Команды строки оболочки: по «;», «&&», «||» и переводу строки — вне кавычек и вне $( … ) (awk '{…; exit}' внутри
+    подстановки адреса WAN — не граница)."""
+    out, cur, q, depth, i = [], [], "", 0, 0
+    while i < len(text):
+        c = text[i]
+        if q:
+            if c == q:
+                q = ""
+        elif c in "'\"":
+            q = c
+        elif text.startswith("$(", i):
+            depth += 1
+            cur.append("$(")
+            i += 2
+            continue
+        elif c == ")" and depth:
+            depth -= 1
+        elif depth == 0 and (c in ";\n" or text.startswith("&&", i) or text.startswith("||", i)):
+            out.append("".join(cur).strip())
+            cur = []
+            i += 2 if c in "&|" else 1
+            continue
+        cur.append(c)
+        i += 1
+    out.append("".join(cur).strip())
+    return [x for x in out if x]
+
+
+_HOOK_ADD = re.compile(r"^((?:\S*/)?ip6?tables\s(?:.*?\s)?)(-A|--append|-I|--insert)(\s+\S+)(\s+\d+)?(?=\s)")
+
+
+def hook_rules(sc: "ServerConf", iface: str) -> list[tuple[str, str]]:
+    """Правила iptables из PostUp сервера на хосте (NAT «Напрямую», пересылка) → [(добавить, проверить)] — команды
+    оболочки, как их выполняет awg-quick (в NAT панели адрес WAN — подстановкой). Их ставит только awg-quick up, и после
+    сброса всех правил на хосте (служба nftables, `nft flush ruleset`) «Напрямую» не работало, пока сервер не
+    перезапустят (Л1.05). Только iptables/ip6tables с -A или -I; проверка — та же команда с -C."""
+    out = []
+    for part in _shell_parts((sc.get("PostUp") or "").replace("%i", iface)):
+        m = _HOOK_ADD.match(part)
+        if m:
+            out.append((part, part[:m.start(2)] + "-C" + m.group(3) + part[m.end():]))
+    return out
 
 
 def drop_nat_cmd(cidr: str) -> str:

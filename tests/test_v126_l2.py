@@ -534,5 +534,130 @@ class RestartRollbackTest(unittest.TestCase):
         self.assertEqual(seen[0][:3], ["nsenter", "-t", "222"])
 
 
+class SaveConfigTest(unittest.TestCase):
+    """Л4.01: сервер на хосте с «SaveConfig = true» при каждой остановке переписывал конфиг тем, что работает, —
+    пропадали выключенные клиенты, I1 и смена порта. Панель убирает строку, когда пишет конфиг, и говорит об этом."""
+    CONF = ("[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = 10.8.1.1/24\n"
+            "ListenPort = 51820\nSaveConfig = true\n")
+
+    def write(self, kind):
+        from unittest import mock
+        from app import awgserver, users
+
+        class T:
+            conf_path, clients_table_path = "/c/awg0.conf", "/c/clientsTable"
+
+            def __init__(self):
+                self.kind = kind
+                self.files = {"/c/awg0.conf": SaveConfigTest.CONF}
+
+            def read_file(self, p):
+                return self.files.get(p)
+
+            def write_file(self, p, text, mode=0o600):
+                self.files[p] = text
+
+            def restart(self):
+                pass
+
+            def stays_up(self):
+                return True
+        t = T()
+        sm = users.ServerManager.__new__(users.ServerManager)
+        sm.e = mock.Mock()
+        sm._write(t, awgserver.parse(self.CONF), None, restart=True)
+        return t.files["/c/awg0.conf"], [c.args[1].key for c in sm.e.event.call_args_list]
+
+    def test_host_drops_it(self):
+        conf, events = self.write("host")
+        self.assertNotIn("SaveConfig", conf)
+        self.assertIn("ListenPort = 51820", conf)
+        self.assertEqual(events, ["ev.saveconfig_off"])
+
+    def test_container_left_as_is(self):
+        conf, events = self.write("container")
+        self.assertIn("SaveConfig = true", conf)
+        self.assertEqual(events, [])
+
+    def test_false_kept_and_restore_drops_it(self):
+        from app import awgserver
+        sc = awgserver.parse(self.CONF.replace("true", "false"))
+        self.assertFalse(awgserver.drop_save_config(sc))
+        src = read("app", "api", "backup.py")
+        self.assertIn('if t.kind == "host" and awgserver.drop_save_config(sc):', src)
+        self.assertLess(src.index("awgserver.drop_save_config(sc)"), src.index("t.write_file(t.conf_path, sc.render())"))
+
+
+class HostNatAfterFlushTest(unittest.TestCase):
+    """Л1.05: после сброса всех правил на хосте (служба nftables, `nft flush ruleset`) панель возвращала свою таблицу, а
+    NAT сервера AWG из его PostUp — нет: «Напрямую» не работало у всех клиентов, пока сервер не перезапустят."""
+
+    def test_rules_from_post_up(self):
+        from app import awgserver
+        up, _ = awgserver.nat_hooks("10.8.1.0/24")
+        rules = awgserver.hook_rules(awgserver.parse(f"[Interface]\nPostUp = {up}\n"), "awg0")
+        self.assertEqual([c for _, c in rules], [
+            "iptables -C FORWARD -i awg0 -j ACCEPT",
+            "iptables -C FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+            "iptables -t nat -C POSTROUTING -s 10.8.1.0/24 -o $(ip -4 route show default | awk '{print $5; exit}') "
+            "-j MASQUERADE"])                       # «;» внутри awk в подстановке — не граница команды
+        foreign = ("iptables -I FORWARD 1 -i %i -j ACCEPT && /usr/sbin/iptables -t nat -A POSTROUTING -o eth0 -j "
+                   "MASQUERADE; sysctl -w net.ipv4.ip_forward=1; echo 'a;b'")
+        rules = awgserver.hook_rules(awgserver.parse(f"[Interface]\nPostUp = {foreign}\n"), "awg0")
+        self.assertEqual(rules, [("iptables -I FORWARD 1 -i awg0 -j ACCEPT", "iptables -C FORWARD -i awg0 -j ACCEPT"),
+                                 ("/usr/sbin/iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE",
+                                  "/usr/sbin/iptables -t nat -C POSTROUTING -o eth0 -j MASQUERADE")])
+
+    def test_missing_rules_are_put_back_once(self):
+        from unittest import mock
+        from app import awgserver
+        from app.engine import Engine
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        b = os.path.join(d, "bin")
+        os.makedirs(b)
+        # iptables: правила — строками в файле; -C есть ли, -A/-I добавить; ip — для подстановки адреса WAN
+        with open(os.path.join(b, "iptables"), "w") as f:
+            f.write('#!/usr/bin/env bash\nr=$(echo " $* " | sed -E "s/ -(A|I|C) / X /; s/ X ([A-Z]+) [0-9]+ / X \\1 /")\n'
+                    f'case " $* " in *" -C "*) grep -qxF "$r" "{d}/rules"; exit $? ;; esac\n'
+                    f'echo "$r" >> "{d}/rules"\n')
+        with open(os.path.join(b, "ip"), "w") as f:
+            f.write("#!/bin/sh\necho 'default via 192.0.2.1 dev eth0 proto static'\n")
+        for n in ("iptables", "ip"):
+            os.chmod(os.path.join(b, n), 0o755)
+        up, _ = awgserver.nat_hooks("10.8.1.0/24")
+
+        class T:
+            kind, iface, conf_path = "host", "awg0", "/etc/amnezia/amneziawg/awg0.conf"
+
+            def read_file(self, p):
+                return f"[Interface]\nAddress = 10.8.1.1/24\nPostUp = {up}\n"
+
+            def native(self, cmd, **kw):
+                return subprocess.run(cmd, capture_output=True, text=True,
+                                      env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}"})
+        e = Engine.__new__(Engine)
+        e.event = mock.Mock()
+        e._host_nat_back(T())
+        with open(os.path.join(d, "rules")) as f:
+            rules = f.read()
+        self.assertIn(" -t nat X POSTROUTING -s 10.8.1.0/24 -o eth0 -j MASQUERADE ", rules)
+        self.assertEqual(rules.count("\n"), 3)
+        self.assertEqual(e.event.call_args.args[1].key, "ev.host_nat_back")
+        self.assertEqual(e.event.call_args.args[1].p, {"n": 3})
+        e.event.reset_mock()
+        e._host_nat_back(T())                                         # всё на месте — ничего не добавляет
+        with open(os.path.join(d, "rules")) as f:
+            self.assertEqual(f.read(), rules)
+        e.event.assert_not_called()
+
+    def test_only_after_a_flush_on_the_host(self):
+        src = read("app", "engine", "__init__.py")
+        a = src.index("flushed = not present and bool(self.applied_hash)")
+        call = src.index('if flushed and t.kind == "host":\n                    self._host_nat_back(t)')
+        self.assertLess(src.index('t.ns(["nft", "-f", path], timeout=60)', a), call)      # после удачного применения
+        self.assertLess(call, src.index("self._save_hold(t, st)", call))
+
+
 if __name__ == "__main__":
     unittest.main()
