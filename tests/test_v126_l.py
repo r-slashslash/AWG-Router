@@ -1341,7 +1341,7 @@ class SniTargetsTest(unittest.TestCase):
 
 
 # ------------------------------------------------- тесты области: DNS на сервере и «фильтр по DNS»
-from app import dnsaddr, dnsproxy  # noqa: E402
+from app import dnsaddr  # noqa: E402
 from tests.test_v115 import a_reply, q_msg  # noqa: E402
 
 
