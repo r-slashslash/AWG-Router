@@ -242,9 +242,6 @@ class ServerSettingsTest(unittest.TestCase):
         self.assertEqual(r["confirm"]["to"], B)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class FakeHost:
     """Сеть хоста для адресов: какие IPv4 на интерфейсах, что добавлено и убрано, что отвечают проверки."""
@@ -1842,3 +1839,7 @@ class AuditFixesTest(unittest.TestCase):
         out = asyncio.run(p.forward(q, dnsproxy.parse_query(q), 0, False))
         self.assertEqual(struct.unpack("!H", out[6:8])[0], 1)
         self.assertEqual(asked, [("udp", "192.0.2.1"), ("udp", "1.1.1.1"), ("tcp", "1.1.1.1")])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -70,9 +70,6 @@ class EngineSettleTest(unittest.TestCase):
         self.assertEqual(e.phase(), "server_restart")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 # ------------------------------------------------------------------ Telegram: «Включить бот» — главный выключатель
 from app import notify, tgbot  # noqa: E402
@@ -564,3 +561,7 @@ class AuditGroupOneTest(unittest.TestCase):
         for bad in ("99999", "65536", "35-25", "25-65536", "abc"):
             with self.assertRaises(users.UserError, msg=bad):
                 users.check_keepalive(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

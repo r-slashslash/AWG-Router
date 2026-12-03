@@ -131,15 +131,22 @@ class PanelScriptsTest(unittest.TestCase):
         return names
 
     def test_top_level_names_unique(self):
-        seen, dup = {}, []
-        # theme.js и qrcode.js — тоже обычные <script> панели в одном глобальном окружении (глубокая проверка 1.23.0)
-        for p in panel_js.files() + [os.path.join(ROOT, "app", "static", f) for f in ("i18n.js", "theme.js", "qrcode.js")]:
-            for n in self.top_names(read(os.path.relpath(p, ROOT))):
-                if n in seen:
-                    dup.append(f"{n}: {seen[n]}, {os.path.basename(p)}")
-                seen.setdefault(n, os.path.basename(p))
-        self.assertEqual(dup, [])
-        self.assertIn("clientsShown", seen)          # имя после запятой («let a = …, b = …») тоже видно
+        # все обычные <script> одной страницы — одно глобальное окружение (theme.js и qrcode.js тоже, глубокая проверка
+        # 1.23.0); набор каждой страницы — по её тегам: и личная страница клиента (Л9.07) — повтор имени в share.js
+        # оставлял её пустой
+        for page, pre in (("index.html", "static/"), ("share.html", "/s/assets/")):
+            seen, dup = {}, []
+            for f in re.findall(r'<script src="' + re.escape(pre) + r'([\w/.-]+\.js)"', read("app", "static", page)):
+                for n in self.top_names(read("app", "static", *f.split("/"))):
+                    if n in seen:
+                        dup.append(f"{n}: {seen[n]}, {f}")
+                    seen.setdefault(n, f)
+            self.assertEqual(dup, [], page)
+            self.assertIn("I18N", seen, page)
+            if page == "index.html":
+                self.assertIn("clientsShown", seen)      # имя после запятой («let a = …, b = …») тоже видно
+            else:
+                self.assertIn("drawQr", seen)
 
 
 class ExitReferencesTest(unittest.TestCase):
@@ -371,11 +378,11 @@ class ProjectRulesTest(unittest.TestCase):
 
     TEXT = (".py", ".js", ".css", ".html", ".md", ".sh", ".yml", ".yaml", ".txt", ".json")
 
-    def files(self):
+    def files(self, extra: tuple = ()):
         for d, dirs, names in os.walk(ROOT):
             dirs[:] = [x for x in dirs if x not in (".git", "__pycache__", "node_modules", ".ruff_cache", "data")]
             for n in names:
-                if n.endswith(self.TEXT):
+                if n.endswith(self.TEXT + extra):
                     yield os.path.join(d, n)
 
     def test_no_ai_attribution(self):
@@ -383,11 +390,26 @@ class ProjectRulesTest(unittest.TestCase):
         (сами строки здесь собраны из частей, чтобы тест не находил себя)."""
         bad = re.compile("co-" + "authored-by|generated " + "with", re.I)
         found = []
-        for path in self.files():
+        # и файлы без расширения из TEXT: Dockerfile, ruff.toml, eslint.config.mjs, манифест (проверка Л, мелочь)
+        for path in self.files(("Dockerfile", ".toml", ".mjs", ".webmanifest", ".nft", ".conf")):
             with open(path, encoding="utf-8", errors="replace") as f:
                 if bad.search(f.read()):
                     found.append(os.path.relpath(path, ROOT))
         self.assertEqual(found, [])
+
+    def test_unittest_main_is_last(self):
+        """Л3.04: `unittest.main()` посреди файла — запуск файла (python3 tests/test_x.py) находил только классы выше
+        этой строки и молча пропускал остальные, отвечая «OK»."""
+        import ast
+        bad = []
+        for n in sorted(os.listdir(os.path.join(ROOT, "tests"))):
+            if not (n.startswith("test_") and n.endswith(".py")):
+                continue
+            body = ast.parse(read("tests", n)).body
+            mains = [i for i, x in enumerate(body) if isinstance(x, ast.If) and "__main__" in ast.unparse(x.test)]
+            if mains and mains != [len(body) - 1]:
+                bad.append(n)
+        self.assertEqual(bad, [])
 
     def test_actions_pinned_by_sha(self):
         """Каждый uses: в workflow закреплён SHA из 40 знаков с комментарием # vN (Dependabot обновляет сам)."""
@@ -451,6 +473,10 @@ class ProjectRulesTest(unittest.TestCase):
             re.compile(r"\b(?:fetch|EventSource|WebSocket|importScripts|import)\s*\(\s*[`\"'](?:https?|wss?):", re.I),
             re.compile(r"\bfrom\s+[\"'](?:https?:)?//", re.I),
             re.compile(r"\.src\s*=\s*[`\"'](?:https?:)?//", re.I),
+            # и адрес без схемы («//cdn…» — тот же сайт по https), и способы запроса, которые выше не видны (Л9.01)
+            re.compile(r"\b(?:fetch|EventSource|WebSocket|importScripts|import)\s*\(\s*[`\"']//", re.I),
+            re.compile(r"\bsendBeacon\s*\(|\bXMLHttpRequest\b|\bsrcset\s*=", re.I),
+            re.compile(r"<form[^>]*\saction=[\"']?(?:https?:)?//", re.I),
         ]
         found = []
         for d, _, names in os.walk(static):
@@ -464,22 +490,58 @@ class ProjectRulesTest(unittest.TestCase):
                         found.append(f"{n}: {m.group(0)[:80]}")
         self.assertEqual(found, [])
 
+    def test_csp_directives(self):
+        """Второй слой той же защиты — заголовок CSP страниц: каждая директива целиком, а не «есть подстрока» (Л9.01:
+        «script-src 'self' https://cdn…» и «connect-src *» тест пропускал)."""
+        from app import web
+        got = {}
+        for part in web.CSP.split(";"):
+            words = part.split()
+            if words:
+                got[words[0]] = set(words[1:])
+        self.assertEqual(got, {
+            "default-src": {"'self'"}, "script-src": {"'self'"}, "style-src": {"'self'", "'unsafe-inline'"},
+            "img-src": {"'self'", "data:", "blob:"}, "font-src": {"'self'"}, "connect-src": {"'self'"},
+            "object-src": {"'none'"}, "frame-ancestors": {"'none'"}, "base-uri": {"'none'"}, "form-action": {"'self'"}})
+
 
     def test_regex_anchors(self):
         """Проверка ввода регулярным выражением — до конца строки \\Z (или fullmatch), а не $: с match знак $ пропускает
         перевод строки в конце, и «ab\\n» из копии попадал в имена наборов nftables (П14 полной проверки 1.25.0)."""
+        # разбор кода (Л9.03): шаблон и в f-строке, и склейкой, и в переменной модуля, и на другой строке, чем re.…(
+        import ast
+        allowed = {("web.py", "route"),        # маршруты: группы [^/]+ и так берут перевод строки, значение проверяет обработчик
+                   ("dnsaddr.py", "sub")}      # убирает {?dns} в конце; запись потом проверяет _PATH.match
         found = []
-        call = re.compile(r"re\.(?:compile|match|search|fullmatch)\(\s*r?(?:\"([^\"]*)\"|'([^']*)')\s*[,)]")
-        for d, _, names in os.walk(os.path.join(ROOT, "app")):
-            for n in names:
+
+        def text(node, names):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
+                return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                return (text(node.left, names) or "") + (text(node.right, names) or "")
+            if isinstance(node, ast.Name):
+                return names.get(node.id)
+            return None
+        for d, _, files in os.walk(os.path.join(ROOT, "app")):
+            for n in files:
                 if not n.endswith(".py"):
                     continue
-                with open(os.path.join(d, n), encoding="utf-8") as f:
-                    for i, line in enumerate(f, 1):
-                        for m in call.finditer(line):
-                            rx = m.group(1) or m.group(2) or ""
-                            if re.search(r"(?<!\\)\$", rx):
-                                found.append(f"{n}:{i}: {rx[:60]}")
+                tree = ast.parse(read(os.path.relpath(os.path.join(d, n), ROOT)))
+                names = {t.id: v.value for x in tree.body if isinstance(x, ast.Assign)
+                         for t in x.targets if isinstance(t, ast.Name)
+                         for v in [x.value] if isinstance(v, ast.Constant) and isinstance(v.value, str)}
+                for node in ast.walk(tree):
+                    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
+                            and node.func.attr in ("compile", "match", "search", "fullmatch", "sub") and node.args):
+                        continue
+                    rx = text(node.args[0], names) or ""
+                    if re.search(r"(?<!\\)\$", rx):
+                        kind = "sub" if node.func.attr == "sub" else "route" if "+ rx +" in ast.unparse(node) else ""
+                        if (n, kind) not in allowed:
+                            found.append(f"{n}:{node.lineno}: {rx[:60]}")
         self.assertEqual(found, [])
 
     def test_list_id_from_backup_without_newline(self):

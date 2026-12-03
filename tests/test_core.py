@@ -154,9 +154,6 @@ class NftTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 # ------------------------------------------------------------------ сервер
 from app import awgserver  # noqa: E402
@@ -472,3 +469,7 @@ class LimitsTest(unittest.TestCase):
         lim.enforce(e, now=1_000_100)
         self.assertTrue(e.clients[0]["enabled"])            # повторно не отключаем
         self.assertIsNone(e.store.st["limits"]["K"]["auto_off"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -91,8 +91,10 @@ class BotTest(unittest.TestCase):
 
     def test_really_old_still_skipped(self):
         notify.clock_skew = 0
-        self.run_updates(msg("/status", date=int(time.time() - 3600)))
-        self.assertNotIn("sendMessage", self.tg.methods())
+        self.run_updates(msg("/status", date=int(time.time() - 3600)),
+                         msg("/add L606old", uid=2, date=int(time.time() - 3600)))
+        self.assertEqual([m for m in self.tg.methods() if m in self.tg.SENT], [])       # ни ответа (Л6.06)
+        self.assertFalse([c for c in panel.engine.clients if c.get("name") == "L606old"])   # и действия
         self.assertIsNone(self.bot.view()["skew"])
 
     def test_deny_once_in_private_only(self):

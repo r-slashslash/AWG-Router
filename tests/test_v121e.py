@@ -348,6 +348,8 @@ class CspTest(unittest.TestCase):
             self.assertIn("script-src 'self'", csp)
             self.assertIn("frame-ancestors 'none'", csp)
             self.assertNotIn("unsafe-eval", csp)
+            from app import web
+            self.assertEqual(csp, web.CSP)      # директивы самой константы — test_rules.test_csp_directives (Л9.01)
             c.request("GET", panel.BASE + "/api/state")
             r = c.getresponse()
             r.read()

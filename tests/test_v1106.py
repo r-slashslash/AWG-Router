@@ -40,8 +40,9 @@ class FakeResp:
         return False
 
 
-def opener(release=None, branch=None):
-    """urlopen-заглушка: release — куда переадресует /releases/latest, branch — версия в version.py."""
+def opener(release=None, branch=None, api=None):
+    """urlopen-заглушка: release — куда переадресует /releases/latest, branch — версия в version.py, api — tag_name
+    ответа api.github.com (404 — релизов нет; None — не отвечает)."""
     calls = []
 
     def urlopen(req, timeout=None):
@@ -50,6 +51,13 @@ def opener(release=None, branch=None):
             if release is None:
                 raise OSError("unreachable")
             return FakeResp(url=release)
+        if req.full_url == updates.API_URL:
+            if api is None:
+                raise OSError("unreachable")
+            if api == 404:
+                import urllib.error
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return FakeResp(body=json.dumps({"tag_name": api, "body": "x" * 5000}).encode())
         if req.full_url == updates.URL:
             if branch is None:
                 raise OSError("unreachable")
@@ -67,11 +75,31 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertEqual(calls, [("HEAD", updates.RELEASE_URL)])   # version.py не нужен
 
     def test_no_release_falls_back_to_branch(self):
-        # /releases/latest без релизов переадресует на список релизов — версии в адресе нет
+        # /releases/latest без релизов переадресует на список релизов — версии в адресе нет; API отвечает 404
         for release in ("https://github.com/r-slashslash/AWG-Router/releases", None):
-            urlopen, _ = opener(release=release, branch="1.2.3")
+            urlopen, _ = opener(release=release, branch="1.2.3", api=404)
             with mock.patch("urllib.request.urlopen", urlopen):
                 self.assertEqual(updates.latest_version(), "1.2.3")
+
+    def test_github_down_asks_the_api_not_the_branch(self):
+        """Л10.10: github.com не ответил — версия выпуска из api.github.com (как install.sh), а не из ветки main, где
+        может лежать ещё не опубликованный выпуск: «вышла 1.26.0», а «Обновить» ставила прежний."""
+        urlopen, calls = opener(release=None, branch="9.9.9", api="v1.25.0")
+        with mock.patch("urllib.request.urlopen", urlopen):
+            self.assertEqual(updates.latest_version(), "1.25.0")
+        self.assertNotIn(updates.URL, [c[1] for c in calls])
+        # не ответил и API — ошибка, версия у проверки прежняя, ветку не спрашиваем
+        urlopen, calls = opener(release=None, branch="9.9.9", api=None)
+        with mock.patch("urllib.request.urlopen", urlopen):
+            with self.assertRaises(OSError):
+                updates.latest_version()
+        self.assertNotIn(updates.URL, [c[1] for c in calls])
+        uc = updates.UpdateChecker()
+        uc.latest = "1.25.0"
+        with mock.patch("urllib.request.urlopen", urlopen):
+            uc.check()
+        self.assertEqual(uc.latest, "1.25.0")
+        self.assertTrue(uc.error)
 
     def test_other_branch_reads_only_version_py(self):
         urlopen, calls = opener(release="https://github.com/x/y/releases/tag/v9.0.0", branch="2.0.0")

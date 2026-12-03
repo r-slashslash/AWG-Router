@@ -203,7 +203,9 @@ class TraceIpv6Test(unittest.TestCase):
 
         def none(*a, **kw):
             raise socket.gaierror(-2, "nothing")
-        self.assertEqual(self.detail("nothing.example", none), "err.ip_or_domain")
+        # домен, у которого адреса нет (опечатка, DNS не ответил), — так и сказано (Л7.08); не домен — как раньше
+        self.assertEqual(self.detail("nothing.example", none), "err.name_unresolved")
+        self.assertEqual(self.detail("not a domain", none), "err.ip_or_domain")
 
 
 if __name__ == "__main__":

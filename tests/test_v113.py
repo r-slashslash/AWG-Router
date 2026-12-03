@@ -255,7 +255,7 @@ class BotMenuV113Test(unittest.TestCase):
         self.press("sv")
         e = self.tg.last("editMessageCaption")
         self.assertEqual(e["message_id"], mid)
-        self.assertIn("Server", e["caption"])
+        self.assertEqual(e["caption"], "")                  # «Сервер» под картинкой — только кнопки (ВЛ1, 1.26.0)
         self.press("m")
         self.assertEqual(self.tg.last("editMessageCaption")["message_id"], mid)
 

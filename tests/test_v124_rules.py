@@ -143,20 +143,19 @@ class RacctTableTest(unittest.TestCase):
     def test_counters_survive_new_slots(self):
         """Вход: таблица стоит, в наборе есть счётчик; правил стало больше — таблица ставится заново.
         Ожидание: счётчик на месте (иначе учёт по правилам обнулялся бы при каждой новой строке правила)."""
-        name = "awgr_racct"
-        subprocess.run(["nft", "delete", "table", "ip", name], capture_output=True)
-        try:
-            for slots, extra in (([0, D], "add element ip awgr_racct up { 10.8.1.2 . 0x0 counter packets 1 bytes 77 }"),
-                                 ([0, 1, 2, D], "")):
-                with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
-                    f.write(nftgen.racct_ruleset("awg0", slots) + (extra + "\n" if extra else ""))
-                r = subprocess.run(["nft", "-f", f.name], capture_output=True, text=True)
-                os.unlink(f.name)
-                self.assertEqual(r.returncode, 0, r.stderr)
-            out = subprocess.run(["nft", "-j", "list", "table", "ip", name], capture_output=True, text=True).stdout
-            self.assertEqual(nftgen.parse_racct(json.loads(out), "awg0"), {("10.8.1.2", 0): [77, 0]})
-        finally:
-            subprocess.run(["nft", "delete", "table", "ip", name], capture_output=True)
+        # своя сеть (unshare -n): в этой может стоять настоящая таблица awgr_racct панели — тест удалял её (Л3.05)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        files = []
+        for i, (slots, extra) in enumerate((
+                ([0, D], "add element ip awgr_racct up { 10.8.1.2 . 0x0 counter packets 1 bytes 77 }"), ([0, 1, 2, D], ""))):
+            files.append(os.path.join(d, f"{i}.nft"))
+            with open(files[-1], "w") as f:
+                f.write(nftgen.racct_ruleset("awg0", slots) + (extra + "\n" if extra else ""))
+        r = subprocess.run(["unshare", "-n", "sh", "-c", 'nft -f "$1" && nft -f "$2" && nft -j list table ip awgr_racct',
+                            "sh", *files], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(nftgen.parse_racct(json.loads(r.stdout), "awg0"), {("10.8.1.2", 0): [77, 0]})
 
 
 class LabelErrorTest(unittest.TestCase):

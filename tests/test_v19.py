@@ -241,7 +241,8 @@ class BotTest(unittest.TestCase):
 
     def test_old_message_and_offset_saved(self):
         self.run_updates(msg("/status", uid=7, date=int(time.time()) - 3600))
-        self.assertNotIn("sendMessage", self.tg.methods())
+        # ни одного ответа: с 1.24.0 «Состояние» — картинкой, и проверка только sendMessage была слепой (Л6.06)
+        self.assertEqual([m for m in self.tg.methods() if m in self.tg.SENT], [])
         with open(tgbot.STATE) as f:
             self.assertEqual(json.load(f)["offset"], 8)
         self.assertIn("setMyCommands", self.tg.methods())

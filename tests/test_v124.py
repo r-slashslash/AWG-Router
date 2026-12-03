@@ -263,7 +263,7 @@ class BotPictureTest(unittest.TestCase):
         p = self.tg.last("editMessageMedia")
         self.assertNotIn("file", p)
         self.assertEqual(p["media"]["media"], fid)
-        self.assertIn("Server", p["media"]["caption"])
+        self.assertEqual(p["media"]["caption"], "")                 # «Сервер» — без подписи (ВЛ1, 1.26.0)
         self.assertEqual(self.bot._st["pic"], "menu")
         n = self.tg.methods().count("editMessageMedia")
         self.press("cl:0")                                          # дальше — подпись под той же картинкой
@@ -357,9 +357,6 @@ class EditPhotoTest(unittest.TestCase):
         self.assertNotIn("reply_markup", p)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class InstallerPipeTest(unittest.TestCase):
     """install.sh перед перезапуском из скачанной копии дочитывает остаток скрипта из трубы (curl | bash без ошибки
@@ -392,3 +389,7 @@ class InstallerPipeTest(unittest.TestCase):
     def test_pipe_is_drained(self):
         """Вход: bash -c, на входе труба с остатком скрипта (как curl | bash). Ожидание: дочитано, дальше."""
         self.assertEqual(self._run("pipe"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

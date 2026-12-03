@@ -476,9 +476,6 @@ class TelegramTextsTest(unittest.TestCase):
         self.assertEqual(sent, [("server", "kernel_disabled", {"n": 2})])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class FastPathTest(InstallerBase):
     """Модуль установлен, но не загружен (выбран amneziawg-go или отключён после сбоя): «Попробовать снова» и
@@ -585,3 +582,7 @@ class BotEngineLineTest(unittest.TestCase):
         self.assertEqual(notify.ENGINE_EVENTS["ev.kernel_on"], ("server", "kernel_on"))
         info = telegram._bot_host_info()
         self.assertIn("engine", info)
+
+
+if __name__ == "__main__":
+    unittest.main()
