@@ -331,7 +331,7 @@ def snippet(det: dict, host: str) -> str:
     root = det.get("root_in") or WEBROOT
     name = f"[{host}]" if ":" in host else host
     head = (f"# AWG Router: Let's Encrypt validation for the panel address {host}.\n"
-            f"# Only this address and {CHALLENGE}; your sites are not affected.\n")
+            f"# Plain HTTP to this address serves only {CHALLENGE} now; other names and HTTPS are not affected.\n")
     if det.get("kind") == "apache":
         return head + (f"<VirtualHost *:80>\n"
                        f"    ServerName {name}\n"
@@ -599,7 +599,8 @@ def cli(argv: list[str]) -> int:
     print(f"Port 80 is used by {_label(det)}.")
     if det.get("auto"):
         print(f"AWG Router can add its own file {det['file']} so that {det['process']} passes the")
-        print(f"Let's Encrypt validation for {host} to the panel. Nothing else changes:\n")
+        print(f"Let's Encrypt validation for {host} to the panel. Whatever opens at http://{host}/ now stops opening")
+        print("over plain HTTP; other addresses and HTTPS don't change:\n")
         text = snippet(det, host)
     else:
         print(f"It can't be set up automatically: {_en(det.get('reason'))}.")

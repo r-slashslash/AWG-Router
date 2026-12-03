@@ -224,7 +224,8 @@ ok()   { printf '  %s✓%s %s\n' "$G" "$N" "$1"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$1"; }
 die()  { printf '\n%s✗ %s%s\n' "$R" "$1" "$N"; exit 1; }
 
-envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
+# 2>/dev/null: not as root .env is unreadable (0600) — "awg-router info" then says "Run as root" without a grep error first
+envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
 SNI_PORT="$(envget SNI_PROXY_PORT)"   # where the panel's handler for domain rules listens (10443 unless set)
 
 # Reads an answer from the terminal; without a terminal returns the default.
@@ -623,7 +624,9 @@ uninstall() {
   if [ "$drop" = 1 ] && [ "$srv" = container ]; then
     local img; img="$(docker inspect -f '{{.Image}}' "$amn" 2>/dev/null)"
     docker rm -f "$amn" >/dev/null 2>&1 && ok "Container $amn removed"
-    [ -n "$img" ] && docker image rm "$img" >/dev/null 2>&1
+    # -f: a ready image has two names (by digest and the amnezia-awg2 tag), and without -f Docker keeps it. Only our own
+    # container gets here (srv=container), never the AmneziaVPN app's
+    [ -n "$img" ] && docker image rm -f "$img" >/dev/null 2>&1
   elif [ "$drop" = 1 ]; then
     retire_host_server
     remove_host_runtime
@@ -912,12 +915,12 @@ ask_install() { # AmneziaWG not found: offer to install it
   if [ -z "$how" ]; then
     if [ "${REPLACE_HOST:-0}" = 1 ]; then    # nothing is changed until the answer
       choose "Where should the new AmneziaWG server go?" \
-             "In a Docker container — like AmneziaVPN, the app will see it too (recommended)" \
+             "In a Docker container — the AmneziaVPN app can manage it too (recommended)" \
              "Directly on the host — a systemd service" \
              "Cancel: keep the old server and exit"
     else
       choose "AmneziaWG was not found on this server. Install it?" \
-             "Yes, in a Docker container — like AmneziaVPN, the app will see it too (recommended)" \
+             "Yes, in a Docker container — the AmneziaVPN app can manage it too (recommended)" \
              "Yes, directly on the host — a systemd service" \
              "No, exit"
     fi
@@ -1000,7 +1003,7 @@ case "$INSTALL_AWG" in
   host)      ok "AmneziaWG will be installed on the host, UDP port $AWG_PORT" ;;
   *) if [ -n "$MOVE_FROM" ]; then ok "The AmneziaWG server will move from container $MOVE_FROM to the host"
      elif [ "$AWG_MODE" = host ]; then ok "AmneziaWG server on the host: $HOSTCONF"
-     else ok "Amnezia container: $AMN"; fi ;;
+     else ok "AmneziaWG server in container: $AMN"; fi ;;
 esac
 
 # ------------------------------------------------------------------ panel access
@@ -1103,10 +1106,12 @@ cur_domain() {
   echo "$d"
 }
 valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$ ]]; }
+# a domain in another alphabet (Cyrillic, Chinese…) is refused too: say how to write it
+DOMAIN_EG="for example panel.example.com; a domain in another alphabet — in its punycode form, xn--…"
 PANEL_DOMAIN="$(cur_domain)"; SET_DOMAIN=0
 if [ "$ACCESS" = public ] && [ -n "${AWGR_DOMAIN+x}" ]; then
   PANEL_DOMAIN="$(echo "$AWGR_DOMAIN" | tr 'A-Z' 'a-z')"; PANEL_DOMAIN="${PANEL_DOMAIN%.}"; SET_DOMAIN=1
-  [ -z "$PANEL_DOMAIN" ] || valid_domain "$PANEL_DOMAIN" || die "AWGR_DOMAIN=$AWGR_DOMAIN is not a domain name (for example panel.example.com)"
+  [ -z "$PANEL_DOMAIN" ] || valid_domain "$PANEL_DOMAIN" || die "AWGR_DOMAIN=$AWGR_DOMAIN is not a domain name ($DOMAIN_EG)"
 elif [ "$ACCESS" = public ] && [ "$ASK_DOMAIN" = 1 ]; then
   printf '\n%sPanel domain%s — only if you have one and it points to this server (an A record).\n' "$B" "$N"
   while true; do
@@ -1118,7 +1123,7 @@ elif [ "$ACCESS" = public ] && [ "$ASK_DOMAIN" = 1 ]; then
     d="$(echo "$REPLY" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"; d="${d%.}"
     [ "$d" = ip ] && d=""
     if [ -z "$d" ] || valid_domain "$d"; then PANEL_DOMAIN="$d"; break; fi
-    echo "  Not a domain name, try again (for example panel.example.com)"
+    echo "  Not a domain name, try again ($DOMAIN_EG)"
   done
   SET_DOMAIN=1
 fi
