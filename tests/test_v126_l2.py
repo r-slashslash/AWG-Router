@@ -1,6 +1,7 @@
 """1.26.0, исправления по проверке Л (этап 2 — «не работает» и «работает хуже») и тесты установщика, обновления,
 сервера AWG и копий: по классу на находку, каждый тест падает без своего исправления.
 python3 -m unittest tests.test_v126_l2"""
+import json
 import os
 import shutil
 import subprocess
@@ -837,7 +838,10 @@ class _NowThread:
 
 class BeyondTunnelTest(unittest.TestCase):
     """Л3.11: выход AWG «на связи» (рукопожатия идут), а трафик за ним не проходит — резерв не включался никогда. Теперь раз
-    в минуту — проверка за туннелем (с меткой выхода), три неудачи подряд — выход лежит, событие; одна удача — снова."""
+    в минуту — проверка за туннелем (с меткой выхода), три неудачи подряд — выход лежит, событие; одна удача — снова.
+    Считается это только у выхода, за которым интернет хоть раз отвечал (решение владельца 2026-12-03): здесь выход уже
+    такой, выходы без интернета — BeyondNeverSeenTest."""
+    seen = True
 
     def setUp(self):
         import json as _json
@@ -856,7 +860,12 @@ class BeyondTunnelTest(unittest.TestCase):
         self.r = UpRT(4, "h", "k")
         self.r.started = 100
         e.rt["u1"] = self.r
-        self.st = {"upstreams": [{"id": "u1", "name": "NL", "enabled": True}]}
+        self.st = {"upstreams": [{"id": "u1", "name": "NL", "enabled": True, "config": "CONF-1"}]}
+        self.seen_file = os.path.join(tempfile.mkdtemp(prefix="beyond-"), "beyond-seen.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(self.seen_file), True)
+        if self.seen:
+            with open(self.seen_file, "w") as f:
+                _json.dump({"u1": tunnels._sha("CONF-1")}, f)
         self.answers, self.probes = [], []
         self.now = 1000.0
         hs = lambda: int(self.now - 20)
@@ -870,7 +879,8 @@ class BeyondTunnelTest(unittest.TestCase):
         self.t = mock.Mock(ns=ns)
         for p in (mock.patch.object(config, "DRY_RUN", False),
                   mock.patch.object(tunnels.threading, "Thread", _NowThread),
-                  mock.patch.object(tunnels.time, "time", lambda: self.now)):
+                  mock.patch.object(tunnels.time, "time", lambda: self.now),
+                  mock.patch.object(tunnels, "BEYOND_SEEN", self.seen_file)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -938,6 +948,76 @@ class BeyondTunnelTest(unittest.TestCase):
         self.assertEqual(notify.STATE_PAIRS["exit_no_traffic"], notify.STATE_PAIRS["exit_up"])
         kb = tgbot.notify_buttons("exit_no_traffic", {"uid": "u1", "name": "NL"}, "ru")
         self.assertEqual(kb["inline_keyboard"][0][0]["callback_data"], "pr:u1")
+
+
+class BeyondNeverSeenTest(BeyondTunnelTest):
+    """Л3.11, решение владельца 2026-12-03 (вариант 2): выход, за которым интернет ещё ни разу не отвечал (выход в сеть
+    офиса или дома, где интернета нет по замыслу), неудачами проверки не кладётся — работает по рукопожатию, как до 1.26.0.
+    Первая удача — панель запоминает выход (data/beyond-seen.json, переживает перезапуск); новый конфиг — заново."""
+    seen = False
+
+    def _fails(self, start, n):
+        for i in range(n):
+            self.assertTrue(self.step(start + 60 * i, False)["healthy"], i)
+
+    def test_three_failures_in_a_row_mean_down(self):
+        self._fails(1000, 6)                                        # без интернета по замыслу — не лежит
+        self.assertEqual(self.e.events, [])
+        self.assertEqual(len(self.probes), 6)                       # а проверка идёт: интернет может появиться
+        self.assertEqual(self.e.triggers, [])                       # и лишних проходов нет
+        self.assertFalse(os.path.exists(self.seen_file))
+
+    def test_success_resets_the_count(self):
+        self.step(1000, False)
+        self.step(1060, False)
+        self.step(1120, True)                                       # интернет ответил — запомнен
+        with open(self.seen_file) as f:
+            self.assertEqual(json.load(f), {"u1": self.tunnels._sha("CONF-1")})
+        self.step(1180, False)
+        self.step(1240, False)
+        self.assertTrue(self.step(1241)["healthy"])
+        self.step(1300, False)                                      # третья подряд после удачи — лежит
+        self.assertFalse(self.step(1301)["healthy"])
+        self.assertEqual(self.e.events, ["ev.upstream_no_traffic"])
+
+    def test_restarted_tunnel_starts_afresh(self):
+        self.step(1000, True)
+        self._fails(1060, 2)
+        self.step(1180, False)
+        self.assertFalse(self.step(1181)["healthy"])
+        self.r.started = 1200
+        self.assertTrue(self.step(1201, True)["healthy"])
+
+    def test_remembered_across_panel_restart(self):
+        self.step(1000, True)
+        self.e.__dict__.pop("_beyond_ok")                           # новый процесс панели — читает файл
+        self.e._beyond_res = {}
+        self._fails(1060, 2)
+        self.step(1180, False)
+        self.assertFalse(self.step(1181)["healthy"])
+
+    def test_new_config_learns_again(self):
+        self.step(1000, True)
+        self.st["upstreams"][0]["config"] = "CONF-2"                # выход переделали (другой сервер)
+        self._fails(1060, 5)
+        self.assertEqual(self.e.events, [])
+        self.step(1360, True)
+        with open(self.seen_file) as f:
+            self.assertEqual(json.load(f), {"u1": self.tunnels._sha("CONF-2")})
+
+    def test_deleted_exits_are_forgotten(self):
+        from unittest import mock
+        with open(self.seen_file, "w") as f:
+            json.dump({"gone": "x", "other": "y"}, f)
+        self.e.store = mock.Mock(snapshot=lambda: {"upstreams": [{"id": "u1"}, {"id": "other"}]})
+        self.step(1000, True)
+        with open(self.seen_file) as f:
+            self.assertEqual(set(json.load(f)), {"u1", "other"})
+
+    def test_demo_never_counts(self):
+        from unittest import mock
+        with mock.patch.object(self.config, "DRY_RUN", True):
+            self.assertEqual(self.e._beyond(self.t, "u1", self.r, 1000, "h"), 0)
 
 
 class BeyondProbeTest(unittest.TestCase):
@@ -1218,7 +1298,7 @@ class HungIpTest(unittest.TestCase):
         e.rt = {"a": awg, "s": sk}
         kinds = {"a": "awg", "s": "socks5"}
         e.parsed = lambda u: mock.Mock(kind=kinds[u["id"]], rekey_after=120, socks={"host": "198.51.100.9"})
-        e._beyond = lambda t, uid, r, now: 0
+        e._beyond = lambda t, uid, r, now, *a: 0
         e._socks_udp = lambda t, uid, r, now: None
         now = time.time()
         e._socks_res["s"] = {"ok": True, "ms": 5, "at": now, "error": None}
