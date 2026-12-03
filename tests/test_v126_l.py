@@ -1607,5 +1607,231 @@ class ConnectionDropsTest(unittest.TestCase):
             self.assertEqual(_json.loads(t.ns.call_args.kwargs["input"])["quic"], want)
 
 
+# ------------------------------------------------- тесты области: выходы и запросы панели через выход
+from app import probe, tgreq  # noqa: E402
+
+
+class _FakeSock:
+    """socket.socket, который записывает метку, адрес отправителя и соединение (Л3.01, Л3.07, Л3.02)."""
+    log: list = []
+
+    def __init__(self, *a, **kw):
+        self.opts, self.bound, self.peer, self.sent = [], None, None, b""
+
+    def setsockopt(self, level, opt, value):
+        self.opts.append((level, opt, value))
+        _FakeSock.log.append(("opt", opt, value))
+
+    def bind(self, addr):
+        self.bound = addr
+        _FakeSock.log.append(("bind", addr))
+
+    def connect(self, addr):
+        self.peer = addr
+        _FakeSock.log.append(("connect", addr))
+
+    def settimeout(self, t):
+        pass
+
+    def send(self, b):
+        self.sent = b
+        return len(b)
+
+    def recv(self, n):                                   # ответ DNS на присланный запрос: одна запись A
+        import struct
+        q = self.sent
+        return q[:2] + struct.pack(">HHHHH", 0x8180, 1, 1, 0, 0) + q[12:] + b"\xc0\x0c" + \
+            struct.pack(">HHIH", 1, 1, 60, 4) + bytes([149, 154, 167, 220])
+
+    def close(self):
+        pass
+
+
+class PanelRequestsViaExitTest(unittest.TestCase):
+    """Л3.01: запросы самой панели через выход (бот Telegram, скачивание списков, проверка имени) — с меткой выхода на
+    каждом сокете, имя ищется тоже через выход (а не резолвером сервера), оборванный ответ — ошибка, а не целый
+    список."""
+
+    def setUp(self):
+        _FakeSock.log = []
+        p = mock.patch.object(tgreq.socket, "socket", _FakeSock)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_name_through_the_exit(self):
+        with mock.patch.object(tgreq.socket, "getaddrinfo", side_effect=AssertionError("резолвер сервера")):
+            self.assertEqual(tgreq.resolve("api.telegram.org", 0x2001), ["149.154.167.220"])
+        self.assertIn(("opt", tgreq.SO_MARK, 0x2001), _FakeSock.log)
+        self.assertIn(("connect", ("1.1.1.1", 53)), _FakeSock.log)
+        with mock.patch.object(tgreq.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("149.154.167.221", 443))]):
+            self.assertEqual(tgreq.resolve("api.telegram.org", 0), ["149.154.167.221"])     # напрямую — как раньше
+
+    def test_every_socket_marked(self):
+        for mark in (0x2001, 0x2101):
+            s = tgreq._sock(mark, 1)
+            self.assertEqual(s.opts, [(tgreq.socket.SOL_SOCKET, tgreq.SO_MARK, mark)])
+        self.assertEqual(tgreq._sock(0, 1).opts, [])
+
+    def test_cut_short_answer_is_an_error(self):
+        class Resp:
+            status = 200
+
+            def __init__(self, n):
+                self.n = n
+
+            def read(self, *a):
+                return b"x" * self.n
+
+            def getheader(self, k, d=None):
+                return {"Content-Length": "100"}.get(k, d)
+
+        class Conn:
+            n = 50
+
+            def __init__(self, *a, **kw):
+                pass
+
+            def request(self, *a, **kw):
+                pass
+
+            def getresponse(self):
+                return Resp(Conn.n)
+
+            def close(self):
+                pass
+        with mock.patch.object(tgreq, "MarkedHTTPS", Conn):
+            with self.assertRaises(OSError):
+                tgreq.request(0x2001, "https://example.org/list.txt", None, "", 5, method="GET")
+            Conn.n = 100
+            self.assertEqual(tgreq.request(0x2001, "https://example.org/list.txt", None, "", 5, method="GET")[0], 200)
+
+
+class ExitProbeSocketTest(unittest.TestCase):
+    """Л3.02, Л3.07: «Проверить» у выхода — с меткой выхода (иначе показан адрес самого сервера); проверка адреса (--src)
+    — с сокетом, привязанным к этому адресу."""
+
+    def test_mark_and_source(self):
+        _FakeSock.log = []
+        with mock.patch.object(probe.socket, "socket", _FakeSock), \
+                mock.patch.object(probe.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("1.1.1.1", 443))]), \
+                mock.patch.object(probe, "MARK", 0x2001), mock.patch.object(probe, "SRC", "198.51.100.7"):
+            s, addr = probe.sock("1.1.1.1", 443)
+        self.assertEqual(s.opts, [(probe.socket.SOL_SOCKET, probe.SO_MARK, 0x2001)])
+        self.assertEqual(s.bound, ("198.51.100.7", 0))
+        self.assertLess(_FakeSock.log.index(("bind", ("198.51.100.7", 0))), _FakeSock.log.index(("connect", addr)))
+
+
+class ExitHealthTest(unittest.TestCase):
+    """Л3.07: здоровье выходов. AWG — «работает», пока рукопожатие моложе rekey_after + 70 с (между сменами ключей
+    здоровый выход не моргает на резерв); SOCKS5 сразу после запуска — «подключается» (блок), а не «не отвечает»
+    (резерв, с «Напрямую» — мимо выхода); проверка SOCKS5 — из сети сервера AWG и с меткой адреса «Подключаться с
+    адреса», как сам hev."""
+
+    def awg_state(self, age):
+        from tests.test_v121f import StartingExitTest
+        e, st, r = StartingExitTest.eng(self, "up", True)
+        e._fake, e.event = None, lambda *a, **kw: None
+        e.parsed = lambda u: mock.Mock(kind="awg", rekey_after=120)
+        hs = int(time.time() - age)
+        t = mock.Mock()
+        t.ns.return_value = mock.Mock(returncode=0, stdout=f"PRIV\tPUB\t0\toff\n"
+                                                         f"PEER\t(none)\t198.51.100.1:51820\t0.0.0.0/0\t{hs}\t1\t1\toff\n")
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._update_health(t, st)
+        return e.health["u1"]["state"]
+
+    def test_awg_threshold(self):
+        self.assertEqual(self.awg_state(150), "up")                  # 120 < 150 < 190
+        self.assertNotEqual(self.awg_state(200), "up")
+
+    def socks_engine(self):
+        e = Engine.__new__(Engine)
+        e.health, e._socks_res, e._socks_busy, e._parsed = {}, {}, set(), {}
+        e.events, e.trigger = [], lambda: None
+        e.event = lambda level, msg: e.events.append((level, msg.key))
+        u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
+        r = UpRT(3, "h", "k")
+        r.socks_ip, r.mark = "198.51.100.9", 0x2101
+        return e, u, r
+
+    def test_socks_just_started_is_connecting(self):
+        e, u, r = self.socks_engine()
+        e._socks_busy.add("u1")                                       # проверка ещё идёт, ответа нет
+        r.started = time.time()
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._socks_health(None, u, r, time.time(), links={r.iface: {}})
+        self.assertEqual(e.health["u1"]["state"], "connecting")
+
+    def test_socks_check_from_server_network_with_mark(self):
+        e, u, r = self.socks_engine()
+        seen = []
+        t = object()
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(tunnels.threading, "Thread", _NowThread), \
+                mock.patch.object(socks, "check_in", lambda tg, conf, ip: seen.append((tg, conf.get("mark"), ip)) or
+                                  {"ok": True, "ms": 5, "at": time.time(), "error": None}), \
+                mock.patch.object(socks, "check", side_effect=AssertionError("из сети панели")):
+            e._socks_health(t, u, r, time.time(), links={r.iface: {}})
+        self.assertEqual(seen, [(t, 0x2101, "198.51.100.9")])
+
+
+class ExitTunnelMarkTest(unittest.TestCase):
+    """Л3.07: туннель выхода AWG подключается с адреса «Подключаться с адреса» (FwMark в его настройках), и смена этого
+    адреса перезапускает туннель (метка — в отпечатке)."""
+
+    def test_fwmark_in_started_tunnel(self):
+        from app import awgconf
+        from tests.test_v121f import UP
+        e = Engine.__new__(Engine)
+        e.rt, e.event = {}, lambda *a, **kw: None
+        e.exit_engine = lambda: "go"
+        got = []
+        e._setconf = lambda t, ifn, conf: got.append(conf)
+        t = mock.Mock(key="k")
+        t.ns.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        u = {"id": "u1", "num": 1, "name": "NL", "config": UP}
+        with mock.patch.object(config, "DRY_RUN", True):
+            e._start_up(t, "u1", u, awgconf.parse_upstream(UP), "h", mark=0x2101)
+        self.assertTrue(got)
+        self.assertIn("FwMark = 0x2101", got[0])
+
+    def test_new_address_restarts_the_tunnel(self):
+        from tests.test_v121f import ReconcileOrderTest
+        o = ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.reconcile(o.t)
+        o.reconcile(o.t)
+        self.assertEqual([x for x in o.log if x[0] == "tunnel"], [("tunnel", 1)])     # без смены — не перезапуск
+        with mock.patch.object(o.e, "exit_mark", return_value=0x2101):
+            o.reconcile(o.t)
+        self.assertEqual([x for x in o.log if x[0] == "tunnel"], [("tunnel", 1), ("tunnel", 1)])
+
+
+class ExitSmallGuardsTest(unittest.TestCase):
+    """Л3.02 (короткая часть): новый выход без резерва в запросе — резерв «Блок» (решение владельца 2026-11-21), а не
+    «Напрямую»; выход, который падает в первые FLAP_SECS после запуска, — неудачный запуск с паузой, а не перезапуск
+    каждый проход."""
+
+    def test_new_exit_fallback_is_block(self):
+        from tests.test_v122 import Req as R
+        uid = exits.add_upstream(R({"name": "FB", "config": "socks5://198.51.100.30:1080"}))["id"]
+        self.addCleanup(exits.del_upstream, R({"replace": "direct"}), uid)
+        u = next(x for x in panel.store.snapshot()["upstreams"] if x["id"] == uid)
+        self.assertEqual(u["fallback"], "block")
+
+    def test_flap_is_a_failed_start(self):
+        from tests.test_v121f import ReconcileOrderTest
+        o = ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.reconcile(o.t)
+        r = o.e.rt["u1"]
+        r.proc = mock.Mock(poll=lambda: 1)                          # умер через секунду после запуска
+        o.reconcile(o.t)
+        self.assertIn("u1", o.e._up_fail)                            # пауза перед новой попыткой
+        o.reconcile(o.t)
+        self.assertEqual(len([x for x in o.log if x[0] == "tunnel"]), 1)      # в паузе — не перезапуск каждый проход
+
+
 if __name__ == "__main__":
     unittest.main()
