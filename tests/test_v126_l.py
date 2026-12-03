@@ -1466,5 +1466,146 @@ class DomFilterNeedsDnsTest(unittest.TestCase):
             self.assertEqual(e.dom_filter_on({}), on, state)
 
 
+# ------------------------------------------------- тесты области: адреса сервера («Напрямую — адрес»)
+class AddrPathCheckTest(unittest.TestCase):
+    """Л1.04: исходящий адрес «работает» только после проверки своим путём (метка адреса из сети сервера AWG): проверка
+    сокетом, привязанным к адресу, — ещё «проверяется»; своим путём сайт увидел другой адрес — «не работает». Иначе
+    «Напрямую — адрес» уходил бы с основного адреса сервера (Docker без host_ipv4, чужой NAT раньше нашего)."""
+
+    def engine(self, res_bind, res_path):
+        from tests.test_v125 import AuditFixesTest
+        e = AuditFixesTest._engine(self)
+        e.public_v4 = "203.0.113.5"
+        e._wan = lambda: {"dev": "eth0", "gw": "203.0.113.1", "src": "203.0.113.5"}
+        e._host_v4 = lambda: {"203.0.113.5": {"dev": "eth0", "label": "eth0"},
+                              "198.51.100.7": {"dev": "eth0", "label": "eth0:awgr"}}
+        e._addr_probe = lambda ip, k=None: dict(res_path if k else res_bind)
+        e._addr_rec_cache = {"slots": {}, "ours": {}, "ever": [], "last": {}}   # не data/addrs.json других тестов
+        e._addr_save = lambda: None
+        return e
+
+    def two_rounds(self, e):
+        st = {"settings": {"out_hosts": ["198.51.100.7"]}, "upstreams": []}
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._addr_tick(st)
+            first = e.addr_state("198.51.100.7")
+            e._addr_live = {1: {"ip": "198.51.100.7"}}
+            e._addr_rt["198.51.100.7"]["at"] = 0
+            e._addr_tick(st)
+        return first, e.addr_state("198.51.100.7")
+
+    def test_socket_check_alone_is_not_working(self):
+        ok = {"ok": True, "ip": "198.51.100.7", "cc": "DE"}
+        self.assertEqual(self.two_rounds(self.engine(ok, ok)), ("checking", "ok"))
+
+    def test_other_address_by_its_path_is_not_working(self):
+        e = self.engine({"ok": True, "ip": "198.51.100.7", "cc": "DE"}, {"ok": True, "ip": "203.0.113.5", "cc": "DE"})
+        first, second = self.two_rounds(e)
+        self.assertEqual(first, "checking")
+        self.assertEqual(second, "bad")                       # ни разу не работал — убран из системы до «Сохранить»
+        self.assertEqual(getattr(e._addr_rt["198.51.100.7"]["error"], "key", None), "addr.path")
+
+
+class AddrRoutesTest(unittest.TestCase):
+    """Л1.02 (короткая часть): у каждого номера адреса в его таблице — unreachable (адрес пропал — пакеты отбрасываются,
+    а не уходят основной таблицей с адреса системы); «живые» (их Engine.resolve отдаёт как адрес) — только пути, чей
+    маршрут встал."""
+
+    def test_unreachable_and_only_live_paths(self):
+        import subprocess
+        from app.engine import Engine
+        e = Engine.__new__(Engine)
+        e.addr_slots = lambda st: {"198.51.100.7": 1, "198.51.100.8": 2}
+        e._wan = lambda: {"dev": "eth0", "gw": "203.0.113.1", "src": "203.0.113.5"}
+        e._host_v4 = lambda: {"198.51.100.7": {"dev": "eth0"}, "198.51.100.8": {"dev": "eth0"}}
+        e._ip_rules = lambda t: []
+        e.addrs_wake = lambda: None
+        cmds = []
+
+        def ns(cmd, **kw):
+            cmds.append(cmd)
+            bad = cmd[:4] == ["ip", "route", "replace", "default"] and "198.51.100.8" in cmd
+            return subprocess.CompletedProcess(cmd, 2 if bad else 0, "", "RTNETLINK answers: Network is unreachable")
+        t = mock.Mock(kind="host", key="host")
+        t.ns.side_effect = ns
+        e._addr_pass(t, {})
+        for k in (1, 2):
+            self.assertIn(["ip", "route", "replace", "unreachable", "default", "metric", "4096", "table",
+                           str(config.ADDR_TABLE_BASE + k)], cmds, k)
+        self.assertEqual(set(e._addr_live), {1})
+
+
+class AddrQuicAndBalanceRulesetTest(unittest.TestCase):
+    """Л1.03: соединение посредника по правилу «Напрямую — адрес» без пути — отказ, а не адрес сервера (oq_aK);
+    балансировка берёт только запущенные выходы (метка остановленного выхода ушла бы основной таблицей)."""
+
+    def test_proxy_chain_of_address_without_path(self):
+        from app import nftgen
+        A = "198.51.100.7"
+        g = {"rules": [], "default": nftgen.Addr(A, 3), "domain": [(["d"], "direct")]}
+        txt = nftgen.generate("awg0", {}, [], g, {}, 10443, addrs={})
+        self.assertIn("chain oq_a3 {\n\t\treject with tcp reset\n\t}", txt)
+        txt = nftgen.generate("awg0", {}, [], g, {}, 10443, addrs={3: {"ip": A, "dev": "eth0", "gw": "", "nat": "snat"}})
+        self.assertIn(f"chain oq_a3 {{\n\t\tmeta mark set {nftgen.addr_mark(3):#x} accept", txt)
+
+    def test_balance_only_running_exits(self):
+        from app import nftgen
+        S = nftgen.Sticky
+        ups = [{"num": 1, "snat": "10.0.0.2", "mtu": 1280}]                      # выход 2 остановлен
+        txt = nftgen.generate("awg0", {}, ups, {"rules": [], "default": S(1), "domain": [(["d"], "up:x")]}, {}, 10443,
+                              {1, 2})
+        self.assertNotIn("chain ob_u2", txt)
+        self.assertNotIn("chain oqb_u2", txt)
+        self.assertIn("ct mark { 0x2001 } meta mark set ct mark accept", txt)
+        self.assertNotIn("0x2002", txt)
+
+
+class ConnectionDropsTest(unittest.TestCase):
+    """Л1.01: после ручной смены пути проход движка обрывает открытые соединения клиентов, у которых он сменился
+    (ctflush.py в сети сервера AWG, после новых правил): иначе решение QUIC «напрямую», принятое до смены, жило бы и
+    после неё. Смена одних правил по доменам — IP клиента в "quic"."""
+
+    def test_reconcile_runs_ctflush_after_new_rules(self):
+        import copy
+        import json as _json
+        from tests.test_v121f import ReconcileOrderTest
+        from app.engine import routes as routes_mod
+        o = ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        e = o.e
+        o.reconcile(o.t)
+        old = e.store.snapshot()
+        e.clients = [{"ip": "10.8.1.2", "public_key": "k" * 43 + "="}]
+        e.store.mutate(lambda st: st["routing"].update(default="direct"))
+        self.assertTrue(e.note_change(old, copy.deepcopy(e.store.snapshot())))
+        o.t.ns.reset_mock()
+        o.reconcile(o.t)
+        calls = [c for c in o.t.ns.call_args_list]
+        flush = [i for i, c in enumerate(calls) if c.args[0][-1:] == [routes_mod.CTFLUSH]]
+        self.assertEqual(len(flush), 1)
+        nft = [i for i, c in enumerate(calls) if c.args[0][:2] == ["nft", "-f"]]
+        self.assertTrue(nft and nft[0] < flush[0])                   # после новых правил
+        job = _json.loads(calls[flush[0]].kwargs["input"])
+        self.assertEqual(list(job["clients"]), ["10.8.1.2"])
+        o.t.ns.reset_mock()
+        o.reconcile(o.t)                                             # без новой смены — ничего
+        self.assertFalse([c for c in o.t.ns.call_args_list if c.args[0][-1:] == [routes_mod.CTFLUSH]])
+
+    def test_domain_rules_change_marks_quic(self):
+        import json as _json
+        from app.engine import Engine
+        e = Engine.__new__(Engine)
+        e._cidrs = lambda lid: []
+        t = mock.Mock()
+        t.ns.return_value = SimpleNamespace(stdout="0 deleted", stderr="")
+        for old_d, new_d, want in (([[["d"], "up:u1"]], [], ["10.8.1.2"]), ([[["d"], "up:u1"]], [[["d"], "up:u1"]], [])):
+            e._drops = {"10.8.1.2": {"old": {"rules": [], "default": "direct", "drules": old_d},
+                                     "new": {"rules": [], "default": "up:u1", "drules": new_d}}}
+            with mock.patch.object(config, "DRY_RUN", False):
+                e._run_drops(t, {})
+            self.assertEqual(_json.loads(t.ns.call_args.kwargs["input"])["quic"], want)
+
+
 if __name__ == "__main__":
     unittest.main()
