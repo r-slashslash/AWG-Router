@@ -117,7 +117,7 @@ pk=$(api POST users '{"name":"e2e-client"}' | jq_py 'd["public_key"]') || fail "
 ok "client added: $pk"
 srv_box() { # свой контейнер сервера AWG: образ, порт и число клиентов в awg0
   local c=amnezia-awg2
-  docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$c" 2>/dev/null | grep -qx "$DIR/awg-server/data" || return 1
+  docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$c" 2>/dev/null | grep -x "$DIR/awg-server/data" >/dev/null || return 1
   printf '%s %s %s\n' "$(docker inspect -f '{{.Image}}' "$c")" \
     "$(docker inspect -f '{{range $p, $_ := .NetworkSettings.Ports}}{{$p}} {{end}}' "$c" | tr -d ' ')" \
     "$(docker exec "$c" awg show awg0 peers 2>/dev/null | wc -l)"
@@ -156,7 +156,7 @@ if [ -f "$DIR/IMAGES" ]; then
   img=$(docker inspect -f '{{.Image}}' awg-router)
   ref=$(grep -E '^PANEL_IMAGE=' "$DIR/IMAGES" | cut -d= -f2-)
   [ -n "$ref" ] || fail "IMAGES has no PANEL_IMAGE"
-  docker image inspect -f '{{join .RepoDigests " "}}' "$img" | grep -qF "${ref#*@}" || fail "the running panel is not the image from IMAGES ($ref)"
+  docker image inspect -f '{{join .RepoDigests " "}}' "$img" | grep -F "${ref#*@}" >/dev/null || fail "the running panel is not the image from IMAGES ($ref)"
   ok "the running panel is $ref"
 else
   ok "the panel image was built here (the code has no IMAGES)"

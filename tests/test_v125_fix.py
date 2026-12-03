@@ -511,17 +511,22 @@ class InstallerPluginsTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         log = os.path.join(d, "apt.log")
+        # apt-cache — как настоящий, ответ по строкам (Л5.11); apt_has — из install.sh
+        with open(os.path.join(d, "apt-cache"), "w") as f:
+            f.write('#!/usr/bin/env bash\nc="(none)"; [ "$2" = docker-compose ] && c="$CAND"; [ "$2" = "$HAS" ] && c=1.0\n'
+                    'printf "%s:\\n" "$2"; sleep 0.05; printf "  Installed: (none)\\n"; sleep 0.05\n'
+                    'printf "  Candidate: %s\\n" "$c"; sleep 0.05; printf "  Version table:\\n"\n')
+        os.chmod(os.path.join(d, "apt-cache"), 0o755)
         stubs = (f'APT_LOG="{log}"; docker() {{ return 1; }}; die() {{ printf "DIE %s\\n" "$1"; exit 1; }}; '
-                 'apt-cache() { echo "  Candidate: $CAND"; }; '
-                 'apt_has() { [ "$1" = "$HAS" ]; }; '
-                 'apt_install() { echo "E: Unable to fetch some archives for $1" >> "$APT_LOG"; return 1; }\n')
-        r = self._bash("HAS=docker-compose-plugin; CAND=1.29.2-3; " + stubs + block, d)
+                 'apt_install() { echo "E: Unable to fetch some archives for $1" >> "$APT_LOG"; return 1; }\n'
+                 + self.fn("apt_has"))
+        r = self._bash("export HAS=docker-compose-plugin; export CAND=1.29.2-3; " + stubs + block, d)
         self.assertIn("E: Unable to fetch some archives for docker-compose-plugin", r.stdout)
         self.assertIn(f"DIE Failed to install Docker Compose (package docker-compose-plugin), see {log}", r.stdout)
-        r = self._bash("HAS=none; CAND=2.26.1-4; " + stubs + block, d)        # Debian 13: пакет docker-compose
+        r = self._bash("export HAS=none; export CAND=2.26.1-4; " + stubs + block, d)        # Debian 13: пакет docker-compose
         self.assertIn(f"(package docker-compose), see {log}", r.stdout)
         os.remove(log)
-        r = self._bash("HAS=none; CAND=1.29.2-3; " + stubs + block, d)        # Debian 12: только Compose v1
+        r = self._bash("export HAS=none; export CAND=1.29.2-3; " + stubs + block, d)        # Debian 12: только Compose v1
         self.assertIn("DIE Failed to install Docker Compose: the system's repositories have no Compose v2 package",
                       r.stdout)
         self.assertFalse(os.path.exists(log))
@@ -1765,7 +1770,7 @@ class UpgradeImagesCheckTest(unittest.TestCase):
 
     def test_guarded(self):
         text = _read("tests", "e2e", "upgrade.sh")
-        i = text.index('grep -qF "${ref#*@}"')
+        i = text.index('grep -F "${ref#*@}"')
         guard = text.rindex('if [ -f "$DIR/IMAGES" ]; then', 0, i)
         self.assertNotIn("\nfi\n", text[guard:i])
         self.assertIn('[ -n "$ref" ] || fail', text[guard:i])

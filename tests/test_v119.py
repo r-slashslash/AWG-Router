@@ -5,6 +5,7 @@ python3 -m unittest discover tests
 import asyncio
 import json
 import os
+import re
 import random
 import resource
 import select
@@ -990,8 +991,12 @@ class InstallerIfbTest(unittest.TestCase):
         "modprobe": '[ "${IFB:-}" = yes ] || [ -f "$T/extra-$KR" ]',
         "modinfo": "exit 1",
         "uname": 'echo "$KR"',
-        "apt-cache": 'for p in $CANDS; do [ "$2" = "$p" ] && { echo "  Candidate: 1.0"; exit 0; }; done; '
-                     'echo "  Candidate: (none)"',
+        # как настоящий apt-cache: ответ несколькими записями (strace: 6 write на пакет) — ранний выход
+        # читающего убил бы его SIGPIPE (Л5.11: с pipefail «grep -q» почти всегда давал «пакета нет»)
+        "apt-cache": 'c="(none)"; for p in $CANDS; do [ "$2" = "$p" ] && c=1.0; done; '
+                     'printf "%s:\\n" "$2"; sleep 0.05; printf "  Installed: (none)\\n"; sleep 0.05; '
+                     'printf "  Candidate: %s\\n" "$c"; sleep 0.05; printf "  Version table:\\n"; sleep 0.05; '
+                     'printf "     %s 500\\n" "$c"',
         "apt-get": 'echo "apt-get $*" >> "$T/apt.log"; for a in "$@"; do case "$a" in '
                    'linux-modules-extra-$KR) touch "$T/extra-$KR" ;; esac; done',
     }
@@ -1009,7 +1014,7 @@ class InstallerIfbTest(unittest.TestCase):
         self.code = ("ok() { echo \"OK $1\"; }\nwarn() { echo \"WARN $1\"; }\n"
                      f'APT_LOG="{self.tmp}/apt-out.log"\nAPT_UPDATED=0\n'
                      + install_part("apt_update() {", "}") + install_part("apt_install() {", "}")
-                     + install_line("apt_has() {")
+                     + install_part("apt_has() {", "}")
                      + install_part("ifb_ok() {", "else warn \"Kernel module ifb"))
 
     def run_sh(self, **env):
@@ -1040,6 +1045,13 @@ class InstallerIfbTest(unittest.TestCase):
         self.assertIn("WARN Kernel module ifb is not available", r.stdout)
         self.assertEqual(r.returncode, 0)                # установка идёт дальше
         self.assertFalse([a for a in apt if " install " in a])
+
+    def test_no_early_exit_in_pipes(self):
+        """Л5.11: «… | grep -q» при pipefail — ложное «нет», когда пишущий пишет больше одного раза (apt-cache,
+        ufw, docker, gpg); в install.sh так больше не пишется."""
+        with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
+            bad = [ln.strip() for ln in f if not ln.lstrip().startswith("#") and re.search(r"\|\s*grep\s+-\w*q", ln)]
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

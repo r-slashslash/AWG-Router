@@ -98,11 +98,13 @@ rules() {
   fi
 }
 has_rules() { rules >/dev/null; }
-full_rules() { rules | grep -q "chain o_u1 "; }          # правила панели: туннель выхода 1 есть
+full_rules() { rules | grep "chain o_u1 " >/dev/null; }          # правила панели: туннель выхода 1 есть
 hold_rules() { local r; r=$(rules) && ! grep -q "chain o_u1 " <<<"$r" && grep -q "chain o_block" <<<"$r"; }
 # политика «По умолчанию» в правилах сети сервера; direct_now — клиенты идут напрямую (резерв выхода 2)
-p_global() { rules | awk '/chain p_global \{/ {f = 1} f {print} f && /^[[:space:]]*\}[[:space:]]*$/ {exit}'; }
-direct_now() { p_global | grep -q "goto o_direct"; }
+# grep и awk дочитывают до конца: с pipefail ранний выход (grep -q, exit в awk) убивал пишущего SIGPIPE, и ложное
+# «нет» засчитывало «ничего не идёт напрямую», когда шло
+p_global() { rules | awk '/chain p_global \{/ {f = 1} f {print} f && /^[[:space:]]*\}[[:space:]]*$/ {f = 0}'; }
+direct_now() { p_global | grep "goto o_direct" >/dev/null; }
 no_direct_for() { # $1 с: ни разу не «напрямую» (правил нет совсем — тоже не годится)
   local end=$(( $(date +%s) + $1 ))
   while [ "$(date +%s)" -lt "$end" ]; do
@@ -145,7 +147,7 @@ if [ -f "$hold" ] && ! grep -q "chain o_u1 " "$hold" && grep -q "goto o_block" "
 else
   bad "the saved rules don't block the exit without a tunnel"; cp -f "$hold" "$LOGS/" 2>/dev/null
 fi
-if [ -f "$hold" ] && ! awk '/chain p_global \{/ {f = 1} f {print} f && /^[[:space:]]*\}/ {exit}' "$hold" | grep -q "goto o_direct"; then
+if [ -f "$hold" ] && ! awk '/chain p_global \{/ {f = 1} f {print} f && /^[[:space:]]*\}/ {f = 0}' "$hold" | grep "goto o_direct" >/dev/null; then
   ok "and the exit with the fallback Direct is a block too: before the panel nobody knows if it works"
 else
   bad "the saved rules send the clients of the second exit direct"; cp -f "$hold" "$LOGS/" 2>/dev/null
