@@ -389,9 +389,16 @@ class TunnelsMixin:
             raise system.SysError(Msg("sys.socks_start_failed", iface=r.iface, detail=tail))
 
     def _links(self, t: system.Target) -> set[str] | None:
+        """Интерфейсы сети сервера; None — не узнать (демо, `ip` завис): тогда живость туннелей по ним не проверяется.
+        Зависший `ip` (что-то зависло в ядре) обрывал проход каждый раз — здоровье выходов не обновлялось, и умерший
+        выход не уходил на резерв (Л3.06): его зависание — как ошибка чтения."""
         if config.DRY_RUN:
             return None
-        p = t.ns(["ip", "-j", "link", "show"], check=False)
+        try:
+            p = t.ns(["ip", "-j", "link", "show"], check=False, timeout=10)
+        except subprocess.TimeoutExpired:
+            log.warning("ip link show: no answer in 10 s")
+            return None
         try:
             return {x["ifname"] for x in json.loads(p.stdout or "[]")}
         except ValueError:
@@ -506,11 +513,11 @@ class TunnelsMixin:
                     self._awg_each_until = time.time() + AWG_ALL_RETRY
                     dumps = self._dump_each(t, st)
         if socks_on:
-            p = t.ns(["ip", "-j", "-s", "link", "show"], check=False, timeout=10)
             try:
+                p = t.ns(["ip", "-j", "-s", "link", "show"], check=False, timeout=10)
                 links = {x.get("ifname"): x.get("stats64") or {} for x in json.loads(p.stdout or "[]")}
-            except (ValueError, AttributeError):
-                links = None
+            except (ValueError, AttributeError, subprocess.TimeoutExpired):
+                links = None                        # счётчики SOCKS5 — не сейчас; проход идёт дальше (Л3.06)
         return dumps, links
 
     def _dump_each(self, t: system.Target, st: dict) -> dict[str, dict]:
@@ -773,7 +780,7 @@ class TunnelsMixin:
                     st64 = (json.loads(p.stdout or "[]") or [{}])[0].get("stats64") or {}
                 # TUN со стороны ядра: rx — пришло от прокси (к клиентам), tx — ушло в прокси
                 rx, tx = st64.get("rx", {}).get("bytes", 0), st64.get("tx", {}).get("bytes", 0)
-            except (ValueError, IndexError, AttributeError):
+            except (ValueError, IndexError, AttributeError, subprocess.TimeoutExpired):
                 pass
         udp = self._socks_udp(t, uid, r, now) if healthy else None
         state = "up" if healthy else ("connecting" if not res and now - r.started < CONNECTING_SECS else "stale")

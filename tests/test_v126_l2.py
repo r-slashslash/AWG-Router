@@ -1197,5 +1197,45 @@ class DnsEncProbeTest(unittest.TestCase):
         self.assertIn('/certificate/i.test(d.upstream_error)', js)
 
 
+class HungIpTest(unittest.TestCase):
+    """Л3.06: зависший `ip` (что-то зависло в ядре) обрывал каждый проход: здоровье выходов не обновлялось, и умерший
+    выход не уходил на резерв. Теперь это ошибка чтения — здоровье пишется, проход идёт дальше."""
+
+    def test_health_is_written(self):
+        import subprocess
+        from unittest import mock
+        from app import config, socks
+        from app.engine import Engine
+        from app.engine.common import UpRT
+        e = Engine.__new__(Engine)
+        e.health, e.rt, e._parsed, e._fake = {}, {}, {}, None
+        e._socks_res, e._socks_busy = {}, set()
+        e.events, e.trigger = [], lambda: None
+        e.event = lambda level, msg: e.events.append(msg.key)
+        awg, sk = UpRT(1, "h", "k"), UpRT(2, "h", "k")
+        awg.started = sk.started = 0
+        sk.socks_ip, sk.proc = "198.51.100.9", None
+        e.rt = {"a": awg, "s": sk}
+        kinds = {"a": "awg", "s": "socks5"}
+        e.parsed = lambda u: mock.Mock(kind=kinds[u["id"]], rekey_after=120, socks={"host": "198.51.100.9"})
+        e._beyond = lambda t, uid, r, now: 0
+        e._socks_udp = lambda t, uid, r, now: None
+        now = time.time()
+        e._socks_res["s"] = {"ok": True, "ms": 5, "at": now, "error": None}
+
+        def ns(cmd, **kw):
+            if cmd[0] == "ip":
+                raise subprocess.TimeoutExpired(cmd, 10)
+            return mock.Mock(returncode=0, stdout=f"{awg.iface}\tPRIV\tPUB\t0\toff\n{awg.iface}\tPEER\t(none)\t"
+                                                  f"198.51.100.1:51820\t0.0.0.0/0\t{int(now) - 10}\t1\t1\toff\n")
+        t = mock.Mock(ns=ns)
+        st = {"upstreams": [{"id": "a", "name": "A", "enabled": True}, {"id": "s", "name": "S", "enabled": True}]}
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(socks, "CHECK_EVERY", 10 ** 6):
+            e._update_health(t, st)
+            self.assertIsNone(e._links(t))
+        self.assertEqual(e.health["a"]["state"], "up")
+        self.assertEqual(e.health["s"]["state"], "up")
+
+
 if __name__ == "__main__":
     unittest.main()
