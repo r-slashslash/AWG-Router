@@ -523,6 +523,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # (их личные правила), — до учёта трафика, лимитов и запуска туннелей. Сервер в контейнере
                 # приложения AmneziaVPN сам их не ставит, и всё это время клиенты шли бы мимо выходов
                 self._hold_rules(t, st)
+                system.gate_open()          # контейнер приложения запущен панелью: правила в его сети — клиентов пустить (О1)
                 try:
                     self._sync_v6(t)        # IPv6 клиентов — сразу, а не в конце прохода (П11 полной проверки 1.25.0)
                 except Exception:  # noqa: BLE001
@@ -729,6 +730,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                         system.app_autostart_back()     # контейнер приложения AmneziaVPN снова запускается сам (Л10.01)
                     except Exception:  # noqa: BLE001
                         log.exception("restart policy back")
+                    system.gate_open(always=True)       # ворота порта контейнера приложения (О1) — не оставлять
                 t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.DOM_TABLE], check=False)   # «фильтр по DNS» (1.26.0)
                 self._dom_key = None

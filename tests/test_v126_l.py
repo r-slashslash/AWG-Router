@@ -751,19 +751,38 @@ from app import system  # noqa: E402
 
 
 class FakeDocker:
-    """Docker API: контейнеры {имя: {"policy", "running", "status", "finished", "code"}}."""
+    """Docker API: контейнеры {имя: {"policy", "running", "status", "started", "finished", "code", "ports"}} и журнал
+    событий events — [(Id, действие, время в нс)] (`docker stop`/`kill` пишут «kill», падение — нет)."""
 
     def __init__(self, **cs):
-        self.cs, self.calls = cs, []
+        self.cs, self.calls, self.events, self.log_calls = cs, [], [], 0
 
     def get(self, path):
+        if path == "/networks" or path.startswith("/containers/json"):
+            return []
         name = path.split("/")[2]
         c = self.cs.get(name)
         if c is None:
             return None
-        return {"HostConfig": {"RestartPolicy": {"Name": c["policy"], "MaximumRetryCount": c.get("max", 0)}},
+        return {"Id": f"id-{name}",
+                "HostConfig": {"RestartPolicy": {"Name": c["policy"], "MaximumRetryCount": c.get("max", 0)},
+                               "PortBindings": {f"{p}/udp": [{"HostIp": "", "HostPort": str(p)}]
+                                                for p in c.get("ports", ())}},
                 "State": {"Running": c["running"], "Status": c["status"], "FinishedAt": c.get("finished", ""),
-                          "ExitCode": c.get("code", 0)}}
+                          "StartedAt": c.get("started", ""), "ExitCode": c.get("code", 0)}}
+
+    def log(self, path):
+        import json
+        import urllib.parse
+        self.log_calls += 1
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+        cid, since = json.loads(q["filters"][0])["container"][0], int(q["since"][0]) * 10 ** 9
+        return [{"id": i, "Action": a, "timeNano": ns} for i, a, ns in self.events
+                if i == cid and a in json.loads(q["filters"][0])["event"] and ns >= since]
+
+    def stop_by_hand(self, name, at):
+        """`docker stop`: событие «kill» и выход 137 (PID 1 контейнера приложения SIGTERM не слушает)."""
+        self.events.append((f"id-{name}", "kill", int(at * 1e9)))
 
     def api(self, method, path, timeout=10, body=None):
         self.calls.append((method, path, body))
@@ -786,6 +805,8 @@ class AppAutostartTest(unittest.TestCase):
         for p in (mock.patch.object(system, "APP_AUTOSTART", os.path.join(d, "app-autostart.json")),
                   mock.patch.object(system, "docker_get", self.d.get),
                   mock.patch.object(system, "docker_api", self.d.api),
+                  mock.patch.object(system, "docker_log", self.d.log),
+                  mock.patch.dict(system._app_hand, clear=True),
                   mock.patch.dict(system._app_kicked, clear=True)):
             p.start()
             self.addCleanup(p.stop)
@@ -813,24 +834,26 @@ class AppAutostartTest(unittest.TestCase):
         self.assertEqual(self.d.calls[-1][2], {"RestartPolicy": {"Name": "on-failure", "MaximumRetryCount": 5}})
         self.assertFalse(os.path.exists(system.APP_AUTOSTART))
 
-    def stopped(self, before_start: bool, code=0):
+    def stopped(self, by_hand: bool, code=137):
         system.app_autostart_off("amnezia-awg2")
-        t = system.STARTED - 3600 if before_start else system.STARTED + 5
-        self.c.update(running=False, status="exited", code=code,
-                      finished=time.strftime("%Y-%m-%dT%H:%M:%S.000000000Z", time.gmtime(t)))
+        now = time.time()
+        stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".500000000Z"  # noqa: E731
+        self.c.update(running=False, status="exited", code=code, started=stamp(now - 600), finished=stamp(now - 5))
+        if by_hand:
+            self.d.stop_by_hand("amnezia-awg2", now - 15)
 
     def test_started_after_a_reboot(self):
-        self.stopped(before_start=True)
+        self.stopped(by_hand=False, code=143)          # журнал событий Docker после перезагрузки пуст
         self.assertEqual(system.start_app_container(), "amnezia-awg2")
         self.assertTrue(self.c["running"])
 
-    def test_stopped_by_hand_while_the_panel_runs_is_left(self):
+    def test_stopped_by_hand_is_left(self):
         for code in (0, 137, 143):
-            self.stopped(before_start=False, code=code)
+            self.stopped(by_hand=True, code=code)
             self.assertIsNone(system.start_app_container(), code)
 
     def test_crash_while_the_panel_runs_is_restarted_not_too_often(self):
-        self.stopped(before_start=False, code=1)
+        self.stopped(by_hand=False, code=1)
         self.assertEqual(system.start_app_container(), "amnezia-awg2")
         self.c.update(running=False, status="exited")
         self.assertIsNone(system.start_app_container())          # не чаще APP_KICK_EVERY
@@ -881,9 +904,11 @@ class AppAutostartEngineTest(unittest.TestCase):
         o.e.target = o.t
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(o.e, "_drop_hold"), \
                 mock.patch.object(o.e, "_clear_shaping"), mock.patch.object(o.e, "_input_rule"), \
-                mock.patch.object(system, "app_autostart_back") as back:
+                mock.patch.object(system, "app_autostart_back") as back, \
+                mock.patch.object(system, "gate_open") as gate:          # таблица ворот в сети хоста (О1) — не трогать
             o.e.teardown()
         back.assert_called_once()
+        gate.assert_called_once_with(always=True)
 
     def test_installer_puts_it_back(self):
         """install.sh: при удалении панели и перед откатом на выпуск до 1.26.0 — прежняя политика (старая панель

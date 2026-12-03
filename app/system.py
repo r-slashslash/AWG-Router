@@ -828,7 +828,6 @@ def _start_created(name: str) -> str | None:
 # встают в его сеть сразу (событие Docker и проход). Прежняя политика — в этом файле ({"имя": "always"}), её возвращают
 # «Вернуть всё напрямую», удаление панели и откат на выпуск до 1.26.0 (install.sh, app_autostart_back)
 APP_AUTOSTART = os.path.join(config.DATA_DIR, "app-autostart.json")
-STARTED = time.time()                # запуск панели: контейнер, остановленный раньше, — перезагрузка или перезапуск Docker
 _app_kicked: dict[str, float] = {}   # когда панель последний раз запускала контейнер (не чаще APP_KICK_EVERY)
 APP_KICK_EVERY = 30
 
@@ -892,9 +891,10 @@ def app_autostart_back() -> None:
 
 
 def start_app_container() -> str | None:
-    """Контейнер приложения с выключенным панелью автозапуском стоит: запустить, как запустил бы Docker, — если он
-    остановился до запуска этой панели (перезагрузка, перезапуск Docker) или упал (код выхода не 0, 137, 143 — не
-    `docker stop`). Остановленный руками при работающей панели не трогаем. → имя или None."""
+    """Контейнер приложения с выключенным панелью автозапуском стоит: запустить, как запустил бы Docker с автозапуском, —
+    если его не останавливали руками (перезагрузка, перезапуск Docker, падение, нехватка памяти, `kill -9`; Т7).
+    Остановленный командой Docker (`docker stop`, `docker kill`) стоит до перезапуска Docker. Перед запуском — ворота
+    порта (gate_close, О1): клиенты подключатся, когда в его сети уже правила панели. → имя или None."""
     q = urllib.parse.quote
     for name in _app_saved():
         if time.time() - _app_kicked.get(name, 0.0) < APP_KICK_EVERY:
@@ -902,11 +902,10 @@ def start_app_container() -> str | None:
         try:
             info = docker_get(f"/containers/{q(name)}/json")
             st = (info or {}).get("State") or {}
-            if not info or st.get("Running") or st.get("Status") != "exited":
-                continue
-            if _docker_time(st.get("FinishedAt")) >= STARTED - 1 and st.get("ExitCode") in (0, 137, 143):
+            if not info or st.get("Running") or st.get("Status") != "exited" or _stopped_by_hand(info):
                 continue
             _app_kicked[name] = time.time()
+            gate_close(_udp_ports(info))
             docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
         except (SysError, OSError) as e:
             log.warning("container %s: could not start it: %s", name, e)
@@ -914,6 +913,120 @@ def start_app_container() -> str | None:
         log.warning("container %s was stopped (reboot, Docker restart or a crash): started by the panel", name)
         return name
     return None
+
+
+_app_hand: dict[tuple, bool] = {}     # (Id, FinishedAt) → остановлен руками: журнал Docker спрашивается раз на остановку
+
+
+def _docker_ns(s) -> int:
+    """Время Docker («2026-11-19T04:58:02.123456789Z») → наносекунды; непонятно — 0."""
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z", str(s or ""))
+    if not m:
+        return 0
+    sec = _docker_time(m.group(1))         # «0001-01-01…» — не запускался
+    return int(sec) * 10 ** 9 + int((m.group(2) or "0").ljust(9, "0")) if sec > 0 else 0
+
+
+def _stopped_by_hand(info: dict) -> bool:
+    """Последний запуск контейнера кончился командой Docker («kill» в журнале событий после его StartedAt: `docker stop`,
+    `docker kill`, `docker restart`, сама панель). Падение, нехватка памяти и `kill -9` процесса с хоста такой записи не
+    оставляют — по коду выхода их не отличить: и то и другое 137 (Т7). Журнал Docker — в памяти, несколько сотен
+    последних событий, до перезапуска Docker; записи нет или Docker не ответил — «не руками»: поднять, как поднял бы
+    его Docker с автозапуском."""
+    st = info.get("State") or {}
+    cid, start = str(info.get("Id") or ""), _docker_ns(st.get("StartedAt"))
+    key = (cid, st.get("FinishedAt"))
+    if key in _app_hand:
+        return _app_hand[key]
+    if not cid or not start:
+        return False
+    flt = urllib.parse.quote(json.dumps({"container": [cid], "event": ["kill"]}))
+    try:
+        evs = docker_log(f"/events?since={start // 10 ** 9}&until={int(time.time()) + 1}&filters={flt}")
+    except (SysError, OSError) as e:
+        log.info("docker events of %s: %s", cid[:12], e)
+        return False
+    hand = any(int(ev.get("timeNano") or 0) > start for ev in evs)
+    if len(_app_hand) > 64:
+        _app_hand.clear()
+    _app_hand[key] = hand
+    return hand
+
+
+def docker_log(path: str) -> list[dict]:
+    """Прошлые события Docker (GET /events с until — ответ кончается): строки JSON → список."""
+    conn = _UnixHTTP(config.DOCKER_SOCK, 10)
+    try:
+        conn.request("GET", path)
+        r = conn.getresponse()
+        body = r.read(4 * 1024 * 1024)
+        if r.status != 200:
+            raise SysError(f"Docker API /events: HTTP {r.status}")
+    finally:
+        conn.close()
+    out = []
+    for line in body.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            out.append(ev)
+    return out
+
+
+# Ворота (О1): сеть контейнера появляется при его запуске — раньше правила панели в неё не поставить, а сервер в нём
+# поднимается за доли секунды. Пока панель ставит в новую сеть свои правила, входящие подключения VPN к опубликованному
+# порту контейнера на хосте отбрасываются (клиенты повторяют рукопожатие через секунды). Элемент набора живёт GATE_SECS
+# и сам пропадает, если панель упадёт посередине; gate_open снимает таблицу сразу после правил (Engine._hold_rules).
+GATE_TABLE = "awgr_gate"
+GATE_SECS = 30
+_gate = {"on": False}
+
+
+def _udp_ports(info: dict) -> list[int]:
+    out = set()
+    for k, v in ((info.get("HostConfig") or {}).get("PortBindings") or {}).items():
+        if str(k).endswith("/udp"):
+            for b in v or ():
+                p = str((b or {}).get("HostPort") or "")
+                if p.isdigit() and 0 < int(p) < 65536:
+                    out.add(int(p))
+    return sorted(out)
+
+
+def gate_close(ports: list[int]) -> None:
+    if not ports:
+        return
+    els = ", ".join(f"{p} timeout {GATE_SECS}s" for p in ports)
+    text = (f"table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttype inet_service\n\t\tflags timeout\n\t}}\n"
+            f"\tchain pre {{\n\t\ttype filter hook prerouting priority raw; policy accept;\n"
+            f"\t\tudp dport @ports drop\n\t}}\n}}\nadd element inet {GATE_TABLE} ports {{ {els} }}\n")
+    try:
+        run(["nsenter", "-t", "1", "-n", "--", "nft", "-f", "-"], input=text, timeout=15)
+        _gate["on"] = True
+    except (SysError, OSError, subprocess.TimeoutExpired) as e:
+        log.warning("closing the VPN port while the rules go in: %s", e)       # запуск — как без ворот
+
+
+def gate_open(always: bool = False) -> None:
+    """Снять ворота: после правил на новой цели; always — удаление панели и остановка (таблица могла остаться пустой)."""
+    if not (_gate["on"] or always):
+        return
+    _gate["on"] = False
+    try:
+        run(["nsenter", "-t", "1", "-n", "--", "nft", "delete", "table", "inet", GATE_TABLE], check=False, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("opening the VPN port: %s", e)                            # сам откроется через GATE_SECS
+
+
+def app_autostart_forget(name: str) -> None:
+    """Свой контейнер сервера под именем бывшего контейнера приложения (его заменили новым сервером установщика, Т14):
+    запись «это контейнер приложения» ему не нужна — иначе панель запускала бы его остановленным руками, а удаление
+    панели ставило бы ему политику приложения."""
+    saved = _app_saved()
+    if saved.pop(name, None) is not None:
+        _app_save(saved)
 
 
 def find_amnezia_container() -> str | None:

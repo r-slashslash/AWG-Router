@@ -6,7 +6,7 @@ import os
 import threading
 import time
 
-from .. import config, hostnet, kernelmod, system
+from .. import config, hostnet, kernelmod, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
@@ -301,6 +301,11 @@ class ServerMixin:
             return
         try:
             if self._hold_path(t):
+                system.app_autostart_forget(t.name)     # свой контейнер под именем бывшего контейнера приложения (Т14)
+                return
+            if selfupdate.installer_running():
+                # идёт установщик: при возврате ниже 1.26.0 он уже вернул контейнеру автозапуск, а эта панель работает до
+                # конца возврата — выключила бы снова, и на старом выпуске контейнер после перезагрузки не поднялся (Т4)
                 return
             if st["settings"].get("on_stop") == "restore":
                 system.app_autostart_back()

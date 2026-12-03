@@ -197,5 +197,177 @@ class DomTableAfterFlushTest(unittest.TestCase):
         self.assertEqual(len(t.applied()), first + 1)
 
 
+
+# ------------------------------------------------- Т7, О1, Т4, Т14: контейнер приложения AmneziaVPN
+import time  # noqa: E402
+
+from app import config, selfupdate, system  # noqa: E402
+from app.engine import Engine  # noqa: E402
+from tests.test_v126_l import FakeDocker  # noqa: E402
+
+
+class AppFixture(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        self.d = FakeDocker(**{"amnezia-awg2": {"policy": "always", "running": True, "status": "running",
+                                                "ports": (37810,)}})
+        self.runs = []
+        for p in (mock.patch.object(system, "APP_AUTOSTART", os.path.join(d, "app-autostart.json")),
+                  mock.patch.object(system, "docker_get", self.d.get),
+                  mock.patch.object(system, "docker_api", self.api),
+                  mock.patch.object(system, "docker_log", self.d.log),
+                  mock.patch.object(system, "run", self.run_cmd),
+                  mock.patch.dict(system._app_hand, clear=True),
+                  mock.patch.dict(system._app_kicked, clear=True),
+                  mock.patch.dict(system._gate, {"on": False})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.c = self.d.cs["amnezia-awg2"]
+        self.order = []
+        system.app_autostart_off("amnezia-awg2")
+
+    def api(self, method, path, **kw):
+        self.order.append(("docker", path.rsplit("/", 1)[-1]))
+        return self.d.api(method, path, **kw)
+
+    def run_cmd(self, cmd, **kw):
+        self.runs.append((cmd, kw.get("input")))
+        self.order.append(("nft", " ".join(cmd[5:7])))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def exited(self, code=137, hand_at=None):
+        now = time.time()
+        stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".250000000Z"  # noqa: E731
+        self.c.update(running=False, status="exited", code=code, started=stamp(now - 300), finished=stamp(now - 2))
+        if hand_at is not None:
+            self.d.stop_by_hand("amnezia-awg2", now - hand_at)
+
+
+class AppKilledTest(AppFixture):
+    """Т7: контейнер приложения, убитый при работающей панели нехваткой памяти или `kill -9` (код 137, как у
+    `docker stop`), панель не поднимала — VPN не работал ни у кого; Docker с автозапуском поднимал его за 2 с."""
+
+    def test_killed_by_the_system_is_started(self):
+        self.exited(137)                                     # ни «kill» в журнале Docker: OOM, kill -9 с хоста
+        self.assertEqual(system.start_app_container(), "amnezia-awg2")
+
+    def test_stopped_with_docker_is_left(self):
+        self.exited(137, hand_at=12)                         # `docker stop`: «kill» после запуска контейнера
+        self.assertIsNone(system.start_app_container())
+        system._app_kicked.clear()
+        self.assertIsNone(system.start_app_container())
+        self.assertEqual(self.d.log_calls, 1)                # журнал — раз на остановку, не каждый проход
+
+    def test_kill_before_this_run_does_not_count(self):
+        self.exited(137)
+        # «kill» прошлого `docker restart` — в ту же секунду, что запуск, но раньше него (журнал спрашивается с секунды)
+        self.d.events.append(("id-amnezia-awg2", "kill", system._docker_ns(self.c["started"]) - 10 ** 8))
+        self.assertEqual(system.start_app_container(), "amnezia-awg2")
+
+    def test_docker_log_failure_means_start(self):
+        with mock.patch.object(system, "docker_log", side_effect=system.SysError("HTTP 500")):
+            self.exited(137, hand_at=12)
+            self.assertEqual(system.start_app_container(), "amnezia-awg2")
+
+    def test_nanoseconds(self):
+        self.assertEqual(system._docker_ns("2026-11-19T04:58:02.123456789Z") % 10 ** 9, 123456789)
+        self.assertEqual(system._docker_ns("2026-11-19T04:58:02.5Z") % 10 ** 9, 500000000)
+        self.assertEqual(system._docker_ns("0001-01-01T00:00:00Z"), 0)
+        self.assertEqual(system._docker_ns("x"), 0)
+
+
+class AppGateTest(AppFixture):
+    """О1: сеть контейнера появляется при его запуске, правила панели встают в неё через доли секунды — секунды; клиент,
+    подключившийся в это окно, шёл мимо выхода. Панель закрывает его порт на хосте до запуска и открывает после правил."""
+
+    def test_port_closed_before_the_start(self):
+        self.exited(137)
+        self.order.clear()
+        system.start_app_container()
+        self.assertEqual(self.order[:2], [("nft", "nft -f"), ("docker", "start")])
+        cmd, text = self.runs[0]
+        self.assertEqual(cmd[:5], ["nsenter", "-t", "1", "-n", "--"])           # сеть хоста
+        self.assertIn("udp dport @ports drop", text)
+        self.assertIn(f"37810 timeout {system.GATE_SECS}s", text)               # сам откроется, если панель упадёт
+        self.assertIn("priority raw", text)                                      # раньше DNAT Docker
+        system.gate_open()
+        self.assertEqual(self.runs[-1][0][5:], ["nft", "delete", "table", "inet", system.GATE_TABLE])
+        n = len(self.runs)
+        system.gate_open()                                                       # уже открыт — ничего
+        self.assertEqual(len(self.runs), n)
+
+    def test_engine_opens_it_after_the_rules(self):
+        from tests import test_v121f
+        o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        seq = []
+        with mock.patch.object(o.e, "_hold_rules", side_effect=lambda *a: seq.append("rules")), \
+                mock.patch.object(system, "gate_open", side_effect=lambda **k: seq.append(("open", k))):
+            o.reconcile(o.t)
+        self.assertEqual(seq[:2], ["rules", ("open", {})])
+
+    def test_teardown_removes_it(self):
+        src = read("app", "engine", "__init__.py")
+        td = src[src.index("    def teardown("):src.index("\n    def ", src.index("    def teardown(") + 10)]
+        self.assertIn("system.gate_open(always=True)", td)
+
+    @unittest.skipUnless(ROOT_NFT, "nft -c — только от root")
+    def test_kernel_accepts(self):
+        self.exited(137)
+        system.start_app_container()
+        with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
+            f.write(self.runs[0][1])
+        self.addCleanup(os.unlink, f.name)
+        p = subprocess.run(["unshare", "-n", "nft", "-c", "-f", f.name], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
+class AppRollbackTest(unittest.TestCase):
+    """Т4: при возврате ниже 1.26.0 установщик возвращает контейнеру приложения автозапуск, а панель 1.26.0 работает
+    до конца возврата и на ближайшем проходе выключала его снова — на 1.25.0 VPN не поднимался после перезагрузки."""
+
+    def run_it(self, installing, hold=None):
+        e = Engine.__new__(Engine)
+        e.event = mock.Mock()
+        t = mock.Mock(kind="container")
+        t.name = "amnezia-awg2"
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(e, "_hold_path", return_value=hold), \
+                mock.patch.object(selfupdate, "installer_running", return_value=installing), \
+                mock.patch.object(system, "app_autostart_off", return_value=True) as off, \
+                mock.patch.object(system, "app_autostart_back") as back, \
+                mock.patch.object(system, "app_autostart_forget") as forget:
+            e._app_autostart(t, {"settings": {"on_stop": "keep"}})
+        return off, back, forget
+
+    def test_left_alone_while_an_installer_runs(self):
+        off, back, _ = self.run_it(True)
+        off.assert_not_called()
+        back.assert_not_called()
+        off, _, _ = self.run_it(False)
+        off.assert_called_once()
+
+    def test_installer_marks_before_putting_it_back(self):
+        src = read("install.sh")
+        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        self.assertLess(upd.index('date +%s > "$_target/data/installing"'), upd.index('app_autostart_back "$_target"'))
+        self.assertEqual(selfupdate.INSTALLING, os.path.join(config.DATA_DIR, "installing"))   # та же отметка
+
+
+class OwnContainerRecordTest(AppFixture):
+    """Т14: свой контейнер под именем бывшего контейнера приложения (заменили новым сервером установщика) — запись
+    «контейнер приложения» убирается: иначе панель запускала его остановленным руками и ставила ему чужую политику."""
+
+    def test_forgotten(self):
+        off, _, forget = AppRollbackTest.run_it(self, False, hold="/opt/amnezia/awg/awgr-hold-awg0.nft")
+        off.assert_not_called()
+        forget.assert_called_once_with("amnezia-awg2")
+        self.assertEqual(system._app_saved(), {"amnezia-awg2": "always"})
+        system.app_autostart_forget("amnezia-awg2")
+        self.assertEqual(system._app_saved(), {})
+        self.assertIsNone(system.start_app_container())
+
+
 if __name__ == "__main__":
     unittest.main()
