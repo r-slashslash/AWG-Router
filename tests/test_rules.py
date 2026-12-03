@@ -416,6 +416,10 @@ class ProjectRulesTest(unittest.TestCase):
                 ref = a.get(line[2:-1], "") if line.startswith("${") else line
                 self.assertRegex(ref, r"@sha256:[0-9a-f]{64}$", f"{name}: FROM {line}")
             self.assertNotIn("git clone", text, name)
+            # и никакого скачивания мимо отпечатка (Л9.02): curl/wget, ADD по адресу, pip, go install/get по версии
+            for ins in re.findall(r"^(?:RUN|ADD)\b(?:.*\\\n)*.*", text, re.M):
+                for bad in (r"\bcurl\b", r"\bwget\b", r"^ADD\s+\S*://", r"\bpip3?\s+install\b", r"\bgo\s+(?:install|get)\b"):
+                    self.assertNotRegex(ins, bad, f"{name}: {ins[:80]}")
             for sha_arg in re.findall(r'git fetch -q --depth 1 origin "\$\{(\w+)\}"', text):
                 self.assertRegex(a.get(sha_arg, ""), r"^[0-9a-f]{40}$", f"{name}: {sha_arg}")
                 self.assertIn(f'test "$(git rev-parse HEAD)" = "${{{sha_arg}}}"', text, f"{name}: {sha_arg}")

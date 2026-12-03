@@ -1833,5 +1833,40 @@ class ExitSmallGuardsTest(unittest.TestCase):
         self.assertEqual(len([x for x in o.log if x[0] == "tunnel"]), 1)      # в паузе — не перезапуск каждый проход
 
 
+# ------------------------------------------------- тесты области: списки сетей и доменов в правилах
+class ListsIntoRulesTest(unittest.TestCase):
+    """Л8.06: новое содержимое списка сетей попадает в правила (кэш строк следит за сменой файла); сети шире /8 из
+    скачанных списков (страна, ссылка) отбрасываются — испорченная строка «0.0.0.0/1» увела бы полинтернета;
+    пустой ответ ссылки списка доменов — ошибка, а не «доменов нет»."""
+
+    def test_new_content_reaches_the_rules(self):
+        e = Engine.__new__(Engine)
+        e._list_cache = {}
+        p = lists.path_for("l_cache_t")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        self.addCleanup(lambda: os.path.exists(p) and os.remove(p))
+        with open(p, "w") as f:
+            f.write("198.51.100.0/24\n")
+        self.assertEqual(e._cidrs("l_cache_t"), ["198.51.100.0/24"])
+        with open(p, "w") as f:
+            f.write("203.0.113.0/24\n")
+        os.utime(p, (time.time() + 5, time.time() + 5))
+        self.assertEqual(e._cidrs("l_cache_t"), ["203.0.113.0/24"])
+
+    def test_wide_networks_dropped(self):
+        text = "0.0.0.0/1\n10.0.0.0/7\n5.0.0.0/8\n198.51.100.0/24\n"
+        with mock.patch.object(lists, "_fetch", return_value=text):
+            for lst in ({"kind": "country", "source": "nl"}, {"kind": "url", "source": "https://example.org/n.txt"}):
+                got = [str(n) for n in lists.fetch_list(lst).cidrs()]
+                self.assertEqual(got, ["5.0.0.0/8", "198.51.100.0/24"], lst["kind"])
+
+    def test_empty_link_answer_is_an_error(self):
+        with mock.patch.object(lists, "_fetch", return_value="\n"):
+            found, errors = lists.fetch_domains({"source": "example.com\nhttps://example.org/d.txt"})
+        self.assertEqual(found, ["example.com"])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("empty", errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()

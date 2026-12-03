@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -182,21 +183,22 @@ class SniEarlyHupTest(unittest.TestCase):
                 "async def again(self):\n    print('REREAD', file=sys.stderr, flush=True); await ra(self)\n"
                 "s.Sniffer.reload = hup; s.Sniffer.reload_async = again; s.main()")
         pr = subprocess.Popen([sys.executable, "-c", code, p, ROOT], stderr=subprocess.PIPE, text=True)
+        lines = []
+        reader = threading.Thread(target=lambda: lines.extend(pr.stderr), daemon=True)
+        reader.start()
         try:
+            # SIGTERM — только после «listening on»: порт открывался раньше, чем вставал обработчик, и тест падал
+            # в 1–2 % прогонов (Л10.02; с 1.26.0 обработчики ставятся и раньше listen)
             deadline = time.monotonic() + 10
-            up = False
-            while time.monotonic() < deadline and pr.poll() is None:
-                try:
-                    socket.create_connection(("127.0.0.1", port), 0.2).close()
-                    up = True
-                    break
-                except OSError:
-                    time.sleep(0.05)
+            while time.monotonic() < deadline and pr.poll() is None and not any("listening on" in x for x in lines):
+                time.sleep(0.05)
             self.assertIsNone(pr.poll(), "посредник завершился от SIGHUP во время запуска")
-            self.assertTrue(up)
+            self.assertTrue(any("listening on" in x for x in lines))
+            socket.create_connection(("127.0.0.1", port), 2).close()
             pr.send_signal(signal.SIGTERM)
-            err = pr.communicate(timeout=10)[1]
-            self.assertIn("REREAD", err, "настройки после раннего SIGHUP не перечитаны")
+            pr.wait(10)
+            reader.join(10)
+            self.assertIn("REREAD", "".join(lines), "настройки после раннего SIGHUP не перечитаны")
         finally:
             if pr.poll() is None:
                 pr.send_signal(signal.SIGTERM)
@@ -685,14 +687,15 @@ class HoldPassTest(unittest.TestCase):
 
     def test_each_place_closes_forwarding(self):
         """Проверка исправлений: и правила до туннелей, и основное применение по отдельности ставят запасную таблицу;
-        зависший nft (TimeoutExpired) — тоже."""
+        зависший nft (TimeoutExpired) — тоже; и nft, который не запустился в основном применении (OSError, Л9.08)."""
         from app import system
         for i, (n_fail, exc) in enumerate((({1}, system.SysError("bad")), ({2}, system.SysError("bad")),
-                                           ({2}, subprocess.TimeoutExpired(["nft"], 60)))):
+                                           ({2}, subprocess.TimeoutExpired(["nft"], 60)),
+                                           ({2}, OSError(12, "Cannot allocate memory")))):
             tg, applied = self._fail_nth(n_fail, exc, f"container:amnezia-awg2:{7300 + i}:e")
             try:
                 self.t.reconcile(tg)
-            except (system.SysError, subprocess.TimeoutExpired):
+            except (system.SysError, subprocess.TimeoutExpired, OSError):
                 pass
             self.assertTrue(applied, (n_fail, exc))
             self.assertIn("hook forward", applied[-1])

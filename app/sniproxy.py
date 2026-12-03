@@ -1081,6 +1081,14 @@ class Sniffer:
     async def serve(self) -> None:
         loop = asyncio.get_running_loop()
         host, port = self.cfg["listen"], int(self.cfg.get("port") or 10443)
+        # обработчики — до listen: SIGTERM в первые миллисекунды после того, как порт открылся, иначе убивал процесс
+        # сразу, без restore() в main (Л10.02); SIGHUP до них ловит main (EARLY_HUP)
+        loop.add_signal_handler(signal.SIGHUP, self.on_hup)
+        loop.add_signal_handler(signal.SIGTERM, loop.stop)
+        if EARLY_HUP:
+            # SIGHUP пришёл, пока разбирались списки (main): настройки могли смениться — перечитать
+            EARLY_HUP.clear()
+            self.on_hup()
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((host, port))
@@ -1088,12 +1096,6 @@ class Sniffer:
         listener.setblocking(False)
         accepting = asyncio.ensure_future(self.accept_loop(listener))
         accepting.add_done_callback(self.accept_stopped)
-        loop.add_signal_handler(signal.SIGHUP, self.on_hup)
-        loop.add_signal_handler(signal.SIGTERM, loop.stop)
-        if EARLY_HUP:
-            # SIGHUP пришёл, пока разбирались списки (main): настройки могли смениться — перечитать
-            EARLY_HUP.clear()
-            self.on_hup()
         log(f"listening on {host}:{port}, {len(self.lists)} domain lists")
         self.open_queue()
         asyncio.ensure_future(self.share_loop())
