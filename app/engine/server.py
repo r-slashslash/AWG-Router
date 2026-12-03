@@ -297,15 +297,17 @@ class ServerMixin:
         выключен, запускает его панель (system.start_app_container) — иначе после перезагрузки он поднимался раньше
         панели, и клиенты секунды шли мимо выходов (Л10.01). Каждый проход: приложение могло вернуть свою политику. С
         «Вернуть всё напрямую» — прежняя политика (без панели всё должно работать, как было)."""
-        if config.DRY_RUN or t.kind != "container" or self._hold_path(t):
+        if config.DRY_RUN or t.kind != "container":
             return
         try:
+            if self._hold_path(t):
+                return
             if st["settings"].get("on_stop") == "restore":
                 system.app_autostart_back()
             elif system.app_autostart_off(t.name):
                 self.event("info", Msg("ev.app_autostart", name=t.name))
-        except (system.SysError, OSError) as e:
-            log.warning("restart policy of %s: %s", t.name, e)
+        except Exception as e:  # noqa: BLE001 — сбой здесь не должен прерывать проход после новых правил
+            log.warning("restart policy of %s: %s", getattr(t, "name", "?"), e)
 
     def _drop_hold(self, t: system.Target) -> None:
         """Убрать файл правил «до панели» (удаление панели): иначе сервер ставил бы их и без неё."""
