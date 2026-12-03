@@ -517,7 +517,13 @@ class RoutesMixin:
         now = time.time()
         w = getattr(self, "_dom_w", None)
         if w is None:
-            w = self._dom_w = self._load_wide() or {"on": False, "sig": [], "until": 0.0, "first": True}
+            w = self._load_wide()
+            if w and w["on"] and not self._set_file_fresh(now):
+                # фильтр был включён, а набора с прошлого запуска нет или он старше окна: между запусками работал кто-то
+                # другой (откат на 1.24.0 и обратно — она dom-wide.json не трогает и dns-set.json не пишет), устройства
+                # узнавали адреса не у нас — как будто фильтр был выключен (Л2.10)
+                w["on"] = False
+            w = self._dom_w = w or {"on": False, "sig": [], "until": 0.0, "first": True}
         until = w["until"] if on else 0.0
         if on and (not w["on"] or not set(sig) <= set(w["sig"])):
             until = now + DOM_WIDE_SECS
@@ -579,6 +585,16 @@ class RoutesMixin:
     def _wide_path(self) -> str:
         store = getattr(self, "store", None)
         return os.path.join(os.path.dirname(store.path) if store is not None else config.DATA_DIR, "dom-wide.json")
+
+    @staticmethod
+    def _set_file_fresh(now: float) -> bool:
+        """Файл адресов набора (dns-set.json, З8) записан этой панелью не раньше окна назад: при остановке dnsproxy.py
+        пишет его всегда (save_set(now=True)), так что после обычного перезапуска он свежий."""
+        from .dns import DNS_SET_FILE
+        try:
+            return now - os.stat(DNS_SET_FILE).st_mtime < DOM_WIDE_SECS
+        except OSError:
+            return False
 
     def _load_wide(self) -> dict | None:
         try:

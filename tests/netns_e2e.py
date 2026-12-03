@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import config, nftgen, web  # noqa: E402
 
 NS = ["cli", "amz", "inet", "up1"]
-TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "metadata": "169.254.169.254"}
+TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "metadata": "169.254.169.254", "azure": "168.63.129.16"}
 SERVER = r"""
 import socket,sys,threading
 def tcp(port):
@@ -444,6 +444,7 @@ def main():
                     expect("служебный адрес облака 169.254.169.254 закрыт", "metadata", "FAIL")]
         panel_apply({"rules": [], "default": "direct"}, {})
         results += [expect("всё напрямую: служебный адрес облака всё равно закрыт", "metadata", "FAIL"),
+                    expect("всё напрямую: служебный адрес Azure 168.63.129.16 закрыт (Л1.07)", "azure", "FAIL"),
                     expect("всё напрямую: остальное открыто", "foreign", "DIRECT")]
         panel_apply(g, {})
         panel_apply(g, {"10.8.1.3": {"rules": [], "default": "direct"}})

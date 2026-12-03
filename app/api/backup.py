@@ -373,6 +373,9 @@ def clean_server_files(srv: dict, kind: str) -> tuple[awgserver.ServerConf, dict
     for p in sc.peers:
         if not awgconf.KEY_RE.match(p.public_key) or (p.psk and not awgconf.KEY_RE.match(p.psk)):
             bad(Msg("err.backup_field", field="server.peers"))
+        # поле приходит только из копии (у клиентов панели — /32 из подсети), проверка — здесь (Л4.02)
+        if not awgserver.allowed_ips_ok(p.allowed_ips):
+            bad(Msg("err.backup_field", field="server.peers.AllowedIPs"))
     awgserver.safe_hooks(sc, kind == "host")
     out = {}
     for name in ("wireguard_psk.key", "wireguard_server_public_key.key"):

@@ -93,6 +93,19 @@ class Peer:
         return None
 
 
+def allowed_ips_ok(value: str) -> bool:
+    """AllowedIPs клиента из резервной копии (Л4.02): каждый элемент — правильная сеть, не «весь интернет» (/0, ни IPv4, ни
+    IPv6) и хотя бы один — IPv4 (адрес клиента). Неверное значение клало сервер (VPN ни у кого), а 0.0.0.0/0 у клиента
+    уводил весь трафик самого сервера в туннель к нему (на хосте — ни связи, ни SSH, ни панели). Сети за клиентом
+    (роутер «сайт-к-сайту») можно; строже («только /32 из подсети») отказало бы копиям серверов с такими клиентами."""
+    parts = [a for a in re.split(r"[,\s]+", value or "") if a]
+    try:
+        nets = [ipaddress.ip_network(a, strict=False) for a in parts]
+    except ValueError:
+        return False
+    return bool(nets) and all(n.prefixlen > 0 for n in nets) and any(n.version == 4 for n in nets)
+
+
 @dataclass
 class ServerConf:
     iface: list[tuple[str, str]] = field(default_factory=list)  # порядок сохраняется
@@ -490,16 +503,39 @@ def amnezia_date() -> str:
     return time.strftime("%a %b %-d %H:%M:%S %Y")
 
 
-def parse_clients_table(raw: str | None) -> list[dict]:
+def _clients_table(raw: str | None) -> tuple[list[dict], bool]:
+    """→ (строки, файл был в порядке). Неожиданный вид (null, число, строка у записи вместо объекта — ручная правка,
+    чужой скрипт, правленая копия) — как битый файл: строки, что можно понять, имена у непонятных пустые. Раньше разбор
+    падал, панель теряла список клиентов, а после перезапуска — и их личные настройки: клиент со своим выходом шёл
+    напрямую с адреса сервера (Л10.07)."""
     if not raw:
-        return []
+        return [], True
     try:
         data = json.loads(raw)
     except ValueError:
-        return []
+        return [], False
     if isinstance(data, dict):  # старый формат
         data = [{"clientId": k, "userData": v} for k, v in data.items()]
-    return [c for c in data if isinstance(c, dict) and c.get("clientId")]
+    if not isinstance(data, list):
+        return [], False
+    rows, ok = [], True
+    for c in data:
+        if not (isinstance(c, dict) and isinstance(c.get("clientId"), str) and c["clientId"]):
+            ok = False
+            continue
+        if not isinstance(c.get("userData", {}), dict):
+            c, ok = {**c, "userData": {}}, False
+        rows.append(c)
+    return rows, ok
+
+
+def parse_clients_table(raw: str | None) -> list[dict]:
+    return _clients_table(raw)[0]
+
+
+def clients_table_odd(raw: str | None) -> bool:
+    """Файл есть, но панель поняла его не целиком: перед перезаписью его копия кладётся рядом (Л4.10)."""
+    return not _clients_table(raw)[1]
 
 
 def render_clients_table(rows: list[dict]) -> str:

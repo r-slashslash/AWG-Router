@@ -26,6 +26,10 @@ LOCAL_NETS = [
 LINK_LOCAL = "169.254.0.0/16"
 # служебный адрес Alibaba Cloud (данные сервера и ключи роли RAM): он в 100.64.0.0/10, а не в link-local
 CLOUD_META = "100.100.100.200"
+# служебный адрес Azure (WireServer: сертификаты и защищённые настройки машины): на самой машине его закрывает агент
+# Azure для всех, кроме root, но пересылаемые пакеты клиентов VPN этих правил не видят (Л1.07)
+AZURE_WIRE = "168.63.129.16"
+CLOUD_ADDRS = (CLOUD_META, AZURE_WIRE)
 
 ACCT_TABLE = "awgr_acct"
 ACCT_VER = 1
@@ -562,7 +566,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         "\t\ttype filter hook forward priority filter; policy accept;",
         # служебный адрес облака (169.254.169.254): link-local входит в local4 и шёл бы с самого сервера при любом выходе
         f'\t\tiifname "{wg_iface}" ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
-        f'\t\tiifname "{wg_iface}" ip daddr {CLOUD_META} reject with icmp type admin-prohibited',
+        *(f'\t\tiifname "{wg_iface}" ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),
         # пакет с меткой перенаправления в посредника пересылается — значит, перенаправлен не был (П2): никуда
         f'\t\tiifname "{wg_iface}" meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
         f"\t\tmeta mark {config.MARK_BLOCK:#x} reject with icmp type admin-prohibited",

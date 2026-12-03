@@ -759,13 +759,14 @@ class Proxy:
 
     def save_set(self, now: bool = False) -> None:
         """Живые адреса набора — в set_file (restore_set при следующем запуске): раз в SET_SAVE_EVERY, если изменились, в
-        потоке (200 000 адресов — доли секунды), и при остановке (now) — сразу. Набор выключен — файл без адресов, чтобы
+        потоке (200 000 адресов — доли секунды), и при остановке (now) — сразу и всегда. Набор выключен — файл без адресов, чтобы
         при следующем включении не вернулись старые."""
         path = (getattr(self, "cfg", None) or {}).get("set_file")      # тесты собирают Proxy и через __new__
         if not path:
             return
         sig = self._set_sig()
-        if sig == getattr(self, "_set_saved", None):
+        # при остановке — всегда: время файла говорит следующему запуску панели, что набор с этого запуска (Л2.10)
+        if sig == getattr(self, "_set_saved", None) and not now:
             return
         if not now and time.monotonic() - getattr(self, "_set_save_at", 0.0) < SET_SAVE_EVERY:
             return

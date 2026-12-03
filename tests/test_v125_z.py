@@ -407,8 +407,10 @@ class SetFileTest(unittest.TestCase):
             asyncio.run(go())
         self.assertIn(SITE, json.loads(_read(path))["live"])
         os.unlink(path)
-        a.save_set(now=True)                    # ничего не изменилось — файл не пишется
+        a.save_set()                            # ничего не изменилось — раз в минуту файл не пишется
         self.assertFalse(os.path.exists(path))
+        a.save_set(now=True)                    # а при остановке — всегда: его время читает следующий запуск (Л2.10)
+        self.assertIn(SITE, json.loads(_read(path))["live"])
 
     def test_engine_passes_the_file_in_the_data_folder(self):
         from app.engine import dns
@@ -627,9 +629,16 @@ class DomWideTest(unittest.TestCase):
         self.assertNotIn(WEB[0], pol)                  # не блок З2
         return "@dom4" in txt
 
-    def restart(self):
-        """Новый процесс панели с тем же состоянием."""
+    def restart(self, at: float = 0.0, set_file: bool = True):
+        """Новый процесс панели с тем же состоянием. set_file — dnsproxy.py прошлого процесса при остановке записал файл
+        адресов набора (время at от начала теста): обычный перезапуск (без него — откат и обратно, Л2.10)."""
         from app import engine
+        from app.engine import dns
+        if set_file:
+            with open(dns.DNS_SET_FILE, "w") as f:
+                f.write('{"set": null, "live": {}}')
+            os.utime(dns.DNS_SET_FILE, (self.now + at, self.now + at))
+            self.addCleanup(lambda: os.path.exists(dns.DNS_SET_FILE) and os.unlink(dns.DNS_SET_FILE))
         e = engine.Engine(self.e.store)
         e.dns_state = {"state": "on"}
         e.tunnel_addr = self.e.tunnel_addr
@@ -719,13 +728,13 @@ class DomWideTest(unittest.TestCase):
         self.narrow()
         self.filter_on()
         self.assertFalse(self.narrow(1))
-        e = self.restart()
+        e = self.restart(60)
         self.assertFalse(self.narrow(60, e))
         self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 5, e))
 
     def test_panel_restart_does_not_open_it(self):
         self.steady()
-        e = self.restart()
+        e = self.restart(self.routes.DOM_WIDE_SECS + 10)
         self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))
 
     def test_change_while_the_panel_was_stopped(self):

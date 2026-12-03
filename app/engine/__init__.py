@@ -490,6 +490,13 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 listed = True
             except Exception as e:  # noqa: BLE001
                 self.event("warn", Msg("ev.clients_failed", error=msg_of(e)))
+                try:
+                    # личные настройки клиентов (свой выход, «Блокировать», сроки и лимиты) — по конфигу сервера, без
+                    # имён: с пустым списком после перезапуска панели клиент со своим выходом шёл бы напрямую (Л10.07)
+                    self.clients = self.srv.list_clients(t, names=False)
+                    listed = True
+                except Exception:  # noqa: BLE001
+                    pass                        # и конфиг не читается — прежний список
             if fresh:
                 # в новой сети сервера правил панели нет: ставим их сразу, как только известны клиенты
                 # (их личные правила), — до учёта трафика, лимитов и запуска туннелей. Сервер в контейнере

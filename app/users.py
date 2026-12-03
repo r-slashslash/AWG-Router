@@ -203,11 +203,13 @@ class ServerManager:
             raise UserError(Msg("srv.no_server"))
         return t
 
-    def load(self, t: system.Target) -> tuple[ServerConf, list[dict]]:
+    def load(self, t: system.Target, names: bool = True) -> tuple[ServerConf, list[dict]]:
+        """names=False — без clientsTable (личные настройки клиентов, когда имена прочитать не удалось, Л10.07)."""
         text = t.read_file(t.conf_path)
         if text is None:
             raise UserError(Msg("srv.no_server"))
-        return awgserver.parse(text), awgserver.parse_clients_table(t.read_file(t.clients_table_path))
+        rows = awgserver.parse_clients_table(t.read_file(t.clients_table_path)) if names else []
+        return awgserver.parse(text), rows
 
     def server_pub(self, sc: ServerConf) -> str:
         priv = sc.get("PrivateKey")
@@ -259,9 +261,9 @@ class ServerManager:
             keepalive=s.get("client_keepalive") or awgserver.default_keepalive(params),
         )
 
-    def list_clients(self, t: system.Target) -> list[dict]:
-        """Клиенты для движка и интерфейса: конфиг + clientsTable + живые данные."""
-        sc, rows = self.load(t)
+    def list_clients(self, t: system.Target, names: bool = True) -> list[dict]:
+        """Клиенты для движка и интерфейса: конфиг + clientsTable + живые данные. names=False — без clientsTable."""
+        sc, rows = self.load(t, names)
         names = {r["clientId"]: r.get("userData") or {} for r in rows}
         try:
             live = t.dump()
@@ -286,6 +288,12 @@ class ServerManager:
         """port — (прежний, новый) при смене порта: контейнер для него пересоздаётся (Target.change_port)."""
         old_conf = t.read_file(t.conf_path)
         old_rows = t.read_file(t.clients_table_path) if rows is not None else None
+        if rows is not None and awgserver.clients_table_odd(old_rows):
+            # файл имён не разбирался целиком (оборвана запись, ручная правка): переписали бы тем, что поняли, и имена
+            # прежних клиентов пропали бы и в панели, и в приложении AmneziaVPN — сначала копия рядом (Л4.10)
+            keep = f"{t.clients_table_path}.broken-{time.strftime('%Y%m%d-%H%M%S')}"
+            t.write_file(keep, old_rows, 0o600)
+            self.e.event("warn", Msg("ev.clients_table_kept", file=keep))
         t.write_file(t.conf_path, sc.render())
         if rows is not None:
             t.write_file(t.clients_table_path, awgserver.render_clients_table(rows), 0o644)
@@ -297,6 +305,11 @@ class ServerManager:
                     self._put_back(t, old_conf, None)
                     t.restart()
                 raise UserError(Msg("srv.port_failed", port=port[1])) from None
+            if isinstance(t, system.HostTarget):
+                # в ufw — только после удачной смены: порт, занятый другой программой, оставался открытым в ufw, и та
+                # программа становилась видна из интернета (Л10.06). Прежний порт не закрываем: установщик открывает его
+                # без пометки, и закрыть можно чужое правило
+                system.open_firewall_udp(t, port[1])
             self.e.trigger()
             return
         if restart:
@@ -631,8 +644,6 @@ class ServerManager:
                 new_port = (sc.port, port)
                 sc.set("ListenPort", str(port))
                 restart = True
-                if isinstance(t, system.HostTarget):
-                    system.open_firewall_udp(t, port)
             drop_nat = None
             if body.get("address") and not self._same_subnet(body["address"], sc):
                 if sc.peers:

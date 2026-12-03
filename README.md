@@ -328,7 +328,7 @@ The panel effectively has root access to the server.
 - The most locked-down option is access through an SSH tunnel only.
 - Private keys of exits and of clients created in the panel are stored in `/opt/awg-router/data/state.json`, with permissions 600.
 - Telegram control obeys a chat, not a person: if that chat is a group, every member can control the panel, and in a channel every subscriber can press the buttons under notifications. Use a private chat with the bot.
-- Clients can't reach the cloud's service addresses: `169.254.169.254` (server data, on AWS also keys to the cloud account) with the whole link-local network, and `100.100.100.200` (the same on Alibaba Cloud).
+- Clients can't reach the cloud's service addresses: `169.254.169.254` (server data, on AWS also keys to the cloud account) with the whole link-local network, `100.100.100.200` (the same on Alibaba Cloud) and `168.63.129.16` (Azure: the server's certificates and protected settings).
 - Private networks of the server (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` — for example the hosting's internal network) are reached from the server itself whatever the rules say, also with **Block**; rules with such networks don't apply.
 - A client's personal link and bot invitation give that client's config to whoever opens them: send them only to that person. **Renew** in the client window makes the old ones stop working.
 - A backup holds the private keys of the server and of all clients. Set a password for downloaded backups and for backups sent to Telegram.

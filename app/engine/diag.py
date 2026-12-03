@@ -146,7 +146,7 @@ class DiagMixin:
         steps = []
         # служебные адреса облака клиентам закрыты всегда (c_forward), а не «напрямую» (П50)
         addr = ipaddress.IPv4Address(ip)
-        if addr in ipaddress.IPv4Network(nftgen.LINK_LOCAL) or ip == nftgen.CLOUD_META:
+        if addr in ipaddress.IPv4Network(nftgen.LINK_LOCAL) or ip in nftgen.CLOUD_ADDRS:
             return {"result": "block", "effective": "block",
                     "steps": [Msg("tr.cloud_meta", ip=ip)]}
         for net in nftgen.LOCAL_NETS:

@@ -355,5 +355,208 @@ def resolve(p, q):
     return p31d.resolve(p, q)
 
 
+# ------------------------------------------------- Л2.10 откат на 1.24.0 и обратно с «фильтром по DNS»
+from tests import test_v125_z as vz  # noqa: E402
+
+
+class RollbackWindowTest(vz.DomWideTest):
+    """dom-wide.json с прошлого запуска говорил «фильтр уже был включён», а набор адресов пуст: между запусками работала
+    1.24.0 (она этот файл не трогает и набор не сохраняет), устройства узнали адреса у неё — полчаса перехвата не
+    открывались, и сайты из правил шли по запомненным адресам мимо обработчика."""
+
+    def test_rollback_and_back_opens_the_window(self):
+        self.steady()
+        # 1.26.0 остановилась в начале теста (файл набора записан тогда), полтора часа работала 1.24.0, снова 1.26.0
+        e = self.restart(0)
+        self.assertFalse(self.narrow(3 * self.routes.DOM_WIDE_SECS, e))
+        self.assertTrue(self.narrow(5 * self.routes.DOM_WIDE_SECS, e))        # окно кончилось
+
+    def test_no_set_file_opens_the_window(self):
+        self.steady()
+        e = self.restart(self.routes.DOM_WIDE_SECS + 10, set_file=False)
+        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))
+
+    # тесты родителя здесь не повторяем
+    for _n in [n for n in dir(vz.DomWideTest) if n.startswith("test_")]:
+        locals()[_n] = None
+    del _n
+
+
+# ------------------------------------------------- Л10.07 + Л4.10 файл имён клиентов (clientsTable)
+from app import awgserver  # noqa: E402
+
+
+class ClientsTableShapeTest(unittest.TestCase):
+    """clientsTable — правильный JSON не того вида (null, число, строка вместо записи): разбор падал, панель теряла
+    список клиентов, а после перезапуска — их личные настройки (свой выход, «Блокировать», сроки и лимиты): клиент со
+    своим выходом шёл напрямую. Испорченный файл при следующей записи молча переписывался почти пустым (Л4.10)."""
+
+    def setUp(self):
+        self.e = panel.engine
+        self.e.reconcile()
+        self.t = self.e.target
+        self.conf = self.t.read_file(self.t.conf_path)
+        self.table = self.t.read_file(self.t.clients_table_path)
+        self.c = self.e.clients[0]
+        self.st_clients = (panel.store.snapshot().get("clients") or {}).copy()
+
+    def tearDown(self):
+        self.t.write_file(self.t.conf_path, self.conf)
+        self.t.write_file(self.t.clients_table_path, self.table, 0o644)
+        panel.store.mutate(lambda st: st.__setitem__("clients", self.st_clients))
+        folder = os.path.dirname(self.t.clients_table_path)
+        root = getattr(self.t, "root", "")
+        for n in os.listdir(root + folder) if root and os.path.isdir(root + folder) else ():
+            if n.startswith("clientsTable.broken-"):
+                os.unlink(os.path.join(root + folder, n))
+        self.e.reconcile()
+
+    def test_parser_tolerates_any_shape(self):
+        k = self.c["public_key"]
+        for raw in ("null", "5", '"x"', "true", f'[{{"clientId": "{k}", "userData": "x"}}]', f'{{"{k}": "x"}}',
+                    '[1, null, {"clientId": 5}]', '[{"clientId": '):
+            rows = awgserver.parse_clients_table(raw)
+            self.assertIsInstance(rows, list, raw)
+            self.assertTrue(all(isinstance(r["userData"], dict) for r in rows if "userData" in r), raw)
+            self.assertTrue(awgserver.clients_table_odd(raw), raw)
+        self.assertFalse(awgserver.clients_table_odd(self.table))
+        self.assertFalse(awgserver.clients_table_odd(None))
+
+    def test_null_keeps_clients_and_their_own_exit(self):
+        pk, ip = self.c["public_key"], self.c["ip"]
+        panel.store.mutate(lambda st: st.setdefault("clients", {}).setdefault(pk, {}).update(outbound="block"))
+        self.t.write_file(self.t.clients_table_path, "null", 0o644)
+        self.e.clients = []                                        # как после перезапуска панели
+        self.e.reconcile()
+        self.assertIn(pk, [c["public_key"] for c in self.e.clients])
+        _gp, cps = self.e._policies(panel.store.snapshot())
+        self.assertIn(ip, cps)                                     # личная политика клиента на месте
+        self.assertEqual(cps[ip]["default"], "block")
+
+    def test_any_failure_to_read_names_keeps_personal_settings(self):
+        pk, ip = self.c["public_key"], self.c["ip"]
+        panel.store.mutate(lambda st: st.setdefault("clients", {}).setdefault(pk, {}).update(outbound="block"))
+        self.e.clients = []
+        real = awgserver.parse_clients_table
+        with mock.patch.object(awgserver, "parse_clients_table", side_effect=RuntimeError("future bug")):
+            self.e.reconcile()
+        self.assertIs(awgserver.parse_clients_table, real)
+        _gp, cps = self.e._policies(panel.store.snapshot())
+        self.assertIn(ip, cps)
+
+    def test_odd_file_is_kept_before_rewrite(self):
+        odd = '[{"clientId": "' + self.c["public_key"] + '", "userData": "x"}, {"clientId": '
+        self.t.write_file(self.t.clients_table_path, odd, 0o644)
+        with mock.patch.object(self.e, "event") as ev:
+            self.e.srv.update_client(self.c["public_key"], name="Renamed")
+        keys = [c.args[1].key for c in ev.call_args_list]
+        self.assertIn("ev.clients_table_kept", keys)
+        kept = [c.args[1].p["file"] for c in ev.call_args_list if c.args[1].key == "ev.clients_table_kept"][0]
+        self.assertEqual(self.t.read_file(kept), odd)
+        rows = awgserver.parse_clients_table(self.t.read_file(self.t.clients_table_path))
+        self.assertIn("Renamed", [r["userData"].get("clientName") for r in rows])
+
+
+# ------------------------------------------------- Л4.02 AllowedIPs клиентов в копии с сервером
+from tests.test_v121f import KEY_B, SRV  # noqa: E402
+from app.api import backup  # noqa: E402
+from app.web import HTTPError  # noqa: E402
+
+
+class BackupAllowedIpsTest(unittest.TestCase):
+    """Копия «и сервер AWG» с неверным AllowedIPs клала сервер, с 0.0.0.0/0 — уводила весь трафик сервера в туннель
+    (на хосте — без связи, SSH и панели). Остальные поля копии проверялись, это — нет."""
+
+    def clean(self, allowed, extra=None):
+        conf = SRV + f"\n[Peer]\nPublicKey = {KEY_B}\nAllowedIPs = {allowed}\n"
+        return backup.clean_server_files({"conf": "awg0.conf", "files": {"awg0.conf": conf, **(extra or {})}}, "host")
+
+    def test_refused(self):
+        for v in ("0.0.0.0/0", "10.8.1.2/32, 0.0.0.0/0", "::/0, 10.8.1.2/32", "garbage", "10.8.1.2/33", "",
+                  "fd00::2/128"):
+            with self.assertRaises(HTTPError, msg=v) as cm:
+                self.clean(v)
+            self.assertEqual(cm.exception.detail.p, {"field": "server.peers.AllowedIPs"}, v)
+
+    def test_disabled_client_checked_too(self):
+        conf = SRV + f"\n#awgr:disabled\n# [Peer]\n# PublicKey = {KEY_B}\n# AllowedIPs = 0.0.0.0/0\n"
+        with self.assertRaises(HTTPError):
+            backup.clean_server_files({"conf": "awg0.conf", "files": {"awg0.conf": conf}}, "host")
+
+    def test_accepted(self):
+        for v in ("10.8.1.2/32", "10.8.1.5/32, 192.168.10.0/24", "10.8.1.2/32, fd00::2/128", "10.8.1.2"):
+            sc, _ = self.clean(v)
+            self.assertEqual(sc.peers[0].allowed_ips, v)
+
+    def test_odd_clients_table_in_a_backup_does_not_break_restore(self):
+        """Л10.07: clientsTable копии — null или запись со строкой — восстановление не падает «внутренней ошибкой»."""
+        for raw in ("null", "5", f'[{{"clientId": "{KEY_B}", "userData": "x"}}]'):
+            _sc, files = self.clean("10.8.1.2/32", {"clientsTable": raw})
+            self.assertIsInstance(awgserver.parse_clients_table(files["clientsTable"]), list)
+
+
+# ------------------------------------------------- Л1.07 служебный адрес Azure; Л10.06 ufw после смены порта
+from app import nftgen  # noqa: E402
+
+
+class AzureWireServerTest(unittest.TestCase):
+    """На сервере в Azure клиент VPN доставал 168.63.129.16 (WireServer: сертификаты и защищённые настройки машины) —
+    то, что на самой машине агент Azure открывает только root."""
+
+    def test_forward_rejects_it(self):
+        for default in (1, "direct", "block"):
+            txt = nftgen.generate("awg0", {}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
+                                  {"rules": [], "default": default}, {})
+            fwd = txt.split("chain c_forward {")[1].split("\n\t}")[0]
+            line = 'iifname "awg0" ip daddr 168.63.129.16 reject with icmp type admin-prohibited'
+            self.assertIn(line, fwd, default)
+            self.assertLess(fwd.index(line), fwd.index("meta mark"))
+
+    def test_route_check_says_block(self):
+        r = panel.engine.trace(None, "168.63.129.16")
+        self.assertEqual((r["result"], r["steps"][0].key), ("block", "tr.cloud_meta"))
+
+    def test_network_test_checks_it(self):
+        with open(os.path.join(ROOT, "tests", "netns_e2e.py"), encoding="utf-8") as f:
+            self.assertIn('"azure": "168.63.129.16"', f.read())
+
+
+class UfwAfterPortChangeTest(unittest.TestCase):
+    """Сервер «на хосте» с ufw: новый порт открывался в ufw до смены; занят другой программой — смена не удалась, а порт
+    в ufw оставался открытым, и та программа становилась видна из интернета."""
+
+    def setUp(self):
+        from app import system, users
+        self.system, self.users = system, users
+        self.t = mock.MagicMock(spec=system.HostTarget)
+        self.t.kind = "host"
+        self.t.conf_path, self.t.clients_table_path = "/etc/amnezia/amneziawg/awg0.conf", "/x/clientsTable"
+        self.t.read_file.return_value = "[Interface]\nListenPort = 51820\n"
+        self.opened = []
+        p = mock.patch.object(system, "open_firewall_udp", side_effect=lambda t, port: self.opened.append(port))
+        p.start()
+        self.addCleanup(p.stop)
+        self.m = users.ServerManager.__new__(users.ServerManager)
+        self.m.e = mock.Mock()
+        self.sc = mock.Mock()
+        self.sc.render.return_value = "[Interface]\nListenPort = 40000\n"
+
+    def test_failed_change_opens_nothing(self):
+        self.t.change_port.side_effect = self.system.SysError("Address in use")
+        with self.assertRaises(self.users.UserError):
+            self.m._write(self.t, self.sc, port=(51820, 40000))
+        self.assertEqual(self.opened, [])
+
+    def test_successful_change_opens_the_new_port(self):
+        self.m._write(self.t, self.sc, port=(51820, 40001))
+        self.assertEqual(self.opened, [40001])
+
+    def test_put_server_does_not_open_it_early(self):
+        with open(os.path.join(ROOT, "app", "users.py"), encoding="utf-8") as f:
+            src = f.read()
+        body = src[src.index("    def update_server("):src.index("\n    def ", src.index("    def update_server(") + 10)]
+        self.assertNotIn("open_firewall_udp", body)
+
+
 if __name__ == "__main__":
     unittest.main()
