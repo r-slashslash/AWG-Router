@@ -127,15 +127,24 @@ class MoveHostTest(unittest.TestCase):
 DOCKER = r"""#!/usr/bin/env bash
 # поддельный docker: журнал вызовов, состояние контейнеров — файлы в $STATE
 echo "docker $*" >> "$DOCKER_LOG"
+# status-<имя>: состояния по строке на вызов inspect (последнее остаётся); exec-<имя>: коды docker exec так же
+pop() { [ -s "$1" ] || return 1; head -1 "$1"; [ "$(wc -l < "$1")" -gt 1 ] && sed -i 1d "$1"; return 0; }
+status() { [ -s "$STATE/status-$1" ] && { head -1 "$STATE/status-$1"; return; }
+           [ -f "$STATE/run/$1" ] && echo running || echo exited; }
 case "$1" in
   ps)      [ "${2:-}" = -a ] && ls "$STATE/all" 2>/dev/null || ls "$STATE/run" 2>/dev/null ;;
-  exec)    [ -f "$STATE/conf-$2" ]; exit $? ;;
+  exec)    rc=$(pop "$STATE/exec-$2") && exit "$rc"
+           # как настоящий: не работающий контейнер — ошибка демона с кодом 1, как у «нет файла»
+           [ "$(status "$2")" = running ] || { echo "Error response from daemon: container $2 is $(status "$2")" >&2; exit 1; }
+           [ -f "$STATE/conf-$2" ] && exit 0
+           case "$*" in *"exit 3"*) exit 3 ;; esac; exit 1 ;;   # busybox ls без файла — 1
   update|stop) exit 0 ;;
-  start)   [ -f "$STATE/all/$2" ] && touch "$STATE/run/$2" ;;
+  start)   [ -f "$STATE/all/$2" ] && [ -z "${NO_START:-}" ] && touch "$STATE/run/$2" ;;
   rename)  [ -f "$STATE/all/$2" ] || exit 1; mv "$STATE/all/$2" "$STATE/all/$3"; rm -f "$STATE/run/$2"
            [ -f "$STATE/conf-$2" ] && mv "$STATE/conf-$2" "$STATE/conf-$3"; exit 0 ;;
   inspect) case "$3" in
              *Mounts*) cat "$STATE/mounts-$4" 2>/dev/null ;;
+             *State.Status*) [ -f "$STATE/all/$4" ] || exit 1; pop "$STATE/status-$4" || status "$4" ;;
              *RestartPolicy*) echo always ;;
              *Image*) echo sha256:img ;;
            esac ;;
@@ -202,8 +211,8 @@ class InstallerMoveTest(unittest.TestCase):
                     B=; N=; step() {{ echo "STEP $1"; }}; ok() {{ echo "OK $1"; }}; warn() {{ echo "WARN $1"; }}
                     die() {{ echo "DIE $1"; exit 1; }}
                     envget() {{ [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }}
-                    random_port() {{ echo 41000; }}; port_busy() {{ return 1; }}
-                    """) + self.part("# ------------------------------------------------------------------ the AWG server on the host",
+                    random_port() {{ echo 41000; }}; port_busy() {{ return 1; }}; sleep() {{ :; }}
+                    """) + self.part("our_container() {", "\n}\n") + "\n}\n" + self.part("# ------------------------------------------------------------------ the AWG server on the host",
                                      "# ------------------------------------------------------------------ uninstall"))
 
     def run_sh(self, body, answers="", **env):
@@ -239,14 +248,81 @@ class InstallerMoveTest(unittest.TestCase):
         self.assertIn("MODE=host MOVE= INSTALL=host", out)
 
     def test_empty_container_is_set_aside(self):
-        # #25: папку /opt/awg-router удалили, а контейнер работает без конфига и держит порт
-        self.container("amnezia-awg2", conf=False)
+        # #25: папку /opt/awg-router удалили, а контейнер этого установщика работает без конфига и держит порт
+        self.container("amnezia-awg2", conf=False, ours=True)
         out, log = self.run_sh(self.mode_block(), answers="2", RECONF="1")
         self.assertIn("has no AmneziaWG config", out)
         self.assertNotIn("Found an AmneziaWG server in the Docker container", out)
         self.assertIn("MODE=host MOVE= INSTALL=host", out)          # «на хосте» — уже без занятого порта
         self.assertIn("docker update --restart no amnezia-awg2", log)
         self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-empty-\d{8}-\d{6}")
+
+    # Л5.02, Л5.05: «конфига нет» — только ответ самого поиска; сервер приложения AmneziaVPN не заменяется молча
+    def update_run(self, **env):
+        with open(os.path.join(self.tmp, ".env"), "w") as f:
+            f.write("AWG_MODE=container\n")
+        return self.run_sh(self.mode_block(), **env)
+
+    def changed_nothing(self, log):
+        for cmd in ("docker rename", "docker update --restart no", "docker stop"):
+            self.assertNotIn(cmd, log)
+
+    def states(self, name, kind, *values):
+        with open(os.path.join(self.state, f"{kind}-{name}"), "w") as f:
+            f.write("".join(f"{v}\n" for v in values))
+
+    def test_paused_app_container_is_not_replaced(self):
+        self.container("amnezia-awg2")                     # контейнер приложения с конфигом, на паузе
+        self.states("amnezia-awg2", "status", "paused")
+        out, log = self.update_run()
+        self.assertIn("DIE Container amnezia-awg2 is not running (status: paused): nothing was changed", out)
+        self.assertNotIn("has no AmneziaWG config", out)
+        self.changed_nothing(log)
+
+    def test_restarting_container_is_waited_for(self):
+        self.container("amnezia-awg2")
+        self.states("amnezia-awg2", "status", "restarting", "restarting", "running")
+        out, log = self.update_run()
+        self.assertIn("MODE=container MOVE= INSTALL=\n", out)
+        self.assertNotIn("DIE", out)
+        self.changed_nothing(log)
+
+    def test_daemon_error_is_not_no_config(self):
+        # exec ответил 1 ошибкой демона (контейнер ушёл на паузу между inspect и exec) — это не «нет конфига»
+        self.container("amnezia-awg2")
+        self.states("amnezia-awg2", "exec", 1)
+        out, log = self.update_run()
+        self.assertIn("DIE Could not look into container amnezia-awg2 (docker exec failed: 1)", out)
+        self.changed_nothing(log)
+        self.assertEqual(log.count("docker exec"), 5)          # спрашивает снова, прежде чем остановиться
+
+    def test_exec_failure_stops_and_changes_nothing(self):
+        self.container("amnezia-awg2", ours=True)            # и у своего контейнера: 125–127 — не «нет конфига»
+        self.states("amnezia-awg2", "exec", 126)
+        out, log = self.update_run()
+        self.assertIn("DIE Could not look into container amnezia-awg2 (docker exec failed: 126)", out)
+        self.changed_nothing(log)
+        self.states("amnezia-awg2", "exec", 126, 0)          # сбой прошёл со второй попытки — сервер найден
+        out, log = self.update_run()
+        self.assertIn("MODE=container MOVE= INSTALL=\n", out)
+        self.changed_nothing(log)
+
+    def test_app_container_without_config_needs_a_yes(self):
+        self.container("amnezia-awg2", conf=False)           # не свой: без «да» не трогаем
+        out, log = self.update_run()
+        self.assertIn("DIE Container amnezia-awg2 has no AmneziaWG config: nothing was changed", out)
+        self.changed_nothing(log)
+        out, log = self.update_run(AWGR_REPLACE="yes", AWGR_INSTALL="container", AWGR_AWG_PORT="42000")
+        self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-empty-\d{8}-\d{6}")
+        self.assertIn("INSTALL=container", out)
+
+    def test_app_container_that_does_not_start_needs_a_yes(self):
+        self.container("amnezia-awg2")
+        os.remove(os.path.join(self.state, "run", "amnezia-awg2"))   # остановлен и не поднимается
+        out, log = self.update_run(NO_START="1")
+        self.assertIn("DIE Container amnezia-awg2 does not start (status: exited", out)
+        self.assertNotIn("INSTALL=container", out)
+        self.changed_nothing(log)
 
     def move_block(self):
         return (self.part("move_server() {", "\n}\n") + "\n}\n" +
