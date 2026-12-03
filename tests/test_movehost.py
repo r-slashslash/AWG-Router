@@ -84,6 +84,17 @@ class MoveHostTest(unittest.TestCase):
     def test_check(self):
         self.assertEqual(movehost.check(self.src), "port=41234 clients=2")
 
+    def test_install_never_overwrites_a_host_server(self):
+        """Л4.18: на хосте уже есть сервер — перенос отказывает и его конфиг (ключи, клиенты) не трогает."""
+        os.makedirs(f"{self.root}{config.HOST_AWG_DIR}")
+        with open(f"{self.root}{config.HOST_AWG_DIR}/awg0.conf", "w") as f:
+            f.write("[Interface]\nPrivateKey = THE-HOST-ONE\n")
+        with self.assertRaises(movehost.MoveError):
+            movehost.install(self.src)
+        self.assertEqual(self.host_file("awg0.conf"), "[Interface]\nPrivateKey = THE-HOST-ONE\n")
+        self.assertFalse(os.path.exists(f"{self.root}{config.HOST_AWG_DIR}/clientsTable"))
+        self.assertEqual(self.cmds, [])
+
     def test_install_keeps_server_and_clients(self):
         self.assertEqual(movehost.install(self.src), "port=41234 clients=2")
         sc = awgserver.parse(self.host_file("awg0.conf"))

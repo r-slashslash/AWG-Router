@@ -412,6 +412,12 @@ def restore_backup(req):
         if srv.get("kind") != t.kind:
             bad("err.backup_kind")
         sc, srv_files = clean_server_files(srv, t.kind)
+        # контейнер приложения AmneziaVPN: подсеть вписана в его start.sh, и с другой подсетью у клиентов «Напрямую» не
+        # было интернета (Л4.12); «Сервер» её там не меняет — и копия тоже. Отказ — до того, как что-то записано
+        cur = engine.srv.load(t)[0] if t.kind != "host" and t.read_file(t.conf_path) else None
+        if cur is not None and cur.network and sc.network and cur.network.network != sc.network.network \
+                and not engine.srv.subnet_follows_conf(t):
+            bad(Msg("err.backup_subnet", backup=str(sc.network.network), now=str(cur.network.network)))
 
     moved = store.mutate(lambda st: restore_state(st, new))
     engine.traffic.replace(b.get("traffic") or {})

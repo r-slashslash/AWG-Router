@@ -659,5 +659,171 @@ class HostNatAfterFlushTest(unittest.TestCase):
         self.assertLess(call, src.index("self._save_hold(t, st)", call))
 
 
+class RestoreServerTest(unittest.TestCase):
+    """Восстановление копии с сервером AWG: подсеть контейнера приложения (Л4.12), порт контейнера (Л4.13), свои адреса
+    сервера (Л4.14)."""
+
+    def setUp(self):
+        import copy
+        import json
+        from unittest import mock
+        from app import lists, panel
+        if panel.engine.target is None:
+            with mock.patch.object(lists, "_fetch", side_effect=OSError("offline")):
+                panel.engine.reconcile()
+        self.panel = panel
+        self.t = panel.engine.target
+        self.st0 = panel.store.snapshot()
+        self.tr0 = panel.engine.traffic.export()
+        names = (os.path.basename(self.t.conf_path), "clientsTable", "wireguard_psk.key")
+        self.files0 = {n: self.t.read_file(f"{self.t.dir}/{n}") for n in names}
+        self.kind0 = self.t.kind
+        with open(os.path.join(ROOT, "tests", "fixtures", "old", "1.24.0", "backup.json"), encoding="utf-8") as f:
+            self.b = copy.deepcopy(json.load(f))
+        p = mock.patch.object(panel.engine, "refresh_lists")
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(self.restore_all)
+
+    def restore_all(self):
+        self.panel.store.mutate(lambda st: (st.clear(), st.update(self.st0)))
+        self.panel.engine.traffic.replace(self.tr0)
+        self.t.kind = self.kind0
+        for n, text in self.files0.items():
+            if text is not None:
+                self.t.write_file(f"{self.t.dir}/{n}", text)
+
+    def conf(self):
+        from app import awgserver
+        return awgserver.parse(self.t.read_file(self.t.conf_path))
+
+    def run_restore(self, mutate_conf=None):
+        from app.api import backup
+        if mutate_conf:
+            f = self.b["server"]["files"]
+            f["awg0.conf"] = mutate_conf(f["awg0.conf"])
+        self.b["server"]["kind"] = self.t.kind
+        body = {"backup": self.b, "server": True}
+        return backup.restore_backup(type("R", (), {"json": lambda s, *a: body})())
+
+    def test_container_keeps_its_port(self):
+        """Л4.13: порт контейнера задан Docker'ом — из копии не берётся (иначе сервер слушал бы порт, которого Docker не
+        открывает); на хосте — из копии."""
+        port0 = self.conf().port
+        self.run_restore(lambda c: c.replace("ListenPort = 47823", f"ListenPort = {port0 + 7}"))
+        self.assertEqual(self.conf().port, port0)
+        self.restore_all()
+        self.t.kind = "host"
+        self.run_restore(lambda c: c.replace("ListenPort = 47823", f"ListenPort = {port0 + 7}"))
+        self.assertEqual(self.conf().port, port0 + 7)
+
+    def test_app_container_subnet_refused(self):
+        """Л4.12: копия с другой подсетью в контейнер приложения AmneziaVPN — отказ до записи: его NAT на прежней подсети,
+        и у клиентов «Напрямую» не было бы интернета."""
+        from unittest import mock
+        from app import users
+        from app.web import HTTPError
+        conf0 = self.t.read_file(self.t.conf_path)
+        net0 = str(self.conf().network.network)
+        other = lambda c: c.replace("Address = 10.8.1.0/24", "Address = 10.66.0.0/24").replace("10.8.1.", "10.66.0.")
+        orig = self.b["server"]["files"]["awg0.conf"]
+        with mock.patch.object(users.ServerManager, "subnet_follows_conf", staticmethod(lambda t: False)):
+            with self.assertRaises(HTTPError) as cm:
+                self.run_restore(other)
+            self.assertEqual(cm.exception.detail.key, "err.backup_subnet")
+            self.assertEqual(cm.exception.detail.p, {"backup": "10.66.0.0/24", "now": net0})
+            self.assertEqual(self.t.read_file(self.t.conf_path), conf0)          # ничего не записано
+            self.assertEqual(self.panel.store.snapshot()["upstreams"], self.st0["upstreams"])
+            self.b["server"]["files"]["awg0.conf"] = orig                    # та же подсеть — можно
+            self.assertTrue(self.run_restore()["ok"])
+        self.restore_all()
+        self.b["server"]["files"]["awg0.conf"] = orig
+        self.assertTrue(self.run_restore(other)["ok"])        # свой контейнер берёт подсеть из конфига — можно
+
+    def test_own_addresses_stay(self):
+        """Л4.14: «Адрес в конфигах» и название панели — этого сервера: восстановление их не сбрасывает (без client_host
+        клиенты получали бы адрес панели)."""
+        self.panel.store.mutate(lambda st: st["settings"].update(client_host="198.51.100.20", panel_name="Мой"))
+        self.b["state"]["settings"].update(public_host="203.0.113.9", client_host="192.0.2.77", panel_name="Чужой")
+        self.run_restore()
+        s = self.panel.store.snapshot()["settings"]
+        self.assertEqual((s.get("client_host"), s.get("panel_name")), ("198.51.100.20", "Мой"))
+
+
+class BackupServerConfChecksTest(unittest.TestCase):
+    """Л4.11: каждая проверка конфига сервера из копии — по отдельности (раньше «плохие» случаи ловили две сразу, и любую
+    одну можно было убрать)."""
+    BASE = ("[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = 10.8.1.0/24\n"
+            "ListenPort = 47823\n")
+    PEER = "\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAllowedIPs = 10.8.1.2/32\n"
+
+    def refused(self, conf, field):
+        from app.api import backup
+        from app.web import HTTPError
+        srv = {"conf": "awg0.conf", "files": {"awg0.conf": conf}}
+        with self.assertRaises(HTTPError) as cm:
+            backup.clean_server_files(srv, "container")
+        self.assertEqual(cm.exception.detail.p.get("field"), field, conf)
+
+    def test_control_char_in_a_value(self):
+        self.refused(self.BASE + "I1 = <b 0x00>\x1b<r 2>\n" + self.PEER, "server.conf")
+        self.refused(self.BASE + self.PEER + "Endpoint = 198.51.100.1:51820\x00\n", "server.conf")
+
+    def test_strange_name_without_control_chars(self):
+        self.refused(self.BASE + "[Peer] = x\n" + self.PEER, "server.conf")
+        self.refused(self.BASE + "Post Up = id\n" + self.PEER, "server.conf")
+
+    def test_bad_peer_keys(self):
+        self.refused(self.BASE + self.PEER.replace("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "not-a-key"),
+                     "server.peers")
+        self.refused(self.BASE + self.PEER + "PresharedKey = short\n", "server.peers")
+
+    def test_good_one_passes(self):
+        from app.api import backup
+        sc, _ = backup.clean_server_files({"conf": "awg0.conf", "files": {"awg0.conf": self.BASE + self.PEER}},
+                                          "container")
+        self.assertEqual(len(sc.peers), 1)
+
+
+class ServerSettingsGuardsTest(unittest.TestCase):
+    """Л4.15: неудачная смена порта на хосте возвращает прежний порт в файл и перезапускает сервер; Л4.17: смена подсети
+    при клиентах — отказ, конфиг не тронут."""
+    CONF = ("[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = 10.8.1.1/24\n"
+            "ListenPort = 2098\n")
+    PEER = "\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAllowedIPs = 10.8.1.2/32\n"
+
+    def target(self, kind, text):
+        from app import panel, system
+        t = system.DemoTarget()
+        t.kind = kind
+        t.conf_path = "/etc/test-l2/awg0.conf"
+        t.write_file(t.conf_path, text)
+        old = panel.engine.target
+        panel.engine.target = t
+        self.addCleanup(setattr, panel.engine, "target", old)
+        return panel, t
+
+    def test_host_port_failure_puts_the_old_port_back(self):
+        from unittest import mock
+        from app import awgserver, system, users
+        panel, t = self.target("host", self.CONF)
+        t.log.clear()
+        with mock.patch.object(system.DemoTarget, "change_port", side_effect=system.SysError("busy")):
+            with self.assertRaises(users.UserError) as cm:
+                panel.engine.srv.update_server({"port": 40000})
+        self.assertEqual(cm.exception.msg.key, "srv.port_failed")
+        self.assertEqual(awgserver.parse(t.read_file(t.conf_path)).port, 2098)
+        self.assertIn("docker restart amnezia-awg2", t.log)
+
+    def test_subnet_locked_with_clients(self):
+        from app import users
+        panel, t = self.target("host", self.CONF + self.PEER)
+        before = t.read_file(t.conf_path)
+        with self.assertRaises(users.UserError) as cm:
+            panel.engine.srv.update_server({"address": "10.9.0.1/24"})
+        self.assertEqual(cm.exception.msg.key, "srv.subnet_locked")
+        self.assertEqual(t.read_file(t.conf_path), before)
+
+
 if __name__ == "__main__":
     unittest.main()
