@@ -19,7 +19,7 @@
 
 A web panel for **AmneziaWG**: users, tunnel settings, cascade routing and individual routing for each client in one place.
 
-It installs its own AmneziaWG server — in a Docker container or on the host — or takes over a server that already runs, the one the AmneziaVPN app installed (the `amnezia-awg2` container) included, with all its users. Protocol support goes up to **AmneziaWG 3.1**.
+It installs its own AmneziaWG server — in a Docker container or on the host — or takes over a server that already runs, an AmneziaWG container (`amnezia-awg2`) included, with all its users. Protocol support goes up to **AmneziaWG 3.1**.
 
 **Quick start** — on an Ubuntu or Debian server, as root (Docker is installed if it's missing). If the hosting has its own firewall (AWS, Oracle, Google Cloud…), open TCP port 80 there first.
 
@@ -65,7 +65,7 @@ Details are in [How routing works](#how-routing-works).
 **Clients**
 - Add, rename, disable and delete clients.
 - Connect a device with a QR code, a `.conf` file or a `vpn://` link for the AmneziaVPN app.
-- Clients created in the AmneziaVPN app show up and can be managed too. The panel can't show their config, because the private key exists only on the device.
+- Clients made outside the panel show up and can be managed too. The panel can't show their config, because the private key exists only on the device.
 - A disabled client stays in the config as a comment, so nobody else takes its address.
 - Traffic per client for the month and all time; it survives restarts. A client that is online also shows its speed right now (download and upload) in the list. Sort by name, address, traffic or activity.
 - All-time traffic through the server next to the panel name (it stays when clients are deleted).
@@ -82,8 +82,8 @@ Details are in [How routing works](#how-routing-works).
 
 **Server**
 - Every AmneziaWG parameter: Jc/Jmin/Jmax, S1–S4, H1–H4, I1–I5, HeaderProtectionKey, ContentPaddingAddition, AWG 3 timings, RandomTrailers and DisableCookies.
-- Ready-made masking for the signature packets I1–I5: STUN (calls, WebRTC), QUIC (HTTP/3), DNS query, SIP and a DNS response for icloud.com with Apple’s real address, with random parts so no two handshakes look alike. The packet AmneziaVPN puts in by default (the same everywhere, with icloud.com pointing to a Yandex address) is replaced with this one by the panel itself. I1–I5 are checked strictly (only tags every AmneziaWG understands, packet size shown) and can be set per client: if a client's provider starts blocking, give that one client another masking.
-- Fresh parameters on demand, generated the same way as the AmneziaVPN installer does for AWG 3.1.
+- Ready-made masking for the signature packets I1–I5: STUN (calls, WebRTC), QUIC (HTTP/3), DNS query, SIP and a DNS response for icloud.com with Apple’s real address, with random parts so no two handshakes look alike. The usual default packet (the same everywhere, with icloud.com pointing to a Yandex address) is replaced with this one by the panel itself. I1–I5 are checked strictly (only tags every AmneziaWG understands, packet size shown) and can be set per client: if a client's provider starts blocking, give that one client another masking.
+- Fresh AWG 3.1 parameters on demand.
 - Port, subnet, client DNS/MTU/keepalive and the **server incoming address** — the one in client configs (IPv4 or IPv6).
 - **Server addresses, incoming and outgoing.** Incoming: other IPs or domains of this server that clients connect to. Any of them can go into all configs or into one client's config (for example, when one address is blocked for that client). Outgoing: other IPv4 addresses of this server (copy them from the hosting panel; on AWS, the internal second address) — the panel adds them to the server's system itself and checks what websites see from each. Every **Direct** in exit choices then comes per address (**Direct — 198.51.100.7**), and an exit through another server can connect from one of them. **Routing → Server addresses** shows each address and where it is used; tap one to tick clients, rules and exits. If an outgoing address stops working, what goes through it is blocked (never sent from another address), an exit connecting from it switches to its fallback, and Telegram says so. The panel itself (updates, lists, the certificate) can go out from a chosen address too (**System → Address the server itself goes out from**), falling back to the system address if it stops working.
 - **DNS on the server** (optional): clients ask the server for DNS, and it asks the servers from the settings the same way the client's traffic goes, with a cache and encryption (DoH or DoT). See [DNS on the server](#dns-on-the-server).
@@ -141,8 +141,8 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 The installer downloads the panel into `/opt/awg-router` and asks a few questions:
 
 1. **What to manage.**
-   - If it finds the AmneziaVPN app's container, it offers to manage that container or a separate AmneziaWG server on the host.
-   - If there's no AmneziaWG on the server, it offers to install one, either in a Docker container (the AmneziaVPN app can manage it too) or directly on the host as a systemd service. It suggests a random UDP port.
+   - If it finds an AmneziaWG container, it offers to manage that container or a separate AmneziaWG server on the host.
+   - If there's no AmneziaWG on the server, it offers to install one, either in a Docker container or directly on the host as a systemd service. It suggests a random UDP port.
 2. **How to open the panel.** Choose a browser over HTTPS, or an SSH tunnel only.
 3. **Engine** (only when the server can take the kernel module). Enter — the kernel module (see [AmneziaWG engine](#amneziawg-engine)).
 4. **Panel port.** Enter — a random free 4-digit one.
@@ -236,18 +236,18 @@ If nginx or Apache already serves sites on this server, Let's Encrypt validates 
 
 ### Server in a container
 
-The AmneziaWG container — the panel's own (`amnezia-awg2`, created by the installer) or the one the AmneziaVPN app created. The panel writes the config in the app's own format:
+The AmneziaWG container — the panel's own (`amnezia-awg2`, created by the installer) or one the panel didn't make. The panel writes the config in the container's own format:
 - a shared PSK;
 - `clientsTable` with client names;
 - I1–I5 kept as comments.
 
-Clients added in the panel appear in the app, and vice versa.
+Clients added in the panel are seen by whatever else manages this container, and the other way round.
 
 Limitations:
-- Changing the port in the panel re-creates the container with the same files and the new port; the VPN pauses for a few seconds. Clients created in the app keep their key only on the device: after the change they need the new port in their config, or a new client from the panel.
-- In the AmneziaVPN app's container the subnet can't be changed either: the app writes it into the container's start script.
-- If you change server-side parameters in the panel (S1–S4, H1–H4, header protection key), the app doesn't learn about it. New clients from the app won't connect until you re-check the server in the app, which reads the parameters back from the server.
-- A container created by the AmneziaVPN app doesn't start by itself after a reboot: the panel turns its Docker restart policy off and starts it once the panel is up, with its rules (otherwise the container came up first, and for a few seconds clients went direct, past the exits). So while the panel isn't running, that server doesn't come up after a reboot. **When the panel is stopped → Send everything direct**, uninstalling the panel and a rollback to a release before 1.26.0 give the container its own restart policy back. The panel's own container and a server on the host put the panel's rules up before the VPN starts and start on their own. An app container that crashed (or was killed for lack of memory) the panel starts again itself; one stopped with a Docker command (`docker stop`) stays stopped until the server reboots or Docker restarts.
+- Changing the port in the panel re-creates the container with the same files and the new port; the VPN pauses for a few seconds. Clients made outside the panel keep their key only on the device: after the change they need the new port in their config, or a new client from the panel.
+- In an AmneziaWG container the panel didn't make, the subnet can't be changed either: it is written into the container's start script.
+- If you change server-side parameters in the panel (S1–S4, H1–H4, header protection key), whatever else manages this container doesn't learn about it: clients it makes won't connect until it reads the parameters back from the server.
+- An AmneziaWG container the panel didn't make doesn't start by itself after a reboot: the panel turns its Docker restart policy off and starts it once the panel is up, with its rules (otherwise the container came up first, and for a few seconds clients went direct, past the exits). So while the panel isn't running, that server doesn't come up after a reboot. **When the panel is stopped → Send everything direct**, uninstalling the panel and a rollback to a release before 1.26.0 give the container its own restart policy back. The panel's own container and a server on the host put the panel's rules up before the VPN starts and start on their own. Such a container that crashed (or was killed for lack of memory) the panel starts again itself; one stopped with a Docker command (`docker stop`) stays stopped until the server reboots or Docker restarts.
 
 If the AWG Router installer created the container, its configs live on the host in `/opt/awg-router/awg-server/data` and survive re-creating the container.
 
@@ -276,11 +276,11 @@ If something is wrong with the module, the server stays reachable:
 - the server didn't come up on the module after two restarts — the panel switches the module off, moves the server to amneziawg-go and tells you; **Try again** brings the module back;
 - the module couldn't start a tunnel to an exit — exits run on amneziawg-go until the next server restart.
 
-Installing the module also sets `kernel.panic = 10` unless you have your own value: after a crash in the kernel the server reboots by itself instead of hanging. **Server → AmneziaWG engine** shows what the server runs on and which module is loaded. The AmneziaVPN app may install a kernel module by itself; if it is older than 3.x while the server uses AWG 3.1 parameters, the panel warns (in Telegram too). To switch engines by hand, use **Engine** in the same block: amneziawg-go restarts the AWG server without the module (the module stays installed but is not loaded), the kernel module loads it again (or installs it first) and restarts the server; clients reconnect within seconds. To remove the module completely: `apt remove amneziawg-dkms && rm -f /etc/modules-load.d/amneziawg.conf`, then reboot the server.
+Installing the module also sets `kernel.panic = 10` unless you have your own value: after a crash in the kernel the server reboots by itself instead of hanging. **Server → AmneziaWG engine** shows what the server runs on and which module is loaded. A kernel module may already be there from an earlier install; if it is older than 3.x while the server uses AWG 3.1 parameters, the panel warns (in Telegram too). To switch engines by hand, use **Engine** in the same block: amneziawg-go restarts the AWG server without the module (the module stays installed but is not loaded), the kernel module loads it again (or installs it first) and restarts the server; clients reconnect within seconds. To remove the module completely: `apt remove amneziawg-dkms && rm -f /etc/modules-load.d/amneziawg.conf`, then reboot the server.
 
 ## DNS on the server
 
-Turned on in **Server → DNS → DNS on the server**; off by default. It is similar to AmneziaDNS in the AmneziaVPN app, but built with the cascade in mind.
+Turned on in **Server → DNS → DNS on the server**; off by default. It is similar to AmneziaDNS, but built with the cascade in mind.
 
 **How it works.** The panel runs a small DNS server in the AWG server's network (`dnsproxy.py`, port 53 on the server's tunnel address, for example `10.8.1.1`). Clients get its address in the `DNS` line of their config, and the first server from the "DNS" field as the second one. The server does not resolve names itself: it forwards the query to the servers from the "DNS" field **through this client's main exit** (if the exit is down, through its fallback, like the traffic). Answers are cached for their TTL separately for each exit, so a repeated query does not cross the cascade.
 
@@ -341,7 +341,7 @@ The panel effectively has root access to the server.
 - Private keys of exits and of clients created in the panel are stored in `/opt/awg-router/data/state.json`, with permissions 600.
 - Telegram control obeys a chat, not a person: if that chat is a group, every member can control the panel, and in a channel every subscriber can press the buttons under notifications. Use a private chat with the bot.
 - Clients can't reach the cloud's service addresses: `169.254.169.254` (server data, on AWS also keys to the cloud account) with the whole link-local network, `100.100.100.200` (the same on Alibaba Cloud) and `168.63.129.16` (Azure: the server's certificates and protected settings).
-- Clients can't reach the server's Docker containers by their internal addresses: a service whose port isn't published stays closed to them too. Published ports and AmneziaDNS of the AmneziaVPN app work. If you reach your own containers through the VPN, tick **Server → Clients can reach this server's Docker containers**.
+- Clients can't reach the server's Docker containers by their internal addresses: a service whose port isn't published stays closed to them too. Published ports and AmneziaDNS work. If you reach your own containers through the VPN, tick **Server → Clients can reach this server's Docker containers**.
 - Private networks of the server (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` — for example the hosting's internal network) are reached from the server itself whatever the rules say, also with **Block**; rules with such networks don't apply.
 - A client's personal link and bot invitation give that client's config to whoever opens them: send them only to that person. **Renew** in the client window makes the old ones stop working.
 - A backup holds the private keys of the server and of all clients. Set a password for downloaded backups and for backups sent to Telegram.

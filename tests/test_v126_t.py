@@ -619,5 +619,33 @@ class SupportLinkTest(unittest.TestCase):
         self.assertIn('data-i18n="top.support"', read("app", "static", "index.html"))
 
 
+
+# ------------------------------------------------- слова: «контейнер AmneziaWG», без приложения AmneziaVPN (владелец 2026-12-04)
+class ContainerWordingTest(unittest.TestCase):
+    """Сервер и его контейнер — «контейнер AmneziaWG» (поставленный не панелью — так и сказано), приложение AmneziaVPN не
+    упоминается; остаются только подсказки для устройства клиента (QR, ссылка vpn://, «установите приложение»)."""
+
+    PHONE_KEYS = {"cl.copy_link", "cl.qr_hint", "ex.config_hint", "share.step1", "srv.mtu_hint"}
+
+    def test_panel_texts(self):
+        import re
+        keys = set(re.findall(r'"([a-z_.0-9]+)":\s*"[^"]*AmneziaVPN', read("app", "static", "i18n.js")))
+        self.assertLessEqual(keys, self.PHONE_KEYS)
+        bot = set(re.findall(r'"([a-z_0-9]+)":\s*"[^"]*AmneziaVPN', read("app", "tgbot.py")))
+        self.assertLessEqual(bot, {"cfg_link", "cfg_caption_me"})
+
+    def test_installer_messages(self):
+        lines = [ln for ln in read("install.sh").splitlines() if "AmneziaVPN" in ln and not ln.lstrip().startswith("#")]
+        self.assertEqual([ln for ln in lines if "#" not in ln.split("AmneziaVPN")[0]], [])
+
+    def test_readmes_and_release_notes(self):
+        for name in ("README.md", "README.ru.md", "README.zh.md", "README.fa.md"):
+            lines = [ln for ln in read(name).splitlines() if "AmneziaVPN" in ln]
+            self.assertEqual(len(lines), 2, name)                       # ссылка vpn:// и QR-код на устройстве клиента
+            self.assertTrue(all("vpn://" in ln or "QR" in ln or "二维码" in ln for ln in lines), name)
+        self.assertNotIn("AmneziaVPN", read("release-notes", "v1.26.0.md"))
+        self.assertNotIn("AmneziaVPN", read("docs", "ARCHITECTURE.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1258,7 +1258,7 @@ class UninstallPurgeTest(unittest.TestCase):
         self.assertIn("Panel settings in", out)
         self.assertIn("Panel settings removed", out)
         self.assertFalse(os.path.exists(self.panel))
-        self.assertIn("belongs to the AmneziaVPN app", out)
+        self.assertIn("was not made by the panel and stays", out)
 
     def test_keep_settings_by_default(self):
         out, log = self.run_un("yes")                   # Enter — «оставить»

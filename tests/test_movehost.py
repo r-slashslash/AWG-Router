@@ -403,7 +403,7 @@ class InstallerMoveTest(unittest.TestCase):
     def test_uninstall_leaves_amnezia_app_container(self):
         self.container("amnezia-awg2")                              # создан приложением AmneziaVPN
         out, log = self.run_sh(self.uninstall_block(), answers="yes")
-        self.assertIn("belongs to the AmneziaVPN app", out)
+        self.assertIn("was not made by the panel and stays", out)
         self.assertNotIn("what should happen to it", out)
         self.assertNotIn("docker rm", log)
 

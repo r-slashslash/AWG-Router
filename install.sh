@@ -158,7 +158,7 @@ app_autostart_back() {
   grep -o '"[A-Za-z0-9_.-]*": *"[a-z-]*\(:[0-9]*\)\?"' "$f" | tr -d '" ' | while IFS=: read -r n p c; do
     [ -n "$n" ] && [ -n "$p" ] || continue
     docker update --restart="$p${c:+:$c}" "$n" >/dev/null 2>&1 \
-      && echo "Container $n of the AmneziaVPN app starts on its own again (restart policy: $p)"
+      && echo "AmneziaWG container $n starts on its own again (restart policy: $p)"
   done
   rm -f "$f"
 }
@@ -597,7 +597,7 @@ uninstall() {
            "Remove it too: all its clients lose the connection"
     [ "$CHOICE" = 2 ] && drop=1
   elif [ -n "$amn" ]; then
-    ok "Container $amn belongs to the AmneziaVPN app and stays (remove it there if needed)"
+    ok "AmneziaWG container $amn was not made by the panel and stays (remove it with docker rm if needed)"
   fi
   # The panel's folder: its settings (.env, data/) and, for the server in our own container, that server's keys
   # (awg-server/data). A kept server of ours still needs it, so then it isn't even offered.
@@ -832,7 +832,7 @@ amn_status() { docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
 foreign_yes() { # $1 container, $2 what is wrong with it
   our_container "$1" && return 0
   [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] && return 0
-  choose "Container $1 (not made by this installer — the AmneziaVPN app's?) $2. What should happen?" \
+  choose "AmneziaWG container $1 (not made by this installer) $2. What should happen?" \
          "Nothing: change nothing and exit" \
          "Stop it, keep it under another name and install a new AmneziaWG server: new keys, its clients need new configs"
   [ "$CHOICE" = 2 ] || die "Container $1 $2: nothing was changed (to replace it with a new server: AWGR_REPLACE=yes)"
@@ -917,12 +917,12 @@ ask_install() { # AmneziaWG not found: offer to install it
   if [ -z "$how" ]; then
     if [ "${REPLACE_HOST:-0}" = 1 ]; then    # nothing is changed until the answer
       choose "Where should the new AmneziaWG server go?" \
-             "In a Docker container — the AmneziaVPN app can manage it too (recommended)" \
+             "In a Docker container (recommended)" \
              "Directly on the host — a systemd service" \
              "Cancel: keep the old server and exit"
     else
       choose "AmneziaWG was not found on this server. Install it?" \
-             "Yes, in a Docker container — the AmneziaVPN app can manage it too (recommended)" \
+             "Yes, in a Docker container (recommended)" \
              "Yes, directly on the host — a systemd service" \
              "No, exit"
     fi

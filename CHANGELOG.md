@@ -19,7 +19,7 @@ owner and the fixes from the independent check of this release (14 findings, 202
   their internal addresses at any port, also services whose ports are not published. `c_forward` now refuses clients'
   packets to the server's Docker networks (`dock4`, the list from Docker itself, re-read when a container starts and
   every minute, without a network that overlaps the clients'); published ports (the `ct status dnat` bit,
-  `ct status & dnat == 0` — `!= dnat` compares the whole field) and AmneziaDNS of the AmneziaVPN app (port 53, also while
+  `ct status & dnat == 0` — `!= dnat` compares the whole field) and AmneziaDNS (port 53, also while
   it is stopped) work as before. Clients' packets to `127.0.0.0/8` are refused: Docker before 28 forwards ports
   published on `127.0.0.1` from any interface, so a client could reach such a service on a host server (in 1.25.0 too). **Server → Clients can reach this server's Docker containers** opens them (off by default, in backups).
 - **Closed leaks past the exit**: the exit window no longer treats a rule with load balancing as a rule of its first exit
@@ -31,7 +31,7 @@ owner and the fixes from the independent check of this release (14 findings, 202
   counted as written, the half hour of full interception opens after a rollback to 1.24 and back, and the address set
   lives in its own small table `awgr_dom` written through netlink (`config.DOM_BIT` on the packets; the panel's chains
   match the bit), so a write takes ~12 ms with any network lists instead of 0.4–1.8 s and a rebuild of the panel's
-  table never empties it; the AmneziaVPN app's container is started by the panel after a reboot, after its rules
+  table never empties it; an AmneziaWG container the panel didn't make is started by the panel after a reboot, after its rules
   (until they are in the container's new network, the host drops VPN packets to its published port, `inet awgr_gate`,
   at most 30 s); like Docker's own restart policy, the panel starts it again after a crash or an out-of-memory kill,
   and leaves it stopped after `docker stop` (Docker's event log tells them apart; the exit code doesn't); its restart
@@ -59,10 +59,10 @@ owner and the fixes from the independent check of this release (14 findings, 202
   stopped); a port change with no mark written doesn't start, and one cut off before the
   stop is undone at the panel's start (the mark keeps the container's Id and restart policy); Jc is at most 126 and
   S1–S4 at most 65000, tags typed in capitals are a field error, and a server that doesn't come up with new parameters
-  gets the old ones back (also when the host's `systemctl restart` refuses them at once); a restore of another subnet into the AmneziaVPN app's container is refused before anything is
+  gets the old ones back (also when the host's `systemctl restart` refuses them at once); a restore of another subnet into an AmneziaWG container the panel didn't make is refused before anything is
   written; saving **Server** sends only the fields changed on this page, so a tab left open no longer undoes changes
   made elsewhere.
-- **Installer**: a paused or restarting server container is no longer "no config" (an update replaced the app's server
+- **Installer**: a paused or restarting server container is no longer "no config" (an update replaced such a server
   with new keys); one installer at a time (`/run/awg-router-install.lock`, taken before downloading); `apt_has` reads
   `apt-cache` whole (with `| grep -q` under `pipefail` the answer was "no" almost every time: `ifb` and the distro's
   Compose were never installed, #57); `awg-router uninstall` removes the server image too; `awg-router info` not as root
@@ -103,7 +103,7 @@ owner and the fixes from the independent check of this release (14 findings, 202
   hints; the English AS example is AS13335; no double colon after "Error"; the certificate through nginx/Apache says
   that plain HTTP to the panel address serves only the challenge. READMEs ×4: **First steps**, port 80 must stay open
   (renewals) and how to open ports in the server's own firewall (Oracle), what happens after an exit stops forwarding,
-  the HTTP 504 of old updates, **Server in a container** (the panel's own AmneziaWG container and the AmneziaVPN app's),
+  the HTTP 504 of old updates, **Server in a container** (the panel's own AmneziaWG container and one it didn't make),
   the installer's question about the address in configs (ru/zh/fa). CHANGELOG 1.25.0 and its release notes: "every
   plain DNS query (port 53)", the rollback command as root, dates and button names; `docs/ARCHITECTURE.md` in six places.
 - **Tests**: 61 guards that no test caught now have one, each checked by breaking the guard; a single test file run

@@ -38,8 +38,8 @@ namespace, and enters the network of the AWG container with `nsenter`.
 
 `app/system.py` describes where the AmneziaWG server lives, as a `Target`:
 
-- `ContainerTarget` — the AmneziaWG server in a Docker container (`amnezia-awg2`: the panel's own or the AmneziaVPN
-  app's; an older app made `amnezia-awg`), layout `/opt/amnezia/awg/`;
+- `ContainerTarget` — the AmneziaWG server in a Docker container (`amnezia-awg2`: the panel's own or one it didn't
+  make; older ones are named `amnezia-awg`), layout `/opt/amnezia/awg/`;
 - `HostTarget` — AmneziaWG installed on the host (`awg-quick@awg0`);
 - `DemoTarget` — a fake server for `DRY_RUN=1` and for UI work.
 
@@ -254,7 +254,7 @@ has to show a panel message (an error), `app/uitext.py` reads the same dictionar
 Questions before an action are the panel's own, never the browser's `confirm()` (1.25.0): `ask()` in `core.js` puts a
 button-on-the-page question into the bar `#askbar` above `main` (polling redraws only `main`) and a button-in-a-window
 question into that window's footer. Unsaved changes on Routing and Server keep the tab and light up its save bar; what
-saving the Server tab does (restart, AmneziaVPN app clients, addresses that move) is listed in that bar, and fields
+saving the Server tab does (restart, clients made outside the panel, addresses that move) is listed in that bar, and fields
 whose change needs new client configs say so in orange under the field.
 
 ## Other parts
@@ -279,7 +279,7 @@ whose change needs new client configs say so in orange under the field.
 | `tgcard.py`, `tgcard.atlas` | The bot's menu and Status pictures (PNG, no third-party library): the words, ASCII characters and icons are alpha masks in `tgcard.atlas`, made by `tools/tgcard_atlas.py` in Chrome — run it after changing the `pc_*` / `ps_*` texts in `tgbot.py` (`AtlasTest` fails until then) |
 | `static/share.html`, `static/share.js` | The client's personal page (`/s/…`, no sign-in): config, QR code, traffic and term |
 | `hostnet.py` | The host's addresses, CPU and memory without outside requests (`/proc`; the panel runs in the host's network) |
-| `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the AmneziaVPN format, moving the container's server to the host, removing the panel's routing |
+| `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host, removing the panel's routing |
 
 ## Tests
 
