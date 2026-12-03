@@ -668,7 +668,7 @@ _HOOK_ADD = re.compile(r"^((?:\S*/)?ip6?tables\s(?:.*?\s)?)(-A|--append|-I|--ins
 
 
 def hook_rules(sc: "ServerConf", iface: str) -> list[tuple[str, str]]:
-    """Правила iptables из PostUp сервера на хосте (NAT «Напрямую», пересылка) → [(добавить, проверить)] — команды
+    """Правила iptables и ip6tables из PostUp сервера на хосте (NAT «Напрямую», пересылка) → [(добавить, проверить)] — команды
     оболочки, как их выполняет awg-quick (в NAT панели адрес WAN — подстановкой). Их ставит только awg-quick up, и после
     сброса всех правил на хосте (служба nftables, `nft flush ruleset`) «Напрямую» не работало, пока сервер не
     перезапустят (Л1.05). Только iptables/ip6tables с -A или -I; проверка — та же команда с -C."""

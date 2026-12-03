@@ -603,11 +603,15 @@ class HostNatAfterFlushTest(unittest.TestCase):
             "iptables -t nat -C POSTROUTING -s 10.8.1.0/24 -o $(ip -4 route show default | awk '{print $5; exit}') "
             "-j MASQUERADE"])                       # «;» внутри awk в подстановке — не граница команды
         foreign = ("iptables -I FORWARD 1 -i %i -j ACCEPT && /usr/sbin/iptables -t nat -A POSTROUTING -o eth0 -j "
-                   "MASQUERADE; sysctl -w net.ipv4.ip_forward=1; echo 'a;b'")
+                   "MASQUERADE; ip6tables -t nat -A POSTROUTING -o eth0 -j MASQUERADE; sysctl -w net.ipv4.ip_forward=1; "
+                   "echo 'a;b'")
         rules = awgserver.hook_rules(awgserver.parse(f"[Interface]\nPostUp = {foreign}\n"), "awg0")
+        # и ip6tables: NAT IPv6 клиентов из чужого PostUp сбрасывается вместе с остальным
         self.assertEqual(rules, [("iptables -I FORWARD 1 -i awg0 -j ACCEPT", "iptables -C FORWARD -i awg0 -j ACCEPT"),
                                  ("/usr/sbin/iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE",
-                                  "/usr/sbin/iptables -t nat -C POSTROUTING -o eth0 -j MASQUERADE")])
+                                  "/usr/sbin/iptables -t nat -C POSTROUTING -o eth0 -j MASQUERADE"),
+                                 ("ip6tables -t nat -A POSTROUTING -o eth0 -j MASQUERADE",
+                                  "ip6tables -t nat -C POSTROUTING -o eth0 -j MASQUERADE")])
 
     def test_missing_rules_are_put_back_once(self):
         from unittest import mock
