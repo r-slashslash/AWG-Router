@@ -657,7 +657,8 @@ DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$DOCKER_LOG"
 case "$1" in
   pull) exit "${PULL_RC:-0}" ;;
-  tag|update|stop|rm|start) exit 0 ;;
+  update|stop) [ -n "${MARK:-}" ] && echo "mark at $1: $(cat "$MARK" 2>/dev/null)" >> "$DOCKER_LOG"; exit 0 ;;
+  tag|rm|start) exit 0 ;;
   rename) exit "${RENAME_RC:-0}" ;;
   run) exit "${RUN_RC:-0}" ;;
   build) exit 0 ;;
@@ -707,8 +708,9 @@ class RefreshOwnServerTest(unittest.TestCase):
             f.write("SERVER_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + "\n")
         os.makedirs(os.path.join(self.tmp, "data"))
         self.log = os.path.join(self.tmp, "docker.log")
+        self.mark = os.path.join(self.tmp, "data", "port-change.json")
         self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "DOCKER_LOG": self.log,
-                    "MOUNT": f"{self.tmp}/awg-server/data"}
+                    "MOUNT": f"{self.tmp}/awg-server/data", "MARK": self.mark}
         self.sh = read("install.sh")
 
     def fn(self, name):
@@ -738,6 +740,11 @@ class RefreshOwnServerTest(unittest.TestCase):
         self.assertIn(f"-v {self.tmp}/awg-server/data:/opt/amnezia/awg", log)
         self.assertRegex(log, r"docker rm -f amnezia-awg2-prev-")
         self.assertIn("AmneziaWG runs on the new image", out)
+        # Л5.07: отметка для панели — до того, как автозапуск выключен и контейнер остановлен (обрыв между остановкой и
+        # переименованием оставил бы сервер выключенным навсегда), и её нет после удачной замены
+        self.assertRegex(log, r'mark at update: \{"old": "amnezia-awg2-prev-\d{8}-\d{6}"\}')
+        self.assertRegex(log, r'mark at stop: \{"old": "amnezia-awg2-prev-\d{8}-\d{6}"\}')
+        self.assertFalse(os.path.exists(self.mark))
 
     def test_same_image_does_nothing(self):
         out, log = self.run_sh(NEW_IMG="sha256:old")
@@ -749,6 +756,8 @@ class RefreshOwnServerTest(unittest.TestCase):
         self.assertIn("the old one is running again", out)
         self.assertRegex(log, r"docker rename amnezia-awg2-prev-\S+ amnezia-awg2")
         self.assertIn("docker start amnezia-awg2", log)
+        self.assertIn('mark at stop: {"old": "amnezia-awg2-prev-', log)
+        self.assertFalse(os.path.exists(self.mark))                       # возврат удался — отметка не нужна
 
     def test_amnezia_app_container_untouched(self):
         out, log = self.run_sh(MOUNT="/opt/amnezia/awg")

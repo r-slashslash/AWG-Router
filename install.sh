@@ -716,7 +716,7 @@ done
 # Cloud kernels (aws, azure, gcp, oracle…) often ship ifb only in linux-modules-extra: install it for
 # the running kernel and, through the flavour's meta package, for the kernels that come later.
 # Without ifb the panel says so and still limits download to clients and upload to exits.
-ifb_ok() { modprobe -nq ifb 2>/dev/null || modinfo ifb >/dev/null 2>&1 || [ -d /sys/module/ifb ]; }
+ifb_ok() { modprobe -nq ifb 2>/dev/null || modinfo ifb >/dev/null 2>&1 || [ -d "${SYS_MODULE:-/sys/module}/ifb" ]; }
 ensure_ifb() {
   ifb_ok && return 0
   local kr flavour pkgs=()

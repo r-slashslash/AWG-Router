@@ -8,10 +8,12 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
 import re
+import shlex
 import threading
 import time
 
@@ -129,6 +131,16 @@ def _status() -> dict:
             "started": s["started"], "exit": code}
 
 
+def _ipv4(s) -> bool:
+    if not isinstance(s, str) or not re.fullmatch(r"[0-9.]{7,15}", s):
+        return False
+    try:
+        ipaddress.IPv4Address(s)
+    except ValueError:
+        return False
+    return True
+
+
 def start(current: str, target: str | None) -> dict:
     if status()["state"] == "running":
         raise UpdateError(Msg("err.update_running"))
@@ -149,7 +161,8 @@ def start(current: str, target: str | None) -> dict:
         f.write(f"Update from the panel: {current} -> {target or '?'}\n")
     # «С какого адреса выходит сам сервер» (1.25.0): install.sh качает с него (curl --interface, AWGR_FROM)
     src = srcnet.source()
-    pre = f"AWGR_FROM={src} " if src and re.fullmatch(r"[0-9.]{7,15}", src) else ""
+    # строка выполняется от root на хосте: в неё попадает только адрес IPv4, и тот — в кавычках (Л5.08)
+    pre = f"AWGR_FROM={shlex.quote(src)} " if _ipv4(src) else ""
     script = (f'cd "{d}" && {pre}bash "{d}/install.sh" --update >>"{d}/data/update.log" 2>&1; '
               f'echo "exit=$?" >>"{d}/data/update.log"')
     p = _host(["systemd-run", "--unit", UNIT, "--collect", "--quiet",

@@ -106,6 +106,27 @@ class SelfUpdateTest(unittest.TestCase):
         with self.assertRaises(selfupdate.UpdateError):          # второй раз — уже идёт
             selfupdate.start("1.3.1", "1.4.0")
 
+    def test_source_address_in_the_root_command(self):
+        """Л5.08: в команду, которую systemd-run выполняет от root на хосте, попадает только адрес IPv4."""
+        def run(src):
+            calls = []
+
+            def host(cmd, timeout=30):
+                calls.append(cmd)
+                return Proc(3) if cmd[:2] == ["systemctl", "is-active"] else Proc(0)
+            selfupdate._write_state({})
+            with mock.patch.object(selfupdate.config, "DRY_RUN", False), \
+                    mock.patch.object(selfupdate, "host_dir", return_value="/opt/awg-router"), \
+                    mock.patch.object(selfupdate.srcnet, "source", return_value=src), \
+                    mock.patch.object(selfupdate, "_host", side_effect=host):
+                selfupdate.start("1.3.1", "1.4.0")
+            selfupdate._write_state({})
+            return calls[-1][-1]
+        self.assertIn('AWGR_FROM=198.51.100.7 bash "/opt/awg-router/install.sh" --update', run("198.51.100.7"))
+        for bad in ("1.2.3.4; id", "$(id)", "2001:db8::1", "1.2.3.4\nid", "999.1.1.1", "1.2.3", ""):
+            self.assertNotIn("AWGR_FROM", run(bad), bad)
+        self.assertNotIn("AWGR_FROM", run(None))
+
     def test_start_without_systemd(self):
         with mock.patch.object(selfupdate.config, "DRY_RUN", False), \
                 mock.patch.object(selfupdate, "host_dir", return_value="/opt/awg-router"), \

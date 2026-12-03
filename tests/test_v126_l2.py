@@ -104,5 +104,139 @@ class InstallerLockTest(unittest.TestCase):
         self.assertLess(self.sh.index("install_lock\n", main), self.sh.index('if [ "$UNINSTALL" = 1 ]'))
 
 
+class PanelRollbackTest(unittest.TestCase):
+    """Л5.06: новая панель за 5 минут не запустилась — установщик возвращает прежний образ и запускает его; без этого
+    сервер оставался без панели, бота и выходов."""
+
+    def run_start(self, old_id, status=False):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        os.makedirs(os.path.join(d, "data"))
+        sh = read("install.sh")
+        a = sh.index('step "Starting"')
+        part = sh[a:sh.index("# The previous panel image is not used any more", a)]
+        log = os.path.join(d, "docker.log")
+        stubs = (f'DIR="{d}"; IMAGE=awg-router:latest; NAME=awg-router; OLD_IMAGE_ID="{old_id}"; LOG="{log}"\n'
+                 'step() { echo "STEP $1"; }; warn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
+                 'seq() { echo 1; }; sleep() { :; }\n'
+                 'docker() { echo "docker $*" >> "$LOG"; [ "$1 $2" = "image inspect" ] && echo sha256:new; return 0; }\n')
+        if status:
+            stubs += f'docker() {{ echo "docker $*" >> "$LOG"; touch "{d}/data/status.json"; }}\n'
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", stubs + part], capture_output=True, text=True, timeout=30)
+        with open(log) as f:
+            return r.stdout, f.read()
+
+    def test_previous_panel_is_started_again(self):
+        out, log = self.run_start("sha256:old")
+        self.assertIn("docker tag sha256:old awg-router:latest", log)
+        self.assertEqual(log.count("docker compose up -d --no-build --force-recreate"), 2)
+        self.assertIn("WARN The new panel did not start: the previous one is started again", out)
+        self.assertIn("DIE The panel did not start", out)
+
+    def test_nothing_to_go_back_to(self):
+        for old in ("", "sha256:new"):                  # новая установка; образ не менялся
+            out, log = self.run_start(old)
+            self.assertNotIn("docker tag", log)
+            self.assertEqual(log.count("compose up"), 1)
+            self.assertIn("DIE The panel did not start", out)
+
+    def test_started_panel_is_kept(self):
+        out, log = self.run_start("sha256:old", status=True)
+        self.assertNotIn("docker tag", log)
+        self.assertNotIn("DIE", out)
+
+
+class EnsureNftTest(unittest.TestCase):
+    """Л5.09: служба nftables, включённая вместе с пакетом, выключается (не останавливается): её `flush ruleset` при
+    загрузке и при обновлении пакета стирал бы все правила, NAT клиентов тоже."""
+
+    def run_nft(self, have_nft=False, enabled=True):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        b = os.path.join(d, "bin")
+        os.makedirs(b)
+        log = os.path.join(d, "log")
+        with open(os.path.join(b, "systemctl"), "w") as f:
+            f.write(f'#!/bin/sh\necho "systemctl $*" >> "{log}"\n'
+                    f'[ "$1" = is-enabled ] && exit {0 if enabled else 1}\nexit 0\n')
+        os.chmod(os.path.join(b, "systemctl"), 0o755)
+        if have_nft:
+            with open(os.path.join(b, "nft"), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(b, "nft"), 0o755)
+        stubs = (f'apt_install() {{ echo "apt_install $*" >> "{log}"; printf "#!/bin/sh\\nexit 0\\n" > "{b}/nft"; '
+                 f'chmod +x "{b}/nft"; }}\n')
+        script = stubs + sh_fn(read("install.sh"), "ensure_nft") + 'ensure_nft; echo "rc=$?"\n'
+        env = {**os.environ, "PATH": f"{b}:/usr/bin:/bin"}
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env=env, capture_output=True, text=True,
+                           timeout=30)
+        try:
+            with open(log) as f:
+                calls = f.read()
+        except OSError:
+            calls = ""
+        return r.stdout, calls
+
+    def test_enabled_service_is_disabled_not_stopped(self):
+        out, calls = self.run_nft()
+        self.assertIn("rc=0", out)
+        self.assertIn("apt_install nftables", calls)
+        self.assertIn("systemctl disable nftables", calls)
+        self.assertNotIn("stop", calls)
+
+    def test_disabled_service_is_left(self):
+        out, calls = self.run_nft(enabled=False)
+        self.assertNotIn("systemctl disable", calls)
+        self.assertIn("rc=0", out)
+
+    def test_nft_present_touches_nothing(self):
+        out, calls = self.run_nft(have_nft=True)
+        self.assertEqual(calls, "")
+        self.assertIn("rc=0", out)
+
+
+class UninstallMainTest(unittest.TestCase):
+    """Л5.10: удаление панели снимает её правила с сервера AWG, её адреса и файл проверки Let's Encrypt в веб-сервере
+    (без этого у оставленного сервера трафик клиентов в бывшие выходы не шёл и скорость оставалась ограниченной)."""
+
+    def run_main(self, discover):
+        import contextlib
+        import io
+        from unittest import mock
+        from app import uninstall
+        eng = mock.Mock()
+        eng.remove_own_addrs.return_value = ["198.51.100.7"]
+        out = io.StringIO()
+        with mock.patch.object(uninstall.webfront, "remove") as web, \
+                mock.patch.object(uninstall, "Engine", return_value=eng), \
+                mock.patch.object(uninstall, "Store"), \
+                mock.patch.object(uninstall.system, "discover", side_effect=discover), \
+                contextlib.redirect_stdout(out):
+            rc = uninstall.main()
+        return rc, out.getvalue(), web, eng
+
+    def test_everything_is_removed(self):
+        from unittest import mock
+        t = mock.Mock(exists=True, conf_path="/x/awg0.conf")
+        t.name = "amnezia-awg2"
+        t.read_file.return_value = ""
+        rc, out, web, eng = self.run_main(lambda: t)
+        self.assertEqual(rc, 0)
+        web.assert_called_once_with()
+        eng.remove_own_addrs.assert_called_once_with()
+        eng.teardown.assert_called_once_with()
+        self.assertIn("Routing rules removed from amnezia-awg2", out)
+        self.assertIn("Removed the panel's server addresses: 198.51.100.7", out)
+
+    def test_no_server_still_removes_addresses_and_file(self):
+        def gone():
+            raise RuntimeError("no server")
+        rc, out, web, eng = self.run_main(gone)
+        self.assertEqual(rc, 0)
+        web.assert_called_once_with()
+        eng.remove_own_addrs.assert_called_once_with()
+        eng.teardown.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

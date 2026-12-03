@@ -1010,7 +1010,9 @@ class InstallerIfbTest(unittest.TestCase):
             with open(os.path.join(b, name), "w") as f:
                 f.write("#!/usr/bin/env bash\n" + body + "\n")
             os.chmod(os.path.join(b, name), 0o755)
-        self.env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "T": self.tmp, "KR": "6.8.0-1015-aws"}
+        # SYS_MODULE — пустая папка: на машине с загруженным ifb настоящий /sys/module/ifb давал «модуль есть» (Л3.03)
+        self.env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "T": self.tmp, "KR": "6.8.0-1015-aws",
+                    "SYS_MODULE": self.tmp}
         self.code = ("ok() { echo \"OK $1\"; }\nwarn() { echo \"WARN $1\"; }\n"
                      f'APT_LOG="{self.tmp}/apt-out.log"\nAPT_UPDATED=0\n'
                      + install_part("apt_update() {", "}") + install_part("apt_install() {", "}")
