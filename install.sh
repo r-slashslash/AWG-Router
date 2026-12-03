@@ -31,6 +31,31 @@ curl() { command curl ${AWGR_FROM:+--interface "$AWGR_FROM"} "$@"; }
 
 INSTALL_DIR="${AWGR_DIR:-/opt/awg-router}"
 
+# One installer at a time (1.26.0): two at once (two consoles, or a console during an update from the panel) re-created
+# the same containers, and both could end with "Failed to start" and no panel at all. Taken before anything is
+# downloaded and held to the end — the descriptor goes over exec to the downloaded install.sh (same process, same $$).
+INSTALL_LOCK="${AWGR_LOCK:-/run/awg-router-install.lock}"
+install_lock() {
+  command -v flock >/dev/null 2>&1 || return 0
+  [ "${AWGR_LOCKED:-}" = "$$" ] && return 0
+  { exec 9>>"$INSTALL_LOCK"; } 2>/dev/null || return 0
+  if ! flock -n 9; then
+    sleep 1                                     # the holder writes its number right after taking the lock
+    local pid; pid="$(cat "$INSTALL_LOCK" 2>/dev/null)"
+    # Only a live installer counts: without systemd a daemon an earlier run started (dockerd) can hold the descriptor
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != "$$" ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" != "" ] \
+       && [ "$(basename "$(readlink "/proc/$pid/exe")")" = bash ]; then
+      echo "Another AWG Router installer is running on this server (an update from the panel or another console):" >&2
+      echo "nothing was changed. Wait until it ends, then run the same command again." >&2
+      exit 1
+    fi
+    exec 9>&-
+    return 0
+  fi
+  echo "$$" >"$INSTALL_LOCK"
+  export AWGR_LOCKED="$$"
+}
+
 # Downloads the code from GitHub into $1 (settings in .env and data/ are kept).
 # Branch main: the archive attached to the latest release (GitHub counts its downloads), checked
 # against its .sha256. If github.com fails to serve it (in Russia /releases/download/ sometimes
@@ -147,6 +172,7 @@ app_autostart_back() {
   for a in "$@"; do [ "$a" = "--update" ] && _update=1; done
   if [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ] || [ "$_update" = 1 ]; then
     [ "$(id -u)" = 0 ] || { echo "Run as root: sudo -i, then the same command again" >&2; exit 1; }
+    case " $* " in *" --info "*) ;; *) install_lock ;; esac
     for b in curl tar; do
       command -v "$b" >/dev/null || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq "$b" >/dev/null 2>&1; }
     done
@@ -525,6 +551,7 @@ if [ "$INFO_ONLY" = 1 ] && [ "$(id -u)" != 0 ] && [ -f "$DIR/.env" ] && [ ! -r "
 fi
 if [ "$INFO_ONLY" = 1 ]; then print_info; exit 0; fi
 [ "$(id -u)" = 0 ] || die "Run as root: sudo -i, then the same command again"
+install_lock
 if [ "$KERNEL_ONLY" = 1 ]; then install_kernel; exit $?; fi
 
 # ------------------------------------------------------------------ the AWG server on the host
