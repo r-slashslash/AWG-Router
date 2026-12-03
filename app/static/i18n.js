@@ -3221,6 +3221,8 @@ Object.assign(I18N.fa, {
 /* 1.21.0: правила по доменам на любой выход, строка правила, статус в шапке, порты */
 Object.assign(I18N.ru, {
   "srv.dom_filter": "Правила по доменам — только для адресов из ответов этого DNS",
+  "srv.docker_visible": "Клиенты видят контейнеры Docker этого сервера",
+  "srv.docker_visible_hint": "Иначе клиентам закрыты сети Docker на сервере, кроме опубликованных портов и AmneziaDNS.",
   "srv.dom_filter_hint": "Обработчик доменов получает только соединения к адресам, которые вернул DNS на сервере; остальное идёт мимо него. Устройства с шифрованным DNS (DoH в браузере) это обходят: их сайты идут по правилам по адресам. После включения и после правки правил по доменам полчаса перехватывается всё, как без фильтра: устройства могли узнать адреса сайтов раньше.",
   "srv.dom_filter_needs_dns": "Работает только с включённым DNS на сервере — пока перехватывается всё, как без фильтра.",
   "ls.quic_off": "HTTP/3 (QUIC) у клиентов с правилами по доменам сейчас отключён для всех сайтов: ядро сервера не умеет очередь пакетов (nfnetlink_queue).",
@@ -3251,6 +3253,8 @@ Object.assign(I18N.ru, {
 });
 Object.assign(I18N.en, {
   "srv.dom_filter": "Domain rules only for addresses from this DNS's answers",
+  "srv.docker_visible": "Clients can reach this server's Docker containers",
+  "srv.docker_visible_hint": "Otherwise the server's Docker networks are closed to clients, except published ports and AmneziaDNS.",
   "srv.dom_filter_hint": "The domain handler gets only connections to addresses DNS on the server returned; everything else bypasses it. Devices with encrypted DNS of their own (DoH in the browser) get around this: their sites go by address rules. After turning it on and after changes to domain rules, everything is intercepted for half an hour, as without the filter: devices may have learned the sites' addresses earlier.",
   "srv.dom_filter_needs_dns": "Works only with DNS on the server turned on — until then everything is intercepted, as without the filter.",
   "ls.quic_off": "HTTP/3 (QUIC) is now off for all sites for clients with domain rules: the server's kernel can't queue packets (nfnetlink_queue).",
@@ -3281,6 +3285,8 @@ Object.assign(I18N.en, {
 });
 Object.assign(I18N.zh, {
   "srv.dom_filter": "域名规则只针对此 DNS 应答中的地址",
+  "srv.docker_visible": "客户端可以访问本服务器的 Docker 容器",
+  "srv.docker_visible_hint": "否则客户端无法访问服务器上的 Docker 网络，已发布的端口和 AmneziaDNS 除外。",
   "srv.dom_filter_hint": "域名处理程序只接收发往服务器上的 DNS 所返回地址的连接；其余流量绕过它。使用自己加密 DNS 的设备（浏览器 DoH）会绕过此过滤：它们的网站按地址规则走。开启后以及修改域名规则后，半小时内全部拦截，与不使用过滤时相同：设备可能早已记下网站地址。",
   "srv.dom_filter_needs_dns": "仅在开启服务器上的 DNS 时有效——在此之前全部拦截，与不使用过滤时相同。",
   "ls.quic_off": "有域名规则的客户端目前对所有网站关闭了 HTTP/3（QUIC）：服务器内核不支持数据包队列（nfnetlink_queue）。",
@@ -3311,6 +3317,8 @@ Object.assign(I18N.zh, {
 });
 Object.assign(I18N.fa, {
   "srv.dom_filter": "قانون‌های دامنه فقط برای نشانی‌هایی که این DNS برگردانده",
+  "srv.docker_visible": "کلاینت‌ها کانتینرهای Docker این سرور را می‌بینند",
+  "srv.docker_visible_hint": "در غیر این صورت شبکه‌های Docker روی سرور برای کلاینت‌ها بسته است، به‌جز پورت‌های منتشرشده و AmneziaDNS.",
   "srv.dom_filter_hint": "پردازشگر دامنه فقط اتصال‌هایی را می‌گیرد که به نشانی‌های برگردانده‌شده از DNS روی سرور می‌روند؛ بقیه از کنارش می‌گذرد. دستگاه‌هایی که DNS رمزگذاری‌شدهٔ خودشان را دارند (DoH مرورگر) این را دور می‌زنند: سایت‌هایشان با قانون‌های نشانی می‌روند. پس از روشن کردن و پس از تغییر قانون‌های دامنه، تا نیم ساعت همه چیز رهگیری می‌شود، مانند حالت بدون فیلتر: دستگاه‌ها ممکن است نشانی سایت‌ها را پیش‌تر دانسته باشند.",
   "srv.dom_filter_needs_dns": "فقط با روشن بودن DNS روی سرور کار می‌کند — تا آن زمان همه‌چیز رهگیری می‌شود، مثل بدون فیلتر.",
   "ls.quic_off": "HTTP/3 (QUIC) برای کلاینت‌هایی که قانون دامنه دارند اکنون برای همهٔ سایت‌ها خاموش است: هستهٔ سرور صف بسته‌ها (nfnetlink_queue) را پشتیبانی نمی‌کند.",

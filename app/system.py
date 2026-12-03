@@ -13,6 +13,7 @@ from __future__ import annotations
 import glob
 import hashlib
 import http.client
+import ipaddress
 import json
 import logging
 import os
@@ -131,6 +132,28 @@ def docker_events(fn) -> None:
                 fn(name)
     finally:
         conn.close()
+
+
+def docker_nets() -> tuple[list[str], list[str]]:
+    """Сети Docker этого сервера (IPv4) и адреса AmneziaDNS (контейнеры приложения AmneziaVPN «amnezia-dns…»: его DNS
+    приложение вписывает своим клиентам) — клиентам VPN закрыто первое, кроме второго (Л1.08). → (сети, адреса)."""
+    nets, dns = set(), set()
+    for n in docker_get("/networks") or []:
+        for c in ((n.get("IPAM") or {}).get("Config") or []):
+            try:
+                net = ipaddress.ip_network(str(c.get("Subnet") or ""), strict=False)
+            except ValueError:
+                continue
+            if net.version == 4 and net.prefixlen:
+                nets.add(str(net))
+    for c in docker_get("/containers/json") or []:
+        if any(str(n).lstrip("/").startswith("amnezia-dns") for n in c.get("Names") or ()):
+            for nw in ((c.get("NetworkSettings") or {}).get("Networks") or {}).values():
+                try:
+                    dns.add(str(ipaddress.IPv4Address(nw.get("IPAddress") or "")))
+                except ValueError:
+                    pass
+    return sorted(nets), sorted(dns)
 
 
 def docker_containers() -> list[str]:

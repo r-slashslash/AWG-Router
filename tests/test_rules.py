@@ -239,6 +239,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                      "dns": ["tls://dns.google", "77.88.8.8"]}))
                 panel.store.mutate(lambda s: s["settings"].update(fallback_dns=["https://dns.google/dns-query"],
                                                                  fallback_dns_on=True))
+                # клиенты видят контейнеры Docker (1.26.0, Л1.08)
+                panel.store.mutate(lambda s: s["settings"].update(docker_visible=True))
                 st = panel.store.snapshot(texts=True)          # так состояние выглядит в резервной копии
                 new = backup.clean_backup_state(st)
             finally:
@@ -246,7 +248,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                                      shares=st0["shares"], cps=st0["cps"], chost=st0.get("chost", {})))
                 panel.store.mutate(lambda s: [s["settings"].pop(k, None) for k in ("panel_dns", "panel_dns_enc", "shaping",
                                                                                    "extra_hosts", "out_hosts", "own_src",
-                                                                                   "fallback_dns", "fallback_dns_on")])
+                                                                                   "fallback_dns", "fallback_dns_on",
+                                                                                   "docker_visible")])
                 panel.store.mutate(lambda s: [s["routing"].pop(k, None) for k in ("balance", "strict")])
                 exits.del_upstream(R({"replace": "direct"}), x)
 

@@ -2,6 +2,7 @@
 ip rule и маршруты таблиц выходов, sysctl."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sys
@@ -449,7 +450,33 @@ class RoutesMixin:
                                limits=self.limit_rates(st) if labels else None,
                                # правила «до панели» — без путей адресов: после перезагрузки их ip rule ещё нет
                                addrs=None if hold else (getattr(self, "_addr_live", None) or {}),
-                               dns_to=self.dns_redirect(t, st), sni_wait=sniff_port is None and (hold or sni_wait))
+                               dns_to=self.dns_redirect(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
+                               docker=self.docker_block(t, st))
+
+    DOCKER_NETS_EVERY = 60          # с: сети Docker сервера перечитываются не чаще
+
+    def docker_block(self, t: system.Target, st: dict) -> dict | None:
+        """Сети Docker этого сервера, закрытые клиентам (Л1.08): None — галочка «Клиенты видят контейнеры Docker этого
+        сервера» (settings.docker_visible) или сетей нет. Список — у самого Docker (раз в DOCKER_NETS_EVERY; не
+        ответил — прежний), без сетей, пересекающихся с сетью клиентов VPN."""
+        if st["settings"].get("docker_visible") or config.DRY_RUN:
+            return None
+        now = time.time()
+        got = getattr(self, "_dock", None)
+        if got is None or now - got[0] >= self.DOCKER_NETS_EVERY:
+            try:
+                nets, dns = system.docker_nets()
+                got = self._dock = (now, nets, dns)
+            except (system.SysError, OSError) as e:
+                log.info("docker networks: %s", e)
+                got = self._dock = (now, *(got[1:] if got else ([], [])))
+        try:
+            la = self.tunnel_addr(t)
+            own = ipaddress.ip_network(la[1], strict=False) if la else None
+        except (ValueError, TypeError, OSError):
+            own = None
+        nets = [n for n in got[1] if not (own and ipaddress.ip_network(n).overlaps(own))]
+        return {"nets": nets, "dns": got[2]} if nets else None
 
     def dns_redirect(self, t: system.Target, st: dict) -> str | None:
         """Куда перенаправлять DNS клиентов (П5): адрес сервера в туннеле, пока включён «DNS на сервере», — и когда

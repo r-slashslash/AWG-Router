@@ -505,6 +505,7 @@ class ServerManager:
             "client_dns": client_dns(s),
             "panel_dns": bool(s.get("panel_dns")),
             "dom_filter": bool(s.get("dom_filter")),
+            "docker_visible": bool(s.get("docker_visible")),      # клиенты видят контейнеры Docker (1.26.0, Л1.08)
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
             "panel_dns_state": self.e.dns_view(),
             "panel_dns_enc": dns_encrypt(s),
@@ -584,7 +585,7 @@ class ServerManager:
                 settings_patch["client_host"] = ch
             if "client_dns" in body:
                 settings_patch["client_dns"] = check_client_dns(body["client_dns"])
-            for k in ("panel_dns", "dom_filter"):
+            for k in ("panel_dns", "dom_filter", "docker_visible"):
                 if k in body:
                     settings_patch[k] = check_flag(body[k])
             if "panel_dns_enc" in body:

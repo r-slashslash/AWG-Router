@@ -114,6 +114,10 @@ function viewServer() {
           <label class="field"><span>MTU</span><input type="number" data-field="client_mtu" id="s-mtu" min="1100" max="1500" value="${SRV.client_mtu}"><span class="hint">${esc(t("srv.mtu_hint"))}</span></label>
           <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="client_keepalive" id="s-ka" dir="ltr" value="${esc(SRV.client_keepalive)}" placeholder="${esc(t("srv.auto", { v: SRV.keepalive_auto }))}"><span class="hint">${esc(t("srv.ka_hint"))}</span></label>
         </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" data-field="docker_visible" id="s-dock" ${SRV.docker_visible ? "checked" : ""}><span>${esc(t("srv.docker_visible"))}</span></label>
+          <span class="hint">${esc(t("srv.docker_visible_hint"))}</span>
+        </div>
       </div>
     </section>
     <section class="section">
@@ -439,6 +443,7 @@ function srvFieldsDirty() {
   const pdns = $("#s-pdns");
   return (pdns && pdns.checked !== !!SRV.panel_dns) ||
     ($("#s-domf") && $("#s-domf").checked !== !!SRV.dom_filter) ||
+    ($("#s-dock") && $("#s-dock").checked !== !!SRV.docker_visible) ||
     ($("#s-fb") && $("#s-fb").checked !== !!SRV.fallback_dns_on) ||
     ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-fb-in", "#s-mtu", "#s-ka", "#s-port", "#s-addr"].some((sel) => {
       const el = $(sel); return el && el.dataset.orig !== undefined && el.value !== el.dataset.orig;
@@ -558,6 +563,7 @@ bind.server = () => {
     const body = { client_host: $("#s-in").value, extra_hosts: $("#s-extra").value,
       out_main: $("#s-out-main").value, out_hosts: $("#s-out").value, confirm: !!srvAddrAsk, client_dns: $("#s-dns").value,
       panel_dns: $("#s-pdns").checked, dom_filter: $("#s-domf").checked, panel_dns_enc: $("#s-pdns-enc").value,
+      docker_visible: $("#s-dock").checked,
       fallback_dns_on: $("#s-fb").checked, fallback_dns: $("#s-fb-in").value,
       client_mtu: +$("#s-mtu").value, client_keepalive: $("#s-ka").value.trim() };
     if (Object.keys(changed).length) body.params = changed;

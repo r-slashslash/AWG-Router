@@ -897,5 +897,75 @@ class AppAutostartEngineTest(unittest.TestCase):
         self.assertIn("1.26.0", upd)
 
 
+# ------------------------------------------------- Л1.08 сети Docker сервера закрыты клиентам (галочка — открыть)
+class DockerNetsTest(unittest.TestCase):
+    """Клиент VPN заходил к «закрытым» службам контейнеров Docker сервера (порт не опубликован) по внутреннему адресу
+    контейнера. Теперь сети Docker клиентам закрыты — кроме опубликованных портов и AmneziaDNS; галочка на «Сервере»
+    открывает их, по умолчанию выключена."""
+
+    NETS = {"nets": ["172.17.0.0/16", "172.29.172.0/24"], "dns": ["172.29.172.254"]}
+
+    def fwd(self, docker):
+        txt = nftgen.generate("awg0", {}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
+                              {"rules": [], "default": "direct"}, {}, docker=docker)
+        return txt, _chain(txt, "c_forward")
+
+    def test_closed_except_published_ports_and_amnezia_dns(self):
+        txt, fwd = self.fwd(self.NETS)
+        self.assertIn("set dock4", txt)
+        self.assertIn('iifname "awg0" ip daddr @dock4 ip daddr != { 172.29.172.254 } ct status != dnat reject', fwd)
+        self.assertIn('ip daddr { 172.29.172.254 } th dport != 53 ct status != dnat reject', fwd)
+        self.assertLess(fwd.index("@dock4"), fwd.index("meta mark"))            # раньше любых решений
+
+    def test_open_when_visible_or_no_networks(self):
+        for d in (None, {"nets": [], "dns": []}):
+            txt, fwd = self.fwd(d)
+            self.assertNotIn("dock4", txt)
+
+    def test_engine_setting_and_docker_list(self):
+        e = Engine.__new__(Engine)
+        e.tunnel_addr = lambda t: ("10.8.1.1", "10.8.1.0/24")
+        st = {"settings": {}}
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(system, "docker_nets", return_value=(["172.17.0.0/16", "10.8.0.0/16"],
+                                                                       ["172.29.172.254"])) as dn:
+            got = e.docker_block(None, st)
+            e.docker_block(None, st)
+            self.assertEqual(dn.call_count, 1)                              # не каждый проход
+            self.assertEqual(got, {"nets": ["172.17.0.0/16"], "dns": ["172.29.172.254"]})   # без сети клиентов
+            self.assertIsNone(e.docker_block(None, {"settings": {"docker_visible": True}}))
+
+    def test_docker_list(self):
+        nets = [{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16"}, {"Subnet": "fd00::/64"}]}},
+                {"IPAM": {"Config": None}}, {"IPAM": {"Config": [{"Subnet": "172.29.172.0/24"}]}}]
+        cs = [{"Names": ["/amnezia-dns"], "NetworkSettings": {"Networks": {"amnezia-dns-net":
+                                                                          {"IPAddress": "172.29.172.254"}}}},
+              {"Names": ["/other"], "NetworkSettings": {"Networks": {"bridge": {"IPAddress": "172.17.0.3"}}}}]
+        with mock.patch.object(system, "docker_get", side_effect=lambda p: nets if p == "/networks" else cs):
+            self.assertEqual(system.docker_nets(), (["172.17.0.0/16", "172.29.172.0/24"], ["172.29.172.254"]))
+
+    @unittest.skipUnless(shutil.which("nft") and os.geteuid() == 0, "nft -c — только от root")
+    def test_nft_accepts(self):
+        txt, _ = self.fwd(self.NETS)
+        with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
+            f.write(txt)
+        self.addCleanup(os.unlink, f.name)
+        p = subprocess.run(["nft", "-c", "-f", f.name], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_readmes(self):
+        for name in ("README.md", "README.ru.md", "README.zh.md", "README.fa.md"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                self.assertIn("AmneziaDNS", f.read().split("168.63.129.16", 1)[1][:600], name)
+
+    def test_setting_saved_and_restored(self):
+        with open(os.path.join(ROOT, "app", "api", "backup.py"), encoding="utf-8") as f:
+            self.assertIn('("panel_dns", "dom_filter", "docker_visible")', f.read())
+        with open(os.path.join(ROOT, "app", "users.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"docker_visible": bool(s.get("docker_visible"))', src)
+        self.assertIn('for k in ("panel_dns", "dom_filter", "docker_visible"):', src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -328,7 +328,7 @@ def _clean_backup_state(new: dict) -> dict:
     if s.get("client_dns") is not None:
         # IPv6 DNS из копий до 1.6.0 не берём: в туннеле только IPv4
         out["client_dns"] = at("settings.client_dns", lambda: users.check_client_dns(s["client_dns"], old_v6=True))
-    for k in ("panel_dns", "dom_filter"):
+    for k in ("panel_dns", "dom_filter", "docker_visible"):
         if (v := soft(lambda: users.check_flag(s.get(k)), None)) is not None:
             out[k] = v
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):

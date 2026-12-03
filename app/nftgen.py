@@ -234,6 +234,23 @@ def _sticky_chain(name: str, num: int, alive: list[int], no_quic: bool = False, 
             f"{qpass}\t\tmeta mark set {m:#x} ct mark set {m:#x} accept\n\t}}")
 
 
+def _docker_lines(wg_iface: str, nets: list[str], dns) -> list[str]:
+    """Клиентам VPN закрыты сети Docker этого сервера (Л1.08): «закрытые» службы контейнеров (порт не опубликован —
+    из интернета их не видно) были открыты любому клиенту по внутреннему адресу контейнера. Опубликованные порты
+    (Docker подменил адрес назначения — ct status dnat) и DNS приложения AmneziaVPN (AmneziaDNS, порт 53: его
+    вписывает клиентам приложение) — как раньше. Строки отказа — раньше любых решений c_forward."""
+    if not nets:
+        return []
+    rej = "ct status != dnat reject with icmp type admin-prohibited"
+    dns = sorted(set(dns))
+    if not dns:
+        return [f'\t\tiifname "{wg_iface}" ip daddr @dock4 {rej}']
+    ds = ", ".join(dns)
+    return [f'\t\tiifname "{wg_iface}" ip daddr @dock4 ip daddr != {{ {ds} }} {rej}',
+            f'\t\tiifname "{wg_iface}" ip daddr {{ {ds} }} meta l4proto != {{ tcp, udp }} {rej}',
+            f'\t\tiifname "{wg_iface}" ip daddr {{ {ds} }} th dport != 53 {rej}']
+
+
 def mark_for(num: int) -> int:
     return config.MARK_BASE + num
 
@@ -490,7 +507,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
              balance: set[int] | frozenset = frozenset(), dom_filter: bool = False,
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
-             dns_to: str | None = None, sni_wait: bool = False) -> str:
+             dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None) -> str:
     """sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
     sni_wait — посредника нет, потому что нет панели (правила до туннелей, «до панели», при остановке), у сервера нет
@@ -499,6 +516,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     остальной их трафик — по правилам по адресам и «По умолчанию». strict важнее (весь их трафик — в блок).
     balance — номера рабочих выходов балансировки: соединение, записанное в conntrack на один из них,
     остаётся на нём (цепочки ob_u*, выход Sticky в политике).
+    docker — {"nets": [сети Docker сервера], "dns": [адреса AmneziaDNS]}: клиентам закрыт путь к контейнерам Docker
+        (Л1.08), кроме опубликованных портов (ct status dnat) и DNS приложения AmneziaVPN (порт 53); None — открыт.
     dom_filter — перехватывать только адреса из набора DOM_SET (его наполняет dnsproxy.py; набор и бит config.DOM_BIT —
         в своей таблице DOM_TABLE, dom_ruleset; здесь — только проверка бита).
     quic — первые пакеты QUIC таких клиентов идут в очередь ядра (sniproxy.py разбирает имя), а не
@@ -531,6 +550,9 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     quic = bool(quic and marks)
     out = [f"table ip {T}", f"delete table ip {T}", f"table ip {T} {{"]
     out.append(_set_block("local4", LOCAL_NETS))
+    dock = sorted(set((docker or {}).get("nets") or ()))
+    if dock:
+        out.append(_set_block("dock4", dock))
     for lid in sorted(available):
         out.append(_set_block(f"l_{lid}", lists[lid]))
     limits = {int(j): v for j, v in (limits or {}).items() if 0 <= int(j) < config.RULE_LIM_MAX} if labels else {}
@@ -606,6 +628,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         # служебный адрес облака (169.254.169.254): link-local входит в local4 и шёл бы с самого сервера при любом выходе
         f'\t\tiifname "{wg_iface}" ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
         *(f'\t\tiifname "{wg_iface}" ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),
+        *_docker_lines(wg_iface, dock, (docker or {}).get("dns") or ()),
         # пакет с меткой перенаправления в посредника пересылается — значит, перенаправлен не был (П2): никуда
         f'\t\tiifname "{wg_iface}" meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
         f"\t\tmeta mark {config.MARK_BLOCK:#x} reject with icmp type admin-prohibited",
