@@ -30,13 +30,15 @@ def tcp(port):
     s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("0.0.0.0",port)); s.listen(16)
     while True:
         c,a=s.accept(); c.sendall((sys.argv[1]+" from "+a[0]).encode()); c.close()
-def udp(addr):
-    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind((addr,443))
+def udp(addr,port):
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind((addr,port))
     while True:
         d,a=s.recvfrom(512); s.sendto((sys.argv[1]+" from "+a[0]).encode(),a)
-threading.Thread(target=tcp,args=(443,),daemon=True).start()
+for port in (443, 853):
+    threading.Thread(target=tcp,args=(port,),daemon=True).start()
 for addr in sys.argv[2:]:
-    threading.Thread(target=udp,args=(addr,),daemon=True).start()
+    for port in (443, 853):
+        threading.Thread(target=udp,args=(addr,port),daemon=True).start()
 tcp(80)
 """
 # DNS (UDP и TCP 53): отвечает своим именем и адресом спросившего — видно, кто ответил (П5 полной проверки 1.25.0)
@@ -506,9 +508,18 @@ def main():
                                        kind, "10.8.1.1", "DNS-PANEL from 10.8.1.2")]
             results += [expect_dns(f"DNS на сервере, {how}: частная сеть — тоже панель", "udp", "192.168.77.1",
                                    "DNS-PANEL from 10.8.1.2")]
+            # Л2.06: шифрованный DNS телефона (DoT, DoQ) — отказ сразу, тогда Android переходит на обычный DNS (53)
+            results += [expect(f"DNS на сервере, {how}: DoT (TCP 853) — отказ", "foreign", "FAIL ConnectionRefused",
+                               port=853),
+                        expect(f"DNS на сервере, {how}: DoQ (UDP 853) — отказ", "foreign", "FAIL ConnectionRefused",
+                               port=853, udp=True),
+                        expect(f"DNS на сервере, {how}: HTTPS (443) — как был", "foreign",
+                               "UP1" if default == 1 else "DIRECT", port=443)]
         panel_apply({"rules": [(["ru"], "direct")], "default": "direct"}, {})
         results += [expect_dns("DNS на сервере выключен: напрямую, как раньше", "udp", "8.8.8.8",
-                               "DNS-INET from 172.20.0.2")]
+                               "DNS-INET from 172.20.0.2"),
+                    expect("DNS на сервере выключен: TCP 853 — как раньше", "foreign", "DIRECT", port=853),
+                    expect("DNS на сервере выключен: UDP 853 — как раньше", "foreign", "DIRECT", port=853, udp=True)]
         results += web_without_handler()
         results += dns_fallback()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет

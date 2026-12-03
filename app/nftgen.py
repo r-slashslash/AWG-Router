@@ -531,9 +531,10 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     "snat" (на хосте: подменить адрес отправителя на этот) | "masq" (в контейнере: адрес этой сети, дальше — Docker).
     Адрес без пути — блок (o_a<K> ставит метку блока): метка адреса без своего ip rule ушла бы по основной таблице —
     «Напрямую» с адреса системы.
-    dns_to — адрес DNS на сервере (включён «DNS на сервере», 1.25.0, П5): все запросы DNS клиентов (UDP и TCP 53, к
-    любому адресу) идут к нему — и второй DNS из конфига, и DNS, вписанный на устройстве: иначе имена сайтов правил
-    «через выход» уходили бы мимо выхода открытым текстом. Свои запросы сервера (dnsproxy.py — output) не задеты."""
+    dns_to — адрес DNS на сервере (включён «DNS на сервере», 1.25.0, П5): все обычные запросы DNS клиентов (UDP и TCP
+    53, к любому адресу) идут к нему — и второй DNS из конфига, и DNS, вписанный на устройстве: иначе имена сайтов правил
+    «через выход» уходили бы мимо выхода открытым текстом. DoT и DoQ клиентов (порт 853) — отказ (Л2.06). Свои запросы
+    сервера (dnsproxy.py — output) не задеты."""
     T = config.NFT_TABLE
     up_nums = {u["num"] for u in upstreams}
     alive = sorted(n for n in balance if n in up_nums)
@@ -628,6 +629,11 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         # служебный адрес облака (169.254.169.254): link-local входит в local4 и шёл бы с самого сервера при любом выходе
         f'\t\tiifname "{wg_iface}" ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
         *(f'\t\tiifname "{wg_iface}" ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),
+        # «DNS на сервере» (Л2.06): DoT и DoQ (853) клиентов — отказ к любому адресу. Android с «Частным DNS:
+        # автоматически» иначе находил DoT у второго DNS конфига (1.1.1.1) и спрашивал мимо сервера; с отказом он сразу
+        # переходит на обычный DNS (порт 53), который перехватывает c_dns
+        *((f'\t\tiifname "{wg_iface}" tcp dport 853 reject with tcp reset',
+           f'\t\tiifname "{wg_iface}" udp dport 853 reject') if dns_to else ()),
         *_docker_lines(wg_iface, dock, (docker or {}).get("dns") or ()),
         # пакет с меткой перенаправления в посредника пересылается — значит, перенаправлен не был (П2): никуда
         f'\t\tiifname "{wg_iface}" meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
