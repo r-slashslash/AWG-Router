@@ -17,6 +17,11 @@ import threading
 import time
 import unittest
 
+# как test_api: app.config запоминает то, что увидел первым, — без этих строк модуль, загруженный первым, оставлял
+# панель с /data, без DRY_RUN и со случайным паролем для всех следующих модулей (проверка Л, ч. 9)
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("DRY_RUN", "1")
+os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import dnsaddr, dnsproxy, dohttp  # noqa: E402
 from tests.test_v115 import a_reply, q_msg  # noqa: E402

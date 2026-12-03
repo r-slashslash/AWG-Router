@@ -5,13 +5,21 @@ python3 -m unittest discover tests
 """
 import base64
 import json
+import os
+import tempfile
 import threading
 import unittest
 import zlib
 from unittest import mock
 
-from app import awgserver
-from app.users import ServerManager
+# как test_api: app.config запоминает то, что увидел первым, — без этих строк модуль, загруженный первым, оставлял
+# панель с /data, без DRY_RUN и со случайным паролем для всех следующих модулей (проверка Л, ч. 9)
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("DRY_RUN", "1")
+os.environ.setdefault("PANEL_PASSWORD", "test-password")
+
+from app import awgserver  # noqa: E402
+from app.users import ServerManager  # noqa: E402
 from tests.test_core import AMNEZIA_SERVER, PRIV, PUB
 
 
