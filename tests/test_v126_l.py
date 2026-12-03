@@ -1088,5 +1088,94 @@ class ReleaseSbomTest(unittest.TestCase):
             self.assertRegex(self.draft, rf"\n      {k}: \$\{{\{{ steps\.\w+\.outputs\.\w+ \}}\}}\n")
 
 
+# ------------------------------------------------- Л9.06 возврат: сумма своего выпуска, предупреждение о Compose и buildx
+from tests.test_v1106 import FetchCodeTest  # noqa: E402
+
+
+class RollbackCheckTest(unittest.TestCase):
+    """AWGR_SRC_URL=<выпуск этого проекта> сверяется с .sha256 рядом; возврат ниже 1.25.0 предупреждает, что старый
+    установщик поставит Compose и buildx с GitHub без проверки — до того, как что-то изменилось."""
+    setUp = FetchCodeTest.setUp
+    write_api_json = FetchCodeTest.write_api_json
+    ASSET, API = FetchCodeTest.ASSET, FetchCodeTest.API
+    OWN = "https://github.com/O/R/releases/download/v{}/awg-router.tar.gz"
+
+    def make_tgz(self, ver):
+        import hashlib
+        import tarfile
+        src = os.path.join(self.tmp, "v" + ver, "awg-router")
+        os.makedirs(os.path.join(src, "app"), exist_ok=True)
+        with open(os.path.join(src, "marker"), "w") as f:
+            f.write("ok")
+        with open(os.path.join(src, "app", "version.py"), "w") as f:
+            f.write(f'VERSION = "{ver}"\n')
+        path = os.path.join(self.tmp, f"v{ver}.tgz")
+        with tarfile.open(path, "w:gz") as t:
+            t.add(src, arcname="awg-router")
+        with open(path, "rb") as f:
+            return path, hashlib.sha256(f.read()).hexdigest()
+
+    def fetch(self, url, ver="1.24.0", sum=None, codes=""):
+        import subprocess
+        path, good = self.make_tgz(ver)
+        dest = os.path.join(self.tmp, "dest")
+        open(self.env["CURL_LOG"], "w").close()
+        script = f'REPO=o/r; BRANCH=main; AWGR_SRC_URL="{url}"\n{self.func}\nfetch_code "{dest}"'
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], capture_output=True, text=True,
+                           env={**self.env, "GOOD_TGZ": path, "CODES": codes, "SUM": sum or good})
+        with open(self.env["CURL_LOG"]) as f:
+            urls = f.read().split()
+        return r.returncode, urls, os.path.exists(os.path.join(dest, "marker")), r.stdout + r.stderr
+
+    def test_own_release_checked(self):
+        url = self.OWN.format("1.24.0")
+        rc, urls, ok, _ = self.fetch(url)
+        self.assertEqual((rc, urls, ok), (0, [url, url + ".sha256"], True))
+
+    def test_own_release_bad_sum_changes_nothing(self):
+        url = self.OWN.format("1.24.0")
+        rc, urls, ok, out = self.fetch(url, sum="0" * 64)
+        self.assertEqual((urls, ok), ([url, url + ".sha256"], False))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Nothing was changed", out)
+        self.assertNotIn("Compose", out)                                     # предупреждение — только о годном архиве
+        rc, urls, ok, _ = self.fetch(url, codes=f"{url}.sha256=404")         # нет файла суммы — тоже стоп
+        self.assertEqual((urls, ok), ([url, url + ".sha256"], False))
+        self.assertNotEqual(rc, 0)
+
+    def test_other_address_as_is(self):
+        for url in ("https://example.org/awg-router.tar.gz",
+                    "https://github.com/someone/fork/releases/download/v1.24.0/awg-router.tar.gz"):
+            rc, urls, ok, _ = self.fetch(url, sum="0" * 64)
+            self.assertEqual((rc, urls, ok), (0, [url], True), url)
+
+    def test_warns_below_1_25(self):
+        for ver, warn in (("1.24.0", True), ("1.21.0", True), ("1.25.0", False), ("1.25.1", False), ("1.26.0", False)):
+            rc, _, ok, out = self.fetch(self.OWN.format(ver), ver)
+            self.assertEqual((rc, ok), (0, True), ver)
+            self.assertEqual("Docker Compose and buildx" in out, warn, ver)
+            self.assertNotIn("Ctrl+C", out, ver)                            # не терминал — без паузы
+
+    def test_latest_release_no_warning(self):
+        """Обычное обновление (без AWGR_SRC_URL) — ни предупреждения, ни лишней проверки."""
+        import subprocess
+        path, good = self.make_tgz("1.24.0")
+        script = f'REPO=o/r; BRANCH=main; AWGR_SRC_URL=""\n{self.func}\nfetch_code "{self.tmp}/d"'
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], capture_output=True, text=True,
+                           env={**self.env, "GOOD_TGZ": path, "CODES": "", "SUM": good})
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("Compose", r.stdout + r.stderr)
+
+    def test_readmes(self):
+        for name, phrase in (("README.md", "checked against the `.sha256` next to it"),
+                             ("README.ru.md", "сверяется с `.sha256` рядом с ним"),
+                             ("README.zh.md", "按其旁边的 `.sha256` 检查"),
+                             ("README.fa.md", "با <bdi>`.sha256`</bdi> کنار آن بررسی می‌شود")):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn(phrase, text, name)
+            self.assertIn("1.25.0", text[text.index(phrase):text.index(phrase) + 400], name)
+
+
 if __name__ == "__main__":
     unittest.main()

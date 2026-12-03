@@ -190,7 +190,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 AWGR_SRC_URL=https://github.com/r-slashslash/AWG-Router/releases/download/vX.Y.Z/awg-router.tar.gz awg-router update
 ```
 
-设置、客户端和备份都会保留。以这种方式指定的归档不会按校验和检查。旧版本不认识的内容写在你所离开版本的发布说明中「回退」部分。不带该变量运行 `awg-router update` 会重新安装最新版本。
+设置、客户端和备份都会保留。以这种方式指定的本项目发布归档会按其旁边的 `.sha256` 检查（其他地址的归档不检查）。1.25.0 之前的版本会把服务器上的 Docker Compose 和 buildx 更新为 GitHub 上的最新版本，本项目未检查过这些版本；在这种回退之前安装程序会发出警告。旧版本不认识的内容写在你所离开版本的发布说明中「回退」部分。不带该变量运行 `awg-router update` 会重新安装最新版本。
 
 ### 通过 SSH 隧道访问
 

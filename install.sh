@@ -36,7 +36,8 @@ INSTALL_DIR="${AWGR_DIR:-/opt/awg-router}"
 # answers HTTP 504), the same files come through api.github.com, which redirects straight to the
 # file storage. The branch archive is used only when the repository has no release yet (HTTP 404
 # from github.com): a network error or a bad checksum stops here, so an update never installs
-# unreleased code instead of the version it announced. Another branch or AWGR_SRC_URL: just that.
+# unreleased code instead of the version it announced. Another branch or AWGR_SRC_URL: just that (a release of this
+# project given in AWGR_SRC_URL is checked against its .sha256 too).
 fetch_code() {
   local tmp url sum_url ok=0 code sum assets api_url api_sum_url urls=()
   local accept="Accept: application/octet-stream"
@@ -83,6 +84,28 @@ fetch_code() {
   fi
   if [ "$ok" != 1 ]; then
     rm -rf "$tmp"; echo "Could not download ${urls[*]:-https://github.com/$REPO}" >&2; return 1
+  fi
+  # AWGR_SRC_URL (a rollback, 1.26.0): a release of this project is checked against the .sha256 next to it, like the
+  # latest one above (releases since 1.10.6 have it). An archive from another address is taken as it is.
+  if [[ "${AWGR_SRC_URL:-}" =~ ^https://github\.com/([^/]+/[^/]+)/releases/download/v[0-9][0-9.]*/awg-router\.tar\.gz$ ]] \
+     && [ "${BASH_REMATCH[1],,}" = "${REPO,,}" ]; then
+    sum=$(curl -fsSL --retry 3 --max-time 60 "$AWGR_SRC_URL.sha256" 2>/dev/null | awk '{print $1; exit}')
+    if [ -z "$sum" ] || ! echo "$sum  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null; then
+      rm -rf "$tmp"
+      echo "The archive failed its check against $AWGR_SRC_URL.sha256 (or that file did not download). Nothing was changed; try again later." >&2
+      return 1
+    fi
+  fi
+  # Installers before 1.25.0 update Docker Compose and buildx to the latest versions from GitHub on every run — not
+  # pinned and not checked by this project. Said before anything changes; on a terminal there is time to cancel.
+  if [ -n "${AWGR_SRC_URL:-}" ]; then
+    local v
+    v=$(tar -xzOf "$tmp/src.tgz" --wildcards '*/app/version.py' 2>/dev/null | sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' | head -1)
+    if [ -n "$v" ] && [ "$v" != 1.25.0 ] && [ "$(printf '%s\n1.25.0\n' "$v" | sort -V | head -1)" = "$v" ]; then
+      echo "Warning: the installer of AWG Router $v updates Docker Compose and buildx on this server to the latest versions"
+      echo "from GitHub, which this project has not checked (since 1.25.0 they are pinned and checked)."
+      if [ -t 1 ]; then echo "Nothing has been changed yet: press Ctrl+C within 15 seconds to cancel."; sleep 15; fi
+    fi
   fi
   # IMAGES of an earlier release must not outlive it: a branch archive has none, so it is built here
   mkdir -p "$1" && rm -f "$1/IMAGES" && tar -xzf "$tmp/src.tgz" --strip-components=1 -C "$1"

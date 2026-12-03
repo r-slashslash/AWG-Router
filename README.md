@@ -190,7 +190,7 @@ Run as root (in a root shell: `sudo` with the variable in front of it drops the 
 AWGR_SRC_URL=https://github.com/r-slashslash/AWG-Router/releases/download/vX.Y.Z/awg-router.tar.gz awg-router update
 ```
 
-Settings, clients and backups stay. An archive given this way isn't checked against a checksum. What the earlier version doesn't know is written in the release notes of the version you leave, under "Going back". `awg-router update` without the variable brings the latest version back.
+Settings, clients and backups stay. A release archive of this project given this way is checked against the `.sha256` next to it (an archive from another address isn't). Releases before 1.25.0 update Docker Compose and buildx on the server to the latest versions from GitHub, which this project hasn't checked; the installer warns before such a rollback. What the earlier version doesn't know is written in the release notes of the version you leave, under "Going back". `awg-router update` without the variable brings the latest version back.
 
 ### Access through an SSH tunnel
 
