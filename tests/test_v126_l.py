@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -1175,6 +1176,168 @@ class RollbackCheckTest(unittest.TestCase):
                 text = f.read()
             self.assertIn(phrase, text, name)
             self.assertIn("1.25.0", text[text.index(phrase):text.index(phrase) + 400], name)
+
+
+# ======================================================================== тесты области этапа 1 (раздел «Тесты»)
+# Каждый — к защите, поломку которой не ловил ни один тест (проверено ломкой: на сломанной защите тест красный).
+from app import nfqueue, sniproxy  # noqa: E402
+from tests.test_v121 import FakeQueue, chromium, ipv4_udp  # noqa: E402
+from tests.test_v112 import client_hello  # noqa: E402
+
+
+def _sniffer(rules, client_policy=None, net="10.8.1.0/24"):
+    import ipaddress
+    s = sniproxy.Sniffer.__new__(sniproxy.Sniffer)
+    s.stats = {"conns": 0, "active": 0, "matched": 0, "errors": 0, "no_name": 0, "by_list": {}}
+    s.qflows, s.qdone, s.queue = {}, {}, FakeQueue()
+    s.lists = {"dq": {"quic.test"}, "bl": {"listed.test"}}
+    s.net = ipaddress.ip_network(net)
+    s.bytes, s.buckets = {}, {}
+    s.cfg = {"client_policy": client_policy or {},
+             "quic": {"queue": 1, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},
+             "policies": {"p_global": {"mark": 0, "rules": rules}, "p_1": {"rules": []}}}
+    return s
+
+
+def _client(s, peer="10.8.1.2", name="listed.test", dip="192.0.2.1"):
+    """Одно перенаправленное соединение через Sniffer.client: (peek вызван, open_upstream вызван)."""
+    import socket as so
+    sock = mock.Mock()
+    sock.getpeername.return_value = (peer, 5)
+    sock.getsockname.return_value = ("10.8.1.1", 10443)
+    sock.getsockopt.return_value = b"\x02\x00\x01\xbb" + so.inet_aton(dip) + bytes(8)
+    peeked = []
+
+    async def peek(sk, port):
+        peeked.append(port)
+        return b"x", name
+    with mock.patch.object(sniproxy, "peek_name", peek), \
+            mock.patch.object(s, "open_upstream", side_effect=OSError("stop")) as up:
+        asyncio.run(s.client(sock))
+    return bool(peeked), up.called
+
+
+class SniBlockTest(unittest.TestCase):
+    """Л2.15: решение «блок» (правило «Блокировать», резерв «блок», клиент не из настроек) не соединяется с сайтом —
+    иначе сайт открывался бы напрямую с адреса сервера. Л2.14: соединения не из сети клиентов не обслуживаются."""
+
+    def test_block_rule_never_connects(self):
+        s = _sniffer([{"lists": ["bl"], "to": {"block": True}, "slot": 0}])
+        self.assertEqual(_client(s), (True, False))
+        self.assertEqual(_client(s, name="other.test"), (True, True))           # не из списка — как обычно
+
+    def test_unknown_client_never_connects(self):
+        s = _sniffer([], client_policy={"10.8.1.2": "p_gone"})
+        self.assertEqual(_client(s), (True, False))
+
+    def test_not_from_client_network(self):
+        s = _sniffer([])
+        self.assertEqual(_client(s, peer="192.0.2.50"), (False, False))
+        self.assertEqual(s.stats["conns"], 0)
+
+
+class SniPeekLimitsTest(unittest.TestCase):
+    """Л2.21: ClientHello «длиной» больше PEEK_MAX не ждётся до конца (иначе один клиент держит память и соединение
+    PEEK_TIMEOUT), имя длиннее 253 знаков — не имя сайта."""
+
+    def test_huge_hello_not_waited_for(self):
+        hs = b"\x01" + (sniproxy.PEEK_MAX + 10).to_bytes(3, "big") + bytes(100)
+        rec = b"\x16\x03\x01" + len(hs).to_bytes(2, "big") + hs
+        self.assertIsNone(sniproxy.tls_sni(rec))
+        hs = b"\x01" + (sniproxy.PEEK_MAX - 100).to_bytes(3, "big") + bytes(100)
+        self.assertIs(sniproxy.tls_sni(b"\x16\x03\x01" + len(hs).to_bytes(2, "big") + hs), False)   # ждать можно
+
+    def test_name_longer_than_253(self):
+        n253 = ".".join(["x" * 63] * 3) + "." + "y" * 61
+        self.assertEqual(len(n253), 253)
+        self.assertEqual(sniproxy.tls_sni(client_hello(n253)), n253)
+        self.assertIsNone(sniproxy.tls_sni(client_hello(n253 + "y")))
+
+
+class QuicDecisionTest(unittest.TestCase):
+    """Л2.13: решение по QUIC живёт QUIC_DONE_TTL — истёкшее не достаётся новому соединению с теми же адресами и
+    портами. Л2.23: правило без своей метки QUIC — блок, не «пропустить». Л2.20: фрагмент IP — не пакет UDP."""
+
+    def run_packets(self, s, packets, client="10.8.1.2"):
+        loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
+
+        async def go():
+            for i, d in enumerate(packets):
+                s.on_packet(i + 1, ipv4_udp(client, 50000, "8.8.8.8", 443, d), config.MARK_BLOCK, config.QUIC_PASS_MARK)
+            await asyncio.sleep(sniproxy.QUIC_HOLD + 0.05)
+        loop.run_until_complete(go())
+        return s.queue.verdicts
+
+    def test_expired_decision_not_reused(self):
+        s = _sniffer([{"lists": ["dq"], "to": {"mark": 0}, "qmark": 0x2005}])
+        five = ("10.8.1.2", 50000, "8.8.8.8", 443)
+        s.qdone[five] = (config.QUIC_PASS_MARK, time.monotonic() - 1)         # «пропустить» прошлого соединения
+        self.assertEqual(self.run_packets(s, chromium()), [(1, True, 0x2005), (2, True, 0x2005)])
+        s.qdone[five] = (config.QUIC_PASS_MARK, time.monotonic() + 30)        # в пределах срока — то же решение
+        s.queue.verdicts.clear()
+        self.assertEqual(self.run_packets(s, chromium()[:1]), [(1, True, config.QUIC_PASS_MARK)])
+
+    def test_rule_without_quic_mark_blocks(self):
+        s = _sniffer([{"lists": ["dq"], "to": {"mark": 0}}])
+        self.assertEqual(s.quic_mark("10.8.1.2", "quic.test"), config.MARK_BLOCK)
+        self.assertEqual(s.quic_mark("10.8.1.2", "other.test"), config.QUIC_PASS_MARK)
+
+    def test_fragment_is_not_udp(self):
+        whole = ipv4_udp("10.8.1.2", 50000, "8.8.8.8", 443, chromium()[0])
+        self.assertIsNotNone(nfqueue.udp_of(whole))
+        for frag in (0x2000, 0x0001, 0x2010):                    # «ещё фрагменты»; смещение; оба
+            p = bytearray(whole)
+            p[6:8] = frag.to_bytes(2, "big")
+            self.assertIsNone(nfqueue.udp_of(bytes(p)), hex(frag))
+
+
+class QuicAssemblerLimitsTest(unittest.TestCase):
+    """Л2.19 (короткая часть): поток CRYPTO не ClientHello — не Initial; кусок за HELLO_MAX не собирается; ClientHello
+    «длиной» больше HELLO_MAX — отказ, а не ожидание."""
+
+    def test_not_client_hello(self):
+        a = quic.Assembler()
+        a.add([(0, b"\x02\x00\x00\x10" + bytes(16))])                        # ServerHello
+        with self.assertRaises(quic.NotInitial):
+            a.hello()
+
+    def test_piece_past_hello_max_ignored(self):
+        a = quic.Assembler()
+        a.add([(quic.HELLO_MAX - 10, bytes(20)), (0, b"\x01\x00\x00\x08" + bytes(4))])
+        self.assertEqual(list(a.parts), [0])
+
+    def test_declared_length_past_hello_max(self):
+        a = quic.Assembler()
+        a.add([(0, b"\x01" + quic.HELLO_MAX.to_bytes(3, "big") + bytes(8))])
+        with self.assertRaises(quic.NotInitial):
+            a.hello()
+
+
+class SniTargetsTest(unittest.TestCase):
+    """Л2.24: выход SOCKS5, у адреса «Подключаться с адреса» которого нет номера, — блок, а не подключение с адреса
+    системы. Л2.22: настройки посредника (пароли прокси) — только для root."""
+
+    def test_socks_exit_without_address_number_blocks(self):
+        from app.engine import Engine
+        e = Engine.__new__(Engine)
+        u = {"id": "u1", "num": 3, "config": "socks5://bob:pw@198.51.100.20:1080"}
+        e.rt = {}
+        e.parsed = lambda x: SimpleNamespace(kind="socks5", socks={"host": "198.51.100.20", "port": 1080,
+                                                                   "user": "bob", "password": "pw"})
+        e.resolve = lambda out, st: 3
+        st = {"upstreams": [u]}
+        with mock.patch.object(Engine, "exit_mark", side_effect=KeyError("addr")):
+            self.assertEqual(Engine._sni_target(e, st, "up:u1"), {"block": True})
+        with mock.patch.object(Engine, "exit_mark", return_value=0x2101):
+            self.assertEqual(Engine._sni_target(e, st, "up:u1")["socks"]["mark"], 0x2101)
+
+    def test_config_root_only(self):
+        h = HandlerCannotStartTest("test_alive_but_never_reached_its_loop")
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        h.run_pass()
+        self.assertEqual(os.stat(h.sni_mod.SNI_CONF).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
