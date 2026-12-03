@@ -465,7 +465,8 @@ class HostNatAtStartTest(unittest.TestCase):
         self.addCleanup(o.doCleanups)
         o.t.kind, o.t.key = kind, f"{kind}:awg0"
         o.t.is_up.return_value = up
-        with mock.patch.object(o.e, "_host_nat_back") as back:
+        # адреса сервера на «хосте» трогали бы сеть самой машины, где идут тесты
+        with mock.patch.object(o.e, "_host_nat_back") as back, mock.patch.object(o.e, "_addr_pass"):
             o.reconcile(o.t)
             first = back.call_count
             o.reconcile(o.t)                        # второй проход, таблица на месте — не проверяет
@@ -523,6 +524,99 @@ class DockerNetsOnStartTest(unittest.TestCase):
         with mock.patch.object(system, "docker_get", side_effect=get):
             self.assertEqual(system.docker_nets(), ([], ["172.29.172.254"]))
         self.assertIn("/containers/json?all=1", asked)
+
+
+
+# ------------------------------------------------- Т10, Т11: «Найти» Chat ID в группе и рядом с работающим ботом
+from tests import test_v122 as t122  # noqa: E402
+from tests.test_v126_l import FindByCodeTest, tgapi  # noqa: E402
+
+
+class FindInGroupTest(FindByCodeTest):
+    """Т10: в группе бот, если он не администратор (так по умолчанию), видит только адресованные ему команды — код
+    обычным сообщением не доходил, «Найти» повторял «код ещё не дошёл». Панель показывает готовую команду для группы."""
+
+    def test_bot_name_comes_with_the_code(self):
+        r = self.detect()
+        self.assertEqual(r["bot"], "awgr_test_bot")
+        self.assertRegex(r["code"], r"\AAWG-\d{6}\Z")
+
+    def test_no_name_when_telegram_does_not_answer(self):
+        from app import notify
+        tgapi._codes.clear()
+        self.tg.fail["getMe"] = notify.NotifyError("timed out", net=True)
+        self.assertEqual(set(self.detect()), {"code"})
+
+    def test_the_command_is_taken_in_a_group(self):
+        cd = self.detect()["code"]
+        m = t122.msg(f"/code@awgr_test_bot {cd}", chat="-1001234", uid=7)
+        m["message"]["chat"].update(type="supergroup", title="Team")
+        self.tg.updates = [m]
+        self.assertEqual(self.detect()["id"], "-1001234")
+
+    def test_page_and_texts(self):
+        js = read("app", "static", "js", "settings.js")
+        self.assertIn('th("tg.code_send_group", { code, cmd: `<bdi dir="ltr"><code>/code@${esc(r.bot)}', js)
+        i18n = read("app", "static", "i18n.js")
+        self.assertEqual(i18n.count('"tg.code_send_group":'), 4)
+        self.assertNotIn("в группе — от любого участника", i18n)
+
+
+class OneUpdatesListTest(unittest.TestCase):
+    """Т11: Telegram запоминает allowed_updates от последнего getUpdates. Свой список у «Найти» глушил нажатия кнопок
+    работающего бота до его следующего опроса, а список бота не давал записей каналов — код из канала не доходил."""
+
+    def test_same_list_in_both(self):
+        from app import notify, tgbot
+        seen = []
+
+        def call(token, method, params, **kw):
+            seen.append(params.get("allowed_updates"))
+            return []
+        with mock.patch.object(notify, "_call", side_effect=call):
+            notify.detect_chats("1:x")
+            b = tgbot.Bot.__new__(tgbot.Bot)
+            b._st, b._save = {"offset_bot": "1"}, lambda: None
+            b.recent = []
+            with mock.patch.object(b, "_set_commands", create=True), mock.patch.object(tgbot, "admin_on",
+                                                                                         return_value=False):
+                b.poll_once({"token": "1:x", "via": "direct", "clients": False, "chat_id": ""}, timeout=0)
+        self.assertEqual(seen[0], seen[1])
+        self.assertTrue({"message", "callback_query", "channel_post"} <= set(seen[0]))
+
+
+# ------------------------------------------------- Т13: латиница со знаками на картинке «Выходы»
+class ExitNamesLatinTest(unittest.TestCase):
+    """У «Zürich», «München», «España» на картинке «Выходы» был только номер: латиницы со знаками не было в наборе."""
+
+    def test_names(self):
+        from app import tgcard
+        for name, drawn in (("Zürich", "Zürich"), ("München", "München"), ("São Paulo", "São Paulo"),
+                            ("Türkiye", "Türkiye"), ("Česko", "Cesko"), ("İstanbul", "Istanbul"),
+                            ("Kırıkkale", "Kirikkale"), ("Łódź", "Lódz"), ("香港", None), ("Zürich 香港", None)):
+            self.assertEqual(tgcard.exit_name(name), drawn, name)
+
+    def test_letters_in_the_atlas_and_the_font(self):
+        from app import tgcard
+        a = tgcard.Atlas()
+        for style in tgcard.NAME_STYLES:
+            for ch in tgcard.LAT1:
+                self.assertIn(f"{style}|*|{ch}", a.items, (style, ch))
+                self.assertGreater(a.get(f"{style}|*|{ch}").adv, 0)
+
+
+# ------------------------------------------------- «Поддержать!» на телефоне (владелец, 2026-12-04)
+class SupportLinkTest(unittest.TestCase):
+    """На телефоне сердце «Поддержать!» — последним в шапке, после переключателя темы; подпись — на 4 языках."""
+
+    def test_after_the_theme_switch_on_a_phone(self):
+        css = read("app", "static", "app.css")
+        self.assertIn("@media (max-width: 560px) { .support-text { display: none; } .support-link { order: 1; } }", css)
+
+    def test_label_in_every_language(self):
+        i18n = read("app", "static", "i18n.js")
+        self.assertEqual(i18n.count('"top.support":'), 4)
+        self.assertIn('data-i18n="top.support"', read("app", "static", "index.html"))
 
 
 if __name__ == "__main__":

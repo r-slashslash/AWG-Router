@@ -95,7 +95,8 @@ h3 { font-size: 1rem; font-weight: 600; margin: 0; }
 .support-link { display: inline-flex; align-items: center; gap: 5px; font-size: .84rem; color: var(--muted); text-decoration: none; white-space: nowrap; }
 .support-link:hover { color: var(--ink); }
 .support-heart { display: block; flex: none; }
-@media (max-width: 560px) { .support-text { display: none; } }
+/* на телефоне — только сердце, последним в шапке, после переключателя темы (владелец 2026-12-04) */
+@media (max-width: 560px) { .support-text { display: none; } .support-link { order: 1; } }
 .theme-btn svg { display: block; }
 .lang-select { width: auto !important; min-height: 32px !important; padding-block: 4px !important; font-size: .88rem; }
 .login-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 24px; }

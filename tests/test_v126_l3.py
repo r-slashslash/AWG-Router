@@ -252,7 +252,7 @@ class BotPicturesTest(unittest.TestCase):
         self.assertIn('target="_blank"', a)
         self.assertIn('rel="noopener noreferrer"', a)
         self.assertNotIn("support", read("app", "static", "share.html"))
-        self.assertRegex(read("app", "static", "app.css"), r"@media \(max-width: 560px\) \{ \.support-text \{ display: none; \} \}")
+        self.assertRegex(read("app", "static", "app.css"), r"@media \(max-width: 560px\) \{ \.support-text \{ display: none; \}")
         # сердце — контур в цвет текста шапки, не знак ♥ (на телефоне он становится красным эмодзи; владелец: «под тон
         # панели, чтобы не выделялось»)
         link = html.split('id="support"', 1)[1].split("</a>", 1)[0]

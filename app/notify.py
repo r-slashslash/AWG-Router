@@ -725,10 +725,16 @@ def text_of(u: dict) -> str:
     return str((m.get("text") or m.get("caption") or "") if isinstance(m, dict) else "")
 
 
+# Виды событий getUpdates — один список у бота и у «Найти»: Telegram запоминает allowed_updates от последнего вызова и
+# применяет к событиям после него. Свой список у «Найти» глушил нажатия кнопок работающего бота до его следующего опроса,
+# а список бота не давал записей каналов, и код из канала до «Найти» не доходил (Т11)
+UPDATES = ["message", "callback_query", "channel_post"]
+
+
 def detect_chats(token: str, via: str = "direct", accept=None) -> list[dict]:
     """Чаты, из которых боту писали (чтобы не искать chat id вручную), последние — первыми, без повторов.
     accept(update) → чат или None — какие годятся (код подтверждения «Найти», не чаты клиентов, Л6.03)."""
-    upd = _call(token, "getUpdates", {"limit": 100, "timeout": 0, "allowed_updates": ["message", "channel_post"]},
+    upd = _call(token, "getUpdates", {"limit": 100, "timeout": 0, "allowed_updates": UPDATES},
                 via=via)
     out, ids = [], set()
     for u in reversed(upd if isinstance(upd, list) else []):

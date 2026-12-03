@@ -108,7 +108,10 @@ function bindTelegram() {
     const r = await api("POST", "telegram/detect", { token: $("#tg-token").value.trim(), via: $("#tg-via").value,
                                                      fresh: line.hidden });
     if (r.code) {
-      line.innerHTML = th("tg.code_send", { code: `<bdi dir="ltr"><b>${esc(r.code)}</b></bdi>` });
+      // в группе бот-неадминистратор видит только адресованные ему команды — для группы готовая строка (Т10)
+      const code = `<bdi dir="ltr"><b>${esc(r.code)}</b></bdi>`;
+      line.innerHTML = r.bot ? th("tg.code_send_group", { code, cmd: `<bdi dir="ltr"><code>/code@${esc(r.bot)} ${esc(r.code)}</code></bdi>` })
+        : th("tg.code_send", { code });
       line.hidden = false;
       return;
     }

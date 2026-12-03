@@ -1089,7 +1089,7 @@ class Bot:
             self._st["offset_bot"] = bot
         ups = notify._call(c["token"], "getUpdates",
                            {"offset": int(self._st.get("offset") or 0), "timeout": timeout,
-                            "allowed_updates": ["message", "callback_query"]},
+                            "allowed_updates": notify.UPDATES},
                            timeout=timeout + 15, via=c["via"])
         # пока ждали (до POLL секунд), управление могли выключить или сменить чат: команды — по настройкам сейчас
         now = fresh() if fresh else c

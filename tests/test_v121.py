@@ -607,7 +607,9 @@ class NftQuicTest(unittest.TestCase):
         self.assertIn(f"{nftgen.DOM_MATCH}tcp dport {{ 80, 443 }} ct state new meta mark set", t)
         self.assertNotIn("set dom4", t)
         self.assertIn(f"ct mark set meta mark | {_config.QUIC_CT_BIT:#x} accept", t)
-        self.assertLess(t.index("ip daddr @local4 return\n\t\tudp dport 443 meta mark"), t.index("ip saddr vmap @clients"))
+        pre = t.split("chain c_prerouting {")[1].split("\n\t}")[0]          # между ними — закрытое клиентам (Т1)
+        self.assertLess(pre.index("ip daddr @local4 return"), pre.index("\t\tudp dport 443 meta mark"))
+        self.assertLess(pre.index("\t\tudp dport 443 meta mark"), pre.index("ip saddr vmap @clients"))
 
     @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "нужны root и nft")
     def test_nft_accepts(self):

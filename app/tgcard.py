@@ -51,7 +51,13 @@ GLYPH_STYLES = ("val", "of", "sval", "sof", "sub", "val48", "val42", "val36", "v
 # (тысячи знаков, буквы меняют форму в слове) — тогда на картинке только номер, имя — на кнопке
 CYR = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя"
 NAME_STYLES = ("of", "sof", "sub")
-NAME_CHARS = CHARS + CYR
+# буквы со знаками западноевропейских языков (U+00C0–U+00FF без × и ÷): Zürich, München, España, Türkiye, São Paulo —
+# в шрифте панели (Golos Text) они есть, а центральноевропейских и турецких (č, ł, ş, İ) нет — те без знака (Т13)
+LAT1 = "".join(chr(c) for c in range(0xC0, 0x100) if c not in (0xD7, 0xF7))
+NAME_EXTRA = CYR + LAT1
+# буквы с чертой, которые не раскладываются на букву и знак (польское ł, хорватское đ, турецкое ı без точки)
+STROKE = str.maketrans("łŁđĐħĦıŧŦŀĿ", "lLdDhHitTlL")
+NAME_CHARS = CHARS + NAME_EXTRA
 EXITS_MAX = 30             # больше выходов — экран текстом: картинка вышла бы выше, чем Telegram её покажет
 HOST_STYLES = ("val", "val48", "val42", "val36", "val30")
 SHOST_STYLES = ("sval", "sval42", "sval36", "sval30")
@@ -134,7 +140,7 @@ def needed(texts: dict) -> dict[str, list[str]]:
                 for p in literals(texts[lang][k]):
                     out[f"{style}|{lang}|{p}"] = ["p", style, lang, p]
     for style in GLYPH_STYLES:
-        for ch in CHARS + (CYR if style in NAME_STYLES else ""):
+        for ch in CHARS + (NAME_EXTRA if style in NAME_STYLES else ""):
             out[f"{style}|*|{ch}"] = ["g", style, "", ch]
     for word in {s for _, _, s in LOGOS.values()}:
         out[f"{word}|*|AWG Router"] = ["p", word, "", "AWG Router"]
@@ -597,8 +603,12 @@ def exit_name(s) -> str | None:
     Буква или цифра другого письма (китайское, персидское имя) — None: тогда на картинке только номер."""
     kept = []
     for ch in str(s or ""):
+        base = "".join(c for c in unicodedata.normalize("NFKD", ch.translate(STROKE))
+                       if unicodedata.category(c) != "Mn")
         if ch in NAME_CHARS:
             kept.append(ch)
+        elif base and all(c in NAME_CHARS for c in base):
+            kept.append(base)                   # Česko → Cesko, İstanbul → Istanbul: лучше, чем один номер (Т13)
         elif unicodedata.category(ch)[0] in "LNP":
             return None
     t = " ".join("".join(kept).split())

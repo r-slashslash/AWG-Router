@@ -311,7 +311,7 @@ class StrictNftTest(unittest.TestCase):
         other = r.split("chain p_1 {")[1].split("}")[0]
         self.assertIn("goto o_u1", other)            # у клиента без правил по доменам — как обычно
         # местные сети и сам сервер — раньше политики
-        pre = r.split("chain c_prerouting {")[1].split("}")[0]
+        pre = r.split("chain c_prerouting {")[1].split("\n\t}")[0]
         self.assertLess(pre.index("@local4 return"), pre.index("goto p_global"))
 
     def test_not_when_handler_works(self):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import time
 from types import SimpleNamespace
@@ -89,7 +90,7 @@ def telegram_detect(req):
     if not code or now > until or (isinstance(body, dict) and body.get("fresh") is True):
         code = f"AWG-{secrets.randbelow(10 ** 6):06d}"          # 6 цифр: за 10 минут перебором не угадать
         _codes[bid] = (code, now + DETECT_SEEN)
-        return {"code": code}
+        return {"code": code, **_bot_name(c)}
     has = lambda text: code.lower() in str(text or "").lower()   # noqa: E731
 
     def accept(u):
@@ -113,6 +114,17 @@ def telegram_detect(req):
         bad(Msg("err.tg_no_code", code=code), 404)
     _codes.pop(bid, None)
     return found[0]
+
+
+def _bot_name(c: dict) -> dict:
+    """Имя бота для готовой команды группы (Т10): в группе бот, если он не администратор, видит только адресованные ему
+    команды — код обычным сообщением до него не доходил. → {"bot": имя} или {} (Telegram не ответил — без команды)."""
+    try:
+        me = notify._call(c["token"], "getMe", {}, via=c["via"])
+    except Exception:  # noqa: BLE001
+        return {}
+    name = me.get("username") if isinstance(me, dict) else None
+    return {"bot": name} if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_]{3,64}", name) else {}
 
 
 DETECT_SEEN = 600           # код «Найти» и сообщения, которые бот видел, годятся 10 минут
