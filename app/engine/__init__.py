@@ -197,6 +197,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             t = self.target
             if (t is not None and t.kind == "container" and name == t.name) or name.startswith("amnezia-awg"):
                 self.wake.set()
+            self.docker_started()           # сети Docker сервера (Т8)
         pause = 5
         while not self.stop_ev.is_set():
             t0 = time.time()
@@ -419,8 +420,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 return
             # оболочка, как у awg-quick (адрес WAN в NAT панели — подстановкой); строки — из PostUp, который она и так
             # выполняет от root при каждом запуске (из копии PostUp не берётся: safe_hooks)
-            script = "\n".join(f"if ! {{ {chk} ; }} >/dev/null 2>&1; then {{ {add} ; }} >/dev/null 2>&1 && echo AWGR_BACK; fi"
-                                for add, chk in rules)
+            # pipefail: у `iptables -C … | logger` ответ — от logger (всегда 0), и правило казалось «уже стоит» (Т5)
+            script = "set -o pipefail\n" + "\n".join(
+                f"if ! {{ {chk} ; }} >/dev/null 2>&1; then {{ {add} ; }} >/dev/null 2>&1 && echo AWGR_BACK; fi"
+                for add, chk in rules)
             back = t.native(["bash", "-c", script], check=False, timeout=30).stdout.count("AWGR_BACK")
         except Exception:  # noqa: BLE001
             log.exception("host NAT after a flush")
@@ -659,7 +662,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._sync_dom_table(t, st, force=not present)
                 except Exception:  # noqa: BLE001
                     log.exception("dns filter table")
-                if flushed and t.kind == "host":
+                # и первый проход после запуска панели: правила могли сбросить, пока её не было (Т6). Только при поднятом
+                # интерфейсе — иначе правило встало бы раньше, чем его поставит сам сервер, и задвоилось бы
+                if t.kind == "host" and (flushed or (fresh and t.is_up())):
                     self._host_nat_back(t)
             self._pol_memo = None
             self._save_hold(t, st)

@@ -11,6 +11,7 @@ import ipaddress
 import logging
 import re
 import secrets
+import subprocess
 import time
 
 from . import awgserver, config, cps, dnsaddr, dohttp, hostnet, srcaddr, system
@@ -326,8 +327,17 @@ class ServerManager:
             self.e.trigger()
             return
         if restart:
-            t.restart()
-            if old_conf is not None and not getattr(t, "stays_up", lambda: True)():
+            try:
+                t.restart()
+                up = getattr(t, "stays_up", lambda: True)()
+            except (system.SysError, subprocess.TimeoutExpired, OSError) as e:
+                # на хосте отказ `systemctl restart` (awg-quick up не принял значение сразу) — исключение, а не
+                # «поднялся и упал»: без этой ветки прежние настройки не возвращались, VPN лежал у всех (Т9)
+                if old_conf is None:
+                    raise
+                log.warning("restart with the new settings: %s", e)
+                up = False
+            if old_conf is not None and not up:
                 # новые настройки сервер не принял (значение, которое AmneziaWG не берёт, Л4.08): прежние обратно, как у
                 # смены порта, — иначе VPN не работал ни у кого, а панель перезапускала сервер по кругу
                 log.warning("the AWG server did not come up with the new settings: the previous config is back")

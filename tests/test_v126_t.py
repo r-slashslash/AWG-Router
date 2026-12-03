@@ -369,5 +369,161 @@ class OwnContainerRecordTest(AppFixture):
         self.assertIsNone(system.start_app_container())
 
 
+
+# ------------------------------------------------- Т9: на хосте отказ самого запуска с новыми настройками
+class HostRestartFailsTest(unittest.TestCase):
+    """На сервере «на хосте» `systemctl restart` с новыми настройками, которые awg-quick up сразу не принял, бросал
+    SysError мимо возврата: в конфиге оставались новые, сервера не было — VPN не работал ни у кого. Цель — настоящий
+    HostTarget, подменена только команда (как tools/t9_host_restart.py проверки Т)."""
+
+    def test_put_back_and_started_again(self):
+        from app import users
+        files, calls = {"/etc/amnezia/amneziawg/awg0.conf": "OLD"}, []
+        t = system.HostTarget("awg0")
+
+        def native(cmd, check=True, **kw):
+            calls.append((cmd[:2], files["/etc/amnezia/amneziawg/awg0.conf"]))
+            if cmd[:2] == ["systemctl", "restart"] and files["/etc/amnezia/amneziawg/awg0.conf"] == "NEW" and check:
+                raise system.SysError("systemctl restart awg-quick@awg0: Job for awg-quick@awg0.service failed")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        sm = users.ServerManager.__new__(users.ServerManager)
+        sm.e = mock.Mock()
+        sc = mock.Mock()
+        sc.render.return_value = "NEW"
+        with mock.patch.object(t, "native", side_effect=native), \
+                mock.patch.object(t, "read_file", side_effect=lambda p: files.get(p)), \
+                mock.patch.object(t, "write_file", side_effect=lambda p, text, mode=0o600: files.__setitem__(p, text)), \
+                mock.patch.object(awgserver, "drop_save_config", return_value=False):
+            with self.assertRaises(users.UserError) as cm:
+                sm._write(t, sc, None, restart=True)
+        self.assertEqual(cm.exception.msg.key, "srv.restart_failed")
+        self.assertEqual(files["/etc/amnezia/amneziawg/awg0.conf"], "OLD")
+        self.assertEqual([c for c in calls if c[0] == ["systemctl", "restart"]],
+                         [(["systemctl", "restart"], "NEW"), (["systemctl", "restart"], "OLD")])
+
+    def test_without_a_previous_config_the_error_stays(self):
+        from app import users
+        t = mock.Mock(kind="host", conf_path="/c", clients_table_path="/t")
+        t.read_file.return_value = None
+        t.restart.side_effect = system.SysError("failed")
+        sm = users.ServerManager.__new__(users.ServerManager)
+        sm.e = mock.Mock()
+        with mock.patch.object(awgserver, "drop_save_config", return_value=False), self.assertRaises(system.SysError):
+            sm._write(t, mock.Mock(), None, restart=True)
+
+
+# ------------------------------------------------- Т5, Т6: NAT сервера на хосте после сброса правил
+class HostNatAllLinesTest(unittest.TestCase):
+    """Т5: возвращался NAT только из первой строки PostUp — у серверов от wireguard-install и руководств (команда на
+    строку, MASQUERADE не первой) «Напрямую» после сброса правил не чинилось. И `| logger` в конце: проверка `-C`
+    отвечала кодом logger — правило всегда казалось «на месте»."""
+
+    def test_every_post_up_line(self):
+        sc = awgserver.parse("[Interface]\nPrivateKey = x\nAddress = 10.8.0.1/24\n"
+                             "PostUp = iptables -A INPUT -p udp --dport 51820 -j ACCEPT\n"
+                             "PostUp = iptables -I FORWARD -i %i -j ACCEPT\n"
+                             "PostUp = iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE\n")
+        self.assertEqual([c for _, c in awgserver.hook_rules(sc, "awg0")], [
+            "iptables -C INPUT -p udp --dport 51820 -j ACCEPT", "iptables -C FORWARD -i awg0 -j ACCEPT",
+            "iptables -t nat -C POSTROUTING -o eth0 -j MASQUERADE"])
+
+    def test_pipe_does_not_hide_a_missing_rule(self):
+        from tests import test_v126_l2
+        t = test_v126_l2.HostNatAfterFlushTest("test_missing_rules_are_put_back_once")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        b = os.path.join(d, "bin")
+        os.makedirs(b)
+        with open(os.path.join(b, "iptables"), "w") as f:
+            f.write(f'#!/bin/sh\ncase " $* " in *" -C "*) exit 1 ;; esac\necho "$*" >> "{d}/added"\n')
+        os.chmod(os.path.join(b, "iptables"), 0o755)
+
+        class T:
+            kind, iface, conf_path = "host", "awg0", "/c"
+
+            def read_file(self, p):
+                return "[Interface]\nPostUp = iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE | logger -t awg\n"
+
+            def native(self, cmd, **kw):
+                return subprocess.run(cmd, capture_output=True, text=True,
+                                      env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}"})
+        e = Engine.__new__(Engine)
+        e.event = mock.Mock()
+        e._host_nat_back(T())
+        self.assertTrue(os.path.exists(os.path.join(d, "added")), t)
+
+
+class HostNatAtStartTest(unittest.TestCase):
+    """Т6: правила сбросили, пока панель была остановлена: она замечала сброс только при себе, и после её запуска
+    «Напрямую» не работало до перезапуска сервера AWG. Теперь первый проход на хосте проверяет NAT сервера (`-C`: в
+    обычном случае ничего не добавит) — если интерфейс сервера поднят."""
+
+    def run_pass(self, kind="host", up=True):
+        from tests import test_v121f
+        o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.t.kind, o.t.key = kind, f"{kind}:awg0"
+        o.t.is_up.return_value = up
+        with mock.patch.object(o.e, "_host_nat_back") as back:
+            o.reconcile(o.t)
+            first = back.call_count
+            o.reconcile(o.t)                        # второй проход, таблица на месте — не проверяет
+        return first, back.call_count
+
+    def test_first_pass_on_the_host(self):
+        self.assertEqual(self.run_pass(), (1, 1))
+
+    def test_not_while_the_interface_is_down_or_in_a_container(self):
+        self.assertEqual(self.run_pass(up=False), (0, 0))
+        self.assertEqual(self.run_pass(kind="container"), (0, 0))
+
+
+# ------------------------------------------------- Т8: сети Docker — сразу при запуске контейнера
+class DockerNetsOnStartTest(unittest.TestCase):
+    """Список сетей Docker читался раз в минуту: новая служба в Docker до минуты была открыта клиентам, а AmneziaDNS,
+    не работавший во время чтения, до минуты закрыт. Теперь — по событию запуска контейнера; и адрес остановленного
+    AmneziaDNS."""
+
+    def engine(self):
+        e = Engine.__new__(Engine)
+        e.wake = mock.Mock()
+        e._dock = (time.time(), ["172.17.0.0/16"], [])
+        return e
+
+    def test_new_network_at_once(self):
+        e = self.engine()
+        with mock.patch.object(system, "docker_nets", return_value=(["172.17.0.0/16", "172.30.0.0/16"], [])):
+            e.docker_started()
+        self.assertEqual(e._dock[1:], (["172.17.0.0/16", "172.30.0.0/16"], []))
+        e.wake.set.assert_called_once()
+        e.wake.reset_mock()
+        with mock.patch.object(system, "docker_nets", return_value=(["172.17.0.0/16", "172.30.0.0/16"], [])):
+            e.docker_started()                      # без перемен — без прохода
+        e.wake.set.assert_not_called()
+
+    def test_events_thread_calls_it(self):
+        e = Engine.__new__(Engine)
+        e.target, e.wake, e.stop_ev = None, mock.Mock(), mock.Mock()
+        e.stop_ev.is_set.side_effect = [False, True]
+        seen = []
+        with mock.patch.object(system, "docker_events", side_effect=lambda fn: fn("nextcloud")), \
+                mock.patch.object(e, "docker_started", side_effect=lambda: seen.append(1), create=True):
+            e._docker_events()
+        self.assertEqual(seen, [1])
+
+    def test_stopped_amnezia_dns_kept(self):
+        cs = [{"Names": ["/amnezia-dns"], "State": "exited", "NetworkSettings": {"Networks": {"amnezia-dns-net": {
+            "IPAMConfig": {"IPv4Address": "172.29.172.254"}, "IPAddress": ""}}}}]
+        asked = []
+
+        def get(p):
+            asked.append(p)
+            return [] if p == "/networks" else cs
+        with mock.patch.object(system, "docker_get", side_effect=get):
+            self.assertEqual(system.docker_nets(), ([], ["172.29.172.254"]))
+        self.assertIn("/containers/json?all=1", asked)
+
+
 if __name__ == "__main__":
     unittest.main()

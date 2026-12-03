@@ -478,6 +478,22 @@ class RoutesMixin:
         nets = [n for n in got[1] if not (own and ipaddress.ip_network(n).overlaps(own))]
         return {"nets": nets, "dns": got[2]} if nets else None
 
+    def docker_started(self) -> None:
+        """Запустился контейнер (событие Docker): новая служба со своей сетью или перезапуск AmneziaDNS. Список сетей —
+        сразу, а не через DOCKER_NETS_EVERY: иначе новая служба до минуты была открыта клиентам, а DNS приложения до
+        минуты закрыт (Т8). Изменился — проход; не изменился — ничего (контейнеры на сервере запускаются часто)."""
+        got = getattr(self, "_dock", None)
+        if got is None:
+            return
+        try:
+            nets, dns = system.docker_nets()
+        except (system.SysError, OSError) as e:
+            log.info("docker networks: %s", e)
+            return
+        if (nets, dns) != (got[1], got[2]):
+            self._dock = (time.time(), nets, dns)
+            self.wake.set()
+
     def dns_redirect(self, t: system.Target, st: dict) -> str | None:
         """Куда перенаправлять DNS клиентов (П5): адрес сервера в туннеле, пока включён «DNS на сервере», — и когда
         dnsproxy.py сейчас не работает (панель перезапускается): имена тогда не разрешаются, но и мимо не уходят."""

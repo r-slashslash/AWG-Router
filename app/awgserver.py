@@ -695,7 +695,10 @@ def hook_rules(sc: "ServerConf", iface: str) -> list[tuple[str, str]]:
     сброса всех правил на хосте (служба nftables, `nft flush ruleset`) «Напрямую» не работало, пока сервер не
     перезапустят (Л1.05). Только iptables/ip6tables с -A или -I; проверка — та же команда с -C."""
     out = []
-    for part in _shell_parts((sc.get("PostUp") or "").replace("%i", iface)):
+    # все строки PostUp по порядку, как их выполняет awg-quick: wireguard-install и руководства пишут каждую команду своей
+    # строкой, и NAT обычно не в первой (Т5); ServerConf.get дал бы только первую
+    up = " ; ".join(v for k, v in sc.iface if k == "PostUp")
+    for part in _shell_parts(up.replace("%i", iface)):
         m = _HOOK_ADD.match(part)
         if m:
             out.append((part, part[:m.start(2)] + "-C" + m.group(3) + part[m.end():]))

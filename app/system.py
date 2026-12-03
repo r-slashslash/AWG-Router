@@ -79,8 +79,12 @@ class _UnixHTTP(http.client.HTTPConnection):
 
     def connect(self):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(self.timeout)
-        s.connect(self._path)
+        try:
+            s.settimeout(self.timeout)
+            s.connect(self._path)
+        except OSError:
+            s.close()                   # Docker нет или он перезапускается: сокет не оставлять сборщику мусора
+            raise
         self.sock = s
 
 
@@ -146,11 +150,14 @@ def docker_nets() -> tuple[list[str], list[str]]:
                 continue
             if net.version == 4 and net.prefixlen:
                 nets.add(str(net))
-    for c in docker_get("/containers/json") or []:
+    # и остановленные (all=1): AmneziaDNS, который не работал, пока панель читала список (перезагрузка, перезапуск), иначе
+    # до следующего чтения оставался закрыт — у клиентов приложения не было имён (Т8); адрес у приложения постоянный
+    for c in docker_get("/containers/json?all=1") or []:
         if any(str(n).lstrip("/").startswith("amnezia-dns") for n in c.get("Names") or ()):
             for nw in ((c.get("NetworkSettings") or {}).get("Networks") or {}).values():
                 try:
-                    dns.add(str(ipaddress.IPv4Address(nw.get("IPAddress") or "")))
+                    dns.add(str(ipaddress.IPv4Address((nw.get("IPAMConfig") or {}).get("IPv4Address")
+                                                      or nw.get("IPAddress") or "")))
                 except ValueError:
                     pass
     return sorted(nets), sorted(dns)
