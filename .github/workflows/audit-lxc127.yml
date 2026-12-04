@@ -1,0 +1,55 @@
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): Docker внутри непривилегированного контейнера LXD на машине GitHub —
+# работает ли Docker, есть ли macvlan, запасной способ связи (пара veth от панели): клиенты через маршрутизатор, мимо
+# выхода 0, перезапуски с панелью и без, перезагрузка контейнера LXD, откат. Удалить вместе с веткой audit-tmp-127-lxc.
+name: audit-lxc127
+on:
+  push:
+    branches: [audit-tmp-127-lxc]
+permissions:
+  contents: read
+jobs:
+  lxc:
+    strategy:
+      fail-fast: false
+      matrix:
+        macvlan: [allowed, forbidden]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: LXD and an unprivileged container
+        run: |
+          git archive --prefix=awg-router/ HEAD -- . ':!audit' ':!.github' | gzip >/tmp/branch.tgz
+          sudo bash audit/lxc127/host.sh ${{ matrix.macvlan }}
+      - name: Install 1.26.0 (the installer brings Docker)
+        run: bash audit/lxc127/x.sh install
+      - name: Docker and macvlan inside
+        if: always()
+        run: bash audit/lxc127/x.sh diag
+      - name: Client, exits, site, probe
+        run: bash audit/lxc127/x.sh prep
+      - name: Update to the branch
+        run: bash audit/lxc127/x.sh update branch; bash audit/lxc127/x.sh link
+      - name: Restarts with the panel running
+        run: for w in input router both panel docker; do bash audit/lxc127/x.sh restart $w; done
+      - name: Restarts without the panel
+        run: bash audit/lxc127/x.sh nopanel
+      - name: Leaks so far
+        run: bash audit/lxc127/x.sh leaks
+      - name: Reboot of the LXD container
+        run: sudo lxc restart awgr; sleep 5; bash audit/lxc127/x.sh renet
+      - name: Leaks after the reboot
+        run: bash audit/lxc127/x.sh leaks
+      - name: Roll back to 1.26.0
+        run: bash audit/lxc127/x.sh update release; bash audit/lxc127/x.sh check26
+      - name: Forward again
+        run: bash audit/lxc127/x.sh update branch; bash audit/lxc127/x.sh link
+      - name: Leaks at the end
+        run: bash audit/lxc127/x.sh leaks
+      - name: Uninstall
+        run: bash audit/lxc127/x.sh uninstall
+      - name: Logs
+        if: always()
+        run: |
+          bash audit/lxc127/x.sh logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g'
+          sudo lxc exec awgr -- sh -c 'tail -n 60 /root/upg/install.log; journalctl -u docker --no-pager -n 40' | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g'
