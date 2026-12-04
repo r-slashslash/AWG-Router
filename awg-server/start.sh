@@ -30,6 +30,10 @@ table ip awgr_guard {
 }
 NFT
   fi
+  # маршрутизатор мог помнить прежний адрес оборудования входа (Docker даёт его заново при каждом запуске): объявить свой
+  if [ -n "$LINK" ] && command -v arping >/dev/null 2>&1; then
+    arping -q -U -c 2 -I "$LINK" -s "$IN" "$IN" >/dev/null 2>&1 &
+  fi
   GUARD6=$D/awgr-guard6-awg0.nft
   [ -f "$GUARD6" ] && { nft -f "$GUARD6" 2>/dev/null || echo "AWG Router guard: IPv6 rules were not applied"; }
   if [ -n "$LINK" ] && [ -n "$SUB" ] && [ -n "$RT" ] && [ -n "$READY" ]; then

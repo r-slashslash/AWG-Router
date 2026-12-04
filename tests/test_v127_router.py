@@ -24,6 +24,11 @@ LAY = routernet.layout("10.255.255.240/28")
 CONF = "[Interface]\nAddress = 10.8.1.0/24\nListenPort = 51820\nPrivateKey = x\n"
 
 
+def read(*parts):
+    with open(os.path.join(ROOT, *parts)) as f:
+        return f.read()
+
+
 def cp(stdout="", rc=0):
     return subprocess.CompletedProcess([], rc, stdout=stdout, stderr="")
 
@@ -46,7 +51,11 @@ class FakeSrv(system.ContainerTarget):
     def ns(self, cmd, **kw):
         self.calls.append(list(cmd))
         if cmd[:3] == ["ip", "-j", "-4"]:
-            return cp(addr_json(self.link_if, LAY["awg"]) if self.link_if else "[]")
+            if not self.link_if:
+                return cp("[]")
+            got = json.loads(addr_json(self.link_if, LAY["awg"]))
+            got[0]["ifindex"] = getattr(self, "ifindex", 7)
+            return cp(json.dumps(got))
         if cmd[:2] == ["nft", "-f"] and self.fail_nft and cmd[2].endswith("guard.nft"):
             raise system.SysError("nft: boom")
         if cmd[:2] == ["nft", "-f"]:
@@ -160,10 +169,193 @@ class LinkNetworkTest(unittest.TestCase):
         self.assertIsNone(routernet.iface_of(out, "10.255.255.243"))
 
 
+class LinkFallbackTest(unittest.TestCase):
+    """Запасной способ связи (ответ владельца 2026-12-04): где ядро не умеет macvlan (OpenVZ, LXC), связь — пара veth от
+    панели, те же постоянные адреса; переход между видами — без окна мимо маршрутизатора."""
+
+    def setUp(self):
+        routernet._probe.clear()
+        self.addCleanup(routernet._probe.clear)
+        for f in (routernet.LINK_MARK,):
+            if os.path.exists(f):
+                os.unlink(f)
+        self.calls = []
+
+    def run_fake(self, fail=()):
+        def run(cmd, input=None, timeout=30, check=True):
+            self.calls.append(list(cmd))
+            rc = 1 if any(x in " ".join(cmd) for x in fail) else 0
+            if check and rc:
+                raise system.SysError("boom")
+            return cp(rc=rc)
+        return run
+
+    def test_probe_macvlan(self):
+        with mock.patch.object(system, "run", side_effect=self.run_fake(fail=("type macvlan",))):
+            self.assertFalse(routernet.macvlan_ok())
+            n = len(self.calls)
+            self.assertFalse(routernet.macvlan_ok())                     # один раз на запуск панели
+        self.assertEqual(len(self.calls), n)
+        self.assertIn(["ip", "link", "del", "awmvp-d"], self.calls[-1:])  # пробный родитель убран
+        routernet._probe.clear()
+        with mock.patch.object(system, "run", side_effect=self.run_fake()):
+            self.assertTrue(routernet.macvlan_ok())
+
+    def test_veth_when_no_macvlan(self):
+        api = mock.Mock(return_value={})
+        with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
+                mock.patch.object(system, "docker_get", return_value=None), \
+                mock.patch.object(system, "docker_api", api), \
+                mock.patch.object(system, "docker_nets", return_value=(["10.255.255.0/24"], [])):
+            lay = routernet.ensure_link(busy=["10.8.1.0/24"])
+        self.assertEqual(lay["driver"], "veth")
+        self.assertEqual(lay["subnet"], "10.255.254.240/28")
+        api.assert_not_called()                                         # сети Docker нет и не создаётся
+        self.assertEqual(routernet.link_mark(), {"kind": "veth", "subnet": "10.255.254.240/28"})
+        with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
+                mock.patch.object(system, "docker_get", return_value=None), \
+                mock.patch.object(system, "docker_nets", return_value=([], [])):
+            self.assertEqual(routernet.ensure_link()["subnet"], "10.255.254.240/28")      # подсеть — из отметки
+            self.assertEqual(routernet.ensure_link(busy=["10.255.254.0/24"])["subnet"], "10.255.255.240/28")
+
+    def test_old_macvlan_network_is_removed(self):
+        """Контейнер, подключённый к сети, которую ядро сделать не может, Docker не запустит: сеть связи прочь."""
+        info = {"Driver": "macvlan", "Internal": True, "Containers": {"abc": {}, "def": {}},
+                "IPAM": {"Config": [{"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
+        api = mock.Mock(return_value={})
+        with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
+                mock.patch.object(system, "docker_get", return_value=info), \
+                mock.patch.object(system, "docker_api", api), \
+                mock.patch.object(system, "docker_nets", return_value=(["10.255.255.240/28"], [])):
+            lay = routernet.ensure_link()
+        self.assertEqual(lay["subnet"], "10.255.255.240/28")             # её подсеть освободилась
+        paths = [c.args[:2] for c in api.call_args_list]
+        self.assertEqual(paths[-1], ("DELETE", f"/networks/{config.LINK_NAME}"))
+        self.assertEqual(len([p for p in paths if p[1].endswith("/disconnect")]), 2)
+
+    def test_foreign_network_is_left(self):
+        with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
+                mock.patch.object(system, "docker_get", return_value={"Driver": "bridge", "IPAM": {"Config": [
+                    {"Subnet": "10.1.0.0/16", "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}), \
+                mock.patch.object(system, "docker_api") as api, \
+                mock.patch.object(system, "docker_nets", return_value=([], [])):
+            self.assertRaises(system.SysError, routernet.ensure_link)
+        api.assert_not_called()
+
+    def test_back_to_macvlan_is_noted(self):
+        routernet._save_mark("veth", "10.255.255.240/28")
+        info = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+            {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
+        with mock.patch.object(routernet, "macvlan_ok", return_value=True), \
+                mock.patch.object(system, "docker_get", return_value=info), \
+                mock.patch.object(system, "docker_nets", return_value=([], [])):
+            lay = routernet.ensure_link()
+        self.assertEqual(lay.get("from"), "veth")
+        self.assertEqual(routernet.link_mark()["kind"], "macvlan")
+
+    def test_router_not_connected_to_docker_link_in_veth_mode(self):
+        lay = {**LAY, "driver": "veth"}
+        info = {"State": {"Running": True, "Pid": 21}, "NetworkSettings": {"Networks": {}}}
+        with mock.patch.object(system, "docker_get", return_value=info), \
+                mock.patch.object(system, "docker_api") as api:
+            routernet.ensure_router(lay)
+        self.assertFalse([c for c in api.call_args_list if "/connect" in c.args[1]])
+
+    def test_veth_pair_made_when_missing(self):
+        with mock.patch.object(system, "run", side_effect=self.run_fake()):
+            self.assertTrue(routernet.ensure_veth(LAY, 21, 11))
+        flat = [" ".join(c) for c in self.calls]
+        add = flat.index("ip link add awlr21 type veth peer name awli11")
+        self.assertIn("ip link set awlr21 netns 21", flat)
+        self.assertIn("ip link set awli11 netns 11", flat)
+        self.assertIn(f"nsenter -t 21 -n -- ip addr add {LAY['router']}/28 dev awlink0", flat)
+        self.assertIn(f"nsenter -t 11 -n -- ip addr add {LAY['awg']}/28 dev awlink0", flat)
+        self.assertLess(flat.index("nsenter -t 21 -n -- ip link del awlink0"), add)      # прежние концы — прочь
+
+    def test_veth_pair_left_when_present(self):
+        def run(cmd, input=None, timeout=30, check=True):
+            self.calls.append(list(cmd))
+            pid = cmd[2] if cmd[0] == "nsenter" else ""
+            ip = LAY["router"] if pid == "21" else LAY["awg"]
+            return cp(addr_json(routernet.VETH_NAME, ip))
+        with mock.patch.object(system, "run", side_effect=run):
+            self.assertFalse(routernet.ensure_veth(LAY, 21, 11))
+        self.assertFalse([c for c in self.calls if "add" in c])
+
+    def test_veth_cleaned_on_failure(self):
+        with mock.patch.object(system, "run", side_effect=self.run_fake(fail=("netns 11",))):
+            self.assertRaises(system.SysError, routernet.ensure_veth, LAY, 21, 11)
+        self.assertIn(["ip", "link", "del", "awlr21"], self.calls[-3:])
+
+    def test_router_target_veth(self):
+        srv = FakeSrv()
+        rinfo = {"State": {"Running": True, "Pid": 21, "StartedAt": "r1"}, "NetworkSettings": {"Networks": {}}}
+        made = []
+        with mock.patch.object(routernet, "ensure_link", return_value={**LAY, "driver": "veth", "from": "macvlan"}), \
+                mock.patch.object(routernet, "ensure_router", return_value=rinfo), \
+                mock.patch.object(routernet, "ensure_veth", side_effect=lambda lay, r, i: made.append((r, i))), \
+                mock.patch.object(routernet, "connect") as conn, \
+                mock.patch.object(system, "run", return_value=cp(addr_json(routernet.VETH_NAME, LAY["router"]))):
+            t = system.router_target(srv)
+        self.assertEqual(made, [(21, 11)])
+        conn.assert_not_called()
+        self.assertEqual(t.iface, routernet.VETH_NAME)
+
+    def test_router_target_back_from_veth_drops_the_pair_first(self):
+        srv = FakeSrv()
+        order = []
+        rinfo = {"State": {"Running": True, "Pid": 21, "StartedAt": "r1"}, "NetworkSettings": {"Networks": {}}}
+        with mock.patch.object(routernet, "ensure_link", return_value={**LAY, "driver": "macvlan", "from": "veth"}), \
+                mock.patch.object(system, "docker_get", return_value=rinfo), \
+                mock.patch.object(routernet, "drop_veth", side_effect=lambda pids: order.append(("drop", list(pids)))), \
+                mock.patch.object(routernet, "ensure_router", side_effect=lambda lay: order.append("router") or rinfo), \
+                mock.patch.object(routernet, "connect", side_effect=lambda *a: order.append("connect")), \
+                mock.patch.object(system, "run", return_value=cp(addr_json("eth1", LAY["router"]))):
+            system.router_target(srv)
+        self.assertEqual(order, [("drop", [21, 11]), "router", "connect"])
+
+
+class TargetRefreshTest(unittest.TestCase):
+    """Настоящий проход движка: ключ цели — маршрутизатора, а вход перезапустился (новый PID) или связь легла заново —
+    engine.target (по нему работают клиенты, конфиг, перезапуск, копия вне прохода) — уже новый, не прежний PID."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        from app import store
+        self.e = Engine(store.Store(os.path.join(d, "state.json")))
+
+    def reconcile(self, t):
+        e = self.e
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(system, "discover", return_value=t), \
+                mock.patch.object(e.srv, "list_clients", return_value=[]), mock.patch.object(e.srv, "upgrade_masking"), \
+                mock.patch.object(e, "module_info", return_value={"loaded": False, "version": None, "ok": False}), \
+                mock.patch.object(e, "_watch_module"), mock.patch.object(e, "_account"), \
+                mock.patch.object(e, "_account_rules"), mock.patch.object(e, "_sni_account"), \
+                mock.patch.object(e, "_sync_shaping"), mock.patch.object(e, "_input_rule"), \
+                mock.patch.object(e, "_app_autostart"), mock.patch.object(system, "gate_open"), \
+                mock.patch.object(system, "docker_nets", return_value=([], [])):
+            e.reconcile()
+
+    def test_new_input_same_router(self):
+        t1 = FakeRouter(FakeSrv(pid=11, started="s1", own=True))
+        self.reconcile(t1)
+        self.assertIs(system.server_of(self.e.target), t1.server)
+        t2 = FakeRouter(FakeSrv(pid=12, started="s2", own=True))         # вход перезапущен, маршрутизатор тот же
+        self.assertEqual(t1.key, t2.key)
+        self.reconcile(t2)
+        self.assertEqual(system.server_of(self.e.target).pid, 12)
+        t3 = FakeRouter(FakeSrv(pid=12, started="s2", own=True), iface=routernet.VETH_NAME)   # связь легла заново
+        self.reconcile(t3)
+        self.assertEqual(self.e.target.iface, routernet.VETH_NAME)
+
+
 class DiscoverTest(unittest.TestCase):
     """Режим контейнера: сеть правил — маршрутизатор; сервер — вход; вход — в связи с постоянным адресом."""
 
     def test_router_target(self):
+        routernet._probe.clear()
+        self.addCleanup(routernet._probe.clear)
         srv = FakeSrv()
         created, connected = [], []
 
@@ -356,7 +548,7 @@ class EngineRouterTest(unittest.TestCase):
         e._close_forward.assert_called_once()
 
     def test_reconcile_ready_after_hold(self):
-        src = open(os.path.join(ROOT, "app", "engine", "__init__.py")).read()
+        src = read("app", "engine", "__init__.py")
         self.assertIn("if self._hold_rules(t, st):\n                    self._router_ready(t)", src)
         i = src.index("self._save_hold(t, st)\n            try:\n                self._router_ready(t)")
         self.assertGreater(i, src.index('t.ns(["nft", "-f", path], timeout=60)'))
@@ -416,8 +608,42 @@ class EngineRouterTest(unittest.TestCase):
         self.e._sync_guard(self.t, st())
         n = len(self.srv.calls)
         self.e._sync_guard(self.t, st())
-        self.assertEqual(len(self.srv.calls), n)
+        # каждый проход — только взгляд на адрес связи (пара veth могла смениться), ничего не ставится заново
+        self.assertEqual(self.srv.calls[n:], [["ip", "-j", "-4", "addr"]])
         self.assertEqual(g.call_count, 1)
+
+    def test_new_link_interface_gets_the_guard_again(self):
+        """Запасной способ: пару veth панель кладёт заново с тем же именем, маршруты стража на прежней пропали вместе с
+        ней — страж и его маршруты снова, хотя вход тот же."""
+        self.gate()
+        self.e._sync_guard(self.t, st())
+        n = len(self.srv.calls)
+        self.srv.ifindex = 99
+        self.e._sync_guard(self.t, st())
+        self.assertTrue([c for c in self.srv.calls[n:] if c[:3] == ["ip", "-force", "-batch"]])
+
+    def test_guard_file_for_our_container_without_one(self):
+        """Свой контейнер 1.27.0 без файла стража (новая установка, пересоздан с новым образом): файл пишет панель — иначе
+        после перезагрузки start.sh пошёл бы старой веткой, своим NAT мимо маршрутизатора."""
+        self.gate()
+        self.srv._own = None
+        self.srv.files["/opt/amnezia/start.sh"] = read("awg-server", "start.sh")
+        self.assertFalse(self.srv.sets_own_rules())
+        self.e._sync_guard(self.t, st())
+        self.assertIn("/opt/amnezia/awg/awgr-guard-awg0.nft", self.srv.files)
+
+    def test_app_container_gets_no_guard_file(self):
+        self.gate()
+        self.srv._own = None
+        self.srv.files["/opt/amnezia/start.sh"] = "#!/bin/bash\nawg-quick up /opt/amnezia/awg/awg0.conf\n"
+        self.e._sync_guard(self.t, st())
+        self.assertNotIn("/opt/amnezia/awg/awgr-guard-awg0.nft", self.srv.files)
+        self.assertTrue([c for c in self.srv.calls if c[:2] == ["nft", "-f"]])      # а в сеть — ставит
+
+    def test_new_input_router_forgets_its_hardware_address(self):
+        self.gate()
+        self.e._sync_guard(self.t, st())
+        self.assertIn(["ip", "neigh", "flush", "to", LAY["awg"]], self.t.calls)
 
     def test_restarted_input_gets_it_again_and_is_cleaned(self):
         self.gate()
@@ -458,12 +684,12 @@ class EngineRouterTest(unittest.TestCase):
         g.assert_called_once()
 
     def test_reconcile_guard_after_fresh_rules(self):
-        src = open(os.path.join(ROOT, "app", "engine", "__init__.py")).read()
+        src = read("app", "engine", "__init__.py")
         self.assertLess(src.index("if self._hold_rules(t, st):"), src.index("self._sync_guard(t, st)"))
         self.assertNotIn("system.gate_open()          # контейнер приложения", src)
 
     def test_teardown_restores_direct_in_the_router(self):
-        src = open(os.path.join(ROOT, "app", "engine", "__init__.py")).read()
+        src = read("app", "engine", "__init__.py")
         self.assertIn("routernet.restore_ruleset(t.iface)", src)
 
     def test_clients_from_the_input(self):
@@ -578,9 +804,9 @@ class ScriptsTest(unittest.TestCase):
         self.assertIn("iptables -t nat -A POSTROUTING", log)
 
     def test_guard_marks_own_container(self):
-        sh = open(os.path.join(ROOT, "awg-server", "start.sh")).read()
+        sh = read("awg-server", "start.sh")
         self.assertIn("awgr-guard", sh)                              # ContainerTarget.sets_own_rules
-        df = open(os.path.join(ROOT, "awg-server", "Dockerfile")).read()
+        df = read("awg-server", "Dockerfile")
         self.assertIn("COPY router.sh /opt/amnezia/router.sh", df)
 
 

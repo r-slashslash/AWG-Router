@@ -300,7 +300,8 @@ class ServerMixin:
         srv, lay = t.server, t.link
         subnet = t.client_net()
         dns_to = self.dns_redirect(t, st)
-        own = srv.sets_own_rules()
+        # свой контейнер (start.sh ставит стража сам) — и тот, у которого файла стража ещё нет (guard_capable)
+        own = srv.sets_own_rules() or (isinstance(srv, system.ContainerTarget) and srv.guard_capable())
         direct = []
         if not dns_to and not own:
             got = getattr(self, "_dock", None)
@@ -309,11 +310,13 @@ class ServerMixin:
             log.warning("guard: no client subnet in the server config")
             return
         file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct)
-        key = (srv.key, file_text)
+        p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
+        lin, idx = routernet.link_of(p.stdout, lay["awg"])
+        # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
+        # стража на прежнем интерфейсе пропали вместе с ним
+        key = (srv.key, file_text, lin, idx)
         if key == getattr(self, "_guard_key", None):
             return
-        p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
-        lin = routernet.iface_of(p.stdout, lay["awg"])
         # вход не в сети связи — стражу некуда пускать: интерфейса с таким именем нет, строка «в связь» не совпадёт ни с
         # чем — трафик клиентов в отказ, а не мимо
         live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink")
@@ -346,6 +349,8 @@ class ServerMixin:
         self._guard_key = key
         system.gate_open()
         if new_input:
+            # маршрутизатор мог помнить прежний адрес оборудования входа (вход перезапущен или пересоздан)
+            t.ns(["ip", "neigh", "flush", "to", lay["awg"]], check=False, timeout=10)
             self._clean_input(srv)
 
     def _clean_input(self, srv: system.Target) -> None:
