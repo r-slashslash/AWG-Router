@@ -78,3 +78,58 @@ jobs:
           lsmod | grep -c macvlan || true
       - name: container_e2e.py router (veth)
         run: sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router
+  mut-router:
+    # поломка одной защиты — router_e2e.py (macvlan) должен покраснеть
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [nexthop, nullsnat, ready-early, clink-drop, clink-nat, guard6, dns-dnat, app-dns, closed, rpfilter, guard-reject]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          sudo modprobe -a ifb sch_htb macvlan 2>/dev/null || true
+      - name: Break ${{ matrix.m }}, expect red
+        run: |
+          python3 audit/mut127/mutate.py "${{ matrix.m }}"
+          if sudo env PYTHONPATH=. "$(which python)" tests/router_e2e.py macvlan > out.txt 2>&1; then
+            cat out.txt; echo "SURVIVED ${{ matrix.m }}"; exit 1
+          fi
+          grep -E "^BAD|проверок" out.txt; echo "CAUGHT ${{ matrix.m }}"
+  mut-docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [target-refresh, guard-file]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: Break ${{ matrix.m }}, expect red
+        run: |
+          python3 audit/mut127/mutate.py "${{ matrix.m }}"
+          if sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router > out.txt 2>&1; then
+            grep -E "^(OK|FAIL)" out.txt; echo "SURVIVED ${{ matrix.m }}"; exit 1
+          fi
+          grep -E "^FAIL|^[0-9]+/" out.txt; echo "CAUGHT ${{ matrix.m }}"

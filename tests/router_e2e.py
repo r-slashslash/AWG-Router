@@ -35,7 +35,7 @@ from app.engine.common import RUN_DIR  # noqa: E402
 NS = ["cli", "inp", "rtr", "inet", "up1", "lnk"]
 LAY = routernet.layout("10.255.255.240/28")
 SUBNET = "10.8.1.0/24"
-TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242"}
+TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "other": "8.8.4.4"}
 LISTS = {"ru": ["77.88.0.0/18"]}
 UPS = [{"num": 1, "snat": "10.8.1.3", "mtu": 1280}]
 AMN_DNS = "172.21.0.53"          # AmneziaDNS приложения — в своей сети входа
@@ -449,6 +449,13 @@ def scenario(kind):
                                t.iface)
         check("учёт в маршрутизаторе: клиент .2 через выход — в обе стороны", all(ac.get(("10.8.1.2", "awgr1"), [0, 0])), ac)
         check("учёт в маршрутизаторе: клиент .2 напрямую — в обе стороны", all(ac.get(("10.8.1.2", "eth0"), [0, 0])), ac)
+        # с интерфейса связи маршрутизатор пропускает только подсети клиентов (c_link): сам вход своим адресом в связи
+        # через маршрутизатор не выходит — иначе всё, что пришло из связи, считалось бы трафиком клиентов
+        sh("inp", "ip", "route", "add", "8.8.4.4/32", "via", LAY["ready"], "dev", "eth1", "onlink", check=True)
+        got = sh("inp", sys.executable, "-c", CLIENT, "8.8.4.4", LAY["awg"], "80", "tcp", timeout=15).stdout.strip()
+        check(f"из связи — только подсети клиентов: адрес самого входа через маршрутизатор не выходит → {got}",
+              got.startswith("FAIL"), got)
+        sh("inp", "ip", "route", "del", "8.8.4.4/32", check=True)
         router_rules(t, {"rules": [], "default": "block"})
         expect("«Блокировать»", "foreign", "FAIL")
         # выход упал до реакции панели: маршрут по таблице выхода — unreachable, не мимо
