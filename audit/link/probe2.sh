@@ -33,16 +33,16 @@ docker network create -o com.docker.network.bridge.enable_ip_masquerade=false --
 docker pull -q "$IMG" >/dev/null
 # маршрутизатор: WAN — сеть bridge по умолчанию, связь подключается после создания (как у установщика)
 docker run -d --name p-r --cap-add NET_ADMIN "$IMG" sleep 3600 >/dev/null
-docker network connect --ip $R_IP $LN p-r
 # вход: своя сеть, как контейнер приложения; связь — после
 docker run -d --name p-i --network amnezia-dns-net --cap-add NET_ADMIN "$IMG" sleep 3600 >/dev/null
-docker network connect --ip $I_IP $LN p-i
-docker network connect --ip $I_CL p-cl p-i
 # «телефон» за входом
 # (пакеты ставятся, пока он в сети bridge с интернетом; потом — только сеть за входом)
 docker run -d --name p-c --cap-add NET_ADMIN "$IMG" sleep 3600 >/dev/null
 for c in p-r p-i p-c; do x $c apk add -q --no-cache iproute2 nftables curl iputils-arping >/dev/null 2>&1 || res "apk $c FAIL"; done
 docker network disconnect bridge p-c; docker network connect --ip $CL p-cl p-c
+docker network connect --ip $R_IP $LN p-r
+docker network connect --ip $I_IP $LN p-i
+docker network connect --ip $I_CL p-cl p-i
 dev() { x "$1" sh -c "ip -o -4 addr | awk '\$4 ~ /^$2\\// {print \$2}'"; }
 gw() { x "$1" ip -4 route show default | head -1; }
 RL=$(dev p-r $R_IP); IL=$(dev p-i $I_IP); ICL=$(dev p-i $I_CL)
@@ -54,7 +54,8 @@ setup_input() {
     ip route replace default via $READY dev $IL onlink table 100; \
     nft delete table ip guard 2>/dev/null; nft -f - <<NFT
 table ip guard {
-  chain fwd { type filter hook forward priority -5; policy drop;
+  chain gfwd {
+    type filter hook forward priority -5; policy drop;
     iifname \"$ICL\" oifname \"$IL\" rt ip nexthop $READY counter accept
     iifname \"$ICL\" counter
     iifname \"$IL\" oifname \"$ICL\" ct state established,related accept
@@ -65,7 +66,12 @@ NFT"
 setup_router() {   # то, что сделает скрипт маршрутизатора: правила (здесь — NAT), маршрут к клиентам, адрес готовности
   RL=$(dev p-r $R_IP)
   x p-r sh -c "ip route replace $CLNET via $I_IP dev $RL; nft delete table ip r 2>/dev/null; nft -f - <<NFT
-table ip r { chain post { type nat hook postrouting priority 100; ip saddr $CLNET oifname != \"$RL\" masquerade; } }
+table ip r {
+  chain post {
+    type nat hook postrouting priority 100;
+    ip saddr $CLNET oifname != \"$RL\" masquerade
+  }
+}
 NFT"
 }
 ready_on() { x p-r sh -c "ip addr add $READY/28 dev $(dev p-r $R_IP) 2>/dev/null; arping -q -U -c 2 -I $(dev p-r $R_IP) -s $READY $READY >/dev/null 2>&1 || true"; }
@@ -75,7 +81,7 @@ c=$(probe 5); res "before-ready http=$c (want 000)"
 ready_on
 c=000; for i in 1 2 3; do c=$(probe 8); [ "$c" = 301 ] || [ "$c" = 200 ] && break; sleep 1; done
 res "after-ready http=$c (want 301)"
-echo "INFO guard:"; x p-i nft list chain ip guard fwd | grep counter | sed 's/^/INFO   /'
+echo "INFO guard:"; x p-i nft list chain ip guard gfwd | grep counter | sed 's/^/INFO   /'
 # страж: вход не выпускает клиента ни в какой другой next hop (подменим маршрут на шлюз Docker сети связи)
 GWL=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' $LN)
 if [ -n "$GWL" ]; then
