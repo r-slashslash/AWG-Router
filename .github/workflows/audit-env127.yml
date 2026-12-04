@@ -1,0 +1,57 @@
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): стенд части 2а (установка 1.26.0 → обновление до ветки → откат на 1.26.0 →
+# снова вперёд → удаление; свой контейнер, контейнер «как у приложения», хост) на Docker 24.0, 26.1, 27.5, 28.5, 29 и на
+# arm64. Удалить вместе с веткой audit-tmp-127-env.
+name: audit-env127
+on:
+  push:
+    branches: [audit-tmp-127-env]
+permissions:
+  contents: read
+jobs:
+  upg:
+    strategy:
+      fail-fast: false
+      matrix:
+        docker: ["24.0", "26.1", "27.5", "28.5", "29"]
+        mode: [container, app, host]
+        os: [ubuntu-22.04]
+        include:
+          - {docker: default, mode: container, os: ubuntu-24.04-arm}
+          - {docker: default, mode: app, os: ubuntu-24.04-arm}
+          - {docker: default, mode: host, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.docker != 'default'
+        run: |
+          set -e
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu jammy stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: What runs
+        run: docker version --format 'docker {{.Server.Version}}'; uname -rm; docker compose version; docker buildx version
+      - name: Install 1.26.0
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} install
+      - name: Client, exits, site, probe
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} prep
+      - name: Update to the branch
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} update branch; sudo bash audit/upg127/upg.sh ${{ matrix.mode }} check27
+      - name: Roll back to 1.26.0
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} update release; sudo bash audit/upg127/upg.sh ${{ matrix.mode }} check26
+      - name: Forward again
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} update branch; sudo bash audit/upg127/upg.sh ${{ matrix.mode }} check27
+      - name: Leaks over the whole run
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} leaks
+      - name: Uninstall
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} uninstall
+      - name: Logs
+        if: always()
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g'
