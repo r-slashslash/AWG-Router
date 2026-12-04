@@ -557,7 +557,10 @@ def router_mode(results, sc_priv) -> None:
                                 good and got.startswith("SITE") and n[0] == 0, (detail, got, n, ok, fail)))
 
         # вход «как у приложения»: свой NAT, стража не ставит — его ставит панель; запуск панелью — через ворота
-        os.unlink(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0")))
+        try:
+            os.unlink(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0")))
+        except FileNotFoundError:
+            pass                                    # его и не было (проверка выше уже красная)
         run_input(app=True)
         passes()                                     # к связи его подключает панель (router_target), страж — тоже
         reset_counts()
@@ -570,11 +573,8 @@ def router_mode(results, sc_priv) -> None:
         reset_counts()
         w = Watch()
         srv = system.server_of(eng.target)
-        own = srv.sets_own_rules()
         srv._docker("restart")                         # кнопка, настройки сервера, копия — запуск панелью (У7)
-        g = sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False)
-        gate = g.returncode == 0
-        print("  gate:", own, dict(system._gate), g.stdout[-300:], g.stderr[-200:])
+        gate = sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode == 0
         passes()
         got = wait_site(60)
         ok, fail = w.done()
