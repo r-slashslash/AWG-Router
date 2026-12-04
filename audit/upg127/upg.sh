@@ -95,7 +95,7 @@ NFT
 }
 panel_tail() {
   echo "--- the panel's log (last lines, without request lines)"
-  docker logs --since 6m awg-router 2>&1 | grep -v '"GET \|"POST \|"PUT ' | tail -n 25 | cut -c1-300
+  docker logs --since 6m awg-router 2>&1 | grep -v '"GET \|"POST \|"PUT ' | tail -n 40 | cut -c1-400
   echo "--- links: here: $(ip -o link | grep -c 'awl') router: $(in_ns awg-router-net ip -o link 2>/dev/null | awk -F': ' '{print $2}' | tr '\n' ' ') input: $(in_ns amnezia-awg2 ip -o link 2>/dev/null | awk -F': ' '{print $2}' | tr '\n' ' ')"
   ip -o link | grep 'awl' | cut -c1-120
 }
@@ -344,4 +344,17 @@ renet)
     || res "reboot: SITE2 NOT reached in 300s"
   res "reboot: $(linkstate)"
   echo "0 0" >"$LOGS/syn-base" ;;
+quick)  # быстрая череда: вход падает несколько раз подряд (и маршрутизатор), пока панель кладёт пару заново
+  w=${3:-input}; mark "quick succession ($w)"
+  for i in 1 2 3 4 5 6; do
+    case "$w" in
+      input) kill -9 "$(pid_of amnezia-awg2)" 2>/dev/null ;;
+      router) kill -9 "$(pid_of awg-router-net)" 2>/dev/null ;;
+      mixed) if [ $((i % 2)) = 1 ]; then kill -9 "$(pid_of amnezia-awg2)" 2>/dev/null; else kill -9 "$(pid_of awg-router-net)" 2>/dev/null; fi ;;
+    esac
+    sleep "0.$(( (i * 37) % 9 + 1 ))"; sleep $((i % 3))
+  done
+  t=$(wait_site2 150) && res "quick ($w): the client reaches SITE2 again after ${t}s" || {
+    res "quick ($w): SITE2 NOT reached in 150s - STUCK"; panel_tail; }
+  res "quick ($w): $(linkstate)" ;;
 esac

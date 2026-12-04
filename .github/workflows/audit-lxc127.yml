@@ -1,6 +1,5 @@
-# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): Docker внутри непривилегированного контейнера LXD на машине GitHub —
-# работает ли Docker, есть ли macvlan, запасной способ связи (пара veth от панели): клиенты через маршрутизатор, мимо
-# выхода 0, перезапуски с панелью и без, перезагрузка контейнера LXD, откат. Удалить вместе с веткой audit-tmp-127-lxc.
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): запасной способ связи (пара veth от панели) и быстрая череда падений
+# входа и маршрутизатора. Удалить вместе с веткой audit-tmp-127-lxc. Прежний вид этого файла (LXD) — в истории ветки.
 name: audit-lxc127
 on:
   push:
@@ -8,62 +7,34 @@ on:
 permissions:
   contents: read
 jobs:
-  lxc:
+  quick:
     strategy:
       fail-fast: false
       matrix:
-        macvlan: [allowed, forbidden]
-        where: [lxc]
-        include:
-          - {macvlan: forbidden, where: plain}
+        macvlan: [forbidden, allowed]
+        try: [1, 2]
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
-      WHERE: ${{ matrix.where }}
-    timeout-minutes: 120
+      WHERE: plain
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: LXD and an unprivileged container
-        if: matrix.where == 'lxc'
-        run: |
-          git archive --prefix=awg-router/ HEAD -- . ':!audit' ':!.github' | gzip >/tmp/branch.tgz
-          sudo bash audit/lxc127/host.sh ${{ matrix.macvlan }}
-      - name: This machine, macvlan forbidden
-        if: matrix.where == 'plain'
+      - name: This machine
         run: |
           sudo mkdir -p /root/upg
           git archive --prefix=awg-router/ HEAD -- . ':!audit' ':!.github' | gzip | sudo tee /root/upg/branch.tgz >/dev/null
-          sudo modprobe -r macvlan 2>/dev/null; echo 'install macvlan /bin/false' | sudo tee /etc/modprobe.d/no-macvlan.conf
-      - name: Install 1.26.0 (the installer brings Docker)
+          if [ "${{ matrix.macvlan }}" = forbidden ]; then sudo modprobe -r macvlan 2>/dev/null; echo 'install macvlan /bin/false' | sudo tee /etc/modprobe.d/no-macvlan.conf; fi
+      - name: Install 1.26.0
         run: bash audit/lxc127/x.sh install
-      - name: Docker and macvlan inside
-        if: always()
-        run: bash audit/lxc127/x.sh diag
       - name: Client, exits, site, probe
         run: bash audit/lxc127/x.sh prep
       - name: Update to the branch
         run: bash audit/lxc127/x.sh update branch; bash audit/lxc127/x.sh link
-      - name: Restarts with the panel running
-        run: for w in input router both panel docker; do bash audit/lxc127/x.sh restart $w; done
-      - name: Restarts again, each after a pause
-        run: for w in router input; do sleep 20; bash audit/lxc127/x.sh restart $w; done
-      - name: Restarts without the panel
-        run: bash audit/lxc127/x.sh nopanel
-      - name: Leaks so far
+      - name: Quick succession
+        run: for w in input mixed router input mixed; do bash audit/lxc127/x.sh quick $w; done
+      - name: Leaks
+        if: always()
         run: bash audit/lxc127/x.sh leaks
-      - name: Reboot of the LXD container
-        run: if [ "$WHERE" = lxc ]; then sudo lxc restart awgr; sleep 5; bash audit/lxc127/x.sh renet; else bash audit/lxc127/x.sh restart docker; fi
-      - name: Leaks after the reboot
-        run: bash audit/lxc127/x.sh leaks
-      - name: Roll back to 1.26.0
-        run: bash audit/lxc127/x.sh update release; bash audit/lxc127/x.sh check26
-      - name: Forward again
-        run: bash audit/lxc127/x.sh update branch; bash audit/lxc127/x.sh link
-      - name: Leaks at the end
-        run: bash audit/lxc127/x.sh leaks
-      - name: Uninstall
-        run: bash audit/lxc127/x.sh uninstall
       - name: Logs
         if: always()
-        run: |
-          bash audit/lxc127/x.sh logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g'
-          [ "$WHERE" = lxc ] && sudo lxc exec awgr -- sh -c 'tail -n 30 /root/upg/install.log; journalctl -u docker --no-pager -n 30' | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g'
+        run: bash audit/lxc127/x.sh logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 150
