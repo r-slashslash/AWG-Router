@@ -400,6 +400,16 @@ class ContainerTarget(Target):
                 ("awgr-hold" in start and self.read_file(hold) is not None)
         return self._own
 
+    _guard_cap: bool | None = None
+
+    def guard_capable(self) -> bool:
+        """Свой контейнер 1.27.0+: awg-server/start.sh сам ставит стража из файла рядом с конфигом. Файла может ещё не быть
+        (новая установка, контейнер пересоздан с новым образом) — панель его пишет, а не только ставит стража в сеть: иначе
+        после перезагрузки start.sh пошёл бы старой веткой (свой NAT), и клиенты до панели шли бы мимо маршрутизатора."""
+        if self._guard_cap is None:
+            self._guard_cap = "awgr-guard" in (self.read_file("/opt/amnezia/start.sh") or "")
+        return self._guard_cap
+
     def _docker(self, action: str) -> None:
         """Запуск или перезапуск контейнера сервера самой панелью (кнопка, настройки сервера, копия, «интерфейс пропал»,
         смена движка). Контейнер, который правил панели сам не ставит, — через ворота порта, как запуск после

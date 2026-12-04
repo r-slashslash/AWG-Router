@@ -300,7 +300,8 @@ class ServerMixin:
         srv, lay = t.server, t.link
         subnet = t.client_net()
         dns_to = self.dns_redirect(t, st)
-        own = srv.sets_own_rules()
+        # свой контейнер (start.sh ставит стража сам) — и тот, у которого файла стража ещё нет (guard_capable)
+        own = srv.sets_own_rules() or (isinstance(srv, system.ContainerTarget) and srv.guard_capable())
         direct = []
         if not dns_to and not own:
             got = getattr(self, "_dock", None)
@@ -346,6 +347,8 @@ class ServerMixin:
         self._guard_key = key
         system.gate_open()
         if new_input:
+            # маршрутизатор мог помнить прежний адрес оборудования входа (вход перезапущен или пересоздан)
+            t.ns(["ip", "neigh", "flush", "to", lay["awg"]], check=False, timeout=10)
             self._clean_input(srv)
 
     def _clean_input(self, srv: system.Target) -> None:
