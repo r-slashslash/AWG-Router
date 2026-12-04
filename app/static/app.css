@@ -575,6 +575,11 @@ label.btn { cursor: pointer; }
 .share-steps { margin: 0 0 16px; padding-inline-start: 22px; display: grid; gap: 4px; }
 bdi.mono { white-space: nowrap; }
 .warn-text { color: var(--warn); }
+/* Предупреждение у поля (1.27.0, Р21, владелец 2026-12-04): «Клиентам понадобятся новые конфиги» и такие же — оранжевое
+   (в светлой теме --warn тёмно-оранжевый: читается на белом), сразу под полем или галочкой и до подсказки (видно в момент
+   нажатия), крупнее подсказки и полужирнее. Не .hint: «.field .hint» (серый) сильнее «.warn-text» — так строки и посерели */
+/* «.field .field-warn» — сильнее «.field > span» (500): подсказка у поля — .82rem и 500 */
+.field-warn, .field .field-warn { display: block; color: var(--warn); font-size: .9rem; font-weight: 600; }
 
 /* Адреса сервера (1.25.0): карточки на «Маршрутизации», строки состояния на «Сервере», окна адресов */
 .ok-text { color: color-mix(in srgb, var(--ok) 78%, var(--ink)); }
@@ -598,7 +603,7 @@ bdi.mono { white-space: nowrap; }
 .addr-row { align-items: flex-start; padding: 8px 2px; margin: 0; border-bottom: 1px solid var(--rule); min-height: 44px; box-sizing: border-box; }
 .addr-row:last-child { border-bottom: 0; }
 .addr-row input { width: 18px; height: 18px; flex: none; }
-.addr-row > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.addr-row > span { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; overflow-wrap: anywhere; }   /* flex-start: строки у начала строки, и в fa — справа */
 .addr-now { display: block; }
 .addr-sts { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .addr-st { font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }

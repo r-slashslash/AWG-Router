@@ -233,7 +233,7 @@ function hostSelect(id, cur, hint = "cl.host_hint") {
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
   return `<label class="field"><span>${esc(t("cl.host"))}</span>
     <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-    <span class="hint">${esc(t(hint))}</span>${id === "c-host" ? `<span class="hint warn-text" id="c-host-warn" hidden>${esc(t("cl.need_config"))}</span>` : ""}</label>`;
+    ${id === "c-host" ? `<span class="field-warn" id="c-host-warn" hidden>${esc(t("cl.need_config"))}</span>` : ""}<span class="hint">${esc(t(hint))}</span></label>`;
 }
 
 function addClient() {
@@ -428,8 +428,8 @@ function editClient(pk, section = null) {
         <select id="c-cps"><option value="server" ${cur === "server" ? "selected" : ""}>${esc(srvLabel)}</option>
           ${presets.map((p) => `<option value="${p.id}" ${cur === p.id ? "selected" : ""}>${esc(cpsName(p.id))}</option>`).join("")}
           <option value="custom" ${cur === "custom" ? "selected" : ""}>${esc(t("cps.custom"))}</option></select>
-        <span class="hint">${esc(t("cl.cps_hint"))}</span>
-        <span class="hint warn-text" id="c-cps-warn" ${cpsChanged ? "" : "hidden"}>${esc(t("cl.need_config"))}</span></label>
+        <span class="field-warn" id="c-cps-warn" ${cpsChanged ? "" : "hidden"}>${esc(t("cl.need_config"))}</span>
+        <span class="hint">${esc(t("cl.cps_hint"))}</span></label>
       <div id="c-cps-custom" hidden></div>`;
     const sel = $("#c-cps"), custom = $("#c-cps-custom");
     const save = async (body) => {

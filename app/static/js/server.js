@@ -108,11 +108,11 @@ function viewServer() {
         ${srvAddrFields()}
         <div class="row2">
           <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" data-field="port" id="s-port" min="1" max="65535" value="${SRV.port}">${needConfigs("w-port")}</label>
-          <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="address" id="s-addr" dir="ltr" value="${esc(SRV.address)}" ${SRV.subnet_locked ? "disabled" : ""}><span class="hint">${esc(t(SRV.subnet_lock === "container" ? "srv.subnet_container_hint" : SRV.subnet_locked ? "srv.subnet_locked_hint" : "srv.subnet_hint"))}</span>${needConfigs("w-addr")}</label>
+          <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="address" id="s-addr" dir="ltr" value="${esc(SRV.address)}" ${SRV.subnet_locked ? "disabled" : ""}>${needConfigs("w-addr")}<span class="hint">${esc(t(SRV.subnet_lock === "container" ? "srv.subnet_container_hint" : SRV.subnet_locked ? "srv.subnet_locked_hint" : "srv.subnet_hint"))}</span></label>
         </div>
         <div class="row2">
-          <label class="field"><span>MTU</span><input type="number" data-field="client_mtu" id="s-mtu" min="1100" max="1500" value="${SRV.client_mtu}"><span class="hint">${esc(t("srv.mtu_hint"))}</span>${needConfigs("w-mtu")}</label>
-          <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="client_keepalive" id="s-ka" dir="ltr" value="${esc(SRV.client_keepalive)}" placeholder="${esc(t("srv.auto", { v: SRV.keepalive_auto }))}"><span class="hint">${esc(t("srv.ka_hint"))}</span>${needConfigs("w-ka")}</label>
+          <label class="field"><span>MTU</span><input type="number" data-field="client_mtu" id="s-mtu" min="1100" max="1500" value="${SRV.client_mtu}">${needConfigs("w-mtu")}<span class="hint">${esc(t("srv.mtu_hint"))}</span></label>
+          <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="client_keepalive" id="s-ka" dir="ltr" value="${esc(SRV.client_keepalive)}" placeholder="${esc(t("srv.auto", { v: SRV.keepalive_auto }))}">${needConfigs("w-ka")}<span class="hint">${esc(t("srv.ka_hint"))}</span></label>
         </div>
         <div class="field">
           <label class="check"><input type="checkbox" data-field="docker_visible" id="s-dock" ${SRV.docker_visible ? "checked" : ""}><span>${esc(t("srv.docker_visible"))}</span></label>
@@ -123,11 +123,11 @@ function viewServer() {
     <section class="section">
       <div class="section-head"><h2>${esc(t("srv.clients_title"))}</h2></div>
       <div class="panel panel-pad">
-        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}"><span class="hint">${esc(t("srv.dns_hint"))}</span>${needConfigs("w-dns")}</label>
+        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
         <div class="field">
           <label class="check"><input type="checkbox" id="s-pdns" ${SRV.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
-          <span class="hint">${esc(t("srv.panel_dns_hint", { addr: SRV.panel_dns_addr || "—" }))}</span>
           ${needConfigs("w-pdns")}
+          <span class="hint">${esc(t("srv.panel_dns_hint", { addr: SRV.panel_dns_addr || "—" }))}</span>
           ${panelDnsStatus()}
         </div>
         <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
@@ -146,7 +146,7 @@ function viewServer() {
   </div>
   <section class="section">
     <div class="section-head">
-      <div><h2>${esc(t("srv.obf_title"))}</h2><p class="muted small">${esc(t("srv.obf_sub"))}</p>${needConfigs("w-params")}</div>
+      <div><h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}<p class="muted small">${esc(t("srv.obf_sub"))}</p></div>
       <button class="btn" id="s-gen">${esc(t("srv.generate"))}</button>
     </div>
     <div class="panel panel-pad">
@@ -395,9 +395,9 @@ function clientHostHint(val) {
   return out.join(" ");
 }
 /** Оранжевая строка у поля, когда его изменение требует новых конфигов (владелец 2026-11-27); видна, пока
-    изменение не сохранено */
+    изменение не сохранено. Ставится сразу за полем или галочкой, до подсказки (1.27.0, Р21) */
 function needConfigs(id) {
-  return `<span class="hint warn-text" id="${id}" hidden>${esc(t("srv.need_configs"))}</span>`;
+  return `<span class="field-warn" id="${id}" hidden>${esc(t("srv.need_configs"))}</span>`;
 }
 let srvAddrAsk = null;   // что сервер сказал о переносе адресов (confirm: false): строки в полосе, «Сохранить» ещё раз — да
 let srvEdits = 0;        // правки полей «Сервера»: ответ сервера на вопрос, пока поля правили, не принимается (А7)

@@ -111,7 +111,8 @@ class MtuNeedsConfigsTest(unittest.TestCase):
     def test_panel_code(self):
         srv = read("app", "static", "js", "server.js")
         for wid, sel in (("w-mtu", "#s-mtu"), ("w-ka", "#s-ka")):
-            self.assertIn(f'${{needConfigs("{wid}")}}</label>', srv)
+            # 1.27.0, Р21: строка — сразу за полем, до подсказки (tests/test_v127_ui.py)
+            self.assertIn(f'${{needConfigs("{wid}")}}<span class="hint">', srv)
             self.assertIn(f'show("{wid}", orig("{sel}") !== null', srv)
         save = srv.split('$("#s-save").onclick', 1)[1]
         self.assertIn('"client_mtu" in body || "client_keepalive" in body', save.split('toast(t("toast.reimport"))')[0])

@@ -152,8 +152,8 @@ function outMainSees(v) {
 }
 function srvAddrFields() {
   return `
-    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="client_host" id="s-in">${inOptions()}</select>
-      <span class="hint" id="s-in-hint">${clientHostHint(SRV.client_host)}</span>${needConfigs("w-in")}</label>
+    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="client_host" id="s-in">${inOptions()}</select>${needConfigs("w-in")}
+      <span class="hint" id="s-in-hint">${clientHostHint(SRV.client_host)}</span></label>
     <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="extra_hosts" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((SRV.extra_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.in_extra_hint"))}</span>${addrStatusHtml("in")}</label>
     <label class="field"><span>${esc(t("srv.out_host"))}</span><select data-field="out_main" id="s-out-main">${outMainOptions()}</select>
@@ -232,7 +232,7 @@ function openAddrIn(h) {
   const rows = S.clients.map((c) => {
     const cur = c.host || main, on = cur === h;
     return `<label class="check addr-row" data-q="${esc(((c.name || "") + " " + (c.ip || "")).toLowerCase())}"><input type="checkbox" data-pk="${esc(c.public_key)}" ${on ? "checked" : ""} ${isMain && on ? "disabled" : ""}>
-      <span><bdi>${esc(c.name || c.ip)}</bdi> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur)}</bdi>` })}</span>`}</span></label>`;
+      <span><bdi>${esc(c.name || c.ip)}</bdi> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur)}</bdi>` })}</span>`}<span class="field-warn" hidden>${esc(t("cl.need_config"))}</span></span></label>`;
   }).join("");
   const s = inState(h);
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(h)}</b>
@@ -240,11 +240,13 @@ function openAddrIn(h) {
     <p class="small muted">${th(isMain ? "ra.in_text_main" : "ra.in_text", { main: `<bdi dir="ltr">${esc(main)}</bdi>` })}</p>
     <label class="field"><span>${esc(t("ra.find"))}</span><input type="search" id="ra-q" placeholder="${esc(t("ra.find_ph"))}"></label>
     <div id="ra-rows">${rows || `<p class="muted small">${esc(t("cl.empty"))}</p>`}</div>
-    <p class="small warn-text" id="ra-note" hidden>${esc(t("ra.in_note"))}</p>
+    <p class="field-warn" id="ra-note" hidden>${esc(t("ra.in_note"))}</p>
     <p class="small muted">${esc(t("ra.in_same", { field: t("cl.host") }))}</p>`;
   openModal(t("ra.in_title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
-  // кому меняется адрес — тем новый конфиг: строка, пока галочки не как были
+  // кому меняется адрес — тем новый конфиг: оранжевая строка сразу под галочкой клиента (видно в момент нажатия; 1.27.0,
+  // Р21) и общая внизу, пока галочки не как были
   $$("#ra-rows input[data-pk]").forEach((i) => i.onchange = () => {
+    i.closest(".addr-row").querySelector(".field-warn").hidden = i.checked === i.defaultChecked;
     $("#ra-note").hidden = !$$("#ra-rows input[data-pk]").some((x) => x.checked !== x.defaultChecked);
   });
   $("#ra-q").oninput = (e) => {
@@ -313,7 +315,7 @@ function panelAddrFields() {
   return `<label class="field"><span>${esc(t("sy.panel_host"))}</span><input type="text" id="sy-host" data-field="tls_domain public_host" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(host)}" data-orig="${esc(host)}" placeholder="203.0.113.10">
       <span class="hint">${esc(t("sy.panel_host_hint"))}</span></label>
     <label class="field"><span>${esc(t("sy.own_src"))}</span><select id="sy-own" data-field="own_src">${ownSrcOptions()}</select>
-      ${fell ? `<span class="hint warn-text">${th("sy.own_fell", { addr: `<bdi dir="ltr">${esc(A.own_now)}</bdi>` })}</span>` : ""}
+      ${fell ? `<span class="field-warn" id="sy-own-fell">${th("sy.own_fell", { addr: `<bdi dir="ltr">${esc(A.own_now)}</bdi>` })}</span>` : ""}
       <span class="hint">${esc(t("sy.own_src_hint"))}</span></label>
     <div class="actions" id="sy-addr-bar" hidden><button class="btn sm primary" id="sy-addr-save">${esc(t("btn.save"))}</button></div>`;
 }
