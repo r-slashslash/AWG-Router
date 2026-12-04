@@ -659,9 +659,9 @@ echo "docker $*" >> "$DOCKER_LOG"
 case "$1" in
   pull) exit "${PULL_RC:-0}" ;;
   update|stop) [ -n "${MARK:-}" ] && echo "mark at $1: $(cat "$MARK" 2>/dev/null)" >> "$DOCKER_LOG"; exit 0 ;;
-  tag|rm|start) exit 0 ;;
+  tag|rm|start|compose) exit 0 ;;
   rename) exit "${RENAME_RC:-0}" ;;
-  run) exit "${RUN_RC:-0}" ;;
+  run|create) exit "${RUN_RC:-0}" ;;
   build) exit 0 ;;
   exec) exit "${UP_RC:-0}" ;;
   image) case "$2" in
@@ -721,13 +721,14 @@ class RefreshOwnServerTest(unittest.TestCase):
     def run_sh(self, **env):
         open(self.log, "w").close()
         script = textwrap.dedent(f"""\
-            DIR="{self.tmp}"; SRV_DATA="$DIR/awg-server/data"; SRV_NAME=amnezia-awg2
-            AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2
+            DIR="{self.tmp}"; SRV_DATA="$DIR/awg-server/data"; SRV_NAME=amnezia-awg2; ROUTER=awg-router-net
+            AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2; KEEP_SRV_IMAGE=0
             step() {{ echo "STEP $1"; }}; ok() {{ echo "OK $1"; }}; warn() {{ echo "WARN $1"; }}
-            buildx_ver() {{ :; }}
+            die() {{ echo "DIE $1"; exit 1; }}; buildx_ver() {{ :; }}
             """) + "".join(self.fn(n) for n in ("our_container", "image_ref", "no_ready_image", "docker_arch", "pull_image",
-                                                 "build_image", "last_line", "saved_port", "run_server_container",
-                                                 "refresh_own_server")) + "refresh_own_server\n"
+                                                 "build_image", "last_line", "with_spinner", "saved_port", "server_image",
+                                                 "server_image_step", "router_up", "run_server_container",
+                                                 "refresh_own_server")) + "server_image_step\nrefresh_own_server\n"
         r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env={**self.env, **env},
                            capture_output=True, text=True, timeout=30)
         with open(self.log) as f:
@@ -751,6 +752,7 @@ class RefreshOwnServerTest(unittest.TestCase):
         out, log = self.run_sh(NEW_IMG="sha256:old")
         self.assertNotIn("docker stop", log)
         self.assertNotIn("docker run", log)
+        self.assertNotIn("docker create", log)
 
     def test_failure_brings_old_back(self):
         out, log = self.run_sh(UP_RC="1")
@@ -761,9 +763,14 @@ class RefreshOwnServerTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.mark))                       # возврат удался — отметка не нужна
 
     def test_amnezia_app_container_untouched(self):
+        """Контейнер приложения не трогается. Образ сервера скачивается и ему (1.27.0: это и образ маршрутизатора), но
+        под своим именем — никогда не amnezia-awg2: приложение пересоздаёт свой контейнер по этому имени."""
         out, log = self.run_sh(MOUNT="/opt/amnezia/awg")
-        self.assertNotIn("docker pull", log)
+        self.assertIn("docker tag ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + " awg-router-net", log)
         self.assertNotIn("docker stop", log)
+        self.assertNotIn("docker create", log)
+        self.assertNotIn(" amnezia-awg2\n", log.replace("docker inspect -f {{range .Mounts}}{{println .Source}}{{end}} "
+                                                          "amnezia-awg2\n", ""))
 
     def test_called_on_update(self):
         a = self.sh.index("refresh_own_server() {")

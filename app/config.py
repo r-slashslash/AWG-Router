@@ -46,8 +46,10 @@ DOCKER_SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
 # сервере, посредник, очереди скорости, учёт, сети исходящих адресов), — в своём контейнере-маршрутизаторе; контейнер
 # AmneziaWG — вход: сервер, его порт и страж. Связь — внутренняя сеть Docker вида macvlan (routernet.py).
 ROUTER_NAME = os.environ.get("AWGR_ROUTER_NAME", "awg-router-net").strip() or "awg-router-net"
-# образ маршрутизатора — образ сервера AmneziaWG (в нём nft, ip, iptables и свой скрипт запуска router.sh)
-ROUTER_IMAGE = os.environ.get("AWGR_ROUTER_IMAGE", "amnezia-awg2").strip() or "amnezia-awg2"
+# образ маршрутизатора — образ сервера AmneziaWG (в нём nft, ip, iptables и свой скрипт запуска router.sh) под своим именем:
+# приложение AmneziaVPN называет свой образ тоже amnezia-awg2 и пересоздаёт свой контейнер по этому имени — с нашим образом
+# под ним оно запустило бы наш start.sh вместо своего (установщик ставит тег awg-router-net, свой контейнер — и amnezia-awg2)
+ROUTER_IMAGE = os.environ.get("AWGR_ROUTER_IMAGE", "awg-router-net").strip() or "awg-router-net"
 LINK_NAME = os.environ.get("AWGR_LINK_NAME", "awgr-link").strip() or "awgr-link"
 
 # userspace (amneziawg-go, по умолчанию) или kernel (модуль amneziawg на хосте)

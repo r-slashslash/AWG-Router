@@ -2,12 +2,11 @@
 движка), правила «до панели» рядом с конфигом сервера."""
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
 
-from .. import config, hostnet, kernelmod, nftgen, routernet, selfupdate, system
+from .. import config, hostnet, kernelmod, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
@@ -279,11 +278,7 @@ class ServerMixin:
         if restore:
             text = routernet.restore_ruleset()
         else:
-            self._holding = threading.get_ident()
-            try:
-                text = self.build_ruleset(t, st, None, hold=True, iface=routernet.LINK_TOKEN)
-            finally:
-                self._holding = None
+            text = self.hold_ruleset(t, st, iface=routernet.LINK_TOKEN)
         t.write_file(routernet.ROUTER_HOLD, text, 0o600)
         t.write_file(routernet.ROUTER_HOLD6, v6_ruleset(routernet.LINK_TOKEN), 0o600)
         t.write_file(routernet.ROUTER_ROUTES, routernet.routes_text(self._router_routes(t)), 0o600)
@@ -354,28 +349,18 @@ class ServerMixin:
             self._clean_input(srv)
 
     def _clean_input(self, srv: system.Target) -> None:
-        """Из сети входа — всё, что панель ставила туда до 1.27.0 (правила, учёт, «фильтр по DNS», IPv6, туннели
-        выходов, их ip rule): при обновлении с 1.26.0 у контейнера, поставленного не панелью, сеть та же. Страж уже стоит —
-        трафик клиентов идёт только маршрутизатору, эти правила ему больше не нужны."""
-        for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
-                         ("ip", nftgen.RACCT_TABLE), ("ip6", V6_TABLE)):
-            srv.ns(["nft", "delete", "table", fam, tab], check=False)
-        p = srv.ns(["ip", "-j", "link", "show"], check=False)
+        """Из сети входа — всё, что панель ставила туда до 1.27.0 (routernet.clean_input): при обновлении с 1.26.0 у
+        контейнера, поставленного не панелью, сеть та же. Страж уже стоит — трафик клиентов идёт только маршрутизатору."""
+        routernet.clean_input(srv)
+
+    def hold_ruleset(self, t: system.Target, st: dict, iface: str | None = None) -> str:
+        """Правила «до панели»: туннелей ещё нет — выходы в блок, а не их резерв (как П17). Файл «до панели» (_save_hold,
+        _save_router_hold) и откат ниже 1.27.0 (app.leave: прежние правила во вход до снятия стража)."""
+        self._holding = threading.get_ident()
         try:
-            for x in json.loads(p.stdout or "[]"):
-                n = x.get("ifname") or ""
-                if n.startswith(config.IFACE_PREFIX) and n[len(config.IFACE_PREFIX):].isdigit():
-                    srv.ns(["ip", "link", "del", n], check=False)
-        except ValueError:
-            pass
-        p = srv.ns(["ip", "-j", "rule", "show"], check=False)
-        try:
-            for rule in json.loads(p.stdout or "[]"):
-                prio = rule.get("priority", 0)
-                if config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
-                    srv.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
-        except ValueError:
-            pass
+            return self.build_ruleset(t, st, None, hold=True, iface=iface)
+        finally:
+            self._holding = None
 
     def _hold_path(self, t: system.Target) -> str | None:
         """Где лежит файл правил «до панели» (HOLD_FILE) — там, где его применит сам сервер при запуске:
@@ -420,11 +405,7 @@ class ServerMixin:
                             pass
                 else:
                     # после перезагрузки, до панели, не известно, работает ли выход: блок, а не его резерв (как П17)
-                    self._holding = threading.get_ident()
-                    try:
-                        text = self.build_ruleset(t, st, None, hold=True)
-                    finally:
-                        self._holding = None
+                    text = self.hold_ruleset(t, st)
                     t.write_file(path, text, 0o600)
                     t.write_file(path6, v6_ruleset(t.iface), 0o600)     # IPv6 клиентов до панели (П11)
             self._hold_key = key

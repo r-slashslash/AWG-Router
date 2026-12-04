@@ -54,7 +54,9 @@ only after its rules, and the input sends clients only there. Where the kernel h
 every pass; Docker doesn't remember it, so after a reboot clients wait for the panel); the kind and the subnet are kept in
 `data/link.json`. The engine's target is refreshed every pass in container mode: the input or the link may change while
 the router stays. On the host and in the demo the target is its own server (`Target.server` is the target itself). Code
-that works on the server uses `system.server_of(t)`.
+that works on the server uses `system.server_of(t)`. The installer gets the router's image (the AmneziaWG server image
+tagged `awg-router-net`), sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
+or uninstalling, takes them away again with the panel stopped (`app/leave.py`, `routernet.dismantle`).
 
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port
@@ -292,7 +294,8 @@ whose change needs new client configs say so in orange under the field.
 | `tgcard.py`, `tgcard.atlas` | The bot's menu and Status pictures (PNG, no third-party library): the words, ASCII characters and icons are alpha masks in `tgcard.atlas`, made by `tools/tgcard_atlas.py` in Chrome — run it after changing the `pc_*` / `ps_*` texts in `tgbot.py` (`AtlasTest` fails until then) |
 | `static/share.html`, `static/share.js` | The client's personal page (`/s/…`, no sign-in): config, QR code, traffic and term |
 | `hostnet.py` | The host's addresses, CPU and memory without outside requests (`/proc`; the panel runs in the host's network) |
-| `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host, removing the panel's routing |
+| `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host, removing the panel's routing (in container mode — the router, its link and the input's guard) |
+| `linkup.py`, `leave.py` | Run by the installer (container mode, 1.27.0): the link network and the router container, our own AmneziaWG container joined to the link with its guard file before its first start; going back below 1.27.0 or to host mode — everything back into the AmneziaWG container (`routernet.dismantle`) |
 
 ## Tests
 

@@ -266,8 +266,8 @@ def _same(net: str, info: dict) -> bool:
     return any(str(c.get("Subnet")) == str(net) for c in ((info.get("IPAM") or {}).get("Config") or []))
 
 
-def drop_docker_link(info: dict) -> None:
-    """Убрать сеть связи Docker (переход на пару veth): сначала отключить от неё контейнеры."""
+def drop_docker_link(info: dict, why: str = "the link is a veth pair now") -> None:
+    """Убрать сеть связи Docker (переход на пару veth; устройство снимается — dismantle): сначала отключить контейнеры."""
     from . import system
     q = urllib.parse.quote(config.LINK_NAME)
     for cid in (info.get("Containers") or {}):
@@ -277,7 +277,7 @@ def drop_docker_link(info: dict) -> None:
             log.info("link network: disconnect %s: %s", cid[:12], e)
     try:
         system.docker_api("DELETE", f"/networks/{q}")
-        log.warning("link network %s removed: the link is a veth pair now", config.LINK_NAME)
+        log.warning("link network %s removed: %s", config.LINK_NAME, why)
     except system.SysError as e:
         log.info("link network: %s", e)
 
@@ -336,9 +336,14 @@ def ensure_router(lay: dict, image: str | None = None) -> dict:
         img = image or config.ROUTER_IMAGE
         if not system.docker_get(f"/images/{urllib.parse.quote(img)}/json"):
             raise system.SysError(Msg("sys.router_no_image", image=img))
-        system.docker_api("POST", f"/containers/create?name={name}", body=router_body(img, lay), timeout=60)
+        try:
+            system.docker_api("POST", f"/containers/create?name={name}", body=router_body(img, lay), timeout=60)
+            log.info("router container %s created", config.ROUTER_NAME)
+        except system.SysError as e:
+            # создал кто-то другой в ту же секунду (установщик и проход прежней панели при обновлении) — тот же контейнер
+            if "HTTP 409" not in str(e):
+                raise
         info = system.docker_get(f"/containers/{name}/json") or {}
-        log.info("router container %s created", config.ROUTER_NAME)
     if lay.get("driver") != "veth" and link_ip_of(info) != lay["router"]:
         connect(config.ROUTER_NAME, lay["router"], info)
     if not (info.get("State") or {}).get("Running"):
@@ -437,3 +442,154 @@ def restore_ruleset(link: str = LINK_TOKEN) -> str:
 def routes_text(routes) -> str:
     """Файл маршрутов к подсетям клиентов для router.sh: «подсеть адрес_входа» построчно."""
     return "".join(f"{net} {via}\n" for net, via in routes)
+
+
+# --------------------------------------------------------------------------------- установщик: обновление, откат, удаление
+def router_refresh(image: str | None = None) -> bool:
+    """Обновление (установщик, app.linkup): маршрутизатор на прежнем образе — прочь, ensure_router создаст его из нового.
+    Том с правилами «до панели» остаётся: новый router.sh ставит их сразу, клиенты ждут секунды, а не панель. → True, если
+    удалён."""
+    from . import system
+    q = urllib.parse.quote
+    info = system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json")
+    if not info:
+        return False
+    want = (system.docker_get(f"/images/{q(image or config.ROUTER_IMAGE)}/json") or {}).get("Id")
+    if not want or info.get("Image") == want:
+        return False
+    system.docker_api("DELETE", f"/containers/{q(config.ROUTER_NAME)}?force=1", timeout=60)
+    log.info("router container %s removed: it is made again from the new image", config.ROUTER_NAME)
+    return True
+
+
+def present() -> bool:
+    """Есть ли хоть что-то от устройства 1.27.0: контейнер маршрутизатора, сеть связи, отметка вида связи."""
+    from . import system
+    q = urllib.parse.quote
+    if os.path.exists(LINK_MARK):
+        return True
+    try:
+        return bool(system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json")
+                    or system.docker_get(f"/networks/{q(config.LINK_NAME)}"))
+    except (system.SysError, OSError):
+        return False                        # Docker не отвечает (или его нет): маршрутизатора не найти
+
+
+def clean_input(srv) -> None:
+    """Из сети входа — всё, что панель ставила туда до 1.27.0 (правила, учёт, «фильтр по DNS», IPv6, туннели выходов, их ip
+    rule). Обновление с 1.26.0: у контейнера, поставленного не панелью, сеть та же (Engine._clean_input); откат и удаление
+    — заодно, если панель 1.27.0 ещё не успела. Повторно — безвредно."""
+    from . import nftgen
+    for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
+                     ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6")):
+        srv.ns(["nft", "delete", "table", fam, tab], check=False)
+    p = srv.ns(["ip", "-j", "link", "show"], check=False)
+    try:
+        for x in json.loads(p.stdout or "[]"):
+            n = x.get("ifname") or ""
+            if n.startswith(config.IFACE_PREFIX) and n[len(config.IFACE_PREFIX):].isdigit():
+                srv.ns(["ip", "link", "del", n], check=False)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    p = srv.ns(["ip", "-j", "rule", "show"], check=False)
+    try:
+        for rule in json.loads(p.stdout or "[]"):
+            prio = rule.get("priority", 0)
+            if config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
+                srv.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
+    except (ValueError, TypeError, AttributeError):
+        pass
+
+
+def guard_off(srv) -> None:
+    """Снять стража с работающего входа: таблицы nft, ip rule и таблицу его маршрутов, конец пары veth. Повторно —
+    безвредно."""
+    srv.ns(["nft", "delete", "table", "ip", GUARD_TABLE], check=False)
+    srv.ns(["nft", "delete", "table", "ip6", GUARD_TABLE + "6"], check=False)
+    for i in range(0, 8):
+        srv.ns(["ip", "rule", "del", "pref", str(GUARD_RT - i)], check=False)
+    srv.ns(["ip", "route", "flush", "table", str(GUARD_RT)], check=False)
+    srv.ns(["ip", "link", "del", VETH_NAME], check=False)
+
+
+def input_dir(name: str) -> str | None:
+    """Папка сервера входа на диске хоста (свой контейнер: том с конфигом) — путь из сети панели (pid хоста). Нет такой
+    папки (контейнер, поставленный не панелью, держит конфиг внутри себя) — None."""
+    from . import system
+    info = system.docker_get(f"/containers/{urllib.parse.quote(name)}/json") or {}
+    for m in info.get("Mounts") or []:
+        if m.get("Destination") == config.AWG_DIR and m.get("Type") == "bind" and m.get("Source"):
+            return os.path.join("/proc/1/root", m["Source"].lstrip("/"))
+    return None
+
+
+def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, restart: bool = True) -> list[str]:
+    """Снять устройство 1.27.0: всё снова в контейнере AmneziaWG, как до маршрутизатора. Откат ниже 1.27.0 (app.leave:
+    hold — правила «до панели» прежнего вида, их и IPv6) и удаление панели или переход в режим хоста (hold=None: без
+    панели вход ничего не блокирует).
+    name — контейнер AmneziaWG (может не работать), srv — его ContainerTarget, если работает. Порядок — без пакетов мимо:
+    сначала правила во вход (выходы — блок, «Напрямую» — его NAT), потом стража прочь; маршрутизатор — последним. Свой вход
+    (наш start.sh) — без файла стража, с файлом правил «до панели» (откат) или без него (удаление), и перезапуск: со
+    стражем он сам не делает NAT, после перезапуска start.sh идёт прежним путём. Контейнер, поставленный не панелью,
+    делает NAT сам — перезапуск ему не нужен. → что сделано, строками для установщика."""
+    from . import system
+    q = urllib.parse.quote
+    done = []
+    own = bool(srv is not None and srv.guard_capable())
+    d = input_dir(name) if name else None
+    if srv is not None:
+        clean_input(srv)
+        if hold:
+            from .engine.common import RUN_DIR
+            os.makedirs(RUN_DIR, exist_ok=True)
+            for text, fn in ((hold[0], "leave-hold.nft"), (hold[1], "leave-hold6.nft")):
+                path = os.path.join(RUN_DIR, fn)
+                with open(path, "w") as f:
+                    f.write(text)
+                srv.ns(["nft", "-f", path], check=fn == "leave-hold.nft", timeout=60)
+            done.append(f"the panel's rules «before the panel» are back in {name}")
+        guard_off(srv)
+        done.append(f"the guard of {name} is off")
+    if d:
+        iface = srv.iface if srv is not None else "awg0"
+        for n in (GUARD_NAME, GUARD6_NAME):
+            try:
+                os.unlink(os.path.join(d, n.format(iface=iface)))
+            except FileNotFoundError:
+                pass
+        if hold and own:
+            # свой вход после перезапуска (и после пересоздания старым установщиком) ставит их сам, до сервера
+            srv.write_file(os.path.join(srv.dir, system.HOLD_NAME.format(iface=iface)), hold[0], 0o600)
+            srv.write_file(os.path.join(srv.dir, system.HOLD6_NAME.format(iface=iface)), hold[1], 0o600)
+        elif not hold:
+            for n in (system.HOLD_NAME, system.HOLD6_NAME):
+                try:
+                    os.unlink(os.path.join(d, n.format(iface=iface)))
+                except FileNotFoundError:
+                    pass
+    if name:
+        try:
+            system.docker_api("POST", f"/networks/{q(config.LINK_NAME)}/disconnect",
+                              body={"Container": name, "Force": True})
+        except system.SysError as e:
+            log.info("link network: disconnect %s: %s", name, e)
+    if system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json"):
+        system.docker_api("DELETE", f"/containers/{q(config.ROUTER_NAME)}?force=1", timeout=60)
+        done.append(f"the router container {config.ROUTER_NAME} is removed")
+    try:
+        system.docker_api("DELETE", f"/volumes/{q(ROUTER_VOLUME)}", timeout=30)
+    except system.SysError as e:
+        log.info("router volume: %s", e)
+    info = system.docker_get(f"/networks/{q(config.LINK_NAME)}")
+    if info:
+        drop_docker_link(info, "the router is gone")
+        done.append(f"the link network {config.LINK_NAME} is removed")
+    try:
+        os.unlink(LINK_MARK)
+    except FileNotFoundError:
+        pass
+    system.gate_open(always=True)
+    if restart and own:
+        system.docker_api("POST", f"/containers/{q(name)}/restart?t=3", timeout=60)
+        done.append(f"{name} is restarted: it does its own NAT again")
+    return done

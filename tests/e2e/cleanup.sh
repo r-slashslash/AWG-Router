@@ -15,10 +15,14 @@ if [ -f "$DIR/docker-compose.yml" ] && command -v docker >/dev/null; then
   fi
 fi
 if command -v docker >/dev/null; then
-  for c in $(docker ps -aq --filter name='^awg-router$' --filter name='^amnezia-awg2' 2>/dev/null); do
+  # 1.27.0: и маршрутизатор режима контейнера с его томом и сетью связи
+  for c in $(docker ps -aq --filter name='^awg-router$' --filter name='^amnezia-awg2' --filter name='^awg-router-net$' 2>/dev/null); do
     docker rm -f "$c" || true
   done
-  for i in $(docker images -q awg-router; docker images -q amnezia-awg2; docker images -q 'ghcr.io/r-slashslash/awg-router'); do
+  docker volume rm awgr-router 2>/dev/null || true
+  docker network rm awgr-link 2>/dev/null || true
+  for i in $(docker images -q awg-router; docker images -q amnezia-awg2; docker images -q awg-router-net
+             docker images -q 'ghcr.io/r-slashslash/awg-router'); do
     docker image rm -f "$i" || true
   done
 fi
