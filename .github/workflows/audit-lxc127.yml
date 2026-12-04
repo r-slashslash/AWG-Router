@@ -1,5 +1,6 @@
-# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): запасной способ связи (пара veth от панели) и быстрая череда падений
-# входа и маршрутизатора. Удалить вместе с веткой audit-tmp-127-lxc. Прежний вид этого файла (LXD) — в истории ветки.
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): запасной способ связи (пара veth от панели) и перезапуски подряд — как в
+# первом прогоне стенда LXD, где связь не вернулась. Код: old — ветка стенда (ce0b2dd), new — v1.27.0 с исправлением.
+# Удалить вместе с веткой audit-tmp-127-lxc. Прежние виды этого файла (LXD целиком, быстрая череда) — в истории ветки.
 name: audit-lxc127
 on:
   push:
@@ -7,34 +8,45 @@ on:
 permissions:
   contents: read
 jobs:
-  quick:
+  seq:
     strategy:
       fail-fast: false
       matrix:
-        macvlan: [forbidden, allowed]
+        code: [old, new]
+        where: [plain, lxc]
         try: [1, 2]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 70
     env:
-      WHERE: plain
+      WHERE: ${{ matrix.where }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: This machine
+      - name: The code to update to
         run: |
-          sudo mkdir -p /root/upg
-          git archive --prefix=awg-router/ HEAD -- . ':!audit' ':!.github' | gzip | sudo tee /root/upg/branch.tgz >/dev/null
-          if [ "${{ matrix.macvlan }}" = forbidden ]; then sudo modprobe -r macvlan 2>/dev/null; echo 'install macvlan /bin/false' | sudo tee /etc/modprobe.d/no-macvlan.conf; fi
+          REF=HEAD
+          if [ "${{ matrix.code }}" = new ]; then git fetch -q --depth 1 origin v1.27.0; REF=FETCH_HEAD; fi
+          git log -1 --format='%h %s' $REF
+          git archive --prefix=awg-router/ $REF -- . ':!audit' ':!.github' | gzip >/tmp/branch.tgz
+          sudo modprobe -r macvlan 2>/dev/null; echo 'install macvlan /bin/false' | sudo tee /etc/modprobe.d/no-macvlan.conf
+      - name: LXD and an unprivileged container
+        if: matrix.where == 'lxc'
+        run: sudo bash audit/lxc127/host.sh forbidden
+      - name: This machine
+        if: matrix.where == 'plain'
+        run: sudo mkdir -p /root/upg && sudo cp /tmp/branch.tgz /root/upg/branch.tgz
       - name: Install 1.26.0
         run: bash audit/lxc127/x.sh install
       - name: Client, exits, site, probe
         run: bash audit/lxc127/x.sh prep
       - name: Update to the branch
         run: bash audit/lxc127/x.sh update branch; bash audit/lxc127/x.sh link
-      - name: Quick succession
-        run: for w in input mixed router input mixed; do bash audit/lxc127/x.sh quick $w; done
+      - name: Restarts in a row
+        run: for i in 1 2 3; do bash audit/lxc127/x.sh seq1; sleep 5; done
+      - name: Quick succession of crashes
+        run: for w in input mixed; do bash audit/lxc127/x.sh quick $w; done
       - name: Leaks
         if: always()
         run: bash audit/lxc127/x.sh leaks
       - name: Logs
         if: always()
-        run: bash audit/lxc127/x.sh logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 150
+        run: bash audit/lxc127/x.sh logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 120

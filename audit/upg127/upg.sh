@@ -361,4 +361,13 @@ quick)  # быстрая череда: вход падает несколько 
   t=$(wait_site2 150) && res "quick ($w): the client reaches SITE2 again after ${t}s" || {
     res "quick ($w): SITE2 NOT reached in 150s - STUCK"; panel_tail; }
   res "quick ($w): $(linkstate)" ;;
+seq1)  # череда из первого прогона стенда LXC: вход, через 2 с маршрутизатор, через 2 с оба — без ожидания между ними
+  mark "restarts in a row: input, router, both"
+  docker restart amnezia-awg2 >/dev/null; sleep 2; echo "after the input: $(linkstate)"
+  docker restart awg-router-net >/dev/null; sleep 2; echo "after the router: $(linkstate)"
+  docker restart awg-router-net amnezia-awg2 >/dev/null
+  t=$(wait_site2 200) && res "seq1: the client reaches SITE2 again after ${t}s" || {
+    res "seq1: SITE2 NOT reached in 200s - STUCK"; panel_tail
+    echo "--- errors in the panel's log"; docker logs --since 8m awg-router 2>&1 | grep -i 'error\|exists\|Traceback\|SysError\|veth\|link' | tail -n 30 | cut -c1-400; }
+  res "seq1: $(linkstate)" ;;
 esac
