@@ -18,6 +18,12 @@ come in the next stages. Most important first.
   is connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names
   never leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the
   DNS servers (a server is asked by its address).
+- **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
+  panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
+  containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
+  Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
+  can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
+  back, also on a server where that had already happened.
 - lego (the program that gets the HTTPS certificate) 5.7.0 → 5.8.2, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
   0.39.1 (#69): fixes and a new DNS provider in lego, no security fixes; the flags and the Cloudflare token the panel
   passes are the same. Compose and buildx are pinned with the sha256 of every CPU as before; the install of or the

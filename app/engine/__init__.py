@@ -78,6 +78,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.applied_hash: str | None = None
         self._hold_key: tuple | None = None      # с чем записан файл правил «до панели» (_save_hold)
         self._hold_ok: dict[str, bool] = {}      # контейнер сервера сам ставит эти правила при запуске
+        self._hold_unknown: str | None = None    # цель, о которой «свой ли контейнер» узнать не вышло (упал под проходом)
         self._sniff_slots: dict[tuple, int] = {}  # номера меток sniproxy.py у политик (nftgen.sniff_marks)
         self.ruleset: str = ""
         self.last_apply: float | None = None

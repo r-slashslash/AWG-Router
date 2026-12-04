@@ -375,8 +375,17 @@ class ServerMixin:
             return None
         ok = self._hold_ok.get(t.key)
         if ok is None:
-            ok = "awgr-hold" in (t.read_file("/opt/amnezia/start.sh") or "")
+            start = t.read_file("/opt/amnezia/start.sh")
+            gone = getattr(t, "gone", None)
+            if start is None and gone is not None and gone():
+                # контейнер упал, пока проход на него смотрел: «не прочитался» — не «не наш», и запоминать нечего. Иначе
+                # своему контейнеру панель выключала автозапуск Docker как контейнеру не панелью, следующим проходом
+                # забывала об этом — и после перезагрузки сервера его не запускал никто (стенд части 2б, с 1.26.0)
+                self._hold_unknown = t.key
+                return None
+            ok = "awgr-hold" in (start or "")
             self._hold_ok = {t.key: ok}
+        self._hold_unknown = None
         return path if ok else None
 
     def _save_hold(self, t: system.Target, st: dict) -> None:
@@ -427,6 +436,8 @@ class ServerMixin:
             if self._hold_path(t):
                 system.app_autostart_forget(t.name)     # свой контейнер под именем бывшего контейнера приложения (Т14)
                 return
+            if getattr(self, "_hold_unknown", None) == t.key:
+                return                                  # свой или нет — не узнать (упал под рукой): решит следующий проход
             # проверка «идёт установщик» и выключение — под общим с ним замком: проход, проверивший отметку за миг до
             # неё, иначе выключал автозапуск уже после того, как установщик его вернул (У1)
             with system.autostart_lock() as got:
