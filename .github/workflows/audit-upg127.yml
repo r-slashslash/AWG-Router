@@ -1,0 +1,50 @@
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2а (1.27.0): установка 1.26.0 → обновление до ветки → откат на 1.26.0 → снова вперёд →
+# удаление, в трёх видах (свой контейнер, контейнер «как у приложения», хост), и restart.sh нового устройства. Удалить
+# вместе с веткой audit-tmp-127-upg.
+name: audit-upg127
+on:
+  push:
+    branches: [audit-tmp-127-upg]
+permissions:
+  contents: read
+jobs:
+  upg:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [container, app, host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install 1.26.0
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} install
+      - name: Client, exits, site, probe
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} prep
+      - name: Update to the branch
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} update branch; sudo bash audit/upg127/upg.sh ${{ matrix.mode }} check27
+      - name: Roll back to 1.26.0
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} update release; sudo bash audit/upg127/upg.sh ${{ matrix.mode }} check26
+      - name: Forward again
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} update branch; sudo bash audit/upg127/upg.sh ${{ matrix.mode }} check27
+      - name: Leaks over the whole run
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} leaks
+      - name: Uninstall
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} uninstall
+      - name: Logs
+        if: always()
+        run: sudo bash audit/upg127/upg.sh ${{ matrix.mode }} logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g'
+  restart:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [container, host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: restart.sh (AmneziaWG ${{ matrix.mode }})
+        run: sudo E2E_MODE=${{ matrix.mode }} E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh
+      - name: Logs
+        if: failure()
+        run: ls "$RUNNER_TEMP/e2e"; sudo tail -n 40 "$RUNNER_TEMP/e2e/install.log"
