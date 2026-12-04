@@ -1267,12 +1267,20 @@ def router_target(srv: ContainerTarget) -> RouterTarget:
     """Режим контейнера (1.27.0): сеть связи и маршрутизатор (нет — создать, стоит — запустить), вход — к связи с
     постоянным адресом. Сеть правил — маршрутизатор; сервер — srv."""
     lay = routernet.ensure_link(busy=[n for n in [_client_net(srv)] if n])
+    if lay.get("from") == "veth":
+        # снова macvlan: концы прежней пары veth — прочь раньше, чем Docker даст те же адреса интерфейсам новой связи
+        old = (docker_get(f"/containers/{urllib.parse.quote(config.ROUTER_NAME)}/json") or {}).get("State") or {}
+        routernet.drop_veth([old.get("Pid") if old.get("Running") else None, srv.pid])
     info = routernet.ensure_router(lay)
-    routernet.connect(srv.name, lay["awg"])
     st = info.get("State") or {}
     if not st.get("Running") or not st.get("Pid"):
         raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
     pid = int(st["Pid"])
+    if lay.get("driver") == "veth":
+        # запасной способ: пару кладёт панель — каждый проход проверяет, на месте ли она (Docker её не помнит)
+        routernet.ensure_veth(lay, pid, srv.pid)
+    else:
+        routernet.connect(srv.name, lay["awg"])
     p = run(["nsenter", "-t", str(pid), "-n", "--", "ip", "-j", "-4", "addr"], check=False, timeout=10)
     iface = routernet.iface_of(p.stdout, lay["router"])
     if not iface:

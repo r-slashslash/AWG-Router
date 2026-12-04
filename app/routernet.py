@@ -16,12 +16,21 @@ WireGuard (этап 2.2) и **адрес готовности**: вход отд
 только после своих правил (`router.sh`, панель — после удачного применения). Внутри контейнера настройки ядра только для
 чтения (стенд: на всех версиях), поэтому «включить пересылку после правил» скрипт маршрутизатора не может — адрес
 готовности делает то же самое: нет правил — нет адреса — трафику некуда идти. Docker его не отдаст никому
-(AuxiliaryAddresses при создании сети)."""
+(AuxiliaryAddresses при создании сети).
+
+Запасной способ (решение владельца 2026-12-04): где ядро хоста не умеет macvlan (OpenVZ, LXC), связь — пара veth от самой
+панели (`ensure_veth`): концы `VETH_NAME` в маршрутизаторе и во входе, те же постоянные адреса. Docker её не помнит:
+перезапуск любого из двух контейнеров уносит пару (конец пропадает вместе с сетью контейнера, а с ним и второй), и панель
+кладёт её заново в начале прохода — раньше стража и адреса готовности. После перезагрузки до панели связи нет: router.sh
+не ставит адреса готовности, страж входа закрыт — клиенты ждут панель, а не идут мимо. Вид связи и подсеть — отметка панели
+`LINK_MARK`."""
 from __future__ import annotations
 
 import ipaddress
 import json
 import logging
+import os
+import subprocess
 import urllib.parse
 
 from . import config
@@ -43,6 +52,12 @@ GUARD_NAME = "awgr-guard-{iface}.nft"
 GUARD6_NAME = "awgr-guard6-{iface}.nft"
 GUARD_TABLE = "awgr_guard"
 GUARD_RT = 7000                 # таблица и приоритет ip rule стража во входе: «от клиентов — на адрес готовности»
+# запасной способ связи (пара veth от панели): имя конца в маршрутизаторе и во входе — не eth* (их имена даёт Docker) и не
+# awgr* (туннели выходов: строки nftgen «oifname awgr*» сочли бы связь выходом)
+VETH_NAME = "awlink0"
+# вид связи («macvlan» или «veth») и её подсеть — отметка панели: подсеть пары veth не держит ни одна сеть Docker
+LINK_MARK = os.path.join(config.DATA_DIR, "link.json")
+_probe: dict = {}                # проверка macvlan — один раз на запуск панели
 # подсети связи: первая свободная. /28: шлюз, маршрутизатор, вход AmneziaWG, вход WireGuard, будущие входы, готовность
 LINK_CANDIDATES = ("10.255.255.240/28", "10.255.254.240/28", "10.255.253.240/28", "172.31.255.240/28",
                    "192.168.255.240/28")
@@ -133,39 +148,182 @@ def link_ip_of(info: dict) -> str | None:
 
 def iface_of(addr_json: str, ip: str) -> str | None:
     """Имя интерфейса с адресом ip по выводу `ip -j -4 addr` в сети контейнера (имена eth* меняются, П34)."""
+    return link_of(addr_json, ip)[0]
+
+
+def link_of(addr_json: str, ip: str) -> tuple[str | None, int | None]:
+    """(имя, номер) интерфейса с адресом ip по выводу `ip -j -4 addr`: номер другой — интерфейс тот же по имени, но новый
+    (пару veth панель положила заново, и маршруты стража на прежнем пропали вместе с ним)."""
     try:
         for x in json.loads(addr_json or "[]"):
             for a in x.get("addr_info") or []:
                 if a.get("family") == "inet" and a.get("local") == ip:
-                    return x.get("ifname")
+                    return x.get("ifname"), x.get("ifindex")
     except (ValueError, TypeError, AttributeError):
         pass
-    return None
+    return None, None
+
+
+# --------------------------------------------------------------------------------- вид связи
+def macvlan_ok() -> bool:
+    """Умеет ли ядро хоста macvlan: пустой интерфейс и macvlan на нём в сети панели (она в сети хоста — как сделал бы сам
+    Docker), сразу удалить. OpenVZ и LXC часто не умеют: модуль не загрузить изнутри. Один раз на запуск панели."""
+    if "ok" not in _probe:
+        from . import system
+        d, m = "awmvp-d", "awmvp-m"
+        try:
+            system.run(["ip", "link", "del", d], check=False, timeout=10)
+            ok = system.run(["ip", "link", "add", d, "type", "dummy"], check=False, timeout=10).returncode == 0 and \
+                system.run(["ip", "link", "add", "link", d, "name", m, "type", "macvlan", "mode", "bridge"],
+                           check=False, timeout=10).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        finally:
+            try:
+                system.run(["ip", "link", "del", d], check=False, timeout=10)    # macvlan уходит вместе с родителем
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        _probe["ok"] = ok
+        if not ok:
+            log.warning("macvlan is not available here: the link is a veth pair made by the panel")
+    return _probe["ok"]
+
+
+def link_mark() -> dict:
+    """Отметка вида связи: {"kind": "macvlan" | "veth", "subnet": …}; нет или испорчена — {}."""
+    try:
+        with open(LINK_MARK) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_mark(kind: str, subnet: str) -> None:
+    if link_mark() == {"kind": kind, "subnet": subnet}:
+        return
+    tmp = LINK_MARK + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"kind": kind, "subnet": subnet}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, LINK_MARK)
 
 
 # --------------------------------------------------------------------------------- Docker
 def ensure_link(busy=()) -> dict:
-    """Сеть связи: есть — её адреса; нет — создать (подсеть — первая свободная). Docker отказал в macvlan (модуль ядра хоста
-    недоступен: OpenVZ, LXC) — SysError; запасной способ (пара виртуальных карт от панели) — этап 2.1, часть 1б."""
+    """Связь входа и маршрутизатора → её адреса (layout) с видом в "driver". Ядро умеет macvlan — сеть Docker: есть — её
+    адреса; нет — создать (подсеть — первая свободная). Не умеет (OpenVZ, LXC) — запасной способ, пара veth от панели
+    (ensure_veth): подсеть — из отметки или первая свободная; сеть Docker с этим именем, оставшаяся от macvlan, убирается
+    (контейнер, подключённый к сети, которую ядро не может сделать, Docker не запустит). "from" — прежний вид связи, если
+    он сменился (router_target убирает концы прежней пары)."""
     from . import system
     q = urllib.parse.quote(config.LINK_NAME)
     try:
         info = system.docker_get(f"/networks/{q}")
     except system.SysError:
         info = None
-    lay = link_from_info(info or {})
-    if lay:
-        return lay
+    was = link_mark().get("kind")
+
+    def docker_nets() -> list:
+        try:
+            return list(system.docker_nets()[0])
+        except Exception:  # noqa: BLE001
+            return []
+    if macvlan_ok():
+        lay = link_from_info(info or {})
+        if not lay:
+            if info:
+                raise system.SysError(Msg("sys.link_foreign", name=config.LINK_NAME))
+            subnet = pick_subnet(list(busy) + docker_nets())
+            system.docker_api("POST", "/networks/create", body=create_body(subnet))
+            log.info("link network %s created: %s", config.LINK_NAME, subnet)
+            lay = link_from_info(system.docker_get(f"/networks/{q}") or {}) or \
+                {**layout(subnet), "driver": "macvlan", "internal": True, "id": ""}
+        _save_mark("macvlan", lay["subnet"])
+        return {**lay, **({"from": was} if was and was != "macvlan" else {})}
     if info:
-        raise system.SysError(Msg("sys.link_foreign", name=config.LINK_NAME))
+        if not link_from_info(info):
+            raise system.SysError(Msg("sys.link_foreign", name=config.LINK_NAME))
+        drop_docker_link(info)
+    nets = [n for n in docker_nets() if not (info and _same(n, info))]
+    mark = link_mark()
+    subnet = mark.get("subnet") if mark.get("kind") == "veth" else None
     try:
-        nets, _ = system.docker_nets()
-    except Exception:  # noqa: BLE001
-        nets = []
-    subnet = pick_subnet(list(busy) + list(nets))
-    system.docker_api("POST", "/networks/create", body=create_body(subnet))
-    log.info("link network %s created: %s", config.LINK_NAME, subnet)
-    return link_from_info(system.docker_get(f"/networks/{q}") or {}) or layout(subnet)
+        lay = layout(subnet) if subnet else None
+        if lay and any(ipaddress.ip_network(lay["subnet"]).overlaps(ipaddress.ip_network(str(b), strict=False))
+                       for b in list(busy) + list(nets)):
+            lay = None                      # подсеть заняли (новая сеть Docker, другая подсеть клиентов) — другую
+    except ValueError:
+        lay = None
+    lay = lay or layout(pick_subnet(list(busy) + list(nets)))
+    _save_mark("veth", lay["subnet"])
+    return {**lay, "driver": "veth", "internal": True, "id": "",
+            **({"from": was} if was and was != "veth" else {})}
+
+
+def _same(net: str, info: dict) -> bool:
+    return any(str(c.get("Subnet")) == str(net) for c in ((info.get("IPAM") or {}).get("Config") or []))
+
+
+def drop_docker_link(info: dict) -> None:
+    """Убрать сеть связи Docker (переход на пару veth): сначала отключить от неё контейнеры."""
+    from . import system
+    q = urllib.parse.quote(config.LINK_NAME)
+    for cid in (info.get("Containers") or {}):
+        try:
+            system.docker_api("POST", f"/networks/{q}/disconnect", body={"Container": cid, "Force": True})
+        except system.SysError as e:
+            log.info("link network: disconnect %s: %s", cid[:12], e)
+    try:
+        system.docker_api("DELETE", f"/networks/{q}")
+        log.warning("link network %s removed: the link is a veth pair now", config.LINK_NAME)
+    except system.SysError as e:
+        log.info("link network: %s", e)
+
+
+def ensure_veth(lay: dict, router_pid: int, input_pid: int) -> bool:
+    """Запасной способ связи: пара veth от панели, концы (VETH_NAME) — в маршрутизаторе и во входе, постоянные адреса.
+    Есть у обоих — ничего. Нет хоть у одного (контейнер перезапустился: его конец пропал вместе с его сетью, а с ним и
+    второй) — заново, прежние концы — прочь. Звать раньше стража и адреса готовности (начало прохода, router_target).
+    → True, если пара положена заново."""
+    from . import system
+
+    def has(pid: int, ip: str) -> bool:
+        p = system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "-j", "-4", "addr"], check=False, timeout=10)
+        return iface_of(p.stdout, ip) == VETH_NAME
+
+    if has(router_pid, lay["router"]) and has(input_pid, lay["awg"]):
+        return False
+    for pid in (router_pid, input_pid):
+        system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "del", VETH_NAME], check=False, timeout=10)
+    a, b = f"awlr{router_pid % 100000}", f"awli{input_pid % 100000}"
+    system.run(["ip", "link", "del", a], check=False, timeout=10)
+    system.run(["ip", "link", "add", a, "type", "veth", "peer", "name", b], timeout=10)
+    try:
+        system.run(["ip", "link", "set", a, "netns", str(router_pid)], timeout=10)
+        system.run(["ip", "link", "set", b, "netns", str(input_pid)], timeout=10)
+        for pid, x, ip in ((router_pid, a, lay["router"]), (input_pid, b, lay["awg"])):
+            ns = ["nsenter", "-t", str(pid), "-n", "--", "ip"]
+            system.run(ns + ["link", "set", x, "name", VETH_NAME], timeout=10)
+            system.run(ns + ["addr", "add", f"{ip}/{lay['prefix']}", "dev", VETH_NAME], timeout=10)
+            system.run(ns + ["link", "set", VETH_NAME, "up"], timeout=10)
+    except Exception:
+        system.run(["ip", "link", "del", a], check=False, timeout=10)
+        for pid in (router_pid, input_pid):
+            system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "del", VETH_NAME], check=False, timeout=10)
+        raise
+    log.info("link: veth pair between %s and the input", config.ROUTER_NAME)
+    return True
+
+
+def drop_veth(pids) -> None:
+    """Концы прежней пары veth (переход обратно на macvlan): у них те же адреса, что даст Docker."""
+    from . import system
+    for pid in pids:
+        if pid:
+            system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "del", VETH_NAME], check=False,
+                       timeout=10)
 
 
 def ensure_router(lay: dict, image: str | None = None) -> dict:
@@ -181,7 +339,7 @@ def ensure_router(lay: dict, image: str | None = None) -> dict:
         system.docker_api("POST", f"/containers/create?name={name}", body=router_body(img, lay), timeout=60)
         info = system.docker_get(f"/containers/{name}/json") or {}
         log.info("router container %s created", config.ROUTER_NAME)
-    if link_ip_of(info) != lay["router"]:
+    if lay.get("driver") != "veth" and link_ip_of(info) != lay["router"]:
         connect(config.ROUTER_NAME, lay["router"], info)
     if not (info.get("State") or {}).get("Running"):
         system.docker_api("POST", f"/containers/{name}/start", timeout=60)

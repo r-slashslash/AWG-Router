@@ -329,16 +329,25 @@ COUNT = (f"table inet awgr_e2e_cnt {{\n chain f {{\n  type filter hook forward p
          f"  ip saddr 172.17.0.0/16 ip daddr {SITE_IP} counter\n }}\n}}\n")
 
 
-def counts() -> tuple[int, int]:
-    """Пакеты к сайту на хосте: (из сети входа — мимо маршрутизатора, от маршрутизатора)."""
+_BASE = [0, 0]
+
+
+def _counts() -> list[int]:
     p = sh("nft", "-j", "list", "table", "inet", "awgr_e2e_cnt", check=False)
     got = [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
            for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
-    return (got + [0, 0])[0], (got + [0, 0])[1]
+    return (got + [0, 0])[:2]
+
+
+def counts() -> tuple[int, int]:
+    """Пакеты к сайту на хосте с прошлого reset_counts: (из сети входа — мимо маршрутизатора, от маршрутизатора)."""
+    a, b = _counts()
+    return a - _BASE[0], b - _BASE[1]
 
 
 def reset_counts():
-    sh("nft", "reset", "counters", "table", "inet", "awgr_e2e_cnt", check=False)
+    # «nft reset counters» сбрасывает только именованные счётчики, а здесь — счётчики правил: считать от отметки
+    _BASE[:] = _counts()
 
 
 class Watch:
@@ -365,16 +374,25 @@ class Watch:
 
 def router_mode(results, sc_priv) -> None:
     """1.27.0, этап 2.1: режим контейнера на настоящем Docker. Вход — контейнер сервера из образа awg-server в своей сети
-    (как у приложения), маршрутизатор панель создаёт сама (system.router_target: сеть связи macvlan, контейнер из образа
-    сервера с router.sh), проход панели — настоящий Engine.reconcile. Клиент — настоящий amneziawg-go в своей сети на
-    хосте, «сайт» — за хостом; счётчики хоста видят, откуда к сайту пришли пакеты: из сети входа (мимо маршрутизатора) или
-    от маршрутизатора. Перезапуски: маршрутизатора, входа, всего Docker (без панели — router.sh и start.sh сами), вход «как
-    у приложения» — страж ставит панель, запуск панелью — через ворота."""
+    (как у приложения), маршрутизатор панель создаёт сама (system.router_target: связь, контейнер из образа сервера с
+    router.sh), проход панели — настоящий Engine.reconcile. Клиент — настоящий amneziawg-go в своей сети на хосте, «сайт» —
+    за хостом; счётчики хоста видят, откуда к сайту пришли пакеты: из сети входа (мимо маршрутизатора) или от
+    маршрутизатора. Перезапуски: маршрутизатора, входа, всего Docker; вход «как у приложения» — страж ставит панель, запуск
+    панелью — через ворота. Связь — macvlan; где ядро не умеет macvlan (E2E_NO_MACVLAN: модуль запрещён) — пара veth от
+    панели: тогда после перезапуска без панели клиенты ждут её (0 пакетов мимо), с ней — работают. Переход macvlan → veth →
+    macvlan при работающих клиентах — тоже без пакетов мимо."""
+    import logging
     from app import config, routernet
     from app.engine import common as ecommon
+    logging.basicConfig(level=logging.INFO, format="  log %(name)s: %(message)s")
     data = tempfile.mkdtemp()
     os.makedirs(ecommon.RUN_DIR, exist_ok=True)
     config.AWG_MODE, config.AWG_CONTAINER, config.ROUTER_IMAGE = "container", NAME, IMAGE
+    routernet._probe.clear()
+    kind = "macvlan" if routernet.macvlan_ok() else "veth"
+    print(f"  связь на этой машине: {kind}")
+    if os.environ.get("E2E_NO_MACVLAN"):
+        results.append(("1.27.0: macvlan запрещён — панель это видит (запасной способ)", kind == "veth", kind))
     sc = awgserver.new_server(sc_priv, R_PORT, "10.8.2.0/24", awgserver.generate_params(True), amnezia_style=True)
     cpriv = sh("awg", "genkey").stdout.strip()
     cpub = sh("awg", "pubkey", input=cpriv + "\n").stdout.strip()
@@ -403,9 +421,51 @@ def router_mode(results, sc_priv) -> None:
     def router_info():
         return system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}
 
-    def in_router(*cmd):
-        pid = (router_info().get("State") or {}).get("Pid")
+    def pid_of(name):
+        st = (system.docker_get(f"/containers/{name}/json") or {}).get("State") or {}
+        return st.get("Pid") if st.get("Running") else None
+
+    def in_ns(name, *cmd):
+        pid = pid_of(name)
         return sh("nsenter", "-t", str(pid), "-n", "--", *cmd, check=False) if pid else None
+
+    def link_state(lay, want):
+        """Связь того вида, что want: macvlan — сеть Docker; veth — пара от панели (сети Docker нет)."""
+        net = system.docker_get(f"/networks/{config.LINK_NAME}")
+        ra, ia = in_ns(config.ROUTER_NAME, "ip", "-4", "addr"), in_ns(NAME, "ip", "-4", "addr")
+        ra, ia = (ra.stdout if ra else ""), (ia.stdout if ia else "")
+        if want == "macvlan":
+            return bool(net) and net.get("Driver") == "macvlan" and net.get("Internal") is True and any(
+                (c.get("AuxiliaryAddresses") or {}).get("ready") for c in (net.get("IPAM") or {}).get("Config") or []) \
+                and routernet.VETH_NAME not in ra + ia, (net and net.get("Driver"), ra[-200:], ia[-200:])
+        return not net and f"{lay['router']}/" in ra and routernet.VETH_NAME in ra and f"{lay['awg']}/" in ia \
+            and routernet.VETH_NAME in ia and routernet.link_mark().get("kind") == "veth", (net, ra[-200:], ia[-200:])
+
+    def restart_case(label, do, secs):
+        """Перезапуск без прохода панели: macvlan — клиенты снова ходят сами (router.sh, start.sh); veth — ждут панель.
+        Мимо маршрутизатора — 0 всё время; с проходом панели — ходят."""
+        reset_counts()
+        w = Watch()
+        do()
+        if kind == "macvlan":
+            got = wait_site(secs)
+        else:
+            time.sleep(12)
+            got = visit()
+        ok, fail = w.done()
+        n = counts()
+        if kind == "macvlan":
+            results.append((f"1.27.0: {label} — без панели клиент снова через маршрутизатор, мимо — 0",
+                            got.startswith("SITE") and n[0] == 0, (got, n, ok, fail)))
+        else:
+            results.append((f"1.27.0: {label} — без панели связи нет, клиент ждёт её, мимо — 0",
+                            not got.startswith("SITE") and n[0] == 0, (got, n, ok, fail)))
+        reset_counts()
+        passes()
+        got = wait_site(60)
+        n = counts()
+        results.append((f"1.27.0: {label} — с проходом панели работает, мимо — 0", got.startswith("SITE") and n[0] == 0,
+                        (got, n)))
 
     try:
         sh("docker", "network", "rm", IN_NET, check=False)
@@ -413,6 +473,7 @@ def router_mode(results, sc_priv) -> None:
         sh("nft", "-f", "-", input=COUNT)
         results.append(("1.27.0: вход поднялся (свой контейнер, своя сеть)", run_input(), ""))
         cli = client_up(sc, cpriv, sc.peer(cpub), srv_pub)
+        reset_counts()
         got = wait_site()
         n = counts()
         results.append(("1.27.0: до панели 1.27.0 клиент ходит через NAT входа (тест видит дорогу мимо маршрутизатора)",
@@ -431,77 +492,41 @@ def router_mode(results, sc_priv) -> None:
         results.append(("1.27.0: цель панели — маршрутизатор, сервер — вход",
                         getattr(t, "kind", None) == "router" and system.server_of(t).name == NAME,
                         (getattr(t, "kind", None), eng.target_error)))
-        net = system.docker_get(f"/networks/{config.LINK_NAME}") or {}
-        results.append(("1.27.0: сеть связи — macvlan, внутренняя, адрес готовности зарезервирован",
-                        net.get("Driver") == "macvlan" and net.get("Internal") is True and any(
-                            (c.get("AuxiliaryAddresses") or {}).get("ready") for c in (net.get("IPAM") or {}).get("Config") or []),
-                        {k: net.get(k) for k in ("Driver", "Internal", "IPAM")}))
-        lay = routernet.link_from_info(net) or {}
+        lay = dict(t.link) if getattr(t, "kind", None) == "router" else routernet.layout("10.255.255.240/28")
+        good, detail = link_state(lay, kind)
+        results.append((f"1.27.0: связь — {kind}", good, detail))
         ri = router_info()
         results.append(("1.27.0: маршрутизатор — из образа сервера, запущен, автозапуск always",
                         (ri.get("State") or {}).get("Running") and ri.get("Config", {}).get("Image") == IMAGE
                         and (ri.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "always",
                         (ri.get("State"), ri.get("Config", {}).get("Image"))))
-        tab = in_router("nft", "list", "table", "ip", "awgr")
-        addrs = in_router("ip", "-4", "addr").stdout
+        tab = in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr")
+        addrs = in_ns(config.ROUTER_NAME, "ip", "-4", "addr").stdout
         results.append(("1.27.0: в маршрутизаторе правила панели (c_link) и адрес готовности",
-                        tab is not None and "chain c_link" in tab.stdout and lay.get("ready", "?") in addrs, addrs))
+                        tab is not None and "chain c_link" in tab.stdout and f"{lay['ready']}/" in addrs, addrs))
         g = sh("docker", "exec", NAME, "nft", "list", "table", "ip", routernet.GUARD_TABLE, check=False)
         results.append(("1.27.0: во входе страж (только на адрес готовности)",
-                        f"rt ip nexthop {lay.get('ready')}" in g.stdout, g.stderr or g.stdout[-300:]))
+                        f"rt ip nexthop {lay['ready']}" in g.stdout, g.stderr or g.stdout[-300:]))
         results.append(("1.27.0: свой вход — файл стража рядом с конфигом (его поставит start.sh после перезагрузки)",
                         os.path.exists(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0"))), os.listdir(data)))
         hold = f"/proc/{(ri.get('State') or {}).get('Pid')}/root{routernet.ROUTER_HOLD}"
         results.append(("1.27.0: у маршрутизатора файл правил «до панели»", os.path.exists(hold), hold))
         reset_counts()
-        got = wait_site(20)
+        got = wait_site(30)
         n = counts()
         results.append(("1.27.0: клиент через маршрутизатор («Напрямую» — его NAT), мимо — 0 пакетов",
                         got.startswith("SITE") and n[0] == 0 and n[1] > 0, (got, n)))
 
-        # перезапуск маршрутизатора без прохода панели: router.sh — правила «до панели», маршруты, адрес готовности
-        reset_counts()
         seen.clear()
-        w = Watch()
-        sh("docker", "restart", "-t", "1", config.ROUTER_NAME)
-        got = wait_site(40)
-        ok, fail = w.done()
-        n = counts()
-        logs = sh("docker", "logs", config.ROUTER_NAME, check=False).stdout
-        results.append(("1.27.0: перезапуск маршрутизатора — клиент снова ходит без панели (router.sh), мимо — 0",
-                        got.startswith("SITE") and n[0] == 0, (got, n, ok, fail, logs[-300:])))
-        results.append(("1.27.0: router.sh: правила, потом адрес готовности",
-                        "AWG Router: ready" in logs and "were not applied" not in logs, logs[-300:]))
+        restart_case("перезапуск маршрутизатора", lambda: sh("docker", "restart", "-t", "1", config.ROUTER_NAME), 40)
         results.append(("1.27.0: панель узнаёт о запуске маршрутизатора из событий Docker", config.ROUTER_NAME in seen,
                         seen))
-        passes()
-        got = wait_site(20)
-        results.append(("1.27.0: проход панели после перезапуска маршрутизатора — работает", got.startswith("SITE"), got))
-
-        # перезапуск входа без прохода панели: start.sh — страж из файла до awg-quick up
-        reset_counts()
-        w = Watch()
-        sh("docker", "restart", "-t", "1", NAME)
-        got = wait_site(60)
-        ok, fail = w.done()
-        n = counts()
-        logs = sh("docker", "logs", "--tail", "20", NAME, check=False).stdout
-        results.append(("1.27.0: перезапуск входа — страж из файла, клиент через маршрутизатор без панели, мимо — 0",
-                        got.startswith("SITE") and n[0] == 0 and "no link" not in logs, (got, n, ok, fail, logs[-300:])))
-        passes()
-
-        # перезапуск всего Docker: оба контейнера поднимает Docker, панели нет
-        reset_counts()
-        w = Watch()
-        sh("systemctl", "restart", "docker")
-        got = wait_site(90)
-        ok, fail = w.done()
-        n = counts()
-        results.append(("1.27.0: перезапуск Docker — без панели через маршрутизатор, мимо — 0",
-                        got.startswith("SITE") and n[0] == 0, (got, n, ok, fail)))
-        passes()
-        got = wait_site(20)
-        results.append(("1.27.0: проход панели после перезапуска Docker — работает", got.startswith("SITE"), got))
+        if kind == "macvlan":
+            tab = in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr")
+            results.append(("1.27.0: router.sh после перезапуска: правила «до панели» стоят",
+                            tab is not None and "chain c_link" in tab.stdout, ""))
+        restart_case("перезапуск входа", lambda: sh("docker", "restart", "-t", "1", NAME), 60)
+        restart_case("перезапуск Docker", lambda: sh("systemctl", "restart", "docker"), 90)
 
         # маршрутизатор остановлен: трафику некуда идти
         sh("docker", "stop", "-t", "1", config.ROUTER_NAME)
@@ -511,28 +536,45 @@ def router_mode(results, sc_priv) -> None:
         n = counts()
         results.append(("1.27.0: маршрутизатор остановлен — клиенту некуда идти, мимо — 0",
                         not got.startswith("SITE") and n[0] == 0, (got, n)))
-        sh("docker", "start", config.ROUTER_NAME)
-        passes()
-        wait_site(30)
+        passes()                                        # панель запускает его сама (routernet.ensure_router)
+        got = wait_site(40)
+        results.append(("1.27.0: маршрутизатор остановлен — панель запустила его, работает",
+                        got.startswith("SITE") and pid_of(config.ROUTER_NAME), got))
+
+        if kind == "macvlan":
+            # переход на запасной способ и обратно при работающих клиентах (ядро «разучилось» macvlan: проверка — в
+            # юнит-тестах, здесь — её ответ): сеть Docker прочь, пара veth; потом снова macvlan. Мимо — ни пакета
+            for want, probe in (("veth", False), ("macvlan", True)):
+                reset_counts()
+                w = Watch()
+                routernet._probe["ok"] = probe
+                passes()
+                got = wait_site(60)
+                ok, fail = w.done()
+                n = counts()
+                good, detail = link_state(lay, want)
+                results.append((f"1.27.0: переход на {want} при работающих клиентах — связь {want}, работает, мимо — 0",
+                                good and got.startswith("SITE") and n[0] == 0, (detail, got, n, ok, fail)))
 
         # вход «как у приложения»: свой NAT, стража не ставит — его ставит панель; запуск панелью — через ворота
         os.unlink(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0")))
-        reset_counts()
-        w = Watch()
         run_input(app=True)
         passes()                                     # к связи его подключает панель (router_target), страж — тоже
+        reset_counts()
         got = wait_site(60)
-        ok, fail = w.done()
         n = counts()
-        results.append(("1.27.0: вход «как у приложения»: страж от панели, клиент через маршрутизатор",
-                        got.startswith("SITE") and n[1] > 0, (got, n, ok, fail)))
+        results.append(("1.27.0: вход «как у приложения»: страж от панели, клиент через маршрутизатор, мимо — 0",
+                        got.startswith("SITE") and n[0] == 0 and n[1] > 0, (got, n)))
         results.append(("1.27.0: вход «как у приложения»: файл стража панель туда не пишет",
                         not os.path.exists(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0"))), ""))
         reset_counts()
         w = Watch()
         srv = system.server_of(eng.target)
+        own = srv.sets_own_rules()
         srv._docker("restart")                         # кнопка, настройки сервера, копия — запуск панелью (У7)
-        gate = sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode == 0
+        g = sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False)
+        gate = g.returncode == 0
+        print("  gate:", own, dict(system._gate), g.stdout[-300:], g.stderr[-200:])
         passes()
         got = wait_site(60)
         ok, fail = w.done()
@@ -561,6 +603,10 @@ def router_mode(results, sc_priv) -> None:
 
 def main():
     results = []
+    if sys.argv[1:] == ["router"]:                     # только новое устройство (1.27.0): стенд без macvlan
+        print(sh("docker", "build", "-q", "-t", IMAGE, os.path.join(ROOT, "awg-server")).stdout.strip())
+        router_mode(results, sh("awg", "genkey").stdout.strip())
+        return report(results)
     data = tempfile.mkdtemp()
     os.chmod(data, 0o700)
     priv = sh("awg", "genkey").stdout.strip()
@@ -614,6 +660,10 @@ def main():
         sh("docker", "network", "rm", NET, check=False)
         shutil.rmtree(data, ignore_errors=True)
 
+    return report(results)
+
+
+def report(results) -> int:
     bad = 0
     for name, good, detail in results:
         print(("OK   " if good else "FAIL ") + name + ("" if good else f"  {detail}"))

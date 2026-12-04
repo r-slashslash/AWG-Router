@@ -250,8 +250,10 @@ def bg(ns, *cmd, env=None):
                             env={**os.environ, **(env or {})})
 
 
-def leaks():
-    """Пакеты в «интернет» из своей сети входа: [DNS приложения, всё остальное (IPv4)], IPv6."""
+_BASE = [0, 0, 0]
+
+
+def _counters():
     p = sh("inet", "nft", "-j", "list", "ruleset")
     out = []
     for x in json.loads(p.stdout or "{}").get("nftables", []):
@@ -261,9 +263,14 @@ def leaks():
     return out
 
 
+def leaks():
+    """Пакеты в «интернет» из своей сети входа с прошлого reset_leaks: [DNS приложения, всё остальное (IPv4), IPv6]."""
+    return [a - b for a, b in zip(_counters(), _BASE)]
+
+
 def reset_leaks():
-    sh("inet", "nft", "reset", "counters", "table", "ip", "leak")
-    sh("inet", "nft", "reset", "counters", "table", "ip6", "leak6")
+    # «nft reset counters» сбрасывает только именованные счётчики, а у нас — счётчики правил: считать от отметки
+    _BASE[:] = _counters()
 
 
 # --------------------------------------------------------------------------------------------- цели панели
@@ -451,7 +458,8 @@ def scenario(kind):
         router_rules(t, {"rules": [(["ru"], "direct")], "default": "direct"}, alive=False)
         expect("резерв «Напрямую» после переключения — с адреса маршрутизатора", "foreign", "DIRECT from 172.20.0.2")
         sh("rtr", "ip", "link", "set", "awgr1", "up", check=True)
-        sh("rtr", "ip", "route", "replace", "default", "dev", "awgr1", "table", str(config.TABLE_BASE + 1), check=True)
+        router_rules(t, gp)                                   # выход снова работает
+        expect("выход снова работает: через выход", "foreign", "UP1")
         no_leak("панель")
 
         # 3. страж: только на адрес готовности — подменённая дорога (прямо на адрес маршрутизатора) — отказ
