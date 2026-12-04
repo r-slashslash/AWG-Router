@@ -2,6 +2,7 @@
 запуск и присмотр."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import signal
@@ -28,19 +29,75 @@ class DnsMixin:
     # ------------------------------------------------------ DNS для клиентов
     def dns_routes(self, st: dict) -> tuple[dict | None, dict]:
         """Путь запросов DNS: основной выход политики клиента (с резервированием, как у его
-        трафика). → (путь по умолчанию, {IP клиента: путь}) — только отличающиеся от общего.
+        трафика); у «По умолчанию — Блокировать» — как правила вели бы трафик к серверам DNS (dns_path, #65).
+        → (путь по умолчанию, {IP клиента: путь}) — только отличающиеся от общего.
         Путь — {"mark", "tcp"} (метка выхода; через SOCKS5 — по TCP) или None — блок. Выход,
         которого сейчас нет среди запущенных, — тоже блок: метка без правила ip rule ушла бы
         напрямую."""
         gp, cps = self._policies(st)
         route = self._dns_route_fn(st)
-        default = route(gp["default"])
+        servers = client_dns(st["settings"])
+        default = self.dns_path(st, None, gp["default"], route, servers)[0]
+        pk_of = {c["ip"]: c["public_key"] for c in getattr(self, "clients", None) or () if c.get("ip")}
         routes = {}
         for ip, pol in cps.items():
-            r = route(pol["default"])
+            r = self.dns_path(st, pk_of.get(ip), pol["default"], route, servers)[0]
             if r != default:
                 routes[ip] = r
         return default, routes
+
+    def dns_path(self, st: dict, pk: str | None, eff, route, servers) -> tuple[dict | None, object]:
+        """Путь запросов DNS клиента pk (None — общая политика), у которого выход по умолчанию после resolve — eff.
+        → (путь {"mark", "tcp"} | None — отказ, выход пути после resolve).
+        Выход есть — его путь. Блок по настройкам («По умолчанию» — «Блокировать», не балансировка) — путь, которым
+        правила клиента вели бы трафик к самим серверам DNS (dns_block_path; решение владельца 2026-12-04, #65: иначе
+        DNS на сервере отказывал во всех именах, и сайты правил «Напрямую» по адресам не открывались по имени). Временный
+        блок (выход подключается или лежит, его резерв «Блокировать»; у балансировки — «Если все выходы недоступны») —
+        отказ, как раньше: иначе имена уходили бы мимо выхода. Политика — policy_for: «По умолчанию» и правила берутся
+        из неё, а не из общих настроек (у протоколов 1.27.0 они будут свои)."""
+        r = route(eff)
+        if r is not None:
+            return r, eff
+        pol = self.policy_for(st, pk)
+        if pol["default"] != "block" or pol.get("balanced"):
+            return None, "block"
+        return self.dns_block_path(st, pol, pk, route, servers)
+
+    def dns_block_path(self, st: dict, pol: dict, pk: str | None, route, servers) -> tuple[dict | None, object]:
+        """Клиент с «По умолчанию — Блокировать» (#65): путь, которым его правила по адресам вели бы трафик к серверам
+        DNS (servers — по порядку, как их спрашивает dnsproxy.py: следующий — только если не ответил предыдущий).
+        Берётся первый сервер, к которому правила ведут не в блок: правило по адресам с ним — выход этого правила (как у
+        трафика: балансировка, лимит, «Напрямую — адрес»); выход правила сейчас не работает — отказ (временный блок, как
+        у «По умолчанию»), а не следующий сервер — тот мог бы увести имена мимо выхода. Правила по доменам не смотрятся:
+        сервер DNS спрашивается по адресу, имени нет. Частные сети (nftgen.LOCAL_NETS) — напрямую с сервера, как трафик
+        клиента туда; служебные адреса облака клиентам закрыты — как блок. Все серверы — в блок (правила «Блокировать»
+        или ни одного правила) — «Напрямую», с самого сервера (основной исходящий адрес; не работает — отказ).
+        Все серверы — одним путём: у dnsproxy.py путь — у клиента, а не у сервера."""
+        dl = self.domain_lists(st)
+        own = pol.get("own", False)
+        link = ipaddress.IPv4Network(nftgen.LINK_LOCAL)
+        local = [ipaddress.IPv4Network(n) for n in nftgen.LOCAL_NETS]
+        for ip in servers:
+            try:
+                a = ipaddress.IPv4Address(ip)
+            except ValueError:
+                continue
+            if a in link or ip in nftgen.CLOUD_ADDRS:
+                continue                # клиентам закрыты всегда (c_forward)
+            if any(a in n for n in local):
+                return {"mark": 0, "tcp": False}, "direct"      # частная сеть: с сервера при любых правилах
+            hit = None
+            for r in pol["rules"]:
+                if not any(lid in dl for lid in r["lists"]) and any(self.matcher.contains(lid, ip) for lid in r["lists"]):
+                    hit = r
+                    break
+            if hit is None or (hit.get("outbound") == "block" and not hit.get("balance")):
+                continue                # ни одно правило («По умолчанию» — блок) или правило «Блокировать»
+            out, _ = self.rule_out(st, hit, pk, own)
+            eff = self.resolve(out, st)
+            return route(eff), eff      # выход правила подключается, лежит, лимит — блок: отказ
+        eff = self.resolve("direct", st)
+        return route(eff), eff
 
     def _dns_route_fn(self, st: dict):
         """Выход после resolve → путь запроса DNS: {"mark", "tcp"} или None (блок; выход не запущен —

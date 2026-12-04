@@ -11,6 +11,7 @@ import sys
 from .. import awgconf, config, nftgen, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
+from ..users import client_dns
 from .common import APP_DIR
 
 PROBE = os.path.join(APP_DIR, "probe.py")
@@ -57,20 +58,21 @@ class DiagMixin:
         """Адрес имени для «Проверки маршрута» — тем путём, которым пойдёт DNS клиента: через его выход
         по умолчанию (запрос к 1.1.1.1 / 8.8.8.8 с меткой выхода), а не резолвером хоста. Местный DNS в РФ,
         КНР и Иране подменяет ответы для закрытых сайтов, и проверка показывала бы путь к чужому адресу.
+        Путь — тот же, что у DNS на сервере (dns_path): у «По умолчанию — Блокировать» — как правила вели бы трафик к
+        серверам DNS (#65).
         → (IPv4, выход: "direct" | "up:<id>"). Блок или нет сервера — исключение (вызывающий берёт резолвер хоста)."""
         st = self.store.snapshot()
-        out = self.default_out(st, pk)
-        eff = self.resolve(out, st)
         t = self.target
-        if config.DRY_RUN or eff == "block" or not t or not t.exists:
+        if config.DRY_RUN or not t or not t.exists:
             raise system.SysError(Msg("tr.no_dns_path"))
-        mark, via = 0, "direct"
+        eff = self.resolve(self.default_out(st, pk), st)
+        path, eff = self.dns_path(st, pk, eff, self._dns_route_fn(st), client_dns(st["settings"]))
+        if path is None:
+            raise system.SysError(Msg("tr.no_dns_path"))
+        mark, via = int(path["mark"]), "direct"
         if isinstance(eff, nftgen.Addr):
-            mark, via = nftgen.addr_mark(eff.k), str(eff)       # «Напрямую — адрес» (1.25.0)
+            via = str(eff)                                      # «Напрямую — адрес» (1.25.0)
         elif isinstance(eff, int):
-            if eff not in {r.num for r in self.rt.values()}:
-                raise system.SysError(Msg("tr.no_dns_path"))
-            mark = nftgen.mark_for(eff)
             u = next((x for x in st["upstreams"] if x["num"] == eff), None)
             via = "up:" + u["id"] if u else "direct"
         ips = self.dns_via_mark(t, mark, host)

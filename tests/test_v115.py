@@ -512,6 +512,10 @@ class DnsRoutesTest(unittest.TestCase):
         kinds = {"s": "socks5", "a": "awg"}
         eng.parsed = lambda u: mock.Mock(kind=kinds[u["id"]])
         eng.rt = {"a": mock.Mock(num=2), "s": mock.Mock(num=3)}
+        eng.clients = []
+        # блок здесь — временный (выход клиента лежит, его резерв «Блокировать»): отказ. Блок по настройкам — #65,
+        # tests/test_v127_dns.py
+        eng.policy_for = lambda st, pk: {"default": "up:a", "rules": [], "balanced": False}
         eng._policies = lambda st: ({"default": 2, "rules": [], "domain": []}, {
             "10.8.1.5": {"default": "direct", "rules": [], "domain": []},
             "10.8.1.6": {"default": 3, "rules": [], "domain": []},
@@ -519,7 +523,7 @@ class DnsRoutesTest(unittest.TestCase):
             "10.8.1.8": {"default": 2, "rules": [(["ru"], "direct")], "domain": []},
             "10.8.1.9": {"default": 4, "rules": [], "domain": []}})
         with mock.patch.object(config, "DRY_RUN", False):
-            default, routes = eng.dns_routes({"upstreams": [socks_u, awg_u]})
+            default, routes = eng.dns_routes({"upstreams": [socks_u, awg_u], "settings": {}})
         self.assertEqual(default, {"mark": 0x2002, "tcp": False})
         self.assertEqual(routes, {"10.8.1.5": {"mark": 0, "tcp": False},
                                   "10.8.1.6": {"mark": 0x2003, "tcp": True},

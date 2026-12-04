@@ -105,6 +105,43 @@ for name in sys.argv[2].split(","):
     out.append([who, round(time.monotonic() - t0, 3)])
 print(json.dumps(out))
 """
+# #65 (1.27.0): обычный DNS на addr:port — на всё адрес argv[3] (по нему видно, кто ответил); в файл argv[4] пишет,
+# сколько запросов пришло (видно, что мимо выхода не ушло ничего)
+DNS_COUNTED = r"""
+import os,socket,sys
+sys.path.insert(0, os.getcwd())
+from tests.test_v115 import a_reply
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((sys.argv[1], int(sys.argv[2])))
+n = 0
+with open(sys.argv[4], "w") as f:
+    f.write("0")
+while True:
+    d, a = s.recvfrom(4096)
+    n += 1
+    with open(sys.argv[4] + ".tmp", "w") as f:
+        f.write(str(n))
+    os.replace(sys.argv[4] + ".tmp", sys.argv[4])
+    s.sendto(a_reply(d, [sys.argv[3]]), a)
+"""
+# запросы к dnsproxy.py в amz: кто ответил — по адресу в ответе (argv[3]: {адрес: кто}), REFUSED, другой код
+DNS_WHO = r"""
+import json,socket,struct,sys
+who_of = json.loads(sys.argv[3])
+out = []
+for name in sys.argv[2].split(","):
+    q = struct.pack("!6H", 9, 0x0100, 1, 0, 0, 0) + b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) \
+        + b"\0\0\1\0\1"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(15); s.bind(("10.8.1.1", 0))
+    s.sendto(q, ("10.8.1.1", int(sys.argv[1])))
+    try:
+        r = s.recv(4096)
+        rc = r[3] & 0xF
+        who = "REFUSED" if rc == 5 else next((w for a, w in who_of.items() if socket.inet_aton(a) in r), "rc%d" % rc)
+    except OSError:
+        who = "TIMEOUT"
+    out.append(who)
+print(json.dumps(out))
+"""
 CLIENT = r"""
 import socket,sys
 port = int(sys.argv[3]) if len(sys.argv) > 3 else 80
@@ -460,11 +497,86 @@ def dns_fallback():
     return results
 
 
+def dns_block():
+    """#65 (1.27.0): у клиента с «По умолчанию — Блокировать» DNS на сервере ищет имена тем путём, которым правила вели бы
+    трафик к серверу DNS (8.8.8.8), — путь считает настоящий Engine.dns_routes, запросы — настоящий dnsproxy.py в amz на
+    настоящих сокетах с меткой пути. Обычный DNS 8.8.8.8 «в интернете» (inet) отвечает 203.0.113.1, за выходом (up1) —
+    203.0.113.2 и считает запросы. Правило «Напрямую» для своей страны (8.8.8.8 в нём нет) — имена с сервера; правило с
+    8.8.8.8 через выход — через выход; временный блок (выход подключается) — отказ, и мимо выхода не уходит ничего."""
+    from tests.test_v127_dns import engine, state      # тот же Engine без __init__ и те же списки, что в юнит-тестах
+    d = tempfile.mkdtemp()
+    up_port, port = 5353, 5301
+    who = {"203.0.113.1": "direct", "203.0.113.2": "exit"}
+    srvs = [subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", DNS_COUNTED,
+                              "8.8.8.8", str(up_port), ip, os.path.join(d, ns)])
+            for ns, ip in (("inet", "203.0.113.1"), ("up1", "203.0.113.2"))]
+    for _ in range(50):                                     # серверы готовы — их счётчики записаны
+        if all(os.path.exists(os.path.join(d, ns)) for ns in ("inet", "up1")):
+            break
+        time.sleep(0.1)
+    proxy_py = os.environ.get("P31_DNSPROXY") or os.path.join(os.path.dirname(__file__), "..", "app", "dnsproxy.py")
+    # ip rule и маршрут выхода 1 (в Engine из юнит-тестов выход de — номер 1), правила клиентов — как у «Блокировать»
+    panel_apply({"rules": [(["ru"], "direct")], "default": "block"}, {}, dns_to="10.8.1.1")
+
+    def asked(ns):
+        time.sleep(0.3)
+        try:
+            with open(os.path.join(d, ns)) as f:
+                return int(f.read() or 0)
+        except (OSError, ValueError):
+            return -1
+
+    def run(st, e, names):
+        default, routes = e.dns_routes(st)
+        conf = os.path.join(d, "dns.json")
+        with open(conf, "w") as f:
+            json.dump({"listen": "10.8.1.1", "port": port, "clients": "10.8.1.0/24", "upstreams": ["8.8.8.8"],
+                       "encrypt": "plain", "default": default, "routes": routes, "upstream_port": up_port}, f)
+        p = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", sys.executable, "-I", proxy_py, conf],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(50):
+                if sh("amz", sys.executable, "-c", f"import socket; socket.create_connection(('10.8.1.1', {port}), 0.3)"
+                      ).returncode == 0:
+                    break
+                time.sleep(0.1)
+            before = asked("inet"), asked("up1")
+            got = json.loads(sh("amz", sys.executable, "-c", DNS_WHO, str(port), ",".join(names), json.dumps(who),
+                                timeout=120).stdout)
+            return default, got, (asked("inet") - before[0], asked("up1") - before[1])
+        finally:
+            p.terminate()
+            p.wait(10)
+
+    results = []
+    try:
+        cases = (
+            ("«Блокировать», правило «Напрямую» для своей страны", state(rules=[{"lists": ["ru"], "outbound": "direct"}],
+             servers=("8.8.8.8",)), engine(), "direct", (2, 0)),
+            ("«Блокировать», 8.8.8.8 — правилом через выход", state(rules=[{"lists": ["g"], "outbound": "up:de"}],
+             servers=("8.8.8.8",)), engine(), "exit", (0, 2)),
+            ("временный блок: выход «По умолчанию» подключается", state(default="up:de", servers=("8.8.8.8",)),
+             engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0)),
+            ("временный блок: выход правила к 8.8.8.8 подключается",
+             state(rules=[{"lists": ["g"], "outbound": "up:de"}], servers=("8.8.8.8",)),
+             engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0)))
+        for label, st, e, want, counts in cases:
+            default, got, n = run(st, e, ["a65.example", "b65.example"])
+            print(f"    {label:60} путь {default} → {got}, запросов: в интернет {n[0]}, за выходом {n[1]}")
+            results += [check(f"#65, {label}: {want}", got == [want, want]),
+                        check(f"#65, {label}: запросов в интернет {counts[0]}, за выходом {counts[1]}", n == counts)]
+    finally:
+        for s in srvs:
+            s.kill()
+            s.wait()
+    return results
+
+
 def main():
-    if sys.argv[1:] == ["dns"]:                             # только П31 (сравнить код до и после: P31_DNSPROXY)
+    if sys.argv[1:] == ["dns"]:                             # только DNS: П31 (до и после: P31_DNSPROXY) и #65
         procs = setup()
         try:
-            results = dns_fallback()
+            results = dns_fallback() + dns_block()
         finally:
             for p in procs:
                 p.kill()
@@ -562,6 +674,7 @@ def main():
         results += web_without_handler()
         results += docker_ports()
         results += dns_fallback()
+        results += dns_block()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет
         panel_apply(g, {})
         with NetNS("amz") as ip:

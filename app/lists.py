@@ -443,8 +443,10 @@ class Matcher:
     def _load(self, list_id: str):
         # Л8.08: числа — в array (4 байта, а не ~36 у int в списке), записи удалённых списков забываются: миллион сетей
         # держал +62 МБ до перезапуска панели, даже когда список уже удалили
-        for gone in [k for k in self._cache if not os.path.exists(path_for(k))]:
-            del self._cache[gone]
+        # с 1.27.0 его зовёт и проход (путь DNS клиента с «Блокировать», #65), а не только «Проверка маршрута»: pop, а не
+        # del — список могут забыть два потока сразу
+        for gone in [k for k in list(self._cache) if not os.path.exists(path_for(k))]:
+            self._cache.pop(gone, None)
         p = path_for(list_id)
         try:
             mtime = os.path.getmtime(p)
