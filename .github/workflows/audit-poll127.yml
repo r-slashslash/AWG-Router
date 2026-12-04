@@ -40,7 +40,7 @@ jobs:
         run: for s in dockerrestart reboot; do $U scn $s new; done
       - name: Engine switch
         if: always()
-        run: if $U module; then $U scn engine-kernel new; $U scn engine-go new; fi
+        run: $U scn engine-go new; if $U module; then $U scn engine-kernel new; $U scn engine-go new; fi
       - name: Rollback and the move again
         if: always()
         run: $U scn move-down move; $U scn move-up move

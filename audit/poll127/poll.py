@@ -69,7 +69,13 @@ def yn(v):
 
 end = time.time() + float(sys.argv[1])
 prev = None
+n, last, worst, since = 0, time.time(), 0.0, time.time()
 while time.time() < end:
+    now = time.time()
+    n, worst, last = n + 1, max(worst, now - last), now
+    if now - since >= 5:
+        print(f"# {now:.3f} avg={(now - since) / n:.4f} max={worst:.3f}", flush=True)
+        n, worst, since = 0, 0.0, now
     try:
         g = subprocess.run(["nft", "list", "set", "inet", "awgr_gate", "ports"], capture_output=True, text=True,
                            timeout=3).stdout

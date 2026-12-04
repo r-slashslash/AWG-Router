@@ -63,6 +63,14 @@ def spans(pred):
     return out
 
 
+lat = []
+for ln in open(f"{logs}/poll.log"):
+    if ln.startswith("# "):
+        p = ln.split()
+        if t0 <= float(p[1]) <= t1 + 5:
+            lat.append((float(p[2].split("=")[1]), float(p[3].split("=")[1])))
+if lat:
+    res(f"poll: one look every {sum(a for a, _ in lat) / len(lat):.3f} s on average, the longest pause {max(b for _, b in lat):.2f} s")
 win = [(ts, d) for ts, d in states if t0 - 0.5 <= ts <= t1]
 print(f"  states {name} ({len(win)} changes):")
 for ts, d in win[:70]:
@@ -135,9 +143,10 @@ if s1 or inwin:
 if kind == "new" and past:
     bad += 1
 if kind == "move":
-    # прямо из входа — только пока у входа прежние правила панели (устройство до 1.27.0) и стража нет
-    wrong = [t for t, _ in past if (at(t) or {}).get("guard") == "yes"]
-    res(f"move: straight from the input while the guard was already there: {len(wrong)}")
+    # прямо из входа — только пока у входа прежние правила панели (устройство до 1.27.0): под ними пакет и идёт
+    wrong = [t for t, _ in past if (at(t) or {}).get("old") != "yes"]
+    res(f"move: straight from the input while it had no rules of the old kind: {len(wrong)} "
+        f"{[round(t - t0, 2) for t in wrong][:8]}")
     if wrong:
         bad += 1
 res("PASS" if not bad else "FAIL")

@@ -54,7 +54,7 @@ wait_panel() { # $1 версия, $2 с
   return 1
 }
 wait_site2() { # $1 с → через сколько клиент снова ходит к SITE2
-  local i n0; n0=$(wc -l <"$LOGS/probe.log")
+  local i n0; n0=$(( $(wc -l <"$LOGS/probe.log") + 2 ))      # +2: только строки проб, начатых после этого места
   for i in $(seq 1 "$1"); do
     tail -n +"$n0" "$LOGS/probe.log" | awk '$3 == "OK"' | grep -q . && { echo "$i"; return 0; }
     sleep 1
@@ -212,7 +212,11 @@ check27)
   g=$(in_ns amnezia-awg2 nft list table ip awgr_guard 2>/dev/null | grep -c "rt ip nexthop")
   old=$(in_ns amnezia-awg2 nft list tables 2>/dev/null | tr '\n' ' ')
   rt=$(in_ns awg-router-net nft list table ip awgr 2>/dev/null | grep -c "chain c_link")
-  hold=$(docker exec awg-router-net test -s /opt/awgr/awgr-hold.nft && echo yes || echo no)
+  hold=no; hw=0      # файл «до панели» маршрутизатора панель пишет в конце первого прохода: подождать и сказать, сколько
+  if [ "$MODE" != host ]; then
+    for hw in $(seq 0 90); do docker exec awg-router-net test -s /opt/awgr/awgr-hold.nft 2>/dev/null && { hold=yes; break; }; sleep 1; done
+    echo "the router's hold file: $hold after ${hw}s"
+  fi
   gf=$([ -f "$DIR/awg-server/data/awgr-guard-awg0.nft" ] && echo yes || echo no)
   rp=$(docker inspect -f '{{index .HostConfig.Sysctls "net.ipv4.conf.all.rp_filter"}}' amnezia-awg2 2>/dev/null)
   img=$(docker images --format '{{.Repository}}' | sort -u | tr '\n' ' ')
