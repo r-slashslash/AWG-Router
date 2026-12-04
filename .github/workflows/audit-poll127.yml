@@ -31,7 +31,7 @@ jobs:
         run: $U scn move-up move
       - name: Kills and stops
         if: always()
-        run: for s in killinput killrouter killboth stoprouter panel; do $U scn $s new; done
+        run: for s in killinput killrouter killboth stoprouter panel quick-input quick-mixed; do $U scn $s new; done
       - name: The panel restarts the server
         if: always()
         run: for s in button settings restore ifgone port; do $U scn $s new; done

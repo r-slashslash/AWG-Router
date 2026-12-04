@@ -93,6 +93,10 @@ NFT
   ip netns exec ucli ip route add "$S1/32" dev ucli0; ip netns exec ucli ip route add "$S2/32" dev ucli0
   nohup ip netns exec ucli python3 "$SRC/audit/upg127/probe.py" "$S1" "$S2" "$SP" 7000 >>"$LOGS/probe.log" 2>&1 &
 }
+kill9() { # процесс контейнера на хосте; Pid 0 (контейнер сейчас не запущен) — не трогать: «kill -9 0» убил бы сам стенд
+  local p; p=$(pid_of "$1")
+  if [ "${p:-0}" -gt 1 ] 2>/dev/null; then kill -9 "$p" 2>/dev/null; echo "killed $1 ($p)"; else echo "$1 is not running now"; fi
+}
 linkstate() {
   local sub kind ready net ar ai g rt warn rdy
   kind=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("kind"))' "$DIR/data/link.json" 2>/dev/null)
@@ -382,9 +386,11 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
   case "$name" in
     reboot) systemctl stop docker.socket docker; sleep 3; systemctl start docker ;;
     dockerrestart) systemctl restart docker ;;
-    killinput) kill -9 "$(pid_of amnezia-awg2)" ;;
-    killrouter) kill -9 "$(pid_of awg-router-net)" ;;
-    killboth) kill -9 "$(pid_of amnezia-awg2)" "$(pid_of awg-router-net)" ;;
+    killinput) kill9 amnezia-awg2 ;;
+    killrouter) kill9 awg-router-net ;;
+    killboth) kill9 amnezia-awg2; kill9 awg-router-net ;;
+    quick-input) for i in 1 2 3 4 5 6; do kill9 amnezia-awg2; sleep "0.$(( (i * 37) % 9 + 1 ))"; sleep $((i % 3)); done ;;
+    quick-mixed) for i in 1 2 3 4 5 6; do if [ $((i % 2)) = 1 ]; then kill9 amnezia-awg2; else kill9 awg-router-net; fi; sleep "0.$(( (i * 37) % 9 + 1 ))"; sleep $((i % 2)); done ;;
     stoprouter) docker stop -t 2 awg-router-net >/dev/null ;;
     panel) docker restart awg-router >/dev/null ;;
     button) api POST server/restart >/dev/null && echo "restart button: ok" || echo "restart button: error" ;;
