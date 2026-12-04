@@ -54,7 +54,7 @@ wait_panel() { # $1 версия, $2 с
   return 1
 }
 wait_site2() { # $1 с → через сколько клиент снова ходит к SITE2
-  local i n0; n0=$(wc -l <"$LOGS/probe.log")
+  local i n0; n0=$(( $(wc -l <"$LOGS/probe.log") + 2 ))      # +2: только строки проб, начатых после этого места
   for i in $(seq 1 "$1"); do
     tail -n +"$n0" "$LOGS/probe.log" | awk '$3 == "OK"' | grep -q . && { echo "$i"; return 0; }
     sleep 1
@@ -92,6 +92,12 @@ NFT
   ip netns exec ucli ip link set ucli0 up
   ip netns exec ucli ip route add "$S1/32" dev ucli0; ip netns exec ucli ip route add "$S2/32" dev ucli0
   nohup ip netns exec ucli python3 "$SRC/audit/upg127/probe.py" "$S1" "$S2" "$SP" 7000 >>"$LOGS/probe.log" 2>&1 &
+}
+panel_tail() {
+  echo "--- the panel's log (last lines, without request lines)"
+  docker logs --since 6m awg-router 2>&1 | grep -v '"GET \|"POST \|"PUT ' | tail -n 25 | cut -c1-300
+  echo "--- links: here: $(ip -o link | grep -c 'awl') router: $(in_ns awg-router-net ip -o link 2>/dev/null | awk -F': ' '{print $2}' | tr '\n' ' ') input: $(in_ns amnezia-awg2 ip -o link 2>/dev/null | awk -F': ' '{print $2}' | tr '\n' ' ')"
+  ip -o link | grep 'awl' | cut -c1-120
 }
 linkstate() {
   local sub kind ready net ar ai g rt warn rdy
@@ -311,7 +317,8 @@ restart)
     panel) docker restart awg-router >/dev/null ;;
     docker) systemctl restart docker ;;
   esac
-  t=$(wait_site2 240) && res "restart $w: the client reaches SITE2 again after ${t}s" || res "restart $w: SITE2 NOT reached in 240s"
+  t=$(wait_site2 150) && res "restart $w: the client reaches SITE2 again after ${t}s" || {
+    res "restart $w: SITE2 NOT reached in 150s"; panel_tail; }
   res "restart $w: $(linkstate)" ;;
 
 nopanel)
@@ -323,7 +330,8 @@ nopanel)
   res "nopanel: without the panel: $(linkstate)"
   mark "the panel is started again"
   docker start awg-router >/dev/null
-  t=$(wait_site2 240) && res "nopanel: with the panel back the client reaches SITE2 after ${t}s" || res "nopanel: with the panel back SITE2 NOT reached in 240s"
+  t=$(wait_site2 150) && res "nopanel: with the panel back the client reaches SITE2 after ${t}s" || {
+    res "nopanel: with the panel back SITE2 NOT reached in 150s"; panel_tail; }
   res "nopanel: with the panel: $(linkstate)" ;;
 
 renet)
