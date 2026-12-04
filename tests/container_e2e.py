@@ -16,6 +16,7 @@
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -557,7 +558,7 @@ def router_mode(results, sc_priv) -> None:
             left = in_ns(config.ROUTER_NAME, "ip", "-o", "link")
             left = left.stdout if left is not None else "?"
             results.append(("1.27.0: недоделанная пара от оборванной укладки убрана, связь легла заново, мимо — 0",
-                            good and got.startswith("SITE") and n[0] == 0 and "awlr" not in left and "awli" not in left,
+                            good and got.startswith("SITE") and n[0] == 0 and not re.search(r"awl[ri]\d", left),
                             (detail, got, n, left[-300:])))
 
         if kind == "macvlan":
