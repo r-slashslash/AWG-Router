@@ -379,9 +379,12 @@ class InstallerMoveTest(unittest.TestCase):
         self.container("amnezia-awg2", ours=True)
         out, log = self.run_sh(self.uninstall_block(), answers="yes,1")
         self.assertIn("The AmneziaWG server in container amnezia-awg2", out)
-        self.assertNotIn("docker rm -f", log)
+        self.assertNotIn("docker rm -f amnezia-awg2", log)
         self.assertIn("do not delete", out)
         self.assertIn("python3 -m app.uninstall", log)
+        # 1.27.0: маршрутизатор, его том и сеть связи — прочь и тогда, когда панель не смогла (повторно — безвредно)
+        for x in ("docker rm -f awg-router-net", "docker volume rm awgr-router", "docker network rm awgr-link"):
+            self.assertIn(x, log)
 
     def test_uninstall_without_the_panel_image_builds_nothing(self):
         """З9 проверки З: повторное удаление (образа панели уже нет) не собирает панель на месте ради её правил — их
@@ -405,7 +408,8 @@ class InstallerMoveTest(unittest.TestCase):
         out, log = self.run_sh(self.uninstall_block(), answers="yes")
         self.assertIn("was not made by the panel and stays", out)
         self.assertNotIn("what should happen to it", out)
-        self.assertNotIn("docker rm", log)
+        self.assertNotIn("docker rm -f amnezia-awg2", log)
+        self.assertNotIn("docker restart", log)                     # перезапуск — только своему контейнеру
 
     def host_server(self, unit="Description=AmneziaWG via awg-quick for %I (AWG Router)\n"):
         """Сервер на хосте, как его ставит панель: конфиг, служба systemd и программы в /usr/local/bin."""

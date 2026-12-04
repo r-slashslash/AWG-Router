@@ -394,8 +394,8 @@ class InstallerImagesTest(unittest.TestCase):
     def test_foreign_cpu_image_is_built_here(self):
         out, log = self.t.run_sh(HOST_ARCH="aarch64", IMG_ARCH="amd64")
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:", log)
-        self.assertIn("docker build -t amnezia-awg2", log)
-        self.assertNotIn("docker tag", log)
+        self.assertIn("docker build -t awg-router-net", log)             # 1.27.0: образ сервера и маршрутизатора
+        self.assertNotIn("docker tag ghcr", log)
         with open(os.path.join(self.t.tmp, "data", "awg-pull.log")) as f:
             self.assertIn("the ready image is for amd64, this server is arm64", f.read())
 
@@ -407,13 +407,13 @@ class InstallerImagesTest(unittest.TestCase):
     def test_little_disk_space_no_build(self):
         out, log = self.t.run_sh(PULL_RC="1", FREE_MB="1700")
         self.assertNotIn("docker build", log)
-        self.assertIn("keeps the old one", out)
+        self.assertIn("keep the old one", out)
         with open(os.path.join(self.t.tmp, "data", "awg-build.log")) as f:
             self.assertIn("Not enough disk space to build here: 1700 MB free", f.read())
 
     def test_build_cache_removed(self):
         out, log = self.t.run_sh(PULL_RC="1")
-        self.assertIn("docker build -t amnezia-awg2", log)
+        self.assertIn("docker build -t awg-router-net", log)
         self.assertIn("docker builder prune -f", log)
 
 
@@ -2093,15 +2093,20 @@ class ServerContainerFlagsTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "docker"), "w") as f:
-            f.write(f'#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "{d}/args"\n')
+            # 1.27.0: контейнер создаётся (create), подключается к связи маршрутизатора и только потом запускается
+            f.write(f'#!/bin/sh\n[ "$1" = create ] || [ "$1" = run ] || exit 0\nfor a in "$@"; do echo "$a"; done > "{d}/args"\n')
         os.chmod(os.path.join(d, "docker"), 0o755)
-        subprocess.run(["bash", "-c", fn + 'SRV_NAME=amnezia-awg2 AWG_PORT=4782 SRV_DATA=/x run_server_container'],
+        subprocess.run(["bash", "-c", fn + 'router_up() { :; }\n'
+                                           'SRV_NAME=amnezia-awg2 AWG_PORT=4782 SRV_DATA=/x run_server_container'],
                        env={**os.environ, "PATH": d + ":" + os.environ["PATH"]}, check=True)
         with open(os.path.join(d, "args")) as f:
             args = f.read().split()
         self.assertNotIn("--privileged", args)
         for x in ("--cap-add=NET_ADMIN", "--cap-add=SYS_MODULE", "/dev/net/tun", "net.ipv4.conf.all.src_valid_mark=1"):
             self.assertIn(x, args)
+        # этап 2.1 (часть 1б): ответы клиентам приходят из связи, а дорога входа наружу — своя сеть; со строгой проверкой
+        # обратного пути «Напрямую» до панели не работает после каждого перезапуска контейнера
+        self.assertIn("net.ipv4.conf.all.rp_filter=2", args)
 
 
 class QuicForeignMarkTest(unittest.TestCase):

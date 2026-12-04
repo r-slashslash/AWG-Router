@@ -893,7 +893,7 @@ class HoldRulesTest(unittest.TestCase):
         t.write_file.assert_any_call("/etc/amnezia/amneziawg/awgr-hold6-awg0.nft",
                                      engine.server.v6_ruleset("awg0"), 0o600)
         self.assertEqual(t.write_file.call_count, 2)
-        self.assertEqual(e.build_ruleset.call_args.kwargs, {"hold": True})
+        self.assertEqual(e.build_ruleset.call_args.kwargs, {"hold": True, "iface": None})
 
     def test_restore_mode_removes(self):
         e, t = self._eng()

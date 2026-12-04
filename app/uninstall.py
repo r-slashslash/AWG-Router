@@ -1,5 +1,7 @@
 """Removes the panel's routing (nftables table, ip rules, tunnels) from the AWG server, and the server addresses
-the panel added itself (and its Docker networks for them).
+the panel added itself (and its Docker networks for them). In container mode (1.27.0) the router container with all
+its rules and tunnels, its link network and the guard of the AmneziaWG container go; our own AmneziaWG container is
+restarted, so it does its own NAT again.
 
 Run while the panel is stopped:  docker compose run --rm awg-router python3 -m app.uninstall
 The AmneziaWG server itself and its clients are left untouched. The panel's Let's Encrypt validation
@@ -9,7 +11,7 @@ from __future__ import annotations
 
 import sys
 
-from . import awgserver, system, webfront
+from . import awgserver, config, routernet, system, webfront
 from .engine import Engine
 from .store import Store
 
@@ -26,6 +28,21 @@ def main() -> int:
             print("Removed the panel's server addresses: " + ", ".join(gone))
     except Exception as e:  # noqa: BLE001
         print(f"Could not remove the panel's server addresses: {e}")
+    if config.AWG_MODE in ("auto", "container") and routernet.present():
+        # режим контейнера 1.27.0: маршрутизатор с его правилами и выходами — прочь целиком, стража со входа — тоже. Не
+        # через discover(): он создал бы маршрутизатор и связь заново, если их уже нет (повторное удаление)
+        name = system.find_amnezia_container()
+        srv = None
+        if name:
+            try:
+                srv = system._container_target(name)
+            except system.SysError as e:
+                print(f"AmneziaWG container {name}: {e}")
+        for line in routernet.dismantle(name, srv):
+            print(line.capitalize())
+        if srv is not None:
+            disabled_note(srv)
+        return 0
     try:
         eng.target = system.discover()
     except Exception as e:  # noqa: BLE001

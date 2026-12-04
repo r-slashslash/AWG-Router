@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Перезапуск и «перезагрузка» сервера AWG с настоящей установкой панели (1.21.0): клиенты не идут мимо выходов,
-# пока панель не поставила свои правила.
+# пока панель не поставила свои правила. Режим контейнера с 1.27.0: правила панели — в маршрутизаторе awg-router-net
+# (его router.sh ставит их «до панели» сам), контейнер AmneziaWG — вход со стражем (только на адрес готовности
+# маршрутизатора): перезапускаются и вход, и маршрутизатор.
 #
 #   1. ставит панель из этой копии кода (install.sh, образы собираются здесь), сервер AWG — E2E_MODE;
 #   2. добавляет выход AWG без связи с резервом «Блокировать» и второй, по умолчанию, с резервом «Напрямую»
@@ -87,15 +89,21 @@ wait_panel() {
   return 1
 }
 
-# правила в сети сервера AWG: контейнер — его сеть, хост — сеть хоста
-srv_pid() { docker inspect -f '{{.State.Pid}}' amnezia-awg2 2>/dev/null; }
+# правила панели: режим контейнера (1.27.0) — сеть маршрутизатора, хост — сеть хоста
+pid_of() { docker inspect -f '{{.State.Pid}}' "$1" 2>/dev/null; }
+srv_pid() { pid_of amnezia-awg2; }
 rules() {
   if [ "$MODE" = container ]; then
-    local pid; pid=$(srv_pid)
+    local pid; pid=$(pid_of awg-router-net)
     [ -n "$pid" ] && [ "$pid" != 0 ] && nsenter -t "$pid" -n nft list table ip awgr 2>/dev/null
   else
     nft list table ip awgr 2>/dev/null
   fi
+}
+# страж входа: трафик клиентов — только на адрес готовности маршрутизатора
+guard_up() {
+  local pid; pid=$(srv_pid)
+  [ -n "$pid" ] && [ "$pid" != 0 ] && nsenter -t "$pid" -n nft list table ip awgr_guard 2>/dev/null | grep "rt ip nexthop" >/dev/null
 }
 has_rules() { rules >/dev/null; }
 full_rules() { rules | grep "chain o_u1 " >/dev/null; }          # правила панели: туннель выхода 1 есть
@@ -140,8 +148,22 @@ api PUT routing "{\"default\": \"up:$id2\", \"rules\": []}" >/dev/null || die "c
 # лежит дольше CONNECTING_SECS — его клиенты на резерве «Напрямую», так задумано (при работающей панели)
 t=$(wait_for 120 direct_now) && ok "the second exit is down: its clients are on the fallback Direct (${t}s)" \
   || bad "the fallback Direct of the second exit did not come"
-if [ "$MODE" = container ]; then hold="$DIR/awg-server/data/awgr-hold-awg0.nft"; else hold=/etc/amnezia/amneziawg/awgr-hold-awg0.nft; fi
-t=$(wait_for 30 test -f "$hold") && ok "rules «before the panel» are saved next to the server's config" || bad "no $hold"
+if [ "$MODE" = container ]; then
+  # файл «до панели» маршрутизатора — в его томе (router.sh ставит его до адреса готовности); рядом с конфигом своего
+  # входа — файл стража (start.sh ставит его до сервера)
+  hold="$LOGS/router-hold.nft"
+  fetch_hold() { docker exec awg-router-net cat /opt/awgr/awgr-hold.nft >"$hold" 2>/dev/null && [ -s "$hold" ]; }
+  t=$(wait_for 30 fetch_hold) && ok "rules «before the panel» are saved in the router's volume" || bad "no router hold file"
+  guard_file="$DIR/awg-server/data/awgr-guard-awg0.nft"
+  [ -f "$guard_file" ] && grep "rt ip nexthop" "$guard_file" >/dev/null && ok "the guard file is next to the server's config" \
+    || bad "no guard file next to the server's config"
+  guard_up && ok "the guard of the AmneziaWG container is up" || bad "no guard in the AmneziaWG container"
+  docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' awg-router-net 2>/dev/null | grep -x always >/dev/null \
+    && ok "the router starts by itself (restart policy always)" || bad "the router has no restart policy always"
+else
+  hold=/etc/amnezia/amneziawg/awgr-hold-awg0.nft
+  t=$(wait_for 30 test -f "$hold") && ok "rules «before the panel» are saved next to the server's config" || bad "no $hold"
+fi
 if [ -f "$hold" ] && ! grep -q "chain o_u1 " "$hold" && grep -q "goto o_block" "$hold"; then
   ok "in them the exit without a tunnel is a block"
 else
@@ -155,12 +177,23 @@ fi
 
 # ---------------------------------------------------------------- перезапуск при работающей панели
 if [ "$MODE" = container ]; then
-  step "The AWG container restarts while the panel runs"
+  step "The AWG container (the input) restarts while the panel runs"
+  # правила — в маршрутизаторе, а его сеть та же: решение панели («выход лежит — резерв») не меняется. Новая сеть — у
+  # входа, и в ней до сервера встаёт страж (трафику клиентов — только маршрутизатору)
+  before=$(p_global)
   docker restart -t 3 amnezia-awg2 >/dev/null
-  t=$(wait_for 10 has_rules) && ok "rules are there right after the start (${t}s): the container put them in itself" \
-    || bad "no rules in the new container network"
+  t=$(wait_for 10 guard_up) && ok "its guard is up right after the start (${t}s): start.sh put it in before the server" \
+    || bad "no guard in the new network of the AmneziaWG container"
+  full_rules && ok "the router's rules stay as they were" || bad "the router's rules are gone after the input restarted"
+  sleep 8
+  [ "$(p_global)" = "$before" ] && ok "8 s after the restart — the router's policy is the same (the panel decided, not the restart)" \
+    || { bad "the router's policy changed after the input restarted"; p_global >"$LOGS/p_global-after.txt"; }
+  step "The router restarts while the panel runs"
+  docker restart -t 3 awg-router-net >/dev/null
+  t=$(wait_for 10 has_rules) && ok "rules are there right after the start (${t}s): router.sh put them in itself" \
+    || bad "no rules in the new router network"
   no_direct_for 8 && ok "8 s after the restart — nothing direct, though the exit's fallback is Direct" \
-    || bad "clients of the exit with the fallback Direct went direct after the restart"
+    || bad "clients of the exit with the fallback Direct went direct after the router restarted"
   t=$(wait_for 30 full_rules) && ok "the panel's own rules followed in ${t}s (Docker events, not the next pass)" \
     || bad "the panel did not put its rules in within 30 s"
 else
@@ -173,7 +206,9 @@ fi
 step "Reboot: the server starts before the panel"
 panel stop
 if [ "$MODE" = container ]; then
-  docker restart -t 3 amnezia-awg2 >/dev/null              # новая сеть контейнера — правил панели в ней нет
+  # новые сети обоих контейнеров — правил панели в них нет; после перезагрузки Docker поднимает их сам, в любом порядке
+  docker restart -t 3 awg-router-net amnezia-awg2 >/dev/null
+  t=$(wait_for 10 guard_up) && ok "the input put its guard in by itself (${t}s)" || bad "no guard in the input without the panel"
 else
   nft delete table ip awgr 2>/dev/null                       # после перезагрузки таблицы нет
   systemctl restart awg-quick@awg0
@@ -200,7 +235,22 @@ fi
 step "Uninstall removes the rules file"
 panel down
 (cd "$DIR" && timeout 120 docker compose run --rm --no-deps -T awg-router python3 -m app.uninstall) >"$LOGS/uninstall.log" 2>&1
-[ ! -f "$hold" ] && ok "no rules file after uninstall: without the panel the server won't block anything" || bad "$hold is still there"
+if [ "$MODE" = container ]; then
+  # 1.27.0: маршрутизатор с его правилами и сеть связи — прочь, стража со входа — тоже; свой вход перезапущен и снова
+  # сам делает NAT
+  docker container inspect awg-router-net >/dev/null 2>&1 && bad "the router is still there" || ok "the router is removed"
+  docker network inspect awgr-link >/dev/null 2>&1 && bad "the link network is still there" || ok "the link network is removed"
+  [ ! -f "$DIR/awg-server/data/awgr-guard-awg0.nft" ] && [ ! -f "$DIR/awg-server/data/awgr-hold-awg0.nft" ] \
+    && ok "no guard or rules file next to the server's config" || bad "a guard or rules file is still next to the config"
+  for _ in $(seq 1 30); do docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1 && break; sleep 1; done
+  pid=$(srv_pid)
+  nsenter -t "$pid" -n nft list table ip awgr_guard >/dev/null 2>&1 && bad "the guard is still in the AmneziaWG container" \
+    || ok "no guard in the AmneziaWG container"
+  docker exec amnezia-awg2 iptables -t nat -S 2>/dev/null | grep MASQUERADE >/dev/null \
+    && ok "the AmneziaWG container does its own NAT again" || bad "no NAT of its own in the AmneziaWG container"
+else
+  [ ! -f "$hold" ] && ok "no rules file after uninstall: without the panel the server won't block anything" || bad "$hold is still there"
+fi
 
 [ "$FAILS" = 0 ] || { cp -f "$DIR"/data/*.log "$LOGS/" 2>/dev/null; docker logs --tail 200 awg-router >"$LOGS/panel-container.log" 2>&1
                       printf '\n\033[31mFAIL: %s checks\033[0m\n' "$FAILS"; exit 1; }

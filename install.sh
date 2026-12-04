@@ -163,6 +163,34 @@ app_autostart_back() {
   rm -f "$f"
 }
 
+# 1.27.0 moved everything that decides where clients' traffic goes (the panel's rules, exits, DNS on the server, the domain
+# handler) out of the AmneziaWG container into the router container awg-router-net (app/routernet.py), joined to it by the
+# link network awgr-link; the AmneziaWG container only has a guard that sends its clients to the router. An older release
+# knows nothing of that, so the installer of the version being left moves everything back first: the panel is stopped (its
+# next pass would make the router again), and under the panel's autostart lock the AmneziaWG container gets the rules
+# "before the panel" of the old kind (exits blocked, Direct by its own NAT), its guard goes, our own container restarts, and
+# the router, its volume and the link go last (app/leave.py). The older panel then puts everything up as before.
+leave_router() { # $1 the panel's folder → 1: nothing was moved back, the panel runs again
+  local rc=0
+  command -v docker >/dev/null 2>&1 || return 0
+  docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
+    || [ -f "$1/data/link.json" ] || return 0
+  echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
+  mkdir -p "$1/data"
+  {
+    flock -w 30 8 2>/dev/null
+    docker stop -t 20 awg-router >/dev/null 2>&1
+    (cd "$1" && docker compose run --rm --no-deps -T awg-router python3 -m app.leave) 2>&1 | sed 's/^/  /'
+    rc=${PIPESTATUS[0]}
+  } 8>>"$1/data/autostart.lock"
+  if [ "$rc" != 0 ]; then
+    docker start awg-router >/dev/null 2>&1
+    echo "Could not move the routing back into the AmneziaWG container: nothing was rolled back, the panel runs again." >&2
+    echo "Run the same command again." >&2
+    return 1
+  fi
+}
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
@@ -179,11 +207,20 @@ app_autostart_back() {
     _target="${_here:-$INSTALL_DIR}"
     [ -f "$_target/docker-compose.yml" ] || _target="$INSTALL_DIR"
     echo "Downloading AWG Router from github.com/$REPO into $_target …"
+    # this installer, kept: if moving back from the router fails below, a second try must run it again, not the older one
+    _keep=""
+    if [ "$_update" = 1 ] && [ -f "$_target/install.sh" ]; then _keep="$(mktemp)" && cp -p "$_target/install.sh" "$_keep"; fi
     fetch_code "$_target" || exit 1
     if [ "$_update" = 1 ]; then
       rollback_note "$_target"
-      # a release before 1.26.0 does not start the app's container itself
       _v="$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$_target/app/version.py" 2>/dev/null | head -1)"
+      # a release before 1.27.0 has no router: everything goes back into the AmneziaWG container first
+      if [ -n "$_v" ] && [ "$(printf '%s\n1.27.0\n' "$_v" | sort -V | head -1)" = "$_v" ] && [ "$_v" != 1.27.0 ] \
+         && ! leave_router "$_target"; then
+        [ -n "$_keep" ] && cp -p "$_keep" "$_target/install.sh"
+        exit 1
+      fi
+      # a release before 1.26.0 does not start the app's container itself
       if [ -n "$_v" ] && [ "$(printf '%s\n1.26.0\n' "$_v" | sort -V | head -1)" = "$_v" ] && [ "$_v" != 1.26.0 ]; then
         # the running panel leaves the policy alone while this mark is fresh (the older installer writes it again); it
         # checks the mark and turns the policy off under this lock, so a pass that looked just before the mark ends first
@@ -191,6 +228,7 @@ app_autostart_back() {
         app_autostart_back "$_target"
       fi
     fi
+    [ -n "$_keep" ] && rm -f "$_keep"
     _args=()
     for a in "$@"; do [ "$a" = "--update" ] || _args+=("$a"); done
     # curl | bash: read the rest of this script off the pipe first, or curl ends the install with
@@ -208,6 +246,8 @@ NAME=awg-router                       # panel container and helper command
 IMAGE=awg-router:latest
 SRV_NAME=amnezia-awg2                 # same name as AmneziaVPN uses — the app recognises it
 SRV_DATA="$DIR/awg-server/data"
+ROUTER=awg-router-net                 # 1.27.0, container mode: the router container and its image (app/routernet.py)
+LINK_NET=awgr-link                    # the link network between it and the AmneziaWG container
 HOSTCONF="/etc/amnezia/amneziawg/awg0.conf"
 HOST_UNIT="/etc/systemd/system/awg-quick@.service"   # written by the panel (system.UNIT_TEXT)
 HOST_BIN="/usr/local/bin"                            # the panel's awg, awg-quick, amneziawg-go
@@ -582,6 +622,20 @@ remove_host_runtime() {
 our_container() { # $1 container: was it made by this script (its config folder is $SRV_DATA)?
   docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$1" 2>/dev/null | grep -x "$SRV_DATA" >/dev/null
 }
+# 1.27.0: the router container, its volume, the link network and the panel's mark of the link (data/link.json). The panel
+# itself takes the AmneziaWG container off the link and removes its guard (app.uninstall, app.leave); this is what's left
+# when it couldn't (no panel image), and the same again is harmless.
+router_down() {
+  local c
+  docker rm -f awg-router-net >/dev/null 2>&1
+  docker volume rm awgr-router >/dev/null 2>&1
+  for c in $(docker network inspect -f '{{range $k, $v := .Containers}}{{$k}} {{end}}' awgr-link 2>/dev/null); do
+    docker network disconnect -f awgr-link "$c" >/dev/null 2>&1
+  done
+  docker network rm awgr-link >/dev/null 2>&1
+  rm -f "$DIR/data/link.json"
+}
+
 uninstall() {
   local amn srv="" A
   amn="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -1)"
@@ -621,9 +675,15 @@ uninstall() {
     ok "The panel image is gone: an earlier uninstall already took the panel's rules off the server"
   fi
   app_autostart_back "$DIR"                 # the app's container starts on its own again (the panel did it, 1.26.0)
-  # rules the AWG server applies at start until the panel takes over — without the panel they would stay
-  rm -f "$SRV_DATA"/awgr-hold-*.nft "$SRV_DATA"/awgr-hold6-*.nft \
+  # rules the AWG server applies at start until the panel takes over — without the panel they would stay; the guard of
+  # 1.27.0 too: without the router it would leave the clients of our own container nowhere to go
+  local guarded=0
+  [ -f "$SRV_DATA/awgr-guard-awg0.nft" ] && guarded=1     # the panel couldn't take it off (no panel image)
+  rm -f "$SRV_DATA"/awgr-hold-*.nft "$SRV_DATA"/awgr-hold6-*.nft "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft \
     "$(dirname "$HOSTCONF")"/awgr-hold-*.nft "$(dirname "$HOSTCONF")"/awgr-hold6-*.nft 2>/dev/null
+  router_down
+  # our own container kept, still with its guard: its own NAT again only after a restart
+  [ "$srv" = container ] && [ "$drop" = 0 ] && [ "$guarded" = 1 ] && docker restart -t 3 "$amn" >/dev/null 2>&1
   if [ "$drop" = 1 ] && [ "$srv" = container ]; then
     local img; img="$(docker inspect -f '{{.Image}}' "$amn" 2>/dev/null)"
     docker rm -f "$amn" >/dev/null 2>&1 && ok "Container $amn removed"
@@ -1402,15 +1462,61 @@ if [ "${WANT_KERNEL:-0}" = 1 ]; then
   KERNEL_SOFT=1 install_kernel || warn "Going on with amneziawg-go; the panel offers the module again (Server → AmneziaWG engine)."
 fi
 
+# ------------------------------------------------------------------ the router (container mode, 1.27.0)
+# Everything that decides where clients' traffic goes runs in the router container $ROUTER (app/routernet.py); the
+# AmneziaWG container is its input. The router is the AmneziaWG server image with its own start script, tagged $ROUTER:
+# never under the name amnezia-awg2 alone — the AmneziaVPN app names its own image that too and makes its container
+# again from that name, it would get ours.
+server_image() { # the AmneziaWG server image → the tag $ROUTER (our own container gets the same image as $SRV_NAME)
+  local ref; ref="$(image_ref SERVER_IMAGE)"
+  pull_image "$ref" "$ROUTER" "$DIR/data/awg-pull.log" && return 0
+  [ -n "$ref" ] && warn "Could not download the ready AmneziaWG image ($(last_line "$DIR/data/awg-pull.log")) — building it here"
+  [ -n "$ref" ] || [ -f "$DIR/IMAGES" ] || no_ready_image "AmneziaWG"
+  build_image "$ROUTER" "$DIR/awg-server" "$DIR/data/awg-build.log"
+}
+# The link network and the router container (app/linkup.py), the AmneziaWG container joined to the link: --refresh (an
+# update: a router on the old image is made again; its rules "before the panel" stay in its volume), --input NAME, --guard
+# (the guard file next to the config of our own new container, before its first start). The rest is the panel's first pass.
+router_up() {
+  local x v=() a=()
+  for x in "$@"; do
+    if [ "$x" = --guard ]; then v=(-v "$SRV_DATA:/awgsrv"); a+=(--guard-dir /awgsrv); else a+=("$x"); fi
+  done
+  echo "--- $(date -u '+%F %T') app.linkup ${a[*]}" >>"$DIR/data/router.log"
+  docker compose run --rm --no-deps -T ${v[@]+"${v[@]}"} awg-router python3 -m app.linkup "${a[@]}" >>"$DIR/data/router.log" 2>&1
+}
+server_image_step() { # an update without the new image keeps the old one (KEEP_SRV_IMAGE=1); without any — stop here
+  step "The AmneziaWG image (the server and the router)"
+  if with_spinner server_image; then
+    ok "Done"
+  elif docker image inspect "$ROUTER" >/dev/null 2>&1; then
+    warn "Could not get the new AmneziaWG image ($(last_line "$DIR/data/awg-build.log")): the router and the AmneziaWG container keep the old one"
+    KEEP_SRV_IMAGE=1
+  else
+    tail -n 20 "$DIR/data/awg-build.log" 2>/dev/null
+    die "Failed to get the AmneziaWG image: it runs the server and, since 1.27.0, the router (nothing was changed)"
+  fi
+}
+KEEP_SRV_IMAGE=0
+# a move to the host gets it too: if the move fails, the server stays in its container behind the router
+if [ "$AWG_MODE" = container ] || [ -n "$MOVE_FROM" ]; then server_image_step; fi
+
 # ------------------------------------------------------------------ AmneziaWG in a container
-run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT
-  # without --privileged: amneziawg-go listens to the internet, and a privileged container is one step from root on the host
-  docker run -d --name "$SRV_NAME" --restart always --log-driver none \
+run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; arguments → router_up
+  # without --privileged: amneziawg-go listens to the internet, and a privileged container is one step from root on the host.
+  # rp_filter=2 (1.27.0): replies to clients come in from the link while the container's own way out is its network — with
+  # the strict check Direct before the panel stops after every restart of the container (router_e2e.py sees it)
+  docker create --name "$SRV_NAME" --restart always --log-driver none \
       --cap-add=NET_ADMIN --cap-add=SYS_MODULE --device /dev/net/tun \
       -p "$AWG_PORT:$AWG_PORT/udp" -v /lib/modules:/lib/modules \
       -v "$SRV_DATA:/opt/amnezia/awg" \
-      --sysctl net.ipv4.conf.all.src_valid_mark=1 \
-      "$SRV_NAME"
+      --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv4.conf.all.rp_filter=2 \
+      "$SRV_NAME" || return 1
+  # joined to the router's link before its first start: start.sh finds its guard's way at once (where the kernel has no
+  # macvlan the panel lays the link itself, and the guard stays closed until then — clients wait, never past the router)
+  router_up --input "$SRV_NAME" "$@" \
+    || echo "The link to the router is not set up yet ($(last_line "$DIR/data/router.log")): the panel sets it up"
+  docker start "$SRV_NAME"
 }
 if [ "$INSTALL_AWG" = container ]; then
   step "Installing AmneziaWG into container $SRV_NAME"
@@ -1418,13 +1524,7 @@ if [ "$INSTALL_AWG" = container ]; then
   docker run --rm --network none -v "$SRV_DATA:/out" "$IMAGE" \
       python3 -m app.initserver --out /out --port "$AWG_PORT" >"$DIR/data/awg-init.log" 2>&1 \
     || { cat "$DIR/data/awg-init.log"; die "Failed to create the server config"; }
-  SRV_REF="$(image_ref SERVER_IMAGE)"
-  [ -f "$DIR/IMAGES" ] || no_ready_image "AmneziaWG"
-  if ! pull_image "$SRV_REF" "$SRV_NAME" "$DIR/data/awg-pull.log"; then
-    [ -n "$SRV_REF" ] && warn "Could not download the ready AmneziaWG image ($(last_line "$DIR/data/awg-pull.log")) — building it here"
-    build_image "$SRV_NAME" "$DIR/awg-server" "$DIR/data/awg-build.log" \
-      || { tail -n 20 "$DIR/data/awg-build.log"; die "Failed to build the AmneziaWG container"; }
-  fi
+  docker tag "$ROUTER" "$SRV_NAME" >/dev/null 2>&1 || die "Failed to tag the AmneziaWG image"
   if docker ps -a --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null; then
     # an old container that would not start may still hold client configs — keep it, just rename
     OLD="$SRV_NAME-old-$(date +%Y%m%d-%H%M%S)"
@@ -1433,12 +1533,25 @@ if [ "$INSTALL_AWG" = container ]; then
     docker rename "$SRV_NAME" "$OLD" >/dev/null 2>&1 || die "Could not rename the old container $SRV_NAME"
     warn "The old container was kept as $OLD (stopped)"
   fi
-  run_server_container >"$DIR/data/awg-run.log" 2>&1 \
+  # the guard closed until the router answers (start.sh: no link — the clients wait): a kept config has clients, and they
+  # must not go their own way past the router if the link isn't set up yet; app.linkup writes the real one
+  [ -f "$SRV_DATA/awgr-guard-awg0.nft" ] || (umask 077; printf '# awgr-guard iface=awg0\n' >"$SRV_DATA/awgr-guard-awg0.nft")
+  run_server_container --guard >"$DIR/data/awg-run.log" 2>&1 \
     || { cat "$DIR/data/awg-run.log"; die "Failed to start the AmneziaWG container"; }
   sleep 3
   docker ps --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null \
     || { docker logs --tail 20 "$SRV_NAME" 2>&1; die "The AmneziaWG container did not start"; }
   ok "AmneziaWG is running: container $SRV_NAME, UDP port $AWG_PORT"
+fi
+
+# An update, container mode: the router on the new image (made with the link on an update from 1.26.0), the AmneziaWG
+# container joined to the link. An existing container gets no guard file here: the panel's first pass moves it to the
+# router (rules in the router → the guard → the clients' traffic to the router), so if the new panel doesn't start and
+# the old one is started again, the AmneziaWG container still runs the old way and not into a router without rules.
+if [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ] && [ -n "$AMN" ] && [ -z "$MOVE_FROM" ]; then
+  step "The router of AmneziaWG clients ($ROUTER)"
+  if router_up --refresh --input "$AMN"; then ok "Done"
+  else warn "Could not set up the router ($(last_line "$DIR/data/router.log")): the panel sets it up when it starts"; fi
 fi
 
 # An update brings a new image of our own AmneziaWG container as well: before 1.22.0 it stayed on the image of
@@ -1448,14 +1561,9 @@ fi
 refresh_own_server() {
   [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ] && [ -n "$AMN" ] || return 0
   our_container "$AMN" || return 0
-  local ref old_img new_img prev port i
-  ref="$(image_ref SERVER_IMAGE)"
-  if ! pull_image "$ref" "$SRV_NAME" "$DIR/data/awg-pull.log"; then
-    [ -n "$ref" ] && warn "Could not download the ready AmneziaWG image ($(last_line "$DIR/data/awg-pull.log")) — building it here"
-    [ -n "$ref" ] || [ -f "$DIR/IMAGES" ] || no_ready_image "AmneziaWG"
-    build_image "$SRV_NAME" "$DIR/awg-server" "$DIR/data/awg-build.log" \
-      || { warn "Could not build the new AmneziaWG image ($(last_line "$DIR/data/awg-build.log")): the server keeps the old one"; return 0; }
-  fi
+  local old_img new_img prev port i
+  [ "$KEEP_SRV_IMAGE" = 1 ] && return 0                # no new image (said above): the server keeps the old one
+  docker tag "$ROUTER" "$SRV_NAME" >/dev/null 2>&1 || { warn "Could not tag the new AmneziaWG image: the server keeps the old one"; return 0; }
   old_img="$(docker inspect -f '{{.Image}}' "$AMN" 2>/dev/null)"
   new_img="$(docker image inspect -f '{{.Id}}' "$SRV_NAME" 2>/dev/null)"
   [ -n "$new_img" ] && [ "$old_img" != "$new_img" ] || return 0
@@ -1537,7 +1645,21 @@ if [ -n "$MOVE_FROM" ]; then
     warn "The server stays in container $MOVE_FROM, and the panel keeps managing it"
     AWG_MODE=container
     sed -i 's/^AWG_MODE=.*/AWG_MODE=container/' "$ENV_FILE"
+    router_up --input "$MOVE_FROM" || warn "Could not set up the router ($(last_line "$DIR/data/router.log")): the panel sets it up when it starts"
   fi
+fi
+
+# Host mode (a move to the host, --reconfigure): the router of container mode is no use any more, and the panel won't look
+# after the AmneziaWG container it was the input of — that one runs as without the panel (app.leave --free), the router goes
+if [ "$AWG_MODE" = host ] && { docker container inspect "$ROUTER" >/dev/null 2>&1 || docker network inspect "$LINK_NET" >/dev/null 2>&1; }; then
+  step "Removing the router of the container mode"
+  docker compose stop awg-router >/dev/null 2>&1        # the running panel would make it again
+  docker compose run --rm --no-deps -T awg-router python3 -m app.leave --free >>"$DIR/data/router.log" 2>&1 \
+    || warn "The AmneziaWG container could not be taken off the router ($(last_line "$DIR/data/router.log"))"
+  # our own container kept stopped after a move: started by hand, it must not set up a guard with no router behind it
+  rm -f "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft 2>/dev/null
+  router_down
+  ok "Done"
 fi
 
 # ------------------------------------------------------------------ port 80

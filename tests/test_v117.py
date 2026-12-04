@@ -36,7 +36,7 @@ def func(name: str) -> str:
 
 def image_section() -> str:
     """Часть install.sh, которая решает: скачать образ панели или собрать."""
-    m = re.search(r"^OLD_IMAGE_ID=.*?(?=^# -+ AmneziaWG in a container)", install_sh(), re.S | re.M)
+    m = re.search(r"^OLD_IMAGE_ID=.*?(?=^# -+ the router \(container mode)", install_sh(), re.S | re.M)
     assert m
     return m.group(0)
 
