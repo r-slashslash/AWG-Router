@@ -1,0 +1,55 @@
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): ломка сетевой проверки «недоделанная пара veth убрана» — с прежней уборкой
+# (только рабочее имя) container_e2e.py router должен покраснеть на ней. Удалить вместе с веткой audit-tmp-127-mut.
+name: audit-mut127
+on:
+  push:
+    branches: [audit-tmp-127-mut]
+permissions:
+  contents: read
+jobs:
+  mut:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [fixed, broken]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Break the cleanup of half-made ends
+        if: matrix.code == 'broken'
+        run: |
+          python3 - <<'PY'
+          p = "app/routernet.py"
+          s = open(p).read()
+          old = r'(%s|awl[ri]\\d+)[@:]'
+          assert old in s, "pattern"
+          open(p, "w").write(s.replace(old, r'(%s)[@:]'))
+          PY
+          git diff --stat
+      - name: Tools (nftables, awg, amneziawg-go); macvlan forbidden
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+      - name: Router and input over a veth pair (container_e2e.py router)
+        run: |
+          sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router | tee /tmp/out.txt; rc=${PIPESTATUS[0]}
+          echo "RESULT ${{ matrix.code }}: rc=$rc, failed checks: $(grep -c '^FAIL' /tmp/out.txt)"
+          grep '^FAIL' /tmp/out.txt | cut -c1-160
+          if [ "${{ matrix.code }}" = broken ]; then
+            grep -q '^FAIL.*недоделанная пара' /tmp/out.txt && echo "RESULT broken: the check is red - PASS" || { echo "RESULT broken: the check stayed green - FAIL"; exit 1; }
+          else
+            [ "$rc" = 0 ]
+          fi
