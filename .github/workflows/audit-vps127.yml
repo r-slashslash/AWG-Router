@@ -1,0 +1,203 @@
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 3 (1.27.0): тестовый VPS в России — обновление 1.26.0 → ветка, настоящая перезагрузка,
+# смена движка, откат и снова вперёд, память и процессор (audit/vps127/vps.sh). Фазы — словами в сообщении коммита:
+# phase:a1, phase:a2, phase:a3 (свой контейнер), phase:b1, phase:b2 (контейнер «как у приложения»). Удалить вместе с
+# веткой audit-tmp-127-vps; метки audit-127-* в пакете ghcr.io удаляет владелец.
+name: audit-vps127
+on:
+  push:
+    branches: [audit-tmp-127-vps]
+permissions:
+  contents: read
+concurrency:
+  group: audit-vps127
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push audit-127 images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$repo:audit-127-panel" .
+          docker build -q -t "$repo:audit-127-server" awg-server
+          docker push -q "$repo:audit-127-panel" && docker push -q "$repo:audit-127-server"
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-127-panel")
+          s=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-127-server")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "server=$s" >>"$GITHUB_OUTPUT"
+          echo "$p"; echo "$s"
+  a1:
+    if: contains(github.event.head_commit.message, 'phase:a1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps127/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Install 1.26.0 (own container)
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: Client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: Memory and CPU of 1.26.0
+        run: $V bench 1.26.0
+      - name: The move (update 1.26.0 to the branch)
+        run: $V scn move-up move
+      - name: Memory and CPU of the branch
+        if: always()
+        run: $V bench 1.27.0
+      - name: Reboot in 25 s
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  a2:
+    if: contains(github.event.head_commit.message, 'phase:a2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps127/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (on the kernel module)
+        run: $V post
+      - name: Engine switch to amneziawg-go
+        if: always()
+        run: $V scn engine-go new
+      - name: Reboot in 25 s (on amneziawg-go)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  a3:
+    if: contains(github.event.head_commit.message, 'phase:a3')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps127/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (on amneziawg-go)
+        run: $V post
+      - name: Engine switch back to the kernel module
+        if: always()
+        run: $V scn engine-kernel new
+      - name: kill -9 of the input
+        if: always()
+        run: $V scn killinput new
+      - name: Rollback to 1.26.0
+        if: always()
+        run: $V scn move-down move
+      - name: The move again
+        if: always()
+        run: $V scn move-up move
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  b1:
+    if: contains(github.event.head_commit.message, 'phase:b1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps127/vps.sh app
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Install 1.26.0 (an AmneziaWG container not made by the panel)
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: Client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: The move (update 1.26.0 to the branch)
+        run: $V scn move-up move
+      - name: Reboot in 25 s
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  b2:
+    if: contains(github.event.head_commit.message, 'phase:b2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps127/vps.sh app
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot
+        run: $V post
+      - name: Restart button (through the gate)
+        if: always()
+        run: $V scn button new
+      - name: Rollback to 1.26.0
+        if: always()
+        run: $V scn move-down move
+      - name: The move again
+        if: always()
+        run: $V scn move-up move
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"

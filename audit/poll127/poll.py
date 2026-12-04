@@ -83,9 +83,11 @@ class Box:
             self.at = now
         elif self.pid > 0 and os.path.exists(f"/proc/{self.pid}/ns/net"):
             self.at = now - 0.8                    # жив, Docker занят: сверить чуть позже
-        else:
-            self.pid = scan(self.cid) if self.cid else -1
+        elif self.cid and now - self.at >= 0.05:          # Docker молчит (загрузка): /proc, не чаще раза в 0,05 с
+            self.pid = scan(self.cid)
             self.at = now
+        elif not self.cid:
+            self.pid = -1
         return self.pid
 
 
@@ -172,6 +174,12 @@ if len(sys.argv) > 2 and sys.argv[2] == "selftest":
     sys.exit(0)
 end = time.time() + float(sys.argv[1])
 inp, rt = Box("amnezia-awg2"), Box("awg-router-net")
+# часть 3 (VPS, загрузка): Id контейнеров с прошлой загрузки — пока Docker не отвечает, их процессы ищутся по /proc
+for ln in (read(os.environ.get("POLL_IDS", "")) or "").splitlines() if os.environ.get("POLL_IDS") else []:
+    nm, _, cid = ln.partition(" ")
+    for b in (inp, rt):
+        if b.name == nm and cid.strip():
+            b.cid = cid.strip()
 prev = None
 n, last, worst, since = 0, time.time(), 0.0, time.time()
 while time.time() < end:
