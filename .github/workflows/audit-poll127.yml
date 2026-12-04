@@ -1,7 +1,6 @@
 # ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): опрос раз в ~0,03 с и журнал ядра на каждом пути запуска в новом
 # устройстве — пакеты клиента мимо правил маршрутизатора. Свой контейнер и контейнер «как у приложения», списки стран
-# настоящего размера. Удалить вместе с веткой audit-tmp-127-poll. Этот вид файла — только смена движка (модуль ядра);
-# полный набор сценариев — в истории ветки (прогон 47435128605).
+# настоящего размера. Удалить вместе с веткой audit-tmp-127-poll.
 name: audit-poll127
 on:
   push:
@@ -13,7 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [container, app]
+        mode: [container]
+        try: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     env:
@@ -30,13 +30,21 @@ jobs:
         run: $U lists
       - name: The move (update 1.26.0 to the branch)
         run: $U scn move-up move
-      - name: Engine switch (the kernel module and back), restarts on the module
+      - name: Kills and stops
         if: always()
-        run: |
-          if $U module; then
-            for s in engine-kernel killinput reboot engine-go engine-kernel button engine-go; do $U scn $s new; done
-            sudo docker exec amnezia-awg2 sh -c 'ls /sys/module/amneziawg >/dev/null 2>&1 && echo "module loaded" || echo "module not loaded"; ip -d link show awg0 | grep -o "amneziawg\|tun" | head -1'
-          fi
+        run: for s in killinput killrouter killboth stoprouter panel quick-input quick-mixed; do $U scn $s new; done
+      - name: The panel restarts the server
+        if: always()
+        run: for s in button settings restore ifgone port; do $U scn $s new; done
+      - name: Docker restart and a reboot-like restart
+        if: always()
+        run: for s in dockerrestart reboot; do $U scn $s new; done
+      - name: Engine switch
+        if: always()
+        run: $U scn engine-go new
+      - name: Rollback and the move again
+        if: always()
+        run: $U scn move-down move; $U scn move-up move
       - name: Leaks over the whole run
         if: always()
         run: $U leaks; $U summary

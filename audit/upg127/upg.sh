@@ -415,8 +415,17 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
     move-down) bash "${BASH_SOURCE[0]}" "$MODE" update release; bash "${BASH_SOURCE[0]}" "$MODE" check26 ;;
   esac
   sleep 4
-  t=$(wait_site2 200) && res "$name: the client reaches SITE2 again (${t}s after the action returned + 4)" || res "$name: SITE2 NOT reached in 200s"
+  t=$(wait_site2 200) && res "$name: the client reaches SITE2 again (${t}s after the action returned + 4)" || {
+    res "$name: SITE2 NOT reached in 200s"
+    echo "--- containers"; docker ps -a --format '{{.Names}}: {{.Status}}'
+    for c in amnezia-awg2 awg-router-net awg-router; do
+      echo "$c: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} err=[{{.State.Error}}] policy={{.HostConfig.RestartPolicy.Name}} restarts={{.RestartCount}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' "$c" 2>&1 | cut -c1-400)"
+    done
+    echo "--- the panel's log"; docker logs --since 6m awg-router 2>&1 | grep -v '"GET \|"POST \|"PUT ' | tail -n 40 | cut -c1-400
+    echo "--- dockerd"; journalctl -u docker --no-pager --since=-6m | grep -i 'amnezia\|error\|fail\|awgr' | tail -n 25 | cut -c1-400
+    ls -la "$DIR/data" | grep -i 'port\|hand\|autostart\|link' ; }
   sleep 12
+  echo "input: policy=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>&1) app-autostart.json=$(cat "$DIR/data/app-autostart.json" 2>/dev/null)"
   python3 "$SRC/audit/poll127/window.py" "$LOGS" "$t0" "$(date +%s.%N)" "$MODE-$name" "$kind" ;;
 
 module)
