@@ -1,0 +1,45 @@
+# Временный стенд этапа 2.1 (1.27.0): внутренняя сеть Docker между входом и маршрутизатором на Docker 24–29.
+name: audit-link
+on:
+  push:
+    branches: [audit-tmp-127-link]
+permissions:
+  contents: read
+jobs:
+  link:
+    strategy:
+      fail-fast: false
+      matrix:
+        docker: ["default", "24.0", "26.1", "27.5", "28.5", "29"]
+        brnf: ["0", "1"]
+        include:
+          - {docker: "default", brnf: "1", ufw: "1"}
+    runs-on: ${{ matrix.docker == 'default' && 'ubuntu-24.04' || 'ubuntu-22.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.docker != 'default'
+        run: |
+          set -e
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu jammy stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+          docker version --format '{{.Server.Version}}'
+      - name: br_netfilter
+        if: matrix.brnf == '1'
+        run: sudo modprobe br_netfilter && sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
+      - name: ufw
+        if: matrix.ufw == '1'
+        run: |
+          sudo ufw default deny incoming; sudo ufw allow 22/tcp; sudo ufw --force enable; sudo ufw status verbose
+          grep DEFAULT_FORWARD_POLICY /etc/default/ufw
+      - name: internal
+        run: sudo MODE=internal bash audit/link/probe.sh
+      - name: plain
+        run: sudo MODE=plain bash audit/link/probe.sh
