@@ -253,6 +253,25 @@ def _docker_lines(wg_iface: str, nets: list[str], dns) -> list[str]:
             f'\t\tiifname "{wg_iface}" ip daddr {{ {ds} }} th dport != 53 {rej}']
 
 
+def link_chains(wg_iface: str, link: dict) -> list[str]:
+    """Режим контейнера (1.27.0): в маршрутизатор с интерфейса связи пропускаются только подсети клиентов (и ICMP
+    самих входов — сообщения о размере пакета); всё прочее с неё — в никуда, раньше любых решений (raw), поэтому каждая
+    строка «iifname <связь>» ниже значит «от клиента». «Напрямую» — подмена адреса клиента на адрес маршрутизатора на его
+    выходе в интернет; позже (srcnat) подмены выходов и адресов (srcnat - 1): соединение берёт первую сделанную. Не в
+    туннели выходов (awgr*: SOCKS5 — свой tun) и не обратно в связь."""
+    w = wg_iface
+    subs = ", ".join(sorted(set(link.get("subnets") or ()))) or "0.0.0.0/32"
+    return [f"""\tchain c_link {{
+\t\ttype filter hook prerouting priority raw; policy accept;
+\t\tiifname "{w}" ip saddr {{ {subs} }} return
+\t\tiifname "{w}" ip saddr {link["net"]} meta l4proto icmp return
+\t\tiifname "{w}" drop
+\t}}""", f"""\tchain c_link_nat {{
+\t\ttype nat hook postrouting priority srcnat; policy accept;
+\t\tiifname "{w}" oifname != "{w}" oifname != "{config.IFACE_PREFIX}*" masquerade
+\t}}"""]
+
+
 def mark_for(num: int) -> int:
     return config.MARK_BASE + num
 
@@ -509,8 +528,14 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
              balance: set[int] | frozenset = frozenset(), dom_filter: bool = False,
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
-             dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None) -> str:
-    """sniff_port — где слушает sniproxy.py (правила по доменам);
+             dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None,
+             link: dict | None = None) -> str:
+    """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
+    маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
+    него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
+    «Напрямую», маршрутизатор сам подменяет адрес отправителя на выходе в интернет (c_link_nat; раньше это делал start.sh
+    контейнера AmneziaWG).
+    sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
     sni_wait — посредника нет, потому что нет панели (правила до туннелей, «до панели», при остановке), у сервера нет
     адреса в туннеле или посредник не смог запуститься (Л1.09): у клиентов с
@@ -777,6 +802,9 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         dns = "\n".join(f'\t\tiifname "{wg_iface}" ip daddr != {dns_to} {p} dport 53 dnat to {dns_to}:53'
                         for p in ("udp", "tcp"))
         out.append(f"\tchain c_dns {{\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n{dns}\n\t}}")
+
+    if link:
+        out += link_chains(wg_iface, link)
 
     post = ["\tchain c_postrouting {",
             "\t\ttype nat hook postrouting priority srcnat - 1; policy accept;"]

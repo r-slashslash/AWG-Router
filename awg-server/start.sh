@@ -1,24 +1,61 @@
 #!/bin/bash
 # Запуск сервера AmneziaWG (по образцу start.sh приложения AmneziaVPN)
-CONF=/opt/amnezia/awg/awg0.conf
+D=${AWGR_AWG_DIR:-/opt/amnezia/awg}       # другая папка — только тесты
+CONF=$D/awg0.conf
 echo "Container startup"
 
 awg-quick down "$CONF" 2>/dev/null
 
-# Правила AWG Router до подъёма сервера: панель узнаёт о перезапуске контейнера не сразу, а в новой сети
-# контейнера её правил нет — клиенты эти секунды шли бы мимо выходов напрямую. Файл пишет панель (те же
-# правила, что остаются при её остановке); через секунды она заменит их своими.
-HOLD=/opt/amnezia/awg/awgr-hold-awg0.nft
-if [ -f "$HOLD" ] && command -v nft >/dev/null 2>&1; then
-  nft -f "$HOLD" || echo "AWG Router rules were not applied"
-fi
-# IPv6 клиентов — отдельной командой: без IPv6 в ядре эта таблица не встанет, а правила выше — должны
-HOLD6=/opt/amnezia/awg/awgr-hold6-awg0.nft
-if [ -f "$HOLD6" ] && command -v nft >/dev/null 2>&1; then
-  nft -f "$HOLD6" 2>/dev/null || echo "AWG Router IPv6 rules were not applied"
+# 1.27.0, режим контейнера: этот контейнер — вход, а правила, выходы и DNS — у маршрутизатора (app/routernet.py). До
+# сервера — страж (файл пишет панель): трафик клиентов только на адрес готовности маршрутизатора, IPv6 клиентов — отказ.
+# Нет связи или страж не встал — пересылка от клиентов закрыта: трафику некуда идти (не мимо маршрутизатора). Свои NAT и
+# правила «до панели» входу не нужны. Файла нет (панель удалена, или она ещё до 1.27.0) — как раньше, ниже.
+GUARD=$D/awgr-guard-awg0.nft
+if [ -f "$GUARD" ] && command -v nft >/dev/null 2>&1; then
+  hdr=$(head -n 1 "$GUARD")
+  val() { printf '%s\n' "$hdr" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+  IN=$(val input); READY=$(val ready); SUB=$(val subnet); RT=$(val table); IFC=$(val iface)
+  IFC=${IFC:-awg0}
+  LINK=$(ip -o -4 addr 2>/dev/null | awk -v ip="$IN" '{split($4, a, "/"); if (a[1] == ip) {print $2; exit}}')
+  if [ -z "$LINK" ] || ! sed "s/@LINK@/$LINK/g" "$GUARD" | nft -f -; then
+    echo "AWG Router guard: no link to the router — clients wait for it"
+    nft -f - <<NFT
+table ip awgr_guard
+delete table ip awgr_guard
+table ip awgr_guard {
+	chain g_forward {
+		type filter hook forward priority filter - 2; policy accept;
+		iifname "$IFC" reject with icmp type admin-prohibited
+	}
+}
+NFT
+  fi
+  GUARD6=$D/awgr-guard6-awg0.nft
+  [ -f "$GUARD6" ] && { nft -f "$GUARD6" 2>/dev/null || echo "AWG Router guard: IPv6 rules were not applied"; }
+  if [ -n "$LINK" ] && [ -n "$SUB" ] && [ -n "$RT" ] && [ -n "$READY" ]; then
+    ip rule del pref "$RT" 2>/dev/null
+    ip route replace default via "$READY" dev "$LINK" onlink table "$RT"
+    ip rule add pref "$RT" from "$SUB" iif "$IFC" lookup "$RT"
+  fi
+  GUARDED=1
+else
+  # Правила AWG Router до подъёма сервера: панель узнаёт о перезапуске контейнера не сразу, а в новой сети
+  # контейнера её правил нет — клиенты эти секунды шли бы мимо выходов напрямую. Файл пишет панель (те же
+  # правила, что остаются при её остановке); через секунды она заменит их своими.
+  HOLD=$D/awgr-hold-awg0.nft
+  if [ -f "$HOLD" ] && command -v nft >/dev/null 2>&1; then
+    nft -f "$HOLD" || echo "AWG Router rules were not applied"
+  fi
+  # IPv6 клиентов — отдельной командой: без IPv6 в ядре эта таблица не встанет, а правила выше — должны
+  HOLD6=$D/awgr-hold6-awg0.nft
+  if [ -f "$HOLD6" ] && command -v nft >/dev/null 2>&1; then
+    nft -f "$HOLD6" 2>/dev/null || echo "AWG Router IPv6 rules were not applied"
+  fi
 fi
 
 [ -f "$CONF" ] && awg-quick up "$CONF"
+# вход со стражем: подмена адреса и пересылка — у маршрутизатора
+[ "${GUARDED:-0}" = 1 ] && exec tail -f /dev/null
 
 # подсеть клиентов — из Address в конфиге (например 10.8.1.0/24)
 SUBNET=$(awk -F' *= *' '/^Address/ {print $2; exit}' "$CONF" | cut -d, -f1)

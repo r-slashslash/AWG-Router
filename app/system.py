@@ -27,7 +27,7 @@ import subprocess
 import time
 import urllib.parse
 
-from . import awgserver, config, nftgen
+from . import awgserver, config, nftgen, routernet
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.system")
@@ -262,6 +262,12 @@ class Target:
         return self.name
 
     @property
+    def server(self) -> "Target":
+        """Сервер AmneziaWG этой цели. Цель — «сеть маршрутизации»: в ней правила, выходы, DNS, очереди, учёт. На хосте и в
+        демо это одно и то же; в режиме контейнера (1.27.0) — маршрутизатор, а сервер — его вход (RouterTarget.server)."""
+        return self
+
+    @property
     def key(self) -> str:
         return f"{self.kind}:{self.name}:{self.pid}:{self.started}"
 
@@ -386,9 +392,12 @@ class ContainerTarget(Target):
         останавливают → Вернуть всё напрямую») — тоже: их запуск панелью идёт через ворота порта (_docker, У7).
         Читается, пока контейнер работает, и запоминается (после stop файлов не прочитать)."""
         if self._own is None:
+            start = self.read_file("/opt/amnezia/start.sh") or ""
+            # с 1.27.0 свой контейнер ставит до сервера стража (файл стража рядом с конфигом), правила — у маршрутизатора
+            guard = os.path.join(self.dir, routernet.GUARD_NAME.format(iface=self.iface))
             hold = os.path.join(self.dir, HOLD_NAME.format(iface=self.iface))
-            self._own = "awgr-hold" in (self.read_file("/opt/amnezia/start.sh") or "") \
-                and self.read_file(hold) is not None
+            self._own = ("awgr-guard" in start and self.read_file(guard) is not None) or \
+                ("awgr-hold" in start and self.read_file(hold) is not None)
         return self._own
 
     def _docker(self, action: str) -> None:
@@ -485,6 +494,40 @@ class HostTarget(Target):
             self.native(["systemctl", "start", unit], timeout=60)
         else:
             self.native(["awg-quick", "up", self.iface], timeout=60)
+
+
+class RouterTarget(Target):
+    """Режим контейнера с 1.27.0: сеть маршрутизации — контейнер config.ROUTER_NAME (routernet.py). Правила, выходы, DNS
+    на сервере, посредник, очереди, учёт, сети исходящих адресов ставятся в его сеть (ns, как раньше в контейнер
+    AmneziaWG); сервер — вход (server): клиенты, конфиг, перезапуск, смена порта. iface — интерфейс связи: всё, что
+    приходит с него, — трафик клиентов (маршрутизатор пропускает с него только подсети клиентов, nftgen.link_guard).
+    key — маршрутизатора: перезапуск входа — не новая сеть правил (у входа — свой ключ, server.key)."""
+    kind = "router"
+
+    def __init__(self, name: str, pid: int, iface: str, started: str, server: Target, link: dict):
+        super().__init__(name, pid, iface, f"{routernet.ROUTER_DIR}/router", started)
+        self._server = server
+        self.link = link                 # routernet.layout + вид сети
+        self.exists = server.exists
+
+    @property
+    def server(self) -> Target:
+        return self._server
+
+    def native(self, cmd, **kw):
+        return run(["nsenter", "-t", str(self.pid), "-m", "-n", "--"] + cmd, **kw)
+
+    def client_net(self) -> str | None:
+        """Подсеть клиентов сервера (Address его конфига) — маршрут к ней через адрес входа."""
+        sc = awgserver.parse(self._server.read_file(self._server.conf_path) or "")
+        net = sc.network
+        return str(net.network) if net else None
+
+
+def server_of(t):
+    """Сервер AmneziaWG цели (Target.server); у подделок тестов без него — сама цель (DEVELOPMENT.md, «Moving code»)."""
+    s = t.server if isinstance(t, Target) else None
+    return s if isinstance(s, Target) else t
 
 
 # ============================================================= поиск цели
@@ -1202,10 +1245,37 @@ def discover() -> Target:
         name = find_amnezia_container() or recover_renamed()
         if name:
             _port_mark_done(name)
-            return _container_target(name)
+            srv = _container_target(name)
+            # режим контейнера (1.27.0): сеть правил — маршрутизатор, контейнер AmneziaWG — его вход
+            return router_target(srv) if isinstance(srv, ContainerTarget) else srv
         if mode == "container":
             raise SysError(Msg("sys.no_container"))
     return HostTarget(config.AWG_IFACE or "awg0")
+
+
+def router_target(srv: ContainerTarget) -> RouterTarget:
+    """Режим контейнера (1.27.0): сеть связи и маршрутизатор (нет — создать, стоит — запустить), вход — к связи с
+    постоянным адресом. Сеть правил — маршрутизатор; сервер — srv."""
+    lay = routernet.ensure_link(busy=[n for n in [_client_net(srv)] if n])
+    info = routernet.ensure_router(lay)
+    routernet.connect(srv.name, lay["awg"])
+    st = info.get("State") or {}
+    if not st.get("Running") or not st.get("Pid"):
+        raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
+    pid = int(st["Pid"])
+    p = run(["nsenter", "-t", str(pid), "-n", "--", "ip", "-j", "-4", "addr"], check=False, timeout=10)
+    iface = routernet.iface_of(p.stdout, lay["router"])
+    if not iface:
+        raise SysError(Msg("sys.router_no_link", name=config.ROUTER_NAME, ip=lay["router"]))
+    return RouterTarget(config.ROUTER_NAME, pid, iface, st.get("StartedAt", ""), srv, lay)
+
+
+def _client_net(srv: Target) -> str | None:
+    try:
+        net = awgserver.parse(srv.read_file(srv.conf_path) or "").network
+        return str(net.network) if net else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ============================================================ сервер на хосте

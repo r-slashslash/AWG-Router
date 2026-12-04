@@ -429,7 +429,7 @@ class RoutesMixin:
         return ups
 
     def build_ruleset(self, t: system.Target, st: dict, sniff_port: int | None = None, quic: bool = False,
-                      hold: bool = False, sni_wait: bool = False) -> str:
+                      hold: bool = False, sni_wait: bool = False, iface: str | None = None) -> str:
         """quic — первые пакеты QUIC клиентов с правилами по доменам в очередь sniproxy.py (если
         ядро это умеет — иначе QUIC у них блокируется, как раньше). hold — как будто ни одного туннеля
         ещё нет (правила «до панели», _save_hold): трафик на выходы — в блок, «напрямую» — напрямую. Правила «до
@@ -443,7 +443,9 @@ class RoutesMixin:
         used = {lid for p in [gp, *cps.values()] for l, _ in p["rules"] for lid in l}
         lst = {lid: self._cidrs(lid) for lid in used}
         wide = self.dom_wide(st)            # каждый раз, и без посредника: следит за галочкой и правилами (З10)
-        return nftgen.generate(t.iface, lst, [] if hold else self._up_list(st), gp, cps, sniff_port,
+        # iface — для файла «до панели» маршрутизатора: имя интерфейса связи подставляет его router.sh (routernet.LINK_TOKEN)
+        return nftgen.generate(t.iface if iface is None else iface, lst, [] if hold else self._up_list(st), gp, cps,
+                               sniff_port,
                                frozenset() if hold else self.sticky_nums(),
                                dom_filter=sniff_port is not None and self.dom_filter_on(st) and not wide, quic=quic,
                                strict=sniff_port is None and self.strict(st), slots=self._sniff_slots, labels=labels,
@@ -451,7 +453,15 @@ class RoutesMixin:
                                # правила «до панели» — без путей адресов: после перезагрузки их ip rule ещё нет
                                addrs=None if hold else (getattr(self, "_addr_live", None) or {}),
                                dns_to=self.dns_redirect(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
-                               docker=self.docker_block(t, st))
+                               docker=self.docker_block(t, st), link=self.link_info(t))
+
+    @staticmethod
+    def link_info(t: system.Target) -> dict | None:
+        """Режим контейнера (1.27.0): подсети клиентов и сеть связи маршрутизатора для nftgen (c_link, c_link_nat)."""
+        if getattr(t, "kind", None) != "router":
+            return None
+        net = t.client_net()
+        return {"subnets": [net] if net else [], "net": t.link["subnet"]}
 
     DOCKER_NETS_EVERY = 60          # с: сети Docker сервера перечитываются не чаще
 
@@ -500,6 +510,8 @@ class RoutesMixin:
         dnsproxy.py сейчас не работает (панель перезапускается): имена тогда не разрешаются, но и мимо не уходят."""
         if not st["settings"].get("panel_dns"):
             return None
+        if getattr(t, "kind", None) == "router":
+            return t.link["router"]         # DNS на сервере слушает адрес маршрутизатора в сети связи (1.27.0)
         try:
             la = self.tunnel_addr(t)
         except Exception:  # noqa: BLE001 — интерфейса ещё нет (сервер поднимается)

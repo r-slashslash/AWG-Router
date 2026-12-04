@@ -76,6 +76,11 @@ class SniMixin:
         """Адрес сервера в туннеле (на нём слушает sniproxy.py) и подсеть клиентов."""
         if config.DRY_RUN:
             return "10.8.1.1", "10.8.1.0/24"
+        if getattr(t, "kind", None) == "router":
+            # режим контейнера (1.27.0): посредник и DNS на сервере слушают адрес маршрутизатора в сети связи; подсеть
+            # клиентов — из конфига сервера (входа). Сервер без подсети — негде слушать (как «у интерфейса нет адреса»)
+            net = t.client_net()
+            return (t.link["router"], net) if net else None
         p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", t.iface], check=False)
         try:
             for x in json.loads(p.stdout or "[]"):

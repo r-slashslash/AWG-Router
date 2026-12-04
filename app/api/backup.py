@@ -46,7 +46,7 @@ def get_backup_encrypted(req):
 def make_backup() -> dict:
     st = store.snapshot(texts=True)          # тексты ручных списков — в самой копии, как до 1.21.0
     srv = None
-    t = engine.target
+    t = users.server_of(engine.target)       # сервер AmneziaWG (в режиме контейнера — вход, 1.27.0)
     if t and t.exists:
         files = {}
         with engine.lock:
@@ -403,7 +403,7 @@ def restore_backup(req):
         bad("err.backup_format")
     new = clean_backup_state(b["state"])
     srv = b.get("server") if body.get("server") else None
-    t = engine.target
+    t = users.server_of(engine.target)       # сервер AmneziaWG (в режиме контейнера — вход, 1.27.0)
     sc = None
     srv_files: dict[str, str] = {}
     if srv:

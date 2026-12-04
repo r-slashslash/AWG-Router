@@ -503,7 +503,7 @@ class AddrsMixin:
             self._sync_addr_routes(t, slots, {}, add_only=False)
             return
         infra: dict[int, dict] = {}
-        if t.kind == "container":
+        if t.kind in ("container", "router"):
             for k, n in self._sync_addr_nets(t, st).items():
                 infra[k] = {"ip": n["ip"], "dev": n["dev"], "gw": n["gw"], "nat": "masq"}
         else:
@@ -609,7 +609,7 @@ class AddrsMixin:
         сам ставит правило подмены адреса отправителя), подключается без перезапуска контейнера. Подключение сменило
         маршрут по умолчанию контейнера (Docker выбрал нашу сеть основной) — отключить, адрес «не работает»: иначе всё
         «Напрямую» молча пошло бы с этого адреса. Ненужные сети панели отключаются и удаляются."""
-        if t.kind != "container" or config.DRY_RUN or not os.path.exists(config.DOCKER_SOCK):
+        if t.kind not in ("container", "router") or config.DRY_RUN or not os.path.exists(config.DOCKER_SOCK):
             return {}
         slots = {ip: k for ip, k in self.addr_slots(st).items() if self.addr_state(ip) != "bad"}
         key = (t.key, tuple(sorted(slots.items())))

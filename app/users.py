@@ -90,6 +90,11 @@ _HOSTNAME = re.compile(r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-
 
 
 # ---- клиентские настройки сервера: одна проверка для формы «Сервер» (update_server) и для резервной копии
+def server_of(t):
+    """Сервер AmneziaWG цели: в режиме контейнера (1.27.0) цель — маршрутизатор, а сервер — его вход (Target.server)."""
+    return system.server_of(t)
+
+
 def check_flag(v) -> bool:
     """Галочка: только true/false ("no" строкой включила бы настройку)."""
     if not isinstance(v, bool):
@@ -208,13 +213,15 @@ class ServerManager:
 
     # --------------------------------------------------------------- чтение
     def _target(self) -> system.Target:
+        """Сервер AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор: Target.server)."""
         t = self.e.target
         if not t or not t.exists:
             raise UserError(Msg("srv.no_server"))
-        return t
+        return server_of(t)
 
     def load(self, t: system.Target, names: bool = True) -> tuple[ServerConf, list[dict]]:
         """names=False — без clientsTable (личные настройки клиентов, когда имена прочитать не удалось, Л10.07)."""
+        t = server_of(t)
         text = t.read_file(t.conf_path)
         if text is None:
             raise UserError(Msg("srv.no_server"))
@@ -276,7 +283,7 @@ class ServerManager:
         sc, rows = self.load(t, names)
         names = {r["clientId"]: r.get("userData") or {} for r in rows}
         try:
-            live = t.dump()
+            live = server_of(t).dump()
         except Exception as e:  # noqa: BLE001
             log.warning("%s", e)
             live = {}
@@ -296,6 +303,7 @@ class ServerManager:
     def _write(self, t: system.Target, sc: ServerConf, rows: list[dict] | None = None,
                restart: bool = False, port: tuple[int, int] | None = None) -> None:
         """port — (прежний, новый) при смене порта: контейнер для него пересоздаётся (Target.change_port)."""
+        t = server_of(t)
         old_conf = t.read_file(t.conf_path)
         old_rows = t.read_file(t.clients_table_path) if rows is not None else None
         if rows is not None and awgserver.clients_table_odd(old_rows):
@@ -512,6 +520,7 @@ class ServerManager:
         t = self.e.target
         if not t:
             return {"exists": False}
+        t = server_of(t)
         if not t.exists:
             return {"exists": False, "kind": t.kind, "can_init": t.kind == "host"}
         sc, _ = self.load(t)
@@ -574,6 +583,7 @@ class ServerManager:
         """Можно ли менять подсеть: NAT контейнера должен брать её из Address конфига при
         запуске (наш start.sh). У контейнера AmneziaVPN подсеть вписана в start.sh при
         установке — после смены клиенты остались бы без интернета."""
+        t = server_of(t)
         if t.kind != "container" or config.DRY_RUN:
             return True
         return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")

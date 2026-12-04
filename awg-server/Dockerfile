@@ -36,14 +36,17 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 LABEL maintainer="AWG Router" \
       org.opencontainers.image.source="https://github.com/r-slashslash/AWG-Router"
 # iproute2 — awg-quick (ip link … type amneziawg, маршруты), iptables — NAT клиентов в start.sh, nftables — правила
-# панели «до её запуска», kmod — загрузка модуля ядра из смонтированного /lib/modules
-RUN apk add --no-cache bash dumb-init iproute2 iptables nftables kmod
+# панели «до её запуска», kmod — загрузка модуля ядра из смонтированного /lib/modules, iputils-arping — маршрутизатор
+# объявляет входам свой адрес готовности (router.sh)
+RUN apk add --no-cache bash dumb-init iproute2 iptables nftables kmod iputils-arping
 COPY --from=awg-go /out/amneziawg-go /usr/bin/amneziawg-go
 COPY --from=awg-tools /out/awg /usr/bin/awg
 COPY --from=awg-tools /out/awg-quick /usr/bin/awg-quick
 RUN mkdir -p /opt/amnezia/awg
 COPY start.sh /opt/amnezia/start.sh
-RUN chmod a+x /opt/amnezia/start.sh
+# тот же образ — маршрутизатор режима контейнера (1.27.0): свой скрипт запуска (app/routernet.py)
+COPY router.sh /opt/amnezia/router.sh
+RUN chmod a+x /opt/amnezia/start.sh /opt/amnezia/router.sh
 
 ENTRYPOINT [ "dumb-init", "/opt/amnezia/start.sh" ]
 CMD [ "" ]

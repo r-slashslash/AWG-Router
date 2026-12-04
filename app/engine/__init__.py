@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, system
+from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, routernet, system
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
@@ -195,7 +195,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         шли бы мимо выходов напрямую. Первые правила этот проход ставит до запуска туннелей (_hold_rules)."""
         def on_start(name: str) -> None:
             t = self.target
-            if (t is not None and t.kind == "container" and name == t.name) or name.startswith("amnezia-awg"):
+            names = {t.name, system.server_of(t).name, config.ROUTER_NAME} if t is not None and t.kind != "host" else set()
+            if name in names or name.startswith("amnezia-awg"):
                 self.wake.set()
             self.docker_started()           # сети Docker сервера (Т8)
         pause = 5
@@ -525,12 +526,18 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # в новой сети сервера правил панели нет: ставим их сразу, как только известны клиенты
                 # (их личные правила), — до учёта трафика, лимитов и запуска туннелей. Сервер в контейнере
                 # приложения AmneziaVPN сам их не ставит, и всё это время клиенты шли бы мимо выходов
-                self._hold_rules(t, st)
-                system.gate_open()          # контейнер приложения запущен панелью: правила в его сети — клиентов пустить (О1)
+                if self._hold_rules(t, st):
+                    self._router_ready(t)   # режим контейнера: адрес готовности — только после правил (routernet)
                 try:
                     self._sync_v6(t)        # IPv6 клиентов — сразу, а не в конце прохода (П11 полной проверки 1.25.0)
                 except Exception:  # noqa: BLE001
                     log.exception("ipv6 table")
+            # страж во входе (режим контейнера): вход перезапущен — стража заново; ворота порта контейнера, поставленного
+            # не панелью, — открыть только после него (О1). На хосте и в демо — только ворота (правила уже стоят)
+            try:
+                self._sync_guard(t, st)
+            except Exception:  # noqa: BLE001
+                log.exception("guard of the input")
             if self._labels_key != t.key:            # другое ядро (новая цель) — проверить заново
                 self._labels_key, self._qlab_key, self._rlim_key, self._rlim_ok = t.key, None, None, None
                 self._labels = True if config.DRY_RUN else None
@@ -670,6 +677,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._host_nat_back(t)
             self._pol_memo = None
             self._save_hold(t, st)
+            try:
+                self._router_ready(t)           # правила панели стоят — маршруты к клиентам и адрес готовности (1.27.0)
+            except Exception:  # noqa: BLE001
+                log.exception("router ready")
             self._app_autostart(t, st)
             self._sync_rules(t)
             try:
@@ -744,6 +755,12 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 t.ns(["nft", "delete", "table", "ip", nftgen.ACCT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
                 t.ns(["nft", "delete", "table", "ip6", "awgr6"], check=False)      # server.V6_TABLE
+                if t.kind == "router" and not config.DRY_RUN:
+                    # маршрутизатор без правил панели: «Вернуть всё напрямую» — подмена адреса клиентов на выходе в интернет
+                    p6 = os.path.join(RUN_DIR, "ruleset-restore.nft")
+                    with open(p6, "w") as f:
+                        f.write(routernet.restore_ruleset(t.iface))
+                    t.ns(["nft", "-f", p6], check=False, timeout=30)
                 self._v6_key = None
                 self._input_rule(t, "del")
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])

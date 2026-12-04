@@ -42,6 +42,14 @@ AWG_IFACE = os.environ.get("AWG_IFACE", "").strip()
 
 DOCKER_SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
 
+# Режим контейнера с 1.27.0 (вариант Б, этап 2.1): всё, что решает, куда идёт трафик клиентов (правила, выходы, DNS на
+# сервере, посредник, очереди скорости, учёт, сети исходящих адресов), — в своём контейнере-маршрутизаторе; контейнер
+# AmneziaWG — вход: сервер, его порт и страж. Связь — внутренняя сеть Docker вида macvlan (routernet.py).
+ROUTER_NAME = os.environ.get("AWGR_ROUTER_NAME", "awg-router-net").strip() or "awg-router-net"
+# образ маршрутизатора — образ сервера AmneziaWG (в нём nft, ip, iptables и свой скрипт запуска router.sh)
+ROUTER_IMAGE = os.environ.get("AWGR_ROUTER_IMAGE", "amnezia-awg2").strip() or "amnezia-awg2"
+LINK_NAME = os.environ.get("AWGR_LINK_NAME", "awgr-link").strip() or "awgr-link"
+
 # userspace (amneziawg-go, по умолчанию) или kernel (модуль amneziawg на хосте)
 # туннели к выходам: auto — тем же, чем сервер (модуль ядра или amneziawg-go); go / kernel — принудительно
 EXIT_ENGINE = os.environ.get("EXIT_ENGINE", "auto").strip().lower()

@@ -76,7 +76,7 @@ class TunnelsMixin:
 
     def _speed_sample(self, s: dict, t, now: float) -> None:
         try:
-            live = t.dump()
+            live = system.server_of(t).dump()          # клиенты — на сервере (в режиме контейнера — во входе, 1.27.0)
         except Exception:  # noqa: BLE001  — сервер перезапускается или не отвечает: скорость подождёт
             live = None
         with _speed_lock:
@@ -257,7 +257,8 @@ class TunnelsMixin:
         if not old:
             self.module_warn = None
             return
-        if not AWG31_KEYS.search(t.read_file(t.conf_path) or ""):
+        srv = system.server_of(t)                   # конфиг сервера — у входа (1.27.0), не у маршрутизатора
+        if not AWG31_KEYS.search(srv.read_file(srv.conf_path) or ""):
             self.module_warn = None
             return
         self.module_warn = m["version"] or "?"

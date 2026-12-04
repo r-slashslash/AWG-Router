@@ -1,0 +1,281 @@
+"""Маршрутизатор режима контейнера (1.27.0, вариант Б, этап 2.1).
+
+Всё, что решает, куда идёт трафик клиентов, живёт в своём контейнере `config.ROUTER_NAME` (awg-router-net): правила
+панели, выходы, DNS на сервере, посредник правил по доменам, очереди скорости, учёт, сети исходящих адресов. Контейнер
+AmneziaWG (свой или поставленный не панелью) — вход: сервер, его порт и страж (своя маленькая таблица nft): трафик
+клиентов — только маршрутизатору.
+
+Связь — внутренняя сеть Docker `config.LINK_NAME` вида **macvlan** (Internal, родитель — пустой интерфейс, который делает
+сам Docker): обычный «мост» Docker трафик клиентов с чужими адресами отправителя не пропускает на Docker 24 и 26 и везде,
+где загружен br_netfilter; «мост» без пометки «внутренний» Docker делает главной дорогой маршрутизатора (шлюз выбирается
+по имени сети) и не пропускает на 28.5 и 29 с br_netfilter. macvlan прошла все 12 сочетаний (Docker 24.0–29.10,
+br_netfilter есть и нет, ufw; стенд audit-tmp-127-link, прогон 47296825513), выхода наружу у неё нет вовсе.
+
+Адреса в сети связи — постоянные (`layout`): шлюз (Docker держит его за собой), маршрутизатор, вход AmneziaWG, вход
+WireGuard (этап 2.2) и **адрес готовности**: вход отдаёт трафик клиентов только на него, а маршрутизатор ставит его себе
+только после своих правил (`router.sh`, панель — после удачного применения). Внутри контейнера настройки ядра только для
+чтения (стенд: на всех версиях), поэтому «включить пересылку после правил» скрипт маршрутизатора не может — адрес
+готовности делает то же самое: нет правил — нет адреса — трафику некуда идти. Docker его не отдаст никому
+(AuxiliaryAddresses при создании сети)."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import urllib.parse
+
+from . import config
+from .i18n import Msg
+
+log = logging.getLogger("awgr.routernet")
+
+# папка маршрутизатора внутри его контейнера (том Docker ROUTER_VOLUME): файлы «до панели», маршруты к клиентам
+ROUTER_DIR = "/opt/awgr"
+ROUTER_VOLUME = "awgr-router"
+ROUTER_HOLD = f"{ROUTER_DIR}/awgr-hold.nft"
+ROUTER_HOLD6 = f"{ROUTER_DIR}/awgr-hold6.nft"
+ROUTER_ROUTES = f"{ROUTER_DIR}/routes"
+# имя интерфейса связи в файлах, которые применяет сам контейнер (router.sh, start.sh входа): Docker даёт интерфейсам
+# имена eth0… по порядку подключения, и после перезапуска они меняются местами (П34) — скрипт подставляет настоящее
+LINK_TOKEN = "@LINK@"
+# страж входа: файл рядом с конфигом сервера (свой контейнер применяет его в start.sh до awg-quick up)
+GUARD_NAME = "awgr-guard-{iface}.nft"
+GUARD6_NAME = "awgr-guard6-{iface}.nft"
+GUARD_TABLE = "awgr_guard"
+GUARD_RT = 7000                 # таблица и приоритет ip rule стража во входе: «от клиентов — на адрес готовности»
+# подсети связи: первая свободная. /28: шлюз, маршрутизатор, вход AmneziaWG, вход WireGuard, будущие входы, готовность
+LINK_CANDIDATES = ("10.255.255.240/28", "10.255.254.240/28", "10.255.253.240/28", "172.31.255.240/28",
+                   "192.168.255.240/28")
+
+
+def layout(subnet: str) -> dict:
+    """Постоянные адреса в сети связи по её подсети /28."""
+    net = ipaddress.ip_network(subnet, strict=False)
+    if net.version != 4 or net.prefixlen > 28:
+        raise ValueError(f"link subnet {subnet}: an IPv4 /28 or larger is needed")
+    a = net.network_address
+    return {"subnet": str(net), "prefix": net.prefixlen, "gateway": str(a + 1), "router": str(a + 2),
+            "awg": str(a + 3), "wg": str(a + 4), "ready": str(a + 14)}
+
+
+def pick_subnet(busy) -> str:
+    """Первая подсеть связи, которая ни с чем не пересекается (подсети клиентов, сети Docker и интерфейсов хоста)."""
+    nets = []
+    for b in busy:
+        try:
+            nets.append(ipaddress.ip_network(str(b), strict=False))
+        except ValueError:
+            continue
+    for c in LINK_CANDIDATES:
+        n = ipaddress.ip_network(c)
+        if not any(n.version == b.version and n.overlaps(b) for b in nets):
+            return c
+    raise RuntimeError("no free subnet for the link network")
+
+
+def link_from_info(info: dict) -> dict | None:
+    """Сеть связи по ответу Docker (`GET /networks/<имя>`): адреса, вид сети. Не та сеть — None."""
+    if not info:
+        return None
+    for c in ((info.get("IPAM") or {}).get("Config") or []):
+        try:
+            lay = layout(str(c.get("Subnet") or ""))
+        except ValueError:
+            continue
+        aux = c.get("AuxiliaryAddresses") or {}
+        if aux.get("ready") and aux["ready"] != lay["ready"]:
+            continue
+        return {**lay, "driver": info.get("Driver") or "", "internal": bool(info.get("Internal")),
+                "id": info.get("Id") or ""}
+    return None
+
+
+def create_body(subnet: str) -> dict:
+    """Тело `POST /networks/create` сети связи: macvlan, внутренняя (без шлюза наружу), адрес готовности зарезервирован."""
+    lay = layout(subnet)
+    return {"Name": config.LINK_NAME, "Driver": "macvlan", "Internal": True, "CheckDuplicate": True,
+            "IPAM": {"Driver": "default", "Config": [{"Subnet": lay["subnet"], "Gateway": lay["gateway"],
+                                                       "AuxiliaryAddresses": {"ready": lay["ready"]}}]},
+            "Labels": {"awg-router": "link"}}
+
+
+def router_body(image: str, lay: dict) -> dict:
+    """Тело `POST /containers/create` маршрутизатора. Сеть bridge — его дорога в интернет («Напрямую»); связь
+    подключается после создания с постоянным адресом. NET_ADMIN — свои правила, маршруты и адрес готовности. Пересылка и
+    мягкая проверка обратного пути — настройками Docker при создании (внутри контейнера они только для чтения): адрес
+    готовности, а не выключенная пересылка, держит трафик до правил."""
+    return {
+        "Image": image,
+        "Entrypoint": ["dumb-init", "/opt/amnezia/router.sh"], "Cmd": [],
+        "Env": [f"AWGR_LINK_IP={lay['router']}", f"AWGR_READY_IP={lay['ready']}", f"AWGR_LINK_PREFIX={lay['prefix']}"],
+        "Labels": {"awg-router": "router"},
+        "HostConfig": {
+            "RestartPolicy": {"Name": "always"}, "CapAdd": ["NET_ADMIN"], "LogConfig": {"Type": "none"},
+            "Sysctls": {"net.ipv4.ip_forward": "1", "net.ipv4.conf.all.src_valid_mark": "1",
+                        "net.ipv4.conf.all.rp_filter": "2", "net.ipv4.conf.default.rp_filter": "2"},
+            "Mounts": [{"Type": "volume", "Source": ROUTER_VOLUME, "Target": ROUTER_DIR}],
+            "NetworkMode": "bridge",
+        },
+    }
+
+
+def connect_body(name: str, ip: str) -> dict:
+    return {"Container": name, "EndpointConfig": {"IPAMConfig": {"IPv4Address": ip}}}
+
+
+def link_ip_of(info: dict) -> str | None:
+    """Адрес контейнера в сети связи по `docker inspect`: None — не подключён."""
+    nw = ((info.get("NetworkSettings") or {}).get("Networks") or {}).get(config.LINK_NAME)
+    if not nw:
+        return None
+    return (nw.get("IPAMConfig") or {}).get("IPv4Address") or nw.get("IPAddress") or None
+
+
+def iface_of(addr_json: str, ip: str) -> str | None:
+    """Имя интерфейса с адресом ip по выводу `ip -j -4 addr` в сети контейнера (имена eth* меняются, П34)."""
+    try:
+        for x in json.loads(addr_json or "[]"):
+            for a in x.get("addr_info") or []:
+                if a.get("family") == "inet" and a.get("local") == ip:
+                    return x.get("ifname")
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+# --------------------------------------------------------------------------------- Docker
+def ensure_link(busy=()) -> dict:
+    """Сеть связи: есть — её адреса; нет — создать (подсеть — первая свободная). Docker отказал в macvlan (модуль ядра хоста
+    недоступен: OpenVZ, LXC) — SysError; запасной способ (пара виртуальных карт от панели) — этап 2.1, часть 1б."""
+    from . import system
+    q = urllib.parse.quote(config.LINK_NAME)
+    try:
+        info = system.docker_get(f"/networks/{q}")
+    except system.SysError:
+        info = None
+    lay = link_from_info(info or {})
+    if lay:
+        return lay
+    if info:
+        raise system.SysError(Msg("sys.link_foreign", name=config.LINK_NAME))
+    try:
+        nets, _ = system.docker_nets()
+    except Exception:  # noqa: BLE001
+        nets = []
+    subnet = pick_subnet(list(busy) + list(nets))
+    system.docker_api("POST", "/networks/create", body=create_body(subnet))
+    log.info("link network %s created: %s", config.LINK_NAME, subnet)
+    return link_from_info(system.docker_get(f"/networks/{q}") or {}) or layout(subnet)
+
+
+def ensure_router(lay: dict, image: str | None = None) -> dict:
+    """Контейнер маршрутизатора: нет — создать и запустить; стоит — запустить; не подключён к связи — подключить.
+    → его `docker inspect`."""
+    from . import system
+    name = urllib.parse.quote(config.ROUTER_NAME)
+    info = system.docker_get(f"/containers/{name}/json")
+    if not info:
+        img = image or config.ROUTER_IMAGE
+        if not system.docker_get(f"/images/{urllib.parse.quote(img)}/json"):
+            raise system.SysError(Msg("sys.router_no_image", image=img))
+        system.docker_api("POST", f"/containers/create?name={name}", body=router_body(img, lay), timeout=60)
+        info = system.docker_get(f"/containers/{name}/json") or {}
+        log.info("router container %s created", config.ROUTER_NAME)
+    if link_ip_of(info) != lay["router"]:
+        connect(config.ROUTER_NAME, lay["router"], info)
+    if not (info.get("State") or {}).get("Running"):
+        system.docker_api("POST", f"/containers/{name}/start", timeout=60)
+    return system.docker_get(f"/containers/{name}/json") or {}
+
+
+def connect(name: str, ip: str, info: dict | None = None) -> None:
+    """Подключить контейнер к связи с постоянным адресом (подключён с другим — переподключить). Docker помнит это
+    подключение и сам восстанавливает его при каждом запуске контейнера — после перезагрузки связь есть и без панели."""
+    from . import system
+    if info is None:
+        info = system.docker_get(f"/containers/{urllib.parse.quote(name)}/json") or {}
+    cur = link_ip_of(info)
+    if cur == ip:
+        return
+    q = urllib.parse.quote(config.LINK_NAME)
+    if cur:
+        system.docker_api("POST", f"/networks/{q}/disconnect", body={"Container": name, "Force": True})
+    system.docker_api("POST", f"/networks/{q}/connect", body=connect_body(name, ip))
+
+
+# --------------------------------------------------------------------------------- страж входа
+def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None = None,
+                  direct_dns=(), link: str = LINK_TOKEN) -> str:
+    """Страж входа: маленькая неизменная защита в сети контейнера AmneziaWG. Трафик клиентов (с интерфейса сервера) —
+    только в связь и только на адрес готовности маршрутизатора (`rt ip nexthop`): нет маршрутизатора или его правил —
+    трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
+    приложение, а маршрутизатор не в его сети). dns_to — «DNS на сервере» включён: запросы клиентов к любому адресу на
+    порт 53 — в DNS на сервере в маршрутизаторе. Из связи — только ответы клиентам. Своя подмена адреса отправителя на
+    «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
+    входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh)."""
+    w, ready = server_iface, lay["ready"]
+    fwd = [f'\t\tiifname "{w}" oifname "{link}" rt ip nexthop {ready} accept']
+    if direct_dns:
+        ds = ", ".join(sorted(set(direct_dns)))
+        fwd.append(f'\t\tiifname "{w}" ip daddr {{ {ds} }} meta l4proto {{ tcp, udp }} th dport 53 accept')
+    fwd += [f'\t\tiifname "{w}" reject with icmp type admin-prohibited',
+            f'\t\tiifname "{link}" oifname "{w}" ct state established,related accept',
+            f'\t\tiifname "{link}" drop']
+    dns = ""
+    if dns_to:
+        dns = ("\tchain g_dns {\n\t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n"
+               f'\t\tiifname "{w}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {dns_to}:53\n\t}}\n')
+    T = GUARD_TABLE
+    return (f"# awgr-guard iface={w} input={lay['awg']} ready={ready} subnet={subnet} table={GUARD_RT}"
+            f"{' direct=' + ','.join(sorted(set(direct_dns))) if direct_dns else ''}\n"
+            f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
+            "\tchain g_forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n"
+            + "\n".join(fwd) + "\n\t}\n"
+            "\tchain g_input {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
+            f'\t\tiifname "{link}" ct state established,related accept\n'
+            f'\t\tiifname "{link}" drop\n\t}}\n'
+            "\tchain g_post {\n\t\ttype nat hook postrouting priority srcnat - 10; policy accept;\n"
+            f'\t\toifname "{link}" ip saddr {subnet} snat to ip saddr\n\t}}\n'
+            + dns + "}\n")
+
+
+def guard6_ruleset(server_iface: str) -> str:
+    """IPv6 клиентов во входе — отказ (правила панели только для IPv4; приложение сразу берёт IPv4)."""
+    return (f"table ip6 {GUARD_TABLE}6\ndelete table ip6 {GUARD_TABLE}6\ntable ip6 {GUARD_TABLE}6 {{\n"
+            "\tchain g_forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n"
+            f'\t\tiifname "{server_iface}" reject with icmpv6 type admin-prohibited\n\t}}\n}}\n')
+
+
+def guard_routes(server_iface: str, lay: dict, subnet: str, link: str, direct_dns=()) -> list[str]:
+    """Команды `ip -batch` стража: от клиентов — в свою таблицу с единственной дорогой на адрес готовности; адреса DNS
+    приложения — по основной таблице входа. Сначала убираются прежние (повторное применение)."""
+    out = [f"rule del pref {GUARD_RT - i}" for i in range(0, 8)]
+    out += [f"route flush table {GUARD_RT}",
+            f"route replace default via {lay['ready']} dev {link} onlink table {GUARD_RT}",
+            f"rule add pref {GUARD_RT} from {subnet} iif {server_iface} lookup {GUARD_RT}"]
+    for i, d in enumerate(sorted(set(direct_dns))[:7], start=1):
+        out.append(f"rule add pref {GUARD_RT - i} to {d}/32 iif {server_iface} lookup main")
+    return out
+
+
+def parse_guard_header(text: str) -> dict:
+    """Первая строка файла стража («# awgr-guard ключ=значение …») — для start.sh и тестов."""
+    first = (text or "").split("\n", 1)[0]
+    if not first.startswith("# awgr-guard "):
+        return {}
+    return dict(kv.split("=", 1) for kv in first[len("# awgr-guard "):].split() if "=" in kv)
+
+
+# --------------------------------------------------------------------------------- маршрутизатор
+def restore_ruleset(link: str = LINK_TOKEN) -> str:
+    """«Когда панель останавливают → Вернуть всё напрямую» (on_stop = restore): без панели всё должно идти напрямую — в
+    маршрутизаторе это подмена адреса клиентов на его выходе в интернет, без правил панели."""
+    T = "awgr"
+    return (f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
+            "\tchain c_postrouting {\n\t\ttype nat hook postrouting priority srcnat - 1; policy accept;\n"
+            f'\t\tiifname "{link}" oifname != "{link}" masquerade\n\t}}\n}}\n')
+
+
+def routes_text(routes) -> str:
+    """Файл маршрутов к подсетям клиентов для router.sh: «подсеть адрес_входа» построчно."""
+    return "".join(f"{net} {via}\n" for net, via in routes)

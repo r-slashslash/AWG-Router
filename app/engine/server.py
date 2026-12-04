@@ -2,11 +2,12 @@
 движка), правила «до панели» рядом с конфигом сервера."""
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
 
-from .. import config, hostnet, kernelmod, selfupdate, system
+from .. import config, hostnet, kernelmod, nftgen, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
@@ -65,6 +66,7 @@ class ServerMixin:
             self._srv_up = True
             return False
         now = time.time()
+        t = system.server_of(t)         # режим контейнера (1.27.0): сервер — вход, а не маршрутизатор
         self._srv_up = t.is_up()
         if self._srv_up:
             self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
@@ -132,13 +134,13 @@ class ServerMixin:
                 err = None
                 if self.module_info()["loaded"]:
                     self._stop_all()                       # туннели выходов на модуле держат его
-                    t.stop()
+                    system.server_of(t).stop()
                     try:
                         err = None if config.DRY_RUN else kernelmod.block()
                     except OSError as e:
                         err = str(e)[:200]
                     finally:
-                        t.start()
+                        system.server_of(t).start()
                     self._settle = ("engine", time.time())   # до первого удачного прохода — «Смена движка…»
                 kernelmod.update(choice="go", seen=None, lost=None, disabled=None)
                 self.kernel_fallback = None
@@ -183,13 +185,13 @@ class ServerMixin:
             kernelmod.update(seen=None, lost=time.time())
             self.event("warn", Msg("ev.kernel_gone", version=ks["seen"]))
 
-    def _hold_rules(self, t: system.Target, st: dict) -> None:
+    def _hold_rules(self, t: system.Target, st: dict) -> bool:
         """Новая цель (контейнер перезапустился, панель запустилась): в её сети ещё нет наших правил, и до
         конца прохода — а в нём запуск всех туннелей — клиенты шли бы напрямую, даже с резервом «Блокировать».
         Поэтому правила ставятся до запуска туннелей: выход, туннеля которого ещё нет, `nftgen.layout` ведёт в
         блок. `applied_hash` не меняется: обычное применение в конце прохода заменит эти правила настоящими."""
         if config.DRY_RUN:
-            return
+            return True
         self._holding = threading.get_ident()     # resolve: туннелей ещё нет — включённый выход блок, не резерв (П17)
         try:
             path = os.path.join(RUN_DIR, "ruleset.nft")
@@ -197,9 +199,11 @@ class ServerMixin:
                 # посредник запустится дальше в проходе: до этого сайты из правил по доменам — в блок, а не мимо (З2)
                 f.write(self.build_ruleset(t, st, None, sni_wait=True))
             t.ns(["nft", "-f", path], timeout=60)
+            return True
         except Exception as e:  # noqa: BLE001  — обычное применение в конце прохода скажет об ошибке само
             log.warning("rules before tunnels: %s", e)
             self._close_forward(t)
+            return False
         finally:
             self._holding = None
 
@@ -242,10 +246,138 @@ class ServerMixin:
             self._v6_key = ("failed",) + key            # в журнал — один раз на цель
             log.info("IPv6 of clients: no ip6 table here: %s", (p.stderr or "").strip()[:200])
 
+    # ------------------------------------------------------- маршрутизатор и страж входа (1.27.0, режим контейнера)
+    def _router_routes(self, t: system.Target) -> list[tuple[str, str]]:
+        """Маршруты маршрутизатора к подсетям клиентов: через постоянный адрес входа в сети связи."""
+        net = t.client_net()
+        return [(net, t.link["awg"])] if net else []
+
+    def _router_ready(self, t: system.Target) -> None:
+        """После своих правил — маршруты к клиентам и адрес готовности маршрутизатора: вход отдаёт трафик клиентов только
+        на него (routernet). Звать только после удачного применения правил панели в сети маршрутизатора."""
+        if config.DRY_RUN or t.kind != "router":
+            return
+        lay = t.link
+        cmds = [f"route replace {net} via {via} dev {t.iface}" for net, via in self._router_routes(t)]
+        p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", t.iface], check=False)
+        fresh = routernet.iface_of(p.stdout, lay["ready"]) is None
+        if fresh:
+            cmds.append(f"addr add {lay['ready']}/{lay['prefix']} dev {t.iface}")
+        path = os.path.join(RUN_DIR, "router-ip.batch")
+        with open(path, "w") as f:
+            f.write("\n".join(cmds) + "\n")
+        t.ns(["ip", "-force", "-batch", path], check=False, timeout=30)
+        if fresh:
+            # вход мог помнить прежний адрес оборудования (маршрутизатор пересоздан): пусть спросит заново
+            t.server.ns(["ip", "neigh", "flush", "to", lay["ready"]], check=False, timeout=10)
+            log.info("router ready: %s on %s", lay["ready"], t.iface)
+
+    def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
+        """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
+        «Вернуть всё напрямую» — только подмена адреса клиентов: без панели всё идёт напрямую), IPv6, маршруты к клиентам.
+        Имя интерфейса связи — LINK_TOKEN: настоящее подставит скрипт (имена eth* меняются, П34)."""
+        if restore:
+            text = routernet.restore_ruleset()
+        else:
+            self._holding = threading.get_ident()
+            try:
+                text = self.build_ruleset(t, st, None, hold=True, iface=routernet.LINK_TOKEN)
+            finally:
+                self._holding = None
+        t.write_file(routernet.ROUTER_HOLD, text, 0o600)
+        t.write_file(routernet.ROUTER_HOLD6, v6_ruleset(routernet.LINK_TOKEN), 0o600)
+        t.write_file(routernet.ROUTER_ROUTES, routernet.routes_text(self._router_routes(t)), 0o600)
+
+    def _sync_guard(self, t: system.Target, st: dict) -> None:
+        """Страж во входе (контейнер AmneziaWG): трафик клиентов — только маршрутизатору (routernet.guard_ruleset). Свой
+        контейнер ставит его сам из файла рядом с конфигом до awg-quick up (start.sh); поставленный не панелью — панель, а
+        его порт до этого закрыт воротами (О1, У7): ворота открываются только после стража. Каждый проход сверяется с
+        ключом (вход перезапущен — новый ключ; «DNS на сервере», DNS приложения — новый текст). Новый вход — заодно
+        убрать из его сети прежние правила и выходы панели (обновление с 1.26.0: всё переехало в маршрутизатор)."""
+        if config.DRY_RUN or t.kind != "router":
+            system.gate_open()
+            return
+        srv, lay = t.server, t.link
+        subnet = t.client_net()
+        dns_to = self.dns_redirect(t, st)
+        own = srv.sets_own_rules()
+        direct = []
+        if not dns_to and not own:
+            got = getattr(self, "_dock", None)
+            direct = list(got[2]) if got else []            # AmneziaDNS: его адрес вписывает клиентам приложение
+        if not subnet:
+            log.warning("guard: no client subnet in the server config")
+            return
+        file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct)
+        key = (srv.key, file_text)
+        if key == getattr(self, "_guard_key", None):
+            return
+        p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
+        lin = routernet.iface_of(p.stdout, lay["awg"])
+        # вход не в сети связи — стражу некуда пускать: интерфейса с таким именем нет, строка «в связь» не совпадёт ни с
+        # чем — трафик клиентов в отказ, а не мимо
+        live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink")
+        try:
+            if own:
+                d = os.path.dirname(srv.conf_path)
+                srv.write_file(os.path.join(d, routernet.GUARD_NAME.format(iface=srv.iface)), file_text, 0o600)
+                srv.write_file(os.path.join(d, routernet.GUARD6_NAME.format(iface=srv.iface)),
+                               routernet.guard6_ruleset(srv.iface), 0o600)
+            path = os.path.join(RUN_DIR, "guard.nft")
+            with open(path, "w") as f:
+                f.write(live)
+            srv.ns(["nft", "-f", path], timeout=30)
+            path6 = os.path.join(RUN_DIR, "guard6.nft")
+            with open(path6, "w") as f:
+                f.write(routernet.guard6_ruleset(srv.iface))
+            srv.ns(["nft", "-f", path6], check=False, timeout=30)
+            if lin:
+                batch = os.path.join(RUN_DIR, "guard-ip.batch")
+                with open(batch, "w") as f:
+                    f.write("\n".join(routernet.guard_routes(srv.iface, lay, subnet, lin, direct)) + "\n")
+                srv.ns(["ip", "-force", "-batch", batch], check=False, timeout=30)
+                srv.ns(["ip", "neigh", "flush", "dev", lin], check=False, timeout=10)
+            for kv in ("net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=2", "net.ipv4.conf.default.rp_filter=2"):
+                srv.ns(["sysctl", "-qw", kv], check=False)
+        except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми (сами откроются через GATE_SECS)
+            log.warning("guard of %s: %s", srv.name, e)
+            return
+        new_input = getattr(self, "_guard_key", (None,))[0] != srv.key
+        self._guard_key = key
+        system.gate_open()
+        if new_input:
+            self._clean_input(srv)
+
+    def _clean_input(self, srv: system.Target) -> None:
+        """Из сети входа — всё, что панель ставила туда до 1.27.0 (правила, учёт, «фильтр по DNS», IPv6, туннели
+        выходов, их ip rule): при обновлении с 1.26.0 у контейнера, поставленного не панелью, сеть та же. Страж уже стоит —
+        трафик клиентов идёт только маршрутизатору, эти правила ему больше не нужны."""
+        for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
+                         ("ip", nftgen.RACCT_TABLE), ("ip6", V6_TABLE)):
+            srv.ns(["nft", "delete", "table", fam, tab], check=False)
+        p = srv.ns(["ip", "-j", "link", "show"], check=False)
+        try:
+            for x in json.loads(p.stdout or "[]"):
+                n = x.get("ifname") or ""
+                if n.startswith(config.IFACE_PREFIX) and n[len(config.IFACE_PREFIX):].isdigit():
+                    srv.ns(["ip", "link", "del", n], check=False)
+        except ValueError:
+            pass
+        p = srv.ns(["ip", "-j", "rule", "show"], check=False)
+        try:
+            for rule in json.loads(p.stdout or "[]"):
+                prio = rule.get("priority", 0)
+                if config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
+                    srv.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
+        except ValueError:
+            pass
+
     def _hold_path(self, t: system.Target) -> str | None:
         """Где лежит файл правил «до панели» (HOLD_FILE) — там, где его применит сам сервер при запуске:
         на хосте — служба awg-quick (system.UNIT_TEXT), в контейнере — только в нашем (awg-server/start.sh);
         в контейнере приложения AmneziaVPN его никто не применит, и писать туда незачем."""
+        if t.kind == "router":
+            return routernet.ROUTER_HOLD        # режим контейнера (1.27.0): применяет router.sh маршрутизатора
         path = os.path.join(os.path.dirname(t.conf_path), system.HOLD_NAME.format(iface=t.iface))
         if t.kind == "host":
             return path
@@ -271,7 +403,9 @@ class ServerMixin:
             return
         try:
             path = self._hold_path(t)
-            if path:
+            if path and t.kind == "router":
+                self._save_router_hold(t, st, restore)
+            elif path:
                 path6 = os.path.join(os.path.dirname(path), system.HOLD6_NAME.format(iface=t.iface))
                 if restore:
                     for p in (path, path6):
@@ -297,7 +431,11 @@ class ServerMixin:
         выключен, запускает его панель (system.start_app_container) — иначе после перезагрузки он поднимался раньше
         панели, и клиенты секунды шли мимо выходов (Л10.01). Каждый проход: приложение могло вернуть свою политику. С
         «Вернуть всё напрямую» — прежняя политика (без панели всё должно работать, как было)."""
-        if config.DRY_RUN or t.kind != "container":
+        if config.DRY_RUN:
+            return
+        if t.kind == "router":
+            t = system.server_of(t)         # контейнер AmneziaWG — вход (1.27.0)
+        if t.kind != "container":
             return
         try:
             if self._hold_path(t):
@@ -319,6 +457,13 @@ class ServerMixin:
 
     def _drop_hold(self, t: system.Target) -> None:
         """Убрать файл правил «до панели» (удаление панели): иначе сервер ставил бы их и без неё."""
+        if getattr(t, "kind", None) == "router":
+            for p in (routernet.ROUTER_HOLD, routernet.ROUTER_HOLD6):
+                try:
+                    os.unlink(t.host_path(p))
+                except OSError:
+                    pass
+            t = t.server
         for name in (system.HOLD_NAME, system.HOLD6_NAME):
             try:
                 os.unlink(t.host_path(os.path.join(os.path.dirname(t.conf_path), name.format(iface=t.iface))))
@@ -333,10 +478,11 @@ class ServerMixin:
             t = self.target
             if not t or not t.exists:
                 raise system.SysError(Msg("srv.no_server"))
-            if t.kind == "host" and not config.DRY_RUN:
-                t.native(["systemctl", "enable", f"awg-quick@{t.iface}"], check=False, timeout=30)
+            s = system.server_of(t)
+            if s.kind == "host" and not config.DRY_RUN:
+                s.native(["systemctl", "enable", f"awg-quick@{s.iface}"], check=False, timeout=30)
             self.server_restart_at = time.time()
-            t.restart()
+            s.restart()
             self._settle = (why, time.time())
             self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
             self.kernel_fallback = None     # на хосте Target.key не меняется: модуль пробуем снова здесь
