@@ -1,0 +1,52 @@
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): опрос раз в ~0,03 с и журнал ядра на каждом пути запуска в новом
+# устройстве — пакеты клиента мимо правил маршрутизатора. Свой контейнер и контейнер «как у приложения», списки стран
+# настоящего размера. Удалить вместе с веткой audit-tmp-127-poll.
+name: audit-poll127
+on:
+  push:
+    branches: [audit-tmp-127-poll]
+permissions:
+  contents: read
+jobs:
+  poll:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [container, app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      U: sudo bash audit/upg127/upg.sh ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install 1.26.0
+        run: $U install
+      - name: Client, exits, site, probe
+        run: $U prep
+      - name: Poll, kernel log, fast client, sender
+        run: $U probes
+      - name: Country lists
+        run: $U lists
+      - name: The move (update 1.26.0 to the branch)
+        run: $U scn move-up move
+      - name: Kills and stops
+        if: always()
+        run: for s in killinput killrouter killboth stoprouter panel; do $U scn $s new; done
+      - name: The panel restarts the server
+        if: always()
+        run: for s in button settings restore ifgone port; do $U scn $s new; done
+      - name: Docker restart and a reboot-like restart
+        if: always()
+        run: for s in dockerrestart reboot; do $U scn $s new; done
+      - name: Engine switch
+        if: always()
+        run: if $U module; then $U scn engine-kernel new; $U scn engine-go new; fi
+      - name: Rollback and the move again
+        if: always()
+        run: $U scn move-down move; $U scn move-up move
+      - name: Leaks over the whole run
+        if: always()
+        run: $U leaks; $U summary
+      - name: Logs
+        if: always()
+        run: $U logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 400
