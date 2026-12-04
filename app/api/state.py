@@ -25,6 +25,7 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
     try:
         pc = engine.parsed(u)
         info = {"endpoint": pc.endpoint, "address": pc.address, "mtu": pc.mtu,
+                "listen_port": pc.listen_port or None,
                 "version": pc.version, "kind": pc.kind, "own_list": u.get("own_list"),
                 "socks_user": pc.socks.get("user") if pc.kind == "socks5" else None,
                 "quic": bool(u.get("quic")) if pc.kind == "socks5" else True,

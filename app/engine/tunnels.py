@@ -132,6 +132,12 @@ class TunnelsMixin:
         r.mark = mark               # «Подключаться с адреса» (1.25.0): метка внешних пакетов туннеля, 0 — адрес системы
         ifn = r.iface
         t.ns(["ip", "link", "del", ifn], check=False)
+        if pc.listen_port:
+            port = pc.listen_port
+            if port in system.AWG_RESERVED:
+                raise system.SysError(Msg("srv.port_dns", port=port))
+            if not config.DRY_RUN and t.ns(["ss", "-Huan", f"sport = :{port}"]).stdout.strip():
+                raise system.SysError(Msg("sys.exit_port_busy", port=port))
         if pc.kind == "socks5":
             self._start_socks(t, r, u, pc)
             self.rt[uid] = r
@@ -142,7 +148,7 @@ class TunnelsMixin:
             self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
             return
         setconf = pc.setconf
-        if not config.DRY_RUN:
+        if not config.DRY_RUN and pc.endpoint:
             # имя из Endpoint разбираем здесь, в сети панели, до создания интерфейса: в сети
             # контейнера Amnezia свой резолвер не работает (127.0.0.53 от systemd-resolved)
             host = awgconf.split_endpoint(pc.endpoint)[0]
@@ -218,7 +224,8 @@ class TunnelsMixin:
         t.ns(["ip", "addr", "replace", f"169.254.200.{u['num']}/32", "dev", ifn])
         t.ns(["ip", "link", "set", ifn, "mtu", str(pc.mtu), "up"])
         t.ns(["sysctl", "-qw", f"net.ipv4.conf.{ifn}.rp_filter=2"], check=False)
-        self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
+        self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"],
+                               endpoint=pc.endpoint or f":{pc.listen_port}"))
 
     def exit_engine(self, st: dict | None = None) -> str:
         """Чем запускать туннели к выходам: тем же, чем работает сервер (выбора нет, решение владельца
@@ -290,6 +297,8 @@ class TunnelsMixin:
             try:
                 pc = self.parsed(u)
             except awgconf.ConfigError:
+                continue
+            if not pc.endpoint:
                 continue
             # имя прокси SOCKS5 тоже: socks.resolve в _start_socks иначе разбирал бы его отдельно
             host = pc.socks["host"] if pc.kind == "socks5" else awgconf.split_endpoint(pc.endpoint)[0]
@@ -741,6 +750,8 @@ class TunnelsMixin:
         try:
             pc = self.parsed(u)
         except awgconf.ConfigError:
+            return
+        if not pc.endpoint:
             return
         host, port = awgconf.split_endpoint(pc.endpoint)
         try:
