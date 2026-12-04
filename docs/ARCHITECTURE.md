@@ -43,6 +43,15 @@ namespace, and enters the network of the AWG container with `nsenter`.
 - `HostTarget` — AmneziaWG installed on the host (`awg-quick@awg0`);
 - `DemoTarget` — a fake server for `DRY_RUN=1` and for UI work.
 
+Since 1.27.0 (work in progress, stage 2.1) the target of the engine is the *routing network*: in container mode it is
+`RouterTarget` — the panel's router container `awg-router-net` (`app/routernet.py`, started by
+`awg-server/router.sh` from the AmneziaWG server image) with the rules, exits, DNS on the server, the domain handler,
+`tc`, accounting and the outgoing address networks. The AmneziaWG container is its input (`RouterTarget.server`): the
+server, its port and a small guard (`routernet.guard_ruleset`) that lets clients' traffic only to the router. They are
+connected by the internal macvlan Docker network `awgr-link` with fixed addresses; the router takes its *ready address*
+only after its rules, and the input sends clients only there. On the host and in the demo the target is its own server
+(`Target.server` is the target itself). Code that works on the server uses `system.server_of(t)`.
+
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port
 when it is created): `Target.change_port` → `system.recreate_with_port`, with the old container brought back

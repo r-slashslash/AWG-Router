@@ -1,0 +1,588 @@
+"""1.27.0, этап 2.1 (часть 1а): режим контейнера — маршрутизатор и вход. Всё, что решает, куда идёт трафик клиентов,
+— в контейнере-маршрутизаторе; контейнер AmneziaWG — вход: сервер, порт и страж. Каждая защита С13 в новом устройстве
+— тестом, который краснеет при её поломке (проверено ломкой: скрипт поломок вне репозитория)."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("DRY_RUN", "1")
+os.environ.setdefault("PANEL_PASSWORD", "test-password")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
+
+from app import config, nftgen, routernet, system, users  # noqa: E402
+from app.engine import Engine  # noqa: E402
+from app.engine import common as engine_common  # noqa: E402
+
+LAY = routernet.layout("10.255.255.240/28")
+CONF = "[Interface]\nAddress = 10.8.1.0/24\nListenPort = 51820\nPrivateKey = x\n"
+
+
+def cp(stdout="", rc=0):
+    return subprocess.CompletedProcess([], rc, stdout=stdout, stderr="")
+
+
+def addr_json(ifname, ip, prefix=28):
+    return json.dumps([{"ifname": ifname, "addr_info": [{"family": "inet", "local": ip, "prefixlen": prefix}]}])
+
+
+class FakeSrv(system.ContainerTarget):
+    """Вход: контейнер AmneziaWG. ns и файлы — в память."""
+
+    def __init__(self, name="amnezia-awg2", pid=11, started="s1", own=False, link_if="eth1"):
+        super().__init__(name, pid, "awg0", "/opt/amnezia/awg/awg0.conf", started)
+        self._own = own
+        self.files = {self.conf_path: CONF}
+        self.calls = []
+        self.link_if = link_if
+        self.fail_nft = False
+
+    def ns(self, cmd, **kw):
+        self.calls.append(list(cmd))
+        if cmd[:3] == ["ip", "-j", "-4"]:
+            return cp(addr_json(self.link_if, LAY["awg"]) if self.link_if else "[]")
+        if cmd[:2] == ["nft", "-f"] and self.fail_nft and cmd[2].endswith("guard.nft"):
+            raise system.SysError("nft: boom")
+        if cmd[:2] == ["nft", "-f"]:
+            with open(cmd[2]) as f:
+                self.calls[-1].append(f.read())
+        if cmd[:3] == ["ip", "-force", "-batch"]:
+            with open(cmd[3]) as f:
+                self.calls[-1].append(f.read())
+        return cp()
+
+    native = ns
+
+    def read_file(self, p):
+        return self.files.get(p)
+
+    def write_file(self, p, text, mode=0o600):
+        self.files[p] = text
+
+
+class FakeRouter(system.RouterTarget):
+    def __init__(self, srv, pid=21, started="r1", iface="eth1", ready=False):
+        super().__init__(config.ROUTER_NAME, pid, iface, started, srv, dict(LAY))
+        self.files = {}
+        self.calls = []
+        self.ready = ready
+
+    def ns(self, cmd, **kw):
+        self.calls.append(list(cmd))
+        if cmd[:3] == ["ip", "-j", "-4"]:
+            addrs = [{"family": "inet", "local": LAY["router"], "prefixlen": 28}]
+            if self.ready:
+                addrs.append({"family": "inet", "local": LAY["ready"], "prefixlen": 28})
+            return cp(json.dumps([{"ifname": self.iface, "addr_info": addrs}]))
+        if cmd[:3] == ["ip", "-force", "-batch"]:
+            with open(cmd[3]) as f:
+                self.calls[-1].append(f.read())
+        if cmd[:2] == ["nft", "-f"]:
+            with open(cmd[2]) as f:
+                self.calls[-1].append(f.read())
+        return cp()
+
+    native = ns
+
+    def read_file(self, p):
+        return self.files.get(p)
+
+    def write_file(self, p, text, mode=0o600):
+        self.files[p] = text
+
+    def host_path(self, p):
+        return "/nonexistent" + p
+
+
+def eng():
+    e = Engine.__new__(Engine)
+    e._hold_key, e._hold_ok, e.applied_hash = None, {}, "h1"
+    e._dock = (0, ["172.17.0.0/16", "172.29.172.0/24"], ["172.29.172.254"])
+    e.event = mock.Mock()
+    return e
+
+
+def st(**settings):
+    return {"settings": {"panel_dns": False, **settings}, "routing": {}, "upstreams": []}
+
+
+class LinkNetworkTest(unittest.TestCase):
+    """Связь — внутренняя сеть Docker вида macvlan: «мост» не пропускает трафик клиентов на Docker 24, 26 и с
+    br_netfilter (стенд audit-tmp-127-link), обычный «мост» Docker делает главной дорогой маршрутизатора."""
+
+    def test_macvlan_internal_with_a_reserved_ready_address(self):
+        b = routernet.create_body("10.255.255.240/28")
+        self.assertEqual(b["Driver"], "macvlan")
+        self.assertIs(b["Internal"], True)
+        cfg = b["IPAM"]["Config"][0]
+        self.assertEqual(cfg["AuxiliaryAddresses"], {"ready": "10.255.255.254"})
+        self.assertNotIn("Options", b)          # без родителя: Docker делает свой пустой интерфейс
+
+    def test_fixed_addresses(self):
+        self.assertEqual((LAY["gateway"], LAY["router"], LAY["awg"], LAY["wg"], LAY["ready"]),
+                         ("10.255.255.241", "10.255.255.242", "10.255.255.243", "10.255.255.244", "10.255.255.254"))
+
+    def test_subnet_avoids_clients_and_docker(self):
+        self.assertEqual(routernet.pick_subnet(["10.255.255.0/24", "10.255.254.128/25"]), "10.255.253.240/28")
+        self.assertEqual(routernet.pick_subnet(["10.8.1.0/24"]), "10.255.255.240/28")
+
+    def test_foreign_network_of_the_same_name(self):
+        self.assertIsNone(routernet.link_from_info({"IPAM": {"Config": [{"Subnet": "10.255.255.240/28",
+                                                                       "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}))
+        got = routernet.link_from_info({"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+            {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}})
+        self.assertEqual(got["router"], "10.255.255.242")
+
+    def test_router_container(self):
+        b = routernet.router_body("amnezia-awg2", LAY)
+        self.assertEqual(b["Entrypoint"], ["dumb-init", "/opt/amnezia/router.sh"])
+        self.assertIn("AWGR_READY_IP=10.255.255.254", b["Env"])
+        self.assertIn("AWGR_LINK_IP=10.255.255.242", b["Env"])
+        h = b["HostConfig"]
+        self.assertEqual(h["RestartPolicy"], {"Name": "always"})        # после перезагрузки — сам, без панели
+        self.assertEqual(h["CapAdd"], ["NET_ADMIN"])
+        self.assertEqual(h["Sysctls"]["net.ipv4.ip_forward"], "1")
+        self.assertEqual(h["Sysctls"]["net.ipv4.conf.all.rp_filter"], "2")
+        self.assertEqual(h["NetworkMode"], "bridge")                    # «Напрямую» — своя сеть Docker, связь — после
+        self.assertNotIn("PortBindings", h)                             # маршрутизатору не нужно ничего наружу
+        self.assertNotIn("Privileged", h)
+
+    def test_iface_found_by_address(self):
+        out = json.dumps([{"ifname": "eth0", "addr_info": [{"family": "inet", "local": "172.17.0.5"}]},
+                          {"ifname": "eth2", "addr_info": [{"family": "inet", "local": "10.255.255.242"}]}])
+        self.assertEqual(routernet.iface_of(out, "10.255.255.242"), "eth2")
+        self.assertIsNone(routernet.iface_of(out, "10.255.255.243"))
+
+
+class DiscoverTest(unittest.TestCase):
+    """Режим контейнера: сеть правил — маршрутизатор; сервер — вход; вход — в связи с постоянным адресом."""
+
+    def test_router_target(self):
+        srv = FakeSrv()
+        created, connected = [], []
+
+        def api(method, path, timeout=10, body=None):
+            if path.startswith("/networks/create"):
+                created.append(body)
+            if path.endswith("/connect"):
+                connected.append(body)
+            return {}
+
+        nets = {"n": None}
+
+        def get(path):
+            if path == f"/networks/{config.LINK_NAME}":
+                return nets["n"]
+            if path == f"/containers/{config.ROUTER_NAME}/json":
+                return {"State": {"Running": True, "Pid": 21, "StartedAt": "r1"},
+                        "NetworkSettings": {"Networks": {config.LINK_NAME: {"IPAMConfig": {"IPv4Address": LAY["router"]}}}}}
+            if path == "/containers/amnezia-awg2/json":
+                return {"NetworkSettings": {"Networks": {"amnezia-dns-net": {}}}}
+            return None
+
+        def created_net(*a, **k):
+            nets["n"] = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+                {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
+            return {}
+        with mock.patch.object(system, "docker_get", side_effect=get), \
+                mock.patch.object(system, "docker_api", side_effect=lambda m, p, timeout=10, body=None:
+                                  (created_net() if p.startswith("/networks/create") else None) or api(m, p, timeout, body)), \
+                mock.patch.object(system, "docker_nets", return_value=([], [])), \
+                mock.patch.object(system, "run", return_value=cp(addr_json("eth1", LAY["router"]))):
+            t = system.router_target(srv)
+        self.assertEqual(t.kind, "router")
+        self.assertIs(t.server, srv)
+        self.assertEqual(t.iface, "eth1")
+        self.assertEqual(created[0]["Driver"], "macvlan")
+        self.assertEqual(connected, [routernet.connect_body("amnezia-awg2", LAY["awg"])])
+        self.assertTrue(t.key.startswith("router:"))
+
+    def test_server_of(self):
+        srv = FakeSrv()
+        t = FakeRouter(srv)
+        self.assertIs(system.server_of(t), srv)
+        self.assertIs(users.server_of(t), srv)
+        h = system.HostTarget("awg0")
+        self.assertIs(system.server_of(h), h)
+        m = mock.MagicMock(spec=system.HostTarget)
+        self.assertIs(system.server_of(m), m)       # подделки тестов — сами себе сервер
+
+
+class RouterRulesTest(unittest.TestCase):
+    """nftgen в маршрутизаторе: с интерфейса связи — только подсети клиентов; «Напрямую» — подмена адреса клиентов."""
+
+    def gen(self, **kw):
+        gp = {"default": "direct", "rules": []}
+        return nftgen.generate("eth1", {}, [], gp, {}, link={"subnets": ["10.8.1.0/24"], "net": LAY["subnet"]}, **kw)
+
+    def test_link_guard(self):
+        r = self.gen()
+        self.assertIn('iifname "eth1" ip saddr { 10.8.1.0/24 } return', r)
+        self.assertIn('iifname "eth1" drop', r)
+        c = r[r.index("chain c_link {"):]
+        self.assertIn("priority raw", c[:c.index("}")])
+
+    def test_nat_for_direct_not_into_tunnels_or_back(self):
+        r = self.gen()
+        self.assertIn('iifname "eth1" oifname != "eth1" oifname != "awgr*" masquerade', r)
+        c = r[r.index("chain c_link_nat {"):]
+        self.assertIn("priority srcnat;", c[:c.index("}")])        # после подмен выходов и адресов (srcnat - 1)
+
+    def test_host_mode_unchanged(self):
+        gp = {"default": "direct", "rules": []}
+        r = nftgen.generate("awg0", {}, [], gp, {})
+        self.assertNotIn("c_link", r)
+        self.assertNotIn("masquerade", r)
+
+    def test_protections_use_the_link(self):
+        r = self.gen(dns_to=LAY["router"])
+        for line in ('iifname "eth1" tcp dport 853 reject', 'iifname "eth1" udp dport 853 reject',
+                     f'iifname "eth1" ip daddr != {LAY["router"]} udp dport 53 dnat to {LAY["router"]}:53',
+                     'iifname "eth1" ip daddr 169.254.0.0/16 reject', 'iifname != "eth1" return'):
+            self.assertIn(line, r)
+
+    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "nft -c от root")
+    def test_kernel_accepts(self):
+        for text in (self.gen(), self.gen(dns_to=LAY["router"]), routernet.restore_ruleset("eth1"),
+                     routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24", LAY["router"], ["172.29.172.254"], "eth1"),
+                     routernet.guard6_ruleset("awg0")):
+            p = subprocess.run(["unshare", "-rn", "nft", "-c", "-f", "-"], input=text, text=True, capture_output=True)
+            self.assertEqual(p.returncode, 0, p.stderr[-500:])
+
+
+class GuardTest(unittest.TestCase):
+    """Страж входа: трафик клиентов — только на адрес готовности маршрутизатора, IPv6 — отказ, DNS — в маршрутизатор."""
+
+    def test_only_to_the_ready_address(self):
+        g = routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24", link="eth1")
+        self.assertIn('iifname "awg0" oifname "eth1" rt ip nexthop 10.255.255.254 accept', g)
+        fwd = g[g.index("chain g_forward"):g.index("chain g_input")]
+        lines = [x.strip() for x in fwd.splitlines()]
+        self.assertLess(lines.index('iifname "awg0" oifname "eth1" rt ip nexthop 10.255.255.254 accept'),
+                        lines.index('iifname "awg0" reject with icmp type admin-prohibited'))
+        self.assertIn('iifname "eth1" drop', fwd)                   # из связи — только ответы клиентам
+        self.assertIn("priority filter - 2", fwd)
+
+    def test_own_snat_before_foreign_masquerade(self):
+        g = routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24", link="eth1")
+        post = g[g.index("chain g_post"):]
+        self.assertIn('oifname "eth1" ip saddr 10.8.1.0/24 snat to ip saddr', post)
+        self.assertIn("priority srcnat - 10", post)
+
+    def test_dns_to_the_router(self):
+        g = routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24", LAY["router"], link="eth1")
+        self.assertIn(f'iifname "awg0" meta l4proto {{ tcp, udp }} th dport 53 dnat to {LAY["router"]}:53', g)
+        self.assertNotIn("dnat", routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24", link="eth1"))
+
+    def test_amnezia_dns_only_port_53(self):
+        g = routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24", None, ["172.29.172.254"], link="eth1")
+        self.assertIn('iifname "awg0" ip daddr { 172.29.172.254 } meta l4proto { tcp, udp } th dport 53 accept', g)
+        r = routernet.guard_routes("awg0", LAY, "10.8.1.0/24", "eth1", ["172.29.172.254"])
+        self.assertIn("rule add pref 6999 to 172.29.172.254/32 iif awg0 lookup main", r)
+
+    def test_routes(self):
+        r = routernet.guard_routes("awg0", LAY, "10.8.1.0/24", "eth1")
+        self.assertIn("route replace default via 10.255.255.254 dev eth1 onlink table 7000", r)
+        self.assertIn("rule add pref 7000 from 10.8.1.0/24 iif awg0 lookup 7000", r)
+        self.assertLess(r.index("rule del pref 7000"), r.index("rule add pref 7000 from 10.8.1.0/24 iif awg0 lookup 7000"))
+
+    def test_ipv6_refused(self):
+        self.assertIn('iifname "awg0" reject with icmpv6 type admin-prohibited', routernet.guard6_ruleset("awg0"))
+
+    def test_header_for_start_sh(self):
+        g = routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24")
+        h = routernet.parse_guard_header(g)
+        self.assertEqual((h["iface"], h["input"], h["ready"], h["subnet"], h["table"]),
+                         ("awg0", LAY["awg"], LAY["ready"], "10.8.1.0/24", "7000"))
+        self.assertIn(routernet.LINK_TOKEN, g)
+
+
+class EngineRouterTest(unittest.TestCase):
+    """Проход в режиме контейнера: файлы маршрутизатора, адрес готовности после правил, страж входа до ворот."""
+
+    def setUp(self):
+        os.makedirs(engine_common.RUN_DIR, exist_ok=True)
+        p = mock.patch.object(config, "DRY_RUN", False)
+        p.start()
+        self.addCleanup(p.stop)
+        self.srv = FakeSrv()
+        self.t = FakeRouter(self.srv)
+        self.e = eng()
+        self.e.build_ruleset = mock.Mock(side_effect=lambda t, st, *a, iface=None, **k: f"RULES {iface or t.iface}\n")
+
+    def test_hold_files_go_to_the_router(self):
+        self.e._save_hold(self.t, st())
+        f = self.t.files
+        self.assertEqual(f[routernet.ROUTER_HOLD], f"RULES {routernet.LINK_TOKEN}\n")
+        self.assertIn(routernet.LINK_TOKEN, f[routernet.ROUTER_HOLD6])
+        self.assertEqual(f[routernet.ROUTER_ROUTES], f"10.8.1.0/24 {LAY['awg']}\n")
+        self.assertFalse([p for p in self.srv.files if "hold" in p])    # во входе правил «до панели» нет
+
+    def test_restore_keeps_direct(self):
+        self.e._save_hold(self.t, st(on_stop="restore"))
+        hold = self.t.files[routernet.ROUTER_HOLD]
+        self.assertIn("masquerade", hold)
+        self.assertNotIn("RULES", hold)
+
+    def test_ready_only_after_rules(self):
+        self.e._router_ready(self.t)
+        batch = [c for c in self.t.calls if c[:3] == ["ip", "-force", "-batch"]][0][-1]
+        self.assertIn(f"addr add {LAY['ready']}/28 dev eth1", batch)
+        self.assertIn(f"route replace 10.8.1.0/24 via {LAY['awg']} dev eth1", batch)
+        self.assertLess(batch.index("route replace"), batch.index("addr add"))
+        self.assertIn(["ip", "neigh", "flush", "to", LAY["ready"]], self.srv.calls)
+
+    def test_ready_already_there(self):
+        self.t.ready = True
+        self.e._router_ready(self.t)
+        batch = [c for c in self.t.calls if c[:3] == ["ip", "-force", "-batch"]][0][-1]
+        self.assertNotIn("addr add", batch)
+
+    def test_no_ready_when_the_rules_failed(self):
+        """Новая сеть маршрутизатора: правила до туннелей не встали — адреса готовности нет (трафику некуда идти)."""
+        e = self.e
+        e._holding = None
+        e.build_ruleset = mock.Mock(return_value="x")
+        self.t.ns = mock.Mock(side_effect=lambda cmd, **kw: (_ for _ in ()).throw(system.SysError("nft"))
+                              if cmd[:2] == ["nft", "-f"] else cp())
+        e._close_forward = mock.Mock()
+        self.assertFalse(e._hold_rules(self.t, st()))
+        e._close_forward.assert_called_once()
+
+    def test_reconcile_ready_after_hold(self):
+        src = open(os.path.join(ROOT, "app", "engine", "__init__.py")).read()
+        self.assertIn("if self._hold_rules(t, st):\n                    self._router_ready(t)", src)
+        i = src.index("self._save_hold(t, st)\n            try:\n                self._router_ready(t)")
+        self.assertGreater(i, src.index('t.ns(["nft", "-f", path], timeout=60)'))
+
+    def test_dns_and_listen_on_the_router(self):
+        self.assertEqual(self.e.dns_redirect(self.t, st(panel_dns=True)), LAY["router"])
+        self.assertIsNone(self.e.dns_redirect(self.t, st()))
+        self.assertEqual(self.e.tunnel_addr(self.t), (LAY["router"], "10.8.1.0/24"))
+        self.assertEqual(Engine.link_info(self.t), {"subnets": ["10.8.1.0/24"], "net": LAY["subnet"]})
+        self.assertIsNone(Engine.link_info(system.HostTarget("awg0")))
+
+    # --- страж
+    def gate(self):
+        g = mock.patch.object(system, "gate_open")
+        m = g.start()
+        self.addCleanup(g.stop)
+        return m
+
+    def test_app_container_guard_before_the_gate(self):
+        order = []
+        g = self.gate()
+        g.side_effect = lambda *a, **k: order.append("gate")
+        self.srv.ns = mock.Mock(side_effect=lambda cmd, **kw: (order.append(" ".join(cmd[:2])), FakeSrv.ns(self.srv, cmd))[1])
+        self.e._sync_guard(self.t, st())
+        self.assertIn("nft -f", order)
+        self.assertLess(order.index("nft -f"), order.index("gate"))
+        self.assertFalse([p for p in self.srv.files if "guard" in p])     # не свой контейнер: файла нет, ставит панель
+
+    def test_guard_text_live(self):
+        self.gate()
+        self.e._sync_guard(self.t, st())
+        nft = [c for c in self.srv.calls if c[:2] == ["nft", "-f"] and c[2].endswith("guard.nft")][0][-1]
+        self.assertIn('iifname "awg0" oifname "eth1" rt ip nexthop 10.255.255.254 accept', nft)
+        self.assertIn("172.29.172.254", nft)            # приложение: DNS приложения — напрямую, только порт 53
+        batch = [c for c in self.srv.calls if c[:3] == ["ip", "-force", "-batch"]][0][-1]
+        self.assertIn("rule add pref 7000 from 10.8.1.0/24 iif awg0 lookup 7000", batch)
+        self.assertIn(["sysctl", "-qw", "net.ipv4.conf.all.rp_filter=2"], [c[:3] for c in self.srv.calls])
+
+    def test_own_container_gets_the_file(self):
+        self.gate()
+        self.srv._own = True
+        self.e._sync_guard(self.t, st(panel_dns=True))
+        f = self.srv.files["/opt/amnezia/awg/awgr-guard-awg0.nft"]
+        self.assertIn(routernet.LINK_TOKEN, f)
+        self.assertIn(f"dnat to {LAY['router']}:53", f)
+        self.assertNotIn("172.29.172.254", f)           # свой контейнер не в сети AmneziaDNS
+        self.assertIn("/opt/amnezia/awg/awgr-guard6-awg0.nft", self.srv.files)
+
+    def test_own_container_no_app_dns(self):
+        self.gate()
+        self.srv._own = True
+        self.e._sync_guard(self.t, st())
+        self.assertNotIn("172.29.172.254", self.srv.files["/opt/amnezia/awg/awgr-guard-awg0.nft"])
+
+    def test_same_input_same_guard_is_left(self):
+        g = self.gate()
+        self.e._sync_guard(self.t, st())
+        n = len(self.srv.calls)
+        self.e._sync_guard(self.t, st())
+        self.assertEqual(len(self.srv.calls), n)
+        self.assertEqual(g.call_count, 1)
+
+    def test_restarted_input_gets_it_again_and_is_cleaned(self):
+        self.gate()
+        self.e._sync_guard(self.t, st())
+        srv2 = FakeSrv(pid=12, started="s2")
+        t2 = FakeRouter(srv2)
+        self.e._sync_guard(t2, st())
+        self.assertTrue([c for c in srv2.calls if c[:2] == ["nft", "-f"]])
+        self.assertIn(["nft", "delete", "table", "ip", "awgr"], srv2.calls)       # прежние правила панели во входе
+        self.assertIn(["nft", "delete", "table", "ip6", "awgr6"], srv2.calls)
+
+    def test_failed_guard_keeps_the_gate_closed(self):
+        g = self.gate()
+        self.srv.fail_nft = True
+        self.e._sync_guard(self.t, st())
+        g.assert_not_called()
+        self.assertIsNone(getattr(self.e, "_guard_key", None))
+
+    def test_input_without_link_is_closed(self):
+        self.gate()
+        self.srv.link_if = None
+        self.e._sync_guard(self.t, st())
+        nft = [c for c in self.srv.calls if c[:2] == ["nft", "-f"] and c[2].endswith("guard.nft")][0][-1]
+        self.assertIn('oifname "awgr-nolink"', nft)
+        self.assertIn('iifname "awg0" reject', nft)
+        self.assertFalse([c for c in self.srv.calls if c[:3] == ["ip", "-force", "-batch"]])
+
+    def test_dns_on_changes_the_guard(self):
+        self.gate()
+        self.e._sync_guard(self.t, st())
+        n = len(self.srv.calls)
+        self.e._sync_guard(self.t, st(panel_dns=True))
+        self.assertGreater(len(self.srv.calls), n)
+
+    def test_host_only_opens_the_gate(self):
+        g = self.gate()
+        self.e._sync_guard(system.HostTarget("awg0"), st())
+        g.assert_called_once()
+
+    def test_reconcile_guard_after_fresh_rules(self):
+        src = open(os.path.join(ROOT, "app", "engine", "__init__.py")).read()
+        self.assertLess(src.index("if self._hold_rules(t, st):"), src.index("self._sync_guard(t, st)"))
+        self.assertNotIn("system.gate_open()          # контейнер приложения", src)
+
+    def test_teardown_restores_direct_in_the_router(self):
+        src = open(os.path.join(ROOT, "app", "engine", "__init__.py")).read()
+        self.assertIn("routernet.restore_ruleset(t.iface)", src)
+
+    def test_clients_from_the_input(self):
+        """Клиенты, их конфиг и живые данные — с сервера (входа), а не маршрутизатора."""
+        self.srv.dump = mock.Mock(return_value={})
+        m = users.ServerManager.__new__(users.ServerManager)
+        m.e = mock.Mock()
+        m.e.store.peek.return_value = set()
+        self.assertEqual(m.list_clients(self.t), [])
+        self.srv.dump.assert_called_once()
+        self.assertEqual(m.load(self.t)[0].port, 51820)
+
+
+class ScriptsTest(unittest.TestCase):
+    """router.sh и start.sh входа с поддельными ip, nft, awg-quick: порядок «правила → маршруты → адрес готовности»,
+    «страж → сервер»."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.bin = os.path.join(self.d, "bin")
+        os.makedirs(self.bin)
+        self.log = os.path.join(self.d, "log")
+        fakes = {
+            "ip": 'if [ "$1 $2 $3" = "-o -4 addr" ]; then printf "%s\\n" "$FAKE_ADDRS"; else echo "ip $*" >> "$LOG"; fi',
+            "nft": 'if [ "$1 $2" = "-f -" ]; then echo "nft-stdin" >> "$LOG"; cat >> "$LOG"; '
+                   'else echo "nft $*" >> "$LOG"; [ -f "$2" ] && cat "$2" >> "$LOG"; fi; exit "${NFT_RC:-0}"',
+            "awg-quick": 'echo "awg-quick $*" >> "$LOG"',
+            "arping": 'echo "arping $*" >> "$LOG"',
+            "iptables": 'echo "iptables $*" >> "$LOG"',
+            "tail": "exit 0",
+        }
+        for n, body in fakes.items():
+            with open(os.path.join(self.bin, n), "w") as f:
+                f.write("#!/bin/sh\n" + body + "\n")
+            os.chmod(os.path.join(self.bin, n), 0o755)
+
+    def run_sh(self, script, **env):
+        e = {"PATH": f"{self.bin}:/usr/bin:/bin", "LOG": self.log, **env}
+        subprocess.run(["bash", os.path.join(ROOT, "awg-server", script)], env=e, check=True, timeout=30,
+                       capture_output=True)
+        try:
+            with open(self.log) as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def router(self, hold=True, rc="0"):
+        r = os.path.join(self.d, "awgr")
+        os.makedirs(r, exist_ok=True)
+        if hold:
+            with open(os.path.join(r, "awgr-hold.nft"), "w") as f:
+                f.write('table ip awgr {\n\tiifname "@LINK@" drop\n}\n')
+        with open(os.path.join(r, "routes"), "w") as f:
+            f.write("10.8.1.0/24 10.255.255.243\n")
+        return self.run_sh("router.sh", AWGR_DIR=r, AWGR_LINK_IP="10.255.255.242", AWGR_READY_IP="10.255.255.254",
+                           AWGR_LINK_PREFIX="28", NFT_RC=rc,
+                           FAKE_ADDRS="1: lo    inet 127.0.0.1/8 scope host lo\n"
+                                      "7: eth2    inet 10.255.255.242/28 brd 10.255.255.255 scope global eth2")
+
+    def test_router_rules_then_routes_then_ready(self):
+        log = self.router()
+        self.assertIn('iifname "eth2" drop', log)                   # имя связи подставлено по адресу
+        self.assertNotIn("@LINK@", log)
+        i_rules, i_route = log.index('iifname "eth2" drop'), log.index("ip route replace 10.8.1.0/24 via 10.255.255.243 dev eth2")
+        i_ready = log.index("ip addr add 10.255.255.254/28 dev eth2")
+        self.assertLess(i_rules, i_route)
+        self.assertLess(i_route, i_ready)
+
+    def test_router_without_rules_has_no_ready(self):
+        self.assertNotIn("addr add", self.router(hold=False))
+
+    def test_router_failed_rules_have_no_ready(self):
+        self.assertNotIn("addr add", self.router(rc="1"))
+
+    def input_dir(self, guard=True, hold=False):
+        a = os.path.join(self.d, "awg")
+        os.makedirs(a, exist_ok=True)
+        with open(os.path.join(a, "awg0.conf"), "w") as f:
+            f.write(CONF)
+        if guard:
+            with open(os.path.join(a, "awgr-guard-awg0.nft"), "w") as f:
+                f.write(routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24"))
+        if hold:
+            with open(os.path.join(a, "awgr-hold-awg0.nft"), "w") as f:
+                f.write("table ip awgr {}\n")
+        return a
+
+    def test_input_guard_before_the_server(self):
+        log = self.run_sh("start.sh", AWGR_AWG_DIR=self.input_dir(),
+                          FAKE_ADDRS="9: eth1    inet 10.255.255.243/28 brd 10.255.255.255 scope global eth1")
+        self.assertIn('oifname "eth1" rt ip nexthop 10.255.255.254 accept', log)
+        i_guard = log.index("nexthop 10.255.255.254")
+        i_rule = log.index("ip rule add pref 7000 from 10.8.1.0/24 iif awg0 lookup 7000")
+        i_up = log.index("awg-quick up")
+        self.assertLess(i_guard, i_up)
+        self.assertLess(i_rule, i_up)
+        self.assertIn("ip route replace default via 10.255.255.254 dev eth1 onlink table 7000", log)
+        self.assertNotIn("iptables", log)                            # NAT и пересылка — у маршрутизатора
+
+    def test_input_without_link_is_closed(self):
+        log = self.run_sh("start.sh", AWGR_AWG_DIR=self.input_dir(), FAKE_ADDRS="9: eth0    inet 172.18.0.2/16 scope global eth0")
+        self.assertIn('iifname "awg0" reject with icmp type admin-prohibited', log)
+        self.assertNotIn("nexthop", log)
+        self.assertNotIn("ip rule add", log)
+        self.assertLess(log.index("reject"), log.index("awg-quick up"))
+
+    def test_input_without_guard_file_as_before(self):
+        log = self.run_sh("start.sh", AWGR_AWG_DIR=self.input_dir(guard=False, hold=True),
+                          FAKE_ADDRS="9: eth0    inet 172.18.0.2/16 scope global eth0")
+        self.assertLess(log.index("awgr-hold-awg0.nft"), log.index("awg-quick up"))
+        self.assertIn("iptables -t nat -A POSTROUTING", log)
+
+    def test_guard_marks_own_container(self):
+        sh = open(os.path.join(ROOT, "awg-server", "start.sh")).read()
+        self.assertIn("awgr-guard", sh)                              # ContainerTarget.sets_own_rules
+        df = open(os.path.join(ROOT, "awg-server", "Dockerfile")).read()
+        self.assertIn("COPY router.sh /opt/amnezia/router.sh", df)
+
+
+if __name__ == "__main__":
+    unittest.main()

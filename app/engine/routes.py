@@ -510,8 +510,6 @@ class RoutesMixin:
         dnsproxy.py сейчас не работает (панель перезапускается): имена тогда не разрешаются, но и мимо не уходят."""
         if not st["settings"].get("panel_dns"):
             return None
-        if getattr(t, "kind", None) == "router":
-            return t.link["router"]         # DNS на сервере слушает адрес маршрутизатора в сети связи (1.27.0)
         try:
             la = self.tunnel_addr(t)
         except Exception:  # noqa: BLE001 — интерфейса ещё нет (сервер поднимается)
