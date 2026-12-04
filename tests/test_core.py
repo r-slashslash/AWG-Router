@@ -290,16 +290,19 @@ class InitServerTest(unittest.TestCase):
         for f in ("awg0.conf", "wireguard_server_private_key.key", "wireguard_server_public_key.key",
                   "wireguard_psk.key", "clientsTable"):
             self.assertTrue(os.path.exists(os.path.join(d, f)), f)
-        sc = awgserver.parse(open(os.path.join(d, "awg0.conf")).read())
+        with open(os.path.join(d, "awg0.conf")) as f:
+            sc = awgserver.parse(f.read())
         self.assertEqual(sc.get("Address"), "10.8.1.0/24")
         self.assertEqual(sc.port, 47001)
         self.assertEqual(sc.next_ip(), "10.8.1.1")          # как первый клиент у AmneziaVPN
         self.assertFalse(any(k == "PostUp" for k, _ in sc.iface))
         self.assertEqual(os.stat(os.path.join(d, "awg0.conf")).st_mode & 0o777, 0o600)
         # повторный запуск не перезаписывает
-        before = open(os.path.join(d, "awg0.conf")).read()
+        with open(os.path.join(d, "awg0.conf")) as f:
+            before = f.read()
         initserver.main(["--out", d, "--port", "1234"])
-        self.assertEqual(open(os.path.join(d, "awg0.conf")).read(), before)
+        with open(os.path.join(d, "awg0.conf")) as f:
+            self.assertEqual(f.read(), before)
 
 
 class TotpTest(unittest.TestCase):

@@ -43,13 +43,24 @@ class InstallerLockTest(unittest.TestCase):
         self.env.pop("AWGR_LOCKED", None)
 
     def bash(self, body, **kw):
-        return subprocess.Popen(["bash", "-uo", "pipefail", "-c", f'INSTALL_LOCK="{self.lock}"\n' + self.fn + body],
-                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+        p = subprocess.Popen(["bash", "-uo", "pipefail", "-c", f'INSTALL_LOCK="{self.lock}"\n' + self.fn + body],
+                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+        self.addCleanup(self.reap, p)
+        return p
+
+    @staticmethod
+    def reap(p):
+        """Процесс теста — дождаться и закрыть его трубы (запуск с -W always::ResourceWarning чистый)."""
+        if p.poll() is None:
+            p.kill()
+        p.communicate(timeout=10)
 
     def wait_lock(self):
         for _ in range(100):
-            if os.path.exists(self.lock) and open(self.lock).read().strip():
-                return
+            if os.path.exists(self.lock):
+                with open(self.lock) as f:
+                    if f.read().strip():
+                        return
             time.sleep(0.05)
         self.fail("the first installer did not take the lock")
 
@@ -86,7 +97,7 @@ class InstallerLockTest(unittest.TestCase):
         """Без systemd служба, запущенная прошлым установщиком (dockerd), держит унаследованный замок: это не
         установщик — обновление идёт."""
         holder = subprocess.Popen(["flock", self.lock, "sleep", "5"])
-        self.addCleanup(holder.kill)
+        self.addCleanup(self.reap, holder)
         time.sleep(0.3)
         with open(self.lock, "w") as f:
             f.write("999999\n")                                     # номер давно завершившегося установщика
