@@ -315,6 +315,41 @@ class LinkFallbackTest(unittest.TestCase):
         self.assertEqual(order, [("drop", [21, 11]), "router", "connect"])
 
 
+class TargetRefreshTest(unittest.TestCase):
+    """Настоящий проход движка: ключ цели — маршрутизатора, а вход перезапустился (новый PID) или связь легла заново —
+    engine.target (по нему работают клиенты, конфиг, перезапуск, копия вне прохода) — уже новый, не прежний PID."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        from app import store
+        self.e = Engine(store.Store(os.path.join(d, "state.json")))
+
+    def reconcile(self, t):
+        e = self.e
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(system, "discover", return_value=t), \
+                mock.patch.object(e.srv, "list_clients", return_value=[]), mock.patch.object(e.srv, "upgrade_masking"), \
+                mock.patch.object(e, "module_info", return_value={"loaded": False, "version": None, "ok": False}), \
+                mock.patch.object(e, "_watch_module"), mock.patch.object(e, "_account"), \
+                mock.patch.object(e, "_account_rules"), mock.patch.object(e, "_sni_account"), \
+                mock.patch.object(e, "_sync_shaping"), mock.patch.object(e, "_input_rule"), \
+                mock.patch.object(e, "_app_autostart"), mock.patch.object(system, "gate_open"), \
+                mock.patch.object(system, "docker_nets", return_value=([], [])):
+            e.reconcile()
+
+    def test_new_input_same_router(self):
+        t1 = FakeRouter(FakeSrv(pid=11, started="s1", own=True))
+        self.reconcile(t1)
+        self.assertIs(system.server_of(self.e.target), t1.server)
+        t2 = FakeRouter(FakeSrv(pid=12, started="s2", own=True))         # вход перезапущен, маршрутизатор тот же
+        self.assertEqual(t1.key, t2.key)
+        self.reconcile(t2)
+        self.assertEqual(system.server_of(self.e.target).pid, 12)
+        t3 = FakeRouter(FakeSrv(pid=12, started="s2", own=True), iface=routernet.VETH_NAME)   # связь легла заново
+        self.reconcile(t3)
+        self.assertEqual(self.e.target.iface, routernet.VETH_NAME)
+
+
 class DiscoverTest(unittest.TestCase):
     """Режим контейнера: сеть правил — маршрутизатор; сервер — вход; вход — в связи с постоянным адресом."""
 

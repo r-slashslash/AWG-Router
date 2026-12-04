@@ -499,6 +499,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._shape = {}
                 self._addr_live, self._addr_routes, self._addr_nets = {}, None, None   # в новой сети путей адресов нет
                 self._sysctl(t)
+            elif t.kind == "router":
+                # режим контейнера (1.27.0): ключ цели — маршрутизатора, а вход (сервер) мог перезапуститься или смениться,
+                # и интерфейс связи — тоже (пара veth заново, переход между видами связи). Всё о сервере вне прохода
+                # (клиенты, конфиг, перезапуск, копия — engine.target) — к тому, что есть сейчас, а не к прежнему PID
+                self.target = t
             elif t.kind == "host" and not config.DRY_RUN:
                 # интерфейс сервера на хосте пересоздаётся при перезапуске службы — с настройкой по умолчанию
                 t.ns(["sysctl", "-qw", f"net.ipv4.conf.{t.iface}.rp_filter=2"], check=False)
