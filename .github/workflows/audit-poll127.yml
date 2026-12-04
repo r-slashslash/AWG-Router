@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [container]
+        mode: [container, app]
         try: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 110
@@ -41,7 +41,7 @@ jobs:
         run: for s in dockerrestart reboot; do $U scn $s new; done
       - name: Engine switch
         if: always()
-        run: $U scn engine-go new
+        run: $U scn engine-go new; if $U module; then for s in engine-kernel killinput engine-go; do $U scn $s new; done; fi
       - name: Rollback and the move again
         if: always()
         run: $U scn move-down move; $U scn move-up move
