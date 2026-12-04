@@ -39,8 +39,10 @@ docker run -d --name p-i --network amnezia-dns-net --cap-add NET_ADMIN "$IMG" sl
 docker network connect --ip $I_IP $LN p-i
 docker network connect --ip $I_CL p-cl p-i
 # «телефон» за входом
-docker run -d --name p-c --network p-cl --ip $CL --cap-add NET_ADMIN "$IMG" sleep 3600 >/dev/null
-for c in p-r p-i p-c; do x $c apk add -q --no-cache iproute2 nftables curl iputils-arping >/dev/null 2>&1; done
+# (пакеты ставятся, пока он в сети bridge с интернетом; потом — только сеть за входом)
+docker run -d --name p-c --cap-add NET_ADMIN "$IMG" sleep 3600 >/dev/null
+for c in p-r p-i p-c; do x $c apk add -q --no-cache iproute2 nftables curl iputils-arping >/dev/null 2>&1 || res "apk $c FAIL"; done
+docker network disconnect bridge p-c; docker network connect --ip $CL p-cl p-c
 dev() { x "$1" sh -c "ip -o -4 addr | awk '\$4 ~ /^$2\\// {print \$2}'"; }
 gw() { x "$1" ip -4 route show default | head -1; }
 RL=$(dev p-r $R_IP); IL=$(dev p-i $I_IP); ICL=$(dev p-i $I_CL)
