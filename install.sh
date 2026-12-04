@@ -751,24 +751,24 @@ PLUGINS=/usr/local/lib/docker/cli-plugins     # searched before the distro's /us
 # Docker Compose and buildx are pinned like the code in the images (by digest or commit): a version and the sha256 of
 # its file for every CPU. A replaced release on GitHub can't put another program here, run as root on every update;
 # newer versions are found by the weekly tools/upstream.py (it reads these two lines).
-COMPOSE_VERSION=v5.6.1
-BUILDX_VERSION=v0.38.1
+COMPOSE_VERSION=v5.8.1
+BUILDX_VERSION=v0.39.1
 plugin_sum() { # $1 asset → its pinned sha256
   case "$1" in
-    docker-compose-linux-x86_64)  echo 47737f4236e6d3ccea7291995203f8f018058783b4c3a9469119811a0b5db8c0 ;;
-    docker-compose-linux-aarch64) echo 42cfa75f51ad0ccf290bad37899e0038a8c10a0069e85233ecc1d53e3ff1347d ;;
-    docker-compose-linux-armv7)   echo e2ed79b41693f5e6473eb9c1005bd4cbb83844d8220ac72fe5c6a6cc5e0bfee8 ;;
-    docker-compose-linux-armv6)   echo bf1573bca672a535409fca7d6a53d836554fd90b76c27e0c3830a8a431517ecd ;;
-    docker-compose-linux-ppc64le) echo 2af4a1b5890fcf4830029d85c01d94ca7b8add96edc5b32bf8d598438be75840 ;;
-    docker-compose-linux-riscv64) echo e9af542c3a5ee961130c316b9a43b08e359503ab0efebf50980e57d92bd883fc ;;
-    docker-compose-linux-s390x)   echo b91bf1ab1a15d7e7863002a796e7a41937e5fb77b9e4826e7a38d7216958d850 ;;
-    buildx-v0.38.1.linux-amd64)   echo e25d5cd675092bb5d1d03632fdc46cdf3fede7b514dc5f023a105e00d3ce5ad4 ;;
-    buildx-v0.38.1.linux-arm64)   echo 3b83b3731916ba433feccaaa689fe5bcdc81c641d92c8e6c2ea865dfa141c97a ;;
-    buildx-v0.38.1.linux-arm-v7)  echo 9b7cbbf641caedc5fed87d1132aa4be45c74cfd6c502af48a9286e64b5f9e704 ;;
-    buildx-v0.38.1.linux-arm-v6)  echo a1d906b59689858d11e951701b2ce8fc76215d22df416f00e65da5b86be908b8 ;;
-    buildx-v0.38.1.linux-ppc64le) echo 7f1fdd2c9b81513b2feab5c8222842bae80cd4b919facadbc2bf485d3b0708fd ;;
-    buildx-v0.38.1.linux-riscv64) echo a5fc405944c4aaa4bb69d5f40c830de4d52dd84230841f46939603c84edb3ff3 ;;
-    buildx-v0.38.1.linux-s390x)   echo 154b7faa9ecc6fceac2f486928815124bd794f25b3aceb7c15c51687be274204 ;;
+    docker-compose-linux-x86_64)  echo cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 ;;
+    docker-compose-linux-aarch64) echo e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce ;;
+    docker-compose-linux-armv7)   echo 33e4ffe998e3aee4bedeac7d1a4546c8937ecf9d87aa377860efd1591c19245f ;;
+    docker-compose-linux-armv6)   echo bcd23bb30aa1743fd88600b9536dd042395ec148aa19abb6752f91e93894a4a0 ;;
+    docker-compose-linux-ppc64le) echo fc16a478948229883ef48c46347dd34ccf5d27475744c42d39f3e08182dece8c ;;
+    docker-compose-linux-riscv64) echo 6b1021a5d4676ec4bc039926c1bfb4489fa986b74f385cf7d0baf76f71b5d2e2 ;;
+    docker-compose-linux-s390x)   echo 79ae688c1275925fa8931a58912b7bd7c25953c0b7d0b2382b219f8e40d7b62e ;;
+    buildx-v0.39.1.linux-amd64)   echo 903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4 ;;
+    buildx-v0.39.1.linux-arm64)   echo 05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8 ;;
+    buildx-v0.39.1.linux-arm-v7)  echo e6c51234507ef11ea661a8f714412a5eb9abeba586da73dca82ad89410f03b13 ;;
+    buildx-v0.39.1.linux-arm-v6)  echo 3675402568ec1a5b96792d6bde9ebdafb9d29e9681b7ff747e97d54c2198a735 ;;
+    buildx-v0.39.1.linux-ppc64le) echo 69713727c669ca87660c2197a5b97389cbad189120ee405f801986e8459ef83b ;;
+    buildx-v0.39.1.linux-riscv64) echo b0af9b8cf5e8e244ea4049b4ca897c77a0b8b0d78c1b1cd7b8324d451de71ed8 ;;
+    buildx-v0.39.1.linux-s390x)   echo f611aa33cd5290ad1e2ca6d5357a06123541643698d729392d05a20d527e526e ;;
   esac
 }
 
