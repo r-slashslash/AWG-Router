@@ -93,6 +93,10 @@ NFT
   ip netns exec ucli ip route add "$S1/32" dev ucli0; ip netns exec ucli ip route add "$S2/32" dev ucli0
   nohup ip netns exec ucli python3 "$SRC/audit/upg127/probe.py" "$S1" "$S2" "$SP" 7000 >>"$LOGS/probe.log" 2>&1 &
 }
+kill9() { # процесс контейнера на хосте; Pid 0 (контейнер сейчас не запущен) — не трогать: «kill -9 0» убил бы сам стенд
+  local p; p=$(pid_of "$1")
+  if [ "${p:-0}" -gt 1 ] 2>/dev/null; then kill -9 "$p" 2>/dev/null; echo "killed $1 ($p)"; else echo "$1 is not running now"; fi
+}
 panel_tail() {
   echo "--- the panel's log (last lines, without request lines)"
   docker logs --since 6m awg-router 2>&1 | grep -v '"GET \|"POST \|"PUT ' | tail -n 40 | cut -c1-400
@@ -348,9 +352,9 @@ quick)  # быстрая череда: вход падает несколько 
   w=${3:-input}; mark "quick succession ($w)"
   for i in 1 2 3 4 5 6; do
     case "$w" in
-      input) kill -9 "$(pid_of amnezia-awg2)" 2>/dev/null ;;
-      router) kill -9 "$(pid_of awg-router-net)" 2>/dev/null ;;
-      mixed) if [ $((i % 2)) = 1 ]; then kill -9 "$(pid_of amnezia-awg2)" 2>/dev/null; else kill -9 "$(pid_of awg-router-net)" 2>/dev/null; fi ;;
+      input) kill9 amnezia-awg2 ;;
+      router) kill9 awg-router-net ;;
+      mixed) if [ $((i % 2)) = 1 ]; then kill9 amnezia-awg2; else kill9 awg-router-net; fi ;;
     esac
     sleep "0.$(( (i * 37) % 9 + 1 ))"; sleep $((i % 3))
   done
