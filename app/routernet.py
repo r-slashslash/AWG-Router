@@ -30,6 +30,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import subprocess
 import urllib.parse
 
@@ -282,11 +283,29 @@ def drop_docker_link(info: dict, why: str = "the link is a veth pair now") -> No
         log.info("link network: %s", e)
 
 
+def _ends(ns: list) -> list:
+    """Концы пары veth панели в этой сети: готовый (VETH_NAME) и недоделанные (awlr<pid>, awli<pid>)."""
+    from . import system
+    p = system.run([*ns, "ip", "-o", "link"], check=False, timeout=10)
+    return re.findall(r"^\d+: (%s|awl[ri]\d+)[@:]" % re.escape(VETH_NAME), p.stdout or "", re.M)
+
+
+def _drop_ends(pids) -> None:
+    """Все концы пары veth панели — прочь: в сети панели и в сетях этих процессов. Имя недоделанного конца — по
+    номеру процесса, и оборванная попытка (контейнер упал между двумя переносами) оставляет его там, где следующая
+    не ищет: один конец уже в маршрутизаторе под рабочим именем, второй — в сети панели. Пока такой конец есть,
+    новую пару с тем же именем туда не перенести («File exists») — связи не было бы до перезапуска маршрутизатора."""
+    from . import system
+    for ns in ([], *(["nsenter", "-t", str(pid), "-n", "--"] for pid in pids if pid)):
+        for name in _ends(ns):
+            system.run([*ns, "ip", "link", "del", name], check=False, timeout=10)
+
+
 def ensure_veth(lay: dict, router_pid: int, input_pid: int) -> bool:
     """Запасной способ связи: пара veth от панели, концы (VETH_NAME) — в маршрутизаторе и во входе, постоянные адреса.
     Есть у обоих — ничего. Нет хоть у одного (контейнер перезапустился: его конец пропал вместе с его сетью, а с ним и
-    второй) — заново, прежние концы — прочь. Звать раньше стража и адреса готовности (начало прохода, router_target).
-    → True, если пара положена заново."""
+    второй) — заново, прежние концы (и недоделанные — _drop_ends) — прочь. Звать раньше стража и адреса готовности
+    (начало прохода, router_target). → True, если пара положена заново."""
     from . import system
 
     def has(pid: int, ip: str) -> bool:
@@ -295,10 +314,8 @@ def ensure_veth(lay: dict, router_pid: int, input_pid: int) -> bool:
 
     if has(router_pid, lay["router"]) and has(input_pid, lay["awg"]):
         return False
-    for pid in (router_pid, input_pid):
-        system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "del", VETH_NAME], check=False, timeout=10)
+    _drop_ends((router_pid, input_pid))
     a, b = f"awlr{router_pid % 100000}", f"awli{input_pid % 100000}"
-    system.run(["ip", "link", "del", a], check=False, timeout=10)
     system.run(["ip", "link", "add", a, "type", "veth", "peer", "name", b], timeout=10)
     try:
         system.run(["ip", "link", "set", a, "netns", str(router_pid)], timeout=10)
@@ -309,9 +326,7 @@ def ensure_veth(lay: dict, router_pid: int, input_pid: int) -> bool:
             system.run(ns + ["addr", "add", f"{ip}/{lay['prefix']}", "dev", VETH_NAME], timeout=10)
             system.run(ns + ["link", "set", VETH_NAME, "up"], timeout=10)
     except Exception:
-        system.run(["ip", "link", "del", a], check=False, timeout=10)
-        for pid in (router_pid, input_pid):
-            system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "del", VETH_NAME], check=False, timeout=10)
+        _drop_ends((router_pid, input_pid))
         raise
     log.info("link: veth pair between %s and the input", config.ROUTER_NAME)
     return True
@@ -319,11 +334,7 @@ def ensure_veth(lay: dict, router_pid: int, input_pid: int) -> bool:
 
 def drop_veth(pids) -> None:
     """Концы прежней пары veth (переход обратно на macvlan): у них те же адреса, что даст Docker."""
-    from . import system
-    for pid in pids:
-        if pid:
-            system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "link", "del", VETH_NAME], check=False,
-                       timeout=10)
+    _drop_ends(pids)
 
 
 def ensure_router(lay: dict, image: str | None = None) -> dict:

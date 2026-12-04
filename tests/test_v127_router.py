@@ -169,6 +169,94 @@ class LinkNetworkTest(unittest.TestCase):
         self.assertIsNone(routernet.iface_of(out, "10.255.255.243"))
 
 
+class FakeNet:
+    """Сети процессов и интерфейсы в них, как у ядра: у пары veth два конца — удалили один, пропал и второй, где бы он ни
+    был; перенос в сеть, где такое имя уже есть, и переименование в занятое имя — отказ; команда в сеть процесса,
+    которого нет, — отказ. Подделка, которая «никогда не падает», оборванной укладки не видела (стенд части 2б)."""
+
+    def __init__(self, pids=(21, 11)):
+        self.ns = {0: {}, **{p: {} for p in pids}}          # сеть (0 — панели) → {имя: номер пары}
+        self.addr = {}                                      # (сеть, имя) → адрес
+        self.pairs = 0
+        self.calls = []
+        self.die_before = None                              # (pid, начало команды): перед ней процесс умирает
+
+    def born(self, pid):
+        self.ns[pid] = {}
+
+    def die(self, pid):
+        for n in list(self.ns.pop(pid, {}).values()):
+            self._unpair(n)
+
+    def pair(self, ns1, a, ns2, b):
+        self.pairs += 1
+        self.ns[ns1][a] = self.ns[ns2][b] = self.pairs
+
+    def _unpair(self, n):
+        for ns, links in self.ns.items():
+            for name in [k for k, v in links.items() if v == n and n]:
+                del links[name]
+                self.addr.pop((ns, name), None)
+
+    def run(self, cmd, input=None, timeout=30, check=True):
+        cmd = list(cmd)
+        flat = " ".join(cmd)
+        self.calls.append(cmd)
+        if self.die_before and flat.startswith(self.die_before[1]):
+            self.die(self.die_before[0])
+            self.die_before = None
+        ns = 0
+        if cmd[0] == "nsenter":
+            ns, cmd = int(cmd[2]), cmd[5:]
+        rc, out = self._ip(ns, cmd[1:]) if ns in self.ns else (1, "")
+        if check and rc:
+            raise system.SysError("boom: " + flat)
+        return cp(out, rc=rc)
+
+    def _ip(self, ns, a):
+        links = self.ns[ns]
+        if a[:2] == ["-o", "link"]:
+            return 0, "".join(f"{i}: {n}@if9: <UP> mtu 1500\n" if v else f"{i}: {n}: <UP> mtu 1500\n"
+                              for i, (n, v) in enumerate(links.items(), 2))
+        if a[:3] == ["-j", "-4", "addr"]:
+            return 0, json.dumps([{"ifname": n, "addr_info": [{"family": "inet", "local": ad.split("/")[0],
+                                                                "prefixlen": int(ad.split("/")[1])}]}
+                                  for (s, n), ad in self.addr.items() if s == ns])
+        if a[:2] == ["link", "add"] and a[3:5] == ["type", "veth"]:
+            if a[2] in links or a[7] in links:
+                return 2, ""
+            self.pair(ns, a[2], ns, a[7])
+            return 0, ""
+        if a[:2] == ["link", "del"]:
+            if a[2] not in links:
+                return 1, ""
+            n = links[a[2]]
+            if n:
+                self._unpair(n)
+            else:
+                del links[a[2]]
+            return 0, ""
+        if a[:2] == ["link", "set"] and a[3:4] == ["netns"]:
+            to = int(a[4])
+            if a[2] not in links or to not in self.ns or a[2] in self.ns[to]:
+                return 2, ""                                # «File exists»: имя в той сети занято
+            self.ns[to][a[2]] = links.pop(a[2])
+            return 0, ""
+        if a[:2] == ["link", "set"] and a[3:4] == ["name"]:
+            if a[2] not in links or a[4] in links:
+                return 2, ""
+            links[a[4]] = links.pop(a[2])
+            return 0, ""
+        if a[:2] == ["link", "set"] and a[3:4] == ["up"]:
+            return (0, "") if a[2] in links else (1, "")
+        if a[:2] == ["addr", "add"]:
+            if a[4] not in links:
+                return 1, ""
+            self.addr[(ns, a[4])] = a[2]
+            return 0, ""
+        return 0, ""
+
+
 class LinkFallbackTest(unittest.TestCase):
     """Запасной способ связи (ответ владельца 2026-12-04): где ядро не умеет macvlan (OpenVZ, LXC), связь — пара veth от
     панели, те же постоянные адреса; переход между видами — без окна мимо маршрутизатора."""
@@ -262,15 +350,13 @@ class LinkFallbackTest(unittest.TestCase):
         self.assertFalse([c for c in api.call_args_list if "/connect" in c.args[1]])
 
     def test_veth_pair_made_when_missing(self):
-        with mock.patch.object(system, "run", side_effect=self.run_fake()):
+        net = FakeNet()
+        with mock.patch.object(system, "run", side_effect=net.run):
             self.assertTrue(routernet.ensure_veth(LAY, 21, 11))
-        flat = [" ".join(c) for c in self.calls]
-        add = flat.index("ip link add awlr21 type veth peer name awli11")
-        self.assertIn("ip link set awlr21 netns 21", flat)
-        self.assertIn("ip link set awli11 netns 11", flat)
-        self.assertIn(f"nsenter -t 21 -n -- ip addr add {LAY['router']}/28 dev awlink0", flat)
-        self.assertIn(f"nsenter -t 11 -n -- ip addr add {LAY['awg']}/28 dev awlink0", flat)
-        self.assertLess(flat.index("nsenter -t 21 -n -- ip link del awlink0"), add)      # прежние концы — прочь
+            self.assertFalse(routernet.ensure_veth(LAY, 21, 11))         # на месте — ничего не трогать
+        self.assertEqual(net.addr[(21, "awlink0")], f"{LAY['router']}/28")
+        self.assertEqual(net.addr[(11, "awlink0")], f"{LAY['awg']}/28")
+        self.assertEqual(net.ns[0], {})                                  # в сети панели концов не осталось
 
     def test_veth_pair_left_when_present(self):
         def run(cmd, input=None, timeout=30, check=True):
@@ -282,10 +368,55 @@ class LinkFallbackTest(unittest.TestCase):
             self.assertFalse(routernet.ensure_veth(LAY, 21, 11))
         self.assertFalse([c for c in self.calls if "add" in c])
 
+    def test_veth_laid_again_after_a_restart(self):
+        """Вход перезапустился: его конец пропал вместе с его сетью, а с ним и конец маршрутизатора."""
+        net = FakeNet()
+        with mock.patch.object(system, "run", side_effect=net.run):
+            routernet.ensure_veth(LAY, 21, 11)
+            net.die(11)
+            net.born(12)
+            self.assertTrue(routernet.ensure_veth(LAY, 21, 12))
+        self.assertIn("awlink0", net.ns[21])
+        self.assertIn("awlink0", net.ns[12])
+
     def test_veth_cleaned_on_failure(self):
-        with mock.patch.object(system, "run", side_effect=self.run_fake(fail=("netns 11",))):
-            self.assertRaises(system.SysError, routernet.ensure_veth, LAY, 21, 11)
-        self.assertIn(["ip", "link", "del", "awlr21"], self.calls[-3:])
+        """Вход упал посреди укладки (стенд части 2б, быстрая череда падений): один конец уже в маршрутизаторе под
+        рабочим именем, второй — в сети панели. Оба должны уйти: с оставшимся концом следующая пара с тем же именем в
+        маршрутизатор не переносится, и связи не было до перезапуска маршрутизатора (на стенде — больше 8 минут)."""
+        for step in ("ip link set awli11 netns 11", "nsenter -t 11 -n -- ip link set awli11 name awlink0",
+                     "nsenter -t 21 -n -- ip addr add"):
+            net = FakeNet()
+            net.die_before = (11, step)
+            with mock.patch.object(system, "run", side_effect=net.run):
+                self.assertRaises(system.SysError, routernet.ensure_veth, LAY, 21, 11)
+                self.assertEqual((net.ns[0], net.ns[21]), ({}, {}), step)
+                net.born(12)
+                self.assertTrue(routernet.ensure_veth(LAY, 21, 12), step)   # вход запустился заново — пара легла
+            self.assertIn("awlink0", net.ns[21])
+
+    def test_half_made_pair_of_an_earlier_try_is_removed(self):
+        """Недоделанные концы, которые уборка прошлой попытки не достала (панель убита посреди укладки): их имена — по
+        номерам процессов, они в сети панели и в маршрутизаторе."""
+        net = FakeNet()
+        net.pair(0, "awli11", 21, "awlr21")                              # как после оборванной попытки
+        net.pair(0, "awli7", 0, "awlr5")                                 # и пара, не дошедшая никуда
+        net.born(12)
+        with mock.patch.object(system, "run", side_effect=net.run):
+            self.assertTrue(routernet.ensure_veth(LAY, 21, 12))
+        self.assertEqual(net.ns[0], {})
+        self.assertEqual(sorted(net.ns[21]), ["awlink0"])
+        self.assertEqual(sorted(net.ns[12]), ["awlink0"])
+
+    def test_foreign_interfaces_are_left(self):
+        net = FakeNet()
+        for ns, name in ((0, "eth0"), (0, "awgr3"), (21, "eth0"), (21, "awgr1"), (11, "awg0"), (0, "awlan0")):
+            net.ns[ns][name] = 0
+        with mock.patch.object(system, "run", side_effect=net.run):
+            routernet.ensure_veth(LAY, 21, 11)
+            routernet.drop_veth([21, None, 11])
+        self.assertEqual(sorted(net.ns[0]), ["awgr3", "awlan0", "eth0"])
+        self.assertEqual(sorted(net.ns[21]), ["awgr1", "eth0"])          # концы пары убраны, чужое на месте
+        self.assertEqual(sorted(net.ns[11]), ["awg0"])
 
     def test_router_target_veth(self):
         srv = FakeSrv()

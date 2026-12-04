@@ -541,6 +541,25 @@ def router_mode(results, sc_priv) -> None:
         results.append(("1.27.0: маршрутизатор остановлен — панель запустила его, работает",
                         got.startswith("SITE") and pid_of(config.ROUTER_NAME), got))
 
+        if kind == "veth":
+            # оборванная укладка пары (вход упал между двумя переносами; стенд части 2б — быстрая череда падений): конец с
+            # рабочим именем остался в маршрутизаторе — новая пара с тем же именем туда не переносилась («File exists»),
+            # и связи не было до перезапуска маршрутизатора
+            rp = pid_of(config.ROUTER_NAME)
+            in_ns(config.ROUTER_NAME, "ip", "link", "del", routernet.VETH_NAME)
+            sh("nsenter", "-t", str(rp), "-n", "--", "ip", "link", "add", f"awlr{rp % 100000}", "type", "veth", "peer",
+               "name", "awli1")
+            reset_counts()
+            passes()
+            got = wait_site(60)
+            n = counts()
+            good, detail = link_state(lay, "veth")
+            left = in_ns(config.ROUTER_NAME, "ip", "-o", "link")
+            left = left.stdout if left is not None else "?"
+            results.append(("1.27.0: недоделанная пара от оборванной укладки убрана, связь легла заново, мимо — 0",
+                            good and got.startswith("SITE") and n[0] == 0 and "awlr" not in left and "awli" not in left,
+                            (detail, got, n, left[-300:])))
+
         if kind == "macvlan":
             # переход на запасной способ и обратно при работающих клиентах (ядро «разучилось» macvlan: проверка — в
             # юнит-тестах, здесь — её ответ): сеть Docker прочь, пара veth; потом снова macvlan. Мимо — ни пакета
