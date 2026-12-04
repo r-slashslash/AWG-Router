@@ -282,6 +282,11 @@ class Target:
     def host_path(self, p: str) -> str:
         return f"/proc/{self.pid}/root{p}"
 
+    def gone(self) -> bool:
+        """Процесса цели уже нет (контейнер упал или перезапускается): его файлы не прочитать, и «не прочитался» тогда
+        не значит «файла нет»."""
+        return not os.path.isdir(self.host_path("/"))
+
     # наши бинарники в сети цели
     def ns(self, cmd: list[str], **kw) -> subprocess.CompletedProcess:
         return run(["nsenter", "-t", str(self.pid), "-n", "--"] + cmd, **kw)
@@ -392,7 +397,10 @@ class ContainerTarget(Target):
         останавливают → Вернуть всё напрямую») — тоже: их запуск панелью идёт через ворота порта (_docker, У7).
         Читается, пока контейнер работает, и запоминается (после stop файлов не прочитать)."""
         if self._own is None:
-            start = self.read_file("/opt/amnezia/start.sh") or ""
+            start = self.read_file("/opt/amnezia/start.sh")
+            if start is None and self.gone():
+                return False                       # упал под рукой: не узнать — не запоминать (запуск пойдёт через ворота)
+            start = start or ""
             # с 1.27.0 свой контейнер ставит до сервера стража (файл стража рядом с конфигом), правила — у маршрутизатора
             guard = os.path.join(self.dir, routernet.GUARD_NAME.format(iface=self.iface))
             hold = os.path.join(self.dir, HOLD_NAME.format(iface=self.iface))
@@ -1233,8 +1241,24 @@ def app_autostart_forget(name: str) -> None:
     запись «это контейнер приложения» ему не нужна — иначе панель запускала бы его остановленным руками, а удаление
     панели ставило бы ему политику приложения."""
     saved = _app_saved()
-    if saved.pop(name, None) is not None:
-        _app_save(saved)
+    pol = saved.pop(name, None)
+    if pol is None:
+        return
+    # политику «no» этому имени ставила панель (запись — её). Своему контейнеру она не нужна: с ней после перезагрузки
+    # его не запустит никто — ни Docker, ни панель (запись убрана). Вернуть прежнюю, потом забыть
+    q = urllib.parse.quote
+    try:
+        info = docker_get(f"/containers/{q(name)}/json") or {}
+        cur = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "no"
+        if info and cur == "no":
+            n, _, c = pol.partition(":")
+            docker_api("POST", f"/containers/{q(name)}/update",
+                       body={"RestartPolicy": {"Name": n, **({"MaximumRetryCount": int(c)} if c else {})}})
+            log.info("container %s: the panel's own container, Docker restart policy back to %s", name, pol)
+    except (SysError, OSError, ValueError) as e:
+        log.warning("container %s: could not put its restart policy back (%s): %s", name, pol, e)
+        return                                      # запись остаётся: вернём следующим проходом
+    _app_save(saved)
 
 
 def find_amnezia_container() -> str | None:
