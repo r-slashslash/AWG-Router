@@ -1,0 +1,50 @@
+# ВРЕМЕННЫЙ стенд этапа 2.1, часть 2б (1.27.0): два обновления сразу и обрыв SSH во время обновления и отката в новом
+# устройстве (свой контейнер и контейнер «как у приложения»). Удалить вместе с веткой audit-tmp-127-two.
+name: audit-two127
+on:
+  push:
+    branches: [audit-tmp-127-two]
+permissions:
+  contents: read
+jobs:
+  two:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [container, app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      U: sudo bash audit/upg127/upg.sh ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install 1.26.0
+        run: $U install
+      - name: Client, exits, site, probe
+        run: $U prep
+      - name: Two updates at once (to the branch)
+        run: $U two branch; $U check27
+      - name: Two rollbacks at once
+        if: always()
+        run: $U two release; $U check26
+      - name: SSH drop early in the update, then the update
+        if: always()
+        run: $U hup branch early; $U update branch; $U check27
+      - name: SSH drop while the rollback stops the panel, then the rollback again
+        if: always()
+        run: $U hup release stop; $U update release; $U check26
+      - name: SSH drop while the update joins the input to the router
+        if: always()
+        run: $U hup branch linkup; $U check27
+      - name: SSH drop while the rollback moves the routing back, then the rollback again
+        if: always()
+        run: $U hup release leave; $U update release; $U check26
+      - name: SSH drop late in the update
+        if: always()
+        run: $U hup branch late; $U check27
+      - name: Leaks over the whole run
+        if: always()
+        run: $U leaks
+      - name: Logs
+        if: always()
+        run: $U logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 300
