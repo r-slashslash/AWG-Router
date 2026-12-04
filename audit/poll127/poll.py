@@ -24,16 +24,18 @@ FAM = {2: "ip", 10: "ip6", 1: "inet"}
 
 class UHTTP(http.client.HTTPConnection):
     def __init__(self):
-        super().__init__("localhost", timeout=2)
+        super().__init__("localhost", timeout=0.15)
 
     def connect(self):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(2)
+        s.settimeout(0.15)
         s.connect("/var/run/docker.sock")
         self.sock = s
 
 
-def docker_pid(name):
+def docker_state(name):
+    """(Pid или 0, Id контейнера); None — Docker не ответил (перезапускается: контейнеры он запускает раньше, чем
+    начинает отвечать)."""
     try:
         c = UHTTP()
         c.request("GET", f"/containers/{name}/json")
@@ -41,22 +43,49 @@ def docker_pid(name):
         d = json.loads(r.read() or b"{}")
         c.close()
         st = d.get("State") or {}
-        return int(st.get("Pid") or 0) if st.get("Running") else 0
+        return (int(st.get("Pid") or 0) if st.get("Running") else 0), d.get("Id") or ""
     except Exception:  # noqa: BLE001
-        return -1
+        return None
+
+
+def scan(cid):
+    """Главный процесс контейнера без Docker: процесс с номером 1 в своём пространстве и Id контейнера в cgroup."""
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            with open(f"/proc/{p}/cgroup") as f:
+                if cid not in f.read():
+                    continue
+            with open(f"/proc/{p}/status") as f:
+                ns = re.search(r"^NSpid:\s+(.*)$", f.read(), re.M)
+        except OSError:
+            continue
+        if ns and ns[1].split()[-1] == "1" and len(ns[1].split()) > 1:
+            return int(p)
+    return 0
 
 
 class Box:
-    """Pid контейнера: пока процесс жив — без Docker (раз в секунду сверка), умер или не запущен — у Docker каждый раз."""
+    """Pid контейнера: пока процесс жив — без Docker (раз в секунду сверка); умер или не запущен — у Docker каждый раз, а
+    пока Docker не отвечает — по /proc (Id контейнера при перезапуске тот же)."""
 
     def __init__(self, name):
-        self.name, self.pid, self.at = name, 0, 0.0
+        self.name, self.pid, self.at, self.cid = name, 0, 0.0, ""
 
     def get(self):
         now = time.time()
         if self.pid > 0 and os.path.exists(f"/proc/{self.pid}/ns/net") and now - self.at < 1:
             return self.pid
-        self.pid, self.at = docker_pid(self.name), now
+        st = docker_state(self.name)
+        if st is not None:
+            self.pid, self.cid = st
+            self.at = now
+        elif self.pid > 0 and os.path.exists(f"/proc/{self.pid}/ns/net"):
+            self.at = now - 0.8                    # жив, Docker занят: сверить чуть позже
+        else:
+            self.pid = scan(self.cid) if self.cid else -1
+            self.at = now
         return self.pid
 
 

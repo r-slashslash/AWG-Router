@@ -428,5 +428,5 @@ module)
 summary)
   grep -c . "$LOGS/poll.log" | sed 's/^/poll lines: /'
   echo "sender: $(tail -n 1 "$LOGS/send.log")"; awk '{print $2}' "$LOGS/fast.log" | sort | uniq -c | tr '\n' ' '; echo
-  journalctl -k --no-pager -o short-unix --since "@$(head -1 "$LOGS/marks.txt" | cut -d. -f1)" | grep -c 'US1 ' | sed 's/^/US1 over the whole run: /' ;;
+  journalctl -k --no-pager -o short-unix --since "@$(head -1 "$LOGS/marks.txt" | cut -d. -f1)" | grep -c 'US1 ' | sed 's/^/US1 over the whole run: /' || true ;;
 esac
