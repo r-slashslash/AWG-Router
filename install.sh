@@ -176,13 +176,21 @@ leave_router() { # $1 the panel's folder → 1: nothing was moved back, the pane
   docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
     || [ -f "$1/data/link.json" ] || return 0
   echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
+  # From here a dropped SSH connection must not kill the installer (the same as after the last question below): the
+  # panel is stopped and the routing half moved, and the older panel would never finish the move. The output goes to a
+  # file, not through a pipe: a pipe to a closed terminal would end the move with it.
+  trap '' HUP
   mkdir -p "$1/data"
   {
     flock -w 30 8 2>/dev/null
     docker stop -t 20 awg-router >/dev/null 2>&1
-    (cd "$1" && docker compose run --rm --no-deps -T awg-router python3 -m app.leave) 2>&1 | sed 's/^/  /'
-    rc=${PIPESTATUS[0]}
+    echo "--- $(date -u '+%F %T') app.leave" >>"$1/data/router.log"
+    (cd "$1" && docker compose run --rm --no-deps -T awg-router python3 -m app.leave) >"$1/data/leave.out" 2>&1
+    rc=$?
   } 8>>"$1/data/autostart.lock"
+  cat "$1/data/leave.out" >>"$1/data/router.log" 2>/dev/null
+  sed 's/^/  /' "$1/data/leave.out" 2>/dev/null
+  rm -f "$1/data/leave.out"
   if [ "$rc" != 0 ]; then
     docker start awg-router >/dev/null 2>&1
     echo "Could not move the routing back into the AmneziaWG container: nothing was rolled back, the panel runs again." >&2
@@ -215,10 +223,17 @@ leave_router() { # $1 the panel's folder → 1: nothing was moved back, the pane
       rollback_note "$_target"
       _v="$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$_target/app/version.py" 2>/dev/null | head -1)"
       # a release before 1.27.0 has no router: everything goes back into the AmneziaWG container first
-      if [ -n "$_v" ] && [ "$(printf '%s\n1.27.0\n' "$_v" | sort -V | head -1)" = "$_v" ] && [ "$_v" != 1.27.0 ] \
-         && ! leave_router "$_target"; then
-        [ -n "$_keep" ] && cp -p "$_keep" "$_target/install.sh"
-        exit 1
+      if [ -n "$_v" ] && [ "$(printf '%s\n1.27.0\n' "$_v" | sort -V | head -1)" = "$_v" ] && [ "$_v" != 1.27.0 ]; then
+        # while it moves, this installer stays in place of the downloaded one: if the move is cut off (the server goes
+        # down, the installer is killed), the same command again must run this installer and finish the move — the
+        # older one knows nothing of the router and would leave the clients on it under the older panel
+        _old=""
+        if [ -n "$_keep" ]; then _old="$(mktemp)" && cp -p "$_target/install.sh" "$_old" && cp -p "$_keep" "$_target/install.sh"; fi
+        if ! leave_router "$_target"; then
+          rm -f "$_old"
+          exit 1
+        fi
+        if [ -n "$_old" ]; then cp -p "$_old" "$_target/install.sh"; rm -f "$_old"; fi
       fi
       # a release before 1.26.0 does not start the app's container itself
       if [ -n "$_v" ] && [ "$(printf '%s\n1.26.0\n' "$_v" | sort -V | head -1)" = "$_v" ] && [ "$_v" != 1.26.0 ]; then

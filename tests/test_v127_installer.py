@@ -437,10 +437,12 @@ case "$1" in
   compose) case "$*" in
              *app.leave*) if flock -n "$LOCK" true 2>/dev/null; then echo "leave: lock free" >> "$DOCKER_LOG";
                           else echo "leave: under the lock" >> "$DOCKER_LOG"; fi
+                          echo "left the router"
                           exit "${LEAVE_RC:-0}" ;;
              *app.linkup*) exit "${LINKUP_RC:-0}" ;;
            esac; exit 0 ;;
   create) exit "${CREATE_RC:-0}" ;;
+  stop) [ "${HUP_ON_STOP:-0}" = 1 ] && kill -HUP "$PPID"; exit 0 ;;       # «обрыв SSH» посреди снятия устройства
 esac
 exit 0
 """
@@ -489,6 +491,32 @@ class InstallerShellTest(unittest.TestCase):
         self.assertIn("docker start awg-router", log)
         self.assertIn("nothing was rolled back", r.stderr)
 
+    def test_leave_survives_a_dropped_ssh_session(self):
+        """Обрыв SSH (SIGHUP) посреди снятия устройства: установщик не умирает — иначе панель остановлена, а устройство
+        снято наполовину (стенд части 2б). Подделка docker шлёт SIGHUP оболочке установщика на остановке панели."""
+        r, log = self.leave(HUP_ON_STOP="1")
+        self.assertIn("rc=0", r.stdout)
+        self.assertIn("python3 -m app.leave", log)
+
+    def test_leave_output_is_not_a_pipe(self):
+        """Вывод снятия — в файл, а не через «| sed»: конвейер в закрытый терминал оборвал бы само снятие."""
+        fn = sh_fn(self.sh, "leave_router")
+        line = next(ln for ln in fn.splitlines() if "python3 -m app.leave" in ln)
+        self.assertNotIn("|", line)
+        self.assertIn(">", line)
+        r, log = self.leave()
+        self.assertIn("left the router", r.stdout)                     # и всё же показан человеку
+        with open(os.path.join(self.tmp, "data", "router.log")) as f:
+            kept = f.read()
+        self.assertIn("app.leave", kept)
+        self.assertIn("left the router", kept)                         # и в журнале маршрутизатора — на потом
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "data", "leave.out")))
+
+    def test_no_hangup_trap_when_there_is_nothing_to_leave(self):
+        r, _ = self.run_sh(sh_fn(self.sh, "leave_router") + f'leave_router "{self.tmp}"; trap -p HUP; echo end\n',
+                           ROUTER_THERE="0")
+        self.assertNotIn("HUP", r.stdout)
+
     def test_no_router_nothing_stopped(self):
         r, log = self.leave(ROUTER_THERE="0")
         self.assertIn("rc=0", r.stdout)
@@ -518,9 +546,12 @@ class InstallerShellTest(unittest.TestCase):
         cond = block[block.index("a release before 1.27.0 has no router"):block.index('leave_router "$_target"')]
         self.assertIn("1.27.0", cond)
         self.assertIn('[ "$_v" != 1.27.0 ]', cond)
+        # этот установщик на месте раньше, чем начнётся снятие устройства; скачанный — только после удачи
+        self.assertLess(block.index('cp -p "$_keep" "$_target/install.sh"'), block.index('leave_router "$_target"'))
+        self.assertLess(block.index('leave_router "$_target"'), block.index('cp -p "$_old" "$_target/install.sh"'))
         fail = block[block.index('leave_router "$_target"'):]
         fail = fail[:fail.index("fi\n")]
-        self.assertIn('cp -p "$_keep" "$_target/install.sh"', fail)
+        self.assertNotIn('"$_target/install.sh"', fail)
         self.assertIn("exit 1", fail)
         # раньше, чем «ниже 1.26.0» (возврат политики автозапуска): контейнер должен уже уйти из-под маршрутизатора
         self.assertLess(block.index('leave_router "$_target"'), block.index('app_autostart_back "$_target"'))
@@ -536,13 +567,13 @@ class InstallerShellTest(unittest.TestCase):
         with open(os.path.join(target, "docker-compose.yml"), "w") as f:
             f.write("services: {}\n")
 
-        def go(version, leave_rc):
+        def go(version, leave_rc, leave_cmd=""):
             with open(os.path.join(target, "install.sh"), "w") as f:
                 f.write("# THIS INSTALLER\n")
             fakes = textwrap.dedent(f"""\
                 install_lock() {{ :; }}; rollback_note() {{ :; }}; app_autostart_back() {{ echo AUTOSTART; }}
                 fetch_code() {{ echo 'VERSION = "{version}"' > "$1/app/version.py"; echo "# OLD INSTALLER" > "$1/install.sh"; }}
-                leave_router() {{ echo LEAVE; return {leave_rc}; }}
+                leave_router() {{ echo "LEAVE with $(cat "$1/install.sh")"; {leave_cmd} return {leave_rc}; }}
                 id() {{ echo 0; }}
                 exec() {{ echo "EXEC $*"; exit 0; }}
                 """)
@@ -554,8 +585,14 @@ class InstallerShellTest(unittest.TestCase):
                 return r, f.read()
 
         r, inst = go("1.26.0", 0)
-        self.assertIn("LEAVE", r.stdout)
+        self.assertIn("LEAVE with # THIS INSTALLER", r.stdout)         # пока устройство снимается — этот установщик
         self.assertIn("EXEC", r.stdout)
+        self.assertEqual(inst, "# OLD INSTALLER\n")                    # снято — дальше скачанный
+        # установщик убит посреди снятия (сервер выключился): повтор команды запустит этот установщик, а не старый,
+        # который о маршрутизаторе не знает (стенд части 2б: старая панель и клиенты у маршрутизатора без выходов)
+        r, inst = go("1.26.0", 0, "kill -9 $$;")
+        self.assertNotIn("EXEC", r.stdout)
+        self.assertEqual(inst, "# THIS INSTALLER\n")
         r, inst = go("1.26.0", 1)
         self.assertEqual(r.returncode, 1)
         self.assertNotIn("EXEC", r.stdout)
