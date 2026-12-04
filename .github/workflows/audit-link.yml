@@ -1,4 +1,5 @@
-# Временный стенд этапа 2.1 (1.27.0): внутренняя сеть Docker между входом и маршрутизатором на Docker 24–29.
+# Временный стенд этапа 2.1 (1.27.0): связь входа и маршрутизатора на Docker 24–29 (стенд 2: обычная сеть без NAT,
+# macvlan --internal, адрес готовности, страж с nexthop, шлюз по умолчанию после перезапусков).
 name: audit-link
 on:
   push:
@@ -39,7 +40,9 @@ jobs:
         run: |
           sudo ufw default deny incoming; sudo ufw allow 22/tcp; sudo ufw --force enable; sudo ufw status verbose
           grep DEFAULT_FORWARD_POLICY /etc/default/ufw
-      - name: internal
-        run: sudo MODE=internal bash audit/link/probe.sh
       - name: plain
-        run: sudo MODE=plain bash audit/link/probe.sh
+        run: sudo MODE=plain bash audit/link/probe2.sh
+      - name: plain-zz
+        run: sudo MODE=plain-zz bash audit/link/probe2.sh
+      - name: macvlan
+        run: sudo MODE=macvlan bash audit/link/probe2.sh
