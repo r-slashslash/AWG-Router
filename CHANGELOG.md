@@ -3,6 +3,31 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
+## 1.27.0 — unreleased
+
+In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG and an own port for an additional incoming address
+come in the next stages. Most important first.
+
+- **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
+  name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
+  everything else blocked) did not open by name. Now its names go the way its address rules would take traffic to the
+  DNS servers themselves (the **DNS servers** field, in order): through the exit, Direct or Direct from an address of
+  the first server that a rule leads anywhere but Block; when every server is blocked (no rule, or a Block rule) —
+  Direct from the server, from the main outgoing address. A temporary block stays a refusal, as before: Default's
+  exit connecting or down with the fallback Block, Default balancing with every exit down, a server's rule whose exit
+  is connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names
+  never leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the
+  DNS servers (a server is asked by its address).
+- lego (the program that gets the HTTPS certificate) 5.7.0 → 5.8.2, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
+  0.39.1 (#69): fixes and a new DNS provider in lego, no security fixes; the flags and the Cloudflare token the panel
+  passes are the same. Compose and buildx are pinned with the sha256 of every CPU as before; the install of or the
+  update to this release brings a server to them.
+- **Warnings at fields are orange again**: "Clients will need new configs" and the like had turned grey (the hint
+  style outranked them). They now stand right under the field or checkbox, before its hint, a little larger and
+  bolder: Server (port, subnet, MTU, keepalive, DNS servers, DNS on the server, masking, incoming address), the client
+  window (address in the config, masking), System (the panel's own address not working). In the incoming address
+  window the line shows under each client whose tick changed.
+
 ## 1.26.0 — 2026-12-04
 
 Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03), six additions of the
