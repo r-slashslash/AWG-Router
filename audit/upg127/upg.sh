@@ -421,7 +421,7 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
 
 module)
   note "kernel module for the engine switch"
-  timeout 900 bash "$DIR/install.sh" --install-kernel >"$LOGS/kernel.log" 2>&1; rc=$?
+  timeout 900 env AWGR_YES=y bash "$DIR/install.sh" --install-kernel >"$LOGS/kernel.log" 2>&1; rc=$?
   tail -n 4 "$LOGS/kernel.log"
   modinfo amneziawg >/dev/null 2>&1 && res "module: built (rc=$rc)" || { res "module: NOT built here (rc=$rc) - the engine switch is not checked"; exit 1; } ;;
 
