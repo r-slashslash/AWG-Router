@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -255,6 +256,10 @@ class LeaveTest(unittest.TestCase):
     """app.leave (откат ниже 1.27.0): правила «до панели» прежнего вида для входа строит та же панель (Engine.hold_ruleset
     для контейнера AmneziaWG, как файл «до панели» 1.26.0), без discover() — он создал бы маршрутизатор заново."""
 
+    def setUp(self):
+        h = signal.getsignal(signal.SIGHUP)                 # main() ставит SIGHUP в «пропускать» (Ф2-04)
+        self.addCleanup(signal.signal, signal.SIGHUP, h)
+
     def run_main(self, argv=(), on_stop=None, present=True, srv_ok=True):
         from app import leave
         srv = mock.Mock(iface="awg0")
@@ -266,6 +271,7 @@ class LeaveTest(unittest.TestCase):
         with mock.patch.object(routernet, "present", return_value=present), \
                 mock.patch.object(routernet, "dismantle", return_value=["done"]) as dis, \
                 mock.patch.object(system, "find_amnezia_container", return_value="amnezia-awg2"), \
+                mock.patch.object(routernet, "input_dir", return_value=None), \
                 mock.patch.object(system, "_container_target",
                                   side_effect=(lambda n: srv) if srv_ok else system.SysError("stopped")), \
                 mock.patch.object(system, "discover", side_effect=AssertionError("discover")), \
@@ -299,8 +305,36 @@ class LeaveTest(unittest.TestCase):
         dis.assert_not_called()
 
     def test_stopped_input(self):
-        rc, dis, eng, srv, out = self.run_main(srv_ok=False)
-        self.assertEqual(dis.call_args.args[:3], ("amnezia-awg2", None, None))
+        """Остановленный вход — с настоящим поиском (проверка Ф, Ф2-02: подделка находила его, настоящий поиск смотрел
+        только работающие): режим хоста — найден и не запущен; откат — запущен под воротами, правила «до панели» — его."""
+        from app import leave
+        from test_v127_f2 import FakeDocker
+        for free in (True, False):
+            d = FakeDocker()
+            d.add("amnezia-awg2", running=False)
+            eng = mock.Mock()
+            eng.hold_ruleset.return_value = "HOLD"
+            store = mock.Mock()
+            store.snapshot.return_value = {"settings": {}}
+            with contextlib.ExitStack() as es:
+                for p in d.patches():
+                    es.enter_context(p)
+                es.enter_context(mock.patch.object(routernet, "present", return_value=True))
+                dis = es.enter_context(mock.patch.object(routernet, "dismantle", return_value=[]))
+                es.enter_context(mock.patch("app.store.Store", return_value=store))
+                es.enter_context(mock.patch("app.engine.Engine", return_value=eng))
+                es.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                self.assertEqual(leave.main(["--free"] if free else []), 0)
+            name, s, hold = dis.call_args.args
+            self.assertEqual(name, "amnezia-awg2")
+            if free:
+                self.assertEqual((s, hold), (None, None))
+                self.assertNotIn(("gate", [4711]), d.log)
+            else:
+                self.assertIsNotNone(s)
+                self.assertEqual(hold[0], "HOLD")
+                self.assertLess(d.log.index(("gate", [4711])),
+                                [x[:2] for x in d.log].index(("POST", "/containers/amnezia-awg2/start")))
 
     def test_hold_ruleset_is_the_one_of_the_hold_file(self):
         """Тот же текст, что файл «до панели» (_save_hold) для своего контейнера: туннелей нет — выходы в блок."""
@@ -319,6 +353,8 @@ class LinkupTest(unittest.TestCase):
     конфигом (без него до первого прохода панели контейнер шёл бы своим NAT мимо маршрутизатора)."""
 
     def setUp(self):
+        h = signal.getsignal(signal.SIGHUP)
+        self.addCleanup(signal.signal, signal.SIGHUP, h)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         with open(os.path.join(self.dir, "awg0.conf"), "w") as f:
@@ -392,6 +428,8 @@ class UninstallRouterTest(unittest.TestCase):
 
     def test_dismantle_without_discover(self):
         from app import uninstall
+        h = signal.getsignal(signal.SIGHUP)
+        self.addCleanup(signal.signal, signal.SIGHUP, h)
         eng = mock.Mock()
         eng.remove_own_addrs.return_value = []
         srv = mock.Mock(conf_path="/opt/amnezia/awg/awg0.conf")
@@ -403,7 +441,7 @@ class UninstallRouterTest(unittest.TestCase):
                 mock.patch.object(config, "AWG_MODE", "container"), \
                 mock.patch.object(routernet, "present", return_value=True), \
                 mock.patch.object(routernet, "dismantle", return_value=["the router container awg-router-net is removed"]) as dis, \
-                mock.patch.object(system, "find_amnezia_container", return_value="amnezia-awg2"), \
+                mock.patch.object(system, "find_amnezia_any", return_value="amnezia-awg2"), \
                 mock.patch.object(system, "_container_target", return_value=srv), \
                 mock.patch.object(system, "discover", side_effect=AssertionError("discover")), \
                 contextlib.redirect_stdout(out):
@@ -476,7 +514,8 @@ class InstallerShellTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- откат ниже 1.27.0
     def leave(self, **env):
-        return self.run_sh(sh_fn(self.sh, "leave_router") + f'leave_router "{self.tmp}"\necho "rc=$?"\n', **env)
+        fns = "".join(sh_fn(self.sh, n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "leave_router"))
+        return self.run_sh(fns + f'leave_router "{self.tmp}"\necho "rc=$?"\n', **env)
 
     def test_leave_stops_the_panel_first_under_the_lock(self):
         r, log = self.leave()
@@ -605,14 +644,18 @@ class InstallerShellTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- свой новый вход
     def test_new_own_container_created_joined_then_started(self):
-        body = ('SRV_NAME=amnezia-awg2 AWG_PORT=4782 SRV_DATA=/x DIR="' + self.tmp + '"\n'
+        """Связь, маршрутизатор и файл стража — до создания контейнера; к связи — одной командой Docker между созданием и
+        запуском (проверка Ф, Ф2-09; подробно — test_v127_f2)."""
+        body = ('SRV_NAME=amnezia-awg2 AWG_PORT=4782 SRV_DATA=/x DIR="' + self.tmp + '" LINK_NET=awgr-link\n'
                 'router_up() { echo "docker ROUTER_UP $*" >> "$DOCKER_LOG"; }\n'
+                'link_input_ip() { echo 10.255.255.243; }\n'
                 + sh_fn(self.sh, "last_line") + sh_fn(self.sh, "run_server_container") + "run_server_container --guard\n")
         r, log = self.run_sh(body)
         lines = [ln for ln in log.splitlines() if ln.startswith("docker ")]
-        self.assertTrue(lines[0].startswith("docker create --name amnezia-awg2"), lines)
-        self.assertEqual(lines[1], "docker ROUTER_UP --input amnezia-awg2 --guard")
-        self.assertEqual(lines[2], "docker start amnezia-awg2")
+        self.assertEqual(lines[0], "docker ROUTER_UP --guard")
+        self.assertTrue(lines[1].startswith("docker create --name amnezia-awg2"), lines)
+        self.assertEqual(lines[2], "docker network connect --ip 10.255.255.243 awgr-link amnezia-awg2")
+        self.assertEqual(lines[3], "docker start amnezia-awg2")
 
     def test_link_failure_still_starts(self):
         """Связь не встала — контейнер всё равно запускается: страж закрыт (заглушка установщика), клиенты ждут панель."""

@@ -214,8 +214,11 @@ class UninstallMainTest(unittest.TestCase):
     def run_main(self, discover):
         import contextlib
         import io
+        import signal
         from unittest import mock
         from app import uninstall
+        h = signal.getsignal(signal.SIGHUP)                 # main() ставит SIGHUP в «пропускать» (1.27.0, Ф2-04)
+        self.addCleanup(signal.signal, signal.SIGHUP, h)
         eng = mock.Mock()
         eng.remove_own_addrs.return_value = ["198.51.100.7"]
         out = io.StringIO()

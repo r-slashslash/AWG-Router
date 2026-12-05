@@ -18,9 +18,12 @@ come in the next stages. Most important first.
   what lets plain WireGuard stand next to AmneziaWG later, in its own container behind the same router. The update moves
   everything once: clients reconnect after a short break (the panel's own AmneziaWG container is made again; a device that
   waits for its own retry can take up to half a minute). After a server reboot, while the panel is still starting, Direct
-  works and exits stay blocked, as before. A rollback to an earlier release moves everything back into the AmneziaWG
-  container — also when the SSH session drops in the middle of it: run the same command again. `awg-router uninstall`
-  removes the router, its network and its volume. Host mode is unchanged.
+  works and exits stay blocked, as before. A rollback to an earlier release first downloads that release's images (when
+  they can't be downloaded now, nothing changes and the installer says so), then moves everything back into the AmneziaWG
+  container — also when that container is stopped (the rollback starts it, behind the closed VPN port) and when the SSH
+  session drops in the middle of it: run the same command again; after a power loss in the middle the panel comes back by
+  itself. `awg-router uninstall` removes the router, its network, its volume and its image; a stopped AmneziaWG
+  container stays stopped and starts later as usual. Host mode is unchanged.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
   the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
   between two of your devices): off on a new install, on after an update — as before. In container mode the router
@@ -42,6 +45,11 @@ come in the next stages. Most important first.
   Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
   can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
   back, also on a server where that had already happened.
+- **An update cut off while the panel's own AmneziaWG container is made again** (the installer killed — out of memory,
+  `kill`): the panel no longer waits up to 45 minutes to bring the container back — it sees that the installer is gone
+  and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
+  host mode (`awg-router reconfigure`) gives that container its own Docker autostart back — before, it stayed stopped
+  after the next reboot (since 1.26.0).
 - lego (the program that gets the HTTPS certificate) 5.7.0 → 5.8.2, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
   0.39.1 (#69): fixes and a new DNS provider in lego, no security fixes; the flags and the Cloudflare token the panel
   passes are the same. Compose and buildx are pinned with the sha256 of every CPU as before; the install of or the
