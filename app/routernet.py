@@ -167,24 +167,40 @@ def link_of(addr_json: str, ip: str) -> tuple[str | None, int | None]:
 
 
 # --------------------------------------------------------------------------------- вид связи
+PROBE_TRIES = 3
+
+
+def _probe_once(n: int) -> bool:
+    from . import system
+    tag = f"{n}{os.getpid() % 10000}"
+    d, m = f"awmvd{tag}", f"awmvm{tag}"          # своё имя у каждой попытки: занятое имя — не «ядро не умеет» (Ф1б-01)
+    try:
+        system.run(["ip", "link", "del", d], check=False, timeout=10)
+        return system.run(["ip", "link", "add", d, "type", "dummy"], check=False, timeout=10).returncode == 0 and \
+            system.run(["ip", "link", "add", "link", d, "name", m, "type", "macvlan", "mode", "bridge"],
+                       check=False, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        try:
+            system.run(["ip", "link", "del", d], check=False, timeout=10)        # macvlan уходит вместе с родителем
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def macvlan_ok() -> bool:
     """Умеет ли ядро хоста macvlan: пустой интерфейс и macvlan на нём в сети панели (она в сети хоста — как сделал бы сам
-    Docker), сразу удалить. OpenVZ и LXC часто не умеют: модуль не загрузить изнутри. Один раз на запуск панели."""
+    Docker), сразу удалить. OpenVZ и LXC часто не умеют: модуль не загрузить изнутри. Один раз на запуск панели — до
+    PROBE_TRIES попыток: одна неудача (занятое имя, тайм-аут под нагрузкой) иначе переводила связь на пару veth до
+    следующего запуска панели, с обрывом у всех (проверка Ф, Ф1б-01)."""
     if "ok" not in _probe:
-        from . import system
-        d, m = "awmvp-d", "awmvp-m"
-        try:
-            system.run(["ip", "link", "del", d], check=False, timeout=10)
-            ok = system.run(["ip", "link", "add", d, "type", "dummy"], check=False, timeout=10).returncode == 0 and \
-                system.run(["ip", "link", "add", "link", d, "name", m, "type", "macvlan", "mode", "bridge"],
-                           check=False, timeout=10).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
-        finally:
-            try:
-                system.run(["ip", "link", "del", d], check=False, timeout=10)    # macvlan уходит вместе с родителем
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        import time
+        ok = False
+        for n in range(PROBE_TRIES):
+            if _probe_once(n):
+                ok = True
+                break
+            time.sleep(0.5)
         _probe["ok"] = ok
         if not ok:
             log.warning("macvlan is not available here: the link is a veth pair made by the panel")
@@ -232,7 +248,13 @@ def ensure_link(busy=()) -> dict:
             return list(system.docker_nets()[0])
         except Exception:  # noqa: BLE001
             return []
-    if macvlan_ok():
+    ok = macvlan_ok()
+    if not ok and info and info.get("Driver") == "macvlan" and info.get("Containers"):
+        # сеть связи macvlan, к которой подключены работающие контейнеры, — сама доказательство: ядро macvlan умеет
+        # (проверка не прошла по другой причине). Не ломать работающую связь (Ф1б-01)
+        log.warning("macvlan probe failed, but the link network works: macvlan stays")
+        _probe["ok"] = ok = True
+    if ok:
         lay = link_from_info(info or {})
         if not lay:
             if info:
@@ -380,16 +402,20 @@ def connect(name: str, ip: str, info: dict | None = None) -> None:
 
 # --------------------------------------------------------------------------------- страж входа
 def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None = None,
-                  direct_dns=(), link: str = LINK_TOKEN) -> str:
+                  direct_dns=(), link: str = LINK_TOKEN, c2c: bool = False) -> str:
     """Страж входа: маленькая неизменная защита в сети контейнера AmneziaWG. Трафик клиентов (с интерфейса сервера) —
     только в связь и только на адрес готовности маршрутизатора (`rt ip nexthop`): нет маршрутизатора или его правил —
     трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
     приложение, а маршрутизатор не в его сети). dns_to — «DNS на сервере» включён: запросы клиентов к любому адресу на
     порт 53 — в DNS на сервере в маршрутизаторе. Из связи — только ответы клиентам. Своя подмена адреса отправителя на
     «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
-    входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh)."""
+    входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh).
+    c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): клиент к клиенту этого сервера — прямо во входе, мимо
+    маршрутизатора (как до 1.27.0); выключено — отказ сразу. Из связи к клиентам — по-прежнему только ответы."""
     w, ready = server_iface, lay["ready"]
-    fwd = [f'\t\tiifname "{w}" oifname "{link}" rt ip nexthop {ready} accept']
+    fwd = [f'\t\tiifname "{w}" oifname "{w}" ip daddr {subnet} accept' if c2c else
+           f'\t\tiifname "{w}" ip daddr {subnet} reject with icmp type admin-prohibited',
+           f'\t\tiifname "{w}" oifname "{link}" rt ip nexthop {ready} accept']
     if direct_dns:
         ds = ", ".join(sorted(set(direct_dns)))
         fwd.append(f'\t\tiifname "{w}" ip daddr {{ {ds} }} meta l4proto {{ tcp, udp }} th dport 53 accept')
@@ -402,7 +428,7 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
                f'\t\tiifname "{w}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {dns_to}:53\n\t}}\n')
     T = GUARD_TABLE
     return (f"# awgr-guard iface={w} input={lay['awg']} ready={ready} subnet={subnet} table={GUARD_RT}"
-            f"{' direct=' + ','.join(sorted(set(direct_dns))) if direct_dns else ''}\n"
+            f"{' direct=' + ','.join(sorted(set(direct_dns))) if direct_dns else ''}{' c2c=1' if c2c else ''}\n"
             f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
             "\tchain g_forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n"
             + "\n".join(fwd) + "\n\t}\n"
@@ -414,6 +440,35 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
             + dns + "}\n")
 
 
+def closed_ruleset(server_iface: str) -> str:
+    """Закрытый страж (как у start.sh, когда связи нет): трафик клиентов — отказ, ни в связь, ни мимо неё."""
+    T = GUARD_TABLE
+    return (f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
+            "\tchain g_forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n"
+            f'\t\tiifname "{server_iface}" reject with icmp type admin-prohibited\n\t}}\n}}\n')
+
+
+def guard_standing(srv) -> bool:
+    """Есть ли во входе страж (любой: настоящий или закрытый)."""
+    return srv.ns(["nft", "list", "table", "ip", GUARD_TABLE], check=False).returncode == 0
+
+
+def close_input(srv) -> bool:
+    """«Не можешь поставить настоящего стража — закрытый» (проверка Ф, Ф1-01): вход работает, а стража в нём нет никакого
+    (маршрутизатор не встал, страж не применился) — трафик клиентов в отказ. Без этого контейнер, поставленный не
+    панелью, через GATE_SECS открытых ворот вёл клиентов своим NAT мимо маршрутизатора. Стоящий страж не трогать: он и так
+    ведёт только на адрес готовности. → True, если закрыт сейчас."""
+    try:
+        if guard_standing(srv):
+            return False
+        srv.ns(["nft", "-f", "-"], input=closed_ruleset(srv.iface), timeout=30)
+    except Exception as e:  # noqa: BLE001
+        log.warning("input %s: could not close it: %s", getattr(srv, "name", "?"), e)
+        return False
+    log.warning("input %s: no guard and no way to the router — clients are refused until there is", srv.name)
+    return True
+
+
 def guard6_ruleset(server_iface: str) -> str:
     """IPv6 клиентов во входе — отказ (правила панели только для IPv4; приложение сразу берёт IPv4)."""
     return (f"table ip6 {GUARD_TABLE}6\ndelete table ip6 {GUARD_TABLE}6\ntable ip6 {GUARD_TABLE}6 {{\n"
@@ -421,15 +476,22 @@ def guard6_ruleset(server_iface: str) -> str:
             f'\t\tiifname "{server_iface}" reject with icmpv6 type admin-prohibited\n\t}}\n}}\n')
 
 
-def guard_routes(server_iface: str, lay: dict, subnet: str, link: str, direct_dns=()) -> list[str]:
+GUARD_PREFS = 9                 # приоритеты ip rule стража: GUARD_RT, DNS приложения (до 7), клиент к клиенту (GUARD_C2C)
+GUARD_C2C = GUARD_RT - 8
+
+
+def guard_routes(server_iface: str, lay: dict, subnet: str, link: str, direct_dns=(), c2c: bool = False) -> list[str]:
     """Команды `ip -batch` стража: от клиентов — в свою таблицу с единственной дорогой на адрес готовности; адреса DNS
-    приложения — по основной таблице входа. Сначала убираются прежние (повторное применение)."""
-    out = [f"rule del pref {GUARD_RT - i}" for i in range(0, 8)]
+    приложения и (c2c) клиенты этого сервера — по основной таблице входа. Сначала убираются прежние (повторное
+    применение)."""
+    out = [f"rule del pref {GUARD_RT - i}" for i in range(0, GUARD_PREFS)]
     out += [f"route flush table {GUARD_RT}",
             f"route replace default via {lay['ready']} dev {link} onlink table {GUARD_RT}",
             f"rule add pref {GUARD_RT} from {subnet} iif {server_iface} lookup {GUARD_RT}"]
     for i, d in enumerate(sorted(set(direct_dns))[:7], start=1):
         out.append(f"rule add pref {GUARD_RT - i} to {d}/32 iif {server_iface} lookup main")
+    if c2c:
+        out.append(f"rule add pref {GUARD_C2C} to {subnet} iif {server_iface} lookup main")
     return out
 
 
@@ -518,7 +580,7 @@ def guard_off(srv) -> None:
     безвредно."""
     srv.ns(["nft", "delete", "table", "ip", GUARD_TABLE], check=False)
     srv.ns(["nft", "delete", "table", "ip6", GUARD_TABLE + "6"], check=False)
-    for i in range(0, 8):
+    for i in range(0, GUARD_PREFS):
         srv.ns(["ip", "rule", "del", "pref", str(GUARD_RT - i)], check=False)
     srv.ns(["ip", "route", "flush", "table", str(GUARD_RT)], check=False)
     srv.ns(["ip", "link", "del", VETH_NAME], check=False)

@@ -2,6 +2,7 @@
 движка), правила «до панели» рядом с конфигом сервера."""
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -257,7 +258,18 @@ class ServerMixin:
         if config.DRY_RUN or t.kind != "router":
             return
         lay = t.link
-        cmds = [f"route replace {net} via {via} dev {t.iface}" for net, via in self._router_routes(t)]
+        want = self._router_routes(t)
+        cmds = [f"route replace {net} via {via} dev {t.iface}" for net, via in want]
+        # прежняя подсеть клиентов (сменили на «Сервере») — её маршрут во вход прочь: иначе адрес выхода или «Напрямую» в
+        # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02)
+        nets = {net for net, _ in want}
+        try:
+            for r in json.loads(t.ns(["ip", "-j", "-4", "route", "show", "via", lay["awg"]], check=False).stdout or "[]"):
+                dst = r.get("dst") or ""
+                if "/" in dst and dst not in nets:
+                    cmds.append(f"route del {dst} via {lay['awg']} dev {t.iface}")
+        except (ValueError, TypeError, AttributeError):
+            pass
         p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", t.iface], check=False)
         fresh = routernet.iface_of(p.stdout, lay["ready"]) is None
         if fresh:
@@ -344,18 +356,26 @@ class ServerMixin:
             direct = list(got[2]) if got else []            # AmneziaDNS: его адрес вписывает клиентам приложение
         if not subnet:
             log.warning("guard: no client subnet in the server config")
+            routernet.close_input(srv)                  # и ворота не открываются: не своим NAT мимо маршрутизатора (Ф1-01)
             return
-        file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct)
+        c2c = self.c2c(st)                      # «Клиенты видят друг друга» (Ф1-04)
+        file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, c2c=c2c)
         p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
         lin, idx = routernet.link_of(p.stdout, lay["awg"])
         # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
         # стража на прежнем интерфейсе пропали вместе с ним
         key = (srv.key, file_text, lin, idx)
         if key == getattr(self, "_guard_key", None):
-            return
+            gone = self._guard_gone(srv, own, lin)
+            if not gone:
+                return
+            # по факту, а не по памяти (проверка Ф): стража убрала чужая программа (Ф1-05) или удалили файл стража своего
+            # контейнера — его start.sh после перезапуска шёл бы своим NAT мимо маршрутизатора (Ф1-06)
+            log.warning("guard of %s: %s is gone — it is put again", srv.name, gone)
+        had = routernet.guard_standing(srv)       # страж уже был (перезапуск панели) — записи соединений не трогать (Ф1-03)
         # вход не в сети связи — стражу некуда пускать: интерфейса с таким именем нет, строка «в связь» не совпадёт ни с
         # чем — трафик клиентов в отказ, а не мимо
-        live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink")
+        live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink", c2c=c2c)
         try:
             if own:
                 d = os.path.dirname(srv.conf_path)
@@ -373,13 +393,14 @@ class ServerMixin:
             if lin:
                 batch = os.path.join(RUN_DIR, "guard-ip.batch")
                 with open(batch, "w") as f:
-                    f.write("\n".join(routernet.guard_routes(srv.iface, lay, subnet, lin, direct)) + "\n")
+                    f.write("\n".join(routernet.guard_routes(srv.iface, lay, subnet, lin, direct, c2c=c2c)) + "\n")
                 srv.ns(["ip", "-force", "-batch", batch], check=False, timeout=30)
                 srv.ns(["ip", "neigh", "flush", "dev", lin], check=False, timeout=10)
             for kv in ("net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=2", "net.ipv4.conf.default.rp_filter=2"):
                 srv.ns(["sysctl", "-qw", kv], check=False)
         except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми (сами откроются через GATE_SECS)
             log.warning("guard of %s: %s", srv.name, e)
+            routernet.close_input(srv)                  # а после них — закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
             return
         new_input = getattr(self, "_guard_key", (None,))[0] != srv.key
         self._guard_key = key
@@ -387,13 +408,30 @@ class ServerMixin:
         if new_input:
             # маршрутизатор мог помнить прежний адрес оборудования входа (вход перезапущен или пересоздан)
             t.ns(["ip", "neigh", "flush", "to", lay["awg"]], check=False, timeout=10)
-            self._clean_input(srv)
+            self._clean_input(srv, flush=not had)
 
-    def _clean_input(self, srv: system.Target) -> None:
+    def _guard_gone(self, srv: system.Target, own: bool, lin: str | None) -> str | None:
+        """Что из стража пропало у входа, который панель уже вела: таблица, правило маршрута или (свой контейнер) файл
+        рядом с конфигом. Всё на месте — None."""
+        if not routernet.guard_standing(srv):
+            return "the table"
+        if lin and f"lookup {routernet.GUARD_RT}" not in (
+                srv.ns(["ip", "rule", "list", "pref", str(routernet.GUARD_RT)], check=False).stdout or ""):
+            return "the route rule"
+        if own and srv.read_file(os.path.join(os.path.dirname(srv.conf_path),
+                                              routernet.GUARD_NAME.format(iface=srv.iface))) is None:
+            return "the file"
+        return None
+
+    def _clean_input(self, srv: system.Target, flush: bool = True) -> None:
         """Из сети входа — всё, что панель ставила туда до 1.27.0 (routernet.clean_input): при обновлении с 1.26.0 у
-        контейнера, поставленного не панелью, сеть та же. Страж уже стоит — трафик клиентов идёт только маршрутизатору."""
+        контейнера, поставленного не панелью, сеть та же. Страж уже стоит — трафик клиентов идёт только маршрутизатору.
+        Записи соединений клиентов — прочь, только если стража до этого не было (переезд: записи с подменой адреса NAT
+        входа). Перезапуск панели при стоящем страже их не трогает: соединения, где следующим говорит сервер (загрузка,
+        SSH), иначе вставали — ответ сервера страж принимал за новое соединение из связи (проверка Ф, Ф1-03)."""
         routernet.clean_input(srv)
-        routernet.flush_clients(srv)
+        if flush:
+            routernet.flush_clients(srv)
 
     def hold_ruleset(self, t: system.Target, st: dict, iface: str | None = None) -> str:
         """Правила «до панели»: туннелей ещё нет — выходы в блок, а не их резерв (как П17). Файл «до панели» (_save_hold,
@@ -470,12 +508,26 @@ class ServerMixin:
         «Вернуть всё напрямую» — прежняя политика (без панели всё должно работать, как было)."""
         if config.DRY_RUN:
             return
-        if t.kind == "router":
+        routed = t.kind == "router"
+        if routed:
             t = system.server_of(t)         # контейнер AmneziaWG — вход (1.27.0)
         if t.kind != "container":
             return
         try:
-            if self._hold_path(t):
+            if routed:
+                # режим контейнера: свой — только тот, чей start.sh ставит стража до сервера (образ 1.27.0+). Свой на образе
+                # до 1.27.0 (обновление не смогло его пересоздать) после перезапуска ставил бы правила «до панели» дня
+                # обновления и свой NAT — мимо маршрутизатора; с ним — как с поставленным не панелью (проверка Ф, Ф2-01)
+                start = t.read_file("/opt/amnezia/start.sh")
+                if start is None and t.gone():
+                    return                              # упал под рукой: не узнать — решит следующий проход
+                own = "awgr-guard" in (start or "")
+                if not own and "awgr-hold" in (start or "") and getattr(self, "_old_image_key", None) != t.key:
+                    self._old_image_key = t.key
+                    self.event("warn", Msg("ev.input_old_image", name=t.name))
+            else:
+                own = bool(self._hold_path(t))
+            if own:
                 system.app_autostart_forget(t.name)     # свой контейнер под именем бывшего контейнера приложения (Т14)
                 return
             if getattr(self, "_hold_unknown", None) == t.key:

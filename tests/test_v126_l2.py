@@ -356,7 +356,7 @@ class PortCutBeforeStopTest(unittest.TestCase):
                 mock.patch.object(system, "docker_containers", lambda: ["amnezia-awg2"]), \
                 mock.patch.object(system, "docker_get", get), mock.patch.object(system, "docker_api", api), \
                 mock.patch.object(system, "_app_saved", lambda: app_saved or {}), \
-                mock.patch.object(system, "start_app_container", lambda: None), \
+                mock.patch.object(system, "start_app_container", lambda **kw: None), \
                 mock.patch.object(selfupdate, "installer_running", lambda: installing), \
                 mock.patch.object(system, "_container_target", lambda n: n):
             self.assertEqual(system.discover(), "amnezia-awg2")

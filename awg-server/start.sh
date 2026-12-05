@@ -14,7 +14,7 @@ GUARD=$D/awgr-guard-awg0.nft
 if [ -f "$GUARD" ] && command -v nft >/dev/null 2>&1; then
   hdr=$(head -n 1 "$GUARD")
   val() { printf '%s\n' "$hdr" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
-  IN=$(val input); READY=$(val ready); SUB=$(val subnet); RT=$(val table); IFC=$(val iface)
+  IN=$(val input); READY=$(val ready); SUB=$(val subnet); RT=$(val table); IFC=$(val iface); C2C=$(val c2c)
   IFC=${IFC:-awg0}
   LINK=$(ip -o -4 addr 2>/dev/null | awk -v ip="$IN" '{split($4, a, "/"); if (a[1] == ip) {print $2; exit}}')
   if [ -z "$LINK" ] || ! sed "s/@LINK@/$LINK/g" "$GUARD" | nft -f -; then
@@ -38,8 +38,11 @@ NFT
   [ -f "$GUARD6" ] && { nft -f "$GUARD6" 2>/dev/null || echo "AWG Router guard: IPv6 rules were not applied"; }
   if [ -n "$LINK" ] && [ -n "$SUB" ] && [ -n "$RT" ] && [ -n "$READY" ]; then
     ip rule del pref "$RT" 2>/dev/null
+    ip rule del pref "$((RT - 8))" 2>/dev/null
     ip route replace default via "$READY" dev "$LINK" onlink table "$RT"
     ip rule add pref "$RT" from "$SUB" iif "$IFC" lookup "$RT"
+    # «Клиенты видят друг друга»: клиент к клиенту этого сервера — прямо здесь, не через маршрутизатор
+    [ "$C2C" = 1 ] && ip rule add pref "$((RT - 8))" to "$SUB" iif "$IFC" lookup main
   fi
   GUARDED=1
 else

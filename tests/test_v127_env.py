@@ -123,7 +123,7 @@ class CrashedUnderThePassTest(Fixture):
         self.assertFalse(t.sets_own_rules())                            # не узнать — запуск панелью пойдёт через ворота
         self.assertIsNone(t._own)
         t.dead = False
-        t.files = {"/opt/amnezia/start.sh": OUR_START, "/opt/amnezia/awg/awgr-hold-awg0.nft": "table ip awgr {}\n"}
+        t.files = {"/opt/amnezia/start.sh": OUR_START, "/opt/amnezia/awg/awgr-guard-awg0.nft": "# awgr-guard iface=awg0\n"}
         self.assertTrue(t.sets_own_rules())
 
 

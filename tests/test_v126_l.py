@@ -864,7 +864,7 @@ class AppAutostartTest(unittest.TestCase):
         with open(os.path.join(ROOT, "app", "system.py"), encoding="utf-8") as f:
             src = f.read()
         body = src[src.index("def discover()"):src.index("# ===", src.index("def discover()"))]
-        self.assertLess(body.index("start_app_container()"), body.index("find_amnezia_container()"))
+        self.assertLess(body.index("start_app_container("), body.index("find_amnezia_container()"))
 
 
 class AppAutostartEngineTest(unittest.TestCase):

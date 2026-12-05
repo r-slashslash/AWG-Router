@@ -331,6 +331,9 @@ def _clean_backup_state(new: dict) -> dict:
     for k in ("panel_dns", "dom_filter", "docker_visible"):
         if (v := soft(lambda: users.check_flag(s.get(k)), None)) is not None:
             out[k] = v
+    # «Клиенты видят друг друга» (1.27.0, проверка Ф, Ф1-04): копия до 1.27.0 этого поля не знает — там видели
+    v = soft(lambda: users.check_flag(s.get("client_to_client", True)), None)
+    out["client_to_client"] = True if v is None else v
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):
         out["panel_dns_enc"] = v
     if out.get("panel_dns") and "panel_dns_enc" not in out:

@@ -639,6 +639,74 @@ def speed():
         return 0.0
 
 
+def c2c_scenario():
+    """Проверка Ф, Ф1-04 и Ф1-07: клиенты одного сервера видят друг друга по настройке «Клиенты видят друг друга» —
+    прямо во входе, мимо маршрутизатора; из связи (маршрутизатор и всё, что пошлёт через него) к клиентам — только
+    ответы. Свой маленький стенд: два клиента за одним интерфейсом сервера (awg0 — мост, как один интерфейс WireGuard со
+    многими клиентами; пакеты клиентов маршрутизируются через вход), вход со стражем, «маршрутизатор» в связи."""
+    print("\n===== клиент к клиенту и из связи к клиентам")
+    ns = ["g_a", "g_b", "g_i", "g_r"]
+    for n in ns:
+        run("ip", "netns", "del", n, check=False)
+        run("ip", "netns", "add", n)
+        sh(n, "ip", "link", "set", "lo", "up", check=True)
+    for a, b in (("t_ga", "t_gia"), ("t_gb", "t_gib"), ("t_gil", "t_grl")):
+        run("ip", "link", "del", a, check=False)
+        run("ip", "link", "add", a, "type", "veth", "peer", "name", b)
+    for ifn, n, name in (("t_ga", "g_a", "ga0"), ("t_gb", "g_b", "gb0"), ("t_gia", "g_i", "gia"), ("t_gib", "g_i", "gib"),
+                         ("t_gil", "g_i", "eth1"), ("t_grl", "g_r", "eth1")):
+        move(ifn, n, name)
+    sh("g_i", "ip", "link", "add", "awg0", "type", "bridge", check=True)
+    for port in ("gia", "gib"):
+        sh("g_i", "ip", "link", "set", port, "master", "awg0", check=True)
+        sh("g_i", "ip", "link", "set", port, "up", check=True)
+    addr("g_i", "awg0", "10.8.1.1/24")
+    addr("g_i", "eth1", f"{LAY['awg']}/{LAY['prefix']}")
+    for n, ifn, ip in (("g_a", "ga0", "10.8.1.5/32"), ("g_b", "gb0", "10.8.1.6/32")):
+        addr(n, ifn, ip)
+        sh(n, "ip", "route", "add", "default", "via", "10.8.1.1", "dev", ifn, "onlink", check=True)
+    addr("g_r", "eth1", f"{LAY['router']}/{LAY['prefix']}", f"{LAY['ready']}/{LAY['prefix']}")
+    sh("g_r", "ip", "route", "add", SUBNET, "via", LAY["awg"], check=True)
+    for n in ("g_i", "g_r"):
+        sysctl(n, "net.ipv4.ip_forward", 1)
+        sysctl(n, "net.ipv4.conf.all.rp_filter", 2)
+    procs = [bg("g_b", sys.executable, "-c", SERVER, "PEER", "10.8.1.6", ""),
+             bg("g_a", sys.executable, "-c", SERVER, "CLIENT-A", "10.8.1.5", "")]
+    time.sleep(0.7)
+
+    def guard(c2c):
+        nft("g_i", routernet.guard_ruleset("awg0", LAY, SUBNET, link="eth1", c2c=c2c))
+        with open(os.path.join(TMP, "g.batch"), "w") as f:
+            f.write("\n".join(routernet.guard_routes("awg0", LAY, SUBNET, "eth1", c2c=c2c)) + "\n")
+        sh("g_i", "ip", "-force", "-batch", os.path.join(TMP, "g.batch"))
+
+    def go(src_ns, dst, src):
+        return sh(src_ns, sys.executable, "-c", CLIENT, dst, src, "80", "tcp", timeout=15).stdout.strip()
+    try:
+        guard(True)
+        got = go("g_a", "10.8.1.6", "10.8.1.5")
+        check(f"«Клиенты видят друг друга» включено: клиент → клиент → {got}", got.startswith("PEER from 10.8.1.5"), got)
+        n = json.loads(sh("g_r", "ip", "-j", "-s", "link", "show", "eth1", check=True).stdout)[0]["stats64"]["rx"]["packets"]
+        go("g_a", "10.8.1.6", "10.8.1.5")
+        n2 = json.loads(sh("g_r", "ip", "-j", "-s", "link", "show", "eth1", check=True).stdout)[0]["stats64"]["rx"]["packets"]
+        check(f"клиент → клиент — внутри входа, в маршрутизатор не ходит ({n} → {n2} пакетов в связи)", n2 - n <= 1, (n, n2))
+        guard(False)
+        got = go("g_a", "10.8.1.6", "10.8.1.5")
+        check(f"«Клиенты видят друг друга» выключено: клиент → клиент — отказ → {got}", got.startswith("FAIL"), got)
+        for c2c in (True, False):
+            guard(c2c)
+            got = go("g_r", "10.8.1.5", LAY["router"])
+            check(f"из связи к клиенту новое соединение — отказ (c2c={c2c}) → {got}", got.startswith("FAIL"), got)
+        sh("g_i", "nft", "delete", "table", "ip", routernet.GUARD_TABLE)
+        got = go("g_r", "10.8.1.5", LAY["router"])
+        check(f"без стража из связи до клиента дошло бы (тест видит дорогу) → {got}", got.startswith("CLIENT-A from"), got)
+    finally:
+        for p in procs:
+            p.kill()
+        for n in ns:
+            run("ip", "netns", "del", n, check=False)
+
+
 def main():
     if os.geteuid() != 0:
         print("нужен root")
@@ -647,6 +715,7 @@ def main():
     kinds = sys.argv[1:] or ["macvlan", "veth"]
     for k in kinds:
         scenario(k)
+    c2c_scenario()
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} проверок пройдено")
     shutil.rmtree(TMP, ignore_errors=True)
     return 0 if all(RESULTS) else 1

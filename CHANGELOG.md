@@ -21,6 +21,11 @@ come in the next stages. Most important first.
   works and exits stay blocked, as before. A rollback to an earlier release moves everything back into the AmneziaWG
   container — also when the SSH session drops in the middle of it: run the same command again. `awg-router uninstall`
   removes the router, its network and its volume. Host mode is unchanged.
+- **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
+  the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
+  between two of your devices): off on a new install, on after an update — as before. In container mode the router
+  container had cut this off without a word; now it works again where the switch is on. Clients of AmneziaWG and of
+  plain WireGuard never see each other.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now its names go the way its address rules would take traffic to the

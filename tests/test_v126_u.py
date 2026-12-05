@@ -40,8 +40,10 @@ class GateOnPanelRestartTest(AppFixture):
 
     def target(self, own=False):
         t = system.ContainerTarget("amnezia-awg2", 4242, "awg0", "/opt/amnezia/awg/awg0.conf", "x")
-        files = {"/opt/amnezia/start.sh": "nft -f awgr-hold-awg0.nft" if own else "awg-quick up awg0",
-                 "/opt/amnezia/awg/awgr-hold-awg0.nft": "table ip awgr {}" if own else None}
+        # свой — с 1.27.0 тот, чей start.sh ставит стража из файла рядом с конфигом (проверка Ф, Ф2-01: свой на образе до
+        # 1.27.0 с правилами «до панели» — как поставленный не панелью)
+        files = {"/opt/amnezia/start.sh": "nft -f awgr-guard-awg0.nft" if own else "awg-quick up awg0",
+                 "/opt/amnezia/awg/awgr-guard-awg0.nft": "# awgr-guard iface=awg0" if own else None}
         t.read_file = lambda p: files.get(p)
         return t
 

@@ -45,7 +45,8 @@ DEFAULT_STATE = {
     "shares": {},     # личные ссылки клиентов: токен → {pk, created}
     "cps": {},        # свои I1–I5 клиента: pk → {preset: имя шаблона | "custom", values}
     "chost": {},      # свой адрес сервера в конфиге клиента: pk → адрес из host_choices (с 1.21.0, #37)
-    "settings": {"list_update_hours": 24},
+    # «Клиенты видят друг друга» (проверка Ф, Ф1-04): у новой установки — нет; у обновившихся поля нет — да, как раньше
+    "settings": {"list_update_hours": 24, "client_to_client": False},
 }
 
 ID_RE = re.compile(r"^[a-z0-9_]{1,24}\Z")
