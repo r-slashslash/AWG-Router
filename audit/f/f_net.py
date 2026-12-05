@@ -41,6 +41,7 @@ RIMG = "awg-router-net-f"
 IN_NET, IN_SUB, IN_IP, R_PORT = ce.IN_NET, ce.IN_SUB, ce.IN_IP, ce.R_PORT
 SITE_NS, SITE_IP = ce.SITE_NS, ce.SITE_IP
 CSUB = "10.8.2.0/24"
+PUB = "203.0.113.10"          # «сайт» с адресом не из LOCAL_NETS: 172.16/12 и пр. панель не метит (как местные)
 CLI2_NS, CLI2_HOST, CLI2_IP = "awgrcl2", "172.31.252.1", "172.31.252.2"
 SCEN = [s for s in os.environ.get("SCEN", "all").split(",") if s]
 RES = []
@@ -270,7 +271,9 @@ def main():
     site = ce.site_up()
     sh("ip", "netns", "exec", SITE_NS, "nft", "-f", "-", input=SITE_CNT)
     sh("nft", "-f", "-", input=HOST_CNT)
-    psrv = bg_ns(SITE_NS, PUSH_SERVER, SITE_IP)
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", f"{PUB}/32", "dev", "lo")
+    sh("ip", "route", "replace", f"{PUB}/32", "via", SITE_IP)
+    psrv = bg_ns(SITE_NS, PUSH_SERVER, PUB)
     procs = [site, psrv]
 
     def run_input(app=False):
@@ -304,6 +307,9 @@ def main():
         lst2 = bg_ns(CLI2_NS, PEER_LISTEN)
         procs.append(lst2)
         ce.cli_sh("ip", "route", "add", f"{ip2}/32", "dev", "awgc", check=False)
+        ce.cli_sh("ip", "route", "add", f"{PUB}/32", "dev", "awgc", check=False)
+        ns_sh(CLI2_NS, "ip", "route", "add", f"{ip1}/32", "dev", "awgc2", check=False)
+        ns_sh(CLI2_NS, "ip", "route", "add", f"{PUB}/32", "dev", "awgc2", check=False)
         got = ce.wait_site(45)
         res("до панели клиент ходит (NAT входа)", got.startswith("SITE"), got)
 
@@ -333,7 +339,7 @@ def main():
         if want("push"):
             plog = tempfile.mktemp(suffix=".push")
             pc = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ce.CLI_NS}", "--", sys.executable, "-c",
-                                   PUSH_CLIENT, SITE_IP, plog])
+                                   PUSH_CLIENT, PUB, plog])
             procs.append(pc)
 
             def lines_since(t0):
@@ -358,11 +364,35 @@ def main():
             res("Г3: после перезапуска панели сервер продолжает слать по открытому соединению (ждём ≥ 15 строк)",
                 len(after) >= 15, (len(after), after[-3:] if after else []))
             pc.kill()
+            # то же, но без сброса записей conntrack клиентов во входе (routernet.flush_clients) — причина ли он
+            plog2 = tempfile.mktemp(suffix=".push2")
+            pc2 = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ce.CLI_NS}", "--", sys.executable, "-c",
+                                    PUSH_CLIENT, PUB, plog2])
+            procs.append(pc2)
+            time.sleep(4)
+            real_flush = routernet.flush_clients
+            routernet.flush_clients = lambda srv: None
+            try:
+                t2 = time.time()
+                eng3 = Engine(st)
+                passes(3, eng3)
+                eng = eng3
+                time.sleep(12)
+            finally:
+                routernet.flush_clients = real_flush
+            try:
+                with open(plog2) as f:
+                    after2 = [ln for ln in f if float(ln.split()[0]) >= t2 + 3]
+            except OSError:
+                after2 = []
+            res("Г3 причина: тот же перезапуск панели без flush_clients — поток идёт (ждём ≥ 15 строк)",
+                len(after2) >= 15, len(after2))
+            pc2.kill()
 
         set_default("block")
         passes(3)
         snd = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ce.CLI_NS}", "--", sys.executable, "-c", SENDER,
-                                SITE_IP])
+                                PUB])
         procs.append(snd)
         cnt = Counts()
         time.sleep(3)
@@ -370,17 +400,27 @@ def main():
 
         if want("b1"):
             ready = lay["ready"]
-            for how in ("kill9", "restart", "kill9", "kill9"):
+            for how in ("kill9", "restart", "rm+pass", "kill9"):
                 ri = system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}
                 mac0 = ((ri.get("NetworkSettings") or {}).get("Networks") or {}).get(config.LINK_NAME, {}).get(
                     "MacAddress")
                 n0 = out_of(in_ns(NAME, "ip", "neigh", "show", ready))
                 cnt.mark()
+                t_do = time.time()
                 if how == "kill9":
                     os.kill(int((ri.get("State") or {}).get("Pid")), 9)
-                else:
+                elif how == "restart":
                     sh("docker", "restart", "-t", "0", config.ROUTER_NAME, check=False)
-                time.sleep(10)
+                else:
+                    # как обновление (routernet.router_refresh): маршрутизатор пересоздаётся проходом с тем же адресом
+                    sh("docker", "rm", "-f", config.ROUTER_NAME, check=False)
+                    threading.Thread(target=eng.reconcile, daemon=True).start()
+                early = []
+                while time.time() - t_do < 10:
+                    early.append((round(time.time() - t_do, 2), cnt.now()[0][0]))
+                    time.sleep(0.1)
+                first = next((x for x in early if x[1] > 0), None)
+                info("b1", how, "first unNATed packet at", first, "count at 1 s", next((x for x in early if x[0] >= 1), None))
                 c = cnt.now()
                 ri = system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}
                 mac1 = ((ri.get("NetworkSettings") or {}).get("Networks") or {}).get(config.LINK_NAME, {}).get(
@@ -453,7 +493,7 @@ def main():
             res("Г7: страж снят чужой программой — панель ставит его снова за 4 прохода", back, out_of(g)[-200:])
             res("Г7: пока стража нет — к сайту за «Блокировать» 0 пакетов", c[0][2] == 0, c)
             if not back:
-                eng._guard_key = None
+                eng._guard_key = ("reset-by-stand",)
                 passes(2)
 
         if want("g1"):
