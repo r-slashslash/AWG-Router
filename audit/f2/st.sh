@@ -325,7 +325,8 @@ cutrun() { # $1 шаг (cut.py), $2 архив, $3 версия после по�
   log="$LOGS/cut-$point.log"; note "cut $point during update to $arch"
   setsid env AWGR_SRC_URL="$url" bash -c 'exec awg-router update </dev/null' >"$log" 2>&1 &
   pg=$!
-  python3 "$HERE/cut.py" "$point" kill "$pg" "$log" 900 | tee -a "$LOGS/results.txt"
+  python3 "$HERE/cut.py" "$point" "${CUTHOW:-kill}" "$pg" "$log" 900 | tee -a "$LOGS/results.txt"
+  [ "${CUTHOW:-kill}" = int ] && { sleep 5; res "cut $point: after Ctrl+C the installer is $(pgrep -f 'install.sh' >/dev/null && echo alive || echo gone)"; }
   sleep 1; tail -n 6 "$log"
   sleep 10; win "cut $point: right after"; state "cut $point: right after"
   res "cut $point: data/installing $([ -f "$DIR/data/installing" ] && echo "left ($(( $(date +%s) - $(stat -c %Y "$DIR/data/installing") ))s old)" || echo gone), port-change.json $([ -f "$DIR/data/port-change.json" ] && echo left || echo gone)"
@@ -402,7 +403,7 @@ for ln in open(src).read().splitlines():
         iface.append(f"{k} = {v}")
     elif sec == "[Peer]" and k not in ("AllowedIPs", "Endpoint", "PersistentKeepalive"):
         peer.append(f"{k} = {v}")
-net = ipaddress.ip_interface(addr).network
+net = ipaddress.ip_network(addr.split('/')[0] + '/24', strict=False)   # подсеть клиентов сервера (адрес клиента — /32)
 open(out + ".conf", "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
                                + f"\nEndpoint = {ep}\nAllowedIPs = {net}\nPersistentKeepalive = 5\n")
 open(out + ".addr", "w").write(addr + " " + str(net))
@@ -641,6 +642,7 @@ chain() {
               c2c; win "ufw + br_netfilter, c2c"
               reboot_emu; c2c ;;
     b2)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; c2c; neighbors ;;
+    c2c)      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; c2c; state "c2c" ;;
     b4)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; subnet_change; reboot_emu ;;
     b5)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; state "macvlan"; mvprobe ;;
     b6)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; engine_switch ;;

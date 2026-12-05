@@ -131,6 +131,8 @@ else:
 hit = time.time()
 if ACTION == "ssh":
     os.kill(PID, signal.SIGKILL)
+elif ACTION == "int":
+    os.killpg(PID, signal.SIGINT)  # Ctrl+C в терминале установщика: SIGINT всей группе переднего плана
 else:
     try:
         os.killpg(PID, signal.SIGKILL)

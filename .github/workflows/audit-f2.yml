@@ -49,26 +49,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: w2-up-own, os: ubuntu-24.04, chain: up, mode: own}
-          - {id: w2-up-app, os: ubuntu-24.04, chain: up, mode: app}
-          - {id: w2-up-own-d27, os: ubuntu-22.04, chain: up, mode: own, docker: "27.5"}
-          - {id: w2-reconf-own, os: ubuntu-24.04, chain: reconf, mode: own}
-          - {id: w2-reconf-app, os: ubuntu-24.04, chain: reconf, mode: app}
-          - {id: w2-b2-own, os: ubuntu-24.04, chain: b2, mode: own}
-          - {id: w2-b2-app, os: ubuntu-24.04, chain: b2, mode: app}
-          - {id: w2-b1-own, os: ubuntu-24.04, chain: b1, mode: own}
-          - {id: w2-stopun-own, os: ubuntu-24.04, chain: stopun, mode: own}
-          - {id: w2-stopped-app, os: ubuntu-24.04, chain: stopped, mode: app}
-          - {id: w2-cut-r4-app, os: ubuntu-24.04, chain: cut, mode: app, cut: r4}
-          - {id: w2-cutu-u2-fb, os: ubuntu-24.04, chain: cutu, mode: own, cut: u2, fakeboot: 1}
-          - {id: w2-cutu-u3-fb, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, fakeboot: 1}
-          - {id: w2-cutu-u3-27-fb, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, from: 27, fakeboot: 1}
-          - {id: w2-cutu-u3-nob, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, noboot: 1}
+          - {id: w3-c2c-own, os: ubuntu-24.04, chain: c2c, mode: own}
+          - {id: w3-c2c-app, os: ubuntu-24.04, chain: c2c, mode: app}
+          - {id: w3-c2c-host, os: ubuntu-24.04, chain: c2c, mode: host}
+          - {id: w3-b1-own, os: ubuntu-24.04, chain: b1, mode: own}
+          - {id: w3-b1-app, os: ubuntu-24.04, chain: b1, mode: app}
+          - {id: w3-cutu-u3-int, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, cuthow: int, noboot: 1}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} SSHTO=${{ matrix.sshto }} CUTFROM=${{ matrix.from }} TWO=${{ matrix.two }} FAKEBOOT=${{ matrix.fakeboot }} NOBOOT=${{ matrix.noboot }} F2_LOGS=/root/f2 PANEL_REF=${{ matrix.arm != 1 && needs.images.outputs.panel || '' }} SERVER_REF=${{ matrix.arm != 1 && needs.images.outputs.server || '' }} SERVERX_REF=${{ matrix.arm != 1 && needs.images.outputs.serverx || '' }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} bash audit/f2/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} SSHTO=${{ matrix.sshto }} CUTFROM=${{ matrix.from }} TWO=${{ matrix.two }} FAKEBOOT=${{ matrix.fakeboot }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} F2_LOGS=/root/f2 PANEL_REF=${{ matrix.arm != 1 && needs.images.outputs.panel || '' }} SERVER_REF=${{ matrix.arm != 1 && needs.images.outputs.server || '' }} SERVERX_REF=${{ matrix.arm != 1 && needs.images.outputs.serverx || '' }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} bash audit/f2/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version
