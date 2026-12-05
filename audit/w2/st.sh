@@ -762,7 +762,7 @@ watched() { # $1 метка, остальное — команда
   "$@"
   kill "$w" 2>/dev/null
   res "watch $label: $(grep -c . "$LOGS/watch-$label.txt") changes"
-  grep -E 'awgr_out|router=|input=' "$LOGS/watch-$label.txt" | head -20
+  grep -E 'awgr_out|router=|input=|input_tables=|wg=|gate=' "$LOGS/watch-$label.txt" | head -40
 }
 # Х-г11, Х-г12: маршрутизатора нет — что видит панель, и он вернулся
 norouter() {
@@ -1096,7 +1096,7 @@ rbcmp() { # три отката подряд с входом WireGuard (или �
   local i
   for i in 1 2 3; do
     [ "${RBBOOT:-0}" = 1 ] && reboot_emu
-    upd rel 1.26.0; [ "${NOWG:-0}" = 1 ] || wg_after_rollback "rbcmp rollback $i"
+    if [ "${WATCH:-0}" = 1 ]; then watched "rollback$i" upd rel 1.26.0; else upd rel 1.26.0; fi; [ "${NOWG:-0}" = 1 ] || wg_after_rollback "rbcmp rollback $i"
     upd br 1.27.0; [ "${NOWG:-0}" = 1 ] || wg_back "rbcmp forward $i"
   done
 }
@@ -1244,11 +1244,16 @@ chain() {
     appstop)  # исправление части 2б: панель остановлена, «перезагрузка» — контейнер не панелью стоит (политика «no»); удаление
               # запускает его, как запустил бы Docker со своей политикой
               install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; wg_up || return 1
-              note "the panel is stopped, then a reboot"; docker stop awg-router >/dev/null; sleep 2; reboot_emu
-              res "appstop: after the reboot the input is $(docker container inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
-              wg_uninst 'yes\n1\n1\n' "keep, after a reboot without the panel"
-              grep -E 'starts on its own|started' "$LOGS/uninstall-keep, after a reboot without the panel.log" | head -3
-              res "appstop: after the uninstall the input is $(docker container inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
+              if [ "${HAND:-0}" = 1 ]; then   # остановлен руками при работающей панели — удаление его не запускает
+                note "the app container is stopped by hand, the panel runs"; docker stop amnezia-awg2 >/dev/null; sleep 20
+              else
+                note "the panel is stopped, then a reboot"; docker stop awg-router >/dev/null; sleep 2; reboot_emu
+              fi
+              res "appstop: before the ${OP:-un} the input is $(docker container inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
+              if [ "${OP:-un}" = hm ]; then hostmode
+              else wg_uninst 'yes\n1\n1\n' "keep, appstop"
+                grep -E 'starts on its own|started' "$LOGS/uninstall-keep, appstop.log" | head -3; fi
+              res "appstop: after the ${OP:-un} the input is $(docker container inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
               reboot_emu ;;
     rbcmp)    install_from_rel; prep 1.26.0 || return 1; nowg; upd br 1.27.0; wg_up_or_not; rbcmp ;;
     wg)       # этап 2.2, часть 2а: 1.26.0 → ветка (вход WireGuard) → порт, «интерфейс пропал», выключатель → откат → вперёд →

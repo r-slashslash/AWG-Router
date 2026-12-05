@@ -56,6 +56,7 @@ while time.time() < END:
         "router": (r.get("State") or {}).get("Status", "?") if r else "none",
         "input": f"{st.get('Status')}/{st.get('StartedAt', '')[11:22]}",
         "input_tables": tables(["nsenter", "-t", str(pid), "-n", "--"]) if pid else "-",
+        "wg": ((dget("/containers/awg-router-wg/json") or {}).get("State") or {}).get("Status", "none"),
     }
     for k, v in cur.items():
         if last.get(k) != v:

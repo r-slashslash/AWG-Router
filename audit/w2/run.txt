@@ -1,11 +1,9 @@
-wglayers-own-d20
-wglayers-own-d27
-wglayers-own
-rbboot-wg-own-a
-rbboot-wg-own-b
-rbboot-nowg-own-a
-rbboot-nowg-own-b
 appstop-app
+appstop-hm-app
+appstop-hand-app
 cutun-n1-app
 cutun-n2-app
-cutu-u2-own
+rbwatch-wg-own-a
+rbwatch-wg-own-b
+rbwatch-nowg-own-a
+rbwatch-nowg-own-b
