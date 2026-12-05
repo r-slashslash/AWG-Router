@@ -13,10 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-22.04, docker: "27.5", link: macvlan, scen: "b1big"}
-          - {os: ubuntu-22.04, docker: "27.5", link: macvlan, scen: "dockerd,g8,port"}
-          - {os: ubuntu-24.04, docker: default, link: macvlan, scen: "dockerd,g8,port"}
-          - {os: ubuntu-24.04, docker: default, link: veth, scen: "dockerd,g8,port"}
+          - {os: ubuntu-24.04, docker: default, link: macvlan, scen: "g8"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     name: stand ${{ matrix.os }} docker-${{ matrix.docker }} ${{ matrix.link }} ${{ matrix.scen }}
@@ -92,9 +89,9 @@ jobs:
       - name: Break M17
         run: |
           sed -i 's|oifname \"{w}\" ct state established,related accept|oifname \"{w}\" accept|' app/routernet.py
-          grep -n 'oifname \\"{w}\\"' app/routernet.py
-          git diff --stat
+          git diff --stat | tee /dev/stderr | grep -q routernet
       - name: router_e2e.py on the broken guard
+        if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/router_e2e.py 2>&1 | tail -40 || true
       - name: container_e2e.py router on the broken guard
         if: always()

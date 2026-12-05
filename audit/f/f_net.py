@@ -516,9 +516,9 @@ def main():
                 back, (had, back))
             cnt.mark()
             sh("docker", "restart", "-t", "0", NAME, check=False)
-            time.sleep(12)
+            time.sleep(45)          # клиент WireGuard после перезапуска сервера «слеп» до ~15 с, потом рукопожатие
             c = cnt.now()
-            res("Г8: вход перезапущен без панели — 0 пакетов к сайту за «Блокировать» (сайт, хост)",
+            res("Г8: вход перезапущен без панели — 0 пакетов к сайту за «Блокировать» за 45 с (сайт, хост)",
                 c[0][2] == 0 and c[1][0] == 0, (c, "guard file" if os.path.exists(gf) else "no guard file"))
             passes(3)
 
