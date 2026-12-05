@@ -658,7 +658,8 @@ def scenario(kind):
         sh("inp", "ip", "addr", "add", f"{LAY['awg']}/{LAY['prefix']}", "dev", il, check=True)
         e._guard_key = None                         # тот же «контейнер», но start.sh закрыл стража: панель ставит заново
         e._sync_guard(t, {"settings": {"panel_dns": False}})
-        expect("связь вернулась, страж от панели: клиент AmneziaWG снова через выход", "foreign", "UP1")
+        expect("связь вернулась, страж от панели: клиент AmneziaWG снова через маршрутизатор («Напрямую»)", "foreign",
+               "DIRECT from 172.20.0.2")
 
         wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold)
     finally:

@@ -14,6 +14,7 @@
 Только на одноразовой машине (машина GitHub Actions): нужны root, Docker, awg в PATH (для ключей).
 Запуск: sudo env PATH=<bin>:$PATH python3 tests/container_e2e.py
 """
+import ipaddress
 import json
 import os
 import re
@@ -503,14 +504,16 @@ def router_mode(results, sc_priv) -> None:
         return not net and f"{lay['router']}/" in ra and routernet.VETH_NAME in ra and f"{lay['awg']}/" in ia \
             and routernet.VETH_NAME in ia and routernet.link_mark().get("kind") == "veth", (net, ra[-200:], ia[-200:])
 
-    def restart_case(label, do, secs, nss=None):
+    def restart_case(label, do, secs, nss=None, others=()):
         """Перезапуск без прохода панели: macvlan — клиенты снова ходят сами (router.sh, start.sh); veth — ждут панель.
         Мимо маршрутизатора — 0 всё время; с проходом панели — ходят. nss — чьих клиентов смотреть: по умолчанию клиент
-        AmneziaWG и (если вход WireGuard работает) клиент WireGuard."""
+        AmneziaWG и (если вход WireGuard работает) клиент WireGuard; others — клиенты, которые не должны заметить ничего
+        (перезапуск одного входа: пара другого к мосту и его связь остаются)."""
         nss = nss or [CLI_NS, *([WCLI_NS] if wg["on"] else [])]
+        calm = {ns: Watch(ns) for ns in others}
         reset_counts()
         wreset()
-        w = Watch()
+        w = Watch(nss[0])
         do()
         if kind == "macvlan":
             got = {ns: wait_site(secs, ns) for ns in nss}
@@ -519,6 +522,10 @@ def router_mode(results, sc_priv) -> None:
             got = {ns: visit(ns) for ns in nss}
         ok, fail = w.done()
         n, wn = counts(), wleaks()
+        for ns, cw in calm.items():
+            cok, cfail = cw.done()
+            who = "клиенты WireGuard" if ns == WCLI_NS else "клиенты AmneziaWG"
+            results.append((f"1.27.0: {label} — {who} не заметили ничего", cok > 0 and cfail == 0, (cok, cfail)))
         for ns in nss:
             who = "клиент WireGuard" if ns == WCLI_NS else "клиент"
             if kind == "macvlan":
@@ -652,8 +659,15 @@ def router_mode(results, sc_priv) -> None:
             return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
                        for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
         out_tab = sh("nft", "list", "table", "inet", routernet.OUT_TABLE, check=False)
-        results.append(("Ф1-02: на хосте таблица «адрес клиента из сетей маршрутизатора наружу — отказ»",
-                        out_tab.returncode == 0 and "10.8.2.0/24" in out_tab.stdout, out_tab.stdout[-300:]))
+
+        def covered(text, *nets):
+            """Подсети клиентов закрыты таблицей хоста (nft сливает соседние: 10.8.2.0/24 и 10.8.3.0/24 — 10.8.2.0/23)."""
+            m = re.search(r"ip saddr \{([^}]*)\}", text) or re.search(r"ip saddr (\S+)", text)
+            got = [ipaddress.ip_network(x.strip()) for x in (m.group(1).split(",") if m else []) if x.strip()]
+            return all(any(ipaddress.ip_network(n).subnet_of(g) for g in got) for n in nets if n)
+        results.append(("Ф1-02: на хосте таблица «адрес клиента из сетей маршрутизатора наружу — отказ» (и подсеть WireGuard)",
+                        out_tab.returncode == 0 and covered(out_tab.stdout, "10.8.2.0/24", wg["net"]),
+                        out_tab.stdout[-300:]))
         in_ns(config.ROUTER_NAME, "nft", "flush", "ruleset")
         s0 = site_from_clients()
         for _ in range(3):
@@ -680,16 +694,13 @@ def router_mode(results, sc_priv) -> None:
             tab = in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr")
             results.append(("1.27.0: router.sh после перезапуска: правила «до панели» стоят",
                             tab is not None and "chain c_link" in tab.stdout, ""))
-        restart_case("перезапуск входа", lambda: sh("docker", "restart", "-t", "1", NAME), 60)
+        # перезапуск одного входа: его клиенты возвращаются (macvlan — сами, veth — с панелью), клиенты другого входа не
+        # замечают ничего (у каждого своя пара к мосту маршрутизатора)
+        restart_case("перезапуск входа", lambda: sh("docker", "restart", "-t", "1", NAME), 60, nss=[CLI_NS],
+                     others=[WCLI_NS] if wg["on"] else ())
         if wg["on"]:
-            # перезапуск входа WireGuard: его клиенты возвращаются (macvlan — сами, veth — с панелью), клиенты AmneziaWG не
-            # замечают ничего
-            aw = Watch()
             restart_case("перезапуск входа WireGuard", lambda: sh("docker", "restart", "-t", "1", config.WG_NAME), 60,
-                         nss=[WCLI_NS])
-            ok, fail = aw.done()
-            results.append(("2.2: перезапуск входа WireGuard — клиенты AmneziaWG не заметили", ok > 0 and fail == 0,
-                            (ok, fail)))
+                         nss=[WCLI_NS], others=[CLI_NS])
         restart_case("перезапуск Docker", lambda: sh("systemctl", "restart", "docker"), 90)
 
         # маршрутизатор остановлен: трафику некуда идти

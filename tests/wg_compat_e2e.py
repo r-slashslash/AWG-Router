@@ -71,15 +71,19 @@ def keypair():
 
 def configs(masking: dict | None = None) -> tuple[str, str]:
     """(конфиг сервера, конфиг клиента) — как их делает панель: сервер без PostUp (подмену делает маршрутизатор), клиент
-    с MTU и keepalive WireGuard (users.WG_MTU, WG_KEEPALIVE), без маскировки и без vpn://."""
+    с MTU и keepalive WireGuard (users.WG_MTU, WG_KEEPALIVE), без маскировки и без vpn://. masking — параметры маскировки
+    только серверу (проверка самой проверки): клиент — обычный WireGuard, как его выдаёт панель."""
     spriv, spub = keypair()
     cpriv, cpub = keypair()
-    sc = awgserver.new_server(spriv, PORT, NET, dict(masking or {}), wan_masq=False)
+    sc = awgserver.new_server(spriv, PORT, NET, {}, wan_masq=False)
     peer = awgserver.Peer(cpub, run("wg", "genpsk").stdout.strip(), f"{sc.next_ip()}/32")
     sc.peers.append(peer)
     prof = awgserver.ClientProfile(host="192.0.2.1", port=PORT, server_pub=spub, dns=["10.8.3.1"],
                                    mtu=users.WG_MTU, keepalive=users.WG_KEEPALIVE)
-    return sc.render(), awgserver.client_conf(sc, prof, peer, cpriv, None)
+    client = awgserver.client_conf(sc, prof, peer, cpriv, None)
+    for k, v in (masking or {}).items():
+        sc.set(k, v)
+    return sc.render(), client
 
 
 def setup():
@@ -123,12 +127,14 @@ def case(label, srv_tool, cli_tool, env, masking=None, expect_ok=True):
     """Сервер (srv_tool: wg-quick — ядро, awg-quick — amneziawg-go) и клиент (cli_tool) с конфигами панели."""
     print(f"\n----- {label}")
     stext, ctext = configs(masking)
-    site = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{SRV}", "--", sys.executable, "-c", SITE],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    sp = cp = None
+    sp = cp = site = None
     try:
         r, sp = up(SRV, srv_tool, "awgw0", stext, env)
         check(f"{label}: сервер поднялся ({srv_tool} up с конфигом панели)", r.returncode == 0, r.stderr[-400:])
+        # «сайт» — на адресе сервера в туннеле: после того как он есть (amneziawg-go поднимается дольше ядра)
+        site = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{SRV}", "--", sys.executable, "-c", SITE],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.5)
         r, cp = up(CLI, cli_tool, "wgc", ctext, env)
         check(f"{label}: клиент поднялся ({cli_tool} up с конфигом панели, без правок)", r.returncode == 0,
               r.stderr[-400:])
@@ -156,8 +162,9 @@ def case(label, srv_tool, cli_tool, env, masking=None, expect_ok=True):
             down(CLI, cli_tool, cp, env)
         if sp:
             down(SRV, srv_tool, sp, env)
-        site.kill()
-        site.wait()
+        if site:
+            site.kill()
+            site.wait()
 
 
 def main():

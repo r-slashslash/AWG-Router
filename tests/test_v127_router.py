@@ -430,6 +430,8 @@ class LinkFallbackTest(unittest.TestCase):
         self.assertEqual(net.ns[21]["awlpawg"], net.ns[11]["awlink0"])  # порт и конец входа — одна пара
         self.assertEqual(net.addr[(11, "awlink0")], f"{LAY['awg']}/28")
         self.assertEqual(net.ns[0], {})                                  # в сети панели концов не осталось
+        # у входа новый адрес оборудования: маршрутизатор забывает прежний, иначе ответы клиентам — в никуда
+        self.assertIn(["nsenter", "-t", "21", "-n", "--", "ip", "neigh", "flush", "to", LAY["awg"]], net.calls)
 
     def test_bridge_has_its_own_hardware_address(self):
         """Без своего адреса мост берёт наименьший адрес портов и меняет его, когда порт приходит или уходит: входы слали
@@ -518,6 +520,16 @@ class LinkFallbackTest(unittest.TestCase):
             del net.master[(21, "awlpawg")]
             self.assertTrue(routernet.ensure_veth(LAY, 21, 11))
         self.assertEqual(net.master[(21, "awlpawg")], "awlink0")
+
+    def test_stale_end_in_the_input_is_removed(self):
+        """Во входе остался интерфейс с именем конца, но без пары в мосту (прежний вид, чужой остаток): он мешал бы новому
+        концу взять своё имя — без связи вход ждал бы до перезапуска."""
+        net = FakeNet()
+        net.ns[11]["awlink0"] = 0
+        net.kind[(11, "awlink0")] = "dummy"
+        with mock.patch.object(system, "run", side_effect=net.run):
+            self.assertTrue(routernet.ensure_veth(LAY, 21, 11))
+        self.assertEqual(net.ns[11]["awlink0"], net.ns[21]["awlpawg"])
 
     def test_veth_laid_again_after_a_restart(self):
         """Вход перезапустился: его конец пропал вместе с его сетью, а с ним и порт в мосту маршрутизатора."""
