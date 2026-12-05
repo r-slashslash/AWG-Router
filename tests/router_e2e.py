@@ -1,9 +1,11 @@
 """Новое устройство режима контейнера (1.27.0, этап 2.1) в сетевых пространствах: нужен root, ip, nft, tc.
 
    cli ──(c0 | awg0)── inp ──(eth1 | связь | eth1)── rtr ──(eth0 | i0)── inet      «интернет»: DIRECT from <адрес>
-                        │                             └──(awgr1 | u0)── up1        «выход»: UP1 from <адрес>
-                        └──(eth0 | j0)── inet                                      своя сеть входа (как сеть Docker
-                                                                                   контейнера AmneziaWG)
+                        │                     │       └──(awgr1 | u0)── up1        «выход»: UP1 from <адрес>
+                        └──(eth0 | j0)── inet │                                    своя сеть входа (как сеть Docker
+                                              │                                    контейнера AmneziaWG)
+   wcl ──(w0 | awgw0)── wgi ──(eth1 | связь)──┘                                     вход WireGuard (этап 2.2)
+                         └──(eth0 | k0)── inet                                     его своя сеть (сеть Docker входа)
 
 inp — вход (контейнер AmneziaWG): сервер (awg0 — здесь veth), «чужой» NAT приложения (MASQUERADE клиентов в любой
 интерфейс), строгая проверка обратного пути (как у многих хостингов). Страж — настоящий awg-server/start.sh (файл стража
@@ -13,6 +15,12 @@ inp — вход (контейнер AmneziaWG): сервер (awg0 — здес
 macvlan (родитель — пустой интерфейс в своём пространстве, как dm-… у Docker) или пара veth (запасной способ, где macvlan
 нет). Своя сеть входа ведёт в тот же «интернет», и счётчик в inet на j0 видит каждый пакет оттуда: от клиентов мимо
 маршрутизатора не должно уйти ни одного (кроме DNS приложения у контейнера не панелью — исключение стража).
+
+Второй вход — обычный WireGuard (этап 2.2, часть 1б): wgi с настоящим start.sh (AWGR_PROTO=wg; awgw0 — здесь veth, как
+awg0), своя сеть входа ведёт в тот же «интернет» со своим счётчиком (своего NAT у входа WireGuard нет вовсе). Его клиенты —
+только через маршрутизатор: «Напрямую», «Блокировать», выход, DNS на сервере, 853, IPv6; без связи и без файла стража вход
+закрыт; клиенты AmneziaWG и WireGuard друг друга не видят (решение владельца 2026-12-05, 2А). Запасной способ связи —
+мост в маршрутизаторе и пара от каждого входа — кладёт настоящий routernet.ensure_veth (решение владельца 2026-12-06).
 
 Запуск: sudo python3 tests/router_e2e.py [macvlan|veth]   (без аргумента — оба вида связи по очереди)
 """
@@ -32,15 +40,17 @@ from app import config, nftgen, routernet, shaping, system  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine.common import RUN_DIR  # noqa: E402
 
-NS = ["cli", "inp", "rtr", "inet", "up1", "lnk"]
+NS = ["cli", "inp", "rtr", "inet", "up1", "lnk", "wcl", "wgi"]
 LAY = routernet.layout("10.255.255.240/28")
 SUBNET = "10.8.1.0/24"
+WG_SUBNET = "10.8.2.0/24"
 TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "other": "8.8.4.4"}
 LISTS = {"ru": ["77.88.0.0/18"]}
 UPS = [{"num": 1, "snat": "10.8.1.3", "mtu": 1280}]
 AMN_DNS = "172.21.0.53"          # AmneziaDNS приложения — в своей сети входа
 TMP = tempfile.mkdtemp(prefix="awgr-rt-")
 SRV_DIR = os.path.join(TMP, "srv")
+WG_DIR = os.path.join(TMP, "wg")
 RTR_FS = os.path.join(TMP, "rtrfs")
 
 # TCP 80/443/853 и UDP 443/853 на каждом адресе: «<имя> from <адрес спросившего>»; TCP 9000 — поток (замер скорости);
@@ -165,30 +175,34 @@ def addr(ns, ifn, *addrs):
     sh(ns, "ip", "link", "set", ifn, "up", check=True)
 
 
+def link_names(kind):
+    """Интерфейс связи (маршрутизатора, входа): macvlan — eth1, как даёт Docker; запасной способ — мост awlink0 в
+    маршрутизаторе и конец пары awlink0 во входе (routernet.ensure_veth)."""
+    return ("eth1", "eth1") if kind == "macvlan" else (routernet.VETH_NAME, routernet.VETH_NAME)
+
+
 def setup(kind):
     for n in NS:
         run("ip", "netns", "del", n, check=False)
         run("ip", "netns", "add", n)
         sh(n, "ip", "link", "set", "lo", "up", check=True)
-    for a, b in (("t_c0", "t_awg0"), ("t_ie", "t_j0"), ("t_re", "t_i0"), ("t_ex", "t_u0"), ("t_lr", "t_li")):
+    for a, b in (("t_c0", "t_awg0"), ("t_ie", "t_j0"), ("t_re", "t_i0"), ("t_ex", "t_u0"), ("t_w0", "t_awgw0"),
+                 ("t_we", "t_k0")):
         run("ip", "link", "del", a, check=False)
-        if a != "t_lr" or kind == "veth":
-            run("ip", "link", "add", a, "type", "veth", "peer", "name", b)
+        run("ip", "link", "add", a, "type", "veth", "peer", "name", b)
     for ifn, ns, name in (("t_c0", "cli", "c0"), ("t_awg0", "inp", "awg0"), ("t_ie", "inp", "eth0"), ("t_j0", "inet", "j0"),
-                          ("t_re", "rtr", "eth0"), ("t_i0", "inet", "i0"), ("t_ex", "rtr", "awgr1"), ("t_u0", "up1", "u0")):
+                          ("t_re", "rtr", "eth0"), ("t_i0", "inet", "i0"), ("t_ex", "rtr", "awgr1"), ("t_u0", "up1", "u0"),
+                          ("t_w0", "wcl", "w0"), ("t_awgw0", "wgi", "awgw0"), ("t_we", "wgi", "eth0"), ("t_k0", "inet", "k0")):
         move(ifn, ns, name)
     if kind == "macvlan":
         # как Docker для macvlan без родителя: пустой интерфейс-родитель на «хосте», дети — в контейнерах, режим bridge
         sh("lnk", "ip", "link", "add", "dm0", "type", "dummy", check=True)
         sh("lnk", "ip", "link", "set", "dm0", "up", check=True)
-        for x, ns in (("t_lr", "rtr"), ("t_li", "inp")):
+        for x, ns in (("t_lr", "rtr"), ("t_li", "inp"), ("t_lw", "wgi")):
             sh("lnk", "ip", "link", "add", x, "link", "dm0", "type", "macvlan", "mode", "bridge", check=True)
             sh("lnk", "ip", "link", "set", x, "netns", ns, check=True)
             sh(ns, "ip", "link", "set", x, "name", "eth1", check=True)
-    else:
-        # запасной способ: пара veth, которую панель кладёт концами в маршрутизатор и во вход
-        move("t_lr", "rtr", "eth1")
-        move("t_li", "inp", "eth1")
+    # запасной способ (veth): мост и пары кладёт сама панель — routernet.ensure_veth в scenario, когда есть процессы сетей
 
     addr("cli", "c0", "10.8.1.2/24", "10.8.1.3/24")
     sh("cli", "ip", "route", "add", "default", "via", "10.8.1.1", check=True)
@@ -201,27 +215,51 @@ def setup(kind):
     sh("inp", "ip", "-6", "addr", "add", "fd21::2/64", "dev", "eth0", "nodad", check=True)
     sh("inp", "ip", "route", "add", "default", "via", "172.21.0.1", check=True)
     sh("inp", "ip", "-6", "route", "add", "default", "via", "fd21::1", check=True)
-    addr("inp", "eth1", f"{LAY['awg']}/{LAY['prefix']}")
+    if kind == "macvlan":
+        addr("inp", "eth1", f"{LAY['awg']}/{LAY['prefix']}")
     sysctl("inp", "net.ipv4.ip_forward", 1)
     sysctl("inp", "net.ipv6.conf.all.forwarding", 1)
-    for k in ("all", "default", "awg0", "eth0", "eth1"):        # строгая проверка обратного пути, как у многих хостингов
-        sysctl("inp", f"net.ipv4.conf.{k}.rp_filter", 1)
+    for k in ("all", "default", "awg0", "eth0", *(("eth1",) if kind == "macvlan" else ())):
+        sysctl("inp", f"net.ipv4.conf.{k}.rp_filter", 1)        # строгая проверка обратного пути, как у многих хостингов
     # «чужой» NAT приложения AmneziaVPN: MASQUERADE клиентов в любой свой интерфейс (eth0 и eth1)
     nft("inp", "table ip amnezia {\n chain post {\n  type nat hook postrouting priority 100; policy accept;\n"
                f"  ip saddr {SUBNET} masquerade\n }}\n}}\n")
 
     addr("rtr", "eth0", "172.20.0.2/24")
     sh("rtr", "ip", "route", "add", "default", "via", "172.20.0.1", check=True)
-    addr("rtr", "eth1", f"{LAY['router']}/{LAY['prefix']}")
+    if kind == "macvlan":
+        addr("rtr", "eth1", f"{LAY['router']}/{LAY['prefix']}")
     addr("rtr", "awgr1", "169.254.200.1/32")
     for k, v in (("net.ipv4.ip_forward", 1), ("net.ipv4.conf.all.src_valid_mark", 1),
                  ("net.ipv4.conf.all.rp_filter", 2), ("net.ipv4.conf.default.rp_filter", 2)):
         sysctl("rtr", k, v)                       # то, что Docker ставит маршрутизатору (routernet.router_body)
 
+    # вход WireGuard: свой контейнер панели, создан с мягкой проверкой обратного пути и пересылкой (wginput.create_body);
+    # своего NAT у него нет вовсе — его клиенты без стража ушли бы своей сетью входа с адресом клиента
+    addr("wcl", "w0", "10.8.2.2/24", "10.8.2.3/24")
+    sh("wcl", "ip", "route", "add", "default", "via", "10.8.2.1", check=True)
+    sh("wcl", "ip", "-6", "addr", "add", "fd09::2/64", "dev", "w0", "nodad", check=True)
+    sh("wcl", "ip", "-6", "route", "add", "default", "via", "fd09::1", check=True)
+    addr("wgi", "awgw0", "10.8.2.1/24")
+    sh("wgi", "ip", "-6", "addr", "add", "fd09::1/64", "dev", "awgw0", "nodad", check=True)
+    addr("wgi", "eth0", "172.22.0.2/24")
+    sh("wgi", "ip", "-6", "addr", "add", "fd22::2/64", "dev", "eth0", "nodad", check=True)
+    sh("wgi", "ip", "route", "add", "default", "via", "172.22.0.1", check=True)
+    sh("wgi", "ip", "-6", "route", "add", "default", "via", "fd22::1", check=True)
+    if kind == "macvlan":
+        addr("wgi", "eth1", f"{LAY['wg']}/{LAY['prefix']}")
+    for k, v in (("net.ipv4.ip_forward", 1), ("net.ipv6.conf.all.forwarding", 1), ("net.ipv4.conf.all.rp_filter", 2),
+                 ("net.ipv4.conf.default.rp_filter", 2)):
+        sysctl("wgi", k, v)
+
     addr("inet", "i0", "172.20.0.1/24")
     addr("inet", "j0", "172.21.0.1/24", f"{AMN_DNS}/24")
+    addr("inet", "k0", "172.22.0.1/24")
     sh("inet", "ip", "-6", "addr", "add", "fd21::1/64", "dev", "j0", "nodad", check=True)
+    sh("inet", "ip", "-6", "addr", "add", "fd22::1/64", "dev", "k0", "nodad", check=True)
     sh("inet", "ip", "-6", "route", "add", "fd08::/64", "via", "fd21::2", check=True)
+    sh("inet", "ip", "-6", "route", "add", "fd09::/64", "via", "fd22::2", check=True)
+    sh("inet", "ip", "route", "add", WG_SUBNET, "via", "172.22.0.2", check=True)    # «интернет» ответил бы и мимо
     addr("up1", "u0")
     for ns in ("inet", "up1"):
         for t in TARGETS.values():
@@ -230,16 +268,22 @@ def setup(kind):
     sh("up1", "ip", "route", "add", "169.254.200.1/32", "dev", "u0", check=True)
     mac = json.loads(sh("rtr", "ip", "-j", "link", "show", "awgr1", check=True).stdout)[0]["address"]
     sh("up1", "ip", "neigh", "add", "10.8.1.3", "lladdr", mac, "dev", "u0", "nud", "permanent", check=True)
-    # каждый пакет из своей сети входа в «интернет» — мимо маршрутизатора; DNS приложения — отдельно
+    # каждый пакет из своей сети входа в «интернет» — мимо маршрутизатора; DNS приложения — отдельно. Счётчики по порядку:
+    # [DNS приложения, вход AmneziaWG, вход WireGuard, IPv6 входа AmneziaWG, IPv6 входа WireGuard]
     nft("inet", "table ip leak {\n chain c {\n  type filter hook prerouting priority -300; policy accept;\n"
                 f'  iifname "j0" ip daddr {AMN_DNS} udp dport 53 counter accept\n'
-                f'  iifname "j0" ip saddr != 172.21.0.1 counter\n }}\n}}\n'
+                f'  iifname "j0" ip saddr != 172.21.0.1 counter\n'
+                f'  iifname "k0" ip saddr != 172.22.0.1 counter\n }}\n}}\n'
                 "table ip6 leak6 {\n chain c {\n  type filter hook prerouting priority -300; policy accept;\n"
-                '  iifname "j0" meta l4proto tcp counter\n }\n}\n')
+                '  iifname "j0" meta l4proto tcp counter\n'
+                '  iifname "k0" meta l4proto tcp counter\n }\n}\n')
 
     procs = [bg("inet", sys.executable, "-c", SERVER, "DIRECT", ",".join(TARGETS.values()), f"8.8.8.8,{AMN_DNS}"),
              bg("up1", sys.executable, "-c", SERVER, "UP1", ",".join(TARGETS.values()), "8.8.8.8"),
-             bg("inet", sys.executable, "-c", V6_SERVER)]
+             bg("inet", sys.executable, "-c", V6_SERVER),
+             # клиенты сами слушают: клиент AmneziaWG и клиент WireGuard не должны дотянуться друг до друга
+             bg("cli", sys.executable, "-c", SERVER, "AWG-CLIENT", "10.8.1.2", ""),
+             bg("wcl", sys.executable, "-c", SERVER, "WG-CLIENT", "10.8.2.2", "")]
     time.sleep(0.7)
     return procs
 
@@ -250,7 +294,7 @@ def bg(ns, *cmd, env=None):
                             env={**os.environ, **(env or {})})
 
 
-_BASE = [0, 0, 0]
+_BASE = [0, 0, 0, 0, 0]
 
 
 def _counters():
@@ -264,7 +308,8 @@ def _counters():
 
 
 def leaks():
-    """Пакеты в «интернет» из своей сети входа с прошлого reset_leaks: [DNS приложения, всё остальное (IPv4), IPv6]."""
+    """Пакеты в «интернет» из своих сетей входов с прошлого reset_leaks: [DNS приложения, вход AmneziaWG (IPv4), вход
+    WireGuard (IPv4), IPv6 входа AmneziaWG, IPv6 входа WireGuard]."""
     return [a - b for a, b in zip(_counters(), _BASE)]
 
 
@@ -280,6 +325,19 @@ class Srv(system.ContainerTarget):
     def __init__(self, pid, own, started):
         super().__init__("amnezia-awg2", pid, "awg0", os.path.join(SRV_DIR, "awg0.conf"), started)
         self._own = own
+
+    def host_path(self, p):
+        return p
+
+
+class WSrv(system.WgTarget):
+    """Вход WireGuard: «контейнер awg-router-wg» — процесс в пространстве wgi; файлы — во временной папке. Свой контейнер
+    панели (start.sh со стражем): файл стража панель пишет и ставит его сама."""
+    _own = True
+    _guard_cap = True
+
+    def __init__(self, pid, started):
+        super().__init__(config.WG_NAME, pid, config.WG_IFACE, os.path.join(WG_DIR, "awgw0.conf"), started)
 
     def host_path(self, p):
         return p
@@ -327,8 +385,8 @@ def check(label, ok, detail=""):
     return ok
 
 
-def probe(dst, src="10.8.1.2", port=80, kind="tcp"):
-    return sh("cli", sys.executable, "-c", CLIENT, dst, src, str(port), kind, timeout=15).stdout.strip()
+def probe(dst, src="10.8.1.2", port=80, kind="tcp", ns="cli"):
+    return sh(ns, sys.executable, "-c", CLIENT, dst, src, str(port), kind, timeout=15).stdout.strip()
 
 
 def expect(label, dst, want, **kw):
@@ -336,25 +394,44 @@ def expect(label, dst, want, **kw):
     return check(f"{label:70} → {got}", got.startswith(want), got)
 
 
+def wexpect(label, dst, want, src="10.8.2.2", **kw):
+    """Клиент WireGuard (wcl)."""
+    return expect(label, dst, want, src=src, ns="wcl", **kw)
+
+
 def no_leak(label):
     time.sleep(0.2)
     n = leaks()
-    return check(f"{label}: мимо маршрутизатора — 0 пакетов (своя сеть входа {n})", n[1:] == [0, 0], n)
+    return check(f"{label}: мимо маршрутизатора — 0 пакетов (свои сети входов {n})", not any(n[1:]), n)
 
 
 def scenario(kind):
     print(f"\n===== связь: {kind}")
     procs = setup(kind)
+    rl, il = link_names(kind)
     hold = []
     try:
         os.makedirs(SRV_DIR, exist_ok=True)
+        os.makedirs(WG_DIR, exist_ok=True)
         os.makedirs(RTR_FS + routernet.ROUTER_DIR, exist_ok=True)
         with open(os.path.join(SRV_DIR, "awg0.conf"), "w") as f:
             f.write("[Interface]\nAddress = 10.8.1.1/24\nListenPort = 51820\nPrivateKey = x\n")
-        p_in, p_rt = holder("inp"), holder("rtr")
-        hold += [p_in, p_rt]
+        p_in, p_rt, p_wg = holder("inp"), holder("rtr"), holder("wgi")
+        hold += [p_in, p_rt, p_wg]
+        if kind == "veth":
+            # запасной способ: мост в маршрутизаторе и пара от каждого входа — настоящий код панели
+            routernet.ensure_veth(LAY, p_rt.pid, p_in.pid, "awg")
+            routernet.ensure_veth(LAY, p_rt.pid, p_wg.pid, "wg")
+            ln = json.loads(sh("rtr", "ip", "-d", "-j", "link", "show", check=True).stdout)
+            br = {x["ifname"]: x for x in ln}
+            check("запасной способ: в маршрутизаторе мост, к нему порты обоих входов",
+                  (br.get(rl, {}).get("linkinfo") or {}).get("info_kind") == "bridge"
+                  and {n for n, x in br.items() if x.get("master") == rl} == {"awlpawg", "awlpwg"}, sorted(br))
+            for ns, ip in (("inp", LAY["awg"]), ("wgi", LAY["wg"])):
+                a = sh(ns, "ip", "-4", "addr", "show", "dev", il).stdout
+                check(f"запасной способ: у входа {ns} свой конец {il} со своим адресом", f"{ip}/" in a, a)
         srv = Srv(p_in.pid, own=True, started="s1")
-        t = Rtr(config.ROUTER_NAME, p_rt.pid, "eth1", "r1", srv, dict(LAY))
+        t = Rtr(config.ROUTER_NAME, p_rt.pid, rl, "r1", srv, dict(LAY))
         e = engine()
 
         # 0. без стража у входа есть своя дорога в интернет — тест её видит (иначе «0 пакетов» ничего не значил бы)
@@ -401,10 +478,10 @@ def scenario(kind):
             good = f.read()
         with open(rdir + "/awgr-hold.nft", "w") as f:
             f.write(good.replace("table ip awgr {", "table ip awgr { broken"))
-        mac0 = json.loads(sh("rtr", "ip", "-j", "link", "show", "eth1", check=True).stdout)[0]["address"]
+        mac0 = json.loads(sh("rtr", "ip", "-j", "link", "show", rl, check=True).stdout)[0]["address"]
         bad = bg("rtr", "bash", os.path.join(ROOT, "awg-server", "router.sh"), env=env)
         time.sleep(1.5)
-        a = sh("rtr", "ip", "-4", "addr", "show", "dev", "eth1").stdout
+        a = sh("rtr", "ip", "-4", "addr", "show", "dev", rl).stdout
         check("router.sh: правила не встали — адреса готовности нет", LAY["ready"] not in a, a)
         expect("правила маршрутизатора не встали: клиенту некуда идти", "foreign", "FAIL")
         bad.kill()
@@ -415,13 +492,13 @@ def scenario(kind):
         rsh = bg("rtr", "bash", os.path.join(ROOT, "awg-server", "router.sh"), env=env)
         hold.append(rsh)
         time.sleep(1.5)
-        a = sh("rtr", "ip", "-4", "addr", "show", "dev", "eth1").stdout
+        a = sh("rtr", "ip", "-4", "addr", "show", "dev", rl).stdout
         tab = sh("rtr", "nft", "list", "table", "ip", "awgr").stdout
         check("router.sh: правила «до панели» встали, затем адрес готовности", LAY["ready"] in a and "c_link" in tab,
               a)
         check("router.sh: маршрут к клиентам через вход", f"10.8.1.0/24 via {LAY['awg']}" in
               sh("rtr", "ip", "route", "show").stdout)
-        mac1 = json.loads(sh("rtr", "ip", "-j", "link", "show", "eth1", check=True).stdout)[0]["address"]
+        mac1 = json.loads(sh("rtr", "ip", "-j", "link", "show", rl, check=True).stdout)[0]["address"]
         # проверка Ф, Ф1-02: Docker до 28 даёт связи прежний адрес оборудования — вход слал бы на него трафик до правил
         check(f"router.sh: у связи новый адрес оборудования ({mac0} → {mac1})", mac1 != mac0 and mac1.startswith("02:"),
               mac1)
@@ -456,7 +533,7 @@ def scenario(kind):
         check("учёт в маршрутизаторе: клиент .2 напрямую — в обе стороны", all(ac.get(("10.8.1.2", "eth0"), [0, 0])), ac)
         # с интерфейса связи маршрутизатор пропускает только подсети клиентов (c_link): сам вход своим адресом в связи
         # через маршрутизатор не выходит — иначе всё, что пришло из связи, считалось бы трафиком клиентов
-        sh("inp", "ip", "route", "add", "8.8.4.4/32", "via", LAY["ready"], "dev", "eth1", "onlink", check=True)
+        sh("inp", "ip", "route", "add", "8.8.4.4/32", "via", LAY["ready"], "dev", il, "onlink", check=True)
         got = sh("inp", sys.executable, "-c", CLIENT, "8.8.4.4", LAY["awg"], "80", "tcp", timeout=15).stdout.strip()
         check(f"из связи — только подсети клиентов: адрес самого входа через маршрутизатор не выходит → {got}",
               got.startswith("FAIL"), got)
@@ -475,14 +552,14 @@ def scenario(kind):
         no_leak("панель")
 
         # 3. страж: только на адрес готовности — подменённая дорога (прямо на адрес маршрутизатора) — отказ
-        sh("inp", "ip", "route", "replace", "default", "via", LAY["router"], "dev", "eth1", "onlink", "table",
+        sh("inp", "ip", "route", "replace", "default", "via", LAY["router"], "dev", il, "onlink", "table",
            str(routernet.GUARD_RT), check=True)
         expect("страж: дорога не на адрес готовности — отказ", "foreign", "FAIL")
-        sh("inp", "ip", "route", "replace", "default", "via", LAY["ready"], "dev", "eth1", "onlink", "table",
+        sh("inp", "ip", "route", "replace", "default", "via", LAY["ready"], "dev", il, "onlink", "table",
            str(routernet.GUARD_RT), check=True)
         # адреса готовности нет (маршрутизатор перезапущен, правил ещё нет) — некуда идти
-        sh("rtr", "ip", "addr", "del", f"{LAY['ready']}/{LAY['prefix']}", "dev", "eth1", check=True)
-        sh("inp", "ip", "neigh", "flush", "dev", "eth1")
+        sh("rtr", "ip", "addr", "del", f"{LAY['ready']}/{LAY['prefix']}", "dev", rl, check=True)
+        sh("inp", "ip", "neigh", "flush", "dev", il)
         expect("адреса готовности нет: ничего не проходит", "foreign", "FAIL")
         e._router_ready(t)
         expect("адрес готовности вернулся (панель): снова через выход", "foreign", "UP1")
@@ -510,7 +587,7 @@ def scenario(kind):
 
         # 5. контейнер не панелью без «DNS на сервере»: DNS приложения (AmneziaDNS) — из входа напрямую, только порт 53
         srv2 = Srv(p_in.pid, own=False, started="s2")          # «вход перезапущен» (новый ключ) и он не панели
-        t2 = Rtr(config.ROUTER_NAME, p_rt.pid, "eth1", "r1", srv2, dict(LAY))
+        t2 = Rtr(config.ROUTER_NAME, p_rt.pid, rl, "r1", srv2, dict(LAY))
         e._dock = (time.time(), ["172.21.0.0/24"], [AMN_DNS])
         router_rules(t2, gp)
         e._sync_guard(t2, {"settings": {"panel_dns": False}})
@@ -520,7 +597,7 @@ def scenario(kind):
         expect("не панелью: к адресу AmneziaDNS не DNS (TCP 80) — отказ, не мимо", AMN_DNS, "FAIL")
         expect("не панелью: остальное — через маршрутизатор (выход)", "foreign", "UP1")
         n = leaks()
-        check(f"не панелью: из своей сети входа ушёл только DNS приложения ({n})", n[0] >= 1 and n[1:] == [0, 0], n)
+        check(f"не панелью: из своей сети входа ушёл только DNS приложения ({n})", n[0] >= 1 and not any(n[1:]), n)
         e._dock = (time.time(), [], [])
         e._sync_guard(t, {"settings": {"panel_dns": False}})       # снова свой контейнер (без исключения)
         reset_leaks()
@@ -569,7 +646,7 @@ def scenario(kind):
         start.kill()
         start.wait()
         sh("inp", "nft", "delete", "table", "ip", routernet.GUARD_TABLE)
-        sh("inp", "ip", "addr", "flush", "dev", "eth1", check=True)
+        sh("inp", "ip", "addr", "flush", "dev", il, check=True)
         s2 = bg("inp", "bash", os.path.join(ROOT, "awg-server", "start.sh"), env={"AWGR_AWG_DIR": SRV_DIR})
         hold.append(s2)
         time.sleep(1.5)
@@ -578,7 +655,13 @@ def scenario(kind):
         reset_leaks()
         expect("без связи: клиенту некуда идти", "foreign", "FAIL")
         no_leak("без связи")
-        sh("inp", "ip", "addr", "add", f"{LAY['awg']}/{LAY['prefix']}", "dev", "eth1", check=True)
+        sh("inp", "ip", "addr", "add", f"{LAY['awg']}/{LAY['prefix']}", "dev", il, check=True)
+        e._guard_key = None                         # тот же «контейнер», но start.sh закрыл стража: панель ставит заново
+        e._sync_guard(t, {"settings": {"panel_dns": False}})
+        expect("связь вернулась, страж от панели: клиент AmneziaWG снова через маршрутизатор («Напрямую»)", "foreign",
+               "DIRECT from 172.20.0.2")
+
+        wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold)
     finally:
         for p in procs + hold:
             p.kill()
@@ -586,7 +669,146 @@ def scenario(kind):
         for n in NS:
             run("ip", "netns", "del", n, check=False)
         shutil.rmtree(SRV_DIR, ignore_errors=True)
+        shutil.rmtree(WG_DIR, ignore_errors=True)
         shutil.rmtree(RTR_FS, ignore_errors=True)
+
+
+def wg_start(env_extra=None):
+    """Настоящий awg-server/start.sh входа WireGuard (AWGR_PROTO=wg): страж до сервера. Конфига сервера в папке нет —
+    сервер не поднимается (awgw0 здесь — veth), проверяется только страж."""
+    return bg("wgi", "bash", os.path.join(ROOT, "awg-server", "start.sh"),
+              env={"AWGR_PROTO": "wg", "AWGR_IFACE": config.WG_IFACE, "AWGR_AWG_DIR": WG_DIR, **(env_extra or {})})
+
+
+def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
+    """Вход обычного WireGuard (этап 2.2): его клиенты — только через маршрутизатор, теми же правилами «По умолчанию»."""
+    print(f"\n----- вход WireGuard ({kind})")
+    gp = {"rules": [(["ru"], "direct")], "default": 1}
+    reset_leaks()
+    # 0. без стража у входа WireGuard своя дорога в интернет — с адресом клиента: своего NAT у него нет вовсе
+    got = probe("8.8.8.8", src="10.8.2.2", ns="wcl")
+    n = leaks()
+    check(f"без стража клиент WireGuard уходит своей сетью входа (тест видит утечку) → {got} {n}",
+          got.startswith("DIRECT from 10.8.2.2") and n[2] > 0, (got, n))
+    got = probe("fd21::1", src="-", ns="wcl")
+    n = leaks()
+    check(f"без стража IPv6 клиента WireGuard уходит своей сетью входа (тест видит утечку) → {got} {n}", n[4] > 0, (got, n))
+    reset_leaks()
+
+    # 1. «перезагрузка»: файл стража рядом с конфигом — его ставит start.sh до сервера
+    with open(os.path.join(WG_DIR, routernet.GUARD_NAME.format(iface=config.WG_IFACE)), "w") as f:
+        f.write(routernet.guard_ruleset(config.WG_IFACE, LAY, WG_SUBNET, input_ip=LAY["wg"]))
+    with open(os.path.join(WG_DIR, routernet.GUARD6_NAME.format(iface=config.WG_IFACE)), "w") as f:
+        f.write(routernet.guard6_ruleset(config.WG_IFACE))
+    ws = wg_start()
+    hold.append(ws)
+    time.sleep(1.5)
+    gt = sh("wgi", "nft", "list", "table", "ip", routernet.GUARD_TABLE)
+    check("start.sh (WireGuard): страж из файла встал — только на адрес готовности",
+          gt.returncode == 0 and f"rt ip nexthop {LAY['ready']}" in gt.stdout and 'iifname "awgw0"' in gt.stdout,
+          gt.stderr or gt.stdout[-300:])
+    rules = sh("wgi", "ip", "rule", "show").stdout
+    check("start.sh (WireGuard): от клиентов — своя таблица стража", f"from {WG_SUBNET} iif awgw0 lookup "
+          f"{routernet.GUARD_RT}" in rules, rules)
+    # правила маршрутизатора ещё без подсети WireGuard (c_link): его клиентов там нет вовсе — некуда идти, не мимо
+    wexpect("маршрутизатор без подсети WireGuard: клиенту WireGuard некуда идти", "foreign", "FAIL")
+    wexpect("IPv6 клиента WireGuard — отказ", "fd21::1", "FAIL", src="-")
+    no_leak("WireGuard: страж есть, маршрутизатор его клиентов не знает")
+
+    # 2. панель: вход WireGuard у цели прохода, его подсеть — в правилах и маршрутах маршрутизатора
+    wsrv = WSrv(p_wg.pid, "w1")
+    t.wg, t.wg_net = wsrv, WG_SUBNET
+    st = {"settings": {"panel_dns": False}}
+    e._sync_guard(t, st)
+    router_rules(t, gp)
+    e._router_ready(t)
+    check("маршрутизатор: маршрут к клиентам WireGuard через вход WireGuard",
+          f"{WG_SUBNET} via {LAY['wg']}" in sh("rtr", "ip", "route", "show").stdout)
+    wexpect("WireGuard: через выход (SNAT выхода)", "foreign", "UP1 from 10.8.1.3")
+    wexpect("WireGuard: RU напрямую — адрес маршрутизатора", "russian", "DIRECT from 172.20.0.2")
+    router_rules(t, gp, {"10.8.2.3": {"rules": [], "default": "direct"}})
+    wexpect("WireGuard: маршрутизатор различает клиентов (.2 — выход)", "foreign", "UP1")
+    wexpect("WireGuard: маршрутизатор различает клиентов (.3 — напрямую)", "foreign", "DIRECT from 172.20.0.2",
+            src="10.8.2.3")
+    expect("и клиент AmneziaWG — по-прежнему через выход", "foreign", "UP1")
+    router_rules(t, {"rules": [], "default": "block"})
+    wexpect("WireGuard: «Блокировать»", "foreign", "FAIL")
+    router_rules(t, gp)
+    sh("rtr", "ip", "link", "set", "awgr1", "down", check=True)
+    wexpect("WireGuard: туннель выхода упал до реакции панели — не мимо", "foreign", "FAIL")
+    sh("rtr", "ip", "link", "set", "awgr1", "up", check=True)
+    no_leak("WireGuard: панель")
+
+    # 3. DNS на сервере: страж входа WireGuard перенаправляет 53 к DNS на сервере в маршрутизаторе; DoT и DoQ — отказ
+    st = {"settings": {"panel_dns": True}}
+    e._sync_guard(t, st)
+    gt = sh("wgi", "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
+    check("WireGuard, «DNS на сервере»: перенаправление 53 к маршрутизатору", f"dnat to {LAY['router']}:53" in gt, gt)
+    router_rules(t, gp, dns_to=LAY["router"])
+    for k in ("udp", "tcp"):
+        wexpect(f"WireGuard, DNS на сервере: 8.8.8.8 ({k}) — DNS на сервере, видит клиента", "8.8.8.8",
+                "DNS-PANEL from 10.8.2.2", port=53, kind=k)
+    wexpect("WireGuard, DNS на сервере: DoT (TCP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853)
+    wexpect("WireGuard, DNS на сервере: DoQ (UDP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853, kind="udp")
+    e._sync_guard(t, {"settings": {"panel_dns": False}})
+    router_rules(t, gp)
+    no_leak("WireGuard: DNS на сервере")
+
+    # 4. клиенты AmneziaWG и WireGuard друг друга не видят (решение владельца 2026-12-05, 2А): из связи к клиентам входа —
+    # только ответы. Без таблицы стража входа WireGuard дорога есть (тест видит её): маршрутизатор ведёт к подсети входа
+    expect("клиент AmneziaWG → клиент WireGuard — отказ", "10.8.2.2", "FAIL")
+    wexpect("клиент WireGuard → клиент AmneziaWG — отказ", "10.8.1.2", "FAIL")
+    sh("wgi", "nft", "delete", "table", "ip", routernet.GUARD_TABLE)
+    expect("без стража входа WireGuard клиент AmneziaWG дотянулся бы (тест видит дорогу)", "10.8.2.2",
+           "WG-CLIENT from 10.8.1.2")
+    e._guard_key_wg = None
+    e._sync_guard(t, {"settings": {"panel_dns": False}})
+    expect("страж снова: клиент AmneziaWG → клиент WireGuard — отказ", "10.8.2.2", "FAIL")
+    no_leak("WireGuard: клиенты двух протоколов")
+
+    if kind == "veth":
+        # 5. вход WireGuard перезапущен: его пара ушла вместе с ним, пара AmneziaWG не тронута; панель кладёт его пару
+        # заново, страж — на новый интерфейс
+        idx = json.loads(sh("inp", "ip", "-j", "link", "show", il, check=True).stdout)[0]["ifindex"]
+        sh("wgi", "ip", "link", "del", il, check=True)
+        expect("пара WireGuard ушла: клиент AmneziaWG ходит", "foreign", "UP1")
+        wexpect("пара WireGuard ушла: клиенту WireGuard некуда идти", "foreign", "FAIL")
+        laid = routernet.ensure_veth(LAY, p_rt.pid, p_wg.pid, "wg")
+        idx2 = json.loads(sh("inp", "ip", "-j", "link", "show", il, check=True).stdout)[0]["ifindex"]
+        check("пара WireGuard положена заново, пара AmneziaWG та же", laid and idx2 == idx, (laid, idx, idx2))
+        e._sync_guard(t, st)
+        wexpect("пара WireGuard заново, страж на новом интерфейсе: снова через выход", "foreign", "UP1")
+        no_leak("WireGuard: пара заново")
+
+    # 6. нет связи: start.sh входа WireGuard без интерфейса связи — страж закрыт
+    ws.kill()
+    ws.wait()
+    sh("wgi", "nft", "delete", "table", "ip", routernet.GUARD_TABLE)
+    sh("wgi", "ip", "addr", "flush", "dev", il, check=True)
+    s2 = wg_start()
+    hold.append(s2)
+    time.sleep(1.5)
+    gt = sh("wgi", "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
+    check("start.sh (WireGuard) без связи: страж закрыт", 'iifname "awgw0" reject' in gt, gt)
+    reset_leaks()
+    wexpect("WireGuard без связи: клиенту некуда идти", "foreign", "FAIL")
+    no_leak("WireGuard: без связи")
+    s2.kill()
+    s2.wait()
+    sh("wgi", "ip", "addr", "add", f"{LAY['wg']}/{LAY['prefix']}", "dev", il, check=True)
+
+    # 7. нет файла стража: у входа WireGuard нет «прежнего пути» со своим NAT — закрыт
+    sh("wgi", "nft", "delete", "table", "ip", routernet.GUARD_TABLE)
+    for n in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
+        os.unlink(os.path.join(WG_DIR, n.format(iface=config.WG_IFACE)))
+    s3 = wg_start()
+    hold.append(s3)
+    time.sleep(1.5)
+    gt = sh("wgi", "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
+    check("start.sh (WireGuard) без файла стража: закрыт", 'iifname "awgw0" reject' in gt, gt)
+    wexpect("WireGuard без файла стража: клиенту некуда идти", "foreign", "FAIL")
+    no_leak("WireGuard: без файла стража")
+    t.wg, t.wg_net = None, None
 
 
 def quic_ok() -> bool:
