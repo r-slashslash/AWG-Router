@@ -1,0 +1,111 @@
+# Временный стенд проверки Х (AWG Router 1.27.0, этап 2.1): исправления по проверке Ф, c90fa91..43003b0. Основа — стенд
+# исправлений Ф (audit/f2/st.sh ветки audit-tmp-ffix), свои цепочки: layers (какой слой Ф1-02 держит окно на Docker < 28),
+# ctrlc (Ctrl+C посреди отката и та же команда сразу), hupun / hupx / hupbad (обрыв SSH в удалении, переходе в режим
+# хоста и возврате прежней панели), up / stopped / badpanel — установщик исправлений на Docker 20.10–27.5, паре veth и arm64.
+# Удалить с веткой audit-tmp-kh-1; метки audit-kh-* в ghcr.io удаляет владелец.
+name: audit-kh
+on:
+  push:
+    branches: [audit-tmp-kh-1]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+      serverx: ${{ steps.b.outputs.serverx }}
+      serverbad: ${{ steps.b.outputs.serverbad }}
+      panelbad: ${{ steps.b.outputs.panelbad }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-kh-panel" .
+          docker build -q -t "$r:audit-kh-server" awg-server
+          docker build -q --label kh=another -t "$r:audit-kh-serverx" awg-server
+          printf 'FROM %s\nENTRYPOINT ["dumb-init", "sh", "-c", "echo no server; sleep 100000"]\n' "$r:audit-kh-server" | docker build -q -t "$r:audit-kh-serverbad" -
+          printf 'FROM %s\nCMD ["sh", "-c", "echo broken panel; exit 1"]\n' "$r:audit-kh-panel" | docker build -q -t "$r:audit-kh-panelbad" -
+          for t in panel server serverx serverbad panelbad; do
+            docker push -q "$r:audit-kh-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-kh-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: layers-d27-own, chain: layers, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: layers-d27-app, chain: layers, mode: app, os: ubuntu-22.04, docker: "27.5"}
+          - {id: layers-d20-own, chain: layers, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: ctrlc-own, chain: ctrlc, mode: own, cut: r2}
+          - {id: ctrlc-app, chain: ctrlc, mode: app, cut: r2}
+          - {id: hupun-app, chain: hupun, mode: app}
+          - {id: hupun-own, chain: hupun, mode: own}
+          - {id: hupx-app, chain: hupx, mode: app}
+          - {id: hupbad-app, chain: hupbad, mode: app}
+          - {id: up-own-d20, chain: up, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: up-own-d24, chain: up, mode: own, os: ubuntu-22.04, docker: "24.0"}
+          - {id: up-own-d26, chain: up, mode: own, os: ubuntu-22.04, docker: "26.1"}
+          - {id: up-own-d27, chain: up, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: up-app-d27, chain: up, mode: app, os: ubuntu-22.04, docker: "27.5"}
+          - {id: up-own-arm, chain: up, mode: own, os: ubuntu-24.04-arm}
+          - {id: stopped-own-d27, chain: stopped, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: stopped-app-d20, chain: stopped, mode: app, os: ubuntu-22.04, docker: "20.10"}
+          - {id: stopped-own-veth, chain: stopped, mode: own, veth: 1}
+          - {id: badpanel-own-d27, chain: badpanel, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: badpanel-app, chain: badpanel, mode: app}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 110
+    name: ${{ matrix.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} F2_LOGS=/root/kh PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} bash audit/kh/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        run: |
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          grep -E '^(macvlan|br_netfilter) ' /proc/modules || true
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+          setsid --help 2>&1 | grep -E -- '-w|--wait' || echo "setsid has no -w"
+      - name: macvlan forbidden
+        if: matrix.veth == 1
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add f2-d0 type dummy
+          if sudo ip link add link f2-d0 name f2-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del f2-d0
+      - name: Chain
+        run: $ST chain ${{ matrix.chain }}
+      - name: Logs
+        if: always()
+        run: $ST logs
