@@ -159,11 +159,30 @@ class DismantleTest(unittest.TestCase):
         self.assertEqual(live[0][-1], "table ip awgr {}\n")
         self.assertEqual(live[1][-1], "table ip6 awgr6 {}\n")
 
-    def test_old_tables_cleaned_before_the_hold(self):
+    def test_hold_before_the_old_tables_go(self):
+        """Правила «до панели» — раньше уборки прежних таблиц, и таблицу панели уборка уже не трогает: правила заменяют её
+        одной транзакцией. Уборка первой оставляла вход без всяких правил на миллисекунды — у входа без стража (новая
+        панель не запустилась после обновления с 1.26.0) клиенты шли своим NAT мимо выходов (стенд исправлений Ф: 27
+        пакетов к сайту за «Блокировать»)."""
+        from app import nftgen
         j, s, done = self.run_it()
-        clean = self.idx(j.log, lambda x: x == ("ns", f"nft delete table ip {config.NFT_TABLE}"))
-        hold = self.idx(j.log, lambda x: x[0] == "ns" and x[1].startswith("nft -f"))
-        self.assertLess(clean, hold)
+        hold = self.idx(j.log, lambda x: x[0] == "ns" and x[1].startswith("nft -f") and "leave-hold.nft" in x[1])
+        hold6 = self.idx(j.log, lambda x: x[0] == "ns" and x[1].startswith("nft -f") and "leave-hold6.nft" in x[1])
+        dom = self.idx(j.log, lambda x: x == ("ns", f"nft delete table ip {nftgen.DOM_TABLE}"))
+        self.assertLess(hold, dom)
+        self.assertLess(hold6, dom)
+        self.assertNotIn(("ns", f"nft delete table ip {config.NFT_TABLE}"), j.log)
+        self.assertNotIn(("ns", "nft delete table ip6 awgr6"), j.log)
+        # и правда одной транзакцией: таблица панели в тексте правил сначала удаляется, потом ставится заново
+        from app import nftgen as ng
+        src = read("app", "nftgen.py")
+        gen = src[src.index("def generate("):]
+        self.assertIn('out = [f"table ip {T}", f"delete table ip {T}", f"table ip {T} {{"]', gen)
+        self.assertTrue(callable(ng.generate))
+        # удаление и режим хоста (без правил) — прежние таблицы прочь все
+        j, s, done = self.run_it(hold=None)
+        self.assertIn(("ns", f"nft delete table ip {config.NFT_TABLE}"), j.log)
+        self.assertIn(("ns", "nft delete table ip6 awgr6"), j.log)
 
     def test_app_input_not_restarted(self):
         j, s, done = self.run_it(own=False)
