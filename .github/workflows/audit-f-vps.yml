@@ -108,6 +108,12 @@ jobs:
             | tar -xz --strip-components=1 -C e2e-src
       - name: After the reboot
         run: $V post
+      - name: Engine switch to amneziawg-go under the poll
+        if: always()
+        run: $V scn engine-go new
+      - name: Engine is amneziawg-go (the panel says what the input has)
+        if: always()
+        run: $V engine-is go
       - name: Leaks over the whole stand
         if: always()
         run: $V leaks
