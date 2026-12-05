@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1')
+    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1') || contains(github.event.head_commit.message, 'phase:a3')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -101,6 +101,7 @@ jobs:
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   a3:
     if: contains(github.event.head_commit.message, 'phase:a3')
+    needs: images
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
     env:
@@ -124,9 +125,18 @@ jobs:
       - name: Rollback to 1.26.0
         if: always()
         run: $V scn move-down move
-      - name: The move again
+      - name: The branch archive with the fixed code (IMAGES)
+        if: always()
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: The move again (to the fixed code)
         if: always()
         run: $V scn move-up move
+      - name: The server's engine seen by the panel
+        if: always()
+        run: $V engine-is kernel
+      - name: Memory and CPU of the fixed branch
+        if: always()
+        run: $V bench 1.27.0-fixed
       - name: Leaks over the stand
         if: always()
         run: $V leaks

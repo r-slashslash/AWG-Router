@@ -373,6 +373,11 @@ branch)  # архив кода ветки с IMAGES на образы ветки
   res "branch: archive $(du -k "$P/branch.tgz" | cut -f1) KB, version $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SRC/app/version.py")" ;;
 
 bench) bench "$3" ;;
+engine-is)  # $3 — какой движок у сервера на самом деле (тип awg0 во входе) и что видит панель
+  real=$(in_ns amnezia-awg2 ip -d link show awg0 2>/dev/null | grep -oE '^\s+(amneziawg|wireguard|tun)\b' | head -1 | tr -d ' ')
+  for _ in $(seq 1 30); do [ "$(eng)" = "$3" ] && break; sleep 2; done
+  res "engine: the server's interface is [$real], the panel says [$(eng)], expected [$3]; exits' tunnels: $(in_ns awg-router-net ip -d link show 2>/dev/null | grep -cE '^\s+amneziawg\b') on the module, $(pgrep -fc '^amneziawg-go awgr') on amneziawg-go"
+  [ "$(eng)" = "$3" ] && res "engine: PASS" || res "engine: FAIL" ;;
 scn) scn "$3" "${4:-new}" ;;
 
 reboot)
