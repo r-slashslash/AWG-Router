@@ -363,6 +363,20 @@ class LinkProbeTest(unittest.TestCase):
         self.assertEqual(lay["driver"], "macvlan")
         api.assert_not_called()                     # сеть связи не удалена
 
+    def test_answer_given_from_outside_is_taken(self):
+        """Ответ без своей попытки (сетевой тест перехода на пару veth задаёт его прямо) — как есть: переход идёт."""
+        info = {"Driver": "macvlan", "Internal": True, "Containers": {"r": {}},
+                "IPAM": {"Config": [{"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
+        routernet._probe.update(ok=True, failed=False)      # своя попытка удалась (как в сетевом тесте)…
+        routernet._probe["ok"] = False                       # …а ответ задали снаружи
+        data = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, data)
+        with mock.patch.object(routernet, "LINK_MARK", os.path.join(data, "link.json")), \
+                mock.patch.object(system, "docker_get", return_value=info), \
+                mock.patch.object(system, "docker_api", return_value={}), \
+                mock.patch.object(system, "docker_nets", return_value=([], [])):
+            self.assertEqual(routernet.ensure_link()["driver"], "veth")
+
 
 class StaleRouteTest(unittest.TestCase):
     """Ф1б-02: подсеть клиентов сменили — маршрут маршрутизатора к прежней убирается сразу, а не при его перезапуске."""

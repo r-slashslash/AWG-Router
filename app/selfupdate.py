@@ -95,13 +95,37 @@ def log_lines(n: int = 30, path: str | None = None) -> list[str]:
     return out[-n:]
 
 
+# замок установщика на хосте (install.sh, install_lock): номер его процесса. Через корень PID 1 — у панели pid: host
+INSTALL_LOCK = "/proc/1/root/run/awg-router-install.lock"
+
+
+def _installer_alive() -> bool | None:
+    """Жив ли установщик по замку: номер процесса в замке — работающий bash (как install_lock в install.sh). Замка нет или
+    он не читается — None (не знаем: решает отметка, как раньше)."""
+    try:
+        with open(INSTALL_LOCK) as f:
+            pid = f.read().strip()
+    except OSError:
+        return None
+    if not pid.isdigit():
+        return None
+    try:
+        return os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "bash"
+    except OSError:
+        return False                      # процесса нет (или уже не прочитать): установщика нет
+
+
 def installer_running() -> bool:
     try:
         age = time.time() - os.path.getmtime(INSTALLING)
     except OSError:
         return False
     up = hostnet.uptime()                 # отметка старше загрузки системы — установщик оборвался выключением
-    return age < STALE and (up is None or age < up)
+    if not (age < STALE and (up is None or age < up)):
+        return False
+    # отметка свежая, а установщика нет (убит: нехватка памяти, kill) — не ждать 45 минут: панель возвращает вход,
+    # оставленный оборванным обновлением, сразу (проверка Ф, Ф2-09)
+    return _installer_alive() is not False
 
 
 def status() -> dict:

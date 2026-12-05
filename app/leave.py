@@ -8,45 +8,105 @@
 прежнего вида (выходы — блок, «Напрямую» — NAT самого контейнера), свой контейнер получает их файлом (его start.sh старой
 версии ставит их до сервера); прежняя панель потом заменит их своими. --free — режим хоста: вход панель больше не ведёт,
 он работает как без неё. Ничего от 1.27.0 нет — ничего не делает.
+
+Остановленный вход (проверка Ф, Ф2-02, Ф2-03): откат запускает его сам, пока связь и маршрутизатор ещё есть, и под
+защитой — порт закрыт воротами, правила «до панели» прежнего вида встают раньше, чем ворота откроются. Иначе его запускал бы
+установщик старой версии — без ворот и до правил (клиенты контейнера не панелью секунды шли мимо выходов), а со снятой
+сетью связи Docker не запускал его вовсе. Не поднялся: свой — с закрытым файлом правил «до панели» (клиенты ждут прежнюю
+панель, а не идут своим NAT), поставленный не панелью — откат не начинается (его прежняя версия не запустила бы тоже,
+а панель была бы уже остановлена). --free (и удаление, app.uninstall) остановленный вход не запускает: только отключает
+от связи и убирает файлы стража.
 """
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
+import time
+import urllib.parse
 
 from . import routernet, system
 
+START_SECS = 20                 # сколько ждать, что запущенный откатом вход заработал
+
+
+def start_input(name: str):
+    """Остановленный вход — запустить под защитой: ворота порта (как любой запуск такого контейнера панелью; правила
+    ставит dismantle, он же открывает ворота), свой start.sh 1.27.0 ставит стража из файла. → ContainerTarget или None
+    (не поднялся: снова остановлен, ворота открыты)."""
+    q = urllib.parse.quote(name)
+    info = system.docker_get(f"/containers/{q}/json") or {}
+    system.gate_close(system._udp_ports(info))
+    try:
+        system.docker_api("POST", f"/containers/{q}/start", timeout=40)
+        end = time.monotonic() + START_SECS
+        while True:
+            try:
+                return system._container_target(name)
+            except system.SysError as e:
+                st = ((system.docker_get(f"/containers/{q}/json") or {}).get("State") or {}).get("Status")
+                if st in ("exited", "dead") or time.monotonic() >= end:
+                    raise system.SysError(f"{e} (status: {st})") from e
+            time.sleep(1)
+    except (system.SysError, OSError) as e:
+        print(f"AmneziaWG container {name} is stopped and does not start: {e}")
+        try:
+            system.docker_api("POST", f"/containers/{q}/stop?t=3", timeout=30)   # как был: остановленным
+        except (system.SysError, OSError):
+            pass
+        system.gate_open(always=True)
+        return None
+
 
 def main(argv=None) -> int:
+    # обрыв SSH посреди переноса: установщик его переживает, а Compose пересылал сигнал сюда — перенос обрывался на
+    # полпути, откат молча отменялся (проверка Ф, Ф2-04)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     ap = argparse.ArgumentParser()
     ap.add_argument("--free", action="store_true", help="the input runs as without the panel (host mode)")
     a = ap.parse_args(argv)
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0
-    # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь)
-    name = system.find_amnezia_container()
+    # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь); и остановленный
+    name = system.find_amnezia_any()
     srv = None
+    own = False
     if name:
+        own = routernet.input_dir(name) is not None          # свой: папка сервера на диске хоста
         try:
             srv = system._container_target(name)
         except system.SysError as e:
-            print(f"AmneziaWG container {name}: {e} — its guard file is removed, it is left as it is")
+            if a.free:
+                print(f"AmneziaWG container {name}: {e} — its guard file is removed, it is left as it is")
+            else:
+                print(f"AmneziaWG container {name}: {e} — the rollback starts it behind the closed port")
+                srv = start_input(name)
+                if srv is None and not own:
+                    print("Nothing was rolled back. Start it (docker start " + name + ") or remove it, then run the same "
+                          "command again")
+                    return 1
     hold = None
-    if srv is not None and not a.free:
+    if not a.free and (srv is not None or (name and own)):
         from .engine import Engine
-        from .engine.server import v6_ruleset
+        from .engine.server import closed_ruleset, v6_ruleset
         from .store import Store
         store = Store()
         st = store.snapshot()
         if st["settings"].get("on_stop") != "restore":
-            eng = Engine(store)
-            eng.target = srv
-            try:
-                eng.clients = eng.srv.list_clients(srv)
-            except Exception:  # noqa: BLE001 — личные правила клиентов — по конфигу сервера, без имён (как Л10.07)
-                eng.clients = eng.srv.list_clients(srv, names=False)
-            hold = (eng.hold_ruleset(srv, st), v6_ruleset(srv.iface))
+            if srv is not None:
+                eng = Engine(store)
+                eng.target = srv
+                try:
+                    eng.clients = eng.srv.list_clients(srv)
+                except Exception:  # noqa: BLE001 — личные правила клиентов — по конфигу сервера, без имён (как Л10.07)
+                    eng.clients = eng.srv.list_clients(srv, names=False)
+                hold = (eng.hold_ruleset(srv, st), v6_ruleset(srv.iface))
+            elif name and own:
+                # свой вход не поднялся: прежняя версия запустит или пересоздаст его сама — с закрытыми правилами «до
+                # панели» его клиенты ждут прежнюю панель, а не идут своим NAT мимо выходов
+                hold = (closed_ruleset("awg0"), v6_ruleset("awg0"))
+                print(f"AmneziaWG container {name}: closed until the panel — the clients wait for it")
     for line in routernet.dismantle(name, srv, hold):
         print(line)
     return 0

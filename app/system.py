@@ -1275,6 +1275,22 @@ def find_amnezia_container() -> str | None:
     return next((n for n in sorted(names) if n.startswith("amnezia-awg") and "-old-" not in n), None)
 
 
+def find_amnezia_any() -> str | None:
+    """Контейнер AmneziaWG и остановленный (откат, удаление, режим хоста; проверка Ф, Ф2-02): работающий — как
+    find_amnezia_container, иначе остановленный с обычным именем (`docker ps -a`, как uninstall() в install.sh). Без этого
+    остановленный вход оставался записан в сети связи, которую снятие удаляет, и Docker больше не запускал его вовсе
+    («network … not found»), а его файл стража оставался. discover() его не зовёт: панель ведёт только работающий вход."""
+    name = find_amnezia_container()
+    if name:
+        return name
+    try:
+        cs = docker_get("/containers/json?all=1") or []
+    except (SysError, OSError):
+        return None
+    names = {n.lstrip("/") for c in cs for n in c.get("Names", [])}
+    return next((n for n in ("amnezia-awg2", "amnezia-awg") if n in names), None)
+
+
 def discover() -> Target:
     """Находит сервер AWG согласно AWG_MODE (auto | container | host)."""
     mode = config.AWG_MODE

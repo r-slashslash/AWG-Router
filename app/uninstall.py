@@ -9,6 +9,7 @@ file in nginx or Apache (webfront.py) is removed too.
 """
 from __future__ import annotations
 
+import signal
 import sys
 
 from . import awgserver, config, routernet, system, webfront
@@ -17,6 +18,7 @@ from .store import Store
 
 
 def main() -> int:
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)     # обрыв SSH не обрывает снятие на полпути (проверка Ф, Ф2-04)
     try:
         webfront.remove()        # свой файл проверки Let's Encrypt в nginx / Apache, если добавляли
     except Exception as e:  # noqa: BLE001
@@ -30,8 +32,9 @@ def main() -> int:
         print(f"Could not remove the panel's server addresses: {e}")
     if config.AWG_MODE in ("auto", "container") and routernet.present():
         # режим контейнера 1.27.0: маршрутизатор с его правилами и выходами — прочь целиком, стража со входа — тоже. Не
-        # через discover(): он создал бы маршрутизатор и связь заново, если их уже нет (повторное удаление)
-        name = system.find_amnezia_container()
+        # через discover(): он создал бы маршрутизатор и связь заново, если их уже нет (повторное удаление). Остановленный
+        # вход — тоже (Ф2-02): отключить от связи и убрать его файлы стража, но не запускать
+        name = system.find_amnezia_any()
         srv = None
         if name:
             try:

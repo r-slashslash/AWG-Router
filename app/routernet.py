@@ -201,7 +201,7 @@ def macvlan_ok() -> bool:
                 ok = True
                 break
             time.sleep(0.5)
-        _probe["ok"] = ok
+        _probe["ok"], _probe["failed"] = ok, not ok       # «нет» — от своей неудачной попытки
         if not ok:
             log.warning("macvlan is not available here: the link is a veth pair made by the panel")
     return _probe["ok"]
@@ -249,9 +249,10 @@ def ensure_link(busy=()) -> dict:
         except Exception:  # noqa: BLE001
             return []
     ok = macvlan_ok()
-    if not ok and info and info.get("Driver") == "macvlan" and info.get("Containers"):
-        # сеть связи macvlan, к которой подключены работающие контейнеры, — сама доказательство: ядро macvlan умеет
-        # (проверка не прошла по другой причине). Не ломать работающую связь (Ф1б-01)
+    if not ok and _probe.get("failed") and info and info.get("Driver") == "macvlan" and info.get("Containers"):
+        # сеть связи macvlan, к которой подключены работающие контейнеры, — сама доказательство: ядро macvlan умеет, а
+        # пробный интерфейс не вышел по другой причине (занятое имя, тайм-аут под нагрузкой). Не ломать работающую связь
+        # (Ф1б-01). Ответ, заданный снаружи без попытки (сетевой тест перехода на пару veth), — как есть
         log.warning("macvlan probe failed, but the link network works: macvlan stays")
         _probe["ok"] = ok = True
     if ok:
@@ -290,11 +291,30 @@ def _same(net: str, info: dict) -> bool:
     return any(str(c.get("Subnet")) == str(net) for c in ((info.get("IPAM") or {}).get("Config") or []))
 
 
+def link_members(info: dict) -> list[str]:
+    """Все контейнеры в сети связи — и остановленные (проверка Ф, Ф2-02): Docker перечисляет в самой сети (`Containers`)
+    только работающие, а остановленный, оставшийся записанным в удалённой сети, больше не запускается («network … not
+    found») — вход, остановленный на время отката, удаления или перехода в режим хоста, и прежний контейнер, оставленный
+    «на всякий случай» (`-moved-`, `-prev-`)."""
+    from . import system
+    ids = list(info.get("Containers") or {})
+    flt = urllib.parse.quote(json.dumps({"network": [config.LINK_NAME]}))
+    try:
+        got = system.docker_get(f"/containers/json?all=1&filters={flt}")
+        for c in got if isinstance(got, list) else []:
+            if isinstance(c, dict) and c.get("Id") and c["Id"] not in ids:
+                ids.append(c["Id"])
+    except (system.SysError, OSError) as e:
+        log.info("link network: containers: %s", e)
+    return ids
+
+
 def drop_docker_link(info: dict, why: str = "the link is a veth pair now") -> None:
-    """Убрать сеть связи Docker (переход на пару veth; устройство снимается — dismantle): сначала отключить контейнеры."""
+    """Убрать сеть связи Docker (переход на пару veth; устройство снимается — dismantle): сначала отключить контейнеры,
+    и остановленные."""
     from . import system
     q = urllib.parse.quote(config.LINK_NAME)
-    for cid in (info.get("Containers") or {}):
+    for cid in link_members(info):
         try:
             system.docker_api("POST", f"/networks/{q}/disconnect", body={"Container": cid, "Force": True})
         except system.SysError as e:
@@ -725,6 +745,15 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
             # свой вход после перезапуска (и после пересоздания старым установщиком) ставит их сам, до сервера
             srv.write_file(os.path.join(srv.dir, system.HOLD_NAME.format(iface=iface)), hold[0], 0o600)
             srv.write_file(os.path.join(srv.dir, system.HOLD6_NAME.format(iface=iface)), hold[1], 0o600)
+        elif hold and srv is None:
+            # свой вход, который не поднялся (откат, проверка Ф, Ф2-02): файлом — на диске хоста. Его поставит start.sh
+            # прежней версии, когда установщик запустит или пересоздаст этот вход
+            for text, n in ((hold[0], system.HOLD_NAME), (hold[1], system.HOLD6_NAME)):
+                path = os.path.join(d, n.format(iface=iface))
+                fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(text)
+                os.replace(path + ".tmp", path)
         elif not hold:
             for n in (system.HOLD_NAME, system.HOLD6_NAME):
                 try:

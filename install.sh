@@ -163,6 +163,61 @@ app_autostart_back() {
   rm -f "$f"
 }
 
+# A release archive carries IMAGES: the ready images the release workflow built from the same commit,
+# pinned by digest (the archive itself passed its .sha256 check, and a digest names exactly one image).
+# Downloading one needs only the registry, so an update works where the build cannot reach its
+# sources (Alpine packages and git over HTTPS are filtered in Russia, China, Iran). The image is built
+# here when there is no IMAGES (a branch or AWGR_SRC_URL), AWGR_BUILD=1, no image for this CPU, or
+# the registry does not answer within AWGR_PULL_TIMEOUT seconds. Up here: a rollback below 1.27.0 needs them before exec.
+image_ref() { # $1 key in IMAGES, $2 the IMAGES file (the installed one by default) → the reference, or nothing
+  [ "${AWGR_BUILD:-}" = 1 ] && return 0
+  local f="${2:-$DIR/IMAGES}"
+  [ -f "$f" ] || return 0
+  grep -E "^$1=" "$f" | tail -1 | cut -d= -f2- \
+    | grep -E '^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$' || true
+}
+
+docker_arch() { # this server's CPU in Docker's words (amd64, arm64 …)
+  case "$(docker info -f '{{.Architecture}}' 2>/dev/null || uname -m)" in
+    x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;; armv7l|armhf|arm) echo arm ;; *) uname -m ;;
+  esac
+}
+
+pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log
+  [ -n "$1" ] || return 1
+  local rc want got
+  timeout "${AWGR_PULL_TIMEOUT:-600}" docker pull "$1" >"$3" 2>&1; rc=$?
+  [ "$rc" = 124 ] && echo "no answer in ${AWGR_PULL_TIMEOUT:-600} s" >>"$3"
+  [ "$rc" = 0 ] || return 1
+  # an image of one CPU is pulled by digest on another too, and the container then restarts in a loop: built here instead
+  want="$(docker_arch)"; got="$(docker image inspect -f '{{.Architecture}}' "$1" 2>/dev/null)"
+  if [ -n "$got" ] && [ "$got" != "$want" ]; then
+    echo "the ready image is for $got, this server is $want" >>"$3"; return 1
+  fi
+  [ -z "$2" ] || docker tag "$1" "$2" >>"$3" 2>&1
+}
+
+# A rollback below 1.27.0 stops the panel and moves the routing back before the older installer gets its images: if they
+# don't come then (the registry is down, no room to build), the panel stays stopped and the exits blocked until someone runs
+# the command again (check F, F2-05). So the older version's ready images are downloaded first, by its IMAGES, while
+# the panel still runs: one that can't be downloaded now stops the rollback before anything changes. None in IMAGES (a
+# branch, AWGR_BUILD=1) or none for this CPU (a release before 1.25.0 on ARM) — the older installer builds it, as before.
+old_images() { # $1 the panel's folder with the downloaded version, $2 its version → 1: an image can't be downloaded now
+  local k ref log="$1/data/old-pull.log" n=0
+  mkdir -p "$1/data"
+  for k in PANEL_IMAGE SERVER_IMAGE; do
+    ref="$(image_ref "$k" "$1/IMAGES")"
+    [ -n "$ref" ] || continue
+    [ "$n" = 0 ] && echo "Downloading the images of AWG Router ${2:-?} first (the panel keeps running meanwhile) …"
+    n=1
+    pull_image "$ref" "" "$log" && continue
+    grep -iE "no matching manifest|the ready image is for" "$log" >/dev/null && continue
+    echo "Nothing was changed: the images of AWG Router ${2:-?} can't be downloaded now ($(tail -n 1 "$log" 2>/dev/null | cut -c1-200)) — try again later." >&2
+    return 1
+  done
+  rm -f "$log"
+}
+
 # 1.27.0 moved everything that decides where clients' traffic goes (the panel's rules, exits, DNS on the server, the domain
 # handler) out of the AmneziaWG container into the router container awg-router-net (app/routernet.py), joined to it by the
 # link network awgr-link; the AmneziaWG container only has a guard that sends its clients to the router. An older release
@@ -170,24 +225,35 @@ app_autostart_back() {
 # next pass would make the router again), and under the panel's autostart lock the AmneziaWG container gets the rules
 # "before the panel" of the old kind (exits blocked, Direct by its own NAT), its guard goes, our own container restarts, and
 # the router, its volume and the link go last (app/leave.py). The older panel then puts everything up as before.
-leave_router() { # $1 the panel's folder → 1: nothing was moved back, the panel runs again
-  local rc=0
+# A stopped AmneziaWG container is started by the move itself, behind the port gate and the old rules (check F, F2-03).
+leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was moved back, the panel runs again
+  local rc=0 sid=()
   command -v docker >/dev/null 2>&1 || return 0
   docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
     || [ -f "$1/data/link.json" ] || return 0
+  old_images "$1" "${2:-}" || return 1
   echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
   # From here a dropped SSH connection must not kill the installer (the same as after the last question below): the
   # panel is stopped and the routing half moved, and the older panel would never finish the move. The output goes to a
-  # file, not through a pipe: a pipe to a closed terminal would end the move with it.
+  # file, not through a pipe: a pipe to a closed terminal would end the move with it. The move runs in a session of its
+  # own (setsid): Compose passes a hangup on into the container, and the move ended there, half done (check F, F2-04).
   trap '' HUP
+  command -v setsid >/dev/null 2>&1 && sid=(setsid -w)
   mkdir -p "$1/data"
   {
     flock -w 30 8 2>/dev/null
+    # cut off in the middle (a power loss), the panel 1.27.0 must come back by itself after the reboot — a container stopped
+    # by a command stays down under "unless-stopped": it puts its own layout back and starts the AmneziaWG container
+    # through the gate, and the same command again finishes the move (check F, F2-03)
+    docker update --restart always awg-router >/dev/null 2>&1
     docker stop -t 20 awg-router >/dev/null 2>&1
     echo "--- $(date -u '+%F %T') app.leave" >>"$1/data/router.log"
-    (cd "$1" && docker compose run --rm --no-deps -T awg-router python3 -m app.leave) >"$1/data/leave.out" 2>&1
+    (cd "$1" && ${sid[@]+"${sid[@]}"} docker compose run --rm --no-deps -T awg-router python3 -m app.leave) >"$1/data/leave.out" 2>&1
     rc=$?
   } 8>>"$1/data/autostart.lock"
+  # its own policy again at once: cut off later (the older installer at work), a reboot must not bring 1.27.0 back
+  # next to the older version's files
+  docker update --restart unless-stopped awg-router >/dev/null 2>&1
   cat "$1/data/leave.out" >>"$1/data/router.log" 2>/dev/null
   sed 's/^/  /' "$1/data/leave.out" 2>/dev/null
   rm -f "$1/data/leave.out"
@@ -197,6 +263,10 @@ leave_router() { # $1 the panel's folder → 1: nothing was moved back, the pane
     echo "Run the same command again." >&2
     return 1
   fi
+  # the router's image tag: the older version doesn't know it. Without -f — an image our own container still uses only
+  # loses this name (check F, F2-07)
+  docker image rm awg-router-net >/dev/null 2>&1
+  return 0
 }
 
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
@@ -229,7 +299,7 @@ leave_router() { # $1 the panel's folder → 1: nothing was moved back, the pane
         # older one knows nothing of the router and would leave the clients on it under the older panel
         _old=""
         if [ -n "$_keep" ]; then _old="$(mktemp)" && cp -p "$_target/install.sh" "$_old" && cp -p "$_keep" "$_target/install.sh"; fi
-        if ! leave_router "$_target"; then
+        if ! leave_router "$_target" "$_v"; then
           rm -f "$_old"
           exit 1
         fi
@@ -643,8 +713,12 @@ our_container() { # $1 container: was it made by this script (its config folder 
 router_down() {
   local c
   docker rm -f awg-router-net >/dev/null 2>&1
+  # the image tag too (without -f: an image our own container still uses only loses this name; check F, F2-07)
+  docker image rm awg-router-net >/dev/null 2>&1
   docker volume rm awgr-router >/dev/null 2>&1
-  for c in $(docker network inspect -f '{{range $k, $v := .Containers}}{{$k}} {{end}}' awgr-link 2>/dev/null); do
+  # stopped containers too (-a): Docker lists only running ones in the network itself, and a stopped container left joined
+  # to the removed network never starts again — "network … not found" (check F, F2-02)
+  for c in $(docker ps -aq --filter network=awgr-link 2>/dev/null); do
     docker network disconnect -f awgr-link "$c" >/dev/null 2>&1
   done
   docker network rm awgr-link >/dev/null 2>&1
@@ -700,8 +774,10 @@ uninstall() {
   rm -f "$SRV_DATA"/awgr-hold-*.nft "$SRV_DATA"/awgr-hold6-*.nft "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft \
     "$(dirname "$HOSTCONF")"/awgr-hold-*.nft "$(dirname "$HOSTCONF")"/awgr-hold6-*.nft 2>/dev/null
   router_down
-  # our own container kept, still with its guard: its own NAT again only after a restart
-  [ "$srv" = container ] && [ "$drop" = 0 ] && [ "$guarded" = 1 ] && docker restart -t 3 "$amn" >/dev/null 2>&1
+  # our own container kept, still with its guard: its own NAT again only after a restart. A stopped one stays stopped
+  # (uninstall never starts it; check F, F2-02) — its guard file is gone, so it starts the old way whenever it starts
+  [ "$srv" = container ] && [ "$drop" = 0 ] && [ "$guarded" = 1 ] \
+    && [ "$(docker inspect -f '{{.State.Status}}' "$amn" 2>/dev/null)" = running ] && docker restart -t 3 "$amn" >/dev/null 2>&1
   if [ "$drop" = 1 ] && [ "$srv" = container ]; then
     local img; img="$(docker inspect -f '{{.Image}}' "$amn" 2>/dev/null)"
     docker rm -f "$amn" >/dev/null 2>&1 && ok "Container $amn removed"
@@ -1399,44 +1475,11 @@ build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3
   return "$rc"
 }
 
-# A release archive carries IMAGES: the ready images the release workflow built from the same commit,
-# pinned by digest (the archive itself passed its .sha256 check, and a digest names exactly one image).
-# Downloading one needs only the registry, so an update works where the build cannot reach its
-# sources (Alpine packages and git over HTTPS are filtered in Russia, China, Iran). The image is built
-# here when there is no IMAGES (a branch or AWGR_SRC_URL), AWGR_BUILD=1, no image for this CPU, or
-# the registry does not answer within AWGR_PULL_TIMEOUT seconds.
-image_ref() { # $1 key in IMAGES → the reference, or nothing
-  [ "${AWGR_BUILD:-}" = 1 ] && return 0
-  [ -f "$DIR/IMAGES" ] || return 0
-  grep -E "^$1=" "$DIR/IMAGES" | tail -1 | cut -d= -f2- \
-    | grep -E '^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$' || true
-}
-
 # Why the image is built here although nobody asked (AWGR_BUILD=1 is asking): the build needs
 # dl-cdn.alpinelinux.org and git over HTTPS to github.com, so it is said aloud, not left to a silent wait
 no_ready_image() { # $1 what (the panel / AmneziaWG)
   [ "${AWGR_BUILD:-}" = 1 ] && return 0
   warn "This download has no ready image of $1 (no IMAGES file: a branch, AWGR_SRC_URL or an old release) — building it here; this needs dl-cdn.alpinelinux.org and github.com"
-}
-
-docker_arch() { # this server's CPU in Docker's words (amd64, arm64 …)
-  case "$(docker info -f '{{.Architecture}}' 2>/dev/null || uname -m)" in
-    x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;; armv7l|armhf|arm) echo arm ;; *) uname -m ;;
-  esac
-}
-
-pull_image() { # $1 reference, $2 local tag, $3 log
-  [ -n "$1" ] || return 1
-  local rc want got
-  timeout "${AWGR_PULL_TIMEOUT:-600}" docker pull "$1" >"$3" 2>&1; rc=$?
-  [ "$rc" = 124 ] && echo "no answer in ${AWGR_PULL_TIMEOUT:-600} s" >>"$3"
-  [ "$rc" = 0 ] || return 1
-  # an image of one CPU is pulled by digest on another too, and the container then restarts in a loop: built here instead
-  want="$(docker_arch)"; got="$(docker image inspect -f '{{.Architecture}}' "$1" 2>/dev/null)"
-  if [ -n "$got" ] && [ "$got" != "$want" ]; then
-    echo "the ready image is for $got, this server is $want" >>"$3"; return 1
-  fi
-  docker tag "$1" "$2" >>"$3" 2>&1
 }
 
 # Last line of a log, for a one-line reason
@@ -1503,6 +1546,13 @@ router_up() {
   echo "--- $(date -u '+%F %T') app.linkup ${a[*]}" >>"$DIR/data/router.log"
   docker compose run --rm --no-deps -T ${v[@]+"${v[@]}"} awg-router python3 -m app.linkup "${a[@]}" >>"$DIR/data/router.log" 2>&1
 }
+# Does the previous panel image (OLD_IMAGE_ID, an update) know the router — 1.27.0 or later, app/routernet.py in it? yes, no,
+# or nothing when it can't be told (then nothing is taken away)
+old_panel_router() {
+  docker run --rm --network none --log-driver none "$OLD_IMAGE_ID" python3 -c \
+    'import os, sys; sys.exit(0 if os.path.isfile("app/routernet.py") else 3)' >/dev/null 2>&1
+  case "$?" in 0) echo yes ;; 3) echo no ;; esac
+}
 server_image_step() { # an update without the new image keeps the old one (KEEP_SRV_IMAGE=1); without any — stop here
   step "The AmneziaWG image (the server and the router)"
   if with_spinner server_image; then
@@ -1520,7 +1570,22 @@ KEEP_SRV_IMAGE=0
 if [ "$AWG_MODE" = container ] || [ -n "$MOVE_FROM" ]; then server_image_step; fi
 
 # ------------------------------------------------------------------ AmneziaWG in a container
-run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; arguments → router_up
+# The AmneziaWG input's address in the link network: the network's own address + 3 (app/routernet.py, layout). Nothing —
+# there is no link network (a veth pair, which the panel lays itself, or the link isn't set up).
+link_input_ip() {
+  local s n
+  s="$(docker network inspect -f '{{index .Labels "awg-router"}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' "$LINK_NET" 2>/dev/null)"
+  [[ "$s" =~ ^link\ ([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)/[0-9]+\  ]] || return 1
+  n=$(( (BASH_REMATCH[1] << 24) + (BASH_REMATCH[2] << 16) + (BASH_REMATCH[3] << 8) + BASH_REMATCH[4] + 3 ))
+  echo "$(( n >> 24 & 255 )).$(( n >> 16 & 255 )).$(( n >> 8 & 255 )).$(( n & 255 ))"
+}
+run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
+  local ip
+  # a new server: the link, the router and the real guard file before the container is even made (app.linkup); a
+  # failure leaves the closed placeholder guard — clients wait for the panel, never past the router
+  if [ "${1:-}" = --guard ]; then
+    router_up --guard || echo "The link to the router is not set up yet ($(last_line "$DIR/data/router.log")): the panel sets it up"
+  fi
   # without --privileged: amneziawg-go listens to the internet, and a privileged container is one step from root on the host.
   # rp_filter=2 (1.27.0): replies to clients come in from the link while the container's own way out is its network — with
   # the strict check Direct before the panel stops after every restart of the container (router_e2e.py sees it)
@@ -1530,10 +1595,14 @@ run_server_container() { # our own AmneziaWG container from the image $SRV_NAME,
       -v "$SRV_DATA:/opt/amnezia/awg" \
       --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv4.conf.all.rp_filter=2 \
       "$SRV_NAME" || return 1
-  # joined to the router's link before its first start: start.sh finds its guard's way at once (where the kernel has no
-  # macvlan the panel lays the link itself, and the guard stays closed until then — clients wait, never past the router)
-  router_up --input "$SRV_NAME" "$@" \
-    || echo "The link to the router is not set up yet ($(last_line "$DIR/data/router.log")): the panel sets it up"
+  # joined to the router's link before its first start, by one Docker command and right away: start.sh finds its guard's
+  # way at once, and an installer cut off here leaves a container "created, not started" for a moment, not for the
+  # seconds of a Compose run — the panel doesn't touch it while the installer's mark is fresh (check F, F2-09). Where
+  # the kernel has no macvlan the panel lays the link itself, and the guard stays closed until then
+  if ip="$(link_input_ip)"; then
+    docker network connect --ip "$ip" "$LINK_NET" "$SRV_NAME" \
+      || echo "Could not join $SRV_NAME to the link $LINK_NET: the panel does it"
+  fi
   docker start "$SRV_NAME"
 }
 if [ "$INSTALL_AWG" = container ]; then
@@ -1674,6 +1743,9 @@ if [ "$AWG_MODE" = host ] && { docker container inspect "$ROUTER" >/dev/null 2>&
   docker compose stop awg-router >/dev/null 2>&1        # the running panel would make it again
   docker compose run --rm --no-deps -T awg-router python3 -m app.leave --free >>"$DIR/data/router.log" 2>&1 \
     || warn "The AmneziaWG container could not be taken off the router ($(last_line "$DIR/data/router.log"))"
+  # a container not made by the panel left as it is: in host mode the panel never starts it, so Docker starts it again
+  # after a reboot (its own restart policy back, as on uninstall; check F, F2-08)
+  app_autostart_back "$DIR"
   # our own container kept stopped after a move: started by hand, it must not set up a guard with no router behind it
   rm -f "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft 2>/dev/null
   router_down
@@ -1723,10 +1795,23 @@ if [ ! -f "$DIR/data/status.json" ]; then
   docker logs --tail 30 "$NAME"
   # an update whose new panel doesn't start: the previous image is still here (untagged) — put it back and start it,
   # so the server isn't left without a panel until someone fixes it by hand
-  if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ] \
-     && docker tag "$OLD_IMAGE_ID" "$IMAGE" >/dev/null 2>&1; then
-    warn "The new panel did not start: the previous one is started again"
-    docker compose up -d --no-build --force-recreate >>"$DIR/data/up.log" 2>&1 || true
+  if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ]; then
+    # a previous panel before 1.27.0 knows nothing of the router: everything goes back into the AmneziaWG container first,
+    # as on a rollback (the new panel may have moved it already), and the router, its network, volume, mark and image go
+    # — left, they stood next to the older panel, which never looks after them (check F, F2-07)
+    if [ "$(old_panel_router)" = no ] && { docker container inspect "$ROUTER" >/dev/null 2>&1 || docker network inspect "$LINK_NET" >/dev/null 2>&1; }; then
+      docker compose stop awg-router >/dev/null 2>&1
+      echo "--- $(date -u '+%F %T') app.leave (the new panel did not start)" >>"$DIR/data/router.log"
+      if { flock -w 30 8 2>/dev/null; docker compose run --rm --no-deps -T awg-router python3 -m app.leave >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
+        router_down
+      else
+        warn "Could not move the routing back into the AmneziaWG container ($(last_line "$DIR/data/router.log")): run the update again"
+      fi
+    fi
+    if docker tag "$OLD_IMAGE_ID" "$IMAGE" >/dev/null 2>&1; then
+      warn "The new panel did not start: the previous one is started again"
+      docker compose up -d --no-build --force-recreate >>"$DIR/data/up.log" 2>&1 || true
+    fi
   fi
   die "The panel did not start"
 fi
