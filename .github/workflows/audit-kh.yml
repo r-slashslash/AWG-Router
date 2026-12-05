@@ -53,15 +53,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: stopcut-s1-app, chain: stopcut, mode: app, cut: s1}
-          - {id: stopcut-s1-own, chain: stopcut, mode: own, cut: s1}
-          - {id: stopcut-s1-app-b, chain: stopcut, mode: app, cut: s1}
-          - {id: stopcut-r3-app, chain: stopcut, mode: app, cut: r3}
+          - {id: stopcut-s1-app-noboot, chain: stopcut, mode: app, cut: s1, noboot: 1}
+          - {id: stopcut-s1-app-noboot-b, chain: stopcut, mode: app, cut: s1, noboot: 1}
+          - {id: stopcut-s1-own-noboot, chain: stopcut, mode: own, cut: s1, noboot: 1}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 110
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} C2R=${{ matrix.c2r }} F2_LOGS=/root/kh PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} PANELG_REF=${{ needs.images.outputs.panelg }} bash audit/kh/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} NOBOOT=${{ matrix.noboot }} C2R=${{ matrix.c2r }} F2_LOGS=/root/kh PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} PANELG_REF=${{ needs.images.outputs.panelg }} bash audit/kh/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version
