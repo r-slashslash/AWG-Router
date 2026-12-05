@@ -352,7 +352,7 @@ class ServerMixin:
             return
         try:
             srv, net, done = wginput.ensure(t.link, t.client_net(), lambda n: self._wg_guard_file(t, st, n),
-                                            busy=self._wg_busy(t, st), avoid=self._wg_avoid(t))
+                                            busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t))
         except Exception as e:  # noqa: BLE001 — вход WireGuard не встал: AmneziaWG работает дальше
             srv, net, done = None, wginput.subnet(), []
             if getattr(self, "_wg_fail", None) != str(e):

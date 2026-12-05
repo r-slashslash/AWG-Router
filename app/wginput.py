@@ -234,7 +234,8 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
         -> tuple[system.Target | None, str | None, list[str]]:
     """Вход WireGuard на месте: конфиг (нет — новый сервер), файл стража (нет — guard_text(подсеть) — настоящий, с
     LINK_TOKEN), контейнер (нет — create → связь → start; стоит — start; порт или образ не те — пересоздать). Звать только
-    когда маршрутизатор работает (после router_target). → (WgTarget работающего входа или None, подсеть, что сделано)."""
+    когда маршрутизатор работает (после router_target). busy и avoid — списки или функции (зовутся, только когда сервер
+    создаётся). → (WgTarget работающего входа или None, подсеть, что сделано)."""
     hd = host_dir()
     if not hd:
         raise system.SysError(Msg("sys.wg_no_dir"))
@@ -244,7 +245,8 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
         if os.path.exists(_panel(hd, f"{config.WG_IFACE}.conf")):
             # файл есть, но не читается (ручная правка): не затирать ключ и клиентов новым сервером
             raise system.SysError(Msg("sys.wg_bad_conf", file=os.path.join(hd, f"{config.WG_IFACE}.conf")))
-        sc = new_server(hd, awg_net, busy, avoid)
+        # что занято — только когда сервер создаётся: каждый проход спрашивать Docker и ядро незачем
+        sc = new_server(hd, awg_net, busy() if callable(busy) else busy, avoid() if callable(avoid) else avoid)
         done.append("created")
     net = str(sc.network.network)
     gpath = _panel(hd, routernet.GUARD_NAME.format(iface=config.WG_IFACE))

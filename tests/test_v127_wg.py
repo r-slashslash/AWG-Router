@@ -206,8 +206,16 @@ class EnsureTest(unittest.TestCase):
         return {}
 
     def ensure(self, lay=None):
+        self.asked = []
         return wginput.ensure(lay or LAY, "10.8.1.0/24", lambda n: routernet.guard_ruleset(
-            config.WG_IFACE, LAY, n, input_ip=LAY["wg"]), avoid=[51820])
+            config.WG_IFACE, LAY, n, input_ip=LAY["wg"]), busy=lambda: self.asked.append("busy") or [],
+            avoid=lambda: self.asked.append("avoid") or [51820])
+
+    def test_busy_only_when_created(self):
+        self.ensure()
+        self.assertEqual(self.asked, ["busy", "avoid"])
+        self.ensure()
+        self.assertEqual(self.asked, [])
 
     def test_new_input(self):
         srv, net, done = self.ensure()
@@ -498,13 +506,13 @@ class WgInputPassTest(unittest.TestCase):
                 mock.patch.object(system, "docker_nets", return_value=(["172.17.0.0/16"], [])), \
                 mock.patch.object(wginput, "host_nets", return_value=["192.0.2.0/24"]):
             self.e._sync_wg_input(self.t, st(extra_hosts=["198.51.100.7"]))
+            busy, avoid = en.call_args.kwargs["busy"](), en.call_args.kwargs["avoid"]()
         self.assertIs(self.t.wg, w)
         self.assertEqual(self.t.wg_net, WG_NET)
-        busy = en.call_args.kwargs["busy"]
         for b in (LAY["subnet"], "172.17.0.0/16", "192.0.2.0/24", "198.51.100.7/32"):
             self.assertIn(b, busy)
-        self.assertIn(51820, en.call_args.kwargs["avoid"])
-        self.assertIn(config.PANEL_PORT, en.call_args.kwargs["avoid"])
+        self.assertIn(51820, avoid)
+        self.assertIn(config.PANEL_PORT, avoid)
 
     def test_failure_said_once(self):
         with mock.patch.object(wginput, "ensure", side_effect=system.SysError("boom")), \
