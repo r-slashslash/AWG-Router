@@ -119,7 +119,8 @@ class FakeDocker:
         return [mock.patch.object(system, "docker_get", side_effect=self.get),
                 mock.patch.object(system, "docker_api", side_effect=self.api),
                 mock.patch.object(system, "_container_target", side_effect=self.target),
-                mock.patch.object(system, "gate_close", side_effect=lambda ports: self.log.append(("gate", ports))),
+                mock.patch.object(system, "gate_close", side_effect=lambda ports, forever=False: self.log.extend(
+                    [("gate", ports)] + ([("forever", ports)] if forever else []))),
                 mock.patch.object(system, "gate_open", side_effect=lambda always=False: self.log.append(("open",))),
                 mock.patch.object(system, "discover", side_effect=AssertionError("discover"))]
 
@@ -250,6 +251,8 @@ class LeaveStoppedTest(unittest.TestCase):
         done = self.idx(lambda x: x[0] == "dismantle")
         self.assertLess(gate, start)                         # порт закрыт до запуска: своим NAT клиенты не пройдут
         self.assertLess(start, done)
+        # без срока: панель остановлена — умри перенос до правил, через GATE_SECS клиенты шли бы мимо выходов (Х1-07)
+        self.assertIn(("forever", [4711]), self.d.log)
         name, srv, hold = dis.call_args.args
         self.assertEqual(name, "amnezia-awg2")
         self.assertIsNotNone(srv)                            # вход работает: правила «до панели» — в его сеть
@@ -452,8 +455,9 @@ class ShellTest(unittest.TestCase):
 
     def run_sh(self, body, timeout=30, **env):
         open(self.log, "w").close()
-        r = subprocess.run(["bash", "-uo", "pipefail", "-c", body], env={**self.env, **env}, capture_output=True,
-                           text=True, timeout=timeout)
+        # модули панели установщик запускает в своей сессии (own_session, проверка Х, Х1-03) — в каждом теле
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", sh_fn("own_session") + body], env={**self.env, **env},
+                           capture_output=True, text=True, timeout=timeout)
         with open(self.log) as f:
             return r, f.read()
 

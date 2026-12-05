@@ -598,14 +598,19 @@ def clean_input(srv, keep=()) -> None:
 
 
 def guard_off(srv) -> None:
-    """Снять стража с работающего входа: таблицы nft, ip rule и таблицу его маршрутов, конец пары veth. Повторно —
-    безвредно."""
-    srv.ns(["nft", "delete", "table", "ip", GUARD_TABLE], check=False)
-    srv.ns(["nft", "delete", "table", "ip6", GUARD_TABLE + "6"], check=False)
+    """Снять стража с работающего входа: ip rule и таблицу его маршрутов, конец пары veth, записи соединений клиентов
+    (flush_clients), и только потом таблицы nft. Повторно — безвредно.
+    Порядок — без окна (проверка Х, Х1-04): записи соединений, начатых под стражем, держат его «нулевую» подмену адреса.
+    Таблицы первыми — и до сброса записей пакеты потока клиента уходили с его адресом (стенд: 6–7 пакетов UDP за ~20 мс).
+    Пока таблица стоит, всё, что маршрутизация повела не в связь, она отбрасывает; запись, начатая в эти миллисекунды, не
+    подтверждается (пакет отброшен) — после сброса новые соединения идут уже обычной подменой входа."""
     for i in range(0, GUARD_PREFS):
         srv.ns(["ip", "rule", "del", "pref", str(GUARD_RT - i)], check=False)
     srv.ns(["ip", "route", "flush", "table", str(GUARD_RT)], check=False)
     srv.ns(["ip", "link", "del", VETH_NAME], check=False)
+    flush_clients(srv)
+    srv.ns(["nft", "delete", "table", "ip", GUARD_TABLE], check=False)
+    srv.ns(["nft", "delete", "table", "ip6", GUARD_TABLE + "6"], check=False)
 
 
 CTFLUSH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ctflush.py")
@@ -740,8 +745,7 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
             done.append(f"the panel's rules «before the panel» are back in {name}")
         else:
             clean_input(srv)
-        guard_off(srv)
-        flush_clients(srv)
+        guard_off(srv)                      # и записи соединений клиентов — прочь (flush_clients)
         done.append(f"the guard of {name} is off")
     if d:
         iface = srv.iface if srv is not None else "awg0"
@@ -791,8 +795,11 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     except FileNotFoundError:
         pass
     system.gate_open(always=True)
-    outguard_drop()                         # без маршрутизатора защита хоста ни к чему (и вход снова делает NAT сам)
     if restart and own:
         system.docker_api("POST", f"/containers/{q(name)}/restart?t=3", timeout=60)
         done.append(f"{name} is restarted: it does its own NAT again")
+    # без маршрутизатора защита хоста ни к чему — но только когда свой вход снова делает NAT сам: со снятым стражем и до
+    # перезапуска он своей подмены не делает, а мост у него с маршрутизатором общий (docker0) — без защиты пакеты клиентов
+    # уходили с их адресом (проверка Х, Х1-04)
+    outguard_drop()
     return done

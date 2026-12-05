@@ -223,7 +223,8 @@ class InstallerMoveTest(unittest.TestCase):
                     die() {{ echo "DIE $1"; exit 1; }}
                     envget() {{ [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }}
                     random_port() {{ echo 41000; }}; port_busy() {{ return 1; }}; sleep() {{ :; }}
-                    """) + self.part("our_container() {", "\n}\n") + "\n}\n" + self.part("# ------------------------------------------------------------------ the AWG server on the host",
+                    """) + self.part("own_session() {", "\n}\n") + "\n}\n"   # модули — в своей сессии (Х1-03)
+                + self.part("our_container() {", "\n}\n") + "\n}\n" + self.part("# ------------------------------------------------------------------ the AWG server on the host",
                                      "# ------------------------------------------------------------------ uninstall"))
 
     def run_sh(self, body, answers="", **env):

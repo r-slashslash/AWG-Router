@@ -526,8 +526,9 @@ class InstallerShellTest(unittest.TestCase):
 
     def run_sh(self, body, **env):
         open(self.log, "w").close()
-        r = subprocess.run(["bash", "-uo", "pipefail", "-c", body], env={**self.env, **env}, capture_output=True,
-                           text=True, timeout=30)
+        # модули панели установщик запускает в своей сессии (own_session, проверка Х, Х1-03) — в каждом теле
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", sh_fn(self.sh, "own_session") + body], env={**self.env, **env},
+                           capture_output=True, text=True, timeout=30)
         with open(self.log) as f:
             return r, f.read()
 

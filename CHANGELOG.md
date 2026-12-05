@@ -22,8 +22,10 @@ come in the next stages. Most important first.
   they can't be downloaded now, nothing changes and the installer says so), then moves everything back into the AmneziaWG
   container — also when that container is stopped (the rollback starts it, behind the closed VPN port) and when the SSH
   session drops in the middle of it: run the same command again; after a power loss in the middle the panel comes back by
-  itself. `awg-router uninstall` removes the router, its network, its volume and its image; a stopped AmneziaWG
-  container stays stopped and starts later as usual. Host mode is unchanged.
+  itself. `awg-router uninstall` removes the router, its network, its volume and its image — also when the SSH session
+  drops in the middle of it; a stopped AmneziaWG container stays stopped and starts later as usual. When the panel can't
+  hand the clients of the AmneziaWG container to the router, their VPN stays closed rather than going past the rules, and
+  the panel says so — an event and a Telegram message. Host mode is unchanged.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
   the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
   between two of your devices): off on a new install, on after an update — as before. In container mode the router
