@@ -715,7 +715,8 @@ watched() { # $1 метка, остальное — команда
 # Х-г11, Х-г12: маршрутизатора нет — что видит панель, и он вернулся
 norouter() {
   local img; img=$(docker image inspect -f '{{.Id}}' awg-router-net)
-  docker stop awg-router >/dev/null; docker rm -f awg-router-net >/dev/null; docker image rm awg-router-net >/dev/null
+  docker image rm awg-router-net >/dev/null; docker rm -f awg-router-net >/dev/null
+  sleep 20; state "norouter: router and its image tag gone, the panel runs"; base; sleep 20; win "norouter: 20 s, the input still runs"
   res "norouter: router image tag $(docker image inspect awg-router-net >/dev/null 2>&1 && echo still || echo gone)"
   reboot_emu
   sleep 30; state "norouter: no router image after the reboot"
@@ -760,6 +761,14 @@ for i in range(3):
     time.sleep(1)
 print('FAIL', last)"
 }
+c2c_wait() { # до 90 с, пока A и B снова доходят до сервера (адрес входа в подсети клиентов)
+  local i gw; gw=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$CA'+'/24',strict=False).network_address)")
+  for i in $(seq 1 45); do
+    ip netns exec ucA ping -c1 -W1 "$gw" >/dev/null 2>&1 && ip netns exec ucB ping -c1 -W1 "$gw" >/dev/null 2>&1 && { echo "$((i * 2))"; return 0; }
+    sleep 1
+  done
+  echo "not in 90"
+}
 c2c_check() { # $1 метка: A → B и B → A
   res "c2c $1: A→B [$(c2c_try ucA "$CB")] B→A [$(c2c_try ucB "$CA")] setting=$(python3 -c 'import json;print(json.load(open("/opt/awg-router/data/state.json")).get("settings",{}).get("client_to_client","(none)"))') guard_header=[$(head -1 "$DIR/awg-server/data/awgr-guard-awg0.nft" 2>/dev/null | grep -oE 'c2c=1' || echo -)] rule6992=$(in_ns amnezia-awg2 ip rule list pref 6992 2>/dev/null | grep -c lookup)"
 }
@@ -779,17 +788,36 @@ c2cx() {
   c2c_check "default ($MODE, new install)"
   c2c_set true; c2c_check "on"
   if [ "$MODE" = own ]; then
-    docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 25
+    docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 5
+    res "c2c: clients back after the restart: $(c2c_wait) s"
     c2c_check "on, own input restarted WITHOUT the panel (start.sh)"
     docker start awg-router >/dev/null; sleep 25
   fi
   c2c_set false; c2c_check "off again"
   if [ "$MODE" = own ]; then
-    docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 25
+    docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 5
+    res "c2c: clients back after the restart: $(c2c_wait) s"
     c2c_check "off, own input restarted WITHOUT the panel (start.sh)"
     docker start awg-router >/dev/null; sleep 25
   fi
   win "c2c"
+}
+
+# Х-г2: маршрут маршрутизатора к клиентам, пока вход перезапускается (панель работает), — взгляд раз в 0,1 с
+rtpoll() {
+  local via; via=$(python3 -c 'import json,ipaddress;n=ipaddress.ip_network(json.load(open("/opt/awg-router/data/link.json"))["subnet"]);print(n.network_address+3)')
+  ( end=$(( $(date +%s) + 600 )); last=""; while [ "$(date +%s)" -lt "$end" ]; do
+      cur=$(in_ns awg-router-net ip -4 route show via "$via" 2>/dev/null | tr '\n' ';')
+      [ "$cur" != "$last" ] && echo "rt $(date +%s.%N | cut -c1-14) [$cur]"; last=$cur; sleep 0.1
+    done ) >"$LOGS/rt.txt" 2>&1 &
+  local w=$! i
+  sleep 2
+  for i in 1 2 3; do docker restart amnezia-awg2 >/dev/null; sleep 30; done
+  for i in 1 2 3; do res "rtpoll: panel restart button: $(api POST server/restart '{}' | cut -c1-120)"; sleep 40; done
+  kill "$w" 2>/dev/null
+  res "rtpoll: route changes: $(grep -c . "$LOGS/rt.txt"), empty: $(grep -c '\[\]' "$LOGS/rt.txt")"
+  head -30 "$LOGS/rt.txt"
+  win "rtpoll"
 }
 
 chain() {
@@ -899,6 +927,7 @@ chain() {
     stopbad)  install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; stopbad ;;
     norouter) install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; norouter ;;
     c2cx)     install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; c2cx ;;
+    rtpoll)   install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; rtpoll ;;
     *) echo "no chain $c"; return 2 ;;
   esac
 }

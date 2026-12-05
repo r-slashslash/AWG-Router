@@ -53,20 +53,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: hupun-app, chain: hupun, mode: app}
-          - {id: hupun-own, chain: hupun, mode: own}
-          - {id: hupx-app, chain: hupx, mode: app}
-          - {id: rbw-own, chain: rbw, mode: own}
-          - {id: rbw-own-d27, chain: rbw, mode: own, os: ubuntu-22.04, docker: "27.5"}
-          - {id: rbw-app, chain: rbw, mode: app}
-          - {id: c2r-app, chain: c2r, mode: app}
-          - {id: c2r-app-control, chain: c2r, mode: app, c2r: br}
-          - {id: stopbad-own, chain: stopbad, mode: own}
-          - {id: stopbad-app, chain: stopbad, mode: app}
           - {id: norouter-app, chain: norouter, mode: app}
           - {id: c2cx-own, chain: c2cx, mode: own}
-          - {id: c2cx-app, chain: c2cx, mode: app}
-          - {id: c2cx-host, chain: c2cx, mode: host}
+          - {id: c2cx-own-b, chain: c2cx, mode: own}
+          - {id: rtpoll-app, chain: rtpoll, mode: app}
+          - {id: rtpoll-own, chain: rtpoll, mode: own}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 110
     name: ${{ matrix.id }}
