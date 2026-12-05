@@ -3,6 +3,8 @@
 Запускается в сети сервера AWG: `nsenter -t PID -n -- python3 ctflush.py`, задание — JSON на stdin:
     {"clients": {IP клиента: {"old": путь, "new": путь}}, "lists": {id списка: [сети]}, "skip": [сети],
      "quic": [IP клиентов, у которых поменялись правила по доменам]}
+или {"subnets": [сети]} — все записи отправителей из этих сетей (1.27.0: вход AmneziaWG сменил устройство — страж
+маршрутизатора встал или снят, и прежняя подмена адреса в записях соединений клиентов уже неверна).
 путь — {"rules": [[[id списков], выход], …] (правила по адресам по порядку), "default": выход}; выход — строка
 настроек («up:id», «direct@адрес», «block», балансировка). Запись conntrack клиента (адрес отправителя — клиент) к
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
@@ -59,7 +61,7 @@ def raw_attr(data: bytes, want: int) -> bytes | None:
     return None
 
 
-def entry(payload: bytes, want: set | frozenset | None = None) -> dict | None:
+def entry(payload: bytes, want=None) -> dict | None:
     """Сообщение ctnetlink (после nfgenmsg) → {"src", "dst", "proto", "dport", "mark", "tuple", "extra"}. want — адреса
     клиентов, чьи записи нужны: запись другого отправителя — None сразу после адреса, без разбора остального (в таблице
     сервера сотни тысяч чужих соединений: Docker, сайты, другие программы — их в памяти не держим)."""
@@ -100,7 +102,7 @@ def messages(data: bytes):
         i += (ln + 3) & ~3
 
 
-def dump(sock: socket.socket, want: set | frozenset | None = None) -> list[dict]:
+def dump(sock: socket.socket, want=None) -> list[dict]:
     """Все записи conntrack (want — только записи этих отправителей, см. entry)."""
     sock.send(_msg(IPCTNL_MSG_CT_GET, NLM_F_REQUEST | NLM_F_DUMP, 1, b""))
     out = []
@@ -145,6 +147,19 @@ class Nets:
     def __contains__(self, ip: int) -> bool:
         i = bisect.bisect_right(self.lo, ip) - 1
         return i >= 0 and ip <= self.hi[i]
+
+
+class SrcIn:
+    """Отправитель — в одной из сетей (для entry: `src in want`, отбор ещё до разбора записи)."""
+
+    def __init__(self, cidrs):
+        self.nets = Nets(cidrs)
+
+    def __contains__(self, src: str) -> bool:
+        try:
+            return int(ipaddress.IPv4Address(src)) in self.nets
+        except ValueError:
+            return False
 
 
 def path_of(pol: dict, nets: dict[str, Nets], ip: int) -> str:
@@ -200,8 +215,11 @@ def main() -> None:
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as s:
         s.bind((0, 0))
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
-        mine = dump(s, frozenset(job.get("clients") or {}) | frozenset(job.get("quic") or ()))
-        todo = changed(job, mine)
+        if job.get("subnets"):
+            todo = mine = dump(s, SrcIn(job["subnets"]))        # все соединения клиентов этих сетей
+        else:
+            mine = dump(s, frozenset(job.get("clients") or {}) | frozenset(job.get("quic") or ()))
+            todo = changed(job, mine)
         print(json.dumps({"seen": len(mine), "deleted": delete(s, todo)}))
 
 

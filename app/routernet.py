@@ -32,6 +32,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import urllib.parse
 
 from . import config
@@ -523,6 +524,25 @@ def guard_off(srv) -> None:
     srv.ns(["ip", "link", "del", VETH_NAME], check=False)
 
 
+CTFLUSH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ctflush.py")
+
+
+def flush_clients(srv) -> None:
+    """Записи conntrack соединений клиентов во входе — прочь, когда устройство входа сменилось: страж встал (переезд —
+    у контейнера, поставленного не панелью, записи с подменой адреса его NAT: в связи маршрутизатор такой адрес не
+    пропустит) или снят (откат, удаление — записи с «нулевой» подменой стража: пакеты уходили бы с адресом клиента, и
+    ответ не возвращался — стенд части 3 на тестовом VPS: соединение, которое клиент не прерывает, висело после отката
+    больше 4 минут). Соединение начинается заново уже по новому пути. Подсеть клиентов — из конфига сервера."""
+    from . import awgserver
+    try:
+        net = awgserver.parse(srv.read_file(srv.conf_path) or "").network
+    except Exception:  # noqa: BLE001
+        net = None
+    if net is None:
+        return
+    srv.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": [str(net.network)]}), check=False, timeout=30)
+
+
 def input_dir(name: str) -> str | None:
     """Папка сервера входа на диске хоста (свой контейнер: том с конфигом) — путь из сети панели (pid хоста). Нет такой
     папки (контейнер, поставленный не панелью, держит конфиг внутри себя) — None."""
@@ -560,6 +580,7 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
                 srv.ns(["nft", "-f", path], check=fn == "leave-hold.nft", timeout=60)
             done.append(f"the panel's rules «before the panel» are back in {name}")
         guard_off(srv)
+        flush_clients(srv)
         done.append(f"the guard of {name} is off")
     if d:
         iface = srv.iface if srv is not None else "awg0"

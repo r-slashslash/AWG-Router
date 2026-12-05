@@ -352,6 +352,7 @@ class ServerMixin:
         """Из сети входа — всё, что панель ставила туда до 1.27.0 (routernet.clean_input): при обновлении с 1.26.0 у
         контейнера, поставленного не панелью, сеть та же. Страж уже стоит — трафик клиентов идёт только маршрутизатору."""
         routernet.clean_input(srv)
+        routernet.flush_clients(srv)
 
     def hold_ruleset(self, t: system.Target, st: dict, iface: str | None = None) -> str:
         """Правила «до панели»: туннелей ещё нет — выходы в блок, а не их резерв (как П17). Файл «до панели» (_save_hold,

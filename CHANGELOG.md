@@ -8,6 +8,19 @@ it grows, so every user-visible change gets a new version.
 In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG and an own port for an additional incoming address
 come in the next stages. Most important first.
 
+- **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
+  clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed limits
+  and traffic counting — no longer runs inside the AmneziaWG container but in the router container `awg-router-net`. The
+  AmneziaWG container (the panel's own or one it didn't make) keeps only the server and a guard: it hands every packet of
+  its clients to the router over an internal Docker network (`awgr-link`, with no way out of its own), and the router lets
+  clients through only after its rules are in place — without the router their traffic has nowhere to go, never past the
+  rules. Where the kernel can't make such a network (OpenVZ, some LXC) the panel joins the two containers itself. This is
+  what lets plain WireGuard stand next to AmneziaWG later, in its own container behind the same router. The update moves
+  everything once: clients reconnect after a short break (the panel's own AmneziaWG container is made again; a device that
+  waits for its own retry can take up to half a minute). After a server reboot, while the panel is still starting, Direct
+  works and exits stay blocked, as before. A rollback to an earlier release moves everything back into the AmneziaWG
+  container — also when the SSH session drops in the middle of it: run the same command again. `awg-router uninstall`
+  removes the router, its network and its volume. Host mode is unchanged.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now its names go the way its address rules would take traffic to the
