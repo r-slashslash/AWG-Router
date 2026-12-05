@@ -4,7 +4,14 @@
 Чем работает сервер (модуль ядра или amneziawg-go), панель узнавала по типу интерфейса цели движка — а в режиме контейнера
 цель — маршрутизатор, и его интерфейс — связь (macvlan или пара veth): ни модуль, ни amneziawg-go. Сервер на модуле панель
 видела «неизвестно»: выходы AmneziaWG шли на amneziawg-go (больше процессора на 1 vCPU), «Сервер → Движок AmneziaWG»
-писал «неизвестно», пропажу модуля после обновления ядра панель не замечала. Теперь — интерфейс и ключ сервера (входа)."""
+писал «неизвестно», пропажу модуля после обновления ядра панель не замечала. Теперь — интерфейс и ключ сервера (входа).
+
+Откат ниже 1.27.0 (и удаление) у контейнера, поставленного не панелью: страж снят, а записи conntrack соединений клиентов
+остались с его «нулевой» подменой адреса — пакеты соединения, которое клиент не прерывает (звонок, игра, постоянное
+соединение приложения), уходили с адресом клиента (журнал ядра стенда: SRC=10.8.2.1 вместо адреса контейнера), ответ не
+возвращался — соединение висело, пока клиент сам его не бросит (на стенде больше 4 минут). Теперь записи клиентов во входе
+удаляются, когда страж снят, и когда встал при переезде (там прежняя подмена NAT приложения: в связи такой адрес
+маршрутизатор не пропустит)."""
 import os
 import subprocess
 import sys
@@ -18,7 +25,10 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import config, system  # noqa: E402
+import io  # noqa: E402
+import json  # noqa: E402
+
+from app import config, ctflush, routernet, system  # noqa: E402
 from app.engine import Engine  # noqa: E402
 
 KERNEL = "7: awg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1376\n    link/none promiscuity 0\n    amneziawg \n"
@@ -99,6 +109,76 @@ class ServerEngineInRouterModeTest(unittest.TestCase):
         t.read_file = lambda p: ""
         self.watch(e, t)
         self.assertEqual(e.server_engine, "go")
+
+
+class FlushSrv(Input):
+    """Вход с конфигом сервера; ns пишет команды и то, что ушло на stdin."""
+
+    def __init__(self):
+        super().__init__(11, "s1", KERNEL)
+        self.calls = []
+
+    def ns(self, cmd, **kw):
+        self.calls.append((list(cmd), kw.get("input")))
+        return subprocess.CompletedProcess(cmd, 0, "[]", "")
+
+    def read_file(self, p):
+        return "[Interface]\nAddress = 10.8.2.0/24\nListenPort = 4711\n"
+
+
+def flushed(srv):
+    return [json.loads(i) for c, i in srv.calls if c[-1] == routernet.CTFLUSH]
+
+
+class ClientsConntrackTest(unittest.TestCase):
+    def test_subnet_selection(self):
+        sel = ctflush.SrcIn(["10.8.2.0/24"])
+        self.assertIn("10.8.2.7", sel)
+        self.assertNotIn("10.8.3.7", sel)
+        self.assertNotIn("172.17.0.2", sel)
+        self.assertNotIn("junk", sel)
+
+    def test_main_deletes_every_entry_of_the_subnets(self):
+        got = {}
+        rows = [{"src": "10.8.2.2", "tuple": b"a"}, {"src": "10.8.2.9", "tuple": b"b"}]
+
+        def dump(sock, want=None):
+            got["want"] = want
+            return [r for r in rows if want is None or r["src"] in want]
+        out = io.StringIO()
+        with mock.patch.object(ctflush, "dump", side_effect=dump), \
+                mock.patch.object(ctflush, "delete", side_effect=lambda s, e: len(e)), \
+                mock.patch.object(ctflush.socket, "socket"), \
+                mock.patch("sys.stdin", io.StringIO(json.dumps({"subnets": ["10.8.2.0/24"]}))), \
+                mock.patch("sys.stdout", out):
+            ctflush.main()
+        self.assertIsInstance(got["want"], ctflush.SrcIn)
+        self.assertEqual(json.loads(out.getvalue()), {"seen": 2, "deleted": 2})
+
+    def test_dismantle_flushes_after_the_guard_is_off(self):
+        srv = FlushSrv()
+        with mock.patch.object(system, "docker_get", return_value=None), \
+                mock.patch.object(system, "docker_api"), mock.patch.object(system, "gate_open"), \
+                mock.patch.object(routernet, "input_dir", return_value=None), \
+                mock.patch.object(routernet, "LINK_MARK", os.path.join(tempfile.mkdtemp(), "link.json")):
+            routernet.dismantle("amnezia-awg2", srv, None, restart=False)
+        cmds = [c for c, _ in srv.calls]
+        guard = cmds.index(["nft", "delete", "table", "ip", routernet.GUARD_TABLE])
+        flush = next(i for i, c in enumerate(cmds) if c[-1] == routernet.CTFLUSH)
+        self.assertLess(guard, flush)                    # после снятия стража: новые записи — уже без его подмены
+        self.assertEqual(flushed(srv), [{"subnets": ["10.8.2.0/24"]}])
+
+    def test_moved_input_flushed_after_its_guard(self):
+        srv = FlushSrv()
+        e = Engine.__new__(Engine)
+        e._clean_input(srv)
+        self.assertEqual(flushed(srv), [{"subnets": ["10.8.2.0/24"]}])
+
+    def test_unknown_subnet_flushes_nothing(self):
+        srv = FlushSrv()
+        srv.read_file = lambda p: None
+        routernet.flush_clients(srv)
+        self.assertEqual(flushed(srv), [])
 
 
 if __name__ == "__main__":
