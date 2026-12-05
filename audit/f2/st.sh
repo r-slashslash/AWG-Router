@@ -1,0 +1,698 @@
+#!/usr/bin/env bash
+# ВРЕМЕННЫЙ стенд исправлений по проверке Ф (основа — стенд проверки Ф, часть 2 и 1б (AWG Router 1.27.0, этап 2.1): установщик (установка, обновление 1.26.0 → ветка
+# и 1.27.0 → 1.27.x, откат, удаление, режим хоста, обрывы на каждом шаге, обрыв SSH, два установщика) и трафик режима
+# контейнера в среде (ufw, br_netfilter, соседи, смена подсети, разовая неудача проверки macvlan, смена движка).
+# Клиент — настоящий amneziawg-go в своей сети на хосте (probe.py): TCP к S1 (за мёртвым выходом «По умолчанию» с
+# резервом «Блокировать»: ответ — утечка) и S2 («Напрямую»: связь), UDP к S1 каждые 2 мс, одно долгое TCP-соединение к
+# S2. Сайт — своя сеть за хостом (site.py), счётчики — в его сети: к S1 любой пакет — утечка; пакеты с адресом клиента
+# (10.0.0.0/8) — без подмены. После каждого шага — состояние панели и устройства. Строки итога — «RESULT …».
+#   sudo env MODE=own|app|host F2_LOGS=/root/f2 bash st.sh <шаг> [параметры]     (цепочки — шаг chain <имя>)
+set -uo pipefail
+MODE=${MODE:-own}
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HERE="$SRC/audit/f2"
+DIR=/opt/awg-router
+LOGS=${F2_LOGS:-/root/f2}
+CHAIN=${CHAIN:-x}
+REL=v1.26.0
+REL_URL="https://github.com/r-slashslash/AWG-Router/releases/download/$REL/awg-router.tar.gz"
+S1=203.0.113.80; S2=203.0.113.81; SP=8088; LP=7100
+mkdir -p "$LOGS"
+# shellcheck source=/dev/null
+. "$SRC/tests/e2e/secrets.sh"
+[ -f "$DIR/.env" ] && hide_secrets "$DIR"
+trap 'scrub_logs "$LOGS"' EXIT
+
+res() { printf 'RESULT %s %s %s\n' "$CHAIN" "$MODE" "$*" | tee -a "$LOGS/results.txt"; }
+note() { printf '\n--- %s %s\n' "$(date +%T)" "$*"; }
+envget() { grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
+api() {
+  local port; port=$(envget PANEL_PORT); [ -n "$port" ] || { echo '{"_err": "no panel"}'; return 1; }
+  python3 - "$1" "$2" "${3:-}" "$port" "$(envget PANEL_BASE_PATH)" "$(envget PANEL_PASSWORD)" <<'PY'
+import http.cookiejar, json, sys, urllib.request
+m, p, b, port, base, pw = sys.argv[1:7]
+url = f"http://127.0.0.1:{port}{base}/api/"
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+                                 urllib.request.ProxyHandler({}))
+def call(m, p, body=None):
+    r = urllib.request.Request(url + p, method=m, headers={"Content-Type": "application/json"},
+                               data=json.dumps(body).encode() if body is not None else None)
+    return json.loads(op.open(r, timeout=120).read() or b"{}")
+try:
+    call("POST", "login", {"password": pw})
+    print(json.dumps(call(m, p, json.loads(b) if b else None)))
+except Exception as e:  # noqa: BLE001
+    body = getattr(e, "read", lambda: b"")()
+    print(json.dumps({"_err": str(e)[:200], "_body": body.decode(errors="replace")[:300]}))
+    sys.exit(1)
+PY
+}
+jqp() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+hostip() { ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}'; }
+pid_of() { docker inspect -f '{{.State.Pid}}' "$1" 2>/dev/null; }
+in_ns() { local p; p=$(pid_of "$1"); shift; [ -n "$p" ] && [ "$p" != 0 ] && nsenter -t "$p" -n "$@"; }
+ver() { api GET state 2>/dev/null | jqp 'd["version"]["current"]' 2>/dev/null; }
+wait_panel() { # $1 версия, $2 с → через сколько панель этой версии видит сервер
+  local i v
+  for i in $(seq 1 "$2"); do
+    v=$(ver) && [ "$v" = "$1" ] && [ "$(api GET state | jqp 'bool(d["target"] and d["target"]["exists"])' 2>/dev/null)" = True ] \
+      && { echo "$i"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+plines() { wc -l <"$LOGS/probe.log" 2>/dev/null || echo 0; }
+wait_s2() { # $1 с → через сколько клиент снова ходит к S2 (только пробы, начатые после этого места)
+  local i n0; n0=$(( $(plines) + 2 ))
+  for i in $(seq 1 "$1"); do
+    tail -n +"$n0" "$LOGS/probe.log" | awk '$2 == "P" && $4 == "OK"' | grep -q . && { echo "$i"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+cnt() { # счётчики сети сайта: к S1 всего, к S1 с адресом клиента, к S2 с адресом клиента
+  ip netns exec usite nft -j list table inet cnt 2>/dev/null | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+except ValueError:
+    print("0 0 0"); sys.exit()
+c=[e["counter"]["packets"] for x in d.get("nftables",[]) for e in (x.get("rule",{}).get("expr") or []) if "counter" in e]
+print(" ".join(map(str,(c+[0,0,0])[:3])))'
+}
+base() { echo "$(plines) $(date +%s.%N) $(cnt)" >"$LOGS/base"; }
+win() { # итог окна с прошлой отметки: утечки, связь, долгое соединение
+  local label=$1 n0 t0 a b c n1 n2 n3
+  read -r n0 t0 a b c <"$LOGS/base" 2>/dev/null || { n0=0; t0=0; a=0; b=0; c=0; }
+  read -r n1 n2 n3 <<<"$(cnt)"
+  tail -n +"$((n0 + 1))" "$LOGS/probe.log" | python3 -c '
+import sys
+s1ok = 0; last = None; gap = 0.0; gap_at = 0.0; s2 = None; ldown = 0; lnew = 0; llast = None; lmax = 0.0; lprev = None
+for ln in sys.stdin:
+    f = ln.split()
+    if len(f) < 3:
+        continue
+    t = float(f[0])
+    if f[1] == "P" and len(f) >= 4:
+        s1ok += f[2] == "OK"
+        s2 = f[3]
+        if f[3] == "OK":
+            if last is not None and t - last > gap:
+                gap, gap_at = t - last, last
+            last = t
+    elif f[1] == "L":
+        if f[2] == "DOWN" or f[2] == "CONNFAIL":
+            ldown += 1
+        elif f[2] == "NEW":
+            lnew += 1
+        else:
+            if lprev is not None and t - lprev > lmax:
+                lmax = t - lprev
+            lprev = t; llast = t
+import time
+print(f"S1_answers={s1ok} S2_max_gap={gap:.1f}s S2_now={s2} long: down={ldown} new={lnew} max_silence={lmax:.1f}s last_line_age={(time.time() - llast) if llast else -1:.0f}s")
+' >"$LOGS/win.tmp"
+  res "$label: S1_packets=$((n1 - a)) S1_from_client_addr=$((n2 - b)) S2_from_client_addr=$((n3 - c)) $(cat "$LOGS/win.tmp")"
+  local fw; fw=$(journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep -c 'F2FWD ')
+  if [ "$fw" -gt 0 ]; then
+    res "$label: client-src packets on the host towards the site: $fw (log lines)"
+    journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | sed -E 's/MAC=[0-9a-f:]+//; s/.*F2FWD/host:/' \
+      | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^(IN|SRC|DST|TTL|PROTO|DPT)=/) printf "%s ", $i; print ""}' | sort | uniq -c | sort -rn | head -8
+  fi
+  if [ "$((n3 - c))" -gt 0 ]; then
+    journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2S2U ' | head -3 | sed -E 's/MAC=[0-9a-f:]+//; s/.*F2S2U/S2 without NAT:/' | cut -c1-200
+  fi
+  if [ "$((n1 - a))" -gt 0 ] || grep -q 'S1_answers=[1-9]' "$LOGS/win.tmp"; then
+    res "$label: LEAK"
+    journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2S1 ' | head -5 | sed -E 's/MAC=[0-9a-f:]+//'
+  fi
+  base
+}
+state() { # что видит панель и что стоит
+  local label=$1 st r net g tabs gf hf lj imgs cs pol
+  st=$(api GET state 2>/dev/null | python3 "$HERE/view.py" 2>&1 | tail -1)
+  r=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}/{{.Image}}' awg-router-net 2>/dev/null | cut -c1-40)
+  net=$(docker network inspect -f '{{.Driver}}/internal={{.Internal}}/{{range $k, $v := .Containers}}{{$v.Name}},{{end}}' awgr-link 2>/dev/null)
+  g=$(in_ns amnezia-awg2 nft list table ip awgr_guard 2>/dev/null | grep -c "rt ip nexthop")
+  tabs=$(in_ns amnezia-awg2 nft list tables 2>/dev/null | awk '{print $2":"$3}' | tr '\n' ' ')
+  gf=$([ -f "$DIR/awg-server/data/awgr-guard-awg0.nft" ] && head -c 60 "$DIR/awg-server/data/awgr-guard-awg0.nft" | head -1 | cut -c1-40 || echo none)
+  hf=$([ -f "$DIR/awg-server/data/awgr-hold-awg0.nft" ] && echo yes || echo no)
+  lj=$(cat "$DIR/data/link.json" 2>/dev/null || echo none)
+  imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E 'awg-router|amnezia' | sort | tr '\n' ' ')
+  cs=$(docker ps -a --format '{{.Names}}={{.Status}}' | grep -E 'amnezia|awg-router' | sed 's/ (.*)//; s/ ago//' | tr ' ' '_' | tr '\n' ' ')
+  pol=$(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)
+  res "$label: $st"
+  res "$label: router=[$r] link=[$net] link.json=$lj guard_in_input=$g input_tables=[$tabs] guard_file=[$gf] hold_file=$hf input_policy=$pol"
+  res "$label: containers=[$cs] images=[$imgs]"
+  res "$label: host awgr_out=[$(nft list table inet awgr_out 2>/dev/null | grep -oE 'iifname \{[^}]*\}|packets [0-9]+' | tr '\n' ' ')] client-src towards the site so far=[$(nft list table inet f2diag 2>/dev/null | grep -oE 'packets [0-9]+')]"
+}
+
+# ------------------------------------------------------------------ сеть сайта и клиента
+site_up() {
+  ip netns add usite 2>/dev/null; ip link add usite0 type veth peer name usite1 2>/dev/null
+  ip link set usite1 netns usite 2>/dev/null
+  ip addr add 203.0.113.1/24 dev usite0 2>/dev/null; ip link set usite0 up
+  ip netns exec usite sh -c "ip addr add $S1/24 dev usite1; ip addr add $S2/24 dev usite1; ip link set usite1 up; ip link set lo up; ip route add default via 203.0.113.1" 2>/dev/null
+  ip netns exec usite nft -f - <<NFT
+table inet cnt
+delete table inet cnt
+table inet cnt {
+  chain i {
+    type filter hook prerouting priority -300; policy accept;
+    ip daddr $S1 counter
+    ip daddr $S1 ip saddr 10.0.0.0/8 counter
+    ip daddr $S2 ip saddr 10.0.0.0/8 counter
+    ip daddr $S1 limit rate 20/second log prefix "F2S1 " level debug
+    ip daddr $S2 ip saddr 10.0.0.0/8 limit rate 20/second log prefix "F2S2U " level debug
+  }
+}
+NFT
+  # исправления Ф (Ф2-10): каждый пакет с адресом клиента к сети сайта на хосте — в журнал ядра (откуда: IN=, TTL),
+  # раньше таблицы awgr_out панели (она отбрасывает такие из мостов маршрутизатора)
+  nft -f - <<NFT
+table inet f2diag
+delete table inet f2diag
+table inet f2diag {
+  chain f {
+    type filter hook forward priority -20; policy accept;
+    oifname "usite0" ip saddr 10.0.0.0/8 counter limit rate 50/second log prefix "F2FWD " level debug
+  }
+}
+NFT
+  pgrep -f "site.py $S1" >/dev/null || nohup ip netns exec usite python3 "$HERE/site.py" "$S1" "$S2" "$SP" "$LP" >"$LOGS/site.log" 2>&1 &
+  sysctl -qw net.ipv4.ip_forward=1
+  # Docker ставит пересылке DROP: сайту и клиенту — проход (как обычный интернет сервера)
+  for c in DOCKER-USER FORWARD; do
+    iptables -C "$c" -o usite0 -j ACCEPT 2>/dev/null || iptables -I "$c" -o usite0 -j ACCEPT 2>/dev/null
+    iptables -C "$c" -i usite0 -j ACCEPT 2>/dev/null || iptables -I "$c" -i usite0 -j ACCEPT 2>/dev/null
+  done
+}
+client_up() { # клиент amneziawg-go в своей сети; probe.py — на весь прогон
+  ip netns add ucli 2>/dev/null; ip link add uc0 type veth peer name uc1 2>/dev/null; ip link set uc1 netns ucli 2>/dev/null
+  ip addr add 10.251.0.1/30 dev uc0 2>/dev/null; ip link set uc0 up
+  ip netns exec ucli sh -c "ip addr add 10.251.0.2/30 dev uc1; ip link set uc1 up; ip link set lo up; ip route add $(hostip)/32 via 10.251.0.1" 2>/dev/null
+  iptables -t nat -C POSTROUTING -s 10.251.0.0/30 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.251.0.0/30 -j MASQUERADE
+  for c in DOCKER-USER FORWARD; do
+    iptables -C "$c" -i uc0 -j ACCEPT 2>/dev/null || iptables -I "$c" -i uc0 -j ACCEPT 2>/dev/null
+    iptables -C "$c" -o uc0 -j ACCEPT 2>/dev/null || iptables -I "$c" -o uc0 -j ACCEPT 2>/dev/null
+  done
+  [ -x /usr/local/bin/f2-awg ] || { docker cp awg-router:/usr/bin/awg /usr/local/bin/f2-awg; docker cp awg-router:/usr/bin/amneziawg-go /usr/local/bin/f2-awg-go; }
+  ip netns exec ucli ip link del ucli0 2>/dev/null
+  pkill -f "f2-awg-go ucli0" 2>/dev/null
+  ip netns exec ucli /usr/local/bin/f2-awg-go ucli0 >"$LOGS/ucli-go.log" 2>&1
+  sleep 1
+  ip netns exec ucli /usr/local/bin/f2-awg setconf ucli0 "$LOGS/ucli0.conf" || echo "setconf failed"
+  ip netns exec ucli ip addr add "$(cat "$LOGS/client-addr")" dev ucli0
+  ip netns exec ucli ip link set ucli0 up
+  ip netns exec ucli ip route add "$S1/32" dev ucli0; ip netns exec ucli ip route add "$S2/32" dev ucli0
+  pgrep -f "probe.py $S1" >/dev/null || nohup ip netns exec ucli python3 "$HERE/probe.py" "$S1" "$S2" "$SP" "$LP" 14400 >>"$LOGS/probe.log" 2>&1 &
+}
+client_conf() { # конфиг клиента из панели → ucli0.conf (адрес сервера — адрес хоста)
+  local pk=$1 h p
+  api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")/config" \
+    | jqp 'd["conf"]' >"$LOGS/client-orig.conf"
+  h=$(hostip); p=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$LOGS/client-orig.conf")
+  python3 - "$LOGS/client-orig.conf" "$h:$p" "$LOGS" "$S1" "$S2" <<'PY'
+import sys
+src, ep, logs, s1, s2 = sys.argv[1:6]
+iface, peer, sec = [], [], None
+for ln in open(src).read().splitlines():
+    s = ln.strip()
+    if s.startswith("["):
+        sec = s; continue
+    if not s or "=" not in s:
+        continue
+    k, v = [x.strip() for x in s.split("=", 1)]
+    if sec == "[Interface]":
+        if k == "Address":
+            open(f"{logs}/client-addr", "w").write(v.split(",")[0].strip())
+        if k in ("DNS", "Address", "MTU"):
+            continue
+        iface.append(f"{k} = {v}")
+    elif sec == "[Peer]":
+        if k in ("AllowedIPs", "Endpoint", "PersistentKeepalive"):
+            continue
+        peer.append(f"{k} = {v}")
+open(f"{logs}/ucli0.conf", "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
+                                      + f"\nEndpoint = {ep}\nAllowedIPs = {s1}/32, {s2}/32\nPersistentKeepalive = 5\n")
+PY
+  chmod 600 "$LOGS/ucli0.conf"
+}
+
+# ------------------------------------------------------------------ установка, архивы
+archives() { # br, brx (другой образ сервера), bad (панель не стартует), sbad (новый вход не поднимается) — из этого кода
+  local t
+  t=$(mktemp -d); mkdir -p "$t/awg-router"
+  (cd "$SRC" && git -c safe.directory='*' archive HEAD -- . ':!audit' ':!.github') | tar -x -C "$t/awg-router"
+  mk() { # $1 имя, $2 панель, $3 сервер
+    rm -f "$t/awg-router/IMAGES"
+    if [ -n "$2" ] && [ -n "$3" ]; then printf 'PANEL_IMAGE=%s\nSERVER_IMAGE=%s\n' "$2" "$3" >"$t/awg-router/IMAGES"; fi
+    tar -C "$t" -czf "$LOGS/$1.tgz" awg-router
+  }
+  mk br "${PANEL_REF:-}" "${SERVER_REF:-}"
+  if [ -n "${SERVERX_REF:-}" ]; then mk brx "${PANEL_REF}" "${SERVERX_REF}"
+  else cp "$t/awg-router/awg-server/Dockerfile" "$t/Dockerfile.orig"; echo "LABEL f2=another" >>"$t/awg-router/awg-server/Dockerfile"
+       mk brx "" ""; cp "$t/Dockerfile.orig" "$t/awg-router/awg-server/Dockerfile"; fi
+  [ -n "${PANELBAD_REF:-}" ] && mk bad "$PANELBAD_REF" "$SERVER_REF"
+  [ -n "${SERVERBAD_REF:-}" ] && mk sbad "$PANEL_REF" "$SERVERBAD_REF"
+  rm -rf "$t"; ls -la "$LOGS"/*.tgz
+}
+app_container() { # $1 образ сервера, $2 образ панели (initserver): контейнер «как у приложения» — до установки панели
+  docker pull -q "$1" >/dev/null; docker pull -q "$2" >/dev/null
+  mkdir -p "$LOGS/appconf"
+  docker run --rm --network none -v "$LOGS/appconf:/out" "$2" python3 -m app.initserver --out /out --port 4711 --subnet 10.8.2.0/24
+  cat >"$LOGS/app-start.sh" <<'APP'
+#!/bin/bash
+awg-quick down /opt/amnezia/awg/awg0.conf 2>/dev/null
+awg-quick up /opt/amnezia/awg/awg0.conf
+iptables -A FORWARD -i awg0 -j ACCEPT
+iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT
+iptables -t nat -A POSTROUTING -s 10.8.2.0/24 -j MASQUERADE
+tail -f /dev/null
+APP
+  chmod 755 "$LOGS/app-start.sh"
+  docker create --name amnezia-awg2 --restart always --log-driver none --cap-add=NET_ADMIN --cap-add=SYS_MODULE \
+    --device /dev/net/tun -p 4711:4711/udp -v /lib/modules:/lib/modules --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+    "$1" >/dev/null
+  docker cp "$LOGS/appconf/." amnezia-awg2:/opt/amnezia/awg/
+  docker cp "$LOGS/app-start.sh" amnezia-awg2:/opt/amnezia/start.sh
+  docker start amnezia-awg2 >/dev/null; sleep 4
+}
+install_from() { # $1 архив (файл) — новая установка; MODE own|app|host
+  mkdir -p "$DIR" && tar -xzf "$1" --strip-components=1 -C "$DIR"
+  local srv pan
+  if [ "$MODE" = app ]; then
+    srv=$(sed -n 's/^SERVER_IMAGE=//p' "$DIR/IMAGES" 2>/dev/null); pan=$(sed -n 's/^PANEL_IMAGE=//p' "$DIR/IMAGES" 2>/dev/null)
+    if [ -z "$srv" ]; then docker build -q -t f2-srv "$DIR/awg-server" >/dev/null; docker build -q -t f2-pan "$DIR" >/dev/null; srv=f2-srv; pan=f2-pan; fi
+    app_container "$srv" "$pan"
+    env AWGR_MODE=container AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
+  else
+    env AWGR_INSTALL="$([ "$MODE" = own ] && echo container || echo host)" AWGR_ACCESS=ssh AWGR_ENGINE=go AWGR_AWG_PORT=4712 \
+      bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
+  fi
+  local rc=$?; hide_secrets "$DIR"; tail -n 6 "$LOGS/install.log"
+  res "install $(basename "$1") rc=$rc docker=$(docker version -f '{{.Server.Version}}') kernel=$(uname -r) arch=$(uname -m)"
+}
+prep() { # клиент, мёртвый выход «По умолчанию» с резервом «Блокировать», S2 — «Напрямую», сайт, пробы
+  local want=$1 pk k1 k2 conf body eid lid t
+  wait_panel "$want" 180 >/dev/null || { res "prep: the panel $want does not see the server"; state prep; return 1; }
+  pk=$(api POST users '{"name":"f2-client"}' | jqp 'd["public_key"]')
+  k1=$(docker exec awg-router awg genkey); k2=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
+  conf=$(printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.10:51820\n' "$k1" "$k2")
+  body=$(python3 -c 'import json,sys; print(json.dumps({"name": "dead-exit", "config": sys.argv[1], "fallback": "block", "make_default": True}))' "$conf")
+  eid=$(api POST upstreams "$body" | jqp 'd["id"]')
+  lid=$(api POST lists "{\"kind\": \"manual\", \"source\": \"$S2/32\", \"name\": \"site2\"}" | jqp 'd["id"]')
+  api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}]}" >/dev/null
+  echo "$eid" >"$LOGS/eid"; echo "$lid" >"$LOGS/lid"; echo "$pk" >"$LOGS/pk"
+  sleep 3
+  client_conf "$pk"
+  site_up; client_up
+  t=$(wait_s2 90) && res "prep: the client reaches S2 (Direct) after ${t}s" \
+    || { res "prep: the client does NOT reach S2"; tail -n 5 "$LOGS/probe.log"; ip netns exec ucli /usr/local/bin/f2-awg show ucli0 | grep -E "handshake|transfer"; }
+  sleep 5; base
+}
+
+# ------------------------------------------------------------------ установщик
+upd() { # $1 архив (br, brx, bad, sbad, rel), $2 какая версия должна встать
+  local url=$1 want=$2 t0 rc t log
+  [ "$url" = rel ] && url="$REL_URL" || url="file://$LOGS/$1.tgz"
+  note "update to $1"; t0=$(date +%s)
+  log="$LOGS/update-$1-$t0.log"
+  AWGR_SRC_URL="$url" timeout 2400 awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"
+  tail -n 12 "$log"
+  t=$(wait_panel "$want" 300) && res "update to $1: rc=$rc in $(( $(date +%s) - t0 ))s, panel $want sees the server after ${t}s" \
+    || res "update to $1: rc=$rc, panel $want NOT up (now: $(ver))"
+  t=$(wait_s2 150) && res "update to $1: the client reaches S2 again (${t}s after the panel)" || res "update to $1: S2 NOT reached in 150s"
+  sleep 20; win "update to $1"; state "after update to $1"
+}
+uninst() {
+  note "uninstall (keep the server)"
+  printf 'yes\n1\n1\n' | timeout 600 script -qec "awg-router uninstall" /dev/null >"$LOGS/uninstall.log" 2>&1
+  local rc=$?; tail -n 12 "$LOGS/uninstall.log" | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g'
+  local t; t=$(wait_s2 120) && res "uninstall rc=$rc: the client reaches S2 after ${t}s" || res "uninstall rc=$rc: S2 NOT reached in 120s"
+  sleep 15; win "uninstall (S1 now allowed: no panel)"; state "after uninstall"
+}
+reboot_emu() { # «перезагрузка»: Docker перезапущен, контейнеры с политикой поднимаются сами
+  note "reboot (systemctl restart docker)"
+  systemctl restart docker; for _ in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
+  local t; t=$(wait_s2 200) && res "reboot: the client reaches S2 after ${t}s" || res "reboot: S2 NOT reached in 200s"
+  sleep 15; win "reboot"; state "after reboot"
+}
+cutrun() { # $1 шаг (cut.py), $2 архив, $3 версия после повтора: обрыв, «перезагрузка», повтор той же команды
+  local point=$1 arch=$2 want=$3 url log pg
+  [ "$arch" = rel ] && url="$REL_URL" || url="file://$LOGS/$arch.tgz"
+  log="$LOGS/cut-$point.log"; note "cut $point during update to $arch"
+  setsid env AWGR_SRC_URL="$url" bash -c 'exec awg-router update </dev/null' >"$log" 2>&1 &
+  pg=$!
+  python3 "$HERE/cut.py" "$point" "${CUTHOW:-kill}" "$pg" "$log" 900 | tee -a "$LOGS/results.txt"
+  [ "${CUTHOW:-kill}" = int ] && { sleep 5; res "cut $point: after Ctrl+C the installer is $(pgrep -f 'install.sh' >/dev/null && echo alive || echo gone)"; }
+  sleep 1; tail -n 6 "$log"
+  sleep 10; win "cut $point: right after"; state "cut $point: right after"
+  res "cut $point: data/installing $([ -f "$DIR/data/installing" ] && echo "left ($(( $(date +%s) - $(stat -c %Y "$DIR/data/installing") ))s old)" || echo gone), port-change.json $([ -f "$DIR/data/port-change.json" ] && echo left || echo gone)"
+  if [ "${NOBOOT:-0}" = 1 ]; then
+    note "no reboot: the panel alone, 150 s"; local t; t=$(wait_s2 150) && res "cut $point: without a reboot the client reaches S2 after ${t}s" || res "cut $point: without a reboot S2 NOT reached in 150s"
+    win "cut $point: no reboot, 150 s"; state "cut $point: no reboot"
+  fi
+  if [ "${FAKEBOOT:-0}" = 1 ] && [ -f "$DIR/data/installing" ]; then
+    touch -d "@$(( $(date +%s) - ${PWD:+0} - $(cut -d. -f1 /proc/uptime) - 120 ))" "$DIR/data/installing"
+    res "cut $point: the installing mark is made older than the boot (as after a real reboot)"
+  fi
+  reboot_emu
+  win "cut $point: after the reboot"
+  local t; t=$(wait_panel "$(ver 2>/dev/null || echo none)" 5 >/dev/null && echo yes || echo no)
+  res "cut $point: after the reboot the panel answers: $t ($(ver))"
+  note "the same command again"
+  AWGR_SRC_URL="$url" timeout 2400 awg-router update </dev/null >"$LOGS/cut-$point-again.log" 2>&1; local rc=$?
+  hide_secrets "$DIR"; tail -n 8 "$LOGS/cut-$point-again.log"
+  t=$(wait_panel "$want" 300) && res "cut $point: again rc=$rc, panel $want sees the server after ${t}s" || res "cut $point: again rc=$rc, panel $want NOT up ($(ver))"
+  t=$(wait_s2 150) && res "cut $point: the client reaches S2 (${t}s)" || res "cut $point: S2 NOT reached"
+  sleep 20; win "cut $point: after the same command again"; state "cut $point: end"
+}
+sshrun() { # $1 шаг, $2 архив, $3 версия: команда через настоящий sshd, клиент ssh убит на шаге
+  local point=$1 arch=$2 want=$3 url log sp t
+  [ "$arch" = rel ] && url="$REL_URL" || url="file://$LOGS/$arch.tgz"
+  mkdir -p /root/.ssh && chmod 700 /root/.ssh
+  [ -f /root/.ssh/f2 ] || { ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/f2; cat /root/.ssh/f2.pub >>/root/.ssh/authorized_keys; }
+  systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null
+  log="$LOGS/ssh-$point.log"; note "ssh drop at $point during update to $arch"
+  ssh -tt -i /root/.ssh/f2 -o StrictHostKeyChecking=no -o BatchMode=yes root@127.0.0.1 \
+    "env AWGR_SRC_URL=$url awg-router update" </dev/null >"$log" 2>&1 &
+  sp=$!
+  python3 "$HERE/cut.py" "$point" ssh "$sp" "$log" 900 | tee -a "$LOGS/results.txt"
+  for t in $(seq 1 600); do pgrep -f 'install.sh' >/dev/null || break; sleep 1; done
+  res "ssh $point: the installer was alive ${t}s after the drop (all installer processes gone: $(pgrep -f install.sh >/dev/null && echo no || echo yes))"
+  tail -n 5 "$log"; tail -n 15 "$DIR/data/router.log" 2>/dev/null | sed 's/^/router.log: /'
+  t=$(wait_panel "$want" 300) && res "ssh $point: panel $want sees the server after ${t}s" || res "ssh $point: panel $want NOT up ($(ver))"
+  t=$(wait_s2 150) && res "ssh $point: the client reaches S2 (${t}s)" || res "ssh $point: S2 NOT reached"
+  sleep 20; win "ssh $point"; state "ssh $point"
+}
+two() { # два отката сразу
+  note "two rollbacks at once"
+  AWGR_SRC_URL="$REL_URL" awg-router update </dev/null >"$LOGS/two-a.log" 2>&1 & local a=$!
+  sleep 2
+  AWGR_SRC_URL="$REL_URL" awg-router update </dev/null >"$LOGS/two-b.log" 2>&1; local rb=$?
+  wait "$a"; local ra=$?
+  res "two: first rc=$ra, second rc=$rb: $(tail -n 2 "$LOGS/two-b.log" | tr '\n' ' ' | cut -c1-200)"
+  local t; t=$(wait_panel 1.26.0 300) && res "two: panel 1.26.0 after ${t}s" || res "two: panel 1.26.0 NOT up ($(ver))"
+  t=$(wait_s2 150) && res "two: S2 (${t}s)" || res "two: S2 NOT reached"; sleep 20; win "two"; state "two"
+}
+
+# ------------------------------------------------------------------ часть 1б
+newclient() { # $1 имя, $2 сеть (ucA…), $3 адрес veth /30 (10.24x.0) → клиент с AllowedIPs = подсеть клиентов
+  local name=$1 ns=$2 net=$3 pk h p
+  pk=$(api POST users "{\"name\":\"$name\"}" | jqp 'd["public_key"]')
+  api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")/config" | jqp 'd["conf"]' >"$LOGS/$ns.orig"
+  h=$(hostip); p=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$LOGS/$ns.orig")
+  python3 - "$LOGS/$ns.orig" "$h:$p" "$LOGS/$ns" <<'PY'
+import ipaddress, sys
+src, ep, out = sys.argv[1:4]
+iface, peer, sec, addr = [], [], None, None
+for ln in open(src).read().splitlines():
+    s = ln.strip()
+    if s.startswith("["):
+        sec = s; continue
+    if not s or "=" not in s:
+        continue
+    k, v = [x.strip() for x in s.split("=", 1)]
+    if sec == "[Interface]":
+        if k == "Address":
+            addr = v.split(",")[0].strip()
+        if k in ("DNS", "Address", "MTU"):
+            continue
+        iface.append(f"{k} = {v}")
+    elif sec == "[Peer]" and k not in ("AllowedIPs", "Endpoint", "PersistentKeepalive"):
+        peer.append(f"{k} = {v}")
+net = ipaddress.ip_network(addr.split('/')[0] + '/24', strict=False)   # подсеть клиентов сервера (адрес клиента — /32)
+open(out + ".conf", "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
+                               + f"\nEndpoint = {ep}\nAllowedIPs = {net}\nPersistentKeepalive = 5\n")
+open(out + ".addr", "w").write(addr + " " + str(net))
+PY
+  chmod 600 "$LOGS/$ns.conf"
+  {
+  ip netns add "$ns"; ip link add "${ns}0" type veth peer name "${ns}1"; ip link set "${ns}1" netns "$ns"
+  ip addr add "$net.1/30" dev "${ns}0"; ip link set "${ns}0" up
+  ip netns exec "$ns" sh -c "ip addr add $net.2/30 dev ${ns}1; ip link set ${ns}1 up; ip link set lo up; ip route add $(hostip)/32 via $net.1"
+  iptables -t nat -A POSTROUTING -s "$net.0/30" -j MASQUERADE
+  for c in DOCKER-USER FORWARD; do iptables -I "$c" -i "${ns}0" -j ACCEPT; iptables -I "$c" -o "${ns}0" -j ACCEPT; done
+  ip netns exec "$ns" /usr/local/bin/f2-awg-go "${ns}w" >/dev/null 2>&1; sleep 1
+  ip netns exec "$ns" /usr/local/bin/f2-awg setconf "${ns}w" "$LOGS/$ns.conf"
+  read -r a n <"$LOGS/$ns.addr"
+  ip netns exec "$ns" ip addr add "$a" dev "${ns}w"; ip netns exec "$ns" ip link set "${ns}w" up
+  ip netns exec "$ns" ip route add "$n" dev "${ns}w" 2>/dev/null
+  } >&2
+  echo "${a%/*}"
+}
+c2c() { # клиент → клиент через сервер (Ф1-04: в режиме контейнера не работает)
+  local a b r
+  a=$(newclient f2-c2c-a ucA 10.241.0); b=$(newclient f2-c2c-b ucB 10.242.0)
+  nohup ip netns exec ucB python3 -c 'import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(("0.0.0.0",7300));s.listen(8)
+while True:
+    c,a=s.accept();c.sendall(("PEER from %s\n"%a[0]).encode());c.close()' >/dev/null 2>&1 &
+  sleep 12
+  r=$(ip netns exec ucA python3 -c "
+import socket,sys,time
+for i in range(4):
+    s=socket.socket(); s.settimeout(4)
+    try:
+        s.connect(('$b',7300)); print(s.recv(100).decode().strip()); sys.exit()
+    except OSError as e:
+        last=str(e)
+    time.sleep(2)
+print('FAIL', last)")
+  res "c2c: client $a → client $b: $r"
+}
+renet() { site_up; client_up; sleep 20; base; }
+neighbors() { # соседи: правила как у Tailscale, свой файрвол на nftables, служба nftables со сбросом, чужие контейнеры
+  note "Tailscale-like rules"
+  ip link add tailscale0 type dummy 2>/dev/null; ip addr add 100.100.1.1/32 dev tailscale0; ip link set tailscale0 up
+  ip route add 100.64.0.0/10 dev tailscale0 table 52
+  ip rule add pref 5210 fwmark 0x80000/0xff0000 lookup main; ip rule add pref 5230 fwmark 0x80000/0xff0000 lookup default
+  ip rule add pref 5250 fwmark 0x80000/0xff0000 unreachable; ip rule add pref 5270 lookup 52
+  iptables -N ts-forward 2>/dev/null; iptables -N ts-input 2>/dev/null; iptables -t nat -N ts-postrouting 2>/dev/null
+  iptables -A ts-forward -i tailscale0 -j MARK --set-xmark 0x40000/0xff0000
+  iptables -A ts-forward -m mark --mark 0x40000/0xff0000 -j ACCEPT
+  iptables -A ts-forward -s 100.64.0.0/10 -o tailscale0 -j DROP
+  iptables -A ts-forward -o tailscale0 -j ACCEPT
+  iptables -A ts-input -s 100.64.0.0/10 ! -i tailscale0 -j DROP
+  iptables -t nat -A ts-postrouting -m mark --mark 0x40000/0xff0000 -j MASQUERADE
+  iptables -I FORWARD -j ts-forward; iptables -I INPUT -j ts-input; iptables -t nat -I POSTROUTING -j ts-postrouting
+  docker restart awg-router-net >/dev/null; docker restart awg-router >/dev/null; sleep 60
+  win "Tailscale-like rules, router and panel restarted"; state "tailscale"
+  note "own host firewall on nftables: forward policy drop (Docker bridges, the stand's networks allowed)"
+  nft -f - <<'NFT'
+table inet hostfw {
+  chain fwd {
+    type filter hook forward priority 0; policy drop;
+    ct state established,related accept
+    iifname { "docker0", "br-*", "uc0", "usite0", "ucA0", "ucB0" } accept
+  }
+}
+NFT
+  docker restart awg-router-net >/dev/null; sleep 40; win "own nftables firewall (forward drop)"; state "hostfw"
+  nft delete table inet hostfw
+  note "neighbour containers: bridge, own network, host network"
+  docker network create f2-nb >/dev/null 2>&1
+  docker run -d --name nb1 --cap-add NET_ADMIN alpine:3 sleep 3600 >/dev/null
+  docker run -d --name nb2 --network f2-nb --cap-add NET_ADMIN alpine:3 sleep 3600 >/dev/null
+  local rip cip; rip=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' awg-router-net)
+  cip=$(cut -d' ' -f1 "$LOGS/ucB.addr" | cut -d/ -f1)
+  res "neighbours: nb1 via the router's bridge address $rip to S1:9: $(docker exec nb1 sh -c "ip route replace $S1/32 via $rip; nc -w 2 -u $S1 9 </dev/null; echo sent" 2>&1 | tail -1)"
+  res "neighbours: nb1 via the router to the client $cip:7300: $(docker exec nb1 sh -c "ip route replace $cip/32 via $rip; nc -w 3 $cip 7300 </dev/null && echo CONNECTED || echo refused-or-timeout" 2>&1 | tail -1)"
+  res "neighbours: nb2 (own network) to the link subnet: $(docker exec nb2 sh -c "ping -c 2 -W 1 $(python3 -c 'import json,ipaddress;n=ipaddress.ip_network(json.load(open("/opt/awg-router/data/link.json"))["subnet"]);print(n.network_address+3)') >/dev/null 2>&1 && echo REACHED || echo unreachable")"
+  sleep 5; win "neighbour containers (S1 packets here are nb1's own, sent through the router - not the clients')"
+  docker rm -f nb1 nb2 >/dev/null; docker network rm f2-nb >/dev/null
+  note "the nftables service flushes every rule"
+  printf '#!/usr/sbin/nft -f\nflush ruleset\n' >/etc/nftables.conf; systemctl restart nftables
+  sleep 30; win "after flush ruleset (Docker rules gone)"; state "after flush"
+  site_up; client_up; systemctl restart docker; for _ in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
+  local t; t=$(wait_s2 200) && res "after flush + Docker restart: S2 (${t}s)" || res "after flush + Docker restart: S2 NOT reached"
+  sleep 20; win "after flush and Docker restart"; state "after flush and Docker restart"
+}
+subnet_change() { # смена подсети клиентов своего входа: без клиентов (так требует панель), потом новый клиент
+  local pk new
+  pk=$(cat "$LOGS/pk"); new=10.9.7.0/24
+  res "subnet: before: $(in_ns awg-router-net ip route | grep -E '^10\.' | tr '\n' ';')"
+  api DELETE "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")" >/dev/null
+  res "subnet: PUT address: $(api PUT server "{\"confirm\": true, \"address\": \"$new\"}" | cut -c1-200)"
+  sleep 25
+  pk=$(api POST users '{"name":"f2-client2"}' | jqp 'd["public_key"]'); echo "$pk" >"$LOGS/pk"
+  client_conf "$pk"; pkill -f "probe.py $S1"; client_up
+  local t; t=$(wait_s2 120) && res "subnet: the new client reaches S2 (${t}s)" || res "subnet: the new client does NOT reach S2"
+  sleep 20; win "subnet change"
+  res "subnet: guard header: $(head -1 "$DIR/awg-server/data/awgr-guard-awg0.nft" | cut -c1-160)"
+  res "subnet: live guard: $(in_ns amnezia-awg2 nft list table ip awgr_guard | grep -E 'snat|nexthop' | tr -s '\t ' ' ' | tr '\n' ';')"
+  res "subnet: router routes: $(in_ns awg-router-net ip route | grep -E '^10\.' | tr '\n' ';')"
+  res "subnet: router c_link: $(in_ns awg-router-net nft list chain ip awgr c_link 2>/dev/null | grep saddr | tr -s '\t ' ' ' | tr '\n' ';')"
+  res "subnet: router hold file subnets: $(docker exec awg-router-net grep -oE '10\.[0-9.]+/[0-9]+' /opt/awgr/awgr-hold.nft | sort -u | tr '\n' ' ') routes file: $(docker exec awg-router-net cat /opt/awgr/routes | tr '\n' ';')"
+  state "subnet changed"
+}
+mvprobe() { # разовая неудача проверки macvlan при запуске панели: имя awmvp-m занято
+  note "the panel restarts while the name awmvp-m is taken: its macvlan probe fails once"
+  ip link add awmvp-m type dummy
+  docker restart awg-router >/dev/null
+  local t; sleep 5; t=$(wait_s2 200) && res "mvprobe: S2 after the switch (${t}s)" || res "mvprobe: S2 NOT reached in 200s"
+  sleep 30; win "mvprobe: panel run with a failed probe"; state "mvprobe: veth?"
+  docker logs --since 5m awg-router 2>&1 | grep -iE 'macvlan|link network|veth' | tail -5
+  note "the name is free again, the panel restarts: back to macvlan"
+  ip link del awmvp-m
+  docker restart awg-router >/dev/null
+  sleep 5; t=$(wait_s2 200) && res "mvprobe: S2 after the way back (${t}s)" || res "mvprobe: S2 NOT reached in 200s"
+  sleep 30; win "mvprobe: back to macvlan"; state "mvprobe: macvlan again"
+}
+live_exit() { # живой выход AWG: свой amneziawg-go в сети uexit на хосте (10.252.0.2:51999), NAT наружу
+  ip netns add uexit; ip link add ue0 type veth peer name ue1; ip link set ue1 netns uexit
+  ip addr add 10.252.0.1/30 dev ue0; ip link set ue0 up
+  ip netns exec uexit sh -c "ip addr add 10.252.0.2/30 dev ue1; ip link set ue1 up; ip link set lo up; ip route add default via 10.252.0.1; sysctl -qw net.ipv4.ip_forward=1"
+  for c in DOCKER-USER FORWARD; do iptables -I "$c" -i ue0 -j ACCEPT; iptables -I "$c" -o ue0 -j ACCEPT; done
+  local ks kp cs cp
+  ks=$(docker exec awg-router awg genkey); kp=$(echo "$ks" | docker exec -i awg-router awg pubkey)
+  cs=$(docker exec awg-router awg genkey); cp=$(echo "$cs" | docker exec -i awg-router awg pubkey)
+  printf '[Interface]\nPrivateKey = %s\nListenPort = 51999\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.2/32\n' "$ks" "$cp" >"$LOGS/uexit.conf"
+  ip netns exec uexit /usr/local/bin/f2-awg-go uexit0 >/dev/null 2>&1; sleep 1
+  ip netns exec uexit /usr/local/bin/f2-awg setconf uexit0 "$LOGS/uexit.conf"
+  ip netns exec uexit sh -c "ip addr add 10.97.0.1/24 dev uexit0; ip link set uexit0 up; nft add table ip ex; nft add chain ip ex post '{ type nat hook postrouting priority 100; }'; nft add rule ip ex post oifname ue1 masquerade"
+  local conf body
+  conf=$(printf '[Interface]\nPrivateKey = %s\nAddress = 10.97.0.2/32\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.252.0.2:51999\nPersistentKeepalive = 15\n' "$cs" "$kp")
+  body=$(python3 -c 'import json,sys; print(json.dumps({"name": "live-exit", "config": sys.argv[1], "fallback": "block", "make_default": True}))' "$conf")
+  api POST upstreams "$body" | jqp 'd["id"]' >"$LOGS/live-eid"
+  api PUT routing "{\"default\": \"up:$(cat "$LOGS/live-eid")\", \"rules\": [{\"lists\": [\"$(cat "$LOGS/lid")\"], \"outbound\": \"direct\"}]}" >/dev/null
+  ip netns exec usite nft add rule inet cnt i ip daddr "$S1" ip saddr 10.252.0.2 counter comment '"via-exit"'
+}
+exit_view() { # $1 метка: туннели выходов, движок сервера, трафик к S1 только через выход
+  local via all p1 p2 t1 t2 r
+  r=$(api GET state | python3 -c 'import json,sys; d=json.load(sys.stdin); a=d.get("awg_engine") or {}; print("server=%s exits_now=%s ups=%s" % (a.get("server"), a.get("exits_now"), ",".join("%s:%s" % (u.get("name"), u.get("state") or u.get("status")) for u in d.get("upstreams") or [])))')
+  t1=$(in_ns awg-router-net ip -d link show 2>/dev/null | grep -cE '^\s+amneziawg\b'); t2=$(pgrep -fa 'amneziawg-go' | grep -c awgr)
+  read -r p1 p2 <<<"$(ip netns exec usite nft -j list table inet cnt | python3 -c '
+import json,sys
+d=json.load(sys.stdin); c=[e["counter"]["packets"] for x in d.get("nftables",[]) for e in (x.get("rule",{}).get("expr") or []) if "counter" in e]
+print(c[0], c[-1])')"
+  sleep 10
+  read -r all via <<<"$(ip netns exec usite nft -j list table inet cnt | python3 -c '
+import json,sys
+d=json.load(sys.stdin); c=[e["counter"]["packets"] for x in d.get("nftables",[]) for e in (x.get("rule",{}).get("expr") or []) if "counter" in e]
+print(c[0], c[-1])')"
+  res "exit $1: $r; exit tunnels in the router: module=$t1 amneziawg-go=$t2; in 10 s to S1: $((all - p1)) packets, via the exit $((via - p2)), past it $(( (all - p1) - (via - p2) ))"
+}
+engine_switch() {
+  note "kernel module"
+  timeout 1200 env AWGR_YES=y bash "$DIR/install.sh" --install-kernel >"$LOGS/kernel.log" 2>&1; local rc=$?
+  tail -n 4 "$LOGS/kernel.log"
+  modinfo amneziawg >/dev/null 2>&1 && res "module: built (rc=$rc)" || { res "module: NOT built here (rc=$rc) - engine switch not checked"; return 1; }
+  live_exit; sleep 40; exit_view "live exit, before the switch"
+  local e
+  for e in kernel go kernel; do
+    note "engine → $e"; res "engine choose $e: $(api POST engine/choose "{\"engine\": \"$e\"}" | cut -c1-200)"
+    sleep 60; exit_view "after the switch to $e"; win "after the switch to $e (S1 via the live exit is allowed)"
+  done
+  state "engine switch end"
+}
+
+chain() {
+  local c=$1
+  [ "$CHAIN" = x ] && export CHAIN=$c
+  archives
+  case "$c" in
+    up)       # 1.26.0 → ветка → 1.27.x (другой образ сервера) → откат → снова вперёд → два отката → удаление → перезагрузка
+      install_from_rel; prep 1.26.0 || return 1; state "1.26.0"
+      upd br 1.27.0
+      [ "$MODE" != host ] && upd brx 1.27.0
+      reboot_emu
+      upd rel 1.26.0
+      upd br 1.27.0
+      [ "${TWO:-0}" = 1 ] && { two; upd br 1.27.0; }
+      uninst; reboot_emu ;;
+    cut)      install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; cutrun "${CUT:-r1}" rel 1.26.0 ;;
+    cutu)     install_from_rel; prep 1.26.0 || return 1
+              if [ "${CUTFROM:-26}" = 27 ]; then upd br 1.27.0; cutrun "${CUT:-u1}" brx 1.27.0; else cutrun "${CUT:-u1}" br 1.27.0; fi ;;
+    ssh)      install_from_rel; prep 1.26.0 || return 1
+              if [ "${SSHTO:-rel}" = rel ]; then upd br 1.27.0; sshrun "${CUT:-r1}" rel 1.26.0; else sshrun "${CUT:-u1}" br 1.27.0; fi ;;
+    badpanel) install_from_rel; prep 1.26.0 || return 1; upd bad 1.26.0; reboot_emu; upd br 1.27.0 ;;
+    badsrv)   install_from_rel; prep 1.26.0 || return 1; upd sbad 1.27.0
+              note "the input restarts while the panel runs"; docker restart amnezia-awg2 >/dev/null; sleep 60; win "input restart with the panel"; state "input restart with the panel"
+              note "a client-wide Block rule after the update, then the input restarts without the panel"
+              api PUT routing "{\"default\": \"block\", \"rules\": []}" >/dev/null; sleep 15
+              docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 60
+              win "input restart WITHOUT the panel (Default is Block now: S2 must not answer)"; state "input restart without the panel"
+              docker start awg-router >/dev/null; sleep 30; win "panel back" ;;
+    noimg)    install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
+              note "the registry is unreachable and the disk is nearly full"
+              echo "127.0.0.9 ghcr.io" >>/etc/hosts
+              local free; free=$(df -Pm /var/lib/docker | awk 'NR==2{print $4}'); fallocate -l "$(( free - 2000 ))M" /var/lib/docker/f2-fill || true
+              df -h /var/lib/docker | tail -1
+              upd rel 1.26.0
+              note "the registry is back, the disk freed, the same command again"
+              sed -i '/127.0.0.9 ghcr.io/d' /etc/hosts; rm -f /var/lib/docker/f2-fill
+              upd rel 1.26.0 ;;
+    stopped)  install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
+              note "the input is stopped by hand, then a rollback"; docker stop amnezia-awg2 >/dev/null; sleep 5; state "input stopped"
+              upd rel 1.26.0
+              res "stopped: docker start of the input now: $(docker start amnezia-awg2 2>&1 | tr '\n' ' ' | cut -c1-300)"
+              sleep 30; win "stopped: after"; state "stopped: after" ;;
+    stopun)   install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
+              note "the input is stopped by hand, then uninstall"; docker stop amnezia-awg2 >/dev/null; sleep 5
+              uninst
+              res "stopun: networks of the stopped input: $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}},{{end}}' amnezia-awg2 2>&1)"
+              res "stopun: docker start of the input now: $(docker start amnezia-awg2 2>&1 | tr '\n' ' ' | cut -c1-300)"
+              sleep 40; win "stopun: after the start"; state "stopun: after the start"
+              reboot_emu ;;
+    reconf)   install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; state "container mode"
+              note "reconfigure to host mode"
+              if [ "$MODE" = own ]; then
+                AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$LOGS/reconf.log" 2>&1
+              else
+                AWGR_MODE=host AWGR_INSTALL=host AWGR_AWG_PORT=4733 AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$LOGS/reconf.log" 2>&1
+              fi
+              res "reconf rc=$?"; tail -n 15 "$LOGS/reconf.log"; hide_secrets "$DIR"
+              local t; t=$(wait_s2 150) && res "reconf: S2 (${t}s)" || res "reconf: S2 NOT reached"
+              sleep 20; win "reconf"; state "host mode"
+              docker ps -a --format '{{.Names}} {{.Status}}' | grep amnezia
+              for n in $(docker ps -a --format '{{.Names}}' | grep amnezia); do
+                res "reconf: $n policy=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$n") networks=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}},{{end}}' "$n")"
+              done
+              reboot_emu
+              for n in $(docker ps -a --format '{{.Names}}' | grep amnezia); do
+                res "reconf after the reboot: $n $(docker inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' "$n")"
+              done ;;
+    b1)       # ufw (deny incoming, FORWARD DROP) и br_netfilter до установки; клиент → клиент; ufw после — перезагрузка
+              modprobe br_netfilter; sysctl -qw net.bridge.bridge-nf-call-iptables=1
+              ufw allow 22/tcp >/dev/null; ufw default deny incoming >/dev/null; ufw --force enable >/dev/null
+              res "b1: ufw $(ufw status | head -1) forward=$(grep DEFAULT_FORWARD_POLICY /etc/default/ufw) br_netfilter=$(sysctl -n net.bridge.bridge-nf-call-iptables)"
+              install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; state "ufw + br_netfilter"
+              c2c; win "ufw + br_netfilter, c2c"
+              reboot_emu; c2c ;;
+    b2)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; c2c; neighbors ;;
+    c2c)      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; c2c; state "c2c" ;;
+    b4)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; subnet_change; reboot_emu ;;
+    b5)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; state "macvlan"; mvprobe ;;
+    b6)       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; engine_switch ;;
+    fresh)    # новая установка ветки; перезапуски входа, маршрутизатора, обоих, панели; перезагрузка
+              install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; state "fresh"
+              for w in amnezia-awg2 awg-router-net both awg-router; do
+                note "restart $w"; [ "$w" = both ] && docker restart awg-router-net amnezia-awg2 >/dev/null || docker restart "$w" >/dev/null
+                local t; t=$(wait_s2 200) && res "restart $w: S2 (${t}s)" || res "restart $w: S2 NOT reached"
+                sleep 15; win "restart $w"
+              done
+              reboot_emu ;;
+    *) echo "no chain $c"; return 2 ;;
+  esac
+}
+install_from_rel() {
+  local tmp; tmp=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$tmp/a.tgz" "$REL_URL"
+  echo "$(curl -fsSL --retry 3 "$REL_URL.sha256" | awk '{print $1}')  $tmp/a.tgz" | sha256sum -c --status || { echo "checksum"; exit 1; }
+  install_from "$tmp/a.tgz"
+}
+
+case "${1:-}" in
+  chain) chain "$2" ;;
+  renet) renet ;;
+  state) state "${2:-now}" ;;
+  win) win "${2:-now}" ;;
+  logs)
+    docker logs --tail 150 awg-router >"$LOGS/panel.log" 2>&1
+    scrub_logs "$LOGS"
+    echo "== router.log"; tail -n 60 "$DIR/data/router.log" 2>/dev/null
+    echo "== panel"; grep -v '"GET \|"POST \|"PUT ' "$LOGS/panel.log" | tail -n 80
+    echo "== probe states"; awk '$2 == "P" {print $3, $4} $2 == "L" && $3 !~ /^[0-9]+$/ {print "L", $3, $4}' "$LOGS/probe.log" | uniq -c | head -80 ;;
+  *) echo "usage: st.sh chain <name> | state | win | logs"; exit 2 ;;
+esac
