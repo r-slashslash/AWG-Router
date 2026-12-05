@@ -1125,6 +1125,31 @@ def start_app_container(ready=None) -> str | None:
     return None
 
 
+def start_app_left() -> list[str]:
+    """Удаление панели и переход в режим хоста (этап 2.2, часть 2б): контейнер приложения, который стоит только потому, что
+    панель держала его автозапуск выключенным (Л10.01), а при последнем запуске Docker её не было — остановлена, сломана,
+    удаление оборвалось отключением питания, — запустить, как запустил бы его Docker со своей политикой: панели после этого
+    не будет. Остановленный командой Docker (руками, Т7, У2) стоит, как стоял бы и у Docker. Ворот нет — правил панели
+    ждать некому. Звать после dismantle: контейнер уже без связи и файлов стража. Откат его не зовёт — правила потом ставит
+    прежняя панель. Без этого удаление возвращало политику со словами «starts on its own again», а клиенты сидели без VPN
+    до следующей перезагрузки (стенд части 2б: обрыв удаления, перезагрузка, то же удаление снова; панель остановлена и
+    перезагрузка). → что сделано, строками для установщика (по-английски)."""
+    done = []
+    q = urllib.parse.quote
+    for name in _app_saved():
+        try:
+            info = docker_get(f"/containers/{q(name)}/json")
+            st = (info or {}).get("State") or {}
+            if not info or st.get("Running") or st.get("Status") != "exited" or _stopped_by_hand(info):
+                continue
+            docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
+        except (SysError, OSError) as e:
+            done.append(f"AmneziaWG container {name} could not be started: {e}")
+            continue
+        done.append(f"AmneziaWG container {name} started: it was down only because the panel had its autostart off")
+    return done
+
+
 _app_hand: dict[tuple, bool] = {}     # (Id, FinishedAt) → остановлен руками: журнал Docker спрашивается раз на остановку
 # Ответ «руками» — и на диске, вместе с тем, какой это запуск Docker (_docker_run): журнал Docker помнит ~256 событий, и
 # проверка здоровья самой панели (3 события раз в 30 с) переписывает его за ~43 минуты — после перезапуска или

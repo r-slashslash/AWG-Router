@@ -1,120 +1,154 @@
 """1.27.0, этап 2.2, часть 2б — что нашли стенды установщика с входом WireGuard (уроки проверок Ф и Х).
 
-Контейнер AmneziaWG, поставленный не панелью, после удаления панели: панель держит его политику перезапуска выключенной
-и запускает его сама после своих правил (1.26.0, Л10.01). Если при последнем запуске Docker (перезагрузка) панели не
-было — она остановлена, сломана, или удаление оборвалось отключением питания, — Docker его не запустил. Удаление
-возвращало ему прежнюю политику и писало «starts on its own again», а он так и стоял: клиенты без VPN до следующей
-перезагрузки (стенд части 2б: обрыв удаления, «перезагрузка», то же удаление снова — S2 не отвечал 120 с, после ещё одной
-перезагрузки — через 3 с). Теперь удаление и режим хоста запускают его, если Docker сам запустил бы его при той
-перезагрузке: политика «always», контейнер не работает и остановился раньше нынешнего запуска Docker. Откат — нет:
-после него правила ставит прежняя панель."""
+Контейнер AmneziaWG, поставленный не панелью, после удаления панели и перехода в режим хоста: панель держит его политику
+перезапуска выключенной и запускает его сама после своих правил (1.26.0, Л10.01). Если при последнем запуске Docker
+(перезагрузка) панели не было — она остановлена, сломана, или удаление оборвалось отключением питания, — Docker его не
+запустил. Удаление возвращало ему прежнюю политику со словами «starts on its own again», а он так и стоял: клиенты без
+VPN до следующей перезагрузки (стенд части 2б: обрыв удаления, «перезагрузка», то же удаление снова — S2 не отвечал
+120 с; панель остановлена и «перезагрузка» — так же). Теперь удаление и режим хоста (не откат) после снятия устройства
+запускают его, если его не останавливали командой Docker, — по тому же правилу, по которому его запускает сама панель
+(system.start_app_left, _stopped_by_hand)."""
+import contextlib
+import io
 import os
-import subprocess
-import tempfile
-import time
+import signal
+import sys
 import unittest
+from unittest import mock
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as _f:
-    SH = _f.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from test_v127_f2 import FakeDocker, keep_hup  # noqa: E402  (ставит окружение панели до её импорта)
 
-def sh_fn(name):
-    a = SH.index(name + "() {")
-    return SH[a:SH.index("\n}\n", a) + 3]
+from app import config, routernet, system  # noqa: E402
 
-
-# поддельный Docker: пишет вызовы в журнал, на inspect отвечает состоянием из окружения
-FAKE_DOCKER = r"""#!/bin/bash
-echo "docker $*" >>"$DOCKER_LOG"
-if [ "$1" = inspect ]; then
-  [ -n "${STATE:-}" ] || exit 1
-  echo "$STATE|$FINISHED"
-fi
-exit 0
-"""
-# поддельный ps: сколько секунд работает dockerd (пусто — dockerd не найден)
-FAKE_PS = r"""#!/bin/bash
-[ -n "${DOCKERD_UP:-}" ] && echo "  $DOCKERD_UP"
-exit 0
-"""
+APP = "amnezia-awg2"
 
 
-def iso(t: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".123456789Z"
+def started(d, name=APP):
+    return [i for i, x in enumerate(d.log) if x[0] == "POST" and x[1] == f"/containers/{name}/start"]
 
 
-class AppStartAfterUninstallTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        d = self.tmp.name
-        b = os.path.join(d, "bin")
-        os.makedirs(b)
-        for name, body in (("docker", FAKE_DOCKER), ("ps", FAKE_PS)):
-            with open(os.path.join(b, name), "w") as f:
-                f.write(body)
-            os.chmod(os.path.join(b, name), 0o755)
-        os.makedirs(os.path.join(d, "data"))
-        self.log = os.path.join(d, "docker.log")
-        self.env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "DOCKER_LOG": self.log}
+class StartAppLeftTest(unittest.TestCase):
+    """Сама проверка: кого запускать после снятия устройства."""
 
-    def run_back(self, policy="always", arg="start", state="exited", finished_ago=600, dockerd_up=100):
-        """Запись панели о политике контейнера, вызов app_autostart_back → (вывод, команды docker)."""
-        with open(os.path.join(self.tmp.name, "data", "app-autostart.json"), "w") as f:
-            f.write('{"amnezia-awg2": "%s"}' % policy)
-        open(self.log, "w").close()
-        env = {**self.env, "STATE": state, "FINISHED": iso(time.time() - finished_ago) if finished_ago is not None
-               else "0001-01-01T00:00:00Z", "DOCKERD_UP": "" if dockerd_up is None else str(dockerd_up)}
-        body = sh_fn("down_since_docker_start") + sh_fn("app_autostart_back") \
-            + f'app_autostart_back "{self.tmp.name}" {arg}\n'
-        r = subprocess.run(["bash", "-uo", "pipefail", "-c", body], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        with open(self.log) as f:
-            return r.stdout, [ln for ln in f.read().splitlines() if not ln.startswith("docker inspect")]
+    def run_left(self, d, saved=(APP,), by_hand=False):
+        with contextlib.ExitStack() as es:
+            for p in d.patches():
+                es.enter_context(p)
+            es.enter_context(mock.patch.object(system, "_app_saved", return_value={n: "always" for n in saved}))
+            hand = es.enter_context(mock.patch.object(system, "_stopped_by_hand", return_value=by_hand))
+            return system.start_app_left(), hand
 
-    def test_down_since_the_last_docker_start_is_started(self):
-        """Остановился до нынешнего запуска Docker (перезагрузка без панели) — запустить, после возврата политики."""
-        out, calls = self.run_back(finished_ago=600, dockerd_up=100)
-        self.assertEqual(calls, ["docker update --restart=always amnezia-awg2", "docker start amnezia-awg2"])
-        self.assertIn("started", out)
+    def test_down_after_a_reboot_without_the_panel_is_started(self):
+        d = FakeDocker()
+        d.add(APP, running=False)
+        out, hand = self.run_left(d)
+        self.assertEqual(len(started(d)), 1)
+        self.assertTrue(d.c[APP]["running"])
+        hand.assert_called_once()                         # то же правило, что у панели: «руками» — не запускать
+        self.assertIn("started", out[0])
 
-    def test_never_started_one_too(self):
-        _, calls = self.run_back(state="created", finished_ago=None, dockerd_up=100)
-        self.assertIn("docker start amnezia-awg2", calls)
-
-    def test_stopped_in_this_run_of_docker_is_left(self):
-        """Остановлен уже при этом запуске Docker (руками или упал) — «always» запустил бы его только при перезапуске Docker."""
-        _, calls = self.run_back(finished_ago=10, dockerd_up=100)
-        self.assertEqual(calls, ["docker update --restart=always amnezia-awg2"])
+    def test_stopped_by_hand_stays(self):
+        d = FakeDocker()
+        d.add(APP, running=False)
+        out, _ = self.run_left(d, by_hand=True)
+        self.assertEqual(started(d), [])
+        self.assertEqual(out, [])
 
     def test_running_one_is_left(self):
-        _, calls = self.run_back(state="running", finished_ago=600, dockerd_up=100)
-        self.assertNotIn("docker start amnezia-awg2", calls)
+        d = FakeDocker()
+        d.add(APP, running=True)
+        out, hand = self.run_left(d)
+        self.assertEqual(started(d), [])
+        hand.assert_not_called()
 
-    def test_unless_stopped_is_left(self):
-        """«unless-stopped»: Docker не запускает остановленный руками, а здесь этого не узнать."""
-        _, calls = self.run_back(policy="unless-stopped", finished_ago=600, dockerd_up=100)
-        self.assertEqual(calls, ["docker update --restart=unless-stopped amnezia-awg2"])
+    def test_only_containers_the_panel_kept_down(self):
+        """Свой контейнер (записи панели о нём нет) — не трогать: удаление и режим хоста остановленный не запускают (Ф2-02)."""
+        d = FakeDocker()
+        d.add(APP, running=False)
+        out, _ = self.run_left(d, saved=())
+        self.assertEqual(started(d), [])
+
+    def test_docker_error_is_said_not_raised(self):
+        d = FakeDocker()
+        d.add(APP, running=False)
+        with contextlib.ExitStack() as es:
+            for p in d.patches():
+                es.enter_context(p)
+            es.enter_context(mock.patch.object(system, "_app_saved", return_value={APP: "always"}))
+            es.enter_context(mock.patch.object(system, "_stopped_by_hand", return_value=False))
+            es.enter_context(mock.patch.object(system, "docker_api", side_effect=system.SysError("no such container")))
+            out = system.start_app_left()
+        self.assertIn("could not be started", out[0])
+
+
+class UninstallStartsAppTest(unittest.TestCase):
+    """app.uninstall: после dismantle (контейнер уже без связи и файлов стража) — запуск, если Docker запустил бы его."""
+
+    def test_after_dismantle(self):
+        from app import uninstall
+        keep_hup(self)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        d = FakeDocker()
+        d.add(APP, running=False)
+        eng = mock.Mock()
+        eng.remove_own_addrs.return_value = []
+        out = io.StringIO()
+        with contextlib.ExitStack() as es:
+            for p in d.patches():
+                es.enter_context(p)
+            es.enter_context(mock.patch.object(uninstall.webfront, "remove"))
+            es.enter_context(mock.patch.object(uninstall, "Engine", return_value=eng))
+            es.enter_context(mock.patch.object(uninstall, "Store"))
+            es.enter_context(mock.patch.object(config, "AWG_MODE", "container"))
+            es.enter_context(mock.patch.object(routernet, "present", return_value=True))
+            es.enter_context(mock.patch.object(routernet, "dismantle",
+                                               side_effect=lambda *a, **k: d.log.append(("dismantle",)) or []))
+            es.enter_context(mock.patch.object(system, "_app_saved", return_value={APP: "always"}))
+            es.enter_context(mock.patch.object(system, "_stopped_by_hand", return_value=False))
+            es.enter_context(contextlib.redirect_stdout(out))
+            self.assertEqual(uninstall.main(), 0)
+        dis = d.log.index(("dismantle",))
+        self.assertEqual(len(started(d)), 1)
+        self.assertLess(dis, started(d)[0])               # снятие — до запуска: связь и стража уже нет
+        self.assertIn("started", out.getvalue())
+
+
+class LeaveStartsAppTest(unittest.TestCase):
+    """app.leave --free (режим хоста) — запускает; откат (без --free) — никогда: правила потом ставит прежняя панель."""
+
+    def run_main(self, argv):
+        from app import leave
+        keep_hup(self)
+        d = FakeDocker()
+        d.add(APP, running=False)
+        out = io.StringIO()
+        with contextlib.ExitStack() as es:
+            for p in d.patches():
+                es.enter_context(p)
+            es.enter_context(mock.patch.object(routernet, "present", return_value=True))
+            es.enter_context(mock.patch.object(routernet, "dismantle",
+                                               side_effect=lambda *a, **k: d.log.append(("dismantle",)) or []))
+            es.enter_context(mock.patch("app.wginput.remove", return_value=[]))
+            es.enter_context(mock.patch.object(leave, "start_input", return_value=None))
+            es.enter_context(mock.patch.object(routernet, "input_dir", return_value="/srv/awg"))  # свой: откат идёт дальше
+            es.enter_context(mock.patch("app.store.Store"))
+            es.enter_context(mock.patch.object(system, "_app_saved", return_value={APP: "always"}))
+            es.enter_context(mock.patch.object(system, "_stopped_by_hand", return_value=False))
+            es.enter_context(contextlib.redirect_stdout(out))
+            rc = leave.main(list(argv))
+        return rc, d
+
+    def test_host_mode_starts_it_after_dismantle(self):
+        rc, d = self.run_main(["--free"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(started(d)), 1)
+        self.assertLess(d.log.index(("dismantle",)), started(d)[0])
 
     def test_rollback_never_starts_it(self):
-        """Без «start» (откат: правила потом ставит прежняя панель) — только политика."""
-        _, calls = self.run_back(arg="", finished_ago=600, dockerd_up=100)
-        self.assertEqual(calls, ["docker update --restart=always amnezia-awg2"])
-
-    def test_no_dockerd_found_nothing_started(self):
-        _, calls = self.run_back(finished_ago=600, dockerd_up=None)
-        self.assertNotIn("docker start amnezia-awg2", calls)
-
-    def test_installer_passes_start_only_where_no_panel_follows(self):
-        """Удаление и режим хоста — со «start», откат ниже 1.26.0 — без."""
-        un = sh_fn("uninstall")
-        self.assertIn('app_autostart_back "$DIR" start', un)
-        host = SH[SH.index('step "Removing the router of the container mode"'):]
-        host = host[:host.index("\nfi\n")]
-        self.assertIn('app_autostart_back "$DIR" start', host)
-        upd = SH[SH.index('if [ "$_update" = 1 ]; then'):SH.index("_args=()")]
-        self.assertIn('app_autostart_back "$_target"\n', upd)
+        rc, d = self.run_main([])
+        self.assertEqual(started(d), [])
 
 
 if __name__ == "__main__":

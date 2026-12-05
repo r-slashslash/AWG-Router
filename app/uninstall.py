@@ -44,6 +44,10 @@ def main() -> int:
                 print(f"AmneziaWG container {name}: {uitext.text('en', msg_of(e))}")   # текст, не ключ (Х1-05)
         for line in routernet.dismantle(name, srv):
             print(line.capitalize())
+        # контейнер приложения, который стоит только из-за выключенного панелью автозапуска (перезагрузка без панели), — как
+        # запустил бы его Docker: панели больше не будет (этап 2.2, часть 2б)
+        for line in system.start_app_left():
+            print(line)
         if srv is not None:
             disabled_note(srv)
         return 0
