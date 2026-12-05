@@ -72,7 +72,7 @@ seen = {"panel_down": False, "router_gone": False}
 
 
 def cond():
-    if POINT in ("r1", "r2", "r3", "r4", "r5"):
+    if POINT in ("r1", "r2", "r3", "r4", "r5", "s1"):
         pan = cinfo("awg-router") or {}
         if not (pan.get("State") or {}).get("Running"):
             seen["panel_down"] = True
@@ -80,6 +80,12 @@ def cond():
             return False
         if POINT == "r1":
             return True
+        if POINT == "s1":       # проверка Х: откат запустил остановленный вход (ворота закрыты), правил «до панели» ещё нет
+            inp = cinfo("amnezia-awg2") or {}
+            st = inp.get("State") or {}
+            pid = st.get("Pid")
+            return bool(st.get("Running")) and st.get("StartedAt") != started0 and cinfo("awg-router-net") is not None \
+                and "table ip awgr\n" not in tables(pid)
         inp = cinfo("amnezia-awg2") or {}
         pid = (inp.get("State") or {}).get("Pid")
         router = cinfo("awg-router-net")

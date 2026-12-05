@@ -53,11 +53,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: norouter-app, chain: norouter, mode: app}
-          - {id: c2cx-own, chain: c2cx, mode: own}
-          - {id: c2cx-own-b, chain: c2cx, mode: own}
-          - {id: rtpoll-app, chain: rtpoll, mode: app}
-          - {id: rtpoll-own, chain: rtpoll, mode: own}
+          - {id: stopcut-s1-app, chain: stopcut, mode: app, cut: s1}
+          - {id: stopcut-s1-own, chain: stopcut, mode: own, cut: s1}
+          - {id: stopcut-s1-app-b, chain: stopcut, mode: app, cut: s1}
+          - {id: stopcut-r3-app, chain: stopcut, mode: app, cut: r3}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 110
     name: ${{ matrix.id }}

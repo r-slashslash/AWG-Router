@@ -928,6 +928,9 @@ chain() {
     norouter) install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; norouter ;;
     c2cx)     install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; c2cx ;;
     rtpoll)   install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; rtpoll ;;
+    stopcut)  install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
+              note "the input is stopped by hand, then a rollback cut while the rollback starts it"; docker stop amnezia-awg2 >/dev/null; sleep 5
+              cutrun "${CUT:-s1}" rel 1.26.0 ;;
     *) echo "no chain $c"; return 2 ;;
   esac
 }
