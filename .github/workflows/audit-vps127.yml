@@ -222,3 +222,15 @@ jobs:
       - name: Workspace owner back
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  diag:
+    if: contains(github.event.head_commit.message, 'phase:diag')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 10
+    steps:
+      - name: Kernel log of the rollback with a container not made by the panel (sources of the client's packets)
+        run: |
+          sudo journalctl -k -o short-unix --no-pager --since "2026-12-05 00:33:00 UTC" --until "2026-12-05 00:34:30 UTC" \
+            | grep -a 'US2 ' | sed -E 's/.*(SRC=[0-9.]+) (DST=[0-9.]+).*(TTL=[0-9]+).*/\1 \2 \3/' \
+            | grep -E 'SRC=(10|172|192\.168|203\.0\.113)\.' | sort | uniq -c | sort -rn | head -20
+          sudo journalctl -k -o short-unix --no-pager --since "2026-12-05 00:33:30 UTC" --until "2026-12-05 00:33:50 UTC" \
+            | grep -a 'US2 ' | awk '{print $1}' | head -3
