@@ -1,6 +1,7 @@
-# Временный стенд исправлений по проверке Ф (AWG Router 1.27.0, этап 2.1): утечка при обновлении и перезапуске
-# маршрутизатора на Docker до 28 (Ф1-02) и пакеты «Напрямую» без подмены адреса (Ф2-10, журнал ядра хоста). Основа —
-# стенд проверки Ф (audit/f2/st.sh). Удалить с веткой audit-tmp-ffix; метки audit-ffix-* в ghcr.io удаляет владелец.
+# Временный стенд исправлений по проверке Ф (AWG Router 1.27.0, этап 2.1), круг 3 — установщик (Ф2-02…Ф2-09): откат и
+# удаление при остановленном входе, обрыв на каждом шаге отката (питание, SSH), образы старой версии недоступны, режим
+# хоста с контейнером не панелью, обрыв посреди пересоздания своего входа, новая панель не запустилась. Основа — стенд
+# проверки Ф (audit/f2/st.sh). Удалить с веткой audit-tmp-ffix; метки audit-ffix-* в ghcr.io удаляет владелец.
 name: audit-ffix
 on:
   push:
@@ -19,6 +20,7 @@ jobs:
       server: ${{ steps.b.outputs.server }}
       serverx: ${{ steps.b.outputs.serverx }}
       serverbad: ${{ steps.b.outputs.serverbad }}
+      panelbad: ${{ steps.b.outputs.panelbad }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Build and push the branch images (amd64)
@@ -33,7 +35,8 @@ jobs:
           docker build -q -t "$r:audit-ffix-server" awg-server
           docker build -q --label ffix=another -t "$r:audit-ffix-serverx" awg-server
           printf 'FROM %s\nENTRYPOINT ["dumb-init", "sh", "-c", "echo no server; sleep 100000"]\n' "$r:audit-ffix-server" | docker build -q -t "$r:audit-ffix-serverbad" -
-          for t in panel server serverx serverbad; do
+          printf 'FROM %s\nCMD ["sh", "-c", "echo broken panel; exit 1"]\n' "$r:audit-ffix-panel" | docker build -q -t "$r:audit-ffix-panelbad" -
+          for t in panel server serverx serverbad panelbad; do
             docker push -q "$r:audit-ffix-$t" >/dev/null
             echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-ffix-$t")" >>"$GITHUB_OUTPUT"
           done
@@ -45,17 +48,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: up-own-d24, os: ubuntu-22.04, chain: up, mode: own, docker: "24.0"}
-          - {id: up-app-d27, os: ubuntu-22.04, chain: up, mode: app, docker: "27.5"}
-          - {id: up-app-new, os: ubuntu-24.04, chain: up, mode: app}
-          - {id: badsrv-own, os: ubuntu-24.04, chain: badsrv, mode: own}
-          - {id: b4-own, os: ubuntu-24.04, chain: b4, mode: own}
-          - {id: fresh-app-d20, os: ubuntu-22.04, chain: fresh, mode: app, docker: "20.10"}
-    runs-on: ${{ matrix.os }}
+          - {id: up-own, chain: up, mode: own}
+          - {id: up-app, chain: up, mode: app}
+          - {id: stopped-own, chain: stopped, mode: own}
+          - {id: stopped-app, chain: stopped, mode: app}
+          - {id: stopped-own-veth, chain: stopped, mode: own, veth: 1}
+          - {id: stopun-own, chain: stopun, mode: own}
+          - {id: stopun-app, chain: stopun, mode: app}
+          - {id: cut-r1-own, chain: cut, mode: own, cut: r1}
+          - {id: cut-r2-own, chain: cut, mode: own, cut: r2}
+          - {id: cut-r3-own, chain: cut, mode: own, cut: r3}
+          - {id: cut-r4-own, chain: cut, mode: own, cut: r4}
+          - {id: cut-r5-own, chain: cut, mode: own, cut: r5}
+          - {id: cut-r1-app, chain: cut, mode: app, cut: r1}
+          - {id: cut-r2-app, chain: cut, mode: app, cut: r2}
+          - {id: cut-r3-app, chain: cut, mode: app, cut: r3}
+          - {id: cut-r4-app, chain: cut, mode: app, cut: r4}
+          - {id: cut-r5-app, chain: cut, mode: app, cut: r5}
+          - {id: ssh-r2-own, chain: ssh, mode: own, cut: r2, sshto: rel}
+          - {id: ssh-r2-app, chain: ssh, mode: app, cut: r2, sshto: rel}
+          - {id: noimg-own, chain: noimg, mode: own}
+          - {id: reconf-app, chain: reconf, mode: app}
+          - {id: cutu-u2-27, chain: cutu, mode: own, cut: u2, from: 27, noboot: 1}
+          - {id: cutu-u3-27, chain: cutu, mode: own, cut: u3, from: 27, noboot: 1}
+          - {id: badpanel-own, chain: badpanel, mode: own}
+          - {id: badpanel-app, chain: badpanel, mode: app}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 100
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} F2_LOGS=/root/f2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} bash audit/f2/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} SSHTO=${{ matrix.sshto }} CUTFROM=${{ matrix.from }} NOBOOT=${{ matrix.noboot }} F2_LOGS=/root/f2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} bash audit/f2/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version

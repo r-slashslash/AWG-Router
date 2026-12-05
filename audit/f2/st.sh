@@ -141,6 +141,7 @@ state() { # что видит панель и что стоит
   imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E 'awg-router|amnezia' | sort | tr '\n' ' ')
   cs=$(docker ps -a --format '{{.Names}}={{.Status}}' | grep -E 'amnezia|awg-router' | sed 's/ (.*)//; s/ ago//' | tr ' ' '_' | tr '\n' ' ')
   pol=$(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)
+  pol="$pol panel_policy=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null)"
   res "$label: $st"
   res "$label: router=[$r] link=[$net] link.json=$lj guard_in_input=$g input_tables=[$tabs] guard_file=[$gf] hold_file=$hf input_policy=$pol"
   res "$label: containers=[$cs] images=[$imgs]"
