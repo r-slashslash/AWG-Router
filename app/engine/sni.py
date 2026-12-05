@@ -79,6 +79,8 @@ class SniMixin:
         out = [la[1]] if la else []
         if getattr(t, "kind", None) == "router":
             out += [n for n, _ in system.input_nets(t) if n not in out]
+        elif getattr(t, "kind", None) == "host" and isinstance(getattr(t, "wg_net", None), str) and t.wg_net not in out:
+            out.append(t.wg_net)                # режим хоста: и клиенты сервера WireGuard на хосте (этап 2.2, часть 3)
         return out
 
     def tunnel_addr(self, t: system.Target) -> tuple[str, str] | None:
@@ -203,20 +205,35 @@ class SniMixin:
         """Перенаправленные соединения клиентов и запросы к DNS панели — входящие для сервера
         (а не транзитные). Файрвол на iptables (ufw и т. п.) их бы отбросил: разрешаем порт на
         интерфейсе клиентов. op: "add" | "del"; ports — [(протокол, порт)], по умолчанию порт
-        sniproxy.py. Нет iptables — ничего не делаем."""
-        ifn = t.iface
+        sniproxy.py. Нет iptables — ничего не делаем. Интерфейсы клиентов — все (режим хоста: и сервер WireGuard, этап 2.2,
+        часть 3); снимается — и с интерфейса WireGuard, даже когда его уже нет в правилах (выключили)."""
+        names = system.client_ifaces(t) + (system.closed_ifaces(t) if op == "del" else [])
         cmds = []
         for proto, port in ports or [("tcp", int(config.SNI_PROXY_PORT))]:
-            rule = f"INPUT -i {ifn} -p {proto} --dport {int(port)} -j ACCEPT"
-            if op == "add":
-                cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}")
-            else:
-                cmds.append(f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
+            for ifn in names:
+                rule = f"INPUT -i {ifn} -p {proto} --dport {int(port)} -j ACCEPT"
+                if op == "add":
+                    cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}")
+                else:
+                    cmds.append(f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
         try:
             t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)],
                      check=False, timeout=30)
         except Exception as e:  # noqa: BLE001
             log.info("input rule: %s", e)
+
+    def _input_rules_follow(self, t: system.Target) -> None:
+        """Набор интерфейсов клиентов сменился (режим хоста: сервер WireGuard включили или выключили, этап 2.2, часть 3) —
+        входящие к работающим посреднику и DNS на сервере разрешить и с нового: правило ставится при их запуске, а они
+        уже работают."""
+        ifs = tuple(system.client_ifaces(t))
+        if ifs == getattr(self, "_input_ifs", None):
+            return
+        if self.sni is not None:
+            self._input_rule(t, "add")
+        if getattr(self, "dns", None) is not None:
+            self._input_rule(t, "add", [("udp", 53), ("tcp", 53)])
+        self._input_ifs = ifs
 
     def _sni_hung(self) -> bool:
         """Процесс жив, но цикл событий стоит: файл пульса (sniproxy.py обновляет его каждую

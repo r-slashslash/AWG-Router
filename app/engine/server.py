@@ -7,27 +7,30 @@ import os
 import threading
 import time
 
-from .. import awgserver, config, hostnet, kernelmod, routernet, selfupdate, system
+from .. import awgserver, config, hostnet, kernelmod, nftgen, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
 V6_TABLE = "awgr6"
 
 
-def v6_ruleset(iface: str) -> str:
-    """Таблица ip6 панели: IPv6 из интерфейса клиентов дальше не пересылается (см. Engine._sync_v6)."""
+def v6_ruleset(iface) -> str:
+    """Таблица ip6 панели: IPv6 из интерфейса клиентов дальше не пересылается (см. Engine._sync_v6). iface — строка или
+    список (режим хоста с сервером WireGuard: awg0 и awgw0 — одной таблицей: служба каждого ставит её из своего файла «до
+    панели», и вторая не должна затереть строку первой)."""
     return (f"table ip6 {V6_TABLE}\nflush table ip6 {V6_TABLE}\ntable ip6 {V6_TABLE} {{\n"
             "\tchain forward {\n\t\ttype filter hook forward priority filter - 1; policy accept;\n"
-            f'\t\tiifname "{iface}" reject with icmpv6 type admin-prohibited\n\t}}\n}}\n')
+            f'\t\tiifname {nftgen.ifm(iface)} reject with icmpv6 type admin-prohibited\n\t}}\n}}\n')
 
-def closed_ruleset(iface: str) -> str:
-    """Запасная таблица панели (Engine._close_forward): пересылка из интерфейса клиентов — отказ."""
+def closed_ruleset(iface) -> str:
+    """Запасная таблица панели (Engine._close_forward): пересылка из интерфейса клиентов (всех — строка или список) — отказ."""
     return (f"table ip {config.NFT_TABLE}\ndelete table ip {config.NFT_TABLE}\ntable ip {config.NFT_TABLE} {{\n"
             "\tchain c_forward {\n\t\ttype filter hook forward priority filter; policy accept;\n"
-            f'\t\tiifname "{iface}" reject with icmp type admin-prohibited\n\t}}\n}}\n')
+            f'\t\tiifname {nftgen.ifm(iface)} reject with icmp type admin-prohibited\n\t}}\n}}\n')
 
 
 SERVER_GRACE = 30        # с: столько интерфейса сервера в контейнере может не быть, прежде чем панель его поднимет
+WG_HOST_RETRY = 60       # с: служба WireGuard на хосте не запустилась — следующая попытка не раньше
 SERVER_PAUSES = (60, 120, 300, 600, 1800)   # паузы между попытками поднять сервер, если не помогает, с
 KERNEL_GIVE_UP = 2       # столько перезапусков сервер не поднялся на модуле ядра — панель переводит его на amneziawg-go
 
@@ -219,7 +222,7 @@ class ServerMixin:
                 return                  # прежний набор панели стоит — он и действует
             path = os.path.join(RUN_DIR, "ruleset-closed.nft")
             with open(path, "w") as f:
-                f.write(closed_ruleset(t.iface))
+                f.write(closed_ruleset(system.client_ifaces(t) + system.closed_ifaces(t)))
             t.ns(["nft", "-f", path], timeout=30)
             log.warning("rules did not apply in a new network: forwarding of clients is closed until they do")
         except Exception as e:  # noqa: BLE001
@@ -232,13 +235,14 @@ class ServerMixin:
         Отдельная таблица и без ошибки прохода: в сети без IPv6 её может не быть, а правила IPv4 важнее."""
         if config.DRY_RUN:
             return
-        key = (t.key, t.iface)
+        names = system.client_ifaces(t) + system.closed_ifaces(t)   # режим хоста: и awgw0, включён он или нет
+        key = (t.key, tuple(names))
         if getattr(self, "_v6_key", None) == key and t.ns(
                 ["nft", "list", "table", "ip6", V6_TABLE], check=False).returncode == 0:
             return
         path = os.path.join(RUN_DIR, "ruleset6.nft")
         with open(path, "w") as f:
-            f.write(v6_ruleset(t.iface))
+            f.write(v6_ruleset(names))
         p = t.ns(["nft", "-f", path], check=False)
         if p.returncode == 0:
             self._v6_key = key
@@ -342,8 +346,13 @@ class ServerMixin:
         когда контейнер как раз перезапускается, — правила маршрутизатора от этого не пересобираются. Выключатель (С7):
         выключен — контейнер остановлен и без автозапуска (wginput.stop; кто-то запустил его руками — следующий проход
         остановит снова, а до того его подсети нет в правилах маршрутизатора — ничего не проходит), присмотр «интерфейс
-        пропал» его не трогает. В режиме хоста WireGuard нет до части 3 этапа."""
-        if config.DRY_RUN or getattr(t, "kind", None) != "router":
+        пропал» его не трогает. Режим хоста — служба на хосте (_sync_wg_host, часть 3)."""
+        if config.DRY_RUN:
+            return
+        if getattr(t, "kind", None) == "host":
+            self._sync_wg_host(t, st)
+            return
+        if getattr(t, "kind", None) != "router":
             return
         from .. import wginput
         if not self.wg_on(st):
@@ -380,6 +389,84 @@ class ServerMixin:
         t.wg, t.wg_net = srv, net
         if srv is not None:
             self._watch_wg(srv)
+
+    def _sync_wg_host(self, t: system.Target, st: dict) -> None:
+        """Сервер WireGuard в режиме хоста (этап 2.2, часть 3): служба на хосте, «маршрутизатор» — сам хост. Цель прохода
+        получает подсеть его клиентов из конфига на диске (t.wg_net — правила панели этого прохода смотрят и awgw0) и
+        работающую службу (t.wg). Не запущенная служба запускается не здесь, а после правил панели с awgw0 (_wg_host_up):
+        сервер — только после правил, как страж до сервера в режиме контейнера. Выключен (С7) — служба выключена и
+        остановлена; запущенная руками — следующий проход остановит снова, а до того awgw0 в правилах закрыт
+        (system.closed_ifaces) — ничего не проходит."""
+        from .. import wginput
+        t.wg, t.wg_net = None, None
+        self._wg_pending = None
+        if not self.wg_on(st):
+            self._wg_down = None
+            try:
+                if wginput.stop_host():
+                    log.info("WireGuard server: off — %s is stopped and doesn't start by itself", system.WG_UNIT)
+                    self.event("info", Msg("ev.wg_off_host"))
+                self._wg_fail = None
+            except Exception as e:  # noqa: BLE001 — остановить не вышло: awgw0 и так закрыт в правилах панели
+                if getattr(self, "_wg_fail", None) != str(e):
+                    self._wg_fail = str(e)
+                    log.warning("WireGuard server: can't stop it: %s", e)
+                    self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+            return
+        try:
+            srv, net, done = wginput.ensure_host(t, system._client_net(t), busy=lambda: self._wg_busy(t, st),
+                                                 avoid=lambda: self._wg_avoid(t))
+        except Exception as e:  # noqa: BLE001 — сервер WireGuard не встал: AmneziaWG работает дальше
+            srv, net, done = None, wginput.subnet(), []
+            if getattr(self, "_wg_fail", None) != str(e):
+                self._wg_fail = str(e)
+                log.warning("WireGuard server: %s", e)
+                self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+        if "created" in done:
+            self.event("info", Msg("ev.wg_created", port=(wginput.read_conf() or awgserver.ServerConf()).port,
+                                   net=net or "?"))
+        t.wg_net = net
+        if srv is None:
+            return
+        if wginput.host_active():
+            self._wg_fail = None
+            t.wg = srv
+            self._watch_wg(srv)
+        else:
+            # «включён» — только если её выключали (не включена); упавшую или остановленную руками — просто снова
+            self._wg_pending = (srv, "created" in done or wginput.host_enabled())
+
+    def _wg_host_up(self, t: system.Target) -> None:
+        """Режим хоста: служба WireGuard не запущена (новая, включили, упала) — запустить, когда правила панели с awgw0
+        стоят (этот проход их применил или они уже были такими): `systemctl enable --now` — и после перезагрузки она
+        поднимается сама, её ExecStartPre сначала ставит правила «до панели». Не запустилась — событие один раз, следующая
+        попытка не чаще раза в WG_HOST_RETRY."""
+        pend = getattr(self, "_wg_pending", None)
+        self._wg_pending = None
+        if config.DRY_RUN or pend is None or t.kind != "host":
+            return
+        if config.WG_IFACE not in getattr(self, "_applied_ifaces", ()):
+            return                          # правила с awgw0 ещё не стоят: не раньше них
+        now = time.time()
+        if now < getattr(self, "_wg_retry", 0.0):
+            return
+        srv, quiet = pend
+        from .. import wginput
+        try:
+            wginput.start_host(srv)
+        except Exception as e:  # noqa: BLE001
+            self._wg_retry = now + WG_HOST_RETRY
+            if getattr(self, "_wg_fail", None) != str(e):
+                self._wg_fail = str(e)
+                log.warning("WireGuard server: can't start it: %s", e)
+                self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+            return
+        self._wg_retry, self._wg_fail = 0.0, None
+        log.info("WireGuard server: %s is started", system.WG_UNIT)
+        if not quiet:
+            self.event("info", Msg("ev.wg_on"))         # был выключен — снова работает и поднимается сам (С7)
+        t.wg = srv
+        self.wake.set()                     # клиенты WireGuard в списке и учёте — следующим проходом, сразу
 
     @staticmethod
     def wg_on(st: dict) -> bool:
@@ -425,7 +512,7 @@ class ServerMixin:
         """Что подсеть WireGuard не должна задеть (С8): связь, сети Docker и интерфейсов хоста, адреса выходов из их
         конфигов, входящие и исходящие адреса сервера. Подсеть AmneziaWG wginput берёт сам."""
         from .. import srcaddr, wginput
-        busy = [t.link.get("subnet")]
+        busy = [(getattr(t, "link", None) or {}).get("subnet")]
         try:
             busy += list(system.docker_nets()[0])
         except Exception:  # noqa: BLE001
@@ -645,20 +732,46 @@ class ServerMixin:
                 self._save_router_hold(t, st, restore)
             elif path:
                 path6 = os.path.join(os.path.dirname(path), system.HOLD6_NAME.format(iface=t.iface))
+                wgp = self._wg_hold_paths(t)
                 if restore:
-                    for p in (path, path6):
+                    for p in (path, path6, *(wgp[1:] if wgp else ())):
                         try:
                             os.unlink(t.host_path(p))
                         except FileNotFoundError:
                             pass
+                    if wgp:
+                        # служба WireGuard без правил не запускается — этот файл ей разрешает: без панели всё напрямую
+                        from .. import wginput
+                        t.write_file(wgp[0], wginput.HOLD_RESTORE, 0o600)
                 else:
                     # после перезагрузки, до панели, не известно, работает ли выход: блок, а не его резерв (как П17)
                     text = self.hold_ruleset(t, st)
+                    # IPv6 клиентов до панели (П11): режим хоста — и awgw0, одной таблицей у обеих служб
+                    text6 = v6_ruleset(system.client_ifaces(t) + system.closed_ifaces(t))
                     t.write_file(path, text, 0o600)
-                    t.write_file(path6, v6_ruleset(t.iface), 0o600)     # IPv6 клиентов до панели (П11)
+                    t.write_file(path6, text6, 0o600)
+                    if wgp:
+                        # служба WireGuard на хосте ставит те же правила (с обоими интерфейсами), если таблицы панели нет
+                        t.write_file(wgp[0], text, 0o600)
+                        t.write_file(wgp[1], text6, 0o600)
             self._hold_key = key
         except Exception as e:  # noqa: BLE001  — не мешает работе: сработает при следующем применении
             log.warning("rules before the panel starts: %s", e)
+
+    @staticmethod
+    def _wg_hold_paths(t: system.Target) -> tuple[str, str] | None:
+        """Файлы правил «до панели» службы WireGuard на хосте (часть 3 этапа 2.2) — пока в папке есть его конфиг (включён
+        он или нет: выключенная служба их не читает, а правила в них те же). Не режим хоста или сервера нет — None."""
+        if t.kind != "host":
+            return None
+        from .. import wginput
+        try:
+            hd = wginput.host_dir()
+        except Exception:  # noqa: BLE001
+            return None
+        if not hd or not os.path.exists(t.host_path(f"{hd}/{config.WG_IFACE}.conf")):
+            return None
+        return wginput.hold_paths(hd)
 
     def _app_autostart(self, t: system.Target, st: dict) -> None:
         """Контейнер приложения AmneziaVPN (правила «до панели» ему не поставить, _hold_path): автозапуск Docker

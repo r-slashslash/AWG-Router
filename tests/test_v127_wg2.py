@@ -574,8 +574,9 @@ class PortChangeTest(unittest.TestCase):
         with self.assertRaises(users.UserError):
             self.sm.update_wg({"on": "maybe"})
 
-    def test_host_mode_has_no_wireguard(self):
-        self.e.target = system.HostTarget("awg0")
+    def test_demo_has_no_wireguard(self):
+        # режим хоста — с сервером WireGuard с этапа 2.2, части 3 (test_v127_wg3); демо его не показывает (этапы 3.2, 5.1)
+        self.e.target = mock.Mock(kind="demo", exists=True)
         with self.assertRaises(users.UserError) as c:
             self.sm.update_wg({"on": False})
         self.assertEqual(c.exception.msg.key, "srv.no_wg")

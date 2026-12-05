@@ -622,12 +622,12 @@ class ServerManager:
 
     # ------------------------------------------------------------ сервер WireGuard (этап 2.2; поля «Сервера» — этап 2.3)
     def wg_view(self, st: dict | None = None) -> dict:
-        """Сервер WireGuard для API: выключатель (С7), порт и подсеть из конфига на диске, работает ли вход. В режиме
-        хоста WireGuard нет до части 3 этапа — available: false."""
+        """Сервер WireGuard для API: выключатель (С7), порт и подсеть из конфига на диске, работает ли он. Режим контейнера —
+        вход awg-router-wg, режим хоста — служба на хосте (часть 3); демо — available: false."""
         from . import wginput
         st = st or self.e.store.snapshot()
         t = self.e.target
-        out = {"available": getattr(t, "kind", None) == "router", "on": self.e.wg_on(st)}
+        out = {"available": getattr(t, "kind", None) in ("router", "host"), "on": self.e.wg_on(st)}
         if not out["available"]:
             return out
         sc = wginput.read_conf()
@@ -646,7 +646,7 @@ class ServerManager:
             raise UserError(Msg("err.bad_value"))
         with self.e.lock:
             t = self.e.target
-            if getattr(t, "kind", None) != "router":
+            if getattr(t, "kind", None) not in ("router", "host"):
                 raise UserError(Msg("srv.no_wg"))
             st = self.e.store.snapshot()
             on = check_flag(body["on"]) if "on" in body else self.e.wg_on(st)
@@ -685,8 +685,27 @@ class ServerManager:
     def _wg_port_live(self, t, st: dict, hd: str, old: str, port: int) -> None:
         """Работающий вход WireGuard — на новый порт: пересоздать только его (wginput.recreate, затем проход по входу
         WireGuard — тот же порядок, что при создании: файл стража на месте, к связи до запуска). Интерфейс не поднялся за
-        RESTART_UP_SECS — прежний конфиг и прежний контейнер обратно, ошибка у поля."""
+        RESTART_UP_SECS — прежний конфиг и прежний контейнер обратно, ошибка у поля. Режим хоста — перезапуск его службы
+        (правила панели от порта не зависят), порт — в ufw, если он включён; не поднялся — прежний конфиг и перезапуск."""
         from . import wginput
+        if getattr(t, "kind", None) == "host":
+            w = server_of(t, "wg")
+            if w is None:
+                return                          # служба не работает: новый порт возьмёт её запуск (_wg_host_up)
+            try:
+                w.restart()
+            except Exception as e:  # noqa: BLE001
+                log.warning("WireGuard server on the host, port %s: %s", port, e)
+            if w.stays_up():
+                system.open_firewall_udp(w, port)
+                return
+            log.warning("WireGuard server did not come up on port %s: the previous port is back", port)
+            wginput.put_back(hd, old)
+            try:
+                w.restart()
+            except Exception as e:  # noqa: BLE001
+                log.warning("WireGuard server with the previous port: %s", e)
+            raise UserError(Msg("srv.port_failed", port=port))
         wginput.recreate()
         self.e._sync_wg_input(t, st)
         w = server_of(t, "wg")
@@ -835,7 +854,7 @@ class ServerManager:
                 # порт сервера WireGuard (этап 2.2): одна проверка в обе стороны — Docker не опубликовал бы второй раз тот же
                 # порт, и смена кончилась бы «не запустился» вместо понятной ошибки у поля (Р6)
                 from . import wginput
-                wsc = wginput.read_conf() if getattr(self.e.target, "kind", None) == "router" else None
+                wsc = wginput.read_conf() if getattr(self.e.target, "kind", None) in ("router", "host") else None
                 if wsc is not None and wsc.port == port:
                     raise UserError(Msg("srv.port_busy", port=port))
                 new_port = (sc.port, port)
@@ -856,7 +875,9 @@ class ServerManager:
                 # одна проверка на обе подсети (С8): подсеть AmneziaWG не наезжает на подсеть WireGuard — протокол клиента
                 # в маршрутизаторе определяется по подсети, а ответы ушли бы не тому серверу
                 from . import wginput
-                wg_net = getattr(self.e.target, "wg_net", None)
+                # и выключенного: его подсеть занята в его конфиге — включат, и подсети пересеклись бы
+                wg_net = getattr(self.e.target, "wg_net", None) or \
+                    (wginput.subnet() if getattr(self.e.target, "kind", None) in ("router", "host") else None)
                 if wg_net and wginput.clash(str(i.network), wg_net):
                     raise UserError(Msg("srv.subnet_wg", net=wg_net))
                 old_net = str(sc.network.network) if sc.network else None

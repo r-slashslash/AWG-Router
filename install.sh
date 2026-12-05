@@ -229,10 +229,17 @@ old_images() { # $1 the panel's folder with the downloaded version, $2 its versi
 leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was moved back, the panel runs again
   local rc=0 sid=()
   command -v docker >/dev/null 2>&1 || return 0
+  # host mode: the WireGuard server's own service on the host (1.27.0) — the older version knows nothing of it either
   docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
-    || docker container inspect awg-router-wg >/dev/null 2>&1 || [ -f "$1/data/link.json" ] || return 0
+    || docker container inspect awg-router-wg >/dev/null 2>&1 || [ -f "$1/data/link.json" ] \
+    || [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] || return 0
   old_images "$1" "${2:-}" || return 1
-  echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
+  if docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
+      || docker container inspect awg-router-wg >/dev/null 2>&1 || [ -f "$1/data/link.json" ]; then
+    echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
+  else
+    echo "Removing the WireGuard server: the older version knows nothing of it (the panel stops for it) …"
+  fi
   # From here a dropped SSH connection must not kill the installer (the same as after the last question below): the
   # panel is stopped and the routing half moved, and the older panel would never finish the move. The output goes to a
   # file, not through a pipe: a pipe to a closed terminal would end the move with it. The move runs in a session of its
@@ -706,9 +713,9 @@ retire_host_server() {
 # so an AmneziaWG installed some other way is left alone.
 remove_host_runtime() {
   grep -q "(AWG Router)" "$HOST_UNIT" 2>/dev/null || return 0
-  rm -f "$HOST_UNIT" "$HOST_BIN/awg" "$HOST_BIN/awg-quick" "$HOST_BIN/amneziawg-go"
+  rm -f "$HOST_UNIT" "$HOST_BIN/awg" "$HOST_BIN/awg-quick" "$HOST_BIN/amneziawg-go" "$HOST_BIN/wg" "$HOST_BIN/wg-quick"
   systemctl daemon-reload >/dev/null 2>&1
-  ok "Removed the AmneziaWG programs and service file the panel had installed"
+  ok "Removed the AmneziaWG and WireGuard programs and the service file the panel had installed"
 }
 
 # ------------------------------------------------------------------ uninstall
@@ -727,6 +734,15 @@ router_down() {
   # the WireGuard input first: without the router its clients have nowhere to go, and an older version knows nothing of it
   docker rm -f awg-router-wg >/dev/null 2>&1
   rm -f "$wgd"/awgr-guard-*.nft "$wgd"/awgr-guard6-*.nft 2>/dev/null
+  # host mode: its service on the host the same (without the panel's rules its clients would go out by its own NAT); its
+  # keys and clients stay in $wgd
+  local wgu="${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}"
+  if [ -f "$wgu" ]; then
+    systemctl disable --now awg-router-wg >/dev/null 2>&1
+    rm -f "$wgu"
+    systemctl daemon-reload >/dev/null 2>&1
+  fi
+  rm -f "$wgd"/awgr-hold-*.nft "$wgd"/awgr-hold6-*.nft 2>/dev/null
   docker rm -f awg-router-net >/dev/null 2>&1
   # the image tag too (without -f: an image our own container still uses only loses this name; check F, F2-07)
   docker image rm awg-router-net >/dev/null 2>&1

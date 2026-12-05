@@ -20,7 +20,8 @@
 (system.start_app_left, этап 2.2, часть 2б).
 
 Вход WireGuard (этап 2.2, С17) уходит первым — и работающий, и остановленный, без запуска: прежняя версия его не знает, а
-его ключи и клиенты остаются в папке до возврата на 1.27.0. Не убрался — отката нет.
+его ключи и клиенты остаются в папке до возврата на 1.27.0. Не убрался — отката нет. В режиме хоста (часть 3) так же —
+его служба на хосте (wginput.remove_host): выключена, остановлена (PostDown убирает её NAT и пересылку), файл службы прочь.
 """
 from __future__ import annotations
 
@@ -77,12 +78,21 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--free", action="store_true", help="the input runs as without the panel (host mode)")
     a = ap.parse_args(argv)
+    from . import wginput
+    if wginput.host_present():
+        # режим хоста (этап 2.2, часть 3): служба WireGuard на хосте — первой, как вход WireGuard в режиме контейнера: прежняя
+        # версия её не знает, и её клиенты шли бы NAT из её PostUp мимо выходов и лимитов (С17). Не убралась — отката нет
+        try:
+            for line in wginput.remove_host():
+                print(line)
+        except (system.SysError, OSError) as e:
+            print(f"The WireGuard server on the host ({system.WG_UNIT}) can't be removed: {_say(e)}. Nothing was rolled back")
+            return 1
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0
     # вход WireGuard — первым, пока ничего не тронуто (этап 2.2, С17): прежняя версия его не знает, и его клиенты шли бы
     # мимо выходов и лимитов (решение владельца 2026-12-04). Не убрался — отката нет: панель запускается снова
-    from . import wginput
     try:
         for line in wginput.remove():
             print(line)

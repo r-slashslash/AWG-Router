@@ -443,8 +443,14 @@ class RoutesMixin:
         used = {lid for p in [gp, *cps.values()] for l, _ in p["rules"] for lid in l}
         lst = {lid: self._cidrs(lid) for lid in used}
         wide = self.dom_wide(st)            # каждый раз, и без посредника: следит за галочкой и правилами (З10)
-        # iface — для файла «до панели» маршрутизатора: имя интерфейса связи подставляет его router.sh (routernet.LINK_TOKEN)
-        return nftgen.generate(t.iface if iface is None else iface, lst, [] if hold else self._up_list(st), gp, cps,
+        # iface — для файла «до панели» маршрутизатора: имя интерфейса связи подставляет его router.sh (routernet.LINK_TOKEN).
+        # Режим хоста с сервером WireGuard (этап 2.2, часть 3): клиенты — с двух интерфейсов, «видят друг друга» — у
+        # каждого своё, между ними — никогда; выключенный WireGuard — его интерфейс закрыт
+        names = system.client_ifaces(t) if iface is None else [iface]
+        c2c = self.c2c(st)
+        if len(names) > 1:
+            c2c = {n: self.c2c(st, "wg" if n == config.WG_IFACE else "awg") for n in names}
+        return nftgen.generate(names, lst, [] if hold else self._up_list(st), gp, cps,
                                sniff_port,
                                frozenset() if hold else self.sticky_nums(),
                                dom_filter=sniff_port is not None and self.dom_filter_on(st) and not wide, quic=quic,
@@ -454,7 +460,9 @@ class RoutesMixin:
                                addrs=None if hold else (getattr(self, "_addr_live", None) or {}),
                                dns_to=self.dns_redirect(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
                                docker=self.docker_block(t, st), link=self.link_info(t),
-                               c2c=self.c2c(st))
+                               c2c=c2c, closed_ifaces=system.closed_ifaces(t) if iface is None else (),
+                               # посредник слушает адрес сервера AmneziaWG: со второго интерфейса — dnat на него
+                               sniff_addr=(getattr(self, "sni_state", None) or {}).get("listen") if sniff_port else None)
 
     @staticmethod
     def c2c(st: dict, proto: str = "awg") -> bool:
@@ -846,7 +854,7 @@ class RoutesMixin:
             # На хосте all / default — это проверка обратного пути у всех его интерфейсов (её мог включить
             # администратор): мягкая проверка нужна только интерфейсу сервера и туннелям выходов (им она
             # ставится при запуске). Действует большее из all и своего значения, поэтому своего хватает.
-            kvs.append(f"net.ipv4.conf.{t.iface}.rp_filter=2")
+            kvs += [f"net.ipv4.conf.{n}.rp_filter=2" for n in system.client_ifaces(t)]
         else:
             kvs += ["net.ipv4.conf.all.rp_filter=2", "net.ipv4.conf.default.rp_filter=2"]
         for kv in kvs:
