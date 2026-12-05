@@ -285,6 +285,9 @@ class LinkFallbackTest(unittest.TestCase):
         for f in (routernet.LINK_MARK,):
             if os.path.exists(f):
                 os.unlink(f)
+            # и после теста: отметка вида связи в общей DATA_DIR — «маршрутизатор есть» для тестов, идущих следом (тесты
+            # удаления в test_v126_l2 шли путём режима контейнера и стучались в Docker)
+            self.addCleanup(lambda f=f: os.path.exists(f) and os.unlink(f))
         self.calls = []
 
     def run_fake(self, fail=()):
