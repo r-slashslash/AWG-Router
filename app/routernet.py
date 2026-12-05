@@ -569,14 +569,16 @@ def present() -> bool:
         return False                        # Docker не отвечает (или его нет): маршрутизатора не найти
 
 
-def clean_input(srv) -> None:
+def clean_input(srv, keep=()) -> None:
     """Из сети входа — всё, что панель ставила туда до 1.27.0 (правила, учёт, «фильтр по DNS», IPv6, туннели выходов, их ip
     rule). Обновление с 1.26.0: у контейнера, поставленного не панелью, сеть та же (Engine._clean_input); откат и удаление
-    — заодно, если панель 1.27.0 ещё не успела. Повторно — безвредно."""
+    — заодно, если панель 1.27.0 ещё не успела. Повторно — безвредно. keep — таблицы, которые только что поставили
+    (откат: правила «до панели» прежнего вида уже на месте прежних)."""
     from . import nftgen
     for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
                      ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6")):
-        srv.ns(["nft", "delete", "table", fam, tab], check=False)
+        if (fam, tab) not in keep:
+            srv.ns(["nft", "delete", "table", fam, tab], check=False)
     p = srv.ns(["ip", "-j", "link", "show"], check=False)
     try:
         for x in json.loads(p.stdout or "[]"):
@@ -721,8 +723,12 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     own = bool(srv is not None and srv.guard_capable())
     d = input_dir(name) if name else None
     if srv is not None:
-        clean_input(srv)
         if hold:
+            # правила «до панели» — раньше уборки прежних таблиц: они заменяют таблицу панели одной транзакцией (delete и
+            # новая — вместе), окна «без правил» нет. Уборка первой оставляла вход на миг без всяких правил: под стражем
+            # это не видно (клиенты всё равно идут в маршрутизатор), а вход без стража — новая панель после обновления с
+            # 1.26.0 не запустилась, во входе ещё правила прежней — на эти миллисекунды пускал клиентов своим NAT мимо
+            # выходов (стенд исправлений Ф, Ф2-07: 27 пакетов к сайту за «Блокировать»)
             from .engine.common import RUN_DIR
             os.makedirs(RUN_DIR, exist_ok=True)
             for text, fn in ((hold[0], "leave-hold.nft"), (hold[1], "leave-hold6.nft")):
@@ -730,7 +736,10 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
                 with open(path, "w") as f:
                     f.write(text)
                 srv.ns(["nft", "-f", path], check=fn == "leave-hold.nft", timeout=60)
+            clean_input(srv, keep=(("ip", config.NFT_TABLE), ("ip6", "awgr6")))
             done.append(f"the panel's rules «before the panel» are back in {name}")
+        else:
+            clean_input(srv)
         guard_off(srv)
         flush_clients(srv)
         done.append(f"the guard of {name} is off")
