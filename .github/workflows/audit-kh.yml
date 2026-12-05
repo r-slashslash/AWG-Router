@@ -53,14 +53,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # исправления Х (2026-12-06): Х1-07 — ворота отката без срока; Х1-03 — обрыв SSH; Х1-04 — «Напрямую» без подмены
           - {id: stopcut-s1-app-noboot, chain: stopcut, mode: app, cut: s1, noboot: 1}
           - {id: stopcut-s1-app-noboot-b, chain: stopcut, mode: app, cut: s1, noboot: 1}
           - {id: stopcut-s1-own-noboot, chain: stopcut, mode: own, cut: s1, noboot: 1}
+          - {id: stopcut-s1-app-mod, chain: stopcut, mode: app, cut: s1, noboot: 1, cuthow: mod}
+          - {id: stopcut-s1-own-mod, chain: stopcut, mode: own, cut: s1, noboot: 1, cuthow: mod}
+          - {id: hupun-app, chain: hupun, mode: app}
+          - {id: hupun-own, chain: hupun, mode: own}
+          - {id: hupx-app, chain: hupx, mode: app}
+          - {id: hupbad-app, chain: hupbad, mode: app}
+          - {id: rbw-own, chain: rbw, mode: own}
+          - {id: rbw-own-d27, chain: rbw, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: rbw-app, chain: rbw, mode: app}
+          - {id: badpanel-own-d27, chain: badpanel, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: up-own-d27, chain: up, mode: own, os: ubuntu-22.04, docker: "27.5"}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 110
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} NOBOOT=${{ matrix.noboot }} C2R=${{ matrix.c2r }} F2_LOGS=/root/kh PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} PANELG_REF=${{ needs.images.outputs.panelg }} bash audit/kh/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} C2R=${{ matrix.c2r }} F2_LOGS=/root/kh PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} PANELG_REF=${{ needs.images.outputs.panelg }} bash audit/kh/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version

@@ -1,5 +1,5 @@
 """Обрыв установщика на шаге (стенд Ф2; проверка Х — шаг o:<модуль>: запущен контейнер compose run с этим модулем). Ждёт условие шага, опрашивая Docker (сокет) и сеть входа раз в ~0,02 с, и
-обрывает: kill — как пропало питание (группа процессов установщика, `docker compose`, процессы `python3 -m app.*`
+обрывает: mod — только контейнер compose run (перенос умер, установщик жив); kill — как пропало питание (группа процессов установщика, `docker compose`, процессы `python3 -m app.*`
 контейнеров compose run и сами эти контейнеры — kill -9), ssh — kill -9 клиента ssh (сессия оборвана).
     cut.py <шаг> <kill|ssh> <PID группы или клиента ssh> <журнал установщика> <секунд ждать>
 Шаги: r1 панель остановлена (откат); r2 во входе уже правила «до панели» и ещё страж; r3 стража нет, маршрутизатор
@@ -147,6 +147,11 @@ if ACTION == "ssh":
     os.kill(PID, signal.SIGKILL)
 elif ACTION == "int":
     os.killpg(PID, signal.SIGINT)  # Ctrl+C в терминале установщика: SIGINT всей группе переднего плана
+elif ACTION == "mod":
+    # исправления Х (Х1-07): умер только перенос (нехватка памяти), установщик жив — он запустит панель 1.27.0 снова
+    for cid in subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.oneoff=True"],
+                              capture_output=True, text=True).stdout.split():
+        subprocess.run(["docker", "kill", cid], capture_output=True)
 else:
     try:
         os.killpg(PID, signal.SIGKILL)
