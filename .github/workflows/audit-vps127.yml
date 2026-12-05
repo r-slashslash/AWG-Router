@@ -167,8 +167,16 @@ jobs:
         run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
       - name: Client, dead exit, Russia, DNS on the server, probes
         run: $V prep
+      - name: Memory and CPU of 1.26.0
+        run: $V bench 1.26.0
       - name: The move (update 1.26.0 to the branch)
         run: $V scn move-up move
+      - name: Memory and CPU of the branch
+        if: always()
+        run: $V bench 1.27.0
+      - name: The server's engine seen by the panel
+        if: always()
+        run: $V engine-is kernel
       - name: Reboot in 25 s
         run: $V reboot
       - name: Clean up if it failed
@@ -193,6 +201,9 @@ jobs:
             | tar -xz --strip-components=1 -C e2e-src
       - name: After the reboot
         run: $V post
+      - name: The server's engine seen by the panel
+        if: always()
+        run: $V engine-is kernel
       - name: Restart button (through the gate)
         if: always()
         run: $V scn button new

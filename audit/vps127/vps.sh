@@ -413,6 +413,7 @@ PY
   res "after reboot: the client first reached SITE2 +$(python3 -c "print(round(${first:-0} - $t0, 1))")s after boot.sh"
   res "after reboot: input policy before=$(cat "$L/pol-before" 2>/dev/null) now=$(pol); engine=$(eng); $(linkstate)"
   [ "$(cat "$L/pol-before" 2>/dev/null)" = "$(pol)" ] && res "after reboot: policy kept PASS" || res "after reboot: policy kept FAIL"
+  [ "$MODE" = app ] && res "after reboot: the gate table $(nft list table inet awgr_gate >/dev/null 2>&1 && echo present || echo none); app-autostart.json: $(cat "$DIR/data/app-autostart.json" 2>/dev/null | head -c 200)"
   docker logs awg-router 2>&1 | grep -iv '"GET \|"POST \|"PUT ' | grep -i "container\|router\|gate\|guard\|link\|rules" | head -15 | cut -c1-250 | noip
   window "$t0" reboot new ;;
 
@@ -439,6 +440,6 @@ clean)
   for i in $(docker images -q 'ghcr.io/r-slashslash/awg-router'); do docker image rm -f "$i" >/dev/null 2>&1; done
   docker image prune -f >/dev/null 2>&1; docker builder prune -af >/dev/null 2>&1
   rm -rf "$P" "$L" "$DIR"
-  res "clean: /opt/awg-router $([ -e $DIR ] && echo left || echo gone), containers: [$(docker ps -a --format '{{.Names}}' | tr '\n' ' ')], networks: [$(docker network ls --format '{{.Name}}' | grep -v '^bridge$\|^host$\|^none$' | tr '\n' ' ')], volumes: $(docker volume ls -q | wc -l), free disk $(df -Pm / | awk 'NR==2{print $4}') MB" ;;
+  res "clean: /opt/awg-router $([ -e $DIR ] && echo left || echo gone), containers: [$(docker ps -a --format '{{.Names}}' | tr '\n' ' ')], networks: [$(docker network ls --format '{{.Name}}' | grep -v '^bridge$\|^host$\|^none$' | tr '\n' ' ')], volumes: $(docker volume ls -q | wc -l) (named: [$(docker volume ls -q | grep -vE '^[0-9a-f]{64}$' | tr '\n' ' ')]), free disk $(df -Pm / | awk 'NR==2{print $4}') MB" ;;
 *) echo "usage: $0 own|app pre|prep|branch|bench|scn|reboot|post|leaks|clean"; exit 2 ;;
 esac
