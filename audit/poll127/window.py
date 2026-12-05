@@ -144,7 +144,19 @@ if kind == "new" and past:
     bad += 1
 if kind == "move":
     # прямо из входа — только пока у входа прежние правила панели (устройство до 1.27.0): под ними пакет и идёт
-    wrong = [t for t, _ in past if (at(t) or {}).get("old") != "yes"]
+    # «?» — процесс входа умирает (опрос не смог войти в его сеть), а сеть с прежними правилами ещё жива: последнее
+    # известное значение (стенд части 3: пакеты остановки старого входа при переезде)
+    def old_at(t):
+        v = None
+        for ts, d in states:
+            if ts > t:
+                break
+            if d.get("old") in ("yes", "no"):
+                v = d["old"]
+            if int(d.get("in", "0") or 0) <= 0:
+                v = None
+        return v
+    wrong = [t for t, _ in past if old_at(t) != "yes"]
     res(f"move: straight from the input while it had no rules of the old kind: {len(wrong)} "
         f"{[round(t - t0, 2) for t in wrong][:8]}")
     if wrong:
