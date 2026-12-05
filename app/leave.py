@@ -16,6 +16,9 @@
 панель, а не идут своим NAT), поставленный не панелью — откат не начинается (его прежняя версия не запустила бы тоже,
 а панель была бы уже остановлена). --free (и удаление, app.uninstall) остановленный вход не запускает: только отключает
 от связи и убирает файлы стража.
+
+Вход WireGuard (этап 2.2, С17) уходит первым — и работающий, и остановленный, без запуска: прежняя версия его не знает, а
+его ключи и клиенты остаются в папке до возврата на 1.27.0. Не убрался — отката нет.
 """
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ import sys
 import time
 import urllib.parse
 
-from . import routernet, system, uitext
+from . import config, routernet, system, uitext
 from .i18n import msg_of
 
 START_SECS = 20                 # сколько ждать, что запущенный откатом вход заработал
@@ -75,6 +78,17 @@ def main(argv=None) -> int:
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0
+    # вход WireGuard — первым, пока ничего не тронуто (этап 2.2, С17): прежняя версия его не знает, и его клиенты шли бы
+    # мимо выходов и лимитов (решение владельца 2026-12-04). Не убрался — отката нет: панель запускается снова
+    from . import wginput
+    try:
+        for line in wginput.remove():
+            print(line)
+    except (system.SysError, OSError) as e:
+        if not a.free:
+            print(f"The WireGuard server ({config.WG_NAME}) can't be removed: {_say(e)}. Nothing was rolled back")
+            return 1
+        print(f"The WireGuard server ({config.WG_NAME}) can't be removed: {_say(e)}")
     # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь); и остановленный
     name = system.find_amnezia_any()
     srv = None
@@ -114,7 +128,7 @@ def main(argv=None) -> int:
                 # панели» его клиенты ждут прежнюю панель, а не идут своим NAT мимо выходов
                 hold = (closed_ruleset("awg0"), v6_ruleset("awg0"))
                 print(f"AmneziaWG container {name}: closed until the panel — the clients wait for it")
-    for line in routernet.dismantle(name, srv, hold):
+    for line in routernet.dismantle(name, srv, hold, wg_strict=not a.free):
         print(line)
     return 0
 

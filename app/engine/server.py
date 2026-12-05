@@ -339,19 +339,26 @@ class ServerMixin:
         """Вход WireGuard (этап 2.2, С21): его создаёт и ведёт панель — только когда маршрутизатор работает (этот проход
         его нашёл). Конфиг и файл стража — до контейнера, контейнер — к связи до запуска (wginput.ensure). Цель прохода
         получает работающий вход (t.wg) и подсеть его клиентов из конфига на диске (t.wg_net): подсеть знает и тогда,
-        когда контейнер как раз перезапускается, — правила маршрутизатора от этого не пересобираются. Выключатель
-        WireGuard («выключен» — контейнер остановлен) — часть 2 этапа; пока выключенный не создаётся. В режиме хоста
-        WireGuard нет до части 3 этапа."""
+        когда контейнер как раз перезапускается, — правила маршрутизатора от этого не пересобираются. Выключатель (С7):
+        выключен — контейнер остановлен и без автозапуска (wginput.stop; кто-то запустил его руками — следующий проход
+        остановит снова, а до того его подсети нет в правилах маршрутизатора — ничего не проходит), присмотр «интерфейс
+        пропал» его не трогает. В режиме хоста WireGuard нет до части 3 этапа."""
         if config.DRY_RUN or getattr(t, "kind", None) != "router":
             return
-        from .. import users, wginput
-        wg = (st.get("settings") or {}).get("wg") or {}
-        try:
-            on = users.check_flag(wg.get("on", True))
-        except Exception:  # noqa: BLE001
-            on = True
-        if not on:
+        from .. import wginput
+        if not self.wg_on(st):
             t.wg, t.wg_net = None, None
+            self._wg_down = None
+            try:
+                if wginput.stop():
+                    log.info("WireGuard input: off — %s is stopped and doesn't start by itself", config.WG_NAME)
+                    self.event("info", Msg("ev.wg_off"))
+                self._wg_fail = None
+            except Exception as e:  # noqa: BLE001 — остановить не вышло: его подсети и так нет в правилах маршрутизатора
+                if getattr(self, "_wg_fail", None) != str(e):
+                    self._wg_fail = str(e)
+                    log.warning("WireGuard input: can't stop it: %s", e)
+                    self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
             return
         try:
             srv, net, done = wginput.ensure(t.link, t.client_net(), lambda n: self._wg_guard_file(t, st, n),
@@ -365,10 +372,49 @@ class ServerMixin:
                 self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
         else:
             self._wg_fail = None
+        if "autostart" in done:
+            self.event("info", Msg("ev.wg_on"))         # был выключен — снова работает и поднимается сам (С7)
         if "created" in done:
             self.event("info", Msg("ev.wg_created", port=(wginput.read_conf() or awgserver.ServerConf()).port,
                                    net=net or "?"))
         t.wg, t.wg_net = srv, net
+        if srv is not None:
+            self._watch_wg(srv)
+
+    @staticmethod
+    def wg_on(st: dict) -> bool:
+        """Выключатель WireGuard (`settings.wg.on`, С7): нет записи — включён (новые и обновившиеся, решение владельца
+        2026-12-04); непонятное значение — тоже включён (как у «Клиенты видят друг друга»: ошибка не должна молча
+        закрывать VPN)."""
+        from .. import users
+        wg = (st.get("settings") or {}).get("wg") or {}
+        try:
+            return users.check_flag(wg.get("on", True))
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _watch_wg(self, srv: system.Target) -> None:
+        """«Интерфейс пропал» у входа WireGuard — как у сервера AmneziaWG (_watch_server): контейнер работает, а awgw0 нет
+        (ядро завершило amneziawg-go при нехватке памяти, его убили руками) — клиенты WireGuard без связи, а Docker его не
+        перезапустит: процесс контейнера жив. Не сразу (SERVER_GRACE: при запуске интерфейс поднимается не мгновенно), дальше
+        с растущими паузами (SERVER_PAUSES); перезапуск — start.sh ставит стража раньше сервера, ворота не нужны. Свои
+        отметки — у сервера AmneziaWG свои: пропажа одного не сбивает паузы другого."""
+        now = time.time()
+        if srv.is_up():
+            self._wg_down, self._wg_tries, self._wg_next = None, 0, 0.0
+            return
+        if getattr(self, "_wg_down", None) is None:
+            self._wg_down, self._wg_tries, self._wg_next = now, 0, 0.0
+        if now - self._wg_down < SERVER_GRACE or now < self._wg_next:
+            return
+        self._wg_tries += 1
+        self._wg_next = now + SERVER_PAUSES[min(self._wg_tries, len(SERVER_PAUSES)) - 1]
+        self.event("warn", Msg("ev.wg_iface_gone", iface=srv.iface))
+        try:
+            srv.restart()
+        except Exception as e:  # noqa: BLE001
+            self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+        self.wake.set()             # пара veth и страж нового контейнера — следующим проходом, сразу
 
     def _wg_guard_file(self, t: system.Target, st: dict, net: str) -> str:
         """Файл стража входа WireGuard до его первого запуска (дальше его пишет _guard_input каждым изменением)."""

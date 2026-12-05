@@ -228,7 +228,7 @@ class LeaveStoppedTest(unittest.TestCase):
                 es.enter_context(p)
             es.enter_context(mock.patch.object(routernet, "present", return_value=True))
             dis = es.enter_context(mock.patch.object(routernet, "dismantle",
-                                                     side_effect=lambda *a: self.d.log.append(("dismantle",) + a) or []))
+                                                     side_effect=lambda *a, **k: self.d.log.append(("dismantle",) + a) or []))
             es.enter_context(mock.patch("app.store.Store", return_value=store))
             es.enter_context(mock.patch("app.engine.Engine", return_value=eng))
             es.enter_context(mock.patch.object(leave, "START_SECS", 0.5))

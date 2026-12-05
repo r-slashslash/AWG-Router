@@ -104,6 +104,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._runtime_checked = False
         self._masking_checked = None     # Target.key, на котором уже проверен старый I1
         self._srv_down: float | None = None   # с какого момента нет интерфейса сервера (_watch_server)
+        self._wg_down: float | None = None    # то же у входа WireGuard (_watch_wg; этап 2.2)
+        self._wg_tries, self._wg_next = 0, 0.0
         self.server_restart_at: float | None = None   # перезапуск сервера (кнопка, автоперезапуск): до его интерфейса
         self._quic_nft: bool | None = None       # ядро принимает очередь QUIC (None — ещё не пробовали)
         # учёт трафика по правилам (1.24.0): ядро цели умеет метки соединений (None — ещё не пробовали, _probe_labels);

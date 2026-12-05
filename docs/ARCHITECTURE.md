@@ -304,7 +304,7 @@ whose change needs new client configs say so in orange under the field.
 | `static/share.html`, `static/share.js` | The client's personal page (`/s/…`, no sign-in): config, QR code, traffic and term |
 | `hostnet.py` | The host's addresses, CPU and memory without outside requests (`/proc`; the panel runs in the host's network) |
 | `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host, removing the panel's routing (in container mode — the router, its link and the input's guard) |
-| `wginput.py` | The plain WireGuard input (container mode, 1.27.0): its subnet (the first free /24 after AmneziaWG's) and random port, its config and guard file, the container `awg-router-wg` made, joined to the link and started; made again on a new port or image |
+| `wginput.py` | The plain WireGuard input (container mode, 1.27.0): its subnet (the first free /24 after AmneziaWG's) and random port, its config and guard file, the container `awg-router-wg` made, joined to the link and started; made again on a new port or image; the switch (stopped, no autostart), the port check and change, and its removal on a rollback, uninstall or a move to host mode |
 | `linkup.py`, `leave.py` | Run by the installer (container mode, 1.27.0): the link network and the router container, our own AmneziaWG container joined to the link with its guard file before its first start; going back below 1.27.0 or to host mode — everything back into the AmneziaWG container (`routernet.dismantle`) |
 
 ## Tests

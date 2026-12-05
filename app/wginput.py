@@ -155,6 +155,42 @@ def udp_ports_in_use(paths=("/proc/net/udp", "/proc/net/udp6")) -> set[int]:
     return out
 
 
+def port_problem(port, current: int | None = None, used: set[int] | None = None, others=()) -> Msg | None:
+    """Порт, вписанный для сервера WireGuard (С9, Р6): число 1–65535, не порт DNS и STUN (system.AWG_RESERVED), не порт
+    сервера другого протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний
+    current — не «занят»). → сообщение для ошибки у поля или None. Одна проверка: её же возьмёт этап 2.3 для полей «Сервера»."""
+    if isinstance(port, bool) or not (isinstance(port, int) or (isinstance(port, str) and port.strip().isascii()
+                                                                and port.strip().isdigit())):
+        return Msg("srv.bad_port")
+    port = int(port)
+    if not 1 <= port <= 65535:
+        return Msg("srv.bad_port")
+    if port == current:
+        return None
+    if port in system.AWG_RESERVED:
+        return Msg("srv.port_dns", port=port)
+    used = udp_ports_in_use() if used is None else used
+    if port in {int(p) for p in others if p} or port in used:
+        return Msg("srv.port_busy", port=port)
+    return None
+
+
+def set_port(hd: str, port: int) -> str:
+    """Новый порт — в конфиг сервера WireGuard на диске (ключ, подсеть и клиенты те же). → прежний текст конфига (вернуть,
+    если вход на новом порту не поднялся)."""
+    path = _panel(hd, f"{config.WG_IFACE}.conf")
+    with open(path) as f:
+        old = f.read()
+    sc = awgserver.parse(old)
+    sc.set("ListenPort", str(int(port)))
+    _write(path, sc.render(), 0o600)
+    return old
+
+
+def put_back(hd: str, text: str) -> None:
+    _write(_panel(hd, f"{config.WG_IFACE}.conf"), text, 0o600)
+
+
 def pick_port(avoid=(), used: set[int] | None = None) -> int:
     """Случайный свободный порт 1000–9999 с исключениями порта AmneziaWG (system.AWG_AVOID, AWG_RESERVED), не порт
     AmneziaWG и панели (avoid), не занятый на хосте ни программой, ни опубликованным портом Docker."""
@@ -223,6 +259,62 @@ def _published(info: dict) -> list[int]:
     return system._udp_ports(info)
 
 
+def dir_of(info: dict) -> str | None:
+    """Папка сервера WireGuard по `docker inspect` его контейнера (bind с config.WG_DIR) — путь на хосте."""
+    for m in (info or {}).get("Mounts") or []:
+        if m.get("Destination") == config.WG_DIR and m.get("Type") == "bind" and m.get("Source"):
+            return m["Source"].rstrip("/") or None
+    return None
+
+
+def remove() -> list[str]:
+    """Вход WireGuard прочь целиком (этап 2.2, С17, С21): откат ниже 1.27.0, удаление панели, переход в режим хоста —
+    routernet.dismantle и app.leave. Прежняя версия WireGuard не знает: оставленный вход с опубликованным портом жил бы
+    рядом с ней, а без маршрутизатора его клиентам некуда идти. Работающий и **остановленный** (inspect по имени находит
+    оба — урок проверки Ф «остановленный — тоже»): с контейнером уходят его сеть, конец пары veth и страж. Файлы стража из
+    его папки — прочь (вернётся 1.27.0 — панель напишет их заново до запуска). Ключ, порт, подсеть и клиенты остаются в
+    папке: снова вперёд — тот же сервер, те же конфиги (С17). Ошибка Docker — исключение: решает тот, кто зовёт.
+    → что сделано, строками для установщика."""
+    info = _inspect()
+    if not info:
+        return []
+    d = dir_of(info)
+    if not d:
+        try:
+            d = host_dir()
+        except Exception:  # noqa: BLE001
+            d = None
+    system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.WG_NAME)}?force=1", timeout=60)
+    done = [f"the WireGuard input {config.WG_NAME} is removed" + (f" (its keys and clients stay in {d})" if d else "")]
+    if d:
+        for n in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
+            try:
+                os.unlink(_panel(d, n.format(iface=config.WG_IFACE)))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.warning("WireGuard input: %s: %s", n, e)
+    return done
+
+
+def stop() -> bool:
+    """Выключатель WireGuard (С7, Р3): «выключен» — контейнер входа остановлен и без автозапуска, порт закрыт; ключ, порт,
+    подсеть и клиенты — в папке, включили — тот же сервер. Сначала автозапуск «no», потом остановка: перезагрузка между
+    ними не поднимет его снова. Нет контейнера — ничего. → изменилось ли что-то."""
+    info = _inspect()
+    if not info:
+        return False
+    q = urllib.parse.quote(config.WG_NAME)
+    changed = False
+    if ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") != "no":
+        system.docker_api("POST", f"/containers/{q}/update", body={"RestartPolicy": {"Name": "no"}}, timeout=30)
+        changed = True
+    if (info.get("State") or {}).get("Running"):
+        system.docker_api("POST", f"/containers/{q}/stop?t=5", timeout=40)
+        changed = True
+    return changed
+
+
 def recreate(name: str | None = None) -> None:
     """Пересоздать вход WireGuard (смена порта; новый образ): прежний прочь, следующий проход создаст его заново с тем же
     конфигом — клиенты WireGuard переподключаются, AmneziaWG и выходы этого не замечают (С9)."""
@@ -276,6 +368,10 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
         # стража. Пара veth (запасной способ) — ниже, когда контейнер работает; до тех пор страж закрыт
         routernet.connect(config.WG_NAME, lay["wg"], info)
     st = info.get("State") or {}
+    if ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") == "no":
+        # был выключен (stop): включили — снова сам поднимается после перезагрузки и перезапуска Docker (С7)
+        system.docker_api("POST", f"/containers/{q}/update", body={"RestartPolicy": {"Name": "always"}}, timeout=30)
+        done.append("autostart")
     if not st.get("Running"):
         system.docker_api("POST", f"/containers/{q}/start", timeout=60)
         info = _inspect()

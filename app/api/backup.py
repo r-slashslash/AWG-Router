@@ -334,6 +334,11 @@ def _clean_backup_state(new: dict) -> dict:
     # «Клиенты видят друг друга» (1.27.0, проверка Ф, Ф1-04): копия до 1.27.0 этого поля не знает — там видели
     v = soft(lambda: users.check_flag(s.get("client_to_client", True)), None)
     out["client_to_client"] = True if v is None else v
+    # выключатель сервера WireGuard (1.27.0, этап 2.2, С7): выключенный в копии — выключен и после восстановления; нет поля
+    # или неверное — включён (как у новых и обновившихся). Остальные его настройки — этап 2.3
+    w = s.get("wg") if isinstance(s.get("wg"), dict) else {}
+    if (v := soft(lambda: users.check_flag(w["on"]), None) if "on" in w else None) is not None:
+        out["wg"] = {"on": v}
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):
         out["panel_dns_enc"] = v
     if out.get("panel_dns") and "panel_dns_enc" not in out:

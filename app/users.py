@@ -617,7 +617,89 @@ class ServerManager:
             "client_keepalive": s.get("client_keepalive") or "",
             "keepalive_auto": awgserver.default_keepalive(params),
             "server_pub": self.server_pub(sc),
+            "wg": self.wg_view(st),                     # сервер WireGuard (этап 2.2; его поля на «Сервере» — этап 2.3)
         }
+
+    # ------------------------------------------------------------ сервер WireGuard (этап 2.2; поля «Сервера» — этап 2.3)
+    def wg_view(self, st: dict | None = None) -> dict:
+        """Сервер WireGuard для API: выключатель (С7), порт и подсеть из конфига на диске, работает ли вход. В режиме
+        хоста WireGuard нет до части 3 этапа — available: false."""
+        from . import wginput
+        st = st or self.e.store.snapshot()
+        t = self.e.target
+        out = {"available": getattr(t, "kind", None) == "router", "on": self.e.wg_on(st)}
+        if not out["available"]:
+            return out
+        sc = wginput.read_conf()
+        w = server_of(t, "wg")
+        out.update({"port": sc.port if sc else None, "address": str(sc.network.network) if sc else "",
+                    "running": w is not None})
+        return out
+
+    def update_wg(self, body) -> dict:
+        """Сервер WireGuard через API (`PUT /api/server` с `wg`): выключатель (С7: выключен — контейнер входа остановлен и
+        без автозапуска) и порт (С9: занят — ошибка у поля, Р6; пересоздаётся только вход WireGuard — клиенты AmneziaWG и
+        выходы этого не замечают; не поднялся на новом — прежний порт обратно, как у AmneziaWG). Выключенному порт
+        меняется только в конфиге: включат — уже на нём. → {"wg": …, "configs": новые конфиги клиентам WireGuard нужны}."""
+        from . import wginput
+        if not isinstance(body, dict):
+            raise UserError(Msg("err.bad_value"))
+        with self.e.lock:
+            t = self.e.target
+            if getattr(t, "kind", None) != "router":
+                raise UserError(Msg("srv.no_wg"))
+            st = self.e.store.snapshot()
+            on = check_flag(body["on"]) if "on" in body else self.e.wg_on(st)
+            configs = False
+            if "port" in body:
+                hd = wginput.host_dir()
+                sc = wginput.read_conf(hd) if hd else None
+                if sc is None:
+                    raise UserError(Msg("srv.no_wg"))
+                try:
+                    awg_port = awgserver.parse(server_of(t).read_file(server_of(t).conf_path) or "").port
+                except Exception:  # noqa: BLE001
+                    awg_port = None
+                bad = wginput.port_problem(body["port"], sc.port, others=[awg_port])
+                if bad:
+                    raise UserError(bad)
+                port = int(body["port"])
+                if port != sc.port:
+                    old = wginput.set_port(hd, port)
+                    configs = True
+                    if self.e.wg_on(st):
+                        self._wg_port_live(t, st, hd, old, port)
+                    self.e.event("warn", Msg("ev.wg_port", port=port))
+            if "on" in body and on != self.e.wg_on(st):
+                def apply(s):
+                    s["settings"].setdefault("wg", {})
+                    if not isinstance(s["settings"]["wg"], dict):
+                        s["settings"]["wg"] = {}
+                    s["settings"]["wg"]["on"] = on
+                self.e.store.mutate(apply)
+                st = self.e.store.snapshot()
+                self.e._sync_wg_input(t, st)        # сразу: выключили — вход остановлен до ответа
+            self.e.trigger()
+            return {"wg": self.wg_view(self.e.store.snapshot()), "configs": configs}
+
+    def _wg_port_live(self, t, st: dict, hd: str, old: str, port: int) -> None:
+        """Работающий вход WireGuard — на новый порт: пересоздать только его (wginput.recreate, затем проход по входу
+        WireGuard — тот же порядок, что при создании: файл стража на месте, к связи до запуска). Интерфейс не поднялся за
+        RESTART_UP_SECS — прежний конфиг и прежний контейнер обратно, ошибка у поля."""
+        from . import wginput
+        wginput.recreate()
+        self.e._sync_wg_input(t, st)
+        w = server_of(t, "wg")
+        if w is not None and w.stays_up():
+            return
+        log.warning("WireGuard input did not come up on port %s: the previous port is back", port)
+        wginput.put_back(hd, old)
+        try:
+            wginput.recreate()
+            self.e._sync_wg_input(t, st)
+        except Exception as e:  # noqa: BLE001
+            log.warning("WireGuard input with the previous port: %s", e)
+        raise UserError(Msg("srv.port_failed", port=port))
 
     @staticmethod
     def _same_subnet(value, sc: awgserver.ServerConf) -> bool:
@@ -750,6 +832,12 @@ class ServerManager:
                     raise UserError(Msg("srv.bad_port")) from None
                 if port in system.AWG_RESERVED:
                     raise UserError(Msg("srv.port_dns", port=port))
+                # порт сервера WireGuard (этап 2.2): одна проверка в обе стороны — Docker не опубликовал бы второй раз тот же
+                # порт, и смена кончилась бы «не запустился» вместо понятной ошибки у поля (Р6)
+                from . import wginput
+                wsc = wginput.read_conf() if getattr(self.e.target, "kind", None) == "router" else None
+                if wsc is not None and wsc.port == port:
+                    raise UserError(Msg("srv.port_busy", port=port))
                 new_port = (sc.port, port)
                 sc.set("ListenPort", str(port))
                 restart = True

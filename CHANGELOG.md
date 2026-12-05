@@ -35,9 +35,15 @@ important first.
   guard is gone it stays closed rather than going its own way. Where the kernel can't make the internal network (OpenVZ,
   some LXC), the panel joins it too: the router gets a bridge and every server's container its own link to it (a server
   that already used the older single link reconnects its clients once). A changed port or a new image makes only this
-  container again — AmneziaWG clients don't notice. For now its clients are added through the API (`POST /api/users` with
-  `"proto": "wg"`); the switch, the settings and the windows in the panel come with the next stages, and so does host
-  mode.
+  container again — AmneziaWG clients don't notice. When its interface is gone (the kernel stopped the server's process
+  when memory ran out) the panel restarts that container, as it does with AmneziaWG. It can be switched off (its container
+  stops and no longer starts by itself, its port is closed; its keys and clients stay) and its port changed — for now
+  through the API (`PUT /api/server` with `"wg": {"on": …, "port": …}`; a port that is taken is refused at the field); a
+  backup keeps the switch. A rollback to an earlier release removes this server's container (the earlier release knows
+  nothing of it; its keys and clients stay in `awg-server/wg` for a return to 1.27.0), and so does `awg-router uninstall`
+  (which asks about it together with the AmneziaWG server). For now its clients are added through the API
+  (`POST /api/users` with `"proto": "wg"`); the settings and the windows in the panel come with the next stages, and so does
+  host mode.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
   the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
   between two of your devices): off on a new install, on after an update — as before. In container mode the router

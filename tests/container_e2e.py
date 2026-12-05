@@ -29,7 +29,7 @@ import time
 # нет (Л0.01) — тест смены порта шёл бы мимо неё
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, nftgen, system, wginput  # noqa: E402
+from app import awgconf, awgserver, nftgen, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.store import Store  # noqa: E402
 
@@ -736,22 +736,33 @@ def router_mode(results, sc_priv) -> None:
                             (detail, got, n, left[-300:])))
 
         if wg["on"]:
-            # С9: новый порт WireGuard (смена порта из панели — часть 2: конфиг с новым ListenPort) — пересоздаётся только
-            # вход WireGuard; клиенты AmneziaWG не замечают ничего
+            # С9, Р6: смена порта WireGuard из панели (users.update_wg — то, что зовёт PUT /api/server с «wg»). Занятый порт
+            # (порт AmneziaWG) — ошибка у поля, вход не тронут; свободный — пересоздаётся только вход WireGuard, клиенты
+            # AmneziaWG не замечают ничего
             wid = (system.docker_get(f"/containers/{config.WG_NAME}/json") or {}).get("Id")
+            try:
+                eng.srv.update_wg({"port": R_PORT})
+                busy = None
+            except users.UserError as e:
+                busy = e.msg.key
+            wi = system.docker_get(f"/containers/{config.WG_NAME}/json") or {}
+            results.append(("2.2, Р6: занятый порт WireGuard (порт AmneziaWG) — ошибка у поля, вход не пересоздан",
+                            busy == "srv.port_busy" and wi.get("Id") == wid, (busy, wid, wi.get("Id"))))
             sc = wginput.read_conf()
             newp = wginput.pick_port(avoid=[R_PORT, sc.port, config.PANEL_PORT])
-            sc.set("ListenPort", str(newp))
-            with open(os.path.join(wg_dir, "awgw0.conf"), "w") as f:
-                f.write(sc.render())
             reset_counts()
             wreset()
             aw = Watch()
+            try:
+                res = eng.srv.update_wg({"port": newp})
+            except users.UserError as e:
+                res = {"error": e.msg.key}
             passes()
             ok, fail = aw.done()
             wi = system.docker_get(f"/containers/{config.WG_NAME}/json") or {}
-            results.append(("2.2, С9: новый порт — пересоздан только вход WireGuard (новый контейнер, новый порт)",
-                            wi.get("Id") != wid and newp in system._udp_ports(wi), (wid, wi.get("Id"), newp)))
+            results.append(("2.2, С9: новый порт из панели — пересоздан только вход WireGuard (новый контейнер, новый порт)",
+                            wi.get("Id") != wid and newp in system._udp_ports(wi) and res.get("configs") is True,
+                            (wid, wi.get("Id"), newp, res)))
             results.append(("2.2, С9: смену порта WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0,
                             (ok, fail)))
             wpub = re.search(r"^PublicKey\s*=\s*(\S+)", wconf, re.M).group(1)
@@ -761,6 +772,66 @@ def router_mode(results, sc_priv) -> None:
             n, wn = counts(), wleaks()
             results.append(("2.2, С9: клиент WireGuard на новом порту работает, мимо — 0",
                             got.startswith("SITE") and n[0] == 0 and wn == 0, (got, n, wn)))
+
+            # «интерфейс пропал» у входа WireGuard (как у AmneziaWG): контейнер работает, а awgw0 нет — панель перезапускает
+            # вход после SERVER_GRACE (здесь 2 с); клиент WireGuard снова работает, клиенты AmneziaWG не замечают ничего
+            from app.engine import server as eserver
+            grace, eserver.SERVER_GRACE = eserver.SERVER_GRACE, 2
+            try:
+                wpid = pid_of(config.WG_NAME)
+                reset_counts()
+                wreset()
+                aw = Watch()
+                in_ns(config.WG_NAME, "ip", "link", "del", "awgw0")
+                lost = visit(WCLI_NS)
+                passes(1)
+                time.sleep(3)
+                passes()
+                got = wait_site(60, WCLI_NS)
+                ok, fail = aw.done()
+                n, wn = counts(), wleaks()
+                results.append(("2.2: интерфейс WireGuard пропал — панель перезапустила вход, его клиент снова работает, "
+                                "мимо — 0", not lost.startswith("SITE") and pid_of(config.WG_NAME) not in (None, wpid)
+                                and got.startswith("SITE") and n[0] == 0 and wn == 0, (lost, wpid, got, n, wn)))
+                results.append(("2.2: пропажу интерфейса WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0,
+                                (ok, fail)))
+            finally:
+                eserver.SERVER_GRACE = grace
+
+            # С7: выключатель. Выключен — контейнер входа остановлен и без автозапуска, его клиенты не проходят никуда;
+            # проход панели его не запускает, а запущенный руками останавливает снова (и пока он работал — его подсети нет в
+            # правилах маршрутизатора); клиенты AmneziaWG не замечают ничего. Включили — тот же вход, клиент работает
+            reset_counts()
+            wreset()
+            aw = Watch()
+            res = eng.srv.update_wg({"on": False})
+            wi = system.docker_get(f"/containers/{config.WG_NAME}/json") or {}
+            time.sleep(1)
+            got = visit(WCLI_NS)
+            results.append(("2.2, С7: выключен — вход остановлен, автозапуск «no», его клиент не проходит, мимо — 0",
+                            not (wi.get("State") or {}).get("Running") and res["wg"]["on"] is False
+                            and (wi.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "no"
+                            and not got.startswith("SITE") and wleaks() == 0, (wi.get("State"), res, got, wleaks())))
+            passes(2)
+            results.append(("2.2, С7: выключенный проход панели не запускает", pid_of(config.WG_NAME) is None, ""))
+            sh("docker", "start", config.WG_NAME)
+            time.sleep(4)
+            by_hand = visit(WCLI_NS)
+            passes(2)
+            results.append(("2.2, С7: запущенный руками выключенный вход — его клиент не проходит, проход останавливает его "
+                            "снова, мимо — 0", not by_hand.startswith("SITE") and pid_of(config.WG_NAME) is None
+                            and wleaks() == 0 and counts()[0] == 0, (by_hand, pid_of(config.WG_NAME), wleaks(), counts())))
+            ok, fail = aw.done()
+            results.append(("2.2, С7: выключение WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0, (ok, fail)))
+            res = eng.srv.update_wg({"on": True})
+            passes()
+            wi = system.docker_get(f"/containers/{config.WG_NAME}/json") or {}
+            got = wait_site(60, WCLI_NS)
+            results.append(("2.2, С7: включили — тот же вход (порт и ключ), автозапуск always, клиент работает, мимо — 0",
+                            (wi.get("State") or {}).get("Running") and newp in system._udp_ports(wi)
+                            and (wi.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "always"
+                            and got.startswith("SITE") and wleaks() == 0 and counts()[0] == 0,
+                            (wi.get("State"), got, wleaks(), counts())))
 
         if kind == "macvlan":
             # переход на запасной способ и обратно при работающих клиентах (ядро «разучилось» macvlan: проверка — в

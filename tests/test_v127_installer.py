@@ -23,7 +23,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, routernet, system  # noqa: E402
+from app import config, routernet, system, wginput  # noqa: E402
 from tests import test_v127_router as R  # noqa: E402
 
 LAY = R.LAY
@@ -289,6 +289,7 @@ class LeaveTest(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(routernet, "present", return_value=present), \
                 mock.patch.object(routernet, "dismantle", return_value=["done"]) as dis, \
+                mock.patch.object(wginput, "remove", return_value=[]), \
                 mock.patch.object(system, "find_amnezia_container", return_value="amnezia-awg2"), \
                 mock.patch.object(routernet, "input_dir", return_value=None), \
                 mock.patch.object(system, "_container_target",
@@ -487,7 +488,8 @@ class UninstallRouterTest(unittest.TestCase):
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$DOCKER_LOG"
 case "$1" in
-  container) [ "$2" = inspect ] && [ "$3" = awg-router-net ] && { [ "${ROUTER_THERE:-1}" = 1 ]; exit $?; }; exit 0 ;;
+  container) [ "$2" = inspect ] && [ "$3" = awg-router-net ] && { [ "${ROUTER_THERE:-1}" = 1 ]; exit $?; }
+             [ "$2" = inspect ] && [ "$3" = awg-router-wg ] && { [ "${WG_THERE:-0}" = 1 ]; exit $?; }; exit 0 ;;
   inspect) [ "$2" = awg-router-net ] && exit 0      # образ с тем же именем есть всегда: «docker inspect» его найдёт
            case "$*" in *Mounts*) echo "${MOUNT:-}" ;; esac; exit 0 ;;
   network) [ "$2" = inspect ] && { [ "${NET_THERE:-0}" = 1 ] && exit 0; exit 1; }; exit 0 ;;

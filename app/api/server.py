@@ -27,7 +27,7 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.fallback_dns_empty": "fallback_dns", "err.dns_name": "fallback_dns",
                  "err.h3_unsupported": "fallback_dns",
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
-                 "srv.port_dns": "port", "srv.bad_subnet": "address",
+                 "srv.port_dns": "port", "srv.port_busy": "port", "srv.bad_subnet": "address",
                  "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address"}
 PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
                 "srv.int_max")
@@ -77,14 +77,30 @@ def get_server(req):
     return user_errors(engine.srv.server_view)
 
 
+# поля сервера WireGuard (этап 2.2: через API; на «Сервере» — этап 2.3): ошибка у своего поля, не у поля AmneziaWG
+WG_FIELDS = {"srv.bad_port": "wg.port", "srv.port_dns": "wg.port", "srv.port_busy": "wg.port",
+             "srv.port_failed": "wg.port"}
+
+
 @app.put("/api/server")
 def put_server(req):
     body = req.json()
     names = tls.names()
+    wg = None
+    if isinstance(body, dict) and "wg" in body:
+        try:
+            wg = engine.srv.update_wg(body["wg"])
+        except (UserError, MsgError) as e:
+            bad(e.msg, field=WG_FIELDS.get(getattr(e.msg, "key", None), "wg"))
+        body = {k: v for k, v in body.items() if k != "wg"}
+        if not set(body) - {"confirm"}:
+            return wg                  # только WireGuard: настройки AmneziaWG не трогать
     try:
         res = engine.srv.update_server(body)
     except (UserError, MsgError) as e:
         bad(e.msg, field=server_field(e.msg))
+    if wg:
+        res = {**res, **wg}
     if "confirm" in res:
         return res                     # браузер спросит в полосе «Сохранить» и пришлёт снова (адреса не сохранены)
     # адреса: проверить сейчас; сохранили снова — и неработавшие проверяются с начала

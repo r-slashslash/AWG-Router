@@ -230,7 +230,7 @@ leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was move
   local rc=0 sid=()
   command -v docker >/dev/null 2>&1 || return 0
   docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
-    || [ -f "$1/data/link.json" ] || return 0
+    || docker container inspect awg-router-wg >/dev/null 2>&1 || [ -f "$1/data/link.json" ] || return 0
   old_images "$1" "${2:-}" || return 1
   echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
   # From here a dropped SSH connection must not kill the installer (the same as after the last question below): the
@@ -340,6 +340,7 @@ NAME=awg-router                       # panel container and helper command
 IMAGE=awg-router:latest
 SRV_NAME=amnezia-awg2                 # same name as AmneziaVPN uses — the app recognises it
 SRV_DATA="$DIR/awg-server/data"
+WG_DATA="$DIR/awg-server/wg"          # 1.27.0: the WireGuard server's keys, port, subnet and clients (the panel makes it)
 ROUTER=awg-router-net                 # 1.27.0, container mode: the router container and its image (app/routernet.py)
 LINK_NET=awgr-link                    # the link network between it and the AmneziaWG container
 HOSTCONF="/etc/amnezia/amneziawg/awg0.conf"
@@ -716,11 +717,16 @@ remove_host_runtime() {
 our_container() { # $1 container: was it made by this script (its config folder is $SRV_DATA)?
   docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$1" 2>/dev/null | grep -x "$SRV_DATA" >/dev/null
 }
-# 1.27.0: the router container, its volume, the link network and the panel's mark of the link (data/link.json). The panel
-# itself takes the AmneziaWG container off the link and removes its guard (app.uninstall, app.leave); this is what's left
-# when it couldn't (no panel image), and the same again is harmless.
+# 1.27.0: the router container, its volume, the link network and the panel's mark of the link (data/link.json), and the
+# WireGuard server's container (its keys and clients stay in $WG_DATA). The panel itself takes the AmneziaWG container off
+# the link and removes its guard (app.uninstall, app.leave); this is what's left when it couldn't (no panel image), and
+# the same again is harmless.
 router_down() {
   local c
+  local wgd="${WG_DATA:-$DIR/awg-server/wg}"
+  # the WireGuard input first: without the router its clients have nowhere to go, and an older version knows nothing of it
+  docker rm -f awg-router-wg >/dev/null 2>&1
+  rm -f "$wgd"/awgr-guard-*.nft "$wgd"/awgr-guard6-*.nft 2>/dev/null
   docker rm -f awg-router-net >/dev/null 2>&1
   # the image tag too (without -f: an image our own container still uses only loses this name; check F, F2-07)
   docker image rm awg-router-net >/dev/null 2>&1
@@ -743,25 +749,37 @@ uninstall() {
   if [ -n "$amn" ] && our_container "$amn"; then srv=container
   elif [ "$(envget AWG_MODE)" = host ] && [ -f "$HOSTCONF" ]; then srv=host
   fi
+  # The WireGuard server of 1.27.0 works only with the panel (its clients go only through the panel's router): its container
+  # goes in any case, its keys and clients (awg-server/wg) go with the AmneziaWG server when that is removed, else they follow
+  # the panel's folder — a new install picks the same WireGuard server up (С21)
+  local wg=0 wgd="${WG_DATA:-$DIR/awg-server/wg}"
+  [ -d "$wgd" ] && wg=1
   ask "Remove AWG Router? Type yes: " ""
   [ "$REPLY" = yes ] || die "Cancelled: nothing was changed."
   local drop=0
   if [ -n "$srv" ]; then
     if [ "$srv" = container ]; then where="container $amn"; else where="the host ($HOSTCONF)"; fi
-    choose "The AmneziaWG server in $where — what should happen to it?" \
-           "Keep it: clients stay connected (recommended)" \
-           "Remove it too: all its clients lose the connection"
+    if [ "$wg" = 1 ]; then
+      choose "The AmneziaWG server in $where and the WireGuard server — what should happen to them?" \
+             "Keep them: AmneziaWG clients stay connected, WireGuard keeps its keys and clients for a new install (recommended)" \
+             "Remove them too: all their clients lose the connection"
+    else
+      choose "The AmneziaWG server in $where — what should happen to it?" \
+             "Keep it: clients stay connected (recommended)" \
+             "Remove it too: all its clients lose the connection"
+    fi
     [ "$CHOICE" = 2 ] && drop=1
   elif [ -n "$amn" ]; then
     ok "AmneziaWG container $amn was not made by the panel and stays (remove it with docker rm if needed)"
   fi
   # The panel's folder: its settings (.env, data/) and, for the server in our own container, that server's keys
   # (awg-server/data). A kept server of ours still needs it, so then it isn't even offered.
-  local purge=0
+  local purge=0 what="clients, exits, rules, lists, access to the panel"
+  [ "$wg" = 1 ] && [ "$drop" = 0 ] && what="$what, the WireGuard server's keys and clients"
   if [ "$srv" = container ] && [ "$drop" = 0 ]; then
     :
   else
-    choose "Panel settings in $DIR (clients, exits, rules, lists, access to the panel) — what should happen to them?" \
+    choose "Panel settings in $DIR ($what) — what should happen to them?" \
            "Keep them: a new install picks them up as they are" \
            "Remove them too: a new install starts from scratch"
     [ "$CHOICE" = 2 ] && purge=1
@@ -806,6 +824,11 @@ uninstall() {
     retire_host_server
     remove_host_runtime
   fi
+  # the WireGuard server's keys and clients: removed together with the AmneziaWG server (its container is gone already,
+  # router_down). Only our own folder — under the panel's one with its compose file
+  if [ "$drop" = 1 ] && [ "$wg" = 1 ] && [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
+    rm -rf "$wgd" && ok "The WireGuard server's keys and clients removed ($wgd)"
+  fi
   local i; i="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
   [ -n "$i" ] && docker image rm -f "$i" >/dev/null 2>&1
   rm -f /usr/local/bin/awg-router
@@ -820,6 +843,10 @@ uninstall() {
   fi
   if [ "$purge" = 0 ] && { [ "$srv" != container ] || [ "$drop" = 1 ]; }; then
     echo "Panel settings are kept in $DIR: a new install picks them up (delete the folder to start from scratch)."
+  fi
+  if [ "$wg" = 1 ] && [ "$drop" = 0 ] && [ "$purge" = 0 ]; then
+    echo "The WireGuard server stopped: it works only with the panel. Its keys and clients are kept in $wgd —"
+    echo "a new install picks them up."
   fi
   leftovers                               # reads the panel's port from .env: before the folder goes
   if [ "$purge" = 1 ]; then
