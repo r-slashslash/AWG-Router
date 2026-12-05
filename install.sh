@@ -269,6 +269,15 @@ leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was move
   return 0
 }
 
+# A module of the panel (docker compose run … python3 -m app.…) in a session of its own: a dropped SSH connection hangs up
+# the terminal's process group, and Compose (Go) takes the hangup back from "ignore" and passes it on into the container —
+# the module died there before its own "ignore" was set (Python sets it only after loading), the step half done: an
+# uninstall left the AmneziaWG container not made by the panel without its Docker autostart, so after a reboot it never
+# came up (check F, F2-04; check Kh, Kh1-03). The rollback's own move does the same with sid= in leave_router.
+own_session() {
+  if command -v setsid >/dev/null 2>&1; then setsid -w "$@"; else "$@"; fi
+}
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
@@ -757,12 +766,21 @@ uninstall() {
            "Remove them too: a new install starts from scratch"
     [ "$CHOICE" = 2 ] && purge=1
   fi
+  # From here a dropped SSH connection must not end the removal half done (the same as after the last question of an
+  # install): the panel goes first, and an AmneziaWG container not made by the panel then had no Docker autostart and no
+  # panel to start it — after a reboot its clients had no VPN at all (check Kh, Kh1-03). The panel's module writes into a
+  # file, not to a terminal that may be gone.
+  trap '' HUP
   cd "$DIR" || exit 1
   docker compose down >/dev/null 2>&1
   # The panel takes its rules off the AWG server itself. Without its image (an earlier uninstall removed it, after this
   # same step) compose would build the whole panel here just for that.
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    docker compose run --rm --no-deps awg-router python3 -m app.uninstall
+    mkdir -p "$DIR/data"
+    own_session docker compose run --rm --no-deps -T awg-router python3 -m app.uninstall </dev/null \
+      >"$DIR/data/uninstall.out" 2>&1
+    cat "$DIR/data/uninstall.out" 2>/dev/null
+    rm -f "$DIR/data/uninstall.out"
   else
     ok "The panel image is gone: an earlier uninstall already took the panel's rules off the server"
   fi
@@ -1544,7 +1562,7 @@ router_up() {
     if [ "$x" = --guard ]; then v=(-v "$SRV_DATA:/awgsrv"); a+=(--guard-dir /awgsrv); else a+=("$x"); fi
   done
   echo "--- $(date -u '+%F %T') app.linkup ${a[*]}" >>"$DIR/data/router.log"
-  docker compose run --rm --no-deps -T ${v[@]+"${v[@]}"} awg-router python3 -m app.linkup "${a[@]}" >>"$DIR/data/router.log" 2>&1
+  own_session docker compose run --rm --no-deps -T ${v[@]+"${v[@]}"} awg-router python3 -m app.linkup "${a[@]}" >>"$DIR/data/router.log" 2>&1
 }
 # Does the previous panel image (OLD_IMAGE_ID, an update) know the router — 1.27.0 or later, app/routernet.py in it? yes, no,
 # or nothing when it can't be told (then nothing is taken away)
@@ -1697,7 +1715,7 @@ refresh_own_server
 move_server() { # $1 container → 0 moved, 1 nothing changed
   local c="$1" tmp pol old out
   tmp="$(mktemp -d)"; chmod 700 "$tmp"
-  mover() { docker compose run --rm --no-deps -T -v "$tmp:/move:ro" awg-router python3 -m app.movehost "$@" 2>&1; }
+  mover() { own_session docker compose run --rm --no-deps -T -v "$tmp:/move:ro" awg-router python3 -m app.movehost "$@" 2>&1; }
   if ! docker cp "$c:/opt/amnezia/awg/." "$tmp/" >/dev/null 2>&1; then
     rm -rf "$tmp"; warn "Could not copy the server files out of $c"; return 1
   fi
@@ -1741,7 +1759,7 @@ fi
 if [ "$AWG_MODE" = host ] && { docker container inspect "$ROUTER" >/dev/null 2>&1 || docker network inspect "$LINK_NET" >/dev/null 2>&1; }; then
   step "Removing the router of the container mode"
   docker compose stop awg-router >/dev/null 2>&1        # the running panel would make it again
-  docker compose run --rm --no-deps -T awg-router python3 -m app.leave --free >>"$DIR/data/router.log" 2>&1 \
+  own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave --free >>"$DIR/data/router.log" 2>&1 \
     || warn "The AmneziaWG container could not be taken off the router ($(last_line "$DIR/data/router.log"))"
   # a container not made by the panel left as it is: in host mode the panel never starts it, so Docker starts it again
   # after a reboot (its own restart policy back, as on uninstall; check F, F2-08)
@@ -1755,7 +1773,7 @@ fi
 # ------------------------------------------------------------------ port 80
 # Let's Encrypt validates the panel address on port 80. If a web server already holds it, the
 # panel can add its own small file there that serves only the validation for the panel address.
-panel_cli() { docker compose run --rm --no-deps -T awg-router python3 -m app.webfront "$@" 2>>"$DIR/data/up.log"; }
+panel_cli() { own_session docker compose run --rm --no-deps -T awg-router python3 -m app.webfront "$@" 2>>"$DIR/data/up.log"; }
 have_tty() { { : </dev/tty; } 2>/dev/null; }
 if [ "$SET_DOMAIN" = 1 ]; then
   panel_cli domain "$PANEL_DOMAIN" >/dev/null || warn "Could not save the panel domain"
@@ -1802,7 +1820,7 @@ if [ ! -f "$DIR/data/status.json" ]; then
     if [ "$(old_panel_router)" = no ] && { docker container inspect "$ROUTER" >/dev/null 2>&1 || docker network inspect "$LINK_NET" >/dev/null 2>&1; }; then
       docker compose stop awg-router >/dev/null 2>&1
       echo "--- $(date -u '+%F %T') app.leave (the new panel did not start)" >>"$DIR/data/router.log"
-      if { flock -w 30 8 2>/dev/null; docker compose run --rm --no-deps -T awg-router python3 -m app.leave >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
+      if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
         router_down
       else
         warn "Could not move the routing back into the AmneziaWG container ($(last_line "$DIR/data/router.log")): run the update again"

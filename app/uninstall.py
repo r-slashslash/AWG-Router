@@ -12,8 +12,9 @@ from __future__ import annotations
 import signal
 import sys
 
-from . import awgserver, config, routernet, system, webfront
+from . import awgserver, config, routernet, system, uitext, webfront
 from .engine import Engine
+from .i18n import msg_of
 from .store import Store
 
 
@@ -40,7 +41,7 @@ def main() -> int:
             try:
                 srv = system._container_target(name)
             except system.SysError as e:
-                print(f"AmneziaWG container {name}: {e}")
+                print(f"AmneziaWG container {name}: {uitext.text('en', msg_of(e))}")   # текст, не ключ (Х1-05)
         for line in routernet.dismantle(name, srv):
             print(line.capitalize())
         if srv is not None:

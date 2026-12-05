@@ -1196,6 +1196,7 @@ def docker_log(path: str) -> list[dict]:
 # поднимается за доли секунды. Пока панель ставит в новую сеть свои правила, входящие подключения VPN к опубликованному
 # порту контейнера на хосте отбрасываются (клиенты повторяют рукопожатие через секунды). Элемент набора живёт GATE_SECS
 # и сам пропадает, если панель упадёт посередине; gate_open снимает таблицу сразу после правил (Engine._hold_rules).
+# Ворота отката (leave.start_input) — без срока: панель тогда остановлена (gate_close, forever; проверка Х, Х1-07).
 # Только пакеты на сам этот сервер (fib daddr type local), как публикация порта в Docker: соединения других контейнеров
 # к чужим серверам на тот же порт проходят (мелочь А10 проверки У). Срок — не дольше 30 с (тест): упади панель между
 # закрытием и открытием — столько VPN не работает ни у кого.
@@ -1215,11 +1216,17 @@ def _udp_ports(info: dict) -> list[int]:
     return sorted(out)
 
 
-def gate_close(ports: list[int]) -> None:
+def gate_close(ports: list[int], forever: bool = False) -> None:
+    """forever — без срока: ворота отката (leave.start_input). Срок GATE_SECS рассчитан на панель, которая откроет их
+    после стража; откат её уже остановил, и умри перенос между запуском входа и его правилами — через 30 с клиенты
+    контейнера не панелью шли бы своим NAT мимо выходов (проверка Х, Х1-07). Такие ворота открывает dismantle, а если
+    перенос умер и установщик снова запустил панель — она сама после стража (Engine._sync_guard). Таблица — заново:
+    повторное добавление элемента срок прежнего не меняет (подводный камень 20)."""
     if not ports:
         return
-    els = ", ".join(f"{p} timeout {GATE_SECS}s" for p in ports)
-    text = (f"table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttype inet_service\n\t\tflags timeout\n\t}}\n"
+    els = ", ".join(f"{p}" if forever else f"{p} timeout {GATE_SECS}s" for p in ports)
+    head = f"table inet {GATE_TABLE}\ndelete table inet {GATE_TABLE}\n" if forever else ""
+    text = (f"{head}table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttype inet_service\n\t\tflags timeout\n\t}}\n"
             f"\tchain pre {{\n\t\ttype filter hook prerouting priority raw; policy accept;\n"
             f"\t\tudp dport @ports fib daddr type local drop\n\t}}\n}}\nadd element inet {GATE_TABLE} ports {{ {els} }}\n")
     try:

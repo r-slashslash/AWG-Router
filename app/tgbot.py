@@ -684,7 +684,7 @@ def notify_buttons(key: str, p: dict, lang: str) -> dict | None:
         return kb([(tr(lang, "b_client"), "c:" + pk)])
     if key == "update_available" and p.get("version"):
         return kb([(tr(lang, "b_update", False, version=p["version"]), "up")])
-    if key in ("target_lost", "server_start_failed", "target_restarted"):
+    if key in ("target_lost", "server_start_failed", "target_restarted", "guard_closed"):
         return kb([(tr(lang, "b_status"), "st")])
     return None
 

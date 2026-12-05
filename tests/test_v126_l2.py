@@ -226,6 +226,7 @@ class UninstallMainTest(unittest.TestCase):
                 mock.patch.object(uninstall, "Engine", return_value=eng), \
                 mock.patch.object(uninstall, "Store"), \
                 mock.patch.object(uninstall.system, "discover", side_effect=discover), \
+                mock.patch.object(uninstall.routernet, "present", return_value=False), \
                 contextlib.redirect_stdout(out):
             rc = uninstall.main()
         return rc, out.getvalue(), web, eng

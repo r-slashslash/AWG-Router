@@ -264,7 +264,11 @@ class ServerMixin:
         # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02)
         nets = {net for net, _ in want}
         try:
-            for r in json.loads(t.ns(["ip", "-j", "-4", "route", "show", "via", lay["awg"]], check=False).stdout or "[]"):
+            # подсеть не прочиталась (вход как раз перезапускается) — «не знаю», а не «ни одной»: маршрут к нынешним
+            # клиентам не трогать, прежний уберёт следующий проход (проверка Х, Х1-01)
+            routes = json.loads(t.ns(["ip", "-j", "-4", "route", "show", "via", lay["awg"]], check=False).stdout
+                                or "[]") if nets else []
+            for r in routes:
                 dst = r.get("dst") or ""
                 if "/" in dst and dst not in nets:
                     cmds.append(f"route del {dst} via {lay['awg']} dev {t.iface}")
@@ -298,8 +302,9 @@ class ServerMixin:
         except OSError:
             pass
         net = t.client_net()
-        if net:
-            routernet.flush_unnatted(t, net)
+        if not net:
+            return              # подсеть не прочиталась — не отмечать «виденным»: сброс сделает следующий проход (Х1-01)
+        routernet.flush_unnatted(t, net)
         try:
             with open(seen + ".tmp", "w") as f:
                 f.write(t.key)
@@ -356,7 +361,7 @@ class ServerMixin:
             direct = list(got[2]) if got else []            # AmneziaDNS: его адрес вписывает клиентам приложение
         if not subnet:
             log.warning("guard: no client subnet in the server config")
-            routernet.close_input(srv)                  # и ворота не открываются: не своим NAT мимо маршрутизатора (Ф1-01)
+            self._guard_closed(srv, Msg("srv.no_address"))   # и ворота не открываются: не своим NAT мимо маршрутизатора (Ф1-01)
             return
         c2c = self.c2c(st)                      # «Клиенты видят друг друга» (Ф1-04)
         file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, c2c=c2c)
@@ -400,15 +405,27 @@ class ServerMixin:
                 srv.ns(["sysctl", "-qw", kv], check=False)
         except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми (сами откроются через GATE_SECS)
             log.warning("guard of %s: %s", srv.name, e)
-            routernet.close_input(srv)                  # а после них — закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
+            self._guard_closed(srv, msg_of(e))          # а после них — закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
             return
         new_input = getattr(self, "_guard_key", (None,))[0] != srv.key
         self._guard_key = key
-        system.gate_open()
+        self._guard_fail = None
+        # первый страж этого входа у этой панели — и ворота, которые закрыла не она: откат без срока (Х1-07) — его перенос
+        # умер, установщик запустил панель снова; страж стоит — порт открыть можно
+        system.gate_open(always=new_input)
         if new_input:
             # маршрутизатор мог помнить прежний адрес оборудования входа (вход перезапущен или пересоздан)
             t.ns(["ip", "neigh", "flush", "to", lay["awg"]], check=False, timeout=10)
             self._clean_input(srv, flush=not had)
+
+    def _guard_closed(self, srv: system.Target, why) -> None:
+        """Страж не встал (нет подсети клиентов, ошибка применения): вход закрыт — VPN нет ни у кого, пока это держится.
+        Событие и уведомление — один раз на вход, пока страж снова не встанет: иначе панель «зелёная», а причина — только
+        в журнале (проверка Х, Х1-06)."""
+        routernet.close_input(srv)
+        if getattr(self, "_guard_fail", None) != srv.key:
+            self._guard_fail = srv.key
+            self.event("error", Msg("ev.guard_closed", name=srv.name, error=why))
 
     def _guard_gone(self, srv: system.Target, own: bool, lin: str | None) -> str | None:
         """Что из стража пропало у входа, который панель уже вела: таблица, правило маршрута или (свой контейнер) файл

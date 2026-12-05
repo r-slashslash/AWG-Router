@@ -25,9 +25,16 @@ import sys
 import time
 import urllib.parse
 
-from . import routernet, system
+from . import routernet, system, uitext
+from .i18n import msg_of
 
 START_SECS = 20                 # сколько ждать, что запущенный откатом вход заработал
+
+
+def _say(e: BaseException) -> str:
+    """Причина для человека, по-английски (установщик говорит только по-английски): у ошибки с сообщением панели — его
+    текст, а не ключ (str сообщения — для журнала: «sys.container_stopped name=…», проверка Х, Х1-05)."""
+    return uitext.text("en", msg_of(e))
 
 
 def start_input(name: str):
@@ -36,7 +43,7 @@ def start_input(name: str):
     (не поднялся: снова остановлен, ворота открыты)."""
     q = urllib.parse.quote(name)
     info = system.docker_get(f"/containers/{q}/json") or {}
-    system.gate_close(system._udp_ports(info))
+    system.gate_close(system._udp_ports(info), forever=True)     # без срока: панель остановлена (Х1-07)
     try:
         system.docker_api("POST", f"/containers/{q}/start", timeout=40)
         end = time.monotonic() + START_SECS
@@ -46,10 +53,10 @@ def start_input(name: str):
             except system.SysError as e:
                 st = ((system.docker_get(f"/containers/{q}/json") or {}).get("State") or {}).get("Status")
                 if st in ("exited", "dead") or time.monotonic() >= end:
-                    raise system.SysError(f"{e} (status: {st})") from e
+                    raise system.SysError(f"{_say(e)} (status: {st})") from e
             time.sleep(1)
     except (system.SysError, OSError) as e:
-        print(f"AmneziaWG container {name} is stopped and does not start: {e}")
+        print(f"AmneziaWG container {name} is stopped and does not start: {_say(e)}")
         try:
             system.docker_api("POST", f"/containers/{q}/stop?t=3", timeout=30)   # как был: остановленным
         except (system.SysError, OSError):
@@ -78,9 +85,9 @@ def main(argv=None) -> int:
             srv = system._container_target(name)
         except system.SysError as e:
             if a.free:
-                print(f"AmneziaWG container {name}: {e} — its guard file is removed, it is left as it is")
+                print(f"AmneziaWG container {name}: {_say(e)} — its guard file is removed, it is left as it is")
             else:
-                print(f"AmneziaWG container {name}: {e} — the rollback starts it behind the closed port")
+                print(f"AmneziaWG container {name}: {_say(e)} — the rollback starts it behind the closed port")
                 srv = start_input(name)
                 if srv is None and not own:
                     print("Nothing was rolled back. Start it (docker start " + name + ") or remove it, then run the same "

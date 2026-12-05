@@ -155,7 +155,7 @@ class ClientsConntrackTest(unittest.TestCase):
         self.assertIsInstance(got["want"], ctflush.SrcIn)
         self.assertEqual(json.loads(out.getvalue()), {"seen": 2, "deleted": 2})
 
-    def test_dismantle_flushes_after_the_guard_is_off(self):
+    def test_dismantle_flushes_while_the_guard_table_stands(self):
         srv = FlushSrv()
         with mock.patch.object(system, "docker_get", return_value=None), \
                 mock.patch.object(system, "docker_api"), mock.patch.object(system, "gate_open"), \
@@ -163,9 +163,13 @@ class ClientsConntrackTest(unittest.TestCase):
                 mock.patch.object(routernet, "LINK_MARK", os.path.join(tempfile.mkdtemp(), "link.json")):
             routernet.dismantle("amnezia-awg2", srv, None, restart=False)
         cmds = [c for c, _ in srv.calls]
+        rule = cmds.index(["ip", "rule", "del", "pref", str(routernet.GUARD_RT)])
         guard = cmds.index(["nft", "delete", "table", "ip", routernet.GUARD_TABLE])
         flush = next(i for i, c in enumerate(cmds) if c[-1] == routernet.CTFLUSH)
-        self.assertLess(guard, flush)                    # после снятия стража: новые записи — уже без его подмены
+        # после маршрутов стража (новое соединение мимо связи его таблица ещё отбрасывает — запись не подтверждается), но
+        # раньше его таблицы: иначе пакеты потока с записью «нулевой» подмены уходили с адресом клиента (проверка Х, Х1-04)
+        self.assertLess(rule, flush)
+        self.assertLess(flush, guard)
         self.assertEqual(flushed(srv), [{"subnets": ["10.8.2.0/24"]}])
 
     def test_moved_input_flushed_after_its_guard(self):
