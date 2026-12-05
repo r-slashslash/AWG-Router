@@ -392,20 +392,17 @@ class ContainerTarget(Target):
     _own: bool | None = None
 
     def sets_own_rules(self) -> bool:
-        """Ставит ли контейнер правила панели сам, до подъёма VPN: свой контейнер панели (awg-server/start.sh) с файлом
-        правил «до панели» рядом с конфигом. Поставленный не панелью — нет, и свой без файла («Когда панель
-        останавливают → Вернуть всё напрямую») — тоже: их запуск панелью идёт через ворота порта (_docker, У7).
-        Читается, пока контейнер работает, и запоминается (после stop файлов не прочитать)."""
+        """Ставит ли контейнер свою защиту сам, до подъёма VPN: свой контейнер панели 1.27.0+ (awg-server/start.sh) с
+        файлом стража рядом с конфигом. Поставленный не панелью — нет, и свой на образе до 1.27.0 — тоже: его start.sh
+        стража не знает, а правила «до панели» прежнего вида ставил бы дня обновления (проверка Ф, Ф2-01). Их запуск
+        панелью идёт через ворота порта (_docker, У7). Читается, пока контейнер работает, и запоминается (после stop
+        файлов не прочитать)."""
         if self._own is None:
             start = self.read_file("/opt/amnezia/start.sh")
             if start is None and self.gone():
                 return False                       # упал под рукой: не узнать — не запоминать (запуск пойдёт через ворота)
-            start = start or ""
-            # с 1.27.0 свой контейнер ставит до сервера стража (файл стража рядом с конфигом), правила — у маршрутизатора
             guard = os.path.join(self.dir, routernet.GUARD_NAME.format(iface=self.iface))
-            hold = os.path.join(self.dir, HOLD_NAME.format(iface=self.iface))
-            self._own = ("awgr-guard" in start and self.read_file(guard) is not None) or \
-                ("awgr-hold" in start and self.read_file(hold) is not None)
+            self._own = "awgr-guard" in (start or "") and self.read_file(guard) is not None
         return self._own
 
     _guard_cap: bool | None = None
@@ -1040,11 +1037,12 @@ def app_autostart_back() -> None:
     _app_save(saved)
 
 
-def start_app_container() -> str | None:
+def start_app_container(ready=None) -> str | None:
     """Контейнер приложения с выключенным панелью автозапуском стоит: запустить, как запустил бы Docker с автозапуском, —
     если его не останавливали руками (перезагрузка, перезапуск Docker, падение, нехватка памяти, `kill -9`; Т7).
     Остановленный командой Docker (`docker stop`, `docker kill`) стоит до перезапуска Docker. Перед запуском — ворота
-    порта (gate_close, О1): клиенты подключатся, когда в его сети уже правила панели. → имя или None."""
+    порта (gate_close, О1): клиенты подключатся, когда в его сети уже правила панели. ready — что должно работать до его
+    запуска (режим контейнера: маршрутизатор, Ф1-01); его ошибка — наверх, контейнер не запускается. → имя или None."""
     q = urllib.parse.quote
     for name in _app_saved():
         if time.time() - _app_kicked.get(name, 0.0) < APP_KICK_EVERY:
@@ -1054,6 +1052,12 @@ def start_app_container() -> str | None:
             st = (info or {}).get("State") or {}
             if not info or st.get("Running") or st.get("Status") != "exited" or _stopped_by_hand(info):
                 continue
+        except (SysError, OSError) as e:
+            log.warning("container %s: could not start it: %s", name, e)
+            continue
+        if ready is not None:
+            ready()                     # без маршрутизатора — не запускать: через GATE_SECS клиенты шли бы мимо него
+        try:
             _app_kicked[name] = time.time()
             gate_close(_udp_ports(info))
             docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
@@ -1275,16 +1279,33 @@ def discover() -> Target:
     """Находит сервер AWG согласно AWG_MODE (auto | container | host)."""
     mode = config.AWG_MODE
     if mode in ("auto", "container"):
-        start_app_container()          # контейнер приложения после перезагрузки запускает панель (Л10.01)
+        # контейнер приложения после перезагрузки запускает панель (Л10.01) — и только когда маршрутизатор работает (Ф1-01)
+        start_app_container(ready=_router_up)
         name = find_amnezia_container() or recover_renamed()
         if name:
             _port_mark_done(name)
             srv = _container_target(name)
+            if not isinstance(srv, ContainerTarget):
+                return srv
             # режим контейнера (1.27.0): сеть правил — маршрутизатор, контейнер AmneziaWG — его вход
-            return router_target(srv) if isinstance(srv, ContainerTarget) else srv
+            try:
+                return router_target(srv)
+            except Exception:
+                routernet.close_input(srv)  # вход работает, а дороги в маршрутизатор нет: не своим NAT мимо него (Ф1-01)
+                raise
         if mode == "container":
             raise SysError(Msg("sys.no_container"))
     return HostTarget(config.AWG_IFACE or "awg0")
+
+
+def _router_up() -> None:
+    """Связь и маршрутизатор — до запуска панелью контейнера, поставленного не панелью (Ф1-01): нет — SysError, контейнер
+    стоит (VPN нет, но и мимо маршрутизатора ничего). Подсеть связи при её создании — мимо сетей Docker; сеть уже есть
+    (обычно) — та же."""
+    lay = routernet.ensure_link()
+    info = routernet.ensure_router(lay)
+    if not (info.get("State") or {}).get("Running"):
+        raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
 
 
 def router_target(srv: ContainerTarget) -> RouterTarget:

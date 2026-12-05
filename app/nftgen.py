@@ -529,7 +529,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None) -> str:
+             link: dict | None = None, c2c: bool = True) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -671,6 +671,12 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     fwd = [
         "\tchain c_forward {",
         "\t\ttype filter hook forward priority filter; policy accept;",
+        # пакет, который conntrack счёл неверным (FIN и ACK соединения, чью запись убрали: переезд, откат, смена пути), NAT
+        # не подменяет — он уходил с адресом клиента, и ответа на него нет (проверка Ф, Ф2-10: стенд — только такие)
+        f'\t\tiifname "{wg_iface}" oifname != "{wg_iface}" ct state invalid drop',
+        # «Клиенты видят друг друга» выключено (проверка Ф, Ф1-04): клиент к клиенту этого сервера — отказ. В режиме
+        # контейнера это решает страж входа (такой трафик в маршрутизатор не приходит)
+        *(() if c2c or link else (f'\t\tiifname "{wg_iface}" oifname "{wg_iface}" reject with icmp type admin-prohibited',)),
         # служебный адрес облака (169.254.169.254): link-local входит в local4 и шёл бы с самого сервера при любом выходе
         f'\t\tiifname "{wg_iface}" ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
         *(f'\t\tiifname "{wg_iface}" ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),

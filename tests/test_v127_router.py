@@ -47,9 +47,19 @@ class FakeSrv(system.ContainerTarget):
         self.calls = []
         self.link_if = link_if
         self.fail_nft = False
+        self.tables, self.rules = set(), set()       # таблицы nft и приоритеты ip rule в сети входа — как у ядра
 
     def ns(self, cmd, **kw):
         self.calls.append(list(cmd))
+        if cmd[:3] == ["nft", "list", "table"]:
+            return cp(rc=0 if cmd[4] in self.tables else 1)
+        if cmd[:3] == ["nft", "delete", "table"]:
+            self.tables.discard(cmd[4])
+        if cmd[:3] == ["ip", "rule", "list"]:
+            return cp(f"{cmd[4]}:\tfrom 10.8.1.0/24 iif awg0 lookup {cmd[4]}\n" if int(cmd[4]) in self.rules else "")
+        if cmd[:2] == ["nft", "-f"] and cmd[2] == "-":
+            self.calls[-1].append(kw.get("input", ""))
+            self.tables.add(routernet.GUARD_TABLE)
         if cmd[:3] == ["ip", "-j", "-4"]:
             if not self.link_if:
                 return cp("[]")
@@ -58,12 +68,20 @@ class FakeSrv(system.ContainerTarget):
             return cp(json.dumps(got))
         if cmd[:2] == ["nft", "-f"] and self.fail_nft and cmd[2].endswith("guard.nft"):
             raise system.SysError("nft: boom")
-        if cmd[:2] == ["nft", "-f"]:
+        if cmd[:2] == ["nft", "-f"] and cmd[2] != "-":
             with open(cmd[2]) as f:
                 self.calls[-1].append(f.read())
+            if f"table ip {routernet.GUARD_TABLE} {{" in self.calls[-1][-1]:
+                self.tables.add(routernet.GUARD_TABLE)
         if cmd[:3] == ["ip", "-force", "-batch"]:
             with open(cmd[3]) as f:
                 self.calls[-1].append(f.read())
+            for ln in self.calls[-1][-1].splitlines():
+                w = ln.split()
+                if w[:3] == ["rule", "add", "pref"]:
+                    self.rules.add(int(w[3]))
+                elif w[:3] == ["rule", "del", "pref"]:
+                    self.rules.discard(int(w[3]))
         return cp()
 
     native = ns
@@ -279,12 +297,17 @@ class LinkFallbackTest(unittest.TestCase):
         return run
 
     def test_probe_macvlan(self):
-        with mock.patch.object(system, "run", side_effect=self.run_fake(fail=("type macvlan",))):
+        with mock.patch.object(system, "run", side_effect=self.run_fake(fail=("type macvlan",))), \
+                mock.patch("time.sleep"):
             self.assertFalse(routernet.macvlan_ok())
             n = len(self.calls)
             self.assertFalse(routernet.macvlan_ok())                     # один раз на запуск панели
         self.assertEqual(len(self.calls), n)
-        self.assertIn(["ip", "link", "del", "awmvp-d"], self.calls[-1:])  # пробный родитель убран
+        self.assertRegex(" ".join(self.calls[-1]), r"\Aip link del awmvd\d+\Z")  # пробный родитель убран
+        # до трёх попыток, у каждой своё имя (проверка Ф, Ф1б-01: занятое имя — не «ядро не умеет»)
+        tries = [c[3] for c in self.calls if c[:3] == ["ip", "link", "add"] and "dummy" in c]
+        self.assertEqual(len(tries), routernet.PROBE_TRIES)
+        self.assertEqual(len(set(tries)), routernet.PROBE_TRIES)
         routernet._probe.clear()
         with mock.patch.object(system, "run", side_effect=self.run_fake()):
             self.assertTrue(routernet.macvlan_ok())
@@ -308,7 +331,8 @@ class LinkFallbackTest(unittest.TestCase):
 
     def test_old_macvlan_network_is_removed(self):
         """Контейнер, подключённый к сети, которую ядро сделать не может, Docker не запустит: сеть связи прочь."""
-        info = {"Driver": "macvlan", "Internal": True, "Containers": {"abc": {}, "def": {}},
+        # работающих в ней нет (их и не запустить): иначе сама сеть — доказательство, что macvlan есть (Ф1б-01, ниже)
+        info = {"Driver": "macvlan", "Internal": True, "Containers": {},
                 "IPAM": {"Config": [{"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
         api = mock.Mock(return_value={})
         with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
@@ -319,7 +343,6 @@ class LinkFallbackTest(unittest.TestCase):
         self.assertEqual(lay["subnet"], "10.255.255.240/28")             # её подсеть освободилась
         paths = [c.args[:2] for c in api.call_args_list]
         self.assertEqual(paths[-1], ("DELETE", f"/networks/{config.LINK_NAME}"))
-        self.assertEqual(len([p for p in paths if p[1].endswith("/disconnect")]), 2)
 
     def test_foreign_network_is_left(self):
         with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
@@ -739,8 +762,10 @@ class EngineRouterTest(unittest.TestCase):
         self.e._sync_guard(self.t, st())
         n = len(self.srv.calls)
         self.e._sync_guard(self.t, st())
-        # каждый проход — только взгляд на адрес связи (пара veth могла смениться), ничего не ставится заново
-        self.assertEqual(self.srv.calls[n:], [["ip", "-j", "-4", "addr"]])
+        # каждый проход — взгляд на адрес связи (пара veth могла смениться) и на сам страж (проверка Ф, Ф1-05): ничего не
+        # ставится заново
+        self.assertEqual(self.srv.calls[n:], [["ip", "-j", "-4", "addr"], ["nft", "list", "table", "ip", "awgr_guard"],
+                                              ["ip", "rule", "list", "pref", "7000"]])
         self.assertEqual(g.call_count, 1)
 
     def test_new_link_interface_gets_the_guard_again(self):

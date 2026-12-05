@@ -28,6 +28,15 @@ def _subnet(text: str | None) -> str | None:
         return None
 
 
+def _c2c() -> bool:
+    """«Клиенты видят друг друга» (state.json; новой установки ещё нет — по умолчанию новой установки: нет)."""
+    try:
+        with open(os.path.join(config.DATA_DIR, "state.json")) as f:
+            return bool(((json.load(f) or {}).get("settings") or {}).get("client_to_client", True) is True)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _panel_dns() -> bool:
     """«DNS на сервере» включён (state.json панели; новой установки ещё нет — нет). Store здесь не создаётся: при новой
     установке он записал бы состояние раньше панели."""
@@ -72,7 +81,7 @@ def main(argv=None) -> int:
             print("no client subnet in awg0.conf: the guard stays closed until the panel")
             return 1
         dns_to = lay["router"] if _panel_dns() else None
-        for name, text in ((routernet.GUARD_NAME, routernet.guard_ruleset("awg0", lay, sub, dns_to)),
+        for name, text in ((routernet.GUARD_NAME, routernet.guard_ruleset("awg0", lay, sub, dns_to, c2c=_c2c())),
                            (routernet.GUARD6_NAME, routernet.guard6_ruleset("awg0"))):
             path = os.path.join(a.guard_dir, name.format(iface="awg0"))
             fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

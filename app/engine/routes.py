@@ -453,7 +453,18 @@ class RoutesMixin:
                                # правила «до панели» — без путей адресов: после перезагрузки их ip rule ещё нет
                                addrs=None if hold else (getattr(self, "_addr_live", None) or {}),
                                dns_to=self.dns_redirect(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
-                               docker=self.docker_block(t, st), link=self.link_info(t))
+                               docker=self.docker_block(t, st), link=self.link_info(t),
+                               c2c=self.c2c(st))
+
+    @staticmethod
+    def c2c(st: dict) -> bool:
+        """«Клиенты видят друг друга» (проверка Ф, Ф1-04): у новых установок — нет (DEFAULT_STATE), у тех, кто обновился
+        (поля нет) — да, как было до 1.27.0. Галочка в панели — этап 2.3."""
+        from .. import users
+        try:
+            return users.check_flag((st.get("settings") or {}).get("client_to_client", True))
+        except Exception:  # noqa: BLE001 — испорченное значение: как было до 1.27.0
+            return True
 
     @staticmethod
     def link_info(t: system.Target) -> dict | None:
