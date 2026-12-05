@@ -447,7 +447,8 @@ class ProjectRulesTest(unittest.TestCase):
                 self.assertIn(f'test "$(git rev-parse HEAD)" = "${{{sha_arg}}}"', text, f"{name}: {sha_arg}")
             self.assertEqual(text.count("git fetch"), len(re.findall(r'git fetch -q --depth 1 origin "\$\{\w+_SHA\}"', text)))
         panel, server = args["Dockerfile"], args[os.path.join("awg-server", "Dockerfile")]
-        for k in ("AWG_GO_REF", "AWG_GO_SHA", "AWG_TOOLS_REF", "AWG_TOOLS_SHA"):
+        # wireguard-tools (вход WireGuard, 1.27.0) — тоже одна версия: wg панели читает и настраивает сервер входа
+        for k in ("AWG_GO_REF", "AWG_GO_SHA", "AWG_TOOLS_REF", "AWG_TOOLS_SHA", "WG_TOOLS_REF", "WG_TOOLS_SHA"):
             self.assertEqual(panel[k], server[k], k)
 
     def test_tests_run_on_the_image_python(self):

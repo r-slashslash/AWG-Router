@@ -422,7 +422,7 @@ def connect(name: str, ip: str, info: dict | None = None) -> None:
 
 # --------------------------------------------------------------------------------- страж входа
 def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None = None,
-                  direct_dns=(), link: str = LINK_TOKEN, c2c: bool = False) -> str:
+                  direct_dns=(), link: str = LINK_TOKEN, c2c: bool = False, input_ip: str | None = None) -> str:
     """Страж входа: маленькая неизменная защита в сети контейнера AmneziaWG. Трафик клиентов (с интерфейса сервера) —
     только в связь и только на адрес готовности маршрутизатора (`rt ip nexthop`): нет маршрутизатора или его правил —
     трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
@@ -431,8 +431,11 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
     входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh).
     c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): клиент к клиенту этого сервера — прямо во входе, мимо
-    маршрутизатора (как до 1.27.0); выключено — отказ сразу. Из связи к клиентам — по-прежнему только ответы."""
+    маршрутизатора (как до 1.27.0); выключено — отказ сразу. Из связи к клиентам — по-прежнему только ответы.
+    input_ip — адрес этого входа в связи (по нему start.sh находит интерфейс связи): вход WireGuard — lay["wg"] (этап 2.2),
+    по умолчанию — вход AmneziaWG."""
     w, ready = server_iface, lay["ready"]
+    me = input_ip or lay["awg"]
     fwd = [f'\t\tiifname "{w}" oifname "{w}" ip daddr {subnet} accept' if c2c else
            f'\t\tiifname "{w}" ip daddr {subnet} reject with icmp type admin-prohibited',
            f'\t\tiifname "{w}" oifname "{link}" rt ip nexthop {ready} accept']
@@ -447,7 +450,7 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
         dns = ("\tchain g_dns {\n\t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n"
                f'\t\tiifname "{w}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {dns_to}:53\n\t}}\n')
     T = GUARD_TABLE
-    return (f"# awgr-guard iface={w} input={lay['awg']} ready={ready} subnet={subnet} table={GUARD_RT}"
+    return (f"# awgr-guard iface={w} input={me} ready={ready} subnet={subnet} table={GUARD_RT}"
             f"{' direct=' + ','.join(sorted(set(direct_dns))) if direct_dns else ''}{' c2c=1' if c2c else ''}\n"
             f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
             "\tchain g_forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n"

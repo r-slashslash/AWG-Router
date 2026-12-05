@@ -280,7 +280,12 @@ def _client_name(v) -> str:
 def add_user(req):
     body = req.json()
     host = _client_host_value(body.get("host"))           # проверка до создания: отказ — без клиента
-    pk = user_errors(lambda: engine.srv.add_client(_client_name(body.get("name"))))
+    # протокол клиента (этап 2.2): "wg" — на сервере обычного WireGuard; нет поля — AmneziaWG, как раньше. Выбор в окне
+    # «Новый клиент» — этап 3.2 (Р9)
+    proto = body.get("proto") or "awg"
+    if proto not in ("awg", "wg"):
+        bad("err.bad_value", field="proto")
+    pk = user_errors(lambda: engine.srv.add_client(_client_name(body.get("name")), proto))
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
     engine.trigger()

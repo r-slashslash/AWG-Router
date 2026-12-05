@@ -28,7 +28,7 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "err.h3_unsupported": "fallback_dns",
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
                  "srv.port_dns": "port", "srv.bad_subnet": "address",
-                 "srv.subnet_locked": "address", "srv.subnet_container": "address"}
+                 "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address"}
 PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
                 "srv.int_max")
 

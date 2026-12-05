@@ -51,6 +51,15 @@ ROUTER_NAME = os.environ.get("AWGR_ROUTER_NAME", "awg-router-net").strip() or "a
 # под ним оно запустило бы наш start.sh вместо своего (установщик ставит тег awg-router-net, свой контейнер — и amnezia-awg2)
 ROUTER_IMAGE = os.environ.get("AWGR_ROUTER_IMAGE", "awg-router-net").strip() or "awg-router-net"
 LINK_NAME = os.environ.get("AWGR_LINK_NAME", "awgr-link").strip() or "awgr-link"
+# Вход обычного WireGuard (1.27.0, этап 2.2): свой контейнер рядом с контейнером AmneziaWG, его создаёт и ведёт панель
+# (wginput.py). Имя окончательное (журнал 2026-12-06): рядом с awg-router (панель) и awg-router-net (маршрутизатор).
+# Интерфейс сервера — awgw0, а не wg0: на хосте (режим хоста, этап 2.2, часть 3) wg0 часто уже чей-то
+WG_NAME = os.environ.get("AWGR_WG_NAME", "awg-router-wg").strip() or "awg-router-wg"
+WG_IFACE = "awgw0"
+# папка сервера WireGuard внутри его контейнера (на хосте — <папка установки>/awg-server/wg); AWGR_WG_HOST_DIR — путь на
+# хосте задан явно (тесты; без него — по метке Compose панели, selfupdate.host_dir)
+WG_DIR = "/opt/amnezia/wg"
+WG_HOST_DIR = os.environ.get("AWGR_WG_HOST_DIR", "").strip()
 
 # userspace (amneziawg-go, по умолчанию) или kernel (модуль amneziawg на хосте)
 # туннели к выходам: auto — тем же, чем сервер (модуль ядра или amneziawg-go); go / kernel — принудительно

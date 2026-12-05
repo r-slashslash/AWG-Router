@@ -90,9 +90,15 @@ _HOSTNAME = re.compile(r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-
 
 
 # ---- клиентские настройки сервера: одна проверка для формы «Сервер» (update_server) и для резервной копии
-def server_of(t):
-    """Сервер AmneziaWG цели: в режиме контейнера (1.27.0) цель — маршрутизатор, а сервер — его вход (Target.server)."""
-    return system.server_of(t)
+def server_of(t, proto: str = "awg"):
+    """Сервер протокола: в режиме контейнера (1.27.0) цель — маршрутизатор, а сервер — его вход (Target.server);
+    WireGuard — его вход (этап 2.2) или None."""
+    return system.server_of(t, proto)
+
+
+WG_MTU = 1420                   # Р5: клиентам WireGuard (своя настройка на «Сервере» — этап 2.3)
+WG_KEEPALIVE = "25"
+PROTOS = ("awg", "wg")
 
 
 def check_flag(v) -> bool:
@@ -212,12 +218,32 @@ class ServerManager:
         self._pub_cache: dict[str, str] = {}
 
     # --------------------------------------------------------------- чтение
-    def _target(self) -> system.Target:
-        """Сервер AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор: Target.server)."""
+    def _target(self, proto: str = "awg") -> system.Target:
+        """Сервер протокола: AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор: Target.server) или
+        WireGuard (его вход, этап 2.2; не работает — ошибка)."""
         t = self.e.target
         if not t or not t.exists:
             raise UserError(Msg("srv.no_server"))
+        if proto == "wg":
+            w = server_of(t, "wg")
+            if w is None:
+                raise UserError(Msg("srv.no_wg"))
+            return w
         return server_of(t)
+
+    def _owner(self, pk: str) -> system.Target:
+        """Сервер, на котором записан клиент: протокол клиента — это сервер, где он есть (С14). Нигде нет — AmneziaWG
+        (дальше — «не найден», как раньше)."""
+        t = self._target()
+        w = server_of(self.e.target, "wg")
+        if w is not None:
+            try:
+                sc, _ = self.load(t, names=False)
+                if sc.peer(pk) is None and self.load(w, names=False)[0].peer(pk) is not None:
+                    return w
+            except UserError:
+                pass
+        return t
 
     def load(self, t: system.Target, names: bool = True) -> tuple[ServerConf, list[dict]]:
         """names=False — без clientsTable (личные настройки клиентов, когда имена прочитать не удалось, Л10.07)."""
@@ -266,9 +292,14 @@ class ServerManager:
         d = getattr(self.e, "dns_state", None) or {}
         return d.get("listen") if d.get("state") == "on" else None
 
-    def profile(self, st: dict, sc: ServerConf, pk: str | None = None) -> awgserver.ClientProfile:
+    def profile(self, st: dict, sc: ServerConf, pk: str | None = None, proto: str = "awg") -> awgserver.ClientProfile:
         s = st["settings"]
         params = sc.params()
+        if proto == "wg":
+            # клиент обычного WireGuard: MTU 1420 и keepalive 25 (Р5); свои поля на «Сервере» — этап 2.3
+            return awgserver.ClientProfile(host=self.client_host(st, pk) or "SERVER_IP", port=sc.port,
+                                           server_pub=self.server_pub(sc), dns=profile_dns(s, sc, self._dns_live()),
+                                           mtu=WG_MTU, keepalive=WG_KEEPALIVE)
         return awgserver.ClientProfile(
             host=self.client_host(st, pk) or "SERVER_IP",
             port=sc.port,
@@ -279,11 +310,23 @@ class ServerManager:
         )
 
     def list_clients(self, t: system.Target, names: bool = True) -> list[dict]:
-        """Клиенты для движка и интерфейса: конфиг + clientsTable + живые данные. names=False — без clientsTable."""
-        sc, rows = self.load(t, names)
+        """Клиенты для движка и интерфейса: конфиг + clientsTable + живые данные. names=False — без clientsTable.
+        Клиенты обоих серверов (этап 2.2): proto — сервер, где клиент записан; клиенты WireGuard — после AmneziaWG, и
+        их сервер, который не читается, не мешает списку AmneziaWG."""
+        out = self._list_one(server_of(t), names, "awg")
+        w = server_of(t, "wg")
+        if w is not None:
+            try:
+                out += self._list_one(w, names, "wg")
+            except Exception as e:  # noqa: BLE001
+                log.warning("WireGuard clients: %s", e)
+        return out
+
+    def _list_one(self, srv: system.Target, names: bool, proto: str) -> list[dict]:
+        sc, rows = self.load(srv, names)
         names = {r["clientId"]: r.get("userData") or {} for r in rows}
         try:
-            live = server_of(t).dump()
+            live = srv.dump()
         except Exception as e:  # noqa: BLE001
             log.warning("%s", e)
             live = {}
@@ -295,7 +338,7 @@ class ServerManager:
                 "public_key": p.public_key, "ip": p.ip, "enabled": p.enabled,
                 "name": ud.get("clientName") or "", "created": ud.get("creationDate") or "",
                 "live": live.get(p.public_key) if p.enabled else None,
-                "has_config": p.public_key in keys,
+                "has_config": p.public_key in keys, "proto": proto,
             })
         return out
 
@@ -365,7 +408,7 @@ class ServerManager:
                 self._put_back(t, old_conf, old_rows)
                 raise
             try:
-                self.e.clients = self.list_clients(t)
+                self.e.clients = self.list_clients(self.e.target or t)     # клиенты обоих серверов
             except Exception:  # noqa: BLE001
                 pass
         self.e.trigger()
@@ -381,12 +424,15 @@ class ServerManager:
             log.warning("could not put the server config back: %s", e)
 
     # ---------------------------------------------------------------- клиенты
-    def add_client(self, name: str) -> str:
+    def add_client(self, name: str, proto: str = "awg") -> str:
+        """proto — сервер нового клиента: "awg" или "wg" (обычный WireGuard, этап 2.2; в интерфейсе — этап 3.2)."""
         name = (name or "").strip()[:NAME_MAX]
         if not name:
             raise UserError(Msg("err.name_required"))
+        if proto not in PROTOS:
+            raise UserError(Msg("err.bad_value"))
         with self.e.lock:
-            t = self._target()
+            t = self._target(proto)
             sc, rows = self.load(t)
             priv, pub = system.genkey() if not config.DRY_RUN else _demo_keypair()
             ip = sc.next_ip()
@@ -415,7 +461,7 @@ class ServerManager:
 
     def update_client(self, pk: str, name: str | None = None, enabled: bool | None = None) -> None:
         with self.e.lock:
-            t = self._target()
+            t = self._owner(pk)
             sc, rows = self.load(t)
             p = sc.peer(pk)
             if not p:
@@ -445,27 +491,35 @@ class ServerManager:
         if not wanted:
             return set()
         with self.e.lock:
-            t = self._target()
-            sc, rows = self.load(t)
-            done, switched = set(), []
-            for pk, on in wanted.items():
-                p = sc.peer(pk)
-                if not p:
+            done = set()
+            # у каждого сервера — одна запись своих файлов и один syncconf (клиенты WireGuard — этап 2.2)
+            servers = [self._target()] + [w for w in [server_of(self.e.target, "wg")] if w is not None]
+            for t in servers:
+                try:
+                    sc, rows = self.load(t)
+                except UserError:
+                    if t is servers[0]:
+                        raise
                     continue
-                if p.enabled != bool(on):
-                    p.enabled = bool(on)
-                    switched.append(p)
-                done.add(pk)
-            if switched:
-                self._write(t, sc, rows)
-            for p in switched:     # после записи: о несостоявшемся отключении журнал и Telegram не сообщают
-                self.e.event("info", Msg("ev.user_enabled" if p.enabled else "ev.user_disabled",
-                                         name=self._name(rows, p.public_key)))
+                switched = []
+                for pk, on in wanted.items():
+                    p = sc.peer(pk)
+                    if not p:
+                        continue
+                    if p.enabled != bool(on):
+                        p.enabled = bool(on)
+                        switched.append(p)
+                    done.add(pk)
+                if switched:
+                    self._write(t, sc, rows)
+                for p in switched:     # после записи: о несостоявшемся отключении журнал и Telegram не сообщают
+                    self.e.event("info", Msg("ev.user_enabled" if p.enabled else "ev.user_disabled",
+                                             name=self._name(rows, p.public_key)))
             return done
 
     def delete_client(self, pk: str) -> None:
         with self.e.lock:
-            t = self._target()
+            t = self._owner(pk)
             sc, rows = self.load(t)
             if not sc.peer(pk):
                 raise UserError(Msg("err.not_found"))
@@ -489,7 +543,7 @@ class ServerManager:
         # Без блокировки движка: файлы сервера только читаются, а пишутся целиком (os.replace), поэтому
         # прочитать «половину» нельзя. С блокировкой выдача конфига — и личная страница клиента /s/ —
         # ждала бы конца прохода движка, а он с запуском туннелей длится секунды.
-        t = self._target()
+        t = self._owner(pk)
         sc, rows = self.load(t)
         st = self.e.store.snapshot()
         p = sc.peer(pk)
@@ -498,6 +552,11 @@ class ServerManager:
             raise UserError(Msg("err.not_found"))
         if not priv:
             raise UserError(Msg("usr.no_key"))
+        if getattr(t, "proto", "awg") == "wg":
+            # обычный файл WireGuard (Р10): без параметров маскировки и без vpn:// — это формат приложения AmneziaVPN
+            conf = awgserver.client_conf(sc, self.profile(st, sc, pk, "wg"), p, priv, None)
+            return {"name": self._name(rows, pk) or p.ip, "conf": conf, "filename": conf_filename(pk), "link": None,
+                    "warn_host": not self.client_host(st, pk), "proto": "wg"}
         prof = self.profile(st, sc, pk)
         override = cps.for_client(st.get("cps", {}).get(pk))      # свои I1–I5 клиента
         conf = awgserver.client_conf(sc, prof, p, priv, override)
@@ -706,6 +765,12 @@ class ServerManager:
                     raise UserError(Msg("srv.bad_subnet")) from None
                 if i.version != 4 or i.network.prefixlen > 29:
                     raise UserError(Msg("srv.bad_subnet")) from None
+                # одна проверка на обе подсети (С8): подсеть AmneziaWG не наезжает на подсеть WireGuard — протокол клиента
+                # в маршрутизаторе определяется по подсети, а ответы ушли бы не тому серверу
+                from . import wginput
+                wg_net = getattr(self.e.target, "wg_net", None)
+                if wg_net and wginput.clash(str(i.network), wg_net):
+                    raise UserError(Msg("srv.subnet_wg", net=wg_net))
                 old_net = str(sc.network.network) if sc.network else None
                 sc.set("Address", self._server_address(i, sc))
                 # NAT на хосте задан в PostUp для подсети: без замены клиенты новой подсети

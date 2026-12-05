@@ -58,6 +58,14 @@ that works on the server uses `system.server_of(t)`. The installer gets the rout
 tagged `awg-router-net`), sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
 or uninstalling, takes them away again with the panel stopped (`app/leave.py`, `routernet.dismantle`).
 
+The second input (1.27.0, stage 2.2, in progress) is the plain WireGuard server `awg-router-wg` (`app/wginput.py`): the
+panel itself makes and keeps it — its config and guard file in `<install folder>/awg-server/wg` first, then the
+container from the same server image (`AWGR_PROTO=wg`), joined to the link at its fixed address, then started. The pass
+attaches it to the router target (`RouterTarget.wg`, a `system.WgTarget`) and the subnet of its clients from the config
+on disk (`RouterTarget.wg_net`); `system.input_nets(t)` gives the subnets and link addresses of all inputs to the
+router's rules, routes and the host table, and `system.server_of(t, "wg")` gives the WireGuard server. Clients are on
+the server they are written on (`ServerManager._owner`), the list carries `proto`.
+
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port
 when it is created): `Target.change_port` → `system.recreate_with_port`, with the old container brought back
@@ -295,6 +303,7 @@ whose change needs new client configs say so in orange under the field.
 | `static/share.html`, `static/share.js` | The client's personal page (`/s/…`, no sign-in): config, QR code, traffic and term |
 | `hostnet.py` | The host's addresses, CPU and memory without outside requests (`/proc`; the panel runs in the host's network) |
 | `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host, removing the panel's routing (in container mode — the router, its link and the input's guard) |
+| `wginput.py` | The plain WireGuard input (container mode, 1.27.0): its subnet (the first free /24 after AmneziaWG's) and random port, its config and guard file, the container `awg-router-wg` made, joined to the link and started; made again on a new port or image |
 | `linkup.py`, `leave.py` | Run by the installer (container mode, 1.27.0): the link network and the router container, our own AmneziaWG container joined to the link with its guard file before its first start; going back below 1.27.0 or to host mode — everything back into the AmneziaWG container (`routernet.dismantle`) |
 
 ## Tests

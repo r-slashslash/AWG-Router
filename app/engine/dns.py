@@ -320,6 +320,7 @@ class DnsMixin:
         dom = self.dns_domains(st, self.dom_filter(st))
         enc = dns_encrypt(st["settings"])
         cfg = {"listen": listen, "port": DNS_PORT, "clients": net, "stats": DNS_STATS,
+               "client_nets": self.client_subnets(t, (listen, net)),
                "upstreams": client_dns(st["settings"]), "encrypt": enc,
                "default": default, "routes": routes, "dom": dom,
                # запасной DNS пути «напрямую» (1.25.0 — галочкой и вручную, при любом шифровании): серверы DNS из

@@ -591,8 +591,17 @@ class Conf:
     nets: dict[str, Nets]                           # адреса списков: учёт трафика без совпадения
     rates: dict[tuple[str, int], float]             # (выход, сторона) -> байт/с для бака
     shared: dict[tuple[str, int], dict]             # общий предел туннеля и посредника: {"iface", "cap", "tc"}
-    net: ipaddress.IPv4Network | ipaddress.IPv6Network   # адреса клиентов, которых посредник обслуживает
+    net: tuple                                      # подсети клиентов, которых посредник обслуживает (все входы)
     files: dict = field(default_factory=dict)       # разобранные списки для следующего load (_cached)
+
+
+def _in_nets(ip: str, nets) -> bool:
+    """Адрес — из подсетей клиентов (nets — кортеж; одна сеть — как раньше)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(a in n for n in (nets if isinstance(nets, tuple) else (nets,)))
 
 
 def _positive(v) -> bool:
@@ -652,7 +661,9 @@ def load(path: str, prev: dict | None = None) -> Conf:
             d = (dirs or {}).get(str(i)) if isinstance(dirs, dict) else None
             if isinstance(d, dict) and (out, i) in rates and isinstance(d.get("tc"), list) and _positive(d.get("cap")):
                 shared[(out, i)] = d
-    net = ipaddress.ip_network(cfg.get("clients") or "0.0.0.0/0", strict=False)
+    # подсети всех входов (1.27.0, этап 2.2: и клиенты WireGuard); нет поля — одна подсеть, как было
+    net = tuple(ipaddress.ip_network(n, strict=False) for n in cfg.get("client_nets") or ()) or \
+        (ipaddress.ip_network(cfg.get("clients") or "0.0.0.0/0", strict=False),)
     return Conf(cfg, lists, nets, rates, shared, net, files)
 
 
@@ -968,7 +979,7 @@ class Sniffer:
         peer = "?"                  # для журнала, если клиент пропал раньше, чем узнали его адрес
         try:
             peer = sock.getpeername()[0]
-            if ipaddress.ip_address(peer) not in self.net:
+            if not _in_nets(peer, self.net):
                 return
             raw = sock.getsockopt(socket.SOL_IP, SO_ORIGINAL_DST, 16)
             dport = struct.unpack("!H", raw[2:4])[0]

@@ -1,40 +1,51 @@
 #!/bin/bash
 # Запуск сервера AmneziaWG (по образцу start.sh приложения AmneziaVPN)
-D=${AWGR_AWG_DIR:-/opt/amnezia/awg}       # другая папка — только тесты
-CONF=$D/awg0.conf
+D=${AWGR_AWG_DIR:-/opt/amnezia/awg}       # другая папка — только тесты и вход WireGuard
+# 1.27.0, этап 2.2: тот же образ — и вход обычного WireGuard (контейнер awg-router-wg, его создаёт панель: app/wginput.py)
+PROTO=${AWGR_PROTO:-awg}
+IFACE=${AWGR_IFACE:-awg0}
+CONF=$D/$IFACE.conf
 echo "Container startup"
 
-awg-quick down "$CONF" 2>/dev/null
+if [ "$PROTO" = wg ]; then
+  wg-quick down "$CONF" 2>/dev/null; awg-quick down "$CONF" 2>/dev/null
+else
+  awg-quick down "$CONF" 2>/dev/null
+fi
 
 # 1.27.0, режим контейнера: этот контейнер — вход, а правила, выходы и DNS — у маршрутизатора (app/routernet.py). До
 # сервера — страж (файл пишет панель): трафик клиентов только на адрес готовности маршрутизатора, IPv6 клиентов — отказ.
 # Нет связи или страж не встал — пересылка от клиентов закрыта: трафику некуда идти (не мимо маршрутизатора). Свои NAT и
 # правила «до панели» входу не нужны. Файла нет (панель удалена, или она ещё до 1.27.0) — как раньше, ниже.
-GUARD=$D/awgr-guard-awg0.nft
-if [ -f "$GUARD" ] && command -v nft >/dev/null 2>&1; then
-  hdr=$(head -n 1 "$GUARD")
-  val() { printf '%s\n' "$hdr" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
-  IN=$(val input); READY=$(val ready); SUB=$(val subnet); RT=$(val table); IFC=$(val iface); C2C=$(val c2c)
-  IFC=${IFC:-awg0}
-  LINK=$(ip -o -4 addr 2>/dev/null | awk -v ip="$IN" '{split($4, a, "/"); if (a[1] == ip) {print $2; exit}}')
-  if [ -z "$LINK" ] || ! sed "s/@LINK@/$LINK/g" "$GUARD" | nft -f -; then
-    echo "AWG Router guard: no link to the router — clients wait for it"
-    nft -f - <<NFT
+# закрытый страж: трафик клиентов — отказ, ни в связь, ни мимо неё (тот же, что routernet.closed_ruleset)
+closed() {
+  nft -f - <<NFT
 table ip awgr_guard
 delete table ip awgr_guard
 table ip awgr_guard {
 	chain g_forward {
 		type filter hook forward priority filter - 2; policy accept;
-		iifname "$IFC" reject with icmp type admin-prohibited
+		iifname "$1" reject with icmp type admin-prohibited
 	}
 }
 NFT
+}
+GUARD=$D/awgr-guard-$IFACE.nft
+if [ -f "$GUARD" ] && command -v nft >/dev/null 2>&1; then
+  hdr=$(head -n 1 "$GUARD")
+  val() { printf '%s\n' "$hdr" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+  IN=$(val input); READY=$(val ready); SUB=$(val subnet); RT=$(val table); IFC=$(val iface); C2C=$(val c2c)
+  IFC=${IFC:-$IFACE}
+  LINK=$(ip -o -4 addr 2>/dev/null | awk -v ip="$IN" '{split($4, a, "/"); if (a[1] == ip) {print $2; exit}}')
+  if [ -z "$LINK" ] || ! sed "s/@LINK@/$LINK/g" "$GUARD" | nft -f -; then
+    echo "AWG Router guard: no link to the router — clients wait for it"
+    closed "$IFC" || CLOSED_FAILED=1
   fi
   # маршрутизатор мог помнить прежний адрес оборудования входа (Docker даёт его заново при каждом запуске): объявить свой
   if [ -n "$LINK" ] && command -v arping >/dev/null 2>&1; then
     arping -q -U -c 2 -I "$LINK" -s "$IN" "$IN" >/dev/null 2>&1 &
   fi
-  GUARD6=$D/awgr-guard6-awg0.nft
+  GUARD6=$D/awgr-guard6-$IFACE.nft
   [ -f "$GUARD6" ] && { nft -f "$GUARD6" 2>/dev/null || echo "AWG Router guard: IPv6 rules were not applied"; }
   if [ -n "$LINK" ] && [ -n "$SUB" ] && [ -n "$RT" ] && [ -n "$READY" ]; then
     ip rule del pref "$RT" 2>/dev/null
@@ -44,6 +55,13 @@ NFT
     # «Клиенты видят друг друга»: клиент к клиенту этого сервера — прямо здесь, не через маршрутизатор
     [ "$C2C" = 1 ] && ip rule add pref "$((RT - 8))" to "$SUB" iif "$IFC" lookup main
   fi
+  GUARDED=1
+elif [ "$PROTO" = wg ]; then
+  # Вход WireGuard без файла стража (удалили руками, папку подменили) — закрыт: у него нет «прежнего пути» со своим NAT,
+  # как у контейнера AmneziaWG до 1.27.0. Клиенты ждут панель (она пишет файл стража каждым проходом), а не идут мимо
+  # маршрутизатора
+  echo "AWG Router guard: no guard file — clients are refused until the panel writes it"
+  closed "$IFACE" || CLOSED_FAILED=1
   GUARDED=1
 else
   # Правила AWG Router до подъёма сервера: панель узнаёт о перезапуске контейнера не сразу, а в новой сети
@@ -63,6 +81,28 @@ else
   # (проверка Ф, Ф2-10), а здесь — и до неё, и без неё: файл «до панели» прежней версии после обновления с 1.26.0 (до
   # первого прохода новой панели), удалённая панель (проверка Х, Х1-04)
   iptables -A FORWARD -i awg0 -m state --state INVALID -j DROP
+fi
+
+if [ "$PROTO" = wg ]; then
+  # Вход WireGuard: ни настоящий, ни закрытый страж не встал (nft не работает) — сервер не поднимается вовсе: без стража
+  # пересылка от клиентов шла бы по основной таблице входа мимо маршрутизатора
+  if [ "${CLOSED_FAILED:-0}" = 1 ]; then
+    echo "AWG Router guard: nft does not work — the WireGuard server is not started"
+    exec tail -f /dev/null
+  fi
+  # WireGuard ядра Linux (с 5.6; модуль — из смонтированного /lib/modules хоста). Ядро его не умеет (OpenVZ, LXC без
+  # модуля на хосте) — awg-quick: модуль AmneziaWG или amneziawg-go, без параметров маскировки они совместимы с WireGuard
+  modprobe -q wireguard 2>/dev/null
+  if [ -f "$CONF" ]; then
+    if ip link add awgr-wgprobe type wireguard 2>/dev/null; then
+      ip link del awgr-wgprobe 2>/dev/null
+      wg-quick up "$CONF"
+    else
+      echo "AWG Router: no WireGuard in this kernel — the WireGuard server runs on AmneziaWG without masking"
+      awg-quick up "$CONF"
+    fi
+  fi
+  exec tail -f /dev/null
 fi
 
 [ -f "$CONF" ] && awg-quick up "$CONF"

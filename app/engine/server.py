@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from .. import config, hostnet, kernelmod, routernet, selfupdate, system
+from .. import awgserver, config, hostnet, kernelmod, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
@@ -248,9 +248,9 @@ class ServerMixin:
 
     # ------------------------------------------------------- маршрутизатор и страж входа (1.27.0, режим контейнера)
     def _router_routes(self, t: system.Target) -> list[tuple[str, str]]:
-        """Маршруты маршрутизатора к подсетям клиентов: через постоянный адрес входа в сети связи."""
-        net = t.client_net()
-        return [(net, t.link["awg"])] if net else []
+        """Маршруты маршрутизатора к подсетям клиентов: через постоянный адрес каждого входа в сети связи (AmneziaWG,
+        WireGuard — этап 2.2)."""
+        return system.input_nets(t)
 
     def _router_ready(self, t: system.Target) -> None:
         """После своих правил — маршруты к клиентам и адрес готовности маршрутизатора: вход отдаёт трафик клиентов только
@@ -261,19 +261,19 @@ class ServerMixin:
         want = self._router_routes(t)
         cmds = [f"route replace {net} via {via} dev {t.iface}" for net, via in want]
         # прежняя подсеть клиентов (сменили на «Сервере») — её маршрут во вход прочь: иначе адрес выхода или «Напрямую» в
-        # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02)
-        nets = {net for net, _ in want}
-        try:
-            # подсеть не прочиталась (вход как раз перезапускается) — «не знаю», а не «ни одной»: маршрут к нынешним
-            # клиентам не трогать, прежний уберёт следующий проход (проверка Х, Х1-01)
-            routes = json.loads(t.ns(["ip", "-j", "-4", "route", "show", "via", lay["awg"]], check=False).stdout
-                                or "[]") if nets else []
-            for r in routes:
-                dst = r.get("dst") or ""
-                if "/" in dst and dst not in nets:
-                    cmds.append(f"route del {dst} via {lay['awg']} dev {t.iface}")
-        except (ValueError, TypeError, AttributeError):
-            pass
+        # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02). У каждого входа — свои
+        for via in dict.fromkeys(v for _, v in want):
+            nets = {net for net, v in want if v == via}
+            try:
+                # подсеть не прочиталась (вход как раз перезапускается) — её входа нет в want: «не знаю», а не «ни
+                # одной» — маршрут к нынешним клиентам не трогать, прежний уберёт следующий проход (проверка Х, Х1-01)
+                routes = json.loads(t.ns(["ip", "-j", "-4", "route", "show", "via", via], check=False).stdout or "[]")
+                for r in routes:
+                    dst = r.get("dst") or ""
+                    if "/" in dst and dst not in nets:
+                        cmds.append(f"route del {dst} via {via} dev {t.iface}")
+            except (ValueError, TypeError, AttributeError):
+                pass
         p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", t.iface], check=False)
         fresh = routernet.iface_of(p.stdout, lay["ready"]) is None
         if fresh:
@@ -304,7 +304,8 @@ class ServerMixin:
         net = t.client_net()
         if not net:
             return              # подсеть не прочиталась — не отмечать «виденным»: сброс сделает следующий проход (Х1-01)
-        routernet.flush_unnatted(t, net)
+        for n, _ in system.input_nets(t):
+            routernet.flush_unnatted(t, n)          # и подсеть WireGuard (этап 2.2)
         try:
             with open(seen + ".tmp", "w") as f:
                 f.write(t.key)
@@ -322,12 +323,85 @@ class ServerMixin:
         bridges = routernet.bridges_of(info)
         if not net or not bridges:
             return
-        key = ((net,), tuple(bridges))
+        # подсети всех входов: адрес клиента WireGuard наружу мимо правил маршрутизатора — тоже никогда (этап 2.2)
+        nets = tuple(n for n, _ in system.input_nets(t)) or (net,)
+        key = (nets, tuple(bridges))
         if key == getattr(self, "_out_key", None) and routernet.outguard_present():
             return
-        routernet.outguard_apply([net], bridges)
+        routernet.outguard_apply(list(nets), bridges)
         self._out_key = key
         log.info("host: clients' own addresses never leave %s", ", ".join(bridges))
+
+    def _sync_wg_input(self, t: system.Target, st: dict) -> None:
+        """Вход WireGuard (этап 2.2, С21): его создаёт и ведёт панель — только когда маршрутизатор работает (этот проход
+        его нашёл). Конфиг и файл стража — до контейнера, контейнер — к связи до запуска (wginput.ensure). Цель прохода
+        получает работающий вход (t.wg) и подсеть его клиентов из конфига на диске (t.wg_net): подсеть знает и тогда,
+        когда контейнер как раз перезапускается, — правила маршрутизатора от этого не пересобираются. Выключатель
+        WireGuard («выключен» — контейнер остановлен) — часть 2 этапа; пока выключенный не создаётся. В режиме хоста
+        WireGuard нет до части 3 этапа."""
+        if config.DRY_RUN or getattr(t, "kind", None) != "router":
+            return
+        from .. import users, wginput
+        wg = (st.get("settings") or {}).get("wg") or {}
+        try:
+            on = users.check_flag(wg.get("on", True))
+        except Exception:  # noqa: BLE001
+            on = True
+        if not on:
+            t.wg, t.wg_net = None, None
+            return
+        try:
+            srv, net, done = wginput.ensure(t.link, t.client_net(), lambda n: self._wg_guard_file(t, st, n),
+                                            busy=self._wg_busy(t, st), avoid=self._wg_avoid(t))
+        except Exception as e:  # noqa: BLE001 — вход WireGuard не встал: AmneziaWG работает дальше
+            srv, net, done = None, wginput.subnet(), []
+            if getattr(self, "_wg_fail", None) != str(e):
+                self._wg_fail = str(e)
+                log.warning("WireGuard input: %s", e)
+                self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+        else:
+            self._wg_fail = None
+        if "created" in done:
+            self.event("info", Msg("ev.wg_created", port=(wginput.read_conf() or awgserver.ServerConf()).port,
+                                   net=net or "?"))
+        t.wg, t.wg_net = srv, net
+
+    def _wg_guard_file(self, t: system.Target, st: dict, net: str) -> str:
+        """Файл стража входа WireGuard до его первого запуска (дальше его пишет _guard_input каждым изменением)."""
+        return routernet.guard_ruleset(config.WG_IFACE, t.link, net, self.dns_redirect(t, st), (),
+                                       c2c=self.c2c(st, "wg"), input_ip=t.link["wg"])
+
+    def _wg_busy(self, t: system.Target, st: dict) -> list[str]:
+        """Что подсеть WireGuard не должна задеть (С8): связь, сети Docker и интерфейсов хоста, адреса выходов из их
+        конфигов, входящие и исходящие адреса сервера. Подсеть AmneziaWG wginput берёт сам."""
+        from .. import srcaddr, wginput
+        busy = [t.link.get("subnet")]
+        try:
+            busy += list(system.docker_nets()[0])
+        except Exception:  # noqa: BLE001
+            pass
+        busy += wginput.host_nets()
+        for u in st.get("upstreams") or ():
+            try:
+                busy.append(self.parsed(u).address)
+            except Exception:  # noqa: BLE001
+                continue
+        s = st.get("settings") or {}
+        for a in [*srcaddr.out_hosts(st), *(s.get("extra_hosts") or []), s.get("client_host"), s.get("public_host")]:
+            ip = srcaddr.ipv4(a) if isinstance(a, str) else None
+            if ip:
+                busy.append(f"{ip}/32")
+        return [b for b in busy if b]
+
+    @staticmethod
+    def _wg_avoid(t: system.Target) -> list[int]:
+        """Порты, которые вход WireGuard не берёт: порт AmneziaWG и панели (С9)."""
+        out = [config.PANEL_PORT]
+        try:
+            out.append(awgserver.parse(t.server.read_file(t.server.conf_path) or "").port)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
 
     def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
         """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
@@ -342,35 +416,46 @@ class ServerMixin:
         t.write_file(routernet.ROUTER_ROUTES, routernet.routes_text(self._router_routes(t)), 0o600)
 
     def _sync_guard(self, t: system.Target, st: dict) -> None:
-        """Страж во входе (контейнер AmneziaWG): трафик клиентов — только маршрутизатору (routernet.guard_ruleset). Свой
-        контейнер ставит его сам из файла рядом с конфигом до awg-quick up (start.sh); поставленный не панелью — панель, а
-        его порт до этого закрыт воротами (О1, У7): ворота открываются только после стража. Каждый проход сверяется с
-        ключом (вход перезапущен — новый ключ; «DNS на сервере», DNS приложения — новый текст). Новый вход — заодно
-        убрать из его сети прежние правила и выходы панели (обновление с 1.26.0: всё переехало в маршрутизатор)."""
+        """Страж в каждом входе (контейнер AmneziaWG, вход WireGuard — этап 2.2): трафик клиентов — только маршрутизатору
+        (routernet.guard_ruleset). Свой контейнер ставит его сам из файла рядом с конфигом до сервера (start.sh);
+        поставленный не панелью — панель, а его порт до этого закрыт воротами (О1, У7): ворота открываются только после
+        стража — и только свои (у каждого входа свои ворота). Каждый проход сверяется с ключом (вход перезапущен — новый
+        ключ; «DNS на сервере», DNS приложения — новый текст). Новый вход AmneziaWG — заодно убрать из его сети прежние
+        правила и выходы панели (обновление с 1.26.0: всё переехало в маршрутизатор)."""
         if config.DRY_RUN or t.kind != "router":
             system.gate_open()
             return
-        srv, lay = t.server, t.link
-        subnet = t.client_net()
+        self._guard_input(t, st, t.server, "awg")
+        wg = getattr(t, "wg", None)
+        if wg is not None:
+            self._guard_input(t, st, wg, "wg")
+
+    def _guard_input(self, t: system.Target, st: dict, srv: system.Target, proto: str) -> None:
+        """Страж одного входа. proto "awg" — контейнер AmneziaWG (ключи прохода `_guard_key`, `_guard_fail`), "wg" — вход
+        WireGuard (`_guard_key_wg`, `_guard_fail_wg`): у каждого входа своё «уже стоит» и своё «сказали один раз»."""
+        lay = t.link
+        sfx = "" if proto == "awg" else "_" + proto
+        me = lay["awg"] if proto == "awg" else lay["wg"]
+        subnet = t.client_net() if proto == "awg" else getattr(t, "wg_net", None)
         dns_to = self.dns_redirect(t, st)
         # свой контейнер (start.sh ставит стража сам) — и тот, у которого файла стража ещё нет (guard_capable)
         own = srv.sets_own_rules() or (isinstance(srv, system.ContainerTarget) and srv.guard_capable())
         direct = []
-        if not dns_to and not own:
+        if proto == "awg" and not dns_to and not own:
             got = getattr(self, "_dock", None)
             direct = list(got[2]) if got else []            # AmneziaDNS: его адрес вписывает клиентам приложение
         if not subnet:
-            log.warning("guard: no client subnet in the server config")
-            self._guard_closed(srv, Msg("srv.no_address"))   # и ворота не открываются: не своим NAT мимо маршрутизатора (Ф1-01)
+            log.warning("guard of %s: no client subnet in the server config", srv.name)
+            self._guard_closed(srv, Msg("srv.no_address"), proto)   # и ворота не открываются: не своим NAT мимо (Ф1-01)
             return
-        c2c = self.c2c(st)                      # «Клиенты видят друг друга» (Ф1-04)
-        file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, c2c=c2c)
+        c2c = self.c2c(st, proto)               # «Клиенты видят друг друга» (Ф1-04) — у каждого протокола своё
+        file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, c2c=c2c, input_ip=me)
         p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
-        lin, idx = routernet.link_of(p.stdout, lay["awg"])
+        lin, idx = routernet.link_of(p.stdout, me)
         # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
         # стража на прежнем интерфейсе пропали вместе с ним
         key = (srv.key, file_text, lin, idx)
-        if key == getattr(self, "_guard_key", None):
+        if key == getattr(self, "_guard_key" + sfx, None):
             gone = self._guard_gone(srv, own, lin)
             if not gone:
                 return
@@ -380,23 +465,24 @@ class ServerMixin:
         had = routernet.guard_standing(srv)       # страж уже был (перезапуск панели) — записи соединений не трогать (Ф1-03)
         # вход не в сети связи — стражу некуда пускать: интерфейса с таким именем нет, строка «в связь» не совпадёт ни с
         # чем — трафик клиентов в отказ, а не мимо
-        live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink", c2c=c2c)
+        live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink", c2c=c2c,
+                                       input_ip=me)
         try:
             if own:
                 d = os.path.dirname(srv.conf_path)
                 srv.write_file(os.path.join(d, routernet.GUARD_NAME.format(iface=srv.iface)), file_text, 0o600)
                 srv.write_file(os.path.join(d, routernet.GUARD6_NAME.format(iface=srv.iface)),
                                routernet.guard6_ruleset(srv.iface), 0o600)
-            path = os.path.join(RUN_DIR, "guard.nft")
+            path = os.path.join(RUN_DIR, f"guard{sfx}.nft")
             with open(path, "w") as f:
                 f.write(live)
             srv.ns(["nft", "-f", path], timeout=30)
-            path6 = os.path.join(RUN_DIR, "guard6.nft")
+            path6 = os.path.join(RUN_DIR, f"guard6{sfx}.nft")
             with open(path6, "w") as f:
                 f.write(routernet.guard6_ruleset(srv.iface))
             srv.ns(["nft", "-f", path6], check=False, timeout=30)
             if lin:
-                batch = os.path.join(RUN_DIR, "guard-ip.batch")
+                batch = os.path.join(RUN_DIR, f"guard-ip{sfx}.batch")
                 with open(batch, "w") as f:
                     f.write("\n".join(routernet.guard_routes(srv.iface, lay, subnet, lin, direct, c2c=c2c)) + "\n")
                 srv.ns(["ip", "-force", "-batch", batch], check=False, timeout=30)
@@ -405,27 +491,33 @@ class ServerMixin:
                 srv.ns(["sysctl", "-qw", kv], check=False)
         except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми (сами откроются через GATE_SECS)
             log.warning("guard of %s: %s", srv.name, e)
-            self._guard_closed(srv, msg_of(e))          # а после них — закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
+            self._guard_closed(srv, msg_of(e), proto)   # а после них — закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
             return
-        new_input = getattr(self, "_guard_key", (None,))[0] != srv.key
-        self._guard_key = key
-        self._guard_fail = None
+        new_input = (getattr(self, "_guard_key" + sfx, None) or (None,))[0] != srv.key
+        setattr(self, "_guard_key" + sfx, key)
+        setattr(self, "_guard_fail" + sfx, None)
         # первый страж этого входа у этой панели — и ворота, которые закрыла не она: откат без срока (Х1-07) — его перенос
-        # умер, установщик запустил панель снова; страж стоит — порт открыть можно
-        system.gate_open(always=new_input)
+        # умер, установщик запустил панель снова; страж стоит — порт открыть можно. Только свои порты: ворота другого входа
+        # держат его клиентов до его стража (этап 2.2)
+        system.gate_open(always=new_input, ports=system.input_ports(srv))
         if new_input:
             # маршрутизатор мог помнить прежний адрес оборудования входа (вход перезапущен или пересоздан)
-            t.ns(["ip", "neigh", "flush", "to", lay["awg"]], check=False, timeout=10)
-            self._clean_input(srv, flush=not had)
+            t.ns(["ip", "neigh", "flush", "to", me], check=False, timeout=10)
+            if proto == "awg":
+                self._clean_input(srv, flush=not had)
+            elif not had:
+                routernet.flush_clients(srv)    # записи, начатые до стража (его не было), — заново, уже через него
 
-    def _guard_closed(self, srv: system.Target, why) -> None:
-        """Страж не встал (нет подсети клиентов, ошибка применения): вход закрыт — VPN нет ни у кого, пока это держится.
-        Событие и уведомление — один раз на вход, пока страж снова не встанет: иначе панель «зелёная», а причина — только
-        в журнале (проверка Х, Х1-06)."""
+    def _guard_closed(self, srv: system.Target, why, proto: str = "awg") -> None:
+        """Страж не встал (нет подсети клиентов, ошибка применения): вход закрыт — VPN нет ни у кого из его клиентов, пока
+        это держится. Событие и уведомление — один раз на вход, пока страж снова не встанет: иначе панель «зелёная», а
+        причина — только в журнале (проверка Х, Х1-06)."""
         routernet.close_input(srv)
-        if getattr(self, "_guard_fail", None) != srv.key:
-            self._guard_fail = srv.key
-            self.event("error", Msg("ev.guard_closed", name=srv.name, error=why))
+        attr = "_guard_fail" + ("" if proto == "awg" else "_" + proto)
+        if getattr(self, attr, None) != srv.key:
+            setattr(self, attr, srv.key)
+            self.event("error", Msg("ev.guard_closed" if proto == "awg" else "ev.guard_closed_wg", name=srv.name,
+                                    error=why))
 
     def _guard_gone(self, srv: system.Target, own: bool, lin: str | None) -> str | None:
         """Что из стража пропало у входа, который панель уже вела: таблица, правило маршрута или (свой контейнер) файл

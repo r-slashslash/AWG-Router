@@ -11,6 +11,8 @@ ARG AWG_GO_REF=v3.1.20261116
 ARG AWG_GO_SHA=08fe3d33bbb116be09a6183d02609311b8b0c9e8
 ARG AWG_TOOLS_REF=v3.1.20260812
 ARG AWG_TOOLS_SHA=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+ARG WG_TOOLS_REF=v1.0.20260223
+ARG WG_TOOLS_SHA=49ce333da02056ae7b22ee2aeb6afe8aaed79b19
 ARG LEGO_IMAGE=goacme/lego:v5.8.2@sha256:35bc1a435059c2404229a97485668e74c1152dd0233fbe896bfc18c3961e6392
 # 2.19.3 — последняя без замедления: в 2.20.0 выход SOCKS5 под пределом скорости давал ~2–12 Мбит/с вместо ~16
 # (domains_socks_e2e, 1.22.0). Причина — обновление hev-socks5-core в коммите 8e3b4cd; до него всё как раньше
@@ -40,6 +42,20 @@ RUN git init -q . && git remote add origin https://github.com/amnezia-vpn/amnezi
  && install -D -m 0755 /src/src/wg /out/awg \
  && install -D -m 0755 /src/src/wg-quick/linux.bash /out/awg-quick
 
+# wireguard-tools (GPL-2.0, авторы WireGuard): wg и wg-quick — сервер обычного WireGuard на WireGuard ядра Linux (1.27.0,
+# вход WireGuard; С4, С5). Где ядро без WireGuard (OpenVZ, LXC), вход поднимается через awg-quick на amneziawg-go без
+# маскировки — он совместим с WireGuard. Статическая сборка: этот же wg копируется на хост в режиме «на хосте»
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS wg-tools
+ARG WG_TOOLS_SHA
+RUN apk add --no-cache git build-base linux-headers
+WORKDIR /src
+RUN git init -q . && git remote add origin https://github.com/WireGuard/wireguard-tools \
+ && git fetch -q --depth 1 origin "${WG_TOOLS_SHA}" && git checkout -q FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "${WG_TOOLS_SHA}" \
+ && make -C /src/src -j"$(nproc)" LDFLAGS=-static \
+ && install -D -m 0755 /src/src/wg /out/wg \
+ && install -D -m 0755 /src/src/wg-quick/linux.bash /out/wg-quick
+
 # hev-socks5-tunnel (MIT): TUN → SOCKS5 для выходов через прокси. Его части (подмодули git) закреплены
 # самим коммитом hev: подменить их, не поменяв его хеш, нельзя.
 # Стек сигналов детектора переполнения — 64 КБ вместо SIGSTKSZ (8 КБ): musl с 1.2.6 (alpine 3.24) сверяет размер
@@ -66,6 +82,8 @@ RUN apk add --no-cache iproute2 iproute2-tc nftables util-linux-misc procps-ng c
 COPY --from=awg-go /out/amneziawg-go /usr/bin/amneziawg-go
 COPY --from=awg-tools /out/awg /usr/bin/awg
 COPY --from=awg-tools /out/awg-quick /usr/bin/awg-quick
+COPY --from=wg-tools /out/wg /usr/bin/wg
+COPY --from=wg-tools /out/wg-quick /usr/bin/wg-quick
 COPY --from=lego /lego /usr/bin/lego
 COPY --from=hev /out/hev-socks5-tunnel /usr/bin/hev-socks5-tunnel
 WORKDIR /opt/awg-router

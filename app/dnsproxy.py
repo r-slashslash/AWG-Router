@@ -612,6 +612,9 @@ class Proxy:
         with open(self.conf_path) as f:
             cfg = json.load(f)
         self.net = ipaddress.ip_network(cfg["clients"]) if cfg.get("clients") else None
+        # подсети всех входов (1.27.0, этап 2.2: и клиенты WireGuard спрашивают этот DNS); нет поля — одна подсеть, как было
+        self.nets = tuple(ipaddress.ip_network(n, strict=False) for n in cfg.get("client_nets") or ()) or \
+            ((self.net,) if self.net else ())
         _set_nl[0] = bool(cfg.get("set_nl"))
         self.up_port = int(cfg.get("upstream_port") or PORT)     # не 53 — только в тестах
         # адрес этого DNS: свой DNS правила с ним спрашивал бы сам себя (domain_route его пропускает)
@@ -921,7 +924,11 @@ class Proxy:
 
     def allowed(self, ip: str) -> bool:
         try:
-            return self.net is None or ipaddress.ip_address(ip) in self.net
+            nets = getattr(self, "nets", None) or ((self.net,) if self.net else ())
+            if not nets:
+                return True
+            a = ipaddress.ip_address(ip)
+            return any(a in n for n in nets)
         except ValueError:
             return False
 

@@ -5,8 +5,9 @@ it grows, so every user-visible change gets a new version.
 
 ## 1.27.0 — unreleased
 
-In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG and an own port for an additional incoming address
-come in the next stages. Most important first.
+In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG is being built (its server, its settings, its
+clients in the panel and the bot come stage by stage), an own port for an additional incoming address comes later. Most
+important first.
 
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed limits
@@ -26,6 +27,15 @@ come in the next stages. Most important first.
   drops in the middle of it; a stopped AmneziaWG container stays stopped and starts later as usual. When the panel can't
   hand the clients of the AmneziaWG container to the router, their VPN stays closed rather than going past the rules, and
   the panel says so — an event and a Telegram message. Host mode is unchanged.
+- **A plain WireGuard server next to AmneziaWG (container mode, first part).** The panel makes a second server, plain
+  WireGuard, in a container of its own (`awg-router-wg`), on its own random port and its own client subnet next to
+  AmneziaWG's; it runs on the WireGuard of the Linux kernel, and where the kernel has none (OpenVZ, some LXC) on AmneziaWG
+  without masking, which plain WireGuard clients accept. Its clients go through the same router and the same rules as
+  AmneziaWG's and never past it: until the router takes them, the server's container refuses their traffic, and if its
+  guard is gone it stays closed rather than going its own way. A changed port or a new image makes only this container
+  again — AmneziaWG clients don't notice. For now its clients are added through the API (`POST /api/users` with
+  `"proto": "wg"`); the switch, the settings and the windows in the panel come with the next stages, and so does host
+  mode.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
   the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
   between two of your devices): off on a new install, on after an update — as before. In container mode the router

@@ -196,7 +196,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         шли бы мимо выходов напрямую. Первые правила этот проход ставит до запуска туннелей (_hold_rules)."""
         def on_start(name: str) -> None:
             t = self.target
-            names = {t.name, system.server_of(t).name, config.ROUTER_NAME} if t is not None and t.kind != "host" else set()
+            names = {t.name, system.server_of(t).name, config.ROUTER_NAME, config.WG_NAME} \
+                if t is not None and t.kind != "host" else set()
             if name in names or name.startswith("amnezia-awg"):
                 self.wake.set()
             self.docker_started()           # сети Docker сервера (Т8)
@@ -471,6 +472,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.target_error = Msg("sys.host_no_server")
                 self.clients = []
                 return
+            # вход WireGuard (этап 2.2): маршрутизатор работает — вход на месте; его подсеть — в правила этого же прохода
+            try:
+                self._sync_wg_input(t, st)
+            except Exception:  # noqa: BLE001
+                log.exception("WireGuard input")
             if self._watch_server(t):
                 # сервер только что перезапущен: у контейнера новый PID, а интерфейс поднимается не сразу —
                 # этот проход не применяет ничего к старой цели, следующий (RECONCILE_INTERVAL) найдёт новую

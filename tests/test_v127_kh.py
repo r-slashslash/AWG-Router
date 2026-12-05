@@ -75,13 +75,14 @@ class GuardOpensLeftoverGateTest(GuardFixture):
     Первый страж входа у этой панели снимает и их."""
 
     def test_first_guard_opens_any_gate(self):
+        # и только порт этого входа (этап 2.2): ворота другого входа держат его клиентов до его стража
         self.e._sync_guard(self.t, st())
-        self.gate.assert_called_once_with(always=True)
+        self.gate.assert_called_once_with(always=True, ports=[51820])
 
     def test_same_input_new_guard_only_its_own(self):
         self.e._sync_guard(self.t, st())
         self.e._sync_guard(self.t, st(panel_dns=True))          # тот же вход, другой текст стража
-        self.assertEqual(self.gate.call_args_list[-1], mock.call(always=False))
+        self.assertEqual(self.gate.call_args_list[-1], mock.call(always=False, ports=[51820]))
 
     def test_failed_guard_opens_nothing(self):
         self.srv.fail_nft = True

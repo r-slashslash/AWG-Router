@@ -457,12 +457,20 @@ class RoutesMixin:
                                c2c=self.c2c(st))
 
     @staticmethod
-    def c2c(st: dict) -> bool:
+    def c2c(st: dict, proto: str = "awg") -> bool:
         """«Клиенты видят друг друга» (проверка Ф, Ф1-04): у новых установок — нет (DEFAULT_STATE), у тех, кто обновился
-        (поля нет) — да, как было до 1.27.0. Галочка в панели — этап 2.3."""
+        (поля нет) — да, как было до 1.27.0. У WireGuard — своя настройка (`settings.wg.client_to_client`): сервер новый,
+        видеть друг друга его клиентам раньше было нечем — по умолчанию нет (этап 2.2). Между клиентами AmneziaWG и
+        WireGuard — никогда (разные входы). Галочка в панели — этап 2.3."""
         from .. import users
+        s = st.get("settings") or {}
+        if proto == "wg":
+            try:
+                return users.check_flag((s.get("wg") or {}).get("client_to_client", False))
+            except Exception:  # noqa: BLE001 — испорченное значение: как новая
+                return False
         try:
-            return users.check_flag((st.get("settings") or {}).get("client_to_client", True))
+            return users.check_flag(s.get("client_to_client", True))
         except Exception:  # noqa: BLE001 — испорченное значение: как было до 1.27.0
             return True
 
@@ -471,8 +479,8 @@ class RoutesMixin:
         """Режим контейнера (1.27.0): подсети клиентов и сеть связи маршрутизатора для nftgen (c_link, c_link_nat)."""
         if getattr(t, "kind", None) != "router":
             return None
-        net = t.client_net()
-        return {"subnets": [net] if net else [], "net": t.link["subnet"]}
+        # подсети всех входов (AmneziaWG и WireGuard — этап 2.2): протокол клиента в маршрутизаторе — по подсети
+        return {"subnets": [n for n, _ in system.input_nets(t)], "net": t.link["subnet"]}
 
     DOCKER_NETS_EVERY = 60          # с: сети Docker сервера перечитываются не чаще
 
@@ -494,10 +502,10 @@ class RoutesMixin:
                 got = self._dock = (now, *(got[1:] if got else ([], [])))
         try:
             la = self.tunnel_addr(t)
-            own = ipaddress.ip_network(la[1], strict=False) if la else None
+            own = [ipaddress.ip_network(x, strict=False) for x in self.client_subnets(t, la)]
         except (ValueError, TypeError, OSError):
-            own = None
-        nets = [n for n in got[1] if not (own and ipaddress.ip_network(n).overlaps(own))]
+            own = []
+        nets = [n for n in got[1] if not any(ipaddress.ip_network(n).overlaps(o) for o in own)]
         return {"nets": nets, "dns": got[2], "open": bool(st["settings"].get("docker_visible"))} if nets else None
 
     def docker_started(self) -> None:

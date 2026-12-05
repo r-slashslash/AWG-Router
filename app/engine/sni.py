@@ -72,6 +72,15 @@ class SniMixin:
         return config.MARK_BLOCK
 
     # ---------------------------------------------- правила по доменам (sniproxy.py)
+    @staticmethod
+    def client_subnets(t: system.Target, la: tuple[str, str] | None) -> list[str]:
+        """Подсети клиентов, которым отвечают посредник правил по доменам и DNS на сервере: подсеть сервера (la —
+        tunnel_addr) и в режиме контейнера — подсети всех входов (WireGuard — этап 2.2)."""
+        out = [la[1]] if la else []
+        if getattr(t, "kind", None) == "router":
+            out += [n for n, _ in system.input_nets(t) if n not in out]
+        return out
+
     def tunnel_addr(self, t: system.Target) -> tuple[str, str] | None:
         """Адрес сервера в туннеле (на нём слушает sniproxy.py) и подсеть клиентов."""
         if config.DRY_RUN:
@@ -294,6 +303,7 @@ class SniMixin:
         shared = self._sni_shared(st, rates)
         self._sni_shared_devs = {d["dev"] for dirs in shared.values() for d in dirs.values()}
         cfg = {"listen": listen, "port": config.SNI_PROXY_PORT, "clients": net, "stats": SNI_STATS, "beat": SNI_BEAT,
+               "client_nets": self.client_subnets(t, la),
                "lists": files, "cidrs": cidrs, "rates": rates, "shared": shared,
                "client_policy": {ip: n for ip, n in client_map.items() if n in marks},
                "quic": {"queue": config.QUIC_QUEUE, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},

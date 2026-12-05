@@ -26,6 +26,7 @@ TITLE = "New upstream versions"
 PROGRAMS = (
     ("amneziawg-go", "https://github.com/amnezia-vpn/amneziawg-go", "AWG_GO_REF", "AWG_GO_SHA"),
     ("amneziawg-tools", "https://github.com/amnezia-vpn/amneziawg-tools", "AWG_TOOLS_REF", "AWG_TOOLS_SHA"),
+    ("wireguard-tools", "https://github.com/WireGuard/wireguard-tools", "WG_TOOLS_REF", "WG_TOOLS_SHA"),
     ("hev-socks5-tunnel", "https://github.com/heiher/hev-socks5-tunnel", "HEV_REF", "HEV_SHA"),
     ("lego", "https://github.com/go-acme/lego", "LEGO_IMAGE", None),
 )
@@ -46,6 +47,8 @@ SKIP = {
 NOTES = {
     "amneziawg-go": "AmneziaWG versions are the same in `Dockerfile` and `awg-server/Dockerfile`.",
     "amneziawg-tools": "AmneziaWG versions are the same in `Dockerfile` and `awg-server/Dockerfile`.",
+    "wireguard-tools": "The versions are the same in `Dockerfile` and `awg-server/Dockerfile` (the WireGuard input, "
+                       "1.27.0); the network tests run the real `wg` and `wg-quick`.",
     "hev-socks5-tunnel": "2.20.0 was slower under a speed limit (hev-socks5-core `8e3b4cd`): before updating, "
                          "look at the speed lines of `domains_socks_e2e` in net-tests.",
     "lego": "The image is pinned by digest: take the new tag's digest from Docker Hub (`goacme/lego`).",

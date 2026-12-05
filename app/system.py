@@ -247,6 +247,7 @@ def pubkey(priv: str) -> str:
 # ======================================================================= цели
 class Target:
     kind = "?"
+    proto = "awg"           # сервер какого протокола (WgTarget — "wg", этап 2.2)
 
     def __init__(self, name: str, pid: int, iface: str, conf_path: str, started: str):
         self.name = name
@@ -421,16 +422,18 @@ class ContainerTarget(Target):
         перезагрузки (О1): без них клиенты, переподключившиеся раньше правил в новой сети, шли мимо выходов и
         «Блокировать» (проверка У, У7). Открывает их проход после правил; Docker отказал — сразу: контейнер не
         поднимался заново, а VPN был бы закрыт GATE_SECS зря."""
+        ports = []
         if not self.sets_own_rules():
             try:
                 info = docker_get(f"/containers/{urllib.parse.quote(self.name)}/json") or {}
             except (SysError, OSError):
                 info = {}
-            gate_close(_udp_ports(info))
+            ports = _udp_ports(info)
+            gate_close(ports)
         try:
             docker_api("POST", f"/containers/{urllib.parse.quote(self.name)}/{action}", timeout=40)
         except BaseException:
-            gate_open()
+            gate_open(ports=ports)          # только свои: ворота другого входа держат его до его стража (этап 2.2)
             raise
 
     def restart(self) -> None:
@@ -524,6 +527,11 @@ class RouterTarget(Target):
         self._server = server
         self.link = link                 # routernet.layout + вид сети
         self.exists = server.exists
+        # вход WireGuard (этап 2.2; Engine._sync_wg_input): wg — работающий контейнер (WgTarget) или None; wg_net — подсеть его
+        # клиентов из конфига на диске, пока WireGuard включён, — и когда контейнер перезапускается: правила маршрутизатора
+        # не пересобираются из-за его перезапуска (со списком России это секунды на 1 vCPU)
+        self.wg: Target | None = None
+        self.wg_net: str | None = None
 
     @property
     def server(self) -> Target:
@@ -539,10 +547,58 @@ class RouterTarget(Target):
         return str(net.network) if net else None
 
 
-def server_of(t):
-    """Сервер AmneziaWG цели (Target.server); у подделок тестов без него — сама цель (DEVELOPMENT.md, «Moving code»)."""
+def input_nets(t) -> list[tuple[str, str]]:
+    """Подсети клиентов всех входов маршрутизатора и адрес входа в связи: [(подсеть, адрес)] — AmneziaWG, затем WireGuard
+    (этап 2.2). Подсеть не прочиталась — её нет в списке (не «ни одной»: решают места, которые зовут это)."""
+    out = []
+    try:
+        net = t.client_net()
+    except Exception:  # noqa: BLE001
+        net = None
+    if net:
+        out.append((net, t.link["awg"]))
+    wn = getattr(t, "wg_net", None)
+    if wn:
+        out.append((wn, t.link["wg"]))
+    return out
+
+
+def server_of(t, proto: str = "awg"):
+    """Сервер протокола: AmneziaWG — Target.server (у подделок тестов без него — сама цель: DEVELOPMENT.md, «Moving code»);
+    WireGuard — вход WireGuard маршрутизатора (этап 2.2), его нет — None (режим хоста — часть 3 этапа)."""
+    if proto == "wg":
+        w = getattr(t, "wg", None) if isinstance(t, Target) else None
+        return w if isinstance(w, Target) else None
     s = t.server if isinstance(t, Target) else None
     return s if isinstance(s, Target) else t
+
+
+class WgTarget(ContainerTarget):
+    """Вход обычного WireGuard (1.27.0, этап 2.2): контейнер config.WG_NAME из образа сервера, его создаёт и ведёт панель
+    (wginput.py), start.sh ставит стража до сервера. Сервер — WireGuard ядра (wg); где ядро его не умеет — awg-quick на
+    модуле AmneziaWG или amneziawg-go без маскировки (awg): чем настраивать, панель узнаёт по виду интерфейса."""
+    proto = "wg"
+
+    @property
+    def awg_bin(self) -> str:
+        if getattr(self, "_bin_key", None) != self.key:
+            p = self.ns(["ip", "-d", "-j", "link", "show", self.iface], check=False)
+            kind = ""
+            try:
+                kind = ((json.loads(p.stdout or "[]") or [{}])[0].get("linkinfo") or {}).get("info_kind") or ""
+            except (ValueError, TypeError, AttributeError, IndexError):
+                pass
+            if not kind:
+                return "wg"                 # интерфейса ещё нет — не запоминать
+            self._bin, self._bin_key = ("wg" if kind == "wireguard" else "awg"), self.key
+        return self._bin
+
+    def change_port(self, old_port: int, new_port: int, old_conf: str | None) -> None:
+        from . import wginput
+        wginput.recreate(self.name)
+
+    def psk_for_new_client(self) -> str:
+        return local_awg(["genpsk"])
 
 
 # ============================================================= поиск цели
@@ -1202,7 +1258,7 @@ def docker_log(path: str) -> list[dict]:
 # закрытием и открытием — столько VPN не работает ни у кого.
 GATE_TABLE = "awgr_gate"
 GATE_SECS = 30
-_gate = {"on": False}
+_gate = {"on": False, "ports": set()}
 
 
 def _udp_ports(info: dict) -> list[int]:
@@ -1232,19 +1288,64 @@ def gate_close(ports: list[int], forever: bool = False) -> None:
     try:
         run(["nsenter", "-t", "1", "-n", "--", "nft", "-f", "-"], input=text, timeout=15)
         _gate["on"] = True
+        _gate["ports"] = set(_gate.get("ports") or ()) | set(ports)
     except (SysError, OSError, subprocess.TimeoutExpired) as e:
         log.warning("closing the VPN port while the rules go in: %s", e)       # запуск — как без ворот
 
 
-def gate_open(always: bool = False) -> None:
-    """Снять ворота: после правил на новой цели; always — удаление панели и остановка (таблица могла остаться пустой)."""
+def gate_open(always: bool = False, ports: list[int] | None = None) -> None:
+    """Снять ворота: после правил на новой цели; always — удаление панели и остановка (таблица могла остаться пустой).
+    ports — только ворота этих портов (вход, чей страж встал, 1.27.0, этап 2.2): входов два и больше, а таблица ворот одна
+    — снять её целиком после стража AmneziaWG значило бы открыть и порт другого входа, у которого стража ещё нет (проверка Х,
+    заметка этапу 2.2). С ports и always — эти порты, даже если закрывала не эта панель (ворота отката без срока, Х1-07);
+    без always — только те, что закрыла она сама. Таблица уходит, когда в ней не осталось ни одного порта."""
+    if ports is not None:
+        _gate_open_ports(ports, always)
+        return
     if not (_gate["on"] or always):
         return
     _gate["on"] = False
+    _gate["ports"] = set()
     try:
         run(["nsenter", "-t", "1", "-n", "--", "nft", "delete", "table", "inet", GATE_TABLE], check=False, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as e:
         log.warning("opening the VPN port: %s", e)                            # сам откроется через GATE_SECS
+
+
+def _gate_open_ports(ports, always: bool) -> None:
+    want = {int(p) for p in ports or () if str(p).isdigit() and 0 < int(p) < 65536}
+    mine = sorted(want if always else want & set(_gate.get("ports") or ()))
+    if not mine:
+        return
+    host = ["nsenter", "-t", "1", "-n", "--", "nft"]
+    try:
+        for p in mine:
+            # по одному: удаление элемента, которого нет (сам вышел по сроку), отменило бы всю пачку
+            run(host + ["delete", "element", "inet", GATE_TABLE, "ports", "{", str(p), "}"], check=False, timeout=15)
+        left = run(host + ["list", "set", "inet", GATE_TABLE, "ports"], check=False, timeout=15)
+        if left.returncode == 0 and "elements" not in (left.stdout or ""):
+            run(host + ["delete", "table", "inet", GATE_TABLE], check=False, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("opening the VPN port: %s", e)                            # сам откроется через GATE_SECS
+    _gate["ports"] = set(_gate.get("ports") or ()) - set(mine)
+    _gate["on"] = bool(_gate["ports"])
+
+
+def input_ports(srv) -> list[int]:
+    """Порты UDP входа на хосте — его ворота: опубликованные Docker (по `docker inspect`) и ListenPort его конфига (Docker
+    не ответил — так же: у своего контейнера и у контейнера приложения порт на хосте тот же)."""
+    out = set()
+    try:
+        out.update(_udp_ports(docker_get(f"/containers/{urllib.parse.quote(srv.name)}/json") or {}))
+    except (SysError, OSError):
+        pass
+    try:
+        p = awgserver.parse(srv.read_file(srv.conf_path) or "").port
+        if 0 < p < 65536:
+            out.add(p)
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(out)
 
 
 def app_autostart_forget(name: str) -> None:
