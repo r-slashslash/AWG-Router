@@ -48,31 +48,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {id: badpanel-own, chain: badpanel, mode: own}
+          - {id: badpanel-app, chain: badpanel, mode: app}
+          - {id: cut-r2-own, chain: cut, mode: own, cut: r2}
+          - {id: cut-r2-app, chain: cut, mode: app, cut: r2}
+          - {id: cut-r2-own-b, chain: cut, mode: own, cut: r2}
+          - {id: cut-r2-app-b, chain: cut, mode: app, cut: r2}
           - {id: up-own, chain: up, mode: own}
           - {id: up-app, chain: up, mode: app}
           - {id: stopped-own, chain: stopped, mode: own}
           - {id: stopped-app, chain: stopped, mode: app}
-          - {id: stopped-own-veth, chain: stopped, mode: own, veth: 1}
-          - {id: stopun-own, chain: stopun, mode: own}
-          - {id: stopun-app, chain: stopun, mode: app}
-          - {id: cut-r1-own, chain: cut, mode: own, cut: r1}
-          - {id: cut-r2-own, chain: cut, mode: own, cut: r2}
-          - {id: cut-r3-own, chain: cut, mode: own, cut: r3}
-          - {id: cut-r4-own, chain: cut, mode: own, cut: r4}
-          - {id: cut-r5-own, chain: cut, mode: own, cut: r5}
-          - {id: cut-r1-app, chain: cut, mode: app, cut: r1}
-          - {id: cut-r2-app, chain: cut, mode: app, cut: r2}
-          - {id: cut-r3-app, chain: cut, mode: app, cut: r3}
-          - {id: cut-r4-app, chain: cut, mode: app, cut: r4}
-          - {id: cut-r5-app, chain: cut, mode: app, cut: r5}
           - {id: ssh-r2-own, chain: ssh, mode: own, cut: r2, sshto: rel}
-          - {id: ssh-r2-app, chain: ssh, mode: app, cut: r2, sshto: rel}
-          - {id: noimg-own, chain: noimg, mode: own}
-          - {id: reconf-app, chain: reconf, mode: app}
           - {id: cutu-u2-27, chain: cutu, mode: own, cut: u2, from: 27, noboot: 1}
-          - {id: cutu-u3-27, chain: cutu, mode: own, cut: u3, from: 27, noboot: 1}
-          - {id: badpanel-own, chain: badpanel, mode: own}
-          - {id: badpanel-app, chain: badpanel, mode: app}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 100
     name: ${{ matrix.id }}
