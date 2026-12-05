@@ -1,0 +1,86 @@
+# Временный стенд проверки Ф, часть 2 (1.27.0, этап 2.1): тестовый VPS в России — обновление 1.26.0 → ветка, откат на
+# 1.26.0 и снова вперёд со списком России, «DNS на сервере» и мёртвым выходом под опросом, свой контейнер и контейнер «как
+# у приложения». Скрипты — стенд части 3 этапа (audit/vps127, audit/poll127) как есть (часть 1 проверки Ф их уже гоняла).
+# Удалить с веткой audit-tmp-f-2vps; метки audit-f2v-panel и audit-f2v-server в ghcr.io удаляет владелец.
+name: audit-f2-vps
+on:
+  push:
+    branches: [audit-tmp-f-2vps]
+permissions:
+  contents: read
+concurrency:
+  group: audit-f2-vps
+  cancel-in-progress: false
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-f2v-panel" .
+          docker build -q -t "$r:audit-f2v-server" awg-server
+          docker push -q "$r:audit-f2v-panel" >/dev/null && docker push -q "$r:audit-f2v-server" >/dev/null
+          echo "panel=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-f2v-panel")" >>"$GITHUB_OUTPUT"
+          echo "server=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-f2v-server")" >>"$GITHUB_OUTPUT"
+  v1:
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 170
+    strategy:
+      max-parallel: 1
+      matrix:
+        mode: [own, app]
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps127/vps.sh ${{ matrix.mode }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Not on Monday 03:00-05:30 UTC (the planned E2E wipes the panel)
+        run: |
+          if [ "$(date -u +%u)" = 1 ] && [ "$(date -u +%H%M)" -ge 0300 ] && [ "$(date -u +%H%M)" -le 0530 ]; then echo "Monday window"; exit 1; fi
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Machine
+        run: |
+          sudo docker version --format 'RESULT docker {{.Server.Version}}' || true; uname -r | sed 's/^/RESULT kernel /'
+          nproc | sed 's/^/RESULT cpu /'; free -m | awk '/Mem:/{print "RESULT memory MB " $2}'; df -Pm / | awk 'NR==2{print "RESULT free disk MB " $4}'
+      - name: Install 1.26.0
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: Client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: Update 1.26.0 to the branch (the move)
+        run: $V scn move-up move
+      - name: Rollback to 1.26.0
+        if: always()
+        run: $V scn move-down move
+      - name: Forward again
+        if: always()
+        run: $V scn move-up move
+      - name: Leaks over the whole stand
+        if: always()
+        run: $V leaks
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
