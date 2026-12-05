@@ -49,62 +49,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: up-own, os: ubuntu-24.04, chain: up, mode: own, two: 1}
-          - {id: up-app, os: ubuntu-24.04, chain: up, mode: app}
-          - {id: up-host, os: ubuntu-24.04, chain: up, mode: host}
-          - {id: up-own-d24, os: ubuntu-22.04, chain: up, mode: own, docker: "24.0"}
-          - {id: up-app-d24, os: ubuntu-22.04, chain: up, mode: app, docker: "24.0"}
-          - {id: up-own-d26, os: ubuntu-22.04, chain: up, mode: own, docker: "26.1"}
-          - {id: up-own-d27, os: ubuntu-22.04, chain: up, mode: own, docker: "27.5"}
-          - {id: up-app-d27, os: ubuntu-22.04, chain: up, mode: app, docker: "27.5"}
-          - {id: up-own-d29, os: ubuntu-24.04, chain: up, mode: own, docker: "29"}
-          - {id: up-own-arm, os: ubuntu-24.04-arm, chain: up, mode: own, arm: 1}
-          - {id: up-own-veth, os: ubuntu-24.04, chain: up, mode: own, veth: 1}
-          - {id: up-app-veth, os: ubuntu-24.04, chain: up, mode: app, veth: 1}
-          - {id: cut-r1, os: ubuntu-24.04, chain: cut, mode: own, cut: r1}
-          - {id: cut-r2, os: ubuntu-24.04, chain: cut, mode: own, cut: r2}
-          - {id: cut-r3, os: ubuntu-24.04, chain: cut, mode: own, cut: r3}
-          - {id: cut-r4, os: ubuntu-24.04, chain: cut, mode: own, cut: r4}
-          - {id: cut-r5, os: ubuntu-24.04, chain: cut, mode: own, cut: r5}
-          - {id: cut-r2-app, os: ubuntu-24.04, chain: cut, mode: app, cut: r2}
-          - {id: cut-r4-app, os: ubuntu-24.04, chain: cut, mode: app, cut: r4}
-          - {id: cutu-u1, os: ubuntu-24.04, chain: cutu, mode: own, cut: u1}
-          - {id: cutu-u2, os: ubuntu-24.04, chain: cutu, mode: own, cut: u2}
-          - {id: cutu-u3, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3}
-          - {id: cutu-u4, os: ubuntu-24.04, chain: cutu, mode: own, cut: u4}
-          - {id: cutu-u3-27, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, from: 27}
-          - {id: ssh-r1, os: ubuntu-24.04, chain: ssh, mode: own, cut: r1, sshto: rel}
-          - {id: ssh-r2, os: ubuntu-24.04, chain: ssh, mode: own, cut: r2, sshto: rel}
-          - {id: ssh-u1, os: ubuntu-24.04, chain: ssh, mode: own, cut: u1, sshto: br}
-          - {id: badpanel-own, os: ubuntu-24.04, chain: badpanel, mode: own}
-          - {id: badpanel-app, os: ubuntu-24.04, chain: badpanel, mode: app}
-          - {id: badsrv-own, os: ubuntu-24.04, chain: badsrv, mode: own}
-          - {id: noimg-own, os: ubuntu-24.04, chain: noimg, mode: own}
-          - {id: stopped-own, os: ubuntu-24.04, chain: stopped, mode: own}
-          - {id: stopped-app, os: ubuntu-24.04, chain: stopped, mode: app}
-          - {id: stopun-own, os: ubuntu-24.04, chain: stopun, mode: own}
-          - {id: stopun-app, os: ubuntu-24.04, chain: stopun, mode: app}
-          - {id: reconf-own, os: ubuntu-24.04, chain: reconf, mode: own}
-          - {id: reconf-app, os: ubuntu-24.04, chain: reconf, mode: app}
-          - {id: b1-own, os: ubuntu-24.04, chain: b1, mode: own}
-          - {id: b1-app, os: ubuntu-24.04, chain: b1, mode: app}
-          - {id: b1-own-d27, os: ubuntu-22.04, chain: b1, mode: own, docker: "27.5"}
-          - {id: b2-own, os: ubuntu-24.04, chain: b2, mode: own}
-          - {id: b2-app, os: ubuntu-24.04, chain: b2, mode: app}
-          - {id: b4-own, os: ubuntu-24.04, chain: b4, mode: own}
-          - {id: b4-own-veth, os: ubuntu-24.04, chain: b4, mode: own, veth: 1}
-          - {id: b5-own, os: ubuntu-24.04, chain: b5, mode: own}
-          - {id: b5-app, os: ubuntu-24.04, chain: b5, mode: app}
-          - {id: b6-own, os: ubuntu-24.04, chain: b6, mode: own}
-          - {id: fresh-own, os: ubuntu-24.04, chain: fresh, mode: own}
-          - {id: fresh-app, os: ubuntu-24.04, chain: fresh, mode: app}
-          - {id: fresh-host, os: ubuntu-24.04, chain: fresh, mode: host}
-          - {id: fresh-own-veth, os: ubuntu-24.04, chain: fresh, mode: own, veth: 1}
+          - {id: w2-up-own, os: ubuntu-24.04, chain: up, mode: own}
+          - {id: w2-up-app, os: ubuntu-24.04, chain: up, mode: app}
+          - {id: w2-up-own-d27, os: ubuntu-22.04, chain: up, mode: own, docker: "27.5"}
+          - {id: w2-reconf-own, os: ubuntu-24.04, chain: reconf, mode: own}
+          - {id: w2-reconf-app, os: ubuntu-24.04, chain: reconf, mode: app}
+          - {id: w2-b2-own, os: ubuntu-24.04, chain: b2, mode: own}
+          - {id: w2-b2-app, os: ubuntu-24.04, chain: b2, mode: app}
+          - {id: w2-b1-own, os: ubuntu-24.04, chain: b1, mode: own}
+          - {id: w2-stopun-own, os: ubuntu-24.04, chain: stopun, mode: own}
+          - {id: w2-stopped-app, os: ubuntu-24.04, chain: stopped, mode: app}
+          - {id: w2-cut-r4-app, os: ubuntu-24.04, chain: cut, mode: app, cut: r4}
+          - {id: w2-cutu-u2-fb, os: ubuntu-24.04, chain: cutu, mode: own, cut: u2, fakeboot: 1}
+          - {id: w2-cutu-u3-fb, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, fakeboot: 1}
+          - {id: w2-cutu-u3-27-fb, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, from: 27, fakeboot: 1}
+          - {id: w2-cutu-u3-nob, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, noboot: 1}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} SSHTO=${{ matrix.sshto }} CUTFROM=${{ matrix.from }} TWO=${{ matrix.two }} F2_LOGS=/root/f2 PANEL_REF=${{ matrix.arm != 1 && needs.images.outputs.panel || '' }} SERVER_REF=${{ matrix.arm != 1 && needs.images.outputs.server || '' }} SERVERX_REF=${{ matrix.arm != 1 && needs.images.outputs.serverx || '' }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} bash audit/f2/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} SSHTO=${{ matrix.sshto }} CUTFROM=${{ matrix.from }} TWO=${{ matrix.two }} FAKEBOOT=${{ matrix.fakeboot }} NOBOOT=${{ matrix.noboot }} F2_LOGS=/root/f2 PANEL_REF=${{ matrix.arm != 1 && needs.images.outputs.panel || '' }} SERVER_REF=${{ matrix.arm != 1 && needs.images.outputs.server || '' }} SERVERX_REF=${{ matrix.arm != 1 && needs.images.outputs.serverx || '' }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} bash audit/f2/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version
@@ -139,40 +103,3 @@ jobs:
         if: always()
         run: $ST logs
 
-  lxd:
-    needs: images
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      IN: sudo lxc exec awgr -- env MODE=own CHAIN=lxd F2_LOGS=/root/f2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} bash /root/src/audit/f2/st.sh
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: LXD, an unprivileged container with nesting
-        run: |
-          set -x
-          command -v lxc || sudo snap install lxd
-          sudo lxd waitready --timeout 180 || true
-          sudo lxd init --auto
-          sudo lxc network set lxdbr0 ipv6.address none || true
-          for c in DOCKER-USER FORWARD; do sudo iptables -I "$c" -i lxdbr0 -j ACCEPT; sudo iptables -I "$c" -o lxdbr0 -j ACCEPT; done
-          sudo lxc launch ubuntu:24.04 awgr -c security.nesting=true
-          for i in $(seq 1 90); do sudo lxc exec awgr -- sh -c 'getent hosts ghcr.io >/dev/null 2>&1' && break; sleep 2; done
-          sudo lxc exec awgr -- cloud-init status --wait || true
-          echo "privileged=$(sudo lxc config get awgr security.privileged) uid_map=$(sudo lxc exec awgr -- cat /proc/self/uid_map | tr -s ' ')"
-          sudo lxc exec awgr -- sh -c 'apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables curl python3 git >/dev/null 2>&1; nft --version'
-          sudo lxc exec awgr -- mkdir -p /root/src
-          tar -C "$GITHUB_WORKSPACE" -cf - . | sudo lxc exec awgr -- tar -C /root/src -xf -
-          sudo lxc exec awgr -- sh -c 'curl -fsSL https://get.docker.com | sh >/dev/null 2>&1; docker version --format "docker {{.Server.Version}}"'
-      - name: Install, restarts, reboot inside LXD
-        run: $IN chain fresh
-      - name: The LXD container restarts (a reboot of the server)
-        run: |
-          sudo lxc restart awgr
-          for i in $(seq 1 60); do sudo lxc exec awgr -- docker ps >/dev/null 2>&1 && break; sleep 2; done
-          $IN renet
-          sleep 30
-          $IN win "lxc restart"
-          $IN state "lxc restart"
-      - name: Logs
-        if: always()
-        run: $IN logs

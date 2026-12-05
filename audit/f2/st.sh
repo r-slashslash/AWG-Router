@@ -113,6 +113,9 @@ import time
 print(f"S1_answers={s1ok} S2_max_gap={gap:.1f}s S2_now={s2} long: down={ldown} new={lnew} max_silence={lmax:.1f}s last_line_age={(time.time() - llast) if llast else -1:.0f}s")
 ' >"$LOGS/win.tmp"
   res "$label: S1_packets=$((n1 - a)) S1_from_client_addr=$((n2 - b)) S2_from_client_addr=$((n3 - c)) $(cat "$LOGS/win.tmp")"
+  if [ "$((n3 - c))" -gt 0 ]; then
+    journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2S2U ' | head -3 | sed -E 's/MAC=[0-9a-f:]+//; s/.*F2S2U/S2 without NAT:/' | cut -c1-200
+  fi
   if [ "$((n1 - a))" -gt 0 ] || grep -q 'S1_answers=[1-9]' "$LOGS/win.tmp"; then
     res "$label: LEAK"
     journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2S1 ' | head -5 | sed -E 's/MAC=[0-9a-f:]+//'
@@ -153,6 +156,7 @@ table inet cnt {
     ip daddr $S1 ip saddr 10.0.0.0/8 counter
     ip daddr $S2 ip saddr 10.0.0.0/8 counter
     ip daddr $S1 limit rate 20/second log prefix "F2S1 " level debug
+    ip daddr $S2 ip saddr 10.0.0.0/8 limit rate 20/second log prefix "F2S2U " level debug
   }
 }
 NFT
@@ -167,7 +171,7 @@ NFT
 client_up() { # клиент amneziawg-go в своей сети; probe.py — на весь прогон
   ip netns add ucli 2>/dev/null; ip link add uc0 type veth peer name uc1 2>/dev/null; ip link set uc1 netns ucli 2>/dev/null
   ip addr add 10.251.0.1/30 dev uc0 2>/dev/null; ip link set uc0 up
-  ip netns exec ucli sh -c "ip addr add 10.251.0.2/30 dev uc1; ip link set uc1 up; ip link set lo up; ip route add default via 10.251.0.1" 2>/dev/null
+  ip netns exec ucli sh -c "ip addr add 10.251.0.2/30 dev uc1; ip link set uc1 up; ip link set lo up; ip route add $(hostip)/32 via 10.251.0.1" 2>/dev/null
   iptables -t nat -C POSTROUTING -s 10.251.0.0/30 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.251.0.0/30 -j MASQUERADE
   for c in DOCKER-USER FORWARD; do
     iptables -C "$c" -i uc0 -j ACCEPT 2>/dev/null || iptables -I "$c" -i uc0 -j ACCEPT 2>/dev/null
@@ -324,6 +328,15 @@ cutrun() { # $1 шаг (cut.py), $2 архив, $3 версия после по�
   python3 "$HERE/cut.py" "$point" kill "$pg" "$log" 900 | tee -a "$LOGS/results.txt"
   sleep 1; tail -n 6 "$log"
   sleep 10; win "cut $point: right after"; state "cut $point: right after"
+  res "cut $point: data/installing $([ -f "$DIR/data/installing" ] && echo "left ($(( $(date +%s) - $(stat -c %Y "$DIR/data/installing") ))s old)" || echo gone), port-change.json $([ -f "$DIR/data/port-change.json" ] && echo left || echo gone)"
+  if [ "${NOBOOT:-0}" = 1 ]; then
+    note "no reboot: the panel alone, 150 s"; local t; t=$(wait_s2 150) && res "cut $point: without a reboot the client reaches S2 after ${t}s" || res "cut $point: without a reboot S2 NOT reached in 150s"
+    win "cut $point: no reboot, 150 s"; state "cut $point: no reboot"
+  fi
+  if [ "${FAKEBOOT:-0}" = 1 ] && [ -f "$DIR/data/installing" ]; then
+    touch -d "@$(( $(date +%s) - ${PWD:+0} - $(cut -d. -f1 /proc/uptime) - 120 ))" "$DIR/data/installing"
+    res "cut $point: the installing mark is made older than the boot (as after a real reboot)"
+  fi
   reboot_emu
   win "cut $point: after the reboot"
   local t; t=$(wait_panel "$(ver 2>/dev/null || echo none)" 5 >/dev/null && echo yes || echo no)
@@ -398,7 +411,7 @@ PY
   {
   ip netns add "$ns"; ip link add "${ns}0" type veth peer name "${ns}1"; ip link set "${ns}1" netns "$ns"
   ip addr add "$net.1/30" dev "${ns}0"; ip link set "${ns}0" up
-  ip netns exec "$ns" sh -c "ip addr add $net.2/30 dev ${ns}1; ip link set ${ns}1 up; ip link set lo up; ip route add default via $net.1"
+  ip netns exec "$ns" sh -c "ip addr add $net.2/30 dev ${ns}1; ip link set ${ns}1 up; ip link set lo up; ip route add $(hostip)/32 via $net.1"
   iptables -t nat -A POSTROUTING -s "$net.0/30" -j MASQUERADE
   for c in DOCKER-USER FORWARD; do iptables -I "$c" -i "${ns}0" -j ACCEPT; iptables -I "$c" -o "${ns}0" -j ACCEPT; done
   ip netns exec "$ns" /usr/local/bin/f2-awg-go "${ns}w" >/dev/null 2>&1; sleep 1
@@ -593,15 +606,16 @@ chain() {
     stopped)  install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
               note "the input is stopped by hand, then a rollback"; docker stop amnezia-awg2 >/dev/null; sleep 5; state "input stopped"
               upd rel 1.26.0
-              res "stopped: docker start of the input now: $(docker start amnezia-awg2 2>&1 | tail -1 | cut -c1-160)"
+              res "stopped: docker start of the input now: $(docker start amnezia-awg2 2>&1 | tr '\n' ' ' | cut -c1-300)"
               sleep 30; win "stopped: after"; state "stopped: after" ;;
     stopun)   install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
               note "the input is stopped by hand, then uninstall"; docker stop amnezia-awg2 >/dev/null; sleep 5
               uninst
-              res "stopun: docker start of the input now: $(docker start amnezia-awg2 2>&1 | tail -1 | cut -c1-160)"
+              res "stopun: networks of the stopped input: $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}},{{end}}' amnezia-awg2 2>&1)"
+              res "stopun: docker start of the input now: $(docker start amnezia-awg2 2>&1 | tr '\n' ' ' | cut -c1-300)"
               sleep 40; win "stopun: after the start"; state "stopun: after the start"
               reboot_emu ;;
-    reconf)   install_from br; prep 1.27.0 || return 1; state "container mode"
+    reconf)   install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; state "container mode"
               note "reconfigure to host mode"
               if [ "$MODE" = own ]; then
                 AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$LOGS/reconf.log" 2>&1
