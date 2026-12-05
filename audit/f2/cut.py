@@ -1,0 +1,144 @@
+"""Обрыв установщика на шаге (стенд Ф2). Ждёт условие шага, опрашивая Docker (сокет) и сеть входа раз в ~0,02 с, и
+обрывает: kill — как пропало питание (группа процессов установщика, `docker compose`, процессы `python3 -m app.*`
+контейнеров compose run и сами эти контейнеры — kill -9), ssh — kill -9 клиента ssh (сессия оборвана).
+    cut.py <шаг> <kill|ssh> <PID группы или клиента ssh> <журнал установщика> <секунд ждать>
+Шаги: r1 панель остановлена (откат); r2 во входе уже правила «до панели» и ещё страж; r3 стража нет, маршрутизатор
+есть; r4 маршрутизатора нет, свой вход ещё не перезапущен; r5 установщик 1.26.0 начал свою часть; u1 начало
+refresh_own_server; u2 прежний вход переименован, нового нет; u3 новый вход создан и не запущен; u4 «Starting», панели нет."""
+import http.client
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+POINT, ACTION, PID, LOG, WAIT = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], float(sys.argv[5])
+
+
+class UConn(http.client.HTTPConnection):
+    def __init__(self):
+        super().__init__("localhost", timeout=3)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(3)
+        self.sock.connect("/var/run/docker.sock")
+
+
+def dget(path):
+    try:
+        c = UConn()
+        c.request("GET", path)
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return json.loads(body) if r.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def cinfo(name):
+    return dget(f"/containers/{name}/json")
+
+
+def names():
+    got = dget("/containers/json?all=1") or []
+    return {n.lstrip("/"): c for c in got for n in c.get("Names", [])}
+
+
+def tables(pid):
+    if not pid:
+        return ""
+    p = subprocess.run(["nsenter", "-t", str(pid), "-n", "--", "nft", "list", "tables"], capture_output=True, text=True,
+                       timeout=5)
+    return p.stdout
+
+
+def log_has(*words):
+    try:
+        with open(LOG, errors="replace") as f:
+            t = f.read()
+    except OSError:
+        return False
+    return any(w in t for w in words)
+
+
+inp0 = cinfo("amnezia-awg2") or {}
+started0 = (inp0.get("State") or {}).get("StartedAt")
+seen = {"panel_down": False, "router_gone": False}
+
+
+def cond():
+    if POINT in ("r1", "r2", "r3", "r4", "r5"):
+        pan = cinfo("awg-router") or {}
+        if not (pan.get("State") or {}).get("Running"):
+            seen["panel_down"] = True
+        if not seen["panel_down"]:
+            return False
+        if POINT == "r1":
+            return True
+        inp = cinfo("amnezia-awg2") or {}
+        pid = (inp.get("State") or {}).get("Pid")
+        router = cinfo("awg-router-net")
+        if POINT == "r2":
+            t = tables(pid)
+            return "table ip awgr\n" in t and "awgr_guard" in t
+        if POINT == "r3":
+            t = tables(pid)
+            return router is not None and pid and "awgr_guard" not in t
+        if router is None:
+            seen["router_gone"] = True
+        if POINT == "r4":
+            return router is None and (inp.get("State") or {}).get("StartedAt") == started0
+        if POINT == "r5":
+            return seen["router_gone"] and log_has("Checking the system")
+    if POINT == "u1":
+        return log_has("Updating the AmneziaWG container")
+    if POINT == "u2":
+        n = names()
+        return "amnezia-awg2" not in n and any(k.startswith("amnezia-awg2-prev-") for k in n)
+    if POINT == "u3":
+        i = cinfo("amnezia-awg2") or {}
+        return (i.get("State") or {}).get("Status") == "created"
+    if POINT == "u4":
+        pan = cinfo("awg-router") or {}
+        return log_has("Starting") and not (pan.get("State") or {}).get("Running")
+    return False
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+t0 = time.time()
+while time.time() - t0 < WAIT:
+    if cond():
+        break
+    if ACTION == "kill" and not alive(PID):
+        print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
+        sys.exit(2)
+    time.sleep(0.02)
+else:
+    print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
+    sys.exit(3)
+
+hit = time.time()
+if ACTION == "ssh":
+    os.kill(PID, signal.SIGKILL)
+else:
+    try:
+        os.killpg(PID, signal.SIGKILL)
+    except OSError:
+        pass
+    subprocess.run(["pkill", "-9", "-f", "docker compose|docker-compose"], check=False)
+    subprocess.run(["pkill", "-9", "-f", "python3 -m app\\."], check=False)
+    for cid in subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.oneoff=True"],
+                              capture_output=True, text=True).stdout.split():
+        subprocess.run(["docker", "kill", cid], capture_output=True)
+print(f"CUT {POINT} {ACTION} at +{hit - t0:.2f}s", flush=True)
