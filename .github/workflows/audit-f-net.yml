@@ -1,0 +1,74 @@
+# Временный стенд проверки Ф, часть 1 (1.27.0, этап 2.1): трафик режима контейнера на настоящем Docker.
+# audit/f/f_net.py — сценарии Г1–Г7 (см. его описание); свои тесты этапа (router_e2e.py, container_e2e.py router) — на
+# машинах, где net-tests их не гоняет (22.04 — ядро 6.8; arm).
+name: audit-f-net
+on:
+  push:
+    branches: [audit-tmp-f-net]
+permissions:
+  contents: read
+jobs:
+  stand:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, docker: default, link: macvlan, scen: all}
+          - {os: ubuntu-22.04, docker: default, link: macvlan, scen: all}
+          - {os: ubuntu-24.04, docker: default, link: veth, scen: all}
+          - {os: ubuntu-22.04, docker: "24.0", link: macvlan, scen: "b1"}
+          - {os: ubuntu-22.04, docker: "26.1", link: macvlan, scen: "b1"}
+          - {os: ubuntu-22.04, docker: "27.5", link: macvlan, scen: "b1"}
+          - {os: ubuntu-22.04, docker: "28.5", link: macvlan, scen: "b1"}
+          - {os: ubuntu-24.04-arm, docker: default, link: macvlan, scen: "b1,c2c"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    name: stand ${{ matrix.os }} docker-${{ matrix.docker }} ${{ matrix.link }} ${{ matrix.scen }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Docker version
+        if: matrix.docker != 'default'
+        run: |
+          set -e
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu jammy stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nft --version
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: macvlan forbidden
+        if: matrix.link == 'veth'
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add awgr-d0 type dummy
+          if sudo ip link add link awgr-d0 name awgr-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del awgr-d0
+      - name: Stand (f_net.py)
+        run: sudo env SCEN=${{ matrix.scen }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" audit/f/f_net.py
+      - name: Own tests of the stage here (router_e2e.py)
+        if: always() && matrix.scen != 'b1' && matrix.link == 'macvlan'
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/router_e2e.py || true
+      - name: Own tests of the stage here (container_e2e.py router)
+        if: always() && matrix.scen != 'b1' && matrix.os != 'ubuntu-24.04'
+        run: |
+          sudo docker rm -f amnezia-awg-e2e awg-router-net >/dev/null 2>&1 || true
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router || true
