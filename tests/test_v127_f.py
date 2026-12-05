@@ -367,7 +367,8 @@ class LinkProbeTest(unittest.TestCase):
         """Ответ без своей попытки (сетевой тест перехода на пару veth задаёт его прямо) — как есть: переход идёт."""
         info = {"Driver": "macvlan", "Internal": True, "Containers": {"r": {}},
                 "IPAM": {"Config": [{"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
-        routernet._probe["ok"] = False
+        routernet._probe.update(ok=True, failed=False)      # своя попытка удалась (как в сетевом тесте)…
+        routernet._probe["ok"] = False                       # …а ответ задали снаружи
         data = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, data)
         with mock.patch.object(routernet, "LINK_MARK", os.path.join(data, "link.json")), \

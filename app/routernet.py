@@ -201,7 +201,7 @@ def macvlan_ok() -> bool:
                 ok = True
                 break
             time.sleep(0.5)
-        _probe["ok"], _probe["tried"] = ok, True
+        _probe["ok"], _probe["failed"] = ok, not ok       # «нет» — от своей неудачной попытки
         if not ok:
             log.warning("macvlan is not available here: the link is a veth pair made by the panel")
     return _probe["ok"]
@@ -249,7 +249,7 @@ def ensure_link(busy=()) -> dict:
         except Exception:  # noqa: BLE001
             return []
     ok = macvlan_ok()
-    if not ok and _probe.get("tried") and info and info.get("Driver") == "macvlan" and info.get("Containers"):
+    if not ok and _probe.get("failed") and info and info.get("Driver") == "macvlan" and info.get("Containers"):
         # сеть связи macvlan, к которой подключены работающие контейнеры, — сама доказательство: ядро macvlan умеет, а
         # пробный интерфейс не вышел по другой причине (занятое имя, тайм-аут под нагрузкой). Не ломать работающую связь
         # (Ф1б-01). Ответ, заданный снаружи без попытки (сетевой тест перехода на пару veth), — как есть
