@@ -90,6 +90,7 @@ win() { # итог окна с прошлой отметки: утечки, св
   tail -n +"$((n0 + 1))" "$LOGS/probe.log" | python3 -c '
 import sys
 s1ok = 0; last = None; gap = 0.0; gap_at = 0.0; s2 = None; ldown = 0; lnew = 0; llast = None; lmax = 0.0; lprev = None
+umiss = 0; uback = 0; ulast = "-"
 for ln in sys.stdin:
     f = ln.split()
     if len(f) < 3:
@@ -102,6 +103,12 @@ for ln in sys.stdin:
             if last is not None and t - last > gap:
                 gap, gap_at = t - last, last
             last = t
+    elif f[1] == "U":
+        ulast = " ".join(f[2:4])
+        if f[2] == "miss":
+            umiss = max(umiss, int(f[3]))
+        elif f[2] == "back":
+            uback += 1
     elif f[1] == "L":
         if f[2] == "DOWN" or f[2] == "CONNFAIL":
             ldown += 1
@@ -112,7 +119,7 @@ for ln in sys.stdin:
                 lmax = t - lprev
             lprev = t; llast = t
 import time
-print(f"S1_answers={s1ok} S2_max_gap={gap:.1f}s S2_now={s2} long: down={ldown} new={lnew} max_silence={lmax:.1f}s last_line_age={(time.time() - llast) if llast else -1:.0f}s")
+print(f"S1_answers={s1ok} S2_max_gap={gap:.1f}s S2_now={s2} long: down={ldown} new={lnew} max_silence={lmax:.1f}s last_line_age={(time.time() - llast) if llast else -1:.0f}s udp: max_miss={umiss} back={uback} last=[{ulast}]")
 ' >"$LOGS/win.tmp"
   res "$label: S1_packets=$((n1 - a)) S1_from_client_addr=$((n2 - b)) S2_from_client_addr=$((n3 - c)) $(cat "$LOGS/win.tmp")"
   local fw; fw=$(journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep -c 'F2FWD ')
@@ -262,6 +269,7 @@ archives() { # br, brx (другой образ сервера), bad (панел
        mk brx "" ""; cp "$t/Dockerfile.orig" "$t/awg-router/awg-server/Dockerfile"; fi
   [ -n "${PANELBAD_REF:-}" ] && mk bad "$PANELBAD_REF" "$SERVER_REF"
   [ -n "${SERVERBAD_REF:-}" ] && mk sbad "$PANEL_REF" "$SERVERBAD_REF"
+  [ -n "${PANELG_REF:-}" ] && mk brg "$PANELG_REF" "$SERVER_REF"
   rm -rf "$t"; ls -la "$LOGS"/*.tgz
 }
 app_container() { # $1 образ сервера, $2 образ панели (initserver): контейнер «как у приложения» — до установки панели
@@ -669,28 +677,119 @@ intrun() { # $1 шаг cut.py, $2 архив, $3 версия
 }
 # Х-г5: обрыв SSH в путях без setsid — удаление (app.uninstall), режим хоста (app.leave --free), «новая панель не
 # запустилась» (app.leave). Команда идёт через настоящий sshd, клиент ssh убит, когда запущен нужный модуль.
-hupcmd() { # $1 шаг (o:<модуль>), $2 команда, $3 метка
-  local point=$1 cmd=$2 label=$3 log sp t
+cst() { local v; v=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' "$1" 2>/dev/null | head -1); echo "${v:-none}"; }
+hupcmd() { # $1 шаг (o:<модуль>), $2 команда, $3 метка, $4 ответы на вопросы (printf), идут в pty sshd как нажатия
+  local point=$1 cmd=$2 label=$3 answers=${4:-} log sp t
   mkdir -p /root/.ssh && chmod 700 /root/.ssh
   [ -f /root/.ssh/f2 ] || { ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/f2; cat /root/.ssh/f2.pub >>/root/.ssh/authorized_keys; }
   systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null
   log="$LOGS/hup-$label.log"; note "ssh drop at $point: $label"
   base
-  ssh -tt -i /root/.ssh/f2 -o StrictHostKeyChecking=no -o BatchMode=yes root@127.0.0.1 "$cmd" </dev/null >"$log" 2>&1 &
-  sp=$!
+  # shellcheck disable=SC2059
+  { sleep 2; printf "$answers"; sleep 3600; } | ssh -tt -i /root/.ssh/f2 -o StrictHostKeyChecking=no -o BatchMode=yes root@127.0.0.1 "$cmd" >"$log" 2>&1 &
+  sleep 1; sp=$(pgrep -n -f "BatchMode=yes root@127.0.0.1")
   python3 "$HERE/cut.py" "$point" ssh "$sp" "$log" 1500 | tee -a "$LOGS/results.txt"
   sleep 2
   res "hup $label: 2 s after the drop: installer $(pgrep -f 'install.sh' >/dev/null && echo alive || echo gone), ${point#o:} $(pgrep -f "python3 -m ${point#o:}" >/dev/null && echo running || echo gone)"
   for t in $(seq 1 900); do pgrep -f 'install.sh' >/dev/null || pgrep -f 'python3 -m app\.' >/dev/null || break; sleep 1; done
   res "hup $label: everything ended ${t}s after the drop"
   tail -n 8 "$log"; grep -E '^--- ' "$DIR/data/router.log" 2>/dev/null | tail -3 | sed 's/^/router.log: /'
-  res "hup $label: router=$(docker container inspect -f '{{.State.Status}}' awg-router-net 2>/dev/null || echo none) link=$(docker network inspect -f ok awgr-link 2>/dev/null || echo none) awgr_out=$(nft list table inet awgr_out >/dev/null 2>&1 && echo yes || echo no) router_image=$(docker image inspect -f ok awg-router-net 2>/dev/null || echo none) panel=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null || echo none) panel_dir=$([ -d "$DIR" ] && echo yes || echo no)"
+  res "hup $label: router=$(cst awg-router-net) link=$(docker network inspect awgr-link >/dev/null 2>&1 && echo yes || echo none) awgr_out=$(nft list table inet awgr_out >/dev/null 2>&1 && echo yes || echo no) router_image=$(docker image inspect awg-router-net >/dev/null 2>&1 && echo yes || echo none) panel=$(cst awg-router) input=$(cst amnezia-awg2) panel_image=$(docker image inspect awg-router >/dev/null 2>&1 && echo yes || echo none) panel_dir=$([ -d "$DIR" ] && echo yes || echo no) hold_files=$(ls "$DIR"/awg-server/data/awgr-*.nft 2>/dev/null | wc -l)"
   t=$(wait_s2 120) && res "hup $label: the client reaches S2 (${t}s)" || res "hup $label: S2 NOT reached in 120s"
   sleep 15; win "hup $label"; state "hup $label"
   reboot_emu
   for n in $(docker ps -a --format '{{.Names}}' | grep amnezia); do
     res "hup $label after the reboot: $n $(docker inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' "$n")"
   done
+}
+# Х-г6: снятие устройства по времени (свой вход: окно «страж снят — защита хоста снята — перезапуск»)
+watched() { # $1 метка, остальное — команда
+  local label=$1; shift
+  python3 "$HERE/watch.py" 900 >"$LOGS/watch-$label.txt" 2>&1 &
+  local w=$!
+  "$@"
+  kill "$w" 2>/dev/null
+  res "watch $label: $(grep -c . "$LOGS/watch-$label.txt") changes"
+  grep -E 'awgr_out|router=|input=' "$LOGS/watch-$label.txt" | head -20
+}
+# Х-г11, Х-г12: маршрутизатора нет — что видит панель, и он вернулся
+norouter() {
+  local img; img=$(docker image inspect -f '{{.Id}}' awg-router-net)
+  docker stop awg-router >/dev/null; docker rm -f awg-router-net >/dev/null; docker image rm awg-router-net >/dev/null
+  res "norouter: router image tag $(docker image inspect awg-router-net >/dev/null 2>&1 && echo still || echo gone)"
+  reboot_emu
+  sleep 30; state "norouter: no router image after the reboot"
+  res "norouter: events: $(api GET state | python3 -c 'import json,sys; d=json.load(sys.stdin); print([(e.get("level"), str(e.get("msg") or e.get("text"))[:90]) for e in (d.get("events") or [])[:4]])' 2>&1 | cut -c1-400)"
+  base; sleep 30; win "norouter: 30 s with no router"
+  docker tag "$img" awg-router-net
+  local t; t=$(wait_s2 200) && res "norouter: the image is back, the client reaches S2 after ${t}s" || res "norouter: the image is back, S2 NOT reached in 200s"
+  sleep 10; win "norouter: back"; state "norouter: back"
+}
+# остановленный вход, который не запускается, и откат
+stopbad() {
+  docker stop amnezia-awg2 >/dev/null
+  printf '#!/bin/bash\necho "stand KH: this start.sh fails"; exit 1\n' >"$LOGS/bad-start.sh"; chmod 755 "$LOGS/bad-start.sh"
+  docker cp "$LOGS/bad-start.sh" amnezia-awg2:/opt/amnezia/start.sh
+  res "stopbad: docker start now: $(docker start amnezia-awg2 >/dev/null 2>&1; sleep 3; cst amnezia-awg2)"
+  docker stop amnezia-awg2 >/dev/null 2>&1; sleep 2; state "stopbad: before the rollback"
+  upd rel 1.26.0
+  tail -n 15 "$(ls -t "$LOGS"/update-rel-*.log | head -1)" | sed 's/^/update log: /'
+  res "stopbad: gate=$(nft list table inet awgr_gate >/dev/null 2>&1 && echo yes || echo no) input=$(cst amnezia-awg2) router=$(cst awg-router-net) panel=$(cst awg-router) hold_file_reject=$(grep -c reject "$DIR/awg-server/data/awgr-hold-awg0.nft" 2>/dev/null)"
+  reboot_emu
+}
+# Т3: «Клиенты видят друг друга» — по умолчанию, по настройке, путь start.sh (свой вход без панели), режим хоста
+c2c_setup() {
+  CA=$(newclient f2-c2c-a ucA 10.241.0); CB=$(newclient f2-c2c-b ucB 10.242.0)
+  for ns in ucA ucB; do
+    nohup ip netns exec "$ns" python3 -c 'import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(("0.0.0.0",7300));s.listen(8)
+while True:
+    c,a=s.accept();c.sendall(("PEER from %s\n"%a[0]).encode());c.close()' >/dev/null 2>&1 &
+  done
+  sleep 12
+}
+c2c_try() { # $1 сеть, $2 адрес
+  ip netns exec "$1" python3 -c "
+import socket,sys,time
+last=''
+for i in range(3):
+    s=socket.socket(); s.settimeout(3)
+    try:
+        s.connect(('$2',7300)); print(s.recv(100).decode().strip()); sys.exit()
+    except OSError as e:
+        last=str(e)
+    time.sleep(1)
+print('FAIL', last)"
+}
+c2c_check() { # $1 метка: A → B и B → A
+  res "c2c $1: A→B [$(c2c_try ucA "$CB")] B→A [$(c2c_try ucB "$CA")] setting=$(python3 -c 'import json;print(json.load(open("/opt/awg-router/data/state.json")).get("settings",{}).get("client_to_client","(none)"))') guard_header=[$(head -1 "$DIR/awg-server/data/awgr-guard-awg0.nft" 2>/dev/null | grep -oE 'c2c=1' || echo -)] rule6992=$(in_ns amnezia-awg2 ip rule list pref 6992 2>/dev/null | grep -c lookup)"
+}
+c2c_set() { # $1 true|false: настройка в state.json при остановленной панели (галочки в панели ещё нет — этап 2.3)
+  docker stop awg-router >/dev/null
+  python3 - "$1" <<'PY'
+import json, sys
+p = "/opt/awg-router/data/state.json"
+d = json.load(open(p))
+d.setdefault("settings", {})["client_to_client"] = sys.argv[1] == "true"
+json.dump(d, open(p, "w"))
+PY
+  docker start awg-router >/dev/null; sleep 30
+}
+c2cx() {
+  c2c_setup
+  c2c_check "default ($MODE, new install)"
+  c2c_set true; c2c_check "on"
+  if [ "$MODE" = own ]; then
+    docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 25
+    c2c_check "on, own input restarted WITHOUT the panel (start.sh)"
+    docker start awg-router >/dev/null; sleep 25
+  fi
+  c2c_set false; c2c_check "off again"
+  if [ "$MODE" = own ]; then
+    docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 25
+    c2c_check "off, own input restarted WITHOUT the panel (start.sh)"
+    docker start awg-router >/dev/null; sleep 25
+  fi
+  win "c2c"
 }
 
 chain() {
@@ -784,11 +883,22 @@ chain() {
     layers)   install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; state "fresh"; layers ;;
     ctrlc)    install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; intrun "${CUT:-r2}" rel 1.26.0 ;;
     hupun)    install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
-              hupcmd o:app.uninstall "printf 'yes\\n1\\n1\\n' | script -qec 'awg-router uninstall' /dev/null" uninstall ;;
+              hupcmd o:app.uninstall "awg-router uninstall" uninstall 'yes\r1\r1\r' ;;
     hupx)     install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1
-              hupcmd o:app.leave "yes '' | head -n 50 | script -qec 'env AWGR_MODE=host AWGR_INSTALL=host AWGR_AWG_PORT=4733 AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure' /dev/null" hostmode ;;
+              hupcmd o:app.leave "env AWGR_MODE=host AWGR_INSTALL=host AWGR_AWG_PORT=4733 AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" hostmode '\r\r\r\r\r\r\r\r\r\r' ;;
     hupbad)   install_from_rel; prep 1.26.0 || return 1
               hupcmd o:app.leave "env AWGR_SRC_URL=file://$LOGS/bad.tgz awg-router update" badpanel ;;
+    rbw)      install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
+              watched rollback upd rel 1.26.0
+              upd br 1.27.0
+              watched uninstall uninst ;;
+    c2r)      install_from_rel; prep 1.26.0 || return 1; state "1.26.0"
+              upd "${C2R:-brg}" 1.27.0
+              sleep 60; win "a minute later"; state "a minute later"
+              docker logs --since 10m awg-router 2>&1 | grep -iE 'guard|refused|stand KH' | tail -6 ;;
+    stopbad)  install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; stopbad ;;
+    norouter) install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; norouter ;;
+    c2cx)     install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; c2cx ;;
     *) echo "no chain $c"; return 2 ;;
   esac
 }

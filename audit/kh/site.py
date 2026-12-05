@@ -43,6 +43,16 @@ def push(c):
         c.close()
 
 
+def uecho():
+    # проверка Х: эхо UDP на S2:LP+100 — у клиента один сокет на весь прогон (поток UDP, как звонок или игра)
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind((S2, LP + 100))
+    while True:
+        data, peer = u.recvfrom(2048)
+        u.sendto(data, peer)
+
+
+threading.Thread(target=uecho, daemon=True).start()
 for ip in (S1, S2):
     threading.Thread(target=serve, args=(ip, PORT, answer), daemon=True).start()
 threading.Thread(target=serve, args=(S2, LP, push), daemon=True).start()

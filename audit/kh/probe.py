@@ -92,7 +92,31 @@ def longconn():
             s.close()
 
 
-for f in (probes, udp, longconn):
+def uflow():
+    # проверка Х: один сокет UDP к эху S2:LP+100 на весь прогон, раз в 0,25 с; строки «U ok» раз в 10 с и «U miss n»
+    # при каждой новой серии потерь — поток, чья запись conntrack держит прежнюю подмену адреса, ответа больше не получит
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.settimeout(0.25)
+    n, miss, last_ok = 0, 0, 0.0
+    while time.time() < END:
+        n += 1
+        try:
+            u.sendto(str(n).encode(), (S2, LP + 100))
+            u.recvfrom(64)
+            if miss:
+                out(f"U back after {miss}")
+            miss = 0
+            if time.time() - last_ok > 10:
+                out("U ok")
+                last_ok = time.time()
+        except OSError:
+            miss += 1
+            if miss in (1, 20, 80, 240, 720):
+                out(f"U miss {miss}")
+        time.sleep(0.25)
+
+
+for f in (probes, udp, longconn, uflow):
     threading.Thread(target=f, daemon=True).start()
 while time.time() < END:
     time.sleep(1)
