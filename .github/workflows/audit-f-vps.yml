@@ -56,7 +56,7 @@ jobs:
             | tar -xz --strip-components=1 -C e2e-src
       - name: Machine (Docker, kernel)
         run: |
-          docker version --format 'RESULT docker {{.Server.Version}}'; uname -r | sed 's/^/RESULT kernel /'
+          sudo docker version --format 'RESULT docker {{.Server.Version}}' || true; uname -r | sed 's/^/RESULT kernel /'
           nproc | sed 's/^/RESULT cpu /'; free -m | awk '/Mem:/{print "RESULT memory MB " $2}'
       - name: Install 1.26.0 (own container)
         run: $V pre
