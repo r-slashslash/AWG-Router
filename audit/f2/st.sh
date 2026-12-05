@@ -611,9 +611,11 @@ chain() {
               note "the input restarts while the panel runs"; docker restart amnezia-awg2 >/dev/null; sleep 60; win "input restart with the panel"; state "input restart with the panel"
               note "a client-wide Block rule after the update, then the input restarts without the panel"
               api PUT routing "{\"default\": \"block\", \"rules\": []}" >/dev/null; sleep 15
-              docker stop awg-router >/dev/null; docker restart amnezia-awg2 >/dev/null; sleep 60
-              win "input restart WITHOUT the panel (Default is Block now: S2 must not answer)"; state "input restart without the panel"
-              docker start awg-router >/dev/null; sleep 30; win "panel back" ;;
+              res "badsrv: input policy after the update with the panel: $(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
+              docker stop awg-router >/dev/null; systemctl restart docker; sleep 60
+              res "badsrv: after a reboot without the panel the input is $(docker container inspect -f '{{.State.Status}}' amnezia-awg2) (policy $(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2))"
+              win "reboot WITHOUT the panel (Default is Block now: S2 must not answer)"; state "reboot without the panel"
+              docker start awg-router >/dev/null; sleep 40; win "panel back (Default is Block: S2 must not answer)"; state "panel back" ;;
     noimg)    install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0
               note "the registry is unreachable and the disk is nearly full"
               echo "127.0.0.9 ghcr.io" >>/etc/hosts

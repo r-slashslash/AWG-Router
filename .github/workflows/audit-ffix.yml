@@ -18,6 +18,7 @@ jobs:
       panel: ${{ steps.b.outputs.panel }}
       server: ${{ steps.b.outputs.server }}
       serverx: ${{ steps.b.outputs.serverx }}
+      serverbad: ${{ steps.b.outputs.serverbad }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Build and push the branch images (amd64)
@@ -31,7 +32,8 @@ jobs:
           docker build -q -t "$r:audit-ffix-panel" .
           docker build -q -t "$r:audit-ffix-server" awg-server
           docker build -q --label ffix=another -t "$r:audit-ffix-serverx" awg-server
-          for t in panel server serverx; do
+          printf 'FROM %s\nENTRYPOINT ["dumb-init", "sh", "-c", "echo no server; sleep 100000"]\n' "$r:audit-ffix-server" | docker build -q -t "$r:audit-ffix-serverbad" -
+          for t in panel server serverx serverbad; do
             docker push -q "$r:audit-ffix-$t" >/dev/null
             echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-ffix-$t")" >>"$GITHUB_OUTPUT"
           done
@@ -43,24 +45,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: up-own-d20, os: ubuntu-22.04, chain: up, mode: own, docker: "20.10"}
-          - {id: up-app-d20, os: ubuntu-22.04, chain: up, mode: app, docker: "20.10"}
           - {id: up-own-d24, os: ubuntu-22.04, chain: up, mode: own, docker: "24.0"}
-          - {id: up-app-d24, os: ubuntu-22.04, chain: up, mode: app, docker: "24.0"}
-          - {id: up-own-d26, os: ubuntu-22.04, chain: up, mode: own, docker: "26.1"}
-          - {id: up-app-d26, os: ubuntu-22.04, chain: up, mode: app, docker: "26.1"}
-          - {id: up-own-d27, os: ubuntu-22.04, chain: up, mode: own, docker: "27.5"}
           - {id: up-app-d27, os: ubuntu-22.04, chain: up, mode: app, docker: "27.5"}
-          - {id: up-own-new, os: ubuntu-24.04, chain: up, mode: own}
           - {id: up-app-new, os: ubuntu-24.04, chain: up, mode: app}
-          - {id: fresh-own-d24, os: ubuntu-22.04, chain: fresh, mode: own, docker: "24.0"}
-          - {id: fresh-app-d27, os: ubuntu-22.04, chain: fresh, mode: app, docker: "27.5"}
-          - {id: fresh-own-veth, os: ubuntu-24.04, chain: fresh, mode: own, veth: 1}
+          - {id: badsrv-own, os: ubuntu-24.04, chain: badsrv, mode: own}
+          - {id: b4-own, os: ubuntu-24.04, chain: b4, mode: own}
+          - {id: fresh-app-d20, os: ubuntu-22.04, chain: fresh, mode: app, docker: "20.10"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} F2_LOGS=/root/f2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} bash audit/f2/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} F2_LOGS=/root/f2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} bash audit/f2/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version
