@@ -24,9 +24,12 @@ important first.
   container — also when that container is stopped (the rollback starts it, behind the closed VPN port) and when the SSH
   session drops in the middle of it: run the same command again; after a power loss in the middle the panel comes back by
   itself. `awg-router uninstall` removes the router, its network, its volume and its image — also when the SSH session
-  drops in the middle of it; a stopped AmneziaWG container stays stopped and starts later as usual. When the panel can't
-  hand the clients of the AmneziaWG container to the router, their VPN stays closed rather than going past the rules, and
-  the panel says so — an event and a Telegram message. Host mode is unchanged.
+  drops in the middle of it; a stopped AmneziaWG container stays stopped and starts later as usual, and one not made by
+  the panel that stayed down at the last reboot only because the panel wasn't running then (stopped, broken, or an
+  uninstall cut off by a power loss) is started by the uninstall and by a switch to host mode, as Docker itself would
+  have done with its restart policy. When the panel can't hand the clients of the AmneziaWG container to the router,
+  their VPN stays closed rather than going past the rules, and the panel says so — an event and a Telegram message. Host
+  mode is unchanged.
 - **A plain WireGuard server next to AmneziaWG (container mode, first part).** The panel makes a second server, plain
   WireGuard, in a container of its own (`awg-router-wg`), on its own random port and its own client subnet next to
   AmneziaWG's; it runs on the WireGuard of the Linux kernel, and where the kernel has none (OpenVZ, some LXC) on AmneziaWG
