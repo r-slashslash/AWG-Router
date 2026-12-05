@@ -32,8 +32,10 @@ important first.
   AmneziaWG's; it runs on the WireGuard of the Linux kernel, and where the kernel has none (OpenVZ, some LXC) on AmneziaWG
   without masking, which plain WireGuard clients accept. Its clients go through the same router and the same rules as
   AmneziaWG's and never past it: until the router takes them, the server's container refuses their traffic, and if its
-  guard is gone it stays closed rather than going its own way. A changed port or a new image makes only this container
-  again — AmneziaWG clients don't notice. For now its clients are added through the API (`POST /api/users` with
+  guard is gone it stays closed rather than going its own way. Where the kernel can't make the internal network (OpenVZ,
+  some LXC), the panel joins it too: the router gets a bridge and every server's container its own link to it (a server
+  that already used the older single link reconnects its clients once). A changed port or a new image makes only this
+  container again — AmneziaWG clients don't notice. For now its clients are added through the API (`POST /api/users` with
   `"proto": "wg"`); the switch, the settings and the windows in the panel come with the next stages, and so does host
   mode.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether

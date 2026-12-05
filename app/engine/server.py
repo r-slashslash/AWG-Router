@@ -283,8 +283,11 @@ class ServerMixin:
             f.write("\n".join(cmds) + "\n")
         t.ns(["ip", "-force", "-batch", path], check=False, timeout=30)
         if fresh:
-            # вход мог помнить прежний адрес оборудования (маршрутизатор пересоздан): пусть спросит заново
-            t.server.ns(["ip", "neigh", "flush", "to", lay["ready"]], check=False, timeout=10)
+            # входы могли помнить прежний адрес оборудования (маршрутизатор пересоздан, мост связи сделан заново): пусть
+            # спросят заново — и вход WireGuard (этап 2.2)
+            for srv in (t.server, getattr(t, "wg", None)):
+                if srv is not None:
+                    srv.ns(["ip", "neigh", "flush", "to", lay["ready"]], check=False, timeout=10)
             log.info("router ready: %s on %s", lay["ready"], t.iface)
 
     def _router_new(self, t: system.Target) -> None:
@@ -352,7 +355,8 @@ class ServerMixin:
             return
         try:
             srv, net, done = wginput.ensure(t.link, t.client_net(), lambda n: self._wg_guard_file(t, st, n),
-                                            busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t))
+                                            busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t),
+                                            router_pid=t.pid)
         except Exception as e:  # noqa: BLE001 — вход WireGuard не встал: AmneziaWG работает дальше
             srv, net, done = None, wginput.subnet(), []
             if getattr(self, "_wg_fail", None) != str(e):

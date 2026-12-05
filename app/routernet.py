@@ -18,12 +18,16 @@ WireGuard (этап 2.2) и **адрес готовности**: вход отд
 готовности делает то же самое: нет правил — нет адреса — трафику некуда идти. Docker его не отдаст никому
 (AuxiliaryAddresses при создании сети).
 
-Запасной способ (решение владельца 2026-12-04): где ядро хоста не умеет macvlan (OpenVZ, LXC), связь — пара veth от самой
-панели (`ensure_veth`): концы `VETH_NAME` в маршрутизаторе и во входе, те же постоянные адреса. Docker её не помнит:
-перезапуск любого из двух контейнеров уносит пару (конец пропадает вместе с сетью контейнера, а с ним и второй), и панель
-кладёт её заново в начале прохода — раньше стража и адреса готовности. После перезагрузки до панели связи нет: router.sh
-не ставит адреса готовности, страж входа закрыт — клиенты ждут панель, а не идут мимо. Вид связи и подсеть — отметка панели
-`LINK_MARK`."""
+Запасной способ (решение владельца 2026-12-04): где ядро хоста не умеет macvlan (OpenVZ, LXC), связь кладёт сама панель
+(`ensure_veth`): в маршрутизаторе — мост `VETH_NAME` с адресом маршрутизатора (и адресом готовности — после правил), к нему
+— по паре veth от каждого входа (порт `awlp<вход>`, у входа его конец — `VETH_NAME` со своим постоянным адресом). Так
+входов сколько угодно, а у маршрутизатора по-прежнему один интерфейс связи — `c_link`, DNS на сервере, посредник и очереди
+скорости на нём (решение владельца 2026-12-06 02:10: мост, сразу на любое число входов; будут и другие протоколы). Docker
+пару не помнит: перезапуск входа уносит его пару (конец пропадает вместе с сетью контейнера, а с ним и порт), перезапуск
+маршрутизатора — мост и все порты, и панель кладёт их заново в начале прохода — раньше стража и адреса готовности. После
+перезагрузки до панели связи нет: router.sh не ставит адреса готовности, страж входа закрыт — клиенты ждут панель, а не идут
+мимо. Вид связи и подсеть — отметка панели `LINK_MARK`. До этапа 2.2 пара была одна, прямо между маршрутизатором и входом
+AmneziaWG: такой конец в маршрутизаторе панель убирает и кладёт мост — один раз, клиенты переподключаются."""
 from __future__ import annotations
 
 import ipaddress
@@ -54,9 +58,13 @@ GUARD_NAME = "awgr-guard-{iface}.nft"
 GUARD6_NAME = "awgr-guard6-{iface}.nft"
 GUARD_TABLE = "awgr_guard"
 GUARD_RT = 7000                 # таблица и приоритет ip rule стража во входе: «от клиентов — на адрес готовности»
-# запасной способ связи (пара veth от панели): имя конца в маршрутизаторе и во входе — не eth* (их имена даёт Docker) и не
-# awgr* (туннели выходов: строки nftgen «oifname awgr*» сочли бы связь выходом)
+# запасной способ связи (мост и пары veth от панели): имя моста в маршрутизаторе и конца пары во входе — не eth* (их имена
+# даёт Docker) и не awgr* (туннели выходов: строки nftgen «oifname awgr*» сочли бы связь выходом)
 VETH_NAME = "awlink0"
+# порт моста — конец пары входа в маршрутизаторе: awlp<вход> (awlpawg, awlpwg, …), не больше 15 знаков
+PORT_PREFIX = "awlp"
+# недоделанные концы оборванной укладки: имена по номеру процесса входа (awlr — уходит в маршрутизатор, awli — во вход)
+_TMP_RE = r"awl[ri]\d+"
 # вид связи («macvlan» или «veth») и её подсеть — отметка панели: подсеть пары veth не держит ни одна сеть Docker
 LINK_MARK = os.path.join(config.DATA_DIR, "link.json")
 _probe: dict = {}                # проверка macvlan — один раз на запуск панели
@@ -326,58 +334,127 @@ def drop_docker_link(info: dict, why: str = "the link is a veth pair now") -> No
         log.info("link network: %s", e)
 
 
-def _ends(ns: list) -> list:
-    """Концы пары veth панели в этой сети: готовый (VETH_NAME) и недоделанные (awlr<pid>, awli<pid>)."""
-    from . import system
-    p = system.run([*ns, "ip", "-o", "link"], check=False, timeout=10)
-    return re.findall(r"^\d+: (%s|awl[ri]\d+)[@:]" % re.escape(VETH_NAME), p.stdout or "", re.M)
+def _in(pid) -> list:
+    return ["nsenter", "-t", str(pid), "-n", "--"] if pid else []
 
 
-def _drop_ends(pids) -> None:
-    """Все концы пары veth панели — прочь: в сети панели и в сетях этих процессов. Имя недоделанного конца — по
-    номеру процесса, и оборванная попытка (контейнер упал между двумя переносами) оставляет его там, где следующая
-    не ищет: один конец уже в маршрутизаторе под рабочим именем, второй — в сети панели. Пока такой конец есть,
-    новую пару с тем же именем туда не перенести («File exists») — связи не было бы до перезапуска маршрутизатора."""
+def _links(ns: list) -> dict:
+    """Интерфейсы сети: имя → {"kind": вид (bridge, veth, …), "master": мост, к которому подключён}."""
     from . import system
-    for ns in ([], *(["nsenter", "-t", str(pid), "-n", "--"] for pid in pids if pid)):
-        for name in _ends(ns):
+    p = system.run([*ns, "ip", "-d", "-j", "link", "show"], check=False, timeout=10)
+    out = {}
+    try:
+        for x in json.loads(p.stdout or "[]"):
+            if x.get("ifname"):
+                out[x["ifname"]] = {"kind": (x.get("linkinfo") or {}).get("info_kind") or "",
+                                    "master": x.get("master") or ""}
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return out
+
+
+def _drop(ns: list, pattern: str) -> None:
+    """Интерфейсы сети, чьё имя целиком подходит под pattern, — прочь (конец пары уносит и второй, где бы он ни был)."""
+    from . import system
+    for name in _links(ns):
+        if re.fullmatch(pattern, name):
             system.run([*ns, "ip", "link", "del", name], check=False, timeout=10)
 
 
-def ensure_veth(lay: dict, router_pid: int, input_pid: int) -> bool:
-    """Запасной способ связи: пара veth от панели, концы (VETH_NAME) — в маршрутизаторе и во входе, постоянные адреса.
-    Есть у обоих — ничего. Нет хоть у одного (контейнер перезапустился: его конец пропал вместе с его сетью, а с ним и
-    второй) — заново, прежние концы (и недоделанные — _drop_ends) — прочь. Звать раньше стража и адреса готовности
-    (начало прохода, router_target). → True, если пара положена заново."""
+def port_name(key: str) -> str:
+    """Порт моста в маршрутизаторе — конец пары входа key ("awg", "wg", …)."""
+    return f"{PORT_PREFIX}{key}"[:15]
+
+
+def _drop_ends(router_pid, input_pid, key: str) -> None:
+    """Прежние и недоделанные концы пары одного входа — прочь: его порт в маршрутизаторе, его конец во входе и
+    недоделанные (awlr<n>, awli<n>) во всех трёх сетях. Имя недоделанного конца — по номеру процесса, и оборванная попытка
+    (вход упал между двумя переносами) оставляет его там, где следующая не ищет: один конец уже в маршрутизаторе, второй —
+    в сети панели. Пока такой конец есть, новую пару с тем же именем туда не перенести («File exists») — связи не было бы до
+    перезапуска маршрутизатора (стенд части 2б этапа 2.1). Мост и порты других входов не трогаются."""
+    _drop([], _TMP_RE)
+    if router_pid:
+        _drop(_in(router_pid), f"{re.escape(port_name(key))}|{_TMP_RE}")
+    if input_pid:
+        _drop(_in(input_pid), f"{re.escape(VETH_NAME)}|{_TMP_RE}")
+
+
+def _bridge_mac() -> str:
+    """Свой адрес оборудования моста (местный, случайный): без него мост берёт наименьший адрес своих портов и меняет его,
+    когда порт приходит или уходит, — входы слали бы трафик клиентов на прежний адрес, пока не спросят заново."""
+    b = bytearray(os.urandom(6))
+    b[0] = (b[0] & 0xFE) | 0x02
+    return ":".join(f"{x:02x}" for x in b)
+
+
+def ensure_bridge(lay: dict, router_pid: int) -> bool:
+    """Мост связи в маршрутизаторе (запасной способ): VETH_NAME вида bridge с адресом маршрутизатора. Есть — ничего.
+    Нет (маршрутизатор перезапущен: мост ушёл вместе с его сетью) — заново. На его месте конец пары прежнего вида (до этапа
+    2.2: одна пара прямо между маршрутизатором и входом AmneziaWG) или порты без моста — прочь, один раз: связь ляжет
+    мостом, клиенты переподключатся. Адрес готовности на мост ставит не он — панель после правил (_router_ready).
+    → True, если мост сделан заново (пары всех входов — тоже заново)."""
     from . import system
-
-    def has(pid: int, ip: str) -> bool:
-        p = system.run(["nsenter", "-t", str(pid), "-n", "--", "ip", "-j", "-4", "addr"], check=False, timeout=10)
-        return iface_of(p.stdout, ip) == VETH_NAME
-
-    if has(router_pid, lay["router"]) and has(input_pid, lay["awg"]):
+    ns = _in(router_pid)
+    links = _links(ns)
+    p = system.run([*ns, "ip", "-j", "-4", "addr"], check=False, timeout=10)
+    if (links.get(VETH_NAME) or {}).get("kind") == "bridge" and iface_of(p.stdout, lay["router"]) == VETH_NAME:
         return False
-    _drop_ends((router_pid, input_pid))
-    a, b = f"awlr{router_pid % 100000}", f"awli{input_pid % 100000}"
+    for name in links:
+        if name == VETH_NAME or name.startswith(PORT_PREFIX) or re.fullmatch(_TMP_RE, name):
+            system.run([*ns, "ip", "link", "del", name], check=False, timeout=10)
+    system.run([*ns, "ip", "link", "add", VETH_NAME, "address", _bridge_mac(), "type", "bridge"], timeout=10)
+    try:
+        system.run([*ns, "ip", "addr", "add", f"{lay['router']}/{lay['prefix']}", "dev", VETH_NAME], timeout=10)
+        system.run([*ns, "ip", "link", "set", VETH_NAME, "up"], timeout=10)
+    except Exception:
+        system.run([*ns, "ip", "link", "del", VETH_NAME], check=False, timeout=10)
+        raise
+    log.info("link: bridge %s in %s", VETH_NAME, config.ROUTER_NAME)
+    return True
+
+
+def ensure_veth(lay: dict, router_pid: int, input_pid: int, key: str = "awg") -> bool:
+    """Запасной способ связи для одного входа (key — "awg", "wg", …; его постоянный адрес — lay[key]): мост в
+    маршрутизаторе (ensure_bridge) и пара veth — порт port_name(key) в мосту, конец VETH_NAME с адресом входа во входе. Всё на
+    месте — ничего. Нет моста, порта или конца (перезапустился маршрутизатор или вход: конец пропал вместе с его сетью, а с
+    ним и второй) — пара заново; прежние и недоделанные концы этого входа (_drop_ends) — прочь. Звать раньше стража и адреса
+    готовности (начало прохода: router_target, вход WireGuard — сразу после его запуска). → True, если пара положена заново."""
+    from . import system
+    made = ensure_bridge(lay, router_pid)
+    rns, ins = _in(router_pid), _in(input_pid)
+    port, ip = port_name(key), lay[key]
+    if not made and (_links(rns).get(port) or {}).get("master") == VETH_NAME:
+        p = system.run([*ins, "ip", "-j", "-4", "addr"], check=False, timeout=10)
+        if iface_of(p.stdout, ip) == VETH_NAME:
+            return False
+    _drop_ends(router_pid, input_pid, key)
+    a, b = f"awlr{input_pid % 100000}", f"awli{input_pid % 100000}"
     system.run(["ip", "link", "add", a, "type", "veth", "peer", "name", b], timeout=10)
     try:
         system.run(["ip", "link", "set", a, "netns", str(router_pid)], timeout=10)
         system.run(["ip", "link", "set", b, "netns", str(input_pid)], timeout=10)
-        for pid, x, ip in ((router_pid, a, lay["router"]), (input_pid, b, lay["awg"])):
-            ns = ["nsenter", "-t", str(pid), "-n", "--", "ip"]
-            system.run(ns + ["link", "set", x, "name", VETH_NAME], timeout=10)
-            system.run(ns + ["addr", "add", f"{ip}/{lay['prefix']}", "dev", VETH_NAME], timeout=10)
-            system.run(ns + ["link", "set", VETH_NAME, "up"], timeout=10)
+        system.run([*rns, "ip", "link", "set", a, "name", port], timeout=10)
+        system.run([*rns, "ip", "link", "set", port, "master", VETH_NAME], timeout=10)
+        system.run([*rns, "ip", "link", "set", port, "up"], timeout=10)
+        system.run([*ins, "ip", "link", "set", b, "name", VETH_NAME], timeout=10)
+        system.run([*ins, "ip", "addr", "add", f"{ip}/{lay['prefix']}", "dev", VETH_NAME], timeout=10)
+        system.run([*ins, "ip", "link", "set", VETH_NAME, "up"], timeout=10)
     except Exception:
-        _drop_ends((router_pid, input_pid))
+        _drop_ends(router_pid, input_pid, key)
         raise
-    log.info("link: veth pair between %s and the input", config.ROUTER_NAME)
+    # у входа новый адрес оборудования: маршрутизатор, помнящий прежний, слал бы ответы клиентам в никуда, пока не спросит
+    system.run([*rns, "ip", "neigh", "flush", "to", ip], check=False, timeout=10)
+    log.info("link: veth pair between the bridge of %s and the input %s", config.ROUTER_NAME, key)
     return True
 
 
 def drop_veth(pids) -> None:
-    """Концы прежней пары veth (переход обратно на macvlan): у них те же адреса, что даст Docker."""
-    _drop_ends(pids)
+    """Запасной способ связи — прочь (переход обратно на macvlan: Docker даст интерфейсам те же адреса): мост и порты в
+    маршрутизаторе, концы во входах, недоделанные — везде. Порт уносит с собой конец входа, даже если сам вход не назван."""
+    _drop([], _TMP_RE)
+    for pid in pids:
+        if pid:
+            _drop(_in(pid), f"{re.escape(VETH_NAME)}|{re.escape(PORT_PREFIX)}\\w+|{_TMP_RE}")
 
 
 def ensure_router(lay: dict, image: str | None = None) -> dict:

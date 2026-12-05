@@ -50,9 +50,10 @@ Since 1.27.0 (work in progress, stage 2.1) the target of the engine is the *rout
 server, its port and a small guard (`routernet.guard_ruleset`) that lets clients' traffic only to the router. They are
 connected by the internal macvlan Docker network `awgr-link` with fixed addresses; the router takes its *ready address*
 only after its rules, and the input sends clients only there. Where the kernel has no macvlan (OpenVZ, LXC:
-`routernet.macvlan_ok`) the link is a veth pair the panel puts between the two containers itself (`routernet.ensure_veth`,
-every pass; Docker doesn't remember it, so after a reboot clients wait for the panel); the kind and the subnet are kept in
-`data/link.json`. The engine's target is refreshed every pass in container mode: the input or the link may change while
+`routernet.macvlan_ok`) the panel lays the link itself (`routernet.ensure_veth`, every pass): a bridge in the router with
+its address (`ensure_bridge`) and a veth pair from every input to it (its port `awlp<input>` in the bridge, its end in the
+input with the input's fixed address), so the router keeps one link interface whatever the number of inputs; Docker
+doesn't remember it, so after a reboot clients wait for the panel. The kind and the subnet are kept in `data/link.json`. The engine's target is refreshed every pass in container mode: the input or the link may change while
 the router stays. On the host and in the demo the target is its own server (`Target.server` is the target itself). Code
 that works on the server uses `system.server_of(t)`. The installer gets the router's image (the AmneziaWG server image
 tagged `awg-router-net`), sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
@@ -311,5 +312,7 @@ whose change needs new client configs say so in orange under the field.
 `python3 -m unittest discover tests` runs without root. The network tests (`tests/*_e2e.py`) need
 root and run real nftables, tunnels and `tc` in network namespaces; CI (`net-tests.yml`) runs them for every change
 to `main`, except `addrs_docker_e2e.py` (an address's Docker network on any Docker version), which is run by hand.
-The container mode of 1.27.0 is checked by `router_e2e.py` (input → link → router in namespaces, both kinds of link) and
-by `container_e2e.py` on real Docker with a real AmneziaWG client (the `veth` job of `net-tests.yml` forbids macvlan).
+The container mode of 1.27.0 is checked by `router_e2e.py` (both inputs — AmneziaWG and plain WireGuard — → link →
+router in namespaces, both kinds of link) and by `container_e2e.py` on real Docker with a real AmneziaWG client and a real
+kernel WireGuard client (the `veth` job of `net-tests.yml` forbids macvlan); `wg_compat_e2e.py` checks that the plain
+WireGuard server speaks with plain WireGuard clients on the kernel and on amneziawg-go without masking, both ways.

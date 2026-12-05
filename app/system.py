@@ -1446,8 +1446,9 @@ def router_target(srv: ContainerTarget) -> RouterTarget:
         raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
     pid = int(st["Pid"])
     if lay.get("driver") == "veth":
-        # запасной способ: пару кладёт панель — каждый проход проверяет, на месте ли она (Docker её не помнит)
-        routernet.ensure_veth(lay, pid, srv.pid)
+        # запасной способ: мост и пару кладёт панель — каждый проход проверяет, на месте ли они (Docker их не помнит); пару
+        # входа WireGuard — Engine._sync_wg_input, когда он запущен
+        routernet.ensure_veth(lay, pid, srv.pid, "awg")
     else:
         routernet.connect(srv.name, lay["awg"])
     p = run(["nsenter", "-t", str(pid), "-n", "--", "ip", "-j", "-4", "addr"], check=False, timeout=10)
