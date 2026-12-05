@@ -1,0 +1,162 @@
+# Временный стенд этапа 2.2, часть 2б (AWG Router 1.27.0): установщик с входом WireGuard и уроками проверок Ф и Х — обрыв
+# на каждом шаге отката и удаления без перезагрузки (точки w1, n1, n2 — где уходит вход WireGuard), умер только перенос
+# (mod), обрыв SSH через настоящий sshd, остановленный и выключенный вход WireGuard, «поздняя» плохая панель (успела
+# создать вход WireGuard), Docker 20.10–27.5, ядро без macvlan, откат с входом WireGuard и без него. Основа — стенд части 2а
+# (audit/w2/st.sh). Какие задания идут — audit/w2/run.txt (имя на строке; «all» — все). Удалить с веткой audit-tmp-222b;
+# метки audit-w2b-* в ghcr.io удаляет владелец.
+name: audit-w2b
+on:
+  push:
+    branches: [audit-tmp-222b]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+      serverx: ${{ steps.b.outputs.serverx }}
+      panellate: ${{ steps.b.outputs.panellate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-w2b-panel" .
+          docker build -q -t "$r:audit-w2b-server" awg-server
+          docker build -q --label w2b=another -t "$r:audit-w2b-serverx" awg-server
+          # panellate: работает минуту (переводит вход, создаёт вход WireGuard), потом падает до status.json
+          rm -rf /tmp/pl && cp -r . /tmp/pl && python3 audit/w2/late.py /tmp/pl/app/main.py
+          docker build -q -t "$r:audit-w2b-panellate" /tmp/pl
+          for t in panel server serverx panellate; do
+            docker push -q "$r:audit-w2b-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-w2b-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # обрыв отката (kill — всё сразу, как пропало питание; 150 с без перезагрузки, потом «перезагрузка» и та же команда)
+          - {id: cut-r1-own, chain: cut, mode: own, cut: r1, noboot: 1}
+          - {id: cut-w1-own, chain: cut, mode: own, cut: w1, noboot: 1}
+          - {id: cut-w1-app, chain: cut, mode: app, cut: w1, noboot: 1}
+          - {id: cut-r2-own, chain: cut, mode: own, cut: r2, noboot: 1}
+          - {id: cut-r3-own, chain: cut, mode: own, cut: r3, noboot: 1}
+          - {id: cut-r4-own, chain: cut, mode: own, cut: r4, noboot: 1}
+          - {id: cut-r4-app, chain: cut, mode: app, cut: r4, noboot: 1}
+          - {id: cut-r5-own, chain: cut, mode: own, cut: r5, noboot: 1}
+          - {id: cut-r5-app, chain: cut, mode: app, cut: r5, noboot: 1}
+          # умер только перенос (установщик жив, запускает панель 1.27.0 снова)
+          - {id: mod-r1-own, chain: cut, mode: own, cut: r1, noboot: 1, cuthow: mod}
+          - {id: mod-w1-own, chain: cut, mode: own, cut: w1, noboot: 1, cuthow: mod}
+          - {id: mod-w1-app, chain: cut, mode: app, cut: w1, noboot: 1, cuthow: mod}
+          - {id: mod-r2-app, chain: cut, mode: app, cut: r2, noboot: 1, cuthow: mod}
+          - {id: mod-r3-own, chain: cut, mode: own, cut: r3, noboot: 1, cuthow: mod}
+          - {id: mod-r4-own, chain: cut, mode: own, cut: r4, noboot: 1, cuthow: mod}
+          - {id: stopcut-s1-own, chain: stopcut, mode: own, cut: s1, noboot: 1}
+          - {id: stopcut-s1-app-mod, chain: stopcut, mode: app, cut: s1, noboot: 1, cuthow: mod}
+          # обрыв обновления 1.27.0 → 1.27.x (новый образ сервера: свой вход и вход WireGuard пересоздаются)
+          - {id: cutu-u2-own, chain: cutu, mode: own, cut: u2, noboot: 1, cutfrom: 27}
+          - {id: cutu-u3-own, chain: cutu, mode: own, cut: u3, noboot: 1, cutfrom: 27}
+          # обрыв удаления
+          - {id: cutun-n1-own, chain: cutun, mode: own, cut: n1, noboot: 1}
+          - {id: cutun-n2-own, chain: cutun, mode: own, cut: n2, noboot: 1}
+          - {id: cutun-n2-app, chain: cutun, mode: app, cut: n2, noboot: 1}
+          - {id: cutun-n2-own-mod, chain: cutun, mode: own, cut: n2, noboot: 1, cuthow: mod}
+          - {id: cutun-oun-own, chain: cutun, mode: own, cut: "o:app.uninstall", noboot: 1}
+          # обрыв SSH через настоящий sshd
+          - {id: ssh-w1-own, chain: ssh, mode: own, cut: w1, sshto: rel}
+          - {id: ssh-r2-app, chain: ssh, mode: app, cut: r2, sshto: rel}
+          - {id: hupun-own, chain: hupun, mode: own}
+          - {id: hupun-app, chain: hupun, mode: app}
+          - {id: hupx-own, chain: hupx, mode: own}
+          - {id: hupx-app, chain: hupx, mode: app}
+          - {id: hupbad-late-own, chain: hupbad, mode: own, badarch: late}
+          # остановленный (панель и вход руками) и выключенный вход WireGuard: удаление и режим хоста
+          - {id: wgfind-un-stopped-own, chain: wgfind, mode: own, op: un, wgstate: stopped}
+          - {id: wgfind-un-off-app, chain: wgfind, mode: app, op: un, wgstate: off}
+          - {id: wgfind-hm-stopped-own, chain: wgfind, mode: own, op: hm, wgstate: stopped}
+          - {id: wgfind-hm-off-app, chain: wgfind, mode: app, op: hm, wgstate: off}
+          # «поздняя» плохая панель: с 1.26.0 (вход WireGuard создала она) и с 1.27.0 (прежняя возвращается)
+          - {id: badlate-26-own, chain: badlate, mode: own, badfrom: 26}
+          - {id: badlate-26-app, chain: badlate, mode: app, badfrom: 26}
+          - {id: badlate-27-own, chain: badlate, mode: own, badfrom: 27}
+          - {id: badlate-27-off-own, chain: badlate, mode: own, badfrom: 27, wgstate: off}
+          # старый Docker (20.10–27.5 пакетами docker-ce на ubuntu-22.04): главная цепочка части 2а
+          - {id: wg-own-d20, chain: wg, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: wg-own-d24, chain: wg, mode: own, os: ubuntu-22.04, docker: "24.0"}
+          - {id: wg-own-d26, chain: wg, mode: own, os: ubuntu-22.04, docker: "26.1"}
+          - {id: wg-own-d27, chain: wg, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: wg-app-d27, chain: wg, mode: app, os: ubuntu-22.04, docker: "27.5"}
+          - {id: cut-w1-own-d20, chain: cut, mode: own, cut: w1, noboot: 1, os: ubuntu-22.04, docker: "20.10"}
+          # ядро без macvlan (мост запасного способа)
+          - {id: mod-w1-own-veth, chain: cut, mode: own, cut: w1, noboot: 1, cuthow: mod, veth: 1}
+          - {id: cut-r4-own-veth, chain: cut, mode: own, cut: r4, noboot: 1, veth: 1}
+          - {id: cutun-n2-own-veth, chain: cutun, mode: own, cut: n2, noboot: 1, veth: 1}
+          - {id: badlate-26-own-veth, chain: badlate, mode: own, badfrom: 26, veth: 1}
+          # три отката подряд с входом WireGuard и без него (одиночные пакеты клиента AmneziaWG с его адресом на хосте)
+          - {id: rbcmp-wg-own-a, chain: rbcmp, mode: own}
+          - {id: rbcmp-wg-own-b, chain: rbcmp, mode: own}
+          - {id: rbcmp-nowg-own-a, chain: rbcmp, mode: own, nowg: 1}
+          - {id: rbcmp-nowg-own-b, chain: rbcmp, mode: own, nowg: 1}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 110
+    name: ${{ matrix.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} CUTFROM=${{ matrix.cutfrom }} SSHTO=${{ matrix.sshto }} BADARCH=${{ matrix.badarch }} BADFROM=${{ matrix.badfrom }} OP=${{ matrix.op }} WGSTATE=${{ matrix.wgstate }} NOWG=${{ matrix.nowg }} F2_LOGS=/root/w2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} PANELLATE_REF=${{ needs.images.outputs.panellate }} bash audit/w2/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/w2/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          grep -E '^(macvlan|br_netfilter) ' /proc/modules || true
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+          setsid --help 2>&1 | grep -E -- '-w|--wait' || echo "setsid has no -w"
+      - name: macvlan forbidden
+        if: steps.g.outputs.run == '1' && matrix.veth == 1
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add f2-d0 type dummy
+          if sudo ip link add link f2-d0 name f2-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del f2-d0
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: $ST chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST logs

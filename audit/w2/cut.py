@@ -4,7 +4,11 @@
     cut.py <шаг> <kill|ssh> <PID группы или клиента ssh> <журнал установщика> <секунд ждать>
 Шаги: r1 панель остановлена (откат); r2 во входе уже правила «до панели» и ещё страж; r3 стража нет, маршрутизатор
 есть; r4 маршрутизатора нет, свой вход ещё не перезапущен; r5 установщик 1.26.0 начал свою часть; u1 начало
-refresh_own_server; u2 прежний вход переименован, нового нет; u3 новый вход создан и не запущен; u4 «Starting», панели нет."""
+refresh_own_server; u2 прежний вход переименован, нового нет; u3 новый вход создан и не запущен; u4 «Starting», панели нет.
+Часть 2б этапа 2.2 (вход WireGuard): w1 — откат: панель остановлена, вход WireGuard уже убран (wginput.remove), маршрутизатор
+есть, у входа AmneziaWG ещё страж и нет правил «до панели»; n1 — удаление: панели уже нет (compose down), вход WireGuard
+ещё есть; n2 — удаление: входа WireGuard уже нет, маршрутизатор ещё есть. kill убивает и все процессы install.sh (у
+удаления под script они в своей сессии — без этого убивалась бы только оболочка стенда)."""
 import http.client
 import json
 import os
@@ -68,7 +72,7 @@ def log_has(*words):
 
 inp0 = cinfo("amnezia-awg2") or {}
 started0 = (inp0.get("State") or {}).get("StartedAt")
-seen = {"panel_down": False, "router_gone": False}
+seen = {"panel_down": False, "router_gone": False, "panel_gone": False}
 
 
 def cond():
@@ -101,6 +105,23 @@ def cond():
             return router is None and (inp.get("State") or {}).get("StartedAt") == started0
         if POINT == "r5":
             return seen["router_gone"] and log_has("Checking the system")
+    if POINT == "w1":          # часть 2б: вход WireGuard убран первым, остальное ещё не тронуто
+        pan = cinfo("awg-router") or {}
+        if not (pan.get("State") or {}).get("Running"):
+            seen["panel_down"] = True
+        if not seen["panel_down"] or cinfo("awg-router-wg") is not None or cinfo("awg-router-net") is None:
+            return False
+        inp = cinfo("amnezia-awg2") or {}
+        t = tables((inp.get("State") or {}).get("Pid"))
+        return "awgr_guard" in t and "table ip awgr\n" not in t
+    if POINT in ("n1", "n2"):  # часть 2б: удаление панели
+        if cinfo("awg-router") is None:
+            seen["panel_gone"] = True
+        if not seen["panel_gone"]:
+            return False
+        if POINT == "n1":
+            return cinfo("awg-router-wg") is not None
+        return cinfo("awg-router-wg") is None and cinfo("awg-router-net") is not None
     if POINT.startswith("o:"):
         mod = POINT[2:]
         flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))
@@ -157,6 +178,7 @@ else:
         os.killpg(PID, signal.SIGKILL)
     except OSError:
         pass
+    subprocess.run(["pkill", "-9", "-f", "install.sh"], check=False)   # часть 2б: и под script (своя сессия)
     subprocess.run(["pkill", "-9", "-f", "docker compose|docker-compose"], check=False)
     subprocess.run(["pkill", "-9", "-f", "python3 -m app\\."], check=False)
     for cid in subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.oneoff=True"],
