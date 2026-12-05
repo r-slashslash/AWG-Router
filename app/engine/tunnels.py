@@ -240,24 +240,27 @@ class TunnelsMixin:
         if config.DRY_RUN:
             self.server_engine = "kernel" if self.module_info()["loaded"] else "go"
             return
-        if self._srv_engine_at[0] != t.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
+        # интерфейс и ключ — сервера: в режиме контейнера (1.27.0) это вход, а у маршрутизатора `t.iface` — его связь
+        # (macvlan или veth: ни модуль, ни amneziawg-go — «неизвестно», и выходы шли бы на amneziawg-go при сервере на
+        # модуле); вход перезапустился, а маршрутизатор тот же — новый сервер, читать заново
+        srv = system.server_of(t)
+        if self._srv_engine_at[0] != srv.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
                 or self.server_engine is None:
-            p = t.ns(["ip", "-d", "link", "show", t.iface], check=False, timeout=10)
+            p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=10)
             out = p.stdout if p.returncode == 0 else ""
             self._srv_iface = p.returncode == 0
             seen = ("kernel" if re.search(r"^\s+(amneziawg|wireguard)\b", out, re.M) else
                     "go" if re.search(r"^\s+tun\b", out, re.M) else None)
-            if seen is not None or self._srv_engine_at[0] != t.key:
+            if seen is not None or self._srv_engine_at[0] != srv.key:
                 self.server_engine = seen     # не прочиталось у той же цели — прежнее, выходы не дёргаем
-            if self._srv_engine_at[0] != t.key and self._srv_engine_at[0]:
+            if self._srv_engine_at[0] != srv.key and self._srv_engine_at[0]:
                 self.kernel_fallback = None   # сервер перезапущен (новая цель): модуль пробуем снова
-            self._srv_engine_at = (t.key, now)
+            self._srv_engine_at = (srv.key, now)
         m = self.module_info()
         old = bool(m["loaded"] and m["version"]) and not m["ok"]     # версию не узнать — не пугаем
         if not old:
             self.module_warn = None
             return
-        srv = system.server_of(t)                   # конфиг сервера — у входа (1.27.0), не у маршрутизатора
         if not AWG31_KEYS.search(srv.read_file(srv.conf_path) or ""):
             self.module_warn = None
             return
