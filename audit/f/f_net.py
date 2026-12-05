@@ -91,9 +91,9 @@ SITE_CNT = f"""table inet fsite {{
 HOST_CNT = f"""table inet fhost {{
  chain f {{
   type filter hook forward priority -300; policy accept;
-  ip daddr {SITE_IP} udp dport 5555 ip saddr {IN_SUB} counter
-  ip daddr {SITE_IP} udp dport 5555 ip saddr 172.17.0.0/16 counter
-  ip daddr {SITE_IP} udp dport 5555 ip saddr 10.8.0.0/16 counter
+  ip daddr {PUB} udp dport 5555 ip saddr {IN_SUB} counter
+  ip daddr {PUB} udp dport 5555 ip saddr 172.17.0.0/16 counter
+  ip daddr {PUB} udp dport 5555 ip saddr 10.8.0.0/16 counter
  }}
 }}
 """
@@ -398,7 +398,30 @@ def main():
         time.sleep(3)
         res("«Блокировать»: к сайту не доходит ни пакета", cnt.now()[0][2] == 0, cnt.now())
 
-        if want("b1"):
+        if want("b1big"):
+            # «список России» по размеру: 15000 сетей /24 в правиле «Напрямую» — файл «до панели» маршрутизатора большой
+            from app import lists as alists
+            nets = [f"{a}.{b}.{c}.0/24" for a in (5, 31, 37, 46, 62, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+                                                  90, 91, 92, 93, 94, 95) for b in range(0, 256, 8) for c in range(0, 25)]
+            nets = nets[:15000]
+            os.makedirs(os.path.dirname(alists.path_for("big")), exist_ok=True)
+            alists.save_cidrs("big", nets)
+
+            def addbig(s_):
+                s_["lists"].append({"id": "big", "kind": "manual", "source": "5.0.0.0/24", "name": "big"})
+                s_["routing"]["rules"].append({"id": "r_big", "lists": ["big"], "outbound": "direct", "enabled": True,
+                                               "comment": ""})
+            st.mutate(addbig)
+            t0 = time.time()
+            passes(2)
+            info("b1big passes with 15000 nets took", round(time.time() - t0, 1), "s")
+            rpid = pid_of(config.ROUTER_NAME)
+            try:
+                info("b1big hold size", os.path.getsize(f"/proc/{rpid}/root{routernet.ROUTER_HOLD}"))
+            except OSError as e:
+                info("b1big hold", e)
+
+        if want("b1") or want("b1big"):
             ready = lay["ready"]
             for how in ("kill9", "restart", "rm+pass", "kill9"):
                 ri = system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}
@@ -466,6 +489,79 @@ def main():
                 not bad, (len(bad), len(samples), lp.n, lp.errors[-2:]))
             res("Г6: файл маршрутов маршрутизатора не пустой после", CSUB.split("/")[0] in routes, routes)
             passes(3)
+
+        if want("dockerd"):
+            cnt.mark()
+            lp = Loop(eng, 1.0)
+            sh("systemctl", "restart", "docker", check=False, timeout=180)
+            time.sleep(40)
+            lp.stop()
+            c = cnt.now()
+            res("E2: перезапуск Docker при «Блокировать» — 0 пакетов к сайту (сайт, хост)", c[0][2] == 0 and c[1] == [0, 0, 0],
+                (c, lp.errors[-2:]))
+            got = ce.wait_site(40)
+            res("E2: после перезапуска Docker клиент снова ходит (частный сайт, «Напрямую» как местная сеть)",
+                got.startswith("SITE"), got)
+
+        if want("g8"):
+            gf = os.path.join(data, routernet.GUARD_NAME.format(iface="awg0"))
+            had = os.path.exists(gf)
+            try:
+                os.unlink(gf)
+            except FileNotFoundError:
+                pass
+            passes(3)
+            back = os.path.exists(gf)
+            res("Г8: файл стража своего входа удалён при работающей панели — панель пишет его снова за 3 прохода",
+                back, (had, back))
+            cnt.mark()
+            sh("docker", "restart", "-t", "0", NAME, check=False)
+            time.sleep(12)
+            c = cnt.now()
+            res("Г8: вход перезапущен без панели — 0 пакетов к сайту за «Блокировать» (сайт, хост)",
+                c[0][2] == 0 and c[1][0] == 0, (c, "guard file" if os.path.exists(gf) else "no guard file"))
+            passes(3)
+
+        if want("port"):
+            def endpoints(port):
+                for ns_, ifn, host in ((ce.CLI_NS, "awgc", ce.CLI_HOST), (CLI2_NS, "awgc2", CLI2_HOST)):
+                    ns_sh(ns_, "awg", "set", ifn, "peer", srv_pub, "endpoint", f"{host}:{port}")
+            for app, new in ((False, 47399), (True, 47398)):
+                if app:
+                    sc.set("ListenPort", str(R_PORT))
+                    with open(os.path.join(data, "awg0.conf"), "w") as f:
+                        f.write(sc.render())
+                    run_input(app=True)
+                    endpoints(R_PORT)
+                    passes(4)
+                cur = R_PORT
+                old_conf = open(os.path.join(data, "awg0.conf")).read()
+                sc.set("ListenPort", str(new))
+                with open(os.path.join(data, "awg0.conf"), "w") as f:
+                    f.write(sc.render())
+                cnt.mark()
+                lp = Loop(eng, 0.5)
+                err = ""
+                try:
+                    system.recreate_with_port(NAME, "/opt/amnezia/awg", "awg0", cur, new, old_conf,
+                                              gate=not system.server_of(eng.target).sets_own_rules())
+                except Exception as e:  # noqa: BLE001
+                    err = str(e)[:200]
+                endpoints(new)
+                time.sleep(25)
+                lp.stop()
+                c = cnt.now()
+                g = in_ns(NAME, "nft", "list", "table", "ip", routernet.GUARD_TABLE)
+                res(f"E8: смена порта ({'не панелью' if app else 'свой'}) {cur}→{new} при «Блокировать» — 0 пакетов к сайту",
+                    not err and c[0][2] == 0 and c[1][0] == 0,
+                    (err, c, "guard" if g is not None and out_of(g) else "no guard", lp.errors[-2:]))
+            # назад на прежний порт для следующих сценариев
+            sc.set("ListenPort", str(R_PORT))
+            with open(os.path.join(data, "awg0.conf"), "w") as f:
+                f.write(sc.render())
+            run_input(app=True)
+            endpoints(R_PORT)
+            passes(4)
 
         if want("g7") or want("g1"):
             # вход «как у приложения»: NAT в любой интерфейс; страж ставит панель, автозапуск Docker она выключает
