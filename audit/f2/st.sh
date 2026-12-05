@@ -121,20 +121,7 @@ print(f"S1_answers={s1ok} S2_max_gap={gap:.1f}s S2_now={s2} long: down={ldown} n
 }
 state() { # что видит панель и что стоит
   local label=$1 st r net g tabs gf hf lj imgs cs pol
-  st=$(api GET state 2>/dev/null | python3 -c '
-import json,sys
-try:
-    d=json.load(sys.stdin)
-except ValueError:
-    print("panel=none"); sys.exit()
-if "_err" in d:
-    print("panel=error:" + d["_err"][:80]); sys.exit()
-t=d.get("target") or {}
-e=d.get("engine") or {}
-ups=",".join(f"{u.get(\"name\")}:{u.get(\"state\") or u.get(\"status\")}" for u in d.get("upstreams") or [])
-print(f"panel={d[\"version\"][\"current\"]} target={t.get(\"kind\")}/{t.get(\"container\")}/exists={t.get(\"exists\")} "
-      f"target_error=[{str(d.get(\"target_error\") or \"\")[:120]}] last_error=[{str(e.get(\"last_error\") or \"\")[:120]}] "
-      f"server_engine={(d.get(\"awg_engine\") or {}).get(\"server\")} exits=[{ups}]")' 2>/dev/null)
+  st=$(api GET state 2>/dev/null | python3 "$HERE/view.py" 2>&1 | tail -1)
   r=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}/{{.Image}}' awg-router-net 2>/dev/null | cut -c1-40)
   net=$(docker network inspect -f '{{.Driver}}/internal={{.Internal}}/{{range $k, $v := .Containers}}{{$v.Name}},{{end}}' awgr-link 2>/dev/null)
   g=$(in_ns amnezia-awg2 nft list table ip awgr_guard 2>/dev/null | grep -c "rt ip nexthop")
@@ -569,7 +556,7 @@ engine_switch() {
 
 chain() {
   local c=$1
-  export CHAIN=$c
+  [ "$CHAIN" = x ] && export CHAIN=$c
   archives
   case "$c" in
     up)       # 1.26.0 → ветка → 1.27.x (другой образ сервера) → откат → снова вперёд → два отката → удаление → перезагрузка
@@ -669,7 +656,6 @@ case "${1:-}" in
   logs)
     docker logs --tail 150 awg-router >"$LOGS/panel.log" 2>&1
     scrub_logs "$LOGS"
-    echo "== results"; cat "$LOGS/results.txt" 2>/dev/null
     echo "== router.log"; tail -n 60 "$DIR/data/router.log" 2>/dev/null
     echo "== panel"; grep -v '"GET \|"POST \|"PUT ' "$LOGS/panel.log" | tail -n 80
     echo "== probe states"; awk '$2 == "P" {print $3, $4} $2 == "L" && $3 !~ /^[0-9]+$/ {print "L", $3, $4}' "$LOGS/probe.log" | uniq -c | head -80 ;;
