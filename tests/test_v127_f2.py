@@ -26,7 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from app import config, routernet, selfupdate, system  # noqa: E402
 from test_v127_router import LAY, FakeSrv  # noqa: E402
 
-SH = open(os.path.join(ROOT, "install.sh")).read()
+with open(os.path.join(ROOT, "install.sh")) as _f:
+    SH = _f.read()
 
 
 def sh_fn(name):
