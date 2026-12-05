@@ -13,7 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, docker: default, link: macvlan, scen: "g8"}
+          - {os: ubuntu-24.04, docker: default, link: macvlan, scen: "rapid"}
+          - {os: ubuntu-24.04, docker: default, link: veth, scen: "rapid"}
+          - {os: ubuntu-22.04, docker: default, link: macvlan, scen: "rapid"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     name: stand ${{ matrix.os }} docker-${{ matrix.docker }} ${{ matrix.link }} ${{ matrix.scen }}
@@ -65,34 +67,3 @@ jobs:
         run: |
           sudo docker rm -f amnezia-awg-e2e awg-router-net >/dev/null 2>&1 || true
           sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router || true
-
-  mut17:
-    # поломка M17: страж пропускает из связи и новые соединения к клиентам — ловят ли её сетевые тесты этапа
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: "3.15"
-      - name: Tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq nftables >/dev/null
-          mkdir -p "$RUNNER_TEMP/bin"
-          for stage in awg-go awg-tools; do
-            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
-            id=$(docker create "e2e-$stage")
-            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
-            docker rm "$id" >/dev/null
-          done
-      - name: Break M17
-        run: |
-          sed -i 's|oifname \"{w}\" ct state established,related accept|oifname \"{w}\" accept|' app/routernet.py
-          git diff --stat | tee /dev/stderr | grep -q routernet
-      - name: router_e2e.py on the broken guard
-        if: always()
-        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/router_e2e.py 2>&1 | tail -40 || true
-      - name: container_e2e.py router on the broken guard
-        if: always()
-        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router 2>&1 | tail -40 || true

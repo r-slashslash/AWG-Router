@@ -563,6 +563,55 @@ def main():
             endpoints(R_PORT)
             passes(4)
 
+        if want("rapid"):
+            import random
+            rnd = random.Random(7)
+            for app in (False, True):
+                if app:
+                    try:
+                        os.unlink(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0")))
+                    except FileNotFoundError:
+                        pass
+                    run_input(app=True)
+                    passes(4)
+                cnt.mark()
+                lp = Loop(eng, 0.3)
+                done = []
+                for _ in range(10):
+                    act = rnd.choice(["kill-router", "kill-input", "restart-input", "panel", "kill-both"])
+                    done.append(act)
+                    try:
+                        if act in ("kill-router", "kill-both"):
+                            p_ = pid_of(config.ROUTER_NAME)
+                            if p_:
+                                os.kill(int(p_), 9)
+                        if act in ("kill-input", "kill-both"):
+                            p_ = pid_of(NAME)
+                            if p_:
+                                os.kill(int(p_), 9)
+                        if act == "restart-input":
+                            sh("docker", "restart", "-t", "0", NAME, check=False)
+                        if act == "panel":
+                            lp.stop()
+                            eng = Engine(st)
+                            lp = Loop(eng, 0.3)
+                    except Exception as e:  # noqa: BLE001
+                        info("rapid", act, e)
+                    time.sleep(rnd.uniform(0.2, 2.0))
+                time.sleep(45)
+                lp.stop()
+                c = cnt.now()
+                g = in_ns(NAME, "nft", "list", "table", "ip", routernet.GUARD_TABLE)
+                res(f"E10: быстрая череда ({'не панелью' if app else 'свой'}: {','.join(done)}) при «Блокировать» — 0 пакетов",
+                    c[0][2] == 0 and c[1][0] == 0, (c, "guard" if g is not None and out_of(g) else "no guard",
+                                                   lp.errors[-2:]))
+                set_default("direct")
+                passes(3)
+                got = ce.wait_site(60)
+                res(f"E10: после череды ({'не панелью' if app else 'свой'}) клиент снова ходит", got.startswith("SITE"), got)
+                set_default("block")
+                passes(2)
+
         if want("g7") or want("g1"):
             # вход «как у приложения»: NAT в любой интерфейс; страж ставит панель, автозапуск Docker она выключает
             try:
