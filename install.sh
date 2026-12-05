@@ -152,11 +152,6 @@ rollback_note() {
 # The AmneziaVPN app's container: since 1.26.0 the panel turns off its Docker restart policy and starts it itself, after
 # its own rules (a container that came up first after a reboot let clients past the exits). Without the panel (uninstall)
 # or with an older one (rollback) nobody would start it after a reboot: its own policy goes back ($1 — the panel's folder).
-# $2 = start (uninstall, host mode: no panel rules come after): a container that stayed down at the last start of Docker
-# only because the panel had its policy off — the panel stopped or broken at a reboot, or an uninstall cut off by a power
-# loss — is started now, as Docker itself would have done with "always". Without it the uninstall said "starts on its own
-# again" while its clients had no VPN until the next reboot (stage 2.2, part 2b stand: an uninstall cut, then a reboot).
-# Only "always": under "unless-stopped" Docker doesn't start a container stopped by hand, and that can't be told here.
 app_autostart_back() {
   local f="$1/data/app-autostart.json" n p
   [ -f "$f" ] && command -v docker >/dev/null 2>&1 || return 0
@@ -164,23 +159,8 @@ app_autostart_back() {
     [ -n "$n" ] && [ -n "$p" ] || continue
     docker update --restart="$p${c:+:$c}" "$n" >/dev/null 2>&1 \
       && echo "AmneziaWG container $n starts on its own again (restart policy: $p)"
-    if [ "${2:-}" = start ] && [ "$p" = always ] && down_since_docker_start "$n"; then
-      docker start "$n" >/dev/null 2>&1 && echo "AmneziaWG container $n started: it stayed down at the last start of Docker"
-    fi
   done
   rm -f "$f"
-}
-
-# $1 container → 0: it doesn't run, and it stopped before this run of Docker (a never started one too) — under the
-# restart policy "always" Docker would have started it then
-down_since_docker_start() {
-  local st fin up
-  st="$(docker inspect -f '{{.State.Status}}|{{.State.FinishedAt}}' "$1" 2>/dev/null)" || return 1
-  case "${st%%|*}" in exited|created) ;; *) return 1 ;; esac
-  up="$(ps -o etimes= -C dockerd 2>/dev/null | head -1 | tr -d ' ')"
-  [[ "$up" =~ ^[0-9]+$ ]] || return 1
-  fin="$(date -d "${st#*|}" +%s 2>/dev/null)" || return 1
-  [ "$fin" -lt $(( $(date +%s) - up )) ]
 }
 
 # A release archive carries IMAGES: the ready images the release workflow built from the same commit,
@@ -822,7 +802,7 @@ uninstall() {
   else
     ok "The panel image is gone: an earlier uninstall already took the panel's rules off the server"
   fi
-  app_autostart_back "$DIR" start           # the app's container starts on its own again (the panel did it, 1.26.0)
+  app_autostart_back "$DIR"                 # the app's container starts on its own again (the panel did it, 1.26.0)
   # rules the AWG server applies at start until the panel takes over — without the panel they would stay; the guard of
   # 1.27.0 too: without the router it would leave the clients of our own container nowhere to go
   local guarded=0
@@ -1810,7 +1790,7 @@ if [ "$AWG_MODE" = host ] && { docker container inspect "$ROUTER" >/dev/null 2>&
     || warn "The AmneziaWG container could not be taken off the router ($(last_line "$DIR/data/router.log"))"
   # a container not made by the panel left as it is: in host mode the panel never starts it, so Docker starts it again
   # after a reboot (its own restart policy back, as on uninstall; check F, F2-08)
-  app_autostart_back "$DIR" start
+  app_autostart_back "$DIR"
   # our own container kept stopped after a move: started by hand, it must not set up a guard with no router behind it
   rm -f "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft 2>/dev/null
   router_down
