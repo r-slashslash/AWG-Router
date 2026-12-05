@@ -1,0 +1,80 @@
+# Временный стенд ломки части 1б этапа 2.2 (ветка audit-tmp-221b-net; удалить после части): каждая поломка защиты —
+# своё задание, сетевой тест после неё должен упасть («caught»). Запуск — коммит со словом «mut:» в сообщении.
+name: audit 2.2-1b mutations
+
+on:
+  push:
+    branches: [audit-tmp-221b-net]
+
+permissions:
+  contents: read
+
+jobs:
+  netns:
+    if: contains(github.event.head_commit.message, 'mut:')
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [wg-nofile-open, guard-link-new, bridge-no-master, bridge-no-ip, no-wg-net, guard6-open]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+
+      - name: Break and run router_e2e.py (must fail)
+        run: |
+          python3 audit/mut221b/mutate.py "${{ matrix.mut }}"
+          if sudo env PYTHONPATH=. "$(which python)" tests/router_e2e.py > out.txt 2>&1; then
+            tail -5 out.txt; echo "RESULT ${{ matrix.mut }}: NOT caught"; exit 1
+          fi
+          grep -E "^BAD" out.txt | head -20 || true
+          tail -2 out.txt
+          echo "RESULT ${{ matrix.mut }}: caught"
+
+  docker-veth:
+    if: contains(github.event.head_commit.message, 'mut:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools; macvlan forbidden
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+
+      - name: Break (the WireGuard input without its pair) and run container_e2e.py router (must fail)
+        run: |
+          python3 audit/mut221b/mutate.py wg-no-pair
+          if sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router > out.txt 2>&1; then
+            tail -5 out.txt; echo "RESULT wg-no-pair: NOT caught"; exit 1
+          fi
+          grep -E "^FAIL" out.txt | head -20 || true
+          tail -2 out.txt
+          echo "RESULT wg-no-pair: caught"
