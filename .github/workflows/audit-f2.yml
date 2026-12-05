@@ -49,12 +49,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: w3-c2c-own, os: ubuntu-24.04, chain: c2c, mode: own}
-          - {id: w3-c2c-app, os: ubuntu-24.04, chain: c2c, mode: app}
-          - {id: w3-c2c-host, os: ubuntu-24.04, chain: c2c, mode: host}
-          - {id: w3-b1-own, os: ubuntu-24.04, chain: b1, mode: own}
-          - {id: w3-b1-app, os: ubuntu-24.04, chain: b1, mode: app}
-          - {id: w3-cutu-u3-int, os: ubuntu-24.04, chain: cutu, mode: own, cut: u3, cuthow: int, noboot: 1}
+          - {id: w4-up-own-d20, os: ubuntu-22.04, chain: up, mode: own, docker: "20.10"}
+          - {id: w4-up-app-d20, os: ubuntu-22.04, chain: up, mode: app, docker: "20.10"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     name: ${{ matrix.id }}
