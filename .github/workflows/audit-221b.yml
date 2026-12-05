@@ -1,0 +1,84 @@
+# Временный стенд этапа 2.2, части 1б (ветка audit-tmp-221b-net; удалить после части): сетевые проверки входа WireGuard
+# и моста запасного способа связи до коммита в ветку выпуска.
+name: audit 2.2-1b net
+
+on:
+  push:
+    branches: [audit-tmp-221b-net]
+
+permissions:
+  contents: read
+
+jobs:
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          ls -l "$RUNNER_TEMP/bin"
+          uname -r
+          lsmod | grep -E '^(br_netfilter|macvlan|wireguard) ' || true
+
+      - name: router_e2e.py
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/router_e2e.py
+
+      - name: wg_compat_e2e.py
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/wg_compat_e2e.py
+
+      - name: container_e2e.py router
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router
+
+  veth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools; macvlan forbidden, br_netfilter loaded
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add awgr-d0 type dummy
+          if sudo ip link add link awgr-d0 name awgr-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del awgr-d0
+          sudo modprobe br_netfilter
+          sysctl net.bridge.bridge-nf-call-iptables
+
+      - name: container_e2e.py router (veth)
+        run: sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router

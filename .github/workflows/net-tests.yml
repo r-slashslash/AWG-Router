@@ -5,16 +5,20 @@
 #   tests/domains_socks_e2e.py — выход SOCKS5 (hev-socks5-tunnel) и правила по доменам (sniproxy);
 #   tests/shaping_e2e.py       — ограничение скорости (tc: клиенты, все вместе, выходы) и балансировка
 #                                (открытое соединение остаётся на прежнем выходе);
-#   tests/router_e2e.py        — режим контейнера 1.27.0 в пространствах имён: вход (страж) → связь (macvlan и пара
-#                                veth) → маршрутизатор (правила, адрес готовности, DNS на сервере, посредник, tc);
+#   tests/router_e2e.py        — режим контейнера 1.27.0 в пространствах имён: входы AmneziaWG и WireGuard (страж) →
+#                                связь (macvlan; мост и пары veth) → маршрутизатор (правила, адрес готовности, DNS на
+#                                сервере, посредник, tc);
+#   tests/wg_compat_e2e.py     — сервер обычного WireGuard (1.27.0, С4): WireGuard ядра и amneziawg-go без маскировки с
+#                                обычным клиентом в обе стороны, конфиги панели через настоящий wg-quick;
 #   tests/container_e2e.py     — свой контейнер сервера AWG ставит правила панели до подъёма сервера, события Docker;
-#                                1.27.0 — маршрутизатор и вход на настоящем Docker, проход панели, перезапуски;
+#                                1.27.0 — маршрутизатор и входы (AmneziaWG и WireGuard с настоящим клиентом WireGuard
+#                                ядра) на настоящем Docker, проход панели, перезапуски, смена порта WireGuard;
 #   tests/movehost_e2e.py      — перенос сервера на хост; служба awg-quick ставит правила «до панели».
 # Задание dns-set: набор «фильтра по DNS» на настоящем nftables двух ядер (tests/dns_set_check.py).
 # Задание veth: связь входа и маршрутизатора там, где ядро не умеет macvlan (OpenVZ, LXC) — пара veth от панели.
 # Задание kernel: модуль ядра AmneziaWG ставится той же командой, что у пользователей
 # (install.sh --install-kernel), и настоящий туннель идёт на нём и вперемешку с amneziawg-go.
-# awg, amneziawg-go и hev-socks5-tunnel собираются из стадий текущего Dockerfile — те же версии и флаги,
+# awg, amneziawg-go, hev-socks5-tunnel, wg и wg-quick собираются из стадий текущего Dockerfile — те же версии и флаги,
 # что попадут в образ следующего релиза. pyroute2 и nftables ставятся только на машину CI (в панель
 # не попадают: там по-прежнему только стандартная библиотека).
 # Задание lint: проверка кода — Python (ruff, ruff.toml) и скрипты интерфейса (eslint, eslint.config.mjs):
@@ -88,10 +92,10 @@ jobs:
           }
           tc -V
 
-      - name: AmneziaWG and hev-socks5-tunnel from the Dockerfile stages
+      - name: AmneziaWG, WireGuard tools and hev-socks5-tunnel from the Dockerfile stages
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          for stage in awg-go awg-tools hev; do
+          for stage in awg-go awg-tools wg-tools hev; do
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
             id=$(docker create "e2e-$stage")
             docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
@@ -99,6 +103,7 @@ jobs:
           done
           ls -l "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/awg" --version
+          "$RUNNER_TEMP/bin/wg" --version
 
       - name: Routing (netns_e2e.py)
         if: always()
@@ -108,6 +113,11 @@ jobs:
         # 1.27.0: вход → связь → маршрутизатор; связь — macvlan и пара veth (запасной способ)
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/router_e2e.py
+
+      - name: Plain WireGuard server compatibility (wg_compat_e2e.py)
+        # 1.27.0, С4: WireGuard ядра ↔ ядро, amneziawg-go без маскировки ↔ WireGuard ядра в обе стороны; с маскировкой — нет
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/wg_compat_e2e.py
 
       - name: Server outgoing addresses (addrs_e2e.py)
         # 1.25.0: «Напрямую — адрес», защита, выходы AWG и SOCKS5 со второго адреса
@@ -147,9 +157,10 @@ jobs:
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/movehost_e2e.py
 
   veth:
-    # Режим контейнера 1.27.0 там, где ядро не умеет macvlan (OpenVZ, LXC): модуль выгружен и запрещён, связь входа и
-    # маршрутизатора — пара veth от панели. Настоящий Docker, клиент amneziawg-go: без панели после перезапуска клиенты
-    # ждут её, с ней — ходят; мимо маршрутизатора — ни пакета (container_e2e.py router)
+    # Режим контейнера 1.27.0 там, где ядро не умеет macvlan (OpenVZ, LXC): модуль выгружен и запрещён, связь входов и
+    # маршрутизатора — мост в маршрутизаторе и пара veth от каждого входа (кладёт панель). Настоящий Docker, клиенты
+    # amneziawg-go и WireGuard ядра: без панели после перезапуска клиенты ждут её, с ней — ходят; мимо маршрутизатора — ни
+    # пакета (container_e2e.py router). br_netfilter загружен (Docker 24 и 26 грузят его сами): мост — и с ним
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -159,12 +170,12 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Tools (nftables, awg, amneziawg-go); macvlan forbidden
+      - name: Tools (nftables, awg, amneziawg-go, wg); macvlan forbidden, br_netfilter loaded
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq nftables >/dev/null
           mkdir -p "$RUNNER_TEMP/bin"
-          for stage in awg-go awg-tools; do
+          for stage in awg-go awg-tools wg-tools; do
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
             id=$(docker create "e2e-$stage")
             docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
@@ -175,6 +186,8 @@ jobs:
           sudo ip link add awgr-d0 type dummy
           if sudo ip link add link awgr-d0 name awgr-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
           sudo ip link del awgr-d0
+          sudo modprobe br_netfilter
+          sysctl net.bridge.bridge-nf-call-iptables
 
       - name: Router and input over a veth pair (container_e2e.py router)
         run: sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router

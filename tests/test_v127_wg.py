@@ -205,11 +205,11 @@ class EnsureTest(unittest.TestCase):
             self.containers.pop(q, None)
         return {}
 
-    def ensure(self, lay=None):
+    def ensure(self, lay=None, router_pid=None):
         self.asked = []
         return wginput.ensure(lay or LAY, "10.8.1.0/24", lambda n: routernet.guard_ruleset(
             config.WG_IFACE, LAY, n, input_ip=LAY["wg"]), busy=lambda: self.asked.append("busy") or [],
-            avoid=lambda: self.asked.append("avoid") or [51820])
+            avoid=lambda: self.asked.append("avoid") or [51820], router_pid=router_pid)
 
     def test_busy_only_when_created(self):
         self.ensure()
@@ -273,6 +273,24 @@ class EnsureTest(unittest.TestCase):
         self.ensure(lay={**LAY, "driver": "veth"})
         self.assertNotIn("connect", [p.rsplit("/", 1)[-1] for _, p, _ in self.log])
 
+    def test_veth_pair_after_start(self):
+        """Запасной способ связи (ядро без macvlan, часть 1б): пару к мосту маршрутизатора кладёт панель, когда вход уже
+        запущен (раньше у него нет сети); до этого его start.sh закрыт. Без пары вход WireGuard там был без связи."""
+        lay = {**LAY, "driver": "veth"}
+        made = []
+        with mock.patch.object(routernet, "ensure_veth", side_effect=lambda *a: made.append(
+                (a, self.containers[config.WG_NAME]["State"].get("Running"))) or True):
+            srv, _, done = self.ensure(lay=lay, router_pid=21)
+        self.assertEqual(made, [((lay, 21, 77, "wg"), True)])        # вход WireGuard, его pid; уже запущен
+        self.assertIn("linked", done)
+        self.assertIsNotNone(srv)
+        with mock.patch.object(routernet, "ensure_veth") as ev:
+            self.ensure(router_pid=21)                                # macvlan: пары нет — связь Docker
+            self.containers[config.WG_NAME]["State"] = {"Running": False}
+            with mock.patch.object(system, "docker_api", return_value={}):
+                self.ensure(lay=lay, router_pid=21)                   # не запустился — пару класть некуда
+        ev.assert_not_called()
+
     def test_broken_config_is_kept(self):
         with open(os.path.join(self.d, f"{config.WG_IFACE}.conf"), "w") as f:
             f.write("[Interface]\nPrivateKey = keep\n")
@@ -323,6 +341,14 @@ class RouterBothInputsTest(unittest.TestCase):
         batch = [c for c in t.calls if c[:3] == ["ip", "-force", "-batch"]][0][-1]
         self.assertIn(f"route replace {WG_NET} via {LAY['wg']} dev eth1", batch)
         self.assertIn(f"route replace 10.8.1.0/24 via {LAY['awg']} dev eth1", batch)
+
+    def test_fresh_ready_address_flushed_in_both_inputs(self):
+        """Адрес готовности поставлен заново (маршрутизатор пересоздан, мост связи сделан заново): оба входа забывают
+        прежний адрес оборудования, иначе вход WireGuard до 30–45 с слал трафик клиентов в никуда."""
+        t = router()
+        tr.eng()._router_ready(t)
+        for srv in (t.server, t.wg):
+            self.assertIn(["ip", "neigh", "flush", "to", LAY["ready"]], srv.calls, srv.name)
 
     def test_old_wg_route_goes_only_via_wg(self):
         t = router()
@@ -513,6 +539,9 @@ class WgInputPassTest(unittest.TestCase):
             self.assertIn(b, busy)
         self.assertIn(51820, avoid)
         self.assertIn(config.PANEL_PORT, avoid)
+        # пара запасного способа связи — к мосту этого маршрутизатора (часть 1б): без его pid вход WireGuard на паре veth
+        # оставался без связи
+        self.assertEqual(en.call_args.kwargs["router_pid"], self.t.pid)
 
     def test_failure_said_once(self):
         with mock.patch.object(wginput, "ensure", side_effect=system.SysError("boom")), \

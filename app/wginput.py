@@ -230,12 +230,14 @@ def recreate(name: str | None = None) -> None:
     system.docker_api("DELETE", f"/containers/{q}?force=1", timeout=60)
 
 
-def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image: str | None = None) \
-        -> tuple[system.Target | None, str | None, list[str]]:
+def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image: str | None = None,
+           router_pid: int | None = None) -> tuple[system.Target | None, str | None, list[str]]:
     """Вход WireGuard на месте: конфиг (нет — новый сервер), файл стража (нет — guard_text(подсеть) — настоящий, с
     LINK_TOKEN), контейнер (нет — create → связь → start; стоит — start; порт или образ не те — пересоздать). Звать только
     когда маршрутизатор работает (после router_target). busy и avoid — списки или функции (зовутся, только когда сервер
-    создаётся). → (WgTarget работающего входа или None, подсеть, что сделано)."""
+    создаётся). Связь — пара veth (запасной способ): её конец с адресом входа и порт в мосту маршрутизатора (router_pid)
+    кладёт панель, когда контейнер уже работает (у него ещё нет сети раньше); до этого его start.sh закрыт — клиенты ждут.
+    → (WgTarget работающего входа или None, подсеть, что сделано)."""
     hd = host_dir()
     if not hd:
         raise system.SysError(Msg("sys.wg_no_dir"))
@@ -271,7 +273,7 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
         done.append("made")
     if lay.get("driver") != "veth" and routernet.link_ip_of(info) != lay["wg"]:
         # к связи — до запуска, одной командой (как установщик со своим входом AmneziaWG): start.sh сразу находит дорогу
-        # стража. Пара veth (запасной способ) — её кладёт панель (часть 1б этапа); до тех пор страж закрыт
+        # стража. Пара veth (запасной способ) — ниже, когда контейнер работает; до тех пор страж закрыт
         routernet.connect(config.WG_NAME, lay["wg"], info)
     st = info.get("State") or {}
     if not st.get("Running"):
@@ -281,5 +283,9 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
         done.append("started")
     if not st.get("Running") or not st.get("Pid"):
         return None, net, done
+    if lay.get("driver") == "veth" and router_pid:
+        # запасной способ (ядро без macvlan): пара к мосту маршрутизатора — каждый проход проверяет, на месте ли она
+        if routernet.ensure_veth(lay, router_pid, int(st["Pid"]), "wg"):
+            done.append("linked")
     srv = system.WgTarget(config.WG_NAME, int(st["Pid"]), config.WG_IFACE, CONF, st.get("StartedAt", ""))
     return srv, net, done
