@@ -113,11 +113,23 @@ jobs:
           - {id: rbcmp-wg-own-b, chain: rbcmp, mode: own}
           - {id: rbcmp-nowg-own-a, chain: rbcmp, mode: own, nowg: 1}
           - {id: rbcmp-nowg-own-b, chain: rbcmp, mode: own, nowg: 1}
+          # круг 2: слои защиты Ф1-02 и клиент WireGuard (перезапуски маршрутизатора под трафиком; Docker до 28 — прежний адрес
+          # оборудования), откаты после «перезагрузки» с входом WireGuard и без него, исправление «контейнер не панелью после
+          # удаления» (appstop, cutun-*-app)
+          - {id: wglayers-own-d20, chain: wglayers, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: wglayers-own-d27, chain: wglayers, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: wglayers-own, chain: wglayers, mode: own}
+          - {id: rbboot-wg-own-a, chain: rbcmp, mode: own, rbboot: 1}
+          - {id: rbboot-wg-own-b, chain: rbcmp, mode: own, rbboot: 1}
+          - {id: rbboot-nowg-own-a, chain: rbcmp, mode: own, nowg: 1, rbboot: 1}
+          - {id: rbboot-nowg-own-b, chain: rbcmp, mode: own, nowg: 1, rbboot: 1}
+          - {id: appstop-app, chain: appstop, mode: app}
+          - {id: cutun-n1-app, chain: cutun, mode: app, cut: n1, noboot: 1}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 110
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} CUTFROM=${{ matrix.cutfrom }} SSHTO=${{ matrix.sshto }} BADARCH=${{ matrix.badarch }} BADFROM=${{ matrix.badfrom }} OP=${{ matrix.op }} WGSTATE=${{ matrix.wgstate }} NOWG=${{ matrix.nowg }} F2_LOGS=/root/w2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} PANELLATE_REF=${{ needs.images.outputs.panellate }} bash audit/w2/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} CUTFROM=${{ matrix.cutfrom }} SSHTO=${{ matrix.sshto }} BADARCH=${{ matrix.badarch }} BADFROM=${{ matrix.badfrom }} OP=${{ matrix.op }} WGSTATE=${{ matrix.wgstate }} NOWG=${{ matrix.nowg }} RBBOOT=${{ matrix.rbboot }} F2_LOGS=/root/w2 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} PANELLATE_REF=${{ needs.images.outputs.panellate }} bash audit/w2/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: This job in this run?

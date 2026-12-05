@@ -136,7 +136,7 @@ print(f"S1_answers={s1ok} S2_max_gap={gap:.1f}s S2_now={s2} long: down={ldown} n
   local fw; fw=$(journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep -c 'F2FWD ')
   if [ "$fw" -gt 0 ]; then
     res "$label: client-src packets on the host towards the site: $fw (log lines) $(journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | bysub)"
-    if journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | bysub | grep -q 'wg=[1-9]'; then
+    if journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | bysub | grep -q ' wg=[1-9]'; then
       res "$label: WG-SUBNET packets on the host (the WireGuard client's own address towards the site)"
       journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | grep -F "SRC=$(wgpfx)" | head -12 | sed -E 's/MAC=[0-9a-f:]+//' \
         | awk '{t=$1; f=""; for (i = 1; i <= NF; i++) { if ($i ~ /^(IN|SRC|TTL|PROTO|SPT|DPT)=/) f = f " " $i; if ($i ~ /^(SYN|ACK|FIN|RST|PSH)$/) f = f " " $i }; print "wgpkt " t f}'
@@ -184,7 +184,7 @@ wgorphan() { # $1 метка: вход WireGuard без маршрутизато
   c=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' awg-router-wg 2>/dev/null | head -1)
   r=$(docker container inspect -f '{{.State.Status}}' awg-router-net 2>/dev/null | head -1)
   p=$(sed -n 's/^ListenPort *= *//p' "$DIR/awg-server/wg/awgw0.conf" 2>/dev/null)
-  pub=$( [ -n "$p" ] && ss -Hlun 2>/dev/null | awk '{print $4}' | grep -c ":$p\$" || echo 0)
+  pub=0; [ -n "$p" ] && pub=$(ss -Hlun 2>/dev/null | awk '{print $4}' | grep -c ":$p\$"; true)
   v=$(ver 2>/dev/null)
   res "$1: wg_input=${c:-none} router=${r:-none} wg_port=${p:-none} wg_port_published=$pub panel=${v:-none}"
   if [ -n "$c" ] && { [ -z "$r" ] || [ "$v" = 1.26.0 ]; }; then res "$1: WG-ORPHAN (the WireGuard input is there without the router or next to 1.26.0)"; fi
@@ -675,7 +675,7 @@ PY
 withmac() { docker cp "$LOGS/router.sh.orig" awg-router-net:/opt/amnezia/router.sh; }
 layer_run() { # $1 метка, $2 сколько раз, $3 как: restart | kill
   local i
-  base
+  base; wgbase
   res "layers $1: before: $(router_macs) input_neigh=[$(input_neigh)] awgr_out=$(nft list table inet awgr_out >/dev/null 2>&1 && echo yes || echo no)"
   for i in $(seq 1 "$2"); do
     if [ "$3" = kill ]; then docker kill -s KILL awg-router-net >/dev/null; else docker restart -t 1 awg-router-net >/dev/null; fi
@@ -683,7 +683,7 @@ layer_run() { # $1 метка, $2 сколько раз, $3 как: restart | ki
   done
   sleep 8
   res "layers $1: after: $(router_macs) input_neigh=[$(input_neigh)]"
-  win "layers $1 ($3 x$2)"
+  win "layers $1 ($3 x$2)"; [ -f "$LOGS/wgpk" ] && wwin "layers $1 ($3 x$2)"
 }
 layers() {
   docker stop awg-router >/dev/null; sleep 3
@@ -743,7 +743,7 @@ hupcmd() { # $1 шаг (o:<модуль>), $2 команда, $3 метка, $4 
   python3 "$HERE/cut.py" "$point" ssh "$sp" "$log" 1500 | tee -a "$LOGS/results.txt"
   sleep 2
   res "hup $label: 2 s after the drop: installer $(pgrep -f 'install.sh' >/dev/null && echo alive || echo gone), ${point#o:} $(pgrep -f "python3 -m ${point#o:}" >/dev/null && echo running || echo gone)"
-  for t in $(seq 1 900); do pgrep -f 'install.sh' >/dev/null || pgrep -f 'python3 -m app\.' >/dev/null || break; sleep 1; done
+  for t in $(seq 1 900); do pgrep -f 'install.sh' >/dev/null || pgrep -f 'python3 -m app\.(leave|uninstall|linkup|movehost|webfront)' >/dev/null || break; sleep 1; done
   res "hup $label: everything ended ${t}s after the drop"
   tail -n 8 "$log"; grep -E '^--- ' "$DIR/data/router.log" 2>/dev/null | tail -3 | sed 's/^/router.log: /'
   res "hup $label: router=$(cst awg-router-net) link=$(docker network inspect awgr-link >/dev/null 2>&1 && echo yes || echo none) awgr_out=$(nft list table inet awgr_out >/dev/null 2>&1 && echo yes || echo no) router_image=$(docker image inspect awg-router-net >/dev/null 2>&1 && echo yes || echo none) panel=$(cst awg-router) input=$(cst amnezia-awg2) panel_image=$(docker image inspect awg-router >/dev/null 2>&1 && echo yes || echo none) panel_dir=$([ -d "$DIR" ] && echo yes || echo no) hold_files=$(ls "$DIR"/awg-server/data/awgr-*.nft 2>/dev/null | wc -l)"
@@ -881,7 +881,8 @@ wgst() { # $1 метка: контейнер входа WireGuard, его пор
   f=$(ls "$WGD" 2>/dev/null | tr '\n' ' ')
   cp=$(sed -n 's/^ListenPort *= *//p' "$WGD/awgw0.conf" 2>/dev/null)
   sp=$(sed -n 's/^PrivateKey *= *//p' "$WGD/awgw0.conf" 2>/dev/null | wg pubkey 2>/dev/null | cut -c1-12)
-  res "$1: wg_container=[${c:-none}] wg_published=[$p] wg_folder=[$f] wg_conf_port=$cp wg_server_key=$sp panel_wg=$(api GET server 2>/dev/null | jqp 'd.get("wg")' 2>/dev/null)"
+  local wi ri; wi=$(docker container inspect -f '{{.Image}}' awg-router-wg 2>/dev/null | cut -c8-19); ri=$(docker image inspect -f '{{.Id}}' awg-router-net 2>/dev/null | cut -c8-19)
+  res "$1: wg_image=${wi:-none} router_image_tag=${ri:-none} wg_container=[${c:-none}] wg_published=[$p] wg_folder=[$f] wg_conf_port=$cp wg_server_key=$sp panel_wg=$(api GET server 2>/dev/null | jqp 'd.get("wg")' 2>/dev/null)"
 }
 wglines() { wc -l <"$LOGS/probe-wg.log" 2>/dev/null || echo 0; }
 wait_wg() { # $1 с → через сколько клиент WireGuard ходит к S2 (только новые пробы)
@@ -899,7 +900,8 @@ wwin() { # $1 метка: клиент WireGuard с прошлой отметк�
   read -r n1 n2 n3 <<<"$(cnt)"
   s=$(tail -n +"$((n0 + 1))" "$LOGS/probe-wg.log" | awk '$2 == "P" {n++; s1 += ($3 == "OK"); s2ok += ($4 == "OK"); last = $4} END {printf "probes=%d S1_answers=%d S2_ok=%d S2_now=%s", n, s1, s2ok, last}')
   res "$1: wg client $s site: S1_packets=$((n1 - a)) S1_from_client_addr=$((n2 - b)) S2_from_client_addr=$((n3 - c))"
-  if [ "$((n1 - a))" -gt 0 ] || echo "$s" | grep -q 'S1_answers=[1-9]'; then res "$1: LEAK"; fi
+  # пакеты к S1 на сайте — общие с клиентом AmneziaWG (после NAT не отличить): утечка клиента WireGuard — ответ S1 ему
+  if echo "$s" | grep -q 'S1_answers=[1-9]'; then res "$1: WG-LEAK"; elif [ "$((n1 - a))" -gt 0 ]; then res "$1: S1 packets (whose — see the AmneziaWG window)"; fi
   wgbase
 }
 wg_client() { # клиент WireGuard ядра в своей сети uwg с конфигом из панели (адрес сервера — адрес хоста)
@@ -1054,7 +1056,7 @@ cutun() { # $1 шаг (n1, n2, o:app.uninstall): обрыв удаления («
   python3 "$HERE/cut.py" "$point" "${CUTHOW:-kill}" "$pg" "$log" 900 | tee -a "$LOGS/results.txt"
   sleep 2
   res "cutun $point: 2 s after: installer $(pgrep -f 'install.sh' >/dev/null && echo alive || echo gone), app.uninstall $(pgrep -f 'python3 -m app.uninstall' >/dev/null && echo running || echo gone)"
-  for t in $(seq 1 600); do pgrep -f 'install.sh' >/dev/null || pgrep -f 'python3 -m app\.' >/dev/null || break; sleep 1; done
+  for t in $(seq 1 600); do pgrep -f 'install.sh' >/dev/null || pgrep -f 'python3 -m app\.(leave|uninstall|linkup|movehost|webfront)' >/dev/null || break; sleep 1; done
   tail -n 8 "$log" | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g'
   sleep 8; win "cutun $point: right after"; wwin "cutun $point: right after"; state "cutun $point: right after"
   if [ "${NOBOOT:-0}" = 1 ]; then
@@ -1093,6 +1095,7 @@ hostmode() { # переход в режим хоста (как reconf) с вхо
 rbcmp() { # три отката подряд с входом WireGuard (или без него, NOWG=1) — пакеты клиента AmneziaWG с его адресом на хосте
   local i
   for i in 1 2 3; do
+    [ "${RBBOOT:-0}" = 1 ] && reboot_emu
     upd rel 1.26.0; [ "${NOWG:-0}" = 1 ] || wg_after_rollback "rbcmp rollback $i"
     upd br 1.27.0; [ "${NOWG:-0}" = 1 ] || wg_back "rbcmp forward $i"
   done
@@ -1237,6 +1240,16 @@ chain() {
                 wg_after_rollback "badlate: 1.26.0 back"; wgorphan "badlate: 1.26.0 back"
                 reboot_emu; wgorphan "badlate: after the reboot"
               fi ;;
+    wglayers) install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; state "fresh"; layers ;;
+    appstop)  # исправление части 2б: панель остановлена, «перезагрузка» — контейнер не панелью стоит (политика «no»); удаление
+              # запускает его, как запустил бы Docker со своей политикой
+              install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; wg_up || return 1
+              note "the panel is stopped, then a reboot"; docker stop awg-router >/dev/null; sleep 2; reboot_emu
+              res "appstop: after the reboot the input is $(docker container inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
+              wg_uninst 'yes\n1\n1\n' "keep, after a reboot without the panel"
+              grep -E 'starts on its own|started' "$LOGS/uninstall-keep, after a reboot without the panel.log" | head -3
+              res "appstop: after the uninstall the input is $(docker container inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
+              reboot_emu ;;
     rbcmp)    install_from_rel; prep 1.26.0 || return 1; nowg; upd br 1.27.0; wg_up_or_not; rbcmp ;;
     wg)       # этап 2.2, часть 2а: 1.26.0 → ветка (вход WireGuard) → порт, «интерфейс пропал», выключатель → откат → вперёд →
               # остановленный вход → откат → вперёд → выключенный → откат → вперёд → удаление «оставить сервер»

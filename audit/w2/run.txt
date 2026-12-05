@@ -1,1 +1,11 @@
-all
+wglayers-own-d20
+wglayers-own-d27
+wglayers-own
+rbboot-wg-own-a
+rbboot-wg-own-b
+rbboot-nowg-own-a
+rbboot-nowg-own-b
+appstop-app
+cutun-n1-app
+cutun-n2-app
+cutu-u2-own
