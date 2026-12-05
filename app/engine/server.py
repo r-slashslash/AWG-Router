@@ -271,6 +271,47 @@ class ServerMixin:
             t.server.ns(["ip", "neigh", "flush", "to", lay["ready"]], check=False, timeout=10)
             log.info("router ready: %s on %s", lay["ready"], t.iface)
 
+    def _router_new(self, t: system.Target) -> None:
+        """Первый проход по новому маршрутизатору (перезапущен, пересоздан при обновлении), сразу после правил «до панели»
+        и до туннелей: записи соединений клиентов без подмены адреса — прочь (routernet.flush_unnatted, Ф1-02). Какой
+        маршрутизатор панель уже видела — на диске: перезапуск самой панели маршрутизатор не меняет, и записи туннелей
+        выходов в нём трогать незачем."""
+        if config.DRY_RUN or t.kind != "router":
+            return
+        seen = os.path.join(config.DATA_DIR, "router-seen")
+        try:
+            with open(seen) as f:
+                if f.read().strip() == t.key:
+                    return
+        except OSError:
+            pass
+        net = t.client_net()
+        if net:
+            routernet.flush_unnatted(t, net)
+        try:
+            with open(seen + ".tmp", "w") as f:
+                f.write(t.key)
+            os.replace(seen + ".tmp", seen)
+        except OSError as e:
+            log.warning("router-seen: %s", e)
+
+    def _sync_outguard(self, t: system.Target) -> None:
+        """Защита хоста (routernet.outguard_ruleset, Ф1-02): из мостов маршрутизатора наружу с адресом клиента — отказ.
+        Каждый проход: таблица на месте и та же (подсеть клиентов, мосты маршрутизатора); нет — заново."""
+        if config.DRY_RUN or t.kind != "router":
+            return
+        net = t.client_net()
+        info = system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}
+        bridges = routernet.bridges_of(info)
+        if not net or not bridges:
+            return
+        key = ((net,), tuple(bridges))
+        if key == getattr(self, "_out_key", None) and routernet.outguard_present():
+            return
+        routernet.outguard_apply([net], bridges)
+        self._out_key = key
+        log.info("host: clients' own addresses never leave %s", ", ".join(bridges))
+
     def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
         """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
         «Вернуть всё напрямую» — только подмена адреса клиентов: без панели всё идёт напрямую), IPv6, маршруты к клиентам.

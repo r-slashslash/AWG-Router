@@ -534,6 +534,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # приложения AmneziaVPN сам их не ставит, и всё это время клиенты шли бы мимо выходов
                 if self._hold_rules(t, st):
                     self._router_ready(t)   # режим контейнера: адрес готовности — только после правил (routernet)
+                    try:
+                        self._router_new(t)     # новый маршрутизатор: соединения, начатые до его правил, — заново (Ф1-02)
+                    except Exception:  # noqa: BLE001
+                        log.exception("router records")
                 try:
                     self._sync_v6(t)        # IPv6 клиентов — сразу, а не в конце прохода (П11 полной проверки 1.25.0)
                 except Exception:  # noqa: BLE001
@@ -544,6 +548,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._sync_guard(t, st)
             except Exception:  # noqa: BLE001
                 log.exception("guard of the input")
+            try:
+                self._sync_outguard(t)          # хост: адрес клиента из сетей маршрутизатора наружу — никогда (Ф1-02)
+            except Exception:  # noqa: BLE001
+                log.exception("host guard of the router")
             if self._labels_key != t.key:            # другое ядро (новая цель) — проверить заново
                 self._labels_key, self._qlab_key, self._rlim_key, self._rlim_ok = t.key, None, None, None
                 self._labels = True if config.DRY_RUN else None

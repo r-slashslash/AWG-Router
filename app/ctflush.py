@@ -4,7 +4,8 @@
     {"clients": {IP клиента: {"old": путь, "new": путь}}, "lists": {id списка: [сети]}, "skip": [сети],
      "quic": [IP клиентов, у которых поменялись правила по доменам]}
 или {"subnets": [сети]} — все записи отправителей из этих сетей (1.27.0: вход AmneziaWG сменил устройство — страж
-маршрутизатора встал или снят, и прежняя подмена адреса в записях соединений клиентов уже неверна).
+маршрутизатора встал или снят, и прежняя подмена адреса в записях соединений клиентов уже неверна); с "nonat": true —
+только записи без подмены адреса (новый маршрутизатор: пересылал без правил, Ф1-02).
 путь — {"rules": [[[id списков], выход], …] (правила по адресам по порядку), "default": выход}; выход — строка
 настроек («up:id», «direct@адрес», «block», балансировка). Запись conntrack клиента (адрес отправителя — клиент) к
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
@@ -29,7 +30,7 @@ IPCTNL_MSG_CT_GET, IPCTNL_MSG_CT_DELETE = 1, 2
 NLM_F_REQUEST, NLM_F_ACK, NLM_F_DUMP = 0x1, 0x4, 0x300
 NLMSG_ERROR, NLMSG_DONE = 2, 3
 NLA_F_NESTED, NLA_TYPE_MASK = 0x8000, 0x3FFF
-CTA_TUPLE_ORIG, CTA_MARK, CTA_ID, CTA_ZONE = 1, 8, 12, 18
+CTA_TUPLE_ORIG, CTA_TUPLE_REPLY, CTA_MARK, CTA_ID, CTA_ZONE = 1, 2, 8, 12, 18
 CTA_TUPLE_IP, CTA_TUPLE_PROTO = 1, 2
 CTA_IP_V4_SRC, CTA_IP_V4_DST = 1, 2
 CTA_PROTO_NUM, CTA_PROTO_DST_PORT = 1, 3
@@ -81,7 +82,10 @@ def entry(payload: bytes, want=None) -> dict | None:
     dport = struct.unpack("!H", pr[CTA_PROTO_DST_PORT])[0] if CTA_PROTO_DST_PORT in pr else 0
     mark = struct.unpack("!I", a[CTA_MARK])[0] if len(a.get(CTA_MARK, b"")) == 4 else 0
     extra = b"".join(x for x in (raw_attr(payload, CTA_ZONE), raw_attr(payload, CTA_ID)) if x)
-    return {"src": src, "dst": socket.inet_ntoa(ip[CTA_IP_V4_DST]), "proto": proto,
+    # куда придёт ответ: без подмены адреса отправителя — на сам адрес клиента (Ф1-02, "nonat")
+    rip = attrs(attrs(a.get(CTA_TUPLE_REPLY, b"")).get(CTA_TUPLE_IP, b""))
+    rdst = socket.inet_ntoa(rip[CTA_IP_V4_DST]) if len(rip.get(CTA_IP_V4_DST, b"")) == 4 else None
+    return {"src": src, "dst": socket.inet_ntoa(ip[CTA_IP_V4_DST]), "proto": proto, "rdst": rdst,
             "dport": dport, "mark": mark, "tuple": raw_attr(payload, CTA_TUPLE_ORIG), "extra": extra}
 
 
@@ -192,6 +196,11 @@ def changed(job: dict, entries: list[dict]) -> list[dict]:
     return out
 
 
+def unnatted(entries: list[dict]) -> list[dict]:
+    """Записи без подмены адреса отправителя: ответ идёт на сам адрес клиента (маршрутизатор пересылал без своих правил)."""
+    return [e for e in entries if e.get("rdst") == e["src"]]
+
+
 def delete(sock: socket.socket, entries: list[dict]) -> int:
     """Удаление записей по их кортежу (и номеру записи). Без подтверждений: ошибка придёт сообщением, её читаем в конце
     (запись могла исчезнуть сама — это не ошибка)."""
@@ -217,6 +226,8 @@ def main() -> None:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
         if job.get("subnets"):
             todo = mine = dump(s, SrcIn(job["subnets"]))        # все соединения клиентов этих сетей
+            if job.get("nonat"):
+                todo = unnatted(mine)
         else:
             mine = dump(s, frozenset(job.get("clients") or {}) | frozenset(job.get("quic") or ()))
             todo = changed(job, mine)

@@ -11,6 +11,17 @@ echo "Router startup"
 LINK=$(ip -o -4 addr 2>/dev/null | awk -v ip="$AWGR_LINK_IP" '{split($4, a, "/"); if (a[1] == ip) {print $2; exit}}')
 [ -n "$LINK" ] || echo "AWG Router: no link interface with $AWGR_LINK_IP"
 
+# Docker до 28 даёт интерфейсу связи один и тот же адрес оборудования при каждом запуске (выводит его из IP): вход, который
+# его помнит, слал трафик клиентов сюда ещё до правил ниже — мимо «Блокировать» и выходов (проверка Ф, Ф1-02). Новый
+# случайный адрес — первым делом: прежний ведёт в никуда, вход спросит заново и получит ответ только после правил (адрес
+# готовности). Docker 28 и новее и так дают случайный — второй раз ничего не меняет
+if [ -n "$LINK" ]; then
+  mac=$(od -An -N5 -tx1 /dev/urandom 2>/dev/null | tr -s ' \n' ':' | sed 's/^://; s/:$//')
+  if [ -z "$mac" ] || ! ip link set dev "$LINK" address "02:$mac" 2>/dev/null; then
+    echo "AWG Router: the link keeps its hardware address"
+  fi
+fi
+
 ok=0
 if [ -n "$LINK" ] && [ -f "$D/awgr-hold.nft" ] && command -v nft >/dev/null 2>&1; then
   if sed "s/@LINK@/$LINK/g" "$D/awgr-hold.nft" | nft -f -; then

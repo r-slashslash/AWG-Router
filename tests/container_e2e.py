@@ -518,6 +518,38 @@ def router_mode(results, sc_priv) -> None:
         results.append(("1.27.0: клиент через маршрутизатор («Напрямую» — его NAT), мимо — 0 пакетов",
                         got.startswith("SITE") and n[0] == 0 and n[1] > 0, (got, n)))
 
+        # проверка Ф, Ф1-02: маршрутизатор пересылает без своих правил (Docker до 28 после его перезапуска даёт прежний адрес
+        # оборудования, и вход шлёт ему трафик клиентов ещё до router.sh) — пакеты с адресом клиента не уходят с сервера:
+        # их отбрасывает таблица хоста; без неё сайт их получил бы (тест видит окно)
+        sh("ip", "netns", "exec", SITE_NS, "nft", "-f", "-", input=(
+            "table inet awgr_e2e_site {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+            "  ip saddr 10.8.2.0/24 counter\n }\n}\n"))
+
+        def site_from_clients():
+            p = sh("ip", "netns", "exec", SITE_NS, "nft", "-j", "list", "table", "inet", "awgr_e2e_site", check=False)
+            return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                       for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
+        out_tab = sh("nft", "list", "table", "inet", routernet.OUT_TABLE, check=False)
+        results.append(("Ф1-02: на хосте таблица «адрес клиента из сетей маршрутизатора наружу — отказ»",
+                        out_tab.returncode == 0 and "10.8.2.0/24" in out_tab.stdout, out_tab.stdout[-300:]))
+        in_ns(config.ROUTER_NAME, "nft", "flush", "ruleset")
+        s0 = site_from_clients()
+        for _ in range(3):
+            visit()
+        s1 = site_from_clients()
+        results.append(("Ф1-02: маршрутизатор без правил — к сайту с адресом клиента не пришло ни одного пакета",
+                        s1 == s0, (s0, s1)))
+        sh("nft", "delete", "table", "inet", routernet.OUT_TABLE, check=False)
+        for _ in range(3):
+            visit()
+        s2 = site_from_clients()
+        results.append(("Ф1-02: без таблицы хоста те же пакеты дошли бы до сайта (окно видно)", s2 > s1, (s1, s2)))
+        passes()
+        got = wait_site(30)
+        out_tab = sh("nft", "list", "table", "inet", routernet.OUT_TABLE, check=False)
+        results.append(("Ф1-02: проход панели вернул правила маршрутизатора и таблицу хоста",
+                        got.startswith("SITE") and out_tab.returncode == 0, (got, out_tab.returncode)))
+
         seen.clear()
         restart_case("перезапуск маршрутизатора", lambda: sh("docker", "restart", "-t", "1", config.ROUTER_NAME), 40)
         results.append(("1.27.0: панель узнаёт о запуске маршрутизатора из событий Docker", config.ROUTER_NAME in seen,

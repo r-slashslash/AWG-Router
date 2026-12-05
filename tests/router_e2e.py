@@ -401,6 +401,7 @@ def scenario(kind):
             good = f.read()
         with open(rdir + "/awgr-hold.nft", "w") as f:
             f.write(good.replace("table ip awgr {", "table ip awgr { broken"))
+        mac0 = json.loads(sh("rtr", "ip", "-j", "link", "show", "eth1", check=True).stdout)[0]["address"]
         bad = bg("rtr", "bash", os.path.join(ROOT, "awg-server", "router.sh"), env=env)
         time.sleep(1.5)
         a = sh("rtr", "ip", "-4", "addr", "show", "dev", "eth1").stdout
@@ -420,6 +421,10 @@ def scenario(kind):
               a)
         check("router.sh: маршрут к клиентам через вход", f"10.8.1.0/24 via {LAY['awg']}" in
               sh("rtr", "ip", "route", "show").stdout)
+        mac1 = json.loads(sh("rtr", "ip", "-j", "link", "show", "eth1", check=True).stdout)[0]["address"]
+        # проверка Ф, Ф1-02: Docker до 28 даёт связи прежний адрес оборудования — вход слал бы на него трафик до правил
+        check(f"router.sh: у связи новый адрес оборудования ({mac0} → {mac1})", mac1 != mac0 and mac1.startswith("02:"),
+              mac1)
         expect("до панели: выход без туннеля — блок, а не мимо", "foreign", "FAIL")
         expect("до панели: правило «Напрямую» (RU) работает — адрес маршрутизатора", "russian", "DIRECT from 172.20.0.2")
         no_leak("до панели")

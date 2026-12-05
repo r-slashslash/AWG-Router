@@ -649,6 +649,9 @@ router_down() {
   done
   docker network rm awgr-link >/dev/null 2>&1
   rm -f "$DIR/data/link.json"
+  # the host's table of the router (no client's own address out of its networks, app/routernet.py): no router — no use
+  command -v nft >/dev/null 2>&1 && nft delete table inet awgr_out >/dev/null 2>&1
+  return 0
 }
 
 uninstall() {

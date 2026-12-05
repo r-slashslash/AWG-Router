@@ -543,6 +543,76 @@ def flush_clients(srv) -> None:
     srv.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": [str(net.network)]}), check=False, timeout=30)
 
 
+def flush_unnatted(t, subnet: str) -> None:
+    """Записи conntrack клиентов **без подмены адреса** в только что запущенном маршрутизаторе — прочь (проверка Ф, Ф1-02).
+    Docker до 28 даёт маршрутизатору прежний адрес оборудования, и вход шлёт ему трафик клиентов ещё до его правил: запись,
+    сделанная в эти доли секунды, так и держит адрес клиента — поток уходил без подмены, ответ не возвращался, соединение
+    висело. Звать после правил «до панели» и до туннелей выходов: тогда записей без подмены, кроме этих, в нём нет."""
+    t.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": [subnet], "nonat": True}), check=False, timeout=30)
+
+
+# --------------------------------------------------------------------------------- клиенты — только через маршрутизатор
+# Защита на самом хосте (проверка Ф, Ф1-02): пакет с адресом клиента, который выходит из сетей Docker маршрутизатора
+# наружу, — отказ. В работе таких нет вовсе: маршрутизатор подменяет адрес всему, что идёт не в связь и не в туннели
+# выходов (nftgen, c_link_nat). Есть они, только когда маршрутизатор пересылает без своих правил: Docker до 28 после
+# перезапуска даёт ему прежний адрес оборудования, и вход шлёт ему трафик клиентов за доли секунды до правил — мимо
+# «Блокировать» и выходов, с адресом клиента (11–23 пакета на обновление). Таблица живёт на хосте, не в маршрутизаторе:
+# переживает его перезапуск и остановку панели; убирает её только снятие устройства (dismantle). После перезагрузки до
+# панели её нет — но тогда и окна нет: вход запускается заново и спрашивает маршрутизатор с нуля.
+OUT_TABLE = "awgr_out"
+_BR_RE = re.compile(r"[A-Za-z0-9_.-]{1,15}\Z")
+
+
+def bridges_of(info: dict) -> list[str]:
+    """Мосты Docker на хосте, через которые маршрутизатор выходит наружу (bridge, сети исходящих адресов), — по его
+    `docker inspect`. Имя устройства: у сети bridge — из её настроек (docker0), у остальных — br-<12 знаков Id>."""
+    from . import system
+    out = set()
+    for name, nw in ((info.get("NetworkSettings") or {}).get("Networks") or {}).items():
+        if name == config.LINK_NAME:
+            continue
+        try:
+            net = system.docker_get(f"/networks/{urllib.parse.quote(nw.get('NetworkID') or name)}") or {}
+        except system.SysError:
+            continue
+        if net.get("Driver") != "bridge":
+            continue
+        dev = (net.get("Options") or {}).get("com.docker.network.bridge.name") or \
+            (f"br-{net['Id'][:12]}" if net.get("Id") else "")
+        if _BR_RE.match(dev):
+            out.add(dev)
+    return sorted(out)
+
+
+def outguard_ruleset(subnets, bridges) -> str:
+    """Таблица хоста: из мостов маршрутизатора наружу (не в другой его мост) с адресом клиента — отказ."""
+    nets = ", ".join(sorted({str(ipaddress.ip_network(str(s), strict=False)) for s in subnets}))
+    br = ", ".join(f'"{b}"' for b in sorted(set(bridges)) if _BR_RE.match(b))
+    return (f"table inet {OUT_TABLE}\ndelete table inet {OUT_TABLE}\ntable inet {OUT_TABLE} {{\n"
+            "\tchain c_out {\n\t\ttype filter hook forward priority filter - 5; policy accept;\n"
+            f"\t\tiifname {{ {br} }} oifname != {{ {br} }} ip saddr {{ {nets} }} counter drop\n\t}}\n}}\n")
+
+
+def _host_nft(args: list[str], text: str | None = None, check: bool = False):
+    from . import system
+    return system.run(["nsenter", "-t", "1", "-n", "--", "nft", *args], input=text, check=check, timeout=15)
+
+
+def outguard_present() -> bool:
+    return _host_nft(["list", "table", "inet", OUT_TABLE]).returncode == 0
+
+
+def outguard_apply(subnets, bridges) -> None:
+    _host_nft(["-f", "-"], outguard_ruleset(subnets, bridges), check=True)
+
+
+def outguard_drop() -> None:
+    try:
+        _host_nft(["delete", "table", "inet", OUT_TABLE])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.info("host table %s: %s", OUT_TABLE, e)
+
+
 def input_dir(name: str) -> str | None:
     """Папка сервера входа на диске хоста (свой контейнер: том с конфигом) — путь из сети панели (pid хоста). Нет такой
     папки (контейнер, поставленный не панелью, держит конфиг внутри себя) — None."""
@@ -621,6 +691,7 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     except FileNotFoundError:
         pass
     system.gate_open(always=True)
+    outguard_drop()                         # без маршрутизатора защита хоста ни к чему (и вход снова делает NAT сам)
     if restart and own:
         system.docker_api("POST", f"/containers/{q(name)}/restart?t=3", timeout=60)
         done.append(f"{name} is restarted: it does its own NAT again")
