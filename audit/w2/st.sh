@@ -1474,7 +1474,7 @@ chain() {
               upd br 1.27.0; wg_back "hmwg: forward again" ;;
     tocont)   # часть 3в: обратно — режим хоста со службой WireGuard → режим контейнера (рядом — контейнер AmneziaWG «как у
               # приложения»): служба WireGuard на хосте не должна остаться без присмотра панели
-              install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
+              install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; wgstate
               local srv pan; srv=$(sed -n 's/^SERVER_IMAGE=//p' "$DIR/IMAGES"); pan=$(sed -n 's/^PANEL_IMAGE=//p' "$DIR/IMAGES")
               app_container "$srv" "$pan"; state "an app-like container next to the host server"
               note "reconfigure to container mode"; base; wgbase
@@ -1482,8 +1482,9 @@ chain() {
               res "tocont rc=$?"; tail -n 15 "$LOGS/tocont.log"; hide_secrets "$DIR"
               sleep 60; hwg "tocont"; state "container mode after host mode"; wgst "tocont"
               wwin "tocont (the WireGuard client)"; win "tocont (the AmneziaWG client of the host server)"
+              if [ "${WGSTATE:-on}" = off ]; then wwin "tocont: WireGuard off (must get nowhere)"; wg_on; fi
               wg_back "tocont: the old WireGuard config"
-              reboot_emu; hwg "tocont, after the reboot"; wwin "tocont, after the reboot" ;;
+              reboot_emu; hwg "tocont, after the reboot"; wwin "tocont, after the reboot"; wg_back "tocont, after the reboot" ;;
     *) echo "no chain $c"; return 2 ;;
   esac
 }

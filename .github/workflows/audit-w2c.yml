@@ -83,6 +83,8 @@ jobs:
           - {id: badlate-27-host, chain: badlate, mode: host, badfrom: 27}
           # обратно: режим хоста → режим контейнера
           - {id: tocont-host, chain: tocont, mode: host}
+          # круг 2 (после исправлений 9f149de): выключенный WireGuard при обратном переходе
+          - {id: tocont-host-off, chain: tocont, mode: host, wgstate: off}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 110
     name: ${{ matrix.id }}

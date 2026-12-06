@@ -1,1 +1,9 @@
-all
+badlate-26-host
+badlate-27-host
+tocont-host
+tocont-host-off
+hupg-host
+cut-hw1-host
+hmwg-own-ufw
+cutun-hn1-host
+hins-host-ufw
