@@ -319,3 +319,6 @@ The container mode of 1.27.0 is checked by `router_e2e.py` (both inputs — Amne
 router in namespaces, both kinds of link) and by `container_e2e.py` on real Docker with a real AmneziaWG client and a real
 kernel WireGuard client (the `veth` job of `net-tests.yml` forbids macvlan); `wg_compat_e2e.py` checks that the plain
 WireGuard server speaks with plain WireGuard clients on the kernel and on amneziawg-go without masking, both ways.
+Host mode of 1.27.0 is checked by `host_e2e.py` (the `host` job: its own machine, since it resets the firewall, turns on
+ufw and unloads the wireguard module): both servers as services on the machine, the panel's real pass, real kernel
+WireGuard and AmneziaWG clients, a site and an exit behind the host.
