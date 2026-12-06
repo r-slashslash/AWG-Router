@@ -35,6 +35,15 @@ jobs:
           - {id: g-own-kills, mode: container, group: kills, wgk: "no"}
           - {id: g-own-server, mode: container, group: server, wgk: "no"}
           - {id: g-own-docker, mode: container, group: docker, wgk: "no"}
+          - {id: g-app-kills, mode: app, group: kills, wgk: "no"}
+          - {id: g-host, mode: host, group: host, wgk: "no"}
+          - {id: a-own-g, mode: container, group: kd, os: ubuntu-24.04-arm, wgk: "no"}
+          - {id: a-own-g-b, mode: container, group: kd, os: ubuntu-24.04-arm, wgk: "no", mv: "no"}
+          # повтор (круг 2): тот же код, другая машина
+          - {id: c-own-kills-2, mode: container, group: kills}
+          - {id: c-app-kills-2, mode: app, group: kills}
+          - {id: b-own-kills-2, mode: container, group: kills, mv: "no"}
+          - {id: h-host-2, mode: host, group: host}
           # старый Docker (пакеты docker-ce на ubuntu-22.04) и Docker 29; с macvlan и без
           - {id: d20-own, mode: container, group: kd, os: ubuntu-22.04, docker: "20.10"}
           - {id: d24-own, mode: container, group: kd, os: ubuntu-22.04, docker: "24.0"}
@@ -104,9 +113,14 @@ jobs:
       - name: WireGuard of the kernel forbidden
         if: steps.g.outputs.run == '1' && matrix.wgk == 'no'
         run: |
+          # как ядро без WireGuard (OpenVZ, LXC): файла модуля нет — запрет в modprobe.d машины не годится: вход WireGuard
+          # грузит модуль своим modprobe из смонтированного /lib/modules (круг 1: вход шёл на WireGuard ядра)
           sudo modprobe -r wireguard || true
+          for f in $(find "/lib/modules/$(uname -r)" -name 'wireguard.ko*'); do sudo mv "$f" "$f.p4hidden"; echo "hidden $f"; done
+          sudo depmod
           echo "install wireguard /bin/false" | sudo tee /etc/modprobe.d/no-wireguard.conf
           if sudo ip link add p4-wg type wireguard; then echo "wireguard still works"; exit 1; fi
+          if sudo docker run --rm --cap-add SYS_MODULE -v /lib/modules:/lib/modules:ro alpine:3 sh -c 'apk add -q kmod >/dev/null 2>&1; modprobe wireguard'; then echo "a container still loads it"; exit 1; fi
       - name: LXD and an unprivileged container
         if: steps.g.outputs.run == '1' && matrix.where == 'lxc'
         run: sudo bash audit/p4/lxc.sh

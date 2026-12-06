@@ -1,1 +1,11 @@
-all
+g-own-kills
+g-own-server
+g-own-docker
+g-app-kills
+g-host
+a-own-g
+a-own-g-b
+c-own-kills-2
+c-app-kills-2
+b-own-kills-2
+h-host-2
