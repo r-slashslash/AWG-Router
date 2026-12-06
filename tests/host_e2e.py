@@ -526,6 +526,15 @@ def run(procs, exit_conf):
     check("служба awg-router-wg работает и включена (поднимется после перезагрузки)",
           act == "active" and ena == "enabled", (act, ena, eng.events[-5:]))
     check("сервер WireGuard — на WireGuard ядра", wg_kind() == "wireguard", wg_kind())
+    # wg и wg-quick панели — в её своей папке, не в /usr/local/bin (проверка Ц, Ц2-03): там они заменяли чужой WireGuard и
+    # вставали в PATH впереди дистрибутива. Служба зовёт их оттуда (PATH службы — её папка первой); wg дистрибутива на машине
+    # нет — служба поднялась только с wg панели (тест видит дорогу)
+    own = [n for n in system.WG_PROGRAMS if os.access(f"{system.WG_BIN_DIR}/{n}", os.X_OK)]
+    local = [n for n in system.WG_PROGRAMS if os.path.exists(f"/usr/local/bin/{n}")]
+    distro = shutil.which("wg", path="/usr/sbin:/usr/bin:/sbin:/bin")
+    check("wg и wg-quick панели — в её своей папке, в /usr/local/bin их нет, служба работает с ними",
+          own == list(system.WG_PROGRAMS) and not local and act == "active", (own, local, distro))
+    note(f"wg дистрибутива на машине: {distro or 'нет'}")
     check("служба запущена после правил панели с awgw0 (применённый набор — с обоими интерфейсами)",
           config.WG_IFACE in getattr(eng, "_applied_ifaces", ()), getattr(eng, "_applied_ifaces", None))
     tab = table()

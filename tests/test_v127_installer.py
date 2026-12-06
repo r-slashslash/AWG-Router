@@ -536,7 +536,8 @@ class InstallerShellTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- откат ниже 1.27.0
     def leave(self, **env):
-        fns = "".join(sh_fn(self.sh, n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "leave_router"))
+        fns = "".join(sh_fn(self.sh, n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "has_1270",
+                                                  "leave_router"))
         return self.run_sh(fns + f'leave_router "{self.tmp}"\necho "rc=$?"\n', **env)
 
     def test_leave_stops_the_panel_first_under_the_lock(self):
@@ -574,7 +575,8 @@ class InstallerShellTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "data", "leave.out")))
 
     def test_no_hangup_trap_when_there_is_nothing_to_leave(self):
-        r, _ = self.run_sh(sh_fn(self.sh, "leave_router") + f'leave_router "{self.tmp}"; trap -p HUP; echo end\n',
+        r, _ = self.run_sh(sh_fn(self.sh, "has_1270") + sh_fn(self.sh, "leave_router")
+                           + f'leave_router "{self.tmp}"; trap -p HUP; echo end\n',
                            ROUTER_THERE="0")
         self.assertNotIn("HUP", r.stdout)
 
@@ -590,8 +592,8 @@ class InstallerShellTest(unittest.TestCase):
         «docker container inspect»."""
         for x in ("docker inspect awg-router-net", 'docker inspect "$ROUTER"'):
             self.assertNotIn(x, self.sh)
-        self.assertIn("docker container inspect awg-router-net", sh_fn(self.sh, "leave_router"))
-        self.assertIn('docker container inspect "$ROUTER"', self.sh)
+        self.assertIn("docker container inspect awg-router-net", sh_fn(self.sh, "has_1270"))
+        self.assertIn("has_1270", sh_fn(self.sh, "leave_router"))
 
     def test_link_network_alone_is_enough(self):
         r, log = self.leave(ROUTER_THERE="0", NET_THERE="1")

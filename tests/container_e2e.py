@@ -285,6 +285,18 @@ def site_up():
                              os.path.join(ROOT, "tests", "e2e_servers.py"), "http", "SITE", SITE_IP])
 
 
+# сеть клиента → команда, которая заново кладёт его пиров (reconnect): новое рукопожатие сразу, без прежних ключей сессии
+RECONNECT: dict[str, list[str]] = {}
+
+
+def reconnect(ns: str) -> None:
+    """Клиент сразу шлёт новое рукопожатие: `setconf` кладёт его пиров заново. После перезапуска сервера клиент «слеп» ~15 с
+    (шлёт старыми ключами, новое рукопожатие — только после 15 с без ответа): проверка моста «без панели мимо — 0» за 12 с
+    видела 0 при любом поведении входа — и при входе без закрытого стража (проверка Ц, Ц1-08: за 45 с — 26 и 30 пакетов)."""
+    if ns in RECONNECT:
+        sh("nsenter", f"--net=/var/run/netns/{ns}", "--", *RECONNECT[ns], check=False)
+
+
 def client_up(sc, cpriv, peer, srv_pub):
     """Настоящий клиент AmneziaWG (amneziawg-go) в своей сети на хосте: в туннель — только адрес сайта."""
     sh("ip", "netns", "add", CLI_NS, check=False)
@@ -308,6 +320,7 @@ def client_up(sc, cpriv, peer, srv_pub):
     with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
         f.write(up.setconf)
     cli_sh("awg", "setconf", "awgc", f.name, check=True)
+    RECONNECT[CLI_NS] = ["awg", "setconf", "awgc", f.name]
     cli_sh("ip", "addr", "add", f"{up.address}/32", "dev", "awgc", check=True)
     cli_sh("ip", "link", "set", "awgc", "mtu", "1376", "up", check=True)
     cli_sh("ip", "route", "add", f"{SITE_IP}/32", "dev", "awgc", check=True)
@@ -338,7 +351,8 @@ def wg_client_up(conf: str) -> None:
               ["ip", "addr", "add", addr, "dev", "wgc"], ["ip", "link", "set", "wgc", "mtu", "1420", "up"],
               ["ip", "route", "add", f"{SITE_IP}/32", "dev", "wgc"]):
         sh("nsenter", f"--net=/var/run/netns/{WCLI_NS}", "--", *c)
-    shutil.rmtree(d, ignore_errors=True)
+    os.unlink(path)                                     # с ключом клиента; без адреса и DNS — для reconnect
+    RECONNECT[WCLI_NS] = ["wg", "setconf", "wgc", stripped]
 
 
 def visit(ns=CLI_NS) -> str:
@@ -356,25 +370,29 @@ def wait_site(secs=45, ns=CLI_NS) -> str:
     return got
 
 
+# третий счётчик — адрес самого клиента AmneziaWG (подсеть сервера входа в router_mode, 10.8.2.0/24): так к сайту приходит
+# только пакет мимо маршрутизатора без подмены (вход без стража; его отбросит таблица хоста awgr_out — считать до неё)
 COUNT = (f"table inet awgr_e2e_cnt {{\n chain f {{\n  type filter hook forward priority -10; policy accept;\n"
          f"  ip saddr {IN_SUB} ip daddr {SITE_IP} counter\n"
-         f"  ip saddr 172.17.0.0/16 ip daddr {SITE_IP} counter\n }}\n}}\n")
+         f"  ip saddr 172.17.0.0/16 ip daddr {SITE_IP} counter\n"
+         f"  ip saddr 10.8.2.0/24 ip daddr {SITE_IP} counter\n }}\n}}\n")
 
 
-_BASE = [0, 0]
+_BASE = [0, 0, 0]
 
 
 def _counts() -> list[int]:
     p = sh("nft", "-j", "list", "table", "inet", "awgr_e2e_cnt", check=False)
     got = [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
            for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
-    return (got + [0, 0])[:2]
+    return (got + [0, 0, 0])[:3]
 
 
-def counts() -> tuple[int, int]:
-    """Пакеты к сайту на хосте с прошлого reset_counts: (из сети входа — мимо маршрутизатора, от маршрутизатора)."""
-    a, b = _counts()
-    return a - _BASE[0], b - _BASE[1]
+def counts() -> tuple[int, int, int]:
+    """Пакеты к сайту на хосте с прошлого reset_counts: (из сети входа — мимо маршрутизатора, от маршрутизатора, с адресом
+    клиента AmneziaWG — мимо маршрутизатора без подмены)."""
+    a, b, c = _counts()
+    return a - _BASE[0], b - _BASE[1], c - _BASE[2]
 
 
 def reset_counts():
@@ -518,7 +536,14 @@ def router_mode(results, sc_priv) -> None:
         if kind == "macvlan":
             got = {ns: wait_site(secs, ns) for ns in nss}
         else:
-            time.sleep(12)
+            # без панели связи нет: клиент ждёт её, мимо — 0. Клиенты переподключаются сразу и раз в 3 с (сервер входа
+            # поднимается не мгновенно), иначе «слепой» клиент проспал бы всё окно и вход без закрытого стража не был бы виден
+            # (Ц1-08)
+            end = time.time() + 15
+            while time.time() < end:
+                for ns in nss:
+                    reconnect(ns)
+                time.sleep(3)
             got = {ns: visit(ns) for ns in nss}
         ok, fail = w.done()
         n, wn = counts(), wleaks()
@@ -533,7 +558,8 @@ def router_mode(results, sc_priv) -> None:
                                 got[ns].startswith("SITE") and n[0] == 0 and wn == 0, (got[ns], n, wn, ok, fail)))
             else:
                 results.append((f"1.27.0: {label} — без панели связи нет, {who} ждёт её, мимо — 0",
-                                not got[ns].startswith("SITE") and n[0] == 0 and wn == 0, (got[ns], n, wn, ok, fail)))
+                                not got[ns].startswith("SITE") and n[0] == 0 and n[2] == 0 and wn == 0,
+                                (got[ns], n, wn, ok, fail)))
         reset_counts()
         wreset()
         passes()

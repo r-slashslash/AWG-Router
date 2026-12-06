@@ -87,7 +87,7 @@ class FakeDocker:
                 return None
             return {"Id": c["Id"], "Name": "/" + n,
                     "State": {"Running": c["running"], "Pid": 11 if c["running"] else 0,
-                              "Status": "running" if c["running"] else "exited"},
+                              "Status": c.get("status") or ("running" if c["running"] else "exited")},
                     "HostConfig": {"PortBindings": {f"{c['port']}/udp": [{"HostPort": str(c["port"])}]}},
                     "Mounts": [{"Type": "bind", "Source": c["mount"], "Destination": config.AWG_DIR}] if c["mount"] else [],
                     "NetworkSettings": {"Networks": {k: {} for k in c["nets"]}}}
@@ -463,7 +463,7 @@ class ShellTest(unittest.TestCase):
             return r, f.read()
 
     def leave_body(self):
-        return "".join(sh_fn(n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "leave_router")) \
+        return "".join(sh_fn(n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "has_1270", "leave_router")) \
             + f'leave_router "{self.tmp}" 1.26.0\necho "rc=$?"\n'
 
     def lines(self, log, inspect=True):
@@ -667,7 +667,7 @@ class ShellTest(unittest.TestCase):
         body = (f'DIR="{self.tmp}" SRV_DATA="{self.tmp}/awg-server/data" AWG_MODE=host ROUTER=awg-router-net '
                 'LINK_NET=awgr-link\nstep() { :; }; ok() { :; }; warn() { echo "WARN $1"; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
-                + sh_fn("last_line") + sh_fn("app_autostart_back") + self.host_block())
+                + sh_fn("last_line") + sh_fn("app_autostart_back") + sh_fn("has_1270") + self.host_block())
         r, log = self.run_sh(body)
         ls = self.lines(log)
         leave = next(i for i, x in enumerate(ls) if "app.leave --free" in x)
@@ -685,7 +685,7 @@ class ShellTest(unittest.TestCase):
         body = (f'DIR="{self.tmp}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old ROUTER=awg-router-net '
                 'LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
-                + sh_fn("last_line") + sh_fn("old_panel_router") + self.badpanel_block())
+                + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + self.badpanel_block())
         return self.run_sh(body, **env)
 
     def test_older_panel_back_without_the_router(self):

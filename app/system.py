@@ -33,6 +33,12 @@ from .i18n import Msg, MsgError
 log = logging.getLogger("awgr.system")
 
 HOST_BIN_DIR = "/usr/local/bin"
+# wg и wg-quick сервера WireGuard на хосте (1.27.0) — в своей папке панели, а не в HOST_BIN_DIR: там они заменяли WireGuard,
+# который владелец сервера сам положил в /usr/local/bin, вставали в PATH раньше программ дистрибутива и уходили с панелью
+# (проверка Ц, Ц2-03). Служба зовёт их по полному пути и с этой папкой первой в PATH (wg-quick зовёт wg по имени); откат и
+# удаление убирают папку целиком (WG_BIN_ROOT; install.sh — WG_BIN)
+WG_BIN_ROOT = "/usr/local/lib/awg-router"
+WG_BIN_DIR = f"{WG_BIN_ROOT}/bin"
 HOST_UNIT = "/etc/systemd/system/awg-quick@.service"
 # Правила панели «до её запуска» (engine.HOLD_FILE): после перезагрузки хоста таблицы панели нет, и пока
 # панель не запустилась, клиенты шли бы мимо выходов напрямую. Служба ставит их перед подъёмом сервера —
@@ -529,6 +535,7 @@ class HostTarget(Target):
 
 WG_UNIT = "awg-router-wg"                   # служба сервера WireGuard на хосте (wginput.unit_text)
 WG_UNIT_PATH = f"/etc/systemd/system/{WG_UNIT}.service"
+WG_BIN = f"{WG_BIN_DIR}/wg"                 # wg панели на хосте (WgHostTarget.awg_bin)
 
 
 class WgHostTarget(HostTarget):
@@ -564,8 +571,9 @@ class WgHostTarget(HostTarget):
         except (ValueError, TypeError, AttributeError, IndexError):
             pass
         if not kind:
-            return "wg"                     # интерфейса ещё нет — не запоминать
-        self._bin, self._bin_ok = ("wg" if kind == "wireguard" else "awg"), True
+            return WG_BIN                   # интерфейса ещё нет — не запоминать
+        # wg панели — по полному пути из своей папки (Ц2-03): «wg» по имени — то, что найдётся в PATH хоста
+        self._bin, self._bin_ok = (WG_BIN if kind == "wireguard" else "awg"), True
         return self._bin
 
     def restart(self) -> None:
@@ -1615,18 +1623,20 @@ def _sha_file(p: str) -> str | None:
         return None
 
 
-HOST_PROGRAMS = ("awg", "awg-quick", "amneziawg-go", "wg", "wg-quick")
+HOST_PROGRAMS = ("awg", "awg-quick", "amneziawg-go")             # в HOST_BIN_DIR (так с первых выпусков режима хоста)
+WG_PROGRAMS = ("wg", "wg-quick")                                  # в WG_BIN_DIR — своя папка панели (Ц2-03)
 
 
 def install_host_runtime(t: HostTarget) -> bool:
-    """Ставит на хост awg, awg-quick, amneziawg-go, wg и wg-quick (сервер WireGuard на хосте, 1.27.0, этап 2.2; сборка
-    статическая — как awg) и unit systemd. True — что-то обновлено."""
+    """Ставит на хост awg, awg-quick, amneziawg-go (HOST_BIN_DIR), wg и wg-quick (сервер WireGuard на хосте, 1.27.0, этап
+    2.2; сборка статическая — как awg; в своей папке WG_BIN_DIR, чужие не трогаются) и unit systemd. True — что-то
+    обновлено."""
     changed = False
-    for name in HOST_PROGRAMS:
+    for name, where in [(n, HOST_BIN_DIR) for n in HOST_PROGRAMS] + [(n, WG_BIN_DIR) for n in WG_PROGRAMS]:
         src = shutil.which(name)
         if not src:
             raise SysError(f"{name} is missing in the panel image")
-        dst = t.host_path(f"{HOST_BIN_DIR}/{name}")
+        dst = t.host_path(f"{where}/{name}")
         if _sha_file(src) != _sha_file(dst):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             tmp = dst + ".awgr-new"
