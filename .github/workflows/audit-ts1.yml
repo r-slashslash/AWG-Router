@@ -1,0 +1,72 @@
+# Временный стенд проверки Ц, часть 1б (ветка audit-tmp-ts-1; удалить после проверки): Ц1-02 и Ц1-05 на настоящем Docker
+# (audit/ts1/c102.py) — связь macvlan и мост, вход WireGuard на WireGuard ядра и на amneziawg-go (ядро без модуля).
+# Поломки защит — audit-ts1-mut.yml (коммит со словом «mut:»).
+name: audit ts-1b scenarios
+
+on:
+  push:
+    branches: [audit-tmp-ts-1]
+
+permissions:
+  contents: read
+
+jobs:
+  scen:
+    if: "!contains(github.event.head_commit.message, 'mut:')"
+    strategy:
+      fail-fast: false
+      matrix:
+        link: [macvlan, veth]
+        wg: [kernel, go]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          ls "$RUNNER_TEMP/bin"
+          uname -r
+          docker version --format '{{.Server.Version}}'
+
+      - name: Bridge link (macvlan forbidden)
+        if: matrix.link == 'veth'
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add awgr-d0 type dummy
+          if sudo ip link add link awgr-d0 name awgr-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del awgr-d0
+          sudo modprobe br_netfilter
+
+      - name: Kernel without WireGuard (module file hidden)
+        if: matrix.wg == 'go'
+        run: |
+          sudo modprobe -r wireguard || true
+          f=$(modinfo -n wireguard || true)
+          echo "module: $f"
+          case "$f" in /*) sudo mv "$f" "$f.hidden"; sudo depmod -a ;; *) echo "wireguard is not a module file"; exit 1 ;; esac
+          if sudo ip link add awgr-w0 type wireguard 2>/dev/null; then echo "WireGuard still in the kernel"; exit 1; fi
+          echo "no WireGuard in the kernel"
+
+      - name: Scenarios (c102.py)
+        run: |
+          extra=""
+          [ "${{ matrix.link }}" = veth ] && extra="$extra E2E_NO_MACVLAN=1"
+          [ "${{ matrix.wg }}" = go ] && extra="$extra E2E_WG_GO=1"
+          sudo env $extra PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" audit/ts1/c102.py 2>&1 | tee out.txt
+          echo "=== ${{ matrix.link }} / ${{ matrix.wg }}"
+          grep -E "^(RESULT|NOTE)" out.txt
