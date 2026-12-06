@@ -1,0 +1,255 @@
+# ВРЕМЕННЫЙ стенд этапа 2.2, часть 4б (1.27.0): тестовый VPS в России — обновление 1.26.0 → ветка с входом WireGuard,
+# настоящая перезагрузка в режиме контейнера и в режиме хоста, откат и снова вперёд, переход в режим хоста с ключами
+# WireGuard, память и процессор (audit/vps4b/vps.sh). Фазы — словами в сообщении коммита: phase:a1, phase:a2, phase:a3
+# (свой контейнер → режим хоста), phase:b1, phase:b2 (контейнер «как у приложения»). Удалить вместе с веткой
+# audit-tmp-224b; метки audit-224b-* в пакете ghcr.io удаляет владелец.
+name: audit-vps4b
+on:
+  push:
+    branches: [audit-tmp-224b]
+permissions:
+  contents: read
+concurrency:
+  group: audit-vps4b
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push audit-224b images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$repo:audit-224b-panel" .
+          docker build -q -t "$repo:audit-224b-server" awg-server
+          docker push -q "$repo:audit-224b-panel" && docker push -q "$repo:audit-224b-server"
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-224b-panel")
+          s=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-224b-server")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "server=$s" >>"$GITHUB_OUTPUT"
+          echo "$p"; echo "$s"
+  a1:
+    if: contains(github.event.head_commit.message, 'phase:a1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 110
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Install 1.26.0 (own container)
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: AmneziaWG client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: Memory and CPU of 1.26.0
+        run: $V bench 1.26.0
+      - name: The move (update 1.26.0 to the branch)
+        run: $V scn move-up move
+      - name: The WireGuard server made by the panel, a WireGuard client
+        run: $V wgprep
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: Memory and CPU of the branch (router and two inputs)
+        if: always()
+        run: $V bench 1.27.0
+      - name: Reboot in 25 s
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  a2:
+    if: contains(github.event.head_commit.message, 'phase:a2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 110
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (container mode, two inputs)
+        run: $V post
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: Rollback to 1.26.0 (the WireGuard input goes, the keys stay)
+        if: always()
+        run: $V scn move-down move
+      - name: The move again (the same WireGuard server)
+        if: always()
+        run: $V scn move-up move
+      - name: To host mode with the WireGuard keys
+        if: always()
+        run: $V scn hostmode move
+      - name: Engines in host mode
+        if: always()
+        run: $V engine-is
+      - name: ufw in host mode
+        if: always()
+        run: $V ufwck
+      - name: Memory and CPU in host mode
+        if: always()
+        run: $V bench 1.27.0-host
+      - name: Reboot in 25 s (host mode)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  a3:
+    if: contains(github.event.head_commit.message, 'phase:a3')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (host mode, both services)
+        run: $V post
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: ufw
+        if: always()
+        run: $V ufwck
+      - name: Rollback to 1.26.0 from host mode (the WireGuard service goes, the keys stay)
+        if: always()
+        run: $V scn move-down move
+      - name: Forward again
+        if: always()
+        run: $V scn move-up move
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  b1:
+    if: contains(github.event.head_commit.message, 'phase:b1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 110
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh app
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Install 1.26.0 (an AmneziaWG container not made by the panel)
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: AmneziaWG client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: The move (update 1.26.0 to the branch)
+        run: $V scn move-up move
+      - name: The WireGuard server made by the panel, a WireGuard client
+        run: $V wgprep
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: Reboot in 25 s
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  b2:
+    if: contains(github.event.head_commit.message, 'phase:b2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh app
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (the AmneziaWG container is started by the panel only)
+        run: $V post
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: Restart button (AmneziaWG through its gate; WireGuard must not notice)
+        if: always()
+        run: $V scn button new
+      - name: kill -9 of the WireGuard input (AmneziaWG must not notice)
+        if: always()
+        run: $V scn killwg new
+      - name: Rollback to 1.26.0
+        if: always()
+        run: $V scn move-down move
+      - name: The move again
+        if: always()
+        run: $V scn move-up move
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  diag:
+    if: contains(github.event.head_commit.message, 'phase:diag')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 15
+    steps:
+      - name: What is on the machine
+        run: |
+          uptime; df -h / | tail -1; free -m | head -2
+          sudo docker ps -a --format '{{.Names}} {{.Status}}'; sudo docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          systemctl list-unit-files 'awg*' --no-legend; sudo ufw status | head -20
+          ls /opt; sudo nft list tables
