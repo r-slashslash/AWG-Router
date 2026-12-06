@@ -1,0 +1,61 @@
+# Временный стенд исправлений по проверке Ц, часть 2 (ветка audit-tmp-tsfix-2; удалить вместе с ней), Ц1-08: сетевой тест
+# моста (container_e2e.py router на связи veth) переподключает клиентов сразу — поломка n-nolink-open (start.sh: файл стража
+# есть, связи нет — закрытого стража нет) должна его покраснеть; без поломки он зелёный (сам тест проверяет, что вход
+# WireGuard — на WireGuard ядра).
+name: audit-tsfix2-c108
+
+on:
+  push:
+    branches: [audit-tmp-tsfix-2]
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [none, n-nolink-open]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    name: veth ${{ matrix.mut }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+
+      - name: Bridge link (macvlan forbidden)
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo modprobe br_netfilter
+
+      - name: container_e2e.py router on veth
+        run: |
+          [ "${{ matrix.mut }}" = none ] || python3 audit/ts1/mutate.py "${{ matrix.mut }}"
+          set +e
+          sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router > out.txt 2>&1
+          rc=$?
+          set -e
+          grep -E "^FAIL|без панели связи нет|сервер WireGuard — на" out.txt | head -30 || true
+          tail -2 out.txt
+          if [ "${{ matrix.mut }}" = none ]; then
+            [ "$rc" = 0 ] && echo "RESULT clean: green" || { echo "RESULT clean: RED"; exit 1; }
+          else
+            [ "$rc" != 0 ] && echo "RESULT ${{ matrix.mut }}: caught" || { echo "RESULT ${{ matrix.mut }}: NOT caught"; exit 1; }
+          fi
