@@ -1,0 +1,156 @@
+# ВРЕМЕННЫЙ стенд этапа 2.2, часть 4а (AWG Router 1.27.0): взгляд раз в ~0,02 с на каждом пути запуска с двумя входами
+# (AmneziaWG и WireGuard) в разной среде — Docker 20.10–29, arm64, LXC, ядро без macvlan (мост запасного способа связи),
+# ядро без WireGuard (вход WireGuard на amneziawg-go), режим хоста. Каждое задание: 1.26.0 из выпуска → клиент AmneziaWG,
+# мёртвый выход «По умолчанию», SITE2 «Напрямую», списки стран → переезд на ветку под взглядом → клиент WireGuard → группа
+# сценариев. Какие задания идут — audit/p4/run.txt (имя на строке; «all» — все). Удалить с веткой audit-tmp-224a.
+name: audit-p4
+on:
+  push:
+    branches: [audit-tmp-224a]
+permissions:
+  contents: read
+jobs:
+  stand:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # режим контейнера, свой вход и вход «как у приложения»; Docker машины (28–29), macvlan
+          - {id: c-own-kills, mode: container, group: kills}
+          - {id: c-own-server, mode: container, group: server}
+          - {id: c-own-docker, mode: container, group: docker}
+          - {id: c-own-move, mode: container, group: move}
+          - {id: c-own-engine, mode: container, group: engine}
+          - {id: c-app-kills, mode: app, group: kills}
+          - {id: c-app-server, mode: app, group: server}
+          - {id: c-app-docker, mode: app, group: docker}
+          - {id: c-app-move, mode: app, group: move}
+          # ядро без macvlan: мост запасного способа связи, пара veth от каждого входа
+          - {id: b-own-kills, mode: container, group: kills, mv: "no"}
+          - {id: b-own-server, mode: container, group: server, mv: "no"}
+          - {id: b-own-docker, mode: container, group: docker, mv: "no"}
+          - {id: b-own-move, mode: container, group: move, mv: "no"}
+          - {id: b-app-kills, mode: app, group: kills, mv: "no"}
+          # ядро без WireGuard: вход WireGuard на amneziawg-go без маскировки, клиент — тоже
+          - {id: g-own-kills, mode: container, group: kills, wgk: "no"}
+          - {id: g-own-server, mode: container, group: server, wgk: "no"}
+          - {id: g-own-docker, mode: container, group: docker, wgk: "no"}
+          # старый Docker (пакеты docker-ce на ubuntu-22.04) и Docker 29; с macvlan и без
+          - {id: d20-own, mode: container, group: kd, os: ubuntu-22.04, docker: "20.10"}
+          - {id: d24-own, mode: container, group: kd, os: ubuntu-22.04, docker: "24.0"}
+          - {id: d26-own, mode: container, group: kd, os: ubuntu-22.04, docker: "26.1"}
+          - {id: d27-own, mode: container, group: kd, os: ubuntu-22.04, docker: "27.5"}
+          - {id: d20-own-b, mode: container, group: kd, os: ubuntu-22.04, docker: "20.10", mv: "no"}
+          - {id: d24-own-b, mode: container, group: kd, os: ubuntu-22.04, docker: "24.0", mv: "no"}
+          - {id: d26-own-b, mode: container, group: kd, os: ubuntu-22.04, docker: "26.1", mv: "no"}
+          - {id: d27-own-b, mode: container, group: kd, os: ubuntu-22.04, docker: "27.5", mv: "no"}
+          - {id: d24-app, mode: app, group: kd, os: ubuntu-22.04, docker: "24.0"}
+          - {id: d29-own, mode: container, group: kd, docker: "29"}
+          # arm64
+          - {id: a-own-kd, mode: container, group: kd, os: ubuntu-24.04-arm}
+          - {id: a-own-move, mode: container, group: move, os: ubuntu-24.04-arm}
+          - {id: a-own-b, mode: container, group: kd, os: ubuntu-24.04-arm, mv: "no"}
+          - {id: a-app-kills, mode: app, group: kills, os: ubuntu-24.04-arm}
+          - {id: a-host, mode: host, group: host, os: ubuntu-24.04-arm}
+          # режим хоста
+          - {id: h-host, mode: host, group: host}
+          - {id: h-host-move, mode: host, group: move}
+          # Docker в непривилегированном контейнере LXD; настоящая загрузка контейнера (systemd) в конце
+          - {id: l-own, mode: container, group: lxc, where: lxc}
+          - {id: l-own-b, mode: container, group: lxc, where: lxc, mv: "no"}
+          - {id: l-own-g, mode: container, group: lxc, where: lxc, wgk: "no"}
+          - {id: l-host, mode: host, group: host, where: lxc}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 150
+    name: ${{ matrix.id }}
+    env:
+      P4: ${{ matrix.where == 'lxc' && 'sudo lxc exec awgr -- env UPG_LOGS=/root/upg KLOG=0' || 'sudo env UPG_LOGS=/root/upg KLOG=1' }} WGK=${{ matrix.wgk || 'yes' }} bash ${{ matrix.where == 'lxc' && '/root/src' || '.' }}/audit/p4/p4.sh ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/p4/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}' || true; uname -r; uname -m; nproc
+          grep -E '^(macvlan|br_netfilter|wireguard) ' /proc/modules || true
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1 || true
+          git archive --prefix=awg-router/ HEAD -- . ':!audit' ':!.github' | gzip >/tmp/branch.tgz
+      - name: macvlan forbidden
+        if: steps.g.outputs.run == '1' && matrix.mv == 'no'
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add p4-d0 type dummy
+          if sudo ip link add link p4-d0 name p4-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del p4-d0
+      - name: WireGuard of the kernel forbidden
+        if: steps.g.outputs.run == '1' && matrix.wgk == 'no'
+        run: |
+          sudo modprobe -r wireguard || true
+          echo "install wireguard /bin/false" | sudo tee /etc/modprobe.d/no-wireguard.conf
+          if sudo ip link add p4-wg type wireguard; then echo "wireguard still works"; exit 1; fi
+      - name: LXD and an unprivileged container
+        if: steps.g.outputs.run == '1' && matrix.where == 'lxc'
+        run: sudo bash audit/p4/lxc.sh
+      - name: This machine
+        if: steps.g.outputs.run == '1' && matrix.where != 'lxc'
+        run: sudo mkdir -p /root/upg && sudo cp /tmp/branch.tgz /root/upg/branch.tgz
+      - name: Diag
+        if: steps.g.outputs.run == '1'
+        run: $P4 diag
+      - name: Install 1.26.0
+        if: steps.g.outputs.run == '1'
+        run: $P4 install
+      - name: Client, exits, site, probe
+        if: steps.g.outputs.run == '1'
+        run: $P4 prep
+      - name: Poll, kernel log, fast client, sender
+        if: steps.g.outputs.run == '1'
+        run: $P4 probes
+      - name: Country lists
+        if: steps.g.outputs.run == '1'
+        run: $P4 lists
+      - name: The move (update 1.26.0 to the branch) under the poll
+        if: steps.g.outputs.run == '1'
+        run: $P4 scn move-up move
+      - name: The WireGuard client
+        if: steps.g.outputs.run == '1'
+        run: $P4 wgprep
+      - name: Scenarios
+        if: steps.g.outputs.run == '1'
+        run: $P4 group ${{ matrix.group }}
+      - name: A real boot of the LXD container
+        if: steps.g.outputs.run == '1' && matrix.where == 'lxc'
+        run: |
+          sudo lxc restart awgr --timeout 120 || sudo lxc restart awgr --force
+          for _ in $(seq 1 60); do sudo lxc exec awgr -- true 2>/dev/null && break; sleep 2; done
+          $P4 renet
+          $P4 scn ifgone-wg new
+          $P4 scn panel new
+      - name: Leaks over the whole run
+        if: always() && steps.g.outputs.run == '1'
+        run: $P4 leaks
+      - name: Summary
+        if: always() && steps.g.outputs.run == '1'
+        run: $P4 summary
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $P4 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 300
