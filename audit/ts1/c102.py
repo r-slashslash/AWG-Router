@@ -39,6 +39,11 @@ from app.store import Store  # noqa: E402
 
 sh = ce.sh
 RES = []
+# сайт стенда — не в частной сети: адреса из nftgen.LOCAL_NETS (10/8, 172.16/12, 192.168/16…) идут мимо политик клиентов
+# («ip daddr @local4 return»), и личное «Блокировать» к ним не относится — первый круг стенда (прогон 47618371973) на
+# сайте 172.31.250.254 этого не учёл
+ce.SITE_IP, ce.HOST_IP = "198.51.100.10", "198.51.100.1"
+MUT = os.environ.get("C102_MUT", "").replace("none", "")
 GO = bool(os.environ.get("E2E_WG_GO"))
 
 
@@ -177,8 +182,27 @@ def main():
         ip_re = re.compile(rf"(?<![\d.]){re.escape(wip)}(?![\d])")
 
         def in_rules() -> bool | None:
-            tab = in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr", timeout=10)
-            return None if tab is None or tab.returncode else bool(ip_re.search(tab.stdout))
+            """Адрес клиента в карте политик маршрутизатора (личные политики — только там); таблицу целиком не читать: с
+            большим списком это секунды (урок «прибор под нагрузкой»)."""
+            m = in_ns(config.ROUTER_NAME, "nft", "list", "map", "ip", "awgr", "clients", timeout=10)
+            if m is None:
+                return None
+            if m.returncode == 0:
+                return bool(ip_re.search(m.stdout))
+            tab = in_ns(config.ROUTER_NAME, "nft", "-t", "list", "table", "ip", "awgr", timeout=10)
+            return None if tab is None or tab.returncode else False
+
+        sh("nft", "-f", "-", input=(f"table inet c102_cnt {{\n chain f {{\n  type filter hook forward priority -10; "
+                                    f"policy accept;\n  ip saddr {wnet} ip daddr {ce.SITE_IP} counter\n"
+                                    f"  ip saddr 10.8.2.0/24 ip daddr {ce.SITE_IP} counter\n }}\n}}\n"))
+
+        def leaks() -> tuple[int, int]:
+            """Пакеты к сайту с адресом клиента (WireGuard, AmneziaWG) — только дорога мимо маршрутизатора (он подменяет
+            адрес всему, что идёт наружу)."""
+            p = sh("nft", "-j", "list", "table", "inet", "c102_cnt", check=False)
+            got = [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
+            return tuple((got + [0, 0])[:2])
 
         def listed() -> bool:
             return any(c.get("public_key") == pk for c in eng.clients)
@@ -186,7 +210,8 @@ def main():
         # ---------------------------------------------------------------- S0
         got = ce.wait_site(45, ce.WCLI_NS)
         res("S0: клиент WireGuard без своих настроек ходит через маршрутизатор", got.startswith("SITE"), got)
-        note(f"S0: клиент {wip} в списке панели: {listed()}; его адрес в правилах маршрутизатора: {in_rules()}")
+        note(f"S0: клиент {wip} в списке панели: {listed()}; его адрес в правилах маршрутизатора: {in_rules()}; "
+             f"сайт ответил: {got[:40]}; мимо: {leaks()}")
 
         # ---------------------------------------------------------------- S1
         def set_out(v):
@@ -249,7 +274,7 @@ def main():
         passes(2)
 
         # ---------------------------------------------------------------- S3: как в работе
-        def loop_case(rounds=3):
+        def loop_case(rounds=3, label="S3"):
             grace, eserver.SERVER_GRACE = eserver.SERVER_GRACE, 20
             stop = threading.Event()
             eng.stop_ev.clear()
@@ -295,14 +320,14 @@ def main():
                     win = (off[0], on[0]) if off and on else None
                     inw = [a for a, _ in w.ok if win and win[0] <= a < win[1]]
                     hits += bool(inw)
-                    note(f"S3 круг {r + 1}: перезапуск через {gone[0] - tdel if gone else None} с после пропажи; правила без "
+                    note(f"{label} круг {r + 1}: перезапуск через {gone[0] - tdel if gone else None} с после пропажи; правила без "
                          f"клиента: {None if not win else round(win[1] - win[0], 2)} с "
                          f"({'—' if not off else round(off[0] - tdel, 1)} … {'—' if not on else round(on[0] - tdel, 1)} от "
                          f"пропажи); клиент дошёл до сайта в окне {len(inw)} раз; всего дошёл {len(w.ok)}, первый раз через "
                          f"{round(min(a for a, _ in w.ok) - tdel, 1) if w.ok else None} с от пропажи")
-                    res(f"S3 круг {r + 1}: в работе (цикл прохода) правила маршрутизатора не теряют личную политику "
+                    res(f"{label} круг {r + 1}: в работе (цикл прохода) правила маршрутизатора не теряют личную политику "
                         "клиента WireGuard", win is None, win and round(win[1] - win[0], 2))
-                    res(f"S3 круг {r + 1}: в работе заблокированный клиент WireGuard не дошёл до сайта", not inw, len(inw))
+                    res(f"{label} круг {r + 1}: в работе заблокированный клиент WireGuard не дошёл до сайта", not inw, len(inw))
             finally:
                 stop.set()
                 eng.wake.set()
@@ -313,6 +338,22 @@ def main():
             return hits
 
         loop_case()
+        passes(2)
+        # со списком ~100 тысяч сетей (как список России): пересборка правил дольше — окно по времени
+        nets = "\n".join(f"{a}.{b}.{c}.0/24" for a in (5, 31, 37, 46, 62, 77, 78, 79, 80, 81) for b in range(0, 256, 1)
+                         for c in range(0, 40)) + "\n"
+        from app import lists as alists
+        big = {"id": "lbig", "kind": "manual", "source": nets, "name": "Big"}
+        big.update(alists.refresh(big))
+        st.mutate(lambda s: (s["lists"].append(big), s["routing"]["rules"].append(
+            {"id": "rbig", "lists": ["lbig"], "outbound": "direct", "enabled": True, "comment": ""})))
+        t0 = time.time()
+        passes(1, 0)
+        note(f"S3b: большой список ({nets.count(chr(10))} сетей) — проход с новыми правилами {time.time() - t0:.1f} с")
+        passes(2)
+        loop_case(2, "S3b (большой список)")
+        st.mutate(lambda s: (s["lists"].remove(next(x for x in s["lists"] if x["id"] == "lbig")),
+                             s["routing"]["rules"].remove(next(x for x in s["routing"]["rules"] if x["id"] == "rbig"))))
         passes(2)
 
         # ---------------------------------------------------------------- S4: свой выход
@@ -326,6 +367,30 @@ def main():
         window_case("S4 «свой выход»")
         set_out("inherit")
         passes(2)
+
+        # ---------------------------------------------------------------- S6: мост без панели
+        if kind == "veth":
+            for label, do in (("перезапуск Docker", lambda: sh("systemctl", "restart", "docker")),
+                              ("перезапуск входа WireGuard", lambda: sh("docker", "restart", "-t", "1", config.WG_NAME))):
+                l0 = leaks()
+                w = Watch(ce.WCLI_NS)
+                t0 = time.time()
+                do()
+                t1 = time.time()
+                time.sleep(12)
+                at12 = (leaks()[0] - l0[0], len([a for a, _ in w.ok if a >= t1]))
+                time.sleep(33)
+                w.done()
+                l1 = leaks()
+                okt = [round(a - t1, 1) for a, _ in w.ok if a >= t1]
+                note(f"S6 {label} (мост, без панели{', поломка ' + MUT if MUT else ''}): {t1 - t0:.1f} с на перезапуск; за 12 с "
+                     f"(столько смотрит container_e2e.py) — мимо {at12[0]}, до сайта {at12[1]}; за 45 с — мимо "
+                     f"{l1[0] - l0[0]}, до сайта {len(okt)} (первый раз через {okt[0] if okt else None} с)")
+                res(f"S6 {label}: мост без панели — клиент WireGuard 45 с ждёт панель, мимо маршрутизатора — 0",
+                    l1[0] == l0[0] and not okt, (l1[0] - l0[0], okt[:5]))
+                passes(3)
+                got = ce.wait_site(60, ce.WCLI_NS)
+                res(f"S6 {label}: с проходом панели клиент WireGuard снова ходит", got.startswith("SITE"), got)
 
         # ---------------------------------------------------------------- S5: Ц1-05
         got = ce.wait_site(45, ce.WCLI_NS)
@@ -370,6 +435,7 @@ def main():
             sh("docker", "network", "rm", n, check=False)
         sh("docker", "volume", "rm", routernet.ROUTER_VOLUME, check=False)
         sh("nft", "delete", "table", "inet", "awgr_e2e_cnt", check=False)
+        sh("nft", "delete", "table", "inet", "c102_cnt", check=False)
         for ns in (ce.CLI_NS, ce.SITE_NS, ce.WCLI_NS):
             sh("ip", "netns", "del", ns, check=False)
         for link in ("awgrcli0", "awgrsite0", "awgrwcl0"):

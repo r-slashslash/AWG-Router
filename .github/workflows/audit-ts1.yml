@@ -18,6 +18,10 @@ jobs:
       matrix:
         link: [macvlan, veth]
         wg: [kernel, go]
+        mut: [none]
+        include:
+          # поломка start.sh (файл стража есть, связи нет — не закрыт): видит ли её взгляд дольше 12 с (S6)
+          - {link: veth, wg: kernel, mut: n-nolink-open}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -62,11 +66,15 @@ jobs:
           if sudo ip link add awgr-w0 type wireguard 2>/dev/null; then echo "WireGuard still in the kernel"; exit 1; fi
           echo "no WireGuard in the kernel"
 
+      - name: Break (only the mut job)
+        if: matrix.mut != 'none'
+        run: python3 audit/ts1/mutate.py "${{ matrix.mut }}"
+
       - name: Scenarios (c102.py)
         run: |
-          extra=""
+          extra="C102_MUT=${{ matrix.mut }}"
           [ "${{ matrix.link }}" = veth ] && extra="$extra E2E_NO_MACVLAN=1"
           [ "${{ matrix.wg }}" = go ] && extra="$extra E2E_WG_GO=1"
           sudo env $extra PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" audit/ts1/c102.py 2>&1 | tee out.txt
-          echo "=== ${{ matrix.link }} / ${{ matrix.wg }}"
+          echo "=== ${{ matrix.link }} / ${{ matrix.wg }} / ${{ matrix.mut }}"
           grep -E "^(RESULT|NOTE)" out.txt
