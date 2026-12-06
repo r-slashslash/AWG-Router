@@ -202,6 +202,20 @@ else
   full_rules && ok "the panel's rules stay: the service doesn't replace a table that is there" || bad "the panel's rules are gone"
 fi
 
+# ---------------------------------------------------------------- хост: сервер WireGuard (1.27.0, этап 2.2, часть 3)
+wg_up() { systemctl is-active --quiet awg-router-wg && ip link show awgw0 >/dev/null 2>&1; }
+wg_rules() { rules | grep -F 'iifname != { "awg0", "awgw0" } return' >/dev/null; }
+WGD="$DIR/awg-server/wg"
+if [ "$MODE" = host ]; then
+  step "The WireGuard server on the host"
+  t=$(wait_for 90 wg_up) && ok "the panel made and started its service awg-router-wg (${t}s)" \
+    || { bad "no WireGuard service on the host"; systemctl status awg-router-wg >"$LOGS/wg-status.txt" 2>&1; }
+  wg_rules && ok "the panel's rules look at both client interfaces" || bad "the panel's rules don't look at awgw0"
+  iptables -C FORWARD -i awgw0 -j ACCEPT 2>/dev/null && ok "its forwarding is allowed (Docker's FORWARD is DROP)" \
+    || bad "no FORWARD rule for awgw0"
+  [ -f "$WGD/awgr-hold-awgw0.nft" ] && ok "its rules «before the panel» are next to its config" || bad "no $WGD/awgr-hold-awgw0.nft"
+fi
+
 # ---------------------------------------------------------------- «перезагрузка»
 step "Reboot: the server starts before the panel"
 panel stop
@@ -210,7 +224,17 @@ if [ "$MODE" = container ]; then
   docker restart -t 3 awg-router-net amnezia-awg2 >/dev/null
   t=$(wait_for 10 guard_up) && ok "the input put its guard in by itself (${t}s)" || bad "no guard in the input without the panel"
 else
+  # сервер WireGuard без правил панели не запускается вовсе (файла «до панели» нет — его клиенты ждут панель)
+  nft delete table ip awgr 2>/dev/null
+  mv "$WGD/awgr-hold-awgw0.nft" "$WGD/hold.away"
+  systemctl restart awg-router-wg 2>/dev/null && bad "the WireGuard service started without any rules of the panel" \
+    || ok "without the panel's rules the WireGuard service doesn't start"
+  ip link show awgw0 >/dev/null 2>&1 && bad "awgw0 is up without the panel's rules" || ok "and awgw0 is not up"
+  mv "$WGD/hold.away" "$WGD/awgr-hold-awgw0.nft"
   nft delete table ip awgr 2>/dev/null                       # после перезагрузки таблицы нет
+  systemctl restart awg-router-wg                            # служба WireGuard — первой: правила «до панели» ставит она
+  wg_up && wg_rules && ok "the WireGuard service put the «before the panel» rules (both interfaces) in before its server" \
+    || bad "the WireGuard service is not up with the rules «before the panel»"
   systemctl restart awg-quick@awg0
 fi
 t=$(wait_for 15 hold_rules) && ok "without the panel the server put the «before the panel» rules in (${t}s)" \
@@ -250,6 +274,9 @@ if [ "$MODE" = container ]; then
     && ok "the AmneziaWG container does its own NAT again" || bad "no NAT of its own in the AmneziaWG container"
 else
   [ ! -f "$hold" ] && ok "no rules file after uninstall: without the panel the server won't block anything" || bad "$hold is still there"
+  [ ! -f /etc/systemd/system/awg-router-wg.service ] && ! ip link show awgw0 >/dev/null 2>&1 \
+    && ok "the WireGuard service is removed" || bad "the WireGuard service is still there"
+  [ -f "$WGD/awgw0.conf" ] && ok "its keys and clients stay in $WGD" || bad "the WireGuard server's config is gone"
 fi
 
 [ "$FAILS" = 0 ] || { cp -f "$DIR"/data/*.log "$LOGS/" 2>/dev/null; docker logs --tail 200 awg-router >"$LOGS/panel-container.log" 2>&1

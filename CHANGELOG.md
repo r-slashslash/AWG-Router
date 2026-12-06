@@ -44,9 +44,14 @@ important first.
   through the API (`PUT /api/server` with `"wg": {"on": …, "port": …}`; a port that is taken is refused at the field); a
   backup keeps the switch. A rollback to an earlier release removes this server's container (the earlier release knows
   nothing of it; its keys and clients stay in `awg-server/wg` for a return to 1.27.0), and so does `awg-router uninstall`
-  (which asks about it together with the AmneziaWG server). For now its clients are added through the API
-  (`POST /api/users` with `"proto": "wg"`); the settings and the windows in the panel come with the next stages, and so does
-  host mode.
+  (which asks about it together with the AmneziaWG server). In host mode the same server runs as a service on the host
+  (`awg-router-wg`) next to the AmneziaWG service, with the same keys and clients — a switch to host mode keeps them, and
+  client configs keep working; the panel's rules cover both servers' clients, and clients of the two servers never see each
+  other. The service starts only after the panel's rules are in place (after a reboot it puts the panel's rules "before the
+  panel" in first, and without them it doesn't start at all, so its clients wait for the panel rather than going past the
+  exits); when off, its service is stopped and disabled. A rollback and `awg-router uninstall` remove the service (its keys
+  and clients stay). For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the settings
+  and the windows in the panel come with the next stages.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
   the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
   between two of your devices): off on a new install, on after an update — as before. In container mode the router
@@ -68,6 +73,11 @@ important first.
   Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
   can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
   back, also on a server where that had already happened.
+- **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
+  the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
+  rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service
+  was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
+  `nft flush ruleset`, and says so in its events.
 - **An update cut off while the panel's own AmneziaWG container is made again** (the installer killed — out of memory,
   `kill`): the panel no longer waits up to 45 minutes to bring the container back — it sees that the installer is gone
   and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to

@@ -873,13 +873,13 @@ class TunnelsMixin:
         counters = None
         if p.returncode == 0:
             try:
-                counters = nftgen.parse_acct(json.loads(p.stdout or "{}"), t.iface)
+                counters = nftgen.parse_acct(json.loads(p.stdout or "{}"), system.client_ifaces(t))
             except ValueError:
                 counters = None
         if counters is None:
             path = os.path.join(RUN_DIR, "acct.nft")
             with open(path, "w") as f:
-                f.write(nftgen.acct_ruleset(t.iface))
+                f.write(nftgen.acct_ruleset(system.client_ifaces(t)))
             r = t.ns(["nft", "-f", path], check=False, timeout=60)
             if r.returncode != 0:
                 err = (r.stderr or r.stdout or "").strip()[-300:]
@@ -950,15 +950,15 @@ class TunnelsMixin:
         counters = None
         if p.returncode == 0:
             try:
-                counters = nftgen.parse_racct(json.loads(p.stdout or "{}"), t.iface)
+                counters = nftgen.parse_racct(json.loads(p.stdout or "{}"), system.client_ifaces(t))
             except ValueError:
                 counters = None
-        want = (t.key, t.iface, tuple(self.rule_slots(st)))
+        want = (t.key, tuple(system.client_ifaces(t)), tuple(self.rule_slots(st)))
         fresh = p.returncode != 0               # таблицы не было: всё в её счётчиках — новый трафик
         if counters is None or getattr(self, "_racct_slots", None) != want:
             path = os.path.join(RUN_DIR, "racct.nft")
             with open(path, "w") as f:
-                f.write(nftgen.racct_ruleset(t.iface, want[2]))
+                f.write(nftgen.racct_ruleset(list(want[1]), want[2]))
             r = t.ns(["nft", "-f", path], check=False, timeout=60)
             if r.returncode != 0:
                 err = (r.stderr or r.stdout or "").strip()[-300:]

@@ -51,6 +51,15 @@ def main() -> int:
         if srv is not None:
             disabled_note(srv)
         return 0
+    # режим хоста (этап 2.2, часть 3): служба WireGuard на хосте работает только с панелью — прочь первой, раньше правил
+    # панели (без них её клиенты шли бы NAT из её PostUp мимо выходов); ключи и клиенты остаются в папке сервера (или уходят
+    # с папкой панели — вопрос установщика)
+    from . import wginput
+    try:
+        for line in wginput.remove_host():
+            print(line.capitalize())
+    except Exception as e:  # noqa: BLE001 — установщик снимет её сам (router_down)
+        print(f"Could not remove the WireGuard server on the host: {uitext.text('en', msg_of(e))}")
     try:
         eng.target = system.discover()
     except Exception as e:  # noqa: BLE001

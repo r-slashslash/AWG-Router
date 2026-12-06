@@ -274,7 +274,7 @@ class DnsMixin:
         на цель и интерфейс, заново — когда пересоздаётся таблица панели (force: правила могли сбросить целиком); набор
         при этом остаётся с адресами. Новый набор (его не было) — dnsproxy.py возвращает живые адреса (SIGUSR1)."""
         want = self.dom_filter(st)
-        key = (t.key, t.iface) if want else None
+        key = (t.key, tuple(system.client_ifaces(t))) if want else None
         if key == getattr(self, "_dom_key", None) and not force:
             return
         if not want:
@@ -284,7 +284,7 @@ class DnsMixin:
         fresh = t.ns(["nft", "list", "set", "ip", nftgen.DOM_TABLE, nftgen.DOM_SET], check=False).returncode != 0
         path = os.path.join(RUN_DIR, "dom.nft")
         with open(path, "w") as f:
-            f.write(nftgen.dom_ruleset(t.iface))
+            f.write(nftgen.dom_ruleset(system.client_ifaces(t)))
         t.ns(["nft", "-f", path], timeout=30)
         self._dom_key = key
         if fresh and self.dns and self.dns.proc.poll() is None:

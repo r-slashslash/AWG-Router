@@ -14,6 +14,8 @@
 #                                1.27.0 — маршрутизатор и входы (AmneziaWG и WireGuard с настоящим клиентом WireGuard
 #                                ядра) на настоящем Docker, проход панели, перезапуски, смена порта WireGuard;
 #   tests/movehost_e2e.py      — перенос сервера на хост; служба awg-quick ставит правила «до панели».
+# Задание host: режим хоста 1.27.0 на настоящей сети (tests/host_e2e.py) — серверы AmneziaWG и WireGuard службами на самой
+# машине, настоящий проход панели, настоящие клиенты; своя машина: тест меняет файрвол, ufw и модули ядра.
 # Задание dns-set: набор «фильтра по DNS» на настоящем nftables двух ядер (tests/dns_set_check.py).
 # Задание veth: связь входа и маршрутизатора там, где ядро не умеет macvlan (OpenVZ, LXC) — пара veth от панели.
 # Задание kernel: модуль ядра AmneziaWG ставится той же командой, что у пользователей
@@ -191,6 +193,43 @@ jobs:
 
       - name: Router and input over a veth pair (container_e2e.py router)
         run: sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router
+
+  host:
+    # Режим хоста 1.27.0 на настоящей сети (tests/host_e2e.py, этап 2.2, часть 3б): сервер AmneziaWG и служба WireGuard
+    # awg-router-wg на самой машине, настоящий проход панели, клиенты WireGuard ядра и AmneziaWG, сайт и выход за хостом:
+    # выход, «Напрямую», «Блокировать», правила по доменам, DNS на сервере, IPv6, служебные адреса облака и сети Docker,
+    # пересылка при DROP Docker, сброс правил, ufw, служба без панели, выключатель и порт под трафиком, долгое соединение,
+    # WireGuard ядра запрещён. Своя машина: тест включает ufw, сбрасывает правила и выгружает модуль wireguard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools (nftables, ufw, awg, amneziawg-go, wg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          uname -r
+
+      - name: Host mode on the real network (host_e2e.py)
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py
+
+      - name: Service logs
+        if: failure()
+        run: |
+          sudo journalctl -u awg-router-wg -u awg-quick@awg0 -n 80 --no-pager || true
+          sudo cat /tmp/awgr-host-*.log 2>/dev/null | tail -40 || true
 
   dns-set:
     # «Фильтр по DNS» на настоящем nftables (tests/dns_set_check.py): повторная запись адреса обновляет его срок в наборе,

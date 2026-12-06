@@ -45,6 +45,7 @@ MEM_ALERT, MEM_OK = 90, 85   # % занятой памяти: выше — тр�
 CPU_ALERT, CPU_OK = 95, 80   # % загрузки процессора
 RES_ALERT_SECS = 300     # с: столько значение должно держаться выше порога, чтобы стать тревогой
 WMEM_MIN = 16 << 20      # байт: net.core.wmem_max, которое панель советует поднять в LXC (wmem_msg), если nft не назвал больше
+HOST_NAT_EVERY = 60      # с: режим хоста — пересылка и NAT из PostUp серверов проверяются и без сброса таблицы панели
 
 
 def wmem_msg(err: str) -> Msg | None:
@@ -436,6 +437,23 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if back:
             self.event("warn", Msg("ev.host_nat_back", n=back))
 
+    def _host_nat_watch(self, t) -> None:
+        """Режим хоста: пересылку и NAT из PostUp серверов стирает и сброс одних правил iptables (`iptables -F`,
+        `iptables -t nat -F`, чужой скрипт файрвола), а таблица панели при этом на месте — проход этого не видел (проверял
+        только после сброса всех правил, Л1.05). Docker ставит пересылке DROP: клиенты обоих серверов без интернета — и
+        «Напрямую», и через выходы, — пока службы не перезапустят (этап 2.2, часть 3б, сетевая проверка). Раз в
+        HOST_NAT_EVERY — та же проверка `-C` у поднятых серверов (не пока служба запускается: её PostUp ещё идёт, У3)."""
+        now = time.time()
+        if now < getattr(self, "_nat_watch_at", 0.0):
+            return
+        self._nat_watch_at = now + HOST_NAT_EVERY
+        for s in (t, getattr(t, "wg", None)):
+            try:
+                if s is not None and s.is_up() and not s.starting():
+                    self._host_nat_back(s)
+            except Exception:  # noqa: BLE001
+                log.exception("host NAT check")
+
     def reconcile(self) -> None:
         try:
             self._watch_resources()
@@ -513,9 +531,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # и интерфейс связи — тоже (пара veth заново, переход между видами связи). Всё о сервере вне прохода
                 # (клиенты, конфиг, перезапуск, копия — engine.target) — к тому, что есть сейчас, а не к прежнему PID
                 self.target = t
-            elif t.kind == "host" and not config.DRY_RUN:
-                # интерфейс сервера на хосте пересоздаётся при перезапуске службы — с настройкой по умолчанию
-                t.ns(["sysctl", "-qw", f"net.ipv4.conf.{t.iface}.rp_filter=2"], check=False)
+            elif t.kind == "host":
+                self._follow_host(t)
 
             if self._masking_checked != t.key:
                 self._masking_checked = t.key
@@ -631,6 +648,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.event("warn" if strict else "info", Msg("ev.dom_strict_on" if strict else "ev.dom_strict_off"))
             text = self.build_ruleset(t, st, sniff, quic, sni_wait=getattr(self, "_sni_wait", False))
             h = _sha(text)
+            ifs = tuple(system.client_ifaces(t))    # с какими интерфейсами клиентов этот набор (режим хоста: и awgw0)
             present = t.ns(["nft", "list", "chain", "ip", config.NFT_TABLE, "c_prerouting"],
                            check=False).returncode == 0
             # таблица стояла на этой цели и пропала — правила на хосте сбросили целиком (служба nftables, чужой скрипт)
@@ -685,6 +703,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.applied_hash = h
                 self.ruleset = text
                 self.last_apply = time.time()
+                self._applied_ifaces = ifs
                 # набор «фильтра по DNS» — в своей таблице и с таблицей панели не пересоздаётся (Л8.09); если правила
                 # сбросили целиком (служба nftables, чужой скрипт), не стало и его — поставить заново, и DNS вернёт живые
                 try:
@@ -697,12 +716,28 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # с сотнями клиентов панель успевала раньше, с ложным «правила сброшены» (У3)
                 if t.kind == "host" and (flushed or (fresh and t.is_up() and not getattr(t, "starting", bool)())):
                     self._host_nat_back(t)
+                    self._nat_watch_at = time.time() + HOST_NAT_EVERY
+                # сервер WireGuard на хосте (этап 2.2, часть 3): его PostUp — тоже (Л1.05). Его служба уже поднята — у
+                # только что запущенной PostUp ещё идёт: проверка сама поставила бы правила дважды (У3)
+                w = getattr(t, "wg", None)
+                if t.kind == "host" and w is not None and (flushed or fresh) and not w.starting():
+                    self._host_nat_back(w)
             self._pol_memo = None
             self._save_hold(t, st)
             try:
                 self._router_ready(t)           # правила панели стоят — маршруты к клиентам и адрес готовности (1.27.0)
             except Exception:  # noqa: BLE001
                 log.exception("router ready")
+            try:
+                self._wg_host_up(t)             # режим хоста: служба WireGuard — только после правил с её интерфейсом
+            except Exception:  # noqa: BLE001
+                log.exception("WireGuard server on the host")
+            try:
+                self._input_rules_follow(t)     # входящие к DNS и посреднику — и с интерфейса WireGuard (режим хоста)
+            except Exception:  # noqa: BLE001
+                log.exception("input rules")
+            if t.kind == "host" and not config.DRY_RUN:
+                self._host_nat_watch(t)         # пересылка и NAT PostUp — и после сброса одних правил iptables
             self._app_autostart(t, st)
             self._sync_rules(t)
             try:
@@ -723,6 +758,16 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 log.exception("shaping")
                 self.shape_state = {"state": "error", "error": msg_of(e)}
             self._pass_done()
+
+    def _follow_host(self, t: system.Target) -> None:
+        """Сервер на хосте, та же цель (ключ на хосте не меняется). Интерфейс сервера пересоздаётся при перезапуске службы — с
+        настройкой по умолчанию (и сервера WireGuard на хосте, этап 2.2, часть 3). И цель — этого прохода: сервер WireGuard
+        на хосте (t.wg, t.wg_net) у неё свой каждый проход, а всё вне прохода (клиенты, его конфиг, порт — API) смотрит
+        engine.target — иначе шло бы к службе, какой она была при первом проходе панели (не запущена — «не работает»)."""
+        if not config.DRY_RUN:
+            for n in system.client_ifaces(t):
+                t.ns(["sysctl", "-qw", f"net.ipv4.conf.{n}.rp_filter=2"], check=False)
+        self.target = t
 
     def _kernel_blames(self, t: system.Target, st: dict, sniff, quic: bool, attr: str) -> bool:
         """Набор не встал, и в ошибке есть «label» или «limit»: виноваты ли метки соединений (attr "_labels") или

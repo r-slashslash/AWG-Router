@@ -35,12 +35,31 @@ ACCT_TABLE = "awgr_acct"
 ACCT_VER = 1
 
 
-def acct_marker(wg_iface: str) -> str:
+def ifaces(wg_iface) -> list[str]:
+    """Интерфейсы клиентов: одна строка (интерфейс сервера, связь маршрутизатора) или список (режим хоста с 1.27.0, этап
+    2.2: awg0 и awgw0 — сервер AmneziaWG и сервер WireGuard на самом хосте)."""
+    return [wg_iface] if isinstance(wg_iface, str) else list(dict.fromkeys(wg_iface))
+
+
+def ifm(wg_iface) -> str:
+    """Интерфейсы клиентов для `iifname`/`oifname`: один — "awg0" (текст как до 1.27.0: хэш набора у людей не меняется),
+    несколько — анонимный набор { "awg0", "awgw0" }."""
+    names = ifaces(wg_iface)
+    return f'"{names[0]}"' if len(names) == 1 else "{ " + ", ".join(f'"{n}"' for n in names) + " }"
+
+
+def ifkey(wg_iface) -> str:
+    """Интерфейсы клиентов в метке таблиц учёта: один — его имя, как раньше; несколько — через запятую (стало два — таблица
+    учёта пересоздаётся один раз, со свежими счётчиками)."""
+    return ",".join(ifaces(wg_iface))
+
+
+def acct_marker(wg_iface) -> str:
     """Метка в комментарии правила: по ней видно, что таблица учёта наша и актуальна."""
-    return f"awgr-acct {ACCT_VER} {wg_iface}"
+    return f"awgr-acct {ACCT_VER} {ifkey(wg_iface)}"
 
 
-def acct_ruleset(wg_iface: str) -> str:
+def acct_ruleset(wg_iface) -> str:
     """Отдельная таблица учёта трафика по выходам.
 
     Только считает: никаких меток, маршрутов и запретов, поэтому на маршрутизацию не
@@ -50,7 +69,7 @@ def acct_ruleset(wg_iface: str) -> str:
     c_forward, поэтому заблокированный трафик (reject там) сюда не доходит.
     Счётчик задан в правиле, а не в наборе: так работает и на ядрах до 5.11."""
     T = ACCT_TABLE
-    w = wg_iface
+    w = ifm(wg_iface)
     sets = "".join(f"""\tset {name} {{
 \t\ttype ipv4_addr . ifname
 \t\tsize 65535
@@ -62,14 +81,14 @@ delete table ip {T}
 table ip {T} {{
 {sets}\tchain c_acct {{
 \t\ttype filter hook forward priority filter + 10; policy accept;
-\t\tiifname "{w}" oifname != "{w}" update @up {{ ip saddr . oifname counter }} comment "{acct_marker(w)}"
-\t\toifname "{w}" iifname != "{w}" update @down {{ ip daddr . iifname counter }}
+\t\tiifname {w} oifname != {w} update @up {{ ip saddr . oifname counter }} comment "{acct_marker(wg_iface)}"
+\t\toifname {w} iifname != {w} update @down {{ ip daddr . iifname counter }}
 \t}}
 }}
 """
 
 
-def parse_acct(data: dict, wg_iface: str) -> dict[tuple[str, str], list[int]] | None:
+def parse_acct(data: dict, wg_iface) -> dict[tuple[str, str], list[int]] | None:
     """`nft -j list table ip awgr_acct` → {(ip, интерфейс): [от клиента, к клиенту]}.
     None — таблица не наша или устарела (нужно пересоздать)."""
     items = data.get("nftables") if isinstance(data, dict) else None
@@ -103,17 +122,17 @@ RACCT_TABLE = "awgr_racct"
 RACCT_VER = 1
 
 
-def racct_marker(wg_iface: str) -> str:
-    return f"awgr-racct {RACCT_VER} {wg_iface}"
+def racct_marker(wg_iface) -> str:
+    return f"awgr-racct {RACCT_VER} {ifkey(wg_iface)}"
 
 
-def racct_ruleset(wg_iface: str, slots) -> str:
+def racct_ruleset(wg_iface, slots) -> str:
     """Учёт трафика по правилам (1.24.0): счётчик на пару «адрес клиента + номер правила» по метке соединения
     (ct label), которую ставят цепочки политик (_policy_chain с labels). Отдельная таблица, как awgr_acct: основная
     пересоздаётся при каждой правке, а эта — никогда. Строки по номерам правил меняются (их столько, сколько
     номеров в политиках), поэтому цепочки очищаются и пишутся заново, а наборы со счётчиками остаются (add —
     без ошибки, если набор уже есть). Только считает: на путь пакетов не влияет."""
-    T, w = RACCT_TABLE, wg_iface
+    T, w = RACCT_TABLE, ifm(wg_iface)
     out = [f"table ip {T} {{}}"]
     for name in ("up", "down"):
         out.append(f"add set ip {T} {name} {{ type ipv4_addr . mark; size 65535; flags dynamic; }}")
@@ -121,15 +140,15 @@ def racct_ruleset(wg_iface: str, slots) -> str:
     for c in ("c_racct", "r_up", "r_down"):
         out.append(f"add chain ip {T} {c}")
         out.append(f"flush chain ip {T} {c}")
-    out.append(f'add rule ip {T} c_racct iifname "{w}" oifname != "{w}" jump r_up comment "{racct_marker(w)}"')
-    out.append(f'add rule ip {T} c_racct oifname "{w}" iifname != "{w}" jump r_down')
+    out.append(f'add rule ip {T} c_racct iifname {w} oifname != {w} jump r_up comment "{racct_marker(wg_iface)}"')
+    out.append(f'add rule ip {T} c_racct oifname {w} iifname != {w} jump r_down')
     for k in sorted({int(x) for x in slots}):
         out.append(f"add rule ip {T} r_up ct label {k} update @up {{ ip saddr . {k:#x} counter }} return")
         out.append(f"add rule ip {T} r_down ct label {k} update @down {{ ip daddr . {k:#x} counter }} return")
     return "\n".join(out) + "\n"
 
 
-def parse_racct(data: dict, wg_iface: str) -> dict[tuple[str, int], list[int]] | None:
+def parse_racct(data: dict, wg_iface) -> dict[tuple[str, int], list[int]] | None:
     """`nft -j list table ip awgr_racct` → {(ip, номер правила): [от клиента, к клиенту]}. None — таблицы нет или
     она не наша (её нужно поставить заново: наборы, если есть, останутся со своими счётчиками)."""
     items = data.get("nftables") if isinstance(data, dict) else None
@@ -234,7 +253,7 @@ def _sticky_chain(name: str, num: int, alive: list[int], no_quic: bool = False, 
             f"{qpass}\t\tmeta mark set {m:#x} ct mark set {m:#x} accept\n\t}}")
 
 
-def _docker_lines(wg_iface: str, nets: list[str], dns) -> list[str]:
+def _docker_lines(wg_iface, nets: list[str], dns) -> list[str]:
     """Клиентам VPN закрыты сети Docker этого сервера (Л1.08): «закрытые» службы контейнеров (порт не опубликован —
     из интернета их не видно) были открыты любому клиенту по внутреннему адресу контейнера. Опубликованные порты
     (Docker подменил адрес назначения — ct status dnat) и DNS приложения AmneziaVPN (AmneziaDNS, порт 53: его
@@ -244,13 +263,14 @@ def _docker_lines(wg_iface: str, nets: list[str], dns) -> list[str]:
     # признак «Docker перенаправил» — бит: `ct status != dnat` nft сравнивает со всем полем (там и CONFIRMED, и
     # DST_NAT_DONE), условие истинно всегда — опубликованные порты на хосте были закрыты клиентам (Т3)
     rej = "ct status & dnat == 0 reject with icmp type admin-prohibited"
+    w = ifm(wg_iface)
     dns = sorted(set(dns))
     if not dns:
-        return [f'\t\tiifname "{wg_iface}" ip daddr @dock4 {rej}']
+        return [f'\t\tiifname {w} ip daddr @dock4 {rej}']
     ds = ", ".join(dns)
-    return [f'\t\tiifname "{wg_iface}" ip daddr @dock4 ip daddr != {{ {ds} }} {rej}',
-            f'\t\tiifname "{wg_iface}" ip daddr {{ {ds} }} meta l4proto != {{ tcp, udp }} {rej}',
-            f'\t\tiifname "{wg_iface}" ip daddr {{ {ds} }} th dport != 53 {rej}']
+    return [f'\t\tiifname {w} ip daddr @dock4 ip daddr != {{ {ds} }} {rej}',
+            f'\t\tiifname {w} ip daddr {{ {ds} }} meta l4proto != {{ tcp, udp }} {rej}',
+            f'\t\tiifname {w} ip daddr {{ {ds} }} th dport != 53 {rej}']
 
 
 def link_chains(wg_iface: str, link: dict) -> list[str]:
@@ -310,7 +330,7 @@ DOM_MATCH = f"meta mark & {config.DOM_BIT:#x} == {config.DOM_BIT:#x} "     # а�
 DOM_CLEAR = f"meta mark set meta mark & {0xFFFFFFFF ^ config.DOM_BIT:#x}"
 
 
-def dom_ruleset(wg_iface: str) -> str:
+def dom_ruleset(wg_iface) -> str:
     """Своя таблица «фильтра по DNS» (Л8.09): набор DOM_SET и цепочка, которая ставит config.DOM_BIT пакетам клиентов к
     адресам набора. Раньше набор жил в таблице панели вместе со всеми списками сетей, и каждая команда nft читала их все:
     со списком на ~100 тысяч сетей запись адреса на 1 vCPU шла 1,3–1,8 с — дольше, чем ответ DNS её ждёт (SET_WAIT), и
@@ -332,7 +352,7 @@ def dom_ruleset(wg_iface: str) -> str:
 flush chain ip {T} c_dom
 table ip {T} {{
 \tchain c_dom {{
-\t\tiifname != "{wg_iface}" return
+\t\tiifname != {ifm(wg_iface)} return
 \t\tmeta l4proto != {{ tcp, udp }} return
 \t\tth dport != {{ 80, 443 }} return
 \t\tip daddr {{ {local} }} return
@@ -484,7 +504,7 @@ def _lim_label(j: int) -> str:
             f"ct label set {config.RULE_LIM_BASE + j} ct label set {config.RULE_LIM_ANY}\n")
 
 
-def _limit_chains(wg: str, limits: dict[int, tuple[int, int]], labels: bool) -> list[str]:
+def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool) -> list[str]:
     """Ограничение скорости правил (1.24.0). Предел — общий «limit» на правило и сторону; пакеты сверх него
     отбрасываются там, куда приходят: от клиента (транзитные — forward, к sniproxy.py — input) и из сети (транзитные к
     клиенту — forward, ответы сайтов посреднику — input). Потеря при приёме для отправителя — обычная потеря в сети:
@@ -505,14 +525,15 @@ def _limit_chains(wg: str, limits: dict[int, tuple[int, int]], labels: bool) -> 
     if not limits:
         return out
     fw, inp = [], []
+    wg = ifm(wg)
     for j, (down, up) in sorted(limits.items()):
         lab = f"ct label {config.RULE_LIM_BASE + j}"
         if up:
-            fw.append(f'\t\tiifname "{wg}" {lab} limit name "rl_{j}_u" drop')
-            inp.append(f'\t\tiifname "{wg}" {lab} limit name "rl_{j}_u" drop')
+            fw.append(f'\t\tiifname {wg} {lab} limit name "rl_{j}_u" drop')
+            inp.append(f'\t\tiifname {wg} {lab} limit name "rl_{j}_u" drop')
         if down:
-            fw.append(f'\t\toifname "{wg}" {lab} limit name "rl_{j}_d" drop')
-            inp.append(f'\t\tiifname != "{wg}" {lab} limit name "rl_{j}_d" drop')
+            fw.append(f'\t\toifname {wg} {lab} limit name "rl_{j}_d" drop')
+            inp.append(f'\t\tiifname != {wg} {lab} limit name "rl_{j}_d" drop')
     out.append("\tchain rl_f {\n" + "\n".join(fw) + "\n\t}")
     out.append("\tchain rl_i {\n" + "\n".join(inp) + "\n\t}")
     # до c_forward и до учёта (racct — filter + 11): отброшенное не считается
@@ -523,18 +544,39 @@ def _limit_chains(wg: str, limits: dict[int, tuple[int, int]], labels: bool) -> 
     return out
 
 
-def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
+
+def _c2c_lines(names: list[str], c2c) -> list[str]:
+    """Клиент к клиенту (без маршрутизатора: хост, демо). c2c — bool у всех или {интерфейс: bool}. Между разными
+    интерфейсами клиентов (AmneziaWG и WireGuard на хосте) — отказ всегда."""
+    out = []
+    for a in names:
+        for b in names:
+            see = (c2c.get(a, True) if isinstance(c2c, dict) else bool(c2c)) if a == b else False
+            if not see:
+                out.append(f'\t\tiifname "{a}" oifname "{b}" reject with icmp type admin-prohibited')
+    return out
+
+def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              global_policy: dict, client_policies: dict[str, dict], sniff_port: int | None = None,
              balance: set[int] | frozenset = frozenset(), dom_filter: bool = False,
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None, c2c: bool = True) -> str:
+             link: dict | None = None, c2c=True, closed_ifaces=(), sniff_addr: str | None = None) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
     «Напрямую», маршрутизатор сам подменяет адрес отправителя на выходе в интернет (c_link_nat; раньше это делал start.sh
-    контейнера AmneziaWG).
+    контейнера AmneziaWG). Список — режим хоста с сервером WireGuard (1.27.0, этап 2.2, часть 3): ["awg0", "awgw0"] — каждая
+    строка «от клиентов» смотрит оба (iifname { … }); клиенты разных протоколов друг друга не видят никогда (решение
+    владельца 2026-12-05, 2А), а свои — по c2c своего интерфейса.
+    c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): bool — у всех интерфейсов одно (так до этапа 2.2), {интерфейс:
+    bool} — у каждого своё (режим хоста: settings.client_to_client у AmneziaWG, settings.wg.client_to_client у WireGuard).
+    В режиме контейнера (link) это решает страж входа.
+    closed_ifaces — интерфейсы, с которых ничего не пересылается (режим хоста: сервер WireGuard выключен, С7 — запустили его руками
+    до следующего прохода, — его клиенты никуда, а не мимо правил; его службу проход остановит снова).
+    sniff_addr — адрес, на котором слушает sniproxy.py: со второго интерфейса клиентов — dnat на него (redirect ведёт на
+    адрес того интерфейса, куда пришёл пакет, — у awgw0 посредника там нет).
     sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
     sni_wait — посредника нет, потому что нет панели (правила до туннелей, «до панели», при остановке), у сервера нет
@@ -565,6 +607,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     «через выход» уходили бы мимо выхода открытым текстом. DoT и DoQ клиентов (порт 853) — отказ (Л2.06). Свои запросы
     сервера (dnsproxy.py — output) не задеты."""
     T = config.NFT_TABLE
+    names = ifaces(wg_iface)
+    w = ifm(wg_iface)
     up_nums = {u["num"] for u in upstreams}
     alive = sorted(n for n in balance if n in up_nums)
     policies, client_map = layout(global_policy, client_policies, up_nums, balance)
@@ -621,7 +665,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
-\t\tiifname != "{wg_iface}" return
+\t\tiifname != {w} return
 \t\tip daddr @local4 return
 {closed}{quic_line}\t\tip saddr vmap @clients
 \t\tgoto p_global
@@ -635,7 +679,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         # снять до маршрута; «Блокировать» остаётся блоком
         out.append(f"""\tchain c_docker {{
 \t\ttype filter hook prerouting priority dstnat + 10; policy accept;
-\t\tiifname "{wg_iface}" ct status dnat ip daddr @dock4 meta mark & 0xffff != {config.MARK_BLOCK:#x} meta mark set 0x0
+\t\tiifname {w} ct status dnat ip daddr @dock4 meta mark & 0xffff != {config.MARK_BLOCK:#x} meta mark set 0x0
 \t}}""")
 
     for name in sorted(policies, key=lambda n: (n != "p_global", n)):
@@ -671,32 +715,35 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     fwd = [
         "\tchain c_forward {",
         "\t\ttype filter hook forward priority filter; policy accept;",
+        # выключенный сервер (режим хоста, С7): его клиенты — никуда, раньше любых решений
+        *(f'\t\tiifname "{c}" reject with icmp type admin-prohibited' for c in ifaces(closed_ifaces) if c not in names),
         # пакет, который conntrack счёл неверным (FIN и ACK соединения, чью запись убрали: переезд, откат, смена пути), NAT
         # не подменяет — он уходил с адресом клиента, и ответа на него нет (проверка Ф, Ф2-10: стенд — только такие)
-        f'\t\tiifname "{wg_iface}" oifname != "{wg_iface}" ct state invalid drop',
+        f'\t\tiifname {w} oifname != {w} ct state invalid drop',
         # «Клиенты видят друг друга» выключено (проверка Ф, Ф1-04): клиент к клиенту этого сервера — отказ. В режиме
-        # контейнера это решает страж входа (такой трафик в маршрутизатор не приходит)
-        *(() if c2c or link else (f'\t\tiifname "{wg_iface}" oifname "{wg_iface}" reject with icmp type admin-prohibited',)),
+        # контейнера это решает страж входа (такой трафик в маршрутизатор не приходит). Два сервера на хосте (этап 2.2):
+        # клиент AmneziaWG к клиенту WireGuard и обратно — отказ всегда (2А), к своим — по настройке своего протокола
+        *(() if link else _c2c_lines(names, c2c)),
         # служебный адрес облака (169.254.169.254): link-local входит в local4 и шёл бы с самого сервера при любом выходе
-        f'\t\tiifname "{wg_iface}" ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
-        *(f'\t\tiifname "{wg_iface}" ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),
+        f'\t\tiifname {w} ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
+        *(f'\t\tiifname {w} ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),
         # «только для самого сервера» (127.0.0.0/8): Docker до 28 перенаправляет и порты, опубликованные на 127.0.0.1
         # (`-p 127.0.0.1:5432:5432`), с любого интерфейса — клиент VPN, пославший пакет на 127.0.0.1, доходил до такой
         # службы на сервере «на хосте» (Т3). После перенаправления адрес уже контейнера — смотрим исходный
-        f'\t\tiifname "{wg_iface}" ct original ip daddr 127.0.0.0/8 reject with icmp type admin-prohibited',
+        f'\t\tiifname {w} ct original ip daddr 127.0.0.0/8 reject with icmp type admin-prohibited',
         # «DNS на сервере» (Л2.06): DoT и DoQ (853) клиентов — отказ к любому адресу. Android с «Частным DNS:
         # автоматически» иначе находил DoT у второго DNS конфига (1.1.1.1) и спрашивал мимо сервера; с отказом он сразу
         # переходит на обычный DNS (порт 53), который перехватывает c_dns
-        *((f'\t\tiifname "{wg_iface}" tcp dport 853 reject with tcp reset',
-           f'\t\tiifname "{wg_iface}" udp dport 853 reject') if dns_to else ()),
+        *((f'\t\tiifname {w} tcp dport 853 reject with tcp reset',
+           f'\t\tiifname {w} udp dport 853 reject') if dns_to else ()),
         *_docker_lines(wg_iface, dock, (docker or {}).get("dns") or ()),
         # пакет с меткой перенаправления в посредника пересылается — значит, перенаправлен не был (П2): никуда
-        f'\t\tiifname "{wg_iface}" meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
+        f'\t\tiifname {w} meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
         f"\t\tmeta mark {config.MARK_BLOCK:#x} reject with icmp type admin-prohibited",
         # биты номера правила из вердикта QUIC снимает q_lab; дошли сюда — метка выхода не та, что у ip rule
-        f'\t\tiifname "{wg_iface}" meta mark & {bits:#x} != 0x0 reject with icmp type admin-prohibited',
+        f'\t\tiifname {w} meta mark & {bits:#x} != 0x0 reject with icmp type admin-prohibited',
         # бит набора «фильтра по DNS» снимается до маршрутизации; дошёл сюда — путь не тот, что выбрали правила
-        f'\t\tiifname "{wg_iface}" {DOM_MATCH}reject with icmp type admin-prohibited',
+        f'\t\tiifname {w} {DOM_MATCH}reject with icmp type admin-prohibited',
         # страховка: пакет с меткой выхода уходит не в туннель (ip rule этой метки ещё нет или уже нет —
         # основная таблица) — отказ, а не путь мимо выхода
         f'\t\tmeta mark & {EXIT_MASK:#x} == {config.MARK_BASE:#x} oifname != "{config.IFACE_PREFIX}*" '
@@ -734,7 +781,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         restore = ", ".join(f"{m | config.QUIC_CT_BIT:#x}" for m in live)
         out.append(f"""\tchain c_quic {{
 \t\ttype filter hook prerouting priority mangle + 5; policy accept;
-\t\tiifname != "{wg_iface}" return
+\t\tiifname != {w} return
 \t\tudp dport != 443 return
 \t\tip daddr @local4 return
 {closed}\t\tmeta mark set meta mark & {config.DOM_BIT:#x}
@@ -745,10 +792,14 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
 
     if marks:
         # TCP 80/443 клиентов с правилами по доменам — в sniproxy.py на адресе сервера в туннеле
-        out.append(f"""\tchain c_sniff {{
-\t\ttype nat hook prerouting priority dstnat; policy accept;
-\t\tiifname "{wg_iface}" meta mark {config.SNIFF_MARK:#x} meta l4proto tcp redirect to :{int(sniff_port)}
-\t}}""")
+        # redirect ведёт на адрес того интерфейса, куда пришёл пакет: со второго интерфейса клиентов (сервер WireGuard на
+        # хосте) — dnat на адрес, где слушает посредник (он на адресе сервера AmneziaWG)
+        sn = [f"\t\tiifname \"{names[0]}\" meta mark {config.SNIFF_MARK:#x} meta l4proto tcp redirect to :{int(sniff_port)}"]
+        for n in names[1:]:
+            sn.append(f"\t\tiifname \"{n}\" meta mark {config.SNIFF_MARK:#x} meta l4proto tcp "
+                      + (f"dnat to {sniff_addr}:{int(sniff_port)}" if sniff_addr else f"redirect to :{int(sniff_port)}"))
+        out.append("\tchain c_sniff {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n"
+                   + "\n".join(sn) + "\n\t}")
         # соединения sniproxy.py без совпадения по домену: обычные правила политики клиента
         # (метка политики → цепочка q_*; смена метки в type route — новый выбор маршрута)
         oq = lambda o: "oq" + out_chain(o)[1:]          # o_u1 → oq_u1, ob_u1 → oqb_u1, o_direct → oq_direct
@@ -805,12 +856,12 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                + "\n".join(_addr_guard(addrs, "drop", post=True)) + "\n\t}")
 
     if dns_to:
-        dns = "\n".join(f'\t\tiifname "{wg_iface}" ip daddr != {dns_to} {p} dport 53 dnat to {dns_to}:53'
+        dns = "\n".join(f'\t\tiifname {w} ip daddr != {dns_to} {p} dport 53 dnat to {dns_to}:53'
                         for p in ("udp", "tcp"))
         out.append(f"\tchain c_dns {{\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n{dns}\n\t}}")
 
     if link:
-        out += link_chains(wg_iface, link)
+        out += link_chains(names[0], link)
 
     post = ["\tchain c_postrouting {",
             "\t\ttype nat hook postrouting priority srcnat - 1; policy accept;"]

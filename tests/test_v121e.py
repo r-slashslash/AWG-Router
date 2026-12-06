@@ -889,9 +889,10 @@ class HoldRulesTest(unittest.TestCase):
             e._save_hold(t, {"settings": {}})
             e._save_hold(t, {"settings": {}})                 # то же — второй раз не пишется
         t.write_file.assert_any_call("/etc/amnezia/amneziawg/awgr-hold-awg0.nft", "table ip awgr\n", 0o600)
-        # IPv6 клиентов — отдельным файлом (П11 полной проверки 1.25.0)
+        # IPv6 клиентов — отдельным файлом (П11 полной проверки 1.25.0); на хосте — и интерфейс сервера WireGuard, включён
+        # он или нет (1.27.0, этап 2.2, часть 3: запущенный руками выключенный сервер IPv6 не пересылает)
         t.write_file.assert_any_call("/etc/amnezia/amneziawg/awgr-hold6-awg0.nft",
-                                     engine.server.v6_ruleset("awg0"), 0o600)
+                                     engine.server.v6_ruleset(["awg0", "awgw0"]), 0o600)
         self.assertEqual(t.write_file.call_count, 2)
         self.assertEqual(e.build_ruleset.call_args.kwargs, {"hold": True, "iface": None})
 

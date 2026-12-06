@@ -12,7 +12,13 @@
 Папка сервера — на диске хоста рядом с папкой своего контейнера AmneziaWG (`<установка>/awg-server/wg`): ключ, порт,
 подсеть, клиенты переживают пересоздание контейнера (новый образ при обновлении, смена порта). Подсеть — первая свободная
 /24 после подсети AmneziaWG (С8): протокол клиента в маршрутизаторе — по подсети, пересечься они не могут. Порт — случайный
-свободный 1000–9999, как у AmneziaWG (С9)."""
+свободный 1000–9999, как у AmneziaWG (С9).
+
+Режим хоста (часть 3): тот же сервер из той же папки — служба systemd `awg-router-wg` (unit_text), рядом со службой
+AmneziaWG на хосте; «маршрутизатор» — сам хост, правила панели смотрят оба интерфейса клиентов (system.client_ifaces).
+Порядок тот же: правила панели с awgw0 — раньше сервера (служба без них не запускается: ExecStartPre), пересылка и NAT —
+PostUp, как у AmneziaWG на хосте (Docker ставит пересылке DROP). Переход в режим хоста оставляет тот же сервер — ключ, порт,
+подсеть, клиенты: их конфиги работают дальше."""
 from __future__ import annotations
 
 import ipaddress
@@ -20,6 +26,7 @@ import json
 import logging
 import os
 import random
+import subprocess
 import urllib.parse
 
 from . import awgserver, config, routernet, system
@@ -251,6 +258,19 @@ def new_server(hd: str, awg_net: str | None, busy=(), avoid=(), used: set[int] |
     return sc
 
 
+def _conf(hd: str, awg_net: str | None, busy, avoid, done: list) -> awgserver.ServerConf:
+    """Конфиг сервера WireGuard из папки; нет — новый сервер (done += "created"). Файл есть, но не читается (ручная правка)
+    — ошибка: ключ и клиентов новым сервером не затирать. Что занято (busy, avoid — списки или функции) спрашивается, только
+    когда сервер создаётся: каждый проход спрашивать Docker и ядро незачем."""
+    sc = read_conf(hd)
+    if sc is None:
+        if os.path.exists(_panel(hd, f"{config.WG_IFACE}.conf")):
+            raise system.SysError(Msg("sys.wg_bad_conf", file=os.path.join(hd, f"{config.WG_IFACE}.conf")))
+        sc = new_server(hd, awg_net, busy() if callable(busy) else busy, avoid() if callable(avoid) else avoid)
+        done.append("created")
+    return sc
+
+
 def _inspect() -> dict:
     return system.docker_get(f"/containers/{urllib.parse.quote(config.WG_NAME)}/json") or {}
 
@@ -334,14 +354,12 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
     if not hd:
         raise system.SysError(Msg("sys.wg_no_dir"))
     done = []
-    sc = read_conf(hd)
-    if sc is None:
-        if os.path.exists(_panel(hd, f"{config.WG_IFACE}.conf")):
-            # файл есть, но не читается (ручная правка): не затирать ключ и клиентов новым сервером
-            raise system.SysError(Msg("sys.wg_bad_conf", file=os.path.join(hd, f"{config.WG_IFACE}.conf")))
-        # что занято — только когда сервер создаётся: каждый проход спрашивать Docker и ядро незачем
-        sc = new_server(hd, awg_net, busy() if callable(busy) else busy, avoid() if callable(avoid) else avoid)
-        done.append("created")
+    sc = _conf(hd, awg_net, busy, avoid, done)
+    if any(k in awgserver.HOOK_KEYS for k, _ in sc.iface):
+        # PostUp NAT службы на хосте (папка та же после перехода хост ↔ контейнер): в контейнере NAT и пересылку делает
+        # маршрутизатор, а вход без стража закрыт — команды хоста там лишние
+        awgserver.safe_hooks(sc, host_mode=False)
+        _write(_panel(hd, f"{config.WG_IFACE}.conf"), sc.render(), 0o600)
     net = str(sc.network.network)
     gpath = _panel(hd, routernet.GUARD_NAME.format(iface=config.WG_IFACE))
     if not os.path.exists(gpath):
@@ -385,3 +403,154 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
             done.append("linked")
     srv = system.WgTarget(config.WG_NAME, int(st["Pid"]), config.WG_IFACE, CONF, st.get("StartedAt", ""))
     return srv, net, done
+
+
+# --------------------------------------------------------------------------------- режим хоста (этап 2.2, часть 3)
+HOST_BIN = "/usr/local/bin"
+
+
+def _unit_arg(path: str) -> str:
+    """Путь аргументом строки Exec службы systemd: в кавычках, \\ и " экранированы, % и $ — удвоены (иначе systemd читает
+    их как свои подстановки). Скрипт оболочки берёт его как $0 — путь не становится текстом команды."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise system.SysError(f"the WireGuard server folder has control characters in its path: {path!r}")
+    q = path.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{q}"'
+
+
+def hold_paths(hd: str) -> tuple[str, str]:
+    """Файлы правил «до панели» службы WireGuard (пишет Engine._save_hold) — в папке сервера, как у AmneziaWG на хосте."""
+    return tuple(f"{hd}/{n.format(iface=config.WG_IFACE)}" for n in (system.HOLD_NAME, system.HOLD6_NAME))
+
+
+# правила «до панели» под «Когда панель останавливают → Вернуть всё напрямую»: без панели клиенты WireGuard идут напрямую
+# (как в режиме контейнера с этим выбором: файл маршрутизатора — подмена адреса), а служба без правил не запускается —
+# этот файл ей и разрешает (nft -f с одними комментариями — успех)
+HOLD_RESTORE = "# AWG Router: «When the panel stops → Send everything direct» — WireGuard clients go direct without it\n"
+
+
+def unit_text(hd: str) -> str:
+    """Служба сервера WireGuard на хосте. Как служба AmneziaWG (system.UNIT_TEXT) — правила «до панели» раньше сервера, но
+    строже: WireGuard работает только с панелью, и без её правил (таблицы панели нет, а файл «до панели» не встал или nft
+    нет) сервер не запускается — его клиенты ждут панель, а не идут NAT из PostUp мимо выходов (как вход WireGuard без
+    файла стража в режиме контейнера). WireGuard ядра; ядро его не умеет (OpenVZ, LXC) — awg-quick: модуль AmneziaWG или
+    amneziawg-go, без маскировки они совместимы с WireGuard (С4)."""
+    conf = f"{hd}/{config.WG_IFACE}.conf"
+    hold, hold6 = hold_paths(hd)
+    T = config.NFT_TABLE
+    return f"""[Unit]
+Description=WireGuard server {config.WG_IFACE} (AWG Router)
+After=network-online.target nss-lookup.target
+Wants=network-online.target nss-lookup.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'command -v nft >/dev/null 2>&1 || {{ echo "AWG Router: no nft on the host - the WireGuard server is not started" >&2; exit 1; }}; nft list table ip {T} >/dev/null 2>&1 && exit 0; [ -f "$$0" ] && nft -f "$$0" && exit 0; echo "AWG Router: no rules of the panel - the WireGuard server waits for the panel" >&2; exit 1' {_unit_arg(hold)}
+ExecStartPre=-/bin/sh -c '[ -f "$$0" ] && command -v nft >/dev/null 2>&1 && nft -f "$$0"; exit 0' {_unit_arg(hold6)}
+ExecStart=/bin/sh -c 'modprobe -q wireguard 2>/dev/null; if ip link add awgr-wgprobe type wireguard 2>/dev/null; then ip link del awgr-wgprobe; exec {HOST_BIN}/wg-quick up "$$0"; fi; echo "AWG Router: no WireGuard in this kernel - the WireGuard server runs on AmneziaWG without masking"; exec {HOST_BIN}/awg-quick up "$$0"' {_unit_arg(conf)}
+ExecStop=-/bin/sh -c '{HOST_BIN}/wg-quick down "$$0" 2>/dev/null || {HOST_BIN}/awg-quick down "$$0"' {_unit_arg(conf)}
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _host(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    return system.run(["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--"] + cmd, **kw)
+
+
+def host_present() -> bool:
+    """Есть ли служба сервера WireGuard на хосте (файл службы): откат ниже 1.27.0 и удаление её убирают."""
+    return os.path.exists(config.HOST_ROOT + system.WG_UNIT_PATH)
+
+
+def host_active() -> bool:
+    return (_host(["systemctl", "is-active", system.WG_UNIT], check=False).stdout or "").strip() == "active"
+
+
+def host_enabled() -> bool:
+    """Служба включена (поднимается после перезагрузки): не включена — её выключали выключателем (С7) или её ещё нет."""
+    return (_host(["systemctl", "is-enabled", system.WG_UNIT], check=False).stdout or "").strip() == "enabled"
+
+
+def ensure_host(t, awg_net: str | None, busy=(), avoid=()) -> tuple[system.Target, str, list[str]]:
+    """Сервер WireGuard на хосте на месте, но не запущен этим вызовом: конфиг (нет — новый сервер), NAT и пересылка в
+    PostUp (как у AmneziaWG на хосте; Docker ставит пересылке DROP), wg и wg-quick на хосте, файл службы. Запускает его
+    start_host — только после правил панели с его интерфейсом (Engine). → (WgHostTarget, подсеть, что сделано)."""
+    hd = host_dir()
+    if not hd:
+        raise system.SysError(Msg("sys.wg_no_dir"))
+    done = []
+    sc = _conf(hd, awg_net, busy, avoid, done)
+    net = str(sc.network.network)
+    if sc.get("PostUp") != awgserver.nat_hooks(net)[0]:
+        # PostUp панели (или чужие строки из папки, перенесённой руками) — стандартный NAT этой подсети
+        awgserver.safe_hooks(sc, host_mode=True)
+        _write(_panel(hd, f"{config.WG_IFACE}.conf"), sc.render(), 0o600)
+        done.append("hooks")
+    if not all(os.path.exists(config.HOST_ROOT + f"{HOST_BIN}/{n}") for n in ("wg", "wg-quick")):
+        system.install_host_runtime(t)
+    unit = config.HOST_ROOT + system.WG_UNIT_PATH
+    text = unit_text(hd)
+    try:
+        with open(unit) as f:
+            cur = f.read()
+    except OSError:
+        cur = None
+    if cur != text:
+        _write(unit, text, 0o644)
+        _host(["systemctl", "daemon-reload"], check=False, timeout=30)
+        done.append("unit")
+    return system.WgHostTarget(hd), net, done
+
+
+def start_host(srv) -> None:
+    """Включить и запустить службу (С7: включён — поднимается и после перезагрузки) и открыть порт в ufw, если он включён.
+    Звать только когда правила панели с интерфейсом WireGuard уже стоят."""
+    _host(["systemctl", "enable", "--now", system.WG_UNIT], timeout=60)
+    try:
+        system.open_firewall_udp(srv, awgserver.parse(srv.read_file(srv.conf_path) or "").port)
+    except Exception as e:  # noqa: BLE001 — ufw не ответил: сервер работает, порт откроет человек
+        log.warning("WireGuard server: ufw: %s", e)
+
+
+def stop_host() -> bool:
+    """Выключатель на хосте (С7): служба выключена и остановлена — `disable --now`: сначала автозапуск, потом остановка
+    (перезагрузка между ними не поднимет её снова). PostDown убирает NAT и пересылку. Нет службы — ничего.
+    → изменилось ли что-то."""
+    if not host_present():
+        return False
+    if not host_enabled() and not host_active():
+        return False
+    _host(["systemctl", "disable", "--now", system.WG_UNIT], timeout=60)
+    return True
+
+
+def remove_host() -> list[str]:
+    """Служба WireGuard на хосте прочь (откат ниже 1.27.0, удаление панели): выключена и остановлена, файл службы и файлы
+    правил «до панели» — прочь. Ключ, порт, подсеть и клиенты — в папке (вернутся с 1.27.0, С17). Ошибка — исключение:
+    решает тот, кто зовёт. → что сделано, строками для установщика."""
+    if not host_present():
+        return []
+    _host(["systemctl", "disable", "--now", system.WG_UNIT], timeout=60)
+    try:
+        os.unlink(config.HOST_ROOT + system.WG_UNIT_PATH)
+    except FileNotFoundError:
+        pass
+    _host(["systemctl", "daemon-reload"], check=False, timeout=30)
+    hd = None
+    try:
+        hd = host_dir()
+    except Exception:  # noqa: BLE001
+        pass
+    if hd:
+        for p in hold_paths(hd):
+            try:
+                os.unlink(config.HOST_ROOT + p)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.warning("WireGuard server: %s: %s", p, e)
+    return [f"the WireGuard server on the host ({system.WG_UNIT}) is removed" + (f" (its keys and clients stay in {hd})"
+                                                                                 if hd else "")]

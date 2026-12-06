@@ -467,10 +467,20 @@ class HostTarget(Target):
     def __init__(self, iface: str):
         super().__init__("host", 1, iface, f"{config.HOST_AWG_DIR}/{iface}.conf", "host")
         self.exists = os.path.exists(self.host_path(self.conf_path))
+        # сервер WireGuard на хосте (1.27.0, этап 2.2, часть 3; Engine._sync_wg_input): wg — работающая служба (WgHostTarget)
+        # или None; wg_net — подсеть его клиентов из конфига на диске, пока WireGuard включён, — и пока служба ещё не
+        # запущена или перезапускается: правила панели смотрят awgw0 раньше, чем сервер на нём поднимется
+        self.wg: Target | None = None
+        self.wg_net: str | None = None
 
     @property
     def key(self) -> str:
         return f"host:{self.iface}"
+
+    @property
+    def unit(self) -> str:
+        """Служба systemd этого сервера: AmneziaWG — awg-quick@<интерфейс> (UNIT_TEXT)."""
+        return f"awg-quick@{self.iface}"
 
     def native(self, cmd, **kw):
         return run(["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--"] + cmd, **kw)
@@ -481,7 +491,7 @@ class HostTarget(Target):
         return self.native(["ip", "link", "show", self.iface], check=False).returncode == 0
 
     def restart(self) -> None:
-        unit = f"awg-quick@{self.iface}"
+        unit = self.unit
         if self.native(["systemctl", "cat", unit], check=False).returncode == 0:
             self.native(["systemctl", "restart", unit], timeout=60)
         else:
@@ -489,7 +499,7 @@ class HostTarget(Target):
             self.native(["awg-quick", "up", self.iface], timeout=60)
 
     def _unit(self) -> str | None:
-        unit = f"awg-quick@{self.iface}"
+        unit = self.unit
         return unit if self.native(["systemctl", "cat", unit], check=False).returncode == 0 else None
 
     def starting(self) -> bool:
@@ -512,6 +522,55 @@ class HostTarget(Target):
             self.native(["systemctl", "start", unit], timeout=60)
         else:
             self.native(["awg-quick", "up", self.iface], timeout=60)
+
+
+
+WG_UNIT = "awg-router-wg"                   # служба сервера WireGuard на хосте (wginput.unit_text)
+WG_UNIT_PATH = f"/etc/systemd/system/{WG_UNIT}.service"
+
+
+class WgHostTarget(HostTarget):
+    """Сервер обычного WireGuard на хосте (1.27.0, этап 2.2, часть 3): служба WG_UNIT, интерфейс config.WG_IFACE, конфиг —
+    в той же папке, что у входа WireGuard в режиме контейнера (<установка>/awg-server/wg): переход в режим хоста оставляет
+    тот же сервер — ключ, порт, подсеть, клиенты (их конфиги работают дальше). Служба — wginput.unit_text: правила панели
+    или её правила «до панели» — до сервера, без них он не запускается (WireGuard работает только с панелью). Сервер —
+    WireGuard ядра (wg-quick); где ядро его не умеет — awg-quick (модуль AmneziaWG или amneziawg-go без маскировки):
+    чем настраивать, панель узнаёт по виду интерфейса."""
+    proto = "wg"
+    sync_tmp = "/run/awgr-sync-wg.conf"     # свой: синхронизация двух серверов не пишет в один файл
+
+    def __init__(self, hd: str):
+        Target.__init__(self, "host", 1, config.WG_IFACE, f"{hd.rstrip('/')}/{config.WG_IFACE}.conf", "host")
+        self.exists = os.path.exists(self.host_path(self.conf_path))
+        self.wg, self.wg_net = None, None
+
+    @property
+    def unit(self) -> str:
+        return WG_UNIT
+
+    def host_path(self, p: str) -> str:
+        return config.HOST_ROOT + p                 # как wginput: его папка — путь на хосте
+
+    @property
+    def awg_bin(self) -> str:
+        if getattr(self, "_bin_ok", False):
+            return self._bin
+        p = self.native(["ip", "-d", "-j", "link", "show", self.iface], check=False)
+        kind = ""
+        try:
+            kind = ((json.loads(p.stdout or "[]") or [{}])[0].get("linkinfo") or {}).get("info_kind") or ""
+        except (ValueError, TypeError, AttributeError, IndexError):
+            pass
+        if not kind:
+            return "wg"                     # интерфейса ещё нет — не запоминать
+        self._bin, self._bin_ok = ("wg" if kind == "wireguard" else "awg"), True
+        return self._bin
+
+    def restart(self) -> None:
+        self.native(["systemctl", "restart", self.unit], timeout=60)
+
+    def psk_for_new_client(self) -> str:
+        return local_awg(["genpsk"])
 
 
 class RouterTarget(Target):
@@ -565,12 +624,31 @@ def input_nets(t) -> list[tuple[str, str]]:
 
 def server_of(t, proto: str = "awg"):
     """Сервер протокола: AmneziaWG — Target.server (у подделок тестов без него — сама цель: DEVELOPMENT.md, «Moving code»);
-    WireGuard — вход WireGuard маршрутизатора (этап 2.2), его нет — None (режим хоста — часть 3 этапа)."""
+    WireGuard — вход WireGuard маршрутизатора или служба WireGuard на хосте (этап 2.2), не работает — None."""
     if proto == "wg":
         w = getattr(t, "wg", None) if isinstance(t, Target) else None
         return w if isinstance(w, Target) else None
     s = t.server if isinstance(t, Target) else None
     return s if isinstance(s, Target) else t
+
+
+
+def client_ifaces(t) -> list[str]:
+    """Интерфейсы, с которых приходят клиенты, в сети правил цели: у маршрутизатора — его связь, у сервера на хосте — его
+    интерфейс и, пока WireGuard включён (подсеть его клиентов известна), интерфейс сервера WireGuard (этап 2.2, часть 3):
+    правила панели (nftgen), учёт, IPv6, входящие к DNS и посреднику — на оба."""
+    names = [t.iface]
+    if getattr(t, "kind", None) == "host" and isinstance(getattr(t, "wg_net", None), str) and config.WG_IFACE not in names:
+        names.append(config.WG_IFACE)
+    return names
+
+
+def closed_ifaces(t) -> list[str]:
+    """Интерфейс сервера WireGuard на хосте, пока он не клиентский (выключен, конфига нет): с него ничего не пересылается —
+    запущенный руками до следующего прохода сервер не пускает клиентов мимо правил (С7)."""
+    if getattr(t, "kind", None) == "host" and config.WG_IFACE not in client_ifaces(t):
+        return [config.WG_IFACE]
+    return []
 
 
 class WgTarget(ContainerTarget):
@@ -1500,10 +1578,14 @@ def _sha_file(p: str) -> str | None:
         return None
 
 
+HOST_PROGRAMS = ("awg", "awg-quick", "amneziawg-go", "wg", "wg-quick")
+
+
 def install_host_runtime(t: HostTarget) -> bool:
-    """Ставит на хост awg, awg-quick, amneziawg-go и unit systemd. True — что-то обновлено."""
+    """Ставит на хост awg, awg-quick, amneziawg-go, wg и wg-quick (сервер WireGuard на хосте, 1.27.0, этап 2.2; сборка
+    статическая — как awg) и unit systemd. True — что-то обновлено."""
     changed = False
-    for name in ("awg", "awg-quick", "amneziawg-go"):
+    for name in HOST_PROGRAMS:
         src = shutil.which(name)
         if not src:
             raise SysError(f"{name} is missing in the panel image")

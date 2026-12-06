@@ -28,10 +28,12 @@ if command -v docker >/dev/null; then
   done
 fi
 
-# сервер AmneziaWG на хосте
+# сервер AmneziaWG на хосте и сервер WireGuard на хосте (1.27.0, режим хоста)
+systemctl disable --now awg-router-wg 2>/dev/null || true
 systemctl disable --now awg-quick@awg0 2>/dev/null || true
-rm -f /etc/systemd/system/awg-quick@.service && systemctl daemon-reload 2>/dev/null || true
+rm -f /etc/systemd/system/awg-quick@.service /etc/systemd/system/awg-router-wg.service && systemctl daemon-reload 2>/dev/null || true
 ip link del awg0 2>/dev/null || true
+ip link del awgw0 2>/dev/null || true
 for l in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awgr[0-9]+' | cut -d@ -f1); do
   ip link del "$l" || true
 done
@@ -44,5 +46,5 @@ ip rule show 2>/dev/null | awk -F: '$1 >= 20000 && $1 < 21000 {print $1}' | whil
   ip rule del priority "$p" || true
 done
 rm -rf "$DIR" /etc/amnezia /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/bin/amneziawg-go \
-       /usr/local/bin/awg-router
+       /usr/local/bin/wg /usr/local/bin/wg-quick /usr/local/bin/awg-router
 echo "cleaned"
