@@ -677,6 +677,30 @@ def client_ifaces(t) -> list[str]:
     return names
 
 
+def client_groups(t) -> list[tuple[str, str, str]]:
+    """Клиенты цели по протоколам — как их отличить в правилах: [(протокол, "net" | "iface", подсеть или интерфейс)]. В
+    маршрутизаторе все клиенты приходят по связи, протокол — подсеть (input_nets); на хосте — интерфейс сервера. Для
+    того, что у каждого протокола своё (С10: «видят контейнеры Docker»). Протокол без клиентов сейчас (WireGuard выключен)
+    — не в списке."""
+    if getattr(t, "kind", None) == "router":
+        out = []
+        try:
+            net = t.client_net()
+        except Exception:  # noqa: BLE001
+            net = None
+        if net:
+            out.append(("awg", "net", net))
+        if getattr(t, "wg_net", None):
+            out.append(("wg", "net", t.wg_net))
+        return out
+    if not isinstance(getattr(t, "iface", None), str):
+        return []                       # цели нет (подделки тестов, демо до первого прохода)
+    out = [("awg", "iface", t.iface)]
+    if config.WG_IFACE in client_ifaces(t) and config.WG_IFACE != t.iface:
+        out.append(("wg", "iface", config.WG_IFACE))
+    return out
+
+
 def closed_ifaces(t) -> list[str]:
     """Интерфейс сервера WireGuard на хосте, пока он не клиентский (выключен, конфига нет): с него ничего не пересылается —
     запущенный руками до следующего прохода сервер не пускает клиентов мимо правил (С7)."""

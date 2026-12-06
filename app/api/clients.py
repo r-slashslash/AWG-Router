@@ -285,6 +285,8 @@ def add_user(req):
     proto = body.get("proto") or "awg"
     if proto not in ("awg", "wg"):
         bad("err.bad_value", field="proto")
+    if host and host not in engine.srv.host_choices(store.snapshot(), proto):
+        bad("err.bad_value", field="host")          # адрес другого протокола: у этого сервера его в выборе нет (С10)
     pk = user_errors(lambda: engine.srv.add_client(_client_name(body.get("name")), proto))
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
@@ -292,20 +294,23 @@ def add_user(req):
     return {"public_key": pk}
 
 
-def _client_host_value(value) -> str:
-    """Свой адрес сервера в конфиге клиента: пусто — как у всех, иначе один из host_choices (#37)."""
+def _client_host_value(value, proto: str | None = None) -> str:
+    """Свой адрес сервера в конфиге клиента: пусто — как у всех, иначе один из адресов его протокола (host_choices,
+    #37; у каждого протокола свои, С10). proto None — любого протокола (протокол ещё не проверен)."""
     if value is None or value == "":
         return ""
-    return checks.client_host(value, engine.srv.host_choices(store.snapshot()))
+    st = store.snapshot()
+    return checks.client_host(value, engine.srv.host_choices(st, proto) if proto else engine.srv.all_host_choices(st))
 
 
 @app.put("/api/hosts/{pk:path}")
 def put_client_host(req, pk):
     """host: "" — как у всех, иначе адрес из «Сервер → Дополнительные адреса» (или основной)."""
     _pk(pk)
-    if not any(c["public_key"] == pk for c in engine.clients):
+    c = next((c for c in engine.clients if c["public_key"] == pk), None)
+    if c is None:
         bad("err.not_found", 404)
-    host = _client_host_value(req.json().get("host"))
+    host = _client_host_value(req.json().get("host"), c.get("proto") or "awg")
 
     def fn(st):
         m = st.setdefault("chost", {})

@@ -6,7 +6,7 @@
 адрес перед ним; снятая — снова основной адрес."""
 from __future__ import annotations
 
-from .. import checks, srcaddr
+from .. import checks, protos, srcaddr
 from ..checks import bad
 from ..i18n import Msg
 from ..panel import app, engine, store
@@ -72,15 +72,22 @@ def put_addr_in(req):
         bad("err.bad_value")
     st0 = store.snapshot()
     host = str(body.get("host") or "")
-    main = engine.srv.client_host(st0)
-    if host != main and host not in engine.srv.host_choices(st0):
+    # у каждого протокола свой входящий адрес и свои дополнительные (С10): основной и выбор — по протоколу клиента
+    mains = {p: engine.srv.client_host(st0, None, p) for p in protos.PROTOS}
+    choices = {p: engine.srv.host_choices(st0, p) for p in protos.PROTOS}
+    if not any(host == mains[p] or host in choices[p] for p in protos.PROTOS):
         bad("srv.bad_client_host")
-    known = {c["public_key"]: c.get("name") or c["public_key"][:8] for c in engine.clients}
+    known = {c["public_key"]: (c.get("name") or c["public_key"][:8], c.get("proto") or "awg") for c in engine.clients}
+    for pk in pks:
+        p = known.get(pk, (None, "awg"))[1]
+        if pk in known and host != mains.get(p) and host not in choices.get(p, ()):
+            bad("srv.bad_client_host")          # адрес другого протокола: у сервера этого клиента его нет
 
     def fn(st):
         m = st.setdefault("chost", {})
         moved = []
-        for pk, name in known.items():
+        for pk, (name, p) in known.items():
+            main = mains.get(p) or mains["awg"]
             before = m.get(pk) or main
             if pk in pks:
                 if host == main:

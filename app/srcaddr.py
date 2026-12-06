@@ -20,7 +20,7 @@ import functools
 import ipaddress
 import re
 
-from . import config
+from . import config, protos
 from .i18n import Msg
 
 DIRECT = "direct"
@@ -63,15 +63,29 @@ def is_direct(v) -> bool:
     return v == DIRECT or (isinstance(v, str) and v.startswith(PFX))
 
 
-def out_hosts(st: dict) -> list[str]:
-    v = (st.get("settings") or {}).get("out_hosts")
+def out_hosts_of(st: dict, proto: str) -> list[str]:
+    """«Дополнительные исходящие адреса» одного протокола (1.27.0, С10: свой список у каждого)."""
+    v = protos.get(st, proto, "out_hosts")
     return [a for a in v if ipv4(a) == a] if isinstance(v, list) else []
 
 
-def main(st: dict) -> str:
-    """Основной исходящий адрес: "" — адрес системы, иначе IPv4 из out_hosts."""
-    m = (st.get("settings") or {}).get("out_main") or ""
-    return m if m in out_hosts(st) else ""
+def out_hosts(st: dict) -> list[str]:
+    """Исходящие адреса машины — из списков всех протоколов (С10: в систему панель ставит адреса обоих списков; адрес
+    остаётся, пока он есть хоть в одном). Их и выбирают в правилах, у выходов и бота: правило «для обоих» может выбрать
+    любой адрес машины. Порядок — AmneziaWG, потом остальные."""
+    out = []
+    for p in protos.PROTOS:
+        for a in out_hosts_of(st, p):
+            if a not in out:
+                out.append(a)
+    return out[:OUT_HOSTS_MAX]
+
+
+def main(st: dict, proto: str = "awg") -> str:
+    """Основной исходящий адрес протокола: "" — адрес системы, иначе IPv4 из его списка. Что значит «Напрямую» в
+    правилах — основной AmneziaWG: политики по протоколам (и «Напрямую» клиентов WireGuard с его основным) — этап 3.1."""
+    m = protos.get(st, proto, "out_main") or ""
+    return m if m in out_hosts_of(st, proto) else ""
 
 
 # ------------------------------------------------------------------ где стоит выход
@@ -154,9 +168,11 @@ def normalize(st: dict, moved: list | None = None) -> bool:
     known = set(out_hosts(st))
     s = st.setdefault("settings", {})
     changed = False
-    if "out_main" in s and (not s["out_main"] or s["out_main"] not in known):
-        s.pop("out_main")
-        changed = True
+    for p in protos.PROTOS:             # основной — из списка своего протокола
+        sec = protos.section(st, p)
+        if "out_main" in sec and (not sec["out_main"] or sec["out_main"] not in out_hosts_of(st, p)):
+            protos.edit(st, p).pop("out_main")
+            changed = True
     for o, f, label in slots(st):
         v, a = split(o.get(f))
         if a is None:

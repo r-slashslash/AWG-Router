@@ -998,7 +998,8 @@ class DockerNetsTest(unittest.TestCase):
         with open(os.path.join(ROOT, "app", "users.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertIn('"docker_visible": bool(s.get("docker_visible"))', src)
-        self.assertIn('for k in ("panel_dns", "dom_filter", "docker_visible"):', src)
+        # 1.27.0: галочка — у каждого протокола, одной проверкой полей протокола (users._section_patch, С10)
+        self.assertIn('for k in ("panel_dns", "docker_visible", "client_to_client"):', src)
 
 
 # ------------------------------------------------- Л6.03 «Найти» Chat ID по коду подтверждения

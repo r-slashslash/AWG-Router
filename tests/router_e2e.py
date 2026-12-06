@@ -361,11 +361,11 @@ def engine():
     return e
 
 
-def router_rules(t, gp, cps=None, alive=True, dns_to=None, sniff=None, quic=False, labels=False):
+def router_rules(t, gp, cps=None, alive=True, dns_to=None, sniff=None, quic=False, labels=False, docker=None):
     """Правила панели в маршрутизаторе, как их ставит build_ruleset (link= из Engine.link_info), и ip rule выхода."""
     link = Engine.link_info(t)
     nft("rtr", nftgen.generate(t.iface, LISTS, UPS if alive else [], gp, cps or {}, sniff, labels=labels,
-                               dns_to=dns_to, quic=quic, link=link))
+                               dns_to=dns_to, quic=quic, link=link, docker=docker))
     table = config.TABLE_BASE + 1
     if f"fwmark {hex(nftgen.mark_for(1))}" not in sh("rtr", "ip", "rule", "show").stdout:
         sh("rtr", "ip", "rule", "add", "fwmark", hex(nftgen.mark_for(1)), "table", str(table),
@@ -731,6 +731,20 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
     wexpect("WireGuard: маршрутизатор различает клиентов (.3 — напрямую)", "foreign", "DIRECT from 172.20.0.2",
             src="10.8.2.3")
     expect("и клиент AmneziaWG — по-прежнему через выход", "foreign", "UP1")
+    # «Клиенты видят контейнеры Docker» — у каждого протокола своя галочка (этап 2.3, С10): в маршрутизаторе закрыто
+    # только подсети протокола без неё. «Сеть Docker» здесь — сеть сайта RU (дорогу к ней тест видит строкой выше)
+    dock = {"nets": LISTS["ru"], "dns": []}
+    router_rules(t, gp, docker={**dock, "open": False, "closed": [("net", WG_SUBNET)]})
+    wexpect("сети Docker закрыты только WireGuard: его клиент — отказ", "russian", "FAIL")
+    expect("…а клиент AmneziaWG (галочка у AmneziaWG) — доходит", "russian", "DIRECT")
+    router_rules(t, gp, docker={**dock, "open": False, "closed": [("net", "10.8.1.0/24")]})
+    expect("закрыты только AmneziaWG: его клиент — отказ", "russian", "FAIL")
+    wexpect("…а клиент WireGuard — доходит", "russian", "DIRECT")
+    router_rules(t, gp, docker={**dock, "open": False})
+    wexpect("закрыты всем (как до 1.27.0): WireGuard — отказ", "russian", "FAIL")
+    expect("закрыты всем: AmneziaWG — отказ", "russian", "FAIL")
+    router_rules(t, gp)
+    no_leak("WireGuard: сети Docker по протоколам")
     router_rules(t, {"rules": [], "default": "block"})
     wexpect("WireGuard: «Блокировать»", "foreign", "FAIL")
     router_rules(t, gp)

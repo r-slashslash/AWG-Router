@@ -28,7 +28,8 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "err.h3_unsupported": "fallback_dns",
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
                  "srv.port_dns": "port", "srv.port_busy": "port", "srv.bad_subnet": "address",
-                 "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address"}
+                 "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address",
+                 "srv.subnet_proto": "address", "srv.subnet_link": "address", "srv.subnet_failed": "address"}
 PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
                 "srv.int_max")
 
@@ -77,9 +78,11 @@ def get_server(req):
     return user_errors(engine.srv.server_view)
 
 
-# поля сервера WireGuard (этап 2.2: через API; на «Сервере» — этап 2.3): ошибка у своего поля, не у поля AmneziaWG
-WG_FIELDS = {"srv.bad_port": "wg.port", "srv.port_dns": "wg.port", "srv.port_busy": "wg.port",
-             "srv.port_failed": "wg.port"}
+def proto_field(proto: str, m) -> str:
+    """Поле ошибки в блоке протокола (`wg.port`, `wg.client_dns`): у каждого протокола свои поля на «Сервере» (С10),
+    ошибка — у своего, не у поля AmneziaWG. Неизвестное — сам блок."""
+    f = server_field(m) if isinstance(m, Msg) and m.key not in PARAM_ERRORS else None
+    return f"{proto}.{f}" if f else proto
 
 
 @app.put("/api/server")
@@ -88,10 +91,19 @@ def put_server(req):
     names = tls.names()
     wg = None
     if isinstance(body, dict) and "wg" in body:
+        sub = body["wg"]
+        if isinstance(sub, dict) and "confirm" in body:
+            sub = {**sub, "confirm": body["confirm"]}     # вопрос до сохранения — и о полях WireGuard
         try:
-            wg = engine.srv.update_wg(body["wg"])
+            wg = engine.srv.update_wg(sub)
         except (UserError, MsgError) as e:
-            bad(e.msg, field=WG_FIELDS.get(getattr(e.msg, "key", None), "wg"))
+            bad(e.msg, field=proto_field("wg", e.msg))
+        if "confirm" in wg:
+            return wg                  # браузер спросит и пришлёт снова; ничего не сохранено
+        sub = body["wg"] if isinstance(body["wg"], dict) else {}
+        if "out_hosts" in sub or "extra_hosts" in sub or "client_host" in sub:
+            st = store.snapshot()
+            engine.addrs_wake(retry=[*srcaddr.out_hosts(st), *engine.inbound_ips(st)])
         body = {k: v for k, v in body.items() if k != "wg"}
         if not set(body) - {"confirm"}:
             return wg                  # только WireGuard: настройки AmneziaWG не трогать

@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from .. import balance, config, nftgen, shaping, srcaddr, system
+from .. import balance, config, nftgen, protos, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from .common import RUN_DIR, log
@@ -470,18 +470,8 @@ class RoutesMixin:
         """«Клиенты видят друг друга» (проверка Ф, Ф1-04): у новых установок — нет (DEFAULT_STATE), у тех, кто обновился
         (поля нет) — да, как было до 1.27.0. У WireGuard — своя настройка (`settings.wg.client_to_client`): сервер новый,
         видеть друг друга его клиентам раньше было нечем — по умолчанию нет (этап 2.2). Между клиентами AmneziaWG и
-        WireGuard — никогда (разные входы). Галочка в панели — этап 2.3."""
-        from .. import users
-        s = st.get("settings") or {}
-        if proto == "wg":
-            try:
-                return users.check_flag((s.get("wg") or {}).get("client_to_client", False))
-            except Exception:  # noqa: BLE001 — испорченное значение: как новая
-                return False
-        try:
-            return users.check_flag(s.get("client_to_client", True))
-        except Exception:  # noqa: BLE001 — испорченное значение: как было до 1.27.0
-            return True
+        WireGuard — никогда (разные входы). Галочка у каждого протокола — `PUT /api/server` (этап 2.3, protos.c2c)."""
+        return protos.c2c(st, proto)
 
     @staticmethod
     def own_nets(t: system.Target) -> list[str]:
@@ -506,8 +496,8 @@ class RoutesMixin:
 
     def docker_block(self, t: system.Target, st: dict) -> dict | None:
         """Сети Docker этого сервера для nftgen (Л1.08): закрыты клиентам, а с галочкой «Клиенты видят контейнеры Docker
-        этого сервера» (settings.docker_visible) — open, открыты; и так и так перенаправленное Docker в свой контейнер
-        идёт к нему, а не в выход (У6). None — сетей нет. Список — у самого Docker (раз в DOCKER_NETS_EVERY; не ответил —
+        этого сервера» (settings.docker_visible; с 1.27.0 — у каждого протокола своя, С10) — open, открыты; и так и так
+        перенаправленное Docker в свой контейнер идёт к нему, а не в выход (У6). None — сетей нет. Список — у самого Docker (раз в DOCKER_NETS_EVERY; не ответил —
         прежний), без сетей, пересекающихся с сетью клиентов VPN."""
         if config.DRY_RUN:
             return None
@@ -526,7 +516,17 @@ class RoutesMixin:
         except (ValueError, TypeError, OSError):
             own = []
         nets = [n for n in got[1] if not any(ipaddress.ip_network(n).overlaps(o) for o in own)]
-        return {"nets": nets, "dns": got[2], "open": bool(st["settings"].get("docker_visible"))} if nets else None
+        if not nets:
+            return None
+        # галочка у каждого протокола (С10): у всех клиентов одно — как до 1.27.0 (тот же текст правил), иначе закрыто
+        # только клиентам протоколов без неё — по подсети (маршрутизатор) или интерфейсу сервера (хост)
+        opened = {p: bool(protos.get(st, p, "docker_visible")) for p in protos.PROTOS}
+        groups = system.client_groups(t)
+        vals = {opened.get(p, False) for p, _, _ in groups} or {opened["awg"]}
+        if len(vals) == 1:
+            return {"nets": nets, "dns": got[2], "open": vals.pop()}
+        return {"nets": nets, "dns": got[2], "open": False,
+                "closed": [(kind, v) for p, kind, v in groups if not opened.get(p, False)]}
 
     def docker_started(self) -> None:
         """Запустился контейнер (событие Docker): новая служба со своей сетью или перезапуск AmneziaDNS. Список сетей —

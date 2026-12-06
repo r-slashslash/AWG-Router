@@ -575,11 +575,13 @@ class PortChangeTest(unittest.TestCase):
             self.sm.update_wg({"on": "maybe"})
 
     def test_demo_has_no_wireguard(self):
-        # режим хоста — с сервером WireGuard с этапа 2.2, части 3 (test_v127_wg3); демо его не показывает (этапы 3.2, 5.1)
+        # режим хоста — с сервером WireGuard с этапа 2.2, части 3 (test_v127_wg3); демо его не показывает (этапы 3.2, 5.1):
+        # порт — ошибка; поля протокола (этап 2.3) пишутся и в демо — вкладка «Сервер» в браузере
         self.e.target = mock.Mock(kind="demo", exists=True)
         with self.assertRaises(users.UserError) as c:
-            self.sm.update_wg({"on": False})
+            self.sm.update_wg({"port": 7000})
         self.assertEqual(c.exception.msg.key, "srv.no_wg")
+        self.assertEqual(self.syncs, [])
 
 
 class AwgPortTest(unittest.TestCase):
@@ -631,7 +633,7 @@ class ApiTest(unittest.TestCase):
     def test_only_wg(self):
         res, uw, us, err = self.call({"wg": {"on": False}, "confirm": True})
         self.assertIsNone(err)
-        uw.assert_called_once_with({"on": False})
+        uw.assert_called_once_with({"on": False, "confirm": True})     # вопрос до сохранения — и о полях WireGuard
         us.assert_not_called()
         self.assertEqual(res["wg"], {"on": False})
 

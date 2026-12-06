@@ -173,10 +173,11 @@ def udp_ports_in_use(paths=("/proc/net/udp", "/proc/net/udp6")) -> set[int]:
 
 
 def port_problem(port, current: int | None = None, used: set[int] | None = None, others=()) -> Msg | None:
-    """Порт, вписанный для сервера WireGuard (С9, Р6): число 1–65535, не порт DNS (system.AWG_RESERVED; STUN 3478 из
-    AWG_AVOID обходит только случайный выбор порта — вписать его можно, как и у AmneziaWG; закрывать ли — этап 2.3, проверка
-    Ц, Ц1-04), не порт сервера другого протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний
-    current — не «занят»). → сообщение для ошибки у поля или None. Одна проверка: её же возьмёт этап 2.3 для полей «Сервера»."""
+    """Порт, вписанный для сервера протокола (С9, Р6): число 1–65535, не порт DNS (system.AWG_RESERVED; STUN 3478 из
+    AWG_AVOID обходит только случайный выбор порта — вписать его можно, проверка Ц, Ц1-04), не порт сервера другого
+    протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний current — не
+    «занят»). → сообщение для ошибки у поля или None. Одна проверка на все протоколы (этап 2.3): её зовут и смена порта
+    WireGuard, и смена порта AmneziaWG (users.update_server)."""
     if isinstance(port, bool) or not (isinstance(port, int) or (isinstance(port, str) and port.strip().isascii()
                                                                 and port.strip().isdigit())):
         return Msg("srv.bad_port")
@@ -193,14 +194,29 @@ def port_problem(port, current: int | None = None, used: set[int] | None = None,
     return None
 
 
-def set_port(hd: str, port: int) -> str:
-    """Новый порт — в конфиг сервера WireGuard на диске (ключ, подсеть и клиенты те же). → прежний текст конфига (вернуть,
-    если вход на новом порту не поднялся)."""
+def set_server(hd: str, port: int | None = None, net: str | None = None, host_mode: bool = False) -> str:
+    """Новый порт (С9) и/или подсеть (С8, только пока клиентов нет) — в конфиг сервера WireGuard на диске (ключ тот же).
+    Адрес сервера в новой подсети — в том же виде, что был (первый адрес — как создаёт панель); в режиме хоста — NAT в
+    PostUp на новую подсеть (стандартный панели). Файлы стража входа с прежней подсетью — прочь: новый контейнер получит
+    стража новой подсети до запуска (ensure). → прежний текст конфига (вернуть, если сервер не поднялся)."""
     path = _panel(hd, f"{config.WG_IFACE}.conf")
     with open(path) as f:
         old = f.read()
     sc = awgserver.parse(old)
-    sc.set("ListenPort", str(int(port)))
+    if port:
+        sc.set("ListenPort", str(int(port)))
+    if net:
+        n = ipaddress.ip_network(net, strict=False)
+        cur = sc.network
+        sc.set("Address", str(n) if cur is not None and cur.ip == cur.network.network_address
+               else f"{next(n.hosts())}/{n.prefixlen}")
+        if host_mode:
+            awgserver.safe_hooks(sc, host_mode=True)
+        for g in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
+            try:
+                os.unlink(_panel(hd, g.format(iface=config.WG_IFACE)))
+            except FileNotFoundError:
+                pass
     _write(path, sc.render(), 0o600)
     return old
 

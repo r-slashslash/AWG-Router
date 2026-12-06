@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from .. import awgserver, config, hostnet, kernelmod, nftgen, routernet, selfupdate, system
+from .. import awgserver, config, hostnet, kernelmod, nftgen, protos, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
@@ -528,12 +528,7 @@ class ServerMixin:
         """Выключатель WireGuard (`settings.wg.on`, С7): нет записи — включён (новые и обновившиеся, решение владельца
         2026-12-04); непонятное значение — тоже включён (как у «Клиенты видят друг друга»: ошибка не должна молча
         закрывать VPN)."""
-        from .. import users
-        wg = (st.get("settings") or {}).get("wg") or {}
-        try:
-            return users.check_flag(wg.get("on", True))
-        except Exception:  # noqa: BLE001
-            return True
+        return protos.is_on(st, "wg")
 
     def _watch_wg(self, srv: system.Target) -> bool:
         """«Интерфейс пропал» у входа WireGuard — как у сервера AmneziaWG (_watch_server): контейнер работает, а awgw0 нет
@@ -581,7 +576,8 @@ class ServerMixin:
             except Exception:  # noqa: BLE001
                 continue
         s = st.get("settings") or {}
-        for a in [*srcaddr.out_hosts(st), *(s.get("extra_hosts") or []), s.get("client_host"), s.get("public_host")]:
+        own = [x for p in protos.PROTOS for x in (*(protos.get(st, p, "extra_hosts") or []), protos.get(st, p, "client_host"))]
+        for a in [*srcaddr.out_hosts(st), *own, s.get("public_host")]:
             ip = srcaddr.ipv4(a) if isinstance(a, str) else None
             if ip:
                 busy.append(f"{ip}/32")

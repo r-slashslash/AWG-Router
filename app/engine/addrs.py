@@ -29,7 +29,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import awgconf, config, nftgen, srcaddr, system
+from .. import awgconf, config, nftgen, protos, srcaddr, system
 from ..i18n import Msg
 from .common import APP_DIR, log
 
@@ -204,12 +204,13 @@ class AddrsMixin:
         конфигах — только если он оттуда же: иначе это адрес сервера (адрес системы, внешний адрес облака) или прежний
         IP, и добавлять его в систему нельзя — в облаках с внешним адресом снаружи (AWS, Oracle, Yandex Cloud) панель
         ставила его на интерфейс при каждом запуске и писала «не работает» (проверка 1.25.0, А2)."""
-        s = st.get("settings") or {}
         out = []
-        for h in s.get("extra_hosts") or []:
-            a = srcaddr.ipv4(h) if isinstance(h, str) else None
-            if a and a == h and srcaddr.usable(a) and a not in out:
-                out.append(a)
+        # у каждого протокола свои дополнительные входящие (1.27.0, С10); в систему — адреса всех списков
+        for p in protos.PROTOS:
+            for h in protos.get(st, p, "extra_hosts") or []:
+                a = srcaddr.ipv4(h) if isinstance(h, str) else None
+                if a and a == h and srcaddr.usable(a) and a not in out:
+                    out.append(a)
         return out
 
     def addr_rt(self) -> dict[str, dict]:

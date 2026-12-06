@@ -163,6 +163,10 @@ class SplitHostsTest(unittest.TestCase):
 
     def test_own_client_host_kept(self):
         st = state(public_host="203.0.113.5", client_host="198.51.100.20")
+        # 1.27.0: у WireGuard свой входящий адрес (С10) — пустой берёт адрес клиентов AmneziaWG, а не адрес панели
+        self.assertTrue(Store.split_hosts(st))
+        self.assertEqual(st["settings"]["client_host"], "198.51.100.20")
+        self.assertEqual(st["settings"]["wg"]["client_host"], "198.51.100.20")
         self.assertFalse(Store.split_hosts(st))
         st2 = state(public_host="203.0.113.5")
         Store.split_hosts(st2)

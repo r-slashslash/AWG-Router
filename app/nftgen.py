@@ -253,24 +253,48 @@ def _sticky_chain(name: str, num: int, alive: list[int], no_quic: bool = False, 
             f"{qpass}\t\tmeta mark set {m:#x} ct mark set {m:#x} accept\n\t}}")
 
 
-def _docker_lines(wg_iface, nets: list[str], dns) -> list[str]:
+def _docker_who(wg_iface, docker: dict | None) -> list[tuple[str, str]] | None:
+    """Кому закрыты сети Docker (Л1.08; с 1.27.0 — галочка у каждого протокола, С10): None — никому (у всех галочка
+    «видят»); иначе пары условий «эти клиенты» — для c_forward (с интерфейсом) и для c_prerouting (интерфейс клиентов там
+    уже проверен): у всех одно (один протокол или у всех одинаково) — интерфейс клиентов, текст правил как до 1.27.0;
+    у закрытых протоколов — интерфейс их сервера ("iface", "awgw0" — режим хоста) или подсеть их клиентов ("net",
+    "10.8.2.0/24" — маршрутизатор: все клиенты приходят по связи)."""
+    if not (docker or {}).get("nets"):
+        return None
+    closed = docker.get("closed")
+    if closed is None:
+        return None if docker.get("open") else [(f"iifname {ifm(wg_iface)} ", "")]
+    out = []
+    for kind, v in closed:
+        if kind == "iface":
+            out.append((f'iifname "{v}" ', f'iifname "{v}" '))
+        elif kind == "net":
+            out.append((f"iifname {ifm(wg_iface)} ip saddr {v} ", f"ip saddr {v} "))
+    return out or None
+
+
+def _docker_lines(who: list[tuple[str, str]] | None, dns) -> list[str]:
     """Клиентам VPN закрыты сети Docker этого сервера (Л1.08): «закрытые» службы контейнеров (порт не опубликован —
     из интернета их не видно) были открыты любому клиенту по внутреннему адресу контейнера. Опубликованные порты
     (Docker подменил адрес назначения — ct status dnat) и DNS приложения AmneziaVPN (AmneziaDNS, порт 53: его
-    вписывает клиентам приложение) — как раньше. Строки отказа — раньше любых решений c_forward."""
-    if not nets:
+    вписывает клиентам приложение) — как раньше. Строки отказа — раньше любых решений c_forward. who — кому закрыты
+    (_docker_who)."""
+    if not who:
         return []
     # признак «Docker перенаправил» — бит: `ct status != dnat` nft сравнивает со всем полем (там и CONFIRMED, и
     # DST_NAT_DONE), условие истинно всегда — опубликованные порты на хосте были закрыты клиентам (Т3)
     rej = "ct status & dnat == 0 reject with icmp type admin-prohibited"
-    w = ifm(wg_iface)
     dns = sorted(set(dns))
-    if not dns:
-        return [f'\t\tiifname {w} ip daddr @dock4 {rej}']
     ds = ", ".join(dns)
-    return [f'\t\tiifname {w} ip daddr @dock4 ip daddr != {{ {ds} }} {rej}',
-            f'\t\tiifname {w} ip daddr {{ {ds} }} meta l4proto != {{ tcp, udp }} {rej}',
-            f'\t\tiifname {w} ip daddr {{ {ds} }} th dport != 53 {rej}']
+    out = []
+    for m, _ in who:
+        if not dns:
+            out.append(f'\t\t{m}ip daddr @dock4 {rej}')
+            continue
+        out += [f'\t\t{m}ip daddr @dock4 ip daddr != {{ {ds} }} {rej}',
+                f'\t\t{m}ip daddr {{ {ds} }} meta l4proto != {{ tcp, udp }} {rej}',
+                f'\t\t{m}ip daddr {{ {ds} }} th dport != 53 {rej}']
+    return out
 
 
 def link_chains(wg_iface: str, link: dict) -> list[str]:
@@ -630,7 +654,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     out = [f"table ip {T}", f"delete table ip {T}", f"table ip {T} {{"]
     out.append(_set_block("local4", LOCAL_NETS))
     nets = sorted(set((docker or {}).get("nets") or ()))
-    dock = [] if (docker or {}).get("open") else nets         # закрытые клиентам (без галочки)
+    dock_who = _docker_who(wg_iface, docker)              # кому закрыты (без галочки «видят контейнеры»)
     if nets:
         out.append(_set_block("dock4", nets))
     for lid in sorted(available):
@@ -659,7 +683,9 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     # закрытое клиентам (служебные адреса облака, сети Docker сервера) — без политики: такие пакеты идут прямо в
     # c_forward к своему отказу. Политика с правилами по доменам перенаправила бы TCP 80/443 в посредника на самом
     # сервере, а его соединение c_forward не видит — посредник доставал служебный адрес Azure от имени сервера (Т1)
-    closed = f"\t\tip daddr {{ {', '.join(CLOUD_ADDRS)} }} return\n" + ("\t\tip daddr @dock4 return\n" if dock else "")
+    # закрытое клиентам протокола — тех, у кого сети Docker закрыты (у всех — строкой как до 1.27.0)
+    dock_ret = "".join(f"\t\t{pre}ip daddr @dock4 return\n" for _, pre in dock_who or ())
+    closed = f"\t\tip daddr {{ {', '.join(CLOUD_ADDRS)} }} return\n" + dock_ret
     bits = config.QUIC_SLOT_MASK | config.RULE_LIM_MASK
     qlab = (f"\t\tudp dport 443 meta mark & {bits:#x} != 0x0 jump q_lab\n") if quic else ""
     quic_line = qlab + (f"\t\tudp dport 443 meta mark {config.QUIC_PASS_MARK:#x} "
@@ -744,7 +770,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # переходит на обычный DNS (порт 53), который перехватывает c_dns
         *((f'\t\tiifname {w} tcp dport 853 reject with tcp reset',
            f'\t\tiifname {w} udp dport 853 reject') if dns_to else ()),
-        *_docker_lines(wg_iface, dock, (docker or {}).get("dns") or ()),
+        *_docker_lines(dock_who, (docker or {}).get("dns") or ()),
         # пакет с меткой перенаправления в посредника пересылается — значит, перенаправлен не был (П2): никуда
         f'\t\tiifname {w} meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
         f"\t\tmeta mark {config.MARK_BLOCK:#x} reject with icmp type admin-prohibited",

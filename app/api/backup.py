@@ -12,7 +12,7 @@ import re
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, srcaddr,
+from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, protos, srcaddr,
                 system, users, wginput)
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
@@ -147,13 +147,21 @@ def restore_state(st: dict, new: dict) -> list:
     сервера из копии никогда не добавляются в его систему (новый сервер назвался бы чужим адресом): правила, клиенты и
     выходы с адресом, которого здесь нет, переходят на основной. → эти места (для сообщения)."""
     own = {k: st["settings"].get(k) for k in OWN_SETTINGS}
+    # у остальных протоколов адреса машины — тоже свои (С10): входящие и исходящие этого сервера, не из копии
+    own_p = {p: {k: protos.get(st, p, k) for k in protos.OWN} for p in protos.PROTOS if p != "awg"}
     st.clear()
     st.update(new)
     for k, v in own.items():
         st["settings"].pop(k, None)
         if v:
             st["settings"][k] = v
-    ok = set(engine.srv.host_choices(st))
+    for p, vals in own_p.items():
+        sec = protos.edit(st, p)
+        for k, v in vals.items():
+            sec.pop(k, None)
+            if v:
+                sec[k] = v
+    ok = set(engine.srv.all_host_choices(st))
     st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in ok}
     moved: list = []
     srcaddr.normalize(st, moved)
@@ -334,11 +342,11 @@ def _clean_backup_state(new: dict) -> dict:
     # «Клиенты видят друг друга» (1.27.0, проверка Ф, Ф1-04): копия до 1.27.0 этого поля не знает — там видели
     v = soft(lambda: users.check_flag(s.get("client_to_client", True)), None)
     out["client_to_client"] = True if v is None else v
-    # выключатель сервера WireGuard (1.27.0, этап 2.2, С7): выключенный в копии — выключен и после восстановления; нет поля
-    # или неверное — включён (как у новых и обновившихся). Остальные его настройки — этап 2.3
-    w = s.get("wg") if isinstance(s.get("wg"), dict) else {}
-    if (v := soft(lambda: users.check_flag(w["on"]), None) if "on" in w else None) is not None:
-        out["wg"] = {"on": v}
+    # настройки остальных протоколов (1.27.0, этап 2.3, С16): свой блок settings.<протокол> — те же проверки, что у полей
+    # AmneziaWG (и у API: _clean_proto); адреса машины — этого сервера, не из копии (restore_state)
+    for p in protos.PROTOS:
+        if p != "awg" and (sec := _clean_proto(s.get(p), p, f"settings.{p}")):
+            out[p] = sec
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):
         out["panel_dns_enc"] = v
     if out.get("panel_dns") and "panel_dns_enc" not in out:
@@ -362,7 +370,38 @@ def _clean_backup_state(new: dict) -> dict:
     Store.drop_auto_comments_once(st, new)    # копия до 1.21.0: правила из окна выхода с его именем
     Store.client_bot_once(st, new)            # копия до 1.22.0: бот только для уведомлений — без приглашений
     Store.bot_switch_once(st, new)            # копия до 1.23.0: бот без уведомлений, но с управлением — включён
+    Store.wg_settings_once(st, new)           # копия до 1.27.0: WireGuard — копия настроек AmneziaWG из копии (С16)
     return st
+
+
+def _clean_proto(w, proto: str, path: str) -> dict:
+    """Блок настроек протокола из копии (settings.wg) → проверенный: те же проверки, что у AmneziaWG и у API (users.check_*,
+    checks.shaping_limits). Выключатель (С7): выключенный в копии — выключен и после восстановления; нет поля или неверное
+    — включён (как у новых и обновившихся). Галочки и DNS копии прощались всегда — неверное как нет; MTU, keepalive и
+    ограничение скорости — отказ с именем поля, как у AmneziaWG."""
+    at, soft = checks.backup_field, checks.forgive
+    if not isinstance(w, dict):
+        return {}                     # нет блока или он не того вида — умолчания (так прощал копии этап 2.2)
+    out = {}
+    if (v := soft(lambda: users.check_flag(w["on"]), None) if "on" in w else None) is not None:
+        out[protos.switch_key(proto)] = v
+    if w.get("client_dns") is not None:
+        out["client_dns"] = at(f"{path}.client_dns", lambda: users.check_client_dns(w["client_dns"]))
+    for k in ("panel_dns", "docker_visible", "client_to_client"):
+        if (v := soft(lambda: users.check_flag(w.get(k)), None)) is not None:
+            out[k] = v
+    if v := soft(lambda: users.check_dns_enc(w.get("panel_dns_enc")), None):
+        out["panel_dns_enc"] = v
+    if out.get("panel_dns") and "panel_dns_enc" not in out:
+        out["panel_dns_enc"] = users.dns_encrypt({})          # DoH — с ним 1.27.0 и включает DNS на сервере
+    if w.get("client_mtu") not in (None, ""):
+        out["client_mtu"] = at(f"{path}.client_mtu", lambda: users.check_mtu(w["client_mtu"]))
+    if w.get("client_keepalive") not in (None, "") and \
+            (v := at(f"{path}.client_keepalive", lambda: users.check_keepalive(w["client_keepalive"], ranges=False))):
+        out["client_keepalive"] = v
+    if w.get("shaping") is not None and (v := at(f"{path}.shaping", lambda: checks.shaping_limits(w["shaping"]))):
+        out["shaping"] = v
+    return out
 
 
 def clean_server_files(srv: dict, kind: str) -> tuple[awgserver.ServerConf, dict[str, str]]:

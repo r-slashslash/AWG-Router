@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import ipaddress
 import logging
@@ -14,7 +15,7 @@ import secrets
 import subprocess
 import time
 
-from . import awgserver, config, cps, dnsaddr, dohttp, hostnet, srcaddr, system
+from . import awgserver, config, cps, dnsaddr, dohttp, hostnet, protos, srcaddr, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError
 
@@ -96,9 +97,9 @@ def server_of(t, proto: str = "awg"):
     return system.server_of(t, proto)
 
 
-WG_MTU = 1420                   # Р5: клиентам WireGuard (своя настройка на «Сервере» — этап 2.3)
-WG_KEEPALIVE = "25"
-PROTOS = ("awg", "wg")
+WG_MTU = protos.DEFAULT_MTU["wg"]               # Р5: клиентам WireGuard по умолчанию (своё поле — settings.wg.client_mtu)
+WG_KEEPALIVE = protos.DEFAULT_KEEPALIVE["wg"]
+PROTOS = protos.PROTOS
 
 
 def check_flag(v) -> bool:
@@ -175,10 +176,11 @@ def check_mtu(v) -> int:
     return mtu
 
 
-def check_keepalive(v) -> str:
-    """PersistentKeepalive клиентов: секунды или диапазон «15-25» (панель выбирает число в нём); "" — сама."""
+def check_keepalive(v, ranges: bool = True) -> str:
+    """PersistentKeepalive клиентов: секунды или диапазон «15-25» (панель выбирает число в нём); "" — сама. У обычного
+    WireGuard (ranges=False, Р5) — только одно число: диапазон «25-35» — придумка AmneziaWG."""
     ka = str(v if v is not None else "").strip()
-    m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?", ka) if ka else None
+    m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?" if ranges else r"([0-9]{1,5})()", ka) if ka else None
     # предел WireGuard — 65535 с; «35-25» (от большего к меньшему) — тоже ошибка, а не конфиг, который телефон не примет
     if ka and (not m or int(m.group(1)) > 65535 or (m.group(2) and not int(m.group(1)) <= int(m.group(2)) <= 65535)):
         raise UserError(Msg("srv.bad_keepalive"))
@@ -210,6 +212,17 @@ def parse_extra_hosts(value) -> list[str]:
     if len(out) > EXTRA_HOSTS_MAX:
         raise UserError(Msg("srv.extra_hosts_max", n=EXTRA_HOSTS_MAX))
     return out
+
+
+def copy_settings(st: dict, proto: str, patch: dict) -> dict:
+    """settings состояния st с полями протокола из patch поверх (без записи: для вопросов до сохранения)."""
+    s = copy.deepcopy(st.get("settings") or {})
+    if proto == "awg":
+        s.update(patch)
+    else:
+        sec = s.get(proto) if isinstance(s.get(proto), dict) else {}
+        s[proto] = {**sec, **patch}
+    return s
 
 
 class ServerManager:
@@ -264,20 +277,36 @@ class ServerManager:
     def public_host(self, st: dict) -> str:
         return st["settings"].get("public_host") or config.PUBLIC_HOST or ""
 
-    def client_host(self, st: dict, pk: str | None = None) -> str:
-        """Адрес сервера в конфигах клиентов: свой у клиента (pk), иначе выбранный IPv4/IPv6 или внешний адрес.
-        Отдельно от public_host — тот же адрес у панели и её сертификата."""
+    def client_host(self, st: dict, pk: str | None = None, proto: str = "awg") -> str:
+        """Адрес сервера в конфигах клиентов протокола: свой у клиента (pk) — если он среди адресов его протокола, иначе
+        выбранный у протокола (С10: свой входящий адрес у каждого) или внешний адрес. Отдельно от public_host — тот же
+        адрес у панели и её сертификата."""
         own = (st.get("chost") or {}).get(pk) if pk else None
-        return own or st["settings"].get("client_host") or self.public_host(st)
+        if own and proto != "awg" and own not in self.host_choices(st, proto):
+            own = None                  # адрес из списка другого протокола: у этого сервера его может не быть
+        # не записан (до первого запуска с 1.27.0 — split_hosts) — как у AmneziaWG: тот же сервер
+        return own or protos.get(st, proto, "client_host") or \
+            (st["settings"].get("client_host") if proto != "awg" else None) or self.public_host(st)
 
-    def host_choices(self, st: dict) -> list[str]:
-        """Адреса, из которых клиенту выбирают свой (#37): основной, выбранный для всех и дополнительные с
-        вкладки «Сервер». Меняется только адрес, к которому подключается клиент, — не адрес выхода в интернет."""
-        s = st["settings"]
+    def host_choices(self, st: dict, proto: str = "awg") -> list[str]:
+        """Адреса, из которых клиенту протокола выбирают свой (#37): основной, выбранный для всех и дополнительные с
+        вкладки «Сервер» (у каждого протокола свои, С10). Меняется только адрес, к которому подключается клиент, — не адрес
+        выхода в интернет."""
+        sec = protos.section(st, proto)
         out = []
-        for h in (self.public_host(st), s.get("client_host"), *(s.get("extra_hosts") or [])):
+        for h in (self.public_host(st), sec.get("client_host"), *(sec.get("extra_hosts") or [])):
             if h and h not in out:
                 out.append(h)
+        return out
+
+    def all_host_choices(self, st: dict) -> list[str]:
+        """Входящие адреса всех протоколов: свой адрес клиента (chost) хранится, пока он есть хоть у одного (протокол
+        клиента знает его сервер, а не состояние; какой из них в конфиге — решает client_host по протоколу)."""
+        out = []
+        for p in protos.PROTOS:
+            for h in self.host_choices(st, p):
+                if h not in out:
+                    out.append(h)
         return out
 
     def host_addrs(self, port: int) -> dict:
@@ -295,11 +324,14 @@ class ServerManager:
     def profile(self, st: dict, sc: ServerConf, pk: str | None = None, proto: str = "awg") -> awgserver.ClientProfile:
         s = st["settings"]
         params = sc.params()
-        if proto == "wg":
-            # клиент обычного WireGuard: MTU 1420 и keepalive 25 (Р5); свои поля на «Сервере» — этап 2.3
-            return awgserver.ClientProfile(host=self.client_host(st, pk) or "SERVER_IP", port=sc.port,
+        if proto != "awg":
+            # клиент обычного WireGuard: свои адрес, MTU (1420) и keepalive (одно число, 25) — С10, Р5. DNS в конфиге —
+            # пока по настройкам AmneziaWG: DNS у каждого протокола свой — часть 2 этапа 2.3 (С11)
+            sec = protos.section(st, proto)
+            return awgserver.ClientProfile(host=self.client_host(st, pk, proto) or "SERVER_IP", port=sc.port,
                                            server_pub=self.server_pub(sc), dns=profile_dns(s, sc, self._dns_live()),
-                                           mtu=WG_MTU, keepalive=WG_KEEPALIVE)
+                                           mtu=int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
+                                           keepalive=sec.get("client_keepalive") or protos.DEFAULT_KEEPALIVE[proto])
         return awgserver.ClientProfile(
             host=self.client_host(st, pk) or "SERVER_IP",
             port=sc.port,
@@ -564,7 +596,7 @@ class ServerManager:
             # обычный файл WireGuard (Р10): без параметров маскировки и без vpn:// — это формат приложения AmneziaVPN
             conf = awgserver.client_conf(sc, self.profile(st, sc, pk, "wg"), p, priv, None)
             return {"name": self._name(rows, pk) or p.ip, "conf": conf, "filename": conf_filename(pk), "link": None,
-                    "warn_host": not self.client_host(st, pk), "proto": "wg"}
+                    "warn_host": not self.client_host(st, pk, "wg"), "proto": "wg"}
         prof = self.profile(st, sc, pk)
         override = cps.for_client(st.get("cps", {}).get(pk))      # свои I1–I5 клиента
         conf = awgserver.client_conf(sc, prof, p, priv, override)
@@ -616,6 +648,9 @@ class ServerManager:
             "panel_dns": bool(s.get("panel_dns")),
             "dom_filter": bool(s.get("dom_filter")),
             "docker_visible": bool(s.get("docker_visible")),      # клиенты видят контейнеры Docker (1.26.0, Л1.08)
+            "client_to_client": protos.c2c(st, "awg"),            # клиенты видят друг друга (Ф1-04; галочка — этап 2.3)
+            "shaping": s.get("shaping") or {},
+            "protos": list(protos.PROTOS),
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
             "panel_dns_state": self.e.dns_view(),
             "panel_dns_enc": dns_encrypt(s),
@@ -625,45 +660,77 @@ class ServerManager:
             "client_keepalive": s.get("client_keepalive") or "",
             "keepalive_auto": awgserver.default_keepalive(params),
             "server_pub": self.server_pub(sc),
-            "wg": self.wg_view(st),                     # сервер WireGuard (этап 2.2; его поля на «Сервере» — этап 2.3)
+            "wg": self.wg_view(st),                     # сервер WireGuard (этап 2.2) и его поля (этап 2.3, С10)
         }
 
-    # ------------------------------------------------------------ сервер WireGuard (этап 2.2; поля «Сервера» — этап 2.3)
+    # ------------------------------------------------------------ сервер WireGuard (этап 2.2; его поля — этап 2.3)
+    def proto_view(self, st: dict, proto: str) -> dict:
+        """Поля протокола для API (С10): адреса, DNS, «видят контейнеры» и «видят друг друга», MTU и keepalive, ограничение
+        скорости. У AmneziaWG те же имена лежат прямо в server_view."""
+        sec = protos.section(st, proto)
+        return {"on": protos.is_on(st, proto),
+                "client_host": sec.get("client_host") or "",
+                "extra_hosts": sec.get("extra_hosts") or [],
+                "out_hosts": srcaddr.out_hosts_of(st, proto),
+                "out_main": srcaddr.main(st, proto),
+                "client_dns": client_dns(sec),
+                "panel_dns": bool(sec.get("panel_dns")),
+                "panel_dns_enc": dns_encrypt(sec),
+                "docker_visible": bool(sec.get("docker_visible")),
+                "client_to_client": protos.c2c(st, proto),
+                "client_mtu": int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
+                "client_keepalive": sec.get("client_keepalive") or "",
+                "keepalive_auto": protos.DEFAULT_KEEPALIVE.get(proto, ""),
+                "shaping": sec.get("shaping") or {}}
+
     def wg_view(self, st: dict | None = None) -> dict:
-        """Сервер WireGuard для API: выключатель (С7), порт и подсеть из конфига на диске, работает ли он. Режим контейнера —
-        вход awg-router-wg, режим хоста — служба на хосте (часть 3); демо — available: false."""
+        """Сервер WireGuard для API: выключатель (С7), порт и подсеть из конфига на диске, работает ли он, и его поля на
+        «Сервере» (С10). Режим контейнера — вход awg-router-wg, режим хоста — служба на хосте; демо — available: false."""
         from . import wginput
         st = st or self.e.store.snapshot()
         t = self.e.target
-        out = {"available": getattr(t, "kind", None) in ("router", "host"), "on": self.e.wg_on(st)}
+        out = {"available": getattr(t, "kind", None) in ("router", "host"), **self.proto_view(st, "wg")}
         if not out["available"]:
             return out
         sc = wginput.read_conf()
         w = server_of(t, "wg")
         out.update({"port": sc.port if sc else None, "address": str(sc.network.network) if sc else "",
-                    "running": w is not None})
+                    "subnet_locked": bool(sc and sc.peers), "running": w is not None})
         return out
 
+    def _wg_conf_inputs(self, st: dict) -> tuple:
+        """Что из настроек WireGuard попадает в конфиги его клиентов (кроме порта и DNS): адрес, MTU, keepalive."""
+        sec = protos.section(st, "wg")
+        return (protos.get(st, "wg", "client_host") or self.public_host(st), sec.get("client_mtu"),
+                sec.get("client_keepalive"))
+
     def update_wg(self, body) -> dict:
-        """Сервер WireGuard через API (`PUT /api/server` с `wg`): выключатель (С7: выключен — контейнер входа остановлен и
-        без автозапуска) и порт (С9: занят — ошибка у поля, Р6; пересоздаётся только вход WireGuard — клиенты AmneziaWG и
-        выходы этого не замечают; не поднялся на новом — прежний порт обратно, как у AmneziaWG). Выключенному порт
-        меняется только в конфиге: включат — уже на нём. → {"wg": …, "configs": новые конфиги клиентам WireGuard нужны}."""
+        """Сервер WireGuard через API (`PUT /api/server` с `wg`; поля «Сервера» — часть 4 этапа 2.3): выключатель (С7:
+        выключен — контейнер входа остановлен и без автозапуска), порт (С9: занят — ошибка у поля, Р6; пересоздаётся только
+        вход WireGuard — клиенты AmneziaWG и выходы этого не замечают; не поднялся на новом — прежний порт обратно, как у
+        AmneziaWG), подсеть (С8: пока у него нет клиентов; одна проверка на все подсети — wginput.clash, и мимо связи) и
+        его поля (С10, _section_patch — та же проверка, что у AmneziaWG). Сначала всё проверяется, потом конфиг сервера
+        (не поднялся — ошибка, настройки не тронуты), потом настройки. Выключенному порт и подсеть меняются только в
+        конфиге: включат — уже на них. → {"wg": …, "configs": новые конфиги клиентам WireGuard нужны}."""
         from . import wginput
         if not isinstance(body, dict):
             raise UserError(Msg("err.bad_value"))
         with self.e.lock:
             t = self.e.target
-            if getattr(t, "kind", None) not in ("router", "host"):
-                raise UserError(Msg("srv.no_wg"))
+            # настройки протокола пишутся и без сервера (демо — вкладка «Сервер» в браузере, часть 4); порт и подсеть —
+            # только у настоящего сервера WireGuard (режим контейнера или хоста)
+            real = getattr(t, "kind", None) in ("router", "host")
             st = self.e.store.snapshot()
             on = check_flag(body["on"]) if "on" in body else self.e.wg_on(st)
-            configs = False
+            patch = self._section_patch("wg", body, st)
+            hd = wginput.host_dir() if real else None
+            sc = wginput.read_conf(hd) if hd else None
+            if ("port" in body or body.get("address")) and sc is None:
+                raise UserError(Msg("srv.no_wg"))
+            if "out_hosts" in body or "extra_hosts" in body or body.get("address"):
+                self._not_clients_net(sc, body, patch, st, proto="wg", others=self._other_nets("wg"))
+            port = net = None
             if "port" in body:
-                hd = wginput.host_dir()
-                sc = wginput.read_conf(hd) if hd else None
-                if sc is None:
-                    raise UserError(Msg("srv.no_wg"))
                 try:
                     awg_port = awgserver.parse(server_of(t).read_file(server_of(t).conf_path) or "").port
                 except Exception:  # noqa: BLE001
@@ -671,62 +738,121 @@ class ServerManager:
                 bad = wginput.port_problem(body["port"], sc.port, others=[awg_port])
                 if bad:
                     raise UserError(bad)
-                port = int(body["port"])
-                if port != sc.port:
-                    old = wginput.set_port(hd, port)
-                    configs = True
-                    if self.e.wg_on(st):
-                        self._wg_port_live(t, st, hd, old, port)
+                port = int(body["port"]) if int(body["port"]) != sc.port else None
+            if body.get("address") and not self._same_subnet(body["address"], sc):
+                if sc.peers:
+                    raise UserError(Msg("srv.subnet_locked"))
+                net = self._subnet_ok(body["address"], "wg")
+            # вопрос до сохранения, как у AmneziaWG (браузер шлёт confirm: false, потом true): что уйдёт с машины, у каких
+            # клиентов сменится адрес в конфиге, DNS без шифрования
+            if body.get("confirm") is False:
+                ask = {}
+                if "out_hosts" in body or "out_main" in body or "extra_hosts" in body:
+                    ask.update(self._addr_changes(st, patch, "wg") or {})
+                ask.update(self._dns_enc_ask(st, patch, "wg") or {})
+                if ask:
+                    return {"confirm": ask}
+            configs = False
+            if port or net:
+                old = wginput.set_server(hd, port=port, net=net, host_mode=t.kind == "host")
+                configs = True
+                if self.e.wg_on(st):
+                    self._wg_live(t, st, hd, old, Msg("srv.port_failed", port=port) if port else
+                                  Msg("srv.subnet_failed", net=net), drop_net=str(sc.network.network) if net else None)
+                if port:
                     self.e.event("warn", Msg("ev.wg_port", port=port))
-            if "on" in body and on != self.e.wg_on(st):
+                if net:
+                    self.e.event("warn", Msg("ev.wg_subnet", net=net))
+            if patch:
+                before = self._wg_conf_inputs(st)
+                old_st = st
+
                 def apply(s):
-                    s["settings"].setdefault("wg", {})
-                    if not isinstance(s["settings"]["wg"], dict):
-                        s["settings"]["wg"] = {}
-                    s["settings"]["wg"]["on"] = on
+                    protos.edit(s, "wg").update(patch)
+                    self._tidy(s, "wg")
                 self.e.store.mutate(apply)
+                st = self.e.store.snapshot()
+                configs = configs or self._wg_conf_inputs(st) != before
+                # убранный с машины исходящий адрес — ручная смена пути: обрыв таких соединений
+                reconnect = getattr(self.e, "note_change", lambda a, b: False)(old_st, st)
+            else:
+                reconnect = False
+            if "on" in body and on != self.e.wg_on(st):
+                def turn(s):
+                    protos.edit(s, "wg")[protos.switch_key("wg")] = on
+                self.e.store.mutate(turn)
                 st = self.e.store.snapshot()
                 self.e._sync_wg_input(t, st)        # сразу: выключили — вход остановлен до ответа
             self.e.trigger()
-            return {"wg": self.wg_view(self.e.store.snapshot()), "configs": configs}
+            return {"wg": self.wg_view(self.e.store.snapshot()), "configs": configs,
+                    **({"reconnect": True} if reconnect else {})}
 
-    def _wg_port_live(self, t, st: dict, hd: str, old: str, port: int) -> None:
-        """Работающий вход WireGuard — на новый порт: пересоздать только его (wginput.recreate, затем проход по входу
-        WireGuard — тот же порядок, что при создании: файл стража на месте, к связи до запуска). Интерфейс не поднялся за
-        RESTART_UP_SECS — прежний конфиг и прежний контейнер обратно, ошибка у поля. Режим хоста — перезапуск его службы
-        (правила панели от порта не зависят), порт — в ufw, если он включён; не поднялся — прежний конфиг и перезапуск."""
+    def _subnet_ok(self, value, proto: str) -> str:
+        """Новая подсеть клиентов протокола → она же строкой (10.8.2.0/24) или ошибка у поля. Одна проверка на все
+        подсети (С8, проверка Ц, Ц1-01): IPv4 не уже /29, не на подсети другого протокола (wginput.clash: протокол
+        клиента в маршрутизаторе — это его подсеть) и не на сети связи маршрутизатора (связь ставится мимо подсетей
+        входов, Ц1-03, — новая подсеть не должна лечь на неё)."""
+        from . import wginput
+        try:
+            i = ipaddress.ip_interface(str(value))
+        except ValueError:
+            raise UserError(Msg("srv.bad_subnet")) from None
+        if i.version != 4 or i.network.prefixlen > 29:
+            raise UserError(Msg("srv.bad_subnet"))
+        for n in self._other_nets(proto):
+            if wginput.clash(str(i.network), str(n)):
+                raise UserError(Msg("srv.subnet_wg", net=str(n)) if proto == "awg" else
+                                Msg("srv.subnet_proto", proto=protos.TITLE.get(
+                                    next((p for p in protos.PROTOS if p != proto), ""), ""), net=str(n)))
+        link = (getattr(self.e.target, "link", None) or {}).get("subnet") \
+            if getattr(self.e.target, "kind", None) == "router" else None
+        if link and wginput.clash(str(i.network), link):
+            raise UserError(Msg("srv.subnet_link", net=link))
+        return str(i.network)
+
+    def _wg_live(self, t, st: dict, hd: str, old: str, fail: Msg, drop_net: str | None = None) -> None:
+        """Работающий сервер WireGuard — на новый порт или подсеть: в режиме контейнера пересоздать только его вход
+        (wginput.recreate, затем проход по входу WireGuard — тот же порядок, что при создании: файл стража на месте, к связи
+        до запуска). Интерфейс не поднялся за RESTART_UP_SECS — прежний конфиг и прежний контейнер обратно, ошибка у поля.
+        Режим хоста — перезапуск его службы (правила панели от порта не зависят), порт — в ufw, если он включён; прежняя
+        подсеть — её MASQUERADE прочь (PostDown при перезапуске читает уже новый файл); не поднялся — прежний конфиг и
+        перезапуск."""
         from . import wginput
         if getattr(t, "kind", None) == "host":
             w = server_of(t, "wg")
             if w is None:
-                return                          # служба не работает: новый порт возьмёт её запуск (_wg_host_up)
+                return                          # служба не работает: новое возьмёт её запуск (_wg_host_up)
             try:
                 w.restart()
             except Exception as e:  # noqa: BLE001
-                log.warning("WireGuard server on the host, port %s: %s", port, e)
+                log.warning("WireGuard server on the host: %s", e)
             if w.stays_up():
-                system.open_firewall_udp(w, port)
+                sc = wginput.read_conf(hd)
+                if sc is not None:
+                    system.open_firewall_udp(w, sc.port)
+                if drop_net:
+                    w.native(["sh", "-c", awgserver.drop_nat_cmd(drop_net)], check=False, timeout=30)
                 return
-            log.warning("WireGuard server did not come up on port %s: the previous port is back", port)
+            log.warning("WireGuard server did not come up: the previous config is back")
             wginput.put_back(hd, old)
             try:
                 w.restart()
             except Exception as e:  # noqa: BLE001
-                log.warning("WireGuard server with the previous port: %s", e)
-            raise UserError(Msg("srv.port_failed", port=port))
+                log.warning("WireGuard server with the previous config: %s", e)
+            raise UserError(fail)
         wginput.recreate()
         self.e._sync_wg_input(t, st)
         w = server_of(t, "wg")
         if w is not None and w.stays_up():
             return
-        log.warning("WireGuard input did not come up on port %s: the previous port is back", port)
+        log.warning("WireGuard input did not come up: the previous config is back")
         wginput.put_back(hd, old)
         try:
             wginput.recreate()
             self.e._sync_wg_input(t, st)
         except Exception as e:  # noqa: BLE001
-            log.warning("WireGuard input with the previous port: %s", e)
-        raise UserError(Msg("srv.port_failed", port=port))
+            log.warning("WireGuard input with the previous config: %s", e)
+        raise UserError(fail)
 
     @staticmethod
     def _same_subnet(value, sc: awgserver.ServerConf) -> bool:
@@ -756,6 +882,99 @@ class ServerManager:
             return True
         return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")
 
+    # ------------------------------------------------------- настройки по протоколам (этап 2.3, С10)
+    def _section_patch(self, proto: str, body: dict, cur: dict) -> dict:
+        """Поля протокола из формы «Сервера» → проверенные значения. Одна проверка на вещь — те же функции у AmneziaWG и
+        WireGuard (и у входа SOCKS5 этапа 2.4), их же зовёт восстановление копии (подводный камень 9). Только проверяет:
+        пишет _tidy вместе с остальным. cur — состояние до сохранения."""
+        sec = protos.section(cur, proto)
+        patch = {}
+        if "extra_hosts" in body:
+            patch["extra_hosts"] = parse_extra_hosts(body["extra_hosts"])
+        if "out_hosts" in body:               # дополнительные исходящие адреса (1.25.0): только IPv4
+            try:
+                patch["out_hosts"] = srcaddr.parse_out_hosts(body["out_hosts"])
+            except srcaddr.AddrError as e:
+                raise UserError(e.msg) from None
+            # на машине — адреса всех протоколов (srcaddr.out_hosts): номеров меток и таблиц — OUT_HOSTS_MAX на всех
+            union = list(dict.fromkeys(a for p in protos.PROTOS for a in (
+                patch["out_hosts"] if p == proto else srcaddr.out_hosts_of(cur, p))))
+            if len(union) > srcaddr.OUT_HOSTS_MAX:
+                raise UserError(Msg("srv.out_hosts_max", n=srcaddr.OUT_HOSTS_MAX))
+        mine = patch.get("out_hosts", srcaddr.out_hosts_of(cur, proto))
+        if "out_main" in body:                # основной исходящий: "" — адрес системы
+            m = str(body["out_main"] or "").strip()
+            if m and m not in mine:
+                raise UserError(Msg("srv.bad_out_main"))
+            patch["out_main"] = m
+        elif "out_hosts" in body and srcaddr.main(cur, proto) and srcaddr.main(cur, proto) not in mine:
+            raise UserError(Msg("srv.out_main_removed", addr=srcaddr.main(cur, proto)))   # основной — сначала другой
+        if "client_host" in body:
+            ch = str(body["client_host"] or "").strip().strip("[]")
+            extra = patch.get("extra_hosts", sec.get("extra_hosts") or [])
+            if ch and ch not in extra:               # домен — только из дополнительных адресов
+                try:
+                    ch = str(ipaddress.ip_address(ch.replace("%", " ")))     # зона IPv6 — отказ (Л4.04)
+                except ValueError:
+                    raise UserError(Msg("srv.bad_client_host")) from None
+            patch["client_host"] = ch
+        if "client_dns" in body:
+            patch["client_dns"] = check_client_dns(body["client_dns"])
+        for k in ("panel_dns", "docker_visible", "client_to_client"):
+            if k in body:
+                patch[k] = check_flag(body[k])
+        if "panel_dns_enc" in body:
+            patch["panel_dns_enc"] = check_dns_enc(body["panel_dns_enc"])
+        if "client_mtu" in body:
+            patch["client_mtu"] = check_mtu(body["client_mtu"])
+        if "client_keepalive" in body:
+            patch["client_keepalive"] = check_keepalive(body["client_keepalive"], ranges=proto == "awg")
+        if "shaping" in body:                 # общее ограничение скорости клиентов протокола (Р4; очереди — часть 3)
+            from . import checks
+            with checks.field("shaping" if proto == "awg" else f"{proto}.shaping"):
+                patch["shaping"] = checks.shaping_limits(body["shaping"])
+        return patch
+
+    def _tidy(self, st: dict, proto: str) -> None:
+        """После записи полей протокола (внутри Store.mutate): пустое — прочь (нет записи — умолчание), DNS на сервере
+        без записанного шифрования — с тем, с которым он работает, свой адрес клиента, которого больше нет ни у одного
+        протокола, — снят, убранный исходящий адрес — места на основной (srcaddr.normalize)."""
+        sec = protos.edit(st, proto)
+        # DNS на сервере включили без выбора шифрования («Применить для …» шлёт только panel_dns): записать то, с которым
+        # он работает (DoH по умолчанию), — без записи Store._upgrade при следующем запуске принял бы его за включённый до
+        # 1.16.0 и поставил «Без шифрования»
+        if sec.get("panel_dns") and "panel_dns_enc" not in sec:
+            sec["panel_dns_enc"] = dns_encrypt(sec)
+        for k in ("extra_hosts", "out_hosts", "out_main", "shaping"):
+            if not sec.get(k):
+                sec.pop(k, None)
+        # адрес, которого больше нет среди выбора, у клиента снимается: он снова «как у всех»
+        keep = set(self.all_host_choices(st))
+        st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in keep}
+        # убранный исходящий адрес: где он стоял — основной; новый основной — «просто Напрямую» (переезд)
+        srcaddr.normalize(st)
+
+    def _other_nets(self, proto: str) -> list:
+        """Подсети клиентов серверов других протоколов (с диска, и у выключенного): адрес машины внутри любой из них —
+        ошибка у поля, как внутри своей (А5)."""
+        from . import wginput
+        t = self.e.target
+        out = []
+        for p in protos.PROTOS:
+            if p == proto:
+                continue
+            n = None
+            if p == "wg":
+                n = wginput.target_subnet(t)
+            elif p == "awg":
+                try:
+                    n = str(self.load(self._target())[0].network.network)
+                except Exception:  # noqa: BLE001 — не прочитался: проверит его собственное сохранение
+                    n = None
+            if n:
+                out.append(ipaddress.ip_network(n, strict=False))
+        return out
+
     def update_server(self, body: dict) -> dict:
         """Сохраняет настройки. Возвращает {restarted, server_side_changed, host_changed}."""
         with self.e.lock:
@@ -769,39 +988,13 @@ class ServerManager:
                 h = check_public_host(body["public_host"])
                 # пусто или то же, что PUBLIC_HOST в .env, — своей настройки нет: адрес берётся из .env
                 settings_patch["public_host"] = None if not h or h.lower() == config.PUBLIC_HOST.lower() else h
-            if "extra_hosts" in body:
-                settings_patch["extra_hosts"] = parse_extra_hosts(body["extra_hosts"])
             cur = self.e.store.snapshot()
-            if "out_hosts" in body:               # дополнительные исходящие адреса (1.25.0): только IPv4
-                try:
-                    settings_patch["out_hosts"] = srcaddr.parse_out_hosts(body["out_hosts"])
-                except srcaddr.AddrError as e:
-                    raise UserError(e.msg) from None
-            if "out_main" in body:                # основной исходящий: "" — адрес системы
-                m = str(body["out_main"] or "").strip()
-                if m and m not in settings_patch.get("out_hosts", srcaddr.out_hosts(cur)):
-                    raise UserError(Msg("srv.bad_out_main"))
-                settings_patch["out_main"] = m
-            elif "out_hosts" in body and srcaddr.main(cur) and srcaddr.main(cur) not in settings_patch["out_hosts"]:
-                raise UserError(Msg("srv.out_main_removed", addr=srcaddr.main(cur)))   # основной — сначала другой
+            # поля, свои у каждого протокола (С10): та же проверка, что у WireGuard (_section_patch)
+            settings_patch.update(self._section_patch("awg", body, cur))
             if "out_hosts" in body or "extra_hosts" in body or body.get("address"):
-                self._not_clients_net(sc, body, settings_patch, cur)
-            if "client_host" in body:
-                ch = str(body["client_host"] or "").strip().strip("[]")
-                extra = settings_patch.get("extra_hosts", self.e.store.snapshot()["settings"].get("extra_hosts") or [])
-                if ch and ch not in extra:               # домен — только из дополнительных адресов
-                    try:
-                        ch = str(ipaddress.ip_address(ch.replace("%", " ")))     # зона IPv6 — отказ, см. выше
-                    except ValueError:
-                        raise UserError(Msg("srv.bad_client_host")) from None
-                settings_patch["client_host"] = ch
-            if "client_dns" in body:
-                settings_patch["client_dns"] = check_client_dns(body["client_dns"])
-            for k in ("panel_dns", "dom_filter", "docker_visible"):
-                if k in body:
-                    settings_patch[k] = check_flag(body[k])
-            if "panel_dns_enc" in body:
-                settings_patch["panel_dns_enc"] = check_dns_enc(body["panel_dns_enc"])
+                self._not_clients_net(sc, body, settings_patch, cur, others=self._other_nets("awg"))
+            if "dom_filter" in body:
+                settings_patch["dom_filter"] = check_flag(body["dom_filter"])
             if "fallback_dns" in body:
                 settings_patch["fallback_dns"] = check_fallback_dns(body["fallback_dns"])
             if "fallback_dns_on" in body:
@@ -822,16 +1015,12 @@ class ServerManager:
                 for n in names:
                     if n not in got:
                         raise UserError(Msg("err.dns_name", name=n))
-            if "client_mtu" in body:
-                settings_patch["client_mtu"] = check_mtu(body["client_mtu"])
-            if "client_keepalive" in body:
-                settings_patch["client_keepalive"] = check_keepalive(body["client_keepalive"])
             # браузер 1.25.0 сначала спрашивает (confirm: false), потом сохраняет (confirm: true); прежний — сохраняет
             # сразу. Спрашивает после проверки полей: ошибка в DNS — у поля, а не после «Да»
             if body.get("confirm") is False:
                 ask = {}
                 if "out_hosts" in body or "out_main" in body or "extra_hosts" in body:
-                    ask.update(self._addr_changes(cur, settings_patch) or {})
+                    ask.update(self._addr_changes(cur, settings_patch, "awg") or {})
                 ask.update(self._dns_enc_ask(cur, settings_patch) or {})
                 if ask:
                     return {"confirm": ask}
@@ -855,16 +1044,14 @@ class ServerManager:
             port = int(raw)
             new_port = None
             if port != sc.port:
-                if not 1 <= port <= 65535:
-                    raise UserError(Msg("srv.bad_port")) from None
-                if port in system.AWG_RESERVED:
-                    raise UserError(Msg("srv.port_dns", port=port))
-                # порт сервера WireGuard (этап 2.2): одна проверка в обе стороны — Docker не опубликовал бы второй раз тот же
-                # порт, и смена кончилась бы «не запустился» вместо понятной ошибки у поля (Р6)
+                # одна проверка порта на все протоколы (Р6, wginput.port_problem): 1–65535, не порт DNS, не порт сервера
+                # другого протокола (Docker не опубликовал бы второй раз тот же порт) и не занятый на хосте программой или
+                # опубликованным портом Docker — ошибка у поля, а не «сервер не запустился» после перезапуска
                 from . import wginput
                 wsc = wginput.read_conf() if getattr(self.e.target, "kind", None) in ("router", "host") else None
-                if wsc is not None and wsc.port == port:
-                    raise UserError(Msg("srv.port_busy", port=port))
+                bad = wginput.port_problem(port, sc.port, others=[wsc.port if wsc else None])
+                if bad:
+                    raise UserError(bad)
                 new_port = (sc.port, port)
                 sc.set("ListenPort", str(port))
                 restart = True
@@ -874,19 +1061,10 @@ class ServerManager:
                     raise UserError(Msg("srv.subnet_locked"))
                 if not self.subnet_follows_conf(t):
                     raise UserError(Msg("srv.subnet_container"))
-                try:
-                    i = ipaddress.ip_interface(body["address"])
-                except ValueError:
-                    raise UserError(Msg("srv.bad_subnet")) from None
-                if i.version != 4 or i.network.prefixlen > 29:
-                    raise UserError(Msg("srv.bad_subnet")) from None
-                # одна проверка на обе подсети (С8): подсеть AmneziaWG не наезжает на подсеть WireGuard — протокол клиента
-                # в маршрутизаторе определяется по подсети, а ответы ушли бы не тому серверу
-                from . import wginput
-                # и выключенного: его подсеть занята в его конфиге — включат, и подсети пересеклись бы
-                wg_net = wginput.target_subnet(self.e.target)
-                if wg_net and wginput.clash(str(i.network), wg_net):
-                    raise UserError(Msg("srv.subnet_wg", net=wg_net))
+                # одна проверка на все подсети (С8, _subnet_ok): подсеть AmneziaWG не наезжает на подсеть WireGuard (и
+                # выключенного: включат — пересеклись бы) — протокол клиента в маршрутизаторе определяется по подсети, а
+                # ответы ушли бы не тому серверу; и не на сеть связи маршрутизатора
+                i = ipaddress.ip_interface(self._subnet_ok(body["address"], "awg"))
                 old_net = str(sc.network.network) if sc.network else None
                 sc.set("Address", self._server_address(i, sc))
                 # NAT на хосте задан в PostUp для подсети: без замены клиенты новой подсети
@@ -900,23 +1078,12 @@ class ServerManager:
             if settings_patch:
                 def apply(st):
                     st["settings"].update(settings_patch)
-                    # DNS на сервере включили без выбора шифрования («Применить для …» шлёт только panel_dns):
-                    # записать то, с которым он работает (DoH по умолчанию), — без записи Store._upgrade при
-                    # следующем запуске принял бы его за включённый до 1.16.0 и поставил «Без шифрования»
-                    if st["settings"].get("panel_dns") and "panel_dns_enc" not in st["settings"]:
-                        st["settings"]["panel_dns_enc"] = dns_encrypt(st["settings"])
                     if st["settings"].get("public_host") is None:
                         st["settings"].pop("public_host", None)
-                    if not st["settings"].get("extra_hosts"):
-                        st["settings"].pop("extra_hosts", None)
-                    for k in ("out_hosts", "out_main", "fallback_dns", "fallback_dns_on"):
+                    for k in ("fallback_dns", "fallback_dns_on"):
                         if not st["settings"].get(k):
                             st["settings"].pop(k, None)
-                    # адрес, которого больше нет среди выбора, у клиента снимается: он снова «как у всех»
-                    keep = set(self.host_choices(st))
-                    st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in keep}
-                    # убранный исходящий адрес: где он стоял — основной; новый основной — «просто Напрямую» (переезд)
-                    srcaddr.normalize(st)
+                    self._tidy(st, "awg")
                 old_st = self.e.store.snapshot()
                 self.e.store.mutate(apply)
                 # переезд на другой основной адрес или убранный адрес — ручная смена пути: обрыв таких соединений
@@ -940,30 +1107,36 @@ class ServerManager:
                     "host_changed": host_changed, "dns_changed": dns_changed, **({"reconnect": True} if reconnect else {})}
 
     @staticmethod
-    def _not_clients_net(sc, body: dict, patch: dict, cur: dict) -> None:
+    def _not_clients_net(sc, body: dict, patch: dict, cur: dict, proto: str = "awg", others=()) -> None:
         """Дополнительный исходящий или входящий IP из сети клиентов (или адрес самого сервера в ней) — ошибка у поля:
-        панель добавила бы его в систему, и клиент с этим адресом остался бы без интернета (проверка 1.25.0, А5)."""
+        панель добавила бы его в систему, и клиент с этим адресом остался бы без интернета (проверка 1.25.0, А5). Сети —
+        своя (sc, новая из body.address) и других протоколов (others); адреса — машины, всех протоколов: у proto — из
+        patch, у остальных — записанные (С10: в систему идут адреса всех списков)."""
         nets = [sc.network.network] if getattr(sc, "network", None) else []
         if body.get("address"):
             try:
                 nets.append(ipaddress.ip_interface(str(body["address"])).network)
             except ValueError:
                 pass                              # неверную подсеть разберёт её собственная проверка ниже
-        s = cur.get("settings") or {}
-        for key, ips in (("srv.out_in_clients", patch.get("out_hosts", srcaddr.out_hosts(cur))),
-                         ("srv.in_in_clients", patch.get("extra_hosts", s.get("extra_hosts") or []))):
-            for a in ips:
-                ip = srcaddr.ipv4(a) if isinstance(a, str) else None
-                n = next((n for n in nets if ip and n.version == 4 and ipaddress.IPv4Address(ip) in n), None)
-                if n is not None:
-                    raise UserError(Msg(key, value=a, net=str(n)))
+        nets += list(others)
+        for p in protos.PROTOS:
+            mine = patch if p == proto else {}
+            s = protos.section(cur, p)
+            for key, ips in (("srv.out_in_clients", mine.get("out_hosts", srcaddr.out_hosts_of(cur, p))),
+                             ("srv.in_in_clients", mine.get("extra_hosts", s.get("extra_hosts") or []))):
+                for a in ips:
+                    ip = srcaddr.ipv4(a) if isinstance(a, str) else None
+                    n = next((n for n in nets if ip and n.version == 4 and ipaddress.IPv4Address(ip) in n), None)
+                    if n is not None:
+                        raise UserError(Msg(key, value=a, net=str(n)))
 
-    def _dns_enc_ask(self, st: dict, patch: dict) -> dict | None:
+    def _dns_enc_ask(self, st: dict, patch: dict, proto: str = "awg") -> dict | None:
         """«DNS на сервере» с DoH или DoT, а адрес сервера DNS шифрования не умеет (DNS страны или провайдера: DNSPod,
         Shecan), но без него отвечает — спросить до сохранения (Л2.05): иначе DNS на сервере не получал ни одного ответа.
         Вопрос, а не отказ: шифрованный DNS бывает заблокирован, и честный адрес тогда тоже «не отвечает». Спрашивается,
         только когда что-то из этого меняется (включили, другое шифрование, другие адреса)."""
-        old, new = st["settings"], {**st["settings"], **patch}
+        old = protos.section(st, proto)
+        new = {**old, **patch}
         mode = dns_encrypt(new)
         if not new.get("panel_dns") or mode not in ("doh", "dot"):
             return None
@@ -974,19 +1147,21 @@ class ServerManager:
                if plain and not enc]
         return {"dns_enc": bad, "dns_mode": mode} if bad else None
 
-    def _addr_changes(self, st: dict, patch: dict) -> dict | None:
-        """Что изменится от новых адресов, — до сохранения (вопрос в полосе «Сохранить»): убранный исходящий адрес — где
-        он стоял (перейдёт на основной), смена основного — что на нём (переедет на новый), убранный входящий — у каких
-        клиентов он в конфиге (им нужен новый конфиг). None — спрашивать не о чем."""
+    def _addr_changes(self, st: dict, patch: dict, proto: str = "awg") -> dict | None:
+        """Что изменится от новых адресов протокола, — до сохранения (вопрос в полосе «Сохранить»): убранный с машины
+        исходящий адрес (его нет больше ни в одном списке) — где он стоял (перейдёт на основной), смена основного — что на
+        нём (переедет на новый; «Напрямую» в правилах — основной AmneziaWG до политик по протоколам, этап 3.1), убранный
+        входящий — у каких клиентов он в конфиге (им нужен новый конфиг). None — спрашивать не о чем."""
         out = {}
-        old = set(srcaddr.out_hosts(st))
+        mine = set(srcaddr.out_hosts_of(st, proto))
+        after = {**st, "settings": copy_settings(st, proto, patch)}
         if "out_hosts" in patch:
-            gone = [a for a in srcaddr.out_hosts(st) if a not in patch["out_hosts"]]
+            gone = [a for a in srcaddr.out_hosts(st) if a not in srcaddr.out_hosts(after)]
             where = [m for a in gone for m in srcaddr.refs(st, a) if a != srcaddr.main(st)]
             if where:
                 out["removed"] = where
-        if "out_main" in patch and patch["out_main"] != srcaddr.main(st) and \
-                (not patch["out_main"] or patch["out_main"] in patch.get("out_hosts", old)):
+        if proto == "awg" and "out_main" in patch and patch["out_main"] != srcaddr.main(st) and \
+                (not patch["out_main"] or patch["out_main"] in patch.get("out_hosts", mine)):
             moved = srcaddr.refs(st, srcaddr.main(st) or srcaddr.SYSTEM)
             if moved:
                 out["moved"] = moved
@@ -994,7 +1169,7 @@ class ServerManager:
                 out["from"] = srcaddr.main(st) or sys_v4
                 out["to"] = patch["out_main"] or sys_v4
         if "extra_hosts" in patch:
-            kept = set(self.host_choices({**st, "settings": {**st["settings"], **patch}}))
+            kept = set(self.all_host_choices(after))
             names = {pk: (st["clients"].get(pk) or {}).get("name") or pk[:8] for pk in st.get("chost") or {}}
             lost = [Msg("ref.client", client=names[pk]) for pk, h in (st.get("chost") or {}).items() if h not in kept]
             if lost:

@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 
-from .. import (awgconf, checks, config, countries, hostnet, limits, lists, notify,
+from .. import (awgconf, checks, config, countries, hostnet, limits, lists, notify, protos,
                 selfupdate, totp, users)
 from ..checks import field
 from ..i18n import Msg
@@ -141,7 +141,10 @@ def _state_view() -> dict:
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},
         "phase": engine.phase(),
         "routing": st["routing"],
-        "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st)},
+        "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),
+                  # у каждого протокола свои (С10): окно клиента WireGuard выбирает из своих (этап 3.2)
+                  "by_proto": {p: {"default": engine.srv.client_host(st, None, p),
+                                   "choices": engine.srv.host_choices(st, p)} for p in protos.PROTOS}},
         "addrs": engine.addrs_view(st),         # исходящие и входящие адреса сервера (1.25.0)
         "global_effective": engine.resolve(engine.default_out(st, None), st),
         "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},

@@ -12,7 +12,7 @@ import shutil
 import threading
 import time
 
-from . import config, dnsaddr, srcaddr
+from . import config, dnsaddr, protos, srcaddr
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.store")
@@ -27,7 +27,11 @@ CLIENT_BOT = "client_bot"
 # в боте. Где бот работал без уведомлений (управление или клиенты), он включается — и уведомления пойдут
 # (решение владельца 2026-11-19: «пусть присылает, сами снимут»)
 BOT_SWITCH = "bot_switch"
-UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH)
+# настройки по протоколам (1.27.0, этап 2.3, С10): у обновившихся WireGuard один раз получает копию настроек AmneziaWG
+# (protos.COPIED: адреса, DNS, «видят контейнеры», ограничение скорости) — с первого дня его клиенты защищены так же; дальше
+# каждый протокол настраивают отдельно. Новая установка — отметка сразу: у AmneziaWG там умолчания, копировать нечего
+WG_SETTINGS = "wg_settings"
+UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH, WG_SETTINGS)
 
 DEFAULT_STATE = {
     "version": 1,
@@ -89,8 +93,11 @@ class Store:
             for k, v in DEFAULT_STATE.items():
                 self.state.setdefault(k, copy.deepcopy(v))
             self._texts = self._text_refs(self.state)
+            # копия настроек AmneziaWG в WireGuard (С10) — раньше всего, что пишет адреса протоколов: WireGuard берёт
+            # адреса AmneziaWG как были, а не адрес панели
+            copied = Store.wg_settings_once(self.state)
             moved = self._installer_host()
-            if self._upgrade() or moved or not os.path.exists(path):     # нет файла — взяли запасную копию (_read)
+            if self._upgrade() or moved or copied or not os.path.exists(path):  # нет файла — взяли копию (_read)
                 self._write()
         else:
             self.state = copy.deepcopy(DEFAULT_STATE)
@@ -113,6 +120,8 @@ class Store:
         if Store.client_bot_once(self.state):
             changed = True
         if Store.bot_switch_once(self.state):
+            changed = True
+        if Store.wg_settings_once(self.state):
             changed = True
         if any(isinstance(l, dict) and l.get("kind") in TEXT_KINDS and l.get("source")
                for l in self.state.get("lists") or []):
@@ -141,16 +150,17 @@ class Store:
         old, new = old.strip(), new.strip()
         if not new or not re.fullmatch(r"[A-Za-z0-9.\-:]{1,253}", new):
             return False
-        s = self.state.setdefault("settings", {})
-        if not s.get("client_host"):
-            Store.split_hosts(self.state)          # 1.24.0: адрес клиентов был PUBLIC_HOST — прежний
-        if s.get("client_host") not in (old, None, ""):
-            return False
-        s["client_host"] = new
-        extra = s.get("extra_hosts") if isinstance(s.get("extra_hosts"), list) else []
-        if not srcaddr.ipv4(new) and ":" not in new and new not in extra and len(extra) < 16:
-            s["extra_hosts"] = [new, *extra]
-        return True
+        changed = Store.split_hosts(self.state)    # 1.24.0: адрес клиентов был PUBLIC_HOST — прежний
+        for p in protos.PROTOS:                    # у каждого протокола свой входящий адрес (С10)
+            if protos.section(self.state, p).get("client_host") not in (old, None, ""):
+                continue
+            s = protos.edit(self.state, p)
+            s["client_host"] = new
+            extra = s.get("extra_hosts") if isinstance(s.get("extra_hosts"), list) else []
+            if not srcaddr.ipv4(new) and ":" not in new and new not in extra and len(extra) < 16:
+                s["extra_hosts"] = [new, *extra]
+            changed = True
+        return changed
 
     @staticmethod
     def split_hosts(state: dict) -> bool:
@@ -158,18 +168,26 @@ class Store:
         «Адреса в конфигах» клиенты брали внешний адрес сервера (public_host или PUBLIC_HOST из .env), и он же — адрес
         панели. Теперь адрес клиентов записан явно, и смена адреса панели его не трогает. Каждый запуск, а не один раз:
         панель до 1.25.0 могла снова оставить поле пустым («Внешний адрес сервера»), и после возврата клиенты не должны
-        уйти на адрес панели. Домен в выборе остаётся: он — в «Дополнительных входящих адресах». True — поменялось."""
+        уйти на адрес панели. Домен в выборе остаётся: он — в «Дополнительных входящих адресах». С 1.27.0 — у каждого
+        протокола (свой входящий адрес и свои дополнительные, С10): иначе клиенты WireGuard уходили бы за адресом
+        панели. True — поменялось."""
         s = state.setdefault("settings", {})
-        if s.get("client_host"):
-            return False
-        h = s.get("public_host") or config.PUBLIC_HOST
-        if not h:
-            return False
-        s["client_host"] = h
-        extra = s.get("extra_hosts") if isinstance(s.get("extra_hosts"), list) else []
-        if not srcaddr.ipv4(h) and ":" not in h and h not in extra and len(extra) < 16:
-            s["extra_hosts"] = [h, *extra]
-        return True
+        changed = False
+        for p in protos.PROTOS:
+            sec = protos.section(state, p)
+            if sec.get("client_host"):
+                continue
+            # у остальных протоколов — адрес клиентов AmneziaWG (тот же сервер; так и копия С10), иначе адрес панели
+            h = (s.get("client_host") if p != "awg" else None) or s.get("public_host") or config.PUBLIC_HOST
+            if not h:
+                continue
+            sec = protos.edit(state, p)
+            sec["client_host"] = h
+            extra = sec.get("extra_hosts") if isinstance(sec.get("extra_hosts"), list) else []
+            if not srcaddr.ipv4(h) and ":" not in h and h not in extra and len(extra) < 16:
+                sec["extra_hosts"] = [h, *extra]
+            changed = True
+        return changed
 
     @staticmethod
     def missing_dns_enc(src: dict) -> str:
@@ -220,6 +238,25 @@ class Store:
         if isinstance(tg, dict) and tg.get("token") and not tg.get("enabled") and (tg.get("control") or tg.get("clients")):
             tg["enabled"] = True
         state["upgraded"] = mine + [BOT_SWITCH]
+        return True
+
+    @staticmethod
+    def wg_settings_once(state: dict, source: dict | None = None) -> bool:
+        """Один раз для состояния (или копии) до 1.27.0 (С10, С16): WireGuard получает копию настроек AmneziaWG
+        (protos.copy_from_awg — только то, чего у него ещё нет). source — откуда взято состояние (копия). True — что-то
+        поменялось."""
+        done = (source if source is not None else state).get("upgraded")
+        done = [x for x in done if x in UPGRADES] if isinstance(done, list) else []
+        mine = [x for x in (state.get("upgraded") if isinstance(state.get("upgraded"), list) else [])
+                if x in UPGRADES and x != WG_SETTINGS]
+        if WG_SETTINGS in done:
+            if state.get("upgraded") != mine + [WG_SETTINGS]:
+                state["upgraded"] = mine + [WG_SETTINGS]
+                return True
+            return False
+        for p in protos.PROTOS:
+            protos.copy_from_awg(state, p)
+        state["upgraded"] = mine + [WG_SETTINGS]
         return True
 
     @staticmethod

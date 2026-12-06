@@ -43,7 +43,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, lists, nftgen, system, wginput  # noqa: E402
+from app import awgconf, awgserver, config, lists, nftgen, protos, system, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -613,7 +613,7 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- служебные адреса облака и сети Docker
     cloud(passes)
-    docker_nets(passes)
+    docker_nets(passes, st)
 
     # ---------------------------------------------------------------- 3. клиенты друг к другу
     c2c(eng, st, passes, wip, wip2, aip)
@@ -691,8 +691,10 @@ def cloud(passes):
         check(f"без правил панели {ip} ответил бы клиенту (тест видит дорогу)", got2 == "CONNECTED", got2)
 
 
-def docker_nets(passes):
-    """Сети Docker этого сервера закрыты клиентам (Л1.08), опубликованный порт — открыт (ct status dnat)."""
+def docker_nets(passes, st=None):
+    """Сети Docker этого сервера закрыты клиентам (Л1.08), опубликованный порт — открыт (ct status dnat). Галочка «Клиенты
+    видят контейнеры Docker» — у каждого протокола своя (1.27.0, этап 2.3, С10): у AmneziaWG — видит, у WireGuard без неё
+    — нет, и наоборот."""
     p = sh("docker", "run", "-d", "--name", DOCK_NAME, "-p", f"{DOCK_PUB}:8080", DOCK_IMAGE, "sh", "-c",
            "while true; do echo DOCK | nc -l -p 8080; done", check=False, timeout=300)
     if not check("контейнер Docker для проверки запущен", p.returncode == 0, p.stderr[-300:]):
@@ -713,11 +715,30 @@ def docker_nets(passes):
             sh("iptables", "-t", "raw", *r.replace("-A ", "-D ", 1).split(), check=False)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
         got = wait_probe(WC_NS, lambda g: g.startswith("DOCK"), "tcp", ip, "8080", "-", "3", secs=8)
-        for r in raw:
-            sh("iptables", "-t", "raw", *r.split(), check=False)
         passes(1)
         check("без правил панели клиент дошёл бы до контейнера (тест видит дорогу)" +
               (" — правило Docker 28 на время убрано" if raw else ""), got.startswith("DOCK"), got)
+        if st is not None:
+            got = probe(AC_NS, "tcp", ip, "8080", "-", "3")
+            check(f"AmneziaWG: сеть Docker ({ip}) закрыта", failed(got), got)
+            # галочка у каждого протокола (С10): у одного — видит, у другого (без неё) — по-прежнему нет
+            for on, off, (who_on, ns_on), (who_off, ns_off) in (
+                    ("awg", "wg", ("AmneziaWG", AC_NS), ("WireGuard", WC_NS)),
+                    ("wg", "awg", ("WireGuard", WC_NS), ("AmneziaWG", AC_NS))):
+                st.mutate(lambda s: (protos.edit(s, on).__setitem__("docker_visible", True),
+                                     protos.edit(s, off).pop("docker_visible", None)))
+                passes(2)
+                got = wait_probe(ns_on, lambda g: g.startswith("DOCK"), "tcp", ip, "8080", "-", "3", secs=10)
+                check(f"«Клиенты видят контейнеры Docker» у {who_on}: его клиент видит контейнер", got.startswith("DOCK"),
+                      got)
+                got = probe(ns_off, "tcp", ip, "8080", "-", "3")
+                check(f"…а клиент {who_off} без галочки — нет", failed(got), got)
+            st.mutate(lambda s: [protos.edit(s, p).pop("docker_visible", None) for p in protos.PROTOS])
+            passes(2)
+            got = probe(WC_NS, "tcp", ip, "8080", "-", "3")
+            check("галочки сняты — WireGuard снова закрыт", failed(got), got)
+        for r in raw:
+            sh("iptables", "-t", "raw", *r.split(), check=False)
     finally:
         sh("docker", "rm", "-f", DOCK_NAME, check=False)
 

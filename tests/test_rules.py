@@ -204,6 +204,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                "settings.extra_hosts",                  # тоже: дополнительные адреса этого сервера (#37)
                "settings.out_hosts", "settings.out_main",   # исходящие адреса — этого сервера (1.25.0)
                "settings.own_src",                      # с какого адреса выходит сам сервер — тоже
+               # у остальных протоколов адреса машины — тоже этого сервера (1.27.0, С10, protos.OWN)
+               "settings.wg.client_host", "settings.wg.extra_hosts", "settings.wg.out_hosts", "settings.wg.out_main",
                "settings.telegram.backup_last", "settings.telegram.backup_error",
                "await_first"}                           # ждать первого подключения — только на этом сервере
 
@@ -248,6 +250,12 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                                                  fallback_dns_on=True))
                 # клиенты видят контейнеры Docker (1.26.0, Л1.08)
                 panel.store.mutate(lambda s: s["settings"].update(docker_visible=True))
+                # настройки WireGuard (1.27.0, этап 2.3, С10, С16) — все его поля
+                panel.store.mutate(lambda s: s["settings"].update(wg={
+                    "on": False, "client_dns": ["77.88.8.8"], "panel_dns": True, "panel_dns_enc": "dot",
+                    "docker_visible": True, "client_to_client": True, "client_mtu": 1380, "client_keepalive": "30",
+                    "shaping": {"down": 30, "up": 10}, "client_host": "198.51.100.21",
+                    "extra_hosts": ["198.51.100.22"], "out_hosts": ["198.51.100.31"], "out_main": "198.51.100.31"}))
                 st = panel.store.snapshot(texts=True)          # так состояние выглядит в резервной копии
                 new = backup.clean_backup_state(st)
             finally:
@@ -256,7 +264,9 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 panel.store.mutate(lambda s: [s["settings"].pop(k, None) for k in ("panel_dns", "panel_dns_enc", "shaping",
                                                                                    "extra_hosts", "out_hosts", "own_src",
                                                                                    "fallback_dns", "fallback_dns_on",
-                                                                                   "docker_visible")])
+                                                                                   "docker_visible", "wg")])
+                panel.store.mutate(lambda s: s["settings"].update({"wg": st0["settings"]["wg"]})
+                                   if "wg" in st0["settings"] else None)
                 panel.store.mutate(lambda s: [s["routing"].pop(k, None) for k in ("balance", "strict")])
                 exits.del_upstream(R({"replace": "direct"}), x)
 
