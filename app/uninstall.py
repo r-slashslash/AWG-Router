@@ -58,7 +58,10 @@ def main() -> int:
     try:
         for line in wginput.remove_host():
             print(line.capitalize())
-    except Exception as e:  # noqa: BLE001 — установщик снимет её сам (router_down)
+    except Exception as e:  # noqa: BLE001
+        # удаление идёт дальше — правила панели снимаются в любом случае (проверка Ц, Ц3-03); службу добирает установщик
+        # (router_down → wg_host_down): не остановил и он (systemd отказал) — её интерфейс прочь, при загрузке она не
+        # запускается, человеку — строка (Ц3-01)
         print(f"Could not remove the WireGuard server on the host: {uitext.text('en', msg_of(e))}")
     try:
         eng.target = system.discover()

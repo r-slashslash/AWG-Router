@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import subprocess
 import urllib.parse
 
@@ -432,7 +433,10 @@ def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image:
 
 
 # --------------------------------------------------------------------------------- режим хоста (этап 2.2, часть 3)
-HOST_BIN = "/usr/local/bin"
+HOST_BIN = "/usr/local/bin"                 # awg-quick панели (запасной путь на ядре без WireGuard)
+# wg и wg-quick панели — в её своей папке (system.WG_BIN_DIR, проверка Ц, Ц2-03): wg-quick зовёт wg по имени, поэтому эта
+# папка в PATH службы — первой; дальше — путь systemd по умолчанию (ip, iptables, nft, modprobe, awg-quick и awg)
+UNIT_PATH = f"{system.WG_BIN_DIR}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 def _unit_arg(path: str) -> str:
@@ -472,10 +476,11 @@ Wants=network-online.target nss-lookup.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=PATH={UNIT_PATH}
 ExecStartPre=/bin/sh -c 'command -v nft >/dev/null 2>&1 || {{ echo "AWG Router: no nft on the host - the WireGuard server is not started" >&2; exit 1; }}; nft list table ip {T} >/dev/null 2>&1 && exit 0; [ -f "$$0" ] && nft -f "$$0" && exit 0; echo "AWG Router: no rules of the panel - the WireGuard server waits for the panel" >&2; exit 1' {_unit_arg(hold)}
 ExecStartPre=-/bin/sh -c '[ -f "$$0" ] && command -v nft >/dev/null 2>&1 && nft -f "$$0"; exit 0' {_unit_arg(hold6)}
-ExecStart=/bin/sh -c 'modprobe -q wireguard 2>/dev/null; if ip link add awgr-wgprobe type wireguard 2>/dev/null; then ip link del awgr-wgprobe; exec {HOST_BIN}/wg-quick up "$$0"; fi; echo "AWG Router: no WireGuard in this kernel - the WireGuard server runs on AmneziaWG without masking"; exec {HOST_BIN}/awg-quick up "$$0"' {_unit_arg(conf)}
-ExecStop=-/bin/sh -c '{HOST_BIN}/wg-quick down "$$0" 2>/dev/null || {HOST_BIN}/awg-quick down "$$0"' {_unit_arg(conf)}
+ExecStart=/bin/sh -c 'modprobe -q wireguard 2>/dev/null; if ip link add awgr-wgprobe type wireguard 2>/dev/null; then ip link del awgr-wgprobe; exec {system.WG_BIN_DIR}/wg-quick up "$$0"; fi; echo "AWG Router: no WireGuard in this kernel - the WireGuard server runs on AmneziaWG without masking"; exec {HOST_BIN}/awg-quick up "$$0"' {_unit_arg(conf)}
+ExecStop=-/bin/sh -c '{system.WG_BIN_DIR}/wg-quick down "$$0" 2>/dev/null || {HOST_BIN}/awg-quick down "$$0"' {_unit_arg(conf)}
 
 [Install]
 WantedBy=multi-user.target
@@ -519,7 +524,7 @@ def ensure_host(t, awg_net: str | None, busy=(), avoid=(), hd: str | None = None
         awgserver.safe_hooks(sc, host_mode=True)
         _write(_panel(hd, f"{config.WG_IFACE}.conf"), sc.render(), 0o600)
         done.append("hooks")
-    if not all(os.path.exists(config.HOST_ROOT + f"{HOST_BIN}/{n}") for n in ("wg", "wg-quick")):
+    if not all(os.path.exists(config.HOST_ROOT + f"{system.WG_BIN_DIR}/{n}") for n in system.WG_PROGRAMS):
         system.install_host_runtime(t)
     unit = config.HOST_ROOT + system.WG_UNIT_PATH
     text = unit_text(hd)
@@ -557,12 +562,28 @@ def stop_host() -> bool:
     return True
 
 
+def _drop_programs() -> bool:
+    """Своя папка программ панели на хосте (wg, wg-quick: system.WG_BIN_ROOT) прочь — их зовёт только служба WireGuard, а
+    прежняя версия и другие программы о ней не знают (Ц2-03: из /usr/local/bin они оставались навсегда впереди программ
+    дистрибутива). → была ли."""
+    p = config.HOST_ROOT + system.WG_BIN_ROOT
+    if not os.path.isdir(p):
+        return False
+    try:
+        shutil.rmtree(p)
+    except OSError as e:            # не повод держать откат: служба уже убрана, программы без неё никто не зовёт
+        log.warning("WireGuard server: %s: %s", p, e)
+        return False
+    return True
+
+
 def remove_host() -> list[str]:
     """Служба WireGuard на хосте прочь (откат ниже 1.27.0, удаление панели): выключена и остановлена, файл службы и файлы
-    правил «до панели» — прочь. Ключ, порт, подсеть и клиенты — в папке (вернутся с 1.27.0, С17). Ошибка — исключение:
-    решает тот, кто зовёт. → что сделано, строками для установщика."""
+    правил «до панели» — прочь, за ней — своя папка программ панели (wg, wg-quick). Ключ, порт, подсеть и клиенты — в папке
+    сервера (вернутся с 1.27.0, С17). Ошибка — исключение: решает тот, кто зовёт; служба, которую systemd не остановил,
+    оставляет и программы (её ExecStop зовёт их). → что сделано, строками для установщика."""
     if not host_present():
-        return []
+        return ["the WireGuard programs of the panel on the host are removed"] if _drop_programs() else []
     _host(["systemctl", "disable", "--now", system.WG_UNIT], timeout=60)
     try:
         os.unlink(config.HOST_ROOT + system.WG_UNIT_PATH)
@@ -582,5 +603,6 @@ def remove_host() -> list[str]:
                 pass
             except OSError as e:
                 log.warning("WireGuard server: %s: %s", p, e)
+    _drop_programs()
     return [f"the WireGuard server on the host ({system.WG_UNIT}) is removed" + (f" (its keys and clients stay in {hd})"
                                                                                  if hd else "")]

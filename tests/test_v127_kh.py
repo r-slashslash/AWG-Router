@@ -302,7 +302,8 @@ class HangupTest(unittest.TestCase):
         self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "DOCKER_LOG": os.path.join(self.tmp, "log"),
                     "MOD_SLOW": self.slow, "MOD_STARTED": self.started}
         self.head = (f'DIR="{self.tmp}"\nIMAGE=awg-router\nSRV_DATA="{self.tmp}/srv"\nHOSTCONF="{self.tmp}/awg0.conf"\n'
-                     f'ROUTER=awg-router-net\nLINK_NET=awgr-link\nAWG_MODE=host\nOLD_IMAGE_ID=old\n' + STUBS + own_session())
+                     f'ROUTER=awg-router-net\nLINK_NET=awgr-link\nAWG_MODE=host\nOLD_IMAGE_ID=old\n' + STUBS + own_session()
+                     + sh_fn("has_1270"))
 
     def hang_up(self, body):
         """Тело — в своей группе процессов; когда модуль запущен — SIGHUP всей группе. → вывод и router.log."""
@@ -330,7 +331,7 @@ class HangupTest(unittest.TestCase):
         self.assertIn("rc=0", out)
 
     def host_block(self):
-        a = SH.index('if [ "$AWG_MODE" = host ] && { docker container inspect "$ROUTER"')
+        a = SH.index('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" router; then')
         return SH[a:SH.index("\nfi\n", a) + 4]
 
     def panel_back_block(self):

@@ -58,9 +58,9 @@ class HostRoot:
         test.addCleanup(shutil.rmtree, self.root)
         os.makedirs(self.root + HD)
         os.makedirs(self.root + "/etc/systemd/system")
-        os.makedirs(self.root + "/usr/local/bin")
+        os.makedirs(self.root + system.WG_BIN_DIR)
         for n in ("wg", "wg-quick"):
-            open(self.root + "/usr/local/bin/" + n, "w").close()
+            open(self.root + f"{system.WG_BIN_DIR}/{n}", "w").close()
         if conf is not None:
             with open(self.root + HD + f"/{W}.conf", "w") as f:
                 f.write(conf)
@@ -267,13 +267,14 @@ class WgHostTargetTest(unittest.TestCase):
         self.t.native.assert_called_with(["systemctl", "restart", "awg-router-wg"], timeout=60)
 
     def test_engine_by_interface(self):
-        self.assertEqual(self.t.awg_bin, "wg")
+        # wg панели — из её своей папки по полному пути (Ц2-03): «wg» по имени — что найдётся в PATH хоста
+        self.assertEqual(self.t.awg_bin, "/usr/local/lib/awg-router/bin/wg")
         t = system.WgHostTarget(HD)
         t.native = mock.Mock(return_value=cp(json.dumps([{"linkinfo": {"info_kind": "amneziawg"}}])))
         self.assertEqual(t.awg_bin, "awg")
         t = system.WgHostTarget(HD)
         t.native = mock.Mock(return_value=cp("", 1))
-        self.assertEqual(t.awg_bin, "wg")
+        self.assertEqual(t.awg_bin, "/usr/local/lib/awg-router/bin/wg")
 
     def test_server_of(self):
         h = system.HostTarget("awg0")
@@ -283,7 +284,8 @@ class WgHostTargetTest(unittest.TestCase):
         self.assertIs(system.server_of(h), h)
 
     def test_programs_on_the_host(self):
-        self.assertTrue({"wg", "wg-quick"} <= set(system.HOST_PROGRAMS))
+        self.assertEqual(set(system.WG_PROGRAMS), {"wg", "wg-quick"})
+        self.assertFalse({"wg", "wg-quick"} & set(system.HOST_PROGRAMS))      # не в /usr/local/bin (Ц2-03)
 
 
 # =============================================================================================== служба (wginput)
@@ -405,7 +407,7 @@ class EnsureHostTest(unittest.TestCase):
 
     def test_programs_installed_when_missing(self):
         h = HostRoot(self)
-        os.unlink(h.root + "/usr/local/bin/wg-quick")
+        os.unlink(h.root + f"{system.WG_BIN_DIR}/wg-quick")
         with mock.patch.object(system, "install_host_runtime") as inst:
             wginput.ensure_host(system.HostTarget("awg0"), "10.8.1.0/24")
         inst.assert_called_once()
@@ -949,7 +951,7 @@ class ShellHostTest(unittest.TestCase):
 
     def test_rollback_with_only_the_host_service(self):
         fns = "".join(self.ti.sh_fn(self.t.sh, n) for n in ("image_ref", "docker_arch", "pull_image", "old_images",
-                                                              "leave_router"))
+                                                              "has_1270", "leave_router"))
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="0",
                                WG_UNIT_FILE=self.unit)
         self.assertIn("python3 -m app.leave", log)
@@ -970,7 +972,8 @@ class ShellHostTest(unittest.TestCase):
 
     def test_runtime_removal_takes_wg(self):
         fn = self.ti.sh_fn(self.t.sh, "remove_host_runtime")
-        self.assertIn('"$HOST_BIN/wg" "$HOST_BIN/wg-quick"', fn)
+        self.assertIn('rm -rf "$WG_BIN"', fn)                                  # своя папка программ WireGuard
+        self.assertNotIn('"$HOST_BIN/wg"', fn)                                 # чужой wg в /usr/local/bin — не трогать
 
 
 if __name__ == "__main__":

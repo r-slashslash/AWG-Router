@@ -46,5 +46,5 @@ ip rule show 2>/dev/null | awk -F: '$1 >= 20000 && $1 < 21000 {print $1}' | whil
   ip rule del priority "$p" || true
 done
 rm -rf "$DIR" /etc/amnezia /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/bin/amneziawg-go \
-       /usr/local/bin/wg /usr/local/bin/wg-quick /usr/local/bin/awg-router
+       /usr/local/bin/wg /usr/local/bin/wg-quick /usr/local/bin/awg-router /usr/local/lib/awg-router
 echo "cleaned"

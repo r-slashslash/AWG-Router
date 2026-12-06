@@ -47,7 +47,11 @@ case "$1" in
 esac
 exit 0
 """
-FAKE_SYSTEMCTL = '#!/bin/sh\necho "systemctl $*" >>"$DOCKER_LOG"\n'
+# systemctl, который умеет отказать (проверка Ц, урок «подделка, которая никогда не падает»): SYSTEMCTL_REFUSE — подстрока
+# команды, на которой systemd «не ответил» (как обёртка стенда g2: только «disable --now awg-router-wg»)
+FAKE_SYSTEMCTL = ('#!/bin/sh\necho "systemctl $*" >>"$DOCKER_LOG"\n'
+                  'case "$*" in *"${SYSTEMCTL_REFUSE:-@@none@@}"*) echo "refused" >&2; exit 1 ;; esac\n')
+FAKE_IP = '#!/bin/sh\necho "ip $*" >>"$DOCKER_LOG"\n'
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("flock"), "needs bash and flock")
@@ -57,7 +61,7 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         b = os.path.join(self.tmp, "bin")
         os.makedirs(b)
-        for n, text in (("docker", FAKE_DOCKER), ("systemctl", FAKE_SYSTEMCTL)):
+        for n, text in (("docker", FAKE_DOCKER), ("systemctl", FAKE_SYSTEMCTL), ("ip", FAKE_IP)):
             with open(os.path.join(b, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(b, n), 0o755)
@@ -68,8 +72,16 @@ class Base(unittest.TestCase):
         os.makedirs(self.wgd)
         for n in (f"{W}.conf", "clientsTable", f"awgr-hold-{W}.nft", f"awgr-hold6-{W}.nft"):
             open(os.path.join(self.wgd, n), "w").close()
+        # программы WireGuard панели — своя папка (Ц2-03; в тестах — во временной, не /usr/local/lib хоста)
+        self.progs = os.path.join(self.tmp, "usr", "local", "lib", "awg-router")
+        os.makedirs(os.path.join(self.progs, "bin"))
+        for n in ("wg", "wg-quick"):
+            open(os.path.join(self.progs, "bin", n), "w").close()
+        self.wants = os.path.join(self.tmp, "multi-user.target.wants", "awg-router-wg.service")
+        os.makedirs(os.path.dirname(self.wants))
+        os.symlink(self.unit, self.wants)
         self.env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "DOCKER_LOG": self.log,
-                    "WG_UNIT_FILE": self.unit}
+                    "WG_UNIT_FILE": self.unit, "WG_BIN": self.progs}
 
     def run_sh(self, body, **env):
         open(self.log, "w").close()
@@ -89,8 +101,8 @@ class BadPanelHostTest(Base):
     def body(self):
         return (f'DIR="{self.tmp}" WG_DATA="{self.wgd}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old '
                 'ROUTER=awg-router-net LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
-                + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("wg_host_down") + sh_fn("router_down")
-                + block('if [ ! -f "$DIR/data/status.json" ]; then'))
+                + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("wg_host_down")
+                + sh_fn("router_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
 
     def test_host_service_of_the_new_panel_goes(self):
         open(self.unit, "w").close()
@@ -124,11 +136,19 @@ class BadPanelHostTest(Base):
             self.assertFalse(any("app.leave" in x for x in ls), rc)
             self.assertTrue(os.path.exists(self.unit), rc)
 
-    def test_failed_leave_keeps_it(self):
+    def test_failed_leave_still_takes_the_service(self):
+        """Перенос не удался (`app.leave` → 1), прежняя панель всё равно запускается: служба WireGuard уходит оболочкой —
+        прежняя панель её не знает, а у неё бывают клиенты (ключи переживают откат; проверка Ц, Ц3-01: стенд g2 — 76 ответов
+        сайта за мёртвым выходом). Раньше тест требовал обратного (решение 2026-12-06 пересмотрено владельцем 2026-12-07)."""
         open(self.unit, "w").close()
         r, ls = self.badpanel(RUN_RC="3", LEAVE_RC="1")
-        self.assertNotIn("systemctl disable --now awg-router-wg", ls)
         self.assertIn("run the update again", r.stdout)
+        off = ls.index("systemctl disable --now awg-router-wg")
+        self.assertLess(next(i for i, x in enumerate(ls) if "app.leave" in x), off)
+        self.assertLess(off, ls.index("docker tag sha256:old awg-router:latest"))
+        self.assertFalse(os.path.exists(self.unit))
+        self.assertEqual(self.kept(), [f"{W}.conf", "clientsTable"])        # ключ и клиенты — на месте
+        self.assertNotIn("docker rm -f awg-router-net", ls)                  # маршрутизатор — как раньше (Ф2-07)
 
     def badpanel(self, **env):
         return self.run_sh(self.body(), **env)
