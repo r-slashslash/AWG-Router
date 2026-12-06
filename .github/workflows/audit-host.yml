@@ -50,3 +50,44 @@ jobs:
           sudo iptables -S || true
           sudo iptables -t nat -S || true
           sudo cat /tmp/awgr-host-*.log 2>/dev/null | tail -40 || true
+
+  mut:
+    # ломка: каждая поломка сетевой защиты режима хоста — host_e2e.py должен покраснеть
+    if: ${{ contains(github.event.head_commit.message, 'mut:') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [wg-not-in-rules, closed-open, sni-redirect, v6-awg-only, c2c-cross, postup-no-forward, no-nat-back-wg,
+            no-nat-watch, unit-starts-without-rules, unit-no-hold, no-hold-restore, no-ufw-start, no-awg-quick,
+            switch-no-stop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools (nftables, ufw, awg, amneziawg-go, wg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          docker pull -q busybox:1.36 || true
+
+      - name: Mutation
+        run: python audit/mut223b/mutate.py "${{ matrix.m }}"
+
+      - name: host_e2e.py must fail
+        run: |
+          if sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py >/tmp/out.txt 2>&1; then
+            echo "MISSED ${{ matrix.m }}"; grep -E '^(OK|FAIL) ' /tmp/out.txt | tail -60; exit 1
+          fi
+          echo "CAUGHT ${{ matrix.m }}"; grep -E '^FAIL ' /tmp/out.txt | head -30; tail -3 /tmp/out.txt
