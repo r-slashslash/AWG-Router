@@ -1,0 +1,104 @@
+# Временный стенд ломки проверки Ц, часть 1б (ветка audit-tmp-ts-1; удалить после проверки): каждая поломка защиты —
+# своё задание, сетевой тест после неё должен упасть («caught»). Запуск — коммит со словом «mut:» в сообщении.
+name: audit ts-1b mutations
+
+on:
+  push:
+    branches: [audit-tmp-ts-1]
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    if: contains(github.event.head_commit.message, 'mut:')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mut: n-clink, link: macvlan}
+          - {mut: n-outkey, link: macvlan}
+          - {mut: n-guard-any, link: macvlan}
+          - {mut: n-nolink-open, link: veth}
+          - {mut: n-guard-any, link: veth}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+
+      - name: Bridge link (macvlan forbidden)
+        if: matrix.link == 'veth'
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo modprobe br_netfilter
+
+      - name: Break and run container_e2e.py router (must fail)
+        run: |
+          python3 audit/ts1/mutate.py "${{ matrix.mut }}"
+          extra=""
+          [ "${{ matrix.link }}" = veth ] && extra="E2E_NO_MACVLAN=1"
+          if sudo env $extra PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router > out.txt 2>&1; then
+            tail -5 out.txt; echo "RESULT ${{ matrix.mut }} (${{ matrix.link }}): NOT caught"; exit 1
+          fi
+          grep -E "^FAIL" out.txt | head -20 || true
+          tail -2 out.txt
+          echo "RESULT ${{ matrix.mut }} (${{ matrix.link }}): caught"
+
+  netns:
+    if: contains(github.event.head_commit.message, 'mut:')
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [n-guard-any, n-clink]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+
+      - name: Break and run router_e2e.py (must fail)
+        run: |
+          python3 audit/ts1/mutate.py "${{ matrix.mut }}"
+          if sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/router_e2e.py > out.txt 2>&1; then
+            tail -5 out.txt; echo "RESULT ${{ matrix.mut }} (router_e2e): NOT caught"; exit 1
+          fi
+          grep -E "^(BAD|FAIL)" out.txt | head -20 || true
+          tail -2 out.txt
+          echo "RESULT ${{ matrix.mut }} (router_e2e): caught"
