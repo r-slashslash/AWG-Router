@@ -87,11 +87,15 @@ jobs:
           - {id: hun2-host, chain: hun2, mode: host}
           - {id: g1-own, chain: g1, mode: own}
           - {id: g2-host, chain: g2, mode: host}
+          # исправления Ц, часть 2: «хост → контейнер» и туда-обратно, когда контейнер «как у приложения» не на подсети
+          # WireGuard (10.8.2.0/24 у стенда совпадает с ней — панель останавливает WireGuard вслух, Ц1-01)
+          - {id: tocont-host-free, chain: tocont, mode: host, appnet: 10.8.4.0/24}
+          - {id: rt-host-free, chain: rt, mode: host, appnet: 10.8.4.0/24}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 110
     name: ${{ matrix.id }}
     env:
-      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} CUTFROM=${{ matrix.cutfrom }} SSHTO=${{ matrix.sshto }} BADARCH=${{ matrix.badarch }} BADFROM=${{ matrix.badfrom }} OP=${{ matrix.op }} WGSTATE=${{ matrix.wgstate }} NOWG=${{ matrix.nowg }} UFW=${{ matrix.ufw }} RBBOOT=${{ matrix.rbboot }} HAND=${{ matrix.hand }} WATCH=${{ matrix.watch }} F2_LOGS=/root/w2c PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} PANELLATE_REF=${{ needs.images.outputs.panellate }} bash audit/w2/st.sh
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} CUTFROM=${{ matrix.cutfrom }} SSHTO=${{ matrix.sshto }} BADARCH=${{ matrix.badarch }} BADFROM=${{ matrix.badfrom }} OP=${{ matrix.op }} WGSTATE=${{ matrix.wgstate }} NOWG=${{ matrix.nowg }} UFW=${{ matrix.ufw }} RBBOOT=${{ matrix.rbboot }} HAND=${{ matrix.hand }} WATCH=${{ matrix.watch }} APPNET=${{ matrix.appnet }} F2_LOGS=/root/w2c PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} PANELLATE_REF=${{ needs.images.outputs.panellate }} bash audit/w2/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: This job in this run?

@@ -355,7 +355,7 @@ archives() { # br, brx (другой образ сервера), bad (панел
 app_container() { # $1 образ сервера, $2 образ панели (initserver): контейнер «как у приложения» — до установки панели
   docker pull -q "$1" >/dev/null; docker pull -q "$2" >/dev/null
   mkdir -p "$LOGS/appconf"
-  docker run --rm --network none -v "$LOGS/appconf:/out" "$2" python3 -m app.initserver --out /out --port 4711 --subnet 10.8.2.0/24
+  docker run --rm --network none -v "$LOGS/appconf:/out" "$2" python3 -m app.initserver --out /out --port 4711 --subnet "${APPNET:-10.8.2.0/24}"
   cat >"$LOGS/app-start.sh" <<'APP'
 #!/bin/bash
 awg-quick down /opt/amnezia/awg/awg0.conf 2>/dev/null
@@ -365,6 +365,7 @@ iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT
 iptables -t nat -A POSTROUTING -s 10.8.2.0/24 -j MASQUERADE
 tail -f /dev/null
 APP
+  sed -i "s#-s 10.8.2.0/24 -j MASQUERADE#-s ${APPNET:-10.8.2.0/24} -j MASQUERADE#" "$LOGS/app-start.sh"
   chmod 755 "$LOGS/app-start.sh"
   docker create --name amnezia-awg2 --restart always --log-driver none --cap-add=NET_ADMIN --cap-add=SYS_MODULE \
     --device /dev/net/tun -p 4711:4711/udp -v /lib/modules:/lib/modules --sysctl net.ipv4.conf.all.src_valid_mark=1 \
