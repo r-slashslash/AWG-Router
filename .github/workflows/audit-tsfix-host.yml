@@ -1,0 +1,49 @@
+# Временный стенд исправлений по проверке Ц, часть 1 (ветка audit-tmp-tsfix-1; удалить после решений): новая строка
+# host_e2e.py (Ц2-02) — зелёная на исправленном коде и красная без строки c_forward.
+name: audit tsfix-1 host_e2e
+on:
+  push:
+    branches: [audit-tmp-tsfix-1]
+permissions:
+  contents: read
+jobs:
+  host:
+    if: "contains(github.event.head_commit.message, 'host_e2e:')"
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [none, nofwd]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: Break the line (only nofwd)
+        if: matrix.mut == 'nofwd'
+        run: |
+          python3 - <<'PY'
+          p = "app/nftgen.py"
+          s = open(p).read()
+          old = '"reject with icmp type admin-prohibited",) if own_nets else ()),'
+          assert s.count(old) == 1
+          open(p, "w").write(s.replace(old, '"reject with icmp type admin-prohibited",) if False else ()),'))
+          PY
+      - name: host_e2e.py
+        run: |
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py 2>&1 | tee out.txt || true
+          echo "=== mut ${{ matrix.mut }}"
+          grep -E "^(OK|FAIL) .*(awg0|DNS клиента WireGuard|видит дорогу)" out.txt || true
+          echo "OK: $(grep -c '^OK' out.txt)"; grep -E "^FAIL " out.txt || true
