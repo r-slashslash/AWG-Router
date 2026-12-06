@@ -1,0 +1,132 @@
+# Временный стенд этапа 2.2, часть 2б (AWG Router 1.27.0): установщик с входом WireGuard и уроками проверок Ф и Х — обрыв
+# на каждом шаге отката и удаления без перезагрузки (точки w1, n1, n2 — где уходит вход WireGuard), умер только перенос
+# (mod), обрыв SSH через настоящий sshd, остановленный и выключенный вход WireGuard, «поздняя» плохая панель (успела
+# создать вход WireGuard), Docker 20.10–27.5, ядро без macvlan, откат с входом WireGuard и без него. Основа — стенд части 2а
+# (audit/w2/st.sh). Какие задания идут — audit/w2/run.txt (имя на строке; «all» — все). Удалить с веткой audit-tmp-223c;
+# метки audit-w2c-* в ghcr.io удаляет владелец.
+name: audit-w2c
+on:
+  push:
+    branches: [audit-tmp-223c]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+      serverx: ${{ steps.b.outputs.serverx }}
+      panellate: ${{ steps.b.outputs.panellate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-w2c-panel" .
+          docker build -q -t "$r:audit-w2c-server" awg-server
+          docker build -q --label w2b=another -t "$r:audit-w2c-serverx" awg-server
+          # panellate: работает минуту (переводит вход, создаёт вход WireGuard), потом падает до status.json
+          rm -rf /tmp/pl && cp -r . /tmp/pl && python3 audit/w2/late.py /tmp/pl/app/main.py
+          docker build -q -t "$r:audit-w2c-panellate" /tmp/pl
+          for t in panel server serverx panellate; do
+            docker push -q "$r:audit-w2c-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-w2c-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # установка в режиме хоста (ufw включён до установки и нет)
+          - {id: hins-host, chain: hins, mode: host}
+          - {id: hins-host-ufw, chain: hins, mode: host, ufw: 1}
+          # обновление 1.26.0 → ветка в режиме хоста, откат, снова вперёд, выключенный, удаление; старый Docker — и сети Docker
+          - {id: hupg-host, chain: hupg, mode: host}
+          - {id: hupg-host-d20, chain: hupg, mode: host, os: ubuntu-22.04, docker: "20.10"}
+          - {id: hupg-host-d24, chain: hupg, mode: host, os: ubuntu-22.04, docker: "24.0"}
+          - {id: hupg-host-d26, chain: hupg, mode: host, os: ubuntu-22.04, docker: "26.1"}
+          - {id: hupg-host-d27, chain: hupg, mode: host, os: ubuntu-22.04, docker: "27.5", ufw: 1}
+          # переход в режим хоста из контейнера: тот же сервер WireGuard службой (включён, остановлен, выключен)
+          - {id: hmwg-own-ufw, chain: hmwg, mode: own, ufw: 1}
+          - {id: hmwg-own-stopped, chain: hmwg, mode: own, wgstate: stopped}
+          - {id: hmwg-own-off, chain: hmwg, mode: own, wgstate: off}
+          - {id: hmwg-app, chain: hmwg, mode: app}
+          # обрыв отката из режима хоста на каждом шаге без перезагрузки (kill — всё сразу; 150 с, «перезагрузка», та же команда)
+          - {id: cut-r1-host, chain: cut, mode: host, cut: r1, noboot: 1}
+          - {id: cut-hw1-host, chain: cut, mode: host, cut: hw1, noboot: 1}
+          - {id: cut-r5-host, chain: cut, mode: host, cut: r5, noboot: 1}
+          - {id: mod-leave-host, chain: cut, mode: host, cut: "o:app.leave", noboot: 1, cuthow: mod}
+          - {id: cut-hw1-host-d20, chain: cut, mode: host, cut: hw1, noboot: 1, os: ubuntu-22.04, docker: "20.10"}
+          # обрыв удаления в режиме хоста
+          - {id: cutun-hn1-host, chain: cutun, mode: host, cut: hn1, noboot: 1}
+          - {id: cutun-hn2-host, chain: cutun, mode: host, cut: hn2, noboot: 1}
+          - {id: cutun-oun-host, chain: cutun, mode: host, cut: "o:app.uninstall", noboot: 1}
+          - {id: cutun-hn2-host-mod, chain: cutun, mode: host, cut: hn2, noboot: 1, cuthow: mod}
+          # обрыв SSH через настоящий sshd: откат (служба уже убрана) и удаление
+          - {id: ssh-hw1-host, chain: ssh, mode: host, cut: hw1, sshto: rel}
+          - {id: hupun-host, chain: hupun, mode: host}
+          # «поздняя» плохая панель в режиме хоста: с 1.26.0 (службу WireGuard создала она) и с 1.27.0
+          - {id: badlate-26-host, chain: badlate, mode: host, badfrom: 26}
+          - {id: badlate-27-host, chain: badlate, mode: host, badfrom: 27}
+          # обратно: режим хоста → режим контейнера
+          - {id: tocont-host, chain: tocont, mode: host}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 110
+    name: ${{ matrix.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} CUTFROM=${{ matrix.cutfrom }} SSHTO=${{ matrix.sshto }} BADARCH=${{ matrix.badarch }} BADFROM=${{ matrix.badfrom }} OP=${{ matrix.op }} WGSTATE=${{ matrix.wgstate }} NOWG=${{ matrix.nowg }} UFW=${{ matrix.ufw }} RBBOOT=${{ matrix.rbboot }} HAND=${{ matrix.hand }} WATCH=${{ matrix.watch }} F2_LOGS=/root/w2c PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} PANELLATE_REF=${{ needs.images.outputs.panellate }} bash audit/w2/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/w2/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          grep -E '^(macvlan|br_netfilter) ' /proc/modules || true
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+          setsid --help 2>&1 | grep -E -- '-w|--wait' || echo "setsid has no -w"
+      - name: macvlan forbidden
+        if: steps.g.outputs.run == '1' && matrix.veth == 1
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add f2-d0 type dummy
+          if sudo ip link add link f2-d0 name f2-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del f2-d0
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: $ST chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST logs

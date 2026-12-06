@@ -8,7 +8,10 @@ refresh_own_server; u2 прежний вход переименован, нов�
 Часть 2б этапа 2.2 (вход WireGuard): w1 — откат: панель остановлена, вход WireGuard уже убран (wginput.remove), маршрутизатор
 есть, у входа AmneziaWG ещё страж и нет правил «до панели»; n1 — удаление: панели уже нет (compose down), вход WireGuard
 ещё есть; n2 — удаление: входа WireGuard уже нет, маршрутизатор ещё есть. kill убивает и все процессы install.sh (у
-удаления под script они в своей сессии — без этого убивалась бы только оболочка стенда)."""
+удаления под script они в своей сессии — без этого убивалась бы только оболочка стенда).
+Часть 3в (режим хоста, служба WireGuard awg-router-wg): hw1 — откат: панель остановлена, файла службы уже нет, установщик
+прежней версии ещё не начал; hn1 — удаление: панели нет, служба ещё есть; hn2 — службы уже нет, таблица панели на хосте
+ещё стоит. r1 и r5 годятся и в режиме хоста."""
 import http.client
 import json
 import os
@@ -70,6 +73,14 @@ def log_has(*words):
     return any(w in t for w in words)
 
 
+WGUNIT = "/etc/systemd/system/awg-router-wg.service"
+
+
+def host_table():
+    p = subprocess.run(["nft", "list", "table", "ip", "awgr"], capture_output=True, text=True, timeout=5)
+    return p.returncode == 0
+
+
 inp0 = cinfo("amnezia-awg2") or {}
 started0 = (inp0.get("State") or {}).get("StartedAt")
 seen = {"panel_down": False, "router_gone": False, "panel_gone": False}
@@ -122,6 +133,21 @@ def cond():
         if POINT == "n1":
             return cinfo("awg-router-wg") is not None
         return cinfo("awg-router-wg") is None and cinfo("awg-router-net") is not None
+    if POINT == "hw1":         # часть 3в, режим хоста: откат — панель остановлена, служба WireGuard уже убрана, установщик
+        # прежней версии ещё не начал (в режиме хоста больше снимать нечего: правила на хосте — их сменит прежняя панель)
+        pan = cinfo("awg-router") or {}
+        if not (pan.get("State") or {}).get("Running"):
+            seen["panel_down"] = True
+        return seen["panel_down"] and not os.path.exists(WGUNIT) and not log_has("Checking the system")
+    if POINT in ("hn1", "hn2"):  # часть 3в, режим хоста: удаление — панели уже нет; hn1 — служба WireGuard ещё есть; hn2 —
+        # её уже нет, а правила панели на хосте ещё стоят (снятие — следующий шаг app.uninstall)
+        if cinfo("awg-router") is None:
+            seen["panel_gone"] = True
+        if not seen["panel_gone"]:
+            return False
+        if POINT == "hn1":
+            return os.path.exists(WGUNIT)
+        return not os.path.exists(WGUNIT) and host_table()
     if POINT.startswith("o:"):
         mod = POINT[2:]
         flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))

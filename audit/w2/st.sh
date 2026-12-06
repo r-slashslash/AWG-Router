@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
-# ВРЕМЕННЫЙ стенд этапа 2.2, часть 2б (вход WireGuard в установщике с уроками проверок Ф и Х): обрыв на каждом шаге отката
+# ВРЕМЕННЫЙ стенд этапа 2.2, часть 3в (установщик в режиме хоста со службой WireGuard awg-router-wg): установка (hins),
+# обновление 1.26.0 → ветка, откат и снова вперёд, выключатель (hupg; Docker 20.10–27.5 и сети Docker — docknet), переход в
+# режим хоста из контейнера с переносом ключей WireGuard (hmwg: клиент со старым конфигом — к службе; остановленный и
+# выключенный вход), обрыв отката и удаления на каждом шаге без перезагрузки (cut, cutun с MODE=host; точки hw1 — служба
+# WireGuard уже убрана, остальное цело; hn1, hn2 — удаление до и после ухода службы), умер только перенос (mod), настоящий
+# sshd, «поздняя» плохая панель в режиме хоста (badlate), обратный переход в режим контейнера (tocont). «Перезагрузка» в
+# режиме хоста — reboot_host: Docker и службы остановлены, все правила стёрты, службы и Docker — снова, как при загрузке.
+# После каждого шага — hwg: служба WireGuard рядом с 1.26.0 или без правил панели (WG-ORPHAN), порт в ufw (WG-UFW-CLOSED).
+# Удалить с веткой audit-tmp-223c; метки audit-w2c-* в ghcr.io удаляет владелец.
+# Прежний заголовок: ВРЕМЕННЫЙ стенд этапа 2.2, часть 2б (вход WireGuard в установщике с уроками проверок Ф и Х): обрыв на каждом шаге отката
 # и удаления без перезагрузки (cut, cutun, stopcut, cutu; точки w1, n1, n2 — где уходит вход WireGuard), умер только
 # перенос (CUTHOW=mod), обрыв SSH через настоящий sshd (ssh, hupun, hupx, hupbad), остановленный и выключенный вход
 # WireGuard на каждом «найти и снять» (WGSTATE=stopped|off; wgfind), новая панель, которая успела создать вход WireGuard и
@@ -30,6 +39,8 @@ CHAIN=${CHAIN:-x}
 REL=v1.26.0
 REL_URL="https://github.com/r-slashslash/AWG-Router/releases/download/$REL/awg-router.tar.gz"
 S1=203.0.113.80; S2=203.0.113.81; SP=8088; LP=7100
+WGUNIT=/etc/systemd/system/awg-router-wg.service      # часть 3в: служба WireGuard на хосте
+HOSTCONF=/etc/amnezia/amneziawg/awg0.conf
 mkdir -p "$LOGS"
 # shellcheck source=/dev/null
 . "$SRC/tests/e2e/secrets.sh"
@@ -134,6 +145,12 @@ print(f"S1_answers={s1ok} S2_max_gap={gap:.1f}s S2_now={s2} long: down={ldown} n
 ' >"$LOGS/win.tmp"
   res "$label: S1_packets=$((n1 - a)) S1_from_client_addr=$((n2 - b)) S2_from_client_addr=$((n3 - c)) $(cat "$LOGS/win.tmp")"
   local fw; fw=$(journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep -c 'F2FWD ')
+  # режим хоста: сайт за своим интерфейсом, MASQUERADE PostUp его не покрывает — S2 видит адрес клиента всегда (ложное
+  # «без подмены»); утечка — только пакеты к S1 и ответы S1
+  if hmode && [ "$fw" -gt 0 ]; then
+    res "$label: host mode: client-src packets to the site $fw (S2 sees the client's own address by design), to S1: $(journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | grep -c "DST=$S1 ")"
+    fw=0; c=$n3
+  fi
   if [ "$fw" -gt 0 ]; then
     res "$label: client-src packets on the host towards the site: $fw (log lines) $(journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | bysub)"
     if journalctl -k --no-pager -o short-unix --since "@${t0%.*}" 2>/dev/null | grep 'F2FWD ' | bysub | grep -q ' wg=[1-9]'; then
@@ -180,6 +197,7 @@ for ln in sys.stdin:
 print("by subnet: awg=%d wg=%d other=%d" % (c["awg"], c["wg"], c["other"]))' "$(wgnet)"
 }
 wgorphan() { # $1 метка: вход WireGuard без маршрутизатора или рядом с панелью 1.26.0 — «наполовину»
+  if hmode || [ -f "$WGUNIT" ] || [ -d /sys/class/net/awgw0 ]; then hwg "$1"; return; fi
   local c r p v pub
   c=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' awg-router-wg 2>/dev/null | head -1)
   r=$(docker container inspect -f '{{.State.Status}}' awg-router-net 2>/dev/null | head -1)
@@ -191,6 +209,7 @@ wgorphan() { # $1 метка: вход WireGuard без маршрутизато
   if [ -z "$c" ] && [ "${pub:-0}" -gt 0 ]; then res "$1: WG-PORT-LEFT (no WireGuard input, its port still published)"; fi
 }
 state() { # что видит панель и что стоит
+  if hmode; then hstate "$1"; return; fi
   local label=$1 st r net g tabs gf hf lj imgs cs pol
   st=$(api GET state 2>/dev/null | python3 "$HERE/view.py" 2>&1 | tail -1)
   r=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}/{{.Image}}' awg-router-net 2>/dev/null | cut -c1-40)
@@ -212,6 +231,20 @@ state() { # что видит панель и что стоит
 }
 
 # ------------------------------------------------------------------ сеть сайта и клиента
+f2diag_up() {
+  # исправления Ф (Ф2-10): каждый пакет с адресом клиента к сети сайта на хосте — в журнал ядра (откуда: IN=, TTL),
+  # раньше таблицы awgr_out панели (она отбрасывает такие из мостов маршрутизатора)
+  nft -f - <<NFT
+table inet f2diag
+delete table inet f2diag
+table inet f2diag {
+  chain f {
+    type filter hook forward priority -20; policy accept;
+    oifname "usite0" ip saddr 10.0.0.0/8 counter limit rate 50/second log prefix "F2FWD " level debug
+  }
+}
+NFT
+}
 site_up() {
   ip netns add usite 2>/dev/null; ip link add usite0 type veth peer name usite1 2>/dev/null
   ip link set usite1 netns usite 2>/dev/null
@@ -231,18 +264,7 @@ table inet cnt {
   }
 }
 NFT
-  # исправления Ф (Ф2-10): каждый пакет с адресом клиента к сети сайта на хосте — в журнал ядра (откуда: IN=, TTL),
-  # раньше таблицы awgr_out панели (она отбрасывает такие из мостов маршрутизатора)
-  nft -f - <<NFT
-table inet f2diag
-delete table inet f2diag
-table inet f2diag {
-  chain f {
-    type filter hook forward priority -20; policy accept;
-    oifname "usite0" ip saddr 10.0.0.0/8 counter limit rate 50/second log prefix "F2FWD " level debug
-  }
-}
-NFT
+  f2diag_up
   pgrep -f "site.py $S1" >/dev/null || nohup ip netns exec usite python3 "$HERE/site.py" "$S1" "$S2" "$SP" "$LP" >"$LOGS/site.log" 2>&1 &
   sysctl -qw net.ipv4.ip_forward=1
   # Docker ставит пересылке DROP: сайту и клиенту — проход (как обычный интернет сервера)
@@ -399,6 +421,7 @@ uninst() {
   sleep 15; win "uninstall (S1 now allowed: no panel)"; state "after uninstall"
 }
 reboot_emu() { # «перезагрузка»: Docker перезапущен, контейнеры с политикой поднимаются сами
+  if hmode || [ -f "$WGUNIT" ] || [ -f "$HOSTCONF" ]; then reboot_host; return; fi
   note "reboot (systemctl restart docker)"
   systemctl restart docker; for _ in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
   local t; t=$(wait_s2 200) && res "reboot: the client reaches S2 after ${t}s" || res "reboot: S2 NOT reached in 200s"
@@ -875,6 +898,10 @@ rtpoll() {
 # ------------------------------------------------------------------ вход WireGuard (этап 2.2, часть 2а)
 WGD="$DIR/awg-server/wg"
 wgst() { # $1 метка: контейнер входа WireGuard, его порт, папка на диске, что говорит панель
+  if hmode; then
+    res "$1: wg_service=$(hsvc) wg_folder=[$(ls "$WGD" 2>/dev/null | tr '\n' ' ')] wg_conf_port=$(wgport) wg_server_key=$(sed -n 's/^PrivateKey *= *//p' "$WGD/awgw0.conf" 2>/dev/null | wg pubkey 2>/dev/null | cut -c1-12) postup=$(grep -c '^PostUp' "$WGD/awgw0.conf" 2>/dev/null) wg_container=$(docker container inspect -f '{{.State.Status}}' awg-router-wg 2>/dev/null || echo none) panel_wg=$(api GET server 2>/dev/null | jqp 'd.get("wg")' 2>/dev/null)"
+    return
+  fi
   local c p f cp sp
   c=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' awg-router-wg 2>/dev/null | head -1)
   p=$(docker container inspect -f '{{range $k, $v := .HostConfig.PortBindings}}{{$k}} {{end}}' awg-router-wg 2>/dev/null | head -1)
@@ -954,8 +981,13 @@ wg_endpoint() { # $1 порт: клиенту — новый порт серве
 }
 wg_up() { # после обновления до ветки: вход WireGuard создан панелью, клиент WireGuard через маршрутизатор
   local i t
-  for i in $(seq 1 90); do [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && break; sleep 1; done
-  wgst "wg input made by the panel (${i}s)"
+  if hmode; then
+    for i in $(seq 1 120); do [ "$(systemctl is-active awg-router-wg 2>/dev/null)" = active ] && break; sleep 1; done
+    wgst "wg service made by the panel (${i}s)"
+  else
+    for i in $(seq 1 90); do [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && break; sleep 1; done
+    wgst "wg input made by the panel (${i}s)"
+  fi
   wg_client || return 1
   wgbase
   t=$(wait_wg 90) && res "wg: the WireGuard client reaches S2 (Direct) after ${t}s" || res "wg: the WireGuard client does NOT reach S2"
@@ -964,6 +996,11 @@ wg_up() { # после обновления до ветки: вход WireGuard 
 wg_after_rollback() { # $1 метка: входа WireGuard нет, порт закрыт, ключ и клиенты на месте, файлов стража нет; клиент — никуда
   sleep 10
   wgst "$1"
+  if hmode; then
+    res "$1: wg_gone=$( { [ -f "$WGUNIT" ] || [ -d /sys/class/net/awgw0 ] || systemctl is-active -q awg-router-wg; } && echo NO || echo yes) wg_keys_kept=$([ -f "$WGD/awgw0.conf" ] && echo yes || echo NO) wg_hold_files=$(ls "$WGD" 2>/dev/null | grep -c awgr-hold) wg_port_listened=$(ss -Hlun 2>/dev/null | awk '{print $4}' | grep -c ":$(wgport)\$")"
+    hwg "$1"; wwin "$1 (the WireGuard client must get nowhere)"
+    return
+  fi
   res "$1: wg_gone=$( docker container inspect awg-router-wg >/dev/null 2>&1 && echo NO || echo yes) wg_keys_kept=$([ -f "$WGD/awgw0.conf" ] && echo yes || echo NO) wg_guard_files=$(ls "$WGD" 2>/dev/null | grep -c awgr-guard) published_wg_port=$(ss -Hlun 2>/dev/null | awk '{print $4}' | grep -c ":$(sed -n 's/^ListenPort *= *//p' "$WGD/awgw0.conf" 2>/dev/null)\$")"
   wwin "$1 (the WireGuard client must get nowhere)"
 }
@@ -1017,7 +1054,8 @@ wg_uninst() { # $1 ответы (yes\n1\n1\n — оставить, yes\n2\n1\n �
   note "uninstall: $2"; base; wgbase
   printf "$1" | timeout 600 script -qec "awg-router uninstall" /dev/null >"$LOGS/uninstall-$2.log" 2>&1
   local rc=$?; grep -iE 'WireGuard|AmneziaWG server|Done|Panel settings' "$LOGS/uninstall-$2.log" | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | head -12
-  res "uninstall $2 rc=$rc: wg_container=$(docker container inspect awg-router-wg >/dev/null 2>&1 && echo LEFT || echo gone) wg_folder=$([ -d "$WGD" ] && ls "$WGD" | tr '\n' ' ' || echo gone)"
+  res "uninstall $2 rc=$rc: wg_container=$(docker container inspect awg-router-wg >/dev/null 2>&1 && echo LEFT || echo gone) wg_service=$(hsvc) wg_folder=$([ -d "$WGD" ] && ls "$WGD" | tr '\n' ' ' || echo gone)"
+  hwg "uninstall $2"
   local t; t=$(wait_s2 120) && res "uninstall $2: the AmneziaWG client reaches S2 after ${t}s" || res "uninstall $2: the AmneziaWG client: S2 NOT reached in 120s"
   sleep 15; wwin "uninstall $2 (the WireGuard client must get nowhere)"
   win "uninstall $2 (the AmneziaWG client; S1 now allowed: no panel)"; state "after uninstall $2"
@@ -1088,7 +1126,7 @@ hostmode() { # переход в режим хоста (как reconf) с вхо
   res "hostmode rc=$?"; tail -n 12 "$LOGS/reconf.log"; hide_secrets "$DIR"
   grep -iE 'wireguard' "$DIR/data/router.log" 2>/dev/null | tail -3 | sed 's/^/router.log: /'
   local t; t=$(wait_s2 150) && res "hostmode: S2 (${t}s)" || res "hostmode: S2 NOT reached"
-  sleep 20; win "hostmode"; wwin "hostmode (the WireGuard client must get nowhere: no WireGuard in host mode yet)"
+  sleep 20; win "hostmode"; wwin "hostmode (WireGuard: the host service from the same folder since part 3a)"
   wgst "hostmode"; state "host mode"
   reboot_emu; wwin "hostmode, after the reboot"; wgorphan "hostmode, after the reboot"
 }
@@ -1101,10 +1139,137 @@ rbcmp() { # три отката подряд с входом WireGuard (или �
   done
 }
 
+# ------------------------------------------------------------------ режим хоста (этап 2.2, часть 3в)
+hmode() { [ "$(envget AWG_MODE)" = host ]; }
+wgport() { sed -n 's/^ListenPort *= *//p' "$WGD/awgw0.conf" 2>/dev/null | head -1; }
+hsvc() { # служба WireGuard на хосте: файл службы, состояние, автозапуск, интерфейс
+  printf 'unit=%s/%s/%s awgw0=%s' "$([ -f "$WGUNIT" ] && echo file || echo nofile)" \
+    "$(systemctl is-active awg-router-wg 2>/dev/null | head -1)" "$(systemctl is-enabled awg-router-wg 2>/dev/null | head -1)" \
+    "$([ -d /sys/class/net/awgw0 ] && echo up || echo none)"
+}
+htable() { # таблица панели на хосте: есть ли и смотрит ли она awgw0
+  local t; t=$(nft list table ip awgr 2>/dev/null) || { echo none; return; }
+  case "$t" in *awgw0*) echo with-awgw0 ;; *) echo without-awgw0 ;; esac
+}
+hwg() { # $1 метка: служба WireGuard рядом с 1.26.0, без правил панели с awgw0, в режиме контейнера; её порт в ufw
+  local up=0 v tab p ufw=off allowed=- mode
+  { systemctl is-active -q awg-router-wg 2>/dev/null || [ -d /sys/class/net/awgw0 ]; } && up=1
+  v=$(ver 2>/dev/null); v=${v:-none}; tab=$(htable); p=$(wgport); mode=$(envget AWG_MODE)
+  if ufw status 2>/dev/null | grep -q 'Status: active'; then
+    ufw=on; allowed=$(ufw status 2>/dev/null | grep -cE "^${p:-none}/udp +ALLOW")
+  fi
+  res "$1: hwg wg_up=$up $(hsvc) panel=$v mode=${mode:-none} table=$tab wg_port=${p:-none} ufw=$ufw wg_port_allowed=$allowed port_listened=$(ss -Hlun 2>/dev/null | awk '{print $4}' | grep -c ":${p:-none}\$")"
+  [ "$up" = 1 ] && [ "$v" = 1.26.0 ] && res "$1: WG-ORPHAN (the WireGuard service runs next to the panel 1.26.0)"
+  [ "$up" = 1 ] && [ "$tab" != with-awgw0 ] && res "$1: WG-ORPHAN (awgw0 is up, the host has no panel rules with it: $tab)"
+  [ "$up" = 1 ] && [ -n "$mode" ] && [ "$mode" != host ] && res "$1: WG-ORPHAN (the WireGuard service runs on the host while the panel is in $mode mode)"
+  [ "$up" = 0 ] && [ -f "$WGUNIT" ] && [ "$v" != 1.27.0 ] && [ "$v" != none ] && res "$1: WG-UNIT-LEFT (its unit file next to the panel $v)"
+  [ "$up" = 1 ] && [ "$ufw" = on ] && [ "$allowed" = 0 ] && res "$1: WG-UFW-CLOSED (the service runs, its port is not allowed in ufw)"
+  [ "$up" = 0 ] && [ "$ufw" = on ] && [ "${allowed:-0}" != - ] && [ "${allowed:-0}" -gt 0 ] && res "$1: wg ufw rule left for a port nobody listens on (noted)"
+  return 0
+}
+hstate() { # что видит панель и что стоит в режиме хоста
+  local label=$1 st h
+  st=$(api GET state 2>/dev/null | python3 "$HERE/view.py" 2>&1 | tail -1)
+  h=$(ls "$(dirname "$HOSTCONF")" 2>/dev/null | grep -E 'awgr-hold' | tr '\n' ' ')
+  res "$label: $st"
+  res "$label: host awg0=$(systemctl is-active awg-quick@awg0 2>/dev/null | head -1)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1) awg0_link=$([ -d /sys/class/net/awg0 ] && echo up || echo none) tables=[$(nft list tables 2>/dev/null | awk '{print $2":"$3}' | grep awgr | tr '\n' ' ')] awg_hold=[$h] wg_hold=[$(ls "$WGD" 2>/dev/null | grep -E 'awgr-hold' | tr '\n' ' ')] awg_hold_has_awgw0=$(grep -c awgw0 "$(dirname "$HOSTCONF")/awgr-hold-awg0.nft" 2>/dev/null || echo 0) panel_policy=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null)"
+  res "$label: containers=[$(docker ps -a --format '{{.Names}}={{.Status}}' | grep -E 'amnezia|awg-router' | sed 's/ (.*)//; s/ ago//' | tr ' ' '_' | tr '\n' ' ')] images=[$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E 'awg-router|amnezia' | sort | tr '\n' ' ')]"
+  hwg "$label"
+}
+hnet_again() { # правила стенда на хосте после «перезагрузки»: проход сайту и клиентам, их NAT, журнал пакетов к сайту
+  local i c n
+  sysctl -qw net.ipv4.ip_forward=1
+  for i in usite0 uc0 uw0 ucA0 ucB0; do
+    [ -d "/sys/class/net/$i" ] || continue
+    for c in DOCKER-USER FORWARD; do
+      iptables -C "$c" -i "$i" -j ACCEPT 2>/dev/null || iptables -I "$c" -i "$i" -j ACCEPT 2>/dev/null
+      iptables -C "$c" -o "$i" -j ACCEPT 2>/dev/null || iptables -I "$c" -o "$i" -j ACCEPT 2>/dev/null
+    done
+  done
+  for n in 10.251.0.0/30 10.251.1.0/30; do
+    iptables -t nat -C POSTROUTING -s "$n" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s "$n" -j MASQUERADE
+  done
+  nft list table inet f2diag >/dev/null 2>&1 || f2diag_up
+}
+reboot_host() { # «перезагрузка» в режиме хоста: Docker и службы стоят, правил и интерфейсов нет; потом — как при загрузке
+  note "reboot (host mode: services and Docker stopped, every rule gone, then the boot order)"
+  local ufwon=0 u t
+  ufw status 2>/dev/null | grep -q 'Status: active' && ufwon=1
+  systemctl stop docker.socket docker 2>/dev/null
+  for u in awg-router-wg awg-quick@awg0; do systemctl stop "$u" 2>/dev/null; done
+  ip link del awgw0 2>/dev/null; ip link del awg0 2>/dev/null
+  nft flush ruleset
+  if [ "$ufwon" = 1 ]; then ufw --force enable >/dev/null 2>&1; res "reboot: $(ufw status | head -1)"; fi
+  for u in awg-quick@awg0 awg-router-wg; do
+    if systemctl is-enabled -q "$u" 2>/dev/null; then
+      systemctl start "$u" 2>/dev/null; res "reboot: $u at boot (no panel yet): $(systemctl is-active "$u") table=$(htable)"
+    fi
+  done
+  hnet_again
+  systemctl start docker
+  for _ in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
+  hnet_again
+  t=$(wait_s2 200) && res "reboot: the client reaches S2 after ${t}s" || res "reboot: S2 NOT reached in 200s"
+  sleep 15; win "reboot"; state "after reboot"
+}
+ufw_on() { # UFW=1: ufw включён до установки (порт WireGuard открывает панель)
+  [ "${UFW:-0}" = 1 ] || return 0
+  ufw allow 22/tcp >/dev/null; ufw default deny incoming >/dev/null; ufw --force enable >/dev/null
+  res "ufw: $(ufw status | head -1)"
+}
+hw_start() { python3 "$HERE/hwatch.py" "${1:-3600}" >>"$LOGS/hwatch.txt" 2>&1 & }
+hw_report() { # $1 метка: появлялся ли awgw0 на хосте без правил панели с ним
+  [ -f "$LOGS/hwatch.txt" ] || return 0
+  local n; n=$(grep -cE 'awgw0=up table_now=(none|without-awgw0)' "$LOGS/hwatch.txt")
+  res "$1: hwatch: awgw0 came up $(grep -c 'awgw0=up' "$LOGS/hwatch.txt") times; without the panel's rules with it: $n"
+  if [ "${n:-0}" -gt 0 ]; then
+    res "$1: WG-BEFORE-RULES"
+    grep -B3 -A3 -E 'awgw0=up table_now=(none|without-awgw0)' "$LOGS/hwatch.txt" | head -30
+  fi
+  grep -E 'awgw0=|unit=' "$LOGS/hwatch.txt" | head -40
+}
+tcpk() { # $1 сеть, $2 адрес, $3 порт → OPEN | closed:…
+  ip netns exec "$1" python3 -c "
+import socket
+s = socket.socket(); s.settimeout(3)
+try:
+    s.connect(('$2', $3)); s.sendall(b'GET / HTTP/1.0\r\n\r\n'); print('OPEN' if s.recv(20) else 'EMPTY')
+except OSError as e:
+    print('closed:' + type(e).__name__)"
+}
+docknet() { # сети Docker закрыты клиентам обоих серверов; опубликованный порт открыт (Docker до 28 — правила raw нет)
+  hmode || return 0
+  docker rm -f nbw >/dev/null 2>&1
+  docker run -d --name nbw -p 18080:8080 --entrypoint python3 awg-router:latest -m http.server 8080 >/dev/null 2>&1 \
+    || { res "docknet: no neighbour container"; return 0; }
+  sleep 4
+  local ip raw wp ap gw
+  ip=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' nbw)
+  gw=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' bridge)
+  raw=$(iptables -t raw -S PREROUTING 2>/dev/null | grep -c -- "-d $ip/32")
+  wp=$(ip netns exec uwg wg show wgc peers 2>/dev/null | head -1)
+  ap=$(ip netns exec ucli /usr/local/bin/f2-awg show ucli0 peers 2>/dev/null | head -1)
+  ip netns exec uwg wg set wgc peer "$wp" allowed-ips "$S1/32,$S2/32,172.16.0.0/12"
+  ip netns exec uwg ip route replace 172.16.0.0/12 dev wgc
+  ip netns exec ucli /usr/local/bin/f2-awg set ucli0 peer "$ap" allowed-ips "$S1/32,$S2/32,172.16.0.0/12"
+  ip netns exec ucli ip route replace 172.16.0.0/12 dev ucli0
+  sleep 2
+  res "docknet: docker=$(docker version -f '{{.Server.Version}}') neighbour=$ip docker28_raw_rule=$raw wg->neighbour:[$(tcpk uwg "$ip" 8080)] awg->neighbour:[$(tcpk ucli "$ip" 8080)] wg->published($gw:18080):[$(tcpk uwg "$gw" 18080)] awg->published:[$(tcpk ucli "$gw" 18080)]"
+  if [ "$raw" -gt 0 ]; then   # Docker 28+: и без панели закрыто — убрать правило Docker на время, чтобы видеть защиту панели
+    iptables -t raw -D PREROUTING -d "$ip/32" ! -i docker0 -j DROP 2>/dev/null
+    res "docknet: without Docker's own raw rule: wg->neighbour:[$(tcpk uwg "$ip" 8080)] awg->neighbour:[$(tcpk ucli "$ip" 8080)]"
+  fi
+  ip netns exec uwg wg set wgc peer "$wp" allowed-ips "$S1/32,$S2/32"; ip netns exec uwg ip route del 172.16.0.0/12 2>/dev/null
+  ip netns exec ucli /usr/local/bin/f2-awg set ucli0 peer "$ap" allowed-ips "$S1/32,$S2/32"; ip netns exec ucli ip route del 172.16.0.0/12 2>/dev/null
+  docker rm -f nbw >/dev/null 2>&1
+}
+hmwg_keys() { sed -n 's/^PrivateKey *= *//p' "$WGD/awgw0.conf" 2>/dev/null | wg pubkey 2>/dev/null; }
+
 chain() {
   local c=$1
   [ "$CHAIN" = x ] && export CHAIN=$c
   archives
+  hw_start 7000
   case "$c" in
     up)       # 1.26.0 → ветка → 1.27.x (другой образ сервера) → откат → снова вперёд → два отката → удаление → перезагрузка
       install_from_rel; prep 1.26.0 || return 1; state "1.26.0"
@@ -1234,7 +1399,7 @@ chain() {
                 if [ "${WGSTATE:-on}" = off ]; then wgst "badlate: previous 1.27.0 back, WireGuard still off"; wwin "badlate: WireGuard off (must get nowhere)"; wg_on
                 else wg_back "badlate: previous 1.27.0 back"; fi
               else
-                ( for _ in $(seq 1 400); do docker container inspect awg-router-wg >/dev/null 2>&1 && { echo "$(date +%s) wg input made by the late panel"; break; }; sleep 1; done ) >"$LOGS/late-wg.txt" 2>&1 &
+                ( for _ in $(seq 1 400); do { docker container inspect awg-router-wg >/dev/null 2>&1 || [ -f "$WGUNIT" ]; } && { echo "$(date +%s) wg input made by the late panel"; break; }; sleep 1; done ) >"$LOGS/late-wg.txt" 2>&1 &
                 upd late 1.26.0
                 res "badlate: $(cat "$LOGS/late-wg.txt" 2>/dev/null || echo 'the late panel never made the WireGuard input')"
                 wg_after_rollback "badlate: 1.26.0 back"; wgorphan "badlate: 1.26.0 back"
@@ -1275,6 +1440,50 @@ chain() {
               reboot_emu; wwin "reboot after uninstall (the WireGuard client must get nowhere)"; wgst "reboot after uninstall" ;;
     wgun2)    install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
               wg_uninst 'yes\n2\n1\n' remove ;;
+    hins)     # часть 3в: новая установка ветки в режиме хоста (UFW=1 — ufw включён до установки): служба WireGuard — после
+              # правил, клиент WireGuard через правила хоста; «перезагрузка»; сети Docker; удаление «оставить»; «перезагрузка»
+              ufw_on
+              install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; state "fresh host install"
+              reboot_emu; wg_back "after the reboot"
+              docknet
+              wg_uninst 'yes\n1\n1\n' "keep (host)"
+              reboot_emu; wwin "reboot after uninstall (the WireGuard client must get nowhere)"; hwg "reboot after uninstall" ;;
+    hupg)     # часть 3в: обновление 1.26.0 → ветка в режиме хоста (сервер WireGuard создаётся, служба — после правил), откат и
+              # снова вперёд (тот же сервер), выключенный через откат, удаление; Docker 20.10–27.5 — сети Docker (docknet)
+              ufw_on
+              install_from_rel; prep 1.26.0 || return 1
+              upd br 1.27.0; wg_up || return 1; docknet
+              upd rel 1.26.0; wg_after_rollback "rollback from host mode"
+              upd br 1.27.0; wg_back "forward again"
+              wg_off; reboot_emu; wgst "wg off, after the reboot"; wwin "wg off, after the reboot (must get nowhere)"; hwg "wg off, after the reboot"
+              upd rel 1.26.0; wg_after_rollback "rollback with WireGuard off"
+              upd br 1.27.0; wgst "forward again, still off"; wwin "forward again, still off (must get nowhere)"; wg_on
+              wg_uninst 'yes\n1\n1\n' "keep (host)"
+              reboot_emu; wwin "reboot after uninstall (must get nowhere)"; hwg "reboot after uninstall" ;;
+    hmwg)     # часть 3в: переход в режим хоста из контейнера (MODE own|app) с входом WireGuard (WGSTATE on|stopped|off): тот же
+              # сервер WireGuard службой на хосте — клиент со старым конфигом подключается к ней; откат и снова вперёд
+              ufw_on
+              install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; wg_up || return 1; wgstate
+              local k0 p0; k0=$(hmwg_keys); p0=$(wgport)
+              hostmode
+              res "hmwg: WireGuard key kept=$([ -n "$k0" ] && [ "$(hmwg_keys)" = "$k0" ] && echo yes || echo NO) port kept=$([ "$(wgport)" = "$p0" ] && echo yes || echo NO) ($p0 → $(wgport))"
+              if [ "${WGSTATE:-on}" = off ]; then
+                wgst "hmwg: off in host mode"; wwin "hmwg: off in host mode (must get nowhere)"; hwg "hmwg: off in host mode"; wg_on
+              else wg_back "hmwg: the old WireGuard config on the host service"; fi
+              upd rel 1.26.0; wg_after_rollback "hmwg: rollback from host mode"
+              upd br 1.27.0; wg_back "hmwg: forward again" ;;
+    tocont)   # часть 3в: обратно — режим хоста со службой WireGuard → режим контейнера (рядом — контейнер AmneziaWG «как у
+              # приложения»): служба WireGuard на хосте не должна остаться без присмотра панели
+              install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
+              local srv pan; srv=$(sed -n 's/^SERVER_IMAGE=//p' "$DIR/IMAGES"); pan=$(sed -n 's/^PANEL_IMAGE=//p' "$DIR/IMAGES")
+              app_container "$srv" "$pan"; state "an app-like container next to the host server"
+              note "reconfigure to container mode"; base; wgbase
+              AWGR_MODE=container AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$LOGS/tocont.log" 2>&1
+              res "tocont rc=$?"; tail -n 15 "$LOGS/tocont.log"; hide_secrets "$DIR"
+              sleep 60; hwg "tocont"; state "container mode after host mode"; wgst "tocont"
+              wwin "tocont (the WireGuard client)"; win "tocont (the AmneziaWG client of the host server)"
+              wg_back "tocont: the old WireGuard config"
+              reboot_emu; hwg "tocont, after the reboot"; wwin "tocont, after the reboot" ;;
     *) echo "no chain $c"; return 2 ;;
   esac
 }
@@ -1291,6 +1500,7 @@ case "${1:-}" in
   state) state "${2:-now}" ;;
   win) win "${2:-now}" ;;
   logs)
+    hw_report "end of the job"
     docker logs --tail 150 awg-router >"$LOGS/panel.log" 2>&1
     scrub_logs "$LOGS"
     echo "== router.log"; tail -n 60 "$DIR/data/router.log" 2>/dev/null
