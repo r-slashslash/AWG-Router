@@ -538,7 +538,7 @@ hobs)  # загрузка в режиме хоста: с какими прави
   for x in "$L"/poll-without-*.txt; do
     [ -f "$x" ] || continue; ts=${x##*poll-without-}; ts=${ts%.txt}
     echo "== the old poll read 'without' at +$(python3 -c "print(round($ts - $t0, 2))")s after boot.sh"; head -n 12 "$x"
-  done 2>/dev/null | head -n 60
+  done 2>/dev/null | tail -n 60
   for x in "$L"/hobs-without-*.txt; do [ -f "$x" ] && { echo "== ${x##*/}"; head -n 25 "$x"; }; done
   journalctl -b -o short-unix --no-pager -u awg-quick@awg0 -u awg-router-wg 2>/dev/null | head -40 \
     | awk -v t0="$t0" '{t = $1; $1 = ""; printf "  %+8.3f%s\n", t - t0, substr($0, 1, 200)}' | noip ;;
