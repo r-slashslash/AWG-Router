@@ -1,0 +1,37 @@
+name: audit-ts2-mut
+# Проверка Ц, часть 2 — поломки, которые юнит-тесты не ловят, против сетевой проверки режима хоста (host_e2e.py):
+# задание красное — поломка поймана. Только у коммита со словом «mut:» (временная ветка audit-tmp-ts-2)
+on:
+  push:
+    branches: [audit-tmp-ts-2]
+permissions:
+  contents: read
+jobs:
+  mut:
+    if: contains(github.event.head_commit.message, 'mut:')
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [m13, m24, m36]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: Break
+        run: python3 audit/ts2/net_mut.py ${{ matrix.m }}
+      - name: host_e2e with the breakage (red = caught)
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py

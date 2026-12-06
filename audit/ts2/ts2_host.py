@@ -320,6 +320,52 @@ def g2(eng):
     say(f"итого наружу к 10.8.1.0/24: {out_count()[0] - base[0]}")
 
 
+def g4(eng):
+    """Частичный сброс по одной части при настоящем цикле движка: что возвращается и через сколько."""
+    say("=== G4: частичный сброс по одной части")
+    wpk = eng.srv.add_client("wg-g4", "wg")
+    passes(eng, 2)
+    wip = H.wg_client(H.WC_NS, "awgrhw0", "awgrhw1", H.WC_HOST, H.WC_IP, eng.srv.client_config(wpk)["conf"])
+    got = H.wait_probe(H.WC_NS, H.ok_from(wip), "tcp", H.S_DIRECT, "8080", secs=60)
+    result("G4.0 клиент WireGuard ходит «Напрямую»", H.ok_from(wip)(got), got)
+    wan = H.sh("ip", "-4", "route", "show", "default").stdout.split(" dev ")[1].split()[0]
+    th = threading.Thread(target=eng._loop, daemon=True)
+    th.start()
+    time.sleep(5)
+
+    def back(check, secs):
+        t0 = time.time()
+        while time.time() - t0 < secs:
+            if check():
+                return round(time.time() - t0, 1)
+            time.sleep(0.5)
+        return None
+    steps = [
+        ("таблица IPv6 панели (awgr6)", ["nft", "delete", "table", "ip6", "awgr6"],
+         lambda: H.sh("nft", "list", "table", "ip6", "awgr6", check=False).returncode == 0 and "awgw0" in
+         H.sh("nft", "list", "table", "ip6", "awgr6", check=False).stdout, 40),
+        ("учёт по выходам (awgr_acct)", ["nft", "delete", "table", "ip", "awgr_acct"],
+         lambda: "awgw0" in H.sh("nft", "list", "table", "ip", "awgr_acct", check=False).stdout, 40),
+        ("пересылка WireGuard (FORWARD -i awgw0)", ["iptables", "-D", "FORWARD", "-i", "awgw0", "-j", "ACCEPT"],
+         lambda: H.sh("iptables", "-C", "FORWARD", "-i", "awgw0", "-j", "ACCEPT", check=False).returncode == 0, 90),
+        ("NAT WireGuard (MASQUERADE подсети WireGuard)",
+         ["iptables", "-t", "nat", "-D", "POSTROUTING", "-s", "10.8.2.0/24", "-o", wan, "-j", "MASQUERADE"],
+         lambda: H.sh("iptables", "-t", "nat", "-C", "POSTROUTING", "-s", "10.8.2.0/24", "-o", wan, "-j", "MASQUERADE",
+                      check=False).returncode == 0, 90),
+        ("rp_filter awgw0 (сброс в 1)", ["sysctl", "-qw", "net.ipv4.conf.awgw0.rp_filter=1"],
+         lambda: open("/proc/sys/net/ipv4/conf/awgw0/rp_filter").read().strip() == "2", 40),
+    ]
+    for name, cmd, check, secs in steps:
+        H.sh(*cmd, check=False)
+        took = back(check, secs)
+        say(f"G4 {name}: вернулось через {took} с")
+        result(f"G4.1 {name}: панель вернула сама", took is not None, f"{took} с")
+    eng.stop_ev.set()
+    eng.wake.set()
+    th.join(60)
+    eng.stop_ev.clear()
+
+
 def main() -> int:
     if os.path.exists(f"{config.HOST_AWG_DIR}/awg0.conf"):
         say("STAND: машина не чистая")
@@ -339,6 +385,8 @@ def main() -> int:
             g1(eng, st)
         if "g2" in which:
             g2(eng)
+        if "g4" in which:
+            g4(eng)
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()

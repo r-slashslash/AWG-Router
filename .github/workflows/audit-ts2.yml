@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   host:
+    if: ${{ !contains(github.event.head_commit.message, 'mut:') || contains(github.event.head_commit.message, 'g4:') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -27,7 +28,7 @@ jobs:
           done
           uname -r; ip -4 route show default
       - name: Stand
-        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. TS2_ONLY="${TS2_ONLY:-g1,g2}" "$(which python)" audit/ts2/ts2_host.py
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. TS2_ONLY="${{ contains(github.event.head_commit.message, 'g4:') && 'g4' || 'g1,g2' }}" "$(which python)" audit/ts2/ts2_host.py
       - name: Logs
         if: always()
         run: |
