@@ -348,3 +348,7 @@ jobs:
           sudo docker ps -a --format '{{.Names}} {{.Status}}'; sudo docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'
           systemctl list-unit-files 'awg*' --no-legend; sudo ufw status | head -20
           ls /opt; sudo nft list tables
+          ls -d /opt/awgr4b /var/lib/awgr4b /etc/systemd/system/awgr4b-probe.service 2>&1 | head -5
+          for u in awg-quick@.service awg-quick.target; do systemctl show -p FragmentPath "$u"; done
+          dpkg -S awg-quick.target 2>&1 | head -2; ip -o link | awk -F': ' '{print $2}' | tr '\n' ' '; echo
+          sudo journalctl --disk-usage
