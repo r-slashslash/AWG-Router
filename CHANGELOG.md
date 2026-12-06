@@ -86,6 +86,12 @@ come later. Most important first.
   and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
   host mode (`awg-router reconfigure`) gives that container its own Docker autostart back — before, it stayed stopped
   after the next reboot (since 1.26.0).
+- **The bot's Status screen shows the server's CPU** (#72, apavlychev). **Server → Status** in Telegram has two new
+  rows after the server's uptime, before RAM: the number of CPU cores and the load average over 1, 5 and 15 minutes —
+  the same numbers the web panel's status line keeps in its tooltip. Both rows have icons of their own, and the load's
+  label names the minutes; right to left (Persian) the numbers read from the right edge, like the label. When the
+  picture can't be drawn, the text version has the same two lines. A server that reports neither shows a dash, as it
+  does for uptime and RAM.
 - lego (the program that gets the HTTPS certificate) 5.7.0 → 5.8.2, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
   0.39.1 (#69): fixes and a new DNS provider in lego, no security fixes; the flags and the Cloudflare token the panel
   passes are the same. Compose and buildx are pinned with the sha256 of every CPU as before; the install of or the

@@ -127,7 +127,8 @@ TEXTS = {
         "ps_v4_fail": "не определён", "ps_v6_none": "на сервере нет", "ps_dns": "DNS на сервере",
         "ps_dns_off": "выключен", "ps_dns_err": "не работает",
         "ps_dns_err_sub": "подробности в панели, вкладка «Сервер»", "ps_dns_upfail": "серверы DNS не отвечают",
-        "ps_uptime": "Время работы сервера", "ps_ram": "RAM", "ps_online": "Клиентов онлайн",
+        "ps_uptime": "Время работы сервера", "ps_ram": "RAM", "ps_cores": "Ядра CPU",
+        "ps_load": "Нагрузка CPU (1, 5, 15 мин)", "ps_online": "Клиентов онлайн",
         "ps_month": "Трафик за месяц", "ps_ok": "Работает", "ps_bad": "Сервер AmneziaWG недоступен",
         "ps_upd": "доступна {version}",
         "b_menu": "‹ Меню", "bk_done": "💾 Копия отправлена (файл выше).", "cfg_done": "📱 Конфиг отправлен (QR и файл выше).",
@@ -154,7 +155,8 @@ TEXTS = {
         "st_dns_plain": "без шифрования",
         "st_dns_upfail": "   ⚠️ серверы DNS не отвечают",
         "st_dns_err": "⚠️ DNS на сервере: не работает — подробности в панели, вкладка «Сервер»",
-        "st_ram": "🧠 RAM: {used} из {total}", "st_online": "🟢 Клиентов онлайн: {online} из {total}",
+        "st_ram": "🧠 RAM: {used} из {total}", "st_cores": "🖥️ Ядер CPU: {n}",
+        "st_load": "📈 Нагрузка CPU (1, 5, 15 мин): {load}", "st_online": "🟢 Клиентов онлайн: {online} из {total}",
         "st_traffic": "📶 Трафик за месяц: {size}", "st_ok": "✅ Статус: работает",
         "st_bad": "⚠️ Статус: сервер AmneziaWG недоступен", "up_dh": "{d} дн. {h} ч",
         "up_hm": "{h} ч {m} мин", "ex_pick": "Нажмите на выход, чтобы проверить его или сделать основным.",
@@ -252,6 +254,7 @@ TEXTS = {
         "ps_v4_fail": "not detected", "ps_v6_none": "none on the server", "ps_dns": "DNS on the server",
         "ps_dns_off": "off", "ps_dns_err": "not working", "ps_dns_err_sub": "details in the panel, Server tab",
         "ps_dns_upfail": "DNS servers don't answer", "ps_uptime": "Server uptime", "ps_ram": "RAM",
+        "ps_cores": "CPU cores", "ps_load": "CPU load (1, 5, 15 min)",
         "ps_online": "Clients online", "ps_month": "Traffic this month", "ps_ok": "Running",
         "ps_bad": "AmneziaWG server unavailable", "ps_upd": "{version} available",
         "b_menu": "‹ Menu", "bk_done": "💾 Backup sent (the file is above).", "cfg_done": "📱 Config sent (QR and file above).",
@@ -278,7 +281,8 @@ TEXTS = {
         "st_dns_plain": "no encryption",
         "st_dns_upfail": "   ⚠️ DNS servers don't answer",
         "st_dns_err": "⚠️ DNS on the server: not working — details in the panel, Server tab",
-        "st_ram": "🧠 RAM: {used} of {total}", "st_online": "🟢 Clients online: {online} of {total}",
+        "st_ram": "🧠 RAM: {used} of {total}", "st_cores": "🖥️ CPU cores: {n}",
+        "st_load": "📈 CPU load (1, 5, 15 min): {load}", "st_online": "🟢 Clients online: {online} of {total}",
         "st_traffic": "📶 Traffic this month: {size}", "st_ok": "✅ Status: running",
         "st_bad": "⚠️ Status: AmneziaWG server unavailable", "up_dh": "{d} d {h} h",
         "up_hm": "{h} h {m} min", "ex_pick": "Tap an exit to check it or make it the default.",
@@ -372,6 +376,7 @@ TEXTS = {
         "ps_kernel": "内核模块 {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "正在检测…", "ps_v4_fail": "未检测到",
         "ps_v6_none": "服务器上没有", "ps_dns": "服务器上的 DNS", "ps_dns_off": "已关闭", "ps_dns_err": "未运行",
         "ps_dns_err_sub": "详情见面板的「服务器」选项卡", "ps_dns_upfail": "DNS 服务器无响应", "ps_uptime": "服务器运行时间", "ps_ram": "内存",
+        "ps_cores": "核心数", "ps_load": "处理器负载（1、5、15 分钟）",
         "ps_online": "在线客户端", "ps_month": "本月流量", "ps_ok": "运行中", "ps_bad": "AmneziaWG 服务器不可用",
         "ps_upd": "可更新至 {version}",
         "b_menu": "‹ 菜单", "bk_done": "💾 备份已发送（文件在上方）。", "cfg_done": "📱 配置已发送（二维码和文件在上方）。",
@@ -397,7 +402,8 @@ TEXTS = {
         "st_dns_plain": "不加密",
         "st_dns_upfail": "   ⚠️ DNS 服务器无响应",
         "st_dns_err": "⚠️ 服务器上的 DNS：未运行——详情见面板的「服务器」选项卡",
-        "st_ram": "🧠 内存：{used} / {total}", "st_online": "🟢 在线客户端：{online} / {total}",
+        "st_ram": "🧠 内存：{used} / {total}", "st_cores": "🖥️ 处理器核心数：{n}",
+        "st_load": "📈 处理器负载（1、5、15 分钟）：{load}", "st_online": "🟢 在线客户端：{online} / {total}",
         "st_traffic": "📶 本月流量：{size}", "st_ok": "✅ 状态：运行中",
         "st_bad": "⚠️ 状态：AmneziaWG 服务器不可用", "up_dh": "{d} 天 {h} 小时",
         "up_hm": "{h} 小时 {m} 分钟", "ex_pick": "点击出口可检查它或设为默认。",
@@ -495,6 +501,7 @@ TEXTS = {
         "ps_v4_fail": "تشخیص داده نشد", "ps_v6_none": "روی سرور نیست", "ps_dns": "DNS روی سرور",
         "ps_dns_off": "خاموش", "ps_dns_err": "کار نمی‌کند", "ps_dns_err_sub": "جزئیات در پنل، زبانهٔ «سرور»",
         "ps_dns_upfail": "سرورهای DNS پاسخ نمی‌دهند", "ps_uptime": "مدت کارکرد سرور", "ps_ram": "RAM",
+        "ps_cores": "هسته‌های CPU", "ps_load": "بار پردازنده (۱، ۵، ۱۵ دقیقه)",
         "ps_online": "کلاینت‌های آنلاین", "ps_month": "ترافیک این ماه", "ps_ok": "در حال کار",
         "ps_bad": "سرور AmneziaWG در دسترس نیست", "ps_upd": "نسخهٔ {version} موجود است",
         "b_menu": "منو ›", "bk_done": "💾 پشتیبان فرستاده شد (فایل بالاتر است).", "cfg_done": "📱 پیکربندی فرستاده شد (QR و فایل بالاتر است).",
@@ -521,7 +528,8 @@ TEXTS = {
         "st_dns_plain": "بدون رمزگذاری",
         "st_dns_upfail": "   ⚠️ سرورهای DNS پاسخ نمی‌دهند",
         "st_dns_err": "⚠️ DNS روی سرور: کار نمی‌کند — جزئیات در پنل، زبانهٔ «سرور»",
-        "st_ram": "🧠 RAM: {used} از {total}", "st_online": "🟢 کلاینت‌های آنلاین: {online} از {total}",
+        "st_ram": "🧠 RAM: {used} از {total}", "st_cores": "🖥️ هسته‌های CPU: {n}",
+        "st_load": "📈 بار پردازنده (۱، ۵، ۱۵ دقیقه): {load}", "st_online": "🟢 کلاینت‌های آنلاین: {online} از {total}",
         "st_traffic": "📶 ترافیک این ماه: {size}", "st_ok": "✅ وضعیت: در حال کار",
         "st_bad": "⚠️ وضعیت: سرور AmneziaWG در دسترس نیست", "up_dh": "{d} روز {h} ساعت",
         "up_hm": "{h} ساعت {m} دقیقه", "ex_pick": "روی یک خروجی بزنید تا آن را بررسی یا اصلی کنید.",
@@ -606,6 +614,15 @@ def fmt_uptime(sec: int | None, lang: str) -> str:
     if sec >= DAY:
         return tr(lang, "up_dh", d=sec // DAY, h=sec % DAY // 3600)
     return tr(lang, "up_hm", h=sec // 3600, m=sec % 3600 // 60)
+
+
+def fmt_load(load: list[float] | None, lang: str) -> str:
+    """Средняя нагрузка процессора за 1, 5 и 15 минут: «0.14 · 0.11 · 0.09» — как в подсказке строки состояния
+    веб-панели (core.js). В ru десятичная запятая, как у размеров (size_parts)."""
+    if not load:
+        return "—"
+    parts = [f"{float(x):.2f}" for x in load[:3]]
+    return " · ".join(p.replace(".", ",") for p in parts) if lang == "ru" else " · ".join(parts)
 
 
 def fmt_date(ts: float) -> str:
@@ -1747,6 +1764,8 @@ class Bot:
                  tr(L, "st_v6", ip=h["v6"]) if h.get("v6") else tr(L, "st_v6_none"),
                  *self._dns_lines(L, h.get("dns")),
                  tr(L, "st_uptime", time=fmt_uptime(h.get("uptime"), L)),
+                 tr(L, "st_cores", n=h.get("cores") or "—"),
+                 tr(L, "st_load", load=fmt_load(h.get("load"), L)),
                  tr(L, "st_ram", used=fmt_size(mem[0], L) if mem else "—", total=fmt_size(mem[1], L) if mem else "—"),
                  tr(L, "st_online", online=online, total=len(clients)),
                  tr(L, "st_traffic", size=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)),
@@ -1762,6 +1781,7 @@ class Bot:
             ("go",) if e.get("server") == "go" else None,
             "v4": h.get("v4"), "v4_state": h.get("v4_state"), "v6": h.get("v6"), "dns": h.get("dns"),
             "uptime": h.get("uptime"), "memory": (size_parts(mem[0], L), size_parts(mem[1], L)) if mem else None,
+            "cores": h.get("cores"), "load": fmt_load(h.get("load"), L),
             "online": online, "total": len(clients),
             "month": size_parts(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)})
         if png is not None:
