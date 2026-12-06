@@ -262,6 +262,8 @@ def _docker_who(wg_iface, docker: dict | None) -> list[tuple[str, str]] | None:
     if not (docker or {}).get("nets"):
         return None
     closed = docker.get("closed")
+    if closed is not None:
+        return None                      # mut: галочка у одного протокола открывает всем
     if closed is None:
         return None if docker.get("open") else [(f"iifname {ifm(wg_iface)} ", "")]
     out = []
