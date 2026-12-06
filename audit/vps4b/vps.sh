@@ -173,6 +173,8 @@ export PATH="\$P/bin:\$PATH"
 if [ "\$WHAT" = all ]; then
   echo "\$(date +%s.%N) boot.sh start mode=\$NM uptime=\$(cut -d' ' -f1 /proc/uptime)" >>"\$L/marks.txt"
   pkill -f "python3 \$P/" 2>/dev/null; pkill -f "\$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
+  # режим хоста: с какими правилами появились awg0 и awgw0 — поколение правил nftables раз в 5 мс (hobs.py)
+  [ "\$NM" = host ] && [ "\$DUR" -gt 1000 ] && { HOBS_DIR="\$L" nohup python3 "\$P/hobs.py" 900 >>"\$L/hobs.log" 2>&1 & }
   for n in usite ucli uwg usnd; do ip netns del "\$n" 2>/dev/null; done
   for i in usite0 uc0 uw0 us0; do ip link del "\$i" 2>/dev/null; done
   nft delete table inet u_probe 2>/dev/null
@@ -252,7 +254,7 @@ echo "\$(date +%s.%N) boot.sh \$WHAT done" >>"\$L/marks.txt"
 EOF
   chmod 755 "$P/boot.sh"
   mkdir -p "$P/site" && echo SITE-ANSWER >"$P/site/x"
-  cp "$HERE/poll.py" "$HERE/fast.py" "$HERE/send.py" "$HERE/echo.py" "$HERE/probe.py" "$HERE/dns.py" "$P/"
+  cp "$HERE/poll.py" "$HERE/fast.py" "$HERE/send.py" "$HERE/echo.py" "$HERE/probe.py" "$HERE/dns.py" "$HERE/hobs.py" "$P/"
   cat >/etc/systemd/system/awgr4b-probe.service <<EOF
 [Unit]
 Description=AWG Router stage 2.2 part 4b probes (temporary)
@@ -526,6 +528,12 @@ engine-is)  # движки серверов на самом деле и что �
   for _ in $(seq 1 30); do [ "$(eng)" = kernel ] && break; sleep 2; done
   res "engine: AmneziaWG server [$a], the panel says [$(eng)]; WireGuard server [$w]; $x"
   [ "$a" = amneziawg ] && [ "$(eng)" = kernel ] && [ "$w" = wireguard ] && res "engine: PASS" || res "engine: FAIL" ;;
+hobs)  # загрузка в режиме хоста: с какими правилами появились awg0 и awgw0 (hobs.log с последнего boot.sh)
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  python3 "$HERE/hobs_sum.py" "$L/hobs.log" "$t0" | noip | tee -a "$L/results.txt"
+  for x in "$L"/hobs-without-*.txt; do [ -f "$x" ] && { echo "== ${x##*/}"; head -n 25 "$x"; }; done
+  journalctl -b -o short-unix --no-pager -u awg-quick@awg0 -u awg-router-wg 2>/dev/null | head -40 \
+    | awk -v t0="$t0" '{t = $1; $1 = ""; printf "  %+8.3f%s\n", t - t0, substr($0, 1, 200)}' | noip ;;
 rewin)  # $3 сценарий, $4 вид, $5 режим, $6 — сколько секунд окна (нет — до следующей отметки): разбор уже прошедшего окна заново (окно — от его отметки до следующей; счётчики
         # сайта здесь не считаются — их сказало первое разбор окна)
   read -r a b < <(awk -v s="scenario $3" 'f && !b {b = $1} index($0, s) && !f {f = 1; a = $1} END {print a, b}' "$L/marks.txt")
@@ -557,6 +565,12 @@ reboot)
   { pol amnezia-awg2; pol awg-router-wg; pol awg-router-net; } | tr '\n' ' ' >"$L/pol-before"
   sitecnt "$L/cnt-preboot-$(date +%s).json"
   systemctl enable awgr4b-probe.service >/dev/null 2>&1
+  if hmode; then
+    for f in /etc/amnezia/amneziawg/awgr-hold*.nft "$WGD"/awgr-hold*.nft; do
+      [ -f "$f" ] && res "before reboot: hold file ${f##*/} in ${f%/*}: $(wc -l <"$f") lines, with awgw0: $(grep -c awgw0 "$f"), iifname lines: $(grep -c iifname "$f"), table: $(grep -m1 '^table' "$f")"
+    done
+    res "before reboot: the panel's table now with awgw0: $(nft -t list table ip awgr 2>/dev/null | grep -c awgw0) lines"
+  fi
   if hmode; then res "before reboot (host mode): awg0 $(systemctl is-active awg-quick@awg0)/$(systemctl is-enabled awg-quick@awg0) $(wgst); panel $(cst awg-router)"
   else res "before reboot: engine=$(eng) policies [$(cat "$L/pol-before")]; $(linkstate) $(wgst); panel $(cst awg-router)"; fi
   mark "reboot in 25 s"
@@ -679,7 +693,7 @@ clean)
   for r in $(ufw status 2>/dev/null | grep -E '^[0-9]+/(udp|tcp)' | awk '{print $1}' | sort -u); do
     grep -qx "$r" "$P/ufw-before" 2>/dev/null || { ufw delete allow "$r" >/dev/null 2>&1 && echo "ufw: removed $r"; }
   done
-  rm -rf "$P" "$L" "$DIR"
-  res "clean: /opt/awg-router $([ -e $DIR ] && echo left || echo gone), containers: [$(docker ps -a --format '{{.Names}}' | tr '\n' ' ')], networks: [$(docker network ls --format '{{.Name}}' | grep -v '^bridge$\|^host$\|^none$' | tr '\n' ' ')], services: [$(systemctl list-unit-files 'awg*' --no-legend 2>/dev/null | awk '{print $1}' | tr '\n' ' ')], tables: [$(nft list tables 2>/dev/null | grep -E 'awgr|u_probe' | tr '\n' ' ')], links: [$(ip -o link 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^(awg|wg|usite|uc0|uw0|us0)' | tr '\n' ' ')], ufw: [$(ufw status 2>/dev/null | grep -cE '^[0-9]+/') rules], volumes: $(docker volume ls -q | wc -l), free disk $(df -Pm / | awk 'NR==2{print $4}') MB" ;;
+  rm -rf "$P" "$L" "$DIR"; mkdir -p "$L"          # res пишет и в $L/results.txt — папка нужна до конца шага
+  res "clean: /opt/awg-router $([ -e $DIR ] && echo left || echo gone), containers: [$(docker ps -a --format '{{.Names}}' | tr '\n' ' ')], networks: [$(docker network ls --format '{{.Name}}' | grep -v '^bridge$\|^host$\|^none$' | tr '\n' ' ')], services: [$(systemctl list-unit-files 'awg*' --no-legend 2>/dev/null | awk '{print $1}' | tr '\n' ' ')], tables: [$(nft list tables 2>/dev/null | grep -E 'awgr|u_probe' | tr '\n' ' ')], links: [$(ip -o link 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^(awg|wg|usite|uc0|uw0|us0)' | tr '\n' ' ')], ufw: [$(ufw status 2>/dev/null | grep -cE '^[0-9]+/') rules], awg-quick units from a package: [$(dpkg -S /lib/systemd/system/awg-quick@.service 2>/dev/null | cut -d: -f1)], volumes: $(docker volume ls -q | wc -l), free disk $(df -Pm / | awk 'NR==2{print $4}') MB" ;;
 *) echo "usage: $0 own|app pre|prep|wgprep|branch|bench|engine-is|ufwck|scn|reboot|post|leaks|summary|clean"; exit 2 ;;
 esac

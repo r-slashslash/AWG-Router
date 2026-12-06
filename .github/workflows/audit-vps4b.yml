@@ -1,7 +1,8 @@
 # ВРЕМЕННЫЙ стенд этапа 2.2, часть 4б (1.27.0): тестовый VPS в России — обновление 1.26.0 → ветка с входом WireGuard,
 # настоящая перезагрузка в режиме контейнера и в режиме хоста, откат и снова вперёд, переход в режим хоста с ключами
 # WireGuard, память и процессор (audit/vps4b/vps.sh). Фазы — словами в сообщении коммита: phase:a1, phase:a2, phase:a3
-# (свой контейнер → режим хоста), phase:b1, phase:b2 (контейнер «как у приложения»). Удалить вместе с веткой
+# (свой контейнер → режим хоста), phase:b1, phase:b2 (контейнер «как у приложения»), phase:c1, c2, c3 (режим хоста: две
+# перезагрузки под точным наблюдателем — с какими правилами появились awg0 и awgw0, hobs.py). Удалить вместе с веткой
 # audit-tmp-224b; метки audit-224b-* в пакете ghcr.io удаляет владелец.
 name: audit-vps4b
 on:
@@ -14,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1')
+    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1') || contains(github.event.head_commit.message, 'phase:c1')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -233,6 +234,96 @@ jobs:
       - name: The move again
         if: always()
         run: $V scn move-up move
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  c1:
+    if: contains(github.event.head_commit.message, 'phase:c1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 110
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Install 1.26.0 (own container)
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: AmneziaWG client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: The move (update 1.26.0 to the branch)
+        run: $V scn move-up move
+      - name: The WireGuard server made by the panel, a WireGuard client
+        run: $V wgprep
+      - name: To host mode with the WireGuard keys
+        run: $V scn hostmode move
+      - name: Reboot in 25 s (host mode, the precise observer)
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  c2:
+    if: contains(github.event.head_commit.message, 'phase:c2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (host mode)
+        run: $V post
+      - name: With which rules awg0 and awgw0 came up
+        if: always()
+        run: $V hobs
+      - name: Reboot in 25 s again
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  c3:
+    if: contains(github.event.head_commit.message, 'phase:c3')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps4b/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the second reboot (host mode)
+        run: $V post
+      - name: With which rules awg0 and awgw0 came up
+        if: always()
+        run: $V hobs
       - name: Leaks over the stand
         if: always()
         run: $V leaks
