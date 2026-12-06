@@ -14,6 +14,8 @@ for ln in open(f):
     if t < t0 - 5:
         continue
     rest = " ".join(p[1:])
+    if rest.startswith("beat ") and not (t - t0 < 25):
+        continue                                   # такт наблюдателя — только первые 25 с загрузки
     lines.append(f"  {t - t0:+8.3f} {rest}")
     m = re.match(r"gen (\d+) is (\w+)", rest)
     if m:
@@ -21,7 +23,7 @@ for ln in open(f):
     m = re.match(r"(awg0|awgw0) UP at gen=(\d+|None)", rest)
     if m:
         ups.append((t, m[1], m[2]))
-print("\n".join(lines[:60]))
+print("\n".join(lines[:90]))
 bad = []
 for t, i, g in ups:
     c = cls.get(int(g)) if g.isdigit() else None

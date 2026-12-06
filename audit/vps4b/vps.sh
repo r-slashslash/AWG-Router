@@ -175,6 +175,8 @@ if [ "\$WHAT" = all ]; then
   pkill -f "python3 \$P/" 2>/dev/null; pkill -f "\$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
   # режим хоста: с какими правилами появились awg0 и awgw0 — поколение правил nftables раз в 5 мс (hobs.py)
   [ "\$NM" = host ] && [ "\$DUR" -gt 1000 ] && { HOBS_DIR="\$L" nohup python3 "\$P/hobs.py" 900 >>"\$L/hobs.log" 2>&1 & }
+  # и кто что записывал в таблицу панели — nft monitor (nmon.py)
+  [ "\$NM" = host ] && [ "\$DUR" -gt 1000 ] && { nohup python3 "\$P/nmon.py" 600 >>"\$L/nmon.log" 2>&1 & }
   for n in usite ucli uwg usnd; do ip netns del "\$n" 2>/dev/null; done
   for i in usite0 uc0 uw0 us0; do ip link del "\$i" 2>/dev/null; done
   nft delete table inet u_probe 2>/dev/null
@@ -254,7 +256,7 @@ echo "\$(date +%s.%N) boot.sh \$WHAT done" >>"\$L/marks.txt"
 EOF
   chmod 755 "$P/boot.sh"
   mkdir -p "$P/site" && echo SITE-ANSWER >"$P/site/x"
-  cp "$HERE/poll.py" "$HERE/fast.py" "$HERE/send.py" "$HERE/echo.py" "$HERE/probe.py" "$HERE/dns.py" "$HERE/hobs.py" "$P/"
+  cp "$HERE/poll.py" "$HERE/fast.py" "$HERE/send.py" "$HERE/echo.py" "$HERE/probe.py" "$HERE/dns.py" "$HERE/hobs.py" "$HERE/nmon.py" "$P/"
   cat >/etc/systemd/system/awgr4b-probe.service <<EOF
 [Unit]
 Description=AWG Router stage 2.2 part 4b probes (temporary)
@@ -531,6 +533,12 @@ engine-is)  # движки серверов на самом деле и что �
 hobs)  # загрузка в режиме хоста: с какими правилами появились awg0 и awgw0 (hobs.log с последнего boot.sh)
   t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
   python3 "$HERE/hobs_sum.py" "$L/hobs.log" "$t0" | noip | tee -a "$L/results.txt"
+  echo "== nft monitor from the start of the boot (generations that touched ip awgr; the first others)"
+  awk -v t0="$t0" '$1 >= t0 - 5 {t = $1; $1 = ""; printf "  %+8.3f%s\n", t - t0, $0}' "$L/nmon.log" 2>/dev/null | head -n 40
+  for x in "$L"/poll-without-*.txt; do
+    [ -f "$x" ] || continue; ts=${x##*poll-without-}; ts=${ts%.txt}
+    echo "== the old poll read 'without' at +$(python3 -c "print(round($ts - $t0, 2))")s after boot.sh"; head -n 12 "$x"
+  done 2>/dev/null | head -n 60
   for x in "$L"/hobs-without-*.txt; do [ -f "$x" ] && { echo "== ${x##*/}"; head -n 25 "$x"; }; done
   journalctl -b -o short-unix --no-pager -u awg-quick@awg0 -u awg-router-wg 2>/dev/null | head -40 \
     | awk -v t0="$t0" '{t = $1; $1 = ""; printf "  %+8.3f%s\n", t - t0, substr($0, 1, 200)}' | noip ;;

@@ -210,7 +210,15 @@ def host_table():
         return "?"
     if p.returncode:
         return "none"
-    return "with" if "awgw0" in p.stdout else "without"
+    if "awgw0" in p.stdout:
+        return "with"
+    try:                                       # часть 4б: что взгляд прочитал как «без awgw0» (стенд, загрузка VPS)
+        with open(f"/var/lib/awgr4b/poll-without-{time.time():.3f}.txt", "w") as f:
+            f.write(f"rc={p.returncode} stdout_lines={len(p.stdout.splitlines())} stderr={p.stderr[:500]!r}\n")
+            f.write("\n".join([ln for ln in p.stdout.splitlines() if "iifname" in ln or "table" in ln][:30]))
+    except OSError:
+        pass
+    return "without"
 
 
 if len(sys.argv) > 2 and sys.argv[2] == "selftest":

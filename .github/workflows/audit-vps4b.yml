@@ -2,7 +2,8 @@
 # настоящая перезагрузка в режиме контейнера и в режиме хоста, откат и снова вперёд, переход в режим хоста с ключами
 # WireGuard, память и процессор (audit/vps4b/vps.sh). Фазы — словами в сообщении коммита: phase:a1, phase:a2, phase:a3
 # (свой контейнер → режим хоста), phase:b1, phase:b2 (контейнер «как у приложения»), phase:c1, c2, c3 (режим хоста: две
-# перезагрузки под точным наблюдателем — с какими правилами появились awg0 и awgw0, hobs.py). Удалить вместе с веткой
+# перезагрузки под точным наблюдателем — с какими правилами появились awg0 и awgw0, hobs.py), phase:d1, d2 (то же, что c1
+# и c3, одной перезагрузкой — с nft monitor: кто что записывал в таблицу панели при загрузке). Удалить вместе с веткой
 # audit-tmp-224b; метки audit-224b-* в пакете ghcr.io удаляет владелец.
 name: audit-vps4b
 on:
@@ -15,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1') || contains(github.event.head_commit.message, 'phase:c1')
+    if: contains(github.event.head_commit.message, 'phase:a1') || contains(github.event.head_commit.message, 'phase:b1') || contains(github.event.head_commit.message, 'phase:c1') || contains(github.event.head_commit.message, 'phase:d1')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -247,7 +248,7 @@ jobs:
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   c1:
-    if: contains(github.event.head_commit.message, 'phase:c1')
+    if: contains(github.event.head_commit.message, 'phase:c1') || contains(github.event.head_commit.message, 'phase:d1')
     needs: images
     runs-on: [self-hosted, russia]
     timeout-minutes: 110
@@ -306,7 +307,7 @@ jobs:
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   c3:
-    if: contains(github.event.head_commit.message, 'phase:c3')
+    if: contains(github.event.head_commit.message, 'phase:c3') || contains(github.event.head_commit.message, 'phase:d2')
     runs-on: [self-hosted, russia]
     timeout-minutes: 60
     env:

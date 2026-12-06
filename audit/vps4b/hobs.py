@@ -81,8 +81,12 @@ cls = {}            # поколение → with | without | none (прочит
 seen = {"awg0": False, "awgw0": False}
 last_gen = None
 say(f"start gen={gen()}")
+beat = 0.0
 while time.time() < END:
     g = gen()
+    if time.time() - beat >= 1:                # раз в секунду — что видит сам наблюдатель (None — поколение не прочиталось)
+        beat = time.time()
+        say(f"beat gen={g} awg0={os.path.isdir('/sys/class/net/awg0')} awgw0={os.path.isdir('/sys/class/net/awgw0')}")
     if g is not None and g != last_gen:
         say(f"gen {last_gen} -> {g}")
         last_gen = g
