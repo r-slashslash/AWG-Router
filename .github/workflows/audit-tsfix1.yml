@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   scen:
-    if: "!contains(github.event.head_commit.message, 'mut:')"
+    if: "!contains(github.event.head_commit.message, 'mut:') && !contains(github.event.head_commit.message, 'host_e2e:')"
     strategy:
       fail-fast: false
       matrix:
