@@ -1,0 +1,36 @@
+name: audit tsfix-1 host
+# Исправления по проверке Ц, часть 1 — стенд режима хоста (временная ветка audit-tmp-tsfix-1; основа — audit-tmp-ts-2)
+on:
+  push:
+    branches: [audit-tmp-tsfix-1]
+permissions:
+  contents: read
+jobs:
+  host:
+    if: ${{ !contains(github.event.head_commit.message, 'mut:') || contains(github.event.head_commit.message, 'g4:') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          uname -r; ip -4 route show default
+      - name: Stand
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. TS2_ONLY="${{ contains(github.event.head_commit.message, 'g4:') && 'g4' || 'g1,g2' }}" "$(which python)" audit/ts2/ts2_host.py
+      - name: Logs
+        if: always()
+        run: |
+          sudo journalctl -u awg-router-wg -u awg-quick@awg0 -n 60 --no-pager || true
+          sudo nft list ruleset 2>/dev/null | grep -n "awgw0\|10.8.2" | head -40 || true
