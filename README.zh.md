@@ -398,6 +398,7 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>安装程序错误中说明 Docker Compose 未能安装的原因 <a href="https://github.com/r-slashslash/AWG-Router/issues/57">#57</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/apavlychev"><img src="https://github.com/apavlychev.png?size=128" width="72" alt=""><br><b>apavlychev</b></a><br>💻<br><sub>机器人「状态」屏幕上的处理器核心数和负载 <a href="https://github.com/r-slashslash/AWG-Router/pull/72">#72</a></sub></td>
 </tr>
 </table>
 

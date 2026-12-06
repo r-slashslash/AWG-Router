@@ -19,7 +19,7 @@ CARD = {**STATUS, "cores": 2, "load": "0.14 · 0.11 · 0.09"}   # нагрузк
 
 
 class BotStatusTextTest(unittest.TestCase):
-    """Текст «Состояния» (картинка не собралась): две строки после RAM — ядра и нагрузка 1, 5, 15."""
+    """Текст «Состояния» (картинка не собралась): две строки до RAM — ядра и нагрузка 1, 5, 15."""
 
     def screen(self, lang="ru", **host):
         b = tgbot.Bot.__new__(tgbot.Bot)
@@ -69,6 +69,44 @@ class StatusCardTest(unittest.TestCase):
         self.card(cores=None, load=None)            # «—», не ошибка
         self.card(lang="fa", load="—")
         self.card(lang="zh", cores=None)
+
+
+class OwnLookTest(unittest.TestCase):
+    """Доработка PR #72: у «Ядер CPU» свой значок (не как у «Движка»), подпись нагрузки на картинке называет минуты,
+    три числа справа налево (fa) идут, как в тексте бота и в подсказке веб-панели — 1 мин с правого края."""
+
+    def test_cores_icon_is_not_the_engine_one(self):
+        _, _, rows = decode(tgcard.status(tgbot.TEXTS["en"], "en", CARD))
+        box = lambda i: row_box(i, tgcard.PAD_X, tgcard.PAD_X + 44, TOP)
+        pix = lambda b: [rows[y][b[0] * 3:b[2] * 3] for y in range(b[1], b[3])]
+        self.assertNotEqual(pix(box(2)), pix(box(7)))           # «Движок» — строка 2, «Ядра CPU» — 7
+
+    def test_text_lines_have_their_own_emoji(self):
+        for lang in tgcard.LANGS:
+            tx = tgbot.TEXTS[lang]
+            engine = tx["st_engine_go"].split()[0]
+            heads = {tx["st_cores"].split()[0], tx["st_load"].split()[0]}
+            self.assertNotIn(engine, heads, lang)
+            self.assertEqual(len(heads), 2, lang)
+
+    def test_label_names_the_minutes(self):
+        for lang in tgcard.LANGS:
+            self.assertTrue(any(m in tgbot.TEXTS[lang]["ps_load"] for m in ("15", "۱۵")), lang)
+
+    def test_load_numbers_are_pieces(self):
+        """Каждое число и разделитель — свой кусок: справа налево Painter ставит куски от правого края (как у DNS)."""
+        seen = {}
+        real = tgcard.Painter.row
+
+        def row(painter, y, icon, label, value, *a, **kw):
+            seen[icon] = [pc for s in value for pc in s.pieces]
+            return real(painter, y, icon, label, value, *a, **kw)
+        with mock.patch.object(tgcard.Painter, "row", row):
+            tgcard.status(tgbot.TEXTS["fa"], "fa", {**CARD, "load": "0.14 · 0.11 · 0.09"})
+        self.assertEqual(seen["pulse"], [("a", "0.14"), ("a", " · "), ("a", "0.11"), ("a", " · "), ("a", "0.09")])
+        with mock.patch.object(tgcard.Painter, "row", row):
+            tgcard.status(tgbot.TEXTS["fa"], "fa", {**CARD, "load": "—"})
+        self.assertEqual(seen["pulse"], [("a", "—")])
 
 
 if __name__ == "__main__":

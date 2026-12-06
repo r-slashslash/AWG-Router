@@ -435,6 +435,7 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # demo w
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>علت نصب‌نشدن Docker Compose در خطای نصب‌کننده <a href="https://github.com/r-slashslash/AWG-Router/issues/57">&lrm;#57&lrm;</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/apavlychev"><img src="https://github.com/apavlychev.png?size=128" width="72" alt=""><br><b>apavlychev</b></a><br>💻<br><sub>هسته‌ها و بار پردازنده در صفحهٔ «وضعیت» ربات <a href="https://github.com/r-slashslash/AWG-Router/pull/72">&lrm;#72&lrm;</a></sub></td>
 </tr>
 </table>
 

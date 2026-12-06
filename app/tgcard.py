@@ -93,6 +93,10 @@ ICONS = {
     "compass": '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5 5-2z"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "ram": '<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 17v3M12 17v3M17 17v3M7 10v4M12 10v4M17 10v4"/>',
+    # ядра процессора — четыре квадрата (у «Движка» — микросхема с ножками, chip)
+    "cores": '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/>'
+             '<rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/>'
+             '<rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>',
     "pulse": '<path d="M3 12h4l2.5-6 4 12 2.5-6h5"/>',
     "star": '<path d="M12 3.2l2.6 5.5 6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.5l6-.8z" fill="#fff"/>',
     "scale": '<path d="M12 4v16M7 20h10M5 7h14"/><path d="M5 7l-3 6a3 3 0 0 0 6 0z"/><path d="M19 7l-3 6a3 3 0 0 0 6 0z"/>',
@@ -586,8 +590,15 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     else:
         upv = sval(tpl(tx["up_hm"], h=str(up // 3600), m=str(up % 3600 // 60)))
     rows.append(("clock", "ps_uptime", upv, None))
-    rows.append(("chip", "ps_cores", sval(a(str(d["cores"]))) if d.get("cores") else sval(a("—")), None))
-    rows.append(("pulse", "ps_load", sval(a(d.get("load") or "—")), None))
+    rows.append(("cores", "ps_cores", sval(a(str(d["cores"]))) if d.get("cores") else sval(a("—")), None))
+    # три числа и разделители — своими кусками, как у DNS: справа налево (fa) первым справа стоит 1 мин — как в
+    # подписи «(۱، ۵، ۱۵ دقیقه)», в тексте бота и в подсказке веб-панели (там порядок делает сам Telegram и браузер)
+    load = []
+    for i, x in enumerate((d.get("load") or "—").split(" · ")):
+        if i:
+            load.append(("a", " · "))
+        load += a(x)
+    rows.append(("pulse", "ps_load", sval(load), None))
     mem = d.get("memory")
     ram = sval(tpl(tx["pc_of"], n=_size(tx, mem[0]), total=_size(tx, mem[1]))) if mem else sval(a("—"))
     rows.append(("ram", "ps_ram", ram, None))
