@@ -73,6 +73,11 @@ important first.
   Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
   can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
   back, also on a server where that had already happened.
+- **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
+  the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
+  rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service
+  was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
+  `nft flush ruleset`, and says so in its events.
 - **An update cut off while the panel's own AmneziaWG container is made again** (the installer killed — out of memory,
   `kill`): the panel no longer waits up to 45 minutes to bring the container back — it sees that the installer is gone
   and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
