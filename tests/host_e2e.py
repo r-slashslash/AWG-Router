@@ -618,6 +618,9 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 6. долгое соединение через перезапуск службы
     long_conn(passes, wip)
 
+    # ---------------------------------------------------------------- 6б. DNS клиентов WireGuard, пока awg0 нет
+    no_awg0_dns(eng, passes, wpk)
+
     # ---------------------------------------------------------------- 7. служба без панели
     eng = no_panel(eng, st, passes, wip, aip)
 
@@ -848,6 +851,48 @@ def ufw_switch_port(eng, st, passes, wpk, wip):
         ok, fail = w.done()
         check("клиент AmneziaWG за выключатель и смену порта WireGuard ничего не заметил", ok > 0 and fail == 0, (ok, fail))
         sh("ufw", "--force", "disable", check=False)
+
+
+def no_awg0_dns(eng, passes, wpk):
+    """Сервер AmneziaWG упал (awg0 нет), панель ещё не подняла его: запросы DNS клиента WireGuard к DNS на сервере (адрес в
+    подсети AmneziaWG) не уходят с хоста наружу — до исправлений по проверке Ц (Ц2-02) они шли по маршруту по умолчанию в
+    сеть хостинга открытым текстом. Счётчик — после всех правил (postrouting), пакеты к подсети AmneziaWG не в awg0."""
+    wconf = eng.srv.client_config(wpk)["conf"]
+    dns = (re.search(r"^DNS\s*=\s*([^,\s]+)", wconf, re.M) or [None, "10.8.1.1"])[1]
+    awg_net = system._client_net(system.server_of(eng.target))
+    sh("nft", "-f", "-", input=(
+        "table ip h2e_out {\n chain post {\n  type filter hook postrouting priority 300; policy accept;\n"
+        f'  ip daddr {awg_net} oifname != "awg0" counter\n }}\n}}\n'))
+
+    def out() -> int:
+        p = sh("nft", "-j", "list", "table", "ip", "h2e_out", check=False)
+        got = [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+               for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
+        return (got + [0])[0]
+
+    def ask(secs):
+        end = time.time() + secs
+        while time.time() < end:
+            probe(WC_NS, "dns", dns, "dom.test", timeout=3)
+    try:
+        got = wait_probe(WC_NS, lambda g: g.startswith("DNS rcode=0"), "dns", dns, "dom.test", secs=30)
+        check("WireGuard: DNS клиента — DNS на сервере (адрес в подсети AmneziaWG)", got.startswith("DNS rcode=0"), got)
+        sh("ip", "link", "del", "awg0")             # amneziawg-go упал: интерфейса нет, панель поднимет не сразу
+        b0 = out()
+        ask(3)
+        n = out() - b0
+        check("без awg0 запросы DNS клиента WireGuard не уходят с хоста наружу (Ц2-02)", n == 0, n)
+        sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
+        b0 = out()
+        ask(2)
+        n = out() - b0
+        check("без правил панели они ушли бы наружу (тест видит дорогу)", n > 0, n)
+    finally:
+        sh("nft", "delete", "table", "ip", "h2e_out", check=False)
+        sh("systemctl", "restart", "awg-quick@awg0", check=False, timeout=60)
+        passes(3)
+    got = wait_probe(WC_NS, lambda g: g.startswith("DNS rcode=0"), "dns", dns, "dom.test", secs=45)
+    check("awg0 снова: DNS клиента WireGuard отвечает", got.startswith("DNS rcode=0"), got)
 
 
 def long_conn(passes, wip):
