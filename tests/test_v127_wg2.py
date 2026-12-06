@@ -256,7 +256,7 @@ class ShellWgTest(unittest.TestCase):
 
     def test_router_down_removes_the_wg_input_first(self):
         import test_v127_installer as ti
-        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "wg_host_down") + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body)
         self.assertLess(log.index("docker rm -f awg-router-wg"), log.index("docker rm -f awg-router-net"))
         self.assertEqual(os.listdir(self.wgd), [f"{config.WG_IFACE}.conf"])     # ключ и клиенты — на месте

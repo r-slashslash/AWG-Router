@@ -50,7 +50,8 @@ important first.
   other. The service starts only after the panel's rules are in place (after a reboot it puts the panel's rules "before the
   panel" in first, and without them it doesn't start at all, so its clients wait for the panel rather than going past the
   exits); when off, its service is stopped and disabled. A rollback and `awg-router uninstall` remove the service (its keys
-  and clients stay). For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the settings
+  and clients stay), and so does a switch back to container mode with `awg-router reconfigure` — the panel makes its
+  container from the same keys, so client configs keep working. For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the settings
   and the windows in the panel come with the next stages.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
   the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop

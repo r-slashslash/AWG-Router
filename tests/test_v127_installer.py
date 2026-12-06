@@ -717,7 +717,7 @@ class InstallerShellTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- удаление и режим хоста
     def test_router_down(self):
-        body = f'DIR="{self.tmp}"\ntouch "$DIR/data/link.json"\n' + sh_fn(self.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.tmp}"\ntouch "$DIR/data/link.json"\n' + sh_fn(self.sh, "wg_host_down") + sh_fn(self.sh, "router_down") + "router_down\n"
         r, log = self.run_sh(body, NET_THERE="1")
         for x in ("docker rm -f awg-router-net", "docker volume rm awgr-router", "docker network rm awgr-link"):
             self.assertIn(x, log)
