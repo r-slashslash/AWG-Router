@@ -69,8 +69,11 @@ _TMP_RE = r"awl[ri]\d+"
 LINK_MARK = os.path.join(config.DATA_DIR, "link.json")
 _probe: dict = {}                # проверка macvlan — один раз на запуск панели
 # подсети связи: первая свободная. /28: шлюз, маршрутизатор, вход AmneziaWG, вход WireGuard, будущие входы, готовность
+# у кого связь уже есть, у того она та же (кандидаты дописываются в конец): подсетей клиентов уже две, этап 2.4 добавит третью
+# — и сети Docker на первых местах не должны оставлять связь без подсети (проверка Ц, Ц1-03)
 LINK_CANDIDATES = ("10.255.255.240/28", "10.255.254.240/28", "10.255.253.240/28", "172.31.255.240/28",
-                   "192.168.255.240/28")
+                   "192.168.255.240/28", "10.255.252.240/28", "10.255.251.240/28", "172.31.254.240/28",
+                   "192.168.254.240/28")
 
 
 def layout(subnet: str) -> dict:
@@ -238,7 +241,8 @@ def _save_mark(kind: str, subnet: str) -> None:
 
 # --------------------------------------------------------------------------------- Docker
 def ensure_link(busy=()) -> dict:
-    """Связь входа и маршрутизатора → её адреса (layout) с видом в "driver". Ядро умеет macvlan — сеть Docker: есть — её
+    """Связь входа и маршрутизатора → её адреса (layout) с видом в "driver". busy — подсети клиентов всех входов (список или
+    функция: спрашивается, только когда подсеть связи выбирается или сверяется). Ядро умеет macvlan — сеть Docker: есть — её
     адреса; нет — создать (подсеть — первая свободная). Не умеет (OpenVZ, LXC) — запасной способ, пара veth от панели
     (ensure_veth): подсеть — из отметки или первая свободная; сеть Docker с этим именем, оставшаяся от macvlan, убирается
     (контейнер, подключённый к сети, которую ядро не может сделать, Docker не запустит). "from" — прежний вид связи, если
@@ -250,6 +254,10 @@ def ensure_link(busy=()) -> dict:
     except system.SysError:
         info = None
     was = link_mark().get("kind")
+    taken = busy
+
+    def busy() -> list:
+        return list(taken() if callable(taken) else taken)
 
     def docker_nets() -> list:
         try:
@@ -268,7 +276,7 @@ def ensure_link(busy=()) -> dict:
         if not lay:
             if info:
                 raise system.SysError(Msg("sys.link_foreign", name=config.LINK_NAME))
-            subnet = pick_subnet(list(busy) + docker_nets())
+            subnet = pick_subnet(busy() + docker_nets())
             system.docker_api("POST", "/networks/create", body=create_body(subnet))
             log.info("link network %s created: %s", config.LINK_NAME, subnet)
             lay = link_from_info(system.docker_get(f"/networks/{q}") or {}) or \
@@ -285,11 +293,11 @@ def ensure_link(busy=()) -> dict:
     try:
         lay = layout(subnet) if subnet else None
         if lay and any(ipaddress.ip_network(lay["subnet"]).overlaps(ipaddress.ip_network(str(b), strict=False))
-                       for b in list(busy) + list(nets)):
+                       for b in busy() + list(nets)):
             lay = None                      # подсеть заняли (новая сеть Docker, другая подсеть клиентов) — другую
     except ValueError:
         lay = None
-    lay = lay or layout(pick_subnet(list(busy) + list(nets)))
+    lay = lay or layout(pick_subnet(busy() + list(nets)))
     _save_mark("veth", lay["subnet"])
     return {**lay, "driver": "veth", "internal": True, "id": "",
             **({"from": was} if was and was != "veth" else {})}

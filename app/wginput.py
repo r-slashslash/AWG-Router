@@ -79,6 +79,13 @@ def subnet(hd: str | None = None) -> str | None:
     return str(sc.network.network) if sc else None
 
 
+def target_subnet(t) -> str | None:
+    """Подсеть WireGuard, с которой сверяется подсеть AmneziaWG (смена на «Сервере», восстановление копии): из прохода
+    (t.wg_net) или — у выключенного — из его конфига на диске: включат, и подсети пересеклись бы. Демо и цели без
+    маршрутизатора — None."""
+    return getattr(t, "wg_net", None) or (subnet() if getattr(t, "kind", None) in ("router", "host") else None)
+
+
 # --------------------------------------------------------------------------------- подсеть (С8)
 def _nets(items) -> list:
     out = []
@@ -91,9 +98,11 @@ def _nets(items) -> list:
 
 
 def clash(a, b) -> bool:
-    """Одна проверка на обе подсети (С8): пересекаются ли подсети клиентов двух протоколов. Её зовут и выбор подсети
-    WireGuard, и смена подсети AmneziaWG на «Сервере» — ответы не тому серверу и протокол клиента по адресу иначе
-    перестали бы быть однозначными."""
+    """Одна проверка на обе подсети (С8): пересекаются ли подсети клиентов двух протоколов — ответы не тому серверу и
+    протокол клиента по адресу иначе перестали бы быть однозначными (у всех клиентов AmneziaWG не стало бы интернета). Её
+    зовут каждый проход для записанных подсетей (Engine._wg_clash: пересеклись — сервер WireGuard остановлен), смена
+    подсети AmneziaWG на «Сервере» и восстановление копии (проверка Ц, Ц1-01). Выбор подсети нового сервера WireGuard
+    (pick_subnet) обходит подсеть AmneziaWG сам, а без неё сервер не создаётся (_conf)."""
     na, nb = _nets([a]), _nets([b])
     return bool(na and nb and na[0].overlaps(nb[0]))
 
@@ -163,8 +172,9 @@ def udp_ports_in_use(paths=("/proc/net/udp", "/proc/net/udp6")) -> set[int]:
 
 
 def port_problem(port, current: int | None = None, used: set[int] | None = None, others=()) -> Msg | None:
-    """Порт, вписанный для сервера WireGuard (С9, Р6): число 1–65535, не порт DNS и STUN (system.AWG_RESERVED), не порт
-    сервера другого протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний
+    """Порт, вписанный для сервера WireGuard (С9, Р6): число 1–65535, не порт DNS (system.AWG_RESERVED; STUN 3478 из
+    AWG_AVOID обходит только случайный выбор порта — вписать его можно, как и у AmneziaWG; закрывать ли — этап 2.3, проверка
+    Ц, Ц1-04), не порт сервера другого протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний
     current — не «занят»). → сообщение для ошибки у поля или None. Одна проверка: её же возьмёт этап 2.3 для полей «Сервера»."""
     if isinstance(port, bool) or not (isinstance(port, int) or (isinstance(port, str) and port.strip().isascii()
                                                                 and port.strip().isdigit())):
@@ -258,17 +268,30 @@ def new_server(hd: str, awg_net: str | None, busy=(), avoid=(), used: set[int] |
     return sc
 
 
-def _conf(hd: str, awg_net: str | None, busy, avoid, done: list) -> awgserver.ServerConf:
+def _conf(hd: str, awg_net: str | None, busy, avoid, done: list) -> awgserver.ServerConf | None:
     """Конфиг сервера WireGuard из папки; нет — новый сервер (done += "created"). Файл есть, но не читается (ручная правка)
     — ошибка: ключ и клиентов новым сервером не затирать. Что занято (busy, avoid — списки или функции) спрашивается, только
-    когда сервер создаётся: каждый проход спрашивать Docker и ядро незачем."""
+    когда сервер создаётся: каждый проход спрашивать Docker и ядро незачем. Подсеть AmneziaWG в этот проход не прочиталась
+    (awg_net None: её контейнер упал под рукой, конфиг переписывается) — сервер не создаётся, None (done += "waiting"):
+    выбор начал бы с 10.8.1.0/24 — подсети AmneziaWG по умолчанию, и у всех её клиентов не стало бы интернета (проверка Ц,
+    Ц1-01); следующий проход создаст его рядом с ней."""
     sc = read_conf(hd)
     if sc is None:
         if os.path.exists(_panel(hd, f"{config.WG_IFACE}.conf")):
             raise system.SysError(Msg("sys.wg_bad_conf", file=os.path.join(hd, f"{config.WG_IFACE}.conf")))
+        if not awg_net:
+            done.append("waiting")
+            return None
         sc = new_server(hd, awg_net, busy() if callable(busy) else busy, avoid() if callable(avoid) else avoid)
         done.append("created")
     return sc
+
+
+def files(hd: str | None = None) -> system.Target | None:
+    """Файлы сервера WireGuard в его папке (system.WgFiles): откуда движок берёт список его клиентов при любом состоянии
+    контейнера или службы (Ц1-02, Ц2-01). Папка не известна — None."""
+    hd = hd or host_dir()
+    return system.WgFiles(hd) if hd else None
 
 
 def _inspect() -> dict:
@@ -343,18 +366,21 @@ def recreate(name: str | None = None) -> None:
 
 
 def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image: str | None = None,
-           router_pid: int | None = None) -> tuple[system.Target | None, str | None, list[str]]:
+           router_pid: int | None = None, hd: str | None = None) -> tuple[system.Target | None, str | None, list[str]]:
     """Вход WireGuard на месте: конфиг (нет — новый сервер), файл стража (нет — guard_text(подсеть) — настоящий, с
     LINK_TOKEN), контейнер (нет — create → связь → start; стоит — start; порт или образ не те — пересоздать). Звать только
     когда маршрутизатор работает (после router_target). busy и avoid — списки или функции (зовутся, только когда сервер
     создаётся). Связь — пара veth (запасной способ): её конец с адресом входа и порт в мосту маршрутизатора (router_pid)
     кладёт панель, когда контейнер уже работает (у него ещё нет сети раньше); до этого его start.sh закрыт — клиенты ждут.
-    → (WgTarget работающего входа или None, подсеть, что сделано)."""
-    hd = host_dir()
+    Сервера ещё нет, а подсеть AmneziaWG не прочиталась — ничего (None, None, ["waiting"]): создаст следующий проход.
+    hd — папка сервера (её уже знает тот, кто зовёт). → (WgTarget работающего входа или None, подсеть, что сделано)."""
+    hd = hd or host_dir()
     if not hd:
         raise system.SysError(Msg("sys.wg_no_dir"))
     done = []
     sc = _conf(hd, awg_net, busy, avoid, done)
+    if sc is None:
+        return None, None, done
     if any(k in awgserver.HOOK_KEYS for k, _ in sc.iface):
         # PostUp NAT службы на хосте (папка та же после перехода хост ↔ контейнер): в контейнере NAT и пересылку делает
         # маршрутизатор, а вход без стража закрыт — команды хоста там лишние
@@ -474,15 +500,19 @@ def host_enabled() -> bool:
     return (_host(["systemctl", "is-enabled", system.WG_UNIT], check=False).stdout or "").strip() == "enabled"
 
 
-def ensure_host(t, awg_net: str | None, busy=(), avoid=()) -> tuple[system.Target, str, list[str]]:
+def ensure_host(t, awg_net: str | None, busy=(), avoid=(), hd: str | None = None
+                ) -> tuple[system.Target | None, str | None, list[str]]:
     """Сервер WireGuard на хосте на месте, но не запущен этим вызовом: конфиг (нет — новый сервер), NAT и пересылка в
     PostUp (как у AmneziaWG на хосте; Docker ставит пересылке DROP), wg и wg-quick на хосте, файл службы. Запускает его
-    start_host — только после правил панели с его интерфейсом (Engine). → (WgHostTarget, подсеть, что сделано)."""
-    hd = host_dir()
+    start_host — только после правил панели с его интерфейсом (Engine). Сервера ещё нет, а подсеть AmneziaWG не
+    прочиталась — ничего (None, None, ["waiting"]). → (WgHostTarget, подсеть, что сделано)."""
+    hd = hd or host_dir()
     if not hd:
         raise system.SysError(Msg("sys.wg_no_dir"))
     done = []
     sc = _conf(hd, awg_net, busy, avoid, done)
+    if sc is None:
+        return None, None, done
     net = str(sc.network.network)
     if sc.get("PostUp") != awgserver.nat_hooks(net)[0]:
         # PostUp панели (или чужие строки из папки, перенесённой руками) — стандартный NAT этой подсети

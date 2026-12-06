@@ -342,8 +342,12 @@ class ServerMixin:
     def _sync_wg_input(self, t: system.Target, st: dict) -> None:
         """Вход WireGuard (этап 2.2, С21): его создаёт и ведёт панель — только когда маршрутизатор работает (этот проход
         его нашёл). Конфиг и файл стража — до контейнера, контейнер — к связи до запуска (wginput.ensure). Цель прохода
-        получает работающий вход (t.wg) и подсеть его клиентов из конфига на диске (t.wg_net): подсеть знает и тогда,
-        когда контейнер как раз перезапускается, — правила маршрутизатора от этого не пересобираются. Выключатель (С7):
+        получает работающий вход (t.wg), подсеть его клиентов из конфига на диске (t.wg_net) и его файлы на диске
+        (t.wg_files): подсеть и список клиентов (users.list_clients) — оттуда и тогда, когда контейнер как раз перезапускается
+        или Docker не ответил, — правила маршрутизатора от этого не пересобираются, личные политики клиентов WireGuard на месте
+        (проверка Ц, Ц1-02). Перезапустила вход панель («интерфейс пропал») — t.wg в этом проходе нет: прежний процесс уже
+        не тот, страж нового — следующим проходом (wake), без ложного «VPN закрыт». Сервер ещё не создан, а подсеть
+        AmneziaWG не прочиталась — не создаётся (Ц1-01); подсети двух серверов пересеклись — он остановлен (_wg_clash). Выключатель (С7):
         выключен — контейнер остановлен и без автозапуска (wginput.stop; кто-то запустил его руками — следующий проход
         остановит снова, а до того его подсети нет в правилах маршрутизатора — ничего не проходит), присмотр «интерфейс
         пропал» его не трогает. Режим хоста — служба на хосте (_sync_wg_host, часть 3)."""
@@ -356,7 +360,7 @@ class ServerMixin:
             return
         from .. import wginput
         if not self.wg_on(st):
-            t.wg, t.wg_net = None, None
+            t.wg, t.wg_net, t.wg_files = None, None, None
             self._wg_down = None
             try:
                 if wginput.stop():
@@ -369,36 +373,44 @@ class ServerMixin:
                     log.warning("WireGuard input: can't stop it: %s", e)
                     self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
             return
+        hd = wginput.host_dir()
+        awg_net = t.client_net()
+        if self._wg_clash(t, awg_net, hd, wginput.stop):
+            return
         try:
-            srv, net, done = wginput.ensure(t.link, t.client_net(), lambda n: self._wg_guard_file(t, st, n),
+            srv, net, done = wginput.ensure(t.link, awg_net, lambda n: self._wg_guard_file(t, st, n),
                                             busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t),
-                                            router_pid=t.pid)
+                                            router_pid=t.pid, hd=hd)
         except Exception as e:  # noqa: BLE001 — вход WireGuard не встал: AmneziaWG работает дальше
-            srv, net, done = None, wginput.subnet(), []
+            srv, net, done = None, wginput.subnet(hd), []
             if getattr(self, "_wg_fail", None) != str(e):
                 self._wg_fail = str(e)
                 log.warning("WireGuard input: %s", e)
                 self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
         else:
             self._wg_fail = None
-        if "autostart" in done:
+        if "waiting" in done:
+            log.info("WireGuard input: the AmneziaWG subnet is not read in this pass — made by the next one")
+        if "autostart" in done and not self._wg_unclashed():
             self.event("info", Msg("ev.wg_on"))         # был выключен — снова работает и поднимается сам (С7)
         if "created" in done:
-            self.event("info", Msg("ev.wg_created", port=(wginput.read_conf() or awgserver.ServerConf()).port,
+            self.event("info", Msg("ev.wg_created", port=(wginput.read_conf(hd) or awgserver.ServerConf()).port,
                                    net=net or "?"))
         t.wg, t.wg_net = srv, net
-        if srv is not None:
-            self._watch_wg(srv)
+        t.wg_files = wginput.files(hd) if net else None
+        if srv is not None and self._watch_wg(srv):
+            t.wg = None             # перезапущен панелью: прежний процесс уже не тот — его клиенты остаются в списке (с диска)
 
     def _sync_wg_host(self, t: system.Target, st: dict) -> None:
         """Сервер WireGuard в режиме хоста (этап 2.2, часть 3): служба на хосте, «маршрутизатор» — сам хост. Цель прохода
-        получает подсеть его клиентов из конфига на диске (t.wg_net — правила панели этого прохода смотрят и awgw0) и
-        работающую службу (t.wg). Не запущенная служба запускается не здесь, а после правил панели с awgw0 (_wg_host_up):
+        получает подсеть его клиентов из конфига на диске (t.wg_net — правила панели этого прохода смотрят и awgw0), его
+        файлы (t.wg_files — список его клиентов и в проход, который службу только запускает, Ц2-01) и работающую службу
+        (t.wg). Не запущенная служба запускается не здесь, а после правил панели с awgw0 (_wg_host_up):
         сервер — только после правил, как страж до сервера в режиме контейнера. Выключен (С7) — служба выключена и
         остановлена; запущенная руками — следующий проход остановит снова, а до того awgw0 в правилах закрыт
         (system.closed_ifaces) — ничего не проходит."""
         from .. import wginput
-        t.wg, t.wg_net = None, None
+        t.wg, t.wg_net, t.wg_files = None, None, None
         self._wg_pending = None
         if not self.wg_on(st):
             self._wg_down = None
@@ -413,28 +425,71 @@ class ServerMixin:
                     log.warning("WireGuard server: can't stop it: %s", e)
                     self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
             return
+        hd = wginput.host_dir()
+        awg_net = system._client_net(t)
+        if self._wg_clash(t, awg_net, hd, wginput.stop_host):
+            return
         try:
-            srv, net, done = wginput.ensure_host(t, system._client_net(t), busy=lambda: self._wg_busy(t, st),
-                                                 avoid=lambda: self._wg_avoid(t))
+            srv, net, done = wginput.ensure_host(t, awg_net, busy=lambda: self._wg_busy(t, st),
+                                                 avoid=lambda: self._wg_avoid(t), hd=hd)
         except Exception as e:  # noqa: BLE001 — сервер WireGuard не встал: AmneziaWG работает дальше
-            srv, net, done = None, wginput.subnet(), []
+            srv, net, done = None, wginput.subnet(hd), []
             if getattr(self, "_wg_fail", None) != str(e):
                 self._wg_fail = str(e)
                 log.warning("WireGuard server: %s", e)
                 self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+        if "waiting" in done:
+            log.info("WireGuard server: the AmneziaWG subnet is not read in this pass — made by the next one")
         if "created" in done:
-            self.event("info", Msg("ev.wg_created", port=(wginput.read_conf() or awgserver.ServerConf()).port,
+            self.event("info", Msg("ev.wg_created", port=(wginput.read_conf(hd) or awgserver.ServerConf()).port,
                                    net=net or "?"))
         t.wg_net = net
+        # список его клиентов — с диска до вопросов к systemd: и в проход, который службу запускает, и когда systemd завис
+        t.wg_files = wginput.files(hd) if net else None
         if srv is None:
             return
+        quiet = self._wg_unclashed()
         if wginput.host_active():
             self._wg_fail = None
             t.wg = srv
             self._watch_wg(srv)
         else:
-            # «включён» — только если её выключали (не включена); упавшую или остановленную руками — просто снова
-            self._wg_pending = (srv, "created" in done or wginput.host_enabled())
+            # «включён» — только если её выключали (не включена); упавшую или остановленную руками — просто снова; после
+            # пересечения подсетей (_wg_clash её выключил) — тоже без «включён»: человек её не выключал
+            self._wg_pending = (srv, "created" in done or quiet or wginput.host_enabled())
+
+    def _wg_clash(self, t: system.Target, awg_net: str | None, hd: str | None, stop) -> bool:
+        """Подсети двух серверов пересеклись (проверка Ц, Ц1-01: ручная правка конфига, AWG_INIT_SUBNET новой установки
+        поверх оставленных ключей WireGuard — всё, что обошло проверки при создании, смене подсети и копии): у маршрутизатора
+        две одинаковые подсети — побеждает вторая, у всех клиентов AmneziaWG нет интернета, а панель «зелёная»; на хосте —
+        два интерфейса с одним адресом. Сервер WireGuard тогда остановлен (stop — как выключатель: wginput.stop или
+        stop_host), его подсети нет в правилах и его клиентов — в списке; AmneziaWG работает. Ошибка — один раз на пару
+        подсетей, и в Telegram. Подсеть AmneziaWG не прочиталась — не знаем, не трогаем. → пересеклись ли."""
+        from .. import wginput
+        wg_net = wginput.subnet(hd) if hd else None
+        if not (awg_net and wg_net and wginput.clash(awg_net, wg_net)):
+            if getattr(self, "_wg_clashed", None) is not None:
+                log.info("WireGuard: the subnets don't overlap any more")
+                self._wg_clashed, self._wg_quiet_on = None, True
+            return False
+        t.wg, t.wg_net, t.wg_files = None, None, None
+        self._wg_down = None
+        try:
+            stop()
+        except Exception as e:  # noqa: BLE001 — не остановился: его подсети и так нет в правилах
+            log.warning("WireGuard: can't stop it: %s", e)
+        if getattr(self, "_wg_clashed", None) != (awg_net, wg_net):
+            self._wg_clashed = (awg_net, wg_net)
+            log.warning("WireGuard: its subnet %s overlaps the AmneziaWG subnet %s — stopped", wg_net, awg_net)
+            self.event("error", Msg("ev.wg_input_failed", error=Msg("sys.wg_subnet_clash", wg=wg_net, awg=awg_net)))
+        return True
+
+    def _wg_unclashed(self) -> bool:
+        """Сервер WireGuard снова запускается после пересечения подсетей (_wg_clash): событие «включён» не к месту — его не
+        выключали. Отметка разовая."""
+        quiet = bool(getattr(self, "_wg_quiet_on", False))
+        self._wg_quiet_on = False
+        return quiet
 
     def _wg_host_up(self, t: system.Target) -> None:
         """Режим хоста: служба WireGuard не запущена (новая, включили, упала) — запустить, когда правила панели с awgw0
@@ -480,20 +535,21 @@ class ServerMixin:
         except Exception:  # noqa: BLE001
             return True
 
-    def _watch_wg(self, srv: system.Target) -> None:
+    def _watch_wg(self, srv: system.Target) -> bool:
         """«Интерфейс пропал» у входа WireGuard — как у сервера AmneziaWG (_watch_server): контейнер работает, а awgw0 нет
         (ядро завершило amneziawg-go при нехватке памяти, его убили руками) — клиенты WireGuard без связи, а Docker его не
         перезапустит: процесс контейнера жив. Не сразу (SERVER_GRACE: при запуске интерфейс поднимается не мгновенно), дальше
         с растущими паузами (SERVER_PAUSES); перезапуск — start.sh ставит стража раньше сервера, ворота не нужны. Свои
-        отметки — у сервера AmneziaWG свои: пропажа одного не сбивает паузы другого."""
+        отметки — у сервера AmneziaWG свои: пропажа одного не сбивает паузы другого. → перезапускала ли (прежний процесс
+        входа в этом проходе уже не тот: его не трогать — страж, клиенты, «работает» в API)."""
         now = time.time()
         if srv.is_up():
             self._wg_down, self._wg_tries, self._wg_next = None, 0, 0.0
-            return
+            return False
         if getattr(self, "_wg_down", None) is None:
             self._wg_down, self._wg_tries, self._wg_next = now, 0, 0.0
         if now - self._wg_down < SERVER_GRACE or now < self._wg_next:
-            return
+            return False
         self._wg_tries += 1
         self._wg_next = now + SERVER_PAUSES[min(self._wg_tries, len(SERVER_PAUSES)) - 1]
         self.event("warn", Msg("ev.wg_iface_gone", iface=srv.iface))
@@ -502,6 +558,7 @@ class ServerMixin:
         except Exception as e:  # noqa: BLE001
             self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
         self.wake.set()             # пара veth и страж нового контейнера — следующим проходом, сразу
+        return True
 
     def _wg_guard_file(self, t: system.Target, st: dict, net: str) -> str:
         """Файл стража входа WireGuard до его первого запуска (дальше его пишет _guard_input каждым изменением)."""
@@ -593,7 +650,7 @@ class ServerMixin:
         # стража на прежнем интерфейсе пропали вместе с ним
         key = (srv.key, file_text, lin, idx)
         if key == getattr(self, "_guard_key" + sfx, None):
-            gone = self._guard_gone(srv, own, lin)
+            gone = self._guard_gone(srv, own, lin, lay["ready"], c2c=c2c, direct=direct)
             if not gone:
                 return
             # по факту, а не по памяти (проверка Ф): стража убрала чужая программа (Ф1-05) или удалили файл стража своего
@@ -656,14 +713,28 @@ class ServerMixin:
             self.event("error", Msg("ev.guard_closed" if proto == "awg" else "ev.guard_closed_wg", name=srv.name,
                                     error=why))
 
-    def _guard_gone(self, srv: system.Target, own: bool, lin: str | None) -> str | None:
-        """Что из стража пропало у входа, который панель уже вела: таблица, правило маршрута или (свой контейнер) файл
-        рядом с конфигом. Всё на месте — None."""
+    def _guard_gone(self, srv: system.Target, own: bool, lin: str | None, ready: str | None = None, c2c: bool = False,
+                    direct=()) -> str | None:
+        """Что из стража пропало у входа, который панель уже вела: таблица, правило маршрута, сама дорога в таблице
+        стража (маршрут на адрес готовности), правила «клиенты видят друг друга» и DNS приложения, когда они должны быть,
+        или (свой контейнер) файл рядом с конфигом. Каждая часть — по факту: стирают и по одной (урок «частичный сброс»;
+        проверка Ц, Ц1-05 — пропал только маршрут таблицы 7000: правило на месте, пакеты клиентов шли по основной таблице
+        входа в отказ стража — VPN закрыт, а панель стража не ставила). Всё на месте — None."""
         if not routernet.guard_standing(srv):
             return "the table"
-        if lin and f"lookup {routernet.GUARD_RT}" not in (
-                srv.ns(["ip", "rule", "list", "pref", str(routernet.GUARD_RT)], check=False).stdout or ""):
-            return "the route rule"
+        if lin:
+            if f"lookup {routernet.GUARD_RT}" not in (
+                    srv.ns(["ip", "rule", "list", "pref", str(routernet.GUARD_RT)], check=False).stdout or ""):
+                return "the route rule"
+            if ready and f"default via {ready} " not in (
+                    srv.ns(["ip", "route", "show", "table", str(routernet.GUARD_RT)], check=False).stdout or ""):
+                return "the route"
+            prefs = [routernet.GUARD_RT - i for i in range(1, min(len(set(direct)), 7) + 1)]
+            if c2c:
+                prefs.append(routernet.GUARD_C2C)
+            for pref in prefs:
+                if not (srv.ns(["ip", "rule", "list", "pref", str(pref)], check=False).stdout or "").strip():
+                    return f"the rule {pref}"
         if own and srv.read_file(os.path.join(os.path.dirname(srv.conf_path),
                                               routernet.GUARD_NAME.format(iface=srv.iface))) is None:
             return "the file"

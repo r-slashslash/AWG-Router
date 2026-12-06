@@ -69,7 +69,8 @@ def main(argv=None) -> int:
         except system.SysError:
             conf = None                             # ещё не работает: подсеть — у панели
     sub = _subnet(conf)
-    lay = routernet.ensure_link(busy=[sub] if sub else [])
+    # и подсеть сервера WireGuard (обновление: она уже есть на диске) — связь не ложится на адреса его клиентов (Ц1-03)
+    lay = routernet.ensure_link(busy=[n for n in (sub, system._wg_subnet()) if n])
     print(f"link: {lay['driver']} {lay['subnet']}")
     if a.refresh and routernet.router_refresh():
         print(f"router: {config.ROUTER_NAME} is made again from the new image")

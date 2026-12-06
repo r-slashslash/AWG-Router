@@ -393,7 +393,7 @@ class SwitchPassTest(unittest.TestCase):
     def test_on_again(self):
         w = tw.FakeWg()
         with mock.patch.object(wginput, "ensure", return_value=(w, tw.WG_NET, ["autostart", "started"])), \
-                mock.patch.object(type(self.e), "_watch_wg") as watch:
+                mock.patch.object(type(self.e), "_watch_wg", return_value=False) as watch:
             self.e._sync_wg_input(self.t, tw.st(wg={"on": True}))
         self.assertIs(self.t.wg, w)
         watch.assert_called_once_with(w)

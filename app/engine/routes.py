@@ -462,7 +462,8 @@ class RoutesMixin:
                                docker=self.docker_block(t, st), link=self.link_info(t),
                                c2c=c2c, closed_ifaces=system.closed_ifaces(t) if iface is None else (),
                                # посредник слушает адрес сервера AmneziaWG: со второго интерфейса — dnat на него
-                               sniff_addr=(getattr(self, "sni_state", None) or {}).get("listen") if sniff_port else None)
+                               sniff_addr=(getattr(self, "sni_state", None) or {}).get("listen") if sniff_port else None,
+                               own_nets=self.own_nets(t))
 
     @staticmethod
     def c2c(st: dict, proto: str = "awg") -> bool:
@@ -481,6 +482,17 @@ class RoutesMixin:
             return users.check_flag(s.get("client_to_client", True))
         except Exception:  # noqa: BLE001 — испорченное значение: как было до 1.27.0
             return True
+
+    @staticmethod
+    def own_nets(t: system.Target) -> list[str]:
+        """Подсети клиентов всех серверов цели — из их конфигов на диске, а не с живого интерфейса: к ним пакет клиента
+        уходит только в интерфейс клиентов (nftgen, own_nets; проверка Ц, Ц2-02). Не прочиталась — её нет в списке."""
+        if getattr(t, "kind", None) == "router":
+            return [n for n, _ in system.input_nets(t)]
+        out = [system._client_net(system.server_of(t))]
+        if getattr(t, "kind", None) == "host" and isinstance(getattr(t, "wg_net", None), str):
+            out.append(t.wg_net)
+        return [n for n in out if n]
 
     @staticmethod
     def link_info(t: system.Target) -> dict | None:

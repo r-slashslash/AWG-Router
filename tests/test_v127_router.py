@@ -48,6 +48,7 @@ class FakeSrv(system.ContainerTarget):
         self.link_if = link_if
         self.fail_nft = False
         self.tables, self.rules = set(), set()       # таблицы nft и приоритеты ip rule в сети входа — как у ядра
+        self.routes = []                             # маршруты таблицы стража (7000)
 
     def ns(self, cmd, **kw):
         self.calls.append(list(cmd))
@@ -57,6 +58,8 @@ class FakeSrv(system.ContainerTarget):
             self.tables.discard(cmd[4])
         if cmd[:3] == ["ip", "rule", "list"]:
             return cp(f"{cmd[4]}:\tfrom 10.8.1.0/24 iif awg0 lookup {cmd[4]}\n" if int(cmd[4]) in self.rules else "")
+        if cmd[:5] == ["ip", "route", "show", "table", str(routernet.GUARD_RT)]:
+            return cp("".join(r + " \n" for r in self.routes))
         if cmd[:2] == ["nft", "-f"] and cmd[2] == "-":
             self.calls[-1].append(kw.get("input", ""))
             self.tables.add(routernet.GUARD_TABLE)
@@ -82,6 +85,10 @@ class FakeSrv(system.ContainerTarget):
                     self.rules.add(int(w[3]))
                 elif w[:3] == ["rule", "del", "pref"]:
                     self.rules.discard(int(w[3]))
+                elif w[:2] == ["route", "flush"]:
+                    self.routes = []
+                elif w[:3] == ["route", "replace", "default"]:
+                    self.routes.append(" ".join(w[2:w.index("table")]))
         return cp()
 
     native = ns
@@ -909,7 +916,10 @@ class EngineRouterTest(unittest.TestCase):
         # каждый проход — взгляд на адрес связи (пара veth могла смениться) и на сам страж (проверка Ф, Ф1-05): ничего не
         # ставится заново
         self.assertEqual(self.srv.calls[n:], [["ip", "-j", "-4", "addr"], ["nft", "list", "table", "ip", "awgr_guard"],
-                                              ["ip", "rule", "list", "pref", "7000"]])
+                                              ["ip", "rule", "list", "pref", "7000"],
+                                              ["ip", "route", "show", "table", "7000"],
+                                              ["ip", "rule", "list", "pref", "6999"],       # DNS приложения
+                                              ["ip", "rule", "list", "pref", "6992"]])      # клиенты друг к другу
         self.assertEqual(g.call_count, 1)
 
     def test_new_link_interface_gets_the_guard_again(self):

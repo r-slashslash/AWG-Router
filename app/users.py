@@ -312,21 +312,29 @@ class ServerManager:
     def list_clients(self, t: system.Target, names: bool = True) -> list[dict]:
         """Клиенты для движка и интерфейса: конфиг + clientsTable + живые данные. names=False — без clientsTable.
         Клиенты обоих серверов (этап 2.2): proto — сервер, где клиент записан; клиенты WireGuard — после AmneziaWG, и
-        их сервер, который не читается, не мешает списку AmneziaWG."""
+        их сервер, который не читается, не мешает списку AmneziaWG. Клиенты WireGuard — из файлов его сервера на диске
+        (t.wg_files), пока подсеть известна (t.wg_net): при любом состоянии контейнера или службы — перезапуск, запуск
+        панелью, Docker не ответил; живые данные — только у работающего (server_of(t, "wg")). Иначе в такой проход
+        правила стояли с его подсетью, но без личных «Блокировать» и выходов его клиентов (проверка Ц, Ц1-02, Ц2-01).
+        Файлов нет (подделки тестов) — как раньше, у работающего."""
         out = self._list_one(server_of(t), names, "awg")
         w = server_of(t, "wg")
-        if w is not None:
+        files = getattr(t, "wg_files", None) if isinstance(getattr(t, "wg_net", None), str) else None
+        src = files if isinstance(files, system.Target) else w
+        if src is not None:
             try:
-                out += self._list_one(w, names, "wg")
+                out += self._list_one(src, names, "wg", live_from=w)
             except Exception as e:  # noqa: BLE001
                 log.warning("WireGuard clients: %s", e)
         return out
 
-    def _list_one(self, srv: system.Target, names: bool, proto: str) -> list[dict]:
+    def _list_one(self, srv: system.Target, names: bool, proto: str, live_from=False) -> list[dict]:
+        """live_from — чей dump брать (False — самого srv; None — ничей: сервер не работает, живых данных нет)."""
         sc, rows = self.load(srv, names)
         names = {r["clientId"]: r.get("userData") or {} for r in rows}
+        src = srv if live_from is False else live_from
         try:
-            live = srv.dump()
+            live = src.dump() if src is not None else {}
         except Exception as e:  # noqa: BLE001
             log.warning("%s", e)
             live = {}
@@ -876,8 +884,7 @@ class ServerManager:
                 # в маршрутизаторе определяется по подсети, а ответы ушли бы не тому серверу
                 from . import wginput
                 # и выключенного: его подсеть занята в его конфиге — включат, и подсети пересеклись бы
-                wg_net = getattr(self.e.target, "wg_net", None) or \
-                    (wginput.subnet() if getattr(self.e.target, "kind", None) in ("router", "host") else None)
+                wg_net = wginput.target_subnet(self.e.target)
                 if wg_net and wginput.clash(str(i.network), wg_net):
                     raise UserError(Msg("srv.subnet_wg", net=wg_net))
                 old_net = str(sc.network.network) if sc.network else None

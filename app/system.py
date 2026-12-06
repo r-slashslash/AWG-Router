@@ -469,9 +469,11 @@ class HostTarget(Target):
         self.exists = os.path.exists(self.host_path(self.conf_path))
         # сервер WireGuard на хосте (1.27.0, этап 2.2, часть 3; Engine._sync_wg_input): wg — работающая служба (WgHostTarget)
         # или None; wg_net — подсеть его клиентов из конфига на диске, пока WireGuard включён, — и пока служба ещё не
-        # запущена или перезапускается: правила панели смотрят awgw0 раньше, чем сервер на нём поднимется
+        # запущена или перезапускается: правила панели смотрят awgw0 раньше, чем сервер на нём поднимется; wg_files — его
+        # файлы на диске (WgFiles), пока wg_net известна: список его клиентов — оттуда при любом состоянии службы
         self.wg: Target | None = None
         self.wg_net: str | None = None
+        self.wg_files: Target | None = None
 
     @property
     def key(self) -> str:
@@ -573,6 +575,28 @@ class WgHostTarget(HostTarget):
         return local_awg(["genpsk"])
 
 
+class WgFiles(Target):
+    """Файлы сервера WireGuard в его папке на хосте (wginput.host_dir): конфиг и имена клиентов читаются при любом
+    состоянии его контейнера или службы. Список клиентов WireGuard для движка — отсюда, пока подсеть сервера известна
+    (t.wg_net), а живые данные — только у работающего сервера (server_of(t, "wg")): у двух половин одного решения один
+    источник. Иначе в проход, где сервер перезапускается, запускается панелью или Docker не ответил, правила стояли с его
+    подсетью, но без личных «Блокировать» и выходов его клиентов (проверка Ц, Ц1-02 и Ц2-01: 75–89 запросов к сайту)."""
+    kind = "files"
+    proto = "wg"
+
+    def __init__(self, hd: str):
+        Target.__init__(self, "wg-files", 0, config.WG_IFACE, f"{hd.rstrip('/')}/{config.WG_IFACE}.conf", "")
+
+    def host_path(self, p: str) -> str:
+        return config.HOST_ROOT + p                 # как wginput: его папка — путь на хосте
+
+    def gone(self) -> bool:
+        return False
+
+    def dump(self) -> dict:
+        raise SysError("WireGuard: files only, no running server")
+
+
 class RouterTarget(Target):
     """Режим контейнера с 1.27.0: сеть маршрутизации — контейнер config.ROUTER_NAME (routernet.py). Правила, выходы, DNS
     на сервере, посредник, очереди, учёт, сети исходящих адресов ставятся в его сеть (ns, как раньше в контейнер
@@ -588,9 +612,11 @@ class RouterTarget(Target):
         self.exists = server.exists
         # вход WireGuard (этап 2.2; Engine._sync_wg_input): wg — работающий контейнер (WgTarget) или None; wg_net — подсеть его
         # клиентов из конфига на диске, пока WireGuard включён, — и когда контейнер перезапускается: правила маршрутизатора
-        # не пересобираются из-за его перезапуска (со списком России это секунды на 1 vCPU)
+        # не пересобираются из-за его перезапуска (со списком России это секунды на 1 vCPU); wg_files — его файлы на диске
+        # хоста (WgFiles), пока wg_net известна: список его клиентов — оттуда при любом состоянии контейнера
         self.wg: Target | None = None
         self.wg_net: str | None = None
+        self.wg_files: Target | None = None
 
     @property
     def server(self) -> Target:
@@ -1528,8 +1554,8 @@ def discover() -> Target:
 def _router_up() -> None:
     """Связь и маршрутизатор — до запуска панелью контейнера, поставленного не панелью (Ф1-01): нет — SysError, контейнер
     стоит (VPN нет, но и мимо маршрутизатора ничего). Подсеть связи при её создании — мимо сетей Docker; сеть уже есть
-    (обычно) — та же."""
-    lay = routernet.ensure_link()
+    (обычно) — та же; и мимо подсети WireGuard (Ц1-03)."""
+    lay = routernet.ensure_link(busy=lambda: [n for n in [_wg_subnet()] if n])
     info = routernet.ensure_router(lay)
     if not (info.get("State") or {}).get("Running"):
         raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
@@ -1538,7 +1564,9 @@ def _router_up() -> None:
 def router_target(srv: ContainerTarget) -> RouterTarget:
     """Режим контейнера (1.27.0): сеть связи и маршрутизатор (нет — создать, стоит — запустить), вход — к связи с
     постоянным адресом. Сеть правил — маршрутизатор; сервер — srv."""
-    lay = routernet.ensure_link(busy=[n for n in [_client_net(srv)] if n])
+    # мимо подсетей клиентов обоих входов: связь, созданная заново (сеть убрали, переход между видами связи), иначе могла
+    # лечь на подсеть WireGuard — адреса входов совпали бы с адресами его клиентов (проверка Ц, Ц1-03)
+    lay = routernet.ensure_link(busy=lambda: [n for n in [_client_net(srv), _wg_subnet()] if n])
     if lay.get("from") == "veth":
         # снова macvlan: концы прежней пары veth — прочь раньше, чем Docker даст те же адреса интерфейсам новой связи
         old = (docker_get(f"/containers/{urllib.parse.quote(config.ROUTER_NAME)}/json") or {}).get("State") or {}
@@ -1559,6 +1587,15 @@ def router_target(srv: ContainerTarget) -> RouterTarget:
     if not iface:
         raise SysError(Msg("sys.router_no_link", name=config.ROUTER_NAME, ip=lay["router"]))
     return RouterTarget(config.ROUTER_NAME, pid, iface, st.get("StartedAt", ""), srv, lay)
+
+
+def _wg_subnet() -> str | None:
+    """Подсеть сервера WireGuard из его конфига на диске (нет — None)."""
+    from . import wginput
+    try:
+        return wginput.subnet()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _client_net(srv: Target) -> str | None:

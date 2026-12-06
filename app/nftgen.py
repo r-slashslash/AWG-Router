@@ -562,7 +562,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None, c2c=True, closed_ifaces=(), sniff_addr: str | None = None) -> str:
+             link: dict | None = None, c2c=True, closed_ifaces=(), sniff_addr: str | None = None,
+             own_nets=()) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -577,6 +578,10 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     до следующего прохода, — его клиенты никуда, а не мимо правил; его службу проход остановит снова).
     sniff_addr — адрес, на котором слушает sniproxy.py: со второго интерфейса клиентов — dnat на него (redirect ведёт на
     адрес того интерфейса, куда пришёл пакет, — у awgw0 посредника там нет).
+    own_nets — подсети клиентов всех серверов цели (из конфигов на диске): пакет клиента к ним уходит только в интерфейс
+    клиентов. Сервер AmneziaWG на хосте перезапускается или упал (awg0 нет) — запросы DNS клиентов WireGuard к DNS на
+    сервере (10.8.1.1) и их соединения, перенаправленные в посредника, иначе шли по маршруту по умолчанию наружу: имена
+    сайтов открытым текстом в сеть хостинга (проверка Ц, Ц2-02).
     sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
     sni_wait — посредника нет, потому что нет панели (правила до туннелей, «до панели», при остановке), у сервера нет
@@ -724,6 +729,9 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # контейнера это решает страж входа (такой трафик в маршрутизатор не приходит). Два сервера на хосте (этап 2.2):
         # клиент AmneziaWG к клиенту WireGuard и обратно — отказ всегда (2А), к своим — по настройке своего протокола
         *(() if link else _c2c_lines(names, c2c)),
+        # к адресам клиентов — только в интерфейс клиентов, никогда наружу (Ц2-02: DNS на сервере и посредник без awg0)
+        *((f'\t\tiifname {w} ip daddr {{ {", ".join(sorted(set(own_nets)))} }} oifname != {w} '
+           "reject with icmp type admin-prohibited",) if own_nets else ()),
         # служебный адрес облака (169.254.169.254): link-local входит в local4 и шёл бы с самого сервера при любом выходе
         f'\t\tiifname {w} ip daddr {LINK_LOCAL} reject with icmp type admin-prohibited',
         *(f'\t\tiifname {w} ip daddr {a} reject with icmp type admin-prohibited' for a in CLOUD_ADDRS),

@@ -13,7 +13,7 @@ import threading
 import time
 
 from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, srcaddr,
-                system, users)
+                system, users, wginput)
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
@@ -428,6 +428,12 @@ def restore_backup(req):
         if cur is not None and cur.network and sc.network and cur.network.network != sc.network.network \
                 and not engine.srv.subnet_follows_conf(t):
             bad(Msg("err.backup_subnet", backup=str(sc.network.network), now=str(cur.network.network)))
+        # подсеть AmneziaWG из копии (копия с другого сервера) — не на подсеть WireGuard этого: у маршрутизатора стали бы две
+        # одинаковые подсети, и у всех клиентов AmneziaWG не было бы интернета (проверка Ц, Ц1-01; как смена подсети на
+        # «Сервере» — одна проверка wginput.clash, и выключенный WireGuard тоже: включат — пересеклись бы)
+        wg_net = wginput.target_subnet(engine.target)
+        if sc.network and wg_net and wginput.clash(str(sc.network.network), wg_net):
+            bad(Msg("err.backup_subnet_wg", backup=str(sc.network.network), net=wg_net))
 
     moved = store.mutate(lambda st: restore_state(st, new))
     engine.traffic.replace(b.get("traffic") or {})
