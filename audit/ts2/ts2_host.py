@@ -106,7 +106,14 @@ def setup():
             {"id": "r_dom", "lists": ["ldom"], "outbound": "up:ue2e", "enabled": True, "comment": ""}]
         s["routing"]["default"] = "direct"
     H.add_list(st, "ldom", "domains", "dom.test\n", "Dom")
+    # список побольше (как у правил страны, но меньше России — взгляд стенда читает @clients раз в 0,02 с)
+    import ipaddress
+    big = int(os.environ.get("TS2_BIG", "5000"))
+    nets = "\n".join(str(ipaddress.ip_network((int(ipaddress.IPv4Address("11.0.0.0")) + i * 512, 23))) for i in range(big))
+    H.add_list(st, "lbig", "manual", nets + "\n", "Big")
     st.mutate(prep)
+    st.mutate(lambda s: s["routing"]["rules"].append(
+        {"id": "r_big", "lists": ["lbig"], "outbound": "direct", "enabled": True, "comment": ""}))
     eng = Engine(st)
     return procs, st, eng
 
@@ -148,7 +155,7 @@ def g1(eng, st):
     hold1 = wg_hold()
     say(f"файл «до панели» WireGuard после прохода: клиент со своим выходом в нём — {wip in hold1}, со своим блоком — {bip in hold1}")
     got = H.wait_probe(H.WC_NS, lambda g: g.startswith("SITE"), "tcp", H.S_DIRECT, "8080", secs=25)
-    got_b = H.wait_probe(H.WC2_NS, lambda g: g.startswith("SITE"), "tcp", H.S_DIRECT, "8080", secs=8)
+    got_b = H.wait_probe(H.WC2_NS, lambda g: g.startswith("SITE"), "tcp", H.S_DIRECT, "8080", secs=40)
     result("G1.1 первый проход после остановки службы: клиент со своим выходом — через выход (не мимо)",
            not src_of(got) or src_of(got) == H.EXIT_OUT, got)
     result("G1.1 первый проход после остановки службы: клиент со своим «Блокировать» — отказ", H.failed(got_b), got_b)
@@ -180,11 +187,83 @@ def g1(eng, st):
                f"мимо {leak_a}: {ca}")
         result(f"G1.3 цикл движка, {name}: клиент со своим «Блокировать» — ни одного ответа сайта", leak_b == 0,
                f"прошло {leak_b}: {cb}")
+    window_runs(eng, wpk, wip)
     eng.stop_ev.set()
     eng.wake.set()
     th.join(60)
     eng.stop_ev.clear()
     return wip
+
+
+class Look:
+    """Взгляд раз в 0,02 с: есть ли awgw0 и есть ли клиент в @clients (по netlink — через nft list map, быстро без списков)."""
+
+    def __init__(self, ip):
+        self.ip, self.log, self.stop = ip, [], threading.Event()
+        self.th = threading.Thread(target=self._run, daemon=True)
+        self.th.start()
+
+    def _run(self):
+        while not self.stop.is_set():
+            t = time.time()
+            up = os.path.exists(f"/sys/class/net/{config.WG_IFACE}")
+            self.log.append((t, up, vmap_has(self.ip)))
+            time.sleep(0.02)
+
+    def done(self):
+        self.stop.set()
+        self.th.join(10)
+        return self.log
+
+
+def client_reset(ns, dev, conf):
+    """Клиент «как телефон, который переподключается»: сессии нет — первый же пакет начинает рукопожатие, дальше повтор
+    раз в 5 с, пока сервер не ответит."""
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, f"{dev}.conf")
+    with open(path, "w") as f:
+        f.write(conf)
+    os.chmod(path, 0o600)
+    stripped = H.sh("wg-quick", "strip", path).stdout
+    with open(path, "w") as f:
+        f.write(stripped)
+    pub = re.search(r"^PublicKey\s*=\s*(\S+)", stripped, re.M).group(1)
+    H.nx(ns, "wg", "set", dev, "peer", pub, "remove")
+    H.nx(ns, "wg", "setconf", dev, path)
+
+
+def window_runs(eng, wpk, wip, rounds=8):
+    """Служба остановлена руками, клиент сброшен (переподключается сам, как телефон), панель в цикле запускает службу:
+    окно — от появления awgw0 до клиента снова в @clients; сколько ответов сайта клиенту мимо его выхода."""
+    conf = eng.srv.client_config(wpk)["conf"]
+    wins, leaks_total = [], 0
+    for k in range(rounds):
+        look = Look(wip)
+        H.sh("systemctl", "stop", system.WG_UNIT)
+        client_reset(H.WC_NS, "wgc", conf)
+        pa = Prober(H.WC_NS, "own", gap=0.1)
+        t0 = time.time()
+        # ждём: служба снова поднята и клиент 3 с подряд ходит через выход (не дольше 60 с)
+        end = t0 + 60
+        while time.time() < end:
+            time.sleep(0.5)
+            last = [g for t, g in pa.log[-6:]]
+            if last and all(src_of(g) == H.EXIT_OUT for g in last):
+                break
+        la, lg = pa.done(), look.done()
+        up_at = next((t for t, up, _ in lg if t > t0 + 0.2 and up), None)
+        back_at = next((t for t, up, has in lg if up_at and t >= up_at and has), None)
+        win = round(back_at - up_at, 2) if up_at and back_at else None
+        ca = counts(la, t0)
+        leak = ca.get(wip, 0)
+        first = [round(t - (up_at or t0), 2) for t, g in la if src_of(g) == wip][:3]
+        wins.append(win)
+        leaks_total += leak
+        say(f"G1 окно, круг {k + 1}: awgw0 поднят через {round((up_at or t0) - t0, 2)} с; клиента нет в @clients ещё "
+            f"{win} с после этого; ответы — {ca}; мимо выхода (с от подъёма awgw0): {first}")
+    result("G1.4 переподключающийся клиент со своим выходом: ни одного ответа сайта мимо выхода после запуска службы панелью",
+           leaks_total == 0, f"мимо — {leaks_total} ответов за {rounds} кругов; окна, с: {wins}")
 
 
 def g2(eng):
@@ -193,7 +272,7 @@ def g2(eng):
         "table ip ts2 {\n chain post {\n  type filter hook postrouting priority 300; policy accept;\n"
         '  ip daddr 10.8.1.0/24 oifname != "awg0" counter\n'
         '  ip daddr 10.8.1.0/24 oifname != "awg0" log prefix "TS2OUT " level debug\n }\n'
-        " chain fwd {\n  type filter hook forward priority -300; policy accept;\n"
+        " chain fw2 {\n  type filter hook forward priority -300; policy accept;\n"
         '  ip daddr 10.8.1.0/24 iifname "awgw0" counter\n }\n}\n'))
 
     def out_count():
