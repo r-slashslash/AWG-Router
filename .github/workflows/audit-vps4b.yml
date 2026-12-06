@@ -97,6 +97,9 @@ jobs:
             | tar -xz --strip-components=1 -C e2e-src
       - name: After the reboot (container mode, two inputs)
         run: $V post
+      - name: The move window of phase a1 again ("?" of a dying input - the last known value)
+        if: always()
+        run: $V rewin move-up move container 60
       - name: Engines
         if: always()
         run: $V engine-is

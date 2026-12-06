@@ -48,6 +48,22 @@ def at(t):
     return cur
 
 
+def old_at(t):
+    """Прежние правила у входа AmneziaWG в момент t; «?» (процесс входа умирает, а его сеть с прежними правилами ещё
+    жива — прочитать не вышло) — последнее известное значение у того же процесса (урок части 3 этапа 2.1)."""
+    known, cur = {}, None
+    for ts, d in states:
+        if ts > t:
+            break
+        cur = d
+        if d.get("old") in ("yes", "no"):
+            known[d.get("in")] = d.get("old")
+    if cur is None:
+        return None
+    v = cur.get("old")
+    return known.get(cur.get("in")) if v == "?" else v
+
+
 def num(v):
     try:
         return int(v)
@@ -165,7 +181,7 @@ if KLOG:
         if past and (kind == "new" or idx == "wg"):
             bad.append(f"{pre}-TTL62")
         if past and kind == "move" and idx == "awg":
-            wrong = [t for t, _ in past if (at(t) or {}).get("old") != "yes"]
+            wrong = [t for t, _ in past if old_at(t) != "yes"]
             res(f"move: AmneziaWG straight from the input while it had no rules of the old kind: {len(wrong)} "
                 f"{[round(t - t0, 2) for t in wrong][:8]}")
             if wrong:

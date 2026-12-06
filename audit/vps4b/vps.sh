@@ -526,6 +526,27 @@ engine-is)  # движки серверов на самом деле и что �
   for _ in $(seq 1 30); do [ "$(eng)" = kernel ] && break; sleep 2; done
   res "engine: AmneziaWG server [$a], the panel says [$(eng)]; WireGuard server [$w]; $x"
   [ "$a" = amneziawg ] && [ "$(eng)" = kernel ] && [ "$w" = wireguard ] && res "engine: PASS" || res "engine: FAIL" ;;
+rewin)  # $3 сценарий, $4 вид, $5 режим, $6 — сколько секунд окна (нет — до следующей отметки): разбор уже прошедшего окна заново (окно — от его отметки до следующей; счётчики
+        # сайта здесь не считаются — их сказало первое разбор окна)
+  read -r a b < <(awk -v s="scenario $3" 'f && !b {b = $1} index($0, s) && !f {f = 1; a = $1} END {print a, b}' "$L/marks.txt")
+  [ -n "${6:-}" ] && b=$(python3 -c "print(min(float('$b' or 9e12), float('$a') + float('$6')))")
+  echo '{}' >"$L/cnt-x.json"
+  W="$HERE/window.py" KLOG=1 python3 - "$L" "$a" "$b" "$MODE-$3 (again)" "${4:-new}" "${5:-container}" "$(awgport)" <<'PY2' | noip | tee -a "$L/results.txt"
+import os, runpy, shutil, sys
+L = sys.argv[1]
+for f in ("cnt-a.json", "cnt-b.json"):                         # окно разбирается заново: счётчики — пустые
+    if os.path.exists(f"{L}/{f}"):
+        shutil.copy(f"{L}/{f}", f"{L}/{f}.keep")
+    shutil.copy(f"{L}/cnt-x.json", f"{L}/{f}")
+try:
+    sys.argv = [os.environ["W"]] + sys.argv[1:]
+    runpy.run_path(os.environ["W"], run_name="__main__")
+finally:
+    for f in ("cnt-a.json", "cnt-b.json"):
+        if os.path.exists(f"{L}/{f}.keep"):
+            shutil.move(f"{L}/{f}.keep", f"{L}/{f}")
+PY2
+  ;;
 ufwck)
   res "ufw: $(ufw status 2>/dev/null | head -1); AmneziaWG port $(awgport): $(ufw status 2>/dev/null | grep -cE "^$(awgport)/udp") rule(s); WireGuard port $(wgport): $(ufw status 2>/dev/null | grep -cE "^$(wgport)/udp") rule(s)" ;;
 scn) scn "$3" "${4:-new}" ;;
