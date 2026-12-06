@@ -691,10 +691,19 @@ def docker_nets(passes):
         check(f"WireGuard: сеть Docker ({ip}) закрыта", failed(got), got)
         got = wait_probe(WC_NS, lambda g: g.startswith("DOCK"), "tcp", WC_HOST, str(DOCK_PUB), "-", "3", secs=10)
         check("WireGuard: опубликованный порт Docker открыт", got.startswith("DOCK"), got)
+        # Docker 28+ сам закрывает адрес контейнера не со своего моста (raw PREROUTING … ! -i docker0 -j DROP), Docker до 28
+        # — нет: там закрывает только панель. Дорогу без панели тест видит, убрав и правило Docker на время
+        raw = [r for r in sh("iptables", "-t", "raw", "-S", "PREROUTING", check=False).stdout.splitlines()
+               if f"-d {ip}/32" in r and "-j DROP" in r]
+        for r in raw:
+            sh("iptables", "-t", "raw", *r.replace("-A ", "-D ", 1).split(), check=False)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
         got = wait_probe(WC_NS, lambda g: g.startswith("DOCK"), "tcp", ip, "8080", "-", "3", secs=8)
+        for r in raw:
+            sh("iptables", "-t", "raw", *r.split(), check=False)
         passes(1)
-        check("без правил панели клиент дошёл бы до контейнера (тест видит дорогу)", got.startswith("DOCK"), got)
+        check("без правил панели клиент дошёл бы до контейнера (тест видит дорогу)" +
+              (" — правило Docker 28 на время убрано" if raw else ""), got.startswith("DOCK"), got)
     finally:
         sh("docker", "rm", "-f", DOCK_NAME, check=False)
 
@@ -721,12 +730,21 @@ def c2c(eng, st, passes, wip, wip2, aip):
 def flushes(eng, passes, wip, aip, inet):
     """Сброс правил: `iptables -F` (пересылка PostUp пропала, Docker держит DROP) и `nft flush ruleset` (всё)."""
     sh("iptables", "-F")
+    sh("iptables", "-t", "nat", "-F", "POSTROUTING")
     fw = forward_rules()
     got = probe(WC_NS, "tcp", S_DIRECT, "8080")
     check("после iptables -F пересылки из PostUp нет — клиент WireGuard не ходит (тест видит дорогу)",
           "-i awgw0 -j ACCEPT" not in fw and failed(got), (got, fw[-300:]))
-    passes(3)
-    fw = forward_rules()
+    n0, end = len(eng.events), time.time() + 80          # проверка — раз в HOST_NAT_EVERY, без сброса таблицы панели
+    while time.time() < end and not ("-i awgw0 -j ACCEPT" in forward_rules() and "-i awg0 -j ACCEPT" in forward_rules()):
+        passes(1, gap=3)
+    fw, nat = forward_rules(), nat_rules()
+    check("после iptables -F (таблица панели на месте) проход вернул пересылку и NAT PostUp обоих серверов",
+          "-i awgw0 -j ACCEPT" in fw and "-i awg0 -j ACCEPT" in fw and "-s 10.8.2.0/24" in nat and "-s 10.8.1.0/24" in nat,
+          (fw[-300:], nat[-300:]))
+    check("…и сказал об этом (событие «правила сброшены»)",
+          any(getattr(e["msg"], "key", "") == "ev.host_nat_back" for e in eng.events[n0:]),
+          [str(e["msg"]) for e in eng.events[n0:]][-5:])
     for who, ns, ip in (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip)):
         got = wait_probe(ns, ok_from(ip), "tcp", S_DIRECT, "8080", secs=20)
         check(f"после iptables -F проход панели вернул пересылку: {who} ходит", ok_from(ip)(got), (got, fw[-400:]))
@@ -773,8 +791,17 @@ def ufw_switch_port(eng, st, passes, wpk, wip):
         check("…событие «WireGuard выключен»", any(getattr(e["msg"], "key", "") == "ev.wg_off_host"
                                                     for e in eng.events), [str(e["msg"]) for e in eng.events[-5:]])
         tab = table()
-        check("…awgw0 в правилах закрыт (запущенную руками службу не пустят)",
-              'iifname "awgw0" reject with icmp type admin-prohibited' in tab, tab[-300:])
+        check("…awgw0 в правилах закрыт", re.search(r'iifname "awgw0" reject', tab), tab[-300:])
+        # выключенный, а службу запустили руками (С7): до следующего прохода клиенты никуда, а не мимо правил
+        sh("systemctl", "start", system.WG_UNIT, timeout=60, check=False)
+        m = Mark()
+        got = wait_probe(WC_NS, lambda g: not failed(g), "tcp", S_BLOCK, "8080", secs=20)
+        got2 = probe(WC_NS, "tcp", S_DIRECT, "8080")
+        check("выключенный, службу запустили руками: клиенту WireGuard никуда (и не к «Блокировать»), мимо — 0",
+              unit_state()[0] == "active" and failed(got) and failed(got2) and m.leaks() == (0, 0),
+              (unit_state(), got, got2, m.leaks()))
+        passes(2)
+        check("…следующий проход остановил её снова", unit_state()[0] != "active", unit_state())
         eng.srv.update_wg({"on": True})
         passes(3)
         act, ena = unit_state()
@@ -784,6 +811,11 @@ def ufw_switch_port(eng, st, passes, wpk, wip):
         if have.returncode == 0:
             ufw = sh("ufw", "status", check=False).stdout
             check("ufw: порт WireGuard открыт панелью при запуске службы", f"{wg_port()}/udp" in ufw, ufw[-400:])
+            # входящие ufw закрыты: DNS на сервере и посредник правил по доменам — правилами INPUT панели и с awgw0
+            got = probe(WC_NS, "dns", "9.9.9.9", "dom.test")
+            check("ufw: клиенту WireGuard отвечает DNS на сервере", got == f"DNS rcode=0 {S_DIRECT}", got)
+            got = probe(WC_NS, "tcp", S_DIRECT, "80", "dom.test")
+            check("ufw: правило по доменам у клиента WireGuard работает", ok_from(EXIT_OUT)(got), got)
         # смена порта (С9)
         old = wg_port()
         new = next(p for p in range(5310, 5400) if p not in (old, AWG_PORT))
