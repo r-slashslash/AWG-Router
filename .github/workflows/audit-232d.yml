@@ -35,6 +35,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/code/$n"
             [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
             for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
+            git show "$r:app/nftset.py" > "$RUNNER_TEMP/code/$n/nftset.py" 2>/dev/null || rm -f "$RUNNER_TEMP/code/$n/nftset.py"
           done
           for n in 8 16; do          # то же, но с другим числом соединений в пуле (сценарий F)
             mkdir -p "$RUNNER_TEMP/code/p$n"

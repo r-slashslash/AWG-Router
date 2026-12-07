@@ -266,6 +266,10 @@ class Proxy:
             if os.path.exists(pidf) and os.path.exists(self.statf):
                 break
             time.sleep(0.1)
+        if not os.path.exists(self.statf):
+            log.flush()
+            with open(log.name) as f:
+                raise RuntimeError(f"dnsproxy {code} did not start: {f.read()[-1500:]}")
         with open(pidf) as f:
             self.pid = int(f.read())
         self.peak = 0
