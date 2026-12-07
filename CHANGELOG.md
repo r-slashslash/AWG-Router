@@ -91,6 +91,10 @@ come later. Most important first.
   connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names never
   leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the
   DNS servers (a server is asked by its address).
+- **DNS on the server keeps up with busy servers.** With encryption it asks a DNS server over up to 16 connections at
+  once instead of 4, so many new names a second no longer queue behind each other: from Russia to Quad9 over DoH, 50 new
+  names a second took 2.5 s each and a third of one CPU, and at 100 almost half got no answer; now each takes about
+  0.1 s. Connections are still opened only when needed.
 - **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
   panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
   containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
