@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from .. import balance, config, nftgen, protos, shaping, srcaddr, system
+from .. import awgconf, balance, config, nftgen, protos, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from .common import RUN_DIR, log
@@ -82,9 +82,21 @@ class RoutesMixin:
         """Выход может подключиться к своему серверу: с адреса системы — всегда, с исходящего адреса — если тот
         работает и его путь стоит (иначе туннель стучится в никуда: маршрут адреса — unreachable)."""
         b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM:
+        if b == srcaddr.SYSTEM or self.exit_direct(u):
             return True
         return isinstance(self.direct_out(srcaddr.PFX + b, st), nftgen.Addr)
+
+    def exit_direct(self, u: dict) -> bool:
+        """Сервер выхода — в частной сети (обсуждение #70: внутренняя сеть провайдера, сеть Docker этой машины): туннель
+        идёт туда дорогой самой системы, без метки исходящего адреса, и от адреса не зависит. Имя в Endpoint — по
+        разбору этого прохода (`_pre`, `_prefetch_hosts` — до exit_mark); ещё не разобрано — как раньше, с адреса."""
+        try:
+            pc = self.parsed(u)
+        except Exception:  # noqa: BLE001 — конфиг не разбирается: выход и так не запустится
+            return False
+        host = awgconf.split_endpoint(pc.endpoint)[0] if pc.endpoint else ""
+        ip = srcaddr.ipv4(host) or (getattr(self, "_pre", None) or {}).get(host)
+        return srcaddr.private(ip)
 
     def bind_pending(self, st: dict, u: dict) -> bool:
         """Адрес «Подключаться с адреса» выхода ещё не сказал, работает ли: не проверялся, проверяется, или работает,
@@ -95,7 +107,7 @@ class RoutesMixin:
     def exit_mark(self, st: dict, u: dict) -> int:
         """Метка внешних пакетов туннеля выхода («Подключаться с адреса»): 0 — адрес системы, иначе метка адреса."""
         b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM:
+        if b == srcaddr.SYSTEM or self.exit_direct(u):
             return 0
         k = self.addr_slot(b)
         if not k:                       # адресов больше, чем номеров: не бывает (srcaddr.OUT_HOSTS_MAX = ADDR_MAX)
