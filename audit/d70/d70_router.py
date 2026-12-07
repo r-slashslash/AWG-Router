@@ -252,12 +252,12 @@ def main():
     def set_exit(**kw):
         st.mutate(lambda s: next(x for x in s["upstreams"] if x["id"] == "x70").update(kw))
 
-    def settings(out_hosts, out_main):
+    def settings(out_hosts, out_main, state="ok"):
         st.mutate(lambda s: s["settings"].update(out_hosts=list(out_hosts), out_main=out_main))
         rt = eng.addr_rt()
         rt.clear()
-        for ip in out_hosts:
-            rt[ip] = {"state": "ok", "seen": ip, "at": time.time()}     # проверка адреса — отдельно (Н3 ниже — настоящая)
+        for ip in out_hosts:     # проверка адреса — отдельно (Н3 ниже — настоящая); failed — работал и перестал
+            rt[ip] = {"state": state, "seen": ip, "at": time.time(), **({"fails": 3} if state == "failed" else {})}
 
     def handshake() -> bool:
         p = in_router("awg", "show", "awgr1", "latest-handshakes")
@@ -309,22 +309,25 @@ def main():
         check("клиенты: AmneziaWG и WireGuard", len(clients) == 2, clients)
 
         # ------------------------------------------------------------------ П1
-        cases = [("a", [], "", "", False, "без дополнительных исходящих адресов"),
-                 ("b", [SECOND], SECOND, "", False, "основной исходящий адрес — 198.51.100.7"),
-                 ("c", [SECOND], "", SECOND, False, "у выхода «Подключаться с адреса» — 198.51.100.7"),
-                 ("cf", [SECOND], "", SECOND, True, "то же, а внутренняя сеть не пускает чужие адреса отправителя")]
-        for tag, hosts, main_, bind, filt, what in cases:
+        cases = [("a", [], "", "", False, "ok", "без дополнительных исходящих адресов"),
+                 ("b", [SECOND], SECOND, "", False, "ok", "основной исходящий адрес — 198.51.100.7"),
+                 ("c", [SECOND], "", SECOND, False, "ok", "у выхода «Подключаться с адреса» — 198.51.100.7"),
+                 ("cf", [SECOND], "", SECOND, True, "ok", "то же, а внутренняя сеть не пускает чужие адреса отправителя"),
+                 ("d", [SECOND], "", SECOND, False, "failed", "«Подключаться с адреса» 198.51.100.7, а он перестал работать")]
+        for tag, hosts, main_, bind, filt, astate, what in cases:
             print(f"\n== П1 {tag}: {what}", flush=True)
             spoof(filt)
-            settings(hosts, main_)
-            set_exit(bind=bind, fallback="block")
-            passes(2)
+            settings(hosts, main_, astate)
+            set_exit(bind=bind, fallback="block", enabled=False)       # выход заново: новое рукопожатие с чистыми счётчиками
+            passes(1)
             reset()
+            set_exit(enabled=True)
             t0, ok, tl = time.time(), False, []
             while time.time() - t0 < (40 if tag != "a" else 25):
                 passes(1, gap=1.5)
-                ok = handshake()
-                tl.append((round(time.time() - t0, 1), uview()["state"]))
+                v = uview()
+                ok = handshake() and v["effective"] == "1"          # рукопожатие есть, и клиенты идут в выход
+                tl.append((round(time.time() - t0, 1), v["state"], v["effective"]))
                 if ok:
                     break
             fw = in_router("awg", "show", "awgr1", "fwmark")
@@ -333,19 +336,20 @@ def main():
             result(f"p1{tag}", {"handshake": ok, "fwmark": fw.stdout.strip() if fw else None, "exit_sees": seen,
                                 "timeline": tl, "view": uview(), **counters()})
             want_ok = tag == "a" or FIX
-            c = counters()
             check(f"П1 {tag}: выход подключается — {'да' if want_ok else 'нет'} ({what})", ok == want_ok, tl[-3:])
             if ok:
                 check(f"П1 {tag}: выходной сервер видит внутренний адрес входного (10.0.0.2)",
                       seen.startswith(INT_HOST + ":"), seen)
-                check(f"П1 {tag}: туннель туда и обратно — только по внутренней сети",
+            okc = go_clients(f"p1{tag}", f"XSITE from {TUN}" if ok else None)
+            c = counters()
+            result(f"p1{tag}_after", c)
+            check(f"П1 {tag}: клиенты AmneziaWG и WireGuard — {'через выход до сайта' if ok else 'в блоке'}, "
+                  f"мимо выхода — 0", okc and c.get("site_past", 0) == 0, c)
+            if ok:
+                check(f"П1 {tag}: туннель туда и обратно — только по внутренней сети (рукопожатие и клиенты)",
                       c.get("in_int", 0) > 0 and c.get("out_int", 0) > 0 and c.get("in_pub", 0) == 0
                       and c.get("out_pub", 0) == 0, c)
             reset()
-            okc = go_clients(f"p1{tag}", f"XSITE from {TUN}" if ok else None)
-            c = counters()
-            check(f"П1 {tag}: клиенты AmneziaWG и WireGuard — {'через выход до сайта' if ok else 'в блоке'}, "
-                  f"мимо выхода — 0", okc and c.get("site_past", 0) == 0, c)
             if tag == "a" and ok:
                 # ---------------------------------------------------------- П4 при работающем выходе
                 got = {ns: [visit(ns, INT_EXIT) for _ in range(3)] for ns in clients}

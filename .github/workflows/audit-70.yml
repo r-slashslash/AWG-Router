@@ -161,3 +161,40 @@ jobs:
           if [ "${{ matrix.mut }}" = none ]; then exit $rc; fi
           [ $rc -ne 0 ] || { echo "MUT NOT CAUGHT"; exit 1; }
           echo "MUT CAUGHT"
+
+  mut-router:
+    # П5: ломки исправления (audit/d70/mutate.py) должны покраснить стенд настоящего маршрутизатора, без ломки — зелёный
+    if: contains(github.event.head_commit.message, 'mut:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [none, no-direct, mark-only, bind-only]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: Break the fix
+        run: python3 audit/d70/mutate.py "${{ matrix.mut }}" && git diff --stat
+      - name: Stand d70 router (must be red with a breakage, green with none)
+        run: |
+          set +e
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" D70_CODE="$GITHUB_WORKSPACE" "$(which python)" audit/d70/d70_router.py
+          rc=$?
+          echo "RESULT mut=${{ matrix.mut }} rc=$rc"
+          if [ "${{ matrix.mut }}" = none ]; then exit $rc; fi
+          [ $rc -ne 0 ] || { echo "MUT NOT CAUGHT"; exit 1; }
+          echo "MUT CAUGHT"
