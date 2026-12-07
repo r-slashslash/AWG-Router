@@ -856,6 +856,34 @@ def awg_off_forget() -> None:
         awg_off_save(rec)
 
 
+def awg_off_pending_back() -> str | None:
+    """Откат ниже 1.27.0 и удаление панели (часть 1г): правки на стороне сервера, ждавшие включения, — прочь, раздел
+    [Interface] «последнего рабочего» обратно (клиенты — нынешние). Прежняя версия выключателя не знает и запускает сервер
+    как есть: с новым портом в конфиге контейнер, которому Docker публикует прежний, не принимал бы никого (а без панели —
+    тем более). → строка для установщика (по-английски) или None (правок не было)."""
+    rec = awg_off_load()
+    last = awg_off_last(rec)
+    if last is None:
+        return None
+    try:
+        if rec.get("mode") == "container" and rec.get("name"):
+            srv = awg_off_container(rec["name"])
+        elif rec.get("mode") == "host":
+            srv = HostTarget(config.AWG_IFACE or "awg0")
+        else:
+            return None
+        text = srv.read_file(srv.conf_path)
+        cur = awgserver.parse(text) if text else None
+        if cur is not None and not cur.same_interface(last):
+            srv.write_file(srv.conf_path, cur.with_interface(last).render())
+    except (SysError, OSError) as e:
+        return f"AmneziaWG: the port, subnet or masking changed while it was off could not be undone: {e}"
+    rec.pop("last", None)
+    awg_off_save(rec)
+    return ("AmneziaWG: the port, subnet or masking changed while it was off are dropped — it starts with the settings it "
+            "last ran with")
+
+
 def awg_held_ports() -> list[int]:
     """Порты, которые держит выключенный AmneziaWG сверх порта в конфиге: порт «последнего рабочего» — к нему вернёт
     неудачное включение. Порт другого протокола их не берёт (одна проверка порта, wginput.port_problem): иначе возврат
@@ -1104,8 +1132,8 @@ def awg_on_left() -> list[str]:
     """Удаление панели (этап 2.3, часть 1б): AmneziaWG, выключенный в панели, — снова включён: панели, у которой его включают,
     больше нет. Контейнер — прежняя политика и запуск (после dismantle: без стража, своим NAT, как до 1.27.0), служба на хосте —
     `systemctl enable --now` (после снятия правил панели). → строки для установщика (по-английски)."""
+    done = [x for x in [awg_off_pending_back()] if x]     # правки, ждавшие включения, — прочь (часть 1г)
     rec = awg_off_load()
-    done = []
     try:
         if rec.get("mode") == "container" and rec.get("name"):
             awg_policy_back()
