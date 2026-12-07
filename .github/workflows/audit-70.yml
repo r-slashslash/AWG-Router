@@ -1,0 +1,89 @@
+# Стенд обсуждения #70 (временная ветка audit-tmp-70, не выпуск): выход по внутренней сети провайдера, режим хоста.
+# Задание host — стенд audit/d70/d70_host.py на коде ветки и на коде main (1.26.0); на ветке — и tests/addrs_e2e.py.
+# Задание mut — только у коммита со словом «mut:»: ломка исправления (audit/d70/mutate.py) должна покраснить Н6.
+name: audit-70
+
+on:
+  push:
+    branches: [audit-tmp-70]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [branch, main]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: matrix.code == 'main'
+        with:
+          ref: main
+          path: m
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          "$RUNNER_TEMP/bin/awg" --version
+          uname -r
+      - name: Stand d70 (host mode)
+        run: |
+          code="$GITHUB_WORKSPACE"; [ "${{ matrix.code }}" = main ] && code="$GITHUB_WORKSPACE/m"
+          git -C "$code" log --oneline -1
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py" D70_CODE="$code" "$(which python)" audit/d70/d70_host.py
+      - name: addrs_e2e.py on this code
+        if: always() && matrix.code == 'branch'
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/addrs_e2e.py
+
+  mut:
+    if: contains(github.event.head_commit.message, 'mut:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [none, no-direct, mark-only, bind-only]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: Break the fix
+        run: python3 audit/d70/mutate.py "${{ matrix.mut }}" && git diff --stat
+      - name: Stand d70, Н6 (must be red with a breakage, green with none)
+        run: |
+          set +e
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py" D70_CODE="$GITHUB_WORKSPACE" "$(which python)" audit/d70/d70_host.py h6
+          rc=$?
+          echo "RESULT mut=${{ matrix.mut }} rc=$rc"
+          if [ "${{ matrix.mut }}" = none ]; then exit $rc; fi
+          [ $rc -ne 0 ] || { echo "MUT NOT CAUGHT"; exit 1; }
+          echo "MUT CAUGHT"
