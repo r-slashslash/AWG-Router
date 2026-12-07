@@ -1009,6 +1009,23 @@ def own_dns_host(eng, passes, wpk, apk):
           and t53.get(aaddr) == {progs["awg"]} and t53.get(waddr) == {progs["wg"]}, (progs, u53, t53))
     check("посредник правил по доменам — один, слушает оба адреса",
           sni.get(aaddr) and sni.get(aaddr) == sni.get(waddr) == {eng.sni.proc.pid}, (sni, eng.sni and eng.sni.proc.pid))
+    import random as _r
+    for tag in ("pre",):
+        for who, ns, a in (("WG", WC_NS, wdns), ("AWG", AC_NS, adns)):
+            for name in ("dom.test", f"x{_r.randint(1, 10**6)}.dom.test", "other.test", f"y{_r.randint(1, 10**6)}.other.test"):
+                note(f"DBG {tag} {who} {a} {name}: {probe(ns, 'dns', a, name, timeout=8)}")
+    note("DBG events: " + " | ".join(str(e["msg"]) for e in eng.events[-15:]))
+    for f in sorted(os.listdir(os.path.join(DATA, "logs"))):
+        if f.startswith("dnsproxy"):
+            note(f"DBG {f}: " + open(os.path.join(DATA, "logs", f)).read()[-1500:].replace("\n", " || "))
+    for f in ("dns.json", "dns-wg.json"):
+        try:
+            c = json.load(open(os.path.join(ecommon.RUN_DIR, f)))
+            note(f"DBG {f}: default={c.get('default')} routes={c.get('routes')} dom={c.get('dom')} nets={c.get('client_nets')}")
+        except OSError as e:
+            note(f"DBG {f}: {e}")
+    note("DBG rules: " + sh("ip", "rule", check=False).stdout.replace("\n", " | "))
+    note("DBG awg show: " + sh("sh", "-c", "awg show all latest-handshakes; wg show all latest-handshakes", check=False).stdout.replace("\n", " | "))
     for who, ns, a in (("WireGuard", WC_NS, wdns), ("AmneziaWG", AC_NS, adns)):
         got = wait_probe(ns, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", a, "dom.test", secs=30)
         check(f"{who}: DNS на сервере на адресе своего протокола отвечает", got == f"DNS rcode=0 {S_DIRECT}", got)
