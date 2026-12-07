@@ -647,20 +647,24 @@ def h7():
             procs.remove(p)
     set_ep(f"{INT_EXIT}:51820", 0)
     time.sleep(2)
-    m1 = hex(nftgen.mark_for(1))
-    base = sh("dsrv", "ping", "-m", m1, "-c", "1", "-W", "1", XSITE).returncode == 0
+    # проба — как проверка выхода панели «за туннель» (раз в минуту, у выхода на внутреннем адресе — чаще): здесь ping от
+    # клиента через выход к сайту за ним; для туннеля это то же самое — пакет туда и ответ обратно
+
+    def knock(w=1):
+        return sh("dcli", "ping", "-c", "1", "-W", str(w), XSITE).returncode == 0
+    base = knock()
     internal(False)
     t_cut, fails, t_det = time.time(), 0, None
     while time.time() - t_cut < 20:
         t_p = time.time()
-        fails = 0 if sh("dsrv", "ping", "-m", m1, "-c", "1", "-W", "1", XSITE).returncode == 0 else fails + 1
+        fails = 0 if knock() else fails + 1
         if fails >= 3:
             t_det = time.time()
             break
         time.sleep(max(0.0, 1.0 - (time.time() - t_p)))
     set_ep(f"{PUB_EXIT}:51820", 0)
     time.sleep(0.5)
-    after = sh("dsrv", "ping", "-m", m1, "-c", "1", "-W", "2", XSITE).returncode == 0
+    after = knock(2)
     internal(True)
     result("h7e_idle", {"probe_ok_before": base, "detected_after_s": round(t_det - t_cut, 2) if t_det else None,
                         "probe_ok_on_public": after})

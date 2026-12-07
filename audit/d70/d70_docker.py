@@ -26,7 +26,7 @@ from app import nftgen, system  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.store import Store  # noqa: E402
 
-NAME, IMAGE = "d70-ct", "alpine:3.22"
+NAME, IMAGE = "d70-ct", "e2e-awg-go"      # стадия Dockerfile, которую задание уже собрало (есть sleep)
 INT_HOST, INT_EXIT, PUB_HOST, PUB_EXIT, SECOND = "10.0.0.2", "10.0.0.3", "198.51.100.1", "198.51.100.3", "198.51.100.7"
 XSITE, TUN = "1.0.0.1", "10.99.0.2"
 results, procs, KEYS = [], [], {}
@@ -106,6 +106,18 @@ def setup(conf_dir):
                 '  oifname "n0" udp sport 51820 counter name out_int\n'
                 '  oifname "p0" udp sport 51820 counter name out_pub\n }\n}\n')
     ex("nft", "-f", f.name, check=True)
+    with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
+        f.write("table inet d70h {\n counter rep_in_pub {}\n counter rep_fwd {}\n counter req_int {}\n"
+                " counter req_int_second {}\n"
+                " chain pre {\n  type filter hook prerouting priority -400;\n"
+                '  iifname "pub0" udp sport 51820 counter name rep_in_pub\n }\n'
+                " chain fwd {\n  type filter hook forward priority -400;\n"
+                "  udp sport 51820 counter name rep_fwd\n }\n"
+                " chain post {\n  type filter hook postrouting priority 400;\n"
+                '  oifname "int0" udp dport 51820 counter name req_int\n'
+                f'  oifname "int0" udp dport 51820 ip saddr {SECOND} counter name req_int_second\n'
+                " }\n}\n")
+    sh("nft", "-f", f.name, check=True)
     procs.append(subprocess.Popen(["ip", "netns", "exec", "dexit", sys.executable, "-c", SITE_SRV, XSITE]))
     spriv, cpriv = awg("genkey"), awg("genkey")
     KEYS.update(spub=awg("pubkey", inp=spriv + "\n"), cpriv=cpriv, cpub=awg("pubkey", inp=cpriv + "\n"))
@@ -117,6 +129,11 @@ def setup(conf_dir):
     sh("docker", "run", "-d", "--name", NAME, "--cap-add", "NET_ADMIN", "-v", f"{conf_dir}:/opt/amnezia/awg",
        "--entrypoint", "sleep", IMAGE, "3600", check=True)
     ct("sysctl", "-qw", "net.ipv4.conf.all.src_valid_mark=1")
+    with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
+        f.write("table ip d70c {\n counter rep_in_ct {}\n chain pre {\n  type filter hook prerouting priority -400;\n"
+                "  udp sport 51820 counter name rep_in_ct\n }\n}\n")
+    ct("nft", "-f", f.name, check=True)
+    result("ct_rp_filter", ct("sysctl", "-n", "net.ipv4.conf.all.rp_filter", "net.ipv4.conf.default.rp_filter").stdout.split())
 
 
 def go(where, ifn, conf, addr):
@@ -146,6 +163,8 @@ def tunnel(mark):
     """Туннель выхода awgr1 в сети контейнера: Endpoint — внутренний адрес выходного сервера, FwMark — mark."""
     down()
     ex("nft", "reset", "counters", "table", "ip", "d70")
+    sh("nft", "reset", "counters", "table", "inet", "d70h")
+    ct("nft", "reset", "counters", "table", "ip", "d70c")
     fw = f"FwMark = {mark:#x}\n" if mark else ""
     go("ct", "awgr1", f"[Interface]\nPrivateKey = {KEYS['cpriv']}\n{fw}\n[Peer]\nPublicKey = {KEYS['spub']}\n"
                       f"Endpoint = {INT_EXIT}:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", f"{TUN}/32")
@@ -181,7 +200,13 @@ def outcome(tag):
     ep = ex("awg", "show", "awgs", "endpoints").stdout.split()
     seen = ep[1] if len(ep) == 2 and ok else "-"
     c = counters()
-    result(tag, {"handshake": ok, "site": got, "exit_sees": seen, **c})
+    host = {}
+    for ns_cmd, tbl in ((sh, ("inet", "d70h")), (ct, ("ip", "d70c"))):
+        for x in json.loads(ns_cmd("nft", "-j", "list", "counters", "table", *tbl).stdout or "{}").get("nftables", []):
+            if x.get("counter"):
+                host[x["counter"]["name"]] = x["counter"]["packets"]
+    rpf = {i: sh("sysctl", "-n", f"net.ipv4.conf.{i}.rp_filter").stdout.strip() for i in ("pub0", "int0")}
+    result(tag, {"handshake": ok, "site": got, "exit_sees": seen, **c, **host, "host_rp": rpf})
     return ok, got, seen, c
 
 
@@ -268,6 +293,7 @@ def main():
         sh("ip", "netns", "del", "dexit")
         sh("ip", "link", "del", "int0")
         sh("ip", "link", "del", "pub0")
+        sh("nft", "delete", "table", "inet", "d70h")
     print(f"\n{sum(results)}/{len(results)} проверок пройдено", flush=True)
     sys.exit(0 if all(results) else 1)
 
