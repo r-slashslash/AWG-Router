@@ -315,8 +315,9 @@ class ServerTabTest(unittest.TestCase):
         self.assertEqual(len(lines), 4)                          # ru, en, zh, fa
         for x in lines:
             self.assertNotRegex(x.lower(), r"запасн|fallback|备用|پشتیبان")
-        for x in ("77.88.8.8", "223.5.5.5", "\u2066178.22.122.100\u2069"):
-            self.assertTrue(any(x in t for t in lines), x)      # что вписать — для каждой страны «Применить для …»
+        # только сама строка, без подсказки, что вписать (владелец 2026-12-07 16:54, вариант «а»): что делать — в README
+        self.assertEqual(lines, ["Серверы DNS не отвечают напрямую", "The DNS servers don't answer directly",
+                                 "DNS 服务器直连时没有响应", "سرورهای DNS به‌طور مستقیم پاسخ نمی‌دهند"])
 
     def test_backend_texts(self):
         for name in ("i18n.py", "uitext.py"):

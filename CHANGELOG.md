@@ -75,8 +75,8 @@ come later. Most important first.
   rules goes to the handler again, as without the box; the domain rules themselves stay. The second asked a local DNS
   over plain DNS when the DNS servers didn't answer on a Direct path; on a server in Russia the country's rules already
   have its own DNS, and abroad it isn't needed. Now names keep going to the DNS servers, and when they don't answer
-  directly, **Server** says so and what to put first in the **DNS servers** field: the DNS of the server's country (for
-  Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No encryption**). **Apply for Russia /
+  directly, **Server** says so — put the DNS of the server's country first in the **DNS servers** field (for Russia
+  `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No encryption**). **Apply for Russia /
   China / Iran** no longer sets it. The update removes both settings, the filter's files and its nftables table once; a
   backup from an earlier release is restored without them, and a rollback to 1.26.0 finds them off. Port 853 stays
   closed to clients as before.
