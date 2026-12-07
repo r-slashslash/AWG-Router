@@ -62,7 +62,8 @@ jobs:
             first) mode=burst; only=; codes=cur,b2; export ST_POPS=first ST_RATES=20,50,100 ;;
           esac
           sc=$(echo "$codes" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
-          sudo env ST_IMG=dns2g-py ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py "$mode"
+          sudo env ST_IMG=dns2g-py ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" ST_POPS="${ST_POPS:-direct,each,first}" \
+            ST_RATES="${ST_RATES:-100,300}" python3 audit/dns2g/st.py "$mode"
 
       - name: Logs
         if: always()
