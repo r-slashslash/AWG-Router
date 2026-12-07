@@ -150,7 +150,7 @@ def setup():
                 cnt.append(f'  iifname "{iif}" ip daddr {a} {proto} dport {port} ct state new counter '
                            f'comment "{p}|{a}|{proto}{port}"')
     nft("table ip dns2g\ndelete table ip dns2g\ntable ip dns2g {\n chain blk {\n }\n chain cnt {\n" + "\n".join(cnt)
-        + "\n }\n chain fwd {\n  type filter hook forward priority -10; policy accept;\n  jump cnt\n  jump blk\n }\n"
+        + "\n }\n chain fw {\n  type filter hook forward priority -10; policy accept;\n  jump cnt\n  jump blk\n }\n"
         ' chain post {\n  type nat hook postrouting priority 100;\n'
         '  ip saddr { 10.99.1.2, 10.99.2.2 } oifname != "vi0" masquerade\n }\n}\n')
     if MODE != "real":
