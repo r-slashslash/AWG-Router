@@ -97,6 +97,13 @@ def server_of(t, proto: str = "awg"):
     return system.server_of(t, proto)
 
 
+def subnet_shape_ok(net) -> bool:
+    """Подсеть клиентов сервера: IPv4 и не уже /29 (адрес сервера, клиенты, адреса сети и широковещания). Одна проверка — у
+    поля подсети на «Сервере» (_subnet_ok) и у подсети сервера WireGuard из копии (api/backup.clean_wg_files)."""
+    return isinstance(net, (ipaddress.IPv4Network, ipaddress.IPv4Interface)) and \
+        (net.network if isinstance(net, ipaddress.IPv4Interface) else net).prefixlen <= 29
+
+
 WG_MTU = protos.DEFAULT_MTU["wg"]               # Р5: клиентам WireGuard по умолчанию (своё поле — settings.wg.client_mtu)
 WG_KEEPALIVE = protos.DEFAULT_KEEPALIVE["wg"]
 PROTOS = protos.PROTOS
@@ -821,23 +828,37 @@ class ServerManager:
         подсети (С8, проверка Ц, Ц1-01): IPv4 не уже /29, не на подсети другого протокола (wginput.clash: протокол
         клиента в маршрутизаторе — это его подсеть) и не на сети связи маршрутизатора (связь ставится мимо подсетей
         входов, Ц1-03, — новая подсеть не должна лечь на неё)."""
-        from . import wginput
         try:
             i = ipaddress.ip_interface(str(value))
         except ValueError:
             raise UserError(Msg("srv.bad_subnet")) from None
-        if i.version != 4 or i.network.prefixlen > 29:
+        if not subnet_shape_ok(i.network):
             raise UserError(Msg("srv.bad_subnet"))
-        for p, n in self._other_nets_of(proto):
-            if wginput.clash(str(i.network), str(n)):
-                # протокол той подсети, с которой пересеклось (при трёх протоколах — не первый чужой, этап 2.3, часть 1б)
-                raise UserError(Msg("srv.subnet_wg", net=str(n)) if proto == "awg" and p == "wg" else
-                                Msg("srv.subnet_proto", proto=protos.TITLE.get(p, p), net=str(n)))
+        hit = self.subnet_clash(str(i.network), self._other_nets_of(proto))
+        if hit and hit[0] == "link":
+            raise UserError(Msg("srv.subnet_link", net=hit[1]))
+        if hit:
+            # протокол той подсети, с которой пересеклось (при трёх протоколах — не первый чужой, этап 2.3, часть 1б)
+            p, n = hit
+            raise UserError(Msg("srv.subnet_wg", net=n) if proto == "awg" and p == "wg" else
+                            Msg("srv.subnet_proto", proto=protos.TITLE.get(p, p), net=n))
+        return str(i.network)
+
+    def subnet_clash(self, net: str, others) -> tuple[str, str] | None:
+        """Одна проверка подсети клиентов протокола на все пути (С8, проверка Ц, Ц1-01, Ц1-03): смена на «Сервере»
+        (_subnet_ok) и восстановление копии (api/backup, этап 2.3, С16). Не на подсети другого протокола (others — пары
+        (протокол, подсеть): с диска, у выключенного тоже, и «последний рабочий» выключенного AmneziaWG; у копии — подсети,
+        которые будут после восстановления) и не на сети связи маршрутизатора (связь ставится мимо подсетей входов —
+        новая подсеть не должна лечь на неё). → (протокол, его подсеть) или ("link", сеть связи) — с чем пересеклось; None."""
+        from . import wginput
+        for p, n in others:
+            if n and wginput.clash(net, str(n)):
+                return p, str(n)
         link = (getattr(self.e.target, "link", None) or {}).get("subnet") \
             if getattr(self.e.target, "kind", None) == "router" else None
-        if link and wginput.clash(str(i.network), link):
-            raise UserError(Msg("srv.subnet_link", net=link))
-        return str(i.network)
+        if link and wginput.clash(net, link):
+            return "link", link
+        return None
 
     def _wg_live(self, t, st: dict, hd: str, old: str, fail: Msg, drop_net: str | None = None) -> None:
         """Работающий сервер WireGuard — на новый порт или подсеть: в режиме контейнера пересоздать только его вход

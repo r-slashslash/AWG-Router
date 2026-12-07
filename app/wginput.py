@@ -225,6 +225,22 @@ def put_back(hd: str, text: str) -> None:
     _write(_panel(hd, f"{config.WG_IFACE}.conf"), text, 0o600)
 
 
+def put_files(hd: str, conf: str, table: str | None) -> None:
+    """Файлы сервера WireGuard из резервной копии (1.27.0, этап 2.3, С16; проверены — api/backup.clean_server_files) — в его
+    папку: конфиг (ключ сервера, порт, подсеть, клиенты; 0600) и имена клиентов (0644). Файлы стража прочь: новый вход получит
+    стража своей подсети до запуска (ensure — как при смене подсети, set_server); в режиме хоста их нет. Запуск с новыми
+    файлами — у того, кто зовёт (пересоздать вход или перезапустить службу)."""
+    os.makedirs(_panel(hd), mode=0o700, exist_ok=True)
+    _write(_panel(hd, f"{config.WG_IFACE}.conf"), conf, 0o600)
+    if table is not None:
+        _write(_panel(hd, "clientsTable"), table, 0o644)
+    for g in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
+        try:
+            os.unlink(_panel(hd, g.format(iface=config.WG_IFACE)))
+        except FileNotFoundError:
+            pass
+
+
 def pick_port(avoid=(), used: set[int] | None = None) -> int:
     """Случайный свободный порт 1000–9999 с исключениями порта AmneziaWG (system.AWG_AVOID, AWG_RESERVED), не порт
     AmneziaWG и панели (avoid), не занятый на хосте ни программой, ни опубликованным портом Docker."""

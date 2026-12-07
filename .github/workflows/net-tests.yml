@@ -60,6 +60,20 @@ jobs:
       - name: Unit tests (the image's Python)
         run: python -W always::ResourceWarning -m unittest discover tests
 
+      # копия этой версии в коде прошлого выпуска (1.27.0, С16: откат на прошлую версию с копией этой): настоящий код
+      # последнего выпуска, кроме этой версии (tests/test_v127_backup.py, PrevReleaseTest; пропуск здесь — ошибка)
+      - name: This version's backup restored by the previous release
+        run: |
+          ver=$(python -c "from app.version import VERSION; print(VERSION)")
+          prev=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                 | grep -vx "v$ver" | sort -V | tail -1)
+          echo "previous release: $prev"
+          git fetch -q --depth 1 origin "refs/tags/$prev:refs/tags/$prev"
+          mkdir -p "$RUNNER_TEMP/prev"
+          git archive "$prev" | tar -x -C "$RUNNER_TEMP/prev"
+          AWGR_PREV_SRC="$RUNNER_TEMP/prev" AWGR_TEST_PREV=1 python -W always::ResourceWarning -m unittest \
+            tests.test_v127_backup.PrevReleaseTest -v
+
       # QUIC клиента и сервера есть в OpenSSL 3.5+ образа панели, а не в системной libssl машины GitHub: DoH по HTTP/3
       # (tests/test_doh_http.py, H3Test) — в самом базовом образе из Dockerfile; пропуск там — ошибка (AWGR_TEST_H3)
       - name: DoH over HTTP/2 and HTTP/3 (the panel image's OpenSSL)

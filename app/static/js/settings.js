@@ -257,12 +257,21 @@ function decryptBackup(bytes) {
   $("#bk-open").onclick = go;
   $("#bk-pw").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } };
 }
-function showRestore(b) {
+/** клиенты сервера в копии: имена в clientsTable, иначе разделы [Peer] конфига (у сервера WireGuard имён может не быть) */
+function bkClients(srv) {
+  const named = ((srv.files.clientsTable || "").match(/"clientId"/g) || []).length;
+  return named || ((srv.files[srv.conf] || "").match(/^\s*\[Peer\]/gim) || []).length;
+}
+async function showRestore(b) {
   if (!b || b.format !== "awg-router-backup") { toast(t("err.backup_format"), true); return; }
   const st = b.state || {};
   const srv = b.server && b.server.files ? b.server : null;
   const sameKind = srv && S.target && srv.kind === S.target.kind;
   const nClients = srv ? ((srv.files.clientsTable || "").match(/"clientId"/g) || []).length : 0;
+  // сервер WireGuard (1.27.0, С16): свой раздел копии; есть ли он здесь — у «Сервера» (в демо его нет)
+  const wg = b.server_wg && b.server_wg.files ? b.server_wg : null;
+  let wgHere = false;
+  if (wg) { try { wgHere = !!(((await api("GET", "server")) || {}).wg || {}).available; } catch (e) { if (e instanceof AuthError) return; } }
   openModal(t("bk.restore_title"), `
     <div class="kv" style="margin-bottom:14px">
       <div><span>${esc(t("bk.created"))}</span><b>${esc(b.created ? fmtDay(b.created) + dtSep() + dateFmt({ hour: "2-digit", minute: "2-digit" }).format(new Date(b.created * 1000)) : "—")}</b></div>
@@ -273,12 +282,14 @@ function showRestore(b) {
     <p style="margin-top:0">${esc(t("bk.restore_what"))}</p>
     <label class="check"><input type="checkbox" id="bk-srv" ${sameKind ? "checked" : "disabled"}>
       <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span></span></label>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-wg" ${wg && wgHere ? "checked" : "disabled"}>
+      <span>${esc(t("bk.restore_wg", { n: wg ? bkClients(wg) : 0 }))}<br><span class="small muted">${esc(t(!wg ? "bk.no_wg" : wgHere ? "bk.restore_wg_hint" : "bk.wg_unavailable"))}</span></span></label>
     <div class="notice warn" style="margin:12px 0 0">${esc(t("bk.warn"))}</div>`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="bk-go">${esc(t("bk.restore_btn"))}</button>`);
   $("#bk-go").onclick = async () => {
     $("#bk-go").disabled = true;
     try {
-      const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked });
+      const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked, server_wg: $("#bk-wg").checked });
       closeModal(); toast(t(r.restarted ? "bk.done_server" : "bk.done")); setTimeout(refresh, 1500);
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); $("#bk-go").disabled = false; }
   };

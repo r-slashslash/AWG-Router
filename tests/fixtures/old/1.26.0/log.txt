@@ -1,0 +1,45 @@
+ok   POST /api/users
+ok   POST /api/users
+ok   POST /api/users
+ok   POST /api/lists
+FAIL POST /api/lists 400 b'{"detail": {"$t": "err.only_v6", "p": {}}}'
+ok   POST /api/lists
+ok   POST /api/lists
+ok   POST /api/lists
+ok   POST /api/lists
+ok   POST /api/upstreams
+ok   POST /api/upstreams
+FAIL PUT /api/upstreams/u9756e4 400 b'{"detail": {"$t": "err.fallback_loop", "p": {}}, "field": "fallback"}'
+ok   PUT /api/upstreams/u9756e4
+ok   POST /api/upstreams
+ok   PUT /api/upstreams/uaf8663
+ok   POST /api/lists
+ok   POST /api/lists
+ok   GET /api/state
+ok   PUT /api/routing
+ok   PUT /api/clients/8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=
+ok   PUT /api/limits/8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=
+ok   POST /api/shares/8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=
+FAIL PUT /api/cps/8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A= 400 b'{"detail": {"$t": "err.bad_value", "p": {}}}'
+ok   PUT /api/cps/8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=
+ok   PUT /api/clients/A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=
+ok   PUT /api/limits/A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=
+ok   PUT /api/cps/A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=
+ok   POST /api/shares/A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=
+ok   PUT /api/users/+EHJAhMs/q+5fUZJqeV9KAjBbbjlxMoBBkQUHGoKa84=
+ok   PUT /api/settings
+ok   PUT /api/telegram
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/server
+ok   PUT /api/hosts/8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=
+ok   GET /api/backup
+ok   POST /api/backup/encrypted

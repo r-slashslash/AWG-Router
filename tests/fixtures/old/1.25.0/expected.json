@@ -1,0 +1,1367 @@
+{
+ "backup": {
+  "clean": {
+   "chost": {
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": "198.51.100.20"
+   },
+   "clients": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+     "name": "bob",
+     "note": "",
+     "outbound": "block",
+     "rules": [],
+     "rules_mode": "inherit"
+    },
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+     "name": "alice",
+     "note": "phone",
+     "outbound": "up:u5bb65f",
+     "rules": [
+      {
+       "comment": "home",
+       "enabled": true,
+       "id": "r_f1ac0b",
+       "lists": [
+        "lc72d31"
+       ],
+       "outbound": "direct"
+      }
+     ],
+     "rules_mode": "custom"
+    }
+   },
+   "cps": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+     "preset": "custom",
+     "values": {
+      "I1": "<b 0x0102030405060708>",
+      "I2": "",
+      "I3": "",
+      "I4": "",
+      "I5": ""
+     }
+    },
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+     "preset": "icloud"
+    }
+   },
+   "keys": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": "6xvxRiB5Q+TI6mdzJ1RlpmhHGZWg9lRakiXPuQB87J8=",
+    "NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0=": "6lxl4AcMWGPa7v/WQF1ZJz1Y1Xo2j75fvBC8HgyZLjs=",
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": "x25GUzuzauPKcdvkxEE0SBwFyKCyzFzA3LStB6GHOx4="
+   },
+   "limits": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+     "auto_off": null,
+     "exp_done": null,
+     "exp_warned": null,
+     "expires": 1800000000,
+     "period": "total",
+     "quota": 1610612736,
+     "quota_done": null,
+     "quota_warned": null
+    },
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+     "auto_off": null,
+     "exp_done": null,
+     "exp_warned": null,
+     "expires": 1900000000,
+     "period": "month",
+     "quota": 21474836480,
+     "quota_done": null,
+     "quota_warned": null,
+     "rate_down": 5.0,
+     "rate_up": 1.0
+    }
+   },
+   "lists": [
+    {
+     "id": "lc72d31",
+     "kind": "manual",
+     "name": "Office",
+     "source": "203.0.113.0/24\n198.51.100.0/25 # склад\n192.0.2.7\n2001:db8::/32"
+    },
+    {
+     "id": "la1d1b5",
+     "kind": "domains",
+     "name": "Sites",
+     "source": "example.com\n*.example.org\n# comment\nhttps://lists.example/d.txt"
+    },
+    {
+     "id": "l6dbfd1",
+     "kind": "asn",
+     "name": "AS64496 AS64511",
+     "source": "AS64496 AS64511"
+    },
+    {
+     "id": "l8e56d5",
+     "kind": "url",
+     "name": "Feed",
+     "source": "https://lists.example/nets.txt"
+    },
+    {
+     "id": "de",
+     "kind": "country",
+     "name": "Germany",
+     "source": "de"
+    },
+    {
+     "id": "l9ce493",
+     "kind": "domains",
+     "name": "Proxy",
+     "source": "a.example\nb.example"
+    },
+    {
+     "id": "ru",
+     "kind": "country",
+     "name": "",
+     "source": "ru"
+    },
+    {
+     "id": "cn",
+     "kind": "country",
+     "name": "",
+     "source": "cn"
+    }
+   ],
+   "routing": {
+    "balance": {
+     "on": true,
+     "skip": [
+      "ub19ed1"
+     ]
+    },
+    "default": "up:u78bca2",
+    "rules": [
+     {
+      "comment": "",
+      "enabled": true,
+      "id": "r_53fc0c",
+      "lists": [
+       "l9ce493",
+       "la1d1b5"
+      ],
+      "outbound": "up:u5bb65f"
+     },
+     {
+      "comment": "",
+      "enabled": true,
+      "id": "r_008a6a",
+      "lists": [
+       "lc72d31"
+      ],
+      "outbound": "up:u5bb65f"
+     },
+     {
+      "comment": "geo",
+      "enabled": true,
+      "id": "r_d6d368",
+      "lists": [
+       "ru",
+       "cn"
+      ],
+      "outbound": "direct"
+     },
+     {
+      "comment": "Proxy",
+      "enabled": true,
+      "id": "r_4886da",
+      "lists": [
+       "lc72d31"
+      ],
+      "outbound": "up:u5bb65f"
+     },
+     {
+      "comment": "off",
+      "enabled": false,
+      "id": "r_ee155e",
+      "lists": [
+       "la1d1b5"
+      ],
+      "outbound": "block"
+     },
+     {
+      "comment": "",
+      "enabled": true,
+      "id": "r_99c117",
+      "lists": [
+       "l6dbfd1",
+       "l8e56d5",
+       "de"
+      ],
+      "outbound": "direct"
+     },
+     {
+      "comment": "dns",
+      "dns": [
+       "77.88.8.8"
+      ],
+      "enabled": true,
+      "id": "r_e5e31e",
+      "lists": [
+       "la1d1b5"
+      ],
+      "outbound": "direct"
+     }
+    ],
+    "strict": true
+   },
+   "settings": {
+    "client_dns": [
+     "1.1.1.1",
+     "9.9.9.9"
+    ],
+    "client_keepalive": "25",
+    "client_mtu": 1380,
+    "client_to_client": true,
+    "dom_filter": true,
+    "fallback_dns": [
+     "77.88.8.8"
+    ],
+    "fallback_dns_on": true,
+    "list_update_hours": 12,
+    "on_stop": "restore",
+    "panel_dns": true,
+    "panel_dns_enc": "doh",
+    "shaping": {
+     "down": 200.0,
+     "up": 100.0
+    },
+    "telegram": {
+     "backup": "weekly",
+     "backup_error": null,
+     "backup_last": null,
+     "backup_pw": "tg-backup-pass",
+     "chat_id": "-1001234567",
+     "client_notify": true,
+     "clients": true,
+     "control": true,
+     "enabled": true,
+     "events": {
+      "clients": true,
+      "exit": true,
+      "login": false,
+      "monthly": false,
+      "server": true,
+      "system": true,
+      "tls": true,
+      "update": true
+     },
+     "fallback": true,
+     "lang": "ru",
+     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+     "via": "up:u78bca2"
+    },
+    "wg": {
+     "client_dns": [
+      "1.1.1.1",
+      "9.9.9.9"
+     ],
+     "panel_dns": true,
+     "panel_dns_enc": "doh",
+     "shaping": {
+      "down": 200.0,
+      "up": 100.0
+     }
+    }
+   },
+   "shares": {
+    "DpaeHxN1e_TvG3YNgTpaYpS2": {
+     "created": 1796620231.7170563,
+     "pk": "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ="
+    },
+    "J81X4I_Vkuo1-2iLOBZmy35i": {
+     "created": 1796620231.722883,
+     "pk": "NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0="
+    },
+    "Q07JVjamMmZptw6PFCdRyAzb": {
+     "created": 1796620231.7099657,
+     "pk": "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw="
+    }
+   },
+   "upgraded": [
+    "rule_names",
+    "client_bot",
+    "bot_switch",
+    "wg_settings"
+   ],
+   "upstreams": [
+    {
+     "config": "[Interface]\nAddress = 10.9.0.2/32\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nJc = 4\nJmin = 40\nJmax = 70\n\n[Peer]\nPublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 198.51.100.1:51820\n",
+     "created": 1796620233.2600627,
+     "enabled": true,
+     "fallback": "block",
+     "id": "u78bca2",
+     "name": "NL",
+     "num": 1,
+     "quota": 53687091200,
+     "quota_action": "up:u5bb65f",
+     "quota_hit": null,
+     "quota_warned": null,
+     "rate_down": 50.0,
+     "rate_up": 10.0
+    },
+    {
+     "config": "socks5://user:pass@198.51.100.9:1080",
+     "created": 1796620233.2651315,
+     "enabled": true,
+     "fallback": "up:u78bca2",
+     "id": "u5bb65f",
+     "name": "Proxy",
+     "num": 2,
+     "own_list": "l9ce493",
+     "quic": true,
+     "quota": 2684354560,
+     "quota_action": "block",
+     "quota_hit": null,
+     "quota_warned": null
+    },
+    {
+     "config": "socks5://198.51.100.10:1080",
+     "created": 1796620233.2802732,
+     "enabled": false,
+     "fallback": "block",
+     "id": "ub19ed1",
+     "name": "Spare",
+     "num": 3,
+     "quota": null,
+     "quota_action": "notify",
+     "quota_hit": null,
+     "quota_warned": null
+    }
+   ],
+   "version": 1
+  },
+  "restored": {
+   "chost": {},
+   "clients": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+     "name": "bob",
+     "note": "",
+     "outbound": "block",
+     "rules": [],
+     "rules_mode": "inherit"
+    },
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+     "name": "alice",
+     "note": "phone",
+     "outbound": "up:u5bb65f",
+     "rules": [
+      {
+       "comment": "home",
+       "enabled": true,
+       "id": "r_f1ac0b",
+       "lists": [
+        "lc72d31"
+       ],
+       "outbound": "direct"
+      }
+     ],
+     "rules_mode": "custom"
+    }
+   },
+   "cps": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+     "preset": "custom",
+     "values": {
+      "I1": "<b 0x0102030405060708>",
+      "I2": "",
+      "I3": "",
+      "I4": "",
+      "I5": ""
+     }
+    },
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+     "preset": "icloud"
+    }
+   },
+   "keys": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": "6xvxRiB5Q+TI6mdzJ1RlpmhHGZWg9lRakiXPuQB87J8=",
+    "NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0=": "6lxl4AcMWGPa7v/WQF1ZJz1Y1Xo2j75fvBC8HgyZLjs=",
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": "x25GUzuzauPKcdvkxEE0SBwFyKCyzFzA3LStB6GHOx4="
+   },
+   "limits": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+     "auto_off": null,
+     "exp_done": null,
+     "exp_warned": null,
+     "expires": 1800000000,
+     "period": "total",
+     "quota": 1610612736,
+     "quota_done": null,
+     "quota_warned": null
+    },
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+     "auto_off": null,
+     "exp_done": null,
+     "exp_warned": null,
+     "expires": 1900000000,
+     "period": "month",
+     "quota": 21474836480,
+     "quota_done": null,
+     "quota_warned": null,
+     "rate_down": 5.0,
+     "rate_up": 1.0
+    }
+   },
+   "lists": [
+    {
+     "id": "lc72d31",
+     "kind": "manual",
+     "name": "Office",
+     "source": "203.0.113.0/24\n198.51.100.0/25 # склад\n192.0.2.7\n2001:db8::/32"
+    },
+    {
+     "id": "la1d1b5",
+     "kind": "domains",
+     "name": "Sites",
+     "source": "example.com\n*.example.org\n# comment\nhttps://lists.example/d.txt"
+    },
+    {
+     "id": "l6dbfd1",
+     "kind": "asn",
+     "name": "AS64496 AS64511",
+     "source": "AS64496 AS64511"
+    },
+    {
+     "id": "l8e56d5",
+     "kind": "url",
+     "name": "Feed",
+     "source": "https://lists.example/nets.txt"
+    },
+    {
+     "id": "de",
+     "kind": "country",
+     "name": "Germany",
+     "source": "de"
+    },
+    {
+     "id": "l9ce493",
+     "kind": "domains",
+     "name": "Proxy",
+     "source": "a.example\nb.example"
+    },
+    {
+     "id": "ru",
+     "kind": "country",
+     "name": "",
+     "source": "ru"
+    },
+    {
+     "id": "cn",
+     "kind": "country",
+     "name": "",
+     "source": "cn"
+    }
+   ],
+   "routing": {
+    "balance": {
+     "on": true,
+     "skip": [
+      "ub19ed1"
+     ]
+    },
+    "default": "up:u78bca2",
+    "rules": [
+     {
+      "comment": "",
+      "enabled": true,
+      "id": "r_53fc0c",
+      "lists": [
+       "l9ce493",
+       "la1d1b5"
+      ],
+      "outbound": "up:u5bb65f"
+     },
+     {
+      "comment": "",
+      "enabled": true,
+      "id": "r_008a6a",
+      "lists": [
+       "lc72d31"
+      ],
+      "outbound": "up:u5bb65f"
+     },
+     {
+      "comment": "geo",
+      "enabled": true,
+      "id": "r_d6d368",
+      "lists": [
+       "ru",
+       "cn"
+      ],
+      "outbound": "direct"
+     },
+     {
+      "comment": "Proxy",
+      "enabled": true,
+      "id": "r_4886da",
+      "lists": [
+       "lc72d31"
+      ],
+      "outbound": "up:u5bb65f"
+     },
+     {
+      "comment": "off",
+      "enabled": false,
+      "id": "r_ee155e",
+      "lists": [
+       "la1d1b5"
+      ],
+      "outbound": "block"
+     },
+     {
+      "comment": "",
+      "enabled": true,
+      "id": "r_99c117",
+      "lists": [
+       "l6dbfd1",
+       "l8e56d5",
+       "de"
+      ],
+      "outbound": "direct"
+     },
+     {
+      "comment": "dns",
+      "dns": [
+       "77.88.8.8"
+      ],
+      "enabled": true,
+      "id": "r_e5e31e",
+      "lists": [
+       "la1d1b5"
+      ],
+      "outbound": "direct"
+     }
+    ],
+    "strict": true
+   },
+   "settings": {
+    "client_dns": [
+     "1.1.1.1",
+     "9.9.9.9"
+    ],
+    "client_keepalive": "25",
+    "client_mtu": 1380,
+    "client_to_client": true,
+    "dom_filter": true,
+    "fallback_dns": [
+     "77.88.8.8"
+    ],
+    "fallback_dns_on": true,
+    "list_update_hours": 12,
+    "on_stop": "restore",
+    "panel_dns": true,
+    "panel_dns_enc": "doh",
+    "shaping": {
+     "down": 200.0,
+     "up": 100.0
+    },
+    "telegram": {
+     "backup": "weekly",
+     "backup_error": null,
+     "backup_last": null,
+     "backup_pw": "tg-backup-pass",
+     "chat_id": "-1001234567",
+     "client_notify": true,
+     "clients": true,
+     "control": true,
+     "enabled": true,
+     "events": {
+      "clients": true,
+      "exit": true,
+      "login": false,
+      "monthly": false,
+      "server": true,
+      "system": true,
+      "tls": true,
+      "update": true
+     },
+     "fallback": true,
+     "lang": "ru",
+     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+     "via": "up:u78bca2"
+    },
+    "wg": {
+     "client_dns": [
+      "1.1.1.1",
+      "9.9.9.9"
+     ],
+     "panel_dns": true,
+     "panel_dns_enc": "doh",
+     "shaping": {
+      "down": 200.0,
+      "up": 100.0
+     }
+    }
+   },
+   "shares": {
+    "DpaeHxN1e_TvG3YNgTpaYpS2": {
+     "created": 1796620231.7170563,
+     "pk": "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ="
+    },
+    "J81X4I_Vkuo1-2iLOBZmy35i": {
+     "created": 1796620231.722883,
+     "pk": "NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0="
+    },
+    "Q07JVjamMmZptw6PFCdRyAzb": {
+     "created": 1796620231.7099657,
+     "pk": "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw="
+    }
+   },
+   "upgraded": [
+    "rule_names",
+    "client_bot",
+    "bot_switch",
+    "wg_settings"
+   ],
+   "upstreams": [
+    {
+     "config": "[Interface]\nAddress = 10.9.0.2/32\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nJc = 4\nJmin = 40\nJmax = 70\n\n[Peer]\nPublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 198.51.100.1:51820\n",
+     "created": 1796620233.2600627,
+     "enabled": true,
+     "fallback": "block",
+     "id": "u78bca2",
+     "name": "NL",
+     "num": 1,
+     "quota": 53687091200,
+     "quota_action": "up:u5bb65f",
+     "quota_hit": null,
+     "quota_warned": null,
+     "rate_down": 50.0,
+     "rate_up": 10.0
+    },
+    {
+     "config": "socks5://user:pass@198.51.100.9:1080",
+     "created": 1796620233.2651315,
+     "enabled": true,
+     "fallback": "up:u78bca2",
+     "id": "u5bb65f",
+     "name": "Proxy",
+     "num": 2,
+     "own_list": "l9ce493",
+     "quic": true,
+     "quota": 2684354560,
+     "quota_action": "block",
+     "quota_hit": null,
+     "quota_warned": null
+    },
+    {
+     "config": "socks5://198.51.100.10:1080",
+     "created": 1796620233.2802732,
+     "enabled": false,
+     "fallback": "block",
+     "id": "ub19ed1",
+     "name": "Spare",
+     "num": 3,
+     "quota": null,
+     "quota_action": "notify",
+     "quota_hit": null,
+     "quota_warned": null
+    }
+   ],
+   "version": 1
+  },
+  "server": {
+   "conf": "[Interface]\nPrivateKey = GUAUSBkwR2NZdkt45jih3diUn5uYR15B1VnMd3CdrEs=\nAddress = 10.8.1.0/24\nListenPort = 47823\nJc = 6\nJmin = 10\nJmax = 50\nS1 = 12\nS2 = 12\nS3 = 12\nS4 = 12\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\nHeaderProtectionKey = 2LLDmnr/orTmtx1f7jlM1ov06hRFx9m93QytM0a24RE=\nContentPaddingAddition = 10-100\nRekeyAfterTime = 100-120\nRekeyTimeout = 3-7\nRejectAfterTime = 150-180\nKeepaliveTimeout = 5-15\nMaxHandshakeAttempts = 15-20\nRandomTrailers = on\nDisableCookies = on\n# I1 = <r 2><b 0x818000010001000000010669636c6f756403636f6d0000010001c00c000100010000><r 2><b 0x000411fd900a00002904d0000000000000>\n\n[Peer]\nPublicKey = 8D8gGIj/zTiCMZpvECGHtXRiREpYIt/ByuwzH/MmRBQ=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.1/32\n\n[Peer]\nPublicKey = HN3UCIPPbVy1iMmkqxu5c7OkGShIOFp3FX42brcMqYs=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.2/32\n\n[Peer]\nPublicKey = OLGKWHiuXaZQc0QcYHvGDMwN9Dp2ZxGLDNE/P9aXayM=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.3/32\n\n[Peer]\nPublicKey = cRys/NwfxV6bajWteDd2nPmGVqRwBPMruuqPecByErQ=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.4/32\n\n[Peer]\nPublicKey = F+kWqoEbQS+/hHmmiIn9GTnPkQQeiETrkY7P5huhxxs=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.5/32\n\n[Peer]\nPublicKey = HMMP8w4q9XJVNhgMRpIqRsVAGwVWFDtlBHN2kIT8gdk=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.6/32\n\n[Peer]\nPublicKey = SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.7/32\n\n[Peer]\nPublicKey = 5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=\nPresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\nAllowedIPs = 10.8.1.8/32\n\n#awgr:disabled\n# [Peer]\n# PublicKey = NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0=\n# PresharedKey = fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\n# AllowedIPs = 10.8.1.9/32\n",
+   "files": {
+    "clientsTable": "[\n    {\n        \"clientId\": \"8D8gGIj/zTiCMZpvECGHtXRiREpYIt/ByuwzH/MmRBQ=\",\n        \"userData\": {\n            \"clientName\": \"Anna iPhone\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"HN3UCIPPbVy1iMmkqxu5c7OkGShIOFp3FX42brcMqYs=\",\n        \"userData\": {\n            \"clientName\": \"Anna MacBook\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"OLGKWHiuXaZQc0QcYHvGDMwN9Dp2ZxGLDNE/P9aXayM=\",\n        \"userData\": {\n            \"clientName\": \"Dad\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"cRys/NwfxV6bajWteDd2nPmGVqRwBPMruuqPecByErQ=\",\n        \"userData\": {\n            \"clientName\": \"Office router\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"F+kWqoEbQS+/hHmmiIn9GTnPkQQeiETrkY7P5huhxxs=\",\n        \"userData\": {\n            \"clientName\": \"Living room TV\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"HMMP8w4q9XJVNhgMRpIqRsVAGwVWFDtlBHN2kIT8gdk=\",\n        \"userData\": {\n            \"clientName\": \"Guest\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=\",\n        \"userData\": {\n            \"clientName\": \"alice\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=\",\n        \"userData\": {\n            \"clientName\": \"bob\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    },\n    {\n        \"clientId\": \"NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0=\",\n        \"userData\": {\n            \"clientName\": \"carol\",\n            \"creationDate\": \"Mon Dec 7 13:10:31 2026\"\n        }\n    }\n]",
+    "wireguard_psk.key": "fQzjj27LeuuWk8XOtS4oBRR1/G8Gq+pQejGFTLw1aoQ=\n"
+   }
+  },
+  "traffic": {
+   "_v": 2,
+   "clients": {
+    "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        160000,
+        1200000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        72000,
+        600000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       320000,
+       2400000
+      ]
+     },
+     "total": [
+      320000,
+      2400000
+     ]
+    },
+    "8D8gGIj/zTiCMZpvECGHtXRiREpYIt/ByuwzH/MmRBQ=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        20000,
+        150000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        9000,
+        75000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       40000,
+       300000
+      ]
+     },
+     "total": [
+      40000,
+      300000
+     ]
+    },
+    "F+kWqoEbQS+/hHmmiIn9GTnPkQQeiETrkY7P5huhxxs=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        100000,
+        750000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        45000,
+        375000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       200000,
+       1500000
+      ]
+     },
+     "total": [
+      200000,
+      1500000
+     ]
+    },
+    "HMMP8w4q9XJVNhgMRpIqRsVAGwVWFDtlBHN2kIT8gdk=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        120000,
+        900000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        54000,
+        450000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       240000,
+       1800000
+      ]
+     },
+     "total": [
+      240000,
+      1800000
+     ]
+    },
+    "HN3UCIPPbVy1iMmkqxu5c7OkGShIOFp3FX42brcMqYs=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        40000,
+        300000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        18000,
+        150000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       80000,
+       600000
+      ]
+     },
+     "total": [
+      80000,
+      600000
+     ]
+    },
+    "NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        180000,
+        1350000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        81000,
+        675000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       360000,
+       2700000
+      ]
+     },
+     "total": [
+      360000,
+      2700000
+     ]
+    },
+    "OLGKWHiuXaZQc0QcYHvGDMwN9Dp2ZxGLDNE/P9aXayM=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        60000,
+        450000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        27000,
+        225000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       120000,
+       900000
+      ]
+     },
+     "total": [
+      120000,
+      900000
+     ]
+    },
+    "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        140000,
+        1050000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        63000,
+        525000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       280000,
+       2100000
+      ]
+     },
+     "total": [
+      280000,
+      2100000
+     ]
+    },
+    "cRys/NwfxV6bajWteDd2nPmGVqRwBPMruuqPecByErQ=": {
+     "by_out": {
+      "2026-12": {
+       "direct": [
+        80000,
+        600000
+       ]
+      }
+     },
+     "by_rule": {
+      "2026-12": {
+       "_d": [
+        36000,
+        300000
+       ]
+      }
+     },
+     "last": null,
+     "months": {
+      "2026-12": [
+       160000,
+       1200000
+      ]
+     },
+     "total": [
+      160000,
+      1200000
+     ]
+    }
+   },
+   "outs": {
+    "direct": {
+     "months": {
+      "2026-12": [
+       900000,
+       6750000
+      ]
+     },
+     "total": [
+      900000,
+      6750000
+     ]
+    }
+   },
+   "rules": {
+    "_default": {
+     "months": {
+      "2026-12": [
+       405000,
+       3375000
+      ]
+     }
+    }
+   },
+   "server": {
+    "months": {
+     "2026-12": [
+      1800000,
+      13500000
+     ]
+    },
+    "total": [
+     1800000,
+     13500000
+    ]
+   }
+  }
+ },
+ "state": {
+  "await_first": {},
+  "chost": {
+   "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": "198.51.100.20"
+  },
+  "clients": {
+   "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+    "name": "bob",
+    "note": "",
+    "outbound": "block",
+    "rules": [],
+    "rules_mode": "inherit"
+   },
+   "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+    "name": "alice",
+    "note": "phone",
+    "outbound": "up:u5bb65f",
+    "rules": [
+     {
+      "comment": "home",
+      "enabled": true,
+      "id": "r_f1ac0b",
+      "lists": [
+       "lc72d31"
+      ],
+      "outbound": "direct"
+     }
+    ],
+    "rules_mode": "custom"
+   }
+  },
+  "cps": {
+   "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+    "preset": "custom",
+    "values": {
+     "I1": "<b 0x0102030405060708>",
+     "I2": "",
+     "I3": "",
+     "I4": "",
+     "I5": ""
+    }
+   },
+   "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+    "preset": "icloud"
+   }
+  },
+  "keys": {
+   "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": "6xvxRiB5Q+TI6mdzJ1RlpmhHGZWg9lRakiXPuQB87J8=",
+   "NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0=": "6lxl4AcMWGPa7v/WQF1ZJz1Y1Xo2j75fvBC8HgyZLjs=",
+   "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": "x25GUzuzauPKcdvkxEE0SBwFyKCyzFzA3LStB6GHOx4="
+  },
+  "limits": {
+   "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ=": {
+    "expires": 1800000000,
+    "period": "total",
+    "quota": 1610612736,
+    "quota_done": null,
+    "quota_warned": null
+   },
+   "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw=": {
+    "expires": 1900000000,
+    "period": "month",
+    "quota": 21474836480,
+    "quota_done": null,
+    "quota_warned": null,
+    "rate_down": 5.0,
+    "rate_up": 1.0
+   }
+  },
+  "lists": [
+   {
+    "addresses": 385,
+    "checked": 1796620233.2301276,
+    "count": 3,
+    "error": null,
+    "id": "lc72d31",
+    "kind": "manual",
+    "name": "Office",
+    "skipped_v6": 1,
+    "source": "203.0.113.0/24\n198.51.100.0/25 # склад\n192.0.2.7\n2001:db8::/32",
+    "updated": 1796620233.2301273
+   },
+   {
+    "addresses": null,
+    "checked": 1796620233.4584756,
+    "count": 2,
+    "error": {
+     "$t": "list.fetch_failed",
+     "p": {
+      "detail": "lists.example: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+     }
+    },
+    "first": "example.com",
+    "id": "la1d1b5",
+    "kind": "domains",
+    "name": "Sites",
+    "skipped_v6": 0,
+    "source": "example.com\n*.example.org\n# comment\nhttps://lists.example/d.txt",
+    "updated": 1796620233.4584756
+   },
+   {
+    "checked": 1796620233.465933,
+    "error": {
+     "$t": "list.asn_failed",
+     "p": {
+      "asn": 64496,
+      "detail": "ipverse: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; ripestat: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+     }
+    },
+    "id": "l6dbfd1",
+    "kind": "asn",
+    "name": "AS64496 AS64511",
+    "source": "AS64496 AS64511"
+   },
+   {
+    "checked": 1796620233.4442258,
+    "error": {
+     "$t": "list.fetch_failed",
+     "p": {
+      "detail": "<urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+     }
+    },
+    "id": "l8e56d5",
+    "kind": "url",
+    "name": "Feed",
+    "source": "https://lists.example/nets.txt"
+   },
+   {
+    "checked": 1796620233.51004,
+    "error": {
+     "$t": "list.fetch_failed",
+     "p": {
+      "detail": "raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; www.ipdeny.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+     }
+    },
+    "id": "de",
+    "kind": "country",
+    "name": "Germany",
+    "source": "de"
+   },
+   {
+    "addresses": null,
+    "checked": 1796620233.2670994,
+    "count": 2,
+    "error": null,
+    "first": "a.example",
+    "id": "l9ce493",
+    "kind": "domains",
+    "name": "Proxy",
+    "skipped_v6": 0,
+    "source": "a.example\nb.example",
+    "updated": 1796620233.2670991
+   },
+   {
+    "checked": 1796620233.5872567,
+    "error": {
+     "$t": "list.fetch_failed",
+     "p": {
+      "detail": "raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; www.ipdeny.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+     }
+    },
+    "id": "ru",
+    "kind": "country",
+    "name": "",
+    "source": "ru"
+   },
+   {
+    "checked": 1796620233.5520508,
+    "error": {
+     "$t": "list.fetch_failed",
+     "p": {
+      "detail": "raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; www.ipdeny.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+     }
+    },
+    "id": "cn",
+    "kind": "country",
+    "name": "",
+    "source": "cn"
+   }
+  ],
+  "routing": {
+   "balance": {
+    "on": true,
+    "skip": [
+     "ub19ed1"
+    ]
+   },
+   "default": "up:u78bca2",
+   "rules": [
+    {
+     "comment": "",
+     "enabled": true,
+     "id": "r_53fc0c",
+     "lists": [
+      "l9ce493",
+      "la1d1b5"
+     ],
+     "outbound": "up:u5bb65f"
+    },
+    {
+     "comment": "",
+     "enabled": true,
+     "id": "r_008a6a",
+     "lists": [
+      "lc72d31"
+     ],
+     "outbound": "up:u5bb65f"
+    },
+    {
+     "comment": "geo",
+     "enabled": true,
+     "id": "r_d6d368",
+     "lists": [
+      "ru",
+      "cn"
+     ],
+     "outbound": "direct"
+    },
+    {
+     "comment": "Proxy",
+     "enabled": true,
+     "id": "r_4886da",
+     "lists": [
+      "lc72d31"
+     ],
+     "outbound": "up:u5bb65f"
+    },
+    {
+     "comment": "off",
+     "enabled": false,
+     "id": "r_ee155e",
+     "lists": [
+      "la1d1b5"
+     ],
+     "outbound": "block"
+    },
+    {
+     "comment": "",
+     "enabled": true,
+     "id": "r_99c117",
+     "lists": [
+      "l6dbfd1",
+      "l8e56d5",
+      "de"
+     ],
+     "outbound": "direct"
+    },
+    {
+     "comment": "dns",
+     "dns": [
+      "77.88.8.8"
+     ],
+     "enabled": true,
+     "id": "r_e5e31e",
+     "lists": [
+      "la1d1b5"
+     ],
+     "outbound": "direct"
+    }
+   ],
+   "strict": true
+  },
+  "settings": {
+   "client_dns": [
+    "1.1.1.1",
+    "9.9.9.9"
+   ],
+   "client_host": "198.51.100.21",
+   "client_keepalive": "25",
+   "client_mtu": 1380,
+   "dom_filter": true,
+   "extra_hosts": [
+    "198.51.100.20"
+   ],
+   "fallback_dns": [
+    "77.88.8.8"
+   ],
+   "fallback_dns_on": true,
+   "list_update_hours": 12,
+   "on_stop": "restore",
+   "panel_dns": true,
+   "panel_dns_enc": "doh",
+   "public_host": "vpn.example.com",
+   "shaping": {
+    "down": 200.0,
+    "up": 100.0
+   },
+   "telegram": {
+    "backup": "weekly",
+    "backup_error": null,
+    "backup_last": null,
+    "backup_pw": "tg-backup-pass",
+    "chat_id": "-1001234567",
+    "client_notify": true,
+    "clients": true,
+    "control": true,
+    "enabled": true,
+    "events": {
+     "clients": true,
+     "exit": true,
+     "login": false,
+     "monthly": false,
+     "server": true,
+     "system": true,
+     "tls": true,
+     "update": true
+    },
+    "fallback": true,
+    "lang": "ru",
+    "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "via": "up:u78bca2"
+   },
+   "wg": {
+    "client_dns": [
+     "1.1.1.1",
+     "9.9.9.9"
+    ],
+    "client_host": "198.51.100.21",
+    "extra_hosts": [
+     "198.51.100.20"
+    ],
+    "panel_dns": true,
+    "panel_dns_enc": "doh",
+    "shaping": {
+     "down": 200.0,
+     "up": 100.0
+    }
+   }
+  },
+  "shares": {
+   "DpaeHxN1e_TvG3YNgTpaYpS2": {
+    "created": 1796620231.7170563,
+    "pk": "5J6XTHlbw/VM67YeO9wf68Kuf2RL1/kzOyWrMMBAPXQ="
+   },
+   "J81X4I_Vkuo1-2iLOBZmy35i": {
+    "created": 1796620231.722883,
+    "pk": "NItqiz2Zz1GBypF/lxzm2NOwfzlI9l9rT40Q/4rCMq0="
+   },
+   "Q07JVjamMmZptw6PFCdRyAzb": {
+    "created": 1796620231.7099657,
+    "pk": "SlF+kuIfebXFCCsVZ1J9xGvEMuXvZ/aS2Q20papm0Qw="
+   }
+  },
+  "upgraded": [
+   "rule_names",
+   "client_bot",
+   "bot_switch",
+   "wg_settings"
+  ],
+  "upstreams": [
+   {
+    "config": "[Interface]\nAddress = 10.9.0.2/32\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nJc = 4\nJmin = 40\nJmax = 70\n\n[Peer]\nPublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 198.51.100.1:51820\n",
+    "created": 1796620233.2600627,
+    "enabled": true,
+    "fallback": "block",
+    "id": "u78bca2",
+    "name": "NL",
+    "num": 1,
+    "quota": 53687091200,
+    "quota_action": "up:u5bb65f",
+    "quota_hit": null,
+    "quota_warned": null,
+    "rate_down": 50.0,
+    "rate_up": 10.0
+   },
+   {
+    "config": "socks5://user:pass@198.51.100.9:1080",
+    "created": 1796620233.2651315,
+    "enabled": true,
+    "fallback": "up:u78bca2",
+    "id": "u5bb65f",
+    "name": "Proxy",
+    "num": 2,
+    "own_list": "l9ce493",
+    "quic": true,
+    "quota": 2684354560,
+    "quota_action": "block"
+   },
+   {
+    "config": "socks5://198.51.100.10:1080",
+    "created": 1796620233.2802732,
+    "enabled": false,
+    "fallback": "block",
+    "id": "ub19ed1",
+    "name": "Spare",
+    "num": 3,
+    "quota": null,
+    "quota_action": "notify"
+   }
+  ],
+  "version": 1
+ }
+}

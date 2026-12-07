@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "routing": {
+    "default": "up:u9756e4",
+    "rules": [
+      {
+        "id": "r_d31acd",
+        "lists": [
+          "l7d35ad",
+          "l356170"
+        ],
+        "outbound": "up:uc560a7",
+        "enabled": true,
+        "comment": ""
+      },
+      {
+        "id": "r_3e0b57",
+        "lists": [
+          "l48b37a"
+        ],
+        "outbound": "up:uc560a7",
+        "enabled": true,
+        "comment": ""
+      },
+      {
+        "id": "r_6bd13f",
+        "lists": [
+          "ru",
+          "cn"
+        ],
+        "outbound": "direct",
+        "enabled": true,
+        "comment": "geo"
+      },
+      {
+        "id": "r_deecd4",
+        "lists": [
+          "l48b37a"
+        ],
+        "outbound": "up:uc560a7",
+        "enabled": true,
+        "comment": "Proxy"
+      },
+      {
+        "id": "r_2b5add",
+        "lists": [
+          "l356170"
+        ],
+        "outbound": "block",
+        "enabled": false,
+        "comment": "off"
+      },
+      {
+        "id": "r_63557d",
+        "lists": [
+          "lfc2368",
+          "l675c76",
+          "de"
+        ],
+        "outbound": "direct",
+        "enabled": true,
+        "comment": ""
+      },
+      {
+        "id": "r_ac5136",
+        "lists": [
+          "l356170"
+        ],
+        "outbound": "direct",
+        "enabled": true,
+        "comment": "dns",
+        "dns": [
+          "77.88.8.8"
+        ]
+      }
+    ],
+    "balance": {
+      "on": true,
+      "skip": [
+        "uaf8663"
+      ]
+    },
+    "strict": true
+  },
+  "upstreams": [
+    {
+      "id": "u9756e4",
+      "name": "NL",
+      "num": 1,
+      "config": "[Interface]\nAddress = 10.9.0.2/32\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nJc = 4\nJmin = 40\nJmax = 70\n\n[Peer]\nPublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 198.51.100.1:51820\n",
+      "enabled": true,
+      "fallback": "block",
+      "created": 1796620238.015392,
+      "quota": 53687091200,
+      "quota_action": "up:uc560a7",
+      "rate_down": 50.0,
+      "rate_up": 10.0,
+      "quota_hit": null,
+      "quota_warned": null
+    },
+    {
+      "id": "uc560a7",
+      "name": "Proxy",
+      "num": 2,
+      "config": "socks5://user:pass@198.51.100.9:1080",
+      "enabled": true,
+      "fallback": "up:u9756e4",
+      "created": 1796620238.019954,
+      "quota": 2684354560,
+      "quota_action": "block",
+      "quic": true,
+      "own_list": "l7d35ad"
+    },
+    {
+      "id": "uaf8663",
+      "name": "Spare",
+      "num": 3,
+      "config": "socks5://198.51.100.10:1080",
+      "enabled": false,
+      "fallback": "block",
+      "created": 1796620238.0344026,
+      "quota": null,
+      "quota_action": "notify"
+    }
+  ],
+  "lists": [
+    {
+      "id": "l48b37a",
+      "kind": "manual",
+      "source": "",
+      "name": "Office",
+      "text": "636dbc569e9289b6",
+      "error": null,
+      "count": 3,
+      "addresses": 385,
+      "skipped_v6": 1,
+      "updated": 1796620237.9848835,
+      "checked": 1796620237.9848835
+    },
+    {
+      "id": "l356170",
+      "kind": "domains",
+      "source": "",
+      "name": "Sites",
+      "text": "f03ffea7fcf916be",
+      "error": {
+        "$t": "list.fetch_failed",
+        "p": {
+          "detail": "lists.example: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+        }
+      },
+      "count": 2,
+      "first": "example.com",
+      "addresses": null,
+      "skipped_v6": 0,
+      "updated": 1796620238.2791145,
+      "checked": 1796620238.2791147
+    },
+    {
+      "id": "lfc2368",
+      "kind": "asn",
+      "source": "AS64496 AS64511",
+      "name": "AS64496 AS64511",
+      "error": {
+        "$t": "list.asn_failed",
+        "p": {
+          "asn": 64496,
+          "detail": "ipverse: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; ripestat: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+        }
+      },
+      "checked": 1796620239.124387
+    },
+    {
+      "id": "l675c76",
+      "kind": "url",
+      "source": "https://lists.example/nets.txt",
+      "name": "Feed",
+      "error": {
+        "$t": "list.fetch_failed",
+        "p": {
+          "detail": "<urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+        }
+      },
+      "checked": 1796620238.0392578
+    },
+    {
+      "id": "de",
+      "kind": "country",
+      "source": "de",
+      "name": "Germany",
+      "error": {
+        "$t": "list.fetch_failed",
+        "p": {
+          "detail": "raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; www.ipdeny.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+        }
+      },
+      "checked": 1796620239.9619331
+    },
+    {
+      "id": "l7d35ad",
+      "kind": "domains",
+      "source": "",
+      "name": "Proxy",
+      "text": "2a191a2b08b137ec",
+      "error": null,
+      "count": 2,
+      "first": "a.example",
+      "addresses": null,
+      "skipped_v6": 0,
+      "updated": 1796620238.0238695,
+      "checked": 1796620238.0238698
+    },
+    {
+      "id": "ru",
+      "kind": "country",
+      "source": "ru",
+      "name": "",
+      "error": {
+        "$t": "list.fetch_failed",
+        "p": {
+          "detail": "raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; www.ipdeny.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+        }
+      },
+      "checked": 1796620238.6238995
+    },
+    {
+      "id": "cn",
+      "kind": "country",
+      "source": "cn",
+      "name": "",
+      "error": {
+        "$t": "list.fetch_failed",
+        "p": {
+          "detail": "raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; raw.githubusercontent.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>; www.ipdeny.com: <urlopen error Tunnel connection failed: 403 Forbidden (agent proxy: no rule or network setting allows this host)>"
+        }
+      },
+      "checked": 1796620238.6524632
+    }
+  ],
+  "clients": {
+    "8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=": {
+      "outbound": "up:uc560a7",
+      "rules_mode": "custom",
+      "rules": [
+        {
+          "id": "r_9831a1",
+          "lists": [
+            "l48b37a"
+          ],
+          "outbound": "direct",
+          "enabled": true,
+          "comment": "home"
+        }
+      ],
+      "note": "phone",
+      "name": "alice"
+    },
+    "A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=": {
+      "outbound": "block",
+      "rules_mode": "inherit",
+      "rules": [],
+      "note": "",
+      "name": "bob"
+    }
+  },
+  "keys": {
+    "8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=": "lALWNGbZOus5sue7XLxLTIZIEmpJxFzr/GHUAEUf5nA=",
+    "A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=": "ZvASGf9du+xRgkHBzt7M86z2XmOQ1XkrobaLUSQZmGk=",
+    "+EHJAhMs/q+5fUZJqeV9KAjBbbjlxMoBBkQUHGoKa84=": "OJmoIyZ89hNU4a3oS1CtoNk0/DZPmLhOHBJgW6K3PPw="
+  },
+  "limits": {
+    "8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=": {
+      "quota_done": null,
+      "quota_warned": null,
+      "expires": 1900000000,
+      "quota": 21474836480,
+      "period": "month",
+      "rate_down": 5.0,
+      "rate_up": 1.0
+    },
+    "A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=": {
+      "quota_done": null,
+      "quota_warned": null,
+      "expires": 1800000000,
+      "quota": 1610612736,
+      "period": "total"
+    }
+  },
+  "shares": {
+    "BT1JSs5EkdZzgriN4Yz2-SxR": {
+      "pk": "8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=",
+      "created": 1796620236.4636497
+    },
+    "6psWZhtZQ9vyxoCEr-GoXSnL": {
+      "pk": "A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=",
+      "created": 1796620236.4711132
+    },
+    "ttPEnYylltAY-tvdOLnuQQPB": {
+      "pk": "+EHJAhMs/q+5fUZJqeV9KAjBbbjlxMoBBkQUHGoKa84=",
+      "created": 1796620236.477866
+    }
+  },
+  "cps": {
+    "8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=": {
+      "preset": "icloud"
+    },
+    "A++EvcZ7TCiD678/joAvV+esdP90czLHhNaZwYM2Yj8=": {
+      "preset": "custom",
+      "values": {
+        "I1": "<b 0x0102030405060708>",
+        "I2": "",
+        "I3": "",
+        "I4": "",
+        "I5": ""
+      }
+    }
+  },
+  "chost": {
+    "8ZvbLlvlNLl3vsXmAydw+9LIqzjsPAMEe3zVHrHc13A=": "198.51.100.20"
+  },
+  "settings": {
+    "list_update_hours": 12,
+    "client_host": "198.51.100.21",
+    "on_stop": "restore",
+    "shaping": {
+      "down": 200.0,
+      "up": 100.0
+    },
+    "telegram": {
+      "enabled": true,
+      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "chat_id": "-1001234567",
+      "lang": "ru",
+      "events": {
+        "exit": true,
+        "server": true,
+        "system": true,
+        "clients": true,
+        "login": false,
+        "tls": true,
+        "update": true,
+        "monthly": false
+      },
+      "via": "up:u9756e4",
+      "control": true,
+      "fallback": true,
+      "clients": true,
+      "client_notify": true,
+      "backup": "weekly",
+      "backup_pw": "tg-backup-pass",
+      "backup_last": null,
+      "backup_error": null
+    },
+    "client_dns": [
+      "1.1.1.1",
+      "9.9.9.9"
+    ],
+    "client_mtu": 1380,
+    "client_keepalive": "25",
+    "panel_dns": true,
+    "panel_dns_enc": "doh",
+    "dom_filter": true,
+    "public_host": "vpn.example.com",
+    "extra_hosts": [
+      "198.51.100.20"
+    ],
+    "fallback_dns": [
+      "77.88.8.8"
+    ],
+    "fallback_dns_on": true,
+    "docker_visible": true
+  },
+  "upgraded": [
+    "rule_names",
+    "client_bot",
+    "bot_switch"
+  ],
+  "await_first": {}
+}

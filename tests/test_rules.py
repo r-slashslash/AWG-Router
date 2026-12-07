@@ -250,8 +250,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                                                  fallback_dns_on=True))
                 # клиенты видят контейнеры Docker (1.26.0, Л1.08)
                 panel.store.mutate(lambda s: s["settings"].update(docker_visible=True))
-                # настройки WireGuard (1.27.0, этап 2.3, С10, С16) — все его поля
-                panel.store.mutate(lambda s: s["settings"].update(wg={
+                # настройки WireGuard (1.27.0, этап 2.3, С10, С16) — все его поля; выключатель AmneziaWG (часть 1б)
+                panel.store.mutate(lambda s: s["settings"].update(awg_on=False, wg={
                     "on": False, "client_dns": ["77.88.8.8"], "panel_dns": True, "panel_dns_enc": "dot",
                     "docker_visible": True, "client_to_client": True, "client_mtu": 1380, "client_keepalive": "30",
                     "shaping": {"down": 30, "up": 10}, "client_host": "198.51.100.21",
@@ -264,7 +264,7 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 panel.store.mutate(lambda s: [s["settings"].pop(k, None) for k in ("panel_dns", "panel_dns_enc", "shaping",
                                                                                    "extra_hosts", "out_hosts", "own_src",
                                                                                    "fallback_dns", "fallback_dns_on",
-                                                                                   "docker_visible", "wg")])
+                                                                                   "docker_visible", "wg", "awg_on")])
                 panel.store.mutate(lambda s: s["settings"].update({"wg": st0["settings"]["wg"]})
                                    if "wg" in st0["settings"] else None)
                 panel.store.mutate(lambda s: [s["routing"].pop(k, None) for k in ("balance", "strict")])

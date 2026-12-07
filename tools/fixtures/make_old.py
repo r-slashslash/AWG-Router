@@ -152,6 +152,10 @@ def populate(p: Panel) -> None:
         rules.append({"lists": [ids["sites"]], "outbound": "block", "enabled": False, "comment": "off"})
     if "asn" in ids and "feed" in ids:
         rules.append({"lists": [ids["asn"], ids["feed"], ids.get("de", "ir")], "outbound": "direct"})
+    if "sites" in ids:
+        # свой DNS правила (1.25.0; этап 2 1.27.0 переделывает DNS — старые копии должны читаться): прежние выпуски
+        # отклоняют поле вместе с правилами по сайтам ниже — это не мешает остальному
+        rules.append({"lists": [ids["sites"]], "outbound": "direct", "comment": "dns", "dns": ["77.88.8.8"]})
     body = {"default": f"up:{nl}" if nl else "direct", "rules": rules,
             "balance": {"on": True, "skip": [off] if off else []}, "strict": True}
     if not p.call("PUT", "/api/routing", body) and "sites" in ids:
@@ -189,7 +193,10 @@ def populate(p: Panel) -> None:
     for body in ({"client_dns": "1.1.1.1, 9.9.9.9"}, {"client_mtu": 1380}, {"client_keepalive": "25"},
                  {"panel_dns": True}, {"panel_dns_enc": "doh"}, {"dom_filter": True},
                  {"public_host": "vpn.example.com"}, {"extra_hosts": "198.51.100.20"},
-                 {"client_host": "198.51.100.21"}):
+                 {"client_host": "198.51.100.21"},
+                 # запасной DNS для «Напрямую» (1.25.0; убирается в 1.27.0 — старые копии читаются без ошибок) и
+                 # «Клиенты видят контейнеры Docker» (1.26.0); прежние выпуски поля не знают
+                 {"fallback_dns": "77.88.8.8", "fallback_dns_on": True}, {"docker_visible": True}):
         p.call("PUT", "/api/server", body)
     if a:
         p.call("PUT", f"/api/hosts/{a}", {"host": "198.51.100.20"})

@@ -41,8 +41,11 @@ come later. Most important first.
   container again — AmneziaWG clients don't notice. When its interface is gone (the kernel stopped the server's process
   when memory ran out) the panel restarts that container, as it does with AmneziaWG. It can be switched off (its container
   stops and no longer starts by itself, its port is closed; its keys and clients stay) and its port changed — for now
-  through the API (`PUT /api/server` with `"wg": {"on": …, "port": …}`; a port that is taken is refused at the field); a
-  backup keeps the switch. A rollback to an earlier release removes this server's container (the earlier release knows
+  through the API (`PUT /api/server` with `"wg": {"on": …, "port": …}`; a port that is taken is refused at the field). A
+  backup carries this server too — its keys, port, subnet and clients — and **Restore from file** has a tick for it next
+  to the AmneziaWG one; its port from the backup is used where it's free on this server (otherwise its port here stays,
+  and its clients need new configs — the panel says so), and a backup whose subnet would overlap the other server's is
+  refused before anything changes. A backup made before 1.27.0 leaves this server and its clients as they are. A rollback to an earlier release removes this server's container (the earlier release knows
   nothing of it; its keys and clients stay in `awg-server/wg` for a return to 1.27.0), and so does `awg-router uninstall`
   (which asks about it together with the AmneziaWG server). In host mode the same server runs as a service on the host
   (`awg-router-wg`) next to the AmneziaWG service, with the same keys and clients — a switch to host mode keeps them, and
