@@ -111,7 +111,7 @@ def setup(conf_dir):
                 " counter req_int_second {}\n"
                 " chain pre {\n  type filter hook prerouting priority -400;\n"
                 '  iifname "pub0" udp sport 51820 counter name rep_in_pub\n }\n'
-                " chain fwd {\n  type filter hook forward priority -400;\n"
+                " chain fw {\n  type filter hook forward priority -400;\n"
                 "  udp sport 51820 counter name rep_fwd\n }\n"
                 " chain post {\n  type filter hook postrouting priority 400;\n"
                 '  oifname "int0" udp dport 51820 counter name req_int\n'
