@@ -651,6 +651,9 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 9. подсеть WireGuard из панели (этап 2.3, часть 1а)
     wg_subnet_host(eng, passes, aip)
 
+    # ---------------------------------------------------------------- 10. копия с сервером WireGuard (этап 2.3, часть 1д)
+    wg_backup_host(eng, passes)
+
 
 def six(eng, passes, wip):
     """IPv6 клиента WireGuard: сервер и клиент знают его IPv6 (как у чужого скрипта), хост пересылает IPv6 — таблица панели
@@ -1294,6 +1297,71 @@ def wg_subnet_host(eng, passes, aip):
     finally:
         ok, fail = w.done()
         check("клиент AmneziaWG за смену подсети WireGuard ничего не заметил", ok > 0 and fail == 0, (ok, fail))
+
+
+def wg_backup_host(eng, passes):
+    """Этап 2.3, часть 1д (С16) — на настоящем systemd: копия с сервером WireGuard. После копии у сервера WireGuard другие
+    подсеть, порт и клиенты; восстановление с галочкой WireGuard (настоящий restore_backup) — служба перезапущена на порту и
+    подсети из копии, MASQUERADE подсети после копии ушёл, подсети из копии — стоит, порт из копии — в ufw; клиент из копии
+    со своим прежним конфигом ходит, клиент, добавленный после копии, — нет, мимо — 0; клиент AmneziaWG не заметил."""
+    from unittest import mock
+    from app.api import backup
+    R = lambda body: type("R", (), {"json": lambda self, *a: body})()
+    net0 = wginput.subnet(WG_DIR)
+    port0 = wg_port()
+    pk = next(c["public_key"] for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg")
+    conf = eng.srv.client_config(pk)["conf"]
+    have = sh("ufw", "--force", "enable", check=False)
+    w = Watch(AC_NS)
+    try:
+        with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+                mock.patch.object(eng, "refresh_lists"):
+            b = backup.make_backup()
+            sw = b.get("server_wg") or {}
+            check("копия несёт сервер WireGuard (раздел server_wg: конфиг с ключом и клиентами, имена)",
+                  pk in (sw.get("files") or {}).get("awgw0.conf", "") and "clientsTable" in (sw.get("files") or {}),
+                  sorted(sw))
+            for c in [c for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg"]:
+                eng.srv.delete_client(c["public_key"])
+            port1 = wginput.pick_port(avoid=[port0, awgserver.parse(eng.target.read_file(eng.target.conf_path) or "").port])
+            eng.srv.update_wg({"address": "10.8.9.0/24", "port": port1})
+            passes(2)
+            pk2 = eng.srv.add_client("wg-e2e-after", "wg")
+            conf2 = eng.srv.client_config(pk2)["conf"]
+            sh("ufw", "delete", "allow", f"{port0}/udp", check=False)
+            nx(WC_NS, "ip", "link", "del", "wgc", check=False)
+            wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, conf)
+            got = probe(WC_NS, "tcp", S_DIRECT, "8080")
+            check("после копии клиента из копии на сервере нет — не ходит (тест видит дорогу)", failed(got), got)
+            res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": True}))
+            passes(3)
+        addr = sh("ip", "-4", "addr", "show", config.WG_IFACE, check=False).stdout
+        nat = nat_rules()
+        sc = wginput.read_conf(WG_DIR)
+        check("восстановление: служба на порту и подсети из копии, клиенты из копии, MASQUERADE подсети после копии ушёл, "
+              "подсети из копии — стоит",
+              res.get("restarted") is True and unit_state()[0] == "active" and wg_port() == port0
+              and net0.replace(".0/", ".1/") in addr and [p.public_key for p in sc.peers] == [pk]
+              and f"-s {net0}" in nat and "-s 10.8.9.0/24" not in nat,
+              (res, unit_state(), wg_port(), port0, addr, nat[-500:]))
+        if have.returncode == 0:
+            ufw = sh("ufw", "status", check=False).stdout
+            check("ufw: порт WireGuard из копии открыт панелью", f"{port0}/udp" in ufw, ufw[-400:])
+        nx(WC_NS, "ip", "link", "del", "wgc", check=False)
+        wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, conf)
+        m = Mark()
+        got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=60)
+        check("клиент из копии со своим прежним конфигом ходит «Напрямую»", ok_from(wip)(got), (wip, got))
+        got = probe(WC_NS, "tcp", S_BLOCK, "8080")
+        check("…«Блокировать» — отказ, мимо — 0", failed(got) and m.leaks() == (0, 0), (got, m.leaks()))
+        nx(WC_NS, "ip", "link", "del", "wgc", check=False)
+        wip2 = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, conf2)
+        got = probe(WC_NS, "tcp", S_DIRECT, "8080")
+        check("клиент, добавленный после копии, после восстановления не ходит", failed(got), (wip2, got))
+    finally:
+        ok, fail = w.done()
+        check("клиент AmneziaWG за восстановление сервера WireGuard ничего не заметил", ok > 0 and fail == 0, (ok, fail))
+        sh("ufw", "--force", "disable", check=False)
 
 
 def no_panel(eng, st, passes, wip, aip):

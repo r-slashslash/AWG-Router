@@ -885,6 +885,7 @@ def router_mode(results, sc_priv) -> None:
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)
             awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset)
             wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
+            wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg)
 
         if kind == "macvlan":
             # переход на запасной способ и обратно при работающих клиентах (ядро «разучилось» macvlan: проверка — в
@@ -1242,6 +1243,97 @@ def wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
                     ip.startswith("10.8.7.") and got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0,
                     (ip, got, counts(), wleaks())))
     results.append(("2.3, 1а: смену подсети WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0, (ok, fail)))
+
+
+def wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg) -> None:
+    """Этап 2.3, часть 1д (С16) — на настоящем Docker: копия с сервером WireGuard. После копии у сервера WireGuard другие
+    подсеть, порт и клиенты; восстановление с галочкой WireGuard (настоящий restore_backup) — вход пересоздан на порту из
+    копии, страж и файл стража — подсети из копии, правила маршрутизатора — с ней; клиент из копии со своим прежним конфигом
+    ходит, мимо — 0; клиент, добавленный после копии, — нет; клиенты AmneziaWG не заметили ничего."""
+    from unittest import mock
+    from app import config, routernet
+    from app.api import backup
+    R = lambda body: type("R", (), {"json": lambda self, *a: body})()
+    net0 = wg["net"]
+    pk = next(c["public_key"] for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg")
+    conf = eng.srv.client_config(pk)["conf"]
+    port0 = wginput.read_conf().port
+    with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+            mock.patch.object(eng, "refresh_lists"):
+        b = backup.make_backup()
+        sw = b.get("server_wg") or {}
+        results.append(("2.3, 1д: копия несёт сервер WireGuard (раздел server_wg: конфиг с ключом и клиентами, имена)",
+                        pk in (sw.get("files") or {}).get("awgw0.conf", "") and "clientsTable" in (sw.get("files") or {}),
+                        sorted(sw)))
+        # после копии: другие клиенты, подсеть и порт
+        for c in [c for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg"]:
+            eng.srv.delete_client(c["public_key"])
+        port1 = wginput.pick_port(avoid=[R_PORT, port0])
+        eng.srv.update_wg({"address": "10.8.9.0/24", "port": port1})
+        passes()
+        pk2 = eng.srv.add_client("wg-e2e-after", "wg")
+        conf2 = eng.srv.client_config(pk2)["conf"]
+        wg_client_reconf(conf)
+        got = visit(WCLI_NS)
+        results.append(("2.3, 1д: после копии клиента из копии на сервере нет — не ходит (тест видит дорогу)",
+                        not got.startswith("SITE"), got))
+        wid = (system.docker_get(f"/containers/{config.WG_NAME}/json") or {}).get("Id")
+        aw = Watch()
+        res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": True}))
+        passes()
+    wi = system.docker_get(f"/containers/{config.WG_NAME}/json") or {}
+    sc = wginput.read_conf()
+    g = sh("docker", "exec", config.WG_NAME, "nft", "list", "table", "ip", routernet.GUARD_TABLE, check=False)
+    gfile = os.path.join(config.WG_HOST_DIR, routernet.GUARD_NAME.format(iface="awgw0"))
+    gtext = open(gfile).read() if os.path.exists(gfile) else ""
+    tab = in_ns(config.ROUTER_NAME, "nft", "list", "chain", "ip", "awgr", "c_link")
+    tab = tab.stdout if tab else ""
+    results.append(("2.3, 1д: восстановление — вход пересоздан на порту из копии, клиенты из копии, страж и файл стража "
+                    "подсети из копии, правила маршрутизатора — с ней, без подсети, что была после копии",
+                    res.get("restarted") is True and wi.get("Id") != wid and (wi.get("State") or {}).get("Running")
+                    and port0 in wginput._published(wi) and sc.port == port0 and str(sc.network.network) == net0
+                    and [p.public_key for p in sc.peers] == [pk] and net0 in g.stdout and f"subnet={net0}" in gtext
+                    and net0 in tab and "10.8.9." not in tab,
+                    (res, wid, wi.get("Id"), sc.port, [p.public_key[:8] for p in sc.peers], gtext[:100], tab[-300:])))
+    wreset()
+    reset_counts()
+    wg_client_reconf(conf)
+    got = wait_site(60, WCLI_NS)
+    results.append(("2.3, 1д: клиент из копии со своим прежним конфигом ходит, мимо — 0",
+                    got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0, (got, counts(), wleaks())))
+    wg_client_reconf(conf2)
+    got = wait_site(8, WCLI_NS)
+    results.append(("2.3, 1д: клиент, добавленный после копии, после восстановления не ходит", not got.startswith("SITE"),
+                    got))
+    wg_client_reconf(conf)
+    # обычный случай — своя копия на этом же сервере: порт и подсеть те же, другие клиенты. Пересоздание входа нужно и тут —
+    # проход сам его не пересоздал бы (порт тот же), а работающий сервер держит в памяти прежних клиентов
+    for c in [c for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg"]:
+        eng.srv.delete_client(c["public_key"])
+    pk3 = eng.srv.add_client("wg-e2e-same", "wg")
+    conf3 = eng.srv.client_config(pk3)["conf"]
+    passes()
+    got = visit(WCLI_NS)
+    results.append(("2.3, 1д: тот же порт, другие клиенты — клиента из копии нет, не ходит (тест видит дорогу)",
+                    not got.startswith("SITE") and wginput.read_conf().port == port0, got))
+    with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+            mock.patch.object(eng, "refresh_lists"):
+        res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": True}))
+        passes()
+    wreset()
+    reset_counts()
+    wg_client_reconf(conf)
+    got = wait_site(60, WCLI_NS)
+    results.append(("2.3, 1д: тот же порт — после восстановления клиент из копии ходит (вход пересоздан), мимо — 0",
+                    res.get("restarted") is True and got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0,
+                    (res, got, counts(), wleaks())))
+    wg_client_reconf(conf3)
+    got = wait_site(8, WCLI_NS)
+    results.append(("2.3, 1д: тот же порт — клиент, добавленный после копии, не ходит", not got.startswith("SITE"), got))
+    wg_client_reconf(conf)                  # дальше стенд ходит клиентом из копии
+    ok, fail = aw.done()
+    results.append(("2.3, 1д: восстановление сервера WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0,
+                    (ok, fail)))
 
 
 def wg_client_reconf(conf: str) -> None:
