@@ -608,5 +608,26 @@ function panelDnsStatus() {
     + (d.upstream_error ? `<div class="small warn-text">${esc(/certificate/i.test(d.upstream_error) && (d.encrypt === "doh" || d.encrypt === "dot")
       ? t("srv.pdns_cert", { mode: t("srv.pdns_mode_" + d.encrypt) }) : t("srv.panel_dns_upfail", { error: d.upstream_error }))}</div>` : "")
     // серверы DNS не отвечают на пути «Напрямую» (с адреса системы или «Напрямую — адрес»)
-    + (d.direct_down ? `<div class="small warn-text">${esc(t("srv.pdns_direct_down"))}</div>` : "");
+    + (d.direct_down ? `<div class="small warn-text">${esc(t("srv.pdns_direct_down"))}</div>` : "")
+    // сервер DNS, который не ответил имени и своей проверке, спрашивается последним — отвечает следующий (этап 2.3, часть
+    // 2д): без строки не видно, что выбранный первым сервер (фильтр рекламы, DNS страны) не работает
+    + (d.dns_last || []).map(pdnsLastLine).join("");
+}
+
+// путь, которым сервер DNS не отвечает (строка pdnsLastLine): «напрямую», «напрямую с адреса …», «через выход …»
+function pdnsVia(p) {
+  if (p.via === "addr") return t("srv.pdns_via_addr", { ip: p.ip });
+  if (p.via === "exit") return t("srv.pdns_via_exit", { name: p.name });
+  return t("srv.pdns_via_direct");
+}
+// строка «сервер в конце очереди» (dns_last): общий сервер — сам, запись своего DNS — с правилами, где она вписана
+function pdnsLastLine(x) {
+  const path = (x.paths || []).map(pdnsVia).join(sep("list"));
+  if (!x.own) return `<div class="small warn-text">${esc(t("srv.pdns_last", { server: x.server, path }))}</div>`;
+  const rules = (x.rules || []).map((r) => {
+    const name = ruleOwnName(r) || r.lists.map(listName).join(sep("list"));
+    return t("srv.pdns_rule", { name: r.client ? `${r.client}: ${name}` : name });
+  });
+  return `<div class="small warn-text">${esc(t("srv.pdns_last_own",
+    { n: rules.length, rules: rules.join(sep("list")), server: x.server, path }))}</div>`;
 }

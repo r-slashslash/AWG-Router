@@ -1129,6 +1129,9 @@ class DnsProxyEntriesTest(unittest.TestCase):
                 out.append(await p.resolve(query, dnsproxy.parse_query(query), "10.8.1.5"))
             if wait and p._dp(0).probe:
                 await p._dp(0).probe
+            for st in list(p.sstates.values()) if wait else ():      # проверки записей, не ответивших имени (часть 2д)
+                if st.probe:
+                    await st.probe
             return out
         return asyncio.run(go())
 
@@ -1145,19 +1148,21 @@ class DnsProxyEntriesTest(unittest.TestCase):
         from app import dnsproxy
         from tests.test_v115 import a_reply
         p = self._proxy()
-        enc, plain = [], []
+        enc, plain, checks = [], [], []
 
         async def enc_fn(msg, server, mark, mode):
-            enc.append((server, mode))
+            # «. NS» — проверка самой записи, не ответившей имени (1.27.0, этап 2.3, часть 2д): тем же способом
+            (checks if dnsproxy.read_name(msg, 12) == "." else enc).append((server, mode))
             raise OSError("reset")
 
         async def udp(msg, server, mark):
             plain.append(server)
             return a_reply(msg, ["203.0.113.7"])
         p._enc, p._udp = enc_fn, udp
-        self._run(p, ["yandex.ru"])
+        self._run(p, ["yandex.ru"], wait=True)
         self.assertEqual(enc, [("tls://common.dot.dns.yandex.net#77.88.8.8", "dot")])
         self.assertEqual(plain, ["77.88.8.1"])        # DoT не ответил — не обычным к тому же, а следующая запись
+        self.assertEqual(checks, [("tls://common.dot.dns.yandex.net#77.88.8.8", "dot")])
         # одна шифрованная запись не ответила — SERVFAIL, без обычного DNS
         p2 = self._proxy(dom={**p.cfg["dom"], "policies": {"p_global": [
             [["l1"], {"mark": 0, "tcp": False}, ["tls://common.dot.dns.yandex.net#77.88.8.8"], False]]}})

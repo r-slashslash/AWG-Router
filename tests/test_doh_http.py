@@ -637,7 +637,10 @@ class DohFixTest(unittest.TestCase):
         self.assertLess(sorted(times)[10], 0.010, times)
 
     def test_dead_first_entry_is_asked_last(self):
-        """П30: первая запись своего DNS молчит — первое имя ждёт её, следующие сразу идут ко второй."""
+        """П30: первая запись своего DNS молчит — первое имя ждёт её, а после её проверки (вариант В, этап 2.3, часть 2д:
+        контрольный запрос к ней самой на новом соединении, начат через CHECK_EARLY ожидания) следующие сразу идут ко
+        второй."""
+        from app import dnsproxy
         self.srv.mode = "ok"
         silent = socket.socket()
         silent.bind(("127.0.0.2", self.srv.port))        # соединение принимает ядро, TLS не отвечает
@@ -646,7 +649,10 @@ class DohFixTest(unittest.TestCase):
         p = Proc(["https://dns.test/dns-query#127.0.0.2", "https://dns.test/dns-query#127.0.0.1"], self.crt,
                  self.srv.port)
         self.addCleanup(p.close)
+        t0 = time.monotonic()
         self.assertIn(socket.inet_aton("203.0.113.9"), p.ask("first.site.example")[0])
+        # проверка записи кончается через CHECK_EARLY + CHECK_TIMEOUT после начала первого имени
+        time.sleep(max(0.0, t0 + dnsproxy.CHECK_EARLY + dnsproxy.CHECK_TIMEOUT + 0.5 - time.monotonic()))
         t0 = time.monotonic()
         self.assertIn(socket.inet_aton("203.0.113.9"), p.ask("second.site.example")[0])
         self.assertLess(time.monotonic() - t0, 1.0)
