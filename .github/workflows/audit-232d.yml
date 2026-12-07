@@ -114,7 +114,7 @@ jobs:
           MSG: ${{ github.event.head_commit.message }}
         run: |
           # «ru-only:R8,R3» в сообщении коммита — только эти сценарии; «ru-codes:cur,p16» — эти версии кода
-          only=$(printf '%s' "$MSG" | sed -n 's/.*ru-only:\([A-Z0-9,]*\).*/\1/p' | head -1)
+          only=$(printf '%s' "$MSG" | sed -n 's/.*ru-only:\([A-Za-z0-9,]*\).*/\1/p' | head -1)
           codes=$(printf '%s' "$MSG" | sed -n 's/.*ru-codes:\([a-z0-9,]*\).*/\1/p' | head -1)
           sc=$(echo "${codes:-prev,cur,ne}" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
           sudo env ST_IMG="${IMG:-}" ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py real
