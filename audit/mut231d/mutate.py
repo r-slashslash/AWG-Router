@@ -15,6 +15,7 @@ M = {
     "host-refusal-raises": ("app/system.py",
                             "    except (SysError, OSError, subprocess.SubprocessError) as e:\n        # awg-quick up",
                             "    except ZeroDivisionError as e:\n        # awg-quick up"),
+    "listen-port-ignored": ("app/system.py", "        return not got.isdigit() or int(got) == want", "        return True"),
     "no-pending-host": ("app/system.py", "    if cur is None or last is None or cur.same_interface(last):",
                         "    if True:"),
 }

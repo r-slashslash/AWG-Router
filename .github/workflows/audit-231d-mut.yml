@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mut: [none, host-no-ufw, host-refusal-raises, no-pending-host]
+        mut: [none, host-no-ufw, listen-port-ignored, no-pending-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
