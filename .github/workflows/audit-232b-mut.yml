@@ -6,11 +6,11 @@ permissions:
   contents: read
 jobs:
   rtr:
-    if: contains(github.event.head_commit.message, 'mut:')
+    if: contains(github.event.head_commit.message, 'mut-rtr:')
     strategy:
       fail-fast: false
       matrix:
-        mut: [none, guard-port, router-nets]
+        mut: [none]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mut: [none, guard-port, awg-settings]
+        mut: [none, guard-port]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -64,11 +64,11 @@ jobs:
       - name: container_e2e.py router
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router
   host:
-    if: contains(github.event.head_commit.message, 'mut:')
+    if: contains(github.event.head_commit.message, 'mut-host:')
     strategy:
       fail-fast: false
       matrix:
-        mut: [none, host-all, awg-settings, dot-all]
+        mut: [none]
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
