@@ -28,6 +28,12 @@ TLS-соединения держатся открытыми (пул на пар
 нет); на пути через выход и «Напрямую — адрес» панель его не ищет (её запрос ушёл бы с сервера мимо выхода, владелец
 2026-11-26, или с адреса системы, проверка 1.25.0, А11) — адрес спрашивается тем же путём (_name_addr, кэш по TTL).
 
+Путь у каждого сервера (1.27.0, #65, дорогой вариант — этап 2.3, часть 2в): у клиента, чей путь решают правила (у
+«По умолчанию — Блокировать» — как правила вели бы трафик к самим серверам DNS), в пути — «each»: [[сервер, метка, tcp],
+…] по порядку. Каждый сервер спрашивается своим путём, только серверы из списка (трафик к остальным правила блокируют);
+следующий — только если не ответил предыдущий, как всегда. Временный блок у сервера панель сюда не кладёт: список кончается
+перед ним (дальше — отказ, а не следующий сервер другим путём).
+
 Правила по доменам (с 1.21.0, настройка dom). Имя из правила по доменам политики клиента
 разбирается через выход этого правила, а не через основной: соединение с сайтом уйдёт в этот
 выход (sniproxy.py), и адрес нужен оттуда — не подменённый по дороге и рядом с выходом (CDN).
@@ -466,12 +472,30 @@ class Asking:
     """Запрос в пути, который ждут одинаковые запросы (Д1): сколько ждут сверх первого (waiting, Е3), когда начат;
     вторая попытка (Ж1): hedge — её задача, early — её ответ, пока первый не пришёл (future; done — ответ уже есть или
     ждать вторую попытку больше незачем), spare — её SERVFAIL (ответ, если первый не получит никакого), won — ответ
-    запроса дала она, path — состояние пути, взятое до ожидания (DirectPath)."""
-    __slots__ = ("waiting", "started", "hedge", "early", "spare", "won", "path")
+    запроса дала она, path — состояние пути, взятое до ожидания (DirectPath); paths — у пути с сервером на каждого
+    (each): метка пути «напрямую» → его состояние, тоже взятое до ожидания."""
+    __slots__ = ("waiting", "started", "hedge", "early", "spare", "won", "path", "paths")
 
     def __init__(self):
         self.waiting, self.started, self.won = 0, time.monotonic(), False
-        self.hedge = self.early = self.spare = self.path = None
+        self.hedge = self.early = self.spare = self.path = self.paths = None
+
+
+def legs_of(route) -> tuple | None:
+    """Путь у каждого сервера (each, этап 2.3, часть 2в): ((сервер, метка, tcp), …) по порядку; None — у всех серверов
+    один путь (mark, tcp). Испорченная запись пропускается: такой сервер не спрашивается (не своим путём — никогда)."""
+    each = route.get("each") if isinstance(route, dict) else None
+    if each is None:
+        return None
+    out = []
+    for e in each if isinstance(each, (list, tuple)) else ():
+        try:
+            s, m, t = e
+            if isinstance(s, str) and s:
+                out.append((s, int(m or 0), bool(t)))
+        except (TypeError, ValueError):
+            continue
+    return tuple(out)
 
 
 class DirectPath:
@@ -641,11 +665,20 @@ class Proxy:
 
     async def _resolve(self, query: bytes, q: dict, route: dict, servers: tuple = ()) -> bytes:
         mark, tcp = int(route.get("mark") or 0), bool(route.get("tcp"))
+        # путь у каждого сервера (each, этап 2.3, часть 2в) — только у общих серверов: свой DNS правила спрашивается путём
+        # правила (domain_route), все его записи одним
+        legs = None if servers else legs_of(route)
+        if legs is not None:
+            self.stats["each"] = self.stats.get("each", 0) + 1
+            if legs:
+                mark, tcp = legs[0][1], legs[0][2]
         # Флаги запроса, с которыми ответ сервера разный: рекурсия (RD), без проверки DNSSEC (CD), EDNS и подписи DNSSEC
         # (DO). Они — и в ключе кэша: устройство, которое само проверяет DNSSEC (systemd-resolved с DNSSEC=yes), получало
         # из кэша ответ без подписей, если имя первым спросил телефон без них, и имя у него не открывалось.
         flags = (struct.unpack("!H", query[2:4])[0] & 0x0110, bool(q.get("edns")), bool(q.get("do")))
-        key = (mark, servers, q["name"], q["qtype"], q["qclass"], flags)
+        # путь в ключе: метка (один путь у всех серверов) или серверы со своими путями — у разных путей ответы разные (CDN
+        # по стране), и запрос одного пути не ждёт запроса другого (объединение, Д1)
+        key = (mark if legs is None else legs, servers, q["name"], q["qtype"], q["qclass"], flags)
         hit = self.cache.get(key)
         now = time.monotonic()
         if hit and hit[0] > now:
@@ -668,7 +701,7 @@ class Proxy:
             self.inflight = self.__dict__.get("inflight", 0) + 1
             rec = Asking()
             # своя задача, а не задача первого клиента: его отмена (клиент ушёл) не отменяет ответ остальным
-            task = asking[wkey] = asyncio.ensure_future(self._lookup(query, q, mark, tcp, servers, key, rec))
+            task = asking[wkey] = asyncio.ensure_future(self._lookup(query, q, mark, tcp, servers, key, rec, legs))
             joins[task] = rec
             task.add_done_callback(lambda t: self._asked(wkey, t, rec))
         else:
@@ -687,7 +720,7 @@ class Proxy:
                 self.followers = self.__dict__.get("followers", 0) + 1
             self.stats["joined"] = self.stats.get("joined", 0) + 1
             if time.monotonic() - rec.started >= HEDGE_AFTER:
-                self._hedge(rec, query, q, mark, tcp, servers)
+                self._hedge(rec, query, q, mark, tcp, servers, legs)
         reply = await asyncio.shield(task)
         if reply is None or reply[3] & 0xF == RC_SERVFAIL:
             self.stats["errors"] += 1           # SERVFAIL самих серверов не кэшируется (cache_ttl) и уходит клиенту
@@ -709,39 +742,53 @@ class Proxy:
         if not task.cancelled():
             task.exception()                    # ошибка уже ушла ждавшим; без них asyncio писал бы её в журнал
 
-    def _hedge(self, rec: Asking, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple) -> None:
+    def _hedge(self, rec: Asking, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple,
+               legs: tuple | None = None) -> None:
         """Вторая попытка запроса rec (Ж1): тем же путём, с той же меткой, на новом соединении (_FRESH) — пока первая
         ещё ждёт ответа шифрованного DNS. Одна на запрос, не больше HEDGE_MAX на путь сразу; места клиентов не занимает.
         Ответ — всем ждущим и в кэш (через _lookup, как ответ первой), и путь отвечает (ok_at). Без ответа — ничего:
         решает первая попытка (проверка пути — как без второй). Обычный DNS без шифрования — без второй
         попытки: потерянный пакет UDP стоит UDP_TIMEOUT, а не ENC_TIMEOUT. У своего DNS правила — тоже, если в нём есть DoH
         или DoT; записи h3:// вторая попытка пропускает (_ask): запрос HTTP/3 идёт в потоке, который отмена не прерывает, и
-        в начале блокировки вторые попытки заняли бы потоки до срока."""
+        в начале блокировки вторые попытки заняли бы потоки до срока. legs — путь у каждого сервера (each): вторая попытка
+        идёт по тем же серверам их путями, предел HEDGE_MAX — у такого пути целиком."""
         if rec.hedge is not None or rec.early is None or rec.early.done():
             return                              # уже была, или запрос больше не ждёт серверы
         if not self._encrypted(servers):
             return
         hedging = self.__dict__.setdefault("hedging", {})
-        if hedging.get(mark, 0) >= HEDGE_MAX:
+        hk = mark if legs is None else legs     # путь: метка или серверы со своими путями
+        if hedging.get(hk, 0) >= HEDGE_MAX:
             self.stats["hedge_full"] = self.stats.get("hedge_full", 0) + 1
             return
-        hedging[mark] = hedging.get(mark, 0) + 1
+        hedging[hk] = hedging.get(hk, 0) + 1
         self.stats["hedges"] = self.stats.get("hedges", 0) + 1
+        seen: dict = {}
 
         async def run():
             try:
-                reply = await self.forward(query, q, mark, tcp, servers)
-            finally:
-                left = hedging.get(mark, 1) - 1
-                if left > 0:
-                    hedging[mark] = left
+                if legs is None:
+                    reply = await self.forward(query, q, mark, tcp, servers)
                 else:
-                    hedging.pop(mark, None)
+                    reply = await self.forward(query, q, mark, tcp, servers, legs=legs, seen=seen)
+            finally:
+                left = hedging.get(hk, 1) - 1
+                if left > 0:
+                    hedging[hk] = left
+                else:
+                    hedging.pop(hk, None)
             if reply is None:
                 return
-            if self._live(rec.path):
-                # путь ответил; решение — в состояние, взятое до ожидания (SIGHUP мог его заменить)
-                self._seen(rec.path, True)
+            # путь ответил; решение — в состояние, взятое до ожидания (SIGHUP мог его заменить). У пути с сервером на
+            # каждого — у тех путей «напрямую», чей сервер ответил
+            if legs is None:
+                if self._live(rec.path):
+                    self._seen(rec.path, True)
+            else:
+                for m, ok in seen.items():
+                    p = (rec.paths or {}).get(m)
+                    if ok and self._live(p):
+                        self._seen(p, True)
             if rec.early.done():
                 return
             if reply[3] & 0xF == RC_SERVFAIL:
@@ -769,13 +816,17 @@ class Proxy:
         return ((getattr(self, "cfg", None) or {}).get("encrypt") or "plain") != "plain"
 
     async def _first(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple, rec: Asking | None,
-                     p: DirectPath | None) -> bytes | None:
+                     p: DirectPath | None, legs: tuple | None = None, seen: dict | None = None,
+                     paths: dict | None = None) -> bytes | None:
         """forward для _lookup; если повтор начал вторую попытку (Ж1, _hedge) — первый ответ из двух. Вторая попытка
-        ничего не задерживает: первая кончилась без ответа — вторая отменяется, дальше как без неё (проверка пути)."""
+        ничего не задерживает: первая кончилась без ответа — вторая отменяется, дальше как без неё (проверка пути).
+        legs, seen, paths — путь у каждого сервера (each): серверы своими путями, seen — ответили ли серверы путей
+        «напрямую» первой попытке, paths — состояния этих путей (для второй попытки)."""
+        kw = {} if legs is None else {"legs": legs, "seen": seen}
         if rec is None or not self._encrypted(servers):
-            return await self.forward(query, q, mark, tcp, servers)
-        rec.early, rec.path = asyncio.get_running_loop().create_future(), p
-        main = asyncio.ensure_future(self.forward(query, q, mark, tcp, servers))
+            return await self.forward(query, q, mark, tcp, servers, **kw)
+        rec.early, rec.path, rec.paths = asyncio.get_running_loop().create_future(), p, paths
+        main = asyncio.ensure_future(self.forward(query, q, mark, tcp, servers, **kw))
         try:
             await asyncio.wait((main, rec.early), return_when=asyncio.FIRST_COMPLETED)
             got = rec.early.result() if rec.early.done() else None      # ответ второй попытки (не SERVFAIL)
@@ -797,21 +848,34 @@ class Proxy:
                 rec.hedge.cancel()
 
     async def _lookup(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple, key: tuple,
-                      rec: Asking | None = None) -> bytes | None:
+                      rec: Asking | None = None, legs: tuple | None = None) -> bytes | None:
         """Ответ на имя для _resolve: общие серверы или свой DNS правила. → ответ сервера (с его ID) или None; ответ с TTL —
         в кэш. rec — запрос, который ждут одинаковые (_resolve): его место и вторая попытка. На пути «напрямую» ответ или
-        его отсутствие идёт в состояние пути (DirectPath): «Серверы DNS не отвечают напрямую» на «Сервере»."""
+        его отсутствие идёт в состояние пути (DirectPath): «Серверы DNS не отвечают напрямую» на «Сервере». legs — путь у
+        каждого сервера (each): в состояние каждого пути «напрямую» — ответили ли его серверы."""
         now = time.monotonic()
-        direct = not servers and self.is_direct(mark)
-        p = self._dp(mark) if direct else None
-        reply = await self._first(query, q, mark, tcp, servers, rec, p)
-        if direct:
-            # p — состояние, взятое до ожидания: SIGHUP с новыми серверами за это время заменил его новым, и решение о
-            # прежних серверах в новое не пишется
-            if reply is not None and not (rec is not None and rec.won and not self._live(p)):
-                self._seen(p, True)
-            else:
-                self._doubt(p, mark, tcp)
+        if legs is not None:
+            # состояния путей «напрямую» среди путей серверов — взятые до ожидания (SIGHUP мог их заменить)
+            paths = {m: self._dp(m) for _, m, _ in legs if self.is_direct(m)}
+            seen: dict = {}
+            reply = await self._first(query, q, mark, tcp, servers, rec, None, legs, seen, paths)
+            for m, p in paths.items():
+                ok = seen.get(m)
+                if ok:                      # сервер этого пути ответил первой попытке
+                    self._seen(p, True)
+                elif ok is False:           # спросили — не ответил ни один сервер этого пути: проверка пути (П31)
+                    self._doubt(p, m, next(t for _, mm, t in legs if mm == m))
+        else:
+            direct = not servers and self.is_direct(mark)
+            p = self._dp(mark) if direct else None
+            reply = await self._first(query, q, mark, tcp, servers, rec, p)
+            if direct:
+                # p — состояние, взятое до ожидания: SIGHUP с новыми серверами за это время заменил его новым, и решение о
+                # прежних серверах в новое не пишется
+                if reply is not None and not (rec is not None and rec.won and not self._live(p)):
+                    self._seen(p, True)
+                else:
+                    self._doubt(p, mark, tcp)
         if reply is None:
             return None
         try:
@@ -859,26 +923,28 @@ class Proxy:
         started, order = time.time(), self._order(mark, ())    # серверы — те, о ком был вопрос (SIGHUP мог их сменить)
 
         async def run():
-            ok = await self._check(mark, tcp, (), order)
+            ok = await self._check(mark, tcp, order)
             if ok and p.fail_at <= p.ok_at:
                 self.stats["checks_ok"] = self.stats.get("checks_ok", 0) + 1     # ложная тревога, которой не стало
             # пока шла проверка, другое имя этого пути получило ответ общих серверов — путь работает
             self._seen(p, ok or p.ok_at >= started)
         p.probe = asyncio.get_running_loop().create_task(run())
 
-    async def _check(self, mark: int, tcp: bool, servers: tuple = (), order: list | None = None) -> bool:
-        """Проверка пути mark (П31): контрольный запрос (check_query) всем серверам сразу — общим из настроек или записям
-        servers (order — их порядок на момент вопроса), каждому своим способом и на своём новом соединении
-        (_CHECKING). Ответил хоть один (SERVFAIL — тоже ответ: сервер на связи) — True; не ответил никто за CHECK_TIMEOUT
-        — False. Запросы проверки не занимают места клиентов (MAX_INFLIGHT) и не ждут их очереди. Ошибка внутри — False:
-        проверка не роняет цикл."""
+    async def _check(self, mark: int, tcp: bool, order: list | None = None) -> bool:
+        """Проверка пути mark (П31): контрольный запрос (check_query) всем общим серверам из настроек сразу (order — их
+        список на момент вопроса), шифрованием из настроек, каждому на своём новом соединении (_CHECKING). Ответил хоть
+        один (SERVFAIL — тоже ответ: сервер на связи) — True; не ответил никто за CHECK_TIMEOUT — False. Запросы проверки
+        не занимают места клиентов (MAX_INFLIGHT) и не ждут их очереди. Ошибка внутри — False: проверка не роняет цикл.
+        У пути с сервером на каждого (each, этап 2.3, часть 2в) путь «напрямую» проверяется так же — всеми серверами: его
+        «не отвечают» — о пути, общем у всех клиентов с этой меткой. Записи своего DNS правила проверка не спрашивает (их
+        проверку и свои потоки HTTP/3 для неё часть 2в убрала: путь у сервера их не понадобился)."""
         query = check_query()
         cq = parse_query(query)
         tasks = []
         tok = _CHECKING.set(True)                        # задачи ниже берут копию контекста — с этой отметкой
         try:
-            tasks = [asyncio.ensure_future(self._ask(query, cq, mark, tcp, servers, s))
-                     for s in (self._order(mark, servers) if order is None else order)]
+            tasks = [asyncio.ensure_future(self._ask(query, cq, mark, tcp, (), s))
+                     for s in (self._order(mark, ()) if order is None else order)]
         finally:
             _CHECKING.reset(tok)
         try:
@@ -895,14 +961,19 @@ class Proxy:
             for t in tasks:
                 t.cancel()
 
-    async def forward(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple = ()) -> bytes | None:
+    async def forward(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple = (),
+                      legs: tuple | None = None, seen: dict | None = None) -> bytes | None:
         """Запрос к серверам по очереди: первый, кто ответил по делу, — ответ. Без servers — общие серверы с
         шифрованием из настроек (cfg encrypt); servers — свой DNS правила: каждый своим способом, как
         вписан (srv). Все, кто ответил, ответили SERVFAIL, — этот ответ (серверы на связи, не разрешилось само имя);
-        None — не ответил никто."""
+        None — не ответил никто. legs — путь у каждого сервера (each, этап 2.3, часть 2в): только эти общие серверы, каждый
+        своим путём (mark, tcp — не нужны); seen — {метка пути «напрямую»: ответил ли хоть один его сервер} у спрошенных."""
         servfail = None
-        for server in self._order(mark, servers):
-            reply = await self._ask(query, q, mark, tcp, servers, server)
+        asks = [(s, mark, tcp) for s in self._order(mark, servers)] if legs is None else legs
+        for server, m, t in asks:
+            reply = await self._ask(query, q, m, t, servers, server)
+            if seen is not None and self.is_direct(m):
+                seen[m] = bool(seen.get(m)) or reply is not None
             if reply is None:
                 continue
             if reply[3] & 0xF == RC_SERVFAIL:
@@ -1076,9 +1147,9 @@ class Proxy:
         return await (pool.once(fn) if _CHECKING.get() or _FRESH.get() else pool.run(fn))
 
     async def _h3(self, msg: bytes, server: str, mark: int) -> bytes:
-        """Запрос DoH по HTTP/3 («h3://…»): QUIC из OpenSSL в своих потоках (dohttp.H3Pool), сокет UDP — с меткой
-        пути, как у остальных запросов. OpenSSL без QUIC — запись не отвечает (спрашивается следующая). Свои потоки и
-        соединение (own) — только у проверки пути; второй попытки (Ж1) у HTTP/3 нет (_ask)."""
+        """Запрос DoH по HTTP/3 («h3://…» — только запись своего DNS правила): QUIC из OpenSSL в своих потоках
+        (dohttp.H3Pool), сокет UDP — с меткой пути, как у остальных запросов. OpenSSL без QUIC — запись не отвечает
+        (спрашивается следующая). Второй попытки (Ж1) у HTTP/3 нет (_ask), проверка пути записи правил не спрашивает."""
         key = (mark, server)
         pool = self.__dict__.setdefault("h3pools", {}).get(key)
         if pool is None:
@@ -1093,7 +1164,7 @@ class Proxy:
                                                      POOL_SIZE, POOL_IDLE, self.cfg.get("ca_file") or None)
             pool.host = name if port == DOH_PORT or self.cfg.get("upstream_port") else f"{name}:{port}"
             pool.path = path
-        return await dohttp.run_h3(pool, msg, pool.host, pool.path, ENC_TIMEOUT, own=_CHECKING.get())
+        return await dohttp.run_h3(pool, msg, pool.host, pool.path, ENC_TIMEOUT)
 
     @staticmethod
     def _sock(kind: int, mark: int) -> socket.socket:

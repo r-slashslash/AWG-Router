@@ -518,8 +518,8 @@ class CheckDetailsTest(unittest.TestCase):
 
 class FreshConnectionTest(unittest.TestCase):
     """Проверка — на своём новом соединении, мимо очереди пула: все соединения пула могут ждать медленные имена (П31).
-    Настоящий _enc и _h3, подменены только пулы. Проверка записей h3:// (servers у _check) до 1.27.0 шла у запасного DNS;
-    он убран (этап 2.3, часть 2), а проверка записей остаётся для пути по каждому серверу DNS (часть 2в, #65)."""
+    Настоящий _enc, подменены только пулы. Проверка записей h3:// (servers у _check) до 1.27.0 шла у запасного DNS;
+    он убран (этап 2.3, часть 2а), а путь у каждого сервера DNS (часть 2в, #65) её не понадобился — убрана с её потоками."""
 
     def _proxy(self, **cfg):
         d = tempfile.mkdtemp()
@@ -562,50 +562,6 @@ class FreshConnectionTest(unittest.TestCase):
             self.assertTrue(ok, mode)
             self.assertEqual(used, ["once"], mode)
 
-    def test_h3_check_goes_past_a_busy_pool(self):
-        from app import dohttp
-        entry = "h3://dns.example/dns-query#77.88.8.8"
-        p = self._proxy()
-
-        class BusyH3:
-            host, path = "dns.example", "/dns-query"
-
-            def query(self, msg, host, path, timeout):     # 8 потоков пула заняты медленными именами
-                time.sleep(LONG)
-
-            def once(self, msg, host, path, timeout):
-                return a_reply(msg, [FB])
-        p.h3pools[(0, entry)] = BusyH3()
-        t0 = time.monotonic()
-        self.assertTrue(run(lambda: p._check(0, False, (entry,))))
-        self.assertLess(time.monotonic() - t0, 0.15)
-        self.assertIsNotNone(dohttp._CHECK_EXEC)
-
-    def test_h3_checks_do_not_wait_for_frozen_threads(self):
-        """Две записи h3: одна замёрзла (её поток занят до срока и после конца проверки), другая живая. Проверки на
-        нескольких путях сразу не ждут друг друга: с 4 потоками часть из них ложно не проходила."""
-        from app import dohttp
-        fb = ("h3://192.0.2.1/dns-query", "h3://192.0.2.2/dns-query")   # адрес в записи — и на «Напрямую — адрес»
-        p = self._proxy(addr_marks=[0x2101, 0x2110])
-
-        def once(self, msg, host, path, timeout):
-            if self.ip == "192.0.2.1":
-                time.sleep(timeout)
-                raise TimeoutError("HTTP/3: timeout")
-            time.sleep(0.02)
-            return a_reply(msg, [FB])
-
-        async def go():
-            return await asyncio.gather(*[p._check(m, False, fb) for m in [0] + list(range(0x2101, 0x2109))])
-        old = dohttp._CHECK_EXEC
-        dohttp._CHECK_EXEC = None                         # потоки проверки — заново, своего размера
-        try:
-            with mock.patch.object(dohttp.H3Pool, "once", once), mock.patch.object(dohttp, "h3_supported", lambda: True):
-                res = run(go)
-        finally:
-            dohttp._CHECK_EXEC = old
-        self.assertEqual(res, [True] * 9)
-
     def test_once_closes_its_connection(self):
         closed = []
 
@@ -627,26 +583,6 @@ class FreshConnectionTest(unittest.TestCase):
             asyncio.run(pool.once(bad))
         self.assertEqual(len(closed), 2)
         self.assertEqual(pool.idle, [])
-
-    def test_h3_once_closes_its_connection(self):
-        from app import dohttp
-        made = []
-
-        class Conn:
-            def __init__(self, *a):
-                self.closed = False
-                made.append(self)
-
-            def query(self, *a):
-                return b"ok"
-
-            def close(self):
-                self.closed = True
-        with mock.patch.object(dohttp, "H3Conn", Conn):
-            pool = dohttp.H3Pool(lambda: None, "127.0.0.1", 443, "dns.test", 2, 50)
-            self.assertEqual(pool.once(b"q", "dns.test", "/dns-query", 1.0), b"ok")
-        self.assertTrue(made[0].closed)
-        self.assertEqual(pool.free, [])
 
     def test_pool_closes_a_connection_cancelled_from_outside(self):
         """Срок ответа в forward отменяет Pool.run: соединение закрывается, а не бросается (проверка исправления П31: на

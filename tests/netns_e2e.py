@@ -112,7 +112,8 @@ g["main"].__globals__["STATS_EVERY"] = 0.3
 asyncio.run(g["main"](sys.argv[2]))
 """
 # #65 (1.27.0): обычный DNS на addr:port — на всё адрес argv[3] (по нему видно, кто ответил); в файл argv[4] пишет,
-# сколько запросов пришло (видно, что мимо выхода не ушло ничего)
+# сколько запросов имён пришло (видно, что мимо выхода не ушло ничего). «. NS» проверки пути (П31: с сервера напрямую, всем
+# серверам, имён клиентов в нём нет) не считается
 DNS_COUNTED = r"""
 import os,socket,sys
 sys.path.insert(0, os.getcwd())
@@ -123,6 +124,9 @@ with open(sys.argv[4], "w") as f:
     f.write("0")
 while True:
     d, a = s.recvfrom(4096)
+    if d[12:13] == b"\0":
+        s.sendto(a_reply(d, []), a)
+        continue
     n += 1
     with open(sys.argv[4] + ".tmp", "w") as f:
         f.write(str(n))
@@ -523,39 +527,54 @@ def dns_path_check():
 
 def dns_block():
     """#65 (1.27.0): у клиента с «По умолчанию — Блокировать» DNS на сервере ищет имена тем путём, которым правила вели бы
-    трафик к серверу DNS (8.8.8.8), — путь считает настоящий Engine.dns_routes, запросы — настоящий dnsproxy.py в amz на
-    настоящих сокетах с меткой пути. Обычный DNS 8.8.8.8 «в интернете» (inet) отвечает 203.0.113.1, за выходом (up1) —
-    203.0.113.2 и считает запросы. Правило «Напрямую» для своей страны (8.8.8.8 в нём нет) — имена с сервера; правило с
-    8.8.8.8 через выход — через выход; временный блок (выход подключается) — отказ, и мимо выхода не уходит ничего."""
+    трафик к серверу DNS, — путь считает настоящий Engine.dns_routes, запросы — настоящий dnsproxy.py в amz на настоящих
+    сокетах с меткой пути. Обычный DNS 8.8.8.8 «в интернете» (inet) отвечает 203.0.113.1, за выходом (up1) — 203.0.113.2;
+    77.88.8.8 (в списке «ru») — 203.0.113.3 и 203.0.113.4; каждый считает запросы. Правило «Напрямую» для своей страны
+    (8.8.8.8 в нём нет) — имена с сервера; правило с 8.8.8.8 через выход — через выход; временный блок (выход подключается)
+    — отказ, и мимо выхода не уходит ничего. Этап 2.3, часть 2в — у каждого сервера свой путь: 77.88.8.8 («Напрямую»)
+    молчит — 8.8.8.8 спрашивается своим путём, через выход (раньше — путём первого, напрямую мимо выхода); сервер, трафик к
+    которому правило блокирует, не спрашивается; временный блок у второго сервера — дальше никого."""
     from tests.test_v127_dns import engine, state      # тот же Engine без __init__ и те же списки, что в юнит-тестах
     d = tempfile.mkdtemp()
     up_port, port = 5353, 5301
-    who = {"203.0.113.1": "direct", "203.0.113.2": "exit"}
+    who = {"203.0.113.1": "direct", "203.0.113.2": "exit", "203.0.113.3": "direct-77", "203.0.113.4": "exit-77"}
+    for ns in ("inet", "up1"):                              # второй сервер DNS «в интернете» и за выходом
+        with NetNS(ns) as ip:
+            ip.addr("add", index=ip.link_lookup(ifname="lo")[0], address="77.88.8.8", prefixlen=32)
+    places = (("inet", "8.8.8.8", "203.0.113.1"), ("up1", "8.8.8.8", "203.0.113.2"),
+              ("inet", "77.88.8.8", "203.0.113.3"), ("up1", "77.88.8.8", "203.0.113.4"))
+    files = [os.path.join(d, f"{ns}-{addr}") for ns, addr, _ in places]
     srvs = [subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", DNS_COUNTED,
-                              "8.8.8.8", str(up_port), ip, os.path.join(d, ns)])
-            for ns, ip in (("inet", "203.0.113.1"), ("up1", "203.0.113.2"))]
+                              addr, str(up_port), ip, f]) for (ns, addr, ip), f in zip(places, files)]
     for _ in range(50):                                     # серверы готовы — их счётчики записаны
-        if all(os.path.exists(os.path.join(d, ns)) for ns in ("inet", "up1")):
+        if all(os.path.exists(f) for f in files):
             break
         time.sleep(0.1)
     proxy_py = os.environ.get("P31_DNSPROXY") or os.path.join(os.path.dirname(__file__), "..", "app", "dnsproxy.py")
     # ip rule и маршрут выхода 1 (в Engine из юнит-тестов выход de — номер 1), правила клиентов — как у «Блокировать»
     panel_apply({"rules": [(["ru"], "direct")], "default": "block"}, {}, dns_to="10.8.1.1")
 
-    def asked(ns):
+    def asked():
         time.sleep(0.3)
-        try:
-            with open(os.path.join(d, ns)) as f:
-                return int(f.read() or 0)
-        except (OSError, ValueError):
-            return -1
+        out = []
+        for f in files:
+            try:
+                with open(f) as h:
+                    out.append(int(h.read() or 0))
+            except (OSError, ValueError):
+                out.append(-1)
+        return out
 
-    def run(st, e, names):
+    def run(st, e, names, silent77=False):
         default, routes = e.dns_routes(st)
         conf = os.path.join(d, "dns.json")
         with open(conf, "w") as f:
-            json.dump({"listen": "10.8.1.1", "port": port, "clients": "10.8.1.0/24", "upstreams": ["8.8.8.8"],
-                       "encrypt": "plain", "default": default, "routes": routes, "upstream_port": up_port}, f)
+            json.dump({"listen": "10.8.1.1", "port": port, "clients": "10.8.1.0/24",
+                       "upstreams": list(st["settings"]["client_dns"]), "encrypt": "plain", "default": default,
+                       "routes": routes, "upstream_port": up_port}, f)
+        if silent77:                                        # 77.88.8.8 «в интернете» не отвечает (за выходом — да)
+            nft("inet", f"table inet p2c {{\n chain i {{\n  type filter hook input priority 0;\n"
+                        f"  ip daddr 77.88.8.8 udp dport {up_port} drop\n }}\n}}\n")
         p = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", sys.executable, "-I", proxy_py, conf],
                              stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         try:
@@ -564,31 +583,48 @@ def dns_block():
                       ).returncode == 0:
                     break
                 time.sleep(0.1)
-            before = asked("inet"), asked("up1")
+            before = asked()
             got = json.loads(sh("amz", sys.executable, "-c", DNS_WHO, str(port), ",".join(names), json.dumps(who),
                                 timeout=120).stdout)
-            return default, got, (asked("inet") - before[0], asked("up1") - before[1])
+            return default, got, tuple(a - b for a, b in zip(asked(), before))
         finally:
             p.terminate()
             p.wait(10)
+            if silent77:
+                sh("inet", "nft", "delete", "table", "inet", "p2c")
 
     results = []
+    ru_g = [{"lists": ["ru"], "outbound": "direct"}, {"lists": ["g"], "outbound": "up:de"}]
     try:
+        # запросов: (8.8.8.8 в интернете, 8.8.8.8 за выходом, 77.88.8.8 в интернете, 77.88.8.8 за выходом)
         cases = (
             ("«Блокировать», правило «Напрямую» для своей страны", state(rules=[{"lists": ["ru"], "outbound": "direct"}],
-             servers=("8.8.8.8",)), engine(), "direct", (2, 0)),
+             servers=("8.8.8.8",)), engine(), "direct", (2, 0, 0, 0), False),
             ("«Блокировать», 8.8.8.8 — правилом через выход", state(rules=[{"lists": ["g"], "outbound": "up:de"}],
-             servers=("8.8.8.8",)), engine(), "exit", (0, 2)),
+             servers=("8.8.8.8",)), engine(), "exit", (0, 2, 0, 0), False),
             ("временный блок: выход «По умолчанию» подключается", state(default="up:de", servers=("8.8.8.8",)),
-             engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0)),
+             engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0, 0, 0), False),
             ("временный блок: выход правила к 8.8.8.8 подключается",
              state(rules=[{"lists": ["g"], "outbound": "up:de"}], servers=("8.8.8.8",)),
-             engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0)))
-        for label, st, e, want, counts in cases:
-            default, got, n = run(st, e, ["a65.example", "b65.example"])
-            print(f"    {label:60} путь {default} → {got}, запросов: в интернет {n[0]}, за выходом {n[1]}")
+             engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0, 0, 0), False),
+            ("2в: 77.88.8.8 напрямую отвечает — 8.8.8.8 не спрашивается", state(rules=ru_g,
+             servers=("77.88.8.8", "8.8.8.8")), engine(), "direct-77", (0, 0, 2, 0), False),
+            ("2в: 77.88.8.8 напрямую молчит — 8.8.8.8 своим путём, через выход", state(rules=ru_g,
+             servers=("77.88.8.8", "8.8.8.8")), engine(), "exit", (0, 2, 0, 0), True),
+            ("2в: 8.8.8.8 первым — через выход, 77.88.8.8 не нужен", state(rules=ru_g,
+             servers=("8.8.8.8", "77.88.8.8")), engine(), "exit", (0, 2, 0, 0), False),
+            ("2в: 8.8.8.8 — правило «Блокировать»: не спрашивается", state(
+             rules=[{"lists": ["g"], "outbound": "block"}, {"lists": ["ru"], "outbound": "direct"}],
+             servers=("8.8.8.8", "77.88.8.8")), engine(), "direct-77", (0, 0, 2, 0), False),
+            ("2в: 77.88.8.8 молчит, выход к 8.8.8.8 подключается — дальше никого", state(rules=ru_g,
+             servers=("77.88.8.8", "8.8.8.8")), engine(healthy=(), connecting=("de",)), "rc2", (0, 0, 0, 0), True),
+            ("2в: выход к первому 8.8.8.8 подключается — отказ, 77.88.8.8 не спрашивается", state(rules=ru_g,
+             servers=("8.8.8.8", "77.88.8.8")), engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0, 0, 0), False))
+        for label, st, e, want, counts, silent in cases:
+            default, got, n = run(st, e, ["a65.example", "b65.example"], silent)
+            print(f"    {label:60} путь {default} → {got}, запросов: {n}")
             results += [check(f"#65, {label}: {want}", got == [want, want]),
-                        check(f"#65, {label}: запросов в интернет {counts[0]}, за выходом {counts[1]}", n == counts)]
+                        check(f"#65, {label}: запросов {counts}", n == counts)]
     finally:
         for s in srvs:
             s.kill()

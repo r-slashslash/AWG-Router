@@ -216,12 +216,16 @@ protocol's port in the router), and `c_forward` refuses its clients DoT and DoQ 
 phone with "Private DNS: automatic" falls back to plain DNS. Both are in the rules before the panel too, so while the
 panel restarts names don't resolve rather than go another way. Clients of a protocol without DNS on the server get
 neither. DoH (port 443) can't be told from other HTTPS and goes the client's way.
-DNS on the server (`dnsproxy.py`) resolves names from domain rules through the rule's exit; all web traffic of the
-clients with domain rules goes to the handler.
+DNS on the server (`dnsproxy.py`) asks the DNS servers the way the client's traffic goes — through its Default exit —
+and resolves names from domain rules through the rule's exit; all web traffic of the clients with domain rules goes to
+the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
+rules would take traffic to it (`Engine.dns_block_path`: `"each"` in the path, `dnsproxy.legs_of`), servers those rules
+block aren't asked, and a server whose exit is connecting or down ends the list (a refusal, never the next server
+another way); the cache and the joining of equal queries are per set of such paths.
 On a Direct path, a name the shared servers didn't answer starts a check of the path in the background (`. NS` to every
 server at once on a fresh connection, `CHECK_TIMEOUT`; one per path however many names wait): one slow name or one lost
 packet passes it, a real block (DoH/DoT is often cut in Russia, China and Iran) fails it, and **Server** shows "The DNS
-servers don't answer directly" with what to put first in the "DNS" field (`dns_view`, `direct_down`). Names keep going
+servers don't answer directly" (`dns_view`, `direct_down`; what to put first in the "DNS" field is in the READMEs). Names keep going
 to the shared servers, and the first one they answer removes the line; after a failed check the next names without an
 answer only extend it, without a new check, for `DIRECT_RETRY`. Paths through an exit have no such state.
 Until 1.27.0 there were two more settings here (removed, owner's decision 2026-12-05): the **DNS filter** (the `dom4`

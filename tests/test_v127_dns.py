@@ -19,8 +19,8 @@ from app.engine import Engine  # noqa: E402
 
 # сети списков по адресам; yt — список доменов: правила по доменам к адресу сервера DNS отношения не имеют, даже если бы
 # поддельный Matcher нашёл в нём адрес (так тест видит, что такие правила пропускаются, а не просто не совпали)
-NETS = {"ru": ["77.88.8.0/24", "5.255.255.0/24"], "cf": ["1.1.1.0/24"], "g": ["8.8.8.0/24"], "q": ["9.9.9.0/24"],
-        "yt": ["1.1.1.0/24"]}
+NETS = {"ru": ["77.88.8.0/24", "5.255.255.0/24"], "cf": ["1.1.1.0/24", "1.0.0.0/24"], "g": ["8.8.8.0/24"],
+        "q": ["9.9.9.0/24"], "yt": ["1.1.1.0/24"]}
 DIRECT = {"mark": 0, "tcp": False}
 PK, IP = "a" * 43 + "=", "10.8.1.5"
 
@@ -73,6 +73,11 @@ def mark(n):
     return {"mark": nftgen.mark_for(n), "tcp": False}
 
 
+def each(*legs):
+    """Путь у каждого сервера (этап 2.3, часть 2в): legs — (сервер, путь); путь клиента — путь первого и "each"."""
+    return {**legs[0][1], "each": [[ip, p["mark"], p["tcp"]] for ip, p in legs]}
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         p = mock.patch.object(config, "DRY_RUN", False)    # в демо любой выход «запущен»
@@ -105,15 +110,16 @@ class BlockDefaultTest(Base):
         self.assertEqual(self.routes(st)[0], {"mark": nftgen.mark_for(3), "tcp": True})
 
     def test_block_rule_then_next_server(self):
-        # первый сервер — правило «Блокировать», второй — через выход: путь второго
+        # первый сервер — правило «Блокировать», второй — через выход: спрашивается только второй, путём своего правила
+        # (до части 2в этапа 2.3 тем же путём спрашивался и первый)
         st = state(rules=[{"lists": ["cf"], "outbound": "block"}, {"lists": ["g"], "outbound": "up:nl"}],
                    servers=("1.1.1.1", "8.8.8.8"))
-        self.assertEqual(self.routes(st)[0], mark(2))
+        self.assertEqual(self.routes(st)[0], each(("8.8.8.8", mark(2))))
 
     def test_first_server_with_a_path_wins(self):
-        # первый сервер без правила (блок), второй — через выход: путь второго, не «Напрямую»
+        # первый сервер без правила (блок), второй — через выход: путь второго, не «Напрямую»; первый не спрашивается
         st = state(rules=[{"lists": ["g"], "outbound": "up:de"}], servers=("1.1.1.1", "8.8.8.8"))
-        self.assertEqual(self.routes(st)[0], mark(1))
+        self.assertEqual(self.routes(st)[0], each(("8.8.8.8", mark(1))))
 
     def test_all_servers_blocked_direct(self):
         st = state(rules=[{"lists": ["cf"], "outbound": "block"}])
@@ -126,13 +132,14 @@ class BlockDefaultTest(Base):
 
     def test_private_server_direct(self):
         # сервер DNS в частной сети — с сервера при любых правилах, как трафик клиента туда (LOCAL_NETS)
+        # (часть 2в: только он — с сервера, следующий — путём своего правила)
         st = state(rules=[{"lists": ["cf"], "outbound": "up:de"}], servers=("10.0.0.53", "1.1.1.1"))
-        self.assertEqual(self.routes(st)[0], DIRECT)
+        self.assertEqual(self.routes(st)[0], each(("10.0.0.53", DIRECT), ("1.1.1.1", mark(1))))
 
     def test_cloud_address_skipped(self):
-        # служебный адрес облака клиентам закрыт всегда — как блок, следующий сервер
+        # служебный адрес облака клиентам закрыт всегда — как блок: не спрашивается ни одним путём, следующий сервер
         st = state(rules=[{"lists": ["cf"], "outbound": "up:de"}], servers=("169.254.169.254", "1.1.1.1"))
-        self.assertEqual(self.routes(st)[0], mark(1))
+        self.assertEqual(self.routes(st)[0], each(("1.1.1.1", mark(1))))
 
     def test_direct_from_main_address(self):
         # «Напрямую» — с основного исходящего адреса, как трафик «Напрямую»
@@ -247,6 +254,120 @@ class RouteCheckTest(Base):
         with mock.patch.object(Engine, "dns_via_mark") as via, self.assertRaises(system.SysError):
             e.resolve_name(None, "example.com")
         via.assert_not_called()
+
+
+class PerServerTest(Base):
+    """Путь у каждого сервера DNS (дорогой вариант #65, этап 2.3, часть 2в): каждый сервер — путём, которым правила вели бы
+    к нему трафик клиента; серверы, трафик к которым правила блокируют, не спрашиваются; временный блок — отказ дальше."""
+
+    RU_G = [{"lists": ["ru"], "outbound": "direct"}, {"lists": ["g"], "outbound": "up:de"}]
+
+    def test_two_servers_two_paths(self):
+        # Россия — «Напрямую», 8.8.8.8 — через выход: каждый своим (раньше оба — путём первого)
+        st = state(rules=self.RU_G, servers=("77.88.8.8", "8.8.8.8"))
+        self.assertEqual(self.routes(st)[0], each(("77.88.8.8", DIRECT), ("8.8.8.8", mark(1))))
+
+    def test_order_kept(self):
+        # порядок — как в «Серверах DNS»: 8.8.8.8 первым — через выход, 77.88.8.8 после него — напрямую (раньше — через выход)
+        st = state(rules=self.RU_G, servers=("8.8.8.8", "77.88.8.8"))
+        self.assertEqual(self.routes(st)[0], each(("8.8.8.8", mark(1)), ("77.88.8.8", DIRECT)))
+
+    def test_socks_leg_over_tcp(self):
+        st = state(rules=[{"lists": ["ru"], "outbound": "direct"}, {"lists": ["g"], "outbound": "up:sx"}],
+                   servers=("77.88.8.8", "8.8.8.8"))
+        self.assertEqual(self.routes(st)[0], each(("77.88.8.8", DIRECT),
+                                                  ("8.8.8.8", {"mark": nftgen.mark_for(3), "tcp": True})))
+
+    def test_temporary_block_ends_the_list(self):
+        # 8.8.8.8 — через выход, который подключается: после 77.88.8.8 дальше никого (9.9.9.9 — не спрашивается)
+        st = state(rules=[*self.RU_G, {"lists": ["q"], "outbound": "up:nl"}],
+                   servers=("77.88.8.8", "8.8.8.8", "9.9.9.9"))
+        got = self.routes(st, engine(healthy=("nl", "sx"), connecting=("de",)))[0]
+        self.assertEqual(got, each(("77.88.8.8", DIRECT)))
+
+    def test_temporary_block_first_refuses(self):
+        st = state(rules=self.RU_G, servers=("8.8.8.8", "77.88.8.8"))
+        self.assertIsNone(self.routes(st, engine(healthy=("nl", "sx"), connecting=("de",)))[0])
+
+    def test_blocked_servers_not_asked(self):
+        # 1.1.1.1 без правила — «По умолчанию» блок: его нет в списке, хотя он первый
+        st = state(rules=self.RU_G, servers=("1.1.1.1", "77.88.8.8", "8.8.8.8"))
+        self.assertEqual(self.routes(st)[0], each(("77.88.8.8", DIRECT), ("8.8.8.8", mark(1))))
+
+    def test_same_path_for_all_is_one_path(self):
+        # все серверы одним путём — просто путь, как у остальных клиентов (тот же ключ кэша в dnsproxy.py)
+        st = state(rules=[{"lists": ["ru", "g"], "outbound": "up:nl"}], servers=("77.88.8.8", "8.8.8.8"))
+        self.assertEqual(self.routes(st)[0], mark(2))
+
+    def test_all_blocked_direct_for_all(self):
+        # все в блоке — все «Напрямую» (#65, как было): один путь, без each
+        st = state(rules=[{"lists": ["q"], "outbound": "up:de"}], servers=("77.88.8.8", "8.8.8.8"))
+        self.assertEqual(self.routes(st)[0], DIRECT)
+
+    def test_address_direct_leg(self):
+        # «Напрямую — адрес» у правила к серверу: метка адреса у этого сервера
+        st = state(rules=[{"lists": ["ru"], "outbound": "direct@198.51.100.7"}, {"lists": ["g"], "outbound": "up:de"}],
+                   servers=("77.88.8.8", "8.8.8.8"), settings={"out_hosts": ["198.51.100.7"]})
+        e = engine()
+        e._addr_live = {3: {"ip": "198.51.100.7"}}
+        e.addr_state = lambda ip: "ok"
+        self.assertEqual(self.routes(st, e)[0], each(("77.88.8.8", {"mark": nftgen.addr_mark(3), "tcp": False}),
+                                                     ("8.8.8.8", mark(1))))
+
+    def test_exit_default_ignores_rules(self):
+        # клиент с выходом «По умолчанию» — все серверы его выходом, правила по адресам к серверам DNS ни при чём: имена и
+        # ответы CDN — из страны выхода (README, «правила по адресам на DNS не влияют»)
+        st = state(default="up:de", rules=self.RU_G, servers=("77.88.8.8", "8.8.8.8"))
+        self.assertEqual(self.routes(st)[0], mark(1))
+
+    def test_per_client(self):
+        # свои правила клиента — свои пути у его серверов
+        st = state(default="up:de", clients={PK: {"outbound": "block", "rules_mode": "custom", "rules": [
+            {"id": "c1", "lists": ["ru"], "outbound": "direct", "enabled": True},
+            {"id": "c2", "lists": ["g"], "outbound": "up:nl", "enabled": True}]}}, servers=("8.8.8.8", "77.88.8.8"))
+        default, routes = self.routes(st, engine(clients=[(PK, IP)]))
+        self.assertEqual(default, mark(1))
+        self.assertEqual(routes, {IP: each(("8.8.8.8", mark(2)), ("77.88.8.8", DIRECT))})
+
+    def test_json(self):
+        # путь уходит в dns.json программы — только JSON
+        import json
+        st = state(rules=self.RU_G, servers=("77.88.8.8", "8.8.8.8"))
+        r = self.routes(st)[0]
+        self.assertEqual(json.loads(json.dumps(r)), r)
+
+
+class RouteCheckPerServerTest(RouteCheckTest):
+    """«Проверка маршрута» — тем же путём, что DNS на сервере: путь первого сервера, не дал адреса — путь следующего."""
+
+    def test_next_path_when_first_gives_nothing(self):
+        st = state(rules=PerServerTest.RU_G, servers=("8.8.8.8", "77.88.8.8"))
+        e = engine()
+        e.store = mock.Mock(snapshot=lambda: st)
+        e.target = mock.Mock(exists=True, pid=7)
+        marks = []
+
+        def via(t, m, host):
+            marks.append(m)
+            return [] if m else ["203.0.113.9"]
+        with mock.patch.object(Engine, "dns_via_mark", side_effect=via):
+            got = e.resolve_name(None, "example.com")
+        self.assertEqual(got, ("203.0.113.9", "direct"))
+        self.assertEqual(marks, [nftgen.mark_for(1), 0])
+
+    def test_first_path_answers(self):
+        got, m = self.check(state(rules=PerServerTest.RU_G, servers=("8.8.8.8", "77.88.8.8")), engine())
+        self.assertEqual((got, m), (("203.0.113.9", "up:de"), nftgen.mark_for(1)))
+
+    def test_temporary_block_stops(self):
+        # 8.8.8.8 — через подключающийся выход: дальше путей нет, отказ — резолвер панели (вызывающий)
+        from app import system
+        e = engine(healthy=("nl", "sx"), connecting=("de",))
+        e.store = mock.Mock(snapshot=lambda: state(rules=PerServerTest.RU_G, servers=("77.88.8.8", "8.8.8.8")))
+        e.target = mock.Mock(exists=True, pid=7)
+        with mock.patch.object(Engine, "dns_via_mark", return_value=[]) as via, self.assertRaises(system.SysError):
+            e.resolve_name(None, "example.com")
+        self.assertEqual([c[0][1] for c in via.call_args_list], [0])
 
 
 class MatcherForgetTest(unittest.TestCase):

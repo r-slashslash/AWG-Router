@@ -82,13 +82,14 @@ come later. Most important first.
   closed to clients as before.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
-  everything else blocked) did not open by name. Now its names go the way its address rules would take traffic to the
-  DNS servers themselves (the **DNS servers** field, in order): through the exit, Direct or Direct from an address of
-  the first server that a rule leads anywhere but Block; when every server is blocked (no rule, or a Block rule) —
-  Direct from the server, from the main outgoing address. A temporary block stays a refusal, as before: Default's
-  exit connecting or down with the fallback Block, Default balancing with every exit down, a server's rule whose exit
-  is connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names
-  never leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the
+  everything else blocked) did not open by name. Now each server of the **DNS servers** field, in order, is asked the
+  way the client's address rules would take traffic to that server itself: through an exit, Direct or Direct from an
+  address — `77.88.8.8` Direct and `8.8.8.8` through an exit, each its own way. A server the rules block (no rule, or a
+  Block rule) is not asked; when every server is blocked — all of them Direct from the server, from the main outgoing
+  address. A temporary block stays a refusal, as before, and the servers after it aren't asked: Default's exit
+  connecting or down with the fallback Block, Default balancing with every exit down, a server's rule whose exit is
+  connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names never
+  leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the
   DNS servers (a server is asked by its address).
 - **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
   panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such

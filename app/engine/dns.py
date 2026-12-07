@@ -156,7 +156,8 @@ class DnsMixin:
         верно mine(IP) (клиенты программы протокола).
         Путь — {"mark", "tcp"} (метка выхода; через SOCKS5 — по TCP) или None — блок. Выход,
         которого сейчас нет среди запущенных, — тоже блок: метка без правила ip rule ушла бы
-        напрямую."""
+        напрямую. У «Блокировать» с серверами на разных путях — ещё "each": свой путь у каждого сервера (dns_block_path,
+        этап 2.3, часть 2в)."""
         gp, cps = self._policies(st)
         route = self._dns_route_fn(st)
         servers = client_dns(protos.section(st, proto))
@@ -190,18 +191,37 @@ class DnsMixin:
 
     def dns_block_path(self, st: dict, pol: dict, pk: str | None, route, servers) -> tuple[dict | None, object]:
         """Клиент с «По умолчанию — Блокировать» (#65): путь, которым его правила по адресам вели бы трафик к серверам
-        DNS (servers — по порядку, как их спрашивает dnsproxy.py: следующий — только если не ответил предыдущий).
-        Берётся первый сервер, к которому правила ведут не в блок: правило по адресам с ним — выход этого правила (как у
-        трафика: балансировка, лимит, «Напрямую — адрес»); выход правила сейчас не работает — отказ (временный блок, как
-        у «По умолчанию»), а не следующий сервер — тот мог бы увести имена мимо выхода. Правила по доменам не смотрятся:
-        сервер DNS спрашивается по адресу, имени нет. Частные сети (nftgen.LOCAL_NETS) — напрямую с сервера, как трафик
-        клиента туда; служебные адреса облака клиентам закрыты — как блок. Все серверы — в блок (правила «Блокировать»
-        или ни одного правила) — «Напрямую», с самого сервера (основной исходящий адрес; не работает — отказ).
-        Все серверы — одним путём: у dnsproxy.py путь — у клиента, а не у сервера."""
+        DNS (servers — по порядку, как их спрашивает dnsproxy.py: следующий — только если не ответил предыдущий). У
+        каждого сервера — свой путь (дорогой вариант #65, этап 2.3, часть 2в; dns_block_legs): путь — {"mark", "tcp"}
+        первого сервера и "each": [[сервер, метка, tcp], …] — серверы, которые спрашивать, каждый своим путём. Все
+        спрашиваемые серверы одним путём (все через одно правило, все «Напрямую», когда все в блоке) — просто этот путь,
+        как у всех клиентов. Первый же сервер с временным блоком — отказ (None), как раньше.
+        → (путь | None, выход первого сервера после resolve)."""
+        legs = self.dns_block_legs(st, pol, pk, route, servers)
+        ip0, p0, e0 = legs[0]
+        if ip0 is None or p0 is None:
+            return p0, e0               # все в блоке — «Напрямую» у всех; или временный блок у первого — отказ
+        if [ip for ip, _, _ in legs] == list(servers) and all(p == p0 for _, p, _ in legs):
+            return p0, e0               # все серверы — одним путём: как у остальных клиентов (тот же ключ кэша)
+        return {**p0, "each": [[ip, int(p["mark"]), bool(p["tcp"])] for ip, p, _ in legs]}, e0
+
+    def dns_block_legs(self, st: dict, pol: dict, pk: str | None, route, servers) -> list[tuple]:
+        """Пути к серверам DNS клиента с «По умолчанию — Блокировать» (#65): [(сервер, путь, выход после resolve)] по
+        порядку servers — только тех, к которым правила по адресам ведут не в блок; у каждого — путь его правила (как у
+        трафика: выход, балансировка, лимит, «Напрямую», «Напрямую — адрес»). Правило «Блокировать» или ни одного правила
+        («По умолчанию» — блок) — сервер не спрашивается: трафик к нему правила не пускают. Частные сети
+        (nftgen.LOCAL_NETS) — напрямую с сервера, как трафик клиента туда; служебные адреса облака клиентам закрыты — как
+        блок. Правила по доменам не смотрятся: сервер DNS спрашивается по адресу, имени нет.
+        **Временный блок** у сервера (выход правила подключается, лежит с резервом «Блокировать», лимит с «Блокировать») —
+        список кончается перед ним: дальше серверы не спрашиваются (отказ, а не следующий сервер — тот увёл бы имена мимо
+        выхода, решение владельца 2026-12-04 08:41, «в силе у каждого пути»); у первого же сервера — [(сервер, None,
+        выход)]: отказ во всём. Все серверы в блоке — [(None, путь «Напрямую», выход)]: все серверы с самого сервера
+        (основной исходящий адрес; не работает — путь None, отказ)."""
         dl = self.domain_lists(st)
         own = pol.get("own", False)
         link = ipaddress.IPv4Network(nftgen.LINK_LOCAL)
         local = [ipaddress.IPv4Network(n) for n in nftgen.LOCAL_NETS]
+        legs = []
         for ip in servers:
             try:
                 a = ipaddress.IPv4Address(ip)
@@ -210,7 +230,8 @@ class DnsMixin:
             if a in link or ip in nftgen.CLOUD_ADDRS:
                 continue                # клиентам закрыты всегда (c_forward)
             if any(a in n for n in local):
-                return {"mark": 0, "tcp": False}, "direct"      # частная сеть: с сервера при любых правилах
+                legs.append((ip, {"mark": 0, "tcp": False}, "direct"))      # частная сеть: с сервера при любых правилах
+                continue
             hit = None
             for r in pol["rules"]:
                 if not any(lid in dl for lid in r["lists"]) and any(self.matcher.contains(lid, ip) for lid in r["lists"]):
@@ -220,9 +241,32 @@ class DnsMixin:
                 continue                # ни одно правило («По умолчанию» — блок) или правило «Блокировать»
             out, _ = self.rule_out(st, hit, pk, own)
             eff = self.resolve(out, st)
-            return route(eff), eff      # выход правила подключается, лежит, лимит — блок: отказ
+            path = route(eff)
+            if path is None:            # выход правила подключается, лежит, лимит — временный блок
+                return legs or [(ip, None, eff)]
+            legs.append((ip, path, eff))
+        if legs:
+            return legs
         eff = self.resolve("direct", st)
-        return route(eff), eff
+        return [(None, route(eff), eff)]
+
+    def dns_paths(self, st: dict, pk: str | None, eff, route, servers) -> list[tuple]:
+        """Пути запросов DNS клиента по порядку серверов — для «Проверки маршрута» (resolve_name): [(путь, выход после
+        resolve)] без повторов; [] — отказ. У клиента с выходом — один путь (dns_path); у «По умолчанию — Блокировать» —
+        пути его серверов (dns_block_legs), как их спрашивает dnsproxy.py: следующий — если не ответил предыдущий."""
+        r = route(eff)
+        if r is not None:
+            return [(r, eff)]
+        pol = self.policy_for(st, pk)
+        if pol["default"] != "block" or pol.get("balanced"):
+            return []
+        out = []
+        for _, path, e in self.dns_block_legs(st, pol, pk, route, servers):
+            if path is None:
+                break
+            if all(path != p for p, _ in out):
+                out.append((path, e))
+        return out
 
     def _dns_route_fn(self, st: dict):
         """Выход после resolve → путь запроса DNS: {"mark", "tcp"} или None (блок; выход не запущен —

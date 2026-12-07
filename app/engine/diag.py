@@ -59,7 +59,8 @@ class DiagMixin:
         по умолчанию (запрос к 1.1.1.1 / 8.8.8.8 с меткой выхода), а не резолвером хоста. Местный DNS в РФ,
         КНР и Иране подменяет ответы для закрытых сайтов, и проверка показывала бы путь к чужому адресу.
         Путь — тот же, что у DNS на сервере (dns_path): у «По умолчанию — Блокировать» — как правила вели бы трафик к
-        серверам DNS (#65).
+        серверам DNS (#65), у каждого сервера свой (этап 2.3, часть 2в): пути — по порядку серверов, следующий — если
+        предыдущий не дал адреса (dns_paths), как dnsproxy.py спрашивает следующий сервер.
         → (IPv4, выход: "direct" | "up:<id>"). Блок или нет сервера — исключение (вызывающий берёт резолвер хоста)."""
         st = self.store.snapshot()
         t = self.target
@@ -69,19 +70,18 @@ class DiagMixin:
         # серверы DNS — протокола клиента (у каждого свои, Р2): их спрашивает его DNS на сервере (этап 2.3, часть 2б)
         proto = next((c.get("proto") or "awg" for c in getattr(self, "clients", None) or ()
                       if pk and c.get("public_key") == pk), "awg")
-        path, eff = self.dns_path(st, pk, eff, self._dns_route_fn(st), client_dns(protos.section(st, proto)))
-        if path is None:
-            raise system.SysError(Msg("tr.no_dns_path"))
-        mark, via = int(path["mark"]), "direct"
-        if isinstance(eff, nftgen.Addr):
-            via = str(eff)                                      # «Напрямую — адрес» (1.25.0)
-        elif isinstance(eff, int):
-            u = next((x for x in st["upstreams"] if x["num"] == eff), None)
-            via = "up:" + u["id"] if u else "direct"
-        ips = self.dns_via_mark(t, mark, host)
-        if not ips:
-            raise system.SysError(Msg("tr.no_dns_path"))
-        return ips[0], via
+        paths = self.dns_paths(st, pk, eff, self._dns_route_fn(st), client_dns(protos.section(st, proto)))
+        for path, e in paths:
+            via = "direct"
+            if isinstance(e, nftgen.Addr):
+                via = str(e)                                    # «Напрямую — адрес» (1.25.0)
+            elif isinstance(e, int):
+                u = next((x for x in st["upstreams"] if x["num"] == e), None)
+                via = "up:" + u["id"] if u else "direct"
+            ips = self.dns_via_mark(t, int(path["mark"]), host)
+            if ips:
+                return ips[0], via
+        raise system.SysError(Msg("tr.no_dns_path"))
 
     @staticmethod
     def dns_via_mark(t, mark: int, host: str) -> list[str]:
