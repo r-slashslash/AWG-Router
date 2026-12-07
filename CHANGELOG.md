@@ -56,8 +56,14 @@ come later. Most important first.
   and clients stay), and so does a switch back to container mode with `awg-router reconfigure` — the panel makes its
   container from the same keys, so client configs keep working. The server is on from the start and costs about 2 MB of
   memory. For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the settings and the
-  windows in the panel come with the next stages, and until then its clients have no speed limits in host mode and use
-  the AmneziaWG server's DNS settings.
+  windows in the panel come with the next stages, and until then its clients have no speed limits in host mode. Its DNS
+  is its own: its DNS servers, DNS on the server and its encryption (for now through the API, `PUT /api/server` with
+  `"wg": {"client_dns": …, "panel_dns": …}`) — each server with DNS on the server has its own copy of it (in container
+  mode in the router, on a port of its own), and one server's DNS going down or being switched off doesn't touch the
+  other's clients. A client config names its own server's address in the VPN. Only clients of a server with DNS on the
+  server have their plain DNS caught and DoT (port 853) closed, and only for them does a domain rule's own DNS work —
+  the rule window says which server's clients it doesn't work for. **Apply for …** turns DNS on the server on for both
+  servers.
 - **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
   the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
   between two of your devices): off on a new install, on after an update — as before. In container mode the router

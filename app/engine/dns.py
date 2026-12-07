@@ -18,11 +18,34 @@ DNSPROXY = os.path.join(APP_DIR, "dnsproxy.py")
 DNS_CONF = os.path.join(RUN_DIR, "dns.json")
 DNS_STATS = os.path.join(RUN_DIR, "dns-stats.json")
 DNS_LOG = "dnsproxy.log"
-# DNS на сервере — программа на протокол (этап 2.3, часть 1в; устройство С11): в режиме хоста у каждого включённого
-# сервера своя, на его адресе в туннеле; в режиме контейнера пока одна на всех (в маршрутизаторе — часть 2). Первая
-# (AmneziaWG; в режиме контейнера — общая) — с прежними именами файлов, у остальных — с именем протокола: dns-wg.json,
-# dns-stats-wg.json, dnsproxy-wg.log
+# DNS на сервере — программа на протокол (устройство С11: «упала одна — у другого протокола имена работают»; режим хоста —
+# этап 2.3, часть 1в, режим контейнера — часть 2б): у каждого включённого сервера, у которого включён его «DNS на сервере»,
+# своя, со своими серверами DNS и шифрованием (Р2). Первая (AmneziaWG) — с прежними именами файлов, у остальных — с именем
+# протокола: dns-wg.json, dns-stats-wg.json, dnsproxy-wg.log
 FIRST = "awg"
+# порт программы протокола в маршрутизаторе (режим контейнера, часть 2б): все слушают адрес маршрутизатора в связи, у каждой
+# свой порт — у AmneziaWG прежний 53, у остальных DNS_PORT_EXTRA + номер протокола в protos.PROTOS (WireGuard — 10053, вход
+# SOCKS5 этапа 2.4 — 10054); страж входа ведёт порт 53 своих клиентов к порту своего протокола. Режим хоста — 53 у всех:
+# у каждой программы свой адрес (сервер протокола в туннеле)
+DNS_PORT_EXTRA = 10052
+
+
+def dns_port(proto: str, router: bool) -> int:
+    """Порт DNS на сервере протокола: в маршрутизаторе — свой у каждого (DNS_PORT_EXTRA), иначе 53."""
+    if not router or proto == FIRST or proto not in protos.PROTOS:
+        return DNS_PORT
+    return DNS_PORT_EXTRA + protos.PROTOS.index(proto)
+
+
+def pdns_on(st: dict, proto: str) -> bool:
+    """«DNS на сервере» протокола включён (Р2: у каждого свой; у AmneziaWG — settings.panel_dns, у остальных —
+    settings.<протокол>.panel_dns)."""
+    return bool(protos.get(st, proto, "panel_dns"))
+
+
+def pdns_any(st: dict) -> bool:
+    """Хоть у одного протокола включён «DNS на сервере»."""
+    return any(pdns_on(st, p) for p in protos.PROTOS)
 
 
 def inst_path(path: str, name: str) -> str:
@@ -67,51 +90,82 @@ class DnsMixin:
     def dns_state(self, v) -> None:
         self.__dict__["_dns_states"] = {} if v is None else {FIRST: v}
 
-    def dns_plan(self, t: system.Target) -> list[dict]:
-        """Программы DNS на сервере этого прохода: [{"name", "protos", "listen", "net", "nets"}]. Режим хоста — по
-        протоколу на каждый адрес listen_addrs (выключенного протокола нет: его программа остановлена, остальные не
-        тронуты); иначе — одна на всех (маршрутизатор: подсети всех входов)."""
+    def dns_plan(self, t: system.Target, st: dict | None = None) -> list[dict]:
+        """Программы DNS на сервере этого прохода: [{"name", "protos", "listen", "port", "addr", "net", "nets"}] — только
+        протоколов, у которых «DNS на сервере» включён (st; None — у всех: где программы были бы). Программа отвечает
+        только клиентам своего протокола; выключенного протокола нет — его программа остановлена, остальные не тронуты.
+        Режим хоста (часть 1в) — на адресе сервера протокола в туннеле (listen_addrs), порт 53. Режим контейнера (часть
+        2б) — в маршрутизаторе, на его адресе в связи, у каждой свой порт (dns_port); addr — адрес сервера протокола в VPN
+        (10.8.1.0 или 10.8.1.1 у AmneziaWG, 10.8.2.1 у WireGuard): его клиенты пишут в конфиге, страж входа ведёт их порт
+        53 к программе (С11, Р2). Демо и подделки тестов — одна на всех, как было (настройки — AmneziaWG)."""
+        on = (lambda p: True) if st is None else (lambda p: pdns_on(st, p))
+        kind = getattr(t, "kind", None)
+        if kind == "router":
+            ra = (getattr(t, "link", None) or {}).get("router")
+            if not ra:
+                return []
+            return [{"name": p, "protos": [p], "listen": ra, "port": dns_port(p, True), "addr": self._vpn_addr(t, p),
+                     "net": n, "nets": [n]} for p, how, n in system.client_groups(t) if how == "net" and on(p)]
         las = self.listen_addrs(t)
         if not las:
             return []
-        if getattr(t, "kind", None) != "host":
+        if kind != "host":
             _, listen, net = las[0]
-            return [{"name": FIRST, "protos": list(protos.PROTOS), "listen": listen, "net": net,
-                     "nets": self.client_subnets(t, (listen, net))}]
-        return [{"name": p, "protos": [p], "listen": a, "net": n, "nets": [n]} for p, a, n in las]
+            if not on(FIRST):
+                return []
+            return [{"name": FIRST, "protos": list(protos.PROTOS), "listen": listen, "port": DNS_PORT, "addr": listen,
+                     "net": net, "nets": self.client_subnets(t, (listen, net))}]
+        return [{"name": p, "protos": [p], "listen": a, "port": DNS_PORT, "addr": a, "net": n, "nets": [n]}
+                for p, a, n in las if on(p)]
+
+    def _vpn_addr(self, t: system.Target, proto: str) -> str | None:
+        """Адрес сервера протокола в VPN — из Address его конфига на диске (и у выключенного, и у остановленного)."""
+        if proto == "wg":
+            files = getattr(t, "wg_files", None)
+            la = self._conf_addr(files) if files is not None else None
+            if la is None:
+                from .. import users, wginput
+                try:
+                    sc = wginput.read_conf()
+                    return users.panel_dns_addr(sc) if sc else None
+                except Exception:  # noqa: BLE001
+                    return None
+            return la[0]
+        la = self._conf_addr(system.server_of(t))
+        return la[0] if la else None
 
     def dns_selfs(self, t: system.Target, plan: list[dict]) -> list[str]:
         """Адреса DNS на сервере всех протоколов — и выключенных (из конфигов на диске): ни одна программа не спрашивает
         другую (общий сервер или свой DNS правила с таким адресом гонял бы запрос между ними по кругу), и выключатель
         одного протокола не меняет настройки программы другого (иначе — SIGHUP: сброс её соединений и запросов в пути)."""
-        out = [p["listen"] for p in plan]
-        if getattr(t, "kind", None) == "host" and not config.DRY_RUN:
-            from .. import users, wginput
-            la = self._conf_addr(system.server_of(t))
-            out += [la[0]] if la else []
-            try:
-                sc = wginput.read_conf()
-                a = users.panel_dns_addr(sc) if sc else None
-            except Exception:  # noqa: BLE001
-                a = None
-            out += [a] if a else []
+        out = [p["listen"] for p in plan] + [p["addr"] for p in plan if p.get("addr")]
+        if getattr(t, "kind", None) in ("host", "router") and not config.DRY_RUN:
+            # и адреса серверов в VPN (режим контейнера, часть 2б: их пишут клиенты в конфигах; в маршрутизаторе по ним
+            # ничего не отвечает — спрашивать нечего)
+            for p in protos.PROTOS:
+                a = self._vpn_addr(t, p)
+                out += [a] if a else []
         return sorted(set(out))
 
     # ------------------------------------------------------ DNS для клиентов
-    def dns_routes(self, st: dict) -> tuple[dict | None, dict]:
+    def dns_routes(self, st: dict, proto: str = FIRST, mine=None) -> tuple[dict | None, dict]:
         """Путь запросов DNS: основной выход политики клиента (с резервированием, как у его
-        трафика); у «По умолчанию — Блокировать» — как правила вели бы трафик к серверам DNS (dns_path, #65).
-        → (путь по умолчанию, {IP клиента: путь}) — только отличающиеся от общего.
+        трафика); у «По умолчанию — Блокировать» — как правила вели бы трафик к серверам DNS (dns_path, #65) — к серверам
+        DNS протокола proto (у каждого свои, Р2: их и спрашивает его программа).
+        → (путь по умолчанию, {IP клиента: путь}) — только отличающиеся от общего; mine — только клиенты, для которых
+        верно mine(IP) (клиенты программы протокола).
         Путь — {"mark", "tcp"} (метка выхода; через SOCKS5 — по TCP) или None — блок. Выход,
         которого сейчас нет среди запущенных, — тоже блок: метка без правила ip rule ушла бы
         напрямую."""
         gp, cps = self._policies(st)
         route = self._dns_route_fn(st)
-        servers = client_dns(st["settings"])
+        servers = client_dns(protos.section(st, proto))
         default = self.dns_path(st, None, gp["default"], route, servers)[0]
         pk_of = {c["ip"]: c["public_key"] for c in getattr(self, "clients", None) or () if c.get("ip")}
         routes = {}
         for ip, pol in cps.items():
+            if mine is not None and not mine(ip):
+                continue
             r = self.dns_path(st, pk_of.get(ip), pol["default"], route, servers)[0]
             if r != default:
                 routes[ip] = r
@@ -331,65 +385,83 @@ class DnsMixin:
         return s.get("pid") == d.proc.pid and time.time() - float(s.get("at") or 0) > 120
 
     def _sync_dns(self, t: system.Target, st: dict) -> None:
-        """Держит dnsproxy.py запущенным, пока DNS панели включён в настройках: в режиме хоста — программу на каждый
-        включённый протокол на его адресе (этап 2.3, часть 1в), иначе — одну."""
-        if not st["settings"].get("panel_dns"):
+        """Держит dnsproxy.py запущенным для каждого протокола, у которого включён «DNS на сервере» (Р2, С11): программа
+        на протокол со своими серверами DNS, шифрованием и клиентами (этап 2.3, часть 1в — режим хоста, часть 2б — и
+        маршрутизатор); выключили у одного — его программа остановлена, программы остальных не тронуты."""
+        router = getattr(t, "kind", None) == "router"
+        ports = sorted({dns_port(p, router) for p in protos.PROTOS})
+        if not pdns_any(st):
             if self.dns_procs:
                 self._stop_dns()
-                self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
+                self._input_rule(t, "del", [(k, port) for port in ports for k in ("udp", "tcp")])
             self.dns_state = None
             return
         if not isinstance(getattr(self, "_dns_retry", None), dict):
             self._dns_retry = {}
-        plan = self.dns_plan(t)
+        plan = self.dns_plan(t, st)
         if not plan:
             self._stop_dns()
             self._dns_retry = {}            # остановили сами (адреса ещё нет): когда появится — запустить сразу
-            self.dns_state = {"state": "error", "error": Msg("dns.no_addr", iface=t.iface)}
+            if any(pdns_on(st, p) and self._proto_up(t, st, p) for p in protos.PROTOS):
+                self.dns_state = {"state": "error", "error": Msg("dns.no_addr", iface=t.iface)}
+            else:
+                self.dns_state = None       # «DNS на сервере» — только у выключенного протокола: отвечать некому
             return
-        # программа выключенного протокола — прочь; программы остальных не трогаются (этап 2.3, часть 1в)
-        gone = [n for n in self.dns_procs if n not in {p["name"] for p in plan}]
+        # программа протокола, у которого его выключили или сервер выключен, — прочь; программы остальных не трогаются
+        names = {p["name"] for p in plan}
+        gone = [n for n in self.dns_procs if n not in names]
         self._stop_dns(gone)
-        for n in [n for n in self.dns_states if n not in {p["name"] for p in plan}]:
+        for n in [n for n in self.dns_states if n not in names]:
             self.dns_states.pop(n, None)
         for n in gone:
             self._dns_retry.pop(n, None)
         if config.DRY_RUN:
             for p in plan:
-                self.dns_states[p["name"]] = {"state": "on", "listen": p["listen"], "protos": p["protos"],
-                                              "encrypt": dns_encrypt(st["settings"])}
+                sec = protos.section(st, p["name"])
+                self.dns_states[p["name"]] = {"state": "on", "listen": p["listen"], "port": p["port"],
+                                              "addr": p["addr"], "protos": p["protos"], "encrypt": dns_encrypt(sec)}
             return
-        default, routes = self.dns_routes(st)
         dom = self.dns_domains(st)
-        enc = dns_encrypt(st["settings"])
         selfs = self.dns_selfs(t, plan)
-        host = getattr(t, "kind", None) == "host"
+        shared = getattr(t, "kind", None) not in ("host", "router")       # демо и подделки тестов — одна на всех
         mt = {f: os.path.getmtime(f) if os.path.exists(f) else 0 for f in dom["lists"].values()}
         for p in plan:
             name, listen = p["name"], p["listen"]
-            if host:
-                # программа протокола отвечает только его клиентам (перехват ведёт их запросы к ней): и пути, и клиенты
-                # правил по доменам — только его подсети; настройки DNS пока общие (свои у протокола — часть 2)
-                nets = [ipaddress.ip_network(n, strict=False) for n in p["nets"]]
-                mine = lambda ip: _in(ip, nets)        # noqa: E731
-                p_routes = {ip: r for ip, r in routes.items() if mine(ip)}
-                p_dom = {**dom, "clients": {ip: n for ip, n in dom["clients"].items() if mine(ip)}}
+            # настройки DNS — своего протокола (Р2): серверы, шифрование; у общей программы (демо) — AmneziaWG
+            sec = protos.section(st, name)
+            if shared:
+                p_default, p_routes = self.dns_routes(st, name)
+                p_dom = dom
             else:
-                p_routes, p_dom = routes, dom
-            cfg = {"listen": listen, "port": DNS_PORT, "clients": p["net"], "stats": inst_path(DNS_STATS, name),
+                # программа протокола отвечает только его клиентам (перехват ведёт их запросы к ней): и пути, и клиенты
+                # правил по доменам — только его подсети
+                nets = [ipaddress.ip_network(n, strict=False) for n in p["nets"]]
+                mine = lambda ip, nets=nets: _in(ip, nets)        # noqa: E731
+                p_default, p_routes = self.dns_routes(st, name, mine)
+                p_routes = {ip: r for ip, r in p_routes.items() if mine(ip)}
+                p_dom = {**dom, "clients": {ip: n for ip, n in dom["clients"].items() if mine(ip)}}
+            cfg = {"listen": listen, "port": p["port"], "clients": p["net"], "stats": inst_path(DNS_STATS, name),
                    "client_nets": p["nets"],
-                   "upstreams": client_dns(st["settings"]), "encrypt": enc,
-                   "default": default, "routes": p_routes, "dom": p_dom,
+                   "upstreams": client_dns(sec), "encrypt": dns_encrypt(sec),
+                   "default": p_default, "routes": p_routes, "dom": p_dom,
                    # пути «Напрямую — адрес» (их метки): у каждого пути «напрямую» своя проверка «серверы DNS не отвечают»
                    "addr_marks": [nftgen.ADDR_LO, nftgen.ADDR_HI]}
-            others = [a for a in selfs if a != listen]
+            # адреса DNS на сервере других протоколов и серверов в VPN: их не спрашивать. Свой адрес — только на своём
+            # порту: в маршрутизаторе на том же адресе, но на 53, отвечает программа AmneziaWG — её тоже не спрашивать
+            others = [a for a in selfs if a != listen or p["port"] != DNS_PORT]
             if others:
-                cfg["self"] = others            # адреса DNS на сервере других протоколов: их не спрашивать
+                cfg["self"] = others
             self._run_dns(t, name, p, cfg, mt)
+
+    def _proto_up(self, t: system.Target, st: dict, proto: str) -> bool:
+        """Сервер протокола включён (его клиентам есть кому отвечать): у AmneziaWG — не выключен, у остальных — выключатель."""
+        if proto == FIRST:
+            return not system.awg_is_off(t)
+        return protos.is_on(st, proto)
 
     def _run_dns(self, t: system.Target, name: str, p: dict, cfg: dict, mt: dict) -> None:
         """Одна программа DNS на сервере: запустить, перечитать настройки (SIGHUP) или оставить как есть."""
-        listen, conf = p["listen"], inst_path(DNS_CONF, name)
+        listen, conf, port = p["listen"], inst_path(DNS_CONF, name), p["port"]
         h = _sha(json.dumps([cfg, mt], sort_keys=True))
         key = f"{t.key}|{listen}"
         d = self.dns_procs.get(name)
@@ -402,7 +474,8 @@ class DnsMixin:
             with open(conf + ".tmp", "w") as f:
                 json.dump(cfg, f)
             os.replace(conf + ".tmp", conf)
-        state = {"state": "on", "listen": listen, "protos": p["protos"], "encrypt": cfg["encrypt"]}
+        state = {"state": "on", "listen": listen, "port": port, "addr": p.get("addr") or listen, "protos": p["protos"],
+                 "encrypt": cfg["encrypt"]}
         if d is None:
             if time.time() - self._dns_retry.get(name, 0.0) < 60:
                 return
@@ -419,36 +492,66 @@ class DnsMixin:
                         tail = f.read()[-300:].strip()
                 except OSError:
                     tail = ""
-                self.dns_states[name] = {"state": "error", "listen": listen, "protos": p["protos"],
+                self.dns_states[name] = {"state": "error", "listen": listen, "port": port, "protos": p["protos"],
                                          "error": Msg("dns.start_failed", detail=tail)}
                 self.event("error", Msg("ev.dns_failed", detail=tail))
                 return
             self.dns_procs[name] = HelperRT(proc, key, h)
-            self._input_rule(t, "add", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
+            self._input_rule(t, "add", [("udp", port), ("tcp", port)])
         elif d.cfg_hash != h:
             d.proc.send_signal(signal.SIGHUP)       # перечитать пути и серверы
             d.cfg_hash = h
         self.dns_states[name] = state
 
     def dns_listen(self) -> list[str]:
-        """Адреса, на которых сейчас слушает DNS на сервере (все протоколы; пусто — выключен или не запустился)."""
-        return [d["listen"] for d in self.dns_states.values() if d.get("state") == "on" and d.get("listen")]
+        """Адреса DNS на сервере сейчас (все протоколы; пусто — выключен или не запустился): где слушают программы и
+        адреса серверов в VPN, которые их клиенты пишут в конфигах (режим контейнера). Свой DNS правила с таким адресом —
+        отказ при сохранении (checks.rules): он спрашивал бы сам себя."""
+        out = []
+        for d in self.dns_states.values():
+            if d.get("state") == "on":
+                for a in (d.get("listen"), d.get("addr")):
+                    if a and a not in out:
+                        out.append(a)
+        return out
+
+    def pdns_view(self, st: dict) -> dict[str, bool]:
+        """«DNS на сервере» у протоколов, чьи серверы сейчас включены, — для подсказок интерфейса (окно правила: свой DNS
+        не действует у клиентов протокола без него; выход SOCKS5 без UDP): {протокол: включён}. Нет ни одного (демо до
+        первого прохода, оба выключены) — AmneziaWG, как раньше."""
+        t = getattr(self, "target", None)
+        try:
+            ps = list(dict.fromkeys(p for p, _, _ in system.client_groups(t))) if t is not None else []
+        except Exception:  # noqa: BLE001
+            ps = []
+        return {p: pdns_on(st, p) for p in ps or [FIRST]}
+
+    def dns_ports(self) -> list[int]:
+        """Порты работающих программ DNS на сервере (входящие к ним разрешаются на интерфейсах клиентов)."""
+        return sorted({int(d.get("port") or DNS_PORT) for n, d in self.dns_states.items()
+                       if d.get("state") == "on" and n in self.dns_procs})
 
     def dns_addr(self, proto: str = "awg") -> str | None:
-        """Адрес DNS на сервере, который отвечает клиентам протокола (None — не слушает): в режиме хоста — его программа,
-        в режиме контейнера — общая в маршрутизаторе."""
+        """Адрес DNS на сервере для конфигов клиентов протокола (None — его программа не работает): в режиме хоста — где
+        слушает его программа, в режиме контейнера — адрес его сервера в VPN (его порт 53 страж входа ведёт к программе в
+        маршрутизаторе; часть 2б, С11)."""
         for d in self.dns_states.values():
             if d.get("state") == "on" and proto in (d.get("protos") or [FIRST]):
-                return d.get("listen")
+                return d.get("addr") or d.get("listen")
         return None
 
-    def dns_view(self) -> dict | None:
-        """Для интерфейса: состояние и счётчики DNS на сервере. Программ несколько (режим хоста, этап 2.3, часть 1в) —
-        одна сводка: состояние и адрес первой, счётчики — сумма, «не отвечают» — у любой (настройки пока общие);
-        by_proto — состояние и адрес у каждого протокола (вкладка «Сервер» по протоколам — часть 4)."""
+    def dns_view(self, proto: str | None = None) -> dict | None:
+        """Для интерфейса: состояние и счётчики DNS на сервере. proto — программы этого протокола (вкладка «Сервер»:
+        у каждого протокола своя, со своей красной строкой «не отвечают напрямую»; None — его «DNS на сервере» выключен).
+        Без proto — сводка для бота (этап 3.2 покажет по протоколам): состояние и адрес первой программы, счётчики —
+        сумма, «не отвечают» — у любой; by_proto — то же, что dns_view(протокол), у каждого."""
         if not self.dns_states:
             return None
         views = {n: self._dns_view_of(n, st) for n, st in self.dns_states.items()}
+        by_proto = {p: x for x in views.values() for p in x.get("protos") or [FIRST]}
+        if proto is not None:
+            x = by_proto.get(proto)
+            return {k: v for k, v in x.items() if k != "protos"} if x else None
         first = FIRST if FIRST in views else next(iter(views))
         v = dict(views[first])
         v.pop("protos", None)
@@ -462,8 +565,7 @@ class DnsMixin:
                     v["upstream_error"] = x["upstream_error"]
                 if x.get("direct_down"):
                     v["direct_down"] = True
-            v["by_proto"] = {p: {"state": x.get("state"), "listen": x.get("listen")}
-                             for x in views.values() for p in x.get("protos") or [FIRST]}
+        v["by_proto"] = {p: {k: val for k, val in x.items() if k != "protos"} for p, x in by_proto.items()}
         return v
 
     def _dns_view_of(self, name: str, state: dict) -> dict:

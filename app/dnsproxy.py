@@ -525,9 +525,13 @@ class Proxy:
         # адрес этого DNS: свой DNS правила с ним спрашивал бы сам себя (domain_route его пропускает). И адреса DNS на
         # сервере других протоколов (cfg self, этап 2.3, часть 1в: в режиме хоста — программа на протокол): общий сервер
         # 10.8.1.1 у одной и 10.8.2.1 у другой гоняли бы один запрос между ними по кругу
-        own = [cfg.get("listen")] + [a for a in cfg.get("self") or () if isinstance(a, str)]
-        self.self_addrs = frozenset(a for a in own if a) if self.up_port == int(cfg.get("port") or PORT) else frozenset()
-        self.self_addr = cfg.get("listen") if self.self_addrs else None
+        # Свой адрес — только когда слушаем порт, на котором спрашиваем серверы (53): программа протокола в маршрутизаторе
+        # на своём порту (этап 2.3, часть 2б) свой адрес на 53 не слушает — там программа AmneziaWG, её адрес приходит в
+        # self (как и в тестах с upstream_port); self — всегда
+        here = self.up_port == int(cfg.get("port") or PORT)
+        own = ([cfg.get("listen")] if here else []) + [a for a in cfg.get("self") or () if isinstance(a, str)]
+        self.self_addrs = frozenset(a for a in own if a)
+        self.self_addr = cfg.get("listen") if here else None
         old = self.cfg
         self.cfg = cfg
         if old and (old.get("upstreams") != cfg.get("upstreams") or old.get("encrypt") != cfg.get("encrypt")):

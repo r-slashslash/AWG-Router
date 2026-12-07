@@ -205,12 +205,17 @@ blocked for these clients, as before. Where no panel runs the handler — the ru
 the panel and the rules left when it stops — TCP 80/443 and UDP 443 of these clients are blocked
 (`nftgen.generate(sni_wait=True)`), so the sites of their domain rules never go by the address rules meanwhile.
 
-While DNS on the server is on, every plain DNS query of the clients goes to it: the ruleset has a `c_dns` chain (`nat`
-prerouting, `dstnat`) that redirects UDP and TCP port 53 from the clients' interface to any other address to
-`dnsproxy.py` (`Engine.dns_redirect`, `nftgen.generate(dns_to=…)`), and `c_forward` refuses DoT and DoQ (TCP and UDP
-port 853, 1.26.0), so a phone with "Private DNS: automatic" falls back to plain DNS. Both are in the rules before the
-panel too, so while the panel restarts names don't resolve rather than go another way. DoH (port 443) can't be told
-from other HTTPS and goes the client's way.
+Each protocol has DNS settings of its own (1.27.0): its DNS servers, DNS on the server and the encryption. Every
+protocol with DNS on the server has its own `dnsproxy.py` (`Engine.dns_plan`): in host mode on its server's address in
+the tunnel, in container mode in the router on the router's link address and a port of its own (`dns_port`: AmneziaWG 53,
+WireGuard 10053); each answers only its own clients. While a protocol's DNS on the server is on, every plain DNS query
+of its clients goes to its program: the ruleset has a `c_dns` chain (`nat` prerouting, `dstnat`) that redirects UDP and
+TCP port 53 from its clients (its server's interface on the host, its subnet in the router) to any other address to its
+program (`Engine.dns_targets`, `nftgen.generate(dns_to=…)`; in container mode the input's guard does it first, to the
+protocol's port in the router), and `c_forward` refuses its clients DoT and DoQ (TCP and UDP port 853, 1.26.0), so a
+phone with "Private DNS: automatic" falls back to plain DNS. Both are in the rules before the panel too, so while the
+panel restarts names don't resolve rather than go another way. Clients of a protocol without DNS on the server get
+neither. DoH (port 443) can't be told from other HTTPS and goes the client's way.
 DNS on the server (`dnsproxy.py`) resolves names from domain rules through the rule's exit; all web traffic of the
 clients with domain rules goes to the handler.
 On a Direct path, a name the shared servers didn't answer starts a check of the path in the background (`. NS` to every

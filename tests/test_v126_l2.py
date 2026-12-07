@@ -1125,8 +1125,9 @@ class SocksUdpTest(unittest.TestCase):
 
     def test_card_line(self):
         js = read("app", "static", "js", "exits.js")
-        self.assertIn('h.udp === false) st += `<div class="small warn-text">${esc(t(S.settings.panel_dns ? "ex.no_udp" '
-                      ': "ex.no_udp_dns"))}</div>`', js)
+        # «DNS на сервере» выключен хоть у одного протокола (у каждого свой, Р2; этап 2.3, часть 2б) — подсказка о нём
+        self.assertIn('h.udp === false) st += `<div class="small warn-text">${esc(t(pdnsOff().length ? "ex.no_udp_dns" '
+                      ': "ex.no_udp"))}</div>`', js)
 
 
 

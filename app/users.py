@@ -315,25 +315,37 @@ class ServerManager:
                 "v6_listen": hostnet.udp6_listening(port)}
 
     def _dns_live(self, proto: str = "awg") -> str | None:
-        """Адрес, на котором сейчас слушает DNS на сервере для клиентов протокола (None — не запущен): в режиме хоста — у
-        каждого протокола свой (этап 2.3, часть 1в), в режиме контейнера — общий в маршрутизаторе."""
+        """Адрес DNS на сервере для конфигов клиентов протокола (None — его программа не работает): в режиме хоста — где
+        слушает его программа (этап 2.3, часть 1в), в режиме контейнера — адрес его сервера в VPN (часть 2б: страж входа
+        ведёт порт 53 к программе протокола в маршрутизаторе)."""
         f = getattr(self.e, "dns_addr", None)
         if callable(f):
             return f(proto)
         d = getattr(self.e, "dns_state", None) or {}       # подделки тестов без DnsMixin
         return d.get("listen") if d.get("state") == "on" else None
 
+    def _dns_view(self, proto: str) -> dict | None:
+        """Программа DNS на сервере протокола для «Сервера» (подделки тестов без DnsMixin — общая сводка)."""
+        f = getattr(self.e, "dns_view", None)
+        if not callable(f):
+            return None
+        try:
+            return f(proto)
+        except TypeError:
+            return f()
+
     def profile(self, st: dict, sc: ServerConf, pk: str | None = None, proto: str = "awg") -> awgserver.ClientProfile:
         s = st["settings"]
         params = sc.params()
         if proto != "awg":
-            # клиент обычного WireGuard: свои адрес, MTU (1420) и keepalive (одно число, 25) — С10, Р5. DNS в конфиге —
-            # пока по настройкам AmneziaWG: DNS у каждого протокола свой — часть 2 этапа 2.3 (С11)
+            # клиент обычного WireGuard: свои адрес, MTU (1420) и keepalive (одно число, 25) — С10, Р5, и свой DNS (Р2,
+            # С11; этап 2.3, часть 2б): серверы DNS и «DNS на сервере» его протокола
             sec = protos.section(st, proto)
-            # DNS на сервере в конфиге — адрес своего протокола (этап 2.3, часть 1в: в режиме хоста — awgw0, а не awg0;
-            # прежние конфиги с адресом awg0 работают перехватом): sc — конфиг его сервера, а _dns_live — его программы
+            # DNS на сервере в конфиге — адрес своего протокола (часть 1в: в режиме хоста — awgw0, а не awg0; прежние
+            # конфиги с адресом awg0 работают перехватом): sc — конфиг его сервера, а _dns_live — его программы
             return awgserver.ClientProfile(host=self.client_host(st, pk, proto) or "SERVER_IP", port=sc.port,
-                                           server_pub=self.server_pub(sc), dns=profile_dns(s, sc, self._dns_live(proto)),
+                                           server_pub=self.server_pub(sc),
+                                           dns=profile_dns(sec, sc, self._dns_live(proto)),
                                            mtu=int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
                                            keepalive=sec.get("client_keepalive") or protos.DEFAULT_KEEPALIVE[proto])
         return awgserver.ClientProfile(
@@ -667,7 +679,8 @@ class ServerManager:
             "shaping": s.get("shaping") or {},
             "protos": list(protos.PROTOS),
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
-            "panel_dns_state": self.e.dns_view(),
+            # DNS на сервере AmneziaWG — его программа (у WireGuard — своя, в wg; этап 2.3, часть 2б)
+            "panel_dns_state": self._dns_view("awg"),
             "panel_dns_enc": dns_encrypt(s),
             "client_mtu": int(s.get("client_mtu") or DEFAULT_MTU),
             "client_keepalive": s.get("client_keepalive") or "",
@@ -710,7 +723,9 @@ class ServerManager:
         out.update({"port": sc.port if sc else None, "address": str(sc.network.network) if sc else "",
                     "subnet_locked": bool(sc and sc.peers), "running": w is not None,
                     # адрес DNS на сервере в конфигах его клиентов (этап 2.3, часть 1в; строка «DNS в конфигах» — часть 4)
-                    "panel_dns_addr": self._dns_live("wg") or (panel_dns_addr(sc) if sc else None)})
+                    "panel_dns_addr": self._dns_live("wg") or (panel_dns_addr(sc) if sc else None),
+                    # его программа DNS на сервере: состояние, счётчики, «не отвечают напрямую» (часть 2б)
+                    "panel_dns_state": self._dns_view("wg")})
         return out
 
     def _wg_conf_inputs(self, st: dict) -> tuple:
@@ -718,6 +733,14 @@ class ServerManager:
         sec = protos.section(st, "wg")
         return (protos.get(st, "wg", "client_host") or self.public_host(st), sec.get("client_mtu"),
                 sec.get("client_keepalive"))
+
+    def _wg_dns(self, st: dict, sc: ServerConf | None):
+        """DNS в конфигах клиентов WireGuard (его настройки, Р2; часть 2б); демо (сервера нет, его адреса тоже) — включён
+        ли «DNS на сервере» и список серверов."""
+        sec = protos.section(st, "wg")
+        if sc is None:
+            return bool(sec.get("panel_dns")), client_dns(sec)
+        return profile_dns(sec, sc, self._dns_live("wg"))
 
     def update_wg(self, body) -> dict:
         """Сервер WireGuard через API (`PUT /api/server` с `wg`; поля «Сервера» — часть 4 этапа 2.3): выключатель (С7:
@@ -781,6 +804,7 @@ class ServerManager:
                     self.e.event("warn", Msg("ev.wg_subnet", net=net))
             if patch:
                 before = self._wg_conf_inputs(st)
+                dns_before = self._wg_dns(st, sc)
                 old_st = st
 
                 def apply(s):
@@ -788,7 +812,10 @@ class ServerManager:
                     self._tidy(s, "wg")
                 self.e.store.mutate(apply)
                 st = self.e.store.snapshot()
-                configs = configs or self._wg_conf_inputs(st) != before
+                # DNS — новые конфиги нужны, только если после сохранения его «DNS на сервере» выключен: включённый
+                # перехватывает обычный DNS и прежних конфигов (П5), какой бы DNS в них ни был (Л10.03) — как у AmneziaWG
+                dns_changed = self._wg_dns(st, sc) != dns_before and not protos.get(st, "wg", "panel_dns")
+                configs = configs or self._wg_conf_inputs(st) != before or dns_changed
                 # убранный с машины исходящий адрес — ручная смена пути: обрыв таких соединений
                 reconnect = getattr(self.e, "note_change", lambda a, b: False)(old_st, st)
             else:

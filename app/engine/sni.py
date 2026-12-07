@@ -286,7 +286,8 @@ class SniMixin:
         if self.sni is not None:
             self._input_rule(t, "add")
         if getattr(self, "dns", None) is not None:
-            self._input_rule(t, "add", [("udp", 53), ("tcp", 53)])
+            ports = getattr(self, "dns_ports", lambda: [53])() or [53]
+            self._input_rule(t, "add", [(k, port) for port in ports for k in ("udp", "tcp")])
         self._input_ifs = ifs
 
     def _sni_hung(self) -> bool:

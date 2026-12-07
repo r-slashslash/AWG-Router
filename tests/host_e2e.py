@@ -60,6 +60,7 @@ SITE_NS, EXIT_NS = "awgrhs", "awgrhx"
 WC_NS, WC2_NS, AC_NS = "awgrhw", "awgrhv", "awgrha"
 HOST_SITE, SITE6, HOST6 = "198.51.100.1", "fd00:5::80", "fd00:5::1"
 S_DIRECT, S_BLOCK, S_EXIT, S_DNS = "198.51.100.80", "198.51.100.81", "198.51.100.82", "198.51.100.53"
+S_DNS2 = "198.51.100.54"        # второй DNS «в интернете»: plain.test у него — S_EXIT (свои серверы DNS протокола, этап 2.3, 2б)
 HOST_EXIT, EXIT_IP, EXIT_PORT = "203.0.113.1", "203.0.113.2", 51900
 EXIT_OUT, SITE_X = "100.64.9.1", "100.64.9.2"       # выход ↔ сайт: сайт видит выход с EXIT_OUT
 WC_HOST, WC_IP = "192.0.2.1", "192.0.2.2"           # адрес сервера в конфигах клиентов — WC_HOST
@@ -260,7 +261,7 @@ def ns_link(ns, hveth, cveth, host_ip, cli_ip, prefix=24):
 def site_up() -> list:
     """Сайт — своя сеть за хостом: адреса «Напрямую», «Блокировать», «через выход», DNS и IPv6; счётчики мимо."""
     ns_link(SITE_NS, "awgrhs0", "awgrhs1", HOST_SITE, S_DIRECT)
-    for a in (S_BLOCK, S_EXIT, S_DNS):
+    for a in (S_BLOCK, S_EXIT, S_DNS, S_DNS2):
         nx(SITE_NS, "ip", "addr", "add", f"{a}/24", "dev", "awgrhs1")
     sh("ip", "-6", "addr", "add", f"{HOST6}/64", "dev", "awgrhs0", "nodad")
     nx(SITE_NS, "ip", "-6", "addr", "add", f"{SITE6}/64", "dev", "awgrhs1", "nodad")
@@ -275,7 +276,10 @@ def site_up() -> list:
                                ",".join((S_DIRECT, S_BLOCK, S_EXIT)), SITE6]),
              subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
                                os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", S_DNS,
-                               f"dom.test={S_DIRECT}", f"plain.test={S_DIRECT}"])]
+                               f"dom.test={S_DIRECT}", f"plain.test={S_DIRECT}"]),
+             subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
+                               os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", S_DNS2,
+                               f"dom.test={S_DIRECT}", f"plain.test={S_EXIT}"])]
     time.sleep(1)
     return procs
 
@@ -500,6 +504,9 @@ def run(procs, exit_conf):
     def prep(s):
         s["settings"].update({"client_host": WC_HOST, "panel_dns": True, "panel_dns_enc": "plain",
                               "client_dns": [S_DNS]})
+        # у WireGuard свой DNS (Р2, этап 2.3, часть 2б) — так же: DNS на сервере, без шифрования, к S_DNS
+        s["settings"]["wg"] = {**(s["settings"].get("wg") or {}), "panel_dns": True, "panel_dns_enc": "plain",
+                               "client_dns": [S_DNS]}
         s["upstreams"].append({"id": "ue2e", "name": "Exit", "num": 1, "config": exit_conf, "enabled": True,
                                "fallback": "block", "created": time.time()})
         s["routing"]["rules"] = [
@@ -635,6 +642,9 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 6в. свой адрес DNS у каждого протокола (этап 2.3, 1в)
     own_dns_host(eng, passes, wpk, apk)
+
+    # ---------------------------------------------------------------- 6в'. свой DNS у каждого протокола (этап 2.3, 2б)
+    dns_by_proto_host(eng, passes, wpk, apk)
 
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
     awg_switch_host(eng, passes, wip, aip)
@@ -1069,6 +1079,63 @@ def own_dns_host(eng, passes, wpk, apk):
     check("…его программа DNS и посредник — те же процессы (ни перезапуска)",
           eng.dns_procs["wg"].proc.pid == wpid and eng.sni.proc.pid == spid,
           (wpid, eng.dns_procs["wg"].proc.pid, spid, eng.sni.proc.pid))
+
+
+def dns_by_proto_host(eng, passes, wpk, apk):
+    """Этап 2.3, часть 2б (Р2, С11): у каждого протокола свой DNS. Программа WireGuard спрашивает его серверы (S_DNS2:
+    plain.test — S_EXIT), программа AmneziaWG — свои (S_DNS: S_DIRECT). «DNS на сервере» выключили у WireGuard — его
+    программа остановлена, программа AmneziaWG та же; запросы клиента WireGuard к чужому DNS не перехватываются, 853 ему не
+    закрыт, в его конфиге — его серверы; клиент AmneziaWG — как был. Выключили у AmneziaWG, включили у WireGuard — наоборот."""
+    plain = lambda ip: (lambda g: g == f"DNS rcode=0 {ip}")    # noqa: E731
+    eng.srv.update_wg({"client_dns": S_DNS2})
+    passes(2)
+    got_w = wait_probe(WC_NS, plain(S_EXIT), "dns", "9.9.9.9", "plain.test", secs=30)
+    got_a = wait_probe(AC_NS, plain(S_DIRECT), "dns", "9.9.9.9", "plain.test", secs=30)
+    check("свои серверы DNS: программа WireGuard спросила его сервер, программа AmneziaWG — свой",
+          plain(S_EXIT)(got_w) and plain(S_DIRECT)(got_a), (got_w, got_a))
+    apid = eng.dns_procs["awg"].proc.pid
+    m = Mark()
+    res = eng.srv.update_wg({"panel_dns": False})
+    passes(3)
+    check("«DNS на сервере» выключен у WireGuard: его программа остановлена, программа AmneziaWG та же",
+          "wg" not in eng.dns_procs and eng.dns_procs["awg"].proc.pid == apid, (list(eng.dns_procs), apid))
+    check("…его клиентам нужны новые конфиги (в конфиге — его серверы DNS)",
+          res.get("configs") and conf_dns(eng.srv.client_config(wpk)["conf"]) == S_DNS2,
+          (res, conf_dns(eng.srv.client_config(wpk)["conf"])))
+    got = probe(WC_NS, "dns", "9.9.9.9", "plain.test", timeout=8)
+    check("…запрос клиента WireGuard к чужому DNS не перехвачен (не ответ DNS на сервере)",
+          got not in (f"DNS rcode=0 {S_EXIT}", f"DNS rcode=0 {S_DIRECT}"), got)
+    got = probe(WC_NS, "dns", S_DNS2, "plain.test")
+    check("…его сервер DNS отвечает ему напрямую", plain(S_EXIT)(got), got)
+    got = probe(WC_NS, "tcp", S_DIRECT, "853")
+    check("…DoT (853) клиенту WireGuard не закрыт", got.startswith("SITE"), got)
+    got = probe(AC_NS, "dns", "9.9.9.9", "plain.test")
+    check("…клиент AmneziaWG — по-прежнему DNS на сервере", plain(S_DIRECT)(got), got)
+    got = probe(AC_NS, "tcp", S_DIRECT, "853")
+    check("…клиенту AmneziaWG DoT (853) закрыт", failed(got), got)
+    tab = table()
+    check("…в правилах перехват и 853 — только с awg0", 'iifname "awg0" ip daddr' in tab and
+          f'iifname "{config.WG_IFACE}" ip daddr' not in tab and 'iifname "awg0" tcp dport 853' in tab, tab[-900:])
+    # наоборот: у AmneziaWG выключен, у WireGuard включён
+    eng.srv.update_server({"panel_dns": False})
+    eng.srv.update_wg({"panel_dns": True})
+    passes(3)
+    check("«DNS на сервере» только у WireGuard: работает только его программа", list(eng.dns_procs) == ["wg"],
+          list(eng.dns_procs))
+    got_w = wait_probe(WC_NS, plain(S_EXIT), "dns", "9.9.9.9", "plain.test", secs=30)
+    got_a = probe(AC_NS, "dns", "9.9.9.9", "plain.test", timeout=8)
+    check("…клиент WireGuard — его DNS на сервере, клиент AmneziaWG — не перехвачен",
+          plain(S_EXIT)(got_w) and got_a not in (f"DNS rcode=0 {S_EXIT}", f"DNS rcode=0 {S_DIRECT}"), (got_w, got_a))
+    got = probe(AC_NS, "tcp", S_DIRECT, "853")
+    check("…клиенту AmneziaWG DoT (853) не закрыт", got.startswith("SITE"), got)
+    # как было: у обоих, серверы — S_DNS
+    eng.srv.update_server({"panel_dns": True})
+    eng.srv.update_wg({"client_dns": S_DNS})
+    passes(3)
+    got = wait_probe(AC_NS, plain(S_DIRECT), "dns", "9.9.9.9", "plain.test", secs=30)
+    check("вернули: оба — DNS на сервере", plain(S_DIRECT)(got) and sorted(eng.dns_procs) == ["awg", "wg"],
+          (got, list(eng.dns_procs)))
+    check("мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
 
 
 def long_conn(passes, wip):

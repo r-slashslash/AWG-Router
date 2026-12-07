@@ -507,12 +507,14 @@ def connect(name: str, ip: str, info: dict | None = None) -> None:
 
 # --------------------------------------------------------------------------------- страж входа
 def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None = None,
-                  direct_dns=(), link: str = LINK_TOKEN, c2c: bool = False, input_ip: str | None = None) -> str:
+                  direct_dns=(), link: str = LINK_TOKEN, c2c: bool = False, input_ip: str | None = None,
+                  dns_port: int = 53) -> str:
     """Страж входа: маленькая неизменная защита в сети контейнера AmneziaWG. Трафик клиентов (с интерфейса сервера) —
     только в связь и только на адрес готовности маршрутизатора (`rt ip nexthop`): нет маршрутизатора или его правил —
     трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
     приложение, а маршрутизатор не в его сети). dns_to — «DNS на сервере» включён: запросы клиентов к любому адресу на
-    порт 53 — в DNS на сервере в маршрутизаторе. Из связи — только ответы клиентам. Своя подмена адреса отправителя на
+    порт 53 — в DNS на сервере своего протокола в маршрутизаторе (dns_port — порт его программы: у AmneziaWG 53, у
+    WireGuard 10053 — этап 2.3, часть 2б; у протокола без «DNS на сервере» перехвата нет). Из связи — только ответы клиентам. Своя подмена адреса отправителя на
     «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
     входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh).
     c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): клиент к клиенту этого сервера — прямо во входе, мимо
@@ -533,7 +535,7 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     dns = ""
     if dns_to:
         dns = ("\tchain g_dns {\n\t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n"
-               f'\t\tiifname "{w}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {dns_to}:53\n\t}}\n')
+               f'\t\tiifname "{w}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {dns_to}:{int(dns_port)}\n\t}}\n')
     T = GUARD_TABLE
     return (f"# awgr-guard iface={w} input={me} ready={ready} subnet={subnet} table={GUARD_RT}"
             f"{' direct=' + ','.join(sorted(set(direct_dns))) if direct_dns else ''}{' c2c=1' if c2c else ''}\n"

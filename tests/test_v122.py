@@ -1413,7 +1413,10 @@ class CountryPresetTest(unittest.TestCase):
         self.assertIn('{ ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] }', ov)
         self.assertIn('api("POST", "country-preset", { cc, apply: true })', ov)
         rt = read("app", "static", "js", "routing.js")
-        self.assertIn('await api("PUT", "server", { panel_dns: true });', rt)
+        # «Применить для …» включает «DNS на сервере» у всех протоколов (Р2, этап 2.3, часть 2б): у AmneziaWG — сверху тела,
+        # у остальных — в своём блоке
+        self.assertIn('if (p === "awg") body.panel_dns = true; else body[p] = { panel_dns: true };', rt)
+        self.assertIn('await api("PUT", "server", body);', rt)
         # 1.26.0 (Л10.03): вопроса о новых конфигах у кнопок нет — DNS на сервере перехватывает и прежние конфиги
         self.assertNotIn("panelDnsAsk", rt + ov)
         self.assertNotIn("cp.dns_confirm", read("app", "static", "i18n.js"))
