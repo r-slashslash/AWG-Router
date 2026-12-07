@@ -408,6 +408,25 @@ class UiTest(unittest.TestCase):
         self.assertIn('await api("PUT", "server", body);', js)
 
 
+class TeardownTest(unittest.TestCase):
+    """«Вернуть всё напрямую» в маршрутизаторе снимает входящие и к портам программ других протоколов (10053)."""
+
+    def test_every_port(self):
+        from tests import test_v121f
+        o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.t.kind = "router"
+        o.e.target = o.t
+        with mock.patch.object(o.e, "_drop_hold"), mock.patch.object(o.e, "_clear_shaping"), \
+                mock.patch.object(o.e, "_input_rule") as ir, mock.patch.object(routernet, "restore_ruleset",
+                                                                              return_value=""):
+            o.e.teardown()
+        dele = [x for c in ir.call_args_list if c.args[1] == "del" and len(c.args) > 2 for x in c.args[2]]
+        self.assertIn(("udp", 10053), dele)
+        self.assertIn(("tcp", 53), dele)
+
+
 class PortsTest(unittest.TestCase):
     def test_ports(self):
         self.assertEqual([dns_mod.dns_port(p, True) for p in ("awg", "wg")], [53, 10053])

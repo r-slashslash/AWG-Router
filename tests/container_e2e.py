@@ -1020,6 +1020,12 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
         results.append((f"2.3, 2б: две программы DNS в маршрутизаторе — на 53 и на {wport}",
                         sorted(progs) == ["awg", "wg"] and f"{lay['router']}:53 " in ss
                         and f"{lay['router']}:{wport} " in ss, (progs, ss)))
+        wgf = os.path.join(config.WG_HOST_DIR, routernet.GUARD_NAME.format(iface=config.WG_IFACE))
+        gtext = open(wgf).read() if os.path.exists(wgf) else "?"
+        # страж ведёт 53 к программе своего протокола; правила маршрутизатора по подсети — вторая линия: без этой строки
+        # сломанный страж (к программе AmneziaWG) сеть не увидела бы — запрос всё равно доходит до своей программы
+        results.append((f"2.3, 2б: страж WireGuard ведёт порт 53 к программе WireGuard ({lay['router']}:{wport})",
+                        f"dnat to {lay['router']}:{wport}" in gtext, gtext[-300:]))
         got_a, got_w = wait_ask(CLI_NS, f"DNS 0 {A_AWG}"), wait_ask(WCLI_NS, f"DNS 0 {A_WG}")
         results.append(("2.3, 2б: клиент AmneziaWG — программа AmneziaWG (её серверы), клиент WireGuard — программа "
                         "WireGuard (его серверы)", got_a == f"DNS 0 {A_AWG}" and got_w == f"DNS 0 {A_WG}", (got_a, got_w)))
@@ -1038,10 +1044,8 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
                         "wg" not in eng.dns_procs and (eng.dns_procs.get("awg") and eng.dns_procs["awg"].proc.pid) == apid
                         and got_w == f"DNS 0 {A_SELF}" and got_a == f"DNS 0 {A_AWG}" and res.get("configs"),
                         (list(eng.dns_procs), got_w, got_a, res)))
-        wgf = routernet.GUARD_NAME.format(iface=config.WG_IFACE)
-        gtext = open(os.path.join(config.WG_HOST_DIR, wgf)).read() if os.path.exists(
-            os.path.join(config.WG_HOST_DIR, wgf)) else "?"
-        results.append(("2.3, 2б: страж WireGuard без перехвата DNS", "dnat to" not in gtext, gtext[-300:]))
+        gtext = open(wgf).read() if os.path.exists(wgf) else "?"
+        results.append(("2.3, 2б: страж WireGuard без перехвата DNS", gtext != "?" and "dnat to" not in gtext, gtext[-300:]))
         n = counts()
         results.append(("2.3, 2б: мимо маршрутизатора — 0", n[0] == 0 and wleaks() == 0, (n, wleaks())))
     finally:
