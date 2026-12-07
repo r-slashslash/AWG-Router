@@ -550,6 +550,31 @@ class SwitchOnHostTest(ta.TmpData):
         self.assertEqual(awgserver.parse(files[h.conf_path]).port, 51820)
         self.assertEqual(system.awg_switched, [("back", "awg-quick@awg0")])
 
+    def test_random_port_is_not_up(self):
+        """amneziawg-go, которому порт занят, поднимает интерфейс на случайном порту: «поднялся» — нет, прежние обратно
+        (стенд части 1г: служба на 35568 вместо порта конфига)."""
+        system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0", "last": HOST_CONF})
+        h, calls, files = self.host(self.new_conf())
+        real = h.native
+
+        def native(cmd, **kw):
+            if cmd[1:] == ["show", "awg0", "listen-port"]:
+                return tr.cp("35568\n")
+            return real(cmd, **kw)
+        h.native = native
+        system.awg_switch_on_host(h)
+        self.assertEqual(awgserver.parse(files[h.conf_path]).port, 51820)
+        self.assertEqual(system.awg_switched, [("back", "awg-quick@awg0")])
+
+    def test_listen_port_of_the_config_is_up(self):
+        h, calls, files = self.host(self.new_conf())
+        h.native = lambda cmd, **kw: tr.cp("51821\n") if cmd[1:] == ["show", "awg0", "listen-port"] else tr.cp()
+        self.assertTrue(h._iface_now())
+        h.native = lambda cmd, **kw: tr.cp("") if cmd[1:] == ["show", "awg0", "listen-port"] else tr.cp()
+        self.assertTrue(h._iface_now())                         # не прочиталось — как раньше
+        h.native = lambda cmd, **kw: tr.cp(rc=1) if cmd[:3] == ["ip", "link", "show"] else tr.cp("51821\n")
+        self.assertFalse(h._iface_now())
+
     def test_no_change_as_before(self):
         system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0"})
         h, calls, files = self.host(HOST_CONF, up=False)

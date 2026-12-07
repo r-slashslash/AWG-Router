@@ -494,6 +494,23 @@ class HostTarget(Target):
     def is_up(self) -> bool:
         return self.native(["ip", "link", "show", self.iface], check=False).returncode == 0
 
+    def _iface_now(self) -> bool:
+        """Для stays_up: интерфейс есть **и слушает порт своего конфига**. amneziawg-go, которому порт занят (другой
+        программой — между проверкой у поля и запуском, или пока AmneziaWG был выключен), поднимает интерфейс на случайном
+        порту: «поднялся», а клиенты не подключаются, и возврат прежних настроек не случался бы (стенд части 1г этапа 2.3:
+        служба на 35568 вместо порта конфига). Не прочиталось — как раньше, только интерфейс."""
+        if not self.is_up():
+            return False
+        want = awgserver.parse(self.read_file(self.conf_path) or "").port
+        if not want:
+            return True
+        try:
+            got = (self.native([self.awg_bin, "show", self.iface, "listen-port"], check=False, timeout=10).stdout
+                   or "").strip()
+        except (OSError, subprocess.SubprocessError, SysError):
+            return True
+        return not got.isdigit() or int(got) == want
+
     def restart(self) -> None:
         unit = self.unit
         if self.native(["systemctl", "cat", unit], check=False).returncode == 0:
