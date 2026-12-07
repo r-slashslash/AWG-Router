@@ -783,6 +783,33 @@ def sc_h3():
                errors=raw.get("errors"), own_dns=raw.get("own_dns"))
 
 
+def sc_h3b():
+    """R7b — как R5 у h3://cloudflare-dns.com (там 1 имя из 4 изредка — SERVFAIL за доли секунды): те же имена (example.net
+    и новое под example.org) в 10 новых процессах подряд; у отказов — какое имя, rcode и last_error dnsproxy.py."""
+    lst = os.path.join(W, "own7b.list")
+    with open(lst, "w") as f:
+        f.write("example.org\nexample.net\n")
+    for entry in ("h3://cloudflare-dns.com/dns-query#1.1.1.1", "https://cloudflare-dns.com/dns-query#1.1.1.1"):
+        if entry.startswith("h3") and not IMG:
+            continue
+        bad, total = [], 0
+        for k in range(10):
+            dom = {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], D, [entry]]]}, "clients": {}}
+            p = Proxy("cur", pconf(["9.9.9.9"], "plain", D, dom=dom), "r7b")
+            t = f"{int(time.time() * 1000) % 100000000:x}"
+            try:
+                res = devices([(i * 0.3, 0, f"o{i}-{t}.example.org." if i % 2 else "example.net.") for i in range(4)],
+                              "once", tag="r7b")
+                raw = p.stats()
+            finally:
+                p.stop()
+            total += len(res)
+            for r in res:
+                if r[4] not in (0, 3):
+                    bad.append([k, r[2], r[4], r[3], raw.get("last_error"), raw.get("errors")])
+        result("real-h3b", entry=entry, total=total, bad=bad)
+
+
 def main():
     try:
         setup()
@@ -791,6 +818,7 @@ def main():
             sc_real()
             if want("R7"):
                 sc_h3()
+                sc_h3b()
             if want("R8"):
                 sc_real_rate()
         elif MODE == "burst":
