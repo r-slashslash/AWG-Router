@@ -1139,7 +1139,11 @@ def awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf) ->
     ok, fail = ww.done()
     results.append(("2.3, 1г: неудачное включение клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
     # прежний порт стенда — включённому (обычная смена порта): дальше по стенду вход публикует его
-    eng.srv.update_server({"port": old_port})
+    try:
+        eng.srv.update_server({"port": old_port})
+    except users.UserError as e:
+        results.append(("2.3, 1г: прежний порт стенда вернули включённому", False, e.msg))
+        return
     passes()
     cli_reconf()
     got = _client_back()

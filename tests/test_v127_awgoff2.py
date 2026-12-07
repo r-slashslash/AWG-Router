@@ -550,6 +550,31 @@ class SwitchOnHostTest(ta.TmpData):
         self.assertEqual(awgserver.parse(files[h.conf_path]).port, 51820)
         self.assertEqual(system.awg_switched, [("back", "awg-quick@awg0")])
 
+    def test_random_port_is_not_up(self):
+        """amneziawg-go, которому порт занят, поднимает интерфейс на случайном порту: «поднялся» — нет, прежние обратно
+        (стенд части 1г: служба на 35568 вместо порта конфига)."""
+        system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0", "last": HOST_CONF})
+        h, calls, files = self.host(self.new_conf())
+        real = h.native
+
+        def native(cmd, **kw):
+            if cmd[1:] == ["show", "awg0", "listen-port"]:
+                return tr.cp("35568\n")
+            return real(cmd, **kw)
+        h.native = native
+        system.awg_switch_on_host(h)
+        self.assertEqual(awgserver.parse(files[h.conf_path]).port, 51820)
+        self.assertEqual(system.awg_switched, [("back", "awg-quick@awg0")])
+
+    def test_listen_port_of_the_config_is_up(self):
+        h, calls, files = self.host(self.new_conf())
+        h.native = lambda cmd, **kw: tr.cp("51821\n") if cmd[1:] == ["show", "awg0", "listen-port"] else tr.cp()
+        self.assertTrue(h._iface_now())
+        h.native = lambda cmd, **kw: tr.cp("") if cmd[1:] == ["show", "awg0", "listen-port"] else tr.cp()
+        self.assertTrue(h._iface_now())                         # не прочиталось — как раньше
+        h.native = lambda cmd, **kw: tr.cp(rc=1) if cmd[:3] == ["ip", "link", "show"] else tr.cp("51821\n")
+        self.assertFalse(h._iface_now())
+
     def test_no_change_as_before(self):
         system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0"})
         h, calls, files = self.host(HOST_CONF, up=False)
@@ -691,6 +716,47 @@ class HandDiscoverTest(ta.TmpData):
             system.discover(awg_on=False)
         ac.assert_called_once_with(NAME)
         hs.assert_not_called()
+
+
+class LeavePendingTest(ta.TmpData):
+    """Откат ниже 1.27.0 и удаление панели: правки, ждавшие включения, — прочь (прежняя версия запустила бы сервер с новым
+    портом, а Docker публикует прежний), раздел [Interface] «последнего рабочего» обратно, клиенты — нынешние."""
+
+    def test_container(self):
+        a = ta.off_files(self.tmp, conf=CONF.replace("51820", "51821") + PEER)
+        system.awg_off_save({"mode": "container", "name": NAME, "policy": "always", "own": True, "last": CONF})
+        with mock.patch.object(system, "awg_off_container", return_value=a):
+            line = system.awg_off_pending_back()
+        sc = conf_of(a)
+        self.assertEqual((sc.port, len(sc.peers)), (51820, 1))
+        self.assertIn("dropped", line)
+        rec = system.awg_off_load()
+        self.assertNotIn("last", rec)
+        self.assertEqual(rec["mode"], "container")               # выключатель — как был: включит откат или удаление дальше
+
+    def test_nothing_pending(self):
+        system.awg_off_save({"mode": "container", "name": NAME, "policy": "always", "own": True})
+        with mock.patch.object(system, "awg_off_container") as ac:
+            self.assertIsNone(system.awg_off_pending_back())
+        ac.assert_not_called()
+
+    def test_host(self):
+        files = {}
+        h_path = system.HostTarget("awg0").conf_path
+        files[h_path] = HOST_CONF.replace("51820", "51821") + PEER
+        system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0", "last": HOST_CONF})
+        with mock.patch.object(system.HostTarget, "read_file", lambda self_, p: files.get(p)), \
+                mock.patch.object(system.HostTarget, "write_file",
+                                  lambda self_, p, text, mode=0o600: files.__setitem__(p, text)):
+            system.awg_off_pending_back()
+        self.assertEqual(awgserver.parse(files[h_path]).port, 51820)
+
+    def test_called_before_the_start(self):
+        with mock.patch.object(system, "awg_off_pending_back", return_value="x") as pb:
+            self.assertEqual(system.awg_on_left(), ["x"])
+        pb.assert_called_once()
+        src = ta.read("app", "leave.py")
+        self.assertLess(src.index("system.awg_off_pending_back()"), src.index("system.awg_policy_back()"))
 
 
 class ModelTest(unittest.TestCase):
