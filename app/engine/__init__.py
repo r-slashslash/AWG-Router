@@ -21,15 +21,15 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, routernet, system
+from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, protos, routernet, system
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
 from ..users import ServerManager
 from .addrs import AddrsMixin
-from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
+from .common import LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
 from .diag import DiagMixin
-from .dns import DnsMixin
+from .dns import DnsMixin, dns_port
 from .routes import RoutesMixin
 from .server import ServerMixin
 from .sni import SniMixin
@@ -838,7 +838,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     t.ns(["nft", "-f", p6], check=False, timeout=30)
                 self._v6_key = None
                 self._input_rule(t, "del")
-                self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
+                # и порты программ DNS на сервере других протоколов в маршрутизаторе (этап 2.3, часть 2б)
+                ports = sorted({dns_port(p, t.kind == "router") for p in protos.PROTOS})
+                self._input_rule(t, "del", [(k, port) for port in ports for k in ("udp", "tcp")])
                 self._acct_key = None
                 self._racct_slots = None
                 p = t.ns(["ip", "-j", "rule", "show"], check=False)
