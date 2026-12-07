@@ -1,0 +1,100 @@
+# Стенд части 2г этапа 2.3 (временная ветка audit-tmp-232d): DNS на сервере на окончательном коде — свои серверы (synth),
+# большой сервер в начале блокировки (burst), настоящие серверы с машины GitHub (real) и из России (ru: только коммит со
+# словом «phase:ru»). Версии кода рядом: cur — эта ветка, b2 — a478137 (до части 2в), v126 — выпуск 1.26.0.
+name: audit-232d
+
+on:
+  push:
+    branches: [audit-tmp-232d]
+
+permissions:
+  contents: read
+
+jobs:
+  gh:
+    if: ${{ !contains(github.event.head_commit.message, 'phase:ru') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        part: [AE, B-cur, B-b2, B-v126, C-cur, C-b2, C-v126, burst, real]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Tools and code versions
+        run: |
+          uname -r
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          nft --version
+          for c in cur:HEAD b2:a478137e9902c2865e314b9858e9e84c47ab0b20 v126:2d46a6dc04c9820cbcc8c31fcee2d1a99f7bf2b9; do
+            n=${c%%:*}; r=${c#*:}
+            mkdir -p "$RUNNER_TEMP/code/$n"
+            [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
+            for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
+          done
+          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
+          printf 'FROM %s\nRUN apk add -q --no-cache openssl ca-certificates\n' "$img" | docker build -q -t dns2g-py -
+          docker run --rm dns2g-py python3 -c "import ssl, sys; print(sys.version.split()[0], ssl.OPENSSL_VERSION)"
+
+      - name: Stand
+        run: |
+          part=${{ matrix.part }}
+          case $part in
+            AE) mode=synth; only=A,E; codes=cur ;;
+            B-*) mode=synth; only=B; codes=${part#B-} ;;
+            C-*) mode=synth; only=C; codes=${part#C-} ;;
+            burst) mode=burst; only=; codes=cur,b2 ;;
+            real) mode=real; only=; codes=cur,b2 ;;
+          esac
+          sc=$(echo "$codes" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
+          sudo env ST_IMG=dns2g-py ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py "$mode"
+
+      - name: Logs
+        if: always()
+        run: sudo sh -c 'tail -n 30 "$0"/w/*.log' "$RUNNER_TEMP" || true
+
+  ru:
+    if: ${{ contains(github.event.head_commit.message, 'phase:ru') }}
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 50
+    steps:
+      - name: Workspace ours
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" || true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Tools and code versions
+        run: |
+          uname -r
+          command -v nft >/dev/null || sudo apt-get install -y -qq nftables >/dev/null
+          nft --version
+          df -h / | tail -1
+          for c in cur:HEAD b2:a478137e9902c2865e314b9858e9e84c47ab0b20; do
+            n=${c%%:*}; r=${c#*:}
+            mkdir -p "$RUNNER_TEMP/code/$n"
+            [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
+            for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
+          done
+          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
+          if printf 'FROM %s\nRUN apk add -q --no-cache openssl ca-certificates\n' "$img" | sudo docker build -q -t dns2g-py - ; then
+            echo "IMG=dns2g-py" >> "$GITHUB_ENV"
+          else
+            echo "image not built: host python"
+          fi
+
+      - name: Stand (real servers from Russia)
+        run: |
+          sc="cur=$RUNNER_TEMP/code/cur,b2=$RUNNER_TEMP/code/b2"
+          sudo env ST_IMG="${IMG:-}" ST_CODES="$sc" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py real
+
+      - name: Logs and cleanup
+        if: always()
+        run: |
+          sudo sh -c 'tail -n 30 "$0"/w/*.log' "$RUNNER_TEMP" || true
+          sudo docker rm -f dns2g >/dev/null 2>&1 || true
+          sudo docker image rm dns2g-py >/dev/null 2>&1 || true
+          sudo rm -rf "$RUNNER_TEMP/w"
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" || true
