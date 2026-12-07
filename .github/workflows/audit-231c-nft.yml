@@ -1,0 +1,27 @@
+name: audit 2.3 part 1c nft 1.0.2
+on:
+  push:
+    branches: [audit-tmp-231c-dbg]
+permissions:
+  contents: read
+jobs:
+  nft:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Hold file with the mark on the distribution's nft
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables >/dev/null
+          nft --version
+          DATA_DIR=$(mktemp -d) DRY_RUN=1 PANEL_PASSWORD=x python3 -c "
+          import sys; sys.path.insert(0, '.')
+          from app import nftgen
+          gp = {'rules': [], 'default': 'direct', 'domain': [[['d'], 'direct']]}
+          open('/tmp/hold.nft', 'w').write(nftgen.generate(['awg0', 'awgw0'], {}, [], gp, {}, None, sni_wait=True, hold=True,
+                                                            dns_to={'awg0': '10.8.1.1', 'awgw0': '10.8.2.1'}))
+          open('/tmp/dom.nft', 'w').write(nftgen.dom_ruleset(['awg0', 'awgw0'], {'awg0': 'dom4', 'awgw0': 'dom4_wg'}))
+          "
+          sudo nft -c -f /tmp/hold.nft
+          sudo nft -f /tmp/hold.nft
+          sudo nft list chain ip awgr c_prerouting | grep 'comment "awgr-hold-rules"'
+          sudo nft -f /tmp/dom.nft && sudo nft list table ip awgr_dom | grep -c 'set dom4'

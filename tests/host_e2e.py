@@ -33,6 +33,7 @@ ufw, awg, awg-quick, amneziawg-go, wg, wg-quick в PATH.
 """
 import json
 import logging
+import random
 import os
 import re
 import shutil
@@ -621,23 +622,18 @@ def run(procs, exit_conf):
     c2c(eng, st, passes, wip, wip2, aip)
 
     # ---------------------------------------------------------------- 4. сброс правил
-    dbg_exit("before-flushes")
     flushes(eng, passes, wip, aip, inet)
 
     # ---------------------------------------------------------------- 5. ufw, выключатель и порт под трафиком
-    dbg_exit("before-ufw")
     ufw_switch_port(eng, st, passes, wpk, wip)
 
     # ---------------------------------------------------------------- 6. долгое соединение через перезапуск службы
-    dbg_exit("before-long")
     long_conn(passes, wip)
 
     # ---------------------------------------------------------------- 6б. DNS клиентов WireGuard, пока awg0 нет
-    dbg_exit("before-noawg0")
     no_awg0_dns(eng, passes, wpk)
 
     # ---------------------------------------------------------------- 6в. свой адрес DNS у каждого протокола (этап 2.3, 1в)
-    dbg_exit("before-own")
     own_dns_host(eng, passes, wpk, apk)
 
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
@@ -651,23 +647,6 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 9. подсеть WireGuard из панели (этап 2.3, часть 1а)
     wg_subnet_host(eng, passes, aip)
-
-
-def dbg_exit(tag):
-    """DBG: запрос DNS с хоста с меткой выхода 1 (как dnsproxy) к S_DNS — какой адрес отправителя и пришёл ли ответ."""
-    code = (
-        "import socket,struct,random,sys\n"
-        "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,36,0x2001);s.settimeout(3)\n"
-        "n='z%d.dom.test'%random.randint(1,10**6)\n"
-        "q=struct.pack('>HHHHHH',1,0x100,1,0,0,0)+b''.join(bytes([len(p)])+p.encode() for p in n.split('.'))+b'\\0'+struct.pack('>HH',1,1)\n"
-        "s.connect(('S_DNS_ADDR',53));src=s.getsockname()\n"
-        "try:\n s.send(q);r=s.recv(4096);print('src',src,'rcode',r[3]&15)\n"
-        "except Exception as e: print('src',src,'ERR',e)\n").replace("S_DNS_ADDR", S_DNS)
-    out = sh(sys.executable, "-c", code, check=False)
-    note(f"DBG exit {tag}: {(out.stdout + out.stderr).strip()} | route2001: "
-         + sh("ip", "route", "show", "table", "2001", check=False).stdout.strip().replace(chr(10), " ; ")
-         + " | post: " + sh("nft", "list", "chain", "ip", config.NFT_TABLE, "c_postrouting", check=False).stdout.replace(chr(10), " ")[-200:])
-    note("DBG addrs " + tag + ": " + sh("ip", "-4", "-o", "addr", check=False).stdout.replace(chr(10), " ; ")[-900:])
 
 
 def six(eng, passes, wip):
@@ -969,6 +948,16 @@ def no_awg0_dns(eng, passes, wpk):
         passes(3)
     got = wait_probe(WC_NS, lambda g: g.startswith("DNS rcode=0"), "dns", dns, "dom.test", secs=45)
     check("awg0 снова: DNS клиента WireGuard отвечает", got.startswith("DNS rcode=0"), got)
+    # служба AmneziaWG перезапустилась, пока таблицы панели не было, — загрузила свой файл «до панели» (выходы в блок, у
+    # выхода нет подмены адреса). Проход панели ставит свой набор и при том же своём тексте (по отметке правил «до панели»):
+    # раньше выходы и DNS через выход стояли до любой смены правил (стенд части 1в этапа 2.3)
+    tab = table()
+    check("служба загрузила правила «до панели» без таблицы панели — проход поставил свой набор (у выхода — подмена адреса)",
+          nftgen.HOLD_MARK not in tab and 'oifname "awgr1" snat to' in tab, tab[-400:])
+    name = f"n{random.randint(1, 10 ** 6)}.dom.test"
+    got = wait_probe(WC_NS, lambda g: g.startswith("DNS rcode=3"), "dns", "9.9.9.9", name, secs=20)
+    check("…новое имя из правила по доменам — через выход, сервер DNS ответил (NXDOMAIN, а не SERVFAIL)",
+          got.startswith("DNS rcode=3"), got)
 
 
 def listening(port: int, proto: str) -> dict[str, set]:
@@ -1031,23 +1020,6 @@ def own_dns_host(eng, passes, wpk, apk):
           and t53.get(aaddr) == {progs["awg"]} and t53.get(waddr) == {progs["wg"]}, (progs, u53, t53))
     check("посредник правил по доменам — один, слушает оба адреса",
           sni.get(aaddr) and sni.get(aaddr) == sni.get(waddr) == {eng.sni.proc.pid}, (sni, eng.sni and eng.sni.proc.pid))
-    import random as _r
-    for tag in ("pre",):
-        for who, ns, a in (("WG", WC_NS, wdns), ("AWG", AC_NS, adns)):
-            for name in ("dom.test", f"x{_r.randint(1, 10**6)}.dom.test", "other.test", f"y{_r.randint(1, 10**6)}.other.test"):
-                note(f"DBG {tag} {who} {a} {name}: {probe(ns, 'dns', a, name, timeout=8)}")
-    note("DBG events: " + " | ".join(str(e["msg"]) for e in eng.events[-15:]))
-    for f in sorted(os.listdir(os.path.join(DATA, "logs"))):
-        if f.startswith("dnsproxy"):
-            note(f"DBG {f}: " + open(os.path.join(DATA, "logs", f)).read()[-1500:].replace("\n", " || "))
-    for f in ("dns.json", "dns-wg.json"):
-        try:
-            c = json.load(open(os.path.join(ecommon.RUN_DIR, f)))
-            note(f"DBG {f}: default={c.get('default')} routes={c.get('routes')} dom={c.get('dom')} nets={c.get('client_nets')}")
-        except OSError as e:
-            note(f"DBG {f}: {e}")
-    note("DBG rules: " + sh("ip", "rule", check=False).stdout.replace("\n", " | "))
-    note("DBG awg show: " + sh("sh", "-c", "awg show all latest-handshakes; wg show all latest-handshakes", check=False).stdout.replace("\n", " | "))
     for who, ns, a in (("WireGuard", WC_NS, wdns), ("AmneziaWG", AC_NS, adns)):
         got = wait_probe(ns, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", a, "dom.test", secs=30)
         check(f"{who}: DNS на сервере на адресе своего протокола отвечает", got == f"DNS rcode=0 {S_DIRECT}", got)

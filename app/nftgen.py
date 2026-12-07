@@ -348,6 +348,8 @@ def _set_block(name: str, cidrs: list[str], comment: str = "") -> str:
     return "\n".join(lines)
 
 
+# отметка правил «до панели» в их c_prerouting (generate(hold=True)): проход, увидевший её в ядре, ставит свой набор
+HOLD_MARK = "awgr-hold-rules"
 DOM_SET = "dom4"     # адреса сайтов из правил по доменам по ответам DNS на сервере (режим «фильтр по DNS»)
 DOM_TABLE = "awgr_dom"   # своя маленькая таблица набора (1.26.0, Л8.09): не пересоздаётся вместе с таблицей панели
 DOM_MATCH = f"meta mark & {config.DOM_BIT:#x} == {config.DOM_BIT:#x} "     # адрес из набора (бит ставит DOM_TABLE)
@@ -598,7 +600,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=()) -> str:
+             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -645,7 +647,10 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     «через выход» уходили бы мимо выхода открытым текстом. DoT и DoQ клиентов (порт 853) — отказ (Л2.06). Свои запросы
     сервера (dnsproxy.py — output) не задеты. Словарь {интерфейс: адрес} — у каждого протокола свой DNS на сервере (режим
     хоста, этап 2.3, часть 1в): запросы клиентов с интерфейса — к адресу его протокола, никогда к чужому; одинаковые
-    адреса у всех — прежний текст."""
+    адреса у всех — прежний текст.
+    hold — правила «до панели» (файл сервера, без туннелей: выходы в блок): первая строка c_prerouting с отметкой HOLD_MARK.
+    По ней проход панели узнаёт, что вместо её набора стоят они (служба сервера загрузила свой файл, пока таблицы панели не
+    было), — и ставит свой, даже когда его текст не менялся."""
     T = config.NFT_TABLE
     names = ifaces(wg_iface)
     w = ifm(wg_iface)
@@ -713,7 +718,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
-\t\tiifname != {w} return
+\t\tiifname != {w} return{f' comment "{HOLD_MARK}"' if hold else ""}
 \t\tip daddr @local4 return
 {closed}{quic_line}\t\tip saddr vmap @clients
 \t\tgoto p_global
