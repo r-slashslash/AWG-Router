@@ -19,6 +19,10 @@
 который стоит из-за выключенного панелью автозапуска (перезагрузка без панели), как запустил бы его Docker
 (system.start_app_left, этап 2.2, часть 2б).
 
+Выключенный в панели AmneziaWG (этап 2.3, часть 1б; С17) откат включает: прежняя версия выключателя не знает. Контейнер —
+прежняя политика перезапуска и запуск, как у любого остановленного входа; служба на хосте — `systemctl enable --now`; и
+выключатель в настройках — снова «включён». Переход в режим хоста (--free) его не включает: выключатель действует и там.
+
 Вход WireGuard (этап 2.2, С17) уходит первым — и работающий, и остановленный, без запуска: прежняя версия его не знает, а
 его ключи и клиенты остаются в папке до возврата на 1.27.0. Не убрался — отката нет. В режиме хоста (часть 3) так же —
 его служба на хосте (wginput.remove_host): выключена, остановлена (PostDown убирает её NAT и пересылку), файл службы прочь.
@@ -71,6 +75,16 @@ def start_input(name: str):
         return None
 
 
+def _awg_setting_on() -> None:
+    """Откат включил AmneziaWG — и выключатель в настройках: иначе снова вперёд на 1.27.0 выключил бы его заново, хотя
+    после отката он работал (С17: «откат включает AmneziaWG»)."""
+    try:
+        from .store import Store
+        Store().mutate(lambda st: st.setdefault("settings", {}).pop("awg_on", None))
+    except Exception as e:  # noqa: BLE001
+        print(f"Could not mark AmneziaWG as on in the panel's settings: {_say(e)}")
+
+
 def main(argv=None) -> int:
     # обрыв SSH посреди переноса: установщик его переживает, а Compose пересылал сигнал сюда — перенос обрывался на
     # полпути, откат молча отменялся (проверка Ф, Ф2-04)
@@ -88,6 +102,12 @@ def main(argv=None) -> int:
         except (system.SysError, OSError) as e:
             print(f"The WireGuard server on the host ({system.WG_UNIT}) can't be removed: {_say(e)}. Nothing was rolled back")
             return 1
+    if not a.free and system.awg_off_load().get("mode") == "host":
+        # AmneziaWG на хосте выключен в панели (этап 2.3, часть 1б): прежняя версия выключателя не знает — его служба
+        # снова включена (С17). Правила 1.27.0 до прежней панели держат его клиентов закрытыми — мимо ничего
+        for line in system.awg_on_left():
+            print(line)
+        _awg_setting_on()
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0
@@ -105,6 +125,13 @@ def main(argv=None) -> int:
     name = system.find_amnezia_any()
     srv = None
     own = False
+    off = system.awg_off_load() if not a.free else {}
+    if off.get("mode") == "container" and off.get("name") == name:
+        # выключен в панели (этап 2.3, часть 1б): прежняя версия выключателя не знает — откат включает его (С17): прежняя
+        # политика перезапуска сейчас, запуск — ниже, как у любого остановленного входа (ворота, правила «до панели»)
+        system.awg_policy_back()
+        print(f"AmneziaWG container {name} was off in the panel: the rollback switches it on (the older version has no "
+              "switch)")
     if name:
         own = routernet.input_dir(name) is not None          # свой: папка сервера на диске хоста
         try:
@@ -142,6 +169,9 @@ def main(argv=None) -> int:
                 print(f"AmneziaWG container {name}: closed until the panel — the clients wait for it")
     for line in routernet.dismantle(name, srv, hold, wg_strict=not a.free):
         print(line)
+    if off.get("mode") == "container":
+        system.awg_off_drop()
+        _awg_setting_on()
     if a.free:
         # режим хоста: контейнер приложения панель больше не ведёт — стоящий только из-за её выключенного автозапуска
         # запускается, как запустил бы его Docker (этап 2.2, часть 2б). Откат — нет: правила ставит прежняя панель

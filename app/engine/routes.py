@@ -478,7 +478,15 @@ class RoutesMixin:
         """Подсети клиентов всех серверов цели — из их конфигов на диске, а не с живого интерфейса: к ним пакет клиента
         уходит только в интерфейс клиентов (nftgen, own_nets; проверка Ц, Ц2-02). Не прочиталась — её нет в списке."""
         if getattr(t, "kind", None) == "router":
-            return [n for n, _ in system.input_nets(t)]
+            out = [n for n, _ in system.input_nets(t)]
+            if system.awg_is_off(t):
+                # выключенный AmneziaWG (этап 2.3, часть 1б): его подсети нет среди входов, но она его — и с диска: пакет
+                # клиента WireGuard к ней (DNS к 10.8.1.1) — в отказ, а не маршрутом по умолчанию наружу (Ц2-02)
+                try:
+                    out += [n for n in [t.client_net()] if n and n not in out]
+                except Exception:  # noqa: BLE001
+                    pass
+            return out
         out = [system._client_net(system.server_of(t))]
         if getattr(t, "kind", None) == "host" and isinstance(getattr(t, "wg_net", None), str):
             out.append(t.wg_net)

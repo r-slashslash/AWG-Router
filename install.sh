@@ -224,13 +224,16 @@ old_images() { # $1 the panel's folder with the downloaded version, $2 its versi
 # this one function: a rollback below 1.27.0 (leave_router), a move to host mode, an update whose new panel did not start
 # next to an older one. Each of them had its own list once, and the move to host mode did not see the WireGuard container
 # left alone — the WireGuard service of host mode could not take its port (check Ts, Ts3-02, Ts3-05). A new input of the
-# router (SOCKS5, stage 2.4) is added here, once.
+# router (SOCKS5, stage 2.4) is added here, once. And, unless $2 is "router", the panel's mark of AmneziaWG switched off
+# (data/awg-off.json, stage 2.3): the older version has no switch — the rollback switches it on again, or its clients
+# would have no VPN at all (its container stopped with no restart policy, its service disabled).
 has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs only → 0: there is
   if docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
       || [ -f "$1/data/link.json" ] || docker container inspect awg-router-wg >/dev/null 2>&1; then
     return 0
   fi
-  [ "${2:-}" != router ] && [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ]
+  [ "${2:-}" != router ] && { [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] \
+      || [ -f "$1/data/awg-off.json" ]; }
 }
 
 # 1.27.0 moved everything that decides where clients' traffic goes (the panel's rules, exits, DNS on the server, the domain
@@ -250,7 +253,8 @@ leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was move
   if has_1270 "$1" router; then
     echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
   else
-    echo "Removing the WireGuard server: the older version knows nothing of it (the panel stops for it) …"
+    echo "Removing the WireGuard server and switching AmneziaWG on: the older version knows nothing of them" \
+      "(the panel stops for it) …"
   fi
   # From here a dropped SSH connection must not kill the installer (the same as after the last question below): the
   # panel is stopped and the routing half moved, and the older panel would never finish the move. The output goes to a

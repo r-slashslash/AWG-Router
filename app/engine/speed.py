@@ -23,6 +23,10 @@ class SpeedMixin:
                 clients[c["ip"]] = {"down": L.get("rate_down"), "up": L.get("rate_up")}
         exits = [{"num": r.num, "iface": r.iface, "down": u.get("rate_down"), "up": u.get("rate_up")}
                  for u in st["upstreams"] if (r := self.rt.get(u["id"])) and r.target_key == t.key]
+        if getattr(t, "kind", None) == "host" and system.awg_is_off(t):
+            # режим хоста, AmneziaWG выключен (этап 2.3, часть 1б): awg0 нет — его очередей не ставить (иначе ошибка tc раз
+            # в минуту); выходы — как всегда. Очереди по протоколам и дерево на awgw0 — часть 3
+            return shaping.plan(t.iface, {}, {}, exits)
         return shaping.plan(t.iface, st["settings"].get("shaping") or {}, clients, exits)
 
     def _ifb_source(self, t: system.Target, ifb: str) -> str | None:

@@ -600,7 +600,7 @@ class SaveConfigTest(unittest.TestCase):
         sc = awgserver.parse(self.CONF.replace("true", "false"))
         self.assertFalse(awgserver.drop_save_config(sc))
         src = read("app", "api", "backup.py")
-        self.assertIn('if t.kind == "host" and awgserver.drop_save_config(sc):', src)
+        self.assertIn('if kind == "host" and awgserver.drop_save_config(sc):', src)   # kind — и выключенного (1.27.0)
         self.assertLess(src.index("awgserver.drop_save_config(sc)"), src.index("t.write_file(t.conf_path, sc.render())"))
 
 
@@ -674,8 +674,10 @@ class HostNatAfterFlushTest(unittest.TestCase):
     def test_only_after_a_flush_on_the_host(self):
         src = read("app", "engine", "__init__.py")
         a = src.index("flushed = not present and bool(self.applied_hash)")
-        call = src.index('if t.kind == "host" and (flushed or (fresh and t.is_up() and not getattr(t, "starting", '
-                         'bool)())):\n                    self._host_nat_back(t)')
+        # с этапа 2.3 (часть 1б) — и только у включённого AmneziaWG
+        call = src.index('if t.kind == "host" and not system.awg_is_off(t) and \\\n                        (flushed or '
+                         '(fresh and t.is_up() and not getattr(t, "starting", bool)())):\n                    '
+                         'self._host_nat_back(t)')
         self.assertLess(src.index('t.ns(["nft", "-f", path], timeout=60)', a), call)      # после удачного применения
         self.assertLess(call, src.index("self._save_hold(t, st)", call))
 

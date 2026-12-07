@@ -17,7 +17,7 @@ import time
 
 from . import awgserver, config, cps, dnsaddr, dohttp, hostnet, protos, srcaddr, system
 from .awgserver import ServerConf
-from .i18n import Msg, MsgError
+from .i18n import Msg, MsgError, msg_of
 
 log = logging.getLogger("awgr.users")
 
@@ -349,7 +349,9 @@ class ServerManager:
         панелью, Docker не ответил; живые данные — только у работающего (server_of(t, "wg")). Иначе в такой проход
         правила стояли с его подсетью, но без личных «Блокировать» и выходов его клиентов (проверка Ц, Ц1-02, Ц2-01).
         Файлов нет (подделки тестов) — как раньше, у работающего."""
-        out = self._list_one(server_of(t), names, "awg")
+        a = server_of(t)
+        # выключенный AmneziaWG (этап 2.3, часть 1б): его клиенты — с диска (конфиги, сроки, лимиты на месте), живых данных нет
+        out = self._list_one(a, names, "awg", live_from=None if isinstance(a, system.AwgOff) else False)
         w = server_of(t, "wg")
         files = getattr(t, "wg_files", None) if isinstance(getattr(t, "wg_net", None), str) else None
         src = files if isinstance(files, system.Target) else w
@@ -395,7 +397,7 @@ class ServerManager:
             keep = f"{t.clients_table_path}.broken-{time.strftime('%Y%m%d-%H%M%S')}"
             t.write_file(keep, old_rows, 0o600)
             self.e.event("warn", Msg("ev.clients_table_kept", file=keep))
-        if t.kind == "host" and awgserver.drop_save_config(sc):
+        if getattr(t, "base_kind", t.kind) == "host" and awgserver.drop_save_config(sc):
             self.e.event("warn", Msg("ev.saveconfig_off"))
         t.write_file(t.conf_path, sc.render())
         if rows is not None:
@@ -626,8 +628,13 @@ class ServerManager:
         s = st["settings"]
         params = sc.params()
         net = sc.network
+        awg_on = protos.is_on(st, "awg")
         return {
-            "exists": True, "kind": t.kind, "iface": t.iface, "conf": t.conf_path,
+            # выключатель (этап 2.3, часть 1б; Р3): выключены оба — ни один клиент не подключится (оранжевая строка, часть 4);
+            # kind — чем он был бы включённым (выключенный — его файлы, system.AwgOff)
+            "awg_on": awg_on, "running": not isinstance(t, system.AwgOff),
+            "all_off": not any(protos.is_on(st, p) for p in protos.PROTOS),
+            "exists": True, "kind": getattr(t, "base_kind", t.kind), "iface": t.iface, "conf": t.conf_path,
             # подсеть, а не адрес сервера с маской: на хосте в Address стоит 10.8.1.1/24 (сервер — первый адрес),
             # у AmneziaVPN — 10.8.1.0/24, и «10.8.1.1/24» в поле «Подсеть» выглядело ошибкой (#26)
             "port": sc.port, "address": str(net.network) if net else "",
@@ -799,11 +806,11 @@ class ServerManager:
             raise UserError(Msg("srv.bad_subnet")) from None
         if i.version != 4 or i.network.prefixlen > 29:
             raise UserError(Msg("srv.bad_subnet"))
-        for n in self._other_nets(proto):
+        for p, n in self._other_nets_of(proto):
             if wginput.clash(str(i.network), str(n)):
-                raise UserError(Msg("srv.subnet_wg", net=str(n)) if proto == "awg" else
-                                Msg("srv.subnet_proto", proto=protos.TITLE.get(
-                                    next((p for p in protos.PROTOS if p != proto), ""), ""), net=str(n)))
+                # протокол той подсети, с которой пересеклось (при трёх протоколах — не первый чужой, этап 2.3, часть 1б)
+                raise UserError(Msg("srv.subnet_wg", net=str(n)) if proto == "awg" and p == "wg" else
+                                Msg("srv.subnet_proto", proto=protos.TITLE.get(p, p), net=str(n)))
         link = (getattr(self.e.target, "link", None) or {}).get("subnet") \
             if getattr(self.e.target, "kind", None) == "router" else None
         if link and wginput.clash(str(i.network), link):
@@ -957,6 +964,11 @@ class ServerManager:
     def _other_nets(self, proto: str) -> list:
         """Подсети клиентов серверов других протоколов (с диска, и у выключенного): адрес машины внутри любой из них —
         ошибка у поля, как внутри своей (А5)."""
+        return [n for _, n in self._other_nets_of(proto)]
+
+    def _other_nets_of(self, proto: str) -> list:
+        """То же парами (протокол, подсеть): ошибка «пересекается с подсетью клиентов {proto}» называет того, с кем
+        пересеклось."""
         from . import wginput
         t = self.e.target
         out = []
@@ -972,16 +984,22 @@ class ServerManager:
                 except Exception:  # noqa: BLE001 — не прочитался: проверит его собственное сохранение
                     n = None
             if n:
-                out.append(ipaddress.ip_network(n, strict=False))
+                out.append((p, ipaddress.ip_network(n, strict=False)))
         return out
 
     def update_server(self, body: dict) -> dict:
-        """Сохраняет настройки. Возвращает {restarted, server_side_changed, host_changed}."""
+        """Сохраняет настройки. Возвращает {restarted, server_side_changed, host_changed}. awg_on — выключатель AmneziaWG
+        (этап 2.3, часть 1б; Р3, С7): выключили — его вход или служба остановлены до ответа; включили — запустит проход.
+        Выключенному (и выключаемому этим же сохранением) порт, подсеть и параметры маскировки на стороне сервера не
+        меняются — ошибка у поля: их проверяет только живой сервер (не поднялся с ними — прежние обратно), а его нет."""
         with self.e.lock:
             t = self._target()
             sc, rows = self.load(t)
             old = sc.params()
             restart = False
+            cur0 = self.e.store.snapshot()
+            awg_on = check_flag(body["awg_on"]) if "awg_on" in body else self.e.awg_on(cur0)
+            off = isinstance(t, system.AwgOff) or not awg_on
             # клиентские настройки панели
             settings_patch = {}
             if "public_host" in body:
@@ -1034,6 +1052,8 @@ class ServerManager:
                 for k, v in new.items():
                     sc.set(k, v)
                 if awgserver.server_side_changed(old, sc.params()):
+                    if off:
+                        raise UserError(Msg("srv.awg_off_change", field="params"))
                     restart = True
             raw = body.get("port") or sc.port
             # 1.5 и true int() молча делал портом 1: только целое число или строка из цифр ASCII («²» и «①» — тоже
@@ -1044,6 +1064,8 @@ class ServerManager:
             port = int(raw)
             new_port = None
             if port != sc.port:
+                if off:
+                    raise UserError(Msg("srv.awg_off_change", field="port"))
                 # одна проверка порта на все протоколы (Р6, wginput.port_problem): 1–65535, не порт DNS, не порт сервера
                 # другого протокола (Docker не опубликовал бы второй раз тот же порт) и не занятый на хосте программой или
                 # опубликованным портом Docker — ошибка у поля, а не «сервер не запустился» после перезапуска
@@ -1059,6 +1081,8 @@ class ServerManager:
             if body.get("address") and not self._same_subnet(body["address"], sc):
                 if sc.peers:
                     raise UserError(Msg("srv.subnet_locked"))
+                if off:
+                    raise UserError(Msg("srv.awg_off_change", field="address"))
                 if not self.subnet_follows_conf(t):
                     raise UserError(Msg("srv.subnet_container"))
                 # одна проверка на все подсети (С8, _subnet_ok): подсеть AmneziaWG не наезжает на подсеть WireGuard (и
@@ -1102,9 +1126,40 @@ class ServerManager:
                     t.native(["sh", "-c", awgserver.drop_nat_cmd(drop_nat)], check=False, timeout=30)
                 self.e.event("info" if not restart else "warn",
                              Msg("ev.server_restarted" if restart else "ev.server_updated"))
+            if "awg_on" in body and awg_on != self.e.awg_on(self.e.store.snapshot()):
+                self._awg_turn(t, awg_on)
+            st_now = self.e.store.snapshot()
             return {"restarted": restart and changed_conf,
                     "server_side_changed": awgserver.server_side_changed(old, sc.params()),
-                    "host_changed": host_changed, "dns_changed": dns_changed, **({"reconnect": True} if reconnect else {})}
+                    "host_changed": host_changed, "dns_changed": dns_changed,
+                    "awg_on": self.e.awg_on(st_now), "all_off": not any(protos.is_on(st_now, p) for p in protos.PROTOS),
+                    **({"reconnect": True} if reconnect else {})}
+
+    def _awg_turn(self, t: system.Target, on: bool) -> None:
+        """Выключатель AmneziaWG (С7): запись — сразу. Выключили — вход или служба останавливаются до ответа (как у WireGuard:
+        system.awg_switch_off_*; не вышло — ошибка у выключателя, следующий проход попробует снова, а его клиентов правила
+        следующего прохода уже не пропускают). Включили — запустит проход (discover — вход с воротами; хост — служба после
+        правил с awg0): сервер — только после правил."""
+        def turn(s):
+            protos.edit(s, "awg")[protos.switch_key("awg")] = on
+        self.e.store.mutate(turn)
+        if on or config.DRY_RUN:
+            self.e.trigger()
+            return
+        try:
+            if isinstance(t, system.AwgOff):
+                stopped = False                         # уже стоит (включили и сразу выключили до прохода)
+            elif t.kind == "host":
+                stopped = system.awg_switch_off_host(self.e.target)
+            else:
+                stopped = system.awg_switch_off_container(t.name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("AmneziaWG: can't switch it off: %s", e)
+            self.e.trigger()
+            raise UserError(Msg("ev.awg_off_failed", error=msg_of(e))) from None
+        if stopped:
+            self.e.event("info", Msg("ev.awg_off_host" if t.kind == "host" else "ev.awg_off"))
+        self.e.trigger()
 
     @staticmethod
     def _not_clients_net(sc, body: dict, patch: dict, cur: dict, proto: str = "awg", others=()) -> None:

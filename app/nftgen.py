@@ -598,8 +598,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): bool — у всех интерфейсов одно (так до этапа 2.2), {интерфейс:
     bool} — у каждого своё (режим хоста: settings.client_to_client у AmneziaWG, settings.wg.client_to_client у WireGuard).
     В режиме контейнера (link) это решает страж входа.
-    closed_ifaces — интерфейсы, с которых ничего не пересылается (режим хоста: сервер WireGuard выключен, С7 — запустили его руками
-    до следующего прохода, — его клиенты никуда, а не мимо правил; его службу проход остановит снова).
+    closed_ifaces — интерфейсы, с которых ничего не пересылается (режим хоста: сервер WireGuard или AmneziaWG выключен, С7 —
+    запустили его руками до следующего прохода, — его клиенты никуда, а не мимо правил; его службу проход остановит снова).
     sniff_addr — адрес, на котором слушает sniproxy.py: со второго интерфейса клиентов — dnat на него (redirect ведёт на
     адрес того интерфейса, куда пришёл пакет, — у awgw0 посредника там нет).
     own_nets — подсети клиентов всех серверов цели (из конфигов на диске): пакет клиента к ним уходит только в интерфейс
@@ -746,8 +746,9 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     fwd = [
         "\tchain c_forward {",
         "\t\ttype filter hook forward priority filter; policy accept;",
-        # выключенный сервер (режим хоста, С7): его клиенты — никуда, раньше любых решений
-        *(f'\t\tiifname "{c}" reject with icmp type admin-prohibited' for c in ifaces(closed_ifaces) if c not in names),
+        # выключенный сервер (режим хоста, С7): его клиенты — никуда, раньше любых решений. И тот, что в names: выключены
+        # оба сервера — набору нужен интерфейс клиентов, им остаётся awg0, и он закрыт (этап 2.3, часть 1б)
+        *(f'\t\tiifname "{c}" reject with icmp type admin-prohibited' for c in ifaces(closed_ifaces)),
         # пакет, который conntrack счёл неверным (FIN и ACK соединения, чью запись убрали: переезд, откат, смена пути), NAT
         # не подменяет — он уходил с адресом клиента, и ответа на него нет (проверка Ф, Ф2-10: стенд — только такие)
         f'\t\tiifname {w} oifname != {w} ct state invalid drop',

@@ -463,7 +463,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             st = self.store.snapshot()
             self._pol_memo = None
             try:
-                t = self._fake if config.DRY_RUN else system.discover()
+                # выключатель AmneziaWG (этап 2.3, часть 1б): выключен — цель без его работающего сервера (system.AwgOff)
+                t = self._fake if config.DRY_RUN else system.discover(awg_on=self.awg_on(st))
                 while system.recovered:     # прерванная смена порта или обновление: контейнер вернули (system.py)
                     self.event("warn", Msg("ev.container_recovered", name=system.recovered.pop(0)))
                 while system.undone:        # смена порта оборвалась до остановки: прежний конфиг и автозапуск
@@ -492,6 +493,12 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.target_error = Msg("sys.host_no_server")
                 self.clients = []
                 return
+            # выключатель AmneziaWG (этап 2.3, часть 1б; Р3, С7): выключен — его вход или служба остановлены и без
+            # автозапуска (запущенный руками — снова), его клиентов правила этого прохода не пропускают никуда
+            try:
+                self._sync_awg_switch(t, st)
+            except Exception:  # noqa: BLE001
+                log.exception("AmneziaWG switch")
             # вход WireGuard (этап 2.2): маршрутизатор работает — вход на месте; его подсеть — в правила этого же прохода
             try:
                 self._sync_wg_input(t, st)
@@ -704,6 +711,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.ruleset = text
                 self.last_apply = time.time()
                 self._applied_ifaces = ifs
+                self._applied_closed = tuple(system.closed_ifaces(t))   # режим хоста: закрытые (выключенные) — не «стоят»
                 # набор «фильтра по DNS» — в своей таблице и с таблицей панели не пересоздаётся (Л8.09); если правила
                 # сбросили целиком (служба nftables, чужой скрипт), не стало и его — поставить заново, и DNS вернёт живые
                 try:
@@ -714,8 +722,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # сервера — иначе правило встало бы раньше, чем его поставит сам сервер, и задвоилось бы. «Поднят» — не
                 # «интерфейс есть»: PostUp awg-quick идёт последним, после маршрута на каждого клиента — при загрузке
                 # с сотнями клиентов панель успевала раньше, с ложным «правила сброшены» (У3)
-                if t.kind == "host" and (flushed or (fresh and t.is_up() and not getattr(t, "starting", bool)())):
-                    self._host_nat_back(t)
+                if t.kind == "host" and not system.awg_is_off(t) and \
+                        (flushed or (fresh and t.is_up() and not getattr(t, "starting", bool)())):
+                    self._host_nat_back(t)          # выключенному AmneziaWG — нет: его PostUp поставит включение
                     self._nat_watch_at = time.time() + HOST_NAT_EVERY
                 # сервер WireGuard на хосте (этап 2.2, часть 3): его PostUp — тоже (Л1.05). Его служба уже поднята — у
                 # только что запущенной PostUp ещё идёт: проверка сама поставила бы правила дважды (У3)
@@ -732,6 +741,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._wg_host_up(t)             # режим хоста: служба WireGuard — только после правил с её интерфейсом
             except Exception:  # noqa: BLE001
                 log.exception("WireGuard server on the host")
+            try:
+                self._awg_host_up(t, st)        # и включённая снова служба AmneziaWG (этап 2.3, часть 1б)
+            except Exception:  # noqa: BLE001
+                log.exception("AmneziaWG server on the host")
             try:
                 self._input_rules_follow(t)     # входящие к DNS и посреднику — и с интерфейса WireGuard (режим хоста)
             except Exception:  # noqa: BLE001

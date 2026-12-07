@@ -223,7 +223,7 @@ class ClosedInputTest(unittest.TestCase):
 
     def test_discover_asks_for_the_router_first(self):
         src = read("app", "system.py")
-        body = src[src.index("def discover() -> Target:"):src.index("def _router_up() -> None:")]
+        body = src[src.index("def discover(awg_on: bool = True) -> Target:"):src.index("def _router_up() -> None:")]
         self.assertIn("start_app_container(ready=_router_up)", body)
 
     def test_router_up_makes_link_and_router(self):

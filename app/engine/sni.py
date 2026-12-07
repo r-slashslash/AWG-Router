@@ -92,15 +92,21 @@ class SniMixin:
             # клиентов — из конфига сервера (входа). Сервер без подсети — негде слушать (как «у интерфейса нет адреса»)
             net = t.client_net()
             return (t.link["router"], net) if net else None
-        p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", t.iface], check=False)
-        try:
-            for x in json.loads(p.stdout or "[]"):
-                for a in x.get("addr_info") or []:
-                    if a.get("family") == "inet" and a.get("local"):
-                        net = ipaddress.ip_interface(f'{a["local"]}/{a.get("prefixlen", 24)}').network
-                        return a["local"], str(net)
-        except (ValueError, TypeError):
-            pass
+        # режим хоста, AmneziaWG выключен (этап 2.3, часть 1б): awg0 нет — посредник и DNS на сервере слушают адрес сервера
+        # WireGuard (awgw0), иначе у его клиентов не было бы ни DNS на сервере, ни сайтов из правил по доменам (блок). Свой
+        # адрес DNS у каждого протокола — часть 2 (С11); включённый AmneziaWG — как прежде, только awg0
+        names = [x for x in system.client_ifaces(t) if x not in system.closed_ifaces(t)] \
+            if system.awg_is_off(t) else [t.iface]
+        for ifn in names:
+            p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", ifn], check=False)
+            try:
+                for x in json.loads(p.stdout or "[]"):
+                    for a in x.get("addr_info") or []:
+                        if a.get("family") == "inet" and a.get("local"):
+                            net = ipaddress.ip_interface(f'{a["local"]}/{a.get("prefixlen", 24)}').network
+                            return a["local"], str(net)
+            except (ValueError, TypeError):
+                pass
         return None
 
     def _sni_target(self, st: dict, out: str) -> dict:

@@ -7,7 +7,7 @@ import json
 import time
 
 from .. import (awgconf, checks, config, countries, hostnet, limits, lists, notify, protos,
-                selfupdate, totp, users)
+                selfupdate, system, totp, users)
 from ..checks import field
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_origin, panel_url, store, tls, updates)
@@ -132,8 +132,10 @@ def _state_view() -> dict:
     return {
         "demo": config.DRY_RUN,
         # «Где работает» — сервер AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор)
-        "target": {"container": srv.container, "kind": srv.kind, "pid": srv.pid, "iface": srv.iface,
-                   "conf": srv.conf_path, "exists": srv.exists} if (srv := users.server_of(t)) else None,
+        # выключенный выключателем (этап 2.3, часть 1б) — off: true, kind — чем он был бы включённым
+        "target": {"container": srv.container, "kind": getattr(srv, "base_kind", srv.kind), "pid": srv.pid,
+                   "iface": srv.iface, "conf": srv.conf_path, "exists": srv.exists,
+                   "off": isinstance(srv, system.AwgOff)} if (srv := users.server_of(t)) else None,
         "panel": {"url": panel_url(), "access": "ssh" if config.PANEL_HOST.startswith("127.") else "public",
                   "tls": tls.status(), "mode": config.AWG_MODE, "ip": engine.srv.public_host(st)},
         "target_error": engine.target_error,

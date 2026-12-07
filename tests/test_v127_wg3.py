@@ -205,8 +205,11 @@ class ClosedInterfaceTest(unittest.TestCase):
         fw = lines(gen(["awg0"], closed_ifaces=[W]), "c_forward")
         self.assertEqual(fw[1].strip(), 'iifname "awgw0" reject with icmp type admin-prohibited')
 
-    def test_not_when_a_client_interface(self):
-        self.assertNotIn('iifname "awgw0" reject with icmp', "\n".join(lines(gen(TWO, closed_ifaces=[W]), "c_forward")))
+    def test_closed_even_when_listed(self):
+        """Закрытый — закрыт, даже если он и среди интерфейсов клиентов: выключены оба сервера на хосте (этап 2.3, часть 1б) —
+        набору нужен интерфейс клиентов, им остаётся awg0, и он закрыт. Живой интерфейс клиентов в закрытые не попадает
+        (system.closed_ifaces — test_v127_awgoff)."""
+        self.assertIn('iifname "awgw0" reject with icmp', "\n".join(lines(gen(TWO, closed_ifaces=[W]), "c_forward")))
 
     def test_ipv6_and_fallback_table(self):
         self.assertIn(f"iifname {SET} reject with icmpv6", es.v6_ruleset(TWO))

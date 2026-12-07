@@ -54,7 +54,8 @@ def make_backup() -> dict:
                 text = t.read_file(f"{t.dir}/{name}")
                 if text is not None:
                     files[name] = text
-        srv = {"kind": t.kind, "conf": os.path.basename(t.conf_path), "files": files}
+        # выключенный AmneziaWG (этап 2.3, часть 1б) — тем, чем он был бы включённым: копию принимает такой же сервер
+        srv = {"kind": getattr(t, "base_kind", t.kind), "conf": os.path.basename(t.conf_path), "files": files}
     return {"format": BACKUP_FORMAT, "version": 1, "panel_version": VERSION, "created": time.time(),
             "host": engine.srv.public_host(st), "state": st, "traffic": engine.traffic.export(),
             "server": srv}
@@ -342,6 +343,10 @@ def _clean_backup_state(new: dict) -> dict:
     # «Клиенты видят друг друга» (1.27.0, проверка Ф, Ф1-04): копия до 1.27.0 этого поля не знает — там видели
     v = soft(lambda: users.check_flag(s.get("client_to_client", True)), None)
     out["client_to_client"] = True if v is None else v
+    # выключатель AmneziaWG (этап 2.3, часть 1б; Р3, С16): выключенный в копии — выключен и после восстановления; нет поля или
+    # неверное — включён (как у выключателя WireGuard, _clean_proto)
+    if (v := soft(lambda: users.check_flag(s["awg_on"]), None) if "awg_on" in s else None) is not None:
+        out[protos.switch_key("awg")] = v
     # настройки остальных протоколов (1.27.0, этап 2.3, С16): свой блок settings.<протокол> — те же проверки, что у полей
     # AmneziaWG (и у API: _clean_proto); адреса машины — этого сервера, не из копии (restore_state)
     for p in protos.PROTOS:
@@ -458,12 +463,13 @@ def restore_backup(req):
             bad("err.backup_format")
         if not t or not t.exists:
             bad("srv.no_server")
-        if srv.get("kind") != t.kind:
+        kind = getattr(t, "base_kind", t.kind)      # выключенный AmneziaWG (system.AwgOff) — тем, чем он был бы включённым
+        if srv.get("kind") != kind:
             bad("err.backup_kind")
-        sc, srv_files = clean_server_files(srv, t.kind)
+        sc, srv_files = clean_server_files(srv, kind)
         # контейнер приложения AmneziaVPN: подсеть вписана в его start.sh, и с другой подсетью у клиентов «Напрямую» не
         # было интернета (Л4.12); «Сервер» её там не меняет — и копия тоже. Отказ — до того, как что-то записано
-        cur = engine.srv.load(t)[0] if t.kind != "host" and t.read_file(t.conf_path) else None
+        cur = engine.srv.load(t)[0] if kind != "host" and t.read_file(t.conf_path) else None
         if cur is not None and cur.network and sc.network and cur.network.network != sc.network.network \
                 and not engine.srv.subnet_follows_conf(t):
             bad(Msg("err.backup_subnet", backup=str(sc.network.network), now=str(cur.network.network)))
@@ -482,18 +488,22 @@ def restore_backup(req):
     if sc is not None:
         with engine.lock:
             cur = engine.srv.load(t)[0] if t.read_file(t.conf_path) else None
-            if t.kind != "host" and cur is not None:
-                sc.set("ListenPort", str(cur.port))   # порт контейнера задан Docker'ом
+            off = isinstance(t, system.AwgOff)
+            if (kind != "host" or off) and cur is not None:
+                # порт контейнера задан Docker'ом; выключенному (этап 2.3, часть 1б) — прежний: порт проверяет только живой
+                # сервер (на хосте его включение поднимет службу с портом из конфига)
+                sc.set("ListenPort", str(cur.port))
             awgserver.upgrade_i1(sc)                  # старый I1 AmneziaVPN в копии
-            if t.kind == "host" and awgserver.drop_save_config(sc):     # Л4.01
+            if kind == "host" and awgserver.drop_save_config(sc):     # Л4.01
                 engine.event("warn", Msg("ev.saveconfig_off"))
             t.write_file(t.conf_path, sc.render())
             for name, text in srv_files.items():
                 t.write_file(f"{t.dir}/{name}", text, 0o644 if name == "clientsTable" else 0o600)
             if isinstance(t, system.HostTarget):
                 system.open_firewall_udp(t, sc.port)
-            t.restart()
-            restarted = True
+            if not off:
+                t.restart()                           # выключенный прочитает файлы, когда его включат
+                restarted = True
         engine.event("warn", Msg("ev.restored_server"))
     else:
         engine.event("info", Msg("ev.restored"))

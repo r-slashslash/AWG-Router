@@ -48,6 +48,9 @@ def main() -> int:
         # запустил бы его Docker: панели больше не будет (этап 2.2, часть 2б)
         for line in system.start_app_left():
             print(line)
+        # выключенный в панели AmneziaWG (этап 2.3, часть 1б) — снова включён: включать его в панели будет негде
+        for line in system.awg_on_left():
+            print(line)
         if srv is not None:
             disabled_note(srv)
         return 0
@@ -73,6 +76,8 @@ def main() -> int:
         return 0
     eng.teardown()
     print(f"Routing rules removed from {eng.target.name}")
+    for line in system.awg_on_left():       # выключенный в панели AmneziaWG — снова включён (этап 2.3, часть 1б)
+        print(line)
     disabled_note(eng.target)
     return 0
 

@@ -64,9 +64,13 @@ class ServerMixin:
         контейнер работает дальше без awg0, служба на хосте числится запущенной, клиенты отваливаются.
         Поднимаем перезапуском (контейнер — docker restart, хост — служба awg-quick). Контейнер — не сразу
         (SERVER_GRACE: при смене порта и S1–S4 интерфейс пропадает ненадолго), дальше с растущими паузами."""
-        if config.DRY_RUN:
+        if config.DRY_RUN or system.awg_is_off(t) or \
+                (t.kind == "host" and system.awg_off_load().get("mode") == "host"):
+            # выключенный выключателем (и на хосте — включённый снова, пока его службу не запустил _awg_host_up после правил с
+            # его интерфейсом): «интерфейс пропал» его не поднимает (С7)
             self.server_restart_at = None
             self._srv_up = True
+            self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
             return False
         now = time.time()
         t = system.server_of(t)         # режим контейнера (1.27.0): сервер — вход, а не маршрутизатор
@@ -137,13 +141,15 @@ class ServerMixin:
                 err = None
                 if self.module_info()["loaded"]:
                     self._stop_all()                       # туннели выходов на модуле держат его
-                    system.server_of(t).stop()
+                    off = isinstance(system.server_of(t), system.AwgOff)   # выключен (этап 2.3, часть 1б): и не запускать
+                    system.server_of(t).stop()                 # у выключенного — ничего (AwgOff.stop)
                     try:
                         err = None if config.DRY_RUN else kernelmod.block()
                     except OSError as e:
                         err = str(e)[:200]
                     finally:
-                        system.server_of(t).start()
+                        if not off:
+                            system.server_of(t).start()
                     self._settle = ("engine", time.time())   # до первого удачного прохода — «Смена движка…»
                 kernelmod.update(choice="go", seen=None, lost=None, disabled=None)
                 self.kernel_fallback = None
@@ -157,6 +163,10 @@ class ServerMixin:
         kernelmod.update(choice=None)
         m = self.module_info()
         if m["loaded"] and m["ok"]:
+            if self.target is not None and isinstance(system.server_of(self.target), system.AwgOff):
+                self.server_engine = None       # выключен: перезапускать нечего — выходы перейдут на модуль сами
+                self.trigger()
+                return {"action": "restarted"}
             self.restart_server("engine")
             return {"action": "restarted"}
         kernelmod.start()
@@ -265,8 +275,11 @@ class ServerMixin:
         want = self._router_routes(t)
         cmds = [f"route replace {net} via {via} dev {t.iface}" for net, via in want]
         # прежняя подсеть клиентов (сменили на «Сервере») — её маршрут во вход прочь: иначе адрес выхода или «Напрямую» в
-        # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02). У каждого входа — свои
-        for via in dict.fromkeys(v for _, v in want):
+        # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02). У каждого входа — свои.
+        # Выключенный AmneziaWG (этап 2.3, часть 1б) — все маршруты через его адрес: его клиентов нет нигде (а не «не
+        # прочиталась» — тогда его адреса в want нет, и маршрут к нынешним клиентам не трогается, Х1-01)
+        off = [lay["awg"]] if system.awg_is_off(t) else []
+        for via in dict.fromkeys([v for _, v in want] + off):
             nets = {net for net, v in want if v == via}
             try:
                 # подсеть не прочиталась (вход как раз перезапускается) — её входа нет в want: «не знаю», а не «ни
@@ -290,7 +303,7 @@ class ServerMixin:
             # входы могли помнить прежний адрес оборудования (маршрутизатор пересоздан, мост связи сделан заново): пусть
             # спросят заново — и вход WireGuard (этап 2.2)
             for srv in (t.server, getattr(t, "wg", None)):
-                if srv is not None:
+                if srv is not None and not isinstance(srv, system.AwgOff):
                     srv.ns(["ip", "neigh", "flush", "to", lay["ready"]], check=False, timeout=10)
             log.info("router ready: %s on %s", lay["ready"], t.iface)
 
@@ -331,7 +344,8 @@ class ServerMixin:
         if not net or not bridges:
             return
         # подсети всех входов: адрес клиента WireGuard наружу мимо правил маршрутизатора — тоже никогда (этап 2.2)
-        nets = tuple(n for n, _ in system.input_nets(t)) or (net,)
+        # и выключенного AmneziaWG (этап 2.3, часть 1б): его подсеть — с диска (net), запущенный руками — тоже не наружу
+        nets = tuple(dict.fromkeys([n for n, _ in system.input_nets(t)] + ([net] if net else [])))
         key = (nets, tuple(bridges))
         if key == getattr(self, "_out_key", None) and routernet.outguard_present():
             return
@@ -524,6 +538,76 @@ class ServerMixin:
         self.wake.set()                     # клиенты WireGuard в списке и учёте — следующим проходом, сразу
 
     @staticmethod
+    def awg_on(st: dict) -> bool:
+        """Выключатель AmneziaWG (`settings.awg_on`, этап 2.3, часть 1б; Р3, С7): нет записи или непонятное значение —
+        включён (у всех, кто его не трогал; ошибка в файле не должна молча закрывать VPN)."""
+        return protos.is_on(st, "awg")
+
+    def _sync_awg_switch(self, t: system.Target, st: dict) -> None:
+        """Выключатель AmneziaWG (этап 2.3, часть 1б; Р3, С7). Выключен — сервер AmneziaWG этой цели — его файлы
+        (system.AwgOff: discover): вход остановлен, политика перезапуска Docker — «no» (прежняя — в data/awg-off.json, её
+        вернёт включение), свой — с закрытым файлом стража; на хосте служба awg-quick@awg0 выключена. Запущенный руками —
+        следующий проход останавливает снова, а до того его клиентов правила не пускают никуда: в маршрутизаторе его подсети
+        нет (system.input_nets), на хосте awg0 закрыт (system.closed_ifaces). Включили — вход запустил discover (ворота у
+        поставленного не панелью), на хосте службу запустит _awg_host_up после правил с awg0. События — здесь."""
+        if config.DRY_RUN:
+            return
+        while system.awg_switched:
+            what, x = system.awg_switched.pop(0)
+            if what == "on":
+                self._awg_fail = None
+                self.event("info", Msg("ev.awg_on"))
+            elif getattr(self, "_awg_fail", None) != x:
+                self._awg_fail = x
+                log.warning("AmneziaWG: can't switch it on: %s", x)
+                self.event("error", Msg("ev.awg_on_failed", error=x))
+        if self.awg_on(st):
+            return
+        srv = system.server_of(t)
+        if not isinstance(srv, system.AwgOff):
+            return
+        try:
+            if srv.base_kind == "host":
+                stopped, ev = system.awg_switch_off_host(t), "ev.awg_off_host"
+            else:
+                stopped, ev = system.awg_switch_off_container(srv.name), "ev.awg_off"
+            self._awg_fail = None
+        except Exception as e:  # noqa: BLE001 — не остановился: его клиентов и так не пускают правила (подсеть, интерфейс)
+            if getattr(self, "_awg_fail", None) != str(e):
+                self._awg_fail = str(e)
+                log.warning("AmneziaWG: can't switch it off: %s", e)
+                self.event("error", Msg("ev.awg_off_failed", error=msg_of(e)))
+            return
+        if stopped:
+            self.event("info", Msg(ev))
+
+    def _awg_host_up(self, t: system.Target, st: dict) -> None:
+        """Режим хоста: AmneziaWG включили снова (запись data/awg-off.json ещё есть) — его службу запустить, когда правила
+        панели с awg0 среди интерфейсов клиентов (не закрытым) стоят: сервер — только после правил, как служба WireGuard
+        (_wg_host_up). Не запустилась — событие один раз, следующая попытка не чаще раза в WG_HOST_RETRY."""
+        if config.DRY_RUN or t.kind != "host" or not self.awg_on(st) or system.awg_is_off(t):
+            return
+        if system.awg_off_load().get("mode") != "host":
+            return
+        if t.iface not in getattr(self, "_applied_ifaces", ()) or t.iface in getattr(self, "_applied_closed", ()):
+            return                          # правила с открытым awg0 ещё не стоят: не раньше них
+        now = time.time()
+        if now < getattr(self, "_awg_retry", 0.0):
+            return
+        try:
+            system.awg_switch_on_host(t)
+        except Exception as e:  # noqa: BLE001
+            self._awg_retry = now + WG_HOST_RETRY
+            if getattr(self, "_awg_fail", None) != str(e):
+                self._awg_fail = str(e)
+                log.warning("AmneziaWG server: can't start it: %s", e)
+                self.event("error", Msg("ev.awg_on_failed", error=msg_of(e)))
+            return
+        self._awg_retry, self._awg_fail = 0.0, None
+        self.event("info", Msg("ev.awg_on"))
+        self.wake.set()                     # его клиенты в списке и учёте, NAT PostUp — следующим проходом, сразу
+
+    @staticmethod
     def wg_on(st: dict) -> bool:
         """Выключатель WireGuard (`settings.wg.on`, С7): нет записи — включён (новые и обновившиеся, решение владельца
         2026-12-04); непонятное значение — тоже включён (как у «Клиенты видят друг друга»: ошибка не должна молча
@@ -615,7 +699,10 @@ class ServerMixin:
         if config.DRY_RUN or t.kind != "router":
             system.gate_open()
             return
-        self._guard_input(t, st, t.server, "awg")
+        if system.awg_is_off(t):
+            self._guard_key = None              # выключен (этап 2.3, часть 1б): его входа нет — и стража; включат — заново
+        else:
+            self._guard_input(t, st, t.server, "awg")
         wg = getattr(t, "wg", None)
         if wg is not None:
             self._guard_input(t, st, wg, "wg")
@@ -909,6 +996,8 @@ class ServerMixin:
             if not t or not t.exists:
                 raise system.SysError(Msg("srv.no_server"))
             s = system.server_of(t)
+            if isinstance(s, system.AwgOff):
+                raise system.SysError(Msg("srv.awg_off"))      # выключен: включает его только выключатель (С7)
             if s.kind == "host" and not config.DRY_RUN:
                 s.native(["systemctl", "enable", f"awg-quick@{s.iface}"], check=False, timeout=30)
             self.server_restart_at = time.time()

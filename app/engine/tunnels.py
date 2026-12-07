@@ -244,7 +244,13 @@ class TunnelsMixin:
         # (macvlan или veth: ни модуль, ни amneziawg-go — «неизвестно», и выходы шли бы на amneziawg-go при сервере на
         # модуле); вход перезапустился, а маршрутизатор тот же — новый сервер, читать заново
         srv = system.server_of(t)
-        if self._srv_engine_at[0] != srv.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
+        if isinstance(srv, system.AwgOff):
+            # выключен (этап 2.3, часть 1б): интерфейса нет — выходы идут тем, чем пошёл бы сервер (awg-quick берёт модуль,
+            # если он загружен), а не на amneziawg-go из-за «неизвестно»: выключатель не должен перезапускать выходы
+            self.server_engine = "kernel" if self.module_info()["loaded"] else "go"
+            self._srv_iface = True
+            self._srv_engine_at = (srv.key, now)
+        elif self._srv_engine_at[0] != srv.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
                 or self.server_engine is None:
             p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=10)
             out = p.stdout if p.returncode == 0 else ""

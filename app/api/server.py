@@ -29,7 +29,8 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
                  "srv.port_dns": "port", "srv.port_busy": "port", "srv.bad_subnet": "address",
                  "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address",
-                 "srv.subnet_proto": "address", "srv.subnet_link": "address", "srv.subnet_failed": "address"}
+                 "srv.subnet_proto": "address", "srv.subnet_link": "address", "srv.subnet_failed": "address",
+                 "ev.awg_off_failed": "awg_on"}
 PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
                 "srv.int_max")
 
@@ -39,6 +40,8 @@ def server_field(m) -> str | None:
         return None
     if m.key in PARAM_ERRORS and isinstance(m.p.get("key"), str):
         return "params." + m.p["key"]
+    if m.key == "srv.awg_off_change" and isinstance(m.p.get("field"), str):
+        return m.p["field"]             # выключенный AmneziaWG: у того поля, которое без него не поменять (этап 2.3, часть 1б)
     return SERVER_FIELDS.get(m.key)
 
 
