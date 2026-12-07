@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]
-        part: [W, WE, K, K2, S, O, B, C, burst, real2e]
+        part: [W, WE, WP, K, K2, S, O, B, C, burst, real2e]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -37,10 +37,13 @@ jobs:
             [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
             for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
           done
+          mkdir -p "$RUNNER_TEMP/code/c1"            # часть 2д до CHECK_AGAIN (83c93f7)
+          git fetch -q --depth 1 origin 83c93f7cf1466bbd07c1df3c798d56e26fcfefbd
+          for f in dnsproxy.py dohttp.py; do git show "83c93f7cf1466bbd07c1df3c798d56e26fcfefbd:app/$f" > "$RUNNER_TEMP/code/c1/$f"; done
           mkdir -p "$RUNNER_TEMP/code/ne"
           cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/ne/"
           sed "s/^CHECK_EARLY = HEDGE_AFTER/CHECK_EARLY = None/" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/ne/dnsproxy.py"
-          for n in cur prev ne; do
+          for n in cur prev ne c1; do
             sed -i "s/^STATS_EVERY = 15$/STATS_EVERY = 0.5/" "$RUNNER_TEMP/code/$n/dnsproxy.py"
             grep -n "^STATS_EVERY\|^CHECK_EARLY" "$RUNNER_TEMP/code/$n/dnsproxy.py" || true
           done
@@ -56,6 +59,7 @@ jobs:
           case $part in
             W) mode=synth; only=W; codes=prev,cur,ne ;;
             WE) mode=synth; only=WE; codes=prev,cur ;;
+            WP) mode=synth; only=WP; codes=prev,c1,cur ;;
             K) mode=synth; only=K; codes=prev,cur ;;
             K2) mode=synth; only=K2; codes=prev,cur ;;
             S) mode=synth; only=S; codes=prev,cur ;;
@@ -63,7 +67,7 @@ jobs:
             B) mode=synth; only=B; codes=prev,cur ;;
             C) mode=synth; only=C; codes=prev,cur ;;
             burst) mode=burst; only=; codes=prev,cur; export ST_POPS=direct,first ST_RATES=300 ;;
-            real2e) mode=real; only=R2b,R9,R10; codes=prev,cur,ne ;;
+            real2e) mode=real; only=R2b,R9,R10; codes=prev,c1,cur ;;
           esac
           sc=$(echo "$codes" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
           sudo env ST_IMG=dns2g-py ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" ST_POPS="${ST_POPS:-direct,each,first}" \
@@ -95,10 +99,13 @@ jobs:
             [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
             for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
           done
+          mkdir -p "$RUNNER_TEMP/code/c1"            # часть 2д до CHECK_AGAIN (83c93f7)
+          git fetch -q --depth 1 origin 83c93f7cf1466bbd07c1df3c798d56e26fcfefbd
+          for f in dnsproxy.py dohttp.py; do git show "83c93f7cf1466bbd07c1df3c798d56e26fcfefbd:app/$f" > "$RUNNER_TEMP/code/c1/$f"; done
           mkdir -p "$RUNNER_TEMP/code/ne"
           cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/ne/"
           sed "s/^CHECK_EARLY = HEDGE_AFTER/CHECK_EARLY = None/" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/ne/dnsproxy.py"
-          for n in cur prev ne; do
+          for n in cur prev ne c1; do
             sed -i "s/^STATS_EVERY = 15$/STATS_EVERY = 0.5/" "$RUNNER_TEMP/code/$n/dnsproxy.py"
             grep -n "^STATS_EVERY\|^CHECK_EARLY" "$RUNNER_TEMP/code/$n/dnsproxy.py" || true
           done

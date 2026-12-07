@@ -114,6 +114,7 @@ async def main(spec, path):
         zone = g.get("zone", "example.")
         names = [[g.get("start", 0) + i / g["rate"], i % len(devs), f"{g['prefix']}{i}-{random.getrandbits(32):x}.{zone}"]
                  for i in range(n)]
+        names += spec.get("extra") or []          # часть 2д: свои имена поверх потока (медленное имя перед блокировкой)
     names.sort()
     out, tasks = [], []
     t0 = time.monotonic()

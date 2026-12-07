@@ -325,6 +325,7 @@ def devices(names, model="r1", devs=("10.88.1.5",), port=53, gen=None, tag="c"):
             "names": [list(x) for x in names]}
     if gen:
         spec["gen"] = gen
+        spec["extra"] = [list(x) for x in names]
     sp, out = os.path.join(W, tag + ".spec"), os.path.join(W, tag + ".out")
     with open(sp, "w") as f:
         json.dump(spec, f)
@@ -669,12 +670,16 @@ def sc_window():
     import threading
     devs = [f"10.88.{4 + i // 250}.{1 + i % 250}" for i in range(100)]
     rates = [int(x) for x in os.environ.get("ST_RATES", "20,100").split(",")]
-    for pop in [x for x in ("W", "WE") if want(x)]:
+    for pop in [x for x in ("W", "WE", "WP") if want(x) and (x != "WP" or "WP" in ONLY)]:
         for enc in (("doh", "dot") if pop == "W" else ("doh",)):
             for code in CODES:
                 for rate in rates:
                     p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], enc, EACH if pop == "WE" else D), f"w-{code}")
-                    control({a: {"delay": 0.04} for a in SRVS})
+                    # WP: за 2 с до молчания — медленное имя у первого: его проверка проходит, и сразу после неё он молчит
+                    slow = f"slowp-{int(time.time() * 1000) % 100000000:x}.example."
+                    control({a: ({"delay": 0.04, "slow": {slow: 3}} if pop == "WP" and a == "77.88.8.8" else {"delay": 0.04})
+                             for a in SRVS})
+                    extra = [(6.0, 0, slow)] if pop == "WP" else []
                     w = Watch(p, "77.88.8.8")
                     cpu0 = open(f"/proc/{p.pid}/stat").read().split()
                     on = threading.Timer(8, lambda: block(*blocked("all", ["77.88.8.8"])))
@@ -682,7 +687,8 @@ def sc_window():
                     on.start()
                     off.start()
                     try:
-                        res = devices([], "win", devs=devs, gen={"rate": rate, "duration": 75, "prefix": "w"}, tag="w")
+                        res = devices(extra, "win", devs=devs, gen={"rate": rate, "duration": 75, "prefix": "w"}, tag="w")
+                        res = [r for r in res if r[2] != slow]
                         st = stats2e(p.stats())
                         cpu1 = open(f"/proc/{p.pid}/stat").read().split()
                         mem = p.mem()
@@ -1135,7 +1141,7 @@ def main():
             for name, fn in (("A", sc_each), ("E", sc_two), ("B", sc_block), ("C", sc_blink), ("F", sc_rate)):
                 if want(name):
                     fn()
-            if want("W") or want("WE"):
+            if want("W") or want("WE") or "WP" in ONLY:
                 sc_window()
             for name, fn in (("K", sc_episodes), ("S", sc_slow2e), ("O", sc_own2e),
                              ("K2", lambda: sc_episodes(("lose30ns", "lose50ns", "lose70ns")))):
