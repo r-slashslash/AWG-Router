@@ -489,6 +489,30 @@ def sc_blink():
                     result("blink", code=code, block=kind, model=model, round=i, summary=summary(res), stats=st)
 
 
+def sc_rate():
+    """F — сколько новых имён в секунду DNS на сервере успевает к одному серверу DNS одним путём без всякой блокировки:
+    задержка сервера 40 и 120 мс, DoH и DoT, 50–400 имён в секунду с 200 устройств (повтор как у Windows), 20 с; версии
+    кода — и с другим числом соединений в пуле (p8, p16)."""
+    devs = [f"10.88.{4 + i // 250}.{1 + i % 250}" for i in range(200)]
+    for code in CODES:
+        for enc, rtt in (("doh", 0.04), ("doh", 0.12), ("dot", 0.04)):
+            for rate in (50, 100, 200, 400):
+                p = Proxy(code, pconf(["8.8.8.8", "1.1.1.1"], enc, D), f"rate-{code}")
+                control({a: {"delay": rtt} for a in SRVS})
+                cpu0 = open(f"/proc/{p.pid}/stat").read().split()
+                try:
+                    res = devices([], "win", devs=devs, gen={"rate": rate, "duration": 20, "prefix": "r"}, tag="rate")
+                    st = first_stats(p.stats())
+                    cpu1 = open(f"/proc/{p.pid}/stat").read().split()
+                    mem = p.mem()
+                finally:
+                    p.stop()
+                    control({})
+                cpu = round((int(cpu1[13]) + int(cpu1[14]) - int(cpu0[13]) - int(cpu0[14])) / os.sysconf("SC_CLK_TCK"), 1)
+                result("rate", code=code, enc=enc, rtt=rtt, rate=rate, summary=summary(res), stats=st, cpu_s=cpu,
+                       hwm=mem[1])
+
+
 def sc_burst():
     """D — большой сервер в начале блокировки: 1000 устройств (повтор как у Windows), 300 новых имён в секунду 30 с;
     с 8-й по 20-ю секунду все серверы «напрямую» не отвечают (SYN) — или, у клиентов «Блокировать», только первый (77.88.8.8
@@ -713,7 +737,7 @@ def main():
         elif MODE == "burst":
             sc_burst()
         else:
-            for name, fn in (("A", sc_each), ("E", sc_two), ("B", sc_block), ("C", sc_blink)):
+            for name, fn in (("A", sc_each), ("E", sc_two), ("B", sc_block), ("C", sc_blink), ("F", sc_rate)):
                 if want(name):
                     fn()
     finally:

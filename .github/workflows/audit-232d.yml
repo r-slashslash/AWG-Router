@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]
-        part: [AE, B-cur, B-b2, B-v126, C-cur, C-b2, C-v126, burst, real]
+        part: [AE, B-cur, B-b2, B-v126, C-cur, C-b2, C-v126, burst, real, F]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -36,6 +36,12 @@ jobs:
             [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
             for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
           done
+          for n in 8 16; do          # то же, но с другим числом соединений в пуле (сценарий F)
+            mkdir -p "$RUNNER_TEMP/code/p$n"
+            cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/p$n/"
+            sed "s/^POOL_SIZE = 4 /POOL_SIZE = $n /" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/p$n/dnsproxy.py"
+            grep -n "^POOL_SIZE" "$RUNNER_TEMP/code/p$n/dnsproxy.py"
+          done
           img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
           printf 'FROM %s\nRUN apk add -q --no-cache openssl ca-certificates\n' "$img" | docker build -q -t dns2g-py -
           docker run --rm dns2g-py python3 -c "import ssl, sys; print(sys.version.split()[0], ssl.OPENSSL_VERSION)"
@@ -51,6 +57,7 @@ jobs:
             C-*) mode=synth; only=C; codes=${part#C-} ;;
             burst) mode=burst; only=; codes=cur,b2 ;;
             real) mode=real; only=; codes=cur,b2 ;;
+            F) mode=synth; only=F; codes=cur,p8,p16 ;;
           esac
           sc=$(echo "$codes" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
           sudo env ST_IMG=dns2g-py ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py "$mode"
