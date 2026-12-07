@@ -228,6 +228,13 @@ packet passes it, a real block (DoH/DoT is often cut in Russia, China and Iran) 
 servers don't answer directly" (`dns_view`, `direct_down`; what to put first in the "DNS" field is in the READMEs). Names keep going
 to the shared servers, and the first one they answer removes the line; after a failed check the next names without an
 answer only extend it, without a new check, for `DIRECT_RETRY`. Paths through an exit have no such state.
+Any path, shared servers and a rule's own DNS alike (1.27.0): a server that leaves a name unanswered — or keeps an
+encrypted name waiting 1.5 s — is checked by itself in the background (`. NS` to it alone on a fresh connection, its path
+and its way; `ServerState`; again after `CHECK_AGAIN` while it is in place, after `SERVER_RECHECK` while it is last;
+never the last one in the queue). Silent to
+its check, it is asked last on that path until it answers again (checked again every 30 s while names go that way); one
+slow name moves nothing, and all silent keeps the order as written. The **Server** tab names such a server and the way it
+doesn't answer (`last` in the program's counters file → `dns_last`).
 Until 1.27.0 there were two more settings here (removed, owner's decision 2026-12-05): the **DNS filter** (the `dom4`
 set in its own table `awgr_dom` with a mark bit) and the **Fallback DNS for "Direct"**. An update drops them from the
 state and backups once (`store.DNS_GONE`, with their files `dns-set*.json` and `dom-wide.json`), and the first pass on a

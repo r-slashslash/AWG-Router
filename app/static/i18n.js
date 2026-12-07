@@ -1059,7 +1059,7 @@ Object.assign(I18N.zh, {
   "srv.panel_dns_hint": "客户端的普通 DNS 查询（端口 53，发往任何 DNS 服务器）都由服务器（{addr}）处理，服务器再经与客户端流量相同的路径查询上面的服务器。客户端的 DoT（端口 853）被关闭：手机上的「私人 DNS」请设为「自动」。浏览器或应用中开启的 DoH 会绕过它。",
   "srv.panel_dns_more": "作用与设置方法",
   "srv.panel_dns_cascade": "用于级联。按地址列表直连的网站会得到出口所在国家的地址，打开更慢。更好的是「直连」的域名规则（可以整个域，如 .cn）加「专用 DNS」——用本地的，例如 223.5.5.5。",
-  "cp.apply_ru": "应用于俄罗斯", "cp.apply_cn": "应用于中国", "cp.apply_ir": "应用于伊朗", "cp.dns_on": "服务器上的 DNS 已开启", "cp.dns_failed": "规则已保存，但服务器上的 DNS 未能开启：{e}", "cp.applied": "已为{country}应用规则", "srv.pdns_direct_down": "DNS 服务器直连时没有响应", "srv.pdns_last": "DNS 服务器 {server} {path}没有响应——由下一个服务器应答", "srv.pdns_last_own": "规则 {rules} 的专用 DNS：{server} {path}没有响应——由下一个应答", "srv.pdns_rule": "「{name}」", "srv.pdns_via_direct": "直连时", "srv.pdns_via_addr": "从 {ip} 直连时", "srv.pdns_via_exit": "经出口「{name}」时",
+  "cp.apply_ru": "应用于俄罗斯", "cp.apply_cn": "应用于中国", "cp.apply_ir": "应用于伊朗", "cp.dns_on": "服务器上的 DNS 已开启", "cp.dns_failed": "规则已保存，但服务器上的 DNS 未能开启：{e}", "cp.applied": "已为{country}应用规则", "srv.pdns_direct_down": "DNS 服务器直连时没有响应", "srv.pdns_last": "DNS 服务器 {server} {path}没有响应——由下一个服务器应答", "srv.pdns_last_own": "规则{rules}的专用 DNS：{server} {path}没有响应——由下一个应答", "srv.pdns_rule": "「{name}」", "srv.pdns_via_direct": "直连时", "srv.pdns_via_addr": "从 {ip} 直连时", "srv.pdns_via_exit": "经出口「{name}」时",
   "srv.panel_dns_why": "作用。网站会返回靠近查询者的地址。服务器上的 DNS 通过与客户端流量相同的路径查询，因此经由出口的网站打开得快，地区也一致。查询经过加密：运营商看不到，也无法篡改。",
   "srv.panel_dns_best": "设置。加密选 DoH。DNS 字段填写 1.1.1.1、8.8.8.8。",
   "srv.panel_dns_on": "运行于 {addr}",

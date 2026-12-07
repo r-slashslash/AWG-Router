@@ -533,7 +533,8 @@ def dns_block():
     (8.8.8.8 в нём нет) — имена с сервера; правило с 8.8.8.8 через выход — через выход; временный блок (выход подключается)
     — отказ, и мимо выхода не уходит ничего. Этап 2.3, часть 2в — у каждого сервера свой путь: 77.88.8.8 («Напрямую»)
     молчит — 8.8.8.8 спрашивается своим путём, через выход (раньше — путём первого, напрямую мимо выхода); сервер, трафик к
-    которому правило блокирует, не спрашивается; временный блок у второго сервера — дальше никого."""
+    которому правило блокирует, не спрашивается; временный блок у второго сервера — дальше никого. Часть 2д — молчащий
+    77.88.8.8 после своей проверки спрашивается последним: следующие имена — сразу 8.8.8.8 через выход."""
     from tests.test_v127_dns import engine, state      # тот же Engine без __init__ и те же списки, что в юнит-тестах
     d = tempfile.mkdtemp()
     up_port, port = 5353, 5301
@@ -565,7 +566,9 @@ def dns_block():
                 out.append(-1)
         return out
 
-    def run(st, e, names, silent77=False):
+    def run(st, e, names, silent77=False, warm=(), wait=0.0):
+        """→ (путь по умолчанию, кто ответил, запросов к серверам, секунд на names). warm — имена до names, wait — пауза
+        после них (часть 2д: проверка молчащего сервера)."""
         default, routes = e.dns_routes(st)
         conf = os.path.join(d, "dns.json")
         with open(conf, "w") as f:
@@ -583,10 +586,15 @@ def dns_block():
                       ).returncode == 0:
                     break
                 time.sleep(0.1)
+            if warm:
+                sh("amz", sys.executable, "-c", DNS_WHO, str(port), ",".join(warm), json.dumps(who), timeout=120)
+                time.sleep(wait)
             before = asked()
+            t0 = time.monotonic()
             got = json.loads(sh("amz", sys.executable, "-c", DNS_WHO, str(port), ",".join(names), json.dumps(who),
                                 timeout=120).stdout)
-            return default, got, tuple(a - b for a, b in zip(asked(), before))
+            took = time.monotonic() - t0
+            return default, got, tuple(a - b for a, b in zip(asked(), before)), took
         finally:
             p.terminate()
             p.wait(10)
@@ -621,10 +629,18 @@ def dns_block():
             ("2в: выход к первому 8.8.8.8 подключается — отказ, 77.88.8.8 не спрашивается", state(rules=ru_g,
              servers=("8.8.8.8", "77.88.8.8")), engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0, 0, 0), False))
         for label, st, e, want, counts, silent in cases:
-            default, got, n = run(st, e, ["a65.example", "b65.example"], silent)
+            default, got, n, _ = run(st, e, ["a65.example", "b65.example"], silent)
             print(f"    {label:60} путь {default} → {got}, запросов: {n}")
             results += [check(f"#65, {label}: {want}", got == [want, want]),
                         check(f"#65, {label}: запросов {counts}", n == counts)]
+        # Этап 2.3, часть 2д (вариант В): 77.88.8.8 молчит напрямую — первое имя ждёт его (UDP 2 с), потом проверка его
+        # самого (две попытки по 2 с) ставит его последним: следующие имена — сразу 8.8.8.8 через выход, без ожидания
+        # (раньше каждое ждало 77.88.8.8 по 2 с)
+        default, got, n, took = run(state(rules=ru_g, servers=("77.88.8.8", "8.8.8.8")), engine(),
+                                    ["c2e.example", "d2e.example", "e2e.example"], True, warm=["a2e.example"], wait=6.0)
+        print(f"    {'2д: 77.88.8.8 молчит — после его проверки':60} → {got} за {took:.2f} с, запросов: {n}")
+        results += [check("2д: после проверки молчащего первого — имена сразу через выход", got == ["exit"] * 3),
+                     check("2д: без ожидания молчащего (три имени быстрее 2 с, а не по 2 с каждое)", took < 2.0)]
     finally:
         for s in srvs:
             s.kill()
