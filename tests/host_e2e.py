@@ -19,6 +19,8 @@ amneziawg-go в своей сети за хостом, который выпус
   * Docker ставит пересылке DROP — клиент ходит (FORWARD из PostUp); сброс правил (`iptables -F`, `nft flush ruleset`) —
     пересылка и NAT возвращаются;
   * клиенты AmneziaWG и WireGuard друг друга не видят; клиенты WireGuard друг друга — по своей настройке;
+  * скорость по протоколам (этап 2.3, часть 3): своё дерево tc на awgw0 и свой ifb отдачи (awgqw0) по настройкам WireGuard —
+    его общий и личный лимит, AmneziaWG не задет; служба перезапущена — дерево снова; сняли — ничего не осталось;
   * ufw включён — порт открыт; выключатель и смена порта WireGuard под трафиком — клиенты AmneziaWG ничего не замечают;
   * служба без панели — правила «до панели» на оба интерфейса, мимо — 0; без таблицы и файла — не запускается;
     «Вернуть всё напрямую» — запускается, клиенты напрямую;
@@ -93,12 +95,58 @@ def udp(ip, port):
     while True:
         d, a = s.recvfrom(2048)
         s.sendto(f"ECHO {ip} from {a[0]} ".encode() + d[:40], a)
+def stream(c):                          # TCP 9000: поток, пока клиент не закроет (замер загрузки)
+    buf = b"x" * 65536
+    try:
+        while True:
+            c.sendall(buf)
+    except OSError:
+        c.close()
+def sink(c):                            # TCP 9001: приёмник, после закрытия клиентом — «байт секунд» (замер отдачи)
+    import time
+    n, t0 = 0, None
+    while True:
+        d = c.recv(262144)
+        if not d:
+            break
+        if t0 is None:
+            t0 = time.monotonic()
+        n += len(d)
+    c.sendall(f"{n} {time.monotonic() - (t0 or time.monotonic()):.3f}".encode())
+    c.close()
+def serve(ip, port, fn):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((ip, port))
+    s.listen(16)
+    while True:
+        c, a = s.accept()
+        threading.Thread(target=fn, args=(c,), daemon=True).start()
 for ip in ips:
     for p in (80, 853, 8080):
         threading.Thread(target=tcp, args=(ip, p), daemon=True).start()
     threading.Thread(target=udp, args=(ip, 7), daemon=True).start()
+threading.Thread(target=serve, args=(ips[0], 9000, stream), daemon=True).start()
+threading.Thread(target=serve, args=(ips[0], 9001, sink), daemon=True).start()
 threading.Thread(target=tcp, args=(ip6, 8080, socket.AF_INET6), daemon=True).start()
 threading.Event().wait()
+"""
+
+SPEED = r"""
+import socket, sys, time
+mode, ip = sys.argv[1], sys.argv[2]
+s = socket.create_connection((ip, 9000 if mode == "down" else 9001), timeout=5)
+if mode == "down":
+    f = s.makefile("rb"); t = time.monotonic() + 1.0
+    while time.monotonic() < t: f.read1(262144)
+    n, t0 = 0, time.monotonic()
+    while time.monotonic() - t0 < 3: n += len(f.read1(262144))
+    print(round(n * 8 / (time.monotonic() - t0) / 1e6, 2))
+else:
+    buf = b"y" * 65536; t0 = time.monotonic()
+    while time.monotonic() - t0 < 4: s.sendall(buf)
+    s.shutdown(socket.SHUT_WR); n, dt = s.recv(100).decode().split()
+    print(round(int(n) * 8 / float(dt) / 1e6, 2))
 """
 
 PEER = r"""
@@ -628,6 +676,10 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 3. клиенты друг к другу
     c2c(eng, st, passes, wip, wip2, aip)
 
+    # ---------------------------------------------------------------- 3б. скорость по протоколам (этап 2.3, часть 3)
+    # после c2c: перезапуск службы WireGuard здесь — второй клиент WireGuard молчит и до своего keepalive недоступен
+    speed_host(eng, st, passes, wpk, wip, aip)
+
     # ---------------------------------------------------------------- 4. сброс правил
     flushes(eng, passes, wip, aip, inet)
 
@@ -663,6 +715,90 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 10. копия с сервером WireGuard (этап 2.3, часть 1д)
     wg_backup_host(eng, passes)
+
+
+def mbps(ns, mode="down") -> float:
+    p = nx(ns, sys.executable, "-c", SPEED, mode, S_DIRECT, check=False, timeout=40)
+    try:
+        return float(p.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def near(label, got, want, lo=0.5, hi=1.25):
+    check(f"{label}: {got} Мбит/с (ожидалось ≈ {want})", lo * want <= got <= hi * want, got)
+
+
+def queues() -> tuple[str, str]:
+    """(очереди tc хоста, интерфейсы) — что стоит на самом деле."""
+    return sh("tc", "qdisc", "show", check=False).stdout, sh("ip", "-o", "link", "show", check=False).stdout
+
+
+def speed_host(eng, st, passes, wpk, wip, aip):
+    """Скорость по протоколам на хосте (этап 2.3, часть 3; Р4, С12): своё дерево tc на awgw0 и свой ifb отдачи (awgqw0) по
+    настройкам WireGuard — настоящий проход панели, настоящий клиент WireGuard ядра. До части 3 дерево было только на awg0, и
+    клиенты WireGuard на хосте не ограничивались вовсе (ни общим, ни личным лимитом)."""
+    H = "htb 7a77:"
+
+    def limits(awg=None, wg=None, own=None):
+        def f(s):
+            s["settings"].pop("shaping", None)
+            if awg:
+                s["settings"]["shaping"] = awg
+            w = s["settings"].setdefault("wg", {})
+            w.pop("shaping", None)
+            if wg:
+                w["shaping"] = wg
+            L = s.setdefault("limits", {}).setdefault(wpk, {})
+            L.pop("rate_down", None)
+            L.pop("rate_up", None)
+            L.update(own or {})
+        st.mutate(f)
+        passes(2)
+
+    n_ev = len(eng.events)
+    wfree, afree = mbps(WC_NS), mbps(AC_NS)
+    note(f"скорость без ограничений: WireGuard {wfree}, AmneziaWG {afree} Мбит/с")
+    limits(wg={"down": 8, "up": 5})
+    q, links = queues()
+    check("ограничение WireGuard: дерево на awgw0, его ifb awgqw0, перенаправление входящего awgw0",
+          bool(re.search(rf"qdisc {H} dev {config.WG_IFACE} root", q)) and "awgqw0" in links
+          and bool(re.search(rf"qdisc ingress ffff: dev {config.WG_IFACE} ", q)), q[-800:])
+    check("…на awg0 ничего (у AmneziaWG ограничений нет)", not re.search(rf"qdisc {H} dev awg0 ", q), q[-500:])
+    near("WireGuard: загрузка — его общий лимит 8", mbps(WC_NS), 8)
+    near("WireGuard: отдача — его общий лимит 5 (ifb awgqw0)", mbps(WC_NS, "up"), 5)
+    a = mbps(AC_NS)
+    check(f"AmneziaWG лимитом WireGuard не задет: {a} Мбит/с", a > 24, a)
+    limits(wg={"down": 8}, own={"rate_down": 3})
+    near("WireGuard: личный лимит клиента 3 внутри общего 8", mbps(WC_NS), 3)
+    limits(awg={"down": 6}, wg={"down": 8})
+    res = {}
+    th = [threading.Thread(target=lambda n=n: res.__setitem__(n, mbps(n))) for n in (WC_NS, AC_NS)]
+    [x.start() for x in th]
+    [x.join() for x in th]
+    near("одновременно: WireGuard в своём лимите 8", res.get(WC_NS, 0), 8)
+    near("одновременно: AmneziaWG в своём лимите 6", res.get(AC_NS, 0), 6)
+    # отдача обоих: у каждого свой ifb (awgq0 и awgqw0) — лимит одного не ложится на другой
+    limits(awg={"up": 3}, wg={"up": 5})
+    near("отдача AmneziaWG — его лимит 3 (ifb awgq0)", mbps(AC_NS, "up"), 3)
+    near("отдача WireGuard — его лимит 5 (ifb awgqw0)", mbps(WC_NS, "up"), 5)
+    limits(awg={"down": 6}, wg={"down": 8})
+    # служба перезапущена — awgw0 новый, без очередей: следующий проход ставит дерево снова
+    sh("systemctl", "restart", system.WG_UNIT, timeout=60, check=False)
+    passes(3)
+    wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=40)
+    q, _ = queues()
+    check("служба WireGuard перезапущена: дерево на awgw0 снова",
+          bool(re.search(rf"qdisc {H} dev {config.WG_IFACE} root", q)), q[-500:])
+    near("…и снова 8", mbps(WC_NS), 8)
+    limits()
+    q, links = queues()
+    check("ограничения сняты: наших очередей на awg0 и awgw0 и ifb нет", H not in q and "awgq" not in links,
+          (q[-500:], [x for x in links.split("\n") if "awgq" in x]))
+    w = mbps(WC_NS)
+    check(f"…скорость WireGuard снова полная: {w} Мбит/с", w > 24, w)
+    bad = [str(e["msg"]) for e in eng.events[n_ev:] if "shaping" in getattr(e["msg"], "key", "")]
+    check("ошибок очередей не было", not bad, bad)
 
 
 def six(eng, passes, wip):

@@ -987,7 +987,7 @@ class ServerManager:
             patch["client_mtu"] = check_mtu(body["client_mtu"])
         if "client_keepalive" in body:
             patch["client_keepalive"] = check_keepalive(body["client_keepalive"], ranges=proto == "awg")
-        if "shaping" in body:                 # общее ограничение скорости клиентов протокола (Р4; очереди — часть 3)
+        if "shaping" in body:                 # общее ограничение скорости клиентов протокола (Р4; очереди — этап 2.3, часть 3)
             from . import checks
             with checks.field("shaping" if proto == "awg" else f"{proto}.shaping"):
                 patch["shaping"] = checks.shaping_limits(body["shaping"])

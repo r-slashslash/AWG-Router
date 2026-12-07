@@ -1312,16 +1312,19 @@ def client_ifaces(t) -> list[str]:
     return names or [t.iface]
 
 
-def client_groups(t) -> list[tuple[str, str, str]]:
+def client_groups(t, strict: bool = False) -> list[tuple[str, str, str]]:
     """Клиенты цели по протоколам — как их отличить в правилах: [(протокол, "net" | "iface", подсеть или интерфейс)]. В
     маршрутизаторе все клиенты приходят по связи, протокол — подсеть (input_nets); на хосте — интерфейс сервера. Для
-    того, что у каждого протокола своё (С10: «видят контейнеры Docker»). Протокол без клиентов сейчас (WireGuard выключен)
-    — не в списке."""
+    того, что у каждого протокола своё (С10: «видят контейнеры Docker»; С12: очереди скорости). Протокол без клиентов сейчас
+    (WireGuard выключен) — не в списке. strict — подсеть AmneziaWG в маршрутизаторе не прочиталась: ошибка, а не «нет его»
+    (очереди скорости тогда остаются как стоят: «не прочитался» — не «пусто», подводный камень 24)."""
     if getattr(t, "kind", None) == "router":
         out = []
         try:
             net = None if awg_is_off(t) else t.client_net()
         except Exception:  # noqa: BLE001
+            if strict:
+                raise
             net = None
         if net:
             out.append(("awg", "net", net))

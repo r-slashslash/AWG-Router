@@ -18,6 +18,17 @@
 поиск не зависит от числа клиентов.
 
 Все наши корневые очереди — с главным номером HANDLE: по нему чужие очереди не трогаются.
+
+По протоколам (1.27.0, этап 2.3, часть 3; макет Р4, устройство С12): у каждого протокола свой общий лимит клиентов и свои
+клиенты в нём — общий лимит одного протокола никогда не держит клиентов другого.
+  * режим хоста — у каждого сервера свой интерфейс клиентов: своё дерево на нём (awg0 — как до 1.27.0, тот же текст; awgw0
+    — такое же) и свой ifb для отдачи (awgq0 и awgqw0 — ifb_of);
+  * маршрутизатор (режим контейнера) — клиенты всех протоколов приходят по одной связи: одно дерево на ней, под корнем — по
+    «ветке» на протокол (класс PROTO_MINOR + номер протокола со своим общим лимитом), в ветке — его клиенты и класс «прочих
+    адресов его подсети» (PROTO_REST_MINOR + номер). Клиента выбирает тот же фильтр по последнему байту адреса, адрес его
+    подсети без своего класса — фильтр подсети (SUBNET_PRIO): клиент, появившийся между проходами, всё равно в своей ветке.
+    Без общего лимита ветка не ограничивает; протокол без лимитов вовсе ветки не получает — его трафик в классе
+    по умолчанию, как у всех без ограничения.
 """
 from __future__ import annotations
 
@@ -32,11 +43,32 @@ MAX_MBIT = 100_000         # 100 Гбит/с: и предел ввода, и «�
 DEFAULT_MINOR = 2          # класс по умолчанию; клиенты — с CLIENT_MINOR
 CLIENT_MINOR = 0x100
 HASH_HT = 2                # номер хеш-таблицы u32
+PROTO_MINOR = 0x10         # ветка протокола на связи маршрутизатора: 0x10 + его номер в protos.PROTOS
+PROTO_REST_MINOR = 0x20    # в ветке — адреса подсети протокола без своего класса
+SUBNET_PRIO = 20           # фильтры подсетей — после фильтра клиентов (prio 10): у клиента свой класс
 
 
 def ifb_for(num: int) -> str:
     """ifb для входящего трафика: 0 — интерфейс клиентов, N — выход N."""
     return f"{IFB_PREFIX}{int(num)}"
+
+
+def ifb_of(dev: str, main: str) -> str | None:
+    """ifb отдачи клиентов, пришедших на dev: главный интерфейс клиентов цели (связь маршрутизатора, awg0 на хосте) —
+    awgq0, как до 1.27.0; другой интерфейс сервера на хосте — «awgq» + его имя без «awg» (awgw0 → awgqw0: буква после
+    «awgq» — не номер выхода, ifb_source). Другое имя — None (такого интерфейса клиентов нет; отдачу не ограничивать)."""
+    if dev == main:
+        return ifb_for(0)
+    rest = dev[3:] if dev.startswith("awg") else ""
+    if not rest or rest[0].isdigit() or len(IFB_PREFIX + rest) > 15:
+        return None
+    return IFB_PREFIX + rest
+
+
+def server_of_ifb(ifb: str) -> str | None:
+    """Обратное ifb_of для интерфейса сервера: awgqw0 → awgw0. awgq0 и awgqN (выходы) — не сюда: None."""
+    rest = ifb[len(IFB_PREFIX):] if ifb.startswith(IFB_PREFIX) else ""
+    return "awg" + rest if rest[:1].isalpha() and rest.isalnum() else None
 
 
 def mbit(v) -> float | None:
@@ -120,24 +152,85 @@ def redirect(dev: str, ifb: str) -> list[str]:
             f"filter add dev {dev} parent ffff: protocol all prio 1 matchall action mirred egress redirect dev {ifb}"]
 
 
-def plan(wg_iface: str, total: dict, clients: dict[str, dict], exits: list[dict]) -> dict:
-    """Что должно стоять на интерфейсах.
+def proto_tree(dev: str, branches: list[tuple[int, str | None, float | None, dict[str, float | None]]],
+               key: str) -> list[str]:
+    """Команды tc -batch для связи маршрутизатора: клиенты нескольких протоколов на одном dev, у каждого протокола своя
+    ветка (С12). branches — [(номер протокола, его подсеть, общий лимит или None, {IP клиента: личный лимит или None})];
+    ветка — только у протокола, где есть что ограничивать. key — "dst" (загрузка) или "src" (отдача). Пустой список —
+    ограничивать нечего. Корень не ограничивает: ветки не делят один предел, каждая держит свой."""
+    live = [(no, net, total, caps) for no, net, total, caps in branches if total or any(caps.values())]
+    if not live:
+        return []
+    cmds = [f"qdisc add dev {dev} root handle {HANDLE}: htb default {DEFAULT_MINOR:x}",
+            _class(dev, f"{HANDLE}:", DEFAULT_MINOR, MAX_MBIT, MAX_MBIT), _leaf(dev, DEFAULT_MINOR)]
+    flt = f"filter add dev {dev} parent {HANDLE}: protocol ip prio 10"
+    off = 16 if key == "dst" else 12
+    hashed, subnets, n = [], [], 0
+    for no, net, total, caps in live:
+        top, rest = PROTO_MINOR + no, PROTO_REST_MINOR + no
+        root = total or MAX_MBIT
+        # при общем лимите — класс у каждого клиента протокола (равная доля), без него — только у ограниченных
+        members = sorted(caps if total else [ip for ip, c in caps.items() if c],
+                         key=lambda ip: int(ipaddress.IPv4Address(ip)))
+        share = root / (len(members) + 1)
+        cmds += [_class(dev, f"{HANDLE}:", top, root, root),
+                 _class(dev, f"{HANDLE}:{top:x}", rest, share, root), _leaf(dev, rest)]
+        for ip in members:
+            minor = CLIENT_MINOR + n
+            n += 1
+            ceil = min(caps.get(ip) or root, root)
+            cmds += [_class(dev, f"{HANDLE}:{top:x}", minor, min(share, ceil), ceil), _leaf(dev, minor)]
+            hashed.append(f"{flt} u32 ht {HASH_HT}:{int(ip.rsplit('.', 1)[1]):x}: match ip {key} {ip}/32 "
+                          f"flowid {HANDLE}:{minor:x}")
+        if net:
+            subnets.append(f"filter add dev {dev} parent {HANDLE}: protocol ip prio {SUBNET_PRIO} u32 "
+                           f"match ip {key} {net} flowid {HANDLE}:{rest:x}")
+    if hashed:
+        cmds += [f"{flt} u32",
+                 f"{flt} handle {HASH_HT}: u32 divisor 256",
+                 f"{flt} u32 ht 800:: match u32 0 0 hashkey mask 0x000000ff at {off} link {HASH_HT}:", *hashed]
+    return cmds + subnets
 
-    total — {"down", "up"} в Мбит/с (общий лимит клиентов); clients — {IP: {"down", "up"}};
-    exits — [{"num", "iface", "down", "up"}] запущенных выходов.
-    → {"roots": {интерфейс: [команды]}, "ingress": {интерфейс: ifb}}: корневые очереди (на ifb
-    тоже) и перенаправления входящего трафика. Ничего не задано — пустые словари."""
+
+def plan(wg_iface: str, total: dict, clients: dict[str, dict], exits: list[dict]) -> dict:
+    """Один интерфейс клиентов (как до 1.27.0; демо и подделки тестов): total — {"down", "up"} в Мбит/с (общий лимит
+    клиентов); clients — {IP: {"down", "up"}}; exits — [{"num", "iface", "down", "up"}] запущенных выходов."""
+    return plan_groups([{"dev": wg_iface, "ifb": ifb_for(0), "no": 0, "net": None, "total": total,
+                         "clients": clients}], exits)
+
+
+def plan_groups(groups: list[dict], exits: list[dict]) -> dict:
+    """Что должно стоять на интерфейсах (этап 2.3, часть 3: по протоколам).
+
+    groups — по протоколу с клиентами: {"dev" — интерфейс, куда приходят его клиенты; "ifb" — ifb его отдачи (ifb_of; None
+    — не ограничивать); "no" — номер протокола; "net" — его подсеть, когда на dev клиенты нескольких протоколов (связь
+    маршрутизатора; None — интерфейс только его, сервер на хосте); "total" — {"down", "up"} Мбит/с; "clients" — {IP: {"down",
+    "up"}}}. exits — [{"num", "iface", "down", "up"}] запущенных выходов.
+    → {"roots": {интерфейс: [команды]}, "ingress": {интерфейс: ifb}}: корневые очереди (на ifb тоже) и перенаправления
+    входящего трафика. Ничего не задано — пустые словари."""
     roots: dict[str, list[str]] = {}
     ingress: dict[str, str] = {}
-    td, tu = mbit((total or {}).get("down")), mbit((total or {}).get("up"))
-    down = client_tree(wg_iface, td, {ip: mbit(c.get("down")) for ip, c in clients.items()}, "dst")
-    if down:
-        roots[wg_iface] = down
-    ifb = ifb_for(0)
-    up = client_tree(ifb, tu, {ip: mbit(c.get("up")) for ip, c in clients.items()}, "src")
-    if up:
-        roots[ifb] = up
-        ingress[wg_iface] = ifb
+    by_dev: dict[str, list[dict]] = {}
+    for g in groups:
+        by_dev.setdefault(g["dev"], []).append(g)
+
+    def lim(g, d):
+        tot = g.get("total") if isinstance(g.get("total"), dict) else {}
+        return mbit(tot.get(d)), {ip: mbit((c or {}).get(d)) for ip, c in (g.get("clients") or {}).items()}
+
+    for dev, gs in by_dev.items():
+        ifb = gs[0].get("ifb")
+        if len(gs) == 1 and not gs[0].get("net"):
+            down = client_tree(dev, *lim(gs[0], "down"), "dst")
+            up = client_tree(ifb, *lim(gs[0], "up"), "src") if ifb else []
+        else:
+            down = proto_tree(dev, [(g["no"], g.get("net"), *lim(g, "down")) for g in gs], "dst")
+            up = proto_tree(ifb, [(g["no"], g.get("net"), *lim(g, "up")) for g in gs], "src") if ifb else []
+        if down:
+            roots[dev] = down
+        if up:
+            roots[ifb] = up
+            ingress[dev] = ifb
     for e in exits:
         dev = e["iface"]
         if mbit(e.get("up")):

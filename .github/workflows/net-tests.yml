@@ -212,7 +212,8 @@ jobs:
     # awg-router-wg на самой машине, настоящий проход панели, клиенты WireGuard ядра и AmneziaWG, сайт и выход за хостом:
     # выход, «Напрямую», «Блокировать», правила по доменам, DNS на сервере, IPv6, служебные адреса облака и сети Docker,
     # пересылка при DROP Docker, сброс правил, ufw, служба без панели, выключатель и порт под трафиком, долгое соединение,
-    # WireGuard ядра запрещён. Своя машина: тест включает ufw, сбрасывает правила и выгружает модуль wireguard
+    # WireGuard ядра запрещён, скорость по протоколам (дерево tc на awgw0). Своя машина: тест включает ufw, сбрасывает
+    # правила и выгружает модуль wireguard
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -226,6 +227,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq nftables ufw >/dev/null
+          # модули ограничения скорости (этап 2.3, часть 3: дерево на awgw0 и его ifb); у облачных ядер ifb — в modules-extra
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
           mkdir -p "$RUNNER_TEMP/bin"
           for stage in awg-go awg-tools wg-tools; do
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null

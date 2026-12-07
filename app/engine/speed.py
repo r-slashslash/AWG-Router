@@ -1,45 +1,67 @@
 """Ограничения скорости: план shaping.plan и его применение через tc (HTB, ifb для входящего)."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
 
-from .. import config, shaping, system
+from .. import config, protos, shaping, system
 from ..i18n import Msg
 from .common import RUN_DIR
+
+log = logging.getLogger("awgr.engine")
 
 
 class SpeedMixin:
     """Ограничения скорости: tc (часть Engine)."""
 
     # ------------------------------------------------ ограничение скорости (tc)
-    def shaping_plan(self, t: system.Target, st: dict) -> dict:
+    def shaping_plan(self, t: system.Target, st: dict) -> dict | None:
+        """Очереди по протоколам (этап 2.3, часть 3; Р4, С12): у каждого протокола с клиентами сейчас (system.client_groups)
+        свой общий лимит (protos: settings.shaping у AmneziaWG, settings.<протокол>.shaping у остальных) и свои клиенты в
+        нём — общий лимит одного протокола клиентов другого не держит. Режим хоста — дерево на интерфейсе каждого сервера
+        (awg0, awgw0) и свой ifb отдачи; маршрутизатор — одно дерево на связи, по ветке на протокол (по подсети). Выключенный
+        протокол (его интерфейса нет, подсети нет в правилах) — без дерева: на хосте awg0 нет — его очередей не ставить
+        (иначе ошибка tc раз в минуту; этап 2.3, часть 1б). Выходы — как всегда.
+        None — подсеть входа не прочиталась (вход перезапускается под проходом): «не знаю», очереди остаются как стоят —
+        иначе этот проход снял бы ветку протокола и следующий поставил бы снова (подводный камень 24)."""
         lim = st.get("limits") or {}
-        clients = {}
+        try:
+            groups = system.client_groups(t, strict=True)
+        except Exception as e:  # noqa: BLE001
+            log.info("speed limits: client subnet not read (%s) — queues left as they are", e)
+            return None
+        by_proto: dict[str, dict] = {}
         for c in self.clients:
             if c.get("ip"):
                 L = lim.get(c["public_key"]) or {}
-                clients[c["ip"]] = {"down": L.get("rate_down"), "up": L.get("rate_up")}
+                by_proto.setdefault(c.get("proto") or "awg", {})[c["ip"]] = {"down": L.get("rate_down"),
+                                                                             "up": L.get("rate_up")}
+        out = []
+        for proto, kind, val in groups:
+            dev = val if kind == "iface" else t.iface
+            out.append({"dev": dev, "ifb": shaping.ifb_of(dev, t.iface), "no": protos.PROTOS.index(proto),
+                        "net": val if kind == "net" else None, "total": protos.get(st, proto, "shaping"),
+                        "clients": by_proto.get(proto, {})})
         exits = [{"num": r.num, "iface": r.iface, "down": u.get("rate_down"), "up": u.get("rate_up")}
                  for u in st["upstreams"] if (r := self.rt.get(u["id"])) and r.target_key == t.key]
-        if getattr(t, "kind", None) == "host" and system.awg_is_off(t):
-            # режим хоста, AmneziaWG выключен (этап 2.3, часть 1б): awg0 нет — его очередей не ставить (иначе ошибка tc раз
-            # в минуту); выходы — как всегда. Очереди по протоколам и дерево на awgw0 — часть 3
-            return shaping.plan(t.iface, {}, {}, exits)
-        return shaping.plan(t.iface, st["settings"].get("shaping") or {}, clients, exits)
+        return shaping.plan_groups(out, exits)
 
     def _ifb_source(self, t: system.Target, ifb: str) -> str | None:
-        """ifb → интерфейс, входящий трафик которого он ограничивает (awgq0 → awg0, awgqN → awgrN)."""
+        """ifb → интерфейс, входящий трафик которого он ограничивает (awgq0 → главный интерфейс клиентов: awg0 или связь
+        маршрутизатора; awgqN → выход awgrN; awgqw0 → awgw0 — сервер WireGuard на хосте, этап 2.3, часть 3)."""
         m = re.fullmatch(re.escape(shaping.IFB_PREFIX) + r"(\d+)", ifb)
         if not m:
-            return None
+            return shaping.server_of_ifb(ifb)
         return t.iface if m.group(1) == "0" else f"{config.IFACE_PREFIX}{int(m.group(1))}"
 
     def _sync_shaping(self, t: system.Target, st: dict) -> None:
         """Держит очереди tc такими, как в настройках ограничения скорости. Ничего не задано — tc
         не вызывается вовсе (кроме одной уборки на цель: остатки прошлого запуска панели)."""
         p = self.shaping_plan(t, st)
+        if p is None:
+            return                                   # подсеть входа не прочиталась — очереди как стоят
         roots, ingress = p["roots"], p["ingress"]
         if not roots and self._shape_key == t.key and not self._shape:
             self.shape_state = None
@@ -89,7 +111,8 @@ class SpeedMixin:
         for dev, cmds in roots.items():
             h = shaping.digest(cmds)
             if dev not in links and dev != t.iface:
-                continue                              # ifb не создался — ошибка уже есть
+                continue                              # ifb не создался (ошибка уже есть) или нет интерфейса сервера на хосте
+                #                                       (служба перезапускается: дерево поставит следующий проход)
             if dev in ours and self._shape.get(dev) == h:
                 continue
             if dev in ours:
@@ -102,8 +125,8 @@ class SpeedMixin:
             else:
                 self._shape[dev] = h
         for src, ifb in ingress.items():
-            if ifb not in links:
-                continue
+            if ifb not in links or (src not in links and src != t.iface):
+                continue                              # перенаправлять некуда или неоткуда (awgw0 ещё нет) — следующий проход
             k = "ing:" + src
             if src in ing and self._shape.get(k) == ifb:
                 continue

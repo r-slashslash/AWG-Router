@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,10 +55,11 @@ SRV_DIR = os.path.join(TMP, "srv")
 WG_DIR = os.path.join(TMP, "wg")
 RTR_FS = os.path.join(TMP, "rtrfs")
 
-# TCP 80/443/853 и UDP 443/853 на каждом адресе: «<имя> from <адрес спросившего>»; TCP 9000 — поток (замер скорости);
+# TCP 80/443/853 и UDP 443/853 на каждом адресе: «<имя> from <адрес спросившего>»; TCP 9000 — поток (замер скорости), TCP
+# 9001 — приёмник (замер отдачи: «байт секунд» после закрытия клиентом);
 # DNS (UDP и TCP 53; «адрес:порт» — на своём порту) на адресах из argv[3] — тоже «<имя> from <адрес>»
 SERVER = r"""
-import socket,sys,threading
+import socket,sys,threading,time
 name = sys.argv[1]
 addrs, dns = [a for a in sys.argv[2].split(",") if a], [a for a in sys.argv[3].split(",") if a]
 def tcp(addr, port):
@@ -80,12 +82,25 @@ def stream(addr):
         except OSError: c.close()
     while True:
         c,_=s.accept(); threading.Thread(target=one,args=(c,),daemon=True).start()
+def sink(addr):
+    s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind((addr,9001)); s.listen(8)
+    def one(c):
+        n,t0=0,None
+        while True:
+            d=c.recv(262144)
+            if not d: break
+            if t0 is None: t0=time.monotonic()
+            n+=len(d)
+        c.sendall(f"{n} {time.monotonic()-(t0 or time.monotonic()):.3f}".encode()); c.close()
+    while True:
+        c,_=s.accept(); threading.Thread(target=one,args=(c,),daemon=True).start()
 for a in addrs:
     for p in (80, 443, 853):
         threading.Thread(target=tcp,args=(a,p),daemon=True).start()
     for p in (443, 853):
         threading.Thread(target=udp,args=(a,p),daemon=True).start()
     threading.Thread(target=stream,args=(a,),daemon=True).start()
+    threading.Thread(target=sink,args=(a,),daemon=True).start()
 for a in dns:
     h, _, p = a.partition(":")
     threading.Thread(target=udp,args=(h,int(p or 53)),daemon=True).start()
@@ -133,12 +148,21 @@ except OSError as e: print("FAIL", type(e).__name__)
 """
 CLIENT_SPEED = r"""
 import socket,sys,time
-s=socket.create_connection((sys.argv[1],9000),timeout=5); f=s.makefile("rb")
+src=sys.argv[2] if len(sys.argv)>2 else None
+s=socket.create_connection((sys.argv[1],9000),timeout=5,source_address=(src,0) if src else None); f=s.makefile("rb")
 t=time.monotonic()+1.0
 while time.monotonic()<t: f.read1(262144)
 n,t0=0,time.monotonic()
 while time.monotonic()-t0<3: n+=len(f.read1(262144))
 print(round(n*8/(time.monotonic()-t0)/1e6,2))
+"""
+CLIENT_UP = r"""
+import socket,sys,time
+s=socket.create_connection((sys.argv[1],9001),timeout=5,source_address=(sys.argv[2],0))
+buf=b"y"*65536; t0=time.monotonic()
+while time.monotonic()-t0<4: s.sendall(buf)
+s.shutdown(socket.SHUT_WR); n,dt=s.recv(100).decode().split()
+print(round(int(n)*8/float(dt)/1e6,2))
 """
 QUIC_V1 = os.path.join(HERE, "fixtures", "quic-chromium153-v1.hex")
 
@@ -755,6 +779,10 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
     sh("rtr", "ip", "link", "set", "awgr1", "up", check=True)
     no_leak("WireGuard: панель")
 
+    # 2а. скорость по протоколам (этап 2.3, часть 3): ветка на протокол на связи маршрутизатора
+    speed_by_proto(kind, e, t)
+    router_rules(t, gp)
+
     # 3. DNS на сервере — у каждого протокола свой (этап 2.3, часть 2б; Р2, С11): программа WireGuard в маршрутизаторе на
     # своём порту (10053), страж входа WireGuard ведёт его порт 53 к ней; «DNS на сервере» AmneziaWG клиентов WireGuard не
     # касается — ни перехвата, ни закрытого 853
@@ -912,12 +940,69 @@ def hello(ip, name):
     return sh("cli", sys.executable, "-c", CLIENT_HELLO, ip, name, timeout=15).stdout.strip()
 
 
-def speed():
-    out = sh("cli", sys.executable, "-c", CLIENT_SPEED, "8.8.8.8", timeout=30).stdout.strip()
+def speed(ns="cli", src=None, up=False):
+    """Загрузка клиента (или отдача — up) в Мбит/с; ns — его пространство (cli — AmneziaWG, wcl — WireGuard)."""
+    if up:
+        out = sh(ns, sys.executable, "-c", CLIENT_UP, "8.8.8.8", src, timeout=30).stdout.strip()
+    else:
+        out = sh(ns, sys.executable, "-c", CLIENT_SPEED, "8.8.8.8", *([src] if src else []), timeout=30).stdout.strip()
     try:
         return float(out)
     except ValueError:
         return 0.0
+
+
+def near(label, got, want, lo=0.5, hi=1.25):
+    return check(f"{label}: {got} Мбит/с (ожидалось ≈ {want})", lo * want <= got <= hi * want, got)
+
+
+def speed_by_proto(kind, e, t):
+    """Скорость по протоколам (этап 2.3, часть 3; Р4, С12): очереди на связи маршрутизатора ставит настоящий
+    Engine._sync_shaping — одно дерево, ветка на протокол по подсети (протокол клиента в маршрутизаторе — его подсеть).
+    Клиенты AmneziaWG (cli) и WireGuard (wcl) — через настоящие входы и связь (macvlan или мост)."""
+    print(f"\n----- скорость по протоколам ({kind})")
+    os.makedirs(RUN_DIR, exist_ok=True)
+    events = []
+    e.rt, e.event = {}, (lambda lvl, m, *a, **k: events.append(str(m)))
+    e.clients = [{"ip": "10.8.1.2", "public_key": "A", "proto": "awg"}, {"ip": "10.8.2.2", "public_key": "W", "proto": "wg"}]
+    e.shape_state, e._shape, e._shape_key, e._shape_retry = None, {}, None, 0.0
+
+    def shape(awg=None, wg=None, limits=None):
+        s = {"settings": {"shaping": awg} if awg else {}, "limits": limits or {}, "upstreams": []}
+        if wg:
+            s["settings"]["wg"] = {"shaping": wg}
+        e._sync_shaping(t, s)
+        ok = (e.shape_state or {}).get("state") != "error"
+        if not ok:
+            check(f"очереди встали ({e.shape_state})", False, events[-3:])
+        return ok
+
+    router_rules(t, {"rules": [], "default": "direct"})
+    shape({"down": 5})
+    near("общий лимит AmneziaWG 5: его клиент", speed(), 5)
+    w = speed("wcl")
+    check(f"клиент WireGuard общим лимитом AmneziaWG не ограничен (до части 3 — 5): {w} Мбит/с", w > 15, w)
+    shape({"down": 5}, {"down": 3})
+    res = {}
+    th = [threading.Thread(target=lambda n=n: res.__setitem__(n, speed(n))) for n in ("cli", "wcl")]
+    [x.start() for x in th]
+    [x.join() for x in th]
+    near("одновременно: клиент AmneziaWG — в своей ветке 5", res.get("cli", 0), 5)
+    near("одновременно: клиент WireGuard — в своей ветке 3", res.get("wcl", 0), 3)
+    near("адрес подсети WireGuard без своего класса (10.8.2.3) — в ветке WireGuard", speed("wcl", "10.8.2.3"), 3)
+    shape(None, {"down": 3}, {"W": {"rate_down": 1.5}})
+    near("личный лимит клиента WireGuard 1,5 внутри его общего 3", speed("wcl"), 1.5)
+    shape(None, {"up": 4})
+    near("отдача WireGuard 4 (ifb на входе связи маршрутизатора, ветка по подсети)", speed("wcl", "10.8.2.2", up=True), 4)
+    a = speed("cli", "10.8.1.2", up=True)
+    check(f"отдача клиента AmneziaWG не ограничена: {a} Мбит/с", a > 12, a)
+    shape()
+    q = sh("rtr", "tc", "qdisc", "show").stdout
+    links = sh("rtr", "ip", "-o", "link", "show").stdout
+    check("ограничения сняты: наших очередей и ifb в маршрутизаторе нет", f"htb {shaping.HANDLE}:" not in q
+          and "awgq" not in links, (q[-300:], links[-300:]))
+    check("ошибок очередей не было", not events, events)
+    no_leak("скорость по протоколам")
 
 
 def c2c_scenario():
