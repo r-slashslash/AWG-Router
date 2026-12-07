@@ -303,6 +303,7 @@ def tunnel_up(endpoint, mark):
     pc = awgconf.parse_upstream(exit_conf(endpoint))
     setconf = awgconf.with_fwmark(awgconf.setconf_for(pc, awgconf.resolve_host(awgconf.split_endpoint(pc.endpoint)[0])),
                                   mark)
+    apply({"rules": [], "default": 1}, ups=[{"num": 1, "snat": TUN, "mtu": 1280}])
     up_go("dsrv", "awgr1", setconf, "169.254.200.1/32")
     with NetNS("dsrv") as ip:
         t = config.TABLE_BASE + 1
@@ -634,9 +635,37 @@ def h7():
                          "back_after_s": round(t_back - t_try, 2) if t_back else None, **g})
     check("Н7г: ping есть, а порт закрыт — ping «врёт»; пробное переключение видит отсутствие ответа", pong and
           not got_rx)
-    check("Н7г: цена пробы — пауза у клиента ≈ срок пробы (≤ 3 с), соединение живо", not g["T"]["errs"] and
-          (g["T"]["max_gap"] or 9) <= 3.0, g["T"])
+    check("Н7г: проба не рвёт соединения (пауза — срок пробы и повтор TCP)", not g["T"]["errs"] and g["T"]["n"] > 0
+          and (g["U"]["max_gap"] or 9) <= 3.0, f"TCP {g['T']['max_gap']} с, UDP {g['U']['max_gap']} с")
     sh("dexit", "nft", "delete", "table", "ip", "d70port")
+
+    # д) тихий выход (клиентов нет — rx не растёт и без обрыва): проба через выход раз в секунду (ping с меткой выхода
+    # к сайту за ним), три неудачи подряд — на внешний адрес
+    for p in list(procs):
+        if HOLD in p.args:
+            p.kill()
+            procs.remove(p)
+    set_ep(f"{INT_EXIT}:51820", 0)
+    time.sleep(2)
+    m1 = hex(nftgen.mark_for(1))
+    base = sh("dsrv", "ping", "-m", m1, "-c", "1", "-W", "1", XSITE).returncode == 0
+    internal(False)
+    t_cut, fails, t_det = time.time(), 0, None
+    while time.time() - t_cut < 20:
+        t_p = time.time()
+        fails = 0 if sh("dsrv", "ping", "-m", m1, "-c", "1", "-W", "1", XSITE).returncode == 0 else fails + 1
+        if fails >= 3:
+            t_det = time.time()
+            break
+        time.sleep(max(0.0, 1.0 - (time.time() - t_p)))
+    set_ep(f"{PUB_EXIT}:51820", 0)
+    time.sleep(0.5)
+    after = sh("dsrv", "ping", "-m", m1, "-c", "1", "-W", "2", XSITE).returncode == 0
+    internal(True)
+    result("h7e_idle", {"probe_ok_before": base, "detected_after_s": round(t_det - t_cut, 2) if t_det else None,
+                        "probe_ok_on_public": after})
+    check("Н7д: тихий выход — проба раз в секунду замечает обрыв за ≤ 5 с, на внешнем адресе проба проходит",
+          base and t_det and t_det - t_cut <= 5 and after, f"{(t_det or 0) - t_cut:.2f} с")
     cn = counters("dinet")
     check("Н7: за всё время — ни одного пакета клиента к сайту мимо выхода", cn.get("leak_xsite", 0) == 0,
           f"LEAK: {cn.get('leak_xsite')}")
