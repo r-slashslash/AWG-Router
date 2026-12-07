@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       - name: Tools and code versions
+        if: ${{ !contains(github.event.head_commit.message, 'only:') || contains(github.event.head_commit.message, format('[{0}]', matrix.part)) }}
         run: |
           uname -r
           sudo apt-get update -qq
@@ -40,6 +41,8 @@ jobs:
           docker run --rm dns2g-py python3 -c "import ssl, sys; print(sys.version.split()[0], ssl.OPENSSL_VERSION)"
 
       - name: Stand
+        # коммит со словом «only:» и списком частей в скобках («only: [AE] [real]») — только эти части
+        if: ${{ !contains(github.event.head_commit.message, 'only:') || contains(github.event.head_commit.message, format('[{0}]', matrix.part)) }}
         run: |
           part=${{ matrix.part }}
           case $part in

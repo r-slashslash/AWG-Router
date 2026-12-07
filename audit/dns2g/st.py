@@ -196,7 +196,7 @@ def block(*rules):
     nft("flush chain ip dns2g blk\n" + "".join(f"add rule ip dns2g blk {r}\n" for r in rules))
 
 
-KINDS = {"syn": "tcp flags & (syn|ack) == syn drop", "rst": "ip length > 120 reject with tcp reset",
+KINDS = {"all": "drop", "syn": "tcp flags & (syn|ack) == syn drop", "rst": "ip length > 120 reject with tcp reset",
          "ch": "ip length > 120 drop", "freeze": "@ih,0,8 0x17 drop"}
 
 
@@ -381,7 +381,7 @@ def sc_each():
             check(f"A {enc}: оба отвечают — ответ 77.88.8.8 напрямую", s["by"] == {"198.18.1.1": 4}, s["by"])
             check(f"A {enc}: оба отвечают — 8.8.8.8 не спрашивается ни одним путём",
                   not any(k.startswith("8.8.8.8|") for k in d), d)
-            block(*blocked("udp" if enc == "plain" else "syn", ["77.88.8.8"]))
+            block(*blocked("udp" if enc == "plain" else "all", ["77.88.8.8"]))
             c0 = srvcnt()
             s = summary(devices(names(4, "b", 0.5)))
             d = delta(c0, srvcnt())
@@ -417,7 +417,7 @@ def sc_each():
     p = Proxy("cur", pconf(["77.88.8.8", "8.8.8.8"], "doh", EACH, {"10.88.1.6": D, "10.88.1.7": X}), "mix")
     try:
         for case, rules, expect in (("оба отвечают", [], ("198.18.1.1", "198.18.1.1", "198.18.1.2")),
-                                    ("77.88.8.8 молчит напрямую", blocked("syn", ["77.88.8.8"]),
+                                    ("77.88.8.8 молчит напрямую", blocked("all", ["77.88.8.8"]),
                                      ("198.18.2.2", "198.18.2.1", "198.18.1.2"))):
             block(*rules)
             base = names(5, "m", 0.5)
@@ -465,25 +465,28 @@ def sc_block():
 
 
 def sc_blink():
-    """C — «мигающая» блокировка (часть соединений к DoH замерзает после рукопожатия) и сервер, теряющий ответы (8 % —
-    как DNSPod из России, 30 %): 150 имён за 30 с с пяти устройств, повтор раз в 1 с (Windows) и раз в 5 с (Android)."""
-    for code in CODES:
-        for kind in ("blink30", "blink50", "blink70", "lose08", "lose30"):
-            for model in ("r1", "r5"):
-                p = Proxy(code, pconf(["8.8.8.8", "1.1.1.1"], "doh", D), f"blink-{code}")
-                try:
-                    if kind.startswith("blink"):
-                        block(*blocked(kind, ["8.8.8.8", "1.1.1.1"]))
-                        control({a: {"delay": 0.04} for a in SRVS})
-                    else:
-                        control({a: {"lose": int(kind[4:]) / 100, "delay": 0.04} for a in SRVS})
-                    res = devices(names(150, "k", 0.2, (5,)), model, devs=[f"10.88.1.{i}" for i in range(5, 10)])
-                    st = first_stats(p.stats())
-                finally:
-                    p.stop()
-                    block()
-                    control({})
-                result("blink", code=code, block=kind, model=model, summary=summary(res), stats=st)
+    """C — сервер, теряющий ответы на запросы (как «мигание» проверки Ж: замерзает часть запросов; 8 % — как DNSPod из
+    России, 30–70 %), и «мигание» соединений (50 % новых соединений замерзает после рукопожатия): 150 имён за 30 с с пяти
+    устройств, повтор раз в 1 с (Windows) и раз в 5 с (Android); ST_ROUNDS кругов — разброс между прогонами."""
+    rounds = int(os.environ.get("ST_ROUNDS", "3"))
+    for i in range(rounds):
+        for code in CODES:
+            for kind in ("blink50", "lose08", "lose30", "lose50", "lose70"):
+                for model in ("r1", "r5"):
+                    p = Proxy(code, pconf(["8.8.8.8", "1.1.1.1"], "doh", D), f"blink-{code}")
+                    try:
+                        if kind.startswith("blink"):
+                            block(*blocked(kind, ["8.8.8.8", "1.1.1.1"]))
+                            control({a: {"delay": 0.04} for a in SRVS})
+                        else:
+                            control({a: {"lose": int(kind[4:]) / 100, "delay": 0.04} for a in SRVS})
+                        res = devices(names(150, "k", 0.2, (5,)), model, devs=[f"10.88.1.{j}" for j in range(5, 10)])
+                        st = first_stats(p.stats())
+                    finally:
+                        p.stop()
+                        block()
+                        control({})
+                    result("blink", code=code, block=kind, model=model, round=i, summary=summary(res), stats=st)
 
 
 def sc_burst():
@@ -497,7 +500,7 @@ def sc_burst():
             for rate in (100, 300):
                 p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], "doh", D if pop == "direct" else EACH), f"burst-{code}")
                 control({a: {"delay": 0.04} for a in SRVS})
-                rules = blocked("syn", ["77.88.8.8", "8.8.8.8"] if pop == "direct" else ["77.88.8.8"])
+                rules = blocked("all", ["77.88.8.8", "8.8.8.8"] if pop == "direct" else ["77.88.8.8"])
                 peak, cpu0, stop = [0.0], open(f"/proc/{p.pid}/stat").read().split(), threading.Event()
 
                 def watch():
@@ -612,7 +615,7 @@ def sc_real():
                 check(f"R2 {enc}: оба отвечают — 77.88.8.8 только напрямую, 8.8.8.8 не спрашивается",
                       ans(s) == 6 and cdelta(c0, c1, "x", "77.88.8.8") == 0 and cdelta(c0, c1, "d", "8.8.8.8") == 0
                       and cdelta(c0, c1, "x", "8.8.8.8") == 0, (s, delta(c0, c1)))
-                block(*blocked("syn", ["77.88.8.8"]))
+                block(*blocked("all", ["77.88.8.8"]))
                 s = summary(devices(rnames(6, "e2", 1.0), "r1", tag="r2"))
                 c2 = counters()
                 block()
