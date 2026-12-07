@@ -555,6 +555,13 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertEqual(sorted(x["id"] for x in st["lists"]), sorted(x["id"] for x in new["lists"]))
         for k in ("client_dns", "client_mtu", "client_keepalive", "panel_dns", "shaping"):
             self.assertEqual(st["settings"].get(k), new["settings"].get(k), k)
+        # «фильтр по DNS» и запасной DNS для «Напрямую» (в исходной копии 1.26.0 — включены) 1.27.0 убрала: в её копии их
+        # нет, и прошлый выпуск после восстановления работает без них (этап 2.3, часть 2а)
+        src_settings = old_backup()["state"]["settings"]
+        self.assertTrue(src_settings.get("dom_filter") and src_settings.get("fallback_dns_on"))
+        for k in ("dom_filter", "fallback_dns", "fallback_dns_on"):
+            self.assertNotIn(k, new["settings"], k)
+            self.assertFalse(st["settings"].get(k), k)
         # сервер AmneziaWG — тот же ключ и те же клиенты
         got = awgserver.parse(out["conf"])
         self.assertEqual(got.get("PrivateKey"), awg.get("PrivateKey"))
