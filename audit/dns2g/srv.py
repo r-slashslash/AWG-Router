@@ -6,7 +6,7 @@
 ответил. «. NS» (контрольный запрос проверки пути П31 — имён клиентов в нём нет) считается отдельно.
 
 Управление — файл JSON (argv: файл), перечитывается при смене: {"<адрес>": {"lose": доля 0..1 ответов не отдавать (сервер
-теряет ответы: соединение живо), "slow": {"имя.": секунд}, "delay": секунд до каждого ответа}}.
+теряет ответы: соединение живо), "slow": {"имя.": секунд}, "slowpfx": {"начало имени": секунд}, "delay": секунд до каждого ответа}}.
 Счётчики — в файл (argv: файл) раз в 0,2 с: {"<адрес>|<путь>|<name|ns>": n, "conns|<адрес>|<путь>": n}.
 
 python3 srv.py <cert> <key> <control.json> <counters.json> <port_plain> <port_tls> <адрес>[,<адрес>…]
@@ -84,6 +84,10 @@ def answer(addr, src, msg):
         count(f"lost|{addr}|{path}")
         return None
     delay = float(c.get("delay") or 0) + float((c.get("slow") or {}).get(name, 0))
+    for pfx, secs in (c.get("slowpfx") or {}).items():          # часть 2д: поток медленных имён — по началу имени
+        if kind == "name" and name.startswith(pfx):
+            delay += float(secs)
+            break
     if delay:
         time.sleep(delay)
     qid = struct.unpack("!H", msg[:2])[0]

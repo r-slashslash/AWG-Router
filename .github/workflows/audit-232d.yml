@@ -1,6 +1,7 @@
-# Стенд части 2г этапа 2.3 (временная ветка audit-tmp-232d): DNS на сервере на окончательном коде — свои серверы (synth),
-# большой сервер в начале блокировки (burst), настоящие серверы с машины GitHub (real) и из России (ru: только коммит со
-# словом «phase:ru»). Версии кода рядом: cur — эта ветка, b2 — a478137 (до части 2в), v126 — выпуск 1.26.0.
+# Стенд частей 2г и 2д этапа 2.3 (временная ветка audit-tmp-232d): DNS на сервере — свои серверы (synth), большой сервер
+# в начале блокировки (burst), настоящие серверы с машины GitHub (real) и из России (ru: только коммит со словом
+# «phase:ru»). Версии кода рядом (часть 2д): cur — эта ветка, prev — 06ff7cc (часть 2г, до варианта В), ne — cur без
+# ранней проверки (CHECK_EARLY = None). Счётчики dnsproxy.py — раз в 0,5 с (STATS_EVERY), чтобы видеть, когда сервер в конце.
 name: audit-232d
 
 on:
@@ -17,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]
-        part: [AE, B-cur, B-b2, B-v126, C-cur, C-b2, C-v126, burst, real, F, R7, first]
+        part: [W, WE, K, S, O, B, C, burst, real2e]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -30,18 +31,18 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq nftables >/dev/null
           nft --version
-          for c in cur:HEAD b2:a478137e9902c2865e314b9858e9e84c47ab0b20 v126:2d46a6dc04c9820cbcc8c31fcee2d1a99f7bf2b9; do
+          for c in cur:HEAD prev:06ff7cc68ef538c72d3eb5ffc863afa23362aa87; do
             n=${c%%:*}; r=${c#*:}
             mkdir -p "$RUNNER_TEMP/code/$n"
             [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
             for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
-            git show "$r:app/nftset.py" > "$RUNNER_TEMP/code/$n/nftset.py" 2>/dev/null || rm -f "$RUNNER_TEMP/code/$n/nftset.py"
           done
-          for n in 8 16; do          # то же, но с другим числом соединений в пуле (сценарий F)
-            mkdir -p "$RUNNER_TEMP/code/p$n"
-            cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/p$n/"
-            sed "s/^POOL_SIZE = 4 /POOL_SIZE = $n /" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/p$n/dnsproxy.py"
-            grep -n "^POOL_SIZE" "$RUNNER_TEMP/code/p$n/dnsproxy.py"
+          mkdir -p "$RUNNER_TEMP/code/ne"
+          cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/ne/"
+          sed "s/^CHECK_EARLY = HEDGE_AFTER/CHECK_EARLY = None/" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/ne/dnsproxy.py"
+          for n in cur prev ne; do
+            sed -i "s/^STATS_EVERY = 15$/STATS_EVERY = 0.5/" "$RUNNER_TEMP/code/$n/dnsproxy.py"
+            grep -n "^STATS_EVERY\|^CHECK_EARLY" "$RUNNER_TEMP/code/$n/dnsproxy.py" || true
           done
           img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
           printf 'FROM %s\nRUN apk add -q --no-cache openssl ca-certificates\n' "$img" | docker build -q -t dns2g-py -
@@ -53,18 +54,19 @@ jobs:
         run: |
           part=${{ matrix.part }}
           case $part in
-            AE) mode=synth; only=A,E; codes=cur ;;
-            B-*) mode=synth; only=B; codes=${part#B-} ;;
-            C-*) mode=synth; only=C; codes=${part#C-} ;;
-            burst) mode=burst; only=; codes=cur,b2 ;;
-            real) mode=real; only=; codes=cur,b2 ;;
-            F) mode=synth; only=F; codes=cur,p8,p16 ;;
-            R7) mode=real; only=R7; codes=cur ;;
-            first) mode=burst; only=; codes=cur,b2; export ST_POPS=first ST_RATES=20,50,100 ;;
+            W) mode=synth; only=W; codes=prev,cur,ne ;;
+            WE) mode=synth; only=WE; codes=prev,cur ;;
+            K) mode=synth; only=K; codes=prev,cur ;;
+            S) mode=synth; only=S; codes=prev,cur ;;
+            O) mode=synth; only=O; codes=prev,cur,ne ;;
+            B) mode=synth; only=B; codes=prev,cur ;;
+            C) mode=synth; only=C; codes=prev,cur ;;
+            burst) mode=burst; only=; codes=prev,cur; export ST_POPS=direct,first ST_RATES=300 ;;
+            real2e) mode=real; only=R2b,R9,R10; codes=prev,cur,ne ;;
           esac
           sc=$(echo "$codes" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
           sudo env ST_IMG=dns2g-py ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" ST_POPS="${ST_POPS:-direct,each,first}" \
-            ST_RATES="${ST_RATES:-100,300}" python3 audit/dns2g/st.py "$mode"
+            ST_RATES="${ST_RATES:-20,100}" python3 audit/dns2g/st.py "$mode"
 
       - name: Logs
         if: always()
@@ -86,15 +88,19 @@ jobs:
           command -v nft >/dev/null || sudo apt-get install -y -qq nftables >/dev/null
           nft --version
           df -h / | tail -1
-          for c in cur:HEAD b2:a478137e9902c2865e314b9858e9e84c47ab0b20; do
+          for c in cur:HEAD prev:06ff7cc68ef538c72d3eb5ffc863afa23362aa87; do
             n=${c%%:*}; r=${c#*:}
             mkdir -p "$RUNNER_TEMP/code/$n"
             [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
             for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
           done
-          mkdir -p "$RUNNER_TEMP/code/p16"
-          cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/p16/"
-          sed "s/^POOL_SIZE = 4 /POOL_SIZE = 16 /" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/p16/dnsproxy.py"
+          mkdir -p "$RUNNER_TEMP/code/ne"
+          cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/ne/"
+          sed "s/^CHECK_EARLY = HEDGE_AFTER/CHECK_EARLY = None/" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/ne/dnsproxy.py"
+          for n in cur prev ne; do
+            sed -i "s/^STATS_EVERY = 15$/STATS_EVERY = 0.5/" "$RUNNER_TEMP/code/$n/dnsproxy.py"
+            grep -n "^STATS_EVERY\|^CHECK_EARLY" "$RUNNER_TEMP/code/$n/dnsproxy.py" || true
+          done
           img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
           if printf 'FROM %s\nRUN apk add -q --no-cache openssl ca-certificates\n' "$img" | sudo docker build -q -t dns2g-py - ; then
             echo "IMG=dns2g-py" >> "$GITHUB_ENV"
@@ -109,7 +115,7 @@ jobs:
           # «ru-only:R8,R3» в сообщении коммита — только эти сценарии; «ru-codes:cur,p16» — эти версии кода
           only=$(printf '%s' "$MSG" | sed -n 's/.*ru-only:\([A-Z0-9,]*\).*/\1/p' | head -1)
           codes=$(printf '%s' "$MSG" | sed -n 's/.*ru-codes:\([a-z0-9,]*\).*/\1/p' | head -1)
-          sc=$(echo "${codes:-cur,b2}" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
+          sc=$(echo "${codes:-prev,cur,ne}" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
           sudo env ST_IMG="${IMG:-}" ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py real
 
       - name: Logs and cleanup

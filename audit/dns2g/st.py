@@ -596,6 +596,305 @@ def sc_two():
         pb.stop()
 
 
+# ------------------------------------------------------------------ часть 2д: молчащий сервер (вариант В)
+SRV_KEYS = ("srv_checks", "srv_failed", "srv_last", "srv_back")
+
+
+def stats2e(st):
+    out = first_stats(st)
+    out.update({k: st.get(k, 0) for k in SRV_KEYS})
+    out["last"] = st.get("last")
+    return out
+
+
+def by_server(res, t_from=0.0, t_to=1e9):
+    """Кто ответил (номер сервера из ответа 198.18.<сервер>.<путь>) у имён, отправленных в [t_from, t_to)."""
+    out = {}
+    for r in res:
+        if t_from <= r[0] < t_to and r[4] == 0 and r[5]:
+            k = r[5].split(".")[2]
+            out[k] = out.get(k, 0) + 1
+    return out
+
+
+class Watch:
+    """Файл счётчиков dnsproxy.py раз в 0,5 с (в коде стенда STATS_EVERY = 0,5): когда сервер был последним."""
+
+    def __init__(self, p, server, mark=0):
+        import threading
+        self.p, self.key, self.samples, self.stop = p, (server, mark), [], threading.Event()
+        self.t0 = time.monotonic()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while not self.stop.wait(0.5):
+            try:
+                with open(self.p.statf) as f:
+                    st = json.load(f)
+            except (OSError, ValueError):
+                continue
+            lst = [(x[1], x[2]) for x in st.get("last") or ()]
+            self.samples.append((round(time.monotonic() - self.t0, 1), self.key in lst))
+
+    def episodes(self):
+        self.stop.set()
+        eps, start, prev = [], None, None
+        for t, on in self.samples:
+            if on and start is None:
+                start = t
+            if not on and start is not None:
+                eps.append(round(t - start, 1))
+                start = None
+            prev = t
+        if start is not None and prev is not None:
+            eps.append(round(prev - start, 1))
+        return eps
+
+
+def phases(res, cuts):
+    """cuts — [(имя, с, по)]: сводка по фазам."""
+    return {n: summary([r for r in res if a <= r[0] < b]) for n, a, b in cuts}
+
+
+def sc_window():
+    """W — первый из «Серверов DNS» (77.88.8.8) молчит с 8-й по 40-ю секунду (всё к нему — drop), второй (8.8.8.8)
+    отвечает; 100 устройств как Windows, 20 и 100 новых имён в секунду, 75 с. Окно до проверки первого (w — 8–16 с),
+    имена во время молчания после окна (late — 16–40 с), возврат первого после снятия (проверка раз в 30 с). WE — то же у
+    клиента «Блокировать» (77.88.8.8 напрямую молчит, 8.8.8.8 через выход): проверки пути (П31) на каждое имя уходят."""
+    import threading
+    devs = [f"10.88.{4 + i // 250}.{1 + i % 250}" for i in range(100)]
+    rates = [int(x) for x in os.environ.get("ST_RATES", "20,100").split(",")]
+    for pop in [x for x in ("W", "WE") if want(x)]:
+        for enc in (("doh", "dot") if pop == "W" else ("doh",)):
+            for code in CODES:
+                for rate in rates:
+                    p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], enc, EACH if pop == "WE" else D), f"w-{code}")
+                    control({a: {"delay": 0.04} for a in SRVS})
+                    w = Watch(p, "77.88.8.8")
+                    cpu0 = open(f"/proc/{p.pid}/stat").read().split()
+                    on = threading.Timer(8, lambda: block(*blocked("all", ["77.88.8.8"])))
+                    off = threading.Timer(40, block)
+                    on.start()
+                    off.start()
+                    try:
+                        res = devices([], "win", devs=devs, gen={"rate": rate, "duration": 75, "prefix": "w"}, tag="w")
+                        st = stats2e(p.stats())
+                        cpu1 = open(f"/proc/{p.pid}/stat").read().split()
+                        mem = p.mem()
+                    finally:
+                        on.cancel()
+                        off.cancel()
+                        p.stop()
+                        block()
+                        control({})
+                    eps = w.episodes()
+                    cpu = round((int(cpu1[13]) + int(cpu1[14]) - int(cpu0[13]) - int(cpu0[14]))
+                                / os.sysconf("SC_CLK_TCK"), 1)
+                    back = [r[0] for r in res if r[0] >= 40.5 and r[4] == 0 and r[5] and r[5].split(".")[2] == "1"]
+                    ph = phases(res, [("before", 0, 7.5), ("w", 8.5, 16), ("late", 16, 39.5), ("after", 40.5, 75)])
+                    result("window", pop=pop, enc=enc, code=code, rate=rate, phases=ph, stats=st, cpu_s=cpu, hwm=mem[1],
+                           by_late=by_server(res, 16, 39.5), by_after=by_server(res, 40.5, 75),
+                           first_back_after=round(min(back) - 40, 1) if back else None, episodes=eps)
+                    if code == "cur":
+                        check(f"{pop} {enc} {rate}/с: после окна имена во время молчания — без ожидания первого "
+                              f"(p90 < 1 с, без ответа 0)", (ph["late"]["p90"] or 99) < 1 and ph["late"]["to"] == 0,
+                              ph["late"])
+                        check(f"{pop} {enc} {rate}/с: первый вернулся после снятия (проверка раз в 30 с)",
+                              bool(back) and min(back) - 40 < 35, back[:3])
+                        if pop == "WE":
+                            check(f"WE {rate}/с: проверок пути (П31) — единицы, а не на каждое имя",
+                                  st["checks"] <= 5, st)
+
+
+def sc_episodes():
+    """K — у первого сервера «мигает» путь (50 и 70 % соединений замерзает) или теряются ответы (30 и 70 %), второй в
+    порядке; 600 имён за 120 с с пяти устройств, повтор раз в 1 с: сколько раз первый уходит в конец и сколько там
+    держится (строку на «Сервере» показывать после N с — чтобы не мигала), и не хуже ли имена, чем до части 2д."""
+    for kind in ("lose30", "lose70", "blink50", "blink70"):
+        for code in CODES:
+            p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], "doh", D), f"k-{code}")
+            try:
+                if kind.startswith("blink"):
+                    block(*blocked(kind, ["77.88.8.8"]))
+                    control({a: {"delay": 0.04} for a in SRVS})
+                else:
+                    control({a: ({"lose": int(kind[4:]) / 100, "delay": 0.04} if a == "77.88.8.8" else {"delay": 0.04})
+                             for a in SRVS})
+                w = Watch(p, "77.88.8.8")
+                res = devices(names(600, "k", 0.2, (5,)), "r1", devs=[f"10.88.1.{j}" for j in range(5, 10)], tag="k")
+                st = stats2e(p.stats())
+            finally:
+                p.stop()
+                block()
+                control({})
+            eps = w.episodes()
+            result("episodes", code=code, block=kind, summary=summary(res), by=by_server(res), stats=st,
+                   episodes=len(eps), ep_max=max(eps) if eps else 0, ep_ge60=sum(1 for e in eps if e >= 60),
+                   ep_ge30=sum(1 for e in eps if e >= 30), last_total=round(sum(eps), 1), eps=eps[:40])
+
+
+def sc_slow2e():
+    """S — медленные имена у первого: S1 — одно медленное имя (7 с), потом 10 обычных; S2 — поток: каждое пятое имя
+    медленное (7 с), 10 имён в секунду 60 с с 20 устройств (как Windows). У общих серверов и у своего DNS правила: порядок
+    не меняется (до части 2д свой DNS уводил запись в конец на минуту после любого имени без ответа)."""
+    lst = os.path.join(W, "own2e.list")
+    with open(lst, "w") as f:
+        f.write("example.org\n")
+    for target in ("shared", "own"):
+        for code in CODES:
+            if target == "shared":
+                cfg, zone = pconf(["77.88.8.8", "8.8.8.8"], "doh", D), "example."
+            else:
+                dom = {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], D,
+                                                                     ["tls://dns.google#77.88.8.8", "8.8.8.8"]]]},
+                       "clients": {}}
+                cfg, zone = pconf(["9.9.9.9"], "plain", D, dom=dom), "example.org."
+            t = f"{int(time.time() * 1000) % 100000000:x}"
+            p = Proxy(code, cfg, f"s-{code}")
+            try:
+                slow = f"slow-{t}.{zone}"
+                control({"77.88.8.8": {"slow": {slow: 7}}})
+                res = devices([(0, 0, slow)] + [(1 + i * 0.5, 0, f"n{i}-{t}.{zone}") for i in range(10)], "r1",
+                              tag="s1")
+                st1 = stats2e(p.stats())
+                control({"77.88.8.8": {"slowpfx": {"s": 7}}})
+                nm = [(i * 0.1, i % 20, (f"s{i}-{t}b." if i % 5 == 0 else f"n{i}-{t}b.") + zone) for i in range(600)]
+                res2 = devices(nm, "win", devs=[f"10.88.1.{j}" for j in range(5, 25)], tag="s2")
+                st2 = stats2e(p.stats())
+            finally:
+                p.stop()
+                control({})
+            others = [r for r in res if r[2] != slow]
+            fast2 = [r for r in res2 if r[2].startswith("n")]
+            result("slow", target=target, code=code, s1=summary(res), s1_by=by_server(others), s1_stats=st1,
+                   s2_fast=summary(fast2), s2_fast_by=by_server(fast2), s2_slow=summary([r for r in res2 if r[2][0] == "s"]),
+                   s2_stats=st2)
+            if code == "cur":
+                check(f"S1 {target}: одно медленное имя — остальные у первого", by_server(others) == {"1": 10},
+                      by_server(others))
+                check(f"S2 {target}: поток медленных имён — обычные у первого, проверок — не больше 3 за 60 с, в конец не уходил",
+                      set(by_server(fast2)) == {"1"} and st2["srv_checks"] <= 3 and st2["srv_last"] == 0,
+                      (by_server(fast2), st2))
+
+
+def sc_own2e():
+    """O — свой DNS правила, первая запись молчит (обычный DNS, DoT, DoH) с 5-й по 35-ю секунду, вторая (обычный 8.8.8.8)
+    отвечает; 10 имён в секунду 45 с с 20 устройств (как Windows). До части 2д запись уходила в конец на минуту после
+    первого же имени без ответа; теперь — после своей проверки (окно)."""
+    import threading
+    lst = os.path.join(W, "own2o.list")
+    with open(lst, "w") as f:
+        f.write("example.org\n")
+    devs = [f"10.88.1.{j}" for j in range(5, 25)]
+    for kind, entry in (("plain", "77.88.8.8"), ("dot", "tls://dns.google#77.88.8.8"),
+                        ("doh", "https://dns.google/dns-query#77.88.8.8")):
+        for code in CODES:
+            dom = {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], D, [entry, "8.8.8.8"]]]}, "clients": {}}
+            p = Proxy(code, pconf(["9.9.9.9"], "plain", D, dom=dom), f"o-{code}")
+            t = f"{int(time.time() * 1000) % 100000000:x}"
+            rules = blocked("udp" if kind == "plain" else "all", ["77.88.8.8"])
+            on = threading.Timer(5, lambda: block(*rules))
+            off = threading.Timer(35, block)
+            on.start()
+            off.start()
+            try:
+                res = devices([(i * 0.1, i % 20, f"o{i}-{t}.example.org.") for i in range(450)], "win", devs=devs,
+                              tag="o")
+                st = stats2e(p.stats())
+            finally:
+                on.cancel()
+                off.cancel()
+                p.stop()
+                block()
+            ph = phases(res, [("before", 0, 4.5), ("w", 5.5, 15), ("late", 15, 34.5), ("after", 35.5, 45)])
+            result("own", kind=kind, code=code, phases=ph, by_late=by_server(res, 15, 34.5),
+                   by_after=by_server(res, 35.5, 45), stats=st)
+            if code == "cur":
+                check(f"O {kind}: после окна имена — у второй записи без ожидания (p90 < 1 с)",
+                      (ph["late"]["p90"] or 99) < 1 and ph["late"]["to"] == 0, ph["late"])
+
+
+def sc_real2e():
+    """R2b — клиент «Блокировать» (77.88.8.8 напрямую, 8.8.8.8 через выход), 77.88.8.8 молчит напрямую всё время: 30
+    имён раз в 1 с — проверки пути (П31) и ожидание. R9 — первый общий сервер (Quad9) молчит 35 с, второй (Яндекс)
+    отвечает: окно и после. R10 — свой DNS правила: первая запись HTTP/3 к Cloudflare (UDP 443 закрыт) или DoH к Quad9
+    (закрыт), вторая — DoT Яндекса."""
+    import threading
+    if want("R2b"):
+        for enc in ("dot", "doh"):
+            for code in CODES:
+                p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], enc, EACH), "r2b")
+                try:
+                    block(*blocked("all", ["77.88.8.8"]))
+                    c0 = counters()
+                    res = devices(rnames(30, "e2b", 1.0), "r1", tag="r2b")
+                    c1 = counters()
+                    st = stats2e(p.stats())
+                finally:
+                    p.stop()
+                    block()
+                s = summary(res)
+                result("real-each2e", enc=enc, code=code, summary=s, stats=st, via_exit=cdelta(c0, c1, "x", "8.8.8.8"),
+                       direct8=cdelta(c0, c1, "d", "8.8.8.8"), direct77=cdelta(c0, c1, "d", "77.88.8.8"))
+                if code == "cur":
+                    check(f"R2b {enc}: ответы есть, проверок пути (П31) — единицы", ans(s) >= 28 and st["checks"] <= 3,
+                          (s, st))
+    if want("R9"):
+        for enc in ("doh", "dot"):
+            for code in CODES:
+                p = Proxy(code, pconf(["9.9.9.9", "77.88.8.8"], enc, D), "r9")
+                on = threading.Timer(5, lambda: block(*blocked("all", ["9.9.9.9"])))
+                off = threading.Timer(40, block)
+                on.start()
+                off.start()
+                try:
+                    res = devices([(i * 0.5, i % 10, n) for i, (_, _, n) in enumerate(rnames(100, "r9", 0.5))], "win",
+                                  devs=[f"10.88.1.{j}" for j in range(5, 15)], tag="r9")
+                    st = stats2e(p.stats())
+                finally:
+                    on.cancel()
+                    off.cancel()
+                    p.stop()
+                    block()
+                ph = phases(res, [("before", 0, 4.5), ("w", 5.5, 15), ("late", 15, 39.5), ("after", 40.5, 50)])
+                result("real-first", enc=enc, code=code, phases=ph, stats=st)
+                if code == "cur":
+                    check(f"R9 {enc}: после окна — без ожидания первого", (ph["late"]["p90"] or 99) < 1.5, ph["late"])
+    if want("R10"):
+        lst = os.path.join(W, "own10.list")
+        with open(lst, "w") as f:
+            f.write("example.org\nexample.net\n")
+        cases = [("doh", "https://dns.quad9.net/dns-query#9.9.9.9", blocked("all", ["9.9.9.9"]))]
+        if IMG:
+            cases.insert(0, ("h3", "h3://cloudflare-dns.com/dns-query#1.1.1.1",
+                             ['iifname "vd0" ip daddr 1.1.1.1 udp dport 443 drop']))
+        for kind, first, rules in cases:
+            for code in CODES:
+                dom = {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], D,
+                                                                     [first, "tls://common.dot.dns.yandex.net#77.88.8.8"]]]},
+                       "clients": {}}
+                p = Proxy(code, pconf(["9.9.9.9"], "plain", D, dom=dom), "r10")
+                t = f"{int(time.time() * 1000) % 100000000:x}"
+                on = threading.Timer(3, lambda r=rules: block(*r))
+                off = threading.Timer(33, block)
+                on.start()
+                off.start()
+                try:
+                    res = devices([(i * 0.5, i % 10, f"o{i}-{t}.example.org." if i % 3 else "example.net.")
+                                   for i in range(80)], "win", devs=[f"10.88.1.{j}" for j in range(5, 15)], tag="r10")
+                    st = stats2e(p.stats())
+                finally:
+                    on.cancel()
+                    off.cancel()
+                    p.stop()
+                    block()
+                ph = phases(res, [("before", 0, 2.5), ("w", 3.5, 13), ("late", 13, 32.5), ("after", 33.5, 40)])
+                result("real-own2e", kind=kind, code=code, phases=ph, stats=st)
+                if code == "cur":
+                    check(f"R10 {kind}: после окна — у второй записи без ожидания", (ph["late"]["p90"] or 99) < 1.5,
+                          ph["late"])
+
+
 # ------------------------------------------------------------------ настоящие серверы (real)
 POP = ["www.google.com.", "ya.ru.", "wikipedia.org.", "github.com.", "cloudflare.com.", "yandex.ru."]
 
@@ -816,6 +1115,8 @@ def main():
         say(f"kernel {os.uname().release}; dnsproxy in {'image ' + IMG if IMG else 'host python'}; codes {list(CODES)}")
         if MODE == "real":
             sc_real()
+            if ONLY & {"R2b", "R9", "R10"}:
+                sc_real2e()
             if want("R7"):
                 sc_h3()
                 sc_h3b()
@@ -826,6 +1127,11 @@ def main():
         else:
             for name, fn in (("A", sc_each), ("E", sc_two), ("B", sc_block), ("C", sc_blink), ("F", sc_rate)):
                 if want(name):
+                    fn()
+            if want("W") or want("WE"):
+                sc_window()
+            for name, fn in (("K", sc_episodes), ("S", sc_slow2e), ("O", sc_own2e)):
+                if ONLY and name in ONLY:
                     fn()
     finally:
         cleanup()
