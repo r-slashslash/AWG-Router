@@ -30,11 +30,12 @@ A, B, C = "9.9.9.9", "8.8.8.8", "77.88.8.8"
 RECHECK = 0.3                   # с: SERVER_RECHECK подделки (вместо 30)
 
 
-def run(coro_fn, *a, early=None, recheck=RECHECK):
-    """Сроки подделки: ENC_TIMEOUT и CHECK_TIMEOUT — ENC, повторная проверка — recheck; early — CHECK_EARLY (None —
-    проверка только после срока имени)."""
+def run(coro_fn, *a, early=None, recheck=RECHECK, again=RECHECK):
+    """Сроки подделки: ENC_TIMEOUT и CHECK_TIMEOUT — ENC, повторная проверка последнего — recheck, сервера на месте после
+    пройденной — again; early — CHECK_EARLY (None — проверка только после срока имени)."""
     with mock.patch.object(dnsproxy, "ENC_TIMEOUT", ENC), mock.patch.object(dnsproxy, "CHECK_TIMEOUT", ENC), \
             mock.patch.object(dnsproxy, "SERVER_RECHECK", recheck, create=True), \
+            mock.patch.object(dnsproxy, "CHECK_AGAIN", again, create=True), \
             mock.patch.object(dnsproxy, "CHECK_EARLY", early, create=True):
         return asyncio.run(coro_fn(*a))
 
@@ -198,6 +199,24 @@ class OneCheckTest(unittest.TestCase):
             await checked(p)
             return n1, n2, len(checks_to(net, A))
         self.assertEqual(run(go), (1, 1, 2))
+
+    def test_silent_soon_after_a_passed_check(self):
+        # медленное имя — проверка прошла; сразу после неё сервер замолчал: следующая проверка — через CHECK_AGAIN, а не
+        # через SERVER_RECHECK (стенд части 2д, R10: имена полминуты ждали молчащий по 5 с)
+        net = Net()
+        net.slow[A] = {"slow.example."}
+        p = shared(net)
+
+        async def go():
+            await ask(p, "slow.example")
+            await checked(p)
+            ok_first = last(p, A)
+            net.mode[A] = "syn"
+            await asyncio.sleep(0.25)
+            await ask(p, "a.example")
+            await checked(p)
+            return ok_first, last(p, A), len(checks_to(net, A))
+        self.assertEqual(run(go, recheck=30, again=0.2), (False, True, 2))
 
 
 class BackTest(unittest.TestCase):
