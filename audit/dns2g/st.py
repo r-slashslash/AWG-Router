@@ -558,7 +558,7 @@ def sc_two():
         pb.stop()
         sa = summary(devices(names(4, "tc", 0.2), devs=["10.88.1.5"], tag="tc"))
         check("E: программа WireGuard упала — у клиентов AmneziaWG имена есть", sa["answered"] == 4, sa)
-        result("two", awg=sa, wg=sb, awg_srv=da, wg_srv=db)
+        result("two", awg=sa, wg=sb, awg_srv=da, wg_srv=db, mem_awg=pa.mem())
     finally:
         pa.stop()
         pb.stop()
@@ -695,7 +695,7 @@ def sc_real():
             sb = summary(devices(rnames(4, "tb"), devs=["10.88.2.5"], port=10053, tag="tb"))
             c2 = counters()
             da, db = delta(c0, c1), delta(c1, c2)
-            result("real-two", awg=sa, wg=sb, awg_conns=da, wg_conns=db)
+            result("real-two", awg=sa, wg=sb, awg_conns=da, wg_conns=db, mem_awg=pa.mem(), mem_wg=pb.mem())
             check("R6: программа AmneziaWG — DoH к 77.88.8.8, WireGuard — DoT к 8.8.8.8, каждая только к своим",
                   ans(sa) == 4 and ans(sb) == 4 and set(da) <= {"d|77.88.8.8|tcp443", "d|1.1.1.1|tcp443"}
                   and set(db) <= {"d|8.8.8.8|tcp853", "d|9.9.9.9|tcp853"} and da and db, (da, db))
