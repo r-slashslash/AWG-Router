@@ -291,8 +291,9 @@ class SameQueryTest(unittest.TestCase):
         self.assertEqual([x[1] for x in net.seen if x[3] == "same.example."], ["1.1.1.1", "9.9.9.9"])
 
     def test_dead_name_does_not_hold_the_pool(self):
-        """Настоящий пул соединений (POOL_SIZE = 4): «мёртвое» имя повторяют 6 раз — оно занимает одно соединение, и
-        новое имя отвечается сразу. Раньше 4 повтора занимали все соединения, и новое имя ждало очереди до их срока."""
+        """Настоящий пул соединений (на 4 соединения — меньше повторов, чтобы тест видел очередь; с 1.27.0 их 16):
+        «мёртвое» имя повторяют 6 раз — оно занимает одно соединение, и новое имя отвечается сразу. Раньше 4 повтора
+        занимали все соединения, и новое имя ждало очереди до их срока."""
         p = conf_proxy()
 
         class C:
@@ -306,7 +307,8 @@ class SameQueryTest(unittest.TestCase):
 
         async def open_conn():
             return C()
-        pool = dnsproxy.Pool(open_conn)
+        with mock.patch.object(dnsproxy, "POOL_SIZE", 4):
+            pool = dnsproxy.Pool(open_conn)
         pool.host, pool.path = "cloudflare-dns.com", "/dns-query"
         p.pools[("dot", 0, "1.1.1.1")] = pool
 
