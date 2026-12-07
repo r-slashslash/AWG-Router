@@ -28,6 +28,9 @@ FIRST = "awg"
 # SOCKS5 этапа 2.4 — 10054); страж входа ведёт порт 53 своих клиентов к порту своего протокола. Режим хоста — 53 у всех:
 # у каждой программы свой адрес (сервер протокола в туннеле)
 DNS_PORT_EXTRA = 10052
+# с: сервер DNS в конце очереди своего пути (вариант В, этап 2.3, часть 2д) — строка на «Сервере», только если он там уже
+# столько: на «мигающем» пути (часть ответов теряется) сервер то уходит, то возвращается, и строка не должна пугать мигом
+DNS_LAST_SHOW = 60.0
 
 
 def dns_port(proto: str, router: bool) -> int:
@@ -631,9 +634,69 @@ class DnsMixin:
                     paths = {"0": (s.get("direct_ok_at"), s.get("direct_fail_at")), **(s.get("addr_direct") or {})}
                     if any(_down(o, f) for o, f in paths.values()):
                         v["direct_down"] = True
+                    last = self._dns_last(s.get("last"))
+                    if last:
+                        v["dns_last"] = last
             except (OSError, ValueError, TypeError):
                 pass
         return v
+
+    def _dns_last(self, raw) -> list[dict]:
+        """Серверы DNS в конце очереди своего пути (вариант В, этап 2.3, часть 2д: не ответил имени, потом своей
+        проверке; раньше него отвечает следующий) — для строки на «Сервере», одна на сервер: {"own": свой DNS правила?,
+        "server": сервер или запись как вписана (без адреса, который дописала панель), "paths": [{"via": "direct"} |
+        {"via": "addr", "ip"} | {"via": "exit", "name"}], у своего DNS ещё "rules": [{"lists", "comment", "outbound",
+        "client"?}] — правила с этой записью}. raw — из файла счётчиков dnsproxy.py: [[своя?, сервер, метка, с какого
+        времени], …]; там меньше DNS_LAST_SHOW — ещё нет (на «мигающем» пути не мигать); путь, которого больше нет
+        (выход удалён), — нет."""
+        if not raw or not isinstance(raw, list):
+            return []
+        st = self.store.snapshot()
+        exits = {nftgen.mark_for(u["num"]): u.get("name") or "" for u in st.get("upstreams") or () if "num" in u}
+        addrs = {nftgen.addr_mark(k): x.get("ip") for k, x in (getattr(self, "_addr_live", None) or {}).items()}
+
+        def path(m: int) -> dict | None:
+            if not m:
+                return {"via": "direct"}
+            if m in addrs:
+                return {"via": "addr", "ip": addrs[m]}
+            if m in exits:
+                return {"via": "exit", "name": exits[m]}
+            return None
+
+        def rules_with(entry: str) -> list[dict]:
+            names = {c["public_key"]: c.get("name") or c.get("ip") or "" for c in getattr(self, "clients", None) or ()}
+            found = [(None, r) for r in (st.get("routing") or {}).get("rules") or ()]
+            for pk, cp in (st.get("clients") or {}).items():
+                if cp.get("rules_mode") == "custom":
+                    found += [(pk, r) for r in cp.get("rules") or ()]
+            out = []
+            for pk, r in found:
+                if r.get("enabled", True) and entry in [str(e).split("#", 1)[0] for e in r.get("dns") or ()]:
+                    one = {"lists": list(r.get("lists") or ()), "comment": r.get("comment") or "",
+                           "outbound": r.get("outbound") or ""}
+                    if pk:
+                        one["client"] = names.get(pk) or pk[:8]
+                    out.append(one)
+            return out
+        now, groups = time.time(), {}
+        for x in raw:
+            try:
+                own, entry, mark, since = bool(x[0]), str(x[1]), int(x[2]), float(x[3])
+            except (TypeError, ValueError, IndexError):
+                continue
+            p = path(mark)
+            if p is None or now - since < DNS_LAST_SHOW:
+                continue
+            shown = entry.split("#", 1)[0] if own else entry
+            g = groups.get((own, shown))
+            if g is None:
+                g = groups[(own, shown)] = {"own": own, "server": shown, "paths": []}
+                if own:
+                    g["rules"] = rules_with(shown)
+            if p not in g["paths"]:
+                g["paths"].append(p)
+        return list(groups.values())
 
 
 def _in(ip: str, nets) -> bool:

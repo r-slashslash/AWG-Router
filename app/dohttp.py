@@ -555,6 +555,17 @@ class H3Pool:
         finally:
             self.sem.release()
 
+    def once(self, msg: bytes, host: str, path: str, timeout: float) -> bytes:
+        """Запрос на своём новом соединении — мимо очереди (size) и свободных соединений пула; соединение потом
+        закрывается. Так dnsproxy.py проверяет запись своего DNS, не ответившую имени (вариант В, этап 2.3, часть 2д):
+        соединения пула могут держать медленные имена. Всё — до timeout: поток не живёт дольше срока проверки."""
+        deadline = time.monotonic() + timeout
+        conn = H3Conn(self.make_sock(), self.ip, self.port, self.name, self.cafile, deadline)
+        try:
+            return conn.query(msg, host, path, deadline)
+        finally:
+            conn.close()
+
     def close(self) -> None:
         with self.lock:
             self.closed = True
@@ -564,12 +575,22 @@ class H3Pool:
 
 
 _EXEC = None
+_CHECK_EXEC = None
 
 
-def run_h3(pool: H3Pool, msg: bytes, host: str, path: str, timeout: float):
-    """Запрос HTTP/3 из цикла событий — в своём наборе потоков (QUIC OpenSSL синхронный: цикл событий его не ждёт)."""
-    global _EXEC
+def run_h3(pool: H3Pool, msg: bytes, host: str, path: str, timeout: float, own: bool = False):
+    """Запрос HTTP/3 из цикла событий — в своём наборе потоков (QUIC OpenSSL синхронный: цикл событий его не ждёт). own —
+    проверка записи своего DNS (вариант В, этап 2.3, часть 2д): на своём соединении (H3Pool.once) и в своих потоках —
+    все 8 общих могут ждать медленные имена, и проверка, ждущая очереди, решила бы «не отвечает»."""
+    global _EXEC, _CHECK_EXEC
     from concurrent.futures import ThreadPoolExecutor
+    if own:
+        if _CHECK_EXEC is None:
+            # проверка — одна на запись и путь раз в SERVER_RECHECK; поток с замёрзшим сервером занят до срока проверки и
+            # после её отмены (поток не прервать) — но не дольше: H3Pool.once ограничен сроком целиком. Потоки
+            # создаются по нужде
+            _CHECK_EXEC = ThreadPoolExecutor(max_workers=16, thread_name_prefix="doh3-check")
+        return asyncio.get_running_loop().run_in_executor(_CHECK_EXEC, pool.once, msg, host, path, timeout)
     if _EXEC is None:
         _EXEC = ThreadPoolExecutor(max_workers=8, thread_name_prefix="doh3")
     return asyncio.get_running_loop().run_in_executor(_EXEC, pool.query, msg, host, path, timeout)

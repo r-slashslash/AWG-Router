@@ -34,6 +34,12 @@ TLS-соединения держатся открытыми (пул на пар
 следующий — только если не ответил предыдущий, как всегда. Временный блок у сервера панель сюда не кладёт: список кончается
 перед ним (дальше — отказ, а не следующий сервер другим путём).
 
+Молчащий сервер — в конец очереди только после проверки его самого (1.27.0, этап 2.3, часть 2д, вариант В владельца
+2026-12-07, и у своего DNS правил): сервер не ответил на имя (нет соединения, TLS или ответа за срок; SERVFAIL — ответ) —
+в фоне контрольный «. NS» к нему одному на новом соединении, тем же путём и тем же способом (_server_check). Не ответил —
+в конец очереди этого пути, пока проверка (раз в SERVER_RECHECK) или имя не получит от него ответ; ответил — порядок
+прежний: одно медленное имя очередь не трогает. Молчат все — порядок как вписан.
+
 Правила по доменам (с 1.21.0, настройка dom). Имя из правила по доменам политики клиента
 разбирается через выход этого правила, а не через основной: соединение с сайтом уйдёт в этот
 выход (sniproxy.py), и адрес нужен оттуда — не подменённый по дороге и рядом с выходом (CDN).
@@ -112,7 +118,20 @@ ENC_TIMEOUT = 5.0           # соединение и ответ по DoT/DoH
 # обычный DNS — две попытки по UDP_TIMEOUT (один потерянный пакет проверки — ещё не «не отвечают»). Больше ENC_TIMEOUT
 # не нужно: столько ждёт ответа и обычное имя, а замёрзший после рукопожатия DoH дольше не станет ответом.
 CHECK_TIMEOUT = ENC_TIMEOUT
-ENTRY_DOWN = 60.0           # с: запись своего DNS правила не ответила — столько спрашивается последней
+# Молчащий сервер DNS (этап 2.3, часть 2д; вариант В владельца 2026-12-07 20:35 — и у своего DNS правил). Первый из
+# «Серверов DNS» молчит, второй отвечает: раньше каждое новое имя ждало первого до 10 с (20 имён в секунду — 12–15 % без
+# ответа у Windows, стенд части 2г), а запись своего DNS правила уходила в конец на минуту после любого имени без ответа
+# (и одно медленное имя её сдвигало). Теперь сервер, не ответивший на имя, проверяется сам (_server_check): не ответил
+# проверке — в конец очереди этого пути; ответил — порядок прежний.
+# с: проверка одного сервера на одном пути — не чаще (сколько бы имён ни ждали); пока он в конце очереди — так часто
+# проверяется снова (при именах на этом пути): выбранный первым сервер (фильтр рекламы, DNS страны) возвращается быстро
+SERVER_RECHECK = 30.0
+# с: имя ждёт ответа шифрованного сервера дольше — его проверка начинается, не дожидаясь срока имени (5–10 с): окно, в
+# котором новые имена ещё ждут молчащий сервер, короче. None — проверка только после срока имени
+CHECK_EARLY = HEDGE_AFTER
+# с: сервер в конце очереди, которого не проверяли так долго (на его пути больше нет имён), в счётчики не идёт: строка на
+# «Сервере» — только о путях, которыми сейчас спрашивают
+LAST_FRESH = 300.0
 DOH_BODY_MAX = 65535        # ответ DNS не длиннее (как у HTTP/2 и HTTP/3 в dohttp.py)
 # открытых TLS-соединений на пару «путь, сервер» (открываются по нужде). По одному запросу на соединение, поэтому DNS на
 # сервере успевает к одному серверу около POOL_SIZE / задержку новых имён в секунду; выше — очередь: имена отвечает вторая
@@ -513,6 +532,20 @@ class DirectPath:
         self.probe = None
 
 
+class ServerState:
+    """Один сервер DNS на одном пути (вариант В, этап 2.3, часть 2д): last — в конце очереди этого пути (его проверка не
+    прошла; до ответа проверке или имени), since — с какого времени (time.time), checked — когда начата последняя проверка
+    (monotonic), ok_at — когда последний раз ответил (monotonic: проверка, начатая раньше, его в конец не ставит), probe —
+    идущая проверка (asyncio.Task). Ключ — (своя запись правила?, сервер или запись как вписана, метка пути)."""
+    __slots__ = ("last", "since", "checked", "ok_at", "probe")
+
+    def __init__(self):
+        self.last = False
+        self.since = 0.0
+        self.checked = self.ok_at = -1e9
+        self.probe = None
+
+
 def _dp_attr(name: str) -> property:
     """Прежние имена (direct_ok_at и др.) — путь с адреса системы, метка 0: их читают статистика и тесты."""
     return property(lambda s: getattr(s._dp(0), name), lambda s, v: setattr(s._dp(0), name, v))
@@ -536,6 +569,8 @@ class Proxy:
         self.inflight = 0
         self.hedging: dict[int, int] = {}   # метка пути → вторых попыток сейчас (Ж1, HEDGE_MAX)
         self.pools: dict[tuple, Pool] = {}
+        # молчащие серверы (вариант В, этап 2.3, часть 2д): (своя запись?, сервер, метка пути) → ServerState
+        self.sstates: dict[tuple, ServerState] = {}
         self.dom_lists: dict[str, set[str]] = {}
         self._dom_files: dict[str, tuple] = {}       # путь → (признаки файла, разобранное): SIGHUP не разбирает заново
         self.asking: dict[tuple, asyncio.Future] = {}    # одинаковые запросы в пути (Д1): ключ → общая задача
@@ -572,7 +607,13 @@ class Proxy:
         # запросы, начатые до SIGHUP, отвечают своим клиентам, а новые к ним не присоединяются (Д1): серверы,
         # шифрование или пути правил могли смениться
         self.asking = {}
-        self.entry_down = {}                         # записи своего DNS могли смениться
+        # молчащие серверы (вариант В): другие общие серверы или шифрование — их состояние было о прежних; записи своего DNS
+        # — только тех, что остались в правилах (та же запись — тот же сервер и способ: её проверка в силе)
+        new_up = not old or old.get("upstreams") != cfg.get("upstreams") or old.get("encrypt") != cfg.get("encrypt")
+        entries = {e for rules in ((cfg.get("dom") or {}).get("policies") or {}).values()
+                   for r in rules or () if isinstance(r, (list, tuple)) and len(r) >= 3 for e in r[2] or ()}
+        self.sstates = {k: v for k, v in self.__dict__.get("sstates", {}).items()
+                        if (k[1] in entries if k[0] else not new_up)}
         for p in self.pools.values():                # пути, серверы или сертификаты могли смениться
             p.close()
         self.pools.clear()
@@ -974,9 +1015,12 @@ class Proxy:
         None — не ответил никто. legs — путь у каждого сервера (each, этап 2.3, часть 2в): только эти общие серверы, каждый
         своим путём (mark, tcp — не нужны); seen — {метка пути «напрямую»: ответил ли хоть один его сервер} у спрошенных."""
         servfail = None
-        asks = [(s, mark, tcp) for s in self._order(mark, servers)] if legs is None else legs
-        for server, m, t in asks:
-            reply = await self._ask(query, q, m, t, servers, server)
+        asks = [(s, mark, tcp) for s in self._order(mark, servers)] if legs is None else self._order_legs(legs)
+        self._recheck(asks, servers)
+        for i, (server, m, t) in enumerate(asks):
+            # молчащий сервер проверяется (вариант В), только если в очереди есть кто-то после него: последнему уходить
+            # некуда
+            reply = await self._ask(query, q, m, t, servers, server, more=i + 1 < len(asks))
             if seen is not None and self.is_direct(m):
                 seen[m] = bool(seen.get(m)) or reply is not None
             if reply is None:
@@ -988,21 +1032,120 @@ class Proxy:
         return servfail
 
     def _order(self, mark: int, servers: tuple) -> list:
-        """Кого спрашивать: servers или общие серверы из настроек."""
+        """Кого спрашивать: servers (свой DNS правила) или общие серверы из настроек — по порядку, а те, что не ответили
+        своей проверке на этом пути (вариант В), — последними, между собой как вписаны (молчат все — порядок как вписан).
+        Раньше так было только у своего DNS: запись без ответа — на минуту последней после любого имени без ответа (П30,
+        ENTRY_DOWN), и одно медленное имя её сдвигало."""
         order = list(servers or self.cfg.get("upstreams") or [])
-        if servers:
-            # запись своего DNS правила, которая только что не ответила, — последней: иначе каждое новое имя
-            # ждало её ENC_TIMEOUT перед второй записью (h3:// у сервера без HTTP/3; П30). Спрашивается как вписана
-            down = self.__dict__.setdefault("entry_down", {})      # (путь, запись) → до какого времени не отвечает
-            now = time.monotonic()
-            order.sort(key=lambda e: down.get((mark, e), 0) > now)
+        sts = self.__dict__.get("sstates")
+        if sts:
+            own = bool(servers)
+            order.sort(key=lambda e: bool((x := sts.get((own, e, mark))) and x.last))
         return order
 
-    async def _ask(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple, server: str) -> bytes | None:
-        """Один сервер для forward и проверки пути: ответ (SERVFAIL тоже) или None — не ответил."""
-        down = self.__dict__.setdefault("entry_down", {})
+    def _order_legs(self, legs: tuple) -> tuple:
+        """Путь у каждого сервера (each): тем же правилом — не ответившие своей проверке своим путём — последними (порядок
+        legs, а не настроек: панель кладёт туда только тех, кого спрашивать, временный блок уже кончил список)."""
+        sts = self.__dict__.get("sstates")
+        if not sts:
+            return legs
+        return tuple(sorted(legs, key=lambda x: bool((st := sts.get((False, x[0], x[1]))) and st.last)))
+
+    # ---- молчащий сервер (вариант В, этап 2.3, часть 2д)
+    def _answered(self, key: tuple) -> None:
+        """Сервер ответил (имени, второй попытке, проверке; SERVFAIL — тоже ответ): в конце очереди — на место сразу."""
+        st = (self.__dict__.get("sstates") or {}).get(key)
+        if st is None:
+            return
+        st.ok_at = time.monotonic()
+        if st.last:
+            st.last = False
+            self.stats["srv_back"] = self.stats.get("srv_back", 0) + 1
+
+    def _server_failed(self, key: tuple, tcp: bool) -> None:
+        """Сервер не ответил на имя (или ждёт его дольше CHECK_EARLY): проверка его самого — одна на сервер и путь, не
+        чаще SERVER_RECHECK (сколько бы имён ни ждали). Из проверки (_CHECKING) — никогда: она не порождает проверок."""
+        if _CHECKING.get():
+            return
+        sts = self.__dict__.setdefault("sstates", {})
+        st = sts.get(key)
+        if st is None:
+            st = sts[key] = ServerState()
+        now = time.monotonic()
+        if _busy(st.probe) or now - st.checked < SERVER_RECHECK:
+            return
+        st.checked = now
+        self.stats["srv_checks"] = self.stats.get("srv_checks", 0) + 1
+
+        async def run():
+            ok = await self._server_check(key, tcp)
+            if ok or st.ok_at >= now:            # пока шла проверка, он ответил имени — на связи
+                self._answered(key)
+                return
+            self.stats["srv_failed"] = self.stats.get("srv_failed", 0) + 1
+            if not st.last:
+                st.last, st.since = True, time.time()
+                self.stats["srv_last"] = self.stats.get("srv_last", 0) + 1
+        st.probe = asyncio.get_running_loop().create_task(run())
+
+    def _recheck(self, asks, servers: tuple) -> None:
+        """Сервер в конце очереди, на чьём пути спрашивают имя, — снова проверка (не чаще SERVER_RECHECK): иначе его не
+        спросит никто, пока отвечают другие, и выбранный первым сервер не вернулся бы."""
+        sts = self.__dict__.get("sstates")
+        if not sts:
+            return
+        own = bool(servers)
+        for s, m, t in asks:
+            st = sts.get((own, s, m))
+            if st is not None and st.last:
+                self._server_failed((own, s, m), t)
+
+    async def _server_check(self, key: tuple, tcp: bool) -> bool:
+        """Проверка одного сервера на одном пути: контрольный запрос (check_query, «. NS» — его любой резолвер отвечает из
+        кэша) на новом соединении (_CHECKING: мимо пула и его очереди, обычный DNS — второй попыткой, обрезанный ответ —
+        ответ), тем же путём и тем же способом, что имена: общий — шифрованием из настроек, запись своего DNS — как вписана
+        (и HTTP/3: в своих потоках, на своём соединении — dohttp.run_h3(own=True), поток кончается сроком). Ответ за
+        CHECK_TIMEOUT (SERVFAIL — тоже) — True."""
+        own, entry, mark = key
+        query = check_query()
+        tok = _CHECKING.set(True)                        # задача ниже берёт копию контекста — с этой отметкой
+        try:
+            task = asyncio.ensure_future(self._ask(query, parse_query(query), mark, tcp, (entry,) if own else (), entry))
+        finally:
+            _CHECKING.reset(tok)
+        try:
+            return await asyncio.wait_for(task, CHECK_TIMEOUT) is not None
+        except Exception:  # noqa: BLE001  — срок, ошибка внутри: не ответил (проверка не роняет цикл)
+            return False
+
+    def _last_view(self) -> list:
+        """Для строки на «Сервере»: серверы в конце очереди своего пути, раньше которых правда отвечает кто-то
+        (вариант В) — [[своя запись?, сервер, метка, с какого времени (time.time)], …]. Молчат все серверы списка (порядок
+        как вписан) — его там нет; путь, где давно не спрашивали (не проверялся LAST_FRESH), — тоже. Кто «после» —
+        по порядку настроек (общие) или записей правил (свой DNS); у пути с сервером на каждого остальные серверы на этом
+        пути могут быть не спрошены вовсе — они не «в конце»."""
+        sts = self.__dict__.get("sstates") or {}
+        now = time.monotonic()
+        ups = list(self.cfg.get("upstreams") or [])
+        rules = [list(r[2] or ()) for rs in ((self.dom or {}).get("policies") or {}).values() for r in rs or ()
+                 if isinstance(r, (list, tuple)) and len(r) >= 3]
+        out = []
+        for (own, e, m), st in sts.items():
+            if not st.last or now - st.checked > LAST_FRESH:
+                continue
+            for lst in (rules if own else [ups]):
+                if e in lst and any(not ((x := sts.get((own, a, m))) and x.last) for a in lst[lst.index(e) + 1:]):
+                    out.append([own, e, m, st.since])
+                    break
+        return out
+
+    async def _ask(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple, server: str,
+                   more: bool = False) -> bytes | None:
+        """Один сервер для forward и проверки пути: ответ (SERVFAIL тоже) или None — не ответил. more — после него в очереди
+        есть кто-то ещё: не ответил (или ждёт дольше CHECK_EARLY) — проверка его самого (вариант В, _server_failed)."""
         entry = server
         mode = srv(server)[0] if servers else (self.cfg.get("encrypt") or "plain")
+        key = (bool(servers), entry, mark)
         if mode == "doh3" and _FRESH.get():
             return None         # вторая попытка (Ж1) — без HTTP/3: его поток отмена не прерывает (_hedge)
         if servers and mode != "plain" and not srv(server)[1]:
@@ -1010,6 +1153,8 @@ class Proxy:
             addr = await self._name_addr(srv(server)[2], mark, tcp)
             if not addr:
                 self._fail(server, "no address")
+                if more:
+                    self._server_failed(key, tcp)
                 return None
             server = server + "#" + addr
         if mode == "plain" and server in self.self_addrs:
@@ -1017,6 +1162,11 @@ class Proxy:
         qid = secrets.randbelow(65536)       # ID запроса — непредсказуемый (не вихрь Мерсенна)
         out = struct.pack("!H", qid) + query[2:]
         checking = _CHECKING.get()
+        # шифрованный сервер не ответил имени за CHECK_EARLY — его проверка уже сейчас, а не после срока имени (5–10 с):
+        # иначе все новые имена этого окна ждут молчащий сервер (вариант В). Ответит — проверка одна на SERVER_RECHECK
+        early = None
+        if more and CHECK_EARLY is not None and not checking and mode in ("dot", "doh", "doh3"):
+            early = asyncio.get_running_loop().call_later(CHECK_EARLY, self._server_failed, key, tcp)
         try:
             if mode in ("dot", "doh", "doh3"):
                 reply = await asyncio.wait_for(self._enc(out, server, mark, mode), ENC_TIMEOUT * 2)
@@ -1030,24 +1180,29 @@ class Proxy:
                     # не ответил по UDP — следующий сервер, а не тот же по TCP (UDP 2 с + TCP 5 с на каждый
                     # молчащий сервер держали имена клиентов до 14 с; проверка 1.25.0, А13)
                     self._fail(server, "timeout")
-                    if servers:
-                        down[(mark, entry)] = time.monotonic() + ENTRY_DOWN
+                    if more:
+                        self._server_failed(key, tcp)
                     return None
                 if struct.unpack("!H", reply[2:4])[0] & 0x0200 and not checking:
                     reply = await self._tcp(out, server, mark)   # ответ не поместился в UDP — по TCP, как у всех
         except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ssl.SSLError,
                 ValueError, IndexError, struct.error) as e:
             self._fail(server, e)
-            if servers:
-                down[(mark, entry)] = time.monotonic() + ENTRY_DOWN
+            if more:
+                self._server_failed(key, tcp)
             return None
+        finally:
+            if early is not None:
+                early.cancel()
         if not reply or len(reply) < 12 or struct.unpack("!H", reply[:2])[0] != qid \
                 or reply[12:q["qend"]].lower() != query[12:q["qend"]].lower():
             self._fail(server, "bad answer")
+            if more:
+                self._server_failed(key, tcp)
             return None
         if reply[3] & 0xF != RC_SERVFAIL:
             self.last_ok = time.time()
-            down.pop((mark, entry), None)
+        self._answered(key)                  # ответил (SERVFAIL — тоже: сервер на связи) — в конце очереди он больше не нужен
         return reply
 
     async def _name_addr(self, name: str, mark: int, tcp: bool) -> str | None:
@@ -1154,7 +1309,9 @@ class Proxy:
     async def _h3(self, msg: bytes, server: str, mark: int) -> bytes:
         """Запрос DoH по HTTP/3 («h3://…» — только запись своего DNS правила): QUIC из OpenSSL в своих потоках
         (dohttp.H3Pool), сокет UDP — с меткой пути, как у остальных запросов. OpenSSL без QUIC — запись не отвечает
-        (спрашивается следующая). Второй попытки (Ж1) у HTTP/3 нет (_ask), проверка пути записи правил не спрашивает."""
+        (спрашивается следующая). Второй попытки (Ж1) у HTTP/3 нет (_ask), проверка пути (П31) записи правил не спрашивает;
+        проверка самой записи, не ответившей имени (вариант В, _server_check), — на своём новом соединении в своих потоках
+        (run_h3 own): поток кончается её сроком (CHECK_TIMEOUT), а не висит после отмены."""
         key = (mark, server)
         pool = self.__dict__.setdefault("h3pools", {}).get(key)
         if pool is None:
@@ -1169,6 +1326,8 @@ class Proxy:
                                                      POOL_SIZE, POOL_IDLE, self.cfg.get("ca_file") or None)
             pool.host = name if port == DOH_PORT or self.cfg.get("upstream_port") else f"{name}:{port}"
             pool.path = path
+        if _CHECKING.get():
+            return await dohttp.run_h3(pool, msg, pool.host, pool.path, CHECK_TIMEOUT, own=True)
         return await dohttp.run_h3(pool, msg, pool.host, pool.path, ENC_TIMEOUT)
 
     @staticmethod
@@ -1248,6 +1407,8 @@ class Proxy:
                                "direct_ok_at": self.direct_ok_at, "direct_fail_at": self.direct_fail_at,
                                # пути «Напрямую — адрес» (1.25.0): метка → [ответил, не ответил]
                                "addr_direct": {str(m): [p.ok_at, p.fail_at] for m, p in self.dpaths.items() if m},
+                               # молчащие серверы в конце очереди (вариант В): строка на «Сервере»
+                               "last": self._last_view(),
                                **self.stats}, f)
                 os.replace(p + ".tmp", p)
             except OSError:

@@ -95,6 +95,14 @@ come later. Most important first.
   once instead of 4, so many new names a second no longer queue behind each other: from Russia to Quad9 over DoH, 50 new
   names a second took 2.5 s each and a third of one CPU, and at 100 almost half got no answer; now each takes about
   0.1 s. Connections are still opened only when needed.
+- **A silent DNS server no longer holds up every name.** When the first of the **DNS servers** stopped answering (its
+  encrypted DNS cut on the way while the second still answered), every new name waited up to 10 s for it before the
+  second was asked, and with many names some got no answer at all (Windows gives up after about 10 s). Now a server that
+  leaves a name unanswered is checked by itself in the background — one control query on a new connection, the same way
+  names go; if it doesn't answer that either, it is asked last on that way until it answers again (checked again every
+  30 s, first again at its first answer). One slow name changes nothing: the check passes and the order stays. A domain
+  rule's own DNS works the same way: before, an entry that missed any one name, even a slow one, went last for a minute.
+  The **Server** tab says which server doesn't answer, and which way, while it is asked last.
 - **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
   panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
   containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
