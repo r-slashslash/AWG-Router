@@ -660,9 +660,9 @@ def dbg_exit(tag):
         "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,36,0x2001);s.settimeout(3)\n"
         "n='z%d.dom.test'%random.randint(1,10**6)\n"
         "q=struct.pack('>HHHHHH',1,0x100,1,0,0,0)+b''.join(bytes([len(p)])+p.encode() for p in n.split('.'))+b'\\0'+struct.pack('>HH',1,1)\n"
-        "s.connect(('%s',53));src=s.getsockname()\n"
+        "s.connect(('S_DNS_ADDR',53));src=s.getsockname()\n"
         "try:\n s.send(q);r=s.recv(4096);print('src',src,'rcode',r[3]&15)\n"
-        "except Exception as e: print('src',src,'ERR',e)\n" % S_DNS)
+        "except Exception as e: print('src',src,'ERR',e)\n").replace("S_DNS_ADDR", S_DNS)
     out = sh(sys.executable, "-c", code, check=False)
     note(f"DBG exit {tag}: {(out.stdout + out.stderr).strip()} | route2001: "
          + sh("ip", "route", "show", "table", "2001", check=False).stdout.strip().replace(chr(10), " ; ")
