@@ -1,0 +1,30 @@
+name: audit 2.3 part 2c breakages
+on:
+  push:
+    branches: [audit-tmp-232c-mut]
+permissions:
+  contents: read
+jobs:
+  dns:
+    if: contains(github.event.head_commit.message, 'mut:')
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [none, each-ignored, leg-mark, blocked-asked, temp-skipped]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, pyroute2)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+      - name: Breakage
+        if: matrix.mut != 'none'
+        run: python3 audit/mut232c/mutate.py "${{ matrix.mut }}"
+      - name: netns_e2e.py dns
+        run: sudo env PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/netns_e2e.py dns
