@@ -370,7 +370,7 @@ def h2():
     result("h2_route", rt)
     check("Н2: маршрут пакета туннеля с меткой адреса — через шлюз хостера (eth0)", f"via {GW} dev eth0" in rt, rt)
     ok, seen = handshake(8)
-    check("Н2: рукопожатия нет (выход не подключается)", not ok, f"выходной сервер видит {seen}")
+    check("Н2: рукопожатия нет (выход не подключается)", not ok, "latest-handshake входного = 0" if not ok else seen)
     got = probe(XSITE, timeout=2)
     check("Н2: сайт за выходом — не открывается и не мимо выхода", got.startswith("FAIL"), got)
     c, ci, cn = counters("dsrv"), counters("dexit"), counters("dinet")
@@ -470,24 +470,34 @@ def h6():
 
 # ------------------------------------------------------------------ Н7: смена Endpoint на ходу
 def gaps(path, kind, t0, t1):
-    """Самая длинная пауза между ответами вида kind в окне [t0, t1] и число ответов; ошибки и обрывы."""
-    ts, errs = [], []
+    """Ответы вида kind в окне [t0, t1]: число, самая длинная пауза (с краями окна: последний ответ до t0 и первый после
+    t1 — пауза, начавшаяся до окна или не кончившаяся к его концу, тоже видна), паузы длиннее 0,5 с (начало от t0, длина),
+    ошибки и обрывы, ответы не от сайта за выходом."""
+    rows, errs = [], []
     with open(path) as f:
         for ln in f:
             p = ln.split(" ", 2)
             if len(p) < 3 or p[1] != kind:
                 continue
-            t = float(p[0])
-            if not t0 <= t <= t1:
-                continue
             if p[2].startswith(("ERR", "CLOSED", "CONNFAIL")):
-                errs.append(p[2].strip())
-            else:
-                ts.append((t, p[2].strip()))
-    mx = max((b[0] - a[0] for a, b in zip(ts, ts[1:])), default=None)
-    bad = [x for _, x in ts if not x.endswith(f"XSITE {TUN}")]
-    return {"n": len(ts), "max_gap": round(mx, 3) if mx is not None else None, "errs": errs[:3],
-            "not_via_exit": len(bad)}
+                if t0 <= float(p[0]) <= t1:
+                    errs.append(p[2].strip())
+                continue
+            rows.append((float(p[0]), p[2].strip()))
+    before = [r for r in rows if r[0] < t0][-1:]
+    inside = [r for r in rows if t0 <= r[0] <= t1]
+    after = [r for r in rows if r[0] > t1][:1]
+    seq = [x[0] for x in before + inside + after]
+    long_ = [(round(a - t0, 2), round(b - a, 3)) for a, b in zip(seq, seq[1:]) if b - a > 0.5]
+    mx = max((b - a for a, b in zip(seq, seq[1:])), default=None)
+    bad = [x for _, x in inside if not x.endswith(f"XSITE {TUN}")]
+    return {"n": len(inside), "max_gap": round(mx, 3) if mx is not None else None, "long": long_[:4],
+            "errs": errs[:3], "not_via_exit": len(bad)}
+
+
+def peer_ep():
+    ep = sh("dsrv", "awg", "show", "awgr1", "endpoints").stdout.split()
+    return ep[1] if len(ep) == 2 else "?"
 
 
 def set_ep(ep, mark=None):
@@ -573,7 +583,8 @@ def h7():
     marks["b1"] = time.time()
     g = {k: gaps(log, k, marks["b0"], marks["b1"]) for k in ("T", "U")}
     result("h7b_cut_then_public", g)
-    check("Н7б: TCP пережил обрыв внутренней сети и переход на внешний адрес", not g["T"]["errs"], g["T"])
+    check("Н7б: TCP пережил обрыв внутренней сети и переход на внешний адрес", not g["T"]["errs"] and g["T"]["n"] > 0,
+          g["T"])
     check("Н7б: в паузе ничего мимо выхода", g["T"]["not_via_exit"] == 0 and g["U"]["not_via_exit"] == 0 and
           counters("dinet").get("leak_xsite", 0) == 0, f"LEAK у «интернета»: {counters('dinet').get('leak_xsite')}")
 
@@ -606,12 +617,15 @@ def h7():
     t_try = set_ep(f"{INT_EXIT}:51820", 0)
     got_rx = False
     tr0 = int((sh("dsrv", "awg", "show", "awgr1", "transfer").stdout.split() or [0, 0, 0])[1])
+    eps = []
     while time.time() - t_try < 2.0:
         tr = sh("dsrv", "awg", "show", "awgr1", "transfer").stdout.split()
+        eps.append(peer_ep())
         if len(tr) == 3 and int(tr[1]) != tr0:
             got_rx = True
             break
         time.sleep(0.1)
+    result("h7d_peer_endpoint_during_trial", sorted(set(eps)))
     t_back = set_ep(f"{PUB_EXIT}:51820", 0) if not got_rx else None
     time.sleep(3)
     marks["d1"] = time.time()
@@ -645,6 +659,10 @@ def main():
     finally:
         for p in procs:
             p.kill()
+        time.sleep(0.5)
+        for ifn in ("awgs", "awgr1"):        # SIGKILL оставляет файл сокета — следующий тест машины споткнулся бы о него
+            if os.path.exists(f"/var/run/amneziawg/{ifn}.sock"):
+                os.unlink(f"/var/run/amneziawg/{ifn}.sock")
         for n in NS:
             if n in netns.listnetns():
                 netns.remove(n)
