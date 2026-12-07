@@ -728,12 +728,39 @@ def sc_real():
             pb.stop()
 
 
+def sc_h3():
+    """R7 — HTTP/3 к Cloudflare и Google как свой DNS правила (и для сравнения DoH по HTTP/2): 40 новых имён на запись в
+    одном процессе; по отказам — что ответил сервер и последняя ошибка dnsproxy.py (last_error)."""
+    lst = os.path.join(W, "own7.list")
+    with open(lst, "w") as f:
+        f.write("example.org\n")
+    for entry in ("h3://cloudflare-dns.com/dns-query#1.1.1.1", "https://cloudflare-dns.com/dns-query#1.1.1.1",
+                  "h3://dns.google/dns-query#8.8.8.8", "https://dns.google/dns-query#8.8.8.8"):
+        if entry.startswith("h3") and not IMG:
+            continue
+        dom = {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], D, [entry]]]}, "clients": {}}
+        p = Proxy("cur", pconf(["9.9.9.9"], "plain", D, dom=dom), "r7")
+        t = f"{int(time.time() * 1000) % 100000000:x}"
+        try:
+            res = devices([(i * 0.25, 0, f"q{i}-{t}.example.org." if i % 4 else "www.example.org.") for i in range(40)],
+                          "once", tag="r7")
+            raw = p.stats()
+        finally:
+            p.stop()
+        s = summary(res)
+        bad = [(r[2], r[3]) for r in res if r[4] not in (0, 3)]
+        result("real-h3", entry=entry, summary=s, bad=bad[:10], last_error=raw.get("last_error"),
+               errors=raw.get("errors"), own_dns=raw.get("own_dns"))
+
+
 def main():
     try:
         setup()
         say(f"kernel {os.uname().release}; dnsproxy in {'image ' + IMG if IMG else 'host python'}; codes {list(CODES)}")
         if MODE == "real":
             sc_real()
+            if want("R7"):
+                sc_h3()
         elif MODE == "burst":
             sc_burst()
         else:

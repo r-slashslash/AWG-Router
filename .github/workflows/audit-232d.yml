@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]
-        part: [AE, B-cur, B-b2, B-v126, C-cur, C-b2, C-v126, burst, real, F]
+        part: [AE, B-cur, B-b2, B-v126, C-cur, C-b2, C-v126, burst, real, F, R7]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -58,6 +58,7 @@ jobs:
             burst) mode=burst; only=; codes=cur,b2 ;;
             real) mode=real; only=; codes=cur,b2 ;;
             F) mode=synth; only=F; codes=cur,p8,p16 ;;
+            R7) mode=real; only=R7; codes=cur ;;
           esac
           sc=$(echo "$codes" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
           sudo env ST_IMG=dns2g-py ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py "$mode"
