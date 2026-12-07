@@ -621,18 +621,23 @@ def run(procs, exit_conf):
     c2c(eng, st, passes, wip, wip2, aip)
 
     # ---------------------------------------------------------------- 4. сброс правил
+    dbg_exit("before-flushes")
     flushes(eng, passes, wip, aip, inet)
 
     # ---------------------------------------------------------------- 5. ufw, выключатель и порт под трафиком
+    dbg_exit("before-ufw")
     ufw_switch_port(eng, st, passes, wpk, wip)
 
     # ---------------------------------------------------------------- 6. долгое соединение через перезапуск службы
+    dbg_exit("before-long")
     long_conn(passes, wip)
 
     # ---------------------------------------------------------------- 6б. DNS клиентов WireGuard, пока awg0 нет
+    dbg_exit("before-noawg0")
     no_awg0_dns(eng, passes, wpk)
 
     # ---------------------------------------------------------------- 6в. свой адрес DNS у каждого протокола (этап 2.3, 1в)
+    dbg_exit("before-own")
     own_dns_host(eng, passes, wpk, apk)
 
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
@@ -646,6 +651,23 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 9. подсеть WireGuard из панели (этап 2.3, часть 1а)
     wg_subnet_host(eng, passes, aip)
+
+
+def dbg_exit(tag):
+    """DBG: запрос DNS с хоста с меткой выхода 1 (как dnsproxy) к S_DNS — какой адрес отправителя и пришёл ли ответ."""
+    code = (
+        "import socket,struct,random,sys\n"
+        "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,36,0x2001);s.settimeout(3)\n"
+        "n='z%d.dom.test'%random.randint(1,10**6)\n"
+        "q=struct.pack('>HHHHHH',1,0x100,1,0,0,0)+b''.join(bytes([len(p)])+p.encode() for p in n.split('.'))+b'\\0'+struct.pack('>HH',1,1)\n"
+        "s.connect(('%s',53));src=s.getsockname()\n"
+        "try:\n s.send(q);r=s.recv(4096);print('src',src,'rcode',r[3]&15)\n"
+        "except Exception as e: print('src',src,'ERR',e)\n" % S_DNS)
+    out = sh(sys.executable, "-c", code, check=False)
+    note(f"DBG exit {tag}: {(out.stdout + out.stderr).strip()} | route2001: "
+         + sh("ip", "route", "show", "table", "2001", check=False).stdout.strip().replace(chr(10), " ; ")
+         + " | post: " + sh("nft", "list", "chain", "ip", config.NFT_TABLE, "c_postrouting", check=False).stdout.replace(chr(10), " ")[-200:])
+    note("DBG addrs " + tag + ": " + sh("ip", "-4", "-o", "addr", check=False).stdout.replace(chr(10), " ; ")[-900:])
 
 
 def six(eng, passes, wip):
