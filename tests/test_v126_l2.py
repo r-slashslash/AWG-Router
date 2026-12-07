@@ -1445,7 +1445,7 @@ def _js(name: str) -> str:
 
 class ServerFormDiffTest(unittest.TestCase):
     """Л4.06: «Сохранить» на вкладке «Сервер» отправляло все поля — сохранение из давно открытой вкладки молча
-    возвращало то, что поменяли на другом устройстве (DNS на сервере, запасной DNS, адреса, порт с перезапуском).
+    возвращало то, что поменяли на другом устройстве (DNS на сервере, адреса, порт с перезапуском).
     Теперь — только изменённое здесь, связанные поля вместе. Кусок обработчика выполняется в node на поддельной форме."""
 
     START, END = "    const typed = (sel) =>", "    if (!SRV.subnet_locked && typed(\"#s-addr\")) body.address = addr;"
@@ -1457,11 +1457,10 @@ class ServerFormDiffTest(unittest.TestCase):
         js = _js("server.js")
         i, j = js.index(self.START), js.index(self.END) + len(self.END)
         orig = {"#s-in": "vpn.example.com", "#s-extra": "", "#s-out-main": "", "#s-out": "", "#s-dns": "1.1.1.1",
-                "#s-pdns-enc": "", "#s-fb-in": "8.8.8.8", "#s-mtu": "1376", "#s-ka": "25", "#s-port": "51820",
+                "#s-pdns-enc": "", "#s-mtu": "1376", "#s-ka": "25", "#s-port": "51820",
                 "#s-addr": "10.8.0.1/24"}
-        srv = {"panel_dns": True, "dom_filter": False, "docker_visible": False, "fallback_dns_on": True, "port": 51820,
-               "subnet_locked": False}
-        boxes = {"#s-pdns": True, "#s-domf": False, "#s-dock": False, "#s-fb": True, **(checks or {})}
+        srv = {"panel_dns": True, "docker_visible": False, "port": 51820, "subnet_locked": False}
+        boxes = {"#s-pdns": True, "#s-dock": False, **(checks or {})}
         code = f"""
           const ORIG = {json.dumps(orig)}, VAL = Object.assign({{}}, ORIG, {json.dumps(edits)}), BOX = {json.dumps(boxes)};
           const $ = (sel) => sel in BOX ? {{ checked: BOX[sel] }}
@@ -1485,8 +1484,6 @@ class ServerFormDiffTest(unittest.TestCase):
         self.assertEqual(self._body({}, changed={"Jc": 5}), {"confirm": False, "params": {"Jc": 5}})
 
     def test_related_fields_go_together(self):
-        b = self._body({"#s-fb-in": "9.9.9.9"})
-        self.assertEqual(b, {"confirm": False, "fallback_dns_on": True, "fallback_dns": "9.9.9.9"})
         b = self._body({}, checks={"#s-pdns": False})
         self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""})
         b = self._body({"#s-extra": "b.example.com"})
@@ -1510,30 +1507,8 @@ class QrWithoutLibraryTest(unittest.TestCase):
         self.assertEqual(out, '""')
 
 
-class RuleNameCacheTest(unittest.TestCase):
-    """Л2.02: общие серверы замёрзли, обычный клиент спросил имя первым и получил ответ запасного — он лёг в кэш; клиент,
-    у которого это имя в правиле без пути, получал его из кэша (а спросив первым — SERVFAIL). Теперь — SERVFAIL в любом
-    порядке: кэш различает «можно к запасному» и «нельзя», как уже различало объединение одновременных запросов."""
-
-    def test_rule_name_after_normal_client(self):
-        from tests.test_v115 import q_msg
-        from tests.test_v125_p31 import Net, proxy, run, who
-        from tests.test_v125_p31d import resolve
-        net = Net()
-        net.mode["1.1.1.1"] = "freeze"
-        p = proxy(net)
-        p.dom["clients"] = {"10.8.1.8": "p_other"}
-
-        async def go():
-            normal = await resolve(p, q_msg("www.youtube.com", qid=1), "10.8.1.8")
-            rule = await resolve(p, q_msg("www.youtube.com", qid=2))
-            again = await resolve(p, q_msg("www.youtube.com", qid=3), "10.8.1.8")
-            return normal, rule, again
-        normal, rule, again = run(go)
-        self.assertEqual(who(normal), "fb")
-        self.assertEqual(who(rule), "SF")
-        self.assertEqual(who(again), "fb")                    # обычному — по-прежнему из кэша
-        self.assertEqual(p.stats.get("cached"), 1)
+# Л2.02 (кэш различал «можно к запасному» и «нельзя») — запасной DNS для «Напрямую» убран в 1.27.0 (этап 2.3, часть 2),
+# тест ушёл вместе с ним: имя правила без пути и то же имя у обычного клиента теперь спрашиваются одинаково
 
 
 class RouteCheckMemoryTest(unittest.TestCase):

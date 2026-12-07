@@ -210,8 +210,9 @@ KEEP_ON_APPLY = ("id", "comment", "quota", "quota_action", "quota_hit", "quota_w
 def country_preset(req):
     """Готовое правило страны (countries.PRESETS): список страны по адресам и список её доменов — готовые или новые;
     с apply — ещё и два правила «Напрямую» в конце общих: по доменам со своим DNS страны и по адресам («Применить
-    для …»), и запасной DNS для «Напрямую» — DNS страны. Повторное нажатие (1.25.0, владелец 2026-11-27) снова делает
-    правила страны такими, как при первом. Без apply — только списки."""
+    для …»). Повторное нажатие (1.25.0, владелец 2026-11-27) снова делает правила страны такими, как при первом. Без
+    apply — только списки. Запасной DNS для «Напрямую» кнопка больше не ставит: его нет (1.27.0, решение владельца
+    2026-12-05 — у правил страны свой DNS)."""
     body = req.json()
     p = countries.preset(body.get("cc"))
     if not p:
@@ -246,8 +247,6 @@ def country_preset(req):
                 return {"comment": "", **keep, "lists": lists, "outbound": "direct", "enabled": True, **extra}
             mine = [country_rule([dom], {"dns": list(p["dns"])}), country_rule([cc], {})]
             r["rules"] = checks.rules(st, [x for x in r["rules"] if x["lists"] not in ([dom], [cc])] + mine)
-            # и запасной DNS для «Напрямую» — DNS этой страны, включён (1.25.0, владелец 2026-11-26: заменяет вписанный)
-            st["settings"].update(fallback_dns=list(p["dns"]), fallback_dns_on=True)
         return {"country": cc, "domains": dom, "made": made}
     out, changed = mutate_paths(fn)
     out = {**out, **reconnect(changed)}

@@ -665,7 +665,7 @@ def clean_input(srv, keep=()) -> None:
     — заодно, если панель 1.27.0 ещё не успела. Повторно — безвредно. keep — таблицы, которые только что поставили
     (откат: правила «до панели» прежнего вида уже на месте прежних)."""
     from . import nftgen
-    for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
+    for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.OLD_DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
                      ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6")):
         if (fam, tab) not in keep:
             srv.ns(["nft", "delete", "table", fam, tab], check=False)

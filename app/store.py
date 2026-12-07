@@ -31,7 +31,14 @@ BOT_SWITCH = "bot_switch"
 # (protos.COPIED: адреса, DNS, «видят контейнеры», ограничение скорости) — с первого дня его клиенты защищены так же; дальше
 # каждый протокол настраивают отдельно. Новая установка — отметка сразу: у AmneziaWG там умолчания, копировать нечего
 WG_SETTINGS = "wg_settings"
-UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH, WG_SETTINGS)
+# «Фильтр по DNS» и «Запасной DNS для „Напрямую“» убраны (1.27.0, этап 2.3, часть 2; решение владельца 2026-12-05): у
+# обновившихся их настройки уходят из состояния один раз, а с ними файлы набора адресов и окна перехвата фильтра в папке
+# данных; таблицу набора в сети цели убирает проход (Engine._drop_old_dom). Возврат на прежний выпуск их не вернёт —
+# включить там снова
+DNS_GONE = "dns_gone"
+DNS_GONE_SETTINGS = ("dom_filter", "fallback_dns", "fallback_dns_on")
+DNS_GONE_FILES = ("dns-set.json", "dns-set-wg.json", "dom-wide.json")
+UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH, WG_SETTINGS, DNS_GONE)
 
 DEFAULT_STATE = {
     "version": 1,
@@ -123,6 +130,13 @@ class Store:
             changed = True
         if Store.wg_settings_once(self.state):
             changed = True
+        if Store.dns_gone_once(self.state):
+            changed = True
+            for name in DNS_GONE_FILES:      # адреса набора фильтра и его окно перехвата — больше незачем
+                try:
+                    os.remove(os.path.join(os.path.dirname(self.path), name))
+                except OSError:
+                    pass
         if any(isinstance(l, dict) and l.get("kind") in TEXT_KINDS and l.get("source")
                for l in self.state.get("lists") or []):
             changed = True              # state.json до 1.21.0: тексты списков — в свои файлы (_write)
@@ -200,6 +214,19 @@ class Store:
         return "doh" if isinstance(done, list) and RULE_NAMES in done else "plain"
 
     @staticmethod
+    def _mark(state: dict, mark: str) -> bool:
+        """Отметка однократного исправления mark — в state["upgraded"]: только известные, в порядке UPGRADES. True — список
+        поменялся. Без постоянного порядка две такие отметки переставляли друг друга (каждая — в конец), и состояние
+        записывалось заново при каждом запуске панели."""
+        cur = state.get("upgraded")
+        have = {mark, *(x for x in cur if isinstance(x, str))} if isinstance(cur, list) else {mark}
+        want = [x for x in UPGRADES if x in have]
+        if cur != want:
+            state["upgraded"] = want
+            return True
+        return False
+
+    @staticmethod
     def client_bot_once(state: dict, source: dict | None = None) -> bool:
         """Один раз для состояния (или копии) до 1.22.0: бот с токеном, но без управления, продолжает только
         присылать уведомления — приглашения клиентов выключены. Дальше галочка — решение человека.
@@ -226,18 +253,12 @@ class Store:
         по приглашению, а «Присылать уведомления» было выключено, — включается («Включить бот» теперь выключает
         всё). Идёт после client_bot_once: у того бота до 1.22.0 клиенты уже выключены. True — что-то поменялось."""
         done = (source if source is not None else state).get("upgraded")
-        done = [x for x in done if x in UPGRADES] if isinstance(done, list) else []
-        mine = [x for x in (state.get("upgraded") if isinstance(state.get("upgraded"), list) else [])
-                if x in UPGRADES and x != BOT_SWITCH]
-        if BOT_SWITCH in done:
-            if state.get("upgraded") != mine + [BOT_SWITCH]:
-                state["upgraded"] = mine + [BOT_SWITCH]
-                return True
-            return False
+        if isinstance(done, list) and BOT_SWITCH in done:
+            return Store._mark(state, BOT_SWITCH)
         tg = (state.get("settings") or {}).get("telegram")
         if isinstance(tg, dict) and tg.get("token") and not tg.get("enabled") and (tg.get("control") or tg.get("clients")):
             tg["enabled"] = True
-        state["upgraded"] = mine + [BOT_SWITCH]
+        Store._mark(state, BOT_SWITCH)
         return True
 
     @staticmethod
@@ -246,17 +267,28 @@ class Store:
         (protos.copy_from_awg — только то, чего у него ещё нет). source — откуда взято состояние (копия). True — что-то
         поменялось."""
         done = (source if source is not None else state).get("upgraded")
-        done = [x for x in done if x in UPGRADES] if isinstance(done, list) else []
-        mine = [x for x in (state.get("upgraded") if isinstance(state.get("upgraded"), list) else [])
-                if x in UPGRADES and x != WG_SETTINGS]
-        if WG_SETTINGS in done:
-            if state.get("upgraded") != mine + [WG_SETTINGS]:
-                state["upgraded"] = mine + [WG_SETTINGS]
-                return True
-            return False
+        if isinstance(done, list) and WG_SETTINGS in done:
+            return Store._mark(state, WG_SETTINGS)
         for p in protos.PROTOS:
             protos.copy_from_awg(state, p)
-        state["upgraded"] = mine + [WG_SETTINGS]
+        Store._mark(state, WG_SETTINGS)
+        return True
+
+    @staticmethod
+    def dns_gone_once(state: dict, source: dict | None = None) -> bool:
+        """Один раз для состояния (или копии) до 1.27.0: настройки «фильтра по DNS» и запасного DNS для «Напрямую»
+        (DNS_GONE_SETTINGS) — прочь из общих настроек и из настроек протоколов. source — откуда взято состояние (копия).
+        True — что-то поменялось (впервые или поправлены отметки; файлы фильтра в папке данных тогда убирает
+        Store._upgrade — повторно безвредно)."""
+        done = (source if source is not None else state).get("upgraded")
+        if isinstance(done, list) and DNS_GONE in done:
+            return Store._mark(state, DNS_GONE)
+        s = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+        for sec in [s, *(s.get(p) for p in protos.PROTOS if p != "awg")]:
+            if isinstance(sec, dict):
+                for k in DNS_GONE_SETTINGS:
+                    sec.pop(k, None)
+        Store._mark(state, DNS_GONE)
         return True
 
     @staticmethod

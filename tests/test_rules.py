@@ -241,13 +241,11 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 panel.store.mutate(lambda s: s["routing"]["rules"].append(
                     {"id": "r_baltest", "lists": ["ru"], "outbound": "up:" + x, "enabled": True, "comment": "",
                      "balance": [x], "balance_fb": "direct"}))
-                # свой DNS правила с DoT и запасной DNS для «Напрямую» (1.25.0)
+                # свой DNS правила с DoT (1.25.0)
                 dl = next(l["id"] for l in panel.store.snapshot()["lists"] if l["kind"] == "domains")
                 panel.store.mutate(lambda s: s["routing"]["rules"].append(
                     {"id": "r_dnstest", "lists": [dl], "outbound": "direct", "enabled": True, "comment": "",
                      "dns": ["tls://dns.google", "77.88.8.8"]}))
-                panel.store.mutate(lambda s: s["settings"].update(fallback_dns=["https://dns.google/dns-query"],
-                                                                 fallback_dns_on=True))
                 # клиенты видят контейнеры Docker (1.26.0, Л1.08)
                 panel.store.mutate(lambda s: s["settings"].update(docker_visible=True))
                 # настройки WireGuard (1.27.0, этап 2.3, С10, С16) — все его поля; выключатель AmneziaWG (часть 1б)
@@ -263,7 +261,6 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                                      shares=st0["shares"], cps=st0["cps"], chost=st0.get("chost", {})))
                 panel.store.mutate(lambda s: [s["settings"].pop(k, None) for k in ("panel_dns", "panel_dns_enc", "shaping",
                                                                                    "extra_hosts", "out_hosts", "own_src",
-                                                                                   "fallback_dns", "fallback_dns_on",
                                                                                    "docker_visible", "wg", "awg_on")])
                 panel.store.mutate(lambda s: s["settings"].update({"wg": st0["settings"]["wg"]})
                                    if "wg" in st0["settings"] else None)

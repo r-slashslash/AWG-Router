@@ -1,19 +1,14 @@
-"""1.25.0, исправления по проверке исправлений П31 (коды находок — Е): повтор запроса в начале блокировки идёт к запасному,
-а не ждёт первого (Е1), предел ждущих одного запроса (Е3), «Запасной DNS тоже не отвечает» — только по своему пути (Е6),
-набор «фильтра по DNS» на настоящем nftables (Е2; подделка набора — SetWriteTest в test_v125_p31d) и тесты на пробелы,
-которые нашла проверка (раздел 7 её отчёта: поломки E6/E7, E24, E27, E32, E3, E33, E14). Каждый класс падает на c934013
-(до этих исправлений) или на поломке, которую он охраняет (сказано в самом тесте).
+"""1.25.0, исправления по проверке исправлений П31 (коды находок — Е): предел ждущих одного запроса (Е3) и тесты на пробелы,
+которые нашла проверка (раздел 7 её отчёта: поломки E6/E7, E32, E3, E33, E14). Каждый класс падает на c934013 (до этих
+исправлений) или на поломке, которую он охраняет (сказано в самом тесте). Повтор к запасному (Е1), строка «Запасной DNS
+тоже не отвечает» (Е6) и набор «фильтра по DNS» (Е2, E24, E27) убраны в 1.27.0 (этап 2.3, часть 2) — с ними и их тесты.
 python3 -m unittest tests.test_v125_p31e"""
 import asyncio
 import gc
-import json
 import os
-import shutil
 import ssl
-import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 import warnings
@@ -26,170 +21,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from app import dnsproxy  # noqa: E402
 from tests.test_v115 import a_reply, q_msg  # noqa: E402
-from tests.test_v125_p31 import FB, FB2, SHARED, Net, ask, proxy, run, settle, who  # noqa: E402
-from tests.test_v125_p31d import DelayNet, FakeSet, conf_proxy, do_query, reload, resolve  # noqa: E402
+from tests.test_v125_p31 import FB, FB2, SHARED, Net, ask, proxy, run, who  # noqa: E402
+from tests.test_v125_p31d import DelayNet, conf_proxy, do_query, reload, resolve  # noqa: E402
 
 
-# ------------------------------------------------------------------ Е1
-class RetryDuringCheckTest(unittest.TestCase):
-    """Е1: устройство повторяет запрос через 1–2 с (Windows, Linux). Пока путь «напрямую» проверяется или «не отвечает»,
-    повтор идёт к запасному сам, а не ждёт первый запрос, который ещё ждёт общие серверы (ENC_TIMEOUT × 2 на каждый). С
-    Д1 повтор присоединялся к первому — ответ до 20 с вместо 10–15 (настоящие Cloudflare и Google из России)."""
+# ------------------------------------------------------------------ Д1 после Е1
+class RepeatsJoinTest(unittest.TestCase):
+    """Охрана Д1: серверы молчат — повторы запроса другими клиентами ждут первый (к серверу один запрос), все получают
+    SERVFAIL. Е1 (повтор — к запасному) ушёл вместе с запасным DNS."""
 
-    def _go(self, at: float):
-        """Общие (два DoH) замёрзли; срок — 0,4 с (запрос ждёт общий 0,8 с), запас 0,2 с с каждой стороны, чтобы тест не
-        зависел от нагрузки машины. y — в 0 с, x — в 0,8 с; повтор x другим клиентом — в at с. → x, повтор, состояние пути."""
-        net = Net()
-        net.mode.update({"1.1.1.1": "freeze", "1.0.0.1": "freeze"})
-        p = proxy(net, upstreams=["1.1.1.1", "1.0.0.1"])
-
-        async def go():
-            y = asyncio.ensure_future(ask(p, "y.example"))
-            await asyncio.sleep(0.8)
-            x = asyncio.ensure_future(ask(p, "x.example"))
-            await asyncio.sleep(at - 0.8)
-            state = (p.direct_down, _busy(p._dp(0).probe))
-            again = await ask(p, "x.example", "10.8.1.9")
-            out = await x, again, state
-            await y
-            await settle(p)
-            return out
-        with mock.patch.object(dnsproxy, "ENC_TIMEOUT", 0.4), mock.patch.object(dnsproxy, "CHECK_TIMEOUT", 0.4):
-            return asyncio.run(go())
-
-    def test_retry_while_the_path_is_checked(self):
-        # y без ответа в 1,6 с → проверка 1,6–2,0 с; x ждёт общие до 2,4 с
-        x, again, state = self._go(1.8)
-        self.assertEqual(state, (False, True))
-        self.assertEqual(again[0], "fb")
-        self.assertLess(again[1], 0.1)
-        self.assertEqual(x[0], "fb")                              # сам x — у запасного, когда дождался общих
-
-    def test_retry_after_the_path_is_down(self):
-        x, again, state = self._go(2.2)
-        self.assertEqual(state, (True, False))
-        self.assertEqual(again[0], "fb")
-        self.assertLess(again[1], 0.1)
-
-    def test_repeat_of_an_old_query_starts_the_check(self):
-        """Е1, дальше: «популярное» имя в начале блокировки. Первый запрос ждёт общие (замёрзли), а путь ничего не ответил
-        дольше JOIN_CHECK, — повтор, присоединившийся к нему позже JOIN_CHECK, начинает проверку пути сразу (одну на
-        запрос); следующие клиенты получают ответ запасного, не дожидаясь срока первого. Без этого проверку начинал только
-        конец первого запроса: в песочнице «популярное» имя ждало до 15 с против 11 до Д1."""
-        net = Net()
-        net.mode.update({"1.1.1.1": "freeze", "1.0.0.1": "freeze"})
-        p = proxy(net, upstreams=["1.1.1.1", "1.0.0.1"])
-
-        async def go():
-            first = asyncio.ensure_future(ask(p, "x.example"))          # ждёт общие до 0,8 с
-            await asyncio.sleep(0.35)
-            rep = [asyncio.ensure_future(ask(p, "x.example", f"10.8.1.{20 + i}")) for i in range(3)]
-            await asyncio.sleep(0.05)
-            checking = _busy(p._dp(0).probe)
-            other = await ask(p, "x.example", "10.8.1.30")
-            out = checking, other, await first, await asyncio.gather(*rep)
-            await settle(p)
-            return out
-        with mock.patch.object(dnsproxy, "JOIN_CHECK", 0.3, create=True):
-            checking, other, first, rep = run(go)
-        self.assertTrue(checking)
-        self.assertEqual(p.stats.get("join_checks"), 1)
-        self.assertEqual(other[0], "fb")
-        self.assertLess(other[1], 0.1)
-        self.assertEqual([w for w, _ in rep], ["fb"] * 3)           # присоединились до проверки — ждут первый, как Д1
-        self.assertTrue(p.direct_down)
-
-    def test_slow_name_on_a_live_path_starts_no_check(self):
-        """Охрана: путь отвечает (другое имя получило ответ недавно), одно имя медленное и его повторяют — проверки от
-        повтора нет, имена идут к общим, как с Д1."""
-        net = Net()
-        net.slow["1.1.1.1"] = {"slow.example."}
-        p = proxy(net)
-
-        async def go():
-            first = asyncio.ensure_future(ask(p, "slow.example"))
-            await asyncio.sleep(0.25)
-            await ask(p, "a.example")                                    # путь отвечает
-            await asyncio.sleep(0.1)
-            await asyncio.gather(*[ask(p, "slow.example", f"10.8.1.{20 + i}") for i in range(3)])
-            await first
-            await settle(p)
-        with mock.patch.object(dnsproxy, "JOIN_CHECK", 0.3, create=True):
-            run(go)
-        self.assertFalse(p.stats.get("join_checks"))
-        self.assertEqual(p.stats.get("checks"), 1)                      # как и раньше: конец медленного имени
-        self.assertFalse(p.direct_down)
-
-    def test_repeat_of_a_young_query_starts_no_check(self):
-        """Охрана: путь ещё ни разу не отвечал (только запустились), повтор пришёл раньше JOIN_CHECK — проверки нет, повтор
-        ждёт первый, как Д1."""
-        net = Net()
-        net.slow["1.1.1.1"] = {"slow.example."}
-        p = proxy(net)
-
-        async def go():
-            first = asyncio.ensure_future(ask(p, "slow.example"))
-            await asyncio.sleep(0.1)
-            again = await ask(p, "slow.example", "10.8.1.20")
-            out = await first, again
-            await settle(p)
-            return out
-        with mock.patch.object(dnsproxy, "JOIN_CHECK", 0.3, create=True):
-            run(go)
-        self.assertFalse(p.stats.get("join_checks"))
-
-    def test_one_check_per_query(self):
-        """Путь исправен, но молчит (больше никто не спрашивает), а «мёртвое» имя (у обоих общих серверов — первый запрос
-        ждёт 0,8 с) повторяют после JOIN_CHECK и ещё раз позже двух JOIN_CHECK: проверка от повторов — одна (прошла: путь
-        в порядке), и одна — в конце, как с Д1."""
-        net = Net()
-        net.slow["*"] = {"dead.example."}
-        p = proxy(net, upstreams=["1.1.1.1", "1.0.0.1"])
-
-        async def go():
-            first = asyncio.ensure_future(ask(p, "dead.example"))
-            reps, t0 = [], time.monotonic()
-            for i, at in enumerate((0.32, 0.36, 0.66)):
-                await asyncio.sleep(at - (time.monotonic() - t0))
-                reps.append(asyncio.ensure_future(ask(p, "dead.example", f"10.8.1.{20 + i}")))
-                await asyncio.sleep(0.01)
-                await settle(p)
-            await asyncio.gather(first, *reps)
-            await settle(p)
-        with mock.patch.object(dnsproxy, "JOIN_CHECK", 0.3, create=True):
-            run(go)
-        self.assertEqual(p.stats.get("join_checks"), 1)
-        self.assertEqual(p.stats.get("checks"), 2)
-        self.assertEqual(p.stats.get("checks_ok"), 2)
-        self.assertFalse(p.direct_down)
-
-    def test_repeats_still_join_at_the_fallback(self):
-        """Польза Д1 остаётся: путь «не отвечает», «мёртвое» имя (молчит и запасной) повторяют 6 раз, пока первый ждёт
-        запасной, — к запасному один запрос."""
-        net = Net()
-        net.mode["1.1.1.1"] = "rst"
-        net.slow["77.88.8.8"] = {"dead.example."}
-        p = proxy(net)
-
-        async def go():
-            await ask(p, "a.example")
-            await settle(p)
-            self.assertTrue(p.direct_down)
-            tasks = []
-            for i in range(6):
-                tasks.append(asyncio.ensure_future(ask(p, "dead.example", f"10.8.1.{20 + i}")))
-                await asyncio.sleep(0.01)
-            return await asyncio.gather(*tasks)
-        outs = run(go)
-        self.assertEqual([w for w, _ in outs], ["SF"] * 6)
-        self.assertEqual(len([x for x in net.seen if x[1] == "77.88.8.8" and x[3] == "dead.example."]), 1)
-        self.assertEqual(p.stats.get("joined"), 5)
-
-    def test_no_fallback_repeats_join(self):
-        """Охрана: без запасного признак не нужен — повторы, как в Д1, ждут первый запрос (к серверу один)."""
+    def test_repeats_join(self):
         net = Net()
         net.mode["1.1.1.1"] = "freeze"
-        p = proxy(net, direct_fallback=[])
+        p = proxy(net)
 
         async def go():
             tasks = []
@@ -199,10 +43,6 @@ class RetryDuringCheckTest(unittest.TestCase):
             return await asyncio.gather(*tasks)
         self.assertEqual([w for w, _ in run(go)], ["SF"] * 4)
         self.assertEqual(len([x for x in net.seen if x[3] == "x.example."]), 1)
-
-
-def _busy(t) -> bool:
-    return t is not None and not t.done()
 
 
 # ------------------------------------------------------------------ Е3, E32
@@ -274,52 +114,6 @@ class WaitersLimitTest(unittest.TestCase):
         self.assertEqual(who(extra), "SF")
         self.assertLess(dt, 0.05)
         self.assertEqual(p.inflight, 0)
-
-
-# ------------------------------------------------------------------ Е6
-class FallbackLinePerPathTest(unittest.TestCase):
-    """Е6: «Запасной DNS тоже не отвечает» — только если запасной не ответил у того пути, где общие не отвечают. Два
-    «Напрямую — адрес»: у первого общие не отвечают, а его запасной работает (имена идут через него); у второго общие
-    отвечают, а запасной недавно не ответил — строки нет («Сейчас используется …»)."""
-
-    def view(self, stats):
-        from tests.test_v125_p31d import FallbackLineTest
-        return FallbackLineTest.view(self, stats)
-
-    def test_two_addresses(self):
-        now = time.time()
-        base = {"fallback": ["77.88.8.8"], "direct_ok_at": now - 10, "direct_fail_at": 0,
-                "addr_direct": {"8449": [now - 300, now - 200], "8450": [now - 10, now - 400]}}
-        v = self.view({**base, "fb_paths": {"0": [0, 0], "8449": [now - 5, 0], "8450": [now - 600, now - 100]}})
-        self.assertTrue(v.get("direct_down"))
-        self.assertEqual(v.get("fallback"), "used")
-        v = self.view({**base, "fb_paths": {"0": [0, 0], "8449": [now - 300, now - 50], "8450": [now - 600, now - 100]}})
-        self.assertEqual(v.get("fallback"), "down")              # у первого не отвечает и запасной — строка есть
-
-    def test_one_path_as_before(self):
-        """Охрана: один путь — как было (Д8): общие не отвечают и запасной тоже — «down»; общие отвечают — ничего."""
-        now = time.time()
-        fb = {"fallback": ["77.88.8.8"], "fb_paths": {"0": [now - 300, now - 200]}}
-        self.assertEqual(self.view({"direct_ok_at": now - 300, "direct_fail_at": now - 200, **fb}).get("fallback"), "down")
-        self.assertNotIn("fallback", self.view({"direct_ok_at": now - 10, "direct_fail_at": now - 200, **fb}))
-
-
-# ------------------------------------------------------------------ Е2 на настоящем nftables
-class RealSetTest(unittest.TestCase):
-    """Е2 на настоящем ядре: tests/dns_set_check.py в своей сети — срок адреса после повторной записи растёт (с тем же и
-    с другим сроком), пакеты к адресу ни разу не прошли мимо набора за 100 перезаписей, resync 20 000 адресов — одной
-    транзакцией. Только от root и с nft; на машинах GitHub (ядра 6.8 и 7.x) — задание dns-set в net-tests."""
-
-    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "нужны root и nft")
-    def test_real_set(self):
-        here = os.path.dirname(os.path.abspath(__file__))
-        r = subprocess.run(["unshare", "-n", sys.executable, os.path.join(here, "dns_set_check.py")],
-                           capture_output=True, text=True, timeout=180, cwd=os.path.dirname(here))
-        res = json.loads(r.stdout.strip().splitlines()[-1])
-        self.assertEqual(res["bad"], [], res)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(res["resync_nft_runs"], 1)
-        self.assertEqual(res["netlink"]["resync_nft_runs"], 0)          # через netlink — без программы nft (Л8.09)
 
 
 # ------------------------------------------------------------------ пробелы тестов (раздел 7 отчёта проверки Е)
@@ -409,80 +203,6 @@ class SighupTaskKeptTest(unittest.TestCase):
         self.assertEqual([who(r) for r in outs], ["shared", "shared"])
         self.assertEqual(len([x for x in net.seen if x[3] == "same.example."]), 2)
         self.assertEqual(p.stats.get("joined"), 1)
-
-
-class SetQueueTest(unittest.TestCase):
-    """E24 и E27 («фильтр по DNS», Д2). Набор — FakeSet (как ядро), nft — в потоке с задержкой 0,3 с.
-    E24: адрес, пришедший, пока идёт команда nft, уходит следующей командой сразу после неё — его ответ после записи и не
-    по сроку SET_WAIT (set_late нет). E27: тот же адрес во второй пачке (ответ с бо́льшим TTL продлевает срок), пока кончается
-    первая, — отметку «пишется» второй пачки конец первой не снимает: третий ответ с этим адресом ждёт вторую."""
-
-    def setUp(self):
-        self.kernel, self.calls, self.lock = FakeSet(), [], threading.Lock()
-
-    def fake_run(self, cmd, **kw):
-        t0 = time.monotonic()
-        time.sleep(0.3)
-        with self.lock:
-            r = self.kernel.run(cmd, **kw)
-            self.calls.append((t0, time.monotonic(), kw.get("input") or cmd[6]))
-        return r
-
-    def _proxy(self, ttls):
-        net = DelayNet()
-        p = proxy(net)
-        p.dom = {"lists": p.dom["lists"], "clients": {}, "set": ["awgr", "dom4"],
-                 "policies": {"p_global": [[["l1"], {"mark": 0x2001, "tcp": False}]]}}
-
-        async def enc(msg, server, mark, mode):
-            name = dnsproxy.read_name(msg, 12)
-            ip, ttl = ttls[name]
-            return a_reply(msg, [ip], ttl=ttl)
-        p._enc = enc
-        return p
-
-    def written(self, ip, nth=0):
-        ends = [t1 for _t0, t1, text in self.calls if f"{ip} timeout" in text]
-        return ends[nth] if len(ends) > nth else None
-
-    def test_address_during_a_command(self):
-        p = self._proxy({"a.youtube.com.": ("192.0.2.30", 300), "b.youtube.com.": ("192.0.2.31", 300)})
-
-        async def go():
-            first = asyncio.ensure_future(resolve(p, q_msg("a.youtube.com")))
-            await asyncio.sleep(0.1)                             # первая команда идёт
-            t0 = time.monotonic()
-            await resolve(p, q_msg("b.youtube.com"))
-            t = time.monotonic()
-            await first
-            return t0, t
-        with mock.patch.object(dnsproxy.subprocess, "run", side_effect=self.fake_run):
-            t0, t = run(go)
-        self.assertEqual(len(self.calls), 2)
-        self.assertGreaterEqual(t, self.written("192.0.2.31"))
-        self.assertLess(t - t0, 0.75)                            # 0,2 + 0,3 с, а не срок SET_WAIT (1 с)
-        self.assertFalse(p.stats.get("set_late"))
-        self.assertIsNotNone(self.kernel.left("192.0.2.31"))
-
-    def test_same_address_in_the_second_batch(self):
-        ip = "192.0.2.32"
-        p = self._proxy({"a.youtube.com.": (ip, 300), "b.youtube.com.": (ip, 7200), "c.youtube.com.": (ip, 300)})
-
-        async def go():
-            first = asyncio.ensure_future(resolve(p, q_msg("a.youtube.com")))
-            await asyncio.sleep(0.1)
-            second = asyncio.ensure_future(resolve(p, q_msg("b.youtube.com")))   # продление: вторая пачка
-            await first                                           # первая команда кончилась (0,3 с), вторая идёт
-            await asyncio.sleep(0.05)
-            await resolve(p, q_msg("c.youtube.com"))
-            t = time.monotonic()
-            await second
-            return t
-        with mock.patch.object(dnsproxy.subprocess, "run", side_effect=self.fake_run):
-            t = run(go)
-        self.assertEqual(len(self.calls), 2)
-        self.assertGreaterEqual(t, self.written(ip, 1))          # третий ответ — после второй команды
-        self.assertGreater(self.kernel.left(ip), 7000)
 
 
 class PrefaceCancelTest(unittest.TestCase):

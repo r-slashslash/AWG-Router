@@ -15,7 +15,7 @@ import secrets
 import subprocess
 import time
 
-from . import awgserver, config, cps, dnsaddr, dohttp, hostnet, protos, srcaddr, system
+from . import awgserver, config, cps, hostnet, protos, srcaddr, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError, msg_of
 
@@ -161,15 +161,6 @@ def check_dns_enc(v) -> str:
     if v not in DNS_ENC:
         raise UserError(Msg("srv.bad_dns_enc"))
     return v
-
-
-def check_fallback_dns(v) -> list[str]:
-    """Запасной DNS пути «напрямую» (1.25.0): до двух записей, как у своего DNS правила — IPv4, «https://…», «tls://…»."""
-    try:
-        return dnsaddr.entries(v)
-    except dnsaddr.DnsAddrError as e:
-        raise UserError(Msg("srv.fallback_dns_many", n=dnsaddr.MAX) if e.why == "many"
-                        else Msg("srv.bad_fallback_dns", value=e.value)) from None
 
 
 def check_mtu(v) -> int:
@@ -331,14 +322,6 @@ class ServerManager:
             return f(proto)
         d = getattr(self.e, "dns_state", None) or {}       # подделки тестов без DnsMixin
         return d.get("listen") if d.get("state") == "on" else None
-
-    def _dns_all(self, sc: ServerConf) -> set[str]:
-        """Все адреса DNS на сервере: где слушают программы всех протоколов, и адрес этого сервера в туннеле из конфига."""
-        f = getattr(self.e, "dns_listen", None)
-        got = f() if callable(f) else [self._dns_live()]
-        out = {a for a in (got if isinstance(got, (list, tuple, set)) else [got]) if a}
-        a = panel_dns_addr(sc)
-        return out | ({a} if a else set())
 
     def profile(self, st: dict, sc: ServerConf, pk: str | None = None, proto: str = "awg") -> awgserver.ClientProfile:
         s = st["settings"]
@@ -679,7 +662,6 @@ class ServerManager:
             "addrs": self.host_addrs(sc.port),
             "client_dns": client_dns(s),
             "panel_dns": bool(s.get("panel_dns")),
-            "dom_filter": bool(s.get("dom_filter")),
             "docker_visible": bool(s.get("docker_visible")),      # клиенты видят контейнеры Docker (1.26.0, Л1.08)
             "client_to_client": protos.c2c(st, "awg"),            # клиенты видят друг друга (Ф1-04; галочка — этап 2.3)
             "shaping": s.get("shaping") or {},
@@ -687,8 +669,6 @@ class ServerManager:
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
             "panel_dns_state": self.e.dns_view(),
             "panel_dns_enc": dns_encrypt(s),
-            "fallback_dns_on": bool(s.get("fallback_dns_on")),     # запасной DNS для «Напрямую» (1.25.0)
-            "fallback_dns": s.get("fallback_dns") or [],
             "client_mtu": int(s.get("client_mtu") or DEFAULT_MTU),
             "client_keepalive": s.get("client_keepalive") or "",
             "keepalive_auto": awgserver.default_keepalive(params),
@@ -1064,29 +1044,6 @@ class ServerManager:
             settings_patch.update(self._section_patch("awg", body, cur))
             if "out_hosts" in body or "extra_hosts" in body or body.get("address"):
                 self._not_clients_net(sc, body, settings_patch, cur, others=self._other_nets("awg"))
-            if "dom_filter" in body:
-                settings_patch["dom_filter"] = check_flag(body["dom_filter"])
-            if "fallback_dns" in body:
-                settings_patch["fallback_dns"] = check_fallback_dns(body["fallback_dns"])
-            if "fallback_dns_on" in body:
-                settings_patch["fallback_dns_on"] = check_flag(body["fallback_dns_on"])
-            if "fallback_dns" in body or "fallback_dns_on" in body:
-                fb = settings_patch.get("fallback_dns", cur["settings"].get("fallback_dns") or [])
-                if settings_patch.get("fallback_dns_on", cur["settings"].get("fallback_dns_on")) and not fb:
-                    raise UserError(Msg("srv.fallback_dns_empty"))
-                if any(map(dnsaddr.is_h3, fb)) and not dohttp.h3_supported():
-                    raise UserError(Msg("err.h3_unsupported"))      # OpenSSL панели без QUIC (А1)
-                me = self._dns_all(sc)              # адреса DNS на сервере всех протоколов (этап 2.3, часть 1в)
-                hit = next((dnsaddr.host(e) for e in fb if dnsaddr.host(e) in me), None)
-                if hit:
-                    raise UserError(Msg("srv.fallback_dns_self", value=hit))    # спрашивал бы сам себя
-                # новые имена (уже вписанные не проверяются: сохранение «Сервера» не ждёт поиска) — в сети панели:
-                # запасной работает только на пути «напрямую»
-                names = [n for n in dnsaddr.names(fb) if n not in dnsaddr.names(cur["settings"].get("fallback_dns"))]
-                got = self.e.dns_lookup(names) if names else {}
-                for n in names:
-                    if n not in got:
-                        raise UserError(Msg("err.dns_name", name=n))
             # браузер 1.25.0 сначала спрашивает (confirm: false), потом сохраняет (confirm: true); прежний — сохраняет
             # сразу. Спрашивает после проверки полей: ошибка в DNS — у поля, а не после «Да»
             if body.get("confirm") is False:
@@ -1160,9 +1117,6 @@ class ServerManager:
                     st["settings"].update(settings_patch)
                     if st["settings"].get("public_host") is None:
                         st["settings"].pop("public_host", None)
-                    for k in ("fallback_dns", "fallback_dns_on"):
-                        if not st["settings"].get(k):
-                            st["settings"].pop(k, None)
                     self._tidy(st, "awg")
                 old_st = self.e.store.snapshot()
                 self.e.store.mutate(apply)

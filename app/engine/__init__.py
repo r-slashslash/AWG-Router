@@ -637,10 +637,6 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.sni_state = {"state": "error", "error": msg_of(e)}
                 sniff = None        # правила по доменам не действуют, по адресам — как обычно
             try:
-                self._sync_dom_table(t, st)     # набор «фильтра по DNS» — раньше DNS на сервере, который в него пишет
-            except Exception:  # noqa: BLE001
-                log.exception("dns filter table")
-            try:
                 self._sync_dns(t, st)
             except Exception as e:  # noqa: BLE001
                 log.exception("dnsproxy")
@@ -715,12 +711,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.last_apply = time.time()
                 self._applied_ifaces = ifs
                 self._applied_closed = tuple(system.closed_ifaces(t))   # режим хоста: закрытые (выключенные) — не «стоят»
-                # набор «фильтра по DNS» — в своей таблице и с таблицей панели не пересоздаётся (Л8.09); если правила
-                # сбросили целиком (служба nftables, чужой скрипт), не стало и его — поставить заново, и DNS вернёт живые
-                try:
-                    self._sync_dom_table(t, st, force=not present)
-                except Exception:  # noqa: BLE001
-                    log.exception("dns filter table")
+                # таблица «фильтра по DNS» прежнего выпуска (до 1.27.0: в режиме хоста — на самом хосте) — прочь, раз на
+                # цель и только после своего набора: её цепочка ставила пакетам клиентов бит, который правила 1.26.0 снимали
+                self._drop_old_dom(t)
                 # и первый проход после запуска панели: правила могли сбросить, пока её не было (Т6). Только у поднятого
                 # сервера — иначе правило встало бы раньше, чем его поставит сам сервер, и задвоилось бы. «Поднят» — не
                 # «интерфейс есть»: PostUp awg-quick идёт последним, после маршрута на каждого клиента — при загрузке
@@ -833,8 +826,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                         log.exception("restart policy back")
                     system.gate_open(always=True)       # ворота порта контейнера приложения (О1) — не оставлять
                 t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
-                t.ns(["nft", "delete", "table", "ip", nftgen.DOM_TABLE], check=False)   # «фильтр по DNS» (1.26.0)
-                self._dom_key = None
+                t.ns(["nft", "delete", "table", "ip", nftgen.OLD_DOM_TABLE], check=False)   # «фильтр по DNS» до 1.27.0
                 t.ns(["nft", "delete", "table", "ip", nftgen.ACCT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
                 t.ns(["nft", "delete", "table", "ip6", "awgr6"], check=False)      # server.V6_TABLE

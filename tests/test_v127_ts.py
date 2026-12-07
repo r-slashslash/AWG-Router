@@ -513,8 +513,8 @@ class ClientNetsNeverOutTest(unittest.TestCase):
         from app import nftgen
         e = tr.eng()
         e._policies = mock.Mock(return_value=({"rules": [], "default": "direct", "domain": []}, {}))
-        for n in ("_cidrs", "labels_on", "dom_wide", "_up_list", "sticky_nums", "dom_filter_on", "strict", "limit_rates",
-                  "dns_redirect", "docker_block"):
+        for n in ("_cidrs", "labels_on", "_up_list", "sticky_nums", "strict", "limit_rates", "dns_redirect",
+                  "docker_block"):
             setattr(e, n, mock.Mock(return_value=None if n != "_up_list" else []))
         e.labels_on.return_value = False
         e._sniff_slots, e.sni_state = {}, None

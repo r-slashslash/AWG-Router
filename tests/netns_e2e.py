@@ -70,16 +70,15 @@ try:
         s=socket.socket(); s.settimeout(2); s.bind(("10.8.1.2",0)); s.connect((dst,53)); print(s.recv(100).decode())
 except OSError as e: print("FAIL", type(e).__name__)
 """
-# П31 полной проверки 1.25.0: DoH и запасной DNS «в интернете» (inet). DoH — 8.8.8.8 (имя dns.google, свой сертификат),
-# на имена из argv[3] отвечает через 7 с; запасной — обычный DNS 77.88.55.242 на том же порту. Печатает порт, в файл
-# argv[4] пишет, сколько рукопожатий TLS прошло (видно, что «замерзание» — после рукопожатия, а не на нём).
+# П31 полной проверки 1.25.0: DoH «в интернете» (inet) — 8.8.8.8 (имя dns.google, свой сертификат), на имена из argv[3]
+# отвечает через 7 с. Печатает порт, в файл argv[4] пишет, сколько рукопожатий TLS прошло (видно, что «замерзание» —
+# после рукопожатия, а не на нём).
 DOH_SERVER = r"""
 import os,sys,time
 sys.path.insert(0, os.getcwd())
-from tests.test_doh_http import H2Server, PlainServer
+from tests.test_doh_http import H2Server
 s = H2Server(sys.argv[1], sys.argv[2], "8.8.8.8")
 s.slow = {n: 7.0 for n in sys.argv[3].split(",") if n}
-PlainServer("77.88.55.242", s.port, "203.0.113.77")
 print(s.port, flush=True)
 while True:
     with open(sys.argv[4] + ".tmp", "w") as f:
@@ -87,7 +86,7 @@ while True:
     os.replace(sys.argv[4] + ".tmp", sys.argv[4])
     time.sleep(0.1)
 """
-# запросы к dnsproxy.py в amz по очереди: кто ответил (shared — DoH, fb — запасной, SF — SERVFAIL) и за сколько
+# запросы к dnsproxy.py в amz по очереди: кто ответил (shared — DoH, SF — SERVFAIL) и за сколько
 DNS_ASK = r"""
 import json,os,socket,struct,sys,time
 out = []
@@ -98,12 +97,19 @@ for name in sys.argv[2].split(","):
     t0 = time.monotonic(); s.sendto(q, ("10.8.1.1", int(sys.argv[1])))
     try:
         r = s.recv(4096)
-        who = "SF" if r[3] & 0xF == 2 else "shared" if socket.inet_aton("203.0.113.9") in r else \
-            "fb" if socket.inet_aton("203.0.113.77") in r else "rc%d" % (r[3] & 0xF)
+        who = "SF" if r[3] & 0xF == 2 else "shared" if socket.inet_aton("203.0.113.9") in r else "rc%d" % (r[3] & 0xF)
     except OSError:
         who = "TIMEOUT"
     out.append([who, round(time.monotonic() - t0, 3)])
 print(json.dumps(out))
+"""
+# dnsproxy.py (argv[1], настройки argv[2]) со счётчиками раз в 0,3 с, а не в STATS_EVERY (15 с): по ним видно, что решила
+# проверка пути — «Серверы DNS не отвечают напрямую» на «Сервере» (dns_view: direct_fail_at > direct_ok_at)
+RUN_PROXY = r"""
+import asyncio,runpy,sys
+g = runpy.run_path(sys.argv[1], run_name="dnsproxy_e2e")
+g["main"].__globals__["STATS_EVERY"] = 0.3
+asyncio.run(g["main"](sys.argv[2]))
 """
 # #65 (1.27.0): обычный DNS на addr:port — на всё адрес argv[3] (по нему видно, кто ответил); в файл argv[4] пишет,
 # сколько запросов пришло (видно, что мимо выхода не ушло ничего)
@@ -308,18 +314,16 @@ def web_without_handler():
                '  oifname "eth0" ip saddr 10.8.1.2 tcp dport { 80, 443 } counter\n'
                '  oifname "eth0" ip saddr 10.8.1.2 udp dport 443 counter\n }\n}\n')
     dg = {"rules": [], "default": "direct", "domain": [(["yt"], 1)]}
-    for dom in (False, True):
-        how = " (фильтр по DNS)" if dom else ""
-        panel_apply(dg, {"10.8.1.3": {"rules": [], "default": "direct"}}, sni_wait=True, dom_filter=dom)
-        res += [expect(f"без посредника{how}: TCP 80 клиента с правилом по доменам — отказ", "foreign", "FAIL OSError 113"),
-                expect(f"без посредника{how}: TCP 443 — отказ", "foreign", "FAIL OSError 113", port=443),
-                expect(f"без посредника{how}: QUIC (UDP 443) — не отвечает", "foreign", "FAIL", port=443, udp=True),
-                expect_dns(f"без посредника{how}: остальное (DNS) — как раньше, напрямую", "udp", "8.8.8.8",
-                           "DNS-INET from 172.20.0.2"),
-                expect(f"без посредника{how}: клиент без правил по доменам — TCP 80 напрямую", "foreign", "DIRECT",
-                       src="10.8.1.3"),
-                expect(f"без посредника{how}: клиент без правил по доменам — TCP 443 напрямую", "foreign", "DIRECT",
-                       src="10.8.1.3", port=443)]
+    panel_apply(dg, {"10.8.1.3": {"rules": [], "default": "direct"}}, sni_wait=True)
+    res += [expect("без посредника: TCP 80 клиента с правилом по доменам — отказ", "foreign", "FAIL OSError 113"),
+            expect("без посредника: TCP 443 — отказ", "foreign", "FAIL OSError 113", port=443),
+            expect("без посредника: QUIC (UDP 443) — не отвечает", "foreign", "FAIL", port=443, udp=True),
+            expect_dns("без посредника: остальное (DNS) — как раньше, напрямую", "udp", "8.8.8.8",
+                       "DNS-INET from 172.20.0.2"),
+            expect("без посредника: клиент без правил по доменам — TCP 80 напрямую", "foreign", "DIRECT",
+                   src="10.8.1.3"),
+            expect("без посредника: клиент без правил по доменам — TCP 443 напрямую", "foreign", "DIRECT",
+                   src="10.8.1.3", port=443)]
     p = sh("amz", "nft", "-j", "list", "table", "ip", "z2")
     pk = [r["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
           for r in (x.get("rule", {}).get("expr") or []) if "counter" in r]
@@ -400,16 +404,18 @@ def panel_dual_stack():
         srv.server_close()
 
 
-def dns_fallback():
-    """П31 полной проверки 1.25.0: запасной DNS «Напрямую» на настоящих сокетах и сроках, блокировки — правилами nftables
-    «в интернете» (inet): dnsproxy.py в amz, DoH 8.8.8.8 и запасной 77.88.55.242 в inet. Одно медленное имя — следующие
-    имена у DoH (не у запасного); настоящая блокировка (SYN, RST после ClientHello, ClientHello, «замерзание» после
-    рукопожатия) — первое имя у запасного за один срок ответа, следующие сразу. P31_DNSPROXY — dnsproxy.py другого кода
-    (сравнить до и после); печатает время каждого имени."""
+def dns_path_check():
+    """П31 полной проверки 1.25.0 без запасного DNS (убран в 1.27.0, этап 2.3, часть 2): проверка пути «напрямую» на
+    настоящих сокетах и сроках, блокировки — правилами nftables «в интернете» (inet): dnsproxy.py в amz, DoH 8.8.8.8 в
+    inet. Одно медленное имя — само без ответа, следующие у DoH сразу, «Серверы DNS не отвечают напрямую» нет; настоящая
+    блокировка (SYN, RST после ClientHello, ClientHello, «замерзание» после рукопожатия) — каждое имя ждёт не дольше
+    одного срока ответа и получает SERVFAIL, проверка пути одна и решает «не отвечают». P31_DNSPROXY — dnsproxy.py
+    другого кода (сравнить до и после); печатает время каждого имени."""
     from tests.test_doh_http import cert
     d = tempfile.mkdtemp()
     crt, key = cert(d, "dns.google")
     conns = os.path.join(d, "conns")
+    stats = os.path.join(d, "stats.json")
     srv = subprocess.Popen(["nsenter", "--net=/var/run/netns/inet", "--", sys.executable, "-c", DOH_SERVER, crt, key,
                             "slow.example.", conns], stdout=subprocess.PIPE, text=True)
     port = int(srv.stdout.readline())
@@ -418,23 +424,36 @@ def dns_fallback():
         time.sleep(0.3)
         with open(conns) as f:
             return int(f.read() or 0)
-    proxy_py = os.environ.get("P31_DNSPROXY") or os.path.join(os.path.dirname(__file__), "..", "app", "dnsproxy.py")
+    proxy_py = os.path.abspath(os.environ.get("P31_DNSPROXY") or
+                               os.path.join(os.path.dirname(__file__), "..", "app", "dnsproxy.py"))
     results = []
 
     def start():
         conf = os.path.join(d, "dns.json")
         with open(conf, "w") as f:
             json.dump({"listen": "10.8.1.1", "port": 5300, "clients": "10.8.1.0/24", "upstreams": ["8.8.8.8"],
-                       "encrypt": "doh", "direct_fallback": ["77.88.55.242"], "default": {"mark": 0, "tcp": False},
+                       "encrypt": "doh", "default": {"mark": 0, "tcp": False}, "stats": stats,
                        "routes": {}, "ca_file": crt, "upstream_port": port}, f)
-        p = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", sys.executable, "-I", proxy_py, conf],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        if os.path.exists(stats):
+            os.unlink(stats)
+        p = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", sys.executable, "-I", "-c", RUN_PROXY,
+                              proxy_py, conf], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         for _ in range(50):
             if sh("amz", sys.executable, "-c", "import socket; socket.create_connection(('10.8.1.1', 5300), 0.3)"
                   ).returncode == 0:
                 break
             time.sleep(0.1)
         return p
+
+    def path():
+        """→ (проверок пути, прошло, «не отвечают»): счётчики dnsproxy.py, записанные после конца проверки."""
+        time.sleep(0.8)
+        try:
+            with open(stats) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            return None, None, None
+        return st.get("checks", 0), st.get("checks_ok", 0), st.get("direct_fail_at", 0) > st.get("direct_ok_at", 0)
 
     def ask(*names):
         return json.loads(sh("amz", sys.executable, "-c", DNS_ASK, "5300", ",".join(names), timeout=180).stdout)
@@ -454,12 +473,16 @@ def dns_fallback():
         got = ask("a.example") + ask("slow.example")
         time.sleep(0.5)                                     # проверка пути контрольным запросом — доли секунды
         got += ask("n1.example", "n2.example", "n3.example")
+        checks, ok, down = path()
     finally:
         p.terminate()
         p.wait(10)
     show("медленное имя: a, slow, затем три имени", got)
-    results += [check("П31: одно медленное имя — само у запасного", got[1][0] == "fb"),
-                check("П31: следующие имена — у DoH, а не у запасного", [w for w, _ in got[2:]] == ["shared"] * 3)]
+    print(f"    {'':44} проверок пути: {checks}, прошло: {ok}, «не отвечают»: {down}")
+    results += [check("П31: одно медленное имя — само без ответа", got[1][0] == "SF"),
+                check("П31: следующие имена — у DoH сразу", all(w == "shared" and t < 0.5 for w, t in got[2:])),
+                check("П31: медленное имя — одна проверка пути, прошла, «не отвечают» нет",
+                      (checks, ok, down) == (1, 1, False))]
 
     # настоящая блокировка в пути
     for label, rule in (("SYN отбрасывается", "tcp flags & (syn|ack) == syn drop"),
@@ -476,21 +499,22 @@ def dns_fallback():
         p = start()
         was = handshakes()
         try:
-            got = ask(("x" * 50 + ".") * 4 + "first.example", "n1.example", "n2.example", "n3.example")
+            got = ask(("x" * 50 + ".") * 4 + "first.example", "n1.example")
+            checks, ok, down = path()
         finally:
             p.terminate()
             p.wait(10)
         hs_done = handshakes() - was
         show(label, got)
-        print(f"    {'':44} рукопожатий TLS у DoH: {hs_done}")
+        print(f"    {'':44} рукопожатий TLS у DoH: {hs_done}; проверок пути: {checks}, прошло: {ok}, «не отвечают»: {down}")
         if label.startswith("замерзание"):
             results += [check("П31, замерзание: рукопожатие проходит, ответа нет", hs_done >= 1)]
         elif label.startswith(("SYN", "ClientHello")):
             results += [check(f"П31, {label}: рукопожатие не проходит", hs_done == 0)]
-        results += [check(f"П31, {label}: первое имя — у запасного за один срок ответа",
-                          got[0][0] == "fb" and got[0][1] < 11),
-                    check(f"П31, {label}: следующие — сразу у запасного",
-                          all(w == "fb" and t < 0.5 for w, t in got[1:]))]
+        results += [check(f"П31, {label}: каждое имя — SERVFAIL не дольше одного срока ответа",
+                          all(w == "SF" and t < 11 for w, t in got)),
+                    check(f"П31, {label}: одна проверка пути — «Серверы DNS не отвечают напрямую»",
+                          (checks, ok, down) == (1, 0, True))]
     block("")
     srv.kill()
     srv.wait()
@@ -576,7 +600,7 @@ def main():
     if sys.argv[1:] == ["dns"]:                             # только DNS: П31 (до и после: P31_DNSPROXY) и #65
         procs = setup()
         try:
-            results = dns_fallback() + dns_block()
+            results = dns_path_check() + dns_block()
         finally:
             for p in procs:
                 p.kill()
@@ -673,7 +697,7 @@ def main():
                     expect("DNS на сервере выключен: UDP 853 — как раньше", "foreign", "DIRECT", port=853, udp=True)]
         results += web_without_handler()
         results += docker_ports()
-        results += dns_fallback()
+        results += dns_path_check()
         results += dns_block()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет
         panel_apply(g, {})

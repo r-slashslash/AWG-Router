@@ -132,12 +132,6 @@ function viewServer() {
         </div>
         <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
           `<option value="${m}" ${(SRV.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
-        ${fallbackDnsField()}
-        <div class="field">
-          <label class="check"><input type="checkbox" id="s-domf" ${SRV.dom_filter ? "checked" : ""}><span>${esc(t("srv.dom_filter"))}</span></label>
-          <span class="hint">${esc(t("srv.dom_filter_hint"))}</span>
-          ${SRV.dom_filter && !SRV.panel_dns ? `<div class="small warn-text">${esc(t("srv.dom_filter_needs_dns"))}</div>` : ""}
-        </div>
         <div class="field">
           <details class="small"><summary>${esc(t("srv.panel_dns_more"))}</summary>${["srv.panel_dns_why", "srv.panel_dns_cascade", "srv.panel_dns_best"].map((k) => `<p class="small">${esc(t(k))}</p>`).join("")}</details>
         </div>
@@ -446,10 +440,8 @@ function srvFieldsDirty() {
   if (!SRV) return false;
   const pdns = $("#s-pdns");
   return (pdns && pdns.checked !== !!SRV.panel_dns) ||
-    ($("#s-domf") && $("#s-domf").checked !== !!SRV.dom_filter) ||
     ($("#s-dock") && $("#s-dock").checked !== !!SRV.docker_visible) ||
-    ($("#s-fb") && $("#s-fb").checked !== !!SRV.fallback_dns_on) ||
-    ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-fb-in", "#s-mtu", "#s-ka", "#s-port", "#s-addr"].some((sel) => {
+    ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr"].some((sel) => {
       const el = $(sel); return el && el.dataset.orig !== undefined && el.value !== el.dataset.orig;
     });
 }
@@ -507,13 +499,11 @@ bind.server = () => {
     $("#s-bar-warn").innerHTML = srvBarWarn().map((x) => `<div>${esc(x)}</div>`).join("");
     srvFieldWarns();
   };
-  ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-fb-in", "#s-mtu", "#s-ka", "#s-port", "#s-addr"].forEach((sel) => {
+  ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr"].forEach((sel) => {
     const el = $(sel); if (!el) return;
     el.dataset.orig = el.value; el.oninput = showBar; el.onchange = showBar;
   });
-  ["#s-pdns", "#s-domf", "#s-dock"].forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });
-  const fb = $("#s-fb");
-  if (fb) fb.onchange = () => { $("#s-fb-in").disabled = !fb.checked; if (fb.checked) $("#s-fb-in").focus(); showBar(); };
+  ["#s-pdns", "#s-dock"].forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });
 
   const syncTpl = () => {
     const sel = $("#s-cps"); if (!sel) return;
@@ -565,7 +555,7 @@ bind.server = () => {
     // Адреса (1.25.0): сначала сервер говорит, что переедет и где стоят убранные адреса (confirm: false) — это
     // встаёт в полосу, и второе «Сохранить» сохраняет
     // только изменённое здесь (Л4.06): сохранение из давно открытой вкладки слало все поля и молча возвращало то, что
-    // поменяли на другом устройстве (DNS на сервере, запасной DNS, адреса, порт). Связанные поля — вместе
+    // поменяли на другом устройстве (DNS на сервере, адреса, порт). Связанные поля — вместе
     const typed = (sel) => { const el = $(sel); return !!el && el.dataset.orig !== undefined && el.value !== el.dataset.orig; };
     const flip = (sel, was) => { const el = $(sel); return !!el && el.checked !== !!was; };
     const body = { confirm: !!srvAddrAsk };
@@ -574,10 +564,7 @@ bind.server = () => {
     // DNS в конфигах клиентов зависит от «DNS на сервере» (адрес сервера и первый из серверов DNS)
     if (typed("#s-dns") || typed("#s-pdns-enc") || flip("#s-pdns", SRV.panel_dns))
       Object.assign(body, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
-    if (flip("#s-domf", SRV.dom_filter)) body.dom_filter = $("#s-domf").checked;
     if (flip("#s-dock", SRV.docker_visible)) body.docker_visible = $("#s-dock").checked;
-    if (typed("#s-fb-in") || flip("#s-fb", SRV.fallback_dns_on))
-      Object.assign(body, { fallback_dns_on: $("#s-fb").checked, fallback_dns: $("#s-fb-in").value });
     if (typed("#s-mtu")) body.client_mtu = +$("#s-mtu").value;
     if (typed("#s-ka")) body.client_keepalive = $("#s-ka").value.trim();
     if (Object.keys(changed).length) body.params = changed;
@@ -609,18 +596,6 @@ bind.server = () => {
   };
 };
 
-/** запасной DNS для «Напрямую» (1.25.0): галочка и до двух адресов (IPv4, https://…, tls://…); строка — когда он
-    сейчас отвечает вместо серверов DNS или тоже не отвечает (panel_dns_state.fallback) */
-function fallbackDnsField() {
-  const on = !!SRV.fallback_dns_on, d = SRV.panel_dns ? SRV.panel_dns_state || {} : {};
-  const st = on && d.fallback === "down" ? t("srv.pdns_fb_down") : on && d.fallback === "used" ? t("srv.pdns_fb_used") : "";
-  return `<div class="field">
-          <label class="check"><input type="checkbox" id="s-fb" ${on ? "checked" : ""}><span>${esc(t("srv.pdns_fb"))}</span></label>
-          <input type="text" id="s-fb-in" data-field="fallback_dns" dir="ltr" autocomplete="off" spellcheck="false" value="${esc((SRV.fallback_dns || []).join(", "))}" ${on ? "" : "disabled"}>
-          <span class="hint">${esc(t("srv.pdns_fb_hint"))}</span>
-          ${st ? `<div class="small warn-text">${esc(st)}</div>` : ""}
-        </div>`;
-}
 // состояние DNS панели под переключателем (вкладка «Сервер»)
 function panelDnsStatus() {
   const d = SRV.panel_dns_state;

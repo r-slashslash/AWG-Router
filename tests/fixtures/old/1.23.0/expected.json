@@ -202,7 +202,6 @@
     "client_keepalive": "25",
     "client_mtu": 1380,
     "client_to_client": true,
-    "dom_filter": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -267,7 +266,8 @@
     "rule_names",
     "client_bot",
     "bot_switch",
-    "wg_settings"
+    "wg_settings",
+    "dns_gone"
    ],
    "upstreams": [
     {
@@ -516,7 +516,6 @@
     "client_keepalive": "25",
     "client_mtu": 1380,
     "client_to_client": true,
-    "dom_filter": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -581,7 +580,8 @@
     "rule_names",
     "client_bot",
     "bot_switch",
-    "wg_settings"
+    "wg_settings",
+    "dns_gone"
    ],
    "upstreams": [
     {
@@ -1117,7 +1117,6 @@
    "client_host": "198.51.100.21",
    "client_keepalive": "25",
    "client_mtu": 1380,
-   "dom_filter": true,
    "extra_hosts": [
     "198.51.100.20"
    ],
@@ -1189,7 +1188,8 @@
    "rule_names",
    "client_bot",
    "bot_switch",
-   "wg_settings"
+   "wg_settings",
+   "dns_gone"
   ],
   "upstreams": [
    {

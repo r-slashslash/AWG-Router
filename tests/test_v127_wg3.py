@@ -118,7 +118,7 @@ class TwoInterfacesRulesTest(unittest.TestCase):
                      docker={"nets": ["172.17.0.0/16"], "dns": []})
         n_single = len(re.findall(r'(?:iif|oif)name (?:!= )?"awg0"', single))
         n_two = len(re.findall(r'(?:iif|oif)name (?:!= )?\{ "awg0", "awgw0" \}', self.t))
-        self.assertGreater(n_single, 20)
+        self.assertGreaterEqual(n_single, 20)          # 21 до 1.27.0: страховка бита «фильтра по DNS» в c_forward убрана
         # каждая строка одного интерфейса — набором из двух (кроме redirect посредника: у второго — своя строка)
         self.assertEqual(n_two, n_single - 1)
         self.assertNotRegex(self.t.replace(SET, ""), r'iifname != "awg0"')
@@ -163,7 +163,6 @@ class TwoInterfacesRulesTest(unittest.TestCase):
         t = gen(TWO, sniff_port=10443, dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"}, c2c={"awg0": False, W: False},
                 closed_ifaces=())
         for text in (t, gen(["awg0"], closed_ifaces=[W], c2c=False), nftgen.acct_ruleset(TWO),
-                     nftgen.dom_ruleset(TWO, {"awg0": "dom4", W: "dom4_wg"}),
                      nftgen.racct_ruleset(TWO, [1, 63]), es.v6_ruleset(TWO), es.closed_ruleset(TWO)):
             with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
                 f.write(text)
@@ -237,9 +236,6 @@ class AcctTwoTest(unittest.TestCase):
         self.assertIn(f"c_racct iifname {SET} oifname != {SET} jump r_up", r)
         self.assertIn(f"c_racct oifname {SET} iifname != {SET} jump r_down", r)
         self.assertNotEqual(nftgen.racct_marker(TWO), nftgen.racct_marker("awg0"))
-
-    def test_dns_filter_table(self):
-        self.assertIn(f"iifname != {SET} return", nftgen.dom_ruleset(TWO))
 
 
 # =============================================================================================== цель на хосте (system)
@@ -625,8 +621,8 @@ class BuildRulesetHostTest(unittest.TestCase):
     def setUp(self):
         self.e = tr.eng()
         self.e._policies = mock.Mock(return_value=({"rules": [], "default": "direct", "domain": []}, {}))
-        for n in ("_cidrs", "labels_on", "dom_wide", "_up_list", "sticky_nums", "dom_filter_on", "strict", "limit_rates",
-                  "dns_redirect", "docker_block"):
+        for n in ("_cidrs", "labels_on", "_up_list", "sticky_nums", "strict", "limit_rates", "dns_redirect",
+                  "docker_block"):
             setattr(self.e, n, mock.Mock(return_value=None if n != "_up_list" else []))
         self.e.labels_on.return_value = False
         self.e._sniff_slots = {}

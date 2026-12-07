@@ -202,7 +202,8 @@
    "rule_names",
    "client_bot",
    "bot_switch",
-   "wg_settings"
+   "wg_settings",
+   "dns_gone"
   ],
   "upstreams": [
    {

@@ -76,12 +76,10 @@ def host(awg_off=False, wg_net="10.8.2.0/24", live=("awg0", "awgw0"), awg_conf=A
 def eng():
     e = tr.eng()
     e._input_rule = mock.Mock()
-    e.dom_filter = mock.Mock(return_value=False)
     e.dns_routes = mock.Mock(return_value=({"mark": 0, "tcp": False},
                                            {"10.8.1.5": {"mark": 7, "tcp": False}, "10.8.2.5": {"mark": 9, "tcp": False}}))
-    e.dns_domains = mock.Mock(return_value={"lists": {}, "policies": {}, "set": None,
+    e.dns_domains = mock.Mock(return_value={"lists": {}, "policies": {},
                                             "clients": {"10.8.1.5": "p_c1", "10.8.2.5": "p_c2"}})
-    e.dns_fallback = mock.Mock(return_value=[])
     return e
 
 
@@ -199,10 +197,8 @@ class DnsProgramsTest(LiveData):
         self.assertEqual(list(w["routes"]), ["10.8.2.5"])
         self.assertEqual(list(a["dom"]["clients"]), ["10.8.1.5"])
         self.assertEqual(list(w["dom"]["clients"]), ["10.8.2.5"])
-        # свои файлы: счётчики, адреса набора, настройки
+        # свои файлы: счётчики, настройки
         self.assertNotEqual(a["stats"], w["stats"])
-        self.assertNotEqual(a["set_file"], w["set_file"])
-        self.assertEqual(a["set_file"], dns_mod.DNS_SET_FILE)          # первая — с прежним именем (обновление)
         self.assertEqual(self.e.dns_addr("awg"), "10.8.1.1")
         self.assertEqual(self.e.dns_addr("wg"), "10.8.2.1")
         self.assertEqual(sorted(self.e.dns_listen()), ["10.8.1.1", "10.8.2.1"])
@@ -244,18 +240,13 @@ class DnsProgramsTest(LiveData):
         self.assertIsNot(self.e.dns_procs["wg"].proc, wg)
         awg.send_signal.assert_not_called()
 
-    def test_off_stops_all_and_removes_set_files(self):
+    def test_off_stops_all(self):
         self.sync(host())
-        for n in ("awg", "wg"):
-            with open(dns_mod.inst_path(dns_mod.DNS_SET_FILE, n), "w") as f:
-                f.write("{}")
         progs = [d.proc for d in self.e.dns_procs.values()]
         self.e._sync_dns(host(), tr.st(panel_dns=False))
         self.assertEqual(self.e.dns_procs, {})
         for p in progs:
             p.terminate.assert_called()
-        for n in ("awg", "wg"):
-            self.assertFalse(os.path.exists(dns_mod.inst_path(dns_mod.DNS_SET_FILE, n)))
 
     def test_container_one_program_as_before(self):
         e = self.e
@@ -269,25 +260,6 @@ class DnsProgramsTest(LiveData):
         self.assertNotIn("self", c)
         self.assertEqual(sorted(c["routes"]), ["10.8.1.5", "10.8.2.5"])     # все клиенты — одна программа на всех
         self.assertEqual(e.dns_addr("wg"), tr.LAY["router"])
-
-    def test_dns_filter_set_per_protocol(self):
-        """«Фильтр по DNS» (до его удаления в части 2): у каждой программы свой набор — запись одной не укорачивает срок
-        адреса, который записала другая (одна программа пишет «add 1 с → delete → add» со своим сроком)."""
-        self.e.dns_domains.return_value = {"lists": {}, "policies": {"p": [[["d"], None]]}, "clients": {},
-                                           "set": [nftgen.DOM_TABLE, nftgen.DOM_SET]}
-        self.sync(host())
-        self.assertEqual(self.cfg("awg")["dom"]["set"], [nftgen.DOM_TABLE, "dom4"])
-        self.assertEqual(self.cfg("wg")["dom"]["set"], [nftgen.DOM_TABLE, "dom4_wg"])
-        self.assertEqual(eng().dom_sets(host()), {"awg0": "dom4", W: "dom4_wg"})
-        self.assertEqual(eng().dom_sets(host(awg_off=True)), {W: "dom4_wg"})
-
-    def test_filter_needs_every_program(self):
-        e = self.e
-        e.dom_filter = mock.Mock(return_value=True)
-        e.dns_states.update({"awg": {"state": "on"}, "wg": {"state": "on"}})
-        self.assertTrue(e.dom_filter_on({}))
-        e.dns_states["wg"] = {"state": "error"}
-        self.assertFalse(e.dom_filter_on({}))
 
     def test_view_sums_and_any_down(self):
         e = self.e
@@ -334,19 +306,11 @@ class RulesTest(LiveData):
         self.assertIn('iifname "awgw0" meta mark 0xd000 meta l4proto tcp redirect to :10443', t)
         self.assertNotIn("dnat to 10.8.1.1:10443", t)
 
-    def test_dom_ruleset_sets_per_interface(self):
-        t = nftgen.dom_ruleset(["awg0", W], {"awg0": "dom4", W: "dom4_wg"})
-        self.assertIn('iifname "awg0" ip daddr @dom4 meta mark set', t)
-        self.assertIn('iifname "awgw0" ip daddr @dom4_wg meta mark set', t)
-        self.assertIn("set dom4_wg {", t)
-        self.assertEqual(nftgen.dom_ruleset("awg0", {"awg0": "dom4"}), nftgen.dom_ruleset("awg0"))
-
     @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "nft -c as root")
     def test_kernel_accepts(self):
         gp = {"rules": [], "default": "direct", "domain": [[["d"], "direct"]]}
         for text in (nftgen.generate(["awg0", W], {}, [], gp, {}, 10443, slots={},
-                                     dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"}),
-                     nftgen.dom_ruleset(["awg0", W], {"awg0": "dom4", W: "dom4_wg"})):
+                                     dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"}),):
             with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
                 f.write(text)
             self.addCleanup(os.unlink, f.name)
@@ -356,8 +320,7 @@ class RulesTest(LiveData):
     def test_engine_passes_per_interface(self):
         e = eng()
         e._policies = mock.Mock(return_value=(GP, {}))
-        for n in ("_cidrs", "labels_on", "dom_wide", "_up_list", "sticky_nums", "dom_filter_on", "strict", "limit_rates",
-                  "docker_block"):
+        for n in ("_cidrs", "labels_on", "_up_list", "sticky_nums", "strict", "limit_rates", "docker_block"):
             setattr(e, n, mock.Mock(return_value=None if n != "_up_list" else []))
         e.labels_on.return_value = False
         e._sniff_slots, e.sni_state = {}, None
@@ -485,7 +448,7 @@ class DnsproxyTest(unittest.TestCase):
     def proxy(self, d, cfg=None):
         base = {"listen": "10.8.2.1", "port": 53, "clients": "10.8.2.0/24", "upstreams": ["10.8.1.1", "1.1.1.1"],
                 "default": {"mark": 0, "tcp": False}, "routes": {}, "stats": os.path.join(d, "s.json"),
-                "dom": {"lists": {}, "policies": {}, "clients": {}, "set": None}}
+                "dom": {"lists": {}, "policies": {}, "clients": {}}}
         p = os.path.join(d, "dns.json")
         with open(p, "w") as f:
             json.dump({**base, **(cfg or {})}, f)
@@ -526,7 +489,7 @@ class DnsproxyTest(unittest.TestCase):
             json.dump({"listen": "10.255.254.53", "port": port, "clients": "10.255.254.0/24", "upstreams": ["127.0.0.1"],
                        "upstream_port": 9, "default": {"mark": 0, "tcp": False}, "routes": {},
                        "stats": os.path.join(d, "s.json"),
-                       "dom": {"lists": {}, "policies": {}, "clients": {}, "set": None}}, f)
+                       "dom": {"lists": {}, "policies": {}, "clients": {}}}, f)
         proc = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "app", "dnsproxy.py"), conf],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.addCleanup(lambda: proc.stdout.close())
@@ -584,18 +547,6 @@ class ConfigDnsTest(unittest.TestCase):
         with self.assertRaises(HTTPError):
             checks.rules(st, [rule], "10.8.2.1")                # одна строка — как раньше
 
-    def test_fallback_refuses_every_address(self):
-        """Запасной DNS для «Напрямую» (убирается в части 2) — не адрес DNS на сервере ни одного протокола."""
-        from app import panel
-        from app.users import UserError
-        panel.engine.reconcile()                                          # демо-сервер (DRY_RUN)
-        self.addCleanup(panel.store.mutate,
-                        lambda s: [s["settings"].pop(k, None) for k in ("fallback_dns", "fallback_dns_on")])
-        with mock.patch.object(panel.engine, "dns_listen", return_value=["10.8.1.1", "10.8.2.1"]):
-            with self.assertRaises(UserError) as cm:
-                panel.engine.srv.update_server({"fallback_dns_on": True, "fallback_dns": "10.8.2.1"})
-        self.assertEqual(cm.exception.msg.key, "srv.fallback_dns_self")
-
 
 # ====================================================================== правила «до панели» вместо набора панели
 class HoldRulesInPlaceTest(unittest.TestCase):
@@ -612,8 +563,7 @@ class HoldRulesInPlaceTest(unittest.TestCase):
         self.assertNotIn(nftgen.HOLD_MARK, nftgen.generate(["awg0", W], {}, [], gp, {}, None))
         e = eng()
         e._policies = mock.Mock(return_value=(gp, {}))
-        for n in ("_cidrs", "labels_on", "dom_wide", "_up_list", "sticky_nums", "dom_filter_on", "strict", "limit_rates",
-                  "docker_block"):
+        for n in ("_cidrs", "labels_on", "_up_list", "sticky_nums", "strict", "limit_rates", "docker_block"):
             setattr(e, n, mock.Mock(return_value=None if n != "_up_list" else []))
         e.labels_on.return_value = False
         e._sniff_slots, e.sni_state = {}, None

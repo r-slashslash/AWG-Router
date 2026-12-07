@@ -171,31 +171,8 @@ class AllowedIpsPiecesTest(unittest.TestCase):
             self.clean(", ".join(["10.8.1.2/32", *eights[:128]]), ", ".join(["10.8.1.3/32", *eights[128:]]))
 
 
-# ------------------------------------------------- Т2: таблица «фильтра по DNS» после сброса правил
-class DomTableAfterFlushTest(unittest.TestCase):
-    """Правила на сервере сбросили целиком (служба nftables, `nft flush ruleset`): проход ставит заново таблицу панели — и
-    в том же проходе таблицу «фильтра по DNS» (awgr_dom, force). Иначе ключ цели тот же, и набор не ставился до
-    перезапуска панели: сайты из правил по доменам шли по «По умолчанию», с «Напрямую» — мимо выхода. Ловит мутацию
-    A30 проверки Т."""
-
-    def setUp(self):
-        from tests import test_v126_l
-        self.t = test_v126_l.DomTableEngineTest("test_once_per_target_and_again_after_a_reset")
-        self.t.setUp()
-        self.addCleanup(self.t.doCleanups)
-
-    def test_same_pass_after_a_flush(self):
-        t = self.t
-        t.st()
-        with mock.patch.object(t.e, "_sync_dns"):
-            t.o.reconcile(t.t)
-            first = len(t.applied())
-            self.assertGreaterEqual(first, 1)
-            t.o.table["present"] = False                    # таблицы панели не стало — сбросили всё
-            t.set_present = False
-            t.o.reconcile(t.t)
-        self.assertEqual(len(t.applied()), first + 1)
-
+# ------------------------------------------------- Т2: таблица «фильтра по DNS» после сброса правил — фильтр убран в
+# 1.27.0 (этап 2.3, часть 2), тест ушёл вместе с ним
 
 
 # ------------------------------------------------- Т7, О1, Т4, Т14: контейнер приложения AmneziaVPN

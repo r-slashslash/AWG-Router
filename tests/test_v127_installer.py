@@ -168,7 +168,7 @@ class DismantleTest(unittest.TestCase):
         j, s, done = self.run_it()
         hold = self.idx(j.log, lambda x: x[0] == "ns" and x[1].startswith("nft -f") and "leave-hold.nft" in x[1])
         hold6 = self.idx(j.log, lambda x: x[0] == "ns" and x[1].startswith("nft -f") and "leave-hold6.nft" in x[1])
-        dom = self.idx(j.log, lambda x: x == ("ns", f"nft delete table ip {nftgen.DOM_TABLE}"))
+        dom = self.idx(j.log, lambda x: x == ("ns", f"nft delete table ip {nftgen.OLD_DOM_TABLE}"))
         self.assertLess(hold, dom)
         self.assertLess(hold6, dom)
         self.assertNotIn(("ns", f"nft delete table ip {config.NFT_TABLE}"), j.log)

@@ -365,7 +365,9 @@ def _clean_backup_state(new: dict) -> dict:
     if s.get("client_dns") is not None:
         # IPv6 DNS из копий до 1.6.0 не берём: в туннеле только IPv4
         out["client_dns"] = at("settings.client_dns", lambda: users.check_client_dns(s["client_dns"], old_v6=True))
-    for k in ("panel_dns", "dom_filter", "docker_visible"):
+    # «фильтр по DNS» (dom_filter) и запасной DNS для «Напрямую» (fallback_dns, fallback_dns_on) копий до 1.27.0 не берутся:
+    # их больше нет (решение владельца 2026-12-05)
+    for k in ("panel_dns", "docker_visible"):
         if (v := soft(lambda: users.check_flag(s.get(k)), None)) is not None:
             out[k] = v
     # «Клиенты видят друг друга» (1.27.0, проверка Ф, Ф1-04): копия до 1.27.0 этого поля не знает — там видели
@@ -384,11 +386,6 @@ def _clean_backup_state(new: dict) -> dict:
         out["panel_dns_enc"] = v
     if out.get("panel_dns") and "panel_dns_enc" not in out:
         out["panel_dns_enc"] = Store.missing_dns_enc(new)     # как при запуске (Store._upgrade): по выпуску копии
-    # запасной DNS для «Напрямую» (1.25.0): неверный — без него (как без галочки), копии всегда прощали DNS
-    if fb := soft(lambda: users.check_fallback_dns(s.get("fallback_dns")), None):
-        out["fallback_dns"] = fb
-        if soft(lambda: users.check_flag(s.get("fallback_dns_on")), None):
-            out["fallback_dns_on"] = True
     if s.get("client_mtu") not in (None, ""):
         out["client_mtu"] = at("settings.client_mtu", lambda: users.check_mtu(s["client_mtu"]))
     if s.get("client_keepalive") not in (None, "") and \
@@ -404,6 +401,7 @@ def _clean_backup_state(new: dict) -> dict:
     Store.client_bot_once(st, new)            # копия до 1.22.0: бот только для уведомлений — без приглашений
     Store.bot_switch_once(st, new)            # копия до 1.23.0: бот без уведомлений, но с управлением — включён
     Store.wg_settings_once(st, new)           # копия до 1.27.0: WireGuard — копия настроек AmneziaWG из копии (С16)
+    Store.dns_gone_once(st, new)              # копия до 1.27.0: «фильтра по DNS» и запасного DNS больше нет (отметка)
     return st
 
 

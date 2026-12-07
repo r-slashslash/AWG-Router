@@ -172,9 +172,9 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
   public address or what an outgoing address is seen as counts as present (1:1 NAT, AWS).
 - An exit connecting from an address carries its mark: `FwMark` in the AmneziaWG config (`awgconf.with_fwmark`),
   `mark` in hev-socks5-tunnel, `SO_MARK` in the SOCKS5 health check.
-- DNS on the server asks with the address's mark too; its fallback DNS for Direct (`direct_fallback`, when the DNS
-  servers don't answer) covers every Direct path — mark 0 and the address marks (`addr_marks`) — each with its own
-  state (`dnsproxy.DirectPath`), always from the same address.
+- DNS on the server asks with the address's mark too; the check of a Direct path (whether the DNS servers answer from
+  there) covers every Direct path — mark 0 and the address marks (`addr_marks`) — each with its own state
+  (`dnsproxy.DirectPath`), always from the same address.
 - The panel's own connections (updates, lists, lego through `srcnet.ConnectProxy`, `install.sh` via `AWGR_FROM`) go
   from `settings.own_src` while it works, else from the system address (`Engine.own_src`).
 - A manual change of an exit choice (`api.routing.mutate_paths`) compares every client's path before and after
@@ -211,27 +211,26 @@ prerouting, `dstnat`) that redirects UDP and TCP port 53 from the clients' inter
 port 853, 1.26.0), so a phone with "Private DNS: automatic" falls back to plain DNS. Both are in the rules before the
 panel too, so while the panel restarts names don't resolve rather than go another way. DoH (port 443) can't be told
 from other HTTPS and goes the client's way.
-DNS on the server (`dnsproxy.py`) resolves names from domain rules through the rule's exit. With the DNS
-filter setting, only addresses that it returned for those names (the `dom4` set with timeouts, written by one nft
-transaction per batch that also renews the timeout of an address already there, kept over a restart in
-`data/dns-set.json`) are redirected to the handler. The set lives in its own small table `awgr_dom` (1.26.0), which a
-rebuild of the panel's table doesn't touch: its chain marks clients' packets to those addresses with `config.DOM_BIT`,
-and the panel's chains match the bit. For `DOM_WIDE_SECS` (30 min)
-after the filter is turned on and after domain rules change in the settings (`Engine.dom_wide`, the deadline in
-`data/dom-wide.json`) all web of clients with domain rules goes to the handler, as without the filter: devices keep
-using addresses from their cache that aren't in the set.
-On the direct path only, when the shared servers don't answer (DoH/DoT is often cut in Russia, China and Iran), it
-asks the fallback DNS (`direct_fallback`: **Server → DNS → Fallback DNS for "Direct"**, `settings.fallback_dns_on` and
-`fallback_dns`; **Apply for …** fills in the country's DNS) and skips the shared servers for `DIRECT_RETRY`, then tries
-them again with one query in the background; a fallback that doesn't answer is skipped the same way. Paths through an
-exit and names of a domain rule without a path (its exit down or "Block") never fall back.
-A rule's own DNS and the fallback DNS are entries (`app/dnsaddr.py`): an IPv4 (plain DNS), `https://name/path` (DoH over
+DNS on the server (`dnsproxy.py`) resolves names from domain rules through the rule's exit; all web traffic of the
+clients with domain rules goes to the handler.
+On a Direct path, a name the shared servers didn't answer starts a check of the path in the background (`. NS` to every
+server at once on a fresh connection, `CHECK_TIMEOUT`; one per path however many names wait): one slow name or one lost
+packet passes it, a real block (DoH/DoT is often cut in Russia, China and Iran) fails it, and **Server** shows "The DNS
+servers don't answer directly" with what to put first in the "DNS" field (`dns_view`, `direct_down`). Names keep going
+to the shared servers, and the first one they answer removes the line; after a failed check the next names without an
+answer only extend it, without a new check, for `DIRECT_RETRY`. Paths through an exit have no such state.
+Until 1.27.0 there were two more settings here (removed, owner's decision 2026-12-05): the **DNS filter** (the `dom4`
+set in its own table `awgr_dom` with a mark bit) and the **Fallback DNS for "Direct"**. An update drops them from the
+state and backups once (`store.DNS_GONE`, with their files `dns-set*.json` and `dom-wide.json`), and the first pass on a
+target deletes the old table after the panel's own ruleset is in (`Engine._drop_old_dom`; `routernet.clean_input` for an
+input moved from an older release).
+A rule's own DNS servers are entries (`app/dnsaddr.py`): an IPv4 (plain DNS), `https://name/path` (DoH over
 HTTP/2 or HTTP/1.1, whichever the server picks; HTTP/2 in `app/dohttp.py`, HTTP/1.1 in `dnsproxy.py` itself), `h3://name/path` (DoH over HTTP/3 only) or
 `tls://name` (DoT), each asked exactly as written (`dnsproxy.srv`). A service name on the Direct path from the system
 address is resolved by the panel (`Engine.dns_lookup`) and passed as `tls://name#ip`; on a path through an exit or
 **Direct — address** dnsproxy.py looks it up the same way (`_name_addr`): the shared DNS servers through that exit or from
-that address (from an address also the fallback entries that are addresses, then the shared servers as plain DNS, when
-they don't answer encrypted), so the lookup never leaves past the exit or from another address. On disk and in backups a rule's `dns` keeps the plain addresses only,
+that address (from an address also the shared servers as plain DNS, when they don't answer encrypted), so the lookup
+never leaves past the exit or from another address. On disk and in backups a rule's `dns` keeps the plain addresses only,
 the whole list goes to `dns_all` (`dnsaddr.to_disk` / `from_disk`), so an older panel asks the usual servers instead.
 
 The panel looks at the handler every second: it touches a heartbeat file every second, and a handler that
@@ -296,8 +295,8 @@ whose change needs new client configs say so in orange under the field.
 | `lists.py`, `domains.py` | Network lists (countries, ASN, by link, by hand) and domain lists (matching a name) |
 | `limits.py` | Clients' end date and traffic limit |
 | `i18n.py`, `version.py` | `Msg` (a text key with parameters, translated by the browser) and the version |
-| `countries.py` | Ready rules for Russia, China and Iran: the country's domain zones and DNS (the **Apply for …** buttons on Overview and Routing; the button also sets it as the fallback DNS for Direct) |
-| `dnsaddr.py` | Entries of a rule's own DNS and of the fallback DNS (IPv4, DoH, DoT): parsing, service names, the disk form older panels understand |
+| `countries.py` | Ready rules for Russia, China and Iran: the country's domain zones and DNS (the **Apply for …** buttons on Overview and Routing) |
+| `dnsaddr.py` | Entries of a rule's own DNS (IPv4, DoH, DoT): parsing, service names, the disk form older panels understand |
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |
 | `selfupdate.py`, `updates.py` | Update check and self-update from GitHub releases |
 | `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates |

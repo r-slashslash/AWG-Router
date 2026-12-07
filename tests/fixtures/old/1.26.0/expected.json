@@ -215,11 +215,6 @@
     "client_mtu": 1380,
     "client_to_client": true,
     "docker_visible": true,
-    "dom_filter": true,
-    "fallback_dns": [
-     "77.88.8.8"
-    ],
-    "fallback_dns_on": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -285,7 +280,8 @@
     "rule_names",
     "client_bot",
     "bot_switch",
-    "wg_settings"
+    "wg_settings",
+    "dns_gone"
    ],
    "upstreams": [
     {
@@ -547,11 +543,6 @@
     "client_mtu": 1380,
     "client_to_client": true,
     "docker_visible": true,
-    "dom_filter": true,
-    "fallback_dns": [
-     "77.88.8.8"
-    ],
-    "fallback_dns_on": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -617,7 +608,8 @@
     "rule_names",
     "client_bot",
     "bot_switch",
-    "wg_settings"
+    "wg_settings",
+    "dns_gone"
    ],
    "upstreams": [
     {
@@ -1247,14 +1239,9 @@
    "client_keepalive": "25",
    "client_mtu": 1380,
    "docker_visible": true,
-   "dom_filter": true,
    "extra_hosts": [
     "198.51.100.20"
    ],
-   "fallback_dns": [
-    "77.88.8.8"
-   ],
-   "fallback_dns_on": true,
    "list_update_hours": 12,
    "on_stop": "restore",
    "panel_dns": true,
@@ -1325,7 +1312,8 @@
    "rule_names",
    "client_bot",
    "bot_switch",
-   "wg_settings"
+   "wg_settings",
+   "dns_gone"
   ],
   "upstreams": [
    {

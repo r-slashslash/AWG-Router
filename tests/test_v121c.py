@@ -4,7 +4,6 @@
 
 python3 -m unittest discover tests
 """
-import asyncio
 import json
 import os
 import shutil
@@ -22,7 +21,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app import config, dnsproxy, engine, lists, nftgen, quic  # noqa: E402
 from app.store import Store  # noqa: E402
-from app.web import HTTPError  # noqa: E402
 from app import panel  # noqa: E402
 from app.api import backup, exits, routing, server  # noqa: E402
 
@@ -135,7 +133,7 @@ class DnsOwnPolicyTest(unittest.TestCase):
                 {"rules": [], "default": "direct", "domain": [([self.lid], "up:" + self.uid)]},
                 {ip: {"rules": [], "default": num, "domain": []}})), \
                 mock.patch.object(e, "resolve", side_effect=lambda o, s: num if o == "up:" + self.uid else o):
-            d = e.dns_domains(st, with_set=False)
+            d = e.dns_domains(st)
         self.assertIn(ip, d["clients"])
         self.assertNotIn(d["clients"][ip], d["policies"])
         tmp = tempfile.mkdtemp()
@@ -152,59 +150,8 @@ class DnsOwnPolicyTest(unittest.TestCase):
         self.assertEqual(p.domain_route("10.8.1.2", "www.youtube.com.")[0]["mark"], nftgen.mark_for(num))
 
 
-# ------------------------------------------------------------------ DNS: nft add element в потоке
-class DnsFlushThreadTest(unittest.TestCase):
-    def test_flush_does_not_block_loop(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        conf = os.path.join(tmp, "dns.json")
-        with open(conf, "w") as f:
-            json.dump({"listen": "127.0.0.1", "default": {"mark": 0, "tcp": False}, "routes": {},
-                       "dom": {"lists": {}, "policies": {}, "clients": {}, "set": ["awgr", "dom4"]}}, f)
-        p = dnsproxy.Proxy(conf)
-        calls = []
-
-        def slow(cmd, **kw):          # nft ждёт блокировку таблицы, пока панель её пересобирает
-            time.sleep(0.5)
-            calls.append((cmd, kw.get("input")))
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        async def go():
-            p.pending = {"142.250.1.1": 1800}
-            with mock.patch.object(dnsproxy.subprocess, "run", side_effect=slow):
-                t0 = time.monotonic()
-                fut = p.flush()
-                await asyncio.sleep(0.01)
-                lag = time.monotonic() - t0
-                await fut
-            return lag
-        lag = asyncio.run(go())
-        self.assertLess(lag, 0.3)
-        self.assertEqual(calls[0][0], ["nft", "-f", "-"])                 # одна транзакция (Е2 проверки исправлений П31)
-        self.assertIn("add element ip awgr dom4 { 142.250.1.1 timeout 1800s }", calls[0][1])
-
-
-    def test_resync_without_delay(self):
-        """Таблица пересоздана — набор пуст, и соединения к сайтам из правил идут мимо обработчика: живые
-        адреса возвращаются сразу, а не через SET_FLUSH."""
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        conf = os.path.join(tmp, "dns.json")
-        with open(conf, "w") as f:
-            json.dump({"listen": "127.0.0.1", "default": {"mark": 0, "tcp": False}, "routes": {},
-                       "dom": {"lists": {}, "policies": {}, "clients": {}, "set": ["awgr", "dom4"]}}, f)
-        p = dnsproxy.Proxy(conf)
-        calls = []
-
-        async def go():
-            p.live = {"142.250.1.1": time.time() + 1000}
-            with mock.patch.object(dnsproxy.subprocess, "run", side_effect=lambda c, **k: calls.append(k.get("input"))
-                                   or subprocess.CompletedProcess(c, 0, "", "")):
-                p.resync()
-                await asyncio.sleep(min(0.1, dnsproxy.SET_FLUSH / 3))
-        asyncio.run(go())
-        self.assertEqual(len(calls), 1)
-        self.assertIn("142.250.1.1 timeout", calls[0])
+# ------------------------------------------------------------------ DNS: nft add element в потоке — запись набора
+# «фильтра по DNS» убрана в 1.27.0 (этап 2.3, часть 2) вместе с фильтром
 
 
 # ------------------------------------------------------------------ пульс прошлого sniproxy.py
@@ -270,12 +217,14 @@ class BadTypesTest(unittest.TestCase):
     def setUpClass(cls):
         panel.engine.reconcile()                              # демо-сервер AWG: без него put_server — srv.no_server
 
-    def test_dom_filter_not_bool(self):
-        for v in ("false", 0, 1, None, [], {}):
-            with self.assertRaises(HTTPError) as cm:
-                server.put_server(Req({"dom_filter": v}))
-            self.assertEqual((cm.exception.code, getattr(cm.exception.detail, "key", None)), (400, "err.bad_value"), v)
-        self.assertFalse(panel.store.snapshot()["settings"].get("dom_filter"))
+    def test_removed_dns_fields_ignored(self):
+        """«Фильтр по DNS» и запасной DNS для «Напрямую» убраны в 1.27.0: их поля от старой страницы в браузере
+        (открыта до обновления) не сохраняются и не ломают сохранение — как любое неизвестное поле."""
+        for v in (True, "false", None, [], {}):
+            server.put_server(Req({"dom_filter": v, "fallback_dns_on": v, "fallback_dns": v}))
+        s = panel.store.snapshot()["settings"]
+        for k in ("dom_filter", "fallback_dns_on", "fallback_dns"):
+            self.assertNotIn(k, s)
 
     def test_backup_period_list_in_backup(self):
         st = panel.store.snapshot()

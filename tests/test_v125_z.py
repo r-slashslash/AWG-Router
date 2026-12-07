@@ -1,16 +1,14 @@
 """1.25.0, исправления по проверке З (утечки мимо выхода, установка, обновление, откат): каждый тест падает без своего
 исправления. З1 — tests/test_v125_fix.py (HungExitTest), З3 — там же (PerfFixTest.test_hold_rules_not_from_the_pass).
+Файл адресов набора «фильтра по DNS» (З8) и полчаса перехвата после его включения (З10) убраны в 1.27.0 (этап 2.3, часть
+2) вместе с фильтром — с ними и их тесты.
 python3 -m unittest tests.test_v125_z"""
 import json
 import os
 import shutil
-import signal
-import socket
-import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest import mock
@@ -21,7 +19,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import config, dnsproxy, nftgen  # noqa: E402
+from app import config, nftgen  # noqa: E402
 
 WEB = ("\t\ttcp dport { 80, 443 } goto o_block", "\t\tudp dport 443 goto o_block")
 
@@ -58,14 +56,6 @@ class WebBlockRulesetTest(unittest.TestCase):
         # o_block — метка блока, отказ в c_forward: клиент сразу получает ошибку, а не ждёт
         self.assertIn(f"meta mark {config.MARK_BLOCK:#x} reject with icmp type admin-prohibited", _chain(txt, "c_forward"))
 
-    def test_dom_filter_does_not_narrow_it(self):
-        """С «фильтром по DNS» набор адресов в новой таблице пуст: перехват — всех 80/443, а не только @dom4."""
-        txt = _gen(sni_wait=True, dom_filter=True)
-        pol = _chain(txt, "p_global")
-        for line in WEB:
-            self.assertIn(line, pol)
-        self.assertNotIn(nftgen.DOM_MATCH, pol)
-
     def test_strict_still_blocks_everything(self):
         pol = _chain(_gen(sni_wait=True, strict=True), "p_global")
         self.assertEqual(pol, "\tchain p_global {\n\t\tgoto o_block\n\t}")
@@ -90,7 +80,7 @@ class WebBlockRulesetTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("nft") and os.geteuid() == 0, "nft -c — только от root")
     def test_kernel_accepts(self):
-        for kw in ({}, {"dom_filter": True}, {"labels": True}):
+        for kw in ({}, {"labels": True}):
             p = subprocess.run(["unshare", "-n", "nft", "-c", "-f", "-"], input=_gen(sni_wait=True, **kw),
                                capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -199,15 +189,6 @@ class WebBlockPlacesTest(unittest.TestCase):
         self.assertTrue(texts)
         self.assertTrue(self.blocked(texts[-1]))
 
-    def test_hold_file_with_dns_filter(self):
-        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=True, dom_filter=True))
-        self.e.tunnel_addr = lambda tg: ("10.8.1.1", "10.8.1.0/24")
-        with mock.patch.object(self.e, "_sync_sni", return_value=10443), mock.patch.object(self.e, "_sync_dns"):
-            self.o.reconcile(self.t)
-        texts = [c.args[1] for c in self.t.write_file.call_args_list if c.args[0].endswith("awgr-hold-awg0.nft")]
-        self.assertTrue(self.blocked(texts[-1]))
-        self.assertNotIn(nftgen.DOM_MATCH, _chain(texts[-1], "p_global"))
-
     def shutdown(self, sni):
         with mock.patch.object(self.e, "_sync_sni", return_value=10443):
             self.o.reconcile(self.t)
@@ -263,9 +244,6 @@ class WebBlockPlacesTest(unittest.TestCase):
         self.assertEqual(self.texts, [])
 
 
-SITE = "198.51.100.10"
-
-
 def _read(path: str) -> str:
     with open(path) as f:
         return f.read()
@@ -274,17 +252,6 @@ def _read(path: str) -> str:
 def _write(path: str, text: str) -> None:
     with open(path, "w") as f:
         f.write(text)
-
-
-def _dns_cfg(d: str, port: int = 5353, set_on: bool = True) -> str:
-    cfg = {"listen": "127.0.0.1", "port": port, "clients": "127.0.0.0/8", "upstreams": ["127.0.0.1"],
-           "upstream_port": 9, "default": {"mark": 0, "tcp": False}, "routes": {},
-           "stats": os.path.join(d, "stats.json"), "set_file": os.path.join(d, "dns-set.json"),
-           "dom": {"lists": {}, "policies": {}, "clients": {}, "set": ["awgr", "dom4"] if set_on else None}}
-    p = os.path.join(d, "dns.json")
-    with open(p, "w") as f:
-        json.dump(cfg, f)
-    return p
 
 
 class FreshTargetStartsHandlersTest(unittest.TestCase):
@@ -322,184 +289,7 @@ class FreshTargetStartsHandlersTest(unittest.TestCase):
             o.reconcile(o.t)                                   # новая цель: контейнер сервера перезапустился
         self.assertIn("sniproxy.py", started)
         self.assertIn("dnsproxy.py", started)
-        self.assertEqual(json.loads(_read(dns_mod.DNS_CONF))["set_file"], dns_mod.DNS_SET_FILE)   # З8: панель передаёт файл
         self.assertIn("ct state new meta mark set", _chain(texts[-1], "p_global"))     # правила по доменам действуют
-
-
-class SetFileTest(unittest.TestCase):
-    """З8: с «фильтром по DNS» живые адреса набора переживают перезапуск, обновление и перезагрузку: новый процесс
-    dnsproxy.py берёт их из файла в папке данных и возвращает в набор первым resync. Раньше набор после перезапуска был
-    пуст, и устройства, которые ходят по адресу из своего кэша (до SET_MIN), шли мимо обработчика — с «Напрямую» с
-    адреса сервера."""
-
-    def setUp(self):
-        self.d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.d)
-        self.conf = _dns_cfg(self.d)
-
-    def written(self, p) -> list:
-        got = []
-        with mock.patch.object(dnsproxy.Proxy, "_nft_add", side_effect=lambda tb, nm, items: got.extend(items)):
-            async def go():
-                p.resync()
-                fut = getattr(p, "_flushing", None)
-                if fut is not None:
-                    await fut
-            import asyncio
-            asyncio.run(go())
-        return got
-
-    def test_restart_keeps_live_addresses(self):
-        a = dnsproxy.Proxy(self.conf)
-        a.live = {SITE: time.time() + 1700, "203.0.113.5": time.time() + 3}      # второй почти истёк
-        a.stats["set_added"] = 2
-        a.save_set(now=True)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.d, "dns-set.json")).st_mode), 0o600)
-        b = dnsproxy.Proxy(self.conf)                                   # новый процесс после перезапуска
-        self.assertEqual(list(b.live), [SITE])
-        got = dict(self.written(b))
-        self.assertEqual(list(got), [SITE])
-        self.assertTrue(1690 <= got[SITE] <= 1700, got)                 # оставшийся срок, а не новый SET_MIN
-
-    def test_only_real_addresses_of_the_same_set(self):
-        now = time.time()
-        with open(os.path.join(self.d, "dns-set.json"), "w") as f:
-            json.dump({"set": ["awgr", "dom4"], "live": {SITE: now + 600, "1.2.3.4 } ; flush ruleset ; add": now + 600,
-                                                         "999.1.1.1": now + 600, "198.51.100.11": "x",
-                                                         "198.51.100.12": now - 10}}, f)
-        self.assertEqual(list(dnsproxy.Proxy(self.conf).live), [SITE])
-        with open(os.path.join(self.d, "dns-set.json"), "w") as f:
-            json.dump({"set": ["awgr", "other"], "live": {SITE: now + 600}}, f)
-        self.assertEqual(dnsproxy.Proxy(self.conf).live, {})
-        # тот же набор из таблицы панели 1.25 — после обновления на 1.26.0 (своя таблица, Л8.09) адреса возвращаются
-        with open(os.path.join(self.d, "dns-set.json"), "w") as f:
-            json.dump({"set": ["awgr_old", "dom4"], "live": {SITE: now + 600}}, f)
-        self.assertEqual(list(dnsproxy.Proxy(self.conf).live), [SITE])
-        with open(os.path.join(self.d, "dns-set.json"), "w") as f:
-            f.write("{broken")
-        self.assertEqual(dnsproxy.Proxy(self.conf).live, {})
-
-    def test_restored_timeout_capped(self):
-        now = time.time()
-        _write(os.path.join(self.d, "dns-set.json"), json.dumps({"set": ["awgr", "dom4"], "live": {SITE: now + 10 ** 7}}))
-        b = dnsproxy.Proxy(self.conf)
-        self.assertLessEqual(b.live[SITE], now + dnsproxy.SET_MAX + 5)
-
-    def test_filter_off_forgets(self):
-        """Фильтр выключили — в файле адресов нет: при следующем включении старые не вернутся."""
-        a = dnsproxy.Proxy(self.conf)
-        a.live = {SITE: time.time() + 1700}
-        a.stats["set_added"] = 1
-        a.save_set(now=True)
-        _dns_cfg(self.d, set_on=False)
-        a.load()
-        a.save_set(now=True)
-        _dns_cfg(self.d)
-        self.assertEqual(dnsproxy.Proxy(self.conf).live, {})
-
-    def test_saved_once_a_minute_when_changed(self):
-        a = dnsproxy.Proxy(self.conf)
-        path = os.path.join(self.d, "dns-set.json")
-        a.live = {SITE: time.time() + 1700}
-        a.stats["set_added"] = 1
-        with mock.patch.object(dnsproxy, "SET_SAVE_EVERY", 0):
-            import asyncio
-
-            async def go():
-                a.save_set()
-                await asyncio.sleep(0.2)
-            asyncio.run(go())
-        self.assertIn(SITE, json.loads(_read(path))["live"])
-        os.unlink(path)
-        a.save_set()                            # ничего не изменилось — раз в минуту файл не пишется
-        self.assertFalse(os.path.exists(path))
-        a.save_set(now=True)                    # а при остановке — всегда: его время читает следующий запуск (Л2.10)
-        self.assertIn(SITE, json.loads(_read(path))["live"])
-
-    def test_engine_passes_the_file_in_the_data_folder(self):
-        from app.engine import dns
-        self.assertEqual(os.path.dirname(dns.DNS_SET_FILE), config.DATA_DIR)
-
-    def test_dns_off_drops_the_file(self):
-        """DNS на сервере выключили — файла с адресами сайтов из правил на диске не остаётся."""
-        from app.engine import Engine, dns
-        e = Engine.__new__(Engine)
-        e.dns, e.dns_state = None, None
-        _write(dns.DNS_SET_FILE, "{}")
-        with mock.patch.object(config, "DRY_RUN", False):
-            e._sync_dns(mock.Mock(), {"settings": {"panel_dns": False}})
-        self.assertFalse(os.path.exists(dns.DNS_SET_FILE))
-
-
-class SetFileProcessTest(unittest.TestCase):
-    """З8 настоящим процессом: SIGUSR1, пришедший, пока dnsproxy.py загружается, его не завершает (раньше — сигнал по
-    умолчанию убивал процесс); адреса прошлого запуска уходят в nft при запуске; при остановке (SIGTERM) записываются."""
-
-    def test_process(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        from tests.test_v115 import free_port
-        port = free_port()
-        real = _dns_cfg(d, port)
-        text = _read(real)
-        with open(os.path.join(d, "dns-set.json"), "w") as f:
-            json.dump({"set": ["awgr", "dom4"], "live": {SITE: time.time() + 900}}, f)
-        bindir = os.path.join(d, "bin")
-        os.mkdir(bindir)
-        log = os.path.join(d, "nft.log")
-        with open(os.path.join(bindir, "nft"), "w") as f:     # подделка nft: пишет, что ей прислали
-            f.write(f"#!/bin/sh\ncat >> {log}\n")
-        os.chmod(os.path.join(bindir, "nft"), 0o755)
-        fifo = os.path.join(d, "dns.fifo")
-        os.mkfifo(fifo)
-        env = {**os.environ, "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
-        proc = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "app", "dnsproxy.py"), fifo], env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        self.addCleanup(lambda: proc.stdout.close())
-        time.sleep(1.0)                 # модули загружены, Proxy ждёт настройки (open() на FIFO)
-        self.assertIsNone(proc.poll())
-        proc.send_signal(signal.SIGUSR1)
-        time.sleep(0.3)
-        self.assertIsNone(proc.poll(), "SIGUSR1 до цикла событий завершил процесс")
-        proc.send_signal(signal.SIGHUP)
-        time.sleep(0.3)
-        self.assertIsNone(proc.poll(), "SIGHUP до цикла событий завершил процесс")
-        # после раннего SIGHUP настройки читаются снова (load) — уже из обычного файла на месте FIFO, с другим файлом
-        # счётчиков: по нему видно, что load был
-        cfg2 = json.loads(text)
-        cfg2["stats"] = os.path.join(d, "stats2.json")
-        _write(real, json.dumps(cfg2))
-        w = threading.Thread(target=lambda: (_write(fifo, text), os.replace(real, fifo)))
-        w.start()
-        w.join(5)
-        for _ in range(50):
-            try:
-                with socket.create_connection(("127.0.0.1", port), 0.2):
-                    break
-            except OSError:
-                time.sleep(0.1)
-        for _ in range(50):
-            if os.path.exists(log) and SITE in _read(log):
-                break
-            time.sleep(0.1)
-        self.assertIn(f"add element ip awgr dom4 {{ {SITE} timeout", _read(log))
-        for _ in range(50):
-            if os.path.exists(os.path.join(d, "stats2.json")):
-                break
-            time.sleep(0.1)
-        self.assertTrue(os.path.exists(os.path.join(d, "stats2.json")), "ранний SIGHUP не перечитал настройки")
-        os.unlink(os.path.join(d, "dns-set.json"))
-        # клиент держит соединение по TCP, ничего не спрашивая: выход ждал его закрытия до CLIENT_TCP_IDLE (10 с), панель
-        # через 5 с убивала процесс, и адреса не записывались (независимая проверка исправлений З)
-        idle = socket.create_connection(("127.0.0.1", port), 2)
-        self.addCleanup(idle.close)
-        time.sleep(0.3)
-        t0 = time.monotonic()
-        proc.send_signal(signal.SIGTERM)
-        proc.wait(5)
-        self.assertLess(time.monotonic() - t0, 3)
-        self.assertIn(SITE, json.loads(_read(os.path.join(d, "dns-set.json")))["live"])
 
 
 class GatewayExactTest(unittest.TestCase):
@@ -592,211 +382,6 @@ class RollbackNoteTest(unittest.TestCase):
     def test_called_on_update(self):
         sh = _read(os.path.join(ROOT, "install.sh"))
         self.assertIn('fetch_code "$_target" || exit 1\n    if [ "$_update" = 1 ]; then\n      rollback_note "$_target"', sh)
-
-
-class DomWideTest(unittest.TestCase):
-    """З10: с «фильтром по DNS» после включения фильтра и после новых правил по доменам — DOM_WIDE_SECS (полчаса)
-    перехват всех 80/443 и QUIC их клиентов, как без фильтра: устройство, которое узнало адрес сайта раньше, ходит по
-    нему из своего кэша, не спрашивая DNS, и адреса нет в наборе — сайт шёл мимо обработчика (с «Напрямую» — с адреса
-    сервера). Окно — только по настройкам: перезапуск панели, правила «до панели» и состояние выходов его не открывают."""
-
-    def setUp(self):
-        from tests import test_v121f
-        from app import domains
-        from app.engine import routes
-        self.routes, self.domains = routes, domains
-        self.o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
-        self.o.setUp()
-        self.addCleanup(self.o.doCleanups)
-        self.e, self.t = self.o.e, self.o.t
-        self.e.store.mutate(_domain_rule)
-        self.lid = "dz2"
-        domains.save(self.lid, ["site.example"])
-        self.addCleanup(domains.delete, self.lid)
-        self.e.dns_state = {"state": "on"}
-        self.e.tunnel_addr = lambda tg: ("10.8.1.1", "10.8.1.0/24")
-        self.now = time.time()
-
-    def at(self, secs: float):
-        return mock.patch.object(self.routes.time, "time", return_value=self.now + secs)
-
-    def filter_on(self, on: bool = True):
-        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=True, dom_filter=on))
-
-    def narrow(self, secs: float = 0.0, e=None) -> bool:
-        """Перехват только адресов из набора (фильтр действует); False — перехват всех 80/443 клиента."""
-        e = e or self.e
-        with self.at(secs):
-            txt = e.build_ruleset(self.t, e.store.snapshot(), 10443)
-        pol = _chain(txt, "p_global")
-        self.assertIn("10443", txt)                     # посредник есть: правила по доменам действуют
-        self.assertNotIn(WEB[0], pol)                  # не блок З2
-        return nftgen.DOM_MATCH in pol                  # строка политики, а не страховка c_forward
-
-    def restart(self, at: float = 0.0, set_file: bool = True):
-        """Новый процесс панели с тем же состоянием. set_file — dnsproxy.py прошлого процесса при остановке записал файл
-        адресов набора (время at от начала теста): обычный перезапуск (без него — откат и обратно, Л2.10)."""
-        from app import engine
-        from app.engine import dns
-        if set_file:
-            with open(dns.DNS_SET_FILE, "w") as f:
-                f.write('{"set": null, "live": {}}')
-            os.utime(dns.DNS_SET_FILE, (self.now + at, self.now + at))
-            self.addCleanup(lambda: os.path.exists(dns.DNS_SET_FILE) and os.unlink(dns.DNS_SET_FILE))
-        e = engine.Engine(self.e.store)
-        e.dns_state = {"state": "on"}
-        e.tunnel_addr = self.e.tunnel_addr
-        return e
-
-    def steady(self):
-        """Фильтр давно включён, правила давно те же."""
-        self.filter_on()
-        self.narrow()
-        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 1))
-
-    def test_turning_the_filter_on(self):
-        self.narrow()                                   # фильтр выключен: перехват всего, как всегда
-        self.filter_on()
-        self.assertFalse(self.narrow(1))
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS - 5))
-        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 5))
-
-    def test_dns_on_the_server_turned_on_with_the_checkbox_already_set(self):
-        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=False, dom_filter=True))
-        self.narrow()
-        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=True))
-        self.assertFalse(self.narrow(1))
-
-    def test_no_change_no_window(self):
-        self.steady()
-        for k in range(3):
-            self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10 + k))
-
-    def test_new_rule(self):
-        self.steady()
-        self.domains.save("dz3", ["other.example"])
-        self.addCleanup(self.domains.delete, "dz3")
-        self.e.store.mutate(lambda st: (st["lists"].append({"id": "dz3", "kind": "domains", "name": "o", "source": ""}),
-                                        st["routing"]["rules"].append({"id": "rz3", "lists": ["dz3"], "outbound": "up:u1",
-                                                                       "enabled": True, "comment": ""})))
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10))
-        self.assertTrue(self.narrow(2 * self.routes.DOM_WIDE_SECS + 20))
-
-    def test_site_added_to_the_list(self):
-        self.steady()
-        self.domains.save(self.lid, ["site.example", "new.example"])
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10))
-
-    def test_list_rewritten_with_the_same_sites(self):
-        """Ежедневное обновление списка переписывает файл и без перемен — окна нет."""
-        self.steady()
-        os.utime(self.domains.path_for(self.lid), (1, 1))
-        self.domains.save(self.lid, ["site.example"])
-        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10))
-
-    def test_rule_exit_changed(self):
-        self.steady()
-        self.e.store.mutate(lambda st: st["routing"]["rules"][0].update(outbound="block"))
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10))
-
-    def test_default_changed(self):
-        """«По умолчанию» сменился: правило, которое вело туда же, куда всё, начинает что-то менять (_policies)."""
-        self.steady()
-        self.e.store.mutate(lambda st: st["routing"].update(default="block"))
-        with self.at(self.routes.DOM_WIDE_SECS + 10):
-            self.assertTrue(self.e.dom_wide(self.e.store.snapshot()))
-
-    def test_client_with_own_rules(self):
-        pk = "CLIENTPK="
-        rule = lambda lid: {"id": "r" + lid, "lists": [lid], "outbound": "up:u1", "enabled": True, "comment": ""}  # noqa: E731
-        self.e.store.mutate(lambda st: st["clients"].update({pk: {"rules_mode": "custom", "rules": [rule(self.lid)]}}))
-        self.steady_state_only()
-        self.domains.save("dz3", ["other.example"])
-        self.addCleanup(self.domains.delete, "dz3")
-        self.e.store.mutate(lambda st: (st["lists"].append({"id": "dz3", "kind": "domains", "name": "o", "source": ""}),
-                                        st["clients"][pk]["rules"].append(rule("dz3"))))
-        with self.at(self.routes.DOM_WIDE_SECS + 10):
-            self.assertTrue(self.e.dom_wide(self.e.store.snapshot()))
-
-    def test_rule_removed_no_window(self):
-        self.domains.save("dz3", ["other.example"])
-        self.addCleanup(self.domains.delete, "dz3")
-        self.e.store.mutate(lambda st: (st["lists"].append({"id": "dz3", "kind": "domains", "name": "o", "source": ""}),
-                                        st["routing"]["rules"].append({"id": "rz3", "lists": ["dz3"], "outbound": "up:u1",
-                                                                       "enabled": True, "comment": ""})))
-        self.steady()
-        self.e.store.mutate(lambda st: st["routing"]["rules"].pop())
-        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10))
-
-    def test_panel_restart_keeps_the_window(self):
-        self.narrow()
-        self.filter_on()
-        self.assertFalse(self.narrow(1))
-        e = self.restart(60)
-        self.assertFalse(self.narrow(60, e))
-        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 5, e))
-
-    def test_panel_restart_does_not_open_it(self):
-        self.steady()
-        e = self.restart(self.routes.DOM_WIDE_SECS + 10)
-        self.assertTrue(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))
-
-    def test_change_while_the_panel_was_stopped(self):
-        self.steady()
-        self.e.store.mutate(lambda st: st["routing"]["rules"][0].update(outbound="block"))
-        e = self.restart()
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))
-
-    def test_first_start_with_the_filter_on(self):
-        """Первый запуск с этим (обновление с 1.24.0): ни файла окна, ни набора с прошлого запуска — окно."""
-        self.filter_on()
-        self.assertFalse(os.path.exists(self.e._wide_path()))
-        self.assertFalse(self.narrow(1))
-
-    def test_broken_file(self):
-        self.steady()
-        with open(self.e._wide_path(), "w") as f:
-            f.write("{")
-        e = self.restart()
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))     # как первый запуск: окно, не падение
-
-    def test_off_and_on_again(self):
-        self.steady()
-        self.filter_on(False)
-        self.narrow(self.routes.DOM_WIDE_SECS + 10)
-        with open(self.e._wide_path()) as f:
-            self.assertFalse(json.load(f)["on"])
-        self.filter_on()
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 20))
-
-    def test_rules_before_the_panel_and_exit_state_do_not_open_it(self):
-        """Правила «до панели» (_holding: выходы — блок) и выход, который то подключается, то работает: правило по
-        доменам в _policies то выбрасывается, то возвращается — окно от этого не открывается."""
-        self.e.store.mutate(lambda st: st["routing"].update(default="up:u1"))
-        self.steady_state_only()
-        st = self.e.store.snapshot()
-        self.e._holding = threading.get_ident()
-        try:
-            with self.at(self.routes.DOM_WIDE_SECS + 10):
-                self.e.build_ruleset(self.t, st, None, hold=True)
-        finally:
-            self.e._holding = None
-        self.e.health = {"u1": {"healthy": True}}       # правило и «По умолчанию» — оба выход 1: правило выброшено
-        with self.at(self.routes.DOM_WIDE_SECS + 20):
-            self.assertFalse(self.e.dom_wide(st))
-        self.e.health = {}
-        with self.at(self.routes.DOM_WIDE_SECS + 30):
-            self.assertFalse(self.e.dom_wide(st))
-
-    def steady_state_only(self):
-        self.filter_on()
-        with self.at(0):
-            self.assertTrue(self.e.dom_wide(self.e.store.snapshot()))
-        with self.at(self.routes.DOM_WIDE_SECS + 1):
-            self.assertFalse(self.e.dom_wide(self.e.store.snapshot()))
-
-    def test_window_equals_the_set_minimum(self):
-        self.assertEqual(self.routes.DOM_WIDE_SECS, dnsproxy.SET_MIN)
 
 
 if __name__ == "__main__":

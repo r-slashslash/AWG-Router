@@ -231,15 +231,12 @@ class RulesetFixTest(unittest.TestCase):
     def test_sniff_mark_only_for_new_connections(self):
         """П2: соединение, открытое до перенаправления, не получает метку посредника (с ней оно шло по основной
         таблице мимо выхода); пакеты перенаправленных — к посреднику; страховка в c_forward."""
-        for dom in (False, True):
-            txt = _ruleset(dom_filter=dom)
-            pol = _chain(txt, "p_global")
-            from app import nftgen
-            pre = nftgen.DOM_MATCH if dom else ""
-            self.assertIn(f"{pre}tcp dport {{ 80, 443 }} ct state new meta mark set 0xd000 accept", pol)
-            self.assertIn(f"{pre}tcp dport {{ 80, 443 }} ct status dnat {nftgen.DOM_CLEAR} accept", pol)
-            self.assertNotIn("} meta mark set 0xd000", pol)
-            self.assertIn('iifname "awg0" meta mark 0xd000 reject', _chain(txt, "c_forward"))
+        txt = _ruleset()
+        pol = _chain(txt, "p_global")
+        self.assertIn("\t\ttcp dport { 80, 443 } ct state new meta mark set 0xd000 accept", pol)
+        self.assertIn("\t\ttcp dport { 80, 443 } ct status dnat accept", pol)
+        self.assertNotIn("} meta mark set 0xd000", pol)
+        self.assertIn('iifname "awg0" meta mark 0xd000 reject', _chain(txt, "c_forward"))
 
     def test_marks_after_foreign_mangle(self):
         """П10: метки ставятся после чужих цепочек mangle (premangle wg-quick, priority -150, стирает метку UDP);
@@ -275,7 +272,7 @@ class RulesetFixTest(unittest.TestCase):
     def test_kernel_accepts(self):
         from app import nftgen
         a = nftgen.Addr(A, 1)
-        for kw in ({"dom_filter": True},            # без quic: в песочнице нет nft_queue
+        for kw in ({},                              # без quic: в песочнице нет nft_queue
                    {"gp": {"rules": [(["ru"], a)], "default": a, "domain": [(["yt"], 1)]},
                     "addrs": {1: {"ip": A, "dev": "eth0", "gw": "203.0.113.1", "nat": "snat"}}}):
             txt = _ruleset(**kw)
@@ -2119,9 +2116,8 @@ class QuicForeignMarkTest(unittest.TestCase):
                             {"rules": [], "default": 1, "domain": [(["d"], 1)]}, {}, 1234, frozenset(), quic=True)
         q = r[r.index("\tchain c_quic {"):]
         q = q[:q.index("\n\t}")]
-        # чужая метка стирается; остаётся только бит набора «фильтра по DNS» (его ставит своя таблица, Л8.09)
-        from app import config
-        wipe = f"meta mark set meta mark & {config.DOM_BIT:#x}"
+        # чужая метка стирается вся (до 1.27.0 оставался бит набора «фильтра по DNS» — фильтр убран)
+        wipe = "meta mark set 0x0"
         self.assertLess(q.index("ip daddr @local4 return"), q.index(wipe))
         self.assertLess(q.index(wipe), q.index("ct mark {"))
 

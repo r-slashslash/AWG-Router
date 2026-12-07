@@ -63,6 +63,17 @@ come later. Most important first.
   between two of your devices): off on a new install, on after an update — as before. In container mode the router
   container had cut this off without a word; now it works again where the switch is on. Clients of AmneziaWG and of
   plain WireGuard never see each other.
+- **Two DNS settings are gone: "Domain rules only for addresses from this DNS's answers" and "Fallback DNS for
+  "Direct"".** With the first box ticked, a browser with its own DoH (its Secure DNS) skipped the domain rules altogether:
+  only addresses that DNS on the server had given went to the domain handler. Now all web traffic of clients with domain
+  rules goes to the handler again, as without the box; the domain rules themselves stay. The second asked a local DNS
+  over plain DNS when the DNS servers didn't answer on a Direct path; on a server in Russia the country's rules already
+  have its own DNS, and abroad it isn't needed. Now names keep going to the DNS servers, and when they don't answer
+  directly, **Server** says so and what to put first in the **DNS servers** field: the DNS of the server's country (for
+  Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No encryption**). **Apply for Russia /
+  China / Iran** no longer sets it. The update removes both settings, the filter's files and its nftables table once; a
+  backup from an earlier release is restored without them, and a rollback to 1.26.0 finds them off. Port 853 stays
+  closed to clients as before.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now its names go the way its address rules would take traffic to the

@@ -798,8 +798,9 @@ class InterfaceTest(unittest.TestCase):
         self.assertIn('document.body.append($("#toasts"))', self.js)
 
     def test_dns_filter_shows_save_bar(self):
-        """Н32. Галочка «только для адресов из ответов этого DNS» показывает «Сохранить»."""
-        self.assertIn('["#s-pdns", "#s-domf", "#s-dock"].forEach', self.js)       # и галочка Docker (1.26.0)
+        """Н32. Галочки «DNS на сервере» и Docker (1.26.0) показывают «Сохранить» (галочка «только для адресов из ответов
+        этого DNS» убрана в 1.27.0 вместе с «фильтром по DNS»)."""
+        self.assertIn('["#s-pdns", "#s-dock"].forEach', self.js)
 
     def test_lower_buttons_keep_edits(self):
         """Н33. «Сохранить» скорости и «Перезапустить сервер» не выбрасывают несохранённое выше."""
@@ -1050,7 +1051,7 @@ class RuleNameKeptTest(unittest.TestCase):
                 json.dump(self.state(), f)                         # state.json 1.20.0: отметки нет
             s = Store(path)
             self.assertEqual(s.state["routing"]["rules"][0]["comment"], "")
-            self.assertEqual(s.state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings"])     # client_bot — с 1.22.0
+            self.assertEqual(s.state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone"])     # client_bot — с 1.22.0
             s.state["routing"]["rules"][0]["comment"] = "mobile"   # своё название, как у выхода
             s._write()
             s = Store(path)                                        # следующий запуск
@@ -1058,7 +1059,7 @@ class RuleNameKeptTest(unittest.TestCase):
 
     def test_new_install(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(Store(os.path.join(d, "state.json")).state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings"])
+            self.assertEqual(Store(os.path.join(d, "state.json")).state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone"])
 
     def test_backup(self):
         old = self.state()

@@ -1,9 +1,8 @@
-"""1.25.0, П31 полной проверки: запасной DNS «Напрямую» не включается от одного медленного имени или одного потерянного
-пакета, и зеркальный случай — у самого запасного одно имя без ответа не даёт всем SERVFAIL на 2 минуты. Подделки _enc,
-_udp и _h3 (как DirectFallbackTest в test_v122 и DnsProxyEntriesTest в test_v125), сроки уменьшены; настоящие сокеты
-(HTTP/2, DoT, HTTP/3) — SlowNameRealTest в tests/test_doh_http.py, сеть с правилами nftables — tests/netns_e2e.py.
-Тесты ложной тревоги падают на 6a8c54f (до исправления); тесты настоящей блокировки на нём проходят (там переключение
-было верным) и падают, если сломать проверку пути.
+"""1.25.0, П31 полной проверки: «Серверы DNS не отвечают напрямую» решает проверка пути, а не одно медленное имя или один
+потерянный пакет. С 1.27.0 (этап 2.3, часть 2) запасного DNS для «Напрямую» нет — проверка пути кормит только строку на
+вкладке «Сервер», а имя без ответа получает SERVFAIL, как через выход. Подделки _enc, _udp и _h3 (как DirectFallbackTest в
+test_v122 и DnsProxyEntriesTest в test_v125), сроки уменьшены; настоящие сокеты (HTTP/2, DoT, HTTP/3) — SlowNameRealTest в
+tests/test_doh_http.py, сеть с правилами nftables — tests/netns_e2e.py (dns_check).
 python3 -m unittest tests.test_v125_p31"""
 import asyncio
 import json
@@ -31,7 +30,7 @@ LONG = 3.0                      # с: медленное имя — дольше
 
 
 class Net:
-    """Поддельная сеть: что делает каждый сервер (общий 1.1.1.1 и др. или запись запасного DNS). Режимы: ok; rst — сброс
+    """Поддельная сеть: что делает каждый сервер (общий 1.1.1.1 и др. или запись своего DNS правила). Режимы: ok; rst — сброс
     соединения; syn — соединение не устанавливается (ждём срок); hello — TLS (QUIC) не проходит (ждём срок); freeze —
     рукопожатие прошло, ответа нет; drop — UDP не доходит. slow[сервер] — имена, которые сервер разбирает дольше срока
     («*» — любой сервер: у имени молчат его серверы имён, так у любого резолвера); lost[сервер] — имена, у которых
@@ -89,11 +88,11 @@ def proxy(net: Net, **cfg) -> dnsproxy.Proxy:
     with open(lst, "w") as f:
         f.write("youtube.com\n")
     base = {"listen": "10.8.1.1", "port": 53, "clients": "10.8.1.0/24", "upstreams": ["1.1.1.1"], "encrypt": "doh",
-            "direct_fallback": ["77.88.8.8"], "default": {"mark": 0, "tcp": False}, "addr_marks": [0x2101, 0x2110],
+            "default": {"mark": 0, "tcp": False}, "addr_marks": [0x2101, 0x2110],
             "routes": {"10.8.1.6": {"mark": AM, "tcp": False}, "10.8.1.7": {"mark": EXIT, "tcp": False}},
             "stats": os.path.join(d, "stats.json"),
             # правило по доменам youtube.com без пути (выход подключается, лежит или «блок»)
-            "dom": {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], None]]}, "clients": {}, "set": None}}
+            "dom": {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], None]]}, "clients": {}}}
     base.update(cfg)
     with open(conf, "w") as f:
         json.dump(base, f)
@@ -104,7 +103,6 @@ def proxy(net: Net, **cfg) -> dnsproxy.Proxy:
             return await p._h3(msg, server, mark)
         return await net.enc(msg, server, mark, mode)
     p._enc, p._udp, p._h3 = enc, net.udp, net.h3
-    net.answer.setdefault("77.88.8.8", FB)
     return p
 
 
@@ -126,11 +124,17 @@ async def ask(p, name, ip="10.8.1.5"):
 
 
 async def settle(p, *marks):
-    """Дождаться идущих проверок и проб путей."""
+    """Дождаться идущих проверок путей."""
     for m in marks or (0,):
-        for t in (p._dp(m).probe, p._dp(m).fb_probe):
-            if t is not None and not t.done():
-                await t
+        t = p._dp(m).probe
+        if t is not None and not t.done():
+            await t
+
+
+def warns(p, mark=0) -> bool:
+    """«Серверы DNS не отвечают напрямую» у пути: последняя проверка не прошла (dns_view смотрит то же)."""
+    dp = p._dp(mark)
+    return dp.fail_at > dp.ok_at
 
 
 def run(coro_fn, *a):
@@ -144,8 +148,8 @@ def busy(task) -> bool:
 
 
 class SlowNameTest(unittest.TestCase):
-    """а) и б): одно медленное имя или один потерянный пакет — проверка пути проходит, путь не «не отвечает», следующее
-    имя — у общего сервера, «Серверы DNS не отвечают напрямую» не появляется."""
+    """а) и б): одно медленное имя или один потерянный пакет — проверка пути проходит, «Серверы DNS не отвечают
+    напрямую» не появляется, следующее имя — у общего сервера."""
 
     def _one(self, encrypt, event, where="1.1.1.1"):
         net = Net()
@@ -160,14 +164,10 @@ class SlowNameTest(unittest.TestCase):
             nxt = [await ask(p, f"n{i}.example") for i in range(3)]
             return first, nxt
         first, nxt = run(go)
-        # само это имя — у запасного, как раньше (или SERVFAIL, если медленное и у него)
-        self.assertEqual(first[0], "fb" if where != "*" else "SF", (encrypt, event))
+        self.assertEqual(first[0], "SF", (encrypt, event))                  # само это имя — без ответа, как через выход
         self.assertEqual([w for w, _ in nxt], ["shared"] * 3, (encrypt, event))
-        dp = p._dp(0)
-        self.assertFalse(dp.down)
-        self.assertEqual(dp.fail_at, 0.0)                                  # «не отвечают» не было вовсе
-        self.assertFalse(dp.fb_down)                                       # и «запасной не отвечает» — тоже
-        self.assertEqual(dp.fb_fail_at, 0.0)
+        self.assertEqual(p._dp(0).fail_at, 0.0)                            # «не отвечают» не было вовсе
+        self.assertFalse(warns(p))
         self.assertEqual(len(net.checks("1.1.1.1")), 1)                    # одна проверка тем же серверам
         self.assertEqual(p.stats.get("checks_ok"), 1)
         return p
@@ -183,16 +183,15 @@ class SlowNameTest(unittest.TestCase):
         self._one("plain", "lost")
 
     def test_slow_everywhere(self):
-        """Как бывает на деле: у имени молчат его серверы имён — оно медленное у всех, и у запасного. До исправления все
-        имена «напрямую» после этого 2 минуты получали SERVFAIL (путь «не отвечает», запасной «не отвечает»)."""
+        """Как бывает на деле: у имени молчат его серверы имён — оно медленное у любого резолвера."""
         for encrypt in ("doh", "dot", "plain"):
             self._one(encrypt, "slow", "*")
 
-    def test_slow_name_with_no_fallback_does_not_warn(self):
-        """Без запасного: одно медленное имя не включает «Серверы DNS не отвечают напрямую» (fail_at не пишется), а
-        настоящая блокировка — включает (проверка не прошла)."""
+    def test_slow_name_does_not_warn_a_block_does(self):
+        """Одно медленное имя не включает «Серверы DNS не отвечают напрямую» (fail_at не пишется), а настоящая
+        блокировка — включает (проверка не прошла)."""
         net = Net()
-        p = proxy(net, direct_fallback=[])
+        p = proxy(net)
         net.slow["1.1.1.1"] = {"slow.example."}
 
         async def go():
@@ -202,8 +201,7 @@ class SlowNameTest(unittest.TestCase):
         self.assertEqual(p.direct_fail_at, 0.0)
         net.mode["1.1.1.1"] = "rst"
         run(go)
-        self.assertGreater(p.direct_fail_at, p.direct_ok_at)
-        self.assertFalse(p.direct_down)                                     # без запасного имена всё равно к серверам
+        self.assertTrue(warns(p))
 
     def test_dns_view_shows_no_alarm(self):
         """Состояние для «Сервера» (dns_view) после медленного имени — без «не отвечают»; после настоящей блокировки —
@@ -232,96 +230,18 @@ class SlowNameTest(unittest.TestCase):
         net.mode["1.1.1.1"] = "freeze"
         run(go, "b.example")
         self.assertTrue(view().get("direct_down"))
-        self.assertEqual(view().get("fallback"), "used")
-
-
-class MirrorTest(unittest.TestCase):
-    """в) Общие серверы режут, запасной не ответил на одно имя: следующие имена — его ответ, а не SERVFAIL; запасной,
-    который правда не отвечает, пропускается сразу."""
-
-    def test_one_slow_name_at_the_fallback(self):
-        for kind, entry in (("plain", "77.88.8.8"), ("doh", "https://dns.example/dns-query#77.88.8.8"),
-                            ("dot", "tls://dns.example#77.88.8.8"), ("h3", "h3://dns.example/dns-query#77.88.8.8")):
-            net = Net()
-            net.mode["1.1.1.1"] = "rst"
-            net.answer[entry] = FB
-            p = proxy(net, direct_fallback=[entry])
-            net.slow[entry] = {"slow.example."}
-
-            async def go():
-                self.assertEqual((await ask(p, "a.example"))[0], "fb", kind)       # общие режут — у запасного
-                await settle(p)
-                self.assertTrue(p.direct_down, kind)
-                slow = await ask(p, "slow.example")
-                await settle(p)
-                return slow, [await ask(p, f"n{i}.example") for i in range(3)]
-            slow, nxt = run(go)
-            self.assertEqual(slow[0], "SF", kind)                                  # само это имя — SERVFAIL
-            self.assertEqual([w for w, _ in nxt], ["fb"] * 3, kind)
-            self.assertFalse(p._dp(0).fb_down, kind)
-            self.assertEqual(p._dp(0).fb_fail_at, 0.0, kind)                       # «запасной не отвечает» не было
-            self.assertEqual(len(net.checks(entry)), 1, kind)
-
-    def test_lost_packet_at_the_fallback(self):
-        net = Net()
-        net.mode["1.1.1.1"] = "rst"
-        p = proxy(net)
-        net.lost["77.88.8.8"] = {"lost.example."}
-
-        async def go():
-            await ask(p, "a.example")
-            await settle(p)
-            await ask(p, "lost.example")
-            await settle(p)
-            return await ask(p, "b.example")
-        self.assertEqual(run(go)[0], "fb")
-        self.assertFalse(p._dp(0).fb_down)
-
-    def test_dead_fallback_skipped_at_once(self):
-        """Запасной правда не отвечает (UDP 53 режут; HTTP/3 — UDP 443; DoH замерзает): первое имя ждёт его, как раньше,
-        дальше — сразу SERVFAIL, а сам он пробуется в фоне раз в DIRECT_RETRY."""
-        for kind, entry, how in (("plain", "77.88.8.8", "drop"), ("h3", "h3://dns.example/dns-query#77.88.8.8", "hello"),
-                                 ("doh", "https://dns.example/dns-query#77.88.8.8", "freeze")):
-            net = Net()
-            net.mode.update({"1.1.1.1": "rst", entry: how})
-            p = proxy(net, direct_fallback=[entry])
-
-            async def go():
-                first = await ask(p, "a.example")
-                during = await ask(p, "b.example")                  # проверка запасного ещё идёт — не ждём его
-                await settle(p)
-                return first, during, [await ask(p, f"n{i}.example") for i in range(2)]
-            first, during, nxt = run(go)
-            self.assertEqual(first[0], "SF", kind)
-            self.assertEqual(during[0], "SF", kind)
-            self.assertLess(during[1], 0.05, kind)
-            self.assertTrue(p._dp(0).fb_down, kind)
-            self.assertEqual([w for w, _ in nxt], ["SF", "SF"], kind)
-            self.assertLess(max(t for _, t in nxt), 0.05, kind)
-            asked = len([x for x in net.seen if x[1] == entry])
-            run(lambda: ask(p, "c.example"))
-            self.assertEqual(len([x for x in net.seen if x[1] == entry]), asked, kind)    # до DIRECT_RETRY не спрашивается
-            checks = len(net.checks(entry))
-            p._dp(0).fb_retry_at = 0                                 # прошло DIRECT_RETRY — проба в фоне, клиент не ждёт
-
-            async def probe():
-                r = await ask(p, "d.example")
-                await settle(p)
-                return r
-            r = run(probe)
-            self.assertEqual(r[0], "SF", kind)
-            self.assertLess(r[1], 0.05, kind)
-            self.assertGreater(len(net.checks(entry)), checks, kind)             # проба — контрольным запросом
+        self.assertNotIn("fallback", view())
 
 
 class RealBlockTest(unittest.TestCase):
-    """г) Настоящая блокировка в любом виде — первое имя получает ответ запасного не позже прежнего (сроки те же),
-    следующие — сразу у него, а серверы DNS потом пробуются в фоне."""
+    """г) Настоящая блокировка в любом виде — имя ждёт не дольше прежнего (один срок ответа) и получает SERVFAIL, проверка
+    решает «не отвечают»; имена без ответа потом её не повторяют до DIRECT_RETRY; блокировку сняли — первое имя с ответом
+    убирает строку."""
 
     CASES = (("doh", "syn"), ("doh", "rst"), ("doh", "hello"), ("doh", "freeze"), ("dot", "syn"), ("dot", "freeze"),
              ("plain", "drop"))
 
-    def test_each_kind_switches_at_once(self):
+    def test_each_kind_is_said(self):
         for encrypt, how in self.CASES:
             net = Net()
             net.mode["1.1.1.1"] = how
@@ -329,47 +249,22 @@ class RealBlockTest(unittest.TestCase):
 
             async def go():
                 first = await ask(p, "a.example")
-                nxt = [await ask(p, f"n{i}.example") for i in range(3)]     # проверка ещё идёт — уже у запасного
                 await settle(p)
                 later = await ask(p, "later.example")
-                return first, nxt, later
-            first, nxt, later = run(go)
+                await settle(p)
+                return first, later
+            first, later = run(go)
             limit = {"syn": ENC * 2, "hello": ENC * 2, "freeze": ENC * 2, "rst": 0.05, "drop": UDP}[how]
-            self.assertEqual(first[0], "fb", (encrypt, how))
+            self.assertEqual(first[0], "SF", (encrypt, how))
             self.assertLess(first[1], limit + 0.1, (encrypt, how))               # как раньше: один срок ответа
-            self.assertEqual([w for w, _ in nxt], ["fb"] * 3, (encrypt, how))
-            self.assertLess(max(t for _, t in nxt), 0.05, (encrypt, how))
-            self.assertTrue(p.direct_down, (encrypt, how))                       # проверка не прошла — «не отвечают»
-            self.assertGreater(p.direct_fail_at, p.direct_ok_at)
-            self.assertEqual(later[0], "fb", (encrypt, how))
-            self.assertLess(later[1], 0.05, (encrypt, how))
-            self.assertEqual([x[3] for x in net.seen if x[1] == "1.1.1.1"].count("a.example."), 1)
+            self.assertTrue(warns(p), (encrypt, how))                            # проверка не прошла — «не отвечают»
+            self.assertEqual(later[0], "SF", (encrypt, how))
+            self.assertEqual(p.stats.get("checks"), 1, (encrypt, how))          # второе имя без ответа — без проверки
+            self.assertEqual({x[1] for x in net.seen}, {"1.1.1.1"}, (encrypt, how))     # и никого больше
 
-    def test_probe_in_background_then_back(self):
-        """Через DIRECT_RETRY — контрольный запрос в фоне, клиент сразу получает ответ запасного; блокировку сняли —
-        имена снова у общих серверов."""
-        net = Net()
-        net.mode["1.1.1.1"] = "freeze"
-        p = proxy(net)
-
-        async def go():
-            await ask(p, "a.example")
-            await settle(p)
-            p.direct_retry_at = 0
-            net.mode["1.1.1.1"] = "ok"
-            r = await ask(p, "b.example")
-            self.assertTrue(busy(p._direct_probe))                    # проба идёт, клиент её не ждал
-            await settle(p)
-            return r, await ask(p, "c.example")
-        r, after = run(go)
-        self.assertEqual(r[0], "fb")
-        self.assertLess(r[1], 0.05)
-        self.assertEqual(after[0], "shared")
-        self.assertEqual(net.checks("1.1.1.1")[-1][3], ".")                     # проба — контрольным запросом
-
-    def test_probe_is_not_fooled_by_a_slow_name(self):
-        """Проба раз в DIRECT_RETRY спрашивает «. NS», а не имя клиента: медленное имя клиента не продлевает «не
-        отвечают» ещё на 2 минуты (раньше пробой был запрос клиента)."""
+    def test_lifted_block_clears_it(self):
+        """Блокировку сняли: имена всё время идут к серверам DNS, и первое с ответом убирает «не отвечают» — даже если
+        перед ним было медленное имя (оно только продлевает «не отвечают», новой проверки не начинает)."""
         net = Net()
         net.mode["1.1.1.1"] = "rst"
         p = proxy(net)
@@ -378,12 +273,16 @@ class RealBlockTest(unittest.TestCase):
         async def go():
             await ask(p, "a.example")
             await settle(p)
-            net.mode["1.1.1.1"] = "ok"                                          # блокировку сняли
-            p.direct_retry_at = 0
-            await ask(p, "slow.example")                                        # проба пришлась на медленное имя
-            await settle(p)
-        run(go)
-        self.assertFalse(p.direct_down)
+            self.assertTrue(warns(p))
+            net.mode["1.1.1.1"] = "ok"
+            slow = await ask(p, "slow.example")
+            self.assertTrue(warns(p))
+            return slow, await ask(p, "b.example")
+        slow, b = run(go)
+        self.assertEqual(slow[0], "SF")
+        self.assertEqual(b[0], "shared")
+        self.assertFalse(warns(p))
+        self.assertEqual(len(net.checks("1.1.1.1")), 1)
 
     def test_name_answered_meanwhile_wins(self):
         """Пока шла проверка, общий сервер ответил на другое имя (правило без пути спрашивает его и во время проверки) —
@@ -398,13 +297,12 @@ class RealBlockTest(unittest.TestCase):
             self.assertEqual((await ask(p, "www.youtube.com"))[0], "shared")     # ответ во время проверки
             await settle(p)
         run(go)
-        self.assertFalse(p.direct_down)
         self.assertEqual(p.direct_fail_at, 0.0)
 
 
 class PathsTest(unittest.TestCase):
     """д) У каждого пути своя проверка: медленное имя на «Напрямую — адрес» не трогает адрес системы, и наоборот; проверка
-    и запасной — с того же адреса (та же метка)."""
+    — с того же адреса (та же метка)."""
 
     def test_slow_name_on_one_path_only(self):
         net = Net()
@@ -422,8 +320,8 @@ class PathsTest(unittest.TestCase):
         self.assertEqual(sys_path[0], "shared")
         self.assertEqual(addr_path[0], "shared")
         self.assertEqual([c[2] for c in net.checks()], [AM])     # проверка — только этого пути и с его меткой
-        self.assertFalse(p._dp(AM).down)
-        self.assertFalse(p.direct_down)
+        self.assertFalse(warns(p, AM))
+        self.assertFalse(warns(p))
 
     def test_real_block_on_one_path_only(self):
         net = Net()
@@ -434,17 +332,17 @@ class PathsTest(unittest.TestCase):
             await ask(p, "a.example", "10.8.1.6")
             await settle(p, AM)
             net.mode["1.1.1.1"] = "ok"                           # с адреса системы общие отвечают
-            return await ask(p, "b.example"), await ask(p, "c.example", "10.8.1.6")
-        sys_path, addr_path = run(go)
-        self.assertTrue(p._dp(AM).down)
-        self.assertFalse(p.direct_down)
+            return await ask(p, "b.example")
+        sys_path = run(go)
+        self.assertTrue(warns(p, AM))
+        self.assertFalse(warns(p))
         self.assertEqual(sys_path[0], "shared")
-        self.assertEqual(addr_path[0], "fb")
-        self.assertEqual({s[2] for s in net.seen if s[1] == "77.88.8.8"}, {AM})   # запасной — с того же адреса
+        self.assertEqual({c[2] for c in net.checks()}, {AM})     # проверка — с того же адреса
 
 
-class NeverPastExitTest(unittest.TestCase):
-    """е) Имена клиентов через выход и имена правил без пути не уходят к запасному никогда — и во время проверки тоже."""
+class ExitNamesTest(unittest.TestCase):
+    """е) Имена клиентов через выход и имена правил без пути идут к общим серверам своим путём и проверку пути «напрямую»
+    не начинают — и во время неё ничего не меняется."""
 
     def test_during_the_check(self):
         net = Net()
@@ -461,26 +359,22 @@ class NeverPastExitTest(unittest.TestCase):
             await settle(p)
             return out
         out = run(go)
-        self.assertEqual(out["exit"][0], "shared")               # через выход — общие серверы, с меткой выхода
-        self.assertEqual(out["rule"][0], "shared")               # правило без пути — общие серверы, не запасной
-        self.assertEqual(out["direct"][0], "fb")                 # обычное имя «напрямую» во время проверки — запасной
-        to_fb = [x[3] for x in net.seen if x[1] == "77.88.8.8"]
-        self.assertNotIn("e.example.", to_fb)
-        self.assertNotIn("www.youtube.com.", to_fb)
-        self.assertIn(("doh", "1.1.1.1", EXIT, "e.example."), net.seen)
+        self.assertEqual({k: v[0] for k, v in out.items()}, {"exit": "shared", "rule": "shared", "direct": "shared"})
+        self.assertIn(("doh", "1.1.1.1", EXIT, "e.example."), net.seen)      # через выход — с меткой выхода
 
-    def test_during_a_real_block(self):
+    def test_exit_block_starts_no_check(self):
         net = Net()
         net.mode["1.1.1.1"] = "rst"
         p = proxy(net)
 
         async def go():
-            await ask(p, "a.example")
-            await settle(p)
-            return await ask(p, "e.example", "10.8.1.7"), await ask(p, "www.youtube.com")
-        via_exit, rule = run(go)
-        self.assertEqual((via_exit[0], rule[0]), ("SF", "SF"))
-        self.assertEqual([x[3] for x in net.seen if x[1] == "77.88.8.8"], ["a.example."])
+            r = await ask(p, "e.example", "10.8.1.7")
+            await asyncio.sleep(0.05)
+            return r
+        self.assertEqual(run(go)[0], "SF")
+        self.assertEqual(net.checks(), [])
+        self.assertNotIn(EXIT, p.dpaths)
+        self.assertFalse(warns(p))
 
 
 class ManyNamesTest(unittest.TestCase):
@@ -499,12 +393,27 @@ class ManyNamesTest(unittest.TestCase):
         self.assertEqual(len(net.checks()), 1)
         self.assertEqual(p.stats.get("checks"), 1)
 
+    def test_fifty_names_while_it_does_not_answer_no_new_check(self):
+        """Путь «не отвечает»: имена без ответа продлевают строку, а не начинают проверку на каждое имя."""
+        net = Net()
+        net.mode["1.1.1.1"] = "rst"
+        p = proxy(net)
+
+        async def go():
+            await ask(p, "a.example")
+            await settle(p)
+            await asyncio.gather(*[ask(p, f"x{i}.example") for i in range(50)])
+            await settle(p)
+        with mock.patch.object(dnsproxy, "MAX_INFLIGHT", 60):
+            run(go)
+        self.assertEqual(len(net.checks()), 1)
+        self.assertTrue(warns(p))
+
     def test_check_takes_no_client_place(self):
         net = Net()
         p = proxy(net)
         net.slow["1.1.1.1"] = {"slow.example."}
         net.check_delay = 0.5
-        net.mode["77.88.8.8"] = "ok"
 
         async def go():
             await ask(p, "slow.example")
@@ -515,7 +424,7 @@ class ManyNamesTest(unittest.TestCase):
                 r = await ask(p, "a.example")                         # единственное место — клиенту
             await settle(p)
             return r
-        self.assertEqual(run(go)[0], "fb")
+        self.assertEqual(run(go)[0], "shared")
 
 
 class CheckDetailsTest(unittest.TestCase):
@@ -538,7 +447,7 @@ class CheckDetailsTest(unittest.TestCase):
             await ask(p, "slow.example")
             await settle(p)
         run(go)
-        self.assertFalse(p.direct_down)
+        self.assertEqual(p.direct_fail_at, 0.0)
 
     def test_truncated_answer_to_check_is_an_answer(self):
         """Обычный DNS: «. NS» пришёл обрезанным (TC), а TCP 53 режут — сервер ответил, путь в порядке."""
@@ -561,7 +470,7 @@ class CheckDetailsTest(unittest.TestCase):
             await ask(p, "slow.example")
             await settle(p)
         run(go)
-        self.assertFalse(p.direct_down)
+        self.assertEqual(p.direct_fail_at, 0.0)
 
     def test_every_server_at_once(self):
         """Два общих сервера: первый замёрз, у второго медленное имя. Проверка спрашивает обоих сразу — второй отвечает,
@@ -575,7 +484,7 @@ class CheckDetailsTest(unittest.TestCase):
             await ask(p, "slow.example")
             await settle(p)
         run(go)
-        self.assertFalse(p.direct_down)
+        self.assertEqual(p.direct_fail_at, 0.0)
         self.assertEqual(len(net.checks("9.9.9.9")), 1)
 
     def test_not_longer_than_check_timeout(self):
@@ -589,7 +498,7 @@ class CheckDetailsTest(unittest.TestCase):
             await settle(p)
             return time.monotonic() - t0
         dt = run(go)
-        self.assertTrue(p.direct_down)
+        self.assertTrue(warns(p))
         self.assertLess(dt, ENC + 0.1)                        # CHECK_TIMEOUT, а не срок ответа имени (ENC × 2)
 
     def test_leaves_no_tasks(self):
@@ -606,38 +515,18 @@ class CheckDetailsTest(unittest.TestCase):
             return len(asyncio.all_tasks())
         self.assertEqual(run(go), 1)
 
-    def test_one_fallback_check_for_fifty(self):
-        net = Net()
-        net.mode["1.1.1.1"] = "rst"
-        p = proxy(net)
-        net.slow["77.88.8.8"] = {f"slow{i}.example." for i in range(50)}
-        net.check_delay = 0.1                                     # проверка ещё идёт, когда не ответили остальные
-
-        async def go():
-            await ask(p, "a.example")
-            await settle(p)
-            self.assertTrue(p.direct_down)
-            await asyncio.gather(*[ask(p, f"slow{i}.example") for i in range(50)])
-            await settle(p)
-        with mock.patch.object(dnsproxy, "MAX_INFLIGHT", 60):
-            run(go)
-        self.assertEqual(len(net.checks("77.88.8.8")), 1)
-        self.assertEqual(p.stats.get("fb_checks"), 1)
-        self.assertEqual(p.stats.get("fb_checks_ok"), 1)
-        self.assertFalse(p._dp(0).fb_down)
-
 
 class FreshConnectionTest(unittest.TestCase):
     """Проверка — на своём новом соединении, мимо очереди пула: все соединения пула могут ждать медленные имена (П31).
-    Настоящий _enc и _h3, подменены только пулы."""
+    Настоящий _enc и _h3, подменены только пулы. Проверка записей h3:// (servers у _check) до 1.27.0 шла у запасного DNS;
+    он убран (этап 2.3, часть 2), а проверка записей остаётся для пути по каждому серверу DNS (часть 2в, #65)."""
 
     def _proxy(self, **cfg):
         d = tempfile.mkdtemp()
         conf = os.path.join(d, "dns.json")
         with open(conf, "w") as f:
             json.dump({"listen": "10.8.1.1", "port": 53, "clients": "10.8.1.0/24", "upstreams": ["1.1.1.1"],
-                       "encrypt": "doh", "direct_fallback": ["77.88.8.8"], "default": {"mark": 0, "tcp": False},
-                       "routes": {}, **cfg}, f)
+                       "encrypt": "doh", "default": {"mark": 0, "tcp": False}, "routes": {}, **cfg}, f)
         return dnsproxy.Proxy(conf)
 
     def test_doh_and_dot_check_goes_past_a_busy_pool(self):
@@ -676,7 +565,7 @@ class FreshConnectionTest(unittest.TestCase):
     def test_h3_check_goes_past_a_busy_pool(self):
         from app import dohttp
         entry = "h3://dns.example/dns-query#77.88.8.8"
-        p = self._proxy(direct_fallback=[entry])
+        p = self._proxy()
 
         class BusyH3:
             host, path = "dns.example", "/dns-query"
@@ -693,11 +582,11 @@ class FreshConnectionTest(unittest.TestCase):
         self.assertIsNotNone(dohttp._CHECK_EXEC)
 
     def test_h3_checks_do_not_wait_for_frozen_threads(self):
-        """Запасной — две записи h3: одна замёрзла (её поток занят до срока и после конца проверки), другая живая.
-        Проверки на нескольких путях сразу не ждут друг друга: с 4 потоками часть из них ложно не проходила."""
+        """Две записи h3: одна замёрзла (её поток занят до срока и после конца проверки), другая живая. Проверки на
+        нескольких путях сразу не ждут друг друга: с 4 потоками часть из них ложно не проходила."""
         from app import dohttp
         fb = ("h3://192.0.2.1/dns-query", "h3://192.0.2.2/dns-query")   # адрес в записи — и на «Напрямую — адрес»
-        p = self._proxy(direct_fallback=list(fb), addr_marks=[0x2101, 0x2110])
+        p = self._proxy(addr_marks=[0x2101, 0x2110])
 
         def once(self, msg, host, path, timeout):
             if self.ip == "192.0.2.1":
@@ -801,75 +690,26 @@ class FreshConnectionTest(unittest.TestCase):
 
 
 class SighupTest(unittest.TestCase):
-    """Проверка или проба, начатая до SIGHUP с новыми серверами, пишет своё решение в прежнее состояние пути, а не в
-    новое (новые серверы начинают с чистого листа, как и раньше)."""
+    """Проверка, начатая до SIGHUP с новыми серверами, пишет своё решение в прежнее состояние пути, а не в новое (новые
+    серверы начинают с чистого листа, как и раньше)."""
 
-    def test_probe_result_stays_with_old_servers(self):
+    def test_check_result_stays_with_old_servers(self):
         net = Net()
         net.mode["1.1.1.1"] = "freeze"
         p = proxy(net)
 
         async def go():
-            await ask(p, "a.example")
-            await settle(p)
-            p.direct_retry_at = 0
-            await ask(p, "b.example")                                 # проба старых серверов пошла
+            await ask(p, "a.example")                                 # имя без ответа — проверка старых серверов пошла
             old = p._direct_probe
+            self.assertTrue(busy(old))
             net.mode["9.9.9.9"] = "freeze"
             cfg = dict(p.cfg, upstreams=["9.9.9.9"])
             with open(p.conf_path, "w") as f:
                 json.dump(cfg, f)
             p.load()                                                  # SIGHUP: новые серверы
-            await old                                                 # старая проба: не ответили
+            await old                                                 # старая проверка: не ответили
         run(go)
-        self.assertFalse(p.direct_down)
         self.assertEqual(p.direct_fail_at, 0.0)
-
-
-class SighupFallbackTest(unittest.TestCase):
-    """SIGHUP с новым запасным, пока имя ждёт общие серверы или идёт проверка прежнего запасного: решение о прежнем
-    запасном не ложится на новый (найдено отдельной проверкой исправления; было и до него)."""
-
-    def _reload(self, p, **cfg):
-        with open(p.conf_path, "w") as f:
-            json.dump(dict(p.cfg, **cfg), f)
-        p.load()
-
-    def test_change_while_a_name_waits(self):
-        net = Net()
-        net.mode.update({"1.1.1.1": "freeze", "77.88.8.8": "drop"})
-        net.answer["77.88.8.9"] = FB2
-        p = proxy(net)
-
-        async def go():
-            first = asyncio.ensure_future(ask(p, "a.example"))     # ждёт замёрзший общий сервер (ENC × 2)
-            await asyncio.sleep(0.1)
-            self._reload(p, direct_fallback=["77.88.8.9"])         # SIGHUP: новый запасной, он отвечает
-            await first                                              # прежний запасной не ответил
-            for m in (p._dp(0).probe, p._dp(0).fb_probe):
-                if busy(m):
-                    await m
-            await asyncio.sleep(ENC * 2)                             # и его проверка — тоже
-            return await ask(p, "b.example")
-        b = run(go)
-        self.assertFalse(p._dp(0).fb_down)
-        self.assertEqual(p._dp(0).fb_fail_at, 0.0)
-        self.assertEqual(b[0], "fb2")
-
-    def test_change_while_the_fallback_is_checked(self):
-        net = Net()
-        net.mode.update({"1.1.1.1": "rst", "77.88.8.8": "drop"})
-        p = proxy(net)
-
-        async def go():
-            await ask(p, "a.example")                               # общие режут, запасной молчит — его проверка
-            old = p._dp(0).fb_probe
-            self.assertTrue(busy(old))
-            self._reload(p, direct_fallback=["77.88.8.9"])
-            await old
-        run(go)
-        self.assertFalse(p._dp(0).fb_down)
-        self.assertEqual(p._dp(0).fb_fail_at, 0.0)
 
 
 if __name__ == "__main__":

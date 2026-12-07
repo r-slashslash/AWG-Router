@@ -350,71 +350,24 @@ def _set_block(name: str, cidrs: list[str], comment: str = "") -> str:
 
 # отметка правил «до панели» в их c_prerouting (generate(hold=True)): проход, увидевший её в ядре, ставит свой набор
 HOLD_MARK = "awgr-hold-rules"
-DOM_SET = "dom4"     # адреса сайтов из правил по доменам по ответам DNS на сервере (режим «фильтр по DNS»)
-DOM_TABLE = "awgr_dom"   # своя маленькая таблица набора (1.26.0, Л8.09): не пересоздаётся вместе с таблицей панели
-DOM_MATCH = f"meta mark & {config.DOM_BIT:#x} == {config.DOM_BIT:#x} "     # адрес из набора (бит ставит DOM_TABLE)
-DOM_CLEAR = f"meta mark set meta mark & {0xFFFFFFFF ^ config.DOM_BIT:#x}"
-
-
-def dom_set(proto: str = "awg") -> str:
-    """Набор «фильтра по DNS» протокола: AmneziaWG (и общий в режиме контейнера) — DOM_SET, как до 1.27.0; другие — свой
-    (режим хоста, программа DNS на протокол — этап 2.3, часть 1в)."""
-    return DOM_SET if proto == "awg" else f"{DOM_SET}_{proto}"
-
-
-def dom_ruleset(wg_iface, sets: dict[str, str] | None = None) -> str:
-    """Своя таблица «фильтра по DNS» (Л8.09): набор DOM_SET и цепочка, которая ставит config.DOM_BIT пакетам клиентов к
-    адресам набора. Раньше набор жил в таблице панели вместе со всеми списками сетей, и каждая команда nft читала их все:
-    со списком на ~100 тысяч сетей запись адреса на 1 vCPU шла 1,3–1,8 с — дольше, чем ответ DNS её ждёт (SET_WAIT), и
-    первое соединение к новому сайту из правила шло по «По умолчанию», с «Напрямую» — мимо выхода. Здесь запись ~12 мс при
-    любых списках, а таблица панели пересоздаётся, не трогая набор (окно Е5 — набор пуст до resync — закрыто).
-    Применяется как есть, без delete: набор остаётся со своими адресами, правила цепочки заменяются (flush) — всё одной
-    транзакцией. Цепочка раньше c_quic (mangle + 5) и c_prerouting (mangle + 10); чужой бит DOM_BIT снимается.
-    sets — набор у каждого интерфейса клиентов (режим хоста, этап 2.3, часть 1в: у протокола своя программа DNS на сервере
-    и свой набор — запись одной программы не укорачивает срок адреса, который записала другая); один набор на всех (так до
-    1.27.0 и в режиме контейнера) — прежний текст."""
-    T = DOM_TABLE
-    local = ", ".join(LOCAL_NETS)
-    names = ifaces(wg_iface)
-    sets = {n: (sets or {}).get(n) or DOM_SET for n in names}
-    one = len(set(sets.values())) == 1
-    decl = "".join(f"\tset {n} {{\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t}}\n" for n in dict.fromkeys(sets.values()))
-    mark = f"meta mark set meta mark | {config.DOM_BIT:#x} return"
-    hits = [f"\t\tip daddr @{next(iter(sets.values()))} {mark}"] if one else \
-        [f'\t\tiifname "{i}" ip daddr @{n} {mark}' for i, n in sets.items()]
-    return f"""table ip {T} {{
-{decl}\tchain c_dom {{
-\t\ttype filter hook prerouting priority mangle + 4; policy accept;
-\t}}
-}}
-flush chain ip {T} c_dom
-table ip {T} {{
-\tchain c_dom {{
-\t\tiifname != {ifm(wg_iface)} return
-\t\tmeta l4proto != {{ tcp, udp }} return
-\t\tth dport != {{ 80, 443 }} return
-\t\tip daddr {{ {local} }} return
-{chr(10).join(hits)}
-\t\t{DOM_CLEAR}
-\t}}
-}}
-"""
+# «Фильтр по DNS» (1.21.0–1.26.0, убран в 1.27.0 — решение владельца 2026-12-05): его таблица в сети цели прежнего выпуска.
+# Новая цель (обновление в режиме хоста, переезд входа) убирает её один раз (Engine._drop_old_dom, routernet.clean_input):
+# её цепочка ставила пакетам клиентов к адресам набора бит 0x80000000, а правила панели его больше не снимают
+OLD_DOM_TABLE = "awgr_dom"
 # метки выходов (MARK_BASE + 1…MAX_UPSTREAMS) и политик sniproxy.py (SNIFF_OUT_BASE + i) — по старшим битам
 EXIT_MASK = 0xFFFFFF00
 
 
 def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = False,
-                  outs=None, dom: bool = False, quic: bool = False, labels: bool = False, web_block: bool = False) -> str:
+                  outs=None, quic: bool = False, labels: bool = False, web_block: bool = False) -> str:
     """Цепочка политики. sniff — у политики есть правила по доменам: её TCP 80/443 идёт в
     sniproxy.py, а QUIC (UDP 443) блокируется — кроме пакетов, которые разобрала по имени очередь
     (quic: метка «пропустить» — дальше обычные правила; остальные решения цепочка c_prerouting
-    принимает раньше), и браузер переходит на обычный HTTPS. dom — только к адресам из набора
-    DOM_SET (режим «фильтр по DNS»): остальное идёт ядром, и HTTP/3 к ним работает.
+    принимает раньше), и браузер переходит на обычный HTTPS.
     outs — свои цепочки выходов (для q_* в hook output).
     labels — учёт по правилам: совпавшее правило ставит соединению метку conntrack со своим номером в политике
     (policy["slots"]), «По умолчанию» — RULE_DEFAULT_SLOT; по ним считает таблица racct_ruleset. У правила с
     ограничением скорости (policy["lims"]) — ещё метки RULE_LIM_BASE + номер ограничения и RULE_LIM_ANY.
-    dom — перехватывать только адреса из набора «фильтра по DNS»: на них бит config.DOM_BIT (ставит DOM_TABLE).
     web_block — посредника нет, потому что панели нет, она его ещё не запустила или он не смог запуститься (generate:
     sni_wait): TCP 80/443 и QUIC — в блок, а не по правилам по адресам и «По умолчанию» (З2, Л1.09)."""
     oc = outs or out_chain
@@ -422,20 +375,17 @@ def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = Fa
     lims = (policy.get("lims") or ()) if labels else ()
     lines = [f"\tchain {name} {{"]
     if web_block:
-        # все, не только новые и не только адреса из DOM_SET: набор в новой таблице пуст, а устройства ходят по адресам
-        # из своего кэша — сайт из правила ушёл бы по правилам по адресам, с «Напрямую» — с адреса сервера
+        # все, не только новые: сайт из правила ушёл бы по правилам по адресам, с «Напрямую» — с адреса сервера
         lines.append(f"\t\ttcp dport {{ 80, 443 }} goto {oc('block')}")
         lines.append(f"\t\tudp dport 443 goto {oc('block')}")
     if sniff:
-        pre = DOM_MATCH if dom else ""
         skip = f"meta mark != {config.QUIC_PASS_MARK:#x} " if quic else ""
-        lines.append(f"\t\t{pre}udp dport 443 {skip}goto {oc('block')}")
-        # только новые соединения: открытое раньше (до перенаправления или до того, как адрес попал в dom4) с этой меткой
-        # ушло бы по основной таблице мимо выхода — перенаправить его уже нельзя, оно идёт по правилам ниже
-        lines.append(f"\t\t{pre}tcp dport {{ 80, 443 }} ct state new meta mark set {config.SNIFF_MARK:#x} accept")
+        lines.append(f"\t\tudp dport 443 {skip}goto {oc('block')}")
+        # только новые соединения: открытое раньше (до перенаправления) с этой меткой ушло бы по основной таблице мимо
+        # выхода — перенаправить его уже нельзя, оно идёт по правилам ниже
+        lines.append(f"\t\ttcp dport {{ 80, 443 }} ct state new meta mark set {config.SNIFF_MARK:#x} accept")
         # пакеты уже перенаправленных соединений (их ведёт conntrack) — посреднику, мимо правил по адресам
-        # (бит набора снимается: дальше он не нужен, а c_forward отвергает пакет с ним)
-        lines.append(f"\t\t{pre}tcp dport {{ 80, 443 }} ct status dnat {DOM_CLEAR} accept")
+        lines.append("\t\ttcp dport { 80, 443 } ct status dnat accept")
     for i, (list_ids, out) in enumerate(policy["rules"]):
         lab = f"ct label set {int(slots[i])} " if slots is not None else ""
         if i < len(lims) and lims[i] is not None:
@@ -596,7 +546,7 @@ def _c2c_lines(names: list[str], c2c) -> list[str]:
 
 def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              global_policy: dict, client_policies: dict[str, dict], sniff_port: int | None = None,
-             balance: set[int] | frozenset = frozenset(), dom_filter: bool = False,
+             balance: set[int] | frozenset = frozenset(),
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None,
@@ -629,8 +579,6 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         Docker»}: клиентам закрыт путь к контейнерам Docker (Л1.08), кроме опубликованных портов (ct status dnat) и DNS
         приложения AmneziaVPN (порт 53); с open — открыт. И так и так соединение, которое Docker перенаправил в свой
         контейнер (опубликованный порт), идёт к нему, а не в выход клиента (c_docker, У6). None — сетей нет.
-    dom_filter — перехватывать только адреса из набора DOM_SET (его наполняет dnsproxy.py; набор и бит config.DOM_BIT —
-        в своей таблице DOM_TABLE, dom_ruleset; здесь — только проверка бита).
     quic — первые пакеты QUIC таких клиентов идут в очередь ядра (sniproxy.py разбирает имя), а не
     блокируются: цепочка c_quic; без слушателя (bypass) пакет блокируется, как без очереди.
     strict — правила по доменам сейчас не действуют (sniff_port None), а выбрано «тогда блокировать»:
@@ -671,7 +619,6 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     used_lists = sorted({lid for p in policies.values() for l, _ in p["rules"] for lid in l})
     available = {lid for lid in used_lists if lists.get(lid)}
 
-    dom_filter = bool(dom_filter and marks)
     quic = bool(quic and marks)
     out = [f"table ip {T}", f"delete table ip {T}", f"table ip {T} {{"]
     out.append(_set_block("local4", LOCAL_NETS))
@@ -712,8 +659,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     qlab = (f"\t\tudp dport 443 meta mark & {bits:#x} != 0x0 jump q_lab\n") if quic else ""
     quic_line = qlab + (f"\t\tudp dport 443 meta mark {config.QUIC_PASS_MARK:#x} "
                  f"ct mark set {config.QUIC_PASS_MARK | config.QUIC_CT_BIT:#x}\n"
-                 # бит набора «фильтра по DNS» — не вердикт очереди (очередь без посредника пропускает пакет как был)
-                 f"\t\tudp dport 443 meta mark & {0xFFFFFFFF ^ config.DOM_BIT:#x} != 0x0 "
+                 f"\t\tudp dport 443 meta mark != 0x0 "
                  f"meta mark != {config.QUIC_PASS_MARK:#x} "
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
     out.append(f"""\tchain c_prerouting {{
@@ -739,7 +685,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         if strict and not sniff_port and policies[name].get("domain"):
             out.append(f"\tchain {name} {{\n\t\tgoto o_block\n\t}}")
             continue
-        out.append(_policy_chain(name, policies[name], available, name in marks, dom=dom_filter, quic=quic,
+        out.append(_policy_chain(name, policies[name], available, name in marks, quic=quic,
                                  labels=labels,
                                  web_block=sni_wait and not sniff_port and bool(policies[name].get("domain"))))
     if quic:
@@ -753,7 +699,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                        f"ct label set {k} meta mark set meta mark & {strip:#x} return\n" for k in qs)
         out.append(f"\tchain q_lab {{\n{lab}\t\tmeta mark set meta mark & {strip:#x}\n\t}}")
 
-    out.append(f"\tchain o_direct {{\n\t\t{DOM_CLEAR} accept\n\t}}")
+    out.append("\tchain o_direct {\n\t\taccept\n\t}")
     out.append(f"\tchain o_block {{\n\t\tmeta mark set {config.MARK_BLOCK:#x} accept\n\t}}")
     for k in addr_ks:
         m = addr_mark(k) if k in addrs else config.MARK_BLOCK
@@ -799,8 +745,6 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         f"\t\tmeta mark {config.MARK_BLOCK:#x} reject with icmp type admin-prohibited",
         # биты номера правила из вердикта QUIC снимает q_lab; дошли сюда — метка выхода не та, что у ip rule
         f'\t\tiifname {w} meta mark & {bits:#x} != 0x0 reject with icmp type admin-prohibited',
-        # бит набора «фильтра по DNS» снимается до маршрутизации; дошёл сюда — путь не тот, что выбрали правила
-        f'\t\tiifname {w} {DOM_MATCH}reject with icmp type admin-prohibited',
         # страховка: пакет с меткой выхода уходит не в туннель (ip rule этой метки ещё нет или уже нет —
         # основная таблица) — отказ, а не путь мимо выхода
         f'\t\tmeta mark & {EXIT_MASK:#x} == {config.MARK_BASE:#x} oifname != "{config.IFACE_PREFIX}*" '
@@ -826,7 +770,6 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
             who, sname = "ip saddr @q_take ", "q_take"
         out.append(f"\tset {sname} {{\n\t\ttype ipv4_addr\n"
                    + (f"\t\telements = {{ {', '.join(elems)} }}\n" if elems else "") + "\t}")
-        dom = DOM_MATCH if dom_filter else ""
         keep = 0xFFFFFFFF ^ config.QUIC_CT_BIT
         # Чужая метка до нас (wg-quick с полным туннелем: `meta mark set ct mark` в premangle) — не решение: c_prerouting
         # принял бы её как решение очереди, а решение для остановленного выхода ушло бы мимо него (проверка исправлений)
@@ -841,10 +784,10 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 \t\tiifname != {w} return
 \t\tudp dport != 443 return
 \t\tip daddr @local4 return
-{closed}\t\tmeta mark set meta mark & {config.DOM_BIT:#x}
+{closed}\t\tmeta mark set 0x0
 \t\tct mark {{ {restore} }} meta mark set ct mark & {keep:#x} accept
 \t\tct state != new return
-\t\t{who}{dom}queue num {config.QUIC_QUEUE} bypass
+\t\t{who}queue num {config.QUIC_QUEUE} bypass
 \t}}""")
 
     if marks:
