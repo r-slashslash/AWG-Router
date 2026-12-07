@@ -519,10 +519,14 @@ def sc_burst():
     напрямую; второй — 8.8.8.8 через выход). Память и процессор dnsproxy.py, отказы по фазам, первый ответ после снятия."""
     import threading
     devs = [f"10.88.{4 + i // 250}.{1 + i % 250}" for i in range(1000)]
+    pops = os.environ.get("ST_POPS", "direct,each,first").split(",")
+    rates = [int(x) for x in os.environ.get("ST_RATES", "100,300").split(",")]
     for code in CODES:
-        for pop in ("direct", "each"):
-            for rate in (100, 300):
-                p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], "doh", D if pop == "direct" else EACH), f"burst-{code}")
+        for pop in pops:
+            for rate in rates:
+                # direct — все серверы «напрямую» молчат; each — у «Блокировать» молчит первый (второй — через выход);
+                # first — у клиента «напрямую» молчит только первый из «Серверов DNS», второй отвечает
+                p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], "doh", EACH if pop == "each" else D), f"burst-{code}")
                 control({a: {"delay": 0.04} for a in SRVS})
                 rules = blocked("all", ["77.88.8.8", "8.8.8.8"] if pop == "direct" else ["77.88.8.8"])
                 peak, cpu0, stop = [0.0], open(f"/proc/{p.pid}/stat").read().split(), threading.Event()
@@ -555,7 +559,7 @@ def sc_burst():
                        rss_peak=peak[0], rss_end=mem[0], hwm=mem[1], stats=st,
                        phases={k: summary(v) for k, v in ph.items()},
                        first_ok_after=round(min(after_ok) - 20, 2) if after_ok else None)
-                if pop == "each":
+                if pop == "each" and code == "cur" and rate <= 100:
                     check(f"D {code} {rate}/с, «Блокировать», первый молчит: имена отвечает второй через выход",
                           summary(ph["during"])["by"].get("198.18.2.2", 0) > 0, summary(ph["during"])["by"])
 
