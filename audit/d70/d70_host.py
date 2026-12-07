@@ -704,7 +704,7 @@ def roam_trace(sec=3.0):
 def pin(on):
     """Защита от отката: пока туннель на внутреннем адресе — пакеты выходного сервера с его внешнего адреса не принимать."""
     if on:
-        nft("dsrv", 'table ip d70pin {\n chain in {\n  type filter hook input priority -400; policy accept;\n'
+        nft("dsrv", 'table ip d70pin {\n chain pin_in {\n  type filter hook input priority -400; policy accept;\n'
                     f'  ip saddr {PUB_EXIT} udp sport 51820 drop\n }}\n}}\n')
     else:
         sh("dsrv", "nft", "delete", "table", "ip", "d70pin")
