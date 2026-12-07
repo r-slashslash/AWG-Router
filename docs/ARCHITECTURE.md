@@ -257,9 +257,12 @@ domain rules become a block.
 
 ## Speed limits
 
-`shaping.plan` builds `tc` commands (HTB; `ifb` devices for incoming traffic) and
+`shaping.plan_groups` builds `tc` commands (HTB; `ifb` devices for incoming traffic) and
 `Engine._sync_shaping` applies them. Only queues owned by the panel (`shaping.HANDLE`,
 `shaping.IFB_PREFIX`) are touched. Nothing set means one `tc qdisc show` per target (to clear leftovers) and nothing else.
+Each protocol has its own shared limit and its own clients (1.27.0): in the router one tree on the link with a branch per
+protocol, picked by the client's subnet; on the host a tree on each server's interface (`awg0`, `awgw0`) with its own
+`ifb` (`awgq0`, `awgqw0`). `Engine.shaping_plan` takes the protocols from `system.client_groups`.
 
 ## Panel state
 
