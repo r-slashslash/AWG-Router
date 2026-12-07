@@ -712,11 +712,11 @@ def sc_window():
                                   w.checks_between(16, 39.5) <= 1, (w.checks_between(8, 16), w.checks_between(16, 39.5)))
 
 
-def sc_episodes():
+def sc_episodes(kinds=("lose30", "lose70", "blink50", "blink70")):
     """K — у первого сервера «мигает» путь (50 и 70 % соединений замерзает) или теряются ответы (30 и 70 %), второй в
     порядке; 600 имён за 120 с с пяти устройств, повтор раз в 1 с: сколько раз первый уходит в конец и сколько там
     держится (строку на «Сервере» показывать после N с — чтобы не мигала), и не хуже ли имена, чем до части 2д."""
-    for kind in ("lose30", "lose70", "blink50", "blink70"):
+    for kind in kinds:
         for code in CODES:
             p = Proxy(code, pconf(["77.88.8.8", "8.8.8.8"], "doh", D), f"k-{code}")
             try:
@@ -724,8 +724,9 @@ def sc_episodes():
                     block(*blocked(kind, ["77.88.8.8"]))
                     control({a: {"delay": 0.04} for a in SRVS})
                 else:
-                    control({a: ({"lose": int(kind[4:]) / 100, "delay": 0.04} if a == "77.88.8.8" else {"delay": 0.04})
-                             for a in SRVS})
+                    # loseNNns — теряются и ответы «. NS» (проверки сервера тоже не проходят с той же долей)
+                    control({a: ({"lose": int(kind[4:6]) / 100, "delay": 0.04, "losens": kind.endswith("ns")}
+                                 if a == "77.88.8.8" else {"delay": 0.04}) for a in SRVS})
                 w = Watch(p, "77.88.8.8")
                 res = devices(names(600, "k", 0.2, (5,)), "r1", devs=[f"10.88.1.{j}" for j in range(5, 10)], tag="k")
                 st = stats2e(p.stats())
@@ -843,8 +844,8 @@ def sc_real2e():
                 result("real-each2e", enc=enc, code=code, summary=s, stats=st, via_exit=cdelta(c0, c1, "x", "8.8.8.8"),
                        direct8=cdelta(c0, c1, "d", "8.8.8.8"), direct77=cdelta(c0, c1, "d", "77.88.8.8"))
                 if code == "cur":
-                    check(f"R2b {enc}: ответы есть, проверок пути (П31) — единицы", ans(s) >= 28 and st["checks"] <= 3,
-                          (s, st))
+                    check(f"R2b {enc}: ответы есть, имён дольше 3 с — только окно (не больше 8)",
+                          ans(s) >= 28 and s["gt3"] <= 8, (s, st))
     if want("R9"):
         for enc in ("doh", "dot"):
             for code in CODES:
@@ -1136,7 +1137,8 @@ def main():
                     fn()
             if want("W") or want("WE"):
                 sc_window()
-            for name, fn in (("K", sc_episodes), ("S", sc_slow2e), ("O", sc_own2e)):
+            for name, fn in (("K", sc_episodes), ("S", sc_slow2e), ("O", sc_own2e),
+                             ("K2", lambda: sc_episodes(("lose30ns", "lose50ns", "lose70ns")))):
                 if ONLY and name in ONLY:
                     fn()
     finally:

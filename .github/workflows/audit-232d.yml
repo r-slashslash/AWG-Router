@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]
-        part: [W, WE, K, S, O, B, C, burst, real2e]
+        part: [W, WE, K, K2, S, O, B, C, burst, real2e]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -57,6 +57,7 @@ jobs:
             W) mode=synth; only=W; codes=prev,cur,ne ;;
             WE) mode=synth; only=WE; codes=prev,cur ;;
             K) mode=synth; only=K; codes=prev,cur ;;
+            K2) mode=synth; only=K2; codes=prev,cur ;;
             S) mode=synth; only=S; codes=prev,cur ;;
             O) mode=synth; only=O; codes=prev,cur,ne ;;
             B) mode=synth; only=B; codes=prev,cur ;;
