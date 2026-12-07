@@ -634,12 +634,17 @@ class Watch:
             except (OSError, ValueError):
                 continue
             lst = [(x[1], x[2]) for x in st.get("last") or ()]
-            self.samples.append((round(time.monotonic() - self.t0, 1), self.key in lst))
+            self.samples.append((round(time.monotonic() - self.t0, 1), self.key in lst, st.get("checks", 0)))
+
+    def checks_between(self, a, b):
+        """Проверок пути (П31) за [a, b) с начала наблюдения."""
+        xs = [c for t, _, c in self.samples if a <= t < b]
+        return (xs[-1] - xs[0]) if len(xs) > 1 else 0
 
     def episodes(self):
         self.stop.set()
         eps, start, prev = [], None, None
-        for t, on in self.samples:
+        for t, on, _ in self.samples:
             if on and start is None:
                 start = t
             if not on and start is not None:
@@ -693,6 +698,7 @@ def sc_window():
                     back = [r[0] for r in res if r[0] >= 40.5 and r[4] == 0 and r[5] and r[5].split(".")[2] == "1"]
                     ph = phases(res, [("before", 0, 7.5), ("w", 8.5, 16), ("late", 16, 39.5), ("after", 40.5, 75)])
                     result("window", pop=pop, enc=enc, code=code, rate=rate, phases=ph, stats=st, cpu_s=cpu, hwm=mem[1],
+                           p31_w=w.checks_between(8, 16), p31_late=w.checks_between(16, 39.5),
                            by_late=by_server(res, 16, 39.5), by_after=by_server(res, 40.5, 75),
                            first_back_after=round(min(back) - 40, 1) if back else None, episodes=eps)
                     if code == "cur":
@@ -702,8 +708,8 @@ def sc_window():
                         check(f"{pop} {enc} {rate}/с: первый вернулся после снятия (проверка раз в 30 с)",
                               bool(back) and min(back) - 40 < 35, back[:3])
                         if pop == "WE":
-                            check(f"WE {rate}/с: проверок пути (П31) — единицы, а не на каждое имя",
-                                  st["checks"] <= 5, st)
+                            check(f"WE {rate}/с: после окна проверок пути (П31) нет (раньше — на каждое имя)",
+                                  w.checks_between(16, 39.5) <= 1, (w.checks_between(8, 16), w.checks_between(16, 39.5)))
 
 
 def sc_episodes():
@@ -807,7 +813,7 @@ def sc_own2e():
                 p.stop()
                 block()
             ph = phases(res, [("before", 0, 4.5), ("w", 5.5, 15), ("late", 15, 34.5), ("after", 35.5, 45)])
-            result("own", kind=kind, code=code, phases=ph, by_late=by_server(res, 15, 34.5),
+            result("own", entry_kind=kind, code=code, phases=ph, by_late=by_server(res, 15, 34.5),
                    by_after=by_server(res, 35.5, 45), stats=st)
             if code == "cur":
                 check(f"O {kind}: после окна имена — у второй записи без ожидания (p90 < 1 с)",
@@ -889,7 +895,7 @@ def sc_real2e():
                     p.stop()
                     block()
                 ph = phases(res, [("before", 0, 2.5), ("w", 3.5, 13), ("late", 13, 32.5), ("after", 33.5, 40)])
-                result("real-own2e", kind=kind, code=code, phases=ph, stats=st)
+                result("real-own2e", entry_kind=kind, code=code, phases=ph, stats=st)
                 if code == "cur":
                     check(f"R10 {kind}: после окна — у второй записи без ожидания", (ph["late"]["p90"] or 99) < 1.5,
                           ph["late"])
