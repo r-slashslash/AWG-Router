@@ -597,5 +597,54 @@ class ConfigDnsTest(unittest.TestCase):
         self.assertEqual(cm.exception.msg.key, "srv.fallback_dns_self")
 
 
+# ====================================================================== правила «до панели» вместо набора панели
+class HoldRulesInPlaceTest(unittest.TestCase):
+    """Таблицу панели убрали (чужой скрипт, служба nftables), и служба сервера, запущенная до следующего прохода, загрузила
+    свой файл «до панели» (выходы в блок, без подмены адреса у выходов). Проход видит таблицу на месте и тот же свой текст — и
+    раньше её не трогал: выходы и DNS через выход не работали до любой смены правил (стенд части 1в этапа 2.3: после
+    `nft delete table` и перезапуска awg-quick@awg0 у c_postrouting не было ни одной строки). Правила «до панели» несут
+    отметку, проход по ней ставит свой набор."""
+
+    def test_marker(self):
+        gp = {"rules": [], "default": "direct", "domain": []}
+        hold = nftgen.generate(["awg0", W], {}, [], gp, {}, None, hold=True)
+        self.assertIn(f'iifname != {{ "awg0", "awgw0" }} return comment "{nftgen.HOLD_MARK}"', hold)
+        self.assertNotIn(nftgen.HOLD_MARK, nftgen.generate(["awg0", W], {}, [], gp, {}, None))
+        e = eng()
+        e._policies = mock.Mock(return_value=(gp, {}))
+        for n in ("_cidrs", "labels_on", "dom_wide", "_up_list", "sticky_nums", "dom_filter_on", "strict", "limit_rates",
+                  "docker_block"):
+            setattr(e, n, mock.Mock(return_value=None if n != "_up_list" else []))
+        e.labels_on.return_value = False
+        e._sniff_slots, e.sni_state = {}, None
+        with mock.patch.object(nftgen, "generate", return_value="x") as g:
+            e.hold_ruleset(host(), tr.st())
+            self.assertIs(g.call_args.kwargs["hold"], True)
+            e.build_ruleset(host(), tr.st())
+            self.assertIs(g.call_args.kwargs["hold"], False)
+
+    def test_pass_replaces_them(self):
+        from tests import test_v121f
+        o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        listing = {"text": ""}
+        base = o.ns
+
+        def ns(cmd, **kw):
+            if cmd[:3] == ["nft", "list", "chain"] and o.table["present"]:
+                return subprocess.CompletedProcess(cmd, 0, listing["text"], "")
+            return base(cmd, **kw)
+        o.t.ns.side_effect = ns
+        o.reconcile(o.t)
+        o.reconcile(o.t)
+        n = len([x for x in o.log if x[0] == "nft"])
+        o.reconcile(o.t)                                    # тот же текст, набор панели на месте — не ставится
+        self.assertEqual(len([x for x in o.log if x[0] == "nft"]), n)
+        listing["text"] = f'\t\tiifname != "awg0" return comment "{nftgen.HOLD_MARK}"\n'
+        o.reconcile(o.t)                                    # в ядре — правила «до панели»: свой набор снова
+        self.assertGreater(len([x for x in o.log if x[0] == "nft"]), n)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,6 +33,7 @@ ufw, awg, awg-quick, amneziawg-go, wg, wg-quick в PATH.
 """
 import json
 import logging
+import random
 import os
 import re
 import shutil
@@ -947,6 +948,16 @@ def no_awg0_dns(eng, passes, wpk):
         passes(3)
     got = wait_probe(WC_NS, lambda g: g.startswith("DNS rcode=0"), "dns", dns, "dom.test", secs=45)
     check("awg0 снова: DNS клиента WireGuard отвечает", got.startswith("DNS rcode=0"), got)
+    # служба AmneziaWG перезапустилась, пока таблицы панели не было, — загрузила свой файл «до панели» (выходы в блок, у
+    # выхода нет подмены адреса). Проход панели ставит свой набор и при том же своём тексте (по отметке правил «до панели»):
+    # раньше выходы и DNS через выход стояли до любой смены правил (стенд части 1в этапа 2.3)
+    tab = table()
+    check("служба загрузила правила «до панели» без таблицы панели — проход поставил свой набор (у выхода — подмена адреса)",
+          nftgen.HOLD_MARK not in tab and 'oifname "awgr1" snat to' in tab, tab[-400:])
+    name = f"n{random.randint(1, 10 ** 6)}.dom.test"
+    got = wait_probe(WC_NS, lambda g: g.startswith("DNS rcode=3"), "dns", "9.9.9.9", name, secs=20)
+    check("…новое имя из правила по доменам — через выход, сервер DNS ответил (NXDOMAIN, а не SERVFAIL)",
+          got.startswith("DNS rcode=3"), got)
 
 
 def listening(port: int, proto: str) -> dict[str, set]:
