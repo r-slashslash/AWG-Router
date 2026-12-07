@@ -1055,9 +1055,13 @@ def awg_switch_on_container(ready=None) -> str | None:
                 recreate_with_port(name, srv.dir, srv.iface, old_port, cur.port, prev.render(), gate=not own)
                 gate_open(ports=[old_port], always=True)    # ворота выключенного на прежнем порту: там больше никого
             except SysError as e:
-                # прежний контейнер вернулся с прежним конфигом и запущен (recreate_with_port) — прежние настройки
+                # прежний контейнер вернулся с прежним конфигом и запущен (recreate_with_port) — прежние настройки. Отметку
+                # смены не записать (диск полон) — смены не было: контейнер не трогали, конфиг — прежний, а запустить его некому
                 log.warning("AmneziaWG: on with the new port %s failed — the previous settings are back: %s", cur.port, e)
                 back = True
+                if not ((docker_get(f"/containers/{q}/json") or {}).get("State") or {}).get("Running"):
+                    gate_close([] if own else _udp_ports(info))
+                    docker_api("POST", f"/containers/{q}/start", timeout=40)
             policy_back()                           # новый (или вернувшийся) контейнер — с политикой «no» выключенного
         else:
             policy_back()

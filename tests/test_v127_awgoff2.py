@@ -391,6 +391,17 @@ class SwitchOnPendingTest(ta.TmpData):
         self.assertEqual(system.awg_off_load(), {})
         self.assertEqual(dk.c["policy"], "always")
 
+    def test_new_port_not_even_tried_still_starts(self):
+        """Отметку смены порта не записать (диск полон): пересоздания не было, контейнер стоит с прежним конфигом — включение
+        всё равно запускает его (прежние настройки), а не оставляет «включённым» и стоящим."""
+        self.pending(port=51821)
+        dk = FakeDockerRe(running=False, policy="no")
+        with dk.patches()[0], dk.patches()[1], \
+                mock.patch.object(system, "recreate_with_port", side_effect=system.SysError("srv.port_mark")):
+            system.awg_switch_on_container()
+        self.assertTrue(dk.c["running"])
+        self.assertEqual(system.awg_switched, [("back", NAME)])
+
     def test_port_changed_outside_the_panel(self):
         """Порт в конфиге сменили мимо панели (записи «last» нет), а Docker публикует прежний: по факту — пересоздать, возврат
         — тот же конфиг с прежним портом."""
