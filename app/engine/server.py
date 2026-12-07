@@ -552,18 +552,32 @@ class ServerMixin:
         поставленного не панелью), на хосте службу запустит _awg_host_up после правил с awg0. События — здесь."""
         if config.DRY_RUN:
             return
-        while system.awg_switched:
-            what, x = system.awg_switched.pop(0)
-            if what == "on":
+        got = list(system.awg_switched)
+        del system.awg_switched[:len(got)]
+        back = any(what == "back" for what, _ in got)
+        for what, x in got:
+            if what == "back":
+                # включили с новыми порт, подсетью или маскировкой (часть 1г), а сервер с ними не поднялся: работает с прежними
                 self._awg_fail = None
-                self.event("info", Msg("ev.awg_on"))
+                self.event("warn", Msg("ev.awg_on_back"))
+            elif what == "on":
+                self._awg_fail = None
+                if not back:
+                    self.event("info", Msg("ev.awg_on"))
             elif getattr(self, "_awg_fail", None) != x:
                 self._awg_fail = x
                 log.warning("AmneziaWG: can't switch it on: %s", x)
                 self.event("error", Msg("ev.awg_on_failed", error=x))
-        if self.awg_on(st):
-            return
         srv = system.server_of(t)
+        if self.awg_on(st):
+            # выключатель «включён», а контейнер остановлен командой Docker (часть 1г): цель — как у выключенного, сказать один
+            # раз на остановку (и в Telegram): VPN AmneziaWG не работает, пока его не запустят или не выключат
+            hand = isinstance(srv, system.AwgOff) and srv.hand
+            if hand and getattr(self, "_awg_hand", None) != srv.key:
+                log.warning("AmneziaWG: container %s is stopped by a Docker command", srv.name)
+                self.event("error", Msg("ev.awg_hand_stopped"))
+            self._awg_hand = srv.key if hand else None
+            return
         if not isinstance(srv, system.AwgOff):
             return
         try:
@@ -604,7 +618,13 @@ class ServerMixin:
                 self.event("error", Msg("ev.awg_on_failed", error=msg_of(e)))
             return
         self._awg_retry, self._awg_fail = 0.0, None
-        self.event("info", Msg("ev.awg_on"))
+        back = any(what == "back" for what, _ in system.awg_switched)
+        system.awg_switched.clear()
+        # новые порт, подсеть или маскировка не поднялись — прежние обратно (часть 1г): «вернулись прежние», а не «включён»
+        if back:
+            self.event("warn", Msg("ev.awg_on_back"))
+        else:
+            self.event("info", Msg("ev.awg_on"))
         self.wake.set()                     # его клиенты в списке и учёте, NAT PostUp — следующим проходом, сразу
 
     @staticmethod
@@ -648,7 +668,7 @@ class ServerMixin:
         """Что подсеть WireGuard не должна задеть (С8): связь, сети Docker и интерфейсов хоста, адреса выходов из их
         конфигов, входящие и исходящие адреса сервера. Подсеть AmneziaWG wginput берёт сам."""
         from .. import srcaddr, wginput
-        busy = [(getattr(t, "link", None) or {}).get("subnet")]
+        busy = [(getattr(t, "link", None) or {}).get("subnet"), *system.awg_held_nets()]    # и «последний рабочий» (1г)
         try:
             busy += list(system.docker_nets()[0])
         except Exception:  # noqa: BLE001
@@ -675,7 +695,7 @@ class ServerMixin:
             out.append(awgserver.parse(t.server.read_file(t.server.conf_path) or "").port)
         except Exception:  # noqa: BLE001
             pass
-        return out
+        return out + system.awg_held_ports()     # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г)
 
     def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
         """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
@@ -997,7 +1017,8 @@ class ServerMixin:
                 raise system.SysError(Msg("srv.no_server"))
             s = system.server_of(t)
             if isinstance(s, system.AwgOff):
-                raise system.SysError(Msg("srv.awg_off"))      # выключен: включает его только выключатель (С7)
+                # выключен: включает его только выключатель (С7); остановлен командой Docker — запускает человек (часть 1г)
+                raise system.SysError(s.off_msg())
             if s.kind == "host" and not config.DRY_RUN:
                 s.native(["systemctl", "enable", f"awg-quick@{s.iface}"], check=False, timeout=30)
             self.server_restart_at = time.time()

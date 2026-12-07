@@ -753,26 +753,13 @@ class ApiOffTest(TmpData):
         self.assertTrue(r["awg_on"])
         self.e.trigger.assert_called()
 
-    def test_off_refuses_server_side_changes(self):
-        self.e.target = tr.FakeRouter(off_files(self.tmp))
-        self.e.store.mutate(lambda s: s["settings"].update(awg_on=False))
-        for body, field in (({"port": 51821}, "port"), ({"address": "10.9.0.0/24"}, "address"),
-                            ({"params": {"S1": "77"}}, "params")):
-            with self.assertRaises(users.UserError) as cm:
-                self.m.update_server(body)
-            self.assertEqual(cm.exception.msg.key, "srv.awg_off_change", body)
-            self.assertEqual(cm.exception.msg.p["field"], field)
-        # и тем же сохранением, которым выключают
-        self.e.target = tr.FakeRouter(tr.FakeSrv())
-        self.e.store.mutate(lambda s: s["settings"].pop("awg_on", None))
-        with self.assertRaises(users.UserError):
-            self.m.update_server({"awg_on": False, "port": 51821})
+    # выключенному порт, подсеть и маскировка с части 1г — на диск, применит включение: tests/test_v127_awgoff2.py
 
     def test_field_of_the_error(self):
         from app.api import server as api_server
         from app.i18n import Msg
-        self.assertEqual(api_server.server_field(Msg("srv.awg_off_change", field="port")), "port")
-        self.assertEqual(api_server.server_field(Msg("srv.awg_off_change", field="address")), "address")
+        self.assertEqual(api_server.server_field(Msg("srv.awg_hand_change", field="port")), "port")
+        self.assertEqual(api_server.server_field(Msg("srv.awg_hand_change", field="address")), "address")
 
     def test_clients_on_disk_while_off(self):
         a = off_files(self.tmp)

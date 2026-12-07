@@ -91,6 +91,7 @@ TEXTS = {
         "server_start_failed": "⚠️ Сервер AmneziaWG не запускается.",
         "guard_closed": "⚠️ VPN закрыт для всех клиентов: панель не смогла направить клиентов контейнера AmneziaWG {name} через маршрутизатор. Подробности — в панели.",
         "guard_closed_wg": "⚠️ VPN закрыт для клиентов WireGuard: панель не смогла направить их через маршрутизатор. Подробности — в панели.",
+        "awg_hand_stopped": "⚠️ Контейнер AmneziaWG остановлен — VPN AmneziaWG не работает: запустите его или выключите AmneziaWG на вкладке «Сервер».",
         "wg_input_failed": "⚠️ Сервер WireGuard не работает. Подробности — в панели.",
         "wg_iface_gone": "⚠️ Интерфейс {iface} сервера WireGuard пропал. Панель перезапускает сервер WireGuard.",
         "server_iface_gone": "⚠️ Интерфейс {iface} сервера AmneziaWG пропал — например, ядро завершило amneziawg-go из-за нехватки памяти. Панель перезапускает сервер.",
@@ -157,6 +158,7 @@ TEXTS = {
         "server_start_failed": "⚠️ The AmneziaWG server fails to start.",
         "guard_closed": "⚠️ The VPN is closed for all clients: the panel couldn't route the clients of AmneziaWG container {name} through the router. Details are in the panel.",
         "guard_closed_wg": "⚠️ The VPN is closed for WireGuard clients: the panel couldn't route them through the router. Details are in the panel.",
+        "awg_hand_stopped": "⚠️ The AmneziaWG container is stopped — the AmneziaWG VPN doesn't work: start it or switch AmneziaWG off on the Server tab.",
         "wg_input_failed": "⚠️ The WireGuard server doesn't work. Details are in the panel.",
         "wg_iface_gone": "⚠️ The WireGuard server's {iface} interface is gone. The panel is restarting the WireGuard server.",
         "server_iface_gone": "⚠️ The AmneziaWG server's {iface} interface is gone — for example, the kernel killed amneziawg-go when memory ran out. The panel is restarting the server.",
@@ -223,6 +225,7 @@ TEXTS = {
         "server_start_failed": "⚠️ AmneziaWG 服务器无法启动。",
         "guard_closed": "⚠️ 所有客户端的 VPN 已关闭：面板无法让 AmneziaWG 容器 {name} 的客户端经由路由器转发。详情见面板。",
         "guard_closed_wg": "⚠️ WireGuard 客户端的 VPN 已关闭：面板无法让它们经由路由器转发。详情见面板。",
+        "awg_hand_stopped": "⚠️ AmneziaWG 容器已停止——AmneziaWG VPN 无法使用：请启动它，或在「服务器」页关闭 AmneziaWG。",
         "wg_input_failed": "⚠️ WireGuard 服务器无法工作。详情见面板。",
         "wg_iface_gone": "⚠️ WireGuard 服务器的 {iface} 接口消失了。面板正在重启 WireGuard 服务器。",
         "server_iface_gone": "⚠️ AmneziaWG 服务器的 {iface} 接口消失了——例如内存不足时内核终止了 amneziawg-go。面板正在重启服务器。",
@@ -289,6 +292,7 @@ TEXTS = {
         "server_start_failed": "⚠️ سرور AmneziaWG راه‌اندازی نمی‌شود.",
         "guard_closed": "⚠️ VPN برای همهٔ کلاینت‌ها بسته است: پنل نتوانست کلاینت‌های کانتینر AmneziaWG {name} را از مسیریاب عبور دهد. جزئیات در پنل است.",
         "guard_closed_wg": "⚠️ VPN برای کلاینت‌های WireGuard بسته است: پنل نتوانست آن‌ها را از مسیریاب عبور دهد. جزئیات در پنل است.",
+        "awg_hand_stopped": "⚠️ کانتینر AmneziaWG متوقف شده است — VPN برای کلاینت‌های AmneziaWG کار نمی‌کند: آن را راه‌اندازی کنید یا AmneziaWG را در زبانه «سرور» خاموش کنید.",
         "wg_input_failed": "⚠️ سرور WireGuard کار نمی‌کند. جزئیات در پنل است.",
         "wg_iface_gone": "⚠️ رابط {iface} سرور WireGuard از بین رفت. پنل سرور WireGuard را دوباره راه‌اندازی می‌کند.",
         "server_iface_gone": "⚠️ رابط {iface} سرور AmneziaWG از بین رفت — مثلاً هسته به دلیل کمبود حافظه amneziawg-go را بست. پنل سرور را دوباره راه‌اندازی می‌کند.",
@@ -351,6 +355,7 @@ ENGINE_EVENTS = {
     "ev.server_start_failed": ("server", "server_start_failed"),
     "ev.guard_closed": ("server", "guard_closed"),            # VPN закрыт: страж не встал (проверка Х, Х1-06)
     "ev.guard_closed_wg": ("server", "guard_closed_wg"),      # то же у входа WireGuard (этап 2.2)
+    "ev.awg_hand_stopped": ("server", "awg_hand_stopped"),    # остановлен командой Docker (этап 2.3, часть 1г)
     "ev.wg_input_failed": ("server", "wg_input_failed"),
     "ev.server_iface_gone": ("server", "server_iface_gone"),
     "ev.wg_iface_gone": ("server", "wg_iface_gone"),          # то же у входа WireGuard (этап 2.2)

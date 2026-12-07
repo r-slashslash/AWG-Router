@@ -237,6 +237,15 @@ class ServerConf:
             out.append("")
         return "\n".join(out)
 
+    def same_interface(self, other: "ServerConf") -> bool:
+        """Раздел [Interface] тот же (порт, подсеть, маскировка, ключ, PostUp/PostDown) — клиенты не в счёт."""
+        return self.iface == other.iface and self.commented == other.commented
+
+    def with_interface(self, other: "ServerConf") -> "ServerConf":
+        """Этот конфиг с разделом [Interface] другого (клиенты — эти): возврат «последнего рабочего» у выключенного
+        AmneziaWG (этап 2.3, часть 1г) — клиенты, добавленные, пока он был выключен, остаются."""
+        return ServerConf(iface=list(other.iface), commented=dict(other.commented), peers=list(self.peers))
+
     def stripped(self) -> str:
         """То, что принимает `awg setconf/syncconf` (без ключей awg-quick и комментариев)."""
         out = ["[Interface]"]

@@ -639,6 +639,9 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
     awg_switch_host(eng, passes, wip, aip)
 
+    # ---------------------------------------------------------------- 6д. выключенному — порт и маскировка (этап 2.3, 1г)
+    awg_off_changes_host(eng, passes, apk, aip)
+
     # ---------------------------------------------------------------- 7. служба без панели
     eng = no_panel(eng, st, passes, wip, aip)
 
@@ -1156,6 +1159,103 @@ def awg_switch_host(eng, passes, wip, aip):
         if system.awg_off_load():
             eng.srv.update_server({"awg_on": True})       # не оставлять выключенным следующим проверкам
             passes(3)
+
+
+def awg_client_reconf(conf) -> None:
+    """Тот же клиент AmneziaWG — с новым конфигом панели (порт, маскировка)."""
+    up = awgconf.parse_upstream(conf)
+    with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+        f.write(up.setconf)
+    nx(AC_NS, "awg", "setconf", "awgc", f.name)
+
+
+def new_s1(eng) -> str:
+    """Другое S1 (маскировка на стороне сервера), которое проверка панели принимает."""
+    params = eng.srv.server_view()["params"]
+    s1 = int(params.get("S1") or 0)
+    for d in (8, 16, 24, 32):
+        try:
+            awgserver.validate_params({**params, "S1": str(s1 + d)})
+            return str(s1 + d)
+        except Exception:  # noqa: BLE001
+            continue
+    return str(s1 + 8)
+
+
+def awg_off_changes_host(eng, passes, apk, aip):
+    """Этап 2.3, часть 1г («3. дорогой вариант» владельца 2026-12-07 08:38) — режим хоста на настоящем systemd: выключенному
+    AmneziaWG порт и маскировку можно менять — на диск, служба стоит; включили — служба с новыми, новый порт в ufw, клиент
+    с новым конфигом ходит, мимо — 0. Включение с портом, который к этому времени занят, — служба с прежними портом и
+    маскировкой обратно, событие, клиент с прежним конфигом ходит. Клиент WireGuard ничего не замечает."""
+    old_port = eng.srv.server_view()["port"]
+    newp, busyp = old_port + 11, old_port + 13
+    have = sh("ufw", "--force", "enable", check=False)
+    if have.returncode != 0:
+        note(f"ufw не включился ({have.stderr[-200:]}) — новый порт в ufw не проверен")
+    w = Watch(WC_NS)
+    blocker = None
+    try:
+        eng.srv.update_server({"awg_on": False})
+        passes(3)
+        s1 = new_s1(eng)
+        res = eng.srv.update_server({"port": newp, "params": {"S1": s1}})
+        check("1г: выключенному — новый порт и маскировка на диск, служба стоит, «последний рабочий» в записи",
+              res.get("pending") is True and awg_unit()[0] != "active" and eng.srv.server_view()["port"] == newp
+              and (system.awg_off_last() or awgserver.ServerConf()).port == old_port,
+              (res, awg_unit(), system.awg_off_load().keys()))
+        n0 = len(eng.events)
+        eng.srv.update_server({"awg_on": True})
+        passes(3)
+        awg_client_reconf(eng.srv.client_config(apk)["conf"])
+        m = Mark()
+        got = wait_probe(AC_NS, ok_from(aip), "tcp", S_DIRECT, "8080", secs=60)
+        lp = sh("awg", "show", "awg0", "listen-port", check=False).stdout.strip()
+        ufw = sh("ufw", "status", check=False).stdout
+        keys = [getattr(e["msg"], "key", "") for e in eng.events[n0:]]
+        check("1г: включили — служба с новым портом, новый порт в ufw, клиент с новым конфигом ходит, запись убрана, "
+              "событие «включён»", lp == str(newp) and (have.returncode != 0 or f"{newp}/udp" in ufw)
+              and ok_from(aip)(got) and system.awg_off_load() == {} and "ev.awg_on" in keys
+              and "ev.awg_on_back" not in keys, (lp, ufw[-300:], got, system.awg_off_load(), keys))
+        got = probe(AC_NS, "tcp", S_BLOCK, "8080")
+        check("…«Блокировать» — отказ, мимо — 0", failed(got) and m.leaks() == (0, 0), (got, m.leaks()))
+        # новый порт, который ко включению занят: прежние обратно
+        eng.srv.update_server({"awg_on": False})
+        passes(3)
+        res = eng.srv.update_server({"port": busyp, "params": {"S1": new_s1(eng)}})
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        blocker.bind(("0.0.0.0", busyp))
+        n0 = len(eng.events)
+        eng.srv.update_server({"awg_on": True})
+        passes(3)
+        m = Mark()
+        got = wait_probe(AC_NS, ok_from(aip), "tcp", S_DIRECT, "8080", secs=60)
+        lp = sh("awg", "show", "awg0", "listen-port", check=False).stdout.strip()
+        view = eng.srv.server_view()
+        keys = [getattr(e["msg"], "key", "") for e in eng.events[n0:]]
+        ufw = sh("ufw", "status", check=False).stdout
+        check("1г: включили с занятым портом — служба с прежними портом и маскировкой, событие «вернула прежние», запись "
+              "убрана, клиент с прежним конфигом ходит, занятый порт в ufw не открыт",
+              res.get("pending") is True and lp == str(newp) and view["port"] == newp and view["params"].get("S1") == s1
+              and "ev.awg_on_back" in keys and system.awg_off_load() == {} and ok_from(aip)(got)
+              and f"{busyp}/udp" not in ufw and awg_unit()[0] == "active",
+              (lp, view.get("port"), keys, system.awg_off_load(), got, awg_unit()))
+        check("…мимо — 0", m.leaks() == (0, 0), m.leaks())
+    finally:
+        if blocker is not None:
+            blocker.close()
+        ok, fail = w.done()
+        check("1г: клиент WireGuard за смену порта выключенному AmneziaWG ничего не заметил", ok > 0 and fail == 0, (ok, fail))
+        if system.awg_off_load():
+            eng.srv.update_server({"awg_on": True})
+            passes(3)
+        try:
+            eng.srv.update_server({"port": old_port})       # прежний порт стенда — включённому (обычная смена)
+            passes(2)
+            awg_client_reconf(eng.srv.client_config(apk)["conf"])
+        except Exception as e:  # noqa: BLE001
+            note(f"прежний порт AmneziaWG не вернулся: {e}")
+        if have.returncode == 0:
+            sh("ufw", "--force", "disable", check=False)
 
 
 def wg_subnet_host(eng, passes, aip):
