@@ -92,6 +92,9 @@ jobs:
             [ "$r" = HEAD ] || git fetch -q --depth 1 origin "$r"
             for f in dnsproxy.py dohttp.py; do git show "$r:app/$f" > "$RUNNER_TEMP/code/$n/$f"; done
           done
+          mkdir -p "$RUNNER_TEMP/code/p16"
+          cp "$RUNNER_TEMP/code/cur/dohttp.py" "$RUNNER_TEMP/code/p16/"
+          sed "s/^POOL_SIZE = 4 /POOL_SIZE = 16 /" "$RUNNER_TEMP/code/cur/dnsproxy.py" > "$RUNNER_TEMP/code/p16/dnsproxy.py"
           img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
           if printf 'FROM %s\nRUN apk add -q --no-cache openssl ca-certificates\n' "$img" | sudo docker build -q -t dns2g-py - ; then
             echo "IMG=dns2g-py" >> "$GITHUB_ENV"
@@ -100,9 +103,14 @@ jobs:
           fi
 
       - name: Stand (real servers from Russia)
+        env:
+          MSG: ${{ github.event.head_commit.message }}
         run: |
-          sc="cur=$RUNNER_TEMP/code/cur,b2=$RUNNER_TEMP/code/b2"
-          sudo env ST_IMG="${IMG:-}" ST_CODES="$sc" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py real
+          # «ru-only:R8,R3» в сообщении коммита — только эти сценарии; «ru-codes:cur,p16» — эти версии кода
+          only=$(printf '%s' "$MSG" | sed -n 's/.*ru-only:\([A-Z0-9,]*\).*/\1/p' | head -1)
+          codes=$(printf '%s' "$MSG" | sed -n 's/.*ru-codes:\([a-z0-9,]*\).*/\1/p' | head -1)
+          sc=$(echo "${codes:-cur,b2}" | tr ',' '\n' | sed "s#.*#&=$RUNNER_TEMP/code/&#" | paste -sd, -)
+          sudo env ST_IMG="${IMG:-}" ST_CODES="$sc" ST_ONLY="$only" ST_WORK="$RUNNER_TEMP/w" python3 audit/dns2g/st.py real
 
       - name: Logs and cleanup
         if: always()

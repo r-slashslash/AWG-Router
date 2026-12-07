@@ -736,6 +736,28 @@ def sc_real():
             pb.stop()
 
 
+def sc_real_rate():
+    """R8 — сколько новых имён в секунду DNS на сервере успевает к настоящему серверу DNS (как F, но настоящие серверы и
+    настоящая задержка до них): 20, 50, 100 имён в секунду 15 с со 100 устройств (повтор как у Windows); версии кода —
+    и с 16 соединениями в пуле (p16); процессор dnsproxy.py — на этой машине (на VPS — 1 vCPU)."""
+    devs = [f"10.88.{4 + i // 250}.{1 + i % 250}" for i in range(100)]
+    for code in CODES:
+        for server, enc in (("1.1.1.1", "doh"), ("8.8.8.8", "dot"), ("9.9.9.9", "doh")):
+            for rate in (20, 50, 100):
+                p = Proxy(code, pconf([server], enc, D), f"r8-{code}")
+                cpu0 = open(f"/proc/{p.pid}/stat").read().split()
+                try:
+                    res = devices([], "win", devs=devs, gen={"rate": rate, "duration": 15, "prefix": "w", "zone": "example.com."}, tag="r8")
+                    st = first_stats(p.stats())
+                    cpu1 = open(f"/proc/{p.pid}/stat").read().split()
+                    mem = p.mem()
+                finally:
+                    p.stop()
+                cpu = round((int(cpu1[13]) + int(cpu1[14]) - int(cpu0[13]) - int(cpu0[14])) / os.sysconf("SC_CLK_TCK"), 1)
+                result("real-rate", code=code, server=server, enc=enc, rate=rate, summary=summary(res), stats=st,
+                       cpu_s=cpu, hwm=mem[1])
+
+
 def sc_h3():
     """R7 — HTTP/3 к Cloudflare и Google как свой DNS правила (и для сравнения DoH по HTTP/2): 40 новых имён на запись в
     одном процессе; по отказам — что ответил сервер и последняя ошибка dnsproxy.py (last_error)."""
@@ -769,6 +791,8 @@ def main():
             sc_real()
             if want("R7"):
                 sc_h3()
+            if want("R8"):
+                sc_real_rate()
         elif MODE == "burst":
             sc_burst()
         else:

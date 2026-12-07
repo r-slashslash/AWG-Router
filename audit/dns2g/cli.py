@@ -111,7 +111,8 @@ async def main(spec, path):
     g = spec.get("gen")
     if g:
         n = int(g["rate"] * g["duration"])
-        names = [[g.get("start", 0) + i / g["rate"], i % len(devs), f"{g['prefix']}{i}-{random.getrandbits(32):x}.example."]
+        zone = g.get("zone", "example.")
+        names = [[g.get("start", 0) + i / g["rate"], i % len(devs), f"{g['prefix']}{i}-{random.getrandbits(32):x}.{zone}"]
                  for i in range(n)]
     names.sort()
     out, tasks = [], []
