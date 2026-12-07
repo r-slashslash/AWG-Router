@@ -43,7 +43,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, lists, nftgen, protos, system, wginput  # noqa: E402
+from app import awgconf, awgserver, config, lists, nftgen, protos, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -630,11 +630,17 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 6б. DNS клиентов WireGuard, пока awg0 нет
     no_awg0_dns(eng, passes, wpk)
 
+    # ---------------------------------------------------------------- 6в. выключатель AmneziaWG (этап 2.3, часть 1б)
+    awg_switch_host(eng, passes, wip, aip)
+
     # ---------------------------------------------------------------- 7. служба без панели
     eng = no_panel(eng, st, passes, wip, aip)
 
     # ---------------------------------------------------------------- 8. WireGuard ядра запрещён
     no_kernel_wg(eng, passes, wpk)
+
+    # ---------------------------------------------------------------- 9. подсеть WireGuard из панели (этап 2.3, часть 1а)
+    wg_subnet_host(eng, passes, aip)
 
 
 def six(eng, passes, wip):
@@ -947,6 +953,113 @@ def long_conn(passes, wip):
               before and after and f"from {want}" in frm[0], (len(before), len(after), frm,
                                                               round(after[0] - t0, 1) if after else None))
     check("…мимо — 0", m.leaks() == (0, 0), m.leaks())
+
+
+def awg_unit() -> tuple[str, str]:
+    return (sh("systemctl", "is-active", "awg-quick@awg0", check=False).stdout.strip(),
+            sh("systemctl", "is-enabled", "awg-quick@awg0", check=False).stdout.strip())
+
+
+def awg_switch_host(eng, passes, wip, aip):
+    """Этап 2.3, часть 1б: выключатель AmneziaWG в режиме хоста (Р3, С7). Выключен — его служба остановлена до ответа API и
+    не включена, awg0 нет, в правилах awg0 закрыт, его клиенту никуда; клиент WireGuard ходит всеми путями (и DNS на
+    сервере, и правила по доменам — посредник и DNS слушают адрес awgw0) и ничего не замечает. Службу запустили руками —
+    его клиенту никуда (и не к «Блокировать»), мимо — 0, проход останавливает снова. Включили — служба после правил с awg0,
+    его клиент ходит."""
+    w = Watch(WC_NS)
+    try:
+        res = eng.srv.update_server({"awg_on": False})
+        act, ena = awg_unit()
+        up = sh("ip", "link", "show", "awg0", check=False).returncode == 0
+        got = probe(AC_NS, "tcp", S_DIRECT, "8080")
+        check("выключили AmneziaWG: служба остановлена до ответа и не включена, awg0 нет, его клиенту никуда",
+              res.get("awg_on") is False and act != "active" and ena != "enabled" and not up and failed(got),
+              (res, act, ena, up, got))
+        passes(3)
+        tab = table()
+        check("…awg0 в правилах закрыт, правила клиентов — на awgw0, проход службу не запустил",
+              'iifname "awg0" reject' in tab and 'iifname "awgw0"' in tab and awg_unit()[0] != "active",
+              (tab[-400:], awg_unit()))
+        check("…событие «AmneziaWG выключен»", any(getattr(e["msg"], "key", "") == "ev.awg_off_host"
+                                                   for e in eng.events), [str(e["msg"]) for e in eng.events[-5:]])
+        m = Mark()
+        got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=40)
+        check("AmneziaWG выключен: клиент WireGuard «Напрямую»", ok_from(wip)(got), got)
+        got = wait_probe(WC_NS, ok_from(EXIT_OUT), "tcp", S_EXIT, "8080", secs=30)
+        check("…через выход", ok_from(EXIT_OUT)(got), got)
+        got = probe(WC_NS, "tcp", S_BLOCK, "8080")
+        check("…«Блокировать» — отказ", failed(got), got)
+        got = wait_probe(WC_NS, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", "9.9.9.9", "dom.test", secs=30)
+        check("…DNS на сервере отвечает ему (слушает адрес awgw0)", got == f"DNS rcode=0 {S_DIRECT}", got)
+        got = wait_probe(WC_NS, ok_from(EXIT_OUT), "tcp", S_DIRECT, "80", "dom.test", secs=30)
+        check("…правило по доменам — через посредник в выход", ok_from(EXIT_OUT)(got), got)
+        check("…мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
+        # выключенный, а службу запустили руками: до следующего прохода его клиенту никуда (awg0 закрыт), не мимо правил
+        sh("systemctl", "start", "awg-quick@awg0", timeout=60, check=False)
+        m = Mark()
+        # клиент после перезапуска сервера «слеп» до 15 с: окно длиннее (Ц1-08), иначе проверка не видела бы дорогу
+        got = wait_probe(AC_NS, lambda g: not failed(g), "tcp", S_BLOCK, "8080", secs=30)
+        got2 = probe(AC_NS, "tcp", S_DIRECT, "8080")
+        check("выключенный AmneziaWG, службу запустили руками: его клиенту никуда (и не к «Блокировать»), мимо — 0",
+              awg_unit()[0] == "active" and failed(got) and failed(got2) and m.leaks() == (0, 0),
+              (awg_unit(), got, got2, m.leaks()))
+        passes(2)
+        check("…следующий проход остановил её снова", awg_unit()[0] != "active", awg_unit())
+        res = eng.srv.update_server({"awg_on": True})
+        passes(3)
+        act, ena = awg_unit()
+        got = wait_probe(AC_NS, ok_from(aip), "tcp", S_DIRECT, "8080", secs=60)
+        check("включили AmneziaWG: служба работает и включена (после правил с awg0), его клиент ходит, запись убрана",
+              act == "active" and ena == "enabled" and ok_from(aip)(got) and system.awg_off_load() == {}
+              and 'iifname "awg0" reject' not in table(), (act, ena, got, system.awg_off_load()))
+        m = Mark()
+        got = probe(AC_NS, "tcp", S_BLOCK, "8080")
+        check("…«Блокировать» у клиента AmneziaWG снова отказ, мимо — 0", failed(got) and m.leaks() == (0, 0),
+              (got, m.leaks()))
+    finally:
+        ok, fail = w.done()
+        check("клиент WireGuard за выключение и включение AmneziaWG ничего не заметил", ok > 0 and fail == 0, (ok, fail))
+        if system.awg_off_load():
+            eng.srv.update_server({"awg_on": True})       # не оставлять выключенным следующим проверкам
+            passes(3)
+
+
+def wg_subnet_host(eng, passes, aip):
+    """Этап 2.3, часть 1а — на настоящем systemd: подсеть WireGuard из панели (пока у него нет клиентов) — служба на новой
+    подсети, MASQUERADE прежней ушёл, новой — стоит; клиент WireGuard с новым конфигом ходит; клиент AmneziaWG не заметил.
+    Подсеть AmneziaWG — ошибка у поля."""
+    for ns, dev in ((WC_NS, "wgc"), (WC_NS, "awgwc"), (WC2_NS, "wgc2")):
+        nx(ns, "ip", "link", "del", dev, check=False)
+    old = wginput.subnet(WG_DIR)
+    for c in [c for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg"]:
+        eng.srv.delete_client(c["public_key"])
+    try:
+        eng.srv.update_wg({"address": "10.8.1.0/24"})
+        busy = None
+    except users.UserError as e:
+        busy = e.msg.key
+    check("подсеть WireGuard на подсеть AmneziaWG — ошибка у поля", busy == "srv.subnet_proto", busy)
+    w = Watch(AC_NS)
+    try:
+        new = "10.8.7.0/24"
+        res = eng.srv.update_wg({"address": new})
+        passes(3)
+        addr = sh("ip", "-4", "addr", "show", config.WG_IFACE, check=False).stdout
+        nat = nat_rules()
+        check("подсеть WireGuard из панели: служба на новой подсети, MASQUERADE прежней ушёл, новой — стоит",
+              res.get("configs") is True and "10.8.7.1/24" in addr and f"-s {new}" in nat and f"-s {old}" not in nat
+              and unit_state()[0] == "active", (res, addr, nat[-500:], unit_state()))
+        pk = eng.srv.add_client("wg-e2e-new", "wg")
+        wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, eng.srv.client_config(pk)["conf"])
+        m = Mark()
+        got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=60)
+        check("клиент WireGuard с новым конфигом (новая подсеть) ходит «Напрямую»", wip.startswith("10.8.7.")
+              and ok_from(wip)(got), (wip, got))
+        got = probe(WC_NS, "tcp", S_BLOCK, "8080")
+        check("…«Блокировать» — отказ, мимо — 0", failed(got) and m.leaks() == (0, 0), (got, m.leaks()))
+    finally:
+        ok, fail = w.done()
+        check("клиент AmneziaWG за смену подсети WireGuard ничего не заметил", ok > 0 and fail == 0, (ok, fail))
 
 
 def no_panel(eng, st, passes, wip, aip):

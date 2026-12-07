@@ -794,6 +794,12 @@ def router_mode(results, sc_priv) -> None:
             wpub = re.search(r"^PublicKey\s*=\s*(\S+)", wconf, re.M).group(1)
             sh("nsenter", f"--net=/var/run/netns/{WCLI_NS}", "--", "wg", "set", "wgc", "peer", wpub, "endpoint",
                f"{WCLI_HOST}:{newp}")
+            # и в файле переподключения (reconnect): иначе он вернул бы клиенту прежний порт
+            stripped = RECONNECT[WCLI_NS][-1]
+            with open(stripped) as f:
+                text = re.sub(r"^(Endpoint\s*=\s*\S+):\d+$", rf"\g<1>:{newp}", f.read(), flags=re.M)
+            with open(stripped, "w") as f:
+                f.write(text)
             got = wait_site(60, WCLI_NS)
             n, wn = counts(), wleaks()
             results.append(("2.2, С9: клиент WireGuard на новом порту работает, мимо — 0",
@@ -841,8 +847,11 @@ def router_mode(results, sc_priv) -> None:
             passes(2)
             results.append(("2.2, С7: выключенный проход панели не запускает", pid_of(config.WG_NAME) is None, ""))
             sh("docker", "start", config.WG_NAME)
-            time.sleep(4)
-            by_hand = visit(WCLI_NS)
+            by_hand, end = "", time.time() + 15            # переподключать всё окно (Ц1-08): «слепой» клиент не видит дорогу
+            while time.time() < end and not by_hand.startswith("SITE"):
+                reconnect(WCLI_NS)
+                by_hand = visit(WCLI_NS)
+                time.sleep(1)
             passes(2)
             results.append(("2.2, С7: запущенный руками выключенный вход — его клиент не проходит, проход останавливает его "
                             "снова, мимо — 0", not by_hand.startswith("SITE") and pid_of(config.WG_NAME) is None
@@ -858,6 +867,10 @@ def router_mode(results, sc_priv) -> None:
                             and (wi.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "always"
                             and got.startswith("SITE") and wleaks() == 0 and counts()[0] == 0,
                             (wi.get("State"), got, wleaks(), counts())))
+
+        if wg["on"]:
+            awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
+            wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
 
         if kind == "macvlan":
             # переход на запасной способ и обратно при работающих клиентах (ядро «разучилось» macvlan: проверка — в
@@ -915,6 +928,8 @@ def router_mode(results, sc_priv) -> None:
         for n in (NAME, config.ROUTER_NAME, config.WG_NAME):
             sh("docker", "rm", "-f", n, check=False)
         sh("nft", "delete", "table", "inet", "awgr_e2e_wg", check=False)
+        sh("nft", "delete", "table", "inet", system.GATE_TABLE, check=False)     # ворота выключенного (этап 2.3, 1б)
+        system.awg_off_drop()
         for n in (config.LINK_NAME, IN_NET):
             sh("docker", "network", "rm", n, check=False)
         sh("docker", "volume", "rm", routernet.ROUTER_VOLUME, check=False)
@@ -926,6 +941,162 @@ def router_mode(results, sc_priv) -> None:
         config.AWG_MODE, config.AWG_CONTAINER, config.WG_HOST_DIR = "auto", "", ""
         shutil.rmtree(data, ignore_errors=True)
         shutil.rmtree(wg_dir, ignore_errors=True)
+
+
+def awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
+    """Этап 2.3, часть 1б: выключатель AmneziaWG (Р3, С7) на настоящем Docker. Выключен — его вход (свой контейнер) остановлен
+    до ответа API, автозапуск «no» (прежний — в записи выключателя), файл стража закрыт, порт закрыт воротами без срока; его
+    клиент не проходит никуда, клиент WireGuard работает и ничего не замечает; проход его не запускает, подсети его нет в
+    правилах маршрутизатора; запущенный руками — его клиент не проходит, проход останавливает снова; перезапуск Docker — он
+    стоит, WireGuard работает. Включили — тот же вход, автозапуск always, ворота сняты, его клиент работает. Мимо — 0."""
+    from app import config, routernet
+    lay = dict(eng.target.link)
+    reset_counts()
+    wreset()
+    ww = Watch(WCLI_NS)
+    res = eng.srv.update_server({"awg_on": False})
+    ai = system.docker_get(f"/containers/{NAME}/json") or {}
+    rec = system.awg_off_load()
+    guard = os.path.join(routernet.input_dir(NAME) or "/nonexistent", routernet.GUARD_NAME.format(iface="awg0"))
+    gtext = open(guard).read() if os.path.exists(guard) else "?"
+    time.sleep(1)
+    got = visit()
+    results.append(("2.3, Р3: AmneziaWG выключен — вход остановлен до ответа, автозапуск «no» (прежний — в записи), файл "
+                    "стража закрыт, порт — воротами без срока, его клиент не проходит, мимо — 0",
+                    res.get("awg_on") is False and not (ai.get("State") or {}).get("Running")
+                    and (ai.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "no"
+                    and rec.get("policy") == "always" and rec.get("own") is True and "input=" not in gtext
+                    and system.gate_has([R_PORT]) and not got.startswith("SITE") and counts()[0] == 0,
+                    (res, ai.get("State"), rec, gtext[:80], system.gate_has([R_PORT]), got, counts())))
+    passes(2)
+    tab = in_ns(config.ROUTER_NAME, "nft", "list", "chain", "ip", "awgr", "c_link")
+    tab = tab.stdout if tab else ""
+    routes = in_ns(config.ROUTER_NAME, "ip", "-4", "route")
+    routes = routes.stdout if routes else ""
+    results.append(("2.3: выключенный — проход его не запускает, его подсети нет в правилах и маршрутах маршрутизатора, "
+                    "подсеть WireGuard — есть", pid_of(NAME) is None and "10.8.2.0/24" not in tab
+                    and str(wg["net"]) in tab and "10.8.2.0/24" not in routes and str(wg["net"]) in routes,
+                    (pid_of(NAME), tab[-300:], routes)))
+    got = wait_site(30, WCLI_NS)
+    results.append(("2.3: AmneziaWG выключен — клиент WireGuard работает, мимо — 0",
+                    got.startswith("SITE") and wleaks() == 0, (got, wleaks())))
+    st_ = eng.srv.server_view()
+    results.append(("2.3: «Сервер» — AmneziaWG выключен, файлы на месте (порт, подсеть, клиенты читаются)",
+                    st_.get("awg_on") is False and st_.get("running") is False and st_.get("port") == R_PORT
+                    and st_.get("address") == "10.8.2.0/24", {k: st_.get(k) for k in ("awg_on", "running", "port")}))
+    sh("docker", "start", NAME)
+    # клиент после перезапуска сервера «слеп» до 15 с — переподключать сразу и всё окно (урок Ц1-08: иначе проверка не видит
+    # дорогу и при открытом входе)
+    by_hand, end = "", time.time() + 15
+    while time.time() < end and not by_hand.startswith("SITE"):
+        reconnect(CLI_NS)
+        by_hand = visit()
+        time.sleep(1)
+    by_pid = pid_of(NAME)
+    passes(2)
+    results.append(("2.3: запущенный руками выключенный — его клиент не проходит (закрытый страж и ворота), проход "
+                    "останавливает снова, мимо — 0", by_pid and not by_hand.startswith("SITE") and pid_of(NAME) is None
+                    and counts()[0] == 0 and counts()[2] == 0, (by_pid, by_hand, pid_of(NAME), counts())))
+    ok, fail = ww.done()
+    results.append(("2.3: выключение AmneziaWG клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
+    reset_counts()
+    wreset()
+    sh("systemctl", "restart", "docker")
+    time.sleep(5)
+    passes(3)
+    got = wait_site(60, WCLI_NS)
+    results.append(("2.3: перезапуск Docker — выключенный AmneziaWG стоит, WireGuard снова работает, мимо — 0",
+                    pid_of(NAME) is None and got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0,
+                    (pid_of(NAME), got, counts(), wleaks())))
+    reset_counts()
+    wreset()
+    ww = Watch(WCLI_NS)
+    res = eng.srv.update_server({"awg_on": True})
+    passes()
+    ai = system.docker_get(f"/containers/{NAME}/json") or {}
+    end = time.time() + 60
+    got = ""
+    while time.time() < end and not got.startswith("SITE"):
+        reconnect(CLI_NS)
+        got = wait_site(5)
+    passes(1)
+    ok, fail = ww.done()
+    gtext = open(guard).read() if os.path.exists(guard) else "?"
+    results.append(("2.3: включили — тот же вход, автозапуск always, запись убрана, файл стража настоящий, ворота сняты, "
+                    "его клиент работает, мимо — 0",
+                    res.get("awg_on") is True and (ai.get("State") or {}).get("Running")
+                    and (ai.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "always"
+                    and system.awg_off_load() == {} and f"input={lay['awg']}" in gtext and not system.gate_has([R_PORT])
+                    and got.startswith("SITE") and counts()[0] == 0 and counts()[2] == 0,
+                    (res, ai.get("State"), system.awg_off_load(), gtext[:120], got, counts())))
+    results.append(("2.3: включение AmneziaWG клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
+
+
+def wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
+    """Этап 2.3, часть 1а — на настоящем Docker: подсеть WireGuard из панели (пока у него нет клиентов). Новый вход с новой
+    подсетью, страж и файл стража новой подсети, правила маршрутизатора — с ней, клиент WireGuard с новым конфигом работает,
+    клиенты AmneziaWG не заметили ничего. Подсеть, занятая AmneziaWG, — ошибка у поля."""
+    from app import config, routernet
+    old = wg["net"]
+    for c in [c for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg"]:
+        eng.srv.delete_client(c["public_key"])
+    try:
+        eng.srv.update_wg({"address": "10.8.2.0/24"})
+        busy = None
+    except users.UserError as e:
+        busy = e.msg.key
+    results.append(("2.3, 1а: подсеть WireGuard на подсеть AmneziaWG — ошибка у поля", busy == "srv.subnet_proto", busy))
+    wid = (system.docker_get(f"/containers/{config.WG_NAME}/json") or {}).get("Id")
+    aw = Watch()
+    new = "10.8.7.0/24"
+    res = eng.srv.update_wg({"address": new})
+    passes()
+    wi = system.docker_get(f"/containers/{config.WG_NAME}/json") or {}
+    g = sh("docker", "exec", config.WG_NAME, "nft", "list", "table", "ip", routernet.GUARD_TABLE, check=False)
+    gfile = os.path.join(config.WG_HOST_DIR, routernet.GUARD_NAME.format(iface="awgw0"))
+    gtext = open(gfile).read() if os.path.exists(gfile) else ""
+    tab = in_ns(config.ROUTER_NAME, "nft", "list", "chain", "ip", "awgr", "c_link")
+    tab = tab.stdout if tab else ""
+    results.append(("2.3, 1а: новая подсеть WireGuard из панели — новый вход, страж и файл стража новой подсети, "
+                    "правила маршрутизатора — с ней, без прежней",
+                    wi.get("Id") != wid and (wi.get("State") or {}).get("Running") and res.get("configs") is True
+                    and new in g.stdout and f"subnet={new}" in gtext and new in tab and str(old) not in tab,
+                    (wid, wi.get("Id"), res, g.stdout[-200:], gtext[:120], tab[-300:])))
+    wg["net"] = new
+    sh("nft", "delete", "table", "inet", "awgr_e2e_wg", check=False)
+    sh("nft", "-f", "-", input=(f"table inet awgr_e2e_wg {{\n chain f {{\n  type filter hook forward priority -10;"
+                                f" policy accept;\n  ip saddr {new} ip daddr {SITE_IP} counter\n }}\n}}\n"))
+    wg["base"] = 0
+    pk = eng.srv.add_client("wg-e2e-new", "wg")
+    conf = eng.srv.client_config(pk)["conf"]
+    ip = re.search(r"^Address\s*=\s*([^/\s]+)", conf, re.M).group(1)
+    wg_client_reconf(conf)
+    reset_counts()
+    got = wait_site(60, WCLI_NS)
+    ok, fail = aw.done()
+    results.append(("2.3, 1а: клиент WireGuard с новым конфигом (новая подсеть) работает, мимо — 0",
+                    ip.startswith("10.8.7.") and got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0,
+                    (ip, got, counts(), wleaks())))
+    results.append(("2.3, 1а: смену подсети WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0, (ok, fail)))
+
+
+def wg_client_reconf(conf: str) -> None:
+    """Тот же клиент WireGuard в своей сети — с новым конфигом (новые ключ, адрес, подсеть)."""
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "wgc.conf")
+    with open(path, "w") as f:
+        f.write(conf)
+    os.chmod(path, 0o600)
+    stripped = os.path.join(d, "wgc.strip")
+    with open(stripped, "w") as f:
+        f.write(sh("wg-quick", "strip", path).stdout)
+    addr = re.search(r"^Address\s*=\s*([^,\s]+)", conf, re.M).group(1)
+    for c in (["ip", "link", "del", "wgc"], ["ip", "link", "add", "wgc", "type", "wireguard"], ["wg", "setconf", "wgc", stripped],
+              ["ip", "addr", "add", addr, "dev", "wgc"], ["ip", "link", "set", "wgc", "mtu", "1420", "up"],
+              ["ip", "route", "add", f"{SITE_IP}/32", "dev", "wgc"]):
+        sh("nsenter", f"--net=/var/run/netns/{WCLI_NS}", "--", *c, check=c[:3] != ["ip", "link", "del"])
+    os.unlink(path)
+    RECONNECT[WCLI_NS] = ["wg", "setconf", "wgc", stripped]
 
 
 def main():
