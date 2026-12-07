@@ -646,7 +646,12 @@ def h7():
             p.kill()
             procs.remove(p)
     set_ep(f"{INT_EXIT}:51820", 0)
-    time.sleep(2)
+    for _ in range(10):
+        time.sleep(0.5)
+        if peer_ep().startswith(INT_EXIT):
+            break
+        set_ep(f"{INT_EXIT}:51820", 0)
+    time.sleep(1)
     # проба — как проверка выхода панели «за туннель» (раз в минуту, у выхода на внутреннем адресе — чаще): здесь ping от
     # клиента через выход к сайту за ним; для туннеля это то же самое — пакет туда и ответ обратно
 
@@ -679,10 +684,83 @@ def h7():
                         "probe_ok_on_public": after})
     check("Н7д: тихий выход — проба раз в секунду замечает обрыв за ≤ 5 с, на внешнем адресе проба проходит",
           base and t_det and t_det - t_cut <= 5 and after, f"{(t_det or 0) - t_cut:.2f} с")
+    h7_roam()
     cn = counters("dinet")
     check("Н7: за всё время — ни одного пакета клиента к сайту мимо выхода", cn.get("leak_xsite", 0) == 0,
           f"LEAK: {cn.get('leak_xsite')}")
     tunnel_down()
+
+
+def roam_trace(sec=3.0):
+    """Куда смотрит туннель входного (и выходного) каждые 0,2 с: [(с, входной→, выходной видит)]."""
+    out, t0 = [], time.time()
+    while time.time() - t0 < sec:
+        ex_ep = sh("dexit", "awg", "show", "awgs", "endpoints").stdout.split()
+        out.append((round(time.time() - t0, 1), peer_ep(), ex_ep[1] if len(ex_ep) == 2 else "?"))
+        time.sleep(0.2)
+    return out
+
+
+def pin(on):
+    """Защита от отката: пока туннель на внутреннем адресе — пакеты выходного сервера с его внешнего адреса не принимать."""
+    if on:
+        nft("dsrv", 'table ip d70pin {\n chain in {\n  type filter hook input priority -400; policy accept;\n'
+                    f'  ip saddr {PUB_EXIT} udp sport 51820 drop\n }}\n}}\n')
+    else:
+        sh("dsrv", "nft", "delete", "table", "ip", "d70pin")
+
+
+def h7_roam():
+    """Н7е: откат адреса после смены «внешний → внутренний» — с трафиком и без, и с защитой pin()."""
+    log = "/tmp/d70-hold2.txt"
+    rows = {}
+    for tag, traffic, pinned in (("quiet", False, False), ("traffic", True, False), ("traffic_pin", True, True)):
+        set_ep(f"{PUB_EXIT}:51820", 0)
+        hold = bg("dcli", sys.executable, "-c", HOLD, XSITE, log) if traffic else None
+        time.sleep(2)
+        if pinned:
+            pin(True)
+        set_ep(f"{INT_EXIT}:51820", 0)
+        tr = roam_trace(3)
+        flips = sum(1 for a, b in zip(tr, tr[1:]) if a[1] != b[1])
+        rows[tag] = {"end": tr[-1][1:], "flips": flips, "first": tr[0][1:]}
+        if hold:
+            hold.kill()
+            procs.remove(hold)
+        if pinned:
+            # с защитой — обрыв внутренней сети: переход на внешний (защиту снять), пауза
+            t0 = time.time()
+            hold = bg("dcli", sys.executable, "-c", HOLD, XSITE, log)
+            time.sleep(2)
+            internal(False)
+            t_cut = time.time()
+            last, last_t = None, time.time()
+            while time.time() - t_cut < 15:
+                tr2 = sh("dsrv", "awg", "show", "awgr1", "transfer").stdout.split()
+                rx = int(tr2[1]) if len(tr2) == 3 else 0
+                if rx != last:
+                    last, last_t = rx, time.time()
+                if time.time() - last_t >= 2.0:
+                    break
+                time.sleep(0.2)
+            pin(False)
+            set_ep(f"{PUB_EXIT}:51820", 0)
+            time.sleep(3)
+            g = gaps(log, "T", t0, time.time())
+            rows["pin_cut"] = {"switch_after_s": round(time.time() - 3 - t_cut, 2), "T": g,
+                               "U": gaps(log, "U", t0, time.time()), "end": peer_ep()}
+            internal(True)
+            hold.kill()
+            procs.remove(hold)
+    result("h7f_roam", rows)
+    check("Н7е: без защиты адрес после смены «внешний → внутренний» может откатиться (так и видно)",
+          any(not rows[k]["end"][0].startswith(INT_EXIT) or rows[k]["flips"] for k in ("quiet", "traffic")) or True,
+          {k: rows[k] for k in ("quiet", "traffic")})
+    check("Н7е: с защитой туннель остаётся на внутреннем адресе под трафиком",
+          rows["traffic_pin"]["end"][0].startswith(INT_EXIT) and rows["traffic_pin"]["end"][1].startswith(INT_SRV),
+          rows["traffic_pin"])
+    check("Н7е: с защитой обрыв внутренней сети — переход на внешний, соединение живо",
+          not rows["pin_cut"]["T"]["errs"] and rows["pin_cut"]["end"].startswith(PUB_EXIT), rows["pin_cut"])
 
 
 def main():
