@@ -501,7 +501,10 @@ class HostTarget(Target):
         служба на 35568 вместо порта конфига). Не прочиталось — как раньше, только интерфейс."""
         if not self.is_up():
             return False
-        want = awgserver.parse(self.read_file(self.conf_path) or "").port
+        try:
+            want = awgserver.parse(self.read_file(self.conf_path) or "").port
+        except AttributeError:          # цель без файлов (подделка теста через __new__): как раньше
+            return True
         if not want:
             return True
         try:
