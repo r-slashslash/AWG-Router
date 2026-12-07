@@ -135,7 +135,9 @@ def _state_view() -> dict:
         # выключенный выключателем (этап 2.3, часть 1б) — off: true, kind — чем он был бы включённым
         "target": {"container": srv.container, "kind": getattr(srv, "base_kind", srv.kind), "pid": srv.pid,
                    "iface": srv.iface, "conf": srv.conf_path, "exists": srv.exists,
-                   "off": isinstance(srv, system.AwgOff)} if (srv := users.server_of(t)) else None,
+                   "off": isinstance(srv, system.AwgOff),
+                   # остановлен командой Docker при включённом выключателе (этап 2.3, часть 1г) — «Где работает», часть 4
+                   "hand": bool(getattr(srv, "hand", False))} if (srv := users.server_of(t)) else None,
         "panel": {"url": panel_url(), "access": "ssh" if config.PANEL_HOST.startswith("127.") else "public",
                   "tls": tls.status(), "mode": config.AWG_MODE, "ip": engine.srv.public_host(st)},
         "target_error": engine.target_error,

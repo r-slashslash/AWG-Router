@@ -128,7 +128,12 @@ def main(argv=None) -> int:
     off = system.awg_off_load() if not a.free else {}
     if off.get("mode") == "container" and off.get("name") == name:
         # выключен в панели (этап 2.3, часть 1б): прежняя версия выключателя не знает — откат включает его (С17): прежняя
-        # политика перезапуска сейчас, запуск — ниже, как у любого остановленного входа (ворота, правила «до панели»)
+        # политика перезапуска сейчас, запуск — ниже, как у любого остановленного входа (ворота, правила «до панели»).
+        # Правки, ждавшие включения (часть 1г), — прочь: прежняя версия запустила бы его с новым портом, а Docker публикует
+        # прежний
+        line = system.awg_off_pending_back()
+        if line:
+            print(line)
         system.awg_policy_back()
         print(f"AmneziaWG container {name} was off in the panel: the rollback switches it on (the older version has no "
               "switch)")

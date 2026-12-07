@@ -359,14 +359,9 @@ class Target:
 
     def stays_up(self, secs: float = None, hold: float = None) -> bool:
         """После перезапуска: интерфейс сервера поднялся и не пропал через hold секунд — значения, которых AmneziaWG
-        не принимает, валят его сразу или сразу после подъёма (S4 = 65535, Л4.08)."""
-        end = time.monotonic() + (RESTART_UP_SECS if secs is None else secs)
-        while not self._iface_now():
-            if time.monotonic() >= end:
-                return False
-            time.sleep(0.5)
-        time.sleep(RESTART_HOLD if hold is None else hold)
-        return self._iface_now()
+        не принимает, валят его сразу или сразу после подъёма (S4 = 65535, Л4.08). Та же проверка — у включения выключенного
+        с новыми настройками (_holds, этап 2.3, часть 1г)."""
+        return _holds(self._iface_now, secs, hold)
 
     def restart(self) -> None:
         raise NotImplementedError
@@ -499,6 +494,26 @@ class HostTarget(Target):
     def is_up(self) -> bool:
         return self.native(["ip", "link", "show", self.iface], check=False).returncode == 0
 
+    def _iface_now(self) -> bool:
+        """Для stays_up: интерфейс есть **и слушает порт своего конфига**. amneziawg-go, которому порт занят (другой
+        программой — между проверкой у поля и запуском, или пока AmneziaWG был выключен), поднимает интерфейс на случайном
+        порту: «поднялся», а клиенты не подключаются, и возврат прежних настроек не случался бы (стенд части 1г этапа 2.3:
+        служба на 35568 вместо порта конфига). Не прочиталось — как раньше, только интерфейс."""
+        if not self.is_up():
+            return False
+        try:
+            want = awgserver.parse(self.read_file(self.conf_path) or "").port
+        except AttributeError:          # цель без файлов (подделка теста через __new__): как раньше
+            return True
+        if not want:
+            return True
+        try:
+            got = (self.native([self.awg_bin, "show", self.iface, "listen-port"], check=False, timeout=10).stdout
+                   or "").strip()
+        except (OSError, subprocess.SubprocessError, SysError):
+            return True
+        return not got.isdigit() or int(got) == want
+
     def restart(self) -> None:
         unit = self.unit
         if self.native(["systemctl", "cat", unit], check=False).returncode == 0:
@@ -613,19 +628,28 @@ class AwgOff(Target):
     интерфейса нет (dump, is_up), синхронизировать не с чем (sync — ничего), перезапуск, запуск и смена порта — отказ
     «выключен» (включает его только выключатель — Engine._sync_awg_switch). base_kind — чем он был бы включённым
     (container, host): так его видят копия и «Где работает». Файлы своего контейнера и сервера на хосте — на диске хоста
-    (path_of), контейнера, поставленного не панелью, — через Docker (GET/PUT …/archive работают и у остановленного)."""
+    (path_of), контейнера, поставленного не панелью, — через Docker (GET/PUT …/archive работают и у остановленного).
+    hand — выключатель «включён», а контейнер остановлен командой Docker (`docker stop`, этап 2.3, часть 1г; ответ владельца
+    2026-12-07 08:38): цель как у выключенного — маршрутизатор, выходы и сервер WireGuard работают дальше, а не «контейнера
+    нет»; запускает его только человек (или Docker при своём перезапуске), отказ на запуск — «остановлен командой Docker»."""
     kind = "off"
     proto = "awg"
 
-    def __init__(self, name: str, iface: str, conf_path: str, base_kind: str, path_of=None, started: str = ""):
+    def __init__(self, name: str, iface: str, conf_path: str, base_kind: str, path_of=None, started: str = "",
+                 hand: bool = False):
         Target.__init__(self, name, 0, iface, conf_path, started)
         self.base_kind = base_kind
+        self.hand = hand
         self._path_of = path_of
         self.exists = self.read_file(conf_path) is not None
 
+    def off_msg(self) -> Msg:
+        """Почему живого сервера нет: выключен выключателем или остановлен командой Docker."""
+        return Msg("srv.awg_stopped") if self.hand else Msg("srv.awg_off")
+
     @property
     def key(self) -> str:
-        return f"off:{self.name}:{self.started}"
+        return f"{'hand' if self.hand else 'off'}:{self.name}:{self.started}"
 
     def host_path(self, p: str) -> str:
         hp = self._path_of(p) if self._path_of else None
@@ -651,13 +675,13 @@ class AwgOff(Target):
             raise OSError(f"{self.name}: {p}: {e}") from None
 
     def ns(self, cmd, **kw):
-        raise SysError(Msg("srv.awg_off"))
+        raise SysError(self.off_msg())
 
     def native(self, cmd, **kw):
-        raise SysError(Msg("srv.awg_off"))
+        raise SysError(self.off_msg())
 
     def dump(self) -> dict:
-        raise SysError(Msg("srv.awg_off"))
+        raise SysError(self.off_msg())
 
     def sync(self, sc: awgserver.ServerConf) -> None:
         """Пиры — только на диске: выключенный сервер прочитает конфиг при включении."""
@@ -669,16 +693,16 @@ class AwgOff(Target):
         return False
 
     def restart(self) -> None:
-        raise SysError(Msg("srv.awg_off"))
+        raise SysError(self.off_msg())
 
     def start(self) -> None:
-        raise SysError(Msg("srv.awg_off"))
+        raise SysError(self.off_msg())
 
     def stop(self) -> None:
         pass                                    # и так стоит
 
     def change_port(self, old_port: int, new_port: int, old_conf: str | None) -> None:
-        raise SysError(Msg("srv.awg_off"))
+        raise SysError(self.off_msg())          # выключенному порт меняется на диске, применит включение (часть 1г)
 
     def psk_for_new_client(self) -> str:
         # контейнер приложения AmneziaVPN — его общий PSK (как ContainerTarget), сервер на хосте и свой — новый
@@ -729,10 +753,10 @@ def _archive_list(name: str, d: str) -> list[str]:
         conn.close()
 
 
-def awg_off_container(name: str) -> AwgOff:
-    """Остановленный вход AmneziaWG (выключен) — его файлы. Свой контейнер держит папку сервера томом на диске хоста
-    (routernet.input_dir) — оттуда; поставленный не панелью — через Docker. Конфиг — как у работающего (_container_target):
-    AWG_IFACE или первый *.conf, awg0 — первым."""
+def awg_off_container(name: str, hand: bool = False) -> AwgOff:
+    """Остановленный вход AmneziaWG (выключен; hand — остановлен командой Docker при включённом выключателе) — его файлы.
+    Свой контейнер держит папку сервера томом на диске хоста (routernet.input_dir) — оттуда; поставленный не панелью —
+    через Docker. Конфиг — как у работающего (_container_target): AWG_IFACE или первый *.conf, awg0 — первым."""
     info = docker_get(f"/containers/{urllib.parse.quote(name)}/json") or {}
     if not info:
         raise SysError(Msg("sys.container_missing", name=name))
@@ -754,7 +778,27 @@ def awg_off_container(name: str) -> AwgOff:
     def path_of(p: str) -> str | None:
         return host + "/" + p[len(root):] if host and p.startswith(root) else None
     st = info.get("State") or {}
-    return AwgOff(name, iface, f"{root}{iface}.conf", "container", path_of, st.get("FinishedAt") or "")
+    return AwgOff(name, iface, f"{root}{iface}.conf", "container", path_of, st.get("FinishedAt") or "", hand=hand)
+
+
+def awg_hand_stopped() -> str | None:
+    """Контейнер AmneziaWG остановлен командой Docker (`docker stop`, `docker kill`), а выключатель «включён» (этап 2.3, часть
+    1г; ответ владельца 2026-12-07 08:38): → его имя. Цель тогда — как у выключенного (AwgOff с hand): маршрутизатор, выходы и
+    WireGuard работают дальше, а не «контейнера нет» (иначе у клиентов WireGuard останавливались выходы). Упавший сам (нет
+    «kill» в журнале Docker), перезапускающийся, созданный и не запущенный — None: как раньше (поднимет Docker или панель;
+    правила на миг падения не пересобираются). И с AWG_CONTAINER в .env. После перезапуска Docker «руками» не действует
+    (_stopped_by_hand): тогда его запускает Docker (своему — always) или панель (контейнеру приложения)."""
+    name = config.AWG_CONTAINER or find_amnezia_any()
+    if not name:
+        return None
+    try:
+        info = docker_get(f"/containers/{urllib.parse.quote(name)}/json")
+    except (SysError, OSError):
+        return None
+    st = (info or {}).get("State") or {}
+    if not info or st.get("Running") or st.get("Restarting") or st.get("Status") != "exited":
+        return None
+    return name if _stopped_by_hand(info) else None
 
 
 def awg_off_host(t: "HostTarget") -> AwgOff:
@@ -799,6 +843,81 @@ def awg_off_drop() -> None:
         os.unlink(AWG_OFF)
     except FileNotFoundError:
         pass
+
+
+# Выключенному AmneziaWG меняют порт, подсеть или маскировку (этап 2.3, часть 1г; «3. дорогой вариант» владельца 2026-12-07
+# 08:38): новое — на диск, а в запись выключателя — конфиг, с которым сервер работал последним («last»), один раз: вторая
+# правка не затирает «последний рабочий». Включение — «перезапуск с новыми настройками»: поднялся и держится — оставить; нет —
+# раздел [Interface] «последнего рабочего» обратно (клиенты — нынешние) и запуск с ним
+def awg_off_note(conf: str | None) -> bool:
+    """Запомнить «последний рабочий» конфиг выключенного (до первой правки на стороне сервера). Записи выключателя нет — не
+    запоминать (False): правка тогда применится без проверки, как раньше."""
+    rec = awg_off_load()
+    if not rec.get("mode") or not conf:
+        return False
+    if "last" not in rec:
+        rec["last"] = conf
+        awg_off_save(rec)
+    return True
+
+
+def awg_off_last(rec: dict | None = None) -> awgserver.ServerConf | None:
+    """«Последний рабочий» конфиг выключенного AmneziaWG (None — правок на стороне сервера не было)."""
+    rec = awg_off_load() if rec is None else rec
+    text = rec.get("last")
+    return awgserver.parse(text) if isinstance(text, str) and text.strip() else None
+
+
+def awg_off_forget() -> None:
+    """Копию восстановили выключенному: её конфиг — как есть, без проверки и возврата (как у включённого: перезапуск без
+    возврата) — «последний рабочий» прежнего сервера (может быть с другим ключом) больше не возвращать."""
+    rec = awg_off_load()
+    if rec.pop("last", None) is not None:
+        awg_off_save(rec)
+
+
+def awg_off_pending_back() -> str | None:
+    """Откат ниже 1.27.0 и удаление панели (часть 1г): правки на стороне сервера, ждавшие включения, — прочь, раздел
+    [Interface] «последнего рабочего» обратно (клиенты — нынешние). Прежняя версия выключателя не знает и запускает сервер
+    как есть: с новым портом в конфиге контейнер, которому Docker публикует прежний, не принимал бы никого (а без панели —
+    тем более). → строка для установщика (по-английски) или None (правок не было)."""
+    rec = awg_off_load()
+    last = awg_off_last(rec)
+    if last is None:
+        return None
+    try:
+        if rec.get("mode") == "container" and rec.get("name"):
+            srv = awg_off_container(rec["name"])
+        elif rec.get("mode") == "host":
+            srv = HostTarget(config.AWG_IFACE or "awg0")
+        else:
+            return None
+        text = srv.read_file(srv.conf_path)
+        cur = awgserver.parse(text) if text else None
+        if cur is not None and not cur.same_interface(last):
+            srv.write_file(srv.conf_path, cur.with_interface(last).render())
+    except (SysError, OSError) as e:
+        return f"AmneziaWG: the port, subnet or masking changed while it was off could not be undone: {e}"
+    rec.pop("last", None)
+    awg_off_save(rec)
+    return ("AmneziaWG: the port, subnet or masking changed while it was off are dropped — it starts with the settings it "
+            "last ran with")
+
+
+def awg_held_ports() -> list[int]:
+    """Порты, которые держит выключенный AmneziaWG сверх порта в конфиге: порт «последнего рабочего» — к нему вернёт
+    неудачное включение. Порт другого протокола их не берёт (одна проверка порта, wginput.port_problem): иначе возврат
+    упёрся бы в занятый порт."""
+    last = awg_off_last()
+    return [last.port] if last is not None and last.port else []
+
+
+def awg_held_nets() -> list[str]:
+    """То же о подсети: подсеть «последнего рабочего» — к ней вернёт неудачное включение (подсеть другого протокола её не
+    берёт, wginput.clash)."""
+    last = awg_off_last()
+    n = last.network if last is not None else None
+    return [str(n.network)] if n is not None else []
 
 
 CLOSED_GUARD = "# awgr-guard iface={iface} off=1\n"      # закрытый файл стража: start.sh не находит связь — отказ клиентам
@@ -886,7 +1005,14 @@ def awg_switch_on_container(ready=None) -> str | None:
     прохода — закрытый), поставленный не панелью — через ворота порта, как любой его запуск панелью (О1, У7). Ворота
     выключенного (без срока) снимает страж входа (Engine._guard_input — первый страж нового входа). ready — маршрутизатор
     до запуска (Ф1-01). Запись уходит только после запуска: не вышло — следующий проход попробует снова. → имя или None
-    (записи нет)."""
+    (записи нет).
+
+    Выключенному меняли порт, подсеть или маскировку (часть 1г; запись «last» — awg_off_note) — включение становится
+    «перезапуском с новыми настройками»: новый порт (по факту — порта конфига нет среди портов контейнера в Docker)
+    пересоздаёт остановленный контейнер (recreate_with_port: отметка смены порта, обрыв посреди — recover_renamed; ворота у
+    поставленного не панелью), без него — обычный запуск; затем интерфейс должен подняться и продержаться (stays_up). Не
+    поднялся — раздел [Interface] «последнего рабочего» обратно (клиенты — нынешние) и запуск с ним, в awg_switched —
+    («back», имя): выключатель — «включён», сервер работает с прежними настройками."""
     rec = awg_off_load()
     if rec.get("mode") != "container" or not rec.get("name"):
         return None
@@ -894,26 +1020,119 @@ def awg_switch_on_container(ready=None) -> str | None:
     q = urllib.parse.quote(name)
     info = docker_get(f"/containers/{q}/json")
     if not info:
-        awg_off_drop()                                  # контейнера больше нет: возвращать некому
-        return None
+        if _renamed_by_mark(name):
+            # пересоздание при включении оборвали после переименования (обрыв питания): прежний контейнер с прежним
+            # конфигом вернёт recover_renamed (через RECOVER_AFTER после остановки) — запись до тех пор не убирать
+            if recover_renamed() != name:
+                return None
+            info = docker_get(f"/containers/{q}/json")
+        if not info:
+            awg_off_drop()                              # контейнера больше нет: возвращать некому
+            return None
+    own = bool(rec.get("own"))
     pn, _, c = str(rec.get("policy") or "no").partition(":")
-    pol = (info.get("HostConfig") or {}).get("RestartPolicy") or {}
-    if rec.get("own") and (pol.get("Name") or "no") != pn:
-        docker_api("POST", f"/containers/{q}/update",
-                   body={"RestartPolicy": {"Name": pn, **({"MaximumRetryCount": int(c)} if c else {})}})
+
+    def policy_back():
+        cur = docker_get(f"/containers/{q}/json") or {}
+        if own and (((cur.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "no") != pn:
+            docker_api("POST", f"/containers/{q}/update",
+                       body={"RestartPolicy": {"Name": pn, **({"MaximumRetryCount": int(c)} if c else {})}})
+    back = False
     if not (info.get("State") or {}).get("Running"):
         if ready is not None:
             ready()
-        ports = [] if rec.get("own") else _udp_ports(info)
-        gate_close(ports)
-        try:
-            docker_api("POST", f"/containers/{q}/start", timeout=40)
-        except BaseException:
-            gate_open(ports=ports)
-            raise
+        srv, cur, last = _off_confs(name, rec)
+        pending = cur is not None and last is not None and not cur.same_interface(last)
+        bound = _bound_udp(info)
+        if cur is not None and cur.port and bound and cur.port not in bound and \
+                (last is not None and last.port in bound or len(bound) == 1):
+            # новый порт: порт контейнера задаёт Docker при создании — пересоздать остановленный (то же содержимое)
+            old_port = last.port if last is not None and last.port in bound else bound[0]
+            prev = cur.with_interface(last) if pending else awgserver.parse(cur.render())
+            if not pending:
+                prev.set("ListenPort", str(old_port))   # порт сменили мимо панели: вернуть тот, что у контейнера
+            try:
+                recreate_with_port(name, srv.dir, srv.iface, old_port, cur.port, prev.render(), gate=not own)
+                gate_open(ports=[old_port], always=True)    # ворота выключенного на прежнем порту: там больше никого
+            except SysError as e:
+                # прежний контейнер вернулся с прежним конфигом и запущен (recreate_with_port) — прежние настройки. Отметку
+                # смены не записать (диск полон) — смены не было: контейнер не трогали, конфиг — прежний, а запустить его некому
+                log.warning("AmneziaWG: on with the new port %s failed — the previous settings are back: %s", cur.port, e)
+                back = True
+                if not ((docker_get(f"/containers/{q}/json") or {}).get("State") or {}).get("Running"):
+                    gate_close([] if own else _udp_ports(info))
+                    docker_api("POST", f"/containers/{q}/start", timeout=40)
+            policy_back()                           # новый (или вернувшийся) контейнер — с политикой «no» выключенного
+        else:
+            policy_back()
+            ports = [] if own else _udp_ports(info)
+            gate_close(ports)
+            try:
+                docker_api("POST", f"/containers/{q}/start", timeout=40)
+            except BaseException:
+                gate_open(ports=ports)
+                raise
+            if pending and not _holds(lambda: _iface_in(name, srv.iface)):
+                log.warning("AmneziaWG: did not come up with the new settings — the previous ones are back")
+                _put_off_conf(srv, cur.with_interface(last).render())
+                gate_close(ports)
+                docker_api("POST", f"/containers/{q}/restart?t=3", timeout=40)
+                back = True
+    else:
+        policy_back()
     awg_off_drop()
+    if back:
+        awg_switched.append(("back", name))
     log.info("AmneziaWG: on — %s is started", name)
     return name
+
+
+def _off_confs(name: str, rec: dict) -> tuple[AwgOff | None, awgserver.ServerConf | None, awgserver.ServerConf | None]:
+    """Выключенный вход перед включением: его файлы, конфиг на диске и «последний рабочий» (None — не было правок). Конфиг
+    не нашёлся — (None, None, …): запуск как раньше, без проверки новых настроек."""
+    try:
+        srv = awg_off_container(name)
+        text = srv.read_file(srv.conf_path)
+    except (SysError, OSError) as e:
+        log.warning("AmneziaWG: its config before the start: %s", e)
+        return None, None, awg_off_last(rec)
+    return srv, (awgserver.parse(text) if text else None), awg_off_last(rec)
+
+
+def _put_off_conf(srv: Target, text: str) -> None:
+    try:
+        srv.write_file(srv.conf_path, text)
+    except OSError as e:
+        log.warning("AmneziaWG: the previous config could not be put back: %s", e)
+
+
+def _bound_udp(info: dict) -> list[int]:
+    """Порты UDP внутри контейнера, опубликованные Docker (ключи PortBindings «51820/udp»): сервер слушает ListenPort своего
+    конфига, и только такой порт доходит до него снаружи."""
+    out = set()
+    for k in ((info.get("HostConfig") or {}).get("PortBindings") or {}):
+        p, _, proto = str(k).partition("/")
+        if proto == "udp" and p.isdigit() and 0 < int(p) < 65536:
+            out.add(int(p))
+    return sorted(out)
+
+
+def _renamed_by_mark(name: str) -> bool:
+    """Идущая (оборванная) смена порта переименовала этот контейнер (data/port-change.json: «<имя>-old-<время>»)."""
+    m = _RENAMED.fullmatch(str(_port_mark_get().get("old") or ""))
+    return bool(m) and m.group(1) == name
+
+
+def _holds(check, secs: float | None = None, hold: float | None = None) -> bool:
+    """Интерфейс сервера поднялся за secs и не пропал через hold: значения, которых AmneziaWG не принимает, валят его сразу
+    или сразу после подъёма (S4 = 65535, Л4.08)."""
+    end = time.monotonic() + (RESTART_UP_SECS if secs is None else secs)
+    while not check():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.5)
+    time.sleep(RESTART_HOLD if hold is None else hold)
+    return check()
 
 
 def awg_policy_back() -> dict:
@@ -937,8 +1156,8 @@ def awg_on_left() -> list[str]:
     """Удаление панели (этап 2.3, часть 1б): AmneziaWG, выключенный в панели, — снова включён: панели, у которой его включают,
     больше нет. Контейнер — прежняя политика и запуск (после dismantle: без стража, своим NAT, как до 1.27.0), служба на хосте —
     `systemctl enable --now` (после снятия правил панели). → строки для установщика (по-английски)."""
+    done = [x for x in [awg_off_pending_back()] if x]     # правки, ждавшие включения, — прочь (часть 1г)
     rec = awg_off_load()
-    done = []
     try:
         if rec.get("mode") == "container" and rec.get("name"):
             awg_policy_back()
@@ -980,10 +1199,39 @@ def awg_switch_off_host(t: "HostTarget") -> bool:
 
 def awg_switch_on_host(t: "HostTarget") -> bool:
     """Включить сервер AmneziaWG на хосте: `systemctl enable --now` — звать только после правил панели с его интерфейсом
-    (Engine._awg_host_up). → True — запущен."""
+    (Engine._awg_host_up). Выключенному меняли порт, подсеть или маскировку (часть 1г) — это «перезапуск с новыми
+    настройками»: служба поднялась и держится (stays_up) — новый порт в ufw; нет — служба стоп (PostDown — с новым конфигом:
+    NAT новой подсети уходит), раздел [Interface] «последнего рабочего» обратно (клиенты — нынешние), запуск с ним, в
+    awg_switched — («back», служба). DNS на сервере и посредник слушают адрес из конфига ещё до службы (часть 1в: IP_FREEBIND)
+    — после возврата следующий проход возьмёт прежний адрес. → True — запущен."""
+    rec = awg_off_load()
+    last = awg_off_last(rec)
+    text = t.read_file(t.conf_path)
+    cur = awgserver.parse(text) if text else None
+    if cur is None or last is None or cur.same_interface(last):
+        t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
+        awg_off_drop()
+        log.info("AmneziaWG: on — %s is started", t.unit)
+        return True
+    try:
+        t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
+        up = t.stays_up()
+    except (SysError, OSError, subprocess.SubprocessError) as e:
+        # awg-quick up не принял значение сразу — отказ systemd, а не «поднялся и упал» (Т9): тоже возврат
+        log.warning("AmneziaWG: %s with the new settings: %s", t.unit, e)
+        up = False
+    if up:
+        if cur.port != last.port:
+            open_firewall_udp(t, cur.port)      # только после удачного запуска (Л10.06)
+        awg_off_drop()
+        log.info("AmneziaWG: on — %s is started with the new settings", t.unit)
+        return True
+    log.warning("AmneziaWG: %s did not come up with the new settings — the previous ones are back", t.unit)
+    t.native(["systemctl", "stop", t.unit], check=False, timeout=60)
+    t.write_file(t.conf_path, cur.with_interface(last).render())
     t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
     awg_off_drop()
-    log.info("AmneziaWG: on — %s is started", t.unit)
+    awg_switched.append(("back", t.unit))
     return True
 
 
@@ -1260,7 +1508,7 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
         raise SysError(Msg("srv.port_mark", error=err[:200]))
     try:
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "no"}})
-        docker_api("POST", f"/containers/{q(name)}/stop?t=3", timeout=40)     # освобождает порт
+        _docker_stop(name)                      # освобождает порт; выключенный (часть 1г) уже стоит — не ошибка
         docker_api("POST", f"/containers/{q(name)}/rename?name={q(old)}")
         renamed = True
         image = info.get("Image")
@@ -1299,6 +1547,16 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
     prev = (info.get("Config") or {}).get("Image") or ""
     if not on_disk and prev.startswith(PORT_IMAGE + ":"):
         _quiet("DELETE", f"/images/{q(prev)}", timeout=40)   # образ прошлой смены порта больше не нужен
+
+
+def _docker_stop(name: str) -> None:
+    """Остановить контейнер; уже остановлен (Docker отвечает HTTP 304) — не ошибка: пересоздание с новым портом выключенного
+    AmneziaWG при включении (этап 2.3, часть 1г) — остановленного контейнера."""
+    try:
+        docker_api("POST", f"/containers/{urllib.parse.quote(name)}/stop?t=3", timeout=40)
+    except SysError as e:
+        if "HTTP 304" not in str(e):
+            raise
 
 
 def _stamp() -> str:
@@ -1401,11 +1659,14 @@ def _quiet(method: str, path: str, **kw) -> None:
 
 
 def _wait_iface(name: str, iface: str) -> bool:
+    """Интерфейс в новом контейнере поднялся за PORT_UP_SECS и не пропал через RESTART_HOLD (как stays_up: смена порта вместе
+    с маскировкой, которую AmneziaWG не принимает, — у выключенного это одно включение, часть 1г)."""
     end = time.monotonic() + PORT_UP_SECS
     while time.monotonic() < end:
         time.sleep(1)
         if _iface_in(name, iface):
-            return True
+            time.sleep(RESTART_HOLD)
+            return _iface_in(name, iface)
     return False
 
 
@@ -1982,7 +2243,13 @@ def discover(awg_on: bool = True) -> Target:
             if not awg_on:
                 return router_target(awg_off_container(name))
             _port_mark_done(name)
-            srv = _container_target(name)
+            try:
+                srv = _container_target(name)
+            except SysError:
+                # AWG_CONTAINER в .env (его имя находится и остановленным): остановлен командой Docker — как выключенный
+                if awg_hand_stopped() == name:
+                    return router_target(awg_off_container(name, hand=True))
+                raise
             if not isinstance(srv, ContainerTarget):
                 return srv
             # режим контейнера (1.27.0): сеть правил — маршрутизатор, контейнер AmneziaWG — его вход
@@ -1991,6 +2258,12 @@ def discover(awg_on: bool = True) -> Target:
             except Exception:
                 routernet.close_input(srv)  # вход работает, а дороги в маршрутизатор нет: не своим NAT мимо него (Ф1-01)
                 raise
+        # выключатель «включён», а контейнер остановлен командой Docker (часть 1г; ответ владельца 2026-12-07 08:38): цель — как
+        # у выключенного (маршрутизатор, выходы и сервер WireGuard работают дальше), а не «контейнера нет»: иначе панель теряла
+        # цель и у клиентов WireGuard останавливались выходы. Упавший сам — как раньше (поднимет Docker или панель)
+        hand = awg_hand_stopped() if awg_on else None
+        if hand:
+            return router_target(awg_off_container(hand, hand=True))
         if mode == "container":
             raise SysError(Msg("sys.no_container"))
     t = HostTarget(config.AWG_IFACE or "awg0")

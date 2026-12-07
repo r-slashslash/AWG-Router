@@ -495,8 +495,7 @@ class ClientNetsNeverOutTest(unittest.TestCase):
     SET = '{ "awg0", "awgw0" }'
 
     def test_line(self):
-        t = gen(self.TWO, own_nets=["10.8.1.0/24", tw.WG_NET], dns_to="10.8.1.1", sniff_port=10443,
-                sniff_addr="10.8.1.1", c2c=False)
+        t = gen(self.TWO, own_nets=["10.8.1.0/24", tw.WG_NET], dns_to="10.8.1.1", sniff_port=10443, c2c=False)
         want = (f"iifname {self.SET} ip daddr {{ 10.8.1.0/24, 10.8.2.0/24 }} oifname != {self.SET} "
                 "reject with icmp type admin-prohibited")
         self.assertIn(want, chain(t, "c_forward"))

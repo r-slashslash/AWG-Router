@@ -9,7 +9,7 @@ import signal
 import subprocess
 import time
 
-from .. import config, dnsaddr, domains, nftgen, system
+from .. import config, dnsaddr, domains, nftgen, protos, system
 from ..i18n import Msg
 from ..users import client_dns, dns_encrypt
 from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, log
@@ -18,13 +18,85 @@ DNSPROXY = os.path.join(APP_DIR, "dnsproxy.py")
 DNS_CONF = os.path.join(RUN_DIR, "dns.json")
 DNS_STATS = os.path.join(RUN_DIR, "dns-stats.json")
 DNS_SET_FILE = os.path.join(config.DATA_DIR, "dns-set.json")   # адреса набора фильтра по DNS для следующего запуска
+DNS_LOG = "dnsproxy.log"
+# DNS на сервере — программа на протокол (этап 2.3, часть 1в; устройство С11): в режиме хоста у каждого включённого
+# сервера своя, на его адресе в туннеле; в режиме контейнера пока одна на всех (в маршрутизаторе — часть 2). Первая
+# (AmneziaWG; в режиме контейнера — общая) — с прежними именами файлов (обновление берёт dns-set.json как был), у
+# остальных — с именем протокола: dns-wg.json, dns-stats-wg.json, dns-set-wg.json, dnsproxy-wg.log
+FIRST = "awg"
+
+
+def inst_path(path: str, name: str) -> str:
+    """Файл программы DNS name: у первой — path как есть, у остальных — с «-<имя>» перед расширением."""
+    if name == FIRST:
+        return path
+    base, ext = os.path.splitext(path)
+    return f"{base}-{name}{ext}"
 # адреса имён шифрованного своего и запасного DNS (dns.google): разбирает панель в своей сети, заново — раз в
 # NAME_EVERY, не разобралось — через NAME_RETRY (прежний адрес остаётся)
 NAME_EVERY, NAME_RETRY = 600.0, 60.0
 
 
 class DnsMixin:
-    """DNS на сервере: dnsproxy.py (часть Engine)."""
+    """DNS на сервере: dnsproxy.py (часть Engine). Программ — по протоколу (этап 2.3, часть 1в): dns_procs и dns_states —
+    {имя: …}; dns и dns_state — о DNS на сервере целиком (первая программа или первое состояние; присвоение заменяет все:
+    None — нет ни одной; так их ставят ошибка прохода, запуск движка и тесты)."""
+
+    @property
+    def dns_procs(self) -> dict:
+        return self.__dict__.setdefault("_dns_procs", {})
+
+    @property
+    def dns_states(self) -> dict:
+        return self.__dict__.setdefault("_dns_states", {})
+
+    @property
+    def dns(self):
+        d = self.dns_procs
+        return d.get(FIRST) or next(iter(d.values()), None)
+
+    @dns.setter
+    def dns(self, v) -> None:
+        self.__dict__["_dns_procs"] = {} if v is None else {FIRST: v}
+
+    @property
+    def dns_state(self) -> dict | None:
+        d = self.dns_states
+        return d.get(FIRST) or next(iter(d.values()), None)
+
+    @dns_state.setter
+    def dns_state(self, v) -> None:
+        self.__dict__["_dns_states"] = {} if v is None else {FIRST: v}
+
+    def dns_plan(self, t: system.Target) -> list[dict]:
+        """Программы DNS на сервере этого прохода: [{"name", "protos", "listen", "net", "nets"}]. Режим хоста — по
+        протоколу на каждый адрес listen_addrs (выключенного протокола нет: его программа остановлена, остальные не
+        тронуты); иначе — одна на всех (маршрутизатор: подсети всех входов)."""
+        las = self.listen_addrs(t)
+        if not las:
+            return []
+        if getattr(t, "kind", None) != "host":
+            _, listen, net = las[0]
+            return [{"name": FIRST, "protos": list(protos.PROTOS), "listen": listen, "net": net,
+                     "nets": self.client_subnets(t, (listen, net))}]
+        return [{"name": p, "protos": [p], "listen": a, "net": n, "nets": [n]} for p, a, n in las]
+
+    def dns_selfs(self, t: system.Target, plan: list[dict]) -> list[str]:
+        """Адреса DNS на сервере всех протоколов — и выключенных (из конфигов на диске): ни одна программа не спрашивает
+        другую (общий сервер или свой DNS правила с таким адресом гонял бы запрос между ними по кругу), и выключатель
+        одного протокола не меняет настройки программы другого (иначе — SIGHUP: сброс её соединений и запросов в пути)."""
+        out = [p["listen"] for p in plan]
+        if getattr(t, "kind", None) == "host" and not config.DRY_RUN:
+            from .. import users, wginput
+            la = self._conf_addr(system.server_of(t))
+            out += [la[0]] if la else []
+            try:
+                sc = wginput.read_conf()
+                a = users.panel_dns_addr(sc) if sc else None
+            except Exception:  # noqa: BLE001
+                a = None
+            out += [a] if a else []
+        return sorted(set(out))
 
     # ------------------------------------------------------ DNS для клиентов
     def dns_routes(self, st: dict) -> tuple[dict | None, dict]:
@@ -246,26 +318,38 @@ class DnsMixin:
                 cache[n] = (got.get(n) or (cache.get(n) or (None,))[0], now)
         return {n: cache[n][0] for n in names if n in cache and cache[n][0]}
 
-    def _stop_dns(self) -> None:
-        d, self.dns = self.dns, None
-        if d and d.proc.poll() is None:
-            d.proc.terminate()
-            try:
-                d.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                d.proc.kill()
+    def _stop_dns(self, names=None) -> None:
+        """Остановить программы DNS на сервере: names — их имена (None — все)."""
+        procs = self.dns_procs
+        for name in list(procs) if names is None else [n for n in names if n in procs]:
+            d = procs.pop(name)
+            self.dns_states.pop(name, None)
+            if d and d.proc.poll() is None:
+                d.proc.terminate()
+                try:
+                    d.proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    d.proc.kill()
 
-    def _dns_hung(self) -> bool:
+    def _dns_hung(self, name: str = FIRST) -> bool:
         """Процесс жив, но цикл событий стоит: счётчики (пишет каждые 15 с) давно не обновлялись."""
-        d = self.dns
+        d = self.dns_procs.get(name)
         if not d or time.time() - d.started < 120:
             return False
         try:
-            with open(DNS_STATS) as f:
+            with open(inst_path(DNS_STATS, name)) as f:
                 s = json.load(f)
         except (OSError, ValueError):
             return False
         return s.get("pid") == d.proc.pid and time.time() - float(s.get("at") or 0) > 120
+
+    @staticmethod
+    def dom_sets(t: system.Target) -> dict[str, str]:
+        """Наборы «фильтра по DNS» по интерфейсу клиентов: режим хоста — у каждого протокола свой (его пишет своя программа
+        DNS на сервере; общий набор — одна программа укорачивала бы срок адреса, записанного другой), иначе — один."""
+        if getattr(t, "kind", None) != "host":
+            return {t.iface: nftgen.dom_set("awg")}
+        return {i: nftgen.dom_set("wg" if i == config.WG_IFACE else "awg") for i in system.client_ifaces(t)}
 
     def _sync_dom_table(self, t: system.Target, st: dict, force: bool = False) -> None:
         """Своя таблица набора «фильтра по DNS» (nftgen.dom_ruleset, Л8.09) — пока фильтр выбран и DNS на сервере
@@ -274,85 +358,126 @@ class DnsMixin:
         на цель и интерфейс, заново — когда пересоздаётся таблица панели (force: правила могли сбросить целиком); набор
         при этом остаётся с адресами. Новый набор (его не было) — dnsproxy.py возвращает живые адреса (SIGUSR1)."""
         want = self.dom_filter(st)
-        key = (t.key, tuple(system.client_ifaces(t))) if want else None
+        sets = self.dom_sets(t) if want else {}
+        key = (t.key, tuple(sorted(sets.items()))) if want else None
         if key == getattr(self, "_dom_key", None) and not force:
             return
         if not want:
             t.ns(["nft", "delete", "table", "ip", nftgen.DOM_TABLE], check=False)
             self._dom_key = None
             return
-        fresh = t.ns(["nft", "list", "set", "ip", nftgen.DOM_TABLE, nftgen.DOM_SET], check=False).returncode != 0
+        fresh = any(t.ns(["nft", "list", "set", "ip", nftgen.DOM_TABLE, n], check=False).returncode != 0
+                    for n in sorted(set(sets.values())))
         path = os.path.join(RUN_DIR, "dom.nft")
         with open(path, "w") as f:
-            f.write(nftgen.dom_ruleset(system.client_ifaces(t)))
+            f.write(nftgen.dom_ruleset(system.client_ifaces(t), sets))
         t.ns(["nft", "-f", path], timeout=30)
         self._dom_key = key
-        if fresh and self.dns and self.dns.proc.poll() is None:
-            try:
-                self.dns.proc.send_signal(signal.SIGUSR1)
-            except OSError:
-                pass
+        if fresh:
+            for d in self.dns_procs.values():
+                if d.proc.poll() is None:
+                    try:
+                        d.proc.send_signal(signal.SIGUSR1)
+                    except OSError:
+                        pass
 
     def _sync_dns(self, t: system.Target, st: dict) -> None:
-        """Держит dnsproxy.py запущенным, пока DNS панели включён в настройках."""
+        """Держит dnsproxy.py запущенным, пока DNS панели включён в настройках: в режиме хоста — программу на каждый
+        включённый протокол на его адресе (этап 2.3, часть 1в), иначе — одну."""
         if not st["settings"].get("panel_dns"):
-            if self.dns:
+            if self.dns_procs:
                 self._stop_dns()
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
             self.dns_state = None
             if not config.DRY_RUN:
-                try:
-                    os.unlink(DNS_SET_FILE)     # адреса сайтов из правил больше не нужны следующему запуску (З8)
-                except OSError:
-                    pass
+                for name in protos.PROTOS:
+                    try:
+                        os.unlink(inst_path(DNS_SET_FILE, name))  # адреса сайтов из правил больше не нужны (З8)
+                    except OSError:
+                        pass
             return
-        la = self.tunnel_addr(t)
-        if not la:
+        if not isinstance(getattr(self, "_dns_retry", None), dict):
+            self._dns_retry = {}
+        plan = self.dns_plan(t)
+        if not plan:
             self._stop_dns()
-            self._dns_retry = 0.0           # остановили сами (адреса ещё нет): когда появится — запустить сразу
+            self._dns_retry = {}            # остановили сами (адреса ещё нет): когда появится — запустить сразу
             self.dns_state = {"state": "error", "error": Msg("dns.no_addr", iface=t.iface)}
             return
-        listen, net = la
+        # программа выключенного протокола — прочь; программы остальных не трогаются (этап 2.3, часть 1в)
+        gone = [n for n in self.dns_procs if n not in {p["name"] for p in plan}]
+        self._stop_dns(gone)
+        for n in [n for n in self.dns_states if n not in {p["name"] for p in plan}]:
+            self.dns_states.pop(n, None)
+        for n in gone:
+            self._dns_retry.pop(n, None)
         if config.DRY_RUN:
-            self.dns_state = {"state": "on", "listen": listen, "encrypt": dns_encrypt(st["settings"])}
+            for p in plan:
+                self.dns_states[p["name"]] = {"state": "on", "listen": p["listen"], "protos": p["protos"],
+                                              "encrypt": dns_encrypt(st["settings"])}
             return
         default, routes = self.dns_routes(st)
         dom = self.dns_domains(st, self.dom_filter(st))
         enc = dns_encrypt(st["settings"])
-        cfg = {"listen": listen, "port": DNS_PORT, "clients": net, "stats": DNS_STATS,
-               "client_nets": self.client_subnets(t, (listen, net)),
-               "upstreams": client_dns(st["settings"]), "encrypt": enc,
-               "default": default, "routes": routes, "dom": dom,
-               # запасной DNS пути «напрямую» (1.25.0 — галочкой и вручную, при любом шифровании): серверы DNS из
-               # настроек не отвечают — имена клиентов, которые идут напрямую (и «Напрямую — адрес», его метки —
-               # addr_marks), спрашиваются у него тем же путём
-               "direct_fallback": self.dns_fallback(st),
-               "addr_marks": [nftgen.ADDR_LO, nftgen.ADDR_HI],
-               # живые адреса «фильтра по DNS» переживают перезапуск и обновление панели (папка данных, З8)
-               "set_file": DNS_SET_FILE,
-               # запись адресов в набор — через netlink, без программы nft (она читает все списки сетей, Л8.09)
-               "set_nl": True}
-        mt = {p: os.path.getmtime(p) if os.path.exists(p) else 0 for p in dom["lists"].values()}
+        selfs = self.dns_selfs(t, plan)
+        host = getattr(t, "kind", None) == "host"
+        sets = self.dom_sets(t)
+        mt = {f: os.path.getmtime(f) if os.path.exists(f) else 0 for f in dom["lists"].values()}
+        for p in plan:
+            name, listen = p["name"], p["listen"]
+            if host:
+                # программа протокола отвечает только его клиентам (перехват ведёт их запросы к ней): и пути, и клиенты
+                # правил по доменам — только его подсети; настройки DNS пока общие (свои у протокола — часть 2)
+                nets = [ipaddress.ip_network(n, strict=False) for n in p["nets"]]
+                mine = lambda ip: _in(ip, nets)        # noqa: E731
+                p_routes = {ip: r for ip, r in routes.items() if mine(ip)}
+                p_dom = {**dom, "clients": {ip: n for ip, n in dom["clients"].items() if mine(ip)}}
+                if p_dom.get("set"):
+                    p_dom["set"] = [nftgen.DOM_TABLE, sets.get(self.iface_of(t, name), nftgen.dom_set(name))]
+            else:
+                p_routes, p_dom = routes, dom
+            cfg = {"listen": listen, "port": DNS_PORT, "clients": p["net"], "stats": inst_path(DNS_STATS, name),
+                   "client_nets": p["nets"],
+                   "upstreams": client_dns(st["settings"]), "encrypt": enc,
+                   "default": default, "routes": p_routes, "dom": p_dom,
+                   # запасной DNS пути «напрямую» (1.25.0 — галочкой и вручную, при любом шифровании): серверы DNS из
+                   # настроек не отвечают — имена клиентов, которые идут напрямую (и «Напрямую — адрес», его метки —
+                   # addr_marks), спрашиваются у него тем же путём
+                   "direct_fallback": self.dns_fallback(st),
+                   "addr_marks": [nftgen.ADDR_LO, nftgen.ADDR_HI],
+                   # живые адреса «фильтра по DNS» переживают перезапуск и обновление панели (папка данных, З8)
+                   "set_file": inst_path(DNS_SET_FILE, name),
+                   # запись адресов в набор — через netlink, без программы nft (она читает все списки сетей, Л8.09)
+                   "set_nl": True}
+            others = [a for a in selfs if a != listen]
+            if others:
+                cfg["self"] = others            # адреса DNS на сервере других протоколов: их не спрашивать
+            self._run_dns(t, name, p, cfg, mt)
+
+    def _run_dns(self, t: system.Target, name: str, p: dict, cfg: dict, mt: dict) -> None:
+        """Одна программа DNS на сервере: запустить, перечитать настройки (SIGHUP) или оставить как есть."""
+        listen, conf = p["listen"], inst_path(DNS_CONF, name)
         h = _sha(json.dumps([cfg, mt], sort_keys=True))
         key = f"{t.key}|{listen}"
-        d = self.dns
-        if d and (d.key != key or d.proc.poll() is not None or self._dns_hung()):
+        d = self.dns_procs.get(name)
+        if d and (d.key != key or d.proc.poll() is not None or self._dns_hung(name)):
             if d.key == key:
                 self.event("warn", Msg("ev.dns_died"))
-            self._stop_dns()
+            self._stop_dns([name])
             d = None
         if d is None or d.cfg_hash != h:
-            with open(DNS_CONF + ".tmp", "w") as f:
+            with open(conf + ".tmp", "w") as f:
                 json.dump(cfg, f)
-            os.replace(DNS_CONF + ".tmp", DNS_CONF)
+            os.replace(conf + ".tmp", conf)
+        state = {"state": "on", "listen": listen, "protos": p["protos"], "encrypt": cfg["encrypt"]}
         if d is None:
-            if time.time() - self._dns_retry < 60:
+            if time.time() - self._dns_retry.get(name, 0.0) < 60:
                 return
-            self._dns_retry = time.time()
-            logp = os.path.join(LOG_DIR, "dnsproxy.log")
+            self._dns_retry[name] = time.time()
+            logp = os.path.join(LOG_DIR, inst_path(DNS_LOG, name))
             _trim_log(logp)
             with open(logp, "a") as logf:
-                proc = subprocess.Popen(["nsenter", "-t", str(t.pid), "-n", "--", "python3", DNSPROXY, DNS_CONF],
+                proc = subprocess.Popen(["nsenter", "-t", str(t.pid), "-n", "--", "python3", DNSPROXY, conf],
                                         stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
             time.sleep(0.5)
             if proc.poll() is not None:
@@ -361,31 +486,67 @@ class DnsMixin:
                         tail = f.read()[-300:].strip()
                 except OSError:
                     tail = ""
-                self.dns_state = {"state": "error", "listen": listen, "error": Msg("dns.start_failed", detail=tail)}
+                self.dns_states[name] = {"state": "error", "listen": listen, "protos": p["protos"],
+                                         "error": Msg("dns.start_failed", detail=tail)}
                 self.event("error", Msg("ev.dns_failed", detail=tail))
                 return
-            self.dns = HelperRT(proc, key, h)
+            self.dns_procs[name] = HelperRT(proc, key, h)
             self._input_rule(t, "add", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
         elif d.cfg_hash != h:
             d.proc.send_signal(signal.SIGHUP)       # перечитать пути и серверы
             d.cfg_hash = h
-        self.dns_state = {"state": "on", "listen": listen, "encrypt": cfg["encrypt"]}
+        self.dns_states[name] = state
 
-    def dns_listen(self) -> str | None:
-        """Адрес, на котором сейчас слушает DNS на сервере (None — выключен или не запустился)."""
-        d = self.dns_state or {}
-        return d.get("listen") if d.get("state") == "on" else None
+    def dns_listen(self) -> list[str]:
+        """Адреса, на которых сейчас слушает DNS на сервере (все протоколы; пусто — выключен или не запустился)."""
+        return [d["listen"] for d in self.dns_states.values() if d.get("state") == "on" and d.get("listen")]
+
+    def dns_addr(self, proto: str = "awg") -> str | None:
+        """Адрес DNS на сервере, который отвечает клиентам протокола (None — не слушает): в режиме хоста — его программа,
+        в режиме контейнера — общая в маршрутизаторе."""
+        for d in self.dns_states.values():
+            if d.get("state") == "on" and proto in (d.get("protos") or [FIRST]):
+                return d.get("listen")
+        return None
 
     def dns_view(self) -> dict | None:
-        """Для интерфейса: состояние и счётчики dnsproxy.py."""
-        if not self.dns_state:
+        """Для интерфейса: состояние и счётчики DNS на сервере. Программ несколько (режим хоста, этап 2.3, часть 1в) —
+        одна сводка: состояние и адрес первой, счётчики — сумма, «не отвечают» и запасной — у любой (настройки пока общие);
+        by_proto — состояние и адрес у каждого протокола (вкладка «Сервер» по протоколам — часть 4)."""
+        if not self.dns_states:
             return None
-        v = dict(self.dns_state)
-        if self.dns and not config.DRY_RUN:
+        views = {n: self._dns_view_of(n, st) for n, st in self.dns_states.items()}
+        first = FIRST if FIRST in views else next(iter(views))
+        v = dict(views[first])
+        v.pop("protos", None)
+        if len(views) > 1:
+            for k in ("queries", "cached", "errors", "refused", "cache"):
+                nums = [x.get(k) for x in views.values() if isinstance(x.get(k), (int, float))]
+                if nums:
+                    v[k] = sum(nums)
+            for x in views.values():
+                if x.get("upstream_error") and not v.get("upstream_error"):
+                    v["upstream_error"] = x["upstream_error"]
+                if x.get("direct_down"):
+                    v["direct_down"] = True
+            fbs = [x.get("fallback") for x in views.values()]
+            if "down" in fbs:
+                v["fallback"] = "down"
+            elif "used" in fbs:
+                v["fallback"] = "used"
+            v["by_proto"] = {p: {"state": x.get("state"), "listen": x.get("listen")}
+                             for x in views.values() for p in x.get("protos") or [FIRST]}
+        return v
+
+    def _dns_view_of(self, name: str, state: dict) -> dict:
+        """Состояние и счётчики одной программы DNS на сервере."""
+        v = dict(state)
+        d = self.dns_procs.get(name)
+        if d and not config.DRY_RUN:
             try:
-                with open(DNS_STATS) as f:
+                with open(inst_path(DNS_STATS, name)) as f:
                     s = json.load(f)
-                if s.get("pid") == self.dns.proc.pid:
+                if s.get("pid") == d.proc.pid:
                     v.update({k: s.get(k) for k in ("queries", "cached", "errors", "refused", "cache")})
                     # серверы DNS не отвечают: последняя ошибка свежее последнего ответа (за 5 минут)
                     err_at = float(s.get("last_error_at") or 0)
@@ -412,6 +573,15 @@ class DnsMixin:
             except (OSError, ValueError, TypeError):
                 pass
         return v
+
+
+def _in(ip: str, nets) -> bool:
+    """Адрес клиента — в одной из подсетей."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(a in n for n in nets)
 
 
 def _down(ok_at, fail_at) -> bool:

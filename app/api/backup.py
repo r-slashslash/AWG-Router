@@ -504,6 +504,10 @@ def restore_backup(req):
             if not off:
                 t.restart()                           # выключенный прочитает файлы, когда его включат
                 restarted = True
+            else:
+                # копия — как есть, как у включённого (перезапуск без возврата): «последний рабочий» прежнего сервера (часть
+                # 1г; может быть с другим ключом) включение больше не возвращает
+                system.awg_off_forget()
         engine.event("warn", Msg("ev.restored_server"))
     else:
         engine.event("info", Msg("ev.restored"))

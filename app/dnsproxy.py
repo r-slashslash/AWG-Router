@@ -576,6 +576,7 @@ def _dp_attr(name: str) -> property:
 class Proxy:
     direct_ok_at, direct_fail_at = _dp_attr("ok_at"), _dp_attr("fail_at")
     direct_down, direct_retry_at, _direct_probe = _dp_attr("down"), _dp_attr("retry_at"), _dp_attr("probe")
+    self_addrs: frozenset = frozenset()     # адреса DNS на сервере (свой и других протоколов) — load; тесты — __new__
 
     def __init__(self, conf_path: str):
         self.conf_path = conf_path
@@ -617,8 +618,12 @@ class Proxy:
             ((self.net,) if self.net else ())
         _set_nl[0] = bool(cfg.get("set_nl"))
         self.up_port = int(cfg.get("upstream_port") or PORT)     # не 53 — только в тестах
-        # адрес этого DNS: свой DNS правила с ним спрашивал бы сам себя (domain_route его пропускает)
-        self.self_addr = cfg.get("listen") if self.up_port == int(cfg.get("port") or PORT) else None
+        # адрес этого DNS: свой DNS правила с ним спрашивал бы сам себя (domain_route его пропускает). И адреса DNS на
+        # сервере других протоколов (cfg self, этап 2.3, часть 1в: в режиме хоста — программа на протокол): общий сервер
+        # 10.8.1.1 у одной и 10.8.2.1 у другой гоняли бы один запрос между ними по кругу
+        own = [cfg.get("listen")] + [a for a in cfg.get("self") or () if isinstance(a, str)]
+        self.self_addrs = frozenset(a for a in own if a) if self.up_port == int(cfg.get("port") or PORT) else frozenset()
+        self.self_addr = cfg.get("listen") if self.self_addrs else None
         old = self.cfg
         self.cfg = cfg
         if old and (old.get("upstreams") != cfg.get("upstreams") or old.get("encrypt") != cfg.get("encrypt")
@@ -670,7 +675,7 @@ class Proxy:
         for rule in (self.dom.get("policies") or {}).get(pol) or ():
             if any(match(name, self.dom_lists.get(lid) or ()) for lid in rule[0]):
                 if len(rule) >= 4:
-                    own = () if rule[1] is None else tuple(s for s in rule[2] or () if s != self.self_addr)
+                    own = () if rule[1] is None else tuple(s for s in rule[2] or () if s not in self.self_addrs)
                     return rule[1], own, bool(rule[3])
                 return rule[1], (), True
         return None
@@ -1384,7 +1389,7 @@ class Proxy:
                 self._fail(server, "no address")
                 return None
             server = server + "#" + addr
-        if mode == "plain" and server == self.self_addr:
+        if mode == "plain" and server in self.self_addrs:
             return None         # общий сервер = адрес этого DNS: спрашивал бы сам себя по кругу (Г20 проверки 1.23.0)
         qid = secrets.randbelow(65536)       # ID запроса — непредсказуемый (не вихрь Мерсенна)
         out = struct.pack("!H", qid) + query[2:]
@@ -1703,6 +1708,24 @@ async def probe(servers: list[str], mode: str, port: int = PORT, cafile: str | N
             pool.close()
 
 
+IP_FREEBIND = getattr(socket, "IP_FREEBIND", 15)     # Linux; в модуле socket Python 3.13 его нет
+
+
+def _bound(kind: int, host: str, port: int) -> socket.socket:
+    """Сокет DNS на адресе host:port с IP_FREEBIND (адреса на интерфейсе может ещё не быть). TCP — с SO_REUSEADDR, как
+    у start_server: перезапуск не ждёт TIME_WAIT прежних соединений."""
+    s = socket.socket(socket.AF_INET, kind)
+    try:
+        if kind == socket.SOCK_STREAM:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_IP, IP_FREEBIND, 1)
+        s.bind((host, port))
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
 def raise_open_files_limit() -> None:
     """Мягкий предел открытых файлов, унаследованный от панели (бывает 1024), — до жёсткого, как у sniproxy.py."""
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -1718,8 +1741,11 @@ async def main(conf_path: str) -> None:
     proxy = Proxy(conf_path)
     loop = asyncio.get_running_loop()
     listen, port = proxy.cfg["listen"], int(proxy.cfg.get("port") or PORT)
-    await loop.create_datagram_endpoint(lambda: UDPServer(proxy), local_addr=(listen, port))
-    server = await asyncio.start_server(proxy.handle_tcp, listen, port, reuse_address=True)
+    # IP_FREEBIND (этап 2.3, часть 1в): адрес сервера в туннеле слушается и до того, как служба сервера его поднимет
+    # (панель даёт его из конфига), — первый запрос клиента после запуска службы уже находит DNS; адрес, пропавший на
+    # перезапуск сервера, сокеты не теряют
+    await loop.create_datagram_endpoint(lambda: UDPServer(proxy), sock=_bound(socket.SOCK_DGRAM, listen, port))
+    server = await asyncio.start_server(proxy.handle_tcp, sock=_bound(socket.SOCK_STREAM, listen, port))
     stop = asyncio.Event()
     loop.add_signal_handler(signal.SIGHUP, proxy.load)
     loop.add_signal_handler(signal.SIGUSR1, proxy.resync)

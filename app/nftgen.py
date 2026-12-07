@@ -348,28 +348,42 @@ def _set_block(name: str, cidrs: list[str], comment: str = "") -> str:
     return "\n".join(lines)
 
 
+# отметка правил «до панели» в их c_prerouting (generate(hold=True)): проход, увидевший её в ядре, ставит свой набор
+HOLD_MARK = "awgr-hold-rules"
 DOM_SET = "dom4"     # адреса сайтов из правил по доменам по ответам DNS на сервере (режим «фильтр по DNS»)
 DOM_TABLE = "awgr_dom"   # своя маленькая таблица набора (1.26.0, Л8.09): не пересоздаётся вместе с таблицей панели
 DOM_MATCH = f"meta mark & {config.DOM_BIT:#x} == {config.DOM_BIT:#x} "     # адрес из набора (бит ставит DOM_TABLE)
 DOM_CLEAR = f"meta mark set meta mark & {0xFFFFFFFF ^ config.DOM_BIT:#x}"
 
 
-def dom_ruleset(wg_iface) -> str:
+def dom_set(proto: str = "awg") -> str:
+    """Набор «фильтра по DNS» протокола: AmneziaWG (и общий в режиме контейнера) — DOM_SET, как до 1.27.0; другие — свой
+    (режим хоста, программа DNS на протокол — этап 2.3, часть 1в)."""
+    return DOM_SET if proto == "awg" else f"{DOM_SET}_{proto}"
+
+
+def dom_ruleset(wg_iface, sets: dict[str, str] | None = None) -> str:
     """Своя таблица «фильтра по DNS» (Л8.09): набор DOM_SET и цепочка, которая ставит config.DOM_BIT пакетам клиентов к
     адресам набора. Раньше набор жил в таблице панели вместе со всеми списками сетей, и каждая команда nft читала их все:
     со списком на ~100 тысяч сетей запись адреса на 1 vCPU шла 1,3–1,8 с — дольше, чем ответ DNS её ждёт (SET_WAIT), и
     первое соединение к новому сайту из правила шло по «По умолчанию», с «Напрямую» — мимо выхода. Здесь запись ~12 мс при
     любых списках, а таблица панели пересоздаётся, не трогая набор (окно Е5 — набор пуст до resync — закрыто).
     Применяется как есть, без delete: набор остаётся со своими адресами, правила цепочки заменяются (flush) — всё одной
-    транзакцией. Цепочка раньше c_quic (mangle + 5) и c_prerouting (mangle + 10); чужой бит DOM_BIT снимается."""
+    транзакцией. Цепочка раньше c_quic (mangle + 5) и c_prerouting (mangle + 10); чужой бит DOM_BIT снимается.
+    sets — набор у каждого интерфейса клиентов (режим хоста, этап 2.3, часть 1в: у протокола своя программа DNS на сервере
+    и свой набор — запись одной программы не укорачивает срок адреса, который записала другая); один набор на всех (так до
+    1.27.0 и в режиме контейнера) — прежний текст."""
     T = DOM_TABLE
     local = ", ".join(LOCAL_NETS)
+    names = ifaces(wg_iface)
+    sets = {n: (sets or {}).get(n) or DOM_SET for n in names}
+    one = len(set(sets.values())) == 1
+    decl = "".join(f"\tset {n} {{\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t}}\n" for n in dict.fromkeys(sets.values()))
+    mark = f"meta mark set meta mark | {config.DOM_BIT:#x} return"
+    hits = [f"\t\tip daddr @{next(iter(sets.values()))} {mark}"] if one else \
+        [f'\t\tiifname "{i}" ip daddr @{n} {mark}' for i, n in sets.items()]
     return f"""table ip {T} {{
-\tset {DOM_SET} {{
-\t\ttype ipv4_addr
-\t\tflags timeout
-\t}}
-\tchain c_dom {{
+{decl}\tchain c_dom {{
 \t\ttype filter hook prerouting priority mangle + 4; policy accept;
 \t}}
 }}
@@ -380,7 +394,7 @@ table ip {T} {{
 \t\tmeta l4proto != {{ tcp, udp }} return
 \t\tth dport != {{ 80, 443 }} return
 \t\tip daddr {{ {local} }} return
-\t\tip daddr @{DOM_SET} meta mark set meta mark | {config.DOM_BIT:#x} return
+{chr(10).join(hits)}
 \t\t{DOM_CLEAR}
 \t}}
 }}
@@ -586,8 +600,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None, c2c=True, closed_ifaces=(), sniff_addr: str | None = None,
-             own_nets=()) -> str:
+             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -600,8 +613,6 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     В режиме контейнера (link) это решает страж входа.
     closed_ifaces — интерфейсы, с которых ничего не пересылается (режим хоста: сервер WireGuard или AmneziaWG выключен, С7 —
     запустили его руками до следующего прохода, — его клиенты никуда, а не мимо правил; его службу проход остановит снова).
-    sniff_addr — адрес, на котором слушает sniproxy.py: со второго интерфейса клиентов — dnat на него (redirect ведёт на
-    адрес того интерфейса, куда пришёл пакет, — у awgw0 посредника там нет).
     own_nets — подсети клиентов всех серверов цели (из конфигов на диске): пакет клиента к ним уходит только в интерфейс
     клиентов. Сервер AmneziaWG на хосте перезапускается или упал (awg0 нет) — запросы DNS клиентов WireGuard к DNS на
     сервере (10.8.1.1) и их соединения, перенаправленные в посредника, иначе шли по маршруту по умолчанию наружу: имена
@@ -634,10 +645,21 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     dns_to — адрес DNS на сервере (включён «DNS на сервере», 1.25.0, П5): все обычные запросы DNS клиентов (UDP и TCP
     53, к любому адресу) идут к нему — и второй DNS из конфига, и DNS, вписанный на устройстве: иначе имена сайтов правил
     «через выход» уходили бы мимо выхода открытым текстом. DoT и DoQ клиентов (порт 853) — отказ (Л2.06). Свои запросы
-    сервера (dnsproxy.py — output) не задеты."""
+    сервера (dnsproxy.py — output) не задеты. Словарь {интерфейс: адрес} — у каждого протокола свой DNS на сервере (режим
+    хоста, этап 2.3, часть 1в): запросы клиентов с интерфейса — к адресу его протокола, никогда к чужому; одинаковые
+    адреса у всех — прежний текст.
+    hold — правила «до панели» (файл сервера, без туннелей: выходы в блок): первая строка c_prerouting с отметкой HOLD_MARK.
+    По ней проход панели узнаёт, что вместо её набора стоят они (служба сервера загрузила свой файл, пока таблицы панели не
+    было), — и ставит свой, даже когда его текст не менялся."""
     T = config.NFT_TABLE
     names = ifaces(wg_iface)
     w = ifm(wg_iface)
+    # DNS на сервере по интерфейсу (этап 2.3, часть 1в): у всех один адрес — прежний текст одной строкой
+    # интерфейс без своего адреса (конфиг не прочитался) — к первому известному: его программа такого клиента не обслужит
+    # (отказ), но запрос не уйдёт мимо перехвата
+    known = [a for a in (dns_to.values() if isinstance(dns_to, dict) else [dns_to]) if a]
+    dns_of = {n: (dns_to.get(n) if isinstance(dns_to, dict) else None) or known[0] for n in names} if known else {}
+    dns_one = next(iter(dns_of.values())) if len(set(dns_of.values())) == 1 and len(dns_of) == len(names) else None
     up_nums = {u["num"] for u in upstreams}
     alive = sorted(n for n in balance if n in up_nums)
     policies, client_map = layout(global_policy, client_policies, up_nums, balance)
@@ -696,7 +718,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
-\t\tiifname != {w} return
+\t\tiifname != {w} return{f' comment "{HOLD_MARK}"' if hold else ""}
 \t\tip daddr @local4 return
 {closed}{quic_line}\t\tip saddr vmap @clients
 \t\tgoto p_global
@@ -769,8 +791,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # «DNS на сервере» (Л2.06): DoT и DoQ (853) клиентов — отказ к любому адресу. Android с «Частным DNS:
         # автоматически» иначе находил DoT у второго DNS конфига (1.1.1.1) и спрашивал мимо сервера; с отказом он сразу
         # переходит на обычный DNS (порт 53), который перехватывает c_dns
-        *((f'\t\tiifname {w} tcp dport 853 reject with tcp reset',
-           f'\t\tiifname {w} udp dport 853 reject') if dns_to else ()),
+        *((f'\t\tiifname {ifm(list(dns_of))} tcp dport 853 reject with tcp reset',
+           f'\t\tiifname {ifm(list(dns_of))} udp dport 853 reject') if dns_of else ()),
         *_docker_lines(dock_who, (docker or {}).get("dns") or ()),
         # пакет с меткой перенаправления в посредника пересылается — значит, перенаправлен не был (П2): никуда
         f'\t\tiifname {w} meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
@@ -826,13 +848,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 \t}}""")
 
     if marks:
-        # TCP 80/443 клиентов с правилами по доменам — в sniproxy.py на адресе сервера в туннеле
-        # redirect ведёт на адрес того интерфейса, куда пришёл пакет: со второго интерфейса клиентов (сервер WireGuard на
-        # хосте) — dnat на адрес, где слушает посредник (он на адресе сервера AmneziaWG)
-        sn = [f"\t\tiifname \"{names[0]}\" meta mark {config.SNIFF_MARK:#x} meta l4proto tcp redirect to :{int(sniff_port)}"]
-        for n in names[1:]:
-            sn.append(f"\t\tiifname \"{n}\" meta mark {config.SNIFF_MARK:#x} meta l4proto tcp "
-                      + (f"dnat to {sniff_addr}:{int(sniff_port)}" if sniff_addr else f"redirect to :{int(sniff_port)}"))
+        # TCP 80/443 клиентов с правилами по доменам — в sniproxy.py на адресе сервера в туннеле. redirect ведёт на адрес
+        # того интерфейса, куда пришёл пакет, — посредник слушает адрес каждого протокола (режим хоста, этап 2.3, часть 1в;
+        # до неё со второго интерфейса — dnat на адрес AmneziaWG: выключенный AmneziaWG уносил и посредника WireGuard)
+        sn = [f"\t\tiifname \"{n}\" meta mark {config.SNIFF_MARK:#x} meta l4proto tcp redirect to :{int(sniff_port)}"
+              for n in names]
         out.append("\tchain c_sniff {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n"
                    + "\n".join(sn) + "\n\t}")
         # соединения sniproxy.py без совпадения по домену: обычные правила политики клиента
@@ -890,9 +910,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     out.append("\tchain c_addr_post {\n\t\ttype filter hook postrouting priority srcnat + 1; policy accept;\n"
                + "\n".join(_addr_guard(addrs, "drop", post=True)) + "\n\t}")
 
-    if dns_to:
-        dns = "\n".join(f'\t\tiifname {w} ip daddr != {dns_to} {p} dport 53 dnat to {dns_to}:53'
-                        for p in ("udp", "tcp"))
+    if dns_of:
+        # к своему адресу протокола; у всех один — одной строкой, как до 1.27.0
+        groups = [(w, dns_one)] if dns_one else [(f'"{n}"', a) for n, a in dns_of.items()]
+        dns = "\n".join(f'\t\tiifname {i} ip daddr != {a} {p} dport 53 dnat to {a}:53'
+                        for i, a in groups for p in ("udp", "tcp"))
         out.append(f"\tchain c_dns {{\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n{dns}\n\t}}")
 
     if link:

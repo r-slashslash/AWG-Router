@@ -146,7 +146,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.strict_on = False                  # действует блок «правила по доменам не работают»
         self.dns: HelperRT | None = None        # dnsproxy.py — DNS панели для клиентов
         self.dns_state: dict | None = None      # для интерфейса: state, listen, error
-        self._dns_retry = 0.0
+        self._dns_retry: dict = {}               # имя программы DNS → когда её запускали (пауза после падения)
         self._socks_res: dict[str, dict] = {}   # uid → результат последней проверки прокси
         self._socks_busy: set[str] = set()
         self._beyond_res: dict[str, dict] = {}  # uid → неудач подряд у проверки за туннелем выхода AWG (Л3.11)
@@ -527,7 +527,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # остановили сами (новая цель), а не упали: запустить сразу, без паузы после падения (60 с). Иначе после
                 # перезапуска сервера в первую минуту работы посредника правила по доменам до минуты не действовали
                 # (сайты из них — по правилам по адресам, с «Напрямую» — мимо выхода), а DNS на сервере молчал (проверка З)
-                self._sni_retry = self._dns_retry = 0.0
+                self._sni_retry, self._dns_retry = 0.0, {}
                 self.target = t
                 self.applied_hash = None
                 self._shape = {}
@@ -656,8 +656,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             text = self.build_ruleset(t, st, sniff, quic, sni_wait=getattr(self, "_sni_wait", False))
             h = _sha(text)
             ifs = tuple(system.client_ifaces(t))    # с какими интерфейсами клиентов этот набор (режим хоста: и awgw0)
-            present = t.ns(["nft", "list", "chain", "ip", config.NFT_TABLE, "c_prerouting"],
-                           check=False).returncode == 0
+            cur = t.ns(["nft", "list", "chain", "ip", config.NFT_TABLE, "c_prerouting"], check=False)
+            # вместо набора панели стоят правила «до панели»: таблицу панели убрали, и служба сервера, запущенная до
+            # следующего прохода, загрузила свой файл (выходы в блок) — тот же текст панели ядро тогда не получило бы
+            # никогда (стенд части 1в этапа 2.3: выходы и DNS через выход не работали до любой смены правил)
+            present = cur.returncode == 0 and nftgen.HOLD_MARK not in (getattr(cur, "stdout", "") or "")
             # таблица стояла на этой цели и пропала — правила на хосте сбросили целиком (служба nftables, чужой скрипт)
             flushed = not present and bool(self.applied_hash)
             if h != self.applied_hash or not present:

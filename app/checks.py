@@ -178,14 +178,16 @@ def own_src(st: dict, v) -> str:
     return v
 
 
-def rules(st: dict, rules, self_dns: str | None = None, look=None) -> list[dict]:
-    """Правила «списки → выход» (общие и клиента). self_dns — адрес, на котором слушает DNS на сервере: свой DNS
+def rules(st: dict, rules, self_dns=None, look=None) -> list[dict]:
+    """Правила «списки → выход» (общие и клиента). self_dns — адрес (или адреса: у каждого протокола свой, этап 2.3, часть
+    1в), на котором слушает DNS на сервере: свой DNS
     правила с ним бесполезен (DNS на сервере не спрашивает сам себя, имена ушли бы к общим серверам), поэтому
     при сохранении из панели он не принимается; копии и выходы проверяют без него, как до 1.22.0. look — при
     сохранении из панели: имена шифрованных серверов своего DNS должны разбираться тем путём, которым пойдёт правило
     (Engine.dns_names_check) — иначе ошибка у поля, а не правило, чьи сайты молча не открываются."""
     if not isinstance(rules, list) or len(rules) > config.MAX_RULES:
         bad("err.bad_rules")
+    selfs = {self_dns} if isinstance(self_dns, str) else {a for a in self_dns or () if isinstance(a, str)}
     out = []
     for i, r in enumerate(rules):
         if not isinstance(r, dict):
@@ -239,8 +241,9 @@ def rules(st: dict, rules, self_dns: str | None = None, look=None) -> list[dict]
         if Store.lst(st, ls[0])["kind"] == "domains":
             with field(f"rule_dns_{i}"):
                 dns = rule_dns(r.get("dns"))
-                if self_dns and any(dnsaddr.host(e) == self_dns for e in dns):
-                    bad(Msg("err.rule_dns_self", value=self_dns))
+                hit = next((dnsaddr.host(e) for e in dns if dnsaddr.host(e) in selfs), None)
+                if hit:
+                    bad(Msg("err.rule_dns_self", value=hit))
                 dns_names_known(dns, look, out[-1]["outbound"], st)
             if dns:
                 out[-1]["dns"] = dns
@@ -447,7 +450,7 @@ def list_id(st: dict, lid, fields: dict) -> str:
 
 
 # ------------------------------------------------------------------ клиент
-def client_policy(st: dict, body: dict, self_dns: str | None = None, look=None) -> dict:
+def client_policy(st: dict, body: dict, self_dns=None, look=None) -> dict:
     """Куда идёт клиент: выход («как у всех» — inherit), свои правила или общие, заметка."""
     mode = body.get("rules_mode", "inherit")
     if mode not in ("inherit", "custom"):

@@ -693,6 +693,10 @@ class Sniffer:
         # закрывает ручная смена пути клиента (drop); drop_gen — номер последней такой смены, которую уже сделали
         self.live: dict[int, tuple] = {}
         self.drop_gen = None
+        # слушающие сокеты по адресу (этап 2.3, часть 1в: в режиме хоста — адрес каждого протокола): адрес → (сокет,
+        # задача приёма); listen_err — последняя ошибка открытия (в журнал — один раз на ошибку)
+        self.listeners: dict[str, tuple[socket.socket, asyncio.Future]] = {}
+        self.listen_err: dict[str, str] = {}
         self.reload()
 
     def reload(self) -> None:
@@ -1141,7 +1145,7 @@ class Sniffer:
 
     async def serve(self) -> None:
         loop = asyncio.get_running_loop()
-        host, port = self.cfg["listen"], int(self.cfg.get("port") or 10443)
+        port = int(self.cfg.get("port") or 10443)
         # обработчики — до listen: SIGTERM в первые миллисекунды после того, как порт открылся, иначе убивал процесс
         # сразу, без restore() в main (Л10.02); SIGHUP до них ловит main (EARLY_HUP)
         loop.add_signal_handler(signal.SIGHUP, self.on_hup)
@@ -1150,14 +1154,10 @@ class Sniffer:
             # SIGHUP пришёл, пока разбирались списки (main): настройки могли смениться — перечитать
             EARLY_HUP.clear()
             self.on_hup()
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((host, port))
-        listener.listen(1024)
-        listener.setblocking(False)
-        accepting = asyncio.ensure_future(self.accept_loop(listener))
-        accepting.add_done_callback(self.accept_stopped)
-        log(f"listening on {host}:{port}, {len(self.lists)} domain lists")
+        # при запуске — все адреса сразу, ошибка (порт занят) — выход: панель видит «не запустился» (Л1.09)
+        for h in listen_addrs(self.cfg):
+            self.listeners[h] = self.open_listener(h, port)
+        log(f"listening on {', '.join(listen_addrs(self.cfg))}:{port}, {len(self.lists)} domain lists")
         self.open_queue()
         asyncio.ensure_future(self.share_loop())
         n = 0
@@ -1165,8 +1165,52 @@ class Sniffer:
             if n % STATS_EVERY == 0:
                 self.write_stats()
             self.beat()
+            self.sync_listeners()
             n += 1
             await asyncio.sleep(1)
+
+    def open_listener(self, host: str, port: int) -> tuple[socket.socket, asyncio.Future]:
+        """Слушающий сокет на адресе и его цикл приёма. IP_FREEBIND (этап 2.3, часть 1в): адрес сервера в туннеле
+        слушается и до того, как служба сервера его поднимет (панель даёт его из конфига), — первый клиент после запуска
+        службы уже находит посредника; адрес, пропавший на перезапуск сервера, сокет не теряет."""
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.setsockopt(socket.SOL_IP, IP_FREEBIND, 1)
+            listener.bind((host, port))
+            listener.listen(1024)
+            listener.setblocking(False)
+        except OSError:
+            listener.close()
+            raise
+        accepting = asyncio.ensure_future(self.accept_loop(listener))
+        accepting.add_done_callback(self.accept_stopped)
+        return listener, accepting
+
+    def sync_listeners(self) -> None:
+        """Адреса из настроек (SIGHUP, этап 2.3, часть 1в: выключили или включили сервер одного протокола) — без
+        перезапуска: новые открываются, убранные закрываются, остальные не трогаются (их клиенты ничего не замечают).
+        Не открылся — следующая попытка через секунду (раз в цикле serve), прежние работают."""
+        want = listen_addrs(self.cfg)
+        port = int(self.cfg.get("port") or 10443)
+        for h in [h for h in self.listeners if h not in want]:
+            sock, task = self.listeners.pop(h)
+            task.cancel()
+            sock.close()
+            log(f"stopped listening on {h}:{port}")
+        for h in want:
+            if h in self.listeners:
+                continue
+            try:
+                self.listeners[h] = self.open_listener(h, port)
+                log(f"listening on {h}:{port}")
+            except OSError as e:
+                if self.listen_err.get(h) != str(e):
+                    self.listen_err[h] = str(e)
+                    log(f"listen {h}:{port}: {e}")
+                continue
+            self.listen_err.pop(h, None)
+        self.stats["listen"] = sorted(self.listeners)
 
     def beat(self) -> None:
         """Пульс для панели: цикл событий жив (mtime файла). Остановился — панель перезапустит."""
@@ -1234,6 +1278,7 @@ class Sniffer:
             except Exception as e:  # noqa: BLE001 — иначе задача молча умирает, и следующий SIGHUP её не разбудит
                 log(f"apply: {e!r}")
                 continue
+            self.sync_listeners()               # адреса сменились — сразу, не ждать секунды serve
             for d in ds:
                 p = self.tc_set(d, d["cap"])    # выход ушёл из деления — весь предел туннелю
                 if p is not None:
@@ -1242,6 +1287,20 @@ class Sniffer:
 
 def log(text: str) -> None:
     print(time.strftime("%Y-%m-%d %H:%M:%S"), text, file=sys.stderr, flush=True)
+
+
+IP_FREEBIND = getattr(socket, "IP_FREEBIND", 15)     # Linux; в модуле socket Python 3.13 его нет
+
+
+def listen_addrs(cfg: dict) -> list[str]:
+    """Адреса, которые слушает посредник: listen — строка (один адрес, как до 1.27.0) или список (режим хоста, адрес
+    каждого протокола — этап 2.3, часть 1в)."""
+    v = cfg.get("listen")
+    out = []
+    for h in [v] if isinstance(v, str) else v if isinstance(v, list) else []:
+        if isinstance(h, str) and h and h not in out:
+            out.append(h)
+    return out
 
 
 def raise_open_files_limit() -> None:
