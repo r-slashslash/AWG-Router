@@ -1040,7 +1040,7 @@ class Proxy:
         sts = self.__dict__.get("sstates")
         if sts:
             own = bool(servers)
-            order.sort(key=lambda e: bool((x := sts.get((own, e, mark))) and x.last))
+            pass
         return order
 
     def _order_legs(self, legs: tuple) -> tuple:
@@ -1049,7 +1049,7 @@ class Proxy:
         sts = self.__dict__.get("sstates")
         if not sts:
             return legs
-        return tuple(sorted(legs, key=lambda x: bool((st := sts.get((False, x[0], x[1]))) and st.last)))
+        return legs
 
     # ---- молчащий сервер (вариант В, этап 2.3, часть 2д)
     def _answered(self, key: tuple) -> None:
