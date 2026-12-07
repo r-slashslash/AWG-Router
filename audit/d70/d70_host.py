@@ -653,11 +653,18 @@ def h7():
     def knock(w=1):
         return sh("dcli", "ping", "-c", "1", "-W", str(w), XSITE).returncode == 0
     base = knock()
+    reset_counters()
     internal(False)
     t_cut, fails, t_det = time.time(), 0, None
+    trace = []
     while time.time() - t_cut < 20:
         t_p = time.time()
-        fails = 0 if knock() else fails + 1
+        k_ok = knock()
+        ex_ep = sh("dexit", "awg", "show", "awgs", "endpoints").stdout.split()
+        ce = counters("dexit")
+        trace.append((round(t_p - t_cut, 1), k_ok, peer_ep(), ex_ep[1] if len(ex_ep) == 2 else "?",
+                      ce.get("tun_int"), ce.get("tun_pub")))
+        fails = 0 if k_ok else fails + 1
         if fails >= 3:
             t_det = time.time()
             break
@@ -666,6 +673,8 @@ def h7():
     time.sleep(0.5)
     after = knock(2)
     internal(True)
+    result("h7e_trace", trace[:8])
+    result("h7e_routes", sh("dsrv", "ip", "route", "get", XSITE, "mark", hex(nftgen.mark_for(1))).stdout.strip())
     result("h7e_idle", {"probe_ok_before": base, "detected_after_s": round(t_det - t_cut, 2) if t_det else None,
                         "probe_ok_on_public": after})
     check("Н7д: тихий выход — проба раз в секунду замечает обрыв за ≤ 5 с, на внешнем адресе проба проходит",
