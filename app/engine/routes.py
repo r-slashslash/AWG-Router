@@ -458,11 +458,9 @@ class RoutesMixin:
                                limits=self.limit_rates(st) if labels else None,
                                # правила «до панели» — без путей адресов: после перезагрузки их ip rule ещё нет
                                addrs=None if hold else (getattr(self, "_addr_live", None) or {}),
-                               dns_to=self.dns_redirect(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
+                               dns_to=self.dns_targets(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
                                docker=self.docker_block(t, st), link=self.link_info(t),
                                c2c=c2c, closed_ifaces=system.closed_ifaces(t) if iface is None else (),
-                               # посредник слушает адрес сервера AmneziaWG: со второго интерфейса — dnat на него
-                               sniff_addr=(getattr(self, "sni_state", None) or {}).get("listen") if sniff_port else None,
                                own_nets=self.own_nets(t))
 
     @staticmethod
@@ -552,6 +550,20 @@ class RoutesMixin:
             self._dock = (time.time(), nets, dns)
             self.wake.set()
 
+    def dns_targets(self, t: system.Target, st: dict):
+        """Куда перенаправлять DNS клиентов для правил панели: режим хоста — {интерфейс: адрес DNS на сервере его
+        протокола} (этап 2.3, часть 1в: запросы клиента — к программе его протокола, выключатель другого их не трогает;
+        адрес — с интерфейса или из конфига сервера, как у listen_addrs); иначе — dns_redirect, один адрес."""
+        if not st["settings"].get("panel_dns"):
+            return None
+        if config.DRY_RUN or getattr(t, "kind", None) != "host":
+            return self.dns_redirect(t, st)
+        try:
+            out = {self.iface_of(t, p): a for p, a, _ in self.listen_addrs(t)}
+        except Exception:  # noqa: BLE001
+            out = {}
+        return out or self.dns_redirect(t, st)
+
     def dns_redirect(self, t: system.Target, st: dict) -> str | None:
         """Куда перенаправлять DNS клиентов (П5): адрес сервера в туннеле, пока включён «DNS на сервере», — и когда
         dnsproxy.py сейчас не работает (панель перезапускается): имена тогда не разрешаются, но и мимо не уходят."""
@@ -600,8 +612,10 @@ class RoutesMixin:
 
     def dom_filter_on(self, st: dict) -> bool:
         """…и DNS на сервере работает: без него набор адресов пуст, и правила по доменам не
-        действовали бы совсем — тогда перехват, как без фильтра."""
-        return self.dom_filter(st) and (self.dns_state or {}).get("state") == "on"
+        действовали бы совсем — тогда перехват, как без фильтра. Программ несколько (режим хоста, этап 2.3, часть 1в) —
+        работают все: набор протокола, чья программа не работает, пуст."""
+        states = list(self.dns_states.values())
+        return self.dom_filter(st) and bool(states) and all(d.get("state") == "on" for d in states)
 
     def dom_wide(self, st: dict) -> bool:
         """З10: «фильтр по DNS» только что включили (галочка или DNS на сервере) или правила по доменам изменились так, что

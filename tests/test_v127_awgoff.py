@@ -203,8 +203,8 @@ class NetsTest(TmpData):
 
     def test_host_listen_on_wireguard_while_off(self):
         """Режим хоста, AmneziaWG выключен: посредник правил по доменам и DNS на сервере слушают адрес сервера WireGuard —
-        иначе у его клиентов не было бы DNS на сервере, а сайты из правил по доменам были бы в блоке. Включённый — как
-        прежде, адрес awg0."""
+        иначе у его клиентов не было бы DNS на сервере, а сайты из правил по доменам были бы в блоке. С этапа 2.3, части 1в
+        — у каждого протокола свой адрес всегда (tunnel_addr — только AmneziaWG, выключенный — None; listen_addrs)."""
         def ns(cmd, **kw):
             dev = cmd[-1]
             ip = {"awg0": "10.8.1.1", "awgw0": "10.8.2.1"}.get(dev)
@@ -215,13 +215,16 @@ class NetsTest(TmpData):
         self.addCleanup(p.stop)
         h = self.host(True, "10.8.2.0/24")
         h.ns = ns
-        self.assertEqual(e.tunnel_addr(h), ("10.8.2.1", "10.8.2.0/24"))
+        self.assertIsNone(e.tunnel_addr(h))
+        self.assertEqual(e.listen_addrs(h), [("wg", "10.8.2.1", "10.8.2.0/24")])
         h = self.host(False, "10.8.2.0/24")
         h.ns = ns
         self.assertEqual(e.tunnel_addr(h), ("10.8.1.1", "10.8.1.0/24"))
+        self.assertEqual(e.listen_addrs(h), [("awg", "10.8.1.1", "10.8.1.0/24"), ("wg", "10.8.2.1", "10.8.2.0/24")])
         h = self.host(True)                                  # оба выключены: awg0 закрыт — не на нём
         h.ns = ns
         self.assertIsNone(e.tunnel_addr(h))
+        self.assertEqual(e.listen_addrs(h), [])
 
     def test_closed_first_in_forward(self):
         import test_v127_wg3 as w3

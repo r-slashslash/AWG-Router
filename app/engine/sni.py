@@ -83,8 +83,37 @@ class SniMixin:
             out.append(t.wg_net)                # режим хоста: и клиенты сервера WireGuard на хосте (этап 2.2, часть 3)
         return out
 
+    @staticmethod
+    def _iface_addr(t: system.Target, ifn: str) -> tuple[str, str] | None:
+        """Адрес IPv4 интерфейса и его подсеть — с живого интерфейса (нет интерфейса или адреса — None)."""
+        p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", ifn], check=False)
+        try:
+            for x in json.loads(p.stdout or "[]"):
+                for a in x.get("addr_info") or []:
+                    if a.get("family") == "inet" and a.get("local"):
+                        net = ipaddress.ip_interface(f'{a["local"]}/{a.get("prefixlen", 24)}').network
+                        return a["local"], str(net)
+        except (ValueError, TypeError):
+            pass
+        return None
+
+    @staticmethod
+    def _conf_addr(srv) -> tuple[str, str] | None:
+        """Адрес сервера в туннеле и подсеть его клиентов — из Address его конфига на диске (сервер ещё не поднят или
+        перезапускается: интерфейса нет, а адрес у него будет этот)."""
+        from .. import awgserver, users
+        if srv is None:
+            return None
+        try:
+            sc = awgserver.parse(srv.read_file(srv.conf_path) or "")
+            addr, net = users.panel_dns_addr(sc), sc.network
+            return (addr, str(net.network)) if addr and net else None
+        except Exception:  # noqa: BLE001
+            return None
+
     def tunnel_addr(self, t: system.Target) -> tuple[str, str] | None:
-        """Адрес сервера в туннеле (на нём слушает sniproxy.py) и подсеть клиентов."""
+        """Адрес сервера в туннеле (на нём слушает sniproxy.py) и подсеть клиентов. Режим хоста — сервер AmneziaWG (awg0),
+        выключенный — нет (у каждого протокола свой адрес — listen_addrs, этап 2.3, часть 1в)."""
         if config.DRY_RUN:
             return "10.8.1.1", "10.8.1.0/24"
         if getattr(t, "kind", None) == "router":
@@ -92,22 +121,41 @@ class SniMixin:
             # клиентов — из конфига сервера (входа). Сервер без подсети — негде слушать (как «у интерфейса нет адреса»)
             net = t.client_net()
             return (t.link["router"], net) if net else None
-        # режим хоста, AmneziaWG выключен (этап 2.3, часть 1б): awg0 нет — посредник и DNS на сервере слушают адрес сервера
-        # WireGuard (awgw0), иначе у его клиентов не было бы ни DNS на сервере, ни сайтов из правил по доменам (блок). Свой
-        # адрес DNS у каждого протокола — часть 2 (С11); включённый AmneziaWG — как прежде, только awg0
-        names = [x for x in system.client_ifaces(t) if x not in system.closed_ifaces(t)] \
-            if system.awg_is_off(t) else [t.iface]
-        for ifn in names:
-            p = t.ns(["ip", "-j", "-4", "addr", "show", "dev", ifn], check=False)
-            try:
-                for x in json.loads(p.stdout or "[]"):
-                    for a in x.get("addr_info") or []:
-                        if a.get("family") == "inet" and a.get("local"):
-                            net = ipaddress.ip_interface(f'{a["local"]}/{a.get("prefixlen", 24)}').network
-                            return a["local"], str(net)
-            except (ValueError, TypeError):
-                pass
-        return None
+        if system.awg_is_off(t):
+            return None
+        return self._iface_addr(t, t.iface)
+
+    def listen_addrs(self, t: system.Target) -> list[tuple[str, str, str]]:
+        """Где слушают DNS на сервере и посредник правил по доменам: [(протокол, адрес, подсеть его клиентов)].
+        Режим хоста (этап 2.3, часть 1в; владелец 2026-12-07: «оба протокола не зависимы друг от друга должны быть») — у
+        каждого включённого сервера свой адрес: AmneziaWG — awg0, WireGuard — awgw0; адрес — с живого интерфейса, нет его
+        (служба ещё не запущена или перезапускается) — из конфига сервера на диске: программы слушают его заранее
+        (IP_FREEBIND), и первый запрос клиента после запуска службы уже находит их. Выключенного протокола и закрытого
+        интерфейса (запущен руками) нет в списке: его клиентам — ничего. Выключатель одного протокола адрес другого не
+        трогает. Режим контейнера — один адрес маршрутизатора в связи для всех входов (своё у каждого протокола в
+        маршрутизаторе — часть 2, С11)."""
+        if config.DRY_RUN or getattr(t, "kind", None) != "host":
+            la = self.tunnel_addr(t)
+            return [("awg", *la)] if la else []
+        out = []
+        opened = [x for x in system.client_ifaces(t) if x not in system.closed_ifaces(t)]
+        for proto, ifn in (("awg", t.iface), ("wg", config.WG_IFACE)):
+            if ifn not in opened:
+                continue
+            if proto == "awg":
+                la = self.tunnel_addr(t) or self._conf_addr(system.server_of(t))
+            else:
+                la = self._iface_addr(t, ifn) or self._conf_addr(getattr(t, "wg_files", None))
+            if la and all(la[0] != a for _, a, _ in out):
+                out.append((proto, *la))
+        return out
+
+    def iface_of(self, t: system.Target, proto: str) -> str:
+        """Интерфейс клиентов протокола в правилах этой цели: режим хоста — его сервер (awg0, awgw0), иначе — общий (связь
+        маршрутизатора, интерфейс демо)."""
+        if getattr(t, "kind", None) == "host" and proto == "wg":
+            return config.WG_IFACE
+        return t.iface
 
     def _sni_target(self, st: dict, out: str) -> dict:
         """Куда sniproxy.py ведёт соединение с совпавшим доменом: выход SOCKS5 — командой CONNECT
@@ -271,8 +319,8 @@ class SniMixin:
             self._stop_sni()
             self.sni_state = None
             return None
-        la = self.tunnel_addr(t)
-        if not la:
+        las = self.listen_addrs(t)
+        if not las:
             self._stop_sni()
             self.sni_state = {"state": "error", "error": Msg("sni.no_addr", iface=t.iface)}
             # у интерфейса сервера ещё нет адреса (сервер поднимается: перезапуск, смена порта, обновление своего
@@ -281,9 +329,19 @@ class SniMixin:
             self._sni_wait = True
             self._sni_retry = 0.0           # остановили сами: когда адрес появится, запустить сразу, без паузы после падения
             return None
-        listen, net = la
+        # посредник один (правила общие), адресов — по протоколу (режим хоста, этап 2.3, часть 1в): каждый слушает свой,
+        # и смена набора адресов (выключатель одного протокола) — SIGHUP, а не перезапуск: соединения клиентов другого
+        # протокола не рвутся, его адрес не закрывается ни на миг
+        listens = [a for _, a, _ in las]
+        listen, net = las[0][1], las[0][2]
+        cnets = []
+        for _, _, n in las:
+            if n not in cnets:
+                cnets.append(n)
+        if getattr(t, "kind", None) == "router":
+            cnets = self.client_subnets(t, (listen, net))       # все входы маршрутизатора, как было
         if config.DRY_RUN:
-            self.sni_state = {"state": "on", "listen": listen}
+            self.sni_state = {"state": "on", "listen": listen, "listens": listens}
             return config.SNI_PROXY_PORT
         lids = sorted({lid for n in marks for l, _ in policies[n]["domain"] for lid in l})
         files = {lid: domains.path_for(lid) for lid in lids}
@@ -325,8 +383,8 @@ class SniMixin:
                  if shaping.mbit(u.get("rate_up")) or shaping.mbit(u.get("rate_down"))}
         shared = self._sni_shared(st, rates)
         self._sni_shared_devs = {d["dev"] for dirs in shared.values() for d in dirs.values()}
-        cfg = {"listen": listen, "port": config.SNI_PROXY_PORT, "clients": net, "stats": SNI_STATS, "beat": SNI_BEAT,
-               "client_nets": self.client_subnets(t, la),
+        cfg = {"listen": listen if len(listens) == 1 else listens, "port": config.SNI_PROXY_PORT, "clients": net,
+               "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
                "lists": files, "cidrs": cidrs, "rates": rates, "shared": shared,
                "client_policy": {ip: n for ip, n in client_map.items() if n in marks},
                "quic": {"queue": config.QUIC_QUEUE, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},
@@ -345,7 +403,8 @@ class SniMixin:
             cfg["drop"] = drop
         mt = {lid: os.path.getmtime(p) if os.path.exists(p) else 0 for lid, p in {**files, **cidrs}.items()}
         h = _sha(json.dumps([cfg, mt], sort_keys=True))
-        key = f"{t.key}|{listen}|{config.SNI_PROXY_PORT}"
+        # адреса — не в ключе: их смена — SIGHUP (посредник открывает и закрывает слушающие сокеты сам)
+        key = f"{t.key}|{config.SNI_PROXY_PORT}"
         d = self.sni
         if d and (d.key != key or d.proc.poll() is not None or self._sni_hung()):
             if d.key == key:
@@ -403,7 +462,7 @@ class SniMixin:
         elif d.cfg_hash != h:
             d.proc.send_signal(signal.SIGHUP)       # перечитать настройки и списки
             d.cfg_hash = h
-        self.sni_state = {"state": "on", "listen": listen}
+        self.sni_state = {"state": "on", "listen": listen, "listens": listens}
         return config.SNI_PROXY_PORT
 
     def sni_view(self) -> dict | None:

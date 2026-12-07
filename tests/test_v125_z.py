@@ -175,7 +175,7 @@ class WebBlockPlacesTest(unittest.TestCase):
         self.e.tunnel_addr = lambda tg: None
         self.e._sni_retry = self.e._dns_retry = time.time() - 5        # оба запускали 5 с назад
         self.o.reconcile(self.t)                                        # та же цель, адреса нет
-        self.assertEqual((self.e._sni_retry, self.e._dns_retry), (0.0, 0.0))
+        self.assertEqual((self.e._sni_retry, self.e._dns_retry), (0.0, {}))      # у DNS — по программе (этап 2.3, 1в)
 
     def test_crash_after_a_no_address_pass_is_blocked(self):
         """После прохода без адреса посредник не запустился (упал при запуске) — с 1.26.0 (Л1.09) тоже блок 80/443: не

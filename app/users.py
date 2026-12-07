@@ -316,10 +316,22 @@ class ServerManager:
         return {"v4": self.e.public_v4, "v6": hostnet.global_ipv6(),
                 "v6_listen": hostnet.udp6_listening(port)}
 
-    def _dns_live(self) -> str | None:
-        """Адрес, на котором сейчас слушает DNS панели (None — не запущен)."""
-        d = getattr(self.e, "dns_state", None) or {}
+    def _dns_live(self, proto: str = "awg") -> str | None:
+        """Адрес, на котором сейчас слушает DNS на сервере для клиентов протокола (None — не запущен): в режиме хоста — у
+        каждого протокола свой (этап 2.3, часть 1в), в режиме контейнера — общий в маршрутизаторе."""
+        f = getattr(self.e, "dns_addr", None)
+        if callable(f):
+            return f(proto)
+        d = getattr(self.e, "dns_state", None) or {}       # подделки тестов без DnsMixin
         return d.get("listen") if d.get("state") == "on" else None
+
+    def _dns_all(self, sc: ServerConf) -> set[str]:
+        """Все адреса DNS на сервере: где слушают программы всех протоколов, и адрес этого сервера в туннеле из конфига."""
+        f = getattr(self.e, "dns_listen", None)
+        got = f() if callable(f) else [self._dns_live()]
+        out = {a for a in (got if isinstance(got, (list, tuple, set)) else [got]) if a}
+        a = panel_dns_addr(sc)
+        return out | ({a} if a else set())
 
     def profile(self, st: dict, sc: ServerConf, pk: str | None = None, proto: str = "awg") -> awgserver.ClientProfile:
         s = st["settings"]
@@ -328,8 +340,10 @@ class ServerManager:
             # клиент обычного WireGuard: свои адрес, MTU (1420) и keepalive (одно число, 25) — С10, Р5. DNS в конфиге —
             # пока по настройкам AmneziaWG: DNS у каждого протокола свой — часть 2 этапа 2.3 (С11)
             sec = protos.section(st, proto)
+            # DNS на сервере в конфиге — адрес своего протокола (этап 2.3, часть 1в: в режиме хоста — awgw0, а не awg0;
+            # прежние конфиги с адресом awg0 работают перехватом): sc — конфиг его сервера, а _dns_live — его программы
             return awgserver.ClientProfile(host=self.client_host(st, pk, proto) or "SERVER_IP", port=sc.port,
-                                           server_pub=self.server_pub(sc), dns=profile_dns(s, sc, self._dns_live()),
+                                           server_pub=self.server_pub(sc), dns=profile_dns(s, sc, self._dns_live(proto)),
                                            mtu=int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
                                            keepalive=sec.get("client_keepalive") or protos.DEFAULT_KEEPALIVE[proto])
         return awgserver.ClientProfile(
@@ -702,7 +716,9 @@ class ServerManager:
         sc = wginput.read_conf()
         w = server_of(t, "wg")
         out.update({"port": sc.port if sc else None, "address": str(sc.network.network) if sc else "",
-                    "subnet_locked": bool(sc and sc.peers), "running": w is not None})
+                    "subnet_locked": bool(sc and sc.peers), "running": w is not None,
+                    # адрес DNS на сервере в конфигах его клиентов (этап 2.3, часть 1в; строка «DNS в конфигах» — часть 4)
+                    "panel_dns_addr": self._dns_live("wg") or (panel_dns_addr(sc) if sc else None)})
         return out
 
     def _wg_conf_inputs(self, st: dict) -> tuple:
@@ -1023,9 +1039,10 @@ class ServerManager:
                     raise UserError(Msg("srv.fallback_dns_empty"))
                 if any(map(dnsaddr.is_h3, fb)) and not dohttp.h3_supported():
                     raise UserError(Msg("err.h3_unsupported"))      # OpenSSL панели без QUIC (А1)
-                me = self._dns_live() or panel_dns_addr(sc)
-                if me and any(dnsaddr.host(e) == me for e in fb):
-                    raise UserError(Msg("srv.fallback_dns_self", value=me))     # спрашивал бы сам себя
+                me = self._dns_all(sc)              # адреса DNS на сервере всех протоколов (этап 2.3, часть 1в)
+                hit = next((dnsaddr.host(e) for e in fb if dnsaddr.host(e) in me), None)
+                if hit:
+                    raise UserError(Msg("srv.fallback_dns_self", value=hit))    # спрашивал бы сам себя
                 # новые имена (уже вписанные не проверяются: сохранение «Сервера» не ждёт поиска) — в сети панели:
                 # запасной работает только на пути «напрямую»
                 names = [n for n in dnsaddr.names(fb) if n not in dnsaddr.names(cur["settings"].get("fallback_dns"))]

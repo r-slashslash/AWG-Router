@@ -110,7 +110,7 @@ class TwoInterfacesRulesTest(unittest.TestCase):
     DNS."""
 
     def setUp(self):
-        self.t = gen(TWO, sniff_port=10443, sniff_addr="10.8.1.1", dns_to="10.8.1.1", slots={}, labels=True,
+        self.t = gen(TWO, sniff_port=10443, dns_to="10.8.1.1", slots={}, labels=True,
                      limits={0: (1000, 2000)}, docker={"nets": ["172.17.0.0/16"], "dns": []}, c2c={"awg0": True, W: True})
 
     def test_every_client_line_sees_both(self):
@@ -137,11 +137,13 @@ class TwoInterfacesRulesTest(unittest.TestCase):
         self.assertIn(f"iifname {SET} ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53", dns)
         self.assertIn(f"iifname {SET} ip daddr != 10.8.1.1 tcp dport 53 dnat to 10.8.1.1:53", dns)
 
-    def test_handler_dnat_from_the_second(self):
-        """redirect ведёт на адрес интерфейса, куда пришёл пакет: у awgw0 посредника нет — dnat на адрес, где он слушает."""
+    def test_handler_redirect_from_each(self):
+        """redirect ведёт на адрес интерфейса, куда пришёл пакет: посредник слушает адрес каждого протокола (этап 2.3, часть
+        1в) — с каждого интерфейса на свой адрес, никогда на адрес другого протокола (до 1в — dnat на адрес AmneziaWG)."""
         sn = lines(self.t, "c_sniff")
         self.assertIn('iifname "awg0" meta mark 0xd000 meta l4proto tcp redirect to :10443', sn[1])
-        self.assertIn('iifname "awgw0" meta mark 0xd000 meta l4proto tcp dnat to 10.8.1.1:10443', sn[2])
+        self.assertIn('iifname "awgw0" meta mark 0xd000 meta l4proto tcp redirect to :10443', sn[2])
+        self.assertNotIn("dnat to", "\n".join(sn))
 
     def test_limits_both(self):
         f = "\n".join(lines(self.t, "rl_f"))
@@ -158,9 +160,10 @@ class TwoInterfacesRulesTest(unittest.TestCase):
 
     @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "nft -c as root")
     def test_kernel_accepts(self):
-        t = gen(TWO, sniff_port=10443, sniff_addr="10.8.1.1", dns_to="10.8.1.1", c2c={"awg0": False, W: False},
+        t = gen(TWO, sniff_port=10443, dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"}, c2c={"awg0": False, W: False},
                 closed_ifaces=())
         for text in (t, gen(["awg0"], closed_ifaces=[W], c2c=False), nftgen.acct_ruleset(TWO),
+                     nftgen.dom_ruleset(TWO, {"awg0": "dom4", W: "dom4_wg"}),
                      nftgen.racct_ruleset(TWO, [1, 63]), es.v6_ruleset(TWO), es.closed_ruleset(TWO)):
             with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
                 f.write(text)
@@ -642,7 +645,7 @@ class BuildRulesetHostTest(unittest.TestCase):
         self.assertEqual(names, TWO)
         self.assertEqual(kw["c2c"], {"awg0": True, W: False})
         self.assertEqual(kw["closed_ifaces"], [])
-        self.assertEqual(kw["sniff_addr"], "10.8.1.1")
+        self.assertNotIn("sniff_addr", kw)            # посредник слушает адрес каждого протокола (этап 2.3, часть 1в)
 
     def test_wg_own_setting(self):
         self.t.wg_net = tw.WG_NET

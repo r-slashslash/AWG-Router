@@ -1,0 +1,601 @@
+"""1.27.0, этап 2.3 (часть 1в): у каждого протокола свой адрес DNS на сервере и посредника правил по доменам в режиме хоста
+(владелец 2026-12-07 08:46: «оба протокола не зависимы друг от друга должны быть»). DNS на сервере — программа на протокол
+(устройство С11) на адресе его сервера в туннеле (awg0 — AmneziaWG, awgw0 — WireGuard), посредник — один, слушает оба;
+перехват DNS и перенаправление в посредника — с каждого интерфейса к своему адресу; в конфиге клиента WireGuard — адрес
+awgw0; выключатель AmneziaWG не трогает ни DNS, ни посредника у клиентов WireGuard. Режим контейнера — как был. Каждая
+защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
+import asyncio
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("DRY_RUN", "1")
+os.environ.setdefault("PANEL_PASSWORD", "test-password")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from app import awgserver, checks, config, dnsproxy, nftgen, sniproxy, system, users  # noqa: E402
+from app.engine import common as engine_common  # noqa: E402
+from app.engine import dns as dns_mod  # noqa: E402
+from app.engine import sni as sni_mod  # noqa: E402
+from app.web import HTTPError  # noqa: E402
+
+import test_v127_router as tr  # noqa: E402
+
+W = config.WG_IFACE
+AWG_CONF = "[Interface]\nAddress = 10.8.1.1/24\nListenPort = 51820\nPrivateKey = x\n"
+WG_CONF = "[Interface]\nAddress = 10.8.2.1/24\nListenPort = 51821\nPrivateKey = y\n"
+GP = {"rules": [], "default": "direct", "domain": []}
+
+
+class Files:
+    """Файлы сервера на диске (как system.WgFiles): конфиг читается при любом состоянии службы."""
+
+    def __init__(self, text):
+        self.conf_path, self.text = "/x/awgw0.conf", text
+
+    def read_file(self, p):
+        return self.text if p == self.conf_path else None
+
+
+def host(awg_off=False, wg_net="10.8.2.0/24", live=("awg0", "awgw0"), awg_conf=AWG_CONF, wg_conf=WG_CONF):
+    """Цель режима хоста: адреса живых интерфейсов — live; конфиги серверов — на диске."""
+    h = system.HostTarget("awg0")
+    h.exists = True
+    h.pid = 1
+    h.wg_net = wg_net
+    h.wg_files = Files(wg_conf) if wg_net else None
+    if awg_off:
+        h.awg_off_srv = system.AwgOff("host", "awg0", h.conf_path, "host", lambda p: None)
+    addrs = {"awg0": "10.8.1.1", W: "10.8.2.1"}
+
+    def ns(cmd, **kw):
+        h.calls.append(list(cmd))
+        if cmd[:3] == ["ip", "-j", "-4"]:
+            ip = addrs.get(cmd[-1]) if cmd[-1] in live else None
+            return tr.cp(json.dumps([{"addr_info": [{"family": "inet", "local": ip, "prefixlen": 24}]}] if ip else []))
+        return tr.cp()
+    h.calls = []
+    h.ns = h.native = ns
+    h.read_file = lambda p: awg_conf if p == h.conf_path else None
+    if awg_off:
+        h.awg_off_srv.read_file = h.read_file
+    return h
+
+
+def eng():
+    e = tr.eng()
+    e._input_rule = mock.Mock()
+    e.dom_filter = mock.Mock(return_value=False)
+    e.dns_routes = mock.Mock(return_value=({"mark": 0, "tcp": False},
+                                           {"10.8.1.5": {"mark": 7, "tcp": False}, "10.8.2.5": {"mark": 9, "tcp": False}}))
+    e.dns_domains = mock.Mock(return_value={"lists": {}, "policies": {}, "set": None,
+                                            "clients": {"10.8.1.5": "p_c1", "10.8.2.5": "p_c2"}})
+    e.dns_fallback = mock.Mock(return_value=[])
+    return e
+
+
+class LiveData(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(config, "DRY_RUN", False)
+        p.start()
+        self.addCleanup(p.stop)
+        os.makedirs(engine_common.RUN_DIR, exist_ok=True)
+        os.makedirs(engine_common.LOG_DIR, exist_ok=True)
+
+
+# ==================================================================================== где слушать
+class ListenAddrsTest(LiveData):
+    """Режим хоста: адрес у каждого включённого протокола; нет живого интерфейса — из конфига сервера на диске
+    (программы слушают его заранее, IP_FREEBIND); выключенного и закрытого — нет. Режим контейнера — один, как был."""
+
+    def test_both(self):
+        self.assertEqual(eng().listen_addrs(host()),
+                         [("awg", "10.8.1.1", "10.8.1.0/24"), ("wg", "10.8.2.1", "10.8.2.0/24")])
+
+    def test_from_conf_before_the_service(self):
+        """Служба ещё не запущена (включили, перезапуск): адрес — из её конфига, а не «негде слушать»."""
+        self.assertEqual(eng().listen_addrs(host(live=("awg0",))),
+                         [("awg", "10.8.1.1", "10.8.1.0/24"), ("wg", "10.8.2.1", "10.8.2.0/24")])
+        self.assertEqual(eng().listen_addrs(host(live=())),
+                         [("awg", "10.8.1.1", "10.8.1.0/24"), ("wg", "10.8.2.1", "10.8.2.0/24")])
+
+    def test_awg_off_wg_on(self):
+        self.assertEqual(eng().listen_addrs(host(awg_off=True)), [("wg", "10.8.2.1", "10.8.2.0/24")])
+
+    def test_wg_off(self):
+        self.assertEqual(eng().listen_addrs(host(wg_net=None)), [("awg", "10.8.1.1", "10.8.1.0/24")])
+
+    def test_both_off(self):
+        self.assertEqual(eng().listen_addrs(host(awg_off=True, wg_net=None)), [])
+
+    def test_container_mode_unchanged(self):
+        e = eng()
+        e.tunnel_addr = lambda tg: (tr.LAY["router"], "10.8.1.0/24")
+        t = mock.Mock(kind="router")
+        self.assertEqual(e.listen_addrs(t), [("awg", tr.LAY["router"], "10.8.1.0/24")])
+
+    def test_plan_host_one_per_protocol(self):
+        plan = eng().dns_plan(host())
+        self.assertEqual([(p["name"], p["listen"], p["nets"]) for p in plan],
+                         [("awg", "10.8.1.1", ["10.8.1.0/24"]), ("wg", "10.8.2.1", ["10.8.2.0/24"])])
+
+    def test_plan_router_one_for_all(self):
+        e = eng()
+        e.tunnel_addr = lambda tg: (tr.LAY["router"], "10.8.1.0/24")
+        e.client_subnets = mock.Mock(return_value=["10.8.1.0/24", "10.8.2.0/24"])
+        plan = e.dns_plan(mock.Mock(kind="router"))
+        self.assertEqual(len(plan), 1)
+        self.assertEqual((plan[0]["name"], plan[0]["nets"]), ("awg", ["10.8.1.0/24", "10.8.2.0/24"]))
+        self.assertEqual(plan[0]["protos"], ["awg", "wg"])
+
+    def test_selfs_every_protocol_even_off(self):
+        """Адреса DNS на сервере всех протоколов — и выключенного (из конфига): выключатель одного не меняет настроек
+        программы другого."""
+        e = eng()
+        with mock.patch("app.wginput.read_conf", return_value=awgserver.parse(WG_CONF)):
+            h = host(wg_net=None)
+            self.assertEqual(e.dns_selfs(h, e.dns_plan(h)), ["10.8.1.1", "10.8.2.1"])
+            h = host(awg_off=True)
+            self.assertEqual(e.dns_selfs(h, e.dns_plan(h)), ["10.8.1.1", "10.8.2.1"])
+
+
+# =================================================================================== программы DNS
+class DnsProgramsTest(LiveData):
+    """DNS на сервере — программа на протокол: своя на своём адресе, отвечает только своим клиентам; выключатель
+    AmneziaWG останавливает и запускает только его программу — у программы WireGuard ни перезапуска, ни SIGHUP."""
+
+    def setUp(self):
+        super().setUp()
+        self.e = eng()
+        self.procs = []
+        rc = mock.patch.object(dns_mod, "_trim_log")
+        rc.start()
+        self.addCleanup(rc.stop)
+        sl = mock.patch.object(dns_mod.time, "sleep")
+        sl.start()
+        self.addCleanup(sl.stop)
+        wg = mock.patch("app.wginput.read_conf", return_value=awgserver.parse(WG_CONF))
+        wg.start()
+        self.addCleanup(wg.stop)
+
+        def popen(cmd, **kw):
+            p = mock.Mock(pid=1000 + len(self.procs))
+            p.poll.return_value = None
+            p.conf = cmd[-1]
+            self.procs.append(p)
+            return p
+        po = mock.patch.object(dns_mod.subprocess, "Popen", side_effect=popen)
+        po.start()
+        self.addCleanup(po.stop)
+
+    def sync(self, t, **s):
+        self.e._sync_dns(t, tr.st(panel_dns=True, **s))
+
+    def cfg(self, name):
+        with open(dns_mod.inst_path(dns_mod.DNS_CONF, name)) as f:
+            return json.load(f)
+
+    def test_two_programs_each_on_its_address(self):
+        self.sync(host())
+        self.assertEqual(sorted(self.e.dns_procs), ["awg", "wg"])
+        a, w = self.cfg("awg"), self.cfg("wg")
+        self.assertEqual((a["listen"], a["client_nets"]), ("10.8.1.1", ["10.8.1.0/24"]))
+        self.assertEqual((w["listen"], w["client_nets"]), ("10.8.2.1", ["10.8.2.0/24"]))
+        self.assertEqual(a["self"], ["10.8.2.1"])
+        self.assertEqual(w["self"], ["10.8.1.1"])
+        # пути и клиенты правил по доменам — только своих клиентов
+        self.assertEqual(list(a["routes"]), ["10.8.1.5"])
+        self.assertEqual(list(w["routes"]), ["10.8.2.5"])
+        self.assertEqual(list(a["dom"]["clients"]), ["10.8.1.5"])
+        self.assertEqual(list(w["dom"]["clients"]), ["10.8.2.5"])
+        # свои файлы: счётчики, адреса набора, настройки
+        self.assertNotEqual(a["stats"], w["stats"])
+        self.assertNotEqual(a["set_file"], w["set_file"])
+        self.assertEqual(a["set_file"], dns_mod.DNS_SET_FILE)          # первая — с прежним именем (обновление)
+        self.assertEqual(self.e.dns_addr("awg"), "10.8.1.1")
+        self.assertEqual(self.e.dns_addr("wg"), "10.8.2.1")
+        self.assertEqual(sorted(self.e.dns_listen()), ["10.8.1.1", "10.8.2.1"])
+
+    def test_awg_switch_does_not_touch_wireguard(self):
+        """Выключили AmneziaWG — его программа остановлена; программа WireGuard та же, без SIGHUP. Включили — снова
+        запущена только его."""
+        self.sync(host())
+        wg = self.e.dns_procs["wg"].proc
+        awg = self.e.dns_procs["awg"].proc
+        self.sync(host(awg_off=True))
+        self.assertEqual(list(self.e.dns_procs), ["wg"])
+        self.assertIs(self.e.dns_procs["wg"].proc, wg)
+        awg.terminate.assert_called()
+        wg.send_signal.assert_not_called()
+        wg.terminate.assert_not_called()
+        self.assertIsNone(self.e.dns_addr("awg"))
+        self.e._dns_retry.clear()
+        self.sync(host())
+        self.assertIs(self.e.dns_procs["wg"].proc, wg)
+        wg.send_signal.assert_not_called()
+        self.assertIsNot(self.e.dns_procs["awg"].proc, awg)
+
+    def test_wg_switch_does_not_touch_amneziawg(self):
+        self.sync(host())
+        awg = self.e.dns_procs["awg"].proc
+        self.sync(host(wg_net=None))
+        self.assertEqual(list(self.e.dns_procs), ["awg"])
+        self.assertIs(self.e.dns_procs["awg"].proc, awg)
+        awg.send_signal.assert_not_called()
+
+    def test_one_crash_restarts_only_it(self):
+        self.sync(host())
+        awg, wg = self.e.dns_procs["awg"].proc, self.e.dns_procs["wg"].proc
+        wg.poll.return_value = 1
+        self.e._dns_retry["wg"] = 0.0
+        self.sync(host())
+        self.assertIs(self.e.dns_procs["awg"].proc, awg)
+        self.assertIsNot(self.e.dns_procs["wg"].proc, wg)
+        awg.send_signal.assert_not_called()
+
+    def test_off_stops_all_and_removes_set_files(self):
+        self.sync(host())
+        for n in ("awg", "wg"):
+            with open(dns_mod.inst_path(dns_mod.DNS_SET_FILE, n), "w") as f:
+                f.write("{}")
+        progs = [d.proc for d in self.e.dns_procs.values()]
+        self.e._sync_dns(host(), tr.st(panel_dns=False))
+        self.assertEqual(self.e.dns_procs, {})
+        for p in progs:
+            p.terminate.assert_called()
+        for n in ("awg", "wg"):
+            self.assertFalse(os.path.exists(dns_mod.inst_path(dns_mod.DNS_SET_FILE, n)))
+
+    def test_container_one_program_as_before(self):
+        e = self.e
+        e.tunnel_addr = lambda tg: (tr.LAY["router"], "10.8.1.0/24")
+        e.client_subnets = mock.Mock(return_value=["10.8.1.0/24", "10.8.2.0/24"])
+        t = mock.Mock(kind="router", key="r", pid=5, iface="eth1")
+        e._sync_dns(t, tr.st(panel_dns=True))
+        self.assertEqual(list(e.dns_procs), ["awg"])
+        c = self.cfg("awg")
+        self.assertEqual((c["listen"], c["client_nets"]), (tr.LAY["router"], ["10.8.1.0/24", "10.8.2.0/24"]))
+        self.assertNotIn("self", c)
+        self.assertEqual(sorted(c["routes"]), ["10.8.1.5", "10.8.2.5"])     # все клиенты — одна программа на всех
+        self.assertEqual(e.dns_addr("wg"), tr.LAY["router"])
+
+    def test_dns_filter_set_per_protocol(self):
+        """«Фильтр по DNS» (до его удаления в части 2): у каждой программы свой набор — запись одной не укорачивает срок
+        адреса, который записала другая (одна программа пишет «add 1 с → delete → add» со своим сроком)."""
+        self.e.dns_domains.return_value = {"lists": {}, "policies": {"p": [[["d"], None]]}, "clients": {},
+                                           "set": [nftgen.DOM_TABLE, nftgen.DOM_SET]}
+        self.sync(host())
+        self.assertEqual(self.cfg("awg")["dom"]["set"], [nftgen.DOM_TABLE, "dom4"])
+        self.assertEqual(self.cfg("wg")["dom"]["set"], [nftgen.DOM_TABLE, "dom4_wg"])
+        self.assertEqual(eng().dom_sets(host()), {"awg0": "dom4", W: "dom4_wg"})
+        self.assertEqual(eng().dom_sets(host(awg_off=True)), {W: "dom4_wg"})
+
+    def test_filter_needs_every_program(self):
+        e = self.e
+        e.dom_filter = mock.Mock(return_value=True)
+        e.dns_states.update({"awg": {"state": "on"}, "wg": {"state": "on"}})
+        self.assertTrue(e.dom_filter_on({}))
+        e.dns_states["wg"] = {"state": "error"}
+        self.assertFalse(e.dom_filter_on({}))
+
+    def test_view_sums_and_any_down(self):
+        e = self.e
+        e.dns_states.update({"awg": {"state": "on", "listen": "10.8.1.1", "protos": ["awg"]},
+                             "wg": {"state": "on", "listen": "10.8.2.1", "protos": ["wg"]}})
+        with mock.patch.object(e, "_dns_view_of", side_effect=lambda n, s: {**s, "queries": 2 if n == "awg" else 3,
+                                                                             "direct_down": n == "wg"}):
+            v = e.dns_view()
+        self.assertEqual((v["listen"], v["queries"], v["direct_down"]), ("10.8.1.1", 5, True))
+        self.assertEqual(v["by_proto"]["wg"]["listen"], "10.8.2.1")
+
+
+# ============================================================================================ правила
+class RulesTest(LiveData):
+    """Перехват DNS и посредник — с каждого интерфейса к своему адресу, никогда к адресу другого протокола."""
+
+    def gen(self, **kw):
+        return nftgen.generate(["awg0", W], {}, [], GP, {}, kw.pop("sniff_port", None), **kw)
+
+    def test_dns_to_own_address(self):
+        t = self.gen(dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"})
+        self.assertIn('iifname "awg0" ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn('iifname "awgw0" ip daddr != 10.8.2.1 udp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertIn('iifname "awgw0" ip daddr != 10.8.2.1 tcp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertNotIn('iifname "awgw0" ip daddr != 10.8.1.1', t)
+        # старый конфиг WireGuard с адресом awg0 — перехватом к адресу WireGuard; 853 — у обоих
+        self.assertIn('iifname { "awg0", "awgw0" } tcp dport 853 reject', t)
+
+    def test_interface_without_address_still_caught(self):
+        t = self.gen(dns_to={"awg0": "10.8.1.1"})
+        self.assertIn('ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertNotRegex(t, r'iifname "awg0" ip daddr != 10\.8\.1\.1 udp')     # одной строкой на оба
+        self.assertIn('iifname { "awg0", "awgw0" } ip daddr != 10.8.1.1 udp dport 53', t)
+
+    def test_same_address_old_text(self):
+        self.assertEqual(self.gen(dns_to={"awg0": "10.8.1.1", W: "10.8.1.1"}), self.gen(dns_to="10.8.1.1"))
+        one = nftgen.generate("awg0", {}, [], GP, {}, None, dns_to={"awg0": "10.8.1.1"})
+        self.assertEqual(one, nftgen.generate("awg0", {}, [], GP, {}, None, dns_to="10.8.1.1"))
+
+    def test_handler_redirect_on_each(self):
+        gp = {"rules": [], "default": "direct", "domain": [[["d"], "direct"]]}
+        t = nftgen.generate(["awg0", W], {}, [], gp, {}, 10443, slots={})
+        self.assertIn('iifname "awg0" meta mark 0xd000 meta l4proto tcp redirect to :10443', t)
+        self.assertIn('iifname "awgw0" meta mark 0xd000 meta l4proto tcp redirect to :10443', t)
+        self.assertNotIn("dnat to 10.8.1.1:10443", t)
+
+    def test_dom_ruleset_sets_per_interface(self):
+        t = nftgen.dom_ruleset(["awg0", W], {"awg0": "dom4", W: "dom4_wg"})
+        self.assertIn('iifname "awg0" ip daddr @dom4 meta mark set', t)
+        self.assertIn('iifname "awgw0" ip daddr @dom4_wg meta mark set', t)
+        self.assertIn("set dom4_wg {", t)
+        self.assertEqual(nftgen.dom_ruleset("awg0", {"awg0": "dom4"}), nftgen.dom_ruleset("awg0"))
+
+    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "nft -c as root")
+    def test_kernel_accepts(self):
+        gp = {"rules": [], "default": "direct", "domain": [[["d"], "direct"]]}
+        for text in (nftgen.generate(["awg0", W], {}, [], gp, {}, 10443, slots={},
+                                     dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"}),
+                     nftgen.dom_ruleset(["awg0", W], {"awg0": "dom4", W: "dom4_wg"})):
+            with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
+                f.write(text)
+            self.addCleanup(os.unlink, f.name)
+            p = subprocess.run(["unshare", "-rn", "nft", "-c", "-f", f.name], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_engine_passes_per_interface(self):
+        e = eng()
+        e._policies = mock.Mock(return_value=(GP, {}))
+        for n in ("_cidrs", "labels_on", "dom_wide", "_up_list", "sticky_nums", "dom_filter_on", "strict", "limit_rates",
+                  "docker_block"):
+            setattr(e, n, mock.Mock(return_value=None if n != "_up_list" else []))
+        e.labels_on.return_value = False
+        e._sniff_slots, e.sni_state = {}, None
+        with mock.patch.object(nftgen, "generate", return_value="x") as g:
+            e.build_ruleset(host(), tr.st(panel_dns=True))
+            self.assertEqual(g.call_args.kwargs["dns_to"], {"awg0": "10.8.1.1", W: "10.8.2.1"})
+            e.build_ruleset(host(awg_off=True), tr.st(panel_dns=True))
+            self.assertEqual(g.call_args.kwargs["dns_to"], {W: "10.8.2.1"})
+            e.build_ruleset(host(live=()), tr.st(panel_dns=True))          # службы ещё не запущены — из конфигов
+            self.assertEqual(g.call_args.kwargs["dns_to"], {"awg0": "10.8.1.1", W: "10.8.2.1"})
+            e.build_ruleset(host(), tr.st(panel_dns=False))
+            self.assertIsNone(g.call_args.kwargs["dns_to"])
+
+
+# ============================================================================================ посредник
+class HandlerTest(LiveData):
+    """Посредник — один, слушает адрес каждого протокола; смена набора адресов (выключатель) — SIGHUP, а не перезапуск."""
+
+    def setUp(self):
+        super().setUp()
+        self.e = eng()
+        layout = ({"p_global": {"domain": [[["d"], "direct"]], "rules": [], "default": "direct", "mark": 1}}, {})
+        mock.patch.object(nftgen, "layout", return_value=layout).start()
+        mock.patch.object(nftgen, "sniff_marks", return_value={"p_global": 0xd000}).start()
+        mock.patch.object(sni_mod, "_trim_log").start()
+        mock.patch.object(sni_mod.time, "sleep").start()
+        self.addCleanup(mock.patch.stopall)
+        self.e._policies = mock.Mock(return_value=(GP, {}))
+        self.e._up_list = mock.Mock(return_value=[])
+        self.e.sticky_nums = mock.Mock(return_value=frozenset())
+        self.e._sniff_slots, self.e.sni, self.e.sni_state = {}, None, None
+        self.e._sni_retry, self.e._sni_shared_devs = 0.0, set()
+        self.e.labels_on = mock.Mock(return_value=False)
+        self.e._sni_target = mock.Mock(return_value={"mark": 0})
+        self.e._quic_mark = mock.Mock(return_value=0)
+        self.procs = []
+
+        def popen(cmd, **kw):
+            p = mock.Mock(pid=2000 + len(self.procs))
+            p.poll.return_value = None
+            self.procs.append(p)
+            return p
+        mock.patch.object(sni_mod.subprocess, "Popen", side_effect=popen).start()
+
+    def cfg(self):
+        with open(sni_mod.SNI_CONF) as f:
+            return json.load(f)
+
+    def test_listens_on_each_and_survives_the_switch(self):
+        st = tr.st()
+        self.assertEqual(self.e._sync_sni(host(), st), config.SNI_PROXY_PORT)
+        c = self.cfg()
+        self.assertEqual(c["listen"], ["10.8.1.1", "10.8.2.1"])
+        self.assertEqual(c["client_nets"], ["10.8.1.0/24", "10.8.2.0/24"])
+        proc = self.e.sni.proc
+        self.e._sync_sni(host(awg_off=True), st)                  # AmneziaWG выключили
+        self.assertIs(self.e.sni.proc, proc)                       # тот же процесс — только SIGHUP
+        proc.send_signal.assert_called_with(signal.SIGHUP)
+        proc.terminate.assert_not_called()
+        c = self.cfg()
+        self.assertEqual((c["listen"], c["client_nets"]), ("10.8.2.1", ["10.8.2.0/24"]))
+        self.e._sync_sni(host(), st)                               # включили
+        self.assertIs(self.e.sni.proc, proc)
+        self.assertEqual(self.cfg()["listen"], ["10.8.1.1", "10.8.2.1"])
+        self.assertEqual(self.e.sni_state["listens"], ["10.8.1.1", "10.8.2.1"])
+
+    def test_nowhere_to_listen_blocks(self):
+        self.assertIsNone(self.e._sync_sni(host(awg_off=True, wg_net=None), tr.st()))
+        self.assertTrue(self.e._sni_wait)
+
+
+class SniproxyListenersTest(unittest.TestCase):
+    """sniproxy.py: несколько слушающих адресов, смена их на ходу (SIGHUP) без перезапуска — соединения на оставшемся
+    адресе не рвутся; адрес, которого ещё нет на интерфейсе, слушается (IP_FREEBIND)."""
+
+    def test_listeners_follow_the_config(self):
+        from tests.test_v115 import free_port
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        port = free_port()
+        p = os.path.join(d, "sni.json")
+
+        def write(listen):
+            with open(p, "w") as f:
+                json.dump({"listen": listen, "port": port, "clients": "127.0.0.0/8"}, f)
+        write(["127.0.0.1", "127.0.0.2"])
+        s = sniproxy.Sniffer(p)
+
+        async def run():
+            with mock.patch.object(sniproxy, "log"):
+                s.sync_listeners()
+                self.assertEqual(sorted(s.listeners), ["127.0.0.1", "127.0.0.2"])
+                c1 = socket.create_connection(("127.0.0.1", port), 1)
+                c2 = socket.create_connection(("127.0.0.2", port), 1)
+                await asyncio.sleep(0.1)
+                write("127.0.0.2")
+                s.reload()
+                s.sync_listeners()
+                self.assertEqual(sorted(s.listeners), ["127.0.0.2"])
+                with self.assertRaises(OSError):
+                    socket.create_connection(("127.0.0.1", port), 1).close()
+                c3 = socket.create_connection(("127.0.0.2", port), 1)    # оставшийся адрес — не перезапускался
+                write(["127.0.0.2", "10.255.254.77"])                    # адреса ещё нет на интерфейсе
+                s.reload()
+                s.sync_listeners()
+                self.assertEqual(sorted(s.listeners), ["10.255.254.77", "127.0.0.2"])
+                for c in (c1, c2, c3):
+                    c.close()
+                for sock, task in s.listeners.values():
+                    task.cancel()
+                    sock.close()
+                await asyncio.sleep(0)
+        asyncio.run(run())
+
+    def test_listen_value(self):
+        self.assertEqual(sniproxy.listen_addrs({"listen": "10.8.1.1"}), ["10.8.1.1"])
+        self.assertEqual(sniproxy.listen_addrs({"listen": ["10.8.1.1", "10.8.2.1", "10.8.1.1"]}), ["10.8.1.1", "10.8.2.1"])
+        self.assertEqual(sniproxy.listen_addrs({}), [])
+
+
+class DnsproxyTest(unittest.TestCase):
+    """dnsproxy.py: адреса DNS на сервере других протоколов не спрашиваются (без этого общий сервер 10.8.1.1 у одной
+    программы и 10.8.2.1 у другой гонял бы запрос между ними по кругу); адрес, которого ещё нет, слушается (IP_FREEBIND)."""
+
+    def proxy(self, d, cfg=None):
+        base = {"listen": "10.8.2.1", "port": 53, "clients": "10.8.2.0/24", "upstreams": ["10.8.1.1", "1.1.1.1"],
+                "default": {"mark": 0, "tcp": False}, "routes": {}, "stats": os.path.join(d, "s.json"),
+                "dom": {"lists": {}, "policies": {}, "clients": {}, "set": None}}
+        p = os.path.join(d, "dns.json")
+        with open(p, "w") as f:
+            json.dump({**base, **(cfg or {})}, f)
+        return dnsproxy.Proxy(p)
+
+    def test_other_protocols_address_never_asked(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = self.proxy(d, {"self": ["10.8.1.1"]})
+        self.assertEqual(p.self_addrs, {"10.8.2.1", "10.8.1.1"})
+        sent = []
+
+        async def udp(out, srv, mark):
+            sent.append(srv)
+            return None
+        p._udp = udp
+        from tests.test_v126_l import q_msg
+        m = q_msg("ya.ru")
+        self.assertIsNone(asyncio.run(p._ask(m, dnsproxy.parse_query(m), 0, False, (), "10.8.1.1")))
+        self.assertEqual(sent, [])
+        asyncio.run(p._ask(m, dnsproxy.parse_query(m), 0, False, (), "1.1.1.1"))
+        self.assertEqual(sent, ["1.1.1.1"])
+
+    def test_without_self_as_before(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        self.assertEqual(self.proxy(d).self_addrs, {"10.8.2.1"})
+
+    def test_starts_on_an_address_not_yet_up(self):
+        """Настоящий процесс на адресе, которого на интерфейсе нет (служба сервера ещё не подняла его): слушает, а не
+        падает «Cannot assign requested address»."""
+        from tests.test_v115 import free_port
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        port = free_port()
+        conf = os.path.join(d, "dns.json")
+        with open(conf, "w") as f:
+            json.dump({"listen": "10.255.254.53", "port": port, "clients": "10.255.254.0/24", "upstreams": ["127.0.0.1"],
+                       "upstream_port": 9, "default": {"mark": 0, "tcp": False}, "routes": {},
+                       "stats": os.path.join(d, "s.json"),
+                       "dom": {"lists": {}, "policies": {}, "clients": {}, "set": None}}, f)
+        proc = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "app", "dnsproxy.py"), conf],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(lambda: proc.stdout.close())
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        out = b""
+        for _ in range(40):
+            time.sleep(0.1)
+            if proc.poll() is not None:
+                break
+        self.assertIsNone(proc.poll(), proc.stdout.read().decode(errors="replace") if proc.poll() is not None else out)
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(10)
+
+
+# ============================================================================================ конфиги и проверки
+class ConfigDnsTest(unittest.TestCase):
+    """В конфиге клиента — адрес DNS на сервере своего протокола: WireGuard — awgw0 (а не awg0), AmneziaWG — awg0 и при
+    выключенном (прежде — адрес WireGuard, пока AmneziaWG выключен)."""
+
+    def mgr(self, addrs):
+        e = mock.Mock()
+        e.dns_addr = lambda proto: addrs.get(proto)
+        e.dns_listen = lambda: list(addrs.values())
+        return users.ServerManager(e)
+
+    def test_live_per_protocol(self):
+        m = self.mgr({"awg": "10.8.1.1", "wg": "10.8.2.1"})
+        self.assertEqual(m._dns_live("wg"), "10.8.2.1")
+        self.assertEqual(m._dns_live(), "10.8.1.1")
+        self.assertEqual(m._dns_live("awg"), "10.8.1.1")
+
+    def test_wg_profile(self):
+        m = self.mgr({"awg": "10.8.1.1", "wg": "10.8.2.1"})
+        m.client_host = lambda *a: "203.0.113.1"
+        m.server_pub = lambda sc: "pub"
+        st = {"settings": {"panel_dns": True, "client_dns": ["1.1.1.1"], "wg": {"panel_dns": True}}}
+        prof = m.profile(st, awgserver.parse(WG_CONF), None, "wg")
+        self.assertEqual(prof.dns[0], "10.8.2.1")
+        m = self.mgr({"awg": "10.8.1.1"})                       # программа WireGuard ещё не запущена — из его конфига
+        m.client_host, m.server_pub = (lambda *a: "203.0.113.1"), (lambda sc: "pub")
+        self.assertEqual(m.profile(st, awgserver.parse(WG_CONF), None, "wg").dns[0], "10.8.2.1")
+
+    def test_awg_profile_while_off(self):
+        m = self.mgr({"wg": "10.8.2.1"})                         # AmneziaWG выключен: у него программы нет
+        m.client_host, m.server_pub = (lambda *a: "203.0.113.1"), (lambda sc: "pub")
+        st = {"settings": {"panel_dns": True, "client_dns": ["1.1.1.1"]}}
+        self.assertEqual(m.profile(st, awgserver.parse(AWG_CONF), None).dns[0], "10.8.1.1")
+
+    def test_rule_dns_refuses_every_address(self):
+        st = {"lists": [{"id": "dz", "kind": "domains", "name": "d", "source": ""}], "upstreams": []}
+        rule = {"lists": ["dz"], "outbound": "direct", "enabled": True, "dns": ["10.8.2.1"]}
+        with self.assertRaises(HTTPError):
+            checks.rules(st, [rule], ["10.8.1.1", "10.8.2.1"])
+        checks.rules(st, [rule], ["10.8.1.1"])                  # чужой — правило со своим DNS 10.8.2.1 можно
+        with self.assertRaises(HTTPError):
+            checks.rules(st, [rule], "10.8.2.1")                # одна строка — как раньше
+
+    def test_fallback_refuses_every_address(self):
+        """Запасной DNS для «Напрямую» (убирается в части 2) — не адрес DNS на сервере ни одного протокола."""
+        from app import panel
+        from app.users import UserError
+        panel.engine.reconcile()                                          # демо-сервер (DRY_RUN)
+        self.addCleanup(panel.store.mutate,
+                        lambda s: [s["settings"].pop(k, None) for k in ("fallback_dns", "fallback_dns_on")])
+        with mock.patch.object(panel.engine, "dns_listen", return_value=["10.8.1.1", "10.8.2.1"]):
+            with self.assertRaises(UserError) as cm:
+                panel.engine.srv.update_server({"fallback_dns_on": True, "fallback_dns": "10.8.2.1"})
+        self.assertEqual(cm.exception.msg.key, "srv.fallback_dns_self")
+
+
+if __name__ == "__main__":
+    unittest.main()
