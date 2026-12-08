@@ -22,6 +22,7 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.out_main_removed": "out_main",
                  "srv.bad_client_host": "client_host", "srv.bad_dns": "client_dns", "srv.dns_v6": "client_dns",
                  "srv.bad_mtu": "client_mtu", "srv.bad_keepalive": "client_keepalive",
+                 "srv.bad_keepalive_one": "client_keepalive",
                  "srv.bad_dns_enc": "panel_dns_enc",
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
                  "srv.port_dns": "port", "srv.port_busy": "port", "srv.bad_subnet": "address",

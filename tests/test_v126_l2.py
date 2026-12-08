@@ -1447,12 +1447,14 @@ def _js(name: str) -> str:
 class ServerFormDiffTest(unittest.TestCase):
     """Л4.06: «Сохранить» на вкладке «Сервер» отправляло все поля — сохранение из давно открытой вкладки молча
     возвращало то, что поменяли на другом устройстве (DNS на сервере, адреса, порт с перезапуском).
-    Теперь — только изменённое здесь, связанные поля вместе. Кусок обработчика выполняется в node на поддельной форме."""
+    Теперь — только изменённое здесь, связанные поля вместе. Кусок обработчика выполняется в node на поддельной форме.
+    1.27.0, этап 2.3, часть 4: у каждого протокола свои поля — у AmneziaWG вверху тела, как были, у WireGuard в своём блоке
+    ({"wg": {…}}), выключатель — awg_on / on."""
 
-    START, END = "    const typed = (sel) =>", "    if (!SRV.subnet_locked && typed(\"#s-addr\")) body.address = addr;"
+    START, END = "    const typed = (sel) =>", "    const body = awg ? { confirm: !!srvAddrAsk, ...f } : { confirm: !!srvAddrAsk, [P]: f };"
 
     def _body(self, edits: dict, checks: dict | None = None, port: int = 51820, addr: str = "10.8.0.1/24",
-              changed: dict | None = None) -> dict:
+              changed: dict | None = None, proto: str = "awg") -> dict:
         import json
         from tests.test_v125_fix import _node
         js = _js("server.js")
@@ -1460,13 +1462,15 @@ class ServerFormDiffTest(unittest.TestCase):
         orig = {"#s-in": "vpn.example.com", "#s-extra": "", "#s-out-main": "", "#s-out": "", "#s-dns": "1.1.1.1",
                 "#s-pdns-enc": "", "#s-mtu": "1376", "#s-ka": "25", "#s-port": "51820",
                 "#s-addr": "10.8.0.1/24"}
-        srv = {"panel_dns": True, "docker_visible": False, "port": 51820, "subnet_locked": False}
-        boxes = {"#s-pdns": True, "#s-dock": False, **(checks or {})}
+        view = {"panel_dns": True, "docker_visible": False, "client_to_client": False, "port": 51820,
+                "subnet_locked": False}
+        boxes = {"#s-pdns": True, "#s-dock": False, "#s-c2c": False, "#s-on": True, **(checks or {})}
         code = f"""
           const ORIG = {json.dumps(orig)}, VAL = Object.assign({{}}, ORIG, {json.dumps(edits)}), BOX = {json.dumps(boxes)};
           const $ = (sel) => sel in BOX ? {{ checked: BOX[sel] }}
             : sel in VAL ? {{ value: VAL[sel], dataset: {{ orig: ORIG[sel] }} }} : null;
-          const SRV = {json.dumps(srv)}, srvAddrAsk = false, port = {port}, addr = {json.dumps(addr)};
+          const P = {json.dumps(proto)}, awg = P === "awg", V = {json.dumps(view)}, srvOn = () => true;
+          const srvAddrAsk = false, port = {port}, addr = {json.dumps(addr)};
           const changed = {json.dumps(changed or {})};
           {js[i:j]}
           process.stdout.write(JSON.stringify(body));"""
@@ -1474,6 +1478,7 @@ class ServerFormDiffTest(unittest.TestCase):
 
     def test_nothing_changed_sends_nothing(self):
         self.assertEqual(self._body({}), {"confirm": False})
+        self.assertEqual(self._body({}, proto="wg"), {"confirm": False, "wg": {}})
 
     def test_only_what_changed_here(self):
         self.assertEqual(self._body({"#s-mtu": "1280"}), {"confirm": False, "client_mtu": 1280})
@@ -1483,6 +1488,18 @@ class ServerFormDiffTest(unittest.TestCase):
         b = self._body({"#s-addr": "10.9.0.1/24"}, addr="10.9.0.1/24")
         self.assertEqual(b, {"confirm": False, "address": "10.9.0.1/24"})
         self.assertEqual(self._body({}, changed={"Jc": 5}), {"confirm": False, "params": {"Jc": 5}})
+        # «Клиенты видят друг друга» и выключатель (этап 2.3, часть 4): у AmneziaWG — awg_on, у других — on в их блоке
+        self.assertEqual(self._body({}, checks={"#s-c2c": True}), {"confirm": False, "client_to_client": True})
+        self.assertEqual(self._body({}, checks={"#s-on": False}), {"confirm": False, "awg_on": False})
+        self.assertEqual(self._body({}, checks={"#s-on": False}, proto="wg"), {"confirm": False, "wg": {"on": False}})
+
+    def test_other_protocol_in_its_block(self):
+        # поля WireGuard — в его блоке: у AmneziaWG вверху тела они записали бы его настройки (С10)
+        self.assertEqual(self._body({"#s-mtu": "1280", "#s-ka": "30"}, proto="wg"),
+                         {"confirm": False, "wg": {"client_mtu": 1280, "client_keepalive": "30"}})
+        self.assertEqual(self._body({}, port=6185, proto="wg"), {"confirm": False, "wg": {"port": 6185}})
+        b = self._body({}, checks={"#s-pdns": False}, proto="wg")
+        self.assertEqual(b, {"confirm": False, "wg": {"client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""}})
 
     def test_related_fields_go_together(self):
         b = self._body({}, checks={"#s-pdns": False})
@@ -1493,7 +1510,7 @@ class ServerFormDiffTest(unittest.TestCase):
     def test_locked_subnet_never_sent(self):
         import re
         js = _js("server.js")
-        self.assertTrue(re.search(r"!SRV\.subnet_locked && typed\(\"#s-addr\"\)", js))
+        self.assertTrue(re.search(r"!V\.subnet_locked && typed\(\"#s-addr\"\)", js))
 
 
 class QrWithoutLibraryTest(unittest.TestCase):

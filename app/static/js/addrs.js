@@ -77,25 +77,27 @@ function bindOptions(cur) {
 }
 
 /* ================================================================ вкладка «Сервер» */
-/** входящие адреса для выбора: найденные IPv4 и IPv6, дополнительные и выбранный сейчас */
+/** входящие адреса для выбора: найденные IPv4 и IPv6 машины, дополнительные выбранного протокола и выбранный сейчас (у каждого
+    протокола свои списки, С10) */
 function inChoices() {
-  const A = SRV.addrs || {}, out = [];
+  const A = SRV.addrs || {}, V = srvView(), out = [];
   const add = (v) => { if (v && !out.includes(v)) out.push(v); };
   add(A.v4);
   (A.v6 || []).forEach(add);
-  (SRV.extra_hosts || []).forEach(add);
-  add(SRV.client_host);
+  (V.extra_hosts || []).forEach(add);
+  add(V.client_host);
   return out;
 }
 function inOptions() {
-  const cur = SRV.client_host || "";
+  const cur = srvView().client_host || "";
   return inChoices().map((v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(v)}</option>`).join("");
 }
-/** исходящие адреса для выбора основного: адрес системы и дополнительные, которые работали */
+/** исходящие адреса для выбора основного: адрес системы и дополнительные выбранного протокола, которые работали (на машине —
+    адреса всех протоколов, S.addrs.out; основной у протокола — только из своего списка, srcaddr.out_hosts_of) */
 function outMainOptions() {
-  const A = S.addrs || {}, cur = SRV.out_main || "", sys = (A.system || {}).ip || "";
+  const A = S.addrs || {}, V = srvView(), cur = V.out_main || "", sys = (A.system || {}).ip || "", mine = V.out_hosts || [];
   const opts = [["", sys || "—"]];
-  for (const x of A.out || []) if (x.state !== "bad" || x.ip === cur) opts.push([x.ip, x.ip]);
+  for (const x of A.out || []) if ((x.state !== "bad" && mine.includes(x.ip)) || x.ip === cur) opts.push([x.ip, x.ip]);
   return opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
 }
 /** строка «адрес — что с ним» под полем дополнительных адресов */
@@ -117,7 +119,7 @@ function addrStatusHtml(kind) {
   const lines = [];
   if (kind === "in") {
     // только дополнительные: IP — есть ли он на сервере (адрес и исходящий — его проверка), домен и IPv6 — как есть
-    for (const h of (SRV && SRV.extra_hosts) || []) {
+    for (const h of (SRV && srvView().extra_hosts) || []) {
       const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h);
       if (x) { lines.push(addrLine(x, false)); continue; }
       const ip = `<bdi dir="ltr">${esc(h)}</bdi>`;
@@ -125,7 +127,8 @@ function addrStatusHtml(kind) {
       lines.push(`<div class="small addr-st muted">${key === "addr.st_checking" ? "…" : "•"} ${th(key, { ip })}</div>`);
     }
   } else {
-    (A.out || []).forEach((x) => lines.push(addrLine(x, true)));
+    const mine = (SRV && srvView().out_hosts) || [];
+    (A.out || []).filter((x) => mine.includes(x.ip)).forEach((x) => lines.push(addrLine(x, true)));
   }
   return `<div id="addr-st-${kind}" class="addr-sts">${lines.join("")}</div>`;
 }
@@ -150,15 +153,17 @@ function outMainSees(v) {
   if (x.state === "failed") return `<span class="bad-text">${esc(t("ra.down"))}</span>`;
   return x.seen ? `<span class="ok-text">${seesHtml(x.seen, x.cc)}</span>` : "";
 }
+/** адреса выбранного протокола (С10: свои списки; в систему — адреса всех): ошибка у поля — srvField (wg.extra_hosts) */
 function srvAddrFields() {
+  const V = srvView();
   return `
-    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="client_host" id="s-in">${inOptions()}</select>${needConfigs("w-in")}
-      <span class="hint" id="s-in-hint">${clientHostHint(SRV.client_host)}</span></label>
-    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="extra_hosts" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((SRV.extra_hosts || []).join(", "))}">
+    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="${srvField("client_host")}" id="s-in">${inOptions()}</select>${needConfigs("w-in")}
+      <span class="hint" id="s-in-hint">${clientHostHint(V.client_host)}</span></label>
+    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="${srvField("extra_hosts")}" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((V.extra_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.in_extra_hint"))}</span>${addrStatusHtml("in")}</label>
-    <label class="field"><span>${esc(t("srv.out_host"))}</span><select data-field="out_main" id="s-out-main">${outMainOptions()}</select>
-      <span class="small" id="s-out-sees">${outMainSees(SRV.out_main || "")}</span><span class="hint">${esc(t("srv.out_host_hint"))}</span></label>
-    <label class="field"><span>${esc(t("srv.out_extra"))}</span><input type="text" data-field="out_hosts" id="s-out" dir="ltr" placeholder="198.51.100.7, 198.51.100.8" value="${esc((SRV.out_hosts || []).join(", "))}">
+    <label class="field"><span>${esc(t("srv.out_host"))}</span><select data-field="${srvField("out_main")}" id="s-out-main">${outMainOptions()}</select>
+      <span class="small" id="s-out-sees">${outMainSees(V.out_main || "")}</span><span class="hint">${esc(t("srv.out_host_hint"))}</span></label>
+    <label class="field"><span>${esc(t("srv.out_extra"))}</span><input type="text" data-field="${srvField("out_hosts")}" id="s-out" dir="ltr" placeholder="198.51.100.7, 198.51.100.8" value="${esc((V.out_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.out_extra_hint"))}</span>${addrStatusHtml("out")}</label>`;
 }
 /** Что сервер скажет перед сохранением адресов (в полосе «Сохранить»): что переедет на новый основной, что стоит на

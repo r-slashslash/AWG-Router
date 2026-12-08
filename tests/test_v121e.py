@@ -1166,11 +1166,14 @@ class ErrorFieldTest(unittest.TestCase):
 
     def test_browser_marks_fields(self):
         js = panel_js.source()
-        for fld in ("config socks", "socks", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}"):
+        for fld in ("config socks", "socks", "name", "token", "chat_id", "params.${k}"):
             self.assertIn(f'data-field="{fld}"', js)
+        # поля «Сервера» — выбранного протокола (1.27.0, этап 2.3, часть 4): у AmneziaWG «port», у WireGuard «wg.port»
+        for fld in ("port", "address", "client_dns"):
+            self.assertIn(f'data-field="${{srvField("{fld}")}}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare),
-        # адрес панели и исходящий адрес самого сервера на вкладке «Система» (1.25.0)
-        self.assertEqual(js.count("markField(e, "), 8)
+        # адрес панели и исходящий адрес самого сервера на вкладке «Система» (1.25.0), ограничение скорости протокола (1.27.0)
+        self.assertEqual(js.count("markField(e, "), 9)
         self.assertIn("pendingS = data", js)
 
 

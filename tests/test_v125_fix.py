@@ -1606,7 +1606,7 @@ class UiHandlersTest(unittest.TestCase):
     js = panel_js.source()
 
     def test_buttons_report_errors(self):
-        for head in ('$("#reapply").onclick', '$("#logout").onclick', '$("#s-gen").onclick'):
+        for head in ('$("#reapply").onclick', '$("#logout").onclick', 'if (gen) gen.onclick'):
             self.assertRegex(_fn(self.js, head), r"catch \(e\) \{ if \(!\(e instanceof AuthError\)\) toast\(e\.message, true\)",
                              head)
 

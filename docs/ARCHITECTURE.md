@@ -301,7 +301,12 @@ Questions before an action are the panel's own, never the browser's `confirm()` 
 button-on-the-page question into the bar `#askbar` above `main` (polling redraws only `main`) and a button-in-a-window
 question into that window's footer. Unsaved changes on Routing and Server keep the tab and light up its save bar; what
 saving the Server tab does (restart, clients made outside the panel, addresses that move) is listed in that bar, and fields
-whose change needs new client configs say so in orange under the field.
+whose change needs new client configs say so in orange under the field. The Server tab shows one protocol at a time
+(1.27.0): a protocol picker at the top over `GET /api/server` → `protos` (AmneziaWG's fields at the top of the answer,
+another protocol's in its own block, `wg`), and every field below belongs to the picked one — `srvView()` reads it,
+`srvField()` names it in `data-field` the way `api/server.proto_field` names its errors (`wg.port`), and Save sends it
+at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is one more entry in `protos.PROTOS` and
+`PROTO_TITLE`. Changing the protocol with unsaved changes keeps it and lights the save bar.
 
 ## Other parts
 

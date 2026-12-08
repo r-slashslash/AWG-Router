@@ -181,7 +181,8 @@ def check_keepalive(v, ranges: bool = True) -> str:
     m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?" if ranges else r"([0-9]{1,5})()", ka) if ka else None
     # предел WireGuard — 65535 с; «35-25» (от большего к меньшему) — тоже ошибка, а не конфиг, который телефон не примет
     if ka and (not m or int(m.group(1)) > 65535 or (m.group(2) and not int(m.group(1)) <= int(m.group(2)) <= 65535)):
-        raise UserError(Msg("srv.bad_keepalive"))
+        # у обычного WireGuard — без «или диапазон»: его подсказка на «Сервере» о диапазоне не говорит (этап 2.3, часть 4)
+        raise UserError(Msg("srv.bad_keepalive" if ranges else "srv.bad_keepalive_one"))
     return ka
 
 
@@ -679,6 +680,8 @@ class ServerManager:
             "shaping": s.get("shaping") or {},
             "protos": list(protos.PROTOS),
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
+            # строка «DNS в конфигах» (Р2; этап 2.3, часть 4): то, что выдаётся в конфигах его клиентов, — той же функцией
+            "dns_configs": profile_dns(s, sc, self._dns_live()),
             # DNS на сервере AmneziaWG — его программа (у WireGuard — своя, в wg; этап 2.3, часть 2б)
             "panel_dns_state": self._dns_view("awg"),
             "panel_dns_enc": dns_encrypt(s),
@@ -722,8 +725,14 @@ class ServerManager:
         w = server_of(t, "wg")
         out.update({"port": sc.port if sc else None, "address": str(sc.network.network) if sc else "",
                     "subnet_locked": bool(sc and sc.peers), "running": w is not None,
+                    # «Где работает» и интерфейс (этап 2.3, часть 4): тем же режимом, что AmneziaWG (С3), — вход в
+                    # маршрутизаторе или служба на хосте
+                    "kind": "host" if t.kind == "host" else "container", "iface": config.WG_IFACE,
+                    "v6_listen": bool(sc) and hostnet.udp6_listening(sc.port),
                     # адрес DNS на сервере в конфигах его клиентов (этап 2.3, часть 1в; строка «DNS в конфигах» — часть 4)
                     "panel_dns_addr": self._dns_live("wg") or (panel_dns_addr(sc) if sc else None),
+                    # строка «DNS в конфигах»: что выдаётся в конфигах его клиентов — той же функцией, что сами конфиги
+                    "dns_configs": self._wg_dns(st, sc) if sc else None,
                     # его программа DNS на сервере: состояние, счётчики, «не отвечают напрямую» (часть 2б)
                     "panel_dns_state": self._dns_view("wg")})
         return out

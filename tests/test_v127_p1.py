@@ -226,7 +226,8 @@ class FieldsTest(unittest.TestCase):
             with self.subTest(body=body):
                 with self.assertRaises(users.UserError) as c:
                     self.sm.update_wg(body)
-                self.assertEqual(c.exception.msg.key, key)
+                # та же проверка; у WireGuard keepalive — одно число, и текст ошибки без «или диапазон» (этап 2.3, часть 4)
+                self.assertEqual(c.exception.msg.key, "srv.bad_keepalive_one" if key == "srv.bad_keepalive" else key)
                 with self.assertRaises(users.UserError) as c2:
                     self.sm._section_patch("awg", body, {"settings": {}})
                 self.assertEqual(c2.exception.msg.key, key)

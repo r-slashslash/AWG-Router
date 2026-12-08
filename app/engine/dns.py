@@ -51,6 +51,16 @@ def pdns_any(st: dict) -> bool:
     return any(pdns_on(st, p) for p in protos.PROTOS)
 
 
+
+def _dns_msg(key: str, p: dict, **kw) -> Msg:
+    """Событие о программе DNS на сервере (остановилась, не запустилась): у программы одного протокола — с его именем
+    (этап 2.3, часть 4: у каждого протокола своя, и «DNS на сервере остановился» не говорил, у чьих клиентов), у общей
+    (демо, подделки тестов) — прежний текст."""
+    ps = p.get("protos") or []
+    if len(ps) == 1:
+        return Msg(key + "_of", proto=protos.TITLE.get(ps[0], ps[0]), **kw)
+    return Msg(key, **kw)
+
 def inst_path(path: str, name: str) -> str:
     """Файл программы DNS name: у первой — path как есть, у остальных — с «-<имя>» перед расширением."""
     if name == FIRST:
@@ -514,7 +524,7 @@ class DnsMixin:
         d = self.dns_procs.get(name)
         if d and (d.key != key or d.proc.poll() is not None or self._dns_hung(name)):
             if d.key == key:
-                self.event("warn", Msg("ev.dns_died"))
+                self.event("warn", _dns_msg("ev.dns_died", p))
             self._stop_dns([name])
             d = None
         if d is None or d.cfg_hash != h:
@@ -541,7 +551,7 @@ class DnsMixin:
                     tail = ""
                 self.dns_states[name] = {"state": "error", "listen": listen, "port": port, "protos": p["protos"],
                                          "error": Msg("dns.start_failed", detail=tail)}
-                self.event("error", Msg("ev.dns_failed", detail=tail))
+                self.event("error", _dns_msg("ev.dns_failed", p, detail=tail))
                 return
             self.dns_procs[name] = HelperRT(proc, key, h)
             self._input_rule(t, "add", [("udp", port), ("tcp", port)])

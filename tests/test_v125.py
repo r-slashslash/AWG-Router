@@ -1602,7 +1602,7 @@ class InPanelQuestionsTest(unittest.TestCase):
         for wid in ("w-port", "w-addr", "w-in", "w-dns", "w-pdns", "w-params", "c-host-warn", "c-cps-warn", "ra-note"):
             self.assertIn(wid, self.js)
         # перезапуск и клиенты из приложения AmneziaVPN — в полосе «Сохранить», не отдельным вопросом
-        bar = self.js.split("function srvBarWarn", 1)[1][:700]
+        bar = self.js.split("function srvBarWarn", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("srv.confirm_restart", bar)
         self.assertIn("srv.confirm_port_app", bar)
 

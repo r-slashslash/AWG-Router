@@ -56,9 +56,25 @@ const PARAM_GROUPS = [
   ["srv.g_sig", ["I1", "I2", "I3", "I4", "I5"]],
 ];
 let SRV = null;          // /api/server
-let srvDraft = null;     // редактируемые параметры
+let srvDraft = null;     // редактируемые параметры маскировки (AmneziaWG)
+// Протокол, чьи настройки на вкладке (Р1; этап 2.3, часть 4): вверху — выбор, под ним всё о выбранном, общего блока нет
+// (владелец 2026-12-04: «подраздел AmneziaWG — там все настройки для него, и раздел для WireGuard»). Выбор остаётся при
+// перезагрузке данных и уходе с вкладки
+let srvProto = "awg";
 
-// поля по смыслу (владелец 2026-11-19): слева «Сервер AmneziaWG» — адреса, порт, подсеть, MTU; справа «DNS»
+/** протоколы «Сервера» по порядку (protos.PROTOS в ответе): вход SOCKS5 этапа 2.4 — ещё один, ничего здесь не меняя */
+function srvProtos() { return (SRV && SRV.protos) || ["awg"]; }
+/** поля протокола из GET /api/server: у AmneziaWG — сам ответ (прежние имена), у других — свой блок (SRV.wg) */
+function srvView(p = srvProto) { return p === "awg" ? SRV : (SRV[p] || {}); }
+/** имя поля в ошибке сервера и в data-field: у AmneziaWG — как было (port), у других — с блоком (wg.port; api/server.proto_field) */
+function srvField(name, p = srvProto) { return p === "awg" ? name : `${p}.${name}`; }
+/** включён ли протокол по сохранённому (выключатель, Р3): нет записи — включён */
+function srvOn(p = srvProto) { return p === "awg" ? SRV.awg_on !== false : srvView(p).on !== false; }
+/** выключены все: этот — по галочке (on), остальные — по сохранённому (Р3: «ни один клиент не подключится») */
+function srvAllOff(on) { return !on && srvProtos().every((p) => p === srvProto || !srvOn(p)); }
+function protoName(p = srvProto) { return PROTO_TITLE[p] || p; }
+
+// поля по смыслу (владелец 2026-11-19): слева «Сервер …» — выключатель, адреса, порт, подсеть, MTU; справа «DNS для клиентов …»
 function viewServer() {
   if (!S.target) return `<div class="panel empty"><p>${esc(t("status.no_target"))}</p></div>`;
   if (!SRV) { loadServer(); return `<p class="muted">${esc(t("probe.checking"))}</p>`; }
@@ -76,8 +92,9 @@ function viewServer() {
       </div>
     </section>`;
   }
+  if (!srvProtos().includes(srvProto)) srvProto = "awg";
   const d = srvDraft || (srvDraft = { ...SRV.params });
-  const kindLabel = SRV.kind === "host" ? t("srv.kind_host") : SRV.kind === "demo" ? "demo" : t("srv.kind_container");
+  const P = srvProto, V = srvView(), awg = P === "awg", name = protoName();
   const param = (k) => {
     const meta = SRV.param_meta[k] || {};
     const side = `<span class="side side-${meta.side}" title="${esc(t("srv.side_" + meta.side + "_hint"))}">${esc(t("srv.side_" + meta.side))}</span>`;
@@ -93,52 +110,61 @@ function viewServer() {
     const hint = t("p." + k) ? `<span class="hint">${esc(t("p." + k))}</span>` : "";
     return `<label class="field param ${meta.type === "text" || meta.type === "key" ? "param-wide" : ""}"><span><span class="pname" title="${esc(k)}">${esc(k)}</span>${side}</span>${input}${hint}${size}</label>`;
   };
+  // порта и подсети ещё нет (сервер протокола не создан: демо, первый проход) — поля только для показа
+  const noConf = V.port == null;
+  const lockKind = awg ? SRV.subnet_lock : V.subnet_locked ? "clients" : null;
+  // пример «10.8.1.0/24» — подсеть AmneziaWG по умолчанию: у других протоколов — только «меняется, пока нет клиентов»
+  const subnetHint = lockKind === "container" ? t("srv.subnet_container_hint") : V.subnet_locked ? t("srv.subnet_locked_hint")
+    : awg ? t("srv.subnet_hint") : "";
   return `
   <div class="savebar" id="s-bar" ${srvDirty() ? "" : "hidden"}><div class="ask-text"><span id="s-bar-text">${esc(t("srv.save_hint"))}</span><div id="s-bar-warn" class="warn-line"></div></div>
     <span class="actions"><button class="btn sm" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
+  ${srvProtoPick()}
   <div class="grid2 pair">
     <section class="section">
-      <div class="section-head"><h2>${esc(t("srv.title"))}</h2><button class="btn" id="s-restart">${esc(t("srv.restart"))}</button></div>
+      <div class="section-head"><h2>${esc(t("srv.title_of", { proto: name }))}</h2>${awg && SRV.running ? `<button class="btn" id="s-restart">${esc(t("srv.restart"))}</button>` : ""}</div>
       <div class="panel panel-pad">
-        <div class="kv" style="margin-bottom:14px">
-          <div><span>${esc(t("srv.kind"))}</span><b>${esc(kindLabel)}</b></div>
-          <div><span>${esc(t("sy.iface"))}</span><b>${esc(SRV.iface)}</b></div>
-          <div><span>${esc(t("srv.version"))}</span><b>${esc(SRV.version ? "AWG " + SRV.version : "WireGuard")}</b></div>
-        </div>
+        ${srvSwitch()}
+        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>
         ${srvAddrFields()}
         <div class="row2">
-          <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" data-field="port" id="s-port" min="1" max="65535" value="${SRV.port}">${needConfigs("w-port")}</label>
-          <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="address" id="s-addr" dir="ltr" value="${esc(SRV.address)}" ${SRV.subnet_locked ? "disabled" : ""}>${needConfigs("w-addr")}<span class="hint">${esc(t(SRV.subnet_lock === "container" ? "srv.subnet_container_hint" : SRV.subnet_locked ? "srv.subnet_locked_hint" : "srv.subnet_hint"))}</span></label>
+          <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}>${needConfigs("w-port")}</label>
+          <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${needConfigs("w-addr")}${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
         </div>
+        ${noConf ? `<p class="small muted" style="margin-top:-6px">${esc(t("srv.no_server_fields", { proto: name }))}</p>` : ""}
         <div class="row2">
-          <label class="field"><span>MTU</span><input type="number" data-field="client_mtu" id="s-mtu" min="1100" max="1500" value="${SRV.client_mtu}">${needConfigs("w-mtu")}<span class="hint">${esc(t("srv.mtu_hint"))}</span></label>
-          <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="client_keepalive" id="s-ka" dir="ltr" value="${esc(SRV.client_keepalive)}" placeholder="${esc(t("srv.auto", { v: SRV.keepalive_auto }))}">${needConfigs("w-ka")}<span class="hint">${esc(t("srv.ka_hint"))}</span></label>
+          <label class="field"><span>MTU</span><input type="number" data-field="${srvField("client_mtu")}" id="s-mtu" min="1100" max="1500" value="${V.client_mtu}">${needConfigs("w-mtu")}<span class="hint">${esc(t(awg ? "srv.mtu_hint" : "srv.mtu_hint_wg"))}</span></label>
+          <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="${srvField("client_keepalive")}" id="s-ka" dir="ltr" value="${esc(V.client_keepalive || "")}" placeholder="${esc(t("srv.auto", { v: V.keepalive_auto }))}">${needConfigs("w-ka")}<span class="hint">${esc(t(awg ? "srv.ka_hint" : "srv.ka_hint_wg"))}</span></label>
         </div>
         <div class="field">
-          <label class="check"><input type="checkbox" data-field="docker_visible" id="s-dock" ${SRV.docker_visible ? "checked" : ""}><span>${esc(t("srv.docker_visible"))}</span></label>
+          <label class="check"><input type="checkbox" data-field="${srvField("docker_visible")}" id="s-dock" ${V.docker_visible ? "checked" : ""}><span>${esc(t("srv.docker_visible"))}</span></label>
           <span class="hint">${esc(t("srv.docker_visible_hint"))}</span>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" data-field="${srvField("client_to_client")}" id="s-c2c" ${V.client_to_client ? "checked" : ""}><span>${esc(t("srv.c2c"))}</span></label>
+          <span class="hint">${esc(t("srv.c2c_hint"))}</span>
         </div>
       </div>
     </section>
     <section class="section">
-      <div class="section-head"><h2>${esc(t("srv.clients_title"))}</h2></div>
+      <div class="section-head"><h2>${esc(t("srv.dns_title_of", { proto: name }))}</h2></div>
       <div class="panel panel-pad">
-        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
+        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="${srvField("client_dns")}" id="s-dns" dir="ltr" value="${esc((V.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
         <div class="field">
-          <label class="check"><input type="checkbox" id="s-pdns" ${SRV.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
+          <label class="check"><input type="checkbox" data-field="${srvField("panel_dns")}" id="s-pdns" ${V.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
           ${needConfigs("w-pdns")}
-          <span class="hint">${esc(t("srv.panel_dns_hint", { addr: SRV.panel_dns_addr || "—" }))}</span>
+          <span class="hint">${esc(t("srv.panel_dns_hint", { addr: V.panel_dns_addr || "—" }))}</span>
           ${panelDnsStatus()}
         </div>
-        <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
-          `<option value="${m}" ${(SRV.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
+        <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="${srvField("panel_dns_enc")}" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
+          `<option value="${m}" ${(V.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
         <div class="field">
           <details class="small"><summary>${esc(t("srv.panel_dns_more"))}</summary>${["srv.panel_dns_why", "srv.panel_dns_cascade", "srv.panel_dns_best"].map((k) => `<p class="small">${esc(t(k))}</p>`).join("")}</details>
         </div>
       </div>
     </section>
   </div>
-  <section class="section">
+  ${awg ? `<section class="section">
     <div class="section-head">
       <div><h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}<p class="muted small">${esc(t("srv.obf_sub"))}</p></div>
       <button class="btn" id="s-gen">${esc(t("srv.generate"))}</button>
@@ -146,9 +172,42 @@ function viewServer() {
     <div class="panel panel-pad">
       ${PARAM_GROUPS.map(([g, keys]) => `<fieldset class="pgroup"><legend>${esc(t(g))}</legend>${g === "srv.g_sig" ? sigTemplate(d) : ""}<div class="pgrid" style="--cols:${Math.min(keys.length, 4)}">${keys.map(param).join("")}</div></fieldset>`).join("")}
     </div>
-  </section>
+  </section>` : ""}
   ${shapingSection()}
-  ${engineSection()}`;
+  ${awg ? engineSection() : ""}`;
+}
+/** «Протокол: AmneziaWG / WireGuard» вверху вкладки (Р1); у выключенного — пометка рядом с именем */
+function srvProtoPick() {
+  const ps = srvProtos();
+  if (ps.length < 2) return "";
+  return `<div class="field proto-pick"><span>${esc(t("srv.proto"))}</span><div class="seg" id="s-proto">${ps.map((p) =>
+    `<button type="button" data-proto="${p}" aria-pressed="${p === srvProto}">${esc(protoName(p))}${srvOn(p) ? "" : ` <span class="small">· ${esc(t("srv.st_off"))}</span>`}</button>`).join("")}</div></div>`;
+}
+/** Выключатель сервера протокола (Р3) и строки под ним: выключен — порт закрыт; выключены все — ни один клиент не подключится;
+    у AmneziaWG — правки выключенного ждут включения (часть 1г, pending) и контейнер, остановленный командой Docker (hand) */
+function srvSwitch() {
+  const on = srvOn(), all = srvAllOff(on), awg = srvProto === "awg";
+  return `<div class="field">
+    <label class="check"><input type="checkbox" data-field="${srvField(awg ? "awg_on" : "on")}" id="s-on" ${on ? "checked" : ""}><span>${esc(t("srv.on_of", { proto: protoName() }))}</span></label>
+    <span class="field-warn" id="w-off" ${!on && !all ? "" : "hidden"}>${esc(t("srv.off_line", { proto: protoName() }))}</span>
+    <span class="field-warn" id="w-alloff" ${all ? "" : "hidden"}>${esc(t("srv.all_off"))}</span>
+    ${awg && SRV.pending ? `<span class="field-warn" id="w-pending">${esc(t("srv.pending"))}</span>` : ""}
+    ${awg && SRV.hand ? `<span class="field-warn" id="w-hand">${esc(t("srv.hand_line"))}</span>` : ""}
+  </div>`;
+}
+/** Шапка сервера протокола: где работает, интерфейс, версия AmneziaWG, состояние, что попадает в конфиги как DNS (Р2) */
+function srvKv() {
+  const awg = srvProto === "awg", V = srvView();
+  const kind = V.kind;
+  const where = kind === "host" ? t("srv.kind_host_of", { proto: protoName() }) : kind === "container" ? t("srv.kind_container")
+    : kind === "demo" ? "demo" : "—";
+  const state = !srvOn() ? "off" : awg && SRV.hand ? "hand" : V.running ? "on" : "down";
+  const dns = V.dns_configs || [];
+  return `<div><span>${esc(t("srv.kind"))}</span><b>${esc(where)}</b></div>
+          <div><span>${esc(t("sy.iface"))}</span><b>${esc(V.iface || "—")}</b></div>
+          ${awg ? `<div><span>${esc(t("srv.version"))}</span><b>${esc(SRV.version ? "AWG " + SRV.version : "WireGuard")}</b></div>` : ""}
+          <div><span>${esc(t("srv.state"))}</span><b${state === "on" ? "" : ' class="warn-text"'}>${esc(t("srv.st_" + state))}</b></div>
+          ${dns.length ? `<div><span>${esc(t("srv.dns_configs"))}</span><b><bdi dir="ltr">${esc(dns.join(", "))}</bdi></b></div>` : ""}`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
 /** движок AmneziaWG: чем работают сервер и туннели к выходам, выбор для выходов, установка модуля ядра */
@@ -353,17 +412,17 @@ function engWatch() {
   };
   tick();
 }
-/** общее ограничение скорости клиентов (своё сохранение, без перезапуска интерфейса) */
+/** общее ограничение скорости клиентов протокола (Р4: своё у каждого; своё сохранение, без перезапуска интерфейса) */
 function shapingSection() {
-  const sh = S.settings.shaping || {};
+  const sh = srvView().shaping || {}, f = srvField("shaping");
   return `
   <section class="section">
-    <div class="section-head"><div><h2>${esc(t("sh.title"))}</h2><p class="muted small">${esc(t("sh.sub"))}</p></div></div>
+    <div class="section-head"><div><h2>${esc(t("sh.title_of", { proto: protoName() }))}</h2><p class="muted small">${esc(t("sh.sub"))}</p></div></div>
     <div class="panel panel-pad">
       ${shapingNotice()}
       <div class="row2">
-        <label class="field"><span>${esc(t("sh.down"))}</span><input type="text" id="sh-down" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.down || ""}"></label>
-        <label class="field"><span>${esc(t("sh.up"))}</span><input type="text" id="sh-up" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.up || ""}"></label>
+        <label class="field"><span>${esc(t("sh.down"))}</span><input type="text" id="sh-down" data-field="${f}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.down || ""}"></label>
+        <label class="field"><span>${esc(t("sh.up"))}</span><input type="text" id="sh-up" data-field="${f}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.up || ""}"></label>
       </div>
       <p class="small muted" style="margin-top:-6px">${esc(t("sh.hint"))}</p>
       <button class="btn primary" id="sh-save">${esc(t("btn.save"))}</button>
@@ -378,13 +437,14 @@ function sigTemplate(d) {
       <option value="" ${cur ? "" : "selected"} disabled>${esc(t("cps.custom"))}</option></select>
     <span class="hint">${esc(t("srv.cps_template_hint"))}</span></label>`;
 }
-/* подсказка под «Входящим адресом сервера» (выбор — inOptions в addrs.js) */
+/* подсказка под «Входящим адресом сервера» выбранного протокола (выбор — inOptions в addrs.js): слушает ли его порт IPv6 */
 function clientHostHint(val) {
-  const A = SRV.addrs || {}, v6 = A.v6 || [];
+  const A = SRV.addrs || {}, v6 = A.v6 || [], V = srvView();
   const host = val || SRV.public_host || "";
+  const listen = srvProto === "awg" ? A.v6_listen : V.v6_listen;
   const out = [esc(t("srv.in_host_hint"))];
   if (val && val.includes(":") && !v6.includes(val)) out.push(`<span class="warn-text">${esc(t("srv.client_host_gone"))}</span>`);
-  if (host.includes(":") && !A.v6_listen) out.push(`<span class="warn-text">${esc(t("srv.v6_not_listening", { port: SRV.port }))}</span>`);
+  if (host.includes(":") && !listen && V.port != null) out.push(`<span class="warn-text">${esc(t("srv.v6_not_listening", { port: V.port }))}</span>`);
   if (!v6.length) out.push(esc(t("srv.no_v6")));
   return out.join(" ");
 }
@@ -395,27 +455,40 @@ function needConfigs(id) {
 }
 let srvAddrAsk = null;   // что сервер сказал о переносе адресов (confirm: false): строки в полосе, «Сохранить» ещё раз — да
 let srvEdits = 0;        // правки полей «Сервера»: ответ сервера на вопрос, пока поля правили, не принимается (А7)
-/** что меняется в несохранённом: серверные параметры маскировки, порт, подсеть */
+// поля выбранного протокола, набранное в которых несохранённое (галочки — SRV_BOXES)
+const SRV_INPUTS = ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr"];
+const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on"];
+/** галочка протокола в форме: включена ли (нет её — как сохранено) */
+function srvBox(sel, saved) { const el = $(sel); return el ? el.checked : saved; }
+/** что меняется в несохранённом: серверные параметры маскировки (только AmneziaWG), порт, подсеть */
 function srvChanges() {
-  const changed = Object.keys(SRV.params).filter((k) => (srvDraft[k] || "") !== (SRV.params[k] || ""));
-  const pt = $("#s-port").value.trim(), addr = $("#s-addr");
-  const port = pt === "" || +pt === 0 ? SRV.port : +pt;
+  const V = srvView();
+  const changed = srvProto === "awg" ? Object.keys(SRV.params).filter((k) => (srvDraft[k] || "") !== (SRV.params[k] || "")) : [];
+  const pe = $("#s-port"), addr = $("#s-addr");
+  const pt = pe && !pe.disabled ? pe.value.trim() : "";
+  const port = pt === "" || +pt === 0 ? V.port : +pt;
   return { changed, port, serverSide: changed.some((k) => SRV.param_meta[k].side === "server"),
-    portMoved: port !== SRV.port, subnet: !SRV.subnet_locked && !!addr && addr.value.trim() !== SRV.address };
+    portMoved: port !== V.port, subnet: !V.subnet_locked && !!addr && !addr.disabled && addr.value.trim() !== V.address };
 }
 /** строки в полосе «Сохранить»: что будет при сохранении (раньше — окна браузера перед сохранением) */
 function srvBarWarn() {
-  const c = srvChanges(), out = [];
-  if (c.serverSide || c.portMoved || c.subnet) out.push(t(SRV.kind === "container" && c.serverSide ? "srv.confirm_restart_amnezia" : "srv.confirm_restart"));
+  const c = srvChanges(), out = [], awg = srvProto === "awg";
+  if (c.serverSide || c.portMoved || c.subnet) {
+    // выключенному — только на диск, применит включение (часть 1г); остановленному командой Docker — отказ у поля
+    if (!srvBox("#s-on", srvOn())) out.push(t("srv.off_saved", { proto: protoName() }));
+    else if (!awg) out.push(t("srv.confirm_restart_of", { proto: protoName() }));
+    else if (!SRV.hand) out.push(t(SRV.kind === "container" && c.serverSide ? "srv.confirm_restart_amnezia" : "srv.confirm_restart"));
+  }
   // клиенты из приложения AmneziaVPN: их ключ только на устройстве, новый конфиг с новым портом панель не выдаст
-  const appMade = c.portMoved ? S.clients.filter((x) => !x.has_config).length : 0;
+  const appMade = awg && c.portMoved ? S.clients.filter((x) => !x.has_config && (x.proto || "awg") === "awg").length : 0;
   if (appMade) out.push(t("srv.confirm_port_app", { n: appMade }));
   return out.concat(srvAddrAsk || []);
 }
 /** оранжевые строки у полей: порт, подсеть, входящий адрес, DNS в конфигах, «DNS на сервере» (при выключении), MTU,
-    PersistentKeepalive (Л7.01: оба пишутся в конфиг каждого клиента), серверные параметры */
+    PersistentKeepalive (Л7.01: оба пишутся в конфиг каждого клиента), серверные параметры; выключатель — выключен,
+    выключены все (Р3) */
 function srvFieldWarns() {
-  const c = srvChanges(), show = (id, on) => { const el = $("#" + id); if (el) el.hidden = !on; };
+  const c = srvChanges(), V = srvView(), show = (id, on) => { const el = $("#" + id); if (el) el.hidden = !on; };
   const orig = (sel) => { const el = $(sel); return el && el.dataset.orig !== undefined ? el.dataset.orig : null; };
   const list = (v) => (v || "").split(/[\s,]+/).filter(Boolean);
   const pdns = $("#s-pdns").checked, d0 = list(orig("#s-dns")), d1 = list($("#s-dns").value);
@@ -426,24 +499,30 @@ function srvFieldWarns() {
   show("w-addr", c.subnet);
   show("w-in", orig("#s-in") !== null && $("#s-in").value !== orig("#s-in"));
   show("w-dns", orig("#s-dns") !== null && dnsMoved);
-  show("w-pdns", !!SRV.panel_dns && !pdns);
+  show("w-pdns", !!V.panel_dns && !pdns);
   show("w-mtu", orig("#s-mtu") !== null && $("#s-mtu").value.trim() !== orig("#s-mtu").trim());
   show("w-ka", orig("#s-ka") !== null && $("#s-ka").value.trim() !== orig("#s-ka").trim());
   show("w-params", c.serverSide);
+  const on = srvBox("#s-on", srvOn()), all = srvAllOff(on);
+  show("w-off", !on && !all);
+  show("w-alloff", all);
 }
 function srvDirty() {
   if (!SRV || !srvDraft) return false;
   return Object.keys(SRV.params).some((k) => (srvDraft[k] || "") !== (SRV.params[k] || "")) || srvFieldsDirty();
 }
-/** набранное в полях адреса, порта, MTU, DNS (не параметры маскировки): перерисовка вкладки его стирает */
+/** набранное в полях адреса, порта, MTU, DNS и галочки (не параметры маскировки): перерисовка вкладки его стирает */
 function srvFieldsDirty() {
-  if (!SRV) return false;
-  const pdns = $("#s-pdns");
-  return (pdns && pdns.checked !== !!SRV.panel_dns) ||
-    ($("#s-dock") && $("#s-dock").checked !== !!SRV.docker_visible) ||
-    ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr"].some((sel) => {
+  if (!SRV || !SRV.exists) return false;
+  const V = srvView(), saved = { "#s-pdns": V.panel_dns, "#s-dock": V.docker_visible, "#s-c2c": V.client_to_client, "#s-on": srvOn() };
+  return SRV_BOXES.some((sel) => $(sel) && $(sel).checked !== !!saved[sel]) ||
+    SRV_INPUTS.some((sel) => {
       const el = $(sel); return el && el.dataset.orig !== undefined && el.value !== el.dataset.orig;
     });
+}
+/** ограничение скорости набрано и не сохранено (у него своя кнопка «Сохранить», полоса о нём не знает) */
+function shTyped() {
+  return ["#sh-down", "#sh-up"].some((sel) => { const el = $(sel); return el && el.dataset.orig !== undefined && el.value !== el.dataset.orig; });
 }
 /** кнопка, после которой вкладка «Сервер» перерисуется: несохранённое в полях — «Сначала сохраните» (глубокая проверка
     1.23.0: «Сгенерировать новые» и выбор движка молча стирали набранный адрес и DNS) */
@@ -452,6 +531,16 @@ function srvKeepTyped(all = true) {
   toast(t("srv.save_first"), true);
   flashBar($("#s-bar"));
   return true;
+}
+/** Другой протокол (Р1): несохранённое — полоса «Сохраните или отмените изменения», как при уходе с вкладки (решение
+    2026-11-27), и вкладка остаётся на прежнем; набранное ограничение скорости — «Сначала сохраните» */
+function srvPick(p) {
+  if (p === srvProto) return;
+  if (srvDirty()) { barLeave($("#s-bar")); return; }
+  if (shTyped()) { toast(t("srv.save_first"), true); return; }
+  srvProto = p;
+  srvAddrAsk = null;
+  render();
 }
 async function loadServer() {
   try { SRV = await api("GET", "server"); } catch (e) { SRV = { exists: false, error: e.message }; }
@@ -474,6 +563,7 @@ bind.server = () => {
   }
   if (!SRV || !SRV.exists) return;
   if ($("#engine")) bindEngine($("#engine"));
+  $$("[data-proto]").forEach((b) => b.onclick = () => srvPick(b.dataset.proto));
   // кнопки ниже перерисовывают вкладку: несохранённые правки выше пропали бы без слова
   const saveFirst = () => {
     if (!srvDirty()) return false;
@@ -481,13 +571,16 @@ bind.server = () => {
     flashBar($("#s-bar"));
     return true;
   };
+  ["#sh-down", "#sh-up"].forEach((sel) => { const el = $(sel); if (el) el.dataset.orig = el.value; });
   $("#sh-save").onclick = async () => {
     if (saveFirst()) return;
     const b = $("#sh-save"); b.disabled = true;
+    // своё у каждого протокола (Р4): у AmneziaWG — вверху тела, у других — в своём блоке (одна проверка, _section_patch)
+    const sh = { down: $("#sh-down").value.trim() || null, up: $("#sh-up").value.trim() || null };
     try {
-      await api("PUT", "settings", { shaping: { down: $("#sh-down").value.trim() || null, up: $("#sh-up").value.trim() || null } });
-      toast(t("toast.saved_applying")); await refresh();
-    } catch (e) { toast(e.message, true); }
+      await api("PUT", "server", srvProto === "awg" ? { shaping: sh } : { [srvProto]: { shaping: sh } });
+      toast(t("toast.saved_applying")); SRV = null; await refresh(); loadServer();
+    } catch (e) { toast(e.message, true); markField(e, $("#main")); }
     b.disabled = false;
   };
   const showBar = () => {
@@ -499,11 +592,11 @@ bind.server = () => {
     $("#s-bar-warn").innerHTML = srvBarWarn().map((x) => `<div>${esc(x)}</div>`).join("");
     srvFieldWarns();
   };
-  ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr"].forEach((sel) => {
+  SRV_INPUTS.forEach((sel) => {
     const el = $(sel); if (!el) return;
     el.dataset.orig = el.value; el.oninput = showBar; el.onchange = showBar;
   });
-  ["#s-pdns", "#s-dock"].forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });
+  SRV_BOXES.forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });
 
   const syncTpl = () => {
     const sel = $("#s-cps"); if (!sel) return;
@@ -524,17 +617,18 @@ bind.server = () => {
   const om = $("#s-out-main");
   if (om) om.onchange = () => { $("#s-out-sees").innerHTML = outMainSees(om.value); showBar(); };
   showBar();
-  $("#s-restart").onclick = async () => {
-    if (saveFirst() || !await ask(t("srv.restart_confirm"), { from: $("#s-restart") })) return;
-    const b = $("#s-restart");
-    b.disabled = true;
+  const rs = $("#s-restart");                     // только у работающего AmneziaWG (у WireGuard — его порт и подсеть)
+  if (rs) rs.onclick = async () => {
+    if (saveFirst() || !await ask(t("srv.restart_confirm"), { from: rs })) return;
+    rs.disabled = true;
     try { await api("POST", "server/restart", {}); toast(t("srv.restarting")); }
     catch (e) { toast(e.message, true); }
-    finally { b.disabled = false; refresh(); }
+    finally { rs.disabled = false; refresh(); }
   };
-  $("#s-gen").onclick = async () => {
+  const gen = $("#s-gen");
+  if (gen) gen.onclick = async () => {
     if (srvKeepTyped(false)) return;              // параметры маскировки в черновике сохранятся, поля — нет
-    if (!await ask(t("srv.generate_confirm"), { from: $("#s-gen") })) return;
+    if (!await ask(t("srv.generate_confirm"), { from: gen })) return;
     let r;
     try { r = await api("POST", "server/generate", {}); }
     catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); return; }
@@ -544,32 +638,37 @@ bind.server = () => {
   };
   $("#s-reset").onclick = () => { srvDraft = null; render(); };
   $("#s-save").onclick = async () => {
+    const P = srvProto, V = srvView(), awg = P === "awg", c = srvChanges();
     const changed = {};
-    for (const k of srvChanges().changed) changed[k] = srvDraft[k] || "";
+    for (const k of c.changed) changed[k] = srvDraft[k] || "";
     // пустое поле или 0 — порт не меняется; неверный порт — ошибка у поля сразу
-    const addr = $("#s-addr").value.trim(), port = srvChanges().port;
-    const portErr = !Number.isInteger(port) || port < 1 || port > 65535 ? t("srv.bad_port")
-      : port !== SRV.port && port === 53 ? t("srv.port_dns", { port }) : null;      // 53 — DNS на сервере
-    if (portErr) { toast(portErr, true); markField({ field: "port" }, $("#main")); return; }
+    const addr = $("#s-addr").value.trim(), port = c.port;
+    const portErr = port === V.port ? null : !Number.isInteger(port) || port < 1 || port > 65535 ? t("srv.bad_port")
+      : port === 53 ? t("srv.port_dns", { port }) : null;      // 53 — DNS на сервере
+    if (portErr) { toast(portErr, true); markField({ field: srvField("port") }, $("#main")); return; }
     // перезапуск сервера и клиенты из приложения AmneziaVPN — уже в полосе (srvBarWarn): «Сохранить» и есть «да».
     // Адреса (1.25.0): сначала сервер говорит, что переедет и где стоят убранные адреса (confirm: false) — это
     // встаёт в полосу, и второе «Сохранить» сохраняет
     // только изменённое здесь (Л4.06): сохранение из давно открытой вкладки слало все поля и молча возвращало то, что
-    // поменяли на другом устройстве (DNS на сервере, адреса, порт). Связанные поля — вместе
+    // поменяли на другом устройстве (DNS на сервере, адреса, порт). Связанные поля — вместе. Поля протокола (С10) — у
+    // AmneziaWG вверху тела, как были, у других — в своём блоке ({"wg": {…}}): одна проверка на все (_section_patch)
     const typed = (sel) => { const el = $(sel); return !!el && el.dataset.orig !== undefined && el.value !== el.dataset.orig; };
     const flip = (sel, was) => { const el = $(sel); return !!el && el.checked !== !!was; };
-    const body = { confirm: !!srvAddrAsk };
-    if (typed("#s-in") || typed("#s-extra")) Object.assign(body, { client_host: $("#s-in").value, extra_hosts: $("#s-extra").value });
-    if (typed("#s-out-main") || typed("#s-out")) Object.assign(body, { out_main: $("#s-out-main").value, out_hosts: $("#s-out").value });
+    const f = {};
+    if (typed("#s-in") || typed("#s-extra")) Object.assign(f, { client_host: $("#s-in").value, extra_hosts: $("#s-extra").value });
+    if (typed("#s-out-main") || typed("#s-out")) Object.assign(f, { out_main: $("#s-out-main").value, out_hosts: $("#s-out").value });
     // DNS в конфигах клиентов зависит от «DNS на сервере» (адрес сервера и первый из серверов DNS)
-    if (typed("#s-dns") || typed("#s-pdns-enc") || flip("#s-pdns", SRV.panel_dns))
-      Object.assign(body, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
-    if (flip("#s-dock", SRV.docker_visible)) body.docker_visible = $("#s-dock").checked;
-    if (typed("#s-mtu")) body.client_mtu = +$("#s-mtu").value;
-    if (typed("#s-ka")) body.client_keepalive = $("#s-ka").value.trim();
-    if (Object.keys(changed).length) body.params = changed;
-    if (port !== SRV.port) body.port = port;
-    if (!SRV.subnet_locked && typed("#s-addr")) body.address = addr;
+    if (typed("#s-dns") || typed("#s-pdns-enc") || flip("#s-pdns", V.panel_dns))
+      Object.assign(f, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
+    if (flip("#s-dock", V.docker_visible)) f.docker_visible = $("#s-dock").checked;
+    if (flip("#s-c2c", V.client_to_client)) f.client_to_client = $("#s-c2c").checked;
+    if (flip("#s-on", srvOn())) f[awg ? "awg_on" : "on"] = $("#s-on").checked;      // выключатель (Р3)
+    if (typed("#s-mtu")) f.client_mtu = +$("#s-mtu").value;
+    if (typed("#s-ka")) f.client_keepalive = $("#s-ka").value.trim();
+    if (Object.keys(changed).length) f.params = changed;
+    if (port !== V.port) f.port = port;
+    if (!V.subnet_locked && typed("#s-addr")) f.address = addr;
+    const body = awg ? { confirm: !!srvAddrAsk, ...f } : { confirm: !!srvAddrAsk, [P]: f };
     $("#s-save").disabled = true;
     const edits = srvEdits;
     try {
@@ -586,20 +685,21 @@ bind.server = () => {
       }
       toast(t(r.restarted ? "toast.server_restarted" : "toast.settings_saved"));
       reconnectToast(r);
+      if (r.pending) toast(t("srv.pending"));        // выключенному AmneziaWG: применится при включении (часть 1г)
       // новый порт или подсеть — тоже новые конфиги у всех клиентов (Endpoint, Address); MTU и PersistentKeepalive —
-      // в конфиге каждого клиента (Л7.01)
-      const moved = port !== SRV.port || (!SRV.subnet_locked && addr !== SRV.address) ||
-        "client_mtu" in body || "client_keepalive" in body;
-      if (r.server_side_changed || r.host_changed || r.dns_changed || moved) toast(t("toast.reimport"));
+      // в конфиге каждого клиента (Л7.01); у WireGuard сервер сам говорит, нужны ли (configs)
+      // (подсеть — только из открытого поля: у сервера, которого ещё нет, поле пустое и закрыто)
+      const moved = c.portMoved || c.subnet || "client_mtu" in f || "client_keepalive" in f;
+      if (r.server_side_changed || r.host_changed || r.dns_changed || r.configs || moved) toast(t("toast.reimport"));
       SRV = null; srvDraft = null; await refresh(); loadServer();
     } catch (e) { toast(e.message, true); markField(e, $("#main")); $("#s-save").disabled = false; }
   };
 };
 
-// состояние DNS панели под переключателем (вкладка «Сервер»)
+// состояние DNS на сервере выбранного протокола под переключателем (вкладка «Сервер»; у каждого протокола своя программа, Р2)
 function panelDnsStatus() {
-  const d = SRV.panel_dns_state;
-  if (!SRV.panel_dns || !d) return "";
+  const V = srvView(), d = V.panel_dns_state;
+  if (!V.panel_dns || !d) return "";
   if (d.state === "error") return `<div class="small warn-text">${esc(tm(d.error))}</div>`;
   const n = d.queries != null ? t("srv.panel_dns_stats", { q: d.queries, c: d.cached || 0 }) : "";
   const mode = t("srv.pdns_mode_" + (d.encrypt || "plain"));

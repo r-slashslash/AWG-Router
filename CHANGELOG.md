@@ -40,8 +40,8 @@ come later. Most important first.
   that already used the older single link reconnects its clients once). A changed port or a new image makes only this
   container again — AmneziaWG clients don't notice. When its interface is gone (the kernel stopped the server's process
   when memory ran out) the panel restarts that container, as it does with AmneziaWG. It can be switched off (its container
-  stops and no longer starts by itself, its port is closed; its keys and clients stay) and its port changed — for now
-  through the API (`PUT /api/server` with `"wg": {"on": …, "port": …}`; a port that is taken is refused at the field). A
+  stops and no longer starts by itself, its port is closed; its keys and clients stay) and its port changed on the
+  **Server** tab (a port that is taken is refused at the field). A
   backup carries this server too — its keys, port, subnet and clients — and **Restore from file** has a tick for it next
   to the AmneziaWG one; its port from the backup is used where it's free on this server (otherwise its port here stays,
   and its clients need new configs — the panel says so), and a backup whose subnet would overlap the other server's is
@@ -55,18 +55,30 @@ come later. Most important first.
   exits); when off, its service is stopped and disabled. A rollback and `awg-router uninstall` remove the service (its keys
   and clients stay), and so does a switch back to container mode with `awg-router reconfigure` — the panel makes its
   container from the same keys, so client configs keep working. The server is on from the start and costs about 2 MB of
-  memory. For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the settings and the
-  windows in the panel come with the next stages. Its DNS
-  is its own: its DNS servers, DNS on the server and its encryption (for now through the API, `PUT /api/server` with
-  `"wg": {"client_dns": …, "panel_dns": …}`) — each server with DNS on the server has its own copy of it (in container
+  memory. For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the client windows in
+  the panel come with the next stages. Its DNS
+  is its own: its DNS servers, DNS on the server and its encryption — each server with DNS on the server has its own copy of it (in container
   mode in the router, on a port of its own), and one server's DNS going down or being switched off doesn't touch the
   other's clients. A client config names its own server's address in the VPN. Only clients of a server with DNS on the
   server have their plain DNS caught and DoT (port 853) closed, and only for them does a domain rule's own DNS work —
   the rule window says which server's clients it doesn't work for. **Apply for …** turns DNS on the server on for both
   servers.
+- **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG or WireGuard — and below it
+  are all of that server's settings and nothing of the other's: its switch, where it runs and whether it is running, what
+  its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for WireGuard one
+  number, 25 by default), Docker visibility, whether its clients see each other, its DNS and its speed limit; AmneziaWG
+  also has its masking and its engine. Changing the protocol with something unsaved keeps you where you are and lights the
+  save bar, as leaving the tab does. **The AmneziaWG server can be switched off too** (**The AmneziaWG server is on**):
+  its container or service stops and no longer starts by itself, its port is closed, its clients and settings stay, and
+  WireGuard and the exits keep working; when every server is off, an orange line says no client can connect. A port,
+  subnet or masking changed while it is off is saved and applied when it is switched on — if the server doesn't come up
+  with them, the panel puts the previous ones back and says so. An AmneziaWG container stopped with a Docker command
+  while its switch is on no longer takes WireGuard and the exits down with it: the tab says to start it or switch
+  AmneziaWG off. A rollback to a release before 1.27.0 and `awg-router uninstall` switch AmneziaWG back on (the earlier
+  release has no switch) and drop changes waiting for it. Events about DNS on the server name the server whose clients
+  they concern.
 - **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their clients
-  together, download and upload separately (the field on the **Server** tab is AmneziaWG's; WireGuard's — for now
-  through the API, `PUT /api/server` with `"wg": {"shaping": {"down": …, "up": …}}`), and one server's limit never slows
+  together, download and upload separately (**Server** → the protocol → its client speed limit), and one server's limit never slows
   the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's clients too, and on a server on
   the host WireGuard's clients had no speed limits at all. A client's own limit and an exit's limit work as before — the
   strictest one wins. The update gives WireGuard a copy of AmneziaWG's limit, so the two together can now take up to
