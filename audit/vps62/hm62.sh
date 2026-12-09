@@ -364,6 +364,9 @@ hm62() {
     cut) hm_cut "$1" ;;
     view) bootpoll_stop; hmview "$1"; hostleft "$1"; state "$1"; engine_line "$1" ;;
     postcut) hm_postcut ;;
+    wgdns)   # «DNS на сервере» и у WireGuard (у каждого протокола свой; prep включает его только AmneziaWG)
+      res "wgdns: $(api PUT server '{"wg": {"panel_dns": true}, "confirm": true}' | head -c 200 | noip)"
+      sleep 15; dnswin dns-wg.log "$(( $(date +%s) - 6 ))" "$(date +%s)" | sed "s/^/RESULT $MODE wgdns: /" | tee -a "$L/results.txt" ;;
     *) echo "no step h:$step"; return 2 ;;
   esac
 }
