@@ -398,7 +398,7 @@ They found problems, traced them down to the line of code and suggested solution
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>why Docker Compose didn't install, in the installer's error <a href="https://github.com/r-slashslash/AWG-Router/issues/57">#57</a></sub></td>
-<td align="center" valign="top" width="33%"><a href="https://github.com/apavlychev"><img src="https://github.com/apavlychev.png?size=128" width="72" alt=""><br><b>apavlychev</b></a><br>💻<br><sub>the CPU cores and load on the bot's Status screen <a href="https://github.com/r-slashslash/AWG-Router/pull/72">#72</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/OhSirius"><img src="https://github.com/OhSirius.png?size=128" width="72" alt=""><br><b>OhSirius</b></a><br>💻<br><sub>the CPU cores and load on the bot's Status screen <a href="https://github.com/r-slashslash/AWG-Router/pull/72">#72</a></sub></td>
 </tr>
 </table>
 

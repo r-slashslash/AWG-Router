@@ -172,7 +172,7 @@ come later. Most important first.
   containers or directly on the host — for both servers at once, and no longer asks for the AmneziaWG port: both servers
   get random free ports, and at the end the installer prints the WireGuard one (and allows it in ufw when ufw is on).
   `AWGR_AWG_PORT` still sets the AmneziaWG port.
-- **The bot's Status screen shows the server's CPU** (#72, apavlychev). **Server → Status** in Telegram has two new
+- **The bot's Status screen shows the server's CPU** (#72, OhSirius). **Server → Status** in Telegram has two new
   rows after the server's uptime, before RAM: the number of CPU cores and the load average over 1, 5 and 15 minutes —
   the same numbers the web panel's status line keeps in its tooltip. Both rows have icons of their own, and the load's
   label names the minutes; right to left (Persian) the numbers read from the right edge, like the label. When the
