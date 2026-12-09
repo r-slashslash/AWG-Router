@@ -1,0 +1,143 @@
+# Временный стенд этапа 2.3, часть 6в (AWG Router 1.27.0): «хост → контейнер» переносит нынешний сервер AmneziaWG хоста в свой
+# контейнер (move_host, Н5 «В» части 6б; Н6, Н7) на настоящем Docker 20.10–29: цепочка «контейнер → хост → правки → контейнер →
+# снова хост», свой не поднялся, порт занят, выключенный, новый сервер, перенос контейнера приложения, обрыв на каждом шаге
+# (hm1…hm8 и модули; kill и mod) без перезагрузки и с ней. Какие задания идут — audit/m6/run.txt. Удалить с веткой
+# audit-tmp-236c; метки audit-m6-* в ghcr.io удаляет владелец.
+name: audit-236c
+on:
+  push:
+    branches: [audit-tmp-236c]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+      serverbad: ${{ steps.b.outputs.serverbad }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-m6-panel" .
+          docker build -q -t "$r:audit-m6-server" awg-server
+          # serverbad: сервер не поднимается (start.sh без awg-quick up) — перенос в свой контейнер не удаётся
+          rm -rf /tmp/sb && cp -r awg-server /tmp/sb
+          printf '#!/bin/bash\necho "stand 6c: a server that never comes up"\nexec tail -f /dev/null\n' >/tmp/sb/start.sh
+          chmod 755 /tmp/sb/start.sh
+          docker build -q -t "$r:audit-m6-serverbad" /tmp/sb
+          for t in panel server serverbad; do
+            docker push -q "$r:audit-m6-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-m6-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # контейнер → хост → правки на хосте → контейнер (сравнение файлов, удалённый и отключённый) → «перезагрузка» → снова хост
+          - {id: hmchain, chain: hmchain, mode: own}
+          - {id: hmchain-ufw, chain: hmchain, mode: own, ufw: 1}
+          - {id: hmchain-tty, chain: hmchain, mode: own, tty: 1}
+          - {id: hmchain-d20, chain: hmchain, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: hmchain-d24, chain: hmchain, mode: own, os: ubuntu-22.04, docker: "24.0"}
+          - {id: hmchain-d26, chain: hmchain, mode: own, os: ubuntu-22.04, docker: "26.1"}
+          - {id: hmchain-d27, chain: hmchain, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: hmchain-d29, chain: hmchain, mode: own, docker: "29"}
+          # свой не поднялся; порт занят другой программой (свой сокет UDP; слушатель TCP на том же номере)
+          - {id: hmbad, chain: hmbad, mode: own}
+          - {id: hmbad-d20, chain: hmbad, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: hmbusy-udp, chain: hmbusy, mode: own, var: udp}
+          - {id: hmbusy-tcp, chain: hmbusy, mode: own, var: tcp}
+          # выключенный с ожидающей правкой; Н6 — новый сервер; Н7 — перенос контейнера приложения рядом с сервером хоста
+          - {id: hmoff, chain: hmoff, mode: own, ufw: 1}
+          - {id: hmnew, chain: hmnew, mode: own}
+          - {id: hmnew-tty, chain: hmnew, mode: own, tty: 1}
+          - {id: hmapp, chain: hmapp, mode: host}
+          - {id: hmapp-tty, chain: hmapp, mode: host, tty: 1}
+          # обрыв на каждом шаге: kill (как пропало питание) — без перезагрузки 150 с и та же команда / «перезагрузка» и та же команда
+          - {id: hmcut-chk-same, chain: hmcut, mode: own, cut: "o:app.movehost+check", after: same}
+          - {id: hmcut-chk-reboot, chain: hmcut, mode: own, cut: "o:app.movehost+check", after: reboot}
+          - {id: hmcut-own-same, chain: hmcut, mode: own, cut: "o:app.movehost+own", after: same}
+          - {id: hmcut-own-reboot, chain: hmcut, mode: own, cut: "o:app.movehost+own", after: reboot}
+          - {id: hmcut-hm1-same, chain: hmcut, mode: own, cut: "hm1", after: same}
+          - {id: hmcut-hm1-reboot, chain: hmcut, mode: own, cut: "hm1", after: reboot}
+          - {id: hmcut-hm2-same, chain: hmcut, mode: own, cut: "hm2", after: same}
+          - {id: hmcut-hm2-reboot, chain: hmcut, mode: own, cut: "hm2", after: reboot}
+          - {id: hmcut-hm3-same, chain: hmcut, mode: own, cut: "hm3", after: same}
+          - {id: hmcut-hm3-reboot, chain: hmcut, mode: own, cut: "hm3", after: reboot}
+          - {id: hmcut-hm4-same, chain: hmcut, mode: own, cut: "hm4", after: same}
+          - {id: hmcut-hm4-reboot, chain: hmcut, mode: own, cut: "hm4", after: reboot}
+          - {id: hmcut-hm5-same, chain: hmcut, mode: own, cut: "hm5", after: same}
+          - {id: hmcut-hm5-reboot, chain: hmcut, mode: own, cut: "hm5", after: reboot}
+          - {id: hmcut-hm6-same, chain: hmcut, mode: own, cut: "hm6", after: same}
+          - {id: hmcut-hm6-reboot, chain: hmcut, mode: own, cut: "hm6", after: reboot}
+          - {id: hmcut-hm7-same, chain: hmcut, mode: own, cut: "hm7", after: same}
+          - {id: hmcut-hm7-reboot, chain: hmcut, mode: own, cut: "hm7", after: reboot}
+          - {id: hmcut-hm8-same, chain: hmcut, mode: own, cut: "hm8", after: same}
+          - {id: hmcut-hm8-reboot, chain: hmcut, mode: own, cut: "hm8", after: reboot}
+          - {id: hmcut-leave-same, chain: hmcut, mode: own, cut: "o:app.leave+--host", after: same}
+          - {id: hmcut-leave-reboot, chain: hmcut, mode: own, cut: "o:app.leave+--host", after: reboot}
+          # умер только модуль (установщик жив)
+          - {id: hmmod-chk, chain: hmcut, mode: own, cut: "o:app.movehost+check", cuthow: mod, after: same}
+          - {id: hmmod-own, chain: hmcut, mode: own, cut: "o:app.movehost+own", cuthow: mod, after: same}
+          - {id: hmmod-leave, chain: hmcut, mode: own, cut: "o:app.leave+--host", cuthow: mod, after: same}
+          # другая команда после обрыва: обновление, удаление («оставить сервер»)
+          - {id: hmcut-hm3-update, chain: hmcut, mode: own, cut: hm3, after: update}
+          - {id: hmcut-hm3-uninst, chain: hmcut, mode: own, cut: hm3, after: uninst}
+          - {id: hmcut-hm7-update, chain: hmcut, mode: own, cut: hm7, after: update}
+          - {id: hmcut-hm7-uninst, chain: hmcut, mode: own, cut: hm7, after: uninst}
+          - {id: hmcut-hm4-same-d20, chain: hmcut, mode: own, cut: hm4, after: same, os: ubuntu-22.04, docker: "20.10"}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} AFTER=${{ matrix.after }} TTY=${{ matrix.tty }} VAR=${{ matrix.var }} UFW=${{ matrix.ufw }} F2_LOGS=/root/m6 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} bash audit/m6/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          grep -E '^(macvlan|br_netfilter) ' /proc/modules || true
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: $ST chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST logs || true
+
