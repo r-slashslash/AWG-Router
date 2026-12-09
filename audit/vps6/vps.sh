@@ -178,7 +178,8 @@ window() { # $1 начало, $2 имя, $3 вид (new | move) — разбор
   local t1; t1=$(date +%s.%N)
   POLL_LOG="${POLL_LOG:-poll.log}" KLOG="${KLOG:-1}" python3 "$HERE/window.py" "$L" "$1" "$t1" "$MODE-$2" "$3" "${WMODE:-$(nmode)}" "$(awgport)" \
     | noip | tee -a "$L/results.txt"
-  dnswin dns.log "$1" "$t1" | sed "s/^/RESULT $MODE $2: AmneziaWG /" | tee -a "$L/results.txt"
+  # вид app: «DNS на сервере» выключен нарочно (AmneziaDNS отвечает сама) — ответы Яндекса там законны
+  [ "$MODE" = app ] || dnswin dns.log "$1" "$t1" | sed "s/^/RESULT $MODE $2: AmneziaWG /" | tee -a "$L/results.txt"
   [ -s "$P/wgc.conf" ] && dnswin dns-wg.log "$1" "$t1" | sed "s/^/RESULT $MODE $2: WireGuard /" | tee -a "$L/results.txt"
   true
 }
@@ -784,6 +785,9 @@ branch)  # архив кода ветки с IMAGES на образы ветки
   rm -rf "$P/br" && mkdir -p "$P/br/awg-router"
   tar -C "$SRC" --exclude=./audit --exclude=./.github --exclude=./e2e-src -cf - . | tar -C "$P/br/awg-router" -xf -
   printf 'PANEL_IMAGE=%s\nSERVER_IMAGE=%s\n' "$3" "$4" >"$P/br/awg-router/IMAGES"
+  # образы ветки — заранее и с повторами: из России ghcr.io изредка обрывает скачивание (часть 6а, a1: обновление пыталось
+  # собрать панель на месте и остановилось по месту на диске)
+  for im in "$3" "$4"; do for i in 1 2 3 4 5 6; do docker pull -q "$im" >/dev/null 2>&1 && break; sleep 20; done; done
   tar -C "$P/br" -czf "$P/branch.tgz" awg-router && rm -rf "$P/br"
   res "branch: archive $(du -k "$P/branch.tgz" | cut -f1) KB, version $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SRC/app/version.py")" ;;
 

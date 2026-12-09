@@ -375,6 +375,26 @@ jobs:
       - name: Workspace owner back
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  cl:
+    if: contains(github.event.head_commit.message, 'phase:cl')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 30
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Clean up (after a failed a1)
+        run: |
+          while [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; do sleep 5; done
+          sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh app clean
+          df -h / | tail -1; sudo docker system df
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   diag:
     if: contains(github.event.head_commit.message, 'phase:diag')
     runs-on: [self-hosted, russia]
