@@ -2037,6 +2037,20 @@ refresh_own_server() {
   fi
 }
 refresh_own_server
+# A move cut off between making our container and joining it to the AmneziaDNS network (move_app; the panel then starts the
+# made one by itself — system.recover_renamed): it joins here, at any run of the installer, live — no restart, the clients
+# don't notice (stage 2.3, part 5b stand: until then the moved clients' names didn't resolve)
+heal_dns_nets() {
+  [ "$AWG_MODE" = container ] && [ -n "$AMN" ] && our_container "$AMN" || return 0
+  local n have
+  have=" $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$AMN" 2>/dev/null) "
+  for n in $(dns_nets_of $(app_left)); do
+    case "$have" in *" $n "*) continue ;; esac
+    docker network connect "$n" "$AMN" >/dev/null 2>&1 && ok "Container $AMN joined network $n (the DNS of its clients)"
+  done
+  return 0
+}
+heal_dns_nets
 
 # Moves the container's server to the host with the same files: keys, port, obfuscation and clients stay,
 # so client configs keep working. The container is only stopped and renamed; any failure puts it back.

@@ -761,6 +761,30 @@ class MovedKeepsAmneziaDnsTest(Shell):
         self.assertNotIn("amnezia-dns-net", self.get_state()["amnezia-awg2"]["nets"], r.stdout + r.stderr)
 
 
+class HealDnsNetsTest(MovedKeepsAmneziaDnsTest):
+    """Стенд части 5б: перенос оборвали между созданием своего контейнера и его подключением к сети AmneziaDNS (после
+    перезагрузки панель запускает созданный сама) — любой следующий запуск установщика подключает его, без перезапуска."""
+
+    def heal(self, nets):
+        self.set_state({"amnezia-awg2": {"status": "running", "policy": "always", "mounts": ["/lib/modules", self.srv],
+                                         "nets": nets},
+                        "amnezia-awg2-app-20261209-023746": {"status": "exited", "policy": "no",
+                                                             "nets": ["bridge", "amnezia-dns-net"]},
+                        "amnezia-dns": {"status": "running", "nets": ["amnezia-dns-net"]}})
+        return self.run_sh(self.FUNCS + sh_fn("heal_dns_nets") + 'AWG_MODE=container; AMN=amnezia-awg2\nheal_dns_nets\n')
+
+    def test_joined_without_a_restart(self):
+        r, ls = self.heal(["bridge", "awgr-link"])
+        c = self.get_state()["amnezia-awg2"]
+        self.assertIn("amnezia-dns-net", c["nets"], ls)
+        self.assertEqual(c["status"], "running")
+        self.assertFalse([x for x in ls if x.startswith(("docker stop", "docker restart", "docker rm"))], ls)
+
+    def test_already_there_nothing(self):
+        r, ls = self.heal(["bridge", "awgr-link", "amnezia-dns-net"])
+        self.assertFalse([x for x in ls if "network connect" in x], ls)
+
+
 class MovePanelPolicyTest(MoveAppTest):
     """Стенд части 5б: перенос останавливает панель (она ведёт контейнер). Обрыв между остановкой контейнера приложения и
     запуском своего (пропало питание) оставлял панель остановленной и после перезагрузки («unless-stopped»): ни VPN, ни
