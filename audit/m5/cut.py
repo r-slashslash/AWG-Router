@@ -171,7 +171,7 @@ def cond():
                                                                     "did not come up in the panel's container")
         return log_has("The AmneziaWG server runs in the panel's container")
     if POINT.startswith("o:"):
-        mod = POINT[2:]
+        mod = POINT[2:].replace("+", " ")     # часть 5б: «o:app.movehost+check» — пробел в строке ST workflow нельзя
         flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))
         for c in dget(f"/containers/json?filters={flt}") or []:
             if mod in " ".join(c.get("Command", "").split()):

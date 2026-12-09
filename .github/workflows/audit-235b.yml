@@ -66,15 +66,15 @@ jobs:
           - {id: mvupd-d27, chain: mvupd, mode: app, os: ubuntu-22.04, docker: "27.5"}
           - {id: mvupd-d29, chain: mvupd, mode: app, docker: "29"}
           # обрыв переноса на каждом шаге (kill — как пропало питание; без перезагрузки 150 с, «перезагрузка», та же команда)
-          - {id: mvcut-check, chain: mvcut, mode: app, cut: "o:app.movehost check", noboot: 1}
-          - {id: mvcut-own, chain: mvcut, mode: app, cut: "o:app.movehost own", noboot: 1}
+          - {id: mvcut-check, chain: mvcut, mode: app, cut: "o:app.movehost+check", noboot: 1}
+          - {id: mvcut-own, chain: mvcut, mode: app, cut: "o:app.movehost+own", noboot: 1}
           - {id: mvcut-ma1, chain: mvcut, mode: app, cut: ma1, noboot: 1}
           - {id: mvcut-ma2, chain: mvcut, mode: app, cut: ma2, noboot: 1}
           - {id: mvcut-ma3, chain: mvcut, mode: app, cut: ma3, noboot: 1}
           - {id: mvcut-ma4, chain: mvcut, mode: app, cut: ma4, noboot: 1}
           - {id: mvcut-ma5, chain: mvcut, mode: app, cut: ma5, noboot: 1}
-          - {id: mvmod-check, chain: mvcut, mode: app, cut: "o:app.movehost check", cuthow: mod}
-          - {id: mvmod-own, chain: mvcut, mode: app, cut: "o:app.movehost own", cuthow: mod}
+          - {id: mvmod-check, chain: mvcut, mode: app, cut: "o:app.movehost+check", cuthow: mod}
+          - {id: mvmod-own, chain: mvcut, mode: app, cut: "o:app.movehost+own", cuthow: mod}
           - {id: mvcut26-ma2, chain: mvcut, mode: app, cut: ma2, noboot: 1, cutfrom: 26}
           - {id: mvcut26-ma3, chain: mvcut, mode: app, cut: ma3, noboot: 1, cutfrom: 26}
           - {id: mvcut-ma3-d20, chain: mvcut, mode: app, cut: ma3, noboot: 1, os: ubuntu-22.04, docker: "20.10"}
@@ -138,7 +138,7 @@ jobs:
         run: $ST chain ${{ matrix.chain }}
       - name: Logs
         if: always() && steps.g.outputs.run == '1'
-        run: $ST logs
+        run: $ST logs || true
 
   mut:
     # сетевые поломки DNS приложения перенесённому своему входу: container_e2e.py router (macvlan) должен покраснеть

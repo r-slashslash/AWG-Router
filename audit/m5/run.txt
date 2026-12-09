@@ -1,1 +1,4 @@
-all
+mvcut-check
+mvcut-own
+mvmod-check
+mvmod-own
