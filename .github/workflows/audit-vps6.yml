@@ -171,6 +171,9 @@ jobs:
       - name: Engines
         if: always()
         run: $V engine-is
+      - name: CPU of forwarding with and without the branches (container mode)
+        if: always()
+        run: $V speed2 container
       - name: To host mode
         if: always()
         run: $V scn hostmode move
@@ -186,6 +189,9 @@ jobs:
       - name: Speed of both protocols (host mode)
         if: always()
         run: $V speed host
+      - name: CPU of forwarding with and without the trees (host mode)
+        if: always()
+        run: $V speed2 host
       - name: The Server tab (host mode)
         if: always()
         run: $V cap host

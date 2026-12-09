@@ -1076,11 +1076,18 @@ scn6) scn6 "$3" ;;
 reclient) reclient "$3" ;;
 backup)  # $3 имя: копия панели этой версии (с серверами) → $P/backup-<имя>.json
   api GET backup >"$P/backup-$3.json"; chmod 600 "$P/backup-$3.json"
-  res "backup $3 ($(ver)): $(python3 -c 'import json, re, sys
-b = json.load(open(sys.argv[1])); s = b.get("server") or {}; w = b.get("server_wg") or {}
-m = re.search(r"ListenPort\s*=\s*(\d+)", s.get("conf", "")); j = re.search(r"^Jc\s*=\s*(\d+)", s.get("conf", ""), re.M)
+  res "backup $3 ($(ver)): $(python3 - "$P/backup-$3.json" <<'PY'
+import json, re, sys
+b = json.load(open(sys.argv[1]))
+s = b.get("server") or {}
+w = b.get("server_wg") or {}
+m = re.search(r"ListenPort\s*=\s*(\d+)", s.get("conf", ""))
+j = re.search(r"^Jc\s*=\s*(\d+)", s.get("conf", ""), re.M)
 st = b.get("state", {}).get("settings", {})
-print(f"server kind {s.get(\"kind\")} port {m[1] if m else None} Jc {j[1] if j else None}; server_wg {bool(w)}; awg_on {st.get(\"awg_on\")}; wg section {bool(st.get(\"wg\"))}")' "$P/backup-$3.json")" ;;
+print(f"server kind {s.get('kind')} port {m[1] if m else None} Jc {j[1] if j else None}; server_wg {bool(w)}; "
+      f"awg_on {st.get('awg_on')}; wg section {bool(st.get('wg'))}")
+PY
+)" ;;
 wgchg)  # вкладка «Сервер»: порт WireGuard занят (порт AmneziaWG; программа на хосте), новый порт кнопкой, новая подсеть
   r=$(api PUT server "{\"wg\": {\"port\": $(confport)}}"); capbody wg-port-awg "$r"; res "wgchg: AmneziaWG's port as WireGuard's: $(echo "$r" | head -c 200 | noip)"
   bp=$(freeport "$(confport)" "$(wgport)")
@@ -1111,5 +1118,21 @@ rbline)  # откат после переноса: строка с команд�
   dnsq "rollback after the move (before the command)"
   cmd=$(grep -oE 'docker network connect [^ ]+ [^ ]+' "$f" 2>/dev/null | head -1)
   if [ -n "$cmd" ]; then $cmd; sleep 3; dnsq "rollback + the command from the line"; else res "rbline: NO command line"; fi ;;
+speed2)  # $3 метка: процессор пересылки 8+8 Мбит/с без очередей и с веткой на протокол (200) — попеременно, по три раза
+  lab=$3; pause
+  for i in 1 2 3; do
+    for v in none branch; do
+      if [ "$v" = none ]; then a='{}'; w='{}'; else a='{"down": 200, "up": 200}'; w='{"down": 200, "up": 200}'; fi
+      api PUT server "{\"shaping\": $a}" >/dev/null; api PUT server "{\"wg\": {\"shaping\": $w}}" >/dev/null; sleep 20
+      c0=$(awk 'NR == 1 {print $2 + $3 + $4 + $5 + $6 + $7 + $8 + $9, $5 + $6}' /proc/stat)
+      ip netns exec ucli python3 "$P/speed.py" cli "$S2" 5201 20 8 "x" >/dev/null 2>&1 & pa=$!
+      ip netns exec uwg python3 "$P/speed.py" cli "$S2" 5201 20 8 "x" >/dev/null 2>&1 & pw=$!
+      wait "$pa" "$pw"
+      c1=$(awk 'NR == 1 {print $2 + $3 + $4 + $5 + $6 + $7 + $8 + $9, $5 + $6}' /proc/stat)
+      res "speed2 $lab round $i $v: the machine busy $(python3 -c "a, b = '$c0'.split(); c, d = '$c1'.split(); print(round(100 * (1 - (int(d) - int(b)) / max(1, int(c) - int(a))), 1))")%"
+    done
+  done
+  api PUT server '{"shaping": {}}' >/dev/null; api PUT server '{"wg": {"shaping": {}}}' >/dev/null
+  resume ;;
 *) echo "usage: $0 own|app pre|prep|wgprep|dnsprep|dnsload|speed|branch|bench|engine-is|ufwck|scn|scn6|cap|backup|wgchg|appdnsq|reboot|post|leaks|summary|clean"; exit 2 ;;
 esac
