@@ -89,13 +89,9 @@ def install(src: str, off: bool = False) -> str:
     system.install_host_runtime(t)
     t.write_file(t.conf_path, sc.render())
     t.write_file(t.clients_table_path, table, 0o644)
-    # правила «до панели» из контейнера (если они там были) — служба на хосте ставит их до подъёма сервера:
-    # иначе до первого прохода панели клиенты шли бы мимо выходов напрямую
-    hold = os.path.join(src, system.HOLD_NAME.format(iface=IFACE))
-    if os.path.isfile(hold):
-        with open(hold) as f:
-            t.write_file(os.path.join(config.HOST_AWG_DIR, os.path.basename(hold)), f.read(), 0o600)
     t.exists = True
+    # правила «до панели» — до запуска службы: она ставит их сама, пока таблицы панели нет (write_hold)
+    write_hold(t)
     if off:
         # выключен: служба стоит и при загрузке не встаёт; запись выключателя — о хосте (её читает и откат: С17 включает его)
         t.native(["systemctl", "disable", f"awg-quick@{IFACE}"], check=False, timeout=60)
@@ -112,6 +108,46 @@ def install(src: str, off: bool = False) -> str:
     port = int(sc.get("ListenPort"))
     system.open_firewall_udp(t, port)
     return f"port={port} clients={len(sc.peers)}"
+
+
+def write_hold(t: system.HostTarget) -> str:
+    """Правила «до панели» серверу на хосте — до его запуска: служба ставит их сама, пока таблицы панели нет
+    (system.UNIT_TEXT). Те же, что пишет панель режима хоста (Engine._save_hold): выходы — в блок до первого прохода,
+    «Напрямую» — как в правилах; IPv6 клиентов закрыт. Без них сервер после переноса «контейнер → хост» поднимался с NAT
+    хоста и без правил, и до первого прохода панели режима хоста (секунды) клиенты шли мимо выходов прямо в интернет (этап
+    2.3, часть 6в2, тестовый VPS: 9 с, ответы сайта за мёртвым выходом, имена — мимо «DNS на сервере»): с 1.27.0 в папке
+    своего контейнера такого файла нет — он у маршрутизатора (routernet.ROUTER_HOLD), у контейнера приложения его не было
+    никогда, а прежний файл своего контейнера (до 1.27.0) — правила другой цели и устаревшие, он не берётся.
+    Правила не собрались (списки, настройки) — закрытые до панели (closed_ruleset): клиенты ждут её, а не идут мимо выходов.
+    «Когда панель останавливают: Вернуть всё напрямую» — файлов нет: без панели всё напрямую, как у самой панели.
+    → "rules" | "closed" | "restore"."""
+    from .engine import Engine
+    from .engine.server import closed_ruleset, v6_ruleset
+    from .store import Store
+    path = os.path.join(config.HOST_AWG_DIR, system.HOLD_NAME.format(iface=IFACE))
+    path6 = os.path.join(config.HOST_AWG_DIR, system.HOLD6_NAME.format(iface=IFACE))
+    try:
+        store = Store()
+        st = store.snapshot()
+        if st["settings"].get("on_stop") == "restore":
+            for p in (path, path6):
+                try:
+                    os.unlink(t.host_path(p))
+                except FileNotFoundError:
+                    pass
+            return "restore"
+        eng = Engine(store)
+        eng.target = t
+        try:
+            eng.clients = eng.srv.list_clients(t)
+        except Exception:  # noqa: BLE001 — личные правила клиентов — по конфигу сервера, без имён (как app.leave)
+            eng.clients = eng.srv.list_clients(t, names=False)
+        text, how = eng.hold_ruleset(t, st), "rules"
+    except Exception:  # noqa: BLE001 — не собрались: закрыто до панели, а не «ничего» (первый проход панели их сменит)
+        text, how = closed_ruleset(IFACE), "closed"
+    t.write_file(path, text, 0o600)
+    t.write_file(path6, v6_ruleset(IFACE), 0o600)
+    return how
 
 
 KEY_FILES = ("wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key")
@@ -158,7 +194,7 @@ def to_own(src: str, out: str, off: bool = False) -> str:
 
 def undo() -> None:
     """Откат неудачного install: служба выключена, файлы отложены с суффиксом — сервер на хосте «не найден»,
-    и контейнер снова главный."""
+    и контейнер снова главный; правила «до панели» этого переноса — прочь (часть 6в2)."""
     t = host_target()
     t.native(["systemctl", "disable", "--now", f"awg-quick@{IFACE}"], check=False, timeout=60)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -166,6 +202,19 @@ def undo() -> None:
         hp = t.host_path(p)
         if os.path.exists(hp):
             os.replace(hp, f"{hp}.failed-{stamp}")
+    # правила «до панели» этого переноса (write_hold): файлы прочь, а таблицы, которые служба успела из них поставить, —
+    # только свои (отметка HOLD_MARK): контейнер снова главный, правила панели — у его маршрутизатора, не на хосте
+    for n in (system.HOLD_NAME, system.HOLD6_NAME):
+        try:
+            os.unlink(t.host_path(os.path.join(config.HOST_AWG_DIR, n.format(iface=IFACE))))
+        except FileNotFoundError:
+            pass
+    from . import nftgen
+    from .engine.server import V6_TABLE
+    r = t.native(["nft", "list", "table", "ip", config.NFT_TABLE], check=False, timeout=30)
+    if r.returncode == 0 and nftgen.HOLD_MARK in (r.stdout or ""):
+        t.native(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False, timeout=30)
+        t.native(["nft", "delete", "table", "ip6", V6_TABLE], check=False, timeout=30)
 
 
 def main(argv=None) -> int:
