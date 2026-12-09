@@ -463,7 +463,8 @@ class InstallerMoveTest(unittest.TestCase):
 
     def test_host_server_found_replace(self):
         self.host_server()
-        out, log = self.run_sh(self.mode_block(), answers="2,1", RECONF="1")
+        # 1.27.0, этап 2.3, часть 6б (Н5): второй — перенос этого сервера в свой контейнер, новый сервер — третий
+        out, log = self.run_sh(self.mode_block(), answers="3,1", RECONF="1")
         self.assertIn("Where should the new tunnels run?", out)
         self.assertIn("MODE=container MOVE= INSTALL=container", out)
         self.assertIn("systemctl disable --now awg-quick@awg0", log)
@@ -482,7 +483,7 @@ class InstallerMoveTest(unittest.TestCase):
 
     def test_host_server_replace_cancel_changes_nothing(self):
         self.host_server()
-        out, log = self.run_sh(self.mode_block(), answers="2,3", RECONF="1")
+        out, log = self.run_sh(self.mode_block(), answers="3,3", RECONF="1")
         self.assertNotIn("systemctl", log)
         self.assertEqual(self.removed(), [])
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "etc/amnezia/amneziawg/awg0.conf")))

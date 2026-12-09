@@ -1,16 +1,18 @@
 """Перенос сервера AmneziaWG из контейнера (раскладка AmneziaVPN) на хост — с теми же ключами, портом,
-параметрами маскировки и клиентами, поэтому конфиги клиентов продолжают работать.
+параметрами маскировки и клиентами, поэтому конфиги клиентов продолжают работать; и обратно — в свой контейнер панели.
 
 Запускает install.sh в контейнере панели (`docker compose run`: pid host, privileged, сеть хоста), а сам
 контейнер останавливает и переименовывает установщик — между `check` и `install`:
 
-    python3 -m app.movehost check DIR      # DIR — копия /opt/amnezia/awg контейнера (docker cp)
+    python3 -m app.movehost check DIR [own]  # DIR — копия папки сервера: /opt/amnezia/awg контейнера (docker cp) или
+                                             # папки сервера хоста (cp -a); own — в свой контейнер: сервер на хосте не мешает
     python3 -m app.movehost install DIR [--off]   # файлы на хост, awg-quick@awg0 включён и поднят (--off — выключен в панели)
     python3 -m app.movehost undo           # сервер на хосте не поднялся: выключить и убрать файлы
-    python3 -m app.movehost own DIR OUT    # в папку своего контейнера панели (OUT — awg-server/data; этап 2.3, часть 5а)
+    python3 -m app.movehost own DIR OUT [--off]   # в папку своего контейнера панели (OUT — awg-server/data): сервер контейнера
+                                                  # не панелью (этап 2.3, часть 5а) или сервер хоста (часть 6б, Н5)
 
 Хуки PostUp/PostDown из контейнера не переносятся (там NAT делает start.sh): на хосте — NAT панели
-(`awgserver.safe_hooks`), как у сервера, созданного панелью.
+(`awgserver.safe_hooks`), как у сервера, созданного панелью; в свой контейнер — ничего (NAT хоста там не нужен).
 """
 from __future__ import annotations
 
@@ -54,9 +56,14 @@ def host_target() -> system.HostTarget:
     return system.HostTarget(IFACE)
 
 
-def check(src: str) -> str:
+def check(src: str, own: bool = False) -> str:
+    """Копия папки сервера годится для переноса. На хост (own=False) — только туда, где своего сервера ещё нет. В свой
+    контейнер (own=True: перенос контейнера не панелью — часть 5а, сервер хоста — часть 6б) сервер на хосте не мешает: при
+    переносе сервера хоста он и есть источник, а рядом с контейнером приложения он останавливается (часть 5а). Раньше
+    перенос контейнера приложения с сервером на хосте здесь отказывал («already exists on the host»), и контейнер приложения
+    оставался как был, хотя человек выбрал перенос."""
     sc, _ = read_source(src)
-    if host_target().exists:
+    if not own and host_target().exists:
         raise MoveError(f"{config.HOST_AWG_DIR}/{IFACE}.conf already exists on the host")
     return f"port={sc.get('ListenPort')} clients={len(sc.peers)}"
 
@@ -110,14 +117,24 @@ def install(src: str, off: bool = False) -> str:
 KEY_FILES = ("wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key")
 
 
-def to_own(src: str, out: str) -> str:
-    """Сервер контейнера, поставленного не панелью, — в папку своего контейнера панели (этап 2.3, часть 5а; решение
-    владельца 2026-12-05 «вариант а»): тот же ключ, порт, маскировка, подсеть и клиенты, конфиги клиентов работают дальше.
-    Конфиг — awg0.conf (у старого контейнера бывает wg0.conf: имя интерфейса клиентам не видно), команды PostUp/PostDown —
-    прочь (NAT своего контейнера — его start.sh и страж; чужие команды от root не выполняем), clientsTable — имена, файлы
-    ключей — как были (общий PSK для новых клиентов). Файлы панели (awgr-*) не переносятся: свой контейнер получит свои.
-    Права — как у initserver. Папка out — пустая (старое установщик отложил)."""
+def to_own(src: str, out: str, off: bool = False) -> str:
+    """Сервер — в папку своего контейнера панели: контейнера, поставленного не панелью (этап 2.3, часть 5а; решение
+    владельца 2026-12-05 «вариант а»), или сервер хоста при переходе «хост → контейнер» (часть 6б, Н5; ответ владельца
+    2026-12-09 «В»). Тот же ключ, порт, маскировка, подсеть и клиенты (и отключённые — блоки `#awgr:disabled`), конфиги
+    клиентов работают дальше. Конфиг — awg0.conf (у старого контейнера бывает wg0.conf: имя интерфейса клиентам не видно),
+    команды PostUp/PostDown — прочь (NAT своего контейнера — его start.sh и страж; NAT хоста в контейнере не нужен, чужие
+    команды от root не выполняем), SaveConfig — прочь, clientsTable — имена, файлы ключей — как были (общий PSK для новых
+    клиентов; у сервера хоста их нет — новому клиенту свой). Файлы панели (awgr-*) не переносятся: свой контейнер получит свои.
+    Права — как у initserver. Папка out — пустая (старое установщик отложил).
+
+    off — AmneziaWG на хосте выключен в панели (запись system.AWG_OFF режима хоста): переезжает выключенным, а порт, подсеть
+    и маскировка, сменённые выключенному и ждавшие включения (часть 1г, «last»), — прочь, как при переносе выключенного на
+    хост (часть 5а): сервер переезжает с настройками, с которыми работал последним."""
     sc, table = read_source(src)
+    rec = system.awg_off_load() if off else {}
+    last = system.awg_off_last(rec) if rec.get("mode") == "host" else None
+    if last is not None and not sc.same_interface(last):
+        sc = sc.with_interface(last)
     awgserver.safe_hooks(sc, False)
     if sc.get("SaveConfig"):
         sc.iface = [(k, v) for k, v in sc.iface if k != "SaveConfig"]
@@ -156,16 +173,21 @@ def main(argv=None) -> int:
     try:
         if a[:1] == ["check"] and len(a) == 2:
             print(check(a[1]))
+        elif a[:1] == ["check"] and len(a) == 3 and a[2] == "own":
+            print(check(a[1], own=True))
         elif a[:1] == ["install"] and len(a) == 2:
             print(install(a[1]))
         elif a[:1] == ["install"] and len(a) == 3 and a[2] == "--off":
             print(install(a[1], off=True))
         elif a[:1] == ["own"] and len(a) == 3:
             print(to_own(a[1], a[2]))
+        elif a[:1] == ["own"] and len(a) == 4 and a[3] == "--off":
+            print(to_own(a[1], a[2], off=True))
         elif a == ["undo"]:
             undo()
         else:
-            print("usage: python3 -m app.movehost check DIR | install DIR [--off] | own DIR OUT | undo", file=sys.stderr)
+            print("usage: python3 -m app.movehost check DIR [own] | install DIR [--off] | own DIR OUT [--off] | undo",
+                  file=sys.stderr)
             return 2
     except (MoveError, system.SysError, OSError) as e:
         print(str(e), file=sys.stderr)

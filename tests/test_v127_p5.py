@@ -357,7 +357,7 @@ class LeaveStartTest(unittest.TestCase):
 
 
 class ReverseBlockTest(Shell):
-    BLK = block('if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ] && [ -f "$HOSTCONF" ]; then')
+    BLK = block("# After a move of the host's server into our container (move_host)")
 
     def run_blk(self, prev, **env):
         os.makedirs(os.path.join(self.tmp, "etc"), exist_ok=True)

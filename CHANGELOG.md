@@ -143,12 +143,21 @@ come later. Most important first.
   Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
   can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
   back, also on a server where that had already happened.
-- **Back from host mode to container mode, the AmneziaWG server on the host stops.** After `awg-router reconfigure` from
-  host mode to "this container", the server on the host kept running on the rules the panel of host mode had left — no
-  limits, no switch, and after a reboot clients with exits went straight out (since 1.26.0). Now it stops and no longer
-  starts at boot, the panel's rules and exit tunnels leave the host, and its keys and clients stay in its folder
-  (`awg-router reconfigure` → "The AmneziaWG server on the host" brings it back). When the WireGuard subnet kept from host
-  mode overlaps the container's AmneziaWG subnet, the installer says so and where to change one of them.
+- **Back from host mode to container mode, the AmneziaWG server comes along.** `awg-router reconfigure` in host mode
+  offers to move the server on the host into the panel's own container: the same keys, port, masking and clients (the
+  switched-off ones too), so client configs keep working. Before, the container came up with the files it had before the
+  switch to host mode — the port and the clients of that day, and a client removed since could connect again; a new
+  server chosen instead could come back the same way, though the question promised new keys. The service on the host stops
+  first and no longer starts at boot, its files are kept next to their folder (`/etc/amnezia/amneziawg.moved-<time>`), and
+  `awg-router reconfigure` → "Move this server to the host" takes the server back with today's clients. If the container
+  doesn't come up or the port is taken by another program, everything is put back and the server on the host starts
+  again; a move cut off in the middle (a power loss) is put right by the next run of the installer. A server switched off
+  in the panel moves switched off. When another AmneziaWG container is chosen instead, the server on the host stops and
+  no longer starts at boot — before, it kept running on the rules the panel of host mode had left, with no limits and no
+  switch, and after a reboot clients with exits went straight out (since 1.26.0) — and its keys and clients stay in its
+  folder (`awg-router reconfigure` → "The AmneziaWG server on the host" brings it back). Either way the panel's rules and
+  exit tunnels leave the host. When the WireGuard subnet kept from host mode overlaps the container's AmneziaWG subnet,
+  the installer says so and where to change one of them. Without a terminal: `AWGR_MODE=container`.
 - **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
   the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
   rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service

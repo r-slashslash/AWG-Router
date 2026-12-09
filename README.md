@@ -182,7 +182,7 @@ The rest is automatic: a password, the panel image, the certificate. The image i
 | `awg-router 2fa-off` | turn off the authenticator code (if you lost your phone) |
 | `awg-router restart` | restart the panel |
 | `awg-router logs` | show the panel log |
-| `awg-router reconfigure` | choose the mode and access method again; can also move the AmneziaWG server from its container to the host or into the panel's own container with the same keys, port and clients |
+| `awg-router reconfigure` | choose the mode and access method again; can also move the AmneziaWG server from its container to the host and back, or into the panel's own container, with the same keys, port and clients |
 | `awg-router install-kernel` | build and load the AmneziaWG kernel module (see [AmneziaWG engine](#amneziawg-engine)) |
 | `awg-router uninstall` | remove the panel and its routing rules; asks whether to keep the AmneziaWG server it installed (kept by default; its keys live in `/opt/awg-router/awg-server`, so don't delete the folder while it runs), then whether to remove the panel settings in `/opt/awg-router` too (kept by default, and a new install picks them up; not asked while the kept server's keys are there) |
 
