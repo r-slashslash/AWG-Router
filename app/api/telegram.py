@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
 import time
@@ -174,7 +175,7 @@ def _bot_status() -> dict:
 
 
 def _bot_host_info() -> dict:
-    """Экран бота «Сервер › Состояние»: версия AWG, адреса, время работы и память хоста."""
+    """Экран бота «Сервер › Состояние»: версия AWG, адреса, время работы, память, ядра и нагрузка CPU хоста."""
     awg, v4, v6 = "", None, []
     try:
         sv = engine.srv.server_view()
@@ -187,7 +188,8 @@ def _bot_host_info() -> dict:
     return {"awg": awg, "v4": v4 or engine.public_v4, "v4_state": engine.public_v4_state,
             "engine": {"server": engine.server_engine, "version": m.get("version") if m.get("loaded") else None},
             "v6": v6[0] if v6 else None, "dns": engine.dns_view(),
-            "uptime": hostnet.uptime(), "memory": hostnet.memory()}
+            "uptime": hostnet.uptime(), "memory": hostnet.memory(),
+            "cores": os.cpu_count(), "load": hostnet.loadavg()}
 
 
 def _bot_backup(c: dict) -> None:

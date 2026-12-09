@@ -3,6 +3,13 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
+## 1.27.0 — 2026-12-04
+
+- **The Telegram bot's Status screen shows the server's CPU.** Two new rows after RAM: the number of CPU cores and
+  the load average over 1, 5 and 15 minutes — the same numbers the web panel's status line keeps in its tooltip. The
+  picture (tgcard) grows by two rows; when a picture can't be drawn, the text version gets the same two lines. A
+  server that reports neither (a container without `/proc/loadavg`) shows a dash, as uptime and RAM do.
+
 ## 1.26.0 — 2026-12-04
 
 Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03), six additions of the
