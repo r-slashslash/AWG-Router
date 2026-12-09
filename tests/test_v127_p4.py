@@ -151,7 +151,7 @@ class DnsEventsNameTheProtocolTest(unittest.TestCase):
 
 
 class TextsTest(unittest.TestCase):
-    NEW = ("srv.proto", "srv.title_of", "srv.dns_title_of", "sh.title_of", "srv.on_of", "srv.off_line", "srv.all_off",
+    NEW = ("srv.proto", "srv.title_of", "srv.dns_title_of", "sh.title_of", "srv.on_of", "srv.all_off",
            "srv.pending", "srv.hand_line", "srv.state", "srv.st_on", "srv.st_off", "srv.st_hand", "srv.st_down",
            "srv.dns_configs", "srv.kind_host_of", "srv.c2c", "srv.c2c_hint", "srv.mtu_hint_wg", "srv.ka_hint_wg",
            "srv.bad_keepalive_one", "srv.no_server_fields", "srv.off_saved", "srv.confirm_restart_of", "ev.dns_died_of",
@@ -163,8 +163,10 @@ class TextsTest(unittest.TestCase):
             self.assertEqual(i18n.count(f'"{k}":'), 4, k)
         for k in ("srv.title", "srv.clients_title", "sh.title"):          # заменены текстами с протоколом
             self.assertNotIn(f'"{k}":', i18n, k)
+        # «Выключен: порт закрыт…» у одного выключенного — убрана (владелец 2026-12-09, часть 6б): ключа нет ни на одном языке
+        self.assertNotIn('"srv.off_line":', i18n)
         # у каждого — имя протокола: «Сервер WireGuard», «DNS для клиентов WireGuard» (Р1), «… клиентов WireGuard» (Р4)
-        for k in ("srv.title_of", "srv.dns_title_of", "sh.title_of", "srv.on_of", "srv.off_line", "srv.kind_host_of"):
+        for k in ("srv.title_of", "srv.dns_title_of", "sh.title_of", "srv.on_of", "srv.kind_host_of"):
             for v in re.findall(rf'"{re.escape(k)}": "([^"]+)"', i18n):
                 self.assertIn("{proto}", v, k)
 
@@ -254,8 +256,13 @@ class PageTest(unittest.TestCase):
         out = node_page("return srvProtoPick();", srv_view(protos=["awg", "wg", "socks"], socks={"on": False}))
         self.assertEqual(re.findall(r'data-proto="(\w+)"', out), ["awg", "wg", "socks"])
         self.assertIn('data-proto="awg" aria-pressed="true"', out)
-        self.assertIn("srv.st_off", out.split('data-proto="socks"')[1])           # выключенный помечен
-        self.assertNotIn("srv.st_off", out.split('data-proto="socks"')[0])
+        # у кнопки — только имя: выключен ли сервер, говорят его галочка и «Состояние» (владелец 2026-12-09, часть 6б)
+        self.assertIn('data-proto="socks" aria-pressed="false">SOCKS5</button>', out)
+        self.assertNotIn("srv.st_off", out)
+        self.assertNotIn("·", out)
+        off = node_page("return srvProtoPick();", srv_view(awg_on=False, wg={"on": False}))
+        self.assertIn('aria-pressed="true">AmneziaWG</button>', off)
+        self.assertIn('aria-pressed="false">WireGuard</button>', off)
 
     def test_view_and_field_names(self):
         out = node_page('return [srvView().port, srvField("port"), srvOn(), srvView("wg").port, srvField("port", "wg")];',
@@ -300,18 +307,35 @@ class PageTest(unittest.TestCase):
         self.assertIn("srv.no_server_fields", wg)
 
     def test_switch_lines(self):
-        # выключен — строка; выключены все — другая (Р3); правки выключенного и «остановлен командой Docker» — у AmneziaWG
+        # выключены все — строка (Р3); у одного выключенного строки нет (владелец 2026-12-09, часть 6б: «убрать», у всех
+        # протоколов); правки выключенного (остаётся) и «остановлен командой Docker» — у AmneziaWG
         on = node_page("return srvSwitch();", srv_view())
-        self.assertRegex(on, r'id="w-off" hidden')
         self.assertRegex(on, r'id="w-alloff" hidden')
         off = node_page("return srvSwitch();", srv_view(awg_on=False))
-        self.assertRegex(off, r'id="w-off" >')
         self.assertRegex(off, r'id="w-alloff" hidden')
+        self.assertNotIn("srv.off_line", off)
+        wgoff = node_page("return srvSwitch();", srv_view(wg={"on": False}), proto="wg")
+        self.assertRegex(wgoff, r'id="w-alloff" hidden')
+        self.assertNotIn("srv.off_line", wgoff)
+        self.assertEqual(re.findall(r'class="field-warn" id="(w-[a-z]+)"', off), ["w-alloff"])
         both = node_page("return srvSwitch();", srv_view(awg_on=False, wg={"on": False}))
-        self.assertRegex(both, r'id="w-off" hidden')
         self.assertRegex(both, r'id="w-alloff" >')
         x = node_page("return srvSwitch();", srv_view(awg_on=False, pending=True))
         self.assertIn('id="w-pending"', x)
+        self.assertIn("srv.pending", x)
+        x = node_page("return srvSwitch();", srv_view(hand=True, running=False))
+        self.assertIn('id="w-hand"', x)
+
+    def test_switch_lines_while_typing(self):
+        # галочку сняли, не сохранив: «выключены все» — только когда другой протокол выключен (сохранённым); строки
+        # «выключен» нет и тут (её элемента на странице нет, а строка показа не просит)
+        code = ('srvFieldWarns(); return [DOM["#w-alloff"].hidden, DOM["#w-off"] ? DOM["#w-off"].hidden : null];')
+        dom = {"#s-on": {"checked": False}, "#s-pdns": {"checked": False, "dataset": {}},
+               "#s-dns": {"value": "", "dataset": {}}, "#w-alloff": {"hidden": True}, "#w-off": {"hidden": True}}
+        self.assertEqual(node_page(code, srv_view(), dom=dom), [True, True])
+        self.assertEqual(node_page(code, srv_view(wg={"on": False}), dom=dom), [False, True])
+        dom["#s-on"]["checked"] = True
+        self.assertEqual(node_page(code, srv_view(wg={"on": False}), dom=dom), [True, True])
         x = node_page("return srvSwitch();", srv_view(hand=True, running=False))
         self.assertIn('id="w-hand"', x)
         x = node_page("return srvSwitch();", srv_view(hand=True, pending=True), proto="wg")
@@ -423,8 +447,9 @@ class SourceTest(unittest.TestCase):
 
     def test_lines_are_field_warn(self):
         js = read("app", "static", "js", "server.js")
-        for wid in ("w-off", "w-alloff", "w-pending", "w-hand"):
+        for wid in ("w-alloff", "w-pending", "w-hand"):
             self.assertRegex(js, r'class="field-warn" id="' + wid + '"', wid)
+        self.assertNotIn("w-off", js)                                       # убрана (владелец 2026-12-09)
 
 
 if __name__ == "__main__":

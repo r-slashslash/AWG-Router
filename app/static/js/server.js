@@ -176,20 +176,22 @@ function viewServer() {
   ${shapingSection()}
   ${awg ? engineSection() : ""}`;
 }
-/** «Протокол: AmneziaWG / WireGuard» вверху вкладки (Р1); у выключенного — пометка рядом с именем */
+/** «Протокол: AmneziaWG / WireGuard» вверху вкладки (Р1): только имена — выключен ли сервер, говорят его галочка и
+    «Состояние» под кнопками (владелец 2026-12-09: пометку «· выключен» у кнопки убрать) */
 function srvProtoPick() {
   const ps = srvProtos();
   if (ps.length < 2) return "";
   return `<div class="field proto-pick"><span>${esc(t("srv.proto"))}</span><div class="seg" id="s-proto">${ps.map((p) =>
-    `<button type="button" data-proto="${p}" aria-pressed="${p === srvProto}">${esc(protoName(p))}${srvOn(p) ? "" : ` <span class="small">· ${esc(t("srv.st_off"))}</span>`}</button>`).join("")}</div></div>`;
+    `<button type="button" data-proto="${p}" aria-pressed="${p === srvProto}">${esc(protoName(p))}</button>`).join("")}</div></div>`;
 }
-/** Выключатель сервера протокола (Р3) и строки под ним: выключен — порт закрыт; выключены все — ни один клиент не подключится;
-    у AmneziaWG — правки выключенного ждут включения (часть 1г, pending) и контейнер, остановленный командой Docker (hand) */
+/** Выключатель сервера протокола (Р3) и строки под ним: выключены все — ни один клиент не подключится; у AmneziaWG — правки
+    выключенного ждут включения (часть 1г, pending) и контейнер, остановленный командой Docker (hand). Строки «Выключен: порт
+    закрыт…» у одного выключенного нет (владелец 2026-12-09: «убрать» — у всех протоколов; выключен — видно по галочке и
+    «Состоянию») */
 function srvSwitch() {
   const on = srvOn(), all = srvAllOff(on), awg = srvProto === "awg";
   return `<div class="field">
     <label class="check"><input type="checkbox" data-field="${srvField(awg ? "awg_on" : "on")}" id="s-on" ${on ? "checked" : ""}><span>${esc(t("srv.on_of", { proto: protoName() }))}</span></label>
-    <span class="field-warn" id="w-off" ${!on && !all ? "" : "hidden"}>${esc(t("srv.off_line", { proto: protoName() }))}</span>
     <span class="field-warn" id="w-alloff" ${all ? "" : "hidden"}>${esc(t("srv.all_off"))}</span>
     ${awg && SRV.pending ? `<span class="field-warn" id="w-pending">${esc(t("srv.pending"))}</span>` : ""}
     ${awg && SRV.hand ? `<span class="field-warn" id="w-hand">${esc(t("srv.hand_line"))}</span>` : ""}
@@ -485,8 +487,8 @@ function srvBarWarn() {
   return out.concat(srvAddrAsk || []);
 }
 /** оранжевые строки у полей: порт, подсеть, входящий адрес, DNS в конфигах, «DNS на сервере» (при выключении), MTU,
-    PersistentKeepalive (Л7.01: оба пишутся в конфиг каждого клиента), серверные параметры; выключатель — выключен,
-    выключены все (Р3) */
+    PersistentKeepalive (Л7.01: оба пишутся в конфиг каждого клиента), серверные параметры; выключатель — выключены все
+    (Р3; строки «выключен» у одного нет — владелец 2026-12-09) */
 function srvFieldWarns() {
   const c = srvChanges(), V = srvView(), show = (id, on) => { const el = $("#" + id); if (el) el.hidden = !on; };
   const orig = (sel) => { const el = $(sel); return el && el.dataset.orig !== undefined ? el.dataset.orig : null; };
@@ -503,9 +505,7 @@ function srvFieldWarns() {
   show("w-mtu", orig("#s-mtu") !== null && $("#s-mtu").value.trim() !== orig("#s-mtu").trim());
   show("w-ka", orig("#s-ka") !== null && $("#s-ka").value.trim() !== orig("#s-ka").trim());
   show("w-params", c.serverSide);
-  const on = srvBox("#s-on", srvOn()), all = srvAllOff(on);
-  show("w-off", !on && !all);
-  show("w-alloff", all);
+  show("w-alloff", srvAllOff(srvBox("#s-on", srvOn())));
 }
 function srvDirty() {
   if (!SRV || !srvDraft) return false;
