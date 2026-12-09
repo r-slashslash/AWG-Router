@@ -1,4 +1,13 @@
-mvcut-check
+mvupd
+mvupd-d20
+mvupd-d29
+mvcut-ma1
+mvcut-ma2
+mvcut-ma3
 mvcut-own
-mvmod-check
-mvmod-own
+mvcut26-ma2
+mvcut26-ma3
+mvcut-ma3-d20
+mvbad
+tocont2-app
+tocont2-hl

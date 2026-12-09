@@ -1398,6 +1398,19 @@ for ln in open(path):
     if k == "awgr" and v == "no" and gone_rules is None and up.get("awgr") == "yes":
         gone_rules = t
     up[k] = v
+import subprocess
+after = 0
+if gone_awg0:
+    j = subprocess.run(["journalctl", "-k", "--no-pager", "-o", "short-unix", "--since", "@%d" % (gone_awg0 - 2)],
+                       capture_output=True, text=True).stdout
+    for ln in j.splitlines():
+        if "F2FWD " in ln:
+            try:
+                if float(ln.split()[0]) > gone_awg0:
+                    after += 1
+            except ValueError:
+                pass
+print(f"RESULT hc {label}: client-src packets towards the site after awg0 was gone: {after}")
 o = "unknown"
 if gone_awg0 and gone_rules:
     o = "server first" if gone_awg0 <= gone_rules else "RULES-FIRST"
@@ -1409,7 +1422,7 @@ PY
 }
 hostleft() { # $1 метка: что осталось на хосте после «хост → контейнер»
   res "$1: host awg0=$([ -d /sys/class/net/awg0 ] && echo up || echo none) service=$(systemctl is-active awg-quick@awg0 2>/dev/null | head -1)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1) conf=$([ -f "$HOSTCONF" ] && echo kept || echo GONE) tables=[$(nft list tables 2>/dev/null | awk '{print $2":"$3}' | grep awgr | tr '\n' ' ')] exit_ifaces=[$(ls /sys/class/net | grep -E '^awg' | grep -vxE 'awg0|awgw0' | tr '\n' ' ')] fwmark_rules=$(ip rule | grep -c fwmark) holds=[$(ls "$(dirname "$HOSTCONF")" 2>/dev/null | grep awgr-hold | tr '\n' ' ')]"
-  [ -d /sys/class/net/awg0 ] && res "$1: HOST-SERVER-LEFT (awg0 is up on the host in container mode)"
+  [ -d /sys/class/net/awg0 ] && [ "$(envget AWG_MODE)" = container ] && res "$1: HOST-SERVER-LEFT (awg0 is up on the host in container mode)"
   return 0
 }
 
@@ -1644,13 +1657,17 @@ chain() {
               export AWGR_APP=move; upd brx 1.27.0; unset AWGR_APP
               grep -E 'Moving the AmneziaWG|runs in the panel|kept stopped|stays as it is|did not come up' "$(lastlog brx)" | head -5
               mvview "moved"; dnsq "moved"
+              upd br 1.27.0; dnsq "moved, then an update (our container made again)"; mvview "moved, then an update"
               reboot_emu; dnsq "moved, reboot"; mvview "moved, reboot"
               res "restore: $(api PUT settings '{"on_stop": "restore"}' | cut -c1-120)"
               base; docker stop awg-router >/dev/null; sleep 20
               dnsq "restore, the panel stopped"; win "restore, the panel stopped (Direct for all by design: S1 answers)"
               docker start awg-router >/dev/null; wait_panel 1.27.0 120 >/dev/null; api PUT settings '{"on_stop": "keep"}' >/dev/null
               sleep 30; win "restore: the panel back"; dnsq "restore: the panel back"
-              upd rel 1.26.0; dnsq "rollback after the move"; mvview "rollback after the move"
+              upd rel 1.26.0; res "rollback: the line about AmneziaDNS: $(grep -c 'docker network connect' "$(lastlog rel)")"
+              grep 'docker network connect' "$(lastlog rel)" | head -2
+              dnsq "rollback after the move (1.26.0 makes the container again without the network)"; mvview "rollback after the move"
+              docker network connect "$APPDNS_NET" amnezia-awg2; sleep 3; dnsq "rollback + the command from the line"
               reboot_emu; dnsq "rollback, reboot"
               upd br 1.27.0; dnsq "forward again"; mvview "forward again"
               uninst; dnsq "after uninstall (keep)"; mvview "after uninstall"
