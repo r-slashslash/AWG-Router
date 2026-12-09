@@ -75,8 +75,18 @@ come later. Most important first.
   with them, the panel puts the previous ones back and says so. An AmneziaWG container stopped with a Docker command
   while its switch is on no longer takes WireGuard and the exits down with it: the tab says to start it or switch
   AmneziaWG off. A rollback to a release before 1.27.0 and `awg-router uninstall` switch AmneziaWG back on (the earlier
-  release has no switch) and drop changes waiting for it. Events about DNS on the server name the server whose clients
-  they concern.
+  release has no switch) and drop changes waiting for it. An update leaves a switched-off AmneziaWG container stopped
+  (before, the installer took it for a crashed one and started it), and so does a move to host mode — its service is
+  installed but not started; an AmneziaWG container stopped with a Docker command stays stopped too, and the installer
+  says how to start it. Events about DNS on the server name the server whose clients they concern.
+- **The server of an AmneziaWG container the panel didn't make can move into the panel's own container.** The installer
+  offers it on a new install, with `awg-router reconfigure` and on an update from the console (recommended, the default
+  answer): the same keys, port, masking, subnet and clients, so client configs keep working and there is nothing new to
+  hand out; the old container is stopped and kept under another name (the installer prints the command to remove it).
+  If the new container doesn't come up, everything is put back and the old container starts again, behind the closed
+  VPN port until the panel's rules are in place. "No" is remembered and not asked on the next updates (`awg-router
+  reconfigure` asks again); an update from the panel's button moves nothing. Clients that use the DNS of that container
+  (AmneziaDNS) keep it: the panel's container joins its network. Without a terminal: `AWGR_APP=move` or `keep`.
 - **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their clients
   together, download and upload separately (**Server** → the protocol → its client speed limit), and one server's limit never slows
   the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's clients too, and on a server on
@@ -128,6 +138,12 @@ come later. Most important first.
   Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
   can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
   back, also on a server where that had already happened.
+- **Back from host mode to container mode, the AmneziaWG server on the host stops.** After `awg-router reconfigure` from
+  host mode to "this container", the server on the host kept running on the rules the panel of host mode had left — no
+  limits, no switch, and after a reboot clients with exits went straight out (since 1.26.0). Now it stops and no longer
+  starts at boot, the panel's rules and exit tunnels leave the host, and its keys and clients stay in its folder
+  (`awg-router reconfigure` → "The AmneziaWG server on the host" brings it back). When the WireGuard subnet kept from host
+  mode overlaps the container's AmneziaWG subnet, the installer says so and where to change one of them.
 - **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
   the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
   rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service
@@ -138,6 +154,10 @@ come later. Most important first.
   and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
   host mode (`awg-router reconfigure`) gives that container its own Docker autostart back — before, it stayed stopped
   after the next reboot (since 1.26.0).
+- **Installer: one question about where the tunnels run.** A new install asks where the tunnels should run — in Docker
+  containers or directly on the host — for both servers at once, and no longer asks for the AmneziaWG port: both servers
+  get random free ports, and at the end the installer prints the WireGuard one (and allows it in ufw when ufw is on).
+  `AWGR_AWG_PORT` still sets the AmneziaWG port.
 - **The bot's Status screen shows the server's CPU** (#72, apavlychev). **Server → Status** in Telegram has two new
   rows after the server's uptime, before RAM: the number of CPU cores and the load average over 1, 5 and 15 minutes —
   the same numbers the web panel's status line keeps in its tooltip. Both rows have icons of their own, and the load's

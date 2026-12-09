@@ -246,7 +246,8 @@ class InstallerMoveTest(unittest.TestCase):
 
     def test_choose_move(self):
         self.container("amnezia-awg2")
-        out, _ = self.run_sh(self.mode_block(), answers="2", RECONF="1")
+        # 1.27.0, этап 2.3, часть 5а: у контейнера не панелью первым — перенос в свой контейнер панели, на хост — третий
+        out, _ = self.run_sh(self.mode_block(), answers="3", RECONF="1")
         self.assertIn("Move this server to the host", out)
         self.assertIn("MODE=host MOVE=amnezia-awg2 INSTALL=", out)
 
@@ -257,7 +258,7 @@ class InstallerMoveTest(unittest.TestCase):
 
     def test_new_host_server_still_possible(self):
         self.container("amnezia-awg2")
-        out, _ = self.run_sh(self.mode_block(), answers="3", RECONF="1")
+        out, _ = self.run_sh(self.mode_block(), answers="4", RECONF="1")
         self.assertIn("MODE=host MOVE= INSTALL=host", out)
 
     def test_empty_container_is_set_aside(self):
@@ -463,11 +464,15 @@ class InstallerMoveTest(unittest.TestCase):
     def test_host_server_found_replace(self):
         self.host_server()
         out, log = self.run_sh(self.mode_block(), answers="2,1", RECONF="1")
-        self.assertIn("Where should the new AmneziaWG server go?", out)
+        self.assertIn("Where should the new tunnels run?", out)
         self.assertIn("MODE=container MOVE= INSTALL=container", out)
         self.assertIn("systemctl disable --now awg-quick@awg0", log)
         self.assertEqual(len(self.removed()), 1)
-        self.assertLess(out.index("is stopped; its config is kept"), out.index("UDP port for AmneziaWG"))   # порт свободен
+        # порт свободен: старый сервер остановлен раньше выбора порта (с 1.27.0 порт не спрашивается — случайный свободный)
+        with open(os.path.join(ROOT, "install.sh")) as f:
+            sh = f.read()
+        fn = sh[sh.index("ask_install() {"):]
+        self.assertLess(fn.index("retire_host_server; REPLACE_HOST=0"), fn.index("    ask_port\n"))
 
     def test_update_does_not_ask(self):
         self.host_server()                                       # .env уже говорит AWG_MODE=host

@@ -5,8 +5,9 @@
 контейнер останавливает и переименовывает установщик — между `check` и `install`:
 
     python3 -m app.movehost check DIR      # DIR — копия /opt/amnezia/awg контейнера (docker cp)
-    python3 -m app.movehost install DIR    # файлы на хост, awg-quick@awg0 включён и поднят
+    python3 -m app.movehost install DIR [--off]   # файлы на хост, awg-quick@awg0 включён и поднят (--off — выключен в панели)
     python3 -m app.movehost undo           # сервер на хосте не поднялся: выключить и убрать файлы
+    python3 -m app.movehost own DIR OUT    # в папку своего контейнера панели (OUT — awg-server/data; этап 2.3, часть 5а)
 
 Хуки PostUp/PostDown из контейнера не переносятся (там NAT делает start.sh): на хосте — NAT панели
 (`awgserver.safe_hooks`), как у сервера, созданного панелью.
@@ -60,12 +61,23 @@ def check(src: str) -> str:
     return f"port={sc.get('ListenPort')} clients={len(sc.peers)}"
 
 
-def install(src: str) -> str:
-    """Файлы на хост и запуск. Контейнер к этому моменту уже остановлен (порт свободен)."""
+def install(src: str, off: bool = False) -> str:
+    """Файлы на хост и запуск. Контейнер к этому моменту уже остановлен (порт свободен).
+
+    off — AmneziaWG выключен в панели (этап 2.3, часть 5а; запись system.AWG_OFF о контейнере): на хосте он тоже выключен —
+    выключатель действует в обоих режимах. Служба ставится, но не включается и не запускается (иначе его клиенты до первого
+    прохода панели шли бы через правила «до панели» — «Напрямую» при выключенном сервере), запись — «режим хоста». Порт,
+    подсеть и маскировка, сменённые выключенному (часть 1г, «last»), — прочь: «последний рабочий» конфиг контейнера без NAT
+    хоста; включение на хосте с возвратом к нему оставило бы сервер без NAT. Сервер переезжает с настройками, с которыми
+    работал последним."""
     sc, table = read_source(src)
     t = host_target()
     if t.exists:
         raise MoveError(f"{config.HOST_AWG_DIR}/{IFACE}.conf already exists on the host")
+    rec = system.awg_off_load() if off else {}
+    last = system.awg_off_last(rec) if rec.get("mode") == "container" else None
+    if last is not None and not sc.same_interface(last):
+        sc = sc.with_interface(last)
     awgserver.safe_hooks(sc, True)           # NAT панели вместо iptables из start.sh контейнера
     system.install_host_runtime(t)
     t.write_file(t.conf_path, sc.render())
@@ -77,6 +89,11 @@ def install(src: str) -> str:
         with open(hold) as f:
             t.write_file(os.path.join(config.HOST_AWG_DIR, os.path.basename(hold)), f.read(), 0o600)
     t.exists = True
+    if off:
+        # выключен: служба стоит и при загрузке не встаёт; запись выключателя — о хосте (её читает и откат: С17 включает его)
+        t.native(["systemctl", "disable", f"awg-quick@{IFACE}"], check=False, timeout=60)
+        system.awg_off_save({"mode": "host", "unit": f"awg-quick@{IFACE}", "at": time.time()})
+        return f"port={sc.get('ListenPort')} clients={len(sc.peers)} off"
     t.native(["systemctl", "enable", "--now", f"awg-quick@{IFACE}"], timeout=60)
     for _ in range(UP_WAIT):
         if t.is_up():
@@ -88,6 +105,38 @@ def install(src: str) -> str:
     port = int(sc.get("ListenPort"))
     system.open_firewall_udp(t, port)
     return f"port={port} clients={len(sc.peers)}"
+
+
+KEY_FILES = ("wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key")
+
+
+def to_own(src: str, out: str) -> str:
+    """Сервер контейнера, поставленного не панелью, — в папку своего контейнера панели (этап 2.3, часть 5а; решение
+    владельца 2026-12-05 «вариант а»): тот же ключ, порт, маскировка, подсеть и клиенты, конфиги клиентов работают дальше.
+    Конфиг — awg0.conf (у старого контейнера бывает wg0.conf: имя интерфейса клиентам не видно), команды PostUp/PostDown —
+    прочь (NAT своего контейнера — его start.sh и страж; чужие команды от root не выполняем), clientsTable — имена, файлы
+    ключей — как были (общий PSK для новых клиентов). Файлы панели (awgr-*) не переносятся: свой контейнер получит свои.
+    Права — как у initserver. Папка out — пустая (старое установщик отложил)."""
+    sc, table = read_source(src)
+    awgserver.safe_hooks(sc, False)
+    if sc.get("SaveConfig"):
+        sc.iface = [(k, v) for k, v in sc.iface if k != "SaveConfig"]
+    files = [("awg0.conf", sc.render(), 0o600), ("clientsTable", table, 0o644)]
+    for name in KEY_FILES:
+        p = os.path.join(src, name)
+        if os.path.isfile(p):
+            with open(p) as f:
+                files.append((name, f.read(), 0o644 if name.endswith("public_key.key") else 0o600))
+    for name, text, mode in files:
+        path = os.path.join(out, name)
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(path + ".tmp", mode)
+        os.replace(path + ".tmp", path)
+    return f"port={sc.get('ListenPort')} clients={len(sc.peers)}"
 
 
 def undo() -> None:
@@ -109,10 +158,14 @@ def main(argv=None) -> int:
             print(check(a[1]))
         elif a[:1] == ["install"] and len(a) == 2:
             print(install(a[1]))
+        elif a[:1] == ["install"] and len(a) == 3 and a[2] == "--off":
+            print(install(a[1], off=True))
+        elif a[:1] == ["own"] and len(a) == 3:
+            print(to_own(a[1], a[2]))
         elif a == ["undo"]:
             undo()
         else:
-            print("usage: python3 -m app.movehost check DIR | install DIR | undo", file=sys.stderr)
+            print("usage: python3 -m app.movehost check DIR | install DIR [--off] | own DIR OUT | undo", file=sys.stderr)
             return 2
     except (MoveError, system.SysError, OSError) as e:
         print(str(e), file=sys.stderr)

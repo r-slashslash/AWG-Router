@@ -35,6 +35,7 @@ if [ -f "$GUARD" ] && command -v nft >/dev/null 2>&1; then
   hdr=$(head -n 1 "$GUARD")
   val() { printf '%s\n' "$hdr" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
   IN=$(val input); READY=$(val ready); SUB=$(val subnet); RT=$(val table); IFC=$(val iface); C2C=$(val c2c)
+  DIRECT=$(val direct)
   IFC=${IFC:-$IFACE}
   LINK=$(ip -o -4 addr 2>/dev/null | awk -v ip="$IN" '{split($4, a, "/"); if (a[1] == ip) {print $2; exit}}')
   if [ -z "$LINK" ] || ! sed "s/@LINK@/$LINK/g" "$GUARD" | nft -f -; then
@@ -54,6 +55,15 @@ if [ -f "$GUARD" ] && command -v nft >/dev/null 2>&1; then
     ip rule add pref "$RT" from "$SUB" iif "$IFC" lookup "$RT"
     # «Клиенты видят друг друга»: клиент к клиенту этого сервера — прямо здесь, не через маршрутизатор
     [ "$C2C" = 1 ] && ip rule add pref "$((RT - 8))" to "$SUB" iif "$IFC" lookup main
+    # DNS приложения (AmneziaDNS) — прямо из этого контейнера, он в её сети (сервер, перенесённый установщиком из контейнера
+    # приложения, этап 2.3, часть 5а): те же приоритеты, что routernet.guard_routes, — до 7 адресов
+    i=1
+    for d in $(printf '%s' "$DIRECT" | tr ',' ' '); do
+      [ "$i" -le 7 ] || break
+      ip rule del pref "$((RT - i))" 2>/dev/null
+      ip rule add pref "$((RT - i))" to "$d/32" iif "$IFC" lookup main
+      i=$((i + 1))
+    done
   fi
   GUARDED=1
 elif [ "$PROTO" = wg ]; then

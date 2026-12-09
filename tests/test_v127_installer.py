@@ -707,11 +707,12 @@ class InstallerShellTest(unittest.TestCase):
     def test_update_steps_in_order(self):
         """Обновление: образ → маршрутизатор на новом образе и вход к связи → замена своего контейнера → панель."""
         s = self.sh
-        self.assertLess(s.index("server_image_step; fi"), s.index('router_up --refresh --input "$AMN"'))
-        self.assertLess(s.index('router_up --refresh --input "$AMN"'), s.index("\nrefresh_own_server\n"))
+        rt = '_in=(--input "$AMN")'          # этап 2.3, часть 5а: выключенный в панели — без --input
+        self.assertLess(s.index("server_image_step; fi"), s.index(rt))
+        self.assertLess(s.index(rt), s.index("\nrefresh_own_server\n"))
         self.assertLess(s.index("\nrefresh_own_server\n"), s.index('step "Starting"'))
         # переезд существующего входа — проходом панели (С20): без файла стража от установщика
-        upd = s[s.index('router_up --refresh --input "$AMN"') - 400:s.index('router_up --refresh --input "$AMN"') + 200]
+        upd = s[s.index(rt) - 400:s.index(rt) + 200]
         self.assertNotIn("--guard", upd)
         refresh = sh_fn(s, "refresh_own_server")
         self.assertIn("run_server_container >", refresh)

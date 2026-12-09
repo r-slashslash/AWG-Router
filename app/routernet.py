@@ -506,9 +506,36 @@ def connect(name: str, ip: str, info: dict | None = None) -> None:
 
 
 # --------------------------------------------------------------------------------- страж входа
+def reachable(addrs, addr_json: str | None, skip=()) -> list[str]:
+    """Адреса из addrs, до которых вход достаёт своей сетью (`ip -j -4 addr` его сети: сеть какого-нибудь интерфейса, кроме
+    skip, их содержит). Свой контейнер, в который установщик перенёс сервер контейнера приложения (этап 2.3, часть 5а),
+    подключён и к сети AmneziaDNS приложения — DNS приложения ему по пути; в другой сети — нет (не вести туда клиентов)."""
+    nets = []
+    try:
+        for x in json.loads(addr_json or "[]"):
+            if x.get("ifname") in skip:
+                continue
+            for a in x.get("addr_info") or []:
+                try:
+                    nets.append(ipaddress.ip_network(f"{a.get('local')}/{a.get('prefixlen')}", strict=False))
+                except (ValueError, TypeError):
+                    pass
+    except (ValueError, TypeError, AttributeError):
+        return []
+    out = []
+    for d in addrs:
+        try:
+            ip = ipaddress.ip_address(d)
+        except ValueError:
+            continue
+        if any(ip in n for n in nets if n.prefixlen < 32):
+            out.append(str(ip))
+    return sorted(set(out))
+
+
 def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None = None,
                   direct_dns=(), link: str = LINK_TOKEN, c2c: bool = False, input_ip: str | None = None,
-                  dns_port: int = 53) -> str:
+                  dns_port: int = 53, nat_direct: bool = False) -> str:
     """Страж входа: маленькая неизменная защита в сети контейнера AmneziaWG. Трафик клиентов (с интерфейса сервера) —
     только в связь и только на адрес готовности маршрутизатора (`rt ip nexthop`): нет маршрутизатора или его правил —
     трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
@@ -520,15 +547,20 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): клиент к клиенту этого сервера — прямо во входе, мимо
     маршрутизатора (как до 1.27.0); выключено — отказ сразу. Из связи к клиентам — по-прежнему только ответы.
     input_ip — адрес этого входа в связи (по нему start.sh находит интерфейс связи): вход WireGuard — lay["wg"] (этап 2.2),
-    по умолчанию — вход AmneziaWG."""
+    по умолчанию — вход AmneziaWG. nat_direct — подмена адреса клиентов к DNS приложения здесь же (свой контейнер: его
+    start.sh со стражем своего NAT не ставит, а у контейнера приложения подменяет его MASQUERADE; этап 2.3, часть 5а)."""
     w, ready = server_iface, lay["ready"]
     me = input_ip or lay["awg"]
     fwd = [f'\t\tiifname "{w}" oifname "{w}" ip daddr {subnet} accept' if c2c else
            f'\t\tiifname "{w}" ip daddr {subnet} reject with icmp type admin-prohibited',
            f'\t\tiifname "{w}" oifname "{link}" rt ip nexthop {ready} accept']
+    post = [f'\t\toifname "{link}" ip saddr {subnet} snat to ip saddr']
     if direct_dns:
         ds = ", ".join(sorted(set(direct_dns)))
         fwd.append(f'\t\tiifname "{w}" ip daddr {{ {ds} }} meta l4proto {{ tcp, udp }} th dport 53 accept')
+        if nat_direct:
+            post.append(f'\t\toifname != "{link}" ip saddr {subnet} ip daddr {{ {ds} }} meta l4proto {{ tcp, udp }} '
+                        'th dport 53 masquerade')
     fwd += [f'\t\tiifname "{w}" reject with icmp type admin-prohibited',
             f'\t\tiifname "{link}" oifname "{w}" ct state established,related accept',
             f'\t\tiifname "{link}" drop']
@@ -546,7 +578,7 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
             f'\t\tiifname "{link}" ct state established,related accept\n'
             f'\t\tiifname "{link}" drop\n\t}}\n'
             "\tchain g_post {\n\t\ttype nat hook postrouting priority srcnat - 10; policy accept;\n"
-            f'\t\toifname "{link}" ip saddr {subnet} snat to ip saddr\n\t}}\n'
+            + "\n".join(post) + "\n\t}\n"
             + dns + "}\n")
 
 

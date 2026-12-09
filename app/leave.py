@@ -2,6 +2,8 @@
 входа — снимается, всё снова в контейнере AmneziaWG.
 
     docker compose run --rm --no-deps -T awg-router python3 -m app.leave [--free]
+    … python3 -m app.leave --host           # режим хоста → режим контейнера: сервер AmneziaWG на хосте останавливается
+    … python3 -m app.leave --start NAME     # остановленный контейнер AmneziaWG — запуск за закрытым портом
 
 Запускает установщик уходящей версии (1.27.0+) до exec старого, под замком автозапуска, когда панель уже остановлена:
 иначе её проход заново создал бы маршрутизатор и стража. Без --free во вход сначала ставятся правила «до панели»
@@ -30,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sys
 import time
@@ -85,13 +88,72 @@ def _awg_setting_on() -> None:
         print(f"Could not mark AmneziaWG as on in the panel's settings: {_say(e)}")
 
 
+def leave_host() -> int:
+    """Режим хоста → режим контейнера (`awg-router reconfigure`, «Этот контейнер»; этап 2.3, часть 5а, решение владельца
+    2026-12-09 «В: всегда останавливать»). Сервер AmneziaWG на хосте вела панель режима хоста — без неё он работал на её
+    замороженных правилах, а после перезагрузки на правилах «до панели»: лимиты, сроки и выключатель до его клиентов не
+    доходили, клиенты с выходами шли напрямую (с 1.26.0). Теперь он останавливается и не встаёт при загрузке (служба выключена;
+    её PostDown убирает его NAT), конфиг с ключами и клиентами остаётся на месте — `awg-router reconfigure` → «The AmneziaWG
+    server on the host» вернёт его. Потом — всё, что панель ставила на хост: её таблицы, ip rule выходов и адресов, туннели
+    выходов (модуль ядра держит их и без панели — они стучались бы к выходным серверам рядом с туннелями маршрутизатора с теми
+    же ключами), очереди скорости, файлы «до панели». Порядок — сервер первым, правила потом: наоборот его клиенты на миг
+    шли бы NAT из его PostUp мимо выходов (как у службы WireGuard, С17). Служба WireGuard хоста уходит раньше — оболочкой
+    (`wg_host_down`). Остановить не вышло (systemd отказал) — интерфейс прочь, ссылка автозапуска прочь, строка, код 1."""
+    from .engine import Engine
+    from .store import Store
+    iface = config.AWG_IFACE or "awg0"
+    t = system.HostTarget(iface)
+    rc = 0
+    if t.exists:
+        unit = f"awg-quick@{iface}"
+        p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
+        if p.returncode != 0:
+            t.native(["ip", "link", "del", iface], check=False)
+            t.native(["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"], check=False)
+            print(f"The AmneziaWG server on the host ({unit}) could not be stopped: its interface is taken down, and it no "
+                  f"longer starts at boot. Stop it by hand: systemctl disable --now {unit}")
+            rc = 1
+        else:
+            print(f"The AmneziaWG server on the host is stopped; its keys and clients stay in {config.HOST_AWG_DIR} "
+                  "(awg-router reconfigure → the server on the host brings it back)")
+    eng = Engine(Store())
+    eng.target = t
+    try:
+        eng.teardown()
+        routernet.clean_input(t)            # туннели выходов и ip rule, которые свежий Engine не знает
+    except Exception as e:  # noqa: BLE001
+        print(f"Could not take the panel's rules off the host: {_say(e)}")
+        rc = 1
+    for name in (system.HOLD_NAME, system.HOLD6_NAME):
+        try:
+            os.unlink(t.host_path(os.path.join(config.HOST_AWG_DIR, name.format(iface=iface))))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"Could not remove the rules before the panel ({name.format(iface=iface)}): {e}")
+    if system.awg_off_load().get("mode") == "host":
+        system.awg_off_drop()               # выключатель — в настройках; запись о контейнере сделает панель режима контейнера
+    return rc
+
+
 def main(argv=None) -> int:
     # обрыв SSH посреди переноса: установщик его переживает, а Compose пересылал сигнал сюда — перенос обрывался на
     # полпути, откат молча отменялся (проверка Ф, Ф2-04)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     ap = argparse.ArgumentParser()
     ap.add_argument("--free", action="store_true", help="the input runs as without the panel (host mode)")
+    ap.add_argument("--host", action="store_true", help="host mode is left: the AmneziaWG server on the host stops")
+    ap.add_argument("--start", metavar="NAME",
+                    help="start a stopped AmneziaWG container behind the closed port (the panel's first guard opens it)")
     a = ap.parse_args(argv)
+    if a.host:
+        return leave_host()
+    if a.start:
+        # перенос сервера в свой контейнер не удался (установщик, move_app; этап 2.3, часть 5а): контейнер, поставленный не
+        # панелью, — снова в работу, но за воротами без срока, как любой его запуск панелью (О1, У7, Х1-07): своим NAT он
+        # вёл бы клиентов мимо маршрутизатора до прохода панели. Ворота снимает первый страж входа у панели 1.27.0, прежней
+        # панели до 1.27.0 — уход «новая панель не запустилась» (dismantle)
+        return 0 if start_input(a.start) is not None else 3
     from . import wginput
     if wginput.host_present():
         # режим хоста (этап 2.2, часть 3): служба WireGuard на хосте — первой, как вход WireGuard в режиме контейнера: прежняя

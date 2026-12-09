@@ -141,8 +141,8 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 安装程序会把面板下载到 `/opt/awg-router`。它使用英文界面，会问几个问题：
 
 1. **管理什么。**
-   - 如果找到 AmneziaWG 容器，会让你选择管理该容器，或主机上单独的 AmneziaWG 服务器。
-   - 如果服务器上没有 AmneziaWG，会提供安装：可以装进 Docker 容器，也可以作为 systemd 服务直接装在主机上。会推荐一个随机 UDP 端口。
+   - 如果找到不是面板创建的 AmneziaWG 容器，会提供把它的服务器迁入面板自己的容器（密钥、端口和客户端不变，客户端配置继续可用）、按原样管理该容器，或管理主机上单独的 AmneziaWG 服务器。
+   - 如果服务器上没有 AmneziaWG，会询问隧道在哪里运行：在 Docker 容器中，或作为 systemd 服务直接在主机上。端口是随机的空闲端口，安装程序会在最后列出。
 2. **如何打开面板。** 通过浏览器 HTTPS 访问，或仅通过 SSH 隧道访问。
 3. **引擎**（仅当服务器能使用内核模块时）。按 Enter 选择内核模块（见 [AmneziaWG 引擎](#amneziawg-引擎)）。
 4. **面板端口。** 按 Enter 使用随机的空闲 4 位端口。
@@ -182,7 +182,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 | `awg-router 2fa-off` | 关闭验证器代码登录（手机丢失时） |
 | `awg-router restart` | 重启面板 |
 | `awg-router logs` | 查看面板日志 |
-| `awg-router reconfigure` | 重新选择模式和访问方式；也可以把 AmneziaWG 服务器从容器迁移到主机，密钥、端口和客户端保持不变 |
+| `awg-router reconfigure` | 重新选择模式和访问方式；也可以把 AmneziaWG 服务器从容器迁移到主机或面板自己的容器，密钥、端口和客户端保持不变 |
 | `awg-router install-kernel` | 编译并加载 AmneziaWG 内核模块（见 [AmneziaWG 引擎](#amneziawg-引擎)） |
 | `awg-router uninstall` | 删除面板及其路由规则；会询问是否保留面板安装的 AmneziaWG 服务器（默认保留；其密钥位于 `/opt/awg-router/awg-server`，服务器运行期间不要删除该目录），然后询问是否一并删除 `/opt/awg-router` 中的面板设置（默认保留，重新安装时会沿用；若其中有保留的服务器的密钥，则不会询问） |
 

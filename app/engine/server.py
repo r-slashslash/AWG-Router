@@ -740,16 +740,26 @@ class ServerMixin:
         # свой контейнер (start.sh ставит стража сам) — и тот, у которого файла стража ещё нет (guard_capable)
         own = srv.sets_own_rules() or (isinstance(srv, system.ContainerTarget) and srv.guard_capable())
         direct = []
-        if proto == "awg" and not dns_to and not own:
+        if proto == "awg" and not dns_to:
             got = getattr(self, "_dock", None)
-            direct = list(got[2]) if got else []            # AmneziaDNS: его адрес вписывает клиентам приложение
+            amn = list(got[2]) if got else []               # AmneziaDNS: его адрес вписывает клиентам приложение
+            if not own:
+                direct = amn
+            elif amn:
+                # свой контейнер, в который установщик перенёс сервер контейнера приложения (этап 2.3, часть 5а): его
+                # клиенты с прежними конфигами спрашивают AmneziaDNS, а маршрутизатор не в его сети — установщик подключил
+                # контейнер к ней; DNS приложения — прямо отсюда, со своей подменой адреса (nat_direct: свой start.sh NAT не
+                # ставит). Свой контейнер вне этой сети — как раньше, без исключения
+                direct = routernet.reachable(amn, srv.ns(["ip", "-j", "-4", "addr"], check=False).stdout,
+                                             skip=(srv.iface,))
+        nat_direct = own and bool(direct)
         if not subnet:
             log.warning("guard of %s: no client subnet in the server config", srv.name)
             self._guard_closed(srv, Msg("srv.no_address"), proto)   # и ворота не открываются: не своим NAT мимо (Ф1-01)
             return
         c2c = self.c2c(st, proto)               # «Клиенты видят друг друга» (Ф1-04) — у каждого протокола своё
         file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, c2c=c2c, input_ip=me,
-                                            dns_port=dport)
+                                            dns_port=dport, nat_direct=nat_direct)
         p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
         lin, idx = routernet.link_of(p.stdout, me)
         # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
@@ -766,7 +776,7 @@ class ServerMixin:
         # вход не в сети связи — стражу некуда пускать: интерфейса с таким именем нет, строка «в связь» не совпадёт ни с
         # чем — трафик клиентов в отказ, а не мимо
         live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink", c2c=c2c,
-                                       input_ip=me, dns_port=dport)
+                                       input_ip=me, dns_port=dport, nat_direct=nat_direct)
         try:
             if own:
                 d = os.path.dirname(srv.conf_path)
