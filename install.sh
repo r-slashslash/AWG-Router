@@ -2037,6 +2037,20 @@ refresh_own_server() {
   fi
 }
 refresh_own_server
+# A move cut off between making our container and joining it to the AmneziaDNS network (move_app; the panel then starts the
+# made one by itself — system.recover_renamed): it joins here, at any run of the installer, live — no restart, the clients
+# don't notice (stage 2.3, part 5b stand: until then the moved clients' names didn't resolve)
+heal_dns_nets() {
+  [ "$AWG_MODE" = container ] && [ -n "$AMN" ] && our_container "$AMN" || return 0
+  local n have
+  have=" $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$AMN" 2>/dev/null) "
+  for n in $(dns_nets_of $(app_left)); do
+    case "$have" in *" $n "*) continue ;; esac
+    docker network connect "$n" "$AMN" >/dev/null 2>&1 && ok "Container $AMN joined network $n (the DNS of its clients)"
+  done
+  return 0
+}
+heal_dns_nets
 
 # Moves the container's server to the host with the same files: keys, port, obfuscation and clients stay,
 # so client configs keep working. The container is only stopped and renamed; any failure puts it back.
@@ -2069,6 +2083,13 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
       ok "AmneziaWG runs on the host: $out; client configs stay the same"
     fi
     ok "The old container is kept stopped as $old — when everything works: docker rm $old"
+    # Docker no longer stands in front of the port: ufw (when it is on) must let it in, as on a new install and for the
+    # panel's own server on the host (system.open_firewall_udp). Before, the line below only asked for it — a switched-off
+    # app container moved to the host and switched on kept every client out (stage 2.3, part 5b stand)
+    local p; p="$(echo "$out" | sed -n 's/.*port=\([0-9][0-9]*\).*/\1/p' | tail -1)"
+    if [ -n "$p" ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
+      ufw allow "$p/udp" >/dev/null 2>&1 && ok "Firewall: UDP $p allowed"
+    fi
     warn "If this server has its own firewall, allow the AmneziaWG UDP port there (Docker opened it before)"
     return 0
   fi
