@@ -161,6 +161,9 @@ elif cmd == "compose":
             f.write("[Interface]\nListenPort = 51820\n")
         out("port=51820 clients=2\n")
         sys.exit(0)
+    if "app.movehost install" in line:
+        out("port=51820 clients=2" + (" off" if "--off" in line else "") + "\n")
+        sys.exit(0)
     if "app.leave --start" in line:
         name = args[-1]
         if name in C:

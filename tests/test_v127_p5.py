@@ -216,6 +216,27 @@ class StoppedInputTest(Shell):
         self.assertTrue(inst and not any("--off" in x for x in inst), ls)
 
 
+class MoveToHostFirewallTest(Shell):
+    """Стенд части 5б: перенос сервера контейнера на хост — Docker больше не стоит перед портом; с включённым ufw клиенты
+    (выключенный контейнер приложения, перенесённый и включённый в панели) не подключались: установщик только просил открыть
+    порт. Теперь открывает сам, как при новой установке и для сервера панели на хосте."""
+
+    def run_move(self, off, **env):
+        self.set_state({"amnezia-awg2": {"status": "exited" if off else "running", "policy": "no"}},
+                       {"amnezia-awg2": {"awg0.conf": CONF}})
+        return self.run_sh(sh_fn("move_server") + f'AMN_STOPPED={"off" if off else ""}\nmove_server amnezia-awg2\n', **env)
+
+    def test_ufw_on_the_port_is_allowed(self):
+        for off in (True, False):
+            with self.subTest(off=off):
+                r, ls = self.run_move(off, UFW="active")
+                self.assertIn("ufw allow 51820/udp", ls, r.stdout)
+
+    def test_ufw_off_nothing(self):
+        r, ls = self.run_move(True)
+        self.assertFalse([x for x in ls if x.startswith("ufw allow")], ls)
+
+
 class MovehostOffTest(unittest.TestCase):
     """Перенос на хост выключенного: служба поставлена, но не включена и не запущена; запись выключателя — о хосте; порт,
     сменённый выключенному (ждавший включения), — прочь: сервер переезжает с «последним рабочим» разделом [Interface]."""
@@ -672,9 +693,6 @@ class WgSummaryTest(Shell):
         self.assertIn("WireGuard: switched off in the panel", r.stdout)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 # ============================================================ 6. стенд части 5б (настоящий Docker) нашёл
 class MovedKeepsAmneziaDnsTest(Shell):
@@ -829,3 +847,7 @@ class RecoverCutMoveTest(unittest.TestCase):
         got, calls = self.run_recover(["awg-router", "amnezia-awg2", "amnezia-awg2-app-20261209-023746"])
         self.assertIsNone(got)
         self.assertEqual([c for c in calls if c[0] == "POST" and "rename" in c[1]], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

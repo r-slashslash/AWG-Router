@@ -2069,6 +2069,13 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
       ok "AmneziaWG runs on the host: $out; client configs stay the same"
     fi
     ok "The old container is kept stopped as $old — when everything works: docker rm $old"
+    # Docker no longer stands in front of the port: ufw (when it is on) must let it in, as on a new install and for the
+    # panel's own server on the host (system.open_firewall_udp). Before, the line below only asked for it — a switched-off
+    # app container moved to the host and switched on kept every client out (stage 2.3, part 5b stand)
+    local p; p="$(echo "$out" | sed -n 's/.*port=\([0-9][0-9]*\).*/\1/p' | tail -1)"
+    if [ -n "$p" ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
+      ufw allow "$p/udp" >/dev/null 2>&1 && ok "Firewall: UDP $p allowed"
+    fi
     warn "If this server has its own firewall, allow the AmneziaWG UDP port there (Docker opened it before)"
     return 0
   fi

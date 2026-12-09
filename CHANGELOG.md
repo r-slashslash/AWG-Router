@@ -86,7 +86,12 @@ come later. Most important first.
   If the new container doesn't come up, everything is put back and the old container starts again, behind the closed
   VPN port until the panel's rules are in place. "No" is remembered and not asked on the next updates (`awg-router
   reconfigure` asks again); an update from the panel's button moves nothing. Clients that use the DNS of that container
-  (AmneziaDNS) keep it: the panel's container joins its network. Without a terminal: `AWGR_APP=move` or `keep`.
+  (AmneziaDNS) keep it: the panel's container joins its network, and later updates keep it there. A move cut off in the
+  middle (a power loss) puts itself right after the reboot: the panel comes back by itself and starts the server again.
+  After a rollback to a release before 1.27.0 the earlier release makes the container again without that network — the
+  rollback prints the one command that joins it back. Without a terminal: `AWGR_APP=move` or `keep`.
+- **A move of the AmneziaWG server from a container to the host opens its UDP port in ufw** when ufw is on (before, the
+  installer only asked to do it, and with ufw on clients couldn't connect until then).
 - **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their clients
   together, download and upload separately (**Server** → the protocol → its client speed limit), and one server's limit never slows
   the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's clients too, and on a server on
