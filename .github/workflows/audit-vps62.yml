@@ -1,0 +1,224 @@
+# ВРЕМЕННЫЙ стенд этапа 2.3, часть 6в2 (1.27.0): тестовый VPS в России — перенос «хост → контейнер» (move_host, Н5 «В»)
+# на модуле ядра AmneziaWG с НАСТОЯЩЕЙ перезагрузкой (audit/vps62/vps.sh, основа — audit/vps6 части 6а; шаги h:* —
+# audit/vps62/hm62.sh). Фазы — словами в сообщении коммита:
+#   phase:h1 — новая установка ветки (свой контейнер, модуль ядра) → режим хоста переносом → правки на хосте (порт,
+#              маскировка, новый, удалённый и отключённый клиент) → контейнер (AWGR_MODE=container) → сравнение → перезагрузка;
+#   phase:h2 — после перезагрузки то же сравнение → снова на хост («Move this server to the host») → обрыв переноса на hm5
+#              (до точки невозврата) → перезагрузка;
+#   phase:h3 — сервер хоста встал сам? → та же команда → снова на хост → обрыв на hm8 (после точки невозврата) → перезагрузка;
+#   phase:h4 — VPN до команды установщика (так записано, ответ владельца «А») → та же команда → утечки, итог, уборка;
+#   phase:cl — уборка после упавшей фазы; phase:diag — что стоит на машине.
+# Удалить вместе с веткой audit-tmp-236c2; метки audit-m62-* в пакете ghcr.io — владелец.
+name: audit-vps62
+on:
+  push:
+    branches: [audit-tmp-236c2]
+permissions:
+  contents: read
+concurrency:
+  group: audit-vps62
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:h1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push audit-m62 images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$repo:audit-m62-panel" .
+          docker build -q -t "$repo:audit-m62-server" awg-server
+          docker push -q "$repo:audit-m62-panel" && docker push -q "$repo:audit-m62-server"
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-m62-panel")
+          s=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-m62-server")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "server=$s" >>"$GITHUB_OUTPUT"
+          echo "$p"; echo "$s"
+  h1:
+    if: contains(github.event.head_commit.message, 'phase:h1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 120
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps62/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: A new install of the branch (own container, the kernel module)
+        run: $V pre branch
+      - name: AmneziaWG client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: The WireGuard server, a WireGuard client
+        run: $V wgprep
+      - name: Engines (container mode)
+        if: always()
+        run: $V engine-is
+      - name: Container to host mode (a move of our container's server)
+        run: $V scn hostmode move
+      - name: Engines (host mode)
+        if: always()
+        run: $V engine-is
+      - name: Edits on the host - port, masking, a new, a deleted, a disabled client
+        run: $V h:edits
+      - name: Host to container (AWGR_MODE=container) - the host's server moves into our container
+        if: always()
+        run: $V h:tocont first
+      - name: Reboot in 25 s
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  h2:
+    if: contains(github.event.head_commit.message, 'phase:h2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps62/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (the moved server in our container)
+        run: $V post
+      - name: The same files and clients after the reboot
+        if: always()
+        run: $V h:check after-reboot
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: Back to the host (Move this server to the host)
+        run: $V h:back b1
+      - name: A host to container move cut at hm5 (before the point of no return)
+        run: $V h:cut hm5
+      - name: Reboot in 25 s (cut at hm5)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  h3:
+    if: contains(github.event.head_commit.message, 'phase:h3')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps62/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (cut at hm5 - the host's server must be back by itself)
+        run: $V post
+      - name: What stands after the cut and the reboot
+        if: always()
+        run: $V h:view after-hm5-reboot
+      - name: The same command again
+        run: $V h:same hm5
+      - name: Back to the host again
+        run: $V h:back b2
+      - name: A host to container move cut at hm8 (after the point of no return)
+        run: $V h:cut hm8
+      - name: Reboot in 25 s (cut at hm8)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  h4:
+    if: contains(github.event.head_commit.message, 'phase:h4')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps62/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (cut at hm8 - no VPN until the installer runs, as recorded)
+        run: $V h:postcut
+      - name: The same command again (the move is finished)
+        if: always()
+        run: $V h:same hm8
+      - name: The same files and clients at the end
+        if: always()
+        run: $V h:check end
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  cl:
+    if: contains(github.event.head_commit.message, 'phase:cl')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 30
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Clean up (after a failed phase)
+        run: |
+          while [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; do sleep 5; done
+          sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps62/vps.sh own clean
+          df -h / | tail -1; sudo docker system df
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  diag:
+    if: contains(github.event.head_commit.message, 'phase:diag')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 15
+    steps:
+      - name: What is on the machine
+        run: |
+          uptime; df -h / | tail -1; free -m | head -2; uname -r; date -u
+          sudo docker ps -a --format '{{.Names}} {{.Status}}'; sudo docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          sudo docker network ls --format '{{.Name}} {{.Driver}}'
+          systemctl list-unit-files 'awg*' --no-legend; systemctl is-active awg-quick@awg0 awg-router-wg 2>&1 | tr '\n' ' '; echo
+          sudo ufw status | head -3; echo "ufw rules: $(sudo ufw status | grep -c '^[0-9]')"
+          ls -la /opt; sudo ls -la /etc/amnezia 2>&1; sudo ls -la /etc/amnezia/* 2>&1 | head -30
+          ip -o link | awk -F': ' '{print $2}' | tr '\n' ' '; echo
+          sudo nft list tables; sudo docker volume ls -q | wc -l; sudo docker system df
+          sudo journalctl --disk-usage; modinfo -F version amneziawg 2>&1; modinfo -F filename wireguard 2>&1 | sed 's|.*/||'
+          sudo ls -d /var/lib/awgr* /opt/awgr* 2>&1; ls /etc/systemd/system | grep -iE 'awg|probe' || true
