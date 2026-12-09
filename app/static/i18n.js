@@ -2184,6 +2184,10 @@ Object.assign(I18N.ru, {
   "ev.client_first": "Клиент «{name}» подключился впервые",
   "tg.act_update": "Telegram: запущено обновление до {version}",
   "tg.act_delete": "Telegram: клиент «{name}» удалён",
+  "tg.act_client_out": "Telegram: клиент «{name}» идёт через «{out}»",
+  "tg.act_client_out_inherit": "Telegram: клиент «{name}» идёт как у всех",
+  "tg.act_client_out_direct": "Telegram: клиент «{name}» идёт напрямую",
+  "tg.act_client_out_block": "Telegram: клиент «{name}» — блок",
 });
 Object.assign(I18N.en, {
   "tg.control": "Control from Telegram",
@@ -2206,6 +2210,10 @@ Object.assign(I18N.en, {
   "ev.client_first": "Client “{name}” connected for the first time",
   "tg.act_update": "Telegram: update to {version} started",
   "tg.act_delete": "Telegram: client “{name}” deleted",
+  "tg.act_client_out": "Telegram: client “{name}” goes via “{out}”",
+  "tg.act_client_out_inherit": "Telegram: client “{name}” goes as everyone else",
+  "tg.act_client_out_direct": "Telegram: client “{name}” goes direct",
+  "tg.act_client_out_block": "Telegram: client “{name}” is now blocked",
 });
 Object.assign(I18N.zh, {
   "tg.control": "通过 Telegram 控制",
@@ -2228,6 +2236,10 @@ Object.assign(I18N.zh, {
   "ev.client_first": "客户端「{name}」首次连接",
   "tg.act_update": "Telegram：已开始更新到 {version}",
   "tg.act_delete": "Telegram：客户端「{name}」已删除",
+  "tg.act_client_out": "Telegram：客户端「{name}」经由「{out}」",
+  "tg.act_client_out_inherit": "Telegram：客户端「{name}」与其他人相同",
+  "tg.act_client_out_direct": "Telegram：客户端「{name}」直连",
+  "tg.act_client_out_block": "Telegram：客户端「{name}」已被阻止",
 });
 Object.assign(I18N.fa, {
   "tg.control": "کنترل از تلگرام",
@@ -2250,6 +2262,10 @@ Object.assign(I18N.fa, {
   "ev.client_first": "کلاینت «{name}» برای نخستین بار وصل شد",
   "tg.act_update": "تلگرام: به‌روزرسانی به {version} آغاز شد",
   "tg.act_delete": "تلگرام: کلاینت «{name}» حذف شد",
+  "tg.act_client_out": "تلگرام: کلاینت «{name}» از «{out}» می‌رود",
+  "tg.act_client_out_inherit": "تلگرام: کلاینت «{name}» مثل بقیه می‌رود",
+  "tg.act_client_out_direct": "تلگرام: کلاینت «{name}» مستقیم می‌رود",
+  "tg.act_client_out_block": "تلگرام: کلاینت «{name}» مسدود شد",
 });
 
 // бот-пульт: последняя команда и часы (1.10.5)

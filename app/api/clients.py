@@ -222,6 +222,30 @@ def put_client(req, pk):
     return {"ok": True, **routing.reconnect(changed)}
 
 
+def set_client_out(pk: str, out: str) -> bool:
+    """Выход одного клиента (из Telegram): «как у всех», напрямую, выход или блок — как «Сохранить»
+    в окне клиента, но только поле выхода. Правила и заметка не трогаются и не перепроверяются
+    (правило могло не пройти проверку имён DNS — и блокировало бы смену выхода чужой ошибкой).
+    True — у подключённого клиента путь сменился: его соединения закроются, когда встанут новые
+    правила (Engine.note_change)."""
+    if not any(c["public_key"] == pk for c in engine.clients):
+        bad("err.not_found", 404)                       # клиента нет — менять нечего (как put_client_host)
+
+    def fn(st):
+        to = checks.outbound(st, out, allow_inherit=True)   # проверка в черновике: отказ — состояние не тронуто
+        old = st["clients"].get(pk) or {}
+        if to == "inherit" and old.get("rules_mode", "inherit") == "inherit" and not old.get("note"):
+            st["clients"].pop(pk, None)                 # «как у всех» без своего и заметки — записи нет (как у put_client)
+            return
+        st["clients"][pk] = {**old, "outbound": to, "rules_mode": old.get("rules_mode", "inherit"),
+                             "rules": old.get("rules") or [], "note": old.get("note", ""),
+                             "name": next((x.get("name") for x in engine.clients
+                                           if x["public_key"] == pk), "")}
+    _, changed = routing.mutate_paths(fn)               # сброс соединений при смене пути, как у put_client
+    engine.trigger()
+    return changed
+
+
 # ------------------------------------------- свои сигнатурные пакеты I1–I5 клиента
 def cps_view(entry) -> dict | None:
     if not isinstance(entry, dict) or entry.get("preset") not in (*cps.PRESETS, "custom"):

@@ -55,7 +55,7 @@ TEXTS = {
     "ru": {
         "help": "🤖 <b>Пульт AWG Router</b>\n"
                 "/status — сервер, клиенты и выходы\n"
-                "/clients — клиенты: включить, выключить, QR, продлить, удалить\n"
+                "/clients — клиенты: включить, выключить, выход, QR, продлить, удалить\n"
                 "/add — новый клиент\n"
                 "/exits — выходы: проверить, сменить основной\n"
                 "/route — куда пойдёт трафик до адреса или домена\n"
@@ -89,6 +89,10 @@ TEXTS = {
         "cd_ip": "Адрес в туннеле: {ip}", "cd_traffic": "📊 Трафик: {month} за месяц, {total} всего",
         "cd_until": "📅 Действует до {date}", "cd_quota_month": "📦 Лимит: {used} из {quota} за месяц",
         "cd_quota_total": "📦 Лимит: {used} из {quota} всего", "cd_exit": "Выход: {out}",
+        "b_out": "🌐 Выход", "b_block": "🚫 Блок", "o_inherit": "Как у всех",
+        "co_title": "🌐 <b>Выход клиента {name}</b>",
+        "co_pick": "Свой выход перекрывает основной и балансировку: весь трафик клиента идёт только сюда.",
+        "co_ok": "✅ Выход «{name}» — {out}",
         "cd_app": "📱 Создан не в панели: конфиг есть только на устройстве.",
         "ago_m": "{n} мин", "ago_h": "{n} ч", "ago_d": "{n} дн.",
         "u_mb": "МБ", "u_gb": "ГБ", "u_tb": "ТБ",
@@ -180,7 +184,7 @@ TEXTS = {
     "en": {
         "help": "🤖 <b>AWG Router remote</b>\n"
                 "/status — server, clients and exits\n"
-                "/clients — clients: turn on or off, QR, extend, delete\n"
+                "/clients — clients: turn on or off, exit, QR, extend, delete\n"
                 "/add — new client\n"
                 "/exits — exits: check, change the default\n"
                 "/route — where traffic to an address or domain goes\n"
@@ -214,6 +218,10 @@ TEXTS = {
         "cd_ip": "Tunnel address: {ip}", "cd_traffic": "📊 Traffic: {month} this month, {total} in all",
         "cd_until": "📅 Access until {date}", "cd_quota_month": "📦 Limit: {used} of {quota} this month",
         "cd_quota_total": "📦 Limit: {used} of {quota} in all", "cd_exit": "Exit: {out}",
+        "b_out": "🌐 Exit", "b_block": "🚫 Block", "o_inherit": "Same as everyone",
+        "co_title": "🌐 <b>Exit for {name}</b>",
+        "co_pick": "A client's own exit overrides the default and load balancing: all their traffic goes only here.",
+        "co_ok": "✅ Exit for “{name}” — {out}",
         "cd_app": "📱 Created outside the panel: the config exists only on the device.",
         "ago_m": "{n} min", "ago_h": "{n} h", "ago_d": "{n} d",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
@@ -304,7 +312,7 @@ TEXTS = {
     "zh": {
         "help": "🤖 <b>AWG Router 遥控</b>\n"
                 "/status — 服务器、客户端和出口\n"
-                "/clients — 客户端：启用、停用、二维码、延期、删除\n"
+                "/clients — 客户端：启用、停用、出口、二维码、延期、删除\n"
                 "/add — 新建客户端\n"
                 "/exits — 出口：检查、更换默认出口\n"
                 "/route — 访问某地址或域名的流量走哪里\n"
@@ -338,6 +346,10 @@ TEXTS = {
         "cd_ip": "隧道地址：{ip}", "cd_traffic": "📊 流量：本月 {month}，总计 {total}",
         "cd_until": "📅 有效期至 {date}", "cd_quota_month": "📦 限额：本月已用 {used}，共 {quota}",
         "cd_quota_total": "📦 限额：总计已用 {used}，共 {quota}", "cd_exit": "出口：{out}",
+        "b_out": "🌐 出口", "b_block": "🚫 阻止", "o_inherit": "与其他人相同",
+        "co_title": "🌐 <b>{name} 的出口</b>",
+        "co_pick": "客户端自己的出口会覆盖默认出口和负载均衡：其全部流量只走这里。",
+        "co_ok": "✅ “{name}”的出口：{out}",
         "cd_app": "📱 不是在面板中创建的：配置只存在于设备上。",
         "ago_m": "{n} 分钟", "ago_h": "{n} 小时", "ago_d": "{n} 天",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
@@ -423,7 +435,7 @@ TEXTS = {
     "fa": {
         "help": "🤖 <b>کنترل از راه دور AWG Router</b>\n"
                 "/status — سرور، کلاینت‌ها و خروجی‌ها\n"
-                "/clients — کلاینت‌ها: فعال و غیرفعال کردن، QR، تمدید، حذف\n"
+                "/clients — کلاینت‌ها: فعال و غیرفعال کردن، خروجی، QR، تمدید، حذف\n"
                 "/add — کلاینت تازه\n"
                 "/exits — خروجی‌ها: بررسی، تغییر خروجی اصلی\n"
                 "/route — ترافیک به یک نشانی یا دامنه از کجا می‌رود\n"
@@ -457,6 +469,10 @@ TEXTS = {
         "cd_ip": "نشانی در تونل: {ip}", "cd_traffic": "📊 ترافیک: {month} در این ماه، {total} در کل",
         "cd_until": "📅 معتبر تا {date}", "cd_quota_month": "📦 سقف: {used} از {quota} در این ماه",
         "cd_quota_total": "📦 سقف: {used} از {quota} در کل", "cd_exit": "خروجی: {out}",
+        "b_out": "🌐 خروجی", "b_block": "🚫 مسدود کردن", "o_inherit": "مثل بقیه",
+        "co_title": "🌐 <b>خروجی {name}</b>",
+        "co_pick": "خروجی شخصیِ کلاینت، خروجی اصلی و توزیع بار را زیر پا می‌گذارد: همهٔ ترافیک او فقط از اینجا می‌رود.",
+        "co_ok": "✅ خروجی «{name}»: {out}",
         "cd_app": "📱 بیرون از پنل ساخته شده: پیکربندی فقط روی دستگاه است.",
         "ago_m": "{n} دقیقه", "ago_h": "{n} ساعت", "ago_d": "{n} روز",
         "u_mb": "مگابایت", "u_gb": "گیگابایت", "u_tb": "ترابایت",
@@ -1594,6 +1610,12 @@ class Bot:
             elif op == "dlgo":
                 toast = self.do_delete(c, arg)
                 self.show_clients(c, 0, msg)
+            elif op == "co":                # выбор личного выхода клиента (кнопка «Выход» на карточке)
+                self.show_client_out(c, arg, msg)
+            elif op == "cs":
+                out, _, pk = arg.rpartition(":")     # pk без «:» — разбор однозначен
+                toast = self.do_client_out(c, pk, out)
+                self.show_client(c, pk, msg)
             elif op == "add":
                 self.ask(c, "add")
             elif op == "rt":
@@ -1889,7 +1911,7 @@ class Bot:
         if x.get("has_config"):
             row1.append((tr(L, "b_config"), "cfg:" + pk))
         row2 = [(tr(L, "b_share"), "sh:" + pk), (tr(L, "b_delete"), "dl:" + pk)]
-        row3 = []
+        row3 = [(tr(L, "b_out"), "co:" + pk)]
         if lim.get("expires"):
             row3.append((tr(L, "b_days"), "d30:" + pk))
         if lim.get("quota"):
@@ -1897,6 +1919,26 @@ class Bot:
         if note:
             lines += ["", note]
         self._show(c, "\n".join(lines), kb(row1, row2, row3, [(tr(L, "b_list"), "cl:0")] + self._back(c)), msg)
+
+    def show_client_out(self, c: dict, pk: str, msg: dict | None) -> None:
+        """Выбор личного выхода клиента (кнопка «Выход» на карточке): как у всех, напрямую, выход, блок."""
+        L = c["lang"]
+        x = self._client(pk)                 # клиента удалили, пока экран открыт — «такого клиента нет»
+        st = self.ops.snapshot()
+        cur = (st.get("clients", {}).get(pk) or {}).get("outbound", "inherit")
+        lines = [tr(L, "co_title", name=self._name(x)),
+                 tr(L, "cd_exit_bal" if self.ops.balanced(pk) else "cd_exit",
+                    out=self.out_label(c, self.ops.client_out(pk), st)),
+                 "", tr(L, "co_pick")]
+        # ⭐ — по записи в state: под балансировкой фактический выход выбирает она, и ⭐ стоит на «Как у всех»
+        star = lambda out: " ⭐" if cur == out else ""
+        rows = [[(tr(L, "o_inherit", False) + star("inherit"), "cs:inherit:" + pk)],
+                [("🏠 " + tr(L, "ex_direct", False) + star("direct"), "cs:direct:" + pk)]]
+        rows += [[(f"{self._exit_icon(u)} {u['name']}{star('up:' + u['id'])}",
+                   "cs:up:" + u["id"] + ":" + pk)] for u in st.get("upstreams") or []]
+        rows.append([(tr(L, "b_block", False) + star("block"), "cs:block:" + pk)])
+        rows.append([(tr(L, "b_client"), "c:" + pk)])
+        self._show(c, "\n".join(lines), kb(*rows), msg)
 
     def _exit_icon(self, u: dict) -> str:
         if not u.get("enabled", True):
@@ -2096,6 +2138,21 @@ class Bot:
         name = next((u["name"] for u in st.get("upstreams", []) if out == "up:" + u["id"]), "")
         self.ops.audit(Msg("tg.act_default", name=name) if name else Msg("tg.act_default_direct"))
         return tr(c["lang"], "df_ok", False, out=label)
+
+    def do_client_out(self, c: dict, pk: str, out: str) -> str:
+        """Смена личного выхода клиента (кнопки экрана «Выход» карточки): запись клиента, как в панели."""
+        x = self._client(pk)
+        st = self.ops.snapshot()
+        if out not in ("inherit", "direct", "block") \
+                and not any(out == "up:" + u["id"] for u in st.get("upstreams", [])):
+            raise BotError("gone_exit")                # как do_default: выхода нет (или значение левые)
+        self.ops.set_client_out(pk, out)
+        label = tr(c["lang"], "o_inherit") if out == "inherit" else self.out_label(c, out, st)
+        # в журнал панели — сообщением: его переводит браузер на язык панели, а не бота
+        name = next((u["name"] for u in st.get("upstreams", []) if out == "up:" + u["id"]), "")
+        self.ops.audit(Msg("tg.act_client_out", name=self._name(x), out=name) if name
+                       else Msg("tg.act_client_out_" + out))      # inherit | direct | block
+        return tr(c["lang"], "co_ok", False, name=self._name(x), out=label)
 
     def do_route(self, c: dict, text: str) -> None:
         L = c["lang"]
