@@ -399,7 +399,8 @@ class WgSubnetClashTest(Shell):
 
 
 # ============================================================ 3. перенос сервера в свой контейнер панели
-class MoveAppTest(Shell):
+class _MoveBase(Shell):
+    """Контейнер, поставленный не панелью, в сети AmneziaDNS — общее для тестов переноса в свой контейнер."""
     BODY = (sh_fn("move_app") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
             + 'link_input_ip() { echo 10.255.255.243; }\n')
 
@@ -415,6 +416,9 @@ class MoveAppTest(Shell):
 
     def move(self, **env):
         return self.run_sh(self.BODY + "move_app amnezia-awg2; echo \"rc=$? AMN=${AMN:-}\"\n", **env)
+
+
+class MoveAppTest(_MoveBase):
 
     def test_moved(self):
         r, ls = self.move()
@@ -695,11 +699,8 @@ class WgSummaryTest(Shell):
 
 
 # ============================================================ 6. стенд части 5б (настоящий Docker) нашёл
-class MovedKeepsAmneziaDnsTest(Shell):
-    """Стенд части 5б: свой контейнер, в который перенесён сервер контейнера приложения, — в сети его AmneziaDNS (её адрес —
-    DNS в конфигах клиентов). Обновление пересоздавало его только со своими сетями (сети Docker хранит лишь при перезапуске)
-    — у перенесённых клиентов переставали разбираться имена; повтор команды после переноса, оборванного после
-    переименования, ставил свой из файлов переноса — тоже без неё."""
+class _DnsBase(Shell):
+    """Свой контейнер с файлами сервера на диске — общее для тестов сети AmneziaDNS."""
     FUNCS = (sh_fn("run_server_container") + sh_fn("saved_port") + sh_fn("our_container") + sh_fn("dns_nets_of")
              + sh_fn("app_left") + sh_fn("router_up") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
@@ -709,6 +710,12 @@ class MovedKeepsAmneziaDnsTest(Shell):
         with open(os.path.join(self.srv, "awg0.conf"), "w") as f:
             f.write(CONF)
 
+
+class MovedKeepsAmneziaDnsTest(_DnsBase):
+    """Стенд части 5б: свой контейнер, в который перенесён сервер контейнера приложения, — в сети его AmneziaDNS (её адрес —
+    DNS в конфигах клиентов). Обновление пересоздавало его только со своими сетями (сети Docker хранит лишь при перезапуске)
+    — у перенесённых клиентов переставали разбираться имена; повтор команды после переноса, оборванного после
+    переименования, ставил свой из файлов переноса — тоже без неё."""
     def refresh(self, nets, extra=None):
         st = {"amnezia-awg2": {"status": "running", "policy": "always", "mounts": ["/lib/modules", self.srv],
                                "nets": nets, "image": "sha256:old", "ports": {"51820/udp": "51820"}},
@@ -761,7 +768,7 @@ class MovedKeepsAmneziaDnsTest(Shell):
         self.assertNotIn("amnezia-dns-net", self.get_state()["amnezia-awg2"]["nets"], r.stdout + r.stderr)
 
 
-class HealDnsNetsTest(MovedKeepsAmneziaDnsTest):
+class HealDnsNetsTest(_DnsBase):
     """Стенд части 5б: перенос оборвали между созданием своего контейнера и его подключением к сети AmneziaDNS (после
     перезагрузки панель запускает созданный сама) — любой следующий запуск установщика подключает его, без перезапуска."""
 
@@ -785,7 +792,7 @@ class HealDnsNetsTest(MovedKeepsAmneziaDnsTest):
         self.assertFalse([x for x in ls if "network connect" in x], ls)
 
 
-class MovePanelPolicyTest(MoveAppTest):
+class MovePanelPolicyTest(_MoveBase):
     """Стенд части 5б: перенос останавливает панель (она ведёт контейнер). Обрыв между остановкой контейнера приложения и
     запуском своего (пропало питание) оставлял панель остановленной и после перезагрузки («unless-stopped»): ни VPN, ни
     панели, пока человек не запустит команду снова. Как при откате (Ф2-03): на время переноса — «always», после — своя."""
