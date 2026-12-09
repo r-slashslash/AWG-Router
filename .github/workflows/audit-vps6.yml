@@ -1,0 +1,380 @@
+# ВРЕМЕННЫЙ стенд этапа 2.3, часть 6а (1.27.0): тестовый VPS в России — настоящие перезагрузки с тем, что сделал этап 2.3
+# (audit/vps6/vps.sh; основа — стенд VPS этапа 2.2, части 4б). Фазы — словами в сообщении коммита: phase:o1 … phase:o5
+# (свой контейнер: выключенный AmneziaWG с ожидающей правкой → перезагрузка → включение; остановлен командой Docker →
+# перезагрузка; WireGuard — порт и подсеть; откат с ожидающей правкой и копия 1.27.0 на 1.26.0; режим хоста — то же, занятый
+# порт; «хост → контейнер» → перезагрузка), phase:a1, a2 (контейнер «как у приложения» с AmneziaDNS: перенос → перезагрузка,
+# обновление, откат со строкой). Удалить вместе с веткой audit-tmp-236a; метки audit-236a-* в пакете ghcr.io — владелец.
+name: audit-vps6
+on:
+  push:
+    branches: [audit-tmp-236a]
+permissions:
+  contents: read
+concurrency:
+  group: audit-vps6
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:o1') || contains(github.event.head_commit.message, 'phase:a1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push audit-236a images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$repo:audit-236a-panel" .
+          docker build -q -t "$repo:audit-236a-server" awg-server
+          docker push -q "$repo:audit-236a-panel" && docker push -q "$repo:audit-236a-server"
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-236a-panel")
+          s=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-236a-server")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "server=$s" >>"$GITHUB_OUTPUT"
+          echo "$p"; echo "$s"
+  o1:
+    if: contains(github.event.head_commit.message, 'phase:o1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 120
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Install 1.26.0 (own container)
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: AmneziaWG client, dead exit, Russia, DNS on the server, probes
+        run: $V prep
+      - name: The move (update 1.26.0 to the branch)
+        run: $V scn move-up move
+      - name: The WireGuard server, a WireGuard client
+        run: $V wgprep
+      - name: Own DNS per protocol, 300 000 domains
+        if: always()
+        run: $V dnsprep
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: Memory and CPU (container mode, lists)
+        if: always()
+        run: $V bench 1.27.0-lists
+      - name: DNS - 100 names a second, the start of a block
+        if: always()
+        run: $V dnsload container
+      - name: Speed of both protocols (container mode)
+        if: always()
+        run: $V speed container
+      - name: Backup and the Server tab as it is
+        if: always()
+        run: $V backup normal
+      - name: The Server tab
+        if: always()
+        run: $V cap normal
+      - name: AmneziaWG off with a pending change (port, Jc)
+        if: always()
+        run: $V scn6 awgoff-pending
+      - name: The Server tab (off, pending)
+        if: always()
+        run: $V cap off-pending
+      - name: Reboot in 25 s
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  o2:
+    if: contains(github.event.head_commit.message, 'phase:o2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (AmneziaWG off with a pending change)
+        run: $V post
+      - name: Off by fact
+        if: always()
+        run: $V offview after-reboot
+      - name: Switch on - the stopped container made again with the new port
+        if: always()
+        run: $V scn6 awgon
+      - name: The Server tab (on, the new port)
+        if: always()
+        run: $V cap on-new-port
+      - name: Stopped by a Docker command with the switch on
+        if: always()
+        run: $V scn6 hand
+      - name: Reboot in 25 s (stopped by hand - Docker starts its own container)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  o3:
+    if: contains(github.event.head_commit.message, 'phase:o3')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 120
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (it was stopped by a Docker command)
+        run: $V post
+      - name: WireGuard on the Server tab - a taken port, a new port, a new subnet
+        if: always()
+        run: $V wgchg
+      - name: AmneziaWG off with a pending change again
+        if: always()
+        run: $V scn6 awgoff-pending
+      - name: Backup while off with a pending change
+        if: always()
+        run: $V backup offpend
+      - name: Rollback to 1.26.0 (AmneziaWG on, the pending change dropped)
+        if: always()
+        run: $V scn6 rollback
+      - name: The 1.27.0 backup restored on 1.26.0
+        if: always()
+        run: $V scn6 restore-offpend
+      - name: Forward again
+        if: always()
+        run: $V scn move-up move
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: To host mode
+        if: always()
+        run: $V scn hostmode move
+      - name: ufw
+        if: always()
+        run: $V ufwck
+      - name: Memory and CPU (host mode, lists)
+        if: always()
+        run: $V bench 1.27.0-host-lists
+      - name: DNS in host mode - 100 names a second, the start of a block
+        if: always()
+        run: $V dnsload host
+      - name: Speed of both protocols (host mode)
+        if: always()
+        run: $V speed host
+      - name: The Server tab (host mode)
+        if: always()
+        run: $V cap host
+      - name: AmneziaWG off with a pending change (host mode)
+        if: always()
+        run: $V scn6 awgoff-pending
+      - name: Backup (host mode, off, pending)
+        if: always()
+        run: $V backup hostoff
+      - name: Reboot in 25 s (host mode, AmneziaWG off)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  o4:
+    if: contains(github.event.head_commit.message, 'phase:o4')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 120
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (host mode, AmneziaWG off)
+        run: $V post
+      - name: Off by fact
+        if: always()
+        run: $V offview after-reboot-host
+      - name: hobs
+        if: always()
+        run: $V hobs
+      - name: Switch on with the pending port taken - the way back
+        if: always()
+        run: $V scn6 busyon
+      - name: Off with a pending change again
+        if: always()
+        run: $V scn6 awgoff-pending
+      - name: Rollback to 1.26.0 from host mode
+        if: always()
+        run: $V scn6 rollback
+      - name: The 1.27.0 backup restored on 1.26.0 (host)
+        if: always()
+        run: $V scn6 restore-hostoff
+      - name: Forward again
+        if: always()
+        run: $V scn move-up move
+      - name: Host mode to container mode on the real service
+        if: always()
+        run: $V scn tocont new
+      - name: Reboot in 25 s (container mode after host mode)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  o5:
+    if: contains(github.event.head_commit.message, 'phase:o5')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (container mode after host mode)
+        run: $V post
+      - name: Engines
+        if: always()
+        run: $V engine-is
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  a1:
+    if: contains(github.event.head_commit.message, 'phase:a1')
+    needs: images
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 120
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh app
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Install 1.26.0 (an app-like container with AmneziaDNS)
+        run: $V pre
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: AmneziaWG client, dead exit, probes
+        run: $V prep
+      - name: AmneziaDNS on 1.26.0
+        if: always()
+        run: $V appdnsq 1.26.0
+      - name: The move of the app's server into our own (AWGR_APP=move)
+        if: always()
+        run: $V scn move-app move
+      - name: AmneziaDNS after the move
+        if: always()
+        run: $V appdnsq moved
+      - name: The WireGuard server, a WireGuard client
+        if: always()
+        run: $V wgprep
+      - name: Reboot in 25 s
+        run: $V reboot
+      - name: Clean up if it failed
+        if: failure()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  a2:
+    if: contains(github.event.head_commit.message, 'phase:a2')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps6/vps.sh app
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot (the moved server)
+        run: $V post
+      - name: AmneziaDNS after the reboot
+        if: always()
+        run: $V appdnsq after-reboot
+      - name: An update again (our container made again)
+        if: always()
+        run: $V scn refresh new
+      - name: AmneziaDNS after the update
+        if: always()
+        run: $V appdnsq after-update
+      - name: Rollback to 1.26.0 after the move
+        if: always()
+        run: $V scn move-down move
+      - name: The rollback's line and its command
+        if: always()
+        run: $V rbline
+      - name: Forward again
+        if: always()
+        run: $V scn move-up move
+      - name: AmneziaDNS forward again
+        if: always()
+        run: $V appdnsq forward-again
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  diag:
+    if: contains(github.event.head_commit.message, 'phase:diag')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 15
+    steps:
+      - name: What is on the machine
+        run: |
+          uptime; df -h / | tail -1; free -m | head -2
+          sudo docker ps -a --format '{{.Names}} {{.Status}}'; sudo docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          systemctl list-unit-files 'awg*' --no-legend; sudo ufw status | head -8; sudo ufw status | grep -c '^[0-9]'
+          ls /opt; sudo nft list tables; sudo docker volume ls -q | wc -l; sudo docker system df
+          sudo journalctl --disk-usage
