@@ -1,0 +1,235 @@
+"""Обрыв установщика на шаге (стенд Ф2; проверка Х — шаг o:<модуль>: запущен контейнер compose run с этим модулем). Ждёт условие шага, опрашивая Docker (сокет) и сеть входа раз в ~0,02 с, и
+обрывает: mod — только контейнер compose run (перенос умер, установщик жив); kill — как пропало питание (группа процессов установщика, `docker compose`, процессы `python3 -m app.*`
+контейнеров compose run и сами эти контейнеры — kill -9), ssh — kill -9 клиента ssh (сессия оборвана).
+    cut.py <шаг> <kill|ssh> <PID группы или клиента ssh> <журнал установщика> <секунд ждать>
+Шаги: r1 панель остановлена (откат); r2 во входе уже правила «до панели» и ещё страж; r3 стража нет, маршрутизатор
+есть; r4 маршрутизатора нет, свой вход ещё не перезапущен; r5 установщик 1.26.0 начал свою часть; u1 начало
+refresh_own_server; u2 прежний вход переименован, нового нет; u3 новый вход создан и не запущен; u4 «Starting», панели нет.
+Часть 2б этапа 2.2 (вход WireGuard): w1 — откат: панель остановлена, вход WireGuard уже убран (wginput.remove), маршрутизатор
+есть, у входа AmneziaWG ещё страж и нет правил «до панели»; n1 — удаление: панели уже нет (compose down), вход WireGuard
+ещё есть; n2 — удаление: входа WireGuard уже нет, маршрутизатор ещё есть. kill убивает и все процессы install.sh (у
+удаления под script они в своей сессии — без этого убивалась бы только оболочка стенда).
+Часть 3в (режим хоста, служба WireGuard awg-router-wg): hw1 — откат: панель остановлена, файла службы уже нет, установщик
+прежней версии ещё не начал; hn1 — удаление: панели нет, служба ещё есть; hn2 — службы уже нет, таблица панели на хосте
+ещё стоит. r1 и r5 годятся и в режиме хоста.
+Этап 2.3, часть 5б (перенос сервера контейнера приложения в свой — move_app): o:app.movehost check, o:app.movehost own (модуль
+идёт); ma1 — контейнер приложения уже остановлен, ещё не переименован; ma2 — переименован (<имя>-app-…), своего ещё нет;
+ma3 — свой создан, не запущен; ma4 — свой запущен, проверка awg0 ещё идёт; ma5 — перенос удался (строка в журнале), дальше
+маршрутизатор и панель; o:app.leave --start — возврат после неудачи запускает прежний за воротами."""
+import http.client
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+
+POINT, ACTION, PID, LOG, WAIT = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], float(sys.argv[5])
+
+
+class UConn(http.client.HTTPConnection):
+    def __init__(self):
+        super().__init__("localhost", timeout=3)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(3)
+        self.sock.connect("/var/run/docker.sock")
+
+
+def dget(path):
+    try:
+        c = UConn()
+        c.request("GET", path)
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return json.loads(body) if r.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def cinfo(name):
+    return dget(f"/containers/{name}/json")
+
+
+def names():
+    got = dget("/containers/json?all=1") or []
+    return {n.lstrip("/"): c for c in got for n in c.get("Names", [])}
+
+
+def tables(pid):
+    if not pid:
+        return ""
+    p = subprocess.run(["nsenter", "-t", str(pid), "-n", "--", "nft", "list", "tables"], capture_output=True, text=True,
+                       timeout=5)
+    return p.stdout
+
+
+def log_has(*words):
+    try:
+        with open(LOG, errors="replace") as f:
+            t = f.read()
+    except OSError:
+        return False
+    return any(w in t for w in words)
+
+
+WGUNIT = "/etc/systemd/system/awg-router-wg.service"
+
+
+def host_table():
+    p = subprocess.run(["nft", "list", "table", "ip", "awgr"], capture_output=True, text=True, timeout=5)
+    return p.returncode == 0
+
+
+inp0 = cinfo("amnezia-awg2") or {}
+started0 = (inp0.get("State") or {}).get("StartedAt")
+seen = {"panel_down": False, "router_gone": False, "panel_gone": False}
+
+
+def cond():
+    if POINT in ("r1", "r2", "r3", "r4", "r5", "s1"):
+        pan = cinfo("awg-router") or {}
+        if not (pan.get("State") or {}).get("Running"):
+            seen["panel_down"] = True
+        if not seen["panel_down"]:
+            return False
+        if POINT == "r1":
+            return True
+        if POINT == "s1":       # проверка Х: откат запустил остановленный вход (ворота закрыты), правил «до панели» ещё нет
+            inp = cinfo("amnezia-awg2") or {}
+            st = inp.get("State") or {}
+            pid = st.get("Pid")
+            return bool(st.get("Running")) and st.get("StartedAt") != started0 and cinfo("awg-router-net") is not None \
+                and "table ip awgr\n" not in tables(pid)
+        inp = cinfo("amnezia-awg2") or {}
+        pid = (inp.get("State") or {}).get("Pid")
+        router = cinfo("awg-router-net")
+        if POINT == "r2":
+            t = tables(pid)
+            return "table ip awgr\n" in t and "awgr_guard" in t
+        if POINT == "r3":
+            t = tables(pid)
+            return router is not None and pid and "awgr_guard" not in t
+        if router is None:
+            seen["router_gone"] = True
+        if POINT == "r4":
+            return router is None and (inp.get("State") or {}).get("StartedAt") == started0
+        if POINT == "r5":
+            return seen["router_gone"] and log_has("Checking the system")
+    if POINT == "w1":          # часть 2б: вход WireGuard убран первым, остальное ещё не тронуто
+        pan = cinfo("awg-router") or {}
+        if not (pan.get("State") or {}).get("Running"):
+            seen["panel_down"] = True
+        if not seen["panel_down"] or cinfo("awg-router-wg") is not None or cinfo("awg-router-net") is None:
+            return False
+        inp = cinfo("amnezia-awg2") or {}
+        t = tables((inp.get("State") or {}).get("Pid"))
+        return "awgr_guard" in t and "table ip awgr\n" not in t
+    if POINT in ("n1", "n2"):  # часть 2б: удаление панели
+        if cinfo("awg-router") is None:
+            seen["panel_gone"] = True
+        if not seen["panel_gone"]:
+            return False
+        if POINT == "n1":
+            return cinfo("awg-router-wg") is not None
+        return cinfo("awg-router-wg") is None and cinfo("awg-router-net") is not None
+    if POINT == "hw1":         # часть 3в, режим хоста: откат — панель остановлена, служба WireGuard уже убрана, установщик
+        # прежней версии ещё не начал (в режиме хоста больше снимать нечего: правила на хосте — их сменит прежняя панель)
+        pan = cinfo("awg-router") or {}
+        if not (pan.get("State") or {}).get("Running"):
+            seen["panel_down"] = True
+        return seen["panel_down"] and not os.path.exists(WGUNIT) and not log_has("Checking the system")
+    if POINT in ("hn1", "hn2"):  # часть 3в, режим хоста: удаление — панели уже нет; hn1 — служба WireGuard ещё есть; hn2 —
+        # её уже нет, а правила панели на хосте ещё стоят (снятие — следующий шаг app.uninstall)
+        if cinfo("awg-router") is None:
+            seen["panel_gone"] = True
+        if not seen["panel_gone"]:
+            return False
+        if POINT == "hn1":
+            return os.path.exists(WGUNIT)
+        return not os.path.exists(WGUNIT) and host_table()
+    if POINT in ("ma1", "ma2", "ma3", "ma4", "ma5"):   # часть 5б: перенос в свой контейнер
+        if not log_has("Moving the AmneziaWG server from container"):
+            return False
+        n = names()
+        app = [k for k in n if k.startswith("amnezia-awg2-app-")]
+        cur = n.get("amnezia-awg2") or {}
+        st = cur.get("State") if isinstance(cur.get("State"), str) else ""
+        if POINT == "ma1":
+            pan = cinfo("awg-router") or {}
+            return not app and bool(cur) and st in ("exited", "created") and not (pan.get("State") or {}).get("Running")
+        if POINT == "ma2":
+            return bool(app) and not cur
+        if POINT == "ma3":
+            return bool(app) and st == "created"
+        if POINT == "ma4":
+            return bool(app) and st == "running" and not log_has("The AmneziaWG server runs in the panel's container",
+                                                                    "did not come up in the panel's container")
+        return log_has("The AmneziaWG server runs in the panel's container")
+    if POINT.startswith("o:"):
+        mod = POINT[2:]
+        flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))
+        for c in dget(f"/containers/json?filters={flt}") or []:
+            if mod in " ".join(c.get("Command", "").split()):
+                return True
+        return False
+    if POINT == "u1":
+        return log_has("Updating the AmneziaWG container")
+    if POINT == "u2":
+        n = names()
+        return "amnezia-awg2" not in n and any(k.startswith("amnezia-awg2-prev-") for k in n)
+    if POINT == "u3":
+        i = cinfo("amnezia-awg2") or {}
+        return (i.get("State") or {}).get("Status") == "created"
+    if POINT == "u4":
+        pan = cinfo("awg-router") or {}
+        return log_has("Starting") and not (pan.get("State") or {}).get("Running")
+    return False
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+t0 = time.time()
+while time.time() - t0 < WAIT:
+    if cond():
+        break
+    if ACTION == "kill" and not alive(PID):
+        print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
+        sys.exit(2)
+    time.sleep(0.02)
+else:
+    print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
+    sys.exit(3)
+
+hit = time.time()
+if ACTION == "ssh":
+    os.kill(PID, signal.SIGKILL)
+elif ACTION == "int":
+    os.killpg(PID, signal.SIGINT)  # Ctrl+C в терминале установщика: SIGINT всей группе переднего плана
+elif ACTION == "mod":
+    # исправления Х (Х1-07): умер только перенос (нехватка памяти), установщик жив — он запустит панель 1.27.0 снова
+    for cid in subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.oneoff=True"],
+                              capture_output=True, text=True).stdout.split():
+        subprocess.run(["docker", "kill", cid], capture_output=True)
+else:
+    try:
+        os.killpg(PID, signal.SIGKILL)
+    except OSError:
+        pass
+    subprocess.run(["pkill", "-9", "-f", "install.sh"], check=False)   # часть 2б: и под script (своя сессия)
+    subprocess.run(["pkill", "-9", "-f", "docker compose|docker-compose"], check=False)
+    subprocess.run(["pkill", "-9", "-f", "python3 -m app\\."], check=False)
+    for cid in subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.oneoff=True"],
+                              capture_output=True, text=True).stdout.split():
+        subprocess.run(["docker", "kill", cid], capture_output=True)
+print(f"CUT {POINT} {ACTION} at +{hit - t0:.2f}s", flush=True)

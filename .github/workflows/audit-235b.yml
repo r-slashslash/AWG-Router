@@ -1,0 +1,175 @@
+# Временный стенд этапа 2.3, часть 5б (AWG Router 1.27.0): установщик части 5а на настоящем Docker — перенос сервера контейнера
+# приложения в свой контейнер с AmneziaDNS (обрыв на каждом шаге, Docker 20.10–29, свой не поднялся), «режим хоста → контейнер»
+# на настоящей службе, выключенный AmneziaWG и правка, ждущая включения (обновление, откат, удаление, режим хоста), остановленный
+# командой Docker, строки Р24. Какие задания стенда идут — audit/m5/run.txt; сетевые поломки DNS приложения (container_e2e.py
+# router) — у коммита со словом «mut:»; «mut-only:» — только поломки. Удалить с веткой audit-tmp-235b-st; метки audit-m5-* в
+# ghcr.io удаляет владелец.
+name: audit-235b
+on:
+  push:
+    branches: [audit-tmp-235b-st]
+permissions:
+  contents: read
+jobs:
+  images:
+    if: "!contains(github.event.head_commit.message, 'mut-only:')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+      serverx: ${{ steps.b.outputs.serverx }}
+      serverbad: ${{ steps.b.outputs.serverbad }}
+      panelhl: ${{ steps.b.outputs.panelhl }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-m5-panel" .
+          docker build -q -t "$r:audit-m5-server" awg-server
+          docker build -q --label m5=another -t "$r:audit-m5-serverx" awg-server
+          # serverbad: сервер не поднимается (start.sh без awg-quick up) — перенос в свой контейнер не удаётся
+          rm -rf /tmp/sb && cp -r awg-server /tmp/sb
+          printf '#!/bin/bash\necho "stand 5b: a server that never comes up"\nexec tail -f /dev/null\n' >/tmp/sb/start.sh
+          chmod 755 /tmp/sb/start.sh
+          docker build -q -t "$r:audit-m5-serverbad" /tmp/sb
+          # panelhl: модуль «режим хоста → контейнер» (app.leave --host) не проходит
+          rm -rf /tmp/hl && cp -r . /tmp/hl && python3 audit/m5/hl.py /tmp/hl/app/leave.py
+          docker build -q -t "$r:audit-m5-panelhl" /tmp/hl
+          for t in panel server serverx serverbad panelhl; do
+            docker push -q "$r:audit-m5-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-m5-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # перенос сервера контейнера приложения в свой (с AmneziaDNS): без терминала, «нет», перенос, перезагрузка, «Вернуть
+          # всё напрямую», откат и вперёд, удаление — на Docker 20.10, 24.0, 26.1, 27.5, машины и 29
+          - {id: mvupd, chain: mvupd, mode: app}
+          - {id: mvupd-d20, chain: mvupd, mode: app, os: ubuntu-22.04, docker: "20.10"}
+          - {id: mvupd-d24, chain: mvupd, mode: app, os: ubuntu-22.04, docker: "24.0"}
+          - {id: mvupd-d26, chain: mvupd, mode: app, os: ubuntu-22.04, docker: "26.1"}
+          - {id: mvupd-d27, chain: mvupd, mode: app, os: ubuntu-22.04, docker: "27.5"}
+          - {id: mvupd-d29, chain: mvupd, mode: app, docker: "29"}
+          # обрыв переноса на каждом шаге (kill — как пропало питание; без перезагрузки 150 с, «перезагрузка», та же команда)
+          - {id: mvcut-check, chain: mvcut, mode: app, cut: "o:app.movehost check", noboot: 1}
+          - {id: mvcut-own, chain: mvcut, mode: app, cut: "o:app.movehost own", noboot: 1}
+          - {id: mvcut-ma1, chain: mvcut, mode: app, cut: ma1, noboot: 1}
+          - {id: mvcut-ma2, chain: mvcut, mode: app, cut: ma2, noboot: 1}
+          - {id: mvcut-ma3, chain: mvcut, mode: app, cut: ma3, noboot: 1}
+          - {id: mvcut-ma4, chain: mvcut, mode: app, cut: ma4, noboot: 1}
+          - {id: mvcut-ma5, chain: mvcut, mode: app, cut: ma5, noboot: 1}
+          - {id: mvmod-check, chain: mvcut, mode: app, cut: "o:app.movehost check", cuthow: mod}
+          - {id: mvmod-own, chain: mvcut, mode: app, cut: "o:app.movehost own", cuthow: mod}
+          - {id: mvcut26-ma2, chain: mvcut, mode: app, cut: ma2, noboot: 1, cutfrom: 26}
+          - {id: mvcut26-ma3, chain: mvcut, mode: app, cut: ma3, noboot: 1, cutfrom: 26}
+          - {id: mvcut-ma3-d20, chain: mvcut, mode: app, cut: ma3, noboot: 1, os: ubuntu-22.04, docker: "20.10"}
+          # свой не поднялся — всё обратно, прежний за воротами
+          - {id: mvbad, chain: mvbad, mode: app}
+          - {id: mvbad-d20, chain: mvbad, mode: app, os: ubuntu-22.04, docker: "20.10"}
+          # режим хоста → контейнер на настоящей службе
+          - {id: tocont2-app, chain: tocont2, mode: host, var: app}
+          - {id: tocont2-own-ufw, chain: tocont2, mode: host, var: own, ufw: 1}
+          - {id: tocont2-hl, chain: tocont2, mode: host, var: hl}
+          # выключенный AmneziaWG и правка, ждущая включения
+          - {id: offupd-own, chain: offupd, mode: own}
+          - {id: offupd-own-pend, chain: offupd, mode: own, pend: 1}
+          - {id: offupd-app, chain: offupd, mode: app}
+          - {id: offupd-app-pend, chain: offupd, mode: app, pend: 1}
+          - {id: offhm-own-pend, chain: offhm, mode: own, pend: 1, ufw: 1}
+          - {id: offhm-app-pend, chain: offhm, mode: app, pend: 1, ufw: 1}
+          - {id: offhm-own, chain: offhm, mode: own}
+          # остановленный командой Docker
+          - {id: handupd-own, chain: handupd, mode: own}
+          - {id: handupd-app, chain: handupd, mode: app}
+          # Р24 на настоящей установке
+          - {id: r24-own, chain: r24, mode: own}
+          - {id: r24-own-ufw, chain: r24, mode: own, ufw: 1}
+          - {id: r24-host, chain: r24, mode: host}
+          - {id: r24-host-ufw, chain: r24, mode: host, ufw: 1}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} NOBOOT=${{ matrix.noboot }} CUTFROM=${{ matrix.cutfrom }} VAR=${{ matrix.var }} PEND=${{ matrix.pend }} UFW=${{ matrix.ufw }} F2_LOGS=/root/m5 PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} SERVERBAD_REF=${{ needs.images.outputs.serverbad }} PANELHL_REF=${{ needs.images.outputs.panelhl }} bash audit/m5/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/m5/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          grep -E '^(macvlan|br_netfilter) ' /proc/modules || true
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: $ST chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST logs
+
+  mut:
+    # сетевые поломки DNS приложения перенесённому своему входу: container_e2e.py router (macvlan) должен покраснеть
+    if: contains(github.event.head_commit.message, 'mut:') || contains(github.event.head_commit.message, 'mut-only:')
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [none, nat_direct, iprule-panel, iprule-start, noskip, dport-any]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    name: mut-${{ matrix.m }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, awg, amneziawg-go, wg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: Breakage
+        run: python3 audit/mut235b/mutate.py ${{ matrix.m }} && git diff --stat
+      - name: container_e2e.py router
+        run: |
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router >/tmp/ce.log 2>&1 || true
+          grep -E '^(FAIL|[0-9]+/[0-9]+$)' /tmp/ce.log || tail -n 40 /tmp/ce.log
+          if grep -q '^FAIL' /tmp/ce.log || ! grep -qE '^[0-9]+/[0-9]+$' /tmp/ce.log; then exit 1; fi
