@@ -76,7 +76,9 @@ interface restart; a new port of a server in a container re-creates the containe
 when it is created): `Target.change_port` → `system.recreate_with_port`, with the old container brought back
 if the new one doesn't come up. A change or an update of the panel's own container cut off midway leaves the
 server stopped under another name; `system.recover_renamed` (from `discover`) brings it back with its old config
-(`data/port-change.json`). A disabled client is kept in the config as a commented block marked
+(`data/port-change.json`) — and so a move of an app container's server into ours cut off midway (`<name>-app-<time>`: the
+app's container back behind the gate, or ours made and not started yet started; the installer keeps ours in the app's
+AmneziaDNS network on every making of it — `dns_nets_of`, `heal_dns_nets`). A disabled client is kept in the config as a commented block marked
 `#awgr:disabled`, so its address stays taken.
 
 The server's interface comes from `awg-quick`, which takes the AmneziaWG kernel module when it is loaded
