@@ -68,6 +68,9 @@ jobs:
           - {id: hmnew, chain: hmnew, mode: own}
           - {id: hmnew-tty, chain: hmnew, mode: own, tty: 1}
           - {id: hmapp, chain: hmapp, mode: host}
+          # Н8 без обрыва: переход остановился на «нет образа сервера»
+          - {id: hmnoimg, chain: hmnoimg, mode: own}
+          - {id: hmnoimg-d20, chain: hmnoimg, mode: own, os: ubuntu-22.04, docker: "20.10"}
           - {id: hmapp-tty, chain: hmapp, mode: host, tty: 1}
           # обрыв на каждом шаге: kill (как пропало питание) — без перезагрузки 150 с и та же команда / «перезагрузка» и та же команда
           - {id: hmcut-chk-same, chain: hmcut, mode: own, cut: "o:app.movehost+check", after: same}

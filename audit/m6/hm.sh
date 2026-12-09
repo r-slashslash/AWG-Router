@@ -345,6 +345,25 @@ PY
       grep -c 'already exists on the host' "$LOGS/tocont-app.log" | sed 's/^/RESULT hmapp: "already exists" lines: /' | tee -a "$LOGS/results.txt"
       mvview "app: after"; hm_view "app: after"; hostleft "app: after"
       sleep 20; state "app: after"; win "app: after" ;;
+    hmnoimg)  # Н8: «хост → контейнер» остановился на «нет образа сервера» (.env уже «container»): обновление после этого
+              # (кнопка в панели) возвращает режим хоста, нового контейнера рядом с сервером хоста нет; та же команда — переносит
+      hm_prep || return 1; hm_snap
+      cp "$DIR/IMAGES" "$LOGS/IMAGES.good"; cp "$DIR/awg-server/Dockerfile" "$LOGS/Dockerfile.good"
+      docker image rm awg-router-net >/dev/null 2>&1
+      sed -i "s#^SERVER_IMAGE=.*#SERVER_IMAGE=ghcr.io/r-slashslash/awg-router:audit-m6-none@sha256:$(printf '0%.0s' $(seq 1 64))#" "$DIR/IMAGES"
+      echo "RUN false" >>"$DIR/awg-server/Dockerfile"
+      hm_tocont "noimg"; hm_view "noimg: stopped"
+      grep -E 'Failed to get|nothing was changed' "$LOGS/tocont-noimg.log" | head -2 | sed 's/^/noimg: /'
+      res "noimg: .env mode after the stop: $(envget AWG_MODE), mode-from: [$(cat "$DIR/data/mode-from" 2>/dev/null)]"
+      cp "$LOGS/IMAGES.good" "$DIR/IMAGES"; cp "$LOGS/Dockerfile.good" "$DIR/awg-server/Dockerfile"
+      note "an update after the stop (as the panel's button)"; base; wgbase
+      AWGR_SRC_URL="file://$LOGS/br.tgz" timeout 2400 awg-router update </dev/null >"$LOGS/noimg-upd.log" 2>&1; res "noimg: update rc=$?"
+      hide_secrets "$DIR"; grep -E 'stopped before|stays in the|cut off|not found|Installing AmneziaWG|already' "$LOGS/noimg-upd.log" | head -5 | sed 's/^/noimg upd: /'
+      hm_after "noimg: after an update"
+      [ "$(envget AWG_MODE)" = host ] || res "noimg: HM-NOT-BACK (mode $(envget AWG_MODE))"
+      docker container inspect amnezia-awg2 >/dev/null 2>&1 && res "noimg: HM-NEW-CONTAINER-NEXT-TO-THE-HOST ($(docker container inspect -f '{{.State.Status}}' amnezia-awg2))"
+      hm_tocont "after noimg"; hm_cmp "files after the move" "$LOGS/host-before.conf" "$DIR/awg-server/data/awg0.conf"
+      hm_after "a move after noimg" ;;
     hmcut)
       ufw_on
       hm_prep || return 1; hm_snap
