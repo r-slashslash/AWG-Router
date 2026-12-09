@@ -567,7 +567,10 @@ reclient() { # $1 метка: конфиг клиента AmneziaWG заново
   echo "$port" >"$P/port"
   mkconf "$L/client-orig.conf" "$HIP:$port"; rm -f "$L/client-orig.conf"
   ip netns exec ucli "$P/bin/awg" setconf ucli0 "$P/ucli0.conf" 2>&1 | head -2
-  ip netns exec ucli ip addr flush dev ucli0 2>/dev/null; ip netns exec ucli ip addr add "$(cat "$P/client-addr")" dev ucli0
+  old=$(ip netns exec ucli ip -o -4 addr show dev ucli0 | awk '{print $4}')
+  ip netns exec ucli ip addr add "$(cat "$P/client-addr")" dev ucli0 2>/dev/null
+  for a in $S1 $S2 $DNSIP $APPDNS_IP; do ip netns exec ucli ip route replace "$a/32" dev ucli0; done
+  for o in $old; do [ "$o" = "$(cat "$P/client-addr")" ] || ip netns exec ucli ip addr del "$o" dev ucli0; done
   for a in $S1 $S2 $DNSIP $APPDNS_IP; do ip netns exec ucli ip route replace "$a/32" dev ucli0; done
   res "$1: the AmneziaWG client takes its config from the panel again: port $port, Jc $(sed -n 's/^Jc *= *//p' "$P/ucli0.conf")"
 }
@@ -582,7 +585,11 @@ rewg() { # $1 метка: конфиг клиента WireGuard заново (п
   echo "$c" | jq_py 'd["conf"]' >"$L/wg-orig.conf"
   mkwg "$L/wg-orig.conf"; rm -f "$L/wg-orig.conf"
   ip netns exec uwg "$P/bin/$(cat "$L/wgtool")" setconf wgc "$P/wgc.conf" 2>&1 | head -2
-  ip netns exec uwg ip addr flush dev wgc 2>/dev/null; ip netns exec uwg ip addr add "$(cat "$P/wg-addr")" dev wgc
+  # новый адрес — до снятия прежнего: без адреса у wgc ядро убирает и его маршруты, и пробы ушли бы дорогой стенда (TTL 63)
+  old=$(ip netns exec uwg ip -o -4 addr show dev wgc | awk '{print $4}')
+  ip netns exec uwg ip addr add "$(cat "$P/wg-addr")" dev wgc 2>/dev/null
+  for a in $S1 $S2 $DNSIP; do ip netns exec uwg ip route replace "$a/32" dev wgc; done
+  for o in $old; do [ "$o" = "$(cat "$P/wg-addr")" ] || ip netns exec uwg ip addr del "$o" dev wgc; done
   for a in $S1 $S2 $DNSIP; do ip netns exec uwg ip route replace "$a/32" dev wgc; done
   res "$1: the WireGuard client takes its config again: port $(wgport), address $(cat "$P/wg-addr" | noip)"
 }
@@ -631,9 +638,9 @@ s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", int(sys
       cap hand
       r=$(api PUT server "{\"port\": $(freeport "$(confport)" "$(wgport)")}"); capbody hand-port-refused "$r"
       res "$name: a port change while stopped by hand: $(echo "$r" | head -c 200 | noip)"
-      echo no >"$P/awg-expect" ;;
-    rollback)
-      update_to release ;;
+      echo yes >"$P/awg-expect" ;;   # после перезагрузки Docker запустит его сам (always)
+    rollback)  # откат включает AmneziaWG и сбрасывает ожидающую правку — клиент с прежним конфигом ходит
+      echo yes >"$P/awg-expect"; update_to release ;;
     restore-*)
       restore "${name#restore-}" ;;
   esac
@@ -647,7 +654,7 @@ s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", int(sys
       || res "$name: on $(ver) the WireGuard client gets nowhere (as it must)"
   fi
   sleep 8; sitecnt "$L/cnt-b.json"; state "$name"; offview "$name"
-  window "$t0" "$name" "$( [ "$name" = rollback ] && echo move || echo new )"
+  if [ "$name" = rollback ] || [ "$(ver)" != 1.27.0 ]; then window "$t0" "$name" move; else window "$t0" "$name" new; fi
 }
 restore() { # $1 имя копии: восстановить её (с серверами — AmneziaWG и WireGuard) на той версии, что сейчас
   local f="$P/backup-$1.json" k0 r
