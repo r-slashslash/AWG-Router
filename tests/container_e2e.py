@@ -355,8 +355,8 @@ def wg_client_up(conf: str) -> None:
     RECONNECT[WCLI_NS] = ["wg", "setconf", "wgc", stripped]
 
 
-def visit(ns=CLI_NS) -> str:
-    return sh("nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", PROBE, SITE_IP,
+def visit(ns=CLI_NS, ip=SITE_IP) -> str:
+    return sh("nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", PROBE, ip,
               check=False, timeout=20).stdout.strip()
 
 
@@ -887,6 +887,7 @@ def router_mode(results, sc_priv) -> None:
             awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset)
             wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg)
+        amnezia_dns(results, eng, passes, pid_of, data, kind)
 
         if kind == "macvlan":
             # переход на запасной способ и обратно при работающих клиентах (ядро «разучилось» macvlan: проверка — в
@@ -979,10 +980,10 @@ def ask(ns, server=SITE_IP, name="plain.test") -> str:
               check=False, timeout=20).stdout.strip()
 
 
-def wait_ask(ns, want, secs=40) -> str:
+def wait_ask(ns, want, secs=40, server=SITE_IP, name="plain.test") -> str:
     end, got = time.time() + secs, ""
     while time.time() < end:
-        got = ask(ns)
+        got = ask(ns, server, name)
         if got == want:
             return got
         time.sleep(1)
@@ -1432,6 +1433,129 @@ def wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg) -> None:
     ok, fail = aw.done()
     results.append(("2.3, 1д: восстановление сервера WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0,
                     (ok, fail)))
+
+
+# ------------------------------------------------------------------- этап 2.3, часть 5б: DNS приложения перенесённым клиентам
+APPDNS_NAME, APPDNS_IP, A_APP = "amnezia-dns-e2e", "172.29.98.254", "203.0.113.21"
+OTHER_NAME, OTHER_IP, A_OTHER = "awgr-e2e-other", "172.29.98.253", "203.0.113.22"
+OVER_NET, OVER_NAME, OVER_IP = "awgr-e2e-over", "amnezia-dns-e2e2", "10.8.2.250"
+# счётчики в сети AmneziaDNS: запросы DNS с адреса входа в её сети (прямо из входа, своя подмена) и с любого другого
+APPDNS_CNT = (f"table inet awgr_e2e_dns {{\n chain i {{\n  type filter hook input priority -10; policy accept;\n"
+              f"  ip saddr {IN_IP} meta l4proto {{ tcp, udp }} th dport 53 counter\n"
+              f"  ip saddr != {IN_IP} meta l4proto {{ tcp, udp }} th dport 53 counter\n }}\n}}\n")
+
+
+def amnezia_dns(results, eng, passes, pid_of, data, kind) -> None:
+    """Этап 2.3, часть 5б (установщик части 5а, move_app): свой вход, в который установщик перенёс сервер контейнера
+    приложения, — в сети его AmneziaDNS (контейнер «amnezia-dns…»: её адрес — DNS в конфигах клиентов приложения, а
+    маршрутизатор не в этой сети). Страж своего входа выпускает клиентов к её адресу на порт 53 прямо из входа, со своей
+    подменой адреса (nat_direct: start.sh своего NAT не ставит), правилом ip rule к её адресу — по основной таблице входа.
+    Проверка: ответ приходит, запрос — с адреса входа в её сети; другой порт того же адреса и DNS к другому адресу той сети
+    клиенту закрыты (из самого входа порт открыт — тест видит дорогу); адрес AmneziaDNS, до которого вход своими сетями не
+    достаёт (в сети с подсетью клиентов — за awg0), в страж не попадает; перезапуск входа без панели (macvlan) — DNS
+    отвечает: страж и правило к её адресу кладёт start.sh."""
+    from app import routernet
+    procs, made = [], []
+    gpath = os.path.join(data, routernet.GUARD_NAME.format(iface="awg0"))
+
+    def gtext():
+        try:
+            with open(gpath) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def dns_counts():
+        p = sh("nsenter", "-t", str(pid_of(APPDNS_NAME)), "-n", "--", "nft", "-j", "list", "table", "inet",
+               "awgr_e2e_dns", check=False)
+        got = [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+               for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
+        return (got + [0, 0])[:2]
+
+    try:
+        eng.srv.update_server({"panel_dns": False})      # с «DNS на сервере» страж ведёт 53 в маршрутизатор — исключения нет
+        for name, ip, ans in ((APPDNS_NAME, APPDNS_IP, A_APP), (OTHER_NAME, OTHER_IP, A_OTHER)):
+            sh("docker", "rm", "-f", name, check=False)
+            sh("docker", "run", "-d", "--name", name, "--network", IN_NET, "--ip", ip, "--entrypoint", "sleep",
+               IMAGE, "infinity")
+            made.append(name)
+            pid = str(pid_of(name))
+            for args in (["dns", ip, f"app.test={ans}"], ["http", "APPWEB", ip]):
+                procs.append(subprocess.Popen(["nsenter", "-t", pid, "-n", "--", sys.executable,
+                                               os.path.join(ROOT, "tests", "e2e_servers.py"), *args]))
+        sh("nsenter", "-t", str(pid_of(APPDNS_NAME)), "-n", "--", "nft", "-f", "-", input=APPDNS_CNT)
+        sh("docker", "network", "rm", OVER_NET, check=False)
+        sh("docker", "network", "create", "--internal", "--subnet", "10.8.2.0/24", OVER_NET)
+        sh("docker", "create", "--name", OVER_NAME, "--network", OVER_NET, "--ip", OVER_IP, "--entrypoint", "sleep",
+           IMAGE, "infinity")
+        made.append(OVER_NAME)
+        eng._dock = None                                  # список сетей и AmneziaDNS — сейчас, не через минуту
+        passes(3)
+        g = gtext()
+        hdr = g.splitlines()[0].split() if g else []
+        results.append(("2.3, 5б: свой вход в сети AmneziaDNS — страж выпускает DNS только к её адресу в сетях входа "
+                        "(не к адресу за awg0), со своей подменой адреса",
+                        f"direct={APPDNS_IP}" in hdr and f"ip daddr {{ {APPDNS_IP} }}" in g and "masquerade" in g
+                        and OVER_IP not in g, g[:700]))
+        # сеть с подсетью клиентов — только для заголовка стража: её MASQUERADE Docker (не --internal) спрятал бы пакеты
+        # с адресом клиента от счётчиков ниже
+        sh("docker", "rm", "-f", OVER_NAME, check=False)
+        sh("docker", "network", "rm", OVER_NET, check=False)
+        made.remove(OVER_NAME)
+        eng._dock = None
+        passes(2)
+        for ip in (APPDNS_IP, OTHER_IP):
+            cli_sh("ip", "route", "replace", f"{ip}/32", "dev", "awgc")
+        reset_counts()
+        c0 = dns_counts()
+        got = wait_ask(CLI_NS, f"DNS 0 {A_APP}", server=APPDNS_IP, name="app.test")
+        c1 = dns_counts()
+        results.append(("2.3, 5б: клиент спрашивает AmneziaDNS — ответ; запрос пришёл с адреса входа в её сети (прямо из "
+                        "входа, своя подмена), ни с какого другого",
+                        got == f"DNS 0 {A_APP}" and c1[0] > c0[0] and c1[1] == c0[1], (got, c0, c1)))
+        web = visit(CLI_NS, APPDNS_IP)
+        ctl = sh("nsenter", "-t", str(pid_of(NAME)), "-n", "--", sys.executable, "-c", PROBE, APPDNS_IP,
+                 check=False, timeout=20).stdout.strip()
+        other = ask(CLI_NS, OTHER_IP, "app.test")
+        c2 = dns_counts()
+        results.append(("2.3, 5б: другой порт адреса AmneziaDNS и DNS к другому адресу её сети клиенту закрыты (из самого "
+                        "входа порт открыт — тест видит дорогу)",
+                        not web.startswith("APPWEB") and ctl.startswith("APPWEB") and not other.startswith("DNS")
+                        and c2[1] == c1[1], (web, ctl, other, c2)))
+        n = counts()
+        results.append(("2.3, 5б: DNS приложения — мимо маршрутизатора к сайту 0", n[0] == 0 and n[2] == 0, n))
+        if kind == "macvlan":
+            # перезапуск входа без панели: страж и правило к адресу AmneziaDNS кладёт сам start.sh (заголовок файла стража,
+            # direct=) — до первого прохода панели
+            sh("docker", "restart", NAME)
+            wait_awg0()
+            c0 = dns_counts()
+            end, got = time.time() + 45, ""
+            while time.time() < end:
+                reconnect(CLI_NS)
+                got = ask(CLI_NS, APPDNS_IP, "app.test")
+                if got == f"DNS 0 {A_APP}":
+                    break
+                time.sleep(2)
+            c1 = dns_counts()
+            rules = sh("nsenter", "-t", str(pid_of(NAME)), "-n", "--", "ip", "rule", check=False).stdout
+            results.append(("2.3, 5б: перезапуск входа без панели — DNS приложения отвечает (start.sh: страж и ip rule к её "
+                            "адресу), запрос — с адреса входа",
+                            got == f"DNS 0 {A_APP}" and c1[0] > c0[0] and c1[1] == c0[1]
+                            and f"to {APPDNS_IP} iif awg0 lookup main" in rules, (got, c0, c1, rules[-400:])))
+            n = counts()
+            results.append(("2.3, 5б: перезапуск без панели — мимо маршрутизатора к сайту 0", n[0] == 0 and n[2] == 0, n))
+            passes()
+    finally:
+        for p in procs:
+            p.kill()
+        for name in made:
+            sh("docker", "rm", "-f", name, check=False)
+        sh("docker", "network", "rm", OVER_NET, check=False)
+        for ip in (APPDNS_IP, OTHER_IP):
+            cli_sh("ip", "route", "del", f"{ip}/32")
+        eng._dock = None
+        passes(2)
 
 
 def wg_client_reconf(conf: str) -> None:
