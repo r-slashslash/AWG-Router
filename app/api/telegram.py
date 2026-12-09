@@ -146,12 +146,13 @@ _codes: dict[str, tuple[str, float]] = {}       # номер бота (из то
 
 # --------------------------------------------------- управление из Telegram
 def set_default_outbound(out: str) -> None:
-    """«Сделать основным» в боте: выход по умолчанию для всех — балансировка выключается."""
+    """«Сделать основным» в боте: выход по умолчанию для всех — балансировка выключается. У клиентов,
+    чей путь сменился, соединения закроются — как при сохранении «Маршрутизации» в панели."""
     def fn(st):
         st["routing"]["default"] = checks.outbound(st, out)
         if (st["routing"].get("balance") or {}).get("on"):
             st["routing"]["balance"]["on"] = False
-    store.mutate(fn)
+    routing.mutate_paths(fn)
     engine.trigger()
 
 
@@ -231,6 +232,7 @@ bot_ops = SimpleNamespace(
     invite=lambda pk: clients.bot_invite(next(iter(store.peek(lambda st: [
         k for k, v in st.get("shares", {}).items() if v.get("pk") == pk])), "")),
     set_default=set_default_outbound,
+    set_client_out=clients.set_client_out,
     probe=engine.probe,
     trace=lambda target: routing.trace_target(None, target),
     list_name=_list_name,

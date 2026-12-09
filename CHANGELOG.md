@@ -3,6 +3,20 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
+## 1.27.0 — 2026-12-09
+
+- **The Telegram bot can change a client's exit.** The client's card gets an **Exit** button: "Same as everyone",
+  Direct, each exit and Block, with a ⭐ on the current choice. Picking one writes the same record as the client window
+  in the panel (one shared function, `clients.set_client_out`): the client's own rules and note stay as they are (not
+  re-validated, so a rule that would no longer pass the DNS-name check can't block an unrelated exit change), a client
+  whose path changed has its connections closed when the new rules are in (conntrack, `routing.mutate_paths` — the
+  panel's PUT /api/clients does the same), and a client with an own exit leaves load balancing, as in the panel. The
+  value is checked (`checks.outbound`): a crafted callback can't write a wrong exit. **Direct — one of the server's
+  addresses** stays a choice of the panel, like the bot's other exit actions; the bot's card shows it either way.
+  The journal gets a Telegram entry (`tg.act_client_out…`, all four languages). The bot's **Make default** now also
+  closes the connections of clients whose path changed, like saving Routing in the panel does (before, they kept going
+  the old way until the connections ended by themselves).
+
 ## 1.26.0 — 2026-12-04
 
 Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03), six additions of the
