@@ -291,6 +291,17 @@ leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was move
   # the router's image tag: the older version doesn't know it. Without -f — an image our own container still uses only
   # loses this name (check F, F2-07)
   docker image rm awg-router-net >/dev/null 2>&1
+  # a server moved out of an app container (move_app, 1.27.0) is in the network of the app's AmneziaDNS — its clients' configs
+  # name that address. The older version makes our container again on its own image without that network (stage 2.3, part
+  # 5b stand): the person is told how to join it back once the rollback is done
+  local srv="${SRV_NAME:-amnezia-awg2}" n
+  if docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$srv" 2>/dev/null | grep -F "$1/awg-server/data" >/dev/null; then
+    for n in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$srv" 2>/dev/null); do
+      case "$n" in bridge|host|none|awgr-link|zz-awgr*) continue ;; esac
+      docker ps -a --filter "network=$n" --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-dns' >/dev/null \
+        && echo "  ! Clients of this AmneziaWG server use AmneziaDNS (network $n); version $2 makes the container again without that network. When the rollback is done, run: docker network connect $n $srv"
+    done
+  fi
   return 0
 }
 
@@ -1768,6 +1779,21 @@ link_input_ip() {
   n=$(( (BASH_REMATCH[1] << 24) + (BASH_REMATCH[2] << 16) + (BASH_REMATCH[3] << 8) + BASH_REMATCH[4] + 3 ))
   echo "$(( n >> 24 & 255 )).$(( n >> 16 & 255 )).$(( n >> 8 & 255 )).$(( n & 255 ))"
 }
+# The networks of the given containers that hold an AmneziaDNS container (amnezia-dns…, the app's DNS: the app writes its
+# address into its clients' configs). A server moved out of an app container (move_app) is in them, and every later making of
+# our own container keeps them — an update made it again without them, and the moved clients' names stopped resolving (stage
+# 2.3, part 5b stand: the first update after the move; Docker keeps them only on a restart).
+dns_nets_of() {
+  local c n
+  for c in "$@"; do
+    for n in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c" 2>/dev/null); do
+      case "$n" in bridge|host|none|"$LINK_NET"|zz-awgr*) continue ;; esac
+      docker ps -a --filter "network=$n" --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-dns' >/dev/null && echo "$n"
+    done
+  done | sort -u
+}
+# the app's container a move left behind (move_app: kept stopped as $SRV_NAME-app-<time> until the person removes it)
+app_left() { docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^$SRV_NAME-app-[0-9]{8}-[0-9]{6}\$"; }
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
   local ip
   # a new server: the link, the router and the real guard file before the container is even made (app.linkup); a
@@ -1818,8 +1844,13 @@ if [ "$INSTALL_AWG" = container ]; then
   # the guard closed until the router answers (start.sh: no link — the clients wait): a kept config has clients, and they
   # must not go their own way past the router if the link isn't set up yet; app.linkup writes the real one
   [ -f "$SRV_DATA/awgr-guard-awg0.nft" ] || (umask 077; printf '# awgr-guard iface=awg0\n' >"$SRV_DATA/awgr-guard-awg0.nft")
+  # a move out of an app container cut off after its rename (move_app) leaves it as $SRV_NAME-app-<time> and its server here
+  # in $SRV_DATA — the same clients, who ask its AmneziaDNS (stage 2.3, part 5b stand: the same command again made ours
+  # without that network)
+  mapfile -t EXTRA_NETS < <(dns_nets_of $(app_left))
   run_server_container --guard >"$DIR/data/awg-run.log" 2>&1 \
     || { cat "$DIR/data/awg-run.log"; die "Failed to start the AmneziaWG container"; }
+  EXTRA_NETS=()
   sleep 3
   docker ps --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null \
     || { docker logs --tail 20 "$SRV_NAME" 2>&1; die "The AmneziaWG container did not start"; }
@@ -1839,7 +1870,7 @@ fi
 # then). The panel is stopped for the move (it leads the container). What the app does with the moved server later is not
 # checked here (the owner's notes, "not checked").
 move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the container runs as before)
-  local c="$1" tmp out port pub pol old n bak="" nets=() i
+  local c="$1" tmp out port pub pol old bak="" nets=() i
   tmp="$(mktemp -d)"; chmod 700 "$tmp"
   if ! docker cp "$c:/opt/amnezia/awg/." "$tmp/" >/dev/null 2>&1; then
     rm -rf "$tmp"; warn "Could not copy the server files out of $c: it stays as it is"; return 1
@@ -1854,11 +1885,13 @@ move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (t
     warn "Container $c publishes the server's UDP port $port as ${pub:-nothing}: the move keeps one port for both — it stays as it is"
     return 1
   fi
-  for n in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c" 2>/dev/null); do
-    case "$n" in bridge|host|none|"$LINK_NET"|zz-awgr*) continue ;; esac
-    docker ps -a --filter "network=$n" --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-dns' >/dev/null && nets+=("$n")
-  done
-  docker compose stop awg-router >/dev/null 2>&1       # the running panel leads the container
+  mapfile -t nets < <(dns_nets_of "$c")
+  # the running panel leads the container: stopped for the move. Cut off in the middle (a power loss), it must come back by
+  # itself after the reboot (a container stopped by a command stays down under "unless-stopped") and start the app's
+  # container again behind the gate (system.recover_renamed) — the same as in a rollback (check F, F2-03; stage 2.3, part 5b
+  # stand: without it, cut between the stop and the start, VPN and the panel stayed down until the command was run again)
+  docker update --restart always awg-router >/dev/null 2>&1
+  docker compose stop awg-router >/dev/null 2>&1
   if [ -n "$(ls -A "$SRV_DATA" 2>/dev/null)" ]; then   # an own server's files left from earlier: set aside, not overwritten
     bak="$SRV_DATA.old-$(date +%Y%m%d-%H%M%S)"
     mv "$SRV_DATA" "$bak" || { rm -rf "$tmp"; warn "Could not set $SRV_DATA aside: container $c stays as it is"; return 1; }
@@ -1928,6 +1961,7 @@ if isinstance(d, dict) and d.pop(n, None) is not None:
 if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ] && [ -n "$AMN" ] && [ -z "$INSTALL_AWG" ]; then
   step "Moving the AmneziaWG server from container $AMN into the panel's container (clients reconnect within seconds)"
   move_app "$AMN" || true
+  docker update --restart unless-stopped awg-router >/dev/null 2>&1   # its own policy again (move_app: "always" for the move)
 fi
 
 # An update, container mode: the router on the new image (made with the link on an update from 1.26.0), the AmneziaWG
@@ -1976,7 +2010,12 @@ refresh_own_server() {
     warn "Could not rename the AmneziaWG container: it keeps the old image"; return 0
   fi
   AWG_PORT="$port"
-  if run_server_container >"$DIR/data/awg-run.log" 2>&1; then
+  # a server moved out of an app container keeps AmneziaDNS: its networks, and those of the app's container still kept (a
+  # move cut off between making ours and joining it got none — healed here)
+  mapfile -t EXTRA_NETS < <(dns_nets_of "$prev" $(app_left))
+  run_server_container >"$DIR/data/awg-run.log" 2>&1; i=$?
+  EXTRA_NETS=()
+  if [ "$i" = 0 ]; then
     for i in 1 2 3 4 5 6 7 8 9 10; do
       sleep 1
       docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1 && break

@@ -1439,10 +1439,13 @@ def wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg) -> None:
 APPDNS_NAME, APPDNS_IP, A_APP = "amnezia-dns-e2e", "172.29.98.254", "203.0.113.21"
 OTHER_NAME, OTHER_IP, A_OTHER = "awgr-e2e-other", "172.29.98.253", "203.0.113.22"
 OVER_NET, OVER_NAME, OVER_IP = "awgr-e2e-over", "amnezia-dns-e2e2", "10.8.2.250"
-# счётчики в сети AmneziaDNS: запросы DNS с адреса входа в её сети (прямо из входа, своя подмена) и с любого другого
+# счётчики в сети AmneziaDNS: запросы DNS с адреса входа в её сети (прямо из входа, своя подмена), с любого другого и пакеты
+# на её порт 80 (защита в два слоя: исключение стража только для порта 53 — и подмена только для него; без счётчика пакет к
+# порту 80 с адресом клиента терял бы ответ, и «закрыт» сеть видела бы и при сломанном исключении)
 APPDNS_CNT = (f"table inet awgr_e2e_dns {{\n chain i {{\n  type filter hook input priority -10; policy accept;\n"
               f"  ip saddr {IN_IP} meta l4proto {{ tcp, udp }} th dport 53 counter\n"
-              f"  ip saddr != {IN_IP} meta l4proto {{ tcp, udp }} th dport 53 counter\n }}\n}}\n")
+              f"  ip saddr != {IN_IP} meta l4proto {{ tcp, udp }} th dport 53 counter\n"
+              f"  tcp dport 80 counter\n }}\n}}\n")
 
 
 def amnezia_dns(results, eng, passes, pid_of, data, kind) -> None:
@@ -1470,7 +1473,7 @@ def amnezia_dns(results, eng, passes, pid_of, data, kind) -> None:
                "awgr_e2e_dns", check=False)
         got = [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
                for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
-        return (got + [0, 0])[:2]
+        return (got + [0, 0, 0])[:3]
 
     try:
         eng.srv.update_server({"panel_dns": False})      # с «DNS на сервере» страж ведёт 53 в маршрутизатор — исключения нет
@@ -1514,14 +1517,15 @@ def amnezia_dns(results, eng, passes, pid_of, data, kind) -> None:
                         "входа, своя подмена), ни с какого другого",
                         got == f"DNS 0 {A_APP}" and c1[0] > c0[0] and c1[1] == c0[1], (got, c0, c1)))
         web = visit(CLI_NS, APPDNS_IP)
-        ctl = sh("nsenter", "-t", str(pid_of(NAME)), "-n", "--", sys.executable, "-c", PROBE, APPDNS_IP,
-                 check=False, timeout=20).stdout.strip()
         other = ask(CLI_NS, OTHER_IP, "app.test")
         c2 = dns_counts()
-        results.append(("2.3, 5б: другой порт адреса AmneziaDNS и DNS к другому адресу её сети клиенту закрыты (из самого "
-                        "входа порт открыт — тест видит дорогу)",
+        ctl = sh("nsenter", "-t", str(pid_of(NAME)), "-n", "--", sys.executable, "-c", PROBE, APPDNS_IP,
+                 check=False, timeout=20).stdout.strip()
+        c3 = dns_counts()
+        results.append(("2.3, 5б: другой порт адреса AmneziaDNS и DNS к другому адресу её сети клиенту закрыты — ни пакета к её "
+                        "порту 80 (из самого входа порт открыт — тест видит дорогу)",
                         not web.startswith("APPWEB") and ctl.startswith("APPWEB") and not other.startswith("DNS")
-                        and c2[1] == c1[1], (web, ctl, other, c2)))
+                        and c2[1] == c1[1] and c2[2] == c1[2] and c3[2] > c2[2], (web, ctl, other, c1, c2, c3)))
         n = counts()
         results.append(("2.3, 5б: DNS приложения — мимо маршрутизатора к сайту 0", n[0] == 0 and n[2] == 0, n))
         if kind == "macvlan":

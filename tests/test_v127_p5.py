@@ -23,6 +23,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -378,7 +379,7 @@ class WgSubnetClashTest(Shell):
 
 # ============================================================ 3. перенос сервера в свой контейнер панели
 class MoveAppTest(Shell):
-    BODY = (sh_fn("move_app") + sh_fn("run_server_container") + sh_fn("router_up")
+    BODY = (sh_fn("move_app") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
             + 'link_input_ip() { echo 10.255.255.243; }\n')
 
     def setUp(self):
@@ -673,3 +674,158 @@ class WgSummaryTest(Shell):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ============================================================ 6. стенд части 5б (настоящий Docker) нашёл
+class MovedKeepsAmneziaDnsTest(Shell):
+    """Стенд части 5б: свой контейнер, в который перенесён сервер контейнера приложения, — в сети его AmneziaDNS (её адрес —
+    DNS в конфигах клиентов). Обновление пересоздавало его только со своими сетями (сети Docker хранит лишь при перезапуске)
+    — у перенесённых клиентов переставали разбираться имена; повтор команды после переноса, оборванного после
+    переименования, ставил свой из файлов переноса — тоже без неё."""
+    FUNCS = (sh_fn("run_server_container") + sh_fn("saved_port") + sh_fn("our_container") + sh_fn("dns_nets_of")
+             + sh_fn("app_left") + sh_fn("router_up") + 'link_input_ip() { echo 10.255.255.243; }\n')
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.srv)
+        with open(os.path.join(self.srv, "awg0.conf"), "w") as f:
+            f.write(CONF)
+
+    def refresh(self, nets, extra=None):
+        st = {"amnezia-awg2": {"status": "running", "policy": "always", "mounts": ["/lib/modules", self.srv],
+                               "nets": nets, "image": "sha256:old", "ports": {"51820/udp": "51820"}},
+              "amnezia-dns": {"status": "running", "nets": ["amnezia-dns-net"]},
+              "neighbour": {"status": "running", "nets": ["zz-awgr-out-1", "my-net"]}}
+        st.update(extra or {})
+        self.set_state(st)
+        r, ls = self.run_sh(self.FUNCS + sh_fn("refresh_own_server")
+                            + 'AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2; KEEP_SRV_IMAGE=0\nrefresh_own_server\n')
+        new = self.get_state()["amnezia-awg2"]
+        self.assertEqual(new["image"], "sha256:new", r.stdout + r.stderr)        # пересоздан на новом образе
+        return new, ls
+
+    def test_update_keeps_the_amnezia_dns_network(self):
+        new, ls = self.refresh(["bridge", "awgr-link", "amnezia-dns-net", "zz-awgr-out-1"])
+        self.assertIn("amnezia-dns-net", new["nets"], ls)
+        self.assertNotIn("zz-awgr-out-1", new["nets"])          # сети исходящих адресов подключает панель, как раньше
+        i = lambda p: at(ls, p)  # noqa: E731
+        self.assertLess(i(lambda x: x == "docker network connect amnezia-dns-net amnezia-awg2"),
+                        i(lambda x: x == "docker start amnezia-awg2"))     # до запуска: клиенты сразу со своим DNS
+
+    def test_update_heals_from_the_app_container_left(self):
+        """Перенос оборвали между созданием своего и его подключением к сети AmneziaDNS (панель потом запустила его сама):
+        следующее обновление берёт сеть и у оставленного контейнера приложения."""
+        new, ls = self.refresh(["bridge", "awgr-link"], {"amnezia-awg2-app-20261209-023746": {
+            "status": "exited", "policy": "no", "nets": ["bridge", "amnezia-dns-net"]}})
+        self.assertIn("amnezia-dns-net", new["nets"], ls)
+
+    def test_other_networks_as_before(self):
+        new, _ = self.refresh(["bridge", "awgr-link", "my-net"])
+        self.assertEqual(sorted(new["nets"]), ["awgr-link", "bridge"])
+
+    def test_cut_move_again_joins_the_app_containers_dns_network(self):
+        """Перенос оборвали после переименования контейнера приложения: свой ставится из файлов переноса (тот же сервер,
+        те же клиенты) — и в сеть AmneziaDNS, в которой был контейнер приложения."""
+        self.set_state({"amnezia-awg2-app-20261209-023746": {"status": "exited", "policy": "no",
+                                                             "nets": ["bridge", "amnezia-dns-net"]},
+                        "amnezia-dns": {"status": "running", "nets": ["amnezia-dns-net"]}})
+        body = (self.FUNCS + 'INSTALL_AWG=container; IMAGE=awg-router:latest; AWG_PORT=51820\n'
+                + block('if [ "$INSTALL_AWG" = container ]; then') + 'echo "made"\n')
+        r, ls = self.run_sh(body)
+        self.assertIn("made", r.stdout, r.stdout + r.stderr)
+        self.assertIn("amnezia-dns-net", self.get_state()["amnezia-awg2"]["nets"], ls)
+
+    def test_new_server_without_an_app_container_as_before(self):
+        self.set_state({"amnezia-dns": {"status": "running", "nets": ["amnezia-dns-net"]}})
+        body = (self.FUNCS + 'INSTALL_AWG=container; IMAGE=awg-router:latest; AWG_PORT=51820\n'
+                + block('if [ "$INSTALL_AWG" = container ]; then'))
+        r, _ = self.run_sh(body)
+        self.assertNotIn("amnezia-dns-net", self.get_state()["amnezia-awg2"]["nets"], r.stdout + r.stderr)
+
+
+class MovePanelPolicyTest(MoveAppTest):
+    """Стенд части 5б: перенос останавливает панель (она ведёт контейнер). Обрыв между остановкой контейнера приложения и
+    запуском своего (пропало питание) оставлял панель остановленной и после перезагрузки («unless-stopped»): ни VPN, ни
+    панели, пока человек не запустит команду снова. Как при откате (Ф2-03): на время переноса — «always», после — своя."""
+
+    def test_always_for_the_move_and_its_own_policy_after(self):
+        r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
+                            + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'))
+        i = lambda p: at(ls, p)  # noqa: E731
+        order = [i(lambda x: x == "docker update --restart always awg-router"),
+                 i(lambda x: "compose stop awg-router" in x),
+                 i(lambda x: x == "docker start amnezia-awg2"),
+                 i(lambda x: x == "docker update --restart unless-stopped awg-router")]
+        self.assertEqual(order, sorted(order), ls)
+
+    def test_its_own_policy_after_a_failed_move(self):
+        r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
+                            + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'), AWG_UP="0")
+        self.assertEqual([x for x in ls if "awg-router" in x and x.startswith("docker update")][-1],
+                         "docker update --restart unless-stopped awg-router", ls)
+
+
+class RollbackMovedDnsLineTest(Shell):
+    """Стенд части 5б: откат ниже 1.27.0 после переноса — прежний установщик пересоздаёт свой контейнер на своём образе без
+    сети AmneziaDNS (его код не поправить). Человеку — строка, как вернуть сеть, когда откат закончится."""
+    SNIP = ("t() {\n" + between('  local srv="${SRV_NAME:-amnezia-awg2}" n\n', "  return 0\n}\n") + "}\n")
+
+    def test_line_for_a_moved_server(self):
+        self.set_state({"amnezia-awg2": {"status": "running", "mounts": ["/lib/modules", self.srv],
+                                         "nets": ["bridge", "awgr-link", "amnezia-dns-net"]},
+                        "amnezia-dns": {"status": "running", "nets": ["amnezia-dns-net"]}})
+        r, _ = self.run_sh(self.SNIP + f't "{self.tmp}" 1.26.0\n')
+        self.assertIn("docker network connect amnezia-dns-net amnezia-awg2", r.stdout, r.stderr)
+        self.assertIn("1.26.0", r.stdout)
+
+    def test_no_line_for_an_app_container(self):
+        """Контейнер приложения (не свой) прежняя версия не пересоздаёт: его сеть остаётся — строки нет."""
+        self.set_state({"amnezia-awg2": {"status": "running", "mounts": ["/lib/modules"],
+                                         "nets": ["bridge", "amnezia-dns-net"]},
+                        "amnezia-dns": {"status": "running", "nets": ["amnezia-dns-net"]}})
+        r, _ = self.run_sh(self.SNIP + f't "{self.tmp}" 1.26.0\n')
+        self.assertNotIn("network connect", r.stdout)
+
+
+class RecoverCutMoveTest(unittest.TestCase):
+    """Стенд части 5б: перенос оборвался между переименованием контейнера приложения (`<имя>-app-<время>`) и созданием
+    своего — после перезагрузки панель (на время переноса «always») возвращает ему имя и запускает за воротами, как
+    прерванную замену (`-prev-`). Удавшийся перенос тоже оставляет «-app-», но свой под обычным именем есть — его не трогать."""
+
+    def run_recover(self, names):
+        from app import selfupdate
+        calls = []
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(time.time() - 300))
+
+        def get(path):
+            if path.startswith("/containers/json"):
+                return [{"Names": ["/" + n]} for n in names]
+            return {"State": {"Running": False, "FinishedAt": stamp, "Status": "running"},
+                    "HostConfig": {"RestartPolicy": {"Name": "no"}}, "Created": stamp}
+
+        def api(method, path, timeout=10, body=None):
+            calls.append((method, path.split("?")[0], path, body))
+            return {}
+        system._port_mark(None)
+        system.recovered.clear()
+        with mock.patch.object(system, "docker_get", get), mock.patch.object(system, "docker_api", api), \
+                mock.patch.object(config, "AWG_MODE", "container"), mock.patch.object(config, "AWG_CONTAINER", ""), \
+                mock.patch.object(selfupdate, "installer_running", lambda: False), \
+                mock.patch.object(system, "_gate_app", lambda name, info: calls.append(("GATE", name, "", None))):
+            got = system.recover_renamed()
+        system.recovered.clear()
+        return got, calls
+
+    def test_cut_after_the_rename_brought_back(self):
+        got, calls = self.run_recover(["awg-router", "amnezia-dns", "amnezia-awg2-app-20261209-023746"])
+        self.assertEqual(got, "amnezia-awg2")
+        self.assertEqual([c[:2] for c in calls],
+                         [("POST", "/containers/amnezia-awg2-app-20261209-023746/rename"),
+                          ("POST", "/containers/amnezia-awg2/update"), ("GATE", "amnezia-awg2"),
+                          ("POST", "/containers/amnezia-awg2/start")])
+        self.assertIn("name=amnezia-awg2", calls[0][2])
+
+    def test_moved_one_left_alone(self):
+        got, calls = self.run_recover(["awg-router", "amnezia-awg2", "amnezia-awg2-app-20261209-023746"])
+        self.assertIsNone(got)
+        self.assertEqual([c for c in calls if c[0] == "POST" and "rename" in c[1]], [])
