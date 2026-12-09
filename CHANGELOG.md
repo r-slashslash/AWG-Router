@@ -92,6 +92,10 @@ come later. Most important first.
   rollback prints the one command that joins it back. Without a terminal: `AWGR_APP=move` or `keep`.
 - **A move of the AmneziaWG server from a container to the host opens its UDP port in ufw** when ufw is on (before, the
   installer only asked to do it, and with ufw on clients couldn't connect until then).
+- **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on the
+  host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the rules.
+  Before, a server moved out of a container the panel didn't make started with no rules at all, and for the seconds until
+  the panel's first pass in host mode its clients went straight to the internet, past the exits and past DNS on the server.
 - **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their clients
   together, download and upload separately (**Server** → the protocol → its client speed limit), and one server's limit never slows
   the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's clients too, and on a server on
