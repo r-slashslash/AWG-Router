@@ -55,7 +55,8 @@ class _HostBase(Shell):
         with open(self.env_file, "w") as f:
             f.write("PANEL_PORT=1\nAWG_MODE=container\n")
         with open(os.path.join(self.bin, "ss"), "w") as f:
-            f.write('#!/bin/bash\n[ -n "${SS_BUSY:-}" ] && echo "udp UNCONN 0 0 0.0.0.0:$SS_BUSY 0.0.0.0:*"\nexit 0\n')
+            f.write('#!/bin/bash\n[ -n "${SS_BUSY:-}" ] && echo "udp UNCONN 0 0 0.0.0.0:$SS_BUSY 0.0.0.0:*"\n'
+                    '[ -n "${SS_TCP:-}" ] && echo "tcp LISTEN 0 511 0.0.0.0:$SS_TCP 0.0.0.0:*"\nexit 0\n')
         self.mark = os.path.join(self.data, "host-move")
 
     def off_record(self, **extra):
@@ -75,12 +76,17 @@ class _HostBase(Shell):
                [n for n in os.listdir(os.path.dirname(self.srv)) if re.match(rf"data\.{suffix}-\d{{8}}-\d{{6}}$", n)]
 
     def vars(self):
-        return f'ENV_FILE="{self.env_file}"; HOST_MOVE_MARK="{self.mark}"\n'
+        return (f'ENV_FILE="{self.env_file}"; HOST_MOVE_MARK="{self.mark}"; MODE_FROM="{self.mode_from}"; '
+                'HOST_MOVED=0\n')
+
+    @property
+    def mode_from(self):
+        return os.path.join(self.data, "mode-from")
 
 
 MOVE = (sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
         + sh_fn("has_1270") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
-        + sh_fn("port_busy") + 'link_input_ip() { echo 10.255.255.243; }\n')
+        + sh_fn("port_busy") + sh_fn("udp_busy") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
 
 # ============================================================ перенос
@@ -224,7 +230,9 @@ class MoveAppCheckOwnTest(Shell):
 
 
 # ============================================================ обрыв: следующий запуск доводит или возвращает
-RECOVER = sh_fn("our_container") + sh_fn("envget") + between("awg_off_mode() {", 'AMN_STOPPED=""')
+RECOVER = (sh_fn("our_container") + sh_fn("envget") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container")
+           + sh_fn("router_made_go") + sh_fn("recover_cut")
+           + between("# A move or a switch of the mode cut off midway — put right before", 'AMN_STOPPED=""'))
 
 
 class RecoverCutTest(_HostBase):
@@ -488,6 +496,121 @@ class LeaveHostMovedTest(unittest.TestCase):
             self.assertEqual(leave.main(["--host"]), 0)
         self.assertEqual(calls, ["TEARDOWN", "CLEAN"])
         self.assertTrue(os.path.exists(off))
+
+
+
+# ============================================================ часть 6в (стенд audit-tmp-236c): Н8, Н9, Н10
+MODE_BLOCK = between("# A switch of the mode (Н8)", "HAD_ENV=0")
+
+
+class ModeFromTest(_HostBase):
+    """Н8: .env называет новый режим с начала перехода. Обрыв (или остановка «нет образа») до отметки переноса оставлял его
+    так, и следующий запуск считал переход сделанным: та же команда делала новый контейнер из прежних файлов на занятом
+    сервером хоста порту (стенд hmcut-chk: код 1, служба WireGuard хоста рядом с панелью режима контейнера)."""
+
+    def recover(self, **env):
+        return self.run_sh(self.vars() + RECOVER + 'echo "MOVED=$HOST_MOVED MODE=$AWG_MODE PREV=$PREV_AWG_MODE"\n', **env)
+
+    def write(self, prev, new):
+        return self.run_sh(self.vars() + f'PREV_AWG_MODE="{prev}"; AWG_MODE="{new}"\n' + MODE_BLOCK)
+
+    def keep(self, mode):
+        with open(self.mode_from, "w") as f:
+            f.write(mode + "\n")
+
+    def test_switch_keeps_the_mode_before(self):
+        self.write("host", "container")
+        with open(self.mode_from) as f:
+            self.assertEqual(f.read().strip(), "host")
+        self.assertEqual(os.stat(self.mode_from).st_mode & 0o077, 0)
+
+    def test_no_switch_no_mark(self):
+        for prev, new in (("container", "container"), ("host", "host"), ("", "container")):
+            with self.subTest(prev=prev, new=new):
+                self.write(prev, new)
+                self.assertFalse(os.path.exists(self.mode_from))
+
+    def test_cut_before_the_move_back_to_the_mode_before(self):
+        self.keep("host")                       # .env уже «container», сервер на хосте работает
+        r, ls = self.recover()
+        self.assertIn("MOVED=0 MODE=host PREV=host", r.stdout, r.stdout + r.stderr)
+        self.assertEqual(self.env_mode(), "host")
+        self.assertFalse(os.path.exists(self.mode_from))
+        self.assertIn("was stopped before it was done", r.stdout)
+        self.assertEqual(ls, [])                # ничего, кроме .env: сервер хоста и так работает
+
+    def test_same_mode_nothing_said(self):
+        self.keep("container")
+        r, _ = self.recover()
+        self.assertIn("MOVED=0 MODE=container PREV=container", r.stdout)
+        self.assertNotIn("stopped before", r.stdout)
+        self.assertFalse(os.path.exists(self.mode_from))
+
+    def test_the_move_mark_decides(self):
+        # перенос дошёл до своей отметки и за точку невозврата: его доводит своя отметка, режим «до перехода» — нет
+        shutil.rmtree(self.etc)
+        open(self.mark, "w").close()
+        self.set_state({"amnezia-awg2": {"status": "exited", "policy": "no", "mounts": ["/lib/modules", self.srv]}})
+        self.keep("host")
+        r, _ = self.recover()
+        self.assertIn("MOVED=1 MODE=container PREV=host", r.stdout, r.stdout + r.stderr)
+        self.assertEqual(self.env_mode(), "container")
+        self.assertFalse(os.path.exists(self.mode_from))
+
+    def test_garbage_ignored(self):
+        self.keep("'; touch /tmp/x #")
+        r, _ = self.recover()
+        self.assertEqual(self.env_mode(), "container")
+        self.assertFalse(os.path.exists(self.mode_from))
+
+    def test_order_in_the_installer(self):
+        i = SH.index(MODE_BLOCK)
+        self.assertLess(SH.index('cat > "$ENV_FILE" <<EOF', i) - i, 900)   # перед записью .env
+        self.assertLess(SH.index("\nrecover_cut\n"), SH.index('PREV_AWG_MODE="$AWG_MODE"'))
+        end = SH.index('rm -f "$HOST_MOVE_MARK" "$MODE_FROM"')
+        self.assertLess(SH.index("python3 -m app.leave --host"), end)       # после блока «тот же переход»
+        self.assertLess(SH.index("  move_host || true"), end)
+        mv = SH.index('if ! move_server "$MOVE_FROM"; then')
+        self.assertLess(mv, SH.index('rm -f "$MODE_FROM"', mv))            # перенос на хост: назад в контейнер нельзя
+        self.assertLess(SH.index('rm -f "$MODE_FROM"', mv), SH.index("Removing the router of the container mode"))
+
+
+class UdpBusyTest(_HostBase):
+    """Н9: порт сервера AmneziaWG — UDP; слушатель TCP на том же номере (сайт на TCP 443 рядом с AmneziaWG на UDP 443)
+    переносу не мешает (стенд hmbusy-tcp: «UDP port … is taken by another program», перенос отказан)."""
+
+    def busy(self, **env):
+        r, _ = self.run_sh(sh_fn("port_busy") + sh_fn("udp_busy")
+                           + 'port_busy 51820 && echo P; udp_busy 51820 && echo U; true\n', **env)
+        return r.stdout.split()
+
+    def test_tcp_on_the_number(self):
+        self.assertEqual(self.busy(SS_TCP="51820"), ["P"])
+        self.assertEqual(self.busy(SS_BUSY="51820"), ["P", "U"])
+        self.assertEqual(self.busy(SS_BUSY="5182"), [])
+
+    def test_move_with_tcp_on_the_number(self):
+        r, _ = self.run_sh(self.vars() + 'AMN=""; AMN_STOPPED=""; AWG_MODE=container\n' + MOVE
+                           + 'move_host; echo "rc=$? MODE=$AWG_MODE"\n', SS_TCP="51820")
+        self.assertIn("rc=0 MODE=container", r.stdout, r.stdout + r.stderr)
+        self.assertNotIn("taken by another program", r.stdout)
+
+    def test_awg_port_check_is_udp(self):
+        self.assertIn("udp_busy", sh_fn("awg_port_problem"))
+        self.assertIn('udp_busy "$port"', sh_fn("move_host"))
+
+
+class UninstallRecoverTest(unittest.TestCase):
+    """Н10: удаление после оборванного переноса находило ни контейнер, ни сервер хоста (обрыв hm3 — сервер хоста стоял до
+    перезагрузки, правила режима хоста оставались; hm7 — свой с политикой «no» после перезагрузки не вставал никогда):
+    сначала — то же «довести или вернуть», что у любого запуска установщика, и только потом — что удалять."""
+
+    def test_recover_first(self):
+        u = sh_fn("uninstall")
+        self.assertLess(u.index("recover_cut"), u.index('amn="$(docker ps -a'))
+        self.assertLess(SH.index("recover_cut() {"), SH.index("uninstall() {"))
+        for f in ("awg_off_mode", "awg_off_to_container", "router_made_go", "our_container"):
+            self.assertLess(SH.index(f + "() {"), SH.index("uninstall() {"), f)
 
 
 if __name__ == "__main__":

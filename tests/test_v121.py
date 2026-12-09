@@ -178,16 +178,21 @@ class InstallerPortsTest(unittest.TestCase):
         return r
 
     def ports(self) -> str:
-        return (func("port_busy") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
+        return (func("port_busy") + func("udp_busy") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
                 + func("panel_port_problem") + func("awg_port_problem") + func("awg_random_problem")
                 + func("random_port"))
 
     def test_awg_port_any_but_dns(self):
         for p, want in (("1", ""), ("443", ""), ("1023", ""), ("65535", ""), ("53", "DNS on the server"),
-                        ("4000", "in use"), ("0", "from 1 to 65535"), ("x", "from 1 to 65535")):
+                        ("4000", "in use"), ("0", "from 1 to 65535"), ("x", "from 1 to 65535"),
+                        ("2222", "")):          # Н9 (этап 2.3, часть 6в): только TCP на номере — UDP-порт свободен
             with self.subTest(p=p):
                 out = self.bash(self.ports() + f'awg_port_problem "{p}"').stdout.strip()
                 self.assertIn(want, out) if want else self.assertEqual(out, "")
+
+    def test_panel_port_tcp_busy(self):
+        # Н9: панели (TCP) слушатель TCP на номере мешает, серверу AmneziaWG (UDP) — нет
+        self.assertIn("in use", self.bash(self.ports() + 'panel_port_problem 2222').stdout)
 
     def test_random_ports_are_four_digit_and_avoid_lists(self):
         body = self.ports() + 'for i in $(seq 1 300); do random_port 1000 9999 awg_random_problem; ' \
