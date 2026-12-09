@@ -1,13 +1,5 @@
-mvupd
-mvupd-d20
-mvupd-d29
-mvcut-ma1
-mvcut-ma2
 mvcut-ma3
-mvcut-own
-mvcut26-ma2
 mvcut26-ma3
 mvcut-ma3-d20
-mvbad
-tocont2-app
-tocont2-hl
+offhm-app-pend
+offhm-own-pend
