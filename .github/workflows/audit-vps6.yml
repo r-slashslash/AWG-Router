@@ -270,6 +270,9 @@ jobs:
       - name: Engines
         if: always()
         run: $V engine-is
+      - name: Which AmneziaWG server the container got after host mode
+        if: always()
+        run: $V tocontcmp
       - name: Leaks over the stand
         if: always()
         run: $V leaks

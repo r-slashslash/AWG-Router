@@ -1141,5 +1141,25 @@ speed2)  # $3 метка: процессор пересылки 8+8 Мбит/с 
   done
   api PUT server '{"shaping": {}}' >/dev/null; api PUT server '{"wg": {"shaping": {}}}' >/dev/null
   resume ;;
+tocontcmp)  # «хост → контейнер»: какой сервер AmneziaWG получил свой контейнер — данные эпохи хоста или оставшиеся до неё
+  grep -aE "kept in|same keys|AmneziaWG server on the host|stops" "$L/tocont.log" 2>/dev/null | head -5 | noip
+  python3 - "$DIR/awg-server/data/awg0.conf" /etc/amnezia/amneziawg/awg0.conf <<'PY' | sed "s/^/RESULT $MODE tocontcmp: /" | tee -a "$L/results.txt"
+import hashlib, re, sys
+def info(f):
+    try:
+        t = open(f).read()
+    except OSError:
+        return None
+    key = re.search(r"^PrivateKey\s*=\s*(\S+)", t, re.M)
+    port = re.search(r"^ListenPort\s*=\s*(\d+)", t, re.M)
+    peers = re.findall(r"^PublicKey\s*=\s*(\S+)", t, re.M)
+    return (hashlib.sha256(key[1].encode()).hexdigest()[:10] if key else None, port[1] if port else None, set(peers))
+c, h = info(sys.argv[1]), info(sys.argv[2])
+print(f"the container's config: key {c and c[0]}, port {c and c[1]}, clients {len(c[2]) if c else None}")
+print(f"the host's config (stopped): key {h and h[0]}, port {h and h[1]}, clients {len(h[2]) if h else None}")
+if c and h:
+    print(f"same key {c[0] == h[0]}; clients only on the host {len(h[2] - c[2])}; only in the container {len(c[2] - h[2])}")
+PY
+  ls -d "$DIR"/awg-server/data.old-* 2>/dev/null | sed "s/^/RESULT $MODE tocontcmp: set aside /" ;;
 *) echo "usage: $0 own|app pre|prep|wgprep|dnsprep|dnsload|speed|branch|bench|engine-is|ufwck|scn|scn6|cap|backup|wgchg|appdnsq|reboot|post|leaks|summary|clean"; exit 2 ;;
 esac
