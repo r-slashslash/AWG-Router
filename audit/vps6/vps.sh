@@ -692,6 +692,7 @@ pre)
   [ -e "$DIR" ] && { res "pre: $DIR exists - the VPS is not clean, stop"; exit 1; }
   for x in amnezia-awg2 awg-router awg-router-net awg-router-wg; do docker container inspect "$x" >/dev/null 2>&1 && { res "pre: container $x exists, stop"; exit 1; }; done
   systemctl cat awg-router-wg >/dev/null 2>&1 && { res "pre: the service awg-router-wg exists, stop"; exit 1; }
+  res "ghcr.io from here: $(curl -s -o /dev/null -m 15 -w 'v2 %{http_code} in %{time_total}s' https://ghcr.io/v2/ 2>&1); blobs host: $(curl -s -o /dev/null -m 15 -w '%{http_code} in %{time_total}s' https://pkg-containers.githubusercontent.com/ 2>&1)"
   free=$(df -Pm / | awk 'NR==2{print $4}')
   res "machine: cpu $(nproc), memory $(free -m | awk '/Mem:/{print $2 " MB, available " $7 " MB"}'), free disk ${free} MB, kernel $(uname -r), docker $(docker version -f '{{.Server.Version}}' 2>/dev/null), module amneziawg: $(modinfo -F version amneziawg 2>/dev/null || echo none), wireguard: $(modinfo -F filename wireguard 2>/dev/null | sed 's|.*/||' || echo none), ufw: $(ufw status 2>/dev/null | head -1)"
   ufw status 2>/dev/null | grep -E '^[0-9]+/(udp|tcp)' | awk '{print $1}' | sort -u >"$P/ufw-before"
@@ -705,7 +706,11 @@ pre)
   t0=$(date +%s)
   if [ "$MODE" = app ]; then
     srv=$(sed -n 's/^SERVER_IMAGE=//p' "$DIR/IMAGES"); pan=$(sed -n 's/^PANEL_IMAGE=//p' "$DIR/IMAGES")
-    docker pull -q "$srv" >/dev/null && docker pull -q "$pan" >/dev/null || { res "pre: pull failed"; exit 1; }
+    for im in "$srv" "$pan"; do
+      ok=0; for i in 1 2 3 4 5 6 7 8; do docker pull -q "$im" >/dev/null 2>"$L/pull.err" && { ok=1; break; }; sleep 30; done
+      [ "$ok" = 1 ] || { res "pre: pull failed 8 times: $(tail -c 300 "$L/pull.err" | tr '\n' ' ')"; exit 1; }
+      res "pre: pulled ${im##*/} (try $i)"
+    done
     mkdir -p "$P/appconf"
     docker run --rm --network none -v "$P/appconf:/out" "$pan" python3 -m app.initserver --out /out --port 4711 \
       --subnet 10.8.2.0/24 >/dev/null
