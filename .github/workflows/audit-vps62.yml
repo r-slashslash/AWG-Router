@@ -80,7 +80,6 @@ jobs:
       - name: Edits on the host - port, masking, a new, a deleted, a disabled client
         run: $V h:edits
       - name: Host to container (AWGR_MODE=container) - the host's server moves into our container
-        if: always()
         run: $V h:tocont first
       - name: Reboot in 25 s
         run: $V reboot
@@ -217,8 +216,8 @@ jobs:
           sudo docker network ls --format '{{.Name}} {{.Driver}}'
           systemctl list-unit-files 'awg*' --no-legend; systemctl is-active awg-quick@awg0 awg-router-wg 2>&1 | tr '\n' ' '; echo
           sudo ufw status | head -3; echo "ufw rules: $(sudo ufw status | grep -c '^[0-9]')"
-          ls -la /opt; sudo ls -la /etc/amnezia 2>&1; sudo ls -la /etc/amnezia/* 2>&1 | head -30
+          ls -la /opt; sudo sh -c 'ls -la /etc/amnezia /etc/amnezia/*' 2>&1 | head -30 || true
           ip -o link | awk -F': ' '{print $2}' | tr '\n' ' '; echo
           sudo nft list tables; sudo docker volume ls -q | wc -l; sudo docker system df
           sudo journalctl --disk-usage; modinfo -F version amneziawg 2>&1; modinfo -F filename wireguard 2>&1 | sed 's|.*/||'
-          sudo ls -d /var/lib/awgr* /opt/awgr* 2>&1; ls /etc/systemd/system | grep -iE 'awg|probe' || true
+          sudo sh -c 'ls -d /var/lib/awgr* /opt/awgr*' 2>&1 || true; ls /etc/systemd/system | grep -iE 'awg|probe' || true
