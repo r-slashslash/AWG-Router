@@ -105,7 +105,7 @@ dd_prep() { # $1 версия: сайт и DNS1, «DNS на сервере» б�
   dd_dnsq awg ucli "$DA"
   t=$(wait_s2 90) && res "dd prep: the client reaches S2 after ${t}s" || res "dd prep: the client does NOT reach S2"
   [ "$want" = 1.27.0 ] && dd_wg
-  dback "dd prep" 60; sleep 8; base; dmark; dwin "dd prep: the panel runs"; dstate "dd prep"
+  dmark; dback "dd prep" 60; sleep 8; base; dwin "dd prep: the panel runs"; dstate "dd prep"
 }
 dd_wg() { # клиент WireGuard (панель 1.27.0) с настоящим конфигом и проба DNS
   local p
@@ -130,6 +130,7 @@ dd_start() { # $1 метка: панель снова (первый проход
   docker start awg-router >/dev/null
   dback "$1: panel started" 120; sleep 12
   dwin "$1: panel started"; dstate "$1: panel back (first pass)"; win "$1: panel back"; wwin "$1: panel back"
+  sleep 10; win "$1: the panel runs again, 10 s (S1 is Block: it must get nothing)"; wwin "$1: the panel runs again, 10 s"
 }
 dd_crash() { # $1 метка: главный процесс панели убит (kill -9) — Docker поднимает её сам
   local p; p=$(docker inspect -f '{{.State.Pid}}' awg-router 2>/dev/null)
