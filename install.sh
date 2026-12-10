@@ -2288,8 +2288,10 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   if ! docker cp "$c:/opt/amnezia/awg/." "$tmp/" >/dev/null 2>&1; then
     rm -rf "$tmp"; warn "Could not copy the server files out of $c"; return 1
   fi
-  if ! out="$(mover check /move)"; then rm -rf "$tmp"; warn "$out"; return 1; fi
-  ok "Server in $c: $out"
+  # the module's answer is its last line: Compose prints lines about the container it makes for "run" before it (stage 2.3,
+  # part 6c2: "Server in amnezia-awg2:  Container awg-router-awg-router-run-… Creating" on the test VPS)
+  if ! out="$(mover check /move)"; then rm -rf "$tmp"; warn "$(echo "$out" | tail -n 1)"; return 1; fi
+  ok "Server in $c: $(echo "$out" | tail -n 1)"
   docker compose stop awg-router >/dev/null 2>&1    # the running panel manages the container
   pol="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)"; pol="${pol:-always}"
   old="$c-moved-$(date +%Y%m%d-%H%M%S)"
@@ -2305,9 +2307,9 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   if out="$(mover install /move ${off[@]+"${off[@]}"})"; then
     rm -rf "$tmp"
     if [ "${AMN_STOPPED:-}" = off ]; then
-      ok "AmneziaWG is on the host, switched off as in the panel: $out; client configs stay the same"
+      ok "AmneziaWG is on the host, switched off as in the panel: $(echo "$out" | tail -n 1); client configs stay the same"
     else
-      ok "AmneziaWG runs on the host: $out; client configs stay the same"
+      ok "AmneziaWG runs on the host: $(echo "$out" | tail -n 1); client configs stay the same"
     fi
     ok "The old container is kept stopped as $old — when everything works: docker rm $old"
     # Docker no longer stands in front of the port: ufw (when it is on) must let it in, as on a new install and for the
@@ -2320,7 +2322,7 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
     warn "If this server has its own firewall, allow the AmneziaWG UDP port there (Docker opened it before)"
     return 0
   fi
-  warn "$out"
+  warn "$(echo "$out" | tail -n 1)"
   mover undo >/dev/null 2>&1
   docker rename "$old" "$c" >/dev/null 2>&1
   docker update --restart "$pol" "$c" >/dev/null 2>&1

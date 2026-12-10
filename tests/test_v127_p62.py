@@ -55,7 +55,7 @@ class HoldBeforeStartTest(unittest.TestCase):
             f.write(CONF)
         with open(os.path.join(self.src, "clientsTable"), "w") as f:
             json.dump([{"clientId": K("B"), "userData": {"clientName": "Phone"}}], f)
-        self.cmds, self.at_start, self.kernel = [], [], ""
+        self.cmds, self.at_start, self.kernel, self.dumps = [], [], "", 0
         root, test = self.root, self
 
         class FakeHost(system.HostTarget):
@@ -73,6 +73,10 @@ class HoldBeforeStartTest(unittest.TestCase):
 
             def is_up(s):
                 return True
+
+            def dump(s):
+                test.dumps += 1
+                raise system.SysError("awg show: awg show awg0 dump: Unable to access interface: No such device")
         for p in (mock.patch.object(movehost, "host_target", lambda: FakeHost(movehost.IFACE)),
                   mock.patch.object(system, "install_host_runtime"),
                   mock.patch.object(system, "open_firewall_udp"),
@@ -144,6 +148,14 @@ class HoldBeforeStartTest(unittest.TestCase):
             movehost.install(self.src, off=True)
         self.assertIn(nftgen.HOLD_MARK, self.host(HOLD) or "")
         self.assertNotIn(["systemctl", "enable", "--now", "awg-quick@awg0"], self.cmds)
+
+    def test_no_live_read_before_the_server_is_up(self):
+        """Сервер на хосте ещё не поднят: клиенты — с диска, `awg show` не зовётся и ничего не пишется в журнал (тестовый VPS:
+        строка установщика «AmneziaWG runs on the host: … awg show awg0 dump: Unable to access interface: No such device»)."""
+        with self.assertNoLogs(level="WARNING"):
+            movehost.install(self.src)
+        self.assertEqual(self.dumps, 0)
+        self.assertIn(nftgen.HOLD_MARK, self.at_start[0] or "")
 
     def test_undo_takes_its_rules_away(self):
         """Перенос не удался (`undo`): файлы «до панели» прочь, и таблицы, которые служба успела из них поставить (отметка

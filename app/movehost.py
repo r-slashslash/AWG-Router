@@ -138,10 +138,11 @@ def write_hold(t: system.HostTarget) -> str:
             return "restore"
         eng = Engine(store)
         eng.target = t
+        # сервер ещё не поднят: клиенты — с диска, без живых данных (их чтение только писало бы «No such device»)
         try:
-            eng.clients = eng.srv.list_clients(t)
+            eng.clients = eng.srv.list_clients(t, live=False)
         except Exception:  # noqa: BLE001 — личные правила клиентов — по конфигу сервера, без имён (как app.leave)
-            eng.clients = eng.srv.list_clients(t, names=False)
+            eng.clients = eng.srv.list_clients(t, names=False, live=False)
         text, how = eng.hold_ruleset(t, st), "rules"
     except Exception:  # noqa: BLE001 — не собрались: закрыто до панели, а не «ничего» (первый проход панели их сменит)
         text, how = closed_ruleset(IFACE), "closed"

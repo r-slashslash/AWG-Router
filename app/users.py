@@ -358,23 +358,25 @@ class ServerManager:
             keepalive=s.get("client_keepalive") or awgserver.default_keepalive(params),
         )
 
-    def list_clients(self, t: system.Target, names: bool = True) -> list[dict]:
+    def list_clients(self, t: system.Target, names: bool = True, live: bool = True) -> list[dict]:
         """Клиенты для движка и интерфейса: конфиг + clientsTable + живые данные. names=False — без clientsTable.
         Клиенты обоих серверов (этап 2.2): proto — сервер, где клиент записан; клиенты WireGuard — после AmneziaWG, и
         их сервер, который не читается, не мешает списку AmneziaWG. Клиенты WireGuard — из файлов его сервера на диске
         (t.wg_files), пока подсеть известна (t.wg_net): при любом состоянии контейнера или службы — перезапуск, запуск
         панелью, Docker не ответил; живые данные — только у работающего (server_of(t, "wg")). Иначе в такой проход
         правила стояли с его подсетью, но без личных «Блокировать» и выходов его клиентов (проверка Ц, Ц1-02, Ц2-01).
-        Файлов нет (подделки тестов) — как раньше, у работающего."""
+        Файлов нет (подделки тестов) — как раньше, у работающего. live=False — без живых данных совсем: сервер ещё не
+        поднят (правила «до панели» переноса на хост, movehost.write_hold; часть 6в2: иначе «awg show … No such device» в
+        строке установщика)."""
         a = server_of(t)
         # выключенный AmneziaWG (этап 2.3, часть 1б): его клиенты — с диска (конфиги, сроки, лимиты на месте), живых данных нет
-        out = self._list_one(a, names, "awg", live_from=None if isinstance(a, system.AwgOff) else False)
+        out = self._list_one(a, names, "awg", live_from=None if not live or isinstance(a, system.AwgOff) else False)
         w = server_of(t, "wg")
         files = getattr(t, "wg_files", None) if isinstance(getattr(t, "wg_net", None), str) else None
         src = files if isinstance(files, system.Target) else w
         if src is not None:
             try:
-                out += self._list_one(src, names, "wg", live_from=w)
+                out += self._list_one(src, names, "wg", live_from=w if live else None)
             except Exception as e:  # noqa: BLE001
                 log.warning("WireGuard clients: %s", e)
         return out
