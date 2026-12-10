@@ -5,15 +5,23 @@ it grows, so every user-visible change gets a new version.
 
 ## 1.27.0 — unreleased
 
-In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG — its server is in, in both modes; its settings, its
-clients in the panel and the bot come stage by stage. A SOCKS5 input and an own port for an additional incoming address
-come later. Most important first.
+In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG — its server is in, in both modes, with settings, DNS,
+speed limits and backups of its own on the **Server** tab; its clients in the panel and the bot, rules per server and
+WireGuard exits come stage by stage. A SOCKS5 input and an own port for an additional incoming address come later. Most
+important first.
 
+- **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on the
+  host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the rules.
+  Before, a server moved out of a container the panel didn't make started with no rules at all, and for the seconds until
+  the panel in host mode put its rules in, its clients went straight to the internet, past the exits and past DNS on
+  the server.
+  The installer's lines about the move show the server's port and clients only, without Docker Compose's own messages
+  about the helper container it makes.
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed limits
   and traffic counting — no longer runs inside the AmneziaWG container but in the router container `awg-router-net`. The
-  AmneziaWG container (the panel's own or one it didn't make) keeps only the server and a guard: it hands every packet of
-  its clients to the router over an internal Docker network (`awgr-link`, with no way out of its own), and the router lets
+  AmneziaWG container (the panel's own or one it didn't make) keeps only the server and hands every packet of its clients
+  to the router over an internal Docker network (`awgr-link`, with no way out of its own), and the router lets
   clients through only after its rules are in place — without the router their traffic has nowhere to go, never past the
   rules. Where the kernel can't make such a network (OpenVZ, some LXC) the panel joins the two containers itself. This is
   what lets plain WireGuard stand next to AmneziaWG later, in its own container behind the same router. The update moves
@@ -34,9 +42,9 @@ come later. Most important first.
   WireGuard, in a container of its own (`awg-router-wg`), on its own random port and its own client subnet next to
   AmneziaWG's; it runs on the WireGuard of the Linux kernel, and where the kernel has none (OpenVZ, some LXC) on AmneziaWG
   without masking, which plain WireGuard clients accept. Its clients go through the same router and the same rules as
-  AmneziaWG's and never past it: until the router takes them, the server's container refuses their traffic, and if its
-  guard is gone it stays closed rather than going its own way. Where the kernel can't make the internal network (OpenVZ,
-  some LXC), the panel joins it too: the router gets a bridge and every server's container its own link to it (a server
+  AmneziaWG's and never past it: until the router takes them, the server's container refuses their traffic, and if that
+  protection is gone it stays closed rather than going its own way. Where the kernel can't make the internal network
+  (OpenVZ, some LXC), the panel joins it too: the router gets a bridge and every server's container its own link to it (a server
   that already used the older single link reconnects its clients once). A changed port or a new image makes only this
   container again — AmneziaWG clients don't notice. When its interface is gone (the kernel stopped the server's process
   when memory ran out) the panel restarts that container, as it does with AmneziaWG. It can be switched off (its container
@@ -79,47 +87,12 @@ come later. Most important first.
   (before, the installer took it for a crashed one and started it), and so does a move to host mode — its service is
   installed but not started; an AmneziaWG container stopped with a Docker command stays stopped too, and the installer
   says how to start it. Events about DNS on the server name the server whose clients they concern.
-- **The server of an AmneziaWG container the panel didn't make can move into the panel's own container.** The installer
-  offers it on a new install, with `awg-router reconfigure` and on an update from the console (recommended, the default
-  answer): the same keys, port, masking, subnet and clients, so client configs keep working and there is nothing new to
-  hand out; the old container is stopped and kept under another name (the installer prints the command to remove it).
-  If the new container doesn't come up, everything is put back and the old container starts again, behind the closed
-  VPN port until the panel's rules are in place. "No" is remembered and not asked on the next updates (`awg-router
-  reconfigure` asks again); an update from the panel's button moves nothing. Clients that use the DNS of that container
-  (AmneziaDNS) keep it: the panel's container joins its network, and later updates keep it there. A move cut off in the
-  middle (a power loss) puts itself right after the reboot: the panel comes back by itself and starts the server again.
-  After a rollback to a release before 1.27.0 the earlier release makes the container again without that network — the
-  rollback prints the one command that joins it back. Without a terminal: `AWGR_APP=move` or `keep`.
-- **A move of the AmneziaWG server from a container to the host opens its UDP port in ufw** when ufw is on (before, the
-  installer only asked to do it, and with ufw on clients couldn't connect until then).
-- **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on the
-  host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the rules.
-  Before, a server moved out of a container the panel didn't make started with no rules at all, and for the seconds until
-  the panel's first pass in host mode its clients went straight to the internet, past the exits and past DNS on the server.
-  The installer's lines about the move show the server's port and clients only, without Docker Compose's own messages
-  about the helper container it makes.
 - **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their clients
   together, download and upload separately (**Server** → the protocol → its client speed limit), and one server's limit never slows
   the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's clients too, and on a server on
   the host WireGuard's clients had no speed limits at all. A client's own limit and an exit's limit work as before — the
   strictest one wins. The update gives WireGuard a copy of AmneziaWG's limit, so the two together can now take up to
   twice as much; the panel doesn't warn when the limits add up to more than the server's channel.
-- **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
-  the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
-  between two of your devices): off on a new install, on after an update — as before. In container mode the router
-  container had cut this off without a word; now it works again where the switch is on. Clients of AmneziaWG and of
-  plain WireGuard never see each other.
-- **Two DNS settings are gone: "Domain rules only for addresses from this DNS's answers" and "Fallback DNS for
-  "Direct"".** With the first box ticked, a browser with its own DoH (its Secure DNS) skipped the domain rules altogether:
-  only addresses that DNS on the server had given went to the domain handler. Now all web traffic of clients with domain
-  rules goes to the handler again, as without the box; the domain rules themselves stay. The second asked a local DNS
-  over plain DNS when the DNS servers didn't answer on a Direct path; on a server in Russia the country's rules already
-  have its own DNS, and abroad it isn't needed. Now names keep going to the DNS servers, and when they don't answer
-  directly, **Server** says so — put the DNS of the server's country first in the **DNS servers** field (for Russia
-  `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No encryption**). **Apply for Russia /
-  China / Iran** no longer sets it. The update removes both settings, the filter's files and its nftables table once; a
-  backup from an earlier release is restored without them, and a rollback to 1.26.0 finds them off. Port 853 stays
-  closed to clients as before.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now each server of the **DNS servers** field, in order, is asked the
@@ -131,10 +104,6 @@ come later. Most important first.
   connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names never
   leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the
   DNS servers (a server is asked by its address).
-- **DNS on the server keeps up with busy servers.** With encryption it asks a DNS server over up to 16 connections at
-  once instead of 4, so many new names a second no longer queue behind each other: from Russia to Quad9 over DoH, 50 new
-  names a second took 2.5 s each and a third of one CPU, and at 100 almost half got no answer; now each takes about
-  0.1 s. Connections are still opened only when needed.
 - **A silent DNS server no longer holds up every name.** When the first of the **DNS servers** stopped answering (its
   encrypted DNS cut on the way while the second still answered), every new name waited up to 10 s for it before the
   second was asked, and with many names some got no answer at all (Windows gives up after about 10 s). Now a server that
@@ -143,12 +112,21 @@ come later. Most important first.
   30 s, first again at its first answer). One slow name changes nothing: the check passes and the order stays. A domain
   rule's own DNS works the same way: before, an entry that missed any one name, even a slow one, went last for a minute.
   The **Server** tab says which server doesn't answer, and which way, while it is asked last.
-- **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
-  panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
-  containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
-  Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
-  can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
-  back, also on a server where that had already happened.
+- **DNS on the server keeps up with busy servers.** With encryption it asks a DNS server over up to 16 connections at
+  once instead of 4, so many new names a second no longer queue behind each other: from Russia to Quad9 over DoH, 50 new
+  names a second took 2.5 s each and a third of one CPU, and at 100 almost half got no answer; now each takes about
+  0.1 s. Connections are still opened only when needed.
+- **The server of an AmneziaWG container the panel didn't make can move into the panel's own container.** The installer
+  offers it on a new install, with `awg-router reconfigure` and on an update from the console (recommended, the default
+  answer): the same keys, port, masking, subnet and clients, so client configs keep working and there is nothing new to
+  hand out; the old container is stopped and kept under another name (the installer prints the command to remove it).
+  If the new container doesn't come up, everything is put back and the old container starts again, behind the closed
+  VPN port until the panel's rules are in place. "No" is remembered and not asked on the next updates (`awg-router
+  reconfigure` asks again); an update from the panel's button moves nothing. Clients that use the DNS of that container
+  (AmneziaDNS) keep it: the panel's container joins its network, and later updates keep it there. A move cut off in the
+  middle (a power loss) puts itself right after the reboot: the panel comes back by itself and starts the server again.
+  After a rollback to a release before 1.27.0 the earlier release makes the container again without that network — the
+  rollback prints the one command that joins it back. Without a terminal: `AWGR_APP=move` or `keep`.
 - **Back from host mode to container mode, the AmneziaWG server comes along.** `awg-router reconfigure` in host mode
   offers to move the server on the host into the panel's own container: the same keys, port, masking and clients (the
   switched-off ones too), so client configs keep working. Before, the container came up with the files it had before the
@@ -165,6 +143,11 @@ come later. Most important first.
   exit tunnels leave the host. When the WireGuard subnet kept from host mode overlaps the container's AmneziaWG subnet,
   the installer says so and where to change one of them. Without a terminal: `AWGR_MODE=container`. A web server on
   TCP with the same port number as the AmneziaWG server (TCP 443 next to UDP 443) no longer stops the move.
+- **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
+  the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
+  between two of your devices): off on a new install, on after an update — as before. In container mode the router
+  container had cut this off without a word; now it works again where the switch is on. Clients of AmneziaWG and of
+  plain WireGuard never see each other.
 - **A switch between container mode and host mode that stops midway is put back.** The installer wrote the new mode
   before the switch was done, so when it stopped before the end (a power loss, a lost connection, the AmneziaWG image
   not downloaded) the next run took the switch as done and set up a new AmneziaWG container next to the server still
@@ -175,6 +158,12 @@ come later. Most important first.
   rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service
   was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
   `nft flush ruleset`, and says so in its events.
+- **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
+  panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
+  containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
+  Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
+  can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
+  back, also on a server where that had already happened.
 - **An update cut off while the panel's own AmneziaWG container is made again** (the installer killed — out of memory,
   `kill`): the panel no longer waits up to 45 minutes to bring the container back — it sees that the installer is gone
   and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
@@ -184,6 +173,8 @@ come later. Most important first.
   containers or directly on the host — for both servers at once, and no longer asks for the AmneziaWG port: both servers
   get random free ports, and at the end the installer prints the WireGuard one (and allows it in ufw when ufw is on).
   `AWGR_AWG_PORT` still sets the AmneziaWG port.
+- **A move of the AmneziaWG server from a container to the host opens its UDP port in ufw** when ufw is on (before, the
+  installer only asked to do it, and with ufw on clients couldn't connect until then).
 - **The bot's Status screen shows the server's CPU** (#72, OhSirius). **Server → Status** in Telegram has two new
   rows after the server's uptime, before RAM: the number of CPU cores and the load average over 1, 5 and 15 minutes —
   the same numbers the web panel's status line keeps in its tooltip. Both rows have icons of their own, and the load's
@@ -199,6 +190,9 @@ come later. Most important first.
   bolder: Server (port, subnet, MTU, keepalive, DNS servers, DNS on the server, masking, incoming address), the client
   window (address in the config, masking), System (the panel's own address not working). In the incoming address
   window the line shows under each client whose tick changed.
+- Removed: the DNS settings **Domain rules only for addresses from this DNS's answers** (with it, a browser with its own
+  DoH skipped the domain rules) and **Fallback DNS for "Direct"** — put the DNS of the server's country first in **DNS
+  servers** instead (for Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No encryption**).
 
 ## 1.26.0 — 2026-12-04
 
