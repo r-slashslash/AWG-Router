@@ -430,6 +430,50 @@ except Exception:
   wnd "$t0" "cut $pt: reboot" new host poll-boothost.log
 }
 
+hm_gate() { # $1 метка: ворота порта панели (system.gate_close — таблица inet, prerouting, fib daddr local) держат и клиента
+  # по IPv6-адресу сервера (Docker публикует порт на [::] через docker-proxy — пакет должен упасть до него); WireGuard (другой
+  # порт) — не задет. Настоящий код панели в её контейнере, ворота — на 10 с, потом сняты тем же кодом.
+  local port t0 t1 x
+  port=$(srvport "$OWNCONF")
+  [ -n "$port" ] || { res "gate $1: no port of our container"; return 0; }
+  res "gate $1: IPv6 - the AmneziaWG port on [::]: $(v6sock "$port")"
+  t0=$(date +%s.%N)
+  x=$(docker exec awg-router python3 -c "from app import system; system.gate_close([$port]); print('closed')" 2>&1 | tail -1)
+  res "gate $1: gate_close of the panel: $x; table inet awgr_gate on the host: $(nft list table inet awgr_gate >/dev/null 2>&1 && echo yes || echo no)"
+  sleep 10
+  t1=$(date +%s.%N)
+  x=$(docker exec awg-router python3 -c "from app import system; system.gate_open(ports=[$port], always=True); print('opened')" 2>&1 | tail -1)
+  res "gate $1: gate_open of the panel: $x; table left: $(nft list table inet awgr_gate >/dev/null 2>&1 && echo yes || echo no)"
+  python3 - "$t0" "$t1" "$L/fast.log" "$L/fast-v6.log" "$L/fast-wg.log" <<'PYG' | sed "s/^/RESULT $MODE gate $1: /" | tee -a "$L/results.txt"
+import sys
+t0, t1 = float(sys.argv[1]), float(sys.argv[2])
+for name, f in (("AmneziaWG client", sys.argv[3]), ("AmneziaWG client over IPv6", sys.argv[4]), ("WireGuard client", sys.argv[5])):
+    ev = []
+    try:
+        for ln in open(f):
+            p = ln.split()
+            if len(p) >= 2 and p[1] in ("ALIVE", "DEAD", "LEAK"):
+                try:
+                    ev.append((float(p[0]), p[1]))
+                except ValueError:
+                    pass
+    except OSError:
+        print(f"{name}: no log"); continue
+    st = None
+    for t, e in ev:
+        if t <= t0 + 2 and e in ("ALIVE", "DEAD"):
+            st = e
+    alive_in = [round(t - t0, 2) for t, e in ev if t0 + 2 < t <= t1 and e == "ALIVE"]
+    leaks = [round(t - t0, 2) for t, e in ev if t0 < t <= t1 + 30 and e == "LEAK"]
+    dead_at = [round(t - t0, 2) for t, e in ev if t0 < t <= t0 + 2 and e == "DEAD"]
+    back = [round(t - t1, 2) for t, e in ev if t > t1 and e == "ALIVE"][:1]
+    print(f"{name}: dead after the gate closed at +{dead_at[0] if dead_at else '-'} s; state 2 s after: {st}; "
+          f"reached SITE2 while closed: {len(alive_in)} {alive_in}; back after the gate opened: "
+          f"{('+' + str(back[0]) + ' s') if back else 'no'}; LEAK: {len(leaks)}")
+PYG
+  v6res "gate $1 (after)" 60
+}
+
 hm62() {
   local step=$1; shift
   case "$step" in
@@ -441,6 +485,7 @@ hm62() {
     cut) hm_cut "$1" ;;
     view) bootpoll_stop; hmview "$1"; hostleft "$1"; state "$1"; engine_line "$1" ;;
     postcut) hm_postcut ;;
+    gate) hm_gate "$1" ;;
     wgdns)   # «DNS на сервере» и у WireGuard (у каждого протокола свой; prep включает его только AmneziaWG)
       res "wgdns: $(api PUT server '{"wg": {"panel_dns": true}, "confirm": true}' | head -c 200 | noip)"
       sleep 15; dnswin dns-wg.log "$(( $(date +%s) - 6 ))" "$(date +%s)" | sed "s/^/RESULT $MODE wgdns: /" | tee -a "$L/results.txt" ;;

@@ -141,6 +141,8 @@ jobs:
         run: $V h:view after-hm5-reboot
       - name: The same command again
         run: $V h:same hm5
+      - name: The panel's gate on the AmneziaWG port holds the client over IPv6 too (docker-proxy is behind it)
+        run: $V h:gate cont
       - name: Back to the host again
         run: $V h:back b2
       - name: A host to container move cut at hm8 (after the point of no return)
