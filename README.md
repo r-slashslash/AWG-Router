@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 The installer sets up everything, including Docker Compose, and prints the panel link and password at the end. Details: [Install](#install).
 
 <p align="center">
-  <img src="docs/screenshots/install.gif" alt="Installing with one command, then the panel: sign in, rules for Russia with one button, a new client with its QR code, exits and routing" width="860">
+  <img src="docs/screenshots/install.gif" alt="Installing with one command, then the panel: sign in, a rule for Russia in the rule window, a new client with its QR code, exits and routing" width="860">
 </p>
 
 ```
@@ -105,7 +105,7 @@ Details are in [How routing works](#how-routing-works).
 
 <p align="center">
   <img src="docs/screenshots/exits.png" alt="Exits: traffic per exit and direct, monthly limits, speed now and speed limits" width="860">
-  <img src="docs/screenshots/routing.png" alt="Routing: the rules from “Apply for Russia” and the rule window — the list of .ru sites, their own DNS and the exit" width="860">
+  <img src="docs/screenshots/routing.png" alt="Routing: the rules for Russia and the rule window — the list of .ru sites, their own DNS and the exit" width="860">
 </p>
 
 **Panel**
@@ -210,7 +210,7 @@ Keep it running and open `http://127.0.0.1:PORT/secret-path/`. Run `awg-router i
 
 1. Sign in with the link and password the installer printed (`awg-router info` shows them again).
 2. **Exit.** On a second server abroad install AmneziaWG — for example, this panel with the same command — and create a client there. Paste its config (a `.conf` file or a `vpn://` link) here: **Exits → Add exit**. Don't use that client on a phone at the same time.
-3. **Country rules.** **Overview → Apply for Russia** (or China, Iran): the country's sites and networks go direct, the rest through the default exit.
+3. **Country rules.** **Routing → + Add rule → + Add list → Add country** (for example, `ru`), exit **Direct**: the country's networks go direct, the rest through the default exit. Its sites by name, with the country's own DNS — see **Own DNS of a domain rule** in [DNS on the server](#dns-on-the-server).
 4. **Clients.** **Clients → Add client** and scan the QR code in the AmneziaVPN or AmneziaWG app.
 
 ## Certificate
@@ -310,7 +310,7 @@ Limits:
 - while the panel restarts or updates, names don't resolve for a few seconds; while it is stopped — until it starts. With **When the panel is stopped → Send everything direct**, and on a server kept by `awg-router uninstall`, queries to the server's address go straight to the first server of the "DNS" field (plain DNS) while there is no panel, also after a reboot; for an AmneziaWG container the panel didn't make, the uninstall says which DNS to write into its clients' configs;
 - in host mode with an nftables-only firewall (for example, firewalld), allow incoming UDP and TCP port 53 on the clients' interface; with iptables or ufw the panel does it itself.
 
-**Own DNS of a domain rule.** A domain rule can have its own DNS server (one or two: an IPv4 address for plain DNS, `https://…/dns-query` for DoH, `h3://…/dns-query` for DoH over HTTP/3 only (it goes over UDP, and an ISP may cut it separately from HTTPS — put `https://` as the second entry; Google, Cloudflare and Alibaba serve it, AdGuard doesn't answer it from every network, Quad9 and Yandex don't), `tls://…` for DoT, **Routing → rule → Own DNS for these sites**): names from its lists are asked there — the same way the rule's sites go, exactly the way it is written — and everything else goes to the usual servers. For example, Russian sites (`.ru`, `.su`, `.рф` on the list) go direct and are asked from Yandex DNS (`77.88.8.8`), Chinese ones from Alibaba (`223.5.5.5`), and the rest through the exit to `1.1.1.1` over DoH. The local DNS learns only about local sites. Only domain lists can do this: an address list can't pick a DNS server, because the address is known only from the DNS answer. **Ready rules** (for a cascade, when everything else goes through an exit)**:** while there are no rules, **Overview → Shared rules** has **Apply for Russia / China / Iran**: the country's addresses and domains (`.ru`, `.su`, `.рф`; `.cn`, `.中国`, `.中國`; `.ir`, `.ایران`) go Direct, the domains with that country's DNS, and DNS on the server is turned on (configs issued earlier keep working). Pressing it again makes the country's rules as at the first press (Direct, on, the country's current DNS, at the end); speed and monthly limits stay. On **Routing** these buttons are always there, next to **+ Add rule**. A new install starts without rules. The address of DNS on the server itself can't be a rule's own DNS: it would do nothing.
+**Own DNS of a domain rule.** A domain rule can have its own DNS server (one or two: an IPv4 address for plain DNS, `https://…/dns-query` for DoH, `h3://…/dns-query` for DoH over HTTP/3 only (it goes over UDP, and an ISP may cut it separately from HTTPS — put `https://` as the second entry; Google, Cloudflare and Alibaba serve it, AdGuard doesn't answer it from every network, Quad9 and Yandex don't), `tls://…` for DoT, **Routing → rule → Own DNS for these sites**): names from its lists are asked there — the same way the rule's sites go, exactly the way it is written — and everything else goes to the usual servers. For example, Russian sites (`.ru`, `.su`, `.рф` on the list) go direct and are asked from Yandex DNS (`77.88.8.8`), Chinese ones from Alibaba (`223.5.5.5`), and the rest through the exit to `1.1.1.1` over DoH. The local DNS learns only about local sites. Only domain lists can do this: an address list can't pick a DNS server, because the address is known only from the DNS answer. **Country rules** (for a cascade, when everything else goes through an exit) are made like any other, on **Routing → + Add rule**: one with **+ Add list → Domain list** of the country's zones (`.ru`, `.su`, `.рф`; `.cn`, `.中国`, `.中國`; `.ir`, `.ایران`), **Own DNS for these sites** — the country's DNS (Russia `77.88.8.8, 77.88.8.1`, China `223.5.5.5, 223.6.6.6`, Iran `178.22.122.100, 185.51.200.2`) and exit **Direct**; and one with **+ Add list → Add country** and exit **Direct** for its addresses. Turn DNS on the server on (configs issued earlier keep working). A new install starts without rules; rules made by the **Apply for …** buttons of earlier versions stay as they are. The address of DNS on the server itself can't be a rule's own DNS: it would do nothing.
 
 **How to use it best.**
 1. Keep **DoH** encryption and servers that support it in the "DNS" field, for example `1.1.1.1, 8.8.8.8`. Your local ISP's servers don't fit: queries to them go through the exit anyway, and they usually can't do encryption.

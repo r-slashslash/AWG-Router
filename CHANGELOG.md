@@ -205,6 +205,9 @@ additional incoming address come later. Most important first.
 - Removed: the DNS settings **Domain rules only for addresses from this DNS's answers** (with it, a browser with its own
   DoH skipped the domain rules) and **Fallback DNS for "Direct"** — put the DNS of the server's country first in **DNS
   servers** instead (for Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No encryption**).
+- Removed: the **Apply for Russia / China / Iran** buttons on **Overview** and **Routing**. Country rules are made like any
+  other in the rule window — a domain list of the country's zones with its own DNS and a country list, both **Direct**
+  (the zones and each country's DNS are in the README); rules the buttons made earlier stay as they are.
 
 ## 1.26.0 — 2026-12-04
 
