@@ -94,7 +94,7 @@ class NoNewConfigsOnDnsTest(unittest.TestCase):
     def test_panel_code(self):
         srv = read("app", "static", "js", "server.js")
         warns = srv.split("function srvFieldWarns", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn('show("w-pdns", !!V.panel_dns && !pdns);', warns)       # только при выключении
+        self.assertIn('show("w-pdns", !!SRV.panel_dns && !pdns);', warns)       # только при выключении
         self.assertIn("const dnsMoved = !pdns && d0.join() !== d1.join();", warns)
         js = "".join(read("app", "static", "js", f) for f in ("routing.js", "overview.js"))
         self.assertNotIn("panelDnsAsk", js)                                     # у кнопок стран вопроса нет

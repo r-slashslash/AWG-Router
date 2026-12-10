@@ -80,7 +80,7 @@ def get_server(req):
 
 
 def proto_field(proto: str, m) -> str:
-    """Поле ошибки в блоке протокола (`wg.port`, `wg.client_dns`): у каждого протокола свои поля на «Сервере» (С10),
+    """Поле ошибки в блоке протокола (`wg.port`, `wg.client_mtu`): у каждого протокола свои поля на «Сервере» (С10),
     ошибка — у своего, не у поля AmneziaWG. Неизвестное — сам блок."""
     f = server_field(m) if isinstance(m, Msg) and m.key not in PARAM_ERRORS else None
     return f"{proto}.{f}" if f else proto
@@ -93,6 +93,23 @@ def put_server(req):
     wg = None
     if isinstance(body, dict) and "wg" in body:
         sub = body["wg"]
+        rest = {k: v for k, v in body.items() if k != "wg"}
+        if body.get("confirm") is False and set(rest) - {"confirm"}:
+            # вопросы — все до первой записи: общий DNS (один на все протоколы, этап 2.4, часть 2б; блок над выбором
+            # протокола — сохраняется и при выбранном WireGuard) и поля AmneziaWG — update_server, адреса WireGuard —
+            # update_wg; спрашивать не о чем — сохранить без второго вопроса (и без второй проверки серверов DNS)
+            try:
+                a = engine.srv.update_server(rest, ask_only=True)
+            except (UserError, MsgError) as e:
+                bad(e.msg, field=server_field(e.msg))
+            try:
+                w = engine.srv.update_wg({**sub, "confirm": False} if isinstance(sub, dict) else sub, ask_only=True)
+            except (UserError, MsgError) as e:
+                bad(e.msg, field=proto_field("wg", e.msg))
+            ask = {**(a.get("confirm") or {}), **(w.get("confirm") or {})}
+            if ask:
+                return {"confirm": ask}
+            body = {k: v for k, v in body.items() if k != "confirm"}
         if isinstance(sub, dict) and "confirm" in body:
             sub = {**sub, "confirm": body["confirm"]}     # вопрос до сохранения — и о полях WireGuard
         try:

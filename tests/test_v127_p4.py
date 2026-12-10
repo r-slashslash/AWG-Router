@@ -24,7 +24,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgserver, hostnet, protos, users, wginput  # noqa: E402
+from app import awgserver, hostnet, users, wginput  # noqa: E402
 from app.i18n import Msg  # noqa: E402
 
 import test_v127_wg as tw  # noqa: E402
@@ -44,7 +44,8 @@ class WgViewTest(unittest.TestCase):
         e = mock.Mock()
         e.target = mock.Mock(kind=kind)
         st = tw.st()
-        st["settings"].setdefault("wg", {}).update({"panel_dns": pdns, "client_dns": ["9.9.9.9", "1.1.1.1"]})
+        # DNS — общий у всех протоколов (этап 2.4, часть 2б): в settings, не в блоке WireGuard
+        st["settings"].update({"panel_dns": pdns, "client_dns": ["9.9.9.9", "1.1.1.1"]})
         e.store.snapshot.return_value = st
         e.dns_addr = lambda proto: {"awg": "10.8.1.1", "wg": "10.8.2.1"}[proto] if pdns else None
         e.dns_view = lambda proto=None: None
@@ -130,32 +131,24 @@ class KeepaliveOneNumberTest(unittest.TestCase):
         self.assertEqual(c.exception.msg.key, "srv.bad_keepalive_one")
 
 
-class DnsEventsNameTheProtocolTest(unittest.TestCase):
-    """Программа DNS на сервере у каждого протокола своя (часть 2б): «остановилась» и «не запустилась» называют, у чьих
-    клиентов; общая (демо) — прежний текст."""
-
-    def test_msg(self):
-        from app.engine import dns
-        m = dns._dns_msg("ev.dns_died", {"protos": ["wg"]})
-        self.assertEqual((m.key, m.p), ("ev.dns_died_of", {"proto": "WireGuard"}))
-        m = dns._dns_msg("ev.dns_failed", {"protos": ["awg"]}, detail="x")
-        self.assertEqual((m.key, m.p), ("ev.dns_failed_of", {"proto": "AmneziaWG", "detail": "x"}))
-        self.assertEqual(dns._dns_msg("ev.dns_died", {"protos": list(protos.PROTOS)}).key, "ev.dns_died")
+class DnsEventsTest(unittest.TestCase):
+    """Программа DNS на сервере — одна на все протоколы (этап 2.4, часть 2б): «остановилась» и «не запустилась» — прежним
+    текстом, без имени протокола (тексты «у клиентов {proto}» части 2б этапа 2.3 убраны)."""
 
     def test_used(self):
         from app.engine import dns
         src = inspect.getsource(dns.DnsMixin._run_dns)
-        self.assertIn('_dns_msg("ev.dns_died", p)', src)
-        self.assertIn('_dns_msg("ev.dns_failed", p, detail=tail)', src)
-        self.assertNotIn('Msg("ev.dns_', src)
+        self.assertIn('Msg("ev.dns_died")', src)
+        self.assertIn('Msg("ev.dns_failed", detail=tail)', src)
+        self.assertNotIn("dns_died_of", read("app", "static", "i18n.js"))
 
 
 class TextsTest(unittest.TestCase):
-    NEW = ("srv.proto", "srv.title_of", "srv.dns_title_of", "sh.title_of", "srv.on_of", "srv.all_off",
-           "srv.pending", "srv.hand_line", "srv.state", "srv.st_on", "srv.st_off", "srv.st_hand", "srv.st_down",
-           "srv.dns_configs", "srv.kind_host_of", "srv.c2c", "srv.c2c_hint", "srv.mtu_hint_wg", "srv.ka_hint_wg",
-           "srv.bad_keepalive_one", "srv.no_server_fields", "srv.off_saved", "srv.confirm_restart_of", "ev.dns_died_of",
-           "ev.dns_failed_of")
+    NEW = ("srv.proto", "srv.title_of", "srv.dns_title", "srv.dns_shared", "srv.addrs_title_of", "sh.title_of",
+           "srv.on_of", "srv.all_off", "srv.pending", "srv.hand_line", "srv.state", "srv.st_on", "srv.st_off",
+           "srv.st_hand", "srv.st_down", "srv.dns_configs", "srv.kind_host_of", "srv.c2c", "srv.c2c_hint",
+           "srv.mtu_hint_wg", "srv.ka_hint_wg", "srv.bad_keepalive_one", "srv.no_server_fields", "srv.off_saved",
+           "srv.confirm_restart_of")
 
     def test_four_languages(self):
         i18n = read("app", "static", "i18n.js")
@@ -235,13 +228,13 @@ def srv_view(**over):
          "dns_configs": ["10.8.1.1", "1.1.1.1"], "panel_dns_state": None, "panel_dns_enc": "doh",
          "client_mtu": 1376, "client_keepalive": "", "keepalive_auto": "25-35", "awg_on": True, "running": True,
          "hand": False, "pending": False, "all_off": False,
+         "panel_dns_addrs": ["10.8.1.1", "10.8.2.1"],
          "wg": {"available": True, "on": True, "kind": "container", "iface": "awgw0", "port": 6184,
                 "address": "10.8.2.0/24", "subnet_locked": False, "running": True, "v6_listen": False,
                 "client_host": "203.0.113.5", "extra_hosts": ["vpn.example.com"], "out_hosts": ["198.51.100.8"],
-                "out_main": "", "client_dns": ["77.88.8.8"], "panel_dns": False, "panel_dns_enc": "dot",
-                "docker_visible": True, "client_to_client": False, "client_mtu": 1420, "client_keepalive": "",
-                "keepalive_auto": "25", "shaping": {"down": 300, "up": 100}, "panel_dns_addr": "10.8.2.1",
-                "dns_configs": ["77.88.8.8"], "panel_dns_state": None}}
+                "out_main": "", "docker_visible": True, "client_to_client": False, "client_mtu": 1420,
+                "client_keepalive": "", "keepalive_auto": "25", "shaping": {"down": 300, "up": 100},
+                "panel_dns_addr": "10.8.2.1", "dns_configs": ["10.8.2.1", "1.1.1.1"]}}
     for k, x in over.items():
         if k == "wg":
             v["wg"] = {**v["wg"], **x}
@@ -279,14 +272,26 @@ class PageTest(unittest.TestCase):
         self.assertNotIn('id="s-restart"', wg)
         self.assertNotIn("srv.obf_title", wg)
         # заголовки называют протокол (Р1, Р4)
-        for key in ("srv.title_of", "srv.dns_title_of", "sh.title_of"):
+        for key in ("srv.title_of", "srv.addrs_title_of", "sh.title_of"):
             self.assertIn(key + '{"proto":"WireGuard"}', wg, key)
             self.assertIn(key + '{"proto":"AmneziaWG"}', awg, key)
+        # DNS — общий блок над выбором протокола (Р30, этап 2.4, часть 2б): одинаковый у обоих протоколов, выше кнопок,
+        # имена полей без блока протокола
+        dns_awg, dns_wg = (x.split('<div class="field proto-pick">', 1)[0] for x in (awg, wg))
+        self.assertEqual(dns_awg, dns_wg)
+        self.assertIn('srv.dns_shared{"protos":"AmneziaWG, WireGuard"}', dns_wg)
+        for f in ("client_dns", "panel_dns", "panel_dns_enc"):
+            self.assertIn(f'data-field="{f}" id="s-', dns_wg)
+            self.assertNotIn(f'data-field="wg.{f}"', wg)
+        self.assertIn('value="1.1.1.1"', dns_wg)
+        self.assertIn('srv.panel_dns_hint{"addr":"10.8.1.1, 10.8.2.1"}', dns_wg)     # адреса в конфигах всех протоколов
+        self.assertNotIn("srv.dns_servers", wg.split('<div class="field proto-pick">', 1)[1])
+        # адреса протокола — справа, в своём блоке (Р30): у WireGuard — его
+        self.assertIn('data-field="wg.extra_hosts"', wg.split('srv.addrs_title_of', 1)[1])
         # поля — выбранного протокола, ошибка — у его поля (wg.port)
         self.assertIn('data-field="wg.port" id="s-port" min="1" max="65535" value="6184"', wg)
         self.assertIn('data-field="port" id="s-port" min="1" max="65535" value="47823"', awg)
         self.assertIn('id="s-mtu" min="1100" max="1500" value="1420"', wg)
-        self.assertIn('value="77.88.8.8"', wg)
         self.assertIn('data-field="wg.shaping" inputmode="decimal" autocomplete="off" placeholder="cl.no_limit" value="300"', wg)
         self.assertIn('data-field="shaping" inputmode="decimal" autocomplete="off" placeholder="cl.no_limit" value="900"', awg)
         self.assertRegex(wg, r'id="s-c2c"\s*>')                                        # у WireGuard снята
@@ -296,7 +301,7 @@ class PageTest(unittest.TestCase):
         self.assertIn("srv.ka_hint_wg", wg)
         self.assertNotIn("srv.ka_hint_wg", awg)
         self.assertIn("srv.dns_configs", wg)
-        self.assertIn("77.88.8.8</bdi>", wg)
+        self.assertIn("10.8.2.1, 1.1.1.1</bdi>", wg)                    # «DNS в конфигах» — его адрес, своё у протокола
 
     def test_no_server_yet(self):
         # сервера протокола ещё нет (демо, первый проход): порт и подсеть закрыты, строка почему
@@ -421,14 +426,18 @@ class PageTest(unittest.TestCase):
         awg = node_page('return clientHostHint("2001:db8::1");', v)
         self.assertNotIn("srv.v6_not_listening", awg)
 
-    def test_dns_state_of_the_protocol(self):
+    def test_dns_state_is_shared(self):
+        # одна программа на все протоколы (этап 2.4, часть 2б): её состояние — в общем блоке, при любом протоколе; где её
+        # спрашивают клиенты — адреса серверов всех протоколов, а не адрес маршрутизатора в связи
         last = {"own": False, "server": "8.8.8.8", "paths": [{"via": "direct"}]}
-        st = {"state": "on", "listen": "10.8.2.1", "encrypt": "dot", "direct_down": True, "dns_last": [last]}
-        wg = node_page("return panelDnsStatus();", srv_view(wg={"panel_dns": True, "panel_dns_state": st}), proto="wg")
-        self.assertIn("srv.pdns_direct_down", wg)
-        self.assertIn("srv.pdns_last", wg)                              # строка части 2д — и у WireGuard
-        awg = node_page("return panelDnsStatus();", srv_view(wg={"panel_dns": True, "panel_dns_state": st}))
-        self.assertNotIn("srv.pdns_direct_down", awg)                   # у AmneziaWG — его программа (её нет)
+        st = {"state": "on", "listen": "172.31.255.242", "addrs": {"awg": "10.8.1.0", "wg": "10.8.2.1"}, "encrypt": "dot",
+              "direct_down": True, "dns_last": [last]}
+        for proto in ("awg", "wg"):
+            out = node_page("return panelDnsStatus();", srv_view(panel_dns_state=st), proto=proto)
+            self.assertIn("srv.pdns_direct_down", out)
+            self.assertIn("srv.pdns_last", out)
+            self.assertIn('srv.panel_dns_on{"addr":"10.8.1.0, 10.8.2.1"}', out)
+        self.assertEqual(node_page("return panelDnsStatus();", srv_view(panel_dns=False, panel_dns_state=st)), "")
 
 
 class SourceTest(unittest.TestCase):

@@ -119,6 +119,7 @@ function viewServer() {
   return `
   <div class="savebar" id="s-bar" ${srvDirty() ? "" : "hidden"}><div class="ask-text"><span id="s-bar-text">${esc(t("srv.save_hint"))}</span><div id="s-bar-warn" class="warn-line"></div></div>
     <span class="actions"><button class="btn sm" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
+  ${dnsSection()}
   ${srvProtoPick()}
   <div class="grid2 pair">
     <section class="section">
@@ -126,7 +127,6 @@ function viewServer() {
       <div class="panel panel-pad">
         ${srvSwitch()}
         <div class="kv" style="margin-bottom:14px">${srvKv()}</div>
-        ${srvAddrFields()}
         <div class="row2">
           <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}>${needConfigs("w-port")}</label>
           <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${needConfigs("w-addr")}${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
@@ -147,20 +147,9 @@ function viewServer() {
       </div>
     </section>
     <section class="section">
-      <div class="section-head"><h2>${esc(t("srv.dns_title_of", { proto: name }))}</h2></div>
+      <div class="section-head"><h2>${esc(t("srv.addrs_title_of", { proto: name }))}</h2></div>
       <div class="panel panel-pad">
-        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="${srvField("client_dns")}" id="s-dns" dir="ltr" value="${esc((V.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
-        <div class="field">
-          <label class="check"><input type="checkbox" data-field="${srvField("panel_dns")}" id="s-pdns" ${V.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
-          ${needConfigs("w-pdns")}
-          <span class="hint">${esc(t("srv.panel_dns_hint", { addr: V.panel_dns_addr || "—" }))}</span>
-          ${panelDnsStatus()}
-        </div>
-        <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="${srvField("panel_dns_enc")}" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
-          `<option value="${m}" ${(V.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
-        <div class="field">
-          <details class="small"><summary>${esc(t("srv.panel_dns_more"))}</summary>${["srv.panel_dns_why", "srv.panel_dns_cascade", "srv.panel_dns_best"].map((k) => `<p class="small">${esc(t(k))}</p>`).join("")}</details>
-        </div>
+        ${srvAddrFields()}
       </div>
     </section>
   </div>
@@ -175,6 +164,33 @@ function viewServer() {
   </section>` : ""}
   ${shapingSection()}
   ${awg ? engineSection() : ""}`;
+}
+/** «DNS для клиентов» — один на все протоколы (владелец 2026-12-10 12:29), блок над выбором протокола (Р30, вариант 1:
+    что выше кнопок протоколов — для всех, ниже — для выбранного; при смене протокола блок не меняется). Поля — общие
+    (SRV, имена без блока протокола: client_dns, panel_dns, panel_dns_enc), сохраняются вверху тела при любом протоколе */
+function dnsSection() {
+  const ps = srvProtos(), addrs = SRV.panel_dns_addrs || (SRV.panel_dns_addr ? [SRV.panel_dns_addr] : []);
+  return `<section class="section">
+    <div class="section-head"><div><h2>${esc(t("srv.dns_title"))}</h2>${ps.length > 1 ? `<p class="muted small">${esc(t("srv.dns_shared", { protos: ps.map((p) => protoName(p)).join(sep("list")) }))}</p>` : ""}</div></div>
+    <div class="panel panel-pad"><div class="grid2">
+      <div>
+        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
+        <div class="field">
+          <label class="check"><input type="checkbox" data-field="panel_dns" id="s-pdns" ${SRV.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
+          ${needConfigs("w-pdns")}
+          <span class="hint">${esc(t("srv.panel_dns_hint", { addr: addrs.join(", ") || "—" }))}</span>
+          ${panelDnsStatus()}
+        </div>
+      </div>
+      <div>
+        <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
+          `<option value="${m}" ${(SRV.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
+        <div class="field">
+          <details class="small"><summary>${esc(t("srv.panel_dns_more"))}</summary>${["srv.panel_dns_why", "srv.panel_dns_cascade", "srv.panel_dns_best"].map((k) => `<p class="small">${esc(t(k))}</p>`).join("")}</details>
+        </div>
+      </div>
+    </div></div>
+  </section>`;
 }
 /** «Протокол: AmneziaWG / WireGuard» вверху вкладки (Р1): только имена — выключен ли сервер, говорят его галочка и
     «Состояние» под кнопками (владелец 2026-12-09: пометку «· выключен» у кнопки убрать) */
@@ -457,7 +473,7 @@ function needConfigs(id) {
 }
 let srvAddrAsk = null;   // что сервер сказал о переносе адресов (confirm: false): строки в полосе, «Сохранить» ещё раз — да
 let srvEdits = 0;        // правки полей «Сервера»: ответ сервера на вопрос, пока поля правили, не принимается (А7)
-// поля выбранного протокола, набранное в которых несохранённое (галочки — SRV_BOXES)
+// поля выбранного протокола и общего блока DNS, набранное в которых несохранённое (галочки — SRV_BOXES)
 const SRV_INPUTS = ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr"];
 const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on"];
 /** галочка протокола в форме: включена ли (нет её — как сохранено) */
@@ -501,7 +517,7 @@ function srvFieldWarns() {
   show("w-addr", c.subnet);
   show("w-in", orig("#s-in") !== null && $("#s-in").value !== orig("#s-in"));
   show("w-dns", orig("#s-dns") !== null && dnsMoved);
-  show("w-pdns", !!V.panel_dns && !pdns);
+  show("w-pdns", !!SRV.panel_dns && !pdns);
   show("w-mtu", orig("#s-mtu") !== null && $("#s-mtu").value.trim() !== orig("#s-mtu").trim());
   show("w-ka", orig("#s-ka") !== null && $("#s-ka").value.trim() !== orig("#s-ka").trim());
   show("w-params", c.serverSide);
@@ -514,7 +530,7 @@ function srvDirty() {
 /** набранное в полях адреса, порта, MTU, DNS и галочки (не параметры маскировки): перерисовка вкладки его стирает */
 function srvFieldsDirty() {
   if (!SRV || !SRV.exists) return false;
-  const V = srvView(), saved = { "#s-pdns": V.panel_dns, "#s-dock": V.docker_visible, "#s-c2c": V.client_to_client, "#s-on": srvOn() };
+  const V = srvView(), saved = { "#s-pdns": SRV.panel_dns, "#s-dock": V.docker_visible, "#s-c2c": V.client_to_client, "#s-on": srvOn() };
   return SRV_BOXES.some((sel) => $(sel) && $(sel).checked !== !!saved[sel]) ||
     SRV_INPUTS.some((sel) => {
       const el = $(sel); return el && el.dataset.orig !== undefined && el.value !== el.dataset.orig;
@@ -651,15 +667,17 @@ bind.server = () => {
     // встаёт в полосу, и второе «Сохранить» сохраняет
     // только изменённое здесь (Л4.06): сохранение из давно открытой вкладки слало все поля и молча возвращало то, что
     // поменяли на другом устройстве (DNS на сервере, адреса, порт). Связанные поля — вместе. Поля протокола (С10) — у
-    // AmneziaWG вверху тела, как были, у других — в своём блоке ({"wg": {…}}): одна проверка на все (_section_patch)
+    // AmneziaWG вверху тела, как были, у других — в своём блоке ({"wg": {…}}): одна проверка на все (_section_patch).
+    // DNS — общий (Р30): вверху тела при любом протоколе
+    const dns = {};
     const typed = (sel) => { const el = $(sel); return !!el && el.dataset.orig !== undefined && el.value !== el.dataset.orig; };
     const flip = (sel, was) => { const el = $(sel); return !!el && el.checked !== !!was; };
     const f = {};
     if (typed("#s-in") || typed("#s-extra")) Object.assign(f, { client_host: $("#s-in").value, extra_hosts: $("#s-extra").value });
     if (typed("#s-out-main") || typed("#s-out")) Object.assign(f, { out_main: $("#s-out-main").value, out_hosts: $("#s-out").value });
     // DNS в конфигах клиентов зависит от «DNS на сервере» (адрес сервера и первый из серверов DNS)
-    if (typed("#s-dns") || typed("#s-pdns-enc") || flip("#s-pdns", V.panel_dns))
-      Object.assign(f, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
+    if (typed("#s-dns") || typed("#s-pdns-enc") || flip("#s-pdns", SRV.panel_dns))
+      Object.assign(dns, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
     if (flip("#s-dock", V.docker_visible)) f.docker_visible = $("#s-dock").checked;
     if (flip("#s-c2c", V.client_to_client)) f.client_to_client = $("#s-c2c").checked;
     if (flip("#s-on", srvOn())) f[awg ? "awg_on" : "on"] = $("#s-on").checked;      // выключатель (Р3)
@@ -668,7 +686,8 @@ bind.server = () => {
     if (Object.keys(changed).length) f.params = changed;
     if (port !== V.port) f.port = port;
     if (!V.subnet_locked && typed("#s-addr")) f.address = addr;
-    const body = awg ? { confirm: !!srvAddrAsk, ...f } : { confirm: !!srvAddrAsk, [P]: f };
+    const body = awg ? { confirm: !!srvAddrAsk, ...dns, ...f }
+      : { confirm: !!srvAddrAsk, ...dns, ...(Object.keys(f).length || !Object.keys(dns).length ? { [P]: f } : {}) };
     $("#s-save").disabled = true;
     const edits = srvEdits;
     try {
@@ -696,14 +715,17 @@ bind.server = () => {
   };
 };
 
-// состояние DNS на сервере выбранного протокола под переключателем (вкладка «Сервер»; у каждого протокола своя программа, Р2)
+// состояние DNS на сервере под его галочкой (вкладка «Сервер», общий блок: одна программа на все протоколы)
 function panelDnsStatus() {
-  const V = srvView(), d = V.panel_dns_state;
-  if (!V.panel_dns || !d) return "";
+  const d = SRV.panel_dns_state;
+  if (!SRV.panel_dns || !d) return "";
   if (d.state === "error") return `<div class="small warn-text">${esc(tm(d.error))}</div>`;
   const n = d.queries != null ? t("srv.panel_dns_stats", { q: d.queries, c: d.cached || 0 }) : "";
   const mode = t("srv.pdns_mode_" + (d.encrypt || "plain"));
-  return `<div class="small muted">${esc(t("srv.panel_dns_on", { addr: d.listen }))} · ${esc(mode)}${n ? " · " + esc(n) : ""}</div>`
+  // где её спрашивают клиенты: адрес сервера каждого протокола (в режиме контейнера программа слушает адрес маршрутизатора,
+  // клиенты пишут адрес своего сервера в VPN — страж входа ведёт их к ней)
+  const at = [...new Set(d.addrs ? Object.values(d.addrs) : [d.listen])].filter(Boolean).join(", ") || d.listen;
+  return `<div class="small muted">${esc(t("srv.panel_dns_on", { addr: at }))} · ${esc(mode)}${n ? " · " + esc(n) : ""}</div>`
     // ошибка сертификата при DoH/DoT — адрес шифрования не умеет: сказать словами, что выбрать (Л2.05)
     + (d.upstream_error ? `<div class="small warn-text">${esc(/certificate/i.test(d.upstream_error) && (d.encrypt === "doh" || d.encrypt === "dot")
       ? t("srv.pdns_cert", { mode: t("srv.pdns_mode_" + d.encrypt) }) : t("srv.panel_dns_upfail", { error: d.upstream_error }))}</div>` : "")

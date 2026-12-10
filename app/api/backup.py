@@ -402,29 +402,26 @@ def _clean_backup_state(new: dict) -> dict:
     Store.bot_switch_once(st, new)            # копия до 1.23.0: бот без уведомлений, но с управлением — включён
     Store.wg_settings_once(st, new)           # копия до 1.27.0: WireGuard — копия настроек AmneziaWG из копии (С16)
     Store.dns_gone_once(st, new)              # копия до 1.27.0: «фильтра по DNS» и запасного DNS больше нет (отметка)
+    Store.dns_shared_once(st, new)            # DNS — общий у всех протоколов (отметка; поля блоков уже не взяты)
     return st
 
 
 def _clean_proto(w, proto: str, path: str) -> dict:
     """Блок настроек протокола из копии (settings.wg) → проверенный: те же проверки, что у AmneziaWG и у API (users.check_*,
     checks.shaping_limits). Выключатель (С7): выключенный в копии — выключен и после восстановления; нет поля или неверное
-    — включён (как у новых и обновившихся). Галочки и DNS копии прощались всегда — неверное как нет; MTU, keepalive и
-    ограничение скорости — отказ с именем поля, как у AmneziaWG."""
+    — включён (как у новых и обновившихся). Галочки копии прощались всегда — неверное как нет; MTU, keepalive и
+    ограничение скорости — отказ с именем поля, как у AmneziaWG. DNS — общий (settings), здесь его нет."""
     at, soft = checks.backup_field, checks.forgive
     if not isinstance(w, dict):
         return {}                     # нет блока или он не того вида — умолчания (так прощал копии этап 2.2)
     out = {}
     if (v := soft(lambda: users.check_flag(w["on"]), None) if "on" in w else None) is not None:
         out[protos.switch_key(proto)] = v
-    if w.get("client_dns") is not None:
-        out["client_dns"] = at(f"{path}.client_dns", lambda: users.check_client_dns(w["client_dns"]))
-    for k in ("panel_dns", "docker_visible", "client_to_client"):
+    # DNS — один на все протоколы (владелец 2026-12-10 12:29; этап 2.4, часть 2б): его настройки — только в settings, из блока
+    # протокола (копия ветки 1.27.0 этапа 2.3) не берутся
+    for k in ("docker_visible", "client_to_client"):
         if (v := soft(lambda: users.check_flag(w.get(k)), None)) is not None:
             out[k] = v
-    if v := soft(lambda: users.check_dns_enc(w.get("panel_dns_enc")), None):
-        out["panel_dns_enc"] = v
-    if out.get("panel_dns") and "panel_dns_enc" not in out:
-        out["panel_dns_enc"] = users.dns_encrypt({})          # DoH — с ним 1.27.0 и включает DNS на сервере
     if w.get("client_mtu") not in (None, ""):
         out["client_mtu"] = at(f"{path}.client_mtu", lambda: users.check_mtu(w["client_mtu"]))
     if w.get("client_keepalive") not in (None, "") and \

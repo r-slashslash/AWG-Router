@@ -288,11 +288,8 @@ function outOptions(selected, { inherit = null, exclude = null, block = true } =
   return opts.map(([v, l, off]) => `<option value="${esc(v)}" ${v === sel ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}</option>`).join("");
 }
 /* балансировка и ограничение скорости */
-/** протоколы включённых серверов, у которых «DNS на сервере» выключен (у каждого свой — Р2): их клиентам не действуют
-    свой DNS правил и перехват DNS */
+/** имена протоколов (protos.TITLE панели): «Сервер», «Клиенты», «Выходы» */
 const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard" };
-function pdnsMap() { return S.panel_dns || { awg: !!S.settings.panel_dns }; }
-function pdnsOff() { return Object.entries(pdnsMap()).filter(([, on]) => !on).map(([p]) => p); }
 function balOn() { return !!(S.routing.balance && S.routing.balance.on); }
 function balMembers() { return (S.balance && S.balance.members) || []; }
 /** байт/с → Мбит/с для показа */

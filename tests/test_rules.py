@@ -249,8 +249,9 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 # клиенты видят контейнеры Docker (1.26.0, Л1.08)
                 panel.store.mutate(lambda s: s["settings"].update(docker_visible=True))
                 # настройки WireGuard (1.27.0, этап 2.3, С10, С16) — все его поля; выключатель AmneziaWG (часть 1б)
+                # (DNS — общий у всех протоколов, этап 2.4, часть 2б: в блоке WireGuard его нет)
                 panel.store.mutate(lambda s: s["settings"].update(awg_on=False, wg={
-                    "on": False, "client_dns": ["77.88.8.8"], "panel_dns": True, "panel_dns_enc": "dot",
+                    "on": False,
                     "docker_visible": True, "client_to_client": True, "client_mtu": 1380, "client_keepalive": "30",
                     "shaping": {"down": 30, "up": 10}, "client_host": "198.51.100.21",
                     "extra_hosts": ["198.51.100.22"], "out_hosts": ["198.51.100.31"], "out_main": "198.51.100.31"}))

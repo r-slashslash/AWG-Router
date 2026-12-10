@@ -661,9 +661,8 @@ class ServerMixin:
 
     def _wg_guard_file(self, t: system.Target, st: dict, net: str) -> str:
         """Файл стража входа WireGuard до его первого запуска (дальше его пишет _guard_input каждым изменением)."""
-        dns_to, dport = self.guard_dns(t, st, "wg") or (None, 53)
-        return routernet.guard_ruleset(config.WG_IFACE, t.link, net, dns_to, (),
-                                       c2c=self.c2c(st, "wg"), input_ip=t.link["wg"], dns_port=dport)
+        return routernet.guard_ruleset(config.WG_IFACE, t.link, net, self.guard_dns(t, st), (),
+                                       c2c=self.c2c(st, "wg"), input_ip=t.link["wg"])
 
     def _wg_busy(self, t: system.Target, st: dict) -> list[str]:
         """Что подсеть WireGuard не должна задеть (С8): связь, сети Docker и интерфейсов хоста, адреса выходов из их
@@ -735,8 +734,8 @@ class ServerMixin:
         sfx = "" if proto == "awg" else "_" + proto
         me = lay["awg"] if proto == "awg" else lay["wg"]
         subnet = t.client_net() if proto == "awg" else getattr(t, "wg_net", None)
-        # «DNS на сервере» своего протокола (Р2, этап 2.3, часть 2б): порт 53 клиентов — к его программе в маршрутизаторе
-        dns_to, dport = self.guard_dns(t, st, proto) or (None, 53)
+        # «DNS на сервере» (один на все протоколы): порт 53 клиентов — к программе в маршрутизаторе
+        dns_to = self.guard_dns(t, st)
         # свой контейнер (start.sh ставит стража сам) — и тот, у которого файла стража ещё нет (guard_capable)
         own = srv.sets_own_rules() or (isinstance(srv, system.ContainerTarget) and srv.guard_capable())
         direct = []
@@ -759,7 +758,7 @@ class ServerMixin:
             return
         c2c = self.c2c(st, proto)               # «Клиенты видят друг друга» (Ф1-04) — у каждого протокола своё
         file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, c2c=c2c, input_ip=me,
-                                            dns_port=dport, nat_direct=nat_direct)
+                                            nat_direct=nat_direct)
         p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
         lin, idx = routernet.link_of(p.stdout, me)
         # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
@@ -776,7 +775,7 @@ class ServerMixin:
         # вход не в сети связи — стражу некуда пускать: интерфейса с таким именем нет, строка «в связь» не совпадёт ни с
         # чем — трафик клиентов в отказ, а не мимо
         live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink", c2c=c2c,
-                                       input_ip=me, dns_port=dport, nat_direct=nat_direct)
+                                       input_ip=me, nat_direct=nat_direct)
         try:
             if own:
                 d = os.path.dirname(srv.conf_path)

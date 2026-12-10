@@ -538,6 +538,57 @@ class DirectPath:
         self.probe = None
 
 
+# настройки о том, где и кому программа отвечает (этап 2.4, часть 2б): адреса, на которых она слушает, и подсети клиентов.
+# Новые настройки, которые отличаются только ими (выключатель протокола), — без сброса путей, серверов, кэша и соединений
+LISTEN_KEYS = ("listen", "clients", "client_nets")
+
+
+def listen_list(cfg: dict) -> list[str]:
+    """Адреса, на которых слушает программа: listen — адрес строкой (как до 1.27.0) или список (режим хоста — адреса всех
+    включённых серверов, этап 2.4, часть 2б)."""
+    v = cfg.get("listen")
+    if isinstance(v, str):
+        return [v] if v else []
+    return list(dict.fromkeys(a for a in v or () if isinstance(a, str) and a))
+
+
+def _nets_of(cfg: dict) -> list:
+    nets = [ipaddress.ip_network(n, strict=False) for n in cfg.get("client_nets") or ()]
+    if not nets and cfg.get("clients"):
+        nets = [ipaddress.ip_network(cfg["clients"], strict=False)]
+    return nets
+
+
+def _rest(cfg: dict, nets) -> dict:
+    """Настройки без того, где и кому отвечать, а пути клиентов и клиенты правил по доменам — только из подсетей nets."""
+    def inn(ip) -> bool:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(a in n for n in nets)
+    out = {k: v for k, v in cfg.items() if k not in LISTEN_KEYS}
+    if isinstance(cfg.get("routes"), dict):
+        out["routes"] = {ip: r for ip, r in cfg["routes"].items() if inn(ip)}
+    dom = cfg.get("dom")
+    if isinstance(dom, dict) and isinstance(dom.get("clients"), dict):
+        out["dom"] = {**dom, "clients": {ip: p for ip, p in dom["clients"].items() if inn(ip)}}
+    return out
+
+
+def listen_only(old: dict, new: dict) -> bool:
+    """Новые настройки отличаются от прежних только тем, где и кому программа отвечает: адресами и подсетями клиентов (и
+    путями клиентов тех подсетей, которые ушли или пришли), — выключили или включили сервер одного протокола. Тогда
+    перечитывать нечего: пути и серверы остальных клиентов те же. Прежних нет (первый запуск) — нет."""
+    if not old:
+        return False
+    try:
+        common = [n for n in _nets_of(old) if n in _nets_of(new)]
+    except (ValueError, TypeError):
+        return False
+    return _rest(old, common) == _rest(new, common)
+
+
 class ServerState:
     """Один сервер DNS на одном пути (вариант В, этап 2.3, часть 2д): last — в конце очереди этого пути (его проверка не
     прошла; до ответа проверке или имени), since — с какого времени (time.time), checked — когда начата последняя проверка
@@ -587,23 +638,33 @@ class Proxy:
     def load(self) -> None:
         with open(self.conf_path) as f:
             cfg = json.load(f)
-        self.net = ipaddress.ip_network(cfg["clients"]) if cfg.get("clients") else None
+        old = self.cfg
+        # поменялось только где и кому отвечать (выключили или включили сервер одного протокола — этап 2.4, часть 2б: одна
+        # программа на клиентов всех протоколов): пути, серверы, кэш, соединения и запросы в пути не трогаются — клиенты
+        # остальных протоколов ничего не замечают. Те же настройки (сменился файл списка доменов) — как раньше, целиком
+        light = old != cfg and listen_only(old, cfg)
+        self.net = ipaddress.ip_network(cfg["clients"], strict=False) if cfg.get("clients") else None
         # подсети всех входов (1.27.0, этап 2.2: и клиенты WireGuard спрашивают этот DNS); нет поля — одна подсеть, как было
         self.nets = tuple(ipaddress.ip_network(n, strict=False) for n in cfg.get("client_nets") or ()) or \
             ((self.net,) if self.net else ())
         self.up_port = int(cfg.get("upstream_port") or PORT)     # не 53 — только в тестах
-        # адрес этого DNS: свой DNS правила с ним спрашивал бы сам себя (domain_route его пропускает). И адреса DNS на
-        # сервере других протоколов (cfg self, этап 2.3, часть 1в: в режиме хоста — программа на протокол): общий сервер
-        # 10.8.1.1 у одной и 10.8.2.1 у другой гоняли бы один запрос между ними по кругу
-        # Свой адрес — только когда слушаем порт, на котором спрашиваем серверы (53): программа протокола в маршрутизаторе
-        # на своём порту (этап 2.3, часть 2б) свой адрес на 53 не слушает — там программа AmneziaWG, её адрес приходит в
-        # self (как и в тестах с upstream_port); self — всегда
+        # адреса этого DNS: свой DNS правила с таким адресом спрашивал бы сам себя (domain_route его пропускает). И адреса
+        # DNS на сервере, где программа сейчас не слушает (cfg self: выключенный протокол, адреса серверов в VPN в режиме
+        # контейнера): общий сервер 10.8.2.1 гонял бы запрос по кругу. Свои адреса — только когда слушаем порт, на котором
+        # спрашиваем серверы (53; в тестах с upstream_port — нет); self — всегда
         here = self.up_port == int(cfg.get("port") or PORT)
-        own = ([cfg.get("listen")] if here else []) + [a for a in cfg.get("self") or () if isinstance(a, str)]
+        mine = listen_list(cfg)
+        own = (mine if here else []) + [a for a in cfg.get("self") or () if isinstance(a, str)]
         self.self_addrs = frozenset(a for a in own if a)
-        self.self_addr = cfg.get("listen") if here else None
-        old = self.cfg
+        self.self_addr = (mine[0] if mine else None) if here else None
         self.cfg = cfg
+        if not light:
+            self._reset(old, cfg)
+        self._load_lists(cfg)
+
+    def _reset(self, old: dict, cfg: dict) -> None:
+        """Новые пути, серверы или правила (SIGHUP, кроме одной смены того, где и кому отвечать): кэш, состояния путей и
+        серверов, адреса имён сервисов DNS, соединения — заново по тому, что поменялось."""
         if old and (old.get("upstreams") != cfg.get("upstreams") or old.get("encrypt") != cfg.get("encrypt")):
             self.cache.clear()                       # другие серверы — старые ответы не нужны
             self.cache_bytes = 0
@@ -629,6 +690,9 @@ class Proxy:
         self.ctx, self.ctx_doh = tls_contexts(cfg.get("ca_file") or None)      # ca_file — только в тестах
         if cfg.get("libssl") and dohttp.LIBSSL != (cfg["libssl"],):      # путь к libssl с QUIC — только в тестах
             dohttp.LIBSSL, dohttp._lib, dohttp._lib_tried = (cfg["libssl"],), None, False
+
+    def _load_lists(self, cfg: dict) -> None:
+        """Правила по доменам и их списки (файл, который не поменялся, заново не разбирается)."""
         self.dom = cfg.get("dom") or {}
         lists, files = {}, {}
         for lid, path in (self.dom.get("lists") or {}).items():
@@ -1378,6 +1442,60 @@ class Proxy:
         finally:
             s.close()
 
+    # ---- где слушать (этап 2.4, часть 2б)
+    async def reload(self) -> None:
+        """SIGHUP: перечитать настройки (load) и набор адресов (sync_listeners)."""
+        try:
+            self.load()
+        except (OSError, ValueError) as e:
+            print(f"dnsproxy: config: {e}", flush=True)
+            return
+        await self.sync_listeners()
+
+    async def sync_listeners(self) -> None:
+        """Адреса из настроек — без перезапуска (как у посредника, sniproxy Sniffer.sync_listeners): новые открываются,
+        убранные закрываются, остальные не трогаются — их клиенты ничего не замечают (выключили сервер одного протокола в
+        режиме хоста). Не открылся — снова через секунду, прежние работают."""
+        lock = self.__dict__.setdefault("_listen_lock", asyncio.Lock())
+        ls = self.__dict__.setdefault("listeners", {})          # адрес → (UDP, сервер TCP, порт)
+        errs = self.__dict__.setdefault("listen_err", {})
+        loop = asyncio.get_running_loop()
+        async with lock:
+            want, port = listen_list(self.cfg), int(self.cfg.get("port") or PORT)
+            for h in [h for h, x in ls.items() if h not in want or x[2] != port]:
+                udp, server, p = ls.pop(h)
+                udp.close()
+                server.close()
+                print(f"dnsproxy: stopped listening on {h}:{p}", flush=True)
+            for h in [h for h in errs if h not in want]:
+                errs.pop(h, None)
+            for h in want:
+                if h in ls:
+                    continue
+                us = ts = None
+                try:
+                    us = _bound(socket.SOCK_DGRAM, h, port)
+                    ts = _bound(socket.SOCK_STREAM, h, port)
+                    udp, _ = await loop.create_datagram_endpoint(lambda: UDPServer(self), sock=us)
+                    us = None
+                    server = await asyncio.start_server(self.handle_tcp, sock=ts)
+                except OSError as e:
+                    for x in (us, ts):
+                        if x is not None:
+                            x.close()
+                    if errs.get(h) != str(e):
+                        errs[h] = str(e)
+                        print(f"dnsproxy: listen {h}:{port}: {e}", flush=True)
+                    continue
+                ls[h] = (udp, server, port)
+                errs.pop(h, None)
+                print(f"dnsproxy: {h}:{port}", flush=True)
+            if errs and not self.__dict__.get("_listen_retry"):
+                def again():
+                    self._listen_retry = None
+                    loop.create_task(self.sync_listeners())
+                self._listen_retry = loop.call_later(1.0, again)
+
     # ---- приём запросов
     async def handle_tcp(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         ip = (writer.get_extra_info("peername") or ("",))[0]
@@ -1515,27 +1633,32 @@ async def main(conf_path: str) -> None:
     raise_open_files_limit()
     proxy = Proxy(conf_path)
     loop = asyncio.get_running_loop()
-    listen, port = proxy.cfg["listen"], int(proxy.cfg.get("port") or PORT)
     # IP_FREEBIND (этап 2.3, часть 1в): адрес сервера в туннеле слушается и до того, как служба сервера его поднимет
     # (панель даёт его из конфига), — первый запрос клиента после запуска службы уже находит DNS; адрес, пропавший на
-    # перезапуск сервера, сокеты не теряют
-    await loop.create_datagram_endpoint(lambda: UDPServer(proxy), sock=_bound(socket.SOCK_DGRAM, listen, port))
-    server = await asyncio.start_server(proxy.handle_tcp, sock=_bound(socket.SOCK_STREAM, listen, port))
+    # перезапуск сервера, сокеты не теряют. Адресов несколько (режим хоста — у каждого включённого сервера свой; этап 2.4,
+    # часть 2б): не открылся ни один — программа не запустилась (панель скажет), часть — остальные пробуются снова
+    await proxy.sync_listeners()
+    if not proxy.listeners:
+        print(f"dnsproxy: nothing to listen on: {'; '.join(proxy.listen_err.values()) or 'no address'}", flush=True)
+        sys.exit(1)
     stop = asyncio.Event()
-    loop.add_signal_handler(signal.SIGHUP, proxy.load)
+    loop.add_signal_handler(signal.SIGHUP, lambda: loop.create_task(proxy.reload()))
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
-    print(f"dnsproxy: {listen}:{port}", flush=True)
     if globals().get("_EARLY_HUP"):
-        proxy.load()            # SIGHUP, пришедший до цикла событий: настройки уже новые
+        await proxy.reload()    # SIGHUP, пришедший до цикла событий: настройки уже новые
     proxy.stats_loop()
-    async with server:
-        await stop.wait()
-        # выход из async with ждёт закрытия соединений клиентов по TCP (Python 3.12.1+), простаивающее держится до
-        # CLIENT_TCP_IDLE (10 с), а панель ждёт 5 с и убивает процесс
-        close = getattr(server, "close_clients", None)      # Python 3.13+
+    await stop.wait()
+    # соединения клиентов по TCP закрываются сразу (Python 3.13+): иначе простаивающее держится до CLIENT_TCP_IDLE (10 с),
+    # а панель ждёт 5 с и убивает процесс
+    servers = [x[1] for x in proxy.listeners.values()]
+    for server in servers:
+        server.close()
+        close = getattr(server, "close_clients", None)
         if close:
             close()
+    for server in servers:
+        await server.wait_closed()
 
 
 if __name__ == "__main__":

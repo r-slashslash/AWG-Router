@@ -1,9 +1,10 @@
 """1.27.0, этап 2.3 (часть 1в): у каждого протокола свой адрес DNS на сервере и посредника правил по доменам в режиме хоста
-(владелец 2026-12-07 08:46: «оба протокола не зависимы друг от друга должны быть»). DNS на сервере — программа на протокол
-(устройство С11) на адресе его сервера в туннеле (awg0 — AmneziaWG, awgw0 — WireGuard), посредник — один, слушает оба;
-перехват DNS и перенаправление в посредника — с каждого интерфейса к своему адресу; в конфиге клиента WireGuard — адрес
-awgw0; выключатель AmneziaWG не трогает ни DNS, ни посредника у клиентов WireGuard. Режим контейнера — как был. Каждая
-защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
+(владелец 2026-12-07 08:46: «оба протокола не зависимы друг от друга должны быть»). С этапа 2.4, части 2б, DNS на сервере
+— одна программа на все протоколы (владелец 2026-12-10 12:29): в режиме хоста она слушает адрес сервера каждого включённого
+протокола (awg0 — AmneziaWG, awgw0 — WireGuard), посредник — один, слушает оба; перехват DNS и перенаправление в посредника
+— с каждого интерфейса к своему адресу; в конфиге клиента WireGuard — адрес awgw0; выключатель одного протокола меняет у
+программы только набор адресов — без перезапуска, клиенты другого ничего не замечают. Каждая защита — тестом, который
+краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
 import asyncio
 import json
 import os
@@ -123,23 +124,31 @@ class ListenAddrsTest(LiveData):
         t = mock.Mock(kind="router")
         self.assertEqual(e.listen_addrs(t), [("awg", tr.LAY["router"], "10.8.1.0/24")])
 
-    def test_plan_host_one_per_protocol(self):
-        plan = eng().dns_plan(host())
-        self.assertEqual([(p["name"], p["listen"], p["nets"]) for p in plan],
-                         [("awg", "10.8.1.1", ["10.8.1.0/24"]), ("wg", "10.8.2.1", ["10.8.2.0/24"])])
+    def test_plan_host_one_program(self):
+        """Одна программа на все протоколы (этап 2.4, часть 2б): адреса всех включённых серверов и их подсети; адрес в
+        конфигах протокола — адрес его сервера."""
+        e = eng()
+        self.assertEqual(e.dns_plan(host()), {"listen": ["10.8.1.1", "10.8.2.1"], "nets": ["10.8.1.0/24", "10.8.2.0/24"],
+                                              "addrs": {"awg": "10.8.1.1", "wg": "10.8.2.1"}})
+        self.assertEqual(e.dns_plan(host(awg_off=True)), {"listen": ["10.8.2.1"], "nets": ["10.8.2.0/24"],
+                                                          "addrs": {"wg": "10.8.2.1"}})
+        self.assertIsNone(e.dns_plan(host(awg_off=True, wg_net=None)))
+        self.assertIsNone(e.dns_plan(host(), tr.st(panel_dns=False)))          # «DNS на сервере» выключен — у всех
+        self.assertIsNotNone(e.dns_plan(host(), tr.st(panel_dns=True)))
 
-    def test_plan_router_per_protocol(self):
-        """Режим контейнера с этапа 2.3, части 2б (С11): программа на протокол в маршрутизаторе, на его адресе в связи, у
-        каждой свой порт (у AmneziaWG — 53, у WireGuard — 10053) и свои клиенты."""
+    def test_plan_router_one_program(self):
+        """Режим контейнера: одна программа в маршрутизаторе на его адресе в связи, порт 53, подсети всех входов; в конфигах
+        — адрес сервера протокола в VPN."""
         e = eng()
         e._vpn_addr = lambda tg, p: {"awg": "10.8.1.0", "wg": "10.8.2.1"}[p]
         t = mock.Mock(kind="router", link=dict(tr.LAY))
         with mock.patch.object(system, "client_groups", return_value=[("awg", "net", "10.8.1.0/24"),
                                                                       ("wg", "net", "10.8.2.0/24")]):
             plan = e.dns_plan(t)
-        self.assertEqual([(p["name"], p["listen"], p["port"], p["addr"], p["nets"]) for p in plan],
-                         [("awg", tr.LAY["router"], 53, "10.8.1.0", ["10.8.1.0/24"]),
-                          ("wg", tr.LAY["router"], 10053, "10.8.2.1", ["10.8.2.0/24"])])
+        self.assertEqual(plan, {"listen": [tr.LAY["router"]], "nets": ["10.8.1.0/24", "10.8.2.0/24"],
+                                "addrs": {"awg": "10.8.1.0", "wg": "10.8.2.1"}})
+        with mock.patch.object(system, "client_groups", return_value=[]):
+            self.assertIsNone(e.dns_plan(t))                                    # входов нет — отвечать некому
 
     def test_selfs_every_protocol_even_off(self):
         """Адреса DNS на сервере всех протоколов — и выключенного (из конфига): выключатель одного не меняет настроек
@@ -152,10 +161,11 @@ class ListenAddrsTest(LiveData):
             self.assertEqual(e.dns_selfs(h, e.dns_plan(h)), ["10.8.1.1", "10.8.2.1"])
 
 
-# =================================================================================== программы DNS
+# =================================================================================== программа DNS
 class DnsProgramsTest(LiveData):
-    """DNS на сервере — программа на протокол: своя на своём адресе, отвечает только своим клиентам; выключатель
-    AmneziaWG останавливает и запускает только его программу — у программы WireGuard ни перезапуска, ни SIGHUP."""
+    """DNS на сервере — одна программа на все протоколы (этап 2.4, часть 2б): режим хоста — на адресах всех включённых
+    серверов; выключатель одного протокола — только набор адресов (SIGHUP, у dnsproxy — без сброса остального): ни
+    перезапуска, ни нового ключа программы."""
 
     def setUp(self):
         super().setUp()
@@ -182,107 +192,111 @@ class DnsProgramsTest(LiveData):
         self.addCleanup(po.stop)
 
     def sync(self, t, **s):
-        # «DNS на сервере» у обоих протоколов (у каждого свой, Р2; этап 2.3, часть 2б)
-        self.e._sync_dns(t, tr.st(panel_dns=True, wg={"panel_dns": True}, **s))
+        self.e._sync_dns(t, tr.st(panel_dns=True, **s))
 
-    def cfg(self, name):
-        with open(dns_mod.inst_path(dns_mod.DNS_CONF, name)) as f:
+    def cfg(self):
+        with open(dns_mod.DNS_CONF) as f:
             return json.load(f)
 
-    def test_two_programs_each_on_its_address(self):
+    def test_one_program_on_every_address(self):
         self.sync(host())
-        self.assertEqual(sorted(self.e.dns_procs), ["awg", "wg"])
-        a, w = self.cfg("awg"), self.cfg("wg")
-        self.assertEqual((a["listen"], a["client_nets"]), ("10.8.1.1", ["10.8.1.0/24"]))
-        self.assertEqual((w["listen"], w["client_nets"]), ("10.8.2.1", ["10.8.2.0/24"]))
-        self.assertEqual(a["self"], ["10.8.2.1"])
-        self.assertEqual(w["self"], ["10.8.1.1"])
-        # пути и клиенты правил по доменам — только своих клиентов
-        self.assertEqual(list(a["routes"]), ["10.8.1.5"])
-        self.assertEqual(list(w["routes"]), ["10.8.2.5"])
-        self.assertEqual(list(a["dom"]["clients"]), ["10.8.1.5"])
-        self.assertEqual(list(w["dom"]["clients"]), ["10.8.2.5"])
-        # свои файлы: счётчики, настройки
-        self.assertNotEqual(a["stats"], w["stats"])
-        self.assertEqual(self.e.dns_addr("awg"), "10.8.1.1")
-        self.assertEqual(self.e.dns_addr("wg"), "10.8.2.1")
+        self.assertEqual(list(self.e.dns_procs), [dns_mod.NAME])
+        self.assertEqual(len(self.procs), 1)
+        c = self.cfg()
+        self.assertEqual((c["listen"], c["port"], c["client_nets"]), (["10.8.1.1", "10.8.2.1"], 53,
+                                                                     ["10.8.1.0/24", "10.8.2.0/24"]))
+        self.assertEqual(c["self"], ["10.8.1.1", "10.8.2.1"])
+        # пути и клиенты правил по доменам — у всех клиентов, одна программа
+        self.assertEqual(sorted(c["routes"]), ["10.8.1.5", "10.8.2.5"])
+        self.assertEqual(sorted(c["dom"]["clients"]), ["10.8.1.5", "10.8.2.5"])
+        self.assertEqual(c["stats"], dns_mod.DNS_STATS)
+        self.assertEqual((self.e.dns_addr("awg"), self.e.dns_addr("wg")), ("10.8.1.1", "10.8.2.1"))
         self.assertEqual(sorted(self.e.dns_listen()), ["10.8.1.1", "10.8.2.1"])
+        self.e._input_rule.assert_called_with(mock.ANY, "add", [("udp", 53), ("tcp", 53)])
 
-    def test_awg_switch_does_not_touch_wireguard(self):
-        """Выключили AmneziaWG — его программа остановлена; программа WireGuard та же, без SIGHUP. Включили — снова
-        запущена только его."""
+    def test_switch_changes_only_the_addresses(self):
+        """Выключили AmneziaWG — та же программа, SIGHUP; новые настройки отличаются только тем, где и кому отвечать
+        (dnsproxy.listen_only — без сброса путей, серверов и соединений). Включили — снова оба адреса, тот же процесс."""
         self.sync(host())
-        wg = self.e.dns_procs["wg"].proc
-        awg = self.e.dns_procs["awg"].proc
+        proc = self.e.dns.proc
+        before = self.cfg()
         self.sync(host(awg_off=True))
-        self.assertEqual(list(self.e.dns_procs), ["wg"])
-        self.assertIs(self.e.dns_procs["wg"].proc, wg)
-        awg.terminate.assert_called()
-        wg.send_signal.assert_not_called()
-        wg.terminate.assert_not_called()
+        self.assertIs(self.e.dns.proc, proc)
+        proc.terminate.assert_not_called()
+        proc.send_signal.assert_called_once_with(signal.SIGHUP)
+        after = self.cfg()
+        self.assertEqual((after["listen"], after["client_nets"]), (["10.8.2.1"], ["10.8.2.0/24"]))
+        self.assertTrue(dnsproxy.listen_only(before, after))
         self.assertIsNone(self.e.dns_addr("awg"))
-        self.e._dns_retry.clear()
+        self.assertEqual(self.e.dns_addr("wg"), "10.8.2.1")
         self.sync(host())
-        self.assertIs(self.e.dns_procs["wg"].proc, wg)
-        wg.send_signal.assert_not_called()
-        self.assertIsNot(self.e.dns_procs["awg"].proc, awg)
+        self.assertIs(self.e.dns.proc, proc)
+        self.assertEqual(self.cfg()["listen"], ["10.8.1.1", "10.8.2.1"])
+        self.assertTrue(dnsproxy.listen_only(after, self.cfg()))
+        self.sync(host(wg_net=None))                              # и WireGuard
+        self.assertIs(self.e.dns.proc, proc)
+        self.assertEqual(self.cfg()["listen"], ["10.8.1.1"])
+        self.assertEqual(len(self.procs), 1)
 
-    def test_wg_switch_does_not_touch_amneziawg(self):
+    def test_crash_restarts_it(self):
         self.sync(host())
-        awg = self.e.dns_procs["awg"].proc
-        self.sync(host(wg_net=None))
-        self.assertEqual(list(self.e.dns_procs), ["awg"])
-        self.assertIs(self.e.dns_procs["awg"].proc, awg)
-        awg.send_signal.assert_not_called()
+        proc = self.e.dns.proc
+        proc.poll.return_value = 1
+        self.e._dns_retry = 0.0
+        self.sync(host())
+        self.assertIsNot(self.e.dns.proc, proc)
 
-    def test_one_crash_restarts_only_it(self):
+    def test_off_stops_it(self):
         self.sync(host())
-        awg, wg = self.e.dns_procs["awg"].proc, self.e.dns_procs["wg"].proc
-        wg.poll.return_value = 1
-        self.e._dns_retry["wg"] = 0.0
-        self.sync(host())
-        self.assertIs(self.e.dns_procs["awg"].proc, awg)
-        self.assertIsNot(self.e.dns_procs["wg"].proc, wg)
-        awg.send_signal.assert_not_called()
-
-    def test_off_stops_all(self):
-        self.sync(host())
-        progs = [d.proc for d in self.e.dns_procs.values()]
+        proc = self.e.dns.proc
         self.e._sync_dns(host(), tr.st(panel_dns=False))
         self.assertEqual(self.e.dns_procs, {})
-        for p in progs:
-            p.terminate.assert_called()
+        proc.terminate.assert_called()
+        self.assertIsNone(self.e.dns_state)
+        self.assertEqual(self.e._input_rule.call_args.args[1:], ("del", [("udp", 53), ("tcp", 53)]))
 
-    def test_container_program_per_protocol(self):
-        """Режим контейнера (часть 2б): две программы в маршрутизаторе — на его адресе, порты 53 и 10053, у каждой свои
-        клиенты; в конфигах — адрес сервера протокола в VPN; программа WireGuard не спрашивает адрес маршрутизатора (на 53
-        там программа AmneziaWG)."""
+    def test_all_servers_off_no_error(self):
+        """«DNS на сервере» включён, а оба сервера выключены — отвечать некому, это не ошибка «нет адреса»."""
+        self.e._sync_dns(host(awg_off=True, wg_net=None), tr.st(panel_dns=True, wg={"on": False}))
+        self.assertEqual(self.e.dns_procs, {})
+        self.assertIsNone(self.e.dns_state)
+
+    def test_container_one_program(self):
+        """Режим контейнера: одна программа в маршрутизаторе на его адресе, порт 53, клиенты всех входов; в конфигах —
+        адрес сервера протокола в VPN; входящие — только к 53."""
         e = self.e
         e._vpn_addr = lambda tg, p: {"awg": "10.8.1.0", "wg": "10.8.2.1"}[p]
         t = mock.Mock(kind="router", key="r", pid=5, iface="eth1", link=dict(tr.LAY))
         with mock.patch.object(system, "client_groups", return_value=[("awg", "net", "10.8.1.0/24"),
                                                                       ("wg", "net", "10.8.2.0/24")]):
             self.sync(t)
-        self.assertEqual(sorted(e.dns_procs), ["awg", "wg"])
-        a, w = self.cfg("awg"), self.cfg("wg")
-        self.assertEqual((a["listen"], a["port"], a["client_nets"]), (tr.LAY["router"], 53, ["10.8.1.0/24"]))
-        self.assertEqual((w["listen"], w["port"], w["client_nets"]), (tr.LAY["router"], 10053, ["10.8.2.0/24"]))
-        self.assertEqual(sorted(a["routes"]), ["10.8.1.5"])
-        self.assertEqual(sorted(w["routes"]), ["10.8.2.5"])
-        self.assertNotIn(tr.LAY["router"], a.get("self", []))                 # свой адрес на своём 53 — он сам
-        self.assertIn(tr.LAY["router"], w["self"])                            # там на 53 — программа AmneziaWG
+        self.assertEqual(list(e.dns_procs), [dns_mod.NAME])
+        c = self.cfg()
+        self.assertEqual((c["listen"], c["port"], c["client_nets"]), ([tr.LAY["router"]], 53,
+                                                                     ["10.8.1.0/24", "10.8.2.0/24"]))
+        self.assertEqual(sorted(c["routes"]), ["10.8.1.5", "10.8.2.5"])
+        self.assertIn("10.8.2.1", c["self"])                                  # адреса серверов в VPN — не спрашивать
         self.assertEqual((e.dns_addr("awg"), e.dns_addr("wg")), ("10.8.1.0", "10.8.2.1"))
         self.assertEqual(sorted(e.dns_listen()), sorted([tr.LAY["router"], "10.8.1.0", "10.8.2.1"]))
+        ports = {x for c_ in e._input_rule.call_args_list if len(c_.args) > 2 for x in c_.args[2]}
+        self.assertEqual(ports, {("udp", 53), ("tcp", 53)})
+        # выключили WireGuard: та же программа, только подсети (SIGHUP)
+        proc = e.dns.proc
+        with mock.patch.object(system, "client_groups", return_value=[("awg", "net", "10.8.1.0/24")]):
+            self.sync(t)
+        self.assertIs(e.dns.proc, proc)
+        self.assertEqual(self.cfg()["client_nets"], ["10.8.1.0/24"])
 
-    def test_view_sums_and_any_down(self):
+    def test_view(self):
         e = self.e
-        e.dns_states.update({"awg": {"state": "on", "listen": "10.8.1.1", "protos": ["awg"]},
-                             "wg": {"state": "on", "listen": "10.8.2.1", "protos": ["wg"]}})
-        with mock.patch.object(e, "_dns_view_of", side_effect=lambda n, s: {**s, "queries": 2 if n == "awg" else 3,
-                                                                             "direct_down": n == "wg"}):
+        e.dns_state = {"state": "on", "listen": "10.8.1.1", "listens": ["10.8.1.1", "10.8.2.1"],
+                       "addrs": {"awg": "10.8.1.1", "wg": "10.8.2.1"}}
+        with mock.patch.object(e, "_dns_view_of", side_effect=lambda s: {**s, "queries": 5, "direct_down": True}):
             v = e.dns_view()
         self.assertEqual((v["listen"], v["queries"], v["direct_down"]), ("10.8.1.1", 5, True))
-        self.assertEqual(v["by_proto"]["wg"]["listen"], "10.8.2.1")
+        self.assertNotIn("by_proto", v)
+        e.dns_state = None
+        self.assertIsNone(e.dns_view())
 
 
 # ============================================================================================ правила
@@ -307,12 +321,11 @@ class RulesTest(LiveData):
         self.assertIn('ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
         self.assertNotRegex(t, r'iifname "awg0" ip daddr != 10\.8\.1\.1 udp')
         self.assertIn('iifname { "awg0", "awgw0" } ip daddr != 10.8.1.1 udp dport 53', t)
-        # интерфейса нет в словаре — у его протокола «DNS на сервере» выключен (этап 2.3, часть 2б): не перехватывать
+        # интерфейса нет в словаре — тоже к известному (один DNS на все протоколы, этап 2.4, часть 2б: «DNS на сервере»
+        # включён — перехват у всех клиентов, мимо него запрос не уйдёт), 853 — у всех
         t = self.gen(dns_to={"awg0": "10.8.1.1"})
-        self.assertIn('iifname "awg0" ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
-        self.assertNotIn(f'iifname "{W}" ip daddr', t)
-        self.assertNotIn(f'iifname {{ "awg0", "{W}" }} ip daddr != 10.8.1.1', t)
-        self.assertNotIn(f'iifname {{ "awg0", "{W}" }} tcp dport 853', t)               # 853 — только AmneziaWG
+        self.assertIn(f'iifname {{ "awg0", "{W}" }} ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn(f'iifname {{ "awg0", "{W}" }} tcp dport 853 reject', t)
 
     def test_same_address_old_text(self):
         self.assertEqual(self.gen(dns_to={"awg0": "10.8.1.1", W: "10.8.1.1"}), self.gen(dns_to="10.8.1.1"))
@@ -344,7 +357,7 @@ class RulesTest(LiveData):
             setattr(e, n, mock.Mock(return_value=None if n != "_up_list" else []))
         e.labels_on.return_value = False
         e._sniff_slots, e.sni_state = {}, None
-        both = tr.st(panel_dns=True, wg={"panel_dns": True})
+        both = tr.st(panel_dns=True)
         with mock.patch.object(nftgen, "generate", return_value="x") as g:
             e.build_ruleset(host(), both)
             self.assertEqual(g.call_args.kwargs["dns_to"], {"awg0": "10.8.1.1", W: "10.8.2.1"})
@@ -352,9 +365,9 @@ class RulesTest(LiveData):
             self.assertEqual(g.call_args.kwargs["dns_to"], {W: "10.8.2.1"})
             e.build_ruleset(host(live=()), both)          # службы ещё не запущены — из конфигов
             self.assertEqual(g.call_args.kwargs["dns_to"], {"awg0": "10.8.1.1", W: "10.8.2.1"})
-            # у каждого протокола свой «DNS на сервере» (часть 2б): только у AmneziaWG — перехват только его клиентов
-            e.build_ruleset(host(), tr.st(panel_dns=True))
-            self.assertEqual(g.call_args.kwargs["dns_to"], {"awg0": "10.8.1.1"})
+            # один «DNS на сервере» на все протоколы (этап 2.4, часть 2б): поле блока WireGuard ничего не значит
+            e.build_ruleset(host(), tr.st(panel_dns=False, wg={"panel_dns": True}))
+            self.assertIsNone(g.call_args.kwargs["dns_to"])
             e.build_ruleset(host(), tr.st(panel_dns=False))
             self.assertIsNone(g.call_args.kwargs["dns_to"])
 
@@ -466,8 +479,8 @@ class SniproxyListenersTest(unittest.TestCase):
 
 
 class DnsproxyTest(unittest.TestCase):
-    """dnsproxy.py: адреса DNS на сервере других протоколов не спрашиваются (без этого общий сервер 10.8.1.1 у одной
-    программы и 10.8.2.1 у другой гонял бы запрос между ними по кругу); адрес, которого ещё нет, слушается (IP_FREEBIND)."""
+    """dnsproxy.py: адреса DNS на сервере, где программа не слушает (выключенный протокол, серверы в VPN), не спрашиваются
+    (общий сервер 10.8.1.1 гонял бы запрос по кругу); адрес, которого ещё нет, слушается (IP_FREEBIND)."""
 
     def proxy(self, d, cfg=None):
         base = {"listen": "10.8.2.1", "port": 53, "clients": "10.8.2.0/24", "upstreams": ["10.8.1.1", "1.1.1.1"],
@@ -549,7 +562,7 @@ class ConfigDnsTest(unittest.TestCase):
         m = self.mgr({"awg": "10.8.1.1", "wg": "10.8.2.1"})
         m.client_host = lambda *a: "203.0.113.1"
         m.server_pub = lambda sc: "pub"
-        st = {"settings": {"panel_dns": True, "client_dns": ["1.1.1.1"], "wg": {"panel_dns": True}}}
+        st = {"settings": {"panel_dns": True, "client_dns": ["1.1.1.1"]}}
         prof = m.profile(st, awgserver.parse(WG_CONF), None, "wg")
         self.assertEqual(prof.dns[0], "10.8.2.1")
         m = self.mgr({"awg": "10.8.1.1"})                       # программа WireGuard ещё не запущена — из его конфига

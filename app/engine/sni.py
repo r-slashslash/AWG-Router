@@ -113,7 +113,7 @@ class SniMixin:
 
     def tunnel_addr(self, t: system.Target) -> tuple[str, str] | None:
         """Адрес сервера в туннеле (на нём слушает sniproxy.py) и подсеть клиентов. Режим хоста — сервер AmneziaWG (awg0),
-        выключенный — нет (у каждого протокола свой адрес — listen_addrs, этап 2.3, часть 1в)."""
+        выключенный — нет (адреса всех включённых серверов — listen_addrs, этап 2.3, часть 1в)."""
         if config.DRY_RUN:
             return "10.8.1.1", "10.8.1.0/24"
         if getattr(t, "kind", None) == "router":
@@ -132,8 +132,8 @@ class SniMixin:
         (служба ещё не запущена или перезапускается) — из конфига сервера на диске: программы слушают его заранее
         (IP_FREEBIND), и первый запрос клиента после запуска службы уже находит их. Выключенного протокола и закрытого
         интерфейса (запущен руками) нет в списке: его клиентам — ничего. Выключатель одного протокола адрес другого не
-        трогает. Режим контейнера — один адрес маршрутизатора в связи для всех входов (своё у каждого протокола в
-        маршрутизаторе — часть 2, С11)."""
+        трогает: обе программы (посредник и DNS — по одной на все протоколы) лишь перестают слушать его адрес. Режим
+        контейнера — один адрес маршрутизатора в связи для всех входов."""
         if config.DRY_RUN or getattr(t, "kind", None) != "host":
             la = self.tunnel_addr(t)
             return [("awg", *la)] if la else []
@@ -286,8 +286,7 @@ class SniMixin:
         if self.sni is not None:
             self._input_rule(t, "add")
         if getattr(self, "dns", None) is not None:
-            ports = getattr(self, "dns_ports", lambda: [53])() or [53]
-            self._input_rule(t, "add", [(k, port) for port in ports for k in ("udp", "tcp")])
+            self._input_rule(t, "add", [("udp", 53), ("tcp", 53)])
         self._input_ifs = ifs
 
     def _sni_hung(self) -> bool:

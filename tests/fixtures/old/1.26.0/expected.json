@@ -249,13 +249,7 @@
      "via": "up:u9756e4"
     },
     "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ],
      "docker_visible": true,
-     "panel_dns": true,
-     "panel_dns_enc": "doh",
      "shaping": {
       "down": 200.0,
       "up": 100.0
@@ -281,7 +275,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -577,13 +572,7 @@
      "via": "up:u9756e4"
     },
     "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ],
      "docker_visible": true,
-     "panel_dns": true,
-     "panel_dns_enc": "doh",
      "shaping": {
       "down": 200.0,
       "up": 100.0
@@ -609,7 +598,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -1277,17 +1267,11 @@
     "via": "up:u9756e4"
    },
    "wg": {
-    "client_dns": [
-     "1.1.1.1",
-     "9.9.9.9"
-    ],
     "client_host": "198.51.100.21",
     "docker_visible": true,
     "extra_hosts": [
      "198.51.100.20"
     ],
-    "panel_dns": true,
-    "panel_dns_enc": "doh",
     "shaping": {
      "down": 200.0,
      "up": 100.0
@@ -1313,7 +1297,8 @@
    "client_bot",
    "bot_switch",
    "wg_settings",
-   "dns_gone"
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

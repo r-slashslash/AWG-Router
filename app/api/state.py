@@ -152,8 +152,6 @@ def _state_view() -> dict:
         "addrs": engine.addrs_view(st),         # исходящие и входящие адреса сервера (1.25.0)
         "global_effective": engine.resolve(engine.default_out(st, None), st),
         "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},
-        # «DNS на сервере» у каждого включённого протокола (Р2, этап 2.3, часть 2б): подсказки окна правила и выходов
-        "panel_dns": engine.pdns_view(st),
         "country_presets": countries.view(),     # «Применить для …» и выбор страны в правиле
         "security": {"totp": bool(totp.load()), "session_hours": auth.SESSION_TTL // 3600,
                      "password_custom": bool(auth.custom_password())},

@@ -194,12 +194,6 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "direct"
-    },
-    "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ]
     }
    },
    "shares": {
@@ -217,7 +211,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -444,12 +439,7 @@
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "direct"
     },
-    "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ]
-    }
+    "wg": {}
    },
    "shares": {
     "0fLowNW_99hpoku37rG7Iq8o": {
@@ -466,7 +456,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -1011,10 +1002,6 @@
     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
    },
    "wg": {
-    "client_dns": [
-     "1.1.1.1",
-     "9.9.9.9"
-    ],
     "client_host": "vpn.example.com",
     "extra_hosts": [
      "vpn.example.com"
@@ -1036,7 +1023,8 @@
    "client_bot",
    "bot_switch",
    "wg_settings",
-   "dns_gone"
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

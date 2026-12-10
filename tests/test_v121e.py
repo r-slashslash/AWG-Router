@@ -1168,9 +1168,12 @@ class ErrorFieldTest(unittest.TestCase):
         js = panel_js.source()
         for fld in ("config socks", "socks", "name", "token", "chat_id", "params.${k}"):
             self.assertIn(f'data-field="{fld}"', js)
-        # поля «Сервера» — выбранного протокола (1.27.0, этап 2.3, часть 4): у AmneziaWG «port», у WireGuard «wg.port»
-        for fld in ("port", "address", "client_dns"):
+        # поля «Сервера» — выбранного протокола (1.27.0, этап 2.3, часть 4): у AmneziaWG «port», у WireGuard «wg.port»;
+        # DNS — общий блок (этап 2.4, часть 2б): имя поля без блока протокола
+        for fld in ("port", "address", "client_mtu"):
             self.assertIn(f'data-field="${{srvField("{fld}")}}"', js)
+        for fld in ("client_dns", "panel_dns", "panel_dns_enc"):
+            self.assertIn(f'data-field="{fld}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare),
         # адрес панели и исходящий адрес самого сервера на вкладке «Система» (1.25.0), ограничение скорости протокола (1.27.0)
         self.assertEqual(js.count("markField(e, "), 9)

@@ -547,37 +547,29 @@ class RoutesMixin:
             self.wake.set()
 
     def dns_targets(self, t: system.Target, st: dict):
-        """Куда перенаправлять обычный DNS клиентов (П5) — только клиентов протоколов, у которых включён «DNS на сервере»
-        (Р2, этап 2.3, часть 2б: у остальных ни перехвата, ни закрытого 853 — их DNS идёт как их трафик). → None — никого;
-        адрес — у всех один, порт 53 (прежний текст одной строкой); {интерфейс | подсеть: адрес | (адрес, порт) | None}.
-        Режим хоста — по интерфейсу его сервера к адресу его программы (часть 1в; None — адреса пока нет: к известному,
-        его программа такого клиента не обслужит, но мимо перехвата запрос не уйдёт). Режим контейнера — по подсети
-        клиентов к программе протокола в маршрутизаторе (свой порт, dns_port; основной перехват — страж входа, это —
-        вторая линия). Демо и подделки тестов — как было (AmneziaWG)."""
-        from .dns import DNS_PORT, dns_port, pdns_any, pdns_on
-        if not pdns_any(st):
+        """Куда перенаправлять обычный DNS клиентов (П5), пока включён «DNS на сервере» — у клиентов всех протоколов (один
+        DNS, владелец 2026-12-10 12:29). → None — выключен; адрес — у всех один (прежний текст одной строкой);
+        {интерфейс: адрес | None}. Режим хоста — запросы клиентов с интерфейса сервера к его адресу (этап 2.3, часть 1в:
+        программа слушает адреса всех включённых серверов; None — адреса пока нет: к известному — мимо перехвата запрос не
+        уйдёт). Режим контейнера — программа в маршрутизаторе, клиенты всех входов приходят по связи: один адрес (основной
+        перехват — страж входа, это — вторая линия). Демо и подделки тестов — как было (адрес AmneziaWG)."""
+        from .dns import pdns_on
+        if not pdns_on(st):
             return None
         kind = getattr(t, "kind", None)
         if config.DRY_RUN or kind not in ("host", "router"):
             return self.dns_redirect(t, st)
+        if kind == "router":
+            return (getattr(t, "link", None) or {}).get("router") or None
         try:
             groups = system.client_groups(t)
         except Exception:  # noqa: BLE001
             groups = []
-        if kind == "router":
-            ra = (getattr(t, "link", None) or {}).get("router")
-            nets = [(p, v) for p, how, v in groups if how == "net"]
-            on = [(p, v) for p, v in nets if pdns_on(st, p)]
-            if not ra or not on:
-                return None
-            if len(on) == len(nets) and all(dns_port(p, True) == DNS_PORT for p, _ in on):
-                return ra
-            return {v: (ra, dns_port(p, True)) for p, v in on}
         try:
             addrs = {p: a for p, a, _ in self.listen_addrs(t)}
         except Exception:  # noqa: BLE001
             addrs = {}
-        out = {v: addrs.get(p) for p, how, v in groups if how == "iface" and pdns_on(st, p)}
+        out = {v: addrs.get(p) for p, how, v in groups if how == "iface"}
         if out and not any(out.values()):
             fb = self._dns_fallback(t)          # адреса нет ни у одного (серверы поднимаются) — адрес AmneziaWG из конфига
             out = {k: fb for k in out} if fb else {}
@@ -607,14 +599,12 @@ class RoutesMixin:
         except Exception:  # noqa: BLE001
             return None
 
-    def guard_dns(self, t: system.Target, st: dict, proto: str) -> tuple[str, int] | None:
-        """Режим контейнера: куда страж входа протокола ведёт порт 53 его клиентов — (адрес маршрутизатора, порт программы
-        протокола), пока у протокола включён «DNS на сервере» (С11, Р2; этап 2.3, часть 2б); выключен — None."""
-        from .dns import dns_port, pdns_on
+    def guard_dns(self, t: system.Target, st: dict) -> str | None:
+        """Режим контейнера: куда страж входа ведёт порт 53 своих клиентов — адрес маршрутизатора (там на 53 — программа DNS
+        на сервере всех протоколов), пока включён «DNS на сервере»; выключен — None."""
+        from .dns import pdns_on
         ra = (getattr(t, "link", None) or {}).get("router")
-        if not ra or not pdns_on(st, proto):
-            return None
-        return ra, dns_port(proto, True)
+        return ra if ra and pdns_on(st) else None
 
     def limit_rates(self, st: dict) -> dict[int, tuple[int, int]]:
         """Ограничения скорости правил для nftgen: {номер j: (к клиентам, от клиентов) байт/с; 0 — без ограничения}."""

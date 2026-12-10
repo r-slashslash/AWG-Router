@@ -316,37 +316,32 @@ class ServerManager:
                 "v6_listen": hostnet.udp6_listening(port)}
 
     def _dns_live(self, proto: str = "awg") -> str | None:
-        """Адрес DNS на сервере для конфигов клиентов протокола (None — его программа не работает): в режиме хоста — где
-        слушает его программа (этап 2.3, часть 1в), в режиме контейнера — адрес его сервера в VPN (часть 2б: страж входа
-        ведёт порт 53 к программе протокола в маршрутизаторе)."""
+        """Адрес DNS на сервере для конфигов клиентов протокола (None — программа не работает): в режиме хоста — адрес его
+        сервера, на котором слушает программа (этап 2.3, часть 1в), в режиме контейнера — адрес его сервера в VPN (страж
+        входа ведёт порт 53 к программе в маршрутизаторе). Программа одна на все протоколы (этап 2.4, часть 2б)."""
         f = getattr(self.e, "dns_addr", None)
         if callable(f):
             return f(proto)
         d = getattr(self.e, "dns_state", None) or {}       # подделки тестов без DnsMixin
         return d.get("listen") if d.get("state") == "on" else None
 
-    def _dns_view(self, proto: str) -> dict | None:
-        """Программа DNS на сервере протокола для «Сервера» (подделки тестов без DnsMixin — общая сводка)."""
+    def _dns_view(self) -> dict | None:
+        """Программа DNS на сервере для «Сервера» (одна на все протоколы; подделки тестов без DnsMixin — нет)."""
         f = getattr(self.e, "dns_view", None)
-        if not callable(f):
-            return None
-        try:
-            return f(proto)
-        except TypeError:
-            return f()
+        return f() if callable(f) else None
 
     def profile(self, st: dict, sc: ServerConf, pk: str | None = None, proto: str = "awg") -> awgserver.ClientProfile:
         s = st["settings"]
         params = sc.params()
         if proto != "awg":
-            # клиент обычного WireGuard: свои адрес, MTU (1420) и keepalive (одно число, 25) — С10, Р5, и свой DNS (Р2,
-            # С11; этап 2.3, часть 2б): серверы DNS и «DNS на сервере» его протокола
+            # клиент обычного WireGuard: свои адрес, MTU (1420) и keepalive (одно число, 25) — С10, Р5. DNS — общий (один на
+            # все протоколы, этап 2.4, часть 2б): серверы DNS и «DNS на сервере» — settings
             sec = protos.section(st, proto)
-            # DNS на сервере в конфиге — адрес своего протокола (часть 1в: в режиме хоста — awgw0, а не awg0; прежние
-            # конфиги с адресом awg0 работают перехватом): sc — конфиг его сервера, а _dns_live — его программы
+            # DNS на сервере в конфиге — адрес сервера своего протокола (часть 1в: в режиме хоста — awgw0, а не awg0;
+            # прежние конфиги с адресом awg0 работают перехватом): sc — конфиг его сервера
             return awgserver.ClientProfile(host=self.client_host(st, pk, proto) or "SERVER_IP", port=sc.port,
                                            server_pub=self.server_pub(sc),
-                                           dns=profile_dns(sec, sc, self._dns_live(proto)),
+                                           dns=profile_dns(s, sc, self._dns_live(proto)),
                                            mtu=int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
                                            keepalive=sec.get("client_keepalive") or protos.DEFAULT_KEEPALIVE[proto])
         return awgserver.ClientProfile(
@@ -684,8 +679,10 @@ class ServerManager:
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
             # строка «DNS в конфигах» (Р2; этап 2.3, часть 4): то, что выдаётся в конфигах его клиентов, — той же функцией
             "dns_configs": profile_dns(s, sc, self._dns_live()),
-            # DNS на сервере AmneziaWG — его программа (у WireGuard — своя, в wg; этап 2.3, часть 2б)
-            "panel_dns_state": self._dns_view("awg"),
+            # DNS на сервере — одна программа на все протоколы (этап 2.4, часть 2б): общий блок над выбором протокола (Р30)
+            "panel_dns_state": self._dns_view(),
+            # адреса DNS на сервере в конфигах клиентов каждого включённого протокола (подсказка общего блока)
+            "panel_dns_addrs": self._dns_addrs(st, sc),
             "panel_dns_enc": dns_encrypt(s),
             "client_mtu": int(s.get("client_mtu") or DEFAULT_MTU),
             "client_keepalive": s.get("client_keepalive") or "",
@@ -696,17 +693,15 @@ class ServerManager:
 
     # ------------------------------------------------------------ сервер WireGuard (этап 2.2; его поля — этап 2.3)
     def proto_view(self, st: dict, proto: str) -> dict:
-        """Поля протокола для API (С10): адреса, DNS, «видят контейнеры» и «видят друг друга», MTU и keepalive, ограничение
-        скорости. У AmneziaWG те же имена лежат прямо в server_view."""
+        """Поля протокола для API (С10): адреса, «видят контейнеры» и «видят друг друга», MTU и keepalive, ограничение
+        скорости. У AmneziaWG те же имена лежат прямо в server_view. DNS — общий (один на все протоколы, этап 2.4, часть
+        2б) — в server_view."""
         sec = protos.section(st, proto)
         return {"on": protos.is_on(st, proto),
                 "client_host": sec.get("client_host") or "",
                 "extra_hosts": sec.get("extra_hosts") or [],
                 "out_hosts": srcaddr.out_hosts_of(st, proto),
                 "out_main": srcaddr.main(st, proto),
-                "client_dns": client_dns(sec),
-                "panel_dns": bool(sec.get("panel_dns")),
-                "panel_dns_enc": dns_encrypt(sec),
                 "docker_visible": bool(sec.get("docker_visible")),
                 "client_to_client": protos.c2c(st, proto),
                 "client_mtu": int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
@@ -734,9 +729,7 @@ class ServerManager:
                     # адрес DNS на сервере в конфигах его клиентов (этап 2.3, часть 1в; строка «DNS в конфигах» — часть 4)
                     "panel_dns_addr": self._dns_live("wg") or (panel_dns_addr(sc) if sc else None),
                     # строка «DNS в конфигах»: что выдаётся в конфигах его клиентов — той же функцией, что сами конфиги
-                    "dns_configs": self._wg_dns(st, sc) if sc else None,
-                    # его программа DNS на сервере: состояние, счётчики, «не отвечают напрямую» (часть 2б)
-                    "panel_dns_state": self._dns_view("wg")})
+                    "dns_configs": profile_dns(st["settings"], sc, self._dns_live("wg")) if sc else None})
         return out
 
     def _wg_conf_inputs(self, st: dict) -> tuple:
@@ -745,22 +738,32 @@ class ServerManager:
         return (protos.get(st, "wg", "client_host") or self.public_host(st), sec.get("client_mtu"),
                 sec.get("client_keepalive"))
 
-    def _wg_dns(self, st: dict, sc: ServerConf | None):
-        """DNS в конфигах клиентов WireGuard (его настройки, Р2; часть 2б); демо (сервера нет, его адреса тоже) — включён
-        ли «DNS на сервере» и список серверов."""
-        sec = protos.section(st, "wg")
-        if sc is None:
-            return bool(sec.get("panel_dns")), client_dns(sec)
-        return profile_dns(sec, sc, self._dns_live("wg"))
+    def _dns_addrs(self, st: dict, sc: ServerConf) -> list[str]:
+        """Адреса DNS на сервере в конфигах клиентов включённых протоколов (подсказка общего блока DNS, Р30): у каждого —
+        адрес его сервера (режим хоста — где слушает программа, контейнер — адрес сервера в VPN)."""
+        from . import wginput
+        out = []
+        for p in protos.PROTOS:
+            if p == "awg":
+                a = self._dns_live() or panel_dns_addr(sc)
+            elif not protos.is_on(st, p) or getattr(self.e.target, "kind", None) not in ("router", "host"):
+                continue
+            else:
+                w = wginput.read_conf()
+                a = self._dns_live(p) or (panel_dns_addr(w) if w else None)
+            if a and a not in out:
+                out.append(a)
+        return out
 
-    def update_wg(self, body) -> dict:
+    def update_wg(self, body, ask_only: bool = False) -> dict:
         """Сервер WireGuard через API (`PUT /api/server` с `wg`; поля «Сервера» — часть 4 этапа 2.3): выключатель (С7:
         выключен — контейнер входа остановлен и без автозапуска), порт (С9: занят — ошибка у поля, Р6; пересоздаётся только
         вход WireGuard — клиенты AmneziaWG и выходы этого не замечают; не поднялся на новом — прежний порт обратно, как у
         AmneziaWG), подсеть (С8: пока у него нет клиентов; одна проверка на все подсети — wginput.clash, и мимо связи) и
         его поля (С10, _section_patch — та же проверка, что у AmneziaWG). Сначала всё проверяется, потом конфиг сервера
         (не поднялся — ошибка, настройки не тронуты), потом настройки. Выключенному порт и подсеть меняются только в
-        конфиге: включат — уже на них. → {"wg": …, "configs": новые конфиги клиентам WireGuard нужны}."""
+        конфиге: включат — уже на них. → {"wg": …, "configs": новые конфиги клиентам WireGuard нужны}. ask_only — только
+        проверить и спросить (api/server.put_server: все вопросы — до первой записи), ничего не записывая."""
         from . import wginput
         if not isinstance(body, dict):
             raise UserError(Msg("err.bad_value"))
@@ -794,14 +797,15 @@ class ServerManager:
                     raise UserError(Msg("srv.subnet_locked"))
                 net = self._subnet_ok(body["address"], "wg")
             # вопрос до сохранения, как у AmneziaWG (браузер шлёт confirm: false, потом true): что уйдёт с машины, у каких
-            # клиентов сменится адрес в конфиге, DNS без шифрования
+            # клиентов сменится адрес в конфиге (DNS — общий: вопрос о нём задаёт update_server)
             if body.get("confirm") is False:
                 ask = {}
                 if "out_hosts" in body or "out_main" in body or "extra_hosts" in body:
                     ask.update(self._addr_changes(st, patch, "wg") or {})
-                ask.update(self._dns_enc_ask(st, patch, "wg") or {})
                 if ask:
                     return {"confirm": ask}
+            if ask_only:
+                return {}
             configs = False
             if port or net:
                 old = wginput.set_server(hd, port=port, net=net, host_mode=t.kind == "host")
@@ -815,7 +819,6 @@ class ServerManager:
                     self.e.event("warn", Msg("ev.wg_subnet", net=net))
             if patch:
                 before = self._wg_conf_inputs(st)
-                dns_before = self._wg_dns(st, sc)
                 old_st = st
 
                 def apply(s):
@@ -823,10 +826,7 @@ class ServerManager:
                     self._tidy(s, "wg")
                 self.e.store.mutate(apply)
                 st = self.e.store.snapshot()
-                # DNS — новые конфиги нужны, только если после сохранения его «DNS на сервере» выключен: включённый
-                # перехватывает обычный DNS и прежних конфигов (П5), какой бы DNS в них ни был (Л10.03) — как у AmneziaWG
-                dns_changed = self._wg_dns(st, sc) != dns_before and not protos.get(st, "wg", "panel_dns")
-                configs = configs or self._wg_conf_inputs(st) != before or dns_changed
+                configs = configs or self._wg_conf_inputs(st) != before
                 # убранный с машины исходящий адрес — ручная смена пути: обрыв таких соединений
                 reconnect = getattr(self.e, "note_change", lambda a, b: False)(old_st, st)
             else:
@@ -955,7 +955,7 @@ class ServerManager:
     def _section_patch(self, proto: str, body: dict, cur: dict) -> dict:
         """Поля протокола из формы «Сервера» → проверенные значения. Одна проверка на вещь — те же функции у AmneziaWG и
         WireGuard (и у входа SOCKS5 этапа 2.4), их же зовёт восстановление копии (подводный камень 9). Только проверяет:
-        пишет _tidy вместе с остальным. cur — состояние до сохранения."""
+        пишет _tidy вместе с остальным. cur — состояние до сохранения. DNS — общий у всех протоколов: _dns_patch."""
         sec = protos.section(cur, proto)
         patch = {}
         if "extra_hosts" in body:
@@ -987,13 +987,9 @@ class ServerManager:
                 except ValueError:
                     raise UserError(Msg("srv.bad_client_host")) from None
             patch["client_host"] = ch
-        if "client_dns" in body:
-            patch["client_dns"] = check_client_dns(body["client_dns"])
-        for k in ("panel_dns", "docker_visible", "client_to_client"):
+        for k in ("docker_visible", "client_to_client"):
             if k in body:
                 patch[k] = check_flag(body[k])
-        if "panel_dns_enc" in body:
-            patch["panel_dns_enc"] = check_dns_enc(body["panel_dns_enc"])
         if "client_mtu" in body:
             patch["client_mtu"] = check_mtu(body["client_mtu"])
         if "client_keepalive" in body:
@@ -1004,6 +1000,20 @@ class ServerManager:
                 patch["shaping"] = checks.shaping_limits(body["shaping"])
         return patch
 
+    @staticmethod
+    def _dns_patch(body: dict) -> dict:
+        """Настройки DNS из формы «Сервера» → проверенные: серверы DNS, «DNS на сервере», шифрование — общие у всех
+        протоколов (один DNS — владелец 2026-12-10 12:29; блок над выбором протокола, Р30), лежат в settings, как в 1.26.0.
+        Одна проверка — её же зовёт восстановление копии (api/backup)."""
+        patch = {}
+        if "client_dns" in body:
+            patch["client_dns"] = check_client_dns(body["client_dns"])
+        if "panel_dns" in body:
+            patch["panel_dns"] = check_flag(body["panel_dns"])
+        if "panel_dns_enc" in body:
+            patch["panel_dns_enc"] = check_dns_enc(body["panel_dns_enc"])
+        return patch
+
     def _tidy(self, st: dict, proto: str) -> None:
         """После записи полей протокола (внутри Store.mutate): пустое — прочь (нет записи — умолчание), DNS на сервере
         без записанного шифрования — с тем, с которым он работает, свой адрес клиента, которого больше нет ни у одного
@@ -1011,9 +1021,10 @@ class ServerManager:
         sec = protos.edit(st, proto)
         # DNS на сервере включили без выбора шифрования («Применить для …» шлёт только panel_dns): записать то, с которым
         # он работает (DoH по умолчанию), — без записи Store._upgrade при следующем запуске принял бы его за включённый до
-        # 1.16.0 и поставил «Без шифрования»
-        if sec.get("panel_dns") and "panel_dns_enc" not in sec:
-            sec["panel_dns_enc"] = dns_encrypt(sec)
+        # 1.16.0 и поставил «Без шифрования». DNS — общий, в settings
+        dns = st.setdefault("settings", {})
+        if dns.get("panel_dns") and "panel_dns_enc" not in dns:
+            dns["panel_dns_enc"] = dns_encrypt(dns)
         for k in ("extra_hosts", "out_hosts", "out_main", "shaping"):
             if not sec.get(k):
                 sec.pop(k, None)
@@ -1053,7 +1064,7 @@ class ServerManager:
                 out.append((p, ipaddress.ip_network(n, strict=False)))
         return out
 
-    def update_server(self, body: dict) -> dict:
+    def update_server(self, body: dict, ask_only: bool = False) -> dict:
         """Сохраняет настройки. Возвращает {restarted, server_side_changed, host_changed}. awg_on — выключатель AmneziaWG
         (этап 2.3, часть 1б; Р3, С7): выключили — его вход или служба остановлены до ответа; включили — запустит проход.
         Выключенному (и выключаемому этим же сохранением) порт, подсеть и параметры маскировки — с теми же проверками, что у
@@ -1078,8 +1089,9 @@ class ServerManager:
                 # пусто или то же, что PUBLIC_HOST в .env, — своей настройки нет: адрес берётся из .env
                 settings_patch["public_host"] = None if not h or h.lower() == config.PUBLIC_HOST.lower() else h
             cur = self.e.store.snapshot()
-            # поля, свои у каждого протокола (С10): та же проверка, что у WireGuard (_section_patch)
+            # поля, свои у каждого протокола (С10): та же проверка, что у WireGuard (_section_patch); DNS — общий (_dns_patch)
             settings_patch.update(self._section_patch("awg", body, cur))
+            settings_patch.update(self._dns_patch(body))
             if "out_hosts" in body or "extra_hosts" in body or body.get("address"):
                 self._not_clients_net(sc, body, settings_patch, cur, others=self._other_nets("awg"))
             # браузер 1.25.0 сначала спрашивает (confirm: false), потом сохраняет (confirm: true); прежний — сохраняет
@@ -1091,6 +1103,8 @@ class ServerManager:
                 ask.update(self._dns_enc_ask(cur, settings_patch) or {})
                 if ask:
                     return {"confirm": ask}
+            if ask_only:
+                return {}
             # серверный конфиг
             if "params" in body:
                 if body["params"] is not None and not isinstance(body["params"], dict):
@@ -1267,12 +1281,12 @@ class ServerManager:
                     if n is not None:
                         raise UserError(Msg(key, value=a, net=str(n)))
 
-    def _dns_enc_ask(self, st: dict, patch: dict, proto: str = "awg") -> dict | None:
+    def _dns_enc_ask(self, st: dict, patch: dict) -> dict | None:
         """«DNS на сервере» с DoH или DoT, а адрес сервера DNS шифрования не умеет (DNS страны или провайдера: DNSPod,
         Shecan), но без него отвечает — спросить до сохранения (Л2.05): иначе DNS на сервере не получал ни одного ответа.
         Вопрос, а не отказ: шифрованный DNS бывает заблокирован, и честный адрес тогда тоже «не отвечает». Спрашивается,
-        только когда что-то из этого меняется (включили, другое шифрование, другие адреса)."""
-        old = protos.section(st, proto)
+        только когда что-то из этого меняется (включили, другое шифрование, другие адреса). DNS — общий (settings)."""
+        old = st.get("settings") or {}
         new = {**old, **patch}
         mode = dns_encrypt(new)
         if not new.get("panel_dns") or mode not in ("doh", "dot"):

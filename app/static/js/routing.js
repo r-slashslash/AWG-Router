@@ -232,7 +232,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     if (!dom) { delete r.dns; box.innerHTML = ""; return; }
     if (box.firstElementChild) return;               // уже есть — не стирать ввод
     box.innerHTML = `<label class="field"><span>${esc(t("re.dns"))}</span><input type="text" id="rw-dns-in" data-field="rule_dns_${at}" dir="ltr" value="${esc((r.dns || []).join(", "))}" placeholder="${esc(t("re.dns_ph"))}" autocomplete="off" spellcheck="false">
-      <span class="hint">${esc(dnsHint())}</span></label>`;
+      <span class="hint">${esc(t(S.settings.panel_dns ? "re.dns_hint" : "re.dns_off"))}</span></label>`;
     // свой DNS — списком, как его вернёт сервер
     $("#rw-dns-in", m).oninput = (e) => {
       const v = e.target.value.split(/[,\s]+/).filter(Boolean);
@@ -365,28 +365,13 @@ function withRule(rules, i, r) {
   if (i === null) out.push(r); else out[i] = r;
   return out;
 }
-/** подсказка у своего DNS правила: он работает только у клиентов протоколов с «DNS на сервере» (у каждого протокола свой,
-    Р2) — выключен у всех, у части (какие) или включён у всех */
-function dnsHint() {
-  const off = pdnsOff(), all = Object.keys(pdnsMap());
-  if (!off.length) return t("re.dns_hint");
-  if (off.length === all.length) return t("re.dns_off");
-  return t("re.dns_hint") + (LANG === "zh" ? "" : " ") +
-    t("re.dns_off_proto", { proto: off.map((p) => PROTO_TITLE[p] || p).join(sep("list")) });
-}
-/** «DNS на сервере» для своего DNS страны: без него DNS страны не работает. «Применить для …» включает его у всех
-    протоколов (Р2). Без вопроса и при выданных конфигах — включённый перехватывает обычный DNS и прежних конфигов (П5,
-    Л10.03). */
+/** «DNS на сервере» для своего DNS страны: без него DNS страны не работает. Один на все протоколы (владелец 2026-12-10
+    12:29) — «Применить для …» включает одно поле. Без вопроса и при выданных конфигах — включённый перехватывает обычный
+    DNS и прежних конфигов (П5, Л10.03). */
 async function panelDnsOn(rules) {
-  if (rules && !(rules._cc && rules.some((x) => x.dns && x.dns.length))) return;
-  const s = S.settings, body = {};
-  for (const p of Object.keys(PROTO_TITLE)) {          // поля AmneziaWG — сверху тела, остальных — в своём блоке
-    if (p === "awg" ? s.panel_dns : s[p] && s[p].panel_dns) continue;
-    if (p === "awg") body.panel_dns = true; else body[p] = { panel_dns: true };
-  }
-  if (!Object.keys(body).length) return;
+  if (S.settings.panel_dns || (rules && !(rules._cc && rules.some((x) => x.dns && x.dns.length)))) return;
   try {
-    await api("PUT", "server", body);
+    await api("PUT", "server", { panel_dns: true });
     toast(t("cp.dns_on"));
   } catch (e) { toast(t("cp.dns_failed", { e: e.message }), true); }
 }
