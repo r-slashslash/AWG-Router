@@ -54,7 +54,7 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001 — удаление идёт дальше: у клиентов просто нет имён без панели (как до части 2д)
             print(f"DNS of the clients without the panel: {uitext.text('en', msg_of(e))}")
         for line in routernet.dismantle(name, srv, away=text if own else None):
-            print(line.capitalize())
+            print(sentence(line))
         if name and not own and dns and not dropping():
             print(f"DNS on the server goes with the panel: the clients of {name} whose configs name "
                   f"{addr or 'the server'} as DNS get no names now. Give them configs with DNS = {dns} (the first of the "
@@ -75,7 +75,7 @@ def main() -> int:
     from . import wginput
     try:
         for line in wginput.remove_host():
-            print(line.capitalize())
+            print(sentence(line))
     except Exception as e:  # noqa: BLE001
         # удаление идёт дальше — правила панели снимаются в любом случае (проверка Ц, Ц3-03); службу добирает установщик
         # (router_down → wg_host_down): не остановил и он (systemd отказал) — её интерфейс прочь, при загрузке она не
@@ -112,6 +112,12 @@ def main() -> int:
         print(line)
     disabled_note(eng.target)
     return 0
+
+
+def sentence(line: str) -> str:
+    """Строка снятия устройства — с заглавной буквы. Не str.capitalize(): она делает остальные строчными, и человек читал
+    «Dns queries … first dns server», «The wireguard input …» (этап 2.4, часть 2д2)."""
+    return line[:1].upper() + line[1:]
 
 
 def dropping() -> bool:
