@@ -284,6 +284,8 @@ hm_back() { # $1 метка: свой контейнер → хост перен
   AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$log" 2>&1; rc=$?
   hide_secrets "$DIR"; res "back $lab: reconfigure rc=$rc"
   tr -d '\r' <"$log" | grep -aE "$HMGREP|Moving AmneziaWG|moved|host" | head -16 | noip | sed "s/^/back $lab: /"
+  # что человек видит в шаге переноса — целиком (не только строки по словам)
+  tr -d '\r' <"$log" | awk '/Moving AmneziaWG from container/{f=1; print; next} f && /▸/{exit} f' | head -14 | noip | sed "s/^/back $lab step: /"
   echo host >"$P/mode"; rm -f "$P/poll-host-too"; echo yes >"$P/awg-expect"
   t=$(wait_panel 1.27.0 300) && res "back $lab: the panel sees the server after ${t}s" || res "back $lab: the panel does NOT see the server"
   hm_cmp "back $lab: files (our container's before vs the host's now)" "$P/own-$lab.conf" "$HOSTCONF"
