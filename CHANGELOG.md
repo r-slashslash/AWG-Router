@@ -100,9 +100,11 @@ additional incoming address come later. Most important first.
   server's address (twice: a client app may read a `DNS` line only when it has two addresses). Configs issued earlier keep
   working; for DNS on the server to work in Chrome on a device, give it a new config — turning DNS on the server on says
   so in orange under the tick. Firefox with DoH on by default asks for `use-application-dns.net` first: DNS on the server
-  now answers "no such name" itself, and Firefox leaves its DoH off. The price: without the panel nothing answers at the
-  server's address — while the panel is stopped with **Send everything direct** and after `awg-router uninstall` that
-  keeps the server, clients with new configs don't resolve names (the second address did that before).
+  now answers "no such name" itself, and Firefox leaves its DoH off. Where no panel runs and clients go on working — with
+  **Send everything direct** while the panel is stopped or updating (also after a reboot) and on a server kept by
+  `awg-router uninstall` — queries to the server's address go straight to the first of the **DNS servers** (plain DNS),
+  as the second address did before; for an AmneziaWG container the panel didn't make, the uninstall says which DNS to put
+  into its clients' configs.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now each server of the **DNS servers** field, in order, is asked the
