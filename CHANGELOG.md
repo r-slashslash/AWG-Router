@@ -93,6 +93,16 @@ additional incoming address come later. Most important first.
   the host WireGuard's clients had no speed limits at all. A client's own limit and an exit's limit work as before — the
   strictest one wins. The update gives WireGuard a copy of AmneziaWG's limit, so the two together can now take up to
   twice as much; the panel doesn't warn when the limits add up to more than the server's channel.
+- **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own DoH
+  when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS on the
+  server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the servers and
+  paths of DNS on the server didn't apply (its queries still went through the VPN). Now such a config names only the
+  server's address (twice: a client app may read a `DNS` line only when it has two addresses). Configs issued earlier keep
+  working; for DNS on the server to work in Chrome on a device, give it a new config — turning DNS on the server on says
+  so in orange under the tick. Firefox with DoH on by default asks for `use-application-dns.net` first: DNS on the server
+  now answers "no such name" itself, and Firefox leaves its DoH off. The price: without the panel nothing answers at the
+  server's address — while the panel is stopped with **Send everything direct** and after `awg-router uninstall` that
+  keeps the server, clients with new configs don't resolve names (the second address did that before).
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now each server of the **DNS servers** field, in order, is asked the
