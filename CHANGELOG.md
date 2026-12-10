@@ -5,10 +5,10 @@ it grows, so every user-visible change gets a new version.
 
 ## 1.27.0 — unreleased
 
-In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG — its server is in, in both modes, with settings, DNS,
-speed limits and backups of its own on the **Server** tab; its clients in the panel and the bot, rules per server and
-WireGuard exits come stage by stage. A SOCKS5 input and an own port for an additional incoming address come later. Most
-important first.
+In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG — its server is in, in both modes, with settings,
+speed limits and backups of its own on the **Server** tab and the same DNS for clients as AmneziaWG; its clients in the
+panel and the bot, rules per server and WireGuard exits come stage by stage. A SOCKS5 input and an own port for an
+additional incoming address come later. Most important first.
 
 - **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on the
   host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the rules.
@@ -64,19 +64,19 @@ important first.
   and clients stay), and so does a switch back to container mode with `awg-router reconfigure` — the panel makes its
   container from the same keys, so client configs keep working. The server is on from the start and costs about 2 MB of
   memory. For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the client windows in
-  the panel come with the next stages. Its DNS
-  is its own: its DNS servers, DNS on the server and its encryption — each server with DNS on the server has its own copy of it (in container
-  mode in the router, on a port of its own), and one server's DNS going down or being switched off doesn't touch the
-  other's clients. A client config names its own server's address in the VPN. Only clients of a server with DNS on the
-  server have their plain DNS caught and DoT (port 853) closed, and only for them does a domain rule's own DNS work —
-  the rule window says which server's clients it doesn't work for. **Apply for …** turns DNS on the server on for both
-  servers.
+  the panel come with the next stages. DNS for its clients is the same as for AmneziaWG's, as before 1.27.0: one set of
+  DNS servers, DNS on the server and its encryption for every server, and one DNS program answers the clients of both (in
+  container mode in the router), with one copy of the domain lists in memory. Switching one server off or on changes only
+  whom the program answers: the other server's clients lose no query and their names stay in its cache. A client config
+  names its own server's address in the VPN.
 - **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG or WireGuard — and below it
   are all of that server's settings and nothing of the other's: its switch, where it runs and whether it is running, what
   its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for WireGuard one
-  number, 25 by default), Docker visibility, whether its clients see each other, its DNS and its speed limit; AmneziaWG
-  also has its masking and its engine. Changing the protocol with something unsaved keeps you where you are and lights the
-  save bar, as leaving the tab does. **The AmneziaWG server can be switched off too** (**The AmneziaWG server is on**):
+  number, 25 by default), Docker visibility, whether its clients see each other and its speed limit; AmneziaWG also has
+  its masking and its engine. Above the protocol choice is the one block shared by every server, **DNS for clients**:
+  the DNS servers, DNS on the server, its encryption and its state with the addresses that client configs of each server
+  name. Changing the protocol with something unsaved keeps you where you are and lights the save bar, as leaving the tab
+  does. **The AmneziaWG server can be switched off too** (**The AmneziaWG server is on**):
   its container or service stops and no longer starts by itself, its port is closed, its clients and settings stay, and
   WireGuard and the exits keep working; when every server is off, an orange line says no client can connect. A port,
   subnet or masking changed while it is off is saved and applied when it is switched on — if the server doesn't come up
@@ -86,7 +86,7 @@ important first.
   release has no switch) and drop changes waiting for it. An update leaves a switched-off AmneziaWG container stopped
   (before, the installer took it for a crashed one and started it), and so does a move to host mode — its service is
   installed but not started; an AmneziaWG container stopped with a Docker command stays stopped too, and the installer
-  says how to start it. Events about DNS on the server name the server whose clients they concern.
+  says how to start it.
 - **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their clients
   together, download and upload separately (**Server** → the protocol → its client speed limit), and one server's limit never slows
   the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's clients too, and on a server on

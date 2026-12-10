@@ -280,7 +280,7 @@ Installing the module also sets `kernel.panic = 10` unless you have your own val
 
 ## DNS on the server
 
-Turned on in **Server → DNS for … clients → DNS on the server**, for each protocol on its own (pick it at the top of the tab); off by default. It is similar to AmneziaDNS, but built with the cascade in mind.
+Turned on in **Server → DNS for clients → DNS on the server**, one for every protocol (the block above the protocol choice); off by default. It is similar to AmneziaDNS, but built with the cascade in mind.
 
 **How it works.** The panel runs a small DNS server in the AWG server's network (`dnsproxy.py`, port 53 on the server's tunnel address, for example `10.8.1.1`). Clients get its address in the `DNS` line of their config, and the first server from the "DNS" field as the second one. The server does not resolve names itself: it forwards the query to the servers from the "DNS" field **through this client's main exit** (if the exit is down, through its fallback, like the traffic). For a client whose **Default** is **Block**, each server from the "DNS" field is asked the way this client's address rules would take traffic to that server itself (through an exit, Direct, from another address); servers those rules block aren't asked, and if they block every server, all are asked straight from the server. While the exit to a server is connecting or down, the servers after it aren't asked: names never leave past the exit. Answers are cached for their TTL separately for each exit, so a repeated query does not cross the cascade.
 
