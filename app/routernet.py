@@ -83,7 +83,7 @@ def layout(subnet: str) -> dict:
         raise ValueError(f"link subnet {subnet}: an IPv4 /28 or larger is needed")
     a = net.network_address
     return {"subnet": str(net), "prefix": net.prefixlen, "gateway": str(a + 1), "router": str(a + 2),
-            "awg": str(a + 3), "wg": str(a + 4), "ready": str(a + 14)}
+            "awg": str(a + 3), "wg": str(a + 4), "socks": str(a + 5), "ready": str(a + 14)}
 
 
 def pick_subnet(busy) -> str:
@@ -615,6 +615,64 @@ def guard6_ruleset(server_iface: str) -> str:
     return (f"table ip6 {GUARD_TABLE}6\ndelete table ip6 {GUARD_TABLE}6\ntable ip6 {GUARD_TABLE}6 {{\n"
             "\tchain g_forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n"
             f'\t\tiifname "{server_iface}" reject with icmpv6 type admin-prohibited\n\t}}\n}}\n')
+
+
+# --------------------------------------------------------------------------------- страж входа SOCKS5 (этап 2.4, часть 3б)
+SOCKS_GUARD_TABLE = "awgr_sguard"
+
+
+def socks_guard_ruleset(lay: dict, subnet: str, dns_to: str | None = None, link: str = LINK_TOKEN) -> str:
+    """Страж входа SOCKS5 (С26): у этого входа клиентов «за интерфейсом» нет — пользователей прокси представляет сама
+    программа входа, привязывая свои сокеты к адресу пользователя (маршрут `local` на всю подсеть). Поэтому страж — на
+    **исходящем** трафике самого входа (хук output): с адресов пользователей — только в связь и только на адрес готовности
+    маршрутизатора (`rt ip nexthop`, маршрут — `socks_guard_routes`); в свою подсеть (пользователь к пользователю) — нет;
+    всё остальное из входа (его собственный адрес, IPv6) — нет. Из связи — только ответы пользователям. dns_to — «DNS на
+    сервере» включён: порт 53 с адресов пользователей — к общей программе DNS в маршрутизаторе (как guard_dns других
+    входов; программа входа и так спрашивает её, страж держит это и при неверном файле настроек). Таблица inet — правило
+    «готово к IPv6»: IPv6 закрыт здесь же одной строкой, а не отдельной таблицей. Программа входа без стража не
+    запускается (socksstart), а порт панель отдаёт ей только после стража (Engine._sync_socks_port)."""
+    ready, me = lay["ready"], lay["socks"]
+    T = SOCKS_GUARD_TABLE
+    # drop, а не reject: ответ отказа на исходящий пакет входа адресован его же адресу (пользователя) и прошёл бы этой
+    # же цепочкой — сам попал бы под отказ. Отброшенный здесь UDP получает EPERM сразу, TCP — ждёт срока программы
+    # (CONNECT_SECS); сама программа в такие места и не идёт (отказ 0x02 и 0x08 до сокета) — страж держит её ошибку
+    out = ["\t\tmeta nfproto ipv6 drop",
+           f"\t\tip daddr {subnet} drop",
+           f'\t\tip saddr {subnet} oifname "{link}" rt ip nexthop {ready} accept',
+           "\t\tdrop"]
+    inp = [f'\t\tiifname "{link}" ip daddr {subnet} ct state established,related accept',
+           "\t\tdrop"]
+    dns = ""
+    if dns_to:
+        dns = ("\tchain g_dns {\n\t\ttype nat hook output priority dstnat - 1; policy accept;\n"
+               f"\t\tip saddr {subnet} meta l4proto {{ tcp, udp }} th dport 53 dnat ip to {dns_to}:53\n\t}}\n")
+    return (f"# awgr-guard kind=socks input={me} ready={ready} subnet={subnet} table={GUARD_RT}\n"
+            f"table inet {T}\ndelete table inet {T}\ntable inet {T} {{\n"
+            "\tchain g_out {\n\t\ttype filter hook output priority filter - 2; policy accept;\n"
+            + "\n".join(out) + "\n\t}\n"
+            "\tchain g_in {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
+            + "\n".join(inp) + "\n\t}\n" + dns + "}\n")
+
+
+def socks_closed_ruleset() -> str:
+    """Закрытый страж входа SOCKS5: из входа и в него — ничего (связи нет, страж не встал, файла стража нет)."""
+    T = SOCKS_GUARD_TABLE
+    return (f"table inet {T}\ndelete table inet {T}\ntable inet {T} {{\n"
+            "\tchain g_out {\n\t\ttype filter hook output priority filter - 2; policy accept;\n"
+            "\t\tdrop\n\t}\n"
+            "\tchain g_in {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
+            "\t\tdrop\n\t}\n}\n")
+
+
+def socks_guard_routes(lay: dict, subnet: str, link: str) -> list[str]:
+    """Команды `ip -batch` стража входа SOCKS5: адреса пользователей — свои (маршрут `local` на всю подсеть: программа
+    привязывается к любому из них, добавление пользователя ядро не трогает — замер части 2), от них — в свою таблицу с
+    единственной дорогой на адрес готовности."""
+    return [f"rule del pref {GUARD_RT}",
+            f"route flush table {GUARD_RT}",
+            f"route replace local {subnet} dev lo table local",
+            f"route replace default via {lay['ready']} dev {link} onlink table {GUARD_RT}",
+            f"rule add pref {GUARD_RT} from {subnet} lookup {GUARD_RT}"]
 
 
 GUARD_PREFS = 9                 # приоритеты ip rule стража: GUARD_RT, DNS приложения (до 7), клиент к клиенту (GUARD_C2C)

@@ -289,7 +289,7 @@ function outOptions(selected, { inherit = null, exclude = null, block = true } =
 }
 /* балансировка и ограничение скорости */
 /** имена протоколов (protos.TITLE панели): «Сервер», «Клиенты», «Выходы» */
-const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard" };
+const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard", socks: "SOCKS5" };
 function balOn() { return !!(S.routing.balance && S.routing.balance.on); }
 function balMembers() { return (S.balance && S.balance.members) || []; }
 /** байт/с → Мбит/с для показа */

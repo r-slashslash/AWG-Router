@@ -93,6 +93,8 @@ TEXTS = {
         "guard_closed_wg": "⚠️ VPN закрыт для клиентов WireGuard: панель не смогла направить их через маршрутизатор. Подробности — в панели.",
         "awg_hand_stopped": "⚠️ Контейнер AmneziaWG остановлен — VPN AmneziaWG не работает: запустите его или выключите AmneziaWG на вкладке «Сервер».",
         "wg_input_failed": "⚠️ Сервер WireGuard не работает. Подробности — в панели.",
+        "socks_input_failed": "⚠️ Сервер SOCKS5 не работает. Подробности — в панели.",
+        "guard_closed_socks": "⚠️ Прокси SOCKS5 закрыт: панель не смогла направить его пользователей через маршрутизатор. Подробности — в панели.",
         "wg_iface_gone": "⚠️ Интерфейс {iface} сервера WireGuard пропал. Панель перезапускает сервер WireGuard.",
         "server_iface_gone": "⚠️ Интерфейс {iface} сервера AmneziaWG пропал — например, ядро завершило amneziawg-go из-за нехватки памяти. Панель перезапускает сервер.",
         "mem_high": "⚠️ Память сервера занята на {pct}% уже {min} мин. Если она кончится, ядро начнёт завершать процессы и туннели могут упасть.",
@@ -160,6 +162,8 @@ TEXTS = {
         "guard_closed_wg": "⚠️ The VPN is closed for WireGuard clients: the panel couldn't route them through the router. Details are in the panel.",
         "awg_hand_stopped": "⚠️ The AmneziaWG container is stopped — the AmneziaWG VPN doesn't work: start it or switch AmneziaWG off on the Server tab.",
         "wg_input_failed": "⚠️ The WireGuard server doesn't work. Details are in the panel.",
+        "socks_input_failed": "⚠️ The SOCKS5 server doesn't work. Details are in the panel.",
+        "guard_closed_socks": "⚠️ The SOCKS5 proxy is closed: the panel couldn't route its users through the router. Details are in the panel.",
         "wg_iface_gone": "⚠️ The WireGuard server's {iface} interface is gone. The panel is restarting the WireGuard server.",
         "server_iface_gone": "⚠️ The AmneziaWG server's {iface} interface is gone — for example, the kernel killed amneziawg-go when memory ran out. The panel is restarting the server.",
         "mem_high": "⚠️ Server memory has been {pct}% full for {min} min. If it runs out, the kernel starts killing processes and tunnels may go down.",
@@ -227,6 +231,8 @@ TEXTS = {
         "guard_closed_wg": "⚠️ WireGuard 客户端的 VPN 已关闭：面板无法让它们经由路由器转发。详情见面板。",
         "awg_hand_stopped": "⚠️ AmneziaWG 容器已停止——AmneziaWG VPN 无法使用：请启动它，或在「服务器」页关闭 AmneziaWG。",
         "wg_input_failed": "⚠️ WireGuard 服务器无法工作。详情见面板。",
+        "socks_input_failed": "⚠️ SOCKS5 服务器无法工作。详情见面板。",
+        "guard_closed_socks": "⚠️ SOCKS5 代理已关闭：面板无法让其用户经由路由器转发。详情见面板。",
         "wg_iface_gone": "⚠️ WireGuard 服务器的 {iface} 接口消失了。面板正在重启 WireGuard 服务器。",
         "server_iface_gone": "⚠️ AmneziaWG 服务器的 {iface} 接口消失了——例如内存不足时内核终止了 amneziawg-go。面板正在重启服务器。",
         "mem_high": "⚠️ 服务器内存占用已达 {pct}%，持续 {min} 分钟。内存耗尽时内核会开始终止进程，隧道可能中断。",
@@ -294,6 +300,8 @@ TEXTS = {
         "guard_closed_wg": "⚠️ VPN برای کلاینت‌های WireGuard بسته است: پنل نتوانست آن‌ها را از مسیریاب عبور دهد. جزئیات در پنل است.",
         "awg_hand_stopped": "⚠️ کانتینر AmneziaWG متوقف شده است — VPN برای کلاینت‌های AmneziaWG کار نمی‌کند: آن را راه‌اندازی کنید یا AmneziaWG را در زبانه «سرور» خاموش کنید.",
         "wg_input_failed": "⚠️ سرور WireGuard کار نمی‌کند. جزئیات در پنل است.",
+        "socks_input_failed": "⚠️ سرور SOCKS5 کار نمی‌کند. جزئیات در پنل است.",
+        "guard_closed_socks": "⚠️ پراکسی SOCKS5 بسته است: پنل نتوانست کاربران آن را از مسیریاب عبور دهد. جزئیات در پنل است.",
         "wg_iface_gone": "⚠️ رابط {iface} سرور WireGuard از بین رفت. پنل سرور WireGuard را دوباره راه‌اندازی می‌کند.",
         "server_iface_gone": "⚠️ رابط {iface} سرور AmneziaWG از بین رفت — مثلاً هسته به دلیل کمبود حافظه amneziawg-go را بست. پنل سرور را دوباره راه‌اندازی می‌کند.",
         "mem_high": "⚠️ حافظهٔ سرور {min} دقیقه است که {pct}٪ پر است. اگر تمام شود، هسته شروع به بستن پردازه‌ها می‌کند و ممکن است تونل‌ها قطع شوند.",
@@ -357,6 +365,9 @@ ENGINE_EVENTS = {
     "ev.guard_closed_wg": ("server", "guard_closed_wg"),      # то же у входа WireGuard (этап 2.2)
     "ev.awg_hand_stopped": ("server", "awg_hand_stopped"),    # остановлен командой Docker (этап 2.3, часть 1г)
     "ev.wg_input_failed": ("server", "wg_input_failed"),
+    "ev.socks_input_failed": ("server", "socks_input_failed"),      # вход SOCKS5 (этап 2.4, часть 3б)
+    "ev.socks_port_failed": ("server", "socks_input_failed"),
+    "ev.guard_closed_socks": ("server", "guard_closed_socks"),
     "ev.server_iface_gone": ("server", "server_iface_gone"),
     "ev.wg_iface_gone": ("server", "wg_iface_gone"),          # то же у входа WireGuard (этап 2.2)
     "ev.mem_high": ("system", "mem_high"),

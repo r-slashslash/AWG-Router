@@ -71,6 +71,14 @@ folder) runs as the host service `awg-router-wg` (`wginput.unit_text`, `system.W
 the panel's rules look at both client interfaces (`system.client_ifaces`: `awg0` and `awgw0`; `nftgen.generate` takes a
 list), and the service is started only after rules with `awgw0` are applied (`Engine._wg_host_up`).
 
+The third input (1.27.0, stage 2.4, in progress) is the SOCKS5 proxy `awg-router-socks` (`app/socksbox.py`), off by
+default: a container from the panel image whose start (`app/socksstart.py`) puts its guard first and then runs the program
+(`app/socksinput.py`) as its own user. Its users are not behind an interface: the program binds every connection and name
+lookup of a user to that user's own address in the input's subnet, so the router knows each of them like a VPN client
+(`RouterTarget.socks`, `socks_net`, `socks_files`; `system.input_nets(t)`, `system.server_of(t, "socks")`). The proxy's
+port is opened by the panel in the host's network and handed to the program only after its guard and the router's rules
+(`Engine._sync_socks_port`).
+
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port
 when it is created): `Target.change_port` → `system.recreate_with_port`, with the old container brought back
@@ -340,6 +348,8 @@ at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is
 | `hostnet.py` | The host's addresses, CPU and memory without outside requests (`/proc`; the panel runs in the host's network) |
 | `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host (or into the panel's own container — `movehost own`: from a container the panel didn't make, or the server on the host when host mode is left), removing the panel's routing (in container mode — the router, its link and the input's guard) |
 | `wginput.py` | The plain WireGuard input (1.27.0): its subnet (the first free /24 after AmneziaWG's) and random port, its config and guard file, the container `awg-router-wg` made, joined to the link and started; made again on a new port or image; the switch (stopped, no autostart), the port check and change, and its removal on a rollback, uninstall or a move to host mode; in host mode — its service on the host (`unit_text`, `ensure_host`, `start_host`, `stop_host`, `remove_host`) |
+| `socksbox.py` | The SOCKS5 input on the panel's side (1.27.0, stage 2.4): its folder `<install>/awg-server/socks` (the panel's file `socks.conf` — subnet, port and users with their logins and passwords, the same shape as a WireGuard server's config; only the subfolder `run` goes into the container), its subnet (the first free /24 after the other inputs) and random TCP and UDP port, the program's settings file every pass (salted hashes, never passwords), the container `awg-router-socks` from the panel image (no published ports, only the link), the switch (stopped, no autostart), its removal, and the port opened in the host's network and handed to the program (`hand_port`) |
+| `socksstart.py` | The start of the SOCKS5 input's container: its guard first (no guard file — no program), the users' `local` route and their one way to the ready address, then the program as its own user without capabilities |
 | `socksinput.py` | The SOCKS5 input's program (1.27.0, stage 2.4; standard library only, in its own container from the panel image): SOCKS5 with a login and a password only, CONNECT and UDP ASSOCIATE, every user's connections and name lookups from that user's own address in the input's subnet, IPv6 destinations refused (0x08), password guessing limited per address (IPv6 /64, /48), "Accept connections" by the real source address, users changed without cutting the others; the port is opened by the panel in the host's network and its sockets handed over the control socket (`control`, `listen_sockets`); `build_config` / `write_config` — its settings file for the panel (salted password hashes) |
 | `linkup.py`, `leave.py` | Run by the installer (container mode, 1.27.0): the link network and the router container, our own AmneziaWG container joined to the link with its guard file before its first start; going back below 1.27.0 or to host mode — everything back into the AmneziaWG container (`routernet.dismantle`); from host mode back to container mode — the AmneziaWG server on the host stopped first (or already moved into our own container by the installer), then the panel's rules and exit tunnels off the host (`leave --host`); a container started behind the closed port (`leave --start`) |
 

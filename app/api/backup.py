@@ -185,6 +185,8 @@ def restore_state(st: dict, new: dict) -> list:
         if v:
             st["settings"][k] = v
     for p, vals in own_p.items():
+        if p not in protos.CONFIGS and not any(vals.values()) and not isinstance(st["settings"].get(p), dict):
+            continue                    # SOCKS5, который не включали: нечего оставлять и блока нет — не создавать пустой
         sec = protos.edit(st, p)
         for k, v in vals.items():
             sec.pop(k, None)

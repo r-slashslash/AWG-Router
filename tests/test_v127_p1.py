@@ -79,9 +79,11 @@ class ModelTest(unittest.TestCase):
     def test_every_protocol_has_its_fields(self):
         for p in protos.PROTOS:
             self.assertIn(p, protos.TITLE)
-            self.assertIn(p, protos.DEFAULT_MTU)
             for k in protos.OWN + protos.COPIED:
                 self.assertIn(k, protos.FIELDS[p])
+        for p in protos.CONFIGS:                # MTU — у протоколов с конфигами (у входа SOCKS5 их нет, Р26)
+            self.assertIn(p, protos.DEFAULT_MTU)
+        self.assertEqual(set(protos.FIELDS["socks"]) & {"client_mtu", "client_keepalive", "client_to_client"}, set())
         # С10: при обновлении не копируются свои значения WireGuard (MTU, keepalive) и «видят друг друга»
         for k in ("client_mtu", "client_keepalive", "client_to_client"):
             self.assertNotIn(k, protos.COPIED)

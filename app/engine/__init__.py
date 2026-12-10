@@ -504,6 +504,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._sync_wg_input(t, st)
             except Exception:  # noqa: BLE001
                 log.exception("WireGuard input")
+            # вход SOCKS5 (этап 2.4, часть 3б): по умолчанию выключен; включён — на месте, его подсеть — в правила прохода
+            try:
+                self._sync_socks_input(t, st)
+            except Exception:  # noqa: BLE001
+                log.exception("SOCKS5 input")
             if self._watch_server(t):
                 # сервер только что перезапущен: у контейнера новый PID, а интерфейс поднимается не сразу —
                 # этот проход не применяет ничего к старой цели, следующий (RECONCILE_INTERVAL) найдёт новую
@@ -737,6 +742,14 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._router_ready(t)           # правила панели стоят — маршруты к клиентам и адрес готовности (1.27.0)
             except Exception:  # noqa: BLE001
                 log.exception("router ready")
+            else:
+                # порт входа SOCKS5 (С25) — когда стоят и его страж, и правила маршрутизатора с его подсетью, и маршрут к
+                # ней: панель открывает порт в сети хоста и передаёт программе. Раньше — попытки пользователей уходили бы
+                # в маршрутизатор, который их подсеть ещё не пропускает (в отказ, но зря)
+                try:
+                    self._sync_socks_port(t)
+                except Exception:  # noqa: BLE001
+                    log.exception("SOCKS5 port")
             try:
                 self._wg_host_up(t)             # режим хоста: служба WireGuard — только после правил с её интерфейсом
             except Exception:  # noqa: BLE001

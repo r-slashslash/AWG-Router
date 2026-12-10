@@ -100,7 +100,10 @@ class DnsMixin:
                 "addrs": {p: a for p, a, _ in las}}
 
     def _vpn_addr(self, t: system.Target, proto: str) -> str | None:
-        """Адрес сервера протокола в VPN — из Address его конфига на диске (и у выключенного, и у остановленного)."""
+        """Адрес сервера протокола в VPN — из Address его конфига на диске (и у выключенного, и у остановленного). У входа
+        SOCKS5 его нет: конфигов у пользователей прокси нет, имена программа входа спрашивает сама (этап 2.4, часть 3б)."""
+        if proto == "socks":
+            return None
         if proto == "wg":
             files = getattr(t, "wg_files", None)
             la = self._conf_addr(files) if files is not None else None
@@ -123,7 +126,7 @@ class DnsMixin:
         if getattr(t, "kind", None) in ("host", "router") and not config.DRY_RUN:
             # и адреса серверов в VPN (их пишут клиенты в конфигах; в маршрутизаторе по ним ничего не отвечает — спрашивать
             # нечего)
-            for p in protos.PROTOS:
+            for p in protos.CONFIGS:            # у входа SOCKS5 адреса сервера в VPN нет
                 a = self._vpn_addr(t, p)
                 out += [a] if a else []
         return sorted(set(out))

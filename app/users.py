@@ -384,6 +384,14 @@ class ServerManager:
                 out += self._list_one(src, names, "wg", live_from=w if live else None)
             except Exception as e:  # noqa: BLE001
                 log.warning("WireGuard clients: %s", e)
+        # пользователи SOCKS5 (этап 2.4, часть 3б) — тем же путём: из файла входа на диске, пока его подсеть известна
+        # (t.socks_net: вход включён), при любом состоянии контейнера; живых данных VPN у прокси нет
+        sf = getattr(t, "socks_files", None) if isinstance(getattr(t, "socks_net", None), str) else None
+        if isinstance(sf, system.Target):
+            try:
+                out += self._list_one(sf, names, "socks", live_from=None)
+            except Exception as e:  # noqa: BLE001
+                log.warning("SOCKS5 users: %s", e)
         return out
 
     def _list_one(self, srv: system.Target, names: bool, proto: str, live_from=False) -> list[dict]:
@@ -495,7 +503,7 @@ class ServerManager:
         name = (name or "").strip()[:NAME_MAX]
         if not name:
             raise UserError(Msg("err.name_required"))
-        if proto not in PROTOS:
+        if proto not in protos.CONFIGS:             # пользователи SOCKS5 через API — этап 2.4, часть 3б2
             raise UserError(Msg("err.bad_value"))
         with self.e.lock:
             t = self._target(proto)
@@ -685,7 +693,8 @@ class ServerManager:
             "docker_visible": bool(s.get("docker_visible")),      # клиенты видят контейнеры Docker (1.26.0, Л1.08)
             "client_to_client": protos.c2c(st, "awg"),            # клиенты видят друг друга (Ф1-04; галочка — этап 2.3)
             "shaping": s.get("shaping") or {},
-            "protos": list(protos.PROTOS),
+            # протоколы с кнопкой на «Сервере»: у SOCKS5 своего набора полей до части 4 этапа 2.4 нет (protos.ON_TAB)
+            "protos": list(protos.ON_TAB),
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
             # строка «DNS в конфигах» (Р2; этап 2.3, часть 4): то, что выдаётся в конфигах его клиентов, — той же функцией
             "dns_configs": dns_shown(profile_dns(s, sc, self._dns_live())),
@@ -714,7 +723,7 @@ class ServerManager:
                 "out_main": srcaddr.main(st, proto),
                 "docker_visible": bool(sec.get("docker_visible")),
                 "client_to_client": protos.c2c(st, proto),
-                "client_mtu": int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
+                "client_mtu": int(sec.get("client_mtu") or protos.DEFAULT_MTU.get(proto, 0)) or None,
                 "client_keepalive": sec.get("client_keepalive") or "",
                 "keepalive_auto": protos.DEFAULT_KEEPALIVE.get(proto, ""),
                 "shaping": sec.get("shaping") or {}}
@@ -756,8 +765,9 @@ class ServerManager:
         for p in protos.PROTOS:
             if p == "awg":
                 a = self._dns_live() or panel_dns_addr(sc)
-            elif not protos.is_on(st, p) or getattr(self.e.target, "kind", None) not in ("router", "host"):
-                continue
+            elif p not in protos.CONFIGS or not protos.is_on(st, p) or \
+                    getattr(self.e.target, "kind", None) not in ("router", "host"):
+                continue                # у SOCKS5 конфигов нет: имена программа входа спрашивает сама
             else:
                 w = wginput.read_conf()
                 a = self._dns_live(p) or (panel_dns_addr(w) if w else None)
@@ -1061,6 +1071,9 @@ class ServerManager:
             n = None
             if p == "wg":
                 n = wginput.target_subnet(t)
+            elif p == "socks":
+                from . import socksbox
+                n = socksbox.target_subnet(t)
             elif p == "awg":
                 try:
                     n = str(self.load(self._target())[0].network.network)

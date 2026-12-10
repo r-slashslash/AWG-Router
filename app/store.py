@@ -172,7 +172,7 @@ class Store:
         if not new or not re.fullmatch(r"[A-Za-z0-9.\-:]{1,253}", new):
             return False
         changed = Store.split_hosts(self.state)    # 1.24.0: адрес клиентов был PUBLIC_HOST — прежний
-        for p in protos.PROTOS:                    # у каждого протокола свой входящий адрес (С10)
+        for p in protos.CONFIGS:                   # у каждого протокола свой входящий адрес (С10); у SOCKS5 — пустой
             if protos.section(self.state, p).get("client_host") not in (old, None, ""):
                 continue
             s = protos.edit(self.state, p)
@@ -194,7 +194,7 @@ class Store:
         панели. True — поменялось."""
         s = state.setdefault("settings", {})
         changed = False
-        for p in protos.PROTOS:
+        for p in protos.CONFIGS:                # у SOCKS5 пустой — адрес AmneziaWG (users.client_host)
             sec = protos.section(state, p)
             if sec.get("client_host"):
                 continue

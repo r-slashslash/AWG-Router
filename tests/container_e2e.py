@@ -29,7 +29,7 @@ import time
 # нет (Л0.01) — тест смены порта шёл бы мимо неё
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, nftgen, system, users, wginput  # noqa: E402
+from app import awgconf, awgserver, nftgen, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.store import Store  # noqa: E402
 
@@ -443,6 +443,9 @@ def router_mode(results, sc_priv) -> None:
     wg = {"on": False, "net": None}
     os.makedirs(ecommon.RUN_DIR, exist_ok=True)
     config.AWG_MODE, config.AWG_CONTAINER, config.ROUTER_IMAGE = "container", NAME, IMAGE
+    # вход SOCKS5 (этап 2.4, часть 3б): его папка — на диске хоста, образ — основа образа панели с её кодом
+    config.SOCKS_HOST_DIR, config.SOCKS_IMAGE = tempfile.mkdtemp(prefix="awgr-socks-"), SOCKS_IMAGE
+    socks_image()
     routernet._probe.clear()
     kind = "macvlan" if routernet.macvlan_ok() else "veth"
     print(f"  связь на этой машине: {kind}")
@@ -480,9 +483,9 @@ def router_mode(results, sc_priv) -> None:
         st = (system.docker_get(f"/containers/{name}/json") or {}).get("State") or {}
         return st.get("Pid") if st.get("Running") else None
 
-    def in_ns(name, *cmd):
+    def in_ns(name, *cmd, **kw):
         pid = pid_of(name)
-        return sh("nsenter", "-t", str(pid), "-n", "--", *cmd, check=False) if pid else None
+        return sh("nsenter", "-t", str(pid), "-n", "--", *cmd, check=False, **kw) if pid else None
 
     def wleaks() -> int:
         """Пакеты к сайту на хосте с адресом клиента WireGuard (у входа WireGuard своего NAT нет: так выглядит только путь
@@ -889,6 +892,7 @@ def router_mode(results, sc_priv) -> None:
             wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg)
             away_restore(results, eng, passes, in_ns, kind)
         amnezia_dns(results, eng, passes, pid_of, data, kind)
+        socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg)
 
         if kind == "macvlan":
             # переход на запасной способ и обратно при работающих клиентах (ядро «разучилось» macvlan: проверка — в
@@ -945,7 +949,7 @@ def router_mode(results, sc_priv) -> None:
         if cli:
             cli.kill()
         site.kill()
-        for n in (NAME, config.ROUTER_NAME, config.WG_NAME):
+        for n in (NAME, config.ROUTER_NAME, config.WG_NAME, config.SOCKS_NAME):
             sh("docker", "rm", "-f", n, check=False)
         sh("nft", "delete", "table", "inet", "awgr_e2e_wg", check=False)
         sh("nft", "delete", "table", "inet", system.GATE_TABLE, check=False)     # ворота выключенного (этап 2.3, 1б)
@@ -991,6 +995,178 @@ while time.time() < end:
 print(n)
 """
 A_SELF, A_AWG, A_WG = "203.0.113.10", "203.0.113.11", "203.0.113.12"
+
+
+# ------------------------------------------------------------------- этап 2.4, часть 3б: вход SOCKS5 в режиме контейнера
+SOCKS_IMAGE = "awgr-socks-e2e"
+# клиент SOCKS5 (RFC 1928/1929): логин, CONNECT к адресу или имени, первая строка «сайта» — или почему нет
+SOCKS_PROBE = r"""
+import socket, struct, sys
+host, port, login, pw, dst = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+try:
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02")
+    if s.recv(2) != b"\x05\x02":
+        print("NOAUTH"); sys.exit()
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL"); sys.exit()
+    try:
+        req = b"\x05\x01\x00\x01" + socket.inet_aton(dst)
+    except OSError:
+        req = b"\x05\x01\x00\x03" + bytes([len(dst)]) + dst.encode()
+    s.sendall(req + struct.pack(">H", 80))
+    r = b""
+    while len(r) < 10:
+        part = s.recv(10 - len(r))
+        if not part:
+            break
+        r += part
+    if len(r) < 2 or r[1] != 0:
+        print("REFUSED", r[1:2].hex()); sys.exit()
+    print(s.recv(100).decode())
+except OSError as e:
+    print("FAIL", e)
+"""
+
+
+def socks_image() -> None:
+    """Образ входа SOCKS5 для стенда: основа образа панели (та же строка FROM), nft, ip и код панели — то, что нужно
+    socksstart и программе входа (образ панели целиком net-tests не собирает)."""
+    with open(os.path.join(ROOT, "Dockerfile")) as f:
+        base = next(x for x in f if x.startswith("FROM python:"))
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "Dockerfile"), "w") as f:
+        f.write(base + "RUN apk add --no-cache iproute2 nftables\nWORKDIR /opt/awg-router\nCOPY app ./app\n"
+                "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\n")
+    print(sh("docker", "build", "-q", "-t", SOCKS_IMAGE, "-f", os.path.join(d, "Dockerfile"), ROOT).stdout.strip())
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def socks_get(port, login, pw, dst=SITE_IP, ns=CLI_NS, host=CLI_HOST) -> str:
+    return sh("nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", SOCKS_PROBE, host, str(port), login,
+              pw, dst, check=False, timeout=30).stdout.strip()
+
+
+def wait_socks(port, login, pw, dst=SITE_IP, secs=40) -> str:
+    end, got = time.time() + secs, ""
+    while time.time() < end:
+        got = socks_get(port, login, pw, dst)
+        if got.startswith("SITE"):
+            return got
+        time.sleep(1)
+    return got
+
+
+def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
+    """Вход SOCKS5 (этап 2.4, часть 3б): по умолчанию выключен — ни контейнера, ни порта; включён — свой контейнер из
+    образа панели в связи (macvlan +5 или пара veth), страж на его исходящем, программа не от root, порт открыт панелью в
+    сети хоста только после стража. Настоящий клиент SOCKS5 из своей сети на хосте: сайт по адресу и по имени — через
+    маршрутизатор («Напрямую» — его NAT), имена спрашиваются с адреса пользователя; ни пакета с адресом самого входа.
+    Клиенты AmneziaWG и WireGuard ничего не замечают. Страж по факту, перезапуск входа (порт передаётся снова), выключатель
+    (контейнер остановлен, порт закрыт)."""
+    from app import config, routernet
+    hd = config.SOCKS_HOST_DIR
+    name = config.SOCKS_NAME
+    info = lambda: system.docker_get(f"/containers/{name}/json") or {}  # noqa: E731
+    passes(1)
+    results.append(("2.4: SOCKS5 по умолчанию выключен — контейнера входа нет, файлов нет",
+                    not info() and not os.path.exists(os.path.join(hd, socksbox.CONF_NAME)), info().get("State")))
+    dnsp = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, os.path.join(ROOT, "tests", "e2e_servers.py"),
+                             "dns", SITE_IP, f"site.e2e={SITE_IP}"])
+    try:
+        eng.store.mutate(lambda s: s["settings"].update({"socks": {"on": True}, "client_dns": [SITE_IP]}))
+        w = Watch()
+        passes()
+        ok, fail = w.done()
+        t = eng.target
+        sc = socksbox.read_conf(hd)
+        i = info()
+        hc = i.get("HostConfig") or {}
+        net = str(sc.network.network) if sc else None
+        results.append(("2.4: включили — контейнер входа из образа панели, работает, без опубликованных портов Docker",
+                        (i.get("State") or {}).get("Running") and i.get("Config", {}).get("Image") == SOCKS_IMAGE
+                        and not hc.get("PortBindings") and getattr(t, "socks_net", None) == net and bool(net),
+                        (i.get("State"), hc.get("PortBindings"), getattr(t, "socks_net", None), net, eng.target_error)))
+        results.append((f"2.4: вход SOCKS5 в связи ({kind}): своей дороги наружу нет",
+                        hc.get("NetworkMode") == ("none" if kind == "veth" else config.LINK_NAME), hc.get("NetworkMode")))
+        g = in_ns(name, "nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE)
+        results.append(("2.4: во входе SOCKS5 страж (от пользователей — только на адрес готовности)",
+                        g is not None and f"rt ip nexthop {lay['ready']}" in g.stdout and f"ip saddr {net}" in g.stdout,
+                        (g.stderr or g.stdout[-300:]) if g else "no pid"))
+        pid = pid_of(name)
+        uid = ""
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                uid = next(x for x in f if x.startswith("Uid:")).split()[1]
+        except (OSError, StopIteration, TypeError):
+            pass
+        results.append(("2.4: программа входа работает не от root (страж поставлен до неё)",
+                        uid == str(config.SOCKS_UID), uid))
+        port = sc.port if sc else 0
+        ss = sh("ss", "-Hlntu", f"sport = :{port}", check=False).stdout
+        results.append(("2.4: порт открыт панелью и передан программе — TCP и UDP",
+                        "tcp" in ss and "udp" in ss, ss))
+        results.append(("2.4: включение SOCKS5 клиенты AmneziaWG не заметили", fail == 0 and ok > 0, (ok, fail)))
+        # пользователь (API — часть 3б2): прямо в файл панели, как это сделает она
+        sc = socksbox.read_conf(hd)
+        uid_, login, pw = socksbox.add_user(sc)
+        socksbox._write(os.path.join(hd, socksbox.CONF_NAME), sc.render(), 0o600)
+        uip = sc.peer(uid_).ip
+        in_ns(config.ROUTER_NAME, "nft", "-f", "-", input=(
+            "table inet e2e_socks {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+            f"  ip saddr {uip} udp dport 53 counter\n  ip saddr {uip} tcp dport 80 counter\n"
+            f"  ip saddr {net} ip saddr != {uip} counter\n  ip saddr {lay['socks']} counter\n }}\n}}\n"))
+
+        def rc():
+            p = in_ns(config.ROUTER_NAME, "nft", "-j", "list", "table", "inet", "e2e_socks")
+            got = [e["counter"]["packets"] for x in json.loads((p.stdout if p else "") or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
+            return (got + [0, 0, 0, 0])[:4]
+        passes(2)
+        reset_counts()
+        got = wait_socks(port, login, pw)
+        n = counts()
+        # «через маршрутизатор» — по счётчику хоста (пакеты к сайту от маршрутизатора); сайт видит адрес хоста (его NAT)
+        results.append(("2.4: настоящий клиент SOCKS5 — сайт по адресу через маршрутизатор, мимо — 0",
+                        got.startswith("SITE") and n[0] == 0 and n[1] > 0, (got, n)))
+        got = wait_socks(port, login, pw, "site.e2e")
+        c = rc()
+        results.append(("2.4: сайт по имени; имя спрошено с адреса пользователя, его путём через маршрутизатор",
+                        got.startswith("SITE") and c[0] > 0 and c[1] > 0, (got, c)))
+        results.append(("2.4: с адреса самого входа и с чужих адресов подсети — ни пакета", c[2] == 0 and c[3] == 0, c))
+        results.append(("2.4: неверный пароль — отказ", socks_get(port, login, pw[:-1] + "x") == "AUTHFAIL", ""))
+        results.append(("2.4: SOCKS5 — клиенты AmneziaWG и WireGuard ходят, как ходили",
+                        wait_site(30).startswith("SITE") and (not wg["on"] or wait_site(30, WCLI_NS).startswith("SITE")),
+                        ""))
+        # страж по факту (урок «частичный сброс»): стёрли таблицу — проход ставит снова
+        in_ns(name, "nft", "delete", "table", "inet", routernet.SOCKS_GUARD_TABLE)
+        passes(1)
+        g = in_ns(name, "nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE)
+        results.append(("2.4: стёртый страж входа SOCKS5 проход ставит снова",
+                        g is not None and g.returncode == 0 and wait_socks(port, login, pw).startswith("SITE"),
+                        g.stderr if g else ""))
+        # перезапуск входа: программа без порта, пока панель не передаст его после стража
+        sh("docker", "restart", "-t", "1", name)
+        passes()
+        got = wait_socks(port, login, pw)
+        results.append(("2.4: перезапуск входа SOCKS5 — порт снова передан после стража, работает",
+                        got.startswith("SITE"), got))
+        # выключатель: контейнер остановлен и без автозапуска, порт закрыт
+        eng.store.mutate(lambda s: s["settings"]["socks"].__setitem__("on", False))
+        passes(1)
+        i = info()
+        got = socks_get(port, login, pw)
+        ss = sh("ss", "-Hlntu", f"sport = :{port}", check=False).stdout
+        results.append(("2.4: выключили — контейнер остановлен, без автозапуска, порт закрыт",
+                        not (i.get("State") or {}).get("Running")
+                        and ((i.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") == "no"
+                        and got.startswith("FAIL") and not ss.strip(), (i.get("State"), got, ss)))
+        results.append(("2.4: выключенного SOCKS5 нет среди подсетей маршрутизатора",
+                        net not in [n for n, _ in system.input_nets(eng.target)], system.input_nets(eng.target)))
+    finally:
+        dnsp.kill()
+        in_ns(config.ROUTER_NAME, "nft", "delete", "table", "inet", "e2e_socks")
 
 
 def ask(ns, server=SITE_IP, name="plain.test") -> str:

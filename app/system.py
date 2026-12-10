@@ -481,6 +481,11 @@ class HostTarget(Target):
         self.wg: Target | None = None
         self.wg_net: str | None = None
         self.wg_files: Target | None = None
+        # вход SOCKS5 (этап 2.4, часть 3б; Engine._sync_socks_input): тем же видом — работающий (SocksTarget), подсеть
+        # пользователей из файла на диске, пока он включён, и его файлы (SocksFiles)
+        self.socks: Target | None = None
+        self.socks_net: str | None = None
+        self.socks_files: Target | None = None
 
     @property
     def key(self) -> str:
@@ -624,6 +629,43 @@ class WgFiles(Target):
 
     def dump(self) -> dict:
         raise SysError("WireGuard: files only, no running server")
+
+
+class SocksFiles(Target):
+    """Файлы входа SOCKS5 в его папке на хосте (socksbox.host_dir; этап 2.4, часть 3б): файл панели (подсеть, порт,
+    пользователи — тем же видом, что конфиг сервера WireGuard) и имена — при любом состоянии контейнера входа. Пользователи
+    для движка (их адреса, личные правила, лимиты) — отсюда, пока подсеть известна (t.socks_net): как WgFiles (Ц1-02)."""
+    kind = "files"
+    proto = "socks"
+
+    def __init__(self, hd: str):
+        Target.__init__(self, "socks-files", 0, "lo", f"{hd.rstrip('/')}/socks.conf", "")
+
+    def host_path(self, p: str) -> str:
+        return config.HOST_ROOT + p                 # как socksbox: его папка — путь на хосте
+
+    def gone(self) -> bool:
+        return False
+
+    def dump(self) -> dict:
+        return {}                                   # живых данных VPN у прокси нет (онлайн — stats программы, часть 4)
+
+
+class SocksTarget(Target):
+    """Работающий вход SOCKS5 (этап 2.4, часть 3б): контейнер config.SOCKS_NAME, его сеть (страж, маршрут local
+    пользователей) — через ns. Файлы — его папка на хосте (SocksFiles), не внутри контейнера."""
+    kind = "socks"
+    proto = "socks"
+
+    def __init__(self, name: str, pid: int, hd: str, started: str):
+        Target.__init__(self, name, pid, "lo", f"{hd.rstrip('/')}/socks.conf", started)
+        self.hd = hd
+
+    def host_path(self, p: str) -> str:
+        return config.HOST_ROOT + p
+
+    def dump(self) -> dict:
+        return {}
 
 
 class AwgOff(Target):
@@ -1260,6 +1302,11 @@ class RouterTarget(Target):
         self.wg: Target | None = None
         self.wg_net: str | None = None
         self.wg_files: Target | None = None
+        # вход SOCKS5 (этап 2.4, часть 3б; Engine._sync_socks_input): тем же видом — работающий (SocksTarget), подсеть
+        # пользователей из файла на диске, пока он включён, и его файлы (SocksFiles)
+        self.socks: Target | None = None
+        self.socks_net: str | None = None
+        self.socks_files: Target | None = None
 
     @property
     def server(self) -> Target:
@@ -1290,14 +1337,18 @@ def input_nets(t) -> list[tuple[str, str]]:
     wn = getattr(t, "wg_net", None)
     if wn:
         out.append((wn, t.link["wg"]))
+    sn = getattr(t, "socks_net", None)
+    if isinstance(sn, str) and sn:
+        out.append((sn, t.link["socks"]))             # вход SOCKS5 (этап 2.4, часть 3б)
     return out
 
 
 def server_of(t, proto: str = "awg"):
     """Сервер протокола: AmneziaWG — Target.server (у подделок тестов без него — сама цель: DEVELOPMENT.md, «Moving code»);
-    WireGuard — вход WireGuard маршрутизатора или служба WireGuard на хосте (этап 2.2), не работает — None."""
-    if proto == "wg":
-        w = getattr(t, "wg", None) if isinstance(t, Target) else None
+    WireGuard — вход WireGuard маршрутизатора или служба WireGuard на хосте (этап 2.2), SOCKS5 — работающий вход SOCKS5
+    (этап 2.4, часть 3б); не работает — None."""
+    if proto in ("wg", "socks"):
+        w = getattr(t, proto, None) if isinstance(t, Target) else None
         return w if isinstance(w, Target) else None
     s = t.server if isinstance(t, Target) else None
     return s if isinstance(s, Target) else t
@@ -1335,6 +1386,8 @@ def client_groups(t, strict: bool = False) -> list[tuple[str, str, str]]:
             out.append(("awg", "net", net))
         if getattr(t, "wg_net", None):
             out.append(("wg", "net", t.wg_net))
+        if isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
+            out.append(("socks", "net", t.socks_net))   # вход SOCKS5 (этап 2.4, часть 3б): протокол — подсеть
         return out
     if not isinstance(getattr(t, "iface", None), str):
         return []                       # цели нет (подделки тестов, демо до первого прохода)
