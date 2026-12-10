@@ -336,7 +336,7 @@ class UninstallStoppedTest(unittest.TestCase):
             dis = es.enter_context(mock.patch.object(routernet, "dismantle", return_value=[]))
             es.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertEqual(uninstall.main(), 0)
-        dis.assert_called_once_with("amnezia-awg2", None)
+        dis.assert_called_once_with("amnezia-awg2", None, away=None)      # чужой (папки нет) — без DNS без панели
         self.assertFalse(any(x[1].endswith("/start") for x in d.log if x[0] == "POST"))
         self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)           # Ф2-04
 

@@ -1000,7 +1000,7 @@ class EngineRouterTest(unittest.TestCase):
 
     def test_teardown_restores_direct_in_the_router(self):
         src = read("app", "engine", "__init__.py")
-        self.assertIn("routernet.restore_ruleset(t.iface)", src)
+        self.assertIn("routernet.restore_ruleset(t.iface, ", src)     # и DNS клиентов без панели (этап 2.4, часть 2д)
 
     def test_clients_from_the_input(self):
         """Клиенты, их конфиг и живые данные — с сервера (входа), а не маршрутизатора."""

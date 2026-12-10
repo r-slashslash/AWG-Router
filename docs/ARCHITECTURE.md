@@ -207,17 +207,23 @@ blocked for these clients, as before. Where no panel runs the handler — the ru
 the panel and the rules left when it stops — TCP 80/443 and UDP 443 of these clients are blocked
 (`nftgen.generate(sni_wait=True)`), so the sites of their domain rules never go by the address rules meanwhile.
 
-Each protocol has DNS settings of its own (1.27.0): its DNS servers, DNS on the server and the encryption. Every
-protocol with DNS on the server has its own `dnsproxy.py` (`Engine.dns_plan`): in host mode on its server's address in
-the tunnel, in container mode in the router on the router's link address and a port of its own (`dns_port`: AmneziaWG 53,
-WireGuard 10053); each answers only its own clients. While a protocol's DNS on the server is on, every plain DNS query
-of its clients goes to its program: the ruleset has a `c_dns` chain (`nat` prerouting, `dstnat`) that redirects UDP and
-TCP port 53 from its clients (its server's interface on the host, its subnet in the router) to any other address to its
-program (`Engine.dns_targets`, `nftgen.generate(dns_to=…)`; in container mode the input's guard does it first, to the
-protocol's port in the router), and `c_forward` refuses its clients DoT and DoQ (TCP and UDP port 853, 1.26.0), so a
-phone with "Private DNS: automatic" falls back to plain DNS. Both are in the rules before the panel too, so while the
-panel restarts names don't resolve rather than go another way. Clients of a protocol without DNS on the server get
-neither. DoH (port 443) can't be told from other HTTPS and goes the client's way.
+One DNS for every protocol (1.27.0): one set of DNS servers, DNS on the server and its encryption, and one
+`dnsproxy.py` for the clients of every protocol (`Engine.dns_plan`): in host mode on the addresses of every switched-on
+server in the tunnel, in container mode in the router on the router's link address, port 53. A protocol's switch only
+changes the addresses and subnets it answers (a light reload, no restart). While DNS on the server is on, every plain DNS
+query of the clients goes to the program: the ruleset has a `c_dns` chain (`nat` prerouting, `dstnat`) that redirects UDP
+and TCP port 53 from the clients (each server's interface on the host, the inputs' subnets in the router) to any other
+address to the program (`Engine.dns_targets`, `nftgen.generate(dns_to=…)`; in container mode each input's guard does it
+first, to the router), and `c_forward` refuses the clients DoT and DoQ (TCP and UDP port 853, 1.26.0), so a phone with
+"Private DNS: automatic" falls back to plain DNS. Both are in the rules before the panel too, so while the panel restarts
+names don't resolve rather than go another way. DoH (port 443) can't be told from other HTTPS and goes the client's way.
+A client config with DNS on the server names only the server's address in the tunnel (twice: Chrome's automatic DoH, a client
+app that reads two addresses only). Where no panel runs and clients go on working — **Send everything direct** while the panel is stopped
+or updating (both modes, also after a reboot), and a server kept by uninstall — the queries to that address go to the
+first of the DNS servers directly (`app/dnsaway.py`: a kernel redirect after the panel's own interception; host mode — a
+file the server's service applies at start without the panel's table, the router — its file "before the panel", our own
+kept container — its `start.sh`; an AmneziaWG container not made by the panel — the installer says what to put into the
+configs).
 DNS on the server (`dnsproxy.py`) asks the DNS servers the way the client's traffic goes — through its Default exit —
 and resolves names from domain rules through the rule's exit; all web traffic of the clients with domain rules goes to
 the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
@@ -323,6 +329,7 @@ at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is
 | `i18n.py`, `version.py` | `Msg` (a text key with parameters, translated by the browser) and the version |
 | `countries.py` | Ready rules for Russia, China and Iran: the country's domain zones and DNS (the **Apply for …** buttons on Overview and Routing) |
 | `dnsaddr.py` | Entries of a rule's own DNS (IPv4, DoH, DoT): parsing, service names, the disk form older panels understand |
+| `dnsaway.py` | DNS of the clients where no panel runs (**Send everything direct**, a server kept by uninstall): the kernel redirect of queries to the server's own address to the first DNS server |
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |
 | `selfupdate.py`, `updates.py` | Update check and self-update from GitHub releases |
 | `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates |

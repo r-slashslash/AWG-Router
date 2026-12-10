@@ -887,6 +887,7 @@ def router_mode(results, sc_priv) -> None:
             awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset)
             wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg)
+            away_restore(results, eng, passes, in_ns, kind)
         amnezia_dns(results, eng, passes, pid_of, data, kind)
 
         if kind == "macvlan":
@@ -938,6 +939,8 @@ def router_mode(results, sc_priv) -> None:
                         gate and got.startswith("SITE") and n[0] == 0, (gate, got, n, ok, fail)))
         results.append(("1.27.0: ворота открыты после стража",
                         sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode != 0, ""))
+        # этап 2.4, часть 2д: свой вход, оставленный удалением панели, — последним: устройство снимается
+        away_kept(results, eng, passes, run_input, data, in_ns)
     finally:
         if cli:
             cli.kill()
@@ -1058,6 +1061,132 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
     finally:
         eng.srv.update_server({"panel_dns": False})
         passes(2)
+        for p in servers:
+            p.kill()
+
+
+def _dns_servers() -> list:
+    """«Интернет» для DNS без панели: первый сервер из «Серверов DNS» (D_AWG — A_AWG) и сам SITE_IP (A_SELF)."""
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", f"{D_AWG}/24", "dev", "awgrsite1", check=False)
+    out = [subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, os.path.join(ROOT, "tests", "e2e_servers.py"),
+                             "dns", ip, f"plain.test={ans}"]) for ip, ans in ((D_AWG, A_AWG), (SITE_IP, A_SELF))]
+    time.sleep(1)
+    return out
+
+
+def _via_tunnel(ns: str, dev: str, addr: str) -> None:
+    """Клиенты стенда ведут в туннель только адрес сайта: адрес сервера в VPN (его пишут конфиги) — тоже."""
+    if addr:
+        sh("nsenter", f"--net=/var/run/netns/{ns}", "--", "ip", "route", "replace", f"{addr}/32", "dev", dev, check=False)
+
+
+def away_restore(results, eng, passes, in_ns, kind) -> None:
+    """Этап 2.4, часть 2д (защита «В» владельца 2026-12-10): «Вернуть всё напрямую» и «DNS на сервере», панель остановлена — в
+    конфигах только адрес сервера в VPN, программы нет; страж входа ведёт порт 53 к маршрутизатору, а тот — первому серверу из
+    «Серверов DNS». Без этой цепочки ответа нет (тест видит дорогу). Маршрутизатор перезапущен без панели (macvlan) — файл «до
+    панели» на месте: клиенты идут напрямую и DNS отвечает (до части 2д остановка стирала этот файл — клиенты ждали панель).
+    Панель снова — цепочки нет, DNS у её программы."""
+    from app import config, routernet
+    servers = _dns_servers()
+    want = f"DNS 0 {A_AWG}"
+    try:
+        eng.srv.update_server({"panel_dns": True, "panel_dns_enc": "plain", "client_dns": D_AWG})
+        eng.store.mutate(lambda s: s["settings"].__setitem__("on_stop", "restore"))
+        passes(3)
+        addrs = [(CLI_NS, eng.srv.server_view()["panel_dns_addr"], "AmneziaWG"),
+                 (WCLI_NS, eng.srv.wg_view()["panel_dns_addr"], "WireGuard")]
+        for (ns, a, _), dev in zip(addrs, ("awgc", "wgc")):
+            _via_tunnel(ns, dev, a)
+        hold = sh("docker", "exec", config.ROUTER_NAME, "cat", routernet.ROUTER_HOLD, check=False).stdout
+        results.append(("2.4, 2д: «Вернуть всё напрямую» — файл «до панели» маршрутизатора: подмена и DNS первому серверу",
+                        "chain c_away" in hold and f"dnat to {D_AWG}:53" in hold and "masquerade" in hold, hold[-400:]))
+        eng.shutdown()
+        rt = (in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr") or
+              subprocess.CompletedProcess([], 1, "", "")).stdout
+        results.append(("2.4, 2д: панель остановлена — в маршрутизаторе подмена адреса и DNS первому серверу",
+                        "c_away" in rt and "masquerade" in rt and "c_forward" not in rt, rt[-400:]))
+        for ns, a, who in addrs:
+            got = wait_ask(ns, want, server=a, secs=40)
+            results.append((f"2.4, 2д: панели нет — {who} спрашивает адрес сервера ({a}): отвечает первый сервер DNS",
+                            got == want, got))
+        got = wait_site(30)
+        results.append(("2.4, 2д: панели нет — «Вернуть всё напрямую»: клиент ходит", got.startswith("SITE"), got))
+        in_ns(config.ROUTER_NAME, "nft", "delete", "chain", "ip", "awgr", "c_away")
+        got = ask(CLI_NS, server=addrs[0][1])
+        results.append(("2.4, 2д: без цепочки ответа нет (тест видит дорогу)", not got.startswith("DNS 0"), got))
+        if kind == "macvlan":
+            sh("docker", "restart", config.ROUTER_NAME, timeout=60, check=False)
+            reconnect(CLI_NS)
+            got_site = wait_site(60)
+            got = wait_ask(CLI_NS, want, server=addrs[0][1], secs=60)
+            results.append(("2.4, 2д: маршрутизатор перезапущен без панели — его файл «до панели» на месте: клиент ходит, "
+                            "DNS отвечает", got_site.startswith("SITE") and got == want, (got_site, got)))
+        else:
+            print("  мост (veth): после перезапуска маршрутизатора без панели связи нет — клиенты ждут её (так задумано)")
+        eng.stop_ev.clear()
+        eng.store.mutate(lambda s: s["settings"].pop("on_stop", None))
+        passes(4)
+        rt = (in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr") or
+              subprocess.CompletedProcess([], 1, "", "")).stdout
+        reconnect(CLI_NS)
+        got = wait_ask(CLI_NS, want, secs=60)
+        results.append(("2.4, 2д: панель снова — цепочки нет, DNS (и к чужому адресу) отвечает её программа",
+                        "c_away" not in rt and "c_forward" in rt and got == want, (got, rt[:200])))
+    except Exception as e:  # noqa: BLE001 — сценарий не дошёл: строкой FAIL, а не обрывом всего отчёта
+        import traceback
+        traceback.print_exc()
+        results.append(("2.4, 2д: «Вернуть всё напрямую» — сценарий дошёл до конца", False, repr(e)))
+    finally:
+        eng.stop_ev.clear()
+        eng.store.mutate(lambda s: s["settings"].pop("on_stop", None))
+        eng.srv.update_server({"panel_dns": False})
+        passes(2)
+        for p in servers:
+            p.kill()
+
+
+def away_kept(results, eng, passes, run_input, data, in_ns) -> None:
+    """Этап 2.4, часть 2д (защита «В»): свой вход, оставленный удалением панели (routernet.dismantle с DNS без панели, как
+    app.uninstall) — после перезапуска start.sh ставит перенаправление: DNS клиента к адресу сервера отвечает первый сервер
+    из «Серверов DNS». Без таблицы ответа нет; перезапуск входа без панели — снова есть."""
+    from app import routernet, uninstall
+    servers = _dns_servers()
+    want = f"DNS 0 {A_AWG}"
+    try:
+        run_input()
+        passes(4)                   # панель снова ведёт свой вход: цель, страж, маршрутизатор
+        eng.srv.update_server({"panel_dns": True, "panel_dns_enc": "plain", "client_dns": D_AWG})
+        passes(2)
+        with open(os.path.join(data, "awg0.conf")) as f:
+            conf = f.read()
+        text, addr, dns = uninstall.away_of(eng.store.snapshot(), conf, "awg0")
+        _via_tunnel(CLI_NS, "awgc", addr)
+        results.append(("2.4, 2д: удаление — DNS без панели своего входа: к адресу сервера, первому серверу DNS",
+                        bool(text) and addr in text and f"dnat ip to {D_AWG}:53" in text, text))
+        srv = system.server_of(eng.target)
+        done = routernet.dismantle(srv.name, srv, away=text)
+        print("  " + "\n  ".join(done))
+        path = os.path.join(data, "awgr-away-awg0.nft")
+        results.append(("2.4, 2д: файл «DNS без панели» рядом с конфигом своего входа", os.path.exists(path), done))
+        wait_awg0()
+        reconnect(CLI_NS)
+        got = wait_ask(CLI_NS, want, server=addr, secs=60)
+        results.append((f"2.4, 2д: панели нет — клиент спрашивает адрес сервера ({addr}): отвечает первый сервер DNS",
+                        got == want, got))
+        in_ns(NAME, "nft", "delete", "table", "inet", "awgr_away")
+        got = ask(CLI_NS, server=addr)
+        results.append(("2.4, 2д: без таблицы ответа нет (тест видит дорогу)", not got.startswith("DNS 0"), got))
+        sh("docker", "restart", "-t", "3", NAME, timeout=60, check=False)
+        wait_awg0()
+        reconnect(CLI_NS)
+        got = wait_ask(CLI_NS, want, server=addr, secs=60)
+        results.append(("2.4, 2д: вход перезапущен без панели (как после перезагрузки) — start.sh снова ставит её",
+                        got == want, got))
+    except Exception as e:  # noqa: BLE001 — сценарий не дошёл: строкой FAIL, а не обрывом всего отчёта
+        import traceback
+        traceback.print_exc()
+        results.append(("2.4, 2д: свой вход, оставленный удалением, — сценарий дошёл до конца", False, repr(e)))
+    finally:
         for p in servers:
             p.kill()
 

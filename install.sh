@@ -948,10 +948,11 @@ uninstall() {
   cd "$DIR" || exit 1
   docker compose down >/dev/null 2>&1
   # The panel takes its rules off the AWG server itself. Without its image (an earlier uninstall removed it, after this
-  # same step) compose would build the whole panel here just for that.
+  # same step) compose would build the whole panel here just for that. AWGR_DROP: the server goes too — a kept one gets the
+  # DNS of its clients without the panel (DNS on the server: their configs name only the server's address; 1.27.0)
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     mkdir -p "$DIR/data"
-    own_session docker compose run --rm --no-deps -T awg-router python3 -m app.uninstall </dev/null \
+    own_session docker compose run --rm --no-deps -T -e AWGR_DROP="$drop" awg-router python3 -m app.uninstall </dev/null \
       >"$DIR/data/uninstall.out" 2>&1
     cat "$DIR/data/uninstall.out" 2>/dev/null
     rm -f "$DIR/data/uninstall.out"

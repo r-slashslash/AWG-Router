@@ -466,7 +466,8 @@ class UninstallRouterTest(unittest.TestCase):
                 mock.patch.object(system, "discover", side_effect=AssertionError("discover")), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(uninstall.main(), 0)
-        dis.assert_called_once_with("amnezia-awg2", srv)
+        # away — DNS клиентов оставленного сервера (этап 2.4, часть 2д): чужой контейнер (нет папки на хосте) — без него
+        dis.assert_called_once_with("amnezia-awg2", srv, away=None)
         eng.remove_own_addrs.assert_called_once_with()           # сети адресов — до того, как маршрутизатор уйдёт
         eng.teardown.assert_not_called()
         self.assertIn("The router container awg-router-net is removed", out.getvalue())
