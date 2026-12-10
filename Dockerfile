@@ -15,7 +15,8 @@ ARG WG_TOOLS_REF=v1.0.20260223
 ARG WG_TOOLS_SHA=49ce333da02056ae7b22ee2aeb6afe8aaed79b19
 ARG LEGO_IMAGE=goacme/lego:v5.8.2@sha256:35bc1a435059c2404229a97485668e74c1152dd0233fbe896bfc18c3961e6392
 # 2.19.3 — последняя без замедления: в 2.20.0 выход SOCKS5 под пределом скорости давал ~2–12 Мбит/с вместо ~16
-# (domains_socks_e2e, 1.22.0). Причина — обновление hev-socks5-core в коммите 8e3b4cd; до него всё как раньше
+# (domains_socks_e2e, 1.22.0). Причина — обновление hev-socks5-core в коммите 8e3b4cd; до него всё как раньше.
+# 2.21.0 — так же (1.27.0, этап 2.4: строка скорости domains_socks_e2e красная в 4 прогонах из 6, у 2.19.3 — ни в одном)
 ARG HEV_REF=2.19.3
 ARG HEV_SHA=c5584feca8f6df70ee53eb2879e034b849a3d15a
 

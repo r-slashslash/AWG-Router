@@ -40,7 +40,7 @@ INSTALL_PROGRAMS = (
 
 # Версии, которые проверены и сознательно не взяты: о них issue не напоминает (о более новых — напоминает)
 SKIP = {
-    "hev-socks5-tunnel": {"2.20.0"},
+    "hev-socks5-tunnel": {"2.20.0", "2.21.0"},
 }
 
 # Что сказать в issue о новой версии программы
@@ -49,8 +49,9 @@ NOTES = {
     "amneziawg-tools": "AmneziaWG versions are the same in `Dockerfile` and `awg-server/Dockerfile`.",
     "wireguard-tools": "The versions are the same in `Dockerfile` and `awg-server/Dockerfile` (the WireGuard input, "
                        "1.27.0); the network tests run the real `wg` and `wg-quick`.",
-    "hev-socks5-tunnel": "2.20.0 was slower under a speed limit (hev-socks5-core `8e3b4cd`): before updating, "
-                         "look at the speed lines of `domains_socks_e2e` in net-tests.",
+    "hev-socks5-tunnel": "2.20.0 was slower under a speed limit (hev-socks5-core `8e3b4cd`), 2.21.0 too (the stand "
+                         "of 1.27.0: a speed line of `domains_socks_e2e` failed in 4 runs of 6, 2.19.3 — in none): "
+                         "before updating, look at those speed lines in net-tests, several runs.",
     "lego": "The image is pinned by digest: take the new tag's digest from Docker Hub (`goacme/lego`).",
     "docker-compose": "Pinned in `install.sh` (`COMPOSE_VERSION` and `plugin_sum`): take the sums of every "
                       "`docker-compose-linux-*` from the release's `checksums.txt`.",
