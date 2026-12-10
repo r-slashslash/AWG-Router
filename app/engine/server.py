@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from .. import awgserver, config, hostnet, kernelmod, nftgen, protos, routernet, selfupdate, system
+from .. import awgserver, config, dnsaway, hostnet, kernelmod, nftgen, protos, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
@@ -697,12 +697,69 @@ class ServerMixin:
             pass
         return out + system.awg_held_ports()     # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г)
 
+    # ------------------------------------------------------ DNS клиентов, когда панели нет (этап 2.4, часть 2д; dnsaway)
+    def _away_router(self, t: system.Target, st: dict | None) -> tuple[str, str] | None:
+        """Режим контейнера, «Вернуть всё напрямую» и «DNS на сервере»: (адрес маршрутизатора в связи, первый сервер из
+        «Серверов DNS») — страж входа ведёт порт 53 клиентов к маршрутизатору, а без панели там отвечать некому. Иначе None."""
+        if not st or st["settings"].get("on_stop") != "restore":
+            return None
+        ra = (getattr(t, "link", None) or {}).get("router")
+        srv = dnsaway.server(st)
+        return (ra, srv) if ra and srv else None
+
+    def _away_files(self, t: system.Target) -> list[tuple[str, str]]:
+        """Режим хоста: файлы «DNS без панели» служб серверов — [(папка, интерфейс)] (служба ставит свой при запуске без
+        панели: AmneziaWG — system.UNIT_TEXT, WireGuard — wginput.unit_text, пока его конфиг есть)."""
+        out = [(os.path.dirname(t.conf_path), t.iface)]
+        wgp = self._wg_hold_paths(t)
+        if wgp:
+            out.append((os.path.dirname(wgp[0]), config.WG_IFACE))
+        return out
+
+    def _away_host_text(self, t: system.Target, st: dict | None) -> str | None:
+        """Режим хоста, «Вернуть всё напрямую» и «DNS на сервере»: таблица перенаправления (dnsaway.ruleset) — с интерфейсов
+        обоих серверов к их адресам в VPN (те, что в конфигах клиентов). Иначе None."""
+        if not st or st["settings"].get("on_stop") != "restore":
+            return None
+        srv = dnsaway.server(st)
+        if not srv:
+            return None
+        ifaces = [t.iface] + ([config.WG_IFACE] if self._wg_hold_paths(t) else [])
+        addrs = [a for p in protos.PROTOS if (a := self._vpn_addr(t, p))]
+        return dnsaway.ruleset(ifaces, addrs, srv)
+
+    def _away_host_on(self, t: system.Target, st: dict) -> None:
+        """Остановка с «Вернуть всё напрямую» в режиме хоста: таблица — сейчас, файлы — для запуска служб без панели."""
+        text = self._away_host_text(t, st)
+        if not text:
+            return
+        try:
+            for d, iface in self._away_files(t):
+                t.write_file(dnsaway.file_path(d, iface), text, 0o600)
+            path = os.path.join(RUN_DIR, "away.nft")
+            with open(path, "w") as f:
+                f.write(text)
+            t.ns(["nft", "-f", path], check=False, timeout=30)
+        except Exception as e:  # noqa: BLE001 — без неё у клиентов просто нет имён, пока панели нет (как до части 2д)
+            log.warning("DNS of clients while the panel is away: %s", e)
+
+    def _drop_away(self, t: system.Target) -> None:
+        """Правила панели применены (режим хоста): таблица «DNS без панели» — прочь (её ставят остановка с «Вернуть всё
+        напрямую» и служба сервера при запуске без панели). Файлы остаются: их ведёт _save_hold."""
+        if getattr(t, "kind", None) != "host" or config.DRY_RUN:
+            return
+        try:
+            t.ns(["nft", "delete", "table", "inet", dnsaway.TABLE], check=False, timeout=15)
+        except Exception:  # noqa: BLE001 — следующее применение попробует снова
+            log.info("DNS of clients while the panel is away: the table was not removed")
+
     def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
         """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
-        «Вернуть всё напрямую» — только подмена адреса клиентов: без панели всё идёт напрямую), IPv6, маршруты к клиентам.
+        «Вернуть всё напрямую» — только подмена адреса клиентов: без панели всё идёт напрямую, и DNS клиентов первому
+        серверу из «Серверов DNS» — dnsaway), IPv6, маршруты к клиентам.
         Имя интерфейса связи — LINK_TOKEN: настоящее подставит скрипт (имена eth* меняются, П34)."""
         if restore:
-            text = routernet.restore_ruleset()
+            text = routernet.restore_ruleset(routernet.LINK_TOKEN, *(self._away_router(t, st) or (None, None)))
         else:
             text = self.hold_ruleset(t, st, iface=routernet.LINK_TOKEN)
         t.write_file(routernet.ROUTER_HOLD, text, 0o600)
@@ -782,6 +839,12 @@ class ServerMixin:
                 srv.write_file(os.path.join(d, routernet.GUARD_NAME.format(iface=srv.iface)), file_text, 0o600)
                 srv.write_file(os.path.join(d, routernet.GUARD6_NAME.format(iface=srv.iface)),
                                routernet.guard6_ruleset(srv.iface), 0o600)
+                # «DNS без панели» оставленного удалением входа (этап 2.4, часть 2д; его ставил start.sh без стража): со
+                # стражем порт 53 клиентов ведёт он — файл прочь (таблицу из сети входа убирает _clean_input)
+                try:
+                    os.unlink(srv.host_path(dnsaway.file_path(d, srv.iface)))
+                except OSError:
+                    pass
             path = os.path.join(RUN_DIR, f"guard{sfx}.nft")
             with open(path, "w") as f:
                 f.write(live)
@@ -908,8 +971,15 @@ class ServerMixin:
         if config.DRY_RUN:
             return
         restore = st["settings"].get("on_stop") == "restore"
+        # DNS клиентов без панели (этап 2.4, часть 2д): первый сервер DNS в правилах не виден — смена серверов меняет только его
+        try:
+            away = (self._away_router(t, st) if t.kind == "router" else
+                    self._away_host_text(t, st) if t.kind == "host" else None)
+        except Exception as e:  # noqa: BLE001 — «не прочиталось» — не «нет»: файлы как стоят, следующий проход заново
+            log.warning("DNS of clients while the panel is away: %s", e)
+            return
         # strict меняет эти правила, даже когда посредник работает и применённые правила те же
-        key = (self.applied_hash, restore, t.key, self.strict(st))
+        key = (self.applied_hash, restore, t.key, self.strict(st), away)
         if key == self._hold_key:
             return
         try:
@@ -940,9 +1010,29 @@ class ServerMixin:
                         # служба WireGuard на хосте ставит те же правила (с обоими интерфейсами), если таблицы панели нет
                         t.write_file(wgp[0], text, 0o600)
                         t.write_file(wgp[1], text6, 0o600)
-            self._hold_key = key
         except Exception as e:  # noqa: BLE001  — не мешает работе: сработает при следующем применении
             log.warning("rules before the panel starts: %s", e)
+            return
+        if t.kind == "host":
+            try:
+                self._away_files_sync(t, away)
+            except Exception as e:  # noqa: BLE001  — без них у клиентов просто нет имён, пока панели нет (как до части 2д)
+                log.warning("DNS of clients while the panel is away: %s", e)
+                return
+        self._hold_key = key
+
+    def _away_files_sync(self, t: system.Target, away: str | None) -> None:
+        """Режим хоста: файлы «DNS без панели» служб (этап 2.4, часть 2д; с «Вернуть всё напрямую» и «DNS на сервере») —
+        служба ставит свой при запуске, пока таблицы панели нет (system.UNIT_TEXT, wginput.unit_text); иначе — прочь."""
+        for d, iface in self._away_files(t):
+            ap = dnsaway.file_path(d, iface)
+            if away:
+                t.write_file(ap, away, 0o600)
+            else:
+                try:
+                    os.unlink(t.host_path(ap))
+                except FileNotFoundError:
+                    pass
 
     @staticmethod
     def _wg_hold_paths(t: system.Target) -> tuple[str, str] | None:

@@ -48,6 +48,10 @@ HOLD_NAME = "awgr-hold-{iface}.nft"
 # IPv6 клиентов «до панели» (1.25.0, П11) — отдельным файлом и отдельной командой: на ядре с ipv6.disable=1 таблица ip6
 # не встанет, а в одном файле с правилами IPv4 её отказ уронил бы и их
 HOLD6_NAME = "awgr-hold6-{iface}.nft"
+# DNS клиентов, когда панели нет (1.27.0, этап 2.4, часть 2д; app/dnsaway.py): с «Вернуть всё напрямую» и «DNS на сервере», и у
+# сервера, оставленного удалением панели — запросы к адресу сервера первому серверу из «Серверов DNS». Тоже только без таблицы
+# панели и отдельной командой: её отказ (ядро без nat в таблице inet, до 5.2) не мешает ни правилам выше, ни серверу
+AWAY_NAME = "awgr-away-{iface}.nft"
 UNIT_TEXT = f"""[Unit]
 Description=AmneziaWG via awg-quick for %I (AWG Router)
 After=network-online.target nss-lookup.target
@@ -58,6 +62,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && ! nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && nft -f "$$f"; exit 0'
 ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD6_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && nft -f "$$f"; exit 0'
+ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{AWAY_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && ! nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && nft -f "$$f"; exit 0'
 ExecStart=/usr/local/bin/awg-quick up %i
 ExecStop=/usr/local/bin/awg-quick down %i
 ExecReload=/bin/bash -c 'exec /usr/local/bin/awg syncconf %i <(exec /usr/local/bin/awg-quick strip %i)'

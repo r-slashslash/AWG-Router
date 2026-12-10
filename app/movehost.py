@@ -135,6 +135,13 @@ def write_hold(t: system.HostTarget) -> str:
                     os.unlink(t.host_path(p))
                 except FileNotFoundError:
                     pass
+            # DNS клиентов без панели (этап 2.4, часть 2д): в конфигах с «DNS на сервере» — только адрес сервера, а программы
+            # до первого прохода панели режима хоста нет — служба ставит перенаправление первому серверу DNS (system.UNIT_TEXT)
+            from . import awgserver, dnsaway, users
+            sc = awgserver.parse(t.read_file(t.conf_path) or "")
+            text = dnsaway.ruleset([IFACE], [users.panel_dns_addr(sc)], dnsaway.server(st))
+            if text:
+                t.write_file(dnsaway.file_path(config.HOST_AWG_DIR, IFACE), text, 0o600)
             return "restore"
         eng = Engine(store)
         eng.target = t
@@ -210,7 +217,14 @@ def undo() -> None:
             os.unlink(t.host_path(os.path.join(config.HOST_AWG_DIR, n.format(iface=IFACE))))
         except FileNotFoundError:
             pass
-    from . import nftgen
+    from . import dnsaway, nftgen
+    try:
+        # «DNS без панели» этого переноса (с «Вернуть всё напрямую», этап 2.4, часть 2д): файл — и таблица, если служба
+        # успела её поставить; без файла таблица не этого переноса — не трогать
+        os.unlink(t.host_path(dnsaway.file_path(config.HOST_AWG_DIR, IFACE)))
+        t.native(["nft", "delete", "table", "inet", dnsaway.TABLE], check=False, timeout=30)
+    except FileNotFoundError:
+        pass
     from .engine.server import V6_TABLE
     r = t.native(["nft", "list", "table", "ip", config.NFT_TABLE], check=False, timeout=30)
     if r.returncode == 0 and nftgen.HOLD_MARK in (r.stdout or ""):

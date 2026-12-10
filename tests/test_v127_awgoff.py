@@ -903,7 +903,7 @@ class LeaveOnTest(TmpData):
     def test_uninstall_switches_it_on(self):
         src = read("app", "uninstall.py")
         self.assertEqual(src.count("system.awg_on_left()"), 2)         # оба режима
-        a = src.index("routernet.dismantle(name, srv)")
+        a = src.index("routernet.dismantle(name, srv, ")
         self.assertLess(a, src.index("system.awg_on_left()"))           # после снятия устройства (без стража)
         self.assertLess(src.index("eng.teardown()"), src.rindex("system.awg_on_left()"))   # хост — после правил панели
 

@@ -901,9 +901,11 @@ class HoldRulesTest(unittest.TestCase):
         with mock.patch.object(engine.config, "DRY_RUN", False), mock.patch("os.unlink") as ul:
             e._save_hold(t, {"settings": {"on_stop": "restore"}})
         t.write_file.assert_not_called()
+        # и файл «DNS без панели» (этап 2.4, часть 2д): «DNS на сервере» выключен — его нет
         self.assertEqual([c.args[0] for c in ul.call_args_list],
                          ["/nonexistent/etc/amnezia/amneziawg/awgr-hold-awg0.nft",
-                          "/nonexistent/etc/amnezia/amneziawg/awgr-hold6-awg0.nft"])
+                          "/nonexistent/etc/amnezia/amneziawg/awgr-hold6-awg0.nft",
+                          "/nonexistent/etc/amnezia/amneziawg/awgr-away-awg0.nft"])
 
     def test_container_only_ours(self):
         e, t = self._eng("container", "#!/bin/bash\n# AmneziaVPN\n")

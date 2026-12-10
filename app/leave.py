@@ -142,6 +142,25 @@ def leave_host() -> int:
     return rc
 
 
+def away_drop() -> None:
+    """Откат ниже 1.27.0 в режиме хоста: DNS клиентов без панели (этап 2.4, часть 2д) — таблица на хосте (её поставила
+    остановка панели с «Вернуть всё напрямую») и файлы служб — прочь: прежняя версия их не знает и не уберёт. Режим
+    контейнера — с маршрутизатором и входом (dismantle)."""
+    from . import dnsaway, wginput
+    try:
+        t = system.HostTarget(config.AWG_IFACE or "awg0")
+        folders = [config.HOST_AWG_DIR]
+        try:
+            hd = wginput.host_dir()
+            if hd:
+                folders.append(hd)
+        except Exception:  # noqa: BLE001
+            pass
+        dnsaway.host_drop(t, folders)
+    except Exception as e:  # noqa: BLE001 — не мешает откату: без панели таблица разве что отдаёт DNS первому серверу
+        print(f"Could not remove the DNS of the clients without the panel: {_say(e)}")
+
+
 def main(argv=None) -> int:
     # обрыв SSH посреди переноса: установщик его переживает, а Compose пересылал сигнал сюда — перенос обрывался на
     # полпути, откат молча отменялся (проверка Ф, Ф2-04)
@@ -176,6 +195,8 @@ def main(argv=None) -> int:
         for line in system.awg_on_left():
             print(line)
         _awg_setting_on()
+    if not a.free:
+        away_drop()
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0

@@ -499,6 +499,7 @@ def unit_text(hd: str) -> str:
     amneziawg-go, без маскировки они совместимы с WireGuard (С4)."""
     conf = f"{hd}/{config.WG_IFACE}.conf"
     hold, hold6 = hold_paths(hd)
+    away = f"{hd}/{system.AWAY_NAME.format(iface=config.WG_IFACE)}"       # DNS клиентов без панели (этап 2.4, часть 2д)
     T = config.NFT_TABLE
     return f"""[Unit]
 Description=WireGuard server {config.WG_IFACE} (AWG Router)
@@ -511,6 +512,7 @@ RemainAfterExit=yes
 Environment=PATH={UNIT_PATH}
 ExecStartPre=/bin/sh -c 'command -v nft >/dev/null 2>&1 || {{ echo "AWG Router: no nft on the host - the WireGuard server is not started" >&2; exit 1; }}; nft list table ip {T} >/dev/null 2>&1 && exit 0; [ -f "$$0" ] && nft -f "$$0" && exit 0; echo "AWG Router: no rules of the panel - the WireGuard server waits for the panel" >&2; exit 1' {_unit_arg(hold)}
 ExecStartPre=-/bin/sh -c '[ -f "$$0" ] && command -v nft >/dev/null 2>&1 && nft -f "$$0"; exit 0' {_unit_arg(hold6)}
+ExecStartPre=-/bin/sh -c '[ -f "$$0" ] && command -v nft >/dev/null 2>&1 && ! nft list table ip {T} >/dev/null 2>&1 && nft -f "$$0"; exit 0' {_unit_arg(away)}
 ExecStart=/bin/sh -c 'modprobe -q wireguard 2>/dev/null; if ip link add awgr-wgprobe type wireguard 2>/dev/null; then ip link del awgr-wgprobe; exec {system.WG_BIN_DIR}/wg-quick up "$$0"; fi; echo "AWG Router: no WireGuard in this kernel - the WireGuard server runs on AmneziaWG without masking"; exec {HOST_BIN}/awg-quick up "$$0"' {_unit_arg(conf)}
 ExecStop=-/bin/sh -c '{system.WG_BIN_DIR}/wg-quick down "$$0" 2>/dev/null || {HOST_BIN}/awg-quick down "$$0"' {_unit_arg(conf)}
 
@@ -628,7 +630,8 @@ def remove_host() -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     if hd:
-        for p in hold_paths(hd):
+        # и файл «DNS без панели» (этап 2.4, часть 2д): служба больше не запустится, а прежняя версия его не знает
+        for p in (*hold_paths(hd), f"{hd}/{system.AWAY_NAME.format(iface=config.WG_IFACE)}"):
             try:
                 os.unlink(config.HOST_ROOT + p)
             except FileNotFoundError:
