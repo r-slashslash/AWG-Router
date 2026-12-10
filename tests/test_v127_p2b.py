@@ -578,7 +578,7 @@ class ConfigTest(unittest.TestCase):
         st = {"settings": {"client_dns": ["77.88.8.8"], "panel_dns": False, "wg": dict(DNS_WG)}, "chost": {}}
         self.assertEqual(self.profile(st), ["77.88.8.8"])                   # поля блока WireGuard не действуют
         st["settings"]["panel_dns"] = True
-        self.assertEqual(self.profile(st, "10.8.2.1"), ["10.8.2.1", "77.88.8.8"])
+        self.assertEqual(self.profile(st, "10.8.2.1"), ["10.8.2.1", "10.8.2.1"])   # только он (этап 2.4, часть 2г)
         self.assertEqual(self.profile(st)[0], "10.8.2.1")                  # программа ещё не запущена — из конфига
 
 

@@ -972,6 +972,7 @@ except OSError as e: print("FAIL", e)
 """
 # «интернет» для DNS: на SITE_IP — сам по себе (так ответит не перехваченный запрос), D_AWG и D_WG — серверы DNS протоколов
 D_AWG, D_WG = "172.31.250.53", "172.31.250.54"
+CANARY = "use-application-dns.net"      # сигнал Firefox (этап 2.4, часть 2г): у «интернета» стенда у имени есть адрес
 A_SELF, A_AWG, A_WG = "203.0.113.10", "203.0.113.11", "203.0.113.12"
 
 
@@ -1004,7 +1005,8 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
         if ip != SITE_IP:
             sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", f"{ip}/24", "dev", "awgrsite1", check=False)
         servers.append(subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
-                                         os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", ip, f"plain.test={ans}"]))
+                                         os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", ip, f"plain.test={ans}",
+                                         f"{CANARY}={ans}"]))
     wgf = os.path.join(config.WG_HOST_DIR, routernet.GUARD_NAME.format(iface=config.WG_IFACE))
     try:
         time.sleep(1)
@@ -1012,6 +1014,9 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
         wreset()
         got = ask(CLI_NS)
         results.append(("2.4, 2б: без «DNS на сервере» клиент спрашивает сам сервер DNS (тест видит дорогу)",
+                        got == f"DNS 0 {A_SELF}", got))
+        got = ask(CLI_NS, name=CANARY)
+        results.append((f"2.4, 2г: без «DNS на сервере» {CANARY} отвечает «интернет» адресом (тест видит дорогу)",
                         got == f"DNS 0 {A_SELF}", got))
         eng.srv.update_server({"panel_dns": True, "panel_dns_enc": "plain", "client_dns": D_AWG})
         eng.srv.update_wg({"panel_dns": False, "client_dns": SITE_IP})      # блок WireGuard DNS не пишет
@@ -1028,6 +1033,10 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
         got_a, got_w = wait_ask(CLI_NS, f"DNS 0 {A_AWG}"), wait_ask(WCLI_NS, f"DNS 0 {A_AWG}")
         results.append(("2.4, 2б: клиентам обоих протоколов отвечает она — общими серверами (поля блока WireGuard не "
                         "действуют)", got_a == f"DNS 0 {A_AWG}" and got_w == f"DNS 0 {A_AWG}", (got_a, got_w)))
+        # Firefox (этап 2.4, часть 2г): «нет такого имени» — сама программа (серверы «в интернете» дали бы адрес)
+        got_a, got_w = ask(CLI_NS, name=CANARY), ask(WCLI_NS, name=CANARY)
+        results.append((f"2.4, 2г: {CANARY} клиентам обоих протоколов — «нет такого имени» от DNS на сервере (сигнал "
+                        "Firefox)", got_a == "DNS 3 -" and got_w == "DNS 3 -", (got_a, got_w)))
         wv, sv = eng.srv.wg_view(), eng.srv.server_view()
         results.append(("2.4, 2б: DNS в конфигах — адрес сервера протокола в VPN (не адрес маршрутизатора)",
                         sv["panel_dns_addr"] != lay["router"] and wv["panel_dns_addr"] != lay["router"]

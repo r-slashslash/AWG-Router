@@ -67,9 +67,9 @@ class WgViewTest(unittest.TestCase):
     def test_dns_in_configs_is_what_configs_get(self):
         for pdns in (False, True):
             v, conf_dns, _ = self._view(pdns=pdns)
-            self.assertEqual(v["dns_configs"], conf_dns, pdns)
+            self.assertEqual(v["dns_configs"], users.dns_shown(conf_dns), pdns)
         self.assertEqual(self._view(pdns=False)[0]["dns_configs"], ["9.9.9.9", "1.1.1.1"])
-        self.assertEqual(self._view(pdns=True)[0]["dns_configs"][0], "10.8.2.1")      # его адрес, не AmneziaWG
+        self.assertEqual(self._view(pdns=True)[0]["dns_configs"], ["10.8.2.1"])        # его адрес, не AmneziaWG, и только он
 
     def test_demo_has_no_server(self):
         e = mock.Mock()
@@ -102,8 +102,10 @@ class ServerViewDnsTest(unittest.TestCase):
         srv.update_server({"panel_dns": True})
         v = srv.server_view()
         sc, _ = srv.load(users.server_of(panel.engine.target))
-        self.assertEqual(v["dns_configs"], users.profile_dns(panel.store.snapshot()["settings"], sc, srv._dns_live()))
-        self.assertEqual(v["dns_configs"][1:], ["9.9.9.9"])              # первым — DNS на сервере
+        self.assertEqual(v["dns_configs"], users.dns_shown(
+            users.profile_dns(panel.store.snapshot()["settings"], sc, srv._dns_live())))
+        self.assertEqual(len(v["dns_configs"]), 1)                       # только DNS на сервере (этап 2.4, часть 2г)
+        self.assertNotIn("9.9.9.9", v["dns_configs"])
 
 
 class KeepaliveOneNumberTest(unittest.TestCase):
@@ -227,7 +229,7 @@ def srv_view(**over):
          "extra_hosts": [], "out_hosts": ["198.51.100.7"], "out_main": "", "addrs": {"v4": "203.0.113.5", "v6": []},
          "client_dns": ["1.1.1.1"], "panel_dns": True, "docker_visible": False, "client_to_client": True,
          "shaping": {"down": 900}, "protos": ["awg", "wg"], "panel_dns_addr": "10.8.1.1",
-         "dns_configs": ["10.8.1.1", "1.1.1.1"], "panel_dns_state": None, "panel_dns_enc": "doh",
+         "dns_configs": ["10.8.1.1"], "panel_dns_state": None, "panel_dns_enc": "doh",
          "client_mtu": 1376, "client_keepalive": "", "keepalive_auto": "25-35", "awg_on": True, "running": True,
          "hand": False, "pending": False, "all_off": False,
          "panel_dns_addrs": ["10.8.1.1", "10.8.2.1"],
@@ -236,7 +238,7 @@ def srv_view(**over):
                 "client_host": "203.0.113.5", "extra_hosts": ["vpn.example.com"], "out_hosts": ["198.51.100.8"],
                 "out_main": "", "docker_visible": True, "client_to_client": False, "client_mtu": 1420,
                 "client_keepalive": "", "keepalive_auto": "25", "shaping": {"down": 300, "up": 100},
-                "panel_dns_addr": "10.8.2.1", "dns_configs": ["10.8.2.1", "1.1.1.1"]}}
+                "panel_dns_addr": "10.8.2.1", "dns_configs": ["10.8.2.1"]}}
     for k, x in over.items():
         if k == "wg":
             v["wg"] = {**v["wg"], **x}
@@ -303,7 +305,7 @@ class PageTest(unittest.TestCase):
         self.assertIn("srv.ka_hint_wg", wg)
         self.assertNotIn("srv.ka_hint_wg", awg)
         self.assertIn("srv.dns_configs", wg)
-        self.assertIn("10.8.2.1, 1.1.1.1</bdi>", wg)                    # «DNS в конфигах» — его адрес, своё у протокола
+        self.assertIn(">10.8.2.1</bdi>", wg)                    # «DNS в конфигах» — его адрес, своё у протокола (и только он)
 
     def test_no_server_yet(self):
         # сервера протокола ещё нет (демо, первый проход): порт и подсеть закрыты, строка почему

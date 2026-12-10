@@ -29,7 +29,8 @@ class FieldWarnStyleTest(unittest.TestCase):
         self.assertIn("font-weight: 600", rule.group(1))             # подсказка у поля — 500 («.field > span»)
         js = "".join(read("app", "static", "js", f) for f in ("server.js", "addrs.js", "clients.js"))
         self.assertNotIn("hint warn-text", js)
-        self.assertIn('`<span class="field-warn" id="${id}" hidden>${esc(t("srv.need_configs"))}</span>`',
+        self.assertIn('function needConfigs(id, key = "srv.need_configs") {\n'
+                      '  return `<span class="field-warn" id="${id}" hidden>${esc(t(key))}</span>`;',
                       read("app", "static", "js", "server.js"))
         # и такие же строки у полей: «Система» → «С какого адреса выходит сам сервер» — адрес не работает
         for wid in ("c-host-warn", "c-cps-warn", "ra-note", "sy-own-fell"):

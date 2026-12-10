@@ -63,6 +63,8 @@ WC_NS, WC2_NS, AC_NS = "awgrhw", "awgrhv", "awgrha"
 HOST_SITE, SITE6, HOST6 = "198.51.100.1", "fd00:5::80", "fd00:5::1"
 S_DIRECT, S_BLOCK, S_EXIT, S_DNS = "198.51.100.80", "198.51.100.81", "198.51.100.82", "198.51.100.53"
 S_DNS2 = "198.51.100.54"        # второй DNS «в интернете»: plain.test у него — S_EXIT (свои серверы DNS протокола, этап 2.3, 2б)
+# сигнал Firefox (этап 2.4, часть 2г): у «интернета» стенда имя есть (адрес) — «нет такого имени» даёт только DNS на сервере
+CANARY = "use-application-dns.net"
 HOST_EXIT, EXIT_IP, EXIT_PORT = "203.0.113.1", "203.0.113.2", 51900
 EXIT_OUT, SITE_X = "100.64.9.1", "100.64.9.2"       # выход ↔ сайт: сайт видит выход с EXIT_OUT
 WC_HOST, WC_IP = "192.0.2.1", "192.0.2.2"           # адрес сервера в конфигах клиентов — WC_HOST
@@ -324,10 +326,10 @@ def site_up() -> list:
                                ",".join((S_DIRECT, S_BLOCK, S_EXIT)), SITE6]),
              subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
                                os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", S_DNS,
-                               f"dom.test={S_DIRECT}", f"plain.test={S_DIRECT}"]),
+                               f"dom.test={S_DIRECT}", f"plain.test={S_DIRECT}", f"{CANARY}={S_DIRECT}"]),
              subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
                                os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", S_DNS2,
-                               f"dom.test={S_DIRECT}", f"plain.test={S_EXIT}"])]
+                               f"dom.test={S_DIRECT}", f"plain.test={S_EXIT}", f"{CANARY}={S_DIRECT}"])]
     time.sleep(1)
     return procs
 
@@ -1166,6 +1168,10 @@ def own_dns_host(eng, passes, wpk, apk):
     adns = conf_dns(eng.srv.client_config(apk)["conf"])
     check("конфиги: DNS клиента WireGuard — адрес awgw0, клиента AmneziaWG — адрес awg0",
           wdns == waddr and adns == aaddr and waddr != aaddr, (wdns, waddr, adns, aaddr))
+    # этап 2.4, часть 2г (Chrome): в строке DNS — только адрес DNS на сервере (дважды), ни одного сервера из настроек
+    lines = [re.search(r"^DNS\s*=\s*(.*)$", eng.srv.client_config(pk)["conf"], re.M).group(1) for pk in (wpk, apk)]
+    check("…в строке DNS только адрес DNS на сервере — дважды, без серверов из настроек",
+          lines == [f"{waddr}, {waddr}", f"{aaddr}, {aaddr}"], lines)
     u53, t53, sni = listening(53, "udp"), listening(53, "tcp"), listening(config.SNI_PROXY_PORT, "tcp")
     progs = {n: d.proc.pid for n, d in eng.dns_procs.items()}
     pid = progs.get(dns_mod.NAME)
@@ -1257,6 +1263,9 @@ def dns_by_proto_host(eng, passes, wpk, apk):
     check("…сервер DNS из конфига отвечает клиенту напрямую", plain(S_EXIT)(got), got)
     tab = table()
     check("…в правилах перехвата нет", "dnat to" not in tab.split("chain c_dns")[-1].split("chain ")[0], tab[-900:])
+    got = probe(AC_NS, "dns", S_DNS2, CANARY)
+    check("…use-application-dns.net — адрес от сервера «в интернете» (тест видит дорогу без перехвата)",
+          plain(S_DIRECT)(got), got)
     # как было: включён, серверы — S_DNS
     eng.srv.update_server({"panel_dns": True, "client_dns": S_DNS})
     passes(3)
@@ -1268,6 +1277,11 @@ def dns_by_proto_host(eng, passes, wpk, apk):
     for who, ns in (("WireGuard", WC_NS), ("AmneziaWG", AC_NS)):
         got = probe(ns, "tcp", S_DIRECT, "853")
         check(f"…клиенту {who} DoT (853) закрыт", failed(got), got)
+        # Firefox (этап 2.4, часть 2г): use-application-dns.net — «нет такого имени» от DNS на сервере, к какому бы серверу
+        # клиент ни обратился (у «интернета» стенда у имени есть адрес)
+        got = probe(ns, "dns", S_DNS2, CANARY)
+        check(f"…клиенту {who} на {CANARY} — «нет такого имени» (сигнал Firefox: свой DoH не включать)",
+              got.startswith("DNS rcode=3"), got)
     tab = table()
     check("…перехват — с каждого интерфейса к адресу его сервера, 853 — обоим",
           'iifname "awg0" ip daddr' in tab and f'iifname "{config.WG_IFACE}" ip daddr' in tab

@@ -7,7 +7,8 @@
 они) — тем же путём, что и трафик этого клиента: сокет получает метку (fwmark) его основного
 выхода, поэтому запрос уходит через туннель выхода, а ответ получен в стране выхода. Клиент,
 который ходит напрямую, получает ответ, полученный напрямую с этого сервера; клиент с блоком —
-отказ (REFUSED). На запрос адреса IPv6 (AAAA) — ответ «записей нет»: в туннеле только IPv4.
+отказ (REFUSED). На запрос адреса IPv6 (AAAA) — ответ «записей нет»: в туннеле только IPv4. На имя
+use-application-dns.net — «нет такого имени» (NXDOMAIN) самим, никого не спрашивая: сигнал Firefox не включать свой DoH.
 
 Ответы кэшируются отдельно для каждого пути (ответы CDN зависят от страны) на срок их TTL,
 отдаются с уменьшенным TTL.
@@ -154,6 +155,10 @@ KNOWN_NAMES = {"1.1.1.1": "cloudflare-dns.com", "1.0.0.1": "cloudflare-dns.com",
 
 T_OPT, T_SOA, T_A, T_AAAA, T_NS = 41, 6, 1, 28, 2
 T_SVCB, T_HTTPS = 64, 65   # записи SVCB и HTTPS: в HTTPS браузер берёт ключи ECH
+# Сигнал сети для Firefox (этап 2.4, часть 2г; дополнение владельца 2026-12-10 17:51): на это имя DNS сети отвечает «нет
+# такого имени» — и Firefox, у которого DoH включён по умолчанию, его не включает (support.mozilla.org, «Canary domain -
+# use-application-dns.net»): его имена идут сюда, по путям и правилам панели. Включённый человеком DoH так не выключить
+CANARY = "use-application-dns.net."
 RC_SERVFAIL, RC_NXDOMAIN, RC_REFUSED = 2, 3, 5
 
 # Запрос идёт в проверке пути (П31): на своём новом соединении, мимо очереди пула (соединения пула могут быть заняты
@@ -755,6 +760,12 @@ class Proxy:
 
     async def resolve(self, query: bytes, q: dict, ip: str) -> bytes:
         self.stats["queries"] += 1
+        if q["name"] == CANARY:
+            # первой строкой: ответ — свой, любому типу и классу запроса, до правил по доменам, своего DNS правил, пути
+            # клиента и блока — ни один сервер выше это имя не спрашивает (там оно есть), и клиент в блоке, временном тоже,
+            # получает тот же сигнал, а не отказ
+            self.stats["canary"] = self.stats.get("canary", 0) + 1
+            return error_reply(query, q, RC_NXDOMAIN)
         dom = self.domain_route(ip, q["name"]) if self.dom else None
         route = dom[0] if dom and dom[0] is not None else self.route(ip)
         servers = dom[1] if dom else ()

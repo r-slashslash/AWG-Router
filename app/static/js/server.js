@@ -178,7 +178,7 @@ function dnsSection() {
         <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
         <div class="field">
           <label class="check"><input type="checkbox" data-field="panel_dns" id="s-pdns" ${SRV.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
-          ${needConfigs("w-pdns")}
+          ${needConfigs("w-pdns")}${needConfigs("w-pdns-on", "srv.pdns_on_configs")}
           <span class="hint">${esc(t("srv.panel_dns_hint", { addr: addrs.join(", ") || "—" }))}</span>
           ${panelDnsStatus()}
         </div>
@@ -469,8 +469,8 @@ function clientHostHint(val) {
 }
 /** Оранжевая строка у поля, когда его изменение требует новых конфигов (владелец 2026-11-27); видна, пока
     изменение не сохранено. Ставится сразу за полем или галочкой, до подсказки (1.27.0, Р21) */
-function needConfigs(id) {
-  return `<span class="field-warn" id="${id}" hidden>${esc(t("srv.need_configs"))}</span>`;
+function needConfigs(id, key = "srv.need_configs") {
+  return `<span class="field-warn" id="${id}" hidden>${esc(t(key))}</span>`;
 }
 let srvAddrAsk = null;   // что сервер сказал о переносе адресов (confirm: false): строки в полосе, «Сохранить» ещё раз — да
 let srvEdits = 0;        // правки полей «Сервера»: ответ сервера на вопрос, пока поля правили, не принимается (А7)
@@ -512,13 +512,16 @@ function srvFieldWarns() {
   const list = (v) => (v || "").split(/[\s,]+/).filter(Boolean);
   const pdns = $("#s-pdns").checked, d0 = list(orig("#s-dns")), d1 = list($("#s-dns").value);
   // новые конфиги нужны, только когда «DNS на сервере» выключен или выключается: включённый перехватывает обычный DNS
-  // и прежних конфигов (П5), поэтому ни его включение, ни смена серверов DNS при нём их не требуют (Л10.03)
+  // и прежних конфигов (П5), поэтому ни его включение, ни смена серверов DNS при нём их не требуют (Л10.03). Но с ним в
+  // конфиге только адрес сервера (этап 2.4, часть 2г): в прежнем конфиге второй адрес — известный Chrome сервер, и Chrome
+  // идёт к нему своим DoH мимо DNS на сервере, — при включении своя строка: для Chrome нужны новые
   const dnsMoved = !pdns && d0.join() !== d1.join();
   show("w-port", c.portMoved);
   show("w-addr", c.subnet);
   show("w-in", orig("#s-in") !== null && $("#s-in").value !== orig("#s-in"));
   show("w-dns", orig("#s-dns") !== null && dnsMoved);
   show("w-pdns", !!SRV.panel_dns && !pdns);
+  show("w-pdns-on", !SRV.panel_dns && pdns);
   show("w-mtu", orig("#s-mtu") !== null && $("#s-mtu").value.trim() !== orig("#s-mtu").trim());
   show("w-ka", orig("#s-ka") !== null && $("#s-ka").value.trim() !== orig("#s-ka").trim());
   show("w-params", c.serverSide);

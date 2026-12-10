@@ -53,13 +53,23 @@ def panel_dns_addr(sc: ServerConf) -> str | None:
 
 
 def profile_dns(s: dict, sc: ServerConf, live: str | None = None) -> list[str]:
-    """DNS в конфиге клиента. С DNS панели — сначала адрес сервера в туннеле, вторым — первый сервер из настроек:
-    система клиента спрашивает его, когда первый не ответил, а с 1.25.0 (П5) и его запрос сервер перенаправляет на DNS
-    на сервере — мимо выхода имена не уходят. Второй остаётся для «Вернуть всё напрямую» при остановке панели.
-    live — адрес, на котором DNS панели уже слушает (с интерфейса); пока его нет — из Address сервера."""
+    """DNS в конфиге клиента. С DNS панели — **только** адрес сервера в туннеле (этап 2.4, часть 2г; вариант А владельца
+    2026-12-10 17:51): Chrome в режиме «автоматически» (по умолчанию) сам переходит на DoH, если среди DNS устройства есть
+    адрес из его списка известных серверов (1.1.1.1, 8.8.8.8, 9.9.9.9…), и тогда серверы и путь DNS из панели в нём не
+    действовали — так делал второй адрес конфига (первый сервер из настроек; стенд части 2в, Chrome 158). Адрес — дважды:
+    приложение AmneziaVPN (5.1.1.10) берёт DNS из конфига, только если в строке DNS два адреса IPv4 (файл и QR), и пустой
+    второй (ссылка vpn://) заполняет своим 1.0.0.1 — то есть снова адресом Cloudflare; приложения AmneziaWG и WireGuard и
+    wg-quick повтор просто не замечают. Цена (принята владельцем): второго адреса на случай «панели нет» больше нет.
+    Выключен — серверы из настроек, как было. live — адрес, на котором DNS панели уже слушает (с интерфейса); пока его нет —
+    из Address сервера."""
     dns = client_dns(s)
     addr = (live or panel_dns_addr(sc)) if s.get("panel_dns") else None
-    return [addr] + [d for d in dns if d != addr][:1] if addr else dns
+    return [addr, addr] if addr else dns
+
+
+def dns_shown(dns: list[str] | None) -> list[str] | None:
+    """«DNS в конфигах» на «Сервере»: адреса без повтора (адрес DNS на сервере в конфиге стоит дважды — profile_dns)."""
+    return list(dict.fromkeys(dns)) if dns is not None else None
 
 
 DEFAULT_MTU = 1376
@@ -678,7 +688,7 @@ class ServerManager:
             "protos": list(protos.PROTOS),
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
             # строка «DNS в конфигах» (Р2; этап 2.3, часть 4): то, что выдаётся в конфигах его клиентов, — той же функцией
-            "dns_configs": profile_dns(s, sc, self._dns_live()),
+            "dns_configs": dns_shown(profile_dns(s, sc, self._dns_live())),
             # DNS на сервере — одна программа на все протоколы (этап 2.4, часть 2б): общий блок над выбором протокола (Р30)
             "panel_dns_state": self._dns_view(),
             # адреса DNS на сервере в конфигах клиентов каждого включённого протокола (подсказка общего блока)
@@ -729,7 +739,7 @@ class ServerManager:
                     # адрес DNS на сервере в конфигах его клиентов (этап 2.3, часть 1в; строка «DNS в конфигах» — часть 4)
                     "panel_dns_addr": self._dns_live("wg") or (panel_dns_addr(sc) if sc else None),
                     # строка «DNS в конфигах»: что выдаётся в конфигах его клиентов — той же функцией, что сами конфиги
-                    "dns_configs": profile_dns(st["settings"], sc, self._dns_live("wg")) if sc else None})
+                    "dns_configs": dns_shown(profile_dns(st["settings"], sc, self._dns_live("wg")) if sc else None)})
         return out
 
     def _wg_conf_inputs(self, st: dict) -> tuple:
