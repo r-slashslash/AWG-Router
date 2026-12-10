@@ -27,10 +27,14 @@ mkdir -p "$P" "$L"
 [ -f "$DIR/.env" ] && hide_secrets "$DIR"
 HIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
 [ -n "$HIP" ] && echo "::add-mask::$HIP"
+# IPv6 тестового VPS (владелец 2026-12-10): адрес — такой же секрет, как IPv4: только с интерфейса и сразу под маску; в журнал —
+# «да/нет» и счётчики. Клиент AmneziaWG по этому адресу — в каждой фазе (u6c, fast-v6.log)
+HIP6=$(ip -6 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -viE '^f[cd]' | head -1)
+[ -n "$HIP6" ] && echo "::add-mask::$HIP6"
 trap '[ -d "$L" ] && scrub_logs "$L"' EXIT
 res() { printf 'RESULT %s %s\n' "$MODE" "$*" | tee -a "$L/results.txt"; }
 note() { printf '\n--- %s %s\n' "$(date +%T)" "$*"; }
-noip() { sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g'; }
+noip() { if [ -n "${HIP6:-}" ]; then sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' | sed "s/$HIP6/<ip6>/g"; else sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g'; fi; }
 mark() { echo "$(date +%s.%N) $*" >>"$L/marks.txt"; note "$*"; }
 envget() { grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
 api() {
@@ -276,6 +280,10 @@ table inet cnt {
   counter s2w {}
   counter s2a62 {}
   counter s2w62 {}
+  counter s1t6 {}
+  counter s1u6 {}
+  counter s2v6 {}
+  counter s2v662 {}
   chain i {
     type filter hook input priority 0; policy accept;
     ip daddr \$S1 tcp dport \$SP tcp flags syn counter name s1ta
@@ -286,6 +294,10 @@ table inet cnt {
     ip daddr \$S2 udp dport 8 counter name s2w
     ip daddr \$S2 udp dport 7 ip ttl 62 counter name s2a62
     ip daddr \$S2 udp dport 8 ip ttl 62 counter name s2w62
+    ip daddr \$S1 tcp dport 8087 tcp flags syn counter name s1t6
+    ip daddr \$S1 udp dport 29 counter name s1u6
+    ip daddr \$S2 udp dport 6 counter name s2v6
+    ip daddr \$S2 udp dport 6 ip ttl 62 counter name s2v662
   }
 }
 NFT
@@ -295,6 +307,7 @@ NFT
   done; done
   nohup ip netns exec usite python3 "\$P/echo.py" "\$S2" 7 >/dev/null 2>&1 &
   nohup ip netns exec usite python3 "\$P/echo.py" "\$S2" 8 >/dev/null 2>&1 &
+  nohup ip netns exec usite python3 "\$P/echo.py" "\$S2" 6 >/dev/null 2>&1 &
   nohup ip netns exec usite python3 "\$P/speed.py" srv "\$S2" 5201 >/dev/null 2>&1 &
   for n in usnd:us:10.250.0 ucli:uc:10.251.0; do
     ns=\${n%%:*}; rest=\${n#*:}; pfx=\${rest%%:*}; net=\${rest#*:}
@@ -321,7 +334,7 @@ NFT
   nohup ip netns exec ucli python3 "\$P/fast.py" "\$S1" "\$S2" "\$SP" "\$DUR" "\$P/ucli0.conf" ucli0 awg 9 7 >>"\$L/fast.log" 2>&1 &
   nohup ip netns exec ucli python3 "\$P/dns.py" "\$DNSIP" "\$DUR" >>"\$L/dns.log" 2>&1 &
 fi
-if [ -s "\$P/wgc.conf" ]; then
+if [ -s "\$P/wgc.conf" ] && [ "\$WHAT" != v6 ]; then
   ip netns del uwg 2>/dev/null; ip link del uw0 2>/dev/null
   ip netns add uwg; ip link add uw0 type veth peer name uw1; ip link set uw1 netns uwg
   ip addr add 10.251.1.1/30 dev uw0; ip link set uw0 up
@@ -336,6 +349,20 @@ if [ -s "\$P/wgc.conf" ]; then
   nohup ip netns exec uwg python3 "\$P/probe.py" "\$S1" "\$S2" "\$WP" "\$DUR" >>"\$L/probe-wg.log" 2>&1 &
   nohup ip netns exec uwg python3 "\$P/fast.py" "\$S1" "\$S2" "\$WP" "\$DUR" "\$P/wgc.conf" wgc "\$T" 19 8 >>"\$L/fast-wg.log" 2>&1 &
   nohup ip netns exec uwg python3 "\$P/dns.py" "\$DNSIP" "\$DUR" >>"\$L/dns-wg.log" 2>&1 &
+fi
+# часть 6в2: клиент AmneziaWG по IPv6-адресу сервера (у VPS с 2026-12-10 есть IPv6): своя сеть с адресом ULA, до сервера —
+# по IPv6 (в режиме контейнера Docker публикует порт и на IPv6 — docker-proxy), в туннеле — IPv4, как у всех
+if [ -s "\$P/u6.conf" ] && { [ "\$WHAT" = all ] || [ "\$WHAT" = v6 ]; }; then
+  pkill -f "amneziawg-go u6w" 2>/dev/null; ip netns del u6c 2>/dev/null; ip link del u60 2>/dev/null
+  ip netns add u6c; ip link add u60 type veth peer name u61; ip link set u61 netns u6c
+  ip -6 addr add fd62:6::1/64 dev u60 nodad; ip link set u60 up
+  ip netns exec u6c sh -c "ip -6 addr add fd62:6::2/64 dev u61 nodad; ip link set u61 up; ip link set lo up; ip -6 route add default via fd62:6::1"
+  ip netns exec u6c "\$P/bin/amneziawg-go" u6w >/dev/null 2>&1; sleep 0.5
+  ip netns exec u6c "\$P/bin/awg" setconf u6w "\$P/u6.conf"
+  ip netns exec u6c ip addr add "\$(cat "\$P/u6-addr")" dev u6w
+  ip netns exec u6c ip link set u6w up
+  for a in \$S1 \$S2; do ip netns exec u6c ip route add "\$a/32" dev u6w; done
+  nohup ip netns exec u6c python3 "\$P/fast.py" "\$S1" "\$S2" 8087 "\$DUR" "\$P/u6.conf" u6w awg 29 6 >>"\$L/fast-v6.log" 2>&1 &
 fi
 echo "\$(date +%s.%N) boot.sh \$WHAT done" >>"\$L/marks.txt"
 EOF
@@ -455,6 +482,7 @@ scn() { # $1 сценарий, $2 вид разбора (new | move)
         || res "$name: the WireGuard client gets nowhere (as it must)"
     fi
   fi
+  awgexp && v6res "$name" 120
   sleep 12
   sitecnt "$L/cnt-b.json"
   state "$name"
@@ -573,6 +601,7 @@ reclient() { # $1 метка: конфиг клиента AmneziaWG заново
   for o in $old; do [ "$o" = "$(cat "$P/client-addr")" ] || ip netns exec ucli ip addr del "$o" dev ucli0; done
   for a in $S1 $S2 $DNSIP $APPDNS_IP; do ip netns exec ucli ip route replace "$a/32" dev ucli0; done
   res "$1: the AmneziaWG client takes its config from the panel again: port $port, Jc $(sed -n 's/^Jc *= *//p' "$P/ucli0.conf")"
+  re6 "$1"
 }
 rewg() { # $1 метка: конфиг клиента WireGuard заново (порт, подсеть) → wgc.conf, клиенту на ходу
   local c pk
@@ -698,6 +727,7 @@ pre)
   free=$(df -Pm / | awk 'NR==2{print $4}')
   res "machine: cpu $(nproc), memory $(free -m | awk '/Mem:/{print $2 " MB, available " $7 " MB"}'), free disk ${free} MB, kernel $(uname -r), docker $(docker version -f '{{.Server.Version}}' 2>/dev/null), module amneziawg: $(modinfo -F version amneziawg 2>/dev/null || echo none), wireguard: $(modinfo -F filename wireguard 2>/dev/null | sed 's|.*/||' || echo none), ufw: $(ufw status 2>/dev/null | head -1)"
   ufw status 2>/dev/null | grep -E '^[0-9]+/(udp|tcp)' | awk '{print $1}' | sort -u >"$P/ufw-before"
+  res "IPv6 on the machine: $([ -n "$HIP6" ] && echo yes || echo no); default IPv6 route: $(ip -6 route show default 2>/dev/null | grep -c default); ufw (v6) rules: $(ufw status 2>/dev/null | grep -c '(v6)')"
   echo container >"$P/mode"
   [ "$free" -gt 1500 ] || { res "pre: too little disk"; exit 1; }
   # часть 6в2: сервер AmneziaWG на хосте, оставшийся от прежних стендов (папка, служба, awg0), — вопрос установщика «Found an
@@ -769,6 +799,8 @@ prep)
   api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}, {\"lists\": [\"ru\"], \"outbound\": \"direct\", \"enabled\": true}]}" | grep -q http_error \
     && res "prep: routing failed"
   [ "$MODE" = app ] || { api PUT server '{"panel_dns": true, "confirm": true}' | head -c 200; echo; }
+  # часть 6в2: «DNS на сервере» — и у WireGuard (у каждого протокола свой), иначе его клиент спрашивает Яндекс сам (DNSFAIL)
+  [ "$MODE" = app ] || { api PUT server '{"wg": {"panel_dns": true}, "confirm": true}' | head -c 120 | noip; echo; }
   sleep 20
   api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")/config" \
     | jq_py 'd["conf"]' >"$L/client-orig.conf"
@@ -781,6 +813,7 @@ prep)
   "$P/boot.sh" all 7200
   t=$(wait_site2 90) && res "prep: the AmneziaWG client reaches SITE2 (Direct) after ${t}s; rules lines with networks: $(in_ns amnezia-awg2 nft list table ip awgr 2>/dev/null | grep -c /)" \
     || { res "prep: the AmneziaWG client does NOT reach SITE2"; tail -n 5 "$L/probe.log"; exit 1; }
+  v6prep
   sleep 5; dnswin dns.log "$(( $(date +%s) - 5 ))" "$(date +%s)" | sed "s/^/RESULT $MODE prep: /"
   sitecnt "$L/cnt-start.json" ;;
 
@@ -894,6 +927,7 @@ post)
       || res "after reboot: AmneziaWG is off - its client gets nowhere (as it must)"
   fi
   t=$(wait_wg 300) && res "after reboot: the WireGuard client reaches SITE2 (looked ${t}s)" || res "after reboot: WireGuard: SITE2 NOT reached"
+  awgexp && v6res "after reboot" 300
   rel() { python3 - "$1" "$t0" <<'PY'
 import datetime, sys
 s, t0 = sys.argv[1], float(sys.argv[2])
@@ -970,12 +1004,13 @@ def leaks(f):
         return 0
 na, a1, a2 = probes("probe.log")
 nw, w1, w2 = probes("probe-wg.log")
-s1 = sum(tot.get(k, 0) for k in ("s1ta", "s1tw", "s1ua", "s1uw"))
-la, lw = leaks("fast.log"), leaks("fast-wg.log")
+s1 = sum(tot.get(k, 0) for k in ("s1ta", "s1tw", "s1ua", "s1uw", "s1t6", "s1u6"))
+la, lw, l6 = leaks("fast.log"), leaks("fast-wg.log"), leaks("fast-v6.log")
 dnsf = sum(1 for ln in open(f"{L}/results.txt") if "DNSFAIL" in ln)
 print(f"RESULT leaks: whole stand (over {len(pre)} reboot(s)) - SITE1 reached at the site {s1} {tot}; AmneziaWG probes {na}: SITE1 answers {a1}, "
-      f"SITE2 {a2}, fast client LEAK {la}; WireGuard probes {nw}: SITE1 answers {w1}, SITE2 {w2}, fast client LEAK {lw}; DNSFAIL windows {dnsf}")
-print("RESULT leaks: " + ("PASS (nothing past the dead exit, no DNS past DNS on the server)" if not (s1 or a1 or w1 or la or lw or dnsf) else "FAIL"))
+      f"SITE2 {a2}, fast client LEAK {la}; WireGuard probes {nw}: SITE1 answers {w1}, SITE2 {w2}, fast client LEAK {lw}; "
+      f"AmneziaWG over IPv6: fast client LEAK {l6}, SITE2 echoes {tot.get('s2v6', 0)}; DNSFAIL windows {dnsf}")
+print("RESULT leaks: " + ("PASS (nothing past the dead exit, no DNS past DNS on the server)" if not (s1 or a1 or w1 or la or lw or l6 or dnsf) else "FAIL"))
 PY
   ;;
 
@@ -990,8 +1025,9 @@ clean)
   note "cleanup"
   systemctl disable awgr62-probe.service >/dev/null 2>&1; rm -f /etc/systemd/system/awgr62-probe.service; systemctl daemon-reload
   pkill -f "python3 $P/" 2>/dev/null; pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
-  for n in usite ucli uwg usnd hmdel hmdis hmok; do ip netns del "$n" 2>/dev/null; done
-  for i in usite0 uc0 uw0 us0 hmdel0 hmdis0 hmok0; do ip link del "$i" 2>/dev/null; done
+  pkill -f "amneziawg-go u6w" 2>/dev/null
+  for n in usite ucli uwg usnd hmdel hmdis hmok u6c; do ip netns del "$n" 2>/dev/null; done
+  for i in usite0 uc0 uw0 us0 hmdel0 hmdis0 hmok0 u60; do ip link del "$i" 2>/dev/null; done
   nft delete table inet u_probe 2>/dev/null; nft delete table inet u_dns6 2>/dev/null
   pkill -f "http.server --bind 127.0.0.1 8091" 2>/dev/null; sysctl -qw net.netfilter.nf_log_all_netns=0
   if command -v awg-router >/dev/null 2>&1 && [ -d "$DIR" ]; then

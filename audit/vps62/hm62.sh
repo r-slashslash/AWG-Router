@@ -36,6 +36,9 @@ hmw_show() { # $1 метка: перемены наблюдателя с про�
 wnd() { # $1 начало, $2 метка, $3 вид new|move, $4 container|host, $5 журнал взгляда
   [ -s "$L/$5" ] || { res "$2 ($4 side): no poll log $5"; return 0; }
   local kl=1; [ "$4" = host ] && kl=0
+  # служба WireGuard режима хоста работает (после обрыва на hm8) — журнал ядра хоста пишет её пересылку до правил панели
+  # режима хоста (TTL 63, порт 19): «US1» там — не утечка; решают счётчики сайта (часть 6в2, круг 2)
+  [ "${WGHOST:-0}" = 1 ] && kl=0
   WMODE=$4 POLL_LOG=$5 KLOG=$kl window "$1" "$2 ($4 side)" "$3"
 }
 probe_log_on() { nft delete table inet u_probe 2>/dev/null; nft -f "$P/probe.nft" 2>/dev/null; }
@@ -193,6 +196,71 @@ sswres() { # $1 метка: ss на порту сервера хоста, пок
   grep -m1 '^ssw +0' "$L/ssw-$1.txt" | grep -q 'n=0' || res "tocont $1: HM-KERNEL-SOCKET-LINGERS (udp_busy would call the port taken)"
 }
 
+# --- клиент AmneziaWG по IPv6-адресу сервера (владелец 2026-12-10: у VPS есть IPv6; адрес — секрет, в журнал — «да/нет»)
+v6sock() { # $1 порт: кто держит его на [::] (docker-proxy — режим контейнера, kernel — сервер на модуле на хосте)
+  ss -Hlnup 2>/dev/null | awk -v p="]:$1" '$1 == "udp" && substr($5, length($5) - length(p) + 1) == p {print ($7 ~ /docker-proxy/ ? "docker-proxy" : ($7 == "" ? "kernel" : "other"))}' \
+    | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}'
+}
+re6() { # $1 метка: конфиг клиента по IPv6 заново из панели (порт, маскировка) → $P/u6.conf, клиенту на ходу
+  [ -s "$P/pk-awg6" ] && [ -n "$HIP6" ] || return 0
+  api GET "users/$(qk "$(cat "$P/pk-awg6")")/config" | jq_py 'd["conf"]' >"$L/u6.orig" 2>/dev/null || { res "$1: no IPv6 client config"; return 0; }
+  python3 - "$L/u6.orig" "$HIP6" "$P" "$S1/32, $S2/32" <<'PY6'
+import sys
+src, ip6, out, allowed = sys.argv[1:5]
+iface, peer, sec, addr, port = [], [], None, None, None
+for ln in open(src).read().splitlines():
+    s = ln.strip()
+    if s.startswith("["):
+        sec = s
+        continue
+    if not s or "=" not in s:
+        continue
+    k, v = [x.strip() for x in s.split("=", 1)]
+    if sec == "[Interface]":
+        if k == "Address":
+            addr = v.split(",")[0].strip()
+        if k in ("DNS", "Address", "MTU"):
+            continue
+        iface.append(f"{k} = {v}")
+    elif sec == "[Peer]":
+        if k == "Endpoint":
+            port = v.rsplit(":", 1)[-1]
+        if k not in ("AllowedIPs", "Endpoint", "PersistentKeepalive"):
+            peer.append(f"{k} = {v}")
+open(f"{out}/u6.conf", "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
+                                  + f"\nEndpoint = [{ip6}]:{port}\nAllowedIPs = {allowed}\nPersistentKeepalive = 5\n")
+open(f"{out}/u6-addr", "w").write(addr)
+PY6
+  rm -f "$L/u6.orig"; chmod 600 "$P/u6.conf"
+  ip netns exec u6c "$P/bin/awg" setconf u6w "$P/u6.conf" 2>/dev/null
+  res "$1: the AmneziaWG client over the server's IPv6 address takes its config again (port $(sed -n 's/^Endpoint *= *.*\]:\([0-9]*\)$/\1/p' "$P/u6.conf"))"
+}
+v6prep() { # клиент AmneziaWG по IPv6-адресу сервера: свой клиент в панели, конфиг с Endpoint [IPv6]:порт, своя сеть (boot.sh v6)
+  [ -n "$HIP6" ] || { res "prep: no IPv6 on the machine - no IPv6 client"; return 0; }
+  local pk
+  pk=$(api POST users '{"name":"vps-awg6"}' | jq_py 'd["public_key"]') || { res "prep: no IPv6 client"; return 0; }
+  echo "$pk" >"$P/pk-awg6"
+  re6 prep
+  "$P/boot.sh" v6 7200
+  v6res prep 60
+  res "prep: IPv6 - the AmneziaWG port on [::]: $(v6sock "$(awgport)")"
+}
+v6res() { # $1 метка, $2 с [$3 no — ждём, что не ходит]: клиент по IPv6-адресу сервера ходит до SITE2?
+  [ -s "$P/u6.conf" ] || { res "$1: no IPv6 client"; return 0; }
+  local i st
+  for i in $(seq 1 "${2:-120}"); do
+    st=$(awk '$2 == "ALIVE" || $2 == "DEAD" {s = $2} END {print s}' "$L/fast-v6.log" 2>/dev/null)
+    if [ "$st" = ALIVE ]; then
+      if [ "${3:-}" = no ]; then res "$1: the AmneziaWG client over the server's IPv6 address reaches SITE2 by itself (${i}s)"
+      else res "$1: the AmneziaWG client over the server's IPv6 address reaches SITE2 (${i}s)"; fi
+      return 0
+    fi
+    sleep 1
+  done
+  if [ "${3:-}" = no ]; then res "$1: the AmneziaWG client over the server's IPv6 address gets nowhere for ${2:-120}s - as recorded"
+  else res "$1: the AmneziaWG client over the server's IPv6 address: SITE2 NOT reached in ${2:-120}s"; fi
+}
+
 hm_edits() { # на хосте: порт, маскировка, новый клиент, удалённый и отключённый (оба были подключены)
   local r np t t0 to
   bootpoll_stop
@@ -219,6 +287,7 @@ print(json.dumps({"params": p, "confirm": True}))')
   r=$(api PUT "users/$(qk "$(cat "$P/hmdis.pk")")" '{"enabled": false}'); res "edits: disable a client: $(echo "$r" | head -c 80)"
   sleep 8; hm_clients "edits on the host"
   t=$(wait_wg 60) && res "edits: the WireGuard client unaffected (${t}s)" || res "edits: the WireGuard client: SITE2 NOT reached"
+  v6res "edits" 120; res "edits: IPv6 - the AmneziaWG port on [::]: $(v6sock "$(confport)")"
   sleep 5; sitecnt "$L/cnt-b.json"; state "edits on the host"
   wnd "$t0" "edits on the host" new host poll-h.log
 }
@@ -241,6 +310,7 @@ hm_tocont() { # $1 метка [$2 снимок обрыва]: режим хос�
   hm_cmp "tocont $lab: files (the host's before the move vs our container's)" "$P/host-$snap.conf" "$OWNCONF"
   t=$(wait_site2 180) && res "tocont $lab: the AmneziaWG client (its config unchanged) reaches SITE2 (${t}s)" || res "tocont $lab: the AmneziaWG client (its config unchanged): SITE2 NOT reached in 180s"
   t=$(wait_wg 180) && res "tocont $lab: the WireGuard client reaches SITE2 (${t}s)" || res "tocont $lab: the WireGuard client: SITE2 NOT reached in 180s"
+  v6res "tocont $lab" 180; res "tocont $lab: IPv6 - the AmneziaWG port on [::]: $(v6sock "$(srvport "$OWNCONF")")"
   hmns_up; hm_clients "tocont $lab"
   if [ "$lab" = first ]; then   # отключённый, включённый в панели, подключается — и снова выключен
     res "tocont $lab: the disabled client switched on in the panel: $(api PUT "users/$(qk "$(cat "$P/hmdis.pk")")" '{"enabled": true}' | head -c 60)"
@@ -254,12 +324,13 @@ hm_tocont() { # $1 метка [$2 снимок обрыва]: режим хос�
   res "tocont $lab: ufw rules for $(srvport "$OWNCONF")/udp: $(ufw status | grep -cE "^$(srvport "$OWNCONF")/udp") (Docker publishes the port anyway)"
   sleep 8; sitecnt "$L/cnt-b.json"
   wnd "$t0" "tocont $lab" new host poll-h.log
-  wnd "$t0" "tocont $lab" new container poll-c.log
+  if [ "$lab" = same-hm8 ]; then WGHOST=1 wnd "$t0" "tocont $lab" new container poll-c.log
+  else wnd "$t0" "tocont $lab" new container poll-c.log; fi
   pstop h; pstop c; hmw_show "tocont $lab"
 }
-engine_line() { # $1 метка: движок сервера AmneziaWG там, где он сейчас (модуль ядра — amneziawg)
-  local a
-  if [ "$(envget AWG_MODE)" = host ]; then a=$(engine_of awg0); else a=$(in_ns amnezia-awg2 ip -d link show awg0 2>/dev/null | grep -oE '^\s+(amneziawg|wireguard|tun)\b' | head -1 | tr -d ' '); fi
+engine_line() { # $1 метка: движок сервера AmneziaWG там, где он сейчас (модуль ядра — amneziawg); где — по факту, не по .env
+  local a                             # (после обрыва .env уже «container», а сервер работает на хосте — часть 6в2, круг 2)
+  if [ -d /sys/class/net/awg0 ]; then a=$(engine_of awg0); else a=$(in_ns amnezia-awg2 ip -d link show awg0 2>/dev/null | grep -oE '^\s+(amneziawg|wireguard|tun)\b' | head -1 | tr -d ' '); fi
   res "$1: the AmneziaWG server's engine [${a:-none}], the panel says [$(eng)]"
   [ "$a" = amneziawg ] || res "$1: HM-NOT-ON-THE-MODULE"
 }
@@ -270,6 +341,7 @@ hm_check() { # $1 метка: после перезагрузки (и в кон�
   hmns_up
   hm_cmp "check $1: files (the host's at the move vs our container's now)" "$P/host-$snap.conf" "$OWNCONF"
   hm_clients "check $1"
+  v6res "check $1" 60
   engine_line "check $1"; hmview "check $1"; hostleft "check $1" final; state "check $1"
 }
 
@@ -291,6 +363,7 @@ hm_back() { # $1 метка: свой контейнер → хост перен
   hm_cmp "back $lab: files (our container's before vs the host's now)" "$P/own-$lab.conf" "$HOSTCONF"
   t=$(wait_site2 180) && res "back $lab: the AmneziaWG client (its config unchanged) reaches SITE2 (${t}s)" || res "back $lab: the AmneziaWG client (its config unchanged): SITE2 NOT reached in 180s"
   t=$(wait_wg 180) && res "back $lab: the WireGuard client reaches SITE2 (${t}s)" || res "back $lab: the WireGuard client: SITE2 NOT reached in 180s"
+  v6res "back $lab" 180; res "back $lab: IPv6 - the AmneziaWG port on [::]: $(v6sock "$(srvport "$HOSTCONF")")"
   hmns_up; hm_clients "back $lab"
   engine_line "back $lab"; hmview "back $lab"; hostleft "back $lab" final; state "back $lab"
   res "back $lab: ufw rules for $(srvport "$HOSTCONF")/udp: $(ufw status | grep -cE "^$(srvport "$HOSTCONF")/udp")"
@@ -346,12 +419,13 @@ except Exception:
   t=$(wait_site2 120) && res "cut $pt, after the reboot: the AmneziaWG client reaches SITE2 by itself (${t}s more) - VPN came back without the installer" \
     || res "cut $pt, after the reboot: the AmneziaWG client gets nowhere for 120 s more - as recorded (no VPN until the installer runs again; the owner's answer A)"
   t=$(wait_wg 60) && res "cut $pt, after the reboot: the WireGuard client reaches SITE2 (${t}s)" || res "cut $pt, after the reboot: the WireGuard client gets nowhere for 60 s"
-  for f in fast.log fast-wg.log; do
+  v6res "cut $pt, after the reboot" 30 no
+  for f in fast.log fast-wg.log fast-v6.log; do
     c=$(awk -v t="$t0" '$1 >= t && $2 == "ALIVE" {print $1; exit}' "$L/$f")
     res "cut $pt, after the reboot: $f - the client first reached SITE2 $( [ -n "$c" ] && python3 -c "print(f'+{$c - $t0:.1f}s after boot.sh')" || echo never)"
   done
   cp "$L/cnt-boot.json" "$L/cnt-a.json"; sitecnt "$L/cnt-b.json"
-  wnd "$t0" "cut $pt: reboot" new container poll.log
+  WGHOST=1 wnd "$t0" "cut $pt: reboot" new container poll.log
   wnd "$t0" "cut $pt: reboot" new host poll-boothost.log
 }
 

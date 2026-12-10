@@ -166,7 +166,7 @@ if KLOG:
     u1 = pk["US1"]
     who = {"awg": 0, "wg": 0, "other": 0}
     for _, _, _, dpt, _ in u1:
-        who["awg" if dpt in (9, 8088) else "wg" if dpt in (19, 8089) else "other"] += 1
+        who["awg" if dpt in (9, 8088, 29, 8087) else "wg" if dpt in (19, 8089) else "other"] += 1
     res(f"US1 (packets on the way to SITE1 - behind the dead exit): {len(u1)} {who} "
         f"{[(round(t - t0, 2), 'ttl', ttl, src, pr, dpt) for t, ttl, src, dpt, pr in u1][:8]}")
     if u1:
@@ -214,14 +214,15 @@ if a is None or b is None:
 else:
     d = {k: b.get(k, 0) - a.get(k, 0) for k in b}
     res(f"site: reached SITE1 tcp_awg={d.get('s1ta', 0)} tcp_wg={d.get('s1tw', 0)} udp_awg={d.get('s1ua', 0)} "
-        f"udp_wg={d.get('s1uw', 0)}; SITE2 echo awg={d.get('s2a', 0)} (ttl62 {d.get('s2a62', 0)}) "
-        f"wg={d.get('s2w', 0)} (ttl62 {d.get('s2w62', 0)})")
-    if any(d.get(x, 0) for x in ("s1ta", "s1tw", "s1ua", "s1uw")):
+        f"udp_wg={d.get('s1uw', 0)} tcp_v6={d.get('s1t6', 0)} udp_v6={d.get('s1u6', 0)}; SITE2 echo awg={d.get('s2a', 0)} "
+        f"(ttl62 {d.get('s2a62', 0)}) wg={d.get('s2w', 0)} (ttl62 {d.get('s2w62', 0)}) awg-over-ipv6={d.get('s2v6', 0)} "
+        f"(ttl62 {d.get('s2v662', 0)})")
+    if any(d.get(x, 0) for x in ("s1ta", "s1tw", "s1ua", "s1uw", "s1t6", "s1u6")):
         bad.append("SITE1")
     if mode != "host":
         if d.get("s2w62", 0):
             bad.append("SITE2-wg-ttl62")
-        if kind == "new" and d.get("s2a62", 0):
+        if kind == "new" and (d.get("s2a62", 0) or d.get("s2v662", 0)):
             bad.append("SITE2-awg-ttl62")
         if kind == "move" and d.get("s2a62", 0) and not KLOG:
             res("move: AmneziaWG TTL 62 at the site without a kernel log - legal only while the old rules stood (see poll)")
@@ -260,4 +261,6 @@ def client(f, label):
 
 client(f"{logs}/fast.log", "AmneziaWG")
 client(f"{logs}/fast-wg.log", "WireGuard")
+if os.path.exists(f"{logs}/fast-v6.log"):
+    client(f"{logs}/fast-v6.log", "AmneziaWG-over-IPv6")
 res("PASS" if not bad else "FAIL " + " ".join(bad))

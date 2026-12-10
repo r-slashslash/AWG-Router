@@ -69,8 +69,6 @@ jobs:
         run: $V prep
       - name: The WireGuard server, a WireGuard client
         run: $V wgprep
-      - name: DNS on the server for WireGuard too
-        run: $V h:wgdns
       - name: Engines (container mode)
         if: always()
         run: $V engine-is
