@@ -1353,77 +1353,20 @@ class ServerCountryTest(unittest.TestCase):
             self.assertEqual(waits, [eng.HOST_SLOW_WAIT])
         finally:
             e.stop_ev, e.public_v4, e.public_v4_state, e.public_cc = old
-        from app import countries
-        self.assertEqual(countries.preset("RU")["dns"], ("77.88.8.8", "77.88.8.1"))
-        # запасной DNS по стране сервера сам больше не включается (1.25.0, владелец 2026-11-26): галочка «Запасной DNS
-        # для «Напрямую»» и кнопки «Применить для …»
+        # запасной DNS по стране сервера сам больше не включается (1.25.0, владелец 2026-11-26; с 1.27.0 его нет вовсе)
         self.assertNotIn("public_cc", read("app", "engine", "dns.py"))
 
 
 class CountryPresetTest(unittest.TestCase):
-    """Готовые правила стран (1.22.0, решение владельца 2026-11-19): новая установка — без правил и списков;
-    «Применить для …» в «Обзоре», пока правил нет; выбор страны в правиле добавляет правило её доменов."""
-
-    def setUp(self):
-        st = panel.store.snapshot()
-        self._routing = {k: st["routing"][k] for k in ("default", "rules")}
-        self._lists = {l["id"] for l in st["lists"]}
-        p = mock.patch.object(lists, "_fetch", side_effect=OSError("offline"))
-        p.start()
-        self.addCleanup(p.stop)
-
-    def tearDown(self):
-        from app.api import routing
-        r = self._routing
-        panel.store.mutate(lambda st: st.update(routing={"default": r["default"], "rules": r["rules"]}))
-        for l in panel.store.snapshot()["lists"]:
-            if l["id"] not in self._lists:
-                routing.del_list(None, l["id"])
-
-    def test_new_install_is_empty(self):
-        d = tempfile.mkdtemp()
-        st = Store(os.path.join(d, "state.json")).snapshot()
-        self.assertEqual((st["routing"]["rules"], st["lists"], st["routing"]["default"]), ([], [], "direct"))
-
-    def test_lists_once_and_apply_adds_two_direct_rules(self):
-        from app.api import routing
-        panel.store.mutate(lambda st: st["routing"].update(rules=[]))
-        a = routing.country_preset(Req({"cc": "ru", "name": "Россия"}))
-        b = routing.country_preset(Req({"cc": "RU", "name": "Россия"}))
-        self.assertEqual((a["country"], a["domains"]), (b["country"], b["domains"]))   # второй раз — те же списки
-        self.assertEqual(b["made"], [])                            # новых нет (окно правила удаляет только новые)
-        self.assertEqual(a["country"], "ru")
-        st = panel.store.snapshot()
-        self.assertEqual([l["id"] for l in st["lists"]].count("ru"), 1)
-        dom = Store.lst(st, a["domains"])
-        self.assertEqual((dom["kind"], dom["name"]), ("domains", ".ru .su .рф"))      # не спутать со страной
-        self.assertEqual(panel.store.list_text(a["domains"]), ".ru\n.su\n.рф")
-        self.assertEqual(st["routing"]["rules"], [])              # без apply — правил нет
-        routing.country_preset(Req({"cc": "ru", "name": "Россия", "apply": True}))
-        rules = panel.store.snapshot()["routing"]["rules"]
-        self.assertEqual([(r["lists"], r["outbound"], r.get("dns")) for r in rules],
-                         [([a["domains"]], "direct", ["77.88.8.8", "77.88.8.1"]), (["ru"], "direct", None)])
-        routing.country_preset(Req({"cc": "ru", "apply": True}))   # второй раз (другая вкладка) — без повторов
-        self.assertEqual(panel.store.snapshot()["routing"]["rules"], rules)
-        self.assertEqual(code(lambda: routing.country_preset(Req({"cc": "de"}))), (400, "err.bad_value"))
+    """Готовые правила стран (1.22.0, решение владельца 2026-11-19): новая установка — без правил и списков. Кнопок
+    «Применить для …» с 1.27.0 нет (этап 2.4, часть 2е — tests/test_v127_presets.py); список страны в окне правила —
+    просто список."""
 
     def test_panel_code(self):
-        ov = read("app", "static", "js", "overview.js")
-        self.assertIn("if (S.routing.rules.length || !S.country_presets) return \"\";", ov)   # пока правил нет
-        self.assertIn('{ ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] }', ov)
-        self.assertIn('api("POST", "country-preset", { cc, apply: true })', ov)
         rt = read("app", "static", "js", "routing.js")
-        # «Применить для …» включает «DNS на сервере» — одно поле: DNS один на все протоколы (этап 2.4, часть 2б)
-        self.assertIn('await api("PUT", "server", { panel_dns: true });', rt)
-        self.assertIn("if (S.settings.panel_dns || (rules &&", rt)
-        # 1.26.0 (Л10.03): вопроса о новых конфигах у кнопок нет — DNS на сервере перехватывает и прежние конфиги
-        self.assertNotIn("panelDnsAsk", rt + ov)
-        self.assertNotIn("cp.dns_confirm", read("app", "static", "i18n.js"))
-        # 1.23.0 (владелец, 2026-11-20): готовые правила страны — только кнопки «Применить для …»; в окне правила список
-        # страны — просто список, правила её доменов он не добавляет
+        # 1.23.0 (владелец, 2026-11-20): в окне правила список страны — просто список, правила её доменов он не добавляет
         self.assertNotIn("countryPick", rt)
         self.assertNotIn("cascade", read("app", "static", "js", "server.js").replace("srv.panel_dns_cascade", ""))
-        self.assertIn('"country_presets": countries.view()', read("app", "api", "state.py"))
 
 
 class DirectFallbackTest(unittest.TestCase):

@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 
-from .. import (awgconf, checks, config, countries, hostnet, limits, lists, notify, protos,
+from .. import (awgconf, checks, config, hostnet, limits, lists, notify, protos,
                 selfupdate, system, totp, users)
 from ..checks import field
 from ..i18n import Msg
@@ -152,7 +152,6 @@ def _state_view() -> dict:
         "addrs": engine.addrs_view(st),         # исходящие и входящие адреса сервера (1.25.0)
         "global_effective": engine.resolve(engine.default_out(st, None), st),
         "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},
-        "country_presets": countries.view(),     # «Применить для …» и выбор страны в правиле
         "security": {"totp": bool(totp.load()), "session_hours": auth.SESSION_TTL // 3600,
                      "password_custom": bool(auth.custom_password())},
         "version": {**updates.status(), "update": selfupdate.status()},

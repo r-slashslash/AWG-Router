@@ -327,7 +327,6 @@ at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is
 | `lists.py`, `domains.py` | Network lists (countries, ASN, by link, by hand) and domain lists (matching a name) |
 | `limits.py` | Clients' end date and traffic limit |
 | `i18n.py`, `version.py` | `Msg` (a text key with parameters, translated by the browser) and the version |
-| `countries.py` | Ready rules for Russia, China and Iran: the country's domain zones and DNS (the **Apply for …** buttons on Overview and Routing) |
 | `dnsaddr.py` | Entries of a rule's own DNS (IPv4, DoH, DoT): parsing, service names, the disk form older panels understand |
 | `dnsaway.py` | DNS of the clients where no panel runs (**Send everything direct**, a server kept by uninstall): the kernel redirect of queries to the server's own address to the first DNS server |
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |

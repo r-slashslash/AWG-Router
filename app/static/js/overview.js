@@ -66,7 +66,6 @@ function viewOverview() {
     <div class="ov-c2">
       <div class="panel panel-pad">
         ${rulesSummary(S.routing.rules)}
-        ${countryButtons()}
         <div style="margin-top:10px">${!balOn() ? th("ov.everything_else", { exit: effChip(S.global_effective, S.routing.default) })
           : balMembers().length ? th("ov.everything_bal", { exits: balMembers().map((id) => outChip("up:" + id)).join(" ") })
           : th("ov.everything_bal_down", { exit: effChip(S.global_effective, S.routing.default) })}</div>
@@ -76,30 +75,8 @@ function viewOverview() {
     </div>
   </div>`;
 }
-/* Готовые правила стран (решение владельца 2026-11-19): пока общих правил нет совсем — «Применить для …» во всех
-   языках, первой страна языка интерфейса. Нажатие: список страны, список её доменов и два правила «Напрямую» (POST
-   /api/country-preset), и DNS на сервере включается: без него свой DNS страны не работает. Вопроса нет и при выданных
-   конфигах: включённый DNS на сервере перехватывает обычный DNS и прежних (П5, Л10.03). */
-const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };
-function countryButtons() {
-  if (S.routing.rules.length || !S.country_presets) return "";
-  const order = (COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).filter((cc) => S.country_presets[cc]);
-  return `<div class="cp-box">
-    <div class="cp-btns">${order.map((cc) => `<button class="btn sm" data-cp="${cc}">${esc(t("cp.apply_" + cc))}</button>`).join("")}</div></div>`;
-}
-async function applyCountry(cc, b) {
-  const pseudo = Object.assign([{ dns: S.country_presets[cc].dns }], { _cc: true });
-  $$("[data-cp]").forEach((x) => { x.disabled = true; });
-  try {
-    await api("POST", "country-preset", { cc, apply: true });
-    toast(t("cp.applied", { country: countryName(cc) }));
-    await panelDnsOn(pseudo);
-    await refresh();
-  } catch (e) {
-    toast(e.message, true);
-    $$("[data-cp]").forEach((x) => { x.disabled = false; });
-  }
-}
+/* Кнопок «Применить для России / Китая / Ирана» нет (владелец 2026-12-10 18:00; этап 2.4, часть 2е): пока правил нет —
+   строка «Правил нет…» и «Изменить» в заголовке; правила страны делаются в окне правила, как любые другие. */
 
 bind.overview = () => {
   // общий переход: закрывает вопрос в полосе сверху и прокручивает наверх; «Добавить выход» сразу открывает окно (П64)
@@ -108,5 +85,4 @@ bind.overview = () => {
     if (b.hasAttribute("data-add") && tab === "exits") editUpstream(null);
   });
   $$("[data-probe]").forEach((b) => b.onclick = () => runProbe(b.dataset.probe, render));
-  $$("[data-cp]").forEach((b) => b.onclick = () => applyCountry(b.dataset.cp, b));
 };

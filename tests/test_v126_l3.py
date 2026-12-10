@@ -97,7 +97,7 @@ class NoNewConfigsOnDnsTest(unittest.TestCase):
         self.assertIn('show("w-pdns", !!SRV.panel_dns && !pdns);', warns)       # только при выключении
         self.assertIn("const dnsMoved = !pdns && d0.join() !== d1.join();", warns)
         js = "".join(read("app", "static", "js", f) for f in ("routing.js", "overview.js"))
-        self.assertNotIn("panelDnsAsk", js)                                     # у кнопок стран вопроса нет
+        self.assertNotIn("panelDnsAsk", js)                     # вопроса не было и у кнопок стран (их нет с 1.27.0)
         self.assertNotIn("cp.dns_confirm", read("app", "static", "i18n.js"))
         # «Зачем это и как настроить» больше не велит раздать новые конфиги (и Л7.11)
         best = read("app", "static", "i18n.js").split('"srv.panel_dns_best": "', 1)[1].split('"', 1)[0]

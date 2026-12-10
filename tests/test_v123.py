@@ -360,7 +360,7 @@ class RuleListsTest(unittest.TestCase):
         # окно клиента: «Удалить» — внизу слева, рядом с «Сохранить»; в «Управлении» строки удаления больше нет
         self.assertIn('<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button>', js)
         self.assertNotIn("cl.delete_hint", js)
-        # «Маршрутизация»: «+ Добавить правило» и «Применить для …» — строкой под заголовком, не в шапке справа
+        # «Маршрутизация»: «+ Добавить правило» — строкой под заголовком, не в шапке справа
         self.assertIn('<div class="add-row rules-add"><button class="btn primary" id="g-add">', js)
 
     def test_routing_rows_audit(self):
@@ -392,15 +392,16 @@ class SmallUiTest(unittest.TestCase):
 
 # ------------------------------------------------------------------ шифрование DNS после «Применить для …»
 class DnsEncKeptTest(unittest.TestCase):
-    """«Применить для …» включает DNS на сервере без шифрования в запросе (1.22.0): шифрование записывается (DoH),
-    а не становится «Без шифрования» при следующем запуске; DNS на сервере 1.15.0 (до шифрования) — как было."""
+    """«DNS на сервере» включают без шифрования в запросе (так делала кнопка «Применить для …» в 1.22.0; кнопок с 1.27.0
+    нет, запрос по API остаётся): шифрование записывается (DoH), а не становится «Без шифрования» при следующем запуске;
+    DNS на сервере 1.15.0 (до шифрования) — как было."""
 
     def test_button_writes_doh(self):
         from app import panel
         panel.engine.reconcile()                                          # демо-сервер (DRY_RUN)
         panel.store.mutate(lambda st: [st["settings"].pop(k, None) for k in ("panel_dns", "panel_dns_enc")])
         try:
-            panel.engine.srv.update_server({"panel_dns": True})          # так шлёт panelDnsOn в routing.js
+            panel.engine.srv.update_server({"panel_dns": True})          # одно поле (так слала кнопка до 1.27.0)
             self.assertEqual(panel.store.snapshot()["settings"].get("panel_dns_enc"), "doh")
             panel.engine.srv.update_server({"panel_dns": True, "panel_dns_enc": "dot"})
             panel.engine.srv.update_server({"panel_dns": True})

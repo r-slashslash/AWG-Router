@@ -8,9 +8,9 @@
 паузами примерно там, где их делает установщик. Поменялся вывод install.sh — поменяй INSTALL ниже.
 
 Панель — та же демо-панель и тот же набор, что у скриншотов (make.py), но без общих правил, как после
-установки: вход, «Обзор» с кнопками стран, нажатие «Применить для России» (вопрос о DNS на сервере — полоса
-панели сверху, «Применить для России» в ней), клиенты, новый клиент с QR-кодом, выходы,
-маршрутизация с правилами России. Кадры снимаются по одному (не видеозапись), у каждого своя длительность;
+установки: вход, «Обзор» без правил, «Маршрутизация» → «+ Добавить правило» → в окне правила новый список страны
+«ru» и выход «Напрямую» (кнопок «Применить для …» с 1.27.0 нет), клиенты, новый клиент с QR-кодом, выходы,
+маршрутизация с правилом России. Кадры снимаются по одному (не видеозапись), у каждого своя длительность;
 указатель мыши дорисовывается поверх кадра; палитра общая на все кадры, поэтому цвета не прыгают.
 Нужны Playwright и Pillow, как для make.py.
 """
@@ -206,17 +206,35 @@ def panel(b, url: str, fr: Frames) -> None:
     click("#login-form button[type=submit]", 400)
     pg.wait_for_selector("#brand-traffic b", timeout=15000)
     pg.wait_for_timeout(2000)
-    snap(2600)                                      # «Обзор»: правил нет, кнопки стран
-    # «Применить для России»: клиенты уже есть, DNS на сервере выключен — панель спрашивает полосой сверху (1.25.0)
-    click("[data-cp=ru]", 300)
-    pg.wait_for_selector("#askbar:not([hidden])", timeout=5000)
+    snap(2600)                                      # «Обзор»: правил нет
+    # правило России — в окне правила: новый список страны «ru», выход «Напрямую»
+    tab("routing", 1200)
+    click("#g-add", 300)
+    pg.wait_for_selector("#modal2[open] #rw-add", timeout=5000)
+    pg.wait_for_timeout(500)
+    snap(1000)
+    point("#modal2 #rw-add", 400)
+    pg.select_option("#modal2 #rw-add", "new:country")
+    pg.wait_for_selector("#modal2 #l-src", timeout=5000)
+    pg.wait_for_timeout(300)
+    snap(700)
+    for n in (1, 2):                                # код страны
+        pg.fill("#modal2 #l-src", "ru"[:n])
+        snap(160)
+    snap(400)
+    click("#modal2 #lf-save", 300)
+    pg.wait_for_selector("#modal2 [data-rm=ru]", timeout=10000)
     pg.wait_for_timeout(700)
-    snap(1800)
-    click("#askbar [data-ask='1']", 900)
-    pg.locator("#main .cp-box").wait_for(state="detached", timeout=15000)
-    pg.locator("#toasts .toast").nth(1).wait_for(timeout=10000)
-    pg.wait_for_timeout(400)
-    snap(3000)                                      # правила России и сообщения «применены», «DNS включён»
+    snap(1000)
+    point("#modal2 #rw-out", 400)
+    pg.select_option("#modal2 #rw-out", "direct")
+    pg.wait_for_timeout(300)
+    snap(1000)
+    click("#modal2 #rw-ok", 300)
+    pg.wait_for_selector("#modal2", state="hidden", timeout=10000)
+    pg.locator("#g-rules [data-open]").first.wait_for(timeout=10000)
+    pg.wait_for_timeout(700)
+    snap(2600)                                      # правило России в «Общих правилах»
     tab("clients", 1800)
     click("#add-client", 300)
     pg.wait_for_selector("#n-name")
@@ -235,7 +253,7 @@ def panel(b, url: str, fr: Frames) -> None:
     pg.wait_for_timeout(600)
     snap(1200)
     tab("exits", 2600)
-    tab("routing", 4000)                            # правила России в «Общих правилах»
+    tab("routing", 4000)                            # правило России в «Общих правилах»
     ctx.close()
 
 

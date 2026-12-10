@@ -629,8 +629,10 @@ class UiTest(unittest.TestCase):
         self.assertNotIn("pdnsOff", read("app", "static", "js", "core.js") + js + read("app", "static", "js", "exits.js"))
 
     def test_apply_for_one_field(self):
+        # «Применить для …» включало одно поле, не по протоколам; кнопок с этапа 2.4, части 2е нет — «Маршрутизация»
+        # «DNS на сервере» не включает вовсе (tests/test_v127_presets.py)
         js = read("app", "static", "js", "routing.js")
-        self.assertIn('await api("PUT", "server", { panel_dns: true });', js)
+        self.assertNotIn("panel_dns: true", js)
         self.assertNotIn("for (const p of Object.keys(PROTO_TITLE))", js)
 
 

@@ -5,7 +5,7 @@ import ipaddress
 import re
 import socket
 
-from .. import (awgconf, checks, countries, domains, lists)
+from .. import (awgconf, checks, domains, lists)
 from ..checks import bad
 from ..i18n import Msg
 from ..panel import (app, engine, store)
@@ -200,60 +200,6 @@ def add_list(req):
         return lid
     lid = store.mutate(fn)
     return {"id": lid, **(refresh_now_or_bg(lid) or {})}
-
-
-# что остаётся у правила страны при повторном «Применить для …»: имя, ограничения скорости, месячный лимит и его отметки
-KEEP_ON_APPLY = ("id", "comment", "quota", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up")
-
-
-@app.post("/api/country-preset")
-def country_preset(req):
-    """Готовое правило страны (countries.PRESETS): список страны по адресам и список её доменов — готовые или новые;
-    с apply — ещё и два правила «Напрямую» в конце общих: по доменам со своим DNS страны и по адресам («Применить
-    для …»). Повторное нажатие (1.25.0, владелец 2026-11-27) снова делает правила страны такими, как при первом. Без
-    apply — только списки. Запасной DNS для «Напрямую» кнопка больше не ставит: его нет (1.27.0, решение владельца
-    2026-12-05 — у правил страны свой DNS)."""
-    body = req.json()
-    p = countries.preset(body.get("cc"))
-    if not p:
-        bad("err.bad_value")
-    cc = str(body["cc"]).lower()
-    want = domains.parse(countries.zones_text(cc))
-    st0 = store.snapshot()
-    same = next((l["id"] for l in st0["lists"] if l["kind"] == "domains"
-                 and domains.parse(domains.split_source(store.list_text(l["id"]))[1]) == want), None)
-    name = " ".join(p["zones"])[:40]          # «.ru .su .рф»: в выборе списка не спутать со страной «Россия»
-
-    def fn(st):
-        made = []
-        if not Store.lst(st, cc):
-            st["lists"].append({"id": cc, **checks.list_fields({"kind": "country", "source": cc})})
-            made.append(cc)
-        dom = same if same and Store.lst(st, same) else None
-        if not dom:
-            dom = new_id("l")
-            st["lists"].append({"id": dom, **checks.list_fields(
-                {"kind": "domains", "source": countries.zones_text(cc), "name": name})})
-            made.append(dom)
-        if body.get("apply"):
-            r = st["routing"]
-            # и повторное нажатие (владелец 2026-11-27): правила страны — снова такие, как делает кнопка: «Напрямую»,
-            # включены, у правила доменов — нынешний DNS страны, в конце общих (как при первом нажатии). Ограничения
-            # скорости, месячный лимит и имя, добавленные человеком, остаются; балансировка уходит — у «Напрямую» её нет.
-            # Другие правила с тем же единственным списком убираются: раньше в списке они перехватывали бы сайты страны
-            def country_rule(lists: list, extra: dict) -> dict:
-                old = next((x for x in r["rules"] if x["lists"] == lists), None) or {}
-                keep = {k: old[k] for k in KEEP_ON_APPLY if k in old}
-                return {"comment": "", **keep, "lists": lists, "outbound": "direct", "enabled": True, **extra}
-            mine = [country_rule([dom], {"dns": list(p["dns"])}), country_rule([cc], {})]
-            r["rules"] = checks.rules(st, [x for x in r["rules"] if x["lists"] not in ([dom], [cc])] + mine)
-        return {"country": cc, "domains": dom, "made": made}
-    out, changed = mutate_paths(fn)
-    out = {**out, **reconnect(changed)}
-    for lid in out["made"]:          # новые списки — окно правила удалит их, если правило так и не сохранят
-        refresh_now_or_bg(lid)
-    engine.trigger()
-    return out
 
 
 @app.put("/api/lists/{lid}")
