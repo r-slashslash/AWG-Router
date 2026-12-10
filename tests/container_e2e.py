@@ -991,67 +991,61 @@ def wait_ask(ns, want, secs=40, server=SITE_IP, name="plain.test") -> str:
 
 
 def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
-    """Этап 2.3, часть 2б (Р2, С11): у каждого протокола свой DNS на сервере — своя программа в маршрутизаторе (AmneziaWG —
-    порт 53, WireGuard — 10053) со своими серверами DNS; страж входа ведёт порт 53 своих клиентов к программе своего
-    протокола. Клиенты спрашивают SITE_IP: перехваченный запрос отвечает своими серверами протокола (D_AWG — A_AWG, D_WG —
-    A_WG), не перехваченный — сам SITE_IP (A_SELF). «DNS на сервере» выключили у WireGuard — его программа остановлена,
-    программа AmneziaWG та же, клиент WireGuard не перехвачен. Мимо маршрутизатора — 0."""
+    """Этап 2.4, часть 2б (владелец 2026-12-10 12:29): DNS один на все протоколы — одна программа в маршрутизаторе на 53 с
+    общими серверами, страж каждого входа ведёт порт 53 своих клиентов к ней. Клиенты спрашивают SITE_IP: перехваченный запрос
+    отвечает общими серверами (D_AWG — A_AWG), не перехваченный — сам SITE_IP (A_SELF). В конфигах — адрес сервера протокола в
+    VPN; поля DNS в блоке WireGuard ничего не значат; «DNS на сервере» выключили — программы нет, оба клиента не перехвачены,
+    стражи без перехвата. Мимо маршрутизатора — 0. Выключатель протокола под непрерывными запросами — часть 2в."""
     from app import config, routernet
     from app.engine import dns as dns_mod
     servers = []
-    for ip, ans in ((SITE_IP, A_SELF), (D_AWG, A_AWG), (D_WG, A_WG)):
+    for ip, ans in ((SITE_IP, A_SELF), (D_AWG, A_AWG)):
         if ip != SITE_IP:
             sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", f"{ip}/24", "dev", "awgrsite1", check=False)
         servers.append(subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
                                          os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", ip, f"plain.test={ans}"]))
+    wgf = os.path.join(config.WG_HOST_DIR, routernet.GUARD_NAME.format(iface=config.WG_IFACE))
     try:
         time.sleep(1)
         reset_counts()
         wreset()
         got = ask(CLI_NS)
-        results.append(("2.3, 2б: без «DNS на сервере» клиент спрашивает сам сервер DNS (тест видит дорогу)",
+        results.append(("2.4, 2б: без «DNS на сервере» клиент спрашивает сам сервер DNS (тест видит дорогу)",
                         got == f"DNS 0 {A_SELF}", got))
         eng.srv.update_server({"panel_dns": True, "panel_dns_enc": "plain", "client_dns": D_AWG})
-        eng.srv.update_wg({"panel_dns": True, "panel_dns_enc": "plain", "client_dns": D_WG})
+        eng.srv.update_wg({"panel_dns": False, "client_dns": SITE_IP})      # блок WireGuard DNS не пишет
         passes(3)
         lay = dict(eng.target.link)
-        wport = dns_mod.dns_port("wg", True)
         ss = (in_ns(config.ROUTER_NAME, "ss", "-Hlnu") or subprocess.CompletedProcess([], 1, "", "")).stdout
         progs = {n: d.proc.pid for n, d in eng.dns_procs.items()}
-        results.append((f"2.3, 2б: две программы DNS в маршрутизаторе — на 53 и на {wport}",
-                        sorted(progs) == ["awg", "wg"] and f"{lay['router']}:53 " in ss
-                        and f"{lay['router']}:{wport} " in ss, (progs, ss)))
-        wgf = os.path.join(config.WG_HOST_DIR, routernet.GUARD_NAME.format(iface=config.WG_IFACE))
+        results.append(("2.4, 2б: одна программа DNS в маршрутизаторе — на 53",
+                        list(progs) == [dns_mod.NAME] and f"{lay['router']}:53 " in ss and ":10053 " not in ss,
+                        (progs, ss)))
         gtext = open(wgf).read() if os.path.exists(wgf) else "?"
-        # страж ведёт 53 к программе своего протокола; правила маршрутизатора по подсети — вторая линия: без этой строки
-        # сломанный страж (к программе AmneziaWG) сеть не увидела бы — запрос всё равно доходит до своей программы
-        results.append((f"2.3, 2б: страж WireGuard ведёт порт 53 к программе WireGuard ({lay['router']}:{wport})",
-                        f"dnat to {lay['router']}:{wport}" in gtext, gtext[-300:]))
-        got_a, got_w = wait_ask(CLI_NS, f"DNS 0 {A_AWG}"), wait_ask(WCLI_NS, f"DNS 0 {A_WG}")
-        results.append(("2.3, 2б: клиент AmneziaWG — программа AmneziaWG (её серверы), клиент WireGuard — программа "
-                        "WireGuard (его серверы)", got_a == f"DNS 0 {A_AWG}" and got_w == f"DNS 0 {A_WG}", (got_a, got_w)))
+        results.append((f"2.4, 2б: страж WireGuard ведёт порт 53 к ней ({lay['router']}:53)",
+                        f"dnat to {lay['router']}:53" in gtext, gtext[-300:]))
+        got_a, got_w = wait_ask(CLI_NS, f"DNS 0 {A_AWG}"), wait_ask(WCLI_NS, f"DNS 0 {A_AWG}")
+        results.append(("2.4, 2б: клиентам обоих протоколов отвечает она — общими серверами (поля блока WireGuard не "
+                        "действуют)", got_a == f"DNS 0 {A_AWG}" and got_w == f"DNS 0 {A_AWG}", (got_a, got_w)))
         wv, sv = eng.srv.wg_view(), eng.srv.server_view()
-        results.append(("2.3, 2б: DNS в конфигах — адрес сервера протокола в VPN (не адрес маршрутизатора)",
+        results.append(("2.4, 2б: DNS в конфигах — адрес сервера протокола в VPN (не адрес маршрутизатора)",
                         sv["panel_dns_addr"] != lay["router"] and wv["panel_dns_addr"] != lay["router"]
                         and sv["panel_dns_addr"] != wv["panel_dns_addr"]
-                        and (wv.get("panel_dns_state") or {}).get("port") == wport,
-                        (sv["panel_dns_addr"], wv["panel_dns_addr"], wv.get("panel_dns_state"))))
-        apid = progs.get("awg")
-        res = eng.srv.update_wg({"panel_dns": False})
+                        and sorted(sv.get("panel_dns_addrs") or []) == sorted([sv["panel_dns_addr"], wv["panel_dns_addr"]]),
+                        (sv["panel_dns_addr"], wv["panel_dns_addr"], sv.get("panel_dns_addrs"))))
+        eng.srv.update_server({"panel_dns": False})
         passes(3)
-        got_w, got_a = wait_ask(WCLI_NS, f"DNS 0 {A_SELF}"), ask(CLI_NS)
-        results.append(("2.3, 2б: «DNS на сервере» выключен у WireGuard — его программа остановлена, программа AmneziaWG "
-                        "та же; клиент WireGuard не перехвачен, клиент AmneziaWG — как был",
-                        "wg" not in eng.dns_procs and (eng.dns_procs.get("awg") and eng.dns_procs["awg"].proc.pid) == apid
-                        and got_w == f"DNS 0 {A_SELF}" and got_a == f"DNS 0 {A_AWG}" and res.get("configs"),
-                        (list(eng.dns_procs), got_w, got_a, res)))
+        got_w, got_a = wait_ask(WCLI_NS, f"DNS 0 {A_SELF}"), wait_ask(CLI_NS, f"DNS 0 {A_SELF}")
+        results.append(("2.4, 2б: «DNS на сервере» выключен — программы нет, клиенты обоих протоколов не перехвачены",
+                        eng.dns_procs == {} and got_w == f"DNS 0 {A_SELF}" and got_a == f"DNS 0 {A_SELF}",
+                        (list(eng.dns_procs), got_w, got_a)))
         gtext = open(wgf).read() if os.path.exists(wgf) else "?"
-        results.append(("2.3, 2б: страж WireGuard без перехвата DNS", gtext != "?" and "dnat to" not in gtext, gtext[-300:]))
+        results.append(("2.4, 2б: страж WireGuard без перехвата DNS", gtext != "?" and "dnat to" not in gtext,
+                        gtext[-300:]))
         n = counts()
-        results.append(("2.3, 2б: мимо маршрутизатора — 0", n[0] == 0 and wleaks() == 0, (n, wleaks())))
+        results.append(("2.4, 2б: мимо маршрутизатора — 0", n[0] == 0 and wleaks() == 0, (n, wleaks())))
     finally:
         eng.srv.update_server({"panel_dns": False})
-        eng.srv.update_wg({"panel_dns": False})
         passes(2)
         for p in servers:
             p.kill()
