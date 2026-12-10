@@ -976,6 +976,20 @@ except OSError as e: print("FAIL", e)
 # «интернет» для DNS: на SITE_IP — сам по себе (так ответит не перехваченный запрос), D_AWG и D_WG — серверы DNS протоколов
 D_AWG, D_WG = "172.31.250.53", "172.31.250.54"
 CANARY = "use-application-dns.net"      # сигнал Firefox (этап 2.4, часть 2г): у «интернета» стенда у имени есть адрес
+NEW_UDP = r"""
+import socket, sys, time
+end, n = time.time() + float(sys.argv[2]), 0
+while time.time() < end:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)       # каждый пакет — новое соединение (новый порт отправителя)
+    try:
+        s.sendto(b"x", (sys.argv[1], 9))
+        n += 1
+    except OSError:
+        pass
+    s.close()
+    time.sleep(0.001)
+print(n)
+"""
 A_SELF, A_AWG, A_WG = "203.0.113.10", "203.0.113.11", "203.0.113.12"
 
 
@@ -1100,7 +1114,19 @@ def away_restore(results, eng, passes, in_ns, kind) -> None:
         hold = sh("docker", "exec", config.ROUTER_NAME, "cat", routernet.ROUTER_HOLD, check=False).stdout
         results.append(("2.4, 2д: «Вернуть всё напрямую» — файл «до панели» маршрутизатора: подмена и DNS первому серверу",
                         "chain c_away" in hold and f"dnat to {D_AWG}:53" in hold and "masquerade" in hold, hold[-400:]))
+        # этап 2.4, часть 2д2 (стенд audit-tmp-24e2): клиент открывает новое соединение UDP каждую миллисекунду всё время
+        # остановки — таблица «напрямую» должна сменить таблицу панели одной транзакцией: до части 2д2 таблицу панели удаляли
+        # отдельной командой, и в этот миг маршрутизатор выпускал клиентов без подмены адреса (запись conntrack «без подмены»
+        # оставалась и потом; пакет с адресом клиента ловит счётчик хоста раньше таблицы awgr_out, которая его отбрасывает)
+        reset_counts()
+        flood = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", NEW_UDP,
+                                  SITE_IP, "8"], stdout=subprocess.PIPE, text=True)
+        time.sleep(1.5)
         eng.shutdown()
+        sent = flood.communicate(timeout=60)[0].strip()
+        n = counts()
+        results.append(("2.4, 2д2: остановка с «Вернуть всё напрямую» под потоком новых соединений клиента — ни одного пакета "
+                        "с адресом клиента из маршрутизатора", n[2] == 0 and n[1] > 0, (sent, n)))
         rt = (in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr") or
               subprocess.CompletedProcess([], 1, "", "")).stdout
         results.append(("2.4, 2д: панель остановлена — в маршрутизаторе подмена адреса и DNS первому серверу",

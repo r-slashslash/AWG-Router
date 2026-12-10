@@ -838,18 +838,26 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     except Exception:  # noqa: BLE001
                         log.exception("restart policy back")
                     system.gate_open(always=True)       # ворота порта контейнера приложения (О1) — не оставлять
-                t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
+                router = t.kind == "router" and not config.DRY_RUN
+                put = False
+                if router:
+                    # маршрутизатор без правил панели: «Вернуть всё напрямую» — подмена адреса клиентов на выходе в интернет
+                    # (и DNS клиентов к адресу маршрутизатора — первому серверу DNS, когда это остановка). Одной транзакцией
+                    # вместо таблицы панели (restore_ruleset начинается с delete table) и раньше остальных таблиц: до этапа 2.4,
+                    # части 2д2 таблицу панели сначала удаляли, и в этот миг маршрутизатор пропускал клиентов без подмены
+                    # адреса — соединение, начатое в нём, получало запись conntrack «без подмены» и после правил шло с адресом
+                    # клиента (таблица хоста awgr_out его отбрасывала): поток UDP висел, пока шлёт, TCP — до 2 минут
+                    p6 = os.path.join(RUN_DIR, "ruleset-restore.nft")
+                    with open(p6, "w") as f:
+                        f.write(routernet.restore_ruleset(t.iface, *(self._away_router(t, away) or (None, None))))
+                    put = getattr(t.ns(["nft", "-f", p6], check=False, timeout=30), "returncode", 1) == 0
+                if not put:
+                    t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.OLD_DOM_TABLE], check=False)   # «фильтр по DNS» до 1.27.0
                 t.ns(["nft", "delete", "table", "ip", nftgen.ACCT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
                 t.ns(["nft", "delete", "table", "ip6", "awgr6"], check=False)      # server.V6_TABLE
-                if t.kind == "router" and not config.DRY_RUN:
-                    # маршрутизатор без правил панели: «Вернуть всё напрямую» — подмена адреса клиентов на выходе в интернет
-                    # (и DNS клиентов к адресу маршрутизатора — первому серверу DNS, когда это остановка)
-                    p6 = os.path.join(RUN_DIR, "ruleset-restore.nft")
-                    with open(p6, "w") as f:
-                        f.write(routernet.restore_ruleset(t.iface, *(self._away_router(t, away) or (None, None))))
-                    t.ns(["nft", "-f", p6], check=False, timeout=30)
+                if router:
                     if away is not None:
                         try:
                             self._save_router_hold(t, away, True)
