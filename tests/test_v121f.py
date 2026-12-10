@@ -305,7 +305,9 @@ class HoldFileTest(unittest.TestCase):
 class MoveHostHoldTest(unittest.TestCase):
     def test_hold_file_moved_to_host(self):
         """Н5. Вход: перенос сервера из своего контейнера на хост, в папке контейнера есть файл правил «до
-        панели». Ожидание: он на хосте рядом с конфигом — служба ставит его до подъёма сервера."""
+        панели». Ожидание: файл на хосте рядом с конфигом — служба ставит его до подъёма сервера. С этапа 2.3, части 6в2 —
+        не копия файла контейнера (с 1.27.0 его там нет, у контейнера приложения не было никогда), а правила панели режима
+        хоста (movehost.write_hold; подробно — tests/test_v127_p62.py)."""
         root, src = tempfile.mkdtemp(), tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         self.addCleanup(shutil.rmtree, src)
@@ -330,7 +332,9 @@ class MoveHostHoldTest(unittest.TestCase):
                 mock.patch.object(system, "install_host_runtime"), mock.patch.object(system, "open_firewall_udp"):
             movehost.install(src)
         with open(f"{root}{config.HOST_AWG_DIR}/awgr-hold-awg0.nft") as f:
-            self.assertEqual(f.read(), "table ip awgr {}\n")
+            hold = f.read()
+        self.assertNotEqual(hold, "table ip awgr {}\n")
+        self.assertIn(nftgen.HOLD_MARK, hold)
 
 
 # ============================================================ этап 2: безопасность

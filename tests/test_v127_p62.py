@@ -55,7 +55,7 @@ class HoldBeforeStartTest(unittest.TestCase):
             f.write(CONF)
         with open(os.path.join(self.src, "clientsTable"), "w") as f:
             json.dump([{"clientId": K("B"), "userData": {"clientName": "Phone"}}], f)
-        self.cmds, self.at_start = [], []
+        self.cmds, self.at_start, self.kernel, self.dumps = [], [], "", 0
         root, test = self.root, self
 
         class FakeHost(system.HostTarget):
@@ -67,10 +67,16 @@ class HoldBeforeStartTest(unittest.TestCase):
                 if cmd[:3] == ["systemctl", "enable", "--now"]:
                     # что лежит на хосте в миг запуска службы (её ExecStartPre читает файл до подъёма awg0)
                     test.at_start.append(test.host(HOLD))
+                if cmd[:3] == ["nft", "list", "table"]:
+                    return subprocess.CompletedProcess(cmd, 0 if test.kernel else 1, test.kernel, "")
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
             def is_up(s):
                 return True
+
+            def dump(s):
+                test.dumps += 1
+                raise system.SysError("awg show: awg show awg0 dump: Unable to access interface: No such device")
         for p in (mock.patch.object(movehost, "host_target", lambda: FakeHost(movehost.IFACE)),
                   mock.patch.object(system, "install_host_runtime"),
                   mock.patch.object(system, "open_firewall_udp"),
@@ -142,6 +148,34 @@ class HoldBeforeStartTest(unittest.TestCase):
             movehost.install(self.src, off=True)
         self.assertIn(nftgen.HOLD_MARK, self.host(HOLD) or "")
         self.assertNotIn(["systemctl", "enable", "--now", "awg-quick@awg0"], self.cmds)
+
+    def test_no_live_read_before_the_server_is_up(self):
+        """Сервер на хосте ещё не поднят: клиенты — с диска, `awg show` не зовётся и ничего не пишется в журнал (тестовый VPS:
+        строка установщика «AmneziaWG runs on the host: … awg show awg0 dump: Unable to access interface: No such device»)."""
+        with self.assertNoLogs(level="WARNING"):
+            movehost.install(self.src)
+        self.assertEqual(self.dumps, 0)
+        self.assertIn(nftgen.HOLD_MARK, self.at_start[0] or "")
+
+    def test_undo_takes_its_rules_away(self):
+        """Перенос не удался (`undo`): файлы «до панели» прочь, и таблицы, которые служба успела из них поставить (отметка
+        HOLD_MARK), — тоже: контейнер снова главный, его правила — у маршрутизатора."""
+        movehost.install(self.src)
+        self.kernel = "table ip awgr {\n chain c_prerouting {\n  comment \"" + nftgen.HOLD_MARK + "\"\n }\n}\n"
+        self.cmds.clear()
+        movehost.undo()
+        self.assertIsNone(self.host(HOLD))
+        self.assertIsNone(self.host(HOLD6))
+        self.assertIn(["nft", "delete", "table", "ip", config.NFT_TABLE], self.cmds)
+        self.assertIn(["nft", "delete", "table", "ip6", "awgr6"], self.cmds)
+
+    def test_undo_leaves_a_panel_table_alone(self):
+        """Таблица без отметки «до панели» — правила самой панели (не этого переноса): `undo` её не трогает."""
+        movehost.install(self.src)
+        self.kernel = "table ip awgr {\n chain c_prerouting {\n }\n}\n"
+        self.cmds.clear()
+        movehost.undo()
+        self.assertFalse([c for c in self.cmds if c[:2] == ["nft", "delete"]])
 
 
 if __name__ == "__main__":

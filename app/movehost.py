@@ -138,10 +138,11 @@ def write_hold(t: system.HostTarget) -> str:
             return "restore"
         eng = Engine(store)
         eng.target = t
+        # сервер ещё не поднят: клиенты — с диска, без живых данных (их чтение только писало бы «No such device»)
         try:
-            eng.clients = eng.srv.list_clients(t)
+            eng.clients = eng.srv.list_clients(t, live=False)
         except Exception:  # noqa: BLE001 — личные правила клиентов — по конфигу сервера, без имён (как app.leave)
-            eng.clients = eng.srv.list_clients(t, names=False)
+            eng.clients = eng.srv.list_clients(t, names=False, live=False)
         text, how = eng.hold_ruleset(t, st), "rules"
     except Exception:  # noqa: BLE001 — не собрались: закрыто до панели, а не «ничего» (первый проход панели их сменит)
         text, how = closed_ruleset(IFACE), "closed"
@@ -194,7 +195,7 @@ def to_own(src: str, out: str, off: bool = False) -> str:
 
 def undo() -> None:
     """Откат неудачного install: служба выключена, файлы отложены с суффиксом — сервер на хосте «не найден»,
-    и контейнер снова главный."""
+    и контейнер снова главный; правила «до панели» этого переноса — прочь (часть 6в2)."""
     t = host_target()
     t.native(["systemctl", "disable", "--now", f"awg-quick@{IFACE}"], check=False, timeout=60)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -202,6 +203,19 @@ def undo() -> None:
         hp = t.host_path(p)
         if os.path.exists(hp):
             os.replace(hp, f"{hp}.failed-{stamp}")
+    # правила «до панели» этого переноса (write_hold): файлы прочь, а таблицы, которые служба успела из них поставить, —
+    # только свои (отметка HOLD_MARK): контейнер снова главный, правила панели — у его маршрутизатора, не на хосте
+    for n in (system.HOLD_NAME, system.HOLD6_NAME):
+        try:
+            os.unlink(t.host_path(os.path.join(config.HOST_AWG_DIR, n.format(iface=IFACE))))
+        except FileNotFoundError:
+            pass
+    from . import nftgen
+    from .engine.server import V6_TABLE
+    r = t.native(["nft", "list", "table", "ip", config.NFT_TABLE], check=False, timeout=30)
+    if r.returncode == 0 and nftgen.HOLD_MARK in (r.stdout or ""):
+        t.native(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False, timeout=30)
+        t.native(["nft", "delete", "table", "ip6", V6_TABLE], check=False, timeout=30)
 
 
 def main(argv=None) -> int:

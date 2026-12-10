@@ -164,6 +164,8 @@ case "$1" in
   image)   [ -z "${NO_IMAGE:-}" ]; exit $? ;;
   compose) shift; case "$1" in
              run) for a in "$@"; do last="$a"; done
+                  # Compose 5.x печатает в stderr строки о контейнере, который создаёт для run (этап 2.3, часть 6в2)
+                  [ -n "${COMPOSE_NOISE:-}" ] && printf ' Container awg-router-awg-router-run-1 Creating\n Container awg-router-awg-router-run-1 Created\n' >&2
                   case "$*" in
                     *"movehost check"*) echo "port=41234 clients=2"; exit "${CHECK_RC:-0}" ;;
                     *"movehost install"*) [ "${INSTALL_RC:-0}" = 0 ] && echo "port=41234 clients=2" \
@@ -367,6 +369,30 @@ class InstallerMoveTest(unittest.TestCase):
         self.assertRegex(log, r"docker rename amnezia-awg2-moved-\S+ amnezia-awg2")
         self.assertIn("docker update --restart always amnezia-awg2", log)
         self.assertIn("docker start amnezia-awg2", log)
+
+    def test_move_lines_without_compose_noise(self):
+        """Строки переноса — ответ модуля, а не строки Compose о контейнере run (часть 6в2, тестовый VPS: «✓ Server in
+        amnezia-awg2:  Container awg-router-awg-router-run-… Creating» и ниже ещё строки)."""
+        def fresh():                                            # каждый прогон — с нетронутым контейнером
+            for d in ("all", "run"):
+                shutil.rmtree(os.path.join(self.state, d))
+                os.makedirs(os.path.join(self.state, d))
+            self.container("amnezia-awg2")
+            with open(os.path.join(self.tmp, ".env"), "w") as f:
+                f.write("AWG_MODE=host\n")
+        fresh()
+        out, _ = self.run_sh('MOVE_FROM=amnezia-awg2; AWG_MODE=host\n' + self.move_block(), COMPOSE_NOISE="1")
+        self.assertIn("OK Server in amnezia-awg2: port=41234 clients=2\n", out)
+        self.assertIn("OK AmneziaWG runs on the host: port=41234 clients=2; client configs stay the same\n", out)
+        self.assertNotIn("Container awg-router", "\n".join(l for l in out.splitlines() if l.startswith(("OK", "WARN"))))
+        fresh()
+        out, _ = self.run_sh('MOVE_FROM=amnezia-awg2; AWG_MODE=host\n' + self.move_block(), COMPOSE_NOISE="1",
+                             INSTALL_RC="1")
+        self.assertIn("WARN the awg0 interface did not come up\n", out)
+        fresh()
+        out, _ = self.run_sh('MOVE_FROM=amnezia-awg2; AWG_MODE=host; touch "$ENV_FILE"\n' + self.move_block(),
+                             COMPOSE_NOISE="1", CHECK_RC="1")
+        self.assertIn("WARN port=41234 clients=2\n", out)
 
     def test_move_check_failure_changes_nothing(self):
         self.container("amnezia-awg2")
