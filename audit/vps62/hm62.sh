@@ -197,8 +197,9 @@ sswres() { # $1 метка: ss на порту сервера хоста, пок
 }
 
 # --- клиент AmneziaWG по IPv6-адресу сервера (владелец 2026-12-10: у VPS есть IPv6; адрес — секрет, в журнал — «да/нет»)
-v6sock() { # $1 порт: кто держит его на [::] (docker-proxy — режим контейнера, kernel — сервер на модуле на хосте)
-  ss -Hlnup 2>/dev/null | awk -v p="]:$1" '$1 == "udp" && substr($5, length($5) - length(p) + 1) == p {print ($7 ~ /docker-proxy/ ? "docker-proxy" : ($7 == "" ? "kernel" : "other"))}' \
+v6sock() { # $1 порт: кто держит его на [::] (docker-proxy — режим контейнера, kernel — сервер на модуле на хосте);
+  # -t и -u вместе: только так у ss есть столбец Netid ($1 == "udp")
+  ss -Hltnup 2>/dev/null | awk -v p="]:$1" '$1 == "udp" && substr($5, length($5) - length(p) + 1) == p {print ($7 ~ /docker-proxy/ ? "docker-proxy" : ($7 == "" ? "kernel" : "other"))}' \
     | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}'
 }
 re6() { # $1 метка: конфиг клиента по IPv6 заново из панели (порт, маскировка) → $P/u6.conf, клиенту на ходу
