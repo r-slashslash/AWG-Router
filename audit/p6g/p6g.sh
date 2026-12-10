@@ -428,6 +428,9 @@ install)
   if [ "$MODE" = app ]; then
     # контейнер «как у приложения» — до установки панели: свой start.sh (NAT во все интерфейсы), конфиг внутри (не на
     # диске хоста: смена порта выключенного делает снимок — docker commit)
+    # в LXC Docker ещё нет (его ставит установщик панели) — контейнеру «как у приложения» он нужен раньше (круг 1: l-app
+    # без Docker поставил свой контейнер, и задание проверяло свой)
+    command -v docker >/dev/null || { curl -fsSL https://get.docker.com | sh >"$LOGS/docker-get.log" 2>&1; systemctl start docker; }
     srv=$(sed -n 's/^SERVER_IMAGE=//p' "$DIR/IMAGES"); pan=$(sed -n 's/^PANEL_IMAGE=//p' "$DIR/IMAGES")
     docker pull -q "$srv" >/dev/null && docker pull -q "$pan" >/dev/null
     mkdir -p "$LOGS/appconf"
@@ -597,7 +600,18 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
       if hmode; then systemctl start awg-router-wg; else docker start awg-router-wg >/dev/null; fi
       res "hand-wg: started by hand: $(wgst)"; byhand=wg ;;
     wgoff) res "wgoff: $(api PUT server '{"wg": {"on": false}}' | head -c 200)"; swset wg off ;;
-    wgon) swset wg on; res "wgon: $(api PUT server '{"wg": {"on": true}}' | head -c 200)" ;;
+    wgon) swset wg on; res "wgon: $(api PUT server '{"wg": {"on": true}}' | head -c 200)"
+      cp=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$LOGS/wgc.conf" 2>/dev/null)
+      if [ -n "$cp" ] && [ "$(wgport)" != "$cp" ]; then   # порт сменили, пока был выключен: клиенту — новый конфиг
+        wg_conf "$(wgport)"; ip netns exec uwg "$(wgtool)" setconf wgc "$LOGS/wgc.conf"
+        res "wgon: the WireGuard client takes the new port $(wgport) (was $cp)"
+      fi ;;
+    wgport-off)  # новый порт выключенного WireGuard — только в конфиг, вход не запускается (С9); включение — с ним
+      old=$(wgport); echo "$old" >"$LOGS/wg-port0"; new=$(freeport "$old" "$(awgport)")
+      res "wgport-off: $old -> $new while off: $(api PUT server "{\"wg\": {\"port\": $new}}" | head -c 200)"
+      sleep 20; res "wgport-off: the port on disk $(wgport); $(wgst)" ;;
+    wgport-back)
+      p0=$(cat "$LOGS/wg-port0" 2>/dev/null); [ -n "$p0" ] && wg_set_port "$p0" ;;
     awgoff) res "awgoff: $(api PUT server '{"awg_on": false}' | head -c 300)"; swset awg off ;;
     awgoff-pending)  # выключение с новым портом и маскировкой — ждут включения (часть 1г); включение пересоздаёт остановленный
       p0=$(api GET server | jq_py 'd["port"]'); echo "$p0" >"$LOGS/awg-port0"
@@ -653,13 +667,13 @@ group)  # $3 — группа сценариев (у каждой в конце 
   case "$3" in
     aoff) L="awgoff hand-awg killwg killrouter killall stoprouter panel quick-wg button settings port restore wgport dockerrestart reboot nopanel awgon panel" ;;
     apend) L="awgoff-pending killwg reboot awgon awgport-back restore-wgport panel" ;;
-    woff) L="wgoff hand-wg killinput killrouter killall stoprouter panel quick-mixed button settings port restore dockerrestart reboot nopanel wgon panel" ;;
+    woff) L="wgoff hand-wg killinput killrouter killall stoprouter panel quick-mixed button settings port restore dockerrestart reboot nopanel wgport-off reboot wgon wgport-back panel" ;;
     both) L="awgoff wgoff panel restore dockerrestart reboot nopanel awgon wgon panel" ;;
     moveoff) L="awgoff wgoff move-down move-up wgon killwg" ;;
     move) L="" ;;
     kd) L="awgoff hand-awg killwg killall panel dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff hand-wg killinput reboot wgon restore-wgport quick-mixed" ;;
     lxc) L="awgoff hand-awg killwg panel dockerrestart awgon wgoff hand-wg killinput dockerrestart wgon restore-wgport" ;;
-    host) L="awgoff hand-awg panel wgrestart wgport restore settings port dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff hand-wg panel port restore reboot nopanel wgon restore-wgport panel" ;;
+    host) L="awgoff hand-awg panel wgrestart wgport restore settings port dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff hand-wg panel port restore reboot nopanel wgport-off reboot wgon wgport-back restore-wgport panel" ;;
     hboth) L="awgoff wgoff panel restore reboot nopanel awgon wgon panel" ;;
     hmove) L="awgoff wgoff move-down move-up wgon wgrestart" ;;
     engine) L="" ;;
