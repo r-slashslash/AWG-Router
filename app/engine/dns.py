@@ -416,6 +416,9 @@ class DnsMixin:
                 self._stop_dns()
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
             self.dns_state = None
+            # остановили сами, не падение: включат снова — запустить сразу (пауза 60 с — только после падения; иначе
+            # «выключили и включили» в ту же минуту оставляло перехват без программы — имена не разбирались до минуты)
+            self._dns_retry = 0.0
             return
         if not isinstance(getattr(self, "_dns_retry", None), (int, float)):
             self._dns_retry = 0.0

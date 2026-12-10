@@ -255,6 +255,16 @@ class DnsProgramsTest(LiveData):
         self.assertIsNone(self.e.dns_state)
         self.assertEqual(self.e._input_rule.call_args.args[1:], ("del", [("udp", 53), ("tcp", 53)]))
 
+    def test_off_and_on_starts_at_once(self):
+        """Выключили и включили в ту же минуту — программа запускается сразу: пауза 60 с — только после падения (иначе перехват
+        стоял бы без программы — имена у клиентов не разбирались до минуты; так было и в 1.26.0, сетевой тест части 2б)."""
+        self.sync(host())
+        self.e._sync_dns(host(), tr.st(panel_dns=False))
+        self.sync(host())
+        self.assertEqual(len(self.procs), 2)
+        self.assertEqual(list(self.e.dns_procs), [dns_mod.NAME])
+        self.assertIs(self.e.dns.proc, self.procs[-1])
+
     def test_all_servers_off_no_error(self):
         """«DNS на сервере» включён, а оба сервера выключены — отвечать некому, это не ошибка «нет адреса»."""
         self.e._sync_dns(host(awg_off=True, wg_net=None), tr.st(panel_dns=True, wg={"on": False}))
