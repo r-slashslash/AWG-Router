@@ -4079,7 +4079,7 @@ Object.assign(I18N.fa, {
 Object.assign(I18N.ru, {
   "srv.proto": "Протокол",
   "srv.title_of": "Сервер {proto}",
-  "srv.dns_title": "DNS для клиентов",
+  "srv.dns_title": "DNS",
   "srv.dns_shared": "Общий для всех протоколов: {protos}.",
   "srv.addrs_title_of": "Адреса сервера {proto}",
   "sh.title_of": "Ограничение скорости клиентов {proto}",
@@ -4106,7 +4106,7 @@ Object.assign(I18N.ru, {
 Object.assign(I18N.en, {
   "srv.proto": "Protocol",
   "srv.title_of": "{proto} server",
-  "srv.dns_title": "DNS for clients",
+  "srv.dns_title": "DNS",
   "srv.dns_shared": "Shared by every protocol: {protos}.",
   "srv.addrs_title_of": "{proto} server addresses",
   "sh.title_of": "{proto} client speed limit",
@@ -4133,7 +4133,7 @@ Object.assign(I18N.en, {
 Object.assign(I18N.zh, {
   "srv.proto": "协议",
   "srv.title_of": "{proto} 服务器",
-  "srv.dns_title": "客户端的 DNS",
+  "srv.dns_title": "DNS",
   "srv.dns_shared": "所有协议共用：{protos}。",
   "srv.addrs_title_of": "{proto} 服务器地址",
   "sh.title_of": "{proto} 客户端速度限制",
@@ -4160,7 +4160,7 @@ Object.assign(I18N.zh, {
 Object.assign(I18N.fa, {
   "srv.proto": "پروتکل",
   "srv.title_of": "سرور {proto}",
-  "srv.dns_title": "DNS برای کلاینت‌ها",
+  "srv.dns_title": "DNS",
   "srv.dns_shared": "مشترک برای همهٔ پروتکل‌ها: {protos}.",
   "srv.addrs_title_of": "نشانی‌های سرور {proto}",
   "sh.title_of": "محدودیت سرعت کلاینت‌های {proto}",

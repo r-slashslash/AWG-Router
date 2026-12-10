@@ -73,7 +73,7 @@ additional incoming address come later. Most important first.
   are all of that server's settings and nothing of the other's: its switch, where it runs and whether it is running, what
   its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for WireGuard one
   number, 25 by default), Docker visibility, whether its clients see each other and its speed limit; AmneziaWG also has
-  its masking and its engine. Above the protocol choice is the one block shared by every server, **DNS for clients**:
+  its masking and its engine. Above the protocol choice is the one block shared by every server, **DNS**:
   the DNS servers, DNS on the server, its encryption and its state with the addresses that client configs of each server
   name. Changing the protocol with something unsaved keeps you where you are and lights the save bar, as leaving the tab
   does. **The AmneziaWG server can be switched off too** (**The AmneziaWG server is on**):

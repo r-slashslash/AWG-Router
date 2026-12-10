@@ -156,6 +156,8 @@ class TextsTest(unittest.TestCase):
             self.assertEqual(i18n.count(f'"{k}":'), 4, k)
         for k in ("srv.title", "srv.clients_title", "sh.title"):          # заменены текстами с протоколом
             self.assertNotIn(f'"{k}":', i18n, k)
+        # общий блок DNS (этап 2.4, часть 2в) называется просто «DNS» на всех языках (владелец 2026-12-10 17:48)
+        self.assertEqual(re.findall(r'"srv.dns_title": "([^"]*)"', i18n), ["DNS"] * 4)
         # «Выключен: порт закрыт…» у одного выключенного — убрана (владелец 2026-12-09, часть 6б): ключа нет ни на одном языке
         self.assertNotIn('"srv.off_line":', i18n)
         # у каждого — имя протокола: «Сервер WireGuard», «DNS для клиентов WireGuard» (Р1), «… клиентов WireGuard» (Р4)

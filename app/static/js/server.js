@@ -74,7 +74,8 @@ function srvOn(p = srvProto) { return p === "awg" ? SRV.awg_on !== false : srvVi
 function srvAllOff(on) { return !on && srvProtos().every((p) => p === srvProto || !srvOn(p)); }
 function protoName(p = srvProto) { return PROTO_TITLE[p] || p; }
 
-// поля по смыслу (владелец 2026-11-19): слева «Сервер …» — выключатель, адреса, порт, подсеть, MTU; справа «DNS для клиентов …»
+// поля по смыслу (владелец 2026-11-19): слева «Сервер …» — выключатель, порт, подсеть, MTU; справа — адреса сервера протокола;
+// над выбором протокола — общий блок «DNS» (dnsSection)
 function viewServer() {
   if (!S.target) return `<div class="panel empty"><p>${esc(t("status.no_target"))}</p></div>`;
   if (!SRV) { loadServer(); return `<p class="muted">${esc(t("probe.checking"))}</p>`; }
@@ -165,7 +166,7 @@ function viewServer() {
   ${shapingSection()}
   ${awg ? engineSection() : ""}`;
 }
-/** «DNS для клиентов» — один на все протоколы (владелец 2026-12-10 12:29), блок над выбором протокола (Р30, вариант 1:
+/** «DNS» — один на все протоколы (владелец 2026-12-10 12:29; имя блока — владелец 17:48), блок над выбором протокола (Р30, вариант 1:
     что выше кнопок протоколов — для всех, ниже — для выбранного; при смене протокола блок не меняется). Поля — общие
     (SRV, имена без блока протокола: client_dns, panel_dns, panel_dns_enc), сохраняются вверху тела при любом протоколе */
 function dnsSection() {
