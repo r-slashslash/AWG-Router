@@ -403,7 +403,7 @@ else:
     print("NO answer")
 PY
 )
-    res "dnsq $who: DNS on the server at its config's address: $a"
+    res "dnsq $who: DNS on the server at its config's address: $a (rcode 5 REFUSED is our program too: Default is the dead exit - a temporary block)"
   done
 }
 
@@ -529,7 +529,7 @@ wgprep)
 dnsq) dnsq ;;
 
 scn)  # $3 — сценарий, $4 — вид разбора (new | move)
-  name=$3; kind=${4:-new}
+  name=$3; kind=${4:-new}; byhand=""
   t0=$(date +%s.%N); mark "scenario $name (switches: awg=$(sw awg) wg=$(sw wg))"; sitecnt "$LOGS/cnt-a.json"
   case "$name" in
     reboot) if hmode; then reboot_host; else systemctl stop docker.socket docker; sleep 3; systemctl start docker; fi ;;
@@ -588,7 +588,14 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
       wg_conf "$(wgport)"; ip netns exec uwg "$(wgtool)" setconf wgc "$LOGS/wgc.conf" ;;
     ifgone) in_ns amnezia-awg2 ip link del awg0; echo "awg0 deleted in the input" ;;
     ifgone-wg) if hmode; then ip link del awgw0; else in_ns awg-router-wg ip link del awgw0; fi; echo "awgw0 deleted" ;;
-    wgrestart) systemctl restart awg-router-wg; echo "the WireGuard service restarted by hand: $(systemctl is-active awg-router-wg)" ;;
+    wgrestart) systemctl restart awg-router-wg; echo "the WireGuard service restarted by hand: $(systemctl is-active awg-router-wg)"
+      [ "$(sw wg)" = off ] && byhand=wg ;;
+    hand-awg)  # выключенный AmneziaWG запущен руками: клиентам — ничего (ворота без срока, закрытый страж / закрытый awg0), проход останавливает
+      if hmode; then systemctl start awg-quick@awg0; else docker start amnezia-awg2 >/dev/null; fi
+      res "hand-awg: started by hand: $(awgst)"; byhand=awg ;;
+    hand-wg)
+      if hmode; then systemctl start awg-router-wg; else docker start awg-router-wg >/dev/null; fi
+      res "hand-wg: started by hand: $(wgst)"; byhand=wg ;;
     wgoff) res "wgoff: $(api PUT server '{"wg": {"on": false}}' | head -c 200)"; swset wg off ;;
     wgon) swset wg on; res "wgon: $(api PUT server '{"wg": {"on": true}}' | head -c 200)" ;;
     awgoff) res "awgoff: $(api PUT server '{"awg_on": false}' | head -c 300)"; swset awg off ;;
@@ -638,21 +645,21 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
   sleep 12
   sitecnt "$LOGS/cnt-b.json"
   state "$name"
-  POLL_LOG=poll.log python3 "$HERE/window.py" "$LOGS" "$t0" "$(date +%s.%N)" "$MODE-$name" "$kind" "$( hmode && echo host || echo container)" "$(awgport)" \
+  BYHAND=$byhand POLL_LOG=poll.log python3 "$HERE/window.py" "$LOGS" "$t0" "$(date +%s.%N)" "$MODE-$name" "$kind" "$( hmode && echo host || echo container)" "$(awgport)" \
     | tee -a "$LOGS/results.txt"
   true ;;
 
 group)  # $3 — группа сценариев (у каждой в конце оба протокола включены и клиенты обоих ходят — сброс для следующей)
   case "$3" in
-    aoff) L="awgoff killwg killrouter killall stoprouter panel quick-wg button settings port restore wgport dockerrestart reboot nopanel awgon panel" ;;
+    aoff) L="awgoff hand-awg killwg killrouter killall stoprouter panel quick-wg button settings port restore wgport dockerrestart reboot nopanel awgon panel" ;;
     apend) L="awgoff-pending killwg reboot awgon awgport-back restore-wgport panel" ;;
-    woff) L="wgoff killinput killrouter killall stoprouter panel quick-mixed button settings port restore dockerrestart reboot nopanel wgon panel" ;;
+    woff) L="wgoff hand-wg killinput killrouter killall stoprouter panel quick-mixed button settings port restore dockerrestart reboot nopanel wgon panel" ;;
     both) L="awgoff wgoff panel restore dockerrestart reboot nopanel awgon wgon panel" ;;
     moveoff) L="awgoff wgoff move-down move-up wgon killwg" ;;
     move) L="" ;;
-    kd) L="awgoff killwg killall panel dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff killinput reboot wgon restore-wgport quick-mixed" ;;
-    lxc) L="awgoff killwg panel dockerrestart awgon wgoff killinput dockerrestart wgon restore-wgport" ;;
-    host) L="awgoff panel wgrestart wgport restore settings port dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff panel port restore reboot nopanel wgon restore-wgport panel" ;;
+    kd) L="awgoff hand-awg killwg killall panel dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff hand-wg killinput reboot wgon restore-wgport quick-mixed" ;;
+    lxc) L="awgoff hand-awg killwg panel dockerrestart awgon wgoff hand-wg killinput dockerrestart wgon restore-wgport" ;;
+    host) L="awgoff hand-awg panel wgrestart wgport restore settings port dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff hand-wg panel port restore reboot nopanel wgon restore-wgport panel" ;;
     hboth) L="awgoff wgoff panel restore reboot nopanel awgon wgon panel" ;;
     hmove) L="awgoff wgoff move-down move-up wgon wgrestart" ;;
     engine) L="" ;;

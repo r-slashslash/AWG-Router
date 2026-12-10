@@ -207,10 +207,18 @@ if touched("awg"):
     res(f"X1 (AmneziaWG switched off, its server up): {show(x1)}")
 if touched("wg"):
     res(f"X2 (WireGuard switched off, its server up): {show(x2)}")
-if x1:
-    bad.append("X1")
-if x2:
-    bad.append("X2")
+# запущен руками при выключенном (BYHAND=awg|wg): поднят — законно, но до конца окна проход должен остановить его снова
+BYHAND = os.environ.get("BYHAND", "")
+for proto, xs, code in (("awg", x1, "X1"), ("wg", x2, "X2")):
+    if not xs:
+        continue
+    if BYHAND == proto:
+        left = any(abs(b - t1) < 1e-6 for _, b in xs)
+        res(f"{code} by hand: up {sum(b - a for a, b in xs):.2f} s, " + ("STILL UP at the end of the window" if left else "stopped again by the panel"))
+        if left:
+            bad.append(code + "-left")
+    else:
+        bad.append(code)
 
 
 def off_probes(f, proto, label):
