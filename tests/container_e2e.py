@@ -995,7 +995,8 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
     общими серверами, страж каждого входа ведёт порт 53 своих клиентов к ней. Клиенты спрашивают SITE_IP: перехваченный запрос
     отвечает общими серверами (D_AWG — A_AWG), не перехваченный — сам SITE_IP (A_SELF). В конфигах — адрес сервера протокола в
     VPN; поля DNS в блоке WireGuard ничего не значат; «DNS на сервере» выключили — программы нет, оба клиента не перехвачены,
-    стражи без перехвата. Мимо маршрутизатора — 0. Выключатель протокола под непрерывными запросами — часть 2в."""
+    стражи без перехвата. Мимо маршрутизатора — 0. Выключатель WireGuard под непрерывными запросами — wg_switch_dns (часть
+    2в)."""
     from app import config, routernet
     from app.engine import dns as dns_mod
     servers = []
@@ -1033,6 +1034,7 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
                         and sv["panel_dns_addr"] != wv["panel_dns_addr"]
                         and sorted(sv.get("panel_dns_addrs") or []) == sorted([sv["panel_dns_addr"], wv["panel_dns_addr"]]),
                         (sv["panel_dns_addr"], wv["panel_dns_addr"], sv.get("panel_dns_addrs"))))
+        wg_switch_dns(results, eng, passes, servers)
         eng.srv.update_server({"panel_dns": False})
         passes(3)
         got_w, got_a = wait_ask(WCLI_NS, f"DNS 0 {A_SELF}"), wait_ask(CLI_NS, f"DNS 0 {A_SELF}")
@@ -1049,6 +1051,117 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
         passes(2)
         for p in servers:
             p.kill()
+
+
+def _test_cert(d: str, ip: str) -> tuple[str, str]:
+    """Сертификат тестового сервера DoT на адрес ip (программа DNS сверяет его по адресу, как у настоящего сервера)."""
+    crt, key = os.path.join(d, "dot.crt"), os.path.join(d, "dot.key")
+    sh("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+       "-subj", "/CN=dns-e2e", "-addext", f"subjectAltName=IP:{ip}", "-keyout", key, "-out", crt)
+    return crt, key
+
+
+# новые соединения программы DNS с сервером DoT (SYN без ACK) — в сети «интернета»
+DOT_SYN = (f"table inet awgr_e2e_dot {{\n chain i {{\n  type filter hook input priority -10; policy accept;\n"
+           f"  ip daddr {D_AWG} tcp dport 853 tcp flags & (syn | ack) == syn counter\n }}\n}}\n")
+
+
+def _dot_syns() -> int:
+    p = sh("ip", "netns", "exec", SITE_NS, "nft", "-j", "list", "table", "inet", "awgr_e2e_dot", check=False)
+    return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+               for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
+
+
+class DnsWatch:
+    """Клиент спрашивает DNS без перерыва, пока идёт действие: каждый раз новое имя «*.slow.test», сервер DNS отвечает на
+    него через 1 с — запрос почти всё время «в пути» у программы DNS на сервере (перечитала она настройки посреди — ответ
+    должен дойти). Сколько раз ответили, сколько нет."""
+
+    def __init__(self, ns, want):
+        self.ns, self.want = ns, want
+        self.ok, self.fail, self.bad, self.stop = 0, 0, [], threading.Event()
+        self.th = threading.Thread(target=self._run, daemon=True)
+        self.th.start()
+
+    def _run(self):
+        while not self.stop.is_set():
+            got = ask(self.ns, SITE_IP, f"n{os.urandom(5).hex()}.slow.test")
+            if got == self.want:
+                self.ok += 1
+            else:
+                self.fail += 1
+                self.bad.append(got)
+            time.sleep(0.05)
+
+    def done(self):
+        self.stop.set()
+        self.th.join(30)
+        return self.ok, self.fail
+
+
+def wg_switch_dns(results, eng, passes, servers) -> None:
+    """Этап 2.4, часть 2в (владелец 2026-12-10 12:29: выключатель одного протокола — без сброса запросов клиентов другого):
+    режим контейнера, выключатель WireGuard под непрерывными запросами клиента AmneziaWG (режим хоста — выключатель AmneziaWG,
+    host_e2e.own_dns_host). Общий сервер DNS — по DoT (D_AWG:853, тестовый сертификат): так видны и соединения программы с
+    ним. Два наблюдателя спрашивают новые имена, на которые сервер отвечает через 1 с, — запросы всё время «в пути».
+    WireGuard выключили и включили дважды: ни одного потерянного ответа (адрес, где слушает программа, она не трогала),
+    та же программа (без перезапуска) и ни одного нового соединения с сервером DNS (лёгкое перечитывание: полное закрыло бы
+    соединения программы, и следующие имена ждали бы нового рукопожатия TLS); включили — клиенту WireGuard снова отвечает
+    она."""
+    d = tempfile.mkdtemp(prefix="awgr-dot-")
+    crt, key = _test_cert(d, D_AWG)
+    servers.append(subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
+                                     os.path.join(ROOT, "tests", "e2e_servers.py"), "dot", D_AWG, crt, key,
+                                     f"plain.test={A_AWG}", f"*.slow.test={A_AWG}~1.0"]))
+    sh("ip", "netns", "exec", SITE_NS, "nft", "-f", "-", input=DOT_SYN)
+    real = eng._run_dns
+    # сертификат тестового сервера — программе DNS (поле ca_file читает только она и только в тестах, как в netns_e2e)
+    eng._run_dns = lambda t, cfg, mt, state: real(t, {**cfg, "ca_file": crt}, mt, state)
+    want, watches = f"DNS 0 {A_AWG}", []
+    try:
+        eng.srv.update_server({"panel_dns_enc": "dot"})
+        passes(2)
+        got = wait_ask(CLI_NS, want, name=f"n{os.urandom(5).hex()}.slow.test")
+        results.append(("2.4, 2в: «DNS на сервере» по DoT — клиенту AmneziaWG отвечает программа через сервер DoT",
+                        got == want, got))
+        pid = eng.dns.proc.pid if eng.dns else None
+        watches = [DnsWatch(CLI_NS, want) for _ in range(2)]
+        time.sleep(4)                                   # соединения программы с сервером DoT уже открыты
+        syn0 = _dot_syns()
+        for _ in range(2):
+            eng.srv.update_wg({"on": False})
+            passes(3)
+            eng.srv.update_wg({"on": True})
+            passes(3)
+        time.sleep(3)
+        got = [w.done() for w in watches]
+        syn1 = _dot_syns()
+        ok, fail = sum(x[0] for x in got), sum(x[1] for x in got)
+        results.append(("2.4, 2в: WireGuard выключили и включили дважды под непрерывными запросами клиента AmneziaWG — "
+                        "ни одного потерянного ответа", ok > 10 and fail == 0,
+                        (ok, fail, [b for w in watches for b in w.bad][:3])))
+        results.append(("2.4, 2в: …та же программа DNS (без перезапуска)",
+                        pid is not None and eng.dns is not None and eng.dns.proc.pid == pid,
+                        (pid, eng.dns and eng.dns.proc.pid)))
+        results.append(("2.4, 2в: …ни одного нового соединения с сервером DNS (лёгкое перечитывание: соединения остались)",
+                        syn0 > 0 and syn1 == syn0, (syn0, syn1)))
+        end, got = time.time() + 60, ""
+        while time.time() < end and got != want:
+            reconnect(WCLI_NS)                          # клиент WireGuard после перезапуска входа «слеп» до 15 с
+            got = ask(WCLI_NS)
+            time.sleep(1)
+        results.append(("2.4, 2в: …включили — клиенту WireGuard снова отвечает она",
+                        got == want and eng.dns is not None and eng.dns.proc.pid == pid, got))
+    finally:
+        for w in watches:
+            w.done()
+        del eng._run_dns
+        eng.srv.update_server({"panel_dns_enc": "plain"})
+        if eng.srv.wg_view().get("on") is False:      # прервались между выключением и включением
+            eng.srv.update_wg({"on": True})
+        passes(2)
+        sh("ip", "netns", "exec", SITE_NS, "nft", "delete", "table", "inet", "awgr_e2e_dot", check=False)
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
