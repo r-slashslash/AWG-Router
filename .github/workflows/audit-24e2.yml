@@ -1,0 +1,99 @@
+# Временный стенд этапа 2.4, часть 2д2 (AWG Router 1.27.0): пути, где программы DNS панели нет, а клиенты спрашивают адрес
+# сервера (защита «В» части 2д), через настоящий установщик на настоящем Docker — свой контейнер, режим хоста, контейнер не
+# панелью; остановка, падение, «Вернуть всё напрямую», «перезагрузка» без панели, обновление, откат на 1.26.0 и снова вперёд,
+# переход режима, удаление с оставленным сервером и его обрыв, новая установка поверх. Цепочки — audit/m6/dd.sh, какие задания
+# идут — audit/m6/run.txt. Удалить с веткой audit-tmp-24e2; метки audit-24e2-* в ghcr.io удаляет владелец.
+name: audit-24e2
+on:
+  push:
+    branches: [audit-tmp-24e2]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+      serverx: ${{ steps.b.outputs.serverx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-24e2-panel" .
+          docker build -q -t "$r:audit-24e2-server" awg-server
+          # serverx: другой образ сервера — обновление делает маршрутизатор и свой вход заново
+          rm -rf /tmp/sx && cp -r awg-server /tmp/sx && echo "LABEL dd=another" >>/tmp/sx/Dockerfile
+          docker build -q -t "$r:audit-24e2-serverx" /tmp/sx
+          for t in panel server serverx; do
+            docker push -q "$r:audit-24e2-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-24e2-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: ddc, chain: ddc, mode: own}
+          - {id: ddc-d20, chain: ddc, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: ddh, chain: ddh, mode: host}
+          - {id: ddcb, chain: ddcb, mode: own}
+          - {id: ddhb, chain: ddhb, mode: host}
+          - {id: dda, chain: dda, mode: app}
+          - {id: ddcut-n1, chain: ddcut, mode: own, cut: n1}
+          - {id: ddcut-n2, chain: ddcut, mode: own, cut: n2}
+          - {id: ddcut-un, chain: ddcut, mode: own, cut: "o:app.uninstall"}
+          - {id: ddcut-unmod, chain: ddcut, mode: own, cut: "o:app.uninstall", cuthow: mod}
+          - {id: ddcut-hn1, chain: ddcut, mode: host, cut: hn1}
+          - {id: ddcut-hn2, chain: ddcut, mode: host, cut: hn2}
+          - {id: ddcut-hun, chain: ddcut, mode: host, cut: "o:app.uninstall"}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} F2_LOGS=/root/dd PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }} SERVERX_REF=${{ needs.images.outputs.serverx }} bash audit/m6/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: $ST chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST logs || true
