@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Замер выходов SOCKS5 (TUN → SOCKS5): hev-socks5-tunnel разных версий против sing-box (tun + socks).
 
-Пространство exc: клиент и программа выхода (её TUN, маршрут к «сайту» 10.99.0.2 через него — как маршрутизатор панели
-ведёт клиента в выход); пространство exs: прокси (hev-socks5-server с логином) и «сайт» на 10.99.0.2.
+Пространство exk — клиент; exc — «маршрутизатор»: пересылка и программа выхода (её TUN, маршрут к «сайту» 10.99.0.2
+через него — как маршрутизатор панели ведёт клиента в выход; трафик пересылаемый, не свой: системный стек sing-box
+со своим же адресом клиента не работает); exs — прокси (свой сервер стенда, логин и пароль) и «сайт» на 10.99.0.2.
 Программа выхода — на своём ядре (--srv-cpu); итог — строки RESULT.
 """
 import argparse
@@ -15,7 +16,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from bench import core_busy, mem, proc_cpu, wait_port  # noqa: E402
+from bench import core_busy, mem, proc_cpu  # noqa: E402
 
 DST = "10.99.0.2"
 PROXY = "10.252.0.1"
@@ -28,7 +29,7 @@ def sh(*c, check=True, ns=None):
 
 
 def setup():
-    for ns in ("exc", "exs"):
+    for ns in ("exk", "exc", "exs"):
         sh("ip", "netns", "del", ns, check=False)
         sh("ip", "netns", "add", ns)
         sh("ip", "-n", ns, "link", "set", "lo", "up")
@@ -38,6 +39,14 @@ def setup():
     sh("ip", "-n", "exc", "link", "set", "exv", "up")
     sh("ip", "-n", "exs", "link", "set", "exw", "up")
     sh("ip", "-n", "exs", "addr", "add", f"{DST}/32", "dev", "lo")
+    sh("ip", "link", "add", "exk0", "netns", "exk", "type", "veth", "peer", "name", "exk1", "netns", "exc")
+    sh("ip", "-n", "exk", "addr", "add", "10.253.0.2/30", "dev", "exk0")
+    sh("ip", "-n", "exc", "addr", "add", "10.253.0.1/30", "dev", "exk1")
+    sh("ip", "-n", "exk", "link", "set", "exk0", "up", "mtu", "1500")
+    sh("ip", "-n", "exc", "link", "set", "exk1", "up", "mtu", "1500")
+    sh("ip", "-n", "exk", "route", "add", "default", "via", "10.253.0.1")
+    sh("sysctl", "-qw", "net.ipv4.ip_forward=1", ns="exc")
+    sh("sysctl", "-qw", "net.ipv4.conf.all.rp_filter=2", ns="exc")
 
 
 class Exits:
@@ -52,25 +61,17 @@ class Exits:
         print("RESULT " + json.dumps(d), flush=True)
 
     def start_side(self):
+        """Прокси выхода — свой сервер стенда (hev-socks5-server отказывал UDP ASSOCIATE от sing-box, код 1)."""
         a = self.a
-        conf = os.path.join(self.work, "proxy.yml")
-        with open(os.path.join(self.work, "proxy-auth.txt"), "w") as f:
-            f.write("exuser expass\n")
-        with open(conf, "w") as f:
-            f.write(f"""main:
-  workers: 1
-  port: 1080
-  listen-address: '{PROXY}'
-  udp-listen-address: '{PROXY}'
-auth:
-  file: {self.work}/proxy-auth.txt
-misc:
-  log-file: stderr
-  log-level: warn
-  limit-nofile: 65535
-""")
-        self.proxy = subprocess.Popen(["ip", "netns", "exec", "exs", "taskset", "-c", a.proxy_cpu,
-                                       "hev-socks5-server", conf])
+        import hashlib
+        salt = "00" * 16
+        users = os.path.join(self.work, "proxy-users.json")
+        with open(users, "w") as f:
+            json.dump({"users": {"exuser": {"salt": salt, "hash": hashlib.sha256(bytes(16) + b"expass").hexdigest(),
+                                            "addr": PROXY}}, "plain": {"exuser": "expass"}}, f)
+        self.proxy = subprocess.Popen(["ip", "netns", "exec", "exs", "taskset", "-c", a.proxy_cpu, sys.executable,
+                                       os.path.join(HERE, "socksin.py"), "--users", users, "--listen",
+                                       f"{PROXY}:1080", "--dns", f"{DST}:53"])
         self.sink = subprocess.Popen(["ip", "netns", "exec", "exs", sys.executable, os.path.join(HERE, "sink.py"),
                                       "--addr", DST, "--workers", "2", "--cpus", a.sink_cpus])
         time.sleep(1.5)
@@ -149,7 +150,7 @@ misc:
             self.p.wait()
 
     def load(self, mode, *args):
-        c = ["ip", "netns", "exec", "exc", sys.executable, os.path.join(HERE, "load.py"), mode, "--plain",
+        c = ["ip", "netns", "exec", "exk", sys.executable, os.path.join(HERE, "load.py"), mode, "--plain",
              "--users", os.path.join(self.work, "nousers.json"), "--dst", DST, "--cpus", self.a.cli_cpus] + \
             [str(x) for x in args]
         r = subprocess.run(c, capture_output=True, text=True, timeout=120)
@@ -219,7 +220,7 @@ def main():
                     pass
     finally:
         e.stop_side()
-        for ns in ("exc", "exs"):
+        for ns in ("exk", "exc", "exs"):
             sh("ip", "netns", "del", ns, check=False)
 
 
