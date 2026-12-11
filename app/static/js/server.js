@@ -174,14 +174,11 @@ function viewServer() {
     (SRV, имена без блока протокола: client_dns, panel_dns, panel_dns_enc), сохраняются вверху тела при любом протоколе */
 function dnsSection() {
   const ps = srvProtos(), addrs = SRV.panel_dns_addrs || (SRV.panel_dns_addr ? [SRV.panel_dns_addr] : []);
-  // имена, которые программы отдают прокси SOCKS5, сервер спрашивает у тех же серверов DNS (С29): подсказка называет и их, раз
-  // SOCKS5 среди протоколов (Р26)
-  const sx = (k) => ps.includes("socks") ? " " + t(k) : "";
   return `<section class="section">
     <div class="section-head"><div><h2>${esc(t("srv.dns_title"))}</h2>${ps.length > 1 ? `<p class="muted small">${esc(t("srv.dns_shared", { protos: ps.map((p) => protoName(p)).join(sep("list")) }))}</p>` : ""}</div></div>
     <div class="panel panel-pad"><div class="grid2">
       <div>
-        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint") + sx("srv.dns_hint_socks"))}</span></label>
+        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
         <div class="field">
           <label class="check"><input type="checkbox" data-field="panel_dns" id="s-pdns" ${SRV.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
           ${needConfigs("w-pdns")}${needConfigs("w-pdns-on", "srv.pdns_on_configs")}

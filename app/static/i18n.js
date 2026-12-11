@@ -890,7 +890,7 @@ Object.assign(I18N.ru, {
   "srv.subnet": "Подсеть", "srv.subnet_hint": "Например 10.8.1.0/24.", "srv.subnet_locked_hint": "Меняется, только пока нет клиентов.",
   "srv.dns_servers": "Серверы DNS", "srv.dns_hint": "IPv4, через запятую.", "srv.need_configs": "Клиентам понадобятся новые конфиги.", "srv.pdns_on_configs": "Чтобы он действовал и в браузере Chrome, клиентам нужны новые конфиги.",
   "srv.panel_dns": "DNS на сервере",
-  "srv.panel_dns_hint": "Обычные запросы DNS клиентов (порт 53), к любому серверу DNS, идут к серверу ({addr}), он — к серверам выше, тем же путём, что и трафик клиента. DoT (порт 853) клиентам закрыт: на телефоне «Частный DNS» — «Автоматически». DoH, включённый в браузере или приложении, идёт мимо.",
+  "srv.panel_dns_hint": "Обычные запросы DNS клиентов (порт 53), к любому серверу DNS, идут к серверу ({addr}), он — к серверам выше, тем же путём, что и трафик клиента. DoT (порт 853) клиентам закрыт: на телефоне «Частный DNS» — «Автоматически». Chrome и Firefox свой DoH не включают; DoH, включённый вручную в браузере или приложении, идёт мимо.",
   "srv.panel_dns_more": "Зачем это и как настроить",
   "srv.panel_dns_cascade": "Для каскада. Сайты, которые идут напрямую по списку адресов, получают адреса страны выхода и открываются медленнее. Лучше правило по доменам «Напрямую» (можно зоной, .ru) со «Своим DNS» — местным, например 77.88.8.8.",
   "srv.pdns_direct_down": "Серверы DNS не отвечают напрямую", "srv.pdns_last": "Сервер DNS {server} не отвечает {path} — отвечает следующий", "srv.pdns_last_own": { one: "Свой DNS правила {rules}: {server} не отвечает {path} — отвечает следующий", few: "Свой DNS правил {rules}: {server} не отвечает {path} — отвечает следующий", many: "Свой DNS правил {rules}: {server} не отвечает {path} — отвечает следующий", other: "Свой DNS правил {rules}: {server} не отвечает {path} — отвечает следующий" }, "srv.pdns_rule": "«{name}»", "srv.pdns_via_direct": "напрямую", "srv.pdns_via_addr": "напрямую с адреса {ip}", "srv.pdns_via_exit": "через выход «{name}»",
@@ -1009,7 +1009,7 @@ Object.assign(I18N.en, {
   "srv.subnet": "Subnet", "srv.subnet_hint": "For example 10.8.1.0/24.", "srv.subnet_locked_hint": "Can only change while there are no clients.",
   "srv.dns_servers": "DNS servers", "srv.dns_hint": "IPv4, comma-separated.", "srv.need_configs": "Clients will need new configs.", "srv.pdns_on_configs": "For it to work in the Chrome browser too, clients need new configs.",
   "srv.panel_dns": "DNS on the server",
-  "srv.panel_dns_hint": "Every plain DNS query of clients (port 53), to any DNS server, goes to the server ({addr}), and it asks the servers above the same way the client's traffic goes. DoT (port 853) is closed to clients: set Private DNS on phones to Automatic. DoH turned on in a browser or an app goes around it.",
+  "srv.panel_dns_hint": "Every plain DNS query of clients (port 53), to any DNS server, goes to the server ({addr}), and it asks the servers above the same way the client's traffic goes. DoT (port 853) is closed to clients: set Private DNS on phones to Automatic. Chrome and Firefox don't turn on their own DoH; DoH turned on by hand in a browser or an app goes around it.",
   "srv.panel_dns_more": "Why and how to set it up",
   "srv.panel_dns_cascade": "For a cascade. Sites that go direct by an address list get addresses for the exit's country and open slower. Better a domain rule “Direct” (a zone works, .com) with “Own DNS” — a local one, e.g. 9.9.9.9.",
   "srv.pdns_direct_down": "The DNS servers don't answer directly", "srv.pdns_last": "DNS server {server} doesn't answer {path} — the next one answers", "srv.pdns_last_own": { one: "Own DNS of rule {rules}: {server} doesn't answer {path} — the next one answers", other: "Own DNS of rules {rules}: {server} doesn't answer {path} — the next one answers" }, "srv.pdns_rule": "“{name}”", "srv.pdns_via_direct": "directly", "srv.pdns_via_addr": "directly from {ip}", "srv.pdns_via_exit": "through the exit “{name}”",
@@ -1128,7 +1128,7 @@ Object.assign(I18N.zh, {
   "srv.subnet": "子网", "srv.subnet_hint": "例如 10.8.1.0/24。", "srv.subnet_locked_hint": "仅在没有客户端时可修改。",
   "srv.dns_servers": "DNS 服务器", "srv.dns_hint": "IPv4，用逗号分隔。", "srv.need_configs": "客户端需要新配置。", "srv.pdns_on_configs": "要让它在 Chrome 浏览器中也生效，客户端需要新配置。",
   "srv.panel_dns": "服务器上的 DNS",
-  "srv.panel_dns_hint": "客户端的普通 DNS 查询（端口 53，发往任何 DNS 服务器）都由服务器（{addr}）处理，服务器再经与客户端流量相同的路径查询上面的服务器。客户端的 DoT（端口 853）被关闭：手机上的「私人 DNS」请设为「自动」。浏览器或应用中开启的 DoH 会绕过它。",
+  "srv.panel_dns_hint": "客户端的普通 DNS 查询（端口 53，发往任何 DNS 服务器）都由服务器（{addr}）处理，服务器再经与客户端流量相同的路径查询上面的服务器。客户端的 DoT（端口 853）被关闭：手机上的「私人 DNS」请设为「自动」。Chrome 和 Firefox 不会自行开启 DoH；在浏览器或应用中手动开启的 DoH 会绕过它。",
   "srv.panel_dns_more": "作用与设置方法",
   "srv.panel_dns_cascade": "用于级联。按地址列表直连的网站会得到出口所在国家的地址，打开更慢。更好的是「直连」的域名规则（可以整个域，如 .cn）加「专用 DNS」——用本地的，例如 223.5.5.5。",
   "srv.pdns_direct_down": "DNS 服务器直连时没有响应", "srv.pdns_last": "DNS 服务器 {server} {path}没有响应——由下一个服务器应答", "srv.pdns_last_own": "规则{rules}的专用 DNS：{server} {path}没有响应——由下一个应答", "srv.pdns_rule": "「{name}」", "srv.pdns_via_direct": "直连时", "srv.pdns_via_addr": "从 {ip} 直连时", "srv.pdns_via_exit": "经出口「{name}」时",
@@ -1247,7 +1247,7 @@ Object.assign(I18N.fa, {
   "srv.subnet": "زیرشبکه", "srv.subnet_hint": "مثلاً 10.8.1.0/24.", "srv.subnet_locked_hint": "فقط وقتی کلاینتی نیست قابل تغییر است.",
   "srv.dns_servers": "سرورهای DNS", "srv.dns_hint": "IPv4، با ویرگول جدا کنید.", "srv.need_configs": "کلاینت‌ها به پیکربندی تازه نیاز خواهند داشت.", "srv.pdns_on_configs": "تا در مرورگر Chrome هم کار کند، کلاینت‌ها به پیکربندی تازه نیاز دارند.",
   "srv.panel_dns": "DNS روی سرور",
-  "srv.panel_dns_hint": "همهٔ درخواست‌های معمولی DNS کلاینت‌ها (درگاه 53)، به هر سرور DNS، به سرور ({addr}) می‌رود و سرور از سرورهای بالا می‌پرسد، از همان مسیر ترافیک کلاینت. DoT (درگاه 853) برای کلاینت‌ها بسته است: در گوشی «DNS خصوصی» را روی «خودکار» بگذارید. DoH که در مرورگر یا برنامه روشن شده، آن را دور می‌زند.",
+  "srv.panel_dns_hint": "همهٔ درخواست‌های معمولی DNS کلاینت‌ها (درگاه 53)، به هر سرور DNS، به سرور ({addr}) می‌رود و سرور از سرورهای بالا می‌پرسد، از همان مسیر ترافیک کلاینت. DoT (درگاه 853) برای کلاینت‌ها بسته است: در گوشی «DNS خصوصی» را روی «خودکار» بگذارید. Chrome و Firefox خودشان DoH را روشن نمی‌کنند؛ DoH که دستی در مرورگر یا برنامه روشن شده، آن را دور می‌زند.",
   "srv.panel_dns_more": "چرا و چطور تنظیم کنیم",
   "srv.panel_dns_cascade": "برای آبشار. سایت‌هایی که با فهرست نشانی مستقیم می‌روند، نشانی‌های کشور خروجی را می‌گیرند و کندتر باز می‌شوند. بهتر است قانون دامنهٔ «مستقیم» (یک ناحیهٔ کامل هم می‌شود، ‎.ir‎) با «DNS ویژه» — یک DNS محلی، مثلاً 178.22.122.100.",
   "srv.pdns_direct_down": "سرورهای DNS به‌طور مستقیم پاسخ نمی‌دهند", "srv.pdns_last": "سرور DNS {server} {path} پاسخ نمی‌دهد — سرور بعدی پاسخ می‌دهد", "srv.pdns_last_own": "DNS ویژهٔ قانون {rules}: {server} {path} پاسخ نمی‌دهد — بعدی پاسخ می‌دهد", "srv.pdns_rule": "«{name}»", "srv.pdns_via_direct": "به‌طور مستقیم", "srv.pdns_via_addr": "به‌طور مستقیم از نشانی {ip}", "srv.pdns_via_exit": "از خروجی «{name}»",
@@ -4297,7 +4297,6 @@ Object.assign(I18N.ru, {
   "srv.socks_subnet_hint": "Меняется и при клиентах: ссылки те же, открытые соединения оборвутся один раз.",
   "srv.socks_subnet_restart": "Сервер SOCKS5 запустится заново: открытые соединения пользователей оборвутся один раз.",
   "srv.in_host_hint_socks": "К нему подключаются программы клиентов, он в ссылке для Telegram и на личной странице. Клиенту можно выбрать другой в его окне.",
-  "srv.dns_hint_socks": "Клиентам VPN — в конфиги (без «DNS на сервере»); у них же сервер спрашивает имена, которые программы отдают прокси SOCKS5.",
   "toast.relink": "Клиентам SOCKS5 нужны новые ссылки",
 });
 Object.assign(I18N.en, {
@@ -4315,7 +4314,6 @@ Object.assign(I18N.en, {
   "srv.socks_subnet_hint": "Can change with clients too: links stay the same, open connections drop once.",
   "srv.socks_subnet_restart": "The SOCKS5 server starts again: its users' open connections drop once.",
   "srv.in_host_hint_socks": "Clients' programs connect to it; it is in the Telegram link and on the personal page. A client can get another one in its window.",
-  "srv.dns_hint_socks": "For VPN clients — into configs (without DNS on the server); the server also asks them the names programs give the SOCKS5 proxy.",
   "toast.relink": "SOCKS5 clients need new links",
 });
 Object.assign(I18N.zh, {
@@ -4333,7 +4331,6 @@ Object.assign(I18N.zh, {
   "srv.socks_subnet_hint": "有客户端时也可修改：链接不变，已打开的连接会断开一次。",
   "srv.socks_subnet_restart": "SOCKS5 服务器将重新启动：用户已打开的连接会断开一次。",
   "srv.in_host_hint_socks": "客户端的程序连接到它，它出现在 Telegram 链接和个人页面中。可以在客户端窗口中为其选择其他地址。",
-  "srv.dns_hint_socks": "VPN 客户端——写入配置（未开启「服务器上的 DNS」时）；程序交给 SOCKS5 代理的域名，服务器也向它们查询。",
   "toast.relink": "SOCKS5 客户端需要新链接",
 });
 Object.assign(I18N.fa, {
@@ -4351,7 +4348,6 @@ Object.assign(I18N.fa, {
   "srv.socks_subnet_hint": "با وجود کلاینت هم قابل تغییر است: لینک‌ها همان می‌مانند، اتصال‌های باز یک بار قطع می‌شوند.",
   "srv.socks_subnet_restart": "سرور SOCKS5 از نو راه‌اندازی می‌شود: اتصال‌های باز کاربران یک بار قطع می‌شوند.",
   "srv.in_host_hint_socks": "برنامه‌های کلاینت‌ها به آن وصل می‌شوند و در لینک Telegram و صفحهٔ شخصی هست. برای هر کلاینت می‌توان در پنجره‌اش آدرس دیگری انتخاب کرد.",
-  "srv.dns_hint_socks": "برای کلاینت‌های VPN — در پیکربندی‌ها (بدون «DNS روی سرور»)؛ نام‌هایی را که برنامه‌ها به پراکسی SOCKS5 می‌دهند هم سرور از همین‌ها می‌پرسد.",
   "toast.relink": "کلاینت‌های SOCKS5 به لینک‌های تازه نیاز دارند",
 });
 

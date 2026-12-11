@@ -293,25 +293,37 @@ class HintsTest(unittest.TestCase):
                       page('return clientHostHint("2001:db8::1");', sx={"v6_listen": False}, **v))
 
     def test_shared_dns_names_socks(self):
-        # общий DNS (С29): серверы DNS спрашивает и программа входа — подсказка называет и её, раз SOCKS5 среди протоколов
+        # общий DNS: строка над блоком называет и SOCKS5; подсказка «Серверы DNS» — как была (владелец 2026-12-11 18:53, решение 8
+        # части 4б — «оставь как есть»)
         out = page("return dnsSection();")
-        self.assertIn("srv.dns_hint srv.dns_hint_socks", out)
         self.assertIn('srv.dns_shared{"protos":"AmneziaWG, WireGuard, SOCKS5"}', out)
-        old = p4.node_page("return dnsSection();", p4.srv_view())          # протоколы без SOCKS5 — как было
-        self.assertNotIn("srv.dns_hint_socks", old)
+        self.assertIn('<span class="hint">srv.dns_hint</span>', out)
+
+    def test_browsers_doh_line(self):
+        # «DNS на сервере»: свой DoH Chrome и Firefox не включают (этап 2.4, часть 2г: в конфиге только адрес сервера, ответ на
+        # use-application-dns.net); мимо — только DoH, включённый вручную (владелец 2026-12-11 18:53: «там до сих пор написано, что
+        # пойдёт»)
+        i18n = read("app", "static", "i18n.js")
+        hints = re.findall(r'"srv.panel_dns_hint": "([^"]*)"', i18n)
+        self.assertEqual(len(hints), 4)
+        for h in hints:
+            self.assertIn("Chrome", h)
+            self.assertIn("Firefox", h)
+        for h, by_hand in zip(hints, ("включённый вручную", "turned on by hand", "手动开启", "دستی")):
+            self.assertIn(by_hand, h)
 
 
 class TextsTest(unittest.TestCase):
     NEW = ("srv.socks_plain", "srv.socks_accept", "srv.socks_from_internet", "srv.socks_from_local", "srv.socks_local_only",
            "srv.socks_local_hint", "srv.socks_fails", "srv.socks_fails_n", "srv.socks_from_addrs", "srv.port_tcp_udp",
            "srv.need_links",
-           "srv.socks_subnet_hint", "srv.socks_subnet_restart", "srv.in_host_hint_socks", "srv.dns_hint_socks",
-           "toast.relink")
+           "srv.socks_subnet_hint", "srv.socks_subnet_restart", "srv.in_host_hint_socks", "toast.relink")
 
     def test_four_languages(self):
         i18n = read("app", "static", "i18n.js")
         for k in self.NEW:
             self.assertEqual(i18n.count(f'"{k}":'), 4, k)
+        self.assertNotIn("srv.dns_hint_socks", i18n)                          # решение 8 — «оставь как есть»
         # слова владельца (Р27, поправка 2026-12-10 12:56; Р26)
         self.assertIn('"srv.socks_accept_none": "Отметьте хотя бы одно."', i18n)
         self.assertIn('"srv.socks_plain": "Логин и пароль SOCKS5 передаются без шифрования."', i18n)
