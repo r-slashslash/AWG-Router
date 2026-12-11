@@ -486,6 +486,47 @@ class UninstallTest(unittest.TestCase):
         self.assertNotIn("SOCKS5", out)
 
 
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class OldImageTest(unittest.TestCase):
+    """Обновление: вход SOCKS5 работает на образе панели и держал прежний образ — выключенный (остановлен) навсегда, включённый —
+    пока новая панель не сделает его заново: `docker image rm` прежнего образа отказывал, и на каждом обновлении на диске
+    оставалось ~100–150 МБ. Контейнер на прежнем образе уходит раньше образа (панель делает его с нового; пользователи и порт —
+    в папке); на новом образе — не трогается."""
+
+    def go(self, image):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        b = os.path.join(tmp, "bin")
+        os.makedirs(b)
+        log = os.path.join(tmp, "docker.log")
+        with open(os.path.join(b, "docker"), "w") as f:
+            f.write('#!/bin/sh\necho "docker $*" >> "$DOCKER_LOG"\n'
+                    'case "$*" in "container inspect -f {{.Image}} awg-router-socks") echo "$SOCKS_IMAGE" ;;\n'
+                    '  "image inspect -f {{.Id}} awg-router:latest") echo sha256:new ;; esac\nexit 0\n')
+        os.chmod(os.path.join(b, "docker"), 0o755)
+        a = SH.index("# The previous panel image is not used any more")
+        blk = SH[a:SH.index("\nfi\n", a) + 4]
+        open(log, "w").close()
+        subprocess.run(["bash", "-uo", "pipefail", "-c", "IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old\n" + blk],
+                       env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "DOCKER_LOG": log, "SOCKS_IMAGE": image},
+                       check=True, timeout=30)
+        with open(log) as f:
+            return f.read().splitlines()
+
+    def test_on_the_old_image_goes_first(self):
+        ls = self.go("sha256:old")
+        self.assertIn("docker rm -f awg-router-socks", ls)
+        self.assertLess(ls.index("docker rm -f awg-router-socks"), ls.index("docker image rm sha256:old"))
+
+    def test_on_the_new_image_stays(self):
+        ls = self.go("sha256:new")
+        self.assertNotIn("docker rm -f awg-router-socks", ls)
+        self.assertIn("docker image rm sha256:old", ls)
+
+    def test_none(self):
+        self.assertNotIn("docker rm -f awg-router-socks", self.go(""))
+
+
 class CleanupScriptTest(unittest.TestCase):
     """Уборка сквозной проверки (tests/e2e/cleanup.sh) убирает и вход SOCKS5: иначе следующий прогон на том же сервере
     находил бы его порт занятым, а «здесь есть 1.27.0» — правдой."""

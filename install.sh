@@ -2527,6 +2527,11 @@ if [ ! -f "$DIR/data/status.json" ]; then
 fi
 # The previous panel image is not used any more: each update would otherwise leave ~100 MB behind
 if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ]; then
+  # The SOCKS5 input (1.27.0) runs on the panel image too and held the old one — switched off (stopped) for good, switched on
+  # until the new panel made it again: the old image stayed behind on every update. It goes now; the panel makes it from the
+  # new image (its users and port stay in its folder; a switched-off one is made when it is switched on)
+  [ "$(docker container inspect -f '{{.Image}}' awg-router-socks 2>/dev/null)" = "$OLD_IMAGE_ID" ] \
+    && docker rm -f awg-router-socks >/dev/null 2>&1
   docker image rm "$OLD_IMAGE_ID" >/dev/null 2>&1 || true
 fi
 
