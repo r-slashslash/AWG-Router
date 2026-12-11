@@ -1,0 +1,37 @@
+# Временный: сетевые поломки этапа 2.4, части 3в (container_e2e.py router → socks_leave). Удалить с веткой audit-tmp-24h-mut.
+name: audit 2.4 part 3c breakages
+on:
+  push:
+    branches: [audit-tmp-24h-mut]
+permissions:
+  contents: read
+jobs:
+  cont:
+    if: contains(github.event.head_commit.message, 'mut:')
+    strategy:
+      fail-fast: false
+      matrix:
+        mut: [none, keeps, guard-kept, users-gone, stopped-skipped]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools hev; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+      - name: Breakage
+        if: matrix.mut != 'none'
+        run: python3 audit/mut24h/mutate.py "${{ matrix.mut }}"
+      - name: container_e2e.py router
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router
