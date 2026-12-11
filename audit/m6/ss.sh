@@ -21,7 +21,8 @@
 #            CUTHOW kill|mod; без перезагрузки 150 с, «перезагрузка», та же команда снова;
 #   ssssh  — обрыв SSH (настоящий sshd) на шаге CUT отката;
 #   ssoff  — выключенный в панели AmneziaWG и включённый SOCKS5 (MODE own|app): обновление, откат, снова вперёд, удаление;
-#   ssoffhm — выключенный AmneziaWG и включённый SOCKS5: режим хоста и обратно.
+#   ssoffhm — выключенный AmneziaWG и включённый SOCKS5: режим хоста и обратно;
+#   ssnoimg — удаление без образа панели (его убрало прежнее удаление): вход SOCKS5 убирает только оболочка (socks_down).
 # Строки итога — «RESULT …»; SS-… — флаги для сводки сессии; строка с «FAIL» — нарушение.
 SP5=8090; SDIR=$DIR/awg-server/socks; SOUT4=192.0.2.1; SOUT6=2001:db8:e2e::1; SNBR=192.168.77.1
 SWHO="loc nbr out4 out6"
@@ -281,7 +282,8 @@ ss_uninst() { # $1 ответы, $2 метка, $3 kept|gone — папка по
   ss_gone "uninstall $2" "$3"; ss_after "uninstall $2"; swin_now "uninstall $2"
   local t; t=$(wait_s2 120) && res "uninstall $2: the AmneziaWG client reaches S2 after ${t}s" || res "uninstall $2: the AmneziaWG client: S2 NOT reached in 120s"
 }
-ss_reboot() { # $1 метка: «перезагрузка» (режим контейнера — Docker стоит, файрвол порта и правила INPUT стёрты, как после загрузки)
+ss_reboot() { # $1 метка: «перезагрузка» (режим контейнера — Docker стоит, файрвол порта и правила INPUT стёрты, как после загрузки);
+  # $2 bypanel — ждать от входа то, что велит панель: панели нет (оборванное удаление убрало её) — не входит никто
   smark
   if hmode || [ -f "$WGUNIT" ] || [ -f "$HOSTCONF" ]; then reboot_host
   else
@@ -292,6 +294,12 @@ ss_reboot() { # $1 метка: «перезагрузка» (режим конт
     sleep 15; win "reboot"; state "after reboot"
   fi
   socks_net
+  if [ "${2:-}" = bypanel ] && [ "$(ssw)" = on ]; then
+    local i; for i in $(seq 1 30); do [ "$(docker container inspect -f '{{.State.Running}}' awg-router 2>/dev/null)" = true ] && break; sleep 1; done
+    if [ "$(docker container inspect -f '{{.State.Running}}' awg-router 2>/dev/null)" != true ]; then
+      sswset off; res "$1: no panel after the reboot ($(cst awg-router)): the SOCKS5 input ($(cst awg-router-socks)) must serve nobody"
+    fi
+  fi
   ss_after "$1"; sstate "$1"; swin_now "$1"
 }
 ss_reinstall() { # $1 метка: новая установка ветки поверх оставленного (настройки и папка SOCKS5 остались)
@@ -363,7 +371,7 @@ ss_cut() { # $1 шаг, $2 OP: обрыв (CUTHOW kill|mod), без переза
   note "no reboot: 150 s"; sleep 150
   win "cut $point: 150 s without a reboot"; sstate "cut $point: no reboot"; swin_now "cut $point $op: 150 s without a reboot"
   spoll_up
-  ss_reboot "cut $point $op: after the reboot"
+  ss_reboot "cut $point $op: after the reboot" bypanel
   note "the same command again"; smark
   if [ "$op" = un ] && [ ! -x /usr/local/bin/awg-router ]; then
     res "cut $point: the helper awg-router is gone — bash install.sh --uninstall again"
@@ -477,6 +485,13 @@ ss_chain() {
       ss_reconf container; offview "container mode again, off"
       awg_on "ssoffhm"; offview "container mode, switched on"
       t=$(wait_s2 90) && res "ssoffhm: switched on — S2 (${t}s)" || res "ssoffhm: switched on — S2 NOT reached" ;;
+    ssnoimg)  # без образа панели (MODE own|host): app.uninstall не идёт — вход убирает только оболочка установщика
+      ss_setup br || return 1
+      ss_acc local
+      docker image rm -f awg-router:latest >/dev/null 2>&1; res "ssnoimg: the panel image tag removed: $(docker image inspect awg-router:latest >/dev/null 2>&1 && echo LEFT || echo gone)"
+      if [ "$MODE" = host ]; then ss_uninst 'yes\n1\n1\n' keep kept; else ss_uninst 'yes\n1\n' keep kept; fi
+      grep -iE 'image is gone' "$LOGS/uninstall-keep.log" | head -2 | sed 's/^/uninstall says: /'
+      ss_reboot "ssnoimg: after the uninstall"; ss_gone "ssnoimg: after the uninstall, reboot" kept ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }

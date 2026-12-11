@@ -308,7 +308,8 @@ else:
         pass
     subprocess.run(["pkill", "-9", "-f", "install.sh"], check=False)   # часть 2б: и под script (своя сессия)
     subprocess.run(["pkill", "-9", "-f", "docker compose|docker-compose"], check=False)
-    subprocess.run(["pkill", "-9", "-f", "python3 -m app\\."], check=False)
+    # часть 5б этапа 2.4: не программа входа SOCKS5 (python3 -m app.socksinput — процесс своего контейнера, не установщика)
+    subprocess.run(["pkill", "-9", "-f", "python3 -m app\\.(main|leave|uninstall|linkup|movehost|webfront|initserver)"], check=False)
     for cid in subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.oneoff=True"],
                               capture_output=True, text=True).stdout.split():
         subprocess.run(["docker", "kill", cid], capture_output=True)

@@ -88,6 +88,8 @@ jobs:
           - {id: ssoff, chain: ssoff, mode: own}
           - {id: ssoff-app, chain: ssoff, mode: app}
           - {id: ssoffhm, chain: ssoffhm, mode: own}
+          - {id: ssnoimg, chain: ssnoimg, mode: own}
+          - {id: ssnoimg-h, chain: ssnoimg, mode: host}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 200
     name: ${{ matrix.id }}
