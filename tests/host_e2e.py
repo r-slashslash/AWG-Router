@@ -2246,13 +2246,15 @@ def socks_backup_host(eng, passes, port, ua, uc, ips) -> None:
         check("2.4, 4в: после копии пользователя из копии нет — не входит (тест видит дорогу), новый входит; NAT новой подсети",
               up1 and got_old == "AUTHFAIL" and got_new.startswith("SITE") and f"-s {net1} " in nat_rules(),
               (got_old, got_new, nat_rules()[-300:]))
+        cid = socks_info().get("Id")
         res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": False, "server_socks": True}))
         up = socks_wait(passes, port)
     sc = socksbox.read_conf(hd)
     nat, left = nat_rules(), socks_left()
-    check("2.4, 4в: восстановление — вход заново на порту и подсети из копии, пользователи из копии; NAT подсети, что была "
-          "после копии, ушёл, подсети из копии — стоит; кабель и пересылка на месте",
-          res.get("restarted") is True and up and sc.port == port and str(sc.network.network) == net0
+    check("2.4, 4в: восстановление — вход заново (другой контейнер) на порту и подсети из копии, пользователи из копии; NAT "
+          "подсети, что была после копии, ушёл, подсети из копии — стоит; кабель и пересылка на месте",
+          res.get("restarted") is True and up and socks_info().get("Id") != cid and sc.port == port
+          and str(sc.network.network) == net0
           and [p.public_key for p in sc.peers] == ids0 and f"-s {net1} " not in nat and f"-s {net0} " in nat
           and left["cable"] and left["forward"] and not listening(port1, "tcp"), (res, up, sc.port, nat[-400:], left))
     m = Mark()
