@@ -1345,11 +1345,11 @@ def socks_fields(results, eng, passes, in_ns, port, login, pw) -> int:
 
 
 def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
-    """Этап 2.4, часть 4в (С32) — на настоящем Docker: копия с пользователями SOCKS5. После копии — другие пользователи,
-    порт, подсеть и «Принимать подключения»; восстановление с галочкой SOCKS5 (настоящий restore_backup): вход сделан заново
-    (подсеть другая) на порту и подсети из копии, страж — подсети из копии, у маршрутизатора — она, а не та, что была после;
-    «Принимать подключения» — из копии сразу (файрвол порта); пользователь из копии со своим прежним логином и паролем ходит,
-    мимо — 0; добавленный после — нет. Своя копия на этом же сервере (та же подсеть) — вход не делается заново: другие
+    """Этап 2.4, часть 4в (С32) — на настоящем Docker: копия с пользователями SOCKS5 и одной «Из локальной сети». После копии —
+    другие пользователи, порт, подсеть и одна «Из интернета»; восстановление с галочкой SOCKS5 (настоящий restore_backup): вход
+    сделан заново (подсеть другая) на порту и подсети из копии, страж — подсети из копии, у маршрутизатора — она, а не та, что
+    была после; «Принимать подключения» из копии — файрвол порта сразу, ещё до прохода (одна «локальная» на порту из копии);
+    пользователь из копии со своим прежним логином и паролем ходит, мимо — 0; добавленный после — нет. Своя копия на этом же сервере (та же подсеть) — вход не делается заново: другие
     пользователи уходят (их долгое соединение — обрыв), пользователь из копии входит. Клиенты AmneziaWG — ничего не заметили.
     → порт после (из копии)."""
     from unittest import mock
@@ -1364,6 +1364,7 @@ def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
     pid = next(p.public_key for p in sc0.peers if socksbox.login_of(p)[0] == login)
     patches = lambda: (mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store),  # noqa: E731
                        mock.patch.object(eng, "refresh_lists"))
+    eng.srv.update_socks({"accept": {"internet": False, "local": True}})       # в копии — одна «Из локальной сети»
     p1, p2, p3 = patches()
     with p1, p2, p3:
         b = backup.make_backup()
@@ -1380,7 +1381,7 @@ def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
     port1 = next(p for p in range(port + 300, port + 600) if socksbox.port_free(p))
     net1 = next(f"10.8.{i}.0/24" for i in range(120, 250)
                 if not any(routernet_overlap(f"10.8.{i}.0/24", n) for n in [net0, *[x for x, _ in system.input_nets(eng.target)]]))
-    eng.srv.update_socks({"port": port1, "address": net1})
+    eng.srv.update_socks({"port": port1, "address": net1, "accept": {"internet": True, "local": True}})
     passes(2)
     got_old, got_new = socks_get(port1, login, pw), wait_socks(port1, c2["login"], c2["password"], secs=60)
     results.append(("2.4, 4в: после копии пользователя из копии нет — не входит (тест видит дорогу), новый входит",
@@ -1393,7 +1394,11 @@ def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
     p1, p2, p3 = patches()
     with p1, p2, p3:
         res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": False, "server_socks": True}))
+        tab_now = sh("nft", "list", "table", "inet", "awgr_sport", check=False).stdout     # до прохода
         passes(2)
+    results.append(("2.4, 4в: «Принимать подключения» из копии — сразу, ещё до прохода: файрвол порта из копии — одна «Из "
+                    "локальной сети»", f"awgr-socks-{port}-local" in tab_now and f"awgr-socks-{port1}-" not in tab_now,
+                    tab_now[-300:]))
     sc = socksbox.read_conf(hd)
     i = info()
     g = in_ns(name, "nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE)
@@ -1407,9 +1412,11 @@ def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
     reset_counts()
     got = wait_socks(port, login, pw, secs=60)
     n = counts()
-    results.append(("2.4, 4в: «Принимать подключения» из копии (обе) — свой клиент входит; пользователь из копии со своим "
-                    "прежним логином и паролем ходит через маршрутизатор, мимо — 0",
-                    got.startswith("SITE") and n[0] == 0 and n[1] > 0 and not fw_left()["table"], (got, n, fw_left())))
+    fw = fw_left()
+    results.append(("2.4, 4в: «Принимать подключения» из копии (одна «локальная») — свой клиент входит, правила INPUT только "
+                    "для своих; пользователь из копии со своим прежним логином и паролем ходит через маршрутизатор, мимо — 0",
+                    got.startswith("SITE") and n[0] == 0 and n[1] > 0 and fw["table"]
+                    and fw["v4"] and all(f"awgr-socks-{port}-local" in x for x in fw["v4"] + fw["v6"]), (got, n, fw)))
     ss1 = sh("ss", "-Hlnt", f"sport = :{port1}", check=False).stdout
     got = socks_get(port, c2["login"], c2["password"])
     results.append(("2.4, 4в: добавленный после копии не входит; порт, что был после копии, не слушается",
@@ -1445,6 +1452,7 @@ def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
         stream.kill()
     ok, fail = aw.done()
     results.append(("2.4, 4в: восстановление входа SOCKS5 клиенты AmneziaWG не заметили", ok > 0 and fail == 0, (ok, fail)))
+    eng.srv.update_socks({"accept": {"internet": True, "local": True}})       # дальше стенд — с обеими, как было
     return port
 
 

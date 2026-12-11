@@ -202,7 +202,7 @@ class OffChangesTest(ApiBase):
         self.assertIn(("awg", __import__("ipaddress").ip_network("10.8.1.0/24")), self.m._other_nets_of("wg"))
         self.assertNotIn(("awg", __import__("ipaddress").ip_network("10.8.1.0/24")), self.m._other_nets_of("awg"))
         src = ta.read("app", "users.py")
-        self.assertIn("others=[awg_port, *system.awg_held_ports()]", src)
+        self.assertIn("others=[awg_port, self._socks_port(), *system.awg_held_ports()]", src)
         self.assertIn("system.awg_held_nets()", ta.read("app", "engine", "server.py"))
         self.assertIn("system.awg_held_ports()", ta.read("app", "engine", "server.py"))
 
