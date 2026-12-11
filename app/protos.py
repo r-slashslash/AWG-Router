@@ -29,8 +29,8 @@ ADDR_FIELDS = ("client_host", "extra_hosts", "out_hosts", "out_main")
 FIELDS = {p: ADDR_FIELDS + ("docker_visible", "client_to_client", "client_mtu", "client_keepalive", "shaping")
           for p in PROTOS}
 # у SOCKS5 свой набор (Р26): ни MTU, ни keepalive, ни «видят друг друга» (пользователи прокси друг друга не видят никогда —
-# программа входа отказывает 0x02 в свою подсеть); «Принимать подключения» — часть 4
-FIELDS["socks"] = ADDR_FIELDS + ("docker_visible", "shaping")
+# программа входа отказывает 0x02 в свою подсеть); «Принимать подключения» (Р27, С27; этап 2.4, часть 4) — accept
+FIELDS["socks"] = ADDR_FIELDS + ("docker_visible", "shaping", "accept")
 # DNS — один на все протоколы (владелец 2026-12-10 12:29; этап 2.4, часть 2б): серверы DNS, «DNS на сервере» и шифрование —
 # только в settings, как в 1.26.0 (откат читает их как были), одна программа DNS на клиентов всех протоколов. В блоках
 # остальных протоколов их больше нет: у кого они там остались с ветки 1.27.0 (этап 2.3, часть 2б), их один раз убирает
@@ -58,6 +58,20 @@ DEFAULT_C2C = {"awg": True, "wg": False, "socks": False}
 # **выключен** (решение владельца 2026-12-06, 4А): открытый порт прокси сканеры находят сразу и подбирают пароли — обновление
 # порт не открывает, его включают на «Сервере»
 DEFAULT_ON = {"socks": False}
+
+
+# «Принимать подключения» входа SOCKS5 без записи (Р27): обе галочки — «Из интернета» и «Из локальной сети»
+ACCEPT_KEYS = ("internet", "local")
+
+
+def socks_accept(st: dict) -> dict:
+    """«Принимать подключения» входа SOCKS5 (С27): {"internet", "local"}. Нет записи — обе (Р27); у галочки без записи или с
+    непонятным значением — «да» (так их видит и программа входа: socksinput.Settings); обе «нет» в файле (ручная правка) —
+    тоже обе: «ни одной» не бывает (проверка поля — users.check_socks_accept), а «ни одной» молча закрыло бы прокси всем."""
+    v = section(st, "socks").get("accept")
+    v = v if isinstance(v, dict) else {}
+    out = {k: v.get(k, True) is not False for k in ACCEPT_KEYS}
+    return out if any(out.values()) else dict.fromkeys(ACCEPT_KEYS, True)
 
 
 def switch_key(proto: str) -> str:

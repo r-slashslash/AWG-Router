@@ -542,5 +542,24 @@ class CleanupScriptTest(unittest.TestCase):
         self.assertIn("--filter name='^awg-router-socks$'", text)
 
 
+
+_FW = {}
+
+
+def setUpModule():
+    """Файрвол порта SOCKS5 (этап 2.4, часть 4; socksbox.fw_*) — подделкой во всём модуле: socksbox.remove и проход зовут
+    его, а настоящий nsenter в хост от root поменял бы файрвол самой машины тестов (от nobody — ошибка). Свои проверки
+    файрвола — tests/test_v127_socks5.py. Заменой атрибута, а не mock.patch(...).start(): mock.patch.stopall в чьей-то
+    очистке снял бы и её."""
+    for name, val in (("fw_sync", []), ("fw_drop", []), ("fw_nft_ok", True)):
+        _FW[name] = getattr(socksbox, name)
+        setattr(socksbox, name, (lambda v: lambda *a, **k: v)(val))
+
+
+def tearDownModule():
+    for name, fn in _FW.items():
+        setattr(socksbox, name, fn)
+    _FW.clear()
+
 if __name__ == "__main__":
     unittest.main()

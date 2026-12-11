@@ -9,6 +9,8 @@ import time
 from .. import (awgconf, checks, config, cps, limits, protos)
 from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
+from ..i18n import MsgError
+from ..users import UserError
 from ..web import Page
 from . import routing
 
@@ -287,7 +289,21 @@ def add_user(req):
         bad("err.bad_value", field="proto")
     if host and host not in engine.srv.host_choices(store.snapshot(), proto):
         bad("err.bad_value", field="host")          # адрес другого протокола: у этого сервера его в выборе нет (С10)
-    pk = user_errors(lambda: engine.srv.add_client(_client_name(body.get("name")), proto))
+    # свои логин и пароль пользователя SOCKS5 (С28; этап 2.4, часть 4): одна проверка — checks; нет — случайные (Р28)
+    login = password = None
+    for k in ("login", "password"):
+        if body.get(k) is not None and proto != "socks":
+            bad("err.bad_value", field=k)
+    if body.get("login") is not None:
+        with checks.field("login"):
+            login = checks.socks_login(body["login"])
+    if body.get("password") is not None:
+        with checks.field("password"):
+            password = checks.socks_password(body["password"])
+    try:
+        pk = engine.srv.add_client(_client_name(body.get("name")), proto, login, password)
+    except (UserError, MsgError) as e:
+        bad(e.msg, field="login" if e.msg.key == "err.socks_login_taken" else None)
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
     engine.trigger()
@@ -301,9 +317,29 @@ def add_user(req):
 @app.post("/api/socks-password/{pk:path}")    # не «/users/{pk}/password»: номер пользователя с «/» — :path
 def socks_password(req, pk):
     """«Новый пароль» пользователя SOCKS5 (этап 2.4, часть 3б2; кнопка — этап 3.2): прежний перестаёт работать сразу —
-    программа входа обрывает соединения только его. → {"login", "password"}."""
+    программа входа обрывает соединения только его. Тело {"password": …} — свой (С28, часть 4), без него — случайный.
+    → {"login", "password"}."""
     key = _pk(pk)
-    return user_errors(lambda: engine.srv.socks_password(key))
+    body = req.json()
+    pw = None
+    if isinstance(body, dict) and body.get("password") is not None:
+        with checks.field("password"):
+            pw = checks.socks_password(body["password"])
+    return user_errors(lambda: engine.srv.socks_password(key, pw))
+
+
+@app.put("/api/socks-login/{pk:path}")
+def socks_login(req, pk):
+    """Свой логин пользователя SOCKS5 (С28; поле в «Управлении» окна клиента — этап 3.2): латиница, цифры, «.», «_», «-», до
+    32 знаков, у двух — не одинаковый. Соединения с прежним логином обрываются. → {"login", "password"}."""
+    key = _pk(pk)
+    body = req.json()
+    with checks.field("login"):
+        login = checks.socks_login(body.get("login") if isinstance(body, dict) else None)
+    try:
+        return engine.srv.socks_login(key, login)
+    except (UserError, MsgError) as e:
+        bad(e.msg, field="login" if e.msg.key == "err.socks_login_taken" else None)
 
 
 def _client_host_value(value, proto: str | None = None) -> str:

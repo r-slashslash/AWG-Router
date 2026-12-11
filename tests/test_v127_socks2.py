@@ -471,6 +471,7 @@ class PassDigestTest(unittest.TestCase):
         self.srv = FakeSocks(self.hd)
         self.t.socks, self.t.socks_net = self.srv, NET
         self.e._socks_guarded = self.srv.key
+        self.e._socks_fw_ok = True          # файрвол порта стоит (этап 2.4, часть 4: без него порт не передаётся)
         self.e.ruleset = f"... {NET} ..."
 
     def run_pass(self, conf):
@@ -526,7 +527,7 @@ class ApiTest(Base):
 
 
 class SwitchApiTest(unittest.TestCase):
-    """Выключатель SOCKS5 через `PUT /api/server` (часть 3б2; поля «Сервера» — часть 4)."""
+    """Выключатель SOCKS5 через `PUT /api/server` (часть 3б2; поля «Сервера» — часть 4, tests/test_v127_socks5.py)."""
 
     @classmethod
     def setUpClass(cls):
@@ -545,15 +546,17 @@ class SwitchApiTest(unittest.TestCase):
     def test_on_and_off(self):
         sync = mock.Mock()
         with mock.patch.object(self.e, "_sync_socks_input", sync, create=True):
-            self.assertEqual(self.put({"socks": {"on": True}}), {"socks": {"on": True}})
+            self.assertTrue(self.put({"socks": {"on": True}})["socks"]["on"])
             self.assertTrue(protos.is_on(self.e.store.snapshot(), "socks"))
-            self.assertEqual(self.put({"socks": {"on": False}}), {"socks": {"on": False}})
+            self.assertFalse(self.put({"socks": {"on": False}})["socks"]["on"])
         self.assertFalse(protos.is_on(self.e.store.snapshot(), "socks"))
         self.assertEqual(sync.call_count, 2)                     # выключили — вход остановлен до ответа
 
-    def test_other_fields_refused_until_part_4(self):
-        for body in ({"socks": {"port": 5555}}, {"socks": {"on": True, "accept": {}}}, {"socks": {}},
-                     {"socks": {"on": "yes"}}, {"socks": True}):
+    def test_bad_fields_refused(self):
+        """Поля не его набора (MTU, keepalive, «видят друг друга» — у прокси их нет, Р26), неверный выключатель, блок не
+        словарём — ошибка, и ничего не включено."""
+        for body in ({"socks": {"on": True, "client_mtu": 1280}}, {"socks": {"client_keepalive": "25"}},
+                     {"socks": {"on": True, "client_to_client": True}}, {"socks": {"on": "yes"}}, {"socks": True}):
             with self.assertRaises(HTTPError, msg=body) as c:
                 self.put(body)
             self.assertEqual(c.exception.code, 400)
@@ -562,14 +565,18 @@ class SwitchApiTest(unittest.TestCase):
     def test_bad_switch_saves_nothing_else(self):
         """Неверный блок socks вместе с другими полями — отказ до записи чего-либо."""
         with mock.patch.object(self.server, "_put_server") as ps:
-            for body in ({"socks": {}, "client_dns": ["1.1.1.1"]}, {"socks": {"port": 1}, "client_dns": ["1.1.1.1"]}):
+            for body in ({"socks": {"client_mtu": 1}, "client_dns": ["1.1.1.1"]}, {"socks": {"x": 1}, "client_dns": []}):
                 with self.assertRaises(HTTPError, msg=body):
                     self.put(body)
         ps.assert_not_called()
+        with mock.patch.object(self.e.srv, "update_server") as us:
+            with self.assertRaises(HTTPError):
+                self.put({"socks": {"on": "x"}, "client_dns": ["1.1.1.1"]})
+        us.assert_not_called()
 
     def test_question_first(self):
         """Вместе с полями, о которых панель спрашивает, выключатель ждёт ответа: «спросить» не меняет ничего."""
-        with mock.patch.object(self.server, "_put_server", return_value={"confirm": {"x": 1}}):
+        with mock.patch.object(self.e.srv, "update_server", return_value={"confirm": {"x": 1}}):
             self.assertEqual(self.put({"socks": {"on": True}, "client_dns": ["1.1.1.1"], "confirm": False}),
                              {"confirm": {"x": 1}})
         self.assertFalse(protos.is_on(self.e.store.snapshot(), "socks"))

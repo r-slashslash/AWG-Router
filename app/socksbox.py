@@ -150,6 +150,75 @@ def new_server(hd: str, after: str | None, busy=(), avoid=(), used: set[int] | N
     return sc
 
 
+def capacity(net: str) -> int:
+    """Сколько пользователей помещается в подсеть: все адреса, кроме адреса сети, широковещательного и первого («сервера»)."""
+    n = ipaddress.ip_network(net, strict=False)
+    return max(0, n.num_addresses - 3)
+
+
+def renumber(sc: awgserver.ServerConf, net: str) -> None:
+    """Подсеть входа — новая, пользователи — в ней (часть 4; в памяти, записывает тот, кто зовёт). Подсеть меняется и при
+    пользователях (Р26, С24: их адреса программам не видны — ссылки и пароли те же): каждый, и выключенный, получает адрес
+    с тем же номером в новой подсети, если он там есть и свободен, иначе — первый свободный; первый адрес — «сервера», его
+    не получает никто. Не помещаются — ошибка до любой записи (srv.socks_subnet_small у поля)."""
+    n = ipaddress.ip_network(net, strict=False)
+    cur = sc.network
+    if len(sc.peers) > capacity(str(n)):
+        raise awgserver.ServerConfError(Msg("srv.socks_subnet_small", net=str(n), n=len(sc.peers)))
+    first = next(n.hosts())
+    taken, rest = {str(first)}, []
+    for p in sc.peers:
+        ip = p.ip
+        new = None
+        if cur is not None and ip:
+            off = int(ipaddress.IPv4Address(ip)) - int(cur.network.network_address)
+            if 2 <= off < n.num_addresses - 1:
+                new = str(n.network_address + off)
+        if new and new not in taken:
+            p.allowed_ips = f"{new}/32"
+            taken.add(new)
+        else:
+            rest.append(p)
+    hosts = (str(h) for h in n.hosts())
+    for p in rest:
+        p.allowed_ips = f"{next(h for h in hosts if h not in taken)}/32"
+        taken.add(p.ip)
+    sc.set("Address", f"{first}/{n.prefixlen}")
+
+
+def set_server(hd: str, port: int | None = None, net: str | None = None) -> str:
+    """Новый порт (TCP и UDP) и/или подсеть входа — в файл панели (часть 4). Порт программе передаёт проход (новый порт
+    открытые TCP не рвёт, связки UDP прежнего — да); подсеть — renumber, а файл стража прежней подсети — прочь: вход
+    делается заново (тот, кто зовёт: socksbox.recreate), и до запуска проход пишет стража новой. → прежний текст файла."""
+    path = _panel(hd, CONF_NAME)
+    with open(path) as f:
+        old = f.read()
+    sc = awgserver.parse(old)
+    if port:
+        sc.set("ListenPort", str(int(port)))
+    if net:
+        renumber(sc, net)
+    _write(path, sc.render(), 0o600)
+    if net:
+        try:
+            os.unlink(guard_path(hd))
+        except FileNotFoundError:
+            pass
+    return old
+
+
+def port_free(port: int) -> bool:
+    """Порт можно открыть прямо сейчас и для TCP, и для UDP (те же сокеты, что потом получит программа —
+    socksinput.listen_sockets): проверка «занят» по спискам портов не видит чужой сокет на одном адресе или гонку."""
+    try:
+        socks = socksinput.listen_sockets(int(port))
+    except OSError:
+        return False
+    for x in socks:
+        x.close()
+    return True
+
+
 def _conf(hd: str, after: str | None, busy, avoid, done: list) -> awgserver.ServerConf | None:
     """Файл панели из папки; нет — новый вход (done += "created"). Файл есть, но не читается (ручная правка) — ошибка:
     пользователей новым входом не затирать. Подсеть последнего входа не прочиталась в этот проход (after None) — вход не
@@ -230,11 +299,16 @@ def new_id(taken=()) -> str:
             return v
 
 
+def logins(sc: awgserver.ServerConf) -> set[str]:
+    """Логины всех пользователей файла панели — и выключенных: логин у двух одинаковым быть не может (Р28)."""
+    return {v for p in sc.peers for k, v in p.extra if k.lower() == "login"}
+
+
 def add_user(sc: awgserver.ServerConf, login: str | None = None, password: str | None = None) -> tuple[str, str, str]:
     """Новый пользователь в файл панели (в памяти; записывает тот, кто зовёт): первый свободный адрес подсети, логин и пароль
-    (свои — этап 2.4, часть 4, С28, с одной проверкой в app/checks.py). → (номер, логин, пароль)."""
-    logins = {v for p in sc.peers for k, v in p.extra if k.lower() == "login"}
-    login = login or gen_login(logins)
+    (свои — этап 2.4, часть 4, С28: проверены checks.socks_login / socks_password, свободен ли логин — тот, кто зовёт).
+    → (номер, логин, пароль)."""
+    login = login or gen_login(logins(sc))
     password = password or gen_password()
     pid = new_id({p.public_key for p in sc.peers})
     p = awgserver.Peer(pid, "", f"{sc.next_ip()}/32")
@@ -253,6 +327,15 @@ def set_password(sc: awgserver.ServerConf, pid: str, password: str | None = None
     rest = [(k, v) for k, v in p.extra if k.lower() != "password"]
     p.extra = rest + [("Password", password)]
     return password
+
+
+def set_login(sc: awgserver.ServerConf, pid: str, login: str) -> None:
+    """Свой логин пользователя (С28; в памяти, записывает тот, кто зовёт): программа прежнего логина не знает — соединения
+    только его обрываются (socksinput.reload)."""
+    p = sc.peer(pid)
+    if p is None:
+        raise KeyError(pid)
+    p.extra = [("Login", login)] + [(k, v) for k, v in p.extra if k.lower() != "login"]
 
 
 def login_of(p: awgserver.Peer) -> tuple[str, str]:
@@ -421,9 +504,12 @@ def ctl_path(hd: str) -> str:
     return os.path.join(run_dir(hd), CTL)
 
 
-def control(hd: str, msg: dict, fds=()) -> dict:
-    """Сообщение программе входа по её сокету управления (путь через /proc/1/root длинный — socksinput.control умеет)."""
-    return socksinput.control(ctl_path(hd), msg, fds)
+def control(hd: str, msg: dict, fds=(), timeout: float | None = None) -> dict:
+    """Сообщение программе входа по её сокету управления (путь через /proc/1/root длинный — socksinput.control умеет).
+    timeout — свой срок (вид вкладки «Сервер» не ждёт дольше пары секунд), без него — socksinput.CTL_SECS."""
+    if timeout is None:
+        return socksinput.control(ctl_path(hd), msg, fds)
+    return socksinput.control(ctl_path(hd), msg, fds, timeout=timeout)
 
 
 def hand_port(hd: str, port: int) -> dict:
@@ -441,6 +527,151 @@ def hand_port(hd: str, port: int) -> dict:
 def port_ok(stats: dict, port: int) -> bool:
     """Программа слушает ровно этот порт и TCP, и UDP (по её stats)."""
     return stats.get("tcp") == [int(port)] and stats.get("udp") == [int(port)]
+
+
+# --------------------------------------------------------------------------------- «Принимать подключения»: файрвол
+# Первый слой «Принимать подключения» (С27; этап 2.4, часть 4) — на хосте, где панель открывает порт (С25: в сети хоста,
+# в обоих режимах; Docker порт не публикует). Второй слой — сама программа входа (accept в её настройках): она проверяет
+# настоящий адрес до логина и обрывает уже открытые соединения со снятой стороны.
+# - таблица `inet awgr_sport` (правило «готово к IPv6»: inet): одна «Из локальной сети» — к порту (TCP и UDP) с остальных
+#   адресов отброшено без ответа (сканер не видит, что порт есть); одна «Из интернета» — отброшено с локальных; обе — таблицы
+#   нет. Локальные — те же, что у программы: socksinput.LOCAL_NETS и адреса самого сервера (fib saddr type local);
+# - правила INPUT с пометкой `awgr-socks-<порт>-<all|local>` (iptables и ip6tables, раньше ufw и любого файрвола на
+#   iptables): «Из интернета» — порт всем, одна «Из локальной сети» — только с петли и частных сетей. Своё панель узнаёт по
+#   пометке: правило человека с тем же портом не тронет, а прежний порт и прежний набор убирает по факту.
+FW_TABLE = "awgr_sport"
+FW_TAG = "awgr-socks"
+
+
+def _host_native():
+    """Команды в сети и файлах хоста (nsenter в процесс 1): и в режиме контейнера (порт SOCKS5 — в сети хоста)."""
+    return system.HostTarget(config.AWG_IFACE or "awg0").native
+
+
+def fw_tag(port: int, accept: dict) -> str:
+    """Пометка правил файрвола этого порта и набора: только буквы, цифры и дефис — iptables -S печатает её без кавычек, и
+    строку правила можно отдать обратно в -D как есть."""
+    return f"{FW_TAG}-{int(port)}-{'all' if accept.get('internet') else 'local'}"
+
+
+def _nets(version: int, loopback: bool = True) -> list[str]:
+    return [str(n) for n in socksinput.LOCAL_NETS if n.version == version and (loopback or not n.is_loopback)]
+
+
+def fw_ruleset(port: int, accept: dict) -> str | None:
+    """Таблица inet awgr_sport (одной транзакцией вместо прежней) или None — обе галочки: отбрасывать нечего."""
+    if accept.get("internet") and accept.get("local"):
+        return None
+    verdict = "accept" if not accept.get("internet") else "drop"
+    tail = "\t\tdrop\n" if not accept.get("internet") else ""
+    return (f"table inet {FW_TABLE}\ndelete table inet {FW_TABLE}\ntable inet {FW_TABLE} {{\n"
+            f"\tset local4 {{\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(4))} }}\n\t}}\n"
+            f"\tset local6 {{\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(6))} }}\n\t}}\n"
+            f"\tchain input {{\n\t\ttype filter hook input priority filter - 10; policy accept;\n"
+            f"\t\tmeta l4proto {{ tcp, udp }} th dport {int(port)} jump sport comment \"{fw_tag(port, accept)}\"\n\t}}\n"
+            f"\tchain sport {{\n\t\tfib saddr type local {verdict}\n\t\tip saddr @local4 {verdict}\n"
+            f"\t\tip6 saddr @local6 {verdict}\n{tail}\t}}\n}}\n")
+
+
+def fw_rules(port: int, accept: dict) -> dict[str, list[str]]:
+    """Правила INPUT порта (без «-I INPUT»): {"iptables": […], "ip6tables": […]}. «Из интернета» — порт всем (одну «Из
+    интернета» дотягивает таблица: локальных она отбрасывает); одна «Из локальной сети» — петля (с неё же — адреса самого
+    сервера) и частные сети."""
+    tag = fw_tag(port, accept)
+    out = {}
+    for tool, ver in (("iptables", 4), ("ip6tables", 6)):
+        srcs = [""] if accept.get("internet") else ["-i lo "] + [f"-s {n} " for n in _nets(ver, loopback=False)]
+        out[tool] = [f"{src}-p {proto} --dport {int(port)} -m comment --comment {tag} -j ACCEPT"
+                     for src in srcs for proto in ("tcp", "udp")]
+    return out
+
+
+def _fw_script(want: dict[str, list[str]], tag: str | None) -> str:
+    """Скрипт правил INPUT: нужные — по факту (-C, нет — -I), потом прочь все с нашей пометкой, кроме нужной (прежний порт,
+    прежний набор, выключенный вход — tag None). Сначала новые, потом старые: порта без правила не бывает ни на миг."""
+    lines = ["set -u"]
+    for tool in ("iptables", "ip6tables"):
+        body = [f'"$T" -C INPUT {r} 2>/dev/null || {{ "$T" -I INPUT {r} && echo AWGR_FW_ADD; }}' for r in want.get(tool, [])]
+        keep = f' | grep -v -- "--comment {tag} "' if tag else ""
+        body.append(f'"$T" -S INPUT 2>/dev/null | grep -- "--comment {FW_TAG}-"{keep} | sed "s/^-A /-D /" | '
+                    f'while read -r r; do "$T" $r >/dev/null 2>&1 && echo AWGR_FW_DEL; done')
+        lines.append(f'T={tool}\nif command -v "$T" >/dev/null 2>&1; then\n  ' + "\n  ".join(body) + "\nfi")
+    return "\n".join(lines) + "\nexit 0\n"
+
+
+def _nft_host(text: str) -> None:
+    system.run(["nsenter", "-t", "1", "-n", "--", "nft", "-f", "-"], input=text, timeout=15)
+
+
+def fw_nft_ok(port: int, accept: dict) -> bool:
+    """Таблица файрвола порта стоит такой, как нужна (по пометке её правила), а при обеих галочках её нет — по факту, у
+    ядра: её стирают и сбросом всех правил (nft flush ruleset)."""
+    p = system.run(["nsenter", "-t", "1", "-n", "--", "nft", "list", "chain", "inet", FW_TABLE, "input"],
+                   check=False, timeout=15)
+    if fw_ruleset(port, accept) is None:
+        return p.returncode != 0
+    return p.returncode == 0 and f'"{fw_tag(port, accept)}"' in (p.stdout or "")
+
+
+def fw_sync(port: int, accept: dict, native=None) -> list[str]:
+    """Файрвол порта (оба слоя на хосте) — таким, как нужно: сначала таблица (закрывающее — раньше открывающего: снятая
+    «Из интернета» закрывает порт до того, как правило INPUT его откроет), потом правила INPUT. Таблица не встала —
+    исключение (тот, кто зовёт, порт программе не передаёт). → что сделано, строками."""
+    text = fw_ruleset(port, accept)
+    _nft_host(text or f"table inet {FW_TABLE}\ndelete table inet {FW_TABLE}\n")
+    out = (native or _host_native())(["sh", "-c", _fw_script(fw_rules(port, accept), fw_tag(port, accept))],
+                                     check=False, timeout=30).stdout or ""
+    done = [f"the SOCKS5 port {int(port)}: " + ("only from the local network" if not accept.get("internet") else
+                                                "only from the internet" if not accept.get("local") else
+                                                "from the internet and the local network")]
+    if "AWGR_FW_ADD" in out or "AWGR_FW_DEL" in out:
+        done.append(f"its INPUT rules: {out.count('AWGR_FW_ADD')} added, {out.count('AWGR_FW_DEL')} removed")
+    return done
+
+
+def fw_drop(native=None) -> list[str]:
+    """Файрвол порта прочь (выключатель, откат, удаление, переход режима): правила INPUT с нашей пометкой (любого порта) и
+    таблица. Сначала правила — порт закрывается, потом таблица. Ошибка — строкой (порт без программы и так никого не
+    ждёт). → что сделано, строками для установщика."""
+    done = []
+    try:
+        out = (native or _host_native())(["sh", "-c", _fw_script({}, None)], check=False, timeout=30).stdout or ""
+        if "AWGR_FW_DEL" in out:
+            done.append("the SOCKS5 port's INPUT rules are removed")
+    except Exception as e:  # noqa: BLE001
+        log.warning("SOCKS5 input: its INPUT rules: %s", e)
+        done.append(f"the SOCKS5 port's INPUT rules could not be checked: {e}")
+    try:
+        p = system.run(["nsenter", "-t", "1", "-n", "--", "nft", "delete", "table", "inet", FW_TABLE],
+                       check=False, timeout=15)
+        if p.returncode == 0:
+            done.append(f"the SOCKS5 port's table inet {FW_TABLE} is removed")
+    except Exception as e:  # noqa: BLE001
+        log.warning("SOCKS5 input: its firewall table: %s", e)
+        done.append(f"the SOCKS5 port's table inet {FW_TABLE} could not be checked: {e}")
+    return done
+
+
+# ниже — имена интерфейсов Docker и панели: их адреса — не «адрес сервера в локальной сети»
+LOCAL_SKIP = ("lo", "docker", "br-", "veth", "awg", "awl", "dm-")
+
+
+def local_hosts() -> list[str]:
+    """Адреса, по которым к порту подключаются свои (Р27 — оранжевая строка, Р28 — ссылки при одной «Из локальной сети»):
+    127.0.0.1 (программы самого сервера) и частные IPv4 сервера в локальной сети — не интерфейсов Docker и панели."""
+    out = ["127.0.0.1"]
+    try:
+        p = system.run(["ip", "-j", "-4", "addr"], check=False, timeout=10)
+        for x in json.loads(p.stdout or "[]"):
+            if str(x.get("ifname") or "").startswith(LOCAL_SKIP):
+                continue
+            for a in x.get("addr_info") or []:
+                ip = a.get("local") if a.get("family") == "inet" else None
+                if ip and ip not in out and socksinput.is_local(ip) and not ipaddress.ip_address(ip).is_loopback:
+                    out.append(ip)
+    except (OSError, ValueError, TypeError, AttributeError, system.SysError):
+        pass
+    return out
 
 
 # --------------------------------------------------------------------------------- контейнер
@@ -588,6 +819,11 @@ def stop() -> bool:
     return changed
 
 
+def exists() -> bool:
+    """Контейнер входа есть — работающий или остановленный."""
+    return bool(_inspect())
+
+
 def recreate() -> None:
     system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.SOCKS_NAME)}?force=1", timeout=60)
 
@@ -598,7 +834,8 @@ def remove(host: bool | None = None, native=None) -> list[str]:
     Файл стража — прочь (вернётся 1.27.0 — панель напишет его заново до запуска); пользователи остаются в папке. Ошибка
     Docker — исключение: решает тот, кто зовёт. host — режим хоста (часть 3в2; None — по AWG_MODE или по кабелю, который
     сейчас есть): и всё, что вход ставил на хост (host_down: пересылка и NAT его подсети, входящие с его интерфейса) — и когда
-    контейнера уже нет. → что сделано, строками для установщика."""
+    контейнера уже нет. Файрвол его порта (fw_drop) — в обоих режимах, после контейнера. → что сделано, строками для
+    установщика."""
     if host is None:
         host = config.AWG_MODE == "host" or os.path.isdir(f"/sys/class/net/{config.SOCKS_IFACE}")
     info = _inspect()
@@ -618,6 +855,9 @@ def remove(host: bool | None = None, native=None) -> list[str]:
                 pass
             except OSError as e:
                 log.warning("SOCKS5 input: %s: %s", GUARD, e)
+    # файрвол его порта (этап 2.4, часть 4) — после контейнера: порт закрылся с программой, а таблица «только локальная сеть»
+    # держала его закрытым снаружи до этого мига; прежняя версия о правилах с пометкой awgr-socks не знает
+    done += fw_drop(native)
     return done
 
 

@@ -2002,8 +2002,6 @@ def socks_host(eng, st, passes) -> None:
     passes(2)
     sc = socksbox.read_conf(hd)
     net, port = (str(sc.network.network), sc.port) if sc else ("?", 0)
-    for proto in ("tcp", "udp"):
-        sh("ufw", "allow", f"{port}/{proto}", check=False)     # первый слой «Принимать подключения» — часть 4
     up = socks_wait(passes, port)
     t = eng.target
     lay = getattr(t, "socks_lay", None) or {}
@@ -2137,6 +2135,7 @@ def socks_host(eng, st, passes) -> None:
     st.mutate(lambda s: s["settings"]["socks"].pop("shaping", None))
 
     # ---- выключили: кабель, пересылка и NAT прочь, контейнер остановлен, порт закрыт, долгое соединение оборвано
+    port = socks_fw_host(eng, passes, port, lc, pc)
     pl = slong(port, lc, pc, S_DIRECT, 9000, 20)
     time.sleep(4)
     t_off = time.time()
@@ -2152,8 +2151,61 @@ def socks_host(eng, st, passes) -> None:
     check("2.4, 3в2: выключили — порт закрыт (TCP и UDP), долгое соединение оборвано",
           not listening(port, "tcp") and not listening(port, "udp") and el[0] == "CLOSED" and el[1] - t_off < 8,
           (el, t_off))
+    fw = fw_left()
+    check("2.4, часть 4: выключили — файрвол порта прочь (правил INPUT с пометкой и таблицы нет)", not any(fw.values()), fw)
     sh("nft", "delete", "table", "inet", "e2e_sk", check=False)
     sh("iptables", "-P", "FORWARD", pol, check=False)
+
+
+def fw_left() -> dict:
+    """Что на хосте от файрвола порта SOCKS5: правила INPUT с пометкой (iptables, ip6tables) и таблица inet awgr_sport."""
+    return {"v4": [x for x in sh("iptables", "-S", "INPUT", check=False).stdout.splitlines() if "awgr-socks-" in x],
+            "v6": [x for x in sh("ip6tables", "-S", "INPUT", check=False).stdout.splitlines() if "awgr-socks-" in x],
+            "table": sh("nft", "list", "table", "inet", "awgr_sport", check=False).returncode == 0}
+
+
+def socks_fw_host(eng, passes, port, login, pw) -> int:
+    """Файрвол порта SOCKS5 в режиме хоста (этап 2.4, часть 4) при включённом ufw (входящие — запрет): порт открывает
+    панель — своими правилами INPUT с пометкой (раньше ufw): клиент «из интернета» (192.0.5.x) входит без единого правила
+    ufw; правило стёрли — новое подключение не проходит (тест видит дорогу), проход по факту ставит снова; одна «Из
+    локальной сети» — снаружи порт молчит, сам сервер (127.0.0.1) входит; смена порта через API — входят на новый, правила
+    прежнего прочь. → порт после смены."""
+    have = sh("ufw", "--force", "enable", check=False)
+    if have.returncode != 0:
+        note(f"ufw не включился ({have.stderr[-200:]}) — проверка файрвола SOCKS5 с ufw пропущена")
+        return port
+    try:
+        ufw = sh("ufw", "status", check=False).stdout
+        got = swait(port, login, pw, S_DIRECT, lambda g: g.startswith("SITE"), secs=20)
+        check("2.4, часть 4: ufw включён — клиент «из интернета» входит: порт открыт правилами INPUT панели, не ufw",
+              got.startswith("SITE") and str(port) not in ufw, (got, ufw[-300:], fw_left()))
+        rule = next((x for x in fw_left()["v4"] if "-p tcp " in x), "")
+        if rule:
+            sh("iptables", *rule.replace("-A ", "-D ", 1).split(), check=False)
+        gone = sget(port, login, pw, S_DIRECT)
+        eng._socks_fw_at = 0                    # раз в HOST_NAT_EVERY — здесь сразу
+        passes(1)
+        back = swait(port, login, pw, S_DIRECT, lambda g: g.startswith("SITE"), secs=20)
+        check("2.4, часть 4: правило INPUT стёрли — с ufw не войти (тест видит дорогу); проход по факту ставит снова",
+              rule and gone.startswith("FAIL") and back.startswith("SITE"), (rule, gone, back))
+        eng.srv.update_socks({"accept": {"internet": False, "local": True}})
+        out = sget(port, login, pw, S_DIRECT)
+        here = sh(sys.executable, "-c", SOCKS_GET, "127.0.0.1", str(port), login, pw, S_DIRECT, "8080", check=False,
+                  timeout=40).stdout.strip()
+        check("2.4, часть 4: одна «Из локальной сети» — снаружи порт молчит, сам сервер (127.0.0.1) входит",
+              out.startswith("FAIL") and "timed out" in out and here.startswith("SITE"), (out, here, fw_left()))
+        eng.srv.update_socks({"accept": {"internet": True, "local": True}})
+        new = next(p for p in range(port + 1, port + 200) if socksbox.port_free(p))
+        eng.srv.update_socks({"port": new})
+        up = socks_wait(passes, new)
+        got = swait(new, login, pw, S_DIRECT, lambda g: g.startswith("SITE"), secs=30)
+        fw = fw_left()
+        check("2.4, часть 4: новый порт через API при ufw — входят на новый, правила только нового порта",
+              up and got.startswith("SITE") and fw["v4"] and all(f"awgr-socks-{new}-" in x for x in fw["v4"] + fw["v6"])
+              and not listening(port, "tcp"), (got, fw))
+        return new
+    finally:
+        sh("ufw", "--force", "disable", check=False)
 
 
 def socks_on_again(eng, st, passes) -> None:

@@ -1199,6 +1199,8 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         passes()
         got = wait_socks(port, login, pw)
         results.append(("2.4: страж встал — порт передан, работает", got.startswith("SITE"), got))
+        port = socks_fields(results, eng, passes, in_ns, port, login, pw)
+        net = socksbox.subnet(hd) or net
         # выключатель: контейнер остановлен и без автозапуска, порт закрыт
         eng.store.mutate(lambda s: s["settings"]["socks"].__setitem__("on", False))
         passes(1)
@@ -1209,11 +1211,140 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
                         not (i.get("State") or {}).get("Running")
                         and ((i.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") == "no"
                         and got.startswith("FAIL") and not ss.strip(), (i.get("State"), got, ss)))
+        fw = fw_left()
+        results.append(("2.4, часть 4: выключили — файрвол порта прочь (правил INPUT с пометкой и таблицы нет)",
+                        not any(fw.values()), fw))
         results.append(("2.4: выключенного SOCKS5 нет среди подсетей маршрутизатора",
                         net not in [n for n, _ in system.input_nets(eng.target)], system.input_nets(eng.target)))
     finally:
         dnsp.kill()
         in_ns(config.ROUTER_NAME, "nft", "delete", "table", "inet", "e2e_socks")
+
+
+# ------------------------------------------------------------------- этап 2.4, часть 4: поля сервера SOCKS5 и его файрвол
+# клиент «из интернета» (С27): своя сеть на хосте с адресами не из частных сетей — документационные IPv4 и IPv6
+OUT_NS, OUT_HOST, OUT_IP, OUT_HOST6, OUT_IP6 = "awgrout", "192.0.2.1", "192.0.2.2", "2001:db8:e2e::1", "2001:db8:e2e::2"
+
+
+def fw_left() -> dict:
+    """Что на хосте от файрвола порта SOCKS5: правила INPUT с пометкой (iptables, ip6tables) и таблица inet awgr_sport."""
+    return {"v4": [x for x in sh("iptables", "-S", "INPUT", check=False).stdout.splitlines() if "awgr-socks-" in x],
+            "v6": [x for x in sh("ip6tables", "-S", "INPUT", check=False).stdout.splitlines() if "awgr-socks-" in x],
+            "table": sh("nft", "list", "table", "inet", "awgr_sport", check=False).returncode == 0}
+
+
+def out_long(port, login, pw, dst, dport, secs, ns=OUT_NS, host=OUT_HOST) -> subprocess.Popen:
+    return subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", SOCKS_LONG, host,
+                             str(port), login, pw, dst, str(dport), str(secs)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def silent(got: str) -> bool:
+    """Порт молчит (С27: «отброшено без ответа» — сканер не видит, что порт есть): соединение не дождалось ответа, а не
+    «отказано» и не отказ программы."""
+    return got.startswith("FAIL") and "timed out" in got
+
+
+def socks_fields(results, eng, passes, in_ns, port, login, pw) -> int:
+    """Поля сервера SOCKS5 и первый слой «Принимать подключения» (этап 2.4, часть 4) — на настоящем Docker и ядре: клиент
+    «из интернета» (IPv4 и IPv6 — своя сеть на хосте с документационными адресами) и «из локальной сети» (клиент
+    AmneziaWG-стенда, 172.31.x; сам хост — 127.0.0.1). Обе галочки — входят все; одна «Из локальной сети» — снаружи порт
+    молчит (IPv4 и IPv6), долгое соединение снаружи оборвано сразу, свои входят; одна «Из интернета» — свои молчат,
+    снаружи входят; правила INPUT и таблица — по галочкам. Смена порта через API — новый передан программе (TCP и UDP),
+    прежний закрыт, его правила прочь, открытое до смены соединение живёт; смена подсети при пользователе — вход заново,
+    пользователь входит с прежним логином. → порт после смены."""
+    from app import config, routernet
+    hd = config.SOCKS_HOST_DIR
+    sh("ip", "netns", "add", OUT_NS, check=False)
+    sh("ip", "link", "add", "awgro0", "type", "veth", "peer", "name", "awgro1", check=False)
+    sh("ip", "link", "set", "awgro1", "netns", OUT_NS, check=False)
+    sh("ip", "addr", "add", f"{OUT_HOST}/24", "dev", "awgro0", check=False)
+    sh("ip", "-6", "addr", "add", f"{OUT_HOST6}/64", "dev", "awgro0", "nodad", check=False)
+    sh("ip", "link", "set", "awgro0", "up", check=False)
+    for cmd in (["ip", "addr", "add", f"{OUT_IP}/24", "dev", "awgro1"],
+                ["ip", "-6", "addr", "add", f"{OUT_IP6}/64", "dev", "awgro1", "nodad"],
+                ["ip", "link", "set", "awgro1", "up"], ["ip", "link", "set", "lo", "up"]):
+        sh("ip", "netns", "exec", OUT_NS, *cmd, check=False)
+    stream = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, os.path.join(ROOT, "tests", "e2e_servers.py"),
+                               "stream", f"{SITE_IP}:5003"])
+    time.sleep(1)
+
+    def acc(**a):
+        eng.srv.update_socks({"accept": {"internet": True, "local": True, **a}})
+    try:
+        out4 = lambda: socks_get(port, login, pw, ns=OUT_NS, host=OUT_HOST)       # noqa: E731
+        out6 = lambda: socks_get(port, login, pw, ns=OUT_NS, host=OUT_HOST6)      # noqa: E731
+        got4, got6 = out4(), out6()
+        fw = fw_left()
+        results.append(("2.4, часть 4: обе галочки — входят и «из интернета» (IPv4 и IPv6), правила INPUT — порт всем, "
+                        "таблицы нет", got4.startswith("SITE") and got6.startswith("SITE") and not fw["table"]
+                        and len([x for x in fw["v4"] if f"awgr-socks-{port}-all" in x]) == 2
+                        and len([x for x in fw["v6"] if f"awgr-socks-{port}-all" in x]) == 2, (got4, got6, fw)))
+        pl = out_long(port, login, pw, SITE_IP, 5003, 20)
+        time.sleep(3)
+        t0 = time.time()
+        acc(internet=False)
+        el = long_end(pl)
+        got4, got6, loc = out4(), out6(), socks_get(port, login, pw)
+        fw = fw_left()
+        results.append(("2.4, часть 4: одна «Из локальной сети» — снаружи порт молчит (IPv4 и IPv6), свои входят",
+                        silent(got4) and silent(got6) and loc.startswith("SITE"), (got4, got6, loc)))
+        results.append(("2.4, часть 4: сняли «Из интернета» — долгое соединение снаружи оборвано сразу",
+                        el[0] == "CLOSED" and el[1] - t0 < 6, (el, t0)))
+        results.append(("2.4, часть 4: одна «Из локальной сети» — таблица и правила INPUT только для своих",
+                        fw["table"] and not [x for x in fw["v4"] + fw["v6"] if "-all " in x + " "]
+                        and all(" -s " in x or " -i lo " in x for x in fw["v4"] + fw["v6"]), fw))
+        acc(local=False)
+        loc, here, got4 = socks_get(port, login, pw), \
+            sh(sys.executable, "-c", SOCKS_PROBE, "127.0.0.1", str(port), login, pw, SITE_IP, check=False,
+               timeout=30).stdout.strip(), out4()
+        results.append(("2.4, часть 4: одна «Из интернета» — свои молчат (частная сеть, сам сервер 127.0.0.1), снаружи "
+                        "входят", silent(loc) and silent(here) and got4.startswith("SITE"), (loc, here, got4)))
+        acc()
+        results.append(("2.4, часть 4: снова обе — таблицы нет, свои входят",
+                        not fw_left()["table"] and socks_get(port, login, pw).startswith("SITE"), fw_left()))
+        # смена порта через API (поле «Порт (TCP и UDP)»): открытое до смены соединение живёт
+        pl = socks_long(port, login, pw, SITE_IP, 5003, 12)
+        time.sleep(3)
+        new = next(p for p in range(port + 1, port + 200) if socksbox.port_free(p))
+        eng.srv.update_socks({"port": new})
+        passes(1)
+        ss_new = sh("ss", "-Hlntu", f"sport = :{new}", check=False).stdout
+        ss_old = sh("ss", "-Hlnt", f"sport = :{port}", check=False).stdout
+        got = wait_socks(new, login, pw)
+        fw = fw_left()
+        el = long_end(pl)
+        results.append(("2.4, часть 4: новый порт через API — передан программе (TCP и UDP), прежний не слушается, клиент "
+                        "входит на новый", "tcp" in ss_new and "udp" in ss_new and not ss_old.strip()
+                        and got.startswith("SITE"), (ss_new, ss_old, got)))
+        results.append(("2.4, часть 4: новый порт — правила INPUT нового порта, прежнего нет",
+                        fw["v4"] and all(f"awgr-socks-{new}-" in x for x in fw["v4"] + fw["v6"]), fw))
+        results.append(("2.4, часть 4: соединение, открытое до смены порта, живёт (TCP прежнего порта не рвётся)",
+                        el[0] == "OPEN", el))
+        port = new
+        # смена подсети при пользователе: адрес — с тем же номером в новой подсети, вход — заново, логин тот же
+        old_net = socksbox.subnet(hd)
+        free = next(f"10.8.{i}.0/24" for i in range(60, 250)
+                    if not any(n and routernet_overlap(f"10.8.{i}.0/24", n) for n in
+                               [old_net, *[x for x, _ in system.input_nets(eng.target)]]))
+        eng.srv.update_socks({"address": free})
+        passes(2)
+        got = wait_socks(port, login, pw, secs=60)
+        sc = socksbox.read_conf(hd)
+        g = in_ns(config.SOCKS_NAME, "nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE)
+        results.append(("2.4, часть 4: новая подсеть при пользователе — его адрес в ней, страж новой подсети, вход тот же",
+                        got.startswith("SITE") and sc is not None and str(sc.network.network) == free
+                        and all(ipaddress.ip_address(p.ip) in ipaddress.ip_network(free) for p in sc.peers)
+                        and g is not None and f"ip saddr {free}" in g.stdout, (got, free, g.stdout[-200:] if g else "")))
+    finally:
+        stream.kill()
+        sh("ip", "link", "del", "awgro0", check=False)
+        sh("ip", "netns", "del", OUT_NS, check=False)
+    return port
+
+
+def routernet_overlap(a: str, b: str) -> bool:
+    return ipaddress.ip_network(a, strict=False).overlaps(ipaddress.ip_network(b, strict=False))
 
 
 SITE2_IP = "198.51.100.80"         # сайт не в частной сети: личные правила к частным сетям не применяются (LOCAL_NETS)
@@ -1657,6 +1788,8 @@ def socks_leave(results, eng, passes) -> None:
         passes(1)
         got = wait_socks(port, login, pw)
         results.append(("2.4, 3в: SOCKS5 включён — пользователь входит", got.startswith("SITE"), got))
+        results.append(("2.4, часть 4: перед откатом правила INPUT порта на месте (проверка ниже видит дорогу)",
+                        bool(fw_left()["v4"]), fw_left()))
         lp = socks_long(port, login, pw, SITE_IP, 5001, 30)
         time.sleep(4)
         t0 = time.time()
@@ -1672,6 +1805,9 @@ def socks_leave(results, eng, passes) -> None:
         results.append(("2.4, 3в: откат — долгое соединение пользователя оборвано сразу",
                         e[0] == "CLOSED" and 0 <= e[1] - t0 < 8, (e, t0)))
         sc = socksbox.read_conf(hd)
+        fw = fw_left()
+        results.append(("2.4, часть 4: откат — файрвол порта SOCKS5 прочь (прежняя версия о нём не знает)",
+                        not any(fw.values()), fw))
         results.append(("2.4, 3в: откат — пользователи и порт остаются в папке входа, файла стража нет",
                         bool(sc) and sc.port == port and sc.peer(uid) is not None
                         and not os.path.exists(socksbox.guard_path(hd)), (sc and sc.port, os.listdir(hd))))

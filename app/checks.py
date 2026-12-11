@@ -559,6 +559,27 @@ def shaping_limits(sh) -> dict:
     return {k: x for k, x in v.items() if x}
 
 
+# ------------------------------------------------------------------ вход SOCKS5 (С28; этап 2.4, часть 4)
+SOCKS_LOGIN_RE = re.compile(r"[A-Za-z0-9._-]{1,32}")
+# пароль, вписанный руками: 8–64 видимых знака ASCII — ни пробела, ни перевода строки (строка Password в файле панели и строка
+# socks5:// — одной строкой), ни букв других алфавитов (приложения кодируют их по-разному — пароль «не подходит»)
+SOCKS_PASSWORD_RE = re.compile(r"[!-~]{8,64}")
+
+
+def socks_login(v) -> str:
+    """Свой логин пользователя SOCKS5 (С28): латиница, цифры, «.», «_», «-», до 32 знаков. Одна проверка — у API и копии."""
+    if not isinstance(v, str) or not SOCKS_LOGIN_RE.fullmatch(v):
+        bad("err.socks_login")
+    return v
+
+
+def socks_password(v) -> str:
+    """Свой пароль пользователя SOCKS5 (С28): 8–64 видимых знака без пробелов и перевода строки."""
+    if not isinstance(v, str) or not SOCKS_PASSWORD_RE.fullmatch(v):
+        bad("err.socks_password")
+    return v
+
+
 # ------------------------------------------------------------------ Telegram
 TG_TOKEN_RE = re.compile(r"^[0-9]{5,15}:[A-Za-z0-9_-]{30,60}\Z")
 TG_CHAT_RE = re.compile(r"^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})\Z")

@@ -438,6 +438,7 @@ class ServerMixin:
         from .. import socksbox, wginput
         from . import dns
         host = t.kind == "host"
+        self._socks_fw_ok = False
         if not protos.is_on(st, "socks"):
             try:
                 if (self._socks_host_off(t) if host else socksbox.stop()):
@@ -446,6 +447,7 @@ class ServerMixin:
                 self._socks_fail = None
             except Exception as e:  # noqa: BLE001 — не остановился: его подсети нет в правилах, порта ему никто не даст
                 self._socks_failed(e)
+            self._socks_fw_off()
             return
         hd = socksbox.host_dir()
         if host:
@@ -454,6 +456,7 @@ class ServerMixin:
             awg_net = t.client_net()
         wg_net = wginput.target_subnet(t)
         if self._socks_clash(t, hd, awg_net, wg_net):
+            self._socks_fw_off()
             return
         try:
             if host:
@@ -485,6 +488,8 @@ class ServerMixin:
         t.socks_files = socksbox.files(hd) if net else None
         if host and not net:
             t.socks_lay = None
+        if net:
+            self._socks_fw(st, hd)          # «Принимать подключения», первый слой — до того, как порт отдадут программе
         if srv is not None and "conf" in done and not {"made", "started", "recreated"} & set(done):
             try:
                 socksbox.control(hd, {"op": "reload"})      # новые пользователи и настройки — без перезапуска (часть 3)
@@ -513,13 +518,55 @@ class ServerMixin:
             log.warning("SOCKS5 input: %s", e)
             self.event("error", Msg("ev.socks_input_failed", error=msg_of(e)))
 
+    def _socks_fw(self, st: dict, hd: str) -> None:
+        """Первый слой «Принимать подключения» (С27; этап 2.4, часть 4) — файрвол порта на хосте (socksbox.fw_sync: таблица
+        inet awgr_sport и правила INPUT с пометкой). По факту: таблица — каждый проход (её стирает и сброс всех правил),
+        правила INPUT — когда порт или галочки сменились и раз в HOST_NAT_EVERY (как PostUp серверов на хосте). Порт
+        программе передаётся только при стоящем файрволе (_socks_fw_ok, _sync_socks_port): одна «Из локальной сети» не
+        открывает порт наружу ни на миг. Не встал — сказано один раз (событие, Telegram)."""
+        from .. import socksbox
+        from . import HOST_NAT_EVERY
+        sc = socksbox.read_conf(hd)
+        port = sc.port if sc else 0
+        if not port:
+            return
+        acc = protos.socks_accept(st)
+        key = (port, acc["internet"], acc["local"])
+        now = time.time()
+        try:
+            if key == getattr(self, "_socks_fw_key", None) and now < getattr(self, "_socks_fw_at", 0) and \
+                    socksbox.fw_nft_ok(port, acc):
+                self._socks_fw_ok = True
+                return
+            for line in socksbox.fw_sync(port, acc):
+                log.info("SOCKS5 input: %s", line)
+        except Exception as e:  # noqa: BLE001 — файрвол не встал: порт программе не передаётся (второй слой и так
+            self._socks_fw_key = None          # не пустил бы, но порт был бы виден снаружи)
+            if getattr(self, "_socks_fw_fail", None) != str(e):
+                self._socks_fw_fail = str(e)
+                log.warning("SOCKS5 input: its port's firewall: %s", e)
+                self.event("error", Msg("ev.socks_fw_failed", port=port, error=msg_of(e)))
+            return
+        self._socks_fw_key, self._socks_fw_at, self._socks_fw_fail = key, now + HOST_NAT_EVERY, None
+        self._socks_fw_ok = True
+
+    def _socks_fw_off(self) -> None:
+        """Вход выключен (или остановлен пересечением подсетей): файрвол его порта прочь — правила INPUT (порт без программы
+        ни к чему держать открытым: его займёт другая программа) и таблица. Не каждый проход: когда этот запуск панели
+        его ставил, и один раз после запуска (её могли остановить при включённом входе)."""
+        if getattr(self, "_socks_fw_key", None) is None and getattr(self, "_socks_fw_checked", False):
+            return
+        from .. import socksbox
+        for line in socksbox.fw_drop():
+            log.info("SOCKS5 input: %s", line)
+        self._socks_fw_key, self._socks_fw_checked = None, True
+
     def _socks_program(self, t: system.Target, st: dict, hd: str, sc) -> dict:
         """Файл настроек программы входа (socksbox.program_config): серверы DNS — socksbox.dns_for; «Принимать подключения»
-        (С27; поле на «Сервере» — часть 4) — из settings.socks.accept, без записи — обе галочки; адреса самого сервера."""
+        (С27) — protos.socks_accept (без записи — обе галочки); адреса самого сервера."""
         from .. import socksbox
-        acc = protos.get(st, "socks", "accept")
-        acc = {k: acc.get(k, True) is not False for k in ("internet", "local")} if isinstance(acc, dict) else None
-        return socksbox.program_config(hd, sc, socksbox.dns_for(st, self._socks_lay(t)), acc, socksbox.own_addrs())
+        return socksbox.program_config(hd, sc, socksbox.dns_for(st, self._socks_lay(t)), protos.socks_accept(st),
+                                       socksbox.own_addrs())
 
     @staticmethod
     def _socks_lay(t: system.Target) -> dict | None:
@@ -699,6 +746,8 @@ class ServerMixin:
         srv = getattr(t, "socks", None)
         if srv is None or getattr(self, "_socks_guarded", None) != srv.key:
             return
+        if not getattr(self, "_socks_fw_ok", False):
+            return                  # файрвол порта не встал («Принимать подключения», первый слой — _socks_fw)
         if t.kind == "host":
             if config.SOCKS_IFACE not in getattr(self, "_applied_ifaces", ()):
                 return              # правила хоста ещё без кабеля (этот проход их не применил)

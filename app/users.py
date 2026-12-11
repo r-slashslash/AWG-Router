@@ -196,6 +196,18 @@ def check_keepalive(v, ranges: bool = True) -> str:
     return ka
 
 
+def check_socks_accept(v) -> dict:
+    """«Принимать подключения» входа SOCKS5 (Р27, С27): {"internet", "local"} галочками (check_flag); галочки нет в запросе —
+    «да», как без записи (protos.socks_accept). Обе сняты — ошибка у поля «Отметьте хотя бы одно.» (srv.socks_accept_none):
+    не нужен вход — его выключатель. Одна проверка — её же зовёт восстановление копии (часть 4в)."""
+    if not isinstance(v, dict) or set(v) - set(protos.ACCEPT_KEYS):
+        raise UserError(Msg("srv.bad_accept"))
+    out = {k: check_flag(v[k]) if k in v else True for k in protos.ACCEPT_KEYS}
+    if not any(out.values()):
+        raise UserError(Msg("srv.socks_accept_none"))
+    return out
+
+
 def parse_extra_hosts(value) -> list[str]:
     """Дополнительные внешние адреса сервера (#37): IPv4, IPv6 или домен; строкой (через запятую, пробел,
     перевод строки) или списком строк. Не больше EXTRA_HOSTS_MAX, повторы убираются."""
@@ -525,13 +537,15 @@ class ServerManager:
             log.warning("could not put the server config back: %s", e)
 
     # ---------------------------------------------------------------- клиенты
-    def add_client(self, name: str, proto: str = "awg") -> str:
-        """proto — сервер нового клиента: "awg" или "wg" (обычный WireGuard, этап 2.2; в интерфейсе — этап 3.2)."""
+    def add_client(self, name: str, proto: str = "awg", login: str | None = None, password: str | None = None) -> str:
+        """proto — сервер нового клиента: "awg" или "wg" (обычный WireGuard, этап 2.2; в интерфейсе — этап 3.2), "socks" —
+        пользователь входа SOCKS5 (login и password — свои, С28: проверены checks.socks_login / socks_password; нет —
+        случайные)."""
         name = (name or "").strip()[:NAME_MAX]
         if not name:
             raise UserError(Msg("err.name_required"))
         if proto == "socks":
-            return self._add_socks(name)
+            return self._add_socks(name, login, password)
         if proto not in protos.CONFIGS:
             raise UserError(Msg("err.bad_value"))
         with self.e.lock:
@@ -562,7 +576,7 @@ class ServerManager:
             self.e.event("info", Msg("ev.user_added", name=name, ip=ip))
             return pub
 
-    def _add_socks(self, name: str) -> str:
+    def _add_socks(self, name: str, login: str | None = None, password: str | None = None) -> str:
         """Пользователь SOCKS5 (этап 2.4, часть 3б2; С33 — через API до этапа 3.2): в файл панели входа — первый свободный
         адрес подсети, логин 8 и пароль 20 случайных знаков (Р28: не имя клиента), номер — видом ключа клиента VPN
         (socksbox.add_user). Под замком движка, как клиент VPN; запись файла панели и сразу — программе (SocksTarget.sync:
@@ -575,7 +589,9 @@ class ServerManager:
             sc, rows = self.load(t)
             if sc.network is None:
                 raise UserError(Msg("srv.no_socks"))
-            pid, _login, _pw = socksbox.add_user(sc)
+            if login and login in socksbox.logins(sc):
+                raise UserError(Msg("err.socks_login_taken", login=login))     # у двух клиентов один логин — нельзя (Р28)
+            pid, _login, _pw = socksbox.add_user(sc, login, password)
             ip = sc.peer(pid).ip
             rows.append({"clientId": pid, "userData": {
                 "clientName": name, "creationDate": awgserver.amnezia_date()}})
@@ -594,9 +610,10 @@ class ServerManager:
             self.e.event("info", Msg("ev.user_added", name=name, ip=ip))
             return pid
 
-    def socks_password(self, pk: str) -> dict:
+    def socks_password(self, pk: str, password: str | None = None) -> dict:
         """«Новый пароль» пользователя SOCKS5 (этап 2.4, часть 3б2; кнопка в окне клиента — этап 3.2): новый пароль в файле
-        панели и сразу программе — обрываются соединения только его. → {"login", "password"}."""
+        панели и сразу программе — обрываются соединения только его. password — свой (С28, проверен checks.socks_password),
+        нет — случайный. → {"login", "password"}."""
         from . import socksbox
         with self.e.lock:
             t = self._owner(pk)
@@ -606,10 +623,32 @@ class ServerManager:
                 raise UserError(Msg("err.not_found"))
             if getattr(t, "proto", "awg") != "socks":
                 raise UserError(Msg("err.bad_value"))
-            pw = socksbox.set_password(sc, pk)
+            pw = socksbox.set_password(sc, pk, password)
             self._write(t, sc)
             self.e.event("info", Msg("ev.socks_password", name=self._name(rows, pk)))
             return {"login": socksbox.login_of(p)[0], "password": pw}
+
+    def socks_login(self, pk: str, login: str) -> dict:
+        """Свой логин пользователя SOCKS5 (С28, Р28 — «Управление» окна клиента, этап 3.2; здесь — API): login проверен
+        checks.socks_login; у двух пользователей одинаковым быть не может. Программа прежнего логина больше не знает —
+        соединения только его обрываются (reload). → {"login", "password"}."""
+        from . import socksbox
+        with self.e.lock:
+            t = self._owner(pk)
+            sc, rows = self.load(t)
+            p = sc.peer(pk)
+            if p is None:
+                raise UserError(Msg("err.not_found"))
+            if getattr(t, "proto", "awg") != "socks":
+                raise UserError(Msg("err.bad_value"))
+            cur, pw = socksbox.login_of(p)
+            if login != cur:
+                if login in socksbox.logins(sc):
+                    raise UserError(Msg("err.socks_login_taken", login=login))
+                socksbox.set_login(sc, pk, login)
+                self._write(t, sc)
+                self.e.event("info", Msg("ev.socks_login", name=self._name(rows, pk), login=login))
+            return {"login": login, "password": pw}
 
     def update_client(self, pk: str, name: str | None = None, enabled: bool | None = None) -> None:
         with self.e.lock:
@@ -731,33 +770,148 @@ class ServerManager:
         from . import socksbox
         pk = p.public_key
         host = self.client_host(st, pk, "socks") or "SERVER_IP"
+        warn, local = not self.client_host(st, pk, "socks"), []
+        if not protos.socks_accept(st)["internet"]:
+            # одна «Из локальной сети» (Р28): снаружи порт молчит — адрес для программ на самом сервере (127.0.0.1); адрес
+            # сервера в локальной сети — в списке (выбор в окне клиента — этап 3.2)
+            local = socksbox.local_hosts()
+            host, warn = local[0], False
         login, pw = socksbox.login_of(p)
         return {"name": self._name(rows, pk) or p.ip, "proto": "socks", "conf": None, "filename": None,
                 "server": host, "port": sc.port, "login": login, "password": pw,
                 "link": socksbox.tg_link(host, sc.port, login, pw), "url": socksbox.proxy_url(host, sc.port, login, pw),
-                "warn_host": not self.client_host(st, pk, "socks")}
+                "warn_host": warn, "local_hosts": local}
 
-    def update_socks(self, body) -> dict:
-        """Сервер SOCKS5 через API (`PUT /api/server` с `socks`; этап 2.4, часть 3б2): пока только выключатель (С31: без
-        записи — выключен). Поля «Сервера» (порт, подсеть, «Принимать подключения», адреса, скорость) — часть 4; любое
-        другое поле — ошибка у поля (api/server). Выключили — вход останавливается сразу (порт закрыт до ответа), включили —
-        тот же путь (вход, страж, файл программы), порт программе — проходом после стража и правил маршрутизатора."""
-        if not isinstance(body, dict) or "on" not in body:
+    # поля сервера SOCKS5 в `PUT /api/server` (блок "socks"; этап 2.4, часть 4): его набор (Р26, protos.FIELDS) и свои —
+    # выключатель, порт, подсеть; остальное — ошибка у поля (api/server)
+    SOCKS_KEYS = frozenset({"on", "confirm", "port", "address", *protos.FIELDS["socks"]})
+
+    def update_socks(self, body, ask_only: bool = False) -> dict:
+        """Сервер SOCKS5 через API (`PUT /api/server` с `socks`; этап 2.4, части 3б2 и 4; вкладка — часть 4б): выключатель
+        (С31: без записи — выключен), его поля (Р26 — адреса, «видят контейнеры Docker», ограничение скорости; Р27 —
+        «Принимать подключения»: та же проверка, что у всех протоколов, _section_patch), порт (TCP и UDP: одна проверка
+        портов на все протоколы — wginput.port_problem — по занятым и TCP, и UDP, и пробой самих сокетов: порт откроет
+        панель в сети хоста) и подсеть (Р26, С24: меняется и при пользователях — их адреса программам не видны; одна
+        проверка подсетей на все протоколы — _subnet_ok; пользователи не помещаются — ошибка у поля). Сначала всё
+        проверяется (ask_only — только проверить и спросить: api/server — все вопросы до первой записи), потом файл
+        панели, потом настройки. Порт — проход передаёт программе новый (открытые TCP не рвутся); подсеть — вход делается
+        заново (пользователи переподключаются один раз; в режиме хоста прежде — его кабель и пересылка прежней подсети).
+        Сразу — вход (_sync_socks_input: файл программы с новыми «Принимать подключения» — reload обрывает соединения
+        снятой стороны; файрвол порта). → {"socks": socks_view, "configs": клиентам нужны новые ссылки}."""
+        from . import socksbox, wginput
+        if not isinstance(body, dict):
             raise UserError(Msg("err.bad_value"))
-        on = check_flag(body["on"])
         with self.e.lock:
+            t = self.e.target
+            real = getattr(t, "kind", None) in ("router", "host")
             st = self.e.store.snapshot()
+            on = check_flag(body["on"]) if "on" in body else protos.is_on(st, "socks")
+            patch = self._section_patch("socks", body, st)
+            hd = socksbox.host_dir() if real else None
+            sc = socksbox.read_conf(hd) if hd else None
+            if ("port" in body or body.get("address")) and sc is None:
+                raise UserError(Msg("srv.socks_no_conf", field="port" if "port" in body else "address"))
+            if "out_hosts" in body or "extra_hosts" in body or body.get("address"):
+                self._not_clients_net(sc, body, patch, st, proto="socks", others=self._other_nets("socks"))
+            port = net = None
+            if "port" in body:
+                try:
+                    awg_port = awgserver.parse(server_of(t).read_file(server_of(t).conf_path) or "").port
+                except Exception:  # noqa: BLE001
+                    awg_port = None
+                try:
+                    wg_port = (wginput.read_conf() or awgserver.ServerConf()).port
+                except Exception:  # noqa: BLE001
+                    wg_port = None
+                bad = wginput.port_problem(body["port"], sc.port,
+                                           used=wginput.udp_ports_in_use() | socksbox.tcp_ports_in_use(),
+                                           others=[awg_port, wg_port, *system.awg_held_ports()])
+                if bad:
+                    raise UserError(bad)
+                if int(body["port"]) != sc.port:
+                    port = int(body["port"])
+                    if not socksbox.port_free(port):
+                        raise UserError(Msg("srv.port_busy", port=port))
+            if body.get("address") and not self._same_subnet(body["address"], sc):
+                net = self._subnet_ok(body["address"], "socks")
+                if len(sc.peers) > socksbox.capacity(net):
+                    raise UserError(Msg("srv.socks_subnet_small", net=net, n=len(sc.peers)))
+            if body.get("confirm") is False:
+                ask = {}
+                if "out_hosts" in body or "out_main" in body or "extra_hosts" in body:
+                    ask.update(self._addr_changes(st, patch, "socks") or {})
+                if ask:
+                    return {"confirm": ask}
+            if ask_only:
+                return {}
+            links = False
+            if port or net:
+                if net and getattr(t, "kind", None) == "host":
+                    # кабель и пересылка прежней подсети — раньше, чем файл назовёт новую (host_down читает подсеть из него)
+                    for line in socksbox.host_down(t.native, hd):
+                        log.info("SOCKS5 input: %s", line)
+                socksbox.set_server(hd, port=port, net=net)
+                if net and socksbox.exists():
+                    socksbox.recreate()             # страж и маршрут local прежней подсети — с прежним контейнером
+                links = bool(port)
+                if port:
+                    self.e.event("warn", Msg("ev.socks_port", port=port))
+                if net:
+                    self.e.event("warn", Msg("ev.socks_subnet", net=net))
+            reconnect = False
+            if patch:
+                before = self.client_host(st, None, "socks")
+                old_st = st
+
+                def apply(s):
+                    protos.edit(s, "socks").update(patch)
+                    self._tidy(s, "socks")
+                self.e.store.mutate(apply)
+                st = self.e.store.snapshot()
+                links = links or self.client_host(st, None, "socks") != before
+                reconnect = getattr(self.e, "note_change", lambda a, b: False)(old_st, st)
             if on != protos.is_on(st, "socks"):
                 def turn(s):
                     protos.edit(s, "socks")[protos.switch_key("socks")] = on
                 self.e.store.mutate(turn)
                 st = self.e.store.snapshot()
-                t = self.e.target
-                sync = getattr(self.e, "_sync_socks_input", None)
-                if t is not None and callable(sync):
-                    sync(t, st)             # события «включён» и «выключен» — его (как у выключателя WireGuard)
+            sync = getattr(self.e, "_sync_socks_input", None)
+            if t is not None and callable(sync) and (patch or port or net or "on" in body):
+                sync(t, st)             # сразу: выключили — порт закрыт до ответа; галочки и порт — программа и файрвол
             self.e.trigger()
-            return {"socks": {"on": protos.is_on(st, "socks")}}
+            return {"socks": self.socks_view(self.e.store.snapshot()), "configs": links,
+                    **({"reconnect": True} if reconnect else {})}
+
+    def socks_view(self, st: dict | None = None) -> dict:
+        """Сервер SOCKS5 для API (этап 2.4, часть 4; вкладка — часть 4б, Р26, Р29): выключатель и поля его набора, порт и
+        подсеть из файла панели, сколько пользователей, работает ли вход и где (контейнер — связь с маршрутизатором, хост —
+        «кабель»), слушает ли программа порт, кто сейчас подключён и «Неверный пароль за сутки: N · с M адресов» (С28 — по
+        stats программы, без ожидания: не ответила — нули) и адреса для своих программ при одной «Из локальной сети»
+        (Р27). Демо — available: false (входа нет)."""
+        from . import socksbox
+        st = st or self.e.store.snapshot()
+        t = self.e.target
+        out = {"available": getattr(t, "kind", None) in ("router", "host"), **self.proto_view(st, "socks")}
+        if not out["available"]:
+            return out
+        hd = socksbox.host_dir()
+        sc = socksbox.read_conf(hd) if hd else None
+        srv = server_of(t, "socks")
+        stats = {}
+        if srv is not None:
+            try:
+                got = socksbox.control(srv.hd, {"op": "stats"}, timeout=2)
+                stats = got if isinstance(got, dict) else {}
+            except (OSError, ValueError):
+                stats = {}
+        out.update({"port": sc.port if sc else None, "address": str(sc.network.network) if sc else "",
+                    "users": len(sc.peers) if sc else 0, "running": srv is not None,
+                    "kind": "host" if t.kind == "host" else "container", "iface": config.SOCKS_IFACE,
+                    "listening": bool(sc and stats and socksbox.port_ok(stats, sc.port)),
+                    "online": len(stats.get("online") or []),
+                    "fails_day": int(stats.get("fails_day") or 0), "fail_addrs_day": int(stats.get("fail_addrs_day") or 0),
+                    "local_hosts": socksbox.local_hosts() if not out["accept"]["internet"] else []})
+        return out
 
     @staticmethod
     def _name(rows: list[dict], pk: str) -> str:
@@ -825,6 +979,7 @@ class ServerManager:
             "keepalive_auto": awgserver.default_keepalive(params),
             "server_pub": self.server_pub(sc),
             "wg": self.wg_view(st),                     # сервер WireGuard (этап 2.2) и его поля (этап 2.3, С10)
+            "socks": self.socks_view(st),               # вход SOCKS5 и его поля (этап 2.4, часть 4; вкладка — часть 4б)
         }
 
     # ------------------------------------------------------------ сервер WireGuard (этап 2.2; его поля — этап 2.3)
@@ -833,17 +988,26 @@ class ServerManager:
         скорости. У AmneziaWG те же имена лежат прямо в server_view. DNS — общий (один на все протоколы, этап 2.4, часть
         2б) — в server_view."""
         sec = protos.section(st, proto)
-        return {"on": protos.is_on(st, proto),
-                "client_host": sec.get("client_host") or "",
-                "extra_hosts": sec.get("extra_hosts") or [],
-                "out_hosts": srcaddr.out_hosts_of(st, proto),
-                "out_main": srcaddr.main(st, proto),
-                "docker_visible": bool(sec.get("docker_visible")),
-                "client_to_client": protos.c2c(st, proto),
-                "client_mtu": int(sec.get("client_mtu") or protos.DEFAULT_MTU.get(proto, 0)) or None,
-                "client_keepalive": sec.get("client_keepalive") or "",
-                "keepalive_auto": protos.DEFAULT_KEEPALIVE.get(proto, ""),
-                "shaping": sec.get("shaping") or {}}
+        out = {"on": protos.is_on(st, proto),
+               "client_host": sec.get("client_host") or "",
+               "extra_hosts": sec.get("extra_hosts") or [],
+               "out_hosts": srcaddr.out_hosts_of(st, proto),
+               "out_main": srcaddr.main(st, proto),
+               "docker_visible": bool(sec.get("docker_visible")),
+               "shaping": sec.get("shaping") or {}}
+        # только поля его набора (protos.FIELDS): у SOCKS5 нет MTU, keepalive и «видят друг друга» (Р26), есть «Принимать
+        # подключения» (Р27)
+        f = protos.FIELDS[proto]
+        if "client_to_client" in f:
+            out["client_to_client"] = protos.c2c(st, proto)
+        if "client_mtu" in f:
+            out["client_mtu"] = int(sec.get("client_mtu") or protos.DEFAULT_MTU.get(proto, 0)) or None
+        if "client_keepalive" in f:
+            out["client_keepalive"] = sec.get("client_keepalive") or ""
+            out["keepalive_auto"] = protos.DEFAULT_KEEPALIVE.get(proto, "")
+        if "accept" in f:
+            out["accept"] = protos.socks_accept(st)
+        return out
 
     def wg_view(self, st: dict | None = None) -> dict:
         """Сервер WireGuard для API: выключатель (С7), порт и подсеть из конфига на диске, работает ли он, и его поля на
@@ -1131,6 +1295,8 @@ class ServerManager:
             patch["client_mtu"] = check_mtu(body["client_mtu"])
         if "client_keepalive" in body:
             patch["client_keepalive"] = check_keepalive(body["client_keepalive"], ranges=proto == "awg")
+        if "accept" in body and "accept" in protos.FIELDS[proto]:     # вход SOCKS5 (Р27; этап 2.4, часть 4)
+            patch["accept"] = check_socks_accept(body["accept"])
         if "shaping" in body:                 # общее ограничение скорости клиентов протокола (Р4; очереди — этап 2.3, часть 3)
             from . import checks
             with checks.field("shaping" if proto == "awg" else f"{proto}.shaping"):
@@ -1165,6 +1331,8 @@ class ServerManager:
         for k in ("extra_hosts", "out_hosts", "out_main", "shaping"):
             if not sec.get(k):
                 sec.pop(k, None)
+        if sec.get("accept") == dict.fromkeys(protos.ACCEPT_KEYS, True):
+            sec.pop("accept", None)                # обе галочки — как без записи (вход SOCKS5, Р27)
         # адрес, которого больше нет среди выбора, у клиента снимается: он снова «как у всех»
         keep = set(self.all_host_choices(st))
         st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in keep}
