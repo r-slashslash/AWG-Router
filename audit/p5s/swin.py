@@ -87,8 +87,9 @@ for i, (ts, d) in enumerate(rows):
     sw, acc = at(SW, a), at(ACC, a)
 
     def add(k):
-        viol.setdefault(k, [0.0, a])
+        viol.setdefault(k, [0.0, a, b])
         viol[k][0] += dur
+        viol[k][2] = b
 
     if tcp and sw == "off" and not changed_near(SW, a, 1.0):
         add("listening while SOCKS5 is off")
@@ -129,9 +130,14 @@ for who in ("loc", "nbr", "out4", "out6"):
 
 res = []
 fail = False
-for k, (d, first) in viol.items():
+for k, (d, first, last) in viol.items():
     exp = BYHAND and ((BYHAND == "fw" and "firewall" in k) or (BYHAND == "guard" and "guard" in k)
                       or (BYHAND == "cable" and "cable" in k))
+    ongoing = last >= T1 - 0.05
+    if exp and ongoing:
+        res.append(f"FAIL: {k} {d:.2f}s from +{first - T0:.2f}s - made by hand, but NOT restored by the end of the window")
+        fail = True
+        continue
     res.append(f"{'expected (by hand)' if exp else 'FAIL'}: {k} {d:.2f}s from +{first - T0:.2f}s")
     fail = fail or not exp
 for who, c in pv.items():

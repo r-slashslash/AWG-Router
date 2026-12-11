@@ -443,7 +443,7 @@ state() { # $1 метка
   if hmode; then res "$1: host tables=[$(nft list tables 2>/dev/null | awk '{print $2":"$3}' | grep awgr | tr '\n' ' ')] $(wgst)"
   else res "$1: $(linkstate) $(wgst)"; fi
   res "$1: switches expected awg=$(sw awg) wg=$(sw wg); $(awgst)"
-  [ -s "$LOGS/sw-socks" ] && sstate "$1"
+  if [ -s "$LOGS/sw-socks" ]; then sstate "$1"; fi
 }
 reboot_host() { # «перезагрузка» в режиме хоста: Docker и службы стоят, правил и интерфейсов нет; потом — как при загрузке
   local u
@@ -730,7 +730,9 @@ untick)  # снятая галочка под долгим соединение�
   saccset "$keep"
   wait "$lp"
   cut=$(awk '/^CUT/ {print $2, $3}' "$LOGS/long-$side.log")
-  if [ -n "$cut" ]; then res "untick $side: PASS the long connection cut $(python3 -c "import sys; print(round(float(sys.argv[1]) - float(sys.argv[2]), 2))" "${cut% *}" "$t0")s after the call (${cut#* }); api: $(echo "$r" | head -c 120)"
+  dt=$([ -n "$cut" ] && python3 -c "import sys; print(round(float(sys.argv[1]) - float(sys.argv[2]), 2))" "${cut% *}" "$t0")
+  if [ -n "$cut" ] && python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) < 5 else 1)" "$dt"; then res "untick $side: PASS the long connection cut ${dt}s after the call (${cut#* }); api: $(echo "$r" | head -c 120)"
+  elif [ -n "$cut" ]; then res "untick $side: FAIL the long connection cut only ${dt}s after the call (${cut#* })"
   else res "untick $side: FAIL the long connection NOT cut ($(tail -n 1 "$LOGS/long-$side.log")); api: $(echo "$r" | head -c 120)"; fi
   sleep 3
   n=$(ip netns exec uout python3 "$HERE/sprobe.py" "$SOUT4" "$LOGS/sport" p5out4 "$(spw out4)" "$S1" "$S2" "$SP5" 17 0.1 1 | tail -n 1 | awk '{print $2}')
@@ -931,6 +933,13 @@ group)  # $3 — группа сценариев (у каждой в конце 
     hsboth) L="killsocks quick-socks panel wgrestart dockerrestart reboot nopanel cablegone sport ssubnet srestore awgoff wgoff reboot nopanel awgon wgon soff reboot son restore" ;;
     skd) L="acc-local killsocks killall panel dockerrestart reboot nopanel sport srestore acc-inet killsocks quick-sr dockerrestart reboot nopanel ssubnet fwgone acc-both soff son" ;;
     hskd) L="acc-local killsocks panel dockerrestart reboot nopanel cablegone sport srestore acc-inet killsocks reboot ssubnet fwgone acc-both soff son" ;;
+    ut) L="" ;;
+    mfw) L="acc-local panel dockerrestart reboot acc-inet panel acc-both" ;;
+    mv4) L="acc-local panel acc-both" ;;
+    mfact) L="acc-local fwgone acc-both" ;;
+    moff) L="soff son" ;;
+    mloc) L="acc-inet panel acc-both" ;;
+    mnone) L="acc-local panel reboot fwgone acc-inet panel acc-both soff son" ;;
     slxc) L="acc-local killsocks panel dockerrestart sport srestore acc-inet killsocks dockerrestart ssubnet acc-both" ;;
     *) L="$3" ;;
   esac
@@ -947,7 +956,7 @@ group)  # $3 — группа сценариев (у каждой в конце 
     bash "${BASH_SOURCE[0]}" "$MODE" scn move-up move
     bash "${BASH_SOURCE[0]}" "$MODE" scn killwg new
   fi
-  case "$3" in sboth|hsboth|skd|hskd|slxc|sloc|sinet)
+  case "$3" in sboth|hsboth|skd|hskd|slxc|sloc|sinet|ut|mnone)
     bash "${BASH_SOURCE[0]}" "$MODE" untick inet; bash "${BASH_SOURCE[0]}" "$MODE" untick local ;; esac
   bash "${BASH_SOURCE[0]}" "$MODE" dnsq ;;
 
