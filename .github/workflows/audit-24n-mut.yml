@@ -1,0 +1,46 @@
+# ВРЕМЕННЫЙ стенд этапа 2.4, часть 5б: сетевые поломки (audit/mut24n/mutate.py) — каждая должна быть поймана цепочкой стенда
+# audit/m6/ss.sh. Образы ветки собирает установщик на месте (код с поломкой — коммитом в копии: archives берёт git archive HEAD).
+# Задания идут только у коммита со словом «mut:». Удалить с веткой audit-tmp-24n-mut.
+name: audit-24n-mut
+on:
+  push:
+    branches: [audit-tmp-24n-mut]
+permissions:
+  contents: read
+jobs:
+  mut:
+    if: contains(github.event.head_commit.message, 'mut:')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: m-none, chain: ssup, mode: own, mut: none}
+          - {id: m-remove-noop, chain: ssup, mode: own, mut: n-remove-noop}
+          - {id: m-fw-drop, chain: ssup, mode: own, mut: n-fw-drop}
+          - {id: m-oldimg, chain: ssup, mode: own, mut: n-oldimg}
+          - {id: m-keep-users, chain: ssup, mode: own, mut: n-keep-users}
+          - {id: m-sockdown-up, chain: ssup, mode: own, mut: n-sockdown-noop}
+          - {id: m-none-noimg, chain: ssnoimg, mode: own, mut: none}
+          - {id: m-sockdown-noimg, chain: ssnoimg, mode: own, mut: n-sockdown-noop}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    name: ${{ matrix.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} F2_LOGS=/root/ss
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Mutation
+        run: |
+          python3 audit/mut24n/mutate.py ${{ matrix.mut }}
+          git -c user.name=mut -c user.email=mut@example.invalid commit -qam "mutation ${{ matrix.mut }}" || true
+          git log --oneline -2
+      - name: Machine
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        run: $ST0 bash audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always()
+        run: $ST0 bash audit/m6/st.sh logs || true
