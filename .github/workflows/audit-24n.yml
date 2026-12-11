@@ -1,0 +1,131 @@
+# ВРЕМЕННЫЙ стенд этапа 2.4, часть 5б (AWG Router 1.27.0): установщик с включённым входом SOCKS5 на настоящем Docker —
+# обновление (вход заново на новом образе панели, прежний образ прочь, те же логины), откат на 1.26.0 и снова вперёд, удаление
+# «оставить» и «убрать», переход режима в обе стороны, «новая панель не запустилась», обрыв на каждом шаге (kill, mod, SSH),
+# выключенный AmneziaWG; Docker 20.10 и 28–29, arm64, ufw. Цепочки — audit/m6/ss.sh, какие задания идут — audit/m6/run.txt.
+# Удалить с веткой audit-tmp-24n; метки audit-24n-* в ghcr.io удаляет владелец.
+name: audit-24n
+on:
+  push:
+    branches: [audit-tmp-24n]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      panelx: ${{ steps.b.outputs.panelx }}
+      server: ${{ steps.b.outputs.server }}
+      panelbad: ${{ steps.b.outputs.panelbad }}
+      panellate: ${{ steps.b.outputs.panellate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-24n-panel" .
+          # panelx: другой образ панели (вход SOCKS5 на образе панели — обновление делает его заново)
+          docker build -q --label p5b=another -t "$r:audit-24n-panelx" .
+          docker build -q -t "$r:audit-24n-server" awg-server
+          # panelbad: не запускается вовсе (CMD — «exit 1»; compose run с командой работает)
+          printf 'FROM %s\nCMD ["sh", "-c", "exit 1"]\n' "$r:audit-24n-panel" | docker build -q -t "$r:audit-24n-panelbad" -
+          # panellate: минуту работает как настоящая (делает вход SOCKS5 на своём образе), потом падает до status.json
+          rm -rf /tmp/pl && cp -r . /tmp/pl
+          python3 - /tmp/pl/app/main.py <<'PY'
+          import sys
+          p = sys.argv[1]
+          t = open(p).read()
+          old = "    write_status()\n"
+          assert t.count(old) == 1, "write_status() not found once"
+          t = t.replace(old, "    time.sleep(int(os.environ.get('AWGR_LATE', '60')))\n    log.error('stand 5b: the late panel dies before status.json')\n    os._exit(1)\n")
+          open(p, "w").write(t)
+          PY
+          docker build -q -t "$r:audit-24n-panellate" /tmp/pl
+          for t in panel panelx server panelbad panellate; do
+            docker push -q "$r:audit-24n-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-24n-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: ssup, chain: ssup, mode: own}
+          - {id: ssup-d20, chain: ssup, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: ssup-ufw, chain: ssup, mode: own, ufw: "1"}
+          - {id: ssup-arm, chain: ssup, mode: own, os: ubuntu-24.04-arm, local: "1"}
+          - {id: sshm, chain: sshm, mode: host}
+          - {id: sshm-d20, chain: sshm, mode: host, os: ubuntu-22.04, docker: "20.10"}
+          - {id: sshm-ufw, chain: sshm, mode: host, ufw: "1"}
+          - {id: ssmode-c, chain: ssmode, mode: own}
+          - {id: ssmode-h, chain: ssmode, mode: host}
+          - {id: ssmode-d20, chain: ssmode, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: ssbad, chain: ssbad, mode: own}
+          - {id: sscut-rb0, chain: sscut, mode: own, op: rb, cut: sx0}
+          - {id: sscut-rb1, chain: sscut, mode: own, op: rb, cut: sx1}
+          - {id: sscut-rbmod, chain: sscut, mode: own, op: rb, cut: "o:app.leave", cuthow: mod}
+          - {id: sscut-hrb1, chain: sscut, mode: host, op: rb, cut: sx1}
+          - {id: sscut-un0, chain: sscut, mode: own, op: un, cut: sx0}
+          - {id: sscut-un1, chain: sscut, mode: own, op: un, cut: sx1}
+          - {id: sscut-hun1, chain: sscut, mode: host, op: un, cut: sx1}
+          - {id: sscut-th1, chain: sscut, mode: own, op: tohost, cut: sx1}
+          - {id: sscut-tc1, chain: sscut, mode: host, op: tocont, cut: sx1}
+          - {id: sscut-su1, chain: sscut, mode: own, op: upd, cut: su1}
+          - {id: sscut-u4, chain: sscut, mode: own, op: upd, cut: u4}
+          - {id: ssssh, chain: ssssh, mode: own, cut: sx0}
+          - {id: ssoff, chain: ssoff, mode: own}
+          - {id: ssoff-app, chain: ssoff, mode: app}
+          - {id: ssoffhm, chain: ssoffhm, mode: own}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 200
+    name: ${{ matrix.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow }} OP=${{ matrix.op }} UFW=${{ matrix.ufw }} F2_LOGS=/root/ss
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} SERVER_REF=${{ needs.images.outputs.server }} PANELBAD_REF=${{ needs.images.outputs.panelbad }} PANELLATE_REF=${{ needs.images.outputs.panellate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: |
+          if [ "${{ matrix.local }}" = 1 ]; then R=""; else R="$REFS"; fi
+          # shellcheck disable=SC2086
+          $ST0 $R bash audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST0 bash audit/m6/st.sh logs || true
