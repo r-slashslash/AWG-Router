@@ -200,16 +200,21 @@ def main(argv=None) -> int:
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0
-    # вход WireGuard — первым, пока ничего не тронуто (этап 2.2, С17): прежняя версия его не знает, и его клиенты шли бы
-    # мимо выходов и лимитов (решение владельца 2026-12-04). Не убрался — отката нет: панель запускается снова
-    try:
-        for line in wginput.remove():
-            print(line)
-    except (system.SysError, OSError) as e:
-        if not a.free:
-            print(f"The WireGuard server ({config.WG_NAME}) can't be removed: {_say(e)}. Nothing was rolled back")
-            return 1
-        print(f"The WireGuard server ({config.WG_NAME}) can't be removed: {_say(e)}")
+    # вход SOCKS5 (этап 2.4, часть 3в) и вход WireGuard — первыми, пока ничего не тронуто (этап 2.2, С17): прежняя версия их
+    # не знает — клиенты WireGuard шли бы мимо выходов и лимитов (решение владельца 2026-12-04), а у входа SOCKS5 открытый
+    # порт: программа принимала бы логины, а вошедшим без маршрутизатора идти некуда. Не убрался — отката нет: панель
+    # запускается снова; режим хоста (--free) идёт дальше — установщик уберёт его сам (router_down)
+    from . import socksbox
+    for remove, what in ((socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"),
+                         (wginput.remove, f"The WireGuard server ({config.WG_NAME})")):
+        try:
+            for line in remove():
+                print(line)
+        except (system.SysError, OSError) as e:
+            if not a.free:
+                print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
+                return 1
+            print(f"{what} can't be removed: {_say(e)}")
     # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь); и остановленный
     name = system.find_amnezia_any()
     srv = None
@@ -261,7 +266,7 @@ def main(argv=None) -> int:
                 # панели» его клиенты ждут прежнюю панель, а не идут своим NAT мимо выходов
                 hold = (closed_ruleset("awg0"), v6_ruleset("awg0"))
                 print(f"AmneziaWG container {name}: closed until the panel — the clients wait for it")
-    for line in routernet.dismantle(name, srv, hold, wg_strict=not a.free):
+    for line in routernet.dismantle(name, srv, hold, strict=not a.free):
         print(line)
     if off.get("mode") == "container":
         system.awg_off_drop()

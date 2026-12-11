@@ -741,7 +741,8 @@ def router_refresh(image: str | None = None) -> bool:
 
 def present() -> bool:
     """Есть ли хоть что-то от устройства 1.27.0: контейнер маршрутизатора, сеть связи, отметка вида связи, вход WireGuard
-    (этап 2.2: и он один — откат и удаление его убирают)."""
+    (этап 2.2: и он один — откат и удаление его убирают), вход SOCKS5 (этап 2.4, часть 3в: и он один — его открытый порт
+    без панели не нужен никому)."""
     from . import system
     q = urllib.parse.quote
     if os.path.exists(LINK_MARK):
@@ -749,7 +750,8 @@ def present() -> bool:
     try:
         return bool(system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json")
                     or system.docker_get(f"/networks/{q(config.LINK_NAME)}")
-                    or system.docker_get(f"/containers/{q(config.WG_NAME)}/json"))
+                    or system.docker_get(f"/containers/{q(config.WG_NAME)}/json")
+                    or system.docker_get(f"/containers/{q(config.SOCKS_NAME)}/json"))
     except (system.SysError, OSError):
         return False                        # Docker не отвечает (или его нет): маршрутизатора не найти
 
@@ -900,7 +902,7 @@ def input_dir(name: str) -> str | None:
 
 
 def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, restart: bool = True,
-              wg_strict: bool = False, away: str | None = None) -> list[str]:
+              strict: bool = False, away: str | None = None) -> list[str]:
     """Снять устройство 1.27.0: всё снова в контейнере AmneziaWG, как до маршрутизатора. Откат ниже 1.27.0 (app.leave:
     hold — правила «до панели» прежнего вида, их и IPv6) и удаление панели или переход в режим хоста (hold=None: без
     панели вход ничего не блокирует).
@@ -908,20 +910,24 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     сначала правила во вход (выходы — блок, «Напрямую» — его NAT), потом стража прочь; маршрутизатор — последним. Свой вход
     (наш start.sh) — без файла стража, с файлом правил «до панели» (откат) или без него (удаление), и перезапуск: со
     стражем он сам не делает NAT, после перезапуска start.sh идёт прежним путём. Контейнер, поставленный не панелью,
-    делает NAT сам — перезапуск ему не нужен. Вход WireGuard (этап 2.2) — первым и целиком (wginput.remove): прежняя версия
-    и жизнь без панели его не знают; не убрался — откат (wg_strict) не идёт дальше, удаление и режим хоста идут (их
-    установщик снимет его сам, router_down). away — DNS клиентов без панели (удаление с оставленным сервером, этап 2.4,
+    делает NAT сам — перезапуск ему не нужен. Входы SOCKS5 (этап 2.4, часть 3в) и WireGuard (этап 2.2) — первыми и
+    целиком (socksbox.remove, wginput.remove): прежняя версия и жизнь без панели их не знают, а у входа SOCKS5 — открытый
+    порт, на котором программа принимает логины, а вошедшим идти некуда; не убрался — откат (strict) не идёт дальше,
+    удаление и режим хоста идут (их установщик снимет его сам, router_down). away — DNS клиентов без панели (удаление с оставленным сервером, этап 2.4,
     часть 2д: dnsaway.ruleset): свой вход получает его файлом рядом с конфигом, start.sh без стража ставит его до сервера;
     без away файл прочь (откат: прежняя версия его не знает). → что сделано, строками для установщика."""
-    from . import system, wginput
+    from . import socksbox, system, wginput
     q = urllib.parse.quote
     done = []
-    try:
-        done += wginput.remove()
-    except (system.SysError, OSError) as e:
-        if wg_strict:
-            raise
-        done.append(f"the WireGuard input {config.WG_NAME} could not be removed: {e}")
+    # открытый порт — первым: пока он слушает, программа входа принимает логины, а вошедшим без маршрутизатора идти некуда
+    for remove, what in ((socksbox.remove, f"the SOCKS5 input {config.SOCKS_NAME}"),
+                         (wginput.remove, f"the WireGuard input {config.WG_NAME}")):
+        try:
+            done += remove()
+        except (system.SysError, OSError) as e:
+            if strict:
+                raise
+            done.append(f"{what} could not be removed: {e}")
     own = bool(srv is not None and srv.guard_capable())
     d = input_dir(name) if name else None
     if srv is not None:

@@ -965,7 +965,7 @@ class ShellHostTest(unittest.TestCase):
         self.assertNotIn("python3 -m app.leave", log)
 
     def test_router_down_removes_the_service(self):
-        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body, WG_UNIT_FILE=self.unit)
         self.assertIn("systemctl disable --now awg-router-wg", log)
         self.assertLess(log.index("systemctl disable --now awg-router-wg"), log.index("systemctl daemon-reload"))

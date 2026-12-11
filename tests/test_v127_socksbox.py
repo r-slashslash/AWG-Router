@@ -588,10 +588,12 @@ class PassTest(unittest.TestCase):
         self.assertEqual([c.args[1].key for c in self.e.event.call_args_list], ["ev.socks_input_failed"])
 
     def test_host_mode_later(self):
+        """Режим хоста — часть 3в2: вход там не создаётся; контейнер, оставшийся от режима контейнера, останавливается (часть
+        3в — tests/test_v127_socks3.py)."""
         with mock.patch.object(socksbox, "ensure") as en, mock.patch.object(socksbox, "stop") as sp:
             self.e._sync_socks_input(system.HostTarget("awg0"), st(socks={"on": True}))
         en.assert_not_called()
-        sp.assert_not_called()
+        sp.assert_called_once_with()
 
 
 class GuardPassTest(unittest.TestCase):

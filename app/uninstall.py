@@ -72,7 +72,15 @@ def main() -> int:
     # режим хоста (этап 2.2, часть 3): служба WireGuard на хосте работает только с панелью — прочь первой, раньше правил
     # панели (без них её клиенты шли бы NAT из её PostUp мимо выходов); ключи и клиенты остаются в папке сервера (или уходят
     # с папкой панели — вопрос установщика)
-    from . import wginput
+    from . import socksbox, wginput
+    # вход SOCKS5 (этап 2.4, часть 3в) — тоже первым: его открытый порт без панели не ведёт никуда, а программа принимает
+    # логины. Пользователи остаются в его папке (или уходят с папкой панели — вопрос установщика); не убрался — его уберёт
+    # установщик (router_down)
+    try:
+        for line in socksbox.remove():
+            print(sentence(line))
+    except Exception as e:  # noqa: BLE001 — удаление идёт дальше
+        print(f"Could not remove the SOCKS5 input: {uitext.text('en', msg_of(e))}")
     try:
         for line in wginput.remove_host():
             print(sentence(line))

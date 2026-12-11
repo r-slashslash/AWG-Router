@@ -156,7 +156,7 @@ class PresentTest(unittest.TestCase):
 
 
 class DismantleWgTest(unittest.TestCase):
-    """dismantle: вход WireGuard — первым; не убрался — откат не идёт дальше (wg_strict), удаление и режим хоста — идут."""
+    """dismantle: вход WireGuard — первым; не убрался — откат не идёт дальше (strict), удаление и режим хоста — идут."""
 
     def setUp(self):
         self.dir = wg_folder(self)
@@ -168,7 +168,7 @@ class DismantleWgTest(unittest.TestCase):
 
     def test_first(self):
         s = tr.FakeSrv(own=True)
-        routernet.dismantle("amnezia-awg2", s, ("HOLD\n", "V6\n"), restart=False, wg_strict=True)
+        routernet.dismantle("amnezia-awg2", s, ("HOLD\n", "V6\n"), restart=False, strict=True)
         self.assertEqual(self.d.log[0][:2], ("DELETE", f"/containers/{config.WG_NAME}"))
         self.assertIsNone(self.d.c)
 
@@ -176,7 +176,7 @@ class DismantleWgTest(unittest.TestCase):
         self.d.fail = ("DELETE", config.WG_NAME)
         s = tr.FakeSrv(own=True)
         with self.assertRaises(system.SysError):
-            routernet.dismantle("amnezia-awg2", s, ("HOLD\n", "V6\n"), wg_strict=True)
+            routernet.dismantle("amnezia-awg2", s, ("HOLD\n", "V6\n"), strict=True)
         self.assertEqual(len(self.d.log), 1)
         self.assertEqual(s.calls, [])                       # вход AmneziaWG не тронут: откат не начинался
 
@@ -212,6 +212,7 @@ class LeaveWgTest(unittest.TestCase):
             return ["the WireGuard input awg-router-wg is removed"]
         out = io.StringIO()
         with mock.patch.object(routernet, "present", return_value=True), \
+                mock.patch("app.socksbox.remove", side_effect=lambda: order.append("socks") or []), \
                 mock.patch.object(wginput, "remove", side_effect=rm), \
                 mock.patch.object(routernet, "dismantle", side_effect=lambda *a, **k: order.append(("dis", k)) or []), \
                 mock.patch.object(system, "find_amnezia_any", side_effect=lambda: order.append("find") or "amnezia-awg2"), \
@@ -225,20 +226,20 @@ class LeaveWgTest(unittest.TestCase):
     def test_first(self):
         rc, order, out = self.run_main()
         self.assertEqual(rc, 0)
-        self.assertEqual(order[:2], ["wg", "find"])
-        self.assertEqual(order[-1], ("dis", {"wg_strict": True}))
+        self.assertEqual(order[:3], ["socks", "wg", "find"])      # вход SOCKS5 — ещё раньше (этап 2.4, часть 3в)
+        self.assertEqual(order[-1], ("dis", {"strict": True}))
         self.assertIn("awg-router-wg is removed", out)
 
     def test_failure_no_rollback(self):
         rc, order, out = self.run_main(fail=True)
         self.assertEqual(rc, 1)
-        self.assertEqual(order, ["wg"])
+        self.assertEqual(order, ["socks", "wg"])
         self.assertIn("Nothing was rolled back", out)
 
     def test_host_mode_goes_on(self):
         rc, order, out = self.run_main(["--free"], fail=True)
         self.assertEqual(rc, 0)
-        self.assertEqual(order[-1], ("dis", {"wg_strict": False}))
+        self.assertEqual(order[-1], ("dis", {"strict": False}))
 
 
 # ------------------------------------------------------------------------------------------------ установщик (оболочка)
@@ -256,7 +257,7 @@ class ShellWgTest(unittest.TestCase):
 
     def test_router_down_removes_the_wg_input_first(self):
         import test_v127_installer as ti
-        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "wg_host_down") + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "socks_down") + ti.sh_fn(self.t.sh, "wg_host_down") + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body)
         self.assertLess(log.index("docker rm -f awg-router-wg"), log.index("docker rm -f awg-router-net"))
         self.assertEqual(os.listdir(self.wgd), [f"{config.WG_IFACE}.conf"])     # ключ и клиенты — на месте

@@ -824,6 +824,7 @@ class LeaveOnTest(TmpData):
         calls = []
         with mock.patch.object(wginput, "host_present", return_value=False), \
                 mock.patch.object(wginput, "remove", return_value=[]), \
+                mock.patch("app.socksbox.remove", return_value=[]), \
                 mock.patch.object(routernet, "present", return_value=True), \
                 mock.patch.object(routernet, "input_dir", return_value=self.tmp), \
                 mock.patch.object(system, "find_amnezia_any", return_value=NAME), \

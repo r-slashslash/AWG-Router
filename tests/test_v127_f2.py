@@ -584,7 +584,7 @@ class ShellTest(unittest.TestCase):
 
     # ------------------------------------------------------------ Ф2-02, Ф2-06, Ф2-07: router_down
     def test_router_down_takes_stopped_containers_off_the_link(self):
-        body = f'DIR="{self.tmp}"\n' + sh_fn("wg_host_down") + sh_fn("router_down") + "router_down\n"
+        body = f'DIR="{self.tmp}"\n' + sh_fn("socks_down") + sh_fn("wg_host_down") + sh_fn("router_down") + "router_down\n"
         r, log = self.run_sh(body, LINK_MEMBERS="aaa111 bbb222", NET_THERE="1")
         ls = self.lines(log)
         self.assertIn("docker ps -aq --filter network=awgr-link", ls)

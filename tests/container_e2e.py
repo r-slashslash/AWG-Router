@@ -943,6 +943,8 @@ def router_mode(results, sc_priv) -> None:
                         gate and got.startswith("SITE") and n[0] == 0, (gate, got, n, ok, fail)))
         results.append(("1.27.0: ворота открыты после стража",
                         sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode != 0, ""))
+        # этап 2.4, часть 3в: откат с включённым входом SOCKS5 (настоящий app.leave) и снова вперёд — устройство снимается
+        socks_leave(results, eng, passes)
         # этап 2.4, часть 2д: свой вход, оставленный удалением панели, — последним: устройство снимается
         away_kept(results, eng, passes, run_input, data, in_ns)
     finally:
@@ -1617,6 +1619,89 @@ def away_restore(results, eng, passes, in_ns, kind) -> None:
         eng.srv.update_server({"panel_dns": False})
         passes(2)
         for p in servers:
+            p.kill()
+
+
+def socks_leave(results, eng, passes) -> None:
+    """Этап 2.4, часть 3в: откат ниже 1.27.0 — настоящий app.leave (как его зовёт установщик) — с включённым входом SOCKS5:
+    его контейнер уходит первым (раньше входа WireGuard и маршрутизатора), порт закрыт (TCP и UDP), долгое соединение
+    пользователя оборвано, пользователи и порт остаются в папке входа, файл стража — прочь. Снова вперёд (проходы панели) —
+    тот же вход: тот же порт, тот же логин входит. Второй круг — вход выключен (контейнер остановлен): откат убирает и его
+    (урок «остановленный — тоже»)."""
+    import contextlib
+    import io
+    import signal
+    from app import config, leave
+    hd, name = config.SOCKS_HOST_DIR, config.SOCKS_NAME
+    info = lambda: system.docker_get(f"/containers/{name}/json") or {}  # noqa: E731
+    router = lambda: system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}  # noqa: E731
+    procs = [subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, os.path.join(ROOT, "tests", "e2e_servers.py"),
+                               "stream", f"{SITE_IP}:5001"])]
+    hup = signal.getsignal(signal.SIGHUP)
+
+    def rollback():
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                rc = leave.main([])
+        finally:
+            signal.signal(signal.SIGHUP, hup)          # app.leave ставит SIGHUP в «пропускать» на весь процесс
+        print("  app.leave: " + out.getvalue().replace("\n", "\n  app.leave: "))
+        return rc, out.getvalue().splitlines()
+    try:
+        eng.store.mutate(lambda s: s["settings"].setdefault("socks", {}).__setitem__("on", True))
+        passes()
+        uid = eng.srv.add_client("socks-leave", "socks")
+        c = eng.srv.client_config(uid)
+        login, pw, port = c["login"], c["password"], c["port"]
+        passes(1)
+        got = wait_socks(port, login, pw)
+        results.append(("2.4, 3в: SOCKS5 включён — пользователь входит", got.startswith("SITE"), got))
+        lp = socks_long(port, login, pw, SITE_IP, 5001, 30)
+        time.sleep(4)
+        t0 = time.time()
+        rc, lines = rollback()
+        e = long_end(lp)
+        ss = sh("ss", "-Hlntu", f"sport = :{port}", check=False).stdout
+        first = next((x for x in lines if "is removed" in x), "")
+        results.append(("2.4, 3в: откат (app.leave) — контейнер входа SOCKS5 убран первым, маршрутизатор — тоже",
+                        rc == 0 and not info() and not router() and "SOCKS5 input" in first, (rc, lines[:4])))
+        results.append(("2.4, 3в: откат — порт входа закрыт (TCP и UDP), пользователь не входит",
+                        not ss.strip() and not socks_get(port, login, pw).startswith(("SITE", "AUTHFAIL")),
+                        (ss, socks_get(port, login, pw))))
+        results.append(("2.4, 3в: откат — долгое соединение пользователя оборвано сразу",
+                        e[0] == "CLOSED" and 0 <= e[1] - t0 < 8, (e, t0)))
+        sc = socksbox.read_conf(hd)
+        results.append(("2.4, 3в: откат — пользователи и порт остаются в папке входа, файла стража нет",
+                        bool(sc) and sc.port == port and sc.peer(uid) is not None
+                        and not os.path.exists(socksbox.guard_path(hd)), (sc and sc.port, os.listdir(hd))))
+        # снова вперёд: проходы панели делают тот же вход из той же папки
+        passes(4)
+        got = wait_socks(port, login, pw, secs=60)
+        results.append(("2.4, 3в: снова вперёд — тот же вход: тот же порт, тот же логин входит",
+                        got.startswith("SITE") and (info().get("State") or {}).get("Running"), got))
+        # второй круг: вход выключен (остановлен, без автозапуска) — откат убирает и остановленный
+        eng.store.mutate(lambda s: s["settings"]["socks"].__setitem__("on", False))
+        passes(1)
+        stopped = not (info().get("State") or {}).get("Running") and bool(info())
+        rc, lines = rollback()
+        results.append(("2.4, 3в: откат убирает и остановленный вход SOCKS5", stopped and rc == 0 and not info(),
+                        (stopped, rc, lines[:3])))
+        passes(4)
+        results.append(("2.4, 3в: снова вперёд с выключенным SOCKS5 — входа нет, порт закрыт",
+                        not info() and not sh("ss", "-Hlntu", f"sport = :{port}", check=False).stdout.strip()
+                        and bool(router()), ""))
+        try:
+            eng.srv.delete_client(uid)
+        except Exception as e:  # noqa: BLE001 — выключенный вход: пользователь остаётся в его файле
+            print("  cleanup:", e)
+    except Exception as e:  # noqa: BLE001 — сценарий не дошёл: строкой FAIL, а не обрывом всего отчёта
+        import traceback
+        traceback.print_exc()
+        results.append(("2.4, 3в: откат с входом SOCKS5 — сценарий дошёл до конца", False, repr(e)))
+    finally:
+        signal.signal(signal.SIGHUP, hup)
+        for p in procs:
             p.kill()
 
 

@@ -428,9 +428,20 @@ class ServerMixin:
         (урок Ц1-02). Подсеть пересеклась с подсетью другого входа — он остановлен (_socks_clash)."""
         t.socks, t.socks_net, t.socks_files = None, None, None
         self._socks_guarded = None
-        if config.DRY_RUN or getattr(t, "kind", None) != "router":
+        if config.DRY_RUN or getattr(t, "kind", None) not in ("router", "host"):
             return
         from .. import socksbox, wginput
+        if t.kind == "host":
+            # режим хоста — часть 3в2 (этап 2.4). Контейнер входа, оставшийся от режима контейнера (переход в режим хоста его
+            # не убрал: Docker отказал, запустили руками), здесь вести некому: его маршрутизатора нет, а программа держала бы
+            # открытый порт — он останавливается (с программой уходят и сокеты порта), пользователи остаются в его папке
+            try:
+                if socksbox.stop():
+                    log.info("SOCKS5 input: %s is left from container mode — stopped (host mode doesn't run it yet)",
+                             config.SOCKS_NAME)
+            except Exception as e:  # noqa: BLE001 — не остановился: сказано; его подсети нет в правилах хоста
+                self._socks_failed(e)
+            return
         if not protos.is_on(st, "socks"):
             try:
                 if socksbox.stop():

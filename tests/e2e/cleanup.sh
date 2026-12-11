@@ -15,9 +15,10 @@ if [ -f "$DIR/docker-compose.yml" ] && command -v docker >/dev/null; then
   fi
 fi
 if command -v docker >/dev/null; then
-  # 1.27.0: и маршрутизатор режима контейнера с его томом и сетью связи, и вход WireGuard
+  # 1.27.0: и маршрутизатор режима контейнера с его томом и сетью связи, и входы WireGuard и SOCKS5 (этап 2.4: порт
+  # прокси держит его программа — без контейнера порт закрыт)
   for c in $(docker ps -aq --filter name='^awg-router$' --filter name='^amnezia-awg2' --filter name='^awg-router-net$' \
-             --filter name='^awg-router-wg$' 2>/dev/null); do
+             --filter name='^awg-router-wg$' --filter name='^awg-router-socks$' 2>/dev/null); do
     docker rm -f "$c" || true
   done
   docker volume rm awgr-router 2>/dev/null || true
