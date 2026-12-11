@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
@@ -409,6 +410,48 @@ class StatsDigestTest(unittest.TestCase):
         with mock.patch.object(srv, "_day_prune"), mock.patch.object(srv, "ports", return_value=[]):
             srv.fail_hours, srv.fail_addrs, srv.assocs, srv.waiting, srv.tcp, srv.udp = [], {}, set(), {}, {}, {}
             self.assertEqual(srv.stats()["conf"], srv.conf.sum)
+
+
+class CutIsResetTest(unittest.TestCase):
+    """Обрыв пользователя — сброс (RST), а не обычное закрытие: то, что уже ждёт в очереди к нему, не досылается, и приложение
+    видит обрыв сразу (настоящие сокеты: сервер входа из test_v127_socks)."""
+
+    def setUp(self):
+        import test_v127_socks as ts
+        self.ts = ts
+        self.base = type("B", (ts.Base,), {"runTest": lambda self: None})()
+        self.base.setUp()
+        self.addCleanup(self.base.doCleanups)
+
+    def test_removed_user_gets_a_reset(self):
+        b = self.base
+        a, _ = self.ts.connect(b.port, "anna", "pw-anna-1234567890ab", self.ts.SITE, b.echo.port)
+        self.assertEqual(b.roundtrip(a), b"hello")
+        b.box.write(b.cfg({"bot": b.USERS["bot"]}))
+        a.settimeout(3)
+        with self.assertRaises(ConnectionResetError):
+            a.recv(1)
+        a.close()
+
+    def test_unticked_accept_gets_a_reset(self):
+        b = self.base
+        a, _ = self.ts.connect(b.port, "anna", "pw-anna-1234567890ab", self.ts.SITE, b.echo.port)
+        self.assertEqual(b.roundtrip(a), b"hello")
+        b.box.write(b.cfg(accept={"internet": True, "local": False}))     # клиент теста — с петли: «локальный»
+        a.settimeout(3)
+        with self.assertRaises(ConnectionResetError):
+            a.recv(1)
+        a.close()
+
+    def test_a_normal_end_is_not_a_reset(self):
+        """Своё соединение закрыл сам клиент — обычное закрытие и с той стороны (сброс — только у обрыва)."""
+        b = self.base
+        a, _ = self.ts.connect(b.port, "anna", "pw-anna-1234567890ab", self.ts.SITE, b.echo.port)
+        self.assertEqual(b.roundtrip(a), b"hello")
+        a.shutdown(socket.SHUT_WR)
+        a.settimeout(3)
+        self.assertEqual(a.recv(1), b"")
+        a.close()
 
 
 class PassDigestTest(unittest.TestCase):

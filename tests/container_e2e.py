@@ -1222,7 +1222,11 @@ import socket, struct, sys, time
 host, port, login, pw, dst, dport, secs = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], \
     int(sys.argv[6]), float(sys.argv[7])
 try:
-    s = socket.create_connection((host, port), timeout=8)
+    # маленький приёмный буфер: иначе конец соединения клиент видит только когда дочитает мегабайты, что уже пришли
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+    s.settimeout(8)
+    s.connect((host, port))
     s.sendall(b"\x05\x01\x02")
     s.recv(2)
     s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
