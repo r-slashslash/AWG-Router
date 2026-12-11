@@ -12,8 +12,8 @@ M = {
                    "            self._mut_fw = True\n            self._socks_fw_ok = True\n            return\n"
                    "        sc = socksbox.read_conf(hd)\n"),
     # файрвол порта только для IPv4: IPv6 мимо первого слоя
-    "n-fw-v4": ("app/socksbox.py", "meta l4proto {{ tcp, udp }} th dport {int(port)} jump sport",
-                "meta nfproto ipv4 meta l4proto {{ tcp, udp }} th dport {int(port)} jump sport"),
+    "n-fw-v4": ("app/socksbox.py", "meta l4proto {{ tcp, udp }} th dport {dport} jump sport",
+                "meta nfproto ipv4 meta l4proto {{ tcp, udp }} th dport {dport} jump sport"),
     # таблица не «по факту»: стёртая руками не возвращается до HOST_NAT_EVERY
     "n-fw-fact": ("app/engine/server.py",
                   "now < getattr(self, \"_socks_fw_at\", 0) and \\\n                    socksbox.fw_nft_ok(port, acc):",
