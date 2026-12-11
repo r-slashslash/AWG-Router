@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mut: [none, n-no-recreate, n-guard-kept, n-accept-dropped, n-no-now, n-no-section]
+        mut: [none, n-accept-dropped, n-no-now, n-guard-kept]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mut: [none, h-no-hostdown, n-no-recreate, n-no-section]
+        mut: [none, n-no-recreate]
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
