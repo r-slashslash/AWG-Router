@@ -572,6 +572,8 @@ bdi.mono { white-space: nowrap; }
    нажатия), крупнее подсказки и полужирнее. Не .hint: «.field .hint» (серый) сильнее «.warn-text» — так строки и посерели */
 /* «.field .field-warn» — сильнее «.field > span» (500): подсказка у поля — .82rem и 500 */
 .field-warn, .field .field-warn { display: block; color: var(--warn); font-size: .9rem; font-weight: 600; }
+/* та же строка, но запрет: сохранить нельзя (Р27 — «Отметьте хотя бы одно.» у «Принимать подключения» SOCKS5) — красная */
+.field-warn.field-bad, .field .field-warn.field-bad { color: color-mix(in srgb, var(--bad) 85%, var(--ink)); }
 
 /* Адреса сервера (1.25.0): карточки на «Маршрутизации», строки состояния на «Сервере», окна адресов */
 .ok-text { color: color-mix(in srgb, var(--ok) 78%, var(--ink)); }

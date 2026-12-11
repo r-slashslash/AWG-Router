@@ -449,7 +449,7 @@ class SourceTest(unittest.TestCase):
 
     def test_boxes_light_the_bar(self):
         js = read("app", "static", "js", "server.js")
-        self.assertIn('const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on"];', js)
+        self.assertIn('const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on", "#s-acc-net", "#s-acc-local"];', js)
         self.assertIn('$$("[data-proto]").forEach((b) => b.onclick = () => srvPick(b.dataset.proto));', js)
 
     def test_shaping_per_protocol(self):

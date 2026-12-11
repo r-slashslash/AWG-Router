@@ -4281,6 +4281,76 @@ Object.assign(I18N.fa, {
   "srv.confirm_restart_of": "سرور {proto} برای چند ثانیه دوباره راه‌اندازی می‌شود.",
 });
 
+/* «Сервер» → SOCKS5 (1.27.0, этап 2.4, часть 4б; Р26, Р27, Р29): свой набор полей, «Принимать подключения», состояние */
+Object.assign(I18N.ru, {
+  "srv.socks_plain": "Логин и пароль SOCKS5 передаются без шифрования.",
+  "srv.socks_accept": "Принимать подключения",
+  "srv.socks_from_internet": "Из интернета",
+  "srv.socks_from_local": "Из локальной сети",
+  "srv.socks_local_only": "Порт закрыт снаружи: подключаются только программы этого сервера, его контейнеры и локальная сеть — по адресам {addrs}.",
+  "srv.socks_local_hint": "Локальная сеть — сам сервер (127.0.0.1), его контейнеры Docker и частные сети (10.x, 172.16–31.x, 192.168.x, 100.64–127.x). Частная сеть хостинга бывает общей с чужими серверами — их не пускает пароль.",
+  "srv.socks_fails": "Неверный пароль за сутки",
+  "srv.socks_from_addrs": { one: "с {n} адреса", other: "с {n} адресов" },
+  "srv.port_tcp_udp": "Порт (TCP и UDP)",
+  "srv.need_links": "Клиентам нужна новая ссылка.",
+  "srv.socks_subnet_hint": "Меняется и при клиентах: ссылки те же, открытые соединения оборвутся один раз.",
+  "srv.socks_subnet_restart": "Сервер SOCKS5 запустится заново: открытые соединения пользователей оборвутся один раз.",
+  "srv.in_host_hint_socks": "К нему подключаются программы клиентов, он в ссылке для Telegram и на личной странице. Клиенту можно выбрать другой в его окне.",
+  "srv.dns_hint_socks": "Клиентам VPN — в конфиги (без «DNS на сервере»); у них же сервер спрашивает имена, которые программы отдают прокси SOCKS5.",
+  "toast.relink": "Клиентам SOCKS5 нужны новые ссылки",
+});
+Object.assign(I18N.en, {
+  "srv.socks_plain": "SOCKS5 logins and passwords travel unencrypted.",
+  "srv.socks_accept": "Accept connections",
+  "srv.socks_from_internet": "From the internet",
+  "srv.socks_from_local": "From the local network",
+  "srv.socks_local_only": "The port is closed from outside: only this server's programs, its containers and the local network connect — at {addrs}.",
+  "srv.socks_local_hint": "The local network is the server itself (127.0.0.1), its Docker containers and private networks (10.x, 172.16–31.x, 192.168.x, 100.64–127.x). A hosting's private network can be shared with other people's servers — the password keeps them out.",
+  "srv.socks_fails": "Wrong password in a day",
+  "srv.socks_from_addrs": { one: "from {n} address", other: "from {n} addresses" },
+  "srv.port_tcp_udp": "Port (TCP and UDP)",
+  "srv.need_links": "Clients will need a new link.",
+  "srv.socks_subnet_hint": "Can change with clients too: links stay the same, open connections drop once.",
+  "srv.socks_subnet_restart": "The SOCKS5 server starts again: its users' open connections drop once.",
+  "srv.in_host_hint_socks": "Clients' programs connect to it; it is in the Telegram link and on the personal page. A client can get another one in its window.",
+  "srv.dns_hint_socks": "For VPN clients — into configs (without DNS on the server); the server also asks them the names programs give the SOCKS5 proxy.",
+  "toast.relink": "SOCKS5 clients need new links",
+});
+Object.assign(I18N.zh, {
+  "srv.socks_plain": "SOCKS5 的用户名和密码以明文传输。",
+  "srv.socks_accept": "接受连接",
+  "srv.socks_from_internet": "来自互联网",
+  "srv.socks_from_local": "来自局域网",
+  "srv.socks_local_only": "端口对外关闭：只有本服务器的程序、其容器和局域网可以连接——地址为 {addrs}。",
+  "srv.socks_local_hint": "局域网指服务器本身（127.0.0.1）、它的 Docker 容器和私有网络（10.x、172.16–31.x、192.168.x、100.64–127.x）。主机商的私有网络可能与他人的服务器共用——密码会把它们挡在外面。",
+  "srv.socks_fails": "24 小时内密码错误",
+  "srv.socks_from_addrs": "来自 {n} 个地址",
+  "srv.port_tcp_udp": "端口（TCP 和 UDP）",
+  "srv.need_links": "客户端需要新链接。",
+  "srv.socks_subnet_hint": "有客户端时也可修改：链接不变，已打开的连接会断开一次。",
+  "srv.socks_subnet_restart": "SOCKS5 服务器将重新启动：用户已打开的连接会断开一次。",
+  "srv.in_host_hint_socks": "客户端的程序连接到它，它出现在 Telegram 链接和个人页面中。可以在客户端窗口中为其选择其他地址。",
+  "srv.dns_hint_socks": "VPN 客户端——写入配置（未开启「服务器上的 DNS」时）；程序交给 SOCKS5 代理的域名，服务器也向它们查询。",
+  "toast.relink": "SOCKS5 客户端需要新链接",
+});
+Object.assign(I18N.fa, {
+  "srv.socks_plain": "نام کاربری و گذرواژهٔ SOCKS5 بدون رمزنگاری فرستاده می‌شوند.",
+  "srv.socks_accept": "پذیرش اتصال",
+  "srv.socks_from_internet": "از اینترنت",
+  "srv.socks_from_local": "از شبکهٔ محلی",
+  "srv.socks_local_only": "درگاه از بیرون بسته است: فقط برنامه‌های همین سرور، کانتینرهایش و شبکهٔ محلی وصل می‌شوند — با آدرس‌های {addrs}.",
+  "srv.socks_local_hint": "شبکهٔ محلی یعنی خود سرور (⁦127.0.0.1⁩)، کانتینرهای Docker آن و شبکه‌های خصوصی (⁦10.x⁩، ⁦172.16–31.x⁩، ⁦192.168.x⁩، ⁦100.64–127.x⁩). شبکهٔ خصوصی میزبانی گاهی با سرورهای دیگران مشترک است — گذرواژه آن‌ها را راه نمی‌دهد.",
+  "srv.socks_fails": "گذرواژهٔ نادرست در شبانه‌روز",
+  "srv.socks_from_addrs": "از {n} آدرس",
+  "srv.port_tcp_udp": "درگاه (TCP و UDP)",
+  "srv.need_links": "کلاینت‌ها به لینک تازه نیاز خواهند داشت.",
+  "srv.socks_subnet_hint": "با وجود کلاینت هم قابل تغییر است: لینک‌ها همان می‌مانند، اتصال‌های باز یک بار قطع می‌شوند.",
+  "srv.socks_subnet_restart": "سرور SOCKS5 از نو راه‌اندازی می‌شود: اتصال‌های باز کاربران یک بار قطع می‌شوند.",
+  "srv.in_host_hint_socks": "برنامه‌های کلاینت‌ها به آن وصل می‌شوند و در لینک Telegram و صفحهٔ شخصی هست. برای هر کلاینت می‌توان در پنجره‌اش آدرس دیگری انتخاب کرد.",
+  "srv.dns_hint_socks": "برای کلاینت‌های VPN — در پیکربندی‌ها (بدون «DNS روی سرور»)؛ نام‌هایی را که برنامه‌ها به پراکسی SOCKS5 می‌دهند هم سرور از همین‌ها می‌پرسد.",
+  "toast.relink": "کلاینت‌های SOCKS5 به لینک‌های تازه نیاز دارند",
+});
+
 /* Разделители: перечисление, фразы, ссылки */
 const SEP = {
   list: { zh: "、", fa: "، " }, phrase: { zh: "，", fa: "، " }, refs: { zh: "；", fa: "؛ " },
