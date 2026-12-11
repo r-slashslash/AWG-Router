@@ -631,6 +631,14 @@ def drop_save_config(sc: "ServerConf") -> bool:
     return True
 
 
+def plain_text_ok(text: str) -> bool:
+    """В строках файла, которые читаются (без комментариев), нет управляющих и невидимых знаков: bash выбрасывает NUL
+    («Post\\0Up» для него — PostUp), перевод строки другого вида разрезал бы строку. Одна проверка у файлов серверов из
+    копии (foreign_ok) и у файла входа SOCKS5 (api/backup.clean_socks_files, этап 2.4, часть 4в)."""
+    live = "".join(ln.split("#", 1)[0] for ln in text.split("\n"))
+    return not any(c not in "\t\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in live)
+
+
 def foreign_ok(text: str, sc: ServerConf) -> bool:
     """Чужой конфиг сервера (резервная копия): то, что awg-quick прочтёт не так, как parse, — отказ. bash
     выбрасывает NUL («Post\\0Up» для него — PostUp, и safe_hooks его не узнал бы), а строка «[Interface] = x» в
@@ -638,8 +646,7 @@ def foreign_ok(text: str, sc: ServerConf) -> bool:
     управляющих и невидимых символов, имена ключей — только латиница и цифры. У клиентов остаются только
     известные поля (sc меняется). Комментарии не проверяются: awg-quick их не читает, а в них бывают имена
     с эмодзи."""
-    live = "".join(ln.split("#", 1)[0] for ln in text.split("\n"))
-    if any(c not in "\t\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in live):
+    if not plain_text_ok(text):
         return False
     if not all(NAME_RE.match(k) for k, _ in sc.iface):
         return False

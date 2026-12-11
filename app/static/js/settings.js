@@ -268,10 +268,17 @@ async function showRestore(b) {
   const srv = b.server && b.server.files ? b.server : null;
   const sameKind = srv && S.target && srv.kind === S.target.kind;
   const nClients = srv ? ((srv.files.clientsTable || "").match(/"clientId"/g) || []).length : 0;
-  // сервер WireGuard (1.27.0, С16): свой раздел копии; есть ли он здесь — у «Сервера» (в демо его нет)
+  // сервер WireGuard (1.27.0, С16) и вход SOCKS5 (этап 2.4, часть 4в, С32): свои разделы копии; есть ли они здесь — у
+  // «Сервера» (в демо их нет)
   const wg = b.server_wg && b.server_wg.files ? b.server_wg : null;
-  let wgHere = false;
-  if (wg) { try { wgHere = !!(((await api("GET", "server")) || {}).wg || {}).available; } catch (e) { if (e instanceof AuthError) return; } }
+  const sx = b.server_socks && b.server_socks.files ? b.server_socks : null;
+  let wgHere = false, sxHere = false;
+  if (wg || sx) {
+    try {
+      const v = (await api("GET", "server")) || {};
+      wgHere = !!(v.wg || {}).available; sxHere = !!(v.socks || {}).available;
+    } catch (e) { if (e instanceof AuthError) return; }
+  }
   openModal(t("bk.restore_title"), `
     <div class="kv" style="margin-bottom:14px">
       <div><span>${esc(t("bk.created"))}</span><b>${esc(b.created ? fmtDay(b.created) + dtSep() + dateFmt({ hour: "2-digit", minute: "2-digit" }).format(new Date(b.created * 1000)) : "—")}</b></div>
@@ -284,12 +291,15 @@ async function showRestore(b) {
       <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span></span></label>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-wg" ${wg && wgHere ? "checked" : "disabled"}>
       <span>${esc(t("bk.restore_wg", { n: wg ? bkClients(wg) : 0 }))}<br><span class="small muted">${esc(t(!wg ? "bk.no_wg" : wgHere ? "bk.restore_wg_hint" : "bk.wg_unavailable"))}</span></span></label>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-socks" ${sx && sxHere ? "checked" : "disabled"}>
+      <span>${esc(t("bk.restore_socks", { n: sx ? bkClients(sx) : 0 }))}<br><span class="small muted">${esc(t(!sx ? "bk.no_socks" : sxHere ? "bk.restore_socks_hint" : "bk.socks_unavailable"))}</span></span></label>
     <div class="notice warn" style="margin:12px 0 0">${esc(t("bk.warn"))}</div>`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="bk-go">${esc(t("bk.restore_btn"))}</button>`);
   $("#bk-go").onclick = async () => {
     $("#bk-go").disabled = true;
     try {
-      const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked, server_wg: $("#bk-wg").checked });
+      const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked, server_wg: $("#bk-wg").checked,
+        server_socks: $("#bk-socks").checked });
       closeModal(); toast(t(r.restarted ? "bk.done_server" : "bk.done")); setTimeout(refresh, 1500);
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); $("#bk-go").disabled = false; }
   };
