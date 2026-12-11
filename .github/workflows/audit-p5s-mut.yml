@@ -2,11 +2,11 @@
 # разной среде — Docker 20.10–29, arm64, LXC с настоящей загрузкой, ядро без macvlan (мост), режим хоста, ufw; три сочетания
 # «Принимать подключения» с пробами снаружи (IPv4 и IPv6), с самого сервера, от соседа по частной сети и из контейнера Docker.
 # Каждое задание: 1.26.0 из выпуска → переезд на ветку под взглядом → клиенты AmneziaWG и WireGuard → вход SOCKS5 с пятью
-# пользователями → группа сценариев. Какие задания идут — audit/p5s/run.txt. Удалить с веткой audit-tmp-24m.
-name: audit-p5s
+# пользователями → группа сценариев. Какие задания идут — audit/p5s/run.txt. Сетевые поломки (audit/mut24m/mutate.py) — каждая должна дать FAIL своей проверки, контроль none — нет. Удалить с веткой audit-tmp-24m-mut.
+name: audit-p5s-mut
 on:
   push:
-    branches: [audit-tmp-24m]
+    branches: [audit-tmp-24m-mut]
 permissions:
   contents: read
 jobs:
@@ -15,35 +15,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # режим контейнера, свой вход; Docker машины (28–29), macvlan
-          - {id: c-sloc, mode: container, group: sloc}
-          - {id: c-sinet, mode: container, group: sinet}
-          - {id: c-sboth, mode: container, group: sboth}
-          - {id: c-app-sboth, mode: app, group: sboth}
-          - {id: c-ufw-sloc, mode: container, group: sloc, ufw: "on"}
-          # ядро без macvlan: мост запасного способа связи, пара veth у входа SOCKS5
-          - {id: b-sloc, mode: container, group: sloc, mv: "no"}
-          - {id: b-sinet, mode: container, group: sinet, mv: "no"}
-          - {id: b-sboth, mode: container, group: sboth, mv: "no"}
-          # старый Docker (пакеты docker-ce на ubuntu-22.04)
-          - {id: d20-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "20.10"}
-          - {id: d24-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "24.0"}
-          - {id: d26-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "26.1"}
-          - {id: d27-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "27.5"}
-          - {id: d20-b-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "20.10", mv: "no"}
-          # режим хоста
-          - {id: h-sloc, mode: host, group: hsloc}
-          - {id: h-sinet, mode: host, group: hsinet}
-          - {id: h-sboth, mode: host, group: hsboth}
-          - {id: h-ufw-sinet, mode: host, group: hsinet, ufw: "on"}
-          - {id: h22-hskd, mode: host, group: hskd, os: ubuntu-22.04}
-          - {id: hd20-hskd, mode: host, group: hskd, os: ubuntu-22.04, docker: "20.10"}
-          # arm64
-          - {id: a-sloc, mode: container, group: sloc, os: ubuntu-24.04-arm}
-          - {id: a-hsinet, mode: host, group: hsinet, os: ubuntu-24.04-arm}
-          # Docker в непривилегированном контейнере LXD; настоящие загрузки контейнера (systemd) с каждым сочетанием галочек
-          - {id: l-slxc, mode: container, group: slxc, where: lxc}
-          - {id: l-host, mode: host, group: hskd, where: lxc}
+          - {id: m-none, mode: container, group: mnone, mut: none}
+          - {id: m-none-h, mode: host, group: mnone, mut: none}
+          - {id: m-fw-first, mode: container, group: mfw, mut: n-fw-first}
+          - {id: m-fw-first-h, mode: host, group: mfw, mut: n-fw-first}
+          - {id: m-fw-v4, mode: container, group: mv4, mut: n-fw-v4}
+          - {id: m-fw-fact, mode: container, group: mfact, mut: n-fw-fact}
+          - {id: m-off-stays, mode: container, group: moff, mut: n-off-stays}
+          - {id: m-off-stays-h, mode: host, group: moff, mut: n-off-stays}
+          - {id: m-acc-nocut, mode: container, group: ut, mut: n-acc-nocut}
+          - {id: m-local-nets, mode: container, group: mloc, mut: n-local-nets}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 200
     name: ${{ matrix.id }}
@@ -69,6 +50,12 @@ jobs:
           echo "want $V"
           sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
           sudo systemctl restart docker
+      - name: Mutation
+        if: steps.g.outputs.run == '1'
+        run: |
+          python3 audit/mut24m/mutate.py "${{ matrix.mut }}"
+          git -c user.name=mut -c user.email=mut@localhost commit -qam "mut ${{ matrix.mut }}" || true
+          git diff HEAD~1 --stat | tail -n 2
       - name: ufw on (incoming denied) before the install
         if: steps.g.outputs.run == '1' && matrix.ufw == 'on'
         run: |
@@ -133,27 +120,6 @@ jobs:
       - name: Scenarios
         if: steps.g.outputs.run == '1'
         run: $P6 group "${{ matrix.group }}"
-      - name: Real boots of the LXD container with each set of SOCKS5 ticks
-        if: steps.g.outputs.run == '1' && matrix.where == 'lxc'
-        run: |
-          boot() {
-            $P6 bmark
-            sudo lxc restart awgr --timeout 120 || sudo lxc restart awgr --force
-            for _ in $(seq 1 60); do sudo lxc exec awgr -- true 2>/dev/null && break; sleep 2; done
-            $P6 renet
-            $P6 bootwin "$1"
-          }
-          $P6 bootunit
-          $P6 scn acc-local new
-          boot boot-local
-          $P6 scn acc-inet new
-          boot boot-inet
-          $P6 scn acc-both new
-          boot boot-both
-          $P6 scn soff new
-          boot boot-off
-          $P6 scn son new
-          $P6 scn panel new
       - name: Leaks over the whole run
         if: always() && steps.g.outputs.run == '1'
         run: $P6 leaks
