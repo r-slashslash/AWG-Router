@@ -157,6 +157,26 @@ sstate() { # $1 метка: вход SOCKS5 по факту и по API
   us=$(grep -c '^Login' "$SDIR/socks.conf" 2>/dev/null)
   res "$1: socks expected=$(ssw)/$(sacc) container=$(cst awg-router-socks) mode=[${sm:-none}] image=$([ -z "$img" ] && echo none || { [ "$img" = "$li" ] && echo current || echo OTHER; }) port=$(sport) users_in_file=${us:-0} fw_table=$(nft list tables 2>/dev/null | grep -c awgr_sport) input_rules=[$(fwrules)] guard_rt=$(in_ns awg-router-socks nft list table inet awgr_sguard 2>/dev/null | grep -c 'rt ip nexthop') cable=$([ -d /sys/class/net/awgs0 ] && echo yes || echo no) api=${v:-none}"
 }
+ss_long_start() { # $1 метка: одно долгое соединение через вход (с самого сервера) — на всё действие
+  local f="$LOGS/long-${1// /_}.log" i
+  [ -n "$(sport)" ] && [ "$(ssw)" = on ] || return 0
+  nohup python3 "$HERE/slong.py" 127.0.0.1 "$(sport)" "$(slogin loc)" "$(spw loc)" "$S2" "$SP5" 2400 >"$f" 2>&1 &
+  for i in $(seq 1 20); do grep -q '^UP\|^FAIL' "$f" 2>/dev/null && break; sleep 0.5; done
+  echo "$f" >"$LOGS/long.cur"; res "$1: a long connection through SOCKS5: $(head -n 1 "$f")"
+}
+ss_long_check() { # $1 метка, $2 gone|kept — должен ли вход (и соединение) уйти; $3 время конца команды
+  local f; f=$(cat "$LOGS/long.cur" 2>/dev/null); [ -n "$f" ] && [ -f "$f" ] || return 0
+  sleep 3
+  local l; l=$(grep -E '^(CUT|ALIVE|FAIL)' "$f" | tail -n 1)
+  case "$2" in
+    gone) case "$l" in
+            CUT*) res "$1: the long connection was cut ($(echo "$l" | awk '{print $3}')) $(python3 -c "import sys; print(f'{float(sys.argv[2]) - float(sys.argv[1]):.1f}')" "$(echo "$l" | awk '{print $2}')" "$3")s before the command ended" ;;
+            *) res "$1: FAIL the long connection is still alive after the SOCKS5 input went (${l:-no line})" ;;
+          esac ;;
+    *) res "$1: the long connection: ${l:-alive}" ;;
+  esac
+  pkill -f "slong.py 127.0.0.1" 2>/dev/null; rm -f "$LOGS/long.cur"
+}
 ss_listening() { local p; p=$(sport); [ -n "$p" ] || return 1; { ss -Hltn "sport = :$p"; ss -Hlun "sport = :$p"; } 2>/dev/null | grep -q .; }
 ss_gone() { # $1 метка, $2 kept|gone — папка пользователей: ничего от входа SOCKS5 не работает и не стоит
   local bad=""
@@ -258,12 +278,14 @@ ss_img() { # $1 метка, $2 прежний образ панели: вход 
   else res "$1: no SOCKS5 container ($(ssw))"; fi
 }
 ss_upd() { # $1 архив, $2 версия, $3 метка: обновление с входом SOCKS5
-  local old; old=$(imgid); smark
+  local old; old=$(imgid); smark; ss_long_start "$3"
   upd "$1" "$2"
+  ss_long_check "$3" kept
   ss_after "$3"; sstate "$3"; ss_img "$3" "$old"; swin_now "$3"
 }
 ss_rb() { # $1 метка: откат на 1.26.0 — вход прочь первым, порт закрыт, файрвола нет, пользователи в папке
-  smark; upd rel 1.26.0; sswset off
+  smark; ss_long_start "$1"; upd rel 1.26.0; sswset off
+  ss_long_check "$1" gone "$(date +%s.%N)"
   ss_gone "$1" kept; ss_after "$1"; sstate "$1"; swin_now "$1"
   res "$1: settings.socks in state.json under 1.26.0: $(python3 -c 'import json,sys; print(json.dumps((json.load(open(sys.argv[1])).get("settings") or {}).get("socks")))' "$DIR/data/state.json" 2>/dev/null)"
 }
@@ -274,9 +296,9 @@ ss_fwd() { # $1 метка: снова вперёд — тот же порт, т
   ss_after "$1"; sstate "$1"; swin_now "$1"
 }
 ss_uninst() { # $1 ответы, $2 метка, $3 kept|gone — папка пользователей после
-  smark; note "uninstall: $2"; base
+  smark; note "uninstall: $2"; base; ss_long_start "uninstall $2"
   printf "$1" | timeout 600 script -qec "awg-router uninstall" /dev/null >"$LOGS/uninstall-$2.log" 2>&1
-  local rc=$?; sswset off
+  local rc=$?; sswset off; ss_long_check "uninstall $2" gone "$(date +%s.%N)"
   grep -iE 'SOCKS5|AmneziaWG server|Done|Panel settings|Remove' "$LOGS/uninstall-$2.log" | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | head -14 | sed 's/^/uninstall says: /'
   res "uninstall $2 rc=$rc"
   ss_gone "uninstall $2" "$3"; ss_after "uninstall $2"; swin_now "uninstall $2"
@@ -316,13 +338,13 @@ ss_reinstall() { # $1 метка: новая установка ветки по�
   ss_after "$1"; sstate "$1"; swin_now "$1"
 }
 ss_reconf() { # $1 host|container: переход режима — та же папка, порт и логины
-  local p0; p0=$(sport); note "reconfigure to $1 mode"; base; smark
+  local p0; p0=$(sport); note "reconfigure to $1 mode"; base; smark; ss_long_start "reconf $1"
   if [ "$1" = host ]; then
     AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$LOGS/reconf-$1.log" 2>&1
   else
     AWGR_MODE=container AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$LOGS/reconf-$1.log" 2>&1
   fi
-  res "reconf $1 rc=$?"; tail -n 10 "$LOGS/reconf-$1.log"; hide_secrets "$DIR"
+  res "reconf $1 rc=$?"; tail -n 10 "$LOGS/reconf-$1.log"; hide_secrets "$DIR"; ss_long_check "reconf $1" kept
   spoll_up
   local t; t=$(wait_s2 180) && res "reconf $1: S2 (${t}s)" || res "reconf $1: S2 NOT reached"
   sportfile; [ "$(sport)" = "$p0" ] && res "reconf $1: the same SOCKS5 port $p0" || res "reconf $1: FAIL the SOCKS5 port changed $p0 -> $(sport)"
