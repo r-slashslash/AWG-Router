@@ -363,14 +363,16 @@ PY
 }
 spoll_last() { grep -v '^#' "$LOGS/spoll.log" 2>/dev/null | tail -n 1 | cut -d' ' -f2-; }
 socks_nopanel() { # без панели вход поднимается сам (политика always), но порт отдать некому: ни одна сторона не входит
-  local n0 u got=""
+  # (пробы — только начатые после «перезагрузки»: строка пробы пишется в конце круга, круг — до ~2,5 с; прежде брались
+  # последние 15 строк, и у быстрой стороны они доставали до пробы ещё с панелью — ложный FAIL в c-ufw-sloc)
+  local u got="" t
   [ "$(ssw)" = on ] || return 0
-  sleep 10
+  t=$(date +%s.%N); sleep 12
   for u in loc nbr out4 out6; do
-    n0=$(( $(wc -l <"$LOGS/sp-$u.log") - 15 ))
-    tail -n +"$n0" "$LOGS/sp-$u.log" | awk '$2 != "SILENT" && $2 != "RST" && $2 != "NOPORT"' | grep -q . && got="$got $u"
+    awk -v t="$t" '$1 > t + 3 && $2 != "SILENT" && $2 != "RST" && $2 != "NOPORT"' "$LOGS/sp-$u.log" | grep -q . && got="$got $u($(awk -v t="$t" '$1 > t + 3 {print $2}' "$LOGS/sp-$u.log" | sort | uniq -c | tr -s ' ' | tr '\n' ' '))"
   done
-  res "nopanel: SOCKS5 without the panel: input $(cst awg-router-socks), $(spoll_last); $([ -z "$got" ] && echo "nobody gets in (as it must)" || echo "FAIL: in without the panel:$got")"
+  if [ -z "$got" ]; then res "nopanel: SOCKS5 without the panel: input $(cst awg-router-socks), $(spoll_last); nobody gets in (as it must)"
+  else res "nopanel: FAIL SOCKS5 without the panel: in:$got; input $(cst awg-router-socks), $(spoll_last)"; fi
 }
 socks_after() { # $1 сценарий: после действия — стороны, которым можно, снова доходят; разовая проба из контейнера Docker
   local name=$1 u t d n0
@@ -391,11 +393,10 @@ socks_after() { # $1 сценарий: после действия — стор�
       [ "$d" = OK ] && res "$name: a Docker container: OK" || res "$name: a Docker container: NOT reached ($d)"
     fi
   else
-    sleep 6
+    t=$(date +%s.%N); sleep 8
     for u in loc nbr out4 out6; do
-      n0=$(( $(wc -l <"$LOGS/sp-$u.log") - 10 ))
-      tail -n +"$n0" "$LOGS/sp-$u.log" | awk '$2 != "SILENT" && $2 != "RST" && $2 != "NOPORT"' | grep -q . \
-        && res "$name: FAIL socks is off, but $u got $(tail -n 1 "$LOGS/sp-$u.log" | awk '{print $2}')"
+      awk -v t="$t" '$1 > t + 3 && $2 != "SILENT" && $2 != "RST" && $2 != "NOPORT"' "$LOGS/sp-$u.log" | grep -q . \
+        && res "$name: FAIL socks is off, but $u got $(awk -v t="$t" '$1 > t + 3 {print $2}' "$LOGS/sp-$u.log" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
     done
     res "$name: socks off: $(cst awg-router-socks) $(spoll_last)"
   fi
