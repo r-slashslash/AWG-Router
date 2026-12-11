@@ -453,6 +453,17 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._host_nat_back(s)
             except Exception:  # noqa: BLE001
                 log.exception("host NAT check")
+        # вход SOCKS5 на хосте (этап 2.4, часть 3в2): его пересылка и NAT — не PostUp службы, а панели (_socks_host_up) —
+        # тем же взглядом, пока его кабель лежит
+        if getattr(t, "socks", None) is not None and getattr(t, "socks_net", None) and \
+                getattr(self, "_socks_hooks_key", None):
+            from .. import socksbox
+            try:
+                back = socksbox.hooks_on(t.native, t.socks_net)
+                if back:
+                    self.event("warn", Msg("ev.host_nat_back", n=back))
+            except Exception:  # noqa: BLE001
+                log.exception("host NAT check of the SOCKS5 input")
 
     def reconcile(self) -> None:
         try:
@@ -736,6 +747,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 w = getattr(t, "wg", None)
                 if t.kind == "host" and w is not None and (flushed or fresh) and not w.starting():
                     self._host_nat_back(w)
+                if flushed:
+                    self._socks_hooks_key = None    # и пересылку входа SOCKS5 на хосте (часть 3в2) — заново, по факту
             self._pol_memo = None
             self._save_hold(t, st)
             try:
@@ -745,7 +758,12 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             else:
                 # порт входа SOCKS5 (С25) — когда стоят и его страж, и правила маршрутизатора с его подсетью, и маршрут к
                 # ней: панель открывает порт в сети хоста и передаёт программе. Раньше — попытки пользователей уходили бы
-                # в маршрутизатор, который их подсеть ещё не пропускает (в отказ, но зря)
+                # в маршрутизатор, который их подсеть ещё не пропускает (в отказ, но зря). Режим хоста (этап 2.4, часть
+                # 3в2): сначала кабель входа, пересылка его подсети и страж — после правил с его интерфейсом
+                try:
+                    self._socks_host_up(t, st)
+                except Exception:  # noqa: BLE001
+                    log.exception("SOCKS5 input on the host")
                 try:
                     self._sync_socks_port(t)
                 except Exception:  # noqa: BLE001

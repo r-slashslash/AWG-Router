@@ -84,7 +84,12 @@ every pass checks by the file's digest in the program's `stats` that the file on
 1.27.0, an uninstall, a switch to host mode and an update whose new panel didn't start remove its container first, running or
 stopped (`socksbox.remove` in `routernet.dismantle`, `app.leave`, `app.uninstall`; the installer's `socks_down` and `has_1270`):
 without the router its open port would lead nowhere. Its users, port and subnet stay in its folder, so going forward again makes
-the same input. In host mode it is not run yet (a container left from container mode is stopped).
+the same input. In host mode the host is its router: the same container without any Docker network, joined to the host by a
+"cable" — a veth pair the panel lays (`socksbox.ensure_cable`; the host end `awgs0` is one more client interface of the host's
+rules — `system.client_ifaces`, `client_groups` — with the host's address in it for DNS on the server and the domain handler,
+`HostTarget.socks_lay`), its subnet's forwarding and NAT on the host (`socksbox.hooks_on`, like a host server's PostUp), its
+guard only into the cable; all of it only after rules with `awgs0` (`Engine._socks_host_up`), the port after that. Switched
+off, a rollback, an uninstall and a switch of mode take the cable and the forwarding away first (`socksbox.host_down`).
 
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port

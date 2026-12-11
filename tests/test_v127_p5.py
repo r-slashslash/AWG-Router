@@ -320,7 +320,9 @@ class LeaveHostTest(unittest.TestCase):
         eng.teardown.side_effect = lambda: self.calls.append("TEARDOWN")
         for p in (mock.patch.object(system, "HostTarget", T), mock.patch.object(system, "AWG_OFF", self.off),
                   mock.patch("app.engine.Engine", return_value=eng), mock.patch("app.store.Store"),
-                  mock.patch.object(routernet, "clean_input", side_effect=lambda t: self.calls.append("CLEAN"))):
+                  mock.patch.object(routernet, "clean_input", side_effect=lambda t: self.calls.append("CLEAN")),
+                  # вход SOCKS5 режима хоста (этап 2.4, часть 3в2) — свой тест (test_v127_socks4.LeaveHostTest)
+                  mock.patch("app.socksbox.remove", return_value=[])):
             p.start()
             self.addCleanup(p.stop)
 

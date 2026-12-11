@@ -96,8 +96,10 @@ class DnsMixin:
             _, listen, net = las[0]
             return {"listen": [listen], "nets": self.client_subnets(t, (listen, net)),
                     "addrs": {p: listen for p in protos.PROTOS}}
+        # адреса в конфигах — только у протоколов с конфигами: вход SOCKS5 на хосте (часть 3в2) слушает адрес своего кабеля,
+        # а конфигов у его пользователей нет (строка «DNS в конфигах» на «Сервере» его не называет)
         return {"listen": [a for _, a, _ in las], "nets": list(dict.fromkeys(n for _, _, n in las)),
-                "addrs": {p: a for p, a, _ in las}}
+                "addrs": {p: a for p, a, _ in las if p in protos.CONFIGS}}
 
     def _vpn_addr(self, t: system.Target, proto: str) -> str | None:
         """Адрес сервера протокола в VPN — из Address его конфига на диске (и у выключенного, и у остановленного). У входа

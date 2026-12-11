@@ -105,11 +105,22 @@ def leave_host() -> int:
     (`t.exists` ложно), и здесь только правила панели, туннели выходов и файлы «до панели». До части 6б в этих случаях сюда
     не заходили вовсе: туннели выходов режима хоста стучались к выходным серверам рядом с туннелями маршрутизатора с теми же
     ключами до перезагрузки. Запись выключенного на хосте перенос уже переписал на свой контейнер — её не трогать."""
+    from . import socksbox
     from .engine import Engine
     from .store import Store
     iface = config.AWG_IFACE or "awg0"
     t = system.HostTarget(iface)
     rc = 0
+    # вход SOCKS5 режима хоста (этап 2.4, часть 3в2) — первым: его открытый порт без панели никуда не ведёт, а его контейнер с
+    # концом кабеля к хосту в режиме контейнера не годится (пару к мосту маршрутизатора с тем же именем туда не положить) —
+    # панель режима контейнера сделает его заново из той же папки: те же пользователи и порт. И кабель, пересылка и NAT его
+    # подсети на хосте
+    try:
+        for line in socksbox.remove(host=True, native=t.native):
+            print(line[:1].upper() + line[1:])
+    except Exception as e:  # noqa: BLE001 — переход идёт дальше: его кабель и пересылка уже убраны (host_down — первым), а
+        # контейнер с меткой режима хоста панель режима контейнера сделает заново (socksbox._fits) — установщик убрал его и раньше
+        print(f"Could not remove the SOCKS5 input of host mode: {_say(e)} — the panel makes it again for container mode")
     if t.exists:
         unit = f"awg-quick@{iface}"
         p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
@@ -197,6 +208,12 @@ def main(argv=None) -> int:
         _awg_setting_on()
     if not a.free:
         away_drop()
+        if config.AWG_MODE == "host":
+            # режим хоста: кабель входа SOCKS5, пересылка и NAT его подсети (часть 3в2) — и когда контейнера входа уже нет
+            # (ниже, с контейнером, — то же): прежняя версия их не знает
+            from . import socksbox
+            for line in socksbox.host_down():
+                print(line[:1].upper() + line[1:])
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0

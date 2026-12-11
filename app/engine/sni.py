@@ -79,8 +79,12 @@ class SniMixin:
         out = [la[1]] if la else []
         if getattr(t, "kind", None) == "router":
             out += [n for n, _ in system.input_nets(t) if n not in out]
-        elif getattr(t, "kind", None) == "host" and isinstance(getattr(t, "wg_net", None), str) and t.wg_net not in out:
-            out.append(t.wg_net)                # режим хоста: и клиенты сервера WireGuard на хосте (этап 2.2, часть 3)
+        elif getattr(t, "kind", None) == "host":
+            # режим хоста: и клиенты сервера WireGuard на хосте (этап 2.2, часть 3), и пользователи входа SOCKS5 (этап 2.4,
+            # часть 3в2) — пока они включены
+            for n in (getattr(t, "wg_net", None), getattr(t, "socks_net", None)):
+                if isinstance(n, str) and n and n not in out:
+                    out.append(n)
         return out
 
     @staticmethod
@@ -139,13 +143,18 @@ class SniMixin:
             return [("awg", *la)] if la else []
         out = []
         opened = [x for x in system.client_ifaces(t) if x not in system.closed_ifaces(t)]
-        for proto, ifn in (("awg", t.iface), ("wg", config.WG_IFACE)):
+        for proto, ifn in (("awg", t.iface), ("wg", config.WG_IFACE), ("socks", config.SOCKS_IFACE)):
             if ifn not in opened:
                 continue
             if proto == "awg":
                 la = self.tunnel_addr(t) or self._conf_addr(system.server_of(t))
-            else:
+            elif proto == "wg":
                 la = self._iface_addr(t, ifn) or self._conf_addr(getattr(t, "wg_files", None))
+            else:
+                # вход SOCKS5 (этап 2.4, часть 3в2): адрес хоста в его кабеле (кабеля ещё нет — тот же адрес заранее,
+                # IP_FREEBIND), отвечать — его пользователям
+                lay = getattr(t, "socks_lay", None) or {}
+                la = (lay["router"], t.socks_net) if lay.get("router") and getattr(t, "socks_net", None) else None
             if la and all(la[0] != a for _, a, _ in out):
                 out.append((proto, *la))
         return out
@@ -155,6 +164,8 @@ class SniMixin:
         маршрутизатора, интерфейс демо)."""
         if getattr(t, "kind", None) == "host" and proto == "wg":
             return config.WG_IFACE
+        if getattr(t, "kind", None) == "host" and proto == "socks":
+            return config.SOCKS_IFACE           # вход SOCKS5 на хосте — конец его кабеля (этап 2.4, часть 3в2)
         return t.iface
 
     def _sni_target(self, st: dict, out: str) -> dict:
@@ -262,6 +273,8 @@ class SniMixin:
         sniproxy.py. Нет iptables — ничего не делаем. Интерфейсы клиентов — все (режим хоста: и сервер WireGuard, этап 2.2,
         часть 3); снимается — и с интерфейса WireGuard, даже когда его уже нет в правилах (выключили)."""
         names = system.client_ifaces(t) + (system.closed_ifaces(t) if op == "del" else [])
+        if op == "del" and getattr(t, "kind", None) == "host" and config.SOCKS_IFACE not in names:
+            names.append(config.SOCKS_IFACE)    # и кабель входа SOCKS5, уже выключенного (этап 2.4, часть 3в2)
         cmds = []
         for proto, port in ports or [("tcp", int(config.SNI_PROXY_PORT))]:
             for ifn in names:

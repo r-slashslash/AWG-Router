@@ -259,8 +259,9 @@ class UninstallHostTest(unittest.TestCase):
         t = mock.Mock(exists=True, conf_path="/x", read_file=lambda p: "")
         t.name = "host"
 
-        def rm():
+        def rm(**kw):
             order.append("socks")
+            self.kw = kw
             if fail:
                 raise system.SysError("boom")
             return [f"the SOCKS5 input {config.SOCKS_NAME} is removed"]
@@ -279,6 +280,7 @@ class UninstallHostTest(unittest.TestCase):
         order, out = self.go()
         self.assertEqual(order, ["socks", "wg-host", "teardown"])
         self.assertIn("The SOCKS5 input awg-router-socks is removed", out)
+        self.assertTrue(self.kw.get("host"))            # и его кабель, пересылка и NAT на хосте (часть 3в2)
 
     def test_failure_goes_on(self):
         order, out = self.go(fail=True)
@@ -288,9 +290,9 @@ class UninstallHostTest(unittest.TestCase):
 
 # ============================================================================== проход панели в режиме хоста
 class HostPassTest(unittest.TestCase):
-    """Режим хоста (вход там — часть 3в2): контейнер входа, оставшийся от режима контейнера (переход его не убрал: Docker
-    отказал, запустили руками), проход останавливает — сначала политика «no», потом остановка: его маршрутизатора нет, а
-    программа держала бы открытый порт. Пользователи остаются; включённый SOCKS5 не выключается."""
+    """Режим хоста, SOCKS5 выключен (с части 3в2 вход в режиме хоста работает — tests/test_v127_socks4.py): контейнер входа
+    (и оставшийся от режима контейнера) проход останавливает — сначала политика «no», потом остановка, а ещё раньше —
+    кабель, пересылка и NAT его подсети на хосте (host_down). Пользователи остаются."""
 
     def setUp(self):
         self.dir = socks_folder(self)
@@ -301,20 +303,23 @@ class HostPassTest(unittest.TestCase):
 
     def test_left_container_stopped(self):
         t = system.HostTarget("awg0")
-        self.e._sync_socks_input(t, tr.st(socks={"on": True}))
+        with mock.patch.object(socksbox, "host_down", side_effect=lambda *a: self.d.log.append(("host", "down")) or []):
+            self.e._sync_socks_input(t, tr.st(socks={"on": False}))
         c = self.d.c[config.SOCKS_NAME]
         self.assertEqual((c["policy"], c["running"]), ("no", False))
-        self.assertEqual([p.rsplit("/", 1)[-1] for _, p in self.d.log], ["update", "stop"])
+        self.assertEqual([p.rsplit("/", 1)[-1] for _, p in self.d.log], ["down", "update", "stop"])
         self.assertIsNone(t.socks_net)
         self.assertTrue(os.path.exists(os.path.join(self.dir, socksbox.CONF_NAME)))
         self.d.log.clear()
-        self.e._sync_socks_input(t, tr.st(socks={"on": True}))
+        with mock.patch.object(socksbox, "host_down", return_value=[]):
+            self.e._sync_socks_input(t, tr.st(socks={"on": False}))
         self.assertEqual(self.d.log, [])                     # стоит — больше ничего
 
     def test_failure_said_once(self):
         self.d.fail = ("POST", config.SOCKS_NAME)
-        for _ in range(2):
-            self.e._sync_socks_input(system.HostTarget("awg0"), tr.st(socks={"on": True}))
+        with mock.patch.object(socksbox, "host_down", return_value=[]):
+            for _ in range(2):
+                self.e._sync_socks_input(system.HostTarget("awg0"), tr.st(socks={"on": False}))
         self.assertEqual([c.args[1].key for c in self.e.event.call_args_list], ["ev.socks_input_failed"])
 
 

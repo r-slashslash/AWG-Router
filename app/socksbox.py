@@ -44,6 +44,7 @@ CTL = "ctl.sock"
 LOG = "socks.log"
 GUARD = "guard.nft"
 LOGIN_LEN, PASSWORD_LEN = 8, 20             # Р28: логин — 8 случайных знаков (не имя клиента), пароль — 20
+MODE_LABEL = "awg-router.socks-mode"        # метка контейнера: "host" — сделан для режима хоста (часть 3в2)
 LOGIN_ABC = string.ascii_lowercase + string.digits
 PASSWORD_ABC = string.ascii_letters + string.digits
 
@@ -451,11 +452,14 @@ def create_body(hd: str, image: str, lay: dict) -> dict:
     нет вовсе. NET_ADMIN — только для стража при запуске: программа потом работает от своего пользователя без возможностей
     ядра (socksstart). В контейнер — только подпапка run."""
     veth = lay.get("driver") == "veth"
+    labels = {"awg-router": "socks"}
+    if lay.get("host"):
+        labels[MODE_LABEL] = "host"         # режим хоста (часть 3в2): «кабель» к хосту, а не связь с маршрутизатором
     body = {
         "Image": image,
         "Entrypoint": ["python3", "-m", "app.socksstart"], "Cmd": [],
         "Env": [f"AWGR_SOCKS_DIR={config.SOCKS_DIR}", f"AWGR_SOCKS_UID={config.SOCKS_UID}"],
-        "Labels": {"awg-router": "socks"},
+        "Labels": labels,
         "HostConfig": {
             "RestartPolicy": {"Name": "always"}, "CapDrop": ["ALL"], "CapAdd": ["NET_ADMIN", "SETUID", "SETGID"],
             "LogConfig": {"Type": "none"}, "ReadonlyRootfs": True, "SecurityOpt": ["no-new-privileges"],
@@ -478,11 +482,21 @@ def _netmode(info: dict) -> str:
     return str(((info or {}).get("HostConfig") or {}).get("NetworkMode") or "")
 
 
+def mode_of(info: dict) -> str:
+    """Для какого режима сделан контейнер входа: "host" — с «кабелем» к хосту (часть 3в2), иначе "container" (и все,
+    сделанные до этой части: метки у них нет)."""
+    return "host" if (((info or {}).get("Config") or {}).get("Labels") or {}).get(MODE_LABEL) == "host" else "container"
+
+
 def _fits(info: dict, lay: dict, want_image: str | None) -> str | None:
-    """Почему этот контейнер не годится и его надо сделать заново (None — годится): другой образ (обновление), другой вид
-    связи (macvlan ↔ veth), другой адрес в связи."""
+    """Почему этот контейнер не годится и его надо сделать заново (None — годится): другой образ (обновление), другой режим
+    (контейнер режима хоста в режиме контейнера и наоборот: у обоих связь — «none» и пара veth от панели, но концы разные —
+    кабель к хосту остался бы в нём и не дал бы положить пару к мосту маршрутизатора с тем же именем), другой вид связи
+    (macvlan ↔ veth), другой адрес в связи."""
     if want_image and info.get("Image") != want_image:
         return "a new image"
+    if mode_of(info) != ("host" if lay.get("host") else "container"):
+        return "another mode"
     if lay.get("driver") == "veth":
         if _netmode(info) != "none":
             return "the link is a veth pair now"
@@ -578,27 +592,32 @@ def recreate() -> None:
     system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.SOCKS_NAME)}?force=1", timeout=60)
 
 
-def remove() -> list[str]:
+def remove(host: bool | None = None, native=None) -> list[str]:
     """Вход SOCKS5 прочь целиком — работающий и **остановленный** (откат ниже 1.27.0, удаление, переход режима; первым — до
     маршрутизатора: прежняя версия и жизнь без панели его не знают). С контейнером уходят его сеть, программа и сокеты порта.
     Файл стража — прочь (вернётся 1.27.0 — панель напишет его заново до запуска); пользователи остаются в папке. Ошибка
-    Docker — исключение: решает тот, кто зовёт. → что сделано, строками для установщика."""
+    Docker — исключение: решает тот, кто зовёт. host — режим хоста (часть 3в2; None — по AWG_MODE или по кабелю, который
+    сейчас есть): и всё, что вход ставил на хост (host_down: пересылка и NAT его подсети, входящие с его интерфейса) — и когда
+    контейнера уже нет. → что сделано, строками для установщика."""
+    if host is None:
+        host = config.AWG_MODE == "host" or os.path.isdir(f"/sys/class/net/{config.SOCKS_IFACE}")
     info = _inspect()
-    if not info:
-        return []
-    recreate()
     d = None
-    for m in info.get("Mounts") or []:
+    for m in (info or {}).get("Mounts") or []:
         if m.get("Destination") == config.SOCKS_DIR and m.get("Type") == "bind" and m.get("Source"):
             d = os.path.dirname(m["Source"].rstrip("/"))
-    done = [f"the SOCKS5 input {config.SOCKS_NAME} is removed" + (f" (its users stay in {d})" if d else "")]
-    if d:
-        try:
-            os.unlink(guard_path(d))
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            log.warning("SOCKS5 input: %s: %s", GUARD, e)
+    # режим хоста: сначала кабель и пересылка (контейнер, которого Docker не убрал, тогда не ведёт никуда), потом контейнер
+    done = host_down(native, d) if host else []
+    if info:
+        recreate()
+        done.append(f"the SOCKS5 input {config.SOCKS_NAME} is removed" + (f" (its users stay in {d})" if d else ""))
+        if d:
+            try:
+                os.unlink(guard_path(d))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.warning("SOCKS5 input: %s: %s", GUARD, e)
     return done
 
 
@@ -608,3 +627,168 @@ def files(hd: str | None = None) -> system.Target | None:
     hd = hd or host_dir()
     return system.SocksFiles(hd) if hd else None
 
+
+
+# --------------------------------------------------------------------------------- режим хоста (этап 2.4, часть 3в2)
+# Хост и есть маршрутизатор (как у сервера WireGuard на хосте): вход — тот же контейнер, только без сети Docker вовсе, а
+# связь с хостом — «кабель», пара veth от панели. Конец на хосте — config.SOCKS_IFACE (awgs0): для правил панели это ещё
+# один интерфейс клиентов (system.client_ifaces), и пользователи прокси приходят с него со своими адресами, как клиенты VPN
+# со своего интерфейса. Конец во входе — routernet.VETH_NAME с адресом входа: по нему socksstart находит связь, страж ведёт
+# пользователей только в кабель к адресу хоста (тот же routernet.socks_guard_ruleset, что в режиме контейнера). Подсеть
+# пользователей во входе — маршрут local (как в режиме контейнера); на хосте — маршрут через адрес входа в кабеле.
+def cable_layout(subnet: str) -> dict:
+    """Адреса кабеля по его подсети /28 (те же кандидаты, что у связи маршрутизатора — routernet.LINK_CANDIDATES: связи в
+    режиме хоста нет; routernet.layout): хост — "router" (+2; он же "ready" — следующий шаг стража, и адрес DNS на сервере и
+    посредника правил по доменам для пользователей прокси), вход — "socks" (+5). driver "veth" — у контейнера нет сети
+    Docker (create_body: «none»); host — метка режима у контейнера (_fits)."""
+    lay = routernet.layout(subnet)
+    return {**lay, "ready": lay["router"], "driver": "veth", "host": True}
+
+
+def _addrs_of(out: str, dev: str) -> list[tuple[str, int]]:
+    """Адреса IPv4 интерфейса dev по выводу `ip -j -4 addr`: [(адрес, длина префикса)]."""
+    try:
+        return [(a["local"], int(a.get("prefixlen", 32))) for x in json.loads(out or "[]") if x.get("ifname") == dev
+                for a in x.get("addr_info") or [] if a.get("family") == "inet" and a.get("local")]
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
+def cable_now() -> str | None:
+    """Подсеть кабеля, который сейчас лежит: адрес хоста на SOCKS_IFACE — адрес "router" одной из подсетей-кандидатов. Нет
+    интерфейса или адрес чужой — None. Панель — в сети хоста (network_mode: host)."""
+    p = system.run(["ip", "-j", "-4", "addr", "show", "dev", config.SOCKS_IFACE], check=False, timeout=10)
+    have = _addrs_of(p.stdout, config.SOCKS_IFACE)
+    for c in routernet.LINK_CANDIDATES:
+        lay = routernet.layout(c)
+        if (lay["router"], lay["prefix"]) in have:
+            return lay["subnet"]
+    return None
+
+
+def pick_cable(busy) -> dict:
+    """Кабель этого прохода: тот, что лежит (cable_now) и ни с чем не пересекается, — он же: адрес DNS и следующий шаг стража
+    не прыгают с прохода на проход; иначе — первая свободная подсеть-кандидат (routernet.pick_subnet). Сеть самого кабеля
+    (она видна среди сетей интерфейсов хоста) занятой не считается. busy — что занято (подсети клиентов, сети Docker и хоста,
+    адреса выходов и сервера)."""
+    cur = cable_now()
+    nets = []
+    for b in busy or ():
+        try:
+            n = ipaddress.ip_network(str(b), strict=False)
+        except ValueError:
+            continue
+        if str(n) != cur:
+            nets.append(n)
+    if cur and not any(n.version == 4 and n.overlaps(ipaddress.ip_network(cur)) for n in nets):
+        return cable_layout(cur)
+    return cable_layout(routernet.pick_subnet([str(n) for n in nets]))
+
+
+def cable_up(lay: dict, pid: int) -> bool:
+    """Кабель на месте (по факту, каждый проход): на хосте SOCKS_IFACE с адресом хоста, во входе VETH_NAME с адресом входа.
+    Вход перезапустился — его конец ушёл вместе с его сетью, а с ним и конец на хосте (пара veth): кабеля нет."""
+    p = system.run(["ip", "-j", "-4", "addr", "show", "dev", config.SOCKS_IFACE], check=False, timeout=10)
+    if (lay["router"], lay["prefix"]) not in _addrs_of(p.stdout, config.SOCKS_IFACE):
+        return False
+    q = system.run([*routernet._in(pid), "ip", "-j", "-4", "addr"], check=False, timeout=10)
+    return routernet.iface_of(q.stdout, lay["socks"]) == routernet.VETH_NAME
+
+
+def drop_cable(pid: int | None = None) -> None:
+    """Кабель прочь: конец на хосте (уносит и второй) и недоделанные концы оборванной укладки — на хосте и во входе."""
+    system.run(["ip", "link", "del", config.SOCKS_IFACE], check=False, timeout=10)
+    routernet._drop([], routernet._TMP_RE)
+    if pid:
+        routernet._drop(routernet._in(pid), f"{routernet.VETH_NAME}|{routernet._TMP_RE}")
+
+
+def ensure_cable(lay: dict, pid: int, subnet: str) -> bool:
+    """Кабель входа к хосту и маршрут к подсети пользователей через адрес входа в нём. Всё на месте — ничего; нет — заново
+    (прежние и недоделанные концы — прочь; оборвалась укладка — тоже прочь, ошибка — тому, кто зовёт). Звать только после
+    правил панели с SOCKS_IFACE (Engine._socks_host_up): пакет пользователя с кабеля — уже «от клиента».
+    → положен ли заново (тогда страж — заново: связь новая)."""
+    made = False
+    if not cable_up(lay, pid):
+        drop_cable(pid)
+        a, b = f"awlr{pid % 100000}", f"awli{pid % 100000}"
+        ins = routernet._in(pid)
+        system.run(["ip", "link", "add", a, "type", "veth", "peer", "name", b], timeout=10)
+        try:
+            system.run(["ip", "link", "set", b, "netns", str(pid)], timeout=10)
+            system.run([*ins, "ip", "link", "set", b, "name", routernet.VETH_NAME], timeout=10)
+            system.run([*ins, "ip", "addr", "add", f"{lay['socks']}/{lay['prefix']}", "dev", routernet.VETH_NAME],
+                       timeout=10)
+            system.run([*ins, "ip", "link", "set", routernet.VETH_NAME, "up"], timeout=10)
+            system.run(["ip", "link", "set", a, "name", config.SOCKS_IFACE], timeout=10)
+            system.run(["ip", "addr", "add", f"{lay['router']}/{lay['prefix']}", "dev", config.SOCKS_IFACE], timeout=10)
+            system.run(["ip", "link", "set", config.SOCKS_IFACE, "up"], timeout=10)
+        except Exception:
+            drop_cable(pid)
+            raise
+        made = True
+        log.info("SOCKS5 input: its cable to the host — %s (%s) ↔ %s (%s)", config.SOCKS_IFACE, lay["router"],
+                 routernet.VETH_NAME, lay["socks"])
+    p = system.run(["ip", "-j", "-4", "route", "show", subnet], check=False, timeout=10)
+    try:
+        rows = json.loads(p.stdout or "[]")
+    except ValueError:
+        rows = []
+    if not any(r.get("dst") == subnet and r.get("gateway") == lay["socks"] and r.get("dev") == config.SOCKS_IFACE
+               for r in rows if isinstance(r, dict)):
+        system.run(["ip", "route", "replace", subnet, "via", lay["socks"], "dev", config.SOCKS_IFACE], timeout=10)
+    return made
+
+
+def hook_rules(subnet: str) -> list[tuple[str, str]]:
+    """Пересылка и NAT подсети пользователей на хосте — те же правила iptables, что PostUp серверов на хосте
+    (awgserver.nat_hooks, с интерфейсом кабеля): Docker ставит пересылке DROP, а «Напрямую» в режиме хоста — MASQUERADE
+    системы. → [(добавить, проверить)], как awgserver.hook_rules."""
+    up, _ = awgserver.nat_hooks(subnet)
+    sc = awgserver.ServerConf()
+    sc.set("PostUp", up)
+    return awgserver.hook_rules(sc, config.SOCKS_IFACE)
+
+
+def hooks_on(native, subnet: str) -> int:
+    """Правила hook_rules на хосте — по факту: чего нет, то поставить (проверка `-C`, как Engine._host_nat_back). → сколько
+    поставлено."""
+    script = "set -o pipefail\n" + "\n".join(
+        f"if ! {{ {chk} ; }} >/dev/null 2>&1; then {{ {add} ; }} >/dev/null 2>&1 && echo AWGR_BACK; fi"
+        for add, chk in hook_rules(subnet))
+    return (native(["bash", "-c", script], check=False, timeout=30).stdout or "").count("AWGR_BACK")
+
+
+def host_down(native=None, hd: str | None = None) -> list[str]:
+    """Режим хоста: всё, что вход ставил на хост, — прочь (выключатель, пересечение подсетей, откат, удаление, переход в
+    режим контейнера): кабель (конец на хосте — второй уходит с ним, маршрут к подсети пользователей — тоже), пересылка и NAT
+    его подсети (hook_rules; подсеть — из файла панели: пользователи и подсеть остаются в папке), входящие к DNS на сервере
+    и посреднику с его интерфейса (Engine._input_rule). Сначала они, потом контейнер: остановка, которой Docker отказал, не
+    оставляет пользователям дороги. → что сделано, строками для установщика."""
+    if native is None:
+        native = system.HostTarget(config.AWG_IFACE or "awg0").native
+    try:
+        hd = hd or host_dir()
+        sc = read_conf(hd) if hd else None
+    except Exception:  # noqa: BLE001 — подсеть не прочиталась: пересылку с интерфейса убрать всё равно (она без подсети)
+        sc = None
+    net = str(sc.network.network) if sc is not None and sc.network else None
+    rules = [chk for _, chk in hook_rules(net or "192.0.2.0/24") if net or " FORWARD " in chk]
+    dev = config.SOCKS_IFACE
+    rules += [f"iptables -C INPUT -i {dev} -p {p} --dport {int(port)} -j ACCEPT"
+              for p, port in (("udp", 53), ("tcp", 53), ("tcp", config.SNI_PROXY_PORT))]
+    script = (f"ip link del {dev} >/dev/null 2>&1 && echo AWGR_CABLE\n"
+              "command -v iptables >/dev/null 2>&1 || exit 0\n" + "\n".join(
+                  f"while {{ {chk} ; }} >/dev/null 2>&1; do {{ {chk.replace(' -C ', ' -D ', 1)} ; }} >/dev/null 2>&1 "
+                  "|| break; echo AWGR_HOOK; done" for chk in rules))
+    try:
+        out = native(["sh", "-c", script], check=False, timeout=30).stdout or ""
+    except Exception as e:  # noqa: BLE001 — сказать; правила без кабеля никого не пропускают
+        log.warning("SOCKS5 input: its forwarding on the host: %s", e)
+        return [f"the SOCKS5 input's forwarding and NAT on the host could not be checked: {e}"]
+    done = []
+    if "AWGR_CABLE" in out:
+        done.append(f"the SOCKS5 input's cable to the host ({dev}) is removed")
+    if "AWGR_HOOK" in out:
+        done.append(f"the SOCKS5 input's forwarding and NAT on the host ({dev}) are removed")
+    return done

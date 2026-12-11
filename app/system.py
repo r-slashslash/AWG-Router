@@ -486,6 +486,9 @@ class HostTarget(Target):
         self.socks: Target | None = None
         self.socks_net: str | None = None
         self.socks_files: Target | None = None
+        # режим хоста (этап 2.4, часть 3в2): адреса «кабеля» входа SOCKS5 к хосту этого прохода (socksbox.cable_layout) —
+        # адрес хоста в нём слушают DNS на сервере и посредник, через него страж ведёт пользователей
+        self.socks_lay: dict | None = None
 
     @property
     def key(self) -> str:
@@ -1378,6 +1381,10 @@ def client_ifaces(t) -> list[str]:
     names = [] if host and awg_is_off(t) else [t.iface]
     if host and isinstance(getattr(t, "wg_net", None), str) and config.WG_IFACE not in names:
         names.append(config.WG_IFACE)
+    # вход SOCKS5 в режиме хоста (этап 2.4, часть 3в2): конец его «кабеля» на хосте — пока вход включён (подсеть известна с
+    # диска) — и до того, как кабель положен: правила с ним стоят раньше кабеля, как у службы WireGuard
+    if host and isinstance(getattr(t, "socks_net", None), str) and t.socks_net and config.SOCKS_IFACE not in names:
+        names.append(config.SOCKS_IFACE)
     return names or [t.iface]
 
 
@@ -1405,8 +1412,11 @@ def client_groups(t, strict: bool = False) -> list[tuple[str, str, str]]:
     if not isinstance(getattr(t, "iface", None), str):
         return []                       # цели нет (подделки тестов, демо до первого прохода)
     out = [] if awg_is_off(t) else [("awg", "iface", t.iface)]
-    if config.WG_IFACE in client_ifaces(t) and config.WG_IFACE != t.iface:
+    ifs = client_ifaces(t)
+    if config.WG_IFACE in ifs and config.WG_IFACE != t.iface:
         out.append(("wg", "iface", config.WG_IFACE))
+    if config.SOCKS_IFACE in ifs and config.SOCKS_IFACE != t.iface:
+        out.append(("socks", "iface", config.SOCKS_IFACE))     # вход SOCKS5 на хосте — его кабель (этап 2.4, часть 3в2)
     return out
 
 

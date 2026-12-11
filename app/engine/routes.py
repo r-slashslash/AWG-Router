@@ -444,8 +444,10 @@ class RoutesMixin:
         # каждого своё, между ними — никогда; выключенный WireGuard — его интерфейс закрыт
         names = system.client_ifaces(t) if iface is None else [iface]
         c2c = self.c2c(st)
-        if len(names) > 1:
-            c2c = {n: self.c2c(st, "wg" if n == config.WG_IFACE else "awg") for n in names}
+        if len(names) > 1 or (iface is None and config.SOCKS_IFACE in names):
+            # у каждого интерфейса — его протокола (вход SOCKS5 на хосте, часть 3в2: его пользователи друг друга не видят)
+            proto_of = {config.WG_IFACE: "wg", config.SOCKS_IFACE: "socks"}
+            c2c = {n: self.c2c(st, proto_of.get(n, "awg")) for n in names}
         return nftgen.generate(names, lst, [] if hold else self._up_list(st), gp, cps,
                                sniff_port,
                                frozenset() if hold else self.sticky_nums(),
@@ -482,8 +484,9 @@ class RoutesMixin:
                     pass
             return out
         out = [system._client_net(system.server_of(t))]
-        if getattr(t, "kind", None) == "host" and isinstance(getattr(t, "wg_net", None), str):
-            out.append(t.wg_net)
+        if getattr(t, "kind", None) == "host":
+            # и сервера WireGuard на хосте, и входа SOCKS5 (этап 2.4, часть 3в2): к пользователям прокси — только в его кабель
+            out += [n for n in (getattr(t, "wg_net", None), getattr(t, "socks_net", None)) if isinstance(n, str)]
         return [n for n in out if n]
 
     @staticmethod

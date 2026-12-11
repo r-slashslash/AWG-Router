@@ -35,6 +35,10 @@ systemctl disable --now awg-quick@awg0 2>/dev/null || true
 rm -f /etc/systemd/system/awg-quick@.service /etc/systemd/system/awg-router-wg.service && systemctl daemon-reload 2>/dev/null || true
 ip link del awg0 2>/dev/null || true
 ip link del awgw0 2>/dev/null || true
+# кабель входа SOCKS5 режима хоста (этап 2.4, часть 3в2: уходит с контейнером, но и без него) и пересылка с него
+ip link del awgs0 2>/dev/null || true
+while iptables -D FORWARD -i awgs0 -j ACCEPT 2>/dev/null; do :; done
+while iptables -D FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do :; done
 for l in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awgr[0-9]+' | cut -d@ -f1); do
   ip link del "$l" || true
 done

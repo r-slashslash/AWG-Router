@@ -48,7 +48,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, dnsaway, lists, nftgen, protos, system, users, wginput  # noqa: E402
+from app import awgconf, awgserver, config, dnsaway, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -698,6 +698,9 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 6в'. свой DNS у каждого протокола (этап 2.3, 2б)
     dns_by_proto_host(eng, passes, wpk, apk)
 
+    # ---------------------------------------------------------------- 6в''. вход SOCKS5 в режиме хоста (этап 2.4, часть 3в2)
+    socks_host(eng, st, passes)
+
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
     awg_switch_host(eng, passes, wip, aip)
 
@@ -717,7 +720,8 @@ def run(procs, exit_conf):
     wg_backup_host(eng, passes)
 
     # ---------------------------------------------------------------- 11. удаление с оставленным сервером (этап 2.4, 2д)
-    # последним: настоящий app.uninstall снимает службу WireGuard и правила панели
+    # последним: настоящий app.uninstall снимает службу WireGuard и правила панели — и включённый вход SOCKS5 (часть 3в2)
+    socks_on_again(eng, st, passes)
     uninstall_kept_host(eng, st, passes)
 
 
@@ -1679,6 +1683,10 @@ def uninstall_kept_host(eng, st, passes) -> None:
     with contextlib.redirect_stdout(out):
         rc = uninstall.main()
     print(out.getvalue())
+    # вход SOCKS5 (этап 2.4, часть 3в2): удаление убирает его первым — контейнер, кабель, пересылку и NAT его подсети
+    sk = socks_left()
+    check("2.4, 3в2: удаление в режиме хоста — контейнера входа SOCKS5, его кабеля, пересылки и NAT на хосте нет",
+          not any(sk.values()) and "SOCKS5 input" in out.getvalue(), sk)
     text = open(away).read() if os.path.exists(away) else ""
     check("2.4, 2д: удаление с оставленным сервером — правил панели нет, файл «DNS без панели» рядом с конфигом сервера",
           rc == 0 and table() == "" and f'iifname "awg0" ip daddr {aaddr}' in text and f"dnat ip to {S_DNS}:53" in text,
@@ -1774,6 +1782,390 @@ def no_kernel_wg(eng, passes, wpk):
     finally:
         os.unlink("/etc/modprobe.d/awgr-e2e-no-wireguard.conf")
         sh("modprobe", "wireguard", check=False)
+
+
+# ------------------------------------------------------------------- этап 2.4, часть 3в2: вход SOCKS5 в режиме хоста
+SK_NS, SK_HOST, SK_IP = "awgrhk", "192.0.5.1", "192.0.5.2"      # клиент SOCKS5 (Telegram, браузер) — своя сеть на хосте
+SOCKS_IMAGE = "awgr-socks-e2e"
+# клиент SOCKS5 (RFC 1928/1929): логин, CONNECT к адресу или имени, при четвёртом аргументе — запрос HTTP с этим Host;
+# что ответил «сайт» — или почему нет
+SOCKS_GET = r"""
+import socket, struct, sys
+host, port, login, pw, dst, dport = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6])
+hh = sys.argv[7] if len(sys.argv) > 7 else ""
+try:
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02")
+    if s.recv(2) != b"\x05\x02":
+        print("NOAUTH"); sys.exit()
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL"); sys.exit()
+    try:
+        req = b"\x05\x01\x00\x01" + socket.inet_aton(dst)
+    except OSError:
+        req = b"\x05\x01\x00\x03" + bytes([len(dst)]) + dst.encode()
+    s.sendall(req + struct.pack(">H", dport))
+    r = b""
+    while len(r) < 10:
+        part = s.recv(10 - len(r))
+        if not part:
+            break
+        r += part
+    if len(r) < 2 or r[1] != 0:
+        print("REFUSED", r[1:2].hex()); sys.exit()
+    if hh:
+        s.sendall(f"GET / HTTP/1.1\r\nHost: {hh}\r\nConnection: close\r\n\r\n".encode())
+    data = b""
+    while len(data) < 200:
+        b = s.recv(200)
+        if not b:
+            break
+        data += b
+    print(data.decode(errors="replace").strip() or "EMPTY")
+except OSError as e:
+    print("FAIL", e)
+"""
+SOCKS_UDP = r"""
+import socket, struct, sys
+host, port, login, pw, dst, dport = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6])
+try:
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("0.0.0.0", 0))
+    u.settimeout(6)
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02")
+    s.recv(2)
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL"); sys.exit()
+    s.sendall(b"\x05\x03\x00\x01" + socket.inet_aton("0.0.0.0") + struct.pack(">H", u.getsockname()[1]))
+    r = s.recv(10)
+    if len(r) < 10 or r[1] != 0:
+        print("REFUSED", r[1:2].hex()); sys.exit()
+    bnd = (socket.inet_ntoa(r[4:8]), struct.unpack(">H", r[8:10])[0])
+    if bnd[0] == "0.0.0.0":
+        bnd = (host, bnd[1])
+    for _ in range(3):
+        u.sendto(b"\x00\x00\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", dport) + b"ping", bnd)
+        try:
+            data, _ = u.recvfrom(2048)
+            print(data[10:].decode(errors="replace")); sys.exit()
+        except socket.timeout:
+            continue
+    print("NOREPLY")
+except OSError as e:
+    print("FAIL", e)
+"""
+SOCKS_LONG = r"""
+import socket, struct, sys, time
+host, port, login, pw, dst, dport, secs = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], \
+    int(sys.argv[6]), float(sys.argv[7])
+try:
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+    s.settimeout(8)
+    s.connect((host, port))
+    s.sendall(b"\x05\x01\x02")
+    s.recv(2)
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL", time.time()); sys.exit()
+    s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", dport))
+    r = s.recv(10)
+    if len(r) < 2 or r[1] != 0:
+        print("REFUSED", time.time()); sys.exit()
+    print("UP", time.time(), flush=True)
+    s.settimeout(0.5)
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        try:
+            if not s.recv(65536):
+                print("CLOSED", time.time()); sys.exit()
+            time.sleep(0.05)
+        except socket.timeout:
+            continue
+    print("OPEN", time.time())
+except OSError as e:
+    print("CLOSED", time.time(), e)
+"""
+
+
+def socks_image() -> None:
+    """Образ входа SOCKS5 для стенда (как container_e2e.socks_image): основа образа панели (та же строка FROM), nft, ip и код
+    панели — то, что нужно socksstart и программе входа (образ панели целиком net-tests не собирают)."""
+    with open(os.path.join(ROOT, "Dockerfile")) as f:
+        base = next(x for x in f if x.startswith("FROM python:"))
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "Dockerfile"), "w") as f:
+        f.write(base + "RUN apk add --no-cache iproute2 nftables\nWORKDIR /opt/awg-router\nCOPY app ./app\n"
+                "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\n")
+    print(sh("docker", "build", "-q", "-t", SOCKS_IMAGE, "-f", os.path.join(d, "Dockerfile"), ROOT, timeout=600)
+          .stdout.strip())
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def sget(port, login, pw, dst, dport=8080, hh="") -> str:
+    return nx(SK_NS, sys.executable, "-c", SOCKS_GET, SK_HOST, str(port), login, pw, dst, str(dport),
+              *([hh] if hh else []), check=False, timeout=40).stdout.strip()
+
+
+def swait(port, login, pw, dst, want, dport=8080, hh="", secs=40) -> str:
+    end, got = time.time() + secs, ""
+    while time.time() < end:
+        got = sget(port, login, pw, dst, dport, hh)
+        if want(got):
+            return got
+        time.sleep(1)
+    return got
+
+
+def slong(port, login, pw, dst, dport, secs) -> subprocess.Popen:
+    return subprocess.Popen(["ip", "netns", "exec", SK_NS, sys.executable, "-c", SOCKS_LONG, SK_HOST, str(port), login,
+                             pw, dst, str(dport), str(secs)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def slong_end(p) -> tuple[str, float]:
+    out = p.communicate(timeout=90)[0]
+    for line in reversed(out.splitlines()):
+        w = line.split()
+        if w and w[0] in ("CLOSED", "OPEN", "AUTHFAIL", "REFUSED"):
+            try:
+                return w[0], float(w[1])
+            except (IndexError, ValueError):
+                return w[0], 0.0
+    return out.strip()[:120], 0.0
+
+
+def socks_info() -> dict:
+    return system.docker_get(f"/containers/{config.SOCKS_NAME}/json") or {}
+
+
+def in_socks(*cmd, check=False):
+    pid = (socks_info().get("State") or {}).get("Pid")
+    if not pid:
+        return None
+    return sh("nsenter", "-t", str(pid), "-n", "--", *cmd, check=check)
+
+
+def socks_left() -> dict:
+    """Что осталось от входа SOCKS5 на хосте: контейнер, кабель, пересылка с него, NAT его подсети."""
+    sc = socksbox.read_conf(config.SOCKS_HOST_DIR) if config.SOCKS_HOST_DIR else None
+    net = str(sc.network.network) if sc and sc.network else "-"
+    return {"container": bool(socks_info()), "cable": os.path.isdir(f"/sys/class/net/{config.SOCKS_IFACE}"),
+            "forward": f"-i {config.SOCKS_IFACE} -j ACCEPT" in forward_rules(), "nat": f"-s {net} " in nat_rules()}
+
+
+def sk_counts() -> list[int]:
+    """Счётчики стенда: на хосте — имена с адреса пользователя c, что-то с кабеля не с адреса пользователя, TCP 8080 от c; в
+    сети сайта — пакеты от пользователя a («Блокировать»)."""
+    def read(cmd):
+        p = sh(*cmd, check=False)
+        return [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
+    h = read(["nft", "-j", "list", "table", "inet", "e2e_sk"]) + [0, 0, 0]
+    site = read(["ip", "netns", "exec", SITE_NS, "nft", "-j", "list", "table", "inet", "e2e_sk"]) + [0]
+    return h[:3] + site[:1]
+
+
+def socks_wait(passes, port, secs=60) -> bool:
+    end = time.time() + secs
+    while time.time() < end:
+        passes(1, gap=0.5)
+        if listening(port, "tcp") and listening(port, "udp"):
+            return True
+    return False
+
+
+def socks_host(eng, st, passes) -> None:
+    """Вход SOCKS5 в режиме хоста (этап 2.4, часть 3в2): хост — маршрутизатор. Тот же контейнер из образа панели без сети
+    Docker, кабель — пара veth от панели (awgs0 на хосте), страж только в кабель к адресу хоста, порт — после правил с awgs0;
+    пользователи через API — каждый отдельный клиент правил хоста: «Блокировать» и выход по правилам и личные, DNS на сервере
+    (адрес хоста в кабеле) с адреса пользователя, правило по доменам через посредник, UDP, обрыв под долгим соединением;
+    Docker ставит пересылке DROP — пересылка и NAT его подсети от панели (и после сброса — снова); дорога входа мимо адреса
+    хоста — страж не пускает; скорость — своё дерево на awgs0 и ifb; выключили — кабель, пересылка, NAT и порт прочь."""
+    from app import checks
+    S = config.SOCKS_IFACE
+    config.SOCKS_HOST_DIR, config.SOCKS_IMAGE = tempfile.mkdtemp(prefix="awgr-socks-"), SOCKS_IMAGE
+    socks_image()
+    hd = config.SOCKS_HOST_DIR
+    # пересылка — DROP, как ставит Docker на чистой машине: после nft flush ruleset и перезапуска Docker (ip_forward уже 1)
+    # её нет — без этого проверка «без пересылки с кабеля пользователь никуда» ничего не проверяет; в конце — как было
+    pol = "DROP" if "-P FORWARD DROP" in forward_rules() else "ACCEPT"
+    sh("iptables", "-P", "FORWARD", "DROP", check=False)
+    passes(1)
+    check("2.4, 3в2: SOCKS5 по умолчанию выключен — ни контейнера, ни кабеля, правила без awgs0",
+          not socks_info() and not os.path.isdir(f"/sys/class/net/{S}") and S not in table(), socks_left())
+    ns_link(SK_NS, "awgrhk0", "awgrhk1", SK_HOST, SK_IP)
+    st.mutate(lambda s: s["settings"].update({"socks": {"on": True}, "panel_dns": True, "client_dns": [S_DNS],
+                                              "panel_dns_enc": "plain"}))
+    passes(2)
+    sc = socksbox.read_conf(hd)
+    net, port = (str(sc.network.network), sc.port) if sc else ("?", 0)
+    for proto in ("tcp", "udp"):
+        sh("ufw", "allow", f"{port}/{proto}", check=False)     # первый слой «Принимать подключения» — часть 4
+    up = socks_wait(passes, port)
+    t = eng.target
+    lay = getattr(t, "socks_lay", None) or {}
+    i = socks_info()
+    hc = i.get("HostConfig") or {}
+    check("2.4, 3в2: включили — контейнер входа без сети Docker и опубликованных портов, с меткой режима хоста",
+          (i.get("State") or {}).get("Running") and hc.get("NetworkMode") == "none" and not hc.get("PortBindings")
+          and (i.get("Config", {}).get("Labels") or {}).get(socksbox.MODE_LABEL) == "host", (i.get("State"), hc.get(
+              "NetworkMode"), eng.target_error))
+    haddr = sh("ip", "-j", "-4", "addr", "show", "dev", S, check=False).stdout
+    route = sh("ip", "-4", "route", "show", net, check=False).stdout
+    inner = in_socks("ip", "-j", "-4", "addr")
+    check("2.4, 3в2: кабель — awgs0 с адресом хоста, во входе awlink0 с адресом входа, маршрут к пользователям через него",
+          lay.get("router") and f'"{lay["router"]}"' in haddr and inner is not None and f'"{lay["socks"]}"' in inner.stdout
+          and f"via {lay['socks']} dev {S}" in route, (lay, haddr[-200:], route))
+    g = in_socks("nft", "list", "table", "inet", "awgr_sguard")
+    check("2.4, 3в2: страж входа — от пользователей только в кабель к адресу хоста",
+          g is not None and f"rt ip nexthop {lay.get('router')}" in g.stdout and f"ip saddr {net}" in g.stdout,
+          g.stdout[-300:] if g else "no pid")
+    tab = table()
+    check("2.4, 3в2: правила хоста — awgs0 среди интерфейсов клиентов; применены раньше порта",
+          f'"{S}"' in tab and S in getattr(eng, "_applied_ifaces", ()), tab[-300:])
+    fw, nat = forward_rules(), nat_rules()
+    check("2.4, 3в2: пересылка с кабеля и NAT подсети пользователей — от панели (Docker ставит пересылке DROP)",
+          f"-i {S} -j ACCEPT" in fw and f"-s {net} " in nat and "MASQUERADE" in nat, (fw[-300:], nat[-300:]))
+    check("2.4, 3в2: порт открыт панелью и передан программе — TCP и UDP", up, (port, eng.events[-5:]))
+
+    # ---- пользователи через API
+    def creds(pk):
+        c = eng.srv.client_config(pk)
+        return c["login"], c["password"]
+    a, b, c, d, e = (eng.srv.add_client(n, "socks") for n in ("sk-a", "sk-b", "sk-c", "sk-d", "sk-e"))
+    (la, pa), (lb, pb), (lc, pc), (ld, pd), (le, pe) = (creds(x) for x in (a, b, c, d, e))
+    rows = socksbox.read_conf(hd)
+    ips = {x: rows.peer(x).ip for x in (a, b, c, d, e)}
+    note(f"пользователи SOCKS5: {ips}, кабель {lay.get('subnet')}, порт {port}")
+    sh("nft", "-f", "-", input=(
+        "table inet e2e_sk {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+        f'  iifname "{S}" ip saddr {ips[c]} udp dport 53 counter\n'
+        f'  iifname "{S}" ip saddr != {net} counter\n'
+        f'  iifname "{S}" ip saddr {ips[c]} tcp dport 8080 counter\n }}\n}}\n'))
+    nx(SITE_NS, "nft", "-f", "-", input=(
+        "table inet e2e_sk {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+        f"  ip saddr {ips[a]} counter\n }}\n}}\n"))
+
+    def setup(s):
+        s["clients"][a] = {**checks.client_policy(s, {"outbound": "block"}), "name": "sk-a"}
+        s["clients"][b] = {**checks.client_policy(s, {"outbound": "up:ue2e"}), "name": "sk-b"}
+    st.mutate(setup)
+    passes(2)
+    m = Mark()
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]))
+    check("2.4, 3в2: пользователь SOCKS5 «Напрямую» — сайт видит его адрес (с кабеля через правила и пересылку хоста)",
+          ok_from(ips[c])(got), got)
+    got = swait(port, lc, pc, S_EXIT, ok_from(EXIT_OUT))
+    check("2.4, 3в2: правило «через выход» — сайт видит адрес выхода", ok_from(EXIT_OUT)(got), got)
+    got = sget(port, lc, pc, S_BLOCK)
+    check("2.4, 3в2: правило «Блокировать» — отказ", not got.startswith("SITE"), got)
+    k0 = sk_counts()
+    got = swait(port, lc, pc, "dom.test", ok_from(EXIT_OUT), dport=80, hh="dom.test")
+    k1 = sk_counts()
+    check("2.4, 3в2: по имени — DNS на сервере (адрес хоста в кабеле) с адреса пользователя, правило по доменам через "
+          "посредник в выход", ok_from(EXIT_OUT)(got) and k1[0] > k0[0], (got, k0, k1))
+    s0 = sk_counts()
+    got = sget(port, la, pa, S_DIRECT)
+    s1 = sk_counts()
+    check("2.4, 3в2: личное «Блокировать» пользователя — отказ, до сайта ни пакета",
+          not got.startswith("SITE") and s1[3] == s0[3], (got, s0, s1))
+    got = swait(port, lb, pb, S_DIRECT, ok_from(EXIT_OUT))
+    check("2.4, 3в2: личный выход пользователя — сайт видит выход", ok_from(EXIT_OUT)(got), got)
+    got = nx(SK_NS, sys.executable, "-c", SOCKS_UDP, SK_HOST, str(port), lc, pc, S_DIRECT, "7", check=False,
+             timeout=40).stdout.strip()
+    check("2.4, 3в2: UDP ASSOCIATE (звонки) — эхо отвечает адресу пользователя", got.startswith("ECHO")
+          and f"from {ips[c]}" in got, got)
+    lk, k = m.leaks(), sk_counts()
+    check("2.4, 3в2: мимо выхода и в «Блокировать» — 0 пакетов; с кабеля — ничего не с адреса пользователя",
+          lk == (0, 0) and k[1] == 0, (lk, k))
+
+    # ---- обрыв под долгим соединением: выключенный и удалённый — сразу, остальные — нет
+    pd_, pe_, pc_ = (slong(port, lg, pw, S_DIRECT, 9000, 14) for lg, pw in ((ld, pd), (le, pe), (lc, pc)))
+    time.sleep(4)
+    t_off = time.time()
+    eng.srv.update_client(d, enabled=False)
+    time.sleep(3)
+    t_del = time.time()
+    eng.srv.delete_client(e)
+    ed, ee, ec = slong_end(pd_), slong_end(pe_), slong_end(pc_)
+    check("2.4, 3в2: выключенный пользователь — его открытое соединение оборвано сразу",
+          ed[0] == "CLOSED" and 0 <= ed[1] - t_off < 3, (ed, t_off))
+    check("2.4, 3в2: удалённый пользователь — его открытое соединение оборвано сразу",
+          ee[0] == "CLOSED" and 0 <= ee[1] - t_del < 3, (ee, t_del))
+    check("2.4, 3в2: остальные пользователи обрывов не заметили", ec[0] == "OPEN", ec)
+
+    # ---- дорога входа мимо адреса хоста: страж не пускает; следующий проход чинит. Второй адрес хоста в кабеле — чтобы
+    # дорога была: без стража пакет через него дошёл бы до хоста (тест видит дорогу)
+    pid = (socks_info().get("State") or {}).get("Pid")
+    other = lay.get("awg") or "10.255.255.243"
+    sh("ip", "addr", "add", f"{other}/{lay.get('prefix', 28)}", "dev", S, check=False)
+    sh("nsenter", "-t", str(pid), "-n", "--", "ip", "rule", "del", "pref", "7000", check=False)
+    sh("nsenter", "-t", str(pid), "-n", "--", "ip", "route", "replace", "default", "via", other, "dev", "awlink0",
+       "onlink", check=False)
+    k0 = sk_counts()
+    got = sget(port, lc, pc, S_DIRECT)
+    k1 = sk_counts()
+    sh("ip", "addr", "del", f"{other}/{lay.get('prefix', 28)}", "dev", S, check=False)
+    check("2.4, 3в2: правило стража стёрто, дорога мимо адреса хоста — страж не выпускает ни пакета",
+          not got.startswith("SITE") and k1[2] == k0[2], (got, k0, k1))
+    passes(2)
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]), secs=30)
+    check("2.4, 3в2: следующий проход вернул правило стража — пользователь ходит снова", ok_from(ips[c])(got), got)
+
+    # ---- сброс пересылки (iptables) — тест видит дорогу, взгляд раз в минуту возвращает
+    sh("iptables", "-D", "FORWARD", "-i", S, "-j", "ACCEPT", check=False)
+    got = sget(port, lc, pc, S_DIRECT)
+    check("2.4, 3в2: без пересылки с кабеля (Docker: DROP) пользователь никуда (тест видит дорогу)",
+          not got.startswith("SITE") and "-P FORWARD DROP" in forward_rules(), (got, forward_rules()[-400:]))
+    eng._nat_watch_at = 0.0
+    passes(1)
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]), secs=30)
+    check("2.4, 3в2: взгляд на пересылку вернул её — пользователь ходит, событие сказано",
+          ok_from(ips[c])(got) and any(getattr(x.get("msg"), "key", "") == "ev.host_nat_back" for x in eng.events[-10:]),
+          (got, eng.events[-5:]))
+
+    # ---- скорость: своё дерево на awgs0 и ifb отдачи
+    st.mutate(lambda s: s["settings"]["socks"].update({"shaping": {"down": 7, "up": 5}}))
+    passes(2)
+    q = sh("tc", "qdisc", "show", "dev", S, check=False).stdout
+    ifb = sh("ip", "link", "show", "awgqs0", check=False).returncode == 0
+    check("2.4, 3в2: общий лимит SOCKS5 — своё дерево tc на awgs0, входящее awgs0 — в ifb отдачи awgqs0",
+          "htb 7a77:" in q and "ingress" in q and ifb, (q, ifb))
+    st.mutate(lambda s: s["settings"]["socks"].pop("shaping", None))
+
+    # ---- выключили: кабель, пересылка и NAT прочь, контейнер остановлен, порт закрыт, долгое соединение оборвано
+    pl = slong(port, lc, pc, S_DIRECT, 9000, 20)
+    time.sleep(4)
+    t_off = time.time()
+    st.mutate(lambda s: s["settings"]["socks"].update({"on": False}))
+    passes(2)
+    el = slong_end(pl)
+    left = socks_left()
+    i = socks_info()
+    check("2.4, 3в2: выключили — контейнер остановлен (без автозапуска), кабеля, пересылки и NAT нет, правила без awgs0",
+          not (i.get("State") or {}).get("Running") and ((i.get("HostConfig") or {}).get("RestartPolicy") or {}).get(
+              "Name") == "no" and not left["cable"] and not left["forward"] and not left["nat"] and f'"{S}"' not in table(),
+          (left, i.get("State")))
+    check("2.4, 3в2: выключили — порт закрыт (TCP и UDP), долгое соединение оборвано",
+          not listening(port, "tcp") and not listening(port, "udp") and el[0] == "CLOSED" and el[1] - t_off < 8,
+          (el, t_off))
+    sh("nft", "delete", "table", "inet", "e2e_sk", check=False)
+    sh("iptables", "-P", "FORWARD", pol, check=False)
+
+
+def socks_on_again(eng, st, passes) -> None:
+    """Перед удалением: вход SOCKS5 снова включён и работает — удаление должно убрать его целиком (часть 3в2)."""
+    if not config.SOCKS_HOST_DIR:
+        return
+    st.mutate(lambda s: s["settings"].setdefault("socks", {}).update({"on": True}))
+    sc = socksbox.read_conf(config.SOCKS_HOST_DIR)
+    up = socks_wait(passes, sc.port if sc else 0)
+    left = socks_left()
+    check("2.4, 3в2: SOCKS5 снова включён — тот же порт и подсеть, кабель и пересылка на месте",
+          up and left["cable"] and left["forward"] and left["nat"], left)
 
 
 if __name__ == "__main__":

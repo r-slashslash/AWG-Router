@@ -479,9 +479,19 @@ class PortTest(unittest.TestCase):
 
 
 def tr_free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """Порт, свободный и для TCP, и для UDP на всех адресах: hand_port открывает оба на «::». Свободный только для TCP на
+    127.0.0.1 бывал занят по UDP чем-то на машине (net-tests 48708601986, задание lint: «Address already in use»)."""
+    for _ in range(50):
+        with socket.socket() as s:
+            s.bind(("0.0.0.0", 0))
+            port = s.getsockname()[1]
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.bind(("0.0.0.0", port))
+            return port
+        except OSError:
+            continue
+    raise RuntimeError("no port free for TCP and UDP")
 
 
 # ======================================================================================== проход движка
@@ -587,13 +597,18 @@ class PassTest(unittest.TestCase):
         self.assertIsNone(self.t.socks_net)
         self.assertEqual([c.args[1].key for c in self.e.event.call_args_list], ["ev.socks_input_failed"])
 
-    def test_host_mode_later(self):
-        """Режим хоста — часть 3в2: вход там не создаётся; контейнер, оставшийся от режима контейнера, останавливается (часть
-        3в — tests/test_v127_socks3.py)."""
-        with mock.patch.object(socksbox, "ensure") as en, mock.patch.object(socksbox, "stop") as sp:
+    def test_host_mode(self):
+        """Режим хоста (часть 3в2; подробно — tests/test_v127_socks4.py): вход создаётся тот же, но со связью-«кабелем» к
+        хосту — без сети Docker и без пары к мосту маршрутизатора."""
+        cab = socksbox.cable_layout("10.255.255.240/28")
+        with mock.patch.object(socksbox, "ensure", return_value=(None, NET, [])) as en, \
+                mock.patch.object(socksbox, "pick_cable", return_value=cab), \
+                mock.patch.object(socksbox, "stop") as sp, \
+                mock.patch("app.wginput.target_subnet", return_value="10.8.2.0/24"):
             self.e._sync_socks_input(system.HostTarget("awg0"), st(socks={"on": True}))
-        en.assert_not_called()
-        sp.assert_called_once_with()
+        self.assertIs(en.call_args.args[0], cab)
+        self.assertIsNone(en.call_args.kwargs["router_pid"])
+        sp.assert_not_called()
 
 
 class GuardPassTest(unittest.TestCase):

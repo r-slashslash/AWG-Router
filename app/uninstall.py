@@ -77,7 +77,8 @@ def main() -> int:
     # логины. Пользователи остаются в его папке (или уходят с папкой панели — вопрос установщика); не убрался — его уберёт
     # установщик (router_down)
     try:
-        for line in socksbox.remove():
+        # и его кабель к хосту, пересылка и NAT его подсети (режим хоста, часть 3в2) — и когда контейнера уже нет
+        for line in socksbox.remove(host=True):
             print(sentence(line))
     except Exception as e:  # noqa: BLE001 — удаление идёт дальше
         print(f"Could not remove the SOCKS5 input: {uitext.text('en', msg_of(e))}")

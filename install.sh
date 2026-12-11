@@ -865,10 +865,20 @@ our_container() { # $1 container: was it made by this script (its config folder 
 # The SOCKS5 input (stage 2.4): its container goes, running or stopped — with its program goes the open port, which no
 # panel would look after (its program takes logins, and without the router they lead nowhere). Its users, port and subnet
 # stay in $SOCKS_DATA (a new install or going forward again makes the same input); its guard file goes — the panel writes it
-# again before the container, and an older version must not find one. The shell alone: no panel image needed.
+# again before the container, and an older version must not find one. The shell alone: no panel image needed. In host mode
+# (stage 2.4, part 3c2) the input has a cable to the host, a veth pair whose host end is awgs0, and its forwarding on the
+# host (FORWARD in and out of awgs0; its subnet's MASQUERADE is left — nothing comes from that subnet without the cable): the
+# cable goes with the container, the forwarding here.
 socks_down() {
   docker rm -f awg-router-socks >/dev/null 2>&1
   rm -f "${SOCKS_DATA:-$DIR/awg-server/socks}/run/guard.nft" 2>/dev/null
+  ip link del awgs0 >/dev/null 2>&1
+  if command -v iptables >/dev/null 2>&1; then
+    while iptables -C FORWARD -i awgs0 -j ACCEPT 2>/dev/null; do iptables -D FORWARD -i awgs0 -j ACCEPT || break; done
+    while iptables -C FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do
+      iptables -D FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT || break
+    done
+  fi
   return 0
 }
 wg_host_down() {
@@ -2438,6 +2448,10 @@ if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ]; then
     step "Taking the panel's rules of host mode off the host"
   fi
   docker compose stop awg-router >/dev/null 2>&1        # the running panel of host mode would start it again
+  # the SOCKS5 input of host mode (stage 2.4, part 3c2) first, by the shell: its open port leads nowhere without the panel of
+  # host mode, and its container with the cable's end in it would not do for container mode (the panel makes it again from
+  # the same folder: the same users and port). app.leave --host takes the rest of it (its subnet's NAT) and checks again
+  socks_down
   echo "--- $(date -u '+%F %T') app.leave --host" >>"$DIR/data/router.log"
   if own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave --host >"$DIR/data/leave.out" 2>&1; then
     sed 's/^/  /' "$DIR/data/leave.out"; ok "Done"
