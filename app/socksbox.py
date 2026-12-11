@@ -861,6 +861,35 @@ def remove(host: bool | None = None, native=None) -> list[str]:
     return done
 
 
+def backup_files(hd: str) -> dict | None:
+    """Вход SOCKS5 для резервной копии (С32; этап 2.4, часть 4в): файл панели (подсеть, порт, пользователи с логинами и
+    паролями — их показывает панель, а прежний выпуск раздел server_socks не читает) и имена — с диска хоста при любом
+    состоянии контейнера (у выключенного и остановленного тоже). Файла нет (вход ещё не включали) — None."""
+    files = {}
+    for n in (CONF_NAME, TABLE_NAME):
+        try:
+            with open(_panel(hd, n), encoding="utf-8") as f:
+                files[n] = f.read()
+        except OSError:
+            continue
+    return {"conf": CONF_NAME, "files": files} if CONF_NAME in files else None
+
+
+def put_files(hd: str, conf: str, table: str | None, new_subnet: bool) -> None:
+    """Файлы входа из резервной копии (проверены — api/backup.clean_socks_files) — в его папку: файл панели (0600) и имена
+    (0644). Другая подсеть — файл стража прежней прочь (как set_server): вход делается заново, и до запуска проход пишет
+    стража новой. Файл настроек программы проход сверяет по факту (_socks_program) — его здесь не трогать."""
+    os.makedirs(_panel(hd), mode=0o700, exist_ok=True)
+    _write(_panel(hd, CONF_NAME), conf, 0o600)
+    if table is not None:
+        _write(_panel(hd, TABLE_NAME), table, 0o644)
+    if new_subnet:
+        try:
+            os.unlink(guard_path(hd))
+        except FileNotFoundError:
+            pass
+
+
 def files(hd: str | None = None) -> system.Target | None:
     """Файлы входа в его папке (system.SocksFiles): откуда движок берёт его пользователей при любом состоянии контейнера (как
     WgFiles, Ц1-02). Папка не известна — None."""

@@ -1094,7 +1094,8 @@ class ServerManager:
                 except Exception:  # noqa: BLE001
                     awg_port = None
                 # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г): к нему вернёт неудачное включение
-                bad = wginput.port_problem(body["port"], sc.port, others=[awg_port, *system.awg_held_ports()])
+                bad = wginput.port_problem(body["port"], sc.port,
+                                           others=[awg_port, self._socks_port(), *system.awg_held_ports()])
                 if bad:
                     raise UserError(bad)
                 port = int(body["port"]) if int(body["port"]) != sc.port else None
@@ -1344,6 +1345,18 @@ class ServerManager:
         # убранный исходящий адрес: где он стоял — основной; новый основной — «просто Напрямую» (переезд)
         srcaddr.normalize(st)
 
+    def _socks_port(self) -> int | None:
+        """Порт входа SOCKS5 (из его файла — и у выключенного: включат, и он откроет порт снова) — его не берёт порт AmneziaWG и
+        WireGuard (одна проверка порта на все протоколы; этап 2.4, часть 4в). Нет входа или демо — None."""
+        from . import socksbox
+        if getattr(self.e.target, "kind", None) not in ("router", "host"):
+            return None
+        try:
+            sc = socksbox.read_conf()
+        except Exception:  # noqa: BLE001
+            return None
+        return sc.port if sc is not None and sc.port else None
+
     def _other_nets(self, proto: str) -> list:
         """Подсети клиентов серверов других протоколов (с диска, и у выключенного): адрес машины внутри любой из них —
         ошибка у поля, как внутри своей (А5)."""
@@ -1448,7 +1461,7 @@ class ServerManager:
                 # та же (часть 1г): включение с ним — тот же запуск
                 from . import wginput
                 wsc = wginput.read_conf() if getattr(self.e.target, "kind", None) in ("router", "host") else None
-                bad = wginput.port_problem(port, sc.port, others=[wsc.port if wsc else None])
+                bad = wginput.port_problem(port, sc.port, others=[wsc.port if wsc else None, self._socks_port()])
                 if bad:
                     raise UserError(bad)
                 if not off:

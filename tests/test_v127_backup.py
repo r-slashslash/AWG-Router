@@ -489,7 +489,7 @@ class PrevReleaseTest(Base):
     """Копия 1.27.0 в коде прошлого выпуска (С16: откат ниже 1.27.0 с копией этой версии): настоящий код выпуска (папка
     AWGR_PREV_SRC — `git archive v<прошлый>`; в net-tests его даёт задание lint, там пропуск — ошибка: AWGR_TEST_PREV=1).
     Прошлый выпуск берёт свою часть — настройки и сервер AmneziaWG как были, — а незнакомое (настройки и сервер WireGuard,
-    выключатель AmneziaWG) отбрасывает; папку WireGuard не трогает."""
+    выключатель AmneziaWG, настройки и вход SOCKS5 — этап 2.4, часть 4в) отбрасывает; папки WireGuard и SOCKS5 не трогает."""
 
     DRIVER = r"""
 import json, sys
@@ -501,7 +501,7 @@ with mock.patch.object(lists, "_fetch", side_effect=OSError("offline")):
     panel.engine.reconcile()
 with open(sys.argv[2]) as f:
     b = json.load(f)
-body = {"backup": b, "server": True, "server_wg": True}
+body = {"backup": b, "server": True, "server_wg": True, "server_socks": True}
 with mock.patch.object(panel.engine, "refresh_lists"):
     res = backup.restore_backup(type("R", (), {"json": lambda s, *a: body})())
 t = panel.engine.target
@@ -520,11 +520,21 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.restore(old_backup(), server=True, server_wg=False)
         panel.store.mutate(lambda st: st["settings"].update(awg_on=False, wg={
             "on": False, "client_dns": ["77.88.8.8"], "client_mtu": 1380, "client_keepalive": "30", "panel_dns": True,
-            "panel_dns_enc": "dot", "shaping": {"down": 30, "up": 10}, "client_to_client": True}))
+            "panel_dns_enc": "dot", "shaping": {"down": 30, "up": 10}, "client_to_client": True},
+            # вход SOCKS5 (этап 2.4, часть 4в): включён, только «Из локальной сети», свои поля
+            socks={"on": True, "accept": {"internet": False, "local": True}, "docker_visible": True,
+                   "shaping": {"down": 40, "up": 20}}))
         self.t.kind = self.kind0
         b = backup.make_backup()
         self.assertEqual(b["panel_version"], __import__("app.version", fromlist=["VERSION"]).VERSION)
         b["server_wg"] = {"conf": "awgw0.conf", "files": {"awgw0.conf": wg_conf(), "clientsTable": wg_table()}}
+        b["server_socks"] = {"conf": "socks.conf", "files": {
+            "socks.conf": f"[Interface]\nAddress = 10.8.5.1/24\nListenPort = 4777\n\n[Peer]\nPublicKey = {key()}\n"
+                          "AllowedIPs = 10.8.5.2/32\nLogin = anna\nPassword = Pa55word-anna\n", "clientsTable": "[]"}}
+        sd = os.path.join(self.d, "awg-server", "socks")
+        os.makedirs(sd)
+        with open(os.path.join(sd, "socks.conf"), "w") as f:
+            f.write("[Interface]\nAddress = 10.8.6.1/24\nListenPort = 4888\n")
         awg = awgserver.parse(b["server"]["files"]["awg0.conf"])
         b["server"]["files"]["awg0.conf"] = b["server"]["files"]["awg0.conf"].replace(
             f"ListenPort = {awg.port}", f"ListenPort = {awg.port + 1}")      # ожидающая правка выключенного
@@ -535,7 +545,7 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         with open(os.path.join(work, "backup.json"), "w") as f:
             json.dump(b, f)
         env = {**os.environ, "DATA_DIR": os.path.join(work, "data"), "DRY_RUN": "1", "PANEL_PASSWORD": "prev-test",
-               "AWGR_WG_HOST_DIR": self.hd, "PYTHONDONTWRITEBYTECODE": "1"}
+               "AWGR_WG_HOST_DIR": self.hd, "AWGR_SOCKS_HOST_DIR": sd, "PYTHONDONTWRITEBYTECODE": "1"}
         p = subprocess.run([sys.executable, "-I", "-c", self.DRIVER, os.path.abspath(src),
                             os.path.join(work, "backup.json")], env=env, capture_output=True, text=True, timeout=300,
                            cwd=work)
@@ -546,6 +556,7 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         st = out["state"]
         # незнакомое отброшено; AmneziaWG — работает (выключателя прошлый выпуск не знает)
         self.assertNotIn("wg", st["settings"])
+        self.assertNotIn("socks", st["settings"])          # и настройки входа SOCKS5 (этап 2.4, часть 4в)
         self.assertNotIn("awg_on", st["settings"])
         # своё — как в копии
         new = b["state"]
@@ -566,8 +577,10 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         got = awgserver.parse(out["conf"])
         self.assertEqual(got.get("PrivateKey"), awg.get("PrivateKey"))
         self.assertEqual([x.public_key for x in got.peers], [x.public_key for x in awg.peers])
-        # сервер WireGuard прошлый выпуск не знает — его папка как была
+        # сервер WireGuard прошлый выпуск не знает — его папка как была; вход SOCKS5 — тоже (раздел server_socks не читается)
         self.assertEqual(rd(os.path.join(self.hd, "awgw0.conf")), wg0)
+        self.assertEqual(rd(os.path.join(sd, "socks.conf")), "[Interface]\nAddress = 10.8.6.1/24\nListenPort = 4888\n")
+        self.assertEqual(sorted(os.listdir(sd)), ["socks.conf"])
 
 
 if __name__ == "__main__":

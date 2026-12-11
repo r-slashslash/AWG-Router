@@ -1200,6 +1200,7 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         got = wait_socks(port, login, pw)
         results.append(("2.4: страж встал — порт передан, работает", got.startswith("SITE"), got))
         port = socks_fields(results, eng, passes, in_ns, port, login, pw)
+        port = socks_backup(results, eng, passes, in_ns, port, login, pw)
         net = socksbox.subnet(hd) or net
         # выключатель: контейнер остановлен и без автозапуска, порт закрыт
         eng.store.mutate(lambda s: s["settings"]["socks"].__setitem__("on", False))
@@ -1340,6 +1341,118 @@ def socks_fields(results, eng, passes, in_ns, port, login, pw) -> int:
         stream.kill()
         sh("ip", "link", "del", "awgro0", check=False)
         sh("ip", "netns", "del", OUT_NS, check=False)
+    return port
+
+
+def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
+    """Этап 2.4, часть 4в (С32) — на настоящем Docker: копия с пользователями SOCKS5 и одной «Из локальной сети». После копии —
+    другие пользователи, порт, подсеть и одна «Из интернета»; восстановление с галочкой SOCKS5 (настоящий restore_backup): вход
+    сделан заново (подсеть другая) на порту и подсети из копии, страж — подсети из копии, у маршрутизатора — она, а не та, что
+    была после; «Принимать подключения» из копии — файрвол порта сразу, ещё до прохода (одна «локальная» на порту из копии);
+    пользователь из копии со своим прежним логином и паролем ходит, мимо — 0; добавленный после — нет. Своя копия на этом же сервере (та же подсеть) — вход не делается заново: другие
+    пользователи уходят (их долгое соединение — обрыв), пользователь из копии входит. Клиенты AmneziaWG — ничего не заметили.
+    → порт после (из копии)."""
+    from unittest import mock
+    from app import config, routernet
+    from app.api import backup
+    R = lambda body: type("R", (), {"json": lambda self, *a: body})()  # noqa: E731
+    hd = config.SOCKS_HOST_DIR
+    name = config.SOCKS_NAME
+    info = lambda: system.docker_get(f"/containers/{name}/json") or {}  # noqa: E731
+    sc0 = socksbox.read_conf(hd)
+    net0 = str(sc0.network.network)
+    pid = next(p.public_key for p in sc0.peers if socksbox.login_of(p)[0] == login)
+    patches = lambda: (mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store),  # noqa: E731
+                       mock.patch.object(eng, "refresh_lists"))
+    eng.srv.update_socks({"accept": {"internet": False, "local": True}})       # в копии — одна «Из локальной сети»
+    p1, p2, p3 = patches()
+    with p1, p2, p3:
+        b = backup.make_backup()
+    ss = b.get("server_socks") or {}
+    conf = (ss.get("files") or {}).get("socks.conf", "")
+    results.append(("2.4, 4в: копия несёт вход SOCKS5 (файл панели: номер, логин и пароль пользователя; имена)",
+                    pid in conf and f"Login = {login}" in conf and f"Password = {pw}" in conf
+                    and "clientsTable" in (ss.get("files") or {}), sorted(ss)))
+    # после копии: другие пользователи, порт и подсеть, только «Из интернета» (свои — клиент стенда 172.31.x — молчат)
+    for c in [c for c in eng.srv.list_clients(eng.target) if c["proto"] == "socks"]:
+        eng.srv.delete_client(c["public_key"])
+    pk2 = eng.srv.add_client("socks-e2e-after", "socks")
+    c2 = eng.srv.client_config(pk2)
+    port1 = next(p for p in range(port + 300, port + 600) if socksbox.port_free(p))
+    net1 = next(f"10.8.{i}.0/24" for i in range(120, 250)
+                if not any(routernet_overlap(f"10.8.{i}.0/24", n) for n in [net0, *[x for x, _ in system.input_nets(eng.target)]]))
+    eng.srv.update_socks({"port": port1, "address": net1, "accept": {"internet": True, "local": True}})
+    passes(2)
+    got_old, got_new = socks_get(port1, login, pw), wait_socks(port1, c2["login"], c2["password"], secs=60)
+    results.append(("2.4, 4в: после копии пользователя из копии нет — не входит (тест видит дорогу), новый входит",
+                    got_old == "AUTHFAIL" and got_new.startswith("SITE"), (got_old, got_new)))
+    eng.srv.update_socks({"accept": {"internet": True, "local": False}})
+    got = socks_get(port1, c2["login"], c2["password"])
+    results.append(("2.4, 4в: после копии только «Из интернета» — свои молчат (тест видит дорогу)", silent(got), got))
+    cid = info().get("Id")
+    aw = Watch()
+    p1, p2, p3 = patches()
+    with p1, p2, p3:
+        res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": False, "server_socks": True}))
+        tab_now = sh("nft", "list", "table", "inet", "awgr_sport", check=False).stdout     # до прохода
+        passes(2)
+    results.append(("2.4, 4в: «Принимать подключения» из копии — сразу, ещё до прохода: файрвол порта из копии — одна «Из "
+                    "локальной сети»", f"awgr-socks-{port}-local" in tab_now and f"awgr-socks-{port1}-" not in tab_now,
+                    tab_now[-300:]))
+    sc = socksbox.read_conf(hd)
+    i = info()
+    g = in_ns(name, "nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE)
+    nets = [n for n, _ in system.input_nets(eng.target)]
+    results.append(("2.4, 4в: восстановление — вход сделан заново на порту и подсети из копии, пользователи из копии, страж "
+                    "и маршрутизатор — подсети из копии, не той, что была после",
+                    res.get("restarted") is True and i.get("Id") != cid and (i.get("State") or {}).get("Running")
+                    and sc.port == port and str(sc.network.network) == net0 and [p.public_key for p in sc.peers] == [pid]
+                    and g is not None and f"ip saddr {net0}" in g.stdout and net0 in nets and net1 not in nets,
+                    (res, sc.port, str(sc.network.network), nets, (g.stdout[-200:] if g else ""))))
+    reset_counts()
+    got = wait_socks(port, login, pw, secs=60)
+    n = counts()
+    fw = fw_left()
+    results.append(("2.4, 4в: «Принимать подключения» из копии (одна «локальная») — свой клиент входит, правила INPUT только "
+                    "для своих; пользователь из копии со своим прежним логином и паролем ходит через маршрутизатор, мимо — 0",
+                    got.startswith("SITE") and n[0] == 0 and n[1] > 0 and fw["table"]
+                    and fw["v4"] and all(f"awgr-socks-{port}-local" in x for x in fw["v4"] + fw["v6"]), (got, n, fw)))
+    ss1 = sh("ss", "-Hlnt", f"sport = :{port1}", check=False).stdout
+    got = socks_get(port, c2["login"], c2["password"])
+    results.append(("2.4, 4в: добавленный после копии не входит; порт, что был после копии, не слушается",
+                    got == "AUTHFAIL" and not ss1.strip(), (got, ss1)))
+    # своя копия на этом же сервере: подсеть та же — вход не делается заново; другие пользователи уходят сразу
+    pk3 = eng.srv.add_client("socks-e2e-same", "socks")
+    c3 = eng.srv.client_config(pk3)
+    eng.srv.delete_client(pid)
+    passes(1)
+    stream = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
+                               os.path.join(ROOT, "tests", "e2e_servers.py"), "stream", f"{SITE_IP}:5003"])
+    try:
+        time.sleep(1)
+        pl = socks_long(port, c3["login"], c3["password"], SITE_IP, 5003, 15)
+        time.sleep(4)
+        got = socks_get(port, login, pw)
+        results.append(("2.4, 4в: та же подсеть, другой пользователь — пользователя из копии нет (тест видит дорогу)",
+                        got == "AUTHFAIL", got))
+        cid = info().get("Id")
+        t0 = time.time()
+        p1, p2, p3 = patches()
+        with p1, p2, p3:
+            res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": False, "server_socks": True}))
+            passes(1)
+        el = long_end(pl)
+        got = wait_socks(port, login, pw)
+        results.append(("2.4, 4в: та же подсеть — вход тот же (не сделан заново), пользователь из копии входит, "
+                        "добавленный после — оборван сразу и не входит",
+                        res.get("restarted") is False and info().get("Id") == cid and got.startswith("SITE")
+                        and el[0] == "CLOSED" and 0 <= el[1] - t0 < 4
+                        and socks_get(port, c3["login"], c3["password"]) == "AUTHFAIL", (res, got, el, t0)))
+    finally:
+        stream.kill()
+    ok, fail = aw.done()
+    results.append(("2.4, 4в: восстановление входа SOCKS5 клиенты AmneziaWG не заметили", ok > 0 and fail == 0, (ok, fail)))
+    eng.srv.update_socks({"accept": {"internet": True, "local": True}})       # дальше стенд — с обеими, как было
     return port
 
 
