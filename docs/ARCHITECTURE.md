@@ -80,7 +80,11 @@ port is opened by the panel in the host's network and handed to the program only
 (`Engine._sync_socks_port`). Its users are clients like any other (`POST /api/users` with `"proto": "socks"`): rows of the
 panel's file `socks.conf`, found by their id on their server (`ServerManager._owner`, `_proto_server`); a change reaches the
 program at once (`SocksTarget.sync` → `socksbox.apply_users`: its settings file and a reload that cuts only that user), and
-every pass checks by the file's digest in the program's `stats` that the file on disk is the one in force.
+every pass checks by the file's digest in the program's `stats` that the file on disk is the one in force. A rollback below
+1.27.0, an uninstall, a switch to host mode and an update whose new panel didn't start remove its container first, running or
+stopped (`socksbox.remove` in `routernet.dismantle`, `app.leave`, `app.uninstall`; the installer's `socks_down` and `has_1270`):
+without the router its open port would lead nowhere. Its users, port and subnet stay in its folder, so going forward again makes
+the same input. In host mode it is not run yet (a container left from container mode is stopped).
 
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port
