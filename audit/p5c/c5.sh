@@ -60,7 +60,7 @@ NFT
   nohup ip netns exec usite python3 "$HERE/srv.py" echo "$S2" 17 "$LOGS/echo-s2.log" >/dev/null 2>&1 &
   nohup ip netns exec usite python3 "$HERE/srv.py" echo "$S1" 29 "$LOGS/echo-s1.log" >/dev/null 2>&1 &
   nohup ip netns exec usite python3 "$HERE/srv.py" dns "$SDNS" "$LOGS/dns.log" \
-    "site2.p5c=A:$S2" "site1.p5c=A:$S1" "v6only.p5c=AAAA:2001:db8:5c::1" "both.p5c=A:$S2" "both.p5c=AAAA:2001:db8:5c::1" \
+    "site2.p5c=A:$S2" "s2-out4.p5c=A:$S2" "s2-out6.p5c=A:$S2" "s2-loc.p5c=A:$S2" "s2-nat.p5c=A:$S2" "site1.p5c=A:$S1" "v6only.p5c=AAAA:2001:db8:5c::1" "both.p5c=A:$S2" "both.p5c=AAAA:2001:db8:5c::1" \
     >"$LOGS/dns-srv.log" 2>&1 &
   sleep 1
 }

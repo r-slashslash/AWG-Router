@@ -356,7 +356,7 @@ def clients():
             r = sh(["curl", "-s", "-S", "-m", "8", "-x", f"{scheme}://{cred}{px}:{p}", url], ns=ns, timeout=15)
             return r.returncode, ("SITE-ANSWER" in r.stdout), (r.stderr or "").strip()[-110:]
         n0 = name_count(lA)
-        rc, ok, err = curl("http://site2.p5c:8090/x")
+        rc, ok, err = curl(f"http://s2-{who}.p5c:8090/x")       # своё имя у каждой стороны: у пользователя кэш имён
         n1 = name_count(lA)
         check(f"c1 curl {who} socks5h name -> SITE2", ok and n1 > n0, f"rc={rc} names from the user's own address +{n1 - n0} {err}")
         rc, ok, err = curl(f"http://{S2}:8090/x", scheme="socks5")
@@ -492,11 +492,73 @@ def clients():
         f"the input saw no_auth +{(st('no_auth') or 0) - (n0 or 0)}")
     # c9 hev в своём режиме UDP поверх TCP (команда не из RFC 1928) — отказ «команда не поддерживается»
     t = Tunnel("hev", "ucl1", lA, pw("a"), OUT4, p, {"udp": "tcp"})
+    u0 = st("udp_in")
     v = uflow("ucl1", "hevtcp", 8)
-    res(f"c9 hev with udp: 'tcp' (its own UDP-in-TCP): INFO TCP {tun_tcp('ucl1')}, UDP {verdict(v)}")
+    res(f"c9 hev with udp: 'tcp' (its own UDP-in-TCP): INFO TCP {tun_tcp('ucl1')}, UDP {v}; the input's udp_in +{(st('udp_in') or 0) - (u0 or 0)}")
     t.stop()
+    multi_ip(a, p)
+    jitter(a, p)
     leak_check("clients")
     res(f"clients: program stats {json.dumps({k: (stats().get('stats') or stats()).get(k) for k in ('auth_ok', 'auth_fail', 'no_auth', 'udp_in', 'udp_out', 'udp_drop', 'udp_ambiguous', 'dns_q', 'not_allowed', 'atyp')})}")
+
+
+def multi_ip(a, p):
+    """c11: сервер с несколькими адресами — клиент подключился не к основному. Ответ на UDP уходит с адреса, который выберет
+    ядро (основной), а клиенты hev и sing-box держат сокет UDP «подключённым» к адресу из ответа — чужой адрес отбрасывают."""
+    sh(["ip", "addr", "add", "192.0.2.100/24", "dev", "uo0"])
+    sh(["ip", "-6", "addr", "add", "2001:db8:e2e::100/64", "dev", "uo0", "nodad"])
+    time.sleep(2)
+    for kind, ns, lg, k, px in (("hev", "ucl1", USERS["a"], "a", "192.0.2.100"), ("sb", "ucl2", USERS["b"], "b", "192.0.2.100"),
+                                ("hev", "uout", USERS["a"], "a", "2001:db8:e2e::1"), ("hev", "uout", USERS["a"], "a", "2001:db8:e2e::100"),
+                                ("sb", "uout", USERS["b"], "b", "2001:db8:e2e::100")):
+        t = Tunnel(kind, ns, lg, pw(k), px, p)
+        v = uflow(ns, f"mi{kind}", 10)
+        res(f"c11 the proxy at {'the primary' if px.endswith('::1') else 'an extra'} address {px} ({kind}, {ns}): INFO TCP {tun_tcp(ns)}, UDP {verdict(v)} ({v})")
+        t.stop()
+    r = out(SC + ["udp", "192.0.2.100", str(p), USERS["a"], pw("a"), S2, "17", "--n", "3", "--tag", "mi"], ns="uout")
+    res(f"c11 own client (accepts a reply from any address) to the extra address: INFO {r}")
+    sh(["ip", "addr", "del", "192.0.2.100/24", "dev", "uo0"])
+    sh(["ip", "-6", "addr", "del", "2001:db8:e2e::100/64", "dev", "uo0"])
+
+
+def jitter(a, p):
+    """c10: как в мобильной сети — задержка 30 мс ± 25 мс на линиях «телефонов» в обе стороны (пакеты обгоняют друг друга):
+    связки одного логина и двух логинов с одного адреса ждут первой датаграммы одновременно чаще."""
+    for n in ("1", "2"):
+        sh(["tc", "qdisc", "replace", "dev", f"ul{n}", "root", "netem", "delay", "30ms", "25ms"], ns="uout")
+        sh(["tc", "qdisc", "replace", "dev", f"ulc{n}", "root", "netem", "delay", "30ms", "25ms"], ns=f"ucl{n}")
+    q = out(["tc", "qdisc", "show", "dev", "ul1"], ns="uout")
+    res(f"c10 jitter on the phones' links: INFO {q}")
+    a0 = st("udp_ambiguous")
+    for kind, ns, lg, k in (("hev", "ucl1", USERS["a"], "a"), ("sb", "ucl2", USERS["b"], "b")):
+        t = Tunnel(kind, ns, lg, pw(k), OUT4, p)
+        dead = 0
+        for i in range(8):
+            v = uflow(ns, f"j{kind}{i}", 16, 8)
+            res(f"c10 {kind} swap with jitter round {i}: INFO {v}")
+            dead += verdict(v) != "OK"
+        check(f"c10 {kind} with jitter: a long UDP flow survives the end of short flows of the same login (8 rounds, 8 short)",
+              dead == 0, f"long flow lost its UDP in {dead}/8 rounds; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
+        t.stop()
+    ta = Tunnel("hev", "ucl1", USERS["a"], pw("a"), OUT4, p)
+    tb = Tunnel("sb", "ucl2", USERS["b"], pw("b"), OUT4, p)
+    a0 = st("udp_ambiguous")
+    okn = 0
+    for i in range(8):
+        at = time.time() + 1.5
+        pa = subprocess.Popen(["ip", "netns", "exec", "ucl1", "python3", HERE + "/uflow.py", S2, "17", f"jA{i}", "12", "3", f"{at:.3f}"],
+                              stdout=subprocess.PIPE, text=True)
+        pb = subprocess.Popen(["ip", "netns", "exec", "ucl2", "python3", HERE + "/uflow.py", S2, "17", f"jB{i}", "12", "3", f"{at:.3f}"],
+                              stdout=subprocess.PIPE, text=True)
+        va, vb = pa.communicate(60)[0].strip(), pb.communicate(60)[0].strip()
+        res(f"c10 two logins from one address with jitter round {i}: INFO {va} || {vb}")
+        okn += verdict(va) == "OK" and verdict(vb) == "OK"
+    res(f"c10 two logins from one address with jitter: INFO both answered in {okn}/8 rounds; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}, udp_drop {st('udp_drop')}")
+    ta.stop()
+    tb.stop()
+    for n in ("1", "2"):
+        sh(["tc", "qdisc", "del", "dev", f"ul{n}", "root"], ns="uout")
+        sh(["tc", "qdisc", "del", "dev", f"ulc{n}", "root"], ns=f"ucl{n}")
 
 
 # ------------------------------------------------------------------ группа guess
@@ -532,8 +594,8 @@ def guess():
     # g4 счётчик «Неверный пароль за сутки» — то, что видит «Сервер»
     srv = a.call("GET", "server").get("socks") or {}
     f, fa = (srv.get("fails_day") or 0) - f0, (srv.get("fail_addrs_day") or 0) - fa0
-    check("g4 the Server tab counts the wrong passwords of the day and their addresses", f == 8 + 8 + 24 and fa == 6,
-          f"fails_day +{f} (expected 40: blocked tries are not counted), fail_addrs_day +{fa} (expected 6: one IPv4, five /64)")
+    check("g4 the Server tab counts the wrong passwords of the day and their addresses", f == 8 + 8 + 24 and fa == 7,
+          f"fails_day +{f} (expected 40: blocked tries are not counted), fail_addrs_day +{fa} (expected 7: one IPv4, six /64)")
     # g5 ни одного события (и Telegram — события туда и идут)
     ev = a.call("GET", "state").get("events") or []
     new = ev[:max(0, len(ev) - ev0)] if len(ev) >= ev0 else ev
@@ -654,7 +716,7 @@ def k1000():
                                      stdout=subprocess.PIPE, text=True)
     time.sleep(20)
     m1 = rss_mb()
-    online = st("online")
+    online = len(st("online") or [])
     when = {}
     for lg, op in victims.items():
         q = urllib.parse.quote(pks[lg], safe="")
