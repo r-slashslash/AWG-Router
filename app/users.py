@@ -241,31 +241,58 @@ class ServerManager:
 
     # --------------------------------------------------------------- чтение
     def _target(self, proto: str = "awg") -> system.Target:
-        """Сервер протокола: AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор: Target.server) или
-        WireGuard (его вход, этап 2.2; не работает — ошибка)."""
+        """Сервер протокола: AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор: Target.server),
+        WireGuard (его вход, этап 2.2) или SOCKS5 (его вход или файлы, этап 2.4, часть 3б2 — _proto_server); нет — ошибка."""
         t = self.e.target
         if not t or not t.exists:
             raise UserError(Msg("srv.no_server"))
-        if proto == "wg":
-            w = server_of(t, "wg")
+        if proto != "awg":
+            w = self._proto_server(proto)
             if w is None:
-                raise UserError(Msg("srv.no_wg"))
+                raise UserError(Msg("srv.no_socks" if proto == "socks" else "srv.no_wg"))
             return w
         return server_of(t)
 
+    def _proto_server(self, proto: str) -> system.Target | None:
+        """Сервер протокола, кроме AmneziaWG, которому сейчас можно писать клиентов: WireGuard — работающий; SOCKS5 —
+        работающий вход или, пока он включён (подсеть известна: t.socks_net), его файлы на диске (t.socks_files) — и когда
+        контейнер перезапускается: пользователи — это файл панели, а программа прочтёт его при запуске (как список
+        пользователей для правил, урок Ц1-02). Выключен — None."""
+        t = self.e.target
+        s = server_of(t, proto)
+        if s is None and proto == "socks" and isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
+            f = getattr(t, "socks_files", None)
+            s = f if isinstance(f, system.Target) else None
+        return s
+
+    def _servers(self) -> list[system.Target]:
+        """Серверы всех протоколов, где сейчас записаны клиенты, — в порядке protos.PROTOS (AmneziaWG — первым)."""
+        out = [self._target()]
+        for p in protos.PROTOS:
+            if p != "awg":
+                s = self._proto_server(p)
+                if s is not None:
+                    out.append(s)
+        return out
+
     def _owner(self, pk: str) -> system.Target:
         """Сервер, на котором записан клиент: протокол клиента — это сервер, где он есть (С14). Нигде нет — AmneziaWG
-        (дальше — «не найден», как раньше)."""
-        t = self._target()
-        w = server_of(self.e.target, "wg")
-        if w is not None:
+        (дальше — «не найден», как раньше). Сервер другого протокола, который не читается, поиску не мешает."""
+        servers = self._servers()
+        if len(servers) == 1:
+            return servers[0]                   # других серверов нет — читать незачем
+        try:
+            if self.load(servers[0], names=False)[0].peer(pk) is not None:
+                return servers[0]
+        except UserError:
+            pass
+        for s in servers[1:]:
             try:
-                sc, _ = self.load(t, names=False)
-                if sc.peer(pk) is None and self.load(w, names=False)[0].peer(pk) is not None:
-                    return w
+                if self.load(s, names=False)[0].peer(pk) is not None:
+                    return s
             except UserError:
-                pass
-        return t
+                continue
+        return servers[0]
 
     def load(self, t: system.Target, names: bool = True) -> tuple[ServerConf, list[dict]]:
         """names=False — без clientsTable (личные настройки клиентов, когда имена прочитать не удалось, Л10.07)."""
@@ -503,7 +530,9 @@ class ServerManager:
         name = (name or "").strip()[:NAME_MAX]
         if not name:
             raise UserError(Msg("err.name_required"))
-        if proto not in protos.CONFIGS:             # пользователи SOCKS5 через API — этап 2.4, часть 3б2
+        if proto == "socks":
+            return self._add_socks(name)
+        if proto not in protos.CONFIGS:
             raise UserError(Msg("err.bad_value"))
         with self.e.lock:
             t = self._target(proto)
@@ -532,6 +561,55 @@ class ServerManager:
                 raise
             self.e.event("info", Msg("ev.user_added", name=name, ip=ip))
             return pub
+
+    def _add_socks(self, name: str) -> str:
+        """Пользователь SOCKS5 (этап 2.4, часть 3б2; С33 — через API до этапа 3.2): в файл панели входа — первый свободный
+        адрес подсети, логин 8 и пароль 20 случайных знаков (Р28: не имя клиента), номер — видом ключа клиента VPN
+        (socksbox.add_user). Под замком движка, как клиент VPN; запись файла панели и сразу — программе (SocksTarget.sync:
+        файл её настроек и reload). Закрытого ключа у него нет — `keys` не пишется (конфига VPN нет; что ему показать —
+        этап 3.2); личная ссылка — сразу, как у всех. «Впервые подключился» (await_first) — нет: живых рукопожатий у
+        прокси нет."""
+        from . import socksbox
+        with self.e.lock:
+            t = self._target("socks")
+            sc, rows = self.load(t)
+            if sc.network is None:
+                raise UserError(Msg("srv.no_socks"))
+            pid, _login, _pw = socksbox.add_user(sc)
+            ip = sc.peer(pid).ip
+            rows.append({"clientId": pid, "userData": {
+                "clientName": name, "creationDate": awgserver.amnezia_date()}})
+
+            def keep(st):
+                st.setdefault("shares", {})[secrets.token_urlsafe(18)] = {"pk": pid, "created": time.time()}
+
+            def undo(st):
+                st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pid}
+            self.e.store.mutate(keep)
+            try:
+                self._write(t, sc, rows)
+            except Exception:
+                self.e.store.mutate(undo)
+                raise
+            self.e.event("info", Msg("ev.user_added", name=name, ip=ip))
+            return pid
+
+    def socks_password(self, pk: str) -> dict:
+        """«Новый пароль» пользователя SOCKS5 (этап 2.4, часть 3б2; кнопка в окне клиента — этап 3.2): новый пароль в файле
+        панели и сразу программе — обрываются соединения только его. → {"login", "password"}."""
+        from . import socksbox
+        with self.e.lock:
+            t = self._owner(pk)
+            sc, rows = self.load(t)
+            p = sc.peer(pk)
+            if p is None:
+                raise UserError(Msg("err.not_found"))
+            if getattr(t, "proto", "awg") != "socks":
+                raise UserError(Msg("err.bad_value"))
+            pw = socksbox.set_password(sc, pk)
+            self._write(t, sc)
+            self.e.event("info", Msg("ev.socks_password", name=self._name(rows, pk)))
+            return {"login": socksbox.login_of(p)[0], "password": pw}
 
     def update_client(self, pk: str, name: str | None = None, enabled: bool | None = None) -> None:
         with self.e.lock:
@@ -566,8 +644,9 @@ class ServerManager:
             return set()
         with self.e.lock:
             done = set()
-            # у каждого сервера — одна запись своих файлов и один syncconf (клиенты WireGuard — этап 2.2)
-            servers = [self._target()] + [w for w in [server_of(self.e.target, "wg")] if w is not None]
+            # у каждого сервера — одна запись своих файлов и один syncconf (клиенты WireGuard — этап 2.2, пользователи
+            # SOCKS5 — этап 2.4, часть 3б2: сроки и лимиты выключают их так же, обрыв — reload программы)
+            servers = self._servers()
             for t in servers:
                 try:
                     sc, rows = self.load(t)
@@ -624,6 +703,8 @@ class ServerManager:
         priv = st.get("keys", {}).get(pk)
         if not p:
             raise UserError(Msg("err.not_found"))
+        if getattr(t, "proto", "awg") == "socks":
+            return self._socks_config(st, sc, rows, p)
         if not priv:
             raise UserError(Msg("usr.no_key"))
         if getattr(t, "proto", "awg") == "wg":
@@ -641,6 +722,42 @@ class ServerManager:
         return {"name": name, "conf": conf, "filename": conf_filename(pk),
                 "link": awgserver.vpn_link(sc, prof, p, priv, conf, conf_label(pk), override),
                 "warn_host": not self.client_host(st, pk)}
+
+    def _socks_config(self, st: dict, sc: ServerConf, rows: list[dict], p) -> dict:
+        """Что нужно для подключения к прокси (этап 2.4, часть 3б2; окно клиента, личная страница и бот — этап 3.2, Р28): не
+        конфиг VPN, а адрес и порт, логин, пароль, ссылка tg://socks (Telegram) и «одной строкой» socks5://. Адрес —
+        входящий адрес протокола (client_host); в ссылках — одной функцией (awgserver.url_host: IPv6 — в скобках, у
+        tg://socks — без)."""
+        from . import socksbox
+        pk = p.public_key
+        host = self.client_host(st, pk, "socks") or "SERVER_IP"
+        login, pw = socksbox.login_of(p)
+        return {"name": self._name(rows, pk) or p.ip, "proto": "socks", "conf": None, "filename": None,
+                "server": host, "port": sc.port, "login": login, "password": pw,
+                "link": socksbox.tg_link(host, sc.port, login, pw), "url": socksbox.proxy_url(host, sc.port, login, pw),
+                "warn_host": not self.client_host(st, pk, "socks")}
+
+    def update_socks(self, body) -> dict:
+        """Сервер SOCKS5 через API (`PUT /api/server` с `socks`; этап 2.4, часть 3б2): пока только выключатель (С31: без
+        записи — выключен). Поля «Сервера» (порт, подсеть, «Принимать подключения», адреса, скорость) — часть 4; любое
+        другое поле — ошибка у поля (api/server). Выключили — вход останавливается сразу (порт закрыт до ответа), включили —
+        тот же путь (вход, страж, файл программы), порт программе — проходом после стража и правил маршрутизатора."""
+        if not isinstance(body, dict) or "on" not in body:
+            raise UserError(Msg("err.bad_value"))
+        on = check_flag(body["on"])
+        with self.e.lock:
+            st = self.e.store.snapshot()
+            if on != protos.is_on(st, "socks"):
+                def turn(s):
+                    protos.edit(s, "socks")[protos.switch_key("socks")] = on
+                self.e.store.mutate(turn)
+                st = self.e.store.snapshot()
+                t = self.e.target
+                sync = getattr(self.e, "_sync_socks_input", None)
+                if t is not None and callable(sync):
+                    sync(t, st)             # события «включён» и «выключен» — его (как у выключателя WireGuard)
+            self.e.trigger()
+            return {"socks": {"on": protos.is_on(st, "socks")}}
 
     @staticmethod
     def _name(rows: list[dict], pk: str) -> str:

@@ -89,6 +89,34 @@ def proto_field(proto: str, m) -> str:
 @app.put("/api/server")
 def put_server(req):
     body = req.json()
+    sub = None
+    if isinstance(body, dict) and "socks" in body:
+        # сервер SOCKS5 (этап 2.4, часть 3б2): пока только выключатель; поля «Сервера» — часть 4 (вместе с вопросами до
+        # сохранения). Вопросов у выключателя нет; с полями других протоколов — после их вопросов и записи: ответ
+        # «спросить» (confirm) не меняет ничего, и выключатель тоже
+        sub = body["socks"]
+        if not isinstance(sub, dict) or "on" not in sub:
+            bad("err.bad_value", field="socks.on")
+        for k in sub:
+            if k not in ("on", "confirm"):
+                bad("err.bad_value", field=f"socks.{k}")
+        body = {k: v for k, v in body.items() if k != "socks"}
+        if not set(body) - {"confirm"}:
+            return _put_socks(sub)      # только SOCKS5: настройки других протоколов не трогать
+    res = _put_server(body)
+    if sub is not None and "confirm" not in res:
+        res = {**res, **_put_socks(sub)}
+    return res
+
+
+def _put_socks(sub: dict) -> dict:
+    try:
+        return engine.srv.update_socks(sub)
+    except (UserError, MsgError) as e:
+        bad(e.msg, field="socks.on")
+
+
+def _put_server(body):
     names = tls.names()
     wg = None
     if isinstance(body, dict) and "wg" in body:

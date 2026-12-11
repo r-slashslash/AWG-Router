@@ -27,14 +27,14 @@ app.socksinput`) и в панель ничего не импортирует: п
 - имена (С29) программа спрашивает сама, с адреса пользователя, у серверов из настроек (при «DNS на сервере» страж входа
   ведёт их к общей программе DNS); обрезанный ответ — повтор по TCP с того же адреса; кэш — у каждого пользователя свой;
 - пользователи и настройки меняются на ходу (сокет управления или SIGHUP): удалённый, выключенный, с новым паролем или
-  адресом — обрыв его соединений сразу, остальные не замечают;
+  адресом — обрыв его соединений сразу (сбросом, RST: ждущее в очереди к нему не досылается), остальные не замечают;
 - порт слушает не она: панель открывает его в сети хоста и передаёт сокеты (SCM_RIGHTS) по сокету управления (С25) — так
   вход видит настоящий адрес каждого клиента; новый порт открытые соединения TCP не рвёт.
 
 Сокет управления (`--ctl`, Unix, только тот же пользователь — root): одна строка JSON в каждую сторону.
   {"op": "listen"} + сокеты → {"ok": true, "tcp": [порты], "udp": [порты]} — сокеты, которые уже слушаются, не трогаются;
   {"op": "reload"} → {"ok": true, "users": N, "dropped": M} или {"ok": false, "error": …} — прежние настройки остаются;
-  {"op": "stats"} → счётчики, порты, кто сейчас подключён, неверные пароли за сутки.
+  {"op": "stats"} → счётчики, порты, кто сейчас подключён, неверные пароли за сутки, отпечаток файла настроек в силе (conf).
 """
 from __future__ import annotations
 
@@ -197,9 +197,10 @@ class Conf:
     адреса самого сервера, пользователи с солью, хешем и адресом. Испорченная запись пользователя пропускается (вслух в
     журнал), испорченный файл — ValueError: программа остаётся на прежних настройках."""
 
-    def __init__(self, d: dict):
+    def __init__(self, d: dict, digest: str = ""):
         if not isinstance(d, dict) or d.get("version") != VERSION:
             raise ValueError("not a settings file of this version")
+        self.sum = digest             # SHA-256 прочитанного файла: панель по stats сверяет, тот ли файл в силе (часть 3б2)
         self.subnet = None
         if d.get("subnet"):
             self.subnet = ipaddress.ip_network(str(d["subnet"]), strict=False)
@@ -248,8 +249,9 @@ class Conf:
 
 
 def load_conf(path: str) -> Conf:
-    with open(path, encoding="utf-8") as f:
-        return Conf(json.load(f))
+    with open(path, "rb") as f:
+        raw = f.read()
+    return Conf(json.loads(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest())
 
 
 def build_config(users, subnet: str | None, dns=(), accept: dict | None = None, own=(), old: dict | None = None) -> dict:
@@ -527,6 +529,19 @@ class Session:
         self.halves += 1
         if self.halves >= 2:
             self.close()
+
+    def abort(self) -> None:
+        """Обрыв (этап 2.4, часть 3б2): пользователь удалён, выключен, сменил пароль или адрес, снята галочка «Принимать
+        подключения» — сброс (RST), а не обычное закрытие: уже пришедшее из интернета и ждущее в очереди к нему не
+        досылается (обычное закрытие отдавало его секундами — у медленного клиента дольше), приложение видит обрыв сразу и
+        подключается заново (и получает отказ)."""
+        for sk in (self.cli, self.out):
+            if sk is not None:
+                try:
+                    sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                except OSError:
+                    pass
+        self.close()
 
     def close(self) -> None:
         if self.closed:
@@ -1271,11 +1286,11 @@ class Server:
                     a.user = n
                 continue
             for s in list(old.sessions):
-                s.close()
+                s.abort()
                 drop += 1
         self.conf, self.users = new, new.users
         for s in [s for s in self.sessions if not new.allowed(s.ip)]:
-            s.close()
+            s.abort()
             drop += 1
         self.st["reloads"] += 1
         self.st["dropped"] += drop
@@ -1286,7 +1301,10 @@ class Server:
         now = time.time()
         self._day_prune(now)
         online = sorted(u.login for u in self.users.values() if u.sessions)
-        return dict(self.st, version=VERSION, pid=os.getpid(), users=len(self.users), sessions=len(self.sessions),
+        # conf — отпечаток файла настроек, который сейчас в силе: панель сверяет его с файлом на диске каждый проход и
+        # просит перечитать, если они разные (удалённый пользователь не остаётся с доступом, если reload не дошёл)
+        return dict(self.st, version=VERSION, pid=os.getpid(), conf=self.conf.sum, users=len(self.users),
+                    sessions=len(self.sessions),
                     assocs=len(self.assocs) + sum(map(len, self.waiting.values())), online=online,
                     tcp=self.ports(self.tcp), udp=self.ports(self.udp),
                     fails_day=sum(c for _, c in self.fail_hours), fail_addrs_day=len(self.fail_addrs))
