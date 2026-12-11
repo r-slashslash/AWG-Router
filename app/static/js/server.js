@@ -240,6 +240,11 @@ function socksAccept(on) {
     <span class="hint">${esc(t("srv.socks_local_hint"))}</span>
   </div>`;
 }
+/** «Принимать подключения» можно сохранить: хоть одна галочка (галочек нет — не SOCKS5) */
+function socksAcceptOk() {
+  const net = $("#s-acc-net"), loc = $("#s-acc-local");
+  return !net || !loc || net.checked || loc.checked;
+}
 /** адрес и порт строкой: IPv6 — в скобках (правило «готово к IPv6»: как awgserver.url_host) */
 function hostPort(h, port) { return (h.includes(":") ? `[${h}]` : h) + ":" + port; }
 /** Шапка сервера протокола: где работает, интерфейс, версия AmneziaWG, состояние, что попадает в конфиги как DNS (Р2) */
@@ -716,10 +721,7 @@ bind.server = () => {
     const portErr = port === V.port ? null : !Number.isInteger(port) || port < 1 || port > 65535 ? t("srv.bad_port")
       : port === 53 ? t("srv.port_dns", { port }) : null;      // 53 — DNS на сервере
     if (portErr) { toast(portErr, true); markField({ field: srvField("port") }, $("#main")); return; }
-    const an = $("#s-acc-net"), al = $("#s-acc-local");
-    if (an && al && !an.checked && !al.checked) {
-      toast(t("srv.socks_accept_none"), true); markField({ field: "socks.accept" }, $("#main")); return;
-    }
+    if (!socksAcceptOk()) { toast(t("srv.socks_accept_none"), true); markField({ field: "socks.accept" }, $("#main")); return; }
     // перезапуск сервера и клиенты из приложения AmneziaVPN — уже в полосе (srvBarWarn): «Сохранить» и есть «да».
     // Адреса (1.25.0): сначала сервер говорит, что переедет и где стоят убранные адреса (confirm: false) — это
     // встаёт в полосу, и второе «Сохранить» сохраняет
@@ -738,9 +740,10 @@ bind.server = () => {
       Object.assign(dns, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
     if (flip("#s-dock", V.docker_visible)) f.docker_visible = $("#s-dock").checked;
     if (flip("#s-c2c", V.client_to_client)) f.client_to_client = $("#s-c2c").checked;
+    // «Принимать подключения» (Р27) — обе галочки вместе: одна в запросе значила бы «другая — да» (users.check_socks_accept)
     const acc = V.accept || {};
-    if (an && al && (flip("#s-acc-net", acc.internet !== false) || flip("#s-acc-local", acc.local !== false)))
-      f.accept = { internet: an.checked, local: al.checked };
+    if (flip("#s-acc-net", acc.internet !== false) || flip("#s-acc-local", acc.local !== false))
+      f.accept = { internet: $("#s-acc-net").checked, local: $("#s-acc-local").checked };
     if (flip("#s-on", srvOn())) f[awg ? "awg_on" : "on"] = $("#s-on").checked;      // выключатель (Р3)
     if (typed("#s-mtu")) f.client_mtu = +$("#s-mtu").value;
     if (typed("#s-ka")) f.client_keepalive = $("#s-ka").value.trim();
