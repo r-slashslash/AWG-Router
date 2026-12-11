@@ -309,7 +309,9 @@ class FieldsTest(Base):
         for k in ("accept", "port", "address", "users", "running", "fails_day", "fail_addrs_day", "online",
                   "client_host", "extra_hosts", "out_hosts", "out_main", "docker_visible", "shaping"):
             self.assertIn(k, v)
-        self.assertEqual((v["port"], v["address"], v["local_hosts"]), (4777, NET, []))
+        # адреса для своих программ — всегда (часть 4б): оранжевая строка «Порт закрыт снаружи…» видна, как только сняли «Из
+        # интернета», ещё до сохранения
+        self.assertEqual((v["port"], v["address"], v["local_hosts"]), (4777, NET, ["127.0.0.1", "10.0.0.5"]))
         self.put({"socks": {"accept": {"internet": False}}})
         self.assertEqual(self.panel.engine.srv.socks_view()["local_hosts"], ["127.0.0.1", "10.0.0.5"])
 

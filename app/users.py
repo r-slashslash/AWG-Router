@@ -886,8 +886,8 @@ class ServerManager:
         """Сервер SOCKS5 для API (этап 2.4, часть 4; вкладка — часть 4б, Р26, Р29): выключатель и поля его набора, порт и
         подсеть из файла панели, сколько пользователей, работает ли вход и где (контейнер — связь с маршрутизатором, хост —
         «кабель»), слушает ли программа порт, кто сейчас подключён и «Неверный пароль за сутки: N · с M адресов» (С28 — по
-        stats программы, без ожидания: не ответила — нули) и адреса для своих программ при одной «Из локальной сети»
-        (Р27). Демо — available: false (входа нет)."""
+        stats программы, без ожидания: не ответила — нули), слушает ли порт IPv6 и адреса для своих программ (Р27: строка
+        при одной «Из локальной сети»). Демо — available: false (входа нет)."""
         from . import socksbox
         st = st or self.e.store.snapshot()
         t = self.e.target
@@ -910,7 +910,12 @@ class ServerManager:
                     "listening": bool(sc and stats and socksbox.port_ok(stats, sc.port)),
                     "online": len(stats.get("online") or []),
                     "fails_day": int(stats.get("fails_day") or 0), "fail_addrs_day": int(stats.get("fail_addrs_day") or 0),
-                    "local_hosts": socksbox.local_hosts() if not out["accept"]["internet"] else []})
+                    # порт слушает и IPv6 (сокеты панели в сети хоста — С25): строка «порт не принимает по IPv6» у
+                    # входящего адреса IPv6 — по нему, как у WireGuard
+                    "v6_listen": bool(sc) and hostnet.udp6_listening(sc.port),
+                    # адреса для своих программ (Р27): оранжевая строка «Порт закрыт снаружи…» видна, как только сняли «Из
+                    # интернета», ещё до сохранения (Р21) — поэтому всегда, а не только при сохранённой одной «локальной»
+                    "local_hosts": socksbox.local_hosts()})
         return out
 
     @staticmethod
@@ -964,8 +969,8 @@ class ServerManager:
             "docker_visible": bool(s.get("docker_visible")),      # клиенты видят контейнеры Docker (1.26.0, Л1.08)
             "client_to_client": protos.c2c(st, "awg"),            # клиенты видят друг друга (Ф1-04; галочка — этап 2.3)
             "shaping": s.get("shaping") or {},
-            # протоколы с кнопкой на «Сервере»: у SOCKS5 своего набора полей до части 4 этапа 2.4 нет (protos.ON_TAB)
-            "protos": list(protos.ON_TAB),
+            # протоколы на «Сервере» — все, по порядку (Р1): у каждого свой набор полей (у SOCKS5 — Р26, этап 2.4, часть 4б)
+            "protos": list(protos.PROTOS),
             "panel_dns_addr": self._dns_live() or panel_dns_addr(sc),
             # строка «DNS в конфигах» (Р2; этап 2.3, часть 4): то, что выдаётся в конфигах его клиентов, — той же функцией
             "dns_configs": dns_shown(profile_dns(s, sc, self._dns_live())),

@@ -805,7 +805,7 @@ class InterfaceTest(unittest.TestCase):
         """Н32. Галочки «DNS на сервере» и Docker (1.26.0) показывают «Сохранить» (галочка «только для адресов из ответов
         этого DNS» убрана в 1.27.0 вместе с «фильтром по DNS»)."""
         # 1.27.0, этап 2.3, часть 4: и «Клиенты видят друг друга», и выключатель сервера протокола
-        self.assertIn('const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on"];', self.js)
+        self.assertIn('const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on", "#s-acc-net", "#s-acc-local"];', self.js)
         self.assertIn('SRV_BOXES.forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });', self.js)
 
     def test_lower_buttons_keep_edits(self):

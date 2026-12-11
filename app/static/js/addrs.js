@@ -153,11 +153,12 @@ function outMainSees(v) {
   if (x.state === "failed") return `<span class="bad-text">${esc(t("ra.down"))}</span>`;
   return x.seen ? `<span class="ok-text">${seesHtml(x.seen, x.cc)}</span>` : "";
 }
-/** адреса выбранного протокола (С10: свои списки; в систему — адреса всех): ошибка у поля — srvField (wg.extra_hosts) */
+/** адреса выбранного протокола (С10: свои списки; в систему — адреса всех): ошибка у поля — srvField (wg.extra_hosts). Входящий
+    адрес SOCKS5 — в ссылке для Telegram и на личной странице: при его смене клиентам нужна новая ссылка, а не конфиг (Р26) */
 function srvAddrFields() {
   const V = srvView();
   return `
-    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="${srvField("client_host")}" id="s-in">${inOptions()}</select>${needConfigs("w-in")}
+    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="${srvField("client_host")}" id="s-in">${inOptions()}</select>${needConfigs("w-in", srvProto === "socks" ? "srv.need_links" : undefined)}
       <span class="hint" id="s-in-hint">${clientHostHint(V.client_host)}</span></label>
     <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="${srvField("extra_hosts")}" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((V.extra_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.in_extra_hint"))}</span>${addrStatusHtml("in")}</label>

@@ -76,10 +76,11 @@ class ProtocolTest(unittest.TestCase):
         self.assertNotIn("socks", s["settings"])
         self.assertEqual(s["settings"]["wg"]["client_host"], "203.0.113.5")
 
-    def test_server_tab_without_socks_until_part_4(self):
-        self.assertNotIn("socks", protos.ON_TAB)
+    def test_server_tab_lists_every_protocol(self):
+        # до части 4б этапа 2.4 SOCKS5 на «Сервере» не было (protos.ON_TAB); с ней у него свой набор полей (Р26) — кнопки всех
         self.assertIn("socks", protos.PROTOS)
-        self.assertIn('"protos": list(protos.ON_TAB)', open(os.path.join(ROOT, "app", "users.py")).read())
+        self.assertFalse(hasattr(protos, "ON_TAB"))
+        self.assertIn('"protos": list(protos.PROTOS)', open(os.path.join(ROOT, "app", "users.py")).read())
 
     def test_layout_has_its_own_address(self):
         vals = [LAY[k] for k in ("gateway", "router", "awg", "wg", "socks", "ready")]

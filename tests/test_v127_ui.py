@@ -41,7 +41,7 @@ class FieldWarnStyleTest(unittest.TestCase):
         for f, ids in (("server.js", SERVER), ("addrs.js", ADDRS)):
             js = read("app", "static", "js", f)
             for wid in ids:
-                at = js.index(f'needConfigs("{wid}")')
+                at = js.index(f'needConfigs("{wid}"')            # и с ключом своей строки (SOCKS5: srv.need_links, часть 4б)
                 start = max(js.rfind('class="field"', 0, at), js.rfind('class="check"', 0, at))
                 self.assertNotIn('class="hint"', js[start:at], wid)
         cl = read("app", "static", "js", "clients.js")

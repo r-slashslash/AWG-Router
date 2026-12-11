@@ -339,7 +339,9 @@ whose change needs new client configs say so in orange under the field. The Serv
 another protocol's in its own block, `wg`), and every field below belongs to the picked one — `srvView()` reads it,
 `srvField()` names it in `data-field` the way `api/server.proto_field` names its errors (`wg.port`), and Save sends it
 at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is one more entry in `protos.PROTOS` and
-`PROTO_TITLE`. Changing the protocol with unsaved changes keeps it and lights the save bar.
+`PROTO_TITLE`. Changing the protocol with unsaved changes keeps it and lights the save bar. A protocol whose fields differ
+draws its own set: SOCKS5 (1.27.0) has "Accept connections" (`socksAccept`), a TCP and UDP port, a subnet that changes
+with users too, its State and wrong passwords a day (`socksKv`), and no MTU, keepalive or "DNS in configs".
 
 ## Other parts
 
