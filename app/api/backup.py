@@ -544,7 +544,7 @@ def clean_socks_files(srv) -> tuple[awgserver.ServerConf, str | None]:
             ip = ipaddress.ip_interface(p.allowed_ips.strip())
         except ValueError:
             ip = None
-        if ip is None or ip.version != 4 or ip.network.prefixlen != 32 or ip.ip not in n or \
+        if ip is None or ip.network.prefixlen != 32 or ip.ip not in n or \
                 ip.ip in (n.network_address, n.broadcast_address) or str(ip.ip) in addrs:
             bad(Msg("err.backup_field", field=f"{f}.peers.AllowedIPs"))
         addrs.add(str(ip.ip))
@@ -751,15 +751,13 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None) -> list[tuple[str, int, int]
             now = wginput.read_conf() if getattr(engine.target, "kind", None) in ("router", "host") else None
             wg_port = now.port if now is not None else None
         want = sc.port
-        got = _free_port(want, awg_now, [wg_port, socks_port],
-                         used - {awg_now} - ({wg_old} if wg is not None else set()) - ({sx_old} if sx is not None else set()))
+        got = _free_port(want, awg_now, [wg_port, socks_port], used - {awg_now} - ({wg_old} if wg is not None else set()))
         if got != want:
             sc.set("ListenPort", str(got))
             notes.append(("awg", want, got))
     awg_final = sc.port if sc is not None else awg_now
     if wg is not None:
         busy = used - ({awg_now} if sc is not None else set())      # AmneziaWG из копии уходит со своего порта
-        busy -= {sx_old} if sx is not None else set()                # вход SOCKS5 из копии — тоже
         held = [] if sc is not None else system.awg_held_ports()
         want = wg["sc"].port
         got = _free_port(want, wg_old, [awg_final, socks_port, *held], busy)
@@ -774,8 +772,11 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None) -> list[tuple[str, int, int]
                 wg_final = now.port if now is not None else None
             except Exception:  # noqa: BLE001
                 wg_final = None
-        # уходят со своих портов: сам вход (его программа держит нынешний), AmneziaWG и WireGuard из копии
-        leaving = {p for p in (sx_old, awg_now if sc is not None else None, wg_old if wg is not None else None) if p}
+        # уходят со своих портов AmneziaWG и WireGuard из копии — их порт вход может взять (сервер уходит с него сейчас, при
+        # восстановлении, а порт входу передаёт проход позже). Нынешний порт самого входа — не «занят» (port_problem). Наоборот
+        # — нет: порт, который держит работающая программа входа до прохода, серверу VPN, который поднимается прямо сейчас, не
+        # отдать (Docker не опубликовал бы его) — у них порт входа в others
+        leaving = {p for p in (awg_now if sc is not None else None, wg_old if wg is not None else None) if p}
         busy = (used | socksbox.tcp_ports_in_use()) - leaving
         held = [] if sc is not None else system.awg_held_ports()
         want = sx["sc"].port

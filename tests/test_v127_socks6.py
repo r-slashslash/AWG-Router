@@ -23,7 +23,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgserver, config, panel, socksbox, system, users, wginput  # noqa: E402
+from app import awgserver, config, panel, socksbox, system, users  # noqa: E402
 from app.api import backup  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 
@@ -209,8 +209,8 @@ class CleanTest(unittest.TestCase):
     def test_addresses(self):
         """Адрес — один /32 в подсети, не адрес сети, не широковещательный, не первый («сервера»), у двух — не один."""
         f = "server_socks.peers.AllowedIPs"
-        for ip in ("10.9.0.2", "10.8.5.0/24", "10.8.5.0", "10.8.5.255", "10.8.5.1", "10.8.5.2, 10.8.5.3", "fd00::2",
-                   "garbage", ""):
+        for ip in ("10.9.0.2", "10.8.5.0/24", "10.8.5.2/24", "10.8.5.0", "10.8.5.255", "10.8.5.1", "10.8.5.2, 10.8.5.3",
+                   "fd00::2", "garbage", ""):
             with self.subTest(ip=ip):
                 self.bad(socks_conf(users_=[(IDS[0], ip, "a", "12345678", True)]).replace(f"{ip}/32", ip)
                          if "/" in ip or "," in ip else socks_conf(users_=[(IDS[0], ip, "a", "12345678", True)]), f)
@@ -482,6 +482,16 @@ class PortTest(Base):
         self.put_wg(tb.wg_conf(net="10.8.3.1/24", port=5555, peers=[]))
         b = self.backup_with_socks(socks_conf(port=7000), wg=True)
         b["server_wg"]["files"]["awgw0.conf"] = tb.wg_conf(port=7000)
+        self.restore(b, server_wg=True)
+        self.assertEqual((self.wg_now().port, self.socks_now().port), (5555, 7000))
+
+    def test_wireguard_does_not_take_the_port_socks_leaves(self):
+        """Наоборот — нет: вход из копии уходит со своего порта, но его держит работающая программа до прохода, а сервер
+        WireGuard поднимается прямо сейчас — WireGuard на нынешнем порту входа не встал бы: нынешний порт WireGuard."""
+        self.put_wg(tb.wg_conf(net="10.8.3.1/24", port=5555, peers=[]))
+        self.used = {6100}
+        b = self.backup_with_socks(socks_conf(port=7000), wg=True)
+        b["server_wg"]["files"]["awgw0.conf"] = tb.wg_conf(port=6100)
         self.restore(b, server_wg=True)
         self.assertEqual((self.wg_now().port, self.socks_now().port), (5555, 7000))
 

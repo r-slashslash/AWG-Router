@@ -33,6 +33,7 @@ amneziawg-go в своей сети за хостом, который выпус
 ufw, awg, awg-quick, amneziawg-go, wg, wg-quick в PATH.
 Запуск: sudo env PATH=<bin>:$PATH PYTHONPATH=. python3 tests/host_e2e.py
 """
+import ipaddress
 import json
 import logging
 import random
@@ -2136,6 +2137,7 @@ def socks_host(eng, st, passes) -> None:
 
     # ---- выключили: кабель, пересылка и NAT прочь, контейнер остановлен, порт закрыт, долгое соединение оборвано
     port = socks_fw_host(eng, passes, port, lc, pc)
+    socks_backup_host(eng, passes, port, (a, la, pa), (c, lc, pc), ips)
     pl = slong(port, lc, pc, S_DIRECT, 9000, 20)
     time.sleep(4)
     t_off = time.time()
@@ -2206,6 +2208,64 @@ def socks_fw_host(eng, passes, port, login, pw) -> int:
         return new
     finally:
         sh("ufw", "--force", "disable", check=False)
+
+
+def socks_backup_host(eng, passes, port, ua, uc, ips) -> None:
+    """Копия с пользователями SOCKS5 в режиме хоста (этап 2.4, часть 4в, С32): после копии — другие пользователи, порт и
+    подсеть; восстановление с галочкой SOCKS5 (настоящий restore_backup) — кабель, пересылка и NAT подсети, что была после
+    копии, ушли (host_down — раньше записи файла), вход сделан заново на порту и подсети из копии, NAT — подсети из копии;
+    пользователь из копии со своим логином ходит «Напрямую» со своим прежним адресом, личное «Блокировать» другого (из
+    состояния копии) — отказ, до сайта ни пакета, мимо — 0; добавленный после копии — не входит."""
+    from unittest import mock
+    from app.api import backup
+    R = lambda body: type("R", (), {"json": lambda self, *a: body})()  # noqa: E731
+    hd = config.SOCKS_HOST_DIR
+    a, la, pa = ua
+    c, lc, pc = uc
+    net0 = socksbox.subnet(hd)
+    ids0 = [p.public_key for p in socksbox.read_conf(hd).peers]
+    with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+            mock.patch.object(eng, "refresh_lists"):
+        b = backup.make_backup()
+        conf = ((b.get("server_socks") or {}).get("files") or {}).get("socks.conf", "")
+        check("2.4, 4в: копия несёт вход SOCKS5 (файл панели с номерами, логинами и паролями; имена)",
+              c in conf and f"Login = {lc}" in conf and f"Password = {pc}" in conf
+              and "clientsTable" in ((b.get("server_socks") or {}).get("files") or {}), sorted(b.get("server_socks") or {}))
+        for x in [x for x in eng.srv.list_clients(eng.target) if x["proto"] == "socks"]:
+            eng.srv.delete_client(x["public_key"])
+        n = eng.srv.add_client("sk-after", "socks")
+        cn = eng.srv.client_config(n)
+        port1 = next(p for p in range(port + 300, port + 600) if socksbox.port_free(p))
+        busy = [ipaddress.ip_network(x) for x in [net0, *map(str, eng.srv._other_nets("socks"))] if x]
+        net1 = next(f"10.8.{i}.0/24" for i in range(120, 250)
+                    if not any(ipaddress.ip_network(f"10.8.{i}.0/24").overlaps(x) for x in busy))
+        eng.srv.update_socks({"port": port1, "address": net1})
+        up1 = socks_wait(passes, port1)
+        got_old = sget(port1, lc, pc, S_DIRECT)
+        got_new = swait(port1, cn["login"], cn["password"], S_DIRECT, lambda g: g.startswith("SITE"), secs=40)
+        check("2.4, 4в: после копии пользователя из копии нет — не входит (тест видит дорогу), новый входит; NAT новой подсети",
+              up1 and got_old == "AUTHFAIL" and got_new.startswith("SITE") and f"-s {net1} " in nat_rules(),
+              (got_old, got_new, nat_rules()[-300:]))
+        res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": False, "server_socks": True}))
+        up = socks_wait(passes, port)
+    sc = socksbox.read_conf(hd)
+    nat, left = nat_rules(), socks_left()
+    check("2.4, 4в: восстановление — вход заново на порту и подсети из копии, пользователи из копии; NAT подсети, что была "
+          "после копии, ушёл, подсети из копии — стоит; кабель и пересылка на месте",
+          res.get("restarted") is True and up and sc.port == port and str(sc.network.network) == net0
+          and [p.public_key for p in sc.peers] == ids0 and f"-s {net1} " not in nat and f"-s {net0} " in nat
+          and left["cable"] and left["forward"] and not listening(port1, "tcp"), (res, up, sc.port, nat[-400:], left))
+    m = Mark()
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]), secs=60)
+    check("2.4, 4в: пользователь из копии со своим логином и паролем ходит «Напрямую» со своим прежним адресом",
+          ok_from(ips[c])(got), got)
+    s0 = sk_counts()
+    got = sget(port, la, pa, S_DIRECT)
+    s1 = sk_counts()
+    check("2.4, 4в: личное «Блокировать» пользователя из копии — отказ, до сайта ни пакета; мимо — 0",
+          not got.startswith("SITE") and s1[3] == s0[3] and m.leaks() == (0, 0), (got, s0, s1, m.leaks()))
+    got = sget(port, cn["login"], cn["password"], S_DIRECT)
+    check("2.4, 4в: добавленный после копии не входит", got == "AUTHFAIL", got)
 
 
 def socks_on_again(eng, st, passes) -> None:
