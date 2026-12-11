@@ -558,17 +558,21 @@ def _nets(version: int, loopback: bool = True) -> list[str]:
     return [str(n) for n in socksinput.LOCAL_NETS if n.version == version and (loopback or not n.is_loopback)]
 
 
-def fw_ruleset(port: int, accept: dict) -> str | None:
-    """Таблица inet awgr_sport (одной транзакцией вместо прежней) или None — обе галочки: отбрасывать нечего."""
+def fw_ruleset(port: int, accept: dict, also=()) -> str | None:
+    """Таблица inet awgr_sport (одной транзакцией вместо прежней) или None — обе галочки: отбрасывать нечего. also — порты,
+    которые программа ещё слушает (смена порта: прежний закрыт той же таблицей, пока программа его не отпустила — этап 2.4,
+    часть 5, Н16)."""
     if accept.get("internet") and accept.get("local"):
         return None
+    more = sorted({int(p) for p in also} - {int(port)})
+    dport = f"{{ {', '.join(str(p) for p in (int(port), *more))} }}" if more else str(int(port))
     verdict = "accept" if not accept.get("internet") else "drop"
     tail = "\t\tdrop\n" if not accept.get("internet") else ""
     return (f"table inet {FW_TABLE}\ndelete table inet {FW_TABLE}\ntable inet {FW_TABLE} {{\n"
             f"\tset local4 {{\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(4))} }}\n\t}}\n"
             f"\tset local6 {{\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(6))} }}\n\t}}\n"
             f"\tchain input {{\n\t\ttype filter hook input priority filter - 10; policy accept;\n"
-            f"\t\tmeta l4proto {{ tcp, udp }} th dport {int(port)} jump sport comment \"{fw_tag(port, accept)}\"\n\t}}\n"
+            f"\t\tmeta l4proto {{ tcp, udp }} th dport {dport} jump sport comment \"{fw_tag(port, accept)}\"\n\t}}\n"
             f"\tchain sport {{\n\t\tfib saddr type local {verdict}\n\t\tip saddr @local4 {verdict}\n"
             f"\t\tip6 saddr @local6 {verdict}\n{tail}\t}}\n}}\n")
 
@@ -613,11 +617,12 @@ def fw_nft_ok(port: int, accept: dict) -> bool:
     return p.returncode == 0 and f'"{fw_tag(port, accept)}"' in (p.stdout or "")
 
 
-def fw_sync(port: int, accept: dict, native=None) -> list[str]:
+def fw_sync(port: int, accept: dict, native=None, also=()) -> list[str]:
     """Файрвол порта (оба слоя на хосте) — таким, как нужно: сначала таблица (закрывающее — раньше открывающего: снятая
     «Из интернета» закрывает порт до того, как правило INPUT его откроет), потом правила INPUT. Таблица не встала —
-    исключение (тот, кто зовёт, порт программе не передаёт). → что сделано, строками."""
-    text = fw_ruleset(port, accept)
+    исключение (тот, кто зовёт, порт программе не передаёт). also — порты, которые программа ещё слушает (fw_ruleset).
+    → что сделано, строками."""
+    text = fw_ruleset(port, accept, also)
     _nft_host(text or f"table inet {FW_TABLE}\ndelete table inet {FW_TABLE}\n")
     out = (native or _host_native())(["sh", "-c", _fw_script(fw_rules(port, accept), fw_tag(port, accept))],
                                      check=False, timeout=30).stdout or ""

@@ -224,7 +224,36 @@ def ready_ip():
         return None
 
 
+def gen():
+    """Поколение правил nftables хоста (NFT_MSG_GETGEN = 16): меняется при любой смене правил — таблицу панели перечитывать
+    только тогда (nft -t со списками стран — десятые доли секунды)."""
+    got = nl(None, struct.pack("=IHHII", 20, (10 << 8) | 16, 0x5, 3, 0) + struct.pack("=BBH", 0, 0, 0))
+    if not got or got == "ENOENT":
+        return None
+    m = got[0][1]
+    a = 20
+    while a + 8 <= len(m):
+        alen, atype = struct.unpack_from("=HH", m, a)
+        if atype & 0x7FFF == 1 and alen >= 8:
+            return struct.unpack_from(">I", m, a + 4)[0]
+        a += (alen + 3) & ~3
+    return None
+
+
+HTAB = {"gen": None, "val": "?"}
+
+
 def host_tab():
+    g = gen()
+    if g is not None and g == HTAB["gen"]:
+        return HTAB["val"]
+    v = host_tab_read()
+    if g is not None and g == gen():          # за чтение правила не менялись — запомнить
+        HTAB.update(gen=g, val=v)
+    return v
+
+
+def host_tab_read():
     t = tables()
     if t is None:
         return "?"
@@ -245,7 +274,7 @@ def yn(v):
 
 if len(sys.argv) > 2 and sys.argv[2] == "selftest":
     sp = Box("awg-router-socks").get()
-    print("own:", sorted(tables() or []), "port:", Port().get(), "listen:", listening(Port().get()),
+    print("own:", sorted(tables() or []), "gen:", gen(), "port:", Port().get(), "listen:", listening(Port().get()),
           "socks pid:", sp, "guard:", guard(sp) if sp > 0 else "-")
     sys.exit(0)
 end = time.time() + float(sys.argv[1])

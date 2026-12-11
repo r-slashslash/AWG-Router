@@ -139,5 +139,5 @@ while time.time() < end:
     a = connect(p, S2)
     b = connect(p, S1) if a in ("OK", "AUTH") else "-"
     u = f" U{udp(p, i)}" if a == "OK" and i % 5 == 0 else ""
-    print(f"{time.time():.2f} {a} {b}{u}", flush=True)
+    print(f"{time.time():.2f} {a} {b}{u} p={p}", flush=True)
     time.sleep(PAUSE)

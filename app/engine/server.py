@@ -531,14 +531,17 @@ class ServerMixin:
         if not port:
             return
         acc = protos.socks_accept(st)
-        key = (port, acc["internet"], acc["local"])
+        # порты, которые программа ещё слушает (её stats прошлого прохода): сменили порт — прежний под той же таблицей, пока
+        # программа его не отпустит (новый ей передаёт _sync_socks_port уже после файрвола; Н16)
+        also = tuple(sorted(p for p in getattr(self, "_socks_prog_ports", ()) if p != port))
+        key = (port, acc["internet"], acc["local"], also)
         now = time.time()
         try:
             if key == getattr(self, "_socks_fw_key", None) and now < getattr(self, "_socks_fw_at", 0) and \
                     socksbox.fw_nft_ok(port, acc):
                 self._socks_fw_ok = True
                 return
-            for line in socksbox.fw_sync(port, acc):
+            for line in (socksbox.fw_sync(port, acc, also=also) if also else socksbox.fw_sync(port, acc)):
                 log.info("SOCKS5 input: %s", line)
         except Exception as e:  # noqa: BLE001 — файрвол не встал: порт программе не передаётся (второй слой и так
             self._socks_fw_key = None          # не пустил бы, но порт был бы виден снаружи)
@@ -761,6 +764,8 @@ class ServerMixin:
         except (OSError, ValueError) as e:
             log.info("SOCKS5 input: the program doesn't answer yet (%s)", e)
             return
+        if isinstance(got, dict):
+            self._socks_prog_ports = {int(p) for p in (got.get("tcp") or []) + (got.get("udp") or [])}
         if isinstance(got, dict) and got.get("conf") != socksbox.conf_sum(srv.hd):
             # в силе у программы — не тот файл настроек, что на диске (reload после записи пользователей не дошёл:
             # программа перезапускалась, сокет не ответил): перечитать — по факту, а не по памяти записи (этап 2.4,
