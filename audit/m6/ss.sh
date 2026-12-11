@@ -395,6 +395,7 @@ ss_cut() { # $1 шаг, $2 OP: обрыв (CUTHOW kill|mod), без переза
   spoll_up
   ss_reboot "cut $point $op: after the reboot" bypanel
   note "the same command again"; smark
+  [ "$(ssw)" = on ] || sswset on    # панель снова (та же команда её запускает) — вход работает, пока команда его не уберёт
   if [ "$op" = un ] && [ ! -x /usr/local/bin/awg-router ]; then
     res "cut $point: the helper awg-router is gone — bash install.sh --uninstall again"
     printf 'yes\n1\n1\n' | timeout 600 script -qec "bash $DIR/install.sh --uninstall" /dev/null >"$log.again" 2>&1
