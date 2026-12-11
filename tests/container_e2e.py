@@ -1108,11 +1108,20 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         results.append(("2.4: порт открыт панелью и передан программе — TCP и UDP",
                         "tcp" in ss and "udp" in ss, ss))
         results.append(("2.4: включение SOCKS5 клиенты AmneziaWG не заметили", fail == 0 and ok > 0, (ok, fail)))
-        # пользователь (API — часть 3б2): прямо в файл панели, как это сделает она
+        # пользователь через API (часть 3б2): тот же путь, что у POST /api/users с "proto": "socks" (сеть стенда строит
+        # свой Engine без app.panel — ServerManager напрямую, как в обработчике)
+        uid_ = eng.srv.add_client("socks-e2e", "socks")
+        cfg = eng.srv.client_config(uid_)
+        login, pw = cfg["login"], cfg["password"]
         sc = socksbox.read_conf(hd)
-        uid_, login, pw = socksbox.add_user(sc)
-        socksbox._write(os.path.join(hd, socksbox.CONF_NAME), sc.render(), 0o600)
         uip = sc.peer(uid_).ip
+        try:
+            with open(os.path.join(hd, socksbox.RUN, socksbox.INPUT_CONF)) as f:
+                prog = f.read()
+        except OSError as e:
+            prog = str(e)
+        results.append(("2.4: файл программы в контейнере — пользователь с хешем, пароля нет",
+                        login in prog and pw not in prog and cfg["port"] == port, prog[:200]))
         in_ns(config.ROUTER_NAME, "nft", "-f", "-", input=(
             "table inet e2e_socks {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
             f"  ip saddr {uip} udp dport 53 counter\n  ip saddr {uip} tcp dport 80 counter\n"
@@ -1136,6 +1145,7 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
                         got.startswith("SITE") and c[0] > 0 and c[1] > 0, (got, c)))
         results.append(("2.4: с адреса самого входа и с чужих адресов подсети — ни пакета", c[2] == 0 and c[3] == 0, c))
         results.append(("2.4: неверный пароль — отказ", socks_get(port, login, pw[:-1] + "x") == "AUTHFAIL", ""))
+        socks_users(results, eng, passes, in_ns, port)
         results.append(("2.4: SOCKS5 — клиенты AmneziaWG и WireGuard ходят, как ходили",
                         wait_site(30).startswith("SITE") and (not wg["on"] or wait_site(30, WCLI_NS).startswith("SITE")),
                         ""))
@@ -1146,12 +1156,47 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         results.append(("2.4: стёртый страж входа SOCKS5 проход ставит снова",
                         g is not None and g.returncode == 0 and wait_socks(port, login, pw).startswith("SITE"),
                         g.stderr if g else ""))
+        # частичный сброс дороги (урок «частичный сброс»): правила 7000 нет, а в основной таблице входа — дорога на адрес
+        # маршрутизатора в связи (не адрес готовности). Пакеты пользователя туда — только мимо стража: он их отбрасывает
+        # (rt ip nexthop), маршрутизатор не видит ни одного; следующий проход ставит правило снова
+        p = in_ns(name, "ip", "-j", "-4", "addr")
+        lin = next((x.get("ifname") for x in json.loads((p.stdout if p else "") or "[]")
+                    for a in x.get("addr_info") or [] if a.get("local") == lay["socks"]), None)
+        in_ns(name, "ip", "rule", "del", "pref", "7000")
+        in_ns(name, "ip", "route", "replace", "default", "via", lay["router"], "dev", lin or "eth0", "onlink")
+        before = rc()
+        got = socks_get(port, login, pw)
+        after = rc()
+        in_ns(name, "ip", "route", "del", "default")
+        results.append(("2.4: дорога входа мимо адреса готовности — страж не пускает, маршрутизатор не видит ни пакета",
+                        not got.startswith("SITE") and after[1] == before[1], (lin, got, before, after)))
+        passes(1)
+        got = wait_socks(port, login, pw)
+        results.append(("2.4: правило дороги пользователей проход ставит снова", got.startswith("SITE"), got))
         # перезапуск входа: программа без порта, пока панель не передаст его после стража
         sh("docker", "restart", "-t", "1", name)
         passes()
         got = wait_socks(port, login, pw)
         results.append(("2.4: перезапуск входа SOCKS5 — порт снова передан после стража, работает",
                         got.startswith("SITE"), got))
+        # страж панели не встал (nft отказал) — порт программе не передаётся, хотя программа запущена (её страж из файла)
+        real = routernet.socks_guard_ruleset
+
+        def broken(*a, **kw):
+            return "table inet awgr_sguard {\n broken" if "link" in kw else real(*a, **kw)
+        routernet.socks_guard_ruleset = broken
+        try:
+            sh("docker", "restart", "-t", "1", name)
+            passes(2)
+            ss = sh("ss", "-Hlntu", f"sport = :{port}", check=False).stdout
+            prog_up = bool(pid_of(name))
+        finally:
+            routernet.socks_guard_ruleset = real
+        results.append(("2.4: страж панели не встал — программа без порта (ни TCP, ни UDP)",
+                        prog_up and not ss.strip(), (prog_up, ss)))
+        passes()
+        got = wait_socks(port, login, pw)
+        results.append(("2.4: страж встал — порт передан, работает", got.startswith("SITE"), got))
         # выключатель: контейнер остановлен и без автозапуска, порт закрыт
         eng.store.mutate(lambda s: s["settings"]["socks"].__setitem__("on", False))
         passes(1)
@@ -1167,6 +1212,230 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
     finally:
         dnsp.kill()
         in_ns(config.ROUTER_NAME, "nft", "delete", "table", "inet", "e2e_socks")
+
+
+SITE2_IP = "198.51.100.80"         # сайт не в частной сети: личные правила к частным сетям не применяются (LOCAL_NETS)
+EXIT_USER, EXIT_PW = "exu", "expw-e2e"
+# клиент SOCKS5 с одним долгим соединением (урок «долгое соединение клиента»): читает поток, пока его не оборвут
+SOCKS_LONG = r"""
+import socket, struct, sys, time
+host, port, login, pw, dst, dport, secs = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], \
+    int(sys.argv[6]), float(sys.argv[7])
+try:
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02")
+    s.recv(2)
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL", time.time()); sys.exit()
+    s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", dport))
+    r = s.recv(10)
+    if len(r) < 2 or r[1] != 0:
+        print("REFUSED", time.time()); sys.exit()
+    print("UP", time.time(), flush=True)
+    s.settimeout(0.5)
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        try:
+            if not s.recv(65536):
+                print("CLOSED", time.time()); sys.exit()
+            time.sleep(0.05)
+        except socket.timeout:
+            continue
+    print("OPEN", time.time())
+except OSError as e:
+    print("CLOSED", time.time(), e)
+"""
+# клиент SOCKS5 UDP ASSOCIATE (звонки): датаграмма к эху за хостом через вход и маршрутизатор
+SOCKS_UDP = r"""
+import socket, struct, sys
+host, port, login, pw, dst, dport = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6])
+try:
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("0.0.0.0", 0))
+    u.settimeout(6)
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02")
+    s.recv(2)
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL"); sys.exit()
+    s.sendall(b"\x05\x03\x00\x01" + socket.inet_aton("0.0.0.0") + struct.pack(">H", u.getsockname()[1]))
+    r = s.recv(10)
+    if len(r) < 10 or r[1] != 0:
+        print("REFUSED", r[1:2].hex()); sys.exit()
+    bnd = (socket.inet_ntoa(r[4:8]), struct.unpack(">H", r[8:10])[0])
+    if bnd[0] == "0.0.0.0":
+        bnd = (host, bnd[1])
+    for _ in range(3):
+        u.sendto(b"\x00\x00\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", dport) + b"ping", bnd)
+        try:
+            data, _ = u.recvfrom(2048)
+            print(data[10:].decode()); sys.exit()
+        except socket.timeout:
+            continue
+    print("NOREPLY")
+except OSError as e:
+    print("FAIL", e)
+"""
+
+
+def socks_long(port, login, pw, dst, dport, secs) -> subprocess.Popen:
+    return subprocess.Popen(["nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_LONG,
+                             CLI_HOST, str(port), login, pw, dst, str(dport), str(secs)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def long_end(p: subprocess.Popen) -> tuple[str, float]:
+    """Чем кончилось долгое соединение: ("CLOSED" | "OPEN" | "AUTHFAIL" | "REFUSED", когда) — по последней такой строке."""
+    out = p.communicate(timeout=60)[0]
+    for line in reversed(out.splitlines()):
+        w = line.split()
+        if w and w[0] in ("CLOSED", "OPEN", "AUTHFAIL", "REFUSED"):
+            try:
+                return w[0], float(w[1])
+            except (IndexError, ValueError):
+                return w[0], 0.0
+    return out.strip()[:120], 0.0
+
+
+def socks_users(results, eng, passes, in_ns, port) -> None:
+    """Пользователи SOCKS5 через API (этап 2.4, часть 3б2): каждый — отдельный клиент маршрутизатора. Личное «Блокировать» к
+    сайту не в частной сети — ни пакета дальше маршрутизатора; личный выход (выход SOCKS5 стенда) — сайт видит выход, мимо —
+    0; остальные идут, как шли. UDP ASSOCIATE — через маршрутизатор к эху. Долгие соединения: выключенного и удалённого
+    обрывает сразу, у остальных — ни разрыва; «Новый пароль» — обрыв только его, старый пароль не входит."""
+    from app import checks, config
+    procs = []
+    peers = tempfile.mktemp(prefix="awgr-exit-peers-")
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", f"{SITE2_IP}/32", "dev", "lo", check=False)
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", "1.1.1.1/32", "dev", "lo", check=False)   # проверка выхода
+    sh("ip", "route", "replace", f"{SITE2_IP}/32", "via", SITE_IP)
+    sh("nft", "-f", "-", input=("table inet e2e_s2 {\n chain f {\n  type filter hook forward priority -10; policy accept;\n"
+                                f"  ip daddr {SITE2_IP} counter\n }}\n}}\n"))
+    srv = os.path.join(ROOT, "tests", "e2e_servers.py")
+    for args, env in ((["http", "SITE2", SITE2_IP, "1.1.1.1"], None), (["echo", "ECHO", SITE_IP], None),
+                      (["stream", f"{SITE_IP}:5001"], None),
+                      (["socks", SITE_IP, "1080", EXIT_USER, EXIT_PW], {**os.environ, "AWGR_PEERS": peers})):
+        procs.append(subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, srv, *args], env=env))
+    time.sleep(1)
+
+    def s2():
+        p = sh("nft", "-j", "list", "table", "inet", "e2e_s2", check=False)
+        return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
+
+    def creds(pk):
+        c = eng.srv.client_config(pk)
+        return c["login"], c["password"]
+    uid = None
+    users_ = []
+    try:
+        a, b, c = (eng.srv.add_client(n, "socks") for n in ("socks-a", "socks-b", "socks-c"))
+        users_ = [a, b, c]
+        (la, pa), (lb, pb), (lc, pc) = creds(a), creds(b), creds(c)
+        ips = {k: socksbox.read_conf(config.SOCKS_HOST_DIR).peer(k).ip for k in users_}
+        results.append(("2.4: три пользователя через API — у каждого свой адрес, логин и пароль",
+                        len(set(ips.values())) == 3 and len({la, lb, lc}) == 3 and len({pa, pb, pc}) == 3, ips))
+        in_ns(config.ROUTER_NAME, "nft", "-f", "-", input=(
+            "table inet e2e_socks2 {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+            f"  ip saddr {ips[a]} ip daddr {SITE2_IP} counter\n  ip saddr {ips[c]} udp dport 7 counter\n }}\n}}\n"))
+
+        def rc2():
+            p = in_ns(config.ROUTER_NAME, "nft", "-j", "list", "table", "inet", "e2e_socks2")
+            got = [e["counter"]["packets"] for x in json.loads((p.stdout if p else "") or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
+            return (got + [0, 0])[:2]
+        # личные настройки — как PUT /api/clients/<номер> (checks.client_policy), выход SOCKS5 — как POST /api/upstreams
+        uid = "ue2esocks"
+
+        def setup(st):
+            st["upstreams"].append({"id": uid, "name": "e2e-socks", "num": Store.free_num(st), "enabled": True,
+                                    "config": f"socks5://{EXIT_USER}:{EXIT_PW}@{SITE_IP}:1080", "fallback": "block",
+                                    "created": time.time(), "quota": None, "quota_action": None})
+            st["clients"][a] = {**checks.client_policy(st, {"outbound": "block"}), "name": "socks-a"}
+            st["clients"][b] = {**checks.client_policy(st, {"outbound": "up:" + uid}), "name": "socks-b"}
+        eng.store.mutate(setup)
+        end, got_b = time.time() + 90, ""
+        while time.time() < end:
+            passes(1)
+            got_b = socks_get(port, lb, pb, SITE2_IP)
+            if got_b.startswith("SITE2") and HOST_IP not in got_b:
+                break
+            time.sleep(2)
+        n0, r0 = s2(), rc2()
+        got_a = socks_get(port, la, pa, SITE2_IP)
+        n1, r1 = s2(), rc2()
+        results.append(("2.4: личное «Блокировать» пользователя SOCKS5 — к сайту ни пакета дальше маршрутизатора",
+                        not got_a.startswith("SITE2") and r1[0] > r0[0] and n1 == n0, (got_a, r0, r1, n0, n1)))
+        try:
+            with open(peers) as f:
+                pn0 = len(f.read().split())
+        except OSError:
+            pn0 = 0
+        got_b = socks_get(port, lb, pb, SITE2_IP)
+        n2 = s2()
+        try:
+            with open(peers) as f:
+                pn1 = len(f.read().split())
+        except OSError:
+            pn1 = 0
+        results.append(("2.4: личный выход пользователя SOCKS5 — сайт видит выход, мимо него ни пакета",
+                        got_b.startswith("SITE2") and HOST_IP not in got_b and pn1 > pn0 and n2 == n1,
+                        (got_b, pn0, pn1, n1, n2)))
+        got_c = socks_get(port, lc, pc, SITE2_IP)
+        results.append(("2.4: остальные пользователи SOCKS5 — как у всех («Напрямую»)",
+                        got_c.startswith("SITE2") and HOST_IP in got_c and s2() > n2, got_c))
+        reset_counts()
+        r0 = rc2()
+        got = sh("nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_UDP, CLI_HOST, str(port),
+                 lc, pc, SITE_IP, "7", check=False, timeout=40).stdout.strip()
+        n, r1 = counts(), rc2()
+        results.append(("2.4: UDP ASSOCIATE (звонки) — через вход и маршрутизатор к эху, с адреса пользователя, мимо — 0",
+                        got == "ECHO" and r1[1] > r0[1] and n[0] == 0 and n[1] > 0, (got, r0, r1, n)))
+        # долгие соединения: выключили одного, удалили другого — обрыв только их
+        pa_, pb_, pc_ = (socks_long(port, lg, pw_, SITE_IP, 5001, 14) for lg, pw_ in ((la, pa), (lb, pb), (lc, pc)))
+        time.sleep(4)
+        t_off = time.time()
+        eng.srv.update_client(a, enabled=False)
+        time.sleep(4)
+        t_del = time.time()
+        eng.srv.delete_client(b)
+        users_.remove(b)
+        ea, eb, ec = long_end(pa_), long_end(pb_), long_end(pc_)
+        results.append(("2.4: выключенный пользователь SOCKS5 — его открытое соединение оборвано сразу",
+                        ea[0] == "CLOSED" and 0 <= ea[1] - t_off < 3, (ea, t_off)))
+        results.append(("2.4: удалённый пользователь SOCKS5 — его открытое соединение оборвано сразу",
+                        eb[0] == "CLOSED" and 0 <= eb[1] - t_del < 3, (eb, t_del)))
+        results.append(("2.4: остальные пользователи SOCKS5 обрывов не заметили", ec[0] == "OPEN", ec))
+        results.append(("2.4: выключенный и удалённый больше не входят",
+                        socks_get(port, la, pa) == "AUTHFAIL" and socks_get(port, lb, pb) == "AUTHFAIL", ""))
+        # «Новый пароль»: обрыв его соединения, прежний пароль не входит, новый — входит
+        pc2 = socks_long(port, lc, pc, SITE_IP, 5001, 10)
+        time.sleep(3)
+        t_pw = time.time()
+        new = eng.srv.socks_password(c)
+        ec2 = long_end(pc2)
+        results.append(("2.4: новый пароль — соединение по прежнему оборвано, прежний не входит, новый входит",
+                        ec2[0] == "CLOSED" and 0 <= ec2[1] - t_pw < 3 and socks_get(port, lc, pc) == "AUTHFAIL"
+                        and wait_socks(port, lc, new["password"]).startswith("SITE"), (ec2, t_pw)))
+        eng.srv.update_client(a, enabled=True)
+        results.append(("2.4: включили снова — входит", wait_socks(port, la, pa).startswith("SITE"), ""))
+    finally:
+        for k in users_:
+            try:
+                eng.srv.delete_client(k)
+            except Exception as e:  # noqa: BLE001
+                print("  cleanup:", e)
+        if uid:
+            eng.store.mutate(lambda st: st.__setitem__("upstreams", [u for u in st["upstreams"] if u.get("id") != uid]))
+            passes(1)
+        for p in procs:
+            p.kill()
+        in_ns(config.ROUTER_NAME, "nft", "delete", "table", "inet", "e2e_socks2")
+        sh("nft", "delete", "table", "inet", "e2e_s2", check=False)
+        sh("ip", "route", "del", f"{SITE2_IP}/32", check=False)
+        for ip in (SITE2_IP, "1.1.1.1"):
+            sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "del", f"{ip}/32", "dev", "lo", check=False)
 
 
 def ask(ns, server=SITE_IP, name="plain.test") -> str:

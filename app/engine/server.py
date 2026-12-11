@@ -627,6 +627,15 @@ class ServerMixin:
         except (OSError, ValueError) as e:
             log.info("SOCKS5 input: the program doesn't answer yet (%s)", e)
             return
+        if isinstance(got, dict) and got.get("conf") != socksbox.conf_sum(srv.hd):
+            # в силе у программы — не тот файл настроек, что на диске (reload после записи пользователей не дошёл:
+            # программа перезапускалась, сокет не ответил): перечитать — по факту, а не по памяти записи (этап 2.4,
+            # часть 3б2: удалённый или выключенный пользователь не остаётся с доступом)
+            try:
+                log.info("SOCKS5 input: its settings are not the file on disk — reload: %s",
+                         socksbox.control(srv.hd, {"op": "reload"}))
+            except (OSError, ValueError) as e:
+                log.info("SOCKS5 input: reload: %s", e)
         if isinstance(got, dict) and socksbox.port_ok(got, port):
             self._socks_port_fail = None
             return

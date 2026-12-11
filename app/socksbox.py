@@ -21,6 +21,7 @@
 по stats, что порта у неё нет, и открывает его снова."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import logging
@@ -241,6 +242,40 @@ def add_user(sc: awgserver.ServerConf, login: str | None = None, password: str |
     return pid, login, password
 
 
+def set_password(sc: awgserver.ServerConf, pid: str, password: str | None = None) -> str:
+    """«Новый пароль» пользователя (этап 2.4, часть 3б2; кнопка — этап 3.2): в файле панели (в памяти; записывает тот, кто
+    зовёт). Программа видит другой хеш — обрывает соединения только этого пользователя (socksinput.reload). → пароль."""
+    p = sc.peer(pid)
+    if p is None:
+        raise KeyError(pid)
+    password = password or gen_password()
+    rest = [(k, v) for k, v in p.extra if k.lower() != "password"]
+    p.extra = rest + [("Password", password)]
+    return password
+
+
+def login_of(p: awgserver.Peer) -> tuple[str, str]:
+    """(логин, пароль) пользователя из файла панели."""
+    ex = {k.lower(): v for k, v in p.extra}
+    return ex.get("login") or "", ex.get("password") or ""
+
+
+def tg_link(host: str, port: int, login: str, password: str) -> str:
+    """Ссылка Telegram «подключить прокси» (Р28): tg://socks?server=…&port=…&user=…&pass=…. Адрес и порт — отдельные поля:
+    адрес IPv6 — без квадратных скобок (awgserver.url_host(…, brackets=False) — одна функция на все ссылки с адресом
+    сервера, правило «готово к IPv6»); всё — в кодировке адреса (знаки пароля не ломают ссылку)."""
+    q = urllib.parse.urlencode({"server": awgserver.url_host(host, brackets=False), "port": int(port),
+                                "user": login, "pass": password}, quote_via=urllib.parse.quote)
+    return f"tg://socks?{q}"
+
+
+def proxy_url(host: str, port: int, login: str, password: str) -> str:
+    """«Одной строкой» (Р28): socks5://логин:пароль@адрес:порт — для программ с прокси (curl, браузер); адрес IPv6 — в
+    квадратных скобках (awgserver.url_host)."""
+    q = lambda v: urllib.parse.quote(v, safe="")  # noqa: E731
+    return f"socks5://{q(login)}:{q(password)}@{awgserver.url_host(host)}:{int(port)}"
+
+
 # --------------------------------------------------------------------------------- настройки программы
 def run_dir(hd: str) -> str:
     return _panel(hd, RUN)
@@ -320,6 +355,48 @@ def sync_program(hd: str, cfg: dict) -> bool:
     ensure_run(hd)
     _write(path, json.dumps(cfg, ensure_ascii=False, sort_keys=True), 0o640, gid=_owner()[1])
     return True
+
+
+def apply_users(hd: str, sc: awgserver.ServerConf) -> bool:
+    """Пользователи файла панели — сразу программе (этап 2.4, часть 3б2; так у входа SOCKS5 выглядит «awg syncconf»
+    клиентов VPN): файл настроек программы с теми же серверами DNS, «Принимать подключения» и адресами сервера, что в нём уже
+    записаны (их сверяет проход — _socks_program), и с пользователями из sc; потом — reload: удалённый, выключенный, с
+    новым паролем — обрыв только его. Файла программы ещё нет или он чужой версии — ничего: его напишет проход до запуска
+    контейнера (ensure). Программа не ответила (перезапускается, контейнер остановлен) — не ошибка: файл уже на диске,
+    при запуске она прочтёт его, а работающую проход сверит по отпечатку в stats (_sync_socks_port) и попросит перечитать.
+    → записан ли файл."""
+    path = os.path.join(run_dir(hd), INPUT_CONF)
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(old, dict) or old.get("version") != socksinput.VERSION:
+        return False
+    us = [{"login": u["login"], "password": u["password"], "addr": u["addr"]} for u in users(sc)]
+    acc = old.get("accept") if isinstance(old.get("accept"), dict) else None
+    cfg = socksinput.build_config(us, str(sc.network.network) if sc.network else old.get("subnet"),
+                                  old.get("dns") or [], acc, old.get("own") or [], old=old)
+    if not sync_program(hd, cfg):
+        return False
+    try:
+        ans = control(hd, {"op": "reload"})
+    except (OSError, ValueError) as e:
+        log.info("SOCKS5 input: reload: %s (the file is written; checked by the next pass)", e)
+        return True
+    if not (isinstance(ans, dict) and ans.get("ok")):
+        log.warning("SOCKS5 input: reload refused: %s", ans)
+    return True
+
+
+def conf_sum(hd: str) -> str | None:
+    """Отпечаток файла настроек программы на диске (как его считает программа — socksinput.load_conf): по нему проход
+    сверяет, тот ли файл у программы в силе (stats → conf). Файла нет — None."""
+    try:
+        with open(os.path.join(run_dir(hd), INPUT_CONF), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
 
 
 def own_addrs() -> list[str]:

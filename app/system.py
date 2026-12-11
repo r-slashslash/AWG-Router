@@ -640,6 +640,7 @@ class SocksFiles(Target):
 
     def __init__(self, hd: str):
         Target.__init__(self, "socks-files", 0, "lo", f"{hd.rstrip('/')}/socks.conf", "")
+        self.hd = hd
 
     def host_path(self, p: str) -> str:
         return config.HOST_ROOT + p                 # как socksbox: его папка — путь на хосте
@@ -649,6 +650,12 @@ class SocksFiles(Target):
 
     def dump(self) -> dict:
         return {}                                   # живых данных VPN у прокси нет (онлайн — stats программы, часть 4)
+
+    def sync(self, sc: awgserver.ServerConf) -> None:
+        """Пользователи — программе сразу (этап 2.4, часть 3б2): файл её настроек и reload (socksbox.apply_users). Контейнер
+        перезапускается — программа прочтёт файл при запуске."""
+        from . import socksbox
+        socksbox.apply_users(self.hd, sc)
 
 
 class SocksTarget(Target):
@@ -666,6 +673,12 @@ class SocksTarget(Target):
 
     def dump(self) -> dict:
         return {}
+
+    def sync(self, sc: awgserver.ServerConf) -> None:
+        """Как «awg syncconf» у сервера VPN (этап 2.4, часть 3б2): новые, выключенные, удалённые пользователи и новый пароль —
+        файлом настроек программы и её reload, без перезапуска: обрываются соединения только того, кого это касается."""
+        from . import socksbox
+        socksbox.apply_users(self.hd, sc)
 
 
 class AwgOff(Target):

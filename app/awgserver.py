@@ -480,6 +480,18 @@ def _one_line(prof: ClientProfile, peer: Peer, priv: str, params: dict[str, str]
         raise ServerConfError(Msg("err.bad_value"))
 
 
+def url_host(host: str, brackets: bool = True) -> str:
+    """Адрес сервера в ссылке или конфиге клиента — одна функция на все такие места (правило «готово к IPv6», этап 2.4):
+    адрес IPv6 — в квадратных скобках (`[addr]:port` — Endpoint конфига, socks5://), где адрес и порт — отдельные поля
+    (tg://socks) — brackets=False, без скобок; уже в скобках — так же. Имя и IPv4 — как есть."""
+    h = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        v6 = ipaddress.ip_address(h.split("%", 1)[0]).version == 6
+    except ValueError:
+        v6 = False
+    return f"[{h}]" if v6 and brackets else h
+
+
 def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
                 override: dict[str, str] | None = None) -> str:
     """override — свои параметры клиента поверх серверных (I1–I5; пустое значение — убрать)."""
@@ -497,8 +509,7 @@ def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
     lines += ["", "[Peer]", f"PublicKey = {prof.server_pub}"]
     if peer.psk:
         lines.append(f"PresharedKey = {peer.psk}")
-    host = f"[{prof.host}]" if ":" in prof.host else prof.host
-    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {host}:{prof.port}",
+    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {url_host(prof.host)}:{prof.port}",
               f"PersistentKeepalive = {prof.keepalive}", ""]
     return "\n".join(lines)
 
