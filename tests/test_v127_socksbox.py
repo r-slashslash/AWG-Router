@@ -536,8 +536,10 @@ class PassTest(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d)
+        # файрвол порта (часть 4) — подделкой: настоящий nsenter в хост от root поменял бы файрвол самой машины тестов
         for p in (mock.patch.object(config, "DRY_RUN", False), mock.patch.object(config, "SOCKS_HOST_DIR", self.d),
-                  mock.patch.object(config, "HOST_ROOT", "")):
+                  mock.patch.object(config, "HOST_ROOT", ""), mock.patch.object(socksbox, "fw_sync", return_value=[]), mock.patch.object(socksbox, "fw_nft_ok", return_value=True),
+                  mock.patch.object(socksbox, "fw_drop", return_value=[])):
             p.start()
             self.addCleanup(p.stop)
         self.t, self.e = tr.FakeRouter(tr.FakeSrv(own=True)), tr.eng()
@@ -686,6 +688,7 @@ class PortPassTest(unittest.TestCase):
         self.srv = FakeSocks(self.d)
         self.t.socks, self.t.socks_net = self.srv, NET
         self.e._socks_guarded = self.srv.key
+        self.e._socks_fw_ok = True          # файрвол порта стоит (этап 2.4, часть 4: без него порт не передаётся)
         self.e.ruleset = f"... {NET} ..."
 
     def run_port(self, stats):
@@ -744,6 +747,25 @@ class ClientsTest(unittest.TestCase):
         self.t.socks_net, self.t.socks_files = None, socksbox.files(self.d)
         self.assertFalse([c for c in self.sm.list_clients(self.t) if c["proto"] == "socks"])
 
+
+
+_FW = {}
+
+
+def setUpModule():
+    """Файрвол порта SOCKS5 (этап 2.4, часть 4; socksbox.fw_*) — подделкой во всём модуле: socksbox.remove и проход зовут
+    его, а настоящий nsenter в хост от root поменял бы файрвол самой машины тестов (от nobody — ошибка). Свои проверки
+    файрвола — tests/test_v127_socks5.py. Заменой атрибута, а не mock.patch(...).start(): mock.patch.stopall в чьей-то
+    очистке снял бы и её."""
+    for name, val in (("fw_sync", []), ("fw_drop", []), ("fw_nft_ok", True)):
+        _FW[name] = getattr(socksbox, name)
+        setattr(socksbox, name, (lambda v: lambda *a, **k: v)(val))
+
+
+def tearDownModule():
+    for name, fn in _FW.items():
+        setattr(socksbox, name, fn)
+    _FW.clear()
 
 if __name__ == "__main__":
     unittest.main()

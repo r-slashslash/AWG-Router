@@ -39,6 +39,14 @@ ip link del awgw0 2>/dev/null || true
 ip link del awgs0 2>/dev/null || true
 while iptables -D FORWARD -i awgs0 -j ACCEPT 2>/dev/null; do :; done
 while iptables -D FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do :; done
+# файрвол порта SOCKS5 (этап 2.4, часть 4): правила INPUT с пометкой awgr-socks-… и таблица inet awgr_sport
+for t in iptables ip6tables; do
+  command -v "$t" >/dev/null || continue
+  "$t" -S INPUT 2>/dev/null | grep -- '--comment awgr-socks-' | sed 's/^-A /-D /' | while read -r r; do
+    "$t" $r 2>/dev/null || true
+  done
+done
+nft delete table inet awgr_sport 2>/dev/null || true
 for l in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awgr[0-9]+' | cut -d@ -f1); do
   ip link del "$l" || true
 done

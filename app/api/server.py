@@ -13,7 +13,7 @@ from ..panel import (app, engine, panel_url, store, tls, updates,
 from ..users import UserError
 from ..store import Store
 from ..version import VERSION
-from .. import checks, srcaddr
+from .. import checks, protos, srcaddr
 
 # Ошибки настроек сервера (users.update_server) → поле формы «Сервер»; ошибки параметров AWG — по ключу
 SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hosts",
@@ -28,6 +28,8 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.port_dns": "port", "srv.port_busy": "port", "srv.bad_subnet": "address",
                  "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address",
                  "srv.subnet_proto": "address", "srv.subnet_link": "address", "srv.subnet_failed": "address",
+                 "srv.socks_subnet_small": "address",
+                 "srv.socks_accept_none": "accept", "srv.bad_accept": "accept",
                  "ev.awg_off_failed": "awg_on"}
 PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
                 "srv.int_max")
@@ -38,7 +40,7 @@ def server_field(m) -> str | None:
         return None
     if m.key in PARAM_ERRORS and isinstance(m.p.get("key"), str):
         return "params." + m.p["key"]
-    if m.key == "srv.awg_hand_change" and isinstance(m.p.get("field"), str):
+    if m.key in ("srv.awg_hand_change", "srv.socks_no_conf") and isinstance(m.p.get("field"), str):
         return m.p["field"]             # контейнер остановлен командой Docker: у того поля, которое без него не поменять (1г)
     return SERVER_FIELDS.get(m.key)
 
@@ -86,79 +88,77 @@ def proto_field(proto: str, m) -> str:
     return f"{proto}.{f}" if f else proto
 
 
+# блоки протоколов, кроме AmneziaWG, в теле `PUT /api/server`: у каждого свой метод ServerManager (поля AmneziaWG — вверху
+# тела, как до 1.27.0); порядок — protos.PROTOS
+BLOCKS = {"wg": "update_wg", "socks": "update_socks"}
+
+
 @app.put("/api/server")
 def put_server(req):
     body = req.json()
-    sub = None
-    if isinstance(body, dict) and "socks" in body:
-        # сервер SOCKS5 (этап 2.4, часть 3б2): пока только выключатель; поля «Сервера» — часть 4 (вместе с вопросами до
-        # сохранения). Вопросов у выключателя нет; с полями других протоколов — после их вопросов и записи: ответ
-        # «спросить» (confirm) не меняет ничего, и выключатель тоже
-        sub = body["socks"]
-        if not isinstance(sub, dict) or "on" not in sub:
-            bad("err.bad_value", field="socks.on")
-        for k in sub:
-            if k not in ("on", "confirm"):
+    if isinstance(body, dict) and isinstance(body.get("socks"), dict):
+        # вход SOCKS5 (этап 2.4, часть 4): только поля его набора (Р26) и его свои — остальное (MTU, keepalive, «видят друг
+        # друга» — у прокси их нет) ошибка у поля, а не молчаливое «сохранено»
+        for k in body["socks"]:
+            if k not in engine.srv.SOCKS_KEYS:
                 bad("err.bad_value", field=f"socks.{k}")
-        body = {k: v for k, v in body.items() if k != "socks"}
-        if not set(body) - {"confirm"}:
-            return _put_socks(sub)      # только SOCKS5: настройки других протоколов не трогать
-    res = _put_server(body)
-    if sub is not None and "confirm" not in res:
-        res = {**res, **_put_socks(sub)}
-    return res
+    return _put_server(body)
 
 
-def _put_socks(sub: dict) -> dict:
+def _block(proto: str, sub, ask_only: bool = False) -> dict:
     try:
-        return engine.srv.update_socks(sub)
+        fn = getattr(engine.srv, BLOCKS[proto])
+        return fn(sub, ask_only=True) if ask_only else fn(sub)
     except (UserError, MsgError) as e:
-        bad(e.msg, field="socks.on")
+        bad(e.msg, field=proto_field(proto, e.msg))
 
 
 def _put_server(body):
     names = tls.names()
-    wg = None
-    if isinstance(body, dict) and "wg" in body:
-        sub = body["wg"]
-        rest = {k: v for k, v in body.items() if k != "wg"}
-        if body.get("confirm") is False and set(rest) - {"confirm"}:
+    blocks = [(p, body[p]) for p in protos.PROTOS if p in BLOCKS and isinstance(body, dict) and p in body]
+    if blocks:
+        rest = {k: v for k, v in body.items() if k not in BLOCKS}
+        if body.get("confirm") is False and (set(rest) - {"confirm"} or len(blocks) > 1):
             # вопросы — все до первой записи: общий DNS (один на все протоколы, этап 2.4, часть 2б; блок над выбором
-            # протокола — сохраняется и при выбранном WireGuard) и поля AmneziaWG — update_server, адреса WireGuard —
-            # update_wg; спрашивать не о чем — сохранить без второго вопроса (и без второй проверки серверов DNS)
-            try:
-                a = engine.srv.update_server(rest, ask_only=True)
-            except (UserError, MsgError) as e:
-                bad(e.msg, field=server_field(e.msg))
-            try:
-                w = engine.srv.update_wg({**sub, "confirm": False} if isinstance(sub, dict) else sub, ask_only=True)
-            except (UserError, MsgError) as e:
-                bad(e.msg, field=proto_field("wg", e.msg))
-            ask = {**(a.get("confirm") or {}), **(w.get("confirm") or {})}
+            # протокола — сохраняется при любом выбранном) и поля AmneziaWG — update_server, поля других протоколов — их
+            # методы; спрашивать не о чем — сохранить без второго вопроса (и без второй проверки серверов DNS)
+            ask = {}
+            if set(rest) - {"confirm"}:
+                try:
+                    a = engine.srv.update_server(rest, ask_only=True)
+                except (UserError, MsgError) as e:
+                    bad(e.msg, field=server_field(e.msg))
+                ask.update(a.get("confirm") or {})
+            for p, sub in blocks:
+                w = _block(p, {**sub, "confirm": False} if isinstance(sub, dict) else sub, ask_only=True)
+                ask.update(w.get("confirm") or {})
             if ask:
                 return {"confirm": ask}
             body = {k: v for k, v in body.items() if k != "confirm"}
-        if isinstance(sub, dict) and "confirm" in body:
-            sub = {**sub, "confirm": body["confirm"]}     # вопрос до сохранения — и о полях WireGuard
-        try:
-            wg = engine.srv.update_wg(sub)
-        except (UserError, MsgError) as e:
-            bad(e.msg, field=proto_field("wg", e.msg))
-        if "confirm" in wg:
-            return wg                  # браузер спросит и пришлёт снова; ничего не сохранено
-        sub = body["wg"] if isinstance(body["wg"], dict) else {}
-        if "out_hosts" in sub or "extra_hosts" in sub or "client_host" in sub:
-            st = store.snapshot()
-            engine.addrs_wake(retry=[*srcaddr.out_hosts(st), *engine.inbound_ips(st)])
-        body = {k: v for k, v in body.items() if k != "wg"}
+        out = {}
+        for p, _ in blocks:
+            sub = body[p]
+            if isinstance(sub, dict) and "confirm" in body:
+                sub = {**sub, "confirm": body["confirm"]}     # вопрос до сохранения — и о полях этого протокола
+            got = _block(p, sub)
+            if "confirm" in got:
+                return got                 # браузер спросит и пришлёт снова; ничего не сохранено
+            out = {**out, **got, "configs": bool(out.get("configs") or got.get("configs"))}
+            sub = body[p] if isinstance(body[p], dict) else {}
+            if "out_hosts" in sub or "extra_hosts" in sub or "client_host" in sub:
+                st = store.snapshot()
+                engine.addrs_wake(retry=[*srcaddr.out_hosts(st), *engine.inbound_ips(st)])
+        body = {k: v for k, v in body.items() if k not in BLOCKS}
         if not set(body) - {"confirm"}:
-            return wg                  # только WireGuard: настройки AmneziaWG не трогать
+            return out                 # только другие протоколы: настройки AmneziaWG не трогать
+    else:
+        out = None
     try:
         res = engine.srv.update_server(body)
     except (UserError, MsgError) as e:
         bad(e.msg, field=server_field(e.msg))
-    if wg:
-        res = {**res, **wg}
+    if out:
+        res = {**res, **out}
     if "confirm" in res:
         return res                     # браузер спросит в полосе «Сохранить» и пришлёт снова (адреса не сохранены)
     # адреса: проверить сейчас; сохранили снова — и неработавшие проверяются с начала

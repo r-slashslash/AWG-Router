@@ -870,6 +870,7 @@ our_container() { # $1 container: was it made by this script (its config folder 
 # host (FORWARD in and out of awgs0; its subnet's MASQUERADE is left — nothing comes from that subnet without the cable): the
 # cable goes with the container, the forwarding here.
 socks_down() {
+  local t r
   docker rm -f awg-router-socks >/dev/null 2>&1
   rm -f "${SOCKS_DATA:-$DIR/awg-server/socks}/run/guard.nft" 2>/dev/null
   ip link del awgs0 >/dev/null 2>&1
@@ -879,6 +880,15 @@ socks_down() {
       iptables -D FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT || break
     done
   fi
+  # the SOCKS5 port's firewall: the panel's INPUT rules (marked awgr-socks-<port>-…) and its table — an older version knows neither
+  for t in iptables ip6tables; do
+    command -v "$t" >/dev/null 2>&1 || continue
+    "$t" -S INPUT 2>/dev/null | grep -- '--comment awgr-socks-' | sed 's/^-A /-D /' | while read -r r; do
+      # shellcheck disable=SC2086
+      "$t" $r >/dev/null 2>&1
+    done
+  done
+  command -v nft >/dev/null 2>&1 && nft delete table inet awgr_sport >/dev/null 2>&1
   return 0
 }
 wg_host_down() {
