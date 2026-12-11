@@ -15,6 +15,7 @@ import sys
 
 LOGS, T0, T1, NAME, KIND = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
 BYHAND = sys.argv[6] if len(sys.argv) > 6 else ""
+RESTORE = 15.0       # стёртое руками проход возвращает по факту: RECONCILE_INTERVAL (10 с) и сам проход (у стенда — до 9,1 с)
 GRACE = 4.0          # проба, начатая до ответа API, ещё по прежним галочкам (круг пробы — до ~3 с)
 
 
@@ -136,6 +137,11 @@ for k, (d, first, last) in viol.items():
     ongoing = last >= T1 - 0.05
     if exp and ongoing:
         res.append(f"FAIL: {k} {d:.2f}s from +{first - T0:.2f}s - made by hand, but NOT restored by the end of the window")
+        fail = True
+        continue
+    if exp and d > RESTORE:
+        res.append(f"FAIL: {k} {d:.2f}s from +{first - T0:.2f}s - made by hand, restored only after more than {RESTORE:.0f}s "
+                   "(the pass puts it back by fact: one RECONCILE_INTERVAL and the pass itself)")
         fail = True
         continue
     res.append(f"{'expected (by hand)' if exp else 'FAIL'}: {k} {d:.2f}s from +{first - T0:.2f}s")
