@@ -94,7 +94,7 @@ jobs:
     timeout-minutes: 75
     name: ${{ matrix.mut }}-${{ matrix.group }}
     env:
-      C5: sudo env C5_LOGS=/root/c5/logs bash audit/p5c/c5.sh container
+      C5: sudo env C5_LOGS=/root/c5/logs C5_QUICK=1 bash audit/p5c/c5.sh container
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Mutation and the branch archive

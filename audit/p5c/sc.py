@@ -221,6 +221,41 @@ def do_long(a):
         return "CUT"
 
 
+def do_amb(a):
+    """Две связки с одного адреса, оба логина «с любого порта» (как два телефона за одним NAT в один миг): первая датаграмма —
+    от второго логина. Ответа ему быть не должно, пока непонятно, чья она (иначе она ушла бы с адреса первого)."""
+    out = []
+    try:
+        c1 = conn(a.proxy, a.port, a.bind)
+        c2 = conn(a.proxy, a.port, a.bind)
+        if auth(c1, a.login, a.pw) != "OK" or auth(c2, a.login2, a.pw2) != "OK":
+            return "AMB auth failed"
+        r1 = request(c1, 3, "0.0.0.0", 0)
+        r2 = request(c2, 3, "0.0.0.0", 0)
+        u2 = socket.socket(fam(a.proxy), socket.SOCK_DGRAM)
+        u2.bind((a.bind, 0))
+        u2.settimeout(1.5)
+        hdr = b"\x00\x00\x00" + addr_part(a.dst) + struct.pack("!H", int(a.dport))
+        u2.sendto(hdr + b"amb2 x", (a.proxy, r2[2]))
+        try:
+            u2.recvfrom(2048)
+            out.append("second-login-ANSWERED")
+        except socket.timeout:
+            out.append("second-login-dropped")
+        c2.close()
+        time.sleep(0.5)
+        u2.sendto(hdr + b"amb3 x", (a.proxy, r1[2]))   # второй ушёл — теперь датаграмма с этого адреса ничья, кроме первого
+        try:
+            u2.recvfrom(2048)
+            out.append("after-the-second-left-answered")
+        except socket.timeout:
+            out.append("after-the-second-left-dropped")
+        c1.close()
+    except (OSError, ConnectionError) as e:
+        out.append("ERR:" + type(e).__name__)
+    return "AMB " + " ".join(out)
+
+
 def do_raw(a):
     try:
         s = conn(a.proxy, a.port, None, 5)
@@ -317,6 +352,9 @@ def main():
     elif a.mode == "long":
         a.login, a.pw, a.dst, a.dport, a.secs = r[2], r[3], r[4], int(r[5]), float(r[6])
         do_long(a)
+    elif a.mode == "amb":
+        a.login, a.pw, a.login2, a.pw2, a.dst, a.dport = r[2], r[3], r[4], r[5], r[6], int(r[7])
+        print(do_amb(a))
     elif a.mode == "raw":
         a.hex = r[2]
         print(do_raw(a))

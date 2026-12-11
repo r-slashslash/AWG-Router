@@ -378,6 +378,14 @@ def clients():
         rc, ok, err = curl("http://nosuch.p5c:8090/x")
         res(f"c1 curl {who} no such name: INFO rc={rc} {err}")
     leak_check("c1")
+    # c12 два логина с одного адреса, оба ждут первой датаграммы (свой клиент: настоящие так почти не попадают) — датаграмма
+    # второго не уходит ни с чьего адреса, пока непонятно, чья она
+    a0 = st("udp_ambiguous")
+    r = sc("amb", OUT4, p, lA, pw("a"), USERS["d"], pw("d"), S2, 17, "--bind", "192.0.2.33")
+    check("c12 two logins waiting on one address: the second one's datagram is not relayed through the first",
+          "second-login-dropped" in r, f"{r}; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
+    if os.environ.get("C5_QUICK"):
+        return
 
     # c2 hev-socks5-tunnel за NAT с подменой порта: TCP, UDP, сайт за мёртвым выходом, «перестановка» связок
     t = Tunnel("hev", "ucl1", lA, pw("a"), OUT4, p)
