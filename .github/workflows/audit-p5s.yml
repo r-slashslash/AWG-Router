@@ -1,0 +1,165 @@
+# ВРЕМЕННЫЙ стенд этапа 2.4, часть 5 (AWG Router 1.27.0): вход SOCKS5 на каждом пути запуска под взглядом раз в ~0,02 с в
+# разной среде — Docker 20.10–29, arm64, LXC с настоящей загрузкой, ядро без macvlan (мост), режим хоста, ufw; три сочетания
+# «Принимать подключения» с пробами снаружи (IPv4 и IPv6), с самого сервера, от соседа по частной сети и из контейнера Docker.
+# Каждое задание: 1.26.0 из выпуска → переезд на ветку под взглядом → клиенты AmneziaWG и WireGuard → вход SOCKS5 с пятью
+# пользователями → группа сценариев. Какие задания идут — audit/p5s/run.txt. Удалить с веткой audit-tmp-24m.
+name: audit-p5s
+on:
+  push:
+    branches: [audit-tmp-24m]
+permissions:
+  contents: read
+jobs:
+  stand:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # режим контейнера, свой вход; Docker машины (28–29), macvlan
+          - {id: c-sloc, mode: container, group: sloc}
+          - {id: c-sinet, mode: container, group: sinet}
+          - {id: c-sboth, mode: container, group: sboth}
+          - {id: c-app-sboth, mode: app, group: sboth}
+          - {id: c-ufw-sloc, mode: container, group: sloc, ufw: "on"}
+          # ядро без macvlan: мост запасного способа связи, пара veth у входа SOCKS5
+          - {id: b-sloc, mode: container, group: sloc, mv: "no"}
+          - {id: b-sinet, mode: container, group: sinet, mv: "no"}
+          - {id: b-sboth, mode: container, group: sboth, mv: "no"}
+          # старый Docker (пакеты docker-ce на ubuntu-22.04)
+          - {id: d20-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "20.10"}
+          - {id: d24-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "24.0"}
+          - {id: d26-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "26.1"}
+          - {id: d27-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "27.5"}
+          - {id: d20-b-skd, mode: container, group: skd, os: ubuntu-22.04, docker: "20.10", mv: "no"}
+          # режим хоста
+          - {id: h-sloc, mode: host, group: hsloc}
+          - {id: h-sinet, mode: host, group: hsinet}
+          - {id: h-sboth, mode: host, group: hsboth}
+          - {id: h-ufw-sinet, mode: host, group: hsinet, ufw: "on"}
+          - {id: h22-hskd, mode: host, group: hskd, os: ubuntu-22.04}
+          - {id: hd20-hskd, mode: host, group: hskd, os: ubuntu-22.04, docker: "20.10"}
+          # arm64
+          - {id: a-sloc, mode: container, group: sloc, os: ubuntu-24.04-arm}
+          - {id: a-hsinet, mode: host, group: hsinet, os: ubuntu-24.04-arm}
+          # Docker в непривилегированном контейнере LXD; настоящие загрузки контейнера (systemd) с каждым сочетанием галочек
+          - {id: l-slxc, mode: container, group: slxc, where: lxc}
+          - {id: l-host, mode: host, group: hskd, where: lxc}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 200
+    name: ${{ matrix.id }}
+    env:
+      P6: ${{ matrix.where == 'lxc' && 'sudo lxc exec awgr -- env UPG_LOGS=/root/upg KLOG=0' || 'sudo env UPG_LOGS=/root/upg KLOG=1' }} WGK=${{ matrix.wgk || 'yes' }} bash ${{ matrix.where == 'lxc' && '/root/src' || '.' }}/audit/p5s/p5s.sh ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/p5s/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: ufw on (incoming denied) before the install
+        if: steps.g.outputs.run == '1' && matrix.ufw == 'on'
+        run: |
+          sudo ufw default deny incoming; sudo ufw allow 22/tcp; sudo ufw --force enable; sudo ufw status verbose | head -n 8
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}' || true; uname -r; uname -m; nproc
+          grep -E '^(macvlan|br_netfilter|wireguard) ' /proc/modules || true
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1 || true
+          git archive --prefix=awg-router/ HEAD -- . ':!audit' ':!.github' | gzip >/tmp/branch.tgz
+      - name: macvlan forbidden
+        if: steps.g.outputs.run == '1' && matrix.mv == 'no'
+        run: |
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add p6-d0 type dummy
+          if sudo ip link add link p6-d0 name p6-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del p6-d0
+      - name: WireGuard of the kernel forbidden
+        if: steps.g.outputs.run == '1' && matrix.wgk == 'no'
+        run: |
+          # как ядро без WireGuard (OpenVZ, LXC): файла модуля нет — запрет в modprobe.d машины не годится: вход WireGuard
+          # грузит модуль своим modprobe из смонтированного /lib/modules
+          sudo modprobe -r wireguard || true
+          for f in $(find "/lib/modules/$(uname -r)" -name 'wireguard.ko*'); do sudo mv "$f" "$f.p6hidden"; echo "hidden $f"; done
+          sudo depmod
+          echo "install wireguard /bin/false" | sudo tee /etc/modprobe.d/no-wireguard.conf
+          if sudo ip link add p6-wg type wireguard; then echo "wireguard still works"; exit 1; fi
+          if sudo docker run --rm --cap-add SYS_MODULE -v /lib/modules:/lib/modules:ro alpine:3 sh -c 'apk add -q kmod >/dev/null 2>&1; modprobe wireguard'; then echo "a container still loads it"; exit 1; fi
+      - name: LXD and an unprivileged container
+        if: steps.g.outputs.run == '1' && matrix.where == 'lxc'
+        run: sudo bash audit/p5s/lxc.sh
+      - name: This machine
+        if: steps.g.outputs.run == '1' && matrix.where != 'lxc'
+        run: sudo mkdir -p /root/upg && sudo cp /tmp/branch.tgz /root/upg/branch.tgz
+      - name: Diag
+        if: steps.g.outputs.run == '1'
+        run: $P6 diag
+      - name: Install 1.26.0
+        if: steps.g.outputs.run == '1'
+        run: $P6 install
+      - name: Client, exits, site, probe, the DNS filter of 1.26.0
+        if: steps.g.outputs.run == '1'
+        run: $P6 prep
+      - name: Poll, kernel log, fast client, sender
+        if: steps.g.outputs.run == '1'
+        run: $P6 probes
+      - name: Country lists
+        if: steps.g.outputs.run == '1'
+        run: $P6 lists
+      - name: The move (update 1.26.0 to the branch) under the poll
+        if: steps.g.outputs.run == '1'
+        run: $P6 scn move-up move
+      - name: The WireGuard client (and the DNS filter gone)
+        if: steps.g.outputs.run == '1'
+        run: $P6 wgprep
+      - name: SOCKS5 on, five users, the probes from every side
+        if: steps.g.outputs.run == '1'
+        run: $P6 socksprep
+      - name: Scenarios
+        if: steps.g.outputs.run == '1'
+        run: $P6 group "${{ matrix.group }}"
+      - name: Real boots of the LXD container with each set of SOCKS5 ticks
+        if: steps.g.outputs.run == '1' && matrix.where == 'lxc'
+        run: |
+          boot() {
+            $P6 bmark
+            sudo lxc restart awgr --timeout 120 || sudo lxc restart awgr --force
+            for _ in $(seq 1 60); do sudo lxc exec awgr -- true 2>/dev/null && break; sleep 2; done
+            $P6 renet
+            $P6 bootwin "$1"
+          }
+          $P6 bootunit
+          $P6 scn acc-local new
+          boot boot-local
+          $P6 scn acc-inet new
+          boot boot-inet
+          $P6 scn acc-both new
+          boot boot-both
+          $P6 scn soff new
+          boot boot-off
+          $P6 scn son new
+          $P6 scn panel new
+      - name: Leaks over the whole run
+        if: always() && steps.g.outputs.run == '1'
+        run: $P6 leaks
+      - name: Summary
+        if: always() && steps.g.outputs.run == '1'
+        run: $P6 summary
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $P6 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 400
