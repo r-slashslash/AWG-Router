@@ -1,0 +1,133 @@
+# ВРЕМЕННЫЙ стенд этапа 2.4, часть 5в (AWG Router 1.27.0): настоящие клиенты SOCKS5 (curl, hev-socks5-tunnel, sing-box,
+# Xray, Chrome) — TCP и UDP ASSOCIATE, клиенты за NAT с подменой порта, сервер за NAT 1:1 облака, две программы с одного
+# адреса; перебор паролей снаружи по IPv4 и IPv6 (/64, /48), предел соединений до логина; сканер (nmap); 1000 пользователей.
+# Новая установка ветки (образы собирает установщик на месте) в режиме контейнера и хоста. Какие задания идут — audit/p5c/run.txt;
+# сетевые поломки — задание mut, только у коммита со словом «mut:». Удалить с веткой audit-tmp-24o.
+name: audit-24o
+on:
+  push:
+    branches: [audit-tmp-24o]
+permissions:
+  contents: read
+jobs:
+  stand:
+    if: ${{ !contains(github.event.head_commit.message, 'mut:') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: c-clients, mode: container, group: clients}
+          - {id: h-clients, mode: host, group: clients}
+          - {id: c-guess, mode: container, group: guess}
+          - {id: h-guess, mode: host, group: guess}
+          - {id: c-scan, mode: container, group: scan}
+          - {id: c-k1000, mode: container, group: k1000}
+          - {id: h-k1000, mode: host, group: k1000}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    name: ${{ matrix.id }}
+    env:
+      C5: sudo env C5_LOGS=/root/c5/logs bash audit/p5c/c5.sh ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Is it in run.txt
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/p5c/run.txt; then echo run=1 >>"$GITHUB_OUTPUT"; else echo run=0 >>"$GITHUB_OUTPUT"; fi
+      - name: Machine and the branch archive
+        if: steps.g.outputs.run == '1'
+        run: |
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc
+          sudo mkdir -p /root/c5/logs
+          tar --exclude=./.git --exclude=./audit --exclude=./.github -czf /tmp/branch.tgz --transform 's,^\.,awg-router,' .
+          sudo cp /tmp/branch.tgz /root/c5/branch.tgz
+      - name: Client programs (hev-socks5-tunnel as the panel builds it, sing-box, Xray, nmap)
+        if: steps.g.outputs.run == '1'
+        run: |
+          set -e
+          sudo apt-get install -y -qq nmap >/dev/null
+          docker build -q --target hev -t c5hev . >/dev/null
+          id=$(docker create c5hev); sudo docker cp "$id:/out/hev-socks5-tunnel" /usr/local/bin/; docker rm "$id" >/dev/null
+          curl -fsSL -o /tmp/sb.tgz "https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-linux-amd64.tar.gz"
+          tar -xzf /tmp/sb.tgz -C /tmp && sudo cp /tmp/sing-box-1.14.8-linux-amd64/sing-box /usr/local/bin/
+          curl -fsSL -o /tmp/xr.zip "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip"
+          mkdir -p /tmp/xr && unzip -o -q /tmp/xr.zip -d /tmp/xr && sudo cp /tmp/xr/xray /usr/local/bin/
+          /usr/local/bin/sing-box version | head -1; /usr/local/bin/xray version | head -1; nmap --version | head -1
+          /usr/local/bin/hev-socks5-tunnel 2>&1 | head -2 || true
+      - name: Install the branch
+        if: steps.g.outputs.run == '1'
+        run: $C5 install
+      - name: Networks
+        if: steps.g.outputs.run == '1'
+        run: $C5 net
+      - name: Dead exit, Direct list, DNS servers of the stand
+        if: steps.g.outputs.run == '1'
+        run: $C5 prep
+      - name: SOCKS5 on and users
+        if: steps.g.outputs.run == '1'
+        run: $C5 socks
+      - name: Group
+        if: steps.g.outputs.run == '1'
+        run: $C5 ${{ matrix.group }}
+      - name: Summary
+        if: always() && steps.g.outputs.run == '1'
+        run: $C5 summary
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $C5 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 500
+
+  mut:
+    if: ${{ contains(github.event.head_commit.message, 'mut:') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mut: none, group: guess}
+          - {mut: m-v6-128, group: guess}
+          - {mut: m-no48, group: guess}
+          - {mut: m-nolimit, group: guess}
+          - {mut: m-pre, group: guess}
+          - {mut: none, group: clients}
+          - {mut: m-ambig, group: clients}
+          - {mut: m-dns-input, group: clients}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    name: ${{ matrix.mut }}-${{ matrix.group }}
+    env:
+      C5: sudo env C5_LOGS=/root/c5/logs bash audit/p5c/c5.sh container
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Mutation and the branch archive
+        run: |
+          python3 audit/p5c/mutate.py "${{ matrix.mut }}"
+          git diff --stat
+          sudo mkdir -p /root/c5/logs
+          tar --exclude=./.git --exclude=./audit --exclude=./.github -czf /tmp/branch.tgz --transform 's,^\.,awg-router,' .
+          sudo cp /tmp/branch.tgz /root/c5/branch.tgz
+      - name: Client programs
+        if: matrix.group == 'clients'
+        run: |
+          set -e
+          sudo apt-get install -y -qq nmap >/dev/null
+          docker build -q --target hev -t c5hev . >/dev/null
+          id=$(docker create c5hev); sudo docker cp "$id:/out/hev-socks5-tunnel" /usr/local/bin/; docker rm "$id" >/dev/null
+          curl -fsSL -o /tmp/sb.tgz "https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-linux-amd64.tar.gz"
+          tar -xzf /tmp/sb.tgz -C /tmp && sudo cp /tmp/sing-box-1.14.8-linux-amd64/sing-box /usr/local/bin/
+          curl -fsSL -o /tmp/xr.zip "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip"
+          mkdir -p /tmp/xr && unzip -o -q /tmp/xr.zip -d /tmp/xr && sudo cp /tmp/xr/xray /usr/local/bin/
+      - name: Install the branch with the mutation
+        run: $C5 install
+      - name: Networks
+        run: $C5 net
+      - name: Prep
+        run: $C5 prep
+      - name: SOCKS5 on and users
+        run: $C5 socks
+      - name: Group
+        run: $C5 ${{ matrix.group }}
+      - name: Summary
+        if: always()
+        run: $C5 summary
+      - name: Logs
+        if: always()
+        run: $C5 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 300
