@@ -487,6 +487,15 @@ class UfwTest(Shell):
         self.assertEqual(self.now()["ufw"], ["allow 80/tcp"])
         self.assertIn("TCP 80 stays open", r.stdout)
 
+    def test_no_rule_no_word(self):
+        """Правила для 80 нет — и строки «TCP 80 остаётся открытым» нет, хоть его и слушают; чужих правил ufw не трогает вовсе."""
+        self.rules("allow 22/tcp")
+        self.S["tcp_listen"] = [80]
+        self.save()
+        r, log = self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw_gone 8443 51820\n")
+        self.assertNotIn("TCP 80", r.stdout)
+        self.assertFalse([x for x in log if x.startswith("ufw delete")], log)
+
     def test_port80_free_goes_marked_or_not(self):
         for rule in ("allow 80/tcp", "allow 80/tcp comment 'awg-router'"):
             self.rules(rule)
