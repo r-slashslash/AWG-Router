@@ -10,17 +10,21 @@ speed limits and backups of its own on the **Server** tab and the same DNS for c
 panel and the bot, rules per server and WireGuard exits come stage by stage. A SOCKS5 input and an own port for an
 additional incoming address come later. Most important first.
 
-- **Uninstall with "Remove them too" in host mode no longer lets clients past the exits.** `awg-router uninstall` took the
+- **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the
   panel's rules off before it stopped the AmneziaWG server on the host, and for about a second and a half its clients went
   straight to the internet with the server's address, past the exits (since 1.26.0). The server now stops first, and the
   panel's rules go after it. An AmneziaWG switched off in the panel is no longer started on the way out when it is being
   removed — in both modes, where it would have let its clients out the same way. An uninstall cut off after that stop and run
-  again with "Keep" starts the server on the host again.
+  again with "Keep" starts the server on the host again. In container mode the panel's own AmneziaWG container, when it is
+  being removed, is stopped instead of restarted with its own NAT first — that let its clients out the same way until the
+  installer removed it.
 - **"Remove them too" removes everything.** With "Remove them too" for the AmneziaWG server, `awg-router uninstall` also
   removes the copies of the server the installer set aside earlier — the host's server folder after a move or a new server,
   the containers and files kept by moves and updates — and the keys of the panel's own container; the server on the host goes
-  for good instead of being set aside (another config next to it stays). With "Remove them too" for the panel's settings as
-  well, it removes what the installer put into the system: the panel's ufw rules (TCP 80 only while nothing listens on it),
+  for good instead of being set aside, with its key files and client names (another config next to it stays), and so do the
+  panel's own container's files a move to the host left behind. With "Remove them too" for the panel's settings as
+  well, it removes what the installer put into the system: the programs and the service file the panel installed for a server
+  on the host (also when the server went back to a container since), the panel's ufw rules (TCP 80 only while nothing listens on it),
   and — only when no other AmneziaWG is left on the server — the AmneziaWG kernel module with the Amnezia package source, its
   boot file and the reboot after a kernel panic. Docker stays. The ufw rules the installer and the panel add are marked
   `awg-router` now, so the ports a port change left open go too.
