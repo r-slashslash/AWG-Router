@@ -902,7 +902,7 @@ def input_dir(name: str) -> str | None:
 
 
 def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, restart: bool = True,
-              strict: bool = False, away: str | None = None) -> list[str]:
+              strict: bool = False, away: str | None = None, stop: bool = False) -> list[str]:
     """Снять устройство 1.27.0: всё снова в контейнере AmneziaWG, как до маршрутизатора. Откат ниже 1.27.0 (app.leave:
     hold — правила «до панели» прежнего вида, их и IPv6) и удаление панели или переход в режим хоста (hold=None: без
     панели вход ничего не блокирует).
@@ -915,7 +915,8 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     порт, на котором программа принимает логины, а вошедшим идти некуда; не убрался — откат (strict) не идёт дальше,
     удаление и режим хоста идут (их установщик снимет его сам, router_down). away — DNS клиентов без панели (удаление с оставленным сервером, этап 2.4,
     часть 2д: dnsaway.ruleset): свой вход получает его файлом рядом с конфигом, start.sh без стража ставит его до сервера;
-    без away файл прочь (откат: прежняя версия его не знает). → что сделано, строками для установщика."""
+    без away файл прочь (откат: прежняя версия его не знает). stop — удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой
+    вход не перезапускается, а останавливается — его сейчас же уберёт установщик. → что сделано, строками для установщика."""
     from . import socksbox, system, wginput
     q = urllib.parse.quote
     done = []
@@ -1012,7 +1013,14 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     except FileNotFoundError:
         pass
     system.gate_open(always=True)
-    if restart and own:
+    if stop and own:
+        # удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой вход уходит вместе с панелью. Перезапущенный, он своим NAT
+        # пускал клиентов мимо выходов, пока установщик его не убирал (~1,5 с; стенд — 11–47 пакетов к сайту за мёртвым
+        # выходом); остановленный — никого, и раньше, чем снята защита хоста (без стража и без своего NAT пакеты уходили бы с
+        # адресом клиента)
+        system.docker_api("POST", f"/containers/{q(name)}/stop?t=3", timeout=60)
+        done.append(f"{name} is stopped: it goes with the panel")
+    elif restart and own:
         system.docker_api("POST", f"/containers/{q(name)}/restart?t=3", timeout=60)
         done.append(f"{name} is restarted: it does its own NAT again")
     # без маршрутизатора защита хоста ни к чему — но только когда свой вход снова делает NAT сам: со снятым стражем и до

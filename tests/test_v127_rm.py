@@ -11,6 +11,12 @@
    установщик поставил в систему: правила ufw портов панели (с пометкой `awg-router` — и прежние порты), модуль ядра и источник
    Amnezia, файлы загрузки и запрета модуля, перезагрузка после сбоя ядра. Docker — никогда; TCP 80 — только если его никто не
    слушает; модуль и источник — только если на сервере не осталось другого AmneziaWG.
+3. Часть 6б2 (стенды удаления на машинах GitHub и тестовом VPS): Н22 — «убрать и сервер» в режиме контейнера: модуль удаления
+   перезапускал свой вход его NAT-ом, а установщик убирал его ~1,5 с спустя — 11–47 пакетов к сайту за мёртвым выходом; теперь
+   вход останавливается (до снятия защиты хоста). Н23 — в режиме хоста от сервера оставались имена клиентов (`clientsTable`) и,
+   после переноса из контейнера, файлы его ключей — с ними и папка; а файлы своего контейнера, оставленные переносом на хост
+   (`awg-server/data`), — в папке панели при «убрать сервер, оставить настройки». Н24 — после возврата из режима хоста в режим
+   контейнера «убрать всё» оставляло файл службы и программы, которые панель ставила для сервера на хосте.
 Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
 import contextlib
 import io
@@ -60,6 +66,7 @@ class UninstallModuleTest(unittest.TestCase):
     def setUp(self):
         keep_hup(self)
         self.log = []
+        self.dis = mock.Mock(return_value=[])
 
     def run_main(self, drop, mode="host", t=None, off=None):
         """app.uninstall.main с подделками вокруг; → (вывод, журнал, подделки системы)."""
@@ -94,7 +101,7 @@ class UninstallModuleTest(unittest.TestCase):
                 es.enter_context(mock.patch.object(system, "find_amnezia_any", return_value="amnezia-awg2"))
                 es.enter_context(mock.patch.object(system, "_container_target", return_value=mock.Mock(iface="awg0")))
                 es.enter_context(mock.patch.object(routernet, "input_dir", return_value=None))
-                es.enter_context(mock.patch.object(routernet, "dismantle", return_value=[]))
+                es.enter_context(mock.patch.object(routernet, "dismantle", self.dis))
             es.enter_context(contextlib.redirect_stdout(out))
             self.assertEqual(uninstall.main(), 0)
         return out.getvalue(), sysm
@@ -158,10 +165,71 @@ class UninstallModuleTest(unittest.TestCase):
         out, sysm = self.run_main(drop=False, mode="container")
         sysm["awg_on_left"].assert_called()
 
+    def test_drop_stops_its_own_container(self):
+        """Н22 (часть 6б2): «убрать и сервер» в режиме контейнера — свой вход останавливается, а не перезапускается своим NAT
+        (до docker rm установщика его клиенты шли бы мимо выходов: стенд — 11–47 пакетов к сайту за мёртвым выходом)."""
+        self.run_main(drop=True, mode="container")
+        kw = self.dis.call_args.kwargs
+        self.assertIs(kw.get("stop"), True)
+        self.assertIs(kw.get("restart"), False)
+
+    def test_keep_restarts_its_own_container(self):
+        """«Оставить сервер»: свой вход — перезапуск, он снова делает NAT сам (клиенты остаются на связи — так задумано)."""
+        self.run_main(drop=False, mode="container")
+        kw = self.dis.call_args.kwargs
+        self.assertFalse(kw.get("stop", False))
+        self.assertIsNot(kw.get("restart", True), False)
+
     def test_marks_match(self):
         """Отметка «удаление остановило сервер» — одно имя у модуля и установщика."""
         self.assertIn(f"HOST_STOP_MARK={uninstall.STOP_MARK} ", SH)
 
+
+
+class OwnStopTest(unittest.TestCase):
+    """Н22: dismantle(stop=True) — свой вход останавливается (не перезапуск), и раньше, чем снята защита хоста: со снятым
+    стражем и без своего NAT его пакеты уходили бы с адресом клиента (проверка Х, Х1-04); чужой контейнер не трогается."""
+
+    def setUp(self):
+        import test_v127_installer as ti
+        self.ti = ti
+        self.d = ti.DismantleTest("test_the_rules_go_in_live")
+        self.d.setUp()
+        self.addCleanup(self.d.doCleanups)
+
+    def run_it(self, own=True, **kw):
+        ti = self.ti
+        j = ti.Journal()
+        s = ti.Srv(j, own=own)
+        with contextlib.ExitStack() as es:
+            for p in j.patches():
+                es.enter_context(p)
+            es.enter_context(mock.patch.object(routernet, "input_dir", return_value=self.d.dir if own else None))
+            es.enter_context(mock.patch.object(routernet, "LINK_MARK", self.d.mark))
+            es.enter_context(mock.patch.object(routernet, "outguard_drop", side_effect=lambda: j.log.append(("outguard",))))
+            done = routernet.dismantle("amnezia-awg2", s, None, **kw)
+        return j.log, done
+
+    @staticmethod
+    def calls(log, what):
+        return [i for i, x in enumerate(log) if x[:3] == ("docker", "POST", f"/containers/amnezia-awg2/{what}")]
+
+    def test_stopped_not_restarted_before_the_host_guard_goes(self):
+        log, done = self.run_it(restart=False, stop=True)
+        stop = self.calls(log, "stop")
+        self.assertEqual(len(stop), 1, log)
+        self.assertFalse(self.calls(log, "restart"))
+        self.assertLess(stop[0], log.index(("outguard",)))
+        self.assertIn("amnezia-awg2 is stopped: it goes with the panel", done)
+
+    def test_default_still_restarts(self):
+        log, done = self.run_it()
+        self.assertTrue(self.calls(log, "restart"))
+        self.assertFalse(self.calls(log, "stop"))
+
+    def test_not_ours_never_stopped(self):
+        log, _ = self.run_it(own=False, restart=False, stop=True)
+        self.assertFalse(self.calls(log, "stop") + self.calls(log, "restart"))
 
 class FirewallMarkTest(unittest.TestCase):
     """Правило ufw, которое ставит панель (порт сервера на хосте, WireGuard на хосте), — с пометкой; ufw без пометок — без неё."""
@@ -439,6 +507,24 @@ class HostServerTest(Shell):
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")))                  # и пустая /etc/amnezia
         self.assertNotIn("WARN", r.stdout)
 
+    def test_keys_and_names_go_with_the_folder(self):
+        """Н23 (часть 6б2): имена клиентов (clientsTable) и файлы ключей, которые приносит перенос из контейнера, — тоже прочь,
+        и папка с ними (стенд: «other files in /etc/amnezia/amneziawg stay» — оставалась с ключом удалённого сервера)."""
+        self.server()
+        for n in ("clientsTable", "wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key"):
+            self.touch("etc", "amnezia", "amneziawg", n)
+        r, _ = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
+        self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
+        self.assertNotIn("other files", r.stdout)
+
+    def test_other_config_keeps_only_itself(self):
+        self.server()
+        for n in ("clientsTable", "wireguard_server_private_key.key"):
+            self.touch("etc", "amnezia", "amneziawg", n)
+        self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
+        self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
+        self.assertEqual(os.listdir(self.amn), ["awg1.conf"])
+
     def test_other_config_stays(self):
         self.server()
         self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
@@ -705,6 +791,36 @@ class UninstallFlowTest(Shell):
     def test_keep_without_the_mark_leaves_the_service(self):
         r, log = self.flow("yes,1,1", host=True)
         self.assertNotIn("systemctl enable --now awg-quick@awg0", log)
+
+    def test_host_remove_server_takes_own_container_files_left_by_the_move(self):
+        """Н23: режим хоста после переноса «контейнер → хост» — файлы своего контейнера (копия ключей сервера) остались в
+        папке панели; «убрать сервер, оставить настройки» уносит и их, настройки остаются."""
+        self.touch("opt", "awg-router", "awg-server", "data", "awg0.conf", text="[Interface]\nListenPort = 51821\n")
+        r, _ = self.flow("yes,2,1", host=True)
+        self.assertFalse(os.path.exists(os.path.join(self.panel, "awg-server", "data")), r.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.panel, ".env")))
+        self.assertIn("from before the move to the host removed", r.stdout)
+
+    def test_host_keep_server_keeps_own_container_files(self):
+        self.touch("opt", "awg-router", "awg-server", "data", "awg0.conf", text="[Interface]\nListenPort = 51821\n")
+        self.flow("yes,1,1", host=True)
+        self.assertTrue(os.path.exists(os.path.join(self.panel, "awg-server", "data", "awg0.conf")))
+
+    def test_container_remove_everything_takes_the_host_runtime(self):
+        """Н24: режим контейнера после возврата из режима хоста — программы и файл службы, которые панель ставила для сервера
+        на хосте, остались; «убрать всё» уносит и их (а «оставить настройки» систему не трогает)."""
+        r, _ = self.flow("yes,2,2")
+        self.assertIn("remove_host_runtime", r.stdout)
+
+    def test_container_keep_settings_leaves_the_host_runtime(self):
+        r, _ = self.flow("yes,2,1")
+        self.assertNotIn("remove_host_runtime", r.stdout)
+
+    def test_host_runtime_stays_with_a_config_on_the_host(self):
+        """Конфиг AmneziaWG на хосте (чужой туннель) — программы и файл службы панели остаются: он может ими работать."""
+        self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
+        r, _ = self.flow("yes,2,2")
+        self.assertNotIn("remove_host_runtime", r.stdout)
 
     def test_ports_read_before_the_files_go(self):
         """Порты серверов для ufw — из их конфигов до того, как файлы ушли (иначе правило старого порта без пометки осталось бы)."""
