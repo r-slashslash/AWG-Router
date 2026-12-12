@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   key:
-    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || contains(github.event.head_commit.message, 'phase:c')
+    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || contains(github.event.head_commit.message, 'phase:c') || contains(github.event.head_commit.message, 'phase:d')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
