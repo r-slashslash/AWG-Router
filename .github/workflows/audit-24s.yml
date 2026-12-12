@@ -117,6 +117,12 @@ jobs:
           - {id: m-offstart-h, mut: m-offstart, chain: rmoff, mode: host}
           - {id: m-otherawg, mut: m-otherawg, chain: rmapp, mode: app}
           - {id: m-80, mut: m-80, chain: rmall, mode: own, site80: "1"}
+          - {id: m-none-c, mut: none, chain: rmall, mode: own}
+          - {id: m-h22, mut: m-h22, chain: rmall, mode: own}
+          - {id: m-h22b, mut: m-h22, chain: rmall, mode: own}
+          - {id: m-h23, mut: m-h23, chain: rmall, mode: host}
+          - {id: m-none-sw, mut: none, chain: rmsw, mode: own}
+          - {id: m-h24, mut: m-h24, chain: rmsw, mode: own}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     name: ${{ matrix.id }}
