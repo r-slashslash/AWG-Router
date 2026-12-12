@@ -239,6 +239,10 @@ dnscnt_up() { # счётчики новых соединений к сервер
     for pt in 443 853 53; do
       c="$c  counter ${k%%:*}$pt {}\n"
       r="$r    ip daddr $a th dport $pt counter name ${k%%:*}$pt\n"
+      # часть 6в, фаза h: только настоящие новые соединения (SYN) — «new» считает и продолжение после сброса conntrack
+      [ "$pt" = 53 ] && continue
+      c="$c  counter ${k%%:*}${pt}syn {}\n"
+      r="$r    ip daddr $a tcp dport $pt tcp flags & (fin|syn|rst|ack) == syn counter name ${k%%:*}${pt}syn\n"
     done
   done
   printf "table inet u_dns6 {\n$c  chain m {\n$r  }\n  chain f {\n    type filter hook forward priority -40; policy accept;\n    ct state new jump m\n  }\n  chain o {\n    type filter hook output priority -40; policy accept;\n    ct state new jump m\n  }\n  chain b {\n    type filter hook forward priority -45; policy accept;\n  }\n  chain bo {\n    type filter hook output priority -45; policy accept;\n  }\n}\n" | nft -f -
@@ -288,6 +292,7 @@ dqall() { # $1 метка: клиенты обоих протоколов — и
   done
 }
 dlres() { # $1 файл dnsload: строка итога и секунды, где были потери или ответ дольше 2 с
+  grep '^S ' "$1" | head -1
   grep '^RESULT' "$1" | sed "s/^RESULT /RESULT $MODE /" | tee -a "$L/results.txt"
   awk '$1 == "T" { for (i = 1; i <= NF; i++) { if ($i == "started") s = $(i + 1); if ($i == "answered<=2s") a = $(i + 1); if ($i == "none") n = $(i + 1) }
        if (n > 0 || a < s) print "  slow or lost:", $0 }' "$1" | head -n 20
@@ -993,6 +998,16 @@ ufwback)  # правила ufw, которые были до стенда и к�
     eval "$l" >/dev/null 2>&1 && echo "back: $l"
   done | tee "$L/ufw-back" | noip
   res "ufwback: $(wc -l <"$L/ufw-back") rule(s) from before the stand put back" ;;
+
+dnsmon)  # взгляд за программой DNS (pid, на скольких адресах :53, интерфейсы серверов) до конца задания
+  pkill -f "dmon.py" 2>/dev/null
+  nohup python3 "$HERE/dmon.py" 3600 >>"$L/dmon.log" 2>&1 &
+  sleep 2; res "dnsmon: $(tail -n 1 "$L/dmon.log")" ;;
+
+dnsmonlog)  # взгляд и отметки — по времени (адреса — <ip>)
+  echo "== dmon"; cat "$L/dmon.log" 2>/dev/null | tail -n 80
+  echo "== marks"; tail -n 60 "$L/marks.txt" 2>/dev/null
+  echo "== panel (dns)"; docker logs --since 40m awg-router 2>&1 | grep -iE 'dns|listen|53' | grep -v '"GET \|"POST \|"PUT ' | tail -n 60 | cut -c1-250 | noip ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
 esac

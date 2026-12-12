@@ -66,6 +66,7 @@ async def main():
             res.append((t0, None, None))
 
     start = time.time()
+    print(f"S {LABEL} start {start:.3f}", flush=True)     # часть 6в: начало — сверять с отметками стенда
     n = 0
     while True:
         now = time.time()
@@ -97,4 +98,5 @@ async def main():
             print(f"T {LABEL} +{s:3d}s started {len(a)} answered<=2s {ok} none {sum(1 for x in a if x[1] is None)}")
 
 asyncio.run(main())
+sys.stdout.flush()          # часть 6в: без этого строки «T» в файле терялись (os._exit буфер не сбрасывает)
 os._exit(0)
