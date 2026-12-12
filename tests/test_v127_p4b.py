@@ -284,8 +284,9 @@ class BarAndSaveTest(unittest.TestCase):
 
 class HintsTest(unittest.TestCase):
     def test_in_host(self):
-        self.assertIn("srv.in_host_hint_socks", page('return clientHostHint("203.0.113.5");'))
-        self.assertNotIn("srv.in_host_hint_socks", page('return clientHostHint("203.0.113.5");', proto="wg"))
+        # постоянной подсказки нет (этап 2.5, часть 2): только строки о том, чего не видно
+        self.assertNotIn("srv.in_host_hint", page('return clientHostHint("203.0.113.5");'))
+        self.assertNotIn("srv.in_host_hint", page('return clientHostHint("203.0.113.5");', proto="wg"))
         # «порт не принимает по IPv6» — по его проверке (v6_listen)
         v = {"addrs": {"v4": "203.0.113.5", "v6": ["2001:db8::1"]}}
         self.assertNotIn("srv.v6_not_listening", page('return clientHostHint("2001:db8::1");', **v))
@@ -306,9 +307,8 @@ class HintsTest(unittest.TestCase):
         i18n = read("app", "static", "i18n.js")
         hints = re.findall(r'"srv.panel_dns_hint": "([^"]*)"', i18n)
         self.assertEqual(len(hints), 4)
-        for h in hints:
-            self.assertIn("Chrome", h)
-            self.assertIn("Firefox", h)
+        for h in hints:                       # без «как устроено» (этап 2.5, часть 2): мимо — только включённый вручную
+            self.assertNotIn("браузер", h)
         for h, by_hand in zip(hints, ("включённый вручную", "turned on by hand", "手动开启", "دستی")):
             self.assertIn(by_hand, h)
 
@@ -317,7 +317,7 @@ class TextsTest(unittest.TestCase):
     NEW = ("srv.socks_plain", "srv.socks_accept", "srv.socks_from_internet", "srv.socks_from_local", "srv.socks_local_only",
            "srv.socks_local_hint", "srv.socks_fails", "srv.socks_fails_n", "srv.socks_from_addrs", "srv.port_tcp_udp",
            "srv.need_links",
-           "srv.socks_subnet_hint", "srv.socks_subnet_restart", "srv.in_host_hint_socks", "toast.relink")
+           "srv.socks_subnet_hint", "srv.socks_subnet_restart", "toast.relink")
 
     def test_four_languages(self):
         i18n = read("app", "static", "i18n.js")
@@ -328,10 +328,9 @@ class TextsTest(unittest.TestCase):
         self.assertIn('"srv.socks_accept_none": "Отметьте хотя бы одно."', i18n)
         self.assertIn('"srv.socks_plain": "Логин и пароль SOCKS5 передаются без шифрования."', i18n)
         self.assertIn('"srv.need_links": "Клиентам нужна новая ссылка."', i18n)
-        # в fa адреса с тире и «.x» — между U+2066 и U+2069 (DEVELOPMENT.md, Rules)
-        fa = re.search(r'"srv.socks_local_hint": "([^"]*)"', i18n.split("Object.assign(I18N.fa", )[-1]).group(1)
-        for x in ("172.16–31.x", "100.64–127.x", "10.x", "192.168.x", "127.0.0.1"):
-            self.assertIn("\u2066" + x + "\u2069", fa, x)
+        # «Локальная сеть» без перечня сетей (этап 2.5, часть 2): остаётся только то, чего не видно, — чужие серверы в сети хостинга
+        for h in re.findall(r'"srv.socks_local_hint": "([^"]*)"', i18n):
+            self.assertNotIn("192.168", h)
         # «214 · с 37 адресов»: в fa без «·» у числа — рядом с цифрой точка читается как ноль (۰)
         fa_n = re.findall(r'"srv.socks_fails_n": "([^"]*)"', i18n)
         self.assertEqual(fa_n[:3], ["{n} · {from}"] * 3)

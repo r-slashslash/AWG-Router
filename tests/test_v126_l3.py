@@ -99,9 +99,8 @@ class NoNewConfigsOnDnsTest(unittest.TestCase):
         js = "".join(read("app", "static", "js", f) for f in ("routing.js", "overview.js"))
         self.assertNotIn("panelDnsAsk", js)                     # вопроса не было и у кнопок стран (их нет с 1.27.0)
         self.assertNotIn("cp.dns_confirm", read("app", "static", "i18n.js"))
-        # «Зачем это и как настроить» больше не велит раздать новые конфиги (и Л7.11)
-        best = read("app", "static", "i18n.js").split('"srv.panel_dns_best": "', 1)[1].split('"', 1)[0]
-        self.assertNotIn("конфиг", best)
+        # «Зачем это и как настроить» (Л7.11) убрано: по умолчанию текста нет (владелец 2026-12-13, этап 2.5, часть 2)
+        self.assertNotIn('"srv.panel_dns_best"', read("app", "static", "i18n.js"))
 
 
 class MtuNeedsConfigsTest(unittest.TestCase):
@@ -110,9 +109,9 @@ class MtuNeedsConfigsTest(unittest.TestCase):
 
     def test_panel_code(self):
         srv = read("app", "static", "js", "server.js")
-        for wid, sel in (("w-mtu", "#s-mtu"), ("w-ka", "#s-ka")):
-            # 1.27.0, Р21: строка — сразу за полем, до подсказки (tests/test_v127_ui.py)
-            self.assertIn(f'${{needConfigs("{wid}")}}<span class="hint">', srv)
+        for wid, sel, after in (("w-mtu", "#s-mtu", "</label>"), ("w-ka", "#s-ka", '<span class="hint">')):
+            # 1.27.0, Р21: строка — сразу за полем, до подсказки (tests/test_v127_ui.py); у MTU подсказки нет (этап 2.5, часть 2)
+            self.assertIn(f'${{needConfigs("{wid}")}}{after}', srv)
             self.assertIn(f'show("{wid}", orig("{sel}") !== null', srv)
         save = srv.split('$("#s-save").onclick', 1)[1]
         self.assertIn('"client_mtu" in f || "client_keepalive" in f', save.split('toast(t("toast.reimport"))')[0])

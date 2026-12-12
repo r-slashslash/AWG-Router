@@ -51,7 +51,7 @@ class FieldWarnStyleTest(unittest.TestCase):
             self.assertNotIn('class="hint"', cl[start:at], wid)
         # маскировка: под заголовком, до пояснения
         srv = read("app", "static", "js", "server.js")
-        self.assertIn('<h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}<p class="muted small">', srv)
+        self.assertIn('<h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}</div>', srv)
 
     def test_under_each_ticked_client(self):
         # окно входящего адреса: строка сразу под галочкой клиента, чей адрес меняется

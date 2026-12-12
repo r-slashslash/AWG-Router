@@ -560,7 +560,7 @@ class RoutingTabTest(unittest.TestCase):
 
     def test_texts(self):
         js = self.read("i18n.js")
-        for key in ("re.new_list", "rw.lists", "rw.ready", "ex.route_hint"):
+        for key in ("re.new_list", "rw.lists", "rw.ready"):
             self.assertEqual(js.count(f'"{key}":'), 4, key)
         self.assertNotIn("«Правила»", js)
 
