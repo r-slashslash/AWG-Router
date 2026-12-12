@@ -98,6 +98,8 @@ elif ml.startswith("yes") and not pre.get("module_loaded", "").startswith("yes")
     else:
         bad.append(f"module_loaded=[{ml}] and the uninstall said nothing")
 for k in ("etc_amnezia", "amnezia_files", "units", "wants", "helpers", "host_bin", "nft_tables", "ipt_rules", "links", "copies"):
+    if "runtime" in allow and k in ("units", "helpers", "host_bin") and aft.get(k) == inst.get(k):
+        continue
     # папку /etc/amnezia/amneziawg пакет модуля оставляет при себе — только там, где сервера панели не было (контейнер не панелью)
     want = inst.get(k) if ("app" in allow and k in ("etc_amnezia", "amnezia_files")) else pre.get(k)
     if aft.get(k) != want:
@@ -299,7 +301,8 @@ rm_chain() {
       rm_uninst "$(rm_answers server)" server remove
       rm_snap server
       res "rmsw: copies after 'remove the server, keep the settings': [$(rm_copies)] own data $([ -d "$DIR/awg-server/data" ] && echo LEFT || echo gone) host folder $([ -e /etc/amnezia/amneziawg ] && echo LEFT || echo gone) settings $([ -f "$DIR/data/state.json" ] && echo kept || echo GONE)"
-      ALLOW=settings,ufw,module rm_cmp "remove the server, keep the settings" server
+      # систему (и программы со службой сервера хоста от прежнего режима хоста) уносит только «убрать всё»
+      ALLOW=settings,ufw,module,runtime rm_cmp "remove the server, keep the settings" server
       rm_reinstall
       rm_snap inst
       rm_uninst "$(rm_answers remove)" remove remove
