@@ -1,0 +1,21 @@
+name: audit-24r-ufw
+on:
+  push:
+    branches: [audit-tmp-24r-ufw]
+permissions:
+  contents: read
+jobs:
+  ufw:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Check
+        run: |
+          sudo bash audit/ufw24r/check.sh 2>&1 | tee /tmp/out.txt
+          grep '^RESULT' /tmp/out.txt
+          ! grep -q ': FAIL' /tmp/out.txt
