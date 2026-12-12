@@ -69,6 +69,10 @@ CONF = (f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.0/24\nListenPort = 5
         f"[Peer]\nPublicKey = {'A' * 43}=\nAllowedIPs = 10.8.1.1/32\n")
 
 
+# правило ufw — с пометкой панели (этап 2.4, часть 6б): функция и её пометка из install.sh
+UFW = "UFW_MARK=awg-router\n" + sh_fn("ufw_allow")
+
+
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
 class Shell(unittest.TestCase):
     """Куски install.sh с поддельным docker (tests/fake_docker_p5.py: помнит контейнеры), systemctl, ip и ufw."""
@@ -224,13 +228,13 @@ class MoveToHostFirewallTest(Shell):
     def run_move(self, off, **env):
         self.set_state({"amnezia-awg2": {"status": "exited" if off else "running", "policy": "no"}},
                        {"amnezia-awg2": {"awg0.conf": CONF}})
-        return self.run_sh(sh_fn("move_server") + f'AMN_STOPPED={"off" if off else ""}\nmove_server amnezia-awg2\n', **env)
+        return self.run_sh(UFW + sh_fn("move_server") + f'AMN_STOPPED={"off" if off else ""}\nmove_server amnezia-awg2\n', **env)
 
     def test_ufw_on_the_port_is_allowed(self):
         for off in (True, False):
             with self.subTest(off=off):
                 r, ls = self.run_move(off, UFW="active")
-                self.assertIn("ufw allow 51820/udp", ls, r.stdout)
+                self.assertIn("ufw allow 51820/udp comment awg-router", ls, r.stdout)
 
     def test_ufw_off_nothing(self):
         r, ls = self.run_move(True)
@@ -677,7 +681,7 @@ class AskInstallTest(Shell):
 
 
 class WgSummaryTest(Shell):
-    BODY = sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_summary")
+    BODY = UFW + sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_summary")
 
     def wg(self, port):
         os.makedirs(self.wgd, exist_ok=True)
@@ -689,7 +693,7 @@ class WgSummaryTest(Shell):
         r, ls = self.run_sh(self.BODY + 'WG_WHERE="its own container awg-router-wg"; INSTALL_AWG=container\nwg_summary 0\n',
                             UFW="active")
         self.assertIn("WireGuard (new): its own container awg-router-wg, UDP port 6184 — on", r.stdout)
-        self.assertIn("ufw allow 6184/udp", ls)
+        self.assertIn("ufw allow 6184/udp comment awg-router", ls)
         self.assertIn("Ports are random free ones", r.stdout)
 
     def test_switched_off(self):

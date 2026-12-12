@@ -44,6 +44,14 @@ AllowedIPs = 10.8.1.2/32
 """
 
 
+
+# Система для кусков удаления (этап 2.4, часть 6б): ни одной настоящей команды, которая меняет систему
+SAFE_SYSTEM = (
+    "export AWGR_APT_SRC=/nonexistent/src AWGR_APT_KEYS=/nonexistent/keys AWGR_APT_LISTS=/nonexistent/lists\n"
+    "AWG_SYS=/nonexistent; MODLOAD=/nonexistent/m; PANIC_CONF=/nonexistent/p; MODBLOCK=/nonexistent/b\n"
+    'rmmod() { echo "rmmod $*" >> "$DOCKER_LOG"; }; apt-get() { echo "apt-get $*" >> "$DOCKER_LOG"; }\n'
+    'ufw() { echo "ufw $*" >> "$DOCKER_LOG"; }; sysctl() { :; }; dpkg() { return 1; }; apt-mark() { :; }\n')
+
 class MoveHostTest(unittest.TestCase):
     """Файлы контейнера → сервер на хосте: те же ключи, порт, параметры и клиенты; NAT — панели."""
 
@@ -402,7 +410,9 @@ class InstallerMoveTest(unittest.TestCase):
         self.assertNotIn("docker rename", log)
 
     def uninstall_block(self):
-        return self.part("our_container() {", "if [ \"$UNINSTALL\" = 1 ]") + "uninstall\n"
+        # «убрать всё» (этап 2.4, часть 6б) трогает систему — модуль ядра, источник пакетов, ufw, kernel.panic: в тестах только
+        # подделки и пути, которых нет (тесты идут и от root на машинах, где модуль и его источник стоят по-настоящему)
+        return (SAFE_SYSTEM + self.part("our_container() {", "if [ \"$UNINSTALL\" = 1 ]") + "uninstall\n")
 
     def test_uninstall_keeps_own_server_and_warns_about_folder(self):
         self.container("amnezia-awg2", ours=True)
@@ -460,7 +470,8 @@ class InstallerMoveTest(unittest.TestCase):
         out, log = self.run_sh(self.uninstall_block(), answers="yes,2")
         self.assertIn("systemctl disable --now awg-quick@awg0", log)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "etc/amnezia/amneziawg")))
-        self.assertEqual(len(self.removed()), 1)
+        # этап 2.4, часть 6б («убрать всё», вариант А владельца): сервер убран совсем, а не отложен копией с ключами
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "etc/amnezia")))
         # #27: и служба, и программы панели убраны — новая установка начнёт с чистого места
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "etc/systemd/system/awg-quick@.service")))
         self.assertEqual(os.listdir(os.path.join(self.tmp, "usr/local/bin")), [])
