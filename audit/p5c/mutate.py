@@ -17,6 +17,17 @@ M = {
     "m-ambig": [("            if len({x.user.login for x in free}) > 1:\n", "            if False:\n")],
     # запросы имён — не с адреса пользователя (UDP), а с адреса входа
     "m-dns-input": [("            sk.bind((u.addr, 0))\n            sk.connect(srv)\n", "            sk.connect(srv)\n")],
+    # часть 5в2. Н17: кончилась связка — уходит сопоставление, по которому датаграммы шли последними (а не дольше всех без дела)
+    "m-n17": [("self._drop_bind(min(g.binds.values(), key=lambda b: b.seen))",
+               "self._drop_bind(max(g.binds.values(), key=lambda b: b.seen))")],
+    # Н18: адрес назначения датаграмм не спрашивается — ответ с адреса, который выберет ядро
+    "m-n18": [("            _want_pktinfo(sk)\n", "")],
+    # Н19: публичных адресов в ответе на UDP ASSOCIATE нет — нули
+    "m-n19": [("bnd = bnd_for(lip, s.ip, self.conf.own, self.conf.public)", "bnd = bnd_for(lip, s.ip, self.conf.own)")],
+    # Н20: всего полно — отказ новым (как до 5в2), и предела /48 нет
+    "m-n20-evict": [("                    or (self.pre_total >= PRE_TOTAL and not self._evict())):",
+                     "                    or self.pre_total >= PRE_TOTAL):")],
+    "m-n20-48": [("                    or (net != key and len(self.pre_net.get(net, ())) >= PRE_PER_NET)\n", "")],
 }
 name = sys.argv[1]
 t = open(F).read()

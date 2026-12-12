@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """ВРЕМЕННЫЙ стенд этапа 2.4, часть 5в: сценарии (шаги c5.sh prep, socks, clients, guess, scan, k1000, summary).
+Часть 5в2 (исправления Н17–Н20): c7 (облако с NAT 1:1 — входящий адрес SOCKS5 именем, его разбирает панель), c11 (ответ UDP с
+адреса, куда слал клиент), g7 (предел /48 до логина) — проверки вместо INFO, g8 (наплыв с 20 адресов IPv4 — вытеснение);
+C5_PART — выборочный кусок группы clients для заданий поломок (c2, c7, c11).
 
 Итог — строки «RESULT <режим> <проверка>: PASS|FAIL|INFO …» (FAIL — то, что должно было быть иначе; INFO — как ведёт себя
 настоящая программа, без оценки). Удалить с веткой audit-tmp-24o.
@@ -343,11 +346,44 @@ def verdict(line):
 
 
 # ------------------------------------------------------------------ группа clients
+CLOUD_NAME = "cloud.c5.test"
+
+
+def cloud_name(a):
+    """Н19: входящий адрес SOCKS5 — имя «облака» (у людей — публичный адрес облака или его имя DDNS); имя знает только
+    /etc/hosts контейнера панели — разбирает его сама панель (в своём потоке), программа получает адрес в файле настроек."""
+    sh(["docker", "exec", "awg-router", "sh", "-c", f"grep -q {CLOUD_NAME} /etc/hosts || echo '{CLOUD} {CLOUD_NAME}' >> /etc/hosts"])
+    r = a.call("PUT", "server", {"socks": {"extra_hosts": [CLOUD_NAME], "client_host": CLOUD_NAME, "confirm": True}})
+    got = None
+    t0 = time.time()
+    while time.time() - t0 < 90:
+        try:
+            got = json.load(open(SDIR + "/run/input.json")).get("public")
+        except (OSError, ValueError):
+            got = None
+        if got and CLOUD in got:
+            break
+        time.sleep(1)
+    check("c7 the panel gave the program the cloud's public address (a name it resolved itself)", bool(got) and got[0] == CLOUD,
+          f"public {got} after {round(time.time() - t0)} s; api {str(r)[:100]}")
+
+
 def clients():
     a = api()
     p = port()
     lA, lB, lC = USERS["a"], USERS["b"], USERS["c"]
     name_counters([lA, lB, lC, USERS["d"]])
+    part = os.environ.get("C5_PART")
+    if part:                            # задание поломки: только свой кусок
+        if part == "c2":
+            hev_swap(p, lA)
+        elif part == "c7":
+            cloud_name(a)
+            cloud(p)
+        elif part == "c11":
+            multi_ip(a, p)
+        leak_check(part)
+        return
     # c1 curl: имя разбирает прокси (socks5h), адрес, сайт за мёртвым выходом, неверный пароль, без логина, IPv6, имя без IPv4
     for who, ns, px in (("out4", "uout", OUT4), ("out6", "uout", f"[{OUT6}]"), ("loc", None, "127.0.0.1"),
                         ("nat", "ucl1", OUT4)):
@@ -388,20 +424,7 @@ def clients():
         return
 
     # c2 hev-socks5-tunnel за NAT с подменой порта: TCP, UDP, сайт за мёртвым выходом, «перестановка» связок
-    t = Tunnel("hev", "ucl1", lA, pw("a"), OUT4, p)
-    check("c2 hev: TCP through the tunnel -> SITE2", tun_tcp("ucl1") == "OK", t.tail() if not t.alive() else "")
-    check("c2 hev: SITE1 through the tunnel - no answer", tun_s1("ucl1") == "no answer")
-    v = uflow("ucl1", "hevone")
-    check("c2 hev behind a port-changing NAT: one UDP flow answered", verdict(v) == "OK", v)
-    a0 = st("udp_ambiguous")
-    dead = 0
-    for i in range(8):
-        v = uflow("ucl1", f"hevsw{i}", 16, 6)
-        res(f"c2 hev swap round {i}: INFO {v}")
-        dead += verdict(v) != "OK"
-    check("c2 hev: a long UDP flow survives the end of short flows of the same login (8 rounds, 6 short each)", dead == 0,
-          f"long flow lost its UDP in {dead}/8 rounds; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
-    t.stop()
+    hev_swap(p, lA)
 
     # c3 sing-box (tun, gvisor) за тем же NAT — другой «телефон»
     t = Tunnel("sb", "ucl2", lB, pw("b"), OUT4, p)
@@ -477,20 +500,9 @@ def clients():
     ta.stop()
     tb.stop()
 
-    # c7 сервер за NAT 1:1 облака: адрес на интерфейсе частный — в ответе на UDP ASSOCIATE нули
-    r = out(SC + ["udp", CLOUD, str(p), lA, pw("a"), S2, "17", "--n", "3", "--tag", "cl"], ns="uout")
-    res(f"c7 cloud NAT, own client (sends to the proxy address): INFO {r}")
-    for kind, ns, lg, k, extra in (("hev", "ucl1", lA, "a", None), ("sb", "ucl2", lB, "b", None),
-                                   ("hev", "ucl1", lA, "a", {"udp_address": CLOUD})):
-        t = Tunnel(kind, ns, lg, pw(k), CLOUD, p, extra)
-        tcp = tun_tcp(ns)
-        v = uflow(ns, f"cl{kind}", 10)
-        res(f"c7 cloud NAT {kind}{' with udp-address' if extra else ''}: INFO TCP {tcp}, UDP {verdict(v)} ({v})")
-        t.stop()
-    t = Tunnel("xray", "ucl1", lC, pw("c"), CLOUD, p)
-    r = out(SC + ["udp", "127.0.0.1", "10808", "-", "-", S2, "17", "--n", "5", "--tag", "xrc"], ns="ucl1")
-    res(f"c7 cloud NAT xray: INFO UDP {r}")
-    t.stop()
+    # c7 сервер за NAT 1:1 облака: адрес на интерфейсе частный — в ответе на UDP ASSOCIATE публичный (Н19, часть 5в2)
+    cloud_name(a)
+    cloud(p)
 
     # c8 Chrome: SOCKS5 с логином и паролем не умеет — ни одного соединения дальше приветствия
     n0 = st("no_auth")
@@ -510,6 +522,43 @@ def clients():
     res(f"clients: program stats {json.dumps({k: (stats().get('stats') or stats()).get(k) for k in ('auth_ok', 'auth_fail', 'no_auth', 'udp_in', 'udp_out', 'udp_drop', 'udp_ambiguous', 'dns_q', 'not_allowed', 'atyp')})}")
 
 
+def hev_swap(p, lA):
+    t = Tunnel("hev", "ucl1", lA, pw("a"), OUT4, p)
+    check("c2 hev: TCP through the tunnel -> SITE2", tun_tcp("ucl1") == "OK", t.tail() if not t.alive() else "")
+    check("c2 hev: SITE1 through the tunnel - no answer", tun_s1("ucl1") == "no answer")
+    v = uflow("ucl1", "hevone")
+    check("c2 hev behind a port-changing NAT: one UDP flow answered", verdict(v) == "OK", v)
+    a0 = st("udp_ambiguous")
+    dead = 0
+    for i in range(8):
+        v = uflow("ucl1", f"hevsw{i}", 16, 6)
+        res(f"c2 hev swap round {i}: INFO {v}")
+        dead += verdict(v) != "OK"
+    check("c2 hev: a long UDP flow survives the end of short flows of the same login (8 rounds, 6 short each)", dead == 0,
+          f"long flow lost its UDP in {dead}/8 rounds; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
+    t.stop()
+
+
+def cloud(p):
+    """c7: клиенты знают публичный 198.51.100.200, на интерфейсе сервера — частный 10.240.0.1 (DNAT «облака»). В ответе на
+    UDP ASSOCIATE — публичный адрес из входящего адреса SOCKS5 (Н19): UDP у hev, sing-box и Xray — работает."""
+    lA, lB, lC = USERS["a"], USERS["b"], USERS["c"]
+    r = out(SC + ["udp", CLOUD, str(p), lA, pw("a"), S2, "17", "--n", "3", "--tag", "cl"], ns="uout")
+    res(f"c7 cloud NAT, own client (sends to the proxy address): INFO {r}")
+    for kind, ns, lg, k, extra in (("hev", "ucl1", lA, "a", None), ("sb", "ucl2", lB, "b", None),
+                                   ("hev", "ucl1", lA, "a", {"udp_address": CLOUD})):
+        t = Tunnel(kind, ns, lg, pw(k), CLOUD, p, extra)
+        tcp = tun_tcp(ns)
+        v = uflow(ns, f"cl{kind}", 10)
+        check(f"c7 cloud NAT {kind}{' with udp-address' if extra else ''}: TCP and UDP through the tunnel",
+              tcp == "OK" and verdict(v) == "OK", f"TCP {tcp}, UDP {verdict(v)} ({v})" + ("" if verdict(v) == "OK" else " " + t.tail()))
+        t.stop()
+    t = Tunnel("xray", "ucl1", lC, pw("c"), CLOUD, p)
+    r = out(SC + ["udp", "127.0.0.1", "10808", "-", "-", S2, "17", "--n", "5", "--tag", "xrc"], ns="ucl1")
+    check("c7 cloud NAT xray: UDP echo", r.startswith("UDP 5/5") or r.startswith("UDP 4/5"), r)
+    t.stop()
+
+
 def multi_ip(a, p):
     """c11: сервер с несколькими адресами — клиент подключился не к основному. Ответ на UDP уходит с адреса, который выберет
     ядро (основной), а клиенты hev и sing-box держат сокет UDP «подключённым» к адресу из ответа — чужой адрес отбрасывают."""
@@ -521,7 +570,9 @@ def multi_ip(a, p):
                                 ("sb", "uout", USERS["b"], "b", "2001:db8:e2e::100")):
         t = Tunnel(kind, ns, lg, pw(k), px, p)
         v = uflow(ns, f"mi{kind}", 10)
-        res(f"c11 the proxy at {'the primary' if px.endswith('::1') else 'an extra'} address {px} ({kind}, {ns}): INFO TCP {tun_tcp(ns)}, UDP {verdict(v)} ({v})")
+        tcp = tun_tcp(ns)
+        check(f"c11 the proxy at {'the primary' if px.endswith('::1') else 'an extra'} address {px} ({kind}, {ns}): TCP and UDP",
+              tcp == "OK" and verdict(v) == "OK", f"TCP {tcp}, UDP {verdict(v)} ({v})")
         t.stop()
     r = out(SC + ["udp", "192.0.2.100", str(p), USERS["a"], pw("a"), S2, "17", "--n", "3", "--tag", "mi"], ns="uout")
     res(f"c11 own client (accepts a reply from any address) to the extra address: INFO {r}")
@@ -634,9 +685,32 @@ def guess():
         time.sleep(1)
     hs = [pp.communicate(60)[0].strip() for pp in procs]
     held = sum(int(re.search(r"alive_after_1s=(\d+)", x).group(1)) for x in hs if "alive_after_1s" in x)
-    res(f"g7 a flood of idle connections from one IPv6 /48 (20 /64 x 30 = 600): INFO waiting before login {held} "
-        f"(limit 512 in all); an IPv4 user meanwhile: {' '.join(seen[:6])}{' …' if len(seen) > 6 else ''} -> in after "
-        f"{round(time.time() - t0, 1) if seen and seen[-1] == 'OK' else 'never (20 s)'}")
+    check("g7 a flood of idle connections from one IPv6 /48 (20 /64 x 30 = 600): at most 64 wait, an IPv4 user in at once",
+          held <= 64 and seen[:1] == ["OK"],
+          f"waiting before login {held} (limit 64 a /48); an IPv4 user meanwhile: {' '.join(seen[:6])}"
+          f"{' …' if len(seen) > 6 else ''} -> in after {round(time.time() - t0, 1) if seen and seen[-1] == 'OK' else 'never (20 s)'}")
+    # g8 наплыв с 20 адресов IPv4 по 30 (600 > 512 всего): новое соединение вытесняет самое старое ждущее у самого большого
+    # адреса — пользователь с другого адреса входит сразу (Н20)
+    e0 = st("evicted") or 0
+    procs = []
+    for i in range(30, 50):
+        procs.append(subprocess.Popen(["ip", "netns", "exec", "uout"] + SC + ["hold", OUT4, str(p), "30", "--bind",
+                                                                              f"192.0.2.{i}", "--secs", "14"],
+                                      stdout=subprocess.PIPE, text=True))
+    time.sleep(3)
+    t0 = time.time()
+    seen = []
+    while time.time() - t0 < 20:
+        seen.append(sc("tcp", OUT4, p, lg, good, S2, 8090, "--bind", "192.0.2.24", timeout=20))
+        if seen[-1] == "OK":
+            break
+        time.sleep(1)
+    hs = [pp.communicate(60)[0].strip() for pp in procs]
+    held = sum(int(re.search(r"alive_after_1s=(\d+)", x).group(1)) for x in hs if "alive_after_1s" in x)
+    ev = (st("evicted") or 0) - e0
+    check("g8 a flood of idle connections from 20 IPv4 addresses (600, more than 512 in all): the oldest are pushed out, "
+          "a user from another address in at once", seen[:1] == ["OK"] and ev > 0 and held <= 512,
+          f"waiting {held}, evicted +{ev}; the user: {' '.join(seen[:6])}")
     s = stats()
     res(f"guess: program stats {json.dumps({k: (s.get('stats') or s).get(k) for k in ('auth_ok', 'auth_fail', 'auth_blocked', 'limited', 'accepted')})}")
 

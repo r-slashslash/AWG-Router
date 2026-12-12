@@ -82,19 +82,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {mut: none, group: guess}
-          - {mut: m-v6-128, group: guess}
-          - {mut: m-no48, group: guess}
-          - {mut: m-nolimit, group: guess}
-          - {mut: m-pre, group: guess}
-          - {mut: none, group: clients}
-          - {mut: m-ambig, group: clients}
-          - {mut: m-dns-input, group: clients}
+          - {mut: none, group: guess, part: ""}
+          - {mut: m-v6-128, group: guess, part: ""}
+          - {mut: m-no48, group: guess, part: ""}
+          - {mut: m-nolimit, group: guess, part: ""}
+          - {mut: m-pre, group: guess, part: ""}
+          - {mut: m-n20-evict, group: guess, part: ""}
+          - {mut: m-n20-48, group: guess, part: ""}
+          - {mut: none, group: clients, part: ""}
+          - {mut: m-ambig, group: clients, part: ""}
+          - {mut: m-dns-input, group: clients, part: ""}
+          - {mut: none, group: clients, part: c2}
+          - {mut: m-n17, group: clients, part: c2}
+          - {mut: none, group: clients, part: c7}
+          - {mut: m-n19, group: clients, part: c7}
+          - {mut: none, group: clients, part: c11}
+          - {mut: m-n18, group: clients, part: c11}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    name: ${{ matrix.mut }}-${{ matrix.group }}
+    name: ${{ matrix.mut }}-${{ matrix.group }}${{ matrix.part && '-' || '' }}${{ matrix.part }}
     env:
-      C5: sudo env C5_LOGS=/root/c5/logs C5_QUICK=1 bash audit/p5c/c5.sh container
+      C5: sudo env C5_LOGS=/root/c5/logs C5_QUICK=1 C5_PART=${{ matrix.part }} bash audit/p5c/c5.sh container
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Mutation and the branch archive
