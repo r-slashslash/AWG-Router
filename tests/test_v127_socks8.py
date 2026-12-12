@@ -48,6 +48,14 @@ def pkt(port, data):
 
 # ===================================================================================== Н17: связки одного логина — группа
 class GroupTest(ts.Base):
+    def setUp(self):
+        super().setUp()
+        # с части 6в2 (Н26) кончившаяся связка отдаёт сопоставление, которое помолчит ASSOC_QUIET: здесь — 0,2 с, а не 5 —
+        # эти тесты о том, какое уходит (молчащее дольше 0,2 с уходит сразу); ожидание — test_v127_socks9
+        p = mock.patch.object(si, "ASSOC_QUIET", 0.2)
+        p.start()
+        self.addCleanup(p.stop)
+
     def assoc(self, login=ANNA, pw=ANNA_PW, src="127.0.0.70", cport=0, host=ts.LO, port=None):
         c, m, st = ts.hello(port or self.port, login, pw, src, host=host)
         self.assertEqual(st, b"\x01\x00")

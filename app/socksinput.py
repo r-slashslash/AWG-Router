@@ -81,7 +81,10 @@ FAIL_MAX, FAIL_NET_MAX, FAIL_WINDOW = 8, 32, 600.0
 FAIL_KEYS_MAX = 100_000           # адресов в счётчике перебора (больше — забываются самые старые)
 SESSIONS_MAX = 16_384             # соединений всего (у каждого — до 6 дескрипторов)
 UDP_BATCH = 64                    # датаграмм за одно пробуждение
+PIPES_FREE = 64                   # пустых каналов ядра в запасе (Н27): больше — закрываются
+ASSOC_QUIET = 5.0                 # сопоставление группы, которое молчит столько, — тихое: его и отдаёт кончившаяся связка (Н26)
 UDP_PENDING_MAX = 64              # датаграмм на имя, которое ещё разбирается
+DSTS_MAX = 256                    # проверенных назначений у сопоставления (Н28; больше — проверяются каждый раз)
 DNS_CACHE_MAX = 256               # имён в кэше пользователя
 DNS_TTL_MAX, DNS_TTL_MIN, DNS_NEG_TTL, DNS_FAIL_TTL = 300, 5, 30, 5
 DAY = 86_400
@@ -466,40 +469,96 @@ def dns_name(host: str) -> str:
 
 
 # --------------------------------------------------------------------------------- передача данных TCP
+class Pipes:
+    """Запас каналов ядра для os.splice (Н27, часть 6в2). Канал нужен соединению, только пока через него идут байты: Pump
+    берёт его при чтении и отдаёт пустым, когда всё дошло, — молчащие соединения каналов не держат. Программа работает от
+    своего пользователя без возможностей ядра, и ядро считает каналы пользователя общим пределом (pipe-user-pages-soft,
+    64 МБ): с каналом на каждое открытое соединение после ~512 соединений новые получали каналы по 8 КБ вместо 64 —
+    передача мельче, процессора на байт в 2,5–6 раз больше (стенд busy части 6в). Пустые каналы — в запасе (до PIPES_FREE);
+    меньше обычного (выданный, когда предел был занят) в запас не берётся — закрывается."""
+    __slots__ = ("free", "full", "made")
+
+    def __init__(self):
+        self.free: list = []          # [(чтение, запись, ёмкость)] пустые
+        self.full = 0                 # ёмкость обычного канала (первого выданного ядром)
+        self.made = 0                 # каналов сейчас всего (в запасе и у соединений) — для stats
+
+    def take(self) -> tuple:
+        if self.free:
+            return self.free.pop()
+        rp, wp = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            cap = fcntl.fcntl(wp, F_GETPIPE_SZ)
+        except OSError:
+            cap = 4096
+        self.full = max(self.full, cap)
+        self.made += 1
+        return rp, wp, cap
+
+    def give(self, p: tuple, empty: bool) -> None:
+        """Канал назад: пустой обычной ёмкости — в запас, остальные (с недошедшими байтами, маленький, запас полон) —
+        закрыть."""
+        if empty and p[2] >= self.full and len(self.free) < PIPES_FREE:
+            self.free.append(p)
+            return
+        os.close(p[0])
+        os.close(p[1])
+        self.made -= 1
+
+    def close(self) -> None:
+        for rp, wp, _ in self.free:
+            os.close(rp)
+            os.close(wp)
+        self.made -= len(self.free)
+        self.free = []
+
+
 class Pump:
-    """Одна сторона соединения: src → канал ядра → dst (os.splice, данные в программу не копируются). Размер канала —
-    какой даст ядро: каналы root считаются общим пределом системы (pipe-user-pages-soft), и большой канал на каждое
-    соединение быстро его исчерпал бы."""
-    __slots__ = ("s", "src", "dst", "sfd", "dfd", "rp", "wp", "cap", "n", "eof", "blocked", "done")
+    """Одна сторона соединения: src → канал ядра → dst (os.splice, данные в программу не копируются). Канал — из общего
+    запаса (Pipes) только на время передачи: взят при чтении, отдан, когда всё прочитанное дошло (Н27). Размер канала —
+    какой даст ядро: каналы считаются пределом пользователя (pipe-user-pages-soft), и большой канал на соединение быстро
+    его исчерпал бы."""
+    __slots__ = ("s", "src", "dst", "sfd", "dfd", "pipe", "rp", "wp", "cap", "n", "eof", "blocked", "done")
 
     def __init__(self, s: "Session", src: socket.socket, dst: socket.socket):
         self.s, self.src, self.dst = s, src, dst
         self.sfd, self.dfd = src.fileno(), dst.fileno()
         self.n = 0
         self.eof = self.blocked = self.done = False
-        self.rp, self.wp = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
-        try:
-            self.cap = fcntl.fcntl(self.wp, F_GETPIPE_SZ)
-        except OSError:
-            self.cap = 4096
+        self.pipe = None
+        self.rp = self.wp = -1
+        self.cap = 0
 
     def start(self) -> None:
         self.s.loop.add_reader(self.sfd, self.on_read)
+
+    def _give(self, empty: bool) -> None:
+        if self.pipe is not None:
+            self.s.srv.pipes.give(self.pipe, empty)
+            self.pipe = None
+            self.rp = self.wp = -1
 
     def close(self) -> None:
         loop = self.s.loop
         loop.remove_reader(self.sfd)
         if self.blocked:
             loop.remove_writer(self.dfd)
-        if self.rp >= 0:
-            os.close(self.rp)
-            os.close(self.wp)
-            self.rp = self.wp = -1
+        self._give(self.n == 0)
+        self.n = 0
 
     def on_read(self) -> None:
+        if self.pipe is None:
+            try:
+                self.pipe = self.s.srv.pipes.take()
+            except OSError:
+                self.s.close()
+                return
+            self.rp, self.wp, self.cap = self.pipe
         try:
             k = os.splice(self.sfd, self.wp, self.cap - self.n, flags=SPLICE_FLAGS)
         except (BlockingIOError, InterruptedError):
+            if not self.n:
+                self._give(True)
             return
         except OSError:
             self.s.close()
@@ -526,6 +585,7 @@ class Pump:
                 self.s.close()
                 return
             self.n -= k
+        self._give(True)                  # всё дошло — канал в запас: молчащее соединение его не держит (Н27)
         if self.blocked:
             self.blocked = False
             self.s.loop.remove_writer(self.dfd)
@@ -626,14 +686,18 @@ class Assoc:
 class Bind:
     """Сопоставление «порт клиента ↔ сокет с адреса пользователя»: датаграммы клиента уходят через out, ответы — клиенту
     (caddr) через сокет входа udp, с адреса, на который клиент слал (anc — IP_PKTINFO/IPV6_PKTINFO, Н18); seen — когда через
-    него шла последняя датаграмма (Н17)."""
-    __slots__ = ("user", "key", "caddr", "udp", "anc", "out", "ofd", "hdrs", "pending", "seen", "group")
+    него шла последняя датаграмма (Н17). Обратные заголовки (hdrs) и проверенные назначения (dsts: заголовок адреса IPv4 →
+    (адрес, порт), адрес имени → True; Н28, часть 6в2) — запомнены: поток датаграмм — к немногим адресам, а проверка «нельзя
+    ли туда» на каждую датаграмму стоила больше всего остального пути. Перечитанные настройки (другая подсеть) их
+    забывают (Server.reload)."""
+    __slots__ = ("user", "key", "caddr", "udp", "anc", "out", "ofd", "hdrs", "dsts", "pending", "seen", "group")
 
     def __init__(self, a: Assoc, key: tuple, caddr, udp: socket.socket, anc: list, now: float):
         self.user, self.key, self.caddr, self.udp, self.anc = a.user, key, caddr, udp, anc
         self.out, a.out, a.used = a.out, None, True
         self.ofd = self.out.fileno()
         self.hdrs: dict = {}
+        self.dsts: dict = {}
         self.pending: dict = {}       # имя → [(данные, порт)] пока имя разбирается
         self.seen = now
         self.group = a.group
@@ -643,15 +707,20 @@ class Group:
     """Связки «с любого порта» одного логина с одного адреса клиента (Н17, часть 5в2). Программа «на всё устройство» (hev,
     sing-box, Xray) открывает связку на каждый поток UDP, а какая датаграмма к какой связке — не сказано: первые датаграммы
     потоков приходят не в том порядке, в каком открывались связки (мобильная сеть), и поток B получал сокет связки A. Поэтому
-    сопоставления живут в группе, пока жива хоть одна её связка; кончилась одна — уходит одно сопоставление, то, что дольше
-    всех без дела (это и есть её поток: клиенты закрывают связку после срока тишины потока), — сокетов столько же, сколько
-    связок с датаграммами, как и до 5в2. Кончилась последняя — уходят все."""
-    __slots__ = ("user", "cip", "assocs", "binds")
+    сопоставления живут в группе, пока жива хоть одна её связка; кончилась одна — группа должна одно сопоставление (owed) и
+    отдаёт то, что первым помолчит ASSOC_QUIET секунд (самое тихое; Н26, часть 6в2): клиенты закрывают связку после срока
+    тишины её потока — тогда её сопоставление уже тихое и уходит сразу; а связка «вопрос — ответ — конец» кончается сразу
+    после ответа, её сопоставление самое свежее, и «дольше всех без дела» до 6в2 был живой поток рядом (звонок обрывался).
+    Живой поток — датаграммы чаще раза в ASSOC_QUIET — не уходит никогда; сокетов на эти секунды на один больше, потом —
+    столько же, сколько связок с датаграммами, как и до 5в2. Кончилась последняя — уходят все."""
+    __slots__ = ("user", "cip", "assocs", "binds", "owed", "timer")
 
     def __init__(self, user: User, cip: str):
         self.user, self.cip = user, cip
         self.assocs: set = set()
         self.binds: dict = {}         # ключ клиента (_akey) → Bind
+        self.owed = 0                 # сопоставлений, которые группа должна отдать (кончились связки с датаграммами; Н26)
+        self.timer = None             # когда самое тихое помолчит ASSOC_QUIET
 
 
 # --------------------------------------------------------------------------------- сервер
@@ -679,6 +748,7 @@ class Server:
                        udp_ambiguous=0, dns_q=0, dns_tcp=0, reloads=0, dropped=0, ctl=0)
         self.ubuf = bytearray(65536 + 300)
         self.umv = memoryview(self.ubuf)
+        self.pipes = Pipes()                          # каналы ядра для os.splice — только на время передачи (Н27)
         self._ctl = None
         self._tasks: set = set()
 
@@ -709,6 +779,7 @@ class Server:
             self._ctl = None
         for t in list(self._tasks):
             t.cancel()
+        self.pipes.close()
 
     async def _prune_loop(self) -> None:
         while True:
@@ -1230,8 +1301,9 @@ class Server:
 
     def drop_assoc(self, a: Assoc) -> None:
         """Связка кончилась (её управляющее соединение закрыто). Её сокет ещё не забран — закрыть. Порт клиента из запроса —
-        уходит её сопоставление. «С любого порта» (Н17) — последняя связка группы уносит все сопоставления, иначе — одно, то,
-        что дольше всех без дела, если сокет этой связки был забран (сопоставлений не больше, чем связок с датаграммами)."""
+        уходит её сопоставление. «С любого порта» (Н17) — последняя связка группы уносит все сопоставления, иначе — одно, если
+        сокет этой связки был забран (сопоставлений не больше, чем связок с датаграммами): то, что первым помолчит
+        ASSOC_QUIET (Н26, _settle; живой поток — никогда)."""
         if a.out is not None:
             a.out.close()
             a.out = None
@@ -1248,13 +1320,35 @@ class Server:
         else:
             g.assocs.discard(a)
             if not g.assocs:
+                if g.timer is not None:
+                    g.timer.cancel()
+                    g.timer = None
+                g.owed = 0
                 for b in list(g.binds.values()):
                     self._drop_bind(b)
                 if self.groups.get((g.user.login, g.cip)) is g:
                     del self.groups[(g.user.login, g.cip)]
             elif a.used and g.binds:
-                self._drop_bind(min(g.binds.values(), key=lambda b: b.seen))
+                g.owed += 1
+                self._settle(g)
         a.user.assocs.discard(a)
+
+    def _settle(self, g: Group, now: float | None = None) -> None:
+        """Долг группы (Н26): отдать сопоставления, которые молчат ASSOC_QUIET и дольше, — самое тихое первым; пока такого
+        нет — ждать, когда самое тихое помолчит столько (его датаграмма раньше — снова посмотреть: тихим станет другое)."""
+        if g.timer is not None:
+            g.timer.cancel()
+            g.timer = None
+        now = time.monotonic() if now is None else now
+        while g.owed > 0 and g.binds:
+            b = min(g.binds.values(), key=lambda x: x.seen)
+            wait = b.seen + ASSOC_QUIET - now
+            if wait > 0:
+                g.timer = self.loop.call_later(wait, self._settle, g)
+                return
+            self._drop_bind(b)
+            g.owed -= 1
+        g.owed = 0
 
     def _drop_bind(self, b: Bind) -> None:
         self.loop.remove_reader(b.ofd)
@@ -1335,9 +1429,17 @@ class Server:
             raise ValueError("bad header")
         at = mv[3]
         if at == ATYP_V4:
-            ip = socket.inet_ntoa(mv[4:8])
-            port, off = (mv[8] << 8) | mv[9], 10
-        elif at == ATYP_NAME:
+            k = bytes(mv[4:10])
+            dst = a.dsts.get(k)
+            if dst is None:
+                ip = socket.inet_ntoa(k[:4])
+                if self.conf.denied(ip):
+                    raise Refuse(REP_NOT_ALLOWED)
+                dst = (ip, (k[4] << 8) | k[5])
+                if len(a.dsts) < DSTS_MAX:
+                    a.dsts[k] = dst
+            return dst, 10
+        if at == ATYP_NAME:
             ln = mv[4]
             if n < 7 + ln or not ln:
                 raise ValueError("short header")
@@ -1363,8 +1465,11 @@ class Server:
                 ip = str(lit)
         else:
             raise Refuse(REP_ATYP)                     # IPv6 назначения — нет (С26); в UDP ответить некому
-        if self.conf.denied(ip):
-            raise Refuse(REP_NOT_ALLOWED)
+        if a.dsts.get(ip) is None:                     # имя или адрес строкой: проверен ли этот адрес (Н28)
+            if self.conf.denied(ip):
+                raise Refuse(REP_NOT_ALLOWED)
+            if len(a.dsts) < DSTS_MAX:
+                a.dsts[ip] = True
         return (ip, port), off
 
     async def _udp_resolve(self, a: Bind, name: str) -> None:
@@ -1440,6 +1545,8 @@ class Server:
                 s.abort()
                 drop += 1
         self.conf, self.users = new, new.users
+        for b in self.binds.values():
+            b.dsts.clear()                # проверка назначения — по новым настройкам (другая подсеть пользователей; Н28)
         for s in [s for s in self.sessions if not new.allowed(s.ip)]:
             s.abort()
             drop += 1
@@ -1457,6 +1564,7 @@ class Server:
         return dict(self.st, version=VERSION, pid=os.getpid(), conf=self.conf.sum, users=len(self.users),
                     sessions=len(self.sessions),
                     assocs=sum(len(u.assocs) for u in self.users.values()), binds=len(self.binds), online=online,
+                    pipes=self.pipes.made, pipes_free=len(self.pipes.free),
                     tcp=self.ports(self.tcp), udp=self.ports(self.udp),
                     fails_day=sum(c for _, c in self.fail_hours), fail_addrs_day=len(self.fail_addrs))
 
