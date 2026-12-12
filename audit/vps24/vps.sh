@@ -437,9 +437,17 @@ fresh)  # новая установка ветки (режим контейне�
     || { res "fresh: install rc=$rc, the panel does NOT see the server"; exit 1; }
   live 7200 ;;
 
-restore)  # $3 имя: копия с серверами AmneziaWG, WireGuard и SOCKS5 — те же логины, порт и пароли
+restore-kind)  # $3 имя: копия режима хоста в установку режима контейнера с сервером AmneziaWG — отказ (так задумано), ничего не тронуто
   f="$P/backup-$3.json"
   python3 -c 'import json, sys; json.dump({"backup": json.load(open(sys.argv[1])), "server": True, "server_wg": True, "server_socks": True}, open(sys.argv[2], "w"))' "$f" "$L/rbody.json"
+  r=$(api POST restore "@$L/rbody.json"); rm -f "$L/rbody.json"
+  case "$r" in *err.backup_kind*) res "restore-kind $3: refused as designed (the backup's AmneziaWG server is of host mode): $(echo "$r" | head -c 120)" ;;
+    *) res "restore-kind $3: FAIL expected err.backup_kind, got $(echo "$r" | head -c 200 | noip)" ;; esac
+  res "restore-kind $3: nothing touched - SOCKS5 container $(cst awg-router-socks), folder $([ -s "$SDIR/socks.conf" ] && echo yes || echo no)" ;;
+
+restore)  # $3 имя, $4 nosrv — без сервера AmneziaWG: копия с серверами WireGuard и SOCKS5 — те же логины, порт и пароли
+  f="$P/backup-$3.json"; srv=True; [ "${4:-}" = nosrv ] && srv=False
+  python3 -c 'import json, sys; json.dump({"backup": json.load(open(sys.argv[1])), "server": sys.argv[3] == "True", "server_wg": True, "server_socks": True}, open(sys.argv[2], "w"))' "$f" "$L/rbody.json" "$srv"
   t0=$(date +%s.%N); mark "restore $3"
   r=$(api POST restore "@$L/rbody.json"); rm -f "$L/rbody.json"
   res "restore $3: $(echo "$r" | head -c 300 | noip)"
@@ -448,7 +456,11 @@ restore)  # $3 имя: копия с серверами AmneziaWG, WireGuard и 
   res "restore $3: the input after ${i}s: $(cst awg-router-socks); the same port $([ "$(sport)" = "$(cat "$P/port-$3")" ] && echo yes || echo NO); the same logins $(sed -n 's/^Login *= *//p' "$SDIR/socks.conf" | sort | cmp -s - "$P/logins-$3" && echo yes || echo NO)"
   sportfile
   live 7200
-  t=$(wait_site2 200) && res "restore $3: the AmneziaWG client (its old config) reaches SITE2 (${t}s)" || res "restore $3: AmneziaWG: SITE2 NOT reached"
+  if [ "$srv" = True ]; then
+    t=$(wait_site2 200) && res "restore $3: the AmneziaWG client (its old config) reaches SITE2 (${t}s)" || res "restore $3: AmneziaWG: SITE2 NOT reached"
+  else
+    res "restore $3: the AmneziaWG server not restored (another mode) - its old client is not expected to connect"
+  fi
   sides "restore $3"
   window "$t0" "restore"
   sstate "restore $3" ;;
@@ -509,6 +521,7 @@ clean)
   systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; ip link del awg0 2>/dev/null
   rm -rf /etc/amnezia/amneziawg /etc/amnezia/amneziawg.moved-*
   docker rm -f amnezia-awg2 awg-router-net awg-router-wg awg-router-socks >/dev/null 2>&1
+  for c in $(docker ps -a --format '{{.Names}}' | grep -E '^amnezia-awg2-moved-'); do docker rm -f "$c" >/dev/null 2>&1 && res "clean: removed $c (kept by the move to host mode)"; done
   nft delete table inet awgr_gate 2>/dev/null; nft delete table inet awgr_out 2>/dev/null; nft delete table inet awgr_sport 2>/dev/null
   for t in iptables ip6tables; do "$t" -S INPUT 2>/dev/null | grep 'awgr-socks-' | sed 's/^-A /-D /' | while read -r l; do eval "$t $l"; done; done
   for i in $(docker images -q 'ghcr.io/r-slashslash/awg-router'); do docker image rm -f "$i" >/dev/null 2>&1; done

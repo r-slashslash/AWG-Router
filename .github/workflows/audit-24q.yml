@@ -8,6 +8,7 @@
 #   phase:b — после загрузки (режим контейнера); снаружи (x3); режим хоста; Н18; «только локальная» → перезагрузка;
 #   phase:c — после загрузки (режим хоста); снаружи молчит (x4); обе галочки, снаружи (x5); копия → удаление «убрать всё» →
 #             новая установка → восстановление; снаружи те же логины и перебор паролей (x6); счётчики, утечки, уборка;
+#   phase:d — копия в другом режиме: с сервером AmneziaWG — отказ, без него — те же логины снаружи (y6), перебор (y7), итог, уборка;
 #   phase:cl — уборка после упавшей фазы; phase:diag — что стоит на машине.
 # Удалить вместе с веткой audit-tmp-24q; метки audit-24q-* в пакете ghcr.io — владелец.
 name: audit-24q
@@ -448,6 +449,119 @@ jobs:
         run: |
           ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps24/vps.sh own ctout | sed -n 's/^CT //p')
           [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  d1:
+    if: contains(github.event.head_commit.message, 'phase:d')
+    needs: [key]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps24/vps.sh own
+    outputs:
+      ct: ${{ steps.ct.outputs.ct }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The same backup with the AmneziaWG server - refused (another mode), nothing touched
+        run: $V restore-kind b1
+      - name: Restore without the AmneziaWG server (WireGuard and SOCKS5)
+        run: $V restore b1 nosrv
+      - name: The target for GitHub's machine - encrypted with its public key
+        id: ct
+        if: always()
+        env:
+          PUB: ${{ needs.key.outputs.pub }}
+        run: |
+          ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps24/vps.sh own ctout | sed -n 's/^CT //p')
+          [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  y6:
+    if: contains(github.event.head_commit.message, 'phase:d')
+    needs: [key, d1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and passwords are masked)
+        env:
+          CT: ${{ needs.d1.outputs.ct }}
+        run: |
+          echo "$CT" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep \
+            -pkeyopt rsa_oaep_md:sha256 >"$RUNNER_TEMP/t.json"
+          for k in h w gw dw; do echo "::add-mask::$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$RUNNER_TEMP/t.json" "$k")"; done
+          echo "decrypted: $(wc -c <"$RUNNER_TEMP/t.json") bytes"
+      - name: nmap
+        run: sudo apt-get install -y -qq nmap >/dev/null 2>&1; nmap --version | head -1
+      - name: A SOCKS5 client from the real internet (after uninstall, a new install and the restore - the same logins)
+        run: python3 audit/vps24/ext.py "$RUNNER_TEMP/t.json" open y6
+  y7:
+    if: contains(github.event.head_commit.message, 'phase:d')
+    needs: [key, d1, y6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and passwords are masked)
+        env:
+          CT: ${{ needs.d1.outputs.ct }}
+        run: |
+          echo "$CT" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep \
+            -pkeyopt rsa_oaep_md:sha256 >"$RUNNER_TEMP/t.json"
+          for k in h w gw dw; do echo "::add-mask::$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$RUNNER_TEMP/t.json" "$k")"; done
+          echo "decrypted: $(wc -c <"$RUNNER_TEMP/t.json") bytes"
+      - name: nmap
+        run: sudo apt-get install -y -qq nmap >/dev/null 2>&1; nmap --version | head -1
+      - name: A SOCKS5 client from the real internet (password guessing from one real address)
+        run: python3 audit/vps24/ext.py "$RUNNER_TEMP/t.json" guess y7
+  d2:
+    if: contains(github.event.head_commit.message, 'phase:d')
+    needs: [y7]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps24/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Server tab counters (9 wrong passwords and two refused under the block from y7)
+        if: always()
+        run: $V fails
+      - name: Leaks over the stand
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
       - name: Workspace owner back
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
