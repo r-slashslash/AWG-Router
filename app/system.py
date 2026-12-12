@@ -2477,14 +2477,21 @@ def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, st
     t.exists = True
 
 
+# Пометка правил ufw, которые добавляют панель и установщик (этап 2.4, часть 6б; install.sh: UFW_MARK): удаление панели «убрать
+# всё» находит по ней и порты, оставшиеся после смены порта
+UFW_MARK = "awg-router"
+
+
 def open_firewall_udp(t: HostTarget, port: int) -> None:
-    """Если на хосте включён ufw — открыть UDP-порт сервера."""
+    """Если на хосте включён ufw — открыть UDP-порт сервера, с пометкой панели (ufw без пометок, старше 0.35, — без неё)."""
     try:
         p = t.native(["ufw", "status"], check=False)
     except OSError:
         return
     if p.returncode == 0 and "Status: active" in p.stdout:
-        t.native(["ufw", "allow", f"{port}/udp"], check=False)
+        r = t.native(["ufw", "allow", f"{port}/udp", "comment", UFW_MARK], check=False)
+        if getattr(r, "returncode", 0) != 0:
+            t.native(["ufw", "allow", f"{port}/udp"], check=False)
 
 
 # Порты, на которые не попадает случайный порт AmneziaWG: другие VPN, VoIP, STUN, обнаружение в

@@ -933,6 +933,158 @@ router_down() {
   return 0
 }
 
+# ------------------------------------------------------------------ "Remove them too" removes everything (stage 2.4, part 6b)
+# The owner 2026-12-12 11:45: "if the choice is to remove everything, let everything really be removed" (variant "A"). With "Remove
+# them too" for the AmneziaWG server, its copies set aside along the way go too (spares_gone; before, they stayed — a copy of the
+# keys and clients no one removed); with "Remove them too" for everything asked (the server and the panel's settings, or the
+# settings when there is no server of the panel's), what the installer put into the system goes as well (system_gone): its ufw
+# rules, the kernel module with the Amnezia source and its boot files. Never Docker (other containers use it); TCP 80 only while
+# nothing listens there (a site); the module, its source and boot files only when no other AmneziaWG is left on the server (a
+# container not made by the panel may run on the module).
+# Every path removed below is built from a non-empty variable (${…:?}): an empty one stops the shell instead of removing.
+UFW_MARK=awg-router                   # the comment on every ufw rule the installer and the panel add (1.27.0)
+HOST_STOP_MARK=awgr-uninstall-stop    # app/uninstall.py STOP_MARK: an uninstall stopped the server on the host to remove it (Н21)
+APT_SRC_DIR="${AWGR_APT_SRC:-/etc/apt/sources.list.d}"
+APT_KEY_DIRS="${AWGR_APT_KEYS:-/etc/apt/trusted.gpg.d /usr/share/keyrings}"
+APT_LISTS="${AWGR_APT_LISTS:-/var/lib/apt/lists}"
+AMN_PPA='ppa\.launchpad(content)?\.net/amnezia/ppa'
+# ufw allow with the mark (an ufw without comments, older than 0.35, — without it). A rule of the same port that was there gets
+# the mark too: ufw updates the comment of a rule it already has
+ufw_allow() { ufw allow "$1" comment "$UFW_MARK" >/dev/null 2>&1 || ufw allow "$1" >/dev/null 2>&1; }
+conf_port() { sed -n 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -1; }
+tcp_busy() { ss -Hltnu 2>/dev/null | awk '$1 == "tcp" {print $5}' | grep -E "[:.]$1\$" >/dev/null; }
+# The server on the host with "Remove them too": it goes for good (before — set aside as .removed-<time>). Stopped first — by
+# the panel already, before its rules went (Н21; the same again is harmless); systemd refusing — its interface goes and its
+# start at boot (as wg_host_down). Its config with the keys and clients and the panel's files next to it go; another config in
+# that folder (a tunnel of the server's owner) stays, and so does the folder then.
+remove_host_server() {
+  local d; d="$(dirname "$HOSTCONF")"
+  if ! systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; then
+    rm -f "$(dirname "${HOST_UNIT:-/etc/systemd/system/awg-quick@.service}")/multi-user.target.wants/awg-quick@awg0.service"
+    if ip link show awg0 >/dev/null 2>&1; then
+      ip link del awg0 >/dev/null 2>&1
+      warn "The AmneziaWG service awg-quick@awg0 could not be stopped: its interface is taken down, and it no longer starts at boot"
+    fi
+  fi
+  rm -f "${HOSTCONF:?}" "${d:?}/${HOST_STOP_MARK:?}" "${d:?}"/awgr-*.nft
+  if rmdir "$d" 2>/dev/null; then
+    rmdir "$(dirname "$d")" 2>/dev/null       # /etc/amnezia too, when nothing else is there
+    ok "The AmneziaWG server on the host is removed with its keys and clients ($d)"
+  else
+    ok "The AmneziaWG server on the host is removed with its keys and clients; other files in $d stay"
+  fi
+}
+# The server's copies set aside along the way — its keys and clients, with "Remove them too" for it: the host's folder set aside
+# by a move to a container or a new server (<folder>.moved-<time>, .removed-<time>), our container's files before a move into it
+# ($SRV_DATA.old-<time>), the containers a move, an update or an empty one renamed and kept stopped (<name>-moved-, -app-, -prev-,
+# -empty-<time>) and their images when no container uses them any more. Only the names the installer gives.
+spares_gone() {
+  local d c img n=0 imgs=()
+  d="$(dirname "$HOSTCONF")"
+  for c in "${d:?}".removed-* "${d:?}".moved-*; do
+    [[ "$c" =~ \.(removed|moved)-[0-9]{8}-[0-9]{6}$ ]] && [ -d "$c" ] || continue
+    rm -rf "${c:?}" && n=$((n + 1))
+  done
+  if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
+    for c in "${SRV_DATA:?}".old-*; do
+      [[ "$c" =~ \.old-[0-9]{8}-[0-9]{6}$ ]] && [ -d "$c" ] || continue
+      rm -rf "${c:?}" && n=$((n + 1))
+    done
+  fi
+  for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(moved|app|prev|empty)-[0-9]{8}-[0-9]{6}$'); do
+    img="$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null)"
+    docker rm -f "$c" >/dev/null 2>&1 || continue
+    n=$((n + 1)); [ -n "$img" ] && imgs+=("$img")
+  done
+  for img in ${imgs[@]+"${imgs[@]}"}; do
+    # -f: an image has several names (by digest and a tag); only when no container uses it (another AmneziaWG may)
+    [ -z "$(docker ps -aq --filter "ancestor=$img" 2>/dev/null)" ] && docker image rm -f "$img" >/dev/null 2>&1
+  done
+  [ -d "$d" ] || rmdir "$(dirname "$d")" 2>/dev/null     # /etc/amnezia, when nothing else is there
+  [ "$n" -gt 0 ] && ok "Removed $n copies of the AmneziaWG server set aside earlier (their keys and clients)"
+  return 0
+}
+# ufw: the rules of the panel's ports — the marked ones (every rule the installer and the panel add carries $UFW_MARK since
+# 1.27.0: the ports a port change left behind go too) and, unmarked from before, the ports of now: the panel's TCP, the
+# AmneziaWG and WireGuard UDP; TCP 80 (Let's Encrypt) only while nothing listens there. ufw deletes a rule by what it allows,
+# with its comment or without, IPv4 and IPv6 together.
+ufw_gone() { # $1 the panel's TCP port, then the UDP ports of the servers removed
+  command -v ufw >/dev/null 2>&1 || return 0
+  local added r p n=0 kept80=0 want=()
+  added="$(ufw show added 2>/dev/null)"
+  mapfile -t want < <(printf '%s\n' "$added" | sed -n "s/^ufw \(allow [0-9][0-9]*\/[a-z]*\) comment '$UFW_MARK'\$/\1/p")
+  [ -n "${1:-}" ] && want+=("allow $1/tcp")
+  [ "$#" -gt 0 ] && shift
+  for p in "$@"; do [ -n "$p" ] && want+=("allow $p/udp"); done
+  want+=("allow 80/tcp")
+  while read -r r; do
+    [ -n "$r" ] || continue
+    printf '%s\n' "$added" | grep -E "^ufw $r( comment .*)?\$" >/dev/null || continue
+    if [ "$r" = "allow 80/tcp" ] && tcp_busy 80; then kept80=1; continue; fi
+    # shellcheck disable=SC2086
+    ufw delete $r >/dev/null 2>&1 && n=$((n + 1))
+  done < <(printf '%s\n' "${want[@]}" | sort -u)
+  [ "$n" -gt 0 ] && ok "Removed $n ufw rules of the panel's ports"
+  [ "$kept80" = 1 ] && ok "TCP 80 stays open in ufw: a program on this server listens there"
+  return 0
+}
+# Another AmneziaWG on this server that the removal doesn't touch: a container not made by the panel, another config next to the
+# host's server, an AmneziaWG interface up (a tunnel of some other program)
+other_awg() {
+  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg' >/dev/null && return 0
+  compgen -G "$(dirname "$HOSTCONF")/*.conf" >/dev/null && return 0
+  ip -o link show type amneziawg 2>/dev/null | grep . >/dev/null && return 0
+  return 1
+}
+module_there() {
+  [ -d "${AWG_SYS:-/sys}/module/amneziawg" ] || [ -f "${MODLOAD:-}" ] || [ -f "${PANIC_CONF:-}" ] || dpkg -s amneziawg-dkms >/dev/null 2>&1 \
+    || grep -rlE "$AMN_PPA" "$APT_SRC_DIR" >/dev/null 2>&1
+}
+# The Amnezia source of packages (PPA): its lists of sources (add-apt-repository's on Ubuntu, amnezia-ppa.list on Debian), its key
+# and what apt downloaded from it
+ppa_gone() {
+  local f k n=0
+  for f in "${APT_SRC_DIR:?}"/*; do
+    [ -f "$f" ] && grep -E "$AMN_PPA" "$f" >/dev/null 2>&1 || continue
+    rm -f "${f:?}" && n=$((n + 1))
+  done
+  for k in $APT_KEY_DIRS; do rm -f "${k:?}"/amnezia*ppa*.gpg "${k:?}"/amnezia*ppa*.gpg~; done
+  rm -f "${APT_LISTS:?}"/*_amnezia_ppa_* 2>/dev/null
+  [ "$n" -gt 0 ] && ok "Removed the Amnezia source of packages (PPA)"
+  return 0
+}
+# The kernel module: unloaded (still in use — it goes at the next reboot), its packages (its tools only when apt put them in for
+# it), its boot file, the reboot after a kernel panic the installer set for it (kernel_panic_reboot: only where it was 0), its source
+module_gone() {
+  local p pk=()
+  if [ -d "${AWG_SYS:-/sys}/module/amneziawg" ] && ! rmmod amneziawg >/dev/null 2>&1; then
+    warn "The AmneziaWG kernel module is still in use: it unloads at the next reboot"
+  fi
+  for p in amneziawg amneziawg-dkms; do dpkg -s "$p" >/dev/null 2>&1 && pk+=("$p"); done
+  dpkg -s amneziawg-tools >/dev/null 2>&1 && apt-mark showauto 2>/dev/null | grep -x amneziawg-tools >/dev/null && pk+=(amneziawg-tools)
+  if [ ${#pk[@]} -gt 0 ]; then
+    if DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq -o DPkg::Lock::Timeout=300 "${pk[@]}" >/dev/null 2>&1; then
+      ok "Removed the AmneziaWG kernel module (${pk[*]})"
+    else
+      warn "Could not remove the AmneziaWG kernel module: apt-get remove ${pk[*]}"
+    fi
+  fi
+  [ -n "${MODLOAD:-}" ] && rm -f "$MODLOAD"
+  if [ -n "${PANIC_CONF:-}" ] && [ -f "$PANIC_CONF" ]; then
+    rm -f "$PANIC_CONF"
+    [ "$(sysctl -n kernel.panic 2>/dev/null)" = 10 ] && sysctl -q -w kernel.panic=0 >/dev/null 2>&1
+    ok "Removed the reboot after a kernel panic the installer had set ($PANIC_CONF)"
+  fi
+  ppa_gone
+}
+# Everything the installer put into the system — when "Remove them too" was the answer to all that was asked
+system_gone() { # $1 the panel's TCP port, then the UDP ports of the servers removed
+  ufw_gone "$@"
+  [ -n "${MODBLOCK:-}" ] && rm -f "$MODBLOCK"        # the panel's own block of the module after a failure: no panel — no reason for it
+  if module_there && ! other_awg; then module_gone; fi
+  ok "Docker stays: other containers may use it"
+}
+
 uninstall() {
   local amn srv="" A
   recover_cut              # a cut move or switch first: the server and the mode as they really are (Н10)
@@ -985,6 +1137,17 @@ uninstall() {
            "Remove them too: a new install starts from scratch"
     [ "$CHOICE" = 2 ] && purge=1
   fi
+  # "Remove them too" for all that was asked (stage 2.4, part 6b): what the installer put into the system goes too. The ports of
+  # its ufw rules — read now, before the servers' files go
+  local all=0 ports=()
+  if [ "$purge" = 1 ] && { [ "$drop" = 1 ] || [ -z "$srv" ]; }; then
+    all=1
+    ports=("$(envget PANEL_PORT)")
+    if [ "$drop" = 1 ] && [ "$srv" = host ]; then ports+=("$(conf_port "$HOSTCONF")")
+    elif [ "$drop" = 1 ]; then ports+=("$(conf_port "$SRV_DATA/awg0.conf")")
+    fi
+    ports+=("$(conf_port "$wgd/awgw0.conf")")
+  fi
   # From here a dropped SSH connection must not end the removal half done (the same as after the last question of an
   # install): the panel goes first, and an AmneziaWG container not made by the panel then had no Docker autostart and no
   # panel to start it — after a reboot its clients had no VPN at all (check Kh, Kh1-03). The panel's module writes into a
@@ -1016,16 +1179,29 @@ uninstall() {
   # (uninstall never starts it; check F, F2-02) — its guard file is gone, so it starts the old way whenever it starts
   [ "$srv" = container ] && [ "$drop" = 0 ] && [ "$guarded" = 1 ] \
     && [ "$(docker inspect -f '{{.State.Status}}' "$amn" 2>/dev/null)" = running ] && docker restart -t 3 "$amn" >/dev/null 2>&1
+  # an earlier uninstall to remove the server on the host was cut off after the panel had stopped it (Н21; its mark): kept now —
+  # it runs again, as "keep" says
+  if [ "$srv" = host ] && [ "$drop" = 0 ] && [ -f "$(dirname "$HOSTCONF")/$HOST_STOP_MARK" ]; then
+    systemctl enable --now awg-quick@awg0 >/dev/null 2>&1 \
+      && ok "The AmneziaWG server on the host runs again (an uninstall cut off earlier had stopped it to remove it)"
+    rm -f "$(dirname "${HOSTCONF:?}")/${HOST_STOP_MARK:?}"
+  fi
   if [ "$drop" = 1 ] && [ "$srv" = container ]; then
     local img; img="$(docker inspect -f '{{.Image}}' "$amn" 2>/dev/null)"
     docker rm -f "$amn" >/dev/null 2>&1 && ok "Container $amn removed"
     # -f: a ready image has two names (by digest and the amnezia-awg2 tag), and without -f Docker keeps it. Only our own
     # container gets here (srv=container), never the AmneziaVPN app's
     [ -n "$img" ] && docker image rm -f "$img" >/dev/null 2>&1
+    # its keys and clients (stage 2.4, part 6b: before, they stayed in the panel's folder "kept" with the settings). Only our own
+    # folder — under the panel's one with its compose file
+    if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ] && [ -d "$SRV_DATA" ]; then
+      rm -rf "${SRV_DATA:?}" && ok "The AmneziaWG server's keys and clients removed ($SRV_DATA)"
+    fi
   elif [ "$drop" = 1 ]; then
-    retire_host_server
+    remove_host_server
     remove_host_runtime
   fi
+  [ "$drop" = 1 ] && spares_gone
   # the WireGuard server's keys and clients: removed together with the AmneziaWG server (its container is gone already,
   # router_down). Only our own folder — under the panel's one with its compose file
   if [ "$drop" = 1 ] && [ "$wg" = 1 ] && [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
@@ -1038,6 +1214,7 @@ uninstall() {
   local i; i="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
   [ -n "$i" ] && docker image rm -f "$i" >/dev/null 2>&1
   rm -f /usr/local/bin/awg-router
+  [ "$all" = 1 ] && system_gone ${ports[@]+"${ports[@]}"}
   if [ "$srv" = container ] && [ "$drop" = 0 ]; then
     echo "Done. The AmneziaWG server keeps running, and its keys and clients live in $SRV_DATA:"
     echo "do not delete $DIR while the server is in use. Panel settings are in $DIR/data."
@@ -1710,8 +1887,8 @@ trap '' HUP
 
 # ------------------------------------------------------------------ firewall
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
-  [ "$ACCESS" = public ] && { ufw allow "$PANEL_PORT/tcp" >/dev/null; ufw allow 80/tcp >/dev/null; }
-  [ -n "$AWG_PORT" ] && ufw allow "$AWG_PORT/udp" >/dev/null
+  [ "$ACCESS" = public ] && { ufw_allow "$PANEL_PORT/tcp"; ufw_allow 80/tcp; }   # marked: "remove everything" finds them
+  [ -n "$AWG_PORT" ] && ufw_allow "$AWG_PORT/udp"
   ok "ufw rules added"
 fi
 
@@ -2371,7 +2548,7 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
     # app container moved to the host and switched on kept every client out (stage 2.3, part 5b stand)
     local p; p="$(echo "$out" | sed -n 's/.*port=\([0-9][0-9]*\).*/\1/p' | tail -1)"
     if [ -n "$p" ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
-      ufw allow "$p/udp" >/dev/null 2>&1 && ok "Firewall: UDP $p allowed"
+      ufw_allow "$p/udp" && ok "Firewall: UDP $p allowed"
     fi
     warn "If this server has its own firewall, allow the AmneziaWG UDP port there (Docker opened it before)"
     return 0
@@ -2589,7 +2766,7 @@ wg_summary() {
   if [ "$had" = 1 ]; then ok "WireGuard server: $WG_WHERE, UDP port $p"
   else ok "WireGuard (new): $WG_WHERE, UDP port $p — on"; fi
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
-    ufw allow "$p/udp" >/dev/null 2>&1 && ok "Firewall: UDP $p allowed"
+    ufw_allow "$p/udp" && ok "Firewall: UDP $p allowed"
   fi
   [ -n "$INSTALL_AWG" ] && echo "    Ports are random free ones; change them in the panel: Server → AmneziaWG / WireGuard."
   return 0
