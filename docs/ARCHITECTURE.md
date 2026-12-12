@@ -71,7 +71,7 @@ folder) runs as the host service `awg-router-wg` (`wginput.unit_text`, `system.W
 the panel's rules look at both client interfaces (`system.client_ifaces`: `awg0` and `awgw0`; `nftgen.generate` takes a
 list), and the service is started only after rules with `awgw0` are applied (`Engine._wg_host_up`).
 
-The third input (1.27.0, stage 2.4, in progress) is the SOCKS5 proxy `awg-router-socks` (`app/socksbox.py`), off by
+The third input (1.27.0, stage 2.4) is the SOCKS5 proxy `awg-router-socks` (`app/socksbox.py`), off by
 default: a container from the panel image whose start (`app/socksstart.py`) puts its guard first and then runs the program
 (`app/socksinput.py`) as its own user. Its users are not behind an interface: the program binds every connection and name
 lookup of a user to that user's own address in the input's subnet, so the router knows each of them like a VPN client
@@ -94,7 +94,9 @@ off, a rollback, an uninstall and a switch of mode take the cable and the forwar
 and the host's firewall around the port (`socksbox.fw_sync`: the table `inet awgr_sport` drops what isn't accepted, the INPUT
 rules marked `awgr-socks-<port>-…` open the port ahead of ufw) — put before the port is handed (`Engine._socks_fw`) and taken
 away with the input (`fw_drop`, the installer's `socks_down`). Its fields — port, subnet (renumbering its users), addresses,
-speed, "Accept connections" — are set through `PUT /api/server` with `"socks"` (`ServerManager.update_socks`).
+speed, "Accept connections" — are set through `PUT /api/server` with `"socks"` (`ServerManager.update_socks`) and drawn on
+the Server tab by a set of their own (`js/server.js`: `viewServer` with `socks`, `socksAccept`, `socksKv`); a backup carries its
+users in a section of their own (`server_socks`, `api/backup.socks_section`, `clean_socks_files`).
 
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port
