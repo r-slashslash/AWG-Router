@@ -36,8 +36,9 @@ from app.store import Store  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 IMAGE, NAME = "awgr-e2e", "amnezia-awg-e2e"
-# один образ на всё (этап 2.5): своей точки входа у образа нет (CMD — панель), контейнер сервера называет свою — как установщик
-SRV_ENTRY, SRV_CMD = ("--entrypoint", "dumb-init"), ("/opt/amnezia/start.sh",)
+# один образ на всё (этап 2.5): своей точки входа у образа нет (CMD — панель), контейнер сервера называет свою — как установщик;
+# проверку здоровья выключает сам (второй слой: образ её не несёт, но Docker унаследовал бы её от образа, где она есть)
+SRV_ENTRY, SRV_CMD = ("--entrypoint", "dumb-init", "--no-healthcheck"), ("/opt/amnezia/start.sh",)
 
 
 def sh(*cmd, check=True, **kw):
@@ -1080,11 +1081,10 @@ def image_view(results, where, wg_on, socks=False) -> None:
         top = sh("docker", "top", name, "-eo", "args", check=False).stdout
         anon = [m.get("Name") for m in i.get("Mounts") or [] if m.get("Type") == "volume"
                 and m.get("Name") != routernet.ROUTER_VOLUME]
-        health = cfg.get("Healthcheck")
-        made_by_panel = name != NAME                       # свой контейнер сервера стенда делает как установщик
+        # выключенная проверка — Test NONE (у образа с проверкой Docker дописывает к ней её сроки) и нет состояния здоровья
+        health = cfg.get("Healthcheck") or {}
         good = (st.get("Running") and entry == start and "app.main" not in top and not anon and "Health" not in st
-                and (health == {"Test": ["NONE"]} if made_by_panel else not health)
-                and (name == config.SOCKS_NAME or first[:2] == start))
+                and health.get("Test") == ["NONE"] and (name == config.SOCKS_NAME or first[:2] == start))
         results.append((f"2.5: {name} ({where}): точка входа своя, панели внутри нет, без проверки здоровья и тома",
                         good, (entry, first[:3], health, st.get("Health"), anon, top[-200:] if "app.main" in top else "")))
 
