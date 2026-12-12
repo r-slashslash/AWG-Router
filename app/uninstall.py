@@ -5,7 +5,8 @@ restarted, so it does its own NAT again.
 
 Run while the panel is stopped:  docker compose run --rm awg-router python3 -m app.uninstall
 The AmneziaWG server itself and its clients are left untouched — unless the installer removes it too (AWGR_DROP=1): then a
-server on the host is stopped before the panel's rules go (Н21), and one switched off in the panel is not started. The
+server on the host is stopped before the panel's rules go (Н21), our own container is stopped instead of restarted (Н22), and
+one switched off in the panel is not started. The
 panel's Let's Encrypt validation file in nginx or Apache (webfront.py) is removed too.
 """
 from __future__ import annotations
@@ -54,7 +55,9 @@ def main() -> int:
             text, addr, dns = away_of(eng.store.snapshot(), conf, srv.iface if srv is not None else "awg0")
         except Exception as e:  # noqa: BLE001 — удаление идёт дальше: у клиентов просто нет имён без панели (как до части 2д)
             print(f"DNS of the clients without the panel: {uitext.text('en', msg_of(e))}")
-        for line in routernet.dismantle(name, srv, away=text if own else None):
+        # «убрать и сервер» (Н22): свой вход — не перезапуск своим NAT (до docker rm установщика клиенты шли бы мимо выходов), а
+        # остановка
+        for line in routernet.dismantle(name, srv, away=text if own else None, restart=not dropping(), stop=dropping()):
             print(sentence(line))
         if name and not own and dns and not dropping():
             print(f"DNS on the server goes with the panel: the clients of {name} whose configs name "

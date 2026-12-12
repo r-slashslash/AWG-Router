@@ -955,8 +955,9 @@ conf_port() { sed -n 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*\([0-9][
 tcp_busy() { ss -Hltnu 2>/dev/null | awk '$1 == "tcp" {print $5}' | grep -E "[:.]$1\$" >/dev/null; }
 # The server on the host with "Remove them too": it goes for good (before — set aside as .removed-<time>). Stopped first — by
 # the panel already, before its rules went (Н21; the same again is harmless); systemd refusing — its interface goes and its
-# start at boot (as wg_host_down). Its config with the keys and clients and the panel's files next to it go; another config in
-# that folder (a tunnel of the server's owner) stays, and so does the folder then.
+# start at boot (as wg_host_down). Its config with the keys and clients, its key files and client names (a move from a container
+# brings them: movehost.KEY_FILES, clientsTable) and the panel's files next to it go; another config in that folder (a tunnel of
+# the server's owner) stays, and so does the folder then.
 remove_host_server() {
   local d; d="$(dirname "$HOSTCONF")"
   if ! systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; then
@@ -966,7 +967,8 @@ remove_host_server() {
       warn "The AmneziaWG service awg-quick@awg0 could not be stopped: its interface is taken down, and it no longer starts at boot"
     fi
   fi
-  rm -f "${HOSTCONF:?}" "${d:?}/${HOST_STOP_MARK:?}" "${d:?}"/awgr-*.nft
+  rm -f "${HOSTCONF:?}" "${d:?}/${HOST_STOP_MARK:?}" "${d:?}"/awgr-*.nft "${d:?}/clientsTable" \
+    "${d:?}/wireguard_server_private_key.key" "${d:?}/wireguard_server_public_key.key" "${d:?}/wireguard_psk.key"
   if rmdir "$d" 2>/dev/null; then
     rmdir "$(dirname "$d")" 2>/dev/null       # /etc/amnezia too, when nothing else is there
     ok "The AmneziaWG server on the host is removed with its keys and clients ($d)"
@@ -1080,6 +1082,9 @@ module_gone() {
 # Everything the installer put into the system — when "Remove them too" was the answer to all that was asked
 system_gone() { # $1 the panel's TCP port, then the UDP ports of the servers removed
   ufw_gone "$@"
+  # the programs and the service file the panel installed for a server on the host — also when the server went back to a
+  # container since (a switch to container mode leaves them); never while an AmneziaWG config is left on the host
+  compgen -G "$(dirname "$HOSTCONF")/*.conf" >/dev/null || remove_host_runtime
   [ -n "${MODBLOCK:-}" ] && rm -f "$MODBLOCK"        # the panel's own block of the module after a failure: no panel — no reason for it
   if module_there && ! other_awg; then module_gone; fi
   ok "Docker stays: other containers may use it"
@@ -1200,6 +1205,11 @@ uninstall() {
   elif [ "$drop" = 1 ]; then
     remove_host_server
     remove_host_runtime
+    # our own container's files from before a move to the host (the move leaves them; a switch back sets them aside as stale):
+    # a copy of the server's keys and clients. Only our own folder — under the panel's one with its compose file
+    if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ] && [ -d "$SRV_DATA" ]; then
+      rm -rf "${SRV_DATA:?}" && ok "The AmneziaWG server's keys and clients from before the move to the host removed ($SRV_DATA)"
+    fi
   fi
   [ "$drop" = 1 ] && spares_gone
   # the WireGuard server's keys and clients: removed together with the AmneziaWG server (its container is gone already,
