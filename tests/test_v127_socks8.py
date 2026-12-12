@@ -60,7 +60,8 @@ class GroupTest(ts.Base):
         self.addCleanup(c.close)
         return c, u, bnd
 
-    def ask(self, u, bnd, data):
+    def ask(self, u, bnd, data, timeout=3.0):
+        u.settimeout(timeout)
         u.sendto(pkt(self.echo.port, data), bnd)
         try:
             d, _ = u.recvfrom(2048)
@@ -89,6 +90,49 @@ class GroupTest(ts.Base):
         self.assertEqual(left, [ub.getsockname()[1]])            # ушло сопоставление умолкшего потока A
         self.assertEqual(set(self.echo.udp_from), {ts.A1})
 
+    def test_sending_only_flow_counts_as_alive(self):
+        """Поток, который только шлёт (ответов нет), — живой: «без дела» — по датаграммам в обе стороны, и клиента тоже."""
+        sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sink.bind((ts.SITE, 0))
+        self.addCleanup(sink.close)
+        ca, ua, bnd = self.assoc()
+        cb, ub, _ = self.assoc()
+        self.assertEqual(self.ask(ua, bnd, b"A1"), b"A1")
+        for i in range(4):
+            ub.sendto(ts.udp_pkt(ts.SITE, sink.getsockname()[1], b"up%d" % i), bnd)
+            time.sleep(0.1)
+        ca.close()
+        time.sleep(0.3)
+        left = self.box.call(lambda: [b.caddr[1] for b in self.box.srv.binds.values()])
+        self.assertEqual(left, [ub.getsockname()[1]])
+
+    def test_receiving_only_flow_counts_as_alive(self):
+        """Поток, который только принимает (одна датаграмма давно, потом поток ответов: видео, звонок на приём), — живой."""
+        st = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        st.bind((ts.SITE, 0))
+        st.settimeout(3)
+        self.addCleanup(st.close)
+
+        def stream():
+            try:
+                d, a = st.recvfrom(2048)
+                for _ in range(12):
+                    st.sendto(b"frame", a)
+                    time.sleep(0.1)
+            except OSError:
+                pass
+        threading.Thread(target=stream, daemon=True).start()
+        ca, ua, bnd = self.assoc()
+        cb, ub, _ = self.assoc()
+        ub.sendto(ts.udp_pkt(ts.SITE, st.getsockname()[1], b"play"), bnd)      # поток B: одна датаграмма — и приём
+        time.sleep(0.1)
+        self.assertEqual(self.ask(ua, bnd, b"A1"), b"A1")                   # поток A: позже, потом тишина
+        time.sleep(0.6)
+        ca.close()
+        time.sleep(0.2)
+        left = self.box.call(lambda: [b.caddr[1] for b in self.box.srv.binds.values()])
+        self.assertEqual(left, [ub.getsockname()[1]])
+
     def test_last_association_takes_every_mapping(self):
         ca, ua, bnd = self.assoc()
         cb, ub, _ = self.assoc()
@@ -98,7 +142,7 @@ class GroupTest(ts.Base):
         cb.close()
         time.sleep(0.3)
         self.assertEqual(self.counts(), (0, 0, 0))
-        self.assertIsNone(self.ask(ub, bnd, b"late"))
+        self.assertIsNone(self.ask(ub, bnd, b"late", timeout=0.6))
 
     def test_unused_association_takes_nothing(self):
         """Связка, по которой датаграмм не было (её сокет не забран), кончилась — сопоставления остальных на месте."""
@@ -128,22 +172,37 @@ class GroupTest(ts.Base):
             self.assertEqual(self.ask(u, bnd, b"z"), b"z")
 
     def test_groups_are_per_login(self):
-        """Два логина с одного адреса — две группы: связка одного не уносит сопоставлений другого."""
-        p1 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        p1.bind(("127.0.0.71", 0))
-        port1 = p1.getsockname()[1]
-        p1.close()
+        """Два логина с одного адреса — две группы: конец связки одного не уносит сопоставлений другого, а последняя связка
+        логина уносит его сопоставления и только их."""
         ca, ua, bnd = self.assoc(src="127.0.0.71")
         self.assertEqual(self.ask(ua, bnd, b"a"), b"a")
-        cb, ub, _ = self.assoc(BOT, BOT_PW, src="127.0.0.71", cport=port1)      # свой порт — не «с любого»
+        cb, ub, _ = self.assoc(BOT, BOT_PW, src="127.0.0.71")
         self.assertEqual(self.ask(ub, bnd, b"b"), b"b")
         ca2, ua2, _ = self.assoc(src="127.0.0.71")
         self.assertEqual(self.ask(ua2, bnd, b"a2"), b"a2")
-        cb.close()                      # связка с портом из запроса — уходит её сопоставление, не группы anna
+        cb.close()
         time.sleep(0.3)
         self.assertEqual(self.counts(), (2, 0, 1))
         self.assertEqual(self.ask(ua, bnd, b"a3"), b"a3")
+        self.assertEqual(self.ask(ua2, bnd, b"a4"), b"a4")
+        self.assertIsNone(self.ask(ub, bnd, b"b2", timeout=0.6))
         self.assertEqual(self.echo.udp_from.count(ts.A2), 1)
+
+    def test_explicit_port_ends_alone(self):
+        """Связка с портом из запроса — не в группе: её конец уносит её сопоставление, группа того же логина на месте."""
+        p1 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        p1.bind(("127.0.0.72", 0))
+        port1 = p1.getsockname()[1]
+        p1.close()
+        ca, ua, bnd = self.assoc(src="127.0.0.72")
+        self.assertEqual(self.ask(ua, bnd, b"a"), b"a")
+        ce, ue, _ = self.assoc(src="127.0.0.72", cport=port1)
+        self.assertEqual(self.ask(ue, bnd, b"e"), b"e")
+        ce.close()
+        time.sleep(0.3)
+        self.assertEqual(self.counts(), (1, 0, 1))
+        self.assertEqual(self.ask(ua, bnd, b"a2"), b"a2")
+        self.assertIsNone(self.ask(ue, bnd, b"e2", timeout=0.6))
 
     def test_new_dns_servers_forget_names_of_mappings(self):
         """Настройки перечитаны (тот же пароль): сопоставление живо и знает нового пользователя — другие серверы DNS, имя
