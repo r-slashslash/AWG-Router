@@ -15,7 +15,7 @@
 #   phase:g — часть 6в: один DNS — одна программа на клиентов AmneziaWG, WireGuard и пользователей SOCKS5, список 300 000 доменов,
 #             настоящие DoH и DoT из России; выключатели под непрерывными новыми именами клиента другого протокола; память и
 #             процессор на 1 vCPU; оба режима; потом удаление, VPS как был (модуль с источником, kernel.panic, правила ufw);
-#   phase:h — часть 6в: режим хоста ещё раз — посекундные строки нагрузки DNS, взгляд за адресами программы, счётчик SYN;
+#   phase:h — часть 6в (и 6в2 — шаг sockssyn, Н29): режим хоста ещё раз — посекундные строки нагрузки DNS, взгляд за адресами программы, счётчик SYN;
 #   phase:cl — уборка после упавшей фазы; phase:diag — что стоит на машине.
 # Удалить вместе с веткой audit-tmp-24q; метки audit-24q-* в пакете ghcr.io — владелец.
 name: audit-24q
@@ -1016,6 +1016,9 @@ jobs:
       - name: Memory and CPU again
         if: always()
         run: $V dnsload "host DoT after the switches 2"
+      - name: The SOCKS5 switch alone - new connections to the DNS servers (part 6c2, Н29)
+        if: always()
+        run: $V sockssyn "host DoT Н29"
       - name: The watch, marks, the panel's DNS lines
         if: always()
         run: $V dnsmonlog

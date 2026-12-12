@@ -907,6 +907,26 @@ dnsswitch)  # $3 метка: выключатели под непрерывны�
   t=$(wait_site2 180) && res "$lab: the AmneziaWG client reaches SITE2 again (${t}s)" || res "$lab: AmneziaWG: SITE2 NOT reached"
   dnsstate "$lab after the switches" ;;
 
+sockssyn)  # часть 6в2, Н29: только выключатель SOCKS5 (режим хоста) под непрерывными именами клиента AmneziaWG — новые соединения
+  # к серверам DNS (только SYN) в окне с выключателем против такого же окна без него; три круга; тот же процесс
+  lab=$3; pause
+  nft list table inet u_dns6 >/dev/null 2>&1 || dnscnt_up
+  sw() { sleep "$1"; mark "$lab: $2"; local a; a=$(date +%s.%N); r=$(api PUT server "$3"); res "$lab: $2 at +$(python3 -c "print(round($a - $t0, 1))")s, answered in $(since "$a")s: $(echo "$r" | head -c 100 | noip)"; }
+  for k in 1 2 3; do
+    c0=$(dnscnt)
+    ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 20 40 awgr6.test "$lab control $k: AmneziaWG 20/s, no switch" 5 >"$L/dl.txt" 2>&1
+    c1=$(dnscnt); dlres "$L/dl.txt"
+    res "$lab control $k: new connections to the DNS servers [$c0] -> [$c1]"
+    c0=$(dnscnt); p0=$(dnsprogs)
+    ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 20 40 awgr6.test "$lab SOCKS5 $k: AmneziaWG 20/s under SOCKS5 off-on" 5 >"$L/dl.txt" 2>&1 &
+    lp=$!; t0=$(date +%s.%N)
+    sw 8 "SOCKS5 off" '{"socks": {"on": false}}'
+    sw 14 "SOCKS5 on" '{"socks": {"on": true}}'
+    wait "$lp"; c1=$(dnscnt); dlres "$L/dl.txt"; p1=$(dnsprogs)
+    res "$lab SOCKS5 $k: new connections to the DNS servers [$c0] -> [$c1]; DNS program [$p0] -> [$p1] $([ "$p0" = "$p1" ] && echo '- the same process' || echo '- CHANGED')"
+  done
+  resume ;;
+
 dnsload)  # $3 метка: память и процессор программы DNS — покой, 100 и 300 новых имён в секунду, оба клиента, начало блокировки
   lab=$3; pause
   nft list table inet u_dns6 >/dev/null 2>&1 || dnscnt_up
