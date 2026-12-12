@@ -33,6 +33,8 @@ sysnap() { # $1 файл: что от панели, туннелей и моду
     echo "module_loaded: $([ -d /sys/module/amneziawg ] && echo "yes $(cat /sys/module/amneziawg/version 2>/dev/null)" || echo no)"
     echo "module_file: $(modinfo -F version amneziawg 2>/dev/null || echo none)"
     echo "etc_amnezia: $(ls -A /etc/amnezia 2>/dev/null | sort | tr '\n' ' ')"
+    echo "amnezia_files: $(find /etc/amnezia -mindepth 1 2>/dev/null | sed 's,^/etc/amnezia/,,' | sort | tr '\n' ' ')"
+    echo "host_bin: $(ls /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/bin/amneziawg-go 2>/dev/null | tr '\n' ' ')"
     echo "panel_dir: $([ -e "$DIR" ] && echo yes || echo no)"
     echo "helpers: $(ls -d /usr/local/bin/awg-router /usr/local/lib/awg-router 2>/dev/null | tr '\n' ' ')"
     echo "units: $(ls /etc/systemd/system 2>/dev/null | grep -E '^(awg-router|awg-quick)' | sort | tr '\n' ' ')"
@@ -95,9 +97,10 @@ elif ml.startswith("yes") and not pre.get("module_loaded", "").startswith("yes")
         info.append("the module is still loaded - the uninstall said it unloads at the next reboot")
     else:
         bad.append(f"module_loaded=[{ml}] and the uninstall said nothing")
-for k in ("etc_amnezia", "units", "wants", "helpers", "nft_tables", "ipt_rules", "links", "copies"):
-    if aft.get(k) != pre.get(k):
-        bad.append(f"{k}=[{aft.get(k)}] want [{pre.get(k)}]")
+for k in ("etc_amnezia", "amnezia_files", "units", "wants", "helpers", "host_bin", "nft_tables", "ipt_rules", "links", "copies"):
+    want = inst.get(k) if ("module" in allow and k in ("etc_amnezia", "amnezia_files")) else pre.get(k)
+    if aft.get(k) != want:
+        bad.append(f"{k}=[{aft.get(k)}] want [{want}]")
 if "app" in allow:
     if aft.get("containers") != "amnezia-awg2":
         bad.append(f"containers=[{aft.get('containers')}] want [amnezia-awg2] (the container not made by the panel)")
@@ -146,6 +149,13 @@ rm_reconnect() { # $1 с: клиент AmneziaWG переподключаетс�
       sleep 0.5
     done ) >/dev/null 2>&1 &
   echo $! >"$LOGS/reconn.pid"
+}
+rm_started() { # $1 метка, $2 t0 (с): запускали ли сервер AmneziaWG с t0 — контейнер (события Docker) или служба на хосте (журнал)
+  local c h
+  c=$(timeout 5 docker events --since "$2" --until "$(date +%s)" --filter container=amnezia-awg2 --filter event=start --format '{{.Status}}' 2>/dev/null | grep -c .)
+  h=$(journalctl -u awg-quick@awg0 --since "@$2" --no-pager -o cat 2>/dev/null | grep -ciE '^Start(ed|ing)')
+  if [ "${c:-0}" -gt 0 ] || [ "${h:-0}" -gt 0 ]; then res "$1: FAIL the switched-off server was started: container starts $c, host service starts $h"
+  else res "$1: the switched-off server was never started (container starts 0, host service starts 0)"; fi
 }
 rm_reconnect_stop() { kill "$(cat "$LOGS/reconn.pid" 2>/dev/null)" 2>/dev/null; rm -f "$LOGS/reconn.pid"; }
 rm_s1() { # $1 метка, $2 t0, $3 remove|off|keep: пакеты к SITE1 и ответы клиенту с t0 (remove, off — ни одного; off — и SITE2)
@@ -288,7 +298,7 @@ rm_chain() {
       rm_uninst "$(rm_answers server)" server remove
       rm_snap server
       res "rmsw: copies after 'remove the server, keep the settings': [$(rm_copies)] own data $([ -d "$DIR/awg-server/data" ] && echo LEFT || echo gone) host folder $([ -e /etc/amnezia/amneziawg ] && echo LEFT || echo gone) settings $([ -f "$DIR/data/state.json" ] && echo kept || echo GONE)"
-      ALLOW=settings,ufw rm_cmp "remove the server, keep the settings" server
+      ALLOW=settings,ufw,module rm_cmp "remove the server, keep the settings" server
       rm_reinstall
       rm_snap inst
       rm_uninst "$(rm_answers remove)" remove remove
@@ -298,7 +308,9 @@ rm_chain() {
       awg_off "rmoff"; offview "off"; base; t=$(date +%s.%N); sleep 20
       rm_s1 "off: before the uninstall" "$t" off
       rm_snap inst
+      local t0; t0=$(date +%s)
       rm_uninst "$(rm_answers remove)" remove off
+      rm_started "switched off: remove everything" "$t0"
       offview "after the uninstall"
       sleep 5; rm_snap after; rm_cmp "switched off: remove everything" after ;;
     rmapp)   # контейнер не панелью + настоящий модуль: модуль и контейнер остаются

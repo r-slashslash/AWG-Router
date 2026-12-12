@@ -61,6 +61,8 @@ jobs:
           - {id: rmcut-hrs2, chain: rmcut, mode: host, cut: rs2, again: same}
           - {id: rmcut-crs2, chain: rmcut, mode: own, cut: rs2, again: same}
           - {id: rmcut-rs3, chain: rmcut, mode: own, cut: rs3, again: same, engine: kernel}
+          - {id: rmcut-rs4, chain: rmcut, mode: own, cut: rs4, again: same, engine: kernel}
+          - {id: rmcut-hrs4, chain: rmcut, mode: host, cut: rs4, again: same, engine: kernel}
           - {id: rmnoimg-c, chain: rmnoimg, mode: own}
           - {id: rmnoimg-h, chain: rmnoimg, mode: host}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
