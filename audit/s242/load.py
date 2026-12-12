@@ -198,14 +198,18 @@ def m_rate(a):
     return {"mbps": round(n * 8 / dt / 1e6, 1)}
 
 
-def assoc(a, u, p):
-    c = hello(a.srv, u, p)
+def assoc(a, u, p, src=None):
+    """src — адрес клиента (часть 6в): у каждого процесса UDP свой, иначе связки «с любого порта» разных логинов с одного
+    адреса программа панели не различает (udp_ambiguous — так задумано) и датаграммы отбрасывает."""
+    c = hello(a.srv, u, p, src=(src, 0) if src else None)
     rep, bnd = request(c, 3, "0.0.0.0", 0)
     if rep != 0:
         raise ConnectionError(f"assoc rep {rep}")
     if bnd[0] in ("0.0.0.0", "::"):
         bnd = (a.srv[0], bnd[1])
     us = socket.socket(socket.AF_INET6 if ":" in bnd[0] else socket.AF_INET, socket.SOCK_DGRAM)
+    if src:
+        us.bind((src, 0))
     us.connect(bnd)
     us.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
     return c, us
@@ -229,7 +233,7 @@ def m_udp(a):
             s.connect((a.dst, 5004))
             hdr = b""
         else:
-            c, s = assoc(a, u, p)
+            c, s = assoc(a, u, p, f"{a.udp_src}.{i + 1}" if a.udp_src else None)
             hdr = udp_hdr(a.dst, 5004)
         pkt = hdr + b"\x33" * a.size
         s.setblocking(False)
@@ -458,6 +462,7 @@ def main():
     p.add_argument("--status", default="")
     p.add_argument("--plain", action="store_true")
     p.add_argument("--bad-src", default="")
+    p.add_argument("--udp-src", default="")
     a = p.parse_args()
     h, port = a.srv.rsplit(":", 1)
     a.srv = (h.strip("[]"), int(port))

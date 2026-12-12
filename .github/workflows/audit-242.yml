@@ -1,7 +1,12 @@
-# Временный стенд этапа 2.4, части 2 (1.27.0): замер программы входа SOCKS5 и выходов. В main не идёт.
-# Задания: bins — программы (как в образе панели: alpine, musl), socks4 — вход на 1 ядре из 4, socks1 — всё на одном ядре
-# (как VPS 1 vCPU), exits — выходы TUN → SOCKS5, c25 — порт из сети хоста, переданный входу, hevlimit — тест выхода
-# SOCKS5 под пределом скорости (domains_socks_e2e.py) с hev 2.19.3 и 2.21.0; ru — тестовый VPS (слово «ru:» в коммите).
+# Временный стенд этапа 2.4, части 2 и 6в (1.27.0): замер программы входа SOCKS5. В main не идёт.
+# Часть 6в: готовая программа панели (app/socksinput.py — файл настроек build_config, порт — сокеты listen_sockets через сокет
+# управления, как у панели) рядом с черновиком части 2 (socksin.py) в одном задании: TCP, UDP после Н17 и Н18, новые соединения,
+# память с 1000 пользователей. Программы — и Python машины, и Python образа панели (musl, как у людей: контейнер
+# awg-router-socks). Адреса стенда — не петля (программа панели петлю назначением не пускает): «интернет» 198.51.100.2 на lo,
+# пользователи — подсеть 10.77.0.0/21 маршрутом local (как у входа панели).
+# Задания: images — образ панели ветки (метка audit-242-panel), socks — машины GitHub (cores4 — сервер на своём ядре, core1 — всё
+# на одном ядре, как VPS 1 vCPU), ru — тестовый VPS (слово «ru:» в коммите). Задания части 2 (bins, exits, c25, hevlimit) — в
+# истории ветки (8893c26).
 name: audit-242
 
 on:
@@ -13,59 +18,36 @@ permissions:
 
 env:
   PYTHONDONTWRITEBYTECODE: "1"
-  HEV_OLD: "2.19.3:c5584feca8f6df70ee53eb2879e034b849a3d15a"
-  HEV_NEW: "2.21.0:74a76b9eca60f34b72f333f8664d353a0c9adf20"
-  HSS: "2.14.0:c99cc444098608f2b903cb5c450f9d86c5635220"
-  SB: "1.14.8"
+  NET: "--dst 198.51.100.2 --users-base 10.77.0 --subnet 10.77.0.0/21 --udp-src 127.0.1"
 
 jobs:
-  bins:
+  images:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Build hev-socks5-tunnel (two versions) and hev-socks5-server as the panel image does; sing-box release
+      - name: The branch's panel image (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          out="$RUNNER_TEMP/s242bin"
-          mkdir -p "$out/bin"
-          for v in "$HEV_OLD" "$HEV_NEW"; do
-            ver=${v%%:*}; sha=${v#*:}
-            mkdir -p "$out/hev/$ver"
-            docker build -q --target hev --build-arg "HEV_SHA=$sha" -t "s242-hev-$ver" . >/dev/null
-            id=$(docker create "s242-hev-$ver"); docker cp "$id:/out/hev-socks5-tunnel" "$out/hev/$ver/"; docker rm "$id" >/dev/null
-          done
-          sha=${HSS#*:}
-          alp=$(sed -n 's/^FROM \(alpine:[^ ]*\) AS hev$/\1/p' Dockerfile)
-          mkdir -p /tmp/hss
-          cat > /tmp/hss/Dockerfile <<EOF
-          FROM $alp
-          RUN apk add --no-cache git make gcc musl-dev linux-headers
-          WORKDIR /src
-          RUN git init -q . && git remote add origin https://github.com/heiher/hev-socks5-server \\
-           && git fetch -q --depth 1 origin $sha && git checkout -q FETCH_HEAD && test "\$(git rev-parse HEAD)" = $sha \\
-           && git submodule -q update --init --recursive --depth 1 \\
-           && sed -i 's/SIGSTKSZ/(64 * 1024)/g' third-part/hev-task-system/src/lib/misc/hev-task-stack-detector.c \\
-           && make -j"\$(nproc)" ENABLE_STATIC=1 && install -D -m 0755 bin/hev-socks5-server /out/hev-socks5-server
-          EOF
-          docker build -q -t s242-hss /tmp/hss >/dev/null
-          id=$(docker create s242-hss); docker cp "$id:/out/hev-socks5-server" "$out/bin/"; docker rm "$id" >/dev/null
-          curl -fsSL -o /tmp/sb.tgz "https://github.com/SagerNet/sing-box/releases/download/v$SB/sing-box-$SB-linux-amd64.tar.gz"
-          sha256sum /tmp/sb.tgz
-          tar -xzf /tmp/sb.tgz -C /tmp
-          cp "/tmp/sing-box-$SB-linux-amd64/sing-box" "$out/bin/"
-          "$out/bin/sing-box" version | head -2
-          ls -lR "$out"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: s242bin
-          path: ${{ runner.temp }}/s242bin
-          retention-days: 3
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$repo:audit-242-panel" .
+          docker push -q "$repo:audit-242-panel"
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-242-panel")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
 
   socks:
-    needs: bins
+    needs: images
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -75,148 +57,62 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.15"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with:
-          name: s242bin
-          path: ${{ runner.temp }}/s242bin
       - name: Machine
         run: |
           nproc; lscpu | grep -E 'Model name|^CPU\(s\)'; uname -r; free -m
-          sudo apt-get update -qq && sudo apt-get install -y -qq nftables >/dev/null
-          chmod +x "$RUNNER_TEMP"/s242bin/bin/* "$RUNNER_TEMP"/s242bin/hev/*/*
-          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1); echo "IMG=$img" >> "$GITHUB_ENV"
-          docker pull -q "$img"
-      - name: SOCKS5 input programs
+          for i in 1 2 3 4 5; do docker pull -q "${{ needs.images.outputs.panel }}" && break; sleep 15; done
+      - name: SOCKS5 input programs - the panel's and the draft
         run: |
-          if [ "${{ matrix.layout }}" = cores4 ]; then L="--srv-cpu 1 --cli-cpus 2,0 --sink-cpus 3,0 --progs own,own-copy,own-musl,hev,singbox"
-          else L="--srv-cpu 0 --cli-cpus 0 --sink-cpus 0 --progs own,own-musl,hev,singbox"; fi
+          if [ "${{ matrix.layout }}" = cores4 ]; then L="--srv-cpu 1 --cli-cpus 2,0 --sink-cpus 3,0"
+          else L="--srv-cpu 0 --cli-cpus 0 --sink-cpus 0"; fi
           sudo ip netns add s242
           sudo ip -n s242 link set lo up mtu 1500
-          sudo mkdir -p /etc/netns/s242 && echo "nameserver 127.0.0.2" | sudo tee /etc/netns/s242/resolv.conf >/dev/null
-          sudo ip netns exec s242 env PATH="$RUNNER_TEMP/s242bin/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 \
-            "$(which python)" audit/s242/bench.py $L --host-tag "gh-${{ matrix.layout }}" --musl-image "$IMG" | tee /tmp/socks.out
+          sudo ip -n s242 addr add 198.51.100.2/32 dev lo
+          sudo ip -n s242 route add local 10.77.0.0/21 dev lo
+          sudo mkdir -p /etc/netns/s242 && echo "nameserver 198.51.100.2" | sudo tee /etc/netns/s242/resolv.conf >/dev/null
+          sudo ip netns exec s242 env PYTHONDONTWRITEBYTECODE=1 "$(which python)" audit/s242/bench.py $L $NET \
+            --progs own,app,own-musl,app-musl --image "${{ needs.images.outputs.panel }}" \
+            --host-tag "gh-${{ matrix.layout }}" | tee /tmp/socks.out
           grep -c '^RESULT' /tmp/socks.out
       - name: Logs
         if: always()
         run: sudo sh -c 'for f in /tmp/s242/*.log; do echo "== $f"; tail -20 "$f"; done' || true
 
-  exits:
-    needs: bins
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        layout: [cores4, core1]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: "3.15"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with:
-          name: s242bin
-          path: ${{ runner.temp }}/s242bin
-      - name: Exits TUN → SOCKS5
-        run: |
-          chmod +x "$RUNNER_TEMP"/s242bin/bin/* "$RUNNER_TEMP"/s242bin/hev/*/*
-          if [ "${{ matrix.layout }}" = cores4 ]; then L="--srv-cpu 1 --proxy-cpu 0 --cli-cpus 2 --sink-cpus 3"
-          else L="--srv-cpu 0 --proxy-cpu 0 --cli-cpus 0 --sink-cpus 0"; fi
-          sudo env PATH="$RUNNER_TEMP/s242bin/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 "$(which python)" audit/s242/exits.py \
-            $L --hev-dir "$RUNNER_TEMP/s242bin/hev" --host-tag "gh-${{ matrix.layout }}"
-      - name: Logs
-        if: always()
-        run: sudo sh -c 'for f in /tmp/s242x/*.log; do echo "== $f"; tail -20 "$f"; done' || true
-
-  c25:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: "3.15"
-      - name: Port opened in the host's network and handed to the input
-        run: |
-          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
-          docker pull -q "$img"
-          sudo env PYTHONDONTWRITEBYTECODE=1 "$(which python)" audit/s242/c25.py --image "$img"
-          sudo tail -30 /tmp/c25/in.log; sudo tail -10 /tmp/c25/pub.log
-
-  hevlimit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        hev: [old, new]
-        rep: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: "3.15"
-      - name: Tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq nftables >/dev/null
-          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
-          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
-            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
-          }
-          lscpu | grep 'Model name'
-          mkdir -p "$RUNNER_TEMP/bin"
-          if [ "${{ matrix.hev }}" = old ]; then v=$HEV_OLD; else v=$HEV_NEW; fi
-          for stage in awg-go awg-tools wg-tools hev; do
-            docker build -q --target "$stage" --build-arg "HEV_SHA=${v#*:}" -t "e2e-$stage" . >/dev/null
-            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
-          done
-          echo "hev ${v%%:*}"
-      - name: SOCKS5 exit and domain rules (domains_socks_e2e.py) with this hev
-        run: |
-          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/domains_socks_e2e.py \
-            | tee /tmp/d.out || true
-          echo "== speed lines (hev ${{ matrix.hev }})"
-          grep -E 'предел|ограничен|полная скорость|обе дороги' /tmp/d.out || true
-
   ru:
     if: contains(github.event.head_commit.message, 'ru:')
-    needs: bins
+    needs: images
     runs-on: [self-hosted, russia]
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Workspace back to the runner user
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with:
-          name: s242bin
-          path: ${{ runner.temp }}/s242bin
       - name: Machine
         run: |
-          nproc; lscpu | grep -E 'Model name|^CPU\(s\)'; uname -r; free -m; df -h / | tail -1; python3 --version
+          nproc; lscpu | grep -E 'Model name|^CPU\(s\)'; uname -r; free -m; df -h / | tail -1; python3 --version; uptime
           command -v nft taskset ip
-          sudo docker ps --format '{{.Names}}' | head
-          chmod +x "$RUNNER_TEMP"/s242bin/bin/* "$RUNNER_TEMP"/s242bin/hev/*/*
-      - name: SOCKS5 input programs (1 vCPU)
+          sudo docker ps -a --format '{{.Names}} {{.Status}}' | head
+          ok=0; for i in 1 2 3 4 5 6 7 8; do sudo docker pull -q "${{ needs.images.outputs.panel }}" >/dev/null 2>&1 && { ok=1; break; }; sleep 20; done
+          echo "image pulled: $ok"
+      - name: SOCKS5 input programs - the panel's and the draft (1 vCPU)
         run: |
           sudo ip netns del s242 2>/dev/null || true
           sudo ip netns add s242
           sudo ip -n s242 link set lo up mtu 1500
-          sudo mkdir -p /etc/netns/s242 && echo "nameserver 127.0.0.2" | sudo tee /etc/netns/s242/resolv.conf >/dev/null
-          sudo ip netns exec s242 env PATH="$RUNNER_TEMP/s242bin/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 \
-            python3 audit/s242/bench.py --srv-cpu 0 --cli-cpus 0 --sink-cpus 0 --progs own,hev,singbox \
-            --host-tag ru-vps | tee /tmp/socks.out
-      - name: Exits TUN → SOCKS5 (1 vCPU)
+          sudo ip -n s242 addr add 198.51.100.2/32 dev lo
+          sudo ip -n s242 route add local 10.77.0.0/21 dev lo
+          sudo mkdir -p /etc/netns/s242 && echo "nameserver 198.51.100.2" | sudo tee /etc/netns/s242/resolv.conf >/dev/null
+          sudo ip netns exec s242 env PYTHONDONTWRITEBYTECODE=1 python3 audit/s242/bench.py \
+            --srv-cpu 0 --cli-cpus 0 --sink-cpus 0 $NET --progs own,app,own-musl,app-musl \
+            --image "${{ needs.images.outputs.panel }}" --host-tag ru-vps | tee /tmp/socks.out
+      - name: Logs
         if: always()
-        run: |
-          sudo env PATH="$RUNNER_TEMP/s242bin/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 python3 audit/s242/exits.py \
-            --srv-cpu 0 --proxy-cpu 0 --cli-cpus 0 --sink-cpus 0 --hev-dir "$RUNNER_TEMP/s242bin/hev" --host-tag ru-vps
+        run: sudo sh -c 'for f in /tmp/s242/*.log; do echo "== $f"; tail -20 "$f"; done' || true
       - name: Clean up
         if: always()
         run: |
           sudo ip netns del s242 2>/dev/null || true
-          for ns in exc exs; do sudo ip netns del $ns 2>/dev/null || true; done
-          sudo rm -rf /etc/netns/s242 /tmp/s242 /tmp/s242x
+          sudo docker rm -f s242own s242app >/dev/null 2>&1 || true
+          sudo docker image rm -f "${{ needs.images.outputs.panel }}" >/dev/null 2>&1 || true
+          sudo rm -rf /etc/netns/s242 /tmp/s242
           sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" || true

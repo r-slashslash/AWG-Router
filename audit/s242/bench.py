@@ -93,12 +93,14 @@ class Bench:
         print("RESULT " + json.dumps(d), flush=True)
 
     def mkusers(self, n):
-        subprocess.run([sys.executable, os.path.join(HERE, "mkusers.py"), str(n), self.users, "127.0.3"],
+        subprocess.run([sys.executable, os.path.join(HERE, "mkusers.py"), str(n), self.users, self.a.users_base],
                        check=True)
 
     def load(self, mode, *args, timeout=120):
         c = [sys.executable, os.path.join(HERE, "load.py"), mode, "--users", self.users, "--srv",
-             f"127.0.0.1:{self.a.port}", "--dst", "127.0.0.2", "--cpus", self.a.cli_cpus] + [str(x) for x in args]
+             f"127.0.0.1:{self.a.port}", "--dst", self.a.dst, "--cpus", self.a.cli_cpus] + [str(x) for x in args]
+        if mode == "udp" and self.a.udp_src:
+            c += ["--udp-src", self.a.udp_src]     # у каждого процесса UDP свой адрес клиента (127.0.1.<n>)
         r = subprocess.run(c, capture_output=True, text=True, timeout=timeout)
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
@@ -108,8 +110,9 @@ class Bench:
     def start_sink(self):
         self.sink_report = os.path.join(self.work, "sink")
         self.sink = subprocess.Popen([sys.executable, os.path.join(HERE, "sink.py"), "--report", self.sink_report,
-                                      "--workers", str(self.a.sink_workers), "--cpus", self.a.sink_cpus])
-        wait_port("127.0.0.2", 5003)
+                                      "--workers", str(self.a.sink_workers), "--cpus", self.a.sink_cpus,
+                                      "--addr", self.a.dst])
+        wait_port(self.a.dst, 5003)
 
     def sink_reset(self):
         """Счётчики источников — заново (новый процесс приёмника)."""
@@ -150,37 +153,120 @@ class Bench:
         self.name = name
         nft = None
         if name in ("own", "own-copy"):
-            cmd = progs.own_cmd(self.work, self.users, f"127.0.0.1:{a.port}", "127.0.0.2:53", copy=name == "own-copy")
+            cmd = progs.own_cmd(self.work, self.users, f"127.0.0.1:{a.port}", f"{a.dst}:53", copy=name == "own-copy")
         elif name == "own-musl":
             cmd = ["docker", "run", "--rm", "--name", "s242own", "--privileged", "--pid=host",
                    "-v", "/run/netns:/run/netns", "-v", f"{HERE}:{HERE}:ro", "-v", f"{self.work}:{self.work}",
-                   "--cpuset-cpus", a.srv_cpu, a.musl_image, "nsenter", f"--net=/run/netns/{a.netns}"] + \
-                progs.own_cmd(self.work, self.users, f"127.0.0.1:{a.port}", "127.0.0.2:53")
+                   "--cpuset-cpus", a.srv_cpu, a.image or a.musl_image, "nsenter", f"--net=/run/netns/{a.netns}"] + \
+                progs.own_cmd(self.work, self.users, f"127.0.0.1:{a.port}", f"{a.dst}:53")
+        elif name == "app":
+            # программа входа панели (app/socksinput.py) так, как её запускает панель: файл настроек — build_config,
+            # порт — сокеты listen_sockets через сокет управления (control, op listen); часть 6в
+            self.app_conf()
+            cmd = ["env", f"PYTHONPATH={a.src}", "python3", "-m", "app.socksinput", "--conf", self.app_path,
+                   "--ctl", self.app_ctl, "--log", os.path.join(self.work, "app-in.log")]
+        elif name == "app-musl":
+            # та же программа в образе панели (Python и musl образа — как у людей: контейнер awg-router-socks)
+            self.app_conf()
+            cmd = ["docker", "run", "--rm", "--name", "s242app", "--privileged", "--pid=host",
+                   "-v", "/run/netns:/run/netns", "-v", f"{self.work}:{self.work}",
+                   "--cpuset-cpus", a.srv_cpu, a.image, "nsenter", f"--net=/run/netns/{a.netns}",
+                   "python3", "-m", "app.socksinput", "--conf", self.app_path, "--ctl", self.app_ctl,
+                   "--log", os.path.join(self.work, "app-in.log")]
         elif name == "hev":
-            cmd, nft = progs.hev_conf(self.work, self.users, "127.0.0.1", a.port, "127.0.0.2")
+            cmd, nft = progs.hev_conf(self.work, self.users, "127.0.0.1", a.port, a.dst)
         elif name == "singbox":
-            cmd = progs.sb_conf(self.work, self.users, "127.0.0.1", a.port, "127.0.0.2")
+            cmd = progs.sb_conf(self.work, self.users, "127.0.0.1", a.port, a.dst)
         else:
             raise SystemExit(f"unknown {name}")
         if nft:
             subprocess.run(["nft", "delete", "table", "ip", "s242hev"], capture_output=True)
             subprocess.run(["nft", "-f", nft], check=True)
-        if name != "own-musl":
+        if name not in ("own-musl", "app-musl"):
             cmd = ["taskset", "-c", a.srv_cpu] + cmd
         logf = open(os.path.join(self.work, f"{name}.log"), "ab")
-        self.prog = subprocess.Popen(cmd, stdout=logf, stderr=logf)
         t0 = time.monotonic()
+        self.prog = subprocess.Popen(cmd, stdout=logf, stderr=logf)
+        if name in ("app", "app-musl"):
+            self.app_listen(60)
         ok = wait_port("127.0.0.1", a.port, 60)
         self.start_secs = round(time.monotonic() - t0, 2)
         self.pid = self.prog.pid
         if name == "own-musl":
-            self.pid = self.musl_pid()
+            self.pid = self.musl_pid(f"socksin.py --users {self.users}")
+        elif name in ("app", "app-musl"):
+            self.pid = self.musl_pid(f"app.socksinput --conf {self.app_path}")
         if not ok:
             print(f"!! {name} did not start", flush=True)
         return ok
 
-    def musl_pid(self):
-        out = subprocess.run(["pgrep", "-f", f"socksin.py --users {self.users}"], capture_output=True, text=True)
+    # ----------------------------------------------------------------- программа входа панели (часть 6в)
+    @property
+    def app_path(self):
+        return os.path.join(self.work, "app-conf.json")
+
+    @property
+    def app_ctl(self):
+        return os.path.join(self.work, "app.ctl")
+
+    def si(self):
+        if self.a.src not in sys.path:
+            sys.path.insert(0, self.a.src)
+        from app import socksinput
+        return socksinput
+
+    def app_conf(self):
+        """Файл настроек программы из файла пользователей стенда — как пишет панель (build_config с прежним файлом: соль
+        прежних паролей остаётся)."""
+        si = self.si()
+        with open(self.users) as f:
+            d = json.load(f)
+        users = [{"login": u, "password": d["plain"][u], "addr": d["users"][u]["addr"]} for u in d["plain"]]
+        try:
+            with open(self.app_path) as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = None
+        cfg = si.build_config(users, self.a.subnet, dns=[self.a.dst], accept={"internet": True, "local": True},
+                              old=old)
+        si.write_config(self.app_path, cfg)
+
+    def app_listen(self, secs):
+        """Порт программе — как панель: сокеты TCP и UDP (listen_sockets) через сокет управления; своих копий не держим."""
+        si = self.si()
+        end = time.monotonic() + secs
+        while not os.path.exists(self.app_ctl) and time.monotonic() < end:
+            time.sleep(0.05)
+        socks = si.listen_sockets(self.a.port)
+        try:
+            for _ in range(100):
+                try:
+                    r = si.control(self.app_ctl, {"op": "listen"}, [x.fileno() for x in socks])
+                    print(f"## app listen: {r}", flush=True)
+                    return r
+                except OSError:
+                    time.sleep(0.1)
+        finally:
+            for x in socks:
+                x.close()
+        print("!! app: the control socket did not answer", flush=True)
+        return None
+
+    def app_reload(self):
+        r = self.si().control(self.app_ctl, {"op": "reload"})
+        print(f"## app reload: {r}", flush=True)
+        return r
+
+    def app_stats(self):
+        """Счётчики программы (op stats): датаграммы UDP, связки, отказы — только числа."""
+        try:
+            st = self.si().control(self.app_ctl, {"op": "stats"})
+        except (OSError, ValueError) as e:
+            return {"error": repr(e)}
+        return {k: v for k, v in st.items() if isinstance(v, int) and not isinstance(v, bool) and k != "pid"}
+
+    def musl_pid(self, pattern):
+        out = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
         pids = [int(x) for x in out.stdout.split()]
         for p in pids:
             try:
@@ -194,6 +280,14 @@ class Bench:
     def stop_prog(self):
         if self.name == "own-musl":
             subprocess.run(["docker", "kill", "s242own"], capture_output=True)
+        if self.name == "app-musl":
+            subprocess.run(["docker", "kill", "s242app"], capture_output=True)
+        if self.name in ("app", "app-musl"):
+            for f in (self.app_path, self.app_ctl):
+                try:
+                    os.unlink(f)
+                except OSError:
+                    pass
         self.stop(self.prog)
         if self.name == "hev":
             subprocess.run(["nft", "delete", "table", "ip", "s242hev"], capture_output=True)
@@ -219,13 +313,16 @@ class Bench:
     def reload(self, n):
         """Пользователей стало n: файл заново и сигнал программе (у каждой — свой способ)."""
         self.mkusers_keep(n)
-        if self.name in ("own", "own-copy", "own-musl"):
+        if self.name in ("app", "app-musl"):
+            self.app_conf()
+            self.app_reload()
+        elif self.name in ("own", "own-copy", "own-musl"):
             os.kill(self.pid, signal.SIGHUP)
         elif self.name == "hev":
             progs.hev_auth_rewrite(self.work, self.users)
             os.kill(self.pid, signal.SIGUSR1)
         elif self.name == "singbox":
-            progs.sb_conf(self.work, self.users, "127.0.0.1", self.a.port, "127.0.0.2")
+            progs.sb_conf(self.work, self.users, "127.0.0.1", self.a.port, self.a.dst)
             os.kill(self.pid, signal.SIGHUP)
 
     def mkusers_keep(self, n, drop=()):
@@ -234,7 +331,7 @@ class Bench:
             d = json.load(f)
         if n > len(d["plain"]):
             tmp = self.users + ".more"
-            subprocess.run([sys.executable, os.path.join(HERE, "mkusers.py"), str(n), tmp, "127.0.3"], check=True)
+            subprocess.run([sys.executable, os.path.join(HERE, "mkusers.py"), str(n), tmp, self.a.users_base], check=True)
             with open(tmp) as f:
                 m = json.load(f)
             for k in m["plain"]:
@@ -278,6 +375,8 @@ class Bench:
             self.hold_scn()
         if "live" in a.parts:
             self.live_scn()
+        if name in ("app", "app-musl"):
+            self.result("stats", **self.app_stats())
         self.result("end", alive=self.prog.poll() is None, **mem(self.pid))
         self.stop_prog()
 
@@ -291,7 +390,7 @@ class Bench:
         m0 = mem(self.pid)
         k0 = kmem()
         h = subprocess.Popen([sys.executable, os.path.join(HERE, "load.py"), "hold", "--users", self.users, "--srv",
-                              f"127.0.0.1:{a.port}", "--dst", "127.0.0.2", "--n", str(a.users), "--status", st,
+                              f"127.0.0.1:{a.port}", "--dst", a.dst, "--n", str(a.users), "--status", st,
                               "--cpus", a.cli_cpus], stdout=subprocess.PIPE, text=True)
         end = time.monotonic() + 120
         while not os.path.exists(st) and time.monotonic() < end:
@@ -321,14 +420,14 @@ class Bench:
         except FileNotFoundError:
             pass
         h = subprocess.Popen([sys.executable, os.path.join(HERE, "load.py"), "hold", "--users", self.users, "--srv",
-                              f"127.0.0.1:{a.port}", "--dst", "127.0.0.2", "--n", "1", "--user", "1", "--status", st,
+                              f"127.0.0.1:{a.port}", "--dst", a.dst, "--n", "1", "--user", "1", "--status", st,
                               "--cpus", a.cli_cpus], stdout=subprocess.PIPE, text=True)
         h3 = subprocess.Popen([sys.executable, os.path.join(HERE, "load.py"), "hold", "--users", self.users, "--srv",
-                               f"127.0.0.1:{a.port}", "--dst", "127.0.0.2", "--n", "1", "--user", "2", "--status",
+                               f"127.0.0.1:{a.port}", "--dst", a.dst, "--n", "1", "--user", "2", "--status",
                                st + "3", "--cpus", a.cli_cpus], stdout=subprocess.PIPE, text=True)
         time.sleep(1.5)
         lv = subprocess.Popen([sys.executable, os.path.join(HERE, "load.py"), "live", "--users", self.users, "--srv",
-                               f"127.0.0.1:{a.port}", "--dst", "127.0.0.2", "--secs", "12", "--cpus", a.cli_cpus],
+                               f"127.0.0.1:{a.port}", "--dst", a.dst, "--secs", "12", "--cpus", a.cli_cpus],
                               stdout=subprocess.PIPE, text=True)
         time.sleep(3)
         self.reload(a.users + 500)
@@ -339,8 +438,11 @@ class Bench:
             progs.hev_auth_rewrite(self.work, self.users)
             os.kill(self.pid, signal.SIGUSR1)
         elif self.name == "singbox":
-            progs.sb_conf(self.work, self.users, "127.0.0.1", a.port, "127.0.0.2")
+            progs.sb_conf(self.work, self.users, "127.0.0.1", a.port, a.dst)
             os.kill(self.pid, signal.SIGHUP)
+        elif self.name in ("app", "app-musl"):
+            self.app_conf()
+            self.app_reload()
         else:
             os.kill(self.pid, signal.SIGHUP)
         out = lv.communicate(timeout=60)[0]
@@ -392,6 +494,14 @@ def main():
     p.add_argument("--host-tag", default="")
     p.add_argument("--netns", default="s242")
     p.add_argument("--musl-image", default="")
+    # часть 6в: адреса стенда не на петле (программа панели петлю назначением не пускает — DENY_ALWAYS), пользователи —
+    # подсеть с маршрутом local (как у входа панели), программа панели и её образ
+    p.add_argument("--dst", default="127.0.0.2")
+    p.add_argument("--users-base", default="127.0.3")
+    p.add_argument("--subnet", default=None)
+    p.add_argument("--udp-src", default="")
+    p.add_argument("--src", default=os.path.dirname(os.path.dirname(HERE)))
+    p.add_argument("--image", default="")
     a = p.parse_args()
     a.rates = [float(x) for x in a.rates.split(",") if x]
     a.parts = set(a.parts.split(","))
@@ -401,6 +511,9 @@ def main():
     b.start_sink()
     try:
         for name in a.progs.split(","):
+            if name in ("own-musl", "app-musl") and not (b.a.image or b.a.musl_image):
+                print(f"!! {name}: no image", flush=True)
+                continue
             if name in ("hev", "singbox") and not shutil.which({"hev": "hev-socks5-server"}.get(name, "sing-box")):
                 print(f"!! {name} missing", flush=True)
                 continue
