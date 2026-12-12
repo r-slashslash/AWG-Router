@@ -948,7 +948,10 @@ def router_mode(results, sc_priv) -> None:
         results.append(("1.27.0: ворота открыты после стража",
                         sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode != 0, ""))
         # этап 2.4, часть 3в: откат с включённым входом SOCKS5 (настоящий app.leave) и снова вперёд — устройство снимается
+        socks_vols()
         socks_leave(results, eng, passes)
+        kept = sorted(v for v in SOCKS_VOLS if sh("docker", "volume", "inspect", v, check=False).returncode == 0)
+        results.append(("2.5 (Н31): безымянные тома входа SOCKS5 ушли вместе с ним (v=1)", not kept, (kept, len(SOCKS_VOLS))))
         left = sorted(dangling() - vols0)
         results.append(("2.5 (Н31): пересоздания и уход входа SOCKS5 и других контейнеров — ни одного нового безымянного тома",
                         not left, left))
@@ -1039,6 +1042,16 @@ except OSError as e:
 """
 
 
+SOCKS_VOLS = set()          # безымянные тома, которые были у входа SOCKS5 (слой «v=1»: уходят вместе с ним, Н31)
+
+
+def socks_vols() -> None:
+    from app import config, routernet
+    i = system.docker_get(f"/containers/{config.SOCKS_NAME}/json") or {}
+    SOCKS_VOLS.update(m.get("Name") for m in i.get("Mounts") or []
+                      if m.get("Type") == "volume" and m.get("Name") != routernet.ROUTER_VOLUME)
+
+
 def dangling() -> set:
     """Безымянные тома, которыми не пользуется ни один контейнер (`docker volume ls -qf dangling=true`)."""
     return set(sh("docker", "volume", "ls", "-qf", "dangling=true", check=False).stdout.split())
@@ -1054,6 +1067,7 @@ def image_view(results, where, wg_on, socks=False) -> None:
         want[config.WG_NAME] = ["dumb-init", "/opt/amnezia/start.sh"]
     if socks:
         want[config.SOCKS_NAME] = ["python3", "-m", "app.socksstart"]
+        socks_vols()
     for name, start in want.items():
         i = system.docker_get(f"/containers/{name}/json") or {}
         cfg, st = i.get("Config") or {}, i.get("State") or {}
