@@ -6,6 +6,11 @@
 # уборка) и стенд среды части 5 этапа 2.4 (audit/p5s: spoll.py, sprobe.py, swin.py, slong.py). Сети и пробы — boot.sh (служба
 # awgr24-probe до Docker; между перезагрузками — шаг live через systemd-run). Режим сети — файл $P/mode (container | host).
 # Только на тестовом VPS (раннер russia). Адреса сервера не печатаются (::add-mask:: и замена в выводе).
+# Часть 6б2 (стенды удаления; phase:f): то же, что фаза e (установка 1.26.0 → ветка, клиент AmneziaWG за мёртвым выходом, SOCKS5,
+# режим хоста, настоящая загрузка в нём), затем удаление «убрать всё» с кодом части 6б (Н21 — сервер хоста раньше правил панели):
+# ни одного ответа SITE1, после — ничего, кроме Docker (снимок системы до стенда и после: правила ufw, модуль и источник Amnezia,
+# файлы загрузки, kernel.panic, папки, службы, контейнеры, образы, таблицы, интерфейсы); потом VPS — как был (модуль с источником,
+# kernel.panic) установщиком ветки (--install-kernel). Снимки — в $SNAP (переживают уборку стенда).
 #   sudo bash vps.sh own <шаг> [аргументы]
 set -uo pipefail
 MODE=$1; STEP=$2
@@ -103,6 +108,35 @@ try:
 except ValueError:
     d = {}
 print(json.dumps({x["counter"]["name"]: x["counter"]["packets"] for x in d.get("nftables", []) if "counter" in x}))' >"$1"
+}
+SNAP=/root/awgr6b2           # часть 6б2: снимки системы до стенда и после удаления (переживают уборку $P и $L)
+sysnap() { # $1 файл: что от панели, туннелей и модуля есть в системе
+  {
+    echo "ufw_added:"; ufw show added 2>/dev/null | grep '^ufw ' | sed 's/^/  /' | sort
+    echo "ufw_active: $(ufw status 2>/dev/null | head -1)"
+    echo "pkgs: $(dpkg-query -W -f='${Package}=${db:Status-Abbrev}\n' 'amneziawg*' 2>/dev/null | grep -v '=un' | tr '\n' ' ')"
+    echo "apt_sources: $(grep -rlE 'ppa\.launchpad(content)?\.net/amnezia/ppa' /etc/apt/sources.list.d 2>/dev/null | tr '\n' ' ')"
+    echo "apt_keys: $(ls /etc/apt/trusted.gpg.d /usr/share/keyrings 2>/dev/null | grep -i amnezia | tr '\n' ' ')"
+    echo "apt_lists: $(ls /var/lib/apt/lists 2>/dev/null | grep -ci amnezia)"
+    echo "modload: $([ -f /etc/modules-load.d/amneziawg.conf ] && echo yes || echo no)"
+    echo "modblock: $([ -f /etc/modprobe.d/awg-router-amneziawg.conf ] && echo yes || echo no)"
+    echo "panic_conf: $([ -f /etc/sysctl.d/90-awg-router-panic.conf ] && echo yes || echo no)"
+    echo "kernel.panic: $(sysctl -n kernel.panic 2>/dev/null)"
+    echo "module_loaded: $([ -d /sys/module/amneziawg ] && echo "yes $(cat /sys/module/amneziawg/version 2>/dev/null)" || echo no)"
+    echo "module_file: $(modinfo -F version amneziawg 2>/dev/null || echo none)"
+    echo "etc_amnezia: $(ls -A /etc/amnezia 2>/dev/null | tr '\n' ' ')"
+    echo "panel_dir: $([ -e /opt/awg-router ] && echo yes || echo no)"
+    echo "helpers: $(ls -d /usr/local/bin/awg-router /usr/local/lib/awg-router 2>/dev/null | tr '\n' ' ')"
+    echo "units: $(ls /etc/systemd/system 2>/dev/null | grep -E '^(awg-router|awg-quick)' | tr '\n' ' ')"
+    echo "wants: $(ls /etc/systemd/system/multi-user.target.wants 2>/dev/null | grep -E '^(awg-router|awg-quick)' | tr '\n' ' ')"
+    echo "containers: $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E 'awg|amnezia' | sort | tr '\n' ' ')"
+    echo "images: $(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E 'awg-router|amnezia' | sort | tr '\n' ' ')"
+    echo "nft_tables: $(nft list tables 2>/dev/null | grep -E 'awg' | awk '{print $2":"$3}' | tr '\n' ' ')"
+    echo "ipt_rules: $({ iptables-save; ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0')"
+    echo "links: $(ip -o link 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^awg' | tr '\n' ' ')"
+    echo "docker: $(systemctl is-active docker 2>/dev/null) $(docker version -f '{{.Server.Version}}' 2>/dev/null)"
+    echo "listen80: $(ss -Hltn 'sport = :80' 2>/dev/null | grep -c .)"
+  } >"$1" 2>/dev/null
 }
 spw() { cat "$P/pw-$1" 2>/dev/null; }
 sport() { sed -n 's/^ListenPort *= *//p' "$SDIR/socks.conf" 2>/dev/null | head -1; }
@@ -428,7 +462,9 @@ PY
 wipe)  # удаление «убрать всё» — от SOCKS5 не остаётся ничего, порт не отвечает никому
   t0=$(date +%s.%N); mark "uninstall: remove everything"
   printf 'yes\n2\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$L/uninstall.log" 2>&1
-  res "wipe: uninstall rc=$? $(tail -n 3 "$L/uninstall.log" | tr '\n' ' ' | noip | cut -c1-300)"
+  rc=$?; mark "uninstall ended rc=$rc"
+  noip <"$L/uninstall.log" | tr -d '\r' | grep -v '^$' | sed 's/^/uninstall says: /'
+  res "wipe: uninstall rc=$rc $(tail -n 3 "$L/uninstall.log" | tr '\n' ' ' | noip | cut -c1-300)"
   sswset off
   sleep 10
   res "wipe: left - folder $([ -e "$DIR" ] && echo yes || echo no), SOCKS5 folder $([ -d "$SDIR" ] && echo yes || echo no), containers [$(docker ps -a --format '{{.Names}}' | grep -E 'awg|amnezia' | tr '\n' ' ')], firewall table $(nft list tables | grep -c awgr_sport), INPUT rules [$(fwrules)], cable $([ -d /sys/class/net/awgs0 ] && echo yes || echo no), ufw rules $(ufw status | grep -cE '^[0-9]')"
@@ -564,6 +600,63 @@ logs)  # журналы для разбора (адреса — <ip>)
   echo "== spoll (changes)"; grep -v '^#' "$L/spoll.log" 2>/dev/null | tail -n 60
   for u in loc nbr out4 out6; do echo "== sp-$u (last)"; tail -n 5 "$L/sp-$u.log" 2>/dev/null | noip; done
   echo "== panel (socks)"; docker logs --since 30m awg-router 2>&1 | grep -iE 'socks|guard|firewall' | tail -n 30 | cut -c1-250 | noip ;;
+
+sysnap)  # $3 имя: что от панели и установщика есть в системе ($SNAP/sys-<имя>.txt)
+  mkdir -p "$SNAP"; sysnap "$SNAP/sys-$3.txt"
+  res "sysnap $3: $(grep -vE '^  ' "$SNAP/sys-$3.txt" | tr '\n' ';' | noip | cut -c1-900)"
+  res "sysnap $3: ufw rules added: $(grep -c '^  ufw ' "$SNAP/sys-$3.txt"), with the mark awg-router: $(grep -c "comment 'awg-router'" "$SNAP/sys-$3.txt")" ;;
+
+nothing)  # после «убрать всё»: ничего, кроме Docker — против снимка до стенда ($SNAP/sys-before.txt)
+  mkdir -p "$SNAP"; sysnap "$SNAP/sys-wiped.txt"
+  python3 - "$SNAP/sys-before.txt" "$SNAP/sys-wiped.txt" <<'PY2' | noip | tee -a "$L/results.txt"
+import sys
+def load(f):
+    d, ufw = {}, set()
+    for ln in open(f):
+        if ln.startswith("  ufw "):
+            ufw.add(ln.strip())
+        elif ": " in ln:
+            k, _, v = ln.rstrip("\n").partition(": ")
+            d[k] = v.strip()
+    return d, ufw
+b, ub = load(sys.argv[1])
+a, ua = load(sys.argv[2])
+bad = []
+want_empty = ("pkgs", "apt_sources", "apt_keys", "etc_amnezia", "helpers", "units", "wants", "containers", "images", "nft_tables",
+              "links")
+for k in want_empty:
+    if a.get(k):
+        bad.append(f"{k}=[{a[k]}]")
+for k, v in (("apt_lists", "0"), ("modload", "no"), ("panic_conf", "no"), ("modblock", "no"), ("panel_dir", "no"), ("ipt_rules", "0"),
+             ("kernel.panic", "0")):
+    if a.get(k) != v:
+        bad.append(f"{k}={a.get(k)} (want {v})")
+if not a.get("docker", "").startswith("active"):
+    bad.append(f"docker={a.get('docker')}")
+added = sorted(ua - ub)
+gone = sorted(ub - ua)
+print(f"RESULT own nothing: module now loaded={a.get('module_loaded')} (before: {b.get('module_loaded')}), kernel.panic {b.get('kernel.panic')} -> {a.get('kernel.panic')}, docker {a.get('docker')}")
+print(f"RESULT own nothing: ufw rules before the stand {len(ub)}, after the uninstall {len(ua)}; added by the stand and left: {added or 'none'}; of the rules from before the stand removed: {gone or 'none'}")
+if added:
+    bad.append(f"ufw rules left: {added}")
+print("RESULT own nothing: " + ("PASS (nothing of the panel, the tunnels or the module left; Docker runs)" if not bad else "FAIL " + "; ".join(bad)))
+PY2
+  ;;
+
+vpsback)  # VPS — как был до стенда: модуль ядра с источником Amnezia и kernel.panic (установщик ветки, --install-kernel)
+  tk=$(mktemp -d); tar -xzf "$P/branch.tgz" -C "$tk"
+  AWGR_YES=y timeout 1800 bash "$tk/awg-router/install.sh" --install-kernel </dev/null >"$L/kernel.log" 2>&1
+  rc=$?; rm -rf "$tk"
+  res "vpsback: install-kernel rc=$rc: $(grep -E 'OK|WARN|!|loaded|Loaded|module' "$L/kernel.log" | tail -n 6 | tr '\n' ' ' | noip | cut -c1-400)"
+  mkdir -p "$SNAP"; sysnap "$SNAP/sys-back.txt"
+  res "vpsback: $(grep -E '^(pkgs|apt_sources|modload|panic_conf|kernel.panic|module_loaded|module_file):' "$SNAP/sys-back.txt" | tr '\n' ';' | noip)"
+  for k in pkgs apt_sources modload panic_conf kernel.panic module_loaded; do
+    bv=$(sed -n "s/^$k: //p" "$SNAP/sys-before.txt"); av=$(sed -n "s/^$k: //p" "$SNAP/sys-back.txt")
+    [ "$bv" = "$av" ] || res "vpsback: $k differs from before the stand: [$bv] -> [$av]"
+  done ;;
+
+snapgone)  # снимки прочь (после уборки стенда)
+  rm -rf "$SNAP"; res "snapgone: $([ -e "$SNAP" ] && echo left || echo gone)" ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
 esac

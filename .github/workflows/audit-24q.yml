@@ -10,6 +10,8 @@
 #             новая установка → восстановление; снаружи те же логины и перебор паролей (x6); счётчики, утечки, уборка;
 #   phase:d — копия в другом режиме: с сервером AmneziaWG — отказ, без него — те же логины снаружи (y6), перебор (y7), итог, уборка;
 #   phase:e — где клиент AmneziaWG получил ответ SITE1: переход в режим хоста, загрузка в нём, удаление «убрать всё»;
+#   phase:f — часть 6б2: то же, что e, с кодом части 6б — удаление «убрать всё» в режиме хоста: 0 ответов SITE1, после — ничего,
+#             кроме Docker (снимки системы до стенда и после), потом VPS как был (модуль с источником, kernel.panic);
 #   phase:cl — уборка после упавшей фазы; phase:diag — что стоит на машине.
 # Удалить вместе с веткой audit-tmp-24q; метки audit-24q-* в пакете ghcr.io — владелец.
 name: audit-24q
@@ -40,7 +42,7 @@ jobs:
           path: ${{ runner.temp }}/rdv
           key: rdv-${{ github.run_id }}
   images:
-    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:e')
+    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:e') || contains(github.event.head_commit.message, 'phase:f')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -761,3 +763,98 @@ jobs:
           ls -la /opt; sudo nft list tables; ip -o link | awk -F': ' '{print $2}' | tr '\n' ' '; echo
           ip -6 -o addr show scope global | awk '{print $2, ($0 ~ /deprecated/ ? "deprecated" : "")}'
           which nmap openssl python3; python3 --version
+
+  f1:
+    if: contains(github.event.head_commit.message, 'phase:f')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 120
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps24/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: Install 1.26.0
+        run: $V pre
+      - name: Update to the branch
+        run: $V up
+      - name: AmneziaWG client, dead exit, rules, DNS on the server
+        run: $V prep
+      - name: SOCKS5 on, users, probes
+        run: $V socksprep
+      - name: Container to host mode
+        run: $V hostmode
+      - name: Where the AmneziaWG client got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: The system in host mode
+        if: always()
+        run: $V sysnap hostmode
+      - name: Reboot in 20 s (host mode)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  fw:
+    if: contains(github.event.head_commit.message, 'phase:f')
+    needs: [f1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  f2:
+    if: contains(github.event.head_commit.message, 'phase:f')
+    needs: [fw]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps24/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (host mode)
+        run: $V post
+      - name: Where the AmneziaWG client got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Uninstall - remove everything (host mode)
+        run: $V wipe
+      - name: Where the AmneziaWG client got SITE1
+        if: always()
+        run: $V leaks
+      - name: Nothing left but Docker
+        if: always()
+        run: $V nothing
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: The system at the end
+        if: always()
+        run: $V sysnap end
+      - name: Snapshots gone
+        if: always()
+        run: $V snapgone
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
