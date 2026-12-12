@@ -9,6 +9,7 @@
 #   phase:c — после загрузки (режим хоста); снаружи молчит (x4); обе галочки, снаружи (x5); копия → удаление «убрать всё» →
 #             новая установка → восстановление; снаружи те же логины и перебор паролей (x6); счётчики, утечки, уборка;
 #   phase:d — копия в другом режиме: с сервером AmneziaWG — отказ, без него — те же логины снаружи (y6), перебор (y7), итог, уборка;
+#   phase:e — где клиент AmneziaWG получил ответ SITE1: переход в режим хоста, загрузка в нём, удаление «убрать всё»;
 #   phase:cl — уборка после упавшей фазы; phase:diag — что стоит на машине.
 # Удалить вместе с веткой audit-tmp-24q; метки audit-24q-* в пакете ghcr.io — владелец.
 name: audit-24q
@@ -22,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   key:
-    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || contains(github.event.head_commit.message, 'phase:c') || contains(github.event.head_commit.message, 'phase:d')
+    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || contains(github.event.head_commit.message, 'phase:c') || contains(github.event.head_commit.message, 'phase:d') || contains(github.event.head_commit.message, 'phase:e')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -39,7 +40,7 @@ jobs:
           path: ${{ runner.temp }}/rdv
           key: rdv-${{ github.run_id }}
   images:
-    if: contains(github.event.head_commit.message, 'phase:a')
+    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:e')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -559,6 +560,85 @@ jobs:
       - name: Summary
         if: always()
         run: $V summary
+      - name: Clean up
+        if: always()
+        run: $V clean
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  e1:
+    if: contains(github.event.head_commit.message, 'phase:e')
+    needs: [key, images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 120
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps24/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: Install 1.26.0
+        run: $V pre
+      - name: Update to the branch
+        run: $V up
+      - name: AmneziaWG client, dead exit, rules, DNS on the server
+        run: $V prep
+      - name: SOCKS5 on, users, probes
+        run: $V socksprep
+      - name: Container to host mode
+        run: $V hostmode
+      - name: Where the AmneziaWG client got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (host mode)
+        run: $V reboot
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  ew:
+    if: contains(github.event.head_commit.message, 'phase:e')
+    needs: [e1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  e2:
+    if: contains(github.event.head_commit.message, 'phase:e')
+    needs: [ew]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps24/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (host mode)
+        run: $V post
+      - name: Where the AmneziaWG client got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: A backup
+        run: $V backup b1
+      - name: Uninstall - remove everything (host mode)
+        run: $V wipe
+      - name: Where the AmneziaWG client got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
       - name: Clean up
         if: always()
         run: $V clean

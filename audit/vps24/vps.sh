@@ -41,7 +41,14 @@ noip() {
   [ -n "${H6B:-}" ] && s=${s//$H6B/<ip6b>}
   printf '%s\n' "$s"
 }
-mark() { echo "$(date +%s.%N) $*" >>"$L/marks.txt"; note "$*"; }
+s1now() { ip netns exec usite nft -j list counters table inet cnt 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = {x["counter"]["name"]: x["counter"]["packets"] for x in json.load(sys.stdin).get("nftables", []) if "counter" in x}
+    print(d.get("s1t", 0) + d.get("s1u", 0))
+except ValueError:
+    print("?")' 2>/dev/null; }
+mark() { echo "$(date +%s.%N) $* [site S1 so far $(s1now)]" >>"$L/marks.txt"; note "$*"; }
 envget() { grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
 api() {
   python3 - "$1" "$2" "${3:-}" <<PY
@@ -493,6 +500,24 @@ for who in ("loc", "nbr", "out4", "out6"):
         sp[who] = sum(1 for ln in open(f"{L}/sp-{who}.log") if ln.split()[2:3] == ["OK"])
     except OSError:
         sp[who] = 0
+# когда клиент AmneziaWG получил ответ SITE1 — по отметкам стенда
+marks = []
+try:
+    for ln in open(f"{L}/marks.txt"):
+        t, _, m = ln.partition(" ")
+        marks.append((float(t), m.strip()))
+except (OSError, ValueError):
+    pass
+def where(t):
+    prev = [m for m in marks if m[0] <= t]
+    return f"+{t - prev[-1][0]:.1f}s after '{prev[-1][1][:90]}'" if prev else "before any mark"
+try:
+    for ln in open(f"{L}/probe.log"):
+        p = ln.split()
+        if len(p) >= 3 and p[1] == "OK":
+            print(f"RESULT leaks: AmneziaWG client got SITE1 at {p[0]} - {where(float(p[0]))}")
+except (OSError, ValueError):
+    pass
 print(f"RESULT leaks: over {len(seg)} segment(s) - SITE1 at the site {s1} (SITE2 {s2}); AmneziaWG probes {n}, SITE1 answers {a1}; SOCKS5 SITE1 answers {sp}")
 print("RESULT leaks: " + ("PASS (nothing past the dead exit)" if not (s1 or a1 or any(sp.values())) else "FAIL"))
 PY
@@ -534,7 +559,8 @@ clean)
   rm -rf "$L" ;;
 
 logs)  # журналы для разбора (адреса — <ip>)
-  for f in marks.txt acc.txt sw-socks.txt; do echo "== $f"; tail -n 40 "$L/$f" 2>/dev/null; done
+  for f in marks.txt acc.txt sw-socks.txt; do echo "== $f"; tail -n 80 "$L/$f" 2>/dev/null; done
+  echo "== site counters by segment"; for f in "$L"/seg-*.json; do echo "${f##*/} $(cat "$f")"; done
   echo "== spoll (changes)"; grep -v '^#' "$L/spoll.log" 2>/dev/null | tail -n 60
   for u in loc nbr out4 out6; do echo "== sp-$u (last)"; tail -n 5 "$L/sp-$u.log" 2>/dev/null | noip; done
   echo "== panel (socks)"; docker logs --since 30m awg-router 2>&1 | grep -iE 'socks|guard|firewall' | tail -n 30 | cut -c1-250 | noip ;;
