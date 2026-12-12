@@ -45,11 +45,10 @@ function viewSystem() {
       <div class="section-head"><h2>${esc(t("sy.settings"))}</h2></div>
       <div class="panel panel-pad">
         <label class="field"><span>${esc(t("lang"))}</span>${langSelect("lang-sys")}</label>
-        <label class="field"><span>${esc(t("sy.panel_name"))}</span><input type="text" id="s-name" maxlength="40" data-field="panel_name" value="${esc(S.settings.panel_name || "")}" placeholder="${esc(S.panel.ip || "")}" dir="auto">
-          <span class="hint">${esc(t("sy.panel_name_hint"))}</span></label>
+        <label class="field"><span>${esc(t("sy.panel_name"))}</span><input type="text" id="s-name" maxlength="40" data-field="panel_name" value="${esc(S.settings.panel_name || "")}" placeholder="${esc(S.panel.ip || "")}" dir="auto"></label>
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
-          <span class="hint">${esc(t("sy.on_stop_hint"))}</span></div>
+          </div>
         <div class="actions"><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button><button class="btn sm ghost" id="logout">${esc(t("sy.logout"))}</button></div>
       </div>
     </section>
@@ -73,7 +72,7 @@ function viewSystem() {
     ${viewBackup()}
   </div>
   <section class="section">
-    <div class="section-head"><div><h2>${esc(t("sy.now"))}</h2><p class="muted small">${esc(t("sy.now_sub"))}</p></div><button class="btn sm" id="load-debug">${esc(t("sy.show"))}</button></div>
+    <div class="section-head"><div><h2>${esc(t("sy.now"))}</h2></div><button class="btn sm" id="load-debug">${esc(t("sy.show"))}</button></div>
     <div id="debug"></div>
   </section>`;
 }
@@ -187,7 +186,8 @@ function tlsModal() {
     $("#tls-ch-box").hidden = !(src === "letsencrypt" && domainOnly());
     $("#tls-cf-box").hidden = !viaCf();
     const p = paths();
-    $("#tls-src-hint").innerHTML = src === "custom" ? th("tls.custom_hint", { cert: `<bdi dir="ltr">${esc(p.cert)}</bdi>`, key: `<bdi dir="ltr">${esc(p.key)}</bdi>` }) : esc(t(viaCf() ? "tls.le_cf_hint" : "tls.le_hint"));
+    $("#tls-src-hint").textContent = src === "custom" ? t("tls.custom_hint") : "";
+    $("#tls-src-hint").hidden = src !== "custom";
     $("#tls-cert").placeholder = p.cert; $("#tls-key").placeholder = p.key;
   };
   $$("#tls-src button").forEach((b) => b.onclick = () => { src = b.dataset.v; seg(); });
@@ -255,11 +255,9 @@ function installApp() {
   if (P.access === "ssh") {
     body = `<p style="margin-top:0">${esc(t("app.ssh"))}</p>`;
   } else if (phone) {
-    body = `<p style="margin-top:0">${esc(t("app.what"))}</p>
-      ${installPrompt ? "" : `<p class="small" style="margin:0 0 6px">${esc(t("app.how"))}</p>${steps}`}`;
+    body = `${installPrompt ? "" : `<p class="small" style="margin:0 0 6px">${esc(t("app.how"))}</p>${steps}`}`;
   } else {
-    body = `<p style="margin-top:0">${esc(t("app.what"))}</p>
-      <div class="connect">
+    body = `<div class="connect">
         <div class="qr-box">${qrImage(P.url || location.href)}</div>
         <div><p class="small" style="margin:0 0 6px">${esc(t("app.scan"))}</p>${steps}</div>
       </div>`;

@@ -149,7 +149,7 @@ class TextsTest(unittest.TestCase):
     NEW = ("srv.proto", "srv.title_of", "srv.dns_title", "srv.dns_shared", "srv.addrs_title_of", "sh.title_of",
            "srv.on_of", "srv.all_off", "srv.pending", "srv.hand_line", "srv.state", "srv.st_on", "srv.st_off",
            "srv.st_hand", "srv.st_down", "srv.dns_configs", "srv.kind_host_of", "srv.c2c", "srv.c2c_hint",
-           "srv.mtu_hint_wg", "srv.ka_hint_wg", "srv.bad_keepalive_one", "srv.no_server_fields", "srv.off_saved",
+           "srv.ka_hint_wg", "srv.bad_keepalive_one", "srv.no_server_fields", "srv.off_saved",
            "srv.confirm_restart_of")
 
     def test_four_languages(self):
