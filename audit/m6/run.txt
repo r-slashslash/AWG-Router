@@ -1,6 +1,2 @@
-m-none-c
-m-h22
-m-h22b
-m-h23
-m-none-sw
-m-h24
+rmsw-c
+rmsw-h

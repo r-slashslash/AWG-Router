@@ -98,7 +98,8 @@ elif ml.startswith("yes") and not pre.get("module_loaded", "").startswith("yes")
     else:
         bad.append(f"module_loaded=[{ml}] and the uninstall said nothing")
 for k in ("etc_amnezia", "amnezia_files", "units", "wants", "helpers", "host_bin", "nft_tables", "ipt_rules", "links", "copies"):
-    want = inst.get(k) if ("module" in allow and k in ("etc_amnezia", "amnezia_files")) else pre.get(k)
+    # папку /etc/amnezia/amneziawg пакет модуля оставляет при себе — только там, где сервера панели не было (контейнер не панелью)
+    want = inst.get(k) if ("app" in allow and k in ("etc_amnezia", "amnezia_files")) else pre.get(k)
     if aft.get(k) != want:
         bad.append(f"{k}=[{aft.get(k)}] want [{want}]")
 if "app" in allow:
