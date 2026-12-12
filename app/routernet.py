@@ -131,10 +131,11 @@ def router_body(image: str, lay: dict) -> dict:
     """Тело `POST /containers/create` маршрутизатора. Сеть bridge — его дорога в интернет («Напрямую»); связь
     подключается после создания с постоянным адресом. NET_ADMIN — свои правила, маршруты и адрес готовности. Пересылка и
     мягкая проверка обратного пути — настройками Docker при создании (внутри контейнера они только для чтения): адрес
-    готовности, а не выключенная пересылка, держит трафик до правил."""
+    готовности, а не выключенная пересылка, держит трафик до правил. Образ — один на всё (этап 2.5): точка входа своя,
+    проверки здоровья нет (Docker наследует её от образа в каждый контейнер, который её не отключил)."""
     return {
         "Image": image,
-        "Entrypoint": ["dumb-init", "/opt/amnezia/router.sh"], "Cmd": [],
+        "Entrypoint": ["dumb-init", "/opt/amnezia/router.sh"], "Cmd": [], "Healthcheck": {"Test": ["NONE"]},
         "Env": [f"AWGR_LINK_IP={lay['router']}", f"AWGR_READY_IP={lay['ready']}", f"AWGR_LINK_PREFIX={lay['prefix']}"],
         "Labels": {"awg-router": "router"},
         "HostConfig": {
