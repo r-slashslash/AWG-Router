@@ -1,0 +1,105 @@
+# Временный workflow этапа 2.5, части 1 (ветка audit-tmp-25a; в v1.27.0 не уходит): замер «два образа против одного».
+# Запускается только коммитом со словом «measure:». На amd64 и arm64:
+#   1) сборка «как у установщика на месте» (docker build, без кэша и без образов-основ): прежние два образа (код OLD) подряд
+#      и новый один — время каждой;
+#   2) сжатое скачивание — сумма сжатых слоёв (как отдаёт реестр: экспорт OCI с gzip), у двух образов — без повторов общих слоёв;
+#   3) место на диске — `docker save` обоих (общие слои один раз) против одного;
+#   4) выпуск 1.26.0 в ghcr.io — его два образа по манифестам;
+#   5) взгляд в новый образ: программы серверов и маршрутизатора, скрипты, нет ENTRYPOINT, VOLUME, HEALTHCHECK.
+name: audit 25a size
+on:
+  push:
+    branches: [audit-tmp-25a]
+permissions:
+  contents: read
+jobs:
+  size:
+    if: contains(github.event.head_commit.message, 'measure:')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      OLD: 21d7b6a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+      - name: Machine
+        run: |
+          nproc; free -m; df -h /; docker version --format '{{.Server.Version}}'; uname -m
+      - name: Builds like the installer (no cache, no base images)
+        run: |
+          set -u
+          git worktree add /tmp/old "$OLD" >/dev/null
+          clean() { docker system prune -af >/dev/null 2>&1; docker builder prune -af >/dev/null 2>&1; }
+          t() { local s e; s=$(date +%s.%N); "$@" >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }; e=$(date +%s.%N); awk -v a="$s" -v b="$e" 'BEGIN{printf "%.0f", b-a}'; }
+          clean
+          a=$(t docker build -t m-old-panel /tmp/old)
+          b=$(t docker build -t m-old-server /tmp/old/awg-server)
+          echo "RESULT build two: panel ${a}s + server ${b}s"
+          clean
+          c=$(t docker build -t m-new .)
+          echo "RESULT build one: ${c}s"
+      - name: Disk (docker save, shared layers once)
+        run: |
+          docker build -q -t m-old-panel /tmp/old >/dev/null
+          docker build -q -t m-old-server /tmp/old/awg-server >/dev/null
+          two=$(docker save m-old-panel m-old-server | wc -c)
+          one=$(docker save m-new | wc -c)
+          p=$(docker image inspect -f '{{.Size}}' m-old-panel); s=$(docker image inspect -f '{{.Size}}' m-old-server)
+          n=$(docker image inspect -f '{{.Size}}' m-new)
+          echo "RESULT disk two: $((two/1048576)) MB (panel $((p/1048576)) + server $((s/1048576)), shared once) one: $((one/1048576)) MB ($((n/1048576)))"
+      - name: Download (compressed layers as a registry serves them)
+        run: |
+          docker buildx create --name meas --driver docker-container \
+            --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --use >/dev/null
+          for x in "old-panel /tmp/old" "old-server /tmp/old/awg-server" "new ."; do
+            set -- $x
+            docker buildx build -q --builder meas --output "type=oci,dest=/tmp/$1.tar" "$2" >/dev/null
+          done
+          python3 - <<'PY'
+          import json, tarfile
+          def layers(name):
+              t = tarfile.open(f"/tmp/{name}.tar")
+              idx = json.load(t.extractfile("index.json"))
+              m = idx["manifests"][0]
+              blob = lambda d: json.load(t.extractfile("blobs/sha256/" + d.split(":")[1]))
+              man = blob(m["digest"])
+              if "manifests" in man:          # индекс образа (с подписями) — берём манифест этой машины
+                  man = blob(next(x for x in man["manifests"] if x.get("platform", {}).get("architecture") != "unknown")["digest"])
+              return {l["digest"]: l["size"] for l in man["layers"]}
+          p, s, n = layers("old-panel"), layers("old-server"), layers("new")
+          both = {**p, **s}
+          mb = lambda d: round(sum(d.values()) / 1048576, 1)
+          print(f"RESULT download two: {mb(both)} MB (panel {mb(p)} + server {mb(s)}; shared layers {len(set(p) & set(s))}) "
+                f"one: {mb(n)} MB; layers two {len(both)} one {len(n)}")
+          PY
+      - name: Release 1.26.0 in ghcr.io (manifests)
+        run: |
+          python3 - <<'PY'
+          import json, platform, subprocess
+          arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+          raw = lambda ref: json.loads(subprocess.run(["docker", "buildx", "imagetools", "inspect", "--raw", ref],
+                                                      capture_output=True, text=True, check=True).stdout)
+          tot = {}
+          for tag in ("1.26.0", "server-1.26.0"):
+              repo = "ghcr.io/r-slashslash/awg-router"
+              idx = raw(f"{repo}:{tag}")
+              m = next(x for x in idx["manifests"] if x.get("platform", {}).get("architecture") == arch)
+              man = raw(f"{repo}@{m['digest']}")
+              lay = {l["digest"]: l["size"] for l in man["layers"]}
+              print(f"RESULT 1.26.0 {tag}: {round(sum(lay.values()) / 1048576, 1)} MB, {len(lay)} layers")
+              tot.update(lay)
+          print(f"RESULT 1.26.0 both: {round(sum(tot.values()) / 1048576, 1)} MB")
+          PY
+      - name: Inside the new image
+        run: |
+          docker image inspect -f 'RESULT config: Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}} Volumes={{json .Config.Volumes}} Healthcheck={{json .Config.Healthcheck}}' m-new
+          docker run --rm --entrypoint sh m-new -c '
+            cat /etc/alpine-release; for p in dumb-init iptables modprobe arping nft ip tc awg awg-quick wg wg-quick amneziawg-go bash python3 lego hev-socks5-tunnel; do
+              command -v "$p" >/dev/null || echo "RESULT missing: $p"; done
+            ls -l /opt/amnezia; modprobe --version | head -1; arping -V 2>&1 | head -1; iptables -V'
+          docker run --rm --entrypoint sh m-old-server -c 'cat /etc/alpine-release; iptables -V'
+          docker run --rm --entrypoint sh m-old-panel -c 'cat /etc/alpine-release'

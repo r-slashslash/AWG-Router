@@ -2,6 +2,12 @@
 # Собирает amneziawg-go и awg (AWG 3.1) из исходников Amnezia, hev-socks5-tunnel (выходы SOCKS5);
 # lego берётся из официального образа.
 #
+# Один образ на всё (1.27.0, этап 2.5): из него же — свой контейнер AmneziaWG, вход WireGuard, маршрутизатор и вход SOCKS5.
+# Своей точки входа у образа нет (CMD — панель): каждое тело создания называет свою (routernet.router_body, wginput,
+# socksbox), иначе контейнер сервера запустил бы панель вместо сервера. Проверки здоровья и тома у образа тоже нет — Docker
+# наследует их в каждый контейнер, который их не отключил: проверка здоровья панели — в docker-compose.yml, её папка
+# /data — том Compose (ProjectRulesTest, test_v127_oneimage.py).
+#
 # Чужой код — только по отпечатку (с 1.22.0): исходники — по хешу коммита (название версии на чужой странице
 # можно незаметно переставить на другой код), образы — по sha256. Не совпало — сборка останавливается.
 # Обновляя программу, меняйте и название версии (*_REF, для людей), и отпечаток (*_SHA); версии AmneziaWG — те
@@ -79,7 +85,11 @@ RUN git init -q . && git remote add origin https://github.com/heiher/hev-socks5-
 FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
 # по этой метке GHCR связывает готовый образ с репозиторием
 LABEL org.opencontainers.image.source="https://github.com/r-slashslash/AWG-Router"
-RUN apk add --no-cache iproute2 iproute2-tc nftables util-linux-misc procps-ng ca-certificates openssl bash
+# для контейнеров серверов и маршрутизатора (как в образе сервера до этапа 2.5): dumb-init — их первый процесс, iptables — NAT
+# клиентов в start.sh, kmod — загрузка модуля ядра из смонтированного /lib/modules (модули хоста сжаты, busybox их не грузит),
+# iputils-arping — объявить свой адрес в связи (start.sh, router.sh)
+RUN apk add --no-cache iproute2 iproute2-tc nftables util-linux-misc procps-ng ca-certificates openssl bash \
+    dumb-init iptables kmod iputils-arping
 COPY --from=awg-go /out/amneziawg-go /usr/bin/amneziawg-go
 COPY --from=awg-tools /out/awg /usr/bin/awg
 COPY --from=awg-tools /out/awg-quick /usr/bin/awg-quick
@@ -87,6 +97,10 @@ COPY --from=wg-tools /out/wg /usr/bin/wg
 COPY --from=wg-tools /out/wg-quick /usr/bin/wg-quick
 COPY --from=lego /lego /usr/bin/lego
 COPY --from=hev /out/hev-socks5-tunnel /usr/bin/hev-socks5-tunnel
+# скрипты запуска контейнеров серверов (start.sh: свой AmneziaWG, вход WireGuard) и маршрутизатора (router.sh) — на тех же
+# местах, что в образе сервера до этапа 2.5; /opt/amnezia/awg — папка сервера своего контейнера (туда монтируется его папка)
+COPY awg-server/start.sh awg-server/router.sh /opt/amnezia/
+RUN mkdir -p /opt/amnezia/awg && chmod 0755 /opt/amnezia/start.sh /opt/amnezia/router.sh
 WORKDIR /opt/awg-router
 COPY app ./app
 # Байткод заранее. В образе Python нет .pyc даже у стандартной библиотеки, а PYTHONDONTWRITEBYTECODE не даёт их
@@ -98,7 +112,5 @@ RUN python3 -m compileall -q app \
     python3 -c "import app.main, app.sniproxy, app.dnsproxy, app.probe, app.tgreq, app.webfront, app.ctflush, app.socksinput" \
  && rm -rf /tmp/awgr-build
 ENV DATA_DIR=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-VOLUME ["/data"]
 STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=30s --timeout=5s --start-period=120s CMD ["python3", "-m", "app.health"]
 CMD ["python3", "-m", "app.main"]
