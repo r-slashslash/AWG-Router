@@ -1000,6 +1000,7 @@ spares_gone() {
     # -f: an image has several names (by digest and a tag); only when no container uses it (another AmneziaWG may)
     [ -z "$(docker ps -aq --filter "ancestor=$img" 2>/dev/null)" ] && docker image rm -f "$img" >/dev/null 2>&1
   done
+  [ -d "$d" ] || rmdir "$(dirname "$d")" 2>/dev/null     # /etc/amnezia, when nothing else is there
   [ "$n" -gt 0 ] && ok "Removed $n copies of the AmneziaWG server set aside earlier (their keys and clients)"
   return 0
 }
