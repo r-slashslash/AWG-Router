@@ -184,7 +184,7 @@ The rest is automatic: a password, the panel image, the certificate. The image i
 | `awg-router logs` | show the panel log |
 | `awg-router reconfigure` | choose the mode and access method again; can also move the AmneziaWG server from its container to the host and back, or into the panel's own container, with the same keys, port and clients |
 | `awg-router install-kernel` | build and load the AmneziaWG kernel module (see [AmneziaWG engine](#amneziawg-engine)) |
-| `awg-router uninstall` | remove the panel and its routing rules; asks whether to keep the AmneziaWG server it installed (kept by default; its keys live in `/opt/awg-router/awg-server`, so don't delete the folder while it runs), then whether to remove the panel settings in `/opt/awg-router` too (kept by default, and a new install picks them up; not asked while the kept server's keys are there) |
+| `awg-router uninstall` | remove the panel and its routing rules; asks whether to keep the AmneziaWG server it installed (kept by default; its keys live in `/opt/awg-router/awg-server`, so don't delete the folder while it runs), then whether to remove the panel settings in `/opt/awg-router` too (kept by default, and a new install picks them up; not asked while the kept server's keys are there). "Remove" for the server takes its set-aside copies too (spare keys left by moves); "Remove" for both also takes what the installer put into the system: the panel's ufw rules (TCP 80 only while nothing listens on it), the AmneziaWG kernel module with the Amnezia package source and its boot files (only when no other AmneziaWG is left on the server). Docker stays |
 
 ### Going back to an earlier version
 
