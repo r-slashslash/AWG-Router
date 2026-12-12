@@ -285,10 +285,18 @@ jobs:
           rm -rf e2e-src && mkdir e2e-src
           curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
             | tar -xz --strip-components=1 -C e2e-src
+      - name: Both boxes (container mode)
+        run: $V acc both
+      - name: Untick the internet under a long connection from outside (container mode)
+        run: $V untick inet
       - name: Container to host mode (the same port and logins)
         run: $V hostmode
-      - name: Both boxes
-        run: $V acc both
+      - name: Untick the internet under a long connection from outside (host mode)
+        if: always()
+        run: $V untick inet
+      - name: Untick the local network under a long connection from the server (host mode)
+        if: always()
+        run: $V untick local
       - name: H18 in host mode
         if: always()
         run: $V h18

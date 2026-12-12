@@ -67,7 +67,7 @@ jq_py() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 pid_of() { docker inspect -f '{{.State.Pid}}' "$1" 2>/dev/null; }
 in_ns() { local p; p=$(pid_of "$1"); shift; [ -n "$p" ] && [ "$p" != 0 ] && nsenter -t "$p" -n "$@"; }
 qk() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
-cst() { docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' "$1" 2>/dev/null || echo none; }
+cst() { local v; v=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' "$1" 2>/dev/null | head -1); echo "${v:-none}"; }
 ver() { api GET state 2>/dev/null | jq_py 'd["version"]["current"]' 2>/dev/null; }
 nmode() { cat "$P/mode" 2>/dev/null || echo container; }
 hmode() { [ "$(nmode)" = host ]; }
