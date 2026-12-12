@@ -185,12 +185,13 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Tools (nftables, awg, amneziawg-go, wg); macvlan forbidden, br_netfilter loaded
+      - name: Tools (nftables, awg, amneziawg-go, wg, hev-socks5-tunnel); macvlan forbidden, br_netfilter loaded
+        # hev-socks5-tunnel — выход SOCKS5 стенда: личный выход пользователя входа SOCKS5 (этап 2.4, часть 3б2)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq nftables >/dev/null
           mkdir -p "$RUNNER_TEMP/bin"
-          for stage in awg-go awg-tools wg-tools; do
+          for stage in awg-go awg-tools wg-tools hev; do
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
             id=$(docker create "e2e-$stage")
             docker cp "$id:/out/." "$RUNNER_TEMP/bin/"

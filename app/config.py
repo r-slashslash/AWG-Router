@@ -60,6 +60,21 @@ WG_IFACE = "awgw0"
 # хосте задан явно (тесты; без него — по метке Compose панели, selfupdate.host_dir)
 WG_DIR = "/opt/amnezia/wg"
 WG_HOST_DIR = os.environ.get("AWGR_WG_HOST_DIR", "").strip()
+# Вход SOCKS5 (1.27.0, этап 2.4; С23): свой контейнер из образа панели (программа входа — app.socksinput), его создаёт и ведёт
+# панель (socksbox.py). Папка на хосте — <папка установки>/awg-server/socks (AWGR_SOCKS_HOST_DIR — явно: тесты); в контейнер
+# — только её подпапка run (SOCKS_DIR): файл настроек программы, сокет управления, журнал, файл стража
+SOCKS_NAME = os.environ.get("AWGR_SOCKS_NAME", "awg-router-socks").strip() or "awg-router-socks"
+SOCKS_DIR = "/opt/awgr-socks"
+SOCKS_HOST_DIR = os.environ.get("AWGR_SOCKS_HOST_DIR", "").strip()
+# образ входа — образ панели (тег, который ставит установщик; новый образ при обновлении — вход пересоздаётся)
+SOCKS_IMAGE = os.environ.get("AWGR_SOCKS_IMAGE", "awg-router:latest").strip() or "awg-router:latest"
+# пользователь, под которым работает программа входа после стража (socksstart): без прав root и без возможностей ядра — на
+# открытом порту; свой номер, а не nobody: сокет управления и предел каналов ядра (pipe-user-pages) — только её
+SOCKS_UID = 39_180
+# режим хоста (этап 2.4, часть 3в2): «кабель» входа SOCKS5 к хосту — пара veth от панели; конец на хосте — интерфейс клиентов
+# этого входа (правила панели «от клиентов», учёт, очереди скорости). Имя — awg<буква>…: иначе shaping.ifb_of не даст ему ifb
+# отдачи (awgqs0); не awgr* — так называются туннели выходов
+SOCKS_IFACE = "awgs0"
 
 # userspace (amneziawg-go, по умолчанию) или kernel (модуль amneziawg на хосте)
 # туннели к выходам: auto — тем же, чем сервер (модуль ядра или amneziawg-go); go / kernel — принудительно

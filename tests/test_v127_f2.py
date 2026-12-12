@@ -336,7 +336,7 @@ class UninstallStoppedTest(unittest.TestCase):
             dis = es.enter_context(mock.patch.object(routernet, "dismantle", return_value=[]))
             es.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertEqual(uninstall.main(), 0)
-        dis.assert_called_once_with("amnezia-awg2", None)
+        dis.assert_called_once_with("amnezia-awg2", None, away=None, restart=True, stop=False)      # чужой (папки нет) — без DNS без панели
         self.assertFalse(any(x[1].endswith("/start") for x in d.log if x[0] == "POST"))
         self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)           # Ф2-04
 
@@ -584,7 +584,7 @@ class ShellTest(unittest.TestCase):
 
     # ------------------------------------------------------------ Ф2-02, Ф2-06, Ф2-07: router_down
     def test_router_down_takes_stopped_containers_off_the_link(self):
-        body = f'DIR="{self.tmp}"\n' + sh_fn("wg_host_down") + sh_fn("router_down") + "router_down\n"
+        body = f'DIR="{self.tmp}"\n' + sh_fn("socks_down") + sh_fn("wg_host_down") + sh_fn("router_down") + "router_down\n"
         r, log = self.run_sh(body, LINK_MEMBERS="aaa111 bbb222", NET_THERE="1")
         ls = self.lines(log)
         self.assertIn("docker ps -aq --filter network=awgr-link", ls)

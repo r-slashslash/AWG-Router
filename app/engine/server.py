@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from .. import awgserver, config, hostnet, kernelmod, nftgen, protos, routernet, selfupdate, system
+from .. import awgserver, config, dnsaway, hostnet, kernelmod, nftgen, protos, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
@@ -302,7 +302,7 @@ class ServerMixin:
         if fresh:
             # входы могли помнить прежний адрес оборудования (маршрутизатор пересоздан, мост связи сделан заново): пусть
             # спросят заново — и вход WireGuard (этап 2.2)
-            for srv in (t.server, getattr(t, "wg", None)):
+            for srv in (t.server, getattr(t, "wg", None), getattr(t, "socks", None)):    # и вход SOCKS5 (этап 2.4)
                 if srv is not None and not isinstance(srv, system.AwgOff):
                     srv.ns(["ip", "neigh", "flush", "to", lay["ready"]], check=False, timeout=10)
             log.info("router ready: %s on %s", lay["ready"], t.iface)
@@ -414,6 +414,390 @@ class ServerMixin:
         t.wg_files = wginput.files(hd) if net else None
         if srv is not None and self._watch_wg(srv):
             t.wg = None             # перезапущен панелью: прежний процесс уже не тот — его клиенты остаются в списке (с диска)
+
+    # ------------------------------------------------------ вход SOCKS5 (этап 2.4, часть 3б; С23–С31)
+    def _sync_socks_input(self, t: system.Target, st: dict) -> None:
+        """Вход SOCKS5 (С23–С31): его создаёт и ведёт панель — в режиме контейнера только когда маршрутизатор работает (этап
+        2.4, часть 3б), в режиме хоста — в своей сети с «кабелем» к хосту (часть 3в2: хост и есть маршрутизатор).
+        Выключатель (С31): **без записи — выключен** (protos.DEFAULT_ON): обновление порт прокси не открывает; выключен —
+        контейнер остановлен и без автозапуска (socksbox.stop: сначала политика «no», потом остановка), а с программой
+        уходит и порт (сокетов панель себе не оставляет); в режиме хоста раньше этого — кабель, пересылка и NAT его подсети
+        (_socks_host_off: остановка, которой Docker отказал, не оставляет пользователям дороги); кто-то запустил его руками
+        — следующий проход остановит снова, а до того его подсети нет в правилах и порт ему никто не передаст. Включён —
+        файл панели (нет — новый вход: подсеть после последнего входа, порт), файл стража и файл настроек программы — до
+        контейнера (socksbox.ensure). Цель прохода получает работающий вход (t.socks), подсеть пользователей с диска
+        (t.socks_net) и его файлы (t.socks_files) — список пользователей для правил оттуда при любом состоянии контейнера
+        (урок Ц1-02); в режиме хоста — и адреса кабеля этого прохода (t.socks_lay; сам кабель кладёт _socks_host_up после
+        правил). Подсеть пересеклась с подсетью другого входа — он остановлен (_socks_clash)."""
+        t.socks, t.socks_net, t.socks_files = None, None, None
+        if getattr(t, "kind", None) == "host":
+            t.socks_lay = None
+        self._socks_guarded = None
+        if config.DRY_RUN or getattr(t, "kind", None) not in ("router", "host"):
+            return
+        from .. import socksbox, wginput
+        from . import dns
+        host = t.kind == "host"
+        self._socks_fw_ok = False
+        if not protos.is_on(st, "socks"):
+            try:
+                if (self._socks_host_off(t) if host else socksbox.stop()):
+                    log.info("SOCKS5 input: off — %s is stopped, its port is closed", config.SOCKS_NAME)
+                    self.event("info", Msg("ev.socks_off"))
+                self._socks_fail = None
+            except Exception as e:  # noqa: BLE001 — не остановился: его подсети нет в правилах, порта ему никто не даст
+                self._socks_failed(e)
+            self._socks_fw_off()
+            return
+        hd = socksbox.host_dir()
+        if host:
+            awg_net = system._client_net(system.server_of(t))
+        else:
+            awg_net = t.client_net()
+        wg_net = wginput.target_subnet(t)
+        if self._socks_clash(t, hd, awg_net, wg_net):
+            self._socks_fw_off()
+            return
+        try:
+            if host:
+                sn = socksbox.subnet(hd) if hd else None
+                lay = socksbox.pick_cable([awg_net, wg_net, sn, *self._wg_busy(t, st)])
+                t.socks_lay = lay
+            else:
+                lay = t.link
+            dns_to = lay["router"] if dns.pdns_on(st) else None
+            srv, net, done = socksbox.ensure(
+                lay, lambda n: routernet.socks_guard_ruleset(lay, n, dns_to),
+                lambda sc: self._socks_program(t, st, hd, sc),
+                (wg_net or awg_net) if awg_net else None,           # подсеть AmneziaWG не прочиталась — не создавать
+                busy=lambda: [awg_net, wg_net, *self._wg_busy(t, st)], avoid=lambda: self._socks_avoid(t, wg_net),
+                router_pid=None if host else t.pid, hd=hd)
+        except Exception as e:  # noqa: BLE001 — вход SOCKS5 не встал: VPN работает дальше
+            srv, net, done = None, socksbox.subnet(hd), []
+            self._socks_failed(e)
+        else:
+            self._socks_fail = None
+        if "waiting" in done:
+            log.info("SOCKS5 input: the AmneziaWG subnet is not read in this pass — made by the next one")
+        if "created" in done:
+            self.event("info", Msg("ev.socks_created", port=(socksbox.read_conf(hd) or awgserver.ServerConf()).port,
+                                   net=net or "?"))
+        if "autostart" in done:
+            self.event("info", Msg("ev.socks_on"))
+        t.socks, t.socks_net = srv, net
+        t.socks_files = socksbox.files(hd) if net else None
+        if host and not net:
+            t.socks_lay = None
+        if net:
+            self._socks_fw(st, hd)          # «Принимать подключения», первый слой — до того, как порт отдадут программе
+        if srv is not None and "conf" in done and not {"made", "started", "recreated"} & set(done):
+            try:
+                socksbox.control(hd, {"op": "reload"})      # новые пользователи и настройки — без перезапуска (часть 3)
+            except (OSError, ValueError) as e:
+                log.info("SOCKS5 input: reload: %s (it reads the file when it starts)", e)
+
+    def _socks_host_off(self, t: system.Target) -> bool:
+        """Режим хоста, вход SOCKS5 выключен (или пересёкся подсетью): сначала всё, что он ставил на хост (socksbox.host_down:
+        кабель, пересылка и NAT его подсети), потом контейнер (socksbox.stop) — остановка, которой Docker отказал, не
+        оставляет пользователям дороги. Хост проверяется по факту, но не каждый проход: когда кабель есть, когда этот запуск
+        панели ставил пересылку (_socks_hooks_key) и один раз после запуска панели (её могли остановить посреди работы
+        входа). → изменилось ли что-то."""
+        from .. import socksbox
+        done = []
+        if os.path.isdir(f"/sys/class/net/{config.SOCKS_IFACE}") or getattr(self, "_socks_hooks_key", None) or \
+                not getattr(self, "_socks_host_checked", False):
+            done = socksbox.host_down(t.native)
+            self._socks_host_checked, self._socks_hooks_key = True, None
+            for line in done:
+                log.info("SOCKS5 input: %s", line)
+        return socksbox.stop() or bool(done)
+
+    def _socks_failed(self, e: Exception) -> None:
+        if getattr(self, "_socks_fail", None) != str(e):
+            self._socks_fail = str(e)
+            log.warning("SOCKS5 input: %s", e)
+            self.event("error", Msg("ev.socks_input_failed", error=msg_of(e)))
+
+    def _socks_fw(self, st: dict, hd: str) -> None:
+        """Первый слой «Принимать подключения» (С27; этап 2.4, часть 4) — файрвол порта на хосте (socksbox.fw_sync: таблица
+        inet awgr_sport и правила INPUT с пометкой). По факту: таблица — каждый проход (её стирает и сброс всех правил),
+        правила INPUT — когда порт или галочки сменились и раз в HOST_NAT_EVERY (как PostUp серверов на хосте). Порт
+        программе передаётся только при стоящем файрволе (_socks_fw_ok, _sync_socks_port): одна «Из локальной сети» не
+        открывает порт наружу ни на миг. Не встал — сказано один раз (событие, Telegram)."""
+        from .. import socksbox
+        from . import HOST_NAT_EVERY
+        sc = socksbox.read_conf(hd)
+        port = sc.port if sc else 0
+        if not port:
+            return
+        acc = protos.socks_accept(st)
+        # порты, которые программа ещё слушает (её stats прошлого прохода): сменили порт — прежний под той же таблицей, пока
+        # программа его не отпустит (новый ей передаёт _sync_socks_port уже после файрвола; Н16)
+        also = tuple(sorted(p for p in getattr(self, "_socks_prog_ports", ()) if p != port))
+        key = (port, acc["internet"], acc["local"], also)
+        now = time.time()
+        try:
+            if key == getattr(self, "_socks_fw_key", None) and now < getattr(self, "_socks_fw_at", 0) and \
+                    socksbox.fw_nft_ok(port, acc):
+                self._socks_fw_ok = True
+                return
+            for line in (socksbox.fw_sync(port, acc, also=also) if also else socksbox.fw_sync(port, acc)):
+                log.info("SOCKS5 input: %s", line)
+        except Exception as e:  # noqa: BLE001 — файрвол не встал: порт программе не передаётся (второй слой и так
+            self._socks_fw_key = None          # не пустил бы, но порт был бы виден снаружи)
+            if getattr(self, "_socks_fw_fail", None) != str(e):
+                self._socks_fw_fail = str(e)
+                log.warning("SOCKS5 input: its port's firewall: %s", e)
+                self.event("error", Msg("ev.socks_fw_failed", port=port, error=msg_of(e)))
+            return
+        self._socks_fw_key, self._socks_fw_at, self._socks_fw_fail = key, now + HOST_NAT_EVERY, None
+        self._socks_fw_ok = True
+
+    def _socks_fw_off(self) -> None:
+        """Вход выключен (или остановлен пересечением подсетей): файрвол его порта прочь — правила INPUT (порт без программы
+        ни к чему держать открытым: его займёт другая программа) и таблица. Не каждый проход: когда этот запуск панели
+        его ставил, и один раз после запуска (её могли остановить при включённом входе)."""
+        if getattr(self, "_socks_fw_key", None) is None and getattr(self, "_socks_fw_checked", False):
+            return
+        from .. import socksbox
+        for line in socksbox.fw_drop():
+            log.info("SOCKS5 input: %s", line)
+        self._socks_fw_key, self._socks_fw_checked = None, True
+
+    def _socks_program(self, t: system.Target, st: dict, hd: str, sc) -> dict:
+        """Файл настроек программы входа (socksbox.program_config): серверы DNS — socksbox.dns_for; «Принимать подключения»
+        (С27) — protos.socks_accept (без записи — обе галочки); адреса самого сервера; его публичные адреса — входящие адреса
+        SOCKS5 (Н19, часть 5в2: ответ на UDP ASSOCIATE клиенту из интернета за NAT облака)."""
+        from .. import socksbox
+        return socksbox.program_config(hd, sc, socksbox.dns_for(st, self._socks_lay(t)), protos.socks_accept(st),
+                                       socksbox.own_addrs(), public=socksbox.public_addrs(self._socks_hosts(st)))
+
+    def _socks_hosts(self, st: dict) -> list[str]:
+        """Входящие адреса SOCKS5, к которым подключаются пользователи (Н19): выбранный у протокола — первым (его даёт ссылка
+        tg://socks), потом остальные адреса его списка (свой адрес пользователя — один из них)."""
+        out = []
+        for h in (self.srv.client_host(st, None, "socks"), *self.srv.host_choices(st, "socks")):
+            if h and h not in out:
+                out.append(h)
+        return out
+
+    @staticmethod
+    def _socks_lay(t: system.Target) -> dict | None:
+        """Адреса связи входа SOCKS5: режим контейнера — связь маршрутизатора (t.link), режим хоста — его «кабель» к хосту
+        этого прохода (t.socks_lay, часть 3в2). Адрес "router" — где DNS на сервере, "ready" — следующий шаг стража,
+        "socks" — адрес самого входа."""
+        if getattr(t, "kind", None) == "host":
+            return getattr(t, "socks_lay", None)
+        return getattr(t, "link", None)
+
+    def _socks_avoid(self, t: system.Target, wg_net) -> list[int]:
+        """Порты, которые вход SOCKS5 не берёт: порты AmneziaWG и панели (как у WireGuard) и порт WireGuard."""
+        from .. import wginput
+        out = self._wg_avoid(t)
+        try:
+            out.append((wginput.read_conf() or awgserver.ServerConf()).port)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def _socks_clash(self, t: system.Target, hd: str | None, awg_net, wg_net) -> bool:
+        """Подсеть пользователей SOCKS5 пересеклась с подсетью клиентов VPN (ручная правка файла, копия — всё, что обошло
+        одну проверку при создании и сохранении, wginput.clash): протокол клиента в маршрутизаторе — подсеть, и одинаковые
+        подсети увели бы ответы не тому входу. Вход SOCKS5 тогда остановлен (VPN важнее), его подсети нет в правилах; ошибка
+        — один раз на пару подсетей, и в Telegram. → пересеклись ли."""
+        from .. import socksbox, wginput
+        sn = socksbox.subnet(hd) if hd else None
+        other = next((n for n in (awg_net, wg_net) if sn and n and wginput.clash(sn, n)), None)
+        if other is None:
+            self._socks_clashed = None
+            return False
+        try:
+            if t.kind == "host":
+                self._socks_host_off(t)         # режим хоста: и кабель, и пересылка его подсети (часть 3в2)
+            else:
+                socksbox.stop()
+        except Exception as e:  # noqa: BLE001 — не остановился: его подсети и так нет в правилах
+            log.warning("SOCKS5 input: can't stop it: %s", e)
+        if getattr(self, "_socks_clashed", None) != (sn, other):
+            self._socks_clashed = (sn, other)
+            log.warning("SOCKS5 input: its subnet %s overlaps %s — stopped", sn, other)
+            self.event("error", Msg("ev.socks_input_failed", error=Msg("sys.socks_subnet_clash", socks=sn, net=other)))
+        return True
+
+    def _guard_socks(self, t: system.Target, st: dict, srv: system.Target) -> None:
+        """Страж входа SOCKS5 (С26; routernet.socks_guard_ruleset): исходящее с адресов пользователей — только в связь на
+        адрес готовности (режим хоста — только в кабель к адресу хоста, часть 3в2), остальное из входа — нет; адреса
+        пользователей — маршрут local. Файл стража — для следующего
+        запуска контейнера (socksstart: без него программа не стартует), живой — сразу. Каждый проход сверяется с ключом и
+        **по факту** (_socks_guard_gone: таблица, правило, маршрут, маршрут local, файл — их стирают и по одной). Не встал —
+        закрытый страж и вслух (как у других входов). Порт программе — только когда страж стоит со связью (_socks_guarded)."""
+        from .. import socksbox
+        from .dns import pdns_on
+        lay, subnet = self._socks_lay(t), getattr(t, "socks_net", None)
+        if not subnet or not lay:
+            self._socks_closed(srv, Msg("srv.no_address"))
+            return
+        me = lay["socks"]
+        dns_to = lay["router"] if pdns_on(st) else None     # режим контейнера — то же, что guard_dns
+        file_text = routernet.socks_guard_ruleset(lay, subnet, dns_to)
+        p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
+        lin, idx = routernet.link_of(p.stdout, me)
+        key = (srv.key, file_text, lin, idx)
+        if key == getattr(self, "_guard_key_socks", None):
+            gone = self._socks_guard_gone(srv, lin, subnet, lay, file_text)
+            if not gone:
+                self._socks_guarded = srv.key if lin else None
+                return
+            log.warning("guard of %s: %s is gone — it is put again", srv.name, gone)
+        live = routernet.socks_guard_ruleset(lay, subnet, dns_to, link=lin or "awgr-nolink")
+        try:
+            socksbox.write_guard(srv.hd, file_text)
+            path = os.path.join(RUN_DIR, "guard-socks.nft")
+            with open(path, "w") as f:
+                f.write(live)
+            srv.ns(["nft", "-f", path], timeout=30)
+            batch = os.path.join(RUN_DIR, "guard-ip-socks.batch")
+            with open(batch, "w") as f:
+                f.write("\n".join(routernet.socks_guard_routes(lay, subnet, lin) if lin else
+                                  [f"route replace local {subnet} dev lo table local"]) + "\n")
+            srv.ns(["ip", "-force", "-batch", batch], check=False, timeout=30)
+            if lin:
+                srv.ns(["ip", "neigh", "flush", "dev", lin], check=False, timeout=10)
+        except Exception as e:  # noqa: BLE001 — страж не встал: закрытый, порт программе не передаётся
+            log.warning("guard of %s: %s", srv.name, e)
+            self._socks_closed(srv, msg_of(e))
+            return
+        new_input = (getattr(self, "_guard_key_socks", None) or (None,))[0] != srv.key
+        self._guard_key_socks, self._guard_fail_socks = key, None
+        self._socks_guarded = srv.key if lin else None
+        if new_input:
+            t.ns(["ip", "neigh", "flush", "to", me], check=False, timeout=10)
+
+    def _socks_closed(self, srv: system.Target, why) -> None:
+        """Страж входа SOCKS5 не встал: закрытый (из входа — ничего) и вслух один раз; порт программе не передаётся."""
+        self._socks_guarded = None
+        self._guard_key_socks = None
+        try:
+            if srv.ns(["nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE], check=False).returncode != 0:
+                srv.ns(["nft", "-f", "-"], input=routernet.socks_closed_ruleset(), timeout=30)
+        except Exception as e:  # noqa: BLE001
+            log.warning("input %s: could not close it: %s", srv.name, e)
+        if getattr(self, "_guard_fail_socks", None) != srv.key:
+            self._guard_fail_socks = srv.key
+            self.event("error", Msg("ev.guard_closed_socks", name=srv.name, error=why))
+
+    @staticmethod
+    def _socks_guard_gone(srv: system.Target, lin: str | None, subnet: str, lay: dict, file_text: str) -> str | None:
+        """Что из стража входа SOCKS5 пропало (урок «частичный сброс»): таблица, файл стража, маршрут local пользователей,
+        правило и дорога на адрес готовности. Всё на месте — None."""
+        from .. import socksbox
+        if srv.ns(["nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE], check=False).returncode != 0:
+            return "the guard table"
+        try:
+            with open(socksbox.guard_path(srv.hd), encoding="utf-8") as f:
+                if f.read() != file_text:
+                    return "the guard file"
+        except OSError:
+            return "the guard file"
+        def rows(cmd):
+            try:
+                v = json.loads(srv.ns(cmd, check=False).stdout or "[]")
+                return v if isinstance(v, list) else []
+            except (ValueError, TypeError, AttributeError):
+                return []
+        if not any(r.get("dst") == subnet and r.get("type") == "local"
+                   for r in rows(["ip", "-j", "route", "show", "table", "local"])):
+            return "the users' local route"
+        if not lin:
+            return None
+        rt, net = routernet.GUARD_RT, subnet.split("/")
+        if not any(r.get("priority") == rt and str(r.get("table")) == str(rt) and r.get("src") == net[0]
+                   and str(r.get("srclen")) == net[1] for r in rows(["ip", "-j", "rule", "show"])):
+            return "the rule of the guard"
+        if not any(r.get("dst") == "default" and r.get("gateway") == lay["ready"] and r.get("dev") == lin
+                   for r in rows(["ip", "-j", "route", "show", "table", str(rt)])):
+            return "the guard's way to the router"
+        return None
+
+    def _socks_host_up(self, t: system.Target, st: dict) -> None:
+        """Режим хоста (этап 2.4, часть 3в2): вход SOCKS5 работает, а правила панели с концом его кабеля среди интерфейсов
+        клиентов стоят (этот проход их применил или они уже были такими — _applied_ifaces) — кабель (socksbox.ensure_cable,
+        по факту каждый проход), пересылка и NAT его подсети (socksbox.hooks_on: Docker ставит пересылке DROP, «Напрямую» —
+        MASQUERADE системы, как у серверов на хосте), потом страж входа — только в кабель к адресу хоста (_guard_socks), и
+        лишь после этого — порт (_sync_socks_port). Раньше правил — нет: пакет с кабеля, которого правила ещё не знают, —
+        не «от клиента» (как служба WireGuard — только после правил с awgw0). Кабель не лёг — закрытый страж и вслух, порт
+        программе не передаётся."""
+        if config.DRY_RUN or getattr(t, "kind", None) != "host":
+            return
+        from .. import socksbox
+        srv, lay, net = getattr(t, "socks", None), getattr(t, "socks_lay", None), getattr(t, "socks_net", None)
+        if srv is None or not lay or not net:
+            return
+        if config.SOCKS_IFACE not in getattr(self, "_applied_ifaces", ()):
+            return                  # правила с кабелем ещё не стоят: не раньше них
+        try:
+            made = socksbox.ensure_cable(lay, srv.pid, net)
+            key = (srv.key, net, lay["subnet"])
+            if made or getattr(self, "_socks_hooks_key", None) != key:
+                back = socksbox.hooks_on(t.native, net)
+                self._socks_hooks_key = key
+                if back and not made and getattr(self, "_socks_hooks_seen", None) == key:
+                    self.event("warn", Msg("ev.host_nat_back", n=back))     # кто-то стёр их (сброс iptables)
+                self._socks_hooks_seen = key
+        except Exception as e:  # noqa: BLE001 — кабеля нет: закрытый страж, сказано; порт программе не передаётся
+            log.warning("SOCKS5 input: its cable to the host: %s", e)
+            self._socks_closed(srv, msg_of(e))
+            return
+        self._guard_socks(t, st, srv)
+
+    def _sync_socks_port(self, t: system.Target) -> None:
+        """Порт входа SOCKS5 (С25): только после стража со связью (этот проход его проверил — _socks_guarded) — панель
+        открывает его в сети хоста (TCP и UDP) и передаёт программе; каждый проход сверяется по её stats: программа
+        перезапустилась (порта у неё нет), порт сменили — передать снова. Занят другой программой — ошибка один раз.
+        Режим хоста (часть 3в2) — после правил с концом его кабеля среди интерфейсов клиентов (_applied_ifaces)."""
+        from .. import socksbox
+        srv = getattr(t, "socks", None)
+        if srv is None or getattr(self, "_socks_guarded", None) != srv.key:
+            return
+        if not getattr(self, "_socks_fw_ok", False):
+            return                  # файрвол порта не встал («Принимать подключения», первый слой — _socks_fw)
+        if t.kind == "host":
+            if config.SOCKS_IFACE not in getattr(self, "_applied_ifaces", ()):
+                return              # правила хоста ещё без кабеля (этот проход их не применил)
+        elif not t.socks_net or t.socks_net not in (getattr(self, "ruleset", None) or ""):
+            return                  # правила маршрутизатора ещё без его подсети (этот проход их не применил)
+        port = (socksbox.read_conf(srv.hd) or awgserver.ServerConf()).port
+        if not port:
+            return
+        try:
+            got = socksbox.control(srv.hd, {"op": "stats"})
+        except (OSError, ValueError) as e:
+            log.info("SOCKS5 input: the program doesn't answer yet (%s)", e)
+            return
+        if isinstance(got, dict):
+            self._socks_prog_ports = {int(p) for p in (got.get("tcp") or []) + (got.get("udp") or [])}
+        if isinstance(got, dict) and got.get("conf") != socksbox.conf_sum(srv.hd):
+            # в силе у программы — не тот файл настроек, что на диске (reload после записи пользователей не дошёл:
+            # программа перезапускалась, сокет не ответил): перечитать — по факту, а не по памяти записи (этап 2.4,
+            # часть 3б2: удалённый или выключенный пользователь не остаётся с доступом)
+            try:
+                log.info("SOCKS5 input: its settings are not the file on disk — reload: %s",
+                         socksbox.control(srv.hd, {"op": "reload"}))
+            except (OSError, ValueError) as e:
+                log.info("SOCKS5 input: reload: %s", e)
+        if isinstance(got, dict) and socksbox.port_ok(got, port):
+            self._socks_port_fail = None
+            return
+        try:
+            ans = socksbox.hand_port(srv.hd, port)
+        except (OSError, ValueError) as e:
+            if getattr(self, "_socks_port_fail", None) != (port, str(e)):
+                self._socks_port_fail = (port, str(e))
+                log.warning("SOCKS5 input: port %s: %s", port, e)
+                self.event("error", Msg("ev.socks_port_failed", port=port, error=str(e)))
+            return
+        self._socks_port_fail = None
+        log.info("SOCKS5 input: port %s (TCP and UDP) is handed to the program: %s", port, ans)
 
     def _sync_wg_host(self, t: system.Target, st: dict) -> None:
         """Сервер WireGuard в режиме хоста (этап 2.2, часть 3): служба на хосте, «маршрутизатор» — сам хост. Цель прохода
@@ -661,9 +1045,8 @@ class ServerMixin:
 
     def _wg_guard_file(self, t: system.Target, st: dict, net: str) -> str:
         """Файл стража входа WireGuard до его первого запуска (дальше его пишет _guard_input каждым изменением)."""
-        dns_to, dport = self.guard_dns(t, st, "wg") or (None, 53)
-        return routernet.guard_ruleset(config.WG_IFACE, t.link, net, dns_to, (),
-                                       c2c=self.c2c(st, "wg"), input_ip=t.link["wg"], dns_port=dport)
+        return routernet.guard_ruleset(config.WG_IFACE, t.link, net, self.guard_dns(t, st), (),
+                                       c2c=self.c2c(st, "wg"), input_ip=t.link["wg"])
 
     def _wg_busy(self, t: system.Target, st: dict) -> list[str]:
         """Что подсеть WireGuard не должна задеть (С8): связь, сети Docker и интерфейсов хоста, адреса выходов из их
@@ -698,12 +1081,75 @@ class ServerMixin:
             pass
         return out + system.awg_held_ports()     # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г)
 
+    # ------------------------------------------------------ DNS клиентов, когда панели нет (этап 2.4, часть 2д; dnsaway)
+    def _away_router(self, t: system.Target, st: dict | None) -> tuple[str, str] | None:
+        """Режим контейнера, «Вернуть всё напрямую» и «DNS на сервере»: (адрес маршрутизатора в связи, первый сервер из
+        «Серверов DNS») — страж входа ведёт порт 53 клиентов к маршрутизатору, а без панели там отвечать некому. Иначе None."""
+        if not st or st["settings"].get("on_stop") != "restore":
+            return None
+        ra = (getattr(t, "link", None) or {}).get("router")
+        srv = dnsaway.server(st)
+        return (ra, srv) if ra and srv else None
+
+    def _away_files(self, t: system.Target) -> list[tuple[str, str]]:
+        """Режим хоста: файлы «DNS без панели» служб серверов — [(папка, интерфейс)] (служба ставит свой при запуске без
+        панели: AmneziaWG — system.UNIT_TEXT, WireGuard — wginput.unit_text, пока его конфиг есть)."""
+        out = [(os.path.dirname(t.conf_path), t.iface)]
+        wgp = self._wg_hold_paths(t)
+        if wgp:
+            out.append((os.path.dirname(wgp[0]), config.WG_IFACE))
+        return out
+
+    def _away_host_text(self, t: system.Target, st: dict | None) -> str | None:
+        """Режим хоста, «Вернуть всё напрямую» и «DNS на сервере»: таблица перенаправления (dnsaway.ruleset) — с интерфейсов
+        обоих серверов к их адресам в VPN (те, что в конфигах клиентов). Иначе None."""
+        if not st or st["settings"].get("on_stop") != "restore":
+            return None
+        srv = dnsaway.server(st)
+        if not srv:
+            return None
+        ifaces = [t.iface] + ([config.WG_IFACE] if self._wg_hold_paths(t) else [])
+        addrs = [a for p in protos.PROTOS if (a := self._vpn_addr(t, p))]
+        # вход SOCKS5 на хосте (этап 2.4, часть 3в2): его программа спрашивает адрес хоста в кабеле — без панели вход
+        # работает дальше (кабель и пересылка остаются), и с «Вернуть всё напрямую» его имена — первому серверу DNS
+        lay = getattr(t, "socks_lay", None)
+        if isinstance(lay, dict) and lay.get("router") and isinstance(getattr(t, "socks_net", None), str):
+            ifaces.append(config.SOCKS_IFACE)
+            addrs.append(lay["router"])
+        return dnsaway.ruleset(ifaces, addrs, srv)
+
+    def _away_host_on(self, t: system.Target, st: dict) -> None:
+        """Остановка с «Вернуть всё напрямую» в режиме хоста: таблица — сейчас, файлы — для запуска служб без панели."""
+        text = self._away_host_text(t, st)
+        if not text:
+            return
+        try:
+            for d, iface in self._away_files(t):
+                t.write_file(dnsaway.file_path(d, iface), text, 0o600)
+            path = os.path.join(RUN_DIR, "away.nft")
+            with open(path, "w") as f:
+                f.write(text)
+            t.ns(["nft", "-f", path], check=False, timeout=30)
+        except Exception as e:  # noqa: BLE001 — без неё у клиентов просто нет имён, пока панели нет (как до части 2д)
+            log.warning("DNS of clients while the panel is away: %s", e)
+
+    def _drop_away(self, t: system.Target) -> None:
+        """Правила панели применены (режим хоста): таблица «DNS без панели» — прочь (её ставят остановка с «Вернуть всё
+        напрямую» и служба сервера при запуске без панели). Файлы остаются: их ведёт _save_hold."""
+        if getattr(t, "kind", None) != "host" or config.DRY_RUN:
+            return
+        try:
+            t.ns(["nft", "delete", "table", "inet", dnsaway.TABLE], check=False, timeout=15)
+        except Exception:  # noqa: BLE001 — следующее применение попробует снова
+            log.info("DNS of clients while the panel is away: the table was not removed")
+
     def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
         """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
-        «Вернуть всё напрямую» — только подмена адреса клиентов: без панели всё идёт напрямую), IPv6, маршруты к клиентам.
+        «Вернуть всё напрямую» — только подмена адреса клиентов: без панели всё идёт напрямую, и DNS клиентов первому
+        серверу из «Серверов DNS» — dnsaway), IPv6, маршруты к клиентам.
         Имя интерфейса связи — LINK_TOKEN: настоящее подставит скрипт (имена eth* меняются, П34)."""
         if restore:
-            text = routernet.restore_ruleset()
+            text = routernet.restore_ruleset(routernet.LINK_TOKEN, *(self._away_router(t, st) or (None, None)))
         else:
             text = self.hold_ruleset(t, st, iface=routernet.LINK_TOKEN)
         t.write_file(routernet.ROUTER_HOLD, text, 0o600)
@@ -727,6 +1173,9 @@ class ServerMixin:
         wg = getattr(t, "wg", None)
         if wg is not None:
             self._guard_input(t, st, wg, "wg")
+        socks = getattr(t, "socks", None)
+        if socks is not None:
+            self._guard_socks(t, st, socks)         # вход SOCKS5 (этап 2.4, часть 3б): свой страж — на его исходящем
 
     def _guard_input(self, t: system.Target, st: dict, srv: system.Target, proto: str) -> None:
         """Страж одного входа. proto "awg" — контейнер AmneziaWG (ключи прохода `_guard_key`, `_guard_fail`), "wg" — вход
@@ -735,8 +1184,8 @@ class ServerMixin:
         sfx = "" if proto == "awg" else "_" + proto
         me = lay["awg"] if proto == "awg" else lay["wg"]
         subnet = t.client_net() if proto == "awg" else getattr(t, "wg_net", None)
-        # «DNS на сервере» своего протокола (Р2, этап 2.3, часть 2б): порт 53 клиентов — к его программе в маршрутизаторе
-        dns_to, dport = self.guard_dns(t, st, proto) or (None, 53)
+        # «DNS на сервере» (один на все протоколы): порт 53 клиентов — к программе в маршрутизаторе
+        dns_to = self.guard_dns(t, st)
         # свой контейнер (start.sh ставит стража сам) — и тот, у которого файла стража ещё нет (guard_capable)
         own = srv.sets_own_rules() or (isinstance(srv, system.ContainerTarget) and srv.guard_capable())
         direct = []
@@ -759,7 +1208,7 @@ class ServerMixin:
             return
         c2c = self.c2c(st, proto)               # «Клиенты видят друг друга» (Ф1-04) — у каждого протокола своё
         file_text = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, c2c=c2c, input_ip=me,
-                                            dns_port=dport, nat_direct=nat_direct)
+                                            nat_direct=nat_direct)
         p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
         lin, idx = routernet.link_of(p.stdout, me)
         # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
@@ -776,13 +1225,19 @@ class ServerMixin:
         # вход не в сети связи — стражу некуда пускать: интерфейса с таким именем нет, строка «в связь» не совпадёт ни с
         # чем — трафик клиентов в отказ, а не мимо
         live = routernet.guard_ruleset(srv.iface, lay, subnet, dns_to, direct, link=lin or "awgr-nolink", c2c=c2c,
-                                       input_ip=me, dns_port=dport, nat_direct=nat_direct)
+                                       input_ip=me, nat_direct=nat_direct)
         try:
             if own:
                 d = os.path.dirname(srv.conf_path)
                 srv.write_file(os.path.join(d, routernet.GUARD_NAME.format(iface=srv.iface)), file_text, 0o600)
                 srv.write_file(os.path.join(d, routernet.GUARD6_NAME.format(iface=srv.iface)),
                                routernet.guard6_ruleset(srv.iface), 0o600)
+                # «DNS без панели» оставленного удалением входа (этап 2.4, часть 2д; его ставил start.sh без стража): со
+                # стражем порт 53 клиентов ведёт он — файл прочь (таблицу из сети входа убирает _clean_input)
+                try:
+                    os.unlink(srv.host_path(dnsaway.file_path(d, srv.iface)))
+                except OSError:
+                    pass
             path = os.path.join(RUN_DIR, f"guard{sfx}.nft")
             with open(path, "w") as f:
                 f.write(live)
@@ -909,8 +1364,15 @@ class ServerMixin:
         if config.DRY_RUN:
             return
         restore = st["settings"].get("on_stop") == "restore"
+        # DNS клиентов без панели (этап 2.4, часть 2д): первый сервер DNS в правилах не виден — смена серверов меняет только его
+        try:
+            away = (self._away_router(t, st) if t.kind == "router" else
+                    self._away_host_text(t, st) if t.kind == "host" else None)
+        except Exception as e:  # noqa: BLE001 — «не прочиталось» — не «нет»: файлы как стоят, следующий проход заново
+            log.warning("DNS of clients while the panel is away: %s", e)
+            return
         # strict меняет эти правила, даже когда посредник работает и применённые правила те же
-        key = (self.applied_hash, restore, t.key, self.strict(st))
+        key = (self.applied_hash, restore, t.key, self.strict(st), away)
         if key == self._hold_key:
             return
         try:
@@ -941,9 +1403,29 @@ class ServerMixin:
                         # служба WireGuard на хосте ставит те же правила (с обоими интерфейсами), если таблицы панели нет
                         t.write_file(wgp[0], text, 0o600)
                         t.write_file(wgp[1], text6, 0o600)
-            self._hold_key = key
         except Exception as e:  # noqa: BLE001  — не мешает работе: сработает при следующем применении
             log.warning("rules before the panel starts: %s", e)
+            return
+        if t.kind == "host":
+            try:
+                self._away_files_sync(t, away)
+            except Exception as e:  # noqa: BLE001  — без них у клиентов просто нет имён, пока панели нет (как до части 2д)
+                log.warning("DNS of clients while the panel is away: %s", e)
+                return
+        self._hold_key = key
+
+    def _away_files_sync(self, t: system.Target, away: str | None) -> None:
+        """Режим хоста: файлы «DNS без панели» служб (этап 2.4, часть 2д; с «Вернуть всё напрямую» и «DNS на сервере») —
+        служба ставит свой при запуске, пока таблицы панели нет (system.UNIT_TEXT, wginput.unit_text); иначе — прочь."""
+        for d, iface in self._away_files(t):
+            ap = dnsaway.file_path(d, iface)
+            if away:
+                t.write_file(ap, away, 0o600)
+            else:
+                try:
+                    os.unlink(t.host_path(ap))
+                except FileNotFoundError:
+                    pass
 
     @staticmethod
     def _wg_hold_paths(t: system.Target) -> tuple[str, str] | None:

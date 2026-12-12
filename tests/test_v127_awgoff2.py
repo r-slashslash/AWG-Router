@@ -202,7 +202,7 @@ class OffChangesTest(ApiBase):
         self.assertIn(("awg", __import__("ipaddress").ip_network("10.8.1.0/24")), self.m._other_nets_of("wg"))
         self.assertNotIn(("awg", __import__("ipaddress").ip_network("10.8.1.0/24")), self.m._other_nets_of("awg"))
         src = ta.read("app", "users.py")
-        self.assertIn("others=[awg_port, *system.awg_held_ports()]", src)
+        self.assertIn("others=[awg_port, self._socks_port(), *system.awg_held_ports()]", src)
         self.assertIn("system.awg_held_nets()", ta.read("app", "engine", "server.py"))
         self.assertIn("system.awg_held_ports()", ta.read("app", "engine", "server.py"))
 
@@ -529,7 +529,7 @@ class SwitchOnHostTest(ta.TmpData):
         system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0", "last": HOST_CONF})
         h, calls, files = self.host(self.new_conf())
         self.assertTrue(system.awg_switch_on_host(h))
-        self.assertIn(["ufw", "allow", "51821/udp"], calls)
+        self.assertIn(["ufw", "allow", "51821/udp", "comment", "awg-router"], calls)
         self.assertNotIn(["systemctl", "stop", "awg-quick@awg0"], calls)
         self.assertEqual(system.awg_switched, [])
         self.assertEqual(system.awg_off_load(), {})
@@ -550,7 +550,7 @@ class SwitchOnHostTest(ta.TmpData):
         self.assertIn("-s 10.8.1.0/24 ", sc.get("PostUp"))
         self.assertEqual(len(sc.peers), 1)
         self.assertEqual(calls[-1], ["systemctl", "enable", "--now", "awg-quick@awg0"])
-        self.assertNotIn(["ufw", "allow", "51821/udp"], calls)
+        self.assertNotIn(["ufw", "allow", "51821/udp", "comment", "awg-router"], calls)
         self.assertEqual(system.awg_switched, [("back", "awg-quick@awg0")])
         self.assertEqual(system.awg_off_load(), {})
 

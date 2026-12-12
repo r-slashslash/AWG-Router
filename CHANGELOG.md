@@ -5,11 +5,29 @@ it grows, so every user-visible change gets a new version.
 
 ## 1.27.0 — unreleased
 
-In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG — its server is in, in both modes, with settings, DNS,
-speed limits and backups of its own on the **Server** tab; its clients in the panel and the bot, rules per server and
-WireGuard exits come stage by stage. A SOCKS5 input and an own port for an additional incoming address come later. Most
-important first.
+In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG — its server is in, in both modes, with settings,
+speed limits and backups of its own on the **Server** tab and the same DNS for clients as AmneziaWG; its clients in the
+panel and the bot, rules per server and WireGuard exits come stage by stage. A SOCKS5 input and an own port for an
+additional incoming address come later. Most important first.
 
+- **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the
+  panel's rules off before it stopped the AmneziaWG server on the host, and for about a second and a half its clients went
+  straight to the internet with the server's address, past the exits (since 1.26.0). The server now stops first, and the
+  panel's rules go after it. An AmneziaWG switched off in the panel is no longer started on the way out when it is being
+  removed — in both modes, where it would have let its clients out the same way. An uninstall cut off after that stop and run
+  again with "Keep" starts the server on the host again. In container mode the panel's own AmneziaWG container, when it is
+  being removed, is stopped instead of restarted with its own NAT first — that let its clients out the same way until the
+  installer removed it.
+- **"Remove them too" removes everything.** With "Remove them too" for the AmneziaWG server, `awg-router uninstall` also
+  removes the copies of the server the installer set aside earlier — the host's server folder after a move or a new server,
+  the containers and files kept by moves and updates — and the keys of the panel's own container; the server on the host goes
+  for good instead of being set aside, with its key files and client names (another config next to it stays), and so do the
+  panel's own container's files a move to the host left behind. With "Remove them too" for the panel's settings as
+  well, it removes what the installer put into the system: the programs and the service file the panel installed for a server
+  on the host (also when the server went back to a container since), the panel's ufw rules (TCP 80 only while nothing listens on it),
+  and — only when no other AmneziaWG is left on the server — the AmneziaWG kernel module with the Amnezia package source, its
+  boot file and the reboot after a kernel panic. Docker stays. The ufw rules the installer and the panel add are marked
+  `awg-router` now, so the ports a port change left open go too.
 - **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on the
   host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the rules.
   Before, a server moved out of a container the panel didn't make started with no rules at all, and for the seconds until
@@ -64,19 +82,19 @@ important first.
   and clients stay), and so does a switch back to container mode with `awg-router reconfigure` — the panel makes its
   container from the same keys, so client configs keep working. The server is on from the start and costs about 2 MB of
   memory. For now its clients are added through the API (`POST /api/users` with `"proto": "wg"`); the client windows in
-  the panel come with the next stages. Its DNS
-  is its own: its DNS servers, DNS on the server and its encryption — each server with DNS on the server has its own copy of it (in container
-  mode in the router, on a port of its own), and one server's DNS going down or being switched off doesn't touch the
-  other's clients. A client config names its own server's address in the VPN. Only clients of a server with DNS on the
-  server have their plain DNS caught and DoT (port 853) closed, and only for them does a domain rule's own DNS work —
-  the rule window says which server's clients it doesn't work for. **Apply for …** turns DNS on the server on for both
-  servers.
+  the panel come with the next stages. DNS for its clients is the same as for AmneziaWG's, as before 1.27.0: one set of
+  DNS servers, DNS on the server and its encryption for every server, and one DNS program answers the clients of both (in
+  container mode in the router), with one copy of the domain lists in memory. Switching one server off or on changes only
+  whom the program answers: the other server's clients lose no query and their names stay in its cache. A client config
+  names its own server's address in the VPN.
 - **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG or WireGuard — and below it
   are all of that server's settings and nothing of the other's: its switch, where it runs and whether it is running, what
   its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for WireGuard one
-  number, 25 by default), Docker visibility, whether its clients see each other, its DNS and its speed limit; AmneziaWG
-  also has its masking and its engine. Changing the protocol with something unsaved keeps you where you are and lights the
-  save bar, as leaving the tab does. **The AmneziaWG server can be switched off too** (**The AmneziaWG server is on**):
+  number, 25 by default), Docker visibility, whether its clients see each other and its speed limit; AmneziaWG also has
+  its masking and its engine. Above the protocol choice is the one block shared by every server, **DNS**:
+  the DNS servers, DNS on the server, its encryption and its state with the addresses that client configs of each server
+  name. Changing the protocol with something unsaved keeps you where you are and lights the save bar, as leaving the tab
+  does. **The AmneziaWG server can be switched off too** (**The AmneziaWG server is on**):
   its container or service stops and no longer starts by itself, its port is closed, its clients and settings stay, and
   WireGuard and the exits keep working; when every server is off, an orange line says no client can connect. A port,
   subnet or masking changed while it is off is saved and applied when it is switched on — if the server doesn't come up
@@ -86,13 +104,25 @@ important first.
   release has no switch) and drop changes waiting for it. An update leaves a switched-off AmneziaWG container stopped
   (before, the installer took it for a crashed one and started it), and so does a move to host mode — its service is
   installed but not started; an AmneziaWG container stopped with a Docker command stays stopped too, and the installer
-  says how to start it. Events about DNS on the server name the server whose clients they concern.
+  says how to start it.
 - **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their clients
   together, download and upload separately (**Server** → the protocol → its client speed limit), and one server's limit never slows
   the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's clients too, and on a server on
   the host WireGuard's clients had no speed limits at all. A client's own limit and an exit's limit work as before — the
   strictest one wins. The update gives WireGuard a copy of AmneziaWG's limit, so the two together can now take up to
   twice as much; the panel doesn't warn when the limits add up to more than the server's channel.
+- **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own DoH
+  when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS on the
+  server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the servers and
+  paths of DNS on the server didn't apply (its queries still went through the VPN). Now such a config names only the
+  server's address (twice: a client app may read a `DNS` line only when it has two addresses). Configs issued earlier keep
+  working; for DNS on the server to work in Chrome on a device, give it a new config — turning DNS on the server on says
+  so in orange under the tick. Firefox with DoH on by default asks for `use-application-dns.net` first: DNS on the server
+  now answers "no such name" itself, and Firefox leaves its DoH off. Where no panel runs and clients go on working — with
+  **Send everything direct** while the panel is stopped or updating (also after a reboot) and on a server kept by
+  `awg-router uninstall` — queries to the server's address go straight to the first of the **DNS servers** (plain DNS),
+  as the second address did before; for an AmneziaWG container the panel didn't make, the uninstall says which DNS to put
+  into its clients' configs.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now each server of the **DNS servers** field, in order, is asked the
@@ -193,6 +223,9 @@ important first.
 - Removed: the DNS settings **Domain rules only for addresses from this DNS's answers** (with it, a browser with its own
   DoH skipped the domain rules) and **Fallback DNS for "Direct"** — put the DNS of the server's country first in **DNS
   servers** instead (for Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No encryption**).
+- Removed: the **Apply for Russia / China / Iran** buttons on **Overview** and **Routing**. Country rules are made like any
+  other in the rule window — a domain list of the country's zones with its own DNS and a country list, both **Direct**
+  (the zones and each country's DNS are in the README); rules the buttons made earlier stay as they are.
 
 ## 1.26.0 — 2026-12-04
 

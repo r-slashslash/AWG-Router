@@ -728,9 +728,11 @@ class HoldFilesTest(unittest.TestCase):
     def test_unit_has_separate_ipv6_command(self):
         from app import system
         pre = [ln for ln in system.UNIT_TEXT.splitlines() if ln.startswith("ExecStartPre=-")]
-        self.assertEqual(len(pre), 2)
+        # третья — DNS клиентов без панели (1.27.0, этап 2.4, часть 2д), своей командой: её отказ не мешает правилам
+        self.assertEqual(len(pre), 3)
         self.assertIn("awgr-hold-%i.nft", pre[0])
         self.assertIn("awgr-hold6-%i.nft", pre[1])
+        self.assertIn("awgr-away-%i.nft", pre[2])
         self.assertNotIn("awgr-hold6", pre[0])
 
     def test_start_sh_applies_both(self):

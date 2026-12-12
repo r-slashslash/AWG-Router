@@ -41,7 +41,7 @@ class HostServiceStopFailsTest(Base):
     встанет), строка человеку, код 1. Раньше файл уходил молча, а служба работала дальше и поднималась после перезагрузки."""
 
     def body(self, tail):
-        return f'DIR="{self.tmp}" WG_DATA="{self.wgd}"\n' + HEAD + sh_fn("wg_host_down") + sh_fn("router_down") + tail
+        return f'DIR="{self.tmp}" WG_DATA="{self.wgd}"\n' + HEAD + sh_fn("socks_down") + sh_fn("wg_host_down") + sh_fn("router_down") + tail
 
     def test_refused(self):
         open(self.unit, "w").close()
@@ -80,7 +80,7 @@ class HostServiceStopFailsTest(Base):
 
     def badpanel(self, **env):
         body = (f'DIR="{self.tmp}" WG_DATA="{self.wgd}"\n' + HEAD + sh_fn("last_line") + sh_fn("old_panel_router")
-                + sh_fn("has_1270") + sh_fn("wg_host_down") + sh_fn("router_down")
+                + sh_fn("has_1270") + sh_fn("socks_down") + sh_fn("wg_host_down") + sh_fn("router_down")
                 + block('if [ ! -f "$DIR/data/status.json" ]; then'))
         return self.run_sh(body, **env)
 

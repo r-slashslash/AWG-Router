@@ -71,6 +71,31 @@ folder) runs as the host service `awg-router-wg` (`wginput.unit_text`, `system.W
 the panel's rules look at both client interfaces (`system.client_ifaces`: `awg0` and `awgw0`; `nftgen.generate` takes a
 list), and the service is started only after rules with `awgw0` are applied (`Engine._wg_host_up`).
 
+The third input (1.27.0, stage 2.4, in progress) is the SOCKS5 proxy `awg-router-socks` (`app/socksbox.py`), off by
+default: a container from the panel image whose start (`app/socksstart.py`) puts its guard first and then runs the program
+(`app/socksinput.py`) as its own user. Its users are not behind an interface: the program binds every connection and name
+lookup of a user to that user's own address in the input's subnet, so the router knows each of them like a VPN client
+(`RouterTarget.socks`, `socks_net`, `socks_files`; `system.input_nets(t)`, `system.server_of(t, "socks")`). The proxy's
+port is opened by the panel in the host's network and handed to the program only after its guard and the router's rules
+(`Engine._sync_socks_port`). Its users are clients like any other (`POST /api/users` with `"proto": "socks"`): rows of the
+panel's file `socks.conf`, found by their id on their server (`ServerManager._owner`, `_proto_server`); a change reaches the
+program at once (`SocksTarget.sync` → `socksbox.apply_users`: its settings file and a reload that cuts only that user), and
+every pass checks by the file's digest in the program's `stats` that the file on disk is the one in force. A rollback below
+1.27.0, an uninstall, a switch to host mode and an update whose new panel didn't start remove its container first, running or
+stopped (`socksbox.remove` in `routernet.dismantle`, `app.leave`, `app.uninstall`; the installer's `socks_down` and `has_1270`):
+without the router its open port would lead nowhere. Its users, port and subnet stay in its folder, so going forward again makes
+the same input. In host mode the host is its router: the same container without any Docker network, joined to the host by a
+"cable" — a veth pair the panel lays (`socksbox.ensure_cable`; the host end `awgs0` is one more client interface of the host's
+rules — `system.client_ifaces`, `client_groups` — with the host's address in it for DNS on the server and the domain handler,
+`HostTarget.socks_lay`), its subnet's forwarding and NAT on the host (`socksbox.hooks_on`, like a host server's PostUp), its
+guard only into the cable; all of it only after rules with `awgs0` (`Engine._socks_host_up`), the port after that. Switched
+off, a rollback, an uninstall and a switch of mode take the cable and the forwarding away first (`socksbox.host_down`).
+"Accept connections" (from the internet, from the local network) has two layers: the program checks the real source address,
+and the host's firewall around the port (`socksbox.fw_sync`: the table `inet awgr_sport` drops what isn't accepted, the INPUT
+rules marked `awgr-socks-<port>-…` open the port ahead of ufw) — put before the port is handed (`Engine._socks_fw`) and taken
+away with the input (`fw_drop`, the installer's `socks_down`). Its fields — port, subnet (renumbering its users), addresses,
+speed, "Accept connections" — are set through `PUT /api/server` with `"socks"` (`ServerManager.update_socks`).
+
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port
 when it is created): `Target.change_port` → `system.recreate_with_port`, with the old container brought back
@@ -207,17 +232,23 @@ blocked for these clients, as before. Where no panel runs the handler — the ru
 the panel and the rules left when it stops — TCP 80/443 and UDP 443 of these clients are blocked
 (`nftgen.generate(sni_wait=True)`), so the sites of their domain rules never go by the address rules meanwhile.
 
-Each protocol has DNS settings of its own (1.27.0): its DNS servers, DNS on the server and the encryption. Every
-protocol with DNS on the server has its own `dnsproxy.py` (`Engine.dns_plan`): in host mode on its server's address in
-the tunnel, in container mode in the router on the router's link address and a port of its own (`dns_port`: AmneziaWG 53,
-WireGuard 10053); each answers only its own clients. While a protocol's DNS on the server is on, every plain DNS query
-of its clients goes to its program: the ruleset has a `c_dns` chain (`nat` prerouting, `dstnat`) that redirects UDP and
-TCP port 53 from its clients (its server's interface on the host, its subnet in the router) to any other address to its
-program (`Engine.dns_targets`, `nftgen.generate(dns_to=…)`; in container mode the input's guard does it first, to the
-protocol's port in the router), and `c_forward` refuses its clients DoT and DoQ (TCP and UDP port 853, 1.26.0), so a
-phone with "Private DNS: automatic" falls back to plain DNS. Both are in the rules before the panel too, so while the
-panel restarts names don't resolve rather than go another way. Clients of a protocol without DNS on the server get
-neither. DoH (port 443) can't be told from other HTTPS and goes the client's way.
+One DNS for every protocol (1.27.0): one set of DNS servers, DNS on the server and its encryption, and one
+`dnsproxy.py` for the clients of every protocol (`Engine.dns_plan`): in host mode on the addresses of every switched-on
+server in the tunnel, in container mode in the router on the router's link address, port 53. A protocol's switch only
+changes the addresses and subnets it answers (a light reload, no restart). While DNS on the server is on, every plain DNS
+query of the clients goes to the program: the ruleset has a `c_dns` chain (`nat` prerouting, `dstnat`) that redirects UDP
+and TCP port 53 from the clients (each server's interface on the host, the inputs' subnets in the router) to any other
+address to the program (`Engine.dns_targets`, `nftgen.generate(dns_to=…)`; in container mode each input's guard does it
+first, to the router), and `c_forward` refuses the clients DoT and DoQ (TCP and UDP port 853, 1.26.0), so a phone with
+"Private DNS: automatic" falls back to plain DNS. Both are in the rules before the panel too, so while the panel restarts
+names don't resolve rather than go another way. DoH (port 443) can't be told from other HTTPS and goes the client's way.
+A client config with DNS on the server names only the server's address in the tunnel (twice: Chrome's automatic DoH, a client
+app that reads two addresses only). Where no panel runs and clients go on working — **Send everything direct** while the panel is stopped
+or updating (both modes, also after a reboot), and a server kept by uninstall — the queries to that address go to the
+first of the DNS servers directly (`app/dnsaway.py`: a kernel redirect after the panel's own interception; host mode — a
+file the server's service applies at start without the panel's table, the router — its file "before the panel", our own
+kept container — its `start.sh`; an AmneziaWG container not made by the panel — the installer says what to put into the
+configs).
 DNS on the server (`dnsproxy.py`) asks the DNS servers the way the client's traffic goes — through its Default exit —
 and resolves names from domain rules through the rule's exit; all web traffic of the clients with domain rules goes to
 the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
@@ -308,7 +339,9 @@ whose change needs new client configs say so in orange under the field. The Serv
 another protocol's in its own block, `wg`), and every field below belongs to the picked one — `srvView()` reads it,
 `srvField()` names it in `data-field` the way `api/server.proto_field` names its errors (`wg.port`), and Save sends it
 at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is one more entry in `protos.PROTOS` and
-`PROTO_TITLE`. Changing the protocol with unsaved changes keeps it and lights the save bar.
+`PROTO_TITLE`. Changing the protocol with unsaved changes keeps it and lights the save bar. A protocol whose fields differ
+draws its own set: SOCKS5 (1.27.0) has "Accept connections" (`socksAccept`), a TCP and UDP port, a subnet that changes
+with users too, its State and wrong passwords a day (`socksKv`), and no MTU, keepalive or "DNS in configs".
 
 ## Other parts
 
@@ -321,8 +354,8 @@ at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is
 | `lists.py`, `domains.py` | Network lists (countries, ASN, by link, by hand) and domain lists (matching a name) |
 | `limits.py` | Clients' end date and traffic limit |
 | `i18n.py`, `version.py` | `Msg` (a text key with parameters, translated by the browser) and the version |
-| `countries.py` | Ready rules for Russia, China and Iran: the country's domain zones and DNS (the **Apply for …** buttons on Overview and Routing) |
 | `dnsaddr.py` | Entries of a rule's own DNS (IPv4, DoH, DoT): parsing, service names, the disk form older panels understand |
+| `dnsaway.py` | DNS of the clients where no panel runs (**Send everything direct**, a server kept by uninstall): the kernel redirect of queries to the server's own address to the first DNS server |
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |
 | `selfupdate.py`, `updates.py` | Update check and self-update from GitHub releases |
 | `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates |
@@ -334,6 +367,9 @@ at the top of the body (AmneziaWG) or in the protocol's block; a new protocol is
 | `hostnet.py` | The host's addresses, CPU and memory without outside requests (`/proc`; the panel runs in the host's network) |
 | `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host (or into the panel's own container — `movehost own`: from a container the panel didn't make, or the server on the host when host mode is left), removing the panel's routing (in container mode — the router, its link and the input's guard) |
 | `wginput.py` | The plain WireGuard input (1.27.0): its subnet (the first free /24 after AmneziaWG's) and random port, its config and guard file, the container `awg-router-wg` made, joined to the link and started; made again on a new port or image; the switch (stopped, no autostart), the port check and change, and its removal on a rollback, uninstall or a move to host mode; in host mode — its service on the host (`unit_text`, `ensure_host`, `start_host`, `stop_host`, `remove_host`) |
+| `socksbox.py` | The SOCKS5 input on the panel's side (1.27.0, stage 2.4): its users (`add_user`, `set_password`, `apply_users`; what a user needs to connect — `tg_link`, `proxy_url`), its folder `<install>/awg-server/socks` (the panel's file `socks.conf` — subnet, port and users with their logins and passwords, the same shape as a WireGuard server's config; only the subfolder `run` goes into the container), its subnet (the first free /24 after the other inputs) and random TCP and UDP port, the program's settings file every pass (salted hashes, never passwords), the container `awg-router-socks` from the panel image (no published ports, only the link), the switch (stopped, no autostart), its removal, the port opened in the host's network and handed to the program (`hand_port`), a new port or subnet (`set_server`, `renumber`), the port's firewall (`fw_sync`, `fw_drop`) and the local addresses for its links (`local_hosts`) |
+| `socksstart.py` | The start of the SOCKS5 input's container: its guard first (no guard file — no program), the users' `local` route and their one way to the ready address, then the program as its own user without capabilities |
+| `socksinput.py` | The SOCKS5 input's program (1.27.0, stage 2.4; standard library only, in its own container from the panel image): SOCKS5 with a login and a password only, CONNECT and UDP ASSOCIATE, every user's connections and name lookups from that user's own address in the input's subnet, IPv6 destinations refused (0x08), password guessing limited per address (IPv6 /64, /48), "Accept connections" by the real source address, users changed without cutting the others; the port is opened by the panel in the host's network and its sockets handed over the control socket (`control`, `listen_sockets`); `build_config` / `write_config` — its settings file for the panel (salted password hashes) |
 | `linkup.py`, `leave.py` | Run by the installer (container mode, 1.27.0): the link network and the router container, our own AmneziaWG container joined to the link with its guard file before its first start; going back below 1.27.0 or to host mode — everything back into the AmneziaWG container (`routernet.dismantle`); from host mode back to container mode — the AmneziaWG server on the host stopped first (or already moved into our own container by the installer), then the panel's rules and exit tunnels off the host (`leave --host`); a container started behind the closed port (`leave --start`) |
 
 ## Tests

@@ -805,7 +805,7 @@ class InterfaceTest(unittest.TestCase):
         """Н32. Галочки «DNS на сервере» и Docker (1.26.0) показывают «Сохранить» (галочка «только для адресов из ответов
         этого DNS» убрана в 1.27.0 вместе с «фильтром по DNS»)."""
         # 1.27.0, этап 2.3, часть 4: и «Клиенты видят друг друга», и выключатель сервера протокола
-        self.assertIn('const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on"];', self.js)
+        self.assertIn('const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on", "#s-acc-net", "#s-acc-local"];', self.js)
         self.assertIn('SRV_BOXES.forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });', self.js)
 
     def test_lower_buttons_keep_edits(self):
@@ -1057,7 +1057,8 @@ class RuleNameKeptTest(unittest.TestCase):
                 json.dump(self.state(), f)                         # state.json 1.20.0: отметки нет
             s = Store(path)
             self.assertEqual(s.state["routing"]["rules"][0]["comment"], "")
-            self.assertEqual(s.state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone"])     # client_bot — с 1.22.0
+            self.assertEqual(s.state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone",
+                                             "dns_shared"])     # client_bot — с 1.22.0
             s.state["routing"]["rules"][0]["comment"] = "mobile"   # своё название, как у выхода
             s._write()
             s = Store(path)                                        # следующий запуск
@@ -1065,7 +1066,8 @@ class RuleNameKeptTest(unittest.TestCase):
 
     def test_new_install(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(Store(os.path.join(d, "state.json")).state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone"])
+            self.assertEqual(Store(os.path.join(d, "state.json")).state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone",
+                                                                "dns_shared"])
 
     def test_backup(self):
         old = self.state()

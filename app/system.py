@@ -48,6 +48,10 @@ HOLD_NAME = "awgr-hold-{iface}.nft"
 # IPv6 клиентов «до панели» (1.25.0, П11) — отдельным файлом и отдельной командой: на ядре с ipv6.disable=1 таблица ip6
 # не встанет, а в одном файле с правилами IPv4 её отказ уронил бы и их
 HOLD6_NAME = "awgr-hold6-{iface}.nft"
+# DNS клиентов, когда панели нет (1.27.0, этап 2.4, часть 2д; app/dnsaway.py): с «Вернуть всё напрямую» и «DNS на сервере», и у
+# сервера, оставленного удалением панели — запросы к адресу сервера первому серверу из «Серверов DNS». Тоже только без таблицы
+# панели и отдельной командой: её отказ (ядро без nat в таблице inet, до 5.2) не мешает ни правилам выше, ни серверу
+AWAY_NAME = "awgr-away-{iface}.nft"
 UNIT_TEXT = f"""[Unit]
 Description=AmneziaWG via awg-quick for %I (AWG Router)
 After=network-online.target nss-lookup.target
@@ -58,6 +62,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && ! nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && nft -f "$$f"; exit 0'
 ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD6_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && nft -f "$$f"; exit 0'
+ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{AWAY_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && ! nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && nft -f "$$f"; exit 0'
 ExecStart=/usr/local/bin/awg-quick up %i
 ExecStop=/usr/local/bin/awg-quick down %i
 ExecReload=/bin/bash -c 'exec /usr/local/bin/awg syncconf %i <(exec /usr/local/bin/awg-quick strip %i)'
@@ -476,6 +481,14 @@ class HostTarget(Target):
         self.wg: Target | None = None
         self.wg_net: str | None = None
         self.wg_files: Target | None = None
+        # вход SOCKS5 (этап 2.4, часть 3б; Engine._sync_socks_input): тем же видом — работающий (SocksTarget), подсеть
+        # пользователей из файла на диске, пока он включён, и его файлы (SocksFiles)
+        self.socks: Target | None = None
+        self.socks_net: str | None = None
+        self.socks_files: Target | None = None
+        # режим хоста (этап 2.4, часть 3в2): адреса «кабеля» входа SOCKS5 к хосту этого прохода (socksbox.cable_layout) —
+        # адрес хоста в нём слушают DNS на сервере и посредник, через него страж ведёт пользователей
+        self.socks_lay: dict | None = None
 
     @property
     def key(self) -> str:
@@ -619,6 +632,56 @@ class WgFiles(Target):
 
     def dump(self) -> dict:
         raise SysError("WireGuard: files only, no running server")
+
+
+class SocksFiles(Target):
+    """Файлы входа SOCKS5 в его папке на хосте (socksbox.host_dir; этап 2.4, часть 3б): файл панели (подсеть, порт,
+    пользователи — тем же видом, что конфиг сервера WireGuard) и имена — при любом состоянии контейнера входа. Пользователи
+    для движка (их адреса, личные правила, лимиты) — отсюда, пока подсеть известна (t.socks_net): как WgFiles (Ц1-02)."""
+    kind = "files"
+    proto = "socks"
+
+    def __init__(self, hd: str):
+        Target.__init__(self, "socks-files", 0, "lo", f"{hd.rstrip('/')}/socks.conf", "")
+        self.hd = hd
+
+    def host_path(self, p: str) -> str:
+        return config.HOST_ROOT + p                 # как socksbox: его папка — путь на хосте
+
+    def gone(self) -> bool:
+        return False
+
+    def dump(self) -> dict:
+        return {}                                   # живых данных VPN у прокси нет (онлайн — stats программы, часть 4)
+
+    def sync(self, sc: awgserver.ServerConf) -> None:
+        """Пользователи — программе сразу (этап 2.4, часть 3б2): файл её настроек и reload (socksbox.apply_users). Контейнер
+        перезапускается — программа прочтёт файл при запуске."""
+        from . import socksbox
+        socksbox.apply_users(self.hd, sc)
+
+
+class SocksTarget(Target):
+    """Работающий вход SOCKS5 (этап 2.4, часть 3б): контейнер config.SOCKS_NAME, его сеть (страж, маршрут local
+    пользователей) — через ns. Файлы — его папка на хосте (SocksFiles), не внутри контейнера."""
+    kind = "socks"
+    proto = "socks"
+
+    def __init__(self, name: str, pid: int, hd: str, started: str):
+        Target.__init__(self, name, pid, "lo", f"{hd.rstrip('/')}/socks.conf", started)
+        self.hd = hd
+
+    def host_path(self, p: str) -> str:
+        return config.HOST_ROOT + p
+
+    def dump(self) -> dict:
+        return {}
+
+    def sync(self, sc: awgserver.ServerConf) -> None:
+        """Как «awg syncconf» у сервера VPN (этап 2.4, часть 3б2): новые, выключенные, удалённые пользователи и новый пароль —
+        файлом настроек программы и её reload, без перезапуска: обрываются соединения только того, кого это касается."""
+        from . import socksbox
+        socksbox.apply_users(self.hd, sc)
 
 
 class AwgOff(Target):
@@ -1255,6 +1318,11 @@ class RouterTarget(Target):
         self.wg: Target | None = None
         self.wg_net: str | None = None
         self.wg_files: Target | None = None
+        # вход SOCKS5 (этап 2.4, часть 3б; Engine._sync_socks_input): тем же видом — работающий (SocksTarget), подсеть
+        # пользователей из файла на диске, пока он включён, и его файлы (SocksFiles)
+        self.socks: Target | None = None
+        self.socks_net: str | None = None
+        self.socks_files: Target | None = None
 
     @property
     def server(self) -> Target:
@@ -1285,14 +1353,18 @@ def input_nets(t) -> list[tuple[str, str]]:
     wn = getattr(t, "wg_net", None)
     if wn:
         out.append((wn, t.link["wg"]))
+    sn = getattr(t, "socks_net", None)
+    if isinstance(sn, str) and sn:
+        out.append((sn, t.link["socks"]))             # вход SOCKS5 (этап 2.4, часть 3б)
     return out
 
 
 def server_of(t, proto: str = "awg"):
     """Сервер протокола: AmneziaWG — Target.server (у подделок тестов без него — сама цель: DEVELOPMENT.md, «Moving code»);
-    WireGuard — вход WireGuard маршрутизатора или служба WireGuard на хосте (этап 2.2), не работает — None."""
-    if proto == "wg":
-        w = getattr(t, "wg", None) if isinstance(t, Target) else None
+    WireGuard — вход WireGuard маршрутизатора или служба WireGuard на хосте (этап 2.2), SOCKS5 — работающий вход SOCKS5
+    (этап 2.4, часть 3б); не работает — None."""
+    if proto in ("wg", "socks"):
+        w = getattr(t, proto, None) if isinstance(t, Target) else None
         return w if isinstance(w, Target) else None
     s = t.server if isinstance(t, Target) else None
     return s if isinstance(s, Target) else t
@@ -1309,6 +1381,10 @@ def client_ifaces(t) -> list[str]:
     names = [] if host and awg_is_off(t) else [t.iface]
     if host and isinstance(getattr(t, "wg_net", None), str) and config.WG_IFACE not in names:
         names.append(config.WG_IFACE)
+    # вход SOCKS5 в режиме хоста (этап 2.4, часть 3в2): конец его «кабеля» на хосте — пока вход включён (подсеть известна с
+    # диска) — и до того, как кабель положен: правила с ним стоят раньше кабеля, как у службы WireGuard
+    if host and isinstance(getattr(t, "socks_net", None), str) and t.socks_net and config.SOCKS_IFACE not in names:
+        names.append(config.SOCKS_IFACE)
     return names or [t.iface]
 
 
@@ -1330,12 +1406,17 @@ def client_groups(t, strict: bool = False) -> list[tuple[str, str, str]]:
             out.append(("awg", "net", net))
         if getattr(t, "wg_net", None):
             out.append(("wg", "net", t.wg_net))
+        if isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
+            out.append(("socks", "net", t.socks_net))   # вход SOCKS5 (этап 2.4, часть 3б): протокол — подсеть
         return out
     if not isinstance(getattr(t, "iface", None), str):
         return []                       # цели нет (подделки тестов, демо до первого прохода)
     out = [] if awg_is_off(t) else [("awg", "iface", t.iface)]
-    if config.WG_IFACE in client_ifaces(t) and config.WG_IFACE != t.iface:
+    ifs = client_ifaces(t)
+    if config.WG_IFACE in ifs and config.WG_IFACE != t.iface:
         out.append(("wg", "iface", config.WG_IFACE))
+    if config.SOCKS_IFACE in ifs and config.SOCKS_IFACE != t.iface:
+        out.append(("socks", "iface", config.SOCKS_IFACE))     # вход SOCKS5 на хосте — его кабель (этап 2.4, часть 3в2)
     return out
 
 
@@ -2396,14 +2477,21 @@ def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, st
     t.exists = True
 
 
+# Пометка правил ufw, которые добавляют панель и установщик (этап 2.4, часть 6б; install.sh: UFW_MARK): удаление панели «убрать
+# всё» находит по ней и порты, оставшиеся после смены порта
+UFW_MARK = "awg-router"
+
+
 def open_firewall_udp(t: HostTarget, port: int) -> None:
-    """Если на хосте включён ufw — открыть UDP-порт сервера."""
+    """Если на хосте включён ufw — открыть UDP-порт сервера, с пометкой панели (ufw без пометок, старше 0.35, — без неё)."""
     try:
         p = t.native(["ufw", "status"], check=False)
     except OSError:
         return
     if p.returncode == 0 and "Status: active" in p.stdout:
-        t.native(["ufw", "allow", f"{port}/udp"], check=False)
+        r = t.native(["ufw", "allow", f"{port}/udp", "comment", UFW_MARK], check=False)
+        if getattr(r, "returncode", 0) != 0:
+            t.native(["ufw", "allow", f"{port}/udp"], check=False)
 
 
 # Порты, на которые не попадает случайный порт AmneziaWG: другие VPN, VoIP, STUN, обнаружение в

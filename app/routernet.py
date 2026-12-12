@@ -83,7 +83,7 @@ def layout(subnet: str) -> dict:
         raise ValueError(f"link subnet {subnet}: an IPv4 /28 or larger is needed")
     a = net.network_address
     return {"subnet": str(net), "prefix": net.prefixlen, "gateway": str(a + 1), "router": str(a + 2),
-            "awg": str(a + 3), "wg": str(a + 4), "ready": str(a + 14)}
+            "awg": str(a + 3), "wg": str(a + 4), "socks": str(a + 5), "ready": str(a + 14)}
 
 
 def pick_subnet(busy) -> str:
@@ -535,14 +535,13 @@ def reachable(addrs, addr_json: str | None, skip=()) -> list[str]:
 
 def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None = None,
                   direct_dns=(), link: str = LINK_TOKEN, c2c: bool = False, input_ip: str | None = None,
-                  dns_port: int = 53, nat_direct: bool = False) -> str:
+                  nat_direct: bool = False) -> str:
     """Страж входа: маленькая неизменная защита в сети контейнера AmneziaWG. Трафик клиентов (с интерфейса сервера) —
     только в связь и только на адрес готовности маршрутизатора (`rt ip nexthop`): нет маршрутизатора или его правил —
     трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
     приложение, а маршрутизатор не в его сети). dns_to — «DNS на сервере» включён: запросы клиентов к любому адресу на
-    порт 53 — в DNS на сервере своего протокола в маршрутизаторе (dns_port — порт его программы: у AmneziaWG 53, у
-    WireGuard 10053 — этап 2.3, часть 2б; у протокола без «DNS на сервере» перехвата нет). Из связи — только ответы клиентам. Своя подмена адреса отправителя на
-    «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
+    порт 53 — в DNS на сервере в маршрутизаторе (одна программа на клиентов всех протоколов, порт 53). Из связи — только
+    ответы клиентам. Своя подмена адреса отправителя на «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
     входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh).
     c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): клиент к клиенту этого сервера — прямо во входе, мимо
     маршрутизатора (как до 1.27.0); выключено — отказ сразу. Из связи к клиентам — по-прежнему только ответы.
@@ -567,7 +566,7 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     dns = ""
     if dns_to:
         dns = ("\tchain g_dns {\n\t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n"
-               f'\t\tiifname "{w}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {dns_to}:{int(dns_port)}\n\t}}\n')
+               f'\t\tiifname "{w}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {dns_to}:53\n\t}}\n')
     T = GUARD_TABLE
     return (f"# awgr-guard iface={w} input={me} ready={ready} subnet={subnet} table={GUARD_RT}"
             f"{' direct=' + ','.join(sorted(set(direct_dns))) if direct_dns else ''}{' c2c=1' if c2c else ''}\n"
@@ -618,6 +617,64 @@ def guard6_ruleset(server_iface: str) -> str:
             f'\t\tiifname "{server_iface}" reject with icmpv6 type admin-prohibited\n\t}}\n}}\n')
 
 
+# --------------------------------------------------------------------------------- страж входа SOCKS5 (этап 2.4, часть 3б)
+SOCKS_GUARD_TABLE = "awgr_sguard"
+
+
+def socks_guard_ruleset(lay: dict, subnet: str, dns_to: str | None = None, link: str = LINK_TOKEN) -> str:
+    """Страж входа SOCKS5 (С26): у этого входа клиентов «за интерфейсом» нет — пользователей прокси представляет сама
+    программа входа, привязывая свои сокеты к адресу пользователя (маршрут `local` на всю подсеть). Поэтому страж — на
+    **исходящем** трафике самого входа (хук output): с адресов пользователей — только в связь и только на адрес готовности
+    маршрутизатора (`rt ip nexthop`, маршрут — `socks_guard_routes`); в свою подсеть (пользователь к пользователю) — нет;
+    всё остальное из входа (его собственный адрес, IPv6) — нет. Из связи — только ответы пользователям. dns_to — «DNS на
+    сервере» включён: порт 53 с адресов пользователей — к общей программе DNS в маршрутизаторе (как guard_dns других
+    входов; программа входа и так спрашивает её, страж держит это и при неверном файле настроек). Таблица inet — правило
+    «готово к IPv6»: IPv6 закрыт здесь же одной строкой, а не отдельной таблицей. Программа входа без стража не
+    запускается (socksstart), а порт панель отдаёт ей только после стража (Engine._sync_socks_port)."""
+    ready, me = lay["ready"], lay["socks"]
+    T = SOCKS_GUARD_TABLE
+    # drop, а не reject: ответ отказа на исходящий пакет входа адресован его же адресу (пользователя) и прошёл бы этой
+    # же цепочкой — сам попал бы под отказ. Отброшенный здесь UDP получает EPERM сразу, TCP — ждёт срока программы
+    # (CONNECT_SECS); сама программа в такие места и не идёт (отказ 0x02 и 0x08 до сокета) — страж держит её ошибку
+    out = ["\t\tmeta nfproto ipv6 drop",
+           f"\t\tip daddr {subnet} drop",
+           f'\t\tip saddr {subnet} oifname "{link}" rt ip nexthop {ready} accept',
+           "\t\tdrop"]
+    inp = [f'\t\tiifname "{link}" ip daddr {subnet} ct state established,related accept',
+           "\t\tdrop"]
+    dns = ""
+    if dns_to:
+        dns = ("\tchain g_dns {\n\t\ttype nat hook output priority dstnat - 1; policy accept;\n"
+               f"\t\tip saddr {subnet} meta l4proto {{ tcp, udp }} th dport 53 dnat ip to {dns_to}:53\n\t}}\n")
+    return (f"# awgr-guard kind=socks input={me} ready={ready} subnet={subnet} table={GUARD_RT}\n"
+            f"table inet {T}\ndelete table inet {T}\ntable inet {T} {{\n"
+            "\tchain g_out {\n\t\ttype filter hook output priority filter - 2; policy accept;\n"
+            + "\n".join(out) + "\n\t}\n"
+            "\tchain g_in {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
+            + "\n".join(inp) + "\n\t}\n" + dns + "}\n")
+
+
+def socks_closed_ruleset() -> str:
+    """Закрытый страж входа SOCKS5: из входа и в него — ничего (связи нет, страж не встал, файла стража нет)."""
+    T = SOCKS_GUARD_TABLE
+    return (f"table inet {T}\ndelete table inet {T}\ntable inet {T} {{\n"
+            "\tchain g_out {\n\t\ttype filter hook output priority filter - 2; policy accept;\n"
+            "\t\tdrop\n\t}\n"
+            "\tchain g_in {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
+            "\t\tdrop\n\t}\n}\n")
+
+
+def socks_guard_routes(lay: dict, subnet: str, link: str) -> list[str]:
+    """Команды `ip -batch` стража входа SOCKS5: адреса пользователей — свои (маршрут `local` на всю подсеть: программа
+    привязывается к любому из них, добавление пользователя ядро не трогает — замер части 2), от них — в свою таблицу с
+    единственной дорогой на адрес готовности."""
+    return [f"rule del pref {GUARD_RT}",
+            f"route flush table {GUARD_RT}",
+            f"route replace local {subnet} dev lo table local",
+            f"route replace default via {lay['ready']} dev {link} onlink table {GUARD_RT}",
+            f"rule add pref {GUARD_RT} from {subnet} lookup {GUARD_RT}"]
+
+
 GUARD_PREFS = 9                 # приоритеты ip rule стража: GUARD_RT, DNS приложения (до 7), клиент к клиенту (GUARD_C2C)
 GUARD_C2C = GUARD_RT - 8
 
@@ -646,11 +703,15 @@ def parse_guard_header(text: str) -> dict:
 
 
 # --------------------------------------------------------------------------------- маршрутизатор
-def restore_ruleset(link: str = LINK_TOKEN) -> str:
+def restore_ruleset(link: str = LINK_TOKEN, router_ip: str | None = None, dns: str | None = None) -> str:
     """«Когда панель останавливают → Вернуть всё напрямую» (on_stop = restore): без панели всё должно идти напрямую — в
-    маршрутизаторе это подмена адреса клиентов на его выходе в интернет, без правил панели."""
+    маршрутизаторе это подмена адреса клиентов на его выходе в интернет, без правил панели. dns — с «DNS на сервере» (этап
+    2.4, часть 2д, защита «В»): страж входа ведёт порт 53 клиентов к адресу маршрутизатора router_ip, а программы DNS без
+    панели нет — запросы оттуда первому серверу из «Серверов DNS» (dnsaway.chain). Без dns — текст как до части 2д."""
+    from . import dnsaway
     T = "awgr"
     return (f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
+            + dnsaway.chain(link, router_ip, dns) +
             "\tchain c_postrouting {\n\t\ttype nat hook postrouting priority srcnat - 1; policy accept;\n"
             f'\t\tiifname "{link}" oifname != "{link}" masquerade\n\t}}\n}}\n')
 
@@ -680,7 +741,8 @@ def router_refresh(image: str | None = None) -> bool:
 
 def present() -> bool:
     """Есть ли хоть что-то от устройства 1.27.0: контейнер маршрутизатора, сеть связи, отметка вида связи, вход WireGuard
-    (этап 2.2: и он один — откат и удаление его убирают)."""
+    (этап 2.2: и он один — откат и удаление его убирают), вход SOCKS5 (этап 2.4, часть 3в: и он один — его открытый порт
+    без панели не нужен никому)."""
     from . import system
     q = urllib.parse.quote
     if os.path.exists(LINK_MARK):
@@ -688,7 +750,8 @@ def present() -> bool:
     try:
         return bool(system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json")
                     or system.docker_get(f"/networks/{q(config.LINK_NAME)}")
-                    or system.docker_get(f"/containers/{q(config.WG_NAME)}/json"))
+                    or system.docker_get(f"/containers/{q(config.WG_NAME)}/json")
+                    or system.docker_get(f"/containers/{q(config.SOCKS_NAME)}/json"))
     except (system.SysError, OSError):
         return False                        # Docker не отвечает (или его нет): маршрутизатора не найти
 
@@ -698,9 +761,10 @@ def clean_input(srv, keep=()) -> None:
     rule). Обновление с 1.26.0: у контейнера, поставленного не панелью, сеть та же (Engine._clean_input); откат и удаление
     — заодно, если панель 1.27.0 ещё не успела. Повторно — безвредно. keep — таблицы, которые только что поставили
     (откат: правила «до панели» прежнего вида уже на месте прежних)."""
-    from . import nftgen
+    from . import dnsaway, nftgen
+    # и DNS клиентов «когда панели нет» (этап 2.4, часть 2д): свой вход, оставленный удалением, ставил её сам (start.sh)
     for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.OLD_DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
-                     ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6")):
+                     ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6"), ("inet", dnsaway.TABLE)):
         if (fam, tab) not in keep:
             srv.ns(["nft", "delete", "table", fam, tab], check=False)
     p = srv.ns(["ip", "-j", "link", "show"], check=False)
@@ -838,7 +902,7 @@ def input_dir(name: str) -> str | None:
 
 
 def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, restart: bool = True,
-              wg_strict: bool = False) -> list[str]:
+              strict: bool = False, away: str | None = None, stop: bool = False) -> list[str]:
     """Снять устройство 1.27.0: всё снова в контейнере AmneziaWG, как до маршрутизатора. Откат ниже 1.27.0 (app.leave:
     hold — правила «до панели» прежнего вида, их и IPv6) и удаление панели или переход в режим хоста (hold=None: без
     панели вход ничего не блокирует).
@@ -846,18 +910,25 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     сначала правила во вход (выходы — блок, «Напрямую» — его NAT), потом стража прочь; маршрутизатор — последним. Свой вход
     (наш start.sh) — без файла стража, с файлом правил «до панели» (откат) или без него (удаление), и перезапуск: со
     стражем он сам не делает NAT, после перезапуска start.sh идёт прежним путём. Контейнер, поставленный не панелью,
-    делает NAT сам — перезапуск ему не нужен. Вход WireGuard (этап 2.2) — первым и целиком (wginput.remove): прежняя версия
-    и жизнь без панели его не знают; не убрался — откат (wg_strict) не идёт дальше, удаление и режим хоста идут (их
-    установщик снимет его сам, router_down). → что сделано, строками для установщика."""
-    from . import system, wginput
+    делает NAT сам — перезапуск ему не нужен. Входы SOCKS5 (этап 2.4, часть 3в) и WireGuard (этап 2.2) — первыми и
+    целиком (socksbox.remove, wginput.remove): прежняя версия и жизнь без панели их не знают, а у входа SOCKS5 — открытый
+    порт, на котором программа принимает логины, а вошедшим идти некуда; не убрался — откат (strict) не идёт дальше,
+    удаление и режим хоста идут (их установщик снимет его сам, router_down). away — DNS клиентов без панели (удаление с оставленным сервером, этап 2.4,
+    часть 2д: dnsaway.ruleset): свой вход получает его файлом рядом с конфигом, start.sh без стража ставит его до сервера;
+    без away файл прочь (откат: прежняя версия его не знает). stop — удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой
+    вход не перезапускается, а останавливается — его сейчас же уберёт установщик. → что сделано, строками для установщика."""
+    from . import socksbox, system, wginput
     q = urllib.parse.quote
     done = []
-    try:
-        done += wginput.remove()
-    except (system.SysError, OSError) as e:
-        if wg_strict:
-            raise
-        done.append(f"the WireGuard input {config.WG_NAME} could not be removed: {e}")
+    # открытый порт — первым: пока он слушает, программа входа принимает логины, а вошедшим без маршрутизатора идти некуда
+    for remove, what in ((socksbox.remove, f"the SOCKS5 input {config.SOCKS_NAME}"),
+                         (wginput.remove, f"the WireGuard input {config.WG_NAME}")):
+        try:
+            done += remove()
+        except (system.SysError, OSError) as e:
+            if strict:
+                raise
+            done.append(f"{what} could not be removed: {e}")
     own = bool(srv is not None and srv.guard_capable())
     d = input_dir(name) if name else None
     if srv is not None:
@@ -906,6 +977,20 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
                     os.unlink(os.path.join(d, n.format(iface=iface)))
                 except FileNotFoundError:
                     pass
+        from . import dnsaway
+        ap = dnsaway.file_path(d, iface)
+        if away and not hold:
+            fd = os.open(ap + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(away)
+            os.replace(ap + ".tmp", ap)
+            done.append(f"DNS queries of the clients of {name} to the server's own address go to the first DNS server "
+                        f"of the panel's settings without it ({os.path.basename(ap)} next to its config)")
+        else:
+            try:
+                os.unlink(ap)
+            except FileNotFoundError:
+                pass
     if name:
         try:
             system.docker_api("POST", f"/networks/{q(config.LINK_NAME)}/disconnect",
@@ -928,7 +1013,14 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     except FileNotFoundError:
         pass
     system.gate_open(always=True)
-    if restart and own:
+    if stop and own:
+        # удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой вход уходит вместе с панелью. Перезапущенный, он своим NAT
+        # пускал клиентов мимо выходов, пока установщик его не убирал (~1,5 с; стенд — 11–47 пакетов к сайту за мёртвым
+        # выходом); остановленный — никого, и раньше, чем снята защита хоста (без стража и без своего NAT пакеты уходили бы с
+        # адресом клиента)
+        system.docker_api("POST", f"/containers/{q(name)}/stop?t=3", timeout=60)
+        done.append(f"{name} is stopped: it goes with the panel")
+    elif restart and own:
         system.docker_api("POST", f"/containers/{q(name)}/restart?t=3", timeout=60)
         done.append(f"{name} is restarted: it does its own NAT again")
     # без маршрутизатора защита хоста ни к чему — но только когда свой вход снова делает NAT сам: со снятым стражем и до

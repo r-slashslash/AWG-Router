@@ -1222,10 +1222,9 @@ class DnsProxyEntriesTest(unittest.TestCase):
         self.assertTrue(sent.startswith(b"POST /q HTTP/1.1\r\nHost: dns.example:8443\r\n"))
 
 
-class CountryDnsTest(unittest.TestCase):
-    """«Применить для …» вписывает DNS страны в её правило (и при повторном нажатии). Запасной DNS для «Напрямую» эта
-    кнопка до 1.27.0 тоже заполняла и включала — он убран (этап 2.3, часть 2). Адрес имени, которое нашла панель, остаётся,
-    если новый поиск не удался."""
+class NameLookupKeptTest(unittest.TestCase):
+    """Адрес имени своего DNS правила, которое нашла панель, остаётся, если новый поиск не удался. (До 1.27.0 здесь был и
+    тест кнопки «Применить для …», вписывавшей DNS страны в её правило: кнопок нет — этап 2.4, часть 2е.)"""
 
     def test_lookup_keeps_the_old_address(self):
         from unittest import mock
@@ -1239,41 +1238,6 @@ class CountryDnsTest(unittest.TestCase):
         self.assertEqual(look.call_count, 1)                                          # адрес имени — из кэша
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(dnsaddr, "lookup", return_value={}):
             self.assertEqual(e.dns_lookup(["dns.google"], fresh=True), {"dns.google": "8.8.8.8"})  # прежний остаётся
-
-    def test_country_button_fills_it(self):
-        from app.api import routing
-        lists0 = panel.store.snapshot()["lists"]
-        panel.store.mutate(lambda st: st["routing"].update(rules=[]))
-        try:
-            routing.country_preset(Req({"cc": "ir", "apply": True}))
-            s = panel.store.snapshot()["settings"]
-            self.assertNotIn("fallback_dns", s)
-            self.assertNotIn("fallback_dns_on", s)
-            self.assertEqual(panel.store.snapshot()["routing"]["rules"][0]["dns"], ["178.22.122.100", "185.51.200.2"])
-            # повторное нажатие (владелец 2026-11-27): правила страны — снова как при первом. Правило `.ir` с DNS,
-            # вписанным руками, выключенное, с другим выходом и ограничением скорости; перед ним — ещё одно правило с тем
-            # же списком; после — чужое правило
-            dom, cc = panel.store.snapshot()["routing"]["rules"][0]["lists"][0], "ir"
-            panel.store.mutate(lambda st: st["lists"].append({"id": "de", **checks.list_fields(
-                {"kind": "country", "source": "de"})}))
-            panel.store.mutate(lambda st: st["routing"].update(rules=[
-                {"id": "r_dup", "lists": [cc], "outbound": "block", "enabled": True, "comment": ""},
-                {"id": "r_dom", "lists": [dom], "outbound": "block", "enabled": False, "comment": "Иран",
-                 "dns": ["10.10.34.34"], "rate_down": 10},
-                {"id": "r_cc", "lists": [cc], "outbound": "direct", "enabled": False, "comment": ""},
-                {"id": "r_other", "lists": ["de"], "outbound": "block", "enabled": True, "comment": ""}]))
-            routing.country_preset(Req({"cc": "ir", "apply": True}))
-            rules = panel.store.snapshot()["routing"]["rules"]
-            self.assertEqual([x["id"] for x in rules], ["r_other", "r_dom", "r_dup"])    # в конце, без повтора
-            self.assertEqual({k: rules[1][k] for k in ("outbound", "enabled", "dns", "rate_down", "comment")},
-                             {"outbound": "direct", "enabled": True, "dns": ["178.22.122.100", "185.51.200.2"], "rate_down": 10,
-                              "comment": "Иран"})
-            self.assertEqual((rules[2]["outbound"], rules[2]["enabled"]), ("direct", True))
-        finally:
-            # и список доменов страны, который сделала кнопка: в состоянии его текст — отдельным файлом, и тесты копий
-            # после этого файла видели «список доменов без текста» (проверка 1.25.0, П69)
-            panel.store.mutate(lambda st: st["routing"].update(rules=[]))
-            panel.store.mutate(lambda st: st.update(lists=lists0))
 
 
 class NamedEncryptedDnsProcessTest(unittest.TestCase):

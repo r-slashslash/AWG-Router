@@ -578,7 +578,7 @@ class LastViewTest(unittest.TestCase):
         with open(path, "w") as f:
             json.dump({"pid": 4242, "at": time.time(), "last": raw}, f)
         with mock.patch.object(edns, "DNS_STATS", path), mock.patch.object(config, "DRY_RUN", False):
-            return e.dns_view("awg")
+            return e.dns_view()
 
     def test_engine_lines(self):
         old, now = time.time() - 600, time.time()

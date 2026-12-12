@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 
-from .. import awgconf, config, nftgen, protos, srcaddr, system
+from .. import awgconf, config, nftgen, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from ..users import client_dns
@@ -67,10 +67,8 @@ class DiagMixin:
         if config.DRY_RUN or not t or not t.exists:
             raise system.SysError(Msg("tr.no_dns_path"))
         eff = self.resolve(self.default_out(st, pk), st)
-        # серверы DNS — протокола клиента (у каждого свои, Р2): их спрашивает его DNS на сервере (этап 2.3, часть 2б)
-        proto = next((c.get("proto") or "awg" for c in getattr(self, "clients", None) or ()
-                      if pk and c.get("public_key") == pk), "awg")
-        paths = self.dns_paths(st, pk, eff, self._dns_route_fn(st), client_dns(protos.section(st, proto)))
+        # серверы DNS — общие (один DNS на все протоколы, этап 2.4, часть 2б): их спрашивает DNS на сервере
+        paths = self.dns_paths(st, pk, eff, self._dns_route_fn(st), client_dns(st["settings"]))
         for path, e in paths:
             via = "direct"
             if isinstance(e, nftgen.Addr):

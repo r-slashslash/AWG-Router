@@ -492,7 +492,7 @@ class LeaveHostMovedTest(unittest.TestCase):
         with mock.patch.object(system, "HostTarget", T), mock.patch.object(system, "AWG_OFF", off), \
                 mock.patch("app.engine.Engine", return_value=eng), mock.patch("app.store.Store"), \
                 mock.patch.object(routernet, "clean_input", side_effect=lambda t: calls.append("CLEAN")), \
-                redirect_stdout(io.StringIO()):
+                mock.patch("app.socksbox.remove", return_value=[]), redirect_stdout(io.StringIO()):
             self.assertEqual(leave.main(["--host"]), 0)
         self.assertEqual(calls, ["TEARDOWN", "CLEAN"])
         self.assertTrue(os.path.exists(off))

@@ -38,14 +38,19 @@ WG_SETTINGS = "wg_settings"
 DNS_GONE = "dns_gone"
 DNS_GONE_SETTINGS = ("dom_filter", "fallback_dns", "fallback_dns_on")
 DNS_GONE_FILES = ("dns-set.json", "dns-set-wg.json", "dom-wide.json")
-UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH, WG_SETTINGS, DNS_GONE)
+# один DNS на все протоколы (владелец 2026-12-10 12:29; этап 2.4, часть 2б): серверы DNS, «DNS на сервере» и шифрование —
+# только в settings (protos.DNS_FIELDS). В блоках остальных протоколов они были только в ветке 1.27.0 (этап 2.3, часть 2б) —
+# уходят один раз; у выпусков их там не было, и отметка ничего не меняет
+DNS_SHARED = "dns_shared"
+UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH, WG_SETTINGS, DNS_GONE, DNS_SHARED)
 
 DEFAULT_STATE = {
     "version": 1,
     "routing": {
         "default": "direct",
-        # новая установка — без правил и списков (решение владельца 2026-11-19): страны — кнопками «Применить для …»
-        # в «Обзоре» (countries.py). До 1.22.0 здесь были Россия, Китай и Иран напрямую — у обновившихся они остаются
+        # новая установка — без правил и списков (решение владельца 2026-11-19); правила страны — в окне правила, как
+        # любые (кнопок «Применить для …» с 1.27.0 нет). До 1.22.0 здесь были Россия, Китай и Иран напрямую — у
+        # обновившихся они остаются
         "rules": [],
     },
     "upstreams": [],
@@ -137,6 +142,8 @@ class Store:
                     os.remove(os.path.join(os.path.dirname(self.path), name))
                 except OSError:
                     pass
+        if Store.dns_shared_once(self.state):
+            changed = True
         if any(isinstance(l, dict) and l.get("kind") in TEXT_KINDS and l.get("source")
                for l in self.state.get("lists") or []):
             changed = True              # state.json до 1.21.0: тексты списков — в свои файлы (_write)
@@ -165,7 +172,7 @@ class Store:
         if not new or not re.fullmatch(r"[A-Za-z0-9.\-:]{1,253}", new):
             return False
         changed = Store.split_hosts(self.state)    # 1.24.0: адрес клиентов был PUBLIC_HOST — прежний
-        for p in protos.PROTOS:                    # у каждого протокола свой входящий адрес (С10)
+        for p in protos.CONFIGS:                   # у каждого протокола свой входящий адрес (С10); у SOCKS5 — пустой
             if protos.section(self.state, p).get("client_host") not in (old, None, ""):
                 continue
             s = protos.edit(self.state, p)
@@ -187,7 +194,7 @@ class Store:
         панели. True — поменялось."""
         s = state.setdefault("settings", {})
         changed = False
-        for p in protos.PROTOS:
+        for p in protos.CONFIGS:                # у SOCKS5 пустой — адрес AmneziaWG (users.client_host)
             sec = protos.section(state, p)
             if sec.get("client_host"):
                 continue
@@ -289,6 +296,24 @@ class Store:
                 for k in DNS_GONE_SETTINGS:
                     sec.pop(k, None)
         Store._mark(state, DNS_GONE)
+        return True
+
+    @staticmethod
+    def dns_shared_once(state: dict, source: dict | None = None) -> bool:
+        """Один раз для состояния (или копии): серверы DNS, «DNS на сервере» и шифрование (protos.DNS_FIELDS) — прочь из
+        блоков остальных протоколов: DNS один на все (владелец 2026-12-10 12:29), его настройки — только в settings. Там
+        они были только в ветке 1.27.0 (этап 2.3, часть 2б). source — откуда взято состояние (копия). True — что-то
+        поменялось."""
+        done = (source if source is not None else state).get("upgraded")
+        if isinstance(done, list) and DNS_SHARED in done:
+            return Store._mark(state, DNS_SHARED)
+        s = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+        for p in protos.PROTOS:
+            sec = s.get(p) if p != "awg" else None
+            if isinstance(sec, dict):
+                for k in protos.DNS_FIELDS:
+                    sec.pop(k, None)
+        Store._mark(state, DNS_SHARED)
         return True
 
     @staticmethod

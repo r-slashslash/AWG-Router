@@ -194,12 +194,6 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:u13620b"
-    },
-    "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ]
     }
    },
    "shares": {
@@ -217,7 +211,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -444,12 +439,7 @@
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:u13620b"
     },
-    "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ]
-    }
+    "wg": {}
    },
    "shares": {
     "AjfQdlFZdLn-_dBesvewO4eH": {
@@ -466,7 +456,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -1011,10 +1002,6 @@
     "via": "up:u13620b"
    },
    "wg": {
-    "client_dns": [
-     "1.1.1.1",
-     "9.9.9.9"
-    ],
     "client_host": "198.51.100.21"
    }
   },
@@ -1033,7 +1020,8 @@
    "client_bot",
    "bot_switch",
    "wg_settings",
-   "dns_gone"
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

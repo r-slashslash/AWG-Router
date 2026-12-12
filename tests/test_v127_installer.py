@@ -290,6 +290,7 @@ class LeaveTest(unittest.TestCase):
         with mock.patch.object(routernet, "present", return_value=present), \
                 mock.patch.object(routernet, "dismantle", return_value=["done"]) as dis, \
                 mock.patch.object(wginput, "remove", return_value=[]), \
+                mock.patch("app.socksbox.remove", return_value=[]), \
                 mock.patch.object(system, "find_amnezia_container", return_value="amnezia-awg2"), \
                 mock.patch.object(routernet, "input_dir", return_value=None), \
                 mock.patch.object(system, "_container_target",
@@ -466,7 +467,8 @@ class UninstallRouterTest(unittest.TestCase):
                 mock.patch.object(system, "discover", side_effect=AssertionError("discover")), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(uninstall.main(), 0)
-        dis.assert_called_once_with("amnezia-awg2", srv)
+        # away — DNS клиентов оставленного сервера (этап 2.4, часть 2д): чужой контейнер (нет папки на хосте) — без него
+        dis.assert_called_once_with("amnezia-awg2", srv, away=None, restart=True, stop=False)
         eng.remove_own_addrs.assert_called_once_with()           # сети адресов — до того, как маршрутизатор уйдёт
         eng.teardown.assert_not_called()
         self.assertIn("The router container awg-router-net is removed", out.getvalue())
@@ -489,7 +491,8 @@ FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$DOCKER_LOG"
 case "$1" in
   container) [ "$2" = inspect ] && [ "$3" = awg-router-net ] && { [ "${ROUTER_THERE:-1}" = 1 ]; exit $?; }
-             [ "$2" = inspect ] && [ "$3" = awg-router-wg ] && { [ "${WG_THERE:-0}" = 1 ]; exit $?; }; exit 0 ;;
+             [ "$2" = inspect ] && [ "$3" = awg-router-wg ] && { [ "${WG_THERE:-0}" = 1 ]; exit $?; }
+             [ "$2" = inspect ] && [ "$3" = awg-router-socks ] && { [ "${SOCKS_THERE:-0}" = 1 ]; exit $?; }; exit 0 ;;
   inspect) [ "$2" = awg-router-net ] && exit 0      # образ с тем же именем есть всегда: «docker inspect» его найдёт
            case "$*" in *Mounts*) echo "${MOUNT:-}" ;; esac; exit 0 ;;
   network) [ "$2" = inspect ] && { [ "${NET_THERE:-0}" = 1 ] && exit 0; exit 1; }; exit 0 ;;
@@ -720,7 +723,7 @@ class InstallerShellTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- удаление и режим хоста
     def test_router_down(self):
-        body = f'DIR="{self.tmp}"\ntouch "$DIR/data/link.json"\n' + sh_fn(self.sh, "wg_host_down") + sh_fn(self.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.tmp}"\ntouch "$DIR/data/link.json"\n' + sh_fn(self.sh, "socks_down") + sh_fn(self.sh, "wg_host_down") + sh_fn(self.sh, "router_down") + "router_down\n"
         r, log = self.run_sh(body, NET_THERE="1")
         for x in ("docker rm -f awg-router-net", "docker volume rm awgr-router", "docker network rm awgr-link"):
             self.assertIn(x, log)

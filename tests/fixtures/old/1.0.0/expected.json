@@ -187,10 +187,6 @@
    "on_stop": "restore",
    "public_host": "vpn.example.com",
    "wg": {
-    "client_dns": [
-     "1.1.1.1",
-     "9.9.9.9"
-    ],
     "client_host": "vpn.example.com",
     "extra_hosts": [
      "vpn.example.com"
@@ -203,7 +199,8 @@
    "client_bot",
    "bot_switch",
    "wg_settings",
-   "dns_gone"
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

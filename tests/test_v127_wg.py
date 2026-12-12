@@ -430,12 +430,16 @@ class WgGuardTest(unittest.TestCase):
         hdr = routernet.parse_guard_header(f)
         self.assertEqual((hdr["iface"], hdr["input"], hdr["subnet"]), (config.WG_IFACE, LAY["wg"], WG_NET))
         self.assertIn(f'iifname "{config.WG_IFACE}" oifname "{routernet.LINK_TOKEN}" rt ip nexthop {LAY["ready"]} accept', f)
-        # DNS на сервере — у WireGuard свой (Р2, этап 2.3, часть 2б): «DNS на сервере» AmneziaWG его стража не касается
-        self.assertNotIn("dnat to", f)
+        # DNS на сервере — один на все протоколы (этап 2.4, часть 2б): страж WireGuard ведёт порт 53 к программе в
+        # маршрутизаторе на 53, выключен — перехвата нет
+        self.assertIn(f"dnat to {LAY['router']}:53", f)
         self.e._guard_key_wg = None
-        self.e._sync_guard(self.t, st(panel_dns=True, wg={"panel_dns": True}))
+        self.e._sync_guard(self.t, st(panel_dns=False))
+        self.assertNotIn("dnat to", self.wg.files[GUARD_WG])
+        self.e._guard_key_wg = None
+        self.e._sync_guard(self.t, st(panel_dns=True, wg={"panel_dns": False}))      # поля блока WireGuard не действуют
         f = self.wg.files[GUARD_WG]
-        self.assertIn(f"dnat to {LAY['router']}:10053", f)          # к программе WireGuard в маршрутизаторе, свой порт
+        self.assertIn(f"dnat to {LAY['router']}:53", f)
         self.assertIn(f'iifname "{config.WG_IFACE}" oifname "eth2" rt ip nexthop', self.live())
         batch = [c for c in self.wg.calls if c[:3] == ["ip", "-force", "-batch"]][-1][-1]
         self.assertIn(f"rule add pref {routernet.GUARD_RT} from {WG_NET} iif {config.WG_IFACE} lookup {routernet.GUARD_RT}",

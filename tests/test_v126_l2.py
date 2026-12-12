@@ -1125,9 +1125,9 @@ class SocksUdpTest(unittest.TestCase):
 
     def test_card_line(self):
         js = read("app", "static", "js", "exits.js")
-        # «DNS на сервере» выключен хоть у одного протокола (у каждого свой, Р2; этап 2.3, часть 2б) — подсказка о нём
-        self.assertIn('h.udp === false) st += `<div class="small warn-text">${esc(t(pdnsOff().length ? "ex.no_udp_dns" '
-                      ': "ex.no_udp"))}</div>`', js)
+        # «DNS на сервере» выключен (один на все протоколы, этап 2.4, часть 2б) — подсказка о нём
+        self.assertIn('h.udp === false) st += `<div class="small warn-text">${esc(t(S.settings.panel_dns ? "ex.no_udp" '
+                      ': "ex.no_udp_dns"))}</div>`', js)
 
 
 
@@ -1449,9 +1449,11 @@ class ServerFormDiffTest(unittest.TestCase):
     возвращало то, что поменяли на другом устройстве (DNS на сервере, адреса, порт с перезапуском).
     Теперь — только изменённое здесь, связанные поля вместе. Кусок обработчика выполняется в node на поддельной форме.
     1.27.0, этап 2.3, часть 4: у каждого протокола свои поля — у AmneziaWG вверху тела, как были, у WireGuard в своём блоке
-    ({"wg": {…}}), выключатель — awg_on / on."""
+    ({"wg": {…}}), выключатель — awg_on / on. Этап 2.4, часть 2б: DNS — общий (блок над выбором протокола, Р30) — вверху
+    тела при любом протоколе."""
 
-    START, END = "    const typed = (sel) =>", "    const body = awg ? { confirm: !!srvAddrAsk, ...f } : { confirm: !!srvAddrAsk, [P]: f };"
+    START = "    const dns = {};"
+    END = "      : { confirm: !!srvAddrAsk, ...dns, ...(Object.keys(f).length || !Object.keys(dns).length ? { [P]: f } : {}) };"
 
     def _body(self, edits: dict, checks: dict | None = None, port: int = 51820, addr: str = "10.8.0.1/24",
               changed: dict | None = None, proto: str = "awg") -> dict:
@@ -1469,7 +1471,7 @@ class ServerFormDiffTest(unittest.TestCase):
           const ORIG = {json.dumps(orig)}, VAL = Object.assign({{}}, ORIG, {json.dumps(edits)}), BOX = {json.dumps(boxes)};
           const $ = (sel) => sel in BOX ? {{ checked: BOX[sel] }}
             : sel in VAL ? {{ value: VAL[sel], dataset: {{ orig: ORIG[sel] }} }} : null;
-          const P = {json.dumps(proto)}, awg = P === "awg", V = {json.dumps(view)}, srvOn = () => true;
+          const P = {json.dumps(proto)}, awg = P === "awg", V = {json.dumps(view)}, SRV = V, srvOn = () => true;
           const srvAddrAsk = false, port = {port}, addr = {json.dumps(addr)};
           const changed = {json.dumps(changed or {})};
           {js[i:j]}
@@ -1498,8 +1500,12 @@ class ServerFormDiffTest(unittest.TestCase):
         self.assertEqual(self._body({"#s-mtu": "1280", "#s-ka": "30"}, proto="wg"),
                          {"confirm": False, "wg": {"client_mtu": 1280, "client_keepalive": "30"}})
         self.assertEqual(self._body({}, port=6185, proto="wg"), {"confirm": False, "wg": {"port": 6185}})
+        # DNS — общий (этап 2.4, часть 2б): вверху тела и при выбранном WireGuard — в его блоке он записался бы мимо
         b = self._body({}, checks={"#s-pdns": False}, proto="wg")
-        self.assertEqual(b, {"confirm": False, "wg": {"client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""}})
+        self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""})
+        b = self._body({"#s-mtu": "1280"}, checks={"#s-pdns": False}, proto="wg")
+        self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": "",
+                             "wg": {"client_mtu": 1280}})
 
     def test_related_fields_go_together(self):
         b = self._body({}, checks={"#s-pdns": False})

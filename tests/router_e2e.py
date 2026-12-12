@@ -39,7 +39,6 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-rt-data-"))
 sys.path.insert(0, ROOT)
 from app import config, nftgen, routernet, shaping, system  # noqa: E402
 from app.engine import Engine  # noqa: E402
-from app.engine import dns as dns_mod  # noqa: E402
 from app.engine.common import RUN_DIR  # noqa: E402
 
 NS = ["cli", "inp", "rtr", "inet", "up1", "lnk", "wcl", "wgi"]
@@ -783,61 +782,46 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
     speed_by_proto(kind, e, t)
     router_rules(t, gp)
 
-    # 3. DNS на сервере — у каждого протокола свой (этап 2.3, часть 2б; Р2, С11): программа WireGuard в маршрутизаторе на
-    # своём порту (10053), страж входа WireGuard ведёт его порт 53 к ней; «DNS на сервере» AmneziaWG клиентов WireGuard не
-    # касается — ни перехвата, ни закрытого 853
+    # 3. DNS на сервере — один на все протоколы (этап 2.4, часть 2б; владелец 2026-12-10 12:29): одна программа в
+    # маршрутизаторе на 53 (DNS-PANEL — с шага 4), страж каждого входа ведёт порт 53 своих клиентов к ней, маршрутизатор
+    # перехватывает 53 одной строкой (вторая линия), 853 закрыт клиентам обоих протоколов; поле блока WireGuard не действует
     R = LAY["router"]
-    wport = dns_mod.dns_port("wg", True)
-    hold.append(bg("rtr", sys.executable, "-c", SERVER, "DNS-PANEL-WG", "", f"{R}:{wport}"))     # DNS-PANEL — с шага 4
-    time.sleep(0.5)
+    on = {"settings": {"panel_dns": True}}
     e._guard_key = e._guard_key_wg = None
-    e._sync_guard(t, {"settings": {"panel_dns": True}})                    # только у AmneziaWG
-    gt = sh("wgi", "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
-    check("«DNS на сервере» только у AmneziaWG: страж WireGuard DNS не перехватывает", "dnat to" not in gt, gt)
-    router_rules(t, gp, dns_to=e.dns_targets(t, {"settings": {"panel_dns": True}}))
+    e._sync_guard(t, on)
+    for ns in ("inp", "wgi"):
+        gt = sh(ns, "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
+        check(f"«DNS на сервере»: страж входа {ns} ведёт 53 к программе в маршрутизаторе ({R}:53)", f"dnat to {R}:53" in gt,
+              gt)
+    router_rules(t, gp, dns_to=e.dns_targets(t, on))
     rt = sh("rtr", "nft", "list", "chain", "ip", config.NFT_TABLE, "c_dns").stdout
-    check("маршрутизатор перехватывает 53 только подсети AmneziaWG", f"saddr {SUBNET}" in rt and WG_SUBNET not in rt, rt)
+    check("маршрутизатор перехватывает 53 одной строкой — клиентов всех входов", f"ip daddr != {R}" in rt and "saddr" not in rt,
+          rt)
     for k in ("udp", "tcp"):
-        expect(f"только AmneziaWG: клиент AmneziaWG, 8.8.8.8 ({k}) — DNS на сервере", "8.8.8.8",
-               "DNS-PANEL from 10.8.1.2", port=53, kind=k)
-        wexpect(f"только AmneziaWG: клиент WireGuard, 8.8.8.8 ({k}) — не перехвачен, через выход", "8.8.8.8",
-                "UP1 from", port=53, kind=k)
-    wexpect("только AmneziaWG: у клиента WireGuard DoT (TCP 853) не закрыт", "foreign", "UP1 from", port=853)
-    expect("только AmneziaWG: у клиента AmneziaWG DoT (TCP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853)
-    no_leak("WireGuard: DNS на сервере только у AmneziaWG")
-
-    both = {"settings": {"panel_dns": True, "wg": {"panel_dns": True}}}
-    e._sync_guard(t, both)
-    gt = sh("wgi", "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
-    check(f"«DNS на сервере» у обоих: страж WireGuard ведёт 53 к его программе (порт {wport})",
-          f"dnat to {R}:{wport}" in gt, gt)
-    router_rules(t, gp, dns_to=e.dns_targets(t, both))
-    for k in ("udp", "tcp"):
-        wexpect(f"у обоих: клиент WireGuard, 8.8.8.8 ({k}) — программа WireGuard, видит клиента", "8.8.8.8",
-                "DNS-PANEL-WG from 10.8.2.2", port=53, kind=k)
-        expect(f"у обоих: клиент AmneziaWG, 8.8.8.8 ({k}) — программа AmneziaWG", "8.8.8.8",
-               "DNS-PANEL from 10.8.1.2", port=53, kind=k)
-    wexpect("у обоих: WireGuard, адрес сервера в VPN (10.8.2.1, как в конфиге) — его программа", "10.8.2.1",
-            "DNS-PANEL-WG from 10.8.2.2", port=53, kind="udp")
-    wexpect("у обоих: WireGuard, DoT (TCP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853)
-    wexpect("у обоих: WireGuard, DoQ (UDP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853, kind="udp")
-    # вторая линия — правила маршрутизатора: страж WireGuard ещё прежний (без перехвата), а запрос всё равно к его
-    # программе; и к самому адресу маршрутизатора на 53 (там программа AmneziaWG) — тоже к программе WireGuard
-    e._sync_guard(t, {"settings": {"panel_dns": True}})
-    for dst in ("8.8.8.8", R):
-        wexpect(f"страж WireGuard без перехвата: {dst}:53 — маршрутизатор ведёт к программе WireGuard", dst,
-                "DNS-PANEL-WG from 10.8.2.2", port=53, kind="udp")
-    no_leak("WireGuard: DNS на сервере у обоих")
-
-    only_wg = {"settings": {"wg": {"panel_dns": True}}}
-    e._sync_guard(t, only_wg)
-    router_rules(t, gp, dns_to=e.dns_targets(t, only_wg))
-    gt = sh("inp", "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
-    check("«DNS на сервере» только у WireGuard: страж AmneziaWG DNS не перехватывает", "dnat to" not in gt, gt)
-    wexpect("только WireGuard: клиент WireGuard — его программа", "8.8.8.8", "DNS-PANEL-WG from 10.8.2.2", port=53,
-            kind="udp")
-    expect("только WireGuard: клиент AmneziaWG — не перехвачен, через выход", "8.8.8.8", "UP1 from", port=53, kind="udp")
+        expect(f"клиент AmneziaWG, 8.8.8.8 ({k}) — DNS на сервере", "8.8.8.8", "DNS-PANEL from 10.8.1.2", port=53, kind=k)
+        wexpect(f"клиент WireGuard, 8.8.8.8 ({k}) — та же программа, видит клиента", "8.8.8.8", "DNS-PANEL from 10.8.2.2",
+                port=53, kind=k)
+    wexpect("WireGuard, адрес сервера в VPN (10.8.2.1, как в конфиге) — она же", "10.8.2.1", "DNS-PANEL from 10.8.2.2",
+            port=53, kind="udp")
+    expect("AmneziaWG: DoT (TCP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853)
+    wexpect("WireGuard: DoT (TCP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853)
+    wexpect("WireGuard: DoQ (UDP 853) — отказ", "foreign", "FAIL ConnectionRefused", port=853, kind="udp")
+    # вторая линия — правила маршрутизатора: страж WireGuard без перехвата, а запрос всё равно к программе
     e._sync_guard(t, {"settings": {"panel_dns": False}})
+    wexpect("страж WireGuard без перехвата: 8.8.8.8:53 — маршрутизатор ведёт к программе", "8.8.8.8",
+            "DNS-PANEL from 10.8.2.2", port=53, kind="udp")
+    no_leak("DNS на сервере у клиентов обоих протоколов")
+
+    off = {"settings": {"panel_dns": False, "wg": {"panel_dns": True}}}
+    e._sync_guard(t, off)
+    router_rules(t, gp, dns_to=e.dns_targets(t, off))
+    for ns in ("inp", "wgi"):
+        gt = sh(ns, "nft", "list", "table", "ip", routernet.GUARD_TABLE).stdout
+        check(f"«DNS на сервере» выключен (поле блока WireGuard не действует): страж {ns} DNS не перехватывает",
+              "dnat to" not in gt, gt)
+    wexpect("выключен: клиент WireGuard — не перехвачен, через выход", "8.8.8.8", "UP1 from", port=53, kind="udp")
+    expect("выключен: клиент AmneziaWG — не перехвачен, через выход", "8.8.8.8", "UP1 from", port=53, kind="udp")
+    wexpect("выключен: у клиента WireGuard DoT (TCP 853) не закрыт", "foreign", "UP1 from", port=853)
     router_rules(t, gp)
     no_leak("WireGuard: DNS на сервере")
 

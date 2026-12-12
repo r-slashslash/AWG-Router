@@ -29,7 +29,8 @@ class FieldWarnStyleTest(unittest.TestCase):
         self.assertIn("font-weight: 600", rule.group(1))             # подсказка у поля — 500 («.field > span»)
         js = "".join(read("app", "static", "js", f) for f in ("server.js", "addrs.js", "clients.js"))
         self.assertNotIn("hint warn-text", js)
-        self.assertIn('`<span class="field-warn" id="${id}" hidden>${esc(t("srv.need_configs"))}</span>`',
+        self.assertIn('function needConfigs(id, key = "srv.need_configs") {\n'
+                      '  return `<span class="field-warn" id="${id}" hidden>${esc(t(key))}</span>`;',
                       read("app", "static", "js", "server.js"))
         # и такие же строки у полей: «Система» → «С какого адреса выходит сам сервер» — адрес не работает
         for wid in ("c-host-warn", "c-cps-warn", "ra-note", "sy-own-fell"):
@@ -40,7 +41,7 @@ class FieldWarnStyleTest(unittest.TestCase):
         for f, ids in (("server.js", SERVER), ("addrs.js", ADDRS)):
             js = read("app", "static", "js", f)
             for wid in ids:
-                at = js.index(f'needConfigs("{wid}")')
+                at = js.index(f'needConfigs("{wid}"')            # и с ключом своей строки (SOCKS5: srv.need_links, часть 4б)
                 start = max(js.rfind('class="field"', 0, at), js.rfind('class="check"', 0, at))
                 self.assertNotIn('class="hint"', js[start:at], wid)
         cl = read("app", "static", "js", "clients.js")

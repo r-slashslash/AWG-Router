@@ -4,15 +4,18 @@ its rules and tunnels, its link network and the guard of the AmneziaWG container
 restarted, so it does its own NAT again.
 
 Run while the panel is stopped:  docker compose run --rm awg-router python3 -m app.uninstall
-The AmneziaWG server itself and its clients are left untouched. The panel's Let's Encrypt validation
-file in nginx or Apache (webfront.py) is removed too.
+The AmneziaWG server itself and its clients are left untouched — unless the installer removes it too (AWGR_DROP=1): then a
+server on the host is stopped before the panel's rules go (Н21), our own container is stopped instead of restarted (Н22), and
+one switched off in the panel is not started. The
+panel's Let's Encrypt validation file in nginx or Apache (webfront.py) is removed too.
 """
 from __future__ import annotations
 
+import os
 import signal
 import sys
 
-from . import awgserver, config, routernet, system, uitext, webfront
+from . import awgserver, config, dnsaway, routernet, system, uitext, users, webfront
 from .engine import Engine
 from .i18n import msg_of
 from .store import Store
@@ -42,25 +45,51 @@ def main() -> int:
                 srv = system._container_target(name)
             except system.SysError as e:
                 print(f"AmneziaWG container {name}: {uitext.text('en', msg_of(e))}")   # текст, не ключ (Х1-05)
-        for line in routernet.dismantle(name, srv):
-            print(line.capitalize())
+        # DNS клиентов оставленного сервера (этап 2.4, часть 2д, защита «В»): свой вход — файлом, его ставит start.sh без стража;
+        # поставленный не панелью — строка, что вписать в конфиги
+        own, text, addr, dns = False, None, None, None
+        try:
+            d = routernet.input_dir(name) if name else None
+            own = bool(d)
+            conf = srv.read_file(srv.conf_path) if srv is not None else _read(os.path.join(d, "awg0.conf")) if d else None
+            text, addr, dns = away_of(eng.store.snapshot(), conf, srv.iface if srv is not None else "awg0")
+        except Exception as e:  # noqa: BLE001 — удаление идёт дальше: у клиентов просто нет имён без панели (как до части 2д)
+            print(f"DNS of the clients without the panel: {uitext.text('en', msg_of(e))}")
+        # «убрать и сервер» (Н22): свой вход — не перезапуск своим NAT (до docker rm установщика клиенты шли бы мимо выходов), а
+        # остановка
+        for line in routernet.dismantle(name, srv, away=text if own else None, restart=not dropping(), stop=dropping()):
+            print(sentence(line))
+        if name and not own and dns and not dropping():
+            print(f"DNS on the server goes with the panel: the clients of {name} whose configs name "
+                  f"{addr or 'the server'} as DNS get no names now. Give them configs with DNS = {dns} (the first of the "
+                  "DNS servers in the panel's settings) or another DNS server")
         # контейнер приложения, который стоит только из-за выключенного панелью автозапуска (перезагрузка без панели), — как
         # запустил бы его Docker: панели больше не будет (этап 2.2, часть 2б)
         for line in system.start_app_left():
             print(line)
-        # выключенный в панели AmneziaWG (этап 2.3, часть 1б) — снова включён: включать его в панели будет негде
-        for line in system.awg_on_left():
+        # выключенный в панели AmneziaWG (этап 2.3, часть 1б) — снова включён: включать его в панели будет негде; уходит и сам
+        # сервер — не запускать (awg_left)
+        for line in awg_left():
             print(line)
-        if srv is not None:
+        if srv is not None and not dropping():
             disabled_note(srv)
         return 0
     # режим хоста (этап 2.2, часть 3): служба WireGuard на хосте работает только с панелью — прочь первой, раньше правил
     # панели (без них её клиенты шли бы NAT из её PostUp мимо выходов); ключи и клиенты остаются в папке сервера (или уходят
     # с папкой панели — вопрос установщика)
-    from . import wginput
+    from . import socksbox, wginput
+    # вход SOCKS5 (этап 2.4, часть 3в) — тоже первым: его открытый порт без панели не ведёт никуда, а программа принимает
+    # логины. Пользователи остаются в его папке (или уходят с папкой панели — вопрос установщика); не убрался — его уберёт
+    # установщик (router_down)
+    try:
+        # и его кабель к хосту, пересылка и NAT его подсети (режим хоста, часть 3в2) — и когда контейнера уже нет
+        for line in socksbox.remove(host=True):
+            print(sentence(line))
+    except Exception as e:  # noqa: BLE001 — удаление идёт дальше
+        print(f"Could not remove the SOCKS5 input: {uitext.text('en', msg_of(e))}")
     try:
         for line in wginput.remove_host():
-            print(line.capitalize())
+            print(sentence(line))
     except Exception as e:  # noqa: BLE001
         # удаление идёт дальше — правила панели снимаются в любом случае (проверка Ц, Ц3-03); службу добирает установщик
         # (router_down → wg_host_down): не остановил и он (systemd отказал) — её интерфейс прочь, при загрузке она не
@@ -74,12 +103,111 @@ def main() -> int:
     if not eng.target.exists:
         print("AWG server not found, nothing to clean")
         return 0
+    if dropping() and isinstance(eng.target, system.HostTarget):
+        stop_host_server(eng.target)        # Н21: сервер — раньше правил панели
     eng.teardown()
     print(f"Routing rules removed from {eng.target.name}")
-    for line in system.awg_on_left():       # выключенный в панели AmneziaWG — снова включён (этап 2.3, часть 1б)
+    # DNS клиентов оставленного сервера (этап 2.4, часть 2д, защита «В»): файл рядом с конфигом — его ставит служба при
+    # каждом запуске (system.UNIT_TEXT: таблицы панели больше нет), и сейчас
+    t = eng.target
+    try:
+        text, addr, dns = away_of(eng.store.snapshot(), t.read_file(t.conf_path), t.iface)
+    except Exception as e:  # noqa: BLE001 — удаление идёт дальше (как до части 2д: без панели у клиентов нет имён)
+        text, addr, dns = None, None, None
+        print(f"DNS of the clients without the panel: {uitext.text('en', msg_of(e))}")
+    if text:
+        try:
+            t.write_file(dnsaway.file_path(os.path.dirname(t.conf_path), t.iface), text, 0o600)
+            t.ns(["nft", "-f", "-"], input=text, timeout=30)
+            print(f"DNS queries of the clients to the server's own address ({addr}) go to {dns} (the first of the DNS "
+                  "servers in the panel's settings) without the panel")
+        except Exception as e:  # noqa: BLE001
+            print(f"Could not set up DNS of the clients without the panel: {e}. Their configs name {addr} as DNS — give "
+                  f"them configs with DNS = {dns}")
+    for line in awg_left():                 # выключенный в панели AmneziaWG — снова включён (этап 2.3, часть 1б)
         print(line)
-    disabled_note(eng.target)
+    if not dropping():
+        disabled_note(eng.target)
     return 0
+
+
+# Отметка «удаление остановило сервер на хосте, чтобы убрать его» — в его папке (install.sh: HOST_STOP_MARK). Удаление, оборванное
+# после остановки, а повторённое с ответом «оставить», по ней запускает сервер снова (иначе «Done. The AmneziaWG server keeps
+# running» — при остановленном и выключенном сервере); «убрать» уносит её вместе с папкой
+STOP_MARK = "awgr-uninstall-stop"
+
+
+def stop_host_server(t) -> None:
+    """Н21 (этап 2.4, часть 6б; тестовый VPS части 6): удаление «убрать и сервер» в режиме хоста. Правила панели снимались
+    раньше, чем установщик останавливал сервер на хосте, — около 1,4 с его клиенты шли в интернет напрямую (NAT из его PostUp),
+    мимо выходов: 5 ответов сайта за мёртвым выходом, дважды из двух. Теперь сервер — первым, как служба WireGuard
+    (`wginput.remove_host`) и переход в режим контейнера (`leave.leave_host`): `systemctl disable --now` (сначала автозапуск,
+    PostDown убирает его NAT); systemd отказал — интерфейс прочь (через его NAT никто не пройдёт) и ссылка автозапуска прочь, строка.
+    Цель нашлась до остановки (по конфигу на диске), поэтому правила панели снимаются и после неё."""
+    unit = getattr(t, "unit", None) or f"awg-quick@{t.iface}"
+    try:
+        t.write_file(os.path.join(os.path.dirname(t.conf_path), STOP_MARK), "", 0o600)
+    except Exception as e:  # noqa: BLE001 — сервер останавливается и без отметки
+        print(f"Could not mark the AmneziaWG server on the host as stopped by the uninstall: {e}")
+    try:
+        p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
+        stopped = p.returncode == 0
+    except Exception:  # noqa: BLE001 — systemctl не ответил: как отказ
+        stopped = False
+    if stopped:
+        print(f"The AmneziaWG server on the host ({unit}) is stopped: it goes with the panel")
+        return
+    for cmd in (["ip", "link", "del", t.iface], ["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"]):
+        try:
+            t.native(cmd, check=False)
+        except Exception:  # noqa: BLE001
+            pass
+    print(f"The AmneziaWG server on the host ({unit}) could not be stopped: its interface is taken down, and it no longer "
+          f"starts at boot")
+
+
+def awg_left() -> list[str]:
+    """AmneziaWG, выключенный в панели (этап 2.3, часть 1б): удаление включает его снова — включать его в панели будет негде.
+    Но если установщик убирает и сам сервер (AWGR_DROP=1), запускать его нельзя: правила панели уже сняты, и до того, как
+    установщик его уберёт, его клиенты шли бы его NAT мимо выходов (та же щель, что Н21) — только запись выключателя прочь
+    (новая установка с теми же настройками иначе прочла бы «выключен» о сервере, которого нет)."""
+    if not dropping():
+        return system.awg_on_left()
+    system.awg_off_drop()
+    return []
+
+
+def sentence(line: str) -> str:
+    """Строка снятия устройства — с заглавной буквы. Не str.capitalize(): она делает остальные строчными, и человек читал
+    «Dns queries … first dns server», «The wireguard input …» (этап 2.4, часть 2д2)."""
+    return line[:1].upper() + line[1:]
+
+
+def dropping() -> bool:
+    """Установщик убирает и сам сервер (ответ «Remove them too»): DNS его клиентов не нужен."""
+    return os.environ.get("AWGR_DROP") == "1"
+
+
+def _read(path: str) -> str | None:
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def away_of(st: dict, conf: str | None, iface: str) -> tuple[str | None, str | None, str | None]:
+    """DNS клиентов сервера, оставленного удалением (dnsaway; этап 2.4, часть 2д): с «DNS на сервере» в их конфигах только
+    адрес сервера в VPN, а программы DNS панели больше нет — запросы к нему первому серверу из «Серверов DNS». → (таблица
+    или None, адрес сервера в VPN, сервер DNS); сервер убирают (AWGR_DROP) или «DNS на сервере» выключен — (None, …, None)."""
+    dns = None if dropping() else dnsaway.server(st)
+    try:
+        addr = users.panel_dns_addr(awgserver.parse(conf or ""))
+    except Exception:  # noqa: BLE001
+        addr = None
+    if not dns:
+        return None, addr, None
+    return (dnsaway.ruleset([iface], [addr], dns) if addr else None), addr, dns
 
 
 def disabled_note(t) -> None:

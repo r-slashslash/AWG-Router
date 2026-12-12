@@ -12,7 +12,7 @@ function viewExits() {
     else if (u.enabled && h.state === "error") st = `<span class="state"><span class="dot bad"></span>${esc(tm(h.error) || t("st.error"))}</span>`;
     else if (u.enabled && h.handshake_age) st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
     // прокси без UDP (Л3.14): выход рабочий (TCP идёт), но без «DNS на сервере» у клиентов не находятся имена сайтов
-    if (u.enabled && u.kind === "socks5" && h.healthy && h.udp === false) st += `<div class="small warn-text">${esc(t(pdnsOff().length ? "ex.no_udp_dns" : "ex.no_udp"))}</div>`;
+    if (u.enabled && u.kind === "socks5" && h.healthy && h.udp === false) st += `<div class="small warn-text">${esc(t(S.settings.panel_dns ? "ex.no_udp" : "ex.no_udp_dns"))}</div>`;
     const ver = u.kind === "socks5" ? "SOCKS5" : u.version ? `AWG ${u.version}` : u.config_error ? "" : "WireGuard";
     return `
     <div class="panel exit ${u.enabled ? "" : "disabled-exit"}" style="--c:${lineVar(u)}">

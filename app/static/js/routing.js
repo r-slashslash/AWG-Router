@@ -137,7 +137,8 @@ async function dropNewLists(ids) {
 }
 /** Окно правила. ok(правило, новые списки) — сохранить (страница) или положить в черновик (окно клиента); false —
     остаться в окне. del — удалить правило (нет — новое). Готовых правил стран здесь нет (владелец, 2026-11-20): список
-    страны — просто список; адреса и домены страны со своим DNS — только кнопки «Применить для …». */
+    страны — просто список; правило её доменов со своим DNS делается так же, как любое (кнопок «Применить для …» с
+    этапа 2.4, части 2е нет). */
 function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null, top = false, pk = null }) {
   const r = structuredClone(rule0);
   // ключ балансировки правила (сколько клиентов на каждом выходе): общее правило — id, своё правило клиента — «клиент|id»
@@ -232,7 +233,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     if (!dom) { delete r.dns; box.innerHTML = ""; return; }
     if (box.firstElementChild) return;               // уже есть — не стирать ввод
     box.innerHTML = `<label class="field"><span>${esc(t("re.dns"))}</span><input type="text" id="rw-dns-in" data-field="rule_dns_${at}" dir="ltr" value="${esc((r.dns || []).join(", "))}" placeholder="${esc(t("re.dns_ph"))}" autocomplete="off" spellcheck="false">
-      <span class="hint">${esc(dnsHint())}</span></label>`;
+      <span class="hint">${esc(t(S.settings.panel_dns ? "re.dns_hint" : "re.dns_off"))}</span></label>`;
     // свой DNS — списком, как его вернёт сервер
     $("#rw-dns-in", m).oninput = (e) => {
       const v = e.target.value.split(/[,\s]+/).filter(Boolean);
@@ -365,31 +366,6 @@ function withRule(rules, i, r) {
   if (i === null) out.push(r); else out[i] = r;
   return out;
 }
-/** подсказка у своего DNS правила: он работает только у клиентов протоколов с «DNS на сервере» (у каждого протокола свой,
-    Р2) — выключен у всех, у части (какие) или включён у всех */
-function dnsHint() {
-  const off = pdnsOff(), all = Object.keys(pdnsMap());
-  if (!off.length) return t("re.dns_hint");
-  if (off.length === all.length) return t("re.dns_off");
-  return t("re.dns_hint") + (LANG === "zh" ? "" : " ") +
-    t("re.dns_off_proto", { proto: off.map((p) => PROTO_TITLE[p] || p).join(sep("list")) });
-}
-/** «DNS на сервере» для своего DNS страны: без него DNS страны не работает. «Применить для …» включает его у всех
-    протоколов (Р2). Без вопроса и при выданных конфигах — включённый перехватывает обычный DNS и прежних конфигов (П5,
-    Л10.03). */
-async function panelDnsOn(rules) {
-  if (rules && !(rules._cc && rules.some((x) => x.dns && x.dns.length))) return;
-  const s = S.settings, body = {};
-  for (const p of Object.keys(PROTO_TITLE)) {          // поля AmneziaWG — сверху тела, остальных — в своём блоке
-    if (p === "awg" ? s.panel_dns : s[p] && s[p].panel_dns) continue;
-    if (p === "awg") body.panel_dns = true; else body[p] = { panel_dns: true };
-  }
-  if (!Object.keys(body).length) return;
-  try {
-    await api("PUT", "server", body);
-    toast(t("cp.dns_on"));
-  } catch (e) { toast(t("cp.dns_failed", { e: e.message }), true); }
-}
 
 /* ================================================================ вкладка «Маршрутизация» */
 /** то, что на вкладке сохраняется строкой «несохранённые изменения»: «Остальной трафик», балансировка, «блокировать»
@@ -424,22 +400,16 @@ function balBox(d) {
   };
   return `<div class="field"><span>${esc(t("bal.exits"))}</span><div class="check-cols">${S.upstreams.map(row).join("")}</div></div>`;
 }
-/** «Применить для России / Китая / Ирана» рядом с «Добавить правило» — всегда (в «Обзоре» — пока правил нет) */
-function routingCountryButtons() {
-  if (!S.country_presets) return "";
-  return (COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).filter((cc) => S.country_presets[cc])
-    .map((cc) => `<button class="btn" data-cp="${cc}">${esc(t("cp.apply_" + cc))}</button>`).join("");
-}
 function viewRouting() {
   const rd = routingDraft || routingNow();
-  // «+ Добавить правило» и «Применить для …» — своей строкой под заголовком: в шапке рядом с коротким подзаголовком
-  // (en, zh) они уезжали вправо (владелец, 2026-11-20)
+  // «+ Добавить правило» — своей строкой под заголовком: в шапке рядом с коротким подзаголовком (en, zh) кнопки уезжали
+  // вправо (владелец, 2026-11-20). «Применить для …» рядом с ней нет (владелец 2026-12-10 18:00)
   return `
   <div class="savebar" id="savebar" hidden><span>${esc(t("rt.unsaved"))}</span>
     <span class="actions"><button class="btn sm" id="g-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="g-save">${esc(t("rt.save"))}</button></span></div>
   <section class="section">
     <div class="section-head"><div><h2>${esc(t("rt.title"))}</h2><p class="muted small">${esc(t("rt.subtitle"))}</p></div></div>
-    <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button>${routingCountryButtons()}</div>
+    <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button></div>
     ${S.rule_traffic && S.rule_traffic.state === "off" ? `<p class="small muted" style="margin:0 0 8px">${esc(t("rt.off"))}</p>` : ""}
     <div id="g-rules">${ruleRowsHtml(S.routing.rules, "g")}</div>
     <div class="default-row" style="margin-top:8px">
@@ -514,7 +484,6 @@ bind.routing = () => {
   bindListHours();
   if (scrollToLists) { scrollToLists = false; $("#g-rules").scrollIntoView(); }
   $("#g-add").onclick = () => openRoutingRule(null);
-  $$("[data-cp]").forEach((b) => b.onclick = () => applyCountry(b.dataset.cp, b));
   $("#g-default").onchange = (e) => {
     const v = e.target.value;
     draft.balance.on = v === "balance";
