@@ -386,7 +386,7 @@ def m_live(a):
 
 
 def m_names(a):
-    us = users_of(a)[:a.n]
+    us = users_of(a)[a.user:a.user + a.n]
     ok = 0
     errs = []
     for i, (u, p) in enumerate(us):
@@ -420,6 +420,26 @@ def m_names(a):
     except OSError as e:
         res["udp_name"] = repr(e)
     return res
+
+
+def m_udpshot(a):
+    """Короткие связки UDP того же логина с того же адреса (часть 6в; разовый запрос — как DNS через прокси): связка, одна
+    датаграмма к эху, ответ, конец связки; n раз через 1,5 с."""
+    u, p = users_of(a)[a.user]
+    got, errs = 0, []
+    for _ in range(a.n):
+        try:
+            c, s = assoc(a, u, p)
+            s.settimeout(2)
+            s.send(udp_hdr(a.dst, 5004) + b"s" * 20)
+            s.recv(2048)
+            got += 1
+            c.close()
+            s.close()
+        except OSError as e:
+            errs.append(repr(e))
+        time.sleep(1.5)
+    return {"shots": a.n, "answered": got, "errors": errs[:3]}
 
 
 def m_bad(a):
@@ -469,7 +489,7 @@ def main():
     pin(a, 0)
     fn = {"up": lambda: m_stream(a, True), "down": lambda: m_stream(a, False), "rate": lambda: m_rate(a),
           "udp": lambda: m_udp(a), "cps": lambda: m_cps(a), "hold": lambda: m_hold(a), "live": lambda: m_live(a),
-          "names": lambda: m_names(a), "bad": lambda: m_bad(a)}[a.mode]
+          "names": lambda: m_names(a), "bad": lambda: m_bad(a), "udpshot": lambda: m_udpshot(a)}[a.mode]
     t0 = time.time()
     try:
         res = fn()

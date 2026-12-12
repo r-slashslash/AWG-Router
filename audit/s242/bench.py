@@ -165,6 +165,18 @@ class Bench:
             self.app_conf()
             cmd = ["env", f"PYTHONPATH={a.src}", "python3", "-m", "app.socksinput", "--conf", self.app_path,
                    "--ctl", self.app_ctl, "--log", os.path.join(self.work, "app-in.log")]
+        elif name == "app-user":
+            # та же программа от nobody (у людей — свой пользователь без возможностей ядра): предел каналов ядра на
+            # пользователя (pipe-user-pages-soft) действует; код — копией, читаемой всем
+            src = os.path.join(self.work, "src")
+            if not os.path.isdir(os.path.join(src, "app")):
+                shutil.copytree(os.path.join(a.src, "app"), os.path.join(src, "app"))
+                subprocess.run(["chmod", "-R", "a+rX", src], check=True)
+            os.makedirs(self.user_dir, exist_ok=True)
+            os.chmod(self.user_dir, 0o777)
+            self.app_conf()
+            cmd = ["runuser", "-u", "nobody", "--", "env", f"PYTHONPATH={src}", "python3", "-m", "app.socksinput",
+                   "--conf", self.app_path, "--ctl", self.app_ctl, "--log", os.path.join(self.user_dir, "app-in.log")]
         elif name == "app-musl":
             # та же программа в образе панели (Python и musl образа — как у людей: контейнер awg-router-socks)
             self.app_conf()
@@ -187,14 +199,14 @@ class Bench:
         logf = open(os.path.join(self.work, f"{name}.log"), "ab")
         t0 = time.monotonic()
         self.prog = subprocess.Popen(cmd, stdout=logf, stderr=logf)
-        if name in ("app", "app-musl"):
+        if name in ("app", "app-musl", "app-user"):
             self.app_listen(60)
         ok = wait_port("127.0.0.1", a.port, 60)
         self.start_secs = round(time.monotonic() - t0, 2)
         self.pid = self.prog.pid
         if name == "own-musl":
             self.pid = self.musl_pid(f"socksin.py --users {self.users}")
-        elif name in ("app", "app-musl"):
+        elif name in ("app", "app-musl", "app-user"):
             self.pid = self.musl_pid(f"app.socksinput --conf {self.app_path}")
         if not ok:
             print(f"!! {name} did not start", flush=True)
@@ -202,12 +214,16 @@ class Bench:
 
     # ----------------------------------------------------------------- программа входа панели (часть 6в)
     @property
+    def user_dir(self):
+        return os.path.join(self.work, "u")
+
+    @property
     def app_path(self):
-        return os.path.join(self.work, "app-conf.json")
+        return os.path.join(self.user_dir if self.name == "app-user" else self.work, "app-conf.json")
 
     @property
     def app_ctl(self):
-        return os.path.join(self.work, "app.ctl")
+        return os.path.join(self.user_dir if self.name == "app-user" else self.work, "app.ctl")
 
     def si(self):
         if self.a.src not in sys.path:
@@ -230,6 +246,8 @@ class Bench:
         cfg = si.build_config(users, self.a.subnet, dns=[self.a.dst], accept={"internet": True, "local": True},
                               old=old)
         si.write_config(self.app_path, cfg)
+        if self.name == "app-user":
+            os.chmod(self.app_path, 0o644)          # стенд: у людей файл 0640 с группой программы
 
     def app_listen(self, secs):
         """Порт программе — как панель: сокеты TCP и UDP (listen_sockets) через сокет управления; своих копий не держим."""
@@ -282,7 +300,7 @@ class Bench:
             subprocess.run(["docker", "kill", "s242own"], capture_output=True)
         if self.name == "app-musl":
             subprocess.run(["docker", "kill", "s242app"], capture_output=True)
-        if self.name in ("app", "app-musl"):
+        if self.name in ("app", "app-musl", "app-user"):
             for f in (self.app_path, self.app_ctl):
                 try:
                     os.unlink(f)
@@ -313,7 +331,7 @@ class Bench:
     def reload(self, n):
         """Пользователей стало n: файл заново и сигнал программе (у каждой — свой способ)."""
         self.mkusers_keep(n)
-        if self.name in ("app", "app-musl"):
+        if self.name in ("app", "app-musl", "app-user"):
             self.app_conf()
             self.app_reload()
         elif self.name in ("own", "own-copy", "own-musl"):
@@ -375,7 +393,11 @@ class Bench:
             self.hold_scn()
         if "live" in a.parts:
             self.live_scn()
-        if name in ("app", "app-musl"):
+        if "assoc2" in a.parts:
+            self.assoc2_scn()
+        if "busy" in a.parts:
+            self.busy_scn()
+        if name in ("app", "app-musl", "app-user"):
             self.result("stats", **self.app_stats())
         self.result("end", alive=self.prog.poll() is None, **mem(self.pid))
         self.stop_prog()
@@ -432,7 +454,8 @@ class Bench:
         time.sleep(3)
         self.reload(a.users + 500)
         time.sleep(1.5)
-        add_ok = self.load("names", "--n", 1)    # пользователи после добавления работают
+        add_ok = self.load("names", "--n", 1, "--user", 4)    # пользователи после добавления работают (u5: у u1 — живой поток;
+        # своя связка UDP того же логина с того же адреса у программы панели — та же группа, Н17 — это сценарий assoc2)
         self.mkusers_keep(a.users + 500, drop=("u2",))
         if self.name == "hev":
             progs.hev_auth_rewrite(self.work, self.users)
@@ -440,7 +463,7 @@ class Bench:
         elif self.name == "singbox":
             progs.sb_conf(self.work, self.users, "127.0.0.1", a.port, a.dst)
             os.kill(self.pid, signal.SIGHUP)
-        elif self.name in ("app", "app-musl"):
+        elif self.name in ("app", "app-musl", "app-user"):
             self.app_conf()
             self.app_reload()
         else:
@@ -463,6 +486,51 @@ class Bench:
                     kept_u3_alive=r3.get("alive_at_end"), added_users_work=add_ok.get("ok"),
                     alive=self.prog.poll() is None)
 
+    def assoc2_scn(self):
+        """Часть 6в: живой поток UDP пользователя u1 и три короткие связки того же логина с того же адреса (одна датаграмма,
+        ответ, конец связки) — живой поток не должен замечать."""
+        a = self.a
+        lv = subprocess.Popen([sys.executable, os.path.join(HERE, "load.py"), "live", "--users", self.users, "--srv",
+                               f"127.0.0.1:{a.port}", "--dst", a.dst, "--secs", "10", "--cpus", a.cli_cpus],
+                              stdout=subprocess.PIPE, text=True)
+        time.sleep(2)
+        shot = self.load("udpshot", "--n", 3)
+        out = lv.communicate(timeout=60)[0]
+        try:
+            live = json.loads(out.strip().splitlines()[-1])
+        except (IndexError, ValueError):
+            live = {"error": out[-300:]}
+        self.result("assoc2", live_user=live, shots=shot)
+
+    def busy_scn(self):
+        """Часть 6в: под 1000 открытыми соединениями (у программы от не-root каналы ядра после предела pipe-user-pages-soft —
+        маленькие) — скорость нового соединения и процессор при 200 Мбит/с."""
+        a = self.a
+        st = os.path.join(self.work, "hold-busy.json")
+        try:
+            os.unlink(st)
+        except FileNotFoundError:
+            pass
+        h = subprocess.Popen([sys.executable, os.path.join(HERE, "load.py"), "hold", "--users", self.users, "--srv",
+                              f"127.0.0.1:{a.port}", "--dst", a.dst, "--n", str(a.users), "--status", st,
+                              "--cpus", a.cli_cpus], stdout=subprocess.PIPE, text=True)
+        end = time.monotonic() + 120
+        while not os.path.exists(st) and time.monotonic() < end:
+            time.sleep(0.2)
+        time.sleep(2)
+        try:
+            soft = int(open("/proc/sys/fs/pipe-user-pages-soft").read())
+        except (OSError, ValueError):
+            soft = None
+        self.result("busy_held", held=(json.load(open(st)) if os.path.exists(st) else {}), pipe_user_pages_soft=soft)
+        self.measured("busy_up1", lambda: self.load("up", "--n", 1, "--secs", a.secs))
+        self.measured("busy_rate200", lambda: self.load("rate", "--mbps", 200, "--secs", a.secs))
+        h.terminate()
+        try:
+            h.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            h.kill()
+
     def names_scn(self):
         self.sink_reset()
         r = self.load("names", "--n", 20)
@@ -480,7 +548,7 @@ class Bench:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--progs", default="own,own-copy,hev,singbox")
-    p.add_argument("--parts", default="speed,mem,live,names,bad")
+    p.add_argument("--parts", default="speed,mem,live,names,bad,assoc2,busy")
     p.add_argument("--work", default="/tmp/s242")
     p.add_argument("--port", type=int, default=1080)
     p.add_argument("--users", type=int, default=1000)

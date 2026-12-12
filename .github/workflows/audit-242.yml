@@ -71,7 +71,7 @@ jobs:
           sudo ip -n s242 route add local 10.77.0.0/21 dev lo
           sudo mkdir -p /etc/netns/s242 && echo "nameserver 198.51.100.2" | sudo tee /etc/netns/s242/resolv.conf >/dev/null
           sudo ip netns exec s242 env PYTHONDONTWRITEBYTECODE=1 "$(which python)" audit/s242/bench.py $L $NET \
-            --progs own,app,own-musl,app-musl --image "${{ needs.images.outputs.panel }}" \
+            --progs own,app,own-musl,app-musl,app-user --image "${{ needs.images.outputs.panel }}" \
             --host-tag "gh-${{ matrix.layout }}" | tee /tmp/socks.out
           grep -c '^RESULT' /tmp/socks.out
       - name: Logs
@@ -103,7 +103,7 @@ jobs:
           sudo ip -n s242 route add local 10.77.0.0/21 dev lo
           sudo mkdir -p /etc/netns/s242 && echo "nameserver 198.51.100.2" | sudo tee /etc/netns/s242/resolv.conf >/dev/null
           sudo ip netns exec s242 env PYTHONDONTWRITEBYTECODE=1 python3 audit/s242/bench.py \
-            --srv-cpu 0 --cli-cpus 0 --sink-cpus 0 $NET --progs own,app,own-musl,app-musl \
+            --srv-cpu 0 --cli-cpus 0 --sink-cpus 0 $NET --progs own,app,own-musl,app-musl,app-user \
             --image "${{ needs.images.outputs.panel }}" --host-tag ru-vps | tee /tmp/socks.out
       - name: Logs
         if: always()
