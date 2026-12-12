@@ -257,10 +257,13 @@ def create_body(port: int, hd: str, image: str) -> dict:
     """Тело `POST /containers/create` входа WireGuard — как своего контейнера AmneziaWG в установщике
     (run_server_container): без --privileged, NET_ADMIN и SYS_MODULE (модуль wireguard с /lib/modules хоста), /dev/net/tun
     (amneziawg-go там, где ядро без WireGuard); пересылка и мягкая проверка обратного пути — настройками Docker (внутри
-    контейнера они только для чтения): ответы клиентам приходят из связи, а своя дорога контейнера — его сеть."""
+    контейнера они только для чтения): ответы клиентам приходят из связи, а своя дорога контейнера — его сеть. Образ — один
+    на всё (этап 2.5): у него нет своей точки входа (CMD — панель), и без своей вход запустил бы панель вместо сервера;
+    проверки здоровья нет (Docker наследует её от образа)."""
     p = f"{int(port)}/udp"
     return {
         "Image": image,
+        "Entrypoint": ["dumb-init", "/opt/amnezia/start.sh"], "Cmd": [], "Healthcheck": {"Test": ["NONE"]},
         "Env": ["AWGR_PROTO=wg", f"AWGR_IFACE={config.WG_IFACE}", f"AWGR_AWG_DIR={config.WG_DIR}"],
         "Labels": {"awg-router": "wg"},
         "ExposedPorts": {p: {}},
@@ -360,7 +363,8 @@ def remove() -> list[str]:
             d = host_dir()
         except Exception:  # noqa: BLE001
             d = None
-    system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.WG_NAME)}?force=1", timeout=60)
+    # v=1 — с безымянными томами (Н31): их у входа быть не должно, но образ, в котором есть VOLUME, оставил бы их на диске
+    system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.WG_NAME)}?force=1&v=1", timeout=60)
     done = [f"the WireGuard input {config.WG_NAME} is removed" + (f" (its keys and clients stay in {d})" if d else "")]
     if d:
         for n in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
@@ -395,7 +399,7 @@ def recreate(name: str | None = None) -> None:
     """Пересоздать вход WireGuard (смена порта; новый образ): прежний прочь, следующий проход создаст его заново с тем же
     конфигом — клиенты WireGuard переподключаются, AmneziaWG и выходы этого не замечают (С9)."""
     q = urllib.parse.quote(name or config.WG_NAME)
-    system.docker_api("DELETE", f"/containers/{q}?force=1", timeout=60)
+    system.docker_api("DELETE", f"/containers/{q}?force=1&v=1", timeout=60)       # и его безымянные тома (Н31)
 
 
 def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image: str | None = None,
