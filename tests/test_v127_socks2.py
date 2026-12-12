@@ -402,13 +402,14 @@ class StatsDigestTest(unittest.TestCase):
             self.assertEqual(srv.conf.sum, hashlib.sha256(f.read()).hexdigest())
         srv.conf_path = path
         srv.users, srv.sessions, srv.st = srv.conf.users, set(), {"reloads": 0, "dropped": 0}
+        srv.binds, srv.pipes = {}, socksinput.Pipes()          # сопоставления UDP и запас каналов (часть 6в2)
         socksinput.write_config(path, socksinput.build_config(
             [{"login": "aaaa1111", "password": "p" * 20, "addr": "10.8.3.2"}], NET, DNS))
         srv.reload()
         with open(path, "rb") as f:
             self.assertEqual(srv.conf.sum, hashlib.sha256(f.read()).hexdigest())
         with mock.patch.object(srv, "_day_prune"), mock.patch.object(srv, "ports", return_value=[]):
-            srv.fail_hours, srv.fail_addrs, srv.binds, srv.waiting, srv.tcp, srv.udp = [], {}, {}, {}, {}, {}
+            srv.fail_hours, srv.fail_addrs, srv.waiting, srv.tcp, srv.udp = [], {}, {}, {}, {}
             self.assertEqual(srv.stats()["conf"], srv.conf.sum)
 
 
