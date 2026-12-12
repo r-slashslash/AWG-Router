@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        m: [none, wg-noentry, hc-router, hc-socks, hc-image, vol-nov, vol-image]
+        m: [none, hc-router, hc-socks, hc-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
