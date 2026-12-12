@@ -188,7 +188,7 @@ class ShortAssocTest(GroupBase):
         f = Flow(ul, bnd, self.echo.port)
         f.start()
         shorts = [self.assoc() for _ in range(2)]
-        for i, (c, u, _) in enumerate(shorts):
+        for i, (_c, u, _) in enumerate(shorts):
             self.assertEqual(self.ask(u, bnd, b"s%d" % i), b"s%d" % i)
         for c, _, _ in shorts:
             c.close()
@@ -213,6 +213,13 @@ class ShortAssocTest(GroupBase):
         time.sleep(0.15)
         self.assertEqual(self.counts(), (0, 0, 0))
         self.assertEqual(self.box.call(lambda: (g.owed, g.timer)), (0, None))
+
+
+class ConstTest(unittest.TestCase):
+    def test_quiet_is_a_few_seconds(self):
+        """Живой поток (звонок, игра — датаграммы раз в 10–50 мс, паузы до секунды) тихим не становится, а сопоставление
+        кончившейся связки уходит через секунды, а не минуты (связок у телефона с hev — по одной на запрос имени)."""
+        self.assertTrue(2.0 <= si.ASSOC_QUIET <= 10.0, si.ASSOC_QUIET)
 
 
 # ================================================================================= Н28: проверка назначения запомнена
@@ -304,6 +311,8 @@ class PipesLiveTest(ts.Base):
         self.assertEqual(pipe_fds() - before, 2 * made)
         st = self.box.call(self.box.srv.stats)
         self.assertEqual((st["pipes"], st["pipes_free"]), (made, free))
+        self.box.call(self.box.srv.close)                       # программа останавливается — запас закрыт
+        self.assertEqual(pipe_fds(), before)
 
     def test_slow_reader_gets_every_byte(self):
         """Получатель медленный: недошедшие байты остаются в канале соединения (канал не отдаётся, пока не пуст) — дошло всё
@@ -338,16 +347,18 @@ class PipesLiveTest(ts.Base):
         rep, _ = ts.request(c, 1, ts.SITE, self.echo.port)
         self.assertEqual(rep, 0)
         c.setblocking(False)
-        sent = 0
-        end = time.monotonic() + 3
-        while time.monotonic() < end:
+        end, stuck, held = time.monotonic() + 10, None, []
+        while time.monotonic() < end:                           # эхо шлёт назад, а этот клиент не читает: путь встаёт
             try:
-                sent += c.send(b"S" * 65536)                    # эхо шлёт назад, а этот клиент не читает
+                c.send(b"S" * 65536)
+                stuck = None
+                continue
             except BlockingIOError:
-                time.sleep(0.05)
-                if sent > (1 << 20):
-                    break
-        held = self.box.call(lambda: [p.n for s in self.box.srv.sessions for p in s.pumps])
+                stuck = stuck or time.monotonic()
+            held = self.box.call(lambda: [p.n for s in self.box.srv.sessions for p in s.pumps])
+            if any(held) and time.monotonic() - stuck > 0.3:
+                break
+            time.sleep(0.05)
         self.assertTrue(any(held), held)                        # в канале соединения есть недошедшие байты
         c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
         c.close()                                               # обрыв (RST)
