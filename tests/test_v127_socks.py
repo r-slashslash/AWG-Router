@@ -559,13 +559,17 @@ class PreLoginTest(Base):
             s.close()
 
     def test_total_limit(self):
+        """Всего полно — новое соединение не отвергается, а вытесняет самое старое ждущее у адреса, у которого ждущих больше
+        всех (Н20, часть 5в2; подробно — test_v127_socks8): всего их не больше PRE_TOTAL."""
         with mock.patch.object(si, "PRE_TOTAL", 3):
             idle = [socket.create_connection((LO, self.port), source_address=(f"127.0.0.{30 + i}", 0))
                     for i in range(3)]
             time.sleep(0.2)
-            extra = socket.create_connection((LO, self.port), source_address=("127.0.0.40", 0))
-            self.assertTrue(closed_soon(extra))
-            extra.close()
+            c, rep = connect(self.port, "anna", "pw-anna-1234567890ab", SITE, self.echo.port, src="127.0.0.40")
+            self.assertEqual(rep, 0)
+            self.assertTrue(closed_soon(idle[0]))
+            self.assertEqual(self.box.call(lambda: self.box.srv.pre_total), 2)
+            c.close()
             for s in idle:
                 s.close()
 
@@ -953,7 +957,8 @@ class ReloadTest(Base):
         self.box.write(self.cfg({"bot": self.USERS["bot"]}))
         self.assertTrue(closed_soon(c))
         c.close()
-        self.assertEqual(self.box.call(lambda: (len(self.box.srv.assocs), dict(self.box.srv.waiting))), (0, {}))
+        self.assertEqual(self.box.call(lambda: (len(self.box.srv.binds), dict(self.box.srv.waiting),
+                                                dict(self.box.srv.groups))), (0, {}, {}))
 
     def test_broken_file_keeps_the_old(self):
         with open(self.box.conf, "w") as f:

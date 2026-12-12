@@ -408,7 +408,7 @@ class StatsDigestTest(unittest.TestCase):
         with open(path, "rb") as f:
             self.assertEqual(srv.conf.sum, hashlib.sha256(f.read()).hexdigest())
         with mock.patch.object(srv, "_day_prune"), mock.patch.object(srv, "ports", return_value=[]):
-            srv.fail_hours, srv.fail_addrs, srv.assocs, srv.waiting, srv.tcp, srv.udp = [], {}, set(), {}, {}, {}
+            srv.fail_hours, srv.fail_addrs, srv.binds, srv.waiting, srv.tcp, srv.udp = [], {}, {}, {}, {}, {}
             self.assertEqual(srv.stats()["conf"], srv.conf.sum)
 
 

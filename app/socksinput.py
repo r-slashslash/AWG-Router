@@ -16,8 +16,10 @@ app.socksinput`) и в панель ничего не импортирует: п
 - SOCKS5 (RFC 1928) только с логином и паролем (RFC 1929); CONNECT и UDP ASSOCIATE, BIND — отказ 0x07;
 - пароли в файле — солью и SHA-256; неверный пароль отвечается так же, как верный (хеш считается всегда);
 - перебор (С28): 8 неверных за 10 минут с адреса (IPv6 — с сети /64) — дальше отказ без проверки, пока окно не пройдёт;
-  со всей сети IPv6 /48 — 32; соединения до логина: с адреса (IPv6 — /64) до 32 сразу, всего до 512, на всё до запроса —
-  10 секунд; счётчик «неверный пароль за сутки» и число адресов — для «Сервера» (часть 4), сообщений в Telegram нет;
+  со всей сети IPv6 /48 — 32; соединения до логина: с адреса (IPv6 — /64) до 32 сразу, с сети IPv6 /48 — до 64, всего до
+  512, на всё до запроса — 10 секунд; всего полно — новое соединение вытесняет самое старое ждущее у адреса (сети /48), у
+  которого ждущих больше всех (Н20, часть 5в2: наплыв «пустых» соединений из одной сети не закрывает прокси остальным);
+  счётчик «неверный пароль за сутки» и число адресов — для «Сервера» (часть 4), сообщений в Telegram нет;
 - «Принимать подключения» (С27) — второй слой после файрвола: «откуда» по адресу отправителя до логина; локальные —
   127/8 и ::1, адреса самого сервера, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, fe80::/10; снятая галочка
   закрывает и уже открытые соединения с таких адресов;
@@ -29,7 +31,11 @@ app.socksinput`) и в панель ничего не импортирует: п
 - пользователи и настройки меняются на ходу (сокет управления или SIGHUP): удалённый, выключенный, с новым паролем или
   адресом — обрыв его соединений сразу (сбросом, RST: ждущее в очереди к нему не досылается), остальные не замечают;
 - порт слушает не она: панель открывает его в сети хоста и передаёт сокеты (SCM_RIGHTS) по сокету управления (С25) — так
-  вход видит настоящий адрес каждого клиента; новый порт открытые соединения TCP не рвёт.
+  вход видит настоящий адрес каждого клиента; новый порт открытые соединения TCP не рвёт;
+- UDP (часть 5в2): связки «с любого порта» одного логина с одного адреса — одна группа (Н17: датаграммы потоков приходят не в
+  том порядке, в каком открывались связки, и поток «прилипал» к чужой связке и умирал с ней); ответ — с адреса, на который
+  клиент слал (Н18: у сервера несколько адресов); клиенту из интернета, подключившемуся к частному адресу (облако с NAT 1:1),
+  в ответе на UDP ASSOCIATE — публичный адрес сервера из настроек (Н19), а не нули.
 
 Сокет управления (`--ctl`, Unix, только тот же пользователь — root): одна строка JSON в каждую сторону.
   {"op": "listen"} + сокеты → {"ok": true, "tcp": [порты], "udp": [порты]} — сокеты, которые уже слушаются, не трогаются;
@@ -69,7 +75,8 @@ DNS_SECS = 2.0                    # ожидание ответа одного �
 DNS_TRIES = 2                     # обходов списка серверов DNS
 DNS_PORT = 53
 PRE_PER_KEY = 32                  # соединений до логина с одного адреса (IPv6 — /64)
-PRE_TOTAL = 512                   # соединений до логина всего
+PRE_PER_NET = 64                  # соединений до логина с одной сети IPv6 /48 (Н20)
+PRE_TOTAL = 512                   # соединений до логина всего (полно — вытесняется самое старое у самого большого, Н20)
 FAIL_MAX, FAIL_NET_MAX, FAIL_WINDOW = 8, 32, 600.0
 FAIL_KEYS_MAX = 100_000           # адресов в счётчике перебора (больше — забываются самые старые)
 SESSIONS_MAX = 16_384             # соединений всего (у каждого — до 6 дескрипторов)
@@ -84,6 +91,10 @@ CTL_MAX = 65_536
 KEEPIDLE, KEEPINTVL, KEEPCNT = 120, 30, 4   # исчезнувший клиент (телефон без сети) не держит соединение вечно
 
 IP_BIND_ADDRESS_NO_PORT = 24      # порт выбирает connect: у каждого адреса пользователя — свои порты
+IP_PKTINFO = getattr(socket, "IP_PKTINFO", 8)                 # адрес назначения датаграммы и адрес отправителя ответа (Н18)
+IPV6_RECVPKTINFO = getattr(socket, "IPV6_RECVPKTINFO", 49)
+IPV6_PKTINFO = getattr(socket, "IPV6_PKTINFO", 50)
+ANC_SIZE = socket.CMSG_SPACE(20)  # in6_pktinfo — 20 байт, in_pktinfo — 12
 F_GETPIPE_SZ = 1032
 SPLICE_FLAGS = getattr(os, "SPLICE_F_MOVE", 1) | getattr(os, "SPLICE_F_NONBLOCK", 2)
 
@@ -146,13 +157,25 @@ def fail_keys(ip: str) -> tuple[str, str | None]:
             "net:" + str(ipaddress.ip_network(f"{a}/48", strict=False)))
 
 
-def bnd_for(local: str, client: str, own=frozenset()) -> str:
+def pre_keys(ip: str) -> tuple[str, str]:
+    """Ключи предела соединений до логина (Н20): адрес IPv4 (сеть — он же) или сеть IPv6 /64 и её /48."""
+    k, net = fail_keys(ip)
+    return k, (net or k)
+
+
+def bnd_for(local: str, client: str, own=frozenset(), public=()) -> str:
     """Адрес в ответе на UDP ASSOCIATE — куда клиенту слать датаграммы. Адрес, на который он подключился; но если клиент
-    из интернета, а этот адрес частный (облако с NAT 1:1: публичного адреса на интерфейсе нет), — нули его вида: клиенты
-    тогда шлют на адрес самого прокси, а частный адрес из интернета недостижим."""
+    из интернета, а этот адрес частный (облако с NAT 1:1: публичного адреса на интерфейсе нет), — публичный адрес сервера
+    того же вида из настроек (public — входящие адреса SOCKS5, их даёт панель; Н19, часть 5в2): hev, sing-box и звонки
+    Telegram шлют датаграммы ровно на адрес из ответа, и нули у них — «послать самому себе». Публичного того же вида нет —
+    нули его вида (Xray подставляет адрес прокси сам)."""
     if is_local(client, own) or not is_local(local):
         return local
-    return "::" if ":" in local else "0.0.0.0"
+    v = ipaddress.ip_address(local).version
+    for p in public:
+        if ipaddress.ip_address(p).version == v and not is_local(p):
+            return p
+    return "::" if v == 6 else "0.0.0.0"
 
 
 def addr_bytes(ip: str) -> bytes:
@@ -216,6 +239,8 @@ class Conf:
         self.internet = acc.get("internet", True) is True
         self.local = acc.get("local", True) is True
         self.own = frozenset(str(ipaddress.ip_address(str(x))) for x in d.get("own") or [])
+        # публичные адреса сервера для ответа на UDP ASSOCIATE клиенту из интернета за NAT облака (Н19), по порядку
+        self.public = tuple(dict.fromkeys(str(ipaddress.ip_address(str(x))) for x in d.get("public") or []))
         self.users: dict[str, User] = {}
         seen = set()
         users = d.get("users") if isinstance(d.get("users"), dict) else {}
@@ -254,10 +279,11 @@ def load_conf(path: str) -> Conf:
     return Conf(json.loads(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest())
 
 
-def build_config(users, subnet: str | None, dns=(), accept: dict | None = None, own=(), old: dict | None = None) -> dict:
+def build_config(users, subnet: str | None, dns=(), accept: dict | None = None, own=(), old: dict | None = None,
+                 public=()) -> dict:
     """Файл настроек входа для панели (часть 3б): users — [{"login", "password", "addr"}] включённых пользователей. Соль и
     хеш прежнего файла (old) остаются, пока пароль тот же: новая соль — «другой пароль», и каждая запись файла обрывала бы
-    соединения всех пользователей."""
+    соединения всех пользователей. public — публичные адреса сервера (Н19; ключа нет — как до части 5в2)."""
     prev = (old or {}).get("users") if isinstance((old or {}).get("users"), dict) else {}
     out = {}
     for u in users:
@@ -269,8 +295,11 @@ def build_config(users, subnet: str | None, dns=(), accept: dict | None = None, 
         else:
             h = hash_password(pw)
         out[login] = dict(h, addr=u["addr"])
-    return {"version": VERSION, "subnet": subnet, "dns": list(dns), "own": list(own),
-            "accept": dict(accept or {"internet": True, "local": True}), "users": out}
+    cfg = {"version": VERSION, "subnet": subnet, "dns": list(dns), "own": list(own),
+           "accept": dict(accept or {"internet": True, "local": True}), "users": out}
+    if public:
+        cfg["public"] = list(public)
+    return cfg
 
 
 def write_config(path: str, cfg: dict) -> None:
@@ -513,11 +542,12 @@ class Pump:
 
 class Session:
     """Одно подключение клиента к прокси: до логина, CONNECT (два Pump) или управляющее соединение UDP ASSOCIATE."""
-    __slots__ = ("srv", "loop", "cli", "ip", "out", "user", "pumps", "closed", "assoc", "halves", "task")
+    __slots__ = ("srv", "loop", "cli", "ip", "out", "user", "pumps", "closed", "assoc", "halves", "task", "pkey")
 
     def __init__(self, srv: "Server", cli: socket.socket, ip: str):
         self.srv, self.loop, self.cli, self.ip = srv, srv.loop, cli, ip
         self.task = None
+        self.pkey = None              # ключи предела до логина (pre_keys), пока соединение до логина
         self.out = None
         self.user: User | None = None
         self.pumps: tuple = ()
@@ -547,6 +577,8 @@ class Session:
         if self.closed:
             return
         self.closed = True
+        if self.pkey is not None:
+            self.srv.pre_done(self)   # место до логина — сразу, а не когда отменённая задача дойдёт до finally
         for p in self.pumps:
             p.close()
         if self.assoc is not None:
@@ -571,15 +603,17 @@ class Session:
 
 
 class Assoc:
-    """UDP ASSOCIATE: адрес клиента (порт известен после первой датаграммы), свой сокет UDP с адреса пользователя, сокет
-    входа, на который пришла первая датаграмма (ответы — через него)."""
-    __slots__ = ("sess", "user", "cip", "cport", "caddr", "udp", "out", "ofd", "hdrs", "pending", "born")
+    """UDP ASSOCIATE — управляющее соединение и его «место»: сокет UDP с адреса пользователя делается сразу (не вышло — отказ
+    клиенту, без адреса пользователя — никогда), а забирает его первая датаграмма с нового порта клиента (Bind). Порт клиента
+    из запроса (не 0) — только датаграммы с него (bind — его сопоставление); «с любого порта» — связка в группе (Н17)."""
+    __slots__ = ("sess", "user", "cip", "cport", "out", "bind", "group", "used")
 
     def __init__(self, sess: Session, user: User, cip: str, cport: int):
         self.sess, self.user = sess, user
         self.cip, self.cport = cip, cport
-        self.caddr = None
-        self.udp = None
+        self.bind = None
+        self.group = None
+        self.used = False             # сокет уже отдан сопоставлению (первая датаграмма пришла)
         self.out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.out.setblocking(False)
@@ -587,10 +621,37 @@ class Assoc:
         except OSError:
             self.out.close()
             raise
+
+
+class Bind:
+    """Сопоставление «порт клиента ↔ сокет с адреса пользователя»: датаграммы клиента уходят через out, ответы — клиенту
+    (caddr) через сокет входа udp, с адреса, на который клиент слал (anc — IP_PKTINFO/IPV6_PKTINFO, Н18); seen — когда через
+    него шла последняя датаграмма (Н17)."""
+    __slots__ = ("user", "key", "caddr", "udp", "anc", "out", "ofd", "hdrs", "pending", "seen", "group")
+
+    def __init__(self, a: Assoc, key: tuple, caddr, udp: socket.socket, anc: list, now: float):
+        self.user, self.key, self.caddr, self.udp, self.anc = a.user, key, caddr, udp, anc
+        self.out, a.out, a.used = a.out, None, True
         self.ofd = self.out.fileno()
         self.hdrs: dict = {}
         self.pending: dict = {}       # имя → [(данные, порт)] пока имя разбирается
-        self.born = time.monotonic()
+        self.seen = now
+        self.group = a.group
+
+
+class Group:
+    """Связки «с любого порта» одного логина с одного адреса клиента (Н17, часть 5в2). Программа «на всё устройство» (hev,
+    sing-box, Xray) открывает связку на каждый поток UDP, а какая датаграмма к какой связке — не сказано: первые датаграммы
+    потоков приходят не в том порядке, в каком открывались связки (мобильная сеть), и поток B получал сокет связки A. Поэтому
+    сопоставления живут в группе, пока жива хоть одна её связка; кончилась одна — уходит одно сопоставление, то, что дольше
+    всех без дела (это и есть её поток: клиенты закрывают связку после срока тишины потока), — сокетов столько же, сколько
+    связок с датаграммами, как и до 5в2. Кончилась последняя — уходят все."""
+    __slots__ = ("user", "cip", "assocs", "binds")
+
+    def __init__(self, user: User, cip: str):
+        self.user, self.cip = user, cip
+        self.assocs: set = set()
+        self.binds: dict = {}         # ключ клиента (_akey) → Bind
 
 
 # --------------------------------------------------------------------------------- сервер
@@ -601,17 +662,19 @@ class Server:
         self.conf = load_conf(conf_path)
         self.users = self.conf.users
         self.sessions: set[Session] = set()
-        self.pre: dict[str, int] = {}
+        self.pre: dict[str, int] = {}                 # адрес (IPv6 — /64) → соединений до логина
+        self.pre_net: dict[str, dict] = {}            # адрес (IPv6 — /48) → соединения до логина по возрасту (Н20)
         self.pre_total = 0
         self.fails: dict[str, list[float]] = {}
         self.tcp: list[socket.socket] = []
         self.udp: list[socket.socket] = []
         self.ids: dict[tuple, socket.socket] = {}     # (устройство, номер) сокета → сокет: тот же — не трогать
-        self.assocs: dict[tuple, Assoc] = {}          # (адрес, порт) клиента → связка
-        self.waiting: dict[str, list[Assoc]] = {}     # адрес клиента → связки без первой датаграммы
+        self.binds: dict[tuple, Bind] = {}            # (адрес, порт) клиента → сопоставление
+        self.waiting: dict[str, list[Assoc]] = {}     # адрес клиента → связки, чей сокет ещё не забран
+        self.groups: dict[tuple, Group] = {}          # (логин, адрес клиента) → связки «с любого порта» (Н17)
         self.fail_hours: list[list] = []              # [начало часа, неверных паролей]
         self.fail_addrs: dict[str, float] = {}        # ключ адреса → последний неверный пароль
-        self.st = dict(accepted=0, refused_from=0, limited=0, auth_ok=0, auth_fail=0, auth_blocked=0, no_auth=0,
+        self.st = dict(accepted=0, refused_from=0, limited=0, evicted=0, auth_ok=0, auth_fail=0, auth_blocked=0, no_auth=0,
                        connect=0, connect_fail=0, not_allowed=0, atyp=0, udp_in=0, udp_out=0, udp_drop=0,
                        udp_ambiguous=0, dns_q=0, dns_tcp=0, reloads=0, dropped=0, ctl=0)
         self.ubuf = bytearray(65536 + 300)
@@ -698,8 +761,7 @@ class Server:
                 continue
             self.loop.remove_reader(sk.fileno())
             if sk in self.udp:
-                for a in [a for a in list(self.assocs.values()) if a.udp is sk]:
-                    a.sess.close()
+                self._drop_udp_of(sk)
             sk.close()
         self.tcp = [s for s in self.tcp if s in keep.values()] + new_tcp
         self.udp = [s for s in self.udp if s in keep.values()] + new_udp
@@ -712,10 +774,24 @@ class Server:
                 sk.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
             except OSError:
                 pass
+            _want_pktinfo(sk)
             self.loop.add_reader(sk.fileno(), self.on_udp_client, sk)
         if new_tcp or new_udp:
             log.info("SOCKS5 listens: TCP %s, UDP %s", self.ports(self.tcp), self.ports(self.udp))
         return {"tcp": self.ports(self.tcp), "udp": self.ports(self.udp)}
+
+    def _drop_udp_of(self, sk: socket.socket) -> None:
+        """Сокет UDP порта закрывается (новый порт): ответить через него больше нельзя — связки, чьи сопоставления шли через
+        него, кончаются (вся группа: её потоки — одной программы с одного адреса), клиент свяжется заново."""
+        sess = set()
+        for b in list(self.binds.values()):
+            if b.udp is sk:
+                if b.group is not None:
+                    sess.update(a.sess for a in b.group.assocs)
+                else:
+                    sess.update(a.sess for a in b.user.assocs if a.bind is b)
+        for x in sess:
+            x.close()
 
     @staticmethod
     def ports(socks) -> list[int]:
@@ -743,9 +819,10 @@ class Server:
                 self.st["refused_from"] += 1
                 c.close()
                 continue
-            key = fail_keys(ip)[0]
-            if (len(self.sessions) >= SESSIONS_MAX or self.pre_total >= PRE_TOTAL
-                    or self.pre.get(key, 0) >= PRE_PER_KEY):
+            key, net = pre_keys(ip)
+            if (len(self.sessions) >= SESSIONS_MAX or self.pre.get(key, 0) >= PRE_PER_KEY
+                    or (net != key and len(self.pre_net.get(net, ())) >= PRE_PER_NET)
+                    or (self.pre_total >= PRE_TOTAL and not self._evict())):
                 self.st["limited"] += 1
                 c.close()
                 continue
@@ -758,21 +835,48 @@ class Server:
                 continue
             s = Session(self, c, ip)
             self.sessions.add(s)
+            s.pkey = (key, net)
             self.pre[key] = self.pre.get(key, 0) + 1
+            self.pre_net.setdefault(net, {})[s] = None
             self.pre_total += 1
-            s.task = self.loop.create_task(self.handle(s, key))
+            s.task = self.loop.create_task(self.handle(s))
 
-    async def handle(self, s: Session, key: str) -> None:
+    def pre_done(self, s: Session) -> None:
+        """Соединение больше не «до логина» (логин прошёл, отказ, срок, закрыто): его место — свободно. Один раз."""
+        if s.pkey is None:
+            return
+        key, net = s.pkey
+        s.pkey = None
+        n = self.pre.get(key, 0) - 1
+        if n > 0:
+            self.pre[key] = n
+        else:
+            self.pre.pop(key, None)
+        d = self.pre_net.get(net)
+        if d is not None:
+            d.pop(s, None)
+            if not d:
+                del self.pre_net[net]
+        self.pre_total -= 1
+
+    def _evict(self) -> bool:
+        """Общий предел до логина полон (Н20): место освобождает самое старое ждущее соединение у адреса (у IPv6 — сети /48),
+        у которого ждущих больше всех, — наплыв «пустых» соединений из одной сети вытесняет сам себя, а пользователь с
+        другого адреса входит. → освобождено ли место."""
+        if not self.pre_net:
+            return False
+        net = max(self.pre_net, key=lambda n: len(self.pre_net[n]))
+        s = next(iter(self.pre_net[net]))
+        self.st["evicted"] += 1
+        s.close()
+        return True
+
+    async def handle(self, s: Session) -> None:
         try:
             try:
                 req = await asyncio.wait_for(self.handshake(s), HANDSHAKE_SECS)
             finally:
-                n = self.pre.get(key, 0) - 1
-                if n > 0:
-                    self.pre[key] = n
-                else:
-                    self.pre.pop(key, None)
-                self.pre_total -= 1
+                self.pre_done(s)
             if req is None or s.closed:
                 s.close()
                 return
@@ -1089,12 +1193,17 @@ class Server:
             return
         s.assoc = a
         u.assocs.add(a)
+        if cport == 0:
+            g = self.groups.get((u.login, s.ip))
+            if g is None:
+                g = self.groups[(u.login, s.ip)] = Group(u, s.ip)
+            g.assocs.add(a)
+            a.group = g
         self.waiting.setdefault(s.ip, []).append(a)
-        self.loop.add_reader(a.ofd, self.on_udp_remote, a)
         try:
             lip, lport = peer_ip(s.cli.getsockname()), s.cli.getsockname()[1]
             uport = next((p for p in self.ports(self.udp) if p == lport), self.ports(self.udp)[0])
-            bnd = bnd_for(lip, s.ip, self.conf.own)
+            bnd = bnd_for(lip, s.ip, self.conf.own, self.conf.public)
             s.cli.send(bytes([5, REP_OK, 0]) + addr_bytes(bnd) + struct.pack("!H", uport))
         except (OSError, IndexError, ValueError):
             s.close()
@@ -1120,25 +1229,52 @@ class Server:
             s.close()
 
     def drop_assoc(self, a: Assoc) -> None:
-        self.loop.remove_reader(a.ofd)
-        a.out.close()
-        if a.caddr is not None and self.assocs.get(_akey(a.caddr)) is a:
-            del self.assocs[_akey(a.caddr)]
+        """Связка кончилась (её управляющее соединение закрыто). Её сокет ещё не забран — закрыть. Порт клиента из запроса —
+        уходит её сопоставление. «С любого порта» (Н17) — последняя связка группы уносит все сопоставления, иначе — одно, то,
+        что дольше всех без дела, если сокет этой связки был забран (сопоставлений не больше, чем связок с датаграммами)."""
+        if a.out is not None:
+            a.out.close()
+            a.out = None
         w = self.waiting.get(a.cip)
         if w and a in w:
             w.remove(a)
             if not w:
                 del self.waiting[a.cip]
+        g = a.group
+        if g is None:
+            if a.bind is not None:
+                self._drop_bind(a.bind)
+                a.bind = None
+        else:
+            g.assocs.discard(a)
+            if not g.assocs:
+                for b in list(g.binds.values()):
+                    self._drop_bind(b)
+                if self.groups.get((g.user.login, g.cip)) is g:
+                    del self.groups[(g.user.login, g.cip)]
+            elif a.used and g.binds:
+                self._drop_bind(min(g.binds.values(), key=lambda b: b.seen))
         a.user.assocs.discard(a)
 
-    def _bind_assoc(self, ip: str, port: int) -> Assoc | None:
-        """Первая датаграмма с адреса: к какой связке она. Точный порт из запроса — его; иначе связка «с любого порта» — но
-        только если все такие с этого адреса — одного пользователя: два логина с одного адреса (две программы на сервере,
-        127.0.0.1) иначе могли бы получить датаграммы друг друга, и трафик ушёл бы с чужого адреса пользователя."""
+    def _drop_bind(self, b: Bind) -> None:
+        self.loop.remove_reader(b.ofd)
+        b.out.close()
+        b.pending.clear()
+        if self.binds.get(b.key) is b:
+            del self.binds[b.key]
+        if b.group is not None and b.group.binds.get(b.key) is b:
+            del b.group.binds[b.key]
+
+    def _bind(self, key: tuple, addr, udp: socket.socket, anc: list, now: float) -> Bind | None:
+        """Первая датаграмма с нового порта клиента: чей это поток. Точный порт из запроса — его связка; иначе связка «с
+        любого порта» — но только если все такие с этого адреса — одного логина: два логина с одного адреса (две программы на
+        сервере, 127.0.0.1) иначе могли бы получить датаграммы друг друга, и трафик ушёл бы с чужого адреса пользователя.
+        Сокет связки переходит к новому сопоставлению; у связки «с любого порта» сопоставление — в её группе (Н17)."""
+        ip = key[0]
         w = self.waiting.get(ip)
         if not w:
             return None
-        a = next((x for x in w if x.cport == port), None)
+        a = next((x for x in w if x.cport == key[1]), None)
         if a is None:
             free = [x for x in w if x.cport == 0]
             if not free:
@@ -1150,43 +1286,50 @@ class Server:
         w.remove(a)
         if not w:
             del self.waiting[ip]
-        return a
+        b = Bind(a, key, addr, udp, _reply_anc(udp, anc), now)
+        if b.group is None:
+            a.bind = b
+        else:
+            b.group.binds[key] = b
+        self.binds[key] = b
+        self.loop.add_reader(b.ofd, self.on_udp_remote, b)
+        return b
 
     def on_udp_client(self, udp: socket.socket) -> None:
         buf, mv = self.ubuf, self.umv
+        now = time.monotonic()
         for _ in range(UDP_BATCH):
             try:
-                n, addr = udp.recvfrom_into(buf)
+                n, anc, _fl, addr = udp.recvmsg_into([buf], ANC_SIZE)
             except (BlockingIOError, InterruptedError):
                 return
             except OSError:
                 return
-            a = self.assocs.get(_akey(addr))
-            if a is None:
-                ip = peer_ip(addr)
-                a = self._bind_assoc(ip, addr[1])
-                if a is None:
+            key = _akey(addr)
+            b = self.binds.get(key)
+            if b is None:
+                b = self._bind(key, addr, udp, anc, now)
+                if b is None:
                     self.st["udp_drop"] += 1
                     continue
-                a.caddr, a.udp = addr, udp
-                self.assocs[_akey(addr)] = a
-            elif a.udp is not udp:
+            elif b.udp is not udp:
                 self.st["udp_drop"] += 1
                 continue
+            b.seen = now
             try:
-                dst, off = self._udp_dst(a, mv, n)
+                dst, off = self._udp_dst(b, mv, n)
             except (IndexError, ValueError, Refuse):
                 self.st["udp_drop"] += 1
                 continue
             if dst is None:
                 continue
             try:
-                a.out.sendto(mv[off:n], dst)
+                b.out.sendto(mv[off:n], dst)
                 self.st["udp_out"] += 1
             except OSError:
                 pass
 
-    def _udp_dst(self, a: Assoc, mv: memoryview, n: int):
+    def _udp_dst(self, a: Bind, mv: memoryview, n: int):
         """Заголовок датаграммы клиента → ((адрес, порт), начало данных); имя без адреса в кэше — в очередь (None, 0)."""
         if n < 10 or mv[0] or mv[1] or mv[2]:          # RSV и FRAG: кусков не собираем
             raise ValueError("bad header")
@@ -1224,7 +1367,7 @@ class Server:
             raise Refuse(REP_NOT_ALLOWED)
         return (ip, port), off
 
-    async def _udp_resolve(self, a: Assoc, name: str) -> None:
+    async def _udp_resolve(self, a: Bind, name: str) -> None:
         try:
             ip = await self.resolve(a.user, name)
         except (Refuse, OSError):
@@ -1240,8 +1383,9 @@ class Server:
             except OSError:
                 pass
 
-    def on_udp_remote(self, a: Assoc) -> None:
+    def on_udp_remote(self, a: Bind) -> None:
         buf, mv = self.ubuf, self.umv
+        a.seen = time.monotonic()
         for _ in range(UDP_BATCH):
             try:
                 n, src = a.out.recvfrom_into(mv[10:])
@@ -1249,8 +1393,6 @@ class Server:
                 return
             except OSError:
                 return
-            if a.caddr is None:
-                continue
             h = a.hdrs.get(src)
             if h is None:
                 h = b"\x00\x00\x00" + addr_bytes(src[0]) + struct.pack("!H", src[1])
@@ -1258,7 +1400,10 @@ class Server:
                     a.hdrs[src] = h
             buf[0:10] = h
             try:
-                a.udp.sendto(mv[:10 + n], a.caddr)
+                if a.anc:                 # с адреса, на который клиент слал (Н18)
+                    a.udp.sendmsg((mv[:10 + n],), a.anc, 0, a.caddr)
+                else:
+                    a.udp.sendto(mv[:10 + n], a.caddr)
                 self.st["udp_in"] += 1
             except OSError:
                 pass
@@ -1284,6 +1429,12 @@ class Server:
                     s.user = n
                 for a in n.assocs:
                     a.user = n
+                    if a.bind is not None:
+                        a.bind.user = n
+                    if a.group is not None:
+                        a.group.user = n
+                        for b in a.group.binds.values():
+                            b.user = n
                 continue
             for s in list(old.sessions):
                 s.abort()
@@ -1305,7 +1456,7 @@ class Server:
         # просит перечитать, если они разные (удалённый пользователь не остаётся с доступом, если reload не дошёл)
         return dict(self.st, version=VERSION, pid=os.getpid(), conf=self.conf.sum, users=len(self.users),
                     sessions=len(self.sessions),
-                    assocs=len(self.assocs) + sum(map(len, self.waiting.values())), online=online,
+                    assocs=sum(len(u.assocs) for u in self.users.values()), binds=len(self.binds), online=online,
                     tcp=self.ports(self.tcp), udp=self.ports(self.udp),
                     fails_day=sum(c for _, c in self.fail_hours), fail_addrs_day=len(self.fail_addrs))
 
@@ -1412,6 +1563,33 @@ def _asked(u: User, name: str, f: asyncio.Task) -> None:
 
 def _akey(addr) -> tuple:
     return peer_ip(addr), addr[1]
+
+
+def _want_pktinfo(sk: socket.socket) -> None:
+    """Сокет UDP порта сообщает адрес назначения каждой датаграммы (Н18): ответ — с него. У двойного сокета IPv6 и для IPv4
+    (адрес вида ::ffff:a.b.c.d). Не вышло — ответы с адреса, который выберет ядро (как до 5в2), вслух в журнал."""
+    try:
+        if sk.family == socket.AF_INET6:
+            sk.setsockopt(socket.IPPROTO_IPV6, IPV6_RECVPKTINFO, 1)
+        else:
+            sk.setsockopt(socket.IPPROTO_IP, IP_PKTINFO, 1)
+    except OSError as e:
+        log.warning("SOCKS5: UDP replies go from the address the kernel picks: %s", e)
+
+
+def _reply_anc(udp: socket.socket, anc) -> list:
+    """Адрес назначения первой датаграммы клиента → ancillary для ответов с него же (Н18): у сервера несколько адресов
+    (дополнительный IPv4, два IPv6 на интерфейсе), и ответ с адреса, который выбрало бы ядро, hev, sing-box и Xray
+    отбрасывают — UDP у них не шёл вовсе. Интерфейс — только у адреса fe80::/10 (без него такой адрес не выбрать); у
+    остальных путь выбирает маршрут. Нет сведений — [] (ответ с адреса, который выберет ядро)."""
+    for level, typ, data in anc or ():
+        if level == socket.IPPROTO_IPV6 and typ == IPV6_PKTINFO and len(data) >= 20:
+            dst, ifi = data[:16], struct.unpack("=i", data[16:20])[0]
+            keep = ifi if dst[0] == 0xFE and dst[1] & 0xC0 == 0x80 else 0
+            return [(socket.IPPROTO_IPV6, IPV6_PKTINFO, dst + struct.pack("=i", keep))]
+        if level == socket.IPPROTO_IP and typ == IP_PKTINFO and len(data) >= 12:
+            return [(socket.IPPROTO_IP, IP_PKTINFO, struct.pack("=i4s4s", 0, data[8:12], bytes(4)))]
+    return []
 
 
 def _keepalive(s: socket.socket) -> None:

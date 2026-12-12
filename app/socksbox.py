@@ -28,7 +28,10 @@ import logging
 import os
 import random
 import secrets
+import socket
 import string
+import threading
+import time
 import urllib.parse
 
 from . import awgserver, config, routernet, socksinput, system
@@ -45,6 +48,9 @@ LOG = "socks.log"
 GUARD = "guard.nft"
 LOGIN_LEN, PASSWORD_LEN = 8, 20             # Р28: логин — 8 случайных знаков (не имя клиента), пароль — 20
 MODE_LABEL = "awg-router.socks-mode"        # метка контейнера: "host" — сделан для режима хоста (часть 3в2)
+PUBLIC_EVERY = 300.0                         # имя входящего адреса разбирается заново не чаще (Н19)
+PUBLIC_RETRY = 60.0                          # не разобралось — снова через минуту (прежние адреса остаются)
+PUBLIC_MAX = 8
 LOGIN_ABC = string.ascii_lowercase + string.digits
 PASSWORD_ABC = string.ascii_letters + string.digits
 
@@ -412,8 +418,9 @@ def dns_for(st: dict, lay: dict | None) -> list[str]:
     return out or list(users.DEFAULT_DNS)
 
 
-def program_config(hd: str, sc: awgserver.ServerConf, dns, accept: dict | None = None, own=()) -> dict:
-    """Файл настроек программы (socksinput.build_config): соль прежнего файла остаётся, пока пароль тот же."""
+def program_config(hd: str, sc: awgserver.ServerConf, dns, accept: dict | None = None, own=(), public=()) -> dict:
+    """Файл настроек программы (socksinput.build_config): соль прежнего файла остаётся, пока пароль тот же; public —
+    публичные адреса сервера (Н19, public_addrs)."""
     try:
         with open(os.path.join(run_dir(hd), INPUT_CONF), encoding="utf-8") as f:
             old = json.load(f)
@@ -421,7 +428,7 @@ def program_config(hd: str, sc: awgserver.ServerConf, dns, accept: dict | None =
         old = None
     us = [{"login": u["login"], "password": u["password"], "addr": u["addr"]} for u in users(sc)]
     return socksinput.build_config(us, str(sc.network.network) if sc.network else None, dns, accept, own,
-                                   old=old if isinstance(old, dict) else None)
+                                   old=old if isinstance(old, dict) else None, public=public)
 
 
 def sync_program(hd: str, cfg: dict) -> bool:
@@ -460,7 +467,7 @@ def apply_users(hd: str, sc: awgserver.ServerConf) -> bool:
     us = [{"login": u["login"], "password": u["password"], "addr": u["addr"]} for u in users(sc)]
     acc = old.get("accept") if isinstance(old.get("accept"), dict) else None
     cfg = socksinput.build_config(us, str(sc.network.network) if sc.network else old.get("subnet"),
-                                  old.get("dns") or [], acc, old.get("own") or [], old=old)
+                                  old.get("dns") or [], acc, old.get("own") or [], old=old, public=old.get("public") or [])
     if not sync_program(hd, cfg):
         return False
     try:
@@ -498,6 +505,58 @@ def own_addrs() -> list[str]:
         return out
     except (OSError, ValueError, TypeError, system.SysError):
         return []
+
+
+_public: dict[str, tuple[list[str], float]] = {}    # имя → (адреса, когда разбирать снова)
+_public_busy: set[str] = set()
+_public_lock = threading.Lock()
+
+
+def public_addrs(hosts, lookup=None) -> list[str]:
+    """Публичные адреса сервера для программы входа (Н19, часть 5в2): клиенту из интернета, который подключился к частному
+    адресу (облако с NAT 1:1 — публичного адреса на интерфейсе нет), программа называет в ответе на UDP ASSOCIATE адрес
+    отсюда, а не нули. hosts — входящие адреса SOCKS5 (адрес или имя; первым — выбранный у протокола): адреса — как есть,
+    оба вида (правило «готово к IPv6»: сервер без IPv4 — тоже); имя — его адреса IPv4 и IPv6, разобранные панелью в своём
+    потоке (проход DNS не ждёт), не чаще раза в PUBLIC_EVERY; пока не разобрано — его адресов нет (программа называет нули,
+    как до 5в2), не разобралось снова — прежние остаются. У имени — по возрастанию: порядок в ответе DNS меняется, и файл
+    программы переписывался бы каждый раз (П47)."""
+    now = time.monotonic()
+    out: list[str] = []
+    for h in hosts:
+        h = str(h or "").strip().strip("[]")
+        if not h:
+            continue
+        try:
+            out.append(str(ipaddress.ip_address(h.split("%", 1)[0])))
+            continue
+        except ValueError:
+            pass
+        with _public_lock:
+            addrs, until = _public.get(h, ([], 0.0))
+            if until <= now and h not in _public_busy:
+                _public_busy.add(h)
+                threading.Thread(target=_public_lookup, args=(h, lookup or _lookup_all), daemon=True).start()
+        out += addrs
+    return list(dict.fromkeys(out))[:PUBLIC_MAX]
+
+
+def _lookup_all(name: str) -> list[str]:
+    return [a[4][0] for a in socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)]
+
+
+def _public_lookup(name: str, lookup) -> None:
+    try:
+        got = sorted({ipaddress.ip_address(str(a).split("%", 1)[0]) for a in lookup(name)},
+                     key=lambda a: (a.version, a))
+    except (OSError, UnicodeError, ValueError):
+        got = []
+    with _public_lock:
+        _public_busy.discard(name)
+        old = _public.get(name, ([], 0.0))[0]
+        if got:
+            _public[name] = ([str(a) for a in got], time.monotonic() + PUBLIC_EVERY)
+        else:
+            _public[name] = (old, time.monotonic() + PUBLIC_RETRY)
 
 
 def ctl_path(hd: str) -> str:
