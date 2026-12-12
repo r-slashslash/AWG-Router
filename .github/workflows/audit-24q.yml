@@ -855,6 +855,9 @@ jobs:
       - name: Snapshots gone
         if: always()
         run: $V snapgone
+      - name: The rule 80/tcp the VPS had before part 6b2 (phase f removed it - nothing listened there) - back
+        if: always() && contains(github.event.head_commit.message, 'ufw80back')
+        run: $V ufwrule 80/tcp
       - name: Workspace owner back
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"

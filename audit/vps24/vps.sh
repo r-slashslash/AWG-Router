@@ -655,6 +655,9 @@ vpsback)  # VPS — как был до стенда: модуль ядра с и
     [ "$bv" = "$av" ] || res "vpsback: $k differs from before the stand: [$bv] -> [$av]"
   done ;;
 
+ufwrule)  # $3: правило ufw, которое было на VPS до стенда части 6б2 и которое унесло удаление «убрать всё» (на 80 никто не слушал)
+  ufw allow "$3" >/dev/null 2>&1; res "ufwrule: $3 back: $(ufw show added 2>/dev/null | grep -cx "ufw allow $3")" ;;
+
 snapgone)  # снимки прочь (после уборки стенда)
   rm -rf "$SNAP"; res "snapgone: $([ -e "$SNAP" ] && echo left || echo gone)" ;;
 
