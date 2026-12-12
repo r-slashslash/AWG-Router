@@ -12,6 +12,9 @@
 #   phase:e — где клиент AmneziaWG получил ответ SITE1: переход в режим хоста, загрузка в нём, удаление «убрать всё»;
 #   phase:f — часть 6б2: то же, что e, с кодом части 6б — удаление «убрать всё» в режиме хоста: 0 ответов SITE1, после — ничего,
 #             кроме Docker (снимки системы до стенда и после), потом VPS как был (модуль с источником, kernel.panic);
+#   phase:g — часть 6в: один DNS — одна программа на клиентов AmneziaWG, WireGuard и пользователей SOCKS5, список 300 000 доменов,
+#             настоящие DoH и DoT из России; выключатели под непрерывными новыми именами клиента другого протокола; память и
+#             процессор на 1 vCPU; оба режима; потом удаление, VPS как был (модуль с источником, kernel.panic, правила ufw);
 #   phase:cl — уборка после упавшей фазы; phase:diag — что стоит на машине.
 # Удалить вместе с веткой audit-tmp-24q; метки audit-24q-* в пакете ghcr.io — владелец.
 name: audit-24q
@@ -42,7 +45,7 @@ jobs:
           path: ${{ runner.temp }}/rdv
           key: rdv-${{ github.run_id }}
   images:
-    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:e') || contains(github.event.head_commit.message, 'phase:f')
+    if: contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:e') || contains(github.event.head_commit.message, 'phase:f') || contains(github.event.head_commit.message, 'phase:g')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -858,6 +861,98 @@ jobs:
       - name: The rule 80/tcp the VPS had before part 6b2 (phase f removed it - nothing listened there) - back
         if: always() && contains(github.event.head_commit.message, 'ufw80back')
         run: $V ufwrule 80/tcp
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  g1:
+    if: contains(github.event.head_commit.message, 'phase:g')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 200
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps24/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: What is on the machine
+        run: uptime; df -h / | tail -1; free -m | head -2; sudo docker ps -a --format '{{.Names}} {{.Status}}'; sudo ufw status | head -1
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: No spoll, no SOCKS5 probes (1 vCPU - the DNS program is measured)
+        run: $V gsetup
+      - name: The branch archive with IMAGES
+        run: $V branch "${{ needs.images.outputs.panel }}" "${{ needs.images.outputs.server }}"
+      - name: Install 1.26.0
+        run: $V pre
+      - name: Update to the branch
+        run: $V up
+      - name: AmneziaWG client, dead exit, rules, DNS on the server
+        run: $V prep
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socksg
+      - name: One DNS - the 300 000 list, real DoH servers
+        run: $V dnsg
+      - name: Names of SOCKS5 users - the same program (container mode)
+        if: always()
+        run: $V snames container
+      - name: Switches under continuous names of another protocol's client (container mode, DoH)
+        if: always()
+        run: $V dnsswitch "container DoH"
+      - name: Memory and CPU of the DNS program (container mode, DoH)
+        if: always()
+        run: $V dnsload "container DoH"
+      - name: DoT servers
+        if: always()
+        run: $V dotg
+      - name: Switches (container mode, DoT)
+        if: always()
+        run: $V dnsswitch "container DoT"
+      - name: Memory and CPU (container mode, DoT)
+        if: always()
+        run: $V dnsload "container DoT"
+      - name: To host mode
+        if: always()
+        run: $V hostg
+      - name: Names of SOCKS5 users - the same program (host mode)
+        if: always()
+        run: $V snames host
+      - name: Switches (host mode, DoT)
+        if: always()
+        run: $V dnsswitch "host DoT"
+      - name: Memory and CPU (host mode, DoT)
+        if: always()
+        run: $V dnsload "host DoT"
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: Snapshots gone
+        if: always()
+        run: $V snapgone
       - name: Workspace owner back
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"

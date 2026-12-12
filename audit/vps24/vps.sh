@@ -11,6 +11,10 @@
 # ни одного ответа SITE1, после — ничего, кроме Docker (снимок системы до стенда и после: правила ufw, модуль и источник Amnezia,
 # файлы загрузки, kernel.panic, папки, службы, контейнеры, образы, таблицы, интерфейсы); потом VPS — как был (модуль с источником,
 # kernel.panic) установщиком ветки (--install-kernel). Снимки — в $SNAP (переживают уборку стенда).
+# Часть 6в (phase:g): один DNS на тестовом VPS — одна программа на клиентов AmneziaWG, WireGuard и пользователей SOCKS5 со списком
+# 300 000 доменов «Напрямую» и настоящими DoH и DoT из России; выключатели WireGuard, SOCKS5 и AmneziaWG под непрерывными новыми
+# именами клиента другого протокола (потери, задержки, тот же процесс, новые соединения к серверам DNS против окна без
+# выключателей); память и процессор программы на 1 vCPU; оба режима; уборка без удаления модуля (VPS как был — samesys).
 #   sudo bash vps.sh own <шаг> [аргументы]
 set -uo pipefail
 MODE=$1; STEP=$2
@@ -23,7 +27,7 @@ L=/var/lib/awgr24             # журналы — тоже
 LOGS=$L
 REL=v1.26.0
 REL_URL="https://github.com/r-slashslash/AWG-Router/releases/download/$REL/awg-router.tar.gz"
-S1=203.0.113.80; S2=203.0.113.81; SP=8088; SP5=8090
+S1=203.0.113.80; S2=203.0.113.81; SP=8088; SP5=8090; DNSIP=77.88.8.8
 SOUT4=192.0.2.1
 SUSERS="loc nbr out4 out6 ext gss dir"
 mkdir -p "$P" "$L"
@@ -198,6 +202,97 @@ acc() { # $1 both | local | inet — «Принимать подключения
   sstate "accept $1"
 }
 
+# ----------------------------------------------------------------------------------------- часть 6в: один DNS
+wait_wg() { wait_log "$L/probe-wg.log" "$1" 3; }
+pause() { pkill -STOP -f "python3 $P/(probe|spoll|sprobe)\.py" 2>/dev/null; }
+resume() { pkill -CONT -f "python3 $P/(probe|spoll|sprobe)\.py" 2>/dev/null; }
+since() { python3 -c "import sys, time; print(round(time.time() - float(sys.argv[1]), 1))" "$1"; }
+dnsprogs() { python3 "$HERE/memwatch.py" pids; }
+mkwg() { # $1 конфиг клиента WireGuard из панели → wgc.conf и wg-addr (адрес сервера — адрес хоста)
+  python3 - "$1" "$HIP:$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$1")" "$P/wgc.conf" "$S1/32, $S2/32, $DNSIP/32" <<'PY'
+import sys
+src, ep, out, allowed = sys.argv[1:5]
+iface, peer, sec = [], [], None
+for ln in open(src).read().splitlines():
+    s = ln.strip()
+    if s.startswith("["):
+        sec = s
+        continue
+    if not s or "=" not in s:
+        continue
+    k, v = [x.strip() for x in s.split("=", 1)]
+    if sec == "[Interface]" and k == "PrivateKey":
+        iface.append(f"{k} = {v}")
+    elif sec == "[Peer]" and k in ("PublicKey", "PresharedKey"):
+        peer.append(f"{k} = {v}")
+open(out, "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
+                     + f"\nEndpoint = {ep}\nAllowedIPs = {allowed}\nPersistentKeepalive = 5\n")
+PY
+  sed -n 's/^Address *= *\([^,]*\).*/\1/p' "$1" >"$P/wg-addr"
+  chmod 600 "$P/wgc.conf"
+}
+dnscnt_up() { # счётчики новых соединений к серверам DNS (forward — программа в сети маршрутизатора, output — режим хоста); «блок»
+  nft delete table inet u_dns6 2>/dev/null
+  local c="" r="" k a pt
+  for k in y:77.88.8.8 g:8.8.8.8 c:1.1.1.1 q:9.9.9.9; do
+    a=${k#*:}
+    for pt in 443 853 53; do
+      c="$c  counter ${k%%:*}$pt {}\n"
+      r="$r    ip daddr $a th dport $pt counter name ${k%%:*}$pt\n"
+    done
+  done
+  printf "table inet u_dns6 {\n$c  chain m {\n$r  }\n  chain f {\n    type filter hook forward priority -40; policy accept;\n    ct state new jump m\n  }\n  chain o {\n    type filter hook output priority -40; policy accept;\n    ct state new jump m\n  }\n  chain b {\n    type filter hook forward priority -45; policy accept;\n  }\n  chain bo {\n    type filter hook output priority -45; policy accept;\n  }\n}\n" | nft -f -
+}
+dnscnt() { nft -j list counters table inet u_dns6 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    d = {}
+c = {x["counter"]["name"]: x["counter"]["packets"] for x in d.get("nftables", []) if "counter" in x}
+print(" ".join(f"{k}={v}" for k, v in sorted(c.items()) if v) or "none")'; }
+blockdns() { local s="{ 77.88.8.8, 8.8.8.8, 1.1.1.1, 9.9.9.9 }"; nft add rule inet u_dns6 b ip daddr "$s" drop; nft add rule inet u_dns6 bo ip daddr "$s" drop; }
+unblockdns() { nft flush chain inet u_dns6 b 2>/dev/null; nft flush chain inet u_dns6 bo 2>/dev/null; }
+socks_net() { python3 -c 'import ipaddress, re, sys
+m = re.search(r"^Address *= *([0-9./]+)", open(sys.argv[1]).read(), re.M)
+print(ipaddress.ip_network(m[1], strict=False) if m else "")' "$SDIR/socks.conf" 2>/dev/null; }
+sdns_x() { # где видны запросы имён пользователей SOCKS5: сеть маршрутизатора (режим контейнера) или хост (режим хоста)
+  if hmode; then "$@"; else in_ns awg-router-net "$@"; fi
+}
+sdns_up() { # счётчик запросов DNS с подсети пользователей SOCKS5 к :53 — там, где их ждёт программа DNS
+  local n; n=$(socks_net); [ -n "$n" ] || { res "sdns: no SOCKS5 subnet"; return 1; }
+  sdns_x nft delete table inet u_sdns 2>/dev/null
+  printf 'table inet u_sdns {\n  counter q {}\n  chain p {\n    type filter hook prerouting priority -300; policy accept;\n    ip saddr %s udp dport 53 counter name q\n    ip saddr %s tcp dport 53 counter name q\n  }\n}\n' "$n" "$n" | sdns_x nft -f -
+}
+sdns_cnt() { sdns_x nft -j list counters table inet u_sdns 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print(sum(x["counter"]["packets"] for x in json.load(sys.stdin).get("nftables", []) if "counter" in x))
+except ValueError:
+    print("?")'; }
+dq() { # $1 сеть клиента, $2 имя [$3 тип] → «RCn ANm t=…» (запрос к $DNSIP: DNS на сервере его перехватывает)
+  ip netns exec "$1" python3 "$HERE/dq.py" "$DNSIP" "$2" "${3:-1}" 2>&1
+}
+dnsstate() { # $1 метка: программы DNS и что о DNS говорит «Сервер»
+  res "$1: DNS programs [$(dnsprogs)]"
+  res "$1: Server tab DNS $(api GET server | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+keep = ("client_dns", "panel_dns", "panel_dns_enc", "panel_dns_addrs", "panel_dns_state")
+print(json.dumps({k: d.get(k) for k in keep})[:600])' | noip)"
+}
+dqall() { # $1 метка: клиенты обоих протоколов — имя из списка (настоящий сервер), ya.ru (в списке), vk.com (нет — «По умолчанию»), сигнал Firefox
+  local ns who n
+  for ns in ucli:AmneziaWG uwg:WireGuard; do
+    who=${ns#*:}; ns=${ns%%:*}; n="x$(date +%s%N | tail -c 8).awgr6.test"
+    res "$1: $who client: list name [$(dq "$ns" "$n")] ya.ru [$(dq "$ns" ya.ru)] vk.com [$(dq "$ns" vk.com)] use-application-dns.net [$(dq "$ns" use-application-dns.net)]"
+  done
+}
+dlres() { # $1 файл dnsload: строка итога и секунды, где были потери или ответ дольше 2 с
+  grep '^RESULT' "$1" | sed "s/^RESULT /RESULT $MODE /" | tee -a "$L/results.txt"
+  awk '$1 == "T" { for (i = 1; i <= NF; i++) { if ($i == "started") s = $(i + 1); if ($i == "answered<=2s") a = $(i + 1); if ($i == "none") n = $(i + 1) }
+       if (n > 0 || a < s) print "  slow or lost:", $0 }' "$1" | head -n 20
+}
+
 case "$STEP" in
 pre)
   [ -e "$DIR" ] && { res "pre: $DIR exists - the VPS is not clean, stop"; exit 1; }
@@ -257,7 +352,8 @@ prep)  # клиент AmneziaWG, мёртвый выход «По умолчан
   api GET "users/$(qk "$pk")/config" | jq_py 'd["conf"]' >"$L/client-orig.conf"
   port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$L/client-orig.conf")
   echo "$HIP" >"$P/hostip"; echo "$HIP6" >"$P/hostip6"; chmod 600 "$P/hostip" "$P/hostip6"
-  python3 - "$L/client-orig.conf" "$HIP:$port" "$P" "$S1/32, $S2/32" <<'PY'
+  sed -n 's/^DNS *= *//p' "$L/client-orig.conf" | head -1 >"$P/awg-dns-line"
+  python3 - "$L/client-orig.conf" "$HIP:$port" "$P" "$S1/32, $S2/32, $DNSIP/32" <<'PY'
 import sys
 src, ep, out, allowed = sys.argv[1:5]
 iface, peer, sec = [], [], None
@@ -547,15 +643,18 @@ except (OSError, ValueError):
 def where(t):
     prev = [m for m in marks if m[0] <= t]
     return f"+{t - prev[-1][0]:.1f}s after '{prev[-1][1][:90]}'" if prev else "before any mark"
-try:
-    for ln in open(f"{L}/probe.log"):
-        p = ln.split()
-        if len(p) >= 3 and p[1] == "OK":
-            print(f"RESULT leaks: AmneziaWG client got SITE1 at {p[0]} - {where(float(p[0]))}")
-except (OSError, ValueError):
-    pass
-print(f"RESULT leaks: over {len(seg)} segment(s) - SITE1 at the site {s1} (SITE2 {s2}); AmneziaWG probes {n}, SITE1 answers {a1}; SOCKS5 SITE1 answers {sp}")
-print("RESULT leaks: " + ("PASS (nothing past the dead exit)" if not (s1 or a1 or any(sp.values())) else "FAIL"))
+a1w = 0
+for f, who in (("probe.log", "AmneziaWG"), ("probe-wg.log", "WireGuard")):
+    try:
+        for ln in open(f"{L}/{f}"):
+            p = ln.split()
+            if len(p) >= 3 and p[1] == "OK":
+                print(f"RESULT leaks: {who} client got SITE1 at {p[0]} - {where(float(p[0]))}")
+                a1w += who == "WireGuard"
+    except (OSError, ValueError):
+        pass
+print(f"RESULT leaks: over {len(seg)} segment(s) - SITE1 at the site {s1} (SITE2 {s2}); AmneziaWG probes {n}, SITE1 answers {a1}; WireGuard SITE1 answers {a1w}; SOCKS5 SITE1 answers {sp}")
+print("RESULT leaks: " + ("PASS (nothing past the dead exit)" if not (s1 or a1 or a1w or any(sp.values())) else "FAIL"))
 PY
   ;;
 
@@ -571,8 +670,10 @@ clean)
   systemctl stop awgr24-live.service awgr24-probe.service >/dev/null 2>&1
   systemctl disable awgr24-probe.service >/dev/null 2>&1; rm -f /etc/systemd/system/awgr24-probe.service; systemctl daemon-reload
   pkill -f "python3 $P/" 2>/dev/null; pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
-  for n in usite ucli uout unbr; do ip netns del "$n" 2>/dev/null; done
-  for i in usite0 uc0 uo0 un0; do ip link del "$i" 2>/dev/null; done
+  for n in usite ucli uout unbr uwg; do ip netns del "$n" 2>/dev/null; done
+  for i in usite0 uc0 uo0 un0 uw0; do ip link del "$i" 2>/dev/null; done
+  pkill -f "http.server --bind 127.0.0.1 8091" 2>/dev/null
+  nft delete table inet u_dns6 2>/dev/null; nft delete table inet u_sdns 2>/dev/null
   [ -n "$H6B" ] && ip -6 addr del "$H6B/64" dev "$HIF" 2>/dev/null
   if command -v awg-router >/dev/null 2>&1 && [ -d "$DIR" ]; then
     printf 'yes\n2\n2\n' | timeout 600 script -qec "awg-router uninstall" /dev/null >"$L/uninstall-clean.log" 2>&1
@@ -660,6 +761,238 @@ ufwrule)  # $3: правило ufw, которое было на VPS до сте
 
 snapgone)  # снимки прочь (после уборки стенда)
   rm -rf "$SNAP"; res "snapgone: $([ -e "$SNAP" ] && echo left || echo gone)" ;;
+
+# ----------------------------------------------------------------------------------------- часть 6в: один DNS (phase:g)
+gsetup)  # без взгляда spoll и проб SOCKS5 (на 1 vCPU они мешали бы замеру программы DNS)
+  touch "$P/nopoll"; rm -f "$L/sport"; res "gsetup: no spoll, no SOCKS5 probes" ;;
+
+wgprep)  # клиент WireGuard: сервер WireGuard панели (включён по умолчанию), клиент — WireGuard ядра в сети uwg
+  for i in $(seq 1 120); do [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && break; sleep 1; done
+  res "wgprep: the WireGuard input after ${i}s: $(cst awg-router-wg)"
+  pk=$(api POST users '{"name": "vps-wg", "proto": "wg"}' | jq_py 'd["public_key"]') || { res "wgprep: no WireGuard client"; exit 1; }
+  echo "$pk" >"$P/pk-wg"
+  api GET "users/$(qk "$pk")/config" | jq_py 'd["conf"]' >"$L/wg-orig.conf"
+  res "wgprep: the DNS line of the WireGuard config: [$(sed -n 's/^DNS *= *//p' "$L/wg-orig.conf" | noip)], of the AmneziaWG config: [$(noip <"$P/awg-dns-line")]"
+  mkwg "$L/wg-orig.conf"; rm -f "$L/wg-orig.conf"
+  docker cp awg-router:/usr/bin/wg "$P/bin/wg" 2>/dev/null
+  live 7200
+  t=$(wait_wg 90) && res "wgprep: the WireGuard client ($(cat "$L/wgtool" 2>/dev/null)) reaches SITE2 (Direct) after ${t}s" \
+    || res "wgprep: the WireGuard client does NOT reach SITE2 ($(tail -n 2 "$L/probe-wg.log" | tr '\n' ' '))" ;;
+
+socksg)  # SOCKS5: включить, два пользователя — dir (личный «Напрямую») и ext («По умолчанию» — мёртвый выход); без проб
+  sswset on; saccset both
+  r=$(api PUT server '{"socks": {"on": true}}'); res "socksg: switched on: $(echo "$r" | head -c 160 | noip)"
+  for i in $(seq 1 180); do [ "$(cst awg-router-socks)" = running/always ] && [ -n "$(sport)" ] && break; sleep 1; done
+  res "socksg: the input after ${i}s: $(cst awg-router-socks), port $([ -n "$(sport)" ] && echo set || echo none)"
+  for u in dir ext; do
+    r=$(api POST users "{\"name\": \"p6-$u\", \"proto\": \"socks\", \"login\": \"p6$u\", \"password\": \"$(spw "$u")\"}")
+    echo "$r" | jq_py 'd["public_key"]' >"$P/pk-s-$u" 2>/dev/null || res "socksg: no user $u: $(echo "$r" | head -c 160)"
+  done
+  r=$(api PUT "clients/$(qk "$(cat "$P/pk-s-dir")")" '{"outbound": "direct", "rules_mode": "inherit"}')
+  res "socksg: user dir - personal Default Direct: $(echo "$r" | head -c 120)" ;;
+
+dnsg)  # один DNS: список 300 000 доменов «Напрямую» (в нём и ya.ru), серверы — настоящие, DoH (77.88.8.8, 8.8.8.8), «DNS на сервере»
+  python3 - "$P/big.txt" <<'PY'
+import sys
+with open(sys.argv[1], "w") as f:
+    f.write("awgr6.test\nya.ru\n")
+    for i in range(299998):
+        f.write(f"n{i}.d{i % 997}.awgr6-list.net\n")
+PY
+  pkill -f "http.server --bind 127.0.0.1 8091" 2>/dev/null
+  nohup python3 -m http.server --bind 127.0.0.1 8091 --directory "$P" >/dev/null 2>&1 &
+  sleep 1
+  dnscnt_up
+  big=$(api POST lists '{"kind": "domains", "source": "http://127.0.0.1:8091/big.txt", "name": "big300k"}' | jq_py 'd["id"]') \
+    || { res "dnsg: the list was not added"; exit 1; }
+  echo "$big" >"$P/big"
+  r=$(api PUT routing "{\"default\": \"up:$(cat "$P/eid")\", \"rules\": [{\"lists\": [\"$(cat "$P/lid2")\"], \"outbound\": \"direct\"}, {\"lists\": [\"ru\"], \"outbound\": \"direct\", \"enabled\": true}, {\"lists\": [\"$big\"], \"outbound\": \"direct\"}]}")
+  echo "$r" | grep -q http_error && res "dnsg: routing failed $(echo "$r" | head -c 300)"
+  res "dnsg: DNS: $(api PUT server '{"client_dns": "77.88.8.8, 8.8.8.8", "panel_dns": true, "panel_dns_enc": "doh", "confirm": true}' | head -c 200 | noip)"
+  t0=$(date +%s)
+  for i in $(seq 1 60); do
+    n=$(api GET state | python3 -c 'import json, sys
+d = json.load(sys.stdin); big = open(sys.argv[1]).read().strip()
+l = [x for x in d.get("lists", []) if x.get("id") == big]
+print((l[0].get("count") or l[0].get("size") or 0) if l else 0)' "$P/big" 2>/dev/null)
+    [ "${n:-0}" -gt 1000 ] 2>/dev/null && break; sleep 5
+  done
+  res "dnsg: the list loaded in $(( $(date +%s) - t0 ))s: $(api GET state | python3 -c 'import json, sys
+d = json.load(sys.stdin); big = open(sys.argv[1]).read().strip()
+l = [x for x in d.get("lists", []) if x.get("id") == big]
+print({k: v for k, v in (l[0] if l else {}).items() if k not in ("source",)})' "$P/big" | cut -c1-300)"
+  sleep 60   # правила с новым списком и программа DNS с ним
+  dnsstate dnsg
+  dqall dnsg
+  sleep 3; res "dnsg: new connections to the DNS servers so far: [$(dnscnt)] (DoH: only y443/g443)"
+  python3 "$HERE/memwatch.py" 10 1 "$MODE dnsg idle with the list" | tee -a "$L/results.txt" ;;
+
+snames)  # $3 метка: имена пользователей SOCKS5 — та же программа DNS (счётчик запросов с подсети SOCKS5 к :53) и пути по пользователю
+  sdns_up
+  c0=$(sdns_cnt)
+  out=$(ip netns exec uout python3 - "$HIP" "$(sport)" "$(spw dir)" "$(spw ext)" "x$(date +%s%N | tail -c 8).awgr6.test" <<'PY'
+import socket, struct, sys
+h, p, pd, pe, rnd = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+def go(user, pw, name):
+    s = socket.create_connection((h, p), 8)
+    s.sendall(b"\x05\x01\x02"); s.recv(2)
+    s.sendall(bytes([1, len(user)]) + user.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        return "DENY"
+    s.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name.encode() + struct.pack(">H", 80))
+    r = s.recv(10)
+    if len(r) < 2 or r[1] != 0:
+        return f"REFUSED{r[1]:02x}" if len(r) > 1 else "REFUSED"
+    s.sendall(b"GET / HTTP/1.0\r\nHost: " + name.encode() + b"\r\n\r\n")
+    s.settimeout(10)
+    d = s.recv(200)
+    return "HTTP " + d.split(b"\r\n")[0].decode("latin-1")[:30] if d.startswith(b"HTTP/") else "ODD"
+for user, pw, name in (("p6dir", pd, "ya.ru"), ("p6dir", pd, "vk.com"), ("p6ext", pe, "ya.ru"), ("p6ext", pe, "vk.com"),
+                       ("p6ext", pe, rnd)):
+    try:
+        print(f"{user} {name}: {go(user, pw, name)}")
+    except OSError as e:
+        print(f"{user} {name}: ERR {e}")
+PY
+)
+  printf '%s\n' "$out" | while read -r l; do res "snames $3: $l"; done
+  c1=$(sdns_cnt)
+  res "snames $3: DNS queries from the SOCKS5 users' subnet to :53 where the one DNS program listens: $c0 -> $c1"
+  printf '%s\n' "$out" | grep -q '^p6dir ya.ru: HTTP' && printf '%s\n' "$out" | grep -q '^p6ext ya.ru: HTTP' \
+    && ! printf '%s\n' "$out" | grep -E '^p6ext vk.com' | grep -q HTTP && [ "${c1:-0}" -gt "${c0:-0}" ] 2>/dev/null \
+    && res "snames $3: PASS names of SOCKS5 users go to the one DNS program, the list's domain Direct for both, vk.com of the dead-exit user nowhere" \
+    || res "snames $3: FAIL see the lines above" ;;
+
+dnsswitch)  # $3 метка: выключатели под непрерывными новыми именами клиента другого протокола — тот же процесс, ни одной потери
+  lab=$3; pause
+  nft list table inet u_dns6 >/dev/null 2>&1 || dnscnt_up
+  p0=$(dnsprogs)
+  c0=$(dnscnt)
+  ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 20 60 awgr6.test "$lab control: AmneziaWG 20/s, no switch" 5 >"$L/dl.txt" 2>&1
+  c1=$(dnscnt); dlres "$L/dl.txt"
+  res "$lab control: new connections to the DNS servers [$c0] -> [$c1]"
+  c0=$(dnscnt)
+  ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 20 150 awgr6.test "$lab: AmneziaWG 20/s under WireGuard off-on twice, SOCKS5 off-on" 5 >"$L/dl.txt" 2>&1 &
+  lp=$!; t0=$(date +%s.%N)
+  sw() { sleep "$1"; mark "$lab: $2"; local a; a=$(date +%s.%N); r=$(api PUT server "$3"); res "$lab: $2 at +$(python3 -c "print(round($a - $t0, 1))")s, answered in $(since "$a")s: $(echo "$r" | head -c 100 | noip)"; }
+  sw 10 "WireGuard off" '{"wg": {"on": false}, "confirm": true}'
+  sw 18 "WireGuard on" '{"wg": {"on": true}, "confirm": true}'
+  sw 18 "WireGuard off" '{"wg": {"on": false}, "confirm": true}'
+  sw 18 "WireGuard on" '{"wg": {"on": true}, "confirm": true}'
+  sw 15 "SOCKS5 off" '{"socks": {"on": false}}'
+  sw 18 "SOCKS5 on" '{"socks": {"on": true}}'
+  wait "$lp"; c1=$(dnscnt); dlres "$L/dl.txt"
+  p1=$(dnsprogs)
+  res "$lab switches: DNS program [$p0] -> [$p1] $([ "$p0" = "$p1" ] && echo '- the same process' || echo '- CHANGED')"
+  res "$lab switches: new connections to the DNS servers [$c0] -> [$c1]"
+  res "$lab switches: WireGuard $(cst awg-router-wg) SOCKS5 $(cst awg-router-socks) $(hmode && echo "awgw0 $([ -d /sys/class/net/awgw0 ] && echo up || echo none) awgs0 $([ -d /sys/class/net/awgs0 ] && echo up || echo none)")"
+  resume; t=$(wait_wg 120) && res "$lab: the WireGuard client reaches SITE2 again (${t}s)" || res "$lab: the WireGuard client: SITE2 NOT reached"
+  pause
+  # AmneziaWG выключить и включить под клиентом WireGuard
+  c0=$(dnscnt)
+  ip netns exec uwg python3 "$HERE/dnsload.py" "$DNSIP" 20 90 awgr6.test "$lab: WireGuard 20/s under AmneziaWG off-on" 5 >"$L/dl2.txt" 2>&1 &
+  lp=$!; t0=$(date +%s.%N)
+  sw 10 "AmneziaWG off" '{"awg_on": false, "confirm": true}'
+  sw 30 "AmneziaWG on" '{"awg_on": true, "confirm": true}'
+  wait "$lp"; c1=$(dnscnt); dlres "$L/dl2.txt"
+  p2=$(dnsprogs)
+  res "$lab AmneziaWG switch: DNS program [$p1] -> [$p2] $([ "$p1" = "$p2" ] && echo '- the same process' || echo '- CHANGED')"
+  res "$lab AmneziaWG switch: new connections to the DNS servers [$c0] -> [$c1]"
+  resume
+  t=$(wait_site2 180) && res "$lab: the AmneziaWG client reaches SITE2 again (${t}s)" || res "$lab: AmneziaWG: SITE2 NOT reached"
+  dnsstate "$lab after the switches" ;;
+
+dnsload)  # $3 метка: память и процессор программы DNS — покой, 100 и 300 новых имён в секунду, оба клиента, начало блокировки
+  lab=$3; pause
+  nft list table inet u_dns6 >/dev/null 2>&1 || dnscnt_up
+  python3 "$HERE/memwatch.py" 10 1 "$MODE $lab idle" | tee -a "$L/results.txt"
+  python3 "$HERE/memwatch.py" 66 1 "$MODE $lab AmneziaWG 100/s" >"$L/mw.txt" 2>&1 &
+  mw=$!; sleep 2
+  ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 100 60 awgr6.test "$lab AmneziaWG 100/s" 5 >"$L/dl.txt" 2>&1
+  wait "$mw"; dlres "$L/dl.txt"; grep -E "dnsproxy|sniproxy|panel" "$L/mw.txt" | tee -a "$L/results.txt"
+  sleep 10
+  python3 "$HERE/memwatch.py" 36 1 "$MODE $lab both clients 50/s each" >"$L/mw.txt" 2>&1 &
+  mw=$!; sleep 2
+  ip netns exec uwg python3 "$HERE/dnsload.py" "$DNSIP" 50 30 awgr6.test "$lab WireGuard 50/s (with AmneziaWG 50/s)" 5 >"$L/dl2.txt" 2>&1 &
+  w2=$!
+  ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 50 30 awgr6.test "$lab AmneziaWG 50/s (with WireGuard 50/s)" 5 >"$L/dl.txt" 2>&1
+  wait "$w2"; wait "$mw"; dlres "$L/dl.txt"; dlres "$L/dl2.txt"; grep -E "dnsproxy|sniproxy|panel" "$L/mw.txt" | tee -a "$L/results.txt"
+  sleep 10
+  python3 "$HERE/memwatch.py" 26 0.5 "$MODE $lab AmneziaWG 300/s" >"$L/mw.txt" 2>&1 &
+  mw=$!; sleep 2
+  ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 300 20 awgr6.test "$lab AmneziaWG 300/s" 5 >"$L/dl.txt" 2>&1
+  wait "$mw"; dlres "$L/dl.txt"; grep -E "dnsproxy|sniproxy|panel" "$L/mw.txt" | tee -a "$L/results.txt"
+  sleep 20
+  python3 "$HERE/memwatch.py" 50 0.5 "$MODE $lab block start 300/s" >"$L/mw.txt" 2>&1 &
+  mw=$!; sleep 3
+  blockdns; mark "$lab: every DNS server silent (all packets dropped)"
+  ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 300 15 awgr6.test "$lab block start 300/s" 10 >"$L/dl.txt" 2>&1
+  unblockdns; mark "$lab: the block lifted"
+  wait "$mw"; grep '^RESULT' "$L/dl.txt" | sed "s/^RESULT /RESULT $MODE /" | tee -a "$L/results.txt"; grep -E "dnsproxy" "$L/mw.txt" | tee -a "$L/results.txt"
+  sleep 35
+  ip netns exec ucli python3 "$HERE/dnsload.py" "$DNSIP" 20 10 awgr6.test "$lab after the block 20/s" 5 >"$L/dl.txt" 2>&1; dlres "$L/dl.txt"
+  res "$lab: DNS programs [$(dnsprogs)]"
+  resume ;;
+
+dotg)  # DoT: 1.1.1.1 и 9.9.9.9
+  c0=$(dnscnt)
+  res "dotg: DNS: $(api PUT server '{"client_dns": "1.1.1.1, 9.9.9.9", "panel_dns_enc": "dot", "confirm": true}' | head -c 200 | noip)"
+  sleep 20
+  dnsstate dotg
+  dqall dotg
+  sleep 3; res "dotg: new connections to the DNS servers [$c0] -> [$(dnscnt)] (DoT: only c853/q853 from now)" ;;
+
+hostg)  # переход в режим хоста (сервер AmneziaWG — на хост; WireGuard — служба; SOCKS5 — кабель); клиенты снова ходят
+  t0=$(date +%s.%N); mark "reconfigure to host mode"
+  AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$L/reconf.log" 2>&1
+  res "hostg: reconfigure rc=$?"; hide_secrets "$DIR"; tail -n 5 "$L/reconf.log" | noip
+  echo host >"$P/mode"
+  t=$(wait_panel 1.27.0 300) && res "hostg: the panel sees the server after ${t}s" || res "hostg: the panel does NOT see the server"
+  for i in $(seq 1 120); do [ -d /sys/class/net/awgs0 ] && [ "$(cst awg-router-socks)" = running/always ] && break; sleep 1; done
+  res "hostg: SOCKS5 after ${i}s: $(cst awg-router-socks) cable $([ -d /sys/class/net/awgs0 ] && echo yes || echo no); WireGuard service $(systemctl is-active awg-router-wg 2>/dev/null) awgw0 $([ -d /sys/class/net/awgw0 ] && echo up || echo none)"
+  live 7200
+  t=$(wait_site2 180) && res "hostg: the AmneziaWG client reaches SITE2 (${t}s)" || res "hostg: AmneziaWG: SITE2 NOT reached"
+  t=$(wait_wg 180) && res "hostg: the WireGuard client reaches SITE2 (${t}s)" || res "hostg: the WireGuard client: SITE2 NOT reached"
+  dnscnt_up
+  dnsstate hostg
+  dqall hostg ;;
+
+samesys)  # после уборки: система — как до стенда ($SNAP/sys-before.txt): модуль, источник, ufw, файлы загрузки; ничего от панели
+  mkdir -p "$SNAP"; sysnap "$SNAP/sys-end.txt"
+  python3 - "$SNAP/sys-before.txt" "$SNAP/sys-end.txt" <<'PY2' | noip | tee -a "$L/results.txt"
+import sys
+def load(f):
+    d, ufw = {}, set()
+    for ln in open(f):
+        if ln.startswith("  ufw "):
+            ufw.add(ln.strip())
+        elif ": " in ln or ln.rstrip().endswith(":"):
+            k, _, v = ln.rstrip("\n").partition(":")
+            d[k] = v.strip()
+    return d, ufw
+b, ub = load(sys.argv[1])
+a, ua = load(sys.argv[2])
+skip = ("ufw_added", "apt_lists")       # списки apt меняет любое apt-get update (vpsback)
+diff = [f"{k}: [{b.get(k)}] -> [{a.get(k)}]" for k in sorted(set(b) | set(a)) if b.get(k) != a.get(k) and k not in skip]
+if ub != ua:
+    diff.append(f"ufw rules: added {sorted(ua - ub)}, removed {sorted(ub - ua)}")
+print("RESULT own samesys: " + ("PASS the system is as before the stand" if not diff else "FAIL " + "; ".join(diff)))
+PY2
+  ;;
+
+wipeg)  # удаление «убрать всё» (машину потом вернёт vpsback)
+  mark "uninstall: remove everything"
+  printf 'yes\n2\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$L/uninstall.log" 2>&1
+  rc=$?; mark "uninstall ended rc=$rc"
+  res "wipeg: uninstall rc=$rc $(tail -n 3 "$L/uninstall.log" | tr '\n' ' ' | noip | cut -c1-300)" ;;
+
+ufwback)  # правила ufw, которые были до стенда и которые унесло удаление (на их порту никто не слушал), — назад
+  mkdir -p "$SNAP"; n=0
+  ufw show added 2>/dev/null | grep '^ufw ' | sort >"$L/ufw-now" 2>/dev/null || true
+  sed -n 's/^  \(ufw .*\)/\1/p' "$SNAP/sys-before.txt" | sort | comm -23 - "$L/ufw-now" | while read -r l; do
+    eval "$l" >/dev/null 2>&1 && echo "back: $l"
+  done | tee "$L/ufw-back" | noip
+  res "ufwback: $(wc -l <"$L/ufw-back") rule(s) from before the stand put back" ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
 esac
