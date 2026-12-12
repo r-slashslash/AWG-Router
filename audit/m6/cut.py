@@ -19,7 +19,10 @@ ma3 — свой создан, не запущен; ma4 — свой запущ�
 Этап 2.4, часть 5б (вход SOCKS5 awg-router-socks на путях ухода панели): sx0 — панели уже нет (остановлена или убрана), вход
 SOCKS5 ещё есть; sx1 — входа SOCKS5 уже нет, а маршрутизатор, служба WireGuard хоста или awg0 хоста ещё есть (откат, удаление,
 переход режима в обе стороны); su1 — обновление: новая панель работает, вход SOCKS5 на прежнем образе только что убран
-установщиком (его делает заново проход панели)."""
+установщиком (его делает заново проход панели).
+Этап 2.4, часть 6б2 (удаление «убрать всё»): rs1 — сервер хоста остановлен модулем удаления (отметка awgr-uninstall-stop, awg0
+нет), правила панели — ещё нет или только что; rs2 — сервер убран (хост — его конфиг, свой — контейнер); rs3 — посреди удаления
+модуля ядра (apt-get remove / dpkg): kill убивает и их — как пропало питание."""
 import http.client
 import json
 import os
@@ -250,6 +253,17 @@ def cond():
         pan = cinfo("awg-router") or {}
         return log_has("Starting") and bool((pan.get("State") or {}).get("Running")) and sx is None \
             and seen.get("socks_seen", False)
+    if POINT in ("rs1", "rs2", "rs3"):   # этап 2.4, часть 6б2: удаление «убрать всё»
+        if cinfo("awg-router") is None:
+            seen["panel_gone"] = True
+        if not seen["panel_gone"]:
+            return False
+        if POINT == "rs1":
+            return os.path.exists(os.path.join(HOSTDIR, "awgr-uninstall-stop")) and not os.path.isdir("/sys/class/net/awg0")
+        if POINT == "rs2":
+            return log_has("The AmneziaWG server on the host is removed", "Container amnezia-awg2 removed")
+        p = subprocess.run(["pgrep", "-f", "apt-get remove .*amneziawg|dpkg .*amneziawg"], capture_output=True, text=True)
+        return p.returncode == 0
     if POINT.startswith("o:"):
         mod = POINT[2:].replace("+", " ")     # часть 5б: «o:app.movehost+check» — пробел в строке ST workflow нельзя
         flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))
@@ -310,10 +324,19 @@ else:
     subprocess.run(["pkill", "-9", "-f", "docker compose|docker-compose"], check=False)
     # часть 5б этапа 2.4: не программа входа SOCKS5 (python3 -m app.socksinput — процесс своего контейнера, не установщика)
     subprocess.run(["pkill", "-9", "-f", "python3 -m app\\.(main|leave|uninstall|linkup|movehost|webfront|initserver)"], check=False)
+    if POINT == "rs3":     # часть 6б2: и удаление пакета модуля — как пропало питание посреди dpkg
+        subprocess.run(["pkill", "-9", "-f", "apt-get|dpkg|dkms"], check=False)
     for cid in subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.oneoff=True"],
                               capture_output=True, text=True).stdout.split():
         subprocess.run(["docker", "kill", cid], capture_output=True)
 print(f"CUT {POINT} {ACTION} at +{hit - t0:.2f}s", flush=True)
+if POINT in ("rs1", "rs2", "rs3"):   # часть 6б2: что было в миг обрыва
+    own = cinfo("amnezia-awg2") or {}
+    dk = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}", "amneziawg-dkms"], capture_output=True, text=True).stdout.strip()
+    print(f"CUT {POINT} state: stop_mark={os.path.exists(os.path.join(HOSTDIR, 'awgr-uninstall-stop'))} "
+          f"host_awg0={os.path.isdir('/sys/class/net/awg0')} host_table={host_table()} hostconf={os.path.exists(HOSTDIR + '/awg0.conf')} "
+          f"own={(own.get('State') or {}).get('Status')} module_loaded={os.path.isdir('/sys/module/amneziawg')} dkms=[{dk or 'none'}]",
+          flush=True)
 if POINT in HM:                 # часть 6в: что было в миг обрыва (по ним видно, попал ли обрыв в свой шаг)
     own = cinfo("amnezia-awg2") or {}
     print(f"CUT {POINT} state: mark={os.path.exists(MARK)} host_awg0={os.path.isdir('/sys/class/net/awg0')} "

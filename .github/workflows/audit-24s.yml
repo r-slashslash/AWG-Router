@@ -1,0 +1,147 @@
+# ВРЕМЕННЫЙ стенд этапа 2.4, часть 6б2 (AWG Router 1.27.0): удаление панели с кодом части 6б на настоящем Docker — Н21 (сервер
+# хоста останавливается раньше правил панели: ни одного пакета к сайту за мёртвым выходом за всё удаление), «убрать всё» убирает
+# всё (копии ключей после переходов режима, правила ufw, модуль ядра с источником Amnezia и файлами загрузки; Docker — никогда,
+# TCP 80 — только если его никто не слушает, модуль — только если нет другого AmneziaWG), выключенный AmneziaWG не запускается,
+# обрыв на каждом шаге и повтор, без образа панели; Docker 20.10 и 28–29. Цепочки — audit/m6/rm.sh, какие задания идут —
+# audit/m6/run.txt; сетевые поломки — задание mut (audit/mut24s/mutate.py, образы собирает установщик на машине).
+# Удалить с веткой audit-tmp-24s; метки audit-24s-* в ghcr.io удаляет владелец.
+name: audit-24s
+on:
+  push:
+    branches: [audit-tmp-24s]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      server: ${{ steps.b.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-24s-panel" .
+          docker build -q -t "$r:audit-24s-server" awg-server
+          for t in panel server; do
+            docker push -q "$r:audit-24s-$t" >/dev/null
+            echo "$t=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-24s-$t")" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: rmall-c, chain: rmall, mode: own, ufw: "1", site80: "1"}
+          - {id: rmall-h, chain: rmall, mode: host, ufw: "1"}
+          - {id: rmall-c-d20, chain: rmall, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: rmall-h-d20, chain: rmall, mode: host, os: ubuntu-22.04, docker: "20.10", ufw: "1"}
+          - {id: rmkm-c, chain: rmall, mode: own, engine: kernel, ufw: "1"}
+          - {id: rmkm-h, chain: rmall, mode: host, engine: kernel}
+          - {id: rmsw-c, chain: rmsw, mode: own, ufw: "1"}
+          - {id: rmsw-h, chain: rmsw, mode: host}
+          - {id: rmoff-c, chain: rmoff, mode: own}
+          - {id: rmoff-h, chain: rmoff, mode: host}
+          - {id: rmapp, chain: rmapp, mode: app, ufw: "1"}
+          - {id: rmcut-rs1-keep, chain: rmcut, mode: host, cut: rs1, again: keep}
+          - {id: rmcut-rs1-same, chain: rmcut, mode: host, cut: rs1, again: same}
+          - {id: rmcut-hrs2, chain: rmcut, mode: host, cut: rs2, again: same}
+          - {id: rmcut-crs2, chain: rmcut, mode: own, cut: rs2, again: same}
+          - {id: rmcut-rs3, chain: rmcut, mode: own, cut: rs3, again: same, engine: kernel}
+          - {id: rmnoimg-c, chain: rmnoimg, mode: own}
+          - {id: rmnoimg-h, chain: rmnoimg, mode: host}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} AGAIN=${{ matrix.again }} ENGINE=${{ matrix.engine }} SITE80=${{ matrix.site80 }} UFW=${{ matrix.ufw }} F2_LOGS=/root/rm
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }} SERVER_REF=${{ needs.images.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: |
+          # shellcheck disable=SC2086
+          $ST0 $REFS bash audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST0 bash audit/m6/st.sh logs || true
+
+  mut:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: m-none, mut: none, chain: rmall, mode: host}
+          - {id: m-h21, mut: m-h21, chain: rmall, mode: host}
+          - {id: m-offstart-c, mut: m-offstart, chain: rmoff, mode: own}
+          - {id: m-offstart-h, mut: m-offstart, chain: rmoff, mode: host}
+          - {id: m-otherawg, mut: m-otherawg, chain: rmapp, mode: app}
+          - {id: m-80, mut: m-80, chain: rmall, mode: own, site80: "1"}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} SITE80=${{ matrix.site80 }} F2_LOGS=/root/rm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|mut|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Mutation (committed in this copy - archives() takes git archive HEAD)
+        if: steps.g.outputs.run == '1'
+        run: |
+          set -e
+          python3 audit/mut24s/mutate.py ${{ matrix.mut }}
+          git -c user.name=stand -c user.email=stand@localhost commit -qam "mutation ${{ matrix.mut }}" || true
+          git log --oneline -1
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain (images built by the installer on the machine)
+        if: steps.g.outputs.run == '1'
+        run: $ST0 bash audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST0 bash audit/m6/st.sh logs || true

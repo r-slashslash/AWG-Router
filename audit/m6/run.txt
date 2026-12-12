@@ -1,6 +1,1 @@
-ssup
-sshm
-ssmode-c
-sscut-u4
-sscut-th1
-sscut-tc1
+all

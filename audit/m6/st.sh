@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# ВРЕМЕННЫЙ стенд этапа 2.4, часть 6б2 (удаление панели с кодом части 6б: Н21 и «убрать всё»): цепочки rm* — audit/m6/rm.sh,
+# точки обрыва rs1…rs3 — cut.py. Удалить с веткой audit-tmp-24s; метки audit-24s-* в ghcr.io удаляет владелец.
+# Прежний заголовок:
 # ВРЕМЕННЫЙ стенд этапа 2.4, часть 5б (установщик с включённым входом SOCKS5): цепочки ss* — audit/m6/ss.sh, пробы и взгляд
 # SOCKS5 — sprobe.py, spoll.py, swin.py стенда части 5 (ветка audit-tmp-24m). Удалить с веткой audit-tmp-24n; метки
 # audit-24n-* в ghcr.io удаляет владелец.
@@ -399,9 +402,9 @@ install_from() { # $1 архив (файл) — новая установка; M
     srv=$(sed -n 's/^SERVER_IMAGE=//p' "$DIR/IMAGES" 2>/dev/null); pan=$(sed -n 's/^PANEL_IMAGE=//p' "$DIR/IMAGES" 2>/dev/null)
     if [ -z "$srv" ]; then docker build -q -t f2-srv "$DIR/awg-server" >/dev/null; docker build -q -t f2-pan "$DIR" >/dev/null; srv=f2-srv; pan=f2-pan; fi
     app_container "$srv" "$pan"
-    env AWGR_MODE=container AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
+    env AWGR_MODE=container AWGR_ACCESS=ssh AWGR_ENGINE="${ENGINE:-go}" bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
   else
-    env AWGR_INSTALL="$([ "$MODE" = own ] && echo container || echo host)" AWGR_ACCESS=ssh AWGR_ENGINE=go AWGR_AWG_PORT=4712 \
+    env AWGR_INSTALL="$([ "$MODE" = own ] && echo container || echo host)" AWGR_ACCESS=ssh AWGR_ENGINE="${ENGINE:-go}" AWGR_AWG_PORT=4712 \
       bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
   fi
   local rc=$?; hide_secrets "$DIR"; tail -n 6 "$LOGS/install.log"
@@ -1786,6 +1789,7 @@ chain() {
     dd*) dd_chain "$c" ;;      # этап 2.4, часть 2д2 — audit/m6/dd.sh
     ss*) ss_chain "$c" ;;      # этап 2.4, часть 5б — audit/m6/ss.sh
     hm*) hm_chain "$c" ;;      # часть 6в — audit/m6/hm.sh
+    rm*) rm_chain "$c" ;;      # этап 2.4, часть 6б2 — audit/m6/rm.sh
     *) echo "no chain $c"; return 2 ;;
   esac
 }
@@ -1802,6 +1806,8 @@ install_from_rel() {
 . "$HERE/dd.sh"        # этап 2.4, часть 2д2: пути без программы DNS панели
 # shellcheck source=/dev/null
 . "$HERE/ss.sh"        # этап 2.4, часть 5б: установщик с включённым входом SOCKS5
+# shellcheck source=/dev/null
+. "$HERE/rm.sh"        # этап 2.4, часть 6б2: удаление «убрать всё» (Н21, копии, ufw, модуль)
 
 case "${1:-}" in
   chain) chain "$2" ;;
