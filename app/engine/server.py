@@ -566,10 +566,20 @@ class ServerMixin:
 
     def _socks_program(self, t: system.Target, st: dict, hd: str, sc) -> dict:
         """Файл настроек программы входа (socksbox.program_config): серверы DNS — socksbox.dns_for; «Принимать подключения»
-        (С27) — protos.socks_accept (без записи — обе галочки); адреса самого сервера."""
+        (С27) — protos.socks_accept (без записи — обе галочки); адреса самого сервера; его публичные адреса — входящие адреса
+        SOCKS5 (Н19, часть 5в2: ответ на UDP ASSOCIATE клиенту из интернета за NAT облака)."""
         from .. import socksbox
         return socksbox.program_config(hd, sc, socksbox.dns_for(st, self._socks_lay(t)), protos.socks_accept(st),
-                                       socksbox.own_addrs())
+                                       socksbox.own_addrs(), public=socksbox.public_addrs(self._socks_hosts(st)))
+
+    def _socks_hosts(self, st: dict) -> list[str]:
+        """Входящие адреса SOCKS5, к которым подключаются пользователи (Н19): выбранный у протокола — первым (его даёт ссылка
+        tg://socks), потом остальные адреса его списка (свой адрес пользователя — один из них)."""
+        out = []
+        for h in (self.srv.client_host(st, None, "socks"), *self.srv.host_choices(st, "socks")):
+            if h and h not in out:
+                out.append(h)
+        return out
 
     @staticmethod
     def _socks_lay(t: system.Target) -> dict | None:
