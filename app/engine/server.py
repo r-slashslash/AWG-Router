@@ -353,6 +353,47 @@ class ServerMixin:
         self._out_key = key
         log.info("host: clients' own addresses never leave %s", ", ".join(bridges))
 
+    def _off_files(self, proto: str, t: system.Target, st: dict) -> None:
+        """Новая установка (этап 2.5, часть 3в; владелец 2026-12-13 «делай как лучше»): протокол выключен **записью** (так его
+        выключает новая установка — store.NEW_INSTALL, — или человек), а файлов его сервера нет — они делаются сразу, без
+        контейнера и службы: ключ (у WireGuard), порт и подсеть видны и меняются на «Сервере» до включения, клиента можно
+        добавить и выключенному (этап 3.2); включение — уже на них, порт ничего не слушает, пока выключен. «Записи нет» —
+        ничего: у SOCKS5 это обновившиеся с 1.26.0, которые его не включали (их диск и порты — как были), у WireGuard без записи
+        выключателя он включён. Файлы есть или сделаны — до включения больше не смотреть (папка установки — вопрос Docker)."""
+        if protos.section(st, proto).get(protos.switch_key(proto)) is not False:
+            return
+        seen = self.__dict__.setdefault("_off_seen", set())
+        if proto in seen:
+            return
+        from .. import socksbox, wginput
+        mod = wginput if proto == "wg" else socksbox
+        hd = mod.host_dir()
+        if not hd:
+            return
+        if os.path.exists(mod._panel(hd, f"{config.WG_IFACE}.conf" if proto == "wg" else socksbox.CONF_NAME)):
+            seen.add(proto)
+            return
+        awg_net = system._client_net(system.server_of(t)) if t.kind == "host" else t.client_net()
+        try:
+            if proto == "wg":
+                sc, done = wginput.make_off(hd, awg_net, busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t))
+            else:
+                wg_net = wginput.target_subnet(t)
+                sc, done = socksbox.make_off(hd, (wg_net or awg_net) if awg_net else None,
+                                             busy=lambda: [awg_net, wg_net, *self._wg_busy(t, st)],
+                                             avoid=lambda: self._socks_avoid(t, wg_net))
+        except Exception as e:  # noqa: BLE001 — файлы не сделались: включение сделает их, как раньше
+            if getattr(self, "_off_fail", None) != (proto, str(e)):
+                self._off_fail = (proto, str(e))
+                log.warning("%s: the files of the switched-off server: %s", protos.TITLE[proto], e)
+            return
+        if sc is None:
+            return                                      # подсеть AmneziaWG не прочиталась — следующий проход
+        seen.add(proto)
+        if "created" in done:
+            self.event("info", Msg("ev.wg_created" if proto == "wg" else "ev.socks_created", port=sc.port,
+                                   net=str(sc.network.network) if sc.network else "?"))
+
     def _sync_wg_input(self, t: system.Target, st: dict) -> None:
         """Вход WireGuard (этап 2.2, С21): его создаёт и ведёт панель — только когда маршрутизатор работает (этот проход
         его нашёл). Конфиг и файл стража — до контейнера, контейнер — к связи до запуска (wginput.ensure). Цель прохода
@@ -386,7 +427,9 @@ class ServerMixin:
                     self._wg_fail = str(e)
                     log.warning("WireGuard input: can't stop it: %s", e)
                     self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+            self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без контейнера (часть 3в)
             return
+        self.__dict__.setdefault("_off_seen", set()).discard("wg")
         hd = wginput.host_dir()
         awg_net = t.client_net()
         if self._wg_clash(t, awg_net, hd, wginput.stop):
@@ -448,7 +491,9 @@ class ServerMixin:
             except Exception as e:  # noqa: BLE001 — не остановился: его подсети нет в правилах, порта ему никто не даст
                 self._socks_failed(e)
             self._socks_fw_off()
+            self._off_files("socks", t, st)         # новая установка: его файл — сразу, без контейнера (часть 3в)
             return
+        self.__dict__.setdefault("_off_seen", set()).discard("socks")
         hd = socksbox.host_dir()
         if host:
             awg_net = system._client_net(system.server_of(t))
@@ -822,7 +867,9 @@ class ServerMixin:
                     self._wg_fail = str(e)
                     log.warning("WireGuard server: can't stop it: %s", e)
                     self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+            self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без службы (часть 3в)
             return
+        self.__dict__.setdefault("_off_seen", set()).discard("wg")
         hd = wginput.host_dir()
         awg_net = system._client_net(t)
         if self._wg_clash(t, awg_net, hd, wginput.stop_host):
@@ -1073,10 +1120,16 @@ class ServerMixin:
 
     @staticmethod
     def _wg_avoid(t: system.Target) -> list[int]:
-        """Порты, которые вход WireGuard не берёт: порт AmneziaWG и панели (С9)."""
+        """Порты, которые вход WireGuard не берёт: порт AmneziaWG и панели (С9) и порт входа SOCKS5 из его файла (выключенный
+        его не слушает — занятым не виден; этап 2.5, часть 3в)."""
+        from .. import socksbox
         out = [config.PANEL_PORT]
         try:
             out.append(awgserver.parse(t.server.read_file(t.server.conf_path) or "").port)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            out.append((socksbox.read_conf() or awgserver.ServerConf()).port)
         except Exception:  # noqa: BLE001
             pass
         return out + system.awg_held_ports()     # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г)

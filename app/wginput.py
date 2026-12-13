@@ -323,6 +323,15 @@ def _conf(hd: str, awg_net: str | None, busy, avoid, done: list) -> awgserver.Se
     return sc
 
 
+def make_off(hd: str, awg_net: str | None, busy=(), avoid=()) -> tuple[awgserver.ServerConf | None, list[str]]:
+    """Файлы выключенного сервера WireGuard (этап 2.5, часть 3в): ключ, порт, подсеть и таблица клиентов — без контейнера и
+    службы; есть — ничего. Тот же выбор подсети и порта, что при создании включённого (_conf): подсеть AmneziaWG не
+    прочиталась — не создаётся (done += "waiting"). Включат — контейнер или служба сделаются уже на них (ensure, ensure_host:
+    PostUp режима хоста ставит ensure_host). → (конфиг или None, что сделано)."""
+    done: list = []
+    return _conf(hd, awg_net, busy, avoid, done), done
+
+
 def files(hd: str | None = None) -> system.Target | None:
     """Файлы сервера WireGuard в его папке (system.WgFiles): откуда движок берёт список его клиентов при любом состоянии
     контейнера или службы (Ц1-02, Ц2-01). Папка не известна — None."""

@@ -241,6 +241,13 @@ def _conf(hd: str, after: str | None, busy, avoid, done: list) -> awgserver.Serv
     return sc
 
 
+def make_off(hd: str, after: str | None, busy=(), avoid=()) -> tuple[awgserver.ServerConf | None, list[str]]:
+    """Файл выключенного входа SOCKS5 (этап 2.5, часть 3в): подсеть и порт — без контейнера, программы и файрвола порта; есть
+    — ничего. Тот же выбор, что при создании включённого (_conf). → (файл или None, что сделано)."""
+    done: list = []
+    return _conf(hd, after, busy, avoid, done), done
+
+
 def _write(path: str, text: str, mode: int, gid: int | None = None) -> None:
     """Целиком и атомарно; gid — группа файла (владелец — root). Права — до записи содержимого (fchmod: umask не мешает)."""
     tmp = f"{path}.awgr-{os.getpid()}"
