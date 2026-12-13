@@ -15,6 +15,9 @@
 4. Часть 3в (владелец 2026-12-13 «делай как лучше»): WireGuard и SOCKS5, выключенные записью, сразу получают файлы сервера —
    ключ, порт и подсеть, — без контейнера и службы: порт и подсеть видны и меняются до включения, порт ничего не слушает;
    у обновившихся, которые SOCKS5 не включали (записи нет), — ничего.
+5. Часть 4б (Н35; владелец 2026-12-14 «делай как лучше»): свой контейнер «создан, ни разу не запущен» без прежней копии рядом
+   и без записи «выключен» (новая установка с сохранённым конфигом, оборванная между созданием и запуском) панель запускает
+   сама, как после оборванного обновления; чужой, выключенный, свежий, посреди перехода режима и пока идёт установщик — нет.
 Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
 import json
 import os
@@ -643,6 +646,84 @@ class OffFilesTest(unittest.TestCase):
         with open(os.path.join(self.sd, socksbox.CONF_NAME), "w") as f:
             f.write("[Interface]\nAddress = 10.8.3.1/24\nListenPort = 7777\n")
         self.assertIn(7777, self.e._wg_avoid(self.t))
+
+
+# ============================================================ 5. свой контейнер «создан, не запущен» без копии и записи (Н35)
+class CreatedNoCopyTest(unittest.TestCase):
+    """Н35: панель запускает свой контейнер, который создан и ни разу не запущен, когда прежней копии рядом нет и записи
+    «выключен» тоже (раньше — только рядом с копией: «сервера нет», пока не запустят руками)."""
+
+    INSTALL = "/opt/awg-router"
+
+    def go(self, status="created", ago=300, src=None, record=None, marks=(), installing=False, folder=True):
+        import time as _t
+        from app import config, selfupdate
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for m in marks:
+            open(os.path.join(d, m), "w").close()
+        off = os.path.join(d, "awg-off.json")
+        if record:
+            with open(off, "w") as f:
+                json.dump(record, f)
+        stamp = _t.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", _t.gmtime(_t.time() - ago))
+        src = src if src is not None else self.INSTALL + "/awg-server/data"
+        calls = []
+
+        def get(path):
+            if path.startswith("/containers/json"):
+                return [{"Names": ["/awg-router"]}, {"Names": ["/awg-router-net"]}, {"Names": ["/amnezia-awg2"]}]
+            if "/amnezia-awg2/" in path:
+                return {"State": {"Status": status, "Running": False, "FinishedAt": "0001-01-01T00:00:00Z"}, "Created": stamp,
+                        "Mounts": [{"Type": "bind", "Source": src, "Destination": "/opt/amnezia/awg"}]}
+            return {}
+
+        def api(method, path, timeout=10, body=None):
+            calls.append((method, path))
+            return {}
+
+        def where():
+            if not folder:
+                raise RuntimeError("the install folder is not known")
+            return self.INSTALL
+        system.recovered.clear()
+        self.addCleanup(system.recovered.clear)
+        with mock.patch.object(system, "docker_get", get), mock.patch.object(system, "docker_api", api), \
+                mock.patch.object(config, "AWG_MODE", "container"), mock.patch.object(config, "AWG_CONTAINER", ""), \
+                mock.patch.object(config, "DATA_DIR", d), mock.patch.object(system, "AWG_OFF", off), \
+                mock.patch.object(system, "_port_mark_get", lambda: {}), \
+                mock.patch.object(selfupdate, "host_dir", where), \
+                mock.patch.object(selfupdate, "installer_running", lambda: installing):
+            return system.recover_renamed(), calls
+
+    def test_own_created_started(self):
+        name, calls = self.go()
+        self.assertEqual(name, "amnezia-awg2")
+        self.assertEqual(calls, [("POST", "/containers/amnezia-awg2/update"), ("POST", "/containers/amnezia-awg2/start")])
+        self.assertEqual(system.recovered, ["amnezia-awg2"])     # событие панели о запуске
+
+    def test_not_ours_left_alone(self):
+        """Контейнер AmneziaWG, поставленный не панелью (его папка — не папка установки), — не трогаем."""
+        self.assertEqual(self.go(src="/opt/amnezia/awg-app"), (None, []))
+
+    def test_install_folder_unknown_left_alone(self):
+        self.assertEqual(self.go(folder=False), (None, []))
+
+    def test_switched_off_left_alone(self):
+        rec = {"mode": "container", "name": "amnezia-awg2", "own": True, "policy": "always"}
+        self.assertEqual(self.go(record=rec), (None, []))
+
+    def test_installer_running_left_alone(self):
+        self.assertEqual(self.go(installing=True), (None, []))
+
+    def test_fresh_or_stopped_left_alone(self):
+        self.assertEqual(self.go(ago=5), (None, []))                 # его запускают прямо сейчас
+        self.assertEqual(self.go(status="exited"), (None, []))       # остановлен — не «создан и не запущен»
+
+    def test_mode_move_left_to_the_installer(self):
+        for m in ("mode-from", "host-move"):
+            self.assertEqual(self.go(marks=(m,)), (None, []), m)
+
 
 
 if __name__ == "__main__":
