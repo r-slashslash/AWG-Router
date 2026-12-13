@@ -1278,7 +1278,7 @@ class UninstallPurgeTest(unittest.TestCase):
         out, log = self.run_un("yes,1", ours=True)      # свой сервер остаётся — его ключи в этой папке
         self.assertNotIn("Panel settings in", out)
         self.assertTrue(os.path.exists(os.path.join(self.panel, ".env")))
-        self.assertIn("do not delete", out)
+        self.assertIn("while it is in use", out)
 
     def test_own_server_removed_then_settings(self):
         out, log = self.run_un("yes,2,2", ours=True)
