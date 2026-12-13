@@ -65,6 +65,19 @@ oi_upd() { # $1 архив, $2 версия, $3 метка: обновление
   oi_pre; upd "$1" "$2"
   oi_prev "$3" "$LOGS/oi-pre" "$([ "$2" = 1.26.0 ] && echo note)"
 }
+oi_left() { # $1 метка: образы панели и выпусков (и безымянные), которыми не пользуется ни один контейнер, кроме образа под
+  # именем панели, — FAIL IMG-LEFT (круг 2: после исправления 94cd7a9 их быть не должно и после обрыва, и после отката)
+  local cur id n left=""
+  cur=$(docker image inspect -f '{{.Id}}' awg-router:latest 2>/dev/null)
+  for id in $(docker images -q --no-trunc 2>/dev/null | sort -u); do
+    [ "$id" = "$cur" ] && continue
+    [ -n "$(docker ps -aq --filter "ancestor=$id" 2>/dev/null)" ] && continue
+    n=$(docker image inspect -f '{{join .RepoTags ","}} {{join .RepoDigests ","}}' "$id" 2>/dev/null)
+    case "$n" in *awg-router*|*amnezia*|" ") left="$left ${id:7:12}[${n// /}]" ;; esac
+  done
+  if [ -z "$left" ]; then res "$1: no image of ours left without a container (as it must)"
+  else res "$1: FAIL IMG-LEFT images of ours used by no container:$left"; fi
+}
 oi_kept() { # $1 метка: после удаления «оставить»: имени панели нет; свой контейнер держит свой образ под amnezia-awg2; образ
   # контейнера не панелью — его; в режиме хоста — ни одного образа панели
   local lat img amn app
@@ -96,6 +109,7 @@ oi_chain() {
       reboot_emu; wg_back "after the reboot"
       oi_pre; ss_rb "rollback to 1.26.0"; oi_prev "rollback to 1.26.0" "$LOGS/oi-pre" note; wg_after_rollback "rollback to 1.26.0"
       oi_pre; ss_fwd "forward again"; oi_prev "forward again" "$LOGS/oi-pre"; wg_back "forward again"
+      oi_left "forward again"
       uninst; oi_kept "after the uninstall (keep)"
       reboot_emu; oi_kept "after the uninstall (keep), reboot" ;;
     oicut)
@@ -105,12 +119,13 @@ oi_chain() {
         r*) oi_upd br 1.27.0 "1.26.0 → the branch"; wg_up || return 1; ss_on
             oi_pre; cutrun "$CUT" rel 1.26.0; oi_prev "cut $CUT: rolled back" "$LOGS/oi-pre" note
             wg_after_rollback "cut $CUT: rolled back"; ss_gone "cut $CUT: rolled back" kept
-            oi_upd br 1.27.0 "cut $CUT: forward again"; wg_back "cut $CUT: forward again" ;;
+            oi_upd br 1.27.0 "cut $CUT: forward again"; wg_back "cut $CUT: forward again"; oi_left "cut $CUT: forward again" ;;
         *)  if [ "${CUTFROM:-26}" = 27 ]; then
               oi_upd br 1.27.0 "1.26.0 → the branch"; wg_up || return 1; ss_on
               oi_pre; slow_on; cutrun "$CUT" brx 1.27.0
             else oi_pre; slow_on; cutrun "$CUT" br 1.27.0; fi
             slow_off; oi_prev "cut $CUT: end" "$LOGS/oi-pre"
+            oi_left "cut $CUT: end"
             if [ -f "$LOGS/wgpk" ]; then wg_back "cut $CUT: end"; else wg_up || true; fi
             if [ "$(ssw)" = on ]; then ss_after "cut $CUT: end"; sstate "cut $CUT: end"; ss_img "cut $CUT: end" ""; fi ;;
       esac ;;
