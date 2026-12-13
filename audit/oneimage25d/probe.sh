@@ -46,3 +46,14 @@ show docker image rm amnezia-awg2; state "$i"
 echo "RESULT H rm by the last name, stopped user: $(docker image inspect -f '{{json .RepoTags}}' "$i" 2>/dev/null || echo GONE)"
 echo "=== I: system df after clean"
 clean; docker system df | sed 's/^/  /'
+echo "=== J: panel_image_gone by hand, nothing uses it"
+i=$(fresh); show docker image rm awg-router:latest; show docker ps -aq --filter "ancestor=$i"; show docker image rm -f "$i"; state "$i"
+echo "RESULT J panel_image_gone by hand, unused: $(docker image inspect "$i" >/dev/null 2>&1 && echo STAYS || echo GONE)"
+echo "=== K: the installer's own functions, nothing uses it"
+i=$(fresh)
+cut_fn() { awk -v n="$1() {" 'index($0, n) == 1 {p = 1; print; if ($0 ~ /}[[:space:]]*$/) exit; next} p {print} p && /^}$/ {exit}' install.sh; }
+bash -x -c "IMAGE=awg-router:latest
+$(cut_fn image_gone)
+$(cut_fn panel_image_gone)
+panel_image_gone" 2>&1 | sed 's/^/    /'
+echo "RESULT K installer functions, unused: $(docker image inspect "$i" >/dev/null 2>&1 && echo STAYS || echo GONE)"
