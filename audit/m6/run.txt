@@ -1,1 +1,16 @@
-all
+nicut-ni1-c
+nicut-ni2-c
+nicut-ni1-c-d20
+nicut-ni2-c-d20
+nissh-ni1-c
+nissh-ni2-c
+nissh-nih1-h
+lxc-nicut-ni1-c
+lxc-nicut-ni3-h
+nikeep-c
+nikeep-c-bare
+nikeep-h
+nikeep-h-keep
+nikeep-a
+m-none-ni2
+m-recafter

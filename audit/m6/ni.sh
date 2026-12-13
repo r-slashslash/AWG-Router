@@ -12,9 +12,9 @@
 #            сами, bare: потом папку настроек data/ убрали руками; host — сервер оставлен, настройки убраны, keep — и
 #            настройки оставлены; app — настройки убраны); новая установка поверх: клиенты оставленного работают без
 #            включения, выключено только то, что новое
-#   nicut  — обрыв новой установки на шаге CUT (cut.py: n1 — запись выключателя есть, контейнера нет; n2 — контейнер создан,
-#            страж ещё не закрыт; n3 — до первого запуска панели; n4 — первое состояние панели записано, установщик ждёт её;
-#            nh1 — режим хоста: панель делает сервер): сразу, 60 с без перезагрузки, «перезагрузка», та же команда — всё
+#   nicut  — обрыв новой установки на шаге CUT (cut.py: ni1 — запись выключателя есть, контейнера нет; ni2 — контейнер создан,
+#            страж ещё не закрыт; ni3 — до первого запуска панели; ni4 — первое состояние панели записано, установщик ждёт её;
+#            nih1 — режим хоста: панель делает сервер): сразу, 60 с без перезагрузки, «перезагрузка», та же команда — всё
 #            выключено, ни один порт не слушал ни разу; дальше — как niup
 #   nissh  — обрыв SSH (настоящий sshd, ssh -tt) на шаге CUT: установщик доделывает сам; дальше — как niup
 # Строки итога — «RESULT …»; строка с «FAIL» — нарушение (NI-… — флаги для сводки). Удалить с веткой audit-tmp-25h.
@@ -81,21 +81,25 @@ ni_view() { # $1 метка: что видит панель и что стоит
   for p in $(tr ' ' '\n' <"$LOGS/ni-ports" 2>/dev/null | cut -d: -f2 | sort -u); do
     [ -n "$(ni_listen "$p")" ] && l="$l $p($(ni_listen "$p" | xargs))"
   done
-  res "$1: switches=${sw:-no-panel} panel=$(cst awg-router) state.json=$([ -f "$DIR/data/state.json" ] && echo yes || echo no) new-install.json=[$(tr -d '\n ' <"$DIR/data/new-install.json" 2>/dev/null)] awg-off.json=[$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("mode"), d.get("name", d.get("unit", "")))' "$DIR/data/awg-off.json" 2>/dev/null)]"
+  res "$1: switches=${sw:-no-panel} panel=$(cst awg-router) state.json=$([ -f "$DIR/data/state.json" ] && echo yes || echo no) new-install.json=[$(cat "$DIR/data/new-install.json" 2>/dev/null | tr -d '\n ')] awg-off.json=[$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("mode"), d.get("name", d.get("unit", "")))' "$DIR/data/awg-off.json" 2>/dev/null)]"
   res "$1: own=[${own:-none}] guard=[${g:-none}] host_awg0=$h/$([ -d /sys/class/net/awg0 ] && echo up || echo none) wg=[${wgc:-none}] wg_service=$(hsvc) socks=[${sc:-none}] wg_files=$(ni_wgp)/$(ni_wgnet) socks_files=$(ni_sp)/$(ni_snet) listening=[${l# }] gate=[$(nft list table inet awgr_gate 2>/dev/null | grep -oE 'elements = \{[^}]*\}' | tr -d '\n' | cut -c1-80)]"
 }
-ni_quiet() { # $1 метка: до включения — ничего не работает и ни один порт серверов не слушает (NI-OPEN)
-  local bad="" p
+ni_quiet() { # $1 метка, $2 какие выключены (по умолчанию «awg wg socks», у контейнера не панелью — без awg): у них ничего
+  # не работает и ни один их порт не слушает (NI-OPEN)
+  local bad="" p offs="${2:-awg wg socks}"
+  [ "$MODE" = app ] && offs=${offs//awg/}
   ni_ports
-  if [ "$MODE" != app ]; then
+  if [[ " $offs " == *" awg "* ]]; then
     [ "$(docker container inspect -f '{{.State.Running}}' amnezia-awg2 2>/dev/null)" = true ] && bad="$bad own-running"
     [ -d /sys/class/net/awg0 ] && bad="$bad host-awg0"
     systemctl is-active -q awg-quick@awg0 2>/dev/null && bad="$bad host-service"
   fi
-  [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && bad="$bad wg-input"
-  [ -d /sys/class/net/awgw0 ] && bad="$bad awgw0"
-  [ "$(docker container inspect -f '{{.State.Running}}' awg-router-socks 2>/dev/null)" = true ] && bad="$bad socks-input"
-  for p in $(tr ' ' '\n' <"$LOGS/ni-ports" | cut -d: -f2 | sort -u); do
+  if [[ " $offs " == *" wg "* ]]; then
+    [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && bad="$bad wg-input"
+    [ -d /sys/class/net/awgw0 ] && bad="$bad awgw0"
+  fi
+  [[ " $offs " == *" socks "* ]] && [ "$(docker container inspect -f '{{.State.Running}}' awg-router-socks 2>/dev/null)" = true ] && bad="$bad socks-input"
+  for p in $(tr ' ' '\n' <"$LOGS/ni-ports" | grep -E "^($(echo $offs | sed 's/ /|/g'))2?:" | cut -d: -f2 | sort -u); do
     [ -n "$(ni_listen "$p")" ] && bad="$bad listen:$p"
   done
   if [ -z "$bad" ]; then res "$1: quiet — nothing runs, no server port listens (as it must)"
@@ -115,13 +119,14 @@ ni_off() { # $1 метка, $2 ожидаемые выключатели [Amnezi
   if [ -n "$ap" ] && [ -n "$wp" ] && [ -n "$sp" ] && [ "$ap" != "$wp" ] && [ "$ap" != "$sp" ] && [ "$wp" != "$sp" ]; then
     res "$1: three different ports: AmneziaWG $ap, WireGuard $wp, SOCKS5 $sp"
   else res "$1: FAIL NI-PORTS the ports are not all different: AmneziaWG ${ap:-?}, WireGuard ${wp:-?}, SOCKS5 ${sp:-?}"; fi
-  case "$MODE" in
-    own) [ "$(docker container inspect -f '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = "false no" ] \
+  local offs; offs=$(python3 -c 'import json,sys; w=json.loads(sys.argv[1]); print(" ".join(n for n, on in zip(("awg", "wg", "socks"), w) if not on))' "$2")
+  case "$MODE:$offs" in
+    own:*awg*) [ "$(docker container inspect -f '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = "false no" ] \
            && res "$1: own container made, not running, policy no" || res "$1: FAIL NI-OWN own container: $(cst amnezia-awg2)" ;;
-    host) systemctl is-enabled -q awg-quick@awg0 2>/dev/null && res "$1: FAIL NI-HOST the AmneziaWG service is enabled" \
+    host:*awg*) systemctl is-enabled -q awg-quick@awg0 2>/dev/null && res "$1: FAIL NI-HOST the AmneziaWG service is enabled" \
             || res "$1: the AmneziaWG service is not enabled" ;;
   esac
-  ni_ports; ni_view "$1"; ni_quiet "$1"; iview "$1"
+  ni_ports; ni_view "$1"; ni_quiet "$1" "$offs"; iview "$1"
 }
 ni_ready() { # $1 метка: панель ветки видит сервер
   local t; t=$(wait_panel 1.27.0 300) && { res "$1: the panel 1.27.0 sees the server after ${t}s"; return 0; }
@@ -157,11 +162,12 @@ ni_reboot() { # $1 метка: «перезагрузка» без ожидан�
   for _ in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
   hnet_again; sleep 25
 }
-ni_slow_on() { # обёртка docker: окна n2 (после docker create своего контейнера) и n3 (до docker compose up) — ~4 с
+ni_slow_on() { # обёртка docker: окна ni2 (после docker create своего контейнера) и ni3 (до docker compose up) — ~4 с
   local real; real=$(PATH=/usr/sbin:/usr/bin:/sbin:/bin command -v docker)
+  if [ -z "$real" ]; then res "no Docker yet (the installer puts it in): no docker wrapper, windows as they are"; return 0; fi
   cat >/usr/local/sbin/docker <<WRAP
 #!/bin/bash
-# стенд 2.5/4б (audit/m6/ni.sh): окна n2, n3 шире, пока есть /run/awgr-slow
+# стенд 2.5/4б (audit/m6/ni.sh): окна ni2, ni3 шире, пока есть /run/awgr-slow
 if [ -f /run/awgr-slow ] && [ "\$1" = compose ] && [ "\${2:-}" = up ]; then sleep 4; fi
 "$real" "\$@"; rc=\$?
 if [ -f /run/awgr-slow ] && [ "\$1" = create ] && [ "\${2:-}" = --name ] && [ "\${3:-}" = amnezia-awg2 ]; then sleep 4; fi
@@ -170,9 +176,8 @@ WRAP
   chmod 755 /usr/local/sbin/docker; touch /run/awgr-slow
   res "slow docker wrapper on (which docker now: $(command -v docker))"
 }
-ni_prep() { # мёртвый выход «По умолчанию» (резерв «Блокировать»), S2 — «Напрямую», клиент AmneziaWG (выключенному — тоже), сайт,
-  # стороны SOCKS5 с пробами; выключенный — клиент 25 с никуда не ходит
-  local pk k1 k2 conf body eid lid t hs
+ni_routing() { # мёртвый выход «По умолчанию» (резерв «Блокировать»), S2 — «Напрямую»
+  local k1 k2 conf body eid lid
   k1=$(docker exec awg-router awg genkey); k2=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
   conf=$(printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.10:51820\n' "$k1" "$k2")
   body=$(python3 -c 'import json,sys; print(json.dumps({"name": "dead-exit", "config": sys.argv[1], "fallback": "block", "make_default": True}))' "$conf")
@@ -180,6 +185,12 @@ ni_prep() { # мёртвый выход «По умолчанию» (резер�
   lid=$(api POST lists "{\"kind\": \"manual\", \"source\": \"$S2/32\", \"name\": \"site2\"}" | jqp 'd["id"]')
   api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}]}" >/dev/null
   echo "$eid" >"$LOGS/eid"; echo "$lid" >"$LOGS/lid"
+  res "routing: the dead exit by default ($eid), S2 Direct ($lid)"
+}
+ni_prep() { # мёртвый выход, клиент AmneziaWG (выключенному — тоже), сайт, стороны SOCKS5 с пробами; выключенный — клиент 25 с
+  # никуда не ходит
+  local pk t hs
+  ni_routing
   pk=$(api POST users '{"name":"f2-client"}' | jqp 'd["public_key"]') || { res "ni_prep: FAIL no AmneziaWG client: $pk"; return 1; }
   echo "$pk" >"$LOGS/pk"; res "ni_prep: an AmneziaWG client added ($([ "$MODE" = app ] && echo "the app's server is on" || echo "to the switched-off server"))"
   sleep 3; client_conf "$pk"
@@ -350,6 +361,11 @@ ni_keep() {
   ni_install
   ni_ready "new install over" || return 1
   ni_off "new install over" "$(ni_keep_want)"
+  case "$(api GET state 2>/dev/null | jqp 'str((d.get("routing") or {}).get("default"))' 2>/dev/null)" in
+    up:*) res "new install over: the kept settings have the dead exit by default" ;;
+    *) res "new install over: no settings kept — the dead exit again"; ni_routing; sleep 8 ;;
+  esac
+  sleep 5; base; wgbase
   t=$(wait_s2 120) && res "new install over: the old AmneziaWG client reaches S2 without switching anything on (${t}s)" || res "new install over: FAIL the old AmneziaWG client does NOT reach S2"
   wk1=$(hmwg_keys)
   if [ "$(ni_keep_want)" = '[true, true, false]' ]; then
@@ -368,8 +384,8 @@ ni_chain() {
   case "$1" in
     niup)   ni_install; ni_rest "new install" ;;
     nikeep) ni_keep ;;
-    nicut)  ni_cut "${CUT:-n2}" kill; ni_rest "cut ${CUT:-n2}: after the same command" ;;
-    nissh)  ni_cut "${CUT:-n2}" ssh; ni_rest "ssh ${CUT:-n2}: the installer finished by itself" ;;
+    nicut)  ni_cut "${CUT:-ni2}" kill; ni_rest "cut ${CUT:-ni2}: after the same command" ;;
+    nissh)  ni_cut "${CUT:-ni2}" ssh; ni_rest "ssh ${CUT:-ni2}: the installer finished by itself" ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }

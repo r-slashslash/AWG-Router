@@ -28,10 +28,10 @@ SOCKS5 ещё есть; sx1 — входа SOCKS5 уже нет, а маршру
 awg-router:latest ему ещё нет (docker tag <ссылка> awg-router:latest ждёт); i2 — имя маршрутизатора awg-router-net уже у нового
 образа, маршрутизатор и свой контейнер ещё на прежнем; i3 — новая панель запущена, прежний образ ещё на диске (docker image rm
 ждёт).
-Этап 2.5, часть 4б (новая установка с выключенными протоколами; окна n2, n3 держит обёртка docker стенда — ni_slow_on, ~4 с):
-n1 — запись выключателя AmneziaWG (data/awg-off.json, свой контейнер) есть, контейнера ещё нет (идёт app.linkup); n2 — свой
-контейнер создан (created), страж ещё не закрыт (нет off=1); n3 — «Starting», первого состояния панели (data/state.json) ещё
-нет; n4 — первое состояние панели записано, панель ещё не готова (status.json нет), установщик ждёт её; nh1 — режим хоста:
+Этап 2.5, часть 4б (новая установка с выключенными протоколами; окна ni2, ni3 держит обёртка docker стенда — ni_slow_on, ~4 с;
+имена n1, n2 — уже у точек удаления части 2б этапа 2.2): ni1 — запись выключателя AmneziaWG (data/awg-off.json, свой контейнер) есть, контейнера ещё нет (идёт app.linkup); ni2 — свой
+контейнер создан (created), страж ещё не закрыт (нет off=1); ni3 — «Starting», первого состояния панели (data/state.json) ещё
+нет; ni4 — первое состояние панели записано, панель ещё не готова (status.json нет), установщик ждёт её; nih1 — режим хоста:
 панель делает сервер — запись выключателя (mode host) есть, его конфига ещё нет."""
 import http.client
 import json
@@ -157,7 +157,7 @@ def hm_cond():
     return log_has("Its files on the host are kept")
 
 
-NI = ("n1", "n2", "n3", "n4", "nh1")
+NI = ("ni1", "ni2", "ni3", "ni4", "nih1")
 NIDATA = "/opt/awg-router/data"
 GUARD = "/opt/awg-router/awg-server/data/awgr-guard-awg0.nft"
 
@@ -171,13 +171,13 @@ def jread(path):
 
 
 def ni_cond():
-    """Шаги новой установки (часть 4б): n1 — запись выключателя своего контейнера есть, контейнера нет; n2 — контейнер создан,
-    страж не закрыт; n3 — «Starting», state.json нет; n4 — state.json есть, status.json нет, установщик ждёт; nh1 — запись
+    """Шаги новой установки (часть 4б): ni1 — запись выключателя своего контейнера есть, контейнера нет; ni2 — контейнер
+    создан, страж не закрыт; ni3 — «Starting», state.json нет; ni4 — state.json есть, status.json нет, установщик ждёт; nih1 — запись
     выключателя режима хоста есть, конфига сервера хоста нет."""
     rec = jread(os.path.join(NIDATA, "awg-off.json"))
-    if POINT == "n1":
+    if POINT == "ni1":
         return isinstance(rec, dict) and rec.get("mode") == "container" and cinfo("amnezia-awg2") is None
-    if POINT == "n2":
+    if POINT == "ni2":
         i = cinfo("amnezia-awg2") or {}
         if (i.get("State") or {}).get("Status") != "created" or not log_has("Installing AmneziaWG into container"):
             return False
@@ -187,9 +187,9 @@ def ni_cond():
         except OSError:
             g = ""
         return "off=1" not in g
-    if POINT == "n3":
+    if POINT == "ni3":
         return log_has("Starting") and not os.path.exists(os.path.join(NIDATA, "state.json"))
-    if POINT == "n4":
+    if POINT == "ni4":
         return log_has("Waiting for start-up") and os.path.exists(os.path.join(NIDATA, "state.json")) \
             and not os.path.exists(os.path.join(NIDATA, "status.json"))
     return isinstance(rec, dict) and rec.get("mode") == "host" and not os.path.exists(os.path.join(HOSTDIR, "awg0.conf"))
@@ -361,7 +361,7 @@ while time.time() - t0 < WAIT:
     if ACTION == "kill" and not alive(PID):
         print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
         sys.exit(2)
-    time.sleep(0.005 if POINT in ("hm6", "hm7", "nh1") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nh1
+    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
 else:
     print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
     sys.exit(3)

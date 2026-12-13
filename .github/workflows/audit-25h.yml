@@ -2,7 +2,7 @@
 # настоящем установщике — свой контейнер, «как у приложения», хост: всё выключено, ни один порт не слушает до включения
 # (niwatch.py), порт и подсеть WireGuard и SOCKS5 до включения и их правка, запуск руками выключенного, включение каждого
 # протокола из панели (клиенты доходят, мимо выходов 0), «перезагрузка»; новая установка поверх оставленного удалением;
-# обрыв новой установки (n1…n4, nh1; kill и обрыв SSH); Docker 20.10–29, arm64 (сборка на месте), LXC; сетевые поломки
+# обрыв новой установки (ni1…ni4, nih1; kill и обрыв SSH); Docker 20.10–29, arm64 (сборка на месте), LXC; сетевые поломки
 # (задание mut, audit/mut25h/mutate.py). Цепочки — audit/m6/ni.sh, какие задания идут — audit/m6/run.txt. Удалить с веткой
 # audit-tmp-25h; метку audit-25h-panel в ghcr.io удаляет владелец.
 name: audit-25h
@@ -63,21 +63,23 @@ jobs:
           - {id: nikeep-h-keep, chain: nikeep, mode: host, var: keep}
           - {id: nikeep-a, chain: nikeep, mode: app}
           # обрыв новой установки (kill — как пропало питание; дальше 60 с, «перезагрузка», та же команда)
-          - {id: nicut-n1-c, chain: nicut, mode: own, cut: n1}
-          - {id: nicut-n2-c, chain: nicut, mode: own, cut: n2}
-          - {id: nicut-n3-c, chain: nicut, mode: own, cut: n3}
-          - {id: nicut-n4-c, chain: nicut, mode: own, cut: n4}
-          - {id: nicut-n3-h, chain: nicut, mode: host, cut: n3, ufw: "1"}
-          - {id: nicut-n4-h, chain: nicut, mode: host, cut: n4}
-          - {id: nicut-nh1-h, chain: nicut, mode: host, cut: nh1}
-          - {id: nicut-n3-a, chain: nicut, mode: app, cut: n3}
-          - {id: nicut-n2-c-d20, chain: nicut, mode: own, cut: n2, os: ubuntu-22.04, docker: "20.10"}
-          - {id: nicut-n3-h-d20, chain: nicut, mode: host, cut: n3, os: ubuntu-22.04, docker: "20.10"}
+          - {id: nicut-ni1-c, chain: nicut, mode: own, cut: ni1}
+          - {id: nicut-ni2-c, chain: nicut, mode: own, cut: ni2}
+          - {id: nicut-ni3-c, chain: nicut, mode: own, cut: ni3}
+          - {id: nicut-ni4-c, chain: nicut, mode: own, cut: ni4}
+          - {id: nicut-ni3-h, chain: nicut, mode: host, cut: ni3, ufw: "1"}
+          - {id: nicut-ni4-h, chain: nicut, mode: host, cut: ni4}
+          - {id: nicut-nih1-h, chain: nicut, mode: host, cut: nih1}
+          - {id: nicut-ni3-a, chain: nicut, mode: app, cut: ni3}
+          - {id: nicut-ni1-c-d20, chain: nicut, mode: own, cut: ni1, os: ubuntu-22.04, docker: "20.10"}
+          - {id: nicut-ni2-c-d20, chain: nicut, mode: own, cut: ni2, os: ubuntu-22.04, docker: "20.10"}
+          - {id: nicut-ni3-h-d20, chain: nicut, mode: host, cut: ni3, os: ubuntu-22.04, docker: "20.10"}
           # обрыв SSH (настоящий sshd): установщик доделывает сам
-          - {id: nissh-n1-c, chain: nissh, mode: own, cut: n1}
-          - {id: nissh-n2-c, chain: nissh, mode: own, cut: n2}
-          - {id: nissh-n3-c, chain: nissh, mode: own, cut: n3}
-          - {id: nissh-n3-h, chain: nissh, mode: host, cut: n3}
+          - {id: nissh-ni1-c, chain: nissh, mode: own, cut: ni1}
+          - {id: nissh-ni2-c, chain: nissh, mode: own, cut: ni2}
+          - {id: nissh-ni3-c, chain: nissh, mode: own, cut: ni3}
+          - {id: nissh-ni3-h, chain: nissh, mode: host, cut: ni3}
+          - {id: nissh-nih1-h, chain: nissh, mode: host, cut: nih1}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}
@@ -129,7 +131,8 @@ jobs:
         include:
           - {id: lxc-niup-c, chain: niup, mode: own}
           - {id: lxc-niup-h, chain: niup, mode: host}
-          - {id: lxc-nicut-n2-c, chain: nicut, mode: own, cut: n2}
+          - {id: lxc-nicut-ni1-c, chain: nicut, mode: own, cut: ni1}
+          - {id: lxc-nicut-ni3-h, chain: nicut, mode: host, cut: ni3}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     name: ${{ matrix.id }}
@@ -161,8 +164,8 @@ jobs:
       matrix:
         include:
           - {id: m-none-c, mut: none, chain: niup, mode: own}
-          - {id: m-none-n2, mut: none, chain: nicut, mode: own, cut: n2}
-          - {id: m-recafter, mut: m-recafter, chain: nicut, mode: own, cut: n2}
+          - {id: m-none-ni2, mut: none, chain: nicut, mode: own, cut: ni2}
+          - {id: m-recafter, mut: m-recafter, chain: nicut, mode: own, cut: ni2}
           - {id: m-seedlate, mut: m-seedlate, chain: niup, mode: own}
           - {id: m-seedlate-h, mut: m-seedlate, chain: niup, mode: host}
           - {id: m-nofiles, mut: m-nofiles, chain: niup, mode: own}
