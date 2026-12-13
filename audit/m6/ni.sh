@@ -12,7 +12,7 @@
 #            сами, bare: потом папку настроек data/ убрали руками; host — сервер оставлен, настройки убраны, keep — и
 #            настройки оставлены; app — настройки убраны); новая установка поверх: клиенты оставленного работают без
 #            включения, выключено только то, что новое
-#   nicut  — обрыв новой установки на шаге CUT (cut.py: ni1 — запись выключателя есть, контейнера нет; ni2 — контейнер создан,
+#   nicut  — обрыв новой установки на шаге CUT (cut.py: ni0 — конфиг нового сервера сделан, контейнера нет; ni1 — запись выключателя есть, контейнера нет; ni2 — контейнер создан,
 #            страж ещё не закрыт; ni3 — до первого запуска панели; ni4 — первое состояние панели записано, установщик ждёт её;
 #            nih1 — режим хоста: панель делает сервер): сразу, 60 с без перезагрузки, «перезагрузка», та же команда — всё
 #            выключено, ни один порт не слушал ни разу; дальше — как niup
@@ -130,7 +130,12 @@ ni_off() { # $1 метка, $2 ожидаемые выключатели [Amnezi
 }
 ni_ready() { # $1 метка: панель ветки видит сервер
   local t; t=$(wait_panel 1.27.0 300) && { res "$1: the panel 1.27.0 sees the server after ${t}s"; return 0; }
-  res "$1: FAIL the panel does NOT see the server ($(ver))"; ni_view "$1"; return 1
+  res "$1: FAIL the panel does NOT see the server ($(ver))"; ni_view "$1"
+  res "$1: api state raw: $(api GET state 2>&1 | tr -d '\n' | cut -c1-400)"
+  res "$1: api server raw: $(api GET server 2>&1 | tr -d '\n' | cut -c1-400)"
+  docker logs --tail 60 awg-router 2>&1 | sed 's/^/panel log: /' | cut -c1-260
+  res "$1: data=[$(ls "$DIR/data" 2>/dev/null | tr '\n' ' ')] installing=$([ -f "$DIR/data/installing" ] && echo yes || echo no)"
+  return 1
 }
 ni_install() { # новая установка без обрыва (контейнер «как у приложения» — до неё)
   local t0 rc
@@ -171,6 +176,7 @@ ni_slow_on() { # обёртка docker: окна ni2 (после docker create �
 if [ -f /run/awgr-slow ] && [ "\$1" = compose ] && [ "\${2:-}" = up ]; then sleep 4; fi
 "$real" "\$@"; rc=\$?
 if [ -f /run/awgr-slow ] && [ "\$1" = create ] && [ "\${2:-}" = --name ] && [ "\${3:-}" = amnezia-awg2 ]; then sleep 4; fi
+if [ -f /run/awgr-slow ] && [ "\$1" = tag ] && [ "\${3:-}" = amnezia-awg2 ]; then sleep 4; fi
 exit \$rc
 WRAP
   chmod 755 /usr/local/sbin/docker; touch /run/awgr-slow
@@ -318,6 +324,7 @@ ni_cut() { # $1 шаг cut.py, $2 kill|ssh: обрыв новой установ
   [ "$how" = kill ] || return 0
   sleep 60; ni_view "cut $point: 60 s without a reboot"; ni_quiet "cut $point: 60 s without a reboot"
   ni_reboot "cut $point"; ni_view "cut $point: after the reboot"; ni_quiet "cut $point: after the reboot"
+  if [ "${VAR:-}" = norec ]; then rm -f "$DIR/data/awg-off.json"; res "cut $point: the switch record removed by hand (the state a broken installer leaves)"; fi
   note "the same command again"
   bash -c "$(ni_cmd) </dev/null" >"$LOGS/ni-cut-$point-again.log" 2>&1; rc=$?
   hide_secrets "$DIR"; tail -n 8 "$LOGS/ni-cut-$point-again.log" | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g'

@@ -28,8 +28,9 @@ SOCKS5 ещё есть; sx1 — входа SOCKS5 уже нет, а маршру
 awg-router:latest ему ещё нет (docker tag <ссылка> awg-router:latest ждёт); i2 — имя маршрутизатора awg-router-net уже у нового
 образа, маршрутизатор и свой контейнер ещё на прежнем; i3 — новая панель запущена, прежний образ ещё на диске (docker image rm
 ждёт).
-Этап 2.5, часть 4б (новая установка с выключенными протоколами; окна ni2, ni3 держит обёртка docker стенда — ni_slow_on, ~4 с;
-имена n1, n2 — уже у точек удаления части 2б этапа 2.2): ni1 — запись выключателя AmneziaWG (data/awg-off.json, свой контейнер) есть, контейнера ещё нет (идёт app.linkup); ni2 — свой
+Этап 2.5, часть 4б (новая установка с выключенными протоколами; окна ni0, ni2, ni3 держит обёртка docker стенда — ni_slow_on, ~4 с;
+имена n1, n2 — уже у точек удаления части 2б этапа 2.2): ni0 — конфиг нового сервера уже сделан (app.initserver), контейнера
+ещё нет; ni1 — запись выключателя AmneziaWG (data/awg-off.json, свой контейнер) есть, контейнера ещё нет (идёт app.linkup); ni2 — свой
 контейнер создан (created), страж ещё не закрыт (нет off=1); ni3 — «Starting», первого состояния панели (data/state.json) ещё
 нет; ni4 — первое состояние панели записано, панель ещё не готова (status.json нет), установщик ждёт её; nih1 — режим хоста:
 панель делает сервер — запись выключателя (mode host) есть, его конфига ещё нет."""
@@ -157,7 +158,7 @@ def hm_cond():
     return log_has("Its files on the host are kept")
 
 
-NI = ("ni1", "ni2", "ni3", "ni4", "nih1")
+NI = ("ni0", "ni1", "ni2", "ni3", "ni4", "nih1")
 NIDATA = "/opt/awg-router/data"
 GUARD = "/opt/awg-router/awg-server/data/awgr-guard-awg0.nft"
 
@@ -175,6 +176,8 @@ def ni_cond():
     создан, страж не закрыт; ni3 — «Starting», state.json нет; ni4 — state.json есть, status.json нет, установщик ждёт; nih1 — запись
     выключателя режима хоста есть, конфига сервера хоста нет."""
     rec = jread(os.path.join(NIDATA, "awg-off.json"))
+    if POINT == "ni0":         # конфиг нового сервера (app.initserver) уже есть, контейнера ещё нет — запись какая есть
+        return log_has("Installing AmneziaWG into container") and os.path.exists(OWNCONF) and cinfo("amnezia-awg2") is None
     if POINT == "ni1":
         return isinstance(rec, dict) and rec.get("mode") == "container" and cinfo("amnezia-awg2") is None
     if POINT == "ni2":

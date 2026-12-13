@@ -63,6 +63,8 @@ jobs:
           - {id: nikeep-h-keep, chain: nikeep, mode: host, var: keep}
           - {id: nikeep-a, chain: nikeep, mode: app}
           # обрыв новой установки (kill — как пропало питание; дальше 60 с, «перезагрузка», та же команда)
+          - {id: nicut-ni0-c, chain: nicut, mode: own, cut: ni0}
+          - {id: nicut-ni2-c-norec, chain: nicut, mode: own, cut: ni2, var: norec}
           - {id: nicut-ni1-c, chain: nicut, mode: own, cut: ni1}
           - {id: nicut-ni2-c, chain: nicut, mode: own, cut: ni2}
           - {id: nicut-ni3-c, chain: nicut, mode: own, cut: ni3}
