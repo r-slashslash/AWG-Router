@@ -77,6 +77,8 @@ jobs:
           - {id: nicut-ni2-c-d20, chain: nicut, mode: own, cut: ni2, os: ubuntu-22.04, docker: "20.10"}
           - {id: nicut-ni3-h-d20, chain: nicut, mode: host, cut: ni3, os: ubuntu-22.04, docker: "20.10"}
           # обрыв SSH (настоящий sshd): установщик доделывает сам
+          - {id: nissh-ni0-c, chain: nissh, mode: own, cut: ni0}
+          - {id: nicut-ni0-c-d20, chain: nicut, mode: own, cut: ni0, os: ubuntu-22.04, docker: "20.10"}
           - {id: nissh-ni1-c, chain: nissh, mode: own, cut: ni1}
           - {id: nissh-ni2-c, chain: nissh, mode: own, cut: ni2}
           - {id: nissh-ni3-c, chain: nissh, mode: own, cut: ni3}
