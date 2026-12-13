@@ -12,6 +12,9 @@
 3. Установщик: новая установка — нет state.json; выключен только сервер, который он делает новым (новые ключи), — сохранённый
    конфиг, сервер на хосте, контейнер не панелью, ключи WireGuard прошлой установки работают; свой контейнер — как выключенный в
    панели (запись первой, политика «no», не запущен, страж закрыт); итог — без портов выключенных, одной строкой.
+4. Часть 3в (владелец 2026-12-13 «делай как лучше»): WireGuard и SOCKS5, выключенные записью, сразу получают файлы сервера —
+   ключ, порт и подсеть, — без контейнера и службы: порт и подсеть видны и меняются до включения, порт ничего не слушает;
+   у обновившихся, которые SOCKS5 не включали (записи нет), — ничего.
 Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
 import json
 import os
@@ -437,6 +440,190 @@ class NewInstallShellTest(Shell):
         out = self.summary(0, 0, False)
         self.assertNotIn("Off, no ports open", out)
         self.assertIn("WireGuard: switched off in the panel", out)
+
+
+
+# ============================================================ 4. часть 3в: файлы выключенных WireGuard и SOCKS5
+import ipaddress  # noqa: E402
+
+from app import config, socksbox, wginput  # noqa: E402
+import test_v127_router as tr  # noqa: E402
+import test_v127_wg as twg  # noqa: E402
+
+
+class OffFilesTest(unittest.TestCase):
+    """Выключенные записью WireGuard и SOCKS5 — со своими файлами сразу: ключ (WireGuard), порт и подсеть мимо остальных
+    протоколов; ни контейнера, ни службы, ни программы."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.wgd, self.sd = os.path.join(self.d, "wg"), os.path.join(self.d, "socks")
+        self.dirs = []
+        real_wg_dir, real_socks_dir = wginput.host_dir, socksbox.host_dir
+
+        def wg_dir():
+            self.dirs.append("wg")
+            return real_wg_dir()
+
+        def socks_dir():
+            self.dirs.append("socks")
+            return real_socks_dir()
+        self.docker = []
+        for p in (mock.patch.object(config, "DRY_RUN", False),
+                  mock.patch.object(config, "HOST_ROOT", ""),
+                  mock.patch.object(config, "WG_HOST_DIR", self.wgd),
+                  mock.patch.object(config, "SOCKS_HOST_DIR", self.sd),
+                  mock.patch.object(wginput, "host_dir", wg_dir),
+                  mock.patch.object(socksbox, "host_dir", socks_dir),
+                  mock.patch.object(system, "genkey", lambda: (KEY, KEY)),
+                  mock.patch.object(system, "docker_nets", return_value=([], [])),
+                  mock.patch.object(system, "docker_api", lambda *a, **k: self.docker.append(a)),
+                  mock.patch.object(wginput, "host_nets", return_value=[]),
+                  mock.patch.object(wginput, "udp_ports_in_use", return_value=set()),
+                  mock.patch.object(socksbox, "tcp_ports_in_use", return_value=set()),
+                  mock.patch.object(wginput, "stop", return_value=False),
+                  mock.patch.object(wginput, "stop_host", return_value=False),
+                  mock.patch.object(socksbox, "stop", return_value=False),
+                  mock.patch.object(wginput, "ensure"),
+                  mock.patch.object(wginput, "ensure_host"),
+                  mock.patch.object(socksbox, "ensure")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.t, self.e = twg.router(wg=False), tr.eng()
+        self.e._socks_fw_off = lambda: None
+
+    def st(self, wg=None, socks=None):
+        kw = {}
+        if wg is not None:
+            kw["wg"] = {"on": wg}
+        if socks is not None:
+            kw["socks"] = {"on": socks}
+        return tr.st(**kw)
+
+    def run_pass(self, st, t=None):
+        t = t or self.t
+        self.e._sync_wg_input(t, st)
+        self.e._sync_socks_input(t, st)
+
+    def events(self):
+        return [c.args[1].key for c in self.e.event.call_args_list]
+
+    def test_new_install_makes_both(self):
+        self.run_pass(self.st(wg=False, socks=False))
+        w, s = wginput.read_conf(self.wgd), socksbox.read_conf(self.sd)
+        self.assertIsNotNone(w)
+        self.assertIsNotNone(s)
+        self.assertTrue(w.get("PrivateKey"))
+        self.assertTrue(os.path.exists(os.path.join(self.wgd, "clientsTable")))
+        nets = {"awg": ipaddress.ip_network("10.8.1.0/24"), "wg": w.network.network, "socks": s.network.network}
+        self.assertFalse(nets["wg"].overlaps(nets["awg"]) or nets["socks"].overlaps(nets["awg"])
+                         or nets["socks"].overlaps(nets["wg"]), nets)
+        self.assertEqual(len({51820, w.port, s.port, config.PANEL_PORT}), 4)
+        self.assertEqual(self.events(), ["ev.wg_created", "ev.socks_created"])
+
+    def test_nothing_runs(self):
+        self.run_pass(self.st(wg=False, socks=False))
+        wginput.ensure.assert_not_called()
+        socksbox.ensure.assert_not_called()
+        self.assertEqual(self.docker, [])            # ни контейнера, ни запуска
+        self.assertIsNone(self.t.wg)
+        self.assertIsNone(self.t.wg_net)            # его подсети нет в правилах: выключен
+        self.assertIsNone(self.t.socks_net)
+
+    def test_updated_without_a_record_get_no_socks_files(self):
+        """Обновившиеся с 1.26.0, которые SOCKS5 не включали (записи нет — выключен по умолчанию): их диск и порты как были."""
+        self.e._sync_socks_input(self.t, self.st())
+        self.assertFalse(os.path.exists(os.path.join(self.sd, socksbox.CONF_NAME)))
+        self.assertEqual(self.events(), [])
+
+    def test_files_there_are_kept(self):
+        self.run_pass(self.st(wg=False, socks=False))
+        with open(os.path.join(self.wgd, f"{config.WG_IFACE}.conf")) as f:
+            before = f.read()
+        e2 = tr.eng()                               # перезапуск панели: файлы есть — те же, без события
+        e2._socks_fw_off = lambda: None
+        e2._sync_wg_input(self.t, self.st(wg=False, socks=False))
+        e2._sync_socks_input(self.t, self.st(wg=False, socks=False))
+        with open(os.path.join(self.wgd, f"{config.WG_IFACE}.conf")) as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual([c.args[1].key for c in e2.event.call_args_list], [])
+
+    def test_waits_for_the_amneziawg_subnet(self):
+        """Подсеть AmneziaWG в этот проход не прочиталась — не создавать (выбор начал бы с её подсети), следующий — создаст."""
+        with mock.patch.object(type(self.t), "client_net", lambda self: None):
+            self.run_pass(self.st(wg=False, socks=False))
+        self.assertIsNone(wginput.read_conf(self.wgd))
+        self.assertIsNone(socksbox.read_conf(self.sd))
+        self.run_pass(self.st(wg=False, socks=False))
+        self.assertIsNotNone(wginput.read_conf(self.wgd))
+
+    def test_once_made_no_more_docker_questions(self):
+        """Файлы есть — до включения папку установки (вопрос Docker) каждый проход не спрашивать."""
+        self.run_pass(self.st(wg=False, socks=False))
+        n = len(self.dirs)
+        for _ in range(3):
+            self.run_pass(self.st(wg=False, socks=False))
+        self.assertEqual(len(self.dirs), n)
+
+    def test_switched_on_forgets(self):
+        self.run_pass(self.st(wg=False, socks=False))
+        wginput.ensure.return_value = (None, None, [])
+        socksbox.ensure.return_value = (None, None, [])
+        self.run_pass(self.st(wg=True, socks=True))
+        self.assertEqual(self.e._off_seen, set())
+
+    def test_failure_said_once_and_tried_again(self):
+        with mock.patch.object(system, "genkey", side_effect=system.SysError("no awg")), \
+                self.assertLogs("awgr", "WARNING") as logs:
+            self.e._sync_wg_input(self.t, self.st(wg=False))
+            self.e._sync_wg_input(self.t, self.st(wg=False))
+        self.assertEqual(len([x for x in logs.output if "switched-off server" in x]), 1)
+        self.e._sync_wg_input(self.t, self.st(wg=False))
+        self.assertIsNotNone(wginput.read_conf(self.wgd))
+
+    def test_host_mode(self):
+        h = types.SimpleNamespace(kind="host", wg=None, wg_net=None, wg_files=None, socks=None, socks_net=None,
+                                  socks_files=None, socks_lay=None, server=self.t.server)
+        self.e._socks_host_off = lambda t: False
+        with mock.patch.object(system, "_client_net", return_value="10.8.1.0/24"):
+            self.e._sync_wg_input(h, self.st(wg=False, socks=False))
+            self.e._sync_socks_input(h, self.st(wg=False, socks=False))
+        wginput.ensure_host.assert_not_called()
+        self.assertIsNotNone(wginput.read_conf(self.wgd))
+        self.assertIsNotNone(socksbox.read_conf(self.sd))
+        self.assertEqual(self.docker, [])
+
+    def test_the_choice_avoids_the_other_protocols(self):
+        """Порт и подсеть выбираются мимо остальных протоколов: случайный выбор иначе совпал бы лишь иногда — смотреть, что
+        выбору сказали, а не чем кончилось."""
+        got = {}
+        real_wg, real_socks = wginput.make_off, socksbox.make_off
+
+        def wg_spy(hd, awg_net, busy=(), avoid=()):
+            got["wg"] = (awg_net, busy(), avoid())
+            return real_wg(hd, awg_net, busy, avoid)
+
+        def socks_spy(hd, after, busy=(), avoid=()):
+            got["socks"] = (after, busy(), avoid())
+            return real_socks(hd, after, busy, avoid)
+        with mock.patch.object(wginput, "make_off", wg_spy), mock.patch.object(socksbox, "make_off", socks_spy):
+            self.run_pass(self.st(wg=False, socks=False))
+        w = wginput.read_conf(self.wgd)
+        self.assertEqual(got["wg"][0], "10.8.1.0/24")
+        self.assertIn(51820, got["wg"][2])
+        self.assertIn(config.PANEL_PORT, got["wg"][2])
+        wg_net = str(w.network.network)
+        self.assertEqual(got["socks"][0], wg_net)                     # после последнего входа
+        self.assertTrue({"10.8.1.0/24", wg_net} <= set(got["socks"][1]), got["socks"][1])
+        self.assertTrue({51820, w.port, config.PANEL_PORT} <= set(got["socks"][2]), got["socks"][2])
+
+    def test_wireguard_avoids_the_socks_port(self):
+        """Выключенный SOCKS5 порт не слушает — занятым он не виден: WireGuard, сделанный позже, всё равно его не берёт."""
+        os.makedirs(self.sd)
+        with open(os.path.join(self.sd, socksbox.CONF_NAME), "w") as f:
+            f.write("[Interface]\nAddress = 10.8.3.1/24\nListenPort = 7777\n")
+        self.assertIn(7777, self.e._wg_avoid(self.t))
 
 
 if __name__ == "__main__":

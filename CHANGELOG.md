@@ -225,7 +225,8 @@ for an additional incoming address comes later. Most important first.
 - **Installer: one question about where the tunnels run, and every server off after a new install.** A new install asks
   where the tunnels should run — in Docker containers or directly on the host — for both servers at once, and no longer asks
   for the AmneziaWG port: the servers get random free ports. AmneziaWG, WireGuard and SOCKS5 are off after a new install —
-  no port of theirs is open until they are switched on on the **Server** tab; the installer says so in one line. A server
+  no port of theirs is open until they are switched on on the **Server** tab; the installer says so in one line. Each of
+  them already has its port and client subnet there, which can be changed before it is switched on. A server
   kept from an earlier install with its keys and clients (a kept config, a server on the host, a container the panel didn't
   make, WireGuard's keys kept at an uninstall) keeps working. An update switches nothing on or off. `AWGR_AWG_PORT` still
   sets the AmneziaWG port.
