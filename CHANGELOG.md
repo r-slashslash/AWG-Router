@@ -222,10 +222,13 @@ for an additional incoming address comes later. Most important first.
   and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
   host mode (`awg-router reconfigure`) gives that container its own Docker autostart back — before, it stayed stopped
   after the next reboot (since 1.26.0).
-- **Installer: one question about where the tunnels run.** A new install asks where the tunnels should run — in Docker
-  containers or directly on the host — for both servers at once, and no longer asks for the AmneziaWG port: both servers
-  get random free ports, and at the end the installer prints the WireGuard one (and allows it in ufw when ufw is on).
-  `AWGR_AWG_PORT` still sets the AmneziaWG port.
+- **Installer: one question about where the tunnels run, and every server off after a new install.** A new install asks
+  where the tunnels should run — in Docker containers or directly on the host — for both servers at once, and no longer asks
+  for the AmneziaWG port: the servers get random free ports. AmneziaWG, WireGuard and SOCKS5 are off after a new install —
+  no port of theirs is open until they are switched on on the **Server** tab; the installer says so in one line. A server
+  kept from an earlier install with its keys and clients (a kept config, a server on the host, a container the panel didn't
+  make, WireGuard's keys kept at an uninstall) keeps working. An update switches nothing on or off. `AWGR_AWG_PORT` still
+  sets the AmneziaWG port.
 - **One download instead of two.** An install and an update download one image — the panel's, which now also runs the
   panel's own AmneziaWG container, the router and the WireGuard and SOCKS5 servers — instead of the panel's and a separate
   AmneziaWG server image: one download from GitHub that can break off instead of two (47 MB instead of 52), about 10 MB less
