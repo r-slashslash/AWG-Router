@@ -459,7 +459,10 @@ buildme)  # сборка образа ветки на 1 vCPU той же ком�
   res "buildme: the slowest steps: $(grep -E '^#[0-9]+ DONE [0-9.]+s' "$L/buildme.log" | sort -t' ' -k3 -rn | head -4 | tr '\n' ' ' | cut -c1-300)"
   tail -n 8 "$L/buildme.log" | noip
   disk "build done, before cleanup"
-  docker image rm awgr25-build:test >/dev/null 2>&1; docker builder prune -af >/dev/null 2>&1
+  docker image rm awgr25-build:test >/dev/null 2>&1
+  docker builder prune -f >/dev/null 2>&1          # то, чем убирает за собой установщик (build_image) — без -a
+  res "buildme: after the installer's own cleanup (docker builder prune -f): build cache $(docker builder du 2>/dev/null | awk '/^Total:/{print $2}'), / used +$(( $(dused) - d0 )) MB against the start (the test image is gone already)"
+  docker builder prune -af >/dev/null 2>&1
   rm -rf "${bd:?}"
   res "buildme: after removing the image and the build cache: / used $(( $(dused) - d0 )) MB against the start (free $(dfree) MB, at the start $f0)"
   disk "after buildme" ;;

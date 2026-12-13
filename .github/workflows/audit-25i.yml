@@ -283,7 +283,7 @@ jobs:
     if: contains(github.event.head_commit.message, 'phase:b')
     needs: [bw1]
     runs-on: [self-hosted, russia]
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh host
     steps:
@@ -301,6 +301,9 @@ jobs:
         run: $V leaks
       - name: Rollback to 1.26.0 (host mode - only its panel image)
         run: $V rollback
+      - name: A build here on 1 vCPU next to 1.26.0 in host mode; the installer's own cleanup of the cache
+        if: always()
+        run: $V buildme
       - name: Reboot in 20 s (host mode, 1.26.0)
         run: $V reboot "1.26.0"
       - name: Workspace owner back
