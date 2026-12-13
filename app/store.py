@@ -65,6 +65,17 @@ DEFAULT_STATE = {
     "settings": {"list_update_hours": 24, "client_to_client": False},
 }
 
+# Новая установка (1.27.0, этап 2.5, часть 3б; владелец 2026-12-13 05:10): AmneziaWG, WireGuard и SOCKS5 выключены, портов
+# нет, пока их не включат на «Сервере». Что выключить, знает установщик — новый ли сервер AmneziaWG он делает и остались ли
+# ключи WireGuard от прошлой установки: файл data/new-install.json ({"off": ["awg", "wg", "socks"]}) он пишет только там, где
+# нет state.json. Первое состояние (Store без state.json) пишет эти выключатели явно и убирает файл. protos.DEFAULT_ON не
+# меняется: это «записи нет» — у обновившихся с 1.26.0 протоколы выключились бы. Сервер, оставленный прошлой установкой, с
+# ключами и клиентами установщик не называет — его клиенты работают. Запись выключателя AmneziaWG (system.AWG_OFF) у первого
+# состояния — тоже «выключен»: её пишет установщик вместе с выключенным контейнером, а повтор оборванной установки этот
+# контейнер уже находит и «awg» в файл не пишет (иначе панель включила бы его по записи)
+NEW_INSTALL = "new-install.json"
+AWG_OFF_NAME = "awg-off.json"
+
 ID_RE = re.compile(r"^[a-z0-9_]{1,24}\Z")
 
 # Списки, чей текст вводят руками (сети и домены, до LIST_TEXT_MAX): текст лежит в своём файле texts/<id>-<метка>.txt
@@ -111,11 +122,47 @@ class Store:
             moved = self._installer_host()
             if self._upgrade() or moved or copied or not os.path.exists(path):  # нет файла — взяли копию (_read)
                 self._write()
+            self._drop_new_install()        # состояние уже есть: файл новой установки — прежний, не для него
         else:
             self.state = copy.deepcopy(DEFAULT_STATE)
             self.state["upgraded"] = list(UPGRADES)
             Store.split_hosts(self.state)   # входящий адрес клиентов — явно с первого запуска (PUBLIC_HOST из .env)
+            off = Store.new_install_off(self.state, os.path.dirname(path))
             self._write()
+            self._drop_new_install()        # после записи: оборвётся между ними — следующий запуск прочтёт его снова
+            if off:
+                log.info("a new install: %s off until switched on", ", ".join(protos.TITLE[p] for p in off))
+
+    def _drop_new_install(self) -> None:
+        try:
+            os.remove(os.path.join(os.path.dirname(self.path), NEW_INSTALL))
+        except OSError:
+            pass
+
+    @staticmethod
+    def new_install_off(state: dict, data_dir: str) -> list[str]:
+        """Первое состояние новой установки (NEW_INSTALL): выключатели протоколов, которые назвал установщик, — явно
+        «выключен»; AmneziaWG — и тогда, когда есть запись его выключателя (контейнер или служба на хосте). Нет файла,
+        испорчен — только по записи (иначе — как раньше: включены, кроме SOCKS5). → выключенные, в порядке PROTOS."""
+        names: list = []
+        try:
+            with open(os.path.join(data_dir, NEW_INSTALL), encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and isinstance(d.get("off"), list):
+                names = d["off"]
+        except (OSError, ValueError, RecursionError):
+            pass
+        try:
+            with open(os.path.join(data_dir, AWG_OFF_NAME), encoding="utf-8") as f:
+                rec = json.load(f)
+            if isinstance(rec, dict) and rec.get("mode") in ("container", "host"):
+                names = [*names, "awg"]
+        except (OSError, ValueError, RecursionError):
+            pass
+        off = [p for p in protos.PROTOS if p in names]
+        for p in off:
+            protos.edit(state, p)[protos.switch_key(p)] = False
+        return off
 
     def _upgrade(self) -> bool:
         """Прежние имена шаблонов маскировки у клиентов (cps.RENAMED), шифрование DNS на сервере у тех, кто

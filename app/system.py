@@ -2464,15 +2464,22 @@ def install_host_runtime(t: HostTarget) -> bool:
     return changed
 
 
-def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, str]) -> None:
+def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, str], start: bool = True) -> None:
+    """Новый сервер AmneziaWG на хосте. start=False — выключателем «выключен» (новая установка, этап 2.5, часть 3б): запись
+    выключателя — первой (как awg_switch_off_host: оборвётся дальше — следующий проход сделает сервер снова, выключенным), служба
+    не включается и не запускается, порт ничего не слушает; правило ufw — как у любого нового сервера (включат — порт уже
+    открыт: включение открывает в ufw только порт, сменённый, пока он был выключен)."""
     if t.exists:
         raise SysError(Msg("srv.already_exists"))
+    if not start:
+        awg_off_save({"mode": "host", "unit": t.unit, "at": time.time()})
     install_host_runtime(t)
     priv, _ = genkey()
     sc = awgserver.new_server(priv, port, subnet, params)
     t.write_file(t.conf_path, sc.render())
     t.write_file(t.clients_table_path, "[]")
-    t.native(["systemctl", "enable", "--now", f"awg-quick@{t.iface}"], timeout=60)
+    if start:
+        t.native(["systemctl", "enable", "--now", f"awg-quick@{t.iface}"], timeout=60)
     open_firewall_udp(t, port)
     t.exists = True
 
