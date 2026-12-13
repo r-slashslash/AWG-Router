@@ -1,11 +1,4 @@
-nicut-ni0-c
-nissh-ni0-c
-nicut-ni0-c-d20
-nicut-ni1-c
+nicut-ni2-c-norec
+nikeep-c-cut
 nicut-ni2-c
-niup-c
-niup-c-arm
-nikeep-c-bare
-m-none-ni2
 m-recafter
-lxc-nicut-ni1-c

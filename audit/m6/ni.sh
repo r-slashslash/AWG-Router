@@ -362,10 +362,15 @@ ni_keep() {
   tr -d '\r' <"$LOGS/uninstall-keep.log" | grep -iE 'Done|kept|removed|keeps' | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | head -8 | sed 's/^/uninstall says: /'
   res "uninstall keep rc=$rc: $DIR $([ -d "$DIR" ] && echo "kept [$(ls "$DIR" | tr '\n' ' ')]" || echo gone) wg_keys=$([ -f "$WGD/awgw0.conf" ] && echo kept || echo gone)"
   if [ "$MODE" = own ] && [ "${VAR:-}" = bare ]; then rm -rf "${DIR:?}/data"; res "the panel's settings (data/) removed by hand; the server's folder kept"; fi
+  if [ "$MODE" = own ] && [ -n "${CUT:-}" ]; then docker rm -f amnezia-awg2 >/dev/null 2>&1; res "the AmneziaWG container removed by hand; its folder kept (Н35's path)"; fi
   t=$(wait_s2 60) && res "after the uninstall: the AmneziaWG client reaches S2 (${t}s)" || res "after the uninstall: FAIL the AmneziaWG client does NOT reach S2"
   sleep 5; win "after the uninstall (S1 allowed: no panel)"; base; wgbase
   note "a new install over the kept server"
-  ni_install
+  if [ -n "${CUT:-}" ]; then
+    ni_cut "$CUT" kill
+    for t in $(seq 1 150); do [ "$(docker container inspect -f '{{.State.Running}}' amnezia-awg2 2>/dev/null)" = true ] && break; sleep 1; done
+    res "new install over, cut $CUT: own container $(cst amnezia-awg2); the panel says: $(docker logs awg-router 2>&1 | grep -oE 'container amnezia-awg2 was created and not started[^,]*' | head -1)"
+  else ni_install; fi
   ni_ready "new install over" || return 1
   ni_off "new install over" "$(ni_keep_want)"
   case "$(api GET state 2>/dev/null | jqp 'str((d.get("routing") or {}).get("default"))' 2>/dev/null)" in
@@ -385,13 +390,28 @@ ni_keep() {
   sleep 10; win "new install over"; state "new install over"
 }
 
+ni_norec() { # Н35: свой контейнер «создан, не запущен» без записи «выключен» и без прежней копии — панель запускает его сама
+  local i t pk
+  ni_ready "norec: after the same command" || return 1
+  for i in $(seq 1 150); do [ "$(docker container inspect -f '{{.State.Running}}' amnezia-awg2 2>/dev/null)" = true ] && break; sleep 1; done
+  res "norec: own container $(cst amnezia-awg2) (${i}s after the panel saw it); the panel says: $(docker logs awg-router 2>&1 | grep -oE 'container amnezia-awg2 was created and not started[^,]*' | head -1)"
+  [ "$(ni_sw)" = "[true, false, false]" ] && res "norec: switches [true, false, false] — no record, AmneziaWG on (as it must)" \
+    || res "norec: FAIL switches $(ni_sw)"
+  ni_routing
+  pk=$(api POST users '{"name":"f2-client"}' | jqp 'd["public_key"]') && echo "$pk" >"$LOGS/pk"
+  sleep 3; client_conf "$pk"; site_up; client_up
+  t=$(wait_s2 120) && res "norec: a client of the started server reaches S2 after ${t}s" || res "norec: FAIL a client does NOT reach S2"
+  sleep 15; win "norec: started by the panel (S1 behind the dead exit — nothing)"; state "norec end"
+}
+
 ni_chain() {
   ufw_on
   ni_watch_start
   case "$1" in
     niup)   ni_install; ni_rest "new install" ;;
     nikeep) ni_keep ;;
-    nicut)  ni_cut "${CUT:-ni2}" kill; ni_rest "cut ${CUT:-ni2}: after the same command" ;;
+    nicut)  ni_cut "${CUT:-ni2}" kill
+            if [ "${VAR:-}" = norec ]; then ni_norec; else ni_rest "cut ${CUT:-ni2}: after the same command"; fi ;;
     nissh)  ni_cut "${CUT:-ni2}" ssh; ni_rest "ssh ${CUT:-ni2}: the installer finished by itself" ;;
     *) echo "no chain $1"; return 2 ;;
   esac
