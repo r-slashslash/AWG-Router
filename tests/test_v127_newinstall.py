@@ -249,7 +249,9 @@ def between_once(start, end):
     return SH[a:SH.index(end, a)]
 
 
-NEW_LINE = between_once("NEW_INSTALL=0; [ -f", "\n") + "\n"
+# строка новой установки — по её комментарию (поломка самой строки не должна ронять модуль)
+_c = SH.index("An update changes no switch\n") + len("An update changes no switch\n")
+NEW_LINE = SH[_c:SH.index("\n", _c) + 1]
 DECIDE = (sh_fn("awg_off_mode") + 'SRV_NAME=amnezia-awg2; MOVE_FROM=""; AWG_MODE=container; AMN=""\n'
           + between_once("AWG_OFF_NEW=0\n", "\nWG_HAD=0") + '\necho "OFF=$AWG_OFF_NEW"\n')
 
@@ -280,7 +282,8 @@ class NewInstallShellTest(Shell):
         self.assertIn("OFF=1", out)
         self.assertIn("AmneziaWG will be installed into container amnezia-awg2, switched off", out)
         self.assertNotIn("4242", out)                       # без порта выключенного
-        self.assertIn("OFF=1", self.decide(1, "host"))
+        # режим хоста: сервер делает панель новым — выключенным, что бы ни лежало в папке своего контейнера
+        self.assertIn("OFF=1", self.decide(1, "host", conf=True))
 
     def test_kept_config_stays_on(self):
         """Конфиг своего контейнера остался (те же ключи и клиенты): его клиенты работают — не выключать."""
@@ -405,8 +408,9 @@ class NewInstallShellTest(Shell):
         self.assertIn("AmneziaWG is running", r.stdout)
 
     # ---------------------------------------------------- итог установщика
-    SUMMARY = (sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_summary") + sh_fn("new_install_summary")
-               + 'WG_WHERE="its own container awg-router-wg"\nnew_install_summary\nwg_summary 0\n')
+    # конец установщика как есть: функции итога и их вызовы по порядку
+    SUMMARY = ('WG_WHERE="its own container awg-router-wg"; WG_HAD=0\n'
+               + between_once("wg_port() {", "# ------------------------------------------------------------------ helper"))
 
     def summary(self, new, awg_new, wg_on):
         with open(os.path.join(self.data, "state.json"), "w") as f:
