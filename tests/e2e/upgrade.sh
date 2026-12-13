@@ -113,6 +113,17 @@ s=$(state)
 cur=$(jq_py 'd["version"]["current"]' <<<"$s")
 [ "v$cur" = "$FROM" ] || fail "the panel says $cur, expected $FROM"
 ok "version $cur, server: $(jq_py 'd["target"]["kind"]' <<<"$s")"
+# с 1.27.0 новая установка оставляет протоколы выключенными (этап 2.5, часть 3б): включить, как человек на «Сервере»
+srv=$(api GET server 2>/dev/null || echo '{}')
+if [ "$(jq_py 'd.get("awg_on")' <<<"$srv")" = False ]; then
+  api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || fail "could not switch AmneziaWG and WireGuard on"
+  awg_up() {
+    if [ "$MODE" = container ]; then docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1; else ip link show awg0 >/dev/null 2>&1; fi
+  }
+  for _ in $(seq 1 45); do awg_up && break; sleep 2; done
+  awg_up || fail "AmneziaWG did not come up after switching it on"
+  ok "AmneziaWG and WireGuard switched on (a new install leaves them off)"
+fi
 pk=$(api POST users '{"name":"e2e-client"}' | jq_py 'd["public_key"]') || fail "could not add a client"
 ok "client added: $pk"
 srv_box() { # свой контейнер сервера AWG: образ, порт и число клиентов в awg0

@@ -1423,6 +1423,9 @@ PREV_AWG_MODE="$AWG_MODE"             # the mode before this run: host → conta
 [ "$HOST_MOVED" = 1 ] && PREV_AWG_MODE=host    # a cut move finished above: its .env says container already
 AWG_INIT_PORT=""; INSTALL_AWG=""; AWG_PORT=""; HOST_MOVE=0
 AMN_STOPPED=""                        # 1.27.0: the AmneziaWG container is left stopped — "off" (the panel's switch) or "hand"
+# A new install — the panel has no settings here yet (stage 2.5, part 3b; the owner 2026-12-13): every protocol starts
+# switched off, no port open until it is switched on in the panel (new_install_off below). An update changes no switch
+NEW_INSTALL=0; [ -f "$DIR/data/state.json" ] || NEW_INSTALL=1
 
 # 1.27.0, stage 2.3: AmneziaWG switched off in the panel (data/awg-off.json, mode container) — the name of its container.
 # Its stopped container is the server, not a broken one: an update must not start it (the panel's switch would not hold
@@ -1696,9 +1699,21 @@ if [ "$AWG_MODE" = host ]; then
   else warn "nft is not available: after a reboot, until the panel starts, clients may go past the exits"; fi
 fi
 
+# A new install (stage 2.5, part 3b; the owner 2026-12-13): a server this run makes new — new keys, no clients — starts
+# switched off, as the panel's switch keeps one (data/awg-off.json; in host mode the panel makes it so). One kept with its keys
+# and clients goes on working: a config kept in $SRV_DATA, a server on the host, a container not made by the panel. A run
+# that finds the record of such a new container (an install cut off after it) keeps it off too
+AWG_OFF_NEW=0
+if [ "${NEW_INSTALL:-0}" = 1 ] && [ -n "$INSTALL_AWG" ]; then
+  if [ "$INSTALL_AWG" = host ] || [ "${SRV_FRESH:-0}" = 1 ] || [ ! -f "$SRV_DATA/awg0.conf" ] \
+     || [ "$(awg_off_mode)" = "container:$SRV_NAME" ]; then
+    AWG_OFF_NEW=1
+  fi
+fi
+_awg_new_port=", UDP port $AWG_PORT"; [ "$AWG_OFF_NEW" = 1 ] && _awg_new_port=", switched off"
 case "$INSTALL_AWG" in
-  container) ok "AmneziaWG will be installed into container $SRV_NAME, UDP port $AWG_PORT" ;;
-  host)      ok "AmneziaWG will be installed on the host, UDP port $AWG_PORT" ;;
+  container) ok "AmneziaWG will be installed into container $SRV_NAME$_awg_new_port" ;;
+  host)      ok "AmneziaWG will be installed on the host$_awg_new_port" ;;
   *) if [ -n "$MOVE_FROM" ]; then ok "The AmneziaWG server will move from container $MOVE_FROM to the host"
      elif [ "${APP_MOVE:-0}" = 1 ]; then ok "The AmneziaWG server will move from container $AMN into the panel's container $SRV_NAME"
      elif [ "${HOST_MOVE:-0}" = 1 ]; then ok "The AmneziaWG server will move from the host into the panel's container $SRV_NAME"
@@ -1710,9 +1725,23 @@ WG_HAD=0; [ -f "$WG_DATA/awgw0.conf" ] && WG_HAD=1
 # The WireGuard server (1.27.0, Р24): the panel makes it at its first start, next to AmneziaWG — in container mode its own
 # container, in host mode a service on the host (С21); its port is a random free one, said at the end (wg_summary)
 WG_WHERE="its own container awg-router-wg"; [ "$AWG_MODE" = host ] && WG_WHERE="a service on the host (awg-router-wg)"
-if [ ! -f "$WG_DATA/awgw0.conf" ]; then
+if [ ! -f "$WG_DATA/awgw0.conf" ] && [ "${NEW_INSTALL:-0}" != 1 ]; then
   ok "WireGuard will be set up next to it by the panel: $WG_WHERE"
 fi
+# The switches the panel's first settings take (app/store.py, NEW_INSTALL): AmneziaWG made new here, WireGuard without a
+# config kept from an earlier install (its keys and clients — "Keep" at an uninstall — go on working), SOCKS5 always. Only
+# where the panel has no settings yet; the panel takes the file once and removes it
+new_install_off() {
+  local off=()
+  [ "${NEW_INSTALL:-0}" = 1 ] || return 0
+  [ "${AWG_OFF_NEW:-0}" = 1 ] && off+=('"awg"')
+  [ -f "$WG_DATA/awgw0.conf" ] || off+=('"wg"')
+  off+=('"socks"')
+  mkdir -p "$DIR/data"
+  (IFS=,; umask 077; printf '{"off": [%s]}\n' "${off[*]}" >"$DIR/data/new-install.json.tmp") \
+    && mv -f "$DIR/data/new-install.json.tmp" "$DIR/data/new-install.json"
+}
+new_install_off
 
 # ------------------------------------------------------------------ panel access
 ASK_DOMAIN=0
@@ -2201,17 +2230,32 @@ if [ "$INSTALL_AWG" = container ]; then
   # the guard closed until the router answers (start.sh: no link — the clients wait): a kept config has clients, and they
   # must not go their own way past the router if the link isn't set up yet; app.linkup writes the real one
   [ -f "$SRV_DATA/awgr-guard-awg0.nft" ] || (umask 077; printf '# awgr-guard iface=awg0\n' >"$SRV_DATA/awgr-guard-awg0.nft")
+  # a new install (AWG_OFF_NEW): made switched off, the way the panel's switch keeps it (stage 2.5, part 3b) — the record
+  # first (a cut from here on leaves it off: the next run and the panel find it so), restart policy "no", not started,
+  # its guard closed (system.CLOSED_GUARD: started by hand, it takes no client); switching on in the panel gives it
+  # "always" and starts it. The panel closes its port with the gate at its first pass
+  if [ "${AWG_OFF_NEW:-0}" = 1 ]; then
+    awg_off_to_container "$SRV_NAME"
+    SRV_POLICY=no; SRV_START=0
+  fi
   # a move out of an app container cut off after its rename (move_app) leaves it as $SRV_NAME-app-<time> and its server here
   # in $SRV_DATA — the same clients, who ask its AmneziaDNS (stage 2.3, part 5b stand: the same command again made ours
   # without that network)
   mapfile -t EXTRA_NETS < <(dns_nets_of $(app_left))
   run_server_container --guard >"$DIR/data/awg-run.log" 2>&1 \
     || { cat "$DIR/data/awg-run.log"; die "Failed to start the AmneziaWG container"; }
-  EXTRA_NETS=()
-  sleep 3
-  docker ps --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null \
-    || { docker logs --tail 20 "$SRV_NAME" 2>&1; die "The AmneziaWG container did not start"; }
-  ok "AmneziaWG is running: container $SRV_NAME, UDP port $AWG_PORT"
+  EXTRA_NETS=(); SRV_POLICY=always; SRV_START=1
+  if [ "${AWG_OFF_NEW:-0}" = 1 ]; then
+    docker container inspect "$SRV_NAME" >/dev/null 2>&1 \
+      || { cat "$DIR/data/awg-run.log"; die "Failed to make the AmneziaWG container"; }
+    (umask 077; printf '# awgr-guard iface=awg0 off=1\n' >"$SRV_DATA/awgr-guard-awg0.nft")   # app.linkup wrote the real one
+    ok "AmneziaWG: container $SRV_NAME, switched off"
+  else
+    sleep 3
+    docker ps --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null \
+      || { docker logs --tail 20 "$SRV_NAME" 2>&1; die "The AmneziaWG container did not start"; }
+    ok "AmneziaWG is running: container $SRV_NAME, UDP port $AWG_PORT"
+  fi
 fi
 
 # The server of an AmneziaWG container not made by the panel moves into the panel's own container (stage 2.3, part 5a; the
@@ -2783,7 +2827,7 @@ sys.exit(0 if isinstance(w, dict) and w.get("on") is False else 1)' "$DIR/data/s
 wg_summary() {
   local p i had="$1"
   if wg_switched_off; then
-    ok "WireGuard: switched off in the panel"
+    [ "${NEW_INSTALL:-0}" = 1 ] || ok "WireGuard: switched off in the panel"     # a new install: new_install_summary says it
     return 0
   fi
   p="$(wg_port)"
@@ -2802,6 +2846,18 @@ wg_summary() {
   fi
   return 0
 }
+# A new install (stage 2.5, part 3b): what is switched off, in one line — no port of a protocol that is off. A server kept
+# with its keys and clients is not in it: its own line says where it runs
+new_install_summary() {
+  local off=() s
+  [ "${NEW_INSTALL:-0}" = 1 ] || return 0
+  [ "${AWG_OFF_NEW:-0}" = 1 ] && off+=(AmneziaWG)
+  wg_switched_off && off+=(WireGuard)
+  off+=(SOCKS5)
+  s="$(printf '%s, ' "${off[@]}")"
+  ok "Off, no ports open until switched on in the panel: ${s%, }"
+}
+new_install_summary
 wg_summary "$WG_HAD"
 
 # ------------------------------------------------------------------ helper command
