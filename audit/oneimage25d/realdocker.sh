@@ -54,10 +54,11 @@ scenario() { # $1 имя, $2 состояние контейнера amnezia-awg
                     [ "$2" = exited ] && docker stop -t 1 amnezia-awg2 >/dev/null ;;
     moved) docker create --name amnezia-awg2-moved-20261213-101010 --entrypoint sleep amnezia-awg2 600 >/dev/null ;;
   esac
-  bash -c "$HEAD
+  echo "  containers: $(docker ps -a --format '{{.Names}}:{{.Image}}:{{.State}}' | tr '\n' ' ')"
+  bash -x -c "$HEAD
 $G
-panel_image_gone" >/dev/null 2>&1
-  res "uninstall ($1): $(tags "$i")"
+panel_image_gone" 2>&1 | grep -E '^\+ (docker|image_gone|\[)' | sed 's/^/    /'
+  res "uninstall ($1): $(tags "$i") | $(docker image inspect "$i" >/dev/null 2>&1 && echo STAYS || echo GONE)"
 }
 scenario "kept own running" running
 scenario "kept own stopped" exited

@@ -122,4 +122,5 @@ jobs:
           ref=$(docker image inspect -f '{{index .RepoDigests 0}}' ghcr.io/r-slashslash/awg-router:audit-25d-amd64)
           docker image rm ghcr.io/r-slashslash/awg-router:audit-25d-amd64 >/dev/null
           bash audit/oneimage25d/probe.sh "$ref" 2>&1 | tee /tmp/probe.log
+          sudo bash audit/oneimage25d/realdocker.sh "$ref" 2>&1 | tee -a /tmp/probe.log
           echo "--- RESULT lines"; grep '^RESULT' /tmp/probe.log
