@@ -71,7 +71,7 @@ def commands(text, word):
 IMG_FNS = ("image_ref", "docker_arch", "pull_image", "build_image", "no_ready_image", "last_line", "with_spinner",
            "panel_image", "server_image", "our_container", "saved_port", "dns_nets_of", "app_left", "link_input_ip",
            "router_up", "run_server_container", "refresh_own_server", "old_inputs", "old_image_gone", "image_gone",
-           "panel_image_gone", "own_session")
+           "panel_image_gone", "own_session", "old_images_mark", "listed_images_gone")
 
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
@@ -136,7 +136,7 @@ class Shell(unittest.TestCase):
 
     def run_sh(self, body, **env):
         open(self.log, "w").close()
-        head = (f'DIR="{self.tmp}"; SRV_DATA="{self.srv}"; SRV_NAME=amnezia-awg2; ROUTER=awg-router-net\n'
+        head = (f'DIR="{self.tmp}"; SRV_DATA="{self.srv}"; SRV_NAME=amnezia-awg2; ROUTER=awg-router-net; NAME=awg-router\n'
                 'IMAGE=awg-router:latest; LINK_NET=awgr-link; LOG="$DIR/data/build.log"\n'
                 'AWG_MODE=container; INSTALL_AWG=""; MOVE_FROM=""\n'
                 'warn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }; step() { echo "STEP $1"; }\n'
@@ -154,7 +154,7 @@ def own(image, status="running", **kw):
 
 # ====================================================================== обновление: одно скачивание, имена одного образа
 class UpdateTest(Shell):
-    UPDATE = ('OLD_IMAGE_ID="$(docker image inspect -f \'{{.Id}}\' "$IMAGE" 2>/dev/null || true)"\n'
+    UPDATE = ('OLD_IMAGE_ID="$(docker image inspect -f \'{{.Id}}\' "$IMAGE" 2>/dev/null || true)"\nold_images_mark\n'
               'panel_image\nserver_image\nAMN=amnezia-awg2\nrefresh_own_server\n'
               # docker compose up --force-recreate: панель — на новом образе
               'python3 - "$FAKE_STATE" <<\'EOF\'\n'
@@ -362,10 +362,28 @@ class OldImagesTest(Shell):
         self.set_state({}, {})
         return self.run_sh(sh_fn("old_images") + f'old_images "{self.tmp}/old" 1.26.0 && echo PULLED\n')
 
+    def run_old_with(self, images, containers):
+        os.makedirs(os.path.join(self.tmp, "old", "data"))
+        with open(os.path.join(self.tmp, "old", "IMAGES"), "w") as f:
+            f.write(images)
+        self.set_state({}, containers)
+        return self.run_sh(sh_fn("old_images") + f'old_images "{self.tmp}/old" 1.26.0 && echo PULLED\n')
+
     def test_release_before_1270_two_images(self):
-        r, log = self.run_old(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n")
+        """Свой контейнер AmneziaWG есть — прежний установщик сделает его заново на своём образе сервера: оба образа."""
+        r, log = self.run_old_with(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n",
+                                   {"amnezia-awg2": own("c", mounts=[os.path.join(self.tmp, "old", "awg-server", "data")])})
         self.assertIn("PULLED", r.stdout, r.stdout + r.stderr)
         self.assertEqual([x for x in log if x.startswith("docker pull")], [f"docker pull {OLD_PANEL}", f"docker pull {OLD_SERVER}"])
+
+    def test_no_own_container_no_server_image(self):
+        """Режим хоста и контейнер, поставленный не панелью: образ сервера 1.26.0 прежнему установщику не нужен — его не
+        скачивают (стенд части 4: он оставался на диске навсегда, ~20 МБ)."""
+        for containers in ({}, {"amnezia-awg2": own("e", mounts=["/opt/amnezia/awg"])}):
+            shutil.rmtree(os.path.join(self.tmp, "old"), ignore_errors=True)
+            r, log = self.run_old_with(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n", containers)
+            self.assertIn("PULLED", r.stdout, r.stdout + r.stderr)
+            self.assertEqual([x for x in log if x.startswith("docker pull")], [f"docker pull {OLD_PANEL}"], containers)
 
     def test_release_with_one_image(self):
         r, log = self.run_old(f"PANEL_IMAGE={PREV}\n")
@@ -376,7 +394,8 @@ class OldImagesTest(Shell):
         os.makedirs(os.path.join(self.tmp, "old", "data"))
         with open(os.path.join(self.tmp, "old", "IMAGES"), "w") as f:
             f.write(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n")
-        self.set_state({}, {})
+        # свой контейнер есть — образ сервера прежнему установщику нужен, и он не пришёл
+        self.set_state({}, {"amnezia-awg2": own("c", mounts=[os.path.join(self.tmp, "old", "awg-server", "data")])})
         r, _ = self.run_sh(sh_fn("old_images") + f'old_images "{self.tmp}/old" 1.26.0 || echo STOP\n', PULL_FAILS=OLD_SERVER)
         self.assertIn("STOP", r.stdout)
         self.assertIn("Nothing was changed", r.stderr)
@@ -388,7 +407,11 @@ class InstallerOneImageTest(unittest.TestCase):
         """SERVER_IMAGE читает только откат (old_images: два образа выпуска до 1.27.0); установка и обновление — один
         образ; образа из awg-server/ установщик не собирает."""
         uses = [ln.strip() for ln in SH.splitlines() if "SERVER_IMAGE" in ln and not ln.lstrip().startswith("#")]
-        self.assertEqual(uses, ["for k in PANEL_IMAGE SERVER_IMAGE; do"])
+        self.assertEqual(uses[0], "for k in PANEL_IMAGE SERVER_IMAGE; do")
+        # и в нём же — «только где прежний установщик делает свой контейнер заново»
+        self.assertEqual(len(uses), 2)
+        self.assertTrue(uses[1].startswith('if [ "$k" = SERVER_IMAGE ] && ! docker inspect'), uses[1])
+        self.assertIn('"$1/awg-server/data"', sh_fn("old_images"))
         self.assertIn('for k in PANEL_IMAGE SERVER_IMAGE; do', sh_fn("old_images"))
         self.assertNotRegex(SH, r'build_image [^\n]*awg-server')
         self.assertNotIn("KEEP_SRV_IMAGE=", SH)
@@ -409,6 +432,106 @@ class InstallerOneImageTest(unittest.TestCase):
         self.assertIn('docker rm -f "$id"', f)
         self.assertNotIn("docker rm -f awg-router", f)
         self.assertNotIn("image rm -f", f)                                    # прежний образ — без -f
+
+
+# ====================================================================== обрыв обновления: прежние образы не остаются
+class CutUpdateTest(Shell):
+    """Стенд части 4: обновление, оборванное после того, как имена ушли на новый образ (i2, i3, u2–u4), оставляло прежний
+    образ на диске навсегда — та же команда снова видела под именем панели только новый. Список прежних образов
+    (data/old-images) пишется до первого изменения и разбирается в конце — этим запуском или следующим, и удалением."""
+    UPDATE = UpdateTest.UPDATE
+
+    def mark(self):
+        try:
+            with open(os.path.join(self.tmp, "data", "old-images")) as f:
+                return f.read().split()
+        except OSError:
+            return None
+
+    def write_mark(self, keys):
+        os.makedirs(os.path.join(self.tmp, "data"), exist_ok=True)
+        with open(os.path.join(self.tmp, "data", "old-images"), "w") as f:
+            f.write("".join("sha256:" + k * 64 + "\n" for k in keys))
+
+    def state_1260(self):
+        self.set_state({"b": [OLD_PANEL, "awg-router:latest"], "c": [OLD_SERVER, "amnezia-awg2:latest"]},
+                       {"awg-router": {"status": "running", "image": "sha256:" + "b" * 64},
+                        "amnezia-awg2": own("c", mounts=[self.srv])})
+        self.images(f"PANEL_IMAGE={NEW}\n")
+
+    def test_mark_before_anything_changes(self):
+        main = SH[SH.index('\nOLD_IMAGE_ID="$(docker image inspect'):]
+        self.assertLess(main.index("\nold_images_mark\n"), main.index("\npanel_image\n"))
+        self.assertIn("listed_images_gone", sh_fn("old_image_gone"))
+
+    def test_cut_after_the_names_moved_then_the_same_command(self):
+        """Обрыв на i2 (имя маршрутизатора у нового образа, контейнеры на прежних), потом та же команда: оба прежних
+        образа (панели и сервера 1.26.0) ушли, список убран."""
+        self.state_1260()
+        cut = self.UPDATE[:self.UPDATE.index("AMN=amnezia-awg2")] + 'echo CUT\n'
+        r, _ = self.run_sh(cut)
+        self.assertIn("CUT", r.stdout, r.stdout + r.stderr)
+        self.assertEqual(sorted(self.mark() or []), ["sha256:" + "b" * 64, "sha256:" + "c" * 64])
+        r, _ = self.run_sh(self.UPDATE)
+        self.assertIn("DONE", r.stdout, r.stdout + r.stderr)
+        self.assertIsNone(self.refs_of(OLD_PANEL))
+        self.assertIsNone(self.refs_of(OLD_SERVER))
+        self.assertIsNone(self.mark())
+
+    def test_cut_after_the_panel_started(self):
+        """Обрыв на i3 (новая панель работает, прежний образ ещё есть): та же команда — прежний ушёл."""
+        self.state_1260()
+        r, _ = self.run_sh(self.UPDATE.replace("old_image_gone\n", "echo CUT; exit 0\n"))
+        self.assertIn("CUT", r.stdout, r.stdout + r.stderr)
+        self.assertIsNotNone(self.refs_of(OLD_PANEL))
+        r, _ = self.run_sh(self.UPDATE)
+        self.assertIn("DONE", r.stdout, r.stdout + r.stderr)
+        self.assertIsNone(self.refs_of(OLD_PANEL))
+        self.assertIsNone(self.mark())
+
+    def test_never_a_container_not_made_by_the_panel(self):
+        """Контейнер AmneziaWG, поставленный не панелью, со своим образом под именем amnezia-awg2: в список не попадает."""
+        self.set_state({"b": [OLD_PANEL, "awg-router:latest"], "e": ["amnezia-awg2:latest"]},
+                       {"awg-router": {"status": "running", "image": "sha256:" + "b" * 64},
+                        "amnezia-awg2": own("e", mounts=["/opt/amnezia/awg"])})
+        r, _ = self.run_sh('OLD_IMAGE_ID="$(docker image inspect -f \'{{.Id}}\' "$IMAGE" 2>/dev/null || true)"\n'
+                           'old_images_mark\necho MARKED\n')
+        self.assertIn("MARKED", r.stdout, r.stdout + r.stderr)
+        self.assertEqual(self.mark(), ["sha256:" + "b" * 64])
+
+    def test_listed_but_in_use_stays(self):
+        """В списке образ, которым пользуется контейнер (выключенный свой на прежнем образе), — остаётся; образ под
+        именем панели — тоже; остальное из списка уходит, список убран."""
+        self.set_state({"d": [PREV, "amnezia-awg2:latest"], "a": [NEW, "awg-router:latest"], "b": [OLD_PANEL]},
+                       {"awg-router": {"status": "running", "image": "sha256:" + "a" * 64},
+                        "amnezia-awg2": own("d", status="exited", policy="no", mounts=[self.srv])})
+        self.write_mark("abd")
+        r, _ = self.run_sh("listed_images_gone\necho GONE\n")
+        self.assertIn("GONE", r.stdout, r.stdout + r.stderr)
+        self.assertIsNotNone(self.refs_of(PREV))
+        self.assertIsNotNone(self.refs_of(NEW))
+        self.assertIsNone(self.refs_of(OLD_PANEL))
+        self.assertIsNone(self.mark())
+
+    def test_the_image_under_the_panel_name_never(self):
+        """Образ, собранный на месте (одно имя awg-router:latest — Docker по Id без -f его снял бы), в списке и без
+        контейнера: под именем панели — остаётся."""
+        self.set_state({"a": ["awg-router:latest"]}, {})
+        self.write_mark("a")
+        r, _ = self.run_sh("listed_images_gone\necho GONE\n")
+        self.assertIn("GONE", r.stdout, r.stdout + r.stderr)
+        self.assertEqual(self.refs_of("awg-router:latest"), {"awg-router:latest"})
+
+    def test_uninstall_takes_them_too(self):
+        """Удаление после оборванного обновления: прежний образ из списка уходит («убрать всё» убирает всё)."""
+        u = sh_fn("uninstall")
+        self.assertLess(u.index("panel_image_gone"), u.index("listed_images_gone"))
+        self.set_state({"a": [NEW, "awg-router:latest"], "b": [OLD_PANEL]}, {})
+        self.write_mark("b")
+        r, _ = self.run_sh("panel_image_gone\nlisted_images_gone\necho GONE\n")
+        self.assertIn("GONE", r.stdout, r.stdout + r.stderr)
+        self.assertIsNone(self.refs_of(OLD_PANEL))
+        self.assertIsNone(self.refs_of(NEW))
 
 
 # ====================================================================== выпуск и Dependabot
