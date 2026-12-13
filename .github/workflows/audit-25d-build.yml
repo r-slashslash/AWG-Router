@@ -1,0 +1,90 @@
+# Временный workflow этапа 2.5, части 3 (ветка audit-tmp-25d; в v1.27.0 не уходит): один образ — сборка и подписи как у
+# release.yml, на amd64 и arm64 (машины своего процессора), и куски install.sh с этим образом на настоящем Docker.
+# Запускается только коммитом со словом «build:». Метки образов — ghcr.io/r-slashslash/awg-router:audit-25d-<процессор>
+# (удаляет владелец).
+name: audit 25d build
+on:
+  push:
+    branches: [audit-tmp-25d]
+permissions:
+  contents: read
+jobs:
+  image:
+    if: contains(github.event.head_commit.message, 'build:')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      REPO: ghcr.io/r-slashslash/awg-router
+      SYFT: anchore/syft:v1.57.2-nonroot@sha256:00a4400827744854ef77b10679e38f991bf74fd20e3f03ffada8d6ee492520c3
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Machine
+        run: nproc; free -m; df -h /; docker version --format '{{.Server.Version}}'; uname -m
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # как release.yml: без кэша, provenance: false; один образ — на свой процессор
+      - name: Panel image (one image for everything)
+        id: panel
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          provenance: false
+          tags: ${{ env.REPO }}:audit-25d-${{ matrix.arch }}
+      - name: Attest the image (provenance)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ env.REPO }}
+          subject-digest: ${{ steps.panel.outputs.digest }}
+          push-to-registry: true
+      - name: SBOM of the image
+        env:
+          DIGEST: ${{ steps.panel.outputs.digest }}
+        run: |
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges "$SYFT" \
+            scan "registry:$REPO@$DIGEST" -o spdx-json -q > sbom-panel.spdx.json
+          jq -e '.spdxVersion and (.packages | length > 0)' sbom-panel.spdx.json >/dev/null
+          echo "RESULT sbom packages: $(jq '.packages | length' sbom-panel.spdx.json)"
+      - name: Attest the SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-name: ${{ env.REPO }}
+          subject-digest: ${{ steps.panel.outputs.digest }}
+          sbom-path: sbom-panel.spdx.json
+          push-to-registry: true
+      - name: The signatures are there
+        env:
+          DIGEST: ${{ steps.panel.outputs.digest }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/attestations/$DIGEST" --jq '.attestations[].bundle.dsseEnvelope.payload' \
+            | while read -r p; do echo "$p" | base64 -d | jq -r .predicateType; done | sort | sed 's/^/RESULT predicate: /'
+          echo "RESULT digest: $DIGEST"
+      - name: The installer's pieces on real Docker
+        env:
+          DIGEST: ${{ steps.panel.outputs.digest }}
+        run: |
+          docker logout ghcr.io
+          sudo bash audit/oneimage25d/realdocker.sh "$REPO@$DIGEST" 2>&1 | tee /tmp/real.log
+          echo "--- RESULT lines"; grep '^RESULT' /tmp/real.log
