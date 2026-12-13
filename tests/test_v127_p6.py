@@ -213,7 +213,7 @@ class MoveHostTest(_HostBase):
 
     def test_runs_after_the_image_before_the_router(self):
         i = SH.index("  move_host || true")
-        self.assertLess(SH.index("server_image_step; fi"), i)
+        self.assertLess(SH.index("server_image; fi"), i)
         self.assertLess(SH.index('move_app "$AMN" || true'), i)
         self.assertLess(i, SH.index('_in=(--input "$AMN")'))
         self.assertLess(i, SH.index('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" router; then'))   # неудача — роутер прочь

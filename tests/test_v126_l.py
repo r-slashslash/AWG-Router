@@ -851,9 +851,10 @@ class ReleaseSbomTest(unittest.TestCase):
                                 r"          persist-credentials: false\n", name)
 
     def test_stale_lists_removed_on_refresh(self):
-        self.assertIn('gh release delete-asset "$TAG" "$f" -y', self.draft)
+        # один образ на всё (1.27.0, этап 2.5): один список состава
+        self.assertIn('gh release delete-asset "$TAG" sbom-panel.spdx.json -y', self.draft)
         self.assertIn("ok: ${{ steps.scan.outputs.ok }}", self.sbom)
-        for k in ("state", "tag", "repo", "panel", "server"):
+        for k in ("state", "tag", "repo", "panel"):
             self.assertRegex(self.draft, rf"\n      {k}: \$\{{\{{ steps\.\w+\.outputs\.\w+ \}}\}}\n")
 
 

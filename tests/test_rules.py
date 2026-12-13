@@ -446,9 +446,14 @@ class ProjectRulesTest(unittest.TestCase):
     def test_foreign_code_pinned(self):
         """Чужой код в образах — только по отпечатку (1.22.0): FROM — с @sha256, исходники — git fetch по хешу
         коммита из 40 знаков с проверкой rev-parse, без clone по названию версии (его можно переставить на
-        другой код). Версии AmneziaWG в образе панели и в образе своего сервера — одни и те же."""
+        другой код). С этапа 2.5 образ один (свой сервер и маршрутизатор — из образа панели): сравнивать версии AmneziaWG
+        двух Dockerfile больше не с чем, а второго Dockerfile в репозитории быть не должно."""
         args = {}
-        for name in ("Dockerfile", os.path.join("awg-server", "Dockerfile")):
+        dockerfiles = sorted(os.path.relpath(os.path.join(dp, f), ROOT) for dp, ds, fs in os.walk(ROOT)
+                             if not any(x in dp.split(os.sep) for x in (".git", "node_modules"))
+                             for f in fs if f == "Dockerfile" or f.endswith(".Dockerfile"))
+        self.assertEqual(dockerfiles, ["Dockerfile"])
+        for name in dockerfiles:
             text = read(name)
             a = dict(re.findall(r"^ARG (\w+)=(\S+)", text, re.M))
             args[name] = a
@@ -464,10 +469,6 @@ class ProjectRulesTest(unittest.TestCase):
                 self.assertRegex(a.get(sha_arg, ""), r"^[0-9a-f]{40}$", f"{name}: {sha_arg}")
                 self.assertIn(f'test "$(git rev-parse HEAD)" = "${{{sha_arg}}}"', text, f"{name}: {sha_arg}")
             self.assertEqual(text.count("git fetch"), len(re.findall(r'git fetch -q --depth 1 origin "\$\{\w+_SHA\}"', text)))
-        panel, server = args["Dockerfile"], args[os.path.join("awg-server", "Dockerfile")]
-        # wireguard-tools (вход WireGuard, 1.27.0) — тоже одна версия: wg панели читает и настраивает сервер входа
-        for k in ("AWG_GO_REF", "AWG_GO_SHA", "AWG_TOOLS_REF", "AWG_TOOLS_SHA", "WG_TOOLS_REF", "WG_TOOLS_SHA"):
-            self.assertEqual(panel[k], server[k], k)
 
     def test_tests_run_on_the_image_python(self):
         """Python в образе панели (FROM python:3.X-alpine) и python-version у setup-python в release.yml и net-tests.yml —

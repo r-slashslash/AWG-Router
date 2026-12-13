@@ -161,7 +161,9 @@ class SmallThingsTest(unittest.TestCase):
 
     def test_installer(self):
         sh = read("install.sh")
-        self.assertIn('[ -n "$img" ] && docker image rm -f "$img"', sh)                    # Л5.03
+        # Л5.03 (с этапа 2.5 — через image_gone: -f по Id, только когда образом не пользуется ни один контейнер)
+        self.assertIn('image_gone "$img"', sh.split("\nuninstall() {", 1)[1].split("\n}\n", 1)[0])
+        self.assertIn('  docker image rm -f "$1" >/dev/null 2>&1', sh.split("\nimage_gone() {", 1)[1].split("\n}\n", 1)[0])
         self.assertIn('grep -E "^$1=" "$ENV_FILE" 2>/dev/null', sh)                        # info не от root
         self.assertIn("punycode", sh.split("DOMAIN_EG=", 1)[1].split("\n", 1)[0])         # кириллический домен
         self.assertNotIn("like AmneziaVPN, the app will see it too", sh)                   # ВЛ5

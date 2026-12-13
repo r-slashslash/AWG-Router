@@ -266,8 +266,8 @@ class RouterRefreshTest(unittest.TestCase):
         self.assertEqual(config.ROUTER_IMAGE, "awg-router-net")
         sh = read("install.sh")
         self.assertIn("ROUTER=awg-router-net", sh)
-        self.assertIn('pull_image "$ref" "$ROUTER"', sh_fn(sh, "server_image"))
-        self.assertIn('build_image "$ROUTER"', sh_fn(sh, "server_image"))
+        # один образ на всё (этап 2.5): образ панели — под именем маршрутизатора, не под именем своего контейнера
+        self.assertIn('docker tag "$IMAGE" "$ROUTER"', sh_fn(sh, "server_image"))
         self.assertNotIn('"$SRV_NAME"', sh_fn(sh, "server_image"))
 
 
@@ -711,7 +711,7 @@ class InstallerShellTest(unittest.TestCase):
         """Обновление: образ → маршрутизатор на новом образе и вход к связи → замена своего контейнера → панель."""
         s = self.sh
         rt = '_in=(--input "$AMN")'          # этап 2.3, часть 5а: выключенный в панели — без --input
-        self.assertLess(s.index("server_image_step; fi"), s.index(rt))
+        self.assertLess(s.index("server_image; fi"), s.index(rt))
         self.assertLess(s.index(rt), s.index("\nrefresh_own_server\n"))
         self.assertLess(s.index("\nrefresh_own_server\n"), s.index('step "Starting"'))
         # переезд существующего входа — проходом панели (С20): без файла стража от установщика

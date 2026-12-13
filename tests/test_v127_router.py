@@ -1117,8 +1117,9 @@ class ScriptsTest(unittest.TestCase):
     def test_guard_marks_own_container(self):
         sh = read("awg-server", "start.sh")
         self.assertIn("awgr-guard", sh)                              # ContainerTarget.sets_own_rules
-        df = read("awg-server", "Dockerfile")
-        self.assertIn("COPY router.sh /opt/amnezia/router.sh", df)
+        # один образ на всё (этап 2.5): router.sh — в образе панели, рядом со start.sh
+        df = read("Dockerfile")
+        self.assertIn("COPY awg-server/start.sh awg-server/router.sh /opt/amnezia/", df)
 
 
 if __name__ == "__main__":
