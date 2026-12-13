@@ -515,8 +515,14 @@ class OldImageTest(unittest.TestCase):
         # с этапа 2.5 — функция old_image_gone (и входы WireGuard, и SOCKS5 — по Id)
         a = SH.index("old_inputs() {")
         blk = SH[a:SH.index("\n}\n", SH.index("old_image_gone() {")) + 3]
+        # прежний образ — в списке до первого изменения (old_images_mark, этап 2.5, часть 4), уходит listed_images_gone
+        b2 = SH.index("listed_images_gone() {")
+        blk += SH[b2:SH.index("\n}\n", b2) + 3]
+        os.makedirs(os.path.join(tmp, "data"))
+        with open(os.path.join(tmp, "data", "old-images"), "w") as f:
+            f.write("sha256:old\n")
         open(log, "w").close()
-        subprocess.run(["bash", "-uo", "pipefail", "-c", "IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old\n" + blk
+        subprocess.run(["bash", "-uo", "pipefail", "-c", f"DIR={tmp} IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old\n" + blk
                         + "old_image_gone\n"],
                        env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "DOCKER_LOG": log, "SOCKS_IMAGE": image},
                        check=True, timeout=30)

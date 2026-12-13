@@ -209,6 +209,11 @@ old_images() { # $1 the panel's folder with the downloaded version, $2 its versi
   for k in PANEL_IMAGE SERVER_IMAGE; do
     ref="$(image_ref "$k" "$1/IMAGES")"
     [ -n "$ref" ] || continue
+    # the older release's AmneziaWG server image is needed only where its installer makes our own container again (container
+    # mode, our container there — the one with $1/awg-server/data): in host mode or next to a container not made by the panel
+    # nobody ever used it, and it stayed on the disk for good (stage 2.5, part 4 stand)
+    if [ "$k" = SERVER_IMAGE ] && ! docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' amnezia-awg2 2>/dev/null \
+         | grep -x "$1/awg-server/data" >/dev/null; then continue; fi
     [ "$n" = 0 ] && echo "Downloading the images of AWG Router ${2:-?} …"
     n=1
     pull_image "$ref" "" "$log" && continue
@@ -1225,6 +1230,7 @@ uninstall() {
     rm -rf "$sd" && ok "The SOCKS5 users removed ($sd)"
   fi
   panel_image_gone
+  listed_images_gone        # images a cut-off update left behind (data/old-images)
   rm -f /usr/local/bin/awg-router
   [ "$all" = 1 ] && system_gone ${ports[@]+"${ports[@]}"}
   if [ "$srv" = container ] && [ "$drop" = 0 ]; then
@@ -1260,6 +1266,32 @@ panel_image_gone() {
   local i; i="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
   docker image rm "$IMAGE" >/dev/null 2>&1
   image_gone "$i"
+}
+# The images the panel's containers ran on before a run — the panel's, the router's, the inputs', our own AmneziaWG
+# container's — written down in data/old-images before anything changes (old_images_mark). They go at the end of the run
+# (old_image_gone), and after a run cut off (power, a killed installer) at the end of the next one or at an uninstall: the
+# same command again saw only the new image under the panel's name, and the previous one stayed on the disk for good (stage
+# 2.5, part 4 stand: ~120 MB after an update cut off once the names had moved; "Remove them too" left it as well). Only an
+# image no container uses and not the one under the panel's name, by its Id and without -f (an image still named elsewhere
+# stays); never the image of a container not made by the panel — it is never written down.
+old_images_mark() {
+  local ids
+  ids="$( { [ -n "$OLD_IMAGE_ID" ] && echo "$OLD_IMAGE_ID"
+            for c in "$NAME" "$ROUTER" awg-router-wg awg-router-socks; do docker container inspect -f '{{.Image}}' "$c" 2>/dev/null; done
+            our_container "$SRV_NAME" && docker container inspect -f '{{.Image}}' "$SRV_NAME" 2>/dev/null
+            cat "$DIR/data/old-images" 2>/dev/null
+          } | grep -E '^sha256:[0-9a-f]{64}$' | sort -u )" || true
+  [ -n "$ids" ] || return 0
+  mkdir -p "$DIR/data" && printf '%s\n' "$ids" >"$DIR/data/old-images.tmp" && mv -f "$DIR/data/old-images.tmp" "$DIR/data/old-images"
+}
+listed_images_gone() {
+  local id cur; cur="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
+  for id in $(cat "$DIR/data/old-images" 2>/dev/null); do
+    [ "$id" = "$cur" ] && continue
+    [ -z "$(docker ps -aq --filter "ancestor=$id" 2>/dev/null)" ] || continue
+    docker image rm "$id" >/dev/null 2>&1
+  done
+  rm -f "$DIR/data/old-images"
 }
 # What the panel put on the host and uninstall leaves (the AWG server or other programs may still need it)
 leftovers() {
@@ -2099,6 +2131,7 @@ panel_image() {
   ok "Done"
 }
 OLD_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
+old_images_mark
 LOG="$DIR/data/build.log"
 panel_image
 
@@ -2802,12 +2835,13 @@ old_inputs() { # the WireGuard and SOCKS5 inputs still on the old image: "<Id> <
 }
 old_image_gone() {
   local i id
-  [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ] || return 0
-  for i in $(seq 1 60); do
-    case "$(old_inputs)" in *" true"*) sleep 1 ;; *) break ;; esac
-  done
-  for id in $(old_inputs | cut -d' ' -f1); do docker rm -f "$id" >/dev/null 2>&1; done
-  docker image rm "$OLD_IMAGE_ID" >/dev/null 2>&1
+  if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ]; then
+    for i in $(seq 1 60); do
+      case "$(old_inputs)" in *" true"*) sleep 1 ;; *) break ;; esac
+    done
+    for id in $(old_inputs | cut -d' ' -f1); do docker rm -f "$id" >/dev/null 2>&1; done
+  fi
+  listed_images_gone        # OLD_IMAGE_ID is there, and whatever a cut-off run before this one left
   return 0
 }
 old_image_gone
