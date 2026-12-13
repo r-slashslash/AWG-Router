@@ -28,20 +28,20 @@ echo "=== C: rm by Id (no -f), only a digest left, unused (old image after an up
 i=$(fresh); docker image rm awg-router:latest >/dev/null; docker image rm amnezia-awg2 >/dev/null; state "$i"; show docker image rm "$i"; state "$i"
 r=$(docker image inspect "$i" >/dev/null 2>&1 && echo STAYS || echo GONE); echo "RESULT C rm by Id, digest only, unused: $r"
 echo "=== D: rm by Id (no -f), digest only, stopped container uses it"
-i=$(fresh); docker create --name x --entrypoint sleep amnezia-awg2 600 >/dev/null
+i=$(fresh); docker create --name px --entrypoint sleep amnezia-awg2 600 >/dev/null
 docker image rm awg-router:latest >/dev/null; docker image rm amnezia-awg2 >/dev/null 2>&1; state "$i"; show docker image rm "$i"; state "$i"
 r=$(docker image inspect "$i" >/dev/null 2>&1 && echo STAYS || echo GONE); echo "RESULT D rm by Id, digest only, stopped user: $r"
 echo "=== E: rm -f by Id, stopped container uses it"
-i=$(fresh); docker create --name x --entrypoint sleep amnezia-awg2 600 >/dev/null; show docker image rm -f "$i"; state "$i"
-echo "RESULT E rm -f by Id, stopped user: names=$(docker image inspect -f '{{json .RepoTags}}' "$i" 2>/dev/null || echo GONE) start=$(docker start x >/dev/null 2>&1 && echo ok || echo FAILS)"
+i=$(fresh); docker create --name px --entrypoint sleep amnezia-awg2 600 >/dev/null; show docker image rm -f "$i"; state "$i"
+echo "RESULT E rm -f by Id, stopped user: names=$(docker image inspect -f '{{json .RepoTags}}' "$i" 2>/dev/null || echo GONE) start=$(docker start px >/dev/null 2>&1 && echo ok || echo FAILS)"
 echo "=== F: ancestor filter by Id"
-i=$(fresh); docker create --name y --entrypoint sleep amnezia-awg2 600 >/dev/null
+i=$(fresh); docker create --name py --entrypoint sleep amnezia-awg2 600 >/dev/null
 echo "RESULT F ancestor by Id: $(docker ps -aq --filter "ancestor=$i" | wc -l) by short: $(docker ps -aq --filter "ancestor=${i:7:12}" | wc -l)"
 echo "=== G: rm by name, container uses the image, other names left"
-i=$(fresh); docker run -d --name z --entrypoint sleep amnezia-awg2 600 >/dev/null; show docker image rm awg-router:latest; state "$i"
+i=$(fresh); docker run -d --name pz --entrypoint sleep amnezia-awg2 600 >/dev/null; show docker image rm awg-router:latest; state "$i"
 echo "RESULT G rm by name, others left: $(docker image inspect -f '{{json .RepoTags}}' "$i")"
 echo "=== H: rm by name — the last name, stopped container uses it"
-i=$(fresh); docker create --name w --entrypoint sleep amnezia-awg2 600 >/dev/null; docker image rm awg-router:latest >/dev/null
+i=$(fresh); docker create --name pw --entrypoint sleep amnezia-awg2 600 >/dev/null; docker image rm awg-router:latest >/dev/null
 show docker image rm amnezia-awg2; state "$i"
 echo "RESULT H rm by the last name, stopped user: $(docker image inspect -f '{{json .RepoTags}}' "$i" 2>/dev/null || echo GONE)"
 echo "=== I: system df after clean"
