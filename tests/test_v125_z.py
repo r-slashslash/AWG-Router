@@ -371,7 +371,7 @@ class RollbackNoteTest(unittest.TestCase):
         return r.stdout
 
     def test_arm_rollback(self):
-        self.assertIn("did not come up", self.note("aarch64", "1.24.0"))
+        self.assertIn("no AmneziaWG server image for ARM", self.note("aarch64", "1.24.0"))
         self.assertIn("AWG Router 1.9.2 has no", self.note("arm64", "1.9.2"))
 
     def test_no_note_otherwise(self):

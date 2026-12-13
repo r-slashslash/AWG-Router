@@ -182,7 +182,7 @@ class ClientBotTest(unittest.TestCase):
 
     def test_bad_and_renewed_invitation(self):
         self.send(msg("/start " + "z" * 24, chat="5006"))
-        self.assertIn("didn't work", self.to("5006")[-1]["text"])
+        self.assertIn("outdated", self.to("5006")[-1]["text"])
         self.send(msg("hello", chat="5007", uid=2))
         self.assertIn("<code>5007</code>", self.to("5007")[-1]["text"])  # номер чата — для владельца
         self.send(msg("/start " + self.tok, chat="5008", uid=3))
@@ -541,7 +541,8 @@ class ClientReminderTest(unittest.TestCase):
         self.assertTrue(self.flush("ev.client_quota", "ev.client_quota_reset"))
         out = self.sent()
         self.assertEqual(len(out), 1)
-        self.assertIn("напишите тому, кто выдал вам доступ", out[0][1])
+        self.assertIn("израсходован лимит трафика", out[0][1])          # лимит на всё время,
+        self.assertNotIn("следующего месяца", out[0][1])                   # а не помесячный
         # второй круг проверки: срок продлили на месяц, лимит подняли — «скоро закончится» и «90%» уже не к месту
         self.tg.calls.clear()
         self.bot._reminded.clear()

@@ -175,7 +175,7 @@ class InstallerImagesTest(unittest.TestCase):
         """1.17.1: сборка без IMAGES не молчит — иначе обновление «висит» на apk без объяснений (#8)."""
         r, calls = self.run_section()
         self.assertEqual(calls, ["build"])
-        self.assertIn("WARN This download has no ready image of the panel (no IMAGES file", r.stdout)
+        self.assertIn("WARN This download has no ready image of the panel — building it here", r.stdout)
         self.assertIn("dl-cdn.alpinelinux.org", r.stdout)
 
     def test_asked_to_build_is_quiet(self):

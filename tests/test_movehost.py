@@ -419,7 +419,7 @@ class InstallerMoveTest(unittest.TestCase):
         out, log = self.run_sh(self.uninstall_block(), answers="yes,1")
         self.assertIn("The AmneziaWG server in container amnezia-awg2", out)
         self.assertNotIn("docker rm -f amnezia-awg2", log)
-        self.assertIn("do not delete", out)
+        self.assertIn("while it is in use", out)            # папку с ключами сервера — не удалять
         self.assertIn("python3 -m app.uninstall", log)
         # 1.27.0: маршрутизатор, его том и сеть связи — прочь и тогда, когда панель не смогла (повторно — безвредно)
         for x in ("docker rm -f awg-router-net", "docker volume rm awgr-router", "docker network rm awgr-link"):
@@ -440,7 +440,7 @@ class InstallerMoveTest(unittest.TestCase):
         out, log = self.run_sh(self.uninstall_block(), answers="yes,2")
         self.assertIn("docker rm -f amnezia-awg2", log)
         self.assertLess(log.index("app.uninstall"), log.index("docker rm -f"))   # правила убраны до сервера
-        self.assertIn("delete the folder to start from scratch", out)
+        self.assertIn("Panel settings are kept in", out)
 
     def test_uninstall_leaves_amnezia_app_container(self):
         self.container("amnezia-awg2")                              # создан приложением AmneziaVPN

@@ -344,7 +344,7 @@ class QuestionTest(_HostBase):
 
     def test_move_offered(self):
         out = self.q(ANSWER="2")
-        self.assertIn("2) Move this server into the panel's own container: same keys, port and clients", out)
+        self.assertIn("2) Move this server into the panel's own container: client configs keep working", out)
         self.assertIn("MODE=container HOST_MOVE=1 REPLACE=0", out)
         self.assertNotIn("ASK_INSTALL", out)
 

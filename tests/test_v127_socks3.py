@@ -459,7 +459,7 @@ class UninstallTest(unittest.TestCase):
         self.assertIn("docker rm -f awg-router-socks", log)
         self.assertTrue(os.path.exists(os.path.join(self.sd, "socks.conf")))
         self.assertFalse(os.path.exists(os.path.join(self.sd, "run", "guard.nft")))
-        self.assertIn("Its users and port are kept in", out)
+        self.assertIn("its users and port are kept in", out)
 
     def test_remove_removes_users(self):
         self.m.container("amnezia-awg2", ours=True)

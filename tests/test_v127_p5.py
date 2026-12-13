@@ -668,7 +668,7 @@ class AskInstallTest(Shell):
     def test_question_and_no_port_question(self):
         r, _ = self.run_sh(self.BODY)
         self.assertIn("AmneziaWG was not found on this server. Where should the tunnels run?", r.stdout)
-        self.assertIn("The panel runs two servers: AmneziaWG and WireGuard. Both go to the same place.", r.stdout)
+        self.assertIn("For AmneziaWG and WireGuard both.", r.stdout)
         self.assertIn("1) In Docker containers (recommended)", r.stdout)
         self.assertIn("2) Directly on the host — systemd services", r.stdout)
         self.assertNotIn("UDP port for AmneziaWG", r.stdout)
@@ -694,7 +694,7 @@ class WgSummaryTest(Shell):
                             UFW="active")
         self.assertIn("WireGuard (new): its own container awg-router-wg, UDP port 6184 — on", r.stdout)
         self.assertIn("ufw allow 6184/udp comment awg-router", ls)
-        self.assertIn("Ports are random free ones", r.stdout)
+        self.assertNotIn("Server →", r.stdout)                         # дороги по вкладкам в итоге нет
 
     def test_switched_off(self):
         with open(os.path.join(self.data, "state.json"), "w") as f:
