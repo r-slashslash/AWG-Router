@@ -1,0 +1,609 @@
+#!/usr/bin/env bash
+# ВРЕМЕННЫЙ стенд этапа 2.5, часть 5 (1.27.0): один образ на тестовом VPS в России (1 vCPU, 961 МБ, ядро 6.8, модуль ядра
+# AmneziaWG, ufw включён, Docker 29 с хранилищем образов containerd) — настоящее скачивание с ghcr.io (время, байты на сетевой
+# карте, повторы; один образ ветки против двух образов 1.26.0), сборка на месте на 1 vCPU (время, пик памяти, место; путь
+# установщика «готового образа нет» с IMAGES на несуществующий отпечаток), обновление 1.26.0 → ветка, откат на 1.26.0 и снова
+# вперёд с настоящими перезагрузками в обоих режимах, место на диске до и после, что видит Docker (iview.py), мимо выходов — 0
+# (сайт SITE1 за мёртвым выходом «По умолчанию»: счётчики сайта и ответы клиентам), потом VPS как был (samesys).
+# Основа — audit/vps24 этапа 2.4 (установка, клиенты, перезагрузка, удаление «убрать всё», vpsback, samesys) и iview.py стенда
+# части 4 этапа 2.5 (audit/m6 ветки audit-tmp-25g). Адреса сервера не печатаются (::add-mask:: и замена в выводе).
+#   sudo bash vps.sh <метка> <шаг> [аргументы]
+set -uo pipefail
+MODE=$1; STEP=$2
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HERE="$SRC/audit/vps25"
+DIR=/opt/awg-router
+SDIR=$DIR/awg-server/socks
+P=/opt/awgr25                 # скрипты, программы клиентов, конфиги — переживают перезагрузку
+L=/var/lib/awgr25             # журналы — тоже
+SNAP=/root/awgr25snap         # снимки системы до стенда и в конце (переживают уборку $P и $L)
+REL=v1.26.0
+REL_URL="https://github.com/r-slashslash/AWG-Router/releases/download/$REL/awg-router.tar.gz"
+S1=203.0.113.80; S2=203.0.113.81; SP=8088; SP5=8090; DNSIP=77.88.8.8
+case "$STEP" in samesys|ufwback|bye) ;; *) mkdir -p "$P" "$L" ;; esac
+# shellcheck source=/dev/null
+. "$SRC/tests/e2e/secrets.sh"
+[ -f "$DIR/.env" ] && hide_secrets "$DIR"
+HIF=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}')
+HIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
+[ -n "$HIP" ] && echo "::add-mask::$HIP"
+HIP6=$(ip -6 -o addr show dev "${HIF:-eth0}" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -viE '^f[cd]' | head -1)
+[ -n "$HIP6" ] && echo "::add-mask::$HIP6"
+trap '[ -d "$L" ] && scrub_logs "$L"' EXIT
+res() { if [ -d "$L" ]; then printf 'RESULT %s %s\n' "$MODE" "$*" | tee -a "$L/results.txt"; else printf 'RESULT %s %s\n' "$MODE" "$*"; fi; }
+note() { printf '\n--- %s %s\n' "$(date +%T)" "$*"; }
+noip() {
+  local s; s=$(sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g')
+  [ -n "${HIP6:-}" ] && s=${s//$HIP6/<ip6>}
+  printf '%s\n' "$s"
+}
+s1now() { ip netns exec usite nft -j list counters table inet cnt 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = {x["counter"]["name"]: x["counter"]["packets"] for x in json.load(sys.stdin).get("nftables", []) if "counter" in x}
+    print(d.get("s1t", 0) + d.get("s1u", 0))
+except ValueError:
+    print("?")' 2>/dev/null; }
+mark() { echo "$(date +%s.%N) $* [site S1 so far $(s1now)]" >>"$L/marks.txt"; note "$*"; }
+envget() { grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
+api() {
+  python3 - "$1" "$2" "${3:-}" <<PY
+import http.cookiejar, json, sys, urllib.error, urllib.request
+base = "http://127.0.0.1:$(envget PANEL_PORT)$(envget PANEL_BASE_PATH)/api/"
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+                                 urllib.request.ProxyHandler({}))
+def call(m, p, body=None):
+    r = urllib.request.Request(base + p, method=m, headers={"Content-Type": "application/json"},
+                               data=json.dumps(body).encode() if body is not None else None)
+    try:
+        return json.loads(op.open(r, timeout=180).read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return {"http_error": e.code, "body": e.read()[:300].decode("utf-8", "replace")}
+    except (OSError, ValueError) as e:
+        return {"error": str(e)[:200]}
+call("POST", "login", {"password": "$(envget PANEL_PASSWORD)"})
+m, p, b = sys.argv[1:4]
+print(json.dumps(call(m, p, json.loads(b) if b else None)))
+PY
+}
+jq_py() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+qk() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+cst() { local v; v=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' "$1" 2>/dev/null | head -1); echo "${v:-none}"; }
+ver() { api GET state 2>/dev/null | jq_py 'd["version"]["current"]' 2>/dev/null; }
+nmode() { cat "$P/mode" 2>/dev/null || echo container; }
+hmode() { [ "$(nmode)" = host ]; }
+wait_panel() { # $1 версия, $2 с → через сколько панель этой версии видит сервер
+  local i v
+  for i in $(seq 1 "$2"); do
+    v=$(ver) && [ "$v" = "$1" ] && [ "$(api GET state | jq_py 'bool(d["target"] and d["target"]["exists"])' 2>/dev/null)" = True ] && { echo "$i"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+wait_log() { # $1 файл проб, $2 с, $3 номер поля (2 — SITE2 у sprobe, 3 — у probe.py) → через сколько снова OK
+  local i n0; n0=$(( $(wc -l <"$1" 2>/dev/null || echo 0) + 2 ))
+  for i in $(seq 1 "$2"); do
+    tail -n +"$n0" "$1" 2>/dev/null | awk -v f="${3:-2}" '$f == "OK"' | grep -q . && { echo "$i"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+wait_site2() { wait_log "$L/probe.log" "$1" 3; }
+wait_wg() { wait_log "$L/probe-wg.log" "$1" 3; }
+sitecnt() { # $1 файл: именованные счётчики сайта → JSON
+  ip netns exec usite nft -j list counters table inet cnt 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    d = {}
+print(json.dumps({x["counter"]["name"]: x["counter"]["packets"] for x in d.get("nftables", []) if "counter" in x}))' >"$1"
+}
+rxb() { cat "/sys/class/net/$HIF/statistics/rx_bytes" 2>/dev/null || echo 0; }
+dfree() { df -Pm / | awk 'NR==2{print $4}'; }
+dused() { df -Pm / | awk 'NR==2{print $3}'; }
+mb() { python3 -c "import sys; print(round(int(sys.argv[1]) / 1048576, 1))" "$1"; }
+since() { python3 -c "import sys, time; print(round(time.time() - float(sys.argv[1]), 1))" "$1"; }
+dsys() { docker system df --format '{{.Type}}={{.Size}}' 2>/dev/null | tr '\n' ' '; }
+dimgs() { docker images --format '{{.Repository}}:{{.Tag}}={{.Size}}' 2>/dev/null | grep -E 'awg-router|amnezia|awgr25' | sort | tr '\n' ' '; }
+iv() { # $1 метка: что видит Docker (образ, имена, точка входа, проверка здоровья, тома каждого контейнера; наши образы без контейнера)
+  python3 "$HERE/iview.py" "$(ver)" - 2>&1 | while IFS= read -r l; do res "iview $1: $l"; done
+}
+disk() { # $1 метка
+  res "disk $1: / used $(dused) MB, free $(dfree) MB; docker [$(dsys)]; images [$(dimgs)]; build cache $(docker builder du 2>/dev/null | awk '/^Total:/{print $2}'); dangling volumes $(docker volume ls -qf dangling=true 2>/dev/null | wc -l)"
+}
+sysnap() { # $1 файл: что от панели, туннелей и модуля есть в системе
+  {
+    echo "ufw_added:"; ufw show added 2>/dev/null | grep '^ufw ' | sed 's/^/  /' | sort
+    echo "ufw_active: $(ufw status 2>/dev/null | head -1)"
+    echo "pkgs: $(dpkg-query -W -f='${Package}=${db:Status-Abbrev}\n' 'amneziawg*' 2>/dev/null | grep -v '=un' | tr '\n' ' ')"
+    echo "apt_sources: $(grep -rlE 'ppa\.launchpad(content)?\.net/amnezia/ppa' /etc/apt/sources.list.d 2>/dev/null | tr '\n' ' ')"
+    echo "apt_keys: $(ls /etc/apt/trusted.gpg.d /usr/share/keyrings 2>/dev/null | grep -i amnezia | tr '\n' ' ')"
+    echo "apt_lists: $(ls /var/lib/apt/lists 2>/dev/null | grep -ci amnezia)"
+    echo "modload: $([ -f /etc/modules-load.d/amneziawg.conf ] && echo yes || echo no)"
+    echo "modblock: $([ -f /etc/modprobe.d/awg-router-amneziawg.conf ] && echo yes || echo no)"
+    echo "panic_conf: $([ -f /etc/sysctl.d/90-awg-router-panic.conf ] && echo yes || echo no)"
+    echo "kernel.panic: $(sysctl -n kernel.panic 2>/dev/null)"
+    echo "module_loaded: $([ -d /sys/module/amneziawg ] && echo "yes $(cat /sys/module/amneziawg/version 2>/dev/null)" || echo no)"
+    echo "module_file: $(modinfo -F version amneziawg 2>/dev/null || echo none)"
+    echo "etc_amnezia: $(ls -A /etc/amnezia 2>/dev/null | tr '\n' ' ')"
+    echo "panel_dir: $([ -e /opt/awg-router ] && echo yes || echo no)"
+    echo "helpers: $(ls -d /usr/local/bin/awg-router /usr/local/lib/awg-router 2>/dev/null | tr '\n' ' ')"
+    echo "units: $(ls /etc/systemd/system 2>/dev/null | grep -E '^(awg-router|awg-quick|awgr25)' | tr '\n' ' ')"
+    echo "wants: $(ls /etc/systemd/system/multi-user.target.wants 2>/dev/null | grep -E '^(awg-router|awg-quick|awgr25)' | tr '\n' ' ')"
+    echo "containers: $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E 'awg|amnezia' | sort | tr '\n' ' ')"
+    echo "images: $(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E 'awg-router|amnezia|awgr25' | sort | tr '\n' ' ')"
+    echo "images_all: $(docker images -q 2>/dev/null | wc -l)"
+    echo "build_cache: $(docker builder du 2>/dev/null | awk '/^Total:/{print $2}')"
+    echo "volumes: $(docker volume ls -q 2>/dev/null | wc -l)"
+    echo "nft_tables: $(nft list tables 2>/dev/null | grep -E 'awg' | awk '{print $2":"$3}' | tr '\n' ' ')"
+    echo "ipt_rules: $({ iptables-save; ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0')"
+    echo "links: $(ip -o link 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(awg|usite|uc0|uo0|uw0)' | tr '\n' ' ')"
+    echo "netns: $(ip netns list 2>/dev/null | awk '{print $1}' | grep -E '^u(site|cli|out|wg)$' | tr '\n' ' ')"
+    echo "docker: $(systemctl is-active docker 2>/dev/null) $(docker version -f '{{.Server.Version}}' 2>/dev/null)"
+    echo "listen80: $(ss -Hltn 'sport = :80' 2>/dev/null | grep -c .)"
+  } >"$1" 2>/dev/null
+}
+mkwg() { # $1 конфиг клиента WireGuard из панели → wgc.conf и wg-addr (адрес сервера — адрес хоста)
+  python3 - "$1" "$HIP:$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$1")" "$P/wgc.conf" "$S1/32, $S2/32, $DNSIP/32" <<'PY'
+import sys
+src, ep, out, allowed = sys.argv[1:5]
+iface, peer, sec = [], [], None
+for ln in open(src).read().splitlines():
+    s = ln.strip()
+    if s.startswith("["):
+        sec = s
+        continue
+    if not s or "=" not in s:
+        continue
+    k, v = [x.strip() for x in s.split("=", 1)]
+    if sec == "[Interface]" and k == "PrivateKey":
+        iface.append(f"{k} = {v}")
+    elif sec == "[Peer]" and k in ("PublicKey", "PresharedKey"):
+        peer.append(f"{k} = {v}")
+open(out, "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
+                     + f"\nEndpoint = {ep}\nAllowedIPs = {allowed}\nPersistentKeepalive = 5\n")
+PY
+  sed -n 's/^Address *= *\([^,]*\).*/\1/p' "$1" >"$P/wg-addr"
+  chmod 600 "$P/wgc.conf"
+}
+live() { # сети и пробы заново — вне задания (systemd-run): процессы задания раннер убивает в конце задания
+  ip netns list 2>/dev/null | grep -qw usite && sitecnt "$L/seg-$(date +%s).json"   # счётчики сайта boot.sh обнулит
+  systemctl stop awgr25-live.service awgr25-probe.service >/dev/null 2>&1
+  systemctl reset-failed awgr25-live.service >/dev/null 2>&1
+  systemd-run --unit=awgr25-live -p Type=oneshot -p RemainAfterExit=yes "$P/boot.sh" "${1:-7200}" >/dev/null 2>&1
+  res "live: networks and probes (re)started: $(systemctl is-active awgr25-live.service 2>/dev/null)"
+}
+gap() { # $1 файл проб, $2 t0, $3 t1, $4 поле → «SITE2 OK x of y; the longest gap without OK Ns»
+  python3 - "$1" "$2" "$3" "${4:-3}" <<'PY'
+import sys
+f, t0, t1, k = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4]) - 1
+n = ok = 0
+last = t0
+gap = 0.0
+try:
+    for ln in open(f):
+        p = ln.split()
+        if len(p) <= k:
+            continue
+        try:
+            t = float(p[0])
+        except ValueError:
+            continue
+        if t < t0 or t > t1:
+            continue
+        n += 1
+        if p[k] == "OK":
+            ok += 1
+            gap = max(gap, t - last)
+            last = t
+    gap = max(gap, t1 - last)
+except OSError:
+    pass
+print(f"SITE2 OK {ok} of {n}; the longest gap without OK {gap:.1f}s")
+PY
+}
+pullone() { # $1 ссылка, $2 метка → строка; до трёх попыток (как человек, у которого скачивание оборвалось: снова)
+  local k r0 t0 rc out
+  for k in 1 2 3; do
+    r0=$(rxb); t0=$(date +%s.%N)
+    timeout 600 docker pull "$1" >"$L/pull-$2-$k.log" 2>&1; rc=$?
+    out="try $k rc=$rc in $(since "$t0")s, rx $(mb $(( $(rxb) - r0 ))) MB"
+    [ "$rc" = 0 ] && { echo "$out"; return 0; }
+    echo "$out [$(tail -n 1 "$L/pull-$2-$k.log" | cut -c1-120 | noip)];"
+    sleep 10
+  done
+  return 1
+}
+upd() { # $1 метка, $2 архив (file://… или адрес выпуска), $3 ждать версию → update с замером: время, байты, место, что сказал установщик
+  local t0 r0 d0 rc t log
+  t0=$(date +%s.%N); r0=$(rxb); d0=$(dused)
+  log="$L/update-$1.log"
+  mark "update $1 ($2)"
+  python3 "$HERE/msamp.py" "$L/msamp-$1.log" "$HIF" 0 /dev/null 3600 >/dev/null 2>&1 &
+  local sp=$!
+  AWGR_SRC_URL="$2" timeout 3000 awg-router update </dev/null >"$log" 2>&1; rc=$?
+  kill "$sp" 2>/dev/null
+  local t1; t1=$(date +%s.%N)
+  hide_secrets "$DIR"; scrub_logs "$L"
+  res "$1: update rc=$rc in $(since "$t0")s, rx $(mb $(( $(rxb) - r0 ))) MB on the network card, / used $(( $(dused) - d0 )) MB more (now free $(dfree) MB)"
+  res "$1: the installer said: $(grep -E 'Downloading|Could not download|Building|no ready image|Not enough disk|Build failed|Nothing was changed|AmneziaWG runs on|rolled back|Done|!|WARN' "$log" | sed 's/\x1b\[[0-9;]*m//g' | tr -s ' ' | tr '\n' '|' | cut -c1-700 | noip)"
+  [ -s "$DIR/data/pull.log" ] && res "$1: pull.log: $(tail -n 2 "$DIR/data/pull.log" | tr '\n' ' ' | cut -c1-200 | noip)"
+  res "$1: memory during the update: $(python3 "$HERE/msum.py" "$L/msamp-$1.log" "$t0" "$t1")"
+  t=$(wait_panel "$3" 300) && res "$1: the panel $3 sees the server (looked ${t}s)" || res "$1: FAIL the panel $3 does NOT see the server"
+  t=$(wait_site2 120) && res "$1: the AmneziaWG client reaches SITE2 (${t}s); during the update: $(gap "$L/probe.log" "$t0" "$t1" 3)" \
+    || res "$1: FAIL the AmneziaWG client does NOT reach SITE2 ($(tail -n 1 "$L/probe.log"))"
+  return "$rc"
+}
+mkarch() { # $1 файл, $2 строка IMAGES (пусто — без IMAGES) → архив кода ветки
+  rm -rf "$P/br" && mkdir -p "$P/br/awg-router"
+  tar -C "$SRC" --exclude=./audit --exclude=./.github --exclude=./e2e-src -cf - . | tar -C "$P/br/awg-router" -xf -
+  [ -n "$2" ] && printf '%s\n' "$2" >"$P/br/awg-router/IMAGES"
+  tar -C "$P/br" -czf "$1" awg-router && rm -rf "$P/br"
+}
+others() { # $1 метка: вход WireGuard и SOCKS5 — какие есть и доходят ли их клиенты (только 1.27.0)
+  local t
+  if [ -s "$P/wgc.conf" ]; then
+    t=$(wait_wg 120) && res "$1: the WireGuard client reaches SITE2 (${t}s)" || res "$1: FAIL the WireGuard client does NOT reach SITE2 ($(tail -n 1 "$L/probe-wg.log"))"
+  fi
+  if [ -s "$P/sport" ]; then
+    for u in loc out4; do
+      t=$(wait_log "$L/sp-$u.log" 120 2) && res "$1: SOCKS5 $u reaches SITE2 (${t}s)" || res "$1: FAIL SOCKS5 $u does NOT reach SITE2 ($(tail -n 1 "$L/sp-$u.log"))"
+    done
+  fi
+}
+
+case "$STEP" in
+machine)  # что на машине и откуда скачиваются образы
+  res "machine: cpu $(nproc), memory $(free -m | awk '/Mem:/{print $2 " MB, available " $7 " MB"}'), swap $(free -m | awk '/Swap:/{print $2}') MB, / used $(dused) MB free $(dfree) MB, kernel $(uname -r), docker $(docker version -f '{{.Server.Version}}' 2>/dev/null) store [$(docker info -f '{{.DriverStatus}}' 2>/dev/null | cut -c1-80)], module amneziawg: $(modinfo -F version amneziawg 2>/dev/null || echo none), ufw: $(ufw status 2>/dev/null | head -1), ufw rules $(ufw status 2>/dev/null | grep -cE '^[0-9]')"
+  res "machine: ghcr.io: $(curl -4 -s -o /dev/null -m 15 -w 'IPv4 v2 %{http_code} in %{time_total}s' https://ghcr.io/v2/ 2>&1); $(curl -6 -s -o /dev/null -m 10 -w 'IPv6 %{http_code}' https://ghcr.io/v2/ 2>&1 || echo 'IPv6 none'); AAAA $(getent ahostsv6 ghcr.io 2>/dev/null | grep -c STREAM)"
+  disk machine ;;
+
+branch)  # $3 ссылка на образ ветки в ghcr.io: архив кода ветки с IMAGES одной строкой (обновление его скачивает) — без скачивания заранее
+  mkarch "$P/branch.tgz" "PANEL_IMAGE=$3"
+  echo "$3" >"$P/branch-ref"
+  mkarch "$P/branch-noimg.tgz" "PANEL_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:$(printf '%064d' 0 | tr 0 e)"
+  res "branch: archives $(du -k "$P/branch.tgz" | cut -f1) KB, version $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SRC/app/version.py"), IMAGES one line; a second one with IMAGES on a digest that does not exist" ;;
+
+pulls)  # настоящее скачивание с ghcr.io из России: один образ ветки ×3 против двух образов 1.26.0 ×2; образы — прочь после каждого
+  tmp=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$tmp/a.tgz" "$REL_URL" && tar -xzOf "$tmp/a.tgz" awg-router/IMAGES >"$P/rel-images" 2>/dev/null
+  rm -rf "$tmp"
+  rp=$(sed -n 's/^PANEL_IMAGE=//p' "$P/rel-images"); rs=$(sed -n 's/^SERVER_IMAGE=//p' "$P/rel-images")
+  b=$(cat "$P/branch-ref")
+  [ -n "$rp" ] && [ -n "$rs" ] || { res "pulls: FAIL no IMAGES in the release archive"; exit 1; }
+  d0=$(dused)
+  for r in 1 2 3; do
+    o=$(pullone "$b" "branch-$r"); rc=$?
+    res "pulls: the branch's one image, round $r: $o; / used +$(( $(dused) - d0 )) MB"
+    docker image rm "$b" >/dev/null 2>&1; docker image prune -f >/dev/null 2>&1
+    [ "$rc" = 0 ] || res "pulls: FAIL the branch's image not downloaded in 3 tries (round $r)"
+  done
+  for r in 1 2; do
+    r0=$(rxb); t0=$(date +%s.%N)
+    o1=$(pullone "$rp" "rel-p-$r"); o2=$(pullone "$rs" "rel-s-$r")
+    res "pulls: 1.26.0's two images, round $r: panel [$o1] server [$o2]; both: $(since "$t0")s, rx $(mb $(( $(rxb) - r0 ))) MB; / used +$(( $(dused) - d0 )) MB"
+    docker image rm "$rp" "$rs" >/dev/null 2>&1; docker image prune -f >/dev/null 2>&1
+  done
+  res "pulls: after removing them / used +$(( $(dused) - d0 )) MB against the start" ;;
+
+pre)  # $3 container | host: установка 1.26.0 (настоящее скачивание его образов), модуль ядра на VPS уже стоит
+  [ -e "$DIR" ] && { res "pre: $DIR exists - the VPS is not clean, stop"; exit 1; }
+  for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do docker container inspect "$x" >/dev/null 2>&1 && { res "pre: container $x exists, stop"; exit 1; }; done
+  [ -e /etc/amnezia/amneziawg ] && { res "pre: /etc/amnezia/amneziawg exists - a host server left, stop"; exit 1; }
+  ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print $1}' | sort -u >"$P/ufw-before"
+  echo "$3" >"$P/mode"; rm -f "$P/sport" "$P/wgc.conf"
+  tmp=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$tmp/a.tgz" "$REL_URL" && sum=$(curl -fsSL --retry 3 "$REL_URL.sha256" | awk '{print $1}') \
+    && echo "$sum  $tmp/a.tgz" | sha256sum -c --status || { res "pre: release download failed"; exit 1; }
+  mkdir -p "$DIR" && tar -xzf "$tmp/a.tgz" --strip-components=1 -C "$DIR"; rm -rf "$tmp"
+  t0=$(date +%s.%N); r0=$(rxb); d0=$(dused)
+  mark "install 1.26.0 ($3)"
+  env AWGR_INSTALL="$3" AWGR_ACCESS=ssh bash "$DIR/install.sh" </dev/null >"$L/install.log" 2>&1
+  rc=$?; hide_secrets "$DIR"; tail -n 4 "$L/install.log" | noip
+  t=$(wait_panel 1.26.0 300) && res "pre: install 1.26.0 ($3) rc=$rc in $(since "$t0")s, rx $(mb $(( $(rxb) - r0 ))) MB, / used +$(( $(dused) - d0 )) MB; the panel sees the server" \
+    || { res "pre: FAIL install rc=$rc, the panel does NOT see the server"; exit 1; }
+  disk "1.26.0 installed"
+  iv "1.26.0 installed" ;;
+
+prep)  # клиент AmneziaWG, мёртвый выход «По умолчанию» (резерв — блок), SITE2 и Россия — «Напрямую», DNS на сервере
+  pk=$(api POST users '{"name":"vps-awg"}' | jq_py 'd["public_key"]'); echo "$pk" >"$P/pk-awg"
+  k1=$(docker exec awg-router awg genkey); k2=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
+  conf=$(printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.10:51820\n' "$k1" "$k2")
+  body=$(python3 -c 'import json,sys; print(json.dumps({"name": "dead-exit", "config": sys.argv[1], "fallback": "block", "make_default": True}))' "$conf")
+  eid=$(api POST upstreams "$body" | jq_py 'd["id"]'); echo "$eid" >"$P/eid"
+  lid=$(api POST lists "{\"kind\": \"manual\", \"source\": \"$S2/32\", \"name\": \"site2\"}" | jq_py 'd["id"]'); echo "$lid" >"$P/lid2"
+  api POST lists '{"kind":"country","source":"ru"}' | grep -q '"id"' || res "prep: list ru failed"
+  sleep 45
+  api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}, {\"lists\": [\"ru\"], \"outbound\": \"direct\", \"enabled\": true}]}" | grep -q http_error \
+    && res "prep: routing failed"
+  api PUT server '{"panel_dns": true, "confirm": true}' | head -c 160 | noip; echo
+  sleep 20
+  api GET "users/$(qk "$pk")/config" | jq_py 'd["conf"]' >"$L/client-orig.conf"
+  port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$L/client-orig.conf")
+  echo "$HIP" >"$P/hostip"; chmod 600 "$P/hostip"
+  python3 - "$L/client-orig.conf" "$HIP:$port" "$P" "$S1/32, $S2/32, $DNSIP/32" <<'PY'
+import sys
+src, ep, out, allowed = sys.argv[1:5]
+iface, peer, sec = [], [], None
+for ln in open(src).read().splitlines():
+    s = ln.strip()
+    if s.startswith("["):
+        sec = s
+        continue
+    if not s or "=" not in s:
+        continue
+    k, v = [x.strip() for x in s.split("=", 1)]
+    if sec == "[Interface]":
+        if k == "Address":
+            open(f"{out}/client-addr", "w").write(v.split(",")[0].strip())
+        if k in ("DNS", "Address", "MTU"):
+            continue
+        iface.append(f"{k} = {v}")
+    elif sec == "[Peer]":
+        if k in ("AllowedIPs", "Endpoint", "PersistentKeepalive"):
+            continue
+        peer.append(f"{k} = {v}")
+open(f"{out}/ucli0.conf", "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
+                                     + f"\nEndpoint = {ep}\nAllowedIPs = {allowed}\nPersistentKeepalive = 5\n")
+PY
+  chmod 600 "$P/ucli0.conf"; rm -f "$L/client-orig.conf"
+  mkdir -p "$P/bin" "$P/site"; for b in awg amneziawg-go; do docker cp "awg-router:/usr/bin/$b" "$P/bin/$b"; done
+  echo SITE-ANSWER >"$P/site/x"
+  cp "$HERE"/{boot.sh,probe.py,echo.py,sprobe.py} "$P/"; chmod 755 "$P/boot.sh"
+  for u in loc out4; do [ -s "$P/pw-$u" ] || python3 -c 'import secrets; print("P25-" + secrets.token_urlsafe(10))' >"$P/pw-$u"; done
+  chmod 600 "$P"/pw-*
+  cat >/etc/systemd/system/awgr25-probe.service <<EOF
+[Unit]
+Description=AWG Router stage 2.5 part 5 probes (temporary)
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=docker.service containerd.service network-online.target awg-quick@awg0.service awg-router-wg.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$P/boot.sh 7200
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  live 7200
+  t=$(wait_site2 90) && res "prep: the AmneziaWG client reaches SITE2 (Direct) after ${t}s" || { res "prep: FAIL the AmneziaWG client does NOT reach SITE2"; tail -n 3 "$L/probe.log"; }
+  sitecnt "$L/cnt-start.json" ;;
+
+up)  # $3 архив (branch | noimg): обновление 1.26.0 → ветка — так её получат люди
+  upd "up-$3" "file://$P/$([ "$3" = noimg ] && echo branch-noimg || echo branch).tgz" 1.27.0
+  disk "after up-$3"
+  iv "after up-$3" ;;
+
+wgprep)  # клиент WireGuard: сервер WireGuard включён по умолчанию у обновившихся (записи нет), клиент — WireGuard ядра в сети uwg
+  for i in $(seq 1 120); do
+    if hmode; then [ "$(systemctl is-active awg-router-wg 2>/dev/null)" = active ] && break
+    else [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && break; fi
+    sleep 1
+  done
+  res "wgprep: the WireGuard server after ${i}s: container $(cst awg-router-wg), service $(systemctl is-active awg-router-wg 2>/dev/null)"
+  pk=$(api POST users '{"name": "vps-wg", "proto": "wg"}' | jq_py 'd["public_key"]') || { res "wgprep: FAIL no WireGuard client"; exit 1; }
+  echo "$pk" >"$P/pk-wg"
+  api GET "users/$(qk "$pk")/config" | jq_py 'd["conf"]' >"$L/wg-orig.conf"
+  mkwg "$L/wg-orig.conf"; rm -f "$L/wg-orig.conf"
+  docker cp awg-router:/usr/bin/wg "$P/bin/wg" 2>/dev/null
+  live 7200
+  t=$(wait_wg 90) && res "wgprep: the WireGuard client ($(cat "$L/wgtool" 2>/dev/null)) reaches SITE2 after ${t}s" \
+    || res "wgprep: FAIL the WireGuard client does NOT reach SITE2 ($(tail -n 2 "$L/probe-wg.log" | tr '\n' ' '))" ;;
+
+socks)  # SOCKS5: включить, пользователи loc (с самого сервера) и out4 (снаружи по IPv4); «Принимать подключения» — обе
+  r=$(api PUT server '{"socks": {"on": true}}'); res "socks: switched on: $(echo "$r" | head -c 120 | noip)"
+  for i in $(seq 1 180); do [ "$(cst awg-router-socks)" = running/always ] && [ -s "$SDIR/socks.conf" ] && break; sleep 1; done
+  sed -n 's/^ListenPort *= *//p' "$SDIR/socks.conf" 2>/dev/null | head -1 >"$P/sport"
+  res "socks: the input after ${i}s: $(cst awg-router-socks), port $([ -s "$P/sport" ] && echo set || echo none)"
+  for u in loc out4; do
+    r=$(api POST users "{\"name\": \"p25-$u\", \"proto\": \"socks\", \"login\": \"p25$u\", \"password\": \"$(cat "$P/pw-$u")\"}")
+    echo "$r" | grep -q public_key || res "socks: FAIL no user $u: $(echo "$r" | head -c 160)"
+  done
+  live 7200
+  others "socks" ;;
+
+reboot)  # настоящая перезагрузка: служба проб — до Docker
+  sitecnt "$L/seg-$(date +%s).json"
+  systemctl enable awgr25-probe.service >/dev/null 2>&1
+  mark "reboot in 20 s (mode $(nmode), $3)"
+  systemd-run --on-active=20 /bin/systemctl reboot >/dev/null 2>&1 && res "reboot in 20 s ($3)" ;;
+
+post)  # $3 версия: после настоящей загрузки — панель, клиенты, что видит Docker
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 150 ]; do sleep 5; done
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  b0=$(python3 -c "import time; print(time.time() - float(open('/proc/uptime').read().split()[0]))")
+  res "after reboot ($(nmode) mode, $3): boot.sh started $(python3 -c "print(round($t0 - $b0, 1))")s after the kernel"
+  t=$(wait_panel "$3" 300) && res "after reboot: the panel $3 sees the server (looked ${t}s)" || res "after reboot: FAIL the panel $3 does NOT see the server"
+  t=$(wait_site2 200) && res "after reboot: the AmneziaWG client reaches SITE2 (looked ${t}s)" || res "after reboot: FAIL AmneziaWG: SITE2 NOT reached"
+  first=$(awk -v t="$t0" '$1 >= t && $3 == "OK" {print $1; exit}' "$L/probe.log")
+  res "after reboot: the AmneziaWG client first reached SITE2 +$(python3 -c "print(round(${first:-0} - $t0, 1))")s after boot.sh; the panel started $(docker inspect -f '{{.State.StartedAt}}' awg-router 2>/dev/null | cut -c12-19) UTC"
+  [ "$3" = 1.27.0 ] && others "after reboot"
+  disk "after reboot $3"
+  iv "after reboot $3" ;;
+
+rollback)  # откат на 1.26.0 (настоящее скачивание его образов по его IMAGES) — так откатываются люди
+  upd rollback "$REL_URL" 1.26.0
+  res "rollback: 1.27.0 left: router $(cst awg-router-net), WireGuard container $(cst awg-router-wg) service $(systemctl is-active awg-router-wg 2>/dev/null), SOCKS5 $(cst awg-router-socks), link $(docker network inspect awgr-link >/dev/null 2>&1 && echo yes || echo no)"
+  if [ -s "$P/sport" ]; then
+    sleep 10; n0=$(( $(wc -l <"$L/sp-loc.log") - 5 ))
+    res "rollback: SOCKS5 loc now: $(tail -n +"$n0" "$L/sp-loc.log" | awk '{print $2}' | sort | uniq -c | tr -s ' ' | tr '\n' ' ') (the input is gone with 1.27.0)"
+  fi
+  disk "after rollback"
+  iv "after rollback" ;;
+
+noimg)  # снова вперёд с IMAGES на несуществующий отпечаток: скачать нечего — установщик собирает на месте или честно отказывает
+  v0=$(ver)
+  upd noimg "file://$P/branch-noimg.tgz" "$v0"
+  res "noimg: the panel now $(ver) (before $v0); build cache $(docker builder du 2>/dev/null | awk '/^Total:/{print $2}')"
+  disk "after noimg"
+  iv "after noimg" ;;
+
+buildme)  # сборка образа ветки на 1 vCPU той же командой, что у установщика (build_image): время, пик памяти, место
+  bd=$(mktemp -d /var/tmp/awgr25b.XXXXXX); tar -xzf "$P/branch.tgz" -C "$bd"
+  d0=$(dused); f0=$(dfree); t0=$(date +%s.%N)
+  mark "build here (1 vCPU), free $f0 MB"
+  echo 0 >"$L/build.pid"
+  python3 "$HERE/msamp.py" "$L/msamp-build.log" "$HIF" 250 "$L/build.pid" 5400 >/dev/null 2>&1 &
+  sp=$!
+  timeout 3600 docker build -t awgr25-build:test "$bd/awg-router" >"$L/buildme.log" 2>&1 &
+  bp=$!; echo "$bp" >"$L/build.pid"
+  wait "$bp"; rc=$?
+  t1=$(date +%s.%N); kill "$sp" 2>/dev/null
+  sz=$(docker image inspect -f '{{.Size}}' awgr25-build:test 2>/dev/null || echo 0)
+  res "buildme: docker build rc=$rc in $(since "$t0")s; image $(mb "$sz") MB; $(python3 "$HERE/msum.py" "$L/msamp-build.log" "$t0" "$t1")"
+  grep -q WATCHDOG "$L/msamp-build.log" && res "buildme: the watchdog stopped the build: $(grep WATCHDOG "$L/msamp-build.log" | head -1 | cut -d' ' -f2-)"
+  res "buildme: the kernel's OOM killer during the build: $(journalctl -k --since "@${t0%.*}" 2>/dev/null | grep -ciE 'out of memory|oom-kill') line(s) $(journalctl -k --since "@${t0%.*}" 2>/dev/null | grep -iE 'killed process' | sed -E 's/.*Killed process [0-9]+ \(([^)]*)\).*/\1/' | tr '\n' ' ')"
+  res "buildme: the VPN during the build: AmneziaWG $(gap "$L/probe.log" "$t0" "$t1" 3)"
+  res "buildme: the slowest steps: $(grep -E '^#[0-9]+ DONE [0-9.]+s' "$L/buildme.log" | sort -t' ' -k3 -rn | head -4 | tr '\n' ' ' | cut -c1-300)"
+  tail -n 8 "$L/buildme.log" | noip
+  disk "build done, before cleanup"
+  docker image rm awgr25-build:test >/dev/null 2>&1; docker builder prune -af >/dev/null 2>&1
+  rm -rf "${bd:?}"
+  res "buildme: after removing the image and the build cache: / used $(( $(dused) - d0 )) MB against the start (free $(dfree) MB, at the start $f0)"
+  disk "after buildme" ;;
+
+fwd)  # снова вперёд — настоящее скачивание
+  upd fwd "file://$P/branch.tgz" 1.27.0
+  others "fwd"
+  disk "after fwd"
+  iv "after fwd" ;;
+
+leaks)
+  sitecnt "$L/seg-$(date +%s).json"
+  python3 - "$L" <<'PY' | tee -a "$L/results.txt"
+import glob, json, sys
+L = sys.argv[1]
+def load(f):
+    try:
+        return json.load(open(f))
+    except (OSError, ValueError):
+        return {}
+seg = sorted(glob.glob(f"{L}/seg-*.json"))
+s1 = sum(load(f).get("s1t", 0) + load(f).get("s1u", 0) for f in seg)
+s2 = sum(load(f).get("s2t", 0) + load(f).get("s2u", 0) for f in seg)
+marks = []
+try:
+    for ln in open(f"{L}/marks.txt"):
+        t, _, m = ln.partition(" ")
+        marks.append((float(t), m.strip()))
+except (OSError, ValueError):
+    pass
+def where(t):
+    prev = [m for m in marks if m[0] <= t]
+    return f"+{t - prev[-1][0]:.1f}s after '{prev[-1][1][:90]}'" if prev else "before any mark"
+got = {}
+for f, who, k in (("probe.log", "AmneziaWG", 1), ("probe-wg.log", "WireGuard", 1), ("sp-loc.log", "SOCKS5 loc", 2), ("sp-out4.log", "SOCKS5 out4", 2)):
+    n = 0
+    try:
+        for ln in open(f"{L}/{f}"):
+            p = ln.split()
+            if len(p) > k and p[k] == "OK":
+                n += 1
+                if n <= 5:
+                    print(f"RESULT own leaks: {who} client got SITE1 at {p[0]} - {where(float(p[0]))}")
+    except (OSError, ValueError):
+        pass
+    got[who] = n
+print(f"RESULT own leaks: over {len(seg)} segment(s) - SITE1 at the site {s1} (SITE2 {s2}); SITE1 answers to clients {got}")
+print("RESULT own leaks: " + ("PASS (nothing past the dead exit)" if not (s1 or any(got.values())) else "FAIL"))
+PY
+  ;;
+
+summary)
+  echo "== FAIL"; grep -E ': FAIL|FAIL ' "$L/results.txt" || echo none
+  grep -qE ': FAIL|FAIL ' "$L/results.txt" && echo "SOME FAIL" || echo "ALL PASS" ;;
+
+logs)  # журналы для разбора (адреса — <ip>)
+  echo "== marks"; tail -n 60 "$L/marks.txt" 2>/dev/null
+  echo "== site counters by segment"; for f in "$L"/seg-*.json; do echo "${f##*/} $(cat "$f")"; done
+  for f in "$L"/update-*.log; do echo "== $f"; sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -vE '^\s*$' | tail -n 25 | cut -c1-220 | noip; done
+  echo "== buildme (tail)"; tail -n 30 "$L/buildme.log" 2>/dev/null | noip
+  for f in "$L"/pull-*.log; do echo "== $f: $(tail -n 2 "$f" | tr '\n' ' ' | cut -c1-200 | noip)"; done ;;
+
+sysnap)  # $3 имя: что от панели и установщика есть в системе ($SNAP/sys-<имя>.txt)
+  mkdir -p "$SNAP"; sysnap "$SNAP/sys-$3.txt"
+  res "sysnap $3: $(grep -vE '^  ' "$SNAP/sys-$3.txt" | tr '\n' ';' | noip | cut -c1-1200)" ;;
+
+wipeg)  # удаление «убрать всё» (машину потом вернёт vpsback)
+  mark "uninstall: remove everything"
+  printf 'yes\n2\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$L/uninstall.log" 2>&1
+  rc=$?; mark "uninstall ended rc=$rc"
+  res "wipeg: uninstall rc=$rc $(tail -n 3 "$L/uninstall.log" | tr '\n' ' ' | noip | cut -c1-300)"
+  disk "after uninstall" ;;
+
+vpsback)  # VPS — как был до стенда: модуль ядра с источником Amnezia и kernel.panic (установщик ветки, --install-kernel)
+  tk=$(mktemp -d); tar -xzf "$P/branch.tgz" -C "$tk"
+  AWGR_YES=y timeout 1800 bash "$tk/awg-router/install.sh" --install-kernel </dev/null >"$L/kernel.log" 2>&1
+  rc=$?; rm -rf "$tk"
+  res "vpsback: install-kernel rc=$rc: $(grep -E 'OK|WARN|!|loaded|Loaded|module' "$L/kernel.log" | tail -n 4 | tr '\n' ' ' | noip | cut -c1-300)" ;;
+
+clean)
+  note "cleanup"
+  systemctl stop awgr25-live.service awgr25-probe.service >/dev/null 2>&1
+  systemctl disable awgr25-probe.service >/dev/null 2>&1; rm -f /etc/systemd/system/awgr25-probe.service; systemctl daemon-reload
+  systemctl reset-failed awgr25-live.service >/dev/null 2>&1
+  pkill -f "python3 $P/" 2>/dev/null; pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
+  pkill -f "$HERE/msamp.py" 2>/dev/null
+  for n in usite ucli uout uwg; do ip netns del "$n" 2>/dev/null; done
+  for i in usite0 uc0 uo0 uw0; do ip link del "$i" 2>/dev/null; done
+  if command -v awg-router >/dev/null 2>&1 && [ -d "$DIR" ]; then
+    printf 'yes\n2\n2\n' | timeout 600 script -qec "awg-router uninstall" /dev/null >"$L/uninstall-clean.log" 2>&1
+    res "clean: uninstall rc=$? $(tail -n 2 "$L/uninstall-clean.log" | tr '\n' ' ' | noip | cut -c1-200)"
+  fi
+  bash "$SRC/tests/e2e/cleanup.sh" >/dev/null 2>&1
+  systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; ip link del awg0 2>/dev/null
+  docker rm -f amnezia-awg2 awg-router-net awg-router-wg awg-router-socks >/dev/null 2>&1
+  for c in $(docker ps -a --format '{{.Names}}' | grep -E '^amnezia-awg2-'); do docker rm -f "$c" >/dev/null 2>&1 && res "clean: removed $c"; done
+  nft delete table inet awgr_gate 2>/dev/null; nft delete table inet awgr_out 2>/dev/null; nft delete table inet awgr_sport 2>/dev/null
+  for t in iptables ip6tables; do "$t" -S INPUT 2>/dev/null | grep 'awgr-socks-' | sed 's/^-A /-D /' | while read -r l; do eval "$t $l"; done; done
+  docker image rm -f awgr25-build:test >/dev/null 2>&1
+  for i in $(docker images -q 'ghcr.io/r-slashslash/awg-router'); do docker image rm -f "$i" >/dev/null 2>&1; done
+  docker image prune -f >/dev/null 2>&1; docker builder prune -af >/dev/null 2>&1
+  rm -rf /var/tmp/awgr25b.*
+  for r in $(ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print $1}' | sort -u); do
+    grep -qx "$r" "$P/ufw-before" 2>/dev/null || { ufw delete allow "$r" >/dev/null 2>&1 && echo "ufw: removed $r"; }
+  done
+  [ -d "$DIR" ] && [ ! -e "$DIR/.env" ] && rm -rf "${DIR:?}"
+  res "clean: /opt/awg-router $([ -e $DIR ] && echo left || echo gone), containers: [$(docker ps -a --format '{{.Names}}' | tr '\n' ' ')], images [$(docker images --format '{{.Repository}}:{{.Tag}}' | tr '\n' ' ')], tables: [$(nft list tables 2>/dev/null | grep -E 'awgr|cnt' | tr '\n' ' ')], links: [$(ip -o link 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^(awg|usite|uc0|uo0|uw0)' | tr '\n' ' ')], ufw [$(ufw status 2>/dev/null | grep -cE '^[0-9]+/') rules], free disk $(dfree) MB"
+  ;;
+
+ufwback)  # правила ufw, которые были до стенда и которые унесло удаление (на их порту никто не слушал), — назад
+  mkdir -p "$SNAP"
+  ufw show added 2>/dev/null | grep '^ufw ' | sort >"$SNAP/ufw-now" 2>/dev/null || true
+  sed -n 's/^  \(ufw .*\)/\1/p' "$SNAP/sys-before.txt" | sort | comm -23 - "$SNAP/ufw-now" | while read -r l; do
+    eval "$l" >/dev/null 2>&1 && echo "back: $l"
+  done | tee "$SNAP/ufw-back" | noip
+  res "ufwback: $(wc -l <"$SNAP/ufw-back") rule(s) from before the stand put back" ;;
+
+samesys)  # после уборки: система — как до стенда ($SNAP/sys-before.txt): модуль, источник, ufw, файлы загрузки; ничего от панели
+  mkdir -p "$SNAP"; sysnap "$SNAP/sys-end.txt"
+  python3 - "$SNAP/sys-before.txt" "$SNAP/sys-end.txt" <<'PY2' | noip
+import sys
+def load(f):
+    d, ufw = {}, set()
+    for ln in open(f):
+        if ln.startswith("  ufw "):
+            ufw.add(ln.strip())
+        elif ": " in ln or ln.rstrip().endswith(":"):
+            k, _, v = ln.rstrip("\n").partition(":")
+            d[k] = v.strip()
+    return d, ufw
+b, ub = load(sys.argv[1])
+a, ua = load(sys.argv[2])
+skip = ("ufw_added", "apt_lists")       # списки apt меняет любое apt-get update (vpsback)
+diff = [f"{k}: [{b.get(k)}] -> [{a.get(k)}]" for k in sorted(set(b) | set(a)) if b.get(k) != a.get(k) and k not in skip]
+if ub != ua:
+    diff.append(f"ufw rules: added {sorted(ua - ub)}, removed {sorted(ub - ua)}")
+print("RESULT own samesys: " + ("PASS the system is as before the stand" if not diff else "FAIL " + "; ".join(diff)))
+PY2
+  res "samesys: free disk now $(dfree) MB" ;;
+
+bye)  # стенд прочь целиком: его папки и снимки; пустые папки стенда этапа 2.4 (их создавал каждый запуск его vps.sh)
+  rm -rf "${P:?}" "${L:?}" "${SNAP:?}"
+  for d in /opt/awgr24 /var/lib/awgr24; do [ -d "$d" ] && rmdir "$d" 2>/dev/null && echo "removed the empty $d"; done
+  res "bye: $P $([ -e "$P" ] && echo left || echo gone), $L $([ -e "$L" ] && echo left || echo gone), $SNAP $([ -e "$SNAP" ] && echo left || echo gone)" ;;
+
+*) echo "unknown step $STEP"; exit 2 ;;
+esac
