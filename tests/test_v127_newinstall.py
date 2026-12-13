@@ -594,6 +594,30 @@ class OffFilesTest(unittest.TestCase):
         self.assertIsNotNone(socksbox.read_conf(self.sd))
         self.assertEqual(self.docker, [])
 
+    def test_the_choice_avoids_the_other_protocols(self):
+        """Порт и подсеть выбираются мимо остальных протоколов: случайный выбор иначе совпал бы лишь иногда — смотреть, что
+        выбору сказали, а не чем кончилось."""
+        got = {}
+        real_wg, real_socks = wginput.make_off, socksbox.make_off
+
+        def wg_spy(hd, awg_net, busy=(), avoid=()):
+            got["wg"] = (awg_net, busy(), avoid())
+            return real_wg(hd, awg_net, busy, avoid)
+
+        def socks_spy(hd, after, busy=(), avoid=()):
+            got["socks"] = (after, busy(), avoid())
+            return real_socks(hd, after, busy, avoid)
+        with mock.patch.object(wginput, "make_off", wg_spy), mock.patch.object(socksbox, "make_off", socks_spy):
+            self.run_pass(self.st(wg=False, socks=False))
+        w = wginput.read_conf(self.wgd)
+        self.assertEqual(got["wg"][0], "10.8.1.0/24")
+        self.assertIn(51820, got["wg"][2])
+        self.assertIn(config.PANEL_PORT, got["wg"][2])
+        wg_net = str(w.network.network)
+        self.assertEqual(got["socks"][0], wg_net)                     # после последнего входа
+        self.assertTrue({"10.8.1.0/24", wg_net} <= set(got["socks"][1]), got["socks"][1])
+        self.assertTrue({51820, w.port, config.PANEL_PORT} <= set(got["socks"][2]), got["socks"][2])
+
     def test_wireguard_avoids_the_socks_port(self):
         """Выключенный SOCKS5 порт не слушает — занятым он не виден: WireGuard, сделанный позже, всё равно его не берёт."""
         os.makedirs(self.sd)
