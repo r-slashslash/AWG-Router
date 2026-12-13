@@ -362,9 +362,9 @@ ni_keep() {
   tr -d '\r' <"$LOGS/uninstall-keep.log" | grep -iE 'Done|kept|removed|keeps' | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | head -8 | sed 's/^/uninstall says: /'
   res "uninstall keep rc=$rc: $DIR $([ -d "$DIR" ] && echo "kept [$(ls "$DIR" | tr '\n' ' ')]" || echo gone) wg_keys=$([ -f "$WGD/awgw0.conf" ] && echo kept || echo gone)"
   if [ "$MODE" = own ] && [ "${VAR:-}" = bare ]; then rm -rf "${DIR:?}/data"; res "the panel's settings (data/) removed by hand; the server's folder kept"; fi
-  if [ "$MODE" = own ] && [ -n "${CUT:-}" ]; then docker rm -f amnezia-awg2 >/dev/null 2>&1; res "the AmneziaWG container removed by hand; its folder kept (Н35's path)"; fi
   t=$(wait_s2 60) && res "after the uninstall: the AmneziaWG client reaches S2 (${t}s)" || res "after the uninstall: FAIL the AmneziaWG client does NOT reach S2"
   sleep 5; win "after the uninstall (S1 allowed: no panel)"; base; wgbase
+  if [ "$MODE" = own ] && [ -n "${CUT:-}" ]; then docker rm -f amnezia-awg2 >/dev/null 2>&1; res "the AmneziaWG container removed by hand; its folder kept (Н35's path)"; fi
   note "a new install over the kept server"
   if [ -n "${CUT:-}" ]; then
     ni_cut "$CUT" kill
