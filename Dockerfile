@@ -2,16 +2,16 @@
 # Собирает amneziawg-go и awg (AWG 3.1) из исходников Amnezia, hev-socks5-tunnel (выходы SOCKS5);
 # lego берётся из официального образа.
 #
-# Один образ на всё (1.27.0, этап 2.5): из него же — свой контейнер AmneziaWG, вход WireGuard, маршрутизатор и вход SOCKS5.
+# Один образ на всё (1.27.0, этап 2.5): из него же — свой контейнер AmneziaWG, вход WireGuard, маршрутизатор и вход SOCKS5;
+# отдельного образа сервера (awg-server/Dockerfile) больше нет — из awg-server/ в образ идут только start.sh и router.sh.
 # Своей точки входа у образа нет (CMD — панель): каждое тело создания называет свою (routernet.router_body, wginput,
-# socksbox), иначе контейнер сервера запустил бы панель вместо сервера. Проверки здоровья и тома у образа тоже нет — Docker
-# наследует их в каждый контейнер, который их не отключил: проверка здоровья панели — в docker-compose.yml, её папка
-# /data — том Compose (ProjectRulesTest, test_v127_oneimage.py).
+# socksbox; свой контейнер установщика — docker create --entrypoint в install.sh), иначе контейнер сервера запустил бы
+# панель вместо сервера. Проверки здоровья и тома у образа тоже нет — Docker наследует их в каждый контейнер, который их не
+# отключил: проверка здоровья панели — в docker-compose.yml, её папка /data — том Compose (test_v127_oneimage.py).
 #
 # Чужой код — только по отпечатку (с 1.22.0): исходники — по хешу коммита (название версии на чужой странице
 # можно незаметно переставить на другой код), образы — по sha256. Не совпало — сборка останавливается.
-# Обновляя программу, меняйте и название версии (*_REF, для людей), и отпечаток (*_SHA); версии AmneziaWG — те
-# же, что в awg-server/Dockerfile (это проверяет ProjectRulesTest).
+# Обновляя программу, меняйте и название версии (*_REF, для людей), и отпечаток (*_SHA) (это проверяет ProjectRulesTest).
 
 ARG AWG_GO_REF=v3.1.20261116
 ARG AWG_GO_SHA=08fe3d33bbb116be09a6183d02609311b8b0c9e8
@@ -52,7 +52,7 @@ RUN git init -q . && git remote add origin https://github.com/amnezia-vpn/amnezi
 # wireguard-tools (GPL-2.0, авторы WireGuard): wg и wg-quick — сервер обычного WireGuard на WireGuard ядра Linux (1.27.0,
 # вход WireGuard; С4, С5). Где ядро без WireGuard (OpenVZ, LXC), вход поднимается через awg-quick на amneziawg-go без
 # маскировки — он совместим с WireGuard. Статическая сборка: этот же wg копируется на хост в режиме «на хосте»
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS wg-tools
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS wg-tools
 ARG WG_TOOLS_SHA
 RUN apk add --no-cache git build-base linux-headers
 WORKDIR /src

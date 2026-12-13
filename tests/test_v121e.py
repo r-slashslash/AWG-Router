@@ -870,7 +870,8 @@ class HoldRulesTest(unittest.TestCase):
         with open(os.path.join(d, "start.sh"), encoding="utf-8") as f:
             sh = f.read()
         self.assertLess(sh.index("awgr-hold-awg0.nft"), sh.index('awg-quick up "$CONF"'))
-        with open(os.path.join(d, "Dockerfile"), encoding="utf-8") as f:
+        # один образ на всё (этап 2.5): nft для start.sh — в образе панели
+        with open(os.path.join(d, "..", "Dockerfile"), encoding="utf-8") as f:
             self.assertIn("nftables", f.read())
 
     def _eng(self, kind="host", start_sh=""):

@@ -101,11 +101,10 @@ class ImageTest(unittest.TestCase):
             self.assertIn(f"/usr/bin/{b}", " ".join(x for x in self.stage if x.startswith("COPY --from=")), b)
 
     def test_everything_the_server_image_had(self):
-        # пока образ сервера есть (до части 3 этапа 2.5 его ещё собирает установщик): всё его — и в образе панели
-        p = os.path.join(ROOT, "awg-server", "Dockerfile")
-        if not os.path.exists(p):
-            self.skipTest("образа сервера больше нет")
-        self.assertLessEqual(apk_packages(final_stage(read("awg-server", "Dockerfile"))), apk_packages(self.stage))
+        # пакеты образа сервера до этапа 2.5 (awg-server/Dockerfile убран частью 3: образ один) — все в образе панели
+        had = {"bash", "dumb-init", "iproute2", "iptables", "nftables", "kmod", "iputils-arping"}
+        self.assertLessEqual(had, apk_packages(self.stage))
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "awg-server", "Dockerfile")))
 
     def test_start_scripts_in_place(self):
         copies = [x for x in self.stage if x.startswith("COPY ") and "--from=" not in x]
@@ -126,7 +125,12 @@ class ImageTest(unittest.TestCase):
         pats = [x.strip() for x in read(".dockerignore").splitlines() if x.strip() and not x.startswith("#")]
         for src in ("awg-server/start.sh", "awg-server/router.sh"):
             self.assertFalse(ignored(src, pats), src)
-        self.assertTrue(ignored("awg-server/Dockerfile", pats))                # остальное от сервера образу не нужно
+        # остальное в awg-server/ — папки серверов на сервере людей (ключи, клиенты, пароли SOCKS5): сборка на месте идёт
+        # из папки установки, и ничто оттуда не должно попасть в образ; так же папка data/ панели и .env
+        for secret in ("awg-server/data/awg0.conf", "awg-server/data/wireguard_server_private_key.key",
+                       "awg-server/wg/awgw0.conf", "awg-server/socks/socks.conf", "awg-server/data.old-20261213-101010/x",
+                       "data/state.json", ".env", ".env.bak", "data/panel_password.json"):
+            self.assertTrue(ignored(secret, pats), secret)
 
     def test_socks_module_in_the_image(self):
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "app", "socksstart.py")))

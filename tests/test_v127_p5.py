@@ -505,7 +505,7 @@ class MoveAppTest(_MoveBase):
 
     def test_runs_after_the_image_and_before_the_router(self):
         i = SH.index('move_app "$AMN" || true')
-        self.assertLess(SH.index("server_image_step; fi"), i)
+        self.assertLess(SH.index("server_image; fi"), i)
         self.assertLess(i, SH.index('_in=(--input "$AMN")'))
         self.assertIn("own_session docker compose run", sh_fn("move_app"))
         for x in re.findall(r"^.*docker compose run.*$", sh_fn("move_app"), re.M):
