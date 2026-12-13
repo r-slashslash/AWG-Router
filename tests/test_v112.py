@@ -661,7 +661,7 @@ class BotMenuTest(unittest.TestCase):
         self.assertLess(m.index("sendDocument"), len(m) - 1 - m[::-1].index("sendMessage"))  # карточка — после файла
         self.assertNotEqual(self.menu_id(), old)
         self.assertIn(old, [p["message_id"] for x, p in self.tg.calls if x == "deleteMessage"])
-        self.assertIn("QR", self.tg.last("sendMessage")["text"])
+        self.assertIn("Config sent", self.tg.last("sendMessage")["text"])
 
     def test_add_question_removed(self):
         from tests.test_v19 import msg

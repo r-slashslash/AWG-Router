@@ -53,17 +53,17 @@ COMMANDS = ("status", "clients", "add", "exits", "route", "backup", "panel", "he
 
 TEXTS = {
     "ru": {
-        "help": "🤖 <b>Пульт AWG Router</b>\n"
-                "/status — сервер, клиенты и выходы\n"
-                "/clients — клиенты: включить, выключить, QR, продлить, удалить\n"
+        "help": "🤖 <b>AWG Router</b>\n"
+                "/status — состояние\n"
+                "/clients — клиенты\n"
                 "/add — новый клиент\n"
-                "/exits — выходы: проверить, сменить основной\n"
-                "/route — куда пойдёт трафик до адреса или домена\n"
-                "/backup — резервная копия сейчас\n"
+                "/exits — выходы\n"
+                "/route — маршрут до адреса или домена\n"
+                "/backup — резервная копия\n"
                 "/panel — ссылка на панель",
-        "cmd_status": "Сервер, клиенты и выходы", "cmd_clients": "Клиенты", "cmd_add": "Новый клиент",
-        "cmd_exits": "Выходы", "cmd_route": "Куда пойдёт трафик до адреса",
-        "cmd_backup": "Резервная копия сейчас", "cmd_help": "Что умеет бот",
+        "cmd_status": "Состояние", "cmd_clients": "Клиенты", "cmd_add": "Новый клиент",
+        "cmd_exits": "Выходы", "cmd_route": "Маршрут до адреса или домена",
+        "cmd_backup": "Резервная копия", "cmd_help": "Команды",
         "b_status": "📊 Состояние", "b_clients": "👥 Клиенты", "b_exits": "🌐 Выходы",
         "b_route": "🧭 Маршрут", "kbd_menu": "☰ Меню",
         "kbd_off": "Управление из Telegram выключено в панели.",
@@ -79,10 +79,8 @@ TEXTS = {
         "ex_title": "<b>🌐 Выходы</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — выключен",
         "ex_down": "🔴 {name} — не работает, его трафик: {to}",
         "ex_quota": "📦 {name} — лимит исчерпан, его трафик: {to}",
-        "ex_none": "Выходов пока нет: весь трафик идёт напрямую. Выходы добавляются в панели.",
         "o_direct": "напрямую", "o_block": "блокируется", "o_exit": "«{name}»", "o_direct_at": "напрямую — {addr}",
-        "cl_title": "<b>👥 Клиенты</b> · {n}", "cl_empty": "Клиентов пока нет.",
-        "cl_legend": "🟢 в сети · ⚪ не в сети · ⏸ выключен",
+        "cl_title": "<b>👥 Клиенты</b> · {n}", "cl_empty": "Клиентов нет.",
         "cd_online": "🟢 В сети", "cd_seen": "⚪ Был в сети {ago} назад", "cd_never": "⚪ Ещё не подключался",
         "cd_off": "⏸ Выключен", "cd_off_exp": "⏸ Выключен: истёк срок",
         "cd_off_quota": "⏸ Выключен: исчерпан лимит трафика",
@@ -94,13 +92,12 @@ TEXTS = {
         "u_mb": "МБ", "u_gb": "ГБ", "u_tb": "ТБ",
         "ok_on": "▶️ «{name}» включён", "ok_off": "⏸ «{name}» выключен",
         "ok_days": "✅ «{name}» действует до {date}", "ok_gb": "✅ «{name}»: лимит {gb} ГБ",
-        "cfg_link": "Ключ для приложения AmneziaVPN (вставьте его при добавлении сервера):",
-        "cfg_qr_big": "Конфиг слишком длинный для QR-кода — используйте файл.",
-        "share": "🔗 Личная ссылка <b>{name}</b>:\n{url}\n\nПо ней можно скачать конфиг, отсканировать QR и "
-                 "посмотреть свой трафик без входа в панель.",
-        "add_ask": "Как назвать нового клиента? Ответьте на это сообщение именем.",
+        "cfg_link": "Ключ для приложения AmneziaVPN:",
+        "cfg_qr_big": "Конфиг не помещается в QR-код.",
+        "share": "🔗 Личная ссылка <b>{name}</b>:\n{url}",
+        "add_ask": "Имя нового клиента:",
         "add_ok": "✅ Клиент <b>{name}</b> создан.",
-        "rt_ask": "Какой IP-адрес или домен проверить? Ответьте на это сообщение.",
+        "rt_ask": "IP-адрес или домен:",
         "rt_res": "🧭 {target} ({ip}) → {out}", "rt_res_ip": "🧭 {ip} → {out}",
         "rt_rule": "Правило: список {list} ({net})", "rt_default": "Ни одно правило не подошло: основной выход",
         "rt_now": "Сейчас: {out} (выход не работает)", "rt_local": "Локальный адрес: через выходы не идёт.",
@@ -109,15 +106,14 @@ TEXTS = {
         "pr_fail": "🔍 «{name}» не отвечает: {error}",
         "df_ok": "⭐ Основной выход: {out}",
         "bk_wait": "Готовлю копию…", "bk_fail": "⚠️ Копия не отправлена: {error}",
-        "up_ask": "Обновить панель до {version}? Она перезапустится, это займёт несколько минут. "
-                  "Когда панель вернётся, бот напишет.",
+        "up_ask": "Обновить панель до {version}? Она перезапустится на несколько минут.",
         "up_started": "⬆️ Обновляю до {version}…", "up_none": "Новой версии нет: {version} — последняя.",
         "up_done": "✅ Панель обновлена до {version}.",
-        "up_failed": "⚠️ Обновление не удалось, работает версия {version}. Подробности — в панели, «Система».",
-        "deny": "⛔ Нет доступа: бот выполняет команды только из чата, указанного в его панели.\nChat ID этого чата: <code>{chat}</code>. Если бот ваш, впишите этот номер в панели: «Система» → «Уведомления в Telegram» → Chat ID.", "deny_toast": "⛔ Нет доступа",
+        "up_failed": "⚠️ Обновление не удалось, работает версия {version}.",
+        "deny": "⛔ Команды — только из чата, указанного в панели.\nChat ID этого чата: <code>{chat}</code>", "deny_toast": "⛔ Нет доступа",
         "gone": "Такого клиента больше нет.", "gone_exit": "Такого выхода больше нет.",
         "fail": "⚠️ Не получилось: {error}",
-        "unknown": "Не знаю такой команды. /help — что я умею.",
+        "unknown": "Нет такой команды. /help",
         "start": "🌍 VPN-сервер: <code>{host}</code>\n🌐 Выходы онлайн: {exits}\n🏷 Версия панели: {version}\n👥 Клиенты: {clients}\n🟢 Клиенты онлайн: {online}\n📶 Общий трафик: {traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN-сервер", "pc_exits": "Выходы онлайн", "pc_version": "Версия панели",
@@ -126,19 +122,18 @@ TEXTS = {
         "ps_kernel": "модуль ядра {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "определяется…",
         "ps_v4_fail": "не определён", "ps_v6_none": "на сервере нет", "ps_dns": "DNS на сервере",
         "ps_dns_off": "выключен", "ps_dns_err": "не работает",
-        "ps_dns_err_sub": "подробности в панели, вкладка «Сервер»", "ps_dns_upfail": "серверы DNS не отвечают",
+        "ps_dns_upfail": "серверы DNS не отвечают",
         "ps_uptime": "Время работы сервера", "ps_ram": "RAM", "ps_cores": "Ядра CPU",
         "ps_load": "Нагрузка CPU (1, 5, 15 мин)", "ps_online": "Клиентов онлайн",
         "ps_month": "Трафик за месяц", "ps_ok": "Работает", "ps_bad": "Сервер AmneziaWG недоступен",
         "ps_upd": "доступна {version}",
-        "b_menu": "‹ Меню", "bk_done": "💾 Копия отправлена (файл выше).", "cfg_done": "📱 Конфиг отправлен (QR и файл выше).",
+        "b_menu": "‹ Меню", "bk_done": "💾 Копия отправлена.", "cfg_done": "📱 Конфиг отправлен.",
         "cmd_panel": "Ссылка на панель", "b_panel": "🖥 Панель", "b_open": "🖥 Открыть панель",
         "pn_text": "🖥 <b>Панель AWG Router</b>\n{url}",
         "pn_ssh": "🖥 Панель открывается только через SSH-туннель. Запустите на своём компьютере\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nи откройте {url}",
         "b_delete": "🗑 Удалить", "b_delete_go": "🗑 Да, удалить",
-        "del_ask": "Удалить клиента <b>{name}</b>?\nЕго конфиг перестанет работать, срок, лимиты и личная "
-                   "ссылка будут удалены. Отменить это нельзя.",
+        "del_ask": "Удалить клиента <b>{name}</b> навсегда? Его конфиг и личная ссылка перестанут работать.",
         "ok_deleted": "🗑 «{name}» удалён",
         "b_server": "🗄 Сервер", "b_back_server": "‹ Сервер",
         "b_back_exits": "‹ Выходы", "sv_title": "🗄 <b>Сервер</b>",
@@ -147,50 +142,48 @@ TEXTS = {
         "st_awg": "🛡 Версия AWG: {version}", "st_engine_kernel": "⚙️ Движок: модуль ядра {version}", "st_engine_go": "⚙️ Движок: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
         "st_v6": "🌐 IPv6: <code>{ip}</code>", "st_uptime": "⏱ Время работы сервера: {time}",
         "st_v4_wait": "🌐 IPv4: определяется…",
-        "st_v4_fail": "🌐 IPv4: не определён — проверка «напрямую» не прошла, панель пробует снова раз в 10 минут",
+        "st_v4_fail": "🌐 IPv4: не определён",
         "st_v6_none": "🌐 IPv6: на сервере нет",
         "st_dns_off": "🧭 DNS на сервере: выключен",
         "st_dns_on": "🧭 DNS на сервере: работает на <code>{addr}</code>, {mode}",
         "st_dns_stats": "   запросов {q}, из кэша {c}",
         "st_dns_plain": "без шифрования",
         "st_dns_upfail": "   ⚠️ серверы DNS не отвечают",
-        "st_dns_err": "⚠️ DNS на сервере: не работает — подробности в панели, вкладка «Сервер»",
+        "st_dns_err": "⚠️ DNS на сервере: не работает",
         "st_ram": "🧠 RAM: {used} из {total}", "st_cores": "🖥️ Ядер CPU: {n}",
         "st_load": "📈 Нагрузка CPU (1, 5, 15 мин): {load}", "st_online": "🟢 Клиентов онлайн: {online} из {total}",
         "st_traffic": "📶 Трафик за месяц: {size}", "st_ok": "✅ Статус: работает",
         "st_bad": "⚠️ Статус: сервер AmneziaWG недоступен", "up_dh": "{d} дн. {h} ч",
-        "up_hm": "{h} ч {m} мин", "ex_pick": "Нажмите на выход, чтобы проверить его или сделать основным.",
-        "ex_direct": "Напрямую", "eo_default": "⭐ Основной выход",
+        "up_hm": "{h} ч {m} мин", "ex_direct": "Напрямую", "eo_default": "⭐ Основной выход",
         "px_up": "работает", "px_wait": "подключается", "px_quota": "лимит исчерпан", "px_down": "не отвечает",
         "px_off": "выключен", "px_balance": "Балансировка",
         "eo_month": "📶 Трафик за месяц: {size}", "eo_direct": "🏠 Через IP этого сервера",
         "b_probe_one": "🔍 Проверить выход", "b_make_default": "⭐ Сделать основным",
-        "me_need_link": "🤖 Это бот VPN-сервера. Чтобы смотреть здесь свой доступ (состояние, трафик, срок и конфиг), откройте приглашение, которое вам прислали.\n\nНомер этого чата: <code>{chat}</code> — он нужен только владельцу сервера.",
-        "me_bad_link": "Приглашение не подошло: оно устарело или скопировано не целиком. Попросите новое у того, кто выдал вам доступ.",
-        "me_gone": "🚫 Это приглашение больше не действует: доступ удалили или выдали новое приглашение. Попросите новое у того, кто выдал вам доступ.",
+        "me_need_link": "🤖 Откройте приглашение, которое вам прислали.\n\nНомер этого чата: <code>{chat}</code>",
+        "me_bad_link": "Приглашение устарело или скопировано не целиком — попросите новое.",
+        "me_gone": "🚫 Приглашение больше не действует — попросите новое.",
         "cd_title": "🔐 <b>Ваш доступ</b>", "cfg_caption_me": "📲 Отсканируйте QR в AmneziaWG или AmneziaVPN или импортируйте файл.", "cfg_file_me": "📄 Файл конфига для приложения",
-        "me_hint": "🔄 «Обновить» — свежие данные\n📱 «QR и файл» — конфиг для приложения",
         "me_cfg_wait": "Конфиг только что отправлен — подождите полминуты",
-        "share_bot": "🤖 Приглашение в бота (там клиент сам смотрит свой доступ):\n{url}",
-        "rm_expiring": "⏳ Ваш доступ закончится {date} — через {days} дн. Чтобы продлить, напишите тому, кто выдал вам доступ.",
+        "share_bot": "🤖 Приглашение в бота:\n{url}",
+        "rm_expiring": "⏳ Ваш доступ закончится {date} — через {days} дн.",
         "rm_quota_warn": "⚠️ Израсходовано 90% лимита трафика: {used} из {quota}.",
-        "rm_expired": "⏰ Ваш доступ выключен: закончился срок. Чтобы продлить, напишите тому, кто выдал вам доступ.",
-        "rm_quota_month": "📦 Ваш доступ выключен: израсходован лимит трафика {quota} за месяц. Он снова включится в начале следующего месяца.",
-        "rm_quota_total": "📦 Ваш доступ выключен: израсходован лимит трафика {quota}. Чтобы продолжить, напишите тому, кто выдал вам доступ.",
+        "rm_expired": "⏰ Ваш доступ выключен: закончился срок.",
+        "rm_quota_month": "📦 Ваш доступ выключен до начала следующего месяца: израсходован лимит {quota} за месяц.",
+        "rm_quota_total": "📦 Ваш доступ выключен: израсходован лимит трафика {quota}.",
         "rm_quota_reset": "✅ Ваш доступ снова включён: начался новый месяц.",
     },
     "en": {
-        "help": "🤖 <b>AWG Router remote</b>\n"
-                "/status — server, clients and exits\n"
-                "/clients — clients: turn on or off, QR, extend, delete\n"
+        "help": "🤖 <b>AWG Router</b>\n"
+                "/status — status\n"
+                "/clients — clients\n"
                 "/add — new client\n"
-                "/exits — exits: check, change the default\n"
-                "/route — where traffic to an address or domain goes\n"
-                "/backup — backup now\n"
+                "/exits — exits\n"
+                "/route — route to an address or domain\n"
+                "/backup — backup\n"
                 "/panel — link to the panel",
-        "cmd_status": "Server, clients and exits", "cmd_clients": "Clients", "cmd_add": "New client",
-        "cmd_exits": "Exits", "cmd_route": "Where traffic to an address goes",
-        "cmd_backup": "Backup now", "cmd_help": "What the bot can do",
+        "cmd_status": "Status", "cmd_clients": "Clients", "cmd_add": "New client",
+        "cmd_exits": "Exits", "cmd_route": "Route to an address or domain",
+        "cmd_backup": "Backup", "cmd_help": "Commands",
         "b_status": "📊 Status", "b_clients": "👥 Clients", "b_exits": "🌐 Exits",
         "b_route": "🧭 Route", "kbd_menu": "☰ Menu",
         "kbd_off": "Control from Telegram is turned off in the panel.",
@@ -206,10 +199,8 @@ TEXTS = {
         "ex_title": "<b>🌐 Exits</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — turned off",
         "ex_down": "🔴 {name} — not working, its traffic: {to}",
         "ex_quota": "📦 {name} — limit used up, its traffic: {to}",
-        "ex_none": "No exits yet: all traffic goes direct. Exits are added in the panel.",
         "o_direct": "direct", "o_block": "blocked", "o_exit": "“{name}”", "o_direct_at": "direct — {addr}",
-        "cl_title": "<b>👥 Clients</b> · {n}", "cl_empty": "No clients yet.",
-        "cl_legend": "🟢 online · ⚪ offline · ⏸ turned off",
+        "cl_title": "<b>👥 Clients</b> · {n}", "cl_empty": "No clients.",
         "cd_online": "🟢 Online", "cd_seen": "⚪ Last seen {ago} ago", "cd_never": "⚪ Never connected",
         "cd_off": "⏸ Turned off", "cd_off_exp": "⏸ Turned off: access period ended",
         "cd_off_quota": "⏸ Turned off: traffic limit used up",
@@ -221,13 +212,12 @@ TEXTS = {
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}” is on", "ok_off": "⏸ “{name}” is off",
         "ok_days": "✅ “{name}” works until {date}", "ok_gb": "✅ “{name}”: limit {gb} GB",
-        "cfg_link": "Key for the AmneziaVPN app (paste it when adding a server):",
-        "cfg_qr_big": "The config is too long for a QR code — use the file.",
-        "share": "🔗 Personal link for <b>{name}</b>:\n{url}\n\nIt lets them download the config, scan the QR "
-                 "code and see their traffic without signing in to the panel.",
-        "add_ask": "What should the new client be called? Reply to this message with a name.",
+        "cfg_link": "Key for the AmneziaVPN app:",
+        "cfg_qr_big": "The config doesn't fit into a QR code.",
+        "share": "🔗 Personal link for <b>{name}</b>:\n{url}",
+        "add_ask": "New client's name:",
         "add_ok": "✅ Client <b>{name}</b> created.",
-        "rt_ask": "Which IP address or domain should I check? Reply to this message.",
+        "rt_ask": "IP address or domain:",
         "rt_res": "🧭 {target} ({ip}) → {out}", "rt_res_ip": "🧭 {ip} → {out}",
         "rt_rule": "Rule: list {list} ({net})", "rt_default": "No rule matched: the default exit",
         "rt_now": "Right now: {out} (the exit isn't working)", "rt_local": "A local address: it doesn't go through exits.",
@@ -236,15 +226,14 @@ TEXTS = {
         "pr_fail": "🔍 “{name}” doesn't answer: {error}",
         "df_ok": "⭐ Default exit: {out}",
         "bk_wait": "Preparing a backup…", "bk_fail": "⚠️ The backup wasn't sent: {error}",
-        "up_ask": "Update the panel to {version}? It will restart, which takes a few minutes. "
-                  "The bot will write when the panel is back.",
+        "up_ask": "Update the panel to {version}? It restarts for a few minutes.",
         "up_started": "⬆️ Updating to {version}…", "up_none": "No new version: {version} is the latest.",
         "up_done": "✅ The panel is updated to {version}.",
-        "up_failed": "⚠️ The update failed; version {version} keeps running. Details are in the panel, System.",
-        "deny": "⛔ No access: the bot runs commands only from the chat set in its panel.\nThis chat's Chat ID: <code>{chat}</code>. If the bot is yours, put this number in the panel: System → Telegram notifications → Chat ID.", "deny_toast": "⛔ No access",
+        "up_failed": "⚠️ The update failed; version {version} keeps running.",
+        "deny": "⛔ Commands only from the chat set in the panel.\nThis chat's Chat ID: <code>{chat}</code>", "deny_toast": "⛔ No access",
         "gone": "This client no longer exists.", "gone_exit": "This exit no longer exists.",
         "fail": "⚠️ That didn't work: {error}",
-        "unknown": "I don't know this command. /help — what I can do.",
+        "unknown": "No such command. /help",
         "start": "🌍 VPN server: <code>{host}</code>\n🌐 Exits online: {exits}\n🏷 Panel version: {version}\n👥 Clients: {clients}\n🟢 Clients online: {online}\n📶 Total traffic: {traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN server", "pc_exits": "Exits online", "pc_version": "Panel version",
@@ -252,19 +241,17 @@ TEXTS = {
         "pc_of": "{n} of {total}", "pc_none": "none", "ps_awg": "AWG version", "ps_engine": "Engine",
         "ps_kernel": "kernel module {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "detecting…",
         "ps_v4_fail": "not detected", "ps_v6_none": "none on the server", "ps_dns": "DNS on the server",
-        "ps_dns_off": "off", "ps_dns_err": "not working", "ps_dns_err_sub": "details in the panel, Server tab",
-        "ps_dns_upfail": "DNS servers don't answer", "ps_uptime": "Server uptime", "ps_ram": "RAM",
+        "ps_dns_off": "off", "ps_dns_err": "not working", "ps_dns_upfail": "DNS servers don't answer", "ps_uptime": "Server uptime", "ps_ram": "RAM",
         "ps_cores": "CPU cores", "ps_load": "CPU load (1, 5, 15 min)",
         "ps_online": "Clients online", "ps_month": "Traffic this month", "ps_ok": "Running",
         "ps_bad": "AmneziaWG server unavailable", "ps_upd": "{version} available",
-        "b_menu": "‹ Menu", "bk_done": "💾 Backup sent (the file is above).", "cfg_done": "📱 Config sent (QR and file above).",
+        "b_menu": "‹ Menu", "bk_done": "💾 Backup sent.", "cfg_done": "📱 Config sent.",
         "cmd_panel": "Link to the panel", "b_panel": "🖥 Panel", "b_open": "🖥 Open the panel",
         "pn_text": "🖥 <b>AWG Router panel</b>\n{url}",
         "pn_ssh": "🖥 The panel opens only through an SSH tunnel. Run on your computer\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nand open {url}",
         "b_delete": "🗑 Delete", "b_delete_go": "🗑 Yes, delete",
-        "del_ask": "Delete client <b>{name}</b>?\nIts config stops working; its end date, limits and personal "
-                   "link are removed. This cannot be undone.",
+        "del_ask": "Delete client <b>{name}</b> for good? Its config and personal link stop working.",
         "ok_deleted": "🗑 “{name}” deleted",
         "b_server": "🗄 Server", "b_back_server": "‹ Server",
         "b_back_exits": "‹ Exits", "sv_title": "🗄 <b>Server</b>",
@@ -273,50 +260,48 @@ TEXTS = {
         "st_awg": "🛡 AWG version: {version}", "st_engine_kernel": "⚙️ Engine: kernel module {version}", "st_engine_go": "⚙️ Engine: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
         "st_v6": "🌐 IPv6: <code>{ip}</code>", "st_uptime": "⏱ Server uptime: {time}",
         "st_v4_wait": "🌐 IPv4: detecting…",
-        "st_v4_fail": "🌐 IPv4: unknown — the “direct” check failed, the panel retries every 10 minutes",
+        "st_v4_fail": "🌐 IPv4: not detected",
         "st_v6_none": "🌐 IPv6: none on the server",
         "st_dns_off": "🧭 DNS on the server: off",
         "st_dns_on": "🧭 DNS on the server: running on <code>{addr}</code>, {mode}",
         "st_dns_stats": "   {q} queries, {c} from cache",
         "st_dns_plain": "no encryption",
         "st_dns_upfail": "   ⚠️ DNS servers don't answer",
-        "st_dns_err": "⚠️ DNS on the server: not working — details in the panel, Server tab",
+        "st_dns_err": "⚠️ DNS on the server: not working",
         "st_ram": "🧠 RAM: {used} of {total}", "st_cores": "🖥️ CPU cores: {n}",
         "st_load": "📈 CPU load (1, 5, 15 min): {load}", "st_online": "🟢 Clients online: {online} of {total}",
         "st_traffic": "📶 Traffic this month: {size}", "st_ok": "✅ Status: running",
         "st_bad": "⚠️ Status: AmneziaWG server unavailable", "up_dh": "{d} d {h} h",
-        "up_hm": "{h} h {m} min", "ex_pick": "Tap an exit to check it or make it the default.",
-        "ex_direct": "Direct", "eo_default": "⭐ Default exit",
+        "up_hm": "{h} h {m} min", "ex_direct": "Direct", "eo_default": "⭐ Default exit",
         "px_up": "working", "px_wait": "connecting", "px_quota": "limit used up", "px_down": "not responding",
         "px_off": "turned off", "px_balance": "Load balancing",
         "eo_month": "📶 Traffic this month: {size}", "eo_direct": "🏠 Through this server's IP",
         "b_probe_one": "🔍 Check exit", "b_make_default": "⭐ Make default",
-        "me_need_link": "🤖 This is a VPN server's bot. To see your access here (status, traffic, expiry and config), open the invitation you were sent.\n\nThis chat's number: <code>{chat}</code> — only the server's owner needs it.",
-        "me_bad_link": "This invitation didn't work: it is outdated or wasn't copied whole. Ask the person who gave you access for a new one.",
-        "me_gone": "🚫 This invitation no longer works: the access was removed or a new invitation was issued. Ask the person who gave you access for a new one.",
+        "me_need_link": "🤖 Open the invitation you were sent.\n\nThis chat's number: <code>{chat}</code>",
+        "me_bad_link": "The invitation is outdated or wasn't copied whole — ask for a new one.",
+        "me_gone": "🚫 The invitation no longer works — ask for a new one.",
         "cd_title": "🔐 <b>Your access</b>", "cfg_caption_me": "📲 Scan the QR code in AmneziaWG or AmneziaVPN, or import the file.", "cfg_file_me": "📄 Config file for the app",
-        "me_hint": "🔄 “Refresh” — fresh data\n📱 “QR and file” — the config for the app",
         "me_cfg_wait": "The config was just sent — wait half a minute",
-        "share_bot": "🤖 Invitation to the bot (the client checks their own access there):\n{url}",
-        "rm_expiring": "⏳ Your access ends on {date} — in {days} d. To extend it, message the person who gave you access.",
+        "share_bot": "🤖 Invitation to the bot:\n{url}",
+        "rm_expiring": "⏳ Your access ends on {date} — in {days} d.",
         "rm_quota_warn": "⚠️ 90% of the traffic limit is used: {used} of {quota}.",
-        "rm_expired": "⏰ Your access is turned off: its period ended. To extend it, message the person who gave you access.",
-        "rm_quota_month": "📦 Your access is turned off: the monthly traffic limit of {quota} is used up. It turns on again at the start of next month.",
-        "rm_quota_total": "📦 Your access is turned off: the traffic limit of {quota} is used up. To go on, message the person who gave you access.",
+        "rm_expired": "⏰ Your access is turned off: its period ended.",
+        "rm_quota_month": "📦 Your access is off until the start of next month: the monthly limit of {quota} is used up.",
+        "rm_quota_total": "📦 Your access is turned off: the traffic limit of {quota} is used up.",
         "rm_quota_reset": "✅ Your access is on again: a new month has started.",
     },
     "zh": {
-        "help": "🤖 <b>AWG Router 遥控</b>\n"
-                "/status — 服务器、客户端和出口\n"
-                "/clients — 客户端：启用、停用、二维码、延期、删除\n"
+        "help": "🤖 <b>AWG Router</b>\n"
+                "/status — 状态\n"
+                "/clients — 客户端\n"
                 "/add — 新建客户端\n"
-                "/exits — 出口：检查、更换默认出口\n"
-                "/route — 访问某地址或域名的流量走哪里\n"
-                "/backup — 立即备份\n"
+                "/exits — 出口\n"
+                "/route — 到某地址或域名的路由\n"
+                "/backup — 备份\n"
                 "/panel — 面板链接",
-        "cmd_status": "服务器、客户端和出口", "cmd_clients": "客户端", "cmd_add": "新建客户端",
-        "cmd_exits": "出口", "cmd_route": "访问某地址的流量走哪里",
-        "cmd_backup": "立即备份", "cmd_help": "机器人能做什么",
+        "cmd_status": "状态", "cmd_clients": "客户端", "cmd_add": "新建客户端",
+        "cmd_exits": "出口", "cmd_route": "到某地址或域名的路由",
+        "cmd_backup": "备份", "cmd_help": "命令",
         "b_status": "📊 状态", "b_clients": "👥 客户端", "b_exits": "🌐 出口",
         "b_route": "🧭 路由", "kbd_menu": "☰ 菜单",
         "kbd_off": "已在面板中关闭通过 Telegram 控制。",
@@ -332,10 +317,8 @@ TEXTS = {
         "ex_title": "<b>🌐 出口</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — 已停用",
         "ex_down": "🔴 {name} — 无法工作，其流量：{to}",
         "ex_quota": "📦 {name} — 限额已用完，其流量：{to}",
-        "ex_none": "还没有出口：所有流量直连。出口在面板中添加。",
         "o_direct": "直连", "o_block": "被阻止", "o_exit": "“{name}”", "o_direct_at": "直连 — {addr}",
-        "cl_title": "<b>👥 客户端</b> · {n}", "cl_empty": "还没有客户端。",
-        "cl_legend": "🟢 在线 · ⚪ 离线 · ⏸ 已停用",
+        "cl_title": "<b>👥 客户端</b> · {n}", "cl_empty": "没有客户端。",
         "cd_online": "🟢 在线", "cd_seen": "⚪ {ago}前在线", "cd_never": "⚪ 从未连接",
         "cd_off": "⏸ 已停用", "cd_off_exp": "⏸ 已停用：使用期限已到",
         "cd_off_quota": "⏸ 已停用：流量限额已用完",
@@ -347,12 +330,12 @@ TEXTS = {
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}”已启用", "ok_off": "⏸ “{name}”已停用",
         "ok_days": "✅ “{name}”有效期至 {date}", "ok_gb": "✅ “{name}”：限额 {gb} GB",
-        "cfg_link": "AmneziaVPN 应用的密钥（添加服务器时粘贴）：",
-        "cfg_qr_big": "配置太长，无法生成二维码——请使用文件。",
-        "share": "🔗 <b>{name}</b> 的个人链接：\n{url}\n\n无需登录面板，即可通过它下载配置、扫描二维码并查看自己的流量。",
-        "add_ask": "新客户端叫什么名字？请回复此消息并输入名称。",
+        "cfg_link": "AmneziaVPN 应用的密钥：",
+        "cfg_qr_big": "配置太长，无法生成二维码。",
+        "share": "🔗 <b>{name}</b> 的个人链接：\n{url}",
+        "add_ask": "新客户端的名称：",
         "add_ok": "✅ 客户端 <b>{name}</b> 已创建。",
-        "rt_ask": "要检查哪个 IP 地址或域名？请回复此消息。",
+        "rt_ask": "IP 地址或域名：",
         "rt_res": "🧭 {target}（{ip}）→ {out}", "rt_res_ip": "🧭 {ip} → {out}",
         "rt_rule": "规则：列表 {list}（{net}）", "rt_default": "没有匹配的规则：默认出口",
         "rt_now": "当前：{out}（该出口无法工作）", "rt_local": "本地地址：不经过出口。",
@@ -361,31 +344,31 @@ TEXTS = {
         "pr_fail": "🔍 “{name}”无响应：{error}",
         "df_ok": "⭐ 默认出口：{out}",
         "bk_wait": "正在准备备份…", "bk_fail": "⚠️ 备份未发送：{error}",
-        "up_ask": "将面板更新到 {version}？面板会重启，需要几分钟。面板恢复后机器人会通知你。",
+        "up_ask": "将面板更新到 {version}？面板会重启几分钟。",
         "up_started": "⬆️ 正在更新到 {version}…", "up_none": "没有新版本：{version} 已是最新。",
         "up_done": "✅ 面板已更新到 {version}。",
-        "up_failed": "⚠️ 更新失败，仍在运行 {version} 版本。详情见面板的“系统”。",
-        "deny": "⛔ 无权访问：机器人只执行其面板中所设置聊天的命令。\n此聊天的 Chat ID：<code>{chat}</code>。如果这是你的机器人，请在面板中填写该号码：系统 → Telegram 通知 → Chat ID。", "deny_toast": "⛔ 无权访问",
+        "up_failed": "⚠️ 更新失败，仍在运行 {version} 版本。",
+        "deny": "⛔ 只接受面板中所设置聊天的命令。\n此聊天的 Chat ID：<code>{chat}</code>", "deny_toast": "⛔ 无权访问",
         "gone": "该客户端已不存在。", "gone_exit": "该出口已不存在。",
         "fail": "⚠️ 操作失败：{error}",
-        "unknown": "不认识这个命令。/help — 我能做什么。",
+        "unknown": "没有这个命令。/help",
         "start": "🌍 VPN 服务器：<code>{host}</code>\n🌐 在线出口：{exits}\n🏷 面板版本：{version}\n👥 客户端：{clients}\n🟢 在线客户端：{online}\n📶 总流量：{traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN 服务器", "pc_exits": "在线出口", "pc_version": "面板版本", "pc_clients": "客户端", "pc_online": "在线客户端",
         "pc_traffic": "总流量", "pc_of": "{n} / {total}", "pc_none": "无", "ps_awg": "AWG 版本", "ps_engine": "引擎",
         "ps_kernel": "内核模块 {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "正在检测…", "ps_v4_fail": "未检测到",
         "ps_v6_none": "服务器上没有", "ps_dns": "服务器上的 DNS", "ps_dns_off": "已关闭", "ps_dns_err": "未运行",
-        "ps_dns_err_sub": "详情见面板的「服务器」选项卡", "ps_dns_upfail": "DNS 服务器无响应", "ps_uptime": "服务器运行时间", "ps_ram": "内存",
+        "ps_dns_upfail": "DNS 服务器无响应", "ps_uptime": "服务器运行时间", "ps_ram": "内存",
         "ps_cores": "核心数", "ps_load": "处理器负载（1、5、15 分钟）",
         "ps_online": "在线客户端", "ps_month": "本月流量", "ps_ok": "运行中", "ps_bad": "AmneziaWG 服务器不可用",
         "ps_upd": "可更新至 {version}",
-        "b_menu": "‹ 菜单", "bk_done": "💾 备份已发送（文件在上方）。", "cfg_done": "📱 配置已发送（二维码和文件在上方）。",
+        "b_menu": "‹ 菜单", "bk_done": "💾 备份已发送。", "cfg_done": "📱 配置已发送。",
         "cmd_panel": "面板链接", "b_panel": "🖥 面板", "b_open": "🖥 打开面板",
         "pn_text": "🖥 <b>AWG Router 面板</b>\n{url}",
         "pn_ssh": "🖥 面板只能通过 SSH 隧道打开。请在您的电脑上运行\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\n然后打开 {url}",
         "b_delete": "🗑 删除", "b_delete_go": "🗑 是的，删除",
-        "del_ask": "删除客户端 <b>{name}</b>？\n其配置将失效，有效期、限额和个人链接也会被删除。此操作无法撤销。",
+        "del_ask": "永久删除客户端 <b>{name}</b>？其配置和个人链接将失效。",
         "ok_deleted": "🗑 “{name}”已删除",
         "b_server": "🗄 服务器", "b_back_server": "‹ 服务器",
         "b_back_exits": "‹ 出口", "sv_title": "🗄 <b>服务器</b>",
@@ -394,50 +377,48 @@ TEXTS = {
         "st_awg": "🛡 AWG 版本：{version}", "st_engine_kernel": "⚙️ 引擎：内核模块 {version}", "st_engine_go": "⚙️ 引擎：amneziawg-go", "st_v4": "🌐 IPv4：<code>{ip}</code>",
         "st_v6": "🌐 IPv6：<code>{ip}</code>", "st_uptime": "⏱ 服务器运行时间：{time}",
         "st_v4_wait": "🌐 IPv4：正在检测…",
-        "st_v4_fail": "🌐 IPv4：未知——「直连」检测失败，面板每 10 分钟重试一次",
+        "st_v4_fail": "🌐 IPv4：未检测到",
         "st_v6_none": "🌐 IPv6：服务器上没有",
         "st_dns_off": "🧭 服务器上的 DNS：已关闭",
         "st_dns_on": "🧭 服务器上的 DNS：运行于 <code>{addr}</code>，{mode}",
         "st_dns_stats": "   查询 {q} 次，缓存命中 {c} 次",
         "st_dns_plain": "不加密",
         "st_dns_upfail": "   ⚠️ DNS 服务器无响应",
-        "st_dns_err": "⚠️ 服务器上的 DNS：未运行——详情见面板的「服务器」选项卡",
+        "st_dns_err": "⚠️ 服务器上的 DNS：未运行",
         "st_ram": "🧠 内存：{used} / {total}", "st_cores": "🖥️ 处理器核心数：{n}",
         "st_load": "📈 处理器负载（1、5、15 分钟）：{load}", "st_online": "🟢 在线客户端：{online} / {total}",
         "st_traffic": "📶 本月流量：{size}", "st_ok": "✅ 状态：运行中",
         "st_bad": "⚠️ 状态：AmneziaWG 服务器不可用", "up_dh": "{d} 天 {h} 小时",
-        "up_hm": "{h} 小时 {m} 分钟", "ex_pick": "点击出口可检查它或设为默认。",
-        "ex_direct": "直连", "eo_default": "⭐ 默认出口",
+        "up_hm": "{h} 小时 {m} 分钟", "ex_direct": "直连", "eo_default": "⭐ 默认出口",
         "px_up": "正常", "px_wait": "连接中", "px_quota": "限额已用完", "px_down": "无响应",
         "px_off": "已停用", "px_balance": "负载均衡",
         "eo_month": "📶 本月流量：{size}", "eo_direct": "🏠 通过本服务器的 IP",
         "b_probe_one": "🔍 检查出口", "b_make_default": "⭐ 设为默认",
-        "me_need_link": "🤖 这是 VPN 服务器的机器人。要在这里查看你的访问（状态、流量、到期时间和配置），请打开发给你的邀请。\n\n本聊天的编号：<code>{chat}</code> —— 只有服务器所有者需要它。",
-        "me_bad_link": "邀请无效：它已过期或没有完整复制。请向给你访问权限的人索取新的邀请。",
-        "me_gone": "🚫 此邀请已失效：访问已被删除或已发出新的邀请。请向给你访问权限的人索取新的邀请。",
+        "me_need_link": "🤖 请打开发给你的邀请。\n\n本聊天的编号：<code>{chat}</code>",
+        "me_bad_link": "邀请已过期或没有完整复制——请索取新的邀请。",
+        "me_gone": "🚫 此邀请已失效——请索取新的邀请。",
         "cd_title": "🔐 <b>你的访问</b>", "cfg_caption_me": "📲 在 AmneziaWG 或 AmneziaVPN 中扫描二维码，或导入文件。", "cfg_file_me": "📄 应用的配置文件",
-        "me_hint": "🔄「刷新」——最新数据\n📱「二维码和文件」——应用的配置",
         "me_cfg_wait": "配置刚刚发送过——请等半分钟",
-        "share_bot": "🤖 机器人邀请（客户端可在其中查看自己的访问）：\n{url}",
-        "rm_expiring": "⏳ 你的访问将于 {date} 到期（还剩 {days} 天）。如需延期，请联系给你开通访问的人。",
+        "share_bot": "🤖 机器人邀请：\n{url}",
+        "rm_expiring": "⏳ 你的访问将于 {date} 到期（还剩 {days} 天）。",
         "rm_quota_warn": "⚠️ 流量限额已用掉 90%：{used} / {quota}。",
-        "rm_expired": "⏰ 你的访问已停用：使用期限已到。如需延期，请联系给你开通访问的人。",
-        "rm_quota_month": "📦 你的访问已停用：本月 {quota} 的流量限额已用完。下个月初会自动重新启用。",
-        "rm_quota_total": "📦 你的访问已停用：{quota} 的流量限额已用完。如需继续使用，请联系给你开通访问的人。",
+        "rm_expired": "⏰ 你的访问已停用：使用期限已到。",
+        "rm_quota_month": "📦 你的访问已停用至下月初：本月 {quota} 的流量限额已用完。",
+        "rm_quota_total": "📦 你的访问已停用：{quota} 的流量限额已用完。",
         "rm_quota_reset": "✅ 你的访问已重新启用：新的一个月开始了。",
     },
     "fa": {
-        "help": "🤖 <b>کنترل از راه دور AWG Router</b>\n"
-                "/status — سرور، کلاینت‌ها و خروجی‌ها\n"
-                "/clients — کلاینت‌ها: فعال و غیرفعال کردن، QR، تمدید، حذف\n"
+        "help": "🤖 <b>AWG Router</b>\n"
+                "/status — وضعیت\n"
+                "/clients — کلاینت‌ها\n"
                 "/add — کلاینت تازه\n"
-                "/exits — خروجی‌ها: بررسی، تغییر خروجی اصلی\n"
-                "/route — ترافیک به یک نشانی یا دامنه از کجا می‌رود\n"
-                "/backup — پشتیبان‌گیری همین حالا\n"
+                "/exits — خروجی‌ها\n"
+                "/route — مسیر تا یک نشانی یا دامنه\n"
+                "/backup — پشتیبان\n"
                 "/panel — پیوند پنل",
-        "cmd_status": "سرور، کلاینت‌ها و خروجی‌ها", "cmd_clients": "کلاینت‌ها", "cmd_add": "کلاینت تازه",
-        "cmd_exits": "خروجی‌ها", "cmd_route": "ترافیک به یک نشانی از کجا می‌رود",
-        "cmd_backup": "پشتیبان‌گیری همین حالا", "cmd_help": "ربات چه کارهایی می‌کند",
+        "cmd_status": "وضعیت", "cmd_clients": "کلاینت‌ها", "cmd_add": "کلاینت تازه",
+        "cmd_exits": "خروجی‌ها", "cmd_route": "مسیر تا یک نشانی یا دامنه",
+        "cmd_backup": "پشتیبان", "cmd_help": "فرمان‌ها",
         "b_status": "📊 وضعیت", "b_clients": "👥 کلاینت‌ها", "b_exits": "🌐 خروجی‌ها",
         "b_route": "🧭 مسیر", "kbd_menu": "☰ منو",
         "kbd_off": "کنترل از تلگرام در پنل خاموش شد.",
@@ -453,10 +434,8 @@ TEXTS = {
         "ex_title": "<b>🌐 خروجی‌ها</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — خاموش",
         "ex_down": "🔴 {name} — کار نمی‌کند، ترافیک آن: {to}",
         "ex_quota": "📦 {name} — سقف تمام شده، ترافیک آن: {to}",
-        "ex_none": "هنوز خروجی‌ای نیست: همهٔ ترافیک مستقیم می‌رود. خروجی‌ها در پنل اضافه می‌شوند.",
         "o_direct": "مستقیم", "o_block": "مسدود", "o_exit": "«{name}»", "o_direct_at": "مستقیم — {addr}",
-        "cl_title": "<b>👥 کلاینت‌ها</b> · {n}", "cl_empty": "هنوز کلاینتی نیست.",
-        "cl_legend": "🟢 آنلاین · ⚪ آفلاین · ⏸ غیرفعال",
+        "cl_title": "<b>👥 کلاینت‌ها</b> · {n}", "cl_empty": "کلاینتی نیست.",
         "cd_online": "🟢 آنلاین", "cd_seen": "⚪ آخرین اتصال {ago} پیش", "cd_never": "⚪ هنوز وصل نشده",
         "cd_off": "⏸ غیرفعال", "cd_off_exp": "⏸ غیرفعال: مدت اعتبار تمام شد",
         "cd_off_quota": "⏸ غیرفعال: سقف ترافیک تمام شد",
@@ -468,13 +447,12 @@ TEXTS = {
         "u_mb": "مگابایت", "u_gb": "گیگابایت", "u_tb": "ترابایت",
         "ok_on": "▶️ «{name}» فعال شد", "ok_off": "⏸ «{name}» غیرفعال شد",
         "ok_days": "✅ «{name}» تا {date} معتبر است", "ok_gb": "✅ «{name}»: سقف {gb} گیگابایت",
-        "cfg_link": "کلید برای برنامهٔ AmneziaVPN (هنگام افزودن سرور آن را بچسبانید):",
-        "cfg_qr_big": "پیکربندی برای QR بیش از حد بلند است — از فایل استفاده کنید.",
-        "share": "🔗 پیوند شخصی <b>{name}</b>:\n{url}\n\nبا آن می‌توان بدون ورود به پنل پیکربندی را دریافت کرد، "
-                 "QR را اسکن کرد و ترافیک خود را دید.",
-        "add_ask": "نام کلاینت تازه چه باشد؟ در پاسخ به این پیام نام را بفرستید.",
+        "cfg_link": "کلید برای برنامهٔ AmneziaVPN:",
+        "cfg_qr_big": "پیکربندی در QR جا نمی‌شود.",
+        "share": "🔗 پیوند شخصی <b>{name}</b>:\n{url}",
+        "add_ask": "نام کلاینت تازه:",
         "add_ok": "✅ کلاینت <b>{name}</b> ساخته شد.",
-        "rt_ask": "کدام نشانی IP یا دامنه بررسی شود؟ در پاسخ به این پیام بفرستید.",
+        "rt_ask": "نشانی IP یا دامنه:",
         "rt_res": "🧭 {target} ({ip}) ← {out}", "rt_res_ip": "🧭 {ip} ← {out}",
         "rt_rule": "قانون: فهرست {list} ({net})", "rt_default": "هیچ قانونی جور نشد: خروجی اصلی",
         "rt_now": "اکنون: {out} (خروجی کار نمی‌کند)", "rt_local": "نشانی محلی: از خروجی‌ها نمی‌رود.",
@@ -483,15 +461,14 @@ TEXTS = {
         "pr_fail": "🔍 «{name}» پاسخ نمی‌دهد: {error}",
         "df_ok": "⭐ خروجی اصلی: {out}",
         "bk_wait": "در حال آماده کردن پشتیبان…", "bk_fail": "⚠️ پشتیبان فرستاده نشد: {error}",
-        "up_ask": "پنل به {version} به‌روزرسانی شود؟ پنل دوباره راه‌اندازی می‌شود و چند دقیقه طول می‌کشد. "
-                  "وقتی پنل برگردد، ربات خبر می‌دهد.",
+        "up_ask": "پنل به {version} به‌روزرسانی شود؟ چند دقیقه دوباره راه‌اندازی می‌شود.",
         "up_started": "⬆️ در حال به‌روزرسانی به {version}…", "up_none": "نسخهٔ تازه‌ای نیست: {version} آخرین نسخه است.",
         "up_done": "✅ پنل به {version} به‌روزرسانی شد.",
-        "up_failed": "⚠️ به‌روزرسانی انجام نشد؛ نسخهٔ {version} همچنان کار می‌کند. جزئیات در پنل، بخش سیستم.",
-        "deny": "⛔ دسترسی ندارید: ربات فقط از چتی که در پنلش تعیین شده فرمان می‌برد.\nChat ID این چت: <code>{chat}</code>. اگر ربات مال شماست، این عدد را در پنل وارد کنید: سیستم ← اعلان‌های تلگرام ← Chat ID.", "deny_toast": "⛔ دسترسی ندارید",
+        "up_failed": "⚠️ به‌روزرسانی انجام نشد؛ نسخهٔ {version} همچنان کار می‌کند.",
+        "deny": "⛔ فرمان فقط از چتی که در پنل تعیین شده.\nChat ID این چت: <code>{chat}</code>", "deny_toast": "⛔ دسترسی ندارید",
         "gone": "این کلاینت دیگر وجود ندارد.", "gone_exit": "این خروجی دیگر وجود ندارد.",
         "fail": "⚠️ انجام نشد: {error}",
-        "unknown": "این دستور را نمی‌شناسم. ‎/help — کارهایی که می‌کنم.",
+        "unknown": "چنین دستوری نیست. ‎/help",
         "start": "🌍 سرور VPN: <code>{host}</code>\n🌐 خروجی‌های آنلاین: {exits}\n🏷 نسخهٔ پنل: {version}\n👥 کلاینت‌ها: {clients}\n🟢 کلاینت‌های آنلاین: {online}\n📶 ترافیک کل: {traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "سرور VPN", "pc_exits": "خروجی‌های آنلاین", "pc_version": "نسخهٔ پنل",
@@ -499,19 +476,17 @@ TEXTS = {
         "pc_of": "{n} از {total}", "pc_none": "ندارد", "ps_awg": "نسخهٔ AWG", "ps_engine": "موتور",
         "ps_kernel": "ماژول هسته {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "در حال تشخیص…",
         "ps_v4_fail": "تشخیص داده نشد", "ps_v6_none": "روی سرور نیست", "ps_dns": "DNS روی سرور",
-        "ps_dns_off": "خاموش", "ps_dns_err": "کار نمی‌کند", "ps_dns_err_sub": "جزئیات در پنل، زبانهٔ «سرور»",
-        "ps_dns_upfail": "سرورهای DNS پاسخ نمی‌دهند", "ps_uptime": "مدت کارکرد سرور", "ps_ram": "RAM",
+        "ps_dns_off": "خاموش", "ps_dns_err": "کار نمی‌کند", "ps_dns_upfail": "سرورهای DNS پاسخ نمی‌دهند", "ps_uptime": "مدت کارکرد سرور", "ps_ram": "RAM",
         "ps_cores": "هسته‌های CPU", "ps_load": "بار پردازنده (۱، ۵، ۱۵ دقیقه)",
         "ps_online": "کلاینت‌های آنلاین", "ps_month": "ترافیک این ماه", "ps_ok": "در حال کار",
         "ps_bad": "سرور AmneziaWG در دسترس نیست", "ps_upd": "نسخهٔ {version} موجود است",
-        "b_menu": "منو ›", "bk_done": "💾 پشتیبان فرستاده شد (فایل بالاتر است).", "cfg_done": "📱 پیکربندی فرستاده شد (QR و فایل بالاتر است).",
+        "b_menu": "منو ›", "bk_done": "💾 پشتیبان فرستاده شد.", "cfg_done": "📱 پیکربندی فرستاده شد.",
         "cmd_panel": "پیوند پنل", "b_panel": "🖥 پنل", "b_open": "🖥 باز کردن پنل",
         "pn_text": "🖥 <b>پنل AWG Router</b>\n{url}",
         "pn_ssh": "🖥 پنل فقط از طریق تونل SSH باز می‌شود. روی رایانهٔ خود اجرا کنید\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nو {url} را باز کنید",
         "b_delete": "🗑 حذف", "b_delete_go": "🗑 بله، حذف کن",
-        "del_ask": "کلاینت <b>{name}</b> حذف شود؟\nکانفیگ آن دیگر کار نمی‌کند و تاریخ پایان، سقف‌ها و پیوند "
-                   "شخصی آن حذف می‌شوند. این کار برگشت‌پذیر نیست.",
+        "del_ask": "کلاینت <b>{name}</b> برای همیشه حذف شود؟ پیکربندی و پیوند شخصی آن دیگر کار نمی‌کنند.",
         "ok_deleted": "🗑 «{name}» حذف شد",
         "b_server": "🗄 سرور", "b_back_server": "سرور ›",
         "b_back_exits": "خروجی‌ها ›", "sv_title": "🗄 <b>سرور</b>",
@@ -520,36 +495,34 @@ TEXTS = {
         "st_awg": "🛡 نسخهٔ AWG: {version}", "st_engine_kernel": "⚙️ موتور: ماژول هسته {version}", "st_engine_go": "⚙️ موتور: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
         "st_v6": "🌐 IPv6: <code>{ip}</code>", "st_uptime": "⏱ مدت کارکرد سرور: {time}",
         "st_v4_wait": "🌐 IPv4: در حال تشخیص…",
-        "st_v4_fail": "🌐 IPv4: نامشخص — بررسی «مستقیم» انجام نشد، پنل هر ۱۰ دقیقه دوباره تلاش می‌کند",
+        "st_v4_fail": "🌐 IPv4: تشخیص داده نشد",
         "st_v6_none": "🌐 IPv6: روی سرور نیست",
         "st_dns_off": "🧭 DNS روی سرور: خاموش",
         "st_dns_on": "🧭 DNS روی سرور: روی <code>{addr}</code> کار می‌کند، {mode}",
         "st_dns_stats": "   {q} پرسش، {c} از حافظهٔ موقت",
         "st_dns_plain": "بدون رمزگذاری",
         "st_dns_upfail": "   ⚠️ سرورهای DNS پاسخ نمی‌دهند",
-        "st_dns_err": "⚠️ DNS روی سرور: کار نمی‌کند — جزئیات در پنل، زبانهٔ «سرور»",
+        "st_dns_err": "⚠️ DNS روی سرور: کار نمی‌کند",
         "st_ram": "🧠 RAM: {used} از {total}", "st_cores": "🖥️ هسته‌های CPU: {n}",
         "st_load": "📈 بار پردازنده (۱، ۵، ۱۵ دقیقه): {load}", "st_online": "🟢 کلاینت‌های آنلاین: {online} از {total}",
         "st_traffic": "📶 ترافیک این ماه: {size}", "st_ok": "✅ وضعیت: در حال کار",
         "st_bad": "⚠️ وضعیت: سرور AmneziaWG در دسترس نیست", "up_dh": "{d} روز {h} ساعت",
-        "up_hm": "{h} ساعت {m} دقیقه", "ex_pick": "روی یک خروجی بزنید تا آن را بررسی یا اصلی کنید.",
-        "ex_direct": "مستقیم", "eo_default": "⭐ خروجی اصلی",
+        "up_hm": "{h} ساعت {m} دقیقه", "ex_direct": "مستقیم", "eo_default": "⭐ خروجی اصلی",
         "px_up": "کار می‌کند", "px_wait": "در حال اتصال", "px_quota": "سقف تمام شده", "px_down": "پاسخ نمی‌دهد",
         "px_off": "خاموش", "px_balance": "توزیع بار",
         "eo_month": "📶 ترافیک این ماه: {size}", "eo_direct": "🏠 از طریق IP همین سرور",
         "b_probe_one": "🔍 بررسی خروجی", "b_make_default": "⭐ اصلی کردن",
-        "me_need_link": "🤖 این ربات متعلق به یک سرور VPN است. برای دیدن دسترسی خود در اینجا (وضعیت، ترافیک، مهلت و پیکربندی) دعوتی را که برایتان فرستاده‌اند باز کنید.\n\nشمارهٔ این چت: <code>{chat}</code> — فقط مالک سرور به آن نیاز دارد.",
-        "me_bad_link": "این دعوت کار نکرد: قدیمی است یا کامل کپی نشده. از کسی که به شما دسترسی داده دعوت تازه بخواهید.",
-        "me_gone": "🚫 این دعوت دیگر معتبر نیست: دسترسی حذف شده یا دعوت تازه‌ای صادر شده است. از کسی که به شما دسترسی داده دعوت تازه بخواهید.",
+        "me_need_link": "🤖 دعوتی را که برایتان فرستاده‌اند باز کنید.\n\nشمارهٔ این چت: <code>{chat}</code>",
+        "me_bad_link": "دعوت قدیمی است یا کامل کپی نشده — دعوت تازه بخواهید.",
+        "me_gone": "🚫 این دعوت دیگر معتبر نیست — دعوت تازه بخواهید.",
         "cd_title": "🔐 <b>دسترسی شما</b>", "cfg_caption_me": "📲 QR را در AmneziaWG یا AmneziaVPN اسکن کنید یا فایل را وارد کنید.", "cfg_file_me": "📄 فایل پیکربندی برای برنامه",
-        "me_hint": "🔄 «تازه‌سازی» — داده‌های تازه\n📱 «QR و فایل» — پیکربندی برای برنامه",
         "me_cfg_wait": "پیکربندی همین الان فرستاده شد — نیم دقیقه صبر کنید",
-        "share_bot": "🤖 دعوت به ربات (کلاینت دسترسی خود را آنجا می‌بیند):\n{url}",
-        "rm_expiring": "⏳ دسترسی شما {date} تمام می‌شود — {days} روز دیگر. برای تمدید به کسی که دسترسی را به شما داده پیام دهید.",
+        "share_bot": "🤖 دعوت به ربات:\n{url}",
+        "rm_expiring": "⏳ دسترسی شما {date} تمام می‌شود — {days} روز دیگر.",
         "rm_quota_warn": "⚠️ ۹۰٪ از سقف ترافیک مصرف شده است: {used} از {quota}.",
-        "rm_expired": "⏰ دسترسی شما خاموش شد: مهلت آن تمام شده است. برای تمدید به کسی که دسترسی را به شما داده پیام دهید.",
-        "rm_quota_month": "📦 دسترسی شما خاموش شد: سقف ترافیک ماهانهٔ {quota} مصرف شده است. ابتدای ماه بعد دوباره روشن می‌شود.",
-        "rm_quota_total": "📦 دسترسی شما خاموش شد: سقف ترافیک {quota} مصرف شده است. برای ادامه به کسی که دسترسی را به شما داده پیام دهید.",
+        "rm_expired": "⏰ دسترسی شما خاموش شد: مهلت آن تمام شده است.",
+        "rm_quota_month": "📦 دسترسی شما تا ابتدای ماه بعد خاموش است: سقف ماهانهٔ {quota} مصرف شده است.",
+        "rm_quota_total": "📦 دسترسی شما خاموش شد: سقف ترافیک {quota} مصرف شده است.",
         "rm_quota_reset": "✅ دسترسی شما دوباره روشن شد: ماه تازه‌ای شروع شده است.",
     },
 }
@@ -921,7 +894,6 @@ class Bot:
             lines.append(tr(L, "cd_quota_" + period, used=fmt_size(used, L), quota=fmt_size(lim["quota"], L)))
         if not d.get("has_config"):
             lines += ["", tr(L, "cd_app")]
-        lines += ["", tr(L, "me_hint")]
         row = [(tr(L, "b_refresh"), "me:r")]
         if d.get("has_config"):
             row.append((tr(L, "b_config"), "me:c"))
@@ -1164,7 +1136,10 @@ class Bot:
         if not admin_on(c):
             self._drop_commands(c)
             return
-        sig = f'v2|{c["token"][:12]}|{c["lang"]}|{c["chat_id"]}'
+        cmds = [{"command": k, "description": tr(c["lang"], "cmd_" + k, False)} for k in COMMANDS]
+        # отпечаток подписей команд: новые тексты (этап 2.5, часть 2б) доходят до меню и после обновления
+        words = hashlib.sha256(json.dumps(cmds, ensure_ascii=False).encode()).hexdigest()[:8]
+        sig = f'v2|{c["token"][:12]}|{c["lang"]}|{c["chat_id"]}|{words}'
         old = self._st.get("cmds") or ""
         if old == sig:
             return
@@ -1172,7 +1147,6 @@ class Bot:
             notify._call(c["token"], "deleteMyCommands", {}, via=c["via"])        # меню до 1.22.0 — у всех
         elif old.startswith("v2|") and old.split("|")[3] != c["chat_id"]:
             self._drop_chat_commands(c, old.split("|")[3])
-        cmds = [{"command": k, "description": tr(c["lang"], "cmd_" + k, False)} for k in COMMANDS]
         try:
             notify._call(c["token"], "setMyCommands",
                          {"commands": cmds, "scope": {"type": "chat", "chat_id": int(c["chat_id"])}}, via=c["via"])
@@ -1865,8 +1839,7 @@ class Bot:
                 nav.append(("›", f"cl:{page + 1}"))
             rows.append(nav)
         rows.append(self._back(c))
-        text = tr(L, "cl_title", n=len(clients)) + "\n" + tr(L, "cl_legend")
-        self._show(c, text, kb(*rows), msg)
+        self._show(c, tr(L, "cl_title", n=len(clients)), kb(*rows), msg)
 
     def _client(self, pk: str) -> dict:
         x = next((x for x in self.ops.clients() if x["public_key"] == pk), None)
@@ -1933,11 +1906,10 @@ class Bot:
         ups = st.get("upstreams") or []
         d = st["routing"]["default"]
         bal = bool((st["routing"].get("balance") or {}).get("on"))
-        lines = [tr(L, "ex_title"), tr(L, "st_balance") if bal else tr(L, "st_default", out=self.out_label(c, d, st)), ""]
+        lines = [tr(L, "ex_title"), tr(L, "st_balance") if bal else tr(L, "st_default", out=self.out_label(c, d, st))]
         if bal:
-            lines[-1:-1] = [tr(L, "st_balance_hint")]
+            lines.append(tr(L, "st_balance_hint"))
             d = None            # звезда «основной» не стоит ни на одном: выход выбирает балансировка
-        lines.append(tr(L, "ex_pick") if ups else tr(L, "ex_none"))
         if note:
             lines += ["", note]
         star = lambda out: " ⭐" if d == out else ""
@@ -1948,8 +1920,7 @@ class Bot:
             rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
             rows += [[(f"{i}. {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for i, u in enumerate(ups, 1)]
             rows.append([(tr(L, "b_refresh"), "ex")] + self._back_server(c))
-            cap = tr(L, "ex_pick") if ups else tr(L, "ex_none")
-            self._show_card(c, "exits", png, cap + ("\n\n" + note if note else ""), kb(*rows), msg)
+            self._show_card(c, "exits", png, note, kb(*rows), msg)     # подписи нет — только итог действия
             return
         rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
         rows += [[(f"{self._exit_icon(u)} {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for u in ups]
