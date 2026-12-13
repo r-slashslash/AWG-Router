@@ -1,0 +1,37 @@
+# ВРЕМЕННЫЙ стенд этапа 2.5, часть 5 (1.27.0): один образ на тестовом VPS в России (audit/vps25/vps.sh).
+# Фазы — словами в сообщении коммита:
+#   phase:diag — что на машине: место на диске, что держит Docker, память (сборке на месте установщик требует ~3 ГБ свободных).
+# Удалить вместе с веткой audit-tmp-25i; метки audit-25i-* в пакете ghcr.io — владелец.
+name: audit-25i
+on:
+  push:
+    branches: [audit-tmp-25i]
+permissions:
+  contents: read
+concurrency:
+  group: audit-25i
+  cancel-in-progress: false
+jobs:
+  diag:
+    if: contains(github.event.head_commit.message, 'phase:diag')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 15
+    steps:
+      - name: What is on the machine
+        run: |
+          uptime; nproc; free -m
+          echo "== disk"; df -Pm / /var/lib/docker 2>/dev/null
+          echo "== docker"; sudo docker version -f '{{.Server.Version}}'; sudo docker info -f 'driver={{.Driver}} root={{.DockerRootDir}} containerd-store={{.DriverStatus}}' 2>/dev/null | cut -c1-300
+          sudo docker system df
+          echo "== images"; sudo docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}} {{.CreatedSince}}' | head -40
+          echo "== containers"; sudo docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' | head -20
+          echo "== volumes"; sudo docker volume ls -q | wc -l; sudo docker volume ls -qf dangling=true | wc -l
+          echo "== build cache"; sudo docker builder du 2>/dev/null | tail -3
+          echo "== big dirs"; sudo du -xsm /var/lib/docker /var/lib/containerd /var/log /var/cache/apt /home /root /opt /tmp /snap 2>/dev/null | sort -rn | head -12
+          echo "== journal"; journalctl --disk-usage 2>/dev/null
+          echo "== runner work"; du -sm "$GITHUB_WORKSPACE/../.." 2>/dev/null
+          echo "== opt, var lib"; ls /opt; ls -d /var/lib/awgr* /root/awgr* 2>/dev/null; sudo ls /root 2>/dev/null
+          echo "== panel"; ls -d /opt/awg-router 2>/dev/null || echo "no /opt/awg-router"; systemctl list-unit-files 'awg*' --no-legend | head
+          echo "== module"; modinfo -F version amneziawg 2>/dev/null || echo none; ls /etc/sysctl.d | grep -i awg || true
+          echo "== ufw"; sudo ufw status | head -1; sudo ufw status | grep -cE '^[0-9]'
+          echo "== swap"; swapon --show 2>/dev/null; cat /proc/swaps
