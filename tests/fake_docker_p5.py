@@ -203,7 +203,7 @@ elif IMG is not None and cmd == "tag":
 elif IMG is not None and cmd == "pull":
     ref = args[-1]
     if ref in os.environ.get("PULL_FAILS", "").split():
-        err(f"Error response from daemon: Get \"https://ghcr.io/v2/\": net/http: TLS handshake timeout")
+        err("Error response from daemon: Get \"https://ghcr.io/v2/\": net/http: TLS handshake timeout")
     new_image([ref], "pull:" + ref)
     save()
     out(f"Status: Downloaded newer image for {ref}\n")

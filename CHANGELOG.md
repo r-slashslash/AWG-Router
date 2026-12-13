@@ -226,6 +226,12 @@ for an additional incoming address comes later. Most important first.
   containers or directly on the host — for both servers at once, and no longer asks for the AmneziaWG port: both servers
   get random free ports, and at the end the installer prints the WireGuard one (and allows it in ufw when ufw is on).
   `AWGR_AWG_PORT` still sets the AmneziaWG port.
+- **One download instead of two.** An install and an update download one image — the panel's, which now also runs the
+  panel's own AmneziaWG container, the router and the WireGuard and SOCKS5 servers — instead of the panel's and a separate
+  AmneziaWG server image: one download from GitHub that can break off instead of two (47 MB instead of 52), about 10 MB less
+  on the disk, and one build on the server when the image can't be downloaded. After `awg-router uninstall` with "Keep", the
+  AmneziaWG container keeps that image under its name `amnezia-awg2`. A rollback to an earlier release downloads its two
+  images as before.
 - **A move of the AmneziaWG server from a container to the host opens its UDP port in ufw** when ufw is on (before, the
   installer only asked to do it, and with ufw on clients couldn't connect until then).
 - **The bot's Status screen shows the server's CPU** (#72, OhSirius). **Server → Status** in Telegram has two new

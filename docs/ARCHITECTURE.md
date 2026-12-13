@@ -46,7 +46,7 @@ namespace, and enters the network of the AWG container with `nsenter`.
 
 Since 1.27.0 (work in progress, stage 2.1) the target of the engine is the *routing network*: in container mode it is
 `RouterTarget` — the panel's router container `awg-router-net` (`app/routernet.py`, started by
-`awg-server/router.sh` from the AmneziaWG server image) with the rules, exits, DNS on the server, the domain handler,
+`awg-server/router.sh` from the one image — the panel's, since stage 2.5) with the rules, exits, DNS on the server, the domain handler,
 `tc`, accounting and the outgoing address networks. The AmneziaWG container is its input (`RouterTarget.server`): the
 server, its port and a small guard (`routernet.guard_ruleset`) that lets clients' traffic only to the router. They are
 connected by the internal macvlan Docker network `awgr-link` with fixed addresses; the router takes its *ready address*
@@ -56,13 +56,16 @@ its address (`ensure_bridge`) and a veth pair from every input to it (its port `
 input with the input's fixed address), so the router keeps one link interface whatever the number of inputs; Docker
 doesn't remember it, so after a reboot clients wait for the panel. The kind and the subnet are kept in `data/link.json`. The engine's target is refreshed every pass in container mode: the input or the link may change while
 the router stays. On the host and in the demo the target is its own server (`Target.server` is the target itself). Code
-that works on the server uses `system.server_of(t)`. The installer gets the router's image (the AmneziaWG server image
-tagged `awg-router-net`), sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
+that works on the server uses `system.server_of(t)`. One image for everything (stage 2.5): the installer downloads (or
+builds) the panel image only and tags it `awg-router-net` for the router and the WireGuard input and `amnezia-awg2` for the
+panel's own AmneziaWG container; the image has no entrypoint, health check or volume of its own, and every container made
+from it names its entrypoint (`routernet.router_body`, `wginput.create_body`, `socksbox.create_body`, the installer's
+`run_server_container`). The installer sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
 or uninstalling, takes them away again with the panel stopped (`app/leave.py`, `routernet.dismantle`).
 
 The second input (1.27.0, stage 2.2, in progress) is the plain WireGuard server `awg-router-wg` (`app/wginput.py`): the
 panel itself makes and keeps it — its config and guard file in `<install folder>/awg-server/wg` first, then the
-container from the same server image (`AWGR_PROTO=wg`), joined to the link at its fixed address, then started. The pass
+container from the same image (`AWGR_PROTO=wg`), joined to the link at its fixed address, then started. The pass
 attaches it to the router target (`RouterTarget.wg`, a `system.WgTarget`) and the subnet of its clients from the config
 on disk (`RouterTarget.wg_net`); `system.input_nets(t)` gives the subnets and link addresses of all inputs to the
 router's rules, routes and the host table, and `system.server_of(t, "wg")` gives the WireGuard server. Clients are on

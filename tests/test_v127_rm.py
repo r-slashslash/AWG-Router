@@ -463,7 +463,7 @@ class SparesTest(Shell):
 
     def test_all_copies_go(self):
         self.setup_spares()
-        r, log = self.run_sh(self.fns("spares_gone") + "spares_gone\n")
+        r, log = self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
         left = sorted(os.listdir(self.p("etc", "amnezia")))
         self.assertEqual(left, ["amneziawg.removed-mine"])                         # не имя установщика — не трогаем
         self.assertEqual(sorted(os.listdir(self.p("opt", "awg-router", "awg-server"))), ["data.old-keep"])
@@ -476,17 +476,17 @@ class SparesTest(Shell):
         """Папка без файла панели — её `.old-*` не трогаем (как и папку саму)."""
         self.setup_spares()
         os.unlink(self.p("opt", "awg-router", "docker-compose.yml"))
-        self.run_sh(self.fns("spares_gone") + "spares_gone\n")
+        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
         self.assertIn("data.old-20261203-121212", os.listdir(self.p("opt", "awg-router", "awg-server")))
 
     def test_container_not_removed_keeps_image(self):
         self.S["containers"] = {"amnezia-awg2-moved-20261204-131313": {"image": "sha256:moved"}}
         self.save()
-        self.run_sh(self.fns("spares_gone") + "spares_gone\n", FAILS="docker-rm")
+        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n", FAILS="docker-rm")
         self.assertNotIn("images_gone", self.now())
 
     def test_nothing_says_nothing(self):
-        r, _ = self.run_sh(self.fns("spares_gone") + "spares_gone; echo rc=$?\n")
+        r, _ = self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone; echo rc=$?\n")
         self.assertNotIn("Removed", r.stdout)
         self.assertIn("rc=0", r.stdout)
 
