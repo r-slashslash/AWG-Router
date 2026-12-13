@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# ВРЕМЕННЫЙ стенд этапа 2.5, часть 4б (новая установка с выключенными протоколами — части 3б и 3в — на настоящем установщике):
+# цепочки ni* — audit/m6/ni.sh, взгляд niwatch.py, точки обрыва n1…n4, nh1 — cut.py. Удалить с веткой audit-tmp-25h; метки
+# audit-25h-* в ghcr.io удаляет владелец.
+# Прежний заголовок:
 # ВРЕМЕННЫЙ стенд этапа 2.5, часть 4 (один образ на всё на настоящем установщике): образ ветки один (IMAGES — одна строка
 # PANEL_IMAGE), контейнер «как у приложения» — из образа сервера 1.26.0 под именем amnezia-awg2 (так своё имя даёт образу
 # приложение), после новой установки ветки протоколы выключены — стенд включает их запросом API, как человек; после каждого
@@ -1830,6 +1834,7 @@ chain() {
     hm*) hm_chain "$c" ;;      # часть 6в — audit/m6/hm.sh
     rm*) rm_chain "$c" ;;      # этап 2.4, часть 6б2 — audit/m6/rm.sh
     oi*) oi_chain "$c" ;;      # этап 2.5, часть 4 — audit/m6/oi.sh
+    ni*) ni_chain "$c" ;;      # этап 2.5, часть 4б — audit/m6/ni.sh
     *) echo "no chain $c"; return 2 ;;
   esac
 }
@@ -1848,6 +1853,8 @@ install_from_rel() {
 . "$HERE/rm.sh"        # этап 2.4, часть 6б2: удаление «убрать всё» (Н21, копии, ufw, модуль)
 # shellcheck source=/dev/null
 . "$HERE/oi.sh"        # этап 2.5, часть 4: один образ на всё
+# shellcheck source=/dev/null
+. "$HERE/ni.sh"        # этап 2.5, часть 4б: новая установка с выключенными протоколами
 
 case "${1:-}" in
   chain) chain "$2" ;;
@@ -1867,6 +1874,7 @@ case "${1:-}" in
       echo "== socks poll pace"; grep '^#' "$LOGS/spoll.log" 2>/dev/null | awk '{print $3, $4}' | sort | uniq -c | sort -rn | head -5
       echo "== socks poll (last 40 changes)"; grep -v '^#' "$LOGS/spoll.log" 2>/dev/null | tail -n 40
     fi
+    [ -s "$LOGS/niwatch.log" ] && { echo "== niwatch (first 30 and last 20 changes)"; head -n 30 "$LOGS/niwatch.log"; echo …; tail -n 20 "$LOGS/niwatch.log"; }
     echo "== wg probe states"; awk '$2 == "P" {print $3, $4} $2 == "L" && $3 !~ /^[0-9]+$/ {print "L", $3, $4}' "$LOGS/probe-wg.log" 2>/dev/null | uniq -c | head -60 ;;
   *) echo "usage: st.sh chain <name> | state | win | logs"; exit 2 ;;
 esac

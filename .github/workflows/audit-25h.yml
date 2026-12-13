@@ -1,0 +1,199 @@
+# ВРЕМЕННЫЙ стенд этапа 2.5, часть 4б (AWG Router 1.27.0): новая установка с выключенными протоколами (части 3б и 3в) на
+# настоящем установщике — свой контейнер, «как у приложения», хост: всё выключено, ни один порт не слушает до включения
+# (niwatch.py), порт и подсеть WireGuard и SOCKS5 до включения и их правка, запуск руками выключенного, включение каждого
+# протокола из панели (клиенты доходят, мимо выходов 0), «перезагрузка»; новая установка поверх оставленного удалением;
+# обрыв новой установки (n1…n4, nh1; kill и обрыв SSH); Docker 20.10–29, arm64 (сборка на месте), LXC; сетевые поломки
+# (задание mut, audit/mut25h/mutate.py). Цепочки — audit/m6/ni.sh, какие задания идут — audit/m6/run.txt. Удалить с веткой
+# audit-tmp-25h; метку audit-25h-panel в ghcr.io удаляет владелец.
+name: audit-25h
+on:
+  push:
+    branches: [audit-tmp-25h]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch image (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$r:audit-25h-panel" .
+          docker push -q "$r:audit-25h-panel" >/dev/null
+          echo "panel=$(docker inspect -f '{{index .RepoDigests 0}}' "$r:audit-25h-panel")" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # новая установка: всё выключено, правки до включения, включение каждого, «перезагрузка»
+          - {id: niup-c, chain: niup, mode: own, ufw: "1"}
+          - {id: niup-h, chain: niup, mode: host, ufw: "1"}
+          - {id: niup-a, chain: niup, mode: app, ufw: "1"}
+          - {id: niup-c-d20, chain: niup, mode: own, os: ubuntu-22.04, docker: "20.10"}
+          - {id: niup-c-d24, chain: niup, mode: own, os: ubuntu-22.04, docker: "24.0"}
+          - {id: niup-c-d26, chain: niup, mode: own, os: ubuntu-22.04, docker: "26.1"}
+          - {id: niup-c-d27, chain: niup, mode: own, os: ubuntu-22.04, docker: "27.5"}
+          - {id: niup-c-d28, chain: niup, mode: own, docker: "28.5"}
+          - {id: niup-c-d29, chain: niup, mode: own, docker: "29"}
+          - {id: niup-h-d20, chain: niup, mode: host, os: ubuntu-22.04, docker: "20.10"}
+          - {id: niup-a-d20, chain: niup, mode: app, os: ubuntu-22.04, docker: "20.10"}
+          - {id: niup-c-arm, chain: niup, mode: own, os: ubuntu-24.04-arm, local: "1"}
+          - {id: niup-h-arm, chain: niup, mode: host, os: ubuntu-24.04-arm, local: "1"}
+          - {id: niup-a-arm, chain: niup, mode: app, os: ubuntu-24.04-arm, local: "1"}
+          # новая установка поверх оставленного удалением «оставить»
+          - {id: nikeep-c, chain: nikeep, mode: own, var: keep}
+          - {id: nikeep-c-bare, chain: nikeep, mode: own, var: bare}
+          - {id: nikeep-h, chain: nikeep, mode: host, ufw: "1"}
+          - {id: nikeep-h-keep, chain: nikeep, mode: host, var: keep}
+          - {id: nikeep-a, chain: nikeep, mode: app}
+          # обрыв новой установки (kill — как пропало питание; дальше 60 с, «перезагрузка», та же команда)
+          - {id: nicut-n1-c, chain: nicut, mode: own, cut: n1}
+          - {id: nicut-n2-c, chain: nicut, mode: own, cut: n2}
+          - {id: nicut-n3-c, chain: nicut, mode: own, cut: n3}
+          - {id: nicut-n4-c, chain: nicut, mode: own, cut: n4}
+          - {id: nicut-n3-h, chain: nicut, mode: host, cut: n3, ufw: "1"}
+          - {id: nicut-n4-h, chain: nicut, mode: host, cut: n4}
+          - {id: nicut-nh1-h, chain: nicut, mode: host, cut: nh1}
+          - {id: nicut-n3-a, chain: nicut, mode: app, cut: n3}
+          - {id: nicut-n2-c-d20, chain: nicut, mode: own, cut: n2, os: ubuntu-22.04, docker: "20.10"}
+          - {id: nicut-n3-h-d20, chain: nicut, mode: host, cut: n3, os: ubuntu-22.04, docker: "20.10"}
+          # обрыв SSH (настоящий sshd): установщик доделывает сам
+          - {id: nissh-n1-c, chain: nissh, mode: own, cut: n1}
+          - {id: nissh-n2-c, chain: nissh, mode: own, cut: n2}
+          - {id: nissh-n3-c, chain: nissh, mode: own, cut: n3}
+          - {id: nissh-n3-h, chain: nissh, mode: host, cut: n3}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} VAR=${{ matrix.var }} UFW=${{ matrix.ufw }} F2_LOGS=/root/ni
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Docker version
+        if: steps.g.outputs.run == '1' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; docker info -f 'storage {{.Driver}} {{.DriverStatus}}' 2>/dev/null | cut -c1-200 || true
+          uname -r; uname -m; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: |
+          if [ "${{ matrix.local }}" = 1 ]; then R=""; else R="$REFS"; fi
+          # shellcheck disable=SC2086
+          $ST0 $R bash audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST0 bash audit/m6/st.sh logs || true
+
+  lxc:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: lxc-niup-c, chain: niup, mode: own}
+          - {id: lxc-niup-h, chain: niup, mode: host}
+          - {id: lxc-nicut-n2-c, chain: nicut, mode: own, cut: n2}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      L0: sudo lxc exec awgr -- env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} F2_LOGS=/root/ni
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|lxc|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: LXD and an unprivileged container
+        if: steps.g.outputs.run == '1'
+        run: sudo bash audit/m6/lxc.sh
+      - name: Chain inside the LXD container
+        if: steps.g.outputs.run == '1'
+        run: |
+          # shellcheck disable=SC2086
+          $L0 $REFS bash /root/src/audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $L0 bash /root/src/audit/m6/st.sh logs || true
+
+  mut:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: m-none-c, mut: none, chain: niup, mode: own}
+          - {id: m-none-n2, mut: none, chain: nicut, mode: own, cut: n2}
+          - {id: m-recafter, mut: m-recafter, chain: nicut, mode: own, cut: n2}
+          - {id: m-seedlate, mut: m-seedlate, chain: niup, mode: own}
+          - {id: m-seedlate-h, mut: m-seedlate, chain: niup, mode: host}
+          - {id: m-nofiles, mut: m-nofiles, chain: niup, mode: own}
+          - {id: m-nofiles-h, mut: m-nofiles, chain: niup, mode: host}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} F2_LOGS=/root/ni
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|mut|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: Mutation (committed in this copy - archives() takes git archive HEAD; the image is built here by the installer)
+        if: steps.g.outputs.run == '1'
+        run: |
+          set -e
+          python3 audit/mut25h/mutate.py ${{ matrix.mut }}
+          git -c user.name=stand -c user.email=stand@localhost commit -qam "mutation ${{ matrix.mut }}" || true
+          git log --oneline -1
+      - name: Machine
+        if: steps.g.outputs.run == '1'
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        if: steps.g.outputs.run == '1'
+        run: $ST0 bash audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $ST0 bash audit/m6/st.sh logs || true

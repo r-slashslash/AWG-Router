@@ -27,7 +27,12 @@ SOCKS5 ещё есть; sx1 — входа SOCKS5 уже нет, а маршру
 Этап 2.5, часть 4 (один образ; окна держит обёртка docker стенда — slow_on, ~4 с): i1 — обновление: образ скачан, имени
 awg-router:latest ему ещё нет (docker tag <ссылка> awg-router:latest ждёт); i2 — имя маршрутизатора awg-router-net уже у нового
 образа, маршрутизатор и свой контейнер ещё на прежнем; i3 — новая панель запущена, прежний образ ещё на диске (docker image rm
-ждёт)."""
+ждёт).
+Этап 2.5, часть 4б (новая установка с выключенными протоколами; окна n2, n3 держит обёртка docker стенда — ni_slow_on, ~4 с):
+n1 — запись выключателя AmneziaWG (data/awg-off.json, свой контейнер) есть, контейнера ещё нет (идёт app.linkup); n2 — свой
+контейнер создан (created), страж ещё не закрыт (нет off=1); n3 — «Starting», первого состояния панели (data/state.json) ещё
+нет; n4 — первое состояние панели записано, панель ещё не готова (status.json нет), установщик ждёт её; nh1 — режим хоста:
+панель делает сервер — запись выключателя (mode host) есть, его конфига ещё нет."""
 import http.client
 import json
 import os
@@ -150,6 +155,44 @@ def hm_cond():
     if POINT == "hm7":
         return bool(own) and not os.path.isdir(HOSTDIR)
     return log_has("Its files on the host are kept")
+
+
+NI = ("n1", "n2", "n3", "n4", "nh1")
+NIDATA = "/opt/awg-router/data"
+GUARD = "/opt/awg-router/awg-server/data/awgr-guard-awg0.nft"
+
+
+def jread(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def ni_cond():
+    """Шаги новой установки (часть 4б): n1 — запись выключателя своего контейнера есть, контейнера нет; n2 — контейнер создан,
+    страж не закрыт; n3 — «Starting», state.json нет; n4 — state.json есть, status.json нет, установщик ждёт; nh1 — запись
+    выключателя режима хоста есть, конфига сервера хоста нет."""
+    rec = jread(os.path.join(NIDATA, "awg-off.json"))
+    if POINT == "n1":
+        return isinstance(rec, dict) and rec.get("mode") == "container" and cinfo("amnezia-awg2") is None
+    if POINT == "n2":
+        i = cinfo("amnezia-awg2") or {}
+        if (i.get("State") or {}).get("Status") != "created" or not log_has("Installing AmneziaWG into container"):
+            return False
+        try:
+            with open(GUARD) as f:
+                g = f.read()
+        except OSError:
+            g = ""
+        return "off=1" not in g
+    if POINT == "n3":
+        return log_has("Starting") and not os.path.exists(os.path.join(NIDATA, "state.json"))
+    if POINT == "n4":
+        return log_has("Waiting for start-up") and os.path.exists(os.path.join(NIDATA, "state.json")) \
+            and not os.path.exists(os.path.join(NIDATA, "status.json"))
+    return isinstance(rec, dict) and rec.get("mode") == "host" and not os.path.exists(os.path.join(HOSTDIR, "awg0.conf"))
 
 
 inp0 = cinfo("amnezia-awg2") or {}
@@ -280,6 +323,8 @@ def cond():
         if POINT == "i2":
             return "docker tag awg-router:latest awg-router-net" in p
         return log_has("Starting") and "docker image rm " in p
+    if POINT in NI:                   # этап 2.5, часть 4б: новая установка
+        return ni_cond()
     if POINT.startswith("o:"):
         mod = POINT[2:].replace("+", " ")     # часть 5б: «o:app.movehost+check» — пробел в строке ST workflow нельзя
         flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))
@@ -316,7 +361,7 @@ while time.time() - t0 < WAIT:
     if ACTION == "kill" and not alive(PID):
         print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
         sys.exit(2)
-    time.sleep(0.005 if POINT in ("hm6", "hm7") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды
+    time.sleep(0.005 if POINT in ("hm6", "hm7", "nh1") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nh1
 else:
     print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
     sys.exit(3)
@@ -360,6 +405,20 @@ if POINT in ("i1", "i2", "i3"):   # этап 2.5, часть 4: имена об�
                                                                          "awg-router-wg", "awg-router-socks")}
     print(f"CUT {POINT} state: latest={iid('awg-router:latest')} net={iid('awg-router-net')} amnezia-awg2={iid('amnezia-awg2')} "
           f"containers={cs}", flush=True)
+if POINT in NI:                 # часть 4б: что было в миг обрыва
+    own = cinfo("amnezia-awg2") or {}
+    pan = cinfo("awg-router") or {}
+    try:
+        with open(GUARD) as f:
+            g = f.readline().strip()
+    except OSError:
+        g = "none"
+    print(f"CUT {POINT} state: awg-off.json={jread(os.path.join(NIDATA, 'awg-off.json'))} "
+          f"new-install.json={jread(os.path.join(NIDATA, 'new-install.json'))} "
+          f"state.json={os.path.exists(os.path.join(NIDATA, 'state.json'))} "
+          f"own={(own.get('State') or {}).get('Status')}/{(own.get('HostConfig') or {}).get('RestartPolicy', {}).get('Name')} "
+          f"guard=[{g}] hostconf={os.path.exists(os.path.join(HOSTDIR, 'awg0.conf'))} "
+          f"host_awg0={os.path.isdir('/sys/class/net/awg0')} panel={(pan.get('State') or {}).get('Status')}", flush=True)
 if POINT in HM:                 # часть 6в: что было в миг обрыва (по ним видно, попал ли обрыв в свой шаг)
     own = cinfo("amnezia-awg2") or {}
     print(f"CUT {POINT} state: mark={os.path.exists(MARK)} host_awg0={os.path.isdir('/sys/class/net/awg0')} "
