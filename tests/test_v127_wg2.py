@@ -297,7 +297,7 @@ class UninstallWgTest(unittest.TestCase):
         self.assertIn("and the WireGuard server — what should happen to them?", out)
         self.assertIn("docker rm -f awg-router-wg", log)
         self.assertTrue(os.path.exists(os.path.join(self.wgd, f"{config.WG_IFACE}.conf")))
-        self.assertIn("Its keys and clients are kept in", out)
+        self.assertIn("its keys and clients are kept in", out)
 
     def test_remove_removes_keys(self):
         self.m.container("amnezia-awg2", ours=True)
