@@ -1,0 +1,28 @@
+name: audit 25f mut
+on:
+  push:
+    branches: [audit-tmp-25f-mut]
+permissions:
+  contents: read
+jobs:
+  restart:
+    if: contains(github.event.head_commit.message, 'mut:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [container, host]
+        mut: [none, panel-nofiles]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Mutation ${{ matrix.mut }}
+        run: python3 audit/mut25e/mutate.py ${{ matrix.mut }} && git diff --stat
+      - name: restart.sh (${{ matrix.mode }}, ${{ matrix.mut }})
+        run: |
+          set +e
+          sudo E2E_MODE=${{ matrix.mode }} E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh > "$RUNNER_TEMP/out.txt" 2>&1
+          rc=$?
+          cat "$RUNNER_TEMP/out.txt"
+          echo "RESULT mode=${{ matrix.mode }} mut=${{ matrix.mut }} rc=$rc fails=$(grep -c 'FAIL' "$RUNNER_TEMP/out.txt")"
+          exit 0
