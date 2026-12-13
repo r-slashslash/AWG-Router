@@ -1819,7 +1819,15 @@ def recover_renamed() -> str | None:
     elif mf and mf.group(1) in names and mark["old"] not in names:
         old = name = mf.group(1)                     # смену прервали до переименования
     else:
-        return None
+        # Н35 (этап 2.5, часть 4б; владелец 2026-12-14 «делай как лучше»): свой контейнер с обычным именем создан и ни разу не
+        # запущен, а прежней копии рядом нет — новая установка, оборванная между созданием и запуском (сервер с сохранённым
+        # конфигом: новый пишет запись «выключен» раньше конфига). Без записи «выключен» его никто не запускал, и панель
+        # писала «сервера нет», пока его не запустят руками. Запускаем так же — только свой (папка сервера — папка установки),
+        # не выключенный и не посреди перехода режима (его доводит следующий запуск установщика)
+        name = next((n for n in ("amnezia-awg2", "amnezia-awg") if n in names), None)
+        if not name or awg_off_load().get("mode") == "container" or _mode_move_marked():
+            return None
+        return _start_created(name, own_only=True)
     by_mark = old == mark.get("old") or (old == name and bool(mf))
     q = urllib.parse.quote
     try:
@@ -1856,13 +1864,34 @@ def _gate_app(name: str, info: dict) -> None:
         gate_close(_udp_ports(info))
 
 
-def _start_created(name: str) -> str | None:
-    """Контейнер сервера создан, но не запущен (State.Status «created») дольше RECOVER_AFTER: запустить. → имя или None."""
+def _own_mount(info: dict) -> bool:
+    """Свой контейнер установщика: папка его сервера — <папка установки>/awg-server/data (как our_container в install.sh).
+    Папка установки не известна — не свой: не трогаем."""
+    from . import selfupdate          # selfupdate импортирует system: здесь — при вызове
+    try:
+        want = os.path.join(selfupdate.host_dir(), "awg-server", "data").rstrip("/")
+    except Exception:  # noqa: BLE001
+        return False
+    return any(m.get("Destination") == "/opt/amnezia/awg" and str(m.get("Source") or "").rstrip("/") == want
+               for m in info.get("Mounts") or [])
+
+
+def _mode_move_marked() -> bool:
+    """Идёт или оборван переход режима или перенос сервера хоста (install.sh: data/mode-from, data/host-move): свой контейнер
+    тогда доводит или убирает следующий запуск установщика (recover_cut), а не панель."""
+    return any(os.path.exists(os.path.join(config.DATA_DIR, n)) for n in ("mode-from", "host-move"))
+
+
+def _start_created(name: str, own_only: bool = False) -> str | None:
+    """Контейнер сервера создан, но не запущен (State.Status «created») дольше RECOVER_AFTER: запустить. own_only — только
+    свой контейнер установщика (_own_mount; Н35). → имя или None."""
     q = urllib.parse.quote
     try:
         info = docker_get(f"/containers/{q(name)}/json") or {}
         if (info.get("State") or {}).get("Status") != "created" \
                 or time.time() - _docker_time(info.get("Created")) < RECOVER_AFTER:
+            return None
+        if own_only and not _own_mount(info):
             return None
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
         _gate_app(name, info)
@@ -1870,7 +1899,7 @@ def _start_created(name: str) -> str | None:
     except (SysError, OSError) as e:
         log.warning("container %s was created and not started, could not start it: %s", name, e)
         return None
-    log.warning("container %s was created and not started by an interrupted update or port change: started", name)
+    log.warning("container %s was created and not started by an interrupted install, update or port change: started", name)
     recovered.append(name)
     return name
 
