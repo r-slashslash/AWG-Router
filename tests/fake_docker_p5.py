@@ -367,6 +367,17 @@ elif cmd == "image":
     sys.exit(0)
 elif cmd == "tag":
     sys.exit(0)
+elif cmd == "run":
+    # docker run --rm … app.initserver --out /out (этап 2.5, часть 4б, Н34): INIT_WRITES=1 — пишет конфиг нового сервера в
+    # папку тома /out, как модуль (существующий не трогает), и выходит с INIT_RC: «конфиг сделан, установщик оборвался»
+    line = " ".join(args)
+    if "app.initserver" in line and os.environ.get("INIT_WRITES") == "1":
+        d = next(v.split(":")[0] for i, v in enumerate(args) if i and args[i - 1] == "-v" and v.endswith(":/out"))
+        if not os.path.exists(os.path.join(d, "awg0.conf")):
+            with open(os.path.join(d, "awg0.conf"), "w") as f:
+                f.write("[Interface]\nListenPort = 51820\n")
+        sys.exit(int(os.environ.get("INIT_RC", "0")))
+    sys.exit(0)
 elif cmd == "compose":
     line = " ".join(args)
     if "app.movehost check" in line:

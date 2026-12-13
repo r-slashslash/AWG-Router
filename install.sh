@@ -2248,6 +2248,16 @@ if [ "$INSTALL_AWG" = container ]; then
     ok "The files of an earlier AmneziaWG container are set aside in $_bak"
   fi
   mkdir -p "$SRV_DATA"; chmod 700 "$DIR/awg-server" "$SRV_DATA"
+  # a new install (AWG_OFF_NEW): made switched off, the way the panel's switch keeps it (stage 2.5, part 3b) — the record
+  # first, before even the server's config (part 4b, Н34): a run again tells "a new server" from "a kept one" by that config,
+  # and a cut between the config and the record made the same command again switch the new server on; from here on a cut
+  # leaves it off (the next run and the panel find it so). Restart policy "no", not started, its guard closed
+  # (system.CLOSED_GUARD: started by hand, it takes no client); switching on in the panel gives it "always" and starts it.
+  # The panel closes its port with the gate at its first pass
+  if [ "${AWG_OFF_NEW:-0}" = 1 ]; then
+    awg_off_to_container "$SRV_NAME"
+    SRV_POLICY=no; SRV_START=0
+  fi
   docker run --rm --network none -v "$SRV_DATA:/out" "$IMAGE" \
       python3 -m app.initserver --out /out --port "$AWG_PORT" >"$DIR/data/awg-init.log" 2>&1 \
     || { cat "$DIR/data/awg-init.log"; die "Failed to create the server config"; }
@@ -2263,14 +2273,6 @@ if [ "$INSTALL_AWG" = container ]; then
   # the guard closed until the router answers (start.sh: no link — the clients wait): a kept config has clients, and they
   # must not go their own way past the router if the link isn't set up yet; app.linkup writes the real one
   [ -f "$SRV_DATA/awgr-guard-awg0.nft" ] || (umask 077; printf '# awgr-guard iface=awg0\n' >"$SRV_DATA/awgr-guard-awg0.nft")
-  # a new install (AWG_OFF_NEW): made switched off, the way the panel's switch keeps it (stage 2.5, part 3b) — the record
-  # first (a cut from here on leaves it off: the next run and the panel find it so), restart policy "no", not started,
-  # its guard closed (system.CLOSED_GUARD: started by hand, it takes no client); switching on in the panel gives it
-  # "always" and starts it. The panel closes its port with the gate at its first pass
-  if [ "${AWG_OFF_NEW:-0}" = 1 ]; then
-    awg_off_to_container "$SRV_NAME"
-    SRV_POLICY=no; SRV_START=0
-  fi
   # a move out of an app container cut off after its rename (move_app) leaves it as $SRV_NAME-app-<time> and its server here
   # in $SRV_DATA — the same clients, who ask its AmneziaDNS (stage 2.3, part 5b stand: the same command again made ours
   # without that network)
