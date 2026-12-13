@@ -400,6 +400,25 @@ class NewInstallShellTest(Shell):
         b = block('if [ "$INSTALL_AWG" = container ]; then')
         self.assertLess(b.index('awg_off_to_container "$SRV_NAME"'), b.index("run_server_container --guard"))
 
+    def test_record_before_the_config(self):
+        """Н34 (часть 4б): запись — раньше конфига нового сервера: повтор отличает «новый» от «сохранённого» по конфигу, и
+        обрыв между конфигом и записью делал повтор той же команды включённым сервером с открытым портом."""
+        b = block('if [ "$INSTALL_AWG" = container ]; then')
+        self.assertLess(b.index('awg_off_to_container "$SRV_NAME"'), b.index("app.initserver"))
+
+    def test_cut_after_the_config_again_keeps_it_off(self):
+        """Обрыв сразу после конфига (app.initserver сделал его, установщик дальше не пошёл) — та же команда снова решает
+        «выключен»: запись уже есть."""
+        body = (self.FUNCS + 'INSTALL_AWG=container; AWG_OFF_NEW=1; IMAGE=awg-router:latest; AWG_PORT=51820\n'
+                + block('if [ "$INSTALL_AWG" = container ]; then'))
+        r, ls = self.run_sh(body, INIT_WRITES="1", INIT_RC="137")
+        self.assertIn("DIE Failed to create the server config", r.stdout, r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.srv, "awg0.conf")), ls)      # конфиг сделан
+        self.assertNotIn("amnezia-awg2", self.get_state())                            # контейнера нет
+        out = self.decide(1, "container")
+        self.assertIn("OFF=1", out)
+        self.assertIn("switched off", out)
+
     def test_policy_and_start_back_for_later_containers(self):
         r, _, _ = self.make(1)
         self.assertIn("POLICY=always START=1", r.stdout)
