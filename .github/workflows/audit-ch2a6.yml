@@ -54,6 +54,9 @@ jobs:
           # 2а.09: порт AmneziaWG новой установки = порт оставленного WireGuard или SOCKS5
           - {id: x09-wg, chain: x09, mode: own, var: wg}
           - {id: x09-socks, chain: x09, mode: own, var: socks}
+          # 2а.09: «Сервер» → создать сервер в режиме хоста с подсетью или портом включённого WireGuard
+          - {id: xinit-net, chain: xinit, mode: host, var: net}
+          - {id: xinit-port, chain: xinit, mode: host, var: port}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}

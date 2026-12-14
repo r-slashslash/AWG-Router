@@ -209,11 +209,48 @@ x09() { # VAR=wg|socks
   sleep 10; win "x09 end"; wwin "x09 end"; state "x09 end"
 }
 
+xinit() { # 2а.09: режим хоста, сервера AmneziaWG нет (убран руками), WireGuard включён — «Сервер» → создать сервер (POST
+  # /api/server/init) с подсетью (VAR=net) или портом (VAR=port) включённого WireGuard: что сделает панель с обоими
+  local wp wn r t
+  ufw_on; socks_net
+  ni_install; ni_ready "xinit" || return 1
+  ni_prep || return 1
+  x_wgon "xinit"; wg_up || return 1
+  wp=$(ni_wgp); wn=$(ni_wgnet); res "xinit: WireGuard on, port $wp subnet $wn"
+  note "the AmneziaWG server removed by hand"
+  systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; rm -f "$HOSTCONF"
+  sleep 20; res "xinit: after removing: api exists=$(api GET server | jqp 'd.get("exists")' 2>/dev/null) wg_on=$(api GET server | jqp '(d.get("wg") or {}).get("on")' 2>/dev/null) .env AWG_INIT_PORT=$(envget AWG_INIT_PORT) host conf=$([ -f "$HOSTCONF" ] && echo "made again (port $(sed -n 's/^ListenPort *= *//p' "$HOSTCONF"))" || echo none)"
+  docker logs --since 1m awg-router 2>&1 | grep -iE 'created|server' | tail -n 4 | cut -c1-200 | sed 's/^/xinit panel log: /'
+  if [ -f "$HOSTCONF" ]; then   # панель сама сделала новый по AWG_INIT_PORT из .env — для формы «создать» убрать и его
+    sed -i 's/^AWG_INIT_PORT=.*/AWG_INIT_PORT=/' "$DIR/.env"; (cd "$DIR" && docker compose up -d awg-router >/dev/null 2>&1)
+    wait_panel 1.27.0 120 >/dev/null; systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; rm -f "$HOSTCONF"; sleep 20
+    res "xinit: AWG_INIT_PORT cleared, removed again: api exists=$(api GET server | jqp 'd.get("exists")' 2>/dev/null)"
+  fi
+  wgbase
+  if [ "${VAR:-net}" = port ]; then
+    r=$(api POST server/init "{\"port\": $wp, \"subnet\": \"10.8.9.0/24\"}")
+  else
+    r=$(api POST server/init "{\"port\": 4790, \"subnet\": \"$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$wn")\"}")
+  fi
+  res "xinit: create the server ($([ "${VAR:-net}" = port ] && echo "WireGuard's port $wp" || echo "WireGuard's subnet $wn")): $(echo "$r" | cut -c1-200)"
+  sleep 20; x_api "xinit: after create"
+  res "xinit: host conf: port=$(sed -n 's/^ListenPort *= *//p' "$HOSTCONF" 2>/dev/null) addr=$(sed -n 's/^Address *= *//p' "$HOSTCONF" 2>/dev/null) wg=$(hsvc)"
+  t=$(wait_wg 40) && res "xinit: after create (AmneziaWG off): the WireGuard client reaches S2 (${t}s)" || res "xinit: after create: FAIL X09-WG the WireGuard client does NOT reach S2"
+  awg_on "xinit"; sleep 20; x_api "xinit: AmneziaWG on"
+  res "xinit: AmneziaWG on: service $(systemctl is-active awg-quick@awg0)/awg0 $([ -d /sys/class/net/awg0 ] && echo up || echo none) wg=$(hsvc) udp $wp: $(ss -Hlun "sport = :$wp" | wc -l)"
+  journalctl -u awg-quick@awg0 --no-pager -n 8 2>/dev/null | cut -c1-200 | sed 's/^/xinit awg service: /'
+  wgbase; t=$(wait_wg 60) && res "xinit: AmneziaWG on: the WireGuard client reaches S2 (${t}s)" || res "xinit: AmneziaWG on: FAIL X09-WG the WireGuard client does NOT reach S2"
+  pk=$(api POST users '{"name":"xinit-awg"}' | jqp 'd["public_key"]'); echo "$pk" >"$LOGS/pk"; client_conf "$pk"
+  base; t=$(wait_s2 60) && res "xinit: a new AmneziaWG client reaches S2 (${t}s)" || res "xinit: a new AmneziaWG client does NOT reach S2"
+  sleep 10; win "xinit end"; wwin "xinit end"; state "xinit end"
+}
+
 x_chain() {
   case "$1" in
     x10) x10 ;;
     x24) x24 ;;
     x09) x09 ;;
+    xinit) xinit ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }

@@ -1,1 +1,2 @@
-all
+xinit-net
+xinit-port
