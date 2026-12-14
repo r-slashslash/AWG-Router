@@ -2,14 +2,16 @@
 у клиента на машине GitHub. В отличие от cap.py части 5б пишет и номера последовательности: соединение у клиента и на сервере
 сопоставляется по начальному номеру SYN клиента (облако GitHub подменяет порт отправителя, но не номер).
 Строка на пакет: время, c2s|s2c, адрес той стороны, порт той стороны, флаги, seq, ack, длина данных, окно.
-    caps.py server <интерфейс> <порт сервера> <секунд> <файл>
-    caps.py client <интерфейс> <порт сервера> <секунд> <файл> <адрес сервера>"""
+    caps.py server <интерфейс> <порты сервера через запятую> <секунд> <файл>
+    caps.py client <интерфейс> <порты сервера через запятую> <секунд> <файл> <адрес сервера>
+Десятая колонка — порт сервера."""
 import socket
 import struct
 import sys
 import time
 
-ROLE, IF, PORT, DUR, OUT = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), sys.argv[5]
+ROLE, IF, DUR, OUT = sys.argv[1], sys.argv[2], float(sys.argv[4]), sys.argv[5]
+PORTS = {int(x) for x in sys.argv[3].split(",")}
 SRV = sys.argv[6] if ROLE == "client" else None
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
 s.bind((IF, 0))
@@ -58,17 +60,17 @@ with open(OUT, "w", buffering=1) as f:
         except (IndexError, struct.error):
             continue
         if ROLE == "server":
-            if dp == PORT:
-                d, peer, pp = "c2s", src, sp
-            elif sp == PORT:
-                d, peer, pp = "s2c", dst, dp
+            if dp in PORTS:
+                d, peer, pp, lp = "c2s", src, sp, dp
+            elif sp in PORTS:
+                d, peer, pp, lp = "s2c", dst, dp, sp
             else:
                 continue
         else:
-            if dp == PORT and dst == SRV:
-                d, peer, pp = "c2s", "c", sp
-            elif sp == PORT and src == SRV:
-                d, peer, pp = "s2c", "c", dp
+            if dp in PORTS and dst == SRV:
+                d, peer, pp, lp = "c2s", "c", sp, dp
+            elif sp in PORTS and src == SRV:
+                d, peer, pp, lp = "s2c", "c", dp, sp
             else:
                 continue
-        f.write(f"{ts:.4f} {d} {peer} {pp} {fl:02x} {seq} {ack} {ipl - doff} {win}\n")
+        f.write(f"{ts:.4f} {d} {peer} {pp} {fl:02x} {seq} {ack} {ipl - doff} {win} {lp}\n")

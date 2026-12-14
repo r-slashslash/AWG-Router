@@ -19,7 +19,9 @@ pkill -f "python3 $P/" 2>/dev/null
 # проверка Ч, часть 3а (Н36): запись порта SOCKS5 и взгляд ядра — с первых секунд загрузки (если ещё не идут)
 Q=/opt/awgr-ch3a
 if [ -f "$P/n36-on" ] && [ -s "$P/sport" ] && [ -s "$Q/hif" ]; then
-  pgrep -f "$Q/caps.py" >/dev/null || nohup python3 "$Q/caps.py" server "$(cat "$Q/hif")" "$(cat "$P/sport")" "$DUR" "$L/caps-$(date +%s).txt" >/dev/null 2>&1 &
+  CP=$(tr ' ' ',' <"$Q/ctlports" 2>/dev/null)
+  pgrep -f "$Q/ctl.py" >/dev/null || { [ -n "$CP" ] && nohup python3 "$Q/ctl.py" $(cat "$Q/ctlports") >/dev/null 2>&1 & }
+  pgrep -f "$Q/caps.py" >/dev/null || nohup python3 "$Q/caps.py" server "$(cat "$Q/hif")" "$(cat "$P/sport")${CP:+,$CP}" "$DUR" "$L/caps-$(date +%s).txt" >/dev/null 2>&1 &
   pgrep -f "$Q/ssmp.py" >/dev/null || nohup python3 "$Q/ssmp.py" "$(cat "$P/sport")" "$DUR" "$L/ssmp.txt" >/dev/null 2>&1 &
 fi
  pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null

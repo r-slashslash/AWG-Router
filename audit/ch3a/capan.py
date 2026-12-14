@@ -30,11 +30,12 @@ for ln in open(a.file, errors="replace"):
         continue
     try:
         t, d, peer, pp, fl, seq, ack, ln_, win = float(p[0]), p[1], p[2], int(p[3]), int(p[4], 16), int(p[5]), int(p[6]), int(p[7]), int(p[8])
+        lp = p[9] if len(p) > 9 else "-"
     except ValueError:
         continue
     if skip and peer.startswith(skip):
         continue
-    key = (peer, pp)
+    key = (peer, pp, lp)
     syn = fl & 0x02 and not fl & 0x10 and d == "c2s"
     f = flows.get(key)
     if f is None or (syn and f["isn"] is not None and seq != f["isn"] and t - f["last"] > 1):
@@ -95,6 +96,10 @@ def pct(q):
     return round(lat[min(len(lat) - 1, int(len(lat) * q))]) if lat else 0
 
 
+for lp_ in sorted({f["key"][2] for f in sel}):
+    fs = [f for f in sel if f["key"][2] == lp_]
+    print(f"RESULT cap {a.label}: port {lp_}: connections {len(fs)}, slow {sum(1 for f in slow if f['key'][2] == lp_)}, "
+          f"first data never answered {sum(1 for f in nor if f['key'][2] == lp_)}", flush=True)
 print(f"RESULT cap {a.label}: connections {len(sel)}; first answer (greeting) ms: median {pct(0.5)}, p99 {pct(0.99)}, "
       f"max {round(lat[-1]) if lat else 0}; an answer slower than {a.thr}s: {len(slow)}; the first data never answered: "
       f"{len(nor)}; SYN sent again: {len(rsyn)}; data sent again: {len(rdat)}", flush=True)
@@ -102,5 +107,5 @@ bad = sorted({id(f): f for f in slow + nor + rsyn + rdat}.values(), key=lambda f
 for f in bad[:a.max]:
     w = ", ".join("none" if x[1] is None else f"{x[1] * 1000:.0f}" for x in f["waits"])
     tl = " ".join(f"{(t - f['t0']) * 1000:.0f}:{'>' if d == 'c2s' else '<'}{fl:02x}/{ln_}" for t, d, fl, seq, ack, ln_, win in f["pk"][:40])
-    print(f"RESULT cap {a.label}: {hm(f['t0'])} isn={f['isn']} port={f['key'][1]} syn={f['syn']} synack={f['synack']} "
+    print(f"RESULT cap {a.label}: {hm(f['t0'])} isn={f['isn']} sport={f['key'][2]} port={f['key'][1]} syn={f['syn']} synack={f['synack']} "
           f"answers ms [{w}] client again {f['cret']} server again {f['sret']} rst {f['rst']} | {tl}", flush=True)

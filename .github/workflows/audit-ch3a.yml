@@ -6,7 +6,9 @@
 # каждой загрузки; на машине GitHub — тот же caps.py и клиент n36c.py (новое соединение раз в 0,4 с: CONNECT SITE2, вход,
 # UDP ASSOCIATE, CONNECT SITE1 за мёртвым выходом; одна связка UDP весь прогон) 10 минут после включения и 12 минут через
 # перезагрузку «всё включено». Соединение у клиента и на сервере сопоставляется по начальному номеру SYN.
-# Фазы: phase:q — режим хоста, phase:qc — режим контейнера (свой контейнер). Удалить вместе с веткой audit-tmp-ch3a-vps;
+# Фазы: phase:q — режим хоста, phase:qc — режим контейнера (свой контейнер). С коммита 2: контрольные порты рядом с портом
+# SOCKS5 (audit/ch3a/ctl.py: +1 — другие байты тех же размеров, +2 — поддельный SOCKS5 не программой), чтобы отличить фильтр,
+# который ищет SOCKS5, от потерь пути вообще. Удалить вместе с веткой audit-tmp-ch3a-vps;
 # метку audit-ch3a-panel в пакете ghcr.io — владелец.
 name: audit-ch3a
 on:
@@ -170,8 +172,8 @@ jobs:
           eval "$(python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print("H=" + t["h"] + " SP=" + str(t["sp"]))' "$RUNNER_TEMP/t.json")"
           IF=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}')
           echo "kernel $(uname -r), interface $IF"
-          sudo python3 audit/ch3a/caps.py client "$IF" "$SP" 700 "$RUNNER_TEMP/capc.txt" "$H" & sleep 1
-          python3 audit/ch3a/n36c.py "$RUNNER_TEMP/t.json" qx1 600 0.4
+          sudo python3 audit/ch3a/caps.py client "$IF" "$SP,$((SP + 1)),$((SP + 2))" 700 "$RUNNER_TEMP/capc.txt" "$H" & sleep 1
+          python3 audit/ch3a/n36c.py "$RUNNER_TEMP/t.json" qx1 600 0.4 $((SP + 1)) $((SP + 2))
           sleep 20; sudo pkill -f audit/ch3a/caps.py || true
           python3 audit/ch3a/capan.py "$RUNNER_TEMP/capc.txt" "qx1 client" --thr 1.0
   q3:
@@ -226,8 +228,8 @@ jobs:
           eval "$(python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print("H=" + t["h"] + " SP=" + str(t["sp"]))' "$RUNNER_TEMP/t.json")"
           IF=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}')
           echo "kernel $(uname -r), interface $IF"
-          sudo python3 audit/ch3a/caps.py client "$IF" "$SP" 820 "$RUNNER_TEMP/capc.txt" "$H" & sleep 1
-          python3 audit/ch3a/n36c.py "$RUNNER_TEMP/t.json" qx2 720 0.4
+          sudo python3 audit/ch3a/caps.py client "$IF" "$SP,$((SP + 1)),$((SP + 2))" 820 "$RUNNER_TEMP/capc.txt" "$H" & sleep 1
+          python3 audit/ch3a/n36c.py "$RUNNER_TEMP/t.json" qx2 720 0.4 $((SP + 1)) $((SP + 2))
           sleep 20; sudo pkill -f audit/ch3a/caps.py || true
           python3 audit/ch3a/capan.py "$RUNNER_TEMP/capc.txt" "qx2 client" --thr 1.0
   q4:

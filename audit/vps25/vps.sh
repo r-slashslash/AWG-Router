@@ -989,13 +989,16 @@ qrec)  # проверка Ч, часть 3а (Н36): запись порта SOC
   sp=$(cat "$P/sport" 2>/dev/null); [ -n "$sp" ] || sp=$(ni_sp)
   [ -n "$sp" ] || { res "qrec: FAIL no SOCKS5 port in the files"; exit 1; }
   echo "$sp" >"$P/sport"
-  mkdir -p "$Q"; cp "$SRC/audit/ch3a"/{caps.py,ssmp.py,capan.py} "$Q/"; echo "$HIF" >"$Q/hif"; touch "$P/n36-on"
-  for u in awgr-ch3a-cap awgr-ch3a-smp; do systemctl stop "$u.service" >/dev/null 2>&1; systemctl reset-failed "$u.service" >/dev/null 2>&1; done
-  pkill -f "$Q/caps.py" 2>/dev/null; pkill -f "$Q/ssmp.py" 2>/dev/null
-  systemd-run --unit=awgr-ch3a-cap -p Type=simple python3 "$Q/caps.py" server "$HIF" "$sp" 7200 "$L/caps-$(date +%s).txt" >/dev/null 2>&1
+  mkdir -p "$Q"; cp "$SRC/audit/ch3a"/{caps.py,ssmp.py,capan.py,ctl.py} "$Q/"; echo "$HIF" >"$Q/hif"; touch "$P/n36-on"
+  c1=$((sp + 1)); c2=$((sp + 2)); echo "$c1 $c2" >"$Q/ctlports"   # контрольные порты: другие байты и поддельный SOCKS5
+  for c in $c1 $c2; do ufw allow proto tcp to any port "$c" comment awgr-ch3a >/dev/null 2>&1; done
+  for u in awgr-ch3a-cap awgr-ch3a-smp awgr-ch3a-ctl; do systemctl stop "$u.service" >/dev/null 2>&1; systemctl reset-failed "$u.service" >/dev/null 2>&1; done
+  pkill -f "$Q/caps.py" 2>/dev/null; pkill -f "$Q/ssmp.py" 2>/dev/null; pkill -f "$Q/ctl.py" 2>/dev/null
+  systemd-run --unit=awgr-ch3a-ctl -p Type=simple python3 "$Q/ctl.py" "$c1" "$c2" >/dev/null 2>&1
+  systemd-run --unit=awgr-ch3a-cap -p Type=simple python3 "$Q/caps.py" server "$HIF" "$sp,$c1,$c2" 7200 "$L/caps-$(date +%s).txt" >/dev/null 2>&1
   systemd-run --unit=awgr-ch3a-smp -p Type=simple python3 "$Q/ssmp.py" "$sp" 7200 "$L/ssmp.txt" >/dev/null 2>&1
   mark "qrec $3: capture and the kernel look on the SOCKS5 port"
-  sleep 1; res "qrec $3: capture $(systemctl is-active awgr-ch3a-cap.service), the kernel look $(systemctl is-active awgr-ch3a-smp.service)" ;;
+  sleep 1; res "qrec $3: capture $(systemctl is-active awgr-ch3a-cap.service), the kernel look $(systemctl is-active awgr-ch3a-smp.service), control ports $(systemctl is-active awgr-ch3a-ctl.service) (+1 other bytes, +2 a fake SOCKS5 not the program; ufw $(ufw status | grep -c awgr-ch3a) rules)" ;;
 
 qsum)  # $3 метка, $4 метка в marks.txt — с неё: разбор записи сервера (каждое соединение извне), взгляд ядра, пробы с самого VPS,
   # журналы программы входа и панели (адресов нет)
@@ -1073,9 +1076,10 @@ PY
   res "qsum $3: the panel's SOCKS5 lines: $(docker logs --timestamps --since "$(python3 -c "import sys; print(int(float(sys.argv[1])))" "$t0")" awg-router 2>&1 | grep -iE 'socks|guard' | tail -n 30 | cut -c1-220 | tr '\n' '|' | noip | cut -c1-3000)" ;;
 
 qbye)  # стенд части 3а прочь: службы записи, скрипты, файл n36-on
-  for u in awgr-ch3a-cap awgr-ch3a-smp; do systemctl stop "$u.service" >/dev/null 2>&1; systemctl reset-failed "$u.service" >/dev/null 2>&1; done
+  for u in awgr-ch3a-cap awgr-ch3a-smp awgr-ch3a-ctl; do systemctl stop "$u.service" >/dev/null 2>&1; systemctl reset-failed "$u.service" >/dev/null 2>&1; done
+  if [ -s "$Q/ctlports" ]; then for c in $(cat "$Q/ctlports"); do ufw delete allow proto tcp to any port "$c" >/dev/null 2>&1; done; fi
   pkill -f "$Q/" 2>/dev/null; rm -rf "${Q:?}"; rm -f "$P/n36-on"
-  res "qbye: $Q gone: $([ -e "$Q" ] && echo no || echo yes)" ;;
+  res "qbye: $Q gone: $([ -e "$Q" ] && echo no || echo yes); ufw rules of the stand left: $(ufw status | grep -c awgr-ch3a)" ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
 esac
