@@ -88,7 +88,7 @@ jobs:
       - name: Firefox with DoH on by default against the canary
         run: |
           firefox --version || true; command -v firefox; ls -l "$(command -v firefox)" || true; geckodriver --version | head -1 || true
-          sudo pip3 install -q --break-system-packages selenium
+          sudo python3 -m venv /opt/ffv && sudo /opt/ffv/bin/pip install -q selenium && /opt/ffv/bin/python -c 'import selenium; print("selenium", selenium.__version__)'
           sudo ip netns add ffns
           sudo ip link add ffh type veth peer name ffc
           sudo ip link set ffc netns ffns
@@ -110,7 +110,7 @@ jobs:
             printf 'table inet ff\ndelete table inet ff\ntable inet ff {\n counter doh {}\n counter dns {}\n chain o {\n  type filter hook output priority 0; policy accept;\n  ip daddr { %s } tcp dport 443 tcp flags syn counter name "doh"\n  udp dport 53 counter name "dns"\n }\n}\n' "$D" | sudo ip netns exec ffns nft -f -
             sudo python3 audit/ch1b/dnsf.py "$m" "/tmp/dnsf-$m.log" &
             sleep 1
-            sudo python3 audit/ch1b/ff.py "$m" 60
+            sudo /opt/ffv/bin/python audit/ch1b/ff.py "$m" 60
             sudo pkill -f "audit/ch1b/dnsf.py $m" || true
             echo "names asked ($m):"; sort "/tmp/dnsf-$m.log" | uniq -c | sort -rn | head -25
           done
