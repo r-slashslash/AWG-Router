@@ -5,6 +5,10 @@
 # установщика «готового образа нет» с IMAGES на несуществующий отпечаток), обновление 1.26.0 → ветка, откат на 1.26.0 и снова
 # вперёд с настоящими перезагрузками в обоих режимах, место на диске до и после, что видит Docker (iview.py), мимо выходов — 0
 # (сайт SITE1 за мёртвым выходом «По умолчанию»: счётчики сайта и ответы клиентам), потом VPS как был (samesys).
+# Часть 5б — новая установка ветки с выключенными протоколами (шаги ninst, noff, nprep, nedit, nwatch, nlocal, ctout,
+# npost, non; основа — audit/m6/ni.sh части 4б): всё выключено, ни один порт не слушает (взгляд nwatch.py раз в 0,05 с — с
+# начала установки и с первых секунд загрузки), снаружи — молчит (машина GitHub из настоящего интернета: ext25.py; своя сеть
+# uout по IPv4 и IPv6), правки до включения, настоящая перезагрузка, включение каждого — клиенты всех трёх доходят.
 # Основа — audit/vps24 этапа 2.4 (установка, клиенты, перезагрузка, удаление «убрать всё», vpsback, samesys) и iview.py стенда
 # части 4 этапа 2.5 (audit/m6 ветки audit-tmp-25g). Адреса сервера не печатаются (::add-mask:: и замена в выводе).
 #   sudo bash vps.sh <метка> <шаг> [аргументы]
@@ -247,10 +251,195 @@ others() { # $1 метка: вход WireGuard и SOCKS5 — какие есть
     t=$(wait_wg 120) && res "$1: the WireGuard client reaches SITE2 (${t}s)" || res "$1: FAIL the WireGuard client does NOT reach SITE2 ($(tail -n 1 "$L/probe-wg.log"))"
   fi
   if [ -s "$P/sport" ]; then
-    for u in loc out4; do
+    for u in loc out4 out6; do
+      [ -s "$P/pw-$u" ] || continue
       t=$(wait_log "$L/sp-$u.log" 120 2) && res "$1: SOCKS5 $u reaches SITE2 (${t}s)" || res "$1: FAIL SOCKS5 $u does NOT reach SITE2 ($(tail -n 1 "$L/sp-$u.log"))"
     done
   fi
+}
+
+# ---- часть 5б: новая установка с выключенными протоколами (основа — audit/m6/ni.sh части 4б) ----
+NI_AWGP2=24799; NI_WGP2=27311; NI_WGNET2=10.77.7.0/24; NI_SP2=27322; NI_SNET2=10.78.8.0/24
+WGD=$DIR/awg-server/wg
+OWNG=$DIR/awg-server/data/awgr-guard-awg0.nft
+ni_wgp() { sed -n 's/^ListenPort *= *//p' "$WGD/awgw0.conf" 2>/dev/null | head -1; }
+ni_wgnet() { sed -n 's/^Address *= *//p' "$WGD/awgw0.conf" 2>/dev/null | cut -d, -f1 | head -1; }
+ni_sp() { sed -n 's/^ListenPort *= *//p' "$SDIR/socks.conf" 2>/dev/null | head -1; }
+ni_snet() { sed -n 's/^Address *= *//p' "$SDIR/socks.conf" 2>/dev/null | cut -d, -f1 | head -1; }
+ni_srv() { api GET server 2>/dev/null; }
+ni_sw() { ni_srv | jq_py 'json.dumps([d.get("awg_on"), (d.get("wg") or {}).get("on"), (d.get("socks") or {}).get("on")])' 2>/dev/null; }
+ni_ap() { ni_srv | jq_py 'd.get("port") or ""' 2>/dev/null; }
+ni_apnow() { if [ -f "$P/edited" ]; then echo "$NI_AWGP2"; else cut -d' ' -f1 "$P/ports-first" 2>/dev/null; fi; }
+insub() { python3 -c 'import ipaddress,sys; sys.exit(0 if ipaddress.ip_interface(sys.argv[1]).network.subnet_of(ipaddress.ip_network(sys.argv[2])) else 1)' "$1" "$2" 2>/dev/null; }
+ni_listen() { # $1 порт → «udp»/«tcp»: кто слушает на хосте
+  local o=""
+  ss -Hlun 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$1\$" && o="udp"
+  ss -Hltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$1\$" && o="$o tcp"
+  echo "$o"
+}
+ni_ports() { # порты серверов (первые и после правки) → файл взгляда
+  local a w s
+  read -r a w s <"$P/ports-first" 2>/dev/null
+  echo "awg:${a:-0} awg2:$NI_AWGP2 wg:${w:-0} wg2:$NI_WGP2 socks:${s:-0} socks2:$NI_SP2" >"$L/ni-ports"
+}
+ni_allports() { tr ' ' '\n' <"$L/ni-ports" 2>/dev/null | cut -d: -f2 | grep -vx 0 | grep . | sort -u; }
+probesvc() { # служба проб и взгляда при загрузке — до Docker и служб серверов
+  cat >/etc/systemd/system/awgr25-probe.service <<UNIT
+[Unit]
+Description=AWG Router stage 2.5 part 5 probes (temporary)
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=docker.service containerd.service network-online.target awg-quick@awg0.service awg-router-wg.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$P/boot.sh 7200
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+}
+awgconf() { # $1 ключ клиента AmneziaWG, $2 порт сервера, $3 файл конфига (для setconf), $4 файл адреса
+  api GET "users/$(qk "$1")/config" | jq_py 'd["conf"]' >"$L/c-orig.conf"
+  python3 - "$L/c-orig.conf" "$HIP:$2" "$3" "$4" "$S1/32, $S2/32, $DNSIP/32" <<'PY'
+import sys
+src, ep, out, addr, allowed = sys.argv[1:6]
+iface, peer, sec = [], [], None
+for ln in open(src).read().splitlines():
+    s = ln.strip()
+    if s.startswith("["):
+        sec = s
+        continue
+    if not s or "=" not in s:
+        continue
+    k, v = [x.strip() for x in s.split("=", 1)]
+    if sec == "[Interface]":
+        if k == "Address":
+            open(addr, "w").write(v.split(",")[0].strip())
+        if k in ("DNS", "Address", "MTU"):
+            continue
+        iface.append(f"{k} = {v}")
+    elif sec == "[Peer]":
+        if k in ("AllowedIPs", "Endpoint", "PersistentKeepalive"):
+            continue
+        peer.append(f"{k} = {v}")
+open(out, "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
+                     + f"\nEndpoint = {ep}\nAllowedIPs = {allowed}\nPersistentKeepalive = 5\n")
+PY
+  rm -f "$L/c-orig.conf"; chmod 600 "$3" "$4"
+}
+ni_quiet() { # $1 метка: у выключенных ничего не работает, ни один порт серверов (первый и после правки) не слушает
+  local bad="" p
+  if hmode; then
+    [ -d /sys/class/net/awg0 ] && bad="$bad host-awg0"
+    systemctl is-active -q awg-quick@awg0 2>/dev/null && bad="$bad host-service"
+  else [ "$(docker container inspect -f '{{.State.Running}}' amnezia-awg2 2>/dev/null)" = true ] && bad="$bad own-running"; fi
+  [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && bad="$bad wg-input"
+  systemctl is-active -q awg-router-wg 2>/dev/null && bad="$bad wg-service"
+  [ -d /sys/class/net/awgw0 ] && bad="$bad awgw0"
+  [ "$(docker container inspect -f '{{.State.Running}}' awg-router-socks 2>/dev/null)" = true ] && bad="$bad socks-input"
+  for p in $(ni_allports); do [ -n "$(ni_listen "$p")" ] && bad="$bad listen:$p"; done
+  if [ -z "$bad" ]; then res "$1: quiet - nothing runs, no server port listens ($(ni_allports | tr '\n' ' ')) (as it must)"
+  else res "$1: FAIL NI-OPEN:$bad"; fi
+}
+ni_off() { # $1 метка, $2 ожидаемые выключатели [AmneziaWG, WireGuard, SOCKS5]
+  local sw ap wp sp own
+  sw=$(ni_sw)
+  [ "$sw" = "$2" ] && res "$1: switches [AmneziaWG, WireGuard, SOCKS5] = $sw (as it must)" || res "$1: FAIL NI-SWITCH switches = $sw, want $2"
+  ap=$(ni_apnow); wp=$(ni_wgp); sp=$(ni_sp)
+  [ -n "$wp" ] && [ -n "$(ni_wgnet)" ] && res "$1: WireGuard (off) has its port $wp and subnet $(ni_wgnet)" || res "$1: FAIL NI-NOFILES WireGuard has no port or subnet"
+  [ -n "$sp" ] && [ -n "$(ni_snet)" ] && res "$1: SOCKS5 (off) has its port $sp and subnet $(ni_snet)" || res "$1: FAIL NI-NOFILES SOCKS5 has no port or subnet"
+  if [ -n "$ap" ] && [ -n "$wp" ] && [ -n "$sp" ] && [ "$ap" != "$wp" ] && [ "$ap" != "$sp" ] && [ "$wp" != "$sp" ]; then res "$1: three different ports: AmneziaWG $ap, WireGuard $wp, SOCKS5 $sp"
+  else res "$1: FAIL NI-PORTS AmneziaWG ${ap:-?}, WireGuard ${wp:-?}, SOCKS5 ${sp:-?}"; fi
+  if hmode; then
+    if systemctl is-enabled -q awg-quick@awg0 2>/dev/null; then res "$1: FAIL NI-HOST the AmneziaWG service is enabled"
+    else res "$1: the AmneziaWG service: $(systemctl is-active awg-quick@awg0 2>/dev/null)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null), awg0 $([ -d /sys/class/net/awg0 ] && echo up || echo none)"; fi
+  else
+    own=$(docker container inspect -f '{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null | head -1)
+    case "$own" in "created no"|"exited no") res "$1: own container made, not running, policy no ($own); guard [$(head -1 "$OWNG" 2>/dev/null | cut -c1-60)]" ;;
+      *) res "$1: FAIL NI-OWN own container: ${own:-none}" ;; esac
+  fi
+  res "$1: WireGuard container $(cst awg-router-wg), service $(systemctl is-active awg-router-wg 2>/dev/null); SOCKS5 container $(cst awg-router-socks); awg-off.json $([ -f "$DIR/data/awg-off.json" ] && echo yes || echo no), new-install.json $([ -f "$DIR/data/new-install.json" ] && echo left || echo gone)"
+  ni_quiet "$1"
+  iv "$1"
+}
+ni_client_quiet() { # $1 метка: клиент AmneziaWG выключенного сервера — без рукопожатия и ни одного ответа сайта с последнего запуска проб
+  local t0 hs ok n
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  hs=$(ip netns exec ucli "$P/bin/awg" show ucli0 latest-handshakes 2>/dev/null | awk '{print $2}')
+  n=$(awk -v t="$t0" '$1 >= t' "$L/probe.log" 2>/dev/null | wc -l)
+  ok=$(awk -v t="$t0" '$1 >= t && ($2 == "OK" || $3 == "OK")' "$L/probe.log" 2>/dev/null | wc -l)
+  if [ "${hs:-0}" = 0 ] && [ "$ok" = 0 ] && [ "$n" -gt 0 ]; then res "$1: the AmneziaWG client of the switched-off server gets nowhere: no handshake, SITE2 0 of $n tries (as it must)"
+  else res "$1: FAIL NI-CLIENT the AmneziaWG client of the switched-off server: handshake=${hs:-?}, OK $ok of $n"; fi
+}
+ni_socks_quiet() { # $1 метка, $2 с какого времени: пробы SOCKS5 со всех сторон — только SILENT или RST (дальше TCP никто)
+  local u f c bad=""
+  for u in loc out4 out6; do
+    f="$L/sp-$u.log"; [ -s "$f" ] || continue
+    c=$(awk -v t="$2" '$1 >= t {print $2}' "$f" | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}')
+    awk -v t="$2" '$1 >= t && $2 != "SILENT" && $2 != "RST" && $2 != "NOPORT"' "$f" | grep -q . && bad="$bad $u"
+    res "$1: SOCKS5 probe $u while off: ${c:-no tries}"
+  done
+  [ -z "$bad" ] && res "$1: SOCKS5 - no side got past TCP (SILENT or RST only, as it must)" || res "$1: FAIL NI-SOCKS a side got further than SILENT/RST:$bad"
+}
+ni_watch_report() { # $1 метка: с начала новой установки (ni-t0) до этого мига
+  python3 - "$L/nwatch.log" "$(cat "$L/ni-t0" 2>/dev/null || echo 0)" "$(ni_allports | tr '\n' ',')" "$MODE" "$1" <<'PY' | tee -a "$L/results.txt"
+import sys
+import time
+f, t0, ports, mode, label = sys.argv[1], float(sys.argv[2]), {int(x) for x in sys.argv[3].split(",") if x}, sys.argv[4], sys.argv[5]
+t1 = time.time()
+n = downs = 0
+bad = []
+try:
+    lines = open(f).read().splitlines()
+except OSError:
+    lines = []
+for ln in lines:
+    p = ln.split()
+    try:
+        t = float(p[0])
+    except (ValueError, IndexError):
+        continue
+    if t < t0 or t > t1:
+        continue
+    n += 1
+    kv = dict(x.split("=", 1) for x in p[1:] if "=" in x)
+    downs += kv.get("docker") == "down"
+    b = [f"{k}=running" for k in ("awg", "wg", "socks") if kv.get(k) == "running"]
+    b += [f"{k}=1" for k in ("awg0", "awgw0") if kv.get(k) == "1"]
+    for k in ("u", "t"):
+        got = {int(x) for x in kv.get(k, "[]").strip("[]").split(",") if x.isdigit()}
+        if got & ports:
+            b.append(f"{k}-listen={sorted(got & ports)}")
+    if b:
+        bad.append(f"{t:.2f} " + " ".join(b))
+print(f"RESULT {mode} {label}: the look every 0.05 s - {n} changes over {t1 - t0:.0f}s (Docker not answering in {downs}); server ports {sorted(ports)}")
+if not n:
+    print(f"RESULT {mode} {label}: FAIL NI-WATCH no look lines")
+elif bad:
+    print(f"RESULT {mode} {label}: FAIL NI-UP something ran or a server port listened before switching on: {'; '.join(bad[:5])}")
+else:
+    print(f"RESULT {mode} {label}: nothing ran and no server port listened before switching on (as it must)")
+PY
+}
+ni_target() { # $1 файл: адрес, порты (нынешние и до правки), конфиги клиентов «снаружи», пользователь SOCKS5 «снаружи»
+  local a0 w0 s0
+  read -r a0 w0 s0 <"$P/ports-first"
+  python3 - "$1" "$HIP" "$(ni_apnow)" "$a0" "$(ni_wgp)" "$w0" "$(ni_sp)" "$s0" "$P" <<'PY'
+import json, os, sys
+out, h, ap, ap0, wp, wp0, sp, sp0, P = sys.argv[1:10]
+def rd(n):
+    try:
+        return open(os.path.join(P, n)).read()
+    except OSError:
+        return ""
+pw = rd("pw-ext").strip()
+t = {"h": h, "ap": ap, "ap0": ap0, "wp": wp, "wp0": wp0, "sp": sp, "sp0": sp0,
+     "ac": rd("ext-a.conf"), "aa": rd("ext-a-addr").strip(), "wc": rd("ext-w.conf"), "wa": rd("ext-w-addr").strip(),
+     "u": [["p25ext", pw]] if pw else []}
+open(out, "w").write(json.dumps(t))
+os.chmod(out, 0o600)
+PY
 }
 
 case "$STEP" in
@@ -497,7 +686,7 @@ def where(t):
     prev = [m for m in marks if m[0] <= t]
     return f"+{t - prev[-1][0]:.1f}s after '{prev[-1][1][:90]}'" if prev else "before any mark"
 got = {}
-for f, who, k in (("probe.log", "AmneziaWG", 1), ("probe-wg.log", "WireGuard", 1), ("sp-loc.log", "SOCKS5 loc", 2), ("sp-out4.log", "SOCKS5 out4", 2)):
+for f, who, k in (("probe.log", "AmneziaWG", 1), ("probe-wg.log", "WireGuard", 1), ("sp-loc.log", "SOCKS5 loc", 2), ("sp-out4.log", "SOCKS5 out4", 2), ("sp-out6.log", "SOCKS5 out6", 2)):
     n = 0
     try:
         for ln in open(f"{L}/{f}"):
@@ -548,7 +737,7 @@ clean)
   systemctl disable awgr25-probe.service >/dev/null 2>&1; rm -f /etc/systemd/system/awgr25-probe.service; systemctl daemon-reload
   systemctl reset-failed awgr25-live.service >/dev/null 2>&1
   pkill -f "python3 $P/" 2>/dev/null; pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
-  pkill -f "$HERE/msamp.py" 2>/dev/null
+  pkill -f "$HERE/msamp.py" 2>/dev/null; rm -f "$P/nw-on"
   for n in usite ucli uout uwg; do ip netns del "$n" 2>/dev/null; done
   for i in usite0 uc0 uo0 uw0; do ip link del "$i" 2>/dev/null; done
   if command -v awg-router >/dev/null 2>&1 && [ -d "$DIR" ]; then
@@ -607,6 +796,155 @@ bye)  # стенд прочь целиком: его папки и снимки;
   rm -rf "${P:?}" "${L:?}" "${SNAP:?}"
   for d in /opt/awgr24 /var/lib/awgr24; do [ -d "$d" ] && rmdir "$d" 2>/dev/null && echo "removed the empty $d"; done
   res "bye: $P $([ -e "$P" ] && echo left || echo gone), $L $([ -e "$L" ] && echo left || echo gone), $SNAP $([ -e "$SNAP" ] && echo left || echo gone)" ;;
+
+# ---- часть 5б: новая установка ветки с выключенными протоколами (основа — audit/m6/ni.sh части 4б) ----
+ninst)  # $3 container | host: новая установка ветки (архив с IMAGES — настоящее скачивание образа); взгляд — до неё
+  [ -e "$DIR" ] && { res "ninst: $DIR exists - the VPS is not clean, stop"; exit 1; }
+  for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do docker container inspect "$x" >/dev/null 2>&1 && { res "ninst: container $x exists, stop"; exit 1; }; done
+  [ -e /etc/amnezia/amneziawg ] && { res "ninst: /etc/amnezia/amneziawg exists - a host server left, stop"; exit 1; }
+  ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print $1}' | sort -u >"$P/ufw-before"
+  echo "$3" >"$P/mode"; rm -f "$P"/sport "$P"/wgc.conf "$P"/ucli0.conf "$P"/client-addr "$P"/ports-first
+  for x in "$P/bin" "$P/site"; do mkdir -p "$x"; done; echo SITE-ANSWER >"$P/site/x"
+  cp "$HERE"/{boot.sh,probe.py,echo.py,sprobe.py,nwatch.py,ext25.py} "$P/"; chmod 755 "$P/boot.sh"
+  echo "$HIP" >"$P/hostip"; [ -n "$HIP6" ] && echo "$HIP6" >"$P/hostip6"; chmod 600 "$P"/hostip*
+  for u in loc out4 out6 ext; do [ -s "$P/pw-$u" ] || python3 -c 'import secrets; print("P5b-" + secrets.token_urlsafe(10))' >"$P/pw-$u"; done
+  [ -n "$HIP6" ] || rm -f "$P/pw-out6"
+  chmod 600 "$P"/pw-*
+  for x in $NI_AWGP2 $NI_WGP2 $NI_SP2; do [ -n "$(ni_listen "$x")" ] && res "ninst: FAIL the port $x for the edits is busy here: $(ni_listen "$x")"; done
+  probesvc
+  echo "awg2:$NI_AWGP2 wg2:$NI_WGP2 socks2:$NI_SP2" >"$L/ni-ports"
+  touch "$P/nw-on"; live 7200
+  date +%s.%N >"$L/ni-t0"
+  mkdir -p "$DIR" && tar -xzf "$P/branch.tgz" --strip-components=1 -C "$DIR"
+  t0=$(date +%s.%N); r0=$(rxb); d0=$(dused)
+  mark "new install of the branch ($3)"
+  env AWGR_INSTALL="$3" AWGR_ACCESS=ssh bash "$DIR/install.sh" </dev/null >"$L/install.log" 2>&1
+  rc=$?; hide_secrets "$DIR"; tail -n 6 "$L/install.log" | sed 's/\x1b\[[0-9;]*m//g' | noip
+  t=$(wait_panel 1.27.0 300) && res "ninst: new install of the branch ($3) rc=$rc in $(since "$t0")s, rx $(mb $(( $(rxb) - r0 ))) MB, / used +$(( $(dused) - d0 )) MB; the panel sees the server (${t}s)" \
+    || { res "ninst: FAIL new install rc=$rc, the panel does NOT see the server"; exit 1; }
+  res "ninst: the installer said: $(grep -E 'Downloading|Off, no ports|switched off|AmneziaWG|WireGuard|SOCKS5|Done' "$L/install.log" | sed 's/\x1b\[[0-9;]*m//g' | tr -s ' ' | tr '\n' '|' | cut -c1-600 | noip)"
+  for _ in $(seq 1 40); do [ -n "$(ni_wgp)" ] && [ -n "$(ni_sp)" ] && break; sleep 2; done
+  echo "$(ni_ap) $(ni_wgp) $(ni_sp)" >"$P/ports-first"
+  ni_ports
+  disk "new install"; iv "new install" ;;
+
+noff)  # $3 метка, $4 ожидаемые выключатели: выключенные — сервер это его файлы, ничего не работает, ни один порт не слушает
+  ni_off "$3" "${4:-[false, false, false]}" ;;
+
+nprep)  # мёртвый выход «По умолчанию», SITE2 — «Напрямую»; клиент AmneziaWG — выключенному серверу (это можно); пользователи
+  # SOCKS5 — выключенному (файлы есть с части 3в); клиент и пробы SOCKS5 со всех сторон — 30 с никуда
+  k1=$(docker exec awg-router awg genkey); k2=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
+  conf=$(printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.10:51820\n' "$k1" "$k2")
+  body=$(python3 -c 'import json,sys; print(json.dumps({"name": "dead-exit", "config": sys.argv[1], "fallback": "block", "make_default": True}))' "$conf")
+  eid=$(api POST upstreams "$body" | jq_py 'd["id"]'); echo "$eid" >"$P/eid"
+  lid=$(api POST lists "{\"kind\": \"manual\", \"source\": \"$S2/32\", \"name\": \"site2\"}" | jq_py 'd["id"]'); echo "$lid" >"$P/lid2"
+  r=$(api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}]}")
+  echo "$r" | grep -q http_error && res "nprep: FAIL routing: $(echo "$r" | head -c 200)" || res "nprep: the dead exit by default, SITE2 Direct"
+  pk=$(api POST users '{"name":"vps-awg"}' | jq_py 'd["public_key"]') || { res "nprep: FAIL no AmneziaWG client for the switched-off server"; exit 1; }
+  echo "$pk" >"$P/pk-awg"
+  pk2=$(api POST users '{"name":"vps-awg-ext"}' | jq_py 'd["public_key"]') || res "nprep: FAIL no second AmneziaWG client (for the real internet)"
+  echo "$pk2" >"$P/pk-awg-ext"; res "nprep: two AmneziaWG clients added to the switched-off server (on the VPS and from the real internet)"
+  awgconf "$pk" "$(ni_apnow)" "$P/ucli0.conf" "$P/client-addr"
+  awgconf "$pk2" "$(ni_apnow)" "$P/ext-a.conf" "$P/ext-a-addr"
+  for b in awg amneziawg-go; do docker cp "awg-router:/usr/bin/$b" "$P/bin/$b"; done
+  for u in loc out4 out6 ext; do
+    [ -s "$P/pw-$u" ] || continue
+    r=$(api POST users "{\"name\": \"p5b-$u\", \"proto\": \"socks\", \"login\": \"p25$u\", \"password\": \"$(cat "$P/pw-$u")\"}")
+    echo "$r" | grep -q public_key && res "nprep: SOCKS5 user $u added while SOCKS5 is off" || res "nprep: FAIL no SOCKS5 user $u while off: $(echo "$r" | head -c 200)"
+  done
+  ni_sp >"$P/sport"
+  live 7200
+  sleep 30
+  ni_client_quiet "nprep: 30 s after the client was added"
+  ni_socks_quiet "nprep" "$(cat "$L/ni-t0")"
+  sitecnt "$L/cnt-start.json" ;;
+
+nedit)  # правки до включения: порт AmneziaWG, порт и подсеть WireGuard и SOCKS5 — в файлы; клиент — на новый порт: никуда
+  r=$(api PUT server "{\"port\": $NI_AWGP2}"); res "nedit: AmneziaWG port $NI_AWGP2 while off → $(echo "$r" | head -c 160 | noip)"
+  r=$(api PUT server "{\"wg\": {\"port\": $NI_WGP2, \"address\": \"$NI_WGNET2\"}}"); res "nedit: WireGuard port $NI_WGP2 subnet $NI_WGNET2 while off → $(echo "$r" | head -c 160 | noip)"
+  r=$(api PUT server "{\"socks\": {\"port\": $NI_SP2, \"address\": \"$NI_SNET2\"}}"); res "nedit: SOCKS5 port $NI_SP2 subnet $NI_SNET2 while off → $(echo "$r" | head -c 160 | noip)"
+  sleep 8
+  [ "$(ni_wgp)" = "$NI_WGP2" ] && insub "$(ni_wgnet)" "$NI_WGNET2" && res "nedit: WireGuard's file has port $NI_WGP2 and $(ni_wgnet)" || res "nedit: FAIL NI-EDIT WireGuard's file: port $(ni_wgp) $(ni_wgnet)"
+  [ "$(ni_sp)" = "$NI_SP2" ] && insub "$(ni_snet)" "$NI_SNET2" && res "nedit: SOCKS5's file has port $NI_SP2 and $(ni_snet)" || res "nedit: FAIL NI-EDIT SOCKS5's file: port $(ni_sp) $(ni_snet)"
+  res "nedit: AmneziaWG api: $(ni_srv | jq_py 'json.dumps({k: d.get(k) for k in ("awg_on", "port", "pending")})' 2>/dev/null)"
+  ni_sp >"$P/sport"; ni_ports
+  touch "$P/edited"
+  awgconf "$(cat "$P/pk-awg")" "$NI_AWGP2" "$P/ucli0.conf" "$P/client-addr"
+  awgconf "$(cat "$P/pk-awg-ext")" "$NI_AWGP2" "$P/ext-a.conf" "$P/ext-a-addr"
+  live 7200; sleep 25
+  ni_client_quiet "nedit: the client on the new port $NI_AWGP2"
+  ni_socks_quiet "nedit" "$(cat "$L/ni-t0")"
+  ni_quiet "nedit" ;;
+
+nwatch)  # $3 метка: от начала новой установки (ni-t0) до этого мига — поднималось ли что-нибудь, слушал ли хоть один порт серверов
+  ni_watch_report "$3" ;;
+
+nlocal)  # $3 off|on: «снаружи» с самого VPS — своя сеть uout к настоящим адресам IPv4 и IPv6 (UDP, TCP и SOCKS5)
+  ni_target "$L/t-local.json"
+  for h in "$HIP" "$HIP6"; do
+    [ -n "$h" ] || continue
+    ip netns exec uout python3 "$P/ext25.py" "$L/t-local.json" "$3" "local-$([ "${h#*:}" != "$h" ] && echo v6 || echo v4)" --net-only --host "$h" 2>&1 | noip | tee -a "$L/results.txt"
+  done
+  rm -f "$L/t-local.json" ;;
+
+ctout)  # цель для машины GitHub — шифром: ключ AES (RSA-OAEP её открытым ключом) и данные (AES); печатается только шифр
+  echo "$PUB_B64" | base64 -d >"$L/pub.pem"
+  ni_target "$L/t.json"
+  K=$(openssl rand -hex 32)
+  ck=$(printf %s "$K" | openssl pkeyutl -encrypt -pubin -inkey "$L/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 | base64 -w0)
+  cd=$(K=$K openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:K <"$L/t.json" | base64 -w0)
+  rm -f "$L/t.json" "$L/pub.pem"
+  echo "CT $ck.$cd" ;;
+
+npost)  # после настоящей загрузки, всё ещё выключено: ничего не поднялось, ни один порт не слушал с первых секунд загрузки
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 150 ]; do sleep 5; done
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  b0=$(python3 -c "import time; print(time.time() - float(open('/proc/uptime').read().split()[0]))")
+  res "after reboot ($(nmode) mode, all off): boot.sh (and the look every 0.05 s) started $(python3 -c "print(round($t0 - $b0, 1))")s after the kernel"
+  t=$(wait_panel 1.27.0 300) && res "after reboot: the panel 1.27.0 sees the server (looked ${t}s)" || res "after reboot: FAIL the panel does NOT see the server"
+  res "after reboot: the first look at $(awk -v t="$t0" '$1 >= t {print $2; exit}' "$L/nwatch.log") and when Docker answered: $(awk -v t="$t0" '$1 >= t && $2 != "docker=down" {print $1 - t "s after boot.sh: " $2, $3, $4, $5, $6, $7; exit}' "$L/nwatch.log")"
+  sleep 20
+  ni_off "after reboot" '[false, false, false]'
+  ni_client_quiet "after reboot"
+  ni_socks_quiet "after reboot" "$t0"
+  ni_watch_report "after reboot: from the new install through the real reboot" ;;
+
+non)  # включение каждого из панели — на портах и подсетях, которые поменяли выключенному; клиенты всех трёх доходят
+  ni_watch_report "before switching on"
+  rm -f "$P/nw-on"
+  mark "switch on AmneziaWG"; t0=$(date +%s.%N)
+  res "non: AmneziaWG on: $(api PUT server '{"awg_on": true}' | head -c 200 | noip)"
+  t=$(wait_site2 150) && res "non: AmneziaWG on - the client (added while off) reaches SITE2 on port $NI_AWGP2 after ${t}s" || res "non: FAIL the AmneziaWG client does NOT reach SITE2 on port $NI_AWGP2"
+  if hmode; then res "non: AmneziaWG on: service $(systemctl is-active awg-quick@awg0)/$(systemctl is-enabled awg-quick@awg0) awg0 $([ -d /sys/class/net/awg0 ] && echo up || echo none), ufw $NI_AWGP2/udp: $(ufw status 2>/dev/null | grep -cE "^$NI_AWGP2/udp +ALLOW") rule(s)"
+  else res "non: AmneziaWG on: own container $(cst amnezia-awg2), guard [$(head -1 "$OWNG" 2>/dev/null | cut -c1-40)]"; fi
+  [ -n "$(ni_listen "$NI_AWGP2")" ] && res "non: AmneziaWG listens on $NI_AWGP2 ($(ni_listen "$NI_AWGP2" | xargs))" || res "non: FAIL nobody listens on $NI_AWGP2"
+  p0=$(cut -d' ' -f1 "$P/ports-first"); [ -n "$(ni_listen "$p0")" ] && res "non: FAIL the old AmneziaWG port $p0 listens" || res "non: the old AmneziaWG port $p0 is silent"
+  mark "switch on WireGuard"
+  res "non: WireGuard on: $(api PUT server '{"wg": {"on": true}}' | head -c 200 | noip)"
+  for i in $(seq 1 120); do
+    if hmode; then [ "$(systemctl is-active awg-router-wg 2>/dev/null)" = active ] && break
+    else [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ] && break; fi
+    sleep 1
+  done
+  res "non: the WireGuard server after ${i}s: container $(cst awg-router-wg), service $(systemctl is-active awg-router-wg 2>/dev/null); port $(ni_wgp) (set while off: $NI_WGP2)"
+  [ "$(ni_wgp)" = "$NI_WGP2" ] || res "non: FAIL NI-EDIT WireGuard runs on $(ni_wgp), set $NI_WGP2 while off"
+  for who in ext loc; do
+    pk=$(api POST users "{\"name\": \"vps-wg-$who\", \"proto\": \"wg\"}" | jq_py 'd["public_key"]') || res "non: FAIL no WireGuard client $who"
+    echo "$pk" >"$P/pk-wg-$who"
+    api GET "users/$(qk "$pk")/config" | jq_py 'd["conf"]' >"$L/wg-orig.conf"
+    mkwg "$L/wg-orig.conf"; rm -f "$L/wg-orig.conf"
+    [ "$who" = ext ] && { mv "$P/wgc.conf" "$P/ext-w.conf"; mv "$P/wg-addr" "$P/ext-w-addr"; }
+  done
+  insub "$(cat "$P/wg-addr")" "$NI_WGNET2" && res "non: the WireGuard client's address is in the subnet set while off" || res "non: FAIL NI-EDIT the WireGuard client's address is not in $NI_WGNET2"
+  docker cp awg-router:/usr/bin/wg "$P/bin/wg" 2>/dev/null
+  mark "switch on SOCKS5"
+  res "non: SOCKS5 on: $(api PUT server '{"socks": {"on": true}}' | head -c 200 | noip)"
+  for i in $(seq 1 180); do [ "$(cst awg-router-socks)" = running/always ] && [ -n "$(ni_listen "$NI_SP2")" ] && break; sleep 1; done
+  res "non: the SOCKS5 input after ${i}s: $(cst awg-router-socks), port $(ni_sp) (set while off: $NI_SP2), listens: $(ni_listen "$NI_SP2" | xargs)"
+  ni_sp >"$P/sport"
+  live 7200
+  others "non"
+  sleep 10; disk "all on"; iv "all on" ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
 esac

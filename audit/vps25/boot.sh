@@ -13,7 +13,10 @@ NM=$(cat "$P/mode" 2>/dev/null || echo container)
 export PATH="$P/bin:$PATH"
 mkdir -p "$L"
 echo "$(date +%s.%N) boot.sh start mode=$NM uptime=$(cut -d' ' -f1 /proc/uptime)" >>"$L/marks.txt"
-pkill -f "python3 $P/" 2>/dev/null; pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
+pkill -f "python3 $P/" 2>/dev/null
+# часть 5б: взгляд «что поднято и что слушает» — первым, с первых секунд загрузки (служба — до Docker и служб серверов)
+[ -f "$P/nw-on" ] && nohup python3 "$P/nwatch.py" "$L/ni-ports" "$DUR" >>"$L/nwatch.log" 2>&1 &
+ pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
 for n in usite ucli uout uwg; do ip netns del "$n" 2>/dev/null; done
 for i in usite0 uc0 uo0 uw0; do ip link del "$i" 2>/dev/null; done
 ip netns add usite; ip link add usite0 type veth peer name usite1; ip link set usite1 netns usite
@@ -39,8 +42,8 @@ for s in $S1 $S2; do for p in $SP $SP5; do
 done; done
 nohup ip netns exec usite python3 "$P/echo.py" "$S2" 17 >/dev/null 2>&1 &
 ip netns add uout; ip link add uo0 type veth peer name uo1; ip link set uo1 netns uout
-ip addr add 192.0.2.1/24 dev uo0; ip link set uo0 up
-ip netns exec uout sh -c "ip addr add 192.0.2.2/24 dev uo1; ip link set uo1 up; ip link set lo up; ip route add default via 192.0.2.1"
+ip addr add 192.0.2.1/24 dev uo0; ip -6 addr add 2001:db8:e2e::1/64 dev uo0 nodad; ip link set uo0 up
+ip netns exec uout sh -c "ip addr add 192.0.2.2/24 dev uo1; ip -6 addr add 2001:db8:e2e::2/64 dev uo1 nodad; ip link set uo1 up; ip link set lo up; ip route add default via 192.0.2.1; ip -6 route add default via 2001:db8:e2e::1"
 if [ -s "$P/ucli0.conf" ]; then
   ip netns add ucli; ip link add uc0 type veth peer name uc1; ip link set uc1 netns ucli
   ip addr add 10.251.0.1/30 dev uc0; ip link set uc0 up
@@ -66,11 +69,13 @@ if [ -s "$P/wgc.conf" ]; then
   nohup ip netns exec uwg python3 "$P/probe.py" "$S1" "$S2" "$SP" "$DUR" >>"$L/probe-wg.log" 2>&1 &
 fi
 if [ -s "$P/sport" ]; then
-  for who in loc out4; do
+  for who in loc out4 out6; do
     case $who in
       loc) ns=""; ip=127.0.0.1 ;;
       out4) ns="ip netns exec uout"; ip=$(cat "$P/hostip") ;;
+      out6) ns="ip netns exec uout"; ip=$(cat "$P/hostip6" 2>/dev/null) ;;
     esac
+    [ -s "$P/pw-$who" ] || continue
     [ -n "$ip" ] || continue
     nohup $ns python3 "$P/sprobe.py" "$ip" "$P/sport" "p25$who" "$(cat "$P/pw-$who")" "$S1" "$S2" "$SP5" 17 1 "$DUR" >>"$L/sp-$who.log" 2>&1 &
   done
