@@ -16,6 +16,12 @@ echo "$(date +%s.%N) boot.sh start mode=$NM uptime=$(cut -d' ' -f1 /proc/uptime)
 pkill -f "python3 $P/" 2>/dev/null
 # часть 5б: взгляд «что поднято и что слушает» — первым, с первых секунд загрузки (служба — до Docker и служб серверов)
 [ -f "$P/nw-on" ] && nohup python3 "$P/nwatch.py" "$L/ni-ports" "$DUR" >>"$L/nwatch.log" 2>&1 &
+# проверка Ч, часть 3а (Н36): запись порта SOCKS5 и взгляд ядра — с первых секунд загрузки (если ещё не идут)
+Q=/opt/awgr-ch3a
+if [ -f "$P/n36-on" ] && [ -s "$P/sport" ] && [ -s "$Q/hif" ]; then
+  pgrep -f "$Q/caps.py" >/dev/null || nohup python3 "$Q/caps.py" server "$(cat "$Q/hif")" "$(cat "$P/sport")" "$DUR" "$L/caps-$(date +%s).txt" >/dev/null 2>&1 &
+  pgrep -f "$Q/ssmp.py" >/dev/null || nohup python3 "$Q/ssmp.py" "$(cat "$P/sport")" "$DUR" "$L/ssmp.txt" >/dev/null 2>&1 &
+fi
  pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
 for n in usite ucli uout uwg; do ip netns del "$n" 2>/dev/null; done
 for i in usite0 uc0 uo0 uw0; do ip link del "$i" 2>/dev/null; done

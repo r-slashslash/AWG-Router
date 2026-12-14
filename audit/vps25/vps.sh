@@ -20,6 +20,7 @@ DIR=/opt/awg-router
 SDIR=$DIR/awg-server/socks
 P=/opt/awgr25                 # скрипты, программы клиентов, конфиги — переживают перезагрузку
 L=/var/lib/awgr25             # журналы — тоже
+Q=/opt/awgr-ch3a              # проверка Ч, часть 3а: скрипты записи порта SOCKS5 (не под $P: pkill boot.sh их не трогает)
 SNAP=/root/awgr25snap         # снимки системы до стенда и в конце (переживают уборку $P и $L)
 REL=v1.26.0
 REL_URL="https://github.com/r-slashslash/AWG-Router/releases/download/$REL/awg-router.tar.gz"
@@ -981,6 +982,100 @@ rcap)  # разбор записи: каждое соединение к пор�
   python3 "$HERE/capsum.py" "$L/cap.txt" | tee -a "$L/results.txt"
   for u in loc out4 out6; do [ -s "$L/sp-$u.log" ] && res "rcap: SOCKS5 probes $u from the VPS (one connection every 0.3 s, UDP every fifth): $(awk '{print $2}' "$L/sp-$u.log" | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}')"; done
   res "rcap: the SOCKS5 program's log (tail): $(docker logs --tail 30 awg-router-socks 2>&1 | tail -n 12 | tr '\n' '|' | noip | cut -c1-900)" ;;
+
+qrec)  # проверка Ч, часть 3а (Н36): запись порта SOCKS5 на сетевой карте с номерами SYN (caps.py) и взгляд ядра раз в 0,02 с
+  # (ssmp.py: очередь приёма, непрочитанные байты принятых соединений, счётчики TcpExt, процессор программы) — службами вне
+  # задания и с первых секунд каждой загрузки (boot.sh по файлу n36-on); скрипты — в /opt/awgr-ch3a (pkill boot.sh их не трогает)
+  sp=$(cat "$P/sport" 2>/dev/null); [ -n "$sp" ] || sp=$(ni_sp)
+  [ -n "$sp" ] || { res "qrec: FAIL no SOCKS5 port in the files"; exit 1; }
+  echo "$sp" >"$P/sport"
+  mkdir -p "$Q"; cp "$SRC/audit/ch3a"/{caps.py,ssmp.py,capan.py} "$Q/"; echo "$HIF" >"$Q/hif"; touch "$P/n36-on"
+  for u in awgr-ch3a-cap awgr-ch3a-smp; do systemctl stop "$u.service" >/dev/null 2>&1; systemctl reset-failed "$u.service" >/dev/null 2>&1; done
+  pkill -f "$Q/caps.py" 2>/dev/null; pkill -f "$Q/ssmp.py" 2>/dev/null
+  systemd-run --unit=awgr-ch3a-cap -p Type=simple python3 "$Q/caps.py" server "$HIF" "$sp" 7200 "$L/caps-$(date +%s).txt" >/dev/null 2>&1
+  systemd-run --unit=awgr-ch3a-smp -p Type=simple python3 "$Q/ssmp.py" "$sp" 7200 "$L/ssmp.txt" >/dev/null 2>&1
+  mark "qrec $3: capture and the kernel look on the SOCKS5 port"
+  sleep 1; res "qrec $3: capture $(systemctl is-active awgr-ch3a-cap.service), the kernel look $(systemctl is-active awgr-ch3a-smp.service)" ;;
+
+qsum)  # $3 метка, $4 метка в marks.txt — с неё: разбор записи сервера (каждое соединение извне), взгляд ядра, пробы с самого VPS,
+  # журналы программы входа и панели (адресов нет)
+  t0=$(grep -F "$4" "$L/marks.txt" | tail -1 | cut -d' ' -f1); t0=${t0:-0}
+  res "qsum $3: from '$4' ($(python3 -c "import time,sys; print(time.strftime('%H:%M:%S', time.gmtime(float(sys.argv[1]))))" "$t0") UTC), now $(date -u +%T)"
+  cat "$L"/caps-*.txt 2>/dev/null | sort -n >"$L/caps-all.txt"
+  python3 "$Q/capan.py" "$L/caps-all.txt" "$3 server" --since "$t0" --skip-peers "192.0.2.,2001:db8,127." --thr 0.5 | noip | tee -a "$L/results.txt"
+  python3 - "$L/ssmp.txt" "$t0" "$3" <<'PY' | noip | tee -a "$L/results.txt"
+import sys, time
+f, t0, lab = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+hm = lambda t: time.strftime("%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}"
+st, sy, ns, pid, lq, hot = [], [], [], [], [], []
+qstart, qmax = None, 0
+for ln in open(f, errors="replace"):
+    p = ln.split()
+    if len(p) < 2:
+        continue
+    try:
+        t = float(p[0])
+    except ValueError:
+        continue
+    if t < t0:
+        continue
+    k = p[1]
+    if k == "STUCK":
+        st.append(f"{hm(t)} {' '.join(p[2:])}")
+    elif k == "SYNRECV":
+        sy.append(f"{hm(t)} {' '.join(p[2:])}")
+    elif k == "NS":
+        ns.append(f"{hm(t)} {' '.join(p[2:])}")
+    elif k in ("PID", "START", "END"):
+        pid.append(f"{hm(t)} {k} {' '.join(p[2:])}")
+    elif k == "L":
+        qs = [int(x.split("=")[1]) for x in p[2:] if x.startswith("q=")]
+        q = max(qs) if qs else 0
+        if q > 0 and qstart is None:
+            qstart, qmax = t, q
+        elif q > 0:
+            qmax = max(qmax, q)
+        elif q == 0 and qstart is not None:
+            if t - qstart > 0.1:
+                lq.append(f"{hm(qstart)} accept queue {qmax} for {t - qstart:.2f}s")
+            qstart = None
+        if p[2] == "none":
+            lq.append(f"{hm(t)} nobody listens on the port")
+        elif len([x for x in p[2:] if x.startswith("ino=")]) > 1:
+            lq.append(f"{hm(t)} {len([x for x in p[2:] if x.startswith('ino=')])} listening sockets: {' '.join(p[2:])}")
+    elif k == "P":
+        d = dict(x.split("=", 1) for x in p[2:] if "=" in x)
+        try:
+            if int(d.get("cpu_ticks", "+0").lstrip("+")) >= 50:
+                hot.append(f"{hm(t)} {' '.join(p[2:])}")
+        except ValueError:
+            pass
+out = lambda s: print(f"RESULT qsum {lab}: {s}", flush=True)
+out(f"the kernel look: accepted connections with unread bytes over 0.15 s (the program did not read): {len(st)}; "
+    f"half-open over 0.5 s: {len(sy)}; the accept queue non-empty over 0.1 s: {len([x for x in lq if 'accept queue' in x])}; "
+    f"TcpExt changes: {len(ns)}; the program's seconds with half a CPU or more: {len(hot)}")
+for x in pid[:10]:
+    out(f"  program/look: {x}")
+for x in (st + sy + lq)[:30]:
+    out(f"  {x}")
+for x in ns[:20]:
+    out(f"  TcpExt {x}")
+for x in hot[:15]:
+    out(f"  busy {x}")
+PY
+  for u in loc out4 out6; do
+    [ -s "$L/sp-$u.log" ] || continue
+    awk -v t="$t0" '$1 >= t' "$L/sp-$u.log" >"$L/sp-$u.win"
+    res "qsum $3: SOCKS5 probes $u from the VPS (timeout 0.6 s): $(awk '{print $2}' "$L/sp-$u.win" | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}')"
+    awk '$2 != "OK"' "$L/sp-$u.win" | head -8 | while read -r a b c; do res "qsum $3:   probe $u $(python3 -c "import time,sys; t=float(sys.argv[1]); print(time.strftime('%H:%M:%S', time.gmtime(t)) + '.%03d' % int(t % 1 * 1000))" "$a") $b $c"; done
+  done
+  res "qsum $3: the SOCKS5 program's log: $(tail -n 40 "$SDIR/run/socks.log" 2>/dev/null | tr '\n' '|' | noip | cut -c1-1500)"
+  res "qsum $3: the panel's SOCKS5 lines: $(docker logs --timestamps --since "$(python3 -c "import sys; print(int(float(sys.argv[1])))" "$t0")" awg-router 2>&1 | grep -iE 'socks|guard' | tail -n 30 | cut -c1-220 | tr '\n' '|' | noip | cut -c1-3000)" ;;
+
+qbye)  # стенд части 3а прочь: службы записи, скрипты, файл n36-on
+  for u in awgr-ch3a-cap awgr-ch3a-smp; do systemctl stop "$u.service" >/dev/null 2>&1; systemctl reset-failed "$u.service" >/dev/null 2>&1; done
+  pkill -f "$Q/" 2>/dev/null; rm -rf "${Q:?}"; rm -f "$P/n36-on"
+  res "qbye: $Q gone: $([ -e "$Q" ] && echo no || echo yes)" ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
 esac

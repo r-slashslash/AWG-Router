@@ -1,0 +1,286 @@
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 3а (1.27.0): Н36 — одно приветствие SOCKS5 из 12 из настоящего интернета без ответа 8 с
+# (этап 2.5, часть 5б, `phase:m`, задание x3 прогона 49186359023: режим хоста, ~2 минуты после включения SOCKS5, после
+# новой установки и перезагрузки «всё выключено»). Те же шаги стенда audit/vps25 (новая установка, правки выключенного,
+# перезагрузка, включение) и запись на ОБЕИХ сторонах: на VPS — каждый пакет порта SOCKS5 с номерами SYN (audit/ch3a/caps.py)
+# и взгляд ядра раз в 0,02 с (ssmp.py: очередь приёма, непрочитанные байты, TcpExt, процессор программы) — с первых секунд
+# каждой загрузки; на машине GitHub — тот же caps.py и клиент n36c.py (новое соединение раз в 0,4 с: CONNECT SITE2, вход,
+# UDP ASSOCIATE, CONNECT SITE1 за мёртвым выходом; одна связка UDP весь прогон) 10 минут после включения и 12 минут через
+# перезагрузку «всё включено». Соединение у клиента и на сервере сопоставляется по начальному номеру SYN.
+# Фазы: phase:q — режим хоста, phase:qc — режим контейнера (свой контейнер). Удалить вместе с веткой audit-tmp-ch3a-vps;
+# метку audit-ch3a-panel в пакете ghcr.io — владелец.
+name: audit-ch3a
+on:
+  push:
+    branches: [audit-tmp-ch3a-vps]
+permissions:
+  contents: read
+concurrency:
+  group: audit-ch3a
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:q')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch's one image (amd64), audit-ch3a-panel
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          t0=$(date +%s); docker build -q -t "$repo:audit-ch3a-panel" . ; echo "build $(( $(date +%s) - t0 ))s"
+          for i in 1 2 3; do docker push -q "$repo:audit-ch3a-panel" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-ch3a-panel")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
+  key:
+    if: contains(github.event.head_commit.message, 'phase:q')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      pub: ${{ steps.k.outputs.pub }}
+    steps:
+      - name: A key pair for this run (the private key never leaves GitHub's machines)
+        id: k
+        run: |
+          mkdir -p "$RUNNER_TEMP/rdv"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/rdv/priv.pem" 2>/dev/null
+          echo "pub=$(openssl pkey -in "$RUNNER_TEMP/rdv/priv.pem" -pubout | base64 -w0)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+  q1:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [key, images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:qc') && 'own' || 'host' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        if: ${{ !cancelled() }}
+        run: $V sysnap before
+      - name: The machine
+        if: ${{ !cancelled() }}
+        run: $V machine
+      - name: The branch archives
+        if: ${{ !cancelled() }}
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: A new install of the branch
+        if: ${{ !cancelled() }}
+        run: $V ninst ${{ contains(github.event.head_commit.message, 'phase:qc') && 'container' || 'host' }}
+      - name: All off
+        if: ${{ !cancelled() }}
+        run: $V noff "new install"
+      - name: The dead exit, clients and users while off
+        if: ${{ !cancelled() }}
+        run: $V nprep
+      - name: Edits while off - ports and subnets (as in phase m of stage 2.5)
+        if: ${{ !cancelled() }}
+        run: $V nedit
+      - name: Reboot in 20 s (all off)
+        if: ${{ !cancelled() }}
+        run: $V reboot "all off"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  qw1:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [q1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  q2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [key, qw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 30
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:qc') && 'own' || 'host' }}
+    outputs:
+      ct: ${{ steps.ct.outputs.ct }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the reboot - still all off
+        if: ${{ !cancelled() }}
+        run: $V npost
+      - name: The capture and the kernel look on the SOCKS5 port - from now and from every boot
+        if: ${{ !cancelled() }}
+        run: $V qrec "before switching on"
+      - name: Switch every protocol on from the panel (SOCKS5 users)
+        if: ${{ !cancelled() }}
+        run: $V non
+      - name: The target for GitHub's machine - encrypted with its public key
+        id: ct
+        if: ${{ !cancelled() }}
+        env:
+          PUB: ${{ needs.key.outputs.pub }}
+        run: |
+          ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps25/vps.sh x ctout | sed -n 's/^CT //p')
+          [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"; echo "target: ${#ct} characters of cipher"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  qx1:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [key, q2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and the password are masked)
+        env:
+          CT: ${{ needs.q2.outputs.ct }}
+        run: |
+          ck=${CT%%.*}; cd=${CT#*.}
+          K=$(echo "$ck" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+          echo "$cd" | base64 -d | K="$K" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K >"$RUNNER_TEMP/t.json"
+          python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print("::add-mask::" + t["h"]); [print("::add-mask::" + pw) for _, pw in t["u"]]; print("SOCKS5 users", len(t["u"]))' "$RUNNER_TEMP/t.json"
+      - name: From the real internet - 10 minutes right after switching on, captured on both sides
+        run: |
+          eval "$(python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print("H=" + t["h"] + " SP=" + str(t["sp"]))' "$RUNNER_TEMP/t.json")"
+          IF=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}')
+          echo "kernel $(uname -r), interface $IF"
+          sudo python3 audit/ch3a/caps.py client "$IF" "$SP" 700 "$RUNNER_TEMP/capc.txt" "$H" & sleep 1
+          python3 audit/ch3a/n36c.py "$RUNNER_TEMP/t.json" qx1 600 0.4
+          sleep 20; sudo pkill -f audit/ch3a/caps.py || true
+          python3 audit/ch3a/capan.py "$RUNNER_TEMP/capc.txt" "qx1 client" --thr 1.0
+  q3:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [qx1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 20
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:qc') && 'own' || 'host' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The server's side of the 10 minutes after switching on
+        if: ${{ !cancelled() }}
+        run: $V qsum "after switching on" "switch on SOCKS5"
+      - name: Where the clients got SITE1 so far
+        if: ${{ !cancelled() }}
+        run: $V leaks
+      - name: Reboot in 20 s (all on)
+        if: ${{ !cancelled() }}
+        run: $V reboot "all on"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  qx2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [key, q2, q3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and the password are masked)
+        env:
+          CT: ${{ needs.q2.outputs.ct }}
+        run: |
+          ck=${CT%%.*}; cd=${CT#*.}
+          K=$(echo "$ck" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+          echo "$cd" | base64 -d | K="$K" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K >"$RUNNER_TEMP/t.json"
+          python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print("::add-mask::" + t["h"]); [print("::add-mask::" + pw) for _, pw in t["u"]]; print("SOCKS5 users", len(t["u"]))' "$RUNNER_TEMP/t.json"
+      - name: From the real internet - 12 minutes through the real reboot (all on), captured on both sides
+        run: |
+          eval "$(python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print("H=" + t["h"] + " SP=" + str(t["sp"]))' "$RUNNER_TEMP/t.json")"
+          IF=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}')
+          echo "kernel $(uname -r), interface $IF"
+          sudo python3 audit/ch3a/caps.py client "$IF" "$SP" 820 "$RUNNER_TEMP/capc.txt" "$H" & sleep 1
+          python3 audit/ch3a/n36c.py "$RUNNER_TEMP/t.json" qx2 720 0.4
+          sleep 20; sudo pkill -f audit/ch3a/caps.py || true
+          python3 audit/ch3a/capan.py "$RUNNER_TEMP/capc.txt" "qx2 client" --thr 1.0
+  q4:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [qx2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:qc') && 'own' || 'host' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot
+        if: ${{ !cancelled() }}
+        run: $V post 1.27.0
+      - name: The server's side from the boot on (the capture started before Docker)
+        if: ${{ !cancelled() }}
+        run: $V qsum "through the reboot" "boot.sh start"
+      - name: Where the clients got SITE1
+        if: ${{ !cancelled() }}
+        run: $V leaks
+      - name: Logs
+        if: ${{ !cancelled() }}
+        run: $V logs
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: $V summary
+      - name: Uninstall "remove everything"
+        if: ${{ !cancelled() }}
+        run: $V wipeg
+      - name: The VPS as it was - the module
+        if: ${{ !cancelled() }}
+        run: $V vpsback
+      - name: Clean
+        if: ${{ !cancelled() }}
+        run: $V clean
+      - name: ufw back
+        if: ${{ !cancelled() }}
+        run: $V ufwback
+      - name: The stand of part 3a away
+        if: ${{ !cancelled() }}
+        run: $V qbye
+      - name: The system as before the stand
+        if: ${{ !cancelled() }}
+        run: $V samesys
+      - name: The stand away
+        if: ${{ !cancelled() }}
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
