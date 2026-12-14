@@ -158,6 +158,8 @@ def setup(eng, passes, wg):
     c = C
     procs = []
     c.sh("ip", "netns", "exec", c.SITE_NS, "ip", "addr", "add", f"{S2}/32", "dev", "lo", check=False)
+    # проверка выхода SOCKS5 (socks.check) идёт к 1.1.1.1:443 через выход — без ответа выход «подключается»: блок
+    c.sh("ip", "netns", "exec", c.SITE_NS, "ip", "addr", "add", "1.1.1.1/32", "dev", "lo", check=False)
     c.sh("ip", "route", "replace", f"{S2}/32", "via", c.SITE_IP)
     c.sh("ip", "netns", "exec", c.SITE_NS, "nft", "-f", "-", input=(
         "table inet ch2cnt {\n chain i {\n  type filter hook input priority -10; policy accept;\n"
@@ -167,7 +169,7 @@ def setup(eng, passes, wg):
         f"  ip daddr {S2} udp dport 9999 counter\n }}\n}}\n"))
     peers = tempfile.mktemp(prefix="awgr-ch2-peers-")
     srv = os.path.join(c.ROOT, "tests", "e2e_servers.py")
-    for args, env in ((["http", "SITE2", S2], None),
+    for args, env in ((["http", "SITE2", S2, "1.1.1.1"], None),
                       (["socks", c.SITE_IP, "1080", EU, EP], {**os.environ, "AWGR_PEERS": peers})):
         procs.append(subprocess.Popen(["ip", "netns", "exec", c.SITE_NS, sys.executable, srv, *args], env=env))
     time.sleep(1)
@@ -259,6 +261,8 @@ def c15(eng, passes, pid_of, run_input, port, login, pw, wg):
     res(f"C15 SOCKS5 switched off while the target is lost: API {rs}; SOCKS5 input running="
         f"{pid_of(config.SOCKS_NAME) is not None}; port listening: {listening(port) or 'no'}; user to SITE2: "
         f"{kind_of(gs2)} ({gs2})")
+    priv = c.visit(c.WCLI_NS, c.SITE_IP)
+    res(f"C15 the WireGuard client to the private site (Direct by the rules for private nets): {priv}")
     tw, fw = vw.done(t0)
     ts, fs = vs.done(t0)
     out = st.communicate(timeout=60)[0].strip()
@@ -306,12 +310,16 @@ def c17(eng, pid_of, port, login, pw):
     """2а.17: падение входа SOCKS5 и входа WireGuard при работающем цикле панели — сколько без связи."""
     from app import config
     c = C
-    for i in range(3):
+    for i, how in enumerate(("docker kill", "crash", "docker kill", "crash")):
         c.wait_socks(port, login, pw, S2, 60)
-        time.sleep(2 + i * 3)           # разные места цикла панели
+        time.sleep(2 + i * 2)           # разные места цикла панели
+        pid = pid_of(config.SOCKS_NAME)
         t0 = time.time()
         pw_ = PidWatch(config.SOCKS_NAME, t0)
-        c.sh("docker", "kill", config.SOCKS_NAME, check=False)
+        if how == "docker kill":
+            c.sh("docker", "kill", config.SOCKS_NAME, check=False)
+        elif pid:                       # «упала сама»: главный процесс входа умер — политика Docker (always) поднимает его
+            c.sh("kill", "-9", str(pid), check=False)
         back, lst, end = None, None, time.time() + 40
         while time.time() < end:
             if lst is None and listening(port):
@@ -321,14 +329,18 @@ def c17(eng, pid_of, port, login, pw):
                 break
             time.sleep(0.2)
         spans = pw_.done()
-        res(f"C17 SOCKS5 kill #{i + 1}: container running spans {spans[:4]}; port listening at +{lst}s; the user works "
+        res(f"C17 SOCKS5 {how} #{i + 1}: container running spans {spans[:4]}; port listening at +{lst}s; the user works "
             f"again at +{back}s")
-    for i in range(2):
+    for i, how in enumerate(("docker kill", "crash")):
         c.wait_site(60, c.WCLI_NS)
         time.sleep(2 + i * 4)
+        pid = pid_of(config.WG_NAME)
         t0 = time.time()
         pw_ = PidWatch(config.WG_NAME, t0)
-        c.sh("docker", "kill", config.WG_NAME, check=False)
+        if how == "docker kill":
+            c.sh("docker", "kill", config.WG_NAME, check=False)
+        elif pid:
+            c.sh("kill", "-9", str(pid), check=False)
         back, end = None, time.time() + 40
         while time.time() < end:
             c.reconnect(c.WCLI_NS)
@@ -337,7 +349,7 @@ def c17(eng, pid_of, port, login, pw):
                 break
             time.sleep(0.2)
         spans = pw_.done()
-        res(f"C17 WireGuard kill #{i + 1}: container running spans {spans[:4]}; its client works again at +{back}s")
+        res(f"C17 WireGuard {how} #{i + 1}: container running spans {spans[:4]}; its client works again at +{back}s")
 
 
 def c16(eng, pid_of, port, login, pw):

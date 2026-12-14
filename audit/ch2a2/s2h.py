@@ -113,12 +113,16 @@ def ok_exit(got):
 def h17(eng, port, login, pw):
     from app import config
     h = H
-    for i in range(3):
+    for i, how in enumerate(("docker kill", "crash", "docker kill", "crash")):
         h.swait(port, login, pw, h.S_EXIT, ok_exit, secs=60)
-        time.sleep(2 + i * 3)
+        time.sleep(2 + i * 2)
+        pid = (h.socks_info().get("State") or {}).get("Pid")
         t0 = time.time()
         w = Watch(socks_running, t0)
-        h.sh("docker", "kill", config.SOCKS_NAME, check=False)
+        if how == "docker kill":
+            h.sh("docker", "kill", config.SOCKS_NAME, check=False)
+        elif pid:                       # «упала сама»: главный процесс входа умер — политика Docker (always) поднимает его
+            h.sh("kill", "-9", str(pid), check=False)
         back, lst, end = None, None, time.time() + 40
         while time.time() < end:
             if lst is None and listening(port):
@@ -128,7 +132,7 @@ def h17(eng, port, login, pw):
                 break
             time.sleep(0.2)
         spans = w.done()
-        res(f"H17 SOCKS5 kill #{i + 1}: container running spans {spans[:4]}; port listening at +{lst}s; the user works "
+        res(f"H17 SOCKS5 {how} #{i + 1}: container running spans {spans[:4]}; port listening at +{lst}s; the user works "
             f"again at +{back}s")
 
 
