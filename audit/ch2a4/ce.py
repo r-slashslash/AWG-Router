@@ -36,6 +36,9 @@ from app.store import Store  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 IMAGE, NAME = "awgr-e2e", "amnezia-awg-e2e"
+# часть 2а4, g04r: имя входа как у людей (amnezia-awg2) и AWG_CONTAINER пустой — иначе recover_renamed не работает вовсе
+if os.environ.get("CH2A4_REALNAME"):
+    NAME = "amnezia-awg2"
 # один образ на всё (этап 2.5): своей точки входа у образа нет (CMD — панель), контейнер сервера называет свою — как установщик;
 # проверку здоровья выключает сам (второй слой: образ её не несёт, но Docker унаследовал бы её от образа, где она есть)
 SRV_ENTRY, SRV_CMD = ("--entrypoint", "dumb-init", "--no-healthcheck"), ("/opt/amnezia/start.sh",)
@@ -447,6 +450,8 @@ def router_mode(results, sc_priv) -> None:
     wg = {"on": False, "net": None}
     os.makedirs(ecommon.RUN_DIR, exist_ok=True)
     config.AWG_MODE, config.AWG_CONTAINER, config.ROUTER_IMAGE = "container", NAME, IMAGE
+    if os.environ.get("CH2A4_REALNAME"):
+        config.AWG_CONTAINER = ""
     # вход SOCKS5 (этап 2.4, часть 3б): его папка — на диске хоста, образ — тот же один образ (этап 2.5)
     config.SOCKS_HOST_DIR, config.SOCKS_IMAGE = tempfile.mkdtemp(prefix="awgr-socks-"), SOCKS_IMAGE
     vols0 = dangling()

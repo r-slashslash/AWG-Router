@@ -223,7 +223,7 @@ def g04(eng, ths, data, run_input, socks):
                 return None
             return orig_sleep(s)
     s3k.time = T()
-    s3c.ONLY[:] = ["port-own:"]
+    s3c.ONLY[:] = ["port-own:rename"] if (ONLY and ONLY[0] == "g04r") else ["port-own:"]
     eng, ths = s3k.main(C, eng, ths, os.path.join(data, "state.json"), run_input, data, socks, "kawg")
     s3k.time = time
     return eng, ths
@@ -287,7 +287,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
             eng, ths = g02(eng, ths, data, run_input, socks)
         elif g.startswith("g03"):
             g03(eng, data, run_input, {"g03a": "-", "g03b": "i", "g03c": "c"}[g])
-        elif g == "g04":
+        elif g in ("g04", "g04r"):
             import s3k
             orig_rp = s3k.run_point
 
