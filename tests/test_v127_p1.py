@@ -79,9 +79,11 @@ class ModelTest(unittest.TestCase):
     def test_every_protocol_has_its_fields(self):
         for p in protos.PROTOS:
             self.assertIn(p, protos.TITLE)
-            self.assertIn(p, protos.DEFAULT_MTU)
             for k in protos.OWN + protos.COPIED:
                 self.assertIn(k, protos.FIELDS[p])
+        for p in protos.CONFIGS:                # MTU — у протоколов с конфигами (у входа SOCKS5 их нет, Р26)
+            self.assertIn(p, protos.DEFAULT_MTU)
+        self.assertEqual(set(protos.FIELDS["socks"]) & {"client_mtu", "client_keepalive", "client_to_client"}, set())
         # С10: при обновлении не копируются свои значения WireGuard (MTU, keepalive) и «видят друг друга»
         for k in ("client_mtu", "client_keepalive", "client_to_client"):
             self.assertNotIn(k, protos.COPIED)
@@ -120,25 +122,30 @@ class UpgradeCopyTest(unittest.TestCase):
         for k in protos.COPIED:
             self.assertEqual(wg[k], AWG_OLD[k], k)
         self.assertIs(wg["on"], False)                                # выключатель этапа 2.2 — как был
-        for k in ("client_mtu", "client_keepalive", "client_to_client"):
+        # и DNS — общий у всех протоколов (этап 2.4, часть 2б): в блок WireGuard не копируется, остаётся в settings
+        for k in ("client_mtu", "client_keepalive", "client_to_client", *protos.DNS_FIELDS):
             self.assertNotIn(k, wg)
+        self.assertEqual(st["settings"]["client_dns"], ["77.88.8.8"])
         self.assertIn(Store.__module__ and "wg_settings", st["upgraded"])
         # второй запуск: поправленное в панели остаётся
         with open(p) as f:
             disk = json.load(f)
-        self.assertEqual(disk["settings"]["wg"]["client_dns"], ["77.88.8.8"])
-        disk["settings"]["wg"]["client_dns"] = ["1.1.1.1"]
-        disk["settings"]["client_dns"] = ["9.9.9.9"]
+        self.assertEqual(disk["settings"]["wg"]["docker_visible"], True)
+        disk["settings"]["wg"]["docker_visible"] = False
+        disk["settings"]["docker_visible"] = True
         with open(p, "w") as f:
             json.dump(disk, f)
-        self.assertEqual(Store(p).state["settings"]["wg"]["client_dns"], ["1.1.1.1"])
+        self.assertIs(Store(p).state["settings"]["wg"]["docker_visible"], False)
 
     def test_what_it_has_stays(self):
-        # обновление с ветки этапа 2.2 (что-то у WireGuard уже записано) — копия только недостающего
+        # обновление с ветки этапа 2.2 (что-то у WireGuard уже записано) — копия только недостающего; DNS блока WireGuard
+        # (ветка этапа 2.3) уходит — он общий (отметка dns_shared)
         st = Store(self.path(self.old(on=False, client_dns=["1.1.1.1"], docker_visible=False))).state
         wg = st["settings"]["wg"]
-        self.assertEqual((wg["client_dns"], wg["docker_visible"]), (["1.1.1.1"], False))
-        self.assertEqual(wg["panel_dns_enc"], "dot")
+        self.assertEqual(wg["docker_visible"], False)
+        self.assertEqual(wg["shaping"], {"down": 200.0})
+        self.assertNotIn("client_dns", wg)
+        self.assertEqual(st["settings"]["client_dns"], ["77.88.8.8"])
 
     def test_new_install_copies_nothing(self):
         d = tempfile.mkdtemp()
@@ -152,9 +159,9 @@ class UpgradeCopyTest(unittest.TestCase):
         self.assertTrue(Store.wg_settings_once(st, {"upgraded": ["wg_settings", "junk"]}))
         self.assertNotIn("wg", st["settings"])                       # копия 1.27.0: у WireGuard своё, копировать нечего
         self.assertEqual(st["upgraded"], ["rule_names", "wg_settings"])
-        st = {"settings": {"client_dns": ["9.9.9.9"]}}
-        Store.wg_settings_once(st, {"upgraded": ["rule_names"]})       # копия до 1.27.0 — копия AmneziaWG
-        self.assertEqual(st["settings"]["wg"]["client_dns"], ["9.9.9.9"])
+        st = {"settings": {"client_dns": ["9.9.9.9"], "docker_visible": True}}
+        Store.wg_settings_once(st, {"upgraded": ["rule_names"]})       # копия до 1.27.0 — копия AmneziaWG (без DNS: он общий)
+        self.assertEqual(st["settings"]["wg"], {"docker_visible": True})
 
     def test_addresses_before_the_panel_address(self):
         # 1.24.0: адреса клиентов не было — у AmneziaWG адрес панели; у WireGuard — адрес клиентов AmneziaWG, не панели
@@ -206,9 +213,11 @@ class FieldsTest(unittest.TestCase):
                                  "client_to_client": True, "client_mtu": 1380, "client_keepalive": "30",
                                  "shaping": {"down": 300, "up": 100}})
         wg = self.state["settings"]["wg"]
-        self.assertEqual(wg["client_dns"], ["77.88.8.8", "77.88.8.1"])
-        self.assertEqual((wg["panel_dns"], wg["docker_visible"], wg["client_to_client"]), (True, True, True))
-        self.assertEqual(wg["panel_dns_enc"], "doh")              # включили без шифрования — с тем, с которым работает
+        # DNS — общий (этап 2.4, часть 2б): в блоке WireGuard его нет, и общий он не трогает
+        for k in protos.DNS_FIELDS:
+            self.assertNotIn(k, wg)
+        self.assertNotIn("panel_dns", self.state["settings"])
+        self.assertEqual((wg["docker_visible"], wg["client_to_client"]), (True, True))
         self.assertEqual((wg["client_mtu"], wg["client_keepalive"]), (1380, "30"))
         self.assertEqual(wg["shaping"], {"down": 300.0, "up": 100.0})
         self.assertEqual(self.state["settings"]["client_dns"], ["9.9.9.9"])     # AmneziaWG — как был
@@ -218,8 +227,7 @@ class FieldsTest(unittest.TestCase):
 
     def test_same_checks_as_amneziawg(self):
         for body, key in (({"client_mtu": 2000}, "srv.bad_mtu"), ({"client_keepalive": "x"}, "srv.bad_keepalive"),
-                          ({"client_dns": "2001:db8::1"}, "srv.dns_v6"), ({"panel_dns": "yes"}, "err.bad_value"),
-                          ({"panel_dns_enc": "x"}, "srv.bad_dns_enc"), ({"client_to_client": 1}, "err.bad_value"),
+                          ({"client_to_client": 1}, "err.bad_value"),
                           ({"extra_hosts": "not a host!"}, "srv.bad_extra_host"),
                           ({"out_hosts": "vpn.example.com"}, "srv.bad_out_host"),
                           ({"client_host": "vpn.example.com"}, "srv.bad_client_host")):
@@ -595,11 +603,11 @@ class BackupTest(unittest.TestCase):
                                                                 "docker_visible": "x", "shaping": {"down": 5},
                                                                 "client_host": "203.0.113.66"}},
                                             "upgraded": ["wg_settings"]})
-        self.assertEqual(b["settings"]["wg"], {"on": False, "client_dns": ["77.88.8.8"], "panel_dns": True,
-                                               "panel_dns_enc": "doh", "client_mtu": 1380, "client_keepalive": "30",
+        # DNS блока (копия ветки этапа 2.3) не берётся: он общий (этап 2.4, часть 2б)
+        self.assertEqual(b["settings"]["wg"], {"on": False, "client_mtu": 1380, "client_keepalive": "30",
                                                "client_to_client": True, "shaping": {"down": 5.0}})
-        for field, v in (("client_mtu", 9000), ("client_keepalive", "25-35"), ("shaping", {"down": "x"}),
-                         ("client_dns", "x y")):
+        self.assertNotIn("panel_dns", b["settings"])
+        for field, v in (("client_mtu", 9000), ("client_keepalive", "25-35"), ("shaping", {"down": "x"})):
             with self.subTest(field=field):
                 with self.assertRaises(Exception) as c:
                     self.backup.clean_backup_state({"settings": {"wg": {field: v}}})
@@ -608,7 +616,8 @@ class BackupTest(unittest.TestCase):
     def test_before_127_gets_the_copy(self):
         b = self.backup.clean_backup_state({"settings": {"client_dns": ["9.9.9.9"], "docker_visible": True,
                                                          "client_mtu": 1280}, "upgraded": ["rule_names"]})
-        self.assertEqual(b["settings"]["wg"], {"client_dns": ["9.9.9.9"], "docker_visible": True})
+        self.assertEqual(b["settings"]["wg"], {"docker_visible": True})
+        self.assertEqual(b["settings"]["client_dns"], ["9.9.9.9"])
         self.assertIn("wg_settings", b["upgraded"])
 
     def test_own_addresses_stay(self):

@@ -257,10 +257,13 @@ def create_body(port: int, hd: str, image: str) -> dict:
     """Тело `POST /containers/create` входа WireGuard — как своего контейнера AmneziaWG в установщике
     (run_server_container): без --privileged, NET_ADMIN и SYS_MODULE (модуль wireguard с /lib/modules хоста), /dev/net/tun
     (amneziawg-go там, где ядро без WireGuard); пересылка и мягкая проверка обратного пути — настройками Docker (внутри
-    контейнера они только для чтения): ответы клиентам приходят из связи, а своя дорога контейнера — его сеть."""
+    контейнера они только для чтения): ответы клиентам приходят из связи, а своя дорога контейнера — его сеть. Образ — один
+    на всё (этап 2.5): у него нет своей точки входа (CMD — панель), и без своей вход запустил бы панель вместо сервера;
+    проверки здоровья нет (Docker наследует её от образа)."""
     p = f"{int(port)}/udp"
     return {
         "Image": image,
+        "Entrypoint": ["dumb-init", "/opt/amnezia/start.sh"], "Cmd": [], "Healthcheck": {"Test": ["NONE"]},
         "Env": ["AWGR_PROTO=wg", f"AWGR_IFACE={config.WG_IFACE}", f"AWGR_AWG_DIR={config.WG_DIR}"],
         "Labels": {"awg-router": "wg"},
         "ExposedPorts": {p: {}},
@@ -320,6 +323,15 @@ def _conf(hd: str, awg_net: str | None, busy, avoid, done: list) -> awgserver.Se
     return sc
 
 
+def make_off(hd: str, awg_net: str | None, busy=(), avoid=()) -> tuple[awgserver.ServerConf | None, list[str]]:
+    """Файлы выключенного сервера WireGuard (этап 2.5, часть 3в): ключ, порт, подсеть и таблица клиентов — без контейнера и
+    службы; есть — ничего. Тот же выбор подсети и порта, что при создании включённого (_conf): подсеть AmneziaWG не
+    прочиталась — не создаётся (done += "waiting"). Включат — контейнер или служба сделаются уже на них (ensure, ensure_host:
+    PostUp режима хоста ставит ensure_host). → (конфиг или None, что сделано)."""
+    done: list = []
+    return _conf(hd, awg_net, busy, avoid, done), done
+
+
 def files(hd: str | None = None) -> system.Target | None:
     """Файлы сервера WireGuard в его папке (system.WgFiles): откуда движок берёт список его клиентов при любом состоянии
     контейнера или службы (Ц1-02, Ц2-01). Папка не известна — None."""
@@ -360,7 +372,8 @@ def remove() -> list[str]:
             d = host_dir()
         except Exception:  # noqa: BLE001
             d = None
-    system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.WG_NAME)}?force=1", timeout=60)
+    # v=1 — с безымянными томами (Н31): их у входа быть не должно, но образ, в котором есть VOLUME, оставил бы их на диске
+    system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.WG_NAME)}?force=1&v=1", timeout=60)
     done = [f"the WireGuard input {config.WG_NAME} is removed" + (f" (its keys and clients stay in {d})" if d else "")]
     if d:
         for n in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
@@ -395,7 +408,7 @@ def recreate(name: str | None = None) -> None:
     """Пересоздать вход WireGuard (смена порта; новый образ): прежний прочь, следующий проход создаст его заново с тем же
     конфигом — клиенты WireGuard переподключаются, AmneziaWG и выходы этого не замечают (С9)."""
     q = urllib.parse.quote(name or config.WG_NAME)
-    system.docker_api("DELETE", f"/containers/{q}?force=1", timeout=60)
+    system.docker_api("DELETE", f"/containers/{q}?force=1&v=1", timeout=60)       # и его безымянные тома (Н31)
 
 
 def ensure(lay: dict, awg_net: str | None, guard_text, busy=(), avoid=(), image: str | None = None,
@@ -499,6 +512,7 @@ def unit_text(hd: str) -> str:
     amneziawg-go, без маскировки они совместимы с WireGuard (С4)."""
     conf = f"{hd}/{config.WG_IFACE}.conf"
     hold, hold6 = hold_paths(hd)
+    away = f"{hd}/{system.AWAY_NAME.format(iface=config.WG_IFACE)}"       # DNS клиентов без панели (этап 2.4, часть 2д)
     T = config.NFT_TABLE
     return f"""[Unit]
 Description=WireGuard server {config.WG_IFACE} (AWG Router)
@@ -511,6 +525,7 @@ RemainAfterExit=yes
 Environment=PATH={UNIT_PATH}
 ExecStartPre=/bin/sh -c 'command -v nft >/dev/null 2>&1 || {{ echo "AWG Router: no nft on the host - the WireGuard server is not started" >&2; exit 1; }}; nft list table ip {T} >/dev/null 2>&1 && exit 0; [ -f "$$0" ] && nft -f "$$0" && exit 0; echo "AWG Router: no rules of the panel - the WireGuard server waits for the panel" >&2; exit 1' {_unit_arg(hold)}
 ExecStartPre=-/bin/sh -c '[ -f "$$0" ] && command -v nft >/dev/null 2>&1 && nft -f "$$0"; exit 0' {_unit_arg(hold6)}
+ExecStartPre=-/bin/sh -c '[ -f "$$0" ] && command -v nft >/dev/null 2>&1 && ! nft list table ip {T} >/dev/null 2>&1 && nft -f "$$0"; exit 0' {_unit_arg(away)}
 ExecStart=/bin/sh -c 'modprobe -q wireguard 2>/dev/null; if ip link add awgr-wgprobe type wireguard 2>/dev/null; then ip link del awgr-wgprobe; exec {system.WG_BIN_DIR}/wg-quick up "$$0"; fi; echo "AWG Router: no WireGuard in this kernel - the WireGuard server runs on AmneziaWG without masking"; exec {HOST_BIN}/awg-quick up "$$0"' {_unit_arg(conf)}
 ExecStop=-/bin/sh -c '{system.WG_BIN_DIR}/wg-quick down "$$0" 2>/dev/null || {HOST_BIN}/awg-quick down "$$0"' {_unit_arg(conf)}
 
@@ -628,7 +643,8 @@ def remove_host() -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     if hd:
-        for p in hold_paths(hd):
+        # и файл «DNS без панели» (этап 2.4, часть 2д): служба больше не запустится, а прежняя версия его не знает
+        for p in (*hold_paths(hd), f"{hd}/{system.AWAY_NAME.format(iface=config.WG_IFACE)}"):
             try:
                 os.unlink(config.HOST_ROOT + p)
             except FileNotFoundError:

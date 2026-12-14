@@ -535,8 +535,9 @@ class PanelDnsConfigTest(unittest.TestCase):
         sc = mock.Mock()
         sc.get = lambda k: "10.8.1.1/24" if k == "Address" else ""
         self.assertEqual(users.profile_dns({"client_dns": ["9.9.9.9", "1.1.1.1"]}, sc), ["9.9.9.9", "1.1.1.1"])
+        # с DNS на сервере — только его адрес (дважды: AmneziaVPN, этап 2.4, часть 2г), без серверов из настроек
         self.assertEqual(users.profile_dns({"client_dns": ["9.9.9.9", "1.1.1.1"], "panel_dns": True}, sc),
-                         ["10.8.1.1", "9.9.9.9"])
+                         ["10.8.1.1", "10.8.1.1"])
         sc.get = lambda k: "10.8.1.0/24" if k == "Address" else ""
         self.assertEqual(users.profile_dns({"panel_dns": True}, sc)[0], "10.8.1.0")
         self.assertEqual(users.profile_dns({"panel_dns": True}, sc, "10.8.1.1")[0], "10.8.1.1")   # где слушает

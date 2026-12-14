@@ -15,9 +15,10 @@ if [ -f "$DIR/docker-compose.yml" ] && command -v docker >/dev/null; then
   fi
 fi
 if command -v docker >/dev/null; then
-  # 1.27.0: и маршрутизатор режима контейнера с его томом и сетью связи, и вход WireGuard
+  # 1.27.0: и маршрутизатор режима контейнера с его томом и сетью связи, и входы WireGuard и SOCKS5 (этап 2.4: порт
+  # прокси держит его программа — без контейнера порт закрыт)
   for c in $(docker ps -aq --filter name='^awg-router$' --filter name='^amnezia-awg2' --filter name='^awg-router-net$' \
-             --filter name='^awg-router-wg$' 2>/dev/null); do
+             --filter name='^awg-router-wg$' --filter name='^awg-router-socks$' 2>/dev/null); do
     docker rm -f "$c" || true
   done
   docker volume rm awgr-router 2>/dev/null || true
@@ -34,6 +35,18 @@ systemctl disable --now awg-quick@awg0 2>/dev/null || true
 rm -f /etc/systemd/system/awg-quick@.service /etc/systemd/system/awg-router-wg.service && systemctl daemon-reload 2>/dev/null || true
 ip link del awg0 2>/dev/null || true
 ip link del awgw0 2>/dev/null || true
+# кабель входа SOCKS5 режима хоста (этап 2.4, часть 3в2: уходит с контейнером, но и без него) и пересылка с него
+ip link del awgs0 2>/dev/null || true
+while iptables -D FORWARD -i awgs0 -j ACCEPT 2>/dev/null; do :; done
+while iptables -D FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do :; done
+# файрвол порта SOCKS5 (этап 2.4, часть 4): правила INPUT с пометкой awgr-socks-… и таблица inet awgr_sport
+for t in iptables ip6tables; do
+  command -v "$t" >/dev/null || continue
+  "$t" -S INPUT 2>/dev/null | grep -- '--comment awgr-socks-' | sed 's/^-A /-D /' | while read -r r; do
+    "$t" $r 2>/dev/null || true
+  done
+done
+nft delete table inet awgr_sport 2>/dev/null || true
 for l in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awgr[0-9]+' | cut -d@ -f1); do
   ip link del "$l" || true
 done

@@ -72,7 +72,7 @@ PHRASES = {
     "sval": ("ps_kernel", "st_dns_plain", "ps_dns_off", "ps_dns_err", "ps_v4_wait", "ps_v4_fail", "up_dh", "up_hm",
              "u_mb", "u_gb", "u_tb", "pc_of"),
     "sof": ("pc_of", "ps_v6_none"),
-    "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail", "ps_dns_err_sub"),
+    "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail"),
     "pill": ("ps_ok", "ps_bad"),
 }
 LANGS = ("ru", "en", "zh", "fa")
@@ -569,7 +569,6 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
         dval = sval([_p(tx, "ps_dns_off")], GRAY)
     elif dns.get("state") != "on":
         dval = sval([_p(tx, "ps_dns_err")], RED)
-        dsub = [Seg("sub", GRAY, [_p(tx, "ps_dns_err_sub")])]
     else:
         mode = {"doh": "DoH", "dot": "DoT"}.get(dns.get("encrypt") or "plain")
         addr = _ascii(dns.get("listen") or "—")

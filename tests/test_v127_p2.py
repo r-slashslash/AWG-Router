@@ -76,12 +76,14 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(set(DNS_GONE_FILES), {"dns-set.json", "dns-set-wg.json", "dom-wide.json"})
 
     def test_protocol_sections_too(self):
-        """Ветка 1.27.0 до части 2 писала настройки протоколов (settings.wg): и оттуда."""
+        """Ветка 1.27.0 до части 2 писала настройки протоколов (settings.wg): и оттуда. (DNS этого блока — тоже прочь: он
+        общий у всех протоколов, этап 2.4, часть 2б, store.DNS_SHARED.)"""
         st = old_state()
-        st["settings"]["wg"] = {"panel_dns": True, "dom_filter": True, "fallback_dns_on": True}
+        st["settings"]["wg"] = {"panel_dns": True, "dom_filter": True, "fallback_dns_on": True, "docker_visible": True}
         self.write(st)
         wg = Store(self.path).state["settings"]["wg"]
-        self.assertEqual(wg.get("panel_dns"), True)
+        self.assertIs(wg.get("docker_visible"), True)
+        self.assertNotIn("panel_dns", wg)
         for k in GONE:
             self.assertNotIn(k, wg)
 

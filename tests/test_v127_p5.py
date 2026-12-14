@@ -69,6 +69,10 @@ CONF = (f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.0/24\nListenPort = 5
         f"[Peer]\nPublicKey = {'A' * 43}=\nAllowedIPs = 10.8.1.1/32\n")
 
 
+# правило ufw — с пометкой панели (этап 2.4, часть 6б): функция и её пометка из install.sh
+UFW = "UFW_MARK=awg-router\n" + sh_fn("ufw_allow")
+
+
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
 class Shell(unittest.TestCase):
     """Куски install.sh с поддельным docker (tests/fake_docker_p5.py: помнит контейнеры), systemctl, ip и ufw."""
@@ -224,13 +228,13 @@ class MoveToHostFirewallTest(Shell):
     def run_move(self, off, **env):
         self.set_state({"amnezia-awg2": {"status": "exited" if off else "running", "policy": "no"}},
                        {"amnezia-awg2": {"awg0.conf": CONF}})
-        return self.run_sh(sh_fn("move_server") + f'AMN_STOPPED={"off" if off else ""}\nmove_server amnezia-awg2\n', **env)
+        return self.run_sh(UFW + sh_fn("move_server") + f'AMN_STOPPED={"off" if off else ""}\nmove_server amnezia-awg2\n', **env)
 
     def test_ufw_on_the_port_is_allowed(self):
         for off in (True, False):
             with self.subTest(off=off):
                 r, ls = self.run_move(off, UFW="active")
-                self.assertIn("ufw allow 51820/udp", ls, r.stdout)
+                self.assertIn("ufw allow 51820/udp comment awg-router", ls, r.stdout)
 
     def test_ufw_off_nothing(self):
         r, ls = self.run_move(True)
@@ -320,7 +324,9 @@ class LeaveHostTest(unittest.TestCase):
         eng.teardown.side_effect = lambda: self.calls.append("TEARDOWN")
         for p in (mock.patch.object(system, "HostTarget", T), mock.patch.object(system, "AWG_OFF", self.off),
                   mock.patch("app.engine.Engine", return_value=eng), mock.patch("app.store.Store"),
-                  mock.patch.object(routernet, "clean_input", side_effect=lambda t: self.calls.append("CLEAN"))):
+                  mock.patch.object(routernet, "clean_input", side_effect=lambda t: self.calls.append("CLEAN")),
+                  # вход SOCKS5 режима хоста (этап 2.4, часть 3в2) — свой тест (test_v127_socks4.LeaveHostTest)
+                  mock.patch("app.socksbox.remove", return_value=[])):
             p.start()
             self.addCleanup(p.stop)
 
@@ -499,7 +505,7 @@ class MoveAppTest(_MoveBase):
 
     def test_runs_after_the_image_and_before_the_router(self):
         i = SH.index('move_app "$AMN" || true')
-        self.assertLess(SH.index("server_image_step; fi"), i)
+        self.assertLess(SH.index("server_image; fi"), i)
         self.assertLess(i, SH.index('_in=(--input "$AMN")'))
         self.assertIn("own_session docker compose run", sh_fn("move_app"))
         for x in re.findall(r"^.*docker compose run.*$", sh_fn("move_app"), re.M):
@@ -662,7 +668,7 @@ class AskInstallTest(Shell):
     def test_question_and_no_port_question(self):
         r, _ = self.run_sh(self.BODY)
         self.assertIn("AmneziaWG was not found on this server. Where should the tunnels run?", r.stdout)
-        self.assertIn("The panel runs two servers: AmneziaWG and WireGuard. Both go to the same place.", r.stdout)
+        self.assertIn("For AmneziaWG and WireGuard both.", r.stdout)
         self.assertIn("1) In Docker containers (recommended)", r.stdout)
         self.assertIn("2) Directly on the host — systemd services", r.stdout)
         self.assertNotIn("UDP port for AmneziaWG", r.stdout)
@@ -675,7 +681,7 @@ class AskInstallTest(Shell):
 
 
 class WgSummaryTest(Shell):
-    BODY = sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_summary")
+    BODY = UFW + sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_summary")
 
     def wg(self, port):
         os.makedirs(self.wgd, exist_ok=True)
@@ -687,8 +693,8 @@ class WgSummaryTest(Shell):
         r, ls = self.run_sh(self.BODY + 'WG_WHERE="its own container awg-router-wg"; INSTALL_AWG=container\nwg_summary 0\n',
                             UFW="active")
         self.assertIn("WireGuard (new): its own container awg-router-wg, UDP port 6184 — on", r.stdout)
-        self.assertIn("ufw allow 6184/udp", ls)
-        self.assertIn("Ports are random free ones", r.stdout)
+        self.assertIn("ufw allow 6184/udp comment awg-router", ls)
+        self.assertNotIn("Server →", r.stdout)                         # дороги по вкладкам в итоге нет
 
     def test_switched_off(self):
         with open(os.path.join(self.data, "state.json"), "w") as f:

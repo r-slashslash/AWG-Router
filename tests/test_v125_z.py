@@ -165,7 +165,7 @@ class WebBlockPlacesTest(unittest.TestCase):
         self.e.tunnel_addr = lambda tg: None
         self.e._sni_retry = self.e._dns_retry = time.time() - 5        # оба запускали 5 с назад
         self.o.reconcile(self.t)                                        # та же цель, адреса нет
-        self.assertEqual((self.e._sni_retry, self.e._dns_retry), (0.0, {}))      # у DNS — по программе (этап 2.3, 1в)
+        self.assertEqual((self.e._sni_retry, self.e._dns_retry), (0.0, 0.0))
 
     def test_crash_after_a_no_address_pass_is_blocked(self):
         """После прохода без адреса посредник не запустился (упал при запуске) — с 1.26.0 (Л1.09) тоже блок 80/443: не
@@ -371,7 +371,7 @@ class RollbackNoteTest(unittest.TestCase):
         return r.stdout
 
     def test_arm_rollback(self):
-        self.assertIn("did not come up", self.note("aarch64", "1.24.0"))
+        self.assertIn("no AmneziaWG server image for ARM", self.note("aarch64", "1.24.0"))
         self.assertIn("AWG Router 1.9.2 has no", self.note("arm64", "1.9.2"))
 
     def test_no_note_otherwise(self):

@@ -113,6 +113,17 @@ s=$(state)
 cur=$(jq_py 'd["version"]["current"]' <<<"$s")
 [ "v$cur" = "$FROM" ] || fail "the panel says $cur, expected $FROM"
 ok "version $cur, server: $(jq_py 'd["target"]["kind"]' <<<"$s")"
+# с 1.27.0 новая установка оставляет протоколы выключенными (этап 2.5, часть 3б): включить, как человек на «Сервере»
+srv=$(api GET server 2>/dev/null || echo '{}')
+if [ "$(jq_py 'd.get("awg_on")' <<<"$srv")" = False ]; then
+  api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || fail "could not switch AmneziaWG and WireGuard on"
+  awg_up() {
+    if [ "$MODE" = container ]; then docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1; else ip link show awg0 >/dev/null 2>&1; fi
+  }
+  for _ in $(seq 1 45); do awg_up && break; sleep 2; done
+  awg_up || fail "AmneziaWG did not come up after switching it on"
+  ok "AmneziaWG and WireGuard switched on (a new install leaves them off)"
+fi
 pk=$(api POST users '{"name":"e2e-client"}' | jq_py 'd["public_key"]') || fail "could not add a client"
 ok "client added: $pk"
 srv_box() { # свой контейнер сервера AWG: образ, порт и число клиентов в awg0
@@ -124,6 +135,7 @@ srv_box() { # свой контейнер сервера AWG: образ, пор
 }
 box_before=$(srv_box || true)
 [ -n "$box_before" ] && ok "own AWG container: port $(cut -d' ' -f2 <<<"$box_before"), $(cut -d' ' -f3 <<<"$box_before") clients"
+panel_img_before=$(docker inspect -f '{{.Image}}' awg-router 2>/dev/null || true)
 
 # ---------------------------------------------------------------- обновление
 step "awg-router update"
@@ -175,6 +187,22 @@ if [ -n "$box_before" ] && grep -q "refresh_own_server()" "$DIR/install.sh"; the
     grep -q "AmneziaWG runs on the new image" "$LOGS/update.log" || fail "the installer did not report the new AWG image"
     ok "own AWG container: new image ($(docker exec amnezia-awg2 cat /etc/alpine-release 2>/dev/null | sed 's/^/Alpine /')), same port and clients"
   fi
+fi
+# один образ на всё (1.27.0, этап 2.5): маршрутизатор и свой контейнер AmneziaWG — на образе панели; второго образа
+# обновление не скачивает и не собирает; прежние образы ушли
+if grep -q '^panel_image() {' "$DIR/install.sh"; then
+  pimg=$(docker inspect -f '{{.Image}}' awg-router)
+  for c in awg-router-net ${box_before:+amnezia-awg2}; do
+    docker container inspect "$c" >/dev/null 2>&1 || continue
+    [ "$(docker inspect -f '{{.Image}}' "$c")" = "$pimg" ] || fail "$c runs another image than the panel"
+  done
+  grep -q "The AmneziaWG image" "$LOGS/update.log" && fail "the update got a second image"
+  if [ "$FROM" != "$LATEST" ]; then
+    for i in "$panel_img_before" ${box_before:+"$(cut -d' ' -f1 <<<"$box_before")"}; do
+      [ -n "$i" ] && [ "$i" != "$pimg" ] && docker image inspect "$i" >/dev/null 2>&1 && fail "the previous image $i is still here"
+    done
+  fi
+  ok "one image: the panel, the router and the AmneziaWG container; the previous images are gone"
 fi
 err=$(jq_py 'd["engine"]["last_error"]' <<<"$s")
 [ "$err" = None ] || fail "the panel reports: $err"

@@ -824,6 +824,7 @@ class LeaveOnTest(TmpData):
         calls = []
         with mock.patch.object(wginput, "host_present", return_value=False), \
                 mock.patch.object(wginput, "remove", return_value=[]), \
+                mock.patch("app.socksbox.remove", return_value=[]), \
                 mock.patch.object(routernet, "present", return_value=True), \
                 mock.patch.object(routernet, "input_dir", return_value=self.tmp), \
                 mock.patch.object(system, "find_amnezia_any", return_value=NAME), \
@@ -902,10 +903,13 @@ class LeaveOnTest(TmpData):
 
     def test_uninstall_switches_it_on(self):
         src = read("app", "uninstall.py")
-        self.assertEqual(src.count("system.awg_on_left()"), 2)         # оба режима
-        a = src.index("routernet.dismantle(name, srv)")
-        self.assertLess(a, src.index("system.awg_on_left()"))           # после снятия устройства (без стража)
-        self.assertLess(src.index("eng.teardown()"), src.rindex("system.awg_on_left()"))   # хост — после правил панели
+        main = src[src.index("def main()"):src.index("\ndef ", src.index("def main()") + 1)]
+        # оба режима — через awg_left: включает, когда сам сервер остаётся (при «убрать» — нет: этап 2.4, часть 6б, test_v127_rm)
+        self.assertEqual(main.count("awg_left()"), 2)
+        self.assertIn("    if not dropping():\n        return system.awg_on_left()", src)
+        a = main.index("routernet.dismantle(name, srv, ")
+        self.assertLess(a, main.index("awg_left()"))                    # после снятия устройства (без стража)
+        self.assertLess(main.index("eng.teardown()"), main.rindex("awg_left()"))   # хост — после правил панели
 
 
 class ShellTest(TmpData):

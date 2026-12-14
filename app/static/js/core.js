@@ -288,11 +288,8 @@ function outOptions(selected, { inherit = null, exclude = null, block = true } =
   return opts.map(([v, l, off]) => `<option value="${esc(v)}" ${v === sel ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}</option>`).join("");
 }
 /* балансировка и ограничение скорости */
-/** протоколы включённых серверов, у которых «DNS на сервере» выключен (у каждого свой — Р2): их клиентам не действуют
-    свой DNS правил и перехват DNS */
-const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard" };
-function pdnsMap() { return S.panel_dns || { awg: !!S.settings.panel_dns }; }
-function pdnsOff() { return Object.entries(pdnsMap()).filter(([, on]) => !on).map(([p]) => p); }
+/** имена протоколов (protos.TITLE панели): «Сервер», «Клиенты», «Выходы» */
+const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard", socks: "SOCKS5" };
 function balOn() { return !!(S.routing.balance && S.routing.balance.on); }
 function balMembers() { return (S.balance && S.balance.members) || []; }
 /** байт/с → Мбит/с для показа */
@@ -701,7 +698,7 @@ function renderStatus() {
  *  ошибка важнее «Запуска…» (первый проход упал — это уже ошибка). */
 function headerState() {
   if (pollFails >= OFFLINE_AFTER) {
-    return updatingTo ? ["busy", t("status.updating_s")] : ["bad", t("status.offline"), t("status.offline_hint")];
+    return updatingTo ? ["busy", t("status.updating_s")] : ["bad", t("status.offline")];
   }
   const u = updState(), ae = S.awg_engine || {};
   if (updatingTo || u.state === "running") return ["busy", t("status.updating_s")];
@@ -709,7 +706,7 @@ function headerState() {
   if (S.phase === "server_restart") return ["busy", t("status.server_restart")];
   const problem = statusProblem();
   if (problem) return ["bad", t("status.err"), problem];
-  if (S.phase === "starting") return ["busy", t("status.starting"), t("status.starting_hint")];
+  if (S.phase === "starting") return ["busy", t("status.starting")];
   return ["ok", t("status.ok")];
 }
 
@@ -778,7 +775,7 @@ function tabsShow() {
 function banners() {
   let h = "";
   const code = (s) => `<span class="mono">${esc(s)}</span>`;
-  if (updatingTo) h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || t("sy.updating_wait"))}</span></div>`;
+  if (updatingTo) h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || "")}</span></div>`;
   if (S.demo) h += `<div class="banner info"><b>${esc(t("banner.demo_title"))}</b> ${th("banner.demo", { flag: code("DRY_RUN=1") })}</div>`;
   if (!S.target) h += `<div class="banner bad"><b>${esc(t("banner.no_target_title"))}</b> ${esc(tm(S.target_error))}<br><span class="small">${th("banner.no_target_hint", { a: code("pid: host"), b: code("privileged: true") })}</span></div>`;
   else if (serverMissing() && tab !== "server") h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;

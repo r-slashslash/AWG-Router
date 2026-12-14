@@ -213,7 +213,7 @@ class MoveHostTest(_HostBase):
 
     def test_runs_after_the_image_before_the_router(self):
         i = SH.index("  move_host || true")
-        self.assertLess(SH.index("server_image_step; fi"), i)
+        self.assertLess(SH.index("server_image; fi"), i)
         self.assertLess(SH.index('move_app "$AMN" || true'), i)
         self.assertLess(i, SH.index('_in=(--input "$AMN")'))
         self.assertLess(i, SH.index('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" router; then'))   # неудача — роутер прочь
@@ -344,7 +344,7 @@ class QuestionTest(_HostBase):
 
     def test_move_offered(self):
         out = self.q(ANSWER="2")
-        self.assertIn("2) Move this server into the panel's own container: same keys, port and clients", out)
+        self.assertIn("2) Move this server into the panel's own container: client configs keep working", out)
         self.assertIn("MODE=container HOST_MOVE=1 REPLACE=0", out)
         self.assertNotIn("ASK_INSTALL", out)
 
@@ -492,7 +492,7 @@ class LeaveHostMovedTest(unittest.TestCase):
         with mock.patch.object(system, "HostTarget", T), mock.patch.object(system, "AWG_OFF", off), \
                 mock.patch("app.engine.Engine", return_value=eng), mock.patch("app.store.Store"), \
                 mock.patch.object(routernet, "clean_input", side_effect=lambda t: calls.append("CLEAN")), \
-                redirect_stdout(io.StringIO()):
+                mock.patch("app.socksbox.remove", return_value=[]), redirect_stdout(io.StringIO()):
             self.assertEqual(leave.main(["--host"]), 0)
         self.assertEqual(calls, ["TEARDOWN", "CLEAN"])
         self.assertTrue(os.path.exists(off))

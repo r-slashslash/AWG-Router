@@ -105,11 +105,22 @@ def leave_host() -> int:
     (`t.exists` ложно), и здесь только правила панели, туннели выходов и файлы «до панели». До части 6б в этих случаях сюда
     не заходили вовсе: туннели выходов режима хоста стучались к выходным серверам рядом с туннелями маршрутизатора с теми же
     ключами до перезагрузки. Запись выключенного на хосте перенос уже переписал на свой контейнер — её не трогать."""
+    from . import socksbox
     from .engine import Engine
     from .store import Store
     iface = config.AWG_IFACE or "awg0"
     t = system.HostTarget(iface)
     rc = 0
+    # вход SOCKS5 режима хоста (этап 2.4, часть 3в2) — первым: его открытый порт без панели никуда не ведёт, а его контейнер с
+    # концом кабеля к хосту в режиме контейнера не годится (пару к мосту маршрутизатора с тем же именем туда не положить) —
+    # панель режима контейнера сделает его заново из той же папки: те же пользователи и порт. И кабель, пересылка и NAT его
+    # подсети на хосте
+    try:
+        for line in socksbox.remove(host=True, native=t.native):
+            print(line[:1].upper() + line[1:])
+    except Exception as e:  # noqa: BLE001 — переход идёт дальше: его кабель и пересылка уже убраны (host_down — первым), а
+        # контейнер с меткой режима хоста панель режима контейнера сделает заново (socksbox._fits) — установщик убрал его и раньше
+        print(f"Could not remove the SOCKS5 input of host mode: {_say(e)} — the panel makes it again for container mode")
     if t.exists:
         unit = f"awg-quick@{iface}"
         p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
@@ -140,6 +151,25 @@ def leave_host() -> int:
     if system.awg_off_load().get("mode") == "host":
         system.awg_off_drop()               # выключатель — в настройках; запись о контейнере сделает панель режима контейнера
     return rc
+
+
+def away_drop() -> None:
+    """Откат ниже 1.27.0 в режиме хоста: DNS клиентов без панели (этап 2.4, часть 2д) — таблица на хосте (её поставила
+    остановка панели с «Вернуть всё напрямую») и файлы служб — прочь: прежняя версия их не знает и не уберёт. Режим
+    контейнера — с маршрутизатором и входом (dismantle)."""
+    from . import dnsaway, wginput
+    try:
+        t = system.HostTarget(config.AWG_IFACE or "awg0")
+        folders = [config.HOST_AWG_DIR]
+        try:
+            hd = wginput.host_dir()
+            if hd:
+                folders.append(hd)
+        except Exception:  # noqa: BLE001
+            pass
+        dnsaway.host_drop(t, folders)
+    except Exception as e:  # noqa: BLE001 — не мешает откату: без панели таблица разве что отдаёт DNS первому серверу
+        print(f"Could not remove the DNS of the clients without the panel: {_say(e)}")
 
 
 def main(argv=None) -> int:
@@ -176,19 +206,32 @@ def main(argv=None) -> int:
         for line in system.awg_on_left():
             print(line)
         _awg_setting_on()
+    if not a.free:
+        away_drop()
+        if config.AWG_MODE == "host":
+            # режим хоста: кабель входа SOCKS5, пересылка и NAT его подсети (часть 3в2) — и когда контейнера входа уже нет
+            # (ниже, с контейнером, — то же): прежняя версия их не знает
+            from . import socksbox
+            for line in socksbox.host_down():
+                print(line[:1].upper() + line[1:])
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0
-    # вход WireGuard — первым, пока ничего не тронуто (этап 2.2, С17): прежняя версия его не знает, и его клиенты шли бы
-    # мимо выходов и лимитов (решение владельца 2026-12-04). Не убрался — отката нет: панель запускается снова
-    try:
-        for line in wginput.remove():
-            print(line)
-    except (system.SysError, OSError) as e:
-        if not a.free:
-            print(f"The WireGuard server ({config.WG_NAME}) can't be removed: {_say(e)}. Nothing was rolled back")
-            return 1
-        print(f"The WireGuard server ({config.WG_NAME}) can't be removed: {_say(e)}")
+    # вход SOCKS5 (этап 2.4, часть 3в) и вход WireGuard — первыми, пока ничего не тронуто (этап 2.2, С17): прежняя версия их
+    # не знает — клиенты WireGuard шли бы мимо выходов и лимитов (решение владельца 2026-12-04), а у входа SOCKS5 открытый
+    # порт: программа принимала бы логины, а вошедшим без маршрутизатора идти некуда. Не убрался — отката нет: панель
+    # запускается снова; режим хоста (--free) идёт дальше — установщик уберёт его сам (router_down)
+    from . import socksbox
+    for remove, what in ((socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"),
+                         (wginput.remove, f"The WireGuard server ({config.WG_NAME})")):
+        try:
+            for line in remove():
+                print(line)
+        except (system.SysError, OSError) as e:
+            if not a.free:
+                print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
+                return 1
+            print(f"{what} can't be removed: {_say(e)}")
     # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь); и остановленный
     name = system.find_amnezia_any()
     srv = None
@@ -240,7 +283,7 @@ def main(argv=None) -> int:
                 # панели» его клиенты ждут прежнюю панель, а не идут своим NAT мимо выходов
                 hold = (closed_ruleset("awg0"), v6_ruleset("awg0"))
                 print(f"AmneziaWG container {name}: closed until the panel — the clients wait for it")
-    for line in routernet.dismantle(name, srv, hold, wg_strict=not a.free):
+    for line in routernet.dismantle(name, srv, hold, strict=not a.free):
         print(line)
     if off.get("mode") == "container":
         system.awg_off_drop()

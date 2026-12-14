@@ -19,7 +19,7 @@
 #   panel domain:              AWGR_DOMAIN=panel.example.com (empty — by IP)
 #   panel domain in client configs instead of the IP: AWGR_CLIENT_DOMAIN=yes|no
 #   port 80 taken by nginx or Apache: AWGR_WEB=yes adds the Let's Encrypt validation file to it
-#   build the images here instead of downloading the ready ones: AWGR_BUILD=1
+#   build the image here instead of downloading the ready one: AWGR_BUILD=1
 #   how long to wait for a ready image before building it here: AWGR_PULL_TIMEOUT=600 (seconds)
 #   go back to an earlier version (as root, not after sudo):
 #     AWGR_SRC_URL=https://github.com/r-slashslash/AWG-Router/releases/download/vX.Y.Z/awg-router.tar.gz awg-router update
@@ -47,8 +47,7 @@ install_lock() {
     # Only a live installer counts: without systemd a daemon an earlier run started (dockerd) can hold the descriptor
     if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != "$$" ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" != "" ] \
        && [ "$(basename "$(readlink "/proc/$pid/exe")")" = bash ]; then
-      echo "Another AWG Router installer is running on this server (an update from the panel or another console):" >&2
-      echo "nothing was changed. Wait until it ends, then run the same command again." >&2
+      echo "Another AWG Router installer is running: nothing was changed. Run the same command again when it ends." >&2
       exit 1
     fi
     exec 9>&-
@@ -130,9 +129,8 @@ fetch_code() {
     local v
     v=$(tar -xzOf "$tmp/src.tgz" --wildcards '*/app/version.py' 2>/dev/null | sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' | head -1)
     if [ -n "$v" ] && [ "$v" != 1.25.0 ] && [ "$(printf '%s\n1.25.0\n' "$v" | sort -V | head -1)" = "$v" ]; then
-      echo "Warning: the installer of AWG Router $v updates Docker Compose and buildx on this server to the latest versions"
-      echo "from GitHub, which this project has not checked (since 1.25.0 they are pinned and checked)."
-      if [ -t 1 ]; then echo "Nothing has been changed yet: press Ctrl+C within 15 seconds to cancel."; sleep 15; fi
+      echo "Warning: the installer of AWG Router $v updates Docker Compose and buildx to unchecked latest versions from GitHub."
+      if [ -t 1 ]; then echo "Nothing has been changed yet: Ctrl+C within 15 seconds cancels."; sleep 15; fi
     fi
   fi
   # IMAGES of an earlier release must not outlive it: a branch archive has none, so it is built here
@@ -147,8 +145,7 @@ rollback_note() {
   case "$(uname -m)" in aarch64|arm64) ;; *) return 0 ;; esac
   v="$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$1/app/version.py" 2>/dev/null | head -1)"
   [ -n "$v" ] && [ "$v" != 1.25.0 ] && [ "$(printf '%s\n1.25.0\n' "$v" | sort -V | head -1)" = "$v" ] || return 0
-  echo "Note: AWG Router $v has no AmneziaWG server image for ARM. If it says the new AmneziaWG container did not come up"
-  echo "and the old one is running again, that is expected: the server keeps working in its current container."
+  echo "Note: AWG Router $v has no AmneziaWG server image for ARM: the AmneziaWG container stays as it is."
 }
 
 # The AmneziaVPN app's container: since 1.26.0 the panel turns off its Docker restart policy and starts it itself, after
@@ -165,8 +162,9 @@ app_autostart_back() {
   rm -f "$f"
 }
 
-# A release archive carries IMAGES: the ready images the release workflow built from the same commit,
-# pinned by digest (the archive itself passed its .sha256 check, and a digest names exactly one image).
+# A release archive carries IMAGES: the ready image the release workflow built from the same commit (PANEL_IMAGE; since
+# 1.27.0 the only one — one image for everything; before it also SERVER_IMAGE, the AmneziaWG server's), pinned by digest
+# (the archive itself passed its .sha256 check, and a digest names exactly one image).
 # Downloading one needs only the registry, so an update works where the build cannot reach its
 # sources (Alpine packages and git over HTTPS are filtered in Russia, China, Iran). The image is built
 # here when there is no IMAGES (a branch or AWGR_SRC_URL), AWGR_BUILD=1, no image for this CPU, or
@@ -204,13 +202,19 @@ pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log
 # the command again (check F, F2-05). So the older version's ready images are downloaded first, by its IMAGES, while
 # the panel still runs: one that can't be downloaded now stops the rollback before anything changes. None in IMAGES (a
 # branch, AWGR_BUILD=1) or none for this CPU (a release before 1.25.0 on ARM) — the older installer builds it, as before.
+# A release before 1.27.0 has two (the panel's and the AmneziaWG server's), a later one — only PANEL_IMAGE.
 old_images() { # $1 the panel's folder with the downloaded version, $2 its version → 1: an image can't be downloaded now
   local k ref log="$1/data/old-pull.log" n=0
   mkdir -p "$1/data"
   for k in PANEL_IMAGE SERVER_IMAGE; do
     ref="$(image_ref "$k" "$1/IMAGES")"
     [ -n "$ref" ] || continue
-    [ "$n" = 0 ] && echo "Downloading the images of AWG Router ${2:-?} first (the panel keeps running meanwhile) …"
+    # the older release's AmneziaWG server image is needed only where its installer makes our own container again (container
+    # mode, our container there — the one with $1/awg-server/data): in host mode or next to a container not made by the panel
+    # nobody ever used it, and it stayed on the disk for good (stage 2.5, part 4 stand)
+    if [ "$k" = SERVER_IMAGE ] && ! docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' amnezia-awg2 2>/dev/null \
+         | grep -x "$1/awg-server/data" >/dev/null; then continue; fi
+    [ "$n" = 0 ] && echo "Downloading the images of AWG Router ${2:-?} …"
     n=1
     pull_image "$ref" "" "$log" && continue
     grep -iE "no matching manifest|the ready image is for" "$log" >/dev/null && continue
@@ -226,12 +230,14 @@ old_images() { # $1 the panel's folder with the downloaded version, $2 its versi
 # this one function: a rollback below 1.27.0 (leave_router), a move to host mode, an update whose new panel did not start
 # next to an older one. Each of them had its own list once, and the move to host mode did not see the WireGuard container
 # left alone — the WireGuard service of host mode could not take its port (check Ts, Ts3-02, Ts3-05). A new input of the
-# router (SOCKS5, stage 2.4) is added here, once. And, unless $2 is "router", the panel's mark of AmneziaWG switched off
+# router is added here, once — the SOCKS5 input (stage 2.4, part 3c) is: alone, its program still held its open port, took
+# logins and had nowhere to send them. And, unless $2 is "router", the panel's mark of AmneziaWG switched off
 # (data/awg-off.json, stage 2.3): the older version has no switch — the rollback switches it on again, or its clients
 # would have no VPN at all (its container stopped with no restart policy, its service disabled).
 has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs only → 0: there is
   if docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
-      || [ -f "$1/data/link.json" ] || docker container inspect awg-router-wg >/dev/null 2>&1; then
+      || [ -f "$1/data/link.json" ] || docker container inspect awg-router-wg >/dev/null 2>&1 \
+      || docker container inspect awg-router-socks >/dev/null 2>&1; then
     return 0
   fi
   [ "${2:-}" != router ] && { [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] \
@@ -255,8 +261,7 @@ leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was move
   if has_1270 "$1" router; then
     echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
   else
-    echo "Removing the WireGuard server and switching AmneziaWG on: the older version knows nothing of them" \
-      "(the panel stops for it) …"
+    echo "Removing the WireGuard server and switching AmneziaWG on (the panel stops for it) …"
   fi
   # From here a dropped SSH connection must not kill the installer (the same as after the last question below): the
   # panel is stopped and the routing half moved, and the older panel would never finish the move. The output goes to a
@@ -299,7 +304,7 @@ leave_router() { # $1 the panel's folder, $2 the version → 1: nothing was move
     for n in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$srv" 2>/dev/null); do
       case "$n" in bridge|host|none|awgr-link|zz-awgr*) continue ;; esac
       docker ps -a --filter "network=$n" --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-dns' >/dev/null \
-        && echo "  ! Clients of this AmneziaWG server use AmneziaDNS (network $n); version $2 makes the container again without that network. When the rollback is done, run: docker network connect $n $srv"
+        && echo "  ! Version $2 makes $srv again without the AmneziaDNS network $n. After the rollback: docker network connect $n $srv"
     done
   fi
   return 0
@@ -377,6 +382,7 @@ IMAGE=awg-router:latest
 SRV_NAME=amnezia-awg2                 # same name as AmneziaVPN uses — the app recognises it
 SRV_DATA="$DIR/awg-server/data"
 WG_DATA="$DIR/awg-server/wg"          # 1.27.0: the WireGuard server's keys, port, subnet and clients (the panel makes it)
+SOCKS_DATA="$DIR/awg-server/socks"    # 1.27.0: the SOCKS5 input's users, port and subnet (the panel makes it, off by default)
 ROUTER=awg-router-net                 # 1.27.0, container mode: the router container and its image (app/routernet.py)
 LINK_NET=awgr-link                    # the link network between it and the AmneziaWG container
 HOSTCONF="/etc/amnezia/amneziawg/awg0.conf"
@@ -541,7 +547,7 @@ print_info() {
     printf '  Link:     %s%s%s\n' "$C$B" "$url" "$N"
   fi
   if [ -f "$DIR/data/panel_password.json" ]; then
-    echo "  Password: changed in the panel (forgot it? run: awg-router password)"
+    echo "  Password: changed in the panel (reset: awg-router password)"
   else
     printf '  Password: %s%s%s\n' "$B" "$pass" "$N"
   fi
@@ -554,14 +560,13 @@ d = time.strftime("%Y-%m-%d %H:%M", time.localtime(exp)) if exp else "?"
 err = s.get("error") or ""
 if isinstance(err, dict):   # a message for the panel: {"$t": key, "p": params}
     p = err.get("p") or {}
-    err = (f"port 80 is used by {p.get('server')} — System → Set up validation through the web server"
-           if err.get("$t") == "tls.port80" else "see System in the panel")
+    err = f"port 80 is used by {p.get('server')}" if err.get("$t") == "tls.port80" else ""
 if s.get("active") == "letsencrypt":
     print(f"Let's Encrypt certificate valid until {d}, renews automatically")
 elif s.get("active") == "custom":
     print(f"Own certificate valid until {d}")
 elif s.get("active") == "selfsigned":
-    print("Temporary self-signed certificate (the browser will warn). Let's Encrypt: " + str(err)[:160])
+    print("Temporary self-signed certificate (the browser will warn)" + (f". Let's Encrypt: {err}"[:180] if err else ""))
 PY
 )
     [ -n "$tls_line" ] && printf '  %s\n' "$tls_line"
@@ -667,7 +672,7 @@ install_kernel() {
   if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -i enabled >/dev/null; then
     warn "Secure Boot is on: a module built here won't load unless you enroll a signing key (mokutil)."
   fi
-  echo "  The module is built for kernel $(uname -r) from the Amnezia PPA; this takes a few minutes."
+  echo "  The module is built here for kernel $(uname -r) (a few minutes)."
   if [ "${KERNEL_SOFT:-0}" != 1 ]; then    # during an install the answer was the engine question
     ask "Continue? [y/N]: " "${AWGR_YES:-n}"
     [[ "$REPLY" =~ ^[Yy] ]] || die "Cancelled: nothing was changed."
@@ -722,9 +727,7 @@ install_kernel() {
 
 kernel_next() {
   [ "${KERNEL_NEW_SERVER:-0}" = 1 ] && return 0     # the server is created after this, right on the module
-  echo "  Next: the AWG server moves to the module after a restart — in the panel, Server → Restart the AWG server"
-  echo "  (clients drop for a few seconds); tunnels to exits follow it."
-  echo "  To go back to amneziawg-go: apt remove amneziawg-dkms && rm -f $MODLOAD, then reboot the server."
+  echo "  The AWG server moves to the module when it restarts (its clients drop for a few seconds)."
 }
 
 # without root .env is unreadable (0600): info would print "ready" with no link and no password
@@ -846,7 +849,9 @@ our_container() { # $1 container: was it made by this script (its config folder 
   docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$1" 2>/dev/null | grep -x "$SRV_DATA" >/dev/null
 }
 # 1.27.0: the router container, its volume, the link network and the panel's mark of the link (data/link.json), and the
-# WireGuard server's container (its keys and clients stay in $WG_DATA). The panel itself takes the AmneziaWG container off
+# WireGuard server's container (its keys and clients stay in $WG_DATA), and the SOCKS5 input's container first of all (its
+# users, port and subnet stay in $SOCKS_DATA; its guard file goes — the panel writes it again before the container): with
+# its program the open port goes. The panel itself takes the AmneziaWG container off
 # the link and removes its guard (app.uninstall, app.leave); this is what's left when it couldn't (no panel image), and
 # the same again is harmless.
 # Host mode (1.27.0): the WireGuard server's own service on the host, which only the panel in host mode looks after —
@@ -857,6 +862,35 @@ our_container() { # $1 container: was it made by this script (its config folder 
 # stop it later with its PostDown — but its interface goes now (no client gets through its NAT) and so does its start at
 # boot (the link "enable" made), and the person is told; → 1. Before, the file went silently and the service kept its
 # clients next to the older panel, after a reboot too (check Ts, Ts3-01: a client got 76 answers of a site behind a dead exit).
+# The SOCKS5 input (stage 2.4): its container goes, running or stopped — with its program goes the open port, which no
+# panel would look after (its program takes logins, and without the router they lead nowhere). Its users, port and subnet
+# stay in $SOCKS_DATA (a new install or going forward again makes the same input); its guard file goes — the panel writes it
+# again before the container, and an older version must not find one. The shell alone: no panel image needed. In host mode
+# (stage 2.4, part 3c2) the input has a cable to the host, a veth pair whose host end is awgs0, and its forwarding on the
+# host (FORWARD in and out of awgs0; its subnet's MASQUERADE is left — nothing comes from that subnet without the cable): the
+# cable goes with the container, the forwarding here.
+socks_down() {
+  local t r
+  docker rm -f awg-router-socks >/dev/null 2>&1
+  rm -f "${SOCKS_DATA:-$DIR/awg-server/socks}/run/guard.nft" 2>/dev/null
+  ip link del awgs0 >/dev/null 2>&1
+  if command -v iptables >/dev/null 2>&1; then
+    while iptables -C FORWARD -i awgs0 -j ACCEPT 2>/dev/null; do iptables -D FORWARD -i awgs0 -j ACCEPT || break; done
+    while iptables -C FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do
+      iptables -D FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT || break
+    done
+  fi
+  # the SOCKS5 port's firewall: the panel's INPUT rules (marked awgr-socks-<port>-…) and its table — an older version knows neither
+  for t in iptables ip6tables; do
+    command -v "$t" >/dev/null 2>&1 || continue
+    "$t" -S INPUT 2>/dev/null | grep -- '--comment awgr-socks-' | sed 's/^-A /-D /' | while read -r r; do
+      # shellcheck disable=SC2086
+      "$t" $r >/dev/null 2>&1
+    done
+  done
+  command -v nft >/dev/null 2>&1 && nft delete table inet awgr_sport >/dev/null 2>&1
+  return 0
+}
 wg_host_down() {
   local wgd="${WG_DATA:-$DIR/awg-server/wg}" wgu="${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" rc=0
   if [ -f "$wgu" ]; then
@@ -877,6 +911,7 @@ wg_host_down() {
 router_down() {
   local c
   local wgd="${WG_DATA:-$DIR/awg-server/wg}"
+  socks_down
   # the WireGuard input first: without the router its clients have nowhere to go, and an older version knows nothing of it
   docker rm -f awg-router-wg >/dev/null 2>&1
   rm -f "$wgd"/awgr-guard-*.nft "$wgd"/awgr-guard6-*.nft 2>/dev/null
@@ -898,6 +933,171 @@ router_down() {
   return 0
 }
 
+# ------------------------------------------------------------------ "Remove them too" removes everything (stage 2.4, part 6b)
+# The owner 2026-12-12 11:45: "if the choice is to remove everything, let everything really be removed" (variant "A"). With "Remove
+# them too" for the AmneziaWG server, its copies set aside along the way go too (spares_gone; before, they stayed — a copy of the
+# keys and clients no one removed); with "Remove them too" for everything asked (the server and the panel's settings, or the
+# settings when there is no server of the panel's), what the installer put into the system goes as well (system_gone): its ufw
+# rules, the kernel module with the Amnezia source and its boot files. Never Docker (other containers use it); TCP 80 only while
+# nothing listens there (a site); the module, its source and boot files only when no other AmneziaWG is left on the server (a
+# container not made by the panel may run on the module).
+# Every path removed below is built from a non-empty variable (${…:?}): an empty one stops the shell instead of removing.
+UFW_MARK=awg-router                   # the comment on every ufw rule the installer and the panel add (1.27.0)
+HOST_STOP_MARK=awgr-uninstall-stop    # app/uninstall.py STOP_MARK: an uninstall stopped the server on the host to remove it (Н21)
+APT_SRC_DIR="${AWGR_APT_SRC:-/etc/apt/sources.list.d}"
+APT_KEY_DIRS="${AWGR_APT_KEYS:-/etc/apt/trusted.gpg.d /usr/share/keyrings}"
+APT_LISTS="${AWGR_APT_LISTS:-/var/lib/apt/lists}"
+AMN_PPA='ppa\.launchpad(content)?\.net/amnezia/ppa'
+# ufw allow with the mark (an ufw without comments, older than 0.35, — without it). A rule of the same port that was there gets
+# the mark too: ufw updates the comment of a rule it already has
+ufw_allow() { ufw allow "$1" comment "$UFW_MARK" >/dev/null 2>&1 || ufw allow "$1" >/dev/null 2>&1; }
+conf_port() { sed -n 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -1; }
+tcp_busy() { ss -Hltnu 2>/dev/null | awk '$1 == "tcp" {print $5}' | grep -E "[:.]$1\$" >/dev/null; }
+# The server on the host with "Remove them too": it goes for good (before — set aside as .removed-<time>). Stopped first — by
+# the panel already, before its rules went (Н21; the same again is harmless); systemd refusing — its interface goes and its
+# start at boot (as wg_host_down). Its config with the keys and clients, its key files and client names (a move from a container
+# brings them: movehost.KEY_FILES, clientsTable) and the panel's files next to it go; another config in that folder (a tunnel of
+# the server's owner) stays, and so does the folder then.
+remove_host_server() {
+  local d; d="$(dirname "$HOSTCONF")"
+  if ! systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; then
+    rm -f "$(dirname "${HOST_UNIT:-/etc/systemd/system/awg-quick@.service}")/multi-user.target.wants/awg-quick@awg0.service"
+    if ip link show awg0 >/dev/null 2>&1; then
+      ip link del awg0 >/dev/null 2>&1
+      warn "The AmneziaWG service awg-quick@awg0 could not be stopped: its interface is taken down, and it no longer starts at boot"
+    fi
+  fi
+  rm -f "${HOSTCONF:?}" "${d:?}/${HOST_STOP_MARK:?}" "${d:?}"/awgr-*.nft "${d:?}/clientsTable" \
+    "${d:?}/wireguard_server_private_key.key" "${d:?}/wireguard_server_public_key.key" "${d:?}/wireguard_psk.key"
+  if rmdir "$d" 2>/dev/null; then
+    rmdir "$(dirname "$d")" 2>/dev/null       # /etc/amnezia too, when nothing else is there
+    ok "The AmneziaWG server on the host is removed with its keys and clients ($d)"
+  else
+    ok "The AmneziaWG server on the host is removed with its keys and clients; other files in $d stay"
+  fi
+}
+# An image by its Id, every name of it (-f: a ready image has names in several repositories — the tags and the digest — and
+# without -f Docker keeps it), only when no container uses it, running or stopped (since 1.27.0 one image is the panel's, the
+# router's and our own AmneziaWG container's: -f by Id would take the names of a container that stays too)
+image_gone() { # $1 the image's Id
+  [ -n "${1:-}" ] || return 0
+  [ -z "$(docker ps -aq --filter "ancestor=$1" 2>/dev/null)" ] || return 0
+  docker image rm -f "$1" >/dev/null 2>&1
+  return 0
+}
+# The server's copies set aside along the way — its keys and clients, with "Remove them too" for it: the host's folder set aside
+# by a move to a container or a new server (<folder>.moved-<time>, .removed-<time>), our container's files before a move into it
+# ($SRV_DATA.old-<time>), the containers a move, an update or an empty one renamed and kept stopped (<name>-moved-, -app-, -prev-,
+# -empty-<time>) and their images when no container uses them any more. Only the names the installer gives.
+spares_gone() {
+  local d c img n=0 imgs=()
+  d="$(dirname "$HOSTCONF")"
+  for c in "${d:?}".removed-* "${d:?}".moved-*; do
+    [[ "$c" =~ \.(removed|moved)-[0-9]{8}-[0-9]{6}$ ]] && [ -d "$c" ] || continue
+    rm -rf "${c:?}" && n=$((n + 1))
+  done
+  if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
+    for c in "${SRV_DATA:?}".old-*; do
+      [[ "$c" =~ \.old-[0-9]{8}-[0-9]{6}$ ]] && [ -d "$c" ] || continue
+      rm -rf "${c:?}" && n=$((n + 1))
+    done
+  fi
+  for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(moved|app|prev|empty)-[0-9]{8}-[0-9]{6}$'); do
+    img="$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null)"
+    docker rm -f "$c" >/dev/null 2>&1 || continue
+    n=$((n + 1)); [ -n "$img" ] && imgs+=("$img")
+  done
+  for img in ${imgs[@]+"${imgs[@]}"}; do
+    image_gone "$img"                  # only when no container uses it (another AmneziaWG may)
+  done
+  [ -d "$d" ] || rmdir "$(dirname "$d")" 2>/dev/null     # /etc/amnezia, when nothing else is there
+  [ "$n" -gt 0 ] && ok "Removed $n copies of the AmneziaWG server set aside earlier (their keys and clients)"
+  return 0
+}
+# ufw: the rules of the panel's ports — the marked ones (every rule the installer and the panel add carries $UFW_MARK since
+# 1.27.0: the ports a port change left behind go too) and, unmarked from before, the ports of now: the panel's TCP, the
+# AmneziaWG and WireGuard UDP; TCP 80 (Let's Encrypt) only while nothing listens there. ufw deletes a rule by what it allows,
+# with its comment or without, IPv4 and IPv6 together.
+ufw_gone() { # $1 the panel's TCP port, then the UDP ports of the servers removed
+  command -v ufw >/dev/null 2>&1 || return 0
+  local added r p n=0 kept80=0 want=()
+  added="$(ufw show added 2>/dev/null)"
+  mapfile -t want < <(printf '%s\n' "$added" | sed -n "s/^ufw \(allow [0-9][0-9]*\/[a-z]*\) comment '$UFW_MARK'\$/\1/p")
+  [ -n "${1:-}" ] && want+=("allow $1/tcp")
+  [ "$#" -gt 0 ] && shift
+  for p in "$@"; do [ -n "$p" ] && want+=("allow $p/udp"); done
+  want+=("allow 80/tcp")
+  while read -r r; do
+    [ -n "$r" ] || continue
+    printf '%s\n' "$added" | grep -E "^ufw $r( comment .*)?\$" >/dev/null || continue
+    if [ "$r" = "allow 80/tcp" ] && tcp_busy 80; then kept80=1; continue; fi
+    # shellcheck disable=SC2086
+    ufw delete $r >/dev/null 2>&1 && n=$((n + 1))
+  done < <(printf '%s\n' "${want[@]}" | sort -u)
+  [ "$n" -gt 0 ] && ok "Removed $n ufw rules of the panel's ports"
+  [ "$kept80" = 1 ] && ok "TCP 80 stays open in ufw: a program on this server listens there"
+  return 0
+}
+# Another AmneziaWG on this server that the removal doesn't touch: a container not made by the panel, another config next to the
+# host's server, an AmneziaWG interface up (a tunnel of some other program)
+other_awg() {
+  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg' >/dev/null && return 0
+  compgen -G "$(dirname "$HOSTCONF")/*.conf" >/dev/null && return 0
+  ip -o link show type amneziawg 2>/dev/null | grep . >/dev/null && return 0
+  return 1
+}
+module_there() {
+  [ -d "${AWG_SYS:-/sys}/module/amneziawg" ] || [ -f "${MODLOAD:-}" ] || [ -f "${PANIC_CONF:-}" ] || dpkg -s amneziawg-dkms >/dev/null 2>&1 \
+    || grep -rlE "$AMN_PPA" "$APT_SRC_DIR" >/dev/null 2>&1
+}
+# The Amnezia source of packages (PPA): its lists of sources (add-apt-repository's on Ubuntu, amnezia-ppa.list on Debian), its key
+# and what apt downloaded from it
+ppa_gone() {
+  local f k n=0
+  for f in "${APT_SRC_DIR:?}"/*; do
+    [ -f "$f" ] && grep -E "$AMN_PPA" "$f" >/dev/null 2>&1 || continue
+    rm -f "${f:?}" && n=$((n + 1))
+  done
+  for k in $APT_KEY_DIRS; do rm -f "${k:?}"/amnezia*ppa*.gpg "${k:?}"/amnezia*ppa*.gpg~; done
+  rm -f "${APT_LISTS:?}"/*_amnezia_ppa_* 2>/dev/null
+  [ "$n" -gt 0 ] && ok "Removed the Amnezia source of packages (PPA)"
+  return 0
+}
+# The kernel module: unloaded (still in use — it goes at the next reboot), its packages (its tools only when apt put them in for
+# it), its boot file, the reboot after a kernel panic the installer set for it (kernel_panic_reboot: only where it was 0), its source
+module_gone() {
+  local p pk=()
+  if [ -d "${AWG_SYS:-/sys}/module/amneziawg" ] && ! rmmod amneziawg >/dev/null 2>&1; then
+    warn "The AmneziaWG kernel module is still in use: it unloads at the next reboot"
+  fi
+  for p in amneziawg amneziawg-dkms; do dpkg -s "$p" >/dev/null 2>&1 && pk+=("$p"); done
+  dpkg -s amneziawg-tools >/dev/null 2>&1 && apt-mark showauto 2>/dev/null | grep -x amneziawg-tools >/dev/null && pk+=(amneziawg-tools)
+  if [ ${#pk[@]} -gt 0 ]; then
+    if DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq -o DPkg::Lock::Timeout=300 "${pk[@]}" >/dev/null 2>&1; then
+      ok "Removed the AmneziaWG kernel module (${pk[*]})"
+    else
+      warn "Could not remove the AmneziaWG kernel module: apt-get remove ${pk[*]}"
+    fi
+  fi
+  [ -n "${MODLOAD:-}" ] && rm -f "$MODLOAD"
+  if [ -n "${PANIC_CONF:-}" ] && [ -f "$PANIC_CONF" ]; then
+    rm -f "$PANIC_CONF"
+    [ "$(sysctl -n kernel.panic 2>/dev/null)" = 10 ] && sysctl -q -w kernel.panic=0 >/dev/null 2>&1
+    ok "Removed the reboot after a kernel panic the installer had set ($PANIC_CONF)"
+  fi
+  ppa_gone
+}
+# Everything the installer put into the system — when "Remove them too" was the answer to all that was asked
+system_gone() { # $1 the panel's TCP port, then the UDP ports of the servers removed
+  ufw_gone "$@"
+  # the programs and the service file the panel installed for a server on the host — also when the server went back to a
+  # container since (a switch to container mode leaves them); never while an AmneziaWG config is left on the host
+  compgen -G "$(dirname "$HOSTCONF")/*.conf" >/dev/null || remove_host_runtime
+  [ -n "${MODBLOCK:-}" ] && rm -f "$MODBLOCK"        # the panel's own block of the module after a failure: no panel — no reason for it
+  if module_there && ! other_awg; then module_gone; fi
+  ok "Docker stays"
+}
+
 uninstall() {
   local amn srv="" A
   recover_cut              # a cut move or switch first: the server and the mode as they really are (Н10)
@@ -907,17 +1107,26 @@ uninstall() {
   fi
   # The WireGuard server of 1.27.0 works only with the panel (its clients go only through the panel's router): its container
   # goes in any case, its keys and clients (awg-server/wg) go with the AmneziaWG server when that is removed, else they follow
-  # the panel's folder — a new install picks the same WireGuard server up (С21)
-  local wg=0 wgd="${WG_DATA:-$DIR/awg-server/wg}"
+  # the panel's folder — a new install picks the same WireGuard server up (С21). The SOCKS5 input of 1.27.0 (stage 2.4) the
+  # same way: its container goes in any case (router_down), its users, port and subnet (awg-server/socks) go with the
+  # servers or follow the panel's folder
+  local wg=0 wgd="${WG_DATA:-$DIR/awg-server/wg}" socks=0 sd="${SOCKS_DATA:-$DIR/awg-server/socks}"
   [ -d "$wgd" ] && wg=1
+  [ -d "$sd" ] && socks=1
   ask "Remove AWG Router? Type yes: " ""
   [ "$REPLY" = yes ] || die "Cancelled: nothing was changed."
   local drop=0
   if [ -n "$srv" ]; then
     if [ "$srv" = container ]; then where="container $amn"; else where="the host ($HOSTCONF)"; fi
-    if [ "$wg" = 1 ]; then
-      choose "The AmneziaWG server in $where and the WireGuard server — what should happen to them?" \
-             "Keep them: AmneziaWG clients stay connected, WireGuard keeps its keys and clients for a new install (recommended)" \
+    if [ "$wg" = 1 ] || [ "$socks" = 1 ]; then
+      local others="the WireGuard server" kept="WireGuard keeps its keys and clients"
+      if [ "$wg" = 1 ] && [ "$socks" = 1 ]; then
+        others="the WireGuard server and the SOCKS5 users" kept="WireGuard and SOCKS5 keep their keys, users and ports"
+      elif [ "$socks" = 1 ]; then
+        others="the SOCKS5 users" kept="SOCKS5 keeps its users and port"
+      fi
+      choose "The AmneziaWG server in $where and $others — what should happen to them?" \
+             "Keep them: AmneziaWG clients stay connected, $kept for a new install (recommended)" \
              "Remove them too: all their clients lose the connection"
     else
       choose "The AmneziaWG server in $where — what should happen to it?" \
@@ -926,12 +1135,13 @@ uninstall() {
     fi
     [ "$CHOICE" = 2 ] && drop=1
   elif [ -n "$amn" ]; then
-    ok "AmneziaWG container $amn was not made by the panel and stays (remove it with docker rm if needed)"
+    ok "AmneziaWG container $amn was not made by the panel and stays"
   fi
   # The panel's folder: its settings (.env, data/) and, for the server in our own container, that server's keys
   # (awg-server/data). A kept server of ours still needs it, so then it isn't even offered.
   local purge=0 what="clients, exits, rules, lists, access to the panel"
   [ "$wg" = 1 ] && [ "$drop" = 0 ] && what="$what, the WireGuard server's keys and clients"
+  [ "$socks" = 1 ] && [ "$drop" = 0 ] && what="$what, the SOCKS5 users"
   if [ "$srv" = container ] && [ "$drop" = 0 ]; then
     :
   else
@@ -939,6 +1149,17 @@ uninstall() {
            "Keep them: a new install picks them up as they are" \
            "Remove them too: a new install starts from scratch"
     [ "$CHOICE" = 2 ] && purge=1
+  fi
+  # "Remove them too" for all that was asked (stage 2.4, part 6b): what the installer put into the system goes too. The ports of
+  # its ufw rules — read now, before the servers' files go
+  local all=0 ports=()
+  if [ "$purge" = 1 ] && { [ "$drop" = 1 ] || [ -z "$srv" ]; }; then
+    all=1
+    ports=("$(envget PANEL_PORT)")
+    if [ "$drop" = 1 ] && [ "$srv" = host ]; then ports+=("$(conf_port "$HOSTCONF")")
+    elif [ "$drop" = 1 ]; then ports+=("$(conf_port "$SRV_DATA/awg0.conf")")
+    fi
+    ports+=("$(conf_port "$wgd/awgw0.conf")")
   fi
   # From here a dropped SSH connection must not end the removal half done (the same as after the last question of an
   # install): the panel goes first, and an AmneziaWG container not made by the panel then had no Docker autostart and no
@@ -948,10 +1169,11 @@ uninstall() {
   cd "$DIR" || exit 1
   docker compose down >/dev/null 2>&1
   # The panel takes its rules off the AWG server itself. Without its image (an earlier uninstall removed it, after this
-  # same step) compose would build the whole panel here just for that.
+  # same step) compose would build the whole panel here just for that. AWGR_DROP: the server goes too — a kept one gets the
+  # DNS of its clients without the panel (DNS on the server: their configs name only the server's address; 1.27.0)
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     mkdir -p "$DIR/data"
-    own_session docker compose run --rm --no-deps -T awg-router python3 -m app.uninstall </dev/null \
+    own_session docker compose run --rm --no-deps -T -e AWGR_DROP="$drop" awg-router python3 -m app.uninstall </dev/null \
       >"$DIR/data/uninstall.out" 2>&1
     cat "$DIR/data/uninstall.out" 2>/dev/null
     rm -f "$DIR/data/uninstall.out"
@@ -970,47 +1192,106 @@ uninstall() {
   # (uninstall never starts it; check F, F2-02) — its guard file is gone, so it starts the old way whenever it starts
   [ "$srv" = container ] && [ "$drop" = 0 ] && [ "$guarded" = 1 ] \
     && [ "$(docker inspect -f '{{.State.Status}}' "$amn" 2>/dev/null)" = running ] && docker restart -t 3 "$amn" >/dev/null 2>&1
+  # an earlier uninstall to remove the server on the host was cut off after the panel had stopped it (Н21; its mark): kept now —
+  # it runs again, as "keep" says
+  if [ "$srv" = host ] && [ "$drop" = 0 ] && [ -f "$(dirname "$HOSTCONF")/$HOST_STOP_MARK" ]; then
+    systemctl enable --now awg-quick@awg0 >/dev/null 2>&1 \
+      && ok "The AmneziaWG server on the host runs again (an uninstall cut off earlier had stopped it to remove it)"
+    rm -f "$(dirname "${HOSTCONF:?}")/${HOST_STOP_MARK:?}"
+  fi
   if [ "$drop" = 1 ] && [ "$srv" = container ]; then
     local img; img="$(docker inspect -f '{{.Image}}' "$amn" 2>/dev/null)"
     docker rm -f "$amn" >/dev/null 2>&1 && ok "Container $amn removed"
-    # -f: a ready image has two names (by digest and the amnezia-awg2 tag), and without -f Docker keeps it. Only our own
-    # container gets here (srv=container), never the AmneziaVPN app's
-    [ -n "$img" ] && docker image rm -f "$img" >/dev/null 2>&1
+    # its image — since 1.27.0 the panel image (one image for everything) — when nothing else uses it (a copy set aside may:
+    # spares_gone takes it and then its image). Only our own container gets here (srv=container), never the AmneziaVPN app's
+    image_gone "$img"
+    # its keys and clients (stage 2.4, part 6b: before, they stayed in the panel's folder "kept" with the settings). Only our own
+    # folder — under the panel's one with its compose file
+    if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ] && [ -d "$SRV_DATA" ]; then
+      rm -rf "${SRV_DATA:?}" && ok "The AmneziaWG server's keys and clients removed ($SRV_DATA)"
+    fi
   elif [ "$drop" = 1 ]; then
-    retire_host_server
+    remove_host_server
     remove_host_runtime
+    # our own container's files from before a move to the host (the move leaves them; a switch back sets them aside as stale):
+    # a copy of the server's keys and clients. Only our own folder — under the panel's one with its compose file
+    if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ] && [ -d "$SRV_DATA" ]; then
+      rm -rf "${SRV_DATA:?}" && ok "The AmneziaWG server's keys and clients from before the move to the host removed ($SRV_DATA)"
+    fi
   fi
+  [ "$drop" = 1 ] && spares_gone
   # the WireGuard server's keys and clients: removed together with the AmneziaWG server (its container is gone already,
   # router_down). Only our own folder — under the panel's one with its compose file
   if [ "$drop" = 1 ] && [ "$wg" = 1 ] && [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
     rm -rf "$wgd" && ok "The WireGuard server's keys and clients removed ($wgd)"
   fi
-  local i; i="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
-  [ -n "$i" ] && docker image rm -f "$i" >/dev/null 2>&1
+  # the SOCKS5 users (their logins and passwords): the same way, only our own folder
+  if [ "$drop" = 1 ] && [ "$socks" = 1 ] && [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
+    rm -rf "$sd" && ok "The SOCKS5 users removed ($sd)"
+  fi
+  panel_image_gone
+  listed_images_gone        # images a cut-off update left behind (data/old-images)
   rm -f /usr/local/bin/awg-router
+  [ "$all" = 1 ] && system_gone ${ports[@]+"${ports[@]}"}
   if [ "$srv" = container ] && [ "$drop" = 0 ]; then
-    echo "Done. The AmneziaWG server keeps running, and its keys and clients live in $SRV_DATA:"
-    echo "do not delete $DIR while the server is in use. Panel settings are in $DIR/data."
+    echo "Done. The AmneziaWG server keeps running; its keys and clients are in $SRV_DATA — keep $DIR while it is in use."
   elif [ "$srv" = host ] && [ "$drop" = 0 ]; then
-    echo "Done. The AmneziaWG server keeps running on the host ($(dirname "$HOSTCONF")): a new install picks it"
-    echo "up again and asks whether to keep it."
+    echo "Done. The AmneziaWG server keeps running on the host ($(dirname "$HOSTCONF"))."
   else
     echo "Done."
   fi
   if [ "$purge" = 0 ] && { [ "$srv" != container ] || [ "$drop" = 1 ]; }; then
-    echo "Panel settings are kept in $DIR: a new install picks them up (delete the folder to start from scratch)."
+    echo "Panel settings are kept in $DIR."
   fi
   if [ "$wg" = 1 ] && [ "$drop" = 0 ] && [ "$purge" = 0 ]; then
-    echo "The WireGuard server stopped: it works only with the panel. Its keys and clients are kept in $wgd —"
-    echo "a new install picks them up."
+    echo "The WireGuard server stopped (it works only with the panel); its keys and clients are kept in $wgd."
+  fi
+  if [ "$socks" = 1 ] && [ "$drop" = 0 ] && [ "$purge" = 0 ]; then
+    echo "The SOCKS5 input stopped (it works only with the panel); its users and port are kept in $sd."
   fi
   leftovers                               # reads the panel's port from .env: before the folder goes
   if [ "$purge" = 1 ]; then
     # only our own folder: the one with the panel's compose file, never / or an empty path
     if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
-      cd / && rm -rf "$DIR" && ok "Panel settings removed ($DIR): a new install starts from scratch"
+      cd / && rm -rf "$DIR" && ok "Panel settings removed ($DIR)"
     fi
   fi
+}
+# The panel image on uninstall. Since 1.27.0 it is also the image of our own AmneziaWG container (one image for everything):
+# kept, the container keeps it under its own name amnezia-awg2 — only the panel's name goes (the router's went with
+# router_down; by name, without -f, Docker only takes the name off while others are left). The image itself only when no
+# container uses it (image_gone): -f by Id before took the panel image whole — now it would take the kept container's name
+# and, stopped, its image too.
+panel_image_gone() {
+  local i; i="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
+  docker image rm "$IMAGE" >/dev/null 2>&1
+  image_gone "$i"
+}
+# The images the panel's containers ran on before a run — the panel's, the router's, the inputs', our own AmneziaWG
+# container's — written down in data/old-images before anything changes (old_images_mark). They go at the end of the run
+# (old_image_gone), and after a run cut off (power, a killed installer) at the end of the next one or at an uninstall: the
+# same command again saw only the new image under the panel's name, and the previous one stayed on the disk for good (stage
+# 2.5, part 4 stand: ~120 MB after an update cut off once the names had moved; "Remove them too" left it as well). Only an
+# image no container uses and not the one under the panel's name, by its Id and without -f (an image still named elsewhere
+# stays); never the image of a container not made by the panel — it is never written down.
+old_images_mark() {
+  local ids
+  ids="$( { [ -n "$OLD_IMAGE_ID" ] && echo "$OLD_IMAGE_ID"
+            for c in "$NAME" "$ROUTER" awg-router-wg awg-router-socks; do docker container inspect -f '{{.Image}}' "$c" 2>/dev/null; done
+            our_container "$SRV_NAME" && docker container inspect -f '{{.Image}}' "$SRV_NAME" 2>/dev/null
+            cat "$DIR/data/old-images" 2>/dev/null
+          } | grep -E '^sha256:[0-9a-f]{64}$' | sort -u )" || true
+  [ -n "$ids" ] || return 0
+  mkdir -p "$DIR/data" && printf '%s\n' "$ids" >"$DIR/data/old-images.tmp" && mv -f "$DIR/data/old-images.tmp" "$DIR/data/old-images"
+}
+listed_images_gone() {
+  local id cur; cur="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
+  for id in $(cat "$DIR/data/old-images" 2>/dev/null); do
+    [ "$id" = "$cur" ] && continue
+    [ -z "$(docker ps -aq --filter "ancestor=$id" 2>/dev/null)" ] || continue
+    docker image rm "$id" >/dev/null 2>&1
+  done
+  rm -f "$DIR/data/old-images"
 }
 # What the panel put on the host and uninstall leaves (the AWG server or other programs may still need it)
 leftovers() {
@@ -1024,7 +1305,7 @@ leftovers() {
     [ -n "$p" ] && ufw status 2>/dev/null | grep -E "^$p/tcp" >/dev/null && l+=("ufw rule for the panel: ufw delete allow $p/tcp (and 80/tcp if nothing else needs it)")
   fi
   [ ${#l[@]} -gt 0 ] || return 0
-  echo "Left on the server (the AWG server or other programs may still need them):"
+  echo "Left on the server:"
   printf '  - %s\n' "${l[@]}"
 }
 if [ "$UNINSTALL" = 1 ]; then uninstall; exit $?; fi
@@ -1163,7 +1444,7 @@ HAVE_DOCKER=0
 if command -v docker >/dev/null; then
   HAVE_DOCKER=1; ensure_daemon
 else
-  ok "Docker will be installed after a few questions (the panel runs in a container in every mode)"
+  ok "Docker will be installed after a few questions"
 fi
 
 # ------------------------------------------------------------------ AmneziaWG server
@@ -1174,6 +1455,9 @@ PREV_AWG_MODE="$AWG_MODE"             # the mode before this run: host → conta
 [ "$HOST_MOVED" = 1 ] && PREV_AWG_MODE=host    # a cut move finished above: its .env says container already
 AWG_INIT_PORT=""; INSTALL_AWG=""; AWG_PORT=""; HOST_MOVE=0
 AMN_STOPPED=""                        # 1.27.0: the AmneziaWG container is left stopped — "off" (the panel's switch) or "hand"
+# A new install — the panel has no settings here yet (stage 2.5, part 3b; the owner 2026-12-13): every protocol starts
+# switched off, no port open until it is switched on in the panel (new_install_off below). An update changes no switch
+NEW_INSTALL=0; [ -f "$DIR/data/state.json" ] || NEW_INSTALL=1
 
 # 1.27.0, stage 2.3: AmneziaWG switched off in the panel (data/awg-off.json, mode container) — the name of its container.
 # Its stopped container is the server, not a broken one: an update must not start it (the panel's switch would not hold
@@ -1217,13 +1501,13 @@ if [ -z "$AMN" ] && [ "$HAVE_DOCKER" = 1 ]; then   # the container exists but is
   STOPPED="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -1)"
   if [ -n "$STOPPED" ] && [ "$STOPPED" = "$(awg_off_name)" ]; then
     AMN="$STOPPED"; AMN_STOPPED=off
-    ok "AmneziaWG is switched off in the panel: container $AMN stays stopped (switch it on: Server → AmneziaWG)"
+    ok "AmneziaWG is switched off in the panel: container $AMN stays stopped"
   elif [ -n "$STOPPED" ] && has_1270 "$DIR" router; then
     # the panel of 1.27.0 leads it: it starts the container itself after its own rules (one not made by the panel — behind
     # the closed port), and leaves one stopped by a docker command as it is. Started here, a container not made by the panel
     # led its clients by its own NAT past the router until the panel's next pass
     AMN="$STOPPED"; AMN_STOPPED=hand
-    warn "AmneziaWG container $AMN is stopped and stays so: the panel starts it after its own rules; if it was stopped by a docker command, start it yourself: docker start $AMN"
+    warn "AmneziaWG container $AMN is stopped and stays so (to start it: docker start $AMN)"
   elif [ -n "$STOPPED" ]; then
     docker start "$STOPPED" >/dev/null 2>&1
     for _try in 1 2 3 4 5; do sleep 3; [ "$(amn_status "$STOPPED")" = running ] && break; done
@@ -1269,7 +1553,7 @@ retire_broken() { # stop the empty container and keep it under another name: fre
   docker update --restart no "$BROKEN" >/dev/null 2>&1
   docker stop "$BROKEN" >/dev/null 2>&1
   docker rename "$BROKEN" "$old" >/dev/null 2>&1 || die "Could not rename the empty container $BROKEN"
-  ok "The empty container is stopped and kept as $old (docker rm $old removes it)"
+  ok "The empty container is stopped and kept as $old (remove: docker rm $old)"
   BROKEN=""
 }
 MOVE_FROM=""
@@ -1299,13 +1583,13 @@ ask_install() { # AmneziaWG not found: offer to install it
     # 1.27.0 (Р24): the panel runs two servers, AmneziaWG and WireGuard (the panel makes WireGuard itself at its first start,
     # С21), and both go to the same place — the question is where the tunnels run
     if [ "${REPLACE_HOST:-0}" = 1 ]; then    # nothing is changed until the answer
-      CHOOSE_NOTE="A new AmneziaWG server and the WireGuard server go to the same place." \
+      CHOOSE_NOTE="For AmneziaWG and WireGuard both." \
       choose "Where should the new tunnels run?" \
              "In Docker containers (recommended)" \
              "Directly on the host — systemd services" \
              "Cancel: keep the old server and exit"
     else
-      CHOOSE_NOTE="The panel runs two servers: AmneziaWG and WireGuard. Both go to the same place." \
+      CHOOSE_NOTE="For AmneziaWG and WireGuard both." \
       choose "AmneziaWG was not found on this server. Where should the tunnels run?" \
              "In Docker containers (recommended)" \
              "Directly on the host — systemd services" \
@@ -1366,8 +1650,8 @@ if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN (not made by the panel). What should the panel manage?" \
            "$APP_OPT" \
            "$APP_KEEP" \
-           "Move this server to the host: same keys, port and clients, client configs keep working; the container is stopped and kept" \
-           "A new AmneziaWG server on the host: new keys, clients need new configs"
+           "Move this server to the host: client configs keep working; the container is stopped and kept" \
+           "A new AmneziaWG server on the host: clients need new configs"
     case "$CHOICE" in
       1) AWG_MODE=container; APP_MOVE=1; AWG_APP="" ;;
       2) AWG_MODE=container; AWG_APP=keep ;;
@@ -1377,8 +1661,8 @@ if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
   elif [ -n "$AMN" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN. What should the panel manage?" \
            "This container (recommended)" \
-           "Move this server to the host: same keys, port and clients, client configs keep working; the container is stopped and kept" \
-           "A new AmneziaWG server on the host: new keys, clients need new configs"
+           "Move this server to the host: client configs keep working; the container is stopped and kept" \
+           "A new AmneziaWG server on the host: clients need new configs"
     case "$CHOICE" in
       1) AWG_MODE=container ;;
       2) AWG_MODE=host; MOVE_FROM="$AMN" ;;
@@ -1392,7 +1676,7 @@ if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
       # 2 (stage 2.3, part 6b, Н5; the owner 2026-12-09, variant C): host → container moves this very server (move_host)
       choose "Found an AmneziaWG server on the host ($HOSTCONF). What should the panel manage?" \
              "This server (recommended)" \
-             "Move this server into the panel's own container: same keys, port and clients, client configs keep working; the service on the host is stopped, its files kept" \
+             "Move this server into the panel's own container: client configs keep working; the service on the host is stopped, its files kept" \
              "A new AmneziaWG server instead: new keys, so clients need new configs; the old one is stopped and its config kept"
     fi
     case "$CHOICE" in
@@ -1423,7 +1707,7 @@ elif [ "$AWG_MODE" = container ] && app_movable; then
     keep) AWG_APP=keep ;;
     *) if [ "${AWG_APP:-}" != keep ] && have_tty; then
          choose "The AmneziaWG server runs in container $AMN, not made by the panel. Move it into the panel's own container?" \
-                "Yes: same keys, port and clients, client configs keep working; $AMN is stopped and kept (recommended)" \
+                "Yes: client configs keep working; $AMN is stopped and kept (recommended)" \
                 "No, keep it as it is (not asked again; awg-router reconfigure asks)"
          if [ "$CHOICE" = 1 ]; then APP_MOVE=1; else AWG_APP=keep; fi
        fi ;;
@@ -1447,9 +1731,21 @@ if [ "$AWG_MODE" = host ]; then
   else warn "nft is not available: after a reboot, until the panel starts, clients may go past the exits"; fi
 fi
 
+# A new install (stage 2.5, part 3b; the owner 2026-12-13): a server this run makes new — new keys, no clients — starts
+# switched off, as the panel's switch keeps one (data/awg-off.json; in host mode the panel makes it so). One kept with its keys
+# and clients goes on working: a config kept in $SRV_DATA, a server on the host, a container not made by the panel. A run
+# that finds the record of such a new container (an install cut off after it) keeps it off too
+AWG_OFF_NEW=0
+if [ "${NEW_INSTALL:-0}" = 1 ] && [ -n "$INSTALL_AWG" ]; then
+  if [ "$INSTALL_AWG" = host ] || [ "${SRV_FRESH:-0}" = 1 ] || [ ! -f "$SRV_DATA/awg0.conf" ] \
+     || [ "$(awg_off_mode)" = "container:$SRV_NAME" ]; then
+    AWG_OFF_NEW=1
+  fi
+fi
+_awg_new_port=", UDP port $AWG_PORT"; [ "$AWG_OFF_NEW" = 1 ] && _awg_new_port=", switched off"
 case "$INSTALL_AWG" in
-  container) ok "AmneziaWG will be installed into container $SRV_NAME, UDP port $AWG_PORT" ;;
-  host)      ok "AmneziaWG will be installed on the host, UDP port $AWG_PORT" ;;
+  container) ok "AmneziaWG will be installed into container $SRV_NAME$_awg_new_port" ;;
+  host)      ok "AmneziaWG will be installed on the host$_awg_new_port" ;;
   *) if [ -n "$MOVE_FROM" ]; then ok "The AmneziaWG server will move from container $MOVE_FROM to the host"
      elif [ "${APP_MOVE:-0}" = 1 ]; then ok "The AmneziaWG server will move from container $AMN into the panel's container $SRV_NAME"
      elif [ "${HOST_MOVE:-0}" = 1 ]; then ok "The AmneziaWG server will move from the host into the panel's container $SRV_NAME"
@@ -1461,9 +1757,23 @@ WG_HAD=0; [ -f "$WG_DATA/awgw0.conf" ] && WG_HAD=1
 # The WireGuard server (1.27.0, Р24): the panel makes it at its first start, next to AmneziaWG — in container mode its own
 # container, in host mode a service on the host (С21); its port is a random free one, said at the end (wg_summary)
 WG_WHERE="its own container awg-router-wg"; [ "$AWG_MODE" = host ] && WG_WHERE="a service on the host (awg-router-wg)"
-if [ ! -f "$WG_DATA/awgw0.conf" ]; then
-  ok "WireGuard will be set up next to it by the panel: $WG_WHERE (its port is said at the end)"
+if [ ! -f "$WG_DATA/awgw0.conf" ] && [ "${NEW_INSTALL:-0}" != 1 ]; then
+  ok "WireGuard will be set up next to it by the panel: $WG_WHERE"
 fi
+# The switches the panel's first settings take (app/store.py, NEW_INSTALL): AmneziaWG made new here, WireGuard without a
+# config kept from an earlier install (its keys and clients — "Keep" at an uninstall — go on working), SOCKS5 always. Only
+# where the panel has no settings yet; the panel takes the file once and removes it
+new_install_off() {
+  local off=()
+  [ "${NEW_INSTALL:-0}" = 1 ] || return 0
+  [ "${AWG_OFF_NEW:-0}" = 1 ] && off+=('"awg"')
+  [ -f "$WG_DATA/awgw0.conf" ] || off+=('"wg"')
+  off+=('"socks"')
+  mkdir -p "$DIR/data"
+  (IFS=,; umask 077; printf '{"off": [%s]}\n' "${off[*]}" >"$DIR/data/new-install.json.tmp") \
+    && mv -f "$DIR/data/new-install.json.tmp" "$DIR/data/new-install.json"
+}
+new_install_off
 
 # ------------------------------------------------------------------ panel access
 ASK_DOMAIN=0
@@ -1566,13 +1876,13 @@ cur_domain() {
 }
 valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$ ]]; }
 # a domain in another alphabet (Cyrillic, Chinese…) is refused too: say how to write it
-DOMAIN_EG="for example panel.example.com; a domain in another alphabet — in its punycode form, xn--…"
+DOMAIN_EG="a domain in another alphabet — in its punycode form, xn--…"
 PANEL_DOMAIN="$(cur_domain)"; SET_DOMAIN=0
 if [ "$ACCESS" = public ] && [ -n "${AWGR_DOMAIN+x}" ]; then
   PANEL_DOMAIN="$(echo "$AWGR_DOMAIN" | tr 'A-Z' 'a-z')"; PANEL_DOMAIN="${PANEL_DOMAIN%.}"; SET_DOMAIN=1
   [ -z "$PANEL_DOMAIN" ] || valid_domain "$PANEL_DOMAIN" || die "AWGR_DOMAIN=$AWGR_DOMAIN is not a domain name ($DOMAIN_EG)"
 elif [ "$ACCESS" = public ] && [ "$ASK_DOMAIN" = 1 ]; then
-  printf '\n%sPanel domain%s — only if you have one and it points to this server (an A record).\n' "$B" "$N"
+  printf '\n%sPanel domain%s — only one that points to this server (an A record).\n' "$B" "$N"
   while true; do
     if [ -n "$PANEL_DOMAIN" ]; then
       ask "Domain (Enter — keep $PANEL_DOMAIN, type ip — open by IP $SERVER_IP): " "$PANEL_DOMAIN"
@@ -1640,12 +1950,12 @@ if [ -f "$DIR/data/state.json" ] && [ -n "$OLD_PUBLIC_HOST" ] && [ "$PUBLIC_HOST
   [ "$CLIENT_HOST_SET" = "$OLD_PUBLIC_HOST" ] && CLIENT_HOST_SET="$PUBLIC_HOST"
 fi
 if [ -n "$CLIENT_HOST_SET" ] && [ "$CLIENT_HOST_SET" != "$PUBLIC_HOST" ]; then
-  ok "Address in client configs: $CLIENT_HOST_SET (chosen in the panel: Server → Server incoming address)"
+  ok "Address in client configs: $CLIENT_HOST_SET (chosen in the panel)"
 else
   ok "Address in client configs: $PUBLIC_HOST"
 fi
 if [ -n "$PANEL_HOST_SET" ] && [ "$PANEL_HOST_SET" != "$PUBLIC_HOST" ] && [ -z "$PANEL_DOMAIN" ]; then
-  warn "The panel address set in the panel is $PANEL_HOST_SET, not $PUBLIC_HOST: change it in System → Panel address"
+  warn "The panel address set in the panel is $PANEL_HOST_SET, not $PUBLIC_HOST"
 fi
 TLS_HOST="${PANEL_DOMAIN:-$PUBLIC_HOST}"
 
@@ -1656,8 +1966,8 @@ trap '' HUP
 
 # ------------------------------------------------------------------ firewall
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
-  [ "$ACCESS" = public ] && { ufw allow "$PANEL_PORT/tcp" >/dev/null; ufw allow 80/tcp >/dev/null; }
-  [ -n "$AWG_PORT" ] && ufw allow "$AWG_PORT/udp" >/dev/null
+  [ "$ACCESS" = public ] && { ufw_allow "$PANEL_PORT/tcp"; ufw_allow 80/tcp; }   # marked: "remove everything" finds them
+  [ -n "$AWG_PORT" ] && ufw_allow "$AWG_PORT/udp"
   ok "ufw rules added"
 fi
 
@@ -1784,9 +2094,9 @@ build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3
 
 # Why the image is built here although nobody asked (AWGR_BUILD=1 is asking): the build needs
 # dl-cdn.alpinelinux.org and git over HTTPS to github.com, so it is said aloud, not left to a silent wait
-no_ready_image() { # $1 what (the panel / AmneziaWG)
+no_ready_image() { # $1 what (the panel)
   [ "${AWGR_BUILD:-}" = 1 ] && return 0
-  warn "This download has no ready image of $1 (no IMAGES file: a branch, AWGR_SRC_URL or an old release) — building it here; this needs dl-cdn.alpinelinux.org and github.com"
+  warn "This download has no ready image of $1 — building it here (needs dl-cdn.alpinelinux.org and github.com)"
 }
 
 # Last line of a log, for a one-line reason
@@ -1803,44 +2113,48 @@ with_spinner() {
   wait "$pid"
 }
 
-OLD_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
-LOG="$DIR/data/build.log"
-PANEL_REF="$(image_ref PANEL_IMAGE)"
-if [ -n "$PANEL_REF" ]; then
-  step "Downloading the panel"
-  if with_spinner pull_image "$PANEL_REF" "$IMAGE" "$DIR/data/pull.log"; then
-    ok "Done"
-  else
+# The image — the panel's, and since 1.27.0 the only one (one image for everything, stage 2.5): the router and every input run
+# on it too (server_image below). Downloaded by IMAGES, else built here; neither — the installer stops with nothing changed
+# (the panel and every container run on as they were).
+panel_image() {
+  local ref; ref="$(image_ref PANEL_IMAGE)"
+  if [ -n "$ref" ]; then
+    step "Downloading the panel"
+    if with_spinner pull_image "$ref" "$IMAGE" "$DIR/data/pull.log"; then
+      ok "Done"; return 0
+    fi
     warn "Could not download the ready image ($(last_line "$DIR/data/pull.log")) — building it here"
-    PANEL_REF=""
   fi
-fi
-if [ -z "$PANEL_REF" ]; then
   step "Building the panel (first time takes 3–10 minutes)"
   [ -f "$DIR/IMAGES" ] || no_ready_image "the panel"
   with_spinner build_image "$IMAGE" "$DIR" "$LOG" || { tail -n 25 "$LOG"; die "Build failed, see $LOG"; }
   ok "Done"
-fi
+}
+OLD_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
+old_images_mark
+LOG="$DIR/data/build.log"
+panel_image
 
 # ------------------------------------------------------------------ kernel module
 # Before the AWG server is created, so a new server comes up right on the module. A failure is only a warning:
 # the server runs on amneziawg-go, and the panel offers the module again.
 if [ "${WANT_KERNEL:-0}" = 1 ]; then
   [ -n "$INSTALL_AWG" ] && KERNEL_NEW_SERVER=1
-  KERNEL_SOFT=1 install_kernel || warn "Going on with amneziawg-go; the panel offers the module again (Server → AmneziaWG engine)."
+  KERNEL_SOFT=1 install_kernel || warn "Going on with amneziawg-go."
 fi
 
 # ------------------------------------------------------------------ the router (container mode, 1.27.0)
 # Everything that decides where clients' traffic goes runs in the router container $ROUTER (app/routernet.py); the
-# AmneziaWG container is its input. The router is the AmneziaWG server image with its own start script, tagged $ROUTER:
-# never under the name amnezia-awg2 alone — the AmneziaVPN app names its own image that too and makes its container
-# again from that name, it would get ours.
-server_image() { # the AmneziaWG server image → the tag $ROUTER (our own container gets the same image as $SRV_NAME)
-  local ref; ref="$(image_ref SERVER_IMAGE)"
-  pull_image "$ref" "$ROUTER" "$DIR/data/awg-pull.log" && return 0
-  [ -n "$ref" ] && warn "Could not download the ready AmneziaWG image ($(last_line "$DIR/data/awg-pull.log")) — building it here"
-  [ -n "$ref" ] || [ -f "$DIR/IMAGES" ] || no_ready_image "AmneziaWG"
-  build_image "$ROUTER" "$DIR/awg-server" "$DIR/data/awg-build.log"
+# AmneziaWG container is its input. One image for everything (1.27.0, stage 2.5): the router, the WireGuard input and our
+# own AmneziaWG container run on the panel image, each with its own entrypoint (routernet.router_body, wginput.create_body,
+# run_server_container below), under names of their own — $ROUTER for the router and the WireGuard input, $SRV_NAME for our
+# own container (given when it is made) — never under the name amnezia-awg2 alone: the AmneziaVPN app names its own image
+# that too and makes its container again from that name, it would get ours. One Id under every name: the checks "a new
+# image — made again" compare by name, and nothing is made again for nothing. The image is here by now — downloaded or
+# built above, or the installer stopped there with nothing changed: no second download, no router or container left on
+# the old image because the second one did not come (before 1.27.0 a server image of its own: KEEP_SRV_IMAGE).
+server_image() { # the panel image under the router's name $ROUTER
+  docker tag "$IMAGE" "$ROUTER" >/dev/null 2>&1 || die "Could not tag the image as $ROUTER: nothing was changed"
 }
 # The link network and the router container (app/linkup.py), the AmneziaWG container joined to the link: --refresh (an
 # update: a router on the old image is made again; its rules "before the panel" stay in its volume), --input NAME, --guard
@@ -1860,21 +2174,8 @@ old_panel_router() {
     'import os, sys; sys.exit(0 if os.path.isfile("app/routernet.py") else 3)' >/dev/null 2>&1
   case "$?" in 0) echo yes ;; 3) echo no ;; esac
 }
-server_image_step() { # an update without the new image keeps the old one (KEEP_SRV_IMAGE=1); without any — stop here
-  step "The AmneziaWG image (the server and the router)"
-  if with_spinner server_image; then
-    ok "Done"
-  elif docker image inspect "$ROUTER" >/dev/null 2>&1; then
-    warn "Could not get the new AmneziaWG image ($(last_line "$DIR/data/awg-build.log")): the router and the AmneziaWG container keep the old one"
-    KEEP_SRV_IMAGE=1
-  else
-    tail -n 20 "$DIR/data/awg-build.log" 2>/dev/null
-    die "Failed to get the AmneziaWG image: it runs the server and, since 1.27.0, the router (nothing was changed)"
-  fi
-}
-KEEP_SRV_IMAGE=0
 # a move to the host gets it too: if the move fails, the server stays in its container behind the router
-if [ "$AWG_MODE" = container ] || [ -n "$MOVE_FROM" ]; then server_image_step; fi
+if [ "$AWG_MODE" = container ] || [ -n "$MOVE_FROM" ]; then server_image; fi
 
 # ------------------------------------------------------------------ AmneziaWG in a container
 # The AmneziaWG input's address in the link network: the network's own address + 3 (app/routernet.py, layout). Nothing —
@@ -1911,13 +2212,17 @@ run_server_container() { # our own AmneziaWG container from the image $SRV_NAME,
   # without --privileged: amneziawg-go listens to the internet, and a privileged container is one step from root on the host.
   # rp_filter=2 (1.27.0): replies to clients come in from the link while the container's own way out is its network — with
   # the strict check Direct before the panel stops after every restart of the container (router_e2e.py sees it)
-  # SRV_POLICY / SRV_START (move_host): "no" until its move is done, not started while switched off in the panel
+  # SRV_POLICY / SRV_START (move_host): "no" until its move is done, not started while switched off in the panel.
+  # One image for everything (1.27.0, stage 2.5): the image is the panel's — no entrypoint of its own (its command is the
+  # panel), so the server's start script is named here, and no health check (the panel's is in docker-compose.yml; this
+  # second layer keeps one out even if an image had it): without them the container would run the panel, not the server
   docker create --name "$SRV_NAME" --restart "${SRV_POLICY:-always}" --log-driver none \
+      --entrypoint dumb-init --no-healthcheck \
       --cap-add=NET_ADMIN --cap-add=SYS_MODULE --device /dev/net/tun \
       -p "$AWG_PORT:$AWG_PORT/udp" -v /lib/modules:/lib/modules \
       -v "$SRV_DATA:/opt/amnezia/awg" \
       --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv4.conf.all.rp_filter=2 \
-      "$SRV_NAME" || return 1
+      "$SRV_NAME" /opt/amnezia/start.sh || return 1
   # joined to the router's link before its first start, by one Docker command and right away: start.sh finds its guard's
   # way at once, and an installer cut off here leaves a container "created, not started" for a moment, not for the
   # seconds of a Compose run — the panel doesn't touch it while the installer's mark is fresh (check F, F2-09). Where
@@ -1943,6 +2248,16 @@ if [ "$INSTALL_AWG" = container ]; then
     ok "The files of an earlier AmneziaWG container are set aside in $_bak"
   fi
   mkdir -p "$SRV_DATA"; chmod 700 "$DIR/awg-server" "$SRV_DATA"
+  # a new install (AWG_OFF_NEW): made switched off, the way the panel's switch keeps it (stage 2.5, part 3b) — the record
+  # first, before even the server's config (part 4b, Н34): a run again tells "a new server" from "a kept one" by that config,
+  # and a cut between the config and the record made the same command again switch the new server on; from here on a cut
+  # leaves it off (the next run and the panel find it so). Restart policy "no", not started, its guard closed
+  # (system.CLOSED_GUARD: started by hand, it takes no client); switching on in the panel gives it "always" and starts it.
+  # The panel closes its port with the gate at its first pass
+  if [ "${AWG_OFF_NEW:-0}" = 1 ]; then
+    awg_off_to_container "$SRV_NAME"
+    SRV_POLICY=no; SRV_START=0
+  fi
   docker run --rm --network none -v "$SRV_DATA:/out" "$IMAGE" \
       python3 -m app.initserver --out /out --port "$AWG_PORT" >"$DIR/data/awg-init.log" 2>&1 \
     || { cat "$DIR/data/awg-init.log"; die "Failed to create the server config"; }
@@ -1964,11 +2279,18 @@ if [ "$INSTALL_AWG" = container ]; then
   mapfile -t EXTRA_NETS < <(dns_nets_of $(app_left))
   run_server_container --guard >"$DIR/data/awg-run.log" 2>&1 \
     || { cat "$DIR/data/awg-run.log"; die "Failed to start the AmneziaWG container"; }
-  EXTRA_NETS=()
-  sleep 3
-  docker ps --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null \
-    || { docker logs --tail 20 "$SRV_NAME" 2>&1; die "The AmneziaWG container did not start"; }
-  ok "AmneziaWG is running: container $SRV_NAME, UDP port $AWG_PORT"
+  EXTRA_NETS=(); SRV_POLICY=always; SRV_START=1
+  if [ "${AWG_OFF_NEW:-0}" = 1 ]; then
+    docker container inspect "$SRV_NAME" >/dev/null 2>&1 \
+      || { cat "$DIR/data/awg-run.log"; die "Failed to make the AmneziaWG container"; }
+    (umask 077; printf '# awgr-guard iface=awg0 off=1\n' >"$SRV_DATA/awgr-guard-awg0.nft")   # app.linkup wrote the real one
+    ok "AmneziaWG: container $SRV_NAME, switched off"
+  else
+    sleep 3
+    docker ps --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null \
+      || { docker logs --tail 20 "$SRV_NAME" 2>&1; die "The AmneziaWG container did not start"; }
+    ok "AmneziaWG is running: container $SRV_NAME, UDP port $AWG_PORT"
+  fi
 fi
 
 # The server of an AmneziaWG container not made by the panel moves into the panel's own container (stage 2.3, part 5a; the
@@ -2211,7 +2533,6 @@ refresh_own_server() {
   [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ] && [ -n "$AMN" ] || return 0
   our_container "$AMN" || return 0
   local old_img new_img prev port i
-  [ "$KEEP_SRV_IMAGE" = 1 ] && return 0                # no new image (said above): the server keeps the old one
   # left stopped (switched off in the panel, stopped by a docker command): made again it would have to start — the switch
   # would not hold, and a pending port change has no published port yet. It gets the new image at an update while it runs
   if [ -n "${AMN_STOPPED:-}" ]; then
@@ -2251,6 +2572,7 @@ refresh_own_server() {
   if docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1; then
     rm -f "$DIR/data/port-change.json"
     docker rm -f "$prev" >/dev/null 2>&1
+    # without -f: an image something still uses stays (since 1.27.0 the previous one is the panel's too — it goes at the end)
     [ -n "$old_img" ] && docker image rm "$old_img" >/dev/null 2>&1
     ok "AmneziaWG runs on the new image: container $SRV_NAME, UDP port $AWG_PORT"
   else
@@ -2317,9 +2639,9 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
     # app container moved to the host and switched on kept every client out (stage 2.3, part 5b stand)
     local p; p="$(echo "$out" | sed -n 's/.*port=\([0-9][0-9]*\).*/\1/p' | tail -1)"
     if [ -n "$p" ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
-      ufw allow "$p/udp" >/dev/null 2>&1 && ok "Firewall: UDP $p allowed"
+      ufw_allow "$p/udp" && ok "Firewall: UDP $p allowed"
     fi
-    warn "If this server has its own firewall, allow the AmneziaWG UDP port there (Docker opened it before)"
+    warn "If this server has its own firewall, allow the AmneziaWG UDP port there"
     return 0
   fi
   warn "$(echo "$out" | tail -n 1)"
@@ -2346,7 +2668,7 @@ wg_subnet_clash() {
   python3 -c 'import ipaddress, sys
 a, b = (ipaddress.ip_network(x, strict=False) for x in sys.argv[1:3])
 sys.exit(0 if a.overlaps(b) else 1)' "$wg" "$awg" 2>/dev/null || return 0
-  warn "The WireGuard subnet $wg overlaps the AmneziaWG subnet $awg of container $c: WireGuard stays stopped until one of them changes in the panel — Server → AmneziaWG → Subnet (its clients need new configs) or Server → WireGuard → Subnet (only while it has no clients)"
+  warn "The WireGuard subnet $wg overlaps the AmneziaWG subnet $awg of container $c: WireGuard stays stopped until one of the subnets changes in the panel"
 }
 
 if [ -n "$MOVE_FROM" ]; then
@@ -2382,7 +2704,7 @@ fi
 # of its rules, limits or the switch reached them — and its port kept the WireGuard container from starting. It goes; its
 # keys and clients stay in $WG_DATA, and the panel makes its container from them: the same server, client configs work.
 if [ "$AWG_MODE" = container ] && [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ]; then
-  step "Removing the WireGuard service of the host mode (the panel makes its container from the same keys)"
+  step "Removing the WireGuard service of the host mode (its keys stay)"
   docker compose stop awg-router >/dev/null 2>&1        # the running panel of host mode would make it again
   wg_host_down && ok "Done"
 fi
@@ -2404,6 +2726,10 @@ if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ]; then
     step "Taking the panel's rules of host mode off the host"
   fi
   docker compose stop awg-router >/dev/null 2>&1        # the running panel of host mode would start it again
+  # the SOCKS5 input of host mode (stage 2.4, part 3c2) first, by the shell: its open port leads nowhere without the panel of
+  # host mode, and its container with the cable's end in it would not do for container mode (the panel makes it again from
+  # the same folder: the same users and port). app.leave --host takes the rest of it (its subnet's NAT) and checks again
+  socks_down
   echo "--- $(date -u '+%F %T') app.leave --host" >>"$DIR/data/router.log"
   if own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave --host >"$DIR/data/leave.out" 2>&1; then
     sed 's/^/  /' "$DIR/data/leave.out"; ok "Done"
@@ -2441,7 +2767,7 @@ if [ "$ACCESS" = public ] && port_busy 80; then
          res="$(panel_cli add "$TLS_HOST")" && ok "$res" \
            || warn "$res — the panel uses a temporary certificate; add the text above by hand"
        else
-         warn "Not added. You can do it later in the panel: System → Set up validation through the web server"
+         warn "Not added: until then the panel uses a temporary certificate (the browser will warn)"
        fi ;;
     2) echo "$out" | sed 's/^/  /'
        warn "Until then the panel uses a temporary certificate (the browser will warn)" ;;
@@ -2477,7 +2803,10 @@ if [ ! -f "$DIR/data/status.json" ]; then
         warn "Could not move the routing back into the AmneziaWG container ($(last_line "$DIR/data/router.log")): run the update again"
         # the WireGuard service of host mode goes all the same: the shell needs no panel for it, and the older panel never
         # looks after it — left, it kept its clients and its own NAT next to the older panel, past its exits and Block,
-        # after a reboot too (check Ts, Ts3-01: the keys and clients of WireGuard outlive a rollback, so it has clients)
+        # after a reboot too (check Ts, Ts3-01: the keys and clients of WireGuard outlive a rollback, so it has clients).
+        # The SOCKS5 input the same (stage 2.4, part 3c): the older panel never looks after it, and its open port would
+        # take logins that lead nowhere
+        socks_down
         wg_host_down
       fi
     fi
@@ -2488,10 +2817,36 @@ if [ ! -f "$DIR/data/status.json" ]; then
   fi
   die "The panel did not start"
 fi
-# The previous panel image is not used any more: each update would otherwise leave ~100 MB behind
-if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ]; then
-  docker image rm "$OLD_IMAGE_ID" >/dev/null 2>&1 || true
-fi
+# The previous panel image is not used any more: each update would otherwise leave ~130 MB behind. Since 1.27.0 it is the
+# image of the router and of every input too (one image for everything, stage 2.5): the router and our own AmneziaWG
+# container were made again above and the panel just now, the WireGuard and SOCKS5 inputs the new panel makes again itself
+# ("a new image — made again": their clients reconnect once). Up to a minute is given for it; an input still on the old image
+# then — switched off (stopped for good: the panel makes it from the new image when it is switched on; its keys, users, port
+# and subnet stay in its folder) or not made again yet — goes by its Id: a container the panel made again in the meantime has
+# the same name and stays. Before, the inputs held the old image on every update. A stopped own AmneziaWG container keeps
+# its image (never made again while it is stopped — AMN_STOPPED), and so does Docker then: no -f, an image goes only when
+# nothing uses it.
+old_inputs() { # the WireGuard and SOCKS5 inputs still on the old image: "<Id> <running>" per line
+  local c v
+  for c in awg-router-wg awg-router-socks; do
+    v="$(docker container inspect -f '{{.Id}} {{.Image}} {{.State.Running}}' "$c" 2>/dev/null)" || continue
+    set -- $v
+    [ "${2:-}" = "$OLD_IMAGE_ID" ] && echo "$1 ${3:-}"
+  done
+  return 0
+}
+old_image_gone() {
+  local i id
+  if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ]; then
+    for i in $(seq 1 60); do
+      case "$(old_inputs)" in *" true"*) sleep 1 ;; *) break ;; esac
+    done
+    for id in $(old_inputs | cut -d' ' -f1); do docker rm -f "$id" >/dev/null 2>&1; done
+  fi
+  listed_images_gone        # OLD_IMAGE_ID is there, and whatever a cut-off run before this one left
+  return 0
+}
+old_image_gone
 
 # ------------------------------------------------------------------ the WireGuard server (1.27.0, Р24)
 # Made by the panel at its first start (С21): its port is known only then — the installer waits for its config a little and
@@ -2508,7 +2863,7 @@ sys.exit(0 if isinstance(w, dict) and w.get("on") is False else 1)' "$DIR/data/s
 wg_summary() {
   local p i had="$1"
   if wg_switched_off; then
-    ok "WireGuard: switched off in the panel (Server → WireGuard)"
+    [ "${NEW_INSTALL:-0}" = 1 ] || ok "WireGuard: switched off in the panel"     # a new install: new_install_summary says it
     return 0
   fi
   p="$(wg_port)"
@@ -2517,17 +2872,28 @@ wg_summary() {
     sleep 1; p="$(wg_port)"
   done
   if [ -z "$p" ]; then
-    warn "WireGuard: the panel is still setting it up — its port: Server → WireGuard"
+    warn "WireGuard: the panel is still setting it up"
     return 0
   fi
   if [ "$had" = 1 ]; then ok "WireGuard server: $WG_WHERE, UDP port $p"
   else ok "WireGuard (new): $WG_WHERE, UDP port $p — on"; fi
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
-    ufw allow "$p/udp" >/dev/null 2>&1 && ok "Firewall: UDP $p allowed"
+    ufw_allow "$p/udp" && ok "Firewall: UDP $p allowed"
   fi
-  [ -n "$INSTALL_AWG" ] && echo "    Ports are random free ones; change them in the panel: Server → AmneziaWG / WireGuard."
   return 0
 }
+# A new install (stage 2.5, part 3b): what is switched off, in one line — no port of a protocol that is off. A server kept
+# with its keys and clients is not in it: its own line says where it runs
+new_install_summary() {
+  local off=() s
+  [ "${NEW_INSTALL:-0}" = 1 ] || return 0
+  [ "${AWG_OFF_NEW:-0}" = 1 ] && off+=(AmneziaWG)
+  wg_switched_off && off+=(WireGuard)
+  off+=(SOCKS5)
+  s="$(printf '%s, ' "${off[@]}")"
+  ok "Off, no ports open until switched on in the panel: ${s%, }"
+}
+new_install_summary
 wg_summary "$WG_HAD"
 
 # ------------------------------------------------------------------ helper command

@@ -38,14 +38,19 @@ WG_SETTINGS = "wg_settings"
 DNS_GONE = "dns_gone"
 DNS_GONE_SETTINGS = ("dom_filter", "fallback_dns", "fallback_dns_on")
 DNS_GONE_FILES = ("dns-set.json", "dns-set-wg.json", "dom-wide.json")
-UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH, WG_SETTINGS, DNS_GONE)
+# один DNS на все протоколы (владелец 2026-12-10 12:29; этап 2.4, часть 2б): серверы DNS, «DNS на сервере» и шифрование —
+# только в settings (protos.DNS_FIELDS). В блоках остальных протоколов они были только в ветке 1.27.0 (этап 2.3, часть 2б) —
+# уходят один раз; у выпусков их там не было, и отметка ничего не меняет
+DNS_SHARED = "dns_shared"
+UPGRADES = (RULE_NAMES, CLIENT_BOT, BOT_SWITCH, WG_SETTINGS, DNS_GONE, DNS_SHARED)
 
 DEFAULT_STATE = {
     "version": 1,
     "routing": {
         "default": "direct",
-        # новая установка — без правил и списков (решение владельца 2026-11-19): страны — кнопками «Применить для …»
-        # в «Обзоре» (countries.py). До 1.22.0 здесь были Россия, Китай и Иран напрямую — у обновившихся они остаются
+        # новая установка — без правил и списков (решение владельца 2026-11-19); правила страны — в окне правила, как
+        # любые (кнопок «Применить для …» с 1.27.0 нет). До 1.22.0 здесь были Россия, Китай и Иран напрямую — у
+        # обновившихся они остаются
         "rules": [],
     },
     "upstreams": [],
@@ -59,6 +64,17 @@ DEFAULT_STATE = {
     # «Клиенты видят друг друга» (проверка Ф, Ф1-04): у новой установки — нет; у обновившихся поля нет — да, как раньше
     "settings": {"list_update_hours": 24, "client_to_client": False},
 }
+
+# Новая установка (1.27.0, этап 2.5, часть 3б; владелец 2026-12-13 05:10): AmneziaWG, WireGuard и SOCKS5 выключены, портов
+# нет, пока их не включат на «Сервере». Что выключить, знает установщик — новый ли сервер AmneziaWG он делает и остались ли
+# ключи WireGuard от прошлой установки: файл data/new-install.json ({"off": ["awg", "wg", "socks"]}) он пишет только там, где
+# нет state.json. Первое состояние (Store без state.json) пишет эти выключатели явно и убирает файл. protos.DEFAULT_ON не
+# меняется: это «записи нет» — у обновившихся с 1.26.0 протоколы выключились бы. Сервер, оставленный прошлой установкой, с
+# ключами и клиентами установщик не называет — его клиенты работают. Запись выключателя AmneziaWG (system.AWG_OFF) у первого
+# состояния — тоже «выключен»: её пишет установщик вместе с выключенным контейнером, а повтор оборванной установки этот
+# контейнер уже находит и «awg» в файл не пишет (иначе панель включила бы его по записи)
+NEW_INSTALL = "new-install.json"
+AWG_OFF_NAME = "awg-off.json"
 
 ID_RE = re.compile(r"^[a-z0-9_]{1,24}\Z")
 
@@ -106,11 +122,47 @@ class Store:
             moved = self._installer_host()
             if self._upgrade() or moved or copied or not os.path.exists(path):  # нет файла — взяли копию (_read)
                 self._write()
+            self._drop_new_install()        # состояние уже есть: файл новой установки — прежний, не для него
         else:
             self.state = copy.deepcopy(DEFAULT_STATE)
             self.state["upgraded"] = list(UPGRADES)
             Store.split_hosts(self.state)   # входящий адрес клиентов — явно с первого запуска (PUBLIC_HOST из .env)
+            off = Store.new_install_off(self.state, os.path.dirname(path))
             self._write()
+            self._drop_new_install()        # после записи: оборвётся между ними — следующий запуск прочтёт его снова
+            if off:
+                log.info("a new install: %s off until switched on", ", ".join(protos.TITLE[p] for p in off))
+
+    def _drop_new_install(self) -> None:
+        try:
+            os.remove(os.path.join(os.path.dirname(self.path), NEW_INSTALL))
+        except OSError:
+            pass
+
+    @staticmethod
+    def new_install_off(state: dict, data_dir: str) -> list[str]:
+        """Первое состояние новой установки (NEW_INSTALL): выключатели протоколов, которые назвал установщик, — явно
+        «выключен»; AmneziaWG — и тогда, когда есть запись его выключателя (контейнер или служба на хосте). Нет файла,
+        испорчен — только по записи (иначе — как раньше: включены, кроме SOCKS5). → выключенные, в порядке PROTOS."""
+        names: list = []
+        try:
+            with open(os.path.join(data_dir, NEW_INSTALL), encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and isinstance(d.get("off"), list):
+                names = d["off"]
+        except (OSError, ValueError, RecursionError):
+            pass
+        try:
+            with open(os.path.join(data_dir, AWG_OFF_NAME), encoding="utf-8") as f:
+                rec = json.load(f)
+            if isinstance(rec, dict) and rec.get("mode") in ("container", "host"):
+                names = [*names, "awg"]
+        except (OSError, ValueError, RecursionError):
+            pass
+        off = [p for p in protos.PROTOS if p in names]
+        for p in off:
+            protos.edit(state, p)[protos.switch_key(p)] = False
+        return off
 
     def _upgrade(self) -> bool:
         """Прежние имена шаблонов маскировки у клиентов (cps.RENAMED), шифрование DNS на сервере у тех, кто
@@ -137,6 +189,8 @@ class Store:
                     os.remove(os.path.join(os.path.dirname(self.path), name))
                 except OSError:
                     pass
+        if Store.dns_shared_once(self.state):
+            changed = True
         if any(isinstance(l, dict) and l.get("kind") in TEXT_KINDS and l.get("source")
                for l in self.state.get("lists") or []):
             changed = True              # state.json до 1.21.0: тексты списков — в свои файлы (_write)
@@ -165,7 +219,7 @@ class Store:
         if not new or not re.fullmatch(r"[A-Za-z0-9.\-:]{1,253}", new):
             return False
         changed = Store.split_hosts(self.state)    # 1.24.0: адрес клиентов был PUBLIC_HOST — прежний
-        for p in protos.PROTOS:                    # у каждого протокола свой входящий адрес (С10)
+        for p in protos.CONFIGS:                   # у каждого протокола свой входящий адрес (С10); у SOCKS5 — пустой
             if protos.section(self.state, p).get("client_host") not in (old, None, ""):
                 continue
             s = protos.edit(self.state, p)
@@ -187,7 +241,7 @@ class Store:
         панели. True — поменялось."""
         s = state.setdefault("settings", {})
         changed = False
-        for p in protos.PROTOS:
+        for p in protos.CONFIGS:                # у SOCKS5 пустой — адрес AmneziaWG (users.client_host)
             sec = protos.section(state, p)
             if sec.get("client_host"):
                 continue
@@ -289,6 +343,24 @@ class Store:
                 for k in DNS_GONE_SETTINGS:
                     sec.pop(k, None)
         Store._mark(state, DNS_GONE)
+        return True
+
+    @staticmethod
+    def dns_shared_once(state: dict, source: dict | None = None) -> bool:
+        """Один раз для состояния (или копии): серверы DNS, «DNS на сервере» и шифрование (protos.DNS_FIELDS) — прочь из
+        блоков остальных протоколов: DNS один на все (владелец 2026-12-10 12:29), его настройки — только в settings. Там
+        они были только в ветке 1.27.0 (этап 2.3, часть 2б). source — откуда взято состояние (копия). True — что-то
+        поменялось."""
+        done = (source if source is not None else state).get("upgraded")
+        if isinstance(done, list) and DNS_SHARED in done:
+            return Store._mark(state, DNS_SHARED)
+        s = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+        for p in protos.PROTOS:
+            sec = s.get(p) if p != "awg" else None
+            if isinstance(sec, dict):
+                for k in protos.DNS_FIELDS:
+                    sec.pop(k, None)
+        Store._mark(state, DNS_SHARED)
         return True
 
     @staticmethod

@@ -4,6 +4,10 @@
     python3 e2e_servers.py http  <ответ> <ip> [<ip>…]      TCP :80 и :443 → «<ответ> from <адрес клиента>»
     python3 e2e_servers.py echo  <ответ> <ip> [<ip>…]      UDP :7 и :443 → «<ответ>»
     python3 e2e_servers.py dns   <ip> <имя>=<A|CNAME:имя> …  DNS :53 (UDP и TCP), зона из аргументов
+    python3 e2e_servers.py dot   <ip> <сертификат> <ключ> <имя>=… DNS по TLS (DoT) :853, та же зона; соединение живёт,
+                                                         пока клиент его не закроет (как у настоящих серверов)
+    В зоне: «*.<зона>» — любое имя в ней (у каждого запроса новое имя — кэш спрашивающего его не знает); «<A>~<с>» —
+    ответ через столько секунд (запрос долго «в пути»; UDP и DoT).
     python3 e2e_servers.py socks <ip> <порт> [<логин> <пароль> [<имя>=<ip> …]]   SOCKS5: CONNECT
                                                          (в т. ч. по имени из списка) и UDP ASSOCIATE
 С переменной AWGR_PEERS=<файл> SOCKS5 дописывает туда адрес каждого, кто подключился (tests/addrs_e2e.py: с какого
@@ -12,9 +16,11 @@
 import os
 import select
 import socket
+import ssl
 import struct
 import sys
 import threading
+import time
 
 HOSTS: dict[str, str] = {}      # имена, которые «знает» тестовый SOCKS5 (CONNECT по имени)
 
@@ -67,6 +73,26 @@ def _enc(name):
     return b"".join(bytes([len(x)]) + x.encode() for x in name.split(".") if x) + b"\0"
 
 
+def _zone_get(zone, name):
+    """Запись имени: своя или «*.<родитель>»; без задержки «~<с>»."""
+    v = zone.get(name)
+    if v is None and "." in name:
+        v = zone.get("*." + name.split(".", 1)[1])
+    return v.split("~", 1)[0] if v is not None else None
+
+
+def dns_delay(q, zone) -> float:
+    """Через сколько секунд отвечать на запрос (запись «<A>~<с>»; нет — сразу)."""
+    try:
+        name = _name(q, 12)[0]
+    except (IndexError, UnicodeDecodeError):
+        return 0.0
+    v = zone.get(name)
+    if v is None and "." in name:
+        v = zone.get("*." + name.split(".", 1)[1])
+    return float(v.split("~", 1)[1]) if v and "~" in v else 0.0
+
+
 def dns_answer(q, zone):
     qid, flags = struct.unpack("!HH", q[:4])
     name, off = _name(q, 12)
@@ -74,7 +100,7 @@ def dns_answer(q, zone):
     question = q[12:off + 4]
     rrs, cur = [], name
     for _ in range(8):
-        v = zone.get(cur)
+        v = _zone_get(zone, cur)
         if v is None:
             break
         if v.startswith("CNAME:"):
@@ -87,7 +113,7 @@ def dns_answer(q, zone):
         elif qtype == 28:
             rrs.append(_enc(cur) + struct.pack("!HHIH", 28, 1, 60, 16) + socket.inet_pton(socket.AF_INET6, "2001:db8::1"))
         break
-    rcode = 0 if cur in zone or rrs else 3
+    rcode = 0 if _zone_get(zone, cur) is not None or rrs else 3
     return struct.pack("!HHHHHH", qid, 0x8180 | (flags & 0x0100) | rcode, 1, len(rrs), 0, 0) + question + b"".join(rrs)
 
 
@@ -99,7 +125,11 @@ def dns(ip, entries):
         s.bind((ip, 53))
         while True:
             q, a = s.recvfrom(4096)
-            s.sendto(dns_answer(q, zone), a)
+            d = dns_delay(q, zone)
+            if d:
+                threading.Timer(d, s.sendto, (dns_answer(q, zone), a)).start()
+            else:
+                s.sendto(dns_answer(q, zone), a)
 
     def tcp():
         s = socket.socket()
@@ -120,6 +150,37 @@ def dns(ip, entries):
     threading.Thread(target=udp, daemon=True).start()
     threading.Thread(target=tcp, daemon=True).start()
     threading.Event().wait()
+
+
+def dot(ip, crt, key, entries):
+    """DNS по TLS (DoT, порт 853): запросы одного соединения — по очереди, соединение — пока клиент его держит (пул
+    соединений программы DNS на сервере переиспользует его — так видно, открывает ли она новые)."""
+    zone = dict(e.split("=", 1) for e in entries)
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ctx.load_cert_chain(crt, key)
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((ip, 853))
+    s.listen(16)
+
+    def conn(c):
+        try:
+            c = ctx.wrap_socket(c, server_side=True)
+            while True:
+                head = _recv(c, 2)
+                q = _recv(c, struct.unpack("!H", head)[0])
+                d = dns_delay(q, zone)
+                if d:
+                    time.sleep(d)
+                r = dns_answer(q, zone)
+                c.sendall(struct.pack("!H", len(r)) + r)
+        except (OSError, ConnectionError, struct.error, ssl.SSLError):
+            pass
+        finally:
+            c.close()
+    while True:
+        c, _ = s.accept()
+        threading.Thread(target=conn, args=(c,), daemon=True).start()
 
 
 # ---------------------------------------------------------------- SOCKS5
@@ -273,6 +334,8 @@ if __name__ == "__main__":
         stream(args)
     elif kind == "dns":
         dns(args[0], args[1:])
+    elif kind == "dot":
+        dot(args[0], args[1], args[2], args[3:])
     elif kind == "socks":
         HOSTS.update(a.split("=", 1) for a in args[4:])
         socks5(*args[:4])

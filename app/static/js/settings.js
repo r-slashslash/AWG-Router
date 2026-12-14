@@ -8,7 +8,7 @@ function viewTelegram() {
   const ev = c.events || {};
   return `
   <section class="section">
-    <div class="section-head"><div><h2>${esc(t("tg.title"))}</h2><p class="muted small">${esc(t("tg.sub"))}</p></div></div>
+    <div class="section-head"><div><h2>${esc(t("tg.title"))}</h2></div></div>
     <div class="panel panel-pad">
       <label class="check"><input type="checkbox" id="tg-on" ${c.enabled ? "checked" : ""}><span><b>${esc(t("tg.enable"))}</b></span></label>
       <label class="check" style="margin-top:6px"><input type="checkbox" id="tg-control" ${c.control ? "checked" : ""}><span><b>${esc(t("tg.control"))}</b></span></label>
@@ -16,19 +16,18 @@ function viewTelegram() {
       <div class="tg-cols"><div>
       <label class="field"><span>${esc(t("tg.token"))}</span>
         <input type="text" data-field="token" id="tg-token" autocomplete="off" spellcheck="false" dir="ltr"
-          placeholder="${esc(c.token_set ? t("tg.token_saved", { hint: c.token_hint }) : "123456789:AA…")}">
+          placeholder="${esc(c.token_set ? t("tg.token_saved", { hint: c.token_hint }) : "")}">
         <span class="hint">${th("tg.token_hint", { bot: "<bdi><b>@BotFather</b></bdi>" })}</span></label>
       <div class="field"><span>${esc(t("tg.chat"))}</span>
         <div class="input-btn"><input type="text" data-field="chat_id" id="tg-chat" autocomplete="off" spellcheck="false" dir="ltr" value="${esc(c.chat_id || "")}">
           <button type="button" class="btn sm" id="tg-detect">${esc(t("tg.find"))}</button></div>
-        <span class="hint">${esc(t("tg.chat_hint"))}</span>
         <div class="small" id="tg-code" hidden></div></div>
       <label class="field"><span>${esc(t("tg.lang"))}</span>
         <select id="tg-lang" style="max-width:220px">${Object.entries(LANGS).map(([k, v]) =>
           `<option value="${k}" ${k === (c.enabled || c.token_set ? c.lang : LANG) ? "selected" : ""}>${v.name}</option>`).join("")}</select></label>
       <label class="field"><span>${esc(t("tg.via"))}</span>
         <select data-field="via" id="tg-via" style="max-width:320px">${outOptions(c.via || "direct", { block: false })}</select>
-        <span class="hint">${esc(t("tg.via_hint"))}</span><span class="hint" id="tg-via-bind">${bindHintHtml(c.via || "")}</span></label>
+        <span class="hint" id="tg-via-bind">${bindHintHtml(c.via || "")}</span></label>
       <label class="check" style="margin:0 0 14px"><input type="checkbox" id="tg-fb" ${c.fallback !== false ? "checked" : ""}><span>${esc(t("tg.fallback"))}</span></label>
       ${c.enabled && S.tg_path ? `<p class="small warn-text" style="margin:-6px 0 12px">${th("tg.path_now", { name: `<bdi>${esc(exitName(S.tg_path.via))}</bdi>` })}</p>` : ""}
       </div><div class="field"><span>${esc(t("tg.events"))}</span>
@@ -133,7 +132,6 @@ function viewSecurity() {
         <div><span>${esc(t("sec.session"))}</span><b>${esc(t("sec.session_val", { n: hours }))}</b></div>
         <div><span>${esc(t("sec.totp"))}</span><b><span class="state"><span class="dot ${on ? "ok" : ""}"></span>${esc(t(on ? "sec.on" : "sec.off"))}</span></b></div>
       </div>
-      <p class="muted small" style="margin-top:0">${esc(t(on ? "sec.on_hint" : "sec.off_hint"))}</p>
       <div class="actions"><button class="btn sm ${on ? "" : "primary"}" id="totp-btn">${esc(t(on ? "sec.disable" : "sec.enable"))}</button></div>
       ${on ? `<p class="muted small" style="margin:12px 0 0">${th("sec.lost", { cmd: `<bdi class="mono">awg-router 2fa-off</bdi>` })}</p>` : ""}
       <div class="manage-row" style="margin-top:16px">
@@ -268,10 +266,17 @@ async function showRestore(b) {
   const srv = b.server && b.server.files ? b.server : null;
   const sameKind = srv && S.target && srv.kind === S.target.kind;
   const nClients = srv ? ((srv.files.clientsTable || "").match(/"clientId"/g) || []).length : 0;
-  // сервер WireGuard (1.27.0, С16): свой раздел копии; есть ли он здесь — у «Сервера» (в демо его нет)
+  // сервер WireGuard (1.27.0, С16) и вход SOCKS5 (этап 2.4, часть 4в, С32): свои разделы копии; есть ли они здесь — у
+  // «Сервера» (в демо их нет)
   const wg = b.server_wg && b.server_wg.files ? b.server_wg : null;
-  let wgHere = false;
-  if (wg) { try { wgHere = !!(((await api("GET", "server")) || {}).wg || {}).available; } catch (e) { if (e instanceof AuthError) return; } }
+  const sx = b.server_socks && b.server_socks.files ? b.server_socks : null;
+  let wgHere = false, sxHere = false;
+  if (wg || sx) {
+    try {
+      const v = (await api("GET", "server")) || {};
+      wgHere = !!(v.wg || {}).available; sxHere = !!(v.socks || {}).available;
+    } catch (e) { if (e instanceof AuthError) return; }
+  }
   openModal(t("bk.restore_title"), `
     <div class="kv" style="margin-bottom:14px">
       <div><span>${esc(t("bk.created"))}</span><b>${esc(b.created ? fmtDay(b.created) + dtSep() + dateFmt({ hour: "2-digit", minute: "2-digit" }).format(new Date(b.created * 1000)) : "—")}</b></div>
@@ -284,12 +289,14 @@ async function showRestore(b) {
       <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span></span></label>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-wg" ${wg && wgHere ? "checked" : "disabled"}>
       <span>${esc(t("bk.restore_wg", { n: wg ? bkClients(wg) : 0 }))}<br><span class="small muted">${esc(t(!wg ? "bk.no_wg" : wgHere ? "bk.restore_wg_hint" : "bk.wg_unavailable"))}</span></span></label>
-    <div class="notice warn" style="margin:12px 0 0">${esc(t("bk.warn"))}</div>`,
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-socks" ${sx && sxHere ? "checked" : "disabled"}>
+      <span>${esc(t("bk.restore_socks", { n: sx ? bkClients(sx) : 0 }))}<br><span class="small muted">${esc(t(!sx ? "bk.no_socks" : sxHere ? "bk.restore_socks_hint" : "bk.socks_unavailable"))}</span></span></label>`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="bk-go">${esc(t("bk.restore_btn"))}</button>`);
   $("#bk-go").onclick = async () => {
     $("#bk-go").disabled = true;
     try {
-      const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked, server_wg: $("#bk-wg").checked });
+      const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked, server_wg: $("#bk-wg").checked,
+        server_socks: $("#bk-socks").checked });
       closeModal(); toast(t(r.restarted ? "bk.done_server" : "bk.done")); setTimeout(refresh, 1500);
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); $("#bk-go").disabled = false; }
   };
@@ -323,7 +330,6 @@ async function totpEnable() {
   try { r = await api("POST", "totp/setup", {}); } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); return; }
   const key = r.secret.replace(/(.{4})/g, "$1 ").trim();
   openModal(t("sec.enable_title"), `
-    <p style="margin-top:0">${esc(t("sec.off_hint"))}</p>
     <div class="connect">
       <div class="qr-box">${qrImage(r.uri)}</div>
       <div>
@@ -354,7 +360,6 @@ async function totpEnable() {
 }
 function totpDisable() {
   openModal(t("sec.disable_title"), `
-    <p style="margin-top:0">${esc(t("sec.disable_hint"))}</p>
     ${codeField("totp-code", t("sec.code"))}`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn danger" id="totp-ok">${esc(t("sec.disable"))}</button>`);
   modalAction("totp-ok", "totp-code", async (code) => {

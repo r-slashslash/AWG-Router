@@ -480,6 +480,18 @@ def _one_line(prof: ClientProfile, peer: Peer, priv: str, params: dict[str, str]
         raise ServerConfError(Msg("err.bad_value"))
 
 
+def url_host(host: str, brackets: bool = True) -> str:
+    """Адрес сервера в ссылке или конфиге клиента — одна функция на все такие места (правило «готово к IPv6», этап 2.4):
+    адрес IPv6 — в квадратных скобках (`[addr]:port` — Endpoint конфига, socks5://), где адрес и порт — отдельные поля
+    (tg://socks) — brackets=False, без скобок; уже в скобках — так же. Имя и IPv4 — как есть."""
+    h = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        v6 = ipaddress.ip_address(h.split("%", 1)[0]).version == 6
+    except ValueError:
+        v6 = False
+    return f"[{h}]" if v6 and brackets else h
+
+
 def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
                 override: dict[str, str] | None = None) -> str:
     """override — свои параметры клиента поверх серверных (I1–I5; пустое значение — убрать)."""
@@ -497,8 +509,7 @@ def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
     lines += ["", "[Peer]", f"PublicKey = {prof.server_pub}"]
     if peer.psk:
         lines.append(f"PresharedKey = {peer.psk}")
-    host = f"[{prof.host}]" if ":" in prof.host else prof.host
-    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {host}:{prof.port}",
+    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {url_host(prof.host)}:{prof.port}",
               f"PersistentKeepalive = {prof.keepalive}", ""]
     return "\n".join(lines)
 
@@ -620,6 +631,14 @@ def drop_save_config(sc: "ServerConf") -> bool:
     return True
 
 
+def plain_text_ok(text: str) -> bool:
+    """В строках файла, которые читаются (без комментариев), нет управляющих и невидимых знаков: bash выбрасывает NUL
+    («Post\\0Up» для него — PostUp), перевод строки другого вида разрезал бы строку. Одна проверка у файлов серверов из
+    копии (foreign_ok) и у файла входа SOCKS5 (api/backup.clean_socks_files, этап 2.4, часть 4в)."""
+    live = "".join(ln.split("#", 1)[0] for ln in text.split("\n"))
+    return not any(c not in "\t\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in live)
+
+
 def foreign_ok(text: str, sc: ServerConf) -> bool:
     """Чужой конфиг сервера (резервная копия): то, что awg-quick прочтёт не так, как parse, — отказ. bash
     выбрасывает NUL («Post\\0Up» для него — PostUp, и safe_hooks его не узнал бы), а строка «[Interface] = x» в
@@ -627,8 +646,7 @@ def foreign_ok(text: str, sc: ServerConf) -> bool:
     управляющих и невидимых символов, имена ключей — только латиница и цифры. У клиентов остаются только
     известные поля (sc меняется). Комментарии не проверяются: awg-quick их не читает, а в них бывают имена
     с эмодзи."""
-    live = "".join(ln.split("#", 1)[0] for ln in text.split("\n"))
-    if any(c not in "\t\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in live):
+    if not plain_text_ok(text):
         return False
     if not all(NAME_RE.match(k) for k, _ in sc.iface):
         return False

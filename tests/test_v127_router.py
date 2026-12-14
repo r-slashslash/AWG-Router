@@ -139,6 +139,7 @@ def eng():
     e._hold_key, e._hold_ok, e.applied_hash = None, {}, "h1"
     e._dock = (0, ["172.17.0.0/16", "172.29.172.0/24"], ["172.29.172.254"])
     e.event = mock.Mock()
+    e.srv = users.ServerManager(e)      # как у настоящего движка: входящие адреса протоколов (вход SOCKS5, Н19)
     return e
 
 
@@ -1000,7 +1001,7 @@ class EngineRouterTest(unittest.TestCase):
 
     def test_teardown_restores_direct_in_the_router(self):
         src = read("app", "engine", "__init__.py")
-        self.assertIn("routernet.restore_ruleset(t.iface)", src)
+        self.assertIn("routernet.restore_ruleset(t.iface, ", src)     # и DNS клиентов без панели (этап 2.4, часть 2д)
 
     def test_clients_from_the_input(self):
         """Клиенты, их конфиг и живые данные — с сервера (входа), а не маршрутизатора."""
@@ -1116,8 +1117,9 @@ class ScriptsTest(unittest.TestCase):
     def test_guard_marks_own_container(self):
         sh = read("awg-server", "start.sh")
         self.assertIn("awgr-guard", sh)                              # ContainerTarget.sets_own_rules
-        df = read("awg-server", "Dockerfile")
-        self.assertIn("COPY router.sh /opt/amnezia/router.sh", df)
+        # один образ на всё (этап 2.5): router.sh — в образе панели, рядом со start.sh
+        df = read("Dockerfile")
+        self.assertIn("COPY awg-server/start.sh awg-server/router.sh /opt/amnezia/", df)
 
 
 if __name__ == "__main__":

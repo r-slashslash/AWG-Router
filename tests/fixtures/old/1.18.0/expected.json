@@ -236,14 +236,6 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:uc1dd86"
-    },
-    "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ],
-     "panel_dns": true,
-     "panel_dns_enc": "doh"
     }
    },
    "shares": {
@@ -261,7 +253,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -544,14 +537,7 @@
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:uc1dd86"
     },
-    "wg": {
-     "client_dns": [
-      "1.1.1.1",
-      "9.9.9.9"
-     ],
-     "panel_dns": true,
-     "panel_dns_enc": "doh"
-    }
+    "wg": {}
    },
    "shares": {
     "UFexERcT-uzUMLEaBZG34Uxe": {
@@ -568,7 +554,8 @@
     "client_bot",
     "bot_switch",
     "wg_settings",
-    "dns_gone"
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -1225,13 +1212,7 @@
     "via": "up:uc1dd86"
    },
    "wg": {
-    "client_dns": [
-     "1.1.1.1",
-     "9.9.9.9"
-    ],
-    "client_host": "198.51.100.21",
-    "panel_dns": true,
-    "panel_dns_enc": "doh"
+    "client_host": "198.51.100.21"
    }
   },
   "shares": {
@@ -1249,7 +1230,8 @@
    "client_bot",
    "bot_switch",
    "wg_settings",
-   "dns_gone"
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

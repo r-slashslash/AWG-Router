@@ -544,35 +544,21 @@ def _c2c_lines(names: list[str], c2c) -> list[str]:
                 out.append(f'\t\tiifname "{a}" oifname "{b}" reject with icmp type admin-prohibited')
     return out
 
-def _set_of(items) -> str:
-    """Одно значение — как есть, несколько — анонимный набор nft."""
-    items = list(dict.fromkeys(items))
-    return items[0] if len(items) == 1 else "{ " + ", ".join(items) + " }"
-
-
-def _dns_rules(names: list[str], w: str, dns_to) -> tuple[list[tuple[str, str, int]], list[str], list[str]]:
-    """Перехват DNS клиентов (generate, dns_to) → ([(условие «эти клиенты», адрес, порт)], интерфейсы и подсети, которым
-    закрыт 853). Строка или словарь, где все интерфейсы клиентов — к одному адресу на 53, — одной строкой, как до 1.27.0."""
+def _dns_rules(names: list[str], w: str, dns_to) -> tuple[list[tuple[str, str]], list[str]]:
+    """Перехват DNS клиентов (generate, dns_to) → ([(условие «эти клиенты», адрес)], интерфейсы, которым закрыт 853).
+    Строка или словарь, где все интерфейсы клиентов — к одному адресу, — одной строкой, как до 1.27.0. Интерфейс без
+    адреса (None) или которого нет в словаре — к первому известному: мимо перехвата запрос не уйдёт."""
     if not dns_to:
-        return [], [], []
+        return [], []
     if isinstance(dns_to, str):
-        return [(f"iifname {w} ", dns_to, 53)], list(names), []
-    items = []
-    for k, v in dns_to.items():
-        a, port = (v[0], int(v[1])) if isinstance(v, (tuple, list)) else (v, 53)
-        if "/" in str(k) or k in names:
-            items.append((str(k), a, port))
-    known = [(a, port) for _, a, port in items if a]
+        return [(f"iifname {w} ", dns_to)], list(names)
+    known = [a for a in dns_to.values() if a]
     if not known:
-        return [], [], []
-    items = [(k, a, port) if a else (k, *known[0]) for k, a, port in items]
-    ifs = [x for n in names for x in items if x[0] == n]
-    nets = [x for x in items if "/" in x[0]]
-    if not nets and len(ifs) == len(names) and len({(a, port) for _, a, port in ifs}) == 1 and ifs[0][2] == 53:
-        return [(f"iifname {w} ", ifs[0][1], 53)], list(names), []
-    rules = [(f'iifname "{k}" ', a, port) for k, a, port in ifs] + \
-        [(f"iifname {w} ip saddr {k} ", a, port) for k, a, port in nets]
-    return rules, [k for k, _, _ in ifs], [k for k, _, _ in nets]
+        return [], []
+    dns_of = {n: dns_to.get(n) or known[0] for n in names}
+    if len(set(dns_of.values())) == 1:
+        return [(f"iifname {w} ", known[0])], list(names)
+    return [(f'iifname "{n}" ', a) for n, a in dns_of.items()], list(names)
 
 
 def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
@@ -624,21 +610,18 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     dns_to — адрес DNS на сервере (включён «DNS на сервере», 1.25.0, П5): все обычные запросы DNS клиентов (UDP и TCP
     53, к любому адресу) идут к нему — и второй DNS из конфига, и DNS, вписанный на устройстве: иначе имена сайтов правил
     «через выход» уходили бы мимо выхода открытым текстом. DoT и DoQ клиентов (порт 853) — отказ (Л2.06). Свои запросы
-    сервера (dnsproxy.py — output) не задеты. Словарь — у каждого протокола свой DNS на сервере (Р2): ключ — интерфейс его
-    сервера (режим хоста, этап 2.3, часть 1в) или подсеть его клиентов («10.8.2.0/24»: маршрутизатор, клиенты всех
-    протоколов приходят по связи — часть 2б), значение — адрес, (адрес, порт) — программа протокола в маршрутизаторе на
-    своём порту — или None (адреса пока нет: к первому известному — его программа такого клиента не обслужит, но мимо
-    перехвата запрос не уйдёт). Клиентов интерфейса или подсети, которых в словаре нет, — не перехватывать и 853 им не
-    закрывать: у их протокола «DNS на сервере» выключен (часть 2б). Все интерфейсы клиентов к одному адресу на порт 53 —
-    прежний текст.
+    сервера (dnsproxy.py — output) не задеты. Словарь {интерфейс: адрес | None} — режим хоста (этап 2.3, часть 1в): одна
+    программа DNS слушает адреса всех серверов (один DNS на все протоколы — этап 2.4, часть 2б), запросы клиентов с
+    интерфейса — к адресу его сервера; адреса пока нет (None) — к первому известному. Одинаковые адреса у всех — прежний
+    текст.
     hold — правила «до панели» (файл сервера, без туннелей: выходы в блок): первая строка c_prerouting с отметкой HOLD_MARK.
     По ней проход панели узнаёт, что вместо её набора стоят они (служба сервера загрузила свой файл, пока таблицы панели не
     было), — и ставит свой, даже когда его текст не менялся."""
     T = config.NFT_TABLE
     names = ifaces(wg_iface)
     w = ifm(wg_iface)
-    # DNS на сервере по протоколу (этап 2.3, части 1в и 2б): [(«эти клиенты», адрес, порт)]; у всех один — одной строкой
-    dns_rules, dns_ifs, dns_nets = _dns_rules(names, w, dns_to)
+    # DNS на сервере (этап 2.3, часть 1в): [(«эти клиенты», адрес)]; у всех один — одной строкой
+    dns_rules, dns_ifs = _dns_rules(names, w, dns_to)
     up_nums = {u["num"] for u in upstreams}
     alive = sorted(n for n in balance if n in up_nums)
     policies, client_map = layout(global_policy, client_policies, up_nums, balance)
@@ -768,11 +751,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # «DNS на сервере» (Л2.06): DoT и DoQ (853) клиентов — отказ к любому адресу. Android с «Частным DNS:
         # автоматически» иначе находил DoT у второго DNS конфига (1.1.1.1) и спрашивал мимо сервера; с отказом он сразу
         # переходит на обычный DNS (порт 53), который перехватывает c_dns
-        # только клиентам протоколов с «DNS на сервере» (часть 2б): у остальных DoT — их выбор, как без него
         *((f'\t\tiifname {ifm(dns_ifs)} tcp dport 853 reject with tcp reset',
            f'\t\tiifname {ifm(dns_ifs)} udp dport 853 reject') if dns_ifs else ()),
-        *((f'\t\tiifname {w} ip saddr {_set_of(dns_nets)} tcp dport 853 reject with tcp reset',
-           f'\t\tiifname {w} ip saddr {_set_of(dns_nets)} udp dport 853 reject') if dns_nets else ()),
         *_docker_lines(dock_who, (docker or {}).get("dns") or ()),
         # пакет с меткой перенаправления в посредника пересылается — значит, перенаправлен не был (П2): никуда
         f'\t\tiifname {w} meta mark {config.SNIFF_MARK:#x} reject with icmp type admin-prohibited',
@@ -888,11 +868,9 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                + "\n".join(_addr_guard(addrs, "drop", post=True)) + "\n\t}")
 
     if dns_rules:
-        # к программе своего протокола; у всех одна — одной строкой, как до 1.27.0. На своём порту (маршрутизатор, часть
-        # 2б) — и запрос к самому адресу маршрутизатора на 53: там отвечает программа другого протокола
-        dns = "\n".join((f'\t\t{c}ip daddr != {a} {p} dport 53 dnat to {a}:53' if port == 53 else
-                          f'\t\t{c}{p} dport 53 dnat to {a}:{port}')
-                         for c, a, port in dns_rules for p in ("udp", "tcp"))
+        # к адресу DNS на сервере (у каждого интерфейса — его сервера); у всех один — одной строкой, как до 1.27.0
+        dns = "\n".join(f'\t\t{c}ip daddr != {a} {p} dport 53 dnat to {a}:53'
+                        for c, a in dns_rules for p in ("udp", "tcp"))
         out.append(f"\tchain c_dns {{\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n{dns}\n\t}}")
 
     if link:

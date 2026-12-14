@@ -233,7 +233,7 @@ class BotTest(unittest.TestCase):
         self.run_updates(msg("/status", chat="777"), button("off:" + self.pk, chat="777", uid=2))
         sent = [p for m, p in self.tg.calls if m == "sendMessage"]
         self.assertEqual([p["chat_id"] for p in sent], ["777"])
-        self.assertIn("No access", sent[0]["text"])
+        self.assertIn("Commands only from the chat set in the panel", sent[0]["text"])
         self.assertIn("<code>777</code>", sent[0]["text"])
         self.assertIn("No access", self.tg.last("answerCallbackQuery")["text"])
         self.assertEqual(self.bot._st["offset"], 3)

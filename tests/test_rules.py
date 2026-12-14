@@ -206,6 +206,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                "settings.own_src",                      # с какого адреса выходит сам сервер — тоже
                # у остальных протоколов адреса машины — тоже этого сервера (1.27.0, С10, protos.OWN)
                "settings.wg.client_host", "settings.wg.extra_hosts", "settings.wg.out_hosts", "settings.wg.out_main",
+               "settings.socks.client_host", "settings.socks.extra_hosts", "settings.socks.out_hosts",
+               "settings.socks.out_main",
                "settings.telegram.backup_last", "settings.telegram.backup_error",
                "await_first"}                           # ждать первого подключения — только на этом сервере
 
@@ -249,11 +251,17 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 # клиенты видят контейнеры Docker (1.26.0, Л1.08)
                 panel.store.mutate(lambda s: s["settings"].update(docker_visible=True))
                 # настройки WireGuard (1.27.0, этап 2.3, С10, С16) — все его поля; выключатель AmneziaWG (часть 1б)
+                # (DNS — общий у всех протоколов, этап 2.4, часть 2б: в блоке WireGuard его нет)
                 panel.store.mutate(lambda s: s["settings"].update(awg_on=False, wg={
-                    "on": False, "client_dns": ["77.88.8.8"], "panel_dns": True, "panel_dns_enc": "dot",
+                    "on": False,
                     "docker_visible": True, "client_to_client": True, "client_mtu": 1380, "client_keepalive": "30",
                     "shaping": {"down": 30, "up": 10}, "client_host": "198.51.100.21",
                     "extra_hosts": ["198.51.100.22"], "out_hosts": ["198.51.100.31"], "out_main": "198.51.100.31"}))
+                # настройки SOCKS5 (этап 2.4, часть 4в) — все поля его набора (Р26, Р27)
+                panel.store.mutate(lambda s: s["settings"].update(socks={
+                    "on": True, "docker_visible": True, "shaping": {"down": 40, "up": 20},
+                    "accept": {"internet": False, "local": True}, "client_host": "198.51.100.23",
+                    "extra_hosts": ["198.51.100.24"], "out_hosts": ["198.51.100.32"], "out_main": "198.51.100.32"}))
                 st = panel.store.snapshot(texts=True)          # так состояние выглядит в резервной копии
                 new = backup.clean_backup_state(st)
             finally:
@@ -261,9 +269,12 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                                      shares=st0["shares"], cps=st0["cps"], chost=st0.get("chost", {})))
                 panel.store.mutate(lambda s: [s["settings"].pop(k, None) for k in ("panel_dns", "panel_dns_enc", "shaping",
                                                                                    "extra_hosts", "out_hosts", "own_src",
-                                                                                   "docker_visible", "wg", "awg_on")])
+                                                                                   "docker_visible", "wg", "awg_on",
+                                                                                   "socks")])
                 panel.store.mutate(lambda s: s["settings"].update({"wg": st0["settings"]["wg"]})
                                    if "wg" in st0["settings"] else None)
+                panel.store.mutate(lambda s: s["settings"].update({"socks": st0["settings"]["socks"]})
+                                   if "socks" in st0["settings"] else None)
                 panel.store.mutate(lambda s: [s["routing"].pop(k, None) for k in ("balance", "strict")])
                 exits.del_upstream(R({"replace": "direct"}), x)
 
@@ -435,9 +446,14 @@ class ProjectRulesTest(unittest.TestCase):
     def test_foreign_code_pinned(self):
         """Чужой код в образах — только по отпечатку (1.22.0): FROM — с @sha256, исходники — git fetch по хешу
         коммита из 40 знаков с проверкой rev-parse, без clone по названию версии (его можно переставить на
-        другой код). Версии AmneziaWG в образе панели и в образе своего сервера — одни и те же."""
+        другой код). С этапа 2.5 образ один (свой сервер и маршрутизатор — из образа панели): сравнивать версии AmneziaWG
+        двух Dockerfile больше не с чем, а второго Dockerfile в репозитории быть не должно."""
         args = {}
-        for name in ("Dockerfile", os.path.join("awg-server", "Dockerfile")):
+        dockerfiles = sorted(os.path.relpath(os.path.join(dp, f), ROOT) for dp, ds, fs in os.walk(ROOT)
+                             if not any(x in dp.split(os.sep) for x in (".git", "node_modules"))
+                             for f in fs if f == "Dockerfile" or f.endswith(".Dockerfile"))
+        self.assertEqual(dockerfiles, ["Dockerfile"])
+        for name in dockerfiles:
             text = read(name)
             a = dict(re.findall(r"^ARG (\w+)=(\S+)", text, re.M))
             args[name] = a
@@ -453,10 +469,6 @@ class ProjectRulesTest(unittest.TestCase):
                 self.assertRegex(a.get(sha_arg, ""), r"^[0-9a-f]{40}$", f"{name}: {sha_arg}")
                 self.assertIn(f'test "$(git rev-parse HEAD)" = "${{{sha_arg}}}"', text, f"{name}: {sha_arg}")
             self.assertEqual(text.count("git fetch"), len(re.findall(r'git fetch -q --depth 1 origin "\$\{\w+_SHA\}"', text)))
-        panel, server = args["Dockerfile"], args[os.path.join("awg-server", "Dockerfile")]
-        # wireguard-tools (вход WireGuard, 1.27.0) — тоже одна версия: wg панели читает и настраивает сервер входа
-        for k in ("AWG_GO_REF", "AWG_GO_SHA", "AWG_TOOLS_REF", "AWG_TOOLS_SHA", "WG_TOOLS_REF", "WG_TOOLS_SHA"):
-            self.assertEqual(panel[k], server[k], k)
 
     def test_tests_run_on_the_image_python(self):
         """Python в образе панели (FROM python:3.X-alpine) и python-version у setup-python в release.yml и net-tests.yml —

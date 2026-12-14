@@ -164,7 +164,7 @@ class SoftFailTest(InstallerBase):
         rc, out, calls = self.run_sh("KERNEL_SOFT=1 KERNEL_NEW_SERVER=1 install_kernel\n", AWGR_YES="n")
         self.assertEqual(rc, 0, out)                                   # ответ уже дан на вопрос о движке
         self.assertIn("OK Kernel module loaded: version 3.1.20261113", out)
-        self.assertNotIn("Restart the AWG server", out)                # новый сервер сразу поднимется на модуле
+        self.assertNotIn("moves to the module when it restarts", out)                # новый сервер сразу поднимется на модуле
 
 
 class ModuleExtrasTest(InstallerBase):

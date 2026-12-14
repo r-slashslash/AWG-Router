@@ -8,8 +8,8 @@
 1. запускает панель в демо-режиме (DRY_RUN) с пустой папкой данных; списки стран не скачиваются,
    а собираются синтетически — так снимки не зависят от интернета и всегда одинаковые;
 2. через API панели собирает набор: выходы Netherlands, Germany (в демо второй туннель «мёртвый»)
-   и USA proxy (SOCKS5 со своими сайтами), общие правила (и те, что даёт «Применить для России», с «DNS на
-   сервере»), клиенты с ручными выходами, своими правилами, заметкой, сроком и лимитами, плюс клиент My phone;
+   и USA proxy (SOCKS5 со своими сайтами), общие правила (и правила России — список страны и её домены со своим
+   DNS, с «DNS на сервере»), клиенты с ручными выходами, своими правилами, заметкой, сроком и лимитами, плюс клиент My phone;
 3. останавливает панель и записывает traffic.json с правдоподобными итогами клиентов, выходов
    и сервера, снова запускает панель;
 4. снимает вкладки в Chromium: английский, светлая тема, 1280×860 ×1.25 и телефон 390×844 ×3,
@@ -124,7 +124,7 @@ class Api:
 
 def build(api: Api, rules: bool = True) -> dict:
     """Выходы, правила, клиенты и лимиты через API. → ключи клиентов и id выходов.
-    rules=False (GIF): общих правил нет — в «Обзоре» видны кнопки «Применить для …», GIF нажимает «Россию»."""
+    rules=False (GIF): общих правил нет, как после установки — GIF делает правило России в окне правила."""
     api("POST", "login", {"password": PASSWORD})
     api("POST", "users", {"name": "My phone"})
     for _ in range(40):
@@ -159,12 +159,15 @@ def build(api: Api, rules: bool = True) -> dict:
         {"lists": [own], "outbound": "up:" + us, "comment": "USA proxy"},
         {"lists": [office], "outbound": "direct", "comment": "Office"}] if rules else []})
     if rules:
-        # как кнопка «Применить для России» (applyCountry): список страны (синтетический, run_panel), список её
-        # доменов со своим DNS, два правила «Напрямую» и «DNS на сервере»
-        api("POST", "country-preset", {"cc": "ru", "apply": True})
+        # правила России — так, как их делают в окне правила (кнопок «Применить для …» с 1.27.0 нет): список страны
+        # (синтетический, run_panel) и список её доменов со своим DNS, оба «Напрямую», перед «Office»; «DNS на сервере»
+        ru = api("POST", "lists", {"kind": "country", "source": "ru"})["id"]
+        dom = api("POST", "lists", {"kind": "domains", "source": ".ru\n.su\n.рф", "name": ".ru .su .рф"})["id"]
+        r = api("GET", "state")["routing"]
+        api("PUT", "routing", {**r, "rules": [
+            r["rules"][0], {"lists": [dom], "outbound": "direct", "dns": ["77.88.8.8", "77.88.8.1"]},
+            {"lists": [ru], "outbound": "direct"}, r["rules"][1]]})
         api("PUT", "server", {"panel_dns": True})
-        r = api("GET", "state")["routing"]          # «Office» — после правил России (кнопка ставит их в конец)
-        api("PUT", "routing", {**r, "rules": [r["rules"][0], *r["rules"][2:], r["rules"][1]]})
     api("PUT", f"clients/{q('Dad')}", {"outbound": "up:" + de})
     api("PUT", f"clients/{q('Office router')}", {"outbound": "direct", "note": "office"})
     api("PUT", f"clients/{q('Living room TV')}", {"outbound": "up:" + de, "rules_mode": "custom",
@@ -254,7 +257,7 @@ def shoot(url: str, out_dir: str) -> None:
                 # скорость клиентов в сети (1.23.0) — после двух замеров счётчиков и следующего опроса
                 pg.locator("#main [data-speed]:not(:empty)").first.wait_for(timeout=20000)
             if name == "routing":
-                # окно правила доменов России: за ним правила «Применить для России», в нём — свой DNS правила
+                # окно правила доменов России: за ним правила России, в нём — свой DNS правила
                 pg.click(".rule-item:has-text('.su') [data-open]")
                 pg.wait_for_selector("#modal2[open] #rw-dns-in", timeout=10000)
                 pg.wait_for_timeout(800)

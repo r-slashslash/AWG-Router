@@ -33,6 +33,7 @@ amneziawg-go в своей сети за хостом, который выпус
 ufw, awg, awg-quick, amneziawg-go, wg, wg-quick в PATH.
 Запуск: sudo env PATH=<bin>:$PATH PYTHONPATH=. python3 tests/host_e2e.py
 """
+import ipaddress
 import json
 import logging
 import random
@@ -48,7 +49,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, lists, nftgen, protos, system, users, wginput  # noqa: E402
+from app import awgconf, awgserver, config, dnsaway, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -63,6 +64,8 @@ WC_NS, WC2_NS, AC_NS = "awgrhw", "awgrhv", "awgrha"
 HOST_SITE, SITE6, HOST6 = "198.51.100.1", "fd00:5::80", "fd00:5::1"
 S_DIRECT, S_BLOCK, S_EXIT, S_DNS = "198.51.100.80", "198.51.100.81", "198.51.100.82", "198.51.100.53"
 S_DNS2 = "198.51.100.54"        # второй DNS «в интернете»: plain.test у него — S_EXIT (свои серверы DNS протокола, этап 2.3, 2б)
+# сигнал Firefox (этап 2.4, часть 2г): у «интернета» стенда имя есть (адрес) — «нет такого имени» даёт только DNS на сервере
+CANARY = "use-application-dns.net"
 HOST_EXIT, EXIT_IP, EXIT_PORT = "203.0.113.1", "203.0.113.2", 51900
 EXIT_OUT, SITE_X = "100.64.9.1", "100.64.9.2"       # выход ↔ сайт: сайт видит выход с EXIT_OUT
 WC_HOST, WC_IP = "192.0.2.1", "192.0.2.2"           # адрес сервера в конфигах клиентов — WC_HOST
@@ -324,10 +327,10 @@ def site_up() -> list:
                                ",".join((S_DIRECT, S_BLOCK, S_EXIT)), SITE6]),
              subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
                                os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", S_DNS,
-                               f"dom.test={S_DIRECT}", f"plain.test={S_DIRECT}"]),
+                               f"dom.test={S_DIRECT}", f"plain.test={S_DIRECT}", f"{CANARY}={S_DIRECT}"]),
              subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable,
                                os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", S_DNS2,
-                               f"dom.test={S_DIRECT}", f"plain.test={S_EXIT}"])]
+                               f"dom.test={S_DIRECT}", f"plain.test={S_EXIT}", f"{CANARY}={S_DIRECT}"])]
     time.sleep(1)
     return procs
 
@@ -550,11 +553,9 @@ def run(procs, exit_conf):
     st = Store(os.path.join(DATA, "state.json"))
 
     def prep(s):
+        # DNS один на все протоколы (этап 2.4, часть 2б): DNS на сервере, без шифрования, к S_DNS — у клиентов обоих
         s["settings"].update({"client_host": WC_HOST, "panel_dns": True, "panel_dns_enc": "plain",
                               "client_dns": [S_DNS]})
-        # у WireGuard свой DNS (Р2, этап 2.3, часть 2б) — так же: DNS на сервере, без шифрования, к S_DNS
-        s["settings"]["wg"] = {**(s["settings"].get("wg") or {}), "panel_dns": True, "panel_dns_enc": "plain",
-                               "client_dns": [S_DNS]}
         s["upstreams"].append({"id": "ue2e", "name": "Exit", "num": 1, "config": exit_conf, "enabled": True,
                                "fallback": "block", "created": time.time()})
         s["routing"]["rules"] = [
@@ -698,6 +699,9 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 6в'. свой DNS у каждого протокола (этап 2.3, 2б)
     dns_by_proto_host(eng, passes, wpk, apk)
 
+    # ---------------------------------------------------------------- 6в''. вход SOCKS5 в режиме хоста (этап 2.4, часть 3в2)
+    socks_host(eng, st, passes)
+
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
     awg_switch_host(eng, passes, wip, aip)
 
@@ -715,6 +719,11 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 10. копия с сервером WireGuard (этап 2.3, часть 1д)
     wg_backup_host(eng, passes)
+
+    # ---------------------------------------------------------------- 11. удаление с оставленным сервером (этап 2.4, 2д)
+    # последним: настоящий app.uninstall снимает службу WireGuard и правила панели — и включённый вход SOCKS5 (часть 3в2)
+    socks_on_again(eng, st, passes)
+    uninstall_kept_host(eng, st, passes)
 
 
 def mbps(ns, mode="down") -> float:
@@ -1151,60 +1160,70 @@ class DnsWatch:
 
 
 def own_dns_host(eng, passes, wpk, apk):
-    """Этап 2.3, часть 1в (владелец 2026-12-07: «оба протокола не зависимы друг от друга должны быть»): DNS на сервере и
-    посредник правил по доменам — на адресе каждого протокола. В конфиге клиента WireGuard — адрес awgw0, AmneziaWG — awg0;
-    DNS на сервере — две программы, у каждой свой адрес, посредник — один на оба; упала программа AmneziaWG — у клиентов
-    WireGuard имена есть; AmneziaWG выключили и включили — клиент WireGuard спрашивает DNS всё окно без единой потери, его
-    программа DNS и посредник те же (не перезапускались); прежний конфиг WireGuard (DNS — адрес AmneziaWG) при выключенном
-    AmneziaWG работает перехватом."""
+    """Этап 2.3, часть 1в (владелец 2026-12-07: «оба протокола не зависимы друг от друга должны быть») и этап 2.4, часть 2б
+    (владелец 2026-12-10 12:29: один DNS на все протоколы): DNS на сервере — одна программа на адресах обоих протоколов,
+    посредник правил по доменам — один на оба. В конфиге клиента WireGuard — адрес awgw0, AmneziaWG — awg0; программа упала —
+    панель поднимает её снова; AmneziaWG выключили и включили — клиент WireGuard спрашивает DNS всё окно без единой потери,
+    программа DNS и посредник те же (у программы сменился только набор адресов); прежний конфиг WireGuard (DNS — адрес
+    AmneziaWG) при выключенном AmneziaWG работает перехватом."""
+    from app.engine import dns as dns_mod
+
     def addr(dev):
         m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", sh("ip", "-4", "addr", "show", dev, check=False).stdout)
         return m.group(1) if m else None
+    ok_dns = lambda g: g == f"DNS rcode=0 {S_DIRECT}"      # noqa: E731
     waddr, aaddr = addr(config.WG_IFACE), addr("awg0")
     wdns = conf_dns(eng.srv.client_config(wpk)["conf"])
     adns = conf_dns(eng.srv.client_config(apk)["conf"])
     check("конфиги: DNS клиента WireGuard — адрес awgw0, клиента AmneziaWG — адрес awg0",
           wdns == waddr and adns == aaddr and waddr != aaddr, (wdns, waddr, adns, aaddr))
+    # этап 2.4, часть 2г (Chrome): в строке DNS — только адрес DNS на сервере (дважды), ни одного сервера из настроек
+    lines = [re.search(r"^DNS\s*=\s*(.*)$", eng.srv.client_config(pk)["conf"], re.M).group(1) for pk in (wpk, apk)]
+    check("…в строке DNS только адрес DNS на сервере — дважды, без серверов из настроек",
+          lines == [f"{waddr}, {waddr}", f"{aaddr}, {aaddr}"], lines)
     u53, t53, sni = listening(53, "udp"), listening(53, "tcp"), listening(config.SNI_PROXY_PORT, "tcp")
     progs = {n: d.proc.pid for n, d in eng.dns_procs.items()}
-    check("DNS на сервере — две программы, каждая на адресе своего протокола (UDP и TCP)",
-          sorted(progs) == ["awg", "wg"] and u53.get(aaddr) == {progs["awg"]} and u53.get(waddr) == {progs["wg"]}
-          and t53.get(aaddr) == {progs["awg"]} and t53.get(waddr) == {progs["wg"]}, (progs, u53, t53))
+    pid = progs.get(dns_mod.NAME)
+    check("DNS на сервере — одна программа на адресах обоих протоколов (UDP и TCP)",
+          list(progs) == [dns_mod.NAME] and u53.get(aaddr) == u53.get(waddr) == {pid}
+          and t53.get(aaddr) == t53.get(waddr) == {pid}, (progs, u53, t53))
     check("посредник правил по доменам — один, слушает оба адреса",
           sni.get(aaddr) and sni.get(aaddr) == sni.get(waddr) == {eng.sni.proc.pid}, (sni, eng.sni and eng.sni.proc.pid))
     for who, ns, a in (("WireGuard", WC_NS, wdns), ("AmneziaWG", AC_NS, adns)):
-        got = wait_probe(ns, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", a, "dom.test", secs=30)
-        check(f"{who}: DNS на сервере на адресе своего протокола отвечает", got == f"DNS rcode=0 {S_DIRECT}", got)
-    # упала программа одного протокола — у другого имена есть (С11: «упала одна — у другого протокола имена работают»)
-    p = eng.dns_procs["awg"].proc
+        got = wait_probe(ns, ok_dns, "dns", a, "dom.test", secs=30)
+        check(f"{who}: DNS на сервере на адресе своего протокола отвечает", ok_dns(got), got)
+    # программа упала — панель поднимает её снова (пауза «после падения» — 60 с, в тесте не ждать её)
+    p = eng.dns.proc
     p.kill()
     p.wait(10)
     got_w = probe(WC_NS, "dns", "9.9.9.9", "dom.test", timeout=8)
-    got_a = probe(AC_NS, "dns", "9.9.9.9", "dom.test", timeout=8)
-    check("программа DNS AmneziaWG упала: клиент WireGuard разрешает имена, клиент AmneziaWG — нет (тест видит дорогу)",
-          got_w == f"DNS rcode=0 {S_DIRECT}" and not got_a.startswith("DNS rcode=0"), (got_w, got_a))
-    eng._dns_retry.clear()                      # пауза «после падения» (60 с) — не ждать её в тесте
+    check("программа DNS упала: клиенту WireGuard имён нет (тест видит дорогу)", not got_w.startswith("DNS rcode=0"), got_w)
+    eng._dns_retry = 0.0
     passes(2)
-    got = wait_probe(AC_NS, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", "9.9.9.9", "dom.test", secs=30)
-    check("…панель подняла её снова, программу WireGuard не трогала",
-          got == f"DNS rcode=0 {S_DIRECT}" and eng.dns_procs["wg"].proc.pid == progs["wg"], (got, eng.dns_procs))
-    # выключатель AmneziaWG: у клиента WireGuard DNS и посредник ничего не замечают
-    wpid, spid = eng.dns_procs["wg"].proc.pid, eng.sni.proc.pid
+    got_w = wait_probe(WC_NS, ok_dns, "dns", "9.9.9.9", "dom.test", secs=30)
+    got_a = wait_probe(AC_NS, ok_dns, "dns", "9.9.9.9", "dom.test", secs=30)
+    check("…панель подняла её снова: имена у клиентов обоих протоколов",
+          ok_dns(got_w) and ok_dns(got_a) and eng.dns.proc.pid != pid, (got_w, got_a, eng.dns_procs))
+    # выключатель AmneziaWG: у программы меняется только набор адресов — клиент WireGuard ничего не замечает
+    pid, spid = eng.dns.proc.pid, eng.sni.proc.pid
     w = DnsWatch(WC_NS)
     try:
         eng.srv.update_server({"awg_on": False})
         passes(3)
-        got = wait_probe(WC_NS, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", aaddr, "dom.test", secs=20)
+        got = wait_probe(WC_NS, ok_dns, "dns", aaddr, "dom.test", secs=20)
         check("AmneziaWG выключен: прежний конфиг WireGuard (DNS — адрес AmneziaWG, awg0 нет) работает перехватом",
-              got == f"DNS rcode=0 {S_DIRECT}" and addr("awg0") is None, got)
+              ok_dns(got) and addr("awg0") is None, got)
         got = wait_probe(WC_NS, ok_from(EXIT_OUT), "tcp", S_DIRECT, "80", "dom.test", secs=20)
         check("…правило по доменам у клиента WireGuard — через посредник в выход", ok_from(EXIT_OUT)(got), got)
-        check("…программа DNS AmneziaWG остановлена, её адрес никто не слушает",
-              "awg" not in eng.dns_procs and aaddr not in listening(53, "udp"), (eng.dns_procs, listening(53, "udp")))
+        u53 = listening(53, "udp")
+        check("…адрес AmneziaWG программа больше не слушает, адрес WireGuard — та же программа",
+              aaddr not in u53 and u53.get(waddr) == {pid} and eng.dns.proc.pid == pid, (u53, pid, eng.dns_procs))
         eng.srv.update_server({"awg_on": True})
         passes(3)
-        got = wait_probe(AC_NS, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", adns, "dom.test", secs=60)
-        check("включили AmneziaWG: его клиенту DNS на сервере снова отвечает", got == f"DNS rcode=0 {S_DIRECT}", got)
+        got = wait_probe(AC_NS, ok_dns, "dns", adns, "dom.test", secs=60)
+        check("включили AmneziaWG: его клиенту DNS на сервере снова отвечает", ok_dns(got), got)
+        u53 = listening(53, "udp")
+        check("…та же программа снова слушает оба адреса", u53.get(aaddr) == u53.get(waddr) == {pid}, (u53, pid))
     finally:
         ok, fail = w.done()
         if system.awg_off_load():
@@ -1212,65 +1231,70 @@ def own_dns_host(eng, passes, wpk, apk):
             passes(3)
     check("клиент WireGuard спрашивал DNS всё время выключения и включения AmneziaWG — ни одной потери",
           ok > 10 and fail == 0, (ok, fail, w.bad[:3]))
-    check("…его программа DNS и посредник — те же процессы (ни перезапуска)",
-          eng.dns_procs["wg"].proc.pid == wpid and eng.sni.proc.pid == spid,
-          (wpid, eng.dns_procs["wg"].proc.pid, spid, eng.sni.proc.pid))
+    check("…программа DNS и посредник — те же процессы (ни перезапуска)",
+          eng.dns.proc.pid == pid and eng.sni.proc.pid == spid, (pid, eng.dns.proc.pid, spid, eng.sni.proc.pid))
 
 
 def dns_by_proto_host(eng, passes, wpk, apk):
-    """Этап 2.3, часть 2б (Р2, С11): у каждого протокола свой DNS. Программа WireGuard спрашивает его серверы (S_DNS2:
-    plain.test — S_EXIT), программа AmneziaWG — свои (S_DNS: S_DIRECT). «DNS на сервере» выключили у WireGuard — его
-    программа остановлена, программа AmneziaWG та же; запросы клиента WireGuard к чужому DNS не перехватываются, 853 ему не
-    закрыт, в его конфиге — его серверы; клиент AmneziaWG — как был. Выключили у AmneziaWG, включили у WireGuard — наоборот."""
+    """Этап 2.4, часть 2б (владелец 2026-12-10 12:29): DNS один на все протоколы — серверы DNS, «DNS на сервере» и шифрование
+    общие. Сменили серверы (S_DNS2: plain.test — S_EXIT) — та же программа спрашивает их у клиентов обоих; «DNS на сервере»
+    выключили — программы нет, запросы клиентов обоих к чужому DNS не перехвачены, 853 открыт, в конфигах — общие серверы;
+    включили — перехват с каждого интерфейса к адресу его сервера, 853 закрыт обоим; поля DNS в блоке WireGuard ничего не
+    значат."""
+    from app.engine import dns as dns_mod
     plain = lambda ip: (lambda g: g == f"DNS rcode=0 {ip}")    # noqa: E731
-    eng.srv.update_wg({"client_dns": S_DNS2})
+    asked = lambda g: g in (f"DNS rcode=0 {S_EXIT}", f"DNS rcode=0 {S_DIRECT}")    # noqa: E731
+    pid = eng.dns.proc.pid
+    m = Mark()
+    eng.srv.update_wg({"client_dns": S_DNS2, "panel_dns": False})      # блок WireGuard DNS не пишет
+    passes(2)
+    got_w = wait_probe(WC_NS, plain(S_DIRECT), "dns", "9.9.9.9", "plain.test", secs=30)
+    check("поля DNS в блоке WireGuard ничего не значат: его клиенту — DNS на сервере, общие серверы",
+          plain(S_DIRECT)(got_w) and list(eng.dns_procs) == [dns_mod.NAME], (got_w, list(eng.dns_procs)))
+    eng.srv.update_server({"client_dns": S_DNS2})
     passes(2)
     got_w = wait_probe(WC_NS, plain(S_EXIT), "dns", "9.9.9.9", "plain.test", secs=30)
-    got_a = wait_probe(AC_NS, plain(S_DIRECT), "dns", "9.9.9.9", "plain.test", secs=30)
-    check("свои серверы DNS: программа WireGuard спросила его сервер, программа AmneziaWG — свой",
-          plain(S_EXIT)(got_w) and plain(S_DIRECT)(got_a), (got_w, got_a))
-    apid = eng.dns_procs["awg"].proc.pid
-    m = Mark()
-    res = eng.srv.update_wg({"panel_dns": False})
-    passes(3)
-    check("«DNS на сервере» выключен у WireGuard: его программа остановлена, программа AmneziaWG та же",
-          "wg" not in eng.dns_procs and eng.dns_procs["awg"].proc.pid == apid, (list(eng.dns_procs), apid))
-    check("…его клиентам нужны новые конфиги (в конфиге — его серверы DNS)",
-          res.get("configs") and conf_dns(eng.srv.client_config(wpk)["conf"]) == S_DNS2,
-          (res, conf_dns(eng.srv.client_config(wpk)["conf"])))
-    got = probe(WC_NS, "dns", "9.9.9.9", "plain.test", timeout=8)
-    check("…запрос клиента WireGuard к чужому DNS не перехвачен (не ответ DNS на сервере)",
-          got not in (f"DNS rcode=0 {S_EXIT}", f"DNS rcode=0 {S_DIRECT}"), got)
-    got = probe(WC_NS, "dns", S_DNS2, "plain.test")
-    check("…его сервер DNS отвечает ему напрямую", plain(S_EXIT)(got), got)
-    got = probe(WC_NS, "tcp", S_DIRECT, "853")
-    check("…DoT (853) клиенту WireGuard не закрыт", got.startswith("SITE"), got)
-    got = probe(AC_NS, "dns", "9.9.9.9", "plain.test")
-    check("…клиент AmneziaWG — по-прежнему DNS на сервере", plain(S_DIRECT)(got), got)
-    got = probe(AC_NS, "tcp", S_DIRECT, "853")
-    check("…клиенту AmneziaWG DoT (853) закрыт", failed(got), got)
-    tab = table()
-    check("…в правилах перехват и 853 — только с awg0", 'iifname "awg0" ip daddr' in tab and
-          f'iifname "{config.WG_IFACE}" ip daddr' not in tab and 'iifname "awg0" tcp dport 853' in tab, tab[-900:])
-    # наоборот: у AmneziaWG выключен, у WireGuard включён
+    got_a = wait_probe(AC_NS, plain(S_EXIT), "dns", "9.9.9.9", "plain.test", secs=30)
+    check("общие серверы сменили: клиентам обоих протоколов отвечает новый, программа та же (перечитала настройки)",
+          plain(S_EXIT)(got_w) and plain(S_EXIT)(got_a) and eng.dns.proc.pid == pid, (got_w, got_a, eng.dns_procs))
     eng.srv.update_server({"panel_dns": False})
-    eng.srv.update_wg({"panel_dns": True})
     passes(3)
-    check("«DNS на сервере» только у WireGuard: работает только его программа", list(eng.dns_procs) == ["wg"],
-          list(eng.dns_procs))
-    got_w = wait_probe(WC_NS, plain(S_EXIT), "dns", "9.9.9.9", "plain.test", secs=30)
-    got_a = probe(AC_NS, "dns", "9.9.9.9", "plain.test", timeout=8)
-    check("…клиент WireGuard — его DNS на сервере, клиент AmneziaWG — не перехвачен",
-          plain(S_EXIT)(got_w) and got_a not in (f"DNS rcode=0 {S_EXIT}", f"DNS rcode=0 {S_DIRECT}"), (got_w, got_a))
-    got = probe(AC_NS, "tcp", S_DIRECT, "853")
-    check("…клиенту AmneziaWG DoT (853) не закрыт", got.startswith("SITE"), got)
-    # как было: у обоих, серверы — S_DNS
-    eng.srv.update_server({"panel_dns": True})
-    eng.srv.update_wg({"client_dns": S_DNS})
+    check("«DNS на сервере» выключен: программы нет, в конфигах клиентов обоих протоколов — общие серверы",
+          eng.dns_procs == {} and conf_dns(eng.srv.client_config(wpk)["conf"]) == S_DNS2
+          and conf_dns(eng.srv.client_config(apk)["conf"]) == S_DNS2,
+          (list(eng.dns_procs), conf_dns(eng.srv.client_config(wpk)["conf"])))
+    for who, ns in (("WireGuard", WC_NS), ("AmneziaWG", AC_NS)):
+        got = probe(ns, "dns", "9.9.9.9", "plain.test", timeout=8)
+        check(f"…запрос клиента {who} к чужому DNS не перехвачен (не ответ DNS на сервере)", not asked(got), got)
+        got = probe(ns, "tcp", S_DIRECT, "853")
+        check(f"…DoT (853) клиенту {who} не закрыт", got.startswith("SITE"), got)
+    got = probe(WC_NS, "dns", S_DNS2, "plain.test")
+    check("…сервер DNS из конфига отвечает клиенту напрямую", plain(S_EXIT)(got), got)
+    tab = table()
+    check("…в правилах перехвата нет", "dnat to" not in tab.split("chain c_dns")[-1].split("chain ")[0], tab[-900:])
+    got = probe(AC_NS, "dns", S_DNS2, CANARY)
+    check("…use-application-dns.net — адрес от сервера «в интернете» (тест видит дорогу без перехвата)",
+          plain(S_DIRECT)(got), got)
+    # как было: включён, серверы — S_DNS
+    eng.srv.update_server({"panel_dns": True, "client_dns": S_DNS})
     passes(3)
-    got = wait_probe(AC_NS, plain(S_DIRECT), "dns", "9.9.9.9", "plain.test", secs=30)
-    check("вернули: оба — DNS на сервере", plain(S_DIRECT)(got) and sorted(eng.dns_procs) == ["awg", "wg"],
-          (got, list(eng.dns_procs)))
+    got_w = wait_probe(WC_NS, plain(S_DIRECT), "dns", "9.9.9.9", "plain.test", secs=30)
+    got_a = wait_probe(AC_NS, plain(S_DIRECT), "dns", "9.9.9.9", "plain.test", secs=30)
+    check("вернули: обоим — DNS на сервере, одна программа",
+          plain(S_DIRECT)(got_w) and plain(S_DIRECT)(got_a) and list(eng.dns_procs) == [dns_mod.NAME],
+          (got_w, got_a, list(eng.dns_procs)))
+    for who, ns in (("WireGuard", WC_NS), ("AmneziaWG", AC_NS)):
+        got = probe(ns, "tcp", S_DIRECT, "853")
+        check(f"…клиенту {who} DoT (853) закрыт", failed(got), got)
+        # Firefox (этап 2.4, часть 2г): use-application-dns.net — «нет такого имени» от DNS на сервере, к какому бы серверу
+        # клиент ни обратился (у «интернета» стенда у имени есть адрес)
+        got = probe(ns, "dns", S_DNS2, CANARY)
+        check(f"…клиенту {who} на {CANARY} — «нет такого имени» (сигнал Firefox: свой DoH не включать)",
+              got.startswith("DNS rcode=3"), got)
+    tab = table()
+    check("…перехват — с каждого интерфейса к адресу его сервера, 853 — обоим",
+          'iifname "awg0" ip daddr' in tab and f'iifname "{config.WG_IFACE}" ip daddr' in tab
+          and f'iifname {{ "awg0", "{config.WG_IFACE}" }} tcp dport 853' in tab, tab[-900:])
     check("мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
 
 
@@ -1612,17 +1636,111 @@ def no_panel(eng, st, passes, wip, aip):
     htext = open(hold).read()
     check("«Вернуть всё напрямую»: файл «до панели» службы — без правил (одни комментарии)",
           htext == wginput.HOLD_RESTORE, htext[:200])
+    # этап 2.4, часть 2д (защита «В» владельца): файлы «DNS без панели» обеих служб — с обоими интерфейсами и адресами
+    waddr, aaddr = wg_addr(), awg_addr(eng2)
+    aways = (os.path.join(config.HOST_AWG_DIR, dnsaway.FILE.format(iface="awg0")),
+             os.path.join(WG_DIR, dnsaway.FILE.format(iface=config.WG_IFACE)))
+    texts = [open(p).read() if os.path.exists(p) else "" for p in aways]
+    check("2.4, 2д: «Вернуть всё напрямую» с «DNS на сервере»: файлы «DNS без панели» у обеих служб, к первому серверу DNS",
+          texts[0] == texts[1] and 'iifname { "awg0", "awgw0" }' in texts[0] and waddr in texts[0] and aaddr in texts[0]
+          and f"dnat ip to {S_DNS}:53" in texts[0], texts)
     eng2.shutdown()
     r = sh("systemctl", "restart", system.WG_UNIT, timeout=60, check=False)
     got = wait_probe(WC_NS, ok_from(wip), "tcp", S_BLOCK, "8080", secs=40)
     check("«Вернуть всё напрямую», панели нет: служба запускается, клиент WireGuard идёт напрямую (и к «Блокировать»)",
           r.returncode == 0 and table() == "" and ok_from(wip)(got), (r.returncode, got))
+    away_no_panel(waddr, aaddr)
     st.mutate(lambda s: s["settings"].pop("on_stop", None))
     eng3 = Engine(st)
     passes(4, e=eng3)
     got = probe(WC_NS, "tcp", S_BLOCK, "8080")
     check("панель снова: «Блокировать» — отказ", failed(got), got)
+    left = [p for p in aways if os.path.exists(p)]
+    check("2.4, 2д: панель снова — таблица «DNS без панели» убрана её проходом, файлы — тоже (не «Вернуть всё напрямую»)",
+          not away_table() and not left, (away_table()[-300:], left))
+    for who, ns in (("WireGuard", WC_NS), ("AmneziaWG", AC_NS)):
+        got = wait_probe(ns, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", "9.9.9.9", "plain.test", secs=30)
+        check(f"2.4, 2д: панель снова — DNS {who} снова перехвачен её программой", got == f"DNS rcode=0 {S_DIRECT}", got)
     return eng3
+
+
+def uninstall_kept_host(eng, st, passes) -> None:
+    """Этап 2.4, часть 2д (защита «В» владельца 2026-12-10): удаление панели (настоящий app.uninstall) с оставленным сервером
+    AmneziaWG — в конфигах его клиентов с «DNS на сервере» только адрес сервера, программы больше нет: запросы к нему отвечает
+    первый сервер из «Серверов DNS» — сразу и после перезапуска службы без панели (файл рядом с конфигом, его ставит служба).
+    Новая установка (проход панели) убирает и таблицу, и файл: DNS снова у её программы."""
+    import contextlib
+    import io
+    from app import uninstall
+    want = f"DNS rcode=0 {S_DIRECT}"
+    st.mutate(lambda s: s["settings"].update({"panel_dns": True, "client_dns": [S_DNS], "panel_dns_enc": "plain"}))
+    st.mutate(lambda s: s["settings"].pop("on_stop", None))
+    aaddr = users.panel_dns_addr(awgserver.parse(open(f"{config.HOST_AWG_DIR}/awg0.conf").read()))
+    away = os.path.join(config.HOST_AWG_DIR, dnsaway.FILE.format(iface="awg0"))
+    os.environ["AWGR_DROP"] = "0"
+    # установщик сначала останавливает панель (`docker compose down`): её программа DNS больше не отвечает
+    eng.shutdown()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = uninstall.main()
+    print(out.getvalue())
+    # вход SOCKS5 (этап 2.4, часть 3в2): удаление убирает его первым — контейнер, кабель, пересылку и NAT его подсети
+    sk = socks_left()
+    check("2.4, 3в2: удаление в режиме хоста — контейнера входа SOCKS5, его кабеля, пересылки и NAT на хосте нет",
+          not any(sk.values()) and "SOCKS5 input" in out.getvalue(), sk)
+    text = open(away).read() if os.path.exists(away) else ""
+    check("2.4, 2д: удаление с оставленным сервером — правил панели нет, файл «DNS без панели» рядом с конфигом сервера",
+          rc == 0 and table() == "" and f'iifname "awg0" ip daddr {aaddr}' in text and f"dnat ip to {S_DNS}:53" in text,
+          (rc, table()[-200:], text))
+    got = wait_probe(AC_NS, lambda g: g == want, "dns", aaddr, "plain.test", secs=30)
+    check(f"2.4, 2д: панели нет — клиент AmneziaWG спрашивает адрес сервера ({aaddr}): отвечает первый сервер DNS",
+          got == want, got)
+    sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
+    got = probe(AC_NS, "dns", aaddr, "plain.test", timeout=8)
+    check("2.4, 2д: без таблицы ответа нет (тест видит дорогу)", not got.startswith("DNS rcode=0"), got)
+    r = sh("systemctl", "restart", "awg-quick@awg0", timeout=60, check=False)
+    got = wait_probe(AC_NS, lambda g: g == want, "dns", aaddr, "plain.test", secs=45)
+    check("2.4, 2д: сервер перезапущен без панели (как после перезагрузки) — таблицу поставила служба, имена отвечают",
+          r.returncode == 0 and bool(away_table()) and got == want, (r.returncode, away_table()[-200:], got))
+    # новая установка: проход панели убирает и таблицу, и файл
+    eng4 = Engine(st)
+    passes(4, e=eng4)
+    check("2.4, 2д: панель снова (новая установка) — таблица и файл «DNS без панели» убраны",
+          not away_table() and not os.path.exists(away), (away_table()[-200:], os.path.exists(away)))
+    got = wait_probe(AC_NS, lambda g: g == want, "dns", "9.9.9.9", "plain.test", secs=45)
+    check("2.4, 2д: панель снова — DNS клиента AmneziaWG перехвачен её программой", got == want, got)
+
+
+def wg_addr() -> str:
+    """Адрес сервера WireGuard в туннеле — из его конфига (его пишут клиенты WireGuard в конфигах с «DNS на сервере»)."""
+    return users.panel_dns_addr(wginput.read_conf(WG_DIR) or awgserver.ServerConf())
+
+
+def away_table() -> str:
+    return sh("nft", "list", "table", "inet", dnsaway.TABLE, check=False).stdout
+
+
+def away_no_panel(waddr, aaddr) -> None:
+    """Этап 2.4, часть 2д (защита «В»): «Вернуть всё напрямую», панели нет — в конфигах с «DNS на сервере» только адрес
+    сервера, программы нет: запросы к нему — первому серверу из «Серверов DNS» (S_DNS отвечает plain.test адресом S_DIRECT).
+    Без таблицы ответа нет (тест видит дорогу); перезапуск служб без панели (как перезагрузка) — таблицу ставит служба."""
+    want = f"DNS rcode=0 {S_DIRECT}"
+    for who, ns, a in (("WireGuard", WC_NS, waddr), ("AmneziaWG", AC_NS, aaddr)):
+        got = wait_probe(ns, lambda g: g == want, "dns", a, "plain.test", secs=30)
+        check(f"2.4, 2д: панели нет — {who} спрашивает адрес сервера ({a}): отвечает первый сервер DNS", got == want, got)
+    # к любому другому адресу — как шёл («Вернуть всё напрямую»): у «интернета» стенда 9.9.9.9 нет — ответа нет
+    got = probe(WC_NS, "dns", "9.9.9.9", "plain.test", timeout=8)
+    check("2.4, 2д: DNS, вписанный в устройство, не перенаправлен (только запросы к адресу сервера)",
+          not got.startswith("DNS rcode=0"), got)
+    sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
+    got = probe(WC_NS, "dns", waddr, "plain.test", timeout=8)
+    check("2.4, 2д: без таблицы «DNS без панели» ответа нет (тест видит дорогу)", not got.startswith("DNS rcode=0"), got)
+    for unit, who, ns, a in ((system.WG_UNIT, "WireGuard", WC_NS, waddr), ("awg-quick@awg0", "AmneziaWG", AC_NS, aaddr)):
+        sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
+        r = sh("systemctl", "restart", unit, timeout=60, check=False)
+        got = wait_probe(ns, lambda g: g == want, "dns", a, "plain.test", secs=45)
+        check(f"2.4, 2д: служба {who} запустилась без панели — таблицу поставила она сама, DNS клиентов отвечает",
+              r.returncode == 0 and bool(away_table()) and got == want, (r.returncode, away_table()[-200:], got))
 
 
 def no_kernel_wg(eng, passes, wpk):
@@ -1665,6 +1783,503 @@ def no_kernel_wg(eng, passes, wpk):
     finally:
         os.unlink("/etc/modprobe.d/awgr-e2e-no-wireguard.conf")
         sh("modprobe", "wireguard", check=False)
+
+
+# ------------------------------------------------------------------- этап 2.4, часть 3в2: вход SOCKS5 в режиме хоста
+SK_NS, SK_HOST, SK_IP = "awgrhk", "192.0.5.1", "192.0.5.2"      # клиент SOCKS5 (Telegram, браузер) — своя сеть на хосте
+SOCKS_IMAGE = "awgr-socks-e2e"
+# клиент SOCKS5 (RFC 1928/1929): логин, CONNECT к адресу или имени, при четвёртом аргументе — запрос HTTP с этим Host;
+# что ответил «сайт» — или почему нет
+SOCKS_GET = r"""
+import socket, struct, sys
+host, port, login, pw, dst, dport = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6])
+hh = sys.argv[7] if len(sys.argv) > 7 else ""
+try:
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02")
+    if s.recv(2) != b"\x05\x02":
+        print("NOAUTH"); sys.exit()
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL"); sys.exit()
+    try:
+        req = b"\x05\x01\x00\x01" + socket.inet_aton(dst)
+    except OSError:
+        req = b"\x05\x01\x00\x03" + bytes([len(dst)]) + dst.encode()
+    s.sendall(req + struct.pack(">H", dport))
+    r = b""
+    while len(r) < 10:
+        part = s.recv(10 - len(r))
+        if not part:
+            break
+        r += part
+    if len(r) < 2 or r[1] != 0:
+        print("REFUSED", r[1:2].hex()); sys.exit()
+    if hh:
+        s.sendall(f"GET / HTTP/1.1\r\nHost: {hh}\r\nConnection: close\r\n\r\n".encode())
+    data = b""
+    while len(data) < 200:
+        b = s.recv(200)
+        if not b:
+            break
+        data += b
+    print(data.decode(errors="replace").strip() or "EMPTY")
+except OSError as e:
+    print("FAIL", e)
+"""
+SOCKS_UDP = r"""
+import socket, struct, sys
+host, port, login, pw, dst, dport = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6])
+try:
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("0.0.0.0", 0))
+    u.settimeout(6)
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02")
+    s.recv(2)
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL"); sys.exit()
+    s.sendall(b"\x05\x03\x00\x01" + socket.inet_aton("0.0.0.0") + struct.pack(">H", u.getsockname()[1]))
+    r = s.recv(10)
+    if len(r) < 10 or r[1] != 0:
+        print("REFUSED", r[1:2].hex()); sys.exit()
+    bnd = (socket.inet_ntoa(r[4:8]), struct.unpack(">H", r[8:10])[0])
+    if bnd[0] == "0.0.0.0":
+        bnd = (host, bnd[1])
+    for _ in range(3):
+        u.sendto(b"\x00\x00\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", dport) + b"ping", bnd)
+        try:
+            data, _ = u.recvfrom(2048)
+            print(data[10:].decode(errors="replace")); sys.exit()
+        except socket.timeout:
+            continue
+    print("NOREPLY")
+except OSError as e:
+    print("FAIL", e)
+"""
+SOCKS_LONG = r"""
+import socket, struct, sys, time
+host, port, login, pw, dst, dport, secs = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], \
+    int(sys.argv[6]), float(sys.argv[7])
+try:
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+    s.settimeout(8)
+    s.connect((host, port))
+    s.sendall(b"\x05\x01\x02")
+    s.recv(2)
+    s.sendall(bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    if s.recv(2) != b"\x01\x00":
+        print("AUTHFAIL", time.time()); sys.exit()
+    s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", dport))
+    r = s.recv(10)
+    if len(r) < 2 or r[1] != 0:
+        print("REFUSED", time.time()); sys.exit()
+    print("UP", time.time(), flush=True)
+    s.settimeout(0.5)
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        try:
+            if not s.recv(65536):
+                print("CLOSED", time.time()); sys.exit()
+            time.sleep(0.05)
+        except socket.timeout:
+            continue
+    print("OPEN", time.time())
+except OSError as e:
+    print("CLOSED", time.time(), e)
+"""
+
+
+def socks_image() -> None:
+    """Образ входа SOCKS5 для стенда (как container_e2e.socks_image): основа образа панели (та же строка FROM), nft, ip и код
+    панели — то, что нужно socksstart и программе входа (образ панели целиком net-tests не собирают)."""
+    with open(os.path.join(ROOT, "Dockerfile")) as f:
+        base = next(x for x in f if x.startswith("FROM python:"))
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "Dockerfile"), "w") as f:
+        f.write(base + "RUN apk add --no-cache iproute2 nftables\nWORKDIR /opt/awg-router\nCOPY app ./app\n"
+                "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\n")
+    print(sh("docker", "build", "-q", "-t", SOCKS_IMAGE, "-f", os.path.join(d, "Dockerfile"), ROOT, timeout=600)
+          .stdout.strip())
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def sget(port, login, pw, dst, dport=8080, hh="") -> str:
+    return nx(SK_NS, sys.executable, "-c", SOCKS_GET, SK_HOST, str(port), login, pw, dst, str(dport),
+              *([hh] if hh else []), check=False, timeout=40).stdout.strip()
+
+
+def swait(port, login, pw, dst, want, dport=8080, hh="", secs=40) -> str:
+    end, got = time.time() + secs, ""
+    while time.time() < end:
+        got = sget(port, login, pw, dst, dport, hh)
+        if want(got):
+            return got
+        time.sleep(1)
+    return got
+
+
+def slong(port, login, pw, dst, dport, secs) -> subprocess.Popen:
+    return subprocess.Popen(["ip", "netns", "exec", SK_NS, sys.executable, "-c", SOCKS_LONG, SK_HOST, str(port), login,
+                             pw, dst, str(dport), str(secs)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def slong_end(p) -> tuple[str, float]:
+    out = p.communicate(timeout=90)[0]
+    for line in reversed(out.splitlines()):
+        w = line.split()
+        if w and w[0] in ("CLOSED", "OPEN", "AUTHFAIL", "REFUSED"):
+            try:
+                return w[0], float(w[1])
+            except (IndexError, ValueError):
+                return w[0], 0.0
+    return out.strip()[:120], 0.0
+
+
+def socks_info() -> dict:
+    return system.docker_get(f"/containers/{config.SOCKS_NAME}/json") or {}
+
+
+def in_socks(*cmd, check=False):
+    pid = (socks_info().get("State") or {}).get("Pid")
+    if not pid:
+        return None
+    return sh("nsenter", "-t", str(pid), "-n", "--", *cmd, check=check)
+
+
+def socks_left() -> dict:
+    """Что осталось от входа SOCKS5 на хосте: контейнер, кабель, пересылка с него, NAT его подсети."""
+    sc = socksbox.read_conf(config.SOCKS_HOST_DIR) if config.SOCKS_HOST_DIR else None
+    net = str(sc.network.network) if sc and sc.network else "-"
+    return {"container": bool(socks_info()), "cable": os.path.isdir(f"/sys/class/net/{config.SOCKS_IFACE}"),
+            "forward": f"-i {config.SOCKS_IFACE} -j ACCEPT" in forward_rules(), "nat": f"-s {net} " in nat_rules()}
+
+
+def sk_counts() -> list[int]:
+    """Счётчики стенда: на хосте — имена с адреса пользователя c, что-то с кабеля не с адреса пользователя, TCP 8080 от c; в
+    сети сайта — пакеты от пользователя a («Блокировать»)."""
+    def read(cmd):
+        p = sh(*cmd, check=False)
+        return [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
+    h = read(["nft", "-j", "list", "table", "inet", "e2e_sk"]) + [0, 0, 0]
+    site = read(["ip", "netns", "exec", SITE_NS, "nft", "-j", "list", "table", "inet", "e2e_sk"]) + [0]
+    return h[:3] + site[:1]
+
+
+def socks_wait(passes, port, secs=60) -> bool:
+    end = time.time() + secs
+    while time.time() < end:
+        passes(1, gap=0.5)
+        if listening(port, "tcp") and listening(port, "udp"):
+            return True
+    return False
+
+
+def socks_host(eng, st, passes) -> None:
+    """Вход SOCKS5 в режиме хоста (этап 2.4, часть 3в2): хост — маршрутизатор. Тот же контейнер из образа панели без сети
+    Docker, кабель — пара veth от панели (awgs0 на хосте), страж только в кабель к адресу хоста, порт — после правил с awgs0;
+    пользователи через API — каждый отдельный клиент правил хоста: «Блокировать» и выход по правилам и личные, DNS на сервере
+    (адрес хоста в кабеле) с адреса пользователя, правило по доменам через посредник, UDP, обрыв под долгим соединением;
+    Docker ставит пересылке DROP — пересылка и NAT его подсети от панели (и после сброса — снова); дорога входа мимо адреса
+    хоста — страж не пускает; скорость — своё дерево на awgs0 и ifb; выключили — кабель, пересылка, NAT и порт прочь."""
+    from app import checks
+    S = config.SOCKS_IFACE
+    config.SOCKS_HOST_DIR, config.SOCKS_IMAGE = tempfile.mkdtemp(prefix="awgr-socks-"), SOCKS_IMAGE
+    socks_image()
+    hd = config.SOCKS_HOST_DIR
+    # пересылка — DROP, как ставит Docker на чистой машине: после nft flush ruleset и перезапуска Docker (ip_forward уже 1)
+    # её нет — без этого проверка «без пересылки с кабеля пользователь никуда» ничего не проверяет; в конце — как было
+    pol = "DROP" if "-P FORWARD DROP" in forward_rules() else "ACCEPT"
+    sh("iptables", "-P", "FORWARD", "DROP", check=False)
+    passes(1)
+    check("2.4, 3в2: SOCKS5 по умолчанию выключен — ни контейнера, ни кабеля, правила без awgs0",
+          not socks_info() and not os.path.isdir(f"/sys/class/net/{S}") and S not in table(), socks_left())
+    ns_link(SK_NS, "awgrhk0", "awgrhk1", SK_HOST, SK_IP)
+    st.mutate(lambda s: s["settings"].update({"socks": {"on": True}, "panel_dns": True, "client_dns": [S_DNS],
+                                              "panel_dns_enc": "plain"}))
+    passes(2)
+    sc = socksbox.read_conf(hd)
+    net, port = (str(sc.network.network), sc.port) if sc else ("?", 0)
+    up = socks_wait(passes, port)
+    t = eng.target
+    lay = getattr(t, "socks_lay", None) or {}
+    i = socks_info()
+    hc = i.get("HostConfig") or {}
+    check("2.4, 3в2: включили — контейнер входа без сети Docker и опубликованных портов, с меткой режима хоста",
+          (i.get("State") or {}).get("Running") and hc.get("NetworkMode") == "none" and not hc.get("PortBindings")
+          and (i.get("Config", {}).get("Labels") or {}).get(socksbox.MODE_LABEL) == "host", (i.get("State"), hc.get(
+              "NetworkMode"), eng.target_error))
+    haddr = sh("ip", "-j", "-4", "addr", "show", "dev", S, check=False).stdout
+    route = sh("ip", "-4", "route", "show", net, check=False).stdout
+    inner = in_socks("ip", "-j", "-4", "addr")
+    check("2.4, 3в2: кабель — awgs0 с адресом хоста, во входе awlink0 с адресом входа, маршрут к пользователям через него",
+          lay.get("router") and f'"{lay["router"]}"' in haddr and inner is not None and f'"{lay["socks"]}"' in inner.stdout
+          and f"via {lay['socks']} dev {S}" in route, (lay, haddr[-200:], route))
+    g = in_socks("nft", "list", "table", "inet", "awgr_sguard")
+    check("2.4, 3в2: страж входа — от пользователей только в кабель к адресу хоста",
+          g is not None and f"rt ip nexthop {lay.get('router')}" in g.stdout and f"ip saddr {net}" in g.stdout,
+          g.stdout[-300:] if g else "no pid")
+    tab = table()
+    check("2.4, 3в2: правила хоста — awgs0 среди интерфейсов клиентов; применены раньше порта",
+          f'"{S}"' in tab and S in getattr(eng, "_applied_ifaces", ()), tab[-300:])
+    fw, nat = forward_rules(), nat_rules()
+    check("2.4, 3в2: пересылка с кабеля и NAT подсети пользователей — от панели (Docker ставит пересылке DROP)",
+          f"-i {S} -j ACCEPT" in fw and f"-s {net} " in nat and "MASQUERADE" in nat, (fw[-300:], nat[-300:]))
+    check("2.4, 3в2: порт открыт панелью и передан программе — TCP и UDP", up, (port, eng.events[-5:]))
+
+    # ---- пользователи через API
+    def creds(pk):
+        c = eng.srv.client_config(pk)
+        return c["login"], c["password"]
+    a, b, c, d, e = (eng.srv.add_client(n, "socks") for n in ("sk-a", "sk-b", "sk-c", "sk-d", "sk-e"))
+    (la, pa), (lb, pb), (lc, pc), (ld, pd), (le, pe) = (creds(x) for x in (a, b, c, d, e))
+    rows = socksbox.read_conf(hd)
+    ips = {x: rows.peer(x).ip for x in (a, b, c, d, e)}
+    note(f"пользователи SOCKS5: {ips}, кабель {lay.get('subnet')}, порт {port}")
+    sh("nft", "-f", "-", input=(
+        "table inet e2e_sk {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+        f'  iifname "{S}" ip saddr {ips[c]} udp dport 53 counter\n'
+        f'  iifname "{S}" ip saddr != {net} counter\n'
+        f'  iifname "{S}" ip saddr {ips[c]} tcp dport 8080 counter\n }}\n}}\n'))
+    nx(SITE_NS, "nft", "-f", "-", input=(
+        "table inet e2e_sk {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+        f"  ip saddr {ips[a]} counter\n }}\n}}\n"))
+
+    def setup(s):
+        s["clients"][a] = {**checks.client_policy(s, {"outbound": "block"}), "name": "sk-a"}
+        s["clients"][b] = {**checks.client_policy(s, {"outbound": "up:ue2e"}), "name": "sk-b"}
+    st.mutate(setup)
+    passes(2)
+    m = Mark()
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]))
+    check("2.4, 3в2: пользователь SOCKS5 «Напрямую» — сайт видит его адрес (с кабеля через правила и пересылку хоста)",
+          ok_from(ips[c])(got), got)
+    got = swait(port, lc, pc, S_EXIT, ok_from(EXIT_OUT))
+    check("2.4, 3в2: правило «через выход» — сайт видит адрес выхода", ok_from(EXIT_OUT)(got), got)
+    got = sget(port, lc, pc, S_BLOCK)
+    check("2.4, 3в2: правило «Блокировать» — отказ", not got.startswith("SITE"), got)
+    k0 = sk_counts()
+    got = swait(port, lc, pc, "dom.test", ok_from(EXIT_OUT), dport=80, hh="dom.test")
+    k1 = sk_counts()
+    check("2.4, 3в2: по имени — DNS на сервере (адрес хоста в кабеле) с адреса пользователя, правило по доменам через "
+          "посредник в выход", ok_from(EXIT_OUT)(got) and k1[0] > k0[0], (got, k0, k1))
+    s0 = sk_counts()
+    got = sget(port, la, pa, S_DIRECT)
+    s1 = sk_counts()
+    check("2.4, 3в2: личное «Блокировать» пользователя — отказ, до сайта ни пакета",
+          not got.startswith("SITE") and s1[3] == s0[3], (got, s0, s1))
+    got = swait(port, lb, pb, S_DIRECT, ok_from(EXIT_OUT))
+    check("2.4, 3в2: личный выход пользователя — сайт видит выход", ok_from(EXIT_OUT)(got), got)
+    got = nx(SK_NS, sys.executable, "-c", SOCKS_UDP, SK_HOST, str(port), lc, pc, S_DIRECT, "7", check=False,
+             timeout=40).stdout.strip()
+    check("2.4, 3в2: UDP ASSOCIATE (звонки) — эхо отвечает адресу пользователя", got.startswith("ECHO")
+          and f"from {ips[c]}" in got, got)
+    lk, k = m.leaks(), sk_counts()
+    check("2.4, 3в2: мимо выхода и в «Блокировать» — 0 пакетов; с кабеля — ничего не с адреса пользователя",
+          lk == (0, 0) and k[1] == 0, (lk, k))
+
+    # ---- обрыв под долгим соединением: выключенный и удалённый — сразу, остальные — нет
+    pd_, pe_, pc_ = (slong(port, lg, pw, S_DIRECT, 9000, 14) for lg, pw in ((ld, pd), (le, pe), (lc, pc)))
+    time.sleep(4)
+    t_off = time.time()
+    eng.srv.update_client(d, enabled=False)
+    time.sleep(3)
+    t_del = time.time()
+    eng.srv.delete_client(e)
+    ed, ee, ec = slong_end(pd_), slong_end(pe_), slong_end(pc_)
+    check("2.4, 3в2: выключенный пользователь — его открытое соединение оборвано сразу",
+          ed[0] == "CLOSED" and 0 <= ed[1] - t_off < 3, (ed, t_off))
+    check("2.4, 3в2: удалённый пользователь — его открытое соединение оборвано сразу",
+          ee[0] == "CLOSED" and 0 <= ee[1] - t_del < 3, (ee, t_del))
+    check("2.4, 3в2: остальные пользователи обрывов не заметили", ec[0] == "OPEN", ec)
+
+    # ---- дорога входа мимо адреса хоста: страж не пускает; следующий проход чинит. Второй адрес хоста в кабеле — чтобы
+    # дорога была: без стража пакет через него дошёл бы до хоста (тест видит дорогу)
+    pid = (socks_info().get("State") or {}).get("Pid")
+    other = lay.get("awg") or "10.255.255.243"
+    sh("ip", "addr", "add", f"{other}/{lay.get('prefix', 28)}", "dev", S, check=False)
+    sh("nsenter", "-t", str(pid), "-n", "--", "ip", "rule", "del", "pref", "7000", check=False)
+    sh("nsenter", "-t", str(pid), "-n", "--", "ip", "route", "replace", "default", "via", other, "dev", "awlink0",
+       "onlink", check=False)
+    k0 = sk_counts()
+    got = sget(port, lc, pc, S_DIRECT)
+    k1 = sk_counts()
+    sh("ip", "addr", "del", f"{other}/{lay.get('prefix', 28)}", "dev", S, check=False)
+    check("2.4, 3в2: правило стража стёрто, дорога мимо адреса хоста — страж не выпускает ни пакета",
+          not got.startswith("SITE") and k1[2] == k0[2], (got, k0, k1))
+    passes(2)
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]), secs=30)
+    check("2.4, 3в2: следующий проход вернул правило стража — пользователь ходит снова", ok_from(ips[c])(got), got)
+
+    # ---- сброс пересылки (iptables) — тест видит дорогу, взгляд раз в минуту возвращает
+    sh("iptables", "-D", "FORWARD", "-i", S, "-j", "ACCEPT", check=False)
+    got = sget(port, lc, pc, S_DIRECT)
+    check("2.4, 3в2: без пересылки с кабеля (Docker: DROP) пользователь никуда (тест видит дорогу)",
+          not got.startswith("SITE") and "-P FORWARD DROP" in forward_rules(), (got, forward_rules()[-400:]))
+    eng._nat_watch_at = 0.0
+    passes(1)
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]), secs=30)
+    check("2.4, 3в2: взгляд на пересылку вернул её — пользователь ходит, событие сказано",
+          ok_from(ips[c])(got) and any(getattr(x.get("msg"), "key", "") == "ev.host_nat_back" for x in eng.events[-10:]),
+          (got, eng.events[-5:]))
+
+    # ---- скорость: своё дерево на awgs0 и ifb отдачи
+    st.mutate(lambda s: s["settings"]["socks"].update({"shaping": {"down": 7, "up": 5}}))
+    passes(2)
+    q = sh("tc", "qdisc", "show", "dev", S, check=False).stdout
+    ifb = sh("ip", "link", "show", "awgqs0", check=False).returncode == 0
+    check("2.4, 3в2: общий лимит SOCKS5 — своё дерево tc на awgs0, входящее awgs0 — в ifb отдачи awgqs0",
+          "htb 7a77:" in q and "ingress" in q and ifb, (q, ifb))
+    st.mutate(lambda s: s["settings"]["socks"].pop("shaping", None))
+
+    # ---- выключили: кабель, пересылка и NAT прочь, контейнер остановлен, порт закрыт, долгое соединение оборвано
+    port = socks_fw_host(eng, passes, port, lc, pc)
+    socks_backup_host(eng, passes, port, (a, la, pa), (c, lc, pc), ips)
+    pl = slong(port, lc, pc, S_DIRECT, 9000, 20)
+    time.sleep(4)
+    t_off = time.time()
+    st.mutate(lambda s: s["settings"]["socks"].update({"on": False}))
+    passes(2)
+    el = slong_end(pl)
+    left = socks_left()
+    i = socks_info()
+    check("2.4, 3в2: выключили — контейнер остановлен (без автозапуска), кабеля, пересылки и NAT нет, правила без awgs0",
+          not (i.get("State") or {}).get("Running") and ((i.get("HostConfig") or {}).get("RestartPolicy") or {}).get(
+              "Name") == "no" and not left["cable"] and not left["forward"] and not left["nat"] and f'"{S}"' not in table(),
+          (left, i.get("State")))
+    check("2.4, 3в2: выключили — порт закрыт (TCP и UDP), долгое соединение оборвано",
+          not listening(port, "tcp") and not listening(port, "udp") and el[0] == "CLOSED" and el[1] - t_off < 8,
+          (el, t_off))
+    fw = fw_left()
+    check("2.4, часть 4: выключили — файрвол порта прочь (правил INPUT с пометкой и таблицы нет)", not any(fw.values()), fw)
+    sh("nft", "delete", "table", "inet", "e2e_sk", check=False)
+    sh("iptables", "-P", "FORWARD", pol, check=False)
+
+
+def fw_left() -> dict:
+    """Что на хосте от файрвола порта SOCKS5: правила INPUT с пометкой (iptables, ip6tables) и таблица inet awgr_sport."""
+    return {"v4": [x for x in sh("iptables", "-S", "INPUT", check=False).stdout.splitlines() if "awgr-socks-" in x],
+            "v6": [x for x in sh("ip6tables", "-S", "INPUT", check=False).stdout.splitlines() if "awgr-socks-" in x],
+            "table": sh("nft", "list", "table", "inet", "awgr_sport", check=False).returncode == 0}
+
+
+def socks_fw_host(eng, passes, port, login, pw) -> int:
+    """Файрвол порта SOCKS5 в режиме хоста (этап 2.4, часть 4) при включённом ufw (входящие — запрет): порт открывает
+    панель — своими правилами INPUT с пометкой (раньше ufw): клиент «из интернета» (192.0.5.x) входит без единого правила
+    ufw; правило стёрли — новое подключение не проходит (тест видит дорогу), проход по факту ставит снова; одна «Из
+    локальной сети» — снаружи порт молчит, сам сервер (127.0.0.1) входит; смена порта через API — входят на новый, правила
+    прежнего прочь. → порт после смены."""
+    have = sh("ufw", "--force", "enable", check=False)
+    if have.returncode != 0:
+        note(f"ufw не включился ({have.stderr[-200:]}) — проверка файрвола SOCKS5 с ufw пропущена")
+        return port
+    try:
+        ufw = sh("ufw", "status", check=False).stdout
+        got = swait(port, login, pw, S_DIRECT, lambda g: g.startswith("SITE"), secs=20)
+        check("2.4, часть 4: ufw включён — клиент «из интернета» входит: порт открыт правилами INPUT панели, не ufw",
+              got.startswith("SITE") and str(port) not in ufw, (got, ufw[-300:], fw_left()))
+        rule = next((x for x in fw_left()["v4"] if "-p tcp " in x), "")
+        if rule:
+            sh("iptables", *rule.replace("-A ", "-D ", 1).split(), check=False)
+        gone = sget(port, login, pw, S_DIRECT)
+        eng._socks_fw_at = 0                    # раз в HOST_NAT_EVERY — здесь сразу
+        passes(1)
+        back = swait(port, login, pw, S_DIRECT, lambda g: g.startswith("SITE"), secs=20)
+        check("2.4, часть 4: правило INPUT стёрли — с ufw не войти (тест видит дорогу); проход по факту ставит снова",
+              rule and gone.startswith("FAIL") and back.startswith("SITE"), (rule, gone, back))
+        eng.srv.update_socks({"accept": {"internet": False, "local": True}})
+        out = sget(port, login, pw, S_DIRECT)
+        here = sh(sys.executable, "-c", SOCKS_GET, "127.0.0.1", str(port), login, pw, S_DIRECT, "8080", check=False,
+                  timeout=40).stdout.strip()
+        check("2.4, часть 4: одна «Из локальной сети» — снаружи порт молчит, сам сервер (127.0.0.1) входит",
+              out.startswith("FAIL") and "timed out" in out and here.startswith("SITE"), (out, here, fw_left()))
+        eng.srv.update_socks({"accept": {"internet": True, "local": True}})
+        new = next(p for p in range(port + 1, port + 200) if socksbox.port_free(p))
+        eng.srv.update_socks({"port": new})
+        up = socks_wait(passes, new)
+        got = swait(new, login, pw, S_DIRECT, lambda g: g.startswith("SITE"), secs=30)
+        fw = fw_left()
+        check("2.4, часть 4: новый порт через API при ufw — входят на новый, правила только нового порта",
+              up and got.startswith("SITE") and fw["v4"] and all(f"awgr-socks-{new}-" in x for x in fw["v4"] + fw["v6"])
+              and not listening(port, "tcp"), (got, fw))
+        return new
+    finally:
+        sh("ufw", "--force", "disable", check=False)
+
+
+def socks_backup_host(eng, passes, port, ua, uc, ips) -> None:
+    """Копия с пользователями SOCKS5 в режиме хоста (этап 2.4, часть 4в, С32): после копии — другие пользователи, порт и
+    подсеть; восстановление с галочкой SOCKS5 (настоящий restore_backup) — кабель, пересылка и NAT подсети, что была после
+    копии, ушли (host_down — раньше записи файла), вход сделан заново на порту и подсети из копии, NAT — подсети из копии;
+    пользователь из копии со своим логином ходит «Напрямую» со своим прежним адресом, личное «Блокировать» другого (из
+    состояния копии) — отказ, до сайта ни пакета, мимо — 0; добавленный после копии — не входит."""
+    from unittest import mock
+    from app.api import backup
+    R = lambda body: type("R", (), {"json": lambda self, *a: body})()  # noqa: E731
+    hd = config.SOCKS_HOST_DIR
+    a, la, pa = ua
+    c, lc, pc = uc
+    net0 = socksbox.subnet(hd)
+    ids0 = [p.public_key for p in socksbox.read_conf(hd).peers]
+    with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+            mock.patch.object(eng, "refresh_lists"):
+        b = backup.make_backup()
+        conf = ((b.get("server_socks") or {}).get("files") or {}).get("socks.conf", "")
+        check("2.4, 4в: копия несёт вход SOCKS5 (файл панели с номерами, логинами и паролями; имена)",
+              c in conf and f"Login = {lc}" in conf and f"Password = {pc}" in conf
+              and "clientsTable" in ((b.get("server_socks") or {}).get("files") or {}), sorted(b.get("server_socks") or {}))
+        for x in [x for x in eng.srv.list_clients(eng.target) if x["proto"] == "socks"]:
+            eng.srv.delete_client(x["public_key"])
+        n = eng.srv.add_client("sk-after", "socks")
+        cn = eng.srv.client_config(n)
+        port1 = next(p for p in range(port + 300, port + 600) if socksbox.port_free(p))
+        busy = [ipaddress.ip_network(x) for x in [net0, *map(str, eng.srv._other_nets("socks"))] if x]
+        net1 = next(f"10.8.{i}.0/24" for i in range(120, 250)
+                    if not any(ipaddress.ip_network(f"10.8.{i}.0/24").overlaps(x) for x in busy))
+        eng.srv.update_socks({"port": port1, "address": net1})
+        up1 = socks_wait(passes, port1)
+        got_old = sget(port1, lc, pc, S_DIRECT)
+        got_new = swait(port1, cn["login"], cn["password"], S_DIRECT, lambda g: g.startswith("SITE"), secs=40)
+        check("2.4, 4в: после копии пользователя из копии нет — не входит (тест видит дорогу), новый входит; NAT новой подсети",
+              up1 and got_old == "AUTHFAIL" and got_new.startswith("SITE") and f"-s {net1} " in nat_rules(),
+              (got_old, got_new, nat_rules()[-300:]))
+        cid = socks_info().get("Id")
+        res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": False, "server_socks": True}))
+        up = socks_wait(passes, port)
+    sc = socksbox.read_conf(hd)
+    nat, left = nat_rules(), socks_left()
+    check("2.4, 4в: восстановление — вход заново (другой контейнер) на порту и подсети из копии, пользователи из копии; NAT "
+          "подсети, что была после копии, ушёл, подсети из копии — стоит; кабель и пересылка на месте",
+          res.get("restarted") is True and up and socks_info().get("Id") != cid and sc.port == port
+          and str(sc.network.network) == net0
+          and [p.public_key for p in sc.peers] == ids0 and f"-s {net1} " not in nat and f"-s {net0} " in nat
+          and left["cable"] and left["forward"] and not listening(port1, "tcp"), (res, up, sc.port, nat[-400:], left))
+    m = Mark()
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]), secs=60)
+    check("2.4, 4в: пользователь из копии со своим логином и паролем ходит «Напрямую» со своим прежним адресом",
+          ok_from(ips[c])(got), got)
+    s0 = sk_counts()
+    got = sget(port, la, pa, S_DIRECT)
+    s1 = sk_counts()
+    check("2.4, 4в: личное «Блокировать» пользователя из копии — отказ, до сайта ни пакета; мимо — 0",
+          not got.startswith("SITE") and s1[3] == s0[3] and m.leaks() == (0, 0), (got, s0, s1, m.leaks()))
+    got = sget(port, cn["login"], cn["password"], S_DIRECT)
+    check("2.4, 4в: добавленный после копии не входит", got == "AUTHFAIL", got)
+
+
+def socks_on_again(eng, st, passes) -> None:
+    """Перед удалением: вход SOCKS5 снова включён и работает — удаление должно убрать его целиком (часть 3в2)."""
+    if not config.SOCKS_HOST_DIR:
+        return
+    st.mutate(lambda s: s["settings"].setdefault("socks", {}).update({"on": True}))
+    sc = socksbox.read_conf(config.SOCKS_HOST_DIR)
+    up = socks_wait(passes, sc.port if sc else 0)
+    left = socks_left()
+    check("2.4, 3в2: SOCKS5 снова включён — тот же порт и подсеть, кабель и пересылка на месте",
+          up and left["cable"] and left["forward"] and left["nat"], left)
 
 
 if __name__ == "__main__":

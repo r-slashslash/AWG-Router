@@ -2,10 +2,16 @@
 # Собирает amneziawg-go и awg (AWG 3.1) из исходников Amnezia, hev-socks5-tunnel (выходы SOCKS5);
 # lego берётся из официального образа.
 #
+# Один образ на всё (1.27.0, этап 2.5): из него же — свой контейнер AmneziaWG, вход WireGuard, маршрутизатор и вход SOCKS5;
+# отдельного образа сервера (awg-server/Dockerfile) больше нет — из awg-server/ в образ идут только start.sh и router.sh.
+# Своей точки входа у образа нет (CMD — панель): каждое тело создания называет свою (routernet.router_body, wginput,
+# socksbox; свой контейнер установщика — docker create --entrypoint в install.sh), иначе контейнер сервера запустил бы
+# панель вместо сервера. Проверки здоровья и тома у образа тоже нет — Docker наследует их в каждый контейнер, который их не
+# отключил: проверка здоровья панели — в docker-compose.yml, её папка /data — том Compose (test_v127_oneimage.py).
+#
 # Чужой код — только по отпечатку (с 1.22.0): исходники — по хешу коммита (название версии на чужой странице
 # можно незаметно переставить на другой код), образы — по sha256. Не совпало — сборка останавливается.
-# Обновляя программу, меняйте и название версии (*_REF, для людей), и отпечаток (*_SHA); версии AmneziaWG — те
-# же, что в awg-server/Dockerfile (это проверяет ProjectRulesTest).
+# Обновляя программу, меняйте и название версии (*_REF, для людей), и отпечаток (*_SHA) (это проверяет ProjectRulesTest).
 
 ARG AWG_GO_REF=v3.1.20261116
 ARG AWG_GO_SHA=08fe3d33bbb116be09a6183d02609311b8b0c9e8
@@ -15,7 +21,8 @@ ARG WG_TOOLS_REF=v1.0.20260223
 ARG WG_TOOLS_SHA=49ce333da02056ae7b22ee2aeb6afe8aaed79b19
 ARG LEGO_IMAGE=goacme/lego:v5.8.2@sha256:35bc1a435059c2404229a97485668e74c1152dd0233fbe896bfc18c3961e6392
 # 2.19.3 — последняя без замедления: в 2.20.0 выход SOCKS5 под пределом скорости давал ~2–12 Мбит/с вместо ~16
-# (domains_socks_e2e, 1.22.0). Причина — обновление hev-socks5-core в коммите 8e3b4cd; до него всё как раньше
+# (domains_socks_e2e, 1.22.0). Причина — обновление hev-socks5-core в коммите 8e3b4cd; до него всё как раньше.
+# 2.21.0 — так же (1.27.0, этап 2.4: строка скорости domains_socks_e2e красная в 4 прогонах из 6, у 2.19.3 — ни в одном)
 ARG HEV_REF=2.19.3
 ARG HEV_SHA=c5584feca8f6df70ee53eb2879e034b849a3d15a
 
@@ -30,7 +37,7 @@ RUN git init -q . && git remote add origin https://github.com/amnezia-vpn/amnezi
  && test "$(git rev-parse HEAD)" = "${AWG_GO_SHA}"
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/amneziawg-go .
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS awg-tools
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS awg-tools
 ARG AWG_TOOLS_SHA
 RUN apk add --no-cache git build-base linux-headers
 # статическая сборка: этот же awg копируется на хост в режиме «AWG на хосте»
@@ -45,7 +52,7 @@ RUN git init -q . && git remote add origin https://github.com/amnezia-vpn/amnezi
 # wireguard-tools (GPL-2.0, авторы WireGuard): wg и wg-quick — сервер обычного WireGuard на WireGuard ядра Linux (1.27.0,
 # вход WireGuard; С4, С5). Где ядро без WireGuard (OpenVZ, LXC), вход поднимается через awg-quick на amneziawg-go без
 # маскировки — он совместим с WireGuard. Статическая сборка: этот же wg копируется на хост в режиме «на хосте»
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS wg-tools
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS wg-tools
 ARG WG_TOOLS_SHA
 RUN apk add --no-cache git build-base linux-headers
 WORKDIR /src
@@ -61,7 +68,7 @@ RUN git init -q . && git remote add origin https://github.com/WireGuard/wireguar
 # Стек сигналов детектора переполнения — 64 КБ вместо SIGSTKSZ (8 КБ): musl с 1.2.6 (alpine 3.24) сверяет размер
 # с sysconf(_SC_MINSIGSTKSZ), а на процессорах Intel с AMX (Xeon 4-го поколения и новее) это ~13 КБ — sigaltstack
 # отказывал, и hev молча завершался с кодом 254: выходы SOCKS5 не запускались вовсе
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS hev
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS hev
 ARG HEV_SHA
 ARG HEV_SIGSTACK=third-part/hev-task-system/src/lib/misc/hev-task-stack-detector.c
 RUN apk add --no-cache git make gcc musl-dev linux-headers
@@ -78,7 +85,11 @@ RUN git init -q . && git remote add origin https://github.com/heiher/hev-socks5-
 FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
 # по этой метке GHCR связывает готовый образ с репозиторием
 LABEL org.opencontainers.image.source="https://github.com/r-slashslash/AWG-Router"
-RUN apk add --no-cache iproute2 iproute2-tc nftables util-linux-misc procps-ng ca-certificates openssl bash
+# для контейнеров серверов и маршрутизатора (как в образе сервера до этапа 2.5): dumb-init — их первый процесс, iptables — NAT
+# клиентов в start.sh, kmod — загрузка модуля ядра из смонтированного /lib/modules (модули хоста сжаты, busybox их не грузит),
+# iputils-arping — объявить свой адрес в связи (start.sh, router.sh)
+RUN apk add --no-cache iproute2 iproute2-tc nftables util-linux-misc procps-ng ca-certificates openssl bash \
+    dumb-init iptables kmod iputils-arping
 COPY --from=awg-go /out/amneziawg-go /usr/bin/amneziawg-go
 COPY --from=awg-tools /out/awg /usr/bin/awg
 COPY --from=awg-tools /out/awg-quick /usr/bin/awg-quick
@@ -86,6 +97,10 @@ COPY --from=wg-tools /out/wg /usr/bin/wg
 COPY --from=wg-tools /out/wg-quick /usr/bin/wg-quick
 COPY --from=lego /lego /usr/bin/lego
 COPY --from=hev /out/hev-socks5-tunnel /usr/bin/hev-socks5-tunnel
+# скрипты запуска контейнеров серверов (start.sh: свой AmneziaWG, вход WireGuard) и маршрутизатора (router.sh) — на тех же
+# местах, что в образе сервера до этапа 2.5; /opt/amnezia/awg — папка сервера своего контейнера (туда монтируется его папка)
+COPY awg-server/start.sh awg-server/router.sh /opt/amnezia/
+RUN mkdir -p /opt/amnezia/awg && chmod 0755 /opt/amnezia/start.sh /opt/amnezia/router.sh
 WORKDIR /opt/awg-router
 COPY app ./app
 # Байткод заранее. В образе Python нет .pyc даже у стандартной библиотеки, а PYTHONDONTWRITEBYTECODE не даёт их
@@ -94,10 +109,8 @@ COPY app ./app
 # мимо выходов). Импорт панели в демо-режиме компилирует ровно то, что ей нужно из стандартной библиотеки.
 RUN python3 -m compileall -q app \
  && DRY_RUN=1 DATA_DIR=/tmp/awgr-build PANEL_PASSWORD=build \
-    python3 -c "import app.main, app.sniproxy, app.dnsproxy, app.probe, app.tgreq, app.webfront, app.ctflush" \
+    python3 -c "import app.main, app.sniproxy, app.dnsproxy, app.probe, app.tgreq, app.webfront, app.ctflush, app.socksinput" \
  && rm -rf /tmp/awgr-build
 ENV DATA_DIR=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-VOLUME ["/data"]
 STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=30s --timeout=5s --start-period=120s CMD ["python3", "-m", "app.health"]
 CMD ["python3", "-m", "app.main"]

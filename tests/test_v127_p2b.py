@@ -1,17 +1,23 @@
-"""1.27.0, этап 2.3, часть 2б: у каждого протокола свой DNS (Р2, С11). Серверы DNS, шифрование и «DNS на сервере» —
-из настроек своего протокола; программа DNS на сервере — у каждого протокола, у которого он включён (режим хоста — на
-адресе его сервера, режим контейнера — в маршрутизаторе, у каждой свой порт: AmneziaWG 53, WireGuard 10053); перехват
-порта 53 и закрытый 853 — только у клиентов протоколов с «DNS на сервере»; страж входа ведёт порт 53 к программе своего
-протокола; в конфигах режима контейнера — адрес сервера в VPN; «Проверка маршрута» и путь DNS «Блокировать» (#65) — по
-серверам DNS протокола клиента; «Применить для …» включает «DNS на сервере» у всех. Каждая защита проверена ломкой
-(скрипт вне репозитория)."""
+"""1.27.0, этап 2.4, часть 2б: один DNS на все протоколы (владелец 2026-12-10 12:29; заменяет «свой DNS у каждого
+протокола» этапа 2.3, частей 1в и 2б). Одни настройки — серверы DNS, «DNS на сервере», шифрование — только в settings,
+как в 1.26.0 (в блоке WireGuard их больше нет: однократная уборка store.DNS_SHARED, копия их оттуда не берёт, API
+WireGuard их не пишет), и одна программа DNS на клиентов всех протоколов: режим контейнера — в маршрутизаторе на 53,
+отвечает подсетям всех входов, страж каждого входа ведёт порт 53 к ней, перехват маршрутизатора — одной строкой; режим
+хоста — слушает адреса всех включённых серверов. Выключатель одного протокола меняет у программы только набор адресов и
+подсетей: тот же процесс, SIGHUP, а dnsproxy такие настройки берёт без сброса путей, серверов, кэша и соединений (запрос в
+пути у клиента другого протокола получает ответ). Своё у протокола — адрес DNS в его конфигах и путь клиента. «Сервер» —
+блок DNS над выбором протокола (Р30), «Применить для …» — одно поле, подсказки окна правила о протоколах без «DNS на
+сервере» нет. Каждая защита проверена ломкой (скрипт вне репозитория)."""
 import asyncio
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -22,11 +28,11 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgserver, checks, config, dnsproxy, nftgen, routernet  # noqa: E402
-from app.web import HTTPError  # noqa: E402
+from app import awgserver, config, dnsproxy, nftgen, protos, routernet, users  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as engine_common  # noqa: E402
 from app.engine import dns as dns_mod  # noqa: E402
+from app.store import DNS_SHARED, UPGRADES, Store  # noqa: E402
 
 import test_v127_dns as td  # noqa: E402
 import test_v127_dnsaddr as tda  # noqa: E402
@@ -39,12 +45,12 @@ R = LAY["router"]
 AN, WN = "10.8.1.0/24", tw.WG_NET
 W = config.WG_IFACE
 GP = {"default": "direct", "rules": []}
+DNS_WG = {"client_dns": ["9.9.9.9"], "panel_dns": True, "panel_dns_enc": "dot"}     # поля ветки этапа 2.3 в блоке WireGuard
 
 
-def both(**awg):
-    """«DNS на сервере» у обоих протоколов; awg — поля AmneziaWG, wg — поля WireGuard (в своём блоке)."""
-    wg = awg.pop("wg", {})
-    return tr.st(panel_dns=True, **awg, wg={"panel_dns": True, **wg})
+def read(*p):
+    with open(os.path.join(ROOT, *p), encoding="utf-8") as f:
+        return f.read()
 
 
 def router(wg=True):
@@ -63,110 +69,246 @@ class Live(unittest.TestCase):
         os.makedirs(engine_common.LOG_DIR, exist_ok=True)
 
 
-# =========================================================================================== правила nftables
+# ============================================================================================ настройки
+class SettingsTest(unittest.TestCase):
+    """Серверы DNS, «DNS на сервере» и шифрование — только в settings: не поля протокола, не копия С10."""
+
+    def test_not_a_protocol_field(self):
+        for p in protos.PROTOS:
+            for k in protos.DNS_FIELDS:
+                self.assertNotIn(k, protos.FIELDS[p], (p, k))
+        for k in protos.DNS_FIELDS:
+            self.assertNotIn(k, protos.COPIED)
+        st = {"settings": {"client_dns": ["77.88.8.8"], "panel_dns": True, "docker_visible": True}}
+        protos.copy_from_awg(st, "wg")
+        self.assertEqual(st["settings"]["wg"], {"docker_visible": True})
+
+    def test_shared_once(self):
+        st = {"settings": {"panel_dns": False, "wg": {**DNS_WG, "client_mtu": 1380}}, "upgraded": ["dns_gone"]}
+        self.assertTrue(Store.dns_shared_once(st))
+        self.assertEqual(st["settings"]["wg"], {"client_mtu": 1380})          # своё у WireGuard — на месте
+        self.assertIs(st["settings"]["panel_dns"], False)                    # общее не трогается
+        self.assertEqual(st["upgraded"], ["dns_gone", DNS_SHARED])
+        st["settings"]["wg"].update(DNS_WG)
+        self.assertFalse(Store.dns_shared_once(st))                          # отметка есть — не трогает (один раз)
+        self.assertIn("client_dns", st["settings"]["wg"])
+        self.assertEqual(UPGRADES[-1], DNS_SHARED)
+
+    def test_on_start(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, "state.json")
+        with open(p, "w") as f:
+            json.dump({"version": 1, "settings": {"client_dns": ["1.1.1.1"], "wg": {**DNS_WG, "on": False}},
+                       "upgraded": [x for x in UPGRADES if x != DNS_SHARED]}, f)
+        st = Store(p).state
+        self.assertEqual(st["settings"]["wg"], {"on": False})
+        self.assertEqual(st["settings"]["client_dns"], ["1.1.1.1"])
+        self.assertIn(DNS_SHARED, st["upgraded"])
+        with open(p) as f:
+            self.assertNotIn("panel_dns", json.load(f)["settings"]["wg"])     # и на диске
+        d2 = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d2)
+        self.assertIn(DNS_SHARED, Store(os.path.join(d2, "state.json")).state["upgraded"])   # новая установка — сразу
+
+    def test_backup(self):
+        from app.api import backup
+        b = backup.clean_backup_state({"settings": {"client_dns": ["77.88.8.8"], "panel_dns": True,
+                                                    "wg": {**DNS_WG, "client_mtu": 1380}},
+                                       "upgraded": ["rule_names", "client_bot", "bot_switch", "wg_settings"]})
+        self.assertEqual(b["settings"]["wg"], {"client_mtu": 1380})
+        self.assertEqual((b["settings"]["client_dns"], b["settings"]["panel_dns"]), (["77.88.8.8"], True))
+        self.assertIn(DNS_SHARED, b["upgraded"])
+        # и неверное значение там больше не ошибка копии: поле не читается вовсе
+        backup.clean_backup_state({"settings": {"wg": {"client_dns": "x y", "panel_dns_enc": 5}}})
+
+    def test_wireguard_api_does_not_write_dns(self):
+        state = {"settings": {"client_host": "203.0.113.5", "client_dns": ["1.1.1.1"]}, "chost": {}, "routing": {},
+                 "upstreams": []}
+        sm, _ = tp1.manager(state, mock.Mock(kind="demo", exists=True))
+        res = sm.update_wg({"client_dns": "9.9.9.9", "panel_dns": True, "panel_dns_enc": "dot", "client_mtu": 1380})
+        self.assertEqual(state["settings"]["client_dns"], ["1.1.1.1"])
+        self.assertNotIn("panel_dns", state["settings"])
+        for k in protos.DNS_FIELDS:
+            self.assertNotIn(k, state["settings"]["wg"])
+            self.assertNotIn(k, res["wg"])                                   # и в ответе блока WireGuard их нет
+        self.assertEqual(state["settings"]["wg"]["client_mtu"], 1380)
+
+    def test_one_check(self):
+        """Общие поля DNS — одна проверка (_dns_patch): ошибка у поля без блока протокола."""
+        for body, key in (({"client_dns": "2001:db8::1"}, "srv.dns_v6"), ({"panel_dns": "yes"}, "err.bad_value"),
+                          ({"panel_dns_enc": "x"}, "srv.bad_dns_enc")):
+            with self.subTest(body=body):
+                with self.assertRaises(users.UserError) as c:
+                    users.ServerManager._dns_patch(body)
+                self.assertEqual(c.exception.msg.key, key)
+        self.assertEqual(users.ServerManager._dns_patch({"client_dns": "9.9.9.9", "panel_dns": True}),
+                         {"client_dns": ["9.9.9.9"], "panel_dns": True})
+        self.assertEqual(users.ServerManager._dns_patch({"client_mtu": 1380}), {})
+
+
+class ServerApiTest(unittest.TestCase):
+    """PUT /api/server: DNS — вверху тела при любом протоколе, пишется в settings; включили без шифрования — записано то, с
+    которым он работает (DoH)."""
+
+    def setUp(self):
+        from app import panel
+        self.panel = panel
+        panel.engine.reconcile()                                        # демо-сервер (DRY_RUN)
+        st = panel.store.snapshot()
+        was = {k: st["settings"].get(k) for k in protos.DNS_FIELDS}
+
+        def back(s):
+            for k, v in was.items():
+                if v is None:
+                    s["settings"].pop(k, None)
+                else:
+                    s["settings"][k] = v
+        self.addCleanup(lambda: panel.store.mutate(back))
+
+    def test_saved_in_settings(self):
+        srv = self.panel.engine.srv
+        srv.update_server({"client_dns": "9.9.9.9, 1.1.1.1", "panel_dns": False})
+        srv.update_server({"panel_dns": True})
+        s = self.panel.store.snapshot()["settings"]
+        self.assertEqual((s["client_dns"], s["panel_dns"], s["panel_dns_enc"]), (["9.9.9.9", "1.1.1.1"], True, "doh"))
+        self.assertNotIn("panel_dns", s.get("wg") or {})
+        v = srv.server_view()
+        self.assertEqual((v["client_dns"], v["panel_dns"]), (["9.9.9.9", "1.1.1.1"], True))
+        for k in protos.DNS_FIELDS:
+            self.assertNotIn(k, v["wg"])
+
+
+class PutServerAskTest(unittest.TestCase):
+    """Общий DNS и поля WireGuard одним «Сохранить»: все вопросы — до первой записи (вопрос о шифровании DNS задаёт
+    update_server, а WireGuard сохранялся раньше него); спрашивать не о чем — оба сохраняются без второй проверки."""
+
+    def run_put(self, body, ask_server=None, ask_wg=None):
+        from app.api import server as api_server
+        calls = []
+
+        def us(b, ask_only=False):
+            calls.append(("server", dict(b), ask_only))
+            if b.get("confirm") is False and ask_server:
+                return {"confirm": ask_server}
+            return {} if ask_only else {"restarted": False}
+
+        def uw(b, ask_only=False):
+            calls.append(("wg", dict(b), ask_only))
+            if b.get("confirm") is False and ask_wg:
+                return {"confirm": ask_wg}
+            return {} if ask_only else {"wg": {}, "configs": False}
+        srv = mock.Mock(update_server=us, update_wg=uw)
+        req = mock.Mock(json=lambda: body)
+        with mock.patch.object(api_server.engine, "srv", srv), mock.patch.object(api_server.engine, "trigger"), \
+                mock.patch.object(api_server.tls, "names", return_value=[]):
+            return api_server.put_server(req), calls
+
+    def test_dns_question_before_wireguard_saved(self):
+        body = {"confirm": False, "panel_dns": True, "client_dns": "77.88.8.8", "wg": {"client_mtu": 1380}}
+        res, calls = self.run_put(body, ask_server={"dns_enc": ["77.88.8.8"], "dns_mode": "doh"})
+        self.assertEqual(res, {"confirm": {"dns_enc": ["77.88.8.8"], "dns_mode": "doh"}})
+        self.assertTrue(all(c[2] for c in calls), calls)                    # только вопросы — ничего не записано
+        self.assertEqual({c[0] for c in calls}, {"server", "wg"})
+
+    def test_wireguard_question_too(self):
+        body = {"confirm": False, "panel_dns": True, "wg": {"out_hosts": ""}}
+        res, calls = self.run_put(body, ask_wg={"removed": ["x"]})
+        self.assertEqual(res, {"confirm": {"removed": ["x"]}})
+        self.assertTrue(all(c[2] for c in calls))
+
+    def test_no_question_saves_both_once(self):
+        body = {"confirm": False, "panel_dns": True, "wg": {"client_mtu": 1380}}
+        res, calls = self.run_put(body)
+        saves = [c for c in calls if not c[2]]
+        self.assertEqual([c[0] for c in saves], ["wg", "server"])
+        self.assertTrue(all("confirm" not in c[1] for c in saves))         # спросили уже — второй проверки DNS нет
+        self.assertNotIn("confirm", res)
+
+    def test_only_wireguard_as_before(self):
+        res, calls = self.run_put({"confirm": False, "wg": {"client_mtu": 1380}})
+        self.assertEqual([(c[0], c[2]) for c in calls], [("wg", False)])
+
+
+# ============================================================================================ правила
 class RulesTest(unittest.TestCase):
-    """Перехват DNS и 853 — только клиентам протоколов с «DNS на сервере»; в маршрутизаторе — по подсети, к программе
-    протокола на её порту."""
+    """Маршрутизатор: перехват DNS всех клиентов — одной строкой к программе на 53 (текст как до 1.27.0); хост — с
+    интерфейса к адресу его сервера."""
 
     def router_rules(self, dns_to):
         return nftgen.generate("eth1", {}, [], GP, {}, None, dns_to=dns_to,
                                link={"subnets": [AN, WN], "net": LAY["subnet"]})
 
-    def test_router_per_subnet_and_port(self):
-        t = self.router_rules({AN: (R, 53), WN: (R, 10053)})
-        self.assertIn(f'iifname "eth1" ip saddr {AN} ip daddr != {R} udp dport 53 dnat to {R}:53', t)
-        self.assertIn(f'iifname "eth1" ip saddr {WN} udp dport 53 dnat to {R}:10053', t)
-        self.assertIn(f'iifname "eth1" ip saddr {WN} tcp dport 53 dnat to {R}:10053', t)
-        self.assertIn(f'iifname "eth1" ip saddr {{ {AN}, {WN} }} tcp dport 853 reject with tcp reset', t)
-        self.assertNotIn(f'iifname "eth1" ip daddr != {R} udp dport 53', t)            # не «все клиенты к 53»
-
-    def test_router_only_one_protocol(self):
-        t = self.router_rules({WN: (R, 10053)})
-        self.assertIn(f'iifname "eth1" ip saddr {WN} udp dport 53 dnat to {R}:10053', t)
-        self.assertIn(f'iifname "eth1" ip saddr {WN} udp dport 853 reject', t)
-        self.assertNotIn(AN, t.split("chain c_dns")[1].split("chain ")[0])
-        self.assertNotIn(f"saddr {AN} tcp dport 853", t)
-        self.assertNotRegex(t, r'iifname "eth1" (tcp|udp) dport 853')                # 853 клиентам AmneziaWG открыт
-
-    def test_host_only_one_interface(self):
-        t = nftgen.generate(["awg0", W], {}, [], GP, {}, None, dns_to={W: "10.8.2.1"})
-        self.assertIn(f'iifname "{W}" ip daddr != 10.8.2.1 udp dport 53 dnat to 10.8.2.1:53', t)
-        self.assertIn(f'iifname "{W}" tcp dport 853 reject', t)
-        self.assertNotIn('iifname "awg0" ip daddr != 10.8.2.1', t)
-        self.assertNotIn('iifname { "awg0", "awgw0" } tcp dport 853', t)
-
-    def test_one_address_old_text(self):
-        # строка — все клиенты к одному адресу на 53: текст как до 1.27.0 (хэш набора у людей не меняется)
+    def test_router_one_line(self):
         t = self.router_rules(R)
         self.assertIn(f'iifname "eth1" ip daddr != {R} udp dport 53 dnat to {R}:53', t)
+        self.assertIn(f'iifname "eth1" ip daddr != {R} tcp dport 53 dnat to {R}:53', t)
         self.assertIn('iifname "eth1" tcp dport 853 reject with tcp reset', t)
+        self.assertNotIn("ip saddr 10.8.", t.split("chain c_dns")[1].split("chain ")[0])
+        self.assertNotIn("10053", t)
+
+    def test_host_each_interface_to_its_address(self):
+        t = nftgen.generate(["awg0", W], {}, [], GP, {}, None, dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"})
+        self.assertIn(f'iifname "{W}" ip daddr != 10.8.2.1 udp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertIn('iifname "awg0" ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn(f'iifname {{ "awg0", "{W}" }} tcp dport 853 reject', t)
 
     @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft"), "nft -c — от root")
     def test_kernel_accepts(self):
-        for dns_to in ({AN: (R, 53), WN: (R, 10053)}, {WN: (R, 10053)}):
-            text = self.router_rules(dns_to)
-            p = subprocess.run(["nft", "-c", "-f", "-"], input=text, capture_output=True, text=True)
+        for text in (self.router_rules(R),
+                     nftgen.generate(["awg0", W], {}, [], GP, {}, None, dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"})):
+            p = subprocess.run(["unshare", "-rn", "nft", "-c", "-f", "-"], input=text, capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
 
 
 class TargetsTest(Live):
-    """Engine.dns_targets: кого перехватывать — по «DNS на сервере» каждого протокола."""
-
-    def setUp(self):
-        super().setUp()
-        self.e = tr.eng()
+    """Engine.dns_targets: «DNS на сервере» включён — перехват у клиентов всех протоколов; поле блока протокола (ветка
+    этапа 2.3) ничего не значит."""
 
     def test_router(self):
-        t = router()
-        self.assertEqual(self.e.dns_targets(t, both()), {AN: (R, 53), WN: (R, 10053)})
-        self.assertEqual(self.e.dns_targets(t, tr.st(panel_dns=True)), {AN: (R, 53)})
-        self.assertEqual(self.e.dns_targets(t, tr.st(wg={"panel_dns": True})), {WN: (R, 10053)})
-        self.assertIsNone(self.e.dns_targets(t, tr.st()))
-        # WireGuard выключен (его подсети нет): у всех оставшихся один адрес и 53 — прежний текст одной строкой
-        self.assertEqual(self.e.dns_targets(router(wg=False), both()), R)
+        e = tr.eng()
+        self.assertEqual(e.dns_targets(router(), tr.st(panel_dns=True)), R)
+        self.assertEqual(e.dns_targets(router(wg=False), tr.st(panel_dns=True)), R)
+        self.assertIsNone(e.dns_targets(router(), tr.st(panel_dns=False, wg={"panel_dns": True})))
 
     def test_host(self):
-        h = tda.host()
         e = tda.eng()
-        self.assertEqual(e.dns_targets(h, both()), {"awg0": "10.8.1.1", W: "10.8.2.1"})
-        self.assertEqual(e.dns_targets(h, tr.st(wg={"panel_dns": True})), {W: "10.8.2.1"})
-        self.assertEqual(e.dns_targets(h, tr.st(panel_dns=True)), {"awg0": "10.8.1.1"})
+        self.assertEqual(e.dns_targets(tda.host(), tr.st(panel_dns=True)), {"awg0": "10.8.1.1", W: "10.8.2.1"})
+        self.assertEqual(e.dns_targets(tda.host(wg_net=None), tr.st(panel_dns=True)), {"awg0": "10.8.1.1"})
+        self.assertIsNone(e.dns_targets(tda.host(), tr.st(panel_dns=False, wg={"panel_dns": True})))
 
 
 class GuardTest(unittest.TestCase):
-    """Страж входа ведёт порт 53 своих клиентов к программе своего протокола; у протокола без «DNS на сервере» — нет."""
+    """Страж каждого входа ведёт порт 53 своих клиентов к программе в маршрутизаторе на 53; выключен — перехвата нет."""
     setUp = tw.WgGuardTest.setUp
     live = tw.WgGuardTest.live
 
     def awg_file(self):
         return self.t.server.files["/opt/amnezia/awg/awgr-guard-awg0.nft"]
 
-    def test_each_input_to_its_program(self):
-        self.e._sync_guard(self.t, both())
-        self.assertIn(f"dnat to {R}:53", self.awg_file())
-        self.assertIn(f"dnat to {R}:10053", self.wg.files[tw.GUARD_WG])
-        self.assertIn(f"dnat to {R}:10053", self.live())
-
-    def test_only_awg(self):
+    def test_every_input_to_the_one_program(self):
         self.e._sync_guard(self.t, tr.st(panel_dns=True))
         self.assertIn(f"dnat to {R}:53", self.awg_file())
+        self.assertIn(f"dnat to {R}:53", self.wg.files[tw.GUARD_WG])
+        self.assertIn(f"dnat to {R}:53", self.live())
+
+    def test_off_for_all(self):
+        self.e._sync_guard(self.t, tr.st(panel_dns=False, wg={"panel_dns": True}))
+        self.assertNotIn("dnat to", self.awg_file())
         self.assertNotIn("dnat to", self.wg.files[tw.GUARD_WG])
 
-    def test_only_wg(self):
-        self.e._sync_guard(self.t, tr.st(wg={"panel_dns": True}))
-        self.assertNotIn("dnat to", self.awg_file())
-        self.assertIn(f"dnat to {R}:10053", self.wg.files[tw.GUARD_WG])
-
     def test_wg_file_before_its_first_start(self):
-        f = self.e._wg_guard_file(self.t, tr.st(wg={"panel_dns": True}), WN)
-        self.assertIn(f"dnat to {R}:10053", f)
-        self.assertNotIn("dnat to", self.e._wg_guard_file(self.t, tr.st(panel_dns=True), WN))
+        self.assertIn(f"dnat to {R}:53", self.e._wg_guard_file(self.t, tr.st(panel_dns=True), WN))
+        self.assertNotIn("dnat to", self.e._wg_guard_file(self.t, tr.st(wg={"panel_dns": True}), WN))
+
+    def test_text(self):
+        f = routernet.guard_ruleset(W, LAY, WN, R, input_ip=LAY["wg"])
+        self.assertIn(f'iifname "{W}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {R}:53', f)
 
 
-# ========================================================================================= программы DNS
-class ProgramsTest(Live):
-    """Программа на протокол: свои серверы DNS и шифрование; выключили «DNS на сервере» у одного — его программа
-    остановлена, программа другого — та же, без SIGHUP."""
+# ========================================================================================= программа DNS
+class ProgramTest(Live):
+    """Режим контейнера: одна программа в маршрутизаторе — общие серверы DNS и шифрование, клиенты всех входов."""
 
     def setUp(self):
         super().setUp()
@@ -186,118 +328,245 @@ class ProgramsTest(Live):
         po.start()
         self.addCleanup(po.stop)
 
-    def cfg(self, name):
-        with open(dns_mod.inst_path(dns_mod.DNS_CONF, name)) as f:
+    def cfg(self):
+        with open(dns_mod.DNS_CONF) as f:
             return json.load(f)
 
-    def st(self, awg=True, wg=True):
-        return tr.st(panel_dns=awg, client_dns=["77.88.8.8"], panel_dns_enc="plain",
-                     wg={"panel_dns": wg, "client_dns": ["9.9.9.9", "149.112.112.112"], "panel_dns_enc": "dot"})
+    def st(self, **s):
+        return tr.st(**{"panel_dns": True, "client_dns": ["77.88.8.8"], "panel_dns_enc": "plain", "wg": dict(DNS_WG),
+                        **s})
 
-    def test_own_servers_and_encryption_host(self):
-        self.e._sync_dns(tda.host(), self.st())
-        a, w = self.cfg("awg"), self.cfg("wg")
-        self.assertEqual((a["upstreams"], a["encrypt"]), (["77.88.8.8"], "plain"))
-        self.assertEqual((w["upstreams"], w["encrypt"]), (["9.9.9.9", "149.112.112.112"], "dot"))
-        self.assertEqual((self.e.dns_view("awg")["encrypt"], self.e.dns_view("wg")["encrypt"]), ("plain", "dot"))
-
-    def test_own_servers_router(self):
+    def test_shared_servers(self):
         t = router()
         self.e._sync_dns(t, self.st())
-        a, w = self.cfg("awg"), self.cfg("wg")
-        self.assertEqual((a["port"], a["upstreams"]), (53, ["77.88.8.8"]))
-        self.assertEqual((w["port"], w["upstreams"], w["encrypt"]), (10053, ["9.9.9.9", "149.112.112.112"], "dot"))
-        self.assertEqual((a["client_nets"], w["client_nets"]), ([AN], [WN]))
-        # входящие к программе WireGuard — на её порт (ufw и т. п. в сети маршрутизатора)
-        ports = [c.args[2] for c in self.e._input_rule.call_args_list if c.args[1] == "add"]
-        self.assertIn([("udp", 10053), ("tcp", 10053)], ports)
-        self.assertIn([("udp", 53), ("tcp", 53)], ports)
-        # в конфигах — адрес сервера протокола в VPN, а не адрес маршрутизатора
+        c = self.cfg()
+        self.assertEqual((c["port"], c["upstreams"], c["encrypt"]), (53, ["77.88.8.8"], "plain"))
+        self.assertEqual((c["listen"], c["client_nets"]), ([R], [AN, WN]))
+        self.assertEqual(self.e.dns_view()["encrypt"], "plain")
         self.assertEqual((self.e.dns_addr("awg"), self.e.dns_addr("wg")), ("10.8.1.0", "10.8.2.1"))
+        self.assertEqual(len(self.procs), 1)
 
-    def test_off_for_one_keeps_the_other(self):
-        for t in (tda.host(), router()):
-            self.e.dns_procs.clear()
-            self.e.dns_states.clear()
-            self.e._dns_retry = {}
-            self.e._sync_dns(t, self.st())
-            awg, wg = self.e.dns_procs["awg"].proc, self.e.dns_procs["wg"].proc
-            self.e._sync_dns(t, self.st(wg=False))
-            self.assertEqual(list(self.e.dns_procs), ["awg"])
-            wg.terminate.assert_called()
-            awg.send_signal.assert_not_called()
-            self.assertIsNone(self.e.dns_view("wg"))
-            self.e._sync_dns(t, self.st(awg=False, wg=True))
-            self.assertEqual(list(self.e.dns_procs), ["wg"])
-            awg.terminate.assert_called()
-
-    def test_wg_settings_do_not_touch_awg(self):
+    def test_settings_change_is_a_sighup(self):
         t = router()
         self.e._sync_dns(t, self.st())
-        awg = self.e.dns_procs["awg"].proc
-        st = self.st()
-        st["settings"]["wg"]["client_dns"] = ["8.8.8.8"]
-        self.e._sync_dns(t, st)
-        awg.send_signal.assert_not_called()
-        self.e.dns_procs["wg"].proc.send_signal.assert_called()                 # перечитать: серверы сменились
-        self.assertEqual(self.cfg("wg")["upstreams"], ["8.8.8.8"])
+        proc = self.e.dns.proc
+        before = self.cfg()
+        self.e._sync_dns(t, self.st(client_dns=["8.8.8.8"]))
+        self.assertIs(self.e.dns.proc, proc)
+        proc.send_signal.assert_called_with(signal.SIGHUP)
+        self.assertEqual(self.cfg()["upstreams"], ["8.8.8.8"])
+        self.assertFalse(dnsproxy.listen_only(before, self.cfg()))          # другие серверы — перечитать всё
 
-    def test_all_off_stops_and_closes_every_port(self):
-        t = router()
-        self.e._sync_dns(t, self.st())
-        self.e._sync_dns(t, self.st(awg=False, wg=False))
-        self.assertEqual(self.e.dns_procs, {})
-        dele = [c.args[2] for c in self.e._input_rule.call_args_list if c.args[1] == "del"][-1]
-        self.assertIn(("udp", 10053), dele)
-        self.assertIn(("tcp", 53), dele)
-
-    def test_only_off_protocol_has_it_no_error(self):
-        """«DNS на сервере» только у выключенного WireGuard — отвечать некому, это не ошибка «нет адреса»."""
-        self.e._sync_dns(tda.host(wg_net=None), tr.st(wg={"panel_dns": True, "on": False}))
-        self.assertEqual(self.e.dns_procs, {})
-        self.assertIsNone(self.e.dns_state)
-
-    def test_wg_program_skips_router_address(self):
-        """Программа WireGuard на 10053 не спрашивает адрес маршрутизатора: там на 53 — программа AmneziaWG."""
+    def test_wireguard_switch_only_its_subnet(self):
         self.e._sync_dns(router(), self.st())
-        self.assertIn(R, self.cfg("wg")["self"])
-        self.assertNotIn(R, self.cfg("awg").get("self", []))
-        self.assertIn("10.8.2.1", self.cfg("awg")["self"])                     # и адреса серверов в VPN
+        proc = self.e.dns.proc
+        before = self.cfg()
+        self.e._sync_dns(router(wg=False), self.st())
+        self.assertIs(self.e.dns.proc, proc)
+        proc.terminate.assert_not_called()
+        self.assertEqual(self.cfg()["client_nets"], [AN])
+        self.assertTrue(dnsproxy.listen_only(before, self.cfg()))
+        self.assertIsNone(self.e.dns_addr("wg"))
 
-    def test_routes_per_protocol_servers(self):
-        """Путь DNS «Блокировать» (#65) — к серверам DNS протокола: у каждой программы свои."""
+    def test_routes(self):
+        """Путь DNS «Блокировать» (#65) — к общим серверам DNS: серверы блока WireGuard (ветка этапа 2.3) не значат ничего."""
         e = td.engine()
         st = td.state(rules=[{"lists": ["cf"], "outbound": "up:de"}, {"lists": ["q"], "outbound": "up:nl"}],
                       servers=("1.1.1.1",), settings={"wg": {"client_dns": ["9.9.9.9"]}})
         with mock.patch.object(config, "DRY_RUN", False):
-            self.assertEqual(e.dns_routes(st, "awg")[0], td.mark(1))
-            self.assertEqual(e.dns_routes(st, "wg")[0], td.mark(2))
+            self.assertEqual(e.dns_routes(st)[0], td.mark(1))
+            st["settings"]["client_dns"] = ["9.9.9.9"]
+            self.assertEqual(e.dns_routes(st)[0], td.mark(2))
 
 
-class DnsproxySelfTest(unittest.TestCase):
-    """dnsproxy.py на своём порту: свой адрес на 53 — не он (там программа AmneziaWG), но self — всегда «не спрашивать»."""
+# ============================================================================== dnsproxy: адреса на ходу
+class ListenOnlyTest(unittest.TestCase):
+    """dnsproxy.listen_only: новые настройки отличаются только тем, где и кому отвечать (и путями клиентов ушедших и
+    пришедших подсетей)."""
 
-    def test_self_on_other_port(self):
+    BASE = {"listen": ["10.8.1.1", "10.8.2.1"], "port": 53, "clients": AN, "client_nets": [AN, WN],
+            "upstreams": ["1.1.1.1"], "encrypt": "doh", "default": {"mark": 0, "tcp": False},
+            "routes": {"10.8.1.5": {"mark": 7, "tcp": False}, "10.8.2.5": {"mark": 9, "tcp": False}},
+            "dom": {"lists": {}, "policies": {}, "clients": {"10.8.1.5": "p_c1", "10.8.2.5": "p_c2"}}}
+
+    def new(self, **kw):
+        return json.loads(json.dumps({**self.BASE, **kw}))
+
+    def with_self(self, v):
+        return {**self.new(), "self": v}
+
+    def test_switch(self):
+        off = self.new(listen=["10.8.1.1"], client_nets=[AN], routes={"10.8.1.5": {"mark": 7, "tcp": False}},
+                       dom={"lists": {}, "policies": {}, "clients": {"10.8.1.5": "p_c1"}})
+        self.assertTrue(dnsproxy.listen_only(self.BASE, off))
+        self.assertTrue(dnsproxy.listen_only(off, self.BASE))               # и обратно
+
+    def test_anything_else_is_a_full_reload(self):
+        for kw in ({"upstreams": ["9.9.9.9"]}, {"encrypt": "dot"}, {"default": {"mark": 3, "tcp": False}},
+                   {"routes": {"10.8.1.5": {"mark": 8, "tcp": False}, "10.8.2.5": {"mark": 9, "tcp": False}}},
+                   {"dom": {"lists": {"x": "/f"}, "policies": {}, "clients": {}}}):
+            with self.subTest(kw=kw):
+                self.assertFalse(dnsproxy.listen_only(self.BASE, self.new(**kw)))
+        self.assertFalse(dnsproxy.listen_only(self.BASE, self.with_self(["10.8.3.1"])))
+        # путь клиента оставшейся подсети сменился вместе с выключателем — тоже всё
+        off = self.new(listen=["10.8.1.1"], client_nets=[AN], routes={"10.8.1.5": {"mark": 8, "tcp": False}})
+        self.assertFalse(dnsproxy.listen_only(self.BASE, off))
+        self.assertFalse(dnsproxy.listen_only({}, self.BASE))
+
+
+class ProxyReloadTest(unittest.TestCase):
+    """Proxy.load: только адреса и подсети — пути, серверы, кэш, соединения и запросы в пути не трогаются; те же настройки
+    (сменился файл списка) и любое другое — как раньше."""
+
+    def proxy(self, d, cfg):
+        p = os.path.join(d, "dns.json")
+        with open(p, "w") as f:
+            json.dump(cfg, f)
+        return dnsproxy.Proxy(p), p
+
+    def write(self, p, cfg):
+        with open(p, "w") as f:
+            json.dump(cfg, f)
+
+    def marks(self, px):
+        px.asking = {"k": "task"}
+        px.names = {"n": "1.2.3.4"}
+        pool = mock.Mock()
+        px.pools[("srv",)] = pool
+        return pool
+
+    def test_light(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        p = tda.DnsproxyTest.proxy(None, d, {"listen": R, "port": 10053, "self": [R, "10.8.1.0"]})
-        self.assertEqual(p.self_addrs, {R, "10.8.1.0"})
-        self.assertIsNone(p.self_addr)
-        sent = []
+        base = ListenOnlyTest.BASE
+        px, p = self.proxy(d, base)
+        pool = self.marks(px)
+        self.write(p, {**base, "listen": ["10.8.1.1"], "client_nets": [AN]})
+        with mock.patch.object(px, "_load_lists", wraps=px._load_lists) as ll:
+            px.load()
+        ll.assert_called_once()                                             # списки доменов — перечитаны (файл мог смениться)
+        self.assertEqual(px.asking, {"k": "task"})                          # запросы в пути — те же
+        self.assertEqual(px.names, {"n": "1.2.3.4"})
+        pool.close.assert_not_called()
+        self.assertEqual(px.nets, (dnsproxy.ipaddress.ip_network(AN),))
+        self.assertFalse(px.allowed("10.8.2.5"))
+        self.assertTrue(px.allowed("10.8.1.5"))
+        self.assertEqual(px.self_addrs, {"10.8.1.1"})
+        self.assertEqual(dnsproxy.listen_list(px.cfg), ["10.8.1.1"])
 
-        async def udp(out, srv, mark):
-            sent.append(srv)
-            return None
-        p._udp = udp
+    def test_full(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        base = ListenOnlyTest.BASE
+        px, p = self.proxy(d, base)
+        pool = self.marks(px)
+        px.load()                                                           # те же настройки — как раньше
+        self.assertEqual(px.asking, {})
+        pool.close.assert_called()
+        pool = self.marks(px)
+        self.write(p, {**base, "upstreams": ["9.9.9.9"]})
+        px.load()
+        self.assertEqual((px.asking, px.names), ({}, {}))
+        pool.close.assert_called()
+
+    def test_listen_value(self):
+        self.assertEqual(dnsproxy.listen_list({"listen": "10.8.1.1"}), ["10.8.1.1"])
+        self.assertEqual(dnsproxy.listen_list({"listen": ["10.8.1.1", "10.8.2.1", "10.8.1.1"]}), ["10.8.1.1", "10.8.2.1"])
+        self.assertEqual(dnsproxy.listen_list({}), [])
+
+
+class ProxyListenersTest(unittest.TestCase):
+    """Настоящие сокеты: адреса на ходу (SIGHUP) — оставшийся не переоткрывается, убранный закрыт; запрос клиента на
+    оставшемся адресе, начатый до смены, получает ответ (ни одного потерянного)."""
+
+    def test_switch_under_a_query(self):
+        from tests.test_v115 import free_port
         from tests.test_v126_l import q_msg
-        m = q_msg("ya.ru")
-        self.assertIsNone(asyncio.run(p._ask(m, dnsproxy.parse_query(m), 0, False, (), R)))
-        self.assertEqual(sent, [])
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        port = free_port()
+        base = {**ListenOnlyTest.BASE, "listen": ["127.0.0.1", "127.0.0.2"], "port": port,
+                "clients": "127.0.0.0/8", "client_nets": ["127.0.0.0/8"], "routes": {}}
+        p = os.path.join(d, "dns.json")
+        with open(p, "w") as f:
+            json.dump(base, f)
+        px = dnsproxy.Proxy(p)
+        gate = asyncio.Event()
+
+        async def resolve(query, q, ip):
+            await gate.wait()
+            return dnsproxy.error_reply(query, q, 0)
+
+        async def run():
+            px.resolve = resolve
+            await px.sync_listeners()
+            self.assertEqual(sorted(px.listeners), ["127.0.0.1", "127.0.0.2"])
+            kept = px.listeners["127.0.0.2"]
+            loop = asyncio.get_running_loop()
+            c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            c.setblocking(False)
+            c.connect(("127.0.0.2", port))
+            m = q_msg("ya.ru")
+            c.send(m)
+            await asyncio.sleep(0.1)                                        # запрос — в пути
+            with open(p, "w") as f:
+                json.dump({**base, "listen": ["127.0.0.2"]}, f)
+            await px.reload()
+            self.assertEqual(sorted(px.listeners), ["127.0.0.2"])
+            self.assertIs(px.listeners["127.0.0.2"], kept)                 # не переоткрывался
+            with self.assertRaises(OSError):                               # убранный — закрыт
+                socket.create_connection(("127.0.0.1", port), 1).close()
+            gate.set()
+            reply = await asyncio.wait_for(loop.sock_recv(c, 512), 3)
+            self.assertEqual(reply[:2], m[:2])                              # ответ на тот самый запрос
+            c.close()
+            for udp, server, _ in px.listeners.values():
+                udp.close()
+                server.close()
+            await asyncio.sleep(0)
+        asyncio.run(run())
+
+    def test_process_on_two_addresses(self):
+        """Настоящий процесс: два адреса (один ещё не на интерфейсе — IP_FREEBIND); ни одного — не запускается."""
+        from tests.test_v115 import free_port
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        port = free_port()
+        conf = os.path.join(d, "dns.json")
+        cfg = {"listen": ["127.0.0.1", "10.255.254.53"], "port": port, "clients": "127.0.0.0/8", "upstreams": ["127.0.0.1"],
+               "upstream_port": 9, "default": {"mark": 0, "tcp": False}, "routes": {},
+               "stats": os.path.join(d, "s.json"), "dom": {"lists": {}, "policies": {}, "clients": {}}}
+        with open(conf, "w") as f:
+            json.dump(cfg, f)
+        proc = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "app", "dnsproxy.py"), conf],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(lambda: proc.stdout.close())
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        for _ in range(40):
+            time.sleep(0.1)
+            if proc.poll() is not None:
+                break
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.5).close()
+                break
+            except OSError:
+                pass
+        self.assertIsNone(proc.poll(), proc.stdout.read().decode(errors="replace") if proc.poll() is not None else "")
+        proc.send_signal(signal.SIGTERM)
+        out = proc.communicate(timeout=10)[0].decode(errors="replace")
+        self.assertIn(f"127.0.0.1:{port}", out)
+        self.assertIn(f"10.255.254.53:{port}", out)
+        with open(conf, "w") as f:
+            json.dump({**cfg, "listen": []}, f)
+        p2 = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "app", "dnsproxy.py"), conf],
+                            capture_output=True, text=True, timeout=20)
+        self.assertEqual(p2.returncode, 1)
+        self.assertIn("nothing to listen on", p2.stdout)
 
 
-# ==================================================================================== конфиги и API
+# ==================================================================================== конфиги и вид
 class ConfigTest(unittest.TestCase):
-    """Конфиг клиента WireGuard — со своим DNS; новые конфиги нужны, когда его DNS сменился, а «DNS на сервере» выключен."""
+    """Конфиг клиента WireGuard — общие серверы DNS и «DNS на сервере», адрес — его сервера."""
 
     def profile(self, st, live=None):
         sm, e = tp1.manager({})
@@ -305,76 +574,41 @@ class ConfigTest(unittest.TestCase):
         with mock.patch.object(sm, "server_pub", return_value="PUB"):
             return sm.profile(st, awgserver.parse(tw.WG_CONF), None, "wg").dns
 
-    def test_wg_dns_from_its_section(self):
-        st = {"settings": {"client_dns": ["77.88.8.8"], "panel_dns": True,
-                           "wg": {"client_dns": ["9.9.9.9", "149.112.112.112"]}}, "chost": {}}
-        self.assertEqual(self.profile(st), ["9.9.9.9", "149.112.112.112"])       # у WireGuard «DNS на сервере» выключен
-        st["settings"]["wg"]["panel_dns"] = True
-        self.assertEqual(self.profile(st, "10.8.2.1"), ["10.8.2.1", "9.9.9.9"])
-        st["settings"]["panel_dns"] = False
-        self.assertEqual(self.profile(st, "10.8.2.1"), ["10.8.2.1", "9.9.9.9"])
-
-    def manager(self, wg):
-        state = {"settings": {"client_host": "203.0.113.5", "wg": wg}, "chost": {}, "routing": {}, "upstreams": []}
-        sm, e = tp1.manager(state, mock.Mock(kind="demo", exists=True))
-        e.dns_addr = lambda p: None
-        return sm, state
-
-    def test_new_configs_only_without_dns_on_the_server(self):
-        sm, _ = self.manager({"client_dns": ["9.9.9.9"]})
-        self.assertTrue(sm.update_wg({"client_dns": "1.1.1.1"})["configs"])
-        sm, _ = self.manager({"client_dns": ["9.9.9.9"], "panel_dns": True})
-        self.assertFalse(sm.update_wg({"client_dns": "1.1.1.1"})["configs"])      # перехват — и у прежних конфигов
-        self.assertTrue(sm.update_wg({"panel_dns": False})["configs"])          # выключили — нужны
-        sm, _ = self.manager({"client_dns": ["9.9.9.9"]})
-        self.assertFalse(sm.update_wg({"panel_dns": True})["configs"])          # включили — не нужны
+    def test_wg_dns_is_the_shared_one(self):
+        st = {"settings": {"client_dns": ["77.88.8.8"], "panel_dns": False, "wg": dict(DNS_WG)}, "chost": {}}
+        self.assertEqual(self.profile(st), ["77.88.8.8"])                   # поля блока WireGuard не действуют
+        st["settings"]["panel_dns"] = True
+        self.assertEqual(self.profile(st, "10.8.2.1"), ["10.8.2.1", "10.8.2.1"])   # только он (этап 2.4, часть 2г)
+        self.assertEqual(self.profile(st)[0], "10.8.2.1")                  # программа ещё не запущена — из конфига
 
 
 class ViewTest(unittest.TestCase):
-    """«Сервер»: у каждого протокола своя программа DNS на сервере (состояние, «не отвечают напрямую»)."""
+    """«Сервер»: состояние программы — одно (общий блок); у WireGuard — только «DNS в конфигах» его клиентов."""
 
-    def test_by_proto(self):
-        e = Engine.__new__(Engine)
-        e.dns_states.update({"awg": {"state": "on", "listen": R, "addr": "10.8.1.0", "protos": ["awg"]},
-                             "wg": {"state": "on", "listen": R, "port": 10053, "addr": "10.8.2.1", "protos": ["wg"]}})
-        with mock.patch.object(e, "_dns_view_of", side_effect=lambda n, s: {**s, "direct_down": n == "wg"}):
-            self.assertFalse(e.dns_view("awg").get("direct_down"))
-            self.assertTrue(e.dns_view("wg")["direct_down"])
-            self.assertEqual(e.dns_view()["by_proto"]["wg"]["port"], 10053)
-        self.assertIsNone(Engine.__new__(Engine).dns_view("wg"))
-        self.assertEqual(sorted(e.dns_listen()), sorted([R, "10.8.1.0", "10.8.2.1"]))
-
-    def test_server_tab_per_protocol(self):
-        from app import users
-        code = UiTest.read(self, "app", "users.py")
-        self.assertIn('"panel_dns_state": self._dns_view("awg")', code)
-        self.assertIn('"panel_dns_state": self._dns_view("wg")', code)
+    def test_server_view(self):
+        code = read("app", "users.py")
+        self.assertIn('"panel_dns_state": self._dns_view(),', code)
+        self.assertNotIn('self._dns_view("wg")', code)
         sm, e = tp1.manager({})
-        e.dns_view = lambda p=None: {"proto": p}
-        self.assertEqual(sm._dns_view("wg"), {"proto": "wg"})
-        self.assertIsInstance(sm, users.ServerManager)
+        e.dns_view = lambda: {"state": "on"}
+        self.assertEqual(sm._dns_view(), {"state": "on"})
 
-    def test_state_map(self):
-        e = Engine.__new__(Engine)
-        e.target = router()
-        self.assertEqual(e.pdns_view(tr.st(panel_dns=True)), {"awg": True, "wg": False})
-        e.target = router(wg=False)
-        self.assertEqual(e.pdns_view(tr.st(panel_dns=True)), {"awg": True})
-        self.assertIn('"panel_dns": engine.pdns_view(st)', UiTest.read(self, "app", "api", "state.py"))
-
-    def test_rule_dns_self_refused(self):
-        """Свой DNS правила с адресом сервера в VPN (режим контейнера) — отказ: это адрес DNS на сервере."""
-        rules = [{"lists": ["ru"], "outbound": "direct", "dns": ["10.8.2.1"], "enabled": True, "comment": ""}]
-        st = {"lists": [{"id": "ru", "kind": "domains"}], "upstreams": [], "settings": {}, "routing": {"rules": []}}
-        with self.assertRaises(HTTPError) as c:
-            checks.rules(st, rules, [R, "10.8.1.0", "10.8.2.1"], lambda names, out: {})
-        self.assertIn("err.rule_dns_self", str(c.exception.args) + str(getattr(c.exception, "body", "")))
+    def test_addresses_in_configs(self):
+        sm, e = tp1.manager({})
+        e.target = mock.Mock(kind="router")
+        e.dns_addr = lambda p: {"awg": "10.8.1.0", "wg": "10.8.2.1"}[p]
+        with mock.patch("app.wginput.read_conf", return_value=awgserver.parse(tw.WG_CONF)):
+            self.assertEqual(sm._dns_addrs({"settings": {}}, awgserver.parse(tda.AWG_CONF)), ["10.8.1.0", "10.8.2.1"])
+            # WireGuard выключен — его адреса нет
+            self.assertEqual(sm._dns_addrs({"settings": {"wg": {"on": False}}}, awgserver.parse(tda.AWG_CONF)),
+                             ["10.8.1.0"])
+        self.assertNotIn('"panel_dns": engine.pdns_view(st)', read("app", "api", "state.py"))
 
 
 class RouteCheckTest(td.Base):
-    """«Проверка маршрута» — путём DNS клиента по серверам DNS его протокола."""
+    """«Проверка маршрута» — по общим серверам DNS и у клиента WireGuard."""
 
-    def test_wg_client_wg_servers(self):
+    def test_wg_client_shared_servers(self):
         e = td.engine(clients=[(td.PK, "10.8.2.5")])
         e.clients[0]["proto"] = "wg"
         st = td.state(rules=[{"lists": ["cf"], "outbound": "up:de"}, {"lists": ["q"], "outbound": "up:nl"}],
@@ -382,36 +616,30 @@ class RouteCheckTest(td.Base):
         e.store = mock.Mock(snapshot=lambda: st)
         e.target = mock.Mock(exists=True, pid=7)
         with mock.patch.object(Engine, "dns_via_mark", return_value=["203.0.113.9"]) as via:
-            self.assertEqual(e.resolve_name(td.PK, "example.com"), ("203.0.113.9", "up:nl"))
-            self.assertEqual(via.call_args[0][1], nftgen.mark_for(2))
-            e.clients[0]["proto"] = "awg"
             self.assertEqual(e.resolve_name(td.PK, "example.com"), ("203.0.113.9", "up:de"))
+            self.assertEqual(via.call_args[0][1], nftgen.mark_for(1))
 
 
 # ========================================================================================== интерфейс
 class UiTest(unittest.TestCase):
-    def read(self, *p):
-        with open(os.path.join(ROOT, *p)) as f:
-            return f.read()
+    def test_rule_hint_one_line(self):
+        js = read("app", "static", "js", "routing.js")
+        self.assertIn('<span class="hint">${esc(t(S.settings.panel_dns ? "re.dns_hint" : "re.dns_off"))}</span>', js)
+        self.assertNotIn("dns_off_proto", js + read("app", "static", "i18n.js"))
+        self.assertNotIn("pdnsOff", read("app", "static", "js", "core.js") + js + read("app", "static", "js", "exits.js"))
 
-    def test_rule_hint_names_protocols_without_it(self):
-        js = self.read("app", "static", "js", "routing.js")
-        self.assertIn('<span class="hint">${esc(dnsHint())}</span>', js)
-        self.assertIn('t("re.dns_off_proto", { proto: off.map((p) => PROTO_TITLE[p] || p).join(sep("list")) })', js)
-        core = self.read("app", "static", "js", "core.js")
-        self.assertIn("function pdnsOff() { return Object.entries(pdnsMap()).filter(([, on]) => !on)", core)
-        self.assertIn('"re.dns_off_proto"', self.read("app", "static", "i18n.js"))
-
-    def test_apply_for_turns_it_on_everywhere(self):
-        js = self.read("app", "static", "js", "routing.js")
-        self.assertIn("for (const p of Object.keys(PROTO_TITLE)) {", js)
-        self.assertIn('await api("PUT", "server", body);', js)
+    def test_apply_for_one_field(self):
+        # «Применить для …» включало одно поле, не по протоколам; кнопок с этапа 2.4, части 2е нет — «Маршрутизация»
+        # «DNS на сервере» не включает вовсе (tests/test_v127_presets.py)
+        js = read("app", "static", "js", "routing.js")
+        self.assertNotIn("panel_dns: true", js)
+        self.assertNotIn("for (const p of Object.keys(PROTO_TITLE))", js)
 
 
 class TeardownTest(unittest.TestCase):
-    """«Вернуть всё напрямую» в маршрутизаторе снимает входящие и к портам программ других протоколов (10053)."""
+    """«Вернуть всё напрямую» снимает входящие к 53 (портов программ других протоколов больше нет)."""
 
-    def test_every_port(self):
+    def test_port_53(self):
         from tests import test_v121f
         o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
         o.setUp()
@@ -422,19 +650,18 @@ class TeardownTest(unittest.TestCase):
                 mock.patch.object(o.e, "_input_rule") as ir, mock.patch.object(routernet, "restore_ruleset",
                                                                               return_value=""):
             o.e.teardown()
-        dele = [x for c in ir.call_args_list if c.args[1] == "del" and len(c.args) > 2 for x in c.args[2]]
-        self.assertIn(("udp", 10053), dele)
-        self.assertIn(("tcp", 53), dele)
+        dele = {x for c in ir.call_args_list if c.args[1] == "del" and len(c.args) > 2 for x in c.args[2]}
+        self.assertEqual(dele, {("udp", 53), ("tcp", 53)})
 
 
-class PortsTest(unittest.TestCase):
-    def test_ports(self):
-        self.assertEqual([dns_mod.dns_port(p, True) for p in ("awg", "wg")], [53, 10053])
-        self.assertEqual([dns_mod.dns_port(p, False) for p in ("awg", "wg")], [53, 53])
+class GoneTest(unittest.TestCase):
+    """Порты 10053 и 10054 и программа на протокол — прочь."""
 
-    def test_guard_text(self):
-        f = routernet.guard_ruleset(W, LAY, WN, R, dns_port=10053, input_ip=LAY["wg"])
-        self.assertIn(f'iifname "{W}" meta l4proto {{ tcp, udp }} th dport 53 dnat to {R}:10053', f)
+    def test_gone(self):
+        for name in ("DNS_PORT_EXTRA", "dns_port", "inst_path", "_dns_msg", "pdns_any"):
+            self.assertFalse(hasattr(dns_mod, name), name)
+        self.assertNotIn("dns_port", routernet.guard_ruleset.__code__.co_varnames)
+        self.assertNotIn("10053", read("app", "engine", "dns.py") + read("app", "engine", "routes.py"))
 
 
 if __name__ == "__main__":

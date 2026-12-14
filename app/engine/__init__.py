@@ -21,15 +21,15 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, protos, routernet, system
+from .. import awgconf, awgserver, balance, config, dnsaway, domains, hostnet, limits, lists, nftgen, routernet, system
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
 from ..users import ServerManager
 from .addrs import AddrsMixin
-from .common import LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
+from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
 from .diag import DiagMixin
-from .dns import DnsMixin, dns_port
+from .dns import DnsMixin
 from .routes import RoutesMixin
 from .server import ServerMixin
 from .sni import SniMixin
@@ -146,7 +146,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.strict_on = False                  # действует блок «правила по доменам не работают»
         self.dns: HelperRT | None = None        # dnsproxy.py — DNS панели для клиентов
         self.dns_state: dict | None = None      # для интерфейса: state, listen, error
-        self._dns_retry: dict = {}               # имя программы DNS → когда её запускали (пауза после падения)
+        self._dns_retry = 0.0                    # когда запускали программу DNS (пауза после падения)
         self._socks_res: dict[str, dict] = {}   # uid → результат последней проверки прокси
         self._socks_busy: set[str] = set()
         self._beyond_res: dict[str, dict] = {}  # uid → неудач подряд у проверки за туннелем выхода AWG (Л3.11)
@@ -453,6 +453,17 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._host_nat_back(s)
             except Exception:  # noqa: BLE001
                 log.exception("host NAT check")
+        # вход SOCKS5 на хосте (этап 2.4, часть 3в2): его пересылка и NAT — не PostUp службы, а панели (_socks_host_up) —
+        # тем же взглядом, пока его кабель лежит
+        if getattr(t, "socks", None) is not None and getattr(t, "socks_net", None) and \
+                getattr(self, "_socks_hooks_key", None):
+            from .. import socksbox
+            try:
+                back = socksbox.hooks_on(t.native, t.socks_net)
+                if back:
+                    self.event("warn", Msg("ev.host_nat_back", n=back))
+            except Exception:  # noqa: BLE001
+                log.exception("host NAT check of the SOCKS5 input")
 
     def reconcile(self) -> None:
         try:
@@ -504,6 +515,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._sync_wg_input(t, st)
             except Exception:  # noqa: BLE001
                 log.exception("WireGuard input")
+            # вход SOCKS5 (этап 2.4, часть 3б): по умолчанию выключен; включён — на месте, его подсеть — в правила прохода
+            try:
+                self._sync_socks_input(t, st)
+            except Exception:  # noqa: BLE001
+                log.exception("SOCKS5 input")
             if self._watch_server(t):
                 # сервер только что перезапущен: у контейнера новый PID, а интерфейс поднимается не сразу —
                 # этот проход не применяет ничего к старой цели, следующий (RECONCILE_INTERVAL) найдёт новую
@@ -527,7 +543,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # остановили сами (новая цель), а не упали: запустить сразу, без паузы после падения (60 с). Иначе после
                 # перезапуска сервера в первую минуту работы посредника правила по доменам до минуты не действовали
                 # (сайты из них — по правилам по адресам, с «Напрямую» — мимо выхода), а DNS на сервере молчал (проверка З)
-                self._sni_retry, self._dns_retry = 0.0, {}
+                self._sni_retry, self._dns_retry = 0.0, 0.0
                 self.target = t
                 self.applied_hash = None
                 self._shape = {}
@@ -714,6 +730,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # таблица «фильтра по DNS» прежнего выпуска (до 1.27.0: в режиме хоста — на самом хосте) — прочь, раз на
                 # цель и только после своего набора: её цепочка ставила пакетам клиентов бит, который правила 1.26.0 снимали
                 self._drop_old_dom(t)
+                # DNS клиентов «когда панели нет» (этап 2.4, часть 2д): её поставили остановка с «Вернуть всё напрямую» или
+                # служба сервера при запуске без панели — правила панели стоят, отвечает её программа. Каждым применением
+                # (не раз на цель): сброс правил и перезапуск службы без панели ставят её снова
+                self._drop_away(t)
                 # и первый проход после запуска панели: правила могли сбросить, пока её не было (Т6). Только у поднятого
                 # сервера — иначе правило встало бы раньше, чем его поставит сам сервер, и задвоилось бы. «Поднят» — не
                 # «интерфейс есть»: PostUp awg-quick идёт последним, после маршрута на каждого клиента — при загрузке
@@ -727,12 +747,27 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 w = getattr(t, "wg", None)
                 if t.kind == "host" and w is not None and (flushed or fresh) and not w.starting():
                     self._host_nat_back(w)
+                if flushed:
+                    self._socks_hooks_key = None    # и пересылку входа SOCKS5 на хосте (часть 3в2) — заново, по факту
             self._pol_memo = None
             self._save_hold(t, st)
             try:
                 self._router_ready(t)           # правила панели стоят — маршруты к клиентам и адрес готовности (1.27.0)
             except Exception:  # noqa: BLE001
                 log.exception("router ready")
+            else:
+                # порт входа SOCKS5 (С25) — когда стоят и его страж, и правила маршрутизатора с его подсетью, и маршрут к
+                # ней: панель открывает порт в сети хоста и передаёт программе. Раньше — попытки пользователей уходили бы
+                # в маршрутизатор, который их подсеть ещё не пропускает (в отказ, но зря). Режим хоста (этап 2.4, часть
+                # 3в2): сначала кабель входа, пересылка его подсети и страж — после правил с его интерфейсом
+                try:
+                    self._socks_host_up(t, st)
+                except Exception:  # noqa: BLE001
+                    log.exception("SOCKS5 input on the host")
+                try:
+                    self._sync_socks_port(t)
+                except Exception:  # noqa: BLE001
+                    log.exception("SOCKS5 port")
             try:
                 self._wg_host_up(t)             # режим хоста: служба WireGuard — только после правил с её интерфейсом
             except Exception:  # noqa: BLE001
@@ -809,38 +844,61 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if getattr(self, "_srv_up", True):
             self._settle = None
 
-    def teardown(self) -> None:
-        """Полностью убирает следы панели (как будто её не было)."""
+    def teardown(self, away: dict | None = None) -> None:
+        """Полностью убирает следы панели (как будто её не было). away — состояние панели, когда это остановка с «Когда
+        панель останавливают → Вернуть всё напрямую» (shutdown), а не удаление или уход из режима хоста: без панели всё
+        работает дальше — маршрутизатор сохраняет свой файл «до панели» (подмена адреса клиентов: после его перезапуска или
+        перезагрузки без панели клиенты идут напрямую, а не ждут её — до части 2д этапа 2.4 файл стирался, и маршрутизатор
+        без него не брал адрес готовности), и DNS клиентов к адресу сервера уходит первому серверу из «Серверов DNS»
+        (dnsaway, защита «В» владельца 2026-12-10)."""
         with self.lock:
             t = self.target
             self._stop_all()
             self._stop_sni()
             self._stop_dns()
+            # остановили сами, не падение: запустятся снова — сразу, без паузы «после падения» (60 с; как при новой цели)
+            self._sni_retry, self._dns_retry = 0.0, 0.0
             if t:
                 self._clear_shaping(t)
                 self._drop_hold(t)
+                if getattr(t, "kind", None) == "host" and not config.DRY_RUN:
+                    dnsaway.host_drop(t, [d for d, _ in self._away_files(t)])    # и файлы «DNS без панели» — их напишет away ниже
                 if not config.DRY_RUN:
                     try:
                         system.app_autostart_back()     # контейнер приложения AmneziaVPN снова запускается сам (Л10.01)
                     except Exception:  # noqa: BLE001
                         log.exception("restart policy back")
                     system.gate_open(always=True)       # ворота порта контейнера приложения (О1) — не оставлять
-                t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
+                router = t.kind == "router" and not config.DRY_RUN
+                put = False
+                if router:
+                    # маршрутизатор без правил панели: «Вернуть всё напрямую» — подмена адреса клиентов на выходе в интернет
+                    # (и DNS клиентов к адресу маршрутизатора — первому серверу DNS, когда это остановка). Одной транзакцией
+                    # вместо таблицы панели (restore_ruleset начинается с delete table) и раньше остальных таблиц: до этапа 2.4,
+                    # части 2д2 таблицу панели сначала удаляли, и в этот миг маршрутизатор пропускал клиентов без подмены
+                    # адреса — соединение, начатое в нём, получало запись conntrack «без подмены» и после правил шло с адресом
+                    # клиента (таблица хоста awgr_out его отбрасывала): поток UDP висел, пока шлёт, TCP — до 2 минут
+                    p6 = os.path.join(RUN_DIR, "ruleset-restore.nft")
+                    with open(p6, "w") as f:
+                        f.write(routernet.restore_ruleset(t.iface, *(self._away_router(t, away) or (None, None))))
+                    put = getattr(t.ns(["nft", "-f", p6], check=False, timeout=30), "returncode", 1) == 0
+                if not put:
+                    t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.OLD_DOM_TABLE], check=False)   # «фильтр по DNS» до 1.27.0
                 t.ns(["nft", "delete", "table", "ip", nftgen.ACCT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
                 t.ns(["nft", "delete", "table", "ip6", "awgr6"], check=False)      # server.V6_TABLE
-                if t.kind == "router" and not config.DRY_RUN:
-                    # маршрутизатор без правил панели: «Вернуть всё напрямую» — подмена адреса клиентов на выходе в интернет
-                    p6 = os.path.join(RUN_DIR, "ruleset-restore.nft")
-                    with open(p6, "w") as f:
-                        f.write(routernet.restore_ruleset(t.iface))
-                    t.ns(["nft", "-f", p6], check=False, timeout=30)
+                if router:
+                    if away is not None:
+                        try:
+                            self._save_router_hold(t, away, True)
+                        except Exception as e:  # noqa: BLE001 — без файла маршрутизатор после перезапуска ждёт панель
+                            log.warning("router rules «before the panel» on a stop: %s", e)
+                elif t.kind == "host" and away is not None and not config.DRY_RUN:
+                    self._away_host_on(t, away)
                 self._v6_key = None
                 self._input_rule(t, "del")
-                # и порты программ DNS на сервере других протоколов в маршрутизаторе (этап 2.3, часть 2б)
-                ports = sorted({dns_port(p, t.kind == "router") for p in protos.PROTOS})
-                self._input_rule(t, "del", [(k, port) for port in ports for k in ("udp", "tcp")])
+                self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
                 self._acct_key = None
                 self._racct_slots = None
                 p = t.ns(["ip", "-j", "rule", "show"], check=False)
@@ -867,7 +925,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.traffic.save()
         st = self.store.snapshot()
         if st["settings"].get("on_stop") == "restore":
-            self.teardown()
+            self.teardown(away=st)
         else:
             with self.lock:
                 self._stop_all()

@@ -723,7 +723,7 @@ class DockerNetsTest(unittest.TestCase):
             src = f.read()
         self.assertIn('"docker_visible": bool(s.get("docker_visible"))', src)
         # 1.27.0: галочка — у каждого протокола, одной проверкой полей протокола (users._section_patch, С10)
-        self.assertIn('for k in ("panel_dns", "docker_visible", "client_to_client"):', src)
+        self.assertIn('for k in ("docker_visible", "client_to_client"):', src)
 
 
 # ------------------------------------------------- Л6.03 «Найти» Chat ID по коду подтверждения
@@ -851,9 +851,10 @@ class ReleaseSbomTest(unittest.TestCase):
                                 r"          persist-credentials: false\n", name)
 
     def test_stale_lists_removed_on_refresh(self):
-        self.assertIn('gh release delete-asset "$TAG" "$f" -y', self.draft)
+        # один образ на всё (1.27.0, этап 2.5): один список состава
+        self.assertIn('gh release delete-asset "$TAG" sbom-panel.spdx.json -y', self.draft)
         self.assertIn("ok: ${{ steps.scan.outputs.ok }}", self.sbom)
-        for k in ("state", "tag", "repo", "panel", "server"):
+        for k in ("state", "tag", "repo", "panel"):
             self.assertRegex(self.draft, rf"\n      {k}: \$\{{\{{ steps\.\w+\.outputs\.\w+ \}}\}}\n")
 
 
