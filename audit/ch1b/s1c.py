@@ -127,7 +127,8 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg) -> None:
                     passes(4)
                     return eng
                 eng.store.mutate(lambda s: s)
-                s1b.phase_a2(eng, eng.store, passes, aaddr, waddr, back, cnt=lambda: {}, label="A2 container")
+                s1b.phase_a2(eng, eng.store, passes, aaddr, waddr, back, cnt=lambda: {}, label="A2 container",
+                             nss=(c.CLI_NS, c.WCLI_NS), d2=D2)
             return
         # ------------------------------------------------------------ A: остановка и запуск под пробами
         L = {k: os.path.join(LOGS, f"c-{k}.log") for k in ("awg-fresh", "awg-one", "wg-fresh", "wg-one", "flow-udp")}

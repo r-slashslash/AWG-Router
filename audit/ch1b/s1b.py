@@ -370,11 +370,13 @@ def main(h, eng, st, passes, wpk, apk, wip, aip, procs) -> None:
 
 
 # ==================================================================== круг 2 (CH1B_ONLY=A2,C2)
-def phase_a2(eng, st, passes, aaddr, waddr, engine_back, cnt=None, label="A2"):
+def phase_a2(eng, st, passes, aaddr, waddr, engine_back, cnt=None, label="A2", nss=None, d2=None):
     """1б.15, обратная сторона: сокет, открытый, пока панели нет («Вернуть всё напрямую»), — после её запуска. Гипотеза
     (песочница p16.py, случай D): запись conntrack держит перенаправление первому серверу (и прямой путь к вписанному) —
     программа, выход и перехват мимо, пока клиент шлёт."""
     cnt = cnt or counters
+    ans, wns = nss or (H.AC_NS, H.WC_NS)
+    d2 = d2 or D2
     L = {k: os.path.join(LOGS, f"{label.lower()}-{k}.log") for k in ("awg-one", "wg-one", "awg-fresh")}
     for p in L.values():
         open(p, "w").close()
@@ -382,9 +384,9 @@ def phase_a2(eng, st, passes, aaddr, waddr, engine_back, cnt=None, label="A2"):
     eng.shutdown()
     time.sleep(3)
     t_s, m_s = time.time(), cnt()
-    run = [start(H.AC_NS, dq, "one", aaddr, D2, "0.2", "75", L["awg-one"]),
-           start(H.WC_NS, dq, "one", waddr, D2, "0.2", "75", L["wg-one"]),
-           start(H.AC_NS, dq, "fresh", aaddr, D2, "0.2", "75", L["awg-fresh"])]
+    run = [start(ans, dq, "one", aaddr, d2, "0.2", "75", L["awg-one"]),
+           start(wns, dq, "one", waddr, d2, "0.2", "75", L["wg-one"]),
+           start(ans, dq, "fresh", aaddr, d2, "0.2", "75", L["awg-fresh"])]
     time.sleep(12)
     t_up, m_up = time.time(), cnt()
     eng2 = engine_back()
