@@ -7,12 +7,18 @@ TCP — все 65535 портов: connect с пределом 1,5 с (откр�
 файрвол отбросил). Хосту на время перебора снимается предел ICMP (это делает стенд: net.ipv4.icmp_ratelimit=0). Итог — строки
 XSCAN <метка> <семейство> tcp-open=[…] udp-silent=[…] (и udp-answered — кто ответил данными)."""
 import errno
+import resource
 import selectors
 import socket
 import sys
 import time
 
-BATCH = 2000
+_soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+try:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(_hard, 65536), _hard))
+except (ValueError, OSError):
+    pass
+BATCH = max(100, min(2000, resource.getrlimit(resource.RLIMIT_NOFILE)[0] - 200))
 
 
 def tcp_scan(fam, addr):
