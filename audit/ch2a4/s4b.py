@@ -148,7 +148,8 @@ def rotate_key(data, run_input):
     c = C
     cf = os.path.join(data, "awg0.conf")
     k2 = c.sh("awg", "genkey").stdout.strip()
-    open(cf, "w").write(re.sub(r"^PrivateKey\s*=.*$", f"PrivateKey = {k2}", open(cf).read(), count=1, flags=re.M))
+    _txt = open(cf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+    open(cf, "w").write(re.sub(r"^PrivateKey\s*=.*$", f"PrivateKey = {k2}", _txt, count=1, flags=re.M))
     s3c.sh("docker", "restart", "-t", "2", c.NAME)
     time.sleep(6)
     t, k = s3c.wait_reach(c.CLI_NS, S2, 15)

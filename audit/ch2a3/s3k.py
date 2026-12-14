@@ -212,12 +212,14 @@ def main(c, eng, ths, path, run_input, data, socks, group):
 
     def client_port(p):
         sh(*s2c.ns_cmd(c.CLI_NS, "awg", "set", "awgc", "peer", spub, "endpoint", f"{c.CLI_HOST}:{p}"))
-        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{p}", open(rf).read(), flags=re.M))
+        _txt = open(rf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{p}", _txt, flags=re.M))
 
     def own_off_newport():
         # каждый раз с порта стенда: конфиг на диске — прежний порт, свой вход заново, клиент — на прежний
         cf = os.path.join(data, "awg0.conf")
-        open(cf, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {c.R_PORT}", open(cf).read(), flags=re.M))
+        _txt = open(cf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+        open(cf, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {c.R_PORT}", _txt, flags=re.M))
         client_port(c.R_PORT)
         run_input()
         open(os.path.join(data, ".ch3kind"), "w").write("own")

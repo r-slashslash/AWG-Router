@@ -230,10 +230,12 @@ def e05(E, run_input, data):
 
     def client_port(p):
         sh(*s2c.ns_cmd(c.CLI_NS, "awg", "set", "awgc", "peer", spub, "endpoint", f"{c.CLI_HOST}:{p}"))
-        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{p}", open(rf).read(), flags=re.M))
+        _txt = open(rf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{p}", _txt, flags=re.M))
 
     for label, change in (("new port", {"port": c.R_PORT + 11}), ("masking it can't run with", {"params": {"S4": 65535}})):
-        open(cf, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {c.R_PORT}", open(cf).read(), flags=re.M))
+        _txt = open(cf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+        open(cf, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {c.R_PORT}", _txt, flags=re.M))
         client_port(c.R_PORT)
         run_input()
         wait_reach(c.CLI_NS, S2, 90)
@@ -259,7 +261,8 @@ def e05(E, run_input, data):
         tb, kb = wait_reach(c.CLI_NS, S2, 60)
         res(f"E05 {label}: after a Docker restart — policy {policy()}; client {kb} at +{tb}s; {state_line(E)}")
     client_port(c.R_PORT)
-    open(cf, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {c.R_PORT}", open(cf).read(), flags=re.M))
+    _txt = open(cf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+    open(cf, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {c.R_PORT}", _txt, flags=re.M))
 
 
 def e06(E, run_input):

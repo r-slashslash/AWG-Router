@@ -482,7 +482,8 @@ def c19(eng, pid_of, run_input, data):
             port = newport
             c.sh(*ns_cmd(c.CLI_NS, "awg", "set", "awgc", "peer", spub, "endpoint", f"{c.CLI_HOST}:{port}"), check=False)
             rf = c.RECONNECT[c.CLI_NS][-1]             # переподключение — тоже на новый порт (иначе setconf вернёт прежний)
-            open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{port}", open(rf).read(), flags=re.M))
+            _txt = open(rf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+            open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{port}", _txt, flags=re.M))
         s0, n0 = site_counts(), c._counts()
         st = stream(c.CLI_NS, 20)
         va = Visits(lambda: c.visit(c.CLI_NS, S2), 0.25)

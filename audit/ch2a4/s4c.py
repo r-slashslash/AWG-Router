@@ -9,6 +9,7 @@ WireGuard и его клиента). Помощники — стендов ча�
 g02 (2а4.02): точка on-app:start [long] части 2а3 (Ч2а3.03) с записью пути раз в 0,5 с — почему на veth окна нет.
 g03a/b/c (2а4.03): C19 на чистой машине (тот же порт / другой порт, конфиг на месте / другой порт, копия папки) с видом
 клиента (awg show, ip route get, живость amneziawg-go) и конфигом входа в миг guard_closed.
+g08: E05 и E06 части 2а3 заново (у неё стенд обнулял конфиг входа).
 g04 (2а4.04): обрыв включения с новым портом (rename, create, start) и панели нет 75 с (RECOVER_AFTER = 60 с), с
 перезапуском Docker — тоже; потом клиент на новом и на прежнем порту.
 Итог — строки «RESULT …».
@@ -256,7 +257,8 @@ def g04_clients(eng, data):
     out = []
     for p in (c.R_PORT + 7, c.R_PORT):
         sh(*s2c.ns_cmd(c.CLI_NS, "awg", "set", "awgc", "peer", spub, "endpoint", f"{c.CLI_HOST}:{p}"))
-        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{p}", open(rf).read(), flags=re.M))
+        _txt = open(rf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{p}", _txt, flags=re.M))
         t, k = s3c.wait_reach(c.CLI_NS, S2, 25)
         out.append(f"port {'new' if p != c.R_PORT else 'old'} {p}: {k} at +{t}s")
     cf = open(os.path.join(data, "awg0.conf")).read()
@@ -295,6 +297,10 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
                 return E2, t2
             s3k.run_point = rp
             eng, ths = g04(eng, ths, data, run_input, socks)
+        elif g == "g08":                       # E05 и E06 части 2а3 заново: у неё стенд обнулял конфиг (2а4.03)
+            import s3e
+            s3c.ONLY[:] = ["E05", "E06"]
+            s3e.main(c, eng, run_input, data, socks)
         elif g.startswith("g0"):
             import s4b
             eng, ths = s4b.main(c, eng, ths, data, run_input, socks, g)

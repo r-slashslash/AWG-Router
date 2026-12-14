@@ -235,7 +235,8 @@ def k19(eng, run_input, data):
 
     def client_port(port):
         sh(*s2c.ns_cmd(c.CLI_NS, "awg", "set", "awgc", "peer", spub, "endpoint", f"{c.CLI_HOST}:{port}"))
-        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{port}", open(rf).read(), flags=re.M))
+        _txt = open(rf).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+        open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{port}", _txt, flags=re.M))
 
     for label, newport, how in (("same port", None, "-"), ("new port, config edited in place", c.R_PORT + 7, "inplace"),
                                 ("new port, folder copied", c.R_PORT + 9, "copy")):
@@ -256,7 +257,8 @@ def k19(eng, run_input, data):
                 d = tempfile.mkdtemp(prefix="ch3-app-")
                 shutil.copytree(data, d, dirs_exist_ok=True)
             p = os.path.join(d, "awg0.conf")
-            open(p, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {port}", open(p).read(), flags=re.M))
+            _txt = open(p).read()        # часть 2а4: прочитать до записи (open "w" обнуляет раньше)
+            open(p, "w").write(re.sub(r"^ListenPort\s*=.*$", f"ListenPort = {port}", _txt, flags=re.M))
             client_port(port)
         probe_table(sorted({c.R_PORT, port}))
         sh("docker", "rm", "-f", c.NAME)
