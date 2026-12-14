@@ -245,12 +245,31 @@ xinit() { # 2а.09: режим хоста, сервера AmneziaWG нет (уб
   sleep 10; win "xinit end"; wwin "xinit end"; state "xinit end"
 }
 
+xnet() { # 2а.09: подсеть AmneziaWG, которую принимают все пути, но на которой VPN может не работать (VAR — подсеть): «Сервер»
+  # меняет её выключенному новой установки, включение, новый клиент — доходит ли, мимо ли, что с самим сервером
+  local n="${VAR:-172.17.0.0/16}" r pk t
+  socks_net
+  ni_install; ni_ready "xnet" || return 1
+  ni_routing
+  r=$(api PUT server "{\"address\": \"$n\"}"); res "xnet: subnet $n while off: $(echo "$r" | cut -c1-200)"
+  awg_on "xnet"; sleep 10; x_api "xnet: on with $n"
+  pk=$(api POST users '{"name":"xnet"}' | jqp 'd["public_key"]') || { res "xnet: FAIL no client: $pk"; return 1; }
+  echo "$pk" >"$LOGS/pk"; client_conf "$pk"
+  res "xnet: client address $(sed -n 's/^Address *= *//p' "$LOGS/client-orig.conf" 2>/dev/null) dns $(sed -n 's/^DNS *= *//p' "$LOGS/client-orig.conf" 2>/dev/null)"
+  site_up; client_up; base
+  t=$(wait_s2 90) && res "xnet $n: the client reaches S2 (${t}s)" || res "xnet $n: the client does NOT reach S2"
+  res "xnet $n: handshake=$(ip netns exec ucli /usr/local/bin/f2-awg show ucli0 latest-handshakes 2>/dev/null | awk '{print $2}') host routes: $(ip -4 route | grep -E "^(default|${n%%/*})" | tr '\n' ';' | cut -c1-200) docker0=$(ip -4 -o addr show docker0 2>/dev/null | awk '{print $4}')"
+  res "xnet $n: the host reaches the internet: $(curl -s -m 8 -o /dev/null -w '%{http_code}' https://api.github.com/zen || echo no) ; docker ps ok: $(docker ps >/dev/null 2>&1 && echo yes || echo no)"
+  sleep 10; win "xnet $n (S1 behind the dead exit — nothing)"; state "xnet $n"
+}
+
 x_chain() {
   case "$1" in
     x10) x10 ;;
     x24) x24 ;;
     x09) x09 ;;
     xinit) xinit ;;
+    xnet) xnet ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }
