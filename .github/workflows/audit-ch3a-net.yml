@@ -31,7 +31,6 @@ jobs:
       - name: Machine and the branch archive
         run: |
           docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; free -m | head -2
-          git diff --quiet dec0615 HEAD -- app install.sh Dockerfile docker-compose.yml 2>/dev/null; echo "code check rc=$? (0 - dec0615; 128 - no history in the checkout)"
           sudo mkdir -p /root/c5/logs
           tar --exclude=./.git --exclude=./audit --exclude=./.github -czf /tmp/branch.tgz --transform 's,^\.,awg-router,' .
           sudo cp /tmp/branch.tgz /root/c5/branch.tgz
