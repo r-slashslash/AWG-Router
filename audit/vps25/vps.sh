@@ -1069,7 +1069,6 @@ rcap)  # разбор записи: каждое соединение к пор�
   for u in loc out4 out6; do [ -s "$L/sp-$u.log" ] && res "rcap: SOCKS5 probes $u from the VPS (one connection every 0.3 s, UDP every fifth): $(awk '{print $2}' "$L/sp-$u.log" | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}')"; done
   res "rcap: the SOCKS5 program's log (tail): $(docker logs --tail 30 awg-router-socks 2>&1 | tail -n 12 | tr '\n' '|' | noip | cut -c1-900)" ;;
 
-*) echo "unknown step $STEP"; exit 2 ;;
 # ---- проверка Ч, часть 2а4 (phase:t): вход «как у приложения» с выключенным AmneziaWG через настоящую перезагрузку и кто
 # снимает его ворота без срока (2а.18); копия 1.27.0 на настоящей 1.26.0 после отката и снова вперёд, С10 (2а.14) ----
 apre)  # 1.26.0 над контейнером «как у приложения» (основа — audit/vps6 этапа 2.3): образ сервера 1.26.0 под именем amnezia-awg2,
@@ -1286,4 +1285,5 @@ tgone)  # после удаления «убрать всё» с выключе�
   [ -z "$gates" ] && res "tgone: no gates after the uninstall (table awgr_gate: $tab)" || res "tgone: FAIL UN-GATE gates left after the uninstall: [$gates]"
   res "tgone: the app-like input after the uninstall: $(cst amnezia-awg2) (its policy before the panel: always)"
   nft delete table inet awgr_gate 2>/dev/null; true ;;
+*) echo "unknown step $STEP"; exit 2 ;;
 esac
