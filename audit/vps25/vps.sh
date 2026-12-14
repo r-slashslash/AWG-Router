@@ -845,6 +845,71 @@ bye)  # стенд прочь целиком: его папки и снимки;
   res "bye: $P $([ -e "$P" ] && echo left || echo gone), $L $([ -e "$L" ] && echo left || echo gone), $SNAP $([ -e "$SNAP" ] && echo left || echo gone)" ;;
 
 # ---- часть 5б: новая установка ветки с выключенными протоколами (основа — audit/m6/ni.sh части 4б) ----
+# ---- проверка Ч, часть 2а5 (остаток 2а.14): режим хоста на модуле ядра, WireGuard и «оба» через настоящую перезагрузку,
+# настоящее зависание остановки службы ----
+swoffw)  # только WireGuard выключить (AmneziaWG и SOCKS5 включены); взгляд — с первых секунд следующей загрузки
+  res "swoffw: WireGuard off: $(api PUT server '{"wg": {"on": false}}' | head -c 160 | noip)"
+  sleep 15
+  cp "$HERE/nwatch.py" "$P/"; echo "awg:$(ni_ap) wg:$(ni_wgp)" >"$L/ni-ports"; touch "$P/nw-on"
+  probesvc; live 7200; sleep 5; date +%s.%N >"$L/sw-t0"
+  sw_check "swoffw (before the reboot)" '[true, false, true]' ;;
+
+swpostw)  # после настоящей загрузки: WireGuard выключен, AmneziaWG и SOCKS5 включены
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 150 ]; do sleep 5; done
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  b0=$(python3 -c "import time; print(time.time() - float(open('/proc/uptime').read().split()[0]))")
+  res "swpostw: boot.sh (the look every 0.05 s) started $(python3 -c "print(round($t0 - $b0, 1))")s after the kernel"
+  t=$(wait_panel 1.27.0 300) && res "swpostw: the panel sees the server (${t}s)" || res "swpostw: FAIL the panel does NOT see the server"
+  sleep 30
+  sw_watch "swpostw: from the first seconds of the boot" "$t0"
+  sw_watch "swpostw: from the switch-off through the real reboot" "$(cat "$L/sw-t0" 2>/dev/null || echo 0)"
+  sw_check "swpostw" '[true, false, true]'
+  res "swpostw: host - awg-quick@awg0 $(systemctl is-active awg-quick@awg0 2>/dev/null | head -1)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1), awg-router-wg $(systemctl is-active awg-router-wg 2>/dev/null | head -1)/$(systemctl is-enabled awg-router-wg 2>/dev/null | head -1), awgw0 $([ -d /sys/class/net/awgw0 ] && echo UP || echo none), engine $(ip -d link show awg0 2>/dev/null | grep -oE 'amneziawg|tun' | head -1)"
+  t=$(wait_site2 150) && res "swpostw: the AmneziaWG client (on) reaches SITE2 (${t}s)" || res "swpostw: FAIL the AmneziaWG client does NOT reach SITE2"
+  n=$(awk -v t="$t0" '$1 >= t' "$L/probe-wg.log" 2>/dev/null | wc -l)
+  ok=$(awk -v t="$t0" '$1 >= t && $3 == "OK"' "$L/probe-wg.log" 2>/dev/null | wc -l)
+  hs=$(ip netns exec uwg wg show wgc latest-handshakes 2>/dev/null | awk '{print $2}')
+  [ "$ok" = 0 ] && [ "$n" -gt 0 ] && res "swpostw: the WireGuard client of the switched-off server gets nowhere: SITE2 0 of $n tries, handshake ${hs:-?} (as it must)" \
+    || res "swpostw: FAIL SW-WG the WireGuard client of the switched-off server: OK $ok of $n, handshake ${hs:-?}"
+  for u in loc out4; do
+    t=$(wait_log "$L/sp-$u.log" 120 2) && res "swpostw: SOCKS5 (on) $u reaches SITE2 (${t}s)" || res "swpostw: FAIL SOCKS5 $u does NOT reach SITE2 ($(tail -n 1 "$L/sp-$u.log"))"
+  done
+  res "swpostw: AmneziaWG off as well (both off for the next reboot): $(api PUT server '{"awg_on": false}' | head -c 160 | noip)"
+  sleep 15
+  cp "$HERE/nwatch.py" "$P/"; echo "awg:$(ni_ap) wg:$(ni_wgp)" >"$L/ni-ports"; touch "$P/nw-on"
+  probesvc; live 7200; sleep 5; date +%s.%N >"$L/sw-t0"
+  sw_check "swpostw (both off, before the reboot)" '[false, false, true]' ;;
+
+hang)  # $3 awg | wg: остановка службы висит без срока (ExecStop спит раньше своей остановки, TimeoutStopSec=infinity) — выключатель из панели
+  case "$3" in awg) unit=awg-quick@awg0; body='{"awg_on": false}'; on='{"awg_on": true}'; ifc=awg0; dd=/etc/systemd/system/awg-quick@awg0.service.d ;;
+               *) unit=awg-router-wg; body='{"wg": {"on": false}}'; on='{"wg": {"on": true}}'; ifc=awgw0; dd=/etc/systemd/system/awg-router-wg.service.d ;; esac
+  orig=$(systemctl cat "$unit" 2>/dev/null | awk '/^# \//{n++} n == 1 && /^ExecStop=/')
+  mkdir -p "$dd"
+  { printf '[Service]\nExecStop=\nExecStop=/bin/sleep 100003\n'; [ -n "$orig" ] && echo "$orig"; printf 'TimeoutStopSec=infinity\n'; } >"$dd/zz-audit-hang.conf"
+  systemctl daemon-reload
+  res "hang $3: $unit stop hangs now (its own ExecStop after the sleep: [$(echo "$orig" | tr '\n' ';' | noip)])"
+  t0=$(date +%s.%N)
+  ( r=$(api PUT server "$body"); echo "$(since "$t0") $r" >"$L/hang-$3.out" ) &
+  bg=$!
+  sleep 5
+  t1=$(date +%s.%N); g=$(api GET server | head -c 60); res "hang $3: GET /api/server while the switch waits - answered in $(since "$t1")s"
+  t1=$(date +%s.%N); r2=$(api PUT server '{"socks": {"on": false}}' | head -c 120 | noip); res "hang $3: SOCKS5 off while the switch waits - answered in $(since "$t1")s: $r2"
+  t1=$(date +%s.%N); r2=$(api PUT server '{"socks": {"on": true}}' | head -c 120 | noip); res "hang $3: SOCKS5 back on - answered in $(since "$t1")s"
+  for s in 15 45 75; do
+    sleep $(( s - ${prev:-5} )); prev=$s
+    res "hang $3: +${s}s - the switch request $([ -s "$L/hang-$3.out" ] && echo "answered in $(cut -d' ' -f1 "$L/hang-$3.out")s: $(cut -d' ' -f2- "$L/hang-$3.out" | head -c 160 | noip)" || echo 'still waiting'); $unit $(systemctl is-active "$unit" 2>/dev/null | head -1); $ifc $([ -d "/sys/class/net/$ifc" ] && echo UP || echo none); api $(ni_sw)"
+  done
+  if [ "$3" = wg ]; then n0=$(wc -l <"$L/probe-wg.log"); sleep 20; ok=$(tail -n +"$((n0 + 2))" "$L/probe-wg.log" | awk '$3 == "OK"' | wc -l); res "hang $3: the WireGuard client while the panel says off and the stop hangs: SITE2 OK $ok in 20 s"
+  else n0=$(wc -l <"$L/probe.log"); sleep 20; ok=$(tail -n +"$((n0 + 2))" "$L/probe.log" | awk '$3 == "OK"' | wc -l); res "hang $3: the AmneziaWG client while the panel says off and the stop hangs: SITE2 OK $ok in 20 s"; fi
+  pkill -f 'sleep 100003'; rm -f "$dd/zz-audit-hang.conf"; rmdir "$dd" 2>/dev/null; systemctl daemon-reload
+  sleep 30; wait "$bg" 2>/dev/null
+  res "hang $3: the hang gone +30s: request $([ -s "$L/hang-$3.out" ] && echo "answered in $(cut -d' ' -f1 "$L/hang-$3.out")s" || echo 'no answer'); $unit $(systemctl is-active "$unit" 2>/dev/null | head -1)/$(systemctl is-enabled "$unit" 2>/dev/null | head -1); $ifc $([ -d "/sys/class/net/$ifc" ] && echo UP || echo none); api $(ni_sw)"
+  sleep 20
+  res "hang $3: one pass later: $unit $(systemctl is-active "$unit" 2>/dev/null | head -1); $ifc $([ -d "/sys/class/net/$ifc" ] && echo UP || echo none); api $(ni_sw); events: $(api GET events 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); e=d.get("events", d) if isinstance(d, dict) else d; print([str(x.get("msg") or x.get("key"))[:60] for x in (e or [])[-5:]])' 2>/dev/null | noip)"
+  res "hang $3: back on: $(api PUT server "$on" | head -c 120 | noip)"
+  if [ "$3" = wg ]; then t=$(wait_wg 120) && res "hang $3: the WireGuard client reaches SITE2 again (${t}s)" || res "hang $3: FAIL the WireGuard client does NOT reach SITE2 after on"
+  else t=$(wait_site2 150) && res "hang $3: the AmneziaWG client reaches SITE2 again (${t}s)" || res "hang $3: FAIL the AmneziaWG client does NOT reach SITE2 after on"; fi ;;
+
 swck)  # $3 метка, $4 ожидаемые выключатели
   sw_check "$3" "$4"; iv "$3" ;;
 

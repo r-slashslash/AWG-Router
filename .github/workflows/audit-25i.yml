@@ -1,4 +1,6 @@
-# Проверка Ч, часть 2а4 (2а.18, 2а.14): phase:t — 1.26.0 над контейнером «как у приложения» → обновление на ветку (С10) →
+# Проверка Ч, часть 2а5 (остаток 2а.14): phase:u — режим хоста на модуле ядра, WireGuard выключен → настоящая перезагрузка →
+# оба выключены → настоящая перезагрузка → включение → настоящее зависание остановки службы под выключателем; удалить с веткой.
+# Часть 2а4 (2а.18, 2а.14): phase:t — 1.26.0 над контейнером «как у приложения» → обновление на ветку (С10) →
 # WireGuard, SOCKS5, копия 1.27.0 → AmneziaWG выключен → настоящая перезагрузка (взгляд и ворота с первых секунд) → включение,
 # выключение → откат на 1.26.0 с выключенным → копия 1.27.0 в настоящую 1.26.0 → снова вперёд (С10 один раз) → выключен →
 # удаление «убрать всё» (ворота, вход приложения) → VPS как был. Ветка audit-tmp-ch2a4-vps = audit-tmp-ch2a2-vps + эти шаги;
@@ -29,7 +31,7 @@
 name: audit-25i
 on:
   push:
-    branches: [audit-tmp-ch2a4-vps]
+    branches: [audit-tmp-ch2a5-vps]
 permissions:
   contents: read
 concurrency:
@@ -50,7 +52,7 @@ jobs:
           modinfo -F version amneziawg 2>/dev/null || echo none
           ls -d /opt/awg-router /opt/awgr25 /var/lib/awgr25 2>/dev/null || true
   images:
-    if: contains(github.event.head_commit.message, 'phase:t') || contains(github.event.head_commit.message, 'phase:s') || contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m') || (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')))
+    if: contains(github.event.head_commit.message, 'phase:u') || contains(github.event.head_commit.message, 'phase:t') || contains(github.event.head_commit.message, 'phase:s') || contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m') || (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')))
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -1082,6 +1084,147 @@ jobs:
       - name: Both on after the boot
         if: always()
         run: $V swon
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  u1:
+    if: contains(github.event.head_commit.message, 'phase:u')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (host mode, the kernel module)
+        run: $V pre host
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        run: $V up branch
+      - name: 2a.11 - the switches of an updated install (no record)
+        if: always()
+        run: $V swck "after the update" '[true, true, false]'
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: WireGuard off from the panel, AmneziaWG and SOCKS5 stay on
+        run: $V swoffw
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (WireGuard off)
+        run: $V reboot "WireGuard off (host mode)"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  uw1:
+    if: contains(github.event.head_commit.message, 'phase:u')
+    needs: [u1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  u2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
+    needs: [uw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - WireGuard stays off, AmneziaWG and SOCKS5 work; then AmneziaWG off too
+        run: $V swpostw
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (both off)
+        run: $V reboot "AmneziaWG and WireGuard off (host mode)"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  uw2:
+    if: contains(github.event.head_commit.message, 'phase:u')
+    needs: [u2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  u3:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
+    needs: [uw2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - the switched-off stay off, SOCKS5 works
+        run: $V swpost
+      - name: Both on after the boot
+        if: always()
+        run: $V swon
+      - name: A real hang of the WireGuard service's stop under the switch
+        if: always()
+        run: $V hang wg
+      - name: A real hang of the AmneziaWG service's stop under the switch
+        if: always()
+        run: $V hang awg
       - name: Where the clients got SITE1
         if: always()
         run: $V leaks
