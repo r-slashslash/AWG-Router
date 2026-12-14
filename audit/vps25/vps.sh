@@ -67,7 +67,8 @@ def call(m, p, body=None):
         return {"error": str(e)[:200]}
 call("POST", "login", {"password": "$(envget PANEL_PASSWORD)"})
 m, p, b = sys.argv[1:4]
-print(json.dumps(call(m, p, json.loads(b) if b else None)))
+# тело «@файл» — из файла (копия панели больше предела одного аргумента оболочки; часть 2а4)
+print(json.dumps(call(m, p, json.loads(open(b[1:]).read() if b.startswith("@") else b) if b else None)))
 PY
 }
 jq_py() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
@@ -551,7 +552,8 @@ prep)  # клиент AmneziaWG, мёртвый выход «По умолчан
   sleep 45
   api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}, {\"lists\": [\"ru\"], \"outbound\": \"direct\", \"enabled\": true}]}" | grep -q http_error \
     && res "prep: routing failed"
-  api PUT server '{"panel_dns": true, "confirm": true}' | head -c 160 | noip; echo
+  # контейнер «как у приложения» (часть 2а4) — без «DNS на сервере», как у стенда этапа 2.3 (audit/vps6)
+  [ -f "$P/app" ] || { api PUT server '{"panel_dns": true, "confirm": true}' | head -c 160 | noip; echo; }
   sleep 20
   api GET "users/$(qk "$pk")/config" | jq_py 'd["conf"]' >"$L/client-orig.conf"
   port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$L/client-orig.conf")
@@ -782,7 +784,7 @@ clean)
   systemctl disable awgr25-probe.service >/dev/null 2>&1; rm -f /etc/systemd/system/awgr25-probe.service; systemctl daemon-reload
   systemctl reset-failed awgr25-live.service >/dev/null 2>&1
   pkill -f "python3 $P/" 2>/dev/null; pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
-  pkill -f "$HERE/msamp.py" 2>/dev/null; rm -f "$P/nw-on"
+  pkill -f "$HERE/msamp.py" 2>/dev/null; rm -f "$P/nw-on" "$P/gw-on"
   for n in usite ucli uout uwg; do ip netns del "$n" 2>/dev/null; done
   for i in usite0 uc0 uo0 uw0; do ip link del "$i" 2>/dev/null; done
   if command -v awg-router >/dev/null 2>&1 && [ -d "$DIR" ]; then
@@ -1068,4 +1070,220 @@ rcap)  # разбор записи: каждое соединение к пор�
   res "rcap: the SOCKS5 program's log (tail): $(docker logs --tail 30 awg-router-socks 2>&1 | tail -n 12 | tr '\n' '|' | noip | cut -c1-900)" ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
+# ---- проверка Ч, часть 2а4 (phase:t): вход «как у приложения» с выключенным AmneziaWG через настоящую перезагрузку и кто
+# снимает его ворота без срока (2а.18); копия 1.27.0 на настоящей 1.26.0 после отката и снова вперёд, С10 (2а.14) ----
+apre)  # 1.26.0 над контейнером «как у приложения» (основа — audit/vps6 этапа 2.3): образ сервера 1.26.0 под именем amnezia-awg2,
+       # конфиг — initserver образа панели 1.26.0, свой start.sh с NAT в любой интерфейс, --restart always; потом установщик
+  [ -e "$DIR" ] && { res "apre: $DIR exists - the VPS is not clean, stop"; exit 1; }
+  for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do docker container inspect "$x" >/dev/null 2>&1 && { res "apre: container $x exists, stop"; exit 1; }; done
+  [ -e /etc/amnezia/amneziawg ] && { res "apre: /etc/amnezia/amneziawg exists - a host server left, stop"; exit 1; }
+  ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print $1}' | sort -u >"$P/ufw-before"
+  echo container >"$P/mode"; touch "$P/app"; rm -f "$P/sport" "$P/wgc.conf"
+  tmp=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$tmp/a.tgz" "$REL_URL" && sum=$(curl -fsSL --retry 3 "$REL_URL.sha256" | awk '{print $1}') \
+    && echo "$sum  $tmp/a.tgz" | sha256sum -c --status || { res "apre: release download failed"; exit 1; }
+  mkdir -p "$DIR" && tar -xzf "$tmp/a.tgz" --strip-components=1 -C "$DIR"; rm -rf "$tmp"
+  srv=$(sed -n 's/^SERVER_IMAGE=//p' "$DIR/IMAGES"); pan=$(sed -n 's/^PANEL_IMAGE=//p' "$DIR/IMAGES")
+  for im in "$srv" "$pan"; do
+    ok=0; for i in 1 2 3 4 5 6 7 8; do docker pull -q "$im" >/dev/null 2>"$L/pull.err" && { ok=1; break; }; sleep 30; done
+    [ "$ok" = 1 ] || { res "apre: FAIL pull failed 8 times: $(tail -c 300 "$L/pull.err" | tr '\n' ' ')"; exit 1; }
+    res "apre: pulled ${im##*/} (try $i)"
+  done
+  rm -rf "$P/appconf"; mkdir -p "$P/appconf"
+  docker run --rm --network none -v "$P/appconf:/out" "$pan" python3 -m app.initserver --out /out --port 4711 --subnet 10.8.2.0/24 >/dev/null \
+    || { res "apre: FAIL initserver"; exit 1; }
+  cat >"$P/app-start.sh" <<'APP'
+#!/bin/bash
+awg-quick down /opt/amnezia/awg/awg0.conf 2>/dev/null
+awg-quick up /opt/amnezia/awg/awg0.conf
+iptables -A FORWARD -i awg0 -j ACCEPT
+iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT
+iptables -t nat -A POSTROUTING -s 10.8.2.0/24 -j MASQUERADE
+tail -f /dev/null
+APP
+  chmod 755 "$P/app-start.sh"
+  docker create --name amnezia-awg2 --restart always --log-driver none --cap-add=NET_ADMIN --cap-add=SYS_MODULE \
+    --device /dev/net/tun -p 4711:4711/udp -v /lib/modules:/lib/modules --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+    "$srv" >/dev/null || { res "apre: FAIL docker create"; exit 1; }
+  docker cp "$P/appconf/." amnezia-awg2:/opt/amnezia/awg/ && docker cp "$P/app-start.sh" amnezia-awg2:/opt/amnezia/start.sh
+  docker start amnezia-awg2 >/dev/null; sleep 4
+  res "apre: the app-like container $(cst amnezia-awg2), listen port in it: $(docker exec amnezia-awg2 awg show awg0 listen-port 2>&1 | head -1)"
+  t0=$(date +%s.%N); mark "install 1.26.0 over the app-like container"
+  env AWGR_MODE=container AWGR_ACCESS=ssh bash "$DIR/install.sh" </dev/null >"$L/install.log" 2>&1
+  rc=$?; hide_secrets "$DIR"; tail -n 4 "$L/install.log" | noip
+  t=$(wait_panel 1.26.0 300) && res "apre: install 1.26.0 rc=$rc in $(since "$t0")s; the panel sees the server; input $(cst amnezia-awg2)" \
+    || { res "apre: FAIL install rc=$rc, the panel does NOT see the server"; exit 1; }
+  iv "1.26.0 installed (app-like input)" ;;
+
+c10a)  # С10 при настоящем обновлении: что WireGuard получил из настроек AmneziaWG (один раз), потом правка поля WireGuard
+  python3 - "$DIR/data/state.json" <<'PY' | tee -a "$L/results.txt"
+import json, sys
+st = json.load(open(sys.argv[1])); s = st.get("settings") or {}; wg = s.get("wg") or {}
+keys = ("client_host", "extra_hosts", "out_hosts", "out_main", "docker_visible", "shaping")
+got = {k: ("same" if wg.get(k) == s.get(k) else "differs") for k in keys if k in wg}
+print(f"RESULT sw c10a: after the real update settings.wg has {sorted(wg)}; copied from AmneziaWG: {got}; "
+      f"AmneziaWG had {[k for k in keys if s.get(k) not in (None, '', [], {})]}; upgraded marks {sorted(st.get('upgraded') or [])[-6:]}")
+PY
+  want=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["settings"]; print("false" if (s.get("wg") or {}).get("docker_visible", s.get("docker_visible")) else "true")' "$DIR/data/state.json")
+  echo "$want" >"$P/c10-want"
+  res "c10a: WireGuard docker_visible -> $want: $(api PUT server "{\"wg\": {\"docker_visible\": $want}, \"confirm\": true}" | head -c 200 | noip)"
+  res "c10a: now settings.wg.docker_visible = $(python3 -c 'import json,sys; print((json.load(open(sys.argv[1]))["settings"].get("wg") or {}).get("docker_visible"))' "$DIR/data/state.json")" ;;
+
+c10b)  # после отката, копии 1.27.0 в 1.26.0 и снова вперёд: правка WireGuard осталась (С10 не повторилась)?
+  want=$(cat "$P/c10-want" 2>/dev/null)
+  got=$(python3 -c 'import json,sys; print(str((json.load(open(sys.argv[1]))["settings"].get("wg") or {}).get("docker_visible")).lower())' "$DIR/data/state.json")
+  [ "$got" = "$want" ] && res "c10b: settings.wg.docker_visible = $got - the edit made before the rollback stays (С10 once)" \
+    || res "c10b: FAIL C10-AGAIN settings.wg.docker_visible = $got, the edit before the rollback was $want"
+  res "c10b: settings.wg now: $(python3 -c 'import json,sys; w=json.load(open(sys.argv[1]))["settings"].get("wg") or {}; print({k: w[k] for k in sorted(w) if k not in ("out_hosts",)})' "$DIR/data/state.json" | cut -c1-300 | noip)" ;;
+
+tbak)  # копия 1.27.0 со всем: AmneziaWG (вход «как у приложения»), WireGuard, SOCKS5 включён с двумя пользователями
+  api GET backup >"$P/bak127.json"; chmod 600 "$P/bak127.json"
+  python3 - "$P/bak127.json" <<'PY' | tee -a "$L/results.txt"
+import json, sys
+b = json.load(open(sys.argv[1])); s = (b.get("state") or {}).get("settings") or {}
+sx = b.get("server_socks") or {}
+print(f"RESULT sw tbak: backup {len(open(sys.argv[1]).read()) // 1024} KB, format {b.get('format')}, sections "
+      f"{sorted(k for k in b if k.startswith('server'))}; server.kind {(b.get('server') or {}).get('kind')}; "
+      f"awg_on {s.get('awg_on')}, wg.on {(s.get('wg') or {}).get('on')}, socks.on {(s.get('socks') or {}).get('on')}; "
+      f"server_socks keys {sorted(sx)[:8]}")
+PY
+  ;;
+
+toff)  # $3 метка, $4 boot | -: AmneziaWG (вход «как у приложения») выключить из панели: запись own=false, политика «no» (его
+       # прежняя — в app-autostart.json), остановка, ворота без срока; boot — взгляд и ворота с первых секунд следующей загрузки
+  res "toff ($3): AmneziaWG off: $(api PUT server '{"awg_on": false}' | head -c 160 | noip)"
+  sleep 15
+  res "toff ($3): app-autostart.json: $(cat "$DIR/data/app-autostart.json" 2>/dev/null | tr -d '\n ' | head -c 200 || echo none)"
+  if [ "${4:-}" = boot ]; then
+    cp "$HERE/nwatch.py" "$HERE/gwatch.py" "$P/"; echo "awg:$(ni_ap) wg:$(ni_wgp)" >"$L/ni-ports"; touch "$P/nw-on" "$P/gw-on"
+    probesvc; live 7200; sleep 5; date +%s.%N >"$L/sw-t0"
+  fi
+  sw_check "toff ($3)" '[false, true, true]' ;;
+
+tpost)  # после настоящей загрузки: вход приложения (выключен) ни разу не запущен, его порт не слушал, ворота — когда встали
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 150 ]; do sleep 5; done
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  b0=$(python3 -c "import time; print(time.time() - float(open('/proc/uptime').read().split()[0]))")
+  res "tpost: boot.sh (the looks every 0.05 s and 0.1 s) started $(python3 -c "print(round($t0 - $b0, 1))")s after the kernel"
+  t=$(wait_panel 1.27.0 300) && res "tpost: the panel sees the server (${t}s)" || res "tpost: FAIL the panel does NOT see the server"
+  sleep 30
+  python3 - "$L/nwatch.log" "$L/gwatch.log" "$t0" "$(docker inspect -f '{{.State.StartedAt}}' awg-router 2>/dev/null)" <<'PY' | tee -a "$L/results.txt"
+import datetime, sys
+nw, gw, t0, started = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
+def lines(f):
+    try:
+        return [l.split() for l in open(f).read().splitlines()]
+    except OSError:
+        return []
+try:
+    ps = datetime.datetime.fromisoformat(started[:26].rstrip("Z")).replace(tzinfo=datetime.timezone.utc).timestamp() - t0
+except ValueError:
+    ps = None
+bad, n = [], 0
+for p in lines(nw):
+    try:
+        t = float(p[0])
+    except (ValueError, IndexError):
+        continue
+    if t < t0:
+        continue
+    n += 1
+    kv = dict(x.split("=", 1) for x in p[1:] if "=" in x)
+    if kv.get("awg") == "running":
+        bad.append(f"+{t - t0:.2f}s awg=running")
+    lis = [x for x in kv.get("listen", "[]").strip("[]").split(",") if x.startswith("awg:")]
+    if lis:
+        bad.append(f"+{t - t0:.2f}s listen={lis}")
+first_gate, holes, g = None, [], 0
+for p in lines(gw):
+    try:
+        t = float(p[0])
+    except (ValueError, IndexError):
+        continue
+    if t < t0:
+        continue
+    g += 1
+    forever = "forever" in p[1]
+    if forever and first_gate is None:
+        first_gate = t - t0
+    elif not forever and first_gate is not None:
+        holes.append(f"+{t - t0:.2f}s {p[1]}")
+print(f"RESULT sw tpost: from the boot - {n} look lines; the panel container started at +{ps if ps is None else round(ps, 1)}s; "
+      f"gate lines {g}; the off gate (forever) first at +{first_gate if first_gate is None else round(first_gate, 2)}s")
+if bad:
+    print(f"RESULT sw tpost: FAIL APP-UP the switched-off app-like input ran or its port listened: {'; '.join(bad[:6])}")
+else:
+    print("RESULT sw tpost: the switched-off app-like input never ran and its port never listened from the first seconds of the boot (as it must)")
+if first_gate is None:
+    print("RESULT sw tpost: FAIL APP-GATE no off gate after the boot")
+elif holes:
+    print(f"RESULT sw tpost: FAIL APP-GATE-HOLE the off gate went away while off: {'; '.join(holes[:4])}")
+PY
+  sw_check "tpost" '[false, true, true]'
+  ni_client_quiet "tpost"
+  t=$(wait_wg 120) && res "tpost: the WireGuard client (on) reaches SITE2 (${t}s)" || res "tpost: FAIL the WireGuard client does NOT reach SITE2"
+  for u in loc out4; do
+    t=$(wait_log "$L/sp-$u.log" 120 2) && res "tpost: SOCKS5 (on) $u reaches SITE2 (${t}s)" || res "tpost: FAIL SOCKS5 $u does NOT reach SITE2 ($(tail -n 1 "$L/sp-$u.log"))"
+  done
+  iv "tpost" ;;
+
+gtl)  # $3 метка, $4 с какого времени (файл с отметкой): ворота — каждая смена с этого времени
+  python3 - "$L/gwatch.log" "$(cat "$4" 2>/dev/null || echo 0)" "$3" <<'PY' | tee -a "$L/results.txt"
+import sys
+f, t0, label = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+out = []
+try:
+    for l in open(f).read().splitlines():
+        p = l.split()
+        if len(p) > 1 and float(p[0]) >= t0:
+            out.append(f"+{float(p[0]) - t0:.1f}s {p[1]}")
+except (OSError, ValueError):
+    pass
+print(f"RESULT sw {label}: gates since the mark: {' | '.join(out[-8:]) or 'no change'}")
+PY
+  ;;
+
+ton)  # включение входа приложения после загрузки: ворота уходят, клиент доходит через выход (SITE2 — «Напрямую»)
+  date +%s.%N >"$L/ton-t0"
+  res "ton: AmneziaWG on: $(api PUT server '{"awg_on": true}' | head -c 160 | noip)"
+  t=$(wait_site2 150) && res "ton: the AmneziaWG client reaches SITE2 (${t}s)" || res "ton: FAIL the AmneziaWG client does NOT reach SITE2"
+  sleep 10
+  bash "$HERE/vps.sh" "$MODE" gtl "ton" "$L/ton-t0"
+  sw_check "ton" '[true, true, true]' ;;
+
+trb)  # после отката на 1.26.0 с выключенным входом приложения (откат его включает, С17): ворота, политика, клиент
+  sleep 20
+  gates=$(nft list set inet awgr_gate ports 2>/dev/null | tr -d '\n' | sed -n 's/.*elements = {\([^}]*\)}.*/\1/p' | tr -s ' ')
+  [ -z "$gates" ] && res "trb: no gates left after the rollback (as it must)" || res "trb: FAIL RB-GATE gates left after the rollback: [$gates]"
+  res "trb: the app-like input $(cst amnezia-awg2); app-autostart.json $(cat "$DIR/data/app-autostart.json" 2>/dev/null | tr -d '\n ' | head -c 160 || echo none); awg-off.json $([ -f "$DIR/data/awg-off.json" ] && echo left || echo none)"
+  t=$(wait_site2 120) && res "trb: the AmneziaWG client reaches SITE2 on 1.26.0 (${t}s)" || res "trb: FAIL the AmneziaWG client does NOT reach SITE2 on 1.26.0" ;;
+
+rbak)  # 2а.14: копия 1.27.0 (tbak: SOCKS5 включён, разделы server_wg и server_socks) — в настоящую 1.26.0 после отката
+  [ -s "$P/bak127.json" ] || { res "rbak: FAIL no backup"; exit 1; }
+  python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); json.dump({"backup": b, "server": True, "server_wg": True, "server_socks": True}, open(sys.argv[2], "w"))' "$P/bak127.json" "$P/rbody.json"
+  chmod 600 "$P/rbody.json"
+  r=$(api POST restore "@$P/rbody.json")
+  res "rbak: 1.26.0 restore of the 1.27.0 backup (every tick): $(echo "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in d if k in ("ok", "restarted", "ports", "moved_n", "http_error", "body", "error")})' | cut -c1-300 | noip)"
+  if echo "$r" | grep -q http_error; then
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["server"]=False; json.dump(d, open(sys.argv[1], "w"))' "$P/rbody.json"
+    r=$(api POST restore "@$P/rbody.json")
+    res "rbak: again without the AmneziaWG server: $(echo "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in d if k in ("ok", "restarted", "ports", "http_error", "body", "error")})' | cut -c1-300 | noip)"
+  fi
+  rm -f "$P/rbody.json"
+  sleep 20
+  python3 - "$DIR/data/state.json" <<'PY' | tee -a "$L/results.txt"
+import json, sys
+s = json.load(open(sys.argv[1])).get("settings") or {}
+print(f"RESULT sw rbak: 1.26.0 state after the restore - settings.wg {'kept' if 'wg' in s else 'none'}, settings.socks "
+      f"{'kept: on=' + str((s.get('socks') or {}).get('on')) if 'socks' in s else 'none'}, awg_on {s.get('awg_on', 'none')}")
+PY
+  res "rbak: 1.26.0 version $(ver), target exists $(api GET state | jq_py 'bool(d["target"] and d["target"]["exists"])' 2>/dev/null); SOCKS5 container $(cst awg-router-socks); port $([ -s "$P/sport" ] && echo "$(cat "$P/sport" | sed 's/.*/set/'): [$(ni_listen "$(cat "$P/sport")")]" || echo none)"
+  t=$(wait_site2 120) && res "rbak: the AmneziaWG client reaches SITE2 on 1.26.0 after the restore (${t}s)" || res "rbak: FAIL the AmneziaWG client does NOT reach SITE2 after the restore" ;;
+
+tgone)  # после удаления «убрать всё» с выключенным входом приложения: ворот нет, вход приложения — его политика и запущен
+  gates=$(nft list set inet awgr_gate ports 2>/dev/null | tr -d '\n' | sed -n 's/.*elements = {\([^}]*\)}.*/\1/p' | tr -s ' ')
+  tab=$(nft list table inet awgr_gate >/dev/null 2>&1 && echo yes || echo no)
+  [ -z "$gates" ] && res "tgone: no gates after the uninstall (table awgr_gate: $tab)" || res "tgone: FAIL UN-GATE gates left after the uninstall: [$gates]"
+  res "tgone: the app-like input after the uninstall: $(cst amnezia-awg2) (its policy before the panel: always)"
+  nft delete table inet awgr_gate 2>/dev/null; true ;;
 esac

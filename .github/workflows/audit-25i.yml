@@ -1,8 +1,13 @@
+# Проверка Ч, часть 2а4 (2а.18, 2а.14): phase:t — 1.26.0 над контейнером «как у приложения» → обновление на ветку (С10) →
+# WireGuard, SOCKS5, копия 1.27.0 → AmneziaWG выключен → настоящая перезагрузка (взгляд и ворота с первых секунд) → включение,
+# выключение → откат на 1.26.0 с выключенным → копия 1.27.0 в настоящую 1.26.0 → снова вперёд (С10 один раз) → выключен →
+# удаление «убрать всё» (ворота, вход приложения) → VPS как был. Ветка audit-tmp-ch2a4-vps = audit-tmp-ch2a2-vps + эти шаги;
+# удалить вместе с ней; метку audit-ch2a4-panel в пакете ghcr.io — владелец.
 # Проверка Ч, часть 2а2 (2а.01, 2а.11): phase:s — обновление 1.26.0 → ветка (выключатели обновившегося: записи нет),
 # выключение AmneziaWG и WireGuard из панели, настоящая перезагрузка, взгляд с первых секунд загрузки, включение. Ветка
 # audit-tmp-ch2a2-vps = audit-tmp-25i + v1.27.0 (dec0615); удалить вместе с ней.
 # ВРЕМЕННЫЙ стенд этапа 2.5, часть 5 (1.27.0): один образ на тестовом VPS в России (audit/vps25/vps.sh). Задание images
-# собирает образ ветки (amd64) на машине GitHub и кладёт его в ghcr.io меткой audit-ch2a2-panel; на VPS — архив кода с IMAGES
+# собирает образ ветки (amd64) на машине GitHub и кладёт его в ghcr.io меткой audit-ch2a4-panel; на VPS — архив кода с IMAGES
 # одной строкой на него (обновление его скачивает по-настоящему). Перезагрузки — настоящие: задание VPS кончается
 # перезагрузкой, следующее ждёт раннер (задание wait на машине GitHub — 150 с).
 # Фазы — словами в сообщении коммита:
@@ -20,15 +25,15 @@
 # включения (n1) → снаружи из настоящего интернета (x1: машина GitHub; цель — шифром) → перезагрузка (n2, w1) → после загрузки
 # всё ещё выключено (n3) → снаружи (x2) → включение каждого (n4) → снаружи (x3) → перезагрузка (n5, w2) → работает (n6) →
 # снаружи (x4) → удаление «убрать всё», VPS как был (n7).
-# Удалить вместе с веткой audit-tmp-25i; метку audit-ch2a2-panel в пакете ghcr.io — владелец.
+# Удалить вместе с веткой audit-tmp-25i; метку audit-ch2a4-panel в пакете ghcr.io — владелец.
 name: audit-25i
 on:
   push:
-    branches: [audit-tmp-ch2a2-vps]
+    branches: [audit-tmp-ch2a4-vps]
 permissions:
   contents: read
 concurrency:
-  group: audit-ch2a2-vps
+  group: audit-ch2a4-vps
   cancel-in-progress: false
 jobs:
   diag:
@@ -45,7 +50,7 @@ jobs:
           modinfo -F version amneziawg 2>/dev/null || echo none
           ls -d /opt/awg-router /opt/awgr25 /var/lib/awgr25 2>/dev/null || true
   images:
-    if: contains(github.event.head_commit.message, 'phase:s') || contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m') || (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')))
+    if: contains(github.event.head_commit.message, 'phase:t') || contains(github.event.head_commit.message, 'phase:s') || contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m') || (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')))
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -55,7 +60,7 @@ jobs:
       panel: ${{ steps.b.outputs.panel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Build and push the branch's one image (amd64), audit-ch2a2-panel
+      - name: Build and push the branch's one image (amd64), audit-ch2a4-panel
         id: b
         env:
           TOKEN: ${{ github.token }}
@@ -63,9 +68,9 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           repo=ghcr.io/r-slashslash/awg-router
-          t0=$(date +%s); docker build -q -t "$repo:audit-ch2a2-panel" . ; echo "build $(( $(date +%s) - t0 ))s"
-          for i in 1 2 3; do docker push -q "$repo:audit-ch2a2-panel" && break; sleep 15; done
-          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-ch2a2-panel")
+          t0=$(date +%s); docker build -q -t "$repo:audit-ch2a4-panel" . ; echo "build $(( $(date +%s) - t0 ))s"
+          for i in 1 2 3; do docker push -q "$repo:audit-ch2a4-panel" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-ch2a4-panel")
           echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
           docker buildx imagetools inspect --raw "$p" | python3 -c 'import json,sys; m=json.load(sys.stdin); print("manifest:", m.get("mediaType"), "layers", sum(l.get("size", 0) for l in m.get("layers", [])) // 1024, "KB" if "layers" in m else [x.get("platform") for x in m.get("manifests", [])])' || true
   a1:
@@ -1089,6 +1094,140 @@ jobs:
       - name: Uninstall - remove everything
         if: always()
         run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  t1:
+    if: contains(github.event.head_commit.message, 'phase:t')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 over an app-like AmneziaWG container
+        run: $V apre
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        run: $V up branch
+      - name: The switches of an updated install
+        if: always()
+        run: $V swck "after the update" '[true, true, false]'
+      - name: C10 on a real update, then a WireGuard edit
+        if: always()
+        run: $V c10a
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: A 1.27.0 backup with everything
+        run: $V tbak
+      - name: AmneziaWG (app-like input) off from the panel, looks from the next boot
+        run: $V toff "before the reboot" boot
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (the app-like input off)
+        run: $V reboot "app-like input off"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  tw1:
+    if: contains(github.event.head_commit.message, 'phase:t')
+    needs: [t1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  t2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:t') }}
+    needs: [tw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - the off app-like input never ran, its gate
+        run: $V tpost
+      - name: Switched on - the gate goes, the client through
+        if: always()
+        run: $V ton
+      - name: Off again
+        if: always()
+        run: $V toff "again" -
+      - name: Rollback to 1.26.0 with the app-like input off
+        if: always()
+        run: $V rollback
+      - name: After the rollback - gates, its policy, the client
+        if: always()
+        run: $V trb
+      - name: The 1.27.0 backup into the real 1.26.0
+        if: always()
+        run: $V rbak
+      - name: Forward to the branch again
+        if: always()
+        run: $V fwd
+      - name: C10 once - the WireGuard edit stays
+        if: always()
+        run: $V c10b
+      - name: The switches after forward
+        if: always()
+        run: $V swck "after fwd" '[true, true, true]'
+      - name: Off before the uninstall
+        if: always()
+        run: $V toff "before the uninstall" -
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: After the uninstall - gates, the app-like input
+        if: always()
+        run: $V tgone
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
       - name: The VPS as it was - the kernel module with its source, kernel.panic
         if: always()
         run: $V vpsback

@@ -16,6 +16,8 @@ echo "$(date +%s.%N) boot.sh start mode=$NM uptime=$(cut -d' ' -f1 /proc/uptime)
 pkill -f "python3 $P/" 2>/dev/null
 # часть 5б: взгляд «что поднято и что слушает» — первым, с первых секунд загрузки (служба — до Docker и служб серверов)
 [ -f "$P/nw-on" ] && nohup python3 "$P/nwatch.py" "$L/ni-ports" "$DUR" >>"$L/nwatch.log" 2>&1 &
+# проверка Ч, часть 2а4: ворота порта раз в 0,1 с — тоже с первых секунд загрузки
+[ -f "$P/gw-on" ] && nohup python3 "$P/gwatch.py" "$DUR" >>"$L/gwatch.log" 2>&1 &
  pkill -f "$P/bin/amneziawg-go" 2>/dev/null; pkill -f "http.server --bind 203.0.113.8" 2>/dev/null
 for n in usite ucli uout uwg; do ip netns del "$n" 2>/dev/null; done
 for i in usite0 uc0 uo0 uw0; do ip link del "$i" 2>/dev/null; done
