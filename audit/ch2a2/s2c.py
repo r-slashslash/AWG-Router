@@ -396,10 +396,65 @@ def c16(eng, pid_of, port, login, pw):
     eng.srv.update_wg({"on": True})
 
 
+def app_run(c, d, port, app_start):
+    c.sh("docker", "rm", "-f", c.NAME)
+    c.sh("docker", "run", "-d", "--name", c.NAME, "--privileged", "--network", c.IN_NET, "--ip", c.IN_IP,
+         "--sysctl", "net.ipv4.conf.all.rp_filter=2", "--restart", "always", "-p", f"{port}:{port}/udp",
+         "-v", f"{d}:/opt/amnezia/awg", "-v", f"{app_start}:/opt/amnezia/start.sh:ro", *c.SRV_ENTRY, c.IMAGE, *c.SRV_CMD)
+
+
+def window(c, label, secs, do):
+    """Окно: поток UDP клиента AmneziaWG к SITE2, пробы раз в 0,25 с, переподключение всё окно, Pid входа раз в 20 мс."""
+    s0, n0 = site_counts(), c._counts()
+    st = stream(c.CLI_NS, secs + 2)
+    va = Visits(lambda: c.visit(c.CLI_NS, S2), 0.25)
+    t0 = time.time()
+    pw_ = PidWatch(c.NAME, t0)
+    out = do()
+    end = time.time() + secs
+    while time.time() < end:
+        c.reconnect(c.CLI_NS)
+        time.sleep(0.5)
+    spans = pw_.done()
+    ta, fa = va.done(t0)
+    u = st.communicate(timeout=60)[0].strip()
+    n1 = c._counts()
+    res(f"{label}: {out}; input running spans {spans[:5]}; client visits {ta} first {fa}; UDP {u}; site "
+        f"{cdiff(s0, site_counts())}; host counters to SITE (input net, router, client addr) "
+        f"{[b - a for a, b in zip(n0, n1)]}; gates {gate_elems()}")
+
+
 def c19(eng, pid_of, run_input, data):
-    """2а.19: вход «как у приложения» выключен; «приложение» пересоздаёт его с --restart always (тот же порт; другой порт)."""
+    """2а.19: вход «как у приложения» выключен; «приложение» пересоздаёт его с --restart always (тот же порт; другой порт).
+    Сначала — запись выключателя «свой» (own=True) у контейнера, который заменили чужим с тем же именем: включение по ней."""
     from app import system
     c = C
+    app_start = os.path.join(data, "app-start.sh")
+    # 0: свой вход выключен (запись own=True), «приложение» ставит под тем же именем свой контейнер (always), потом включение
+    run_input()
+    end = time.time() + 90
+    while time.time() < end and not c.visit(c.CLI_NS, S2).startswith("SITE2"):
+        c.reconnect(c.CLI_NS)
+        time.sleep(1)
+    eng.srv.update_server({"awg_on": False})
+    time.sleep(3)
+    rec = system.awg_off_load()
+    res(f"C19 own off: record own={rec.get('own')} policy={rec.get('policy')} running={pid_of(c.NAME) is not None} gates "
+        f"{gate_elems()}")
+    window(c, "C19 own off, the app puts its container under the same name (always)", 12,
+           lambda: app_run(c, data, c.R_PORT, app_start) or "made")
+    rec = system.awg_off_load()
+    res(f"C19 own stale record: own={rec.get('own')} policy={rec.get('policy')}")
+
+    def on():
+        try:
+            return f"API {eng.srv.update_server({'awg_on': True}).get('awg_on')}"
+        except Exception as e:  # noqa: BLE001
+            return f"API error {type(e).__name__}: {e}"
+    window(c, "C19 on by the stale own record (the app's container under the name)", 25, on)
+    i = system.docker_get(f"/containers/{c.NAME}/json") or {}
+    res(f"C19 after on: policy {((i.get('HostConfig') or {}).get('RestartPolicy') or {}).get('Name')}; record "
+        f"{system.awg_off_load() or 'none'}; app-autostart {system.app_autostart_load() if hasattr(system, 'app_autostart_load') else '?'}")
     run_input(app=True)
     end = time.time() + 90
     while time.time() < end and not c.visit(c.CLI_NS, c.SITE_IP).startswith("SITE"):
@@ -415,7 +470,6 @@ def c19(eng, pid_of, run_input, data):
     import re
     m = re.search(r"^PrivateKey\s*=\s*(\S+)", open(os.path.join(data, "awg0.conf")).read(), re.M)
     spub = c.sh("awg", "pubkey", input=m.group(1) + "\n").stdout.strip()
-    app_start = os.path.join(data, "app-start.sh")
     for label, newport in (("same port", None), ("new port", c.R_PORT + 7)):
         d = data
         port = c.R_PORT
@@ -427,6 +481,8 @@ def c19(eng, pid_of, run_input, data):
             open(os.path.join(d, "awg0.conf"), "w").write(txt)
             port = newport
             c.sh(*ns_cmd(c.CLI_NS, "awg", "set", "awgc", "peer", spub, "endpoint", f"{c.CLI_HOST}:{port}"), check=False)
+            rf = c.RECONNECT[c.CLI_NS][-1]             # переподключение — тоже на новый порт (иначе setconf вернёт прежний)
+            open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{port}", open(rf).read(), flags=re.M))
         s0, n0 = site_counts(), c._counts()
         st = stream(c.CLI_NS, 20)
         va = Visits(lambda: c.visit(c.CLI_NS, S2), 0.25)
