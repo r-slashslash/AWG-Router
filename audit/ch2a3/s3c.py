@@ -289,6 +289,9 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         ths = s2c.loop_start(eng)
         res(f"C setup: link {kind}; SITE3 behind a dead exit — WireGuard client {kind_of(c.visit(c.WCLI_NS, S3))}, "
             f"site3 packets {site3()}")
+        if "kedit" in ONLY or any(x.startswith("E0") for x in ONLY):
+            import s3e
+            s3e.main(c, eng, run_input, data, (port, login, pw))
         for g in ("kawg", "kapp", "kwgs"):
             if g in ONLY:
                 import s3k
