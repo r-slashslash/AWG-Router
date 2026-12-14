@@ -336,7 +336,7 @@ class UninstallStoppedTest(unittest.TestCase):
             dis = es.enter_context(mock.patch.object(routernet, "dismantle", return_value=[]))
             es.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertEqual(uninstall.main(), 0)
-        dis.assert_called_once_with("amnezia-awg2", None, away=None)      # чужой (папки нет) — без DNS без панели
+        dis.assert_called_once_with("amnezia-awg2", None, away=None, restart=True, stop=False)      # чужой (папки нет) — без DNS без панели
         self.assertFalse(any(x[1].endswith("/start") for x in d.log if x[0] == "POST"))
         self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)           # Ф2-04
 
@@ -418,7 +418,8 @@ case "$1" in
   pull) [ -n "${PULL_OUT:-}" ] && echo "$PULL_OUT"; exit "${PULL_RC:-0}" ;;
   image) [ "$2" = inspect ] && { echo "${IMG_ARCH:-amd64}"; exit 0; }; exit 0 ;;
   info) echo "${HOST_ARCH:-amd64}"; exit 0 ;;
-  inspect) case "$*" in *State.Status*) echo "${STATUS:-running}" ;; *RestartPolicy*) echo unless-stopped ;; esac; exit 0 ;;
+  inspect) case "$*" in *State.Status*) echo "${STATUS:-running}" ;; *RestartPolicy*) echo unless-stopped ;;
+             *Mounts*) [ -z "${OWN_MOUNT:-}" ] || echo "$OWN_MOUNT" ;; esac; exit 0 ;;
   run) exit "${RUN_RC:-0}" ;;
   compose) case "$*" in
              *app.leave*) if [ -n "${LEAVE_SLOW:-}" ]; then exec python3 "$LEAVE_SLOW"; fi
@@ -542,11 +543,15 @@ class ShellTest(unittest.TestCase):
                 f.write("SERVER_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:" + "b" * 64 + "\n")
 
     def test_images_downloaded_before_anything_changes(self):
+        """Оба образа 1.26.0 — когда есть свой контейнер AmneziaWG (прежний установщик сделает его заново на своём образе
+        сервера); без него образ сервера не нужен (этап 2.5, часть 4) — один."""
         self.images()
-        r, log = self.run_sh(self.leave_body())
+        r, log = self.run_sh(self.leave_body(), OWN_MOUNT=os.path.join(self.tmp, "awg-server", "data"))
         ls = self.lines(log)
         pulls = [i for i, x in enumerate(ls) if x.startswith("docker pull ")]
         self.assertEqual(len(pulls), 2)
+        r, log = self.run_sh(self.leave_body())
+        self.assertEqual(len([x for x in self.lines(log) if x.startswith("docker pull ")]), 1)
         self.assertLess(max(pulls), ls.index("docker update --restart always awg-router"))
         self.assertFalse(any(x.startswith("docker tag") for x in ls))   # только скачать: метки ставит старый установщик
 

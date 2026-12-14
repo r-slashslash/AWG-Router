@@ -1,0 +1,65 @@
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 3а (1.27.0): вход SOCKS5 на настоящей новой установке кода dec0615 на машинах GitHub —
+# основа audit/p5c этапа 2.4 (настоящие клиенты, «телефоны» за NAT, сайт за мёртвым выходом). Задания ch3a — сценарии части
+# (audit/ch3a/g3a.py: p21 куда может пользователь, p17 один логин и все места, p18 чужой за тем же NAT, p19 имена при
+# молчащем DNS, p07 splice побайтно, p09 долгое соединение через всё, p25 TCP по IPv4 и UDP на IPv6); clients и guess —
+# группы этапа 2.4 заново на коде dec0615 (после них менялся UDP: Н26–Н28). Удалить с веткой audit-tmp-ch3a-net.
+name: audit-ch3a-net
+on:
+  push:
+    branches: [audit-tmp-ch3a-net]
+permissions:
+  contents: read
+jobs:
+  stand:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: c-ch3a, mode: container, group: ch3a}
+          - {id: h-ch3a, mode: host, group: ch3a}
+          - {id: c-clients, mode: container, group: clients}
+          - {id: h-clients, mode: host, group: clients}
+          - {id: c-guess, mode: container, group: guess}
+          - {id: h-guess, mode: host, group: guess}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    name: ${{ matrix.id }}
+    env:
+      C5: sudo env C5_LOGS=/root/c5/logs bash audit/p5c/c5.sh ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Machine and the branch archive
+        run: |
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; free -m | head -2
+          git diff --quiet dec0615 HEAD -- app install.sh Dockerfile docker-compose.yml 2>/dev/null; echo "code check rc=$? (0 - dec0615; 128 - no history in the checkout)"
+          sudo mkdir -p /root/c5/logs
+          tar --exclude=./.git --exclude=./audit --exclude=./.github -czf /tmp/branch.tgz --transform 's,^\.,awg-router,' .
+          sudo cp /tmp/branch.tgz /root/c5/branch.tgz
+      - name: Client programs (hev-socks5-tunnel as the panel builds it, sing-box, Xray, nmap)
+        if: matrix.group == 'clients'
+        run: |
+          set -e
+          sudo apt-get install -y -qq nmap >/dev/null
+          docker build -q --target hev -t c5hev . >/dev/null
+          id=$(docker create c5hev); sudo docker cp "$id:/out/hev-socks5-tunnel" /usr/local/bin/; docker rm "$id" >/dev/null
+          curl -fsSL -o /tmp/sb.tgz "https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-linux-amd64.tar.gz"
+          tar -xzf /tmp/sb.tgz -C /tmp && sudo cp /tmp/sing-box-1.14.8-linux-amd64/sing-box /usr/local/bin/
+          curl -fsSL -o /tmp/xr.zip "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip"
+          mkdir -p /tmp/xr && unzip -o -q /tmp/xr.zip -d /tmp/xr && sudo cp /tmp/xr/xray /usr/local/bin/
+          /usr/local/bin/sing-box version | head -1; /usr/local/bin/xray version | head -1
+      - name: Install the branch
+        run: $C5 install
+      - name: Networks
+        run: $C5 net
+      - name: Dead exit, Direct list, DNS servers of the stand
+        run: $C5 prep
+      - name: SOCKS5 on and users
+        run: $C5 socks
+      - name: Group
+        run: $C5 ${{ matrix.group }}
+      - name: Summary
+        if: always()
+        run: $C5 summary
+      - name: Logs
+        if: always()
+        run: $C5 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 300

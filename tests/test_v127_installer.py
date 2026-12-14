@@ -266,8 +266,8 @@ class RouterRefreshTest(unittest.TestCase):
         self.assertEqual(config.ROUTER_IMAGE, "awg-router-net")
         sh = read("install.sh")
         self.assertIn("ROUTER=awg-router-net", sh)
-        self.assertIn('pull_image "$ref" "$ROUTER"', sh_fn(sh, "server_image"))
-        self.assertIn('build_image "$ROUTER"', sh_fn(sh, "server_image"))
+        # один образ на всё (этап 2.5): образ панели — под именем маршрутизатора, не под именем своего контейнера
+        self.assertIn('docker tag "$IMAGE" "$ROUTER"', sh_fn(sh, "server_image"))
         self.assertNotIn('"$SRV_NAME"', sh_fn(sh, "server_image"))
 
 
@@ -468,7 +468,7 @@ class UninstallRouterTest(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             self.assertEqual(uninstall.main(), 0)
         # away — DNS клиентов оставленного сервера (этап 2.4, часть 2д): чужой контейнер (нет папки на хосте) — без него
-        dis.assert_called_once_with("amnezia-awg2", srv, away=None)
+        dis.assert_called_once_with("amnezia-awg2", srv, away=None, restart=True, stop=False)
         eng.remove_own_addrs.assert_called_once_with()           # сети адресов — до того, как маршрутизатор уйдёт
         eng.teardown.assert_not_called()
         self.assertIn("The router container awg-router-net is removed", out.getvalue())
@@ -711,7 +711,7 @@ class InstallerShellTest(unittest.TestCase):
         """Обновление: образ → маршрутизатор на новом образе и вход к связи → замена своего контейнера → панель."""
         s = self.sh
         rt = '_in=(--input "$AMN")'          # этап 2.3, часть 5а: выключенный в панели — без --input
-        self.assertLess(s.index("server_image_step; fi"), s.index(rt))
+        self.assertLess(s.index("server_image; fi"), s.index(rt))
         self.assertLess(s.index(rt), s.index("\nrefresh_own_server\n"))
         self.assertLess(s.index("\nrefresh_own_server\n"), s.index('step "Starting"'))
         # переезд существующего входа — проходом панели (С20): без файла стража от установщика

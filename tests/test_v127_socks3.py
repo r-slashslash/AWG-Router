@@ -459,7 +459,7 @@ class UninstallTest(unittest.TestCase):
         self.assertIn("docker rm -f awg-router-socks", log)
         self.assertTrue(os.path.exists(os.path.join(self.sd, "socks.conf")))
         self.assertFalse(os.path.exists(os.path.join(self.sd, "run", "guard.nft")))
-        self.assertIn("Its users and port are kept in", out)
+        self.assertIn("its users and port are kept in", out)
 
     def test_remove_removes_users(self):
         self.m.container("amnezia-awg2", ours=True)
@@ -504,15 +504,26 @@ class OldImageTest(unittest.TestCase):
         b = os.path.join(tmp, "bin")
         os.makedirs(b)
         log = os.path.join(tmp, "docker.log")
+        # вход SOCKS5 выключен (остановлен): его Id и образ; WireGuard — нет
         with open(os.path.join(b, "docker"), "w") as f:
             f.write('#!/bin/sh\necho "docker $*" >> "$DOCKER_LOG"\n'
-                    'case "$*" in "container inspect -f {{.Image}} awg-router-socks") echo "$SOCKS_IMAGE" ;;\n'
+                    'case "$*" in "container inspect -f {{.Id}} {{.Image}} {{.State.Running}} awg-router-socks")\n'
+                    '    [ -n "$SOCKS_IMAGE" ] || exit 1; echo "5ocks $SOCKS_IMAGE false" ;;\n'
+                    '  "container inspect "*) exit 1 ;;\n'
                     '  "image inspect -f {{.Id}} awg-router:latest") echo sha256:new ;; esac\nexit 0\n')
         os.chmod(os.path.join(b, "docker"), 0o755)
-        a = SH.index("# The previous panel image is not used any more")
-        blk = SH[a:SH.index("\nfi\n", a) + 4]
+        # с этапа 2.5 — функция old_image_gone (и входы WireGuard, и SOCKS5 — по Id)
+        a = SH.index("old_inputs() {")
+        blk = SH[a:SH.index("\n}\n", SH.index("old_image_gone() {")) + 3]
+        # прежний образ — в списке до первого изменения (old_images_mark, этап 2.5, часть 4), уходит listed_images_gone
+        b2 = SH.index("listed_images_gone() {")
+        blk += SH[b2:SH.index("\n}\n", b2) + 3]
+        os.makedirs(os.path.join(tmp, "data"))
+        with open(os.path.join(tmp, "data", "old-images"), "w") as f:
+            f.write("sha256:old\n")
         open(log, "w").close()
-        subprocess.run(["bash", "-uo", "pipefail", "-c", "IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old\n" + blk],
+        subprocess.run(["bash", "-uo", "pipefail", "-c", f"DIR={tmp} IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old\n" + blk
+                        + "old_image_gone\n"],
                        env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "DOCKER_LOG": log, "SOCKS_IMAGE": image},
                        check=True, timeout=30)
         with open(log) as f:
@@ -520,16 +531,16 @@ class OldImageTest(unittest.TestCase):
 
     def test_on_the_old_image_goes_first(self):
         ls = self.go("sha256:old")
-        self.assertIn("docker rm -f awg-router-socks", ls)
-        self.assertLess(ls.index("docker rm -f awg-router-socks"), ls.index("docker image rm sha256:old"))
+        self.assertIn("docker rm -f 5ocks", ls)
+        self.assertLess(ls.index("docker rm -f 5ocks"), ls.index("docker image rm sha256:old"))
 
     def test_on_the_new_image_stays(self):
         ls = self.go("sha256:new")
-        self.assertNotIn("docker rm -f awg-router-socks", ls)
+        self.assertFalse([x for x in ls if x.startswith("docker rm")])
         self.assertIn("docker image rm sha256:old", ls)
 
     def test_none(self):
-        self.assertNotIn("docker rm -f awg-router-socks", self.go(""))
+        self.assertFalse([x for x in self.go("") if x.startswith("docker rm")])
 
 
 class CleanupScriptTest(unittest.TestCase):

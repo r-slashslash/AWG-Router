@@ -48,6 +48,14 @@ def pkt(port, data):
 
 # ===================================================================================== Н17: связки одного логина — группа
 class GroupTest(ts.Base):
+    def setUp(self):
+        super().setUp()
+        # с части 6в2 (Н26) кончившаяся связка отдаёт сопоставление, которое помолчит ASSOC_QUIET: здесь — 0,2 с, а не 5 —
+        # эти тесты о том, какое уходит (молчащее дольше 0,2 с уходит сразу); ожидание — test_v127_socks9
+        p = mock.patch.object(si, "ASSOC_QUIET", 0.2)
+        p.start()
+        self.addCleanup(p.stop)
+
     def assoc(self, login=ANNA, pw=ANNA_PW, src="127.0.0.70", cport=0, host=ts.LO, port=None):
         c, m, st = ts.hello(port or self.port, login, pw, src, host=host)
         self.assertEqual(st, b"\x01\x00")
@@ -97,10 +105,13 @@ class GroupTest(ts.Base):
         self.addCleanup(sink.close)
         ca, ua, bnd = self.assoc()
         cb, ub, _ = self.assoc()
+        ub.sendto(ts.udp_pkt(ts.SITE, sink.getsockname()[1], b"up0"), bnd)     # поток B — раньше A, дальше только шлёт
+        time.sleep(0.1)
         self.assertEqual(self.ask(ua, bnd, b"A1"), b"A1")
-        for i in range(4):
-            ub.sendto(ts.udp_pkt(ts.SITE, sink.getsockname()[1], b"up%d" % i), bnd)
+        for i in range(1, 5):
             time.sleep(0.1)
+            ub.sendto(ts.udp_pkt(ts.SITE, sink.getsockname()[1], b"up%d" % i), bnd)
+        time.sleep(0.1)
         ca.close()
         time.sleep(0.3)
         left = self.box.call(lambda: [b.caddr[1] for b in self.box.srv.binds.values()])
@@ -385,8 +396,10 @@ class PublicAddrsTest(unittest.TestCase):
                          ["203.0.113.5", "2001:db8::5"])
 
     def test_name_in_the_background(self):
+        t0 = time.monotonic()
         got = socksbox.public_addrs(["vpn.example", "203.0.113.5"], self.lookup)
-        self.assertEqual(got, ["203.0.113.5"])                  # проход не ждёт: имени ещё нет
+        self.assertLess(time.monotonic() - t0, 0.5)             # проход не ждёт DNS (разбор ждёт ворот до 3 с)
+        self.assertEqual(got, ["203.0.113.5"])                  # имени ещё нет
         self.gate.set()
         self.wait()
         got = socksbox.public_addrs(["vpn.example", "203.0.113.5"], self.lookup)

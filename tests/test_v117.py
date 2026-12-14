@@ -36,7 +36,7 @@ def func(name: str) -> str:
 
 def image_section() -> str:
     """Часть install.sh, которая решает: скачать образ панели или собрать."""
-    m = re.search(r"^OLD_IMAGE_ID=.*?(?=^# -+ the router \(container mode)", install_sh(), re.S | re.M)
+    m = re.search(r"^panel_image\(\) \{.*?(?=^# -+ the router \(container mode)", install_sh(), re.S | re.M)
     assert m
     return m.group(0)
 
@@ -175,7 +175,7 @@ class InstallerImagesTest(unittest.TestCase):
         """1.17.1: сборка без IMAGES не молчит — иначе обновление «висит» на apk без объяснений (#8)."""
         r, calls = self.run_section()
         self.assertEqual(calls, ["build"])
-        self.assertIn("WARN This download has no ready image of the panel (no IMAGES file", r.stdout)
+        self.assertIn("WARN This download has no ready image of the panel — building it here", r.stdout)
         self.assertIn("dl-cdn.alpinelinux.org", r.stdout)
 
     def test_asked_to_build_is_quiet(self):
@@ -243,31 +243,30 @@ class WorkflowImagesTest(unittest.TestCase):
         self.assertIn("context: .\n", panel)
         plat = re.search(r"platforms: (\S+)", panel).group(1)
         self.assertEqual(set(plat.split(",")), {"linux/amd64", "linux/arm64"})
-        server = self.steps["AmneziaWG server image (amd64, arm64)"]
-        self.assertIn("context: awg-server\n", server)
-        self.assertIn("platforms: linux/amd64,linux/arm64\n", server)
-        for b in (panel, server):
-            self.assertIn("push: ${{ steps.v.outputs.state != 'published' }}", b)
+        self.assertIn("push: ${{ steps.v.outputs.state != 'published' }}", panel)
+        # один образ на всё (1.27.0, этап 2.5): ни второй сборки, ни метки server-<версия>
+        builds = [n for n, b in self.steps.items() if "docker/build-push-action@" in b]
+        self.assertEqual(builds, ["Panel image (amd64, arm64)"])
+        self.assertNotIn("server-${{", self.text)
 
     def test_check_run_publishes_nothing(self):
         """Ручной запуск check собирает образы, но не пушит их и не трогает архив и черновик."""
         self.assertIn("      check:\n", self.text)
-        for name in ("Panel image (amd64, arm64)", "AmneziaWG server image (amd64, arm64)"):
-            self.assertIn("|| inputs.check", self.steps[name])
-        for name in ("Anyone can pull the images", "Build the archive", "Create or refresh the draft",
+        self.assertIn("|| inputs.check", self.steps["Panel image (amd64, arm64)"])
+        for name in ("Anyone can pull the image", "Build the archive", "Create or refresh the draft",
                      "Release notes (4 languages)"):
             self.assertIn("if: steps.v.outputs.state != 'published'\n", self.steps[name])
             self.assertNotIn("inputs.check", self.steps[name])
 
     def test_archive_after_images_and_carries_them(self):
         names = list(self.steps)
-        self.assertLess(names.index("AmneziaWG server image (amd64, arm64)"), names.index("Build the archive"))
+        self.assertLess(names.index("Panel image (amd64, arm64)"), names.index("Build the archive"))
         self.assertLess(names.index("Build the archive"), names.index("Create or refresh the draft"))
         run = self.steps["Build the archive"]
         self.assertIn("--add-file=", run)
         self.assertIn("awg-router/IMAGES", run)
-        for key in ("PANEL_IMAGE=", "SERVER_IMAGE="):
-            self.assertIn(key, run)
+        self.assertIn("PANEL_IMAGE=", run)
+        self.assertNotIn("SERVER_IMAGE", run)                         # один образ на всё: одна строка
 
     def test_same_reference_format_as_installer(self):
         """Workflow не должен записать ссылку, которую install.sh отбросит."""
@@ -310,9 +309,8 @@ class WorkflowImagesTest(unittest.TestCase):
             self.assertIn("workflow_call:", f.read())
 
     def test_dockerfiles_name_the_repository(self):
-        for p in ("Dockerfile", os.path.join("awg-server", "Dockerfile")):
-            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
-                self.assertIn("org.opencontainers.image.source", f.read(), p)
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as f:
+            self.assertIn("org.opencontainers.image.source", f.read())
 
 
 if __name__ == "__main__":

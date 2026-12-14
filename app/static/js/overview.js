@@ -42,7 +42,7 @@ function viewOverview() {
     lines += track(dead ? "dead" : "", lineVar(u), `<h3><bdi>${esc(u.name)}</bdi></h3>${stateBadge(u)}`, meta,
       countHtml(u.num) + (u.enabled ? probeSide("up:" + u.id) : ""));
   }
-  lines += track("direct", "var(--direct)", `<h3>${esc(t("out.direct"))}</h3><span class="muted small">${esc(t("ov.direct_sub"))}</span>`,
+  lines += track("direct", "var(--direct)", `<h3>${esc(t("out.direct"))}</h3>`,
     acctOn() ? `<span>${esc(t("ex.month"))} ${arrows(S.direct_traffic)}</span>` : "", countHtml("direct") + probeSide("direct"));
   if (counts.block) lines += track("dead", "var(--block)", `<h3>${esc(t("ov.blocked"))}</h3>`, "", countHtml("block"));
 
@@ -58,9 +58,9 @@ function viewOverview() {
 
   return `
   <div class="ov-grid">
-    <div class="section-head ov-head ov-h1"><div><h2>${esc(t("ov.title"))}</h2><p class="muted small">${esc(t("ov.subtitle"))}</p></div>
+    <div class="section-head ov-head ov-h1"><div><h2>${esc(t("ov.title"))}</h2></div>
       <button class="btn" data-goto="exits" data-add>${esc(t("ov.add_exit"))}</button></div>
-    <div class="section-head ov-head ov-h2"><div><h2>${esc(t("ov.policy"))}</h2><p class="muted small">${esc(t("ov.policy_sub"))}</p></div>
+    <div class="section-head ov-head ov-h2"><div><h2>${esc(t("ov.policy"))}</h2></div>
       <button class="btn" data-goto="routing">${esc(t("btn.edit"))}</button></div>
     <div class="map-lines ov-c1">${lines}</div>
     <div class="ov-c2">

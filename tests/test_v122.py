@@ -182,7 +182,7 @@ class ClientBotTest(unittest.TestCase):
 
     def test_bad_and_renewed_invitation(self):
         self.send(msg("/start " + "z" * 24, chat="5006"))
-        self.assertIn("didn't work", self.to("5006")[-1]["text"])
+        self.assertIn("outdated", self.to("5006")[-1]["text"])
         self.send(msg("hello", chat="5007", uid=2))
         self.assertIn("<code>5007</code>", self.to("5007")[-1]["text"])  # номер чата — для владельца
         self.send(msg("/start " + self.tok, chat="5008", uid=3))
@@ -541,7 +541,8 @@ class ClientReminderTest(unittest.TestCase):
         self.assertTrue(self.flush("ev.client_quota", "ev.client_quota_reset"))
         out = self.sent()
         self.assertEqual(len(out), 1)
-        self.assertIn("напишите тому, кто выдал вам доступ", out[0][1])
+        self.assertIn("израсходован лимит трафика", out[0][1])          # лимит на всё время,
+        self.assertNotIn("следующего месяца", out[0][1])                   # а не помесячный
         # второй круг проверки: срок продлили на месяц, лимит подняли — «скоро закончится» и «90%» уже не к месту
         self.tg.calls.clear()
         self.bot._reminded.clear()
@@ -705,8 +706,9 @@ class RefreshOwnServerTest(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp, "awg-server", "data"))
         with open(os.path.join(self.tmp, "awg-server", "data", "awg0.conf"), "w") as f:
             f.write("[Interface]\nListenPort = 41234\n")
+        # один образ на всё (1.27.0, этап 2.5): в IMAGES только образ панели, он же — свой контейнер и маршрутизатор
         with open(os.path.join(self.tmp, "IMAGES"), "w") as f:
-            f.write("SERVER_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + "\n")
+            f.write("PANEL_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + "\n")
         os.makedirs(os.path.join(self.tmp, "data"))
         self.log = os.path.join(self.tmp, "docker.log")
         self.mark = os.path.join(self.tmp, "data", "port-change.json")
@@ -718,17 +720,18 @@ class RefreshOwnServerTest(unittest.TestCase):
         a = self.sh.index(name + "() {")
         return self.sh[a:self.sh.index("\n}\n", a) + 3]
 
-    def run_sh(self, **env):
+    def run_sh(self, steps="panel_image\nserver_image\nrefresh_own_server\n", **env):
         open(self.log, "w").close()
         script = textwrap.dedent(f"""\
             DIR="{self.tmp}"; SRV_DATA="$DIR/awg-server/data"; SRV_NAME=amnezia-awg2; ROUTER=awg-router-net
-            AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2; KEEP_SRV_IMAGE=0
+            IMAGE=awg-router:latest; LOG="$DIR/data/build.log"
+            AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2
             step() {{ echo "STEP $1"; }}; ok() {{ echo "OK $1"; }}; warn() {{ echo "WARN $1"; }}
             die() {{ echo "DIE $1"; exit 1; }}; buildx_ver() {{ :; }}
             """) + "".join(self.fn(n) for n in ("our_container", "image_ref", "no_ready_image", "docker_arch", "pull_image",
-                                                 "build_image", "last_line", "with_spinner", "saved_port", "server_image",
-                                                 "server_image_step", "router_up", "run_server_container",
-                                                 "refresh_own_server")) + "server_image_step\nrefresh_own_server\n"
+                                                 "build_image", "last_line", "with_spinner", "saved_port", "panel_image",
+                                                 "server_image", "router_up", "run_server_container",
+                                                 "refresh_own_server")) + steps
         r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env={**self.env, **env},
                            capture_output=True, text=True, timeout=30)
         with open(self.log) as f:
@@ -736,8 +739,17 @@ class RefreshOwnServerTest(unittest.TestCase):
 
     def test_new_image_recreates_container(self):
         out, log = self.run_sh()
+        # одно скачивание — образ панели; маршрутизатор и свой контейнер — его же имена (этап 2.5)
+        self.assertEqual(log.count("docker pull "), 1)
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64, log)
+        self.assertIn("docker tag ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + " awg-router:latest", log)
+        self.assertIn("docker tag awg-router:latest awg-router-net", log)
+        self.assertIn("docker tag awg-router-net amnezia-awg2", log)
+        self.assertNotIn("docker build", log)
         self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-prev-\d{8}-\d{6}")
+        # своя точка входа и без проверки здоровья: у образа панели точка входа — панель
+        self.assertRegex(log, r"docker create --name amnezia-awg2 .*--entrypoint dumb-init --no-healthcheck .* "
+                              r"amnezia-awg2 /opt/amnezia/start.sh\n")
         self.assertIn("-p 41234:41234/udp", log)                            # тот же порт — конфиги клиентов те же
         self.assertIn(f"-v {self.tmp}/awg-server/data:/opt/amnezia/awg", log)
         self.assertRegex(log, r"docker rm -f amnezia-awg2-prev-")
@@ -763,10 +775,10 @@ class RefreshOwnServerTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.mark))                       # возврат удался — отметка не нужна
 
     def test_amnezia_app_container_untouched(self):
-        """Контейнер приложения не трогается. Образ сервера скачивается и ему (1.27.0: это и образ маршрутизатора), но
-        под своим именем — никогда не amnezia-awg2: приложение пересоздаёт свой контейнер по этому имени."""
+        """Контейнер приложения не трогается. Образ (один на всё, этап 2.5: и маршрутизатор) — под именем маршрутизатора,
+        никогда не amnezia-awg2: приложение пересоздаёт свой контейнер по этому имени."""
         out, log = self.run_sh(MOUNT="/opt/amnezia/awg")
-        self.assertIn("docker tag ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + " awg-router-net", log)
+        self.assertIn("docker tag awg-router:latest awg-router-net", log)
         self.assertNotIn("docker stop", log)
         self.assertNotIn("docker create", log)
         self.assertNotIn(" amnezia-awg2\n", log.replace("docker inspect -f {{range .Mounts}}{{println .Source}}{{end}} "

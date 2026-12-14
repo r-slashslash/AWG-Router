@@ -5,11 +5,29 @@ it grows, so every user-visible change gets a new version.
 
 ## 1.27.0 — unreleased
 
-In progress (branch `v1.27.0`): plain WireGuard next to AmneziaWG — its server is in, in both modes, with settings,
-speed limits and backups of its own on the **Server** tab and the same DNS for clients as AmneziaWG; its clients in the
-panel and the bot, rules per server and WireGuard exits come stage by stage. A SOCKS5 input and an own port for an
-additional incoming address come later. Most important first.
+In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to AmneziaWG — their servers are in, in both
+modes, with settings, speed limits and backups of their own on the **Server** tab and the same DNS for clients as
+AmneziaWG; their clients in the panel and the bot, rules per server and WireGuard exits come stage by stage. An own port
+for an additional incoming address comes later. Most important first.
 
+- **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the
+  panel's rules off before it stopped the AmneziaWG server on the host, and for about a second and a half its clients went
+  straight to the internet with the server's address, past the exits (since 1.26.0). The server now stops first, and the
+  panel's rules go after it. An AmneziaWG switched off in the panel is no longer started on the way out when it is being
+  removed — in both modes, where it would have let its clients out the same way. An uninstall cut off after that stop and run
+  again with "Keep" starts the server on the host again. In container mode the panel's own AmneziaWG container, when it is
+  being removed, is stopped instead of restarted with its own NAT first — that let its clients out the same way until the
+  installer removed it.
+- **"Remove them too" removes everything.** With "Remove them too" for the AmneziaWG server, `awg-router uninstall` also
+  removes the copies of the server the installer set aside earlier — the host's server folder after a move or a new server,
+  the containers and files kept by moves and updates — and the keys of the panel's own container; the server on the host goes
+  for good instead of being set aside, with its key files and client names (another config next to it stays), and so do the
+  panel's own container's files a move to the host left behind. With "Remove them too" for the panel's settings as
+  well, it removes what the installer put into the system: the programs and the service file the panel installed for a server
+  on the host (also when the server went back to a container since), the panel's ufw rules (TCP 80 only while nothing listens on it),
+  and — only when no other AmneziaWG is left on the server — the AmneziaWG kernel module with the Amnezia package source, its
+  boot file and the reboot after a kernel panic. Docker stays. The ufw rules the installer and the panel add are marked
+  `awg-router` now, so the ports a port change left open go too.
 - **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on the
   host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the rules.
   Before, a server moved out of a container the panel didn't make started with no rules at all, and for the seconds until
@@ -69,11 +87,34 @@ additional incoming address come later. Most important first.
   container mode in the router), with one copy of the domain lists in memory. Switching one server off or on changes only
   whom the program answers: the other server's clients lose no query and their names stay in its cache. A client config
   names its own server's address in the VPN.
-- **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG or WireGuard — and below it
-  are all of that server's settings and nothing of the other's: its switch, where it runs and whether it is running, what
+- **A SOCKS5 proxy next to AmneziaWG and WireGuard.** An app — Telegram, a program with proxy settings, a program on the
+  server itself — can use the server as a SOCKS5 proxy with a login and a password, and its traffic goes through the same
+  rules, exits, Block, limits and traffic counting as a VPN client's: every proxy user is a client of its own, with its own
+  rules and exit, and its name lookups go the same way (to DNS on the server when it is on). It is **off by default**, so an
+  update opens no port: **Server → SOCKS5 → The SOCKS5 server is on**. Its port (TCP and UDP, random, never 1080), subnet,
+  addresses and speed limit for all its users are its own. **Accept connections** has two ticks, both on by default — **From
+  the internet** and **From the local network** (the server itself, its Docker containers and the private networks on its
+  interfaces); with the local network only, the server's own firewall keeps the port closed to the internet, with ufw or
+  without it, and a connection from a side that was just unticked is cut at once. The tab says that SOCKS5 logins and
+  passwords travel unencrypted, whether the proxy is running and how many wrong passwords it got today and from how many
+  addresses. Password guessing is limited per address (8 wrong in 10 minutes close the address — for IPv6 its /64 — for 10
+  minutes; 32 per /48), without Telegram messages, and connections that never log in can't fill the proxy for everyone
+  else. UDP (calls in Telegram) works, also behind a home router, on a server with several addresses and on a cloud server
+  whose public address isn't on its interface. A removed, switched-off or re-passworded user is cut at once, nobody else.
+  The proxy runs in a container of its own (`awg-router-socks`, from the panel image, without root rights), and the panel
+  opens its port only after the proxy's traffic is held to the panel's rules — its users never go past them; in host mode
+  the same, with the host as the router. Requests to IPv6 addresses are refused for now. A backup carries its users with
+  their logins and passwords (**Restore from file** has a tick for it). A rollback to an earlier release and `awg-router
+  uninstall` remove its container and its port's firewall rules first (its users and port stay for a return; "Remove them
+  too" removes them as well). While it is on it costs about 26 MB of memory. For now users are added through the API
+  (`POST /api/users` with `"proto": "socks"`, a login and a password of your own or random ones; the answer has a
+  `tg://socks` link); the client window, the personal page and the bot come with the next stages.
+- **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG, WireGuard or SOCKS5 — and
+  below it are all of that server's settings and nothing of the others': its switch, where it runs and whether it is running, what
   its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for WireGuard one
   number, 25 by default), Docker visibility, whether its clients see each other and its speed limit; AmneziaWG also has
-  its masking and its engine. Above the protocol choice is the one block shared by every server, **DNS**:
+  its masking and its engine; SOCKS5 has a set of its own (no MTU, keepalive or masking). Above the protocol choice is the
+  one block shared by every server, **DNS**:
   the DNS servers, DNS on the server, its encryption and its state with the addresses that client configs of each server
   name. Changing the protocol with something unsaved keeps you where you are and lights the save bar, as leaving the tab
   does. **The AmneziaWG server can be switched off too** (**The AmneziaWG server is on**):
@@ -181,10 +222,20 @@ additional incoming address come later. Most important first.
   and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
   host mode (`awg-router reconfigure`) gives that container its own Docker autostart back — before, it stayed stopped
   after the next reboot (since 1.26.0).
-- **Installer: one question about where the tunnels run.** A new install asks where the tunnels should run — in Docker
-  containers or directly on the host — for both servers at once, and no longer asks for the AmneziaWG port: both servers
-  get random free ports, and at the end the installer prints the WireGuard one (and allows it in ufw when ufw is on).
-  `AWGR_AWG_PORT` still sets the AmneziaWG port.
+- **Installer: one question about where the tunnels run, and every server off after a new install.** A new install asks
+  where the tunnels should run — in Docker containers or directly on the host — for both servers at once, and no longer asks
+  for the AmneziaWG port: the servers get random free ports. AmneziaWG, WireGuard and SOCKS5 are off after a new install —
+  no port of theirs is open until they are switched on on the **Server** tab; the installer says so in one line. Each of
+  them already has its port and client subnet there, which can be changed before it is switched on. A server
+  kept from an earlier install with its keys and clients (a kept config, a server on the host, a container the panel didn't
+  make, WireGuard's keys kept at an uninstall) keeps working. An update switches nothing on or off. `AWGR_AWG_PORT` still
+  sets the AmneziaWG port.
+- **One download instead of two.** An install and an update download one image — the panel's, which now also runs the
+  panel's own AmneziaWG container, the router and the WireGuard and SOCKS5 servers — instead of the panel's and a separate
+  AmneziaWG server image: one download from GitHub that can break off instead of two (47 MB instead of 52), about 10 MB less
+  on the disk, and one build on the server when the image can't be downloaded. After `awg-router uninstall` with "Keep", the
+  AmneziaWG container keeps that image under its name `amnezia-awg2`. A rollback to an earlier release downloads its two
+  images as before.
 - **A move of the AmneziaWG server from a container to the host opens its UDP port in ufw** when ufw is on (before, the
   installer only asked to do it, and with ufw on clients couldn't connect until then).
 - **The bot's Status screen shows the server's CPU** (#72, OhSirius). **Server → Status** in Telegram has two new

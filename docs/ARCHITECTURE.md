@@ -31,7 +31,7 @@ namespace, and enters the network of the AWG container with `nsenter`.
 | API by topic | `app/api/`: `auth` (login, sessions, 2FA, `same_origin`), `clients` (clients, limits, masking, the client's page `/s/…`), `exits`, `routing` (rules, lists, route check), `addrs` (the windows of Routing → Server addresses, 1.25.0), `server` (AWG server, engine, HTTPS, updates), `state` (`/api/state`, settings), `backup`, `telegram` (settings and bot control) |
 | Server addresses (1.25.0) | `app/srcaddr.py` (the "Direct — address" value in memory, on disk and in backups, every place an exit is chosen), `app/engine/addrs.py` (adding, checking and removing addresses, Docker networks), `app/srcnet.py` (the panel's own connections from a chosen address), `app/ctflush.py` (closing connections whose path changed) |
 | Input checks, one per kind of thing | `app/checks.py`; the server's client settings in `users.py` (one check for every protocol's fields, `ServerManager._section_patch`) |
-| Settings per protocol (1.27.0) | `app/protos.py`: the protocols (AmneziaWG, WireGuard; the SOCKS5 input is one more line), where each one's settings live (AmneziaWG's right in `settings`, the others in `settings.<protocol>`), their switch and defaults, the one-time copy of AmneziaWG's settings to WireGuard on an update |
+| Settings per protocol (1.27.0) | `app/protos.py`: the protocols (AmneziaWG, WireGuard; the SOCKS5 input is one more line), where each one's settings live (AmneziaWG's right in `settings`, the others in `settings.<protocol>`), their switch and defaults (a new install switches all three off by a record — `store.NEW_INSTALL`, the file the installer writes where the panel has no settings yet), the one-time copy of AmneziaWG's settings to WireGuard on an update |
 | Engine (`Engine`, one class in parts) | `app/engine/`: `__init__` (the pass, loops, events), `tunnels` (exits' tunnels, health, traffic, quotas), `routes` (routing decisions, nftables, ip rule), `sni` (domain rules, QUIC by name), `dns` (DNS on the server), `server` (AWG server, kernel module, rules "before the panel"), `addrs` (server addresses), `speed` (`tc`), `diag` (exit check, route check), `common` |
 | Interface | `app/static/js/`, loaded in the order of `index.html`: `core.js` first (helpers, API, state, header, windows), `addrs.js` (server addresses: Direct — address in exit choices, the Server fields and Routing → Server addresses), a file per tab (`overview`, `clients`, `routing` — rules and the rule window with its lists, also used for a client's own rules, `clientrules` — the Client rules section of Routing (1.24.0), `exits`, `server`, `system`, and `settings` — the System tab's Telegram, password and backup sections); a window over a window (the rule window over the client window) is the second `dialog`, `#modal2`, `start.js` last; texts in `i18n.js`; the light or dark theme — `theme.js` in `<head>` (also on the client's page) |
 
@@ -44,9 +44,9 @@ namespace, and enters the network of the AWG container with `nsenter`.
 - `HostTarget` — AmneziaWG installed on the host (`awg-quick@awg0`);
 - `DemoTarget` — a fake server for `DRY_RUN=1` and for UI work.
 
-Since 1.27.0 (work in progress, stage 2.1) the target of the engine is the *routing network*: in container mode it is
+Since 1.27.0 (stage 2.1) the target of the engine is the *routing network*: in container mode it is
 `RouterTarget` — the panel's router container `awg-router-net` (`app/routernet.py`, started by
-`awg-server/router.sh` from the AmneziaWG server image) with the rules, exits, DNS on the server, the domain handler,
+`awg-server/router.sh` from the one image — the panel's, since stage 2.5) with the rules, exits, DNS on the server, the domain handler,
 `tc`, accounting and the outgoing address networks. The AmneziaWG container is its input (`RouterTarget.server`): the
 server, its port and a small guard (`routernet.guard_ruleset`) that lets clients' traffic only to the router. They are
 connected by the internal macvlan Docker network `awgr-link` with fixed addresses; the router takes its *ready address*
@@ -56,13 +56,19 @@ its address (`ensure_bridge`) and a veth pair from every input to it (its port `
 input with the input's fixed address), so the router keeps one link interface whatever the number of inputs; Docker
 doesn't remember it, so after a reboot clients wait for the panel. The kind and the subnet are kept in `data/link.json`. The engine's target is refreshed every pass in container mode: the input or the link may change while
 the router stays. On the host and in the demo the target is its own server (`Target.server` is the target itself). Code
-that works on the server uses `system.server_of(t)`. The installer gets the router's image (the AmneziaWG server image
-tagged `awg-router-net`), sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
-or uninstalling, takes them away again with the panel stopped (`app/leave.py`, `routernet.dismantle`).
+that works on the server uses `system.server_of(t)`. One image for everything (stage 2.5): the installer downloads (or
+builds) the panel image only and tags it `awg-router-net` for the router and the WireGuard input and `amnezia-awg2` for the
+panel's own AmneziaWG container; the image has no entrypoint, health check or volume of its own, and every container made
+from it names its entrypoint (`routernet.router_body`, `wginput.create_body`, `socksbox.create_body`, the installer's
+`run_server_container`). The installer sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
+or uninstalling, takes them away again with the panel stopped (`app/leave.py`, `routernet.dismantle`). A new install
+(stage 2.5) leaves every server off: the installer writes `data/new-install.json` before any image or container, and the
+panel's first state writes the switches from it (`Store.new_install_off`); switched-off WireGuard and SOCKS5 still get
+their port and subnet at once (`Engine._off_files`).
 
-The second input (1.27.0, stage 2.2, in progress) is the plain WireGuard server `awg-router-wg` (`app/wginput.py`): the
+The second input (1.27.0, stage 2.2) is the plain WireGuard server `awg-router-wg` (`app/wginput.py`): the
 panel itself makes and keeps it — its config and guard file in `<install folder>/awg-server/wg` first, then the
-container from the same server image (`AWGR_PROTO=wg`), joined to the link at its fixed address, then started. The pass
+container from the same image (`AWGR_PROTO=wg`), joined to the link at its fixed address, then started. The pass
 attaches it to the router target (`RouterTarget.wg`, a `system.WgTarget`) and the subnet of its clients from the config
 on disk (`RouterTarget.wg_net`); `system.input_nets(t)` gives the subnets and link addresses of all inputs to the
 router's rules, routes and the host table, and `system.server_of(t, "wg")` gives the WireGuard server. Clients are on
@@ -71,7 +77,7 @@ folder) runs as the host service `awg-router-wg` (`wginput.unit_text`, `system.W
 the panel's rules look at both client interfaces (`system.client_ifaces`: `awg0` and `awgw0`; `nftgen.generate` takes a
 list), and the service is started only after rules with `awgw0` are applied (`Engine._wg_host_up`).
 
-The third input (1.27.0, stage 2.4, in progress) is the SOCKS5 proxy `awg-router-socks` (`app/socksbox.py`), off by
+The third input (1.27.0, stage 2.4) is the SOCKS5 proxy `awg-router-socks` (`app/socksbox.py`), off by
 default: a container from the panel image whose start (`app/socksstart.py`) puts its guard first and then runs the program
 (`app/socksinput.py`) as its own user. Its users are not behind an interface: the program binds every connection and name
 lookup of a user to that user's own address in the input's subnet, so the router knows each of them like a VPN client
@@ -94,7 +100,9 @@ off, a rollback, an uninstall and a switch of mode take the cable and the forwar
 and the host's firewall around the port (`socksbox.fw_sync`: the table `inet awgr_sport` drops what isn't accepted, the INPUT
 rules marked `awgr-socks-<port>-…` open the port ahead of ufw) — put before the port is handed (`Engine._socks_fw`) and taken
 away with the input (`fw_drop`, the installer's `socks_down`). Its fields — port, subnet (renumbering its users), addresses,
-speed, "Accept connections" — are set through `PUT /api/server` with `"socks"` (`ServerManager.update_socks`).
+speed, "Accept connections" — are set through `PUT /api/server` with `"socks"` (`ServerManager.update_socks`) and drawn on
+the Server tab by a set of their own (`js/server.js`: `viewServer` with `socks`, `socksAccept`, `socksKv`); a backup carries its
+users in a section of their own (`server_socks`, `api/backup.socks_section`, `clean_socks_files`).
 
 Peers are changed with `awg syncconf`. Port, S1–S4, H1–H4 and HeaderProtectionKey need an
 interface restart; a new port of a server in a container re-creates the container (Docker publishes the port

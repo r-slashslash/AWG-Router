@@ -1679,7 +1679,11 @@ class ServerManager:
                 ipaddress.ip_network(str(subnet), strict=False)
             except ValueError:
                 raise UserError(Msg("err.bad_value")) from None       # раньше — ошибка 500
-            system.init_host_server(t, port, subnet, awgserver.generate_params(True))
+            # выключатель AmneziaWG «выключен» (новая установка — этап 2.5, часть 3б): сервер — его файлы, служба не запущена
+            on = self.e.awg_on(self.e.store.snapshot())
+            system.init_host_server(t, port, subnet, awgserver.generate_params(True), start=on)
+            if not on:
+                t.awg_off_srv = system.awg_off_host(t)      # этот же проход — уже как у выключенного (не «интерфейс пропал»)
             self.e.event("info", Msg("ev.server_created", port=port))
             self.e.trigger()
 

@@ -241,6 +241,13 @@ def _conf(hd: str, after: str | None, busy, avoid, done: list) -> awgserver.Serv
     return sc
 
 
+def make_off(hd: str, after: str | None, busy=(), avoid=()) -> tuple[awgserver.ServerConf | None, list[str]]:
+    """Файл выключенного входа SOCKS5 (этап 2.5, часть 3в): подсеть и порт — без контейнера, программы и файрвола порта; есть
+    — ничего. Тот же выбор, что при создании включённого (_conf). → (файл или None, что сделано)."""
+    done: list = []
+    return _conf(hd, after, busy, avoid, done), done
+
+
 def _write(path: str, text: str, mode: int, gid: int | None = None) -> None:
     """Целиком и атомарно; gid — группа файла (владелец — root). Права — до записи содержимого (fchmod: umask не мешает)."""
     tmp = f"{path}.awgr-{os.getpid()}"
@@ -745,14 +752,15 @@ def create_body(hd: str, image: str, lay: dict) -> dict:
     Сеть — только связь: macvlan (постоянный адрес +5, подключение — при создании) или, где ядро без macvlan, «none» и пара
     veth от панели после запуска (до неё стража нет — закрыт, а порт программе не передан). Своей дороги наружу у входа
     нет вовсе. NET_ADMIN — только для стража при запуске: программа потом работает от своего пользователя без возможностей
-    ядра (socksstart). В контейнер — только подпапка run."""
+    ядра (socksstart). В контейнер — только подпапка run. Проверки здоровья панели нет (Н31): Docker наследует её от образа —
+    вход был всегда «unhealthy», а раз в 30 с — лишний процесс и событие Docker."""
     veth = lay.get("driver") == "veth"
     labels = {"awg-router": "socks"}
     if lay.get("host"):
         labels[MODE_LABEL] = "host"         # режим хоста (часть 3в2): «кабель» к хосту, а не связь с маршрутизатором
     body = {
         "Image": image,
-        "Entrypoint": ["python3", "-m", "app.socksstart"], "Cmd": [],
+        "Entrypoint": ["python3", "-m", "app.socksstart"], "Cmd": [], "Healthcheck": {"Test": ["NONE"]},
         "Env": [f"AWGR_SOCKS_DIR={config.SOCKS_DIR}", f"AWGR_SOCKS_UID={config.SOCKS_UID}"],
         "Labels": labels,
         "HostConfig": {
@@ -889,7 +897,9 @@ def exists() -> bool:
 
 
 def recreate() -> None:
-    system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.SOCKS_NAME)}?force=1", timeout=60)
+    """Контейнер входа прочь (следующий проход сделает его заново) — с безымянными томами (`v=1`, Н31): у входа, сделанного из
+    образа с VOLUME (до этапа 2.5), при каждом пересоздании оставался пустой том."""
+    system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.SOCKS_NAME)}?force=1&v=1", timeout=60)
 
 
 def remove(host: bool | None = None, native=None) -> list[str]:

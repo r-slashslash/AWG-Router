@@ -529,7 +529,7 @@ class SwitchOnHostTest(ta.TmpData):
         system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0", "last": HOST_CONF})
         h, calls, files = self.host(self.new_conf())
         self.assertTrue(system.awg_switch_on_host(h))
-        self.assertIn(["ufw", "allow", "51821/udp"], calls)
+        self.assertIn(["ufw", "allow", "51821/udp", "comment", "awg-router"], calls)
         self.assertNotIn(["systemctl", "stop", "awg-quick@awg0"], calls)
         self.assertEqual(system.awg_switched, [])
         self.assertEqual(system.awg_off_load(), {})
@@ -550,7 +550,7 @@ class SwitchOnHostTest(ta.TmpData):
         self.assertIn("-s 10.8.1.0/24 ", sc.get("PostUp"))
         self.assertEqual(len(sc.peers), 1)
         self.assertEqual(calls[-1], ["systemctl", "enable", "--now", "awg-quick@awg0"])
-        self.assertNotIn(["ufw", "allow", "51821/udp"], calls)
+        self.assertNotIn(["ufw", "allow", "51821/udp", "comment", "awg-router"], calls)
         self.assertEqual(system.awg_switched, [("back", "awg-quick@awg0")])
         self.assertEqual(system.awg_off_load(), {})
 

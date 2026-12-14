@@ -1,6 +1,7 @@
 """Перезапуск сервера AWG по-настоящему (1.21.0): правила панели «до панели» и события Docker.
 
-Собирает образ сервера AWG из awg-server/ (как у пользователей), кладёт в его папку конфиг и файл правил
+Собирает образ панели — один образ на всё (этап 2.5: из него и свой контейнер сервера AWG с явной точкой входа, как у
+установщика), кладёт в папку сервера конфиг и файл правил
 `awgr-hold-awg0.nft` (как Engine._save_hold) и запускает контейнер:
   * start.sh ставит правила до подъёма awg0 — таблица панели есть сразу, без панели;
   * без файла правил таблицы нет (значит, она именно из файла);
@@ -34,7 +35,10 @@ from app.engine import Engine  # noqa: E402
 from app.store import Store  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-IMAGE, NAME = "awgr-server-e2e", "amnezia-awg-e2e"
+IMAGE, NAME = "awgr-e2e", "amnezia-awg-e2e"
+# один образ на всё (этап 2.5): своей точки входа у образа нет (CMD — панель), контейнер сервера называет свою — как установщик;
+# проверку здоровья выключает сам (второй слой: образ её не несёт, но Docker унаследовал бы её от образа, где она есть)
+SRV_ENTRY, SRV_CMD = ("--entrypoint", "dumb-init", "--no-healthcheck"), ("/opt/amnezia/start.sh",)
 
 
 def sh(*cmd, check=True, **kw):
@@ -54,7 +58,7 @@ def hold_rules() -> str:
 def run_container(data: str) -> None:
     sh("docker", "rm", "-f", NAME, check=False)
     sh("docker", "run", "-d", "--name", NAME, "--privileged", "--cap-add=NET_ADMIN",
-       "-v", f"{data}:/opt/amnezia/awg", IMAGE)
+       "-v", f"{data}:/opt/amnezia/awg", *SRV_ENTRY, IMAGE, *SRV_CMD)
 
 
 def wait_awg0(timeout=30) -> bool:
@@ -92,7 +96,7 @@ def port_change(results, data, sc) -> None:
     with open(os.path.join(data, "clientsTable"), "w") as f:
         f.write(ROWS)
     sh("docker", "run", "-d", "--name", NAME, "--privileged", "--cap-add=NET_ADMIN", "--restart", "always",
-       "-p", "47321:47321/udp", "-v", f"{data}:{conf_dir}", IMAGE)
+       "-p", "47321:47321/udp", "-v", f"{data}:{conf_dir}", *SRV_ENTRY, IMAGE, *SRV_CMD)
     wait_awg0()
     old_conf = open(os.path.join(data, "awg0.conf")).read()
     sc.set("ListenPort", "47999")
@@ -120,7 +124,7 @@ def port_change(results, data, sc) -> None:
     with open(os.path.join(inside, "clientsTable"), "w") as f:
         f.write(ROWS)
     sh("docker", "create", "--name", NAME, "--privileged", "--cap-add=NET_ADMIN", "--restart", "always",
-       "-p", "47321:47321/udp", IMAGE)
+       "-p", "47321:47321/udp", *SRV_ENTRY, IMAGE, *SRV_CMD)
     sh("docker", "network", "connect", "--ip", "172.29.99.7", NET, NAME)
     sh("docker", "cp", f"{inside}/.", f"{NAME}:{conf_dir}/")
     sh("docker", "start", NAME)
@@ -424,9 +428,9 @@ class Watch:
 
 
 def router_mode(results, sc_priv) -> None:
-    """1.27.0, этап 2.1: режим контейнера на настоящем Docker. Вход — контейнер сервера из образа awg-server в своей сети
-    (как у приложения), маршрутизатор панель создаёт сама (system.router_target: связь, контейнер из образа сервера с
-    router.sh), проход панели — настоящий Engine.reconcile. Клиент — настоящий amneziawg-go в своей сети на хосте, «сайт» —
+    """1.27.0, этап 2.1: режим контейнера на настоящем Docker. Вход — контейнер сервера из одного образа (этап 2.5; своя точка
+    входа — start.sh) в своей сети (как у приложения), маршрутизатор панель создаёт сама (system.router_target: связь,
+    контейнер из того же образа с router.sh), проход панели — настоящий Engine.reconcile. Клиент — настоящий amneziawg-go в своей сети на хосте, «сайт» —
     за хостом; счётчики хоста видят, откуда к сайту пришли пакеты: из сети входа (мимо маршрутизатора) или от
     маршрутизатора. Перезапуски: маршрутизатора, входа, всего Docker; вход «как у приложения» — страж ставит панель, запуск
     панелью — через ворота. Связь — macvlan; где ядро не умеет macvlan (E2E_NO_MACVLAN: модуль запрещён) — пара veth от
@@ -443,9 +447,9 @@ def router_mode(results, sc_priv) -> None:
     wg = {"on": False, "net": None}
     os.makedirs(ecommon.RUN_DIR, exist_ok=True)
     config.AWG_MODE, config.AWG_CONTAINER, config.ROUTER_IMAGE = "container", NAME, IMAGE
-    # вход SOCKS5 (этап 2.4, часть 3б): его папка — на диске хоста, образ — основа образа панели с её кодом
+    # вход SOCKS5 (этап 2.4, часть 3б): его папка — на диске хоста, образ — тот же один образ (этап 2.5)
     config.SOCKS_HOST_DIR, config.SOCKS_IMAGE = tempfile.mkdtemp(prefix="awgr-socks-"), SOCKS_IMAGE
-    socks_image()
+    vols0 = dangling()
     routernet._probe.clear()
     kind = "macvlan" if routernet.macvlan_ok() else "veth"
     print(f"  связь на этой машине: {kind}")
@@ -473,7 +477,7 @@ def router_mode(results, sc_priv) -> None:
         extra = ["-v", f"{app_start}:/opt/amnezia/start.sh:ro"] if app else []
         sh("docker", "run", "-d", "--name", NAME, "--privileged", "--network", IN_NET, "--ip", IN_IP,
            "--sysctl", "net.ipv4.conf.all.rp_filter=2", "--restart", "no" if app else "always",
-           "-p", f"{R_PORT}:{R_PORT}/udp", "-v", f"{data}:/opt/amnezia/awg", *extra, IMAGE)
+           "-p", f"{R_PORT}:{R_PORT}/udp", "-v", f"{data}:/opt/amnezia/awg", *extra, *SRV_ENTRY, IMAGE, *SRV_CMD)
         return wait_awg0()
 
     def router_info():
@@ -892,6 +896,7 @@ def router_mode(results, sc_priv) -> None:
             wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg)
             away_restore(results, eng, passes, in_ns, kind)
         amnezia_dns(results, eng, passes, pid_of, data, kind)
+        image_view(results, "после входов и AmneziaDNS", wg["on"])
         socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg)
 
         if kind == "macvlan":
@@ -944,7 +949,13 @@ def router_mode(results, sc_priv) -> None:
         results.append(("1.27.0: ворота открыты после стража",
                         sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode != 0, ""))
         # этап 2.4, часть 3в: откат с включённым входом SOCKS5 (настоящий app.leave) и снова вперёд — устройство снимается
+        socks_vols()
         socks_leave(results, eng, passes)
+        kept = sorted(v for v in SOCKS_VOLS if sh("docker", "volume", "inspect", v, check=False).returncode == 0)
+        results.append(("2.5 (Н31): безымянные тома входа SOCKS5 ушли вместе с ним (v=1)", not kept, (kept, len(SOCKS_VOLS))))
+        left = sorted(dangling() - vols0)
+        results.append(("2.5 (Н31): пересоздания и уход входа SOCKS5 и других контейнеров — ни одного нового безымянного тома",
+                        not left, left))
         # этап 2.4, часть 2д: свой вход, оставленный удалением панели, — последним: устройство снимается
         away_kept(results, eng, passes, run_input, data, in_ns)
     finally:
@@ -1000,7 +1011,7 @@ A_SELF, A_AWG, A_WG = "203.0.113.10", "203.0.113.11", "203.0.113.12"
 
 
 # ------------------------------------------------------------------- этап 2.4, часть 3б: вход SOCKS5 в режиме контейнера
-SOCKS_IMAGE = "awgr-socks-e2e"
+SOCKS_IMAGE = IMAGE                     # этап 2.5: один образ на всё
 # клиент SOCKS5 (RFC 1928/1929): логин, CONNECT к адресу или имени, первая строка «сайта» — или почему нет
 SOCKS_PROBE = r"""
 import socket, struct, sys
@@ -1032,17 +1043,50 @@ except OSError as e:
 """
 
 
-def socks_image() -> None:
-    """Образ входа SOCKS5 для стенда: основа образа панели (та же строка FROM), nft, ip и код панели — то, что нужно
-    socksstart и программе входа (образ панели целиком net-tests не собирает)."""
-    with open(os.path.join(ROOT, "Dockerfile")) as f:
-        base = next(x for x in f if x.startswith("FROM python:"))
-    d = tempfile.mkdtemp()
-    with open(os.path.join(d, "Dockerfile"), "w") as f:
-        f.write(base + "RUN apk add --no-cache iproute2 nftables\nWORKDIR /opt/awg-router\nCOPY app ./app\n"
-                "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\n")
-    print(sh("docker", "build", "-q", "-t", SOCKS_IMAGE, "-f", os.path.join(d, "Dockerfile"), ROOT).stdout.strip())
-    shutil.rmtree(d, ignore_errors=True)
+SOCKS_VOLS = set()          # безымянные тома, которые были у входа SOCKS5 (слой «v=1»: уходят вместе с ним, Н31)
+
+
+def socks_vols() -> None:
+    from app import config, routernet
+    i = system.docker_get(f"/containers/{config.SOCKS_NAME}/json") or {}
+    SOCKS_VOLS.update(m.get("Name") for m in i.get("Mounts") or []
+                      if m.get("Type") == "volume" and m.get("Name") != routernet.ROUTER_VOLUME)
+
+
+def dangling() -> set:
+    """Безымянные тома, которыми не пользуется ни один контейнер (`docker volume ls -qf dangling=true`)."""
+    return set(sh("docker", "volume", "ls", "-qf", "dangling=true", check=False).stdout.split())
+
+
+def image_view(results, where, wg_on, socks=False) -> None:
+    """Один образ на всё (этап 2.5): у каждого контейнера — своя точка входа (первый процесс — dumb-init со своим скриптом,
+    у входа SOCKS5 — socksstart), панели внутри нет, проверки здоровья нет (у тел панели — Healthcheck NONE), безымянных томов
+    нет (у маршрутизатора — только свой именованный том)."""
+    from app import config, routernet
+    want = {config.ROUTER_NAME: ["dumb-init", "/opt/amnezia/router.sh"], NAME: ["dumb-init", "/opt/amnezia/start.sh"]}
+    if wg_on:
+        want[config.WG_NAME] = ["dumb-init", "/opt/amnezia/start.sh"]
+    if socks:
+        want[config.SOCKS_NAME] = ["python3", "-m", "app.socksstart"]
+        socks_vols()
+    for name, start in want.items():
+        i = system.docker_get(f"/containers/{name}/json") or {}
+        cfg, st = i.get("Config") or {}, i.get("State") or {}
+        entry = list(cfg.get("Entrypoint") or []) + list(cfg.get("Cmd") or [])
+        try:
+            with open(f"/proc/{st.get('Pid') or 0}/cmdline", "rb") as f:
+                first = [x.decode() for x in f.read().split(b"\0") if x]
+        except OSError:
+            first = []
+        top = sh("docker", "top", name, "-eo", "args", check=False).stdout
+        anon = [m.get("Name") for m in i.get("Mounts") or [] if m.get("Type") == "volume"
+                and m.get("Name") != routernet.ROUTER_VOLUME]
+        # выключенная проверка — Test NONE (у образа с проверкой Docker дописывает к ней её сроки) и нет состояния здоровья
+        health = cfg.get("Healthcheck") or {}
+        good = (st.get("Running") and entry == start and "app.main" not in top and not anon and "Health" not in st
+                and health.get("Test") == ["NONE"] and (name == config.SOCKS_NAME or first[:2] == start))
+        results.append((f"2.5: {name} ({where}): точка входа своя, панели внутри нет, без проверки здоровья и тома",
+                        good, (entry, first[:3], health, st.get("Health"), anon, top[-200:] if "app.main" in top else "")))
 
 
 def socks_get(port, login, pw, dst=SITE_IP, ns=CLI_NS, host=CLI_HOST) -> str:
@@ -1090,6 +1134,7 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
                         (i.get("State") or {}).get("Running") and i.get("Config", {}).get("Image") == SOCKS_IMAGE
                         and not hc.get("PortBindings") and getattr(t, "socks_net", None) == net and bool(net),
                         (i.get("State"), hc.get("PortBindings"), getattr(t, "socks_net", None), net, eng.target_error)))
+        image_view(results, "вход SOCKS5 включили", wg["on"], socks=True)
         results.append((f"2.4: вход SOCKS5 в связи ({kind}): своей дороги наружу нет",
                         hc.get("NetworkMode") == ("none" if kind == "veth" else config.LINK_NAME), hc.get("NetworkMode")))
         g = in_ns(name, "nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE)
@@ -2638,7 +2683,7 @@ def wg_client_reconf(conf: str) -> None:
 def main():
     results = []
     if sys.argv[1:] == ["router"]:                     # только новое устройство (1.27.0): стенд без macvlan
-        print(sh("docker", "build", "-q", "-t", IMAGE, os.path.join(ROOT, "awg-server")).stdout.strip())
+        print(sh("docker", "build", "-q", "-t", IMAGE, ROOT).stdout.strip())
         router_mode(results, sh("awg", "genkey").stdout.strip())
         return report(results)
     data = tempfile.mkdtemp()
@@ -2651,7 +2696,7 @@ def main():
     with open(hold, "w") as f:
         f.write(hold_rules())
     try:
-        print(sh("docker", "build", "-q", "-t", IMAGE, os.path.join(ROOT, "awg-server")).stdout.strip())
+        print(sh("docker", "build", "-q", "-t", IMAGE, ROOT).stdout.strip())
 
         seen = []
         threading.Thread(target=lambda: system.docker_events(seen.append), daemon=True).start()

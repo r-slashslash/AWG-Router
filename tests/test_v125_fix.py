@@ -379,8 +379,9 @@ class InstallerHupTest(unittest.TestCase):
 
 
 class InstallerImagesTest(unittest.TestCase):
-    """П4, П6: образ сервера не для этого процессора — сборка на месте; перед сборкой — место на диске, после —
-    уборка кэша сборки. Функции install.sh вырезаны, docker и df поддельные (как RefreshOwnServerTest)."""
+    """П4, П6: образ не для этого процессора — сборка на месте; перед сборкой — место на диске, после — уборка кэша
+    сборки. С 1.27.0 образ один (этап 2.5) — образ панели, он же образ своего контейнера и маршрутизатора. Функции install.sh
+    вырезаны, docker и df поддельные (как RefreshOwnServerTest)."""
 
     def setUp(self):
         from tests import test_v122
@@ -391,9 +392,10 @@ class InstallerImagesTest(unittest.TestCase):
     def test_foreign_cpu_image_is_built_here(self):
         out, log = self.t.run_sh(HOST_ARCH="aarch64", IMG_ARCH="amd64")
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:", log)
-        self.assertIn("docker build -t awg-router-net", log)             # 1.27.0: образ сервера и маршрутизатора
+        self.assertIn(f"docker build -t awg-router:latest {self.t.tmp}\n", log)     # один образ на всё — один раз
+        self.assertEqual(log.count("docker build "), 1)
         self.assertNotIn("docker tag ghcr", log)
-        with open(os.path.join(self.t.tmp, "data", "awg-pull.log")) as f:
+        with open(os.path.join(self.t.tmp, "data", "pull.log")) as f:
             self.assertIn("the ready image is for amd64, this server is arm64", f.read())
 
     def test_same_cpu_image_is_used(self):
@@ -404,13 +406,16 @@ class InstallerImagesTest(unittest.TestCase):
     def test_little_disk_space_no_build(self):
         out, log = self.t.run_sh(PULL_RC="1", FREE_MB="1700")
         self.assertNotIn("docker build", log)
-        self.assertIn("keep the old one", out)
-        with open(os.path.join(self.t.tmp, "data", "awg-build.log")) as f:
+        # ни образа, ни сборки — установщик останавливается, ничего не меняя: ни маршрутизатора, ни своего контейнера
+        self.assertIn("DIE Build failed", out)
+        self.assertNotIn("docker create", log)
+        self.assertNotIn("docker stop", log)
+        with open(os.path.join(self.t.tmp, "data", "build.log")) as f:
             self.assertIn("Not enough disk space to build here: 1700 MB free", f.read())
 
     def test_build_cache_removed(self):
         out, log = self.t.run_sh(PULL_RC="1")
-        self.assertIn("docker build -t awg-router-net", log)
+        self.assertIn("docker build -t awg-router:latest", log)
         self.assertIn("docker builder prune -f", log)
 
 
@@ -560,12 +565,13 @@ class InstallerEnvTest(unittest.TestCase):
 
 
 class ReleaseArmTest(unittest.TestCase):
-    """П4: образ сервера AWG в выпуске — и для arm64 (на ARM контейнер сервера падал по кругу)."""
+    """П4: образ сервера AWG в выпуске — и для arm64 (на ARM контейнер сервера падал по кругу). С 1.27.0 это образ панели
+    (один на всё, этап 2.5)."""
 
     def test_server_image_for_arm64(self):
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml")) as f:
             text = f.read()
-        a = text.index("id: server\n")
+        a = text.index("id: panel\n")
         self.assertIn("platforms: linux/amd64,linux/arm64", text[a:text.index("tags:", a)])
 
 

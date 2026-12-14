@@ -390,7 +390,7 @@ class RestoreHostTest(Base):
         r = self.restore(self.backup_with_wg())
         self.assertTrue(r["restarted"])
         self.assertIn("restart", self.wg.calls)
-        self.assertIn(["ufw", "allow", "5555/udp"], self.wg.calls)
+        self.assertIn(["ufw", "allow", "5555/udp", "comment", "awg-router"], self.wg.calls)
         self.assertIn(["sh", "-c", awgserver.drop_nat_cmd("10.8.3.0/24")], self.wg.calls)
         self.assertEqual(self.wg_now().get("PostUp"), awgserver.nat_hooks("10.8.2.0/24")[0])
 

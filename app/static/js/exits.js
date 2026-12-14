@@ -54,7 +54,6 @@ function viewExits() {
       <div class="exit-bar"></div>
       <div class="exit-main">
         <div class="exit-head"><h3>${esc(t("out.direct"))}</h3></div>
-        <div class="small muted">${esc(t("ex.direct_sub"))}</div>
         <div class="kv">
           <div><span>${esc(t("ex.month"))}</span><b>${arrows(S.direct_traffic)}</b></div>
           <div><span>${esc(t("ex.all_time"))}</span><b>${arrows(S.direct_traffic, "total")}</b></div>
@@ -66,11 +65,11 @@ function viewExits() {
   return `
   <section class="section">
     <div class="section-head">
-      <div><h2>${esc(t("ex.title"))}</h2><p class="muted small">${esc(t("ex.subtitle"))}</p></div>
+      <div><h2>${esc(t("ex.title"))}</h2></div>
       <button class="btn primary" id="add-up">${esc(t("ov.add_exit"))}</button>
     </div>
     ${off}${shapingNotice()}
-    ${cards || `<div class="panel empty"><p>${esc(t("ex.empty"))}</p><p class="small">${esc(t("ex.empty_hint"))}</p></div>`}
+    ${cards || `<div class="panel empty"><p>${esc(t("ex.empty"))}</p></div>`}
     ${direct}
   </section>`;
 }
@@ -177,11 +176,11 @@ async function editUpstream(id) {
     <div class="field"><span>${esc(t("ex.kind"))}</span>
       <div class="seg" id="u-kind"><button type="button" data-v="awg">AmneziaWG</button><button type="button" data-v="socks5">SOCKS5</button></div>
       ${u ? `<span class="hint">${esc(t("ex.kind_locked"))}</span>` : ""}</div>
-    <label class="field"><span>${esc(t("ex.name"))}</span><input type="text" data-field="name" id="u-name" maxlength="40" value="${esc(u ? u.name : "")}" placeholder="${esc(t("ex.name_ph"))}"></label>
+    <label class="field"><span>${esc(t("ex.name"))}</span><input type="text" data-field="name" id="u-name" maxlength="40" value="${esc(u ? u.name : "")}"></label>
     <div id="u-sf">
       <div class="row2 row2-port">
-        <label class="field"><span>${esc(t("ex.socks_host"))}</span><input type="text" data-field="socks" id="u-sh" dir="ltr" spellcheck="false" autocomplete="off" placeholder="203.0.113.20"></label>
-        <label class="field"><span>${esc(t("ex.socks_port"))}</span><input type="text" data-field="socks" id="u-sp" dir="ltr" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="1080"></label>
+        <label class="field"><span>${esc(t("ex.socks_host"))}</span><input type="text" data-field="socks" id="u-sh" dir="ltr" spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span>${esc(t("ex.socks_port"))}</span><input type="text" data-field="socks" id="u-sp" dir="ltr" inputmode="numeric" maxlength="5" autocomplete="off"></label>
       </div>
       <div class="row2">
         <label class="field"><span>${esc(t("ex.socks_user"))}</span><input type="text" data-field="socks" id="u-su" dir="ltr" spellcheck="false" autocomplete="off" placeholder="${esc(t("ex.socks_opt"))}"></label>
@@ -197,9 +196,8 @@ async function editUpstream(id) {
     <div class="field" id="u-filef"><span><label class="btn sm" for="u-file">${esc(t("ex.file"))}</label></span><input type="file" id="u-file" accept=".conf,.txt,.vpn" hidden></div>
     <fieldset class="subbox" id="u-route">
       <legend>${esc(t("ex.route_title"))}</legend>
-      <p class="small muted" style="margin-top:0">${esc(t("ex.route_hint"))}</p>
       <label class="field"><span>${esc(t("ex.route_sites"))}</span>
-        <textarea data-field="routing" id="u-doms" class="short" dir="ltr" spellcheck="false" placeholder="${esc(t("ex.route_sites_ph"))}">${esc(ownText)}</textarea>
+        <textarea data-field="routing" id="u-doms" class="short" dir="ltr" spellcheck="false">${esc(ownText)}</textarea>
         <span class="hint">${esc(t("ex.route_sites_hint"))}</span></label>
       ${group(t("ex.route_dlists"), dlists)}
       ${group(t("ex.route_nlists"), nlists)}
@@ -211,8 +209,7 @@ async function editUpstream(id) {
       <span class="hint">${esc(t("ex.fallback_hint"))}</span>
     </label>
     ${directAddrs().length ? `<label class="field"><span>${esc(t("ex.bind"))}</span>
-      <select data-field="bind" id="u-bind">${bindOptions(u ? u.bind || "" : "")}</select>
-      <span class="hint">${esc(t("ex.bind_hint"))}</span></label>` : ""}
+      <select data-field="bind" id="u-bind">${bindOptions(u ? u.bind || "" : "")}</select></label>` : ""}
     <div class="row2">
       <label class="field"><span>${esc(t("ex.quota"))}</span>
         <input type="text" data-field="quota_gb" id="u-quota" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.quota ? +(u.quota / 1024 ** 3).toFixed(3) : ""}"></label>
@@ -251,7 +248,7 @@ async function editUpstream(id) {
     if (!u && !routeTouched) $("#u-rdef").checked = rdefAuto();
     $("#u-conf-l").textContent = t(socks ? "ex.socks_line" : "ex.config");
     $("#u-conf-h").textContent = socks ? t("ex.socks_line_hint") : t("ex.config_hint");
-    ta.placeholder = socks ? "socks5://login:password@203.0.113.20:1080" : t("ex.config_ph");
+    ta.placeholder = "";
     ta.classList.toggle("short", socks);
     ta.value = buf[kind];
     if (socks) toFields();

@@ -13,6 +13,13 @@ services:
     volumes:
       - ./data:/data
       - /var/run/docker.sock:/var/run/docker.sock
+    # The panel's own health check (1.27.0, stage 2.5: not in the image — every container made from the one image would
+    # inherit it, the servers', the router's and the SOCKS5 input's too)
+    healthcheck:
+      test: ["CMD", "python3", "-m", "app.health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
     logging:
       driver: json-file
       options:

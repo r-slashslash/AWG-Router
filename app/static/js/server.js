@@ -38,7 +38,7 @@ function cpsTag(cps) { return cps ? (CPS_SHORT[cps.preset] || t("cps.s_" + cps.p
 function cpsFields(prefix, values) {
   return `<div class="pgrid" style="--cols:1">${CPS_KEYS.map((k) => `
     <label class="field param param-wide"><span><span class="pname">${k}</span></span>
-      <textarea id="${prefix}-${k}" data-cps="${k}" dir="ltr" rows="2" spellcheck="false" placeholder="<b 0x…> <r 16>">${esc(values[k] || "")}</textarea>
+      <textarea id="${prefix}-${k}" data-cps="${k}" dir="ltr" rows="2" spellcheck="false">${esc(values[k] || "")}</textarea>
       <span class="hint" id="${prefix}-${k}-size">${cpsSizeHtml(values[k])}</span></label>`).join("")}</div>`;
 }
 function bindCpsSizes(prefix) {
@@ -85,7 +85,7 @@ function viewServer() {
     if (!SRV.can_init) return `<div class="panel empty"><p>${esc(t("srv.missing"))}</p></div>`;
     return `
     <section class="section">
-      <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2><p class="muted small">${esc(t("srv.create_sub"))}</p></div></div>
+      <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2></div></div>
       <div class="panel panel-pad" style="max-width:560px">
         <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
         <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
@@ -105,7 +105,7 @@ function viewServer() {
     if (meta.type === "bool") {
       input = `<select data-p="${k}" data-field="params.${k}">${["", "on", "off"].map((v) => `<option value="${v}" ${d[k] === v ? "selected" : ""}>${v ? esc(t("srv.bool_" + v)) : "—"}</option>`).join("")}</select>`;
     } else if (meta.type === "text") {
-      input = `<textarea data-p="${k}" data-field="params.${k}" dir="ltr" rows="2" spellcheck="false" placeholder="<b 0x…> <r 16>">${esc(d[k] || "")}</textarea>`;
+      input = `<textarea data-p="${k}" data-field="params.${k}" dir="ltr" rows="2" spellcheck="false">${esc(d[k] || "")}</textarea>`;
     } else {
       input = `<input type="text" data-p="${k}" data-field="params.${k}" dir="ltr" value="${esc(d[k] || "")}" ${meta.type === "key" ? 'class="mono"' : ""}>`;
     }
@@ -116,12 +116,11 @@ function viewServer() {
   // порта и подсети ещё нет (сервер протокола не создан: демо, первый проход) — поля только для показа
   const noConf = V.port == null;
   const lockKind = awg ? SRV.subnet_lock : V.subnet_locked ? "clients" : null;
-  // пример «10.8.1.0/24» — подсеть AmneziaWG по умолчанию: у других протоколов — только «меняется, пока нет клиентов»; у SOCKS5
-  // меняется и при клиентах (Р26, С24): ссылки те же, соединения оборвутся один раз
+  // у SOCKS5 подсеть меняется и при клиентах (Р26, С24): соединения оборвутся один раз
   const subnetHint = lockKind === "container" ? t("srv.subnet_container_hint") : V.subnet_locked ? t("srv.subnet_locked_hint")
-    : awg ? t("srv.subnet_hint") : P === "socks" ? t("srv.socks_subnet_hint") : "";
+    : P === "socks" ? t("srv.socks_subnet_hint") : "";
   return `
-  <div class="savebar" id="s-bar" ${srvDirty() ? "" : "hidden"}><div class="ask-text"><span id="s-bar-text">${esc(t("srv.save_hint"))}</span><div id="s-bar-warn" class="warn-line"></div></div>
+  <div class="savebar" id="s-bar" ${srvDirty() ? "" : "hidden"}><div class="ask-text"><span id="s-bar-text">${esc(t("rt.unsaved"))}</span><div id="s-bar-warn" class="warn-line"></div></div>
     <span class="actions"><button class="btn sm" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
   ${dnsSection()}
   ${srvProtoPick()}
@@ -137,12 +136,11 @@ function viewServer() {
         </div>
         ${noConf ? `<p class="small muted" style="margin-top:-6px">${esc(socks ? t("srv.socks_no_conf") : t("srv.no_server_fields", { proto: name }))}</p>` : ""}
         ${socks ? "" : `<div class="row2">
-          <label class="field"><span>MTU</span><input type="number" data-field="${srvField("client_mtu")}" id="s-mtu" min="1100" max="1500" value="${V.client_mtu}">${needConfigs("w-mtu")}<span class="hint">${esc(t(awg ? "srv.mtu_hint" : "srv.mtu_hint_wg"))}</span></label>
+          <label class="field"><span>MTU</span><input type="number" data-field="${srvField("client_mtu")}" id="s-mtu" min="1100" max="1500" value="${V.client_mtu}">${needConfigs("w-mtu")}</label>
           <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="${srvField("client_keepalive")}" id="s-ka" dir="ltr" value="${esc(V.client_keepalive || "")}" placeholder="${esc(t("srv.auto", { v: V.keepalive_auto }))}">${needConfigs("w-ka")}<span class="hint">${esc(t(awg ? "srv.ka_hint" : "srv.ka_hint_wg"))}</span></label>
         </div>`}
         <div class="field">
           <label class="check"><input type="checkbox" data-field="${srvField("docker_visible")}" id="s-dock" ${V.docker_visible ? "checked" : ""}><span>${esc(t("srv.docker_visible"))}</span></label>
-          <span class="hint">${esc(t("srv.docker_visible_hint"))}</span>
         </div>
         ${socks ? "" : `<div class="field">
           <label class="check"><input type="checkbox" data-field="${srvField("client_to_client")}" id="s-c2c" ${V.client_to_client ? "checked" : ""}><span>${esc(t("srv.c2c"))}</span></label>
@@ -159,7 +157,7 @@ function viewServer() {
   </div>
   ${awg ? `<section class="section">
     <div class="section-head">
-      <div><h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}<p class="muted small">${esc(t("srv.obf_sub"))}</p></div>
+      <div><h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}</div>
       <button class="btn" id="s-gen">${esc(t("srv.generate"))}</button>
     </div>
     <div class="panel panel-pad">
@@ -190,7 +188,7 @@ function dnsSection() {
         <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
           `<option value="${m}" ${(SRV.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
         <div class="field">
-          <details class="small"><summary>${esc(t("srv.panel_dns_more"))}</summary>${["srv.panel_dns_why", "srv.panel_dns_cascade", "srv.panel_dns_best"].map((k) => `<p class="small">${esc(t(k))}</p>`).join("")}</details>
+          
         </div>
       </div>
     </div></div>
@@ -287,7 +285,7 @@ function engineSection() {
     : th("eng.mod_old", { version: ver, min: esc(E.min) });
   return `
   <section class="section" id="engine">
-    <div class="section-head"><div><h2>${esc(t("eng.title"))}</h2><p class="muted small">${esc(t("eng.sub"))}</p></div></div>
+    <div class="section-head"><div><h2>${esc(t("eng.title"))}</h2></div></div>
     <div class="panel panel-pad">
       ${E.old ? `<div class="banner bad">${esc(t("eng.old_warn", { version: E.old, min: E.min }))}</div>` : ""}
       ${E.fallback ? `<div class="banner bad">${esc(E.fallback.conf
@@ -480,14 +478,13 @@ function shapingSection() {
   const sh = srvView().shaping || {}, f = srvField("shaping");
   return `
   <section class="section">
-    <div class="section-head"><div><h2>${esc(t("sh.title_of", { proto: protoName() }))}</h2><p class="muted small">${esc(t("sh.sub"))}</p></div></div>
+    <div class="section-head"><div><h2>${esc(t("sh.title_of", { proto: protoName() }))}</h2></div></div>
     <div class="panel panel-pad">
       ${shapingNotice()}
       <div class="row2">
         <label class="field"><span>${esc(t("sh.down"))}</span><input type="text" id="sh-down" data-field="${f}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.down || ""}"></label>
         <label class="field"><span>${esc(t("sh.up"))}</span><input type="text" id="sh-up" data-field="${f}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.up || ""}"></label>
       </div>
-      <p class="small muted" style="margin-top:-6px">${esc(t("sh.hint"))}</p>
       <button class="btn primary" id="sh-save">${esc(t("btn.save"))}</button>
     </div>
   </section>`;
@@ -505,7 +502,7 @@ function clientHostHint(val) {
   const A = SRV.addrs || {}, v6 = A.v6 || [], V = srvView();
   const host = val || SRV.public_host || "";
   const listen = srvProto === "awg" ? A.v6_listen : V.v6_listen;
-  const out = [esc(t(srvProto === "socks" ? "srv.in_host_hint_socks" : "srv.in_host_hint"))];
+  const out = [];
   if (val && val.includes(":") && !v6.includes(val)) out.push(`<span class="warn-text">${esc(t("srv.client_host_gone"))}</span>`);
   if (host.includes(":") && !listen && V.port != null) out.push(`<span class="warn-text">${esc(t("srv.v6_not_listening", { port: V.port }))}</span>`);
   if (!v6.length) out.push(esc(t("srv.no_v6")));
@@ -662,7 +659,7 @@ bind.server = () => {
     srvEdits++;
     $("#s-bar").hidden = !srvDirty();
     const txt = $("#s-bar-text");
-    txt.textContent = t("srv.save_hint"); txt.classList.remove("ask-warn");
+    txt.textContent = t("rt.unsaved"); txt.classList.remove("ask-warn");
     $("#s-bar-warn").innerHTML = srvBarWarn().map((x) => `<div>${esc(x)}</div>`).join("");
     srvFieldWarns();
   };

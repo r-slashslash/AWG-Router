@@ -160,11 +160,11 @@ function srvAddrFields() {
   return `
     <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="${srvField("client_host")}" id="s-in">${inOptions()}</select>${needConfigs("w-in", srvProto === "socks" ? "srv.need_links" : undefined)}
       <span class="hint" id="s-in-hint">${clientHostHint(V.client_host)}</span></label>
-    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="${srvField("extra_hosts")}" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((V.extra_hosts || []).join(", "))}">
+    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="${srvField("extra_hosts")}" id="s-extra" dir="ltr" value="${esc((V.extra_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.in_extra_hint"))}</span>${addrStatusHtml("in")}</label>
     <label class="field"><span>${esc(t("srv.out_host"))}</span><select data-field="${srvField("out_main")}" id="s-out-main">${outMainOptions()}</select>
-      <span class="small" id="s-out-sees">${outMainSees(V.out_main || "")}</span><span class="hint">${esc(t("srv.out_host_hint"))}</span></label>
-    <label class="field"><span>${esc(t("srv.out_extra"))}</span><input type="text" data-field="${srvField("out_hosts")}" id="s-out" dir="ltr" placeholder="198.51.100.7, 198.51.100.8" value="${esc((V.out_hosts || []).join(", "))}">
+      <span class="small" id="s-out-sees">${outMainSees(V.out_main || "")}</span></label>
+    <label class="field"><span>${esc(t("srv.out_extra"))}</span><input type="text" data-field="${srvField("out_hosts")}" id="s-out" dir="ltr" value="${esc((V.out_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.out_extra_hint"))}</span>${addrStatusHtml("out")}</label>`;
 }
 /** Что сервер скажет перед сохранением адресов (в полосе «Сохранить»): что переедет на новый основной, что стоит на
@@ -213,7 +213,7 @@ function serverAddrsHtml() {
         ${where.length ? `<span class="small muted">${esc(where.join(" · "))}</span>` : ""}</span>${chev}</button>`;
   }).join("") : `<p class="muted small" style="margin:0">${esc(t("ra.out_none"))}</p>`;
   return `<section class="section" id="ra-sec">
-    <div class="section-head"><div><h2>${esc(t("ra.title"))}</h2><p class="muted small">${esc(t("ra.sub"))}</p></div></div>
+    <div class="section-head"><div><h2>${esc(t("ra.title"))}</h2></div></div>
     <div class="addr-grp small muted">${esc(t("ra.in"))}</div><div class="addr-cards">${inCards}</div>
     <div class="addr-grp small muted">${esc(t("ra.out"))}</div><div class="addr-cards">${outCards}</div>
   </section>`;
@@ -246,8 +246,7 @@ function openAddrIn(h) {
     <p class="small muted">${th(isMain ? "ra.in_text_main" : "ra.in_text", { main: `<bdi dir="ltr">${esc(main)}</bdi>` })}</p>
     <label class="field"><span>${esc(t("ra.find"))}</span><input type="search" id="ra-q" placeholder="${esc(t("ra.find_ph"))}"></label>
     <div id="ra-rows">${rows || `<p class="muted small">${esc(t("cl.empty"))}</p>`}</div>
-    <p class="field-warn" id="ra-note" hidden>${esc(t("ra.in_note"))}</p>
-    <p class="small muted">${esc(t("ra.in_same", { field: t("cl.host") }))}</p>`;
+    <p class="field-warn" id="ra-note" hidden>${esc(t("ra.in_note"))}</p>`;
   openModal(t("ra.in_title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
   // кому меняется адрес — тем новый конфиг: оранжевая строка сразу под галочкой клиента (видно в момент нажатия; 1.27.0,
   // Р21) и общая внизу, пока галочки не как были
@@ -318,11 +317,10 @@ function panelAddrFields() {
   const P = S.panel || {}, T = P.tls || {}, A = S.addrs || {};
   const host = (P.access !== "ssh" && T.host) || P.ip || "";
   const fell = A.own_src && A.own_now && A.own_now !== A.own_src;
-  return `<label class="field"><span>${esc(t("sy.panel_host"))}</span><input type="text" id="sy-host" data-field="tls_domain public_host" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(host)}" data-orig="${esc(host)}" placeholder="203.0.113.10">
+  return `<label class="field"><span>${esc(t("sy.panel_host"))}</span><input type="text" id="sy-host" data-field="tls_domain public_host" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(host)}" data-orig="${esc(host)}">
       <span class="hint">${esc(t("sy.panel_host_hint"))}</span></label>
     <label class="field"><span>${esc(t("sy.own_src"))}</span><select id="sy-own" data-field="own_src">${ownSrcOptions()}</select>
-      ${fell ? `<span class="field-warn" id="sy-own-fell">${th("sy.own_fell", { addr: `<bdi dir="ltr">${esc(A.own_now)}</bdi>` })}</span>` : ""}
-      <span class="hint">${esc(t("sy.own_src_hint"))}</span></label>
+      ${fell ? `<span class="field-warn" id="sy-own-fell">${th("sy.own_fell", { addr: `<bdi dir="ltr">${esc(A.own_now)}</bdi>` })}</span>` : ""}</label>
     <div class="actions" id="sy-addr-bar" hidden><button class="btn sm primary" id="sy-addr-save">${esc(t("btn.save"))}</button></div>`;
 }
 function bindPanelAddr() {

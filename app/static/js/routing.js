@@ -101,30 +101,30 @@ function listInfoHtml(l) {
 }
 /** поля нового или существующего списка (в окне правила, без второго окна) */
 function listFormHtml(kind, l) {
-  const nameField = (ph = "") => `<label class="field"><span>${esc(t("ls.name"))}</span><input type="text" id="l-name" maxlength="40" value="${esc(l ? l.name : "")}" placeholder="${esc(ph)}"></label>`;
+  const nameField = () => `<label class="field"><span>${esc(t("ls.name"))}</span><input type="text" id="l-name" maxlength="40" value="${esc(l ? l.name : "")}"></label>`;
   if (kind === "country") {
     const have = new Set(S.lists.map((x) => x.id));
     const opts = S.country_codes.filter((cc) => !have.has(cc)).map((cc) => [cc, countryName(cc)])
       .sort((a, b) => a[1].localeCompare(b[1], LANG));
-    return `<label class="field"><span>${esc(t("ls.cc"))}</span><input type="text" id="l-src" dir="ltr" list="cc-list" maxlength="2" placeholder="${esc(t("ls.cc_ph"))}" style="text-transform:lowercase">
+    return `<label class="field"><span>${esc(t("ls.cc"))}</span><input type="text" id="l-src" dir="ltr" list="cc-list" maxlength="2" style="text-transform:lowercase">
       <datalist id="cc-list">${opts.map(([cc, n]) => `<option value="${cc}">${esc(n)}</option>`).join("")}</datalist>
       <span class="hint">${esc(t("ls.cc_hint"))}</span></label>`;
   }
   if (kind === "asn") {
-    return nameField(t("ls.asn_name_ph")) + `<label class="field"><span>${esc(t("ls.asn"))}</span><textarea id="l-src" dir="ltr" style="min-height:80px" placeholder="${esc(t("ls.asn_ph"))}">${esc(l ? l.source : "")}</textarea>
+    return nameField() + `<label class="field"><span>${esc(t("ls.asn"))}</span><textarea id="l-src" dir="ltr" style="min-height:80px">${esc(l ? l.source : "")}</textarea>
       <span class="hint">${esc(t("ls.asn_hint"))}</span></label>`;
   }
   if (kind === "url") {
-    return nameField() + `<label class="field"><span>${esc(t("ls.urls"))}</span><textarea id="l-src" dir="ltr" style="min-height:90px" placeholder="https://example.com/list.txt">${esc(l ? l.source : "")}</textarea>
+    return nameField() + `<label class="field"><span>${esc(t("ls.urls"))}</span><textarea id="l-src" dir="ltr" style="min-height:90px">${esc(l ? l.source : "")}</textarea>
       <span class="hint">${esc(t("ls.urls_hint"))}</span></label>`;
   }
   if (kind === "domains") {
-    return nameField(t("ls.domains_name_ph")) + `<label class="field"><span>${esc(t("ls.domains"))}</span><textarea id="l-src" dir="ltr" spellcheck="false" placeholder="${esc(t("ls.domains_ph"))}">${esc(l ? l.source || "" : "")}</textarea>
+    return nameField() + `<label class="field"><span>${esc(t("ls.domains"))}</span><textarea id="l-src" dir="ltr" spellcheck="false">${esc(l ? l.source || "" : "")}</textarea>
       <span class="hint">${esc(t("ls.domains_hint"))}</span></label>
       <p class="small muted" style="margin:0 0 10px">${esc(t("ls.domains_how"))}</p>
       ${S.sni && S.sni.quic && S.sni.quic !== "on" ? `<p class="small warn-text" style="margin:0 0 10px">${esc(t("ls.quic_off"))}</p>` : ""}`;
   }
-  return nameField(t("ls.manual_ph")) + `<label class="field"><span>${esc(t("ls.cidrs"))}</span><textarea id="l-src" dir="ltr" placeholder="203.0.113.0/24&#10;198.51.100.7">${esc(l ? l.source : "")}</textarea>
+  return nameField() + `<label class="field"><span>${esc(t("ls.cidrs"))}</span><textarea id="l-src" dir="ltr">${esc(l ? l.source : "")}</textarea>
     <span class="hint">${esc(t("ls.cidrs_hint"))}</span></label>`;
 }
 /** списки, созданные в окне правила, чьё правило так и не сохранили, — удалить (сервер не тронет нужный где-то ещё) */
@@ -151,13 +151,12 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
   const pickHtml = pick ? `<label class="field"><span>${esc(t("cr.client"))}</span><select id="rw-pk"><option value="">${esc(t("cr.pick"))}</option>${pick.choices.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("")}</select>
     <span class="hint" id="rw-pk-hint"></span></label>` : "";
   const body = `${pickHtml}
-    <label class="field"><span>${esc(t("rw.name"))}</span><input type="text" id="rw-name" maxlength="80" value="${esc(r.comment || "")}" placeholder="${esc(t("re.comment_ph"))}"></label>
+    <label class="field"><span>${esc(t("rw.name"))}</span><input type="text" id="rw-name" maxlength="80" value="${esc(r.comment || "")}"></label>
     <div class="field"><span>${esc(t("rw.lists"))}</span><div id="rw-lists"></div></div>
     <div id="rw-dns"></div>
     <label class="field"><span>${esc(t("rw.exit"))}</span><select id="rw-out"><option value="balance" ${r.balance && r.balance.length ? "selected" : ""}>${esc(t("bal.option"))}</option>${outOptions(r.balance && r.balance.length ? "" : r.outbound)}</select>
       <span class="hint" id="rw-out-bind">${bindHintHtml(r.balance && r.balance.length ? "" : r.outbound)}</span></label>
     <div class="panel panel-pad bal-box rw-bal" id="rw-bal" ${r.balance && r.balance.length ? "" : "hidden"}>
-      <p class="small muted" style="margin-top:0">${esc(t("rbal.hint"))}</p>
       <div class="field"><span>${esc(t("bal.exits"))}</span>${S.upstreams.length ? `<div class="check-cols">${S.upstreams.map((u) => {
     // как у балансировки «По умолчанию»: сколько клиентов правила на выходе или почему он сейчас не в работе
     const on = (r.balance || []).includes(u.id), n = (S.rule_balance && S.rule_balance[balKey] || {})[u.id];
@@ -166,7 +165,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     return `<label class="check"><input type="checkbox" data-rbal="${esc(u.id)}" ${on ? "checked" : ""}><span><bdi>${esc(u.name)}</bdi>${why ? ` <span class="muted small">— ${esc(why)}</span>` : ""}</span></label>`;
   }).join("")}</div>` : `<p class="small muted" style="margin:0">${esc(t("bal.no_exits"))}</p>`}</div>
       <label class="field" style="margin-bottom:0"><span>${esc(t("bal.fallback"))}</span>
-        <select id="rw-bal-fb">${outOptions(r.balance_fb || "block")}</select><span class="hint">${esc(t("rbal.fb_hint"))}</span></label>
+        <select id="rw-bal-fb">${outOptions(r.balance_fb || "block")}</select></label>
     </div>
     ${S.rule_traffic && S.rule_traffic.state === "ok" || r.quota ? `<div class="row2">
       <label class="field"><span>${esc(t("rq.quota"))}</span>
@@ -181,7 +180,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
       <label class="field"><span>${esc(t("rs.up"))}</span>
         <input type="text" id="rw-ru" data-field="rule_rate_up_${at}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${r.rate_up || ""}"></label>
     </div>
-    <p class="small ${S.rule_traffic && S.rule_traffic.limits ? "muted" : "warn-text"}" style="margin:-6px 0 14px">${esc(t(S.rule_traffic && S.rule_traffic.limits ? "rs.hint" : "rs.off"))}</p>` : ""}
+    ${S.rule_traffic && S.rule_traffic.limits ? "" : `<p class="small warn-text" style="margin:-6px 0 14px">${esc(t("rs.off"))}</p>`}` : ""}
     <label class="check"><input type="checkbox" id="rw-en" ${r.enabled !== false ? "checked" : ""}><span>${esc(t("re.enabled"))}</span></label>
     ${top && r.id && S.rule_traffic && S.rule_traffic.state === "ok" ? `<div class="field by-exit rw-top" id="rw-top" hidden><span>${esc(t("rw.top"))}</span><div class="rw-top-list"></div></div>` : ""}`;
   const foot = `${del ? `<button class="btn danger left" id="rw-del">${esc(t("re.delete"))}</button>` : ""}
@@ -232,7 +231,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     const box = $("#rw-dns", m);
     if (!dom) { delete r.dns; box.innerHTML = ""; return; }
     if (box.firstElementChild) return;               // уже есть — не стирать ввод
-    box.innerHTML = `<label class="field"><span>${esc(t("re.dns"))}</span><input type="text" id="rw-dns-in" data-field="rule_dns_${at}" dir="ltr" value="${esc((r.dns || []).join(", "))}" placeholder="${esc(t("re.dns_ph"))}" autocomplete="off" spellcheck="false">
+    box.innerHTML = `<label class="field"><span>${esc(t("re.dns"))}</span><input type="text" id="rw-dns-in" data-field="rule_dns_${at}" dir="ltr" value="${esc((r.dns || []).join(", "))}" autocomplete="off" spellcheck="false">
       <span class="hint">${esc(t(S.settings.panel_dns ? "re.dns_hint" : "re.dns_off"))}</span></label>`;
     // свой DNS — списком, как его вернёт сервер
     $("#rw-dns-in", m).oninput = (e) => {
@@ -414,15 +413,14 @@ function viewRouting() {
     <div id="g-rules">${ruleRowsHtml(S.routing.rules, "g")}</div>
     <div class="default-row" style="margin-top:8px">
       <div class="rule-n" style="padding:0">∗</div>
-      <div><b>${esc(t("rt.else"))}</b><div class="small muted">${esc(t("rt.else_sub"))}</div><div class="small muted rule-tr" data-rtr="_default"></div></div>
+      <div><b>${esc(t("rt.else"))}</b><div class="small muted rule-tr" data-rtr="_default"></div></div>
       <select id="g-default"><option value="balance" ${rd.balance.on ? "selected" : ""}>${esc(t("bal.option"))}</option>${outOptions(rd.balance.on ? "" : rd.default)}</select>
       <div></div>
     </div>
     <div class="panel panel-pad bal-box" id="g-bal" ${rd.balance.on ? "" : "hidden"}>
-      <p class="small muted" style="margin-top:0">${esc(t("bal.hint"))}</p>
       <div id="g-bal-exits">${balBox(rd)}</div>
       <label class="field" style="margin-bottom:0"><span>${esc(t("bal.fallback"))}</span>
-        <select id="g-bal-fb">${outOptions(rd.default)}</select><span class="hint">${esc(t("bal.fallback_hint"))}</span></label>
+        <select id="g-bal-fb">${outOptions(rd.default)}</select></label>
     </div>
     ${S.lists.some((l) => l.kind === "domains") || rd.strict ? `<div class="field" style="margin-top:14px">
       <label class="check"><input type="checkbox" id="g-strict" ${rd.strict ? "checked" : ""}><span>${esc(t("rt.strict"))}</span></label>
@@ -434,11 +432,11 @@ function viewRouting() {
   ${clientRulesHtml()}
   ${serverAddrsHtml()}
   <section class="section">
-    <div class="section-head"><div><h2>${esc(t("tr.title"))}</h2><p class="muted small">${esc(t("tr.subtitle"))}</p></div></div>
+    <div class="section-head"><div><h2>${esc(t("tr.title"))}</h2></div></div>
     <div class="panel panel-pad">
       <form class="trace-form" id="trace-form">
         <label class="field"><span>${esc(t("tr.client"))}</span><select id="t-client"><option value="">${esc(t("tr.any"))}</option>${S.clients.map((c) => `<option value="${esc(c.public_key)}">${esc(c.name || c.ip)} — ${esc(c.ip || "")}</option>`).join("")}</select></label>
-        <label class="field"><span>${esc(t("tr.address"))}</span><input type="text" id="t-ip" data-field="trace_ip" dir="ltr" placeholder="${esc(t("tr.address_ph"))}"></label>
+        <label class="field"><span>${esc(t("tr.address"))}</span><input type="text" id="t-ip" data-field="trace_ip" dir="ltr"></label>
         <button class="btn primary" type="submit">${esc(t("btn.check"))}</button>
       </form>
       <div id="trace-out" class="trace-out"></div>

@@ -46,9 +46,12 @@ DOCKER_SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
 # сервере, посредник, очереди скорости, учёт, сети исходящих адресов), — в своём контейнере-маршрутизаторе; контейнер
 # AmneziaWG — вход: сервер, его порт и страж. Связь — внутренняя сеть Docker вида macvlan (routernet.py).
 ROUTER_NAME = os.environ.get("AWGR_ROUTER_NAME", "awg-router-net").strip() or "awg-router-net"
-# образ маршрутизатора — образ сервера AmneziaWG (в нём nft, ip, iptables и свой скрипт запуска router.sh) под своим именем:
+# образ маршрутизатора и входа WireGuard (в нём nft, ip, iptables и скрипты запуска router.sh и start.sh) под своим именем:
 # приложение AmneziaVPN называет свой образ тоже amnezia-awg2 и пересоздаёт свой контейнер по этому имени — с нашим образом
-# под ним оно запустило бы наш start.sh вместо своего (установщик ставит тег awg-router-net, свой контейнер — и amnezia-awg2)
+# под ним оно запустило бы наш start.sh вместо своего (установщик ставит тег awg-router-net, свой контейнер — и amnezia-awg2).
+# Этап 2.5 — один образ на всё: это тот же образ, что у панели и входа SOCKS5 (SOCKS_IMAGE), под своим тегом — его ставит
+# установщик, когда маршрутизатору и серверам пора на новый образ; у образа нет своей точки входа — её называет каждое тело
+# создания (routernet.router_body, wginput.create_body)
 ROUTER_IMAGE = os.environ.get("AWGR_ROUTER_IMAGE", "awg-router-net").strip() or "awg-router-net"
 LINK_NAME = os.environ.get("AWGR_LINK_NAME", "awgr-link").strip() or "awgr-link"
 # Вход обычного WireGuard (1.27.0, этап 2.2): свой контейнер рядом с контейнером AmneziaWG, его создаёт и ведёт панель
@@ -66,7 +69,8 @@ WG_HOST_DIR = os.environ.get("AWGR_WG_HOST_DIR", "").strip()
 SOCKS_NAME = os.environ.get("AWGR_SOCKS_NAME", "awg-router-socks").strip() or "awg-router-socks"
 SOCKS_DIR = "/opt/awgr-socks"
 SOCKS_HOST_DIR = os.environ.get("AWGR_SOCKS_HOST_DIR", "").strip()
-# образ входа — образ панели (тег, который ставит установщик; новый образ при обновлении — вход пересоздаётся)
+# образ входа — образ панели (тег, который ставит установщик; новый образ при обновлении — вход пересоздаётся); с этапа 2.5 —
+# один образ на всё, ROUTER_IMAGE — его же другой тег
 SOCKS_IMAGE = os.environ.get("AWGR_SOCKS_IMAGE", "awg-router:latest").strip() or "awg-router:latest"
 # пользователь, под которым работает программа входа после стража (socksstart): без прав root и без возможностей ядра — на
 # открытом порту; свой номер, а не nobody: сокет управления и предел каналов ядра (pipe-user-pages) — только её

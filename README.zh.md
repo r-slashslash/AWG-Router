@@ -184,7 +184,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 | `awg-router logs` | 查看面板日志 |
 | `awg-router reconfigure` | 重新选择模式和访问方式；也可以把 AmneziaWG 服务器从容器迁移到主机再迁回，或迁移到面板自己的容器，密钥、端口和客户端保持不变 |
 | `awg-router install-kernel` | 编译并加载 AmneziaWG 内核模块（见 [AmneziaWG 引擎](#amneziawg-引擎)） |
-| `awg-router uninstall` | 删除面板及其路由规则；会询问是否保留面板安装的 AmneziaWG 服务器（默认保留；其密钥位于 `/opt/awg-router/awg-server`，服务器运行期间不要删除该目录），然后询问是否一并删除 `/opt/awg-router` 中的面板设置（默认保留，重新安装时会沿用；若其中有保留的服务器的密钥，则不会询问） |
+| `awg-router uninstall` | 删除面板及其路由规则；会询问是否保留面板安装的 AmneziaWG 服务器（默认保留；其密钥位于 `/opt/awg-router/awg-server`，服务器运行期间不要删除该目录），然后询问是否一并删除 `/opt/awg-router` 中的面板设置（默认保留，重新安装时会沿用；若其中有保留的服务器的密钥，则不会询问）。对服务器选择「删除」时，其备份副本（迁移留下的备用密钥）也会删除；两个问题都选「删除」时，还会删除安装程序在系统中添加的内容：面板端口的 ufw 规则（TCP 80 仅在无程序监听时删除）、AmneziaWG 内核模块及 Amnezia 软件源和其开机加载文件（仅当服务器上没有其他 AmneziaWG 时）。Docker 保留 |
 
 ### 回退到旧版本
 

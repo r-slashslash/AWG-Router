@@ -1819,7 +1819,15 @@ def recover_renamed() -> str | None:
     elif mf and mf.group(1) in names and mark["old"] not in names:
         old = name = mf.group(1)                     # смену прервали до переименования
     else:
-        return None
+        # Н35 (этап 2.5, часть 4б; владелец 2026-12-14 «делай как лучше»): свой контейнер с обычным именем создан и ни разу не
+        # запущен, а прежней копии рядом нет — новая установка, оборванная между созданием и запуском (сервер с сохранённым
+        # конфигом: новый пишет запись «выключен» раньше конфига). Без записи «выключен» его никто не запускал, и панель
+        # писала «сервера нет», пока его не запустят руками. Запускаем так же — только свой (папка сервера — папка установки),
+        # не выключенный и не посреди перехода режима (его доводит следующий запуск установщика)
+        name = next((n for n in ("amnezia-awg2", "amnezia-awg") if n in names), None)
+        if not name or awg_off_load().get("mode") == "container" or _mode_move_marked():
+            return None
+        return _start_created(name, own_only=True)
     by_mark = old == mark.get("old") or (old == name and bool(mf))
     q = urllib.parse.quote
     try:
@@ -1856,13 +1864,34 @@ def _gate_app(name: str, info: dict) -> None:
         gate_close(_udp_ports(info))
 
 
-def _start_created(name: str) -> str | None:
-    """Контейнер сервера создан, но не запущен (State.Status «created») дольше RECOVER_AFTER: запустить. → имя или None."""
+def _own_mount(info: dict) -> bool:
+    """Свой контейнер установщика: папка его сервера — <папка установки>/awg-server/data (как our_container в install.sh).
+    Папка установки не известна — не свой: не трогаем."""
+    from . import selfupdate          # selfupdate импортирует system: здесь — при вызове
+    try:
+        want = os.path.join(selfupdate.host_dir(), "awg-server", "data").rstrip("/")
+    except Exception:  # noqa: BLE001
+        return False
+    return any(m.get("Destination") == "/opt/amnezia/awg" and str(m.get("Source") or "").rstrip("/") == want
+               for m in info.get("Mounts") or [])
+
+
+def _mode_move_marked() -> bool:
+    """Идёт или оборван переход режима или перенос сервера хоста (install.sh: data/mode-from, data/host-move): свой контейнер
+    тогда доводит или убирает следующий запуск установщика (recover_cut), а не панель."""
+    return any(os.path.exists(os.path.join(config.DATA_DIR, n)) for n in ("mode-from", "host-move"))
+
+
+def _start_created(name: str, own_only: bool = False) -> str | None:
+    """Контейнер сервера создан, но не запущен (State.Status «created») дольше RECOVER_AFTER: запустить. own_only — только
+    свой контейнер установщика (_own_mount; Н35). → имя или None."""
     q = urllib.parse.quote
     try:
         info = docker_get(f"/containers/{q(name)}/json") or {}
         if (info.get("State") or {}).get("Status") != "created" \
                 or time.time() - _docker_time(info.get("Created")) < RECOVER_AFTER:
+            return None
+        if own_only and not _own_mount(info):
             return None
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
         _gate_app(name, info)
@@ -1870,7 +1899,7 @@ def _start_created(name: str) -> str | None:
     except (SysError, OSError) as e:
         log.warning("container %s was created and not started, could not start it: %s", name, e)
         return None
-    log.warning("container %s was created and not started by an interrupted update or port change: started", name)
+    log.warning("container %s was created and not started by an interrupted install, update or port change: started", name)
     recovered.append(name)
     return name
 
@@ -2464,27 +2493,41 @@ def install_host_runtime(t: HostTarget) -> bool:
     return changed
 
 
-def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, str]) -> None:
+def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, str], start: bool = True) -> None:
+    """Новый сервер AmneziaWG на хосте. start=False — выключателем «выключен» (новая установка, этап 2.5, часть 3б): запись
+    выключателя — первой (как awg_switch_off_host: оборвётся дальше — следующий проход сделает сервер снова, выключенным), служба
+    не включается и не запускается, порт ничего не слушает; правило ufw — как у любого нового сервера (включат — порт уже
+    открыт: включение открывает в ufw только порт, сменённый, пока он был выключен)."""
     if t.exists:
         raise SysError(Msg("srv.already_exists"))
+    if not start:
+        awg_off_save({"mode": "host", "unit": t.unit, "at": time.time()})
     install_host_runtime(t)
     priv, _ = genkey()
     sc = awgserver.new_server(priv, port, subnet, params)
     t.write_file(t.conf_path, sc.render())
     t.write_file(t.clients_table_path, "[]")
-    t.native(["systemctl", "enable", "--now", f"awg-quick@{t.iface}"], timeout=60)
+    if start:
+        t.native(["systemctl", "enable", "--now", f"awg-quick@{t.iface}"], timeout=60)
     open_firewall_udp(t, port)
     t.exists = True
 
 
+# Пометка правил ufw, которые добавляют панель и установщик (этап 2.4, часть 6б; install.sh: UFW_MARK): удаление панели «убрать
+# всё» находит по ней и порты, оставшиеся после смены порта
+UFW_MARK = "awg-router"
+
+
 def open_firewall_udp(t: HostTarget, port: int) -> None:
-    """Если на хосте включён ufw — открыть UDP-порт сервера."""
+    """Если на хосте включён ufw — открыть UDP-порт сервера, с пометкой панели (ufw без пометок, старше 0.35, — без неё)."""
     try:
         p = t.native(["ufw", "status"], check=False)
     except OSError:
         return
     if p.returncode == 0 and "Status: active" in p.stdout:
-        t.native(["ufw", "allow", f"{port}/udp"], check=False)
+        r = t.native(["ufw", "allow", f"{port}/udp", "comment", UFW_MARK], check=False)
+        if getattr(r, "returncode", 0) != 0:
+            t.native(["ufw", "allow", f"{port}/udp"], check=False)
 
 
 # Порты, на которые не попадает случайный порт AmneziaWG: другие VPN, VoIP, STUN, обнаружение в

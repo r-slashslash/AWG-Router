@@ -131,6 +131,74 @@ wait_for() { # $1 — сколько секунд ждать, дальше ко�
 }
 panel() { (cd "$DIR" && docker compose "$@") >/dev/null 2>&1; }
 
+# ---------------------------------------------------------------- новая установка: протоколы выключены (этап 2.5, часть 3б)
+# Новая установка — AmneziaWG, WireGuard и SOCKS5 выключены, портов нет (владелец 2026-12-13): выключенный сервер AmneziaWG —
+# его файлы (контейнер сделан, не запущен, без автозапуска; служба на хосте не включена), WireGuard и SOCKS5 ещё не сделаны.
+# Включает их человек на «Сервере» — здесь тот же запрос API
+step "A new install: every protocol is off, no port open"
+wait_panel || die "the panel does not see the AmneziaWG server"
+srv=$(api GET server) || die "no answer from /api/server"
+[ "$(jq_py 'd.get("awg_on")' <<<"$srv")" = False ] && ok "AmneziaWG is off" || bad "AmneziaWG is not off after a new install"
+[ "$(jq_py '(d.get("wg") or {}).get("on")' <<<"$srv")" = False ] && ok "WireGuard is off" \
+  || bad "WireGuard is not off after a new install"
+[ "$(jq_py '(d.get("socks") or {}).get("on")' <<<"$srv")" = False ] && ok "SOCKS5 is off" \
+  || bad "SOCKS5 is not off after a new install"
+awg_port=$(jq_py 'd.get("port") or ""' <<<"$srv")
+sleep 8          # проходы панели после её запуска: выключенное так и стоит
+udp_listen() { ss -Hlun 2>/dev/null | awk '{print $4}' | grep -E "[:.]$1\$" >/dev/null; }
+if [ -n "$awg_port" ] && ! udp_listen "$awg_port"; then ok "nothing listens on the AmneziaWG port $awg_port"
+else bad "the AmneziaWG port ${awg_port:-?} listens after a new install"; fi
+if [ "$MODE" = container ]; then
+  [ "$(docker container inspect -f '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = "false no" ] \
+    && ok "the AmneziaWG container is made, not running, no restart policy" \
+    || bad "the AmneziaWG container runs or would start at boot"
+  docker container inspect awg-router-wg >/dev/null 2>&1 && bad "the WireGuard container is there" || ok "no WireGuard container"
+else
+  systemctl is-enabled --quiet awg-quick@awg0 2>/dev/null && bad "the AmneziaWG service is enabled" \
+    || ok "the AmneziaWG service is not enabled"
+  ip link show awg0 >/dev/null 2>&1 && bad "awg0 is up" || ok "no awg0"
+  [ -f /etc/systemd/system/awg-router-wg.service ] && bad "the WireGuard service is there" || ok "no WireGuard service"
+fi
+docker container inspect awg-router-socks >/dev/null 2>&1 && bad "the SOCKS5 container is there" || ok "no SOCKS5 container"
+# WireGuard и SOCKS5 выключенными — уже со своими файлами (этап 2.5, часть 3в): порт и подсеть видны до включения, порт молчит
+tcp_listen() { ss -Hltn 2>/dev/null | awk '{print $4}' | grep -E "[:.]$1\$" >/dev/null; }
+wg_port=""; socks_port=""
+for _ in $(seq 1 30); do
+  srv=$(api GET server) || break
+  wg_port=$(jq_py '(d.get("wg") or {}).get("port") or ""' <<<"$srv")
+  socks_port=$(jq_py '(d.get("socks") or {}).get("port") or ""' <<<"$srv")
+  [ -n "$wg_port" ] && [ -n "$socks_port" ] && break
+  sleep 2
+done
+if [ -n "$wg_port" ] && [ -n "$(jq_py '(d.get("wg") or {}).get("address") or ""' <<<"$srv")" ]; then
+  ok "WireGuard, off, has its port $wg_port and subnet $(jq_py 'd["wg"]["address"]' <<<"$srv") already"
+else bad "WireGuard, off, has no port or subnet after a new install"; fi
+[ -n "$wg_port" ] && udp_listen "$wg_port" && bad "the WireGuard port $wg_port listens while it is off" \
+  || ok "nothing listens on the WireGuard port"
+if [ -n "$socks_port" ] && [ -n "$(jq_py '(d.get("socks") or {}).get("address") or ""' <<<"$srv")" ]; then
+  ok "SOCKS5, off, has its port $socks_port and subnet $(jq_py 'd["socks"]["address"]' <<<"$srv") already"
+else bad "SOCKS5, off, has no port or subnet after a new install"; fi
+[ -n "$socks_port" ] && { tcp_listen "$socks_port" || udp_listen "$socks_port"; } \
+  && bad "the SOCKS5 port $socks_port listens while it is off" || ok "nothing listens on the SOCKS5 port"
+[ -n "$wg_port" ] && [ "$wg_port" != "$socks_port" ] && [ "$wg_port" != "$awg_port" ] && [ "$socks_port" != "$awg_port" ] \
+  && ok "three different ports" || bad "the ports of the servers are not all different ($awg_port, $wg_port, $socks_port)"
+api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || die "could not switch AmneziaWG and WireGuard on"
+awg_up() {
+  if [ "$MODE" = container ]; then docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1; else ip link show awg0 >/dev/null 2>&1; fi
+}
+t=$(wait_for 90 awg_up) && ok "switched on in the panel: AmneziaWG is up (${t}s)" || die "AmneziaWG did not come up after switching it on"
+if [ "$MODE" = container ]; then
+  [ "$(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = always ] \
+    && ok "and starts at boot again (always)" || bad "the AmneziaWG container has no restart policy always after switching on"
+else
+  systemctl is-enabled --quiet awg-quick@awg0 2>/dev/null && ok "and its service is enabled" \
+    || bad "the AmneziaWG service is not enabled after switching on"
+  udp_listen "$awg_port" && ok "its port $awg_port listens" || bad "nothing listens on $awg_port after switching on"
+fi
+wg_now=$(api GET server | jq_py '(d.get("wg") or {}).get("port") or ""')
+[ -n "$wg_port" ] && [ "$wg_now" = "$wg_port" ] && ok "WireGuard switched on on the port it had while off ($wg_port)" \
+  || bad "WireGuard's port changed when it was switched on ($wg_port → $wg_now)"
+
 step "Panel and an exit without a connection (fallback: block)"
 wait_panel || die "the panel does not see the AmneziaWG server"
 k1=$(docker exec awg-router awg genkey); k2=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
