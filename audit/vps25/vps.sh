@@ -953,5 +953,34 @@ non)  # включение каждого из панели — на порта�
   others "non"
   sleep 10; disk "all on"; iv "all on" ;;
 
+rprep)  # повтор SOCKS5 из интернета (находка части 5б: одно приветствие из 12 без ответа 8 с): мёртвый выход и SITE2 «Напрямую»,
+  # SOCKS5 включён, пользователи; запись пакетов порта SOCKS5 на сетевой карте (cap.py)
+  k1=$(docker exec awg-router awg genkey); k2=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
+  conf=$(printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.10:51820\n' "$k1" "$k2")
+  body=$(python3 -c 'import json,sys; print(json.dumps({"name": "dead-exit", "config": sys.argv[1], "fallback": "block", "make_default": True}))' "$conf")
+  eid=$(api POST upstreams "$body" | jq_py 'd["id"]')
+  lid=$(api POST lists "{\"kind\": \"manual\", \"source\": \"$S2/32\", \"name\": \"site2\"}" | jq_py 'd["id"]')
+  api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}]}" | grep -q http_error && res "rprep: FAIL routing"
+  res "rprep: SOCKS5 on: $(api PUT server '{"socks": {"on": true}}' | head -c 120 | noip)"
+  for i in $(seq 1 120); do [ "$(cst awg-router-socks)" = running/always ] && [ -n "$(ni_listen "$(ni_sp)")" ] && break; sleep 1; done
+  res "rprep: the SOCKS5 input after ${i}s: $(cst awg-router-socks), port $(ni_sp), listens: $(ni_listen "$(ni_sp)" | xargs)"
+  for u in loc out4 out6 ext; do
+    [ -s "$P/pw-$u" ] || continue
+    r=$(api POST users "{\"name\": \"p5b-$u\", \"proto\": \"socks\", \"login\": \"p25$u\", \"password\": \"$(cat "$P/pw-$u")\"}")
+    echo "$r" | grep -q public_key || res "rprep: FAIL no SOCKS5 user $u: $(echo "$r" | head -c 160)"
+  done
+  ni_sp >"$P/sport"; live 7200
+  cp "$HERE/cap.py" "$P/cap.py"
+  systemctl stop awgr25-cap.service >/dev/null 2>&1; systemctl reset-failed awgr25-cap.service >/dev/null 2>&1
+  systemd-run --unit=awgr25-cap -p Type=simple python3 "$P/cap.py" "$HIF" "$(ni_sp)" 2400 "$L/cap.txt" >/dev/null 2>&1
+  sleep 2; res "rprep: packet capture on the port: $(systemctl is-active awgr25-cap.service)"
+  others "rprep" ;;
+
+rcap)  # разбор записи: каждое соединение к порту SOCKS5 извне — дошло ли приветствие, ответил ли сервер
+  systemctl stop awgr25-cap.service >/dev/null 2>&1
+  python3 "$HERE/capsum.py" "$L/cap.txt" | tee -a "$L/results.txt"
+  for u in loc out4 out6; do [ -s "$L/sp-$u.log" ] && res "rcap: SOCKS5 probes $u from the VPS (one connection every 0.3 s, UDP every fifth): $(awk '{print $2}' "$L/sp-$u.log" | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}')"; done
+  res "rcap: the SOCKS5 program's log (tail): $(docker logs --tail 30 awg-router-socks 2>&1 | tail -n 12 | tr '\n' '|' | noip | cut -c1-900)" ;;
+
 *) echo "unknown step $STEP"; exit 2 ;;
 esac

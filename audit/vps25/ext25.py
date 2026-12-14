@@ -249,6 +249,121 @@ def vpn(kind):
     return {"error": f"rc={out.returncode} {out.stderr.strip()[-160:]}"}
 
 
+
+def rep_login(port, user, pw):
+    """Вход с временем каждого шага; → (сокет | None, итог, мс до ответа на приветствие)."""
+    s = socket.socket(FAM, socket.SOCK_STREAM)
+    s.settimeout(8)
+    t0 = time.time()
+    try:
+        s.connect((HOST, port))
+    except socket.timeout:
+        s.close()
+        return None, "SILENT", 0
+    except OSError as e:
+        s.close()
+        return None, f"CONN-ERR{e.errno}", 0
+    try:
+        s.sendall(b"\x05\x01\x02")
+        r = recvn(s, 2)
+    except socket.timeout:
+        s.close()
+        return None, "GREET-TIMEOUT", 0
+    except OSError as e:
+        s.close()
+        return None, f"GREET-ERR{e.errno}", 0
+    if r != b"\x05\x02":
+        s.close()
+        return None, "GREET-CLOSED" if not r else "NOAUTH", 0
+    tg = (time.time() - t0) * 1000
+    try:
+        s.sendall(bytes([1, len(user)]) + user.encode() + bytes([len(pw)]) + pw.encode())
+        r = recvn(s, 2)
+    except socket.timeout:
+        s.close()
+        return None, "AUTH-TIMEOUT", tg
+    except OSError as e:
+        s.close()
+        return None, f"AUTH-ERR{e.errno}", tg
+    if r != b"\x01\x00":
+        s.close()
+        return None, "DENY" if r else "AUTH-CLOSED", tg
+    return s, "IN", tg
+
+
+def rep_round(port, user, pw):
+    """Три подключения, как в пробе «on»: CONNECT SITE2 с ответом, CONNECT SITE1 (отказ), UDP ASSOCIATE с одной датаграммой."""
+    out = []
+    for kind in ("s2", "s1", "udp"):
+        t = time.time()
+        s, how, tg = rep_login(port, user, pw)
+        res_ = how
+        if s is not None:
+            try:
+                s.settimeout(8)
+                if kind in ("s2", "s1"):
+                    dst = S2 if kind == "s2" else S1
+                    s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", SP5))
+                    r = recvn(s, 10)
+                    if len(r) >= 2 and r[1] == 0:
+                        s.sendall(b"GET /x HTTP/1.0\r\n\r\n")
+                        got = b""
+                        while b"SITE-ANSWER" not in got:
+                            part = s.recv(4096)
+                            if not part:
+                                break
+                            got += part
+                        res_ = "OK" if b"SITE-ANSWER" in got else "ODD"
+                    else:
+                        res_ = f"REFUSED{r[1]:02x}" if len(r) >= 2 else "REPLY-NONE"
+                else:
+                    s.sendall(b"\x05\x03\x00\x01" + bytes(4) + struct.pack(">H", 0))
+                    r = recvn(s, 4)
+                    if len(r) < 4 or r[1] != 0:
+                        res_ = "UDP-REFUSED"
+                    else:
+                        al = {1: 4, 4: 16}.get(r[3], 0)
+                        rest = recvn(s, al + 2)
+                        bport = struct.unpack(">H", rest[al:al + 2])[0]
+                        u = socket.socket(FAM, socket.SOCK_DGRAM)
+                        u.settimeout(3)
+                        tag = os.urandom(8)
+                        u.sendto(b"\x00\x00\x00\x01" + socket.inet_aton(S2) + struct.pack(">H", UPORT) + tag, (HOST, bport))
+                        try:
+                            res_ = "UDP-OK" if u.recvfrom(2048)[0].endswith(tag) else "UDP-ODD"
+                        except socket.timeout:
+                            res_ = "UDP-LOST"
+                        u.close()
+            except socket.timeout:
+                res_ = "AFTER-TIMEOUT"
+            except OSError as e:
+                res_ = f"AFTER-ERR{e.errno}"
+            finally:
+                s.close()
+        out.append((kind, t, res_, tg))
+    return out
+
+
+if MODE == "rep":
+    n = int(os.environ.get("REP_ROUNDS", "120"))
+    user, pw = (T.get("u") or [["", ""]])[0]
+    want = {"s2": "OK", "s1": "REFUSED04", "udp": "UDP-OK"}
+    bad, tgs, t0 = [], [], time.time()
+    for i in range(n):
+        for kind, t, r, tg in rep_round(int(T["sp"]), user, pw):
+            if tg:
+                tgs.append(tg)
+            if r != want[kind]:
+                bad.append(f"{time.strftime('%H:%M:%S', time.gmtime(t))}.{int(t % 1 * 1000):03d} round {i} {kind} {r}")
+        time.sleep(0.2)
+    tgs.sort()
+    q = (lambda f: round(tgs[min(len(tgs) - 1, int(len(tgs) * f))]) if tgs else 0)
+    res(f"rep: {n} rounds x 3 connections in {time.time() - t0:.0f}s ({'the real internet' if not NET_ONLY else 'outside network'}); "
+        f"the greeting answered in ms: median {q(0.5)}, p95 {q(0.95)}, max {round(tgs[-1]) if tgs else 0}")
+    res(f"rep: not as expected - {len(bad)} of {3 * n}" + (": " + "; ".join(bad[:25]) if bad else ""), not bad)
+    print(f"RESULT ext {LABEL}: {'ALL PASS' if not fails else 'SOME FAIL'}", flush=True)
+    sys.exit(0)
+
 who = "from the real internet" if not NET_ONLY else f"from the VPS's own 'outside' network ({'IPv6' if FAM == socket.AF_INET6 else 'IPv4'})"
 res(f"{MODE}: {who}")
 ports = [("AmneziaWG", "ap"), ("AmneziaWG before the edit", "ap0"), ("WireGuard", "wp"), ("WireGuard before the edit", "wp0"),
