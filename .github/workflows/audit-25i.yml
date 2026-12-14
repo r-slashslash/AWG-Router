@@ -51,6 +51,24 @@ jobs:
           sudo du -xsm /var/log/* 2>/dev/null | sort -rn | head -8
           modinfo -F version amneziawg 2>/dev/null || echo none
           ls -d /opt/awg-router /opt/awgr25 /var/lib/awgr25 2>/dev/null || true
+  uc:
+    if: contains(github.event.head_commit.message, 'phase:uc')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 10
+    steps:
+      - name: Rules of the panel left after phase u (samesys - ipt_rules 0 -> 2) - show and remove
+        run: |
+          echo "before: $({ sudo iptables-save; sudo ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0')"
+          { sudo iptables-save; sudo ip6tables-save; } 2>/dev/null | grep -E 'awgr|awg0|awgw0|awgs0' | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g; s/[0-9a-f]+:[0-9a-f:]+/<ip6>/g'
+          for v in iptables ip6tables; do for t in filter nat mangle raw; do
+            sudo "$v" -t "$t" -S 2>/dev/null | grep -E 'awgr|awg0|awgw0|awgs0' | sed 's/^-A /-D /' | while read -r r; do
+              eval "sudo $v -t $t $r" && echo "removed one rule from $v $t"
+            done
+          done; done
+          for i in awg0 awgw0 awgs0; do ip link show "$i" >/dev/null 2>&1 && echo "interface $i is there" || echo "no $i"; done
+          systemctl is-active awg-quick@awg0 awg-router-wg 2>/dev/null || true
+          ls /etc/systemd/system/awg-router-wg.service* /etc/systemd/system/awg-quick@awg0.service.d 2>&1 | head -5
+          echo "after: $({ sudo iptables-save; sudo ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0')"
   images:
     if: contains(github.event.head_commit.message, 'phase:u') || contains(github.event.head_commit.message, 'phase:t') || contains(github.event.head_commit.message, 'phase:s') || contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m') || (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')))
     runs-on: ubuntu-24.04
