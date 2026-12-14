@@ -1,6 +1,4 @@
-x10-a
-x10-a-ufw
-x10-a-d20
-x10-c
-x10-c-keep
-x10-h
+xnet-ctl
+xnet-ctl-h
+xnet-docker0
+xnet-lo

@@ -260,6 +260,7 @@ xnet() { # 2а.09: подсеть AmneziaWG, которую принимают �
   t=$(wait_s2 90) && res "xnet $n: the client reaches S2 (${t}s)" || res "xnet $n: the client does NOT reach S2"
   res "xnet $n: handshake=$(ip netns exec ucli /usr/local/bin/f2-awg show ucli0 latest-handshakes 2>/dev/null | awk '{print $2}') host routes: $(ip -4 route | grep -E "^(default|${n%%/*})" | tr '\n' ';' | cut -c1-200) docker0=$(ip -4 -o addr show docker0 2>/dev/null | awk '{print $4}')"
   res "xnet $n: the host reaches the internet: $(curl -s -m 8 -o /dev/null -w '%{http_code}' https://api.github.com/zen || echo no) ; docker ps ok: $(docker ps >/dev/null 2>&1 && echo yes || echo no)"
+  tail -n 6 "$LOGS/probe.log" 2>/dev/null | sed "s/^/xnet probe: /"
   sleep 10; win "xnet $n (S1 behind the dead exit — nothing)"; state "xnet $n"
 }
 
