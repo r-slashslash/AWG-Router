@@ -215,7 +215,7 @@ dd_cutun() { # $1 шаг: обрыв удаления «оставить сер�
 dd_chain() {
   case "$1" in
     ddc|ddh)  # новая установка ветки: свой контейнер (MODE=own) или режим хоста (MODE=host)
-      install_from "$LOGS/br.tgz"; dd_prep 1.27.0 || return 1
+      install_from "$LOGS/br.tgz"; on_new; dd_prep 1.27.0 || return 1   # проверка Ч, 1б: новая установка — всё выключено (этап 2.5)
       dd_stop "keep"; dd_start "keep"
       dd_crash "keep"
       dd_onstop restore; dstate "restore set, the panel runs"
@@ -242,7 +242,7 @@ dd_chain() {
       dd_stop "restore after the mode switch"; dd_reboot "restore after the mode switch, panel stopped"; dd_start "restore after the mode switch"
       dd_onstop keep; dstate "keep again after the mode switch" ;;
     dda)  # контейнер не панелью
-      install_from "$LOGS/br.tgz"; dd_prep 1.27.0 || return 1
+      install_from "$LOGS/br.tgz"; on_new; dd_prep 1.27.0 || return 1
       dd_onstop restore
       dd_stop "app, restore"; dd_reboot "app, restore, panel stopped (deliberately not done: no names expected)"
       res "dda: the app container after the reboot: $(docker container inspect -f '{{.State.Status}} policy={{.HostConfig.RestartPolicy.Name}}' amnezia-awg2)"
