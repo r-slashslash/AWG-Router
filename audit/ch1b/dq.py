@@ -18,6 +18,8 @@ import time
 
 CANARY = "use-application-dns.net"
 NAMES = {"198.51.100.80": "D", "198.51.100.82": "X"}
+# другой «интернет» (режим контейнера): DQ_MAP="<адрес D1>=D,<адрес D2>=X"
+NAMES.update(dict(x.split("=", 1) for x in os.environ.get("DQ_MAP", "").split(",") if "=" in x))
 
 
 def query(name: str, qid: int) -> bytes:
