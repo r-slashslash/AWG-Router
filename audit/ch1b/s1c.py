@@ -119,6 +119,16 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg) -> None:
         hold = c.sh("docker", "exec", config.ROUTER_NAME, "cat", routernet.ROUTER_HOLD, check=False).stdout
         res(f"container setup: router hold file has c_away={'c_away' in hold} masquerade={'masquerade' in hold}")
 
+        only = [x for x in os.environ.get("CH1B_ONLY", "").split(",") if x]
+        if only:
+            if "A2" in only:
+                def back():
+                    eng.stop_ev.clear()
+                    passes(4)
+                    return eng
+                eng.store.mutate(lambda s: s)
+                s1b.phase_a2(eng, eng.store, passes, aaddr, waddr, back, cnt=lambda: {}, label="A2 container")
+            return
         # ------------------------------------------------------------ A: остановка и запуск под пробами
         L = {k: os.path.join(LOGS, f"c-{k}.log") for k in ("awg-fresh", "awg-one", "wg-fresh", "wg-one", "flow-udp")}
         for p in L.values():

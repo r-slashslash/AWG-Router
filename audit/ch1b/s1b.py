@@ -245,6 +245,12 @@ def main(h, eng, st, passes, wpk, apk, wip, aip, procs) -> None:
         got = H.probe(ns, "dns", D2, "dev.q.test")
         res(f"setup {who}: device DNS D2 with the panel: {got} (program answers {H.S_DIRECT}, D2 itself {H.S_EXIT})")
     res(f"setup counters: {delta(c0, counters())}")
+    only = [x for x in os.environ.get("CH1B_ONLY", "").split(",") if x]
+    if only:
+        eng = round2(eng, st, passes, aaddr, waddr, only)
+        st.mutate(lambda s: s["settings"].pop("on_stop", None))
+        passes(2, e=eng)
+        return
 
     # ---------------------------------------------------------------- A: остановка и запуск под пробами
     L = {k: os.path.join(LOGS, f"{k}.log") for k in ("awg-fresh", "awg-one", "wg-fresh", "wg-one", "flow-udp", "flow-syn")}
@@ -361,3 +367,93 @@ def main(h, eng, st, passes, wpk, apk, wip, aip, procs) -> None:
     passes(2, e=eng6)
     left = H.sh("sh", "-c", "find /etc/amnezia /opt/awgr-host-e2e -name 'awgr-away-*' 2>/dev/null; nft list tables").stdout
     res(f"end: away files and tables after Keep: {' '.join(x for x in left.split() if 'away' in x) or 'none'}")
+
+
+# ==================================================================== круг 2 (CH1B_ONLY=A2,C2)
+def phase_a2(eng, st, passes, aaddr, waddr, engine_back, cnt=None, label="A2"):
+    """1б.15, обратная сторона: сокет, открытый, пока панели нет («Вернуть всё напрямую»), — после её запуска. Гипотеза
+    (песочница p16.py, случай D): запись conntrack держит перенаправление первому серверу (и прямой путь к вписанному) —
+    программа, выход и перехват мимо, пока клиент шлёт."""
+    cnt = cnt or counters
+    L = {k: os.path.join(LOGS, f"{label.lower()}-{k}.log") for k in ("awg-one", "wg-one", "awg-fresh")}
+    for p in L.values():
+        open(p, "w").close()
+    dq = os.path.join(HERE, "dq.py")
+    eng.shutdown()
+    time.sleep(3)
+    t_s, m_s = time.time(), cnt()
+    run = [start(H.AC_NS, dq, "one", aaddr, D2, "0.2", "75", L["awg-one"]),
+           start(H.WC_NS, dq, "one", waddr, D2, "0.2", "75", L["wg-one"]),
+           start(H.AC_NS, dq, "fresh", aaddr, D2, "0.2", "75", L["awg-fresh"])]
+    time.sleep(12)
+    t_up, m_up = time.time(), cnt()
+    eng2 = engine_back()
+    t_ok = time.time()
+    res(f"A2: panel back, passes took {t_ok - t_up:.1f}s")
+    time.sleep(20)
+    t1, m1 = time.time(), cnt()
+    time.sleep(25)
+    t2, m2 = time.time(), cnt()
+    for p in run:
+        p.wait(timeout=120)
+    for tag in L:
+        window(L[tag], t_s, t_up, f"{label} {tag} socket opened while the panel is away")
+        window(L[tag], t_ok, t1, f"{label} {tag} same socket, panel back 0-20 s")
+        window(L[tag], t1, t2, f"{label} {tag} same socket, panel back 20-45 s")
+    if cnt is counters:
+        res(f"{label} site counters away: {delta(m_s, m_up)}")
+        res(f"{label} site counters panel back 0-20 s: {delta(m_up, m1)}")
+        res(f"{label} site counters panel back 20-45 s: {delta(m1, m2)}")
+    return eng2
+
+
+def phase_c2(eng, tries):
+    """1б.16, путь 1: служба сервера против прохода панели — с записью событий nft (nft monitor) и журналом службы."""
+    hits = 0
+    for i in range(tries):
+        H.sh("nft", "delete", "table", "ip", H.config.NFT_TABLE, check=False)
+        H.sh("nft", "delete", "table", "inet", "awgr_away", check=False)
+        ev = []
+        mon = subprocess.Popen(["nft", "monitor", "tables"], stdout=subprocess.PIPE, text=True)
+        rd = threading.Thread(target=lambda: [ev.append((time.time(), ln.strip())) for ln in mon.stdout], daemon=True)
+        rd.start()
+        time.sleep(0.2)
+        t0 = time.time()
+        th = threading.Thread(target=lambda: H.sh("systemctl", "restart", "awg-quick@awg0", check=False, timeout=60))
+        th.start()
+        time.sleep(random.uniform(0, 2.0))
+        tp = time.time()
+        e = eng if i % 2 == 0 else H.Engine(eng.store)       # нечётные — «панель только что запустилась»
+        try:
+            e.reconcile()
+        except Exception as ex:  # noqa: BLE001
+            res(f"C2 try {i}: pass failed {ex!r}")
+        tp2 = time.time()
+        th.join()
+        time.sleep(0.5)
+        mon.terminate()
+        tabs = H.sh("nft", "list", "tables").stdout
+        if "table inet awgr_away" in tabs and "table ip awgr" in tabs:
+            hits += 1
+            res(f"C2 hit {i} ({'running engine' if e is eng else 'new engine'}): pass +{tp - t0:.3f}..+{tp2 - t0:.3f}s; "
+                "nft events: " + "; ".join(f"+{t - t0:.3f} {ln}" for t, ln in ev))
+            j = H.sh("journalctl", "-u", "awg-quick@awg0", "-o", "short-unix", "--since", f"@{int(t0) - 1}", "--no-pager",
+                     check=False).stdout
+            res(f"C2 hit {i} service journal: " + " | ".join(
+                f"+{float(x.split()[0]) - t0:.3f} {' '.join(x.split()[2:])[:120]}" for x in j.splitlines()
+                if x[:1].isdigit()))
+            H.sh("nft", "delete", "table", "inet", "awgr_away", check=False)
+    res(f"1b.16 C2 race service start vs panel pass (with nft events): away table left with the panel's rules {hits} of "
+        f"{tries}")
+
+
+def round2(eng, st, passes, aaddr, waddr, only):
+    if "A2" in only:
+        def back():
+            e2 = H.Engine(st)
+            passes(4, e=e2)
+            return e2
+        eng = phase_a2(eng, st, passes, aaddr, waddr, back)
+    if "C2" in only:
+        phase_c2(eng, int(os.environ.get("CH1B_RACE", "40")))
+    return eng

@@ -35,12 +35,12 @@ jobs:
           done
           uname -r; nproc
       - name: Host mode scenarios (audit/ch1b/he.py + s1b.py)
-        run: sudo env CH1B=1 CH1B_RACE=30 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch1b" "$(which python)" audit/ch1b/he.py
+        run: sudo env CH1B=1 CH1B_RACE=40 CH1B_ONLY=${{ contains(github.event.head_commit.message, 'r2:') && 'A2,C2' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch1b" "$(which python)" audit/ch1b/he.py
       - name: Logs
         if: always()
         run: |
           for f in /tmp/ch1b/*.log; do echo "=== $f"; sudo cat "$f"; done
-          sudo journalctl -u awg-quick@awg0 --no-pager | tail -n 80 || true
+          sudo journalctl -u awg-quick@awg0 --no-pager -o short-precise | tail -n 120 || true
   ctr:
     if: contains(github.event.head_commit.message, 'ctr:')
     strategy:
@@ -74,7 +74,7 @@ jobs:
           fi
           uname -r; nproc; docker version --format '{{.Server.Version}}'
       - name: Container mode scenarios (audit/ch1b/ce.py router + s1c.py)
-        run: sudo env CH1B=1 ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch1b" "$(which python)" audit/ch1b/ce.py router
+        run: sudo env CH1B=1 CH1B_ONLY=${{ contains(github.event.head_commit.message, 'r2:') && 'A2' || '' }} ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch1b" "$(which python)" audit/ch1b/ce.py router
       - name: Logs
         if: always()
         run: |
