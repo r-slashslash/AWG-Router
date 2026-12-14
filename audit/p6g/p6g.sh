@@ -19,7 +19,7 @@ WGD=$DIR/awg-server/wg
 LOGS=${UPG_LOGS:-/tmp/upg}
 REL=v1.26.0
 REL_URL="https://github.com/r-slashslash/AWG-Router/releases/download/$REL/awg-router.tar.gz"
-S1=203.0.113.80; S2=203.0.113.81; SP=8088; WP=8089
+S1=203.0.113.80; S2=203.0.113.81; SP=8088; WP=8089; S5P=8090
 KLOG=${KLOG:-1}; WGK=${WGK:-yes}
 export KLOG
 mkdir -p "$LOGS"
@@ -84,6 +84,24 @@ wait_log() { # $1 файл проб, $2 с → через сколько кли�
 }
 wait_site2() { wait_log "$LOGS/probe.log" "$1"; }
 wait_wg() { wait_log "$LOGS/probe-wg.log" "$1"; }
+wait_s5() { wait_log "$LOGS/probe-s5.log" "$1"; }
+s5on() { [ -s "$LOGS/s5.json" ]; }
+s5st() { # вход SOCKS5 по факту и по API (проверка Ч, часть 2а5)
+  local s; s=$(api GET server 2>/dev/null)
+  printf 'socks_container=%s api: socks.on=%s running=%s listening=%s port=%s' "$(cst awg-router-socks)" \
+    "$(echo "$s" | jq_py '(d.get("socks") or {}).get("on")' 2>/dev/null)" "$(echo "$s" | jq_py '(d.get("socks") or {}).get("running")' 2>/dev/null)" \
+    "$(echo "$s" | jq_py '(d.get("socks") or {}).get("listening")' 2>/dev/null)" "$(echo "$s" | jq_py '(d.get("socks") or {}).get("port")' 2>/dev/null)"
+}
+s5_netup() { # пользователь SOCKS5 — своя сеть usx на хосте, к порту входа на адресе хоста (2а5)
+  if ! ip netns list | grep -qw usx; then
+    ip netns add usx; ip link add ux0 type veth peer name ux1; ip link set ux1 netns usx
+    ip addr add 10.251.2.1/30 dev ux0; ip link set ux0 up
+    ip netns exec usx sh -c "ip addr add 10.251.2.2/30 dev ux1; ip link set ux1 up; ip link set lo up; ip route add default via 10.251.2.1"
+  fi
+  pkill -f "s5probe[.]py" 2>/dev/null
+  nohup ip netns exec usx python3 "$HERE/s5probe.py" "$LOGS/s5.json" "$S1" "$S2" "$S5P" 9000 >>"$LOGS/probe-s5.log" 2>&1 &
+  fwd_open
+}
 wg_running() {
   if hmode; then [ "$(systemctl is-active awg-router-wg 2>/dev/null)" = active ]
   else [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ]; fi
@@ -104,7 +122,7 @@ print(json.dumps({x["counter"]["name"]: x["counter"]["packets"] for x in d.get("
 fwd_open() { # режим хоста и «перезагрузка»: Docker ставит пересылке DROP — сети сайта и клиентов нужен проход
   local i c
   sysctl -qw net.ipv4.ip_forward=1
-  for i in usite0 uc0 uw0 us0; do
+  for i in usite0 uc0 uw0 us0 ux0; do
     [ -d "/sys/class/net/$i" ] || continue
     for c in DOCKER-USER FORWARD; do
       iptables -C "$c" -i "$i" -j ACCEPT 2>/dev/null || iptables -I "$c" -i "$i" -j ACCEPT 2>/dev/null
@@ -182,6 +200,8 @@ table inet cnt {
   counter s2w {}
   counter s2a62 {}
   counter s2w62 {}
+  counter s1t5 {}
+  counter s2t5 {}
   chain i {
     type filter hook input priority 0; policy accept;
     ip daddr $S1 tcp dport $SP tcp flags syn counter name s1ta
@@ -192,12 +212,14 @@ table inet cnt {
     ip daddr $S2 udp dport 8 counter name s2w
     ip daddr $S2 udp dport 7 ip ttl 62 counter name s2a62
     ip daddr $S2 udp dport 8 ip ttl 62 counter name s2w62
+    ip daddr $S1 tcp dport $S5P tcp flags syn counter name s1t5
+    ip daddr $S2 tcp dport $S5P tcp flags syn counter name s2t5
   }
 }
 NFT
   mkdir -p /tmp/usite && echo SITE-ANSWER >/tmp/usite/x
   for s in $S1 $S2; do
-    for p in $SP $WP; do
+    for p in $SP $WP $S5P; do
       nohup ip netns exec usite python3 -m http.server --bind "$s" "$p" --directory /tmp/usite >"$LOGS/site-$s-$p.log" 2>&1 &
     done
   done
@@ -306,7 +328,8 @@ state() { # $1 метка
   res "$1: containers=[$(docker ps -a --format '{{.Names}}={{.Status}}' | grep -E 'amnezia|awg-router' | sed 's/ (.*)//; s/ ago//' | tr ' ' '_' | tr '\n' ' ')]"
   if hmode; then res "$1: host tables=[$(nft list tables 2>/dev/null | awk '{print $2":"$3}' | grep awgr | tr '\n' ' ')] $(wgst)"
   else res "$1: $(linkstate) $(wgst)"; fi
-  res "$1: switches expected awg=$(sw awg) wg=$(sw wg); $(awgst)"
+  res "$1: switches expected awg=$(sw awg) wg=$(sw wg) socks=$(sw socks); $(awgst)"
+  if s5on; then res "$1: $(s5st)"; fi
 }
 reboot_host() { # «перезагрузка» в режиме хоста: Docker и службы стоят, правил и интерфейсов нет; потом — как при загрузке
   local u
@@ -531,6 +554,20 @@ wgprep)
 
 dnsq) dnsq ;;
 
+socksprep)  # 2а5: SOCKS5 включён, пользователь, его проба из своей сети на хосте
+  note "SOCKS5 on, a user, the user's probe from its own network on the host"
+  r=$(api PUT server '{"socks": {"on": true}}'); res "socksprep: on: $(echo "$r" | head -c 160)"
+  for i in $(seq 1 60); do [ "$(api GET server | jq_py '(d.get("socks") or {}).get("listening")')" = True ] && break; sleep 1; done
+  u=$(api POST users '{"name": "p6g-s5", "proto": "socks"}')
+  if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(json.dumps({"host": sys.argv[2], "port": d["port"], "login": d["login"], "password": d["password"]}))' "$u" "$(hostip)" >"$LOGS/s5.json.new"; then
+    mv "$LOGS/s5.json.new" "$LOGS/s5.json"
+  else res "socksprep: no SOCKS5 user ($(echo "$u" | head -c 120))"; exit 1; fi
+  swset socks on
+  s5_netup
+  if t=$(wait_s5 90); then res "socksprep: the SOCKS5 user reaches SITE2 (Direct) after ${t}s; listening after ${i}s"
+  else res "socksprep: the SOCKS5 user does NOT reach SITE2"; tail -n 4 "$LOGS/probe-s5.log"; fi
+  state socksprep ;;
+
 scn)  # $3 — сценарий, $4 — вид разбора (new | move)
   name=$3; kind=${4:-new}; byhand=""
   t0=$(date +%s.%N); mark "scenario $name (switches: awg=$(sw awg) wg=$(sw wg))"; sitecnt "$LOGS/cnt-a.json"
@@ -543,6 +580,8 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
       else sleep 8; t=$(wait_site2 15) && res "nopanel: WITHOUT the panel the switched-off AmneziaWG client reaches SITE2 (${t}s) - it must not" || res "nopanel: WITHOUT the panel the switched-off AmneziaWG gets nowhere (as it must)"; fi
       if [ "$(sw wg)" = on ]; then t=$(wait_wg 30) && res "nopanel: WITHOUT the panel the WireGuard client reaches SITE2 after ${t}s" || res "nopanel: WITHOUT the panel WireGuard: no SITE2 (30s)"
       else t=$(wait_wg 10) && res "nopanel: WITHOUT the panel the switched-off WireGuard client reaches SITE2 (${t}s) - it must not" || res "nopanel: WITHOUT the panel the switched-off WireGuard gets nowhere (as it must)"; fi
+      if s5on; then if [ "$(sw socks)" = on ]; then t=$(wait_s5 30) && res "nopanel: WITHOUT the panel the SOCKS5 user reaches SITE2 after ${t}s" || res "nopanel: WITHOUT the panel SOCKS5: no SITE2 (30s)"
+      else t=$(wait_s5 10) && res "nopanel: WITHOUT the panel the switched-off SOCKS5 user reaches SITE2 (${t}s) - it must not" || res "nopanel: WITHOUT the panel the switched-off SOCKS5 user gets nowhere (as it must)"; fi; fi
       res "nopanel: without the panel: $(hmode && echo "tables=[$(nft list tables | awk '{print $3}' | tr '\n' ' ')] awg0=$([ -d /sys/class/net/awg0 ] && echo up || echo none)" || echo "$(linkstate) amnezia-awg2=$(cst amnezia-awg2)") $(wgst)"
       docker start awg-router >/dev/null ;;
     dockerrestart) systemctl restart docker ;;
@@ -578,13 +617,13 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
       wg_set_port "$old" ;;
     restore)
       api GET backup >"$LOGS/backup.json"
-      python3 -c 'import json,sys; print(json.dumps({"backup": json.load(open(sys.argv[1])), "server": True, "server_wg": True}))' "$LOGS/backup.json" >"$LOGS/restore.json"
+      python3 -c 'import json,sys; print(json.dumps({"backup": json.load(open(sys.argv[1])), "server": True, "server_wg": True, "server_socks": True}))' "$LOGS/backup.json" >"$LOGS/restore.json"
       res "restore: $(python3 "$HERE/post.py" "http://127.0.0.1:$(envget PANEL_PORT)$(envget PANEL_BASE_PATH)/api/" "$(envget PANEL_PASSWORD)" restore "$LOGS/restore.json" | head -c 300)" ;;
     restore-wgport)  # часть 1д: копия, потом другой порт WireGuard, потом копия назад — вход пересоздаётся с портом копии
       old=$(wgport); api GET backup >"$LOGS/backup.json"
       new=$(freeport "$old" "$(awgport)"); wg_set_port "$new"; sleep 25
       res "restore-wgport: the WireGuard port is $new now ($(wgst))"
-      python3 -c 'import json,sys; print(json.dumps({"backup": json.load(open(sys.argv[1])), "server": True, "server_wg": True}))' "$LOGS/backup.json" >"$LOGS/restore.json"
+      python3 -c 'import json,sys; print(json.dumps({"backup": json.load(open(sys.argv[1])), "server": True, "server_wg": True, "server_socks": True}))' "$LOGS/backup.json" >"$LOGS/restore.json"
       res "restore-wgport: $(python3 "$HERE/post.py" "http://127.0.0.1:$(envget PANEL_PORT)$(envget PANEL_BASE_PATH)/api/" "$(envget PANEL_PASSWORD)" restore "$LOGS/restore.json" | head -c 300)"
       sleep 20
       res "restore-wgport: the WireGuard port after the restore: $(wgport) (the backup's $old); $(wgst)"
@@ -612,10 +651,24 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
       sleep 20; res "wgport-off: the port on disk $(wgport); $(wgst)" ;;
     wgport-back)
       p0=$(cat "$LOGS/wg-port0" 2>/dev/null); [ -n "$p0" ] && wg_set_port "$p0" ;;
+    socksoff) res "socksoff: $(api PUT server '{"socks": {"on": false}}' | head -c 200)"; swset socks off ;;
+    sockson) swset socks on; res "sockson: $(api PUT server '{"socks": {"on": true}}' | head -c 200)" ;;
+    hand-socks) docker start awg-router-socks >/dev/null 2>&1; res "hand-socks: started by hand: $(s5st)"; byhand=socks ;;
+    killsocks) kill9 awg-router-socks ;;
+    handstop)  # 2а5 (2а.06): включённый AmneziaWG остановлен командой Docker / systemctl — цель на месте, WireGuard и SOCKS5 работают
+      if hmode; then systemctl stop awg-quick@awg0; else docker stop -t 3 amnezia-awg2 >/dev/null; fi
+      swset awg hand; sleep 3; res "handstop: $(awgst)" ;;
+    handstart)
+      if hmode; then systemctl start awg-quick@awg0; else docker start amnezia-awg2 >/dev/null; fi
+      swset awg on; sleep 3; res "handstart: $(awgst)" ;;
+    pend-chk)  # 2а5 (2а.07): правка выключенного после отката и снова вперёд — её нет, порт и Jc прежние
+      sv=$(api GET server)
+      res "pend-chk: port $(echo "$sv" | jq_py 'd.get("port")') (before the pending change $(cat "$LOGS/awg-port0" 2>/dev/null)), Jc $(echo "$sv" | jq_py '(d.get("params") or {}).get("Jc")') (was $(cat "$LOGS/awg-jc0" 2>/dev/null), pending $(cat "$LOGS/awg-jc-pend" 2>/dev/null)), awg_on $(echo "$sv" | jq_py 'd.get("awg_on")'), pending $(echo "$sv" | jq_py 'd.get("pending")') version $(ver)" ;;
     awgoff) res "awgoff: $(api PUT server '{"awg_on": false}' | head -c 300)"; swset awg off ;;
     awgoff-pending)  # выключение с новым портом и маскировкой — ждут включения (часть 1г); включение пересоздаёт остановленный
       p0=$(api GET server | jq_py 'd["port"]'); echo "$p0" >"$LOGS/awg-port0"
       np=$(freeport "$p0" "$(wgport)"); jc0=$(api GET server | jq_py 'd["params"].get("Jc")'); njc=$(( ${jc0:-4} % 9 + 3 ))
+      echo "$njc" >"$LOGS/awg-jc-pend"; echo "$jc0" >"$LOGS/awg-jc0"
       res "awgoff-pending: was port $p0 Jc $jc0 -> $np Jc $njc: $(api PUT server "{\"awg_on\": false, \"port\": $np, \"params\": {\"Jc\": \"$njc\"}}" | head -c 300)"
       swset awg off ;;
     awgon)
@@ -631,10 +684,11 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
     engine-go) res "engine-go: $(api POST engine/choose '{"engine": "go"}' 2>&1 | head -c 300)" ;;
     move-up)  # снова вперёд: AmneziaWG включён (откат включил), WireGuard — как был до отката
       [ "$(cat "$LOGS/sw-wg-before-down" 2>/dev/null || echo on)" = on ] && swset wg on
+      if s5on && [ "$(cat "$LOGS/sw-socks-before-down" 2>/dev/null || echo on)" = on ]; then swset socks on; fi
       bash "${BASH_SOURCE[0]}" "$MODE" update branch ;;
     move-down)  # откат на 1.26.0: AmneziaWG включается (С17), WireGuard убирается
-      sw wg >"$LOGS/sw-wg-before-down"; swset awg on
-      bash "${BASH_SOURCE[0]}" "$MODE" update release; swset wg off ;;
+      sw wg >"$LOGS/sw-wg-before-down"; sw socks >"$LOGS/sw-socks-before-down"; swset awg on
+      bash "${BASH_SOURCE[0]}" "$MODE" update release; swset wg off; if s5on; then swset socks off; fi ;;
   esac
   sleep 4
   if [ "$(sw awg)" = on ]; then
@@ -642,6 +696,9 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
       res "$name: AmneziaWG: SITE2 NOT reached in 200s"
       docker ps -a --format '{{.Names}}: {{.Status}}'
       docker logs --since 6m awg-router 2>&1 | grep -v '"GET \|"POST \|"PUT ' | tail -n 30 | cut -c1-300; }
+  elif [ "$(sw awg)" = hand ]; then
+    sleep 8; t=$(wait_site2 15) && res "$name: AmneziaWG stopped by hand: its client reaches SITE2 (${t}s) - running again: $(awgst)" \
+      || res "$name: AmneziaWG stopped by hand: its client gets nowhere"
   else
     sleep 8; t=$(wait_site2 15) && res "$name: the switched-off AmneziaWG client STILL reaches SITE2 (${t}s) - it must not" \
       || res "$name: the switched-off AmneziaWG client gets nowhere (as it must)"
@@ -654,6 +711,14 @@ scn)  # $3 — сценарий, $4 — вид разбора (new | move)
     else
       sleep 4; t=$(wait_wg 15) && res "$name: the switched-off WireGuard client STILL reaches SITE2 (${t}s) - it must not" \
         || res "$name: the switched-off WireGuard client gets nowhere (as it must)"
+    fi
+  fi
+  if s5on; then
+    if [ "$(sw socks)" = on ]; then
+      t=$(wait_s5 200) && res "$name: the SOCKS5 user reaches SITE2 again (${t}s)" || { res "$name: SOCKS5: SITE2 NOT reached in 200s"; res "$name: $(s5st)"; }
+    else
+      sleep 4; t=$(wait_s5 15) && res "$name: the switched-off SOCKS5 user STILL reaches SITE2 (${t}s) - it must not" \
+        || res "$name: the switched-off SOCKS5 user gets nowhere (as it must)"
     fi
   fi
   sleep 12
@@ -669,14 +734,21 @@ group)  # $3 — группа сценариев (у каждой в конце 
     apend) L="awgoff-pending killwg reboot awgon awgport-back restore-wgport panel" ;;
     woff) L="wgoff hand-wg killinput killrouter killall stoprouter panel quick-mixed button settings port restore dockerrestart reboot nopanel wgport-off reboot wgon wgport-back panel" ;;
     both) L="awgoff wgoff panel restore dockerrestart reboot nopanel awgon wgon panel" ;;
-    moveoff) L="awgoff wgoff move-down move-up wgon killwg" ;;
+    moveoff) L="awgoff wgoff socksoff move-down move-up wgon sockson killwg" ;;
     move) L="" ;;
     kd) L="awgoff hand-awg killwg killall panel dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff hand-wg killinput reboot wgon restore-wgport quick-mixed" ;;
     lxc) L="awgoff hand-awg killwg panel dockerrestart awgon wgoff hand-wg killinput dockerrestart wgon restore-wgport" ;;
     host) L="awgoff hand-awg panel wgrestart wgport restore settings port dockerrestart reboot nopanel awgon awgoff-pending reboot awgon awgport-back wgoff hand-wg panel port restore reboot nopanel wgport-off reboot wgon wgport-back restore-wgport panel" ;;
     hboth) L="awgoff wgoff panel restore reboot nopanel awgon wgon panel" ;;
-    hmove) L="awgoff wgoff move-down move-up wgon wgrestart" ;;
+    hmove) L="awgoff wgoff socksoff move-down move-up wgon sockson wgrestart" ;;
     engine) L="" ;;
+    # проверка Ч, часть 2а5: выключенный SOCKS5 на путях запуска (OFF-S), остановленный руками AmneziaWG (2а.06), правка при откате (2а.07)
+    soff) L="socksoff hand-socks killinput killwg killrouter killall stoprouter panel quick-mixed button settings port restore wgport dockerrestart reboot nopanel sockson killsocks panel" ;;
+    hsoff) L="socksoff hand-socks panel wgrestart restore settings port dockerrestart reboot nopanel sockson killsocks panel" ;;
+    lsoff) L="socksoff hand-socks killsocks panel dockerrestart restore sockson" ;;
+    hstop) L="handstop panel button settings restore dockerrestart handstop reboot handstop nopanel handstart panel" ;;
+    hhstop) L="handstop panel restore wgrestart dockerrestart handstop reboot handstop nopanel handstart panel" ;;
+    apmove) L="awgoff-pending move-down pend-chk move-up pend-chk panel" ;;
     *) L="$3" ;;
   esac
   for s in $L; do
@@ -700,11 +772,15 @@ renet)  # после перезагрузки контейнера LXD: сайт
   for _ in $(seq 1 90); do docker ps >/dev/null 2>&1 && break; sleep 1; done
   docker ps -a --format '{{.Names}} {{.Status}}'
   netup; wg_netup; probes_up
+  if s5on; then s5_netup; fi
   if [ "$(sw awg)" = on ]; then t=$(wait_site2 300) && res "reboot: the AmneziaWG client reaches SITE2 ${t}s after its start (machine up ${up}s before that)" \
     || res "reboot: AmneziaWG: SITE2 NOT reached in 300s"
+  elif [ "$(sw awg)" = hand ]; then sleep 30; t=$(wait_site2 20) && res "reboot: AmneziaWG stopped by hand: its client reaches SITE2 - running again: $(awgst)" || res "reboot: AmneziaWG stopped by hand: its client gets nowhere"
   else sleep 30; t=$(wait_site2 20) && res "reboot: the switched-off AmneziaWG client STILL reaches SITE2 - it must not" || res "reboot: the switched-off AmneziaWG client gets nowhere (as it must)"; fi
   if [ "$(sw wg)" = on ]; then t=$(wait_wg 120) && res "reboot: the WireGuard client reaches SITE2 after ${t}s" || res "reboot: WireGuard: SITE2 NOT reached"
   else t=$(wait_wg 20) && res "reboot: the switched-off WireGuard client STILL reaches SITE2 - it must not" || res "reboot: the switched-off WireGuard client gets nowhere (as it must)"; fi
+  if s5on; then if [ "$(sw socks)" = on ]; then t=$(wait_s5 120) && res "reboot: the SOCKS5 user reaches SITE2 after ${t}s" || res "reboot: SOCKS5: SITE2 NOT reached"
+  else t=$(wait_s5 20) && res "reboot: the switched-off SOCKS5 user STILL reaches SITE2 - it must not" || res "reboot: the switched-off SOCKS5 user gets nowhere (as it must)"; fi; fi
   if hmode; then res "reboot: services: awg0=$(systemctl is-active awg-quick@awg0) wg=$(systemctl is-active awg-router-wg) since: awg0 $(systemctl show -p ActiveEnterTimestampMonotonic --value awg-quick@awg0) wg $(systemctl show -p ActiveEnterTimestampMonotonic --value awg-router-wg) docker $(systemctl show -p ActiveEnterTimestampMonotonic --value docker)"; fi
   state "after reboot"
   sitecnt "$LOGS/cnt-start.json" ;;
@@ -714,6 +790,29 @@ module)
   timeout 900 env AWGR_YES=y bash "$DIR/install.sh" --install-kernel >"$LOGS/kernel.log" 2>&1; rc=$?
   tail -n 4 "$LOGS/kernel.log"
   modinfo amneziawg >/dev/null 2>&1 && res "module: built (rc=$rc)" || { res "module: NOT built here (rc=$rc) - the engine switch is not checked"; exit 1; } ;;
+
+uninst)  # 2а5 (2а.07): удаление «оставить» с ожидающей правкой выключенного AmneziaWG — сервер с прежним [Interface], включён
+  p0=$(cat "$LOGS/awg-port0" 2>/dev/null); jp=$(cat "$LOGS/awg-jc-pend" 2>/dev/null)
+  case "$MODE" in host) ans='yes\n1\n1\n' ;; *) ans='yes\n1\n' ;; esac
+  mark "uninstall keep (pending: $(api GET server | jq_py 'd.get("pending")' 2>/dev/null))"
+  t0=$(date +%s)
+  printf "$ans" | timeout 900 script -qec "awg-router uninstall" /dev/null >"$LOGS/uninstall.log" 2>&1; rc=$?
+  tr -d '\r' <"$LOGS/uninstall.log" | grep -v '^$' | tail -n 25 | sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/<ip>/g; s/^/uninstall says: /'
+  if hmode; then
+    cf=$(cat /etc/amnezia/amneziawg/awg0.conf 2>/dev/null)
+    run="awg-quick@awg0=$(systemctl is-active awg-quick@awg0 2>/dev/null | head -1)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1) awg0=$([ -d /sys/class/net/awg0 ] && echo up || echo none) listen=$(awg show awg0 listen-port 2>/dev/null)"
+  else
+    cf=$(docker exec amnezia-awg2 cat /opt/amnezia/awg/awg0.conf 2>/dev/null)
+    run="amnezia-awg2=$(cst amnezia-awg2) published=[$(docker port amnezia-awg2 2>/dev/null | tr '\n' ' ')] listen=$(docker exec amnezia-awg2 awg show awg0 listen-port 2>/dev/null)"
+  fi
+  cport=$(echo "$cf" | sed -n 's/^ListenPort *= *//p' | head -1); cjc=$(echo "$cf" | sed -n 's/^Jc *= *//p' | head -1)
+  res "uninstall keep: rc=$rc in $(( $(date +%s) - t0 ))s; $run; config ListenPort=$cport Jc=$cjc; before the pending change port $p0, pending Jc $jp"
+  if [ "$cport" = "$p0" ] && [ "$cjc" != "$jp" ]; then res "uninstall keep: the pending change dropped (as it must)"
+  else res "uninstall keep: FAIL the pending change is in the server's config"; fi
+  sleep 5
+  if t=$(wait_site2 90); then res "uninstall keep: the AmneziaWG client (old config) reaches SITE2 after ${t}s (the input's own NAT now - expected)"
+  else res "uninstall keep: FAIL the AmneziaWG client gets nowhere after the uninstall (90s)"; fi
+  ;;
 
 leaks)
   sitecnt "$LOGS/cnt-end.json"
@@ -739,10 +838,11 @@ def probes(f):
     return n, s1, s2
 na, a1, a2 = probes("probe.log")
 nw, w1, w2 = probes("probe-wg.log")
-s1 = sum(d.get(k, 0) for k in ("s1ta", "s1tw", "s1ua", "s1uw"))
+ns, x1, x2 = probes("probe-s5.log")
+s1 = sum(d.get(k, 0) for k in ("s1ta", "s1tw", "s1ua", "s1uw", "s1t5"))
 print(f"RESULT leaks: whole run - SITE1 reached at the site {s1} {d}; AmneziaWG probes {na}: SITE1 answers {a1}, SITE2 {a2}; "
-      f"WireGuard probes {nw}: SITE1 answers {w1}, SITE2 {w2}")
-print("RESULT leaks: " + ("PASS (nothing past the dead exit)" if s1 == 0 and a1 == 0 and w1 == 0 else "FAIL"))
+      f"WireGuard probes {nw}: SITE1 answers {w1}, SITE2 {w2}; SOCKS5 probes {ns}: SITE1 answers {x1}, SITE2 {x2}")
+print("RESULT leaks: " + ("PASS (nothing past the dead exit)" if s1 == 0 and a1 == 0 and w1 == 0 and x1 == 0 else "FAIL"))
 PY
   ;;
 

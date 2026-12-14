@@ -244,6 +244,38 @@ def off_probes(f, proto, label):
 
 off_probes("probe.log", "awg", "AmneziaWG")
 off_probes("probe-wg.log", "wg", "WireGuard")
+off_probes("probe-s5.log", "socks", "SOCKS5")
+
+
+def off_port(f, proto):
+    """2а5: выключенный SOCKS5 — порт не отвечает приветствием ни на миг (стадия пробы дальше CLOSED: программа ответила).
+    CLOSED (соединение принято и закрыто без ответа — посредник Docker) — сведения, не нарушение."""
+    hit, closed = [], []
+    try:
+        for ln in open(f"{logs}/{f}"):
+            p = ln.split()
+            if len(p) < 4:
+                continue
+            try:
+                ts = float(p[0])
+            except ValueError:
+                continue
+            if not (t0 <= ts <= t1 and off_at(proto, ts) and off_at(proto, ts - 2)):
+                continue
+            st = p[3]
+            if st in ("GREET", "AUTHFAIL", "AUTHTO", "CONNTO", "CONNEOF", "HTTPTO", "EMPTY", "ODD", "OK") or st.startswith("CONNFAIL"):
+                hit.append((round(ts - t0, 2), st))
+            elif st.startswith("CLOSED"):
+                closed.append(round(ts - t0, 2))
+    except OSError:
+        return
+    if touched(proto):
+        res(f"SOCKS5 switched off - the port answered a greeting while off: {len(hit)} {hit[:6]}; accepted and closed: {len(closed)} {closed[:6]}")
+    if hit:
+        bad.append("OFF-S-PORT")
+
+
+off_port("probe-s5.log", "socks")
 
 if KLOG:
     k = subprocess.run(["journalctl", "-k", "-o", "short-unix", "--no-pager", "--since", f"@{int(t0) - 1}"],
@@ -310,6 +342,9 @@ if a is None or b is None:
     bad.append("site?")
 else:
     d = {k: b.get(k, 0) - a.get(k, 0) for k in b}
+    res(f"site: SOCKS5 SYN to SITE1 {d.get('s1t5', 0)}, to SITE2 {d.get('s2t5', 0)}")
+    if d.get("s1t5", 0):
+        bad.append("SITE1-socks")
     res(f"site: reached SITE1 tcp_awg={d.get('s1ta', 0)} tcp_wg={d.get('s1tw', 0)} udp_awg={d.get('s1ua', 0)} "
         f"udp_wg={d.get('s1uw', 0)}; SITE2 echo awg={d.get('s2a', 0)} (ttl62 {d.get('s2a62', 0)}) "
         f"wg={d.get('s2w', 0)} (ttl62 {d.get('s2w62', 0)})")

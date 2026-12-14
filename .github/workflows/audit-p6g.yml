@@ -1,14 +1,12 @@
-# ВРЕМЕННЫЙ стенд этапа 2.3, часть 6г (AWG Router 1.27.0): выключатели ОБОИХ протоколов на каждом пути запуска под взглядом
-# раз в ~0,02 с в разной среде — Docker 20.10–29, arm64, LXC с настоящей загрузкой, ядро без macvlan (мост запасного способа
-# связи), ядро без WireGuard (вход WireGuard на amneziawg-go), режим хоста. Каждое задание: 1.26.0 из выпуска с «фильтром по
-# DNS» и запасным DNS → клиент AmneziaWG, мёртвый выход «По умолчанию», SITE2 «Напрямую», списки стран → переезд на ветку
-# под взглядом (фильтр и его таблица уходят) → клиент WireGuard → группа сценариев (в конце — оба протокола включены).
-# Какие задания идут — audit/p6g/run.txt (имя на строке; «all» — все). Проверка Ч, часть 2а2 (2а.30): та же матрица на
-# коде dec0615 (v1.27.0 слиянием). Удалить с веткой audit-tmp-ch2a2-p6g.
-name: audit-p6g
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 2а5: матрица 6г (этап 2.3, `audit/p6g`) на коде dec0615 с пользователем SOCKS5 —
+# выключенный SOCKS5 на каждом пути запуска (OFF-S: пользователь не дошёл, порт не ответил приветствием), включённый
+# AmneziaWG, остановленный руками, на путях запуска (2а.06), правка выключенного AmneziaWG при откате и удалении «оставить»
+# (2а.07). Каждое задание: 1.26.0 → переезд на ветку под взглядом → клиент WireGuard → SOCKS5 и пользователь → группа.
+# Удалить с веткой audit-tmp-ch2a5-p6g.
+name: audit-ch2a5-p6g
 on:
   push:
-    branches: [audit-tmp-ch2a2-p6g]
+    branches: [audit-tmp-ch2a5-p6g]
 permissions:
   contents: read
 jobs:
@@ -17,58 +15,34 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # режим контейнера, свой вход; Docker машины (28–29), macvlan
-          - {id: c-own-aoff, mode: container, group: aoff}
-          - {id: c-own-woff, mode: container, group: woff}
-          - {id: c-own-both, mode: container, group: both}
+          # OFF-S: выключенный SOCKS5 на путях запуска
+          - {id: c-own-soff, mode: container, group: soff}
+          - {id: c-app-soff, mode: app, group: soff}
+          - {id: b-own-soff, mode: container, group: soff, mv: "no"}
+          - {id: g-own-soff, mode: container, group: soff, wgk: "no"}
+          - {id: d20-soff, mode: container, group: soff, os: ubuntu-22.04, docker: "20.10"}
+          - {id: d27-app-soff, mode: app, group: soff, os: ubuntu-22.04, docker: "27.5"}
+          - {id: h-host-soff, mode: host, group: hsoff}
+          - {id: d20-host-soff, mode: host, group: hsoff, os: ubuntu-22.04, docker: "20.10"}
+          - {id: a-own-soff, mode: container, group: soff, os: ubuntu-24.04-arm}
+          - {id: a-host-soff, mode: host, group: hsoff, os: ubuntu-24.04-arm}
+          - {id: l-own-soff, mode: container, group: lsoff, where: lxc, boots: socks}
+          - {id: l-host-soff, mode: host, group: lsoff, where: lxc, boots: socks}
+          # откат и снова вперёд с SOCKS5 выключенным (moveoff, hmove) и включённым (move)
           - {id: c-own-moveoff, mode: container, group: moveoff}
           - {id: c-own-move, mode: container, group: move}
-          - {id: c-own-apend, mode: container, group: apend}
-          - {id: c-own-engine, mode: container, group: engine}
-          # вход «как у приложения» (контейнер не панелью: ворота без срока, политика через app-autostart, снимок — docker commit)
-          - {id: c-app-aoff, mode: app, group: aoff}
-          - {id: c-app-woff, mode: app, group: woff}
-          - {id: c-app-apend, mode: app, group: apend}
-          - {id: c-app-both, mode: app, group: both}
-          - {id: c-app-moveoff, mode: app, group: moveoff}
-          # ядро без macvlan: мост запасного способа связи, пара veth от каждого входа
-          - {id: b-own-aoff, mode: container, group: aoff, mv: "no"}
-          - {id: b-own-woff, mode: container, group: woff, mv: "no"}
-          - {id: b-own-both, mode: container, group: both, mv: "no"}
-          - {id: b-app-aoff, mode: app, group: aoff, mv: "no"}
-          # ядро без WireGuard: вход WireGuard на amneziawg-go без маскировки, клиент — тоже; копия с другим портом (1д)
-          - {id: g-own-aoff, mode: container, group: aoff, wgk: "no"}
-          - {id: g-own-woff, mode: container, group: woff, wgk: "no"}
-          - {id: g-own-apend, mode: container, group: apend, wgk: "no"}
-          - {id: g-app-both, mode: app, group: both, wgk: "no"}
-          - {id: g-host, mode: host, group: host, wgk: "no"}
-          - {id: g-host-both, mode: host, group: hboth, wgk: "no"}
-          # старый Docker (пакеты docker-ce на ubuntu-22.04); с macvlan и без, ядро без WireGuard
-          - {id: d20-own, mode: container, group: kd, os: ubuntu-22.04, docker: "20.10"}
-          - {id: d24-own, mode: container, group: kd, os: ubuntu-22.04, docker: "24.0"}
-          - {id: d26-own, mode: container, group: kd, os: ubuntu-22.04, docker: "26.1"}
-          - {id: d27-own, mode: container, group: kd, os: ubuntu-22.04, docker: "27.5"}
-          - {id: d20-own-b, mode: container, group: kd, os: ubuntu-22.04, docker: "20.10", mv: "no"}
-          - {id: d27-own-b, mode: container, group: kd, os: ubuntu-22.04, docker: "27.5", mv: "no"}
-          - {id: d24-app, mode: app, group: kd, os: ubuntu-22.04, docker: "24.0"}
-          - {id: d27-app, mode: app, group: kd, os: ubuntu-22.04, docker: "27.5"}
-          - {id: d20-g, mode: container, group: kd, os: ubuntu-22.04, docker: "20.10", wgk: "no"}
-          - {id: d26-g-b, mode: container, group: kd, os: ubuntu-22.04, docker: "26.1", wgk: "no", mv: "no"}
-          # режим хоста
-          - {id: h-host, mode: host, group: host}
-          - {id: h-host-both, mode: host, group: hboth}
           - {id: h-host-moveoff, mode: host, group: hmove}
-          - {id: h22-host, mode: host, group: host, os: ubuntu-22.04}
-          # arm64
-          - {id: a-own-aoff, mode: container, group: aoff, os: ubuntu-24.04-arm}
-          - {id: a-own-woff, mode: container, group: woff, os: ubuntu-24.04-arm}
-          - {id: a-host, mode: host, group: host, os: ubuntu-24.04-arm}
-          # Docker в непривилегированном контейнере LXD; две настоящие загрузки контейнера (systemd) с выключенными протоколами
-          - {id: l-own, mode: container, group: lxc, where: lxc}
-          - {id: l-own-b, mode: container, group: lxc, where: lxc, mv: "no"}
-          - {id: l-own-g, mode: container, group: lxc, where: lxc, wgk: "no"}
-          - {id: l-app, mode: app, group: lxc, where: lxc}
-          - {id: l-host, mode: host, group: "awgoff panel dockerrestart awgon wgoff wgrestart dockerrestart wgon restore-wgport", where: lxc}
+          # 2а.06: включённый AmneziaWG остановлен руками
+          - {id: c-own-hstop, mode: container, group: hstop}
+          - {id: c-app-hstop, mode: app, group: hstop}
+          - {id: d20-hstop, mode: container, group: hstop, os: ubuntu-22.04, docker: "20.10"}
+          - {id: h-host-hstop, mode: host, group: hhstop}
+          - {id: l-own-hstop, mode: container, group: "handstop panel", where: lxc, boots: hstop}
+          # 2а.07: правка выключенного AmneziaWG — откат, снова вперёд, удаление «оставить»
+          - {id: c-own-apmove, mode: container, group: apmove, uninst: "1"}
+          - {id: c-app-apmove, mode: app, group: apmove, uninst: "1"}
+          - {id: h-host-apmove, mode: host, group: apmove, uninst: "1"}
+          - {id: d20-apmove, mode: container, group: apmove, os: ubuntu-22.04, docker: "20.10", uninst: "1"}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 170
     name: ${{ matrix.id }}
@@ -148,6 +122,9 @@ jobs:
       - name: The WireGuard client (and the DNS filter gone)
         if: steps.g.outputs.run == '1'
         run: $P6 wgprep
+      - name: SOCKS5 and its user
+        if: steps.g.outputs.run == '1'
+        run: $P6 socksprep
       - name: Scenarios
         if: steps.g.outputs.run == '1'
         run: $P6 group "${{ matrix.group }}"
@@ -159,19 +136,29 @@ jobs:
             for _ in $(seq 1 60); do sudo lxc exec awgr -- true 2>/dev/null && break; sleep 2; done
             $P6 renet
           }
-          $P6 scn awgoff new
-          boot
-          $P6 scn awgon new
-          $P6 scn wgoff new
-          boot
-          $P6 scn wgon new
-          $P6 scn panel new
+          case "${{ matrix.boots }}" in
+            socks) $P6 scn socksoff new; boot; $P6 scn hand-socks new; $P6 scn sockson new; boot; $P6 scn panel new ;;
+            hstop) $P6 scn handstop new; boot; $P6 scn handstop new; boot; $P6 scn handstart new; $P6 scn panel new ;;
+            *)
+              $P6 scn awgoff new
+              boot
+              $P6 scn awgon new
+              $P6 scn wgoff new
+              boot
+              $P6 scn wgon new
+              $P6 scn panel new ;;
+          esac
       - name: Leaks over the whole run
         if: always() && steps.g.outputs.run == '1'
         run: $P6 leaks
       - name: Summary
         if: always() && steps.g.outputs.run == '1'
         run: $P6 summary
+      - name: Uninstall (keep) with a pending change of the switched-off AmneziaWG
+        if: always() && steps.g.outputs.run == '1' && matrix.uninst == '1'
+        run: |
+          $P6 scn awgoff-pending new
+          $P6 uninst
       - name: Logs
         if: always() && steps.g.outputs.run == '1'
         run: $P6 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 400
