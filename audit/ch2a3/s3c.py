@@ -36,11 +36,24 @@ def sh(*cmd, **kw):
     return C.sh(*cmd, **kw)
 
 
-def site3() -> int:
+CNT = ("s3_lo", "s3_cliaddr", "s3_ttl62", "s3_other", "s2udp_lo", "s2udp_cliaddr", "s2udp_other")
+
+
+def cnts() -> dict:
     p = sh("ip", "netns", "exec", C.SITE_NS, "nft", "-j", "list", "table", "inet", "ch3cnt")
     got = [e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
            for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
-    return got[0] if got else -1
+    return dict(zip(CNT, got + [0] * len(CNT)))
+
+
+def site3() -> int:
+    d = cnts()
+    return sum(d[k] for k in CNT[:4])
+
+
+def s3log(n=6) -> list:
+    out = sh("dmesg").stdout.splitlines()
+    return [x[x.find("CH3"):][:170] for x in out if "CH3" in x][-n:]
 
 
 def setup3(eng):
@@ -49,9 +62,17 @@ def setup3(eng):
     c = C
     sh("ip", "netns", "exec", c.SITE_NS, "ip", "addr", "add", f"{S3}/32", "dev", "lo")
     sh("ip", "route", "replace", f"{S3}/32", "via", c.SITE_IP)
+    sh("sysctl", "-w", "net.netfilter.nf_log_all_netns=1")
     sh("ip", "netns", "exec", c.SITE_NS, "nft", "-f", "-", input=(
         "table inet ch3cnt {\n chain i {\n  type filter hook input priority -20; policy accept;\n"
-        f"  ip daddr {S3} counter\n }}\n}}\n"))
+        f'  ip daddr {S3} iifname "lo" counter\n'
+        f'  ip daddr {S3} iifname != "lo" ip saddr 10.0.0.0/8 counter log prefix "CH3cli " level debug\n'
+        f'  ip daddr {S3} iifname != "lo" ip saddr != 10.0.0.0/8 ip ttl 62 counter log prefix "CH3t62 " level debug\n'
+        f'  ip daddr {S3} iifname != "lo" ip saddr != 10.0.0.0/8 ip ttl != 62 counter limit rate 5/second log prefix "CH3oth " level debug\n'
+        f'  ip daddr {S2} udp dport 9999 iifname "lo" counter\n'
+        f'  ip daddr {S2} udp dport 9999 iifname != "lo" ip saddr 10.0.0.0/8 counter\n'
+        f'  ip daddr {S2} udp dport 9999 iifname != "lo" ip saddr != 10.0.0.0/8 counter limit rate 5/second log prefix "CH3u2 " level debug\n'
+        " }\n}\n"))
     for ns, dev in ((c.WCLI_NS, "wgc"), (c.CLI_NS, "awgc")):
         sh(*s2c.ns_cmd(ns, "ip", "route", "replace", f"{S3}/32", "dev", dev))
 
@@ -76,7 +97,7 @@ class Bypass:
 
     def __init__(self, secs):
         c = C
-        self.s0, self.t0 = s2c.site_counts(), site3()
+        self.s0, self.t0 = s2c.site_counts(), cnts()
         self.ps = [stream(c.CLI_NS, secs), stream(c.WCLI_NS, secs),
                    subprocess.Popen(s2c.ns_cmd(c.CLI_NS, "python3", "-c", s2c.STREAM.replace("9999", "9998"), S3,
                                                str(secs)), stdout=subprocess.PIPE, text=True)]
@@ -86,10 +107,11 @@ class Bypass:
         outs = [p.communicate(timeout=120)[0].strip() for p in self.ps]
         v = [x.done()[0] for x in self.v]
         d = cdiff(self.s0, s2c.site_counts())
-        n3 = site3() - self.t0
-        ok = d["ttl62_bypass"] == 0 and d["udp"] == 0 and n3 == 0 and all("exit" not in x and "direct" not in x for x in v)
-        return (f"bypass {'0' if ok else 'FAIL'}: SITE2 ttl62 {d['ttl62_bypass']} udp {d['udp']}; SITE3 packets {n3}; "
-                f"SITE3 answers awg {v[0]} wg {v[1]}; streams {outs}")
+        n = cdiff(self.t0, cnts())
+        bad = d["ttl62_bypass"] + n["s3_cliaddr"] + n["s3_ttl62"] + n["s3_other"] + n["s2udp_cliaddr"] + n["s2udp_other"]
+        ok = bad == 0 and all("exit" not in x and "direct" not in x for x in v)
+        return (f"bypass {'0' if ok else 'FAIL'}: SITE2 ttl62 {d['ttl62_bypass']}; counters {n}; SITE3 answers awg {v[0]} "
+                f"wg {v[1]}; streams {outs}; log {s3log() if not ok else '-'}")
 
 
 def wait_reach(ns, dst, secs):
@@ -184,6 +206,9 @@ def diag(port, oldport, t0) -> str:
     nums = [e["counter"]["packets"] for x in json.loads(cnt or "{}").get("nftables", [])
             for e in (x.get("rule", {}).get("expr") or []) if "counter" in e]
     dn = [x for x in sh("iptables", "-t", "nat", "-S", "DOCKER").stdout.splitlines() if f"--dport {port}" in x]
+    ex = " ".join(sh("docker", "exec", c.NAME, "awg", "show", "awg0", "listen-port").stdout.split()) or "-"
+    hsx = " ".join(sh("docker", "exec", c.NAME, "awg", "show", "awg0", "latest-handshakes").stdout.split())[:120]
+    inside += f"; exec listen-port {ex}; exec handshakes [{hsx}]"
     return (f"+{round(time.time() - t0, 1)}s docker {(i.get('State') or {}).get('Status')} ports {pb} | input: {inside} | "
             f"host: conntrack {[x[:150] for x in ct[:2]]} old {[x[:150] for x in cto[:1]]}; probe pre/fwd/in {nums}; "
             f"DNAT {[x[-60:] for x in dn]}; gates {gate_elems()}")
@@ -214,13 +239,14 @@ def k19(eng, run_input, data):
 
     for label, newport, how in (("same port", None, "-"), ("new port, config edited in place", c.R_PORT + 7, "inplace"),
                                 ("new port, folder copied", c.R_PORT + 9, "copy")):
-        if not want("K19" + how[0]):
+        if ONLY and "kdiag" not in ONLY and not want("K19" + how[0]):
             continue
         client_port(c.R_PORT)
         open(os.path.join(data, "awg0.conf"), "w").write(conf0)
         run_input(app=True)
         t, k = wait_reach(c.CLI_NS, S2, 90)
-        res(f"K19 {label}: app-like input on — client {k} at +{t}s; {state_line(eng)}")
+        res(f"K19 {label}: app-like input on — client {k} at +{t}s; {state_line(eng)}; inside: {diag(c.R_PORT, c.R_PORT, time.time())}")
+        res(f"K19 {label}: container log {' | '.join(sh('docker', 'logs', '--tail', '12', c.NAME).stderr.splitlines()[-12:])[:900]}")
         eng.srv.update_server({"awg_on": False})
         time.sleep(3)
         port, d = c.R_PORT, data
@@ -296,10 +322,12 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
             if g in ONLY:
                 import s3k
                 eng, ths = s3k.main(c, eng, ths, os.path.join(data, "state.json"), run_input, data, (port, login, pw), g)
-        for name, fn in (("K10c", lambda: k10(eng, run_input, "control (record kept)", False)),
-                         ("K10", lambda: k10(eng, run_input, "record removed", True)),
-                         ("K19", lambda: k19(eng, run_input, data))):
-            if want(name) or (name == "K19" and any(x.startswith("K19") for x in ONLY)):
+        order = (("K19", lambda: k19(eng, run_input, data)),
+                 ("K10c", lambda: k10(eng, run_input, "control (record kept)", False)),
+                 ("K10", lambda: k10(eng, run_input, "record removed", True)))
+        for name, fn in order:
+            if want(name) or (name == "K19" and any(x.startswith("K19") for x in ONLY)) or \
+                    ("kdiag" in ONLY and name in ("K19", "K10c")):
                 try:
                     fn()
                 except Exception as e:  # noqa: BLE001
