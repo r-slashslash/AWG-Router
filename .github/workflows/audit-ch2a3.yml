@@ -15,10 +15,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {link: macvlan, os: ubuntu-24.04}
-          - {link: veth, os: ubuntu-22.04}
+          - {link: macvlan, os: ubuntu-24.04, only: kawg}
+          - {link: veth, os: ubuntu-22.04, only: kawg}
+          - {link: macvlan, os: ubuntu-24.04, only: kapp}
+          - {link: veth, os: ubuntu-22.04, only: kapp}
+          - {link: macvlan, os: ubuntu-24.04, only: kwgs}
+          - {link: veth, os: ubuntu-22.04, only: kwgs}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
@@ -42,7 +46,7 @@ jobs:
           fi
           uname -r; nproc; docker version --format '{{.Server.Version}}'
       - name: Container mode scenarios (audit/ch2a3/ce.py router + s3c.py)
-        run: sudo env CH2A3=1 CH2A3_ONLY="$(cat audit/ch2a3/only.txt 2>/dev/null)" ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch2a3/ce.py router
+        run: sudo env CH2A3=1 CH2A3_ONLY="${{ matrix.only }}" ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch2a3/ce.py router
   host:
     if: contains(github.event.head_commit.message, 'host:')
     strategy:

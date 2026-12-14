@@ -289,6 +289,10 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         ths = s2c.loop_start(eng)
         res(f"C setup: link {kind}; SITE3 behind a dead exit — WireGuard client {kind_of(c.visit(c.WCLI_NS, S3))}, "
             f"site3 packets {site3()}")
+        for g in ("kawg", "kapp", "kwgs"):
+            if g in ONLY:
+                import s3k
+                eng, ths = s3k.main(c, eng, ths, os.path.join(data, "state.json"), run_input, data, (port, login, pw), g)
         for name, fn in (("K10c", lambda: k10(eng, run_input, "control (record kept)", False)),
                          ("K10", lambda: k10(eng, run_input, "record removed", True)),
                          ("K19", lambda: k19(eng, run_input, data))):
@@ -301,6 +305,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
                     res(f"{name} crashed: {type(e).__name__}: {e}")
     finally:
         if ths:
-            s2c.loop_stop(eng, ths)
+            eng.stop_ev.set()
+            eng.wake.set()
         for p in procs:
             p.kill()
