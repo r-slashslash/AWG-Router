@@ -803,7 +803,7 @@ ninst)  # $3 container | host: новая установка ветки (арх�
   for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do docker container inspect "$x" >/dev/null 2>&1 && { res "ninst: container $x exists, stop"; exit 1; }; done
   [ -e /etc/amnezia/amneziawg ] && { res "ninst: /etc/amnezia/amneziawg exists - a host server left, stop"; exit 1; }
   ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print $1}' | sort -u >"$P/ufw-before"
-  echo "$3" >"$P/mode"; rm -f "$P"/sport "$P"/wgc.conf "$P"/ucli0.conf "$P"/client-addr "$P"/ports-first
+  echo "$3" >"$P/mode"; rm -f "$P"/sport "$P"/wgc.conf "$P"/ucli0.conf "$P"/client-addr "$P"/ports-first "$P"/su-* "$P"/edited "$P"/ext-*
   for x in "$P/bin" "$P/site"; do mkdir -p "$x"; done; echo SITE-ANSWER >"$P/site/x"
   cp "$HERE"/{boot.sh,probe.py,echo.py,sprobe.py,nwatch.py,ext25.py} "$P/"; chmod 755 "$P/boot.sh"
   echo "$HIP" >"$P/hostip"; [ -n "$HIP6" ] && echo "$HIP6" >"$P/hostip6"; chmod 600 "$P"/hostip*
@@ -850,7 +850,8 @@ nprep)  # мёртвый выход «По умолчанию», SITE2 — «Н�
   for u in loc out4 out6 ext; do
     [ -s "$P/pw-$u" ] || continue
     r=$(api POST users "{\"name\": \"p5b-$u\", \"proto\": \"socks\", \"login\": \"p25$u\", \"password\": \"$(cat "$P/pw-$u")\"}")
-    echo "$r" | grep -q public_key && res "nprep: SOCKS5 user $u added while SOCKS5 is off" || res "nprep: FAIL no SOCKS5 user $u while off: $(echo "$r" | head -c 200)"
+    if echo "$r" | grep -q public_key; then res "nprep: SOCKS5 user $u added while SOCKS5 is off"; touch "$P/su-$u"
+    else res "nprep: a SOCKS5 user $u while off - refused: $(echo "$r" | grep -oE 'srv\.[a-z_]+|http_error": [0-9]+' | tr '\n' ' ') (adding a client to a switched-off protocol is stage 3.2; users come after switching on)"; fi
   done
   ni_sp >"$P/sport"
   live 7200
@@ -941,6 +942,12 @@ non)  # включение каждого из панели — на порта�
   res "non: SOCKS5 on: $(api PUT server '{"socks": {"on": true}}' | head -c 200 | noip)"
   for i in $(seq 1 180); do [ "$(cst awg-router-socks)" = running/always ] && [ -n "$(ni_listen "$NI_SP2")" ] && break; sleep 1; done
   res "non: the SOCKS5 input after ${i}s: $(cst awg-router-socks), port $(ni_sp) (set while off: $NI_SP2), listens: $(ni_listen "$NI_SP2" | xargs)"
+  for u in loc out4 out6 ext; do
+    [ -s "$P/pw-$u" ] && [ ! -f "$P/su-$u" ] || continue
+    r=$(api POST users "{\"name\": \"p5b-$u\", \"proto\": \"socks\", \"login\": \"p25$u\", \"password\": \"$(cat "$P/pw-$u")\"}")
+    echo "$r" | grep -q public_key && touch "$P/su-$u" || res "non: FAIL no SOCKS5 user $u: $(echo "$r" | head -c 200)"
+  done
+  res "non: SOCKS5 users: $(ls "$P"/su-* 2>/dev/null | wc -l)"
   ni_sp >"$P/sport"
   live 7200
   others "non"

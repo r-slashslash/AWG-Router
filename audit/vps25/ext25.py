@@ -236,7 +236,8 @@ def vpn(kind):
     wait = "25" if MODE == "off" else "40"
     try:
         out = subprocess.run(["sudo", "docker", "run", "--rm", "--network", "host", "--cap-add", "NET_ADMIN",
-                              "--device", "/dev/net/tun", "-v", f"{d}:/c", IMAGE, "sh", "/c/s.sh", kind, addr, MODE, wait],
+                              "--device", "/dev/net/tun", "-v", f"{d}:/c", IMAGE, "sh", "/c/s.sh",
+                              "awg" if kind == "a" else "wg", addr, MODE, wait],
                              capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return {"error": "timeout"}

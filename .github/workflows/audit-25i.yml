@@ -423,7 +423,7 @@ jobs:
           key: rdv-${{ github.run_id }}
   n1:
     if: always() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m'))
-    needs: [key, images]
+    needs: [key, images, cl]
     runs-on: [self-hosted, russia]
     timeout-minutes: 60
     env:
