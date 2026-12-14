@@ -20,6 +20,7 @@ from s3c import Bypass, policy, sh, state_line, wait_reach
 
 C = None
 NEWP_OFF = 7
+NEWP_APP = 9
 
 
 def _api_hook(substr, name, after):
@@ -68,6 +69,9 @@ def child(eng, action, hook):
             eng.srv.update_server({"awg_on": False})
         elif action == "on":
             eng.srv.update_server({"awg_on": True})
+            eng.reconcile()
+        elif action == "apport":            # проверка Ч, часть 2а5 (остаток 2а.12): смена порта включённого входа приложения
+            eng.srv.update_server({"port": C.R_PORT + NEWP_APP, "confirm": True})
             eng.reconcile()
         elif action == "onport":
             eng.srv.update_server({"awg_on": True})
@@ -240,6 +244,11 @@ def main(c, eng, ths, path, run_input, data, socks, group):
         app_on()
         settle(E, "awg", False)
 
+    def app_on_newp():                  # 2а5: вход приложения включён на порту стенда, клиент — уже на новом порту
+        app_on()
+        client_port(c.R_PORT + NEWP_APP)
+        time.sleep(2)
+
     def wg_on():
         settle(E, "wg", True)
 
@@ -274,6 +283,9 @@ def main(c, eng, ths, path, run_input, data, socks, group):
             ("off-app:stop", "off", ("after_api", "/stop"), app_on, ["plain", "docker"]),
             ("on-app:gate", "on", ("after_fn", "gate_close"), app_off, ["plain", "docker"]),
             ("on-app:start", "on", ("after_api", "/start"), app_off, ["plain", "long"]),
+        ],
+        "kport": [
+            ("port-app:start", "apport", ("after_api", "/start"), app_on_newp, ["long"]),
         ],
         "kwgs": [
             ("wg-off:state", "wgoff", ("before_eng", "_sync_wg_input"), wg_on, ["plain", "docker"]),

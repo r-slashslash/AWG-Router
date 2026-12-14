@@ -169,6 +169,24 @@ def g02(eng, ths, data, run_input, socks):
     return eng, ths
 
 
+def g09(eng, ths, data, run_input, socks):
+    """2а5.03: ворота со сроком у запуска входа приложения панелью при смене порта (recreate_with_port(gate=True)) — обрыв
+    сразу после запуска нового контейнера, 40 с без панели; запись пути раз в 0,5 с (ворота со сроком, маршрут, счётчики)."""
+    import s3k
+    s3c.ONLY[:] = ["port-app:start"]
+    rec = Rec("G09", data, 260)
+    eng, ths = s3k.main(C, eng, ths, os.path.join(data, "state.json"), run_input, data, socks, "kport")
+    last = {}
+
+    def keep(i, r):
+        k = re.sub(r"^\+[0-9.]+s ", "", re.sub(r"ct S2:9999 \[[^]]*\]", "", r))
+        ch = k != last.get("k")
+        last["k"] = k
+        return ch or i % 10 == 0
+    rec.done(keep)
+    return eng, ths
+
+
 def diag4(port, oldport, t0) -> str:
     """s3c.diag и вид клиента: awg show клиента, маршрут к хосту, живость amneziawg-go."""
     c = C
@@ -285,6 +303,8 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         res(f"C setup: link {kind}, kernel {os.uname().release}, group {g}")
         if g == "g02":
             eng, ths = g02(eng, ths, data, run_input, socks)
+        elif g == "g09":                       # проверка Ч, часть 2а5 (остаток 2а.12): смена порта входа приложения, обрыв после запуска
+            eng, ths = g09(eng, ths, data, run_input, socks)
         elif g.startswith("g03"):
             g03(eng, data, run_input, {"g03a": "-", "g03b": "i", "g03c": "c"}[g])
         elif g in ("g04", "g04r"):

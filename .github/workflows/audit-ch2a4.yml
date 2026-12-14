@@ -3,10 +3,10 @@
 # Режим контейнера — копия container_e2e.py router (audit/ch2a4/ce.py) со сценариями audit/ch2a4/s4c.py и s4b.py (помощники
 # частей 2а2 и 2а3). Итог — строки RESULT в журнале задания. Группы — словом «<группа>:» в сообщении коммита. Удалить вместе с
 # веткой audit-tmp-ch2a4-g (удаляет владелец).
-name: audit-ch2a4
+name: audit-ch2a5-g
 on:
   push:
-    branches: [audit-tmp-ch2a4-g]
+    branches: [audit-tmp-ch2a5-g]
 permissions:
   contents: read
 jobs:
@@ -16,26 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {link: macvlan, os: ubuntu-24.04, only: g02}
-          - {link: veth, os: ubuntu-22.04, only: g02}
-          - {link: macvlan, os: ubuntu-24.04, only: g03a}
-          - {link: veth, os: ubuntu-22.04, only: g03a}
-          - {link: macvlan, os: ubuntu-24.04, only: g03b}
-          - {link: veth, os: ubuntu-22.04, only: g03b}
-          - {link: macvlan, os: ubuntu-24.04, only: g03c}
-          - {link: veth, os: ubuntu-22.04, only: g03c}
-          - {link: macvlan, os: ubuntu-24.04, only: g04}
-          - {link: veth, os: ubuntu-22.04, only: g04}
-          - {link: macvlan, os: ubuntu-24.04, only: g05}
-          - {link: veth, os: ubuntu-22.04, only: g05}
-          - {link: macvlan, os: ubuntu-24.04, only: g06}
-          - {link: veth, os: ubuntu-22.04, only: g06}
-          - {link: macvlan, os: ubuntu-24.04, only: g07}
-          - {link: veth, os: ubuntu-22.04, only: g07}
-          - {link: macvlan, os: ubuntu-24.04, only: g08}
-          - {link: veth, os: ubuntu-22.04, only: g08}
-          - {link: macvlan, os: ubuntu-24.04, only: g04r}
-          - {link: veth, os: ubuntu-22.04, only: g04r}
+          - {link: macvlan, os: ubuntu-24.04, only: g09}
+          - {link: veth, os: ubuntu-22.04, only: g09}
+          - {link: veth, os: ubuntu-24.04, only: g09}
+          - {link: macvlan, os: ubuntu-22.04, only: g09}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
