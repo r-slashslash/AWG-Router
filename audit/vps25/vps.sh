@@ -442,6 +442,51 @@ os.chmod(out, 0o600)
 PY
 }
 
+# ---- проверка Ч, часть 2а2 (2а.01, 2а.11): выключатели обновившегося через настоящую перезагрузку ----
+sw_check() { # $1 метка, $2 ожидаемые выключатели [AmneziaWG, WireGuard, SOCKS5]: по API, контейнеры, слушают ли порты, ворота, запись
+  local sw ap wp sp rec gates
+  sw=$(ni_sw); ap=$(ni_ap); wp=$(ni_wgp); sp=$(cat "$P/sport" 2>/dev/null)
+  [ "$sw" = "$2" ] && res "$1: switches [AmneziaWG, WireGuard, SOCKS5] = $sw (as it must)" || res "$1: FAIL SW-SWITCH switches = $sw, want $2"
+  rec=$([ -f "$DIR/data/awg-off.json" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: d.get(k) for k in ("mode", "own", "policy")})' "$DIR/data/awg-off.json" 2>/dev/null || echo none)
+  gates=$(nft list set inet awgr_gate ports 2>/dev/null | tr -d '\n' | sed -n 's/.*elements = {\([^}]*\)}.*/\1/p' | tr -s ' ')
+  res "$1: containers own $(cst amnezia-awg2), WireGuard $(cst awg-router-wg), SOCKS5 $(cst awg-router-socks); awg-off.json $rec; gates [${gates:-none}]"
+  res "$1: listening - AmneziaWG ${ap:-?}: [$(ni_listen "${ap:-0}")], WireGuard ${wp:-?}: [$(ni_listen "${wp:-0}")], SOCKS5 $([ -n "$sp" ] && echo "set: [$(ni_listen "$sp")]" || echo "no port")"
+}
+sw_watch() { # $1 метка, $2 с какого времени: взгляд раз в 0,05 с — поднимались ли AmneziaWG и WireGuard, слушали ли их порты
+  python3 - "$L/nwatch.log" "$2" "$MODE" "$1" <<'PY' | tee -a "$L/results.txt"
+import sys
+f, t0, mode, label = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4]
+n = downs = 0
+bad, socks_up = [], None
+for ln in open(f).read().splitlines() if __import__("os").path.exists(f) else []:
+    p = ln.split()
+    try:
+        t = float(p[0])
+    except (ValueError, IndexError):
+        continue
+    if t < t0:
+        continue
+    n += 1
+    kv = dict(x.split("=", 1) for x in p[1:] if "=" in x)
+    downs += kv.get("docker") == "down"
+    b = [f"{k}=running" for k in ("awg", "wg") if kv.get(k) == "running"]
+    b += [f"{k}=1" for k in ("awg0", "awgw0") if kv.get(k) == "1"]
+    lis = kv.get("listen", "[]").strip("[]")
+    if lis:
+        b.append(f"listen=[{lis}]")
+    if kv.get("socks") == "running" and socks_up is None:
+        socks_up = t - t0
+    if b:
+        bad.append(f"+{t - t0:.2f}s " + " ".join(b))
+print(f"RESULT {mode} {label}: the look every 0.05 s - {n} changes (Docker not answering in {downs}); SOCKS5 input first running at +{socks_up if socks_up is None else round(socks_up, 1)}s")
+if not n:
+    print(f"RESULT {mode} {label}: FAIL SW-WATCH no look lines")
+elif bad:
+    print(f"RESULT {mode} {label}: FAIL SW-UP a switched-off server ran or its port listened: {'; '.join(bad[:6])}")
+else:
+    print(f"RESULT {mode} {label}: AmneziaWG and WireGuard (off) never ran, their ports never listened (as it must)")
+PY
+}
 case "$STEP" in
 machine)  # что на машине и откуда скачиваются образы
   res "machine: cpu $(nproc), memory $(free -m | awk '/Mem:/{print $2 " MB, available " $7 " MB"}'), swap $(free -m | awk '/Swap:/{print $2}') MB, / used $(dused) MB free $(dfree) MB, kernel $(uname -r), docker $(docker version -f '{{.Server.Version}}' 2>/dev/null) store [$(docker info -f '{{.DriverStatus}}' 2>/dev/null | cut -c1-80)], module amneziawg: $(modinfo -F version amneziawg 2>/dev/null || echo none), ufw: $(ufw status 2>/dev/null | head -1), ufw rules $(ufw status 2>/dev/null | grep -cE '^[0-9]')"
@@ -798,6 +843,46 @@ bye)  # стенд прочь целиком: его папки и снимки;
   res "bye: $P $([ -e "$P" ] && echo left || echo gone), $L $([ -e "$L" ] && echo left || echo gone), $SNAP $([ -e "$SNAP" ] && echo left || echo gone)" ;;
 
 # ---- часть 5б: новая установка ветки с выключенными протоколами (основа — audit/m6/ni.sh части 4б) ----
+swck)  # $3 метка, $4 ожидаемые выключатели
+  sw_check "$3" "$4"; iv "$3" ;;
+
+swoff)  # AmneziaWG и WireGuard — выключить из панели (SOCKS5 остаётся включён); взгляд — с первых секунд следующей загрузки
+  res "swoff: AmneziaWG off: $(api PUT server '{"awg_on": false}' | head -c 160 | noip)"
+  res "swoff: WireGuard off: $(api PUT server '{"wg": {"on": false}}' | head -c 160 | noip)"
+  sleep 15
+  cp "$HERE/nwatch.py" "$P/"; echo "awg:$(ni_ap) wg:$(ni_wgp)" >"$L/ni-ports"; touch "$P/nw-on"
+  probesvc; live 7200; sleep 5; date +%s.%N >"$L/sw-t0"
+  sw_check "swoff (before the reboot)" '[false, false, true]' ;;
+
+swpost)  # после настоящей загрузки: AmneziaWG и WireGuard выключены, SOCKS5 включён — ничего не поднялось, клиенты никуда
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 150 ]; do sleep 5; done
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  b0=$(python3 -c "import time; print(time.time() - float(open('/proc/uptime').read().split()[0]))")
+  res "swpost: boot.sh (the look every 0.05 s) started $(python3 -c "print(round($t0 - $b0, 1))")s after the kernel"
+  t=$(wait_panel 1.27.0 300) && res "swpost: the panel sees the server (${t}s)" || res "swpost: FAIL the panel does NOT see the server"
+  sleep 30
+  sw_watch "swpost: from the first seconds of the boot" "$t0"
+  sw_watch "swpost: from the switch-off through the real reboot" "$(cat "$L/sw-t0" 2>/dev/null || echo 0)"
+  sw_check "swpost" '[false, false, true]'
+  ni_client_quiet "swpost"
+  n=$(awk -v t="$t0" '$1 >= t' "$L/probe-wg.log" 2>/dev/null | wc -l)
+  ok=$(awk -v t="$t0" '$1 >= t && $3 == "OK"' "$L/probe-wg.log" 2>/dev/null | wc -l)
+  hs=$(ip netns exec uwg wg show wgc latest-handshakes 2>/dev/null | awk '{print $2}')
+  [ "$ok" = 0 ] && [ "$n" -gt 0 ] && res "swpost: the WireGuard client of the switched-off server gets nowhere: SITE2 0 of $n tries, handshake ${hs:-?} (as it must)" \
+    || res "swpost: FAIL SW-WG the WireGuard client of the switched-off server: OK $ok of $n, handshake ${hs:-?}"
+  for u in loc out4; do
+    t=$(wait_log "$L/sp-$u.log" 120 2) && res "swpost: SOCKS5 (on) $u reaches SITE2 (${t}s)" || res "swpost: FAIL SOCKS5 $u does NOT reach SITE2 ($(tail -n 1 "$L/sp-$u.log"))"
+  done
+  iv "swpost" ;;
+
+swon)  # включение обоих после загрузки: клиенты доходят, ворот не осталось
+  res "swon: AmneziaWG on: $(api PUT server '{"awg_on": true}' | head -c 160 | noip)"
+  res "swon: WireGuard on: $(api PUT server '{"wg": {"on": true}}' | head -c 160 | noip)"
+  t=$(wait_site2 150) && res "swon: the AmneziaWG client reaches SITE2 (${t}s)" || res "swon: FAIL the AmneziaWG client does NOT reach SITE2"
+  others "swon"
+  sleep 15
+  sw_check "swon" '[true, true, true]' ;;
+
 ninst)  # $3 container | host: новая установка ветки (архив с IMAGES — настоящее скачивание образа); взгляд — до неё
   [ -e "$DIR" ] && { res "ninst: $DIR exists - the VPS is not clean, stop"; exit 1; }
   for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do docker container inspect "$x" >/dev/null 2>&1 && { res "ninst: container $x exists, stop"; exit 1; }; done
