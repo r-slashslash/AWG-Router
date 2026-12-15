@@ -24,7 +24,8 @@ def header():
 def save(what, body, want=None, proto=None, secs=25):
     t0 = time.time(); st, r = call("PUT", "server", body); t1 = time.time()
     if isinstance(r, dict) and r.get("confirm"): st, r = call("PUT", "server", {**body, "confirm": True}); t1 = time.time()
-    h = header(); v = call("GET", "server")[1]; t2 = time.time()
+    h = header(); sc, v = call("GET", "server"); t2 = time.time()
+    if sc != 200 or not v.get("exists"): print(f"RESULT   {what}: GET server right after — {sc} {json.dumps(v)[:300]}", flush=True)
     first = labels(v); d0 = dns(v); settled = None; seen = [(0.0, first.get(proto), d0)]
     while time.time() - t1 < secs:
         v = call("GET", "server")[1]; now = (first if False else labels(v)).get(proto), dns(v)
@@ -39,20 +40,9 @@ def save(what, body, want=None, proto=None, secs=25):
 v = call("GET", "server")[1]
 print("RESULT new install:", labels(v), "header", header(), flush=True)
 B = lambda p, **k: {"confirm": False, **({("awg_on" if a == "on" else a): x for a, x in k.items()} if p == "awg" else {p: k})}
-for rnd in (1, 2, 3):
-    for p in ("awg", "wg", "socks"):
-        save(f"round {rnd}: {p} on", B(p, on=True), "on", p)
-    if rnd == 1:
-        for p, port in (("awg", 41001), ("wg", 41002), ("socks", 41003)):
-            save(f"{p} new port {port}", B(p, port=port), "on", p)
-        save("socks new subnet", B("socks", address="10.66.5.0/24"), "on", "socks")
-        save("awg new subnet", B("awg", address="10.66.6.0/24"), "on", "awg")
-        save("wg new subnet", B("wg", address="10.66.7.0/24"), "on", "wg")
-        save("DNS on the server on", {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": True, "panel_dns_enc": "doh"})
-        save("DNS plain", {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": True, "panel_dns_enc": "plain"})
-        save("socks local only", B("socks", accept={"internet": False, "local": True}), "on", "socks")
-    for p in ("socks", "wg", "awg"):
-        save(f"round {rnd}: {p} off", B(p, on=False), "off", p, 5)
-print("RESULT all off again: header", header(), flush=True)
-s = call("GET", "state")[1]
-print("RESULT events:", [(e.get("msg") or e.get("text")) if isinstance(e, dict) else e for e in (s.get("events") or s.get("log") or [])][:12])
+save("awg on", B("awg", on=True), "on", "awg"); save("socks on", B("socks", on=True), "on", "socks")
+for n in range(3):
+    save(f"awg new port #{n}", B("awg", port=43000 + n), "on", "awg"); save(f"awg new subnet #{n}", B("awg", address=f"10.67.{n}.0/24"), "on", "awg")
+    save(f"socks new subnet #{n}", B("socks", address=f"10.66.{n}.0/24"), "on", "socks")
+    save(f"awg off #{n}", B("awg", on=False), "off", "awg", 5); save(f"awg on #{n}", B("awg", on=True), "on", "awg")
+for p in ("socks", "awg"): save(f"{p} off", B(p, on=False), "off", p, 5)

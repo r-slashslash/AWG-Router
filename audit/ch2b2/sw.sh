@@ -10,7 +10,7 @@ envget() { grep -E "^$1=" "$DIR/.env" | tail -1 | cut -d= -f2-; }
 sleep 5
 echo "RESULT cores: host $(nproc) lscpu $(grep -c ^processor /proc/cpuinfo); panel container: $(docker exec awg-router python3 -c 'import os;print(os.cpu_count(), os.process_cpu_count(), open("/proc/loadavg").read().strip())'); host loadavg $(cat /proc/loadavg)"
 docker run --rm --cpus 0.5 --cpuset-cpus 0 --entrypoint python3 "$(docker inspect -f '{{.Image}}' awg-router)" -c 'import os;print("RESULT a container limited to one CPU: cpu_count", os.cpu_count(), "process_cpu_count", os.process_cpu_count())'
-if [ "${STAGE:-tab}" = api ]; then python3 "$SRC/audit/ch2b2/sw.py" "http://127.0.0.1:$(envget PANEL_PORT)$(envget PANEL_BASE_PATH)/api/" "$(envget PANEL_PASSWORD)"; fi
+if true; then python3 "$SRC/audit/ch2b2/sw.py" "http://127.0.0.1:$(envget PANEL_PORT)$(envget PANEL_BASE_PATH)/api/" "$(envget PANEL_PASSWORD)"; fi
 python3 -m venv /tmp/pwv && /tmp/pwv/bin/pip -q install playwright 2>&1 | tail -1
 /tmp/pwv/bin/python "$SRC/audit/ch2b2/tab.py" "http://127.0.0.1:$(envget PANEL_PORT)$(envget PANEL_BASE_PATH)/" "$(envget PANEL_PASSWORD)" "$MODE"
 echo "RESULT end $MODE rc=$?"

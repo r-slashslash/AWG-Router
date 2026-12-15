@@ -11,6 +11,7 @@ with sync_playwright() as pw:
     pg = ctx.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
     gets = []
     def resp(r):
+        if r.url.endswith("/api/server") and r.request.method == "PUT": gets.append((round(time.time(), 2), "PUT", r.status))
         if r.url.endswith("/api/server") and r.request.method == "GET":
             try: j = r.json()
             except Exception as e: j = {"?": str(e)}
@@ -23,7 +24,7 @@ with sync_playwright() as pw:
               tab: document.querySelector('#s-proto') ? 'form' : m.innerText.slice(0, 200)}; }"""
     def open_tab(p):
         pg.click("#tabs [data-tab=overview]"); pg.wait_for_timeout(300); pg.click("#tabs [data-tab=server]"); pg.wait_for_selector("#s-proto", timeout=20000); pg.wait_for_timeout(300)
-        if p != "awg": pg.click(f"#s-proto [data-proto={p}]"); pg.wait_for_timeout(150)
+        if pg.evaluate("() => srvProto") != p: pg.click(f"#s-proto [data-proto={p}]"); pg.wait_for_timeout(150)
     def saved(what, p):
         gets.clear(); t0 = time.time(); pg.click("#s-save")
         try: pg.wait_for_function  # noqa: B018
@@ -35,7 +36,7 @@ with sync_playwright() as pw:
             pg.wait_for_timeout(100)
         last = pg.evaluate(JS); pg.click("#tabs [data-tab=overview]") if last["tab"] == "form" else pg.evaluate("() => { tab = 'overview'; SRV = null; srvDraft = null; render(); }")
         pg.wait_for_timeout(300); pg.click("#tabs [data-tab=server]"); pg.wait_for_selector("#s-proto", timeout=20000); pg.wait_for_timeout(300)
-        if p != "awg" and pg.evaluate("() => srvProto") != p: pg.click(f"#s-proto [data-proto={p}]"); pg.wait_for_timeout(100)
+        if pg.evaluate("() => srvProto") != p: pg.click(f"#s-proto [data-proto={p}]"); pg.wait_for_timeout(100)
         again = pg.evaluate(JS)
         R(f"{MODE} {what}: the tab {seen}; GET server answers {[(round(t - t0, 2), s, d) for t, s, d in gets][:6]}; left for 14 s: {last['state']!r}/{last['tab'][:120]!r}; opened again: {again['state']!r}; header {head()}")
     def flip(p, on):
@@ -44,18 +45,16 @@ with sync_playwright() as pw:
         saved(f"{p} {'on' if on else 'off'}", p)
     R(MODE, "header right after a new install, every protocol off:", head())
     for p in ("awg", "wg", "socks"): flip(p, True)
-    for p, port in (("awg", "41001"), ("wg", "41002"), ("socks", "41003")):
-        open_tab(p); pg.fill("#s-port", port); saved(f"{p} new port", p)
-    for i, net in enumerate(("10.66.5.0/24", "10.66.8.0/24")):
-        open_tab("socks"); pg.fill("#s-addr", net); saved(f"socks new subnet #{i + 1}", "socks")
-    open_tab("awg"); pg.click("#s-pdns"); saved("DNS on the server on", "awg")
+    for n in (1, 2):
+        open_tab("awg"); pg.fill("#s-port", str(42000 + n)); saved(f"awg new port #{n}", "awg")
+        flip("awg", False); flip("awg", True)
     # servers that are down while on: what the header says
     wait = lambda s: pg.wait_for_timeout(int(s * 1000))
     if MODE == "container":
         sh("docker stop -t 2 amnezia-awg2"); wait(20); R(MODE, "AmneziaWG's container stopped by docker stop, 20 s:", head(), "| events", pg.evaluate("() => S.events.slice(0, 3).map(e => tm(e.msg || e.text))"))
         open_tab("awg"); R("   the tab:", pg.evaluate(JS)); R("   state.target:", pg.evaluate("() => JSON.stringify(S.target)"))
         sh("docker start amnezia-awg2"); wait(20); R("   started again:", head())
-    flip("socks", False); port = "41003"
+    flip("socks", False); port = str(pg.evaluate("() => SRV.socks.port"))
     hold = subprocess.Popen(["python3", "-c", f"import socket,time;s=socket.socket(socket.AF_INET6);s.setsockopt(41,26,0);s.bind(('::',{port}));s.listen();time.sleep(400)"]); time.sleep(1)
     flip("socks", True); wait(12); R(MODE, "SOCKS5 on, its port taken by another program:", head(), "| events", pg.evaluate("() => S.events.slice(0, 3).map(e => tm(e.msg || e.text))")); hold.kill()
     wait(25); open_tab("socks"); R("   the port is free again, 25 s:", pg.evaluate(JS)["state"], head())
