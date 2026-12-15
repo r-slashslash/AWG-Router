@@ -21,6 +21,10 @@ jobs:
           - {id: h-users, mode: host, group: users}
           - {id: c-calm, mode: container, group: calm}
           - {id: h-calm, mode: host, group: calm}
+          - {id: c-hang, mode: container, group: hang}
+          - {id: h-hang, mode: host, group: hang}
+          - {id: c-np, mode: container, group: np}
+          - {id: h-np, mode: host, group: np}
           - {id: c-odd, mode: container, group: odd}
           - {id: h-odd, mode: host, group: odd}
           - {id: c-paths-d20, mode: container, group: paths, os: ubuntu-22.04, docker: "20.10"}

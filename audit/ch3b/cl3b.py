@@ -126,8 +126,12 @@ elif mode == "long":
     last, n, why = time.time(), 0, "time"
     log(f"{last:.3f} START")
     gap = False
+    sent = time.time()
     while time.time() < end:
         try:
+            if every and time.time() - sent >= every:
+                s.sendall(b"ping\n")
+                sent = time.time()
             d = s.recv(65536)
             if not d:
                 why = "EOF"

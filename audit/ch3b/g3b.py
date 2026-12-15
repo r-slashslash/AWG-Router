@@ -364,10 +364,14 @@ def users():
     _, G = cl("long", "g-lim", f"{S2}:8095", 90, 0, "BULKq", bind="192.0.2.49")
     _, O = cl("long", "o-other", f"{S2}:8095", 160, 0, "OTHER", bind="192.0.2.50")
     t = now()
-    A.call("PUT", "limits/" + q(g), {"quota_gb": 0.01, "period": "total", "expires": None})
-    time.sleep(45)
-    e = [x for x in rows(G, t) if "END" in x[1]]
-    res(f"users quota 10.7 MB during a download of 1 MB/s: {e}; events {events(t)[:3]}")
+    r = A.call("PUT", "limits/" + q(g), {"quota_gb": 0.01, "period": "total", "expires": None})
+    seen = []
+    for _ in range(9):
+        time.sleep(5)
+        c = next((c for c in A.call("GET", "state").get("clients") or [] if c.get("public_key") == g), {})
+        seen.append((round(now() - t), c.get("enabled"), {k: v for k, v in (c.get("traffic") or {}).items() if not isinstance(v, (list, dict))}))
+    e = [x for x in rows(G) if "END" in x[1]]
+    res(f"users quota 10.7 MB during a download of 1 MB/s: API {str(r)[:120]}; {e or rows(G)}; events {events(t)[:3]}; the panel's counter {str(seen)[:700]}; the site sent {sites('tcp', S2, 'BULKq')}")
     check("users quota: cut not later than two passes after the limit", bool(e) and e[0][0] - t < 34, f"+{e[0][0] - t:.1f}s" if e else "never")
     A.call("PUT", "limits/" + q(g), {"quota_gb": None, "period": "total", "expires": None})
     time.sleep(4)
@@ -444,7 +448,7 @@ def calm():
     time.sleep(5)
     _, B = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.1, "b", bind="192.0.2.44")
     _, LO = cl("long", "b-gen", f"{S2}:8095", 1500, 0, "CALM", bind="192.0.2.47")
-    r = A.call("PUT", "server", {"socks": {"client_host": "one.one.one.one"}, "confirm": True})
+    r = A.call("PUT", "server", {"socks": {"extra_hosts": ["one.one.one.one"], "client_host": "one.one.one.one"}, "confirm": True})
     time.sleep(75)
     f = SDIR + "/run/input.json"
     look = lambda: (os.stat(f).st_mtime, stats().get("reloads"), run("iptables -S INPUT | grep -c awgr-socks").stdout.strip())  # noqa: E731
@@ -468,18 +472,7 @@ def calm():
     time.sleep(5)
     res(f"calm the panel stopped (the usual way): the user {tally(B, t)}")
     check("calm the panel stopped: users go on", all(k.startswith("SITE ") for k in tally(B, t)), str(tally(B, t)))
-    g = SDIR + "/run/guard.nft"
-    os.rename(g, g + ".off")
-    run("docker restart -t 2 awg-router-socks")
-    time.sleep(8)
-    pid = run("pgrep -f 'python3 -m app.socksinput'").stdout.split()
-    check("calm no guard file: the program isn't started, the port is closed", not pid and all(k.startswith("NOCONN") for k in tally(B, now() - 4)), f"pid {pid} {tally(B, now() - 4)}")
-    os.unlink(g + ".off")
-    t = now()
     run("docker start awg-router")
-    b0, b1 = back(B, t, 120)
-    res(f"calm no guard file: the panel is back — the user after {round(b1, 1)}s")
-    check("calm no guard file: the panel brings the input back by itself", b1 != -1, f"{tally(B, now() - 5)} pids {run('docker ps --format {{.Names}}').stdout.split()}")
     for _ in range(60):
         if "error" not in A.call("GET", "state"):
             break
@@ -504,6 +497,120 @@ def calm():
     last = tally(B, now() - 8)
     check("calm Docker restarted without the panel: the port is closed", all(k.startswith(("NOCONN", "SILENT")) for k in last), str(last))
     res("calm containers without the panel: " + run("docker ps -a --format '{{.Names}} {{.Status}}' | tr '\\n' ';'").stdout)
+    run("docker update --restart unless-stopped awg-router")
+    run("docker start awg-router")
+    for _ in range(60):
+        if "error" not in A.call("GET", "state"):
+            break
+        time.sleep(1)
+    A.call("POST", "login", {"password": os.environ["PANEL_PW"]})
+    b0, b1 = back(B, now() - 1, 60)
+    res(f"calm the panel started again: the user {tally(B, now() - 4)}")
+    # с новым адресом по имени и без файла стража: панель работает, вход перезапущен
+    run("docker stop -t 12 awg-router")
+    g = SDIR + "/run/guard.nft"
+    os.rename(g, g + ".off")
+    run("docker restart -t 2 awg-router-socks")
+    time.sleep(8)
+    pid = run("pgrep -f 'python3 -m app.socksinput'").stdout.split()
+    check("calm no guard file: the program isn't started, the port is closed", not pid and all(k.startswith("NOCONN") for k in tally(B, now() - 4)), f"pid {pid} {tally(B, now() - 4)}")
+    os.unlink(g + ".off")
+    t = now()
+    run("docker start awg-router")
+    b0, b1 = back(B, t, 120)
+    res(f"calm no guard file: the panel is back — the user after {round(b1, 1)}s")
+    check("calm no guard file: the panel brings the input back by itself", b1 != -1, f"{tally(B, now() - 5)} pids {run('docker ps --format {{.Names}}').stdout.split()}")
+    for _ in range(60):
+        if "error" not in A.call("GET", "state"):
+            break
+        time.sleep(1)
+    A.call("POST", "login", {"password": os.environ["PANEL_PW"]})
+    res(f"calm no guard file: «Server» {({k: view().get(k) for k in ('running', 'listening')})}; events {events(t)}; the guard file is back: {os.path.exists(g)}; the panel's log: {run('tail -400 /opt/awg-router/data/*.log 2>/dev/null | grep -i socks5 | tail -4').stdout!r}")
+    A.call("PUT", "server", {"socks": {"on": False}})
+    time.sleep(3)
+    t = now()
+    A.call("PUT", "server", {"socks": {"on": True}})
+    b0, b1 = back(B, t, 60)
+    res(f"calm no guard file: after «off» and «on» the user is back after {round(b1, 1)}s")
+
+
+# ================================================================================================ hang: открытое соединение после смены пути
+def hang():
+    up, dead = setup()
+    d = add("d", "d-path", "direct")
+    time.sleep(12)
+    cur = "direct"
+    for i, (name, to) in enumerate([("direct → own exit", f"up:{up}"), ("own exit → direct", "direct"), ("direct → Block", "block")]):
+        logs = {k: cl("long", "d-path", f"{S2}:8095", 330, ev, f"{k}{i}", bind="192.0.2.4%d" % (6 + j))[1]
+                for j, (k, ev) in enumerate((("READ", 0), ("SEND", 2)))}                    # SEND — приложение само шлёт раз в 2 с (мессенджер)
+        time.sleep(5)
+        t = now()
+        A.call("PUT", "clients/" + q(d), {"outbound": to, "rules_mode": "custom", "rules": []})
+        time.sleep(300)
+        for k, f in logs.items():
+            r = [(round(x - t, 1), s.split(" last")[0]) for x, s in rows(f, t)]
+            e = [x for x, s in r if s.startswith("END")]
+            res(f"hang {name}, the app {'only reads' if k == 'READ' else 'sends every 2 s'}: {'ended at +%ss' % e[0] if e else 'hangs for 300 s'}; {r[:3]}")
+        time.sleep(32)
+        cur = to
+    res(f"hang: the last path {cur != 'direct'}")
+
+
+# ================================================================================================ np: смена порта сразу после того, как программа получила порт
+def knock(p, secs, out, stop):
+    """Снаружи, раз в 10 мс: отвечает ли порт (соединение установлено) — при одной «Из локальной сети» не должен ни разу."""
+    code = ("import socket,sys,time,threading\n"
+            "h,p,e=sys.argv[1],int(sys.argv[2]),time.time()+float(sys.argv[3])\n"
+            "def k():\n"
+            "    t=time.time(); s=socket.socket(socket.AF_INET); s.settimeout(0.25)\n"
+            "    try:\n"
+            "        s.bind(('192.0.2.58',0)); s.connect((h,p)); r='OPEN'\n"
+            "    except ConnectionRefusedError: r='REFUSED'\n"
+            "    except OSError: r='SILENT'\n"
+            "    s.close(); print('%.3f %s'%(t,r),flush=True)\n"
+            "while time.time()<e:\n"
+            "    threading.Thread(target=k,daemon=True).start(); time.sleep(0.01)\n"
+            "time.sleep(0.4)\n")
+    x = subprocess.Popen(["ip", "netns", "exec", "uout", "python3", "-c", code, OUT4, str(p), str(secs)], stdout=open(out, "w"), stderr=subprocess.DEVNULL)
+    bg.append(x)
+    return x
+
+
+def np():
+    setup()
+    add("b", "b-gen")
+    r = A.call("PUT", "server", {"socks": {"accept": {"internet": False, "local": True}}})
+    time.sleep(25)
+    res(f"np only the local network: {str(r)[:60]}")
+    bad_all = []
+    plan = [("no change for 25 s (control)", None), ("the program restarted", 0), ("the program restarted", 2), ("the port changed a moment ago", 0), ("the port changed a moment ago", 2), ("the port changed 25 s ago (control)", 25)] * 2
+    for i, (name, wait) in enumerate(plan):
+        if "restarted" in name:
+            old = port()
+            run("kill -9 $(pgrep -f 'python3 -m app.socksinput' | head -1)")
+        elif "ago" in name:
+            A.call("PUT", "server", {"socks": {"port": 21000 + i * 10}, "confirm": True})
+            old = port()
+        else:
+            old = port()
+        for _ in range(400):                        # порт снова у программы
+            st = stats()
+            if old in (st.get("tcp") or []):
+                break
+            time.sleep(0.05)
+        time.sleep(wait or 0)
+        fn = f"{LOGS}/knock{i}.log"
+        x = knock(old, 8, fn, None)
+        time.sleep(1)
+        t = now()
+        A.call("PUT", "server", {"socks": {"port": 22000 + i * 10}, "confirm": True})
+        x.wait(20)
+        rw = rows(fn)
+        op = [round(a - t, 2) for a, s in rw if s == "OPEN"]
+        bad_all += op
+        res(f"np port {'in use'}: {name}{'' if not wait else ', +%ss' % wait}: the old port from the internet {({k: len([1 for _, s in rw if s == k]) for k in ('SILENT', 'REFUSED', 'OPEN')})}{'; open from +%.2f to +%.2fs' % (op[0], op[-1]) if op else ''}")
+        time.sleep(25)
+    check("np: the old port never answers the internet while only the local network is allowed", not bad_all, f"{len(bad_all)} answers")
 
 
 # ================================================================================================ odd: пароли, страж, который не встаёт
@@ -524,7 +631,7 @@ def odd():
     run("docker exec awg-router-socks env > %s/pw-env; docker exec awg-router env >> %s/pw-env" % (LOGS, LOGS))
     places = {
         "docker inspect": "docker inspect $(docker ps -aq)", "docker logs": "for c in $(docker ps -aq); do docker logs $c 2>&1; done",
-        "ps": "ps axwwe -o args | grep -v cl3b.py", "environ": f"cat {LOGS}/pw-env; for c in awg-router awg-router-socks awg-router-net; do cat /proc/$(docker inspect -f '{{{{.State.Pid}}}}' $c)/environ; done",
+        "ps": "ps axwwe -o args | grep -v cl3b.py | grep -v 'grep -cE'", "environ": f"cat {LOGS}/pw-env; for c in awg-router awg-router-socks awg-router-net; do cat /proc/$(docker inspect -f '{{{{.State.Pid}}}}' $c)/environ; done",
         "journal": "journalctl -b --no-pager | grep -v cl3b.py | grep -v sudo", "events": f"cat {LOGS}/pw-events", "state and server": f"cat {LOGS}/pw-state"}
     open(LOGS + "/pw-events", "w").write(json.dumps(A.call("GET", "state").get("events"), ensure_ascii=False))
     open(LOGS + "/pw-state", "w").write(json.dumps([A.call("GET", "state"), A.call("GET", "server")], ensure_ascii=False))
@@ -597,7 +704,7 @@ def odd():
 if __name__ == "__main__":
     grp = os.environ.get("G3B", "paths")
     try:
-        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd}[grp]()
+        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd, "hang": hang, "np": np}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
