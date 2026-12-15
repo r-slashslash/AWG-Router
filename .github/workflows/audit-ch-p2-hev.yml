@@ -1,0 +1,38 @@
+# ВРЕМЕННЫЙ стенд решений Ч, часть 2 (Ч6.07): программа выхода SOCKS5 собирается на amd64 и arm64, первый байт через выход — без задержки;
+# на сборке без правки (Dockerfile.old — dec0615) та же проверка краснеет. Удалить с веткой audit-tmp-ch-p2-hev.
+name: audit-ch-p2-hev
+on:
+  push:
+    branches: [audit-tmp-ch-p2-hev]
+permissions:
+  contents: read
+jobs:
+  hev:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        file: [Dockerfile, Dockerfile.old]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables strace >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          uname -rm
+          mkdir -p "$RUNNER_TEMP/bin"
+          docker build -q -f ${{ matrix.file }} --target hev -t e2e-hev . >/dev/null
+          id=$(docker create e2e-hev); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          file "$RUNNER_TEMP/bin/hev-socks5-tunnel"
+      - name: SOCKS5 exit (domains_socks_e2e.py)
+        run: |
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/domains_socks_e2e.py >out.txt 2>&1; rc=$?
+          grep -iE "первый байт|FAIL|SKIP|пройдено|OK$" out.txt | head -20; tail -5 out.txt; echo "RESULT ${{ matrix.file }} rc=$rc"
+          [ "${{ matrix.file }}" = Dockerfile ] && exit $rc || [ $rc != 0 ]
+        shell: bash {0}
