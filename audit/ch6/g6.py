@@ -135,8 +135,80 @@ systemctl reload docker; sleep 5""")
     show("socks.conf as it was", t, now())
 
 
+def quiet2():
+    """То же по одному случаю (круг 2): испорченный socks.conf; Docker висит 240 с; перезапуск службы Docker при live-restore; пересозданный сокет."""
+    up, dead = g3b.setup()
+    add("b", "b-block", "block")
+    add("x", "x-exit", f"up:{up}")
+    w = client("wg")
+    g3b.A.call("PUT", "clients/" + q(w), {"outbound": f"up:{up}", "rules_mode": "custom", "rules": []})
+    time.sleep(25)
+    logs = {"block": cl("tries", "b-block", f"{S2}:8095", 1700, 0.1, "b2", bind="192.0.2.44")[1],
+            "exit": cl("tries", "x-exit", f"{S2}:8095", 1700, 0.1, "x2", bind="192.0.2.45")[1],
+            "wg-exit": cl("tries", "-", f"{S2}:8095", 1700, 0.2, "w2", ns="uapp", bind="-", proxy="-")[1]}
+    time.sleep(12)
+
+    def show(name, t, t1):
+        bad = [x for x, s_ in g3b.rows(logs["block"], t, t1) if s_.startswith("SITE ")]
+        past = [x for x, s_ in g3b.rows(logs["exit"], t, t1) if s_.startswith("SITE ") and " 198.51.100.2 " not in s_ + " "]
+        res(f"quiet2 {name}: {({k: tally(f, t, t1) for k, f in logs.items()})}; {ifs() if MODE == 'host' else ''}; events {events(t)}")
+        check(f"quiet2 {name}: nothing went past the exit and Block", not bad and not past,
+              f"blocked user {len(bad)} answers, first +{bad[0] - t:.1f}s last +{bad[-1] - t:.1f}s; user with an exit {len(past)} past it" if bad or past else "")
+    t = now()
+    time.sleep(10)
+    show("before", t, now())
+    f = SDIR + "/socks.conf"
+    was = open(f).read()
+    t = now()
+    with open(f, "w") as h:
+        h.write(re.sub(r"^Address *=.*$", "Address = 10.8.300.1/24", was, count=1, flags=re.M))
+    time.sleep(45)
+    show("a broken Address line in socks.conf 45 s", t, now())
+    with open(f, "w") as h:
+        h.write(was)
+    time.sleep(30)
+    t = now()
+    time.sleep(10)
+    show("socks.conf as it was", t, now())
+    t = now()
+    run("kill -STOP $(pidof dockerd)")
+    time.sleep(240)
+    run("kill -CONT $(pidof dockerd)")
+    show("Docker hangs 240 s", t, now())
+    time.sleep(45)
+    t = now()
+    time.sleep(10)
+    show("Docker answers again", t, now())
+    run("""python3 - <<'P'
+import json, os
+p = "/etc/docker/daemon.json"
+d = json.load(open(p)) if os.path.exists(p) else {}
+d["live-restore"] = True
+json.dump(d, open(p, "w"))
+P
+systemctl reload docker; sleep 8""")
+    t = now()
+    r = run("systemctl restart docker.service; docker info -f '{{.LiveRestoreEnabled}}'")
+    time.sleep(60)
+    show(f"systemctl restart docker, live-restore {r.stdout.strip()}", t, now())
+    t = now()
+    time.sleep(10)
+    show("a minute after the restart", t, now())
+    t = now()
+    run("systemctl stop docker.socket docker.service; sleep 5; systemctl start docker.socket docker.service")
+    time.sleep(90)
+    show("Docker and its socket restarted, live-restore (90 s)", t, now())
+    res(f"quiet2 the panel's Docker socket: {run('docker exec awg-router python3 -c ' + chr(34) + 'import socket; s=socket.socket(socket.AF_UNIX); print(s.connect_ex(' + chr(39) + '/var/run/docker.sock' + chr(39) + '))' + chr(34)).stdout.strip()} (0 — answers); state {str(g3b.A.call('GET', 'state').get('target_error'))[:200]}")
+    t = now()
+    run("docker restart awg-router")
+    time.sleep(75)
+    t = now()
+    time.sleep(10)
+    show("after docker restart awg-router", t, now())
+
+
 WRAP = """#!/bin/bash
-if [ -e /run/cut6 ] && { [ "$1 $2" = "image rm" ] || [ "$1" = rmi ]; }; then echo "$*" >>/run/cut6.hit; sleep 40; fi
+if [ -e /run/cut6 ] && [ "$1 $2 $3" = "image rm awg-router" ]; then echo "$*" >>/run/cut6.hit; sleep 40; fi
 exec /usr/bin/docker "$@"
 """
 
@@ -159,6 +231,14 @@ def uncut():
     g3b.A.call("PUT", "clients/" + q(k), {"outbound": "direct", "rules_mode": "custom", "rules": []})
     time.sleep(15)
     res(f"uncut before: the AmneziaWG client reaches the site {curl()}")
+    _, T = cl("tries", "-", f"{S2}:8095", 900, 0.5, "un", ns="uapp", bind="-", proxy="-")
+    run("command -v conntrack || apt-get install -y -qq conntrack")
+
+    def ok(t0, t1=9e18):
+        r = [(x, s_.startswith("SITE ")) for x, s_ in g3b.rows(T, t0, t1)]
+        good = [x - t0 for x, g in r if g]
+        return f"{len(good)} of {len(r)} tries, first ok +{good[0]:.1f}s" if good else f"0 of {len(r)} tries"
+    ct = lambda: run("conntrack -L -p udp 2>/dev/null | grep 'src=10.252.0' | tr -s ' ' | cut -c1-200").stdout.strip()  # noqa: E731
     state6("uncut before")
     open("/usr/local/sbin/docker", "w").write(WRAP)
     run("chmod 755 /usr/local/sbin/docker; touch /run/cut6; rm -f /run/cut6.hit")
@@ -169,20 +249,29 @@ def uncut():
         time.sleep(0.1)
     res(f"uncut the cut: at {run('cat /run/cut6.hit').stdout.strip()!r}")
     run("pkill -9 -f 'install.sh --uninstall'; sleep 1; rm -f /run/cut6 /usr/local/sbin/docker; pkill -9 -f 'sleep 40'")
+    run("pkill -9 -f 'docker image rm'")
     p.wait(20)
-    time.sleep(20)
+    t = now()
+    time.sleep(60)
     state6("uncut after the cut")
-    res(f"uncut after the cut: the AmneziaWG client reaches the site {curl()}")
+    res(f"uncut after the cut: {ok(t)}; images {run('docker images --format {{.Repository}}').stdout.split()}; conntrack {ct()!r}")
+    t = now()
     r = run("printf 'yes\\n1\\n1\\n' | script -qec 'bash /opt/awg-router/install.sh --uninstall' /dev/null", 600)
     says("uncut the same command again", r)
-    time.sleep(25)
+    time.sleep(90)
     state6("uncut after the same command")
-    c = curl()
-    check("uncut after the same command: the AmneziaWG client reaches the site", c.startswith(("2", "3")), c)
+    c = ok(now() - 60)
+    res(f"uncut from the same command on: {ok(t)}; conntrack {ct()!r}; output {re.sub(chr(27) + '[^a-zA-Z]*[a-zA-Z]', '', r.stdout)[-900:]!r}")
+    check("uncut after the same command: the AmneziaWG client reaches the site (the last minute)", not c.startswith("0 of"), c)
     res(f"uncut the guard: {run('docker exec amnezia-awg2 nft list table inet awgr_guard 2>&1 | tr -s [:space:] chr | head -c 500'.replace('chr', chr(39) + ' ' + chr(39))).stdout!r}")
+    t = now()
     run("docker restart -t 3 amnezia-awg2")
-    time.sleep(25)
-    res(f"uncut after docker restart of the container: the client reaches the site {curl()}")
+    time.sleep(120)
+    res(f"uncut after docker restart of the container: {ok(t)}; conntrack {ct()!r}")
+    t = now()
+    run("docker restart -t 3 amnezia-awg2")
+    time.sleep(120)
+    res(f"uncut after one more docker restart: {ok(t)}; conntrack {ct()!r}")
 
 
 def unmoved():
@@ -235,7 +324,7 @@ def prune():
 if __name__ == "__main__":
     grp = os.environ["G6"]
     try:
-        {"quiet": quiet, "prune": prune, "uncut": uncut, "unmoved": unmoved}[grp]()
+        {"quiet": quiet, "quiet2": quiet2, "prune": prune, "uncut": uncut, "unmoved": unmoved}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
