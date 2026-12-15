@@ -277,3 +277,29 @@ jobs:
       - name: The stand gone
         if: always()
         run: $V bye
+
+  # пустая папка пакета amneziawg-tools — прочь, как до стенда
+  rd:
+    if: contains(github.event.head_commit.message, 'phase:rd')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system now
+        run: $V sysnap now
+      - name: The empty folder of the package gone
+        run: $V emptyetc
+      - name: The system after it
+        if: always()
+        run: $V sysnap end
+      - name: The stand gone
+        if: always()
+        run: $V bye

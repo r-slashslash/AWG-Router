@@ -1144,6 +1144,10 @@ tohost)  # тот же переход ещё раз (после возврата
   t=$(wait_site2 120) && res "tohost: rc=$rc, the AmneziaWG client reaches SITE2 (${t}s)" || res "tohost: FAIL rc=$rc, SITE2 NOT reached"
   w4b "tohost" ;;
 
+emptyetc)  # пустую папку /etc/amnezia/amneziawg ставит пакет amneziawg-tools; до стенда её не было (её уносит clean, а kback был после него)
+  ls -A /etc/amnezia/amneziawg 2>/dev/null | wc -l | sed 's/^/files in it: /'
+  rmdir /etc/amnezia/amneziawg /etc/amnezia 2>&1 | noip; res "emptyetc: /etc/amnezia $([ -e /etc/amnezia ] && echo left || echo gone)" ;;
+
 kback)  # вернуть модуль ядра с источником Amnezia и kernel.panic, когда vpsback не смог: зеркало Ubuntu в эту минуту обновлялось
   # (apt-get update: "File has unexpected size … Mirror sync in progress?"); до десяти попыток, $P к этому времени уже нет
   for i in 1 2 3 4 5 6 7 8 9 10; do
