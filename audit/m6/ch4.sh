@@ -1,0 +1,193 @@
+# shellcheck shell=bash
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 4а (установщик: один образ, обновление, откат, удаление). Подключается из st.sh. Цепочки:
+#   c4rb   — несостоявшийся откат, потом обычная команда (4а.15): VAR pull (ghcr.io недоступен), int (Ctrl+C во время скачивания)
+#   c4dk   — откат при неработающем Docker (4а.17), Docker починили, та же команда ещё раз
+#   c4un   — «убрать всё» при неработающем Docker (4а.16), Docker починили
+#   c4curl — «curl … | bash» поверх 1.27.0, а последний выпуск старше (4а.18)
+#   c4hand — контейнер AmneziaWG остановлен командой, два обновления, запуск (4а.25)
+#   c4old  — новая панель не запустилась, вернулась 1.26.0, потом смена порта в ней (4а.19)
+#   c4skip — обновление через выпуск с VAR (4а.28); c4rbold — откат на VAR (4а.29)
+#   c4room — почти полный диск у Docker (4а.30)
+# Удалить с веткой audit-tmp-ch4a-inst.
+
+c4_old_tgz() { # $1 vX.Y.Z → $LOGS/old-X.Y.Z.tgz (с проверкой суммы, где она есть)
+  local v=${1#v} u
+  [ -s "$LOGS/old-$v.tgz" ] && return 0
+  u="https://github.com/r-slashslash/AWG-Router/releases/download/v$v/awg-router.tar.gz"
+  curl -fsSL --retry 5 -o "$LOGS/old-$v.part" "$u" || { res "no archive v$v"; return 1; }
+  echo "$(curl -fsSL --retry 5 "$u.sha256" | awk '{print $1}')  $LOGS/old-$v.part" | sha256sum -c --status || res "v$v: checksum not checked"
+  mv "$LOGS/old-$v.part" "$LOGS/old-$v.tgz"
+  res "v$v: IMAGES=[$(tar -xzOf "$LOGS/old-$v.tgz" awg-router/IMAGES 2>/dev/null | cut -d= -f1 | tr '\n' ' ')]"
+}
+c4_folder() { # $1 метка: чья сейчас папка панели — код, IMAGES, compose, установщик
+  res "$1: folder: VERSION=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/app/version.py" 2>/dev/null) install.sh=$(grep -q '^leave_router()' "$DIR/install.sh" 2>/dev/null && echo 1.27.0 || echo older) IMAGES=[$(sed 's/=.*sha256:\(.\{8\}\).*/=\1/' "$DIR/IMAGES" 2>/dev/null | tr '\n' ' ')] compose_healthcheck=$(grep -c healthcheck "$DIR/docker-compose.yml" 2>/dev/null) running_panel=$(ver 2>/dev/null)"
+}
+c4_names() { # $1 метка: имена образов → Id и что за программа в образе панели
+  local n i
+  for n in awg-router:latest awg-router-net amnezia-awg2; do
+    i=$(docker image inspect -f '{{.Id}}' "$n" 2>/dev/null)
+    res "$1: image $n = ${i:7:12} version=$([ -n "$i" ] && docker run --rm --network none --entrypoint sh "$n" -c 'sed -n "s/^VERSION = .\(.*\).$/\1/p" app/version.py 2>/dev/null' 2>/dev/null || true)"
+  done
+}
+c4_ctl() { # $1 метка: действует ли панель на клиентов — S2 «Блокировать», через 20 с ответов быть не должно; потом назад
+  local eid lid n0 ok t
+  eid=$(cat "$LOGS/eid"); lid=$(cat "$LOGS/lid")
+  t=$(wait_s2 60) || { res "$1: control: the client does not reach S2 at all now"; return 0; }
+  api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"block\"}]}" | cut -c1-120
+  sleep 20; n0=$(plines); sleep 15
+  ok=$(tail -n +"$((n0 + 1))" "$LOGS/probe.log" | awk '$2 == "P" && $4 == "OK"' | wc -l)
+  if [ "$ok" = 0 ]; then res "$1: control: S2 blocked in the panel - the client gets nothing (as it must)"
+  else res "$1: control: FAIL S2 is blocked in the panel, but the client still gets it ($ok answers in 15 s)"; fi
+  api PUT routing "{\"default\": \"up:$eid\", \"rules\": [{\"lists\": [\"$lid\"], \"outbound\": \"direct\"}]}" >/dev/null
+  sleep 8
+}
+c4_left() { # $1 метка: что от 1.27.0 стоит
+  res "$1: 1.27.0 parts: router=$(cst awg-router-net) wg=$(cst awg-router-wg) socks=$(cst awg-router-socks) link=$(docker network inspect awgr-link >/dev/null 2>&1 && echo yes || echo no) wg_service=$([ -f "$WGUNIT" ] && systemctl is-active awg-router-wg || echo none) guard_file=$([ -f "$DIR/awg-server/data/awgr-guard-awg0.nft" ] && echo yes || echo no) own=$(cst amnezia-awg2) panel=$(cst awg-router)/$(ver 2>/dev/null)"
+  res "$1: SOCKS5 port $(cat "$LOGS/sport" 2>/dev/null): $(ss_listening && echo LISTENING || echo closed); host tables: [$(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')]"
+}
+c4_setup() { # 1.26.0 → ветка, WireGuard и SOCKS5 с пользователями
+  install_from_rel; prep 1.26.0 || return 1
+  upd br 1.27.0; wg_up || true; ss_on; c4_folder "1.27.0 works"
+}
+c4_says() { tr -d '\r' <"$1" | sed 's/\x1b\[[0-9;]*m//g; s/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | grep -vE '^ *$|Password:|Link:|ssh -N|https?://<ip>|http://127' | tail -n "${3:-30}" | sed "s/^/$2 says: /"; }
+c4_docker_off() { # Docker не запускается: испорченный daemon.json (и сокет остановлен) — как после неудачной правки
+  mkdir -p /etc/docker; cp -p /etc/docker/daemon.json /etc/docker/daemon.json.c4 2>/dev/null || true
+  echo '{ "log-driver": ' >/etc/docker/daemon.json
+  systemctl stop docker.socket docker 2>/dev/null; systemctl start docker 2>/dev/null; sleep 2
+  res "docker is broken now: service $(systemctl is-active docker), docker ps: $(docker ps 2>&1 | tail -1 | cut -c1-90)"
+}
+c4_docker_on() {
+  if [ -f /etc/docker/daemon.json.c4 ]; then mv /etc/docker/daemon.json.c4 /etc/docker/daemon.json; else rm -f /etc/docker/daemon.json; fi
+  systemctl reset-failed docker docker.socket 2>/dev/null; systemctl start docker.socket docker
+  for _ in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
+  res "docker is repaired: $(systemctl is-active docker)"
+  hnet_again 2>/dev/null || true
+}
+c4_reconf() { # $1 метка: awg-router reconfigure человеком — везде «как есть»
+  local log="$LOGS/c4reconf-$RANDOM.log" rc t; base
+  python3 "$HERE/ptyrun.py" "$log" 1500 'awg-router reconfigure' 'What should the panel manage\?(?s:.*)Enter a number \[1\]: =>1\n' \
+    'How will you open the panel\?(?s:.*)Enter a number \[1\]: =>2\n' 'Which AmneziaWG engine(?s:.*)Enter a number \[1\]: =>2\n' \
+    'Panel port \[[0-9]*\]: =>\n' 'Move it into the panel(?s:.*)Enter a number \[1\]: =>2\n'; rc=$?
+  hide_secrets "$DIR"; c4_says "$log" "reconfigure"
+  t=$(wait_panel "$(ver)" 60) || true
+  res "$1: reconfigure rc=$rc, the panel now: $(ver)"
+  t=$(wait_s2 120) && res "$1: after reconfigure the client reaches S2 (${t}s)" || res "$1: after reconfigure S2 NOT reached in 120s"
+}
+
+c4_chain() {
+  local rc t log url
+  case "$1" in
+    c4rb)
+      c4_setup || return 1
+      oi_snap; log="$LOGS/c4rb.log"
+      if [ "${VAR:-pull}" = int ]; then
+        python3 "$HERE/ptyrun.py" "$log" 900 "AWGR_SRC_URL=$REL_URL awg-router update" 'Downloading the images of AWG Router=>\x03'; rc=$?
+      else
+        printf '127.0.0.1 ghcr.io\n127.0.0.1 pkg-containers.githubusercontent.com\n' >>/etc/hosts
+        AWGR_SRC_URL="$REL_URL" awg-router update </dev/null >"$log" 2>&1; rc=$?
+        sed -i '/ghcr.io$/d; /pkg-containers.githubusercontent.com$/d' /etc/hosts
+      fi
+      c4_says "$log" "rollback"
+      res "c4rb ${VAR:-pull}: the rollback ended rc=$rc; the panel: $(ver)"; oi_same "c4rb ${VAR:-pull}: containers and images"
+      c4_folder "c4rb ${VAR:-pull}: after the failed rollback"
+      sleep 10; win "c4rb: after the failed rollback"; c4_ctl "c4rb: after the failed rollback"
+      note "the person goes on with 1.27.0 and runs reconfigure"
+      c4_reconf "c4rb"
+      c4_folder "c4rb: after reconfigure"; c4_names "c4rb: after reconfigure"; c4_left "c4rb: after reconfigure"
+      sleep 20; win "c4rb: after reconfigure"; wwin "c4rb: after reconfigure"; state "c4rb: after reconfigure"
+      c4_ctl "c4rb: after reconfigure"; ss_after "c4rb: after reconfigure"
+      reboot_emu; c4_left "c4rb: after the reboot"; c4_ctl "c4rb: after the reboot"; wwin "c4rb: after the reboot"
+      note "the way back: an update to the branch"
+      upd br 1.27.0; c4_left "c4rb: an update heals it"; c4_ctl "c4rb: after the update"; wgst "c4rb: after the update"; wwin "c4rb: after the update"; oi_left "c4rb: after the update" ;;
+    c4dk)
+      c4_setup || return 1
+      c4_docker_off; log="$LOGS/c4dk1.log"
+      AWGR_SRC_URL="$REL_URL" awg-router update </dev/null >"$log" 2>&1; rc=$?; c4_says "$log" "rollback 1" 16
+      res "c4dk: the rollback with Docker down: rc=$rc"; c4_folder "c4dk: after it"
+      c4_docker_on; t=$(wait_s2 200) && res "c4dk: Docker repaired: S2 (${t}s)" || res "c4dk: Docker repaired: S2 NOT reached"
+      c4_folder "c4dk: Docker repaired"; c4_left "c4dk: Docker repaired"; base
+      note "the same command again"; log="$LOGS/c4dk2.log"
+      AWGR_SRC_URL="$REL_URL" awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; c4_says "$log" "rollback 2"
+      t=$(wait_panel 1.26.0 200) && res "c4dk: again rc=$rc, panel 1.26.0 (${t}s)" || res "c4dk: again rc=$rc, panel now $(ver)"
+      sleep 25; c4_left "c4dk: after the rollback"; t=$(wait_s2 120) && res "c4dk: after the rollback S2 (${t}s)" || res "c4dk: after the rollback S2 NOT reached"
+      win "c4dk: after the rollback"; wwin "c4dk: after the rollback (the WireGuard client must get nowhere)"; state "c4dk: after the rollback"
+      c4_ctl "c4dk: after the rollback"; ss_gone "c4dk: after the rollback" kept; sswset off; ss_after "c4dk: after the rollback"
+      reboot_emu; c4_left "c4dk: after the reboot"; c4_ctl "c4dk: after the reboot"; wwin "c4dk: after the reboot" ;;
+    c4un)
+      c4_setup || return 1
+      ls -la "$DIR/awg-server/data" | sed 's/^/before: /'
+      c4_docker_off; log="$LOGS/c4un.log"
+      python3 "$HERE/ptyrun.py" "$log" 600 'awg-router uninstall' 'Type yes: =>yes\n' 'what should happen to them\?(?s:.*)Enter a number \[1\]: =>2\n' \
+        'what should happen to it\?(?s:.*)Enter a number \[1\]: =>1\n'; rc=$?
+      c4_says "$log" "uninstall" 40
+      res "c4un: uninstall with Docker down rc=$rc: asked about the AmneziaWG server: $(tr -d '\r' <"$log" | grep -c 'The AmneziaWG server in') times; the settings question named it: $(tr -d '\r' <"$log" | grep 'Panel settings in' | grep -c 'AmneziaWG')"
+      res "c4un: the panel's folder: $([ -d "$DIR" ] && echo there || echo GONE), AmneziaWG keys (awg0.conf): $([ -f "$DIR/awg-server/data/awg0.conf" ] && echo there || echo "$([ -f "$HOSTCONF" ] && echo 'on the host' || echo GONE)")"
+      c4_docker_on; sleep 45
+      res "c4un: after Docker is repaired: containers=[$(docker ps -a --format '{{.Names}}={{.Status}}' | grep -E 'awg|amnezia' | tr ' ' '_' | tr '\n' ' ')] folder=$(ls "$DIR" 2>/dev/null | tr '\n' ' ')"
+      res "c4un: SOCKS5 port $(cat "$LOGS/sport" 2>/dev/null): $(ss_listening && echo LISTENING || echo closed); listening now: [$(ss -Hltnup 2>/dev/null | grep -E 'docker-proxy|python3|awg' | awk '{print $1":"$5}' | sort -u | tr '\n' ' ')]"
+      docker logs --tail 12 awg-router 2>&1 | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | cut -c1-200 | sed 's/^/panel says: /'
+      t=$(wait_s2 60) && res "c4un: the client reaches S2 (${t}s)" || res "c4un: the client does NOT reach S2 (its server has no keys any more)"
+      win "c4un: the end" ;;
+    c4curl)
+      c4_setup || return 1; base; log="$LOGS/c4curl.log"
+      # как в README: curl … | bash; последний выпуск сейчас — 1.26.0 (так же выглядит отозванный 1.27.0)
+      tar -xzOf "$LOGS/br.tgz" awg-router/install.sh | bash >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; c4_says "$log" "curl|bash"
+      res "c4curl: rc=$rc, the panel now $(ver)"; c4_folder "c4curl: after it"; c4_names "c4curl: after it"
+      sleep 25; c4_left "c4curl: after it"; t=$(wait_s2 120) && res "c4curl: S2 (${t}s)" || res "c4curl: S2 NOT reached"
+      win "c4curl: after it"; wwin "c4curl: after it (the WireGuard client must get nowhere)"; state "c4curl: after it"
+      c4_ctl "c4curl: after it"; ss_gone "c4curl: after it" kept; sswset off; ss_after "c4curl: after it"
+      reboot_emu; c4_left "c4curl: after the reboot"; c4_ctl "c4curl: after the reboot"; wwin "c4curl: after the reboot" ;;
+    c4hand)
+      c4_setup || return 1
+      docker stop -t 5 amnezia-awg2 >/dev/null; sleep 12; res "c4hand: stopped by a command: $(cst amnezia-awg2)"
+      for t in brx br; do
+        AWGR_SRC_URL="file://$LOGS/$t.tgz" awg-router update </dev/null >"$LOGS/c4hand-$t.log" 2>&1; rc=$?; c4_says "$LOGS/c4hand-$t.log" "update $t" 14
+        wait_panel 1.27.0 120 >/dev/null; res "c4hand: update to $t rc=$rc: own $(cst amnezia-awg2)"; iview "c4hand: after $t"
+      done
+      base; docker start amnezia-awg2 >/dev/null 2>&1; res "c4hand: docker start: rc=$? $(cst amnezia-awg2)"
+      t=$(wait_s2 120) && res "c4hand: started: S2 (${t}s)" || res "c4hand: started: S2 NOT reached"
+      sleep 20; win "c4hand: started"; state "c4hand: started"; c4_ctl "c4hand: started"
+      upd brx 1.27.0; oi_left "c4hand: after one more update" ;;
+    c4old)
+      install_from_rel; prep 1.26.0 || return 1
+      local d; d=$(mktemp -d); tar -xzf "$LOGS/br.tgz" -C "$d"; rm -f "$d/awg-router/IMAGES"
+      sed -i '0,/^from /s//raise SystemExit("stand: this panel does not start")\nfrom /' "$d/awg-router/app/main.py"; head -20 "$d/awg-router/app/main.py" | grep -n stand
+      printf '\nRUN echo c4bad >/c4bad\n' >>"$d/awg-router/Dockerfile"; sed -i 's/app\.main, //' "$d/awg-router/Dockerfile"
+      tar -C "$d" -czf "$LOGS/c4bad.tgz" awg-router; rm -rf "$d"
+      upd c4bad 1.26.0; c4_says "$(lastlog c4bad)" "update" 14; c4_folder "c4old: 1.26.0 back"; c4_names "c4old"; c4_left "c4old: 1.26.0 back"
+      iview "c4old: 1.26.0 back"; c4_ctl "c4old: 1.26.0 back"
+      res "c4old: new port in 1.26.0: $(api PUT server '{"port": 4799}' | cut -c1-200)"; sleep 25; client_port 4799
+      res "c4old: own: $(docker container inspect -f '{{.Path}} {{join .Args " "}} {{.State.Status}} ports={{json .HostConfig.PortBindings}}' amnezia-awg2 2>/dev/null)"
+      t=$(wait_s2 120) && res "c4old: after the port change S2 (${t}s)" || res "c4old: FAIL after the port change S2 NOT reached"
+      win "c4old: after the port change"; iview "c4old: after the port change"
+      note "reconfigure in this state (1.26.0 runs, the folder is of 1.27.0)"; reboot_emu; c4_ctl "c4old: after the reboot"
+      upd br 1.27.0; c4_ctl "c4old: forward"; oi_left "c4old: forward" ;;
+    c4skip)
+      local V=${VAR:-1.25.0}; c4_old_tgz "$V" || return 1
+      install_from "$LOGS/old-$V.tgz"; tail -n 25 "$LOGS/install.log" | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | grep -v Password | sed 's/^/old install: /'
+      prep "$V" || { res "c4skip $V: prep failed"; docker logs --tail 30 awg-router 2>&1 | tail -20; }
+      state "$V"; oi_pre
+      upd br 1.27.0; c4_says "$(lastlog br)" "update" 40; oi_prev "$V → the branch" "$LOGS/oi-pre"; oi_left "$V → the branch"
+      c4_ctl "$V → the branch"; wg_up || true; ss_on; c4_left "$V → the branch"
+      reboot_emu; c4_ctl "$V → the branch, reboot"; wwin "reboot"
+      note "back to $V"; AWGR_SRC_URL="file://$LOGS/old-$V.tgz"; unset AWGR_SRC_URL
+      upd "old-$V" "$V"; c4_says "$(lastlog "old-$V")" "back to $V" 40; c4_left "back to $V"; c4_ctl "back to $V"
+      ss_gone "back to $V" kept; sswset off; wg_after_rollback "back to $V"
+      res "back to $V: the app container's policy: $(cst amnezia-awg2), app-autostart.json $([ -f "$DIR/data/app-autostart.json" ] && cat "$DIR/data/app-autostart.json" || echo none)"
+      reboot_emu; c4_left "back to $V, reboot"; c4_ctl "back to $V, reboot"
+      upd br 1.27.0; c4_ctl "forward again"; wg_back "forward again"; oi_left "forward again" ;;
+    c4room)
+      # /var/lib/docker — отдельный маленький диск: образ не помещается
+      systemctl stop docker.socket docker; truncate -s "${ROOM:-1400}M" /c4disk; mkfs.ext4 -q -F /c4disk; mkdir -p /var/lib/docker /var/lib/containerd
+      mount -o loop /c4disk /var/lib/docker; systemctl start docker; sleep 3; df -Pm /var/lib/docker | tail -1
+      c4_setup || return 1
+      df -Pm /var/lib/docker | tail -1; local fr; fr=$(df -Pm /var/lib/docker | awk 'NR==2{print $4}')
+      dd if=/dev/zero of=/var/lib/docker/fill bs=1M count=$((fr - 40)) 2>/dev/null; sync; df -Pm /var/lib/docker | tail -1
+      docker image rm -f "${PANELX_REF:-none}" >/dev/null 2>&1; oi_snap
+      log="$LOGS/c4room.log"; AWGR_SRC_URL="file://$LOGS/brx.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; c4_says "$log" "update"
+      res "c4room: update rc=$rc; the panel $(ver)"; oi_same "c4room: update on a full disk"; c4_folder "c4room"; c4_ctl "c4room: after the update"
+      wwin "c4room"; ss_after "c4room"
+      rm -f /var/lib/docker/fill; upd brx 1.27.0; oi_left "c4room: room again" ;;
+    *) echo "no chain $1"; return 2 ;;
+  esac
+}

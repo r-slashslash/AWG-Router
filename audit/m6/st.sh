@@ -68,7 +68,7 @@ DIR=/opt/awg-router
 LOGS=${F2_LOGS:-/root/m5}
 APPDNS_NET=amnezia-dns-net; APPDNS_IP=172.29.172.254; APPDNS_ANS=198.51.100.53   # часть 5б: AmneziaDNS приложения
 CHAIN=${CHAIN:-x}
-REL=v1.26.0
+REL=${REL:-v1.26.0}
 REL_URL="https://github.com/r-slashslash/AWG-Router/releases/download/$REL/awg-router.tar.gz"
 S1=203.0.113.80; S2=203.0.113.81; SP=8088; LP=7100
 WGUNIT=/etc/systemd/system/awg-router-wg.service      # часть 3в: служба WireGuard на хосте
@@ -1834,6 +1834,7 @@ chain() {
     hm*) hm_chain "$c" ;;      # часть 6в — audit/m6/hm.sh
     rm*) rm_chain "$c" ;;      # этап 2.4, часть 6б2 — audit/m6/rm.sh
     oi*) oi_chain "$c" ;;      # этап 2.5, часть 4 — audit/m6/oi.sh
+    c4*) c4_chain "$c" ;;      # проверка Ч, часть 4а — audit/m6/ch4.sh
     ni*) ni_chain "$c" ;;      # этап 2.5, часть 4б — audit/m6/ni.sh
     *) echo "no chain $c"; return 2 ;;
   esac
@@ -1855,6 +1856,8 @@ install_from_rel() {
 . "$HERE/oi.sh"        # этап 2.5, часть 4: один образ на всё
 # shellcheck source=/dev/null
 . "$HERE/ni.sh"        # этап 2.5, часть 4б: новая установка с выключенными протоколами
+# shellcheck source=/dev/null
+. "$HERE/ch4.sh"       # проверка Ч, часть 4а
 
 case "${1:-}" in
   chain) chain "$2" ;;
