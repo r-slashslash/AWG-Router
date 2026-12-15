@@ -208,7 +208,7 @@ systemctl reload docker; sleep 8""")
 
 
 WRAP = """#!/bin/bash
-if [ -e /run/cut6 ] && [ "$1 $2 $3" = "image rm awg-router" ]; then echo "$*" >>/run/cut6.hit; sleep 40; fi
+if [ -e /run/cut6 ] && [ "$1 $2 $3" = "image rm awg-router:latest" ]; then echo "$*" >>/run/cut6.hit; sleep 40; fi
 exec /usr/bin/docker "$@"
 """
 
