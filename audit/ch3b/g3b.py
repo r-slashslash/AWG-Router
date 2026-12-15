@@ -538,6 +538,7 @@ def calm():
 # ================================================================================================ away: только «Вернуть всё напрямую» с «DNS на сервере»
 def away():
     setup()
+    res(f"calm everything direct (the DNS of the server takes the default way): {str(A.call('PUT', 'routing', {'default': 'direct', 'rules': []}))[:80]}")
     add("b", "b-gen")
     time.sleep(5)
     _, B = cl("tries", "b-gen", f"{S2}:8095", 600, 0.1, "b", bind="192.0.2.44")
@@ -642,6 +643,72 @@ def np():
     check("np: the old port never answers the internet while only the local network is allowed", not bad_all, f"{len(bad_all)} answers")
 
 
+# ================================================================================================ hang2: то же у клиента WireGuard рядом и почему висит
+def wg_client():
+    """Клиент WireGuard панели в сети uapp (amneziawg-go из образа панели). → ключ"""
+    r = A.call("PUT", "server", {"wg": {"on": True}, "confirm": True})
+    res(f"hang2 WireGuard on: {str(r)[:120]}")
+    time.sleep(25)
+    u = A.call("POST", "users", {"name": "wgc", "proto": "wg"})
+    pk = u.get("public_key")
+    conf = str(A.call("GET", "users/" + q(pk) + "/config").get("conf") or "")
+    addr = re.search(r"^Address *= *([0-9.]+)", conf, re.M)[1]
+    prt = re.search(r"^Endpoint *= *.*:([0-9]+) *$", conf, re.M)[1]
+    keep = [x for x in conf.splitlines() if not re.match(r"(Address|DNS|MTU|AllowedIPs|Endpoint|PersistentKeepalive)", x)]
+    open(LOGS + "/wgc.conf", "w").write("\n".join(keep) + f"\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.252.0.1:{prt}\nPersistentKeepalive = 5\n")
+    x = run(f"""docker cp awg-router:/usr/bin/awg /usr/local/bin/f-awg; docker cp awg-router:/usr/bin/amneziawg-go /usr/local/bin/f-awg-go
+ip netns add uapp; ip link add ua0 type veth peer name ua1; ip link set ua1 netns uapp; ip addr add 10.252.0.1/30 dev ua0; ip link set ua0 up
+ip netns exec uapp sh -c 'ip addr add 10.252.0.2/30 dev ua1; ip link set ua1 up; ip link set lo up'
+iptables -t nat -A POSTROUTING -s 10.252.0.0/30 -j MASQUERADE
+for c in DOCKER-USER FORWARD; do iptables -I $c -i ua0 -j ACCEPT; iptables -I $c -o ua0 -j ACCEPT; done 2>/dev/null
+ip netns exec uapp /usr/local/bin/f-awg-go uapp0 >/dev/null 2>&1; sleep 1; ip netns exec uapp /usr/local/bin/f-awg setconf uapp0 {LOGS}/wgc.conf
+ip netns exec uapp sh -c 'ip addr add {addr}/32 dev uapp0; ip link set uapp0 up; ip route add {S1}/32 dev uapp0; ip route add {S2}/32 dev uapp0'
+sleep 4; ip netns exec uapp curl -s -m 6 http://{S2}:8090/x""")
+    res(f"hang2 the WireGuard client reaches the site: {x.stdout[-60:]!r} {x.stderr[-160:]!r}")
+    return pk, addr
+
+
+def hang2():
+    up, dead = setup()
+    d = add("d", "d-path", "direct")
+    w, wip = wg_client()
+    sip = peers().get("d-path")
+    net = "nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-net) -n" if MODE == "container" else ""
+    run("command -v conntrack || apt-get install -y -qq conntrack")
+
+    def both(to):
+        for pk in (d, w):
+            A.call("PUT", "clients/" + q(pk), {"outbound": to, "rules_mode": "custom", "rules": []})
+
+    def look():
+        ct = run(f"{net} conntrack -L -p tcp --dport 8095 2>/dev/null; {net} conntrack -L -p tcp --sport 8095 2>/dev/null").stdout.splitlines()
+        ct = [re.sub(r"\s+", " ", x)[:230] for x in ct if f"={sip} " in x or f"={wip} " in x]
+        dr = run("nft list table inet awgr_out 2>/dev/null | grep -o 'packets [0-9]*'").stdout.strip()
+        return ct[:8], dr
+    for i, (name, frm, to) in enumerate([("own exit → direct", f"up:{up}", "direct"), ("direct → own exit", "direct", f"up:{up}")] * 2):
+        both(frm)
+        time.sleep(20)
+        logs = {}
+        for j, (who, ev) in enumerate((("SOCKS5 reads", 0), ("SOCKS5 sends", 2), ("WireGuard reads", 0), ("WireGuard sends", 2))):
+            tag = f"H{i}{j}"
+            logs[who] = (cl("long", "d-path", f"{S2}:8095", 200, ev, tag, bind="192.0.2.4%d" % (5 + j)) if who[0] == "S" else
+                         cl("long", "-", f"{S2}:8095", 200, ev, tag, ns="uapp", bind="-", proxy="-"))[1]
+        time.sleep(6)
+        c0, d0 = look()
+        t = now()
+        both(to)
+        time.sleep(20)
+        c1, d1 = look()
+        time.sleep(150)
+        for who, f in logs.items():
+            r = [(round(x - t, 1), s.split(" last")[0]) for x, s in rows(f, t)]
+            e = [x for x, s in r if s.startswith("END") and not s.startswith("END time")]
+            res(f"hang2 #{i} {name}, {who}: {'ended at +%ss' % e[0] if e else 'hangs for 170 s'}; {r[:4]}{'' if rows(f) else ' NO START'}")
+        res(f"hang2 #{i} {name}: conntrack of the router before {c0}")
+        res(f"hang2 #{i} {name}: conntrack of the router 20 s after {c1}; dropped by awgr_out: {d0} → {d1}")
+        time.sleep(30)
+
+
 # ================================================================================================ odd: пароли, страж, который не встаёт
 def odd():
     setup()
@@ -733,7 +800,7 @@ def odd():
 if __name__ == "__main__":
     grp = os.environ.get("G3B", "paths")
     try:
-        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd, "hang": hang, "np": np, "away": away}[grp]()
+        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd, "hang": hang, "np": np, "away": away, "hang2": hang2}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()

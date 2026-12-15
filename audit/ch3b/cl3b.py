@@ -45,7 +45,13 @@ def addr():
 
 
 def begin(cmd=1, t=4.0):
-    """→ (сокет или None, стадия, ответ)"""
+    """→ (сокет или None, стадия, ответ); прокси «-» — клиент VPN: сразу к сайту"""
+    if proxy == "-":
+        h, p = dst.rsplit(":", 1)
+        try:
+            return socket.create_connection((h, int(p)), 8), "OK", b""
+        except OSError as e:
+            return None, f"NOCONN:{type(e).__name__}", b""
     s = socket.socket(socket.AF_INET6 if ":" in proxy else socket.AF_INET)
     s.settimeout(t)
     try:
