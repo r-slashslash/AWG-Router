@@ -709,6 +709,24 @@ def hang2():
         time.sleep(30)
 
 
+# ================================================================================================ acct: считает ли таблица учёта трафик пользователя SOCKS5
+def acct():
+    up, dead = setup()
+    g = add("g", "g-lim", "direct")
+    h = add("h", "h-exit", f"up:{up}")
+    time.sleep(14)
+    cl("long", "g-lim", f"{S2}:8095", 40, 0, "BULKg", bind="192.0.2.49")
+    cl("long", "h-exit", f"{S2}:8095", 40, 0, "BULKh", bind="192.0.2.50")
+    time.sleep(60)
+    net = "nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-net) -n" if MODE == "container" else ""
+    for who, pk in (("g-lim", g), ("h-exit", h)):
+        ip = peers().get(who)
+        rw = run(f"{net} nft list table ip awgr_acct | tr ',' '\\n' | grep -F '{ip} ' | tr -s ' \\t'").stdout.split("\n")
+        c = next((c for c in A.call("GET", "state").get("clients") or [] if c.get("public_key") == pk), {})
+        res(f"acct {who} {ip}: the site sent {[v[2] for k, v in site().items() if k.split()[2] == 'BULK' + who[0]]}; the accounting table {rw[:4]}; the panel's record {c.get('traffic')}")
+    res(f"acct the exit's own total: {[(u.get('name'), u.get('traffic')) for u in A.call('GET', 'state')['upstreams']]}"[:500])
+
+
 # ================================================================================================ odd: пароли, страж, который не встаёт
 def odd():
     setup()
@@ -800,7 +818,7 @@ def odd():
 if __name__ == "__main__":
     grp = os.environ.get("G3B", "paths")
     try:
-        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd, "hang": hang, "np": np, "away": away, "hang2": hang2}[grp]()
+        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd, "hang": hang, "np": np, "away": away, "hang2": hang2, "acct": acct}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
