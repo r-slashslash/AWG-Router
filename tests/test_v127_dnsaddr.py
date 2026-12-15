@@ -318,23 +318,23 @@ class RulesTest(LiveData):
 
     def test_dns_to_own_address(self):
         t = self.gen(dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"})
-        self.assertIn('iifname "awg0" ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
-        self.assertIn('iifname "awgw0" ip daddr != 10.8.2.1 udp dport 53 dnat to 10.8.2.1:53', t)
-        self.assertIn('iifname "awgw0" ip daddr != 10.8.2.1 tcp dport 53 dnat to 10.8.2.1:53', t)
-        self.assertNotIn('iifname "awgw0" ip daddr != 10.8.1.1', t)
+        self.assertIn('iifname "awg0" udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn('iifname "awgw0" udp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertIn('iifname "awgw0" tcp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertNotRegex(t, r'iifname "awgw0" (udp|tcp) dport 53 dnat to 10\.8\.1\.1')
         # старый конфиг WireGuard с адресом awg0 — перехватом к адресу WireGuard; 853 — у обоих
         self.assertIn('iifname { "awg0", "awgw0" } tcp dport 853 reject', t)
 
     def test_interface_without_address_still_caught(self):
         # адреса программы WireGuard ещё нет (None) — его клиентов к известному, а не мимо перехвата; одной строкой на оба
         t = self.gen(dns_to={"awg0": "10.8.1.1", W: None})
-        self.assertIn('ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
-        self.assertNotRegex(t, r'iifname "awg0" ip daddr != 10\.8\.1\.1 udp')
-        self.assertIn('iifname { "awg0", "awgw0" } ip daddr != 10.8.1.1 udp dport 53', t)
+        self.assertIn('udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertNotIn('iifname "awg0" udp dport 53', t)
+        self.assertIn('iifname { "awg0", "awgw0" } udp dport 53', t)
         # интерфейса нет в словаре — тоже к известному (один DNS на все протоколы, этап 2.4, часть 2б: «DNS на сервере»
         # включён — перехват у всех клиентов, мимо него запрос не уйдёт), 853 — у всех
         t = self.gen(dns_to={"awg0": "10.8.1.1"})
-        self.assertIn(f'iifname {{ "awg0", "{W}" }} ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn(f'iifname {{ "awg0", "{W}" }} udp dport 53 dnat to 10.8.1.1:53', t)
         self.assertIn(f'iifname {{ "awg0", "{W}" }} tcp dport 853 reject', t)
 
     def test_same_address_old_text(self):

@@ -134,8 +134,8 @@ class TwoInterfacesRulesTest(unittest.TestCase):
 
     def test_dns_to_the_server_from_both(self):
         dns = "\n".join(lines(self.t, "c_dns"))
-        self.assertIn(f"iifname {SET} ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53", dns)
-        self.assertIn(f"iifname {SET} ip daddr != 10.8.1.1 tcp dport 53 dnat to 10.8.1.1:53", dns)
+        self.assertIn(f"iifname {SET} udp dport 53 dnat to 10.8.1.1:53", dns)
+        self.assertIn(f"iifname {SET} tcp dport 53 dnat to 10.8.1.1:53", dns)
 
     def test_handler_redirect_from_each(self):
         """redirect ведёт на адрес интерфейса, куда пришёл пакет: посредник слушает адрес каждого протокола (этап 2.3, часть

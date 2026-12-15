@@ -124,6 +124,8 @@ class SniMixin:
             # режим контейнера (1.27.0): посредник и DNS на сервере слушают адрес маршрутизатора в сети связи; подсеть
             # клиентов — из конфига сервера (входа). Сервер без подсети — негде слушать (как «у интерфейса нет адреса»)
             net = t.client_net()
+            if not net and system.awg_absent(t):
+                net = next((n for n, _ in system.input_nets(t)), None)      # AmneziaWG нет — клиенты других входов (Ч2а2.01)
             return (t.link["router"], net) if net else None
         if system.awg_is_off(t):
             return None
