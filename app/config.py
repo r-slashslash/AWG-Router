@@ -41,6 +41,10 @@ AWG_DIR = os.environ.get("AWG_DIR", "/opt/amnezia/awg")
 AWG_IFACE = os.environ.get("AWG_IFACE", "").strip()
 
 DOCKER_SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
+# Файл сокета у панели смонтирован поштучно (docker-compose.yml): Docker пересоздал его на хосте (обновление пакета, перезапуск
+# docker.socket), а контейнеры пережили это (live-restore) — у панели остался мёртвый. Живой — через корень PID 1 (pid: host)
+DOCKER_SOCK_MOUNT = "/var/run/docker.sock"
+DOCKER_SOCK_HOST = "/proc/1/root/run/docker.sock"
 
 # Режим контейнера с 1.27.0 (вариант Б, этап 2.1): всё, что решает, куда идёт трафик клиентов (правила, выходы, DNS на
 # сервере, посредник, очереди скорости, учёт, сети исходящих адресов), — в своём контейнере-маршрутизаторе; контейнер

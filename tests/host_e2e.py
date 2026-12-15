@@ -1709,6 +1709,19 @@ def uninstall_kept_host(eng, st, passes) -> None:
           not away_table() and not os.path.exists(away), (away_table()[-200:], os.path.exists(away)))
     got = wait_probe(AC_NS, lambda g: g == want, "dns", "9.9.9.9", "plain.test", secs=45)
     check("2.4, 2д: панель снова — DNS клиента AmneziaWG перехвачен её программой", got == want, got)
+    # проверка Ч, Ч1б.01: таблица «DNS без панели» осталась при правилах панели (служба сервера поставила её одновременно с
+    # проходом) — на запрос к адресу сервера отвечает программа (сигнал Firefox — «нет такого имени»), а не первый сервер DNS
+    # прямо с хоста, мимо выхода клиента
+    sh("nft", "-f", "-", input=dnsaway.ruleset(["awg0"], [aaddr], S_DNS))
+    try:
+        got = [probe(AC_NS, "dns", a, CANARY) for a in (aaddr, "9.9.9.9")]
+        check("Ч1б.01: таблица осталась при правилах панели — DNS клиента у её программы", bool(away_table())
+              and all(g.startswith("DNS rcode=3") for g in got), got)
+        sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
+        got = wait_probe(AC_NS, lambda g: g == want, "dns", aaddr, CANARY, secs=8)
+        check("…без правил панели ту же таблицу клиент видит (тест видит дорогу)", got == want, got)
+    finally:
+        sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
 
 
 def wg_addr() -> str:

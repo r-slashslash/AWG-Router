@@ -795,7 +795,7 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
               gt)
     router_rules(t, gp, dns_to=e.dns_targets(t, on))
     rt = sh("rtr", "nft", "list", "chain", "ip", config.NFT_TABLE, "c_dns").stdout
-    check("маршрутизатор перехватывает 53 одной строкой — клиентов всех входов", f"ip daddr != {R}" in rt and "saddr" not in rt,
+    check("маршрутизатор перехватывает 53 одной строкой — клиентов всех входов", f"udp dport 53 dnat to {R}:53" in rt and "saddr" not in rt,
           rt)
     for k in ("udp", "tcp"):
         expect(f"клиент AmneziaWG, 8.8.8.8 ({k}) — DNS на сервере", "8.8.8.8", "DNS-PANEL from 10.8.1.2", port=53, kind=k)

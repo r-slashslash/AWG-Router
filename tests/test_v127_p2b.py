@@ -241,16 +241,16 @@ class RulesTest(unittest.TestCase):
 
     def test_router_one_line(self):
         t = self.router_rules(R)
-        self.assertIn(f'iifname "eth1" ip daddr != {R} udp dport 53 dnat to {R}:53', t)
-        self.assertIn(f'iifname "eth1" ip daddr != {R} tcp dport 53 dnat to {R}:53', t)
+        self.assertIn(f'iifname "eth1" udp dport 53 dnat to {R}:53', t)
+        self.assertIn(f'iifname "eth1" tcp dport 53 dnat to {R}:53', t)
         self.assertIn('iifname "eth1" tcp dport 853 reject with tcp reset', t)
         self.assertNotIn("ip saddr 10.8.", t.split("chain c_dns")[1].split("chain ")[0])
         self.assertNotIn("10053", t)
 
     def test_host_each_interface_to_its_address(self):
         t = nftgen.generate(["awg0", W], {}, [], GP, {}, None, dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"})
-        self.assertIn(f'iifname "{W}" ip daddr != 10.8.2.1 udp dport 53 dnat to 10.8.2.1:53', t)
-        self.assertIn('iifname "awg0" ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn(f'iifname "{W}" udp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertIn('iifname "awg0" udp dport 53 dnat to 10.8.1.1:53', t)
         self.assertIn(f'iifname {{ "awg0", "{W}" }} tcp dport 853 reject', t)
 
     @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft"), "nft -c — от root")

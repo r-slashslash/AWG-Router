@@ -977,7 +977,7 @@ class DnsRedirectTest(unittest.TestCase):
         c = _chain(txt, "c_dns")
         self.assertIn("type nat hook prerouting priority dstnat;", c)
         for p in ("udp", "tcp"):
-            self.assertIn(f'iifname "awg0" ip daddr != 10.8.1.1 {p} dport 53 dnat to 10.8.1.1:53', c)
+            self.assertIn(f'iifname "awg0" {p} dport 53 dnat to 10.8.1.1:53', c)
         self.assertNotIn("c_dns", _ruleset())
 
     def engine(self, panel_dns):
