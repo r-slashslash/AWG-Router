@@ -93,6 +93,15 @@ c4_chain() {
       oi_snap; log="$LOGS/c4rb.log"
       if [ "${VAR:-pull}" = int ]; then
         python3 "$HERE/ptyrun.py" "$log" 900 "AWGR_SRC_URL=$REL_URL awg-router update" 'Downloading the images of AWG Router=>\x03'; rc=$?
+      elif [ "${VAR:-pull}" = ssh ]; then   # обрыв SSH, пока качаются образы прежнего выпуска (скачивание придержано на 12 с)
+        mkdir -p /root/.ssh && chmod 700 /root/.ssh; ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/c4; cat /root/.ssh/c4.pub >>/root/.ssh/authorized_keys
+        systemctl start ssh 2>/dev/null || systemctl start sshd
+        local real; real=$(command -v docker); printf '#!/bin/bash\n[ "$1" = pull ] && sleep 12\nexec %s "$@"\n' "$real" >/usr/local/sbin/docker; chmod 755 /usr/local/sbin/docker
+        ssh -tt -i /root/.ssh/c4 -o StrictHostKeyChecking=no -o BatchMode=yes root@127.0.0.1 "AWGR_SRC_URL=$REL_URL awg-router update" >"$log" 2>&1 </dev/zero &
+        local sp=$!; for _ in $(seq 1 600); do grep -q 'Downloading the images' "$log" 2>/dev/null && break; sleep 0.1; done; sleep 2
+        kill -9 "$sp"; sleep 3; res "c4rb ssh: 3 s after the drop the installer is $(pgrep -f 'install.sh' >/dev/null && echo alive || echo gone)"
+        sleep 40; rm -f /usr/local/sbin/docker; rc=dropped; hash -r
+        res "c4rb ssh: 40 s later the installer is $(pgrep -f 'install.sh' >/dev/null && echo alive || echo gone)"
       else
         printf '127.0.0.1 ghcr.io\n127.0.0.1 pkg-containers.githubusercontent.com\n' >>/etc/hosts
         AWGR_SRC_URL="$REL_URL" awg-router update </dev/null >"$log" 2>&1; rc=$?

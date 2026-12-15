@@ -66,6 +66,9 @@ jobs:
           - {id: build-c, chain: c4build, mode: own}
           - {id: build-c-d29, chain: c4build, mode: own, docker: "29"}
           - {id: unmod-h, chain: c4unmod, mode: host}
+          - {id: rb-ssh-c, chain: c4rb, mode: own, var: "ssh"}
+          - {id: unkill-h, chain: cutun, mode: host, cut: "o:app.uninstall", cuthow: "mod"}
+          - {id: unkill-c, chain: cutun, mode: own, cut: "o:app.uninstall", cuthow: "mod"}
           - {id: unmod-c, chain: c4unmod, mode: own}
           - {id: oiup-c-d29, chain: oiup, mode: own, docker: "29"}
           - {id: oiup-a-d20, chain: oiup, mode: app, os: "ubuntu-22.04", docker: "20.10"}
@@ -75,7 +78,7 @@ jobs:
     timeout-minutes: 120
     name: ${{ matrix.id }}
     env:
-      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} UFW=${{ matrix.ufw }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4a
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow || 'kill' }} UFW=${{ matrix.ufw }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4a
       REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
