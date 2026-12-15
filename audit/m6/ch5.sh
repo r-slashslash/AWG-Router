@@ -279,6 +279,22 @@ c5_chain() {
       c5_cut mvt "the app's container into ours, the tail" env AWGR_APP=move AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update
       sleep 6; hm_view "cut mvt: right after"; reboot_emu; sleep 60; c5_after "cut mvt: after the reboot" 30; mvview "cut mvt: after the reboot"
       note "the same update again"; upd bpx 1.27.0; c5_after "cut mvt: the same update again" 120; mvview "cut mvt: end" ;;
+    c5own)     # свой контейнер, AWGR_MODE=host без AWGR_MOVE
+      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; appkey >"$LOGS/hostkey"; log="$LOGS/c5own.log"; base; wgbase
+      c5_run "$log" env AWGR_MODE=host AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$?
+      c4_says "$log" "reconfigure" 40; res "c5own: asked for host mode, rc=$rc, .env mode=$(envget AWG_MODE)"; c5_after "c5own" 120 ;;
+    c5both)    # режим хоста → контейнер приложения (сервер хоста остановлен, папка на месте) → AWGR_MODE=host AWGR_MOVE=yes: чей сервер ведёт панель
+      MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap
+      app_container; log="$LOGS/c5both.log"
+      c5_run "$log" env AWGR_MODE=container AWGR_APP=keep AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$?; c4_says "$log" "to the container" 24
+      res "c5both: the panel leads the app's container now: rc=$rc mode=$(envget AWG_MODE)"; t=$(wait_panel 1.27.0 120)
+      local pk; pk=$(api POST users '{"name":"app-client"}' | jqp 'd["public_key"]'); sleep 4; client_conf "$pk"
+      ip netns exec ucli ip addr flush dev ucli0; ip netns exec ucli /usr/local/bin/f2-awg setconf ucli0 "$LOGS/ucli0.conf"; ip netns exec ucli ip addr add "$(cat "$LOGS/client-addr")" dev ucli0
+      ip netns exec ucli ip route replace "$S1/32" dev ucli0; ip netns exec ucli ip route replace "$S2/32" dev ucli0
+      appkey >"$LOGS/hostkey"; t=$(wait_s2 90) && res "c5both: a client of the app's container reaches S2 (${t}s)" || res "c5both: a client of the app's container does NOT reach S2"
+      hm_view "c5both: container mode"; base; log="$LOGS/c5both2.log"
+      c5_run "$log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$?; c4_says "$log" "move to the host" 30
+      res "c5both: AWGR_MODE=host AWGR_MOVE=yes: rc=$rc mode=$(envget AWG_MODE)"; t=$(wait_panel 1.27.0 120); c5_after "c5both: after AWGR_MOVE=yes" 60; c4_ctl "c5both: after AWGR_MOVE=yes" ;;
     c5h35)     # свой контейнер «создан, ни разу не запущен»: без записи — панель запускает сама; с записью, чужой, с отметкой перехода — нет
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
       c5_created() { # тот же контейнер — создан заново и не запущен
