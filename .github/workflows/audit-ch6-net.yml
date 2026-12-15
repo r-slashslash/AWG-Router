@@ -15,6 +15,7 @@ jobs:
         include:
           - {id: h-quiet, mode: host, group: quiet}
           - {id: c-quiet, mode: container, group: quiet}
+          - {id: c-prune, mode: container, group: prune}
           - {id: c-uncut, mode: container, group: uncut}
           - {id: c-unmoved, mode: container, group: unmoved}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}

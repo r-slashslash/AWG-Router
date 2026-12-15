@@ -202,10 +202,40 @@ sed -i 's/^AWG_MODE=.*/AWG_MODE=host/' .env; echo container >data/mode-from""")
     check("unmoved: asked about the AmneziaWG server before its keys went", asked > 0 or keys, f"asked {asked} times; the keys are there: {keys}; left: {run('docker ps -a --format {{.Names}}={{.State}}').stdout.split()}")
 
 
+def prune():
+    """Новая установка: AmneziaWG выключен (не запускали), работают WireGuard и SOCKS5 — и обычная уборка диска Docker."""
+    up, dead = g3b.setup()
+    add("x", "x-exit", f"up:{up}")
+    add("d", "d-direct", "direct")
+    w = client("wg")
+    g3b.A.call("PUT", "clients/" + q(w), {"outbound": f"up:{up}", "rules_mode": "custom", "rules": []})
+    time.sleep(25)
+    logs = {"socks-exit": cl("tries", "x-exit", f"{S2}:8095", 400, 0.2, "px", bind="192.0.2.44")[1],
+            "socks-direct": cl("tries", "d-direct", f"{S2}:8095", 400, 0.2, "pd", bind="192.0.2.45")[1],
+            "wg-exit": cl("tries", "-", f"{S2}:8095", 400, 0.5, "pw", ns="uapp", bind="-", proxy="-")[1]}
+    time.sleep(12)
+    t = now()
+    res(f"prune before: {({k: tally(f) for k, f in logs.items()})}; containers {run('docker ps -a --format {{.Names}}={{.State}}').stdout.split()}")
+    r = run("docker system prune -f")
+    res(f"prune docker system prune -f: {' '.join(r.stdout.split())[:200]!r}; containers {run('docker ps -a --format {{.Names}}={{.State}}').stdout.split()}")
+    time.sleep(60)
+    t1 = now()
+    end = {k: tally(f, t1 - 20, t1) for k, f in logs.items()}
+    res(f"prune after 40-60 s: {end}; events {events(t)}")
+    for k in ("socks-exit", "wg-exit"):
+        check(f"prune: {k} still reaches the site through its exit", any(x.startswith("SITE 198.51.100.2") for x in end[k]), str(end[k]))
+    r = g3b.A.call("PUT", "server", {"socks": {"on": False}, "confirm": True})
+    time.sleep(25)
+    ps = run('docker ps --format {{.Names}}={{.State}}').stdout.split()
+    check("prune: SOCKS5 switched off in the panel stops", "awg-router-socks=running" not in ps, f"answer {str(r)[:120]}; running {ps}")
+    res(f"prune «Server»: {str(g3b.A.call('GET', 'server'))[:200]}")
+    res(f"prune the state: {str({k: v for k, v in g3b.A.call('GET', 'state').items() if k in ('target', 'target_error', 'error')})[:300]}")
+
+
 if __name__ == "__main__":
     grp = os.environ["G6"]
     try:
-        {"quiet": quiet, "uncut": uncut, "unmoved": unmoved}[grp]()
+        {"quiet": quiet, "prune": prune, "uncut": uncut, "unmoved": unmoved}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
