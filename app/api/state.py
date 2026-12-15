@@ -134,7 +134,9 @@ def _state_view() -> dict:
         # «Где работает» — сервер AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор)
         # выключенный выключателем (этап 2.3, часть 1б) — off: true, kind — чем он был бы включённым
         "target": {"container": srv.container, "kind": getattr(srv, "base_kind", srv.kind), "pid": srv.pid,
-                   "iface": srv.iface, "conf": srv.conf_path, "exists": srv.exists,
+                   "iface": srv.iface, "conf": srv.conf_path,
+                   # контейнера нет, а WireGuard и SOCKS5 работают (Ч2а2.01): клиенты и «Сервер» — на месте, в шапке — target_error
+                   "exists": srv.exists or bool(getattr(srv, "missing", False)),
                    "off": isinstance(srv, system.AwgOff),
                    # остановлен командой Docker при включённом выключателе (этап 2.3, часть 1г) — «Где работает», часть 4
                    "hand": bool(getattr(srv, "hand", False))} if (srv := users.server_of(t)) else None,
