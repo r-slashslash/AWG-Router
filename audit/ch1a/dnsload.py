@@ -23,8 +23,15 @@ REPEAT = float(os.environ.get("REPEAT", "0"))      # 0 — без повторо
 ALPH = string.ascii_lowercase + string.digits
 
 
+def ptr():                                  # суффикс «PTR» — обратные имена случайных адресов интернета
+    while True:
+        a = [random.randrange(1, 224), random.randrange(256), random.randrange(256), random.randrange(1, 255)]
+        if a[0] not in (10, 127, 100, 169, 172, 192, 198, 203):
+            return ".".join(map(str, a[::-1])) + ".in-addr.arpa"
+
+
 def query(qid, name):
-    q = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack("!HH", 1, 1)
+    q = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack("!HH", 12 if name.endswith("arpa") else 1, 1)
     return struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0) + q
 
 
@@ -58,7 +65,7 @@ async def main():
             qid = random.randint(0, 65535)
             if (id(pr), qid) not in box:
                 break
-        name = "".join(random.choice(ALPH) for _ in range(12)) + "." + SUF
+        name = ptr() if SUF == "PTR" else "".join(random.choice(ALPH) for _ in range(12)) + "." + SUF
         fut = loop.create_future()
         box[(id(pr), qid)] = fut
         tr.sendto(query(qid, name), (SRV, PORT))

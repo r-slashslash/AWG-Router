@@ -62,6 +62,33 @@ n30)  # $3 метка, $4 doh|dot, $5 серверы, $6 кругов по 300/�
   wait "$mw"; grep -E "dnsproxy|sniproxy|panel" "$L/mw.txt" | tee -a "$L/results.txt"
   dnsstate "$lab"; resume ;;
 
+hops)  # $3 метка, $4 кругов по 300/с × 20 с: где теряются запросы (режим хоста) — счётчики каждого участка
+  lab=$3; pause; setdns dot "1.1.1.1, 9.9.9.9"
+  res "$lab: net.core.rmem_default $(sysctl -n net.core.rmem_default), netdev_max_backlog $(sysctl -n net.core.netdev_max_backlog), client amneziawg-go $(pgrep -fc "$P/bin/amneziawg-go"), awg0 $(ethtool -i awg0 2>/dev/null | head -1)"
+  python3 "$A/hops.py" $(( $4 * 27 + 20 )) "$L/hops.jsonl" >"$L/hops.err" 2>&1 &
+  hp=$!; sleep 2
+  for k in $(seq 1 "$4"); do
+    load1 "$lab 300/s #$k" ucli 300 20
+    t0=$(sed -n 's/^S .* start \([0-9.]*\)$/\1/p' "$L/dl.txt" | head -1)
+    grep -q '^RESULT.*no answer in 5 s: 0$' "$L/dl.txt" || python3 "$A/hsum.py" "$L/hops.jsonl" "$t0" 20 "$lab #$k" | tee -a "$L/rsum.txt"
+    [ "$k" = 1 ] && python3 "$A/hsum.py" "$L/hops.jsonl" "$t0" 20 "$lab #$k (any)" | head -1
+    sleep 1
+  done
+  kill "$hp" 2>/dev/null; cat "$L/hops.err" | head -5; resume ;;
+
+ptr)  # $3 метка, $4 doh|dot, $5 серверы: клиент WireGuard шлёт обратные имена (0, 10, 30, 60 в секунду), клиент AmneziaWG — 10 обычных имён в секунду (Ч1а.05)
+  lab=$3; pause; setdns "$4" "$5"
+  api PUT "clients/$(qk "$(cat "$P/pk-wg")")" '{"outbound": "direct", "rules_mode": "inherit"}' | head -c 100; echo; sleep 12
+  for r in 0 10 30 60; do
+    [ "$r" = 0 ] || REPEAT=5 ip netns exec uwg python3 "$A/dnsload.py" "$DNSIP" "$r" 30 PTR "$lab: WireGuard client reverse names $r/s" 8 >"$L/ptr.txt" 2>&1 &
+    REPEAT=1 ip netns exec ucli python3 "$A/dnsload.py" "$DNSIP" 10 30 awgr6.test "$lab: AmneziaWG client 10/s next to $r reverse names/s" 8 >"$L/dl.txt" 2>&1
+    wait %1 2>/dev/null; wait
+    grep -h '^RESULT' "$L/dl.txt" | sed "s/^RESULT /RESULT $MODE /" | tee -a "$L/results.txt"
+    [ "$r" = 0 ] || grep -h '^RESULT' "$L/ptr.txt" | sed "s/^RESULT /RESULT $MODE /" | tee -a "$L/results.txt"
+    sleep 12
+  done
+  dnsstate "$lab"; resume ;;
+
 reread)  # $3 метка: полные перечитывания под нагрузкой (SIGHUP раз в 2 с) — сколько стоит цикл, потери, соединения
   lab=$3; pause
   pid=$(python3 "$A/memwatch.py" pids | sed -n 's/.*dnsproxy\[[^]]*\]=\([0-9]*\).*/\1/p')
