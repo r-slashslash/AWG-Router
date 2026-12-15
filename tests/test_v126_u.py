@@ -60,7 +60,7 @@ class GateOnPanelRestartTest(AppFixture):
             docker = [x for x in self.order if x[0] == "docker"][-1]
             self.assertIn(("nft", "nft -f"), self.order, how)
             self.assertLess(self.order.index(("nft", "nft -f")), self.order.index(docker), how)
-            self.assertIn("37810 timeout", self.runs[0][1])
+            self.assertIn("ports { 37810 }", next(x for _, x in self.runs if x))
 
     def test_own_container_puts_its_rules_up_itself(self):
         t = self.target(own=True)
@@ -92,14 +92,14 @@ class GateOnPanelRestartTest(AppFixture):
                 mock.patch.object(system, "extra_networks", return_value={}):
             with self.assertRaises(system.SysError):
                 system.recreate_with_port("amnezia-awg2", "/opt/amnezia/awg", "awg0", 37810, 37811, "c", gate=True)
-        acts = [a for a in self.order if a[0] == "nft" or a[1].startswith(("start", "restart"))]
+        acts = [a for a in self.order if a[1] == "nft -f" or a[1].startswith(("start", "restart"))]
         self.assertEqual(acts[:4], [("nft", "nft -f"), ("docker", "start"), ("nft", "nft -f"), ("docker", "restart?t=3")])
 
     def test_recovery_after_a_cut_port_change(self):
         self.c.update(running=False, status="created")
         self.order.clear()
         self.assertEqual(system._start_created("amnezia-awg2"), "amnezia-awg2")
-        self.assertEqual([a for a in self.order if a[1] != "update"][:2], [("nft", "nft -f"), ("docker", "start")])
+        self.assertEqual([a for a in self.order if a[1] not in ("update", "nft list")][:2], [("nft", "nft -f"), ("docker", "start")])
 
 
 # ------------------------------------------------- У6: опубликованный порт Docker у клиента через выход
@@ -387,18 +387,6 @@ class FindQuickTest(unittest.TestCase):
 
 
 # ------------------------------------------------- У8: защиты исправлений Т, которые не ловил ни один тест
-class GateDeadlineTest(unittest.TestCase):
-    """Срок ворот: упади панель между закрытием и открытием — столько VPN не работает ни у кого (поломка U04)."""
-
-    def test_at_most_30_seconds(self):
-        self.assertLessEqual(system.GATE_SECS, 30)
-        runs = []
-        with mock.patch.object(system, "run", lambda cmd, **kw: runs.append(kw.get("input"))), \
-                mock.patch.dict(system._gate, {"on": False}):
-            system.gate_close([51820])
-        self.assertIn(f"51820 timeout {system.GATE_SECS}s", runs[0])
-
-
 class DockerLogWindowTest(AppFixture):
     """Журнал Docker — с секунды запуска по «сейчас»: `docker stop` в первую секунду после запуска и только что сделанный
     должны быть видны (поломки U06, U07; поддельный Docker теперь отдаёт события только между since и until)."""

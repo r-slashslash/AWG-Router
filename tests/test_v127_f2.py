@@ -120,8 +120,7 @@ class FakeDocker:
         return [mock.patch.object(system, "docker_get", side_effect=self.get),
                 mock.patch.object(system, "docker_api", side_effect=self.api),
                 mock.patch.object(system, "_container_target", side_effect=self.target),
-                mock.patch.object(system, "gate_close", side_effect=lambda ports, forever=False: self.log.extend(
-                    [("gate", ports)] + ([("forever", ports)] if forever else []))),
+                mock.patch.object(system, "gate_close", side_effect=lambda ports: self.log.append(("gate", ports))),
                 mock.patch.object(system, "gate_open", side_effect=lambda always=False: self.log.append(("open",))),
                 mock.patch.object(system, "discover", side_effect=AssertionError("discover"))]
 
@@ -252,8 +251,6 @@ class LeaveStoppedTest(unittest.TestCase):
         done = self.idx(lambda x: x[0] == "dismantle")
         self.assertLess(gate, start)                         # порт закрыт до запуска: своим NAT клиенты не пройдут
         self.assertLess(start, done)
-        # без срока: панель остановлена — умри перенос до правил, через GATE_SECS клиенты шли бы мимо выходов (Х1-07)
-        self.assertIn(("forever", [4711]), self.d.log)
         name, srv, hold = dis.call_args.args
         self.assertEqual(name, "amnezia-awg2")
         self.assertIsNotNone(srv)                            # вход работает: правила «до панели» — в его сеть
@@ -385,7 +382,7 @@ class InstallerAliveTest(unittest.TestCase):
         self.assertFalse(self.running(p.pid))
 
     def test_live_bash(self):
-        p = subprocess.Popen(["bash", "-c", "sleep 30"])
+        p = subprocess.Popen(["bash", "-c", "sleep 30; :"])     # одну команду bash заменяет собой (Ч5.05)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         self.assertTrue(self.running(p.pid))
@@ -394,7 +391,7 @@ class InstallerAliveTest(unittest.TestCase):
         self.assertFalse(self.running(os.getpid()))          # процесс есть, но это не установщик (python)
 
     def test_stale_mark_still_stale(self):
-        p = subprocess.Popen(["bash", "-c", "sleep 30"])
+        p = subprocess.Popen(["bash", "-c", "sleep 30; :"])     # одну команду bash заменяет собой (Ч5.05)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         old = time.time() - selfupdate.STALE - 60

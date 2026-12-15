@@ -318,13 +318,77 @@ def prune():
     ps = run('docker ps --format {{.Names}}={{.State}}').stdout.split()
     check("prune: SOCKS5 switched off in the panel stops", "awg-router-socks=running" not in ps, f"answer {str(r)[:120]}; running {ps}")
     res(f"prune «Server»: {str(g3b.A.call('GET', 'server'))[:200]}")
-    res(f"prune the state: {str({k: v for k, v in g3b.A.call('GET', 'state').items() if k in ('target', 'target_error', 'error')})[:300]}")
+    res(f"prune the state: {state()}")
+    # решения Ч, часть 2: назад — командой из строки панели (файлы своего сервера на диске — те же ключи)
+    back("prune, switched off")
+    r = g3b.A.call("PUT", "server", {"awg_on": True, "socks": {"on": True}, "confirm": True})
+    time.sleep(30)
+    res(f"prune AmneziaWG switched on: {str(r)[:100]}; {state()}; containers {run('docker ps -a --format {{.Names}}={{.State}}').stdout.split()}")
+    t = now()
+    run("docker rm -f amnezia-awg2")
+    time.sleep(40)
+    t1 = now()
+    logs = {"socks-exit": cl("tries", "x-exit", f"{S2}:8095", 15, 0.2, "px2", bind="192.0.2.44")[1],
+            "wg-exit": cl("tries", "-", f"{S2}:8095", 15, 0.5, "pw2", ns="uapp", bind="-", proxy="-")[1]}
+    time.sleep(18)
+    res(f"prune the switched-on container removed by hand: {({k: tally(f, t1) for k, f in logs.items()})}; {state()}; events {events(t)}")
+    for k, f in logs.items():
+        check(f"prune: AmneziaWG on and its container gone, {k} works", any(x.startswith("SITE 198.51.100.2") for x in tally(f, t1)), "")
+    check("prune: the panel says the container is gone", "srv.awg_gone" in state() and any("awg_gone" in str(x) for x in events(t)), state())
+    back("prune, switched on")
+    check("prune: the container is back and runs", "amnezia-awg2=running" in run("docker ps --format {{.Names}}={{.State}}").stdout.split(), state())
+
+
+def state():
+    return str({k: v for k, v in g3b.A.call("GET", "state").items() if k in ("target", "target_error")})[:420]
+
+
+def back(name):
+    key = run(f"grep PrivateKey {DIR}/awg-server/data/awg0.conf | sha256sum").stdout[:12]
+    r = run(f"cd {DIR}; AWGR_MODE=container AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_ENGINE=go bash install.sh --reconfigure </dev/null", 900)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
+    for ln in out.splitlines():
+        if re.search("AmneziaWG|amnezia-awg2|keys|Done|rror", ln):
+            res(f"{name}, reconfigure says: {ln.strip()[:200]}")
+    g3b.wport()
+    time.sleep(40)
+    key1 = run(f"grep PrivateKey {DIR}/awg-server/data/awg0.conf | sha256sum").stdout[:12]
+    ps = run("docker ps -a --format {{.Names}}={{.State}}").stdout.split()
+    check(f"{name}: awg-router reconfigure brings the container back with its keys", r.returncode == 0 and key == key1
+          and any(x.startswith("amnezia-awg2=") for x in ps), f"rc {r.returncode}; same key {key == key1}; {ps}; {state()}")
+
+
+def gone():
+    """Решения Ч, часть 2, режим хоста: сервера AmneziaWG на хосте нет (файлы удалены) — WireGuard и SOCKS5 работают и выключаются."""
+    up, dead = g3b.setup()
+    add("x", "x-exit", f"up:{up}")
+    w = client("wg")
+    g3b.A.call("PUT", "clients/" + q(w), {"outbound": f"up:{up}", "rules_mode": "custom", "rules": []})
+    time.sleep(25)
+    run("systemctl disable --now awg-quick@awg0; rm -f /etc/amnezia/amneziawg/awg0.conf")
+    time.sleep(40)
+    t = now()
+    logs = {"socks-exit": cl("tries", "x-exit", f"{S2}:8095", 15, 0.2, "gx", bind="192.0.2.44")[1],
+            "wg-exit": cl("tries", "-", f"{S2}:8095", 15, 0.5, "gw", ns="uapp", bind="-", proxy="-")[1]}
+    time.sleep(18)
+    for k, f in logs.items():
+        check(f"gone: no AmneziaWG server on the host, {k} works", any(x.startswith("SITE 198.51.100.2") for x in tally(f, t)), str(tally(f, t)))
+    s = g3b.A.call("GET", "server")
+    res(f"gone «Server»: {({k: s.get(k) for k in ('exists', 'gone', 'absent', 'can_init', 'kind', 'port')})}; {state()}; {ifs()}")
+    r = g3b.A.call("PUT", "server", {"socks": {"on": False}, "confirm": True})
+    time.sleep(25)
+    ps = run("docker ps --format {{.Names}}={{.State}}").stdout.split()
+    check("gone: SOCKS5 switched off in the panel stops", "awg-router-socks=running" not in ps, f"answer {str(r)[:120]}; running {ps}")
+    r = g3b.A.call("POST", "server/init", {"port": 47123, "subnet": "10.8.1.0/24"})
+    time.sleep(30)
+    s = g3b.A.call("GET", "server")
+    check("gone: «Create the server» in the panel makes it", s.get("port") == 47123 and not s.get("gone"), f"{str(r)[:120]}; {({k: s.get(k) for k in ('exists', 'gone', 'port', 'running', 'awg_on')})}; {state()}")
 
 
 if __name__ == "__main__":
     grp = os.environ["G6"]
     try:
-        {"quiet": quiet, "quiet2": quiet2, "prune": prune, "uncut": uncut, "unmoved": unmoved}[grp]()
+        {"quiet": quiet, "quiet2": quiet2, "prune": prune, "gone": gone, "uncut": uncut, "unmoved": unmoved}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()

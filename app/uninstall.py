@@ -119,6 +119,7 @@ def main() -> int:
         try:
             t.write_file(dnsaway.file_path(os.path.dirname(t.conf_path), t.iface), text, 0o600)
             t.ns(["nft", "-f", "-"], input=text, timeout=30)
+            routernet.flush_dns(t, [system._client_net(t)])     # спрашивающие с одного порта — тоже сразу (Ч1б.03)
             print(f"DNS queries of the clients to the server's own address ({addr}) go to {dns} (the first of the DNS "
                   "servers in the panel's settings) without the panel")
         except Exception as e:  # noqa: BLE001
