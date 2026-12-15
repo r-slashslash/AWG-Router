@@ -1,0 +1,37 @@
+# ВРЕМЕННЫЙ стенд решений Ч, часть 2 (Ч6.07): скорость выхода SOCKS5 под пределом у сборок hev при разной дороге. Удалить с веткой.
+name: audit-ch-p2-hevspeed
+on:
+  push:
+    branches: [audit-tmp-ch-p2-hev]
+permissions:
+  contents: read
+jobs:
+  speed:
+    if: contains(github.event.head_commit.message, 'speed:')
+    strategy:
+      fail-fast: false
+      matrix:
+        road: ["0/0", "40/40", "80/10", "5/60"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables strace "linux-modules-extra-$(uname -r)" >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          for v in old new nodelay v221; do
+            sha=c5584feca8f6df70ee53eb2879e034b849a3d15a
+            [ $v = v221 ] && sha=$(git ls-remote https://github.com/heiher/hev-socks5-tunnel 'refs/tags/2.21.0^{}' refs/tags/2.21.0 | tail -1 | cut -f1)
+            mkdir -p "$RUNNER_TEMP/hev/$v"
+            docker build -q -f Dockerfile.hev --build-arg VARIANT=$v --build-arg HEV_SHA=$sha -t hev-$v . >/dev/null
+            id=$(docker create hev-$v); docker cp "$id:/out/." "$RUNNER_TEMP/hev/$v/"; docker rm "$id" >/dev/null
+          done
+          sha256sum "$RUNNER_TEMP"/hev/*/*
+      - name: Speed
+        run: sudo env ROADS="${{ matrix.road }}" PATH="$RUNNER_TEMP/hev/old:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" audit/hevspeed.py "$RUNNER_TEMP/hev"
