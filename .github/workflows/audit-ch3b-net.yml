@@ -21,12 +21,24 @@ jobs:
           - {id: h-users, mode: host, group: users}
           - {id: c-calm, mode: container, group: calm}
           - {id: h-calm, mode: host, group: calm}
+          - {id: h-rb, mode: host, leave: rollback, app: "-"}
+          - {id: h-rb-app, mode: host, leave: rollback, app: run}
+          - {id: h-rb-off-app, mode: host, leave: off-rollback, app: run}
+          - {id: h-rb-stopped, mode: host, leave: rollback, app: stopped}
+          - {id: h-rb-busy, mode: host, leave: rollback, app: busy}
+          - {id: h-keep, mode: host, leave: keep, app: "-"}
+          - {id: h-all, mode: host, leave: all, app: "-"}
+          - {id: h-tocont, mode: host, leave: tocont, app: "-"}
+          - {id: c-rb, mode: container, leave: rollback, app: "-"}
+          - {id: c-keep, mode: container, leave: keep, app: "-"}
+          - {id: c-all, mode: container, leave: all, app: "-"}
+          - {id: c-tohost, mode: container, leave: tohost, app: "-"}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     name: ${{ matrix.id }}
     env:
       C5: sudo env C5_LOGS=/root/c5/logs bash audit/p5c/c5.sh ${{ matrix.mode }}
-      RUN: ${{ !contains(github.event.head_commit.message, 'only:') || contains(github.event.head_commit.message, format('only:{0}', matrix.id)) }}
+      RUN: ${{ !contains(github.event.head_commit.message, 'only:') || contains(github.event.head_commit.message, format('only:{0};', matrix.id)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         if: env.RUN == 'true'
@@ -50,8 +62,11 @@ jobs:
         if: env.RUN == 'true'
         run: $C5 socks
       - name: Group
-        if: env.RUN == 'true'
+        if: env.RUN == 'true' && matrix.group != ''
         run: $C5 ch3b ${{ matrix.group }}
+      - name: The panel leaves
+        if: env.RUN == 'true' && matrix.leave != ''
+        run: $C5 leave3b ${{ matrix.leave }} ${{ matrix.app }}
       - name: Logs
         if: always() && env.RUN == 'true'
         run: $C5 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 400

@@ -149,6 +149,11 @@ ch3b)  # проверка Ч, часть 3б: сценарии audit/ch3b/g3b.py
   PANEL_PORT=$(envget PANEL_PORT) PANEL_BASE=$(envget PANEL_BASE_PATH) PANEL_PW=$(envget PANEL_PASSWORD) \
     C5_MODE="$MODE" C5_LOGS="$LOGS" C5_HERE="$HERE" G3B="$3" python3 "$SRC/audit/ch3b/g3b.py" ;;
 
+leave3b)  # проверка Ч, часть 3б: уход панели (audit/ch3b/leave3b.py): $3 — что, $4 — второй контейнер
+  fwd_open
+  PANEL_PORT=$(envget PANEL_PORT) PANEL_BASE=$(envget PANEL_BASE_PATH) PANEL_PW=$(envget PANEL_PASSWORD) \
+    C5_MODE="$MODE" C5_LOGS="$LOGS" C5_HERE="$HERE" LEAVE="$3" APP="$4" python3 "$SRC/audit/ch3b/leave3b.py" ;;
+
 logs)
   for f in "$LOGS"/*.log; do echo "===== $f"; tail -n 60 "$f"; done
   echo "===== socks input log"; tail -n 80 "$DIR/awg-server/socks/run/socks.log" 2>/dev/null
