@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""ВРЕМЕННЫЙ стенд проверки Ч, часть 3б (1.27.0): вход SOCKS5, сторона панели, — на настоящей новой установке кода dec0615 (основа —
+audit/p5c этапа 2.4: «интернет» uout, сайт usite, SITE1 за мёртвым выходом). Группы (шаг c5.sh ch3b, G3B=<группа>):
+  paths  порт только при страже, правилах и файрволе (spoll раз в 0,02 с) и личные правила на каждом пути запуска; одна «Из локальной сети»;
+  fw     ufw (включить, reload, disable, reset), блокировки человека, своя таблица nftables с drop, iptables -F, порт у другой программы;
+  users  смена пути у подключённого, срок и лимит, адрес по наследству, docker pause под удалением;
+  calm   покой 5 минут, Docker не отвечает, остановка панели (обычная и «Вернуть всё напрямую»), нет файла стража.
+Итог — строки RESULT. Удалить с веткой audit-tmp-ch3b-net."""
+import json, os, re, signal, subprocess, sys, time
+sys.path.insert(0, os.environ["C5_HERE"])
+import c5  # noqa: E402
+from c5 import LOGS, MODE, OUT4, S1, S2, SDIR, USERS, api, check, peers, port, pw, res, sh, stats  # noqa: E402
+H = os.path.dirname(os.path.abspath(__file__))
+EX = "198.51.100.2"
+PF = LOGS + "/port3b"
+A = None
+bg = []
+
+
+def now():
+    return time.time()
+
+
+def run(c, t=180):
+    return sh(["bash", "-c", c], timeout=t)
+
+
+def wport():
+    try:
+        open(PF, "w").write(str(port()))
+    except (OSError, AttributeError):
+        pass
+
+
+def setup():
+    """Сайт части, рабочий выход SOCKS5 в своей сети uexit, выход в панели."""
+    global A
+    A = api()
+    bg.append(subprocess.Popen(["ip", "netns", "exec", "usite", "python3", H + "/site3b.py", LOGS + "/site3b.log", S1, S2],
+                               stderr=open(LOGS + "/site3b.err", "w")))
+    run(f"""ip netns add uexit; ip link add ue0 type veth peer name ue1; ip link set ue1 netns uexit
+ip addr add 198.51.100.1/30 dev ue0; ip link set ue0 up
+ip netns exec uexit sh -c 'ip addr add {EX}/30 dev ue1; ip link set ue1 up; ip link set lo up; ip route add default via 198.51.100.1'
+iptables -t nat -A POSTROUTING -s 198.51.100.0/30 ! -d 203.0.113.0/24 -j MASQUERADE
+for c in DOCKER-USER FORWARD; do iptables -I $c -i ue0 -j ACCEPT; iptables -I $c -o ue0 -j ACCEPT; done 2>/dev/null""")
+    bg.append(subprocess.Popen(["ip", "netns", "exec", "uexit", "python3", os.path.join(H, "..", "..", "tests", "e2e_servers.py"), "socks", EX, "1080", "exu", "exppass1"],
+                               stderr=open(LOGS + "/uexit.err", "w")))
+    r = A.call("POST", "upstreams", {"name": "ok-exit", "config": f"socks5://exu:exppass1@{EX}:1080", "fallback": "block"})
+    up = r.get("id")
+    ok = False
+    for _ in range(60):
+        s = A.call("GET", "state")
+        u = next((x for x in s.get("upstreams") or [] if x.get("id") == up), {})
+        ok = (u.get("health") or {}).get("state") in ("up", "ok")
+        if ok:
+            break
+        time.sleep(2)
+    res(f"setup: the working exit {up}: {json.dumps(u.get('health'))[:160]}")
+    wport()
+    return up, next((x["id"] for x in A.call("GET", "state")["upstreams"] if x["name"] == "dead-exit"), None)
+
+
+def add(name, login, policy=None, **kw):
+    u = A.call("POST", "users", {"name": name, "proto": "socks", "login": login, "password": "Stand3b-pass", **kw})
+    pk = u.get("public_key")
+    if not pk:
+        res(f"add {login}: FAIL {str(u)[:200]}")
+        return None
+    if policy:
+        r = A.call("PUT", "clients/" + q(pk), {"outbound": policy, "rules_mode": "custom", "rules": []})
+        if "http_error" in r:
+            res(f"policy of {login}: FAIL {str(r)[:200]}")
+    return pk
+
+
+def q(pk):
+    import urllib.parse
+    return urllib.parse.quote(pk, safe="")
+
+
+def cl(mode, login, dst, secs, every, tag, ns="uout", bind="192.0.2.41", proxy=OUT4, pwd="Stand3b-pass"):
+    out = f"{LOGS}/{tag}.log"
+    if os.path.exists(out):
+        os.unlink(out)
+    pre = ["ip", "netns", "exec", ns] if ns else []
+    p = subprocess.Popen(pre + ["python3", H + "/cl3b.py", mode, proxy, PF, login, pwd, bind, dst, str(secs), str(every), out, tag],
+                         stderr=open(out + ".err", "w"))
+    bg.append(p)
+    return p, out
+
+
+def rows(out, t0=0.0, t1=9e18):
+    r = []
+    try:
+        for ln in open(out):
+            x = ln.split()
+            if len(x) >= 2 and t0 <= float(x[0]) <= t1:
+                r.append((float(x[0]), " ".join(x[1:])))
+    except (OSError, ValueError):
+        pass
+    return r
+
+
+def tally(out, t0=0.0, t1=9e18):
+    d = {}
+    for _, s in rows(out, t0, t1):
+        k = " ".join(s.split()[:-1]) if re.search(r"\d+\.\d+$", s) else s
+        d[k] = d.get(k, 0) + 1
+    return d
+
+
+def site():
+    try:
+        return json.load(open(LOGS + "/site3b.log.json"))
+    except (OSError, ValueError):
+        return {}
+
+
+def sites(kind, ip, tag):
+    return {k.split()[3]: v for k, v in site().items() if k.split()[:3] == [kind, ip, tag]}
+
+
+def view():
+    return (A.call("GET", "server").get("socks") or {})
+
+
+def events(t0):
+    return [(e.get("level"), (e.get("msg") or {}).get("$t") if isinstance(e.get("msg"), dict) else str(e.get("msg"))[:80])
+            for e in reversed(A.call("GET", "state").get("events") or []) if (e.get("t") or 0) >= t0]
+
+
+def back(out, t0, secs=70):
+    """через сколько после t0 попытка снова дошла до сайта (и доходила после перерыва); (первый отказ, первый успех после него)"""
+    end = now() + secs
+    while now() < end:
+        r = rows(out, t0)
+        bad = [t for t, s in r if not s.startswith("SITE ")]
+        if bad:
+            good = [t for t, s in r if s.startswith("SITE ") and t > bad[-1]]
+            if len(good) >= 5:
+                return bad[0] - t0, good[0] - t0
+        elif len(r) > 100 and now() - t0 > 12:
+            return None, 0.0
+        time.sleep(0.5)
+    return (-1, -1)
+
+
+# ================================================================================================ paths
+def spoll_bad(t0, t1, want_fw):
+    """строки взгляда, где порт слушает, а условия нет: страж не full; контейнер — нет адреса готовности; хост — нет кабеля или правил"""
+    bad, n, cur = [], 0, None
+    for ln in open(LOGS + "/spoll.log"):
+        if ln.startswith("#"):
+            continue
+        t, rest = ln.split(" ", 1)
+        d = dict(x.split("=", 1) for x in rest.split())
+        if not t0 <= float(t) <= t1:
+            continue
+        n += 1
+        if d["tcp"] != "yes" and d["udp"] != "yes":
+            continue
+        why = []
+        if d["sg"] not in ("full", "?"):
+            why.append("guard " + d["sg"])
+        if want_fw and d["fw"] == "no":
+            why.append("no table")
+        if MODE == "host" and (d["cable"] == "no" or d["htab"] not in ("with", "?")):
+            why.append(f"cable {d['cable']} rules {d['htab']}")
+        if MODE != "host" and d["ready"] == "no" and d["rt"] != "0":
+            why.append("router not ready")
+        if why:
+            bad.append((round(float(t) - t0, 2), ",".join(why)))
+    return bad, n
+
+
+def paths():
+    up, dead = setup()
+    add("p", "p-block", "block")
+    add("q", "q-exit", f"up:{up}")
+    add("b", "b-gen")
+    bg.append(subprocess.Popen(["python3", H + "/spoll.py", "3600"] + (["host"] if MODE == "host" else ["container"]),
+                               stdout=open(LOGS + "/spoll.log", "w"), stderr=open(LOGS + "/spoll.err", "w")))
+    time.sleep(12)
+    _, P = cl("tries", "p-block", f"{S2}:8095", 3000, 0.05, "p", bind="192.0.2.42")
+    _, Q = cl("tries", "q-exit", f"{S2}:8095", 3000, 0.05, "q", bind="192.0.2.43")
+    _, B = cl("tries", "b-gen", f"{S2}:8095", 3000, 0.05, "b", bind="192.0.2.44")
+    _, D = cl("tries", "b-gen", f"{S1}:8095", 3000, 0.1, "dead", bind="192.0.2.45")
+    time.sleep(8)
+    res(f"paths start: P(block) {tally(P)} Q(own exit) {tally(Q)} B(general) {tally(B)} D(to SITE1) {tally(D)}")
+    net = {"i": 0}
+
+    def newnet():
+        net["i"] += 1
+        r = A.call("PUT", "server", {"socks": {"address": f"10.77.{net['i']}.0/24"}, "confirm": True})
+        return str(r)[:60]
+
+    def newport():
+        r = A.call("PUT", "server", {"socks": {"port": 7300 + net["i"] * 7 + int(now()) % 5}, "confirm": True})
+        wport()
+        return str(r)[:60]
+    prog = "kill -9 $(pgrep -f 'python3 -m app.socksinput' | head -1)"
+    ev = [("new subnet", newnet), ("new port", newport), ("the program killed", lambda: run(prog).stderr),
+          ("the input container restarted", lambda: run("docker restart -t 2 awg-router-socks").stderr),
+          ("the panel restarted", lambda: run("docker restart -t 10 awg-router").stderr),
+          ("guard table removed in the input", lambda: run("nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-socks) -n nft delete table inet awgr_sguard").stderr),
+          ("all rules removed in the input", lambda: run("nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-socks) -n nft flush ruleset").stderr),
+          ("off and on", lambda: (A.call("PUT", "server", {"socks": {"on": False}}), time.sleep(3), A.call("PUT", "server", {"socks": {"on": True}}))[2] and "")]
+    if MODE == "host":
+        ev += [("the cable removed", lambda: run("ip link del awgs0").stderr)]
+    else:
+        ev += [("the router restarted", lambda: run("docker restart -t 2 awg-router-net").stderr)]
+    ev += [("Docker restarted", lambda: run("systemctl restart docker").stderr)]
+    for phase in ("both", "local"):
+        if phase == "local":
+            r = A.call("PUT", "server", {"socks": {"accept": {"internet": False, "local": True}}})
+            time.sleep(4)
+            _, L = cl("tries", "b-gen", f"{S2}:8095", 2400, 0.05, "loc", ns=None, bind="-", proxy="127.0.0.1")
+            time.sleep(6)
+            res(f"paths local only: set {str(r)[:60]}; local {tally(L)}; outside {tally(B, now() - 5)}")
+        probe = B if phase == "both" else L
+        for name, fn in ev:
+            global_t = now()
+            det = fn()
+            b0, b1 = back(probe, global_t)
+            if name in ("the panel restarted", "Docker restarted"):
+                for _ in range(60):
+                    if "error" not in A.call("GET", "state"):
+                        break
+                    time.sleep(1)
+                A.call("POST", "login", {"password": os.environ["PANEL_PW"]})
+            time.sleep(6)
+            t1 = now()
+            bad, n = spoll_bad(global_t, t1, phase == "local")
+            pt, qt, dt = tally(P, global_t, t1), tally(Q, global_t, t1), tally(D, global_t, t1)
+            pl = [k for k in pt if k.startswith("SITE ")]
+            ql = [k for k in qt if k.startswith("SITE ") and k != f"SITE {EX}"]
+            dl = [k for k in dt if k.startswith("SITE ")]
+            ol = [k for k in tally(B, global_t + 0.2, t1) if not k.startswith(("SILENT", "NOCONN"))] if phase == "local" else []
+            res(f"paths {phase}: {name}: away from +{b0 if b0 is None else round(b0, 2)} to +{round(b1, 2)}s {str(det)[:70]}")
+            if b1 == -1:
+                check(f"paths {phase}: {name}: the user is back within 70 s", False, f"{tally(probe, t1 - 8)} events {events(global_t)[:6]}")
+            check(f"paths {phase}: {name}: the port listens only with the full guard, rules{' and table' if phase == 'local' else ''}", not bad, f"{bad[:5]} of {n} changes")
+            check(f"paths {phase}: {name}: Block and own exit hold", not pl and not ql and not dl, f"{pl} {ql} {dl}")
+            if phase == "local":
+                check(f"paths {phase}: {name}: nobody outside gets past the firewall", not ol, f"{ol}; outside {tally(B, global_t, t1)}")
+    c = site_s1()
+    check("paths: nothing at SITE1 behind the dead exit", not c, str(c)[:200])
+
+
+def site_s1():
+    return {k: v for k, v in site().items() if k.split()[1] == S1}
+
+
+# ================================================================================================ fw
+def fw():
+    setup()
+    add("b", "b-gen")
+    time.sleep(3)
+    run("iptables -I INPUT -s 192.0.2.52 -j DROP")        # человек заблокировал адрес до включения файрвола порта (порядок — ниже)
+    run("ufw --force reset >/dev/null; ufw default deny incoming; ufw allow 22/tcp; ufw --force enable", 60)
+    run("ufw deny from 192.0.2.51")
+    res("fw: " + run("ufw status | head -12 | tr '\\n' ';'; iptables -S INPUT | head -8 | tr '\\n' ';'").stdout)
+    _, B = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.1, "ok", bind="192.0.2.44")
+    _, X = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.2, "ufwdeny", bind="192.0.2.51")
+    _, Y = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.2, "iptdrop", bind="192.0.2.52")
+    time.sleep(8)
+    res(f"fw with ufw on (incoming denied, the port not allowed by the person): a user {tally(B)}")
+    check("fw: an address the person blocked with «ufw deny from» can't reach the SOCKS5 port", not any(k.startswith("SITE") for k in tally(X)), str(tally(X)))
+    res(f"fw: an address the person blocked with «iptables -I INPUT … DROP» (put after the panel's rules): {tally(Y)}")
+    t = now()
+    A.call("PUT", "server", {"socks": {"port": 7411}, "confirm": True})
+    wport()
+    time.sleep(6)
+    check("fw: the same iptables block after a port change (the panel puts its rules again, on top)", not any(k.startswith("SITE") for k in tally(Y, t + 3)), str(tally(Y, t + 3)))
+    for name, c in (("ufw reload", "ufw reload"), ("ufw disable, enable", "ufw disable; sleep 2; ufw --force enable"), ("ufw reset, enable", "ufw --force reset; ufw default deny incoming; ufw allow 22/tcp; ufw --force enable"),
+                    ("iptables -F INPUT (policy DROP of ufw stays)", "iptables -F INPUT; iptables -A INPUT -i lo -j ACCEPT; iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; iptables -A INPUT -i eth0 -j ACCEPT")):
+        t = now()
+        run(c, 60)
+        b0, b1 = back(B, t, 90)
+        n = run("iptables -S INPUT | grep -c awgr-socks").stdout.strip()
+        res(f"fw {name}: the user is away from +{b0 if b0 is None else round(b0, 1)} to +{round(b1, 1)}s; the panel's INPUT rules now {n}")
+        check(f"fw {name}: the user is back within 90 s", b1 != -1, str(tally(B, now() - 8)))
+    run("ufw --force reset; ufw --force disable; iptables -P INPUT ACCEPT", 60)
+    time.sleep(3)
+    t = now()
+    run("nft -f - <<'E'\ntable inet myfw {\n chain input {\n type filter hook input priority 0; policy drop;\n iifname { \"lo\", \"eth0\", \"docker0\" } accept\n ct state established,related accept\n tcp dport 22 accept\n }\n}\nE\n")
+    time.sleep(25)
+    v = view()
+    tl = tally(B, t + 1)
+    res(f"fw the server's own nftables table with policy drop: the user {tl}; the panel says listening={v.get('listening')} running={v.get('running')} events {events(t)}")
+    check("fw own nftables drop: the panel doesn't say «works» when nobody outside can connect", any(k.startswith("SITE") for k in tl) or not v.get("listening"), f"listening={v.get('listening')}")
+    run("nft delete table inet myfw")
+    # порт у другой программы: вход остановлен, порт занят, ufw запрещает входящие
+    run("ufw --force reset; ufw default deny incoming; ufw allow 22/tcp; ufw --force enable", 60)
+    p = port()
+    run("docker stop -t 5 awg-router; docker stop -t 2 awg-router-socks")
+    srv = subprocess.Popen(["python3", "-m", "http.server", str(p), "--directory", "/tmp/c5site"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    r0 = sh(["curl", "-s", "-m", "4", f"http://{OUT4}:{p}/x"], ns="uout").stdout.strip()
+    t = now()
+    run("docker start awg-router")
+    for _ in range(60):
+        if "error" not in A.call("GET", "state"):
+            break
+        time.sleep(1)
+    A.call("POST", "login", {"password": os.environ["PANEL_PW"]})
+    time.sleep(25)
+    r1 = sh(["curl", "-s", "-m", "4", f"http://{OUT4}:{p}/x"], ns="uout").stdout.strip()
+    v = view()
+    res(f"fw the port is held by another program: from outside before the panel {r0 or 'no answer'}, with the panel {r1 or 'no answer'}; the panel: running={v.get('running')} listening={v.get('listening')} events {events(t)[:6]}")
+    check("fw another program on the SOCKS5 port isn't opened to the internet past ufw by the panel's rule", "SITE-ANSWER" not in r1, f"answer {r1!r}")
+    srv.kill()
+    t = now()
+    b0, b1 = back(B, t, 60)
+    check("fw the port is free again: SOCKS5 takes it by itself", b1 != -1, f"after {round(b1, 1)}s")
+    run("ufw --force reset; ufw --force disable; iptables -D INPUT -s 192.0.2.52 -j DROP", 60)
+
+
+# ================================================================================================ users
+def users():
+    up, dead = setup()
+    d = add("d", "d-path", "direct")
+    time.sleep(12)
+    _, T = cl("tries", "d-path", f"{S2}:8095", 900, 0.1, "dtry", bind="192.0.2.46")
+    steps = [("direct → own exit", f"up:{up}"), ("own exit → dead exit", f"up:{dead}"), ("dead exit → direct", "direct"), ("direct → Block", "block"), ("Block → own exit", f"up:{up}"), ("own exit → direct", "direct")]
+    src = {"direct": None, f"up:{up}": EX, f"up:{dead}": "-", "block": "-"}
+    cur = "direct"
+    for i, (name, to) in enumerate(steps):
+        lt, ut = f"LONG{i}", f"UF{i}"
+        _, LO = cl("long", "d-path", f"{S2}:8095", 70, 0, lt, bind="192.0.2.47")
+        _, UO = cl("uflow", "d-path", f"{S2}:8096", 70, 0.002, ut, bind="192.0.2.48")
+        time.sleep(5)
+        s0 = set(sites("tcp", S2, lt)) | set(sites("udp", S2, ut))
+        t = now()
+        r = A.call("PUT", "clients/" + q(d), {"outbound": to, "rules_mode": "custom", "rules": []})
+        time.sleep(40)
+        tr = tally(T, t + 8)
+        ls, us = sites("tcp", S2, lt), sites("udp", S2, ut)
+        old = {k: round(v[1] - t, 2) for k, v in list(ls.items()) + list(us.items()) if k in s0}
+        new = {k: (round(v[0] - t, 2), round(v[1] - t, 2)) for k, v in us.items() if k not in s0}
+        endl = [f"+{x - t:.1f}s {s}" for x, s in rows(LO, t)]
+        res(f"users path {name}: API {str(r)[:60]}; old path at the site until {old}; UDP on the new path {new}; the long TCP: {endl[:4]}; new connections {tr}")
+        if src[to] == "-":
+            check(f"users path {name}: nothing to the site 8 s after the change", not any(k.startswith("SITE ") for k in tr) and all(v < 8 for v in old.values()) and not new, f"{old} {new} {tr}")
+        elif src[to] == EX:
+            check(f"users path {name}: new connections only through the exit, the old path silent in 8 s", not any(k.startswith("SITE ") and k != f"SITE {EX}" for k in tr) and all(v < 8 for k, v in old.items() if k != EX), f"{old} {tr}")
+        if src[cur] != "-":
+            check(f"users path {name}: the old long connection ends (doesn't hang) within 15 s", any("END" in s and x - t < 15 for x, s in rows(LO, t)), str(endl[:4]))
+        cur = to
+        time.sleep(24)
+    # лимит и срок посреди скачивания
+    g = add("g", "g-lim", "direct")
+    o = add("o", "o-other", "direct")
+    time.sleep(12)
+    _, G = cl("long", "g-lim", f"{S2}:8095", 90, 0, "BULKq", bind="192.0.2.49")
+    _, O = cl("long", "o-other", f"{S2}:8095", 160, 0, "OTHER", bind="192.0.2.50")
+    t = now()
+    A.call("PUT", "limits/" + q(g), {"quota_gb": 0.01, "period": "total", "expires": None})
+    time.sleep(45)
+    e = [x for x in rows(G, t) if "END" in x[1]]
+    res(f"users quota 10.7 MB during a download of 1 MB/s: {e}; events {events(t)[:3]}")
+    check("users quota: cut not later than two passes after the limit", bool(e) and e[0][0] - t < 34, f"+{e[0][0] - t:.1f}s" if e else "never")
+    A.call("PUT", "limits/" + q(g), {"quota_gb": None, "period": "total", "expires": None})
+    time.sleep(4)
+    _, G = cl("long", "g-lim", f"{S2}:8095", 60, 0, "EXP", bind="192.0.2.49")
+    time.sleep(3)
+    t = now()
+    A.call("PUT", "limits/" + q(g), {"quota_gb": None, "period": "total", "expires": int(t) + 8})
+    time.sleep(32)
+    e = [x for x in rows(G, t) if "END" in x[1]]
+    check("users expiry during a connection: cut within 12 s of the time", bool(e) and 7 <= e[0][0] - t < 21, f"+{e[0][0] - t - 8:.1f}s after it" if e else "never")
+    check("users limits: another user's connection never noticed", not [x for x in rows(O) if "END" in x[1] or "GAP" in x[1]], str(rows(O)[-2:]))
+    # срок кончился, пока SOCKS5 выключен; включение — ни одного входа
+    A.call("PUT", "limits/" + q(g), {"quota_gb": None, "period": "total", "expires": None})
+    time.sleep(3)
+    A.call("PUT", "limits/" + q(g), {"quota_gb": None, "period": "total", "expires": int(now()) + 6})
+    A.call("PUT", "server", {"socks": {"on": False}})
+    time.sleep(12)
+    _, G = cl("tries", "g-lim", f"{S2}:8095", 40, 0.02, "gexp", bind="192.0.2.49")
+    _, O = cl("tries", "o-other", f"{S2}:8095", 40, 0.02, "ogood", bind="192.0.2.50")
+    time.sleep(3)
+    A.call("PUT", "server", {"socks": {"on": True}})
+    time.sleep(45)
+    tg, to_ = tally(G), tally(O)
+    check("users expired while SOCKS5 was off: not one login after it is on", not any(k.startswith(("SITE", "REP", "CS")) for k in tg), f"expired {tg}; another {to_}")
+    # адрес по наследству
+    a1 = add("heir-a", "heir-a", "direct")
+    time.sleep(12)
+    ipa = peers().get("heir-a")
+    _, LA = cl("long", "heir-a", f"{S1}:8095", 60, 0, "HEIRA", bind="192.0.2.53")
+    _, UA = cl("uflow", "heir-a", f"{S1}:8096", 60, 0.002, "HEIRAU", bind="192.0.2.53")
+    time.sleep(5)
+    had = bool(sites("tcp", S1, "HEIRA")) and bool(sites("udp", S1, "HEIRAU"))
+    t = now()
+    A.call("DELETE", "users/" + q(a1))
+    b1 = A.call("POST", "users", {"name": "heir-b", "proto": "socks", "login": "heir-b", "password": "Stand3b-pass"}).get("public_key")
+    t1 = now()
+    ipb = peers().get("heir-b")
+    _, TB = cl("tries", "heir-b", f"{S1}:8095", 30, 0.02, "HEIRB", bind="192.0.2.54")
+    _, UB = cl("uflow", "heir-b", f"{S1}:8096", 30, 0.002, "HEIRBU", bind="192.0.2.54")
+    time.sleep(38)
+    la = {k: round(v[1] - t, 2) for k, v in list(sites("tcp", S1, "HEIRA").items()) + list(sites("udp", S1, "HEIRAU").items())}
+    res(f"users heir: A {ipa} (Direct, reached SITE1: {had}) deleted and B added in {t1 - t:.2f}s with {ipb}; A's last packet at the site {la}; B (general rules: SITE1 is behind the dead exit) {tally(TB)}")
+    check("users heir: the new user with the same address goes only by his own rules", ipa == ipb and had and not any(k.startswith("SITE ") for k in tally(TB)) and not sites("udp", S1, "HEIRBU"), f"{tally(TB)} udp {sites('udp', S1, 'HEIRBU')}")
+    check("users heir: the deleted user's connections die at once", all(v < 1.5 for v in la.values()), str(la))
+    # docker pause под удалением
+    z = add("z", "z-pause", "direct")
+    time.sleep(12)
+    _, LZ = cl("long", "z-pause", f"{S2}:8095", 70, 0, "PAUSE", bind="192.0.2.55")
+    time.sleep(4)
+    run("docker pause awg-router-socks")
+    t = now()
+    time.sleep(1)
+    r = A.call("DELETE", "users/" + q(z))
+    dt = now() - t - 1
+    tv = now()
+    v = view()
+    res(f"users paused input: DELETE answered {str(r)[:80]} in {dt:.1f}s; «Server» in {now() - tv:.1f}s: running={v.get('running')} listening={v.get('listening')}")
+    time.sleep(22)
+    v = view()
+    res(f"users paused input for 25 s: running={v.get('running')} listening={v.get('listening')} events {events(t)}")
+    run("docker unpause awg-router-socks")
+    t2 = now()
+    time.sleep(6)
+    _, TZ = cl("tries", "z-pause", f"{S2}:8095", 3, 0.2, "ztry", bind="192.0.2.55")
+    time.sleep(10)
+    lz = {k: round(x[1] - t2, 2) for k, x in sites("tcp", S2, "PAUSE").items()}
+    check("users paused input: after it wakes up the deleted user has nothing", all(x < 0.5 for x in lz.values()) and not any(k.startswith(("SITE", "REP")) for k in tally(TZ)), f"last bytes +{lz}s; old login {tally(TZ)}")
+
+
+# ================================================================================================ calm
+def calm():
+    setup()
+    add("b", "b-gen")
+    time.sleep(5)
+    _, B = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.1, "b", bind="192.0.2.44")
+    _, LO = cl("long", "b-gen", f"{S2}:8095", 1500, 0, "CALM", bind="192.0.2.47")
+    r = A.call("PUT", "server", {"socks": {"client_host": "one.one.one.one"}, "confirm": True})
+    time.sleep(75)
+    f = SDIR + "/run/input.json"
+    look = lambda: (os.stat(f).st_mtime, stats().get("reloads"), run("iptables -S INPUT | grep -c awgr-socks").stdout.strip())  # noqa: E731
+    x0, t = look(), now()
+    time.sleep(300)
+    x1 = look()
+    check("calm: 5 minutes without changes (an incoming address by name with several A): the program's file, reloads and rules stay", x0 == x1, f"{x0} → {x1}; events {events(t)}; input.json public {json.load(open(f)).get('public')}; set {str(r)[:60]}")
+    # Docker не отвечает 45 с
+    t = now()
+    run("kill -STOP $(pidof dockerd)")
+    time.sleep(45)
+    v = view()
+    mid = tally(B, t + 1)
+    run("kill -CONT $(pidof dockerd)")
+    time.sleep(25)
+    res(f"calm Docker silent for 45 s: the user {mid}; the panel then running={v.get('running')} listening={v.get('listening')}; events {events(t)}")
+    check("calm Docker silent: users go on, the long connection lives", all(k.startswith("SITE ") for k in mid) and not [s for _, s in rows(LO) if "END" in s], f"{tally(B, t)} {rows(LO)[-2:]}")
+    # нет файла стража, панель остановлена, вход перезапущен
+    run("docker stop -t 12 awg-router")
+    t = now()
+    time.sleep(5)
+    res(f"calm the panel stopped (the usual way): the user {tally(B, t)}")
+    check("calm the panel stopped: users go on", all(k.startswith("SITE ") for k in tally(B, t)), str(tally(B, t)))
+    g = SDIR + "/run/guard.nft"
+    os.rename(g, g + ".off")
+    run("docker restart -t 2 awg-router-socks")
+    time.sleep(8)
+    pid = run("pgrep -f 'python3 -m app.socksinput'").stdout.split()
+    check("calm no guard file: the program isn't started, the port is closed", not pid and all(k.startswith("NOCONN") for k in tally(B, now() - 4)), f"pid {pid} {tally(B, now() - 4)}")
+    os.unlink(g + ".off")
+    t = now()
+    run("docker start awg-router")
+    b0, b1 = back(B, t, 120)
+    res(f"calm no guard file: the panel is back — the user after {round(b1, 1)}s")
+    check("calm no guard file: the panel brings the input back by itself", b1 != -1, f"{tally(B, now() - 5)} pids {run('docker ps --format {{.Names}}').stdout.split()}")
+    for _ in range(60):
+        if "error" not in A.call("GET", "state"):
+            break
+        time.sleep(1)
+    A.call("POST", "login", {"password": os.environ["PANEL_PW"]})
+    # «Вернуть всё напрямую» с «DNS на сервере»: имена у программы входа
+    A.call("PUT", "server", {"panel_dns": True, "client_dns": [c5.SDNS], "confirm": True})
+    A.call("PUT", "settings", {"on_stop": "restore"})
+    time.sleep(25)
+    _, N = cl("tries", "b-gen", "site2.p5c:8095", 200, 0.2, "names", bind="192.0.2.56")
+    _, LR = cl("long", "b-gen", f"{S2}:8095", 200, 0, "REST", bind="192.0.2.57")
+    time.sleep(8)
+    res(f"calm DNS on the server: by name {tally(N)}")
+    t = now()
+    run("docker stop -t 15 awg-router")
+    t2 = now()
+    time.sleep(20)
+    res(f"calm «send everything direct»: the stop took {t2 - t:.1f}s; by address {tally(B, t)}; by name {tally(N, t2 + 1)}; the long connection {rows(LR, t)[:3]}")
+    check("calm «send everything direct»: users go on, by name too", all(k.startswith("SITE ") for k in tally(B, t2 + 8)) and all(k.startswith("SITE ") for k in tally(N, t2 + 8)), f"{tally(B, t2 + 8)} {tally(N, t2 + 8)}")
+    run("docker update --restart no awg-router; systemctl restart docker", 120)
+    time.sleep(20)
+    last = tally(B, now() - 8)
+    check("calm Docker restarted without the panel: the port is closed", all(k.startswith(("NOCONN", "SILENT")) for k in last), str(last))
+    res("calm containers without the panel: " + run("docker ps -a --format '{{.Names}} {{.Status}}' | tr '\\n' ';'").stdout)
+
+
+if __name__ == "__main__":
+    grp = os.environ.get("G3B", "paths")
+    try:
+        {"paths": paths, "fw": fw, "users": users, "calm": calm}[grp]()
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check(f"{grp}: the scenario reached its end", False, repr(e)[:300])
+    finally:
+        for p in bg:
+            if p.poll() is None:
+                p.send_signal(signal.SIGTERM)

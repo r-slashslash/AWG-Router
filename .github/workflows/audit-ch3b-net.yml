@@ -1,0 +1,57 @@
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 3б (1.27.0): вход SOCKS5, сторона панели, — на настоящей новой установке кода dec0615 на машинах GitHub.
+# Основа — стенд части 3а (audit/p5c этапа 2.4). Группы — audit/ch3b/g3b.py; какие идут — слова «only:<id>» в сообщении коммита, без них —
+# все. Удалить с веткой audit-tmp-ch3b-net.
+name: audit-ch3b-net
+on:
+  push:
+    branches: [audit-tmp-ch3b-net]
+permissions:
+  contents: read
+jobs:
+  stand:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: c-paths, mode: container, group: paths}
+          - {id: h-paths, mode: host, group: paths}
+          - {id: c-fw, mode: container, group: fw}
+          - {id: h-fw, mode: host, group: fw}
+          - {id: c-users, mode: container, group: users}
+          - {id: h-users, mode: host, group: users}
+          - {id: c-calm, mode: container, group: calm}
+          - {id: h-calm, mode: host, group: calm}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    name: ${{ matrix.id }}
+    env:
+      C5: sudo env C5_LOGS=/root/c5/logs bash audit/p5c/c5.sh ${{ matrix.mode }}
+      RUN: ${{ !contains(github.event.head_commit.message, 'only:') || contains(github.event.head_commit.message, format('only:{0}', matrix.id)) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: env.RUN == 'true'
+      - name: Machine and the branch archive
+        if: env.RUN == 'true'
+        run: |
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; free -m | head -2
+          sudo mkdir -p /root/c5/logs
+          tar --exclude=./.git --exclude=./audit --exclude=./.github -czf /tmp/branch.tgz --transform 's,^\.,awg-router,' .
+          sudo cp /tmp/branch.tgz /root/c5/branch.tgz
+      - name: Install the branch
+        if: env.RUN == 'true'
+        run: $C5 install
+      - name: Networks
+        if: env.RUN == 'true'
+        run: $C5 net
+      - name: Dead exit, Direct list, DNS servers of the stand
+        if: env.RUN == 'true'
+        run: $C5 prep
+      - name: SOCKS5 on and users
+        if: env.RUN == 'true'
+        run: $C5 socks
+      - name: Group
+        if: env.RUN == 'true'
+        run: $C5 ch3b ${{ matrix.group }}
+      - name: Logs
+        if: always() && env.RUN == 'true'
+        run: $C5 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 400
