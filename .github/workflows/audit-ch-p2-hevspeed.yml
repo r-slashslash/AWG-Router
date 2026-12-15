@@ -22,8 +22,8 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq nftables strace "linux-modules-extra-$(uname -r)" >/dev/null
-          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem
+          sudo apt-get install -y -qq nftables strace >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem; }
           python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
           for v in old new nodelay v221; do
             sha=c5584feca8f6df70ee53eb2879e034b849a3d15a
