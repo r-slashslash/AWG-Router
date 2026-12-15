@@ -186,9 +186,8 @@ def upst(eng, uid, **kw):
 # ------------------------------------------------------------------ sw: 1а.01, 1а.18
 def sw(eng, ctx):
     wpk, apk, spk = ctx["wpk"], ctx["apk"], ctx["spk"]
-    for label, setup in (("same policy for all", None),
-                         ("WireGuard Block, SOCKS5 the dead exit, AmneziaWG the exit", lambda: (
-                             policy(eng, wpk, outbound="block"), policy(eng, apk, outbound="up:" + s2c.UID), policy(eng, spk, outbound="up:" + s3c.DEAD)))):
+    for label, setup in (("WireGuard Block, SOCKS5 the exit, AmneziaWG Direct: WireGuard's switch moves the number of SOCKS5's policy", lambda: (
+                             policy(eng, wpk, outbound="block"), policy(eng, apk, outbound="direct"), policy(eng, spk, outbound="up:" + s2c.UID))),):
         if setup:
             setup()
         settle(eng, 8)
@@ -204,10 +203,14 @@ def sw(eng, ctx):
             off()
             time.sleep(8)
             s1 = syns()
+            from app.engine import dns as dm
+            pols = json.load(open(dm.DNS_CONF))["dom"]["clients"]
             on()
             time.sleep(8)
             s2 = syns()
             got = done(p)
+            pols = (pols, json.load(open(dm.DNS_CONF))["dom"]["clients"])
+            res(f"SW [{label}] {step}: policies of clients in dns.json while off -> on: {pols}")
             res(f"SW [{label}] {step} off-on under the other's 50 names/s: {got}; new connections to D1/D2: off {[b - a for a, b in zip(s0, s1)]}, "
                 f"on {[b - a for a, b in zip(s1, s2)]}; the same program {pid is not None and eng.dns is not None and eng.dns.proc.pid == pid}; {bp.done()}")
             C.reconnect(C.WCLI_NS)
@@ -384,8 +387,7 @@ def kill(eng, ctx):
                 sv = eng.srv.server_view()
                 seen[-1] += ({k: sv.get(k) for k in ("panel_dns", "panel_dns_state", "panel_dns_addr", "panel_dns_addrs")},) if len(seen) in (2, 3) else ()
                 if cur[0] is None:
-                    cfg = eng.srv.client_config(ctx["apk"])["conf"]
-                    seen[-1] += ([x for x in cfg.splitlines() if x.startswith("DNS")],)
+                    seen[-1] += (("DNS in configs", sv.get("dns_configs")),)
             if q.poll() is not None and w.poll() is not None:
                 break
             time.sleep(0.1)
