@@ -1,0 +1,15 @@
+# TEMPORARY audit stand, check ch part 1a: how long real DNS servers think about slow names (audit/ch1a/slow.py). Word 'slow:'.
+name: audit-ch1a-slow
+on:
+  push:
+    branches: [audit-tmp-ch1a-g]
+permissions:
+  contents: read
+jobs:
+  slow:
+    if: contains(github.event.head_commit.message, 'slow:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: python3 audit/ch1a/slow.py
