@@ -982,5 +982,92 @@ rcap)  # разбор записи: каждое соединение к пор�
   for u in loc out4 out6; do [ -s "$L/sp-$u.log" ] && res "rcap: SOCKS5 probes $u from the VPS (one connection every 0.3 s, UDP every fifth): $(awk '{print $2}' "$L/sp-$u.log" | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}')"; done
   res "rcap: the SOCKS5 program's log (tail): $(docker logs --tail 30 awg-router-socks 2>&1 | tail -n 12 | tr '\n' '|' | noip | cut -c1-900)" ;;
 
+# ---- проверка Ч, часть 4а ----
+cutpull)  # обновление, у которого скачивание образа встало посреди: исходящие пакеты root к TCP 443 пропадают (Docker — root, раннер — нет)
+  v0=$(ver); log="$L/update-cutpull.log"; docker image prune -f >/dev/null 2>&1
+  i0=$(docker ps -a --format '{{.Names}} {{.ID}} {{.Image}}' | sort | sha256sum); t0=$(date +%s.%N); r0=$(rxb); mark "update with the download cut in the middle"
+  AWGR_SRC_URL="file://$P/branch.tgz" timeout 3000 awg-router update </dev/null >"$log" 2>&1 &
+  up=$!
+  for _ in $(seq 1 1200); do grep -q 'Downloading the panel' "$log" 2>/dev/null && break; sleep 0.1; done
+  r1=$(rxb); for _ in $(seq 1 600); do [ $(( $(rxb) - r1 )) -gt "$3" ] && break; sleep 0.05; done
+  nft -f - <<NFT
+table inet awgrcut {
+  chain o { type filter hook output priority -300; policy accept; meta skuid 0 oifname "$HIF" tcp dport 443 counter drop; }
+}
+NFT
+  res "cutpull: the download stopped after $(mb $(( $(rxb) - r1 ))) MB ($(since "$t0")s from the start); from here the registry is silent"
+  wait "$up"; rc=$?; t1=$(date +%s.%N)
+  nft delete table inet awgrcut
+  hide_secrets "$DIR"; scrub_logs "$L"
+  res "cutpull: update rc=$rc, $(since "$t0")s in all, rx $(mb $(( $(rxb) - r0 ))) MB; the panel now $(ver) (was $v0)"
+  res "cutpull: the installer said: $(grep -E 'Downloading|Could not|building it here|Not enough|Build failed|Nothing' "$log" | sed 's/\x1b\[[0-9;]*m//g' | tr -s ' ' | tr '\n' '|' | cut -c1-600 | noip)"
+  [ "$i0" = "$(docker ps -a --format '{{.Names}} {{.ID}} {{.Image}}' | sort | sha256sum)" ] && res "cutpull: the same containers (as it must)" || res "cutpull: FAIL the containers changed"
+  res "cutpull: the AmneziaWG client through it: $(gap "$L/probe.log" "$t0" "$t1" 3)"
+  disk "after cutpull" ;;
+
+cutwipe)  # «убрать всё», и посреди модуля удаления пропало питание (reboot -f -f): после конца задания, из службы
+  sitecnt "$L/seg-$(date +%s).json"; systemctl enable awgr25-probe.service >/dev/null 2>&1
+  cat >"$P/cutwipe.sh" <<CW
+#!/bin/bash
+sleep 25
+echo "\$(date +%s.%N) uninstall: remove everything (to be cut)" >>$L/marks.txt
+( printf 'yes\n2\n2\n' | script -qec "awg-router uninstall" /dev/null >$L/uninstall-cut.log 2>&1 ) &
+for _ in \$(seq 1 1500); do
+  docker container inspect awg-router >/dev/null 2>&1 || { docker ps --format '{{.Names}}' | grep -q 'awg-router-run' && break; }
+  sleep 0.02
+done
+sleep $3
+echo "\$(date +%s.%N) power off in the middle: \$(docker ps -a --format '{{.Names}}={{.State}}' | grep -E 'awg|amnezia' | tr '\n' ' ')" >>$L/marks.txt
+sync $L/marks.txt $L/uninstall-cut.log
+systemctl reboot --force --force
+CW
+  chmod 755 "$P/cutwipe.sh"
+  systemd-run --unit=awgr25-cutwipe "$P/cutwipe.sh" >/dev/null 2>&1 && res "cutwipe: scheduled" ;;
+
+aftercut)  # что осталось после выключения посреди удаления, потом та же команда ещё раз
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; do sleep 5; done
+  res "aftercut: $(grep -E 'uninstall: remove|power off' "$L/marks.txt" | tail -2 | cut -d' ' -f2- | tr '\n' '|')"
+  res "aftercut: containers now: [$(docker ps -a --format '{{.Names}}={{.State}}' | grep -E 'awg|amnezia' | tr '\n' ' ')], helper $([ -x /usr/local/bin/awg-router ] && echo there || echo gone), folder $([ -d "$DIR" ] && echo there || echo gone), keys $([ -f "$DIR/awg-server/data/awg0.conf" ] && echo there || echo gone), guard $([ -f "$DIR/awg-server/data/awgr-guard-awg0.nft" ] && echo yes || echo no), panel image $(docker image inspect awg-router:latest >/dev/null 2>&1 && echo there || echo gone)"
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  res "aftercut: the AmneziaWG client since the boot: SITE1 answers $(awk -v t="$t0" '$1 >= t && $2 == "OK"' "$L/probe.log" | wc -l), $(gap "$L/probe.log" "$t0" "$(date +%s)" 3)"
+  mark "the same command again"
+  c="awg-router uninstall"; [ -x /usr/local/bin/awg-router ] || c="bash $DIR/install.sh --uninstall"
+  printf 'yes\n2\n2\n' | timeout 900 script -qec "$c" /dev/null >"$L/uninstall.log" 2>&1; rc=$?
+  res "aftercut: again ($c) rc=$rc: $(sed 's/\x1b\[[0-9;]*m//g' "$L/uninstall.log" | tr -d '\r' | grep -E 'Removed|removed|Done|gone|could not|Could not' | tr '\n' '|' | cut -c1-900 | noip)"
+  res "aftercut: left: containers [$(docker ps -a --format '{{.Names}}' | grep -E 'awg|amnezia' | tr '\n' ' ')] images [$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E 'awg|amnezia' | tr '\n' ' ')] folder $([ -e "$DIR" ] && echo LEFT || echo gone) module $([ -d /sys/module/amneziawg ] && echo loaded || echo no) marked ufw rules $(ufw show added 2>/dev/null | grep -c "'awg-router'")" ;;
+
+appct)  # контейнер AmneziaWG не панелью: образ сервера 1.26.0 под именем amnezia-awg2 (как у приложения), порт 4711
+  rm -f "$P"/wgc.conf "$P"/sport "$P"/ucli0.conf "$P"/client-addr "$P"/pk-*; echo container >"$P/mode"
+  tmp=$(mktemp -d); curl -fsSL --retry 3 -o "$tmp/a.tgz" "$REL_URL" && tar -xzOf "$tmp/a.tgz" awg-router/IMAGES >"$P/rel-images"; rm -rf "$tmp"
+  rp=$(sed -n 's/^PANEL_IMAGE=//p' "$P/rel-images"); rs=$(sed -n 's/^SERVER_IMAGE=//p' "$P/rel-images")
+  pullone "$rs" app-s >/dev/null; pullone "$rp" app-p >/dev/null; docker tag "$rs" amnezia-awg2
+  mkdir -p "$P/appconf"; docker run --rm --network none -v "$P/appconf:/out" "$rp" python3 -m app.initserver --out /out --port 4711 --subnet 10.8.2.0/24
+  printf '%s\n' '#!/bin/bash' 'awg-quick down /opt/amnezia/awg/awg0.conf 2>/dev/null' 'awg-quick up /opt/amnezia/awg/awg0.conf' 'iptables -A FORWARD -i awg0 -j ACCEPT' \
+    'iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT' 'iptables -t nat -A POSTROUTING -s 10.8.2.0/24 -j MASQUERADE' 'tail -f /dev/null' >"$P/app-start.sh"
+  chmod 755 "$P/app-start.sh"
+  docker create --name amnezia-awg2 --restart always --log-driver none --cap-add=NET_ADMIN --cap-add=SYS_MODULE --device /dev/net/tun -p 4711:4711/udp \
+    -v /lib/modules:/lib/modules --sysctl net.ipv4.conf.all.src_valid_mark=1 amnezia-awg2 >/dev/null
+  docker cp "$P/appconf/." amnezia-awg2:/opt/amnezia/awg/ >/dev/null; docker cp "$P/app-start.sh" amnezia-awg2:/opt/amnezia/start.sh >/dev/null
+  docker start amnezia-awg2 >/dev/null; sleep 4; docker image rm "$rp" >/dev/null 2>&1; rm -rf "$P/appconf"
+  ufw allow 4711/udp >/dev/null 2>&1
+  res "appct: the container not made by the panel: $(cst amnezia-awg2)"
+  mkdir -p "$DIR" && tar -xzf "$P/branch.tgz" --strip-components=1 -C "$DIR"; mark "new install of the branch next to it"
+  env AWGR_MODE=container AWGR_APP=keep AWGR_ACCESS=ssh bash "$DIR/install.sh" </dev/null >"$L/install.log" 2>&1; rc=$?; hide_secrets "$DIR"; tail -n 4 "$L/install.log" | noip
+  t=$(wait_panel 1.27.0 300) && res "appct: install rc=$rc, the panel sees it (${t}s); its policy now $(cst amnezia-awg2)" || res "appct: FAIL install rc=$rc"
+  iv "app: installed" ;;
+
+appun)  # удаление «убрать настройки» при контейнере не панелью: он остаётся и работает, автозапуск возвращён
+  mark "uninstall next to the container not made by the panel"; t0=$(date +%s.%N)
+  printf 'yes\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$L/uninstall-app.log" 2>&1; rc=$?
+  res "appun: uninstall rc=$rc: $(sed 's/\x1b\[[0-9;]*m//g' "$L/uninstall-app.log" | tr -d '\r' | grep -E 'stays|starts on its own|Removed|Done|DNS' | tr '\n' '|' | cut -c1-700 | noip)"
+  sleep 25; res "appun: the container: $(cst amnezia-awg2), image name amnezia-awg2 $(docker image inspect amnezia-awg2 >/dev/null 2>&1 && echo there || echo GONE), module $([ -d /sys/module/amneziawg ] && echo loaded || echo GONE), folder $([ -e "$DIR" ] && echo LEFT || echo gone), panel containers [$(docker ps -a --format '{{.Names}}' | grep awg-router | tr '\n' ' ')]"
+  t=$(wait_site2 60) && res "appun: its client reaches SITE2 (${t}s)" || res "appun: FAIL its client does NOT reach SITE2" ;;
+
+appboot)  # после настоящей перезагрузки без панели
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; do sleep 5; done
+  res "appboot: after the real boot without the panel: $(cst amnezia-awg2)"
+  t=$(wait_site2 120) && res "appboot: its client reaches SITE2 (looked ${t}s)" || res "appboot: FAIL its client does NOT reach SITE2"
+  docker rm -f amnezia-awg2 >/dev/null 2>&1; docker image rm -f amnezia-awg2 >/dev/null 2>&1; ufw delete allow 4711/udp >/dev/null 2>&1 ;;
+
 *) echo "unknown step $STEP"; exit 2 ;;
 esac
