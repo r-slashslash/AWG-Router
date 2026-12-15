@@ -1144,6 +1144,16 @@ tohost)  # тот же переход ещё раз (после возврата
   t=$(wait_site2 120) && res "tohost: rc=$rc, the AmneziaWG client reaches SITE2 (${t}s)" || res "tohost: FAIL rc=$rc, SITE2 NOT reached"
   w4b "tohost" ;;
 
+kback)  # вернуть модуль ядра с источником Amnezia и kernel.panic, когда vpsback не смог: зеркало Ubuntu в эту минуту обновлялось
+  # (apt-get update: "File has unexpected size … Mirror sync in progress?"); до десяти попыток, $P к этому времени уже нет
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    AWGR_YES=y timeout 1800 bash "$SRC/install.sh" --install-kernel </dev/null >"$L/kback-$i.log" 2>&1; rc=$?
+    res "kback: try $i rc=$rc: $(sed 's/\x1b\[[0-9;]*m//g' "$L/kback-$i.log" | tail -n 4 | tr '\n' ' ' | noip | cut -c1-400)"
+    [ "$rc" = 0 ] && break
+    sleep 180
+  done
+  [ "$rc" = 0 ] ;;
+
 keepinst)  # удаление «оставить», потом новая установка поверх оставленного: работает ровно оставленное, с теми же ключами
   mark "uninstall: keep the servers"; printf 'yes\n1\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$L/uninstall-keep.log" 2>&1; rc=$?
   res "keepinst: uninstall (keep the servers, remove the settings) rc=$rc: $(sed 's/\x1b\[[0-9;]*m//g' "$L/uninstall-keep.log" | tr -d '\r' | grep -E 'kept|stay|Done|Remove|remove' | tr '\n' '|' | cut -c1-600 | noip)"
