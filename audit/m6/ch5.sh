@@ -8,6 +8,7 @@
 #   c5env  — опечатки в AWGR_* (4б.16)
 #   c5for  — чужой сервер хоста: VAR move | this | new, V6=1 — двойной стек (4б.17)
 #   c5ctrl — Ctrl+C на вопросах после «новый сервер вместо этого» (4б.18)
+#   c5apt — мёртвый источник apt и модуль ядра при новой установке
 #   c5noenv — установка без HOME и терминала, «curl | bash» (4б.19)
 #   c5upmode — 1.26.0 → ветка и переход режима одной командой (4б.20)
 #   c5h35  — свой контейнер «создан, ни разу не запущен» (4б.02)
@@ -309,6 +310,18 @@ c5_chain() {
       mkdir -p /root/other; cp -a "$DIR/awg-server/data/." /root/other/; docker stop -t 2 awg-router >/dev/null; c5_created /root/other; docker start awg-router >/dev/null; c5_see "another folder (not ours)" 100
       docker stop -t 2 awg-router >/dev/null; c5_created; docker start awg-router >/dev/null; c5_see "ours again" 110; wait_s2 60 >/dev/null
       awg_off "h35"; docker stop -t 2 awg-router >/dev/null; c5_created; docker update --restart no amnezia-awg2 >/dev/null; docker start awg-router >/dev/null; c5_see "switched off in the panel" 100; win "h35: the end" ;;
+    c5apt)     # в системе один мёртвый источник apt (чужой PPA без этого выпуска: 404) — ставится ли модуль ядра при новой установке
+      c5_aptview() { apt-get update -qq >"$LOGS/apt.out" 2>&1; res "$1: apt-get update rc=$?: $(tail -n 2 "$LOGS/apt.out" | tr '\n' ' ' | cut -c1-260)"; apt-get install -y -qq --reinstall bc >/dev/null 2>&1; res "$1: apt-get install of a package rc=$?"; }
+      c5_eng() { res "$1: module loaded [$(cat /sys/module/amneziawg/version 2>/dev/null)], package [$(dpkg-query -W -f '${Package}=${db:Status-Abbrev} ' amneziawg-dkms amneziawg 2>/dev/null)], engine in the panel [$(api GET server | jqp '[d.get("engine"), (d.get("kernel") or {}).get("state")]' 2>/dev/null)]"; }
+      c5_aptview "a clean machine"
+      [ "${VAR:-dead}" = dead ] && { echo 'deb [trusted=yes] https://ppa.launchpadcontent.net/amnezia/no-such-ppa/ubuntu noble main' >/etc/apt/sources.list.d/old-ppa.list; c5_aptview "with a dead source"; }
+      c5_unpack; log="$LOGS/c5apt.log"
+      c5_run "$log" env AWGR_INSTALL=container AWGR_ACCESS=ssh bash "$DIR/install.sh"; rc=$?
+      c4_says "$log" "new install" 40; res "c5apt ${VAR:-dead}: rc=$rc"; grep -iE -A6 'kernel module' "$log" | head -24; c5_eng "c5apt ${VAR:-dead}: after the install"
+      [ "${VAR:-dead}" = dead ] || return 0
+      c5_run "$LOGS/k1.log" env AWGR_YES=y awg-router install-kernel; res "awg-router install-kernel, the source still there: rc=$?: $(tail -n 3 "$LOGS/k1.log" | tr '\n' ' ' | cut -c1-300)"
+      rm -f /etc/apt/sources.list.d/old-ppa.list
+      c5_run "$LOGS/k2.log" env AWGR_YES=y awg-router install-kernel; res "awg-router install-kernel, the source removed: rc=$?: $(tail -n 3 "$LOGS/k2.log" | tr '\n' ' ' | cut -c1-300)"; c5_eng "c5apt: the end" ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }

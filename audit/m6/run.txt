@@ -1,5 +1,2 @@
-for-move-6-d24
-for-move-6-d26
-for-move-6-d27
-own-host
-both
+apt-dead
+apt-ok

@@ -93,6 +93,8 @@ jobs:
           - {id: for-move-6-d27, chain: c5for, mode: host, var: move, v6: "1", os: ubuntu-22.04, docker: "27.5"}
           - {id: own-host, chain: c5own, mode: own}
           - {id: both, chain: c5both, mode: host}
+          - {id: apt-dead, chain: c5apt, mode: own, var: dead}
+          - {id: apt-ok, chain: c5apt, mode: own, var: ok}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}
