@@ -23,7 +23,7 @@ async def one(path, box):
         w.close()
         box.append((first, n, "ok", t - T0))
     except Exception as e:  # noqa: BLE001
-        box.append((time.monotonic() - t, 0, type(e).__name__, t - T0))
+        box.append((time.monotonic() - t, 0, type(e).__name__ + (f' {e.errno}' if getattr(e, 'errno', None) else ''), t - T0))
 
 
 async def main():

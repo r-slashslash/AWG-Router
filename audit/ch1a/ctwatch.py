@@ -12,7 +12,10 @@ def one(p):
 
 
 def st():
-    ls = one("/proc/net/stat/nf_conntrack").splitlines()
+    try:
+        ls = one("/proc/net/stat/nf_conntrack").splitlines()
+    except OSError:                        # ядро без CONFIG_NF_CONNTRACK_PROCFS (Ubuntu 24.04)
+        return {}
     k = ls[0].split()
     v = [[int(x, 16) for x in ln.split()] for ln in ls[1:]]
     return {n: sum(r[k.index(n)] for r in v) for n in ("drop", "early_drop", "insert_failed") if n in k}
@@ -24,7 +27,7 @@ while time.time() - t0 < SECS:
     c = int(one("/proc/sys/net/netfilter/nf_conntrack_count"))
     s = st()
     top = max(top, c)
-    if first is None and s["drop"] > b["drop"]:
+    if first is None and s.get("drop", 0) > b.get("drop", 0):
         first = round(time.time() - t0, 1)
     line.append(c)
     time.sleep(1)
