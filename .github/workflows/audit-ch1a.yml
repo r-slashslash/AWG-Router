@@ -1,0 +1,208 @@
+# TEMPORARY audit stand, check ch part 1a (DNS on the server, the program): the test VPS in Russia (audit/vps25/vps.sh + audit/ch1a/steps.sh).
+# The image of the branch with a recording DNS program (app/dnsproxy_rec.py) - audit-ch1a-panel in ghcr.io. Words in the commit message:
+#   phase:w - container mode, DNS under 300 and 100 new names a second, every name recorded; switches; host mode, the same; stop with
+#             "send everything direct"; a real reboot without the panel; the panel back; container mode again, stop; the VPS as it was.
+#   phase:cl - clean up after a failed phase.
+# Delete together with the branch audit-tmp-ch1a-vps; the owner deletes the tag.
+name: audit-ch1a-vps
+on:
+  push:
+    branches: [audit-tmp-ch1a-vps]
+permissions:
+  contents: read
+concurrency:
+  group: audit-ch1a-vps
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:w')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the image (amd64), audit-ch1a-panel
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          docker build -q -t "$repo:audit-ch1a-panel" .
+          for i in 1 2 3; do docker push -q "$repo:audit-ch1a-panel" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-ch1a-panel")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
+  w1:
+    if: ${{ !cancelled() && needs.images.result == 'success' }}
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (own container)
+        run: $V pre container
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch
+        run: $V up branch
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: A list of 300 000 domains, Direct
+        run: $V dlist
+      - name: Container - DoT, 300/s and 100/s
+        if: always()
+        run: $V n30 "container DoT" dot "1.1.1.1, 9.9.9.9" 6 4
+      - name: Container - DoH, 300/s and 100/s
+        if: always()
+        run: $V n30 "container DoH" doh "77.88.8.8, 8.8.8.8" 3 2
+      - name: Full re-reads under load
+        if: always()
+        run: $V reread "container DoH"
+      - name: Switches under load
+        if: always()
+        run: $V swdns "container"
+      - name: Host mode
+        if: always()
+        run: $V moveg host
+      - name: Host - DoT, 300/s and 100/s
+        if: always()
+        run: $V n30 "host DoT" dot "1.1.1.1, 9.9.9.9" 12 6
+      - name: Switches under load
+        if: always()
+        run: $V swdns "host"
+      - name: Host after the switches - DoT
+        if: always()
+        run: $V n30 "host DoT after the switches" dot "1.1.1.1, 9.9.9.9" 10 4
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Stop with everything direct, host mode
+        if: always()
+        run: $V stopr
+      - name: The panel will not start at boot
+        if: always()
+        run: $V awayboot
+      - name: Reboot in 20 s
+        if: always()
+        run: $V reboot "no panel at boot, everything direct (host mode)"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  ww1:
+    if: ${{ !cancelled() && needs.w1.result != 'skipped' }}
+    needs: [w1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  w2:
+    if: ${{ !cancelled() && needs.ww1.result != 'skipped' }}
+    needs: [ww1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot without the panel, then the panel back
+        if: always()
+        run: $V awaypost
+      - name: Container mode
+        if: always()
+        run: $V moveg container
+      - name: Stop with everything direct, container mode
+        if: always()
+        run: $V stopr
+      - name: Records and their analysis
+        if: always()
+        run: $V rsums
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  cl:
+    if: ${{ contains(github.event.head_commit.message, 'phase:cl') }}
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"

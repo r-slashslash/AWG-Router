@@ -1,0 +1,165 @@
+# shellcheck shell=bash disable=SC2154
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 1а: шаги DNS на тестовом VPS (подключается из audit/vps25/vps.sh). Программа DNS — app/dnsproxy_rec.py
+# (dnsproxy.py как есть + запись в data/rec). Основа нагрузки — audit/vps24 этапа 2.4 (dnsg, dotg, hostg, dnsload, фаза h).
+A="$SRC/audit/ch1a"; REC="$DIR/data/rec"; mkdir -p "$REC"
+in_ns() { local p; p=$(docker inspect -f "{{.State.Pid}}" "$1" 2>/dev/null); shift; [ -n "$p" ] && [ "$p" != 0 ] && nsenter -t "$p" -n "$@"; }
+pause() { pkill -STOP -f "python3 $P/(probe|spoll|sprobe)\.py" 2>/dev/null; }
+resume() { pkill -CONT -f "python3 $P/(probe|spoll|sprobe)\.py" 2>/dev/null; }
+dq() { ip netns exec "$1" python3 "$A/dq.py" "${3:-$DNSIP}" "$2" 1 2>&1; }
+dnsstate() {
+  res "$1: DNS programs [$(python3 "$A/memwatch.py" pids)]"
+  res "$1: Server tab DNS $(api GET server | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+keep = ("client_dns", "panel_dns", "panel_dns_enc", "panel_dns_addrs", "panel_dns_state")
+print(json.dumps({k: d.get(k) for k in keep})[:700])' | noip)"
+}
+setdns() { # $1 doh|dot|plain $2 серверы
+  res "setdns $1: $(api PUT server "{\"client_dns\": \"$2\", \"panel_dns\": true, \"panel_dns_enc\": \"$1\", \"confirm\": true}" | head -c 160 | noip)"
+  for i in $(seq 1 60); do sleep 1; dq ucli "z$i$RANDOM.awgr6.test" | grep -q '^RC3' && break; done
+  res "setdns $1: a new name answered after ${i}s"; sleep 4
+}
+load1() { # $1 метка, $2 сеть, $3 в секунду, $4 с, $5 повторы
+  REPEAT=${5:-0} DUMP="$L/dump.json" ip netns exec "$2" python3 "$A/dnsload.py" "$DNSIP" "$3" "$4" awgr6.test "$1" 5 >"$L/dl.txt" 2>&1
+  grep '^RESULT' "$L/dl.txt" | sed "s/^RESULT /RESULT $MODE /" | tee -a "$L/results.txt"
+  if ! grep -q '^RESULT.*no answer in 5 s: 0$' "$L/dl.txt" || grep -q 'RC2' "$L/dl.txt"; then
+    grep '^T ' "$L/dl.txt" | grep -v 'none 0$' | head -8
+    sleep 2; python3 "$A/rsum.py" "$REC" "$L/dump.json" "$1" | noip | tee -a "$L/rsum.txt"
+  fi
+  find "$REC" -name 'rec-*.jsonl' -mmin +6 -delete
+}
+addsrv() { # $1 адрес сервера в VPN: клиенту — маршрут и AllowedIPs (запросы к адресу из конфига)
+  grep -q "$1/32" "$P/ucli0.conf" || sed -i "s#^AllowedIPs = .*#&, $1/32#" "$P/ucli0.conf"
+  ip netns exec ucli "$P/bin/awg" setconf ucli0 "$P/ucli0.conf"; ip netns exec ucli ip route replace "$1/32" dev ucli0
+}
+case "$STEP" in
+dlist)  # список 300 000 доменов «Напрямую» (в нём awgr6.test и ya.ru)
+  python3 - "$P/big.txt" <<'PY'
+import sys
+with open(sys.argv[1], "w") as f:
+    f.write("awgr6.test\nya.ru\n")
+    for i in range(299998):
+        f.write(f"n{i}.d{i % 997}.awgr6-list.net\n")
+PY
+  pkill -f "http.server --bind 127.0.0.1 8091" 2>/dev/null
+  systemd-run --unit=awgr25-list python3 -m http.server --bind 127.0.0.1 8091 --directory "$P" >/dev/null 2>&1
+  sleep 1
+  big=$(api POST lists '{"kind": "domains", "source": "http://127.0.0.1:8091/big.txt", "name": "big300k"}' | jq_py 'd["id"]') \
+    || { res "dlist: FAIL the list was not added"; exit 1; }
+  echo "$big" >"$P/big"
+  r=$(api PUT routing "{\"default\": \"up:$(cat "$P/eid")\", \"rules\": [{\"lists\": [\"$(cat "$P/lid2")\"], \"outbound\": \"direct\"}, {\"lists\": [\"ru\"], \"outbound\": \"direct\", \"enabled\": true}, {\"lists\": [\"$big\"], \"outbound\": \"direct\"}]}")
+  echo "$r" | grep -q http_error && res "dlist: FAIL routing $(echo "$r" | head -c 300)"
+  t0=$(date +%s)
+  for i in $(seq 1 60); do dq ucli "y$i$RANDOM.awgr6.test" | grep -q '^RC3' && break; sleep 5; done
+  res "dlist: a name of the list answered after $(( $(date +%s) - t0 ))s: [$(dq ucli "q$RANDOM.awgr6.test")] ya.ru [$(dq ucli ya.ru)] vk.com (Default - the dead exit) [$(dq ucli vk.com)] canary [$(dq ucli use-application-dns.net)]"
+  dnsstate dlist ;;
+
+n30)  # $3 метка, $4 doh|dot, $5 серверы, $6 кругов по 300/с × 20 с, $7 кругов по 100/с × 30 с
+  lab=$3; pause; setdns "$4" "$5"
+  python3 "$A/memwatch.py" $(( ($6 * 27) + ($7 * 37) )) 1 "$MODE $lab" >"$L/mw.txt" 2>&1 &
+  mw=$!
+  for k in $(seq 1 "$6"); do load1 "$lab 300/s #$k" ucli 300 20; sleep 3; done
+  for k in $(seq 1 "$7"); do load1 "$lab 100/s #$k" ucli 100 30; sleep 3; done
+  wait "$mw"; grep -E "dnsproxy|sniproxy|panel" "$L/mw.txt" | tee -a "$L/results.txt"
+  dnsstate "$lab"; resume ;;
+
+reread)  # $3 метка: полные перечитывания под нагрузкой (SIGHUP раз в 2 с) — сколько стоит цикл, потери, соединения
+  lab=$3; pause
+  pid=$(python3 "$A/memwatch.py" pids | sed -n 's/.*dnsproxy\[[^]]*\]=\([0-9]*\).*/\1/p')
+  ( sleep 4; for k in 1 2 3 4 5 6 7 8; do kill -HUP "$pid"; sleep 2; done ) &
+  load1 "$lab under a full re-read every 2 s" ucli 100 24
+  python3 "$A/rsum.py" "$REC" "$L/dump.json" "$lab re-reads" | noip
+  res "$lab: descriptors of the program $(ls /proc/"$pid"/fd 2>/dev/null | wc -l)"; resume ;;
+
+moveg)  # $3 host | container: переход режима
+  t0=$(date +%s.%N); mark "reconfigure to $3 mode"
+  AWGR_MODE="$3" AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$L/reconf.log" 2>&1
+  res "moveg $3: reconfigure rc=$? in $(since "$t0")s"; hide_secrets "$DIR"; tail -n 3 "$L/reconf.log" | noip
+  echo "$3" >"$P/mode"
+  t=$(wait_panel 1.27.0 300) && res "moveg $3: the panel sees the server after ${t}s" || res "moveg $3: FAIL the panel does NOT see the server"
+  live 7200
+  t=$(wait_site2 180) && res "moveg $3: the AmneziaWG client reaches SITE2 (${t}s)" || res "moveg $3: FAIL AmneziaWG: SITE2 NOT reached"
+  t=$(wait_wg 180) && res "moveg $3: the WireGuard client reaches SITE2 (${t}s)" || res "moveg $3: FAIL the WireGuard client: SITE2 NOT reached"
+  dnsstate "moveg $3" ;;
+
+swdns)  # $3 метка: выключатели под непрерывными новыми именами — потери, тот же процесс, полное или лёгкое перечитывание
+  lab=$3; pause; p0=$(python3 "$A/memwatch.py" pids)
+  sw() { sleep "$1"; mark "$lab: $2"; local a; a=$(date +%s.%N); r=$(api PUT server "$3"); res "$lab: $2 answered in $(since "$a")s: $(echo "$r" | head -c 90 | noip)"; }
+  ( sw 6 "WireGuard off" '{"wg": {"on": false}, "confirm": true}'; sw 14 "WireGuard on" '{"wg": {"on": true}, "confirm": true}'
+    sw 14 "SOCKS5 off" '{"socks": {"on": false}}'; sw 14 "SOCKS5 on" '{"socks": {"on": true}}' ) &
+  load1 "$lab AmneziaWG 50/s under WireGuard and SOCKS5 off-on" ucli 50 70
+  python3 "$A/rsum.py" "$REC" "$L/dump.json" "$lab switches" | noip | tee -a "$L/results.txt"
+  wait %1 2>/dev/null; res "$lab: programs [$p0] -> [$(python3 "$A/memwatch.py" pids)]"; resume ;;
+
+stopr)  # 1б.23: «Вернуть всё напрямую» и docker compose stop под проходом и нагрузкой — сколько до правил «напрямую», код выхода
+  res "stopr: on_stop: $(api PUT settings '{"on_stop": "restore"}' | head -c 80)"; sleep 15; resume
+  srv=$(api GET server | python3 -c 'import json, sys
+d = json.load(sys.stdin); a = d.get("panel_dns_addrs") or [d.get("panel_dns_addr")]; print(a[0] if a else "")')
+  echo "$srv" >"$P/srvdns"
+  addsrv "$srv"
+  for k in 1 2 3; do
+    ip netns exec ucli python3 "$A/dqw.py" fresh "$srv" "$DNSIP" 0.2 50 "$L/dqw-$k.log" >/dev/null 2>&1 &
+    ip netns exec ucli python3 "$A/dnsload.py" "$DNSIP" 100 12 awgr6.test "stop $k" 5 >/dev/null 2>&1 &
+    sleep 6; api POST reapply '{}' >/dev/null 2>&1 &
+    t0=$(date +%s.%N); mark "docker compose stop #$k"
+    (cd "$DIR" && docker compose stop awg-router >/dev/null 2>&1 || docker stop awg-router >/dev/null 2>&1)
+    res "stopr #$k ($(nmode)): stop took $(since "$t0")s, exit code $(docker inspect -f '{{.State.ExitCode}}' awg-router)"
+    sleep 12
+    res "stopr #$k: DNS without the panel: server address [$(dq ucli "s$RANDOM.awgr6.test" "$srv")] typed in [$(dq ucli "s$RANDOM.awgr6.test")]; nft [$(nft list tables 2>/dev/null | grep awgr | tr '\n' ' ')]"
+    python3 - "$L/dqw-$k.log" "$t0" <<'PY' | sed "s/^/RESULT $MODE stopr #$k: /" | tee -a "$L/results.txt"
+import sys
+t0 = float(sys.argv[2]); bad = []; n = 0
+for ln in open(sys.argv[1]):
+    p = ln.split()
+    if len(p) < 4 or p[0] == "#":
+        continue
+    t = float(p[0]) - t0
+    if 0 <= t:
+        n += 1
+        if "srv=to" in ln or "srv=sf" in ln or "srv=err" in ln:
+            bad.append(round(t, 1))
+print(f"asks of the server address after the stop {n}, without a name {len(bad)}: {bad[:1]}..{bad[-1:]} s")
+PY
+    (cd "$DIR" && docker compose start awg-router >/dev/null 2>&1 || docker start awg-router >/dev/null 2>&1)
+    t=$(wait_panel 1.27.0 300); sleep 20
+  done ;;
+
+awayboot)  # 1б.04, 1б.14: «Вернуть всё напрямую», панель не запускается при загрузке — настоящая перезагрузка
+  docker update --restart=no awg-router >/dev/null; mark "the panel will not start at boot"
+  res "awayboot ($(nmode)): panel policy $(cst awg-router)" ;;
+
+awaypost)  # после загрузки без панели: имена клиента — по адресу сервера и вписанный; потом запуск панели — снова её программа
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; do sleep 3; done
+  srv=$(cat "$P/srvdns"); addsrv "$srv"
+  res "awaypost ($(nmode)): panel $(cst awg-router), AmneziaWG $(hmode && systemctl is-active awg-quick@awg0 || cst amnezia-awg2), router $(cst awg-router-net)"
+  for i in $(seq 1 60); do r=$(dq ucli "a$RANDOM.awgr6.test" "$srv"); case $r in RC*) break ;; esac; sleep 1; done
+  res "awaypost: no panel - the server address [$r] (looked ${i}s), typed in [$(dq ucli "a$RANDOM.awgr6.test")], canary [$(dq ucli use-application-dns.net "$srv")]"
+  res "awaypost: SITE1 (the dead exit's site; everything direct is the owner's choice here): $(tail -n 1 "$L/probe.log")"
+  ip netns exec ucli python3 "$A/dqw.py" one "$srv" "$DNSIP" 0.2 70 "$L/dqw-one.log" >/dev/null 2>&1 &
+  ip netns exec ucli python3 "$A/dqw.py" fresh "$srv" "$DNSIP" 0.2 70 "$L/dqw-fresh.log" >/dev/null 2>&1 &
+  sleep 5; docker update --restart=always awg-router >/dev/null; t0=$(date +%s.%N); docker start awg-router >/dev/null
+  t=$(wait_panel 1.27.0 300) && res "awaypost: the panel started, sees the server after ${t}s" || res "awaypost: FAIL the panel"
+  wait
+  python3 - "$L/dqw-one.log" "$L/dqw-fresh.log" "$t0" <<'PY' | sed "s/^/RESULT $MODE awaypost: /" | tee -a "$L/results.txt"
+import re, sys
+t0 = float(sys.argv[3])
+for f in sys.argv[1:3]:
+    first = None; after = {}
+    for ln in open(f):
+        p = ln.split()
+        if not p or p[0] == "#":
+            continue
+        t = float(p[0]) - t0
+        m = re.search(r"can=(\w+)", ln)
+        v = m[1] if m else "?"
+        if t > 0 and v == "nx" and first is None:
+            first = round(t, 1)
+        if t > 30:
+            after[v] = after.get(v, 0) + 1
+    print(f"{f.split('-')[-1]}: the panel's program answers again (canary NXDOMAIN) from +{first} s; canary answers after +30 s {after}")
+PY
+  res "awaypost: nft tables [$(nft list tables 2>/dev/null | grep awgr | tr '\n' ' ')] in the router [$(in_ns awg-router-net nft list tables 2>/dev/null | grep awgr | tr '\n' ' ')]"
+  api PUT settings '{"on_stop": "keep"}' >/dev/null; sleep 5 ;;
+
+rsums) cat "$L/rsum.txt" 2>/dev/null | tail -n 250; rm -rf "$REC"; pkill -f "http.server --bind 127.0.0.1 8091"; systemctl stop awgr25-list.service 2>/dev/null; true ;;
+*) echo "unknown step $STEP"; exit 2 ;;
+esac
