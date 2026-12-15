@@ -1,19 +1,19 @@
-# ВРЕМЕННЫЙ стенд проверки Ч, часть 4а, на тестовом VPS в России (основа — audit/vps25 этапа 2.5). Фаза phase:p — свой контейнер: 1.26.0 → обновление,
-# у которого скачивание образа встало посреди → настоящее обновление → перезагрузка → «убрать всё», и посреди него выключение (reboot -f -f) → та же
-# команда ещё раз → контейнер AmneziaWG не панелью, новая установка рядом, удаление панели → перезагрузка без панели → VPS как был. phase:cl — уборка.
-# Удалить с веткой audit-tmp-ch4a-vps; метку audit-ch4a-vps в ghcr.io — владелец.
-name: audit-ch4a-vps
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 4б, на тестовом VPS в России (основа — audit/vps25 этапа 2.5). Фаза phase:q — новая установка в режиме
+# хоста → «хост → контейнер», питание пропало после точки невозврата → та же команда → сервер клиентов руками на место → «контейнер → хост»,
+# питание пропало посреди → та же команда → до конца → удаление «оставить», новая установка поверх → перезагрузка → VPS как был. phase:cl — уборка.
+# Удалить с веткой audit-tmp-ch4b-vps; метку audit-ch4b-vps в ghcr.io — владелец.
+name: audit-ch4b-vps
 on:
   push:
-    branches: [audit-tmp-ch4a-vps]
+    branches: [audit-tmp-ch4b-vps]
 permissions:
   contents: read
 concurrency:
-  group: audit-ch4a-vps
+  group: audit-ch4b-vps
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:p')
+    if: contains(github.event.head_commit.message, 'phase:q')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -23,7 +23,7 @@ jobs:
       panel: ${{ steps.b.outputs.panel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Build and push the branch's one image (amd64), audit-ch4a-vps
+      - name: Build and push the branch's one image (amd64), audit-ch4b-vps
         id: b
         env:
           TOKEN: ${{ github.token }}
@@ -31,13 +31,13 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           repo=ghcr.io/r-slashslash/awg-router
-          t0=$(date +%s); docker build -q -t "$repo:audit-ch4a-vps" . ; echo "build $(( $(date +%s) - t0 ))s"
-          for i in 1 2 3; do docker push -q "$repo:audit-ch4a-vps" && break; sleep 15; done
-          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-ch4a-vps")
+          t0=$(date +%s); docker build -q -t "$repo:audit-ch4b-vps" . ; echo "build $(( $(date +%s) - t0 ))s"
+          for i in 1 2 3; do docker push -q "$repo:audit-ch4b-vps" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-ch4b-vps")
           echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
           docker buildx imagetools inspect --raw "$p" | python3 -c 'import json,sys; m=json.load(sys.stdin); print("manifest:", m.get("mediaType"), "layers", sum(l.get("size", 0) for l in m.get("layers", [])) // 1024, "KB" if "layers" in m else [x.get("platform") for x in m.get("manifests", [])])' || true
-  p1:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:p') }}
+  q1:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
     needs: [images]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
@@ -57,42 +57,114 @@ jobs:
         run: $V machine
       - name: The branch archives
         run: $V branch "${{ needs.images.outputs.panel }}"
-      - name: Install 1.26.0 (own container)
-        run: $V pre container
+      - name: New install of the branch - host mode
+        run: $V ninst host
+      - name: AmneziaWG and WireGuard on
+        run: $V von
       - name: AmneziaWG client, dead exit as Default
         run: $V prep
-      - name: An update whose download stops in the middle
-        if: ${{ !cancelled() }}
-        run: $V cutpull 9000000
-      - name: Update to the branch - a real download
-        if: ${{ !cancelled() }}
-        run: $V up branch
       - name: WireGuard client
-        if: ${{ !cancelled() }}
         run: $V wgprep
-      - name: SOCKS5
-        if: ${{ !cancelled() }}
-        run: $V socks
+      - name: Where the server is
+        run: $V where4b "host mode"
       - name: Where the clients got SITE1
-        if: ${{ !cancelled() }}
         run: $V leaks
-      - name: Reboot in 20 s
+      - name: Host to container, the power goes after the host folder is set aside
         if: ${{ !cancelled() }}
-        run: $V reboot "the branch"
+        run: $V cutmove container
       - name: Workspace owner back
         if: ${{ !cancelled() }}
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-  pw1:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:p') }}
-    needs: [p1]
+  qw1:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [q1]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 170
-  p2:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:p') }}
-    needs: [pw1]
+        run: sleep 200
+  q2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [qw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot, the same command again
+        if: ${{ !cancelled() }}
+        run: $V aftermove container
+      - name: The clients server back by hand
+        if: ${{ !cancelled() }}
+        run: $V byhand
+      - name: Where the clients got SITE1
+        if: ${{ !cancelled() }}
+        run: $V leaks
+      - name: Container to host, the power goes in the middle
+        if: ${{ !cancelled() }}
+        run: $V cutmove host
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  qw2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [q2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 200
+  q3:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [qw2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot, the same command again
+        if: ${{ !cancelled() }}
+        run: $V aftermove host
+      - name: The same move to the end
+        if: ${{ !cancelled() }}
+        run: $V tohost
+      - name: Where the clients got SITE1
+        if: ${{ !cancelled() }}
+        run: $V leaks
+      - name: Uninstall - keep, a new install over it
+        if: ${{ !cancelled() }}
+        run: $V keepinst
+      - name: Reboot in 20 s
+        if: ${{ !cancelled() }}
+        run: $V reboot "over the kept servers"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  qw3:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [q3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 200
+  q4:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [qw3]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
     env:
@@ -106,89 +178,21 @@ jobs:
           curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
             | tar -xz --strip-components=1 -C e2e-src
       - name: After the real boot
+        if: ${{ !cancelled() }}
         run: $V post 1.27.0
       - name: Where the clients got SITE1
         if: ${{ !cancelled() }}
         run: $V leaks
-      - name: Remove everything, and the power goes in the middle
-        if: ${{ !cancelled() }}
-        run: $V cutwipe 1.2
-      - name: Workspace owner back
-        if: ${{ !cancelled() }}
-        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-  pw2:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:p') }}
-    needs: [p2]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Let the VPS reboot before its next job is picked up
-        run: sleep 170
-  p3:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:p') }}
-    needs: [pw2]
-    runs-on: [self-hosted, russia]
-    timeout-minutes: 90
-    env:
-      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
-    steps:
-      - name: Workspace owner
-        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-      - name: Code (archive, not git)
-        run: |
-          rm -rf e2e-src && mkdir e2e-src
-          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
-            | tar -xz --strip-components=1 -C e2e-src
-      - name: What is left and the same command again
-        run: $V aftercut
-      - name: A container not made by the panel, the branch next to it
-        if: ${{ !cancelled() }}
-        run: $V appct
-      - name: Its client
-        if: ${{ !cancelled() }}
-        run: $V prep
-      - name: Remove the panel next to it
-        if: ${{ !cancelled() }}
-        run: $V appun
-      - name: Reboot without the panel
-        if: ${{ !cancelled() }}
-        run: $V reboot "no panel"
-      - name: Workspace owner back
-        if: ${{ !cancelled() }}
-        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-  pw3:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:p') }}
-    needs: [p3]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Let the VPS reboot before its next job is picked up
-        run: sleep 170
-  p4:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:p') }}
-    needs: [pw3]
-    runs-on: [self-hosted, russia]
-    timeout-minutes: 90
-    env:
-      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
-    steps:
-      - name: Workspace owner
-        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-      - name: Code (archive, not git)
-        run: |
-          rm -rf e2e-src && mkdir e2e-src
-          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
-            | tar -xz --strip-components=1 -C e2e-src
-      - name: After the real boot without the panel
-        if: ${{ !cancelled() }}
-        run: $V appboot
       - name: Logs
         if: ${{ !cancelled() }}
         run: $V logs
       - name: Summary
         if: ${{ !cancelled() }}
         run: $V summary
-      - name: The VPS as it was - the kernel module with its source, kernel.panic
+      - name: Uninstall - remove everything
+        if: ${{ !cancelled() }}
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source and kernel.panic
         if: ${{ !cancelled() }}
         run: $V vpsback
       - name: Clean up the stand

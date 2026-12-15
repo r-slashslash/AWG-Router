@@ -72,6 +72,16 @@ PY
 }
 jq_py() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 qk() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+fp4b() { [ -f "$1" ] && sed -n 's/^PrivateKey *= *//p' "$1" | head -1 | sha256sum | cut -c1-8; }   # отпечаток, не ключ
+w4b() { # $1 метка: где сервер клиентов, контейнеры, политики, панель
+  local f s=""
+  for f in /etc/amnezia/amneziawg/awg0.conf "$DIR/awg-server/data/awg0.conf" /etc/amnezia/amneziawg.moved-*/awg0.conf "$DIR"/awg-server/data.old-*/awg0.conf; do
+    [ -f "$f" ] && s="$s ${f#/}=$(fp4b "$f")/$(grep -c '^\[Peer\]' "$f")clients"
+  done
+  [ -s "$P/key4b" ] || { for f in /etc/amnezia/amneziawg/awg0.conf "$DIR/awg-server/data/awg0.conf"; do [ -f "$f" ] && { fp4b "$f" >"$P/key4b"; break; }; done; }
+  res "$1: servers [$s ]; the clients' server is $(cat "$P/key4b")"
+  res "$1: containers [$(docker ps -a --format '{{.Names}}={{.State}}' 2>/dev/null | grep -E 'amnezia|awg-router' | sort | tr '\n' ' ')] panel policy $(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null), host service $(systemctl is-active awg-quick@awg0 2>/dev/null | head -1), .env mode $(envget AWG_MODE), marks [$(ls "$DIR/data" 2>/dev/null | grep -E 'host-move|mode-from' | tr '\n' ' ')]; the panel: $(ver || echo none), clients it sees $(api GET state 2>/dev/null | jq_py 'len(d.get("clients") or [])' 2>/dev/null || echo -)"
+}
 cst() { local v; v=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' "$1" 2>/dev/null | head -1); echo "${v:-none}"; }
 ver() { api GET state 2>/dev/null | jq_py 'd["version"]["current"]' 2>/dev/null; }
 nmode() { cat "$P/mode" 2>/dev/null || echo container; }
@@ -1068,6 +1078,78 @@ appboot)  # после настоящей перезагрузки без пан
   res "appboot: after the real boot without the panel: $(cst amnezia-awg2)"
   t=$(wait_site2 120) && res "appboot: its client reaches SITE2 (looked ${t}s)" || res "appboot: FAIL its client does NOT reach SITE2"
   docker rm -f amnezia-awg2 >/dev/null 2>&1; docker image rm -f amnezia-awg2 >/dev/null 2>&1; ufw delete allow 4711/udp >/dev/null 2>&1 ;;
+
+# ---- проверка Ч, часть 4б ----
+von)  # новая установка: AmneziaWG и WireGuard включает человек на «Сервере»
+  r=$(api PUT server '{"awg_on": true, "wg": {"on": true}}'); res "von: AmneziaWG and WireGuard switched on: $(echo "$r" | head -c 100 | noip); AWG_INIT_PORT in the running panel: $([ -n "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' awg-router | sed -n 's/^AWG_INIT_PORT=//p')" ] && echo set || echo empty)"
+  sleep 8 ;;
+
+where4b)  # $3 метка: где сервер клиентов (отпечаток ключа и число клиентов в каждой папке), контейнеры, политики, панель
+  w4b "$3" ;;
+
+cutmove)  # $3 container | host: переход режима, и в нужный миг пропало питание (reboot -f -f); после конца задания, из службы
+  sitecnt "$L/seg-$(date +%s).json"; systemctl enable awgr25-probe.service >/dev/null 2>&1
+  if [ "$3" = host ]; then env4="AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh"; else env4="AWGR_MODE=container AWGR_ACCESS=ssh"; fi
+  cat >"$P/cutmove.sh" <<CM
+#!/bin/bash
+sleep 25
+echo "\$(date +%s.%N) reconfigure to $3 (to be cut)" >>$L/marks.txt
+( env $env4 bash $DIR/install.sh --reconfigure </dev/null >$L/move-cut.log 2>&1 ) &
+for _ in \$(seq 1 60000); do
+  if [ "$3" = container ]; then [ ! -d /etc/amnezia/amneziawg ] && break
+  else grep -q 'Moving AmneziaWG from container' $L/move-cut.log 2>/dev/null && docker ps -a --format '{{.Names}}' | grep -q '^amnezia-awg2-moved-' && break; fi
+  sleep 0.01
+done
+echo "\$(date +%s.%N) power off in the middle: \$(docker ps -a --format '{{.Names}}={{.State}}' | grep -E 'awg|amnezia' | tr '\n' ' ') host folder \$([ -d /etc/amnezia/amneziawg ] && echo there || echo gone) host conf \$([ -f /etc/amnezia/amneziawg/awg0.conf ] && echo there || echo none)" >>$L/marks.txt
+sync
+systemctl reboot --force --force
+CM
+  chmod 755 "$P/cutmove.sh"
+  systemd-run --unit=awgr25-cutmove "$P/cutmove.sh" >/dev/null 2>&1 && res "cutmove $3: scheduled" ;;
+
+aftermove)  # $3 container | host: после настоящей загрузки — что есть; потом та же команда
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt 170 ]; do sleep 5; done
+  res "aftermove $3: $(grep -E 'reconfigure to|power off' "$L/marks.txt" | tail -2 | cut -d' ' -f2- | tr '\n' '|')"
+  t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
+  res "aftermove $3: the AmneziaWG client since the boot: $(gap "$L/probe.log" "$t0" "$(date +%s)" 3), SITE1 answers $(awk -v t="$t0" '$1 >= t && $2 == "OK"' "$L/probe.log" | wc -l); WireGuard: $(gap "$L/probe-wg.log" "$t0" "$(date +%s)" 3)"
+  w4b "aftermove $3: after the boot"
+  docker logs --since 15m awg-router 2>&1 | grep -E 'ev\.(server_created|target_lost)' | tail -3 | noip | sed 's/^/panel log: /'
+  if [ "$3" = host ]; then env4="AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh"; else env4="AWGR_MODE=container AWGR_ACCESS=ssh"; fi
+  mark "the same command again ($3)"
+  # shellcheck disable=SC2086
+  env $env4 timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$L/move-again.log" 2>&1; rc=$?; hide_secrets "$DIR"
+  sed -n 's/^AWG_MODE=//p' "$DIR/.env" | tail -1 >"$P/mode"
+  res "aftermove $3: the same command again rc=$rc: $(sed 's/\x1b\[[0-9;]*m//g' "$L/move-again.log" | tr -d '\r' | grep -E '!|✓|✗|was not found' | grep -vE 'Kernel module|Docker |Public|Panel port|Address in' | tr -s ' ' | tr '\n' '|' | cut -c1-900 | noip)"
+  t=$(wait_site2 120) && res "aftermove $3: after it the AmneziaWG client reaches SITE2 (${t}s)" || res "aftermove $3: after it the AmneziaWG client does NOT reach SITE2 in 120s"
+  t=$(wait_wg 90) && res "aftermove $3: after it the WireGuard client reaches SITE2 (${t}s)" || res "aftermove $3: after it the WireGuard client does NOT reach SITE2"
+  w4b "aftermove $3: after the same command" ;;
+
+byhand)  # вернуть сервер клиентов руками: отложенная папка своего контейнера — на место, контейнер — заново из неё
+  old=$(ls -d "$DIR"/awg-server/data.old-* 2>/dev/null | sort | head -1); k=$(cat "$P/key4b")
+  for d in "$DIR"/awg-server/data.old-*; do [ "$(fp4b "$d/awg0.conf")" = "$k" ] && old=$d; done
+  docker rm -f amnezia-awg2 >/dev/null 2>&1; mv "$DIR/awg-server/data" "$DIR/awg-server/data.empty"; mv "$old" "$DIR/awg-server/data"
+  AWGR_INSTALL=container timeout 1800 bash "$DIR/install.sh" </dev/null >"$L/byhand.log" 2>&1; rc=$?; hide_secrets "$DIR"
+  t=$(wait_site2 120) && res "byhand: rc=$rc, the clients' server is back: SITE2 (${t}s)" || res "byhand: FAIL rc=$rc, SITE2 NOT reached"
+  rm -rf "$DIR/awg-server/data.empty"; w4b "byhand" ;;
+
+tohost)  # тот же переход ещё раз (после возврата в контейнер): в режим хоста до конца
+  env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$L/tohost.log" 2>&1; rc=$?; hide_secrets "$DIR"
+  sed -n 's/^AWG_MODE=//p' "$DIR/.env" | tail -1 >"$P/mode"
+  t=$(wait_site2 120) && res "tohost: rc=$rc, the AmneziaWG client reaches SITE2 (${t}s)" || res "tohost: FAIL rc=$rc, SITE2 NOT reached"
+  w4b "tohost" ;;
+
+keepinst)  # удаление «оставить», потом новая установка поверх оставленного: работает ровно оставленное, с теми же ключами
+  mark "uninstall: keep the servers"; printf 'yes\n1\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$L/uninstall-keep.log" 2>&1; rc=$?
+  res "keepinst: uninstall (keep the servers, remove the settings) rc=$rc: $(sed 's/\x1b\[[0-9;]*m//g' "$L/uninstall-keep.log" | tr -d '\r' | grep -E 'kept|stay|Done|Remove|remove' | tr '\n' '|' | cut -c1-600 | noip)"
+  sleep 15; w4b "keepinst: without the panel"
+  mkdir -p "$DIR"; tar -xzf "$P/branch.tgz" --strip-components=1 -C "$DIR"; mark "new install over the kept servers"
+  timeout 1800 env AWGR_ACCESS=ssh AWGR_MODE="$(nmode)" AWGR_INSTALL="$(nmode)" bash "$DIR/install.sh" </dev/null >"$L/install-keep.log" 2>&1; rc=$?; hide_secrets "$DIR"
+  res "keepinst: new install rc=$rc: $(sed 's/\x1b\[[0-9;]*m//g' "$L/install-keep.log" | grep -E '✓|!|✗' | grep -vE 'Kernel module|Docker |Public|Panel port|Address in' | tr -s ' ' | tr '\n' '|' | cut -c1-800 | noip)"
+  t=$(wait_panel 1.27.0 300) && res "keepinst: the panel sees the server (${t}s)" || res "keepinst: FAIL the panel does NOT see the server"
+  res "keepinst: switches: [$(api GET server | jq_py 'json.dumps([d.get("awg_on"), (d.get("wg") or {}).get("on"), (d.get("socks") or {}).get("on")])' 2>/dev/null)] (kept servers on, SOCKS5 off)"
+  t=$(wait_site2 120) && res "keepinst: the AmneziaWG client reaches SITE2 (${t}s)" || res "keepinst: FAIL the AmneziaWG client does NOT reach SITE2"
+  t=$(wait_wg 120) && res "keepinst: the WireGuard client reaches SITE2 (${t}s)" || res "keepinst: FAIL the WireGuard client does NOT reach SITE2"
+  w4b "keepinst: installed over the kept" ;;
 
 *) echo "unknown step $STEP"; exit 2 ;;
 esac
