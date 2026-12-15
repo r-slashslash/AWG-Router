@@ -1,0 +1,21 @@
+name: audit ch2b2
+on:
+  push:
+    branches: [audit-tmp-ch2b2-g]
+permissions:
+  contents: read
+jobs:
+  sw:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: container, os: ubuntu-24.04 }
+          - { mode: host, os: ubuntu-24.04 }
+          - { mode: container, os: ubuntu-22.04 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: What the Server tab sees after Save (${{ matrix.mode }}, ${{ matrix.os }})
+        run: sudo bash audit/ch2b2/sw.sh ${{ matrix.mode }}
