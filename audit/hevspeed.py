@@ -36,6 +36,7 @@ try:
     for rnd in range(2):
         for v in (VARS if rnd % 2 == 0 else VARS[::-1]):
             socks.HEV = f"{ROOT}/{v}/hev-socks5-tunnel"
+            d.sh("amz", "ip", "rule", "del", "priority", str(d.config.RULE_PRIO_BASE + 1))
             h = d.start_hev()
             d.rules({"rules": [], "default": 1}, sniff=False)
             for road, (c, p) in ROADS.items():
