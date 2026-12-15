@@ -26,6 +26,9 @@ jobs:
           - {link: veth, os: ubuntu-22.04, only: up}
           - {link: macvlan, os: ubuntu-24.04, only: tc1k}
           - {link: veth, os: ubuntu-22.04, only: tc1k}
+          - {link: veth, os: ubuntu-24.04, only: upk, brnf: '1'}
+          - {link: veth, os: ubuntu-22.04, only: upk, brnf: '0'}
+          - {link: macvlan, os: ubuntu-22.04, only: upk, brnf: '1'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -50,9 +53,11 @@ jobs:
           if [ "${{ matrix.link }}" = veth ]; then
             sudo modprobe -r macvlan || true
             echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
-            sudo modprobe br_netfilter
+            if [ "${{ matrix.brnf }}" = 0 ]; then sudo rmmod br_netfilter || true; echo "install br_netfilter /bin/false" | sudo tee /etc/modprobe.d/no-brnf.conf; else sudo modprobe br_netfilter; fi
           fi
           sudo modprobe -a ifb sch_htb cls_u32 act_mirred sch_ingress || true
+          if [ "${{ matrix.brnf }}" = 1 ]; then sudo modprobe br_netfilter; fi
+          lsmod | grep -E '^(br_netfilter|macvlan|ifb) ' || true
           uname -r; nproc; docker version --format '{{.Server.Version}}'
       - name: Container mode scenarios (audit/ch2b/ce.py router + s2b.py)
         if: contains(github.event.head_commit.message, format('{0}:', matrix.only))

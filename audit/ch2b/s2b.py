@@ -601,7 +601,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         socks = (port, login, pw)
         g = ONLY[0] if ONLY else ""
         res(f"C setup: link {kind}, kernel {os.uname().release}, cpus {os.cpu_count()}, group {g}; socks user {spk}")
-        {"spd": spd, "adr": adr, "dock": dock, "up": up, "tc1k": tc1k}[g](eng, in_ns, socks, spk, wpk, apk)
+        {"spd": spd, "adr": adr, "dock": dock, "up": up, "upk": up, "tc1k": tc1k}[g](eng, in_ns, socks, spk, wpk, apk)
         n0 = s3c.cnts()
         a = s4c.s3_answers(c.CLI_NS, 6)
         n1 = s3c.cnts()
