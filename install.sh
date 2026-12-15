@@ -930,6 +930,9 @@ router_down() {
   rm -f "$DIR/data/link.json"
   # the host's table of the router (no client's own address out of its networks, app/routernet.py): no router — no use
   command -v nft >/dev/null 2>&1 && nft delete table inet awgr_out >/dev/null 2>&1
+  # the closed port of an AmneziaWG container not made by the panel (its gate has no deadline since 1.27.0: the panel opens it
+  # after its rules): normally open again by now — left closed, its clients would have no VPN until a reboot
+  command -v nft >/dev/null 2>&1 && nft delete table inet awgr_gate >/dev/null 2>&1
   return 0
 }
 

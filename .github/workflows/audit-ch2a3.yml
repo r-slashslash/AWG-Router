@@ -25,6 +25,7 @@ jobs:
           - {link: veth, os: ubuntu-22.04, only: kedit}
           - {link: macvlan, os: ubuntu-24.04, only: kdiag}
           - {link: veth, os: ubuntu-22.04, only: kdiag}
+          - {link: macvlan, os: ubuntu-24.04, only: K10}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
