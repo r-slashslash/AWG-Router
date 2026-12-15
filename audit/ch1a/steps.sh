@@ -76,6 +76,27 @@ hops)  # $3 метка, $4 кругов по 300/с × 20 с: где теряю�
   done
   kill "$hp" 2>/dev/null; cat "$L/hops.err" | head -5; resume ;;
 
+rcv)  # кандидат исправления Ч1а.07: очередь приёма 2 МБ у программы — та же нагрузка, ждать 0 выброшенных
+  touch "$REC/rcvbuf"
+  kill -9 "$(python3 "$A/memwatch.py" pids | sed -n 's/.*dnsproxy\[[^]]*\]=\([0-9]*\).*/\1/p')"; sleep 3
+  for i in $(seq 1 80); do dq ucli "k$i$RANDOM.awgr6.test" | grep -q '^RC3' && break; sleep 1; done
+  res "rcv: the program is back after ${i} tries: $(grep 'rec: receive queue' "$DIR/data/logs/dnsproxy.log" | tail -n 3 | tr '\n' ' ')" ;;
+
+hdl)  # 1б.09: посредник правил по доменам на 1 vCPU — соединения TCP 80 по имени из списка 300 000 (через посредника) и к порту 8088 (мимо него)
+  pause
+  ip netns exec usite python3 "$A/hsrv.py" "$S2" 80 >/dev/null 2>&1 &
+  ip netns exec usite python3 "$A/hsrv.py" "$S2" 8099 >/dev/null 2>&1 &
+  sleep 1
+  for r in "20 20" "100 20" "200 20"; do
+    set -- $r
+    for pt in 8099 80; do
+      python3 "$A/memwatch.py" "$(( $2 + 2 ))" 1 "$MODE hdl port $pt $1/s" >"$L/mw.txt" 2>&1 & mw=$!
+      ip netns exec ucli python3 "$A/hcli.py" "$S2" "$pt" "$1" "$2" | sed "s/^/RESULT $MODE hdl $([ "$pt" = 80 ] && echo 'through the handler' || echo 'past the handler'): /" | tee -a "$L/results.txt"
+      wait "$mw"; grep -E "sniproxy|dnsproxy" "$L/mw.txt" | tee -a "$L/results.txt"; sleep 3
+    done
+  done
+  pkill -f "$A/hsrv.py"; resume ;;
+
 ptr)  # $3 метка, $4 doh|dot, $5 серверы: клиент WireGuard шлёт обратные имена (0, 10, 30, 60 в секунду), клиент AmneziaWG — 10 обычных имён в секунду (Ч1а.05)
   lab=$3; pause; setdns "$4" "$5"
   api PUT "clients/$(qk "$(cat "$P/pk-wg")")" '{"outbound": "direct", "rules_mode": "inherit"}' | head -c 100; echo; sleep 12

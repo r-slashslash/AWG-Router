@@ -172,6 +172,19 @@ def __init__(self, p):
     init(self, p)
 
 
+bound = D._bound
+
+
+def _bound(kind, host, port):
+    """Candidate fix for the audit's finding (a bigger receive queue), only while the file data/rec/rcvbuf exists."""
+    s = bound(kind, host, port)
+    if kind == socket.SOCK_DGRAM and os.path.exists(f"{DIR}/rcvbuf"):
+        s.setsockopt(socket.SOL_SOCKET, 33, 2 * 1024 * 1024)            # SO_RCVBUFFORCE
+        print(f"rec: receive queue {s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)}", flush=True)
+    return s
+
+
+D._bound = _bound
 D.Proxy._ask, D.Proxy._server_check, D.Proxy._hedge = _ask, _server_check, _hedge
 D.Proxy.resolve, D.Proxy.load, D.Proxy.__init__ = _resolve, _load, __init__
 
