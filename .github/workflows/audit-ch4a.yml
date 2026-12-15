@@ -62,7 +62,11 @@ jobs:
           - {id: skip-122-c, chain: c4skip, mode: own, var: "1.22.0"}
           - {id: skip-120-c, chain: c4skip, mode: own, var: "1.20.0"}
           - {id: skip-1194-c, chain: c4skip, mode: own, var: "1.19.4"}
-          - {id: room-c, chain: c4room, mode: own, os: "ubuntu-22.04", docker: "27.5"}
+          - {id: room-c, chain: c4room, mode: own}
+          - {id: build-c, chain: c4build, mode: own}
+          - {id: build-c-d29, chain: c4build, mode: own, docker: "29"}
+          - {id: unmod-h, chain: c4unmod, mode: host}
+          - {id: unmod-c, chain: c4unmod, mode: own}
           - {id: oiup-c-d29, chain: oiup, mode: own, docker: "29"}
           - {id: oiup-a-d20, chain: oiup, mode: app, os: "ubuntu-22.04", docker: "20.10"}
           - {id: rmall-c, chain: rmall, mode: own, ufw: "1", engine: "kernel"}

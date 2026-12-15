@@ -63,6 +63,17 @@ c4_docker_on() {
   res "docker is repaired: $(systemctl is-active docker)"
   hnet_again 2>/dev/null || true
 }
+c4_smalldisk() { # $1 МБ: /var/lib/docker и /var/lib/containerd — на своём диске
+  systemctl stop docker.socket docker containerd; truncate -s "$1M" /c4disk; mkfs.ext4 -q -m 0 -F /c4disk; mkdir -p /var/lib/docker /var/lib/containerd
+  mount -o loop /c4disk /var/lib/docker; mkdir -p /var/lib/docker/ctd; mount --bind /var/lib/docker/ctd /var/lib/containerd
+  systemctl start containerd docker; sleep 3; df -Pm /var/lib/docker | tail -1; docker info -f '{{.Driver}}'
+}
+c4_fill() { # $1 МБ свободных оставить
+  local fr; fr=$(df -Pm /var/lib/docker | awk 'NR==2{print $4}')
+  dd if=/dev/zero of=/var/lib/docker/fill bs=1M count=$((fr - $1)) 2>/dev/null; [ "$1" = 0 ] && dd if=/dev/zero of=/var/lib/docker/fill2 bs=4k 2>/dev/null
+  [ "$1" = 0 ] && { cat /var/lib/docker/fill2 >/dev/null; }; sync; df -Pk /var/lib/docker | tail -1
+}
+c4_disk() { res "$1: / used $(df -Pm / | awk 'NR==2{print $3}') MB; images without a name: $(docker images -qf dangling=true | wc -l), all $(docker images -aq | sort -u | wc -l); $(docker system df --format '{{.Type}}={{.Size}}({{.Reclaimable}})' | head -2 | tr '\n' ' ')"; }
 c4_reconf() { # $1 метка: awg-router reconfigure человеком — везде «как есть»
   local log="$LOGS/c4reconf-$RANDOM.log" rc t; base
   python3 "$HERE/ptyrun.py" "$log" 1500 'awg-router reconfigure' 'What should the panel manage\?(?s:.*)Enter a number \[1\]: =>1\n' \
@@ -151,8 +162,7 @@ c4_chain() {
     c4old)
       install_from_rel; prep 1.26.0 || return 1
       local d; d=$(mktemp -d); tar -xzf "$LOGS/br.tgz" -C "$d"; rm -f "$d/awg-router/IMAGES"
-      sed -i '0,/^from /s//raise SystemExit("stand: this panel does not start")\nfrom /' "$d/awg-router/app/main.py"; head -20 "$d/awg-router/app/main.py" | grep -n stand
-      printf '\nRUN echo c4bad >/c4bad\n' >>"$d/awg-router/Dockerfile"; sed -i 's/app\.main, //' "$d/awg-router/Dockerfile"
+      sed -i 's/^def run():$/def run():\n    raise SystemExit("stand: this panel does not start")/' "$d/awg-router/app/main.py"; grep -c 'stand: this panel' "$d/awg-router/app/main.py"
       tar -C "$d" -czf "$LOGS/c4bad.tgz" awg-router; rm -rf "$d"
       upd c4bad 1.26.0; c4_says "$(lastlog c4bad)" "update" 14; c4_folder "c4old: 1.26.0 back"; c4_names "c4old"; c4_left "c4old: 1.26.0 back"
       iview "c4old: 1.26.0 back"; c4_ctl "c4old: 1.26.0 back"
@@ -176,18 +186,39 @@ c4_chain() {
       res "back to $V: the app container's policy: $(cst amnezia-awg2), app-autostart.json $([ -f "$DIR/data/app-autostart.json" ] && cat "$DIR/data/app-autostart.json" || echo none)"
       reboot_emu; c4_left "back to $V, reboot"; c4_ctl "back to $V, reboot"
       upd br 1.27.0; c4_ctl "forward again"; wg_back "forward again"; oi_left "forward again" ;;
-    c4room)
-      # /var/lib/docker — отдельный маленький диск: образ не помещается
-      systemctl stop docker.socket docker; truncate -s "${ROOM:-1400}M" /c4disk; mkfs.ext4 -q -F /c4disk; mkdir -p /var/lib/docker /var/lib/containerd
-      mount -o loop /c4disk /var/lib/docker; systemctl start docker; sleep 3; df -Pm /var/lib/docker | tail -1
+    c4room)  # 1.26.0 → ветка, у Docker почти нет места (контейнеры и образы — на своём маленьком диске)
+      c4_smalldisk "${ROOM:-2600}"
+      install_from_rel; prep 1.26.0 || return 1
+      c4_fill 45; oi_snap; base
+      log="$LOGS/c4room.log"; AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; c4_says "$log" "update"
+      res "c4room: update rc=$rc; the panel $(ver)"; oi_same "c4room: update without room"; c4_folder "c4room: after it"
+      win "c4room: after it"; c4_ctl "c4room: after it"; df -Pm /var/lib/docker | tail -1
+      rm -f /var/lib/docker/fill; upd br 1.27.0; oi_left "c4room: room again" ;;
+    c4build) # готового образа нет и сборка не проходит: что остаётся на диске (4а.32)
+      install_from_rel; prep 1.26.0 || return 1
+      c4_disk "c4build: before"
+      for t in 1 2; do
+        AWGR_SRC_URL="file://$LOGS/nobuild.tgz" awg-router update </dev/null >"$LOGS/c4build-$t.log" 2>&1; rc=$?
+        res "c4build: update $t, no ready image and the build fails: rc=$rc: $(grep -E 'Could not download|Build failed|Not enough' "$LOGS/c4build-$t.log" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-150 | tr '\n' ';')"
+        c4_disk "c4build: after failed build $t"
+      done
+      docker images -a --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}' | sed 's/^/image: /'
+      upd br 1.27.0; c4_disk "c4build: after a good update"
+      note "uninstall: remove everything"; printf 'yes\n2\n2\n' | timeout 600 script -qec 'awg-router uninstall' /dev/null >"$LOGS/c4build-un.log" 2>&1
+      c4_disk "c4build: after 'remove everything'"; docker image prune -f | tail -1; c4_disk "c4build: after docker image prune -f (by hand)" ;;
+    c4unmod) # модуль удаления не запустился (нет места для контейнера): «оставить» (4а.33)
+      c4_smalldisk "${ROOM:-3000}"
       c4_setup || return 1
-      df -Pm /var/lib/docker | tail -1; local fr; fr=$(df -Pm /var/lib/docker | awk 'NR==2{print $4}')
-      dd if=/dev/zero of=/var/lib/docker/fill bs=1M count=$((fr - 40)) 2>/dev/null; sync; df -Pm /var/lib/docker | tail -1
-      docker image rm -f "${PANELX_REF:-none}" >/dev/null 2>&1; oi_snap
-      log="$LOGS/c4room.log"; AWGR_SRC_URL="file://$LOGS/brx.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; c4_says "$log" "update"
-      res "c4room: update rc=$rc; the panel $(ver)"; oi_same "c4room: update on a full disk"; c4_folder "c4room"; c4_ctl "c4room: after the update"
-      wwin "c4room"; ss_after "c4room"
-      rm -f /var/lib/docker/fill; upd brx 1.27.0; oi_left "c4room: room again" ;;
+      res "c4unmod: host tables before: [$(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')] ip rules $(ip rule | grep -cE 'fwmark|lookup (5|6|7)[0-9]+')"
+      c4_fill 0; base; log="$LOGS/c4unmod.log"
+      printf 'yes\n1\n1\n' | timeout 600 script -qec 'awg-router uninstall' /dev/null >"$log" 2>&1; rc=$?; c4_says "$log" "uninstall" 40
+      res "c4unmod: uninstall (keep) rc=$rc; host tables now: [$(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')], ip rules: [$(ip rule | grep -vE 'lookup (local|main|default)$' | tr '\n' ';' | cut -c1-300)], links [$(ip -o link | awk -F': ' '{print $2}' | grep -E '^awg' | tr '\n' ' ')], panel image $(docker image inspect awg-router:latest >/dev/null 2>&1 && echo there || echo gone), own tables [$(in_ns amnezia-awg2 nft list tables 2>/dev/null | awk '{print $2":"$3}' | tr '\n' ' ')]"
+      t=$(wait_s2 60) && res "c4unmod: S2 (${t}s)" || res "c4unmod: S2 NOT reached"
+      sleep 10; win "c4unmod: kept, the rules of the panel - S1 is behind the dead exit"
+      rm -f /var/lib/docker/fill /var/lib/docker/fill2; log="$LOGS/c4unmod2.log"
+      note "the same again"; printf 'yes\n1\n1\n' | timeout 600 script -qec "bash $DIR/install.sh --uninstall" /dev/null >"$log" 2>&1; c4_says "$log" "uninstall again" 20
+      res "c4unmod: again: host tables: [$(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')]"; sleep 10; win "c4unmod: again"
+      reboot_emu; res "c4unmod: after the reboot: host tables: [$(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')]" ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }
