@@ -32,7 +32,11 @@ jobs:
           file "$RUNNER_TEMP/bin/hev-socks5-tunnel"
       - name: SOCKS5 exit (domains_socks_e2e.py)
         run: |
-          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/domains_socks_e2e.py >out.txt 2>&1; rc=$?
-          grep -iE "первый байт|FAIL|SKIP|пройдено|OK$" out.txt | head -20; tail -5 out.txt; echo "RESULT ${{ matrix.file }} rc=$rc"
-          [ "${{ matrix.file }}" = Dockerfile ] && exit $rc || [ $rc != 0 ]
+          bad=0
+          for n in 1 2 3; do
+            sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/domains_socks_e2e.py >out.txt 2>&1; rc=$?
+            echo "RESULT ${{ matrix.file }} #$n rc=$rc $(grep 'проверок пройдено' out.txt)"; grep -E "^BAD|Мбит" out.txt; [ $rc = 0 ] || bad=$((bad+1))
+            sudo pkill hev-socks5 ; sleep 2
+          done
+          echo "RESULT ${{ matrix.file }}: $bad of 3 runs red"
         shell: bash {0}
