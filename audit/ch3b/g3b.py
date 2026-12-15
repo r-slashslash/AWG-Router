@@ -299,6 +299,12 @@ def fw():
     run("docker stop -t 5 awg-router; docker stop -t 2 awg-router-socks")
     srv = subprocess.Popen(["python3", "-m", "http.server", str(p), "--directory", "/tmp/c5site"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
+    look = lambda: sh(["curl", "-s", "-m", "4", f"http://{OUT4}:{p}/x"], ns="uout").stdout.strip() or "no answer"  # noqa: E731
+    left = look()                                   # правила панели в INPUT остались от её прежнего запуска
+    run("iptables -S INPUT | grep awgr-socks | sed 's/^-A/-D/' | while read -r r; do iptables $r; done")
+    clean = look()
+    res(f"fw the port is held by another program, ufw on, the panel stopped: with the panel's INPUT rules left {left}, without them {clean}")
+    check("fw control: without the panel's rule ufw keeps that program closed", clean == "no answer", clean)
     r0 = sh(["curl", "-s", "-m", "4", f"http://{OUT4}:{p}/x"], ns="uout").stdout.strip()
     t = now()
     run("docker start awg-router")
