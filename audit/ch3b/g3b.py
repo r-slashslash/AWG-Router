@@ -369,9 +369,9 @@ def users():
     for _ in range(9):
         time.sleep(5)
         c = next((c for c in A.call("GET", "state").get("clients") or [] if c.get("public_key") == g), {})
-        seen.append((round(now() - t), c.get("enabled"), {k: v for k, v in (c.get("traffic") or {}).items() if not isinstance(v, (list, dict))}))
+        seen.append((round(now() - t), c.get("enabled"), c.get("traffic")))
     e = [x for x in rows(G) if "END" in x[1]]
-    res(f"users quota 10.7 MB during a download of 1 MB/s: API {str(r)[:120]}; {e or rows(G)}; events {events(t)[:3]}; the panel's counter {str(seen)[:700]}; the site sent {sites('tcp', S2, 'BULKq')}")
+    res(f"users quota 10.7 MB during a download of 1 MB/s: API {str(r)[:120]}; {e or rows(G)}; events {events(t)[:3]}; the panel's counter {str(seen)[:700]}; the site sent {sites('tcp', S2, 'BULKq')}; limits {next((c.get('limits') for c in A.call('GET', 'state').get('clients') or [] if c.get('public_key') == g), None)}; the server's total {str(A.call('GET', 'state').get('traffic'))[:300]}")
     check("users quota: cut not later than two passes after the limit", bool(e) and e[0][0] - t < 34, f"+{e[0][0] - t:.1f}s" if e else "never")
     A.call("PUT", "limits/" + q(g), {"quota_gb": None, "period": "total", "expires": None})
     time.sleep(4)
@@ -479,7 +479,8 @@ def calm():
         time.sleep(1)
     A.call("POST", "login", {"password": os.environ["PANEL_PW"]})
     # «Вернуть всё напрямую» с «DNS на сервере»: имена у программы входа
-    A.call("PUT", "server", {"panel_dns": True, "client_dns": [c5.SDNS], "confirm": True})
+    r = A.call("PUT", "server", {"panel_dns": True, "panel_dns_enc": "plain", "client_dns": [c5.SDNS], "confirm": True})
+    res(f"calm DNS on the server: {str(r)[:200]}")
     A.call("PUT", "settings", {"on_stop": "restore"})
     time.sleep(25)
     _, N = cl("tries", "b-gen", "site2.p5c:8095", 200, 0.2, "names", bind="192.0.2.56")
@@ -532,6 +533,34 @@ def calm():
     A.call("PUT", "server", {"socks": {"on": True}})
     b0, b1 = back(B, t, 60)
     res(f"calm no guard file: after «off» and «on» the user is back after {round(b1, 1)}s")
+
+
+# ================================================================================================ away: только «Вернуть всё напрямую» с «DNS на сервере»
+def away():
+    setup()
+    add("b", "b-gen")
+    time.sleep(5)
+    _, B = cl("tries", "b-gen", f"{S2}:8095", 600, 0.1, "b", bind="192.0.2.44")
+    # «Вернуть всё напрямую» с «DNS на сервере»: имена у программы входа
+    r = A.call("PUT", "server", {"panel_dns": True, "panel_dns_enc": "plain", "client_dns": [c5.SDNS], "confirm": True})
+    res(f"calm DNS on the server: {str(r)[:200]}")
+    A.call("PUT", "settings", {"on_stop": "restore"})
+    time.sleep(25)
+    _, N = cl("tries", "b-gen", "site2.p5c:8095", 200, 0.2, "names", bind="192.0.2.56")
+    _, LR = cl("long", "b-gen", f"{S2}:8095", 200, 0, "REST", bind="192.0.2.57")
+    time.sleep(8)
+    res(f"calm DNS on the server: by name {tally(N)}")
+    t = now()
+    run("docker stop -t 15 awg-router")
+    t2 = now()
+    time.sleep(20)
+    res(f"calm «send everything direct»: the stop took {t2 - t:.1f}s; by address {tally(B, t)}; by name {tally(N, t2 + 1)}; the long connection {rows(LR, t)[:3]}")
+    check("calm «send everything direct»: users go on, by name too", all(k.startswith("SITE ") for k in tally(B, t2 + 8)) and all(k.startswith("SITE ") for k in tally(N, t2 + 8)), f"{tally(B, t2 + 8)} {tally(N, t2 + 8)}")
+    run("docker update --restart no awg-router; systemctl restart docker", 120)
+    time.sleep(20)
+    last = tally(B, now() - 8)
+    check("calm Docker restarted without the panel: the port is closed", all(k.startswith(("NOCONN", "SILENT")) for k in last), str(last))
+    res("calm containers without the panel: " + run("docker ps -a --format '{{.Names}} {{.Status}}' | tr '\\n' ';'").stdout)
 
 
 # ================================================================================================ hang: открытое соединение после смены пути
@@ -704,7 +733,7 @@ def odd():
 if __name__ == "__main__":
     grp = os.environ.get("G3B", "paths")
     try:
-        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd, "hang": hang, "np": np}[grp]()
+        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd, "hang": hang, "np": np, "away": away}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
