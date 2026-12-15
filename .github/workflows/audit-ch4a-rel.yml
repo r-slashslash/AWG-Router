@@ -1,0 +1,133 @@
+# ВРЕМЕННЫЙ workflow проверки Ч, часть 4а (4а.07): выпуск так, как его делает release.yml, — ТЕ ЖЕ шаги (один образ сразу на две архитектуры под
+# QEMU, подпись индекса, архив с IMAGES, SBOM по отпечатку индекса), только метка audit-ch4a-rel и без черновика; потом этот архив ставит
+# настоящий установщик на машинах amd64 и arm64. Удалить с веткой audit-tmp-ch4a-rel; метку — владелец.
+name: audit-ch4a-rel
+on:
+  push:
+    branches: [audit-tmp-ch4a-rel]
+permissions:
+  contents: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.panel.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ghcr.io/r-slashslash/awg-router
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Machine
+        run: . /etc/os-release; echo "RESULT machine $PRETTY_NAME $(uname -r) docker $(docker version -f '{{.Server.Version}}')"; df -h / | tail -1; date +%s >/tmp/t0
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4
+        with:
+          image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Panel image (amd64, arm64)
+        id: panel
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ env.REPO }}:audit-ch4a-rel
+      - name: Time and what the index holds
+        env:
+          DIGEST: ${{ steps.panel.outputs.digest }}
+        run: |
+          echo "RESULT build and push of both architectures: $(( $(date +%s) - $(cat /tmp/t0) )) s; digest $DIGEST"
+          docker buildx imagetools inspect --raw "$REPO@$DIGEST" >/tmp/idx.json
+          jq -r '"RESULT index: " + .mediaType + " [" + ([.manifests[].platform | .os + "/" + .architecture] | join(", ")) + "]"' /tmp/idx.json
+          for d in $(jq -r '.manifests[].digest' /tmp/idx.json); do docker buildx imagetools inspect --raw "$REPO@$d" | jq -r '"RESULT layers \(.layers | length), \(([.layers[].size] | add) / 1048576 * 10 | floor / 10) MB"'; done
+      - name: Anyone can pull the image
+        env:
+          DIGEST: ${{ steps.panel.outputs.digest }}
+        run: |
+          name="${REPO#ghcr.io/}"
+          tok=$(curl -sS "https://ghcr.io/token?scope=repository:$name:pull" | jq -r '.token // empty')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/$name/manifests/$DIGEST")
+          echo "RESULT anonymous manifest: HTTP $code"
+      - name: Attest the panel image (provenance)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ env.REPO }}
+          subject-digest: ${{ steps.panel.outputs.digest }}
+          push-to-registry: true
+      - name: Build the archive
+        env:
+          PANEL: ${{ env.REPO }}@${{ steps.panel.outputs.digest }}
+        run: |
+          [[ "$PANEL" =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad image reference '$PANEL'"; exit 1; }
+          printf 'PANEL_IMAGE=%s\n' "$PANEL" > "$RUNNER_TEMP/IMAGES"
+          git archive --format=tar.gz --prefix=awg-router/ --add-file="$RUNNER_TEMP/IMAGES" \
+            -o awg-router.tar.gz HEAD
+          tar -tzf awg-router.tar.gz awg-router/install.sh awg-router/docker-compose.yml awg-router/IMAGES >/dev/null
+          sha256sum awg-router.tar.gz > awg-router.tar.gz.sha256
+          ls -l awg-router.tar.gz*
+      - name: SBOM of the image (as the sbom job)
+        env:
+          SYFT: anchore/syft:v1.57.2-nonroot@sha256:00a4400827744854ef77b10679e38f991bf74fd20e3f03ffada8d6ee492520c3
+          DIGEST: ${{ steps.panel.outputs.digest }}
+        run: |
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges "$SYFT" scan "registry:$REPO@$DIGEST" -o spdx-json -q > sbom-panel.spdx.json
+          jq -e '.spdxVersion and (.packages | length > 0)' sbom-panel.spdx.json >/dev/null
+          echo "RESULT sbom: $(jq '.packages | length' sbom-panel.spdx.json) packages, $(stat -c %s sbom-panel.spdx.json) bytes; architectures named: $(grep -oE 'arch=[a-z0-9_]+|architecture[^,]{0,20}' sbom-panel.spdx.json | sort | uniq -c | tr -s ' ' | head -5 | tr '\n' ';')"
+          echo "RESULT sbom programs: $(jq -r '.packages[].name' sbom-panel.spdx.json | grep -iE 'amneziawg|wireguard|hev|lego|alpine-baselayout$|^python$|dumb-init' | sort -u | tr '\n' ' ')"
+      - name: Attest the SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-name: ${{ env.REPO }}
+          subject-digest: ${{ steps.panel.outputs.digest }}
+          sbom-path: sbom-panel.spdx.json
+          push-to-registry: true
+      - name: The command release.yml gives people
+        run: |
+          gh attestation verify "oci://$REPO:audit-ch4a-rel" -R r-slashslash/AWG-Router >/tmp/v.txt 2>&1; echo "RESULT gh attestation verify (provenance) rc=$?"; tail -n 6 /tmp/v.txt
+          gh attestation verify "oci://$REPO:audit-ch4a-rel" -R r-slashslash/AWG-Router --predicate-type https://spdx.dev/Document/v2.3 >/tmp/v2.txt 2>&1; echo "RESULT gh attestation verify (SBOM) rc=$?"; tail -n 4 /tmp/v2.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: archive
+          path: awg-router.tar.gz*
+          retention-days: 3
+
+  install:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-22.04]
+        mode: [container, host]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+      - name: 1.26.0 from the release, then the archive of this release
+        run: |
+          echo "RESULT machine $(uname -m) docker $(docker version -f '{{.Server.Version}}') ${{ matrix.mode }}"
+          sha256sum -c awg-router.tar.gz.sha256
+          sudo env E2E_MODE=${{ matrix.mode }} E2E_FROM=v1.26.0 E2E_TO_SRC="file://$PWD/awg-router.tar.gz" E2E_TO_VERSION=1.27.0 E2E_LOGS=/tmp/e2e bash tests/e2e/upgrade.sh; rc=$?
+          echo "RESULT upgrade.sh rc=$rc"
+          sudo docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' | sed 's/^/RESULT container /'
+          sudo grep -hE 'Downloading|building it here|Building|no ready' /tmp/e2e/*.log | sed 's/\x1b\[[0-9;]*m//g' | sort | uniq -c | sed 's/^/RESULT said /'
+          exit $rc
