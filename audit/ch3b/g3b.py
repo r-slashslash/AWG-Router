@@ -668,8 +668,39 @@ sleep 4; ip netns exec uapp curl -s -m 6 http://{S2}:8090/x""")
     return pk, addr
 
 
+def wg_exit():
+    """Решения Ч, часть 2: выход AmneziaWG — сервер amneziawg-go в своей сети uex2 (198.51.100.6), за ним подмена адреса к сайту."""
+    run(f"""docker cp awg-router:/usr/bin/awg /usr/local/bin/f-awg; docker cp awg-router:/usr/bin/amneziawg-go /usr/local/bin/f-awg-go
+ip netns add uex2; ip link add ux0 type veth peer name ux1; ip link set ux1 netns uex2; ip addr add 198.51.100.5/30 dev ux0; ip link set ux0 up
+ip netns exec uex2 sh -c 'ip addr add 198.51.100.6/30 dev ux1; ip link set ux1 up; ip link set lo up; ip route add default via 198.51.100.5; sysctl -qw net.ipv4.ip_forward=1'
+ip netns exec uex2 iptables -t nat -A POSTROUTING -o ux1 -j MASQUERADE
+for c in DOCKER-USER FORWARD; do iptables -I $c -i ux0 -j ACCEPT; iptables -I $c -o ux0 -j ACCEPT; done 2>/dev/null""")
+    key = lambda: run("/usr/local/bin/f-awg genkey").stdout.strip()  # noqa: E731
+    pub = lambda k: run(f"echo {k} | /usr/local/bin/f-awg pubkey").stdout.strip()  # noqa: E731
+    sk, ck = key(), key()
+    obf = "Jc = 4\nJmin = 40\nJmax = 70\nS1 = 33\nS2 = 66\nH1 = 1234561\nH2 = 1234562\nH3 = 1234563\nH4 = 1234564\n"
+    open(LOGS + "/ex2.conf", "w").write(f"[Interface]\nPrivateKey = {sk}\nListenPort = 5555\n{obf}[Peer]\nPublicKey = {pub(ck)}\nAllowedIPs = 10.66.0.2/32\n")
+    x = run(f"""ip netns exec uex2 /usr/local/bin/f-awg-go uex20 >/dev/null 2>&1; sleep 1; ip netns exec uex2 /usr/local/bin/f-awg setconf uex20 {LOGS}/ex2.conf
+ip netns exec uex2 sh -c 'ip addr add 10.66.0.1/24 dev uex20; ip link set uex20 up'; rm -f {LOGS}/ex2.conf""")
+    conf = f"[Interface]\nPrivateKey = {ck}\nAddress = 10.66.0.2/32\n{obf}\n[Peer]\nPublicKey = {pub(sk)}\nEndpoint = 198.51.100.6:5555\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 5\n"
+    r = A.call("POST", "upstreams", {"name": "awg-exit", "config": conf, "fallback": "block"})
+    up2, u = r.get("id"), {}
+    for _ in range(45):
+        u = next((x for x in A.call("GET", "state").get("upstreams") or [] if x.get("id") == up2), {})
+        if (u.get("health") or {}).get("state") in ("up", "ok"):
+            break
+        time.sleep(2)
+    res(f"setup: the AmneziaWG exit {up2}: {json.dumps(u.get('health'))[:160]} {x.stderr[-100:]!r} {str(r)[:80] if not up2 else ''}")
+    return up2
+
+
 def hang2():
     up, dead = setup()
+    # сайт — «в интернете»: сервер подменяет адрес к нему (как на настоящем выходе в сеть), а пакет с внутренним адресом клиента
+    # до него не доходит (иначе сайт ответил бы сбросом прямо на 10.8.…, чего в интернете не бывает)
+    run("""iptables -t nat -I POSTROUTING -s 10.8.0.0/16 -o usite0 -j MASQUERADE
+ip netns exec usite nft insert rule inet cnt i ip saddr { 10.8.0.0/16, 10.255.255.0/24 } counter drop""")
+    up2 = wg_exit()
     d = add("d", "d-path", "direct")
     w, wip = wg_client()
     sip = peers().get("d-path")
@@ -683,9 +714,10 @@ def hang2():
     def look():
         ct = run(f"{net} conntrack -L -p tcp --dport 8095 2>/dev/null; {net} conntrack -L -p tcp --sport 8095 2>/dev/null").stdout.splitlines()
         ct = [re.sub(r"\s+", " ", x)[:230] for x in ct if f"={sip} " in x or f"={wip} " in x]
-        dr = run("nft list table inet awgr_out 2>/dev/null | grep -o 'packets [0-9]*'").stdout.strip()
+        dr = run("nft list table inet awgr_out 2>/dev/null | grep -o 'packets [0-9]*'; ip netns exec usite nft list chain inet cnt i | grep -o 'packets [0-9]* bytes [0-9]* drop'").stdout.split()
         return ct[:8], dr
-    for i, (name, frm, to) in enumerate([("own exit → direct", f"up:{up}", "direct"), ("direct → own exit", "direct", f"up:{up}")] * 2):
+    for i, (name, frm, to) in enumerate([("own exit → direct", f"up:{up}", "direct"), ("own exit → AmneziaWG exit", f"up:{up}", f"up:{up2}"),
+                                           ("AmneziaWG exit → direct", f"up:{up2}", "direct"), ("own exit → direct", f"up:{up}", "direct")]):
         both(frm)
         time.sleep(20)
         logs = {}

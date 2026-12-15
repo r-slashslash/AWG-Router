@@ -40,7 +40,7 @@ def server_field(m) -> str | None:
         return None
     if m.key in PARAM_ERRORS and isinstance(m.p.get("key"), str):
         return "params." + m.p["key"]
-    if m.key in ("srv.awg_hand_change", "srv.socks_no_conf") and isinstance(m.p.get("field"), str):
+    if m.key in ("srv.awg_hand_change", "srv.awg_gone", "srv.socks_no_conf") and isinstance(m.p.get("field"), str):
         return m.p["field"]             # контейнер остановлен командой Docker: у того поля, которое без него не поменять (1г)
     return SERVER_FIELDS.get(m.key)
 
