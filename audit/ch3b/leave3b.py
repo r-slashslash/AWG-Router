@@ -50,7 +50,13 @@ for c in DOCKER-USER FORWARD; do iptables -I $c -i ua0 -j ACCEPT; iptables -I $c
 ip netns exec uapp /usr/local/bin/f-awg-go uapp0; sleep 1; ip netns exec uapp /usr/local/bin/f-awg setconf uapp0 {LOGS}/appcli.conf
 ip netns exec uapp sh -c 'ip addr add 10.8.9.7/32 dev uapp0; ip link set uapp0 up; ip route add {S1}/32 dev uapp0; ip route add {S2}/32 dev uapp0'""", 400)
     time.sleep(6)
-    res(f"leave app container: {app_look()} {(r.stderr or '')[-200:]!r}")
+    look = app_look()
+    res(f"leave app container: {look}")
+    if "SITE2 answer" not in look:
+        print(re.sub(r"(private key|preshared key|public key|peer): .*", r"\1: …", run(f"""echo "stderr:"; echo {(r.stderr or '')[-900:]!r}
+ip netns exec uapp /usr/local/bin/f-awg show uapp0; echo ---; docker exec amnezia-awg2 awg show awg0; docker exec amnezia-awg2 ip -br a; docker exec amnezia-awg2 iptables -t nat -S; docker exec amnezia-awg2 iptables -S
+echo ---; ip netns exec uapp ping -c2 -W1 10.252.0.1; docker logs amnezia-awg2 2>&1 | tail -5; docker exec amnezia-awg2 sh -c 'ping -c1 -W1 {S2}; ip route; wget -qO- -T3 http://{S2}:8090/x | head -c 100'
+grep -vE 'Key' {LOGS}/appcli.conf | head -20; ss -Hulnp | head; nft list ruleset | grep -nE 'drop|reject' | head -30; conntrack -L -p udp --dport 4711 2>/dev/null | head""").stdout))
     if kind in ("stopped", "busy"):
         run("docker stop -t 2 amnezia-awg2")
     if kind == "busy":
