@@ -157,6 +157,8 @@ def spoll_bad(t0, t1, want_fw):
         if not t0 <= float(t) <= t1:
             continue
         n += 1
+        if cur is not None:                     # сколько длилось: до следующей строки (взгляд пишет только изменения)
+            bad[cur], cur = (*bad[cur], f"for {float(t) - t0 - bad[cur][0]:.2f}s"), None
         if d["tcp"] != "yes" and d["udp"] != "yes":
             continue
         why = []
@@ -170,6 +172,7 @@ def spoll_bad(t0, t1, want_fw):
             why.append("router not ready")
         if why:
             bad.append((round(float(t) - t0, 2), ",".join(why)))
+            cur = len(bad) - 1
     return bad, n
 
 
@@ -497,10 +500,98 @@ def calm():
     res("calm containers without the panel: " + run("docker ps -a --format '{{.Names}} {{.Status}}' | tr '\\n' ';'").stdout)
 
 
+# ================================================================================================ odd: пароли, страж, который не встаёт
+def odd():
+    setup()
+    pk = add("b", "b-gen")
+    add("p", "p-block", "block")
+    W = "Stand3b-pass"
+    socks_clients = lambda: [c for c in A.call("GET", "state").get("clients") or [] if c.get("proto") == "socks"]  # noqa: E731
+    f = SDIR + "/run/input.json"
+    time.sleep(12)
+    _, B = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.1, "b", bind="192.0.2.44")
+    cl("tries", "p-block", f"{S1}:8095", 1500, 0.1, "p", bind="192.0.2.42")
+    cl("tries", "b-gen", f"{S2}:8095", 20, 0.5, "wrong", bind="192.0.2.45", pwd="Wrong-pass-3b")
+    time.sleep(25)
+    # 3б.05: где лежит пароль открыто
+    A.call("PUT", "users/" + q(pk), {"name": "b2"})
+    run("docker exec awg-router-socks env > %s/pw-env; docker exec awg-router env >> %s/pw-env" % (LOGS, LOGS))
+    places = {
+        "docker inspect": "docker inspect $(docker ps -aq)", "docker logs": "for c in $(docker ps -aq); do docker logs $c 2>&1; done",
+        "ps": "ps axwwe -o args | grep -v cl3b.py", "environ": f"cat {LOGS}/pw-env; for c in awg-router awg-router-socks awg-router-net; do cat /proc/$(docker inspect -f '{{{{.State.Pid}}}}' $c)/environ; done",
+        "journal": "journalctl -b --no-pager | grep -v cl3b.py | grep -v sudo", "events": f"cat {LOGS}/pw-events", "state and server": f"cat {LOGS}/pw-state"}
+    open(LOGS + "/pw-events", "w").write(json.dumps(A.call("GET", "state").get("events"), ensure_ascii=False))
+    open(LOGS + "/pw-state", "w").write(json.dumps([A.call("GET", "state"), A.call("GET", "server")], ensure_ascii=False))
+    n = {k: int(run(f"({c}) 2>/dev/null | tr '\\0' '\\n' | grep -cE -- '{W}|Wrong-pass-3b'").stdout.strip() or -1) for k, c in places.items()}
+    check("odd passwords: none in Docker's description, logs, processes, environment, the journal, events, the state", not any(n.values()), str(n))
+    files = run(f"grep -rlsaE -- '{W}|Wrong-pass-3b' /opt/awg-router /var/log /tmp /run /var/lib/docker/containers /etc 2>/dev/null | xargs -r -d '\\n' stat -c '%a %U %n'").stdout.split("\n")
+    files = [x for x in files if x and "c5" not in x]
+    check("odd passwords: in plain only in the panel's own file, root only", files == ["600 root " + SDIR + "/socks.conf"], str(files))
+    res(f"odd passwords: folders {run(f'stat -c %a:%U:%n {SDIR} {SDIR}/run {f} {SDIR}/run/socks.log {SDIR}/clientsTable; getfacl -p {SDIR}/run/socks.log 2>/dev/null | grep -v ^#').stdout.split()}; a wrong login in socks.log: {run(f'tail -3 {SDIR}/run/socks.log').stdout[-400:]!r}")
+    one = next((c for c in socks_clients() if c.get("public_key") == pk), {})
+    res(f"odd passwords: the state gives for a SOCKS5 user the fields {sorted(one)}")
+    # обрыв записи: файлы с паролем после kill -9 панели посреди правок
+    for i in range(6):
+        ps = [subprocess.Popen(["bash", "-c", "true"])]
+        import threading
+        th = [threading.Thread(target=lambda k=k: A.call("POST", "users", {"name": f"k{i}-{k}", "proto": "socks", "login": f"k{i}{k}-user", "password": W})) for k in range(8)]
+        for x in th:
+            x.start()
+        time.sleep(0.05 + 0.07 * i)
+        run("docker kill -s KILL awg-router")
+        for x in th:
+            x.join(20)
+        run("docker start awg-router")
+        for _ in range(60):
+            if "http_error" not in A.call("GET", "state") and "error" not in A.call("GET", "state"):
+                break
+            time.sleep(1)
+        ps[0].wait()
+    time.sleep(15)
+    left = run(f"find /opt/awg-router -name '*.awgr-*' -printf '%m %u %p %s\\n'; find /opt/awg-router -name '*.tmp' -printf '%m %u %p\\n'").stdout.split("\n")[:-1]
+    conf = open(SDIR + "/socks.conf").read()
+    api_n = len(socks_clients())
+    inp = len(json.load(open(f)).get("users") or [])
+    check("odd the panel killed in the middle of a write (6 times, 48 users being added): the files and the program agree", conf.count("Password") == api_n == inp, f"conf {conf.count('Password')} API {api_n} program {inp}")
+    res(f"odd temporary files left after the kills: {left}")
+    # 3б.07: файл стража испорчен; nft во входе не работает
+    for name, brk in (("the guard file is garbage", f"printf '# awgr-guard kind=socks input=x ready=x subnet=10.0.0.0/24\\ngarbage {{\\n' > {SDIR}/run/guard.nft"),
+                      ("nft in the input doesn't work", "docker exec -u 0 awg-router-socks sh -c 'f=$(command -v nft); mv $f $f.off; printf \"#!/bin/sh\\nexit 1\\n\" > $f; chmod 755 $f'")):
+        t = now()
+        r = run(brk)
+        run("docker restart -t 2 awg-router-socks")
+        t1 = now()
+        time.sleep(1)
+        b0, b1 = back(B, t, 60)
+        v = view()
+        pid = run("pgrep -f 'python3 -m app.socksinput'").stdout.split()
+        end = tally(B, now() - 3)
+        res(f"odd {name} and the input restarted: {(r.stdout + r.stderr)[-100:]!r} the user is back after {b1 if b1 == -1 else round(b1, 1)}s; the program runs: {bool(pid)}; «Server»: running={v.get('running')} listening={v.get('listening')}; events {events(t)}; now {end}; logs {run('docker logs --since 70s awg-router-socks 2>&1 | tail -3').stdout!r}; the restart took {t1 - t:.1f}s")
+        ok = any(k.startswith("SITE ") for k in end)
+        check(f"odd {name}: what the panel says is true", bool(v.get("listening")) == ok, f"listening={v.get('listening')} users {end}")
+        res(f"odd {name}: the guard in the input now: {run('nsenter -t $(docker inspect -f {{.State.Pid}} awg-router-socks) -n nft list table inet awgr_sguard 2>&1 | grep -c .').stdout.strip()} lines")
+    check("odd: nothing of the blocked user reached a site", not any(k.startswith("SITE ") for k in tally(LOGS + "/p.log")), str(tally(LOGS + "/p.log")))
+    # вид из панели, когда программа висит
+    t = now()
+    run("kill -STOP $(pgrep -f 'python3 -m app.socksinput' | head -1)")
+    time.sleep(30)
+    v = view()
+    res(f"odd the program hangs for 30 s: «Server» running={v.get('running')} listening={v.get('listening')} events {events(t)}")
+    check("odd the program hangs: the panel doesn't say it works", not v.get("listening"), str({k: v.get(k) for k in ("running", "listening", "note")}))
+    run("kill -CONT $(pgrep -f 'python3 -m app.socksinput' | head -1)")
+    time.sleep(15)
+    run("docker stop -t 2 awg-router-socks")
+    t = now()
+    time.sleep(3)
+    v = view()
+    b0, b1 = back(B, t, 60)
+    res(f"odd the input stopped by docker stop: «Server» 3 s later running={v.get('running')} listening={v.get('listening')}; back after {round(b1, 1)}s; events {events(t)}")
+
+
 if __name__ == "__main__":
     grp = os.environ.get("G3B", "paths")
     try:
-        {"paths": paths, "fw": fw, "users": users, "calm": calm}[grp]()
+        {"paths": paths, "fw": fw, "users": users, "calm": calm, "odd": odd}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
