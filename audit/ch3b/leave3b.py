@@ -38,7 +38,7 @@ docker run --rm --network none -v {LOGS}/appconf:/out {pan} python3 -m app.inits
 priv=$(docker run --rm {pan} awg genkey); pub=$(echo "$priv" | docker run --rm -i {pan} awg pubkey); psk=$(docker run --rm {pan} awg genpsk)
 printf '\\n[Peer]\\nPublicKey = %s\\nPresharedKey = %s\\nAllowedIPs = 10.8.9.7/32\\n' "$pub" "$psk" >>{LOGS}/appconf/awg0.conf
 spub=$(sed -n 's/^PrivateKey *= *//p' {LOGS}/appconf/awg0.conf | head -1 | docker run --rm -i {pan} awg pubkey)
-{{ echo "[Interface]"; echo "PrivateKey = $priv"; grep -E '^(Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5]) *=' {LOGS}/appconf/awg0.conf; echo "[Peer]"; echo "PublicKey = $spub"; echo "PresharedKey = $psk"; echo "AllowedIPs = 0.0.0.0/0"; echo "Endpoint = 10.252.0.1:4711"; echo "PersistentKeepalive = 5"; }} >{LOGS}/appcli.conf
+{{ echo "[Interface]"; echo "PrivateKey = $priv"; sed -n '/^\\[Interface\\]/,/^\\[Peer\\]/p' {LOGS}/appconf/awg0.conf | grep -E '^[A-Za-z0-9]+ *=' | grep -vE '^(PrivateKey|Address|ListenPort|DNS|MTU|Table|Pre|Post|Save)'; echo "[Peer]"; echo "PublicKey = $spub"; echo "PresharedKey = $psk"; echo "AllowedIPs = 0.0.0.0/0"; echo "Endpoint = 10.252.0.1:4711"; echo "PersistentKeepalive = 5"; }} >{LOGS}/appcli.conf
 chmod 755 {LOGS}/app-start.sh
 docker create --name amnezia-awg2 --restart always --log-driver none --cap-add=NET_ADMIN --cap-add=SYS_MODULE --device /dev/net/tun -p 4711:4711/udp -v /lib/modules:/lib/modules --sysctl net.ipv4.conf.all.src_valid_mark=1 amnezia-awg2
 docker cp {LOGS}/appconf/. amnezia-awg2:/opt/amnezia/awg/; docker cp {LOGS}/app-start.sh amnezia-awg2:/opt/amnezia/start.sh; docker start amnezia-awg2; sleep 5
