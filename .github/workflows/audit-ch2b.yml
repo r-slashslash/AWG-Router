@@ -22,6 +22,10 @@ jobs:
           - {link: veth, os: ubuntu-22.04, only: adr}
           - {link: macvlan, os: ubuntu-24.04, only: dock}
           - {link: veth, os: ubuntu-22.04, only: dock}
+          - {link: macvlan, os: ubuntu-24.04, only: up}
+          - {link: veth, os: ubuntu-22.04, only: up}
+          - {link: macvlan, os: ubuntu-24.04, only: tc1k}
+          - {link: veth, os: ubuntu-22.04, only: tc1k}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:

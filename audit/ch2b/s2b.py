@@ -387,6 +387,15 @@ def dock(eng, in_ns, socks, spk, wpk, apk):
     cip = sh("docker", "inspect", "-f", "{{.NetworkSettings.IPAddress}}", name).stdout.strip()
     res(f"DOCK container {name}: {r.returncode} ip {cip}")
     ip = ips(eng, spk)
+    # дорога в сетях клиентов: адреса Docker и подсеть клиентов другого протокола — в туннель (первый круг: без неё
+    # «Network is unreachable» в самой сети клиента — проверка не доходила до сервера)
+    import ipaddress
+    anet = str(ipaddress.ip_interface(ip["awg"] + "/24").network)
+    wnet = str(ipaddress.ip_interface(ip["wg"] + "/24").network)
+    for ns, dev, other in ((C.CLI_NS, "awgc", wnet), (C.WCLI_NS, "wgc", anet)):
+        for dst in ("172.17.0.0/16", other):
+            sh(*s2c.ns_cmd(ns, "ip", "route", "replace", dst, "dev", dev))
+    res(f"DOCK routes: awg net {anet} wg net {wnet}; CLI routes {sh(*s2c.ns_cmd(C.CLI_NS, 'ip', 'route')).stdout.split(chr(10))[:8]}")
     # слушатели на адресах клиентов в VPN: «видят друг друга» между протоколами — никогда
     lis = [subprocess.Popen(ns_py(C.CLI_NS, "-c", WEB, ip["awg"], "AWGCLI", "8099")),
            subprocess.Popen(ns_py(C.WCLI_NS, "-c", WEB, ip["wg"], "WGCLI", "8099"))]
@@ -444,6 +453,131 @@ def dock(eng, in_ns, socks, spk, wpk, apk):
         sh("docker", "rm", "-f", name)
 
 
+# ------------------------------------------------------------------- up: отдача с ifb на связи (круг 2: на veth в круге 1
+# всё встало при лимите отдачи) — что именно стоит и от чего
+def router_sh(in_ns, *cmd):
+    from app import config
+    p = in_ns(config.ROUTER_NAME, *cmd)
+    return ((p.stdout or "") + (p.stderr or "")).strip() if p else "no pid"
+
+
+def quick(eng, socks):
+    """Коротко: загрузка и отдача по 2 с каждому протоколу и проба сайта — работает ли связь вообще."""
+    port, login, pw = socks
+    sx = (C.CLI_HOST, port, login, pw)
+    specs = {"awg_d": (C.CLI_NS, "D", None), "wg_d": (C.WCLI_NS, "D", None), "socks_d": (C.CLI_NS, "D", sx),
+             "awg_u": (C.CLI_NS, "U", None), "wg_u": (C.WCLI_NS, "U", None), "socks_u": (C.CLI_NS, "U", sx)}
+    out = {}
+    for k, spec in specs.items():
+        mid, got, errs = measure({k: spec}, 3.0)
+        out[k] = mid[k] if not errs else "ERR " + str(errs[k])[:30]
+    out["visit_awg"] = C.visit(C.CLI_NS)[:30]
+    out["visit_wg"] = C.visit(C.WCLI_NS)[:30]
+    return out
+
+
+def up(eng, in_ns, socks, spk, wpk, apk):
+    from app import config
+    link = eng.target.iface
+    res(f"UP link {link}; br-nf {router_sh(in_ns, 'sysctl', '-n', 'net.bridge.bridge-nf-call-iptables')}; "
+        f"host br_netfilter {os.path.exists('/sys/module/br_netfilter')}")
+    set_limits(eng)
+    res(f"UP U0 no limits: {quick(eng, socks)}")
+    set_limits(eng, awg={"up": 6})
+    t0 = time.time()
+    q = quick(eng, socks)
+    res(f"UP U1 AmneziaWG shared up 6 (ifb awgq0 on {link}): {q}; {round(time.time() - t0, 1)} s")
+    res(f"UP U1 tc ingress {link}: {router_sh(in_ns, 'tc', '-s', 'qdisc', 'show', 'dev', link)[-600:]}")
+    res(f"UP U1 tc awgq0: {router_sh(in_ns, 'tc', '-s', 'qdisc', 'show', 'dev', 'awgq0')[-500:]}")
+    res(f"UP U1 filters ingress: {router_sh(in_ns, 'tc', '-s', 'filter', 'show', 'dev', link, 'ingress')[-500:]}")
+    res(f"UP U1 links: {router_sh(in_ns, 'ip', '-o', 'link', 'show')[-900:]}")
+    res(f"UP U1 events {[str(e['msg']) for e in eng.events[-6:]]}; shape_state {getattr(eng, 'shape_state', None)}")
+    # тот же лимит, но мост без br_netfilter в сети маршрутизатора (если sysctl есть)
+    if link == "awlink0":
+        r = router_sh(in_ns, "sysctl", "-w", "net.bridge.bridge-nf-call-iptables=0")
+        q = quick(eng, socks)
+        res(f"UP U2 same limit, bridge-nf-call-iptables=0 in the router ({r[-80:]}): {q}")
+        router_sh(in_ns, "sysctl", "-w", "net.bridge.bridge-nf-call-iptables=1")
+        # ingress руками прочь (ifb остаётся): связь вернулась — значит, дело в перенаправлении
+        router_sh(in_ns, "tc", "qdisc", "del", "dev", link, "ingress")
+        q = quick(eng, socks)
+        res(f"UP U3 ingress on {link} removed by hand (until the next pass): {q}")
+    set_limits(eng)
+    res(f"UP U4 limits removed: {quick(eng, socks)}")
+    set_limits(eng, socks={"up": 6})
+    res(f"UP U5 SOCKS5 shared up 6: {quick(eng, socks)}")
+    set_limits(eng, per={wpk: {"rate_up": 4}})
+    res(f"UP U6 WireGuard client's own up 4: {quick(eng, socks)}")
+    set_limits(eng)
+    res(f"UP U7 limits removed: {quick(eng, socks)}")
+    _ = config
+
+
+# ------------------------------------------------------------------- tc1k: 1000 клиентов — сколько ставится дерево
+def tc1k(eng, in_ns, socks, spk, wpk, apk):
+    from app import shaping
+    s2c.loop_stop(eng, THS)
+    real = list(eng.clients)
+    live_ips = {x.get("ip") for x in real}
+    times = []
+    orig = eng._tc_batch
+
+    def timed(t, name, cmds):
+        t0 = time.time()
+        r = orig(t, name, cmds)
+        times.append((name, len(cmds), round(time.time() - t0, 2), (r or "ok")[:80]))
+        return r
+    eng._tc_batch = timed
+
+    def fake(n_awg, n_wg):
+        out = []
+        for i in range(n_awg):
+            out.append({"public_key": f"fa{i:04d}", "ip": f"10.8.{2 + i // 250}.{2 + i % 250}", "proto": "awg"})
+        for i in range(n_wg):
+            out.append({"public_key": f"fw{i:04d}", "ip": f"10.9.{i // 250}.{2 + i % 250}", "proto": "wg"})
+        return [x for x in out if x["ip"] not in live_ips]
+
+    def run(label, clients, settings, per):
+        times.clear()
+        eng.clients = real + clients
+
+        def f(s):
+            s["limits"] = {k: v for k, v in s["limits"].items() if not k.startswith(("fa", "fw"))}
+            for x in clients:
+                if per:
+                    s["limits"][x["public_key"]] = dict(per)
+            s["settings"]["shaping"] = settings.get("awg") or {}
+            s["settings"].setdefault("wg", {})["shaping"] = settings.get("wg") or {}
+        eng.store.mutate(f)
+        t0 = time.time()
+        eng._sync_shaping(eng.target, eng.store.snapshot())
+        took = round(time.time() - t0, 2)
+        cls = router_sh(in_ns, "tc", "class", "show", "dev", eng.target.iface).count("\n") + 1
+        res(f"TC1K {label}: {len(clients)} clients, _sync_shaping {took} s, batches {times}, classes on link {cls}, "
+            f"state {getattr(eng, 'shape_state', None)}; {'FAIL TC-SLOW' if took > 20 else 'ok'}")
+    try:
+        run("K1 1000 AmneziaWG clients, shared down 100 (class each)", fake(1000, 0), {"awg": {"down": 100}}, None)
+        run("K2 same again (nothing changed)", fake(1000, 0), {"awg": {"down": 100}}, None)
+        run("K3 600+400, both shared down", fake(600, 400), {"awg": {"down": 100}, "wg": {"down": 50}}, None)
+        run("K4 600+400, personal down only", fake(600, 400), {}, {"rate_down": 2})
+        run("K5 300+200, shared down", fake(300, 200), {"awg": {"down": 100}, "wg": {"down": 50}}, None)
+        run("K6 1000, shared down and up (ifb)", fake(1000, 0), {"awg": {"down": 100, "up": 50}}, None)
+        # то же дерево, как его строил 1.26.0 (client_tree) — на пустом dummy в сети маршрутизатора
+        router_sh(in_ns, "ip", "link", "add", "ch2bd0", "type", "dummy")
+        caps = {x["ip"]: None for x in fake(1000, 0)}
+        cmds = shaping.client_tree("ch2bd0", 100, caps, "dst")
+        t0 = time.time()
+        r = orig(eng.target, "ch2bd0", cmds)
+        res(f"TC1K K7 1.26.0-shaped tree (client_tree), 1000 clients, one batch of {len(cmds)} lines on a dummy: "
+            f"{round(time.time() - t0, 2)} s, {r or 'ok'}")
+        router_sh(in_ns, "ip", "link", "del", "ch2bd0")
+        run("K8 back to real clients only", [], {}, None)
+    finally:
+        eng._tc_batch = orig
+        eng.clients = real
+        THS[:] = s2c.loop_start(eng)
+
+
 def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> None:
     global C
     import s4c
@@ -467,7 +601,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         socks = (port, login, pw)
         g = ONLY[0] if ONLY else ""
         res(f"C setup: link {kind}, kernel {os.uname().release}, cpus {os.cpu_count()}, group {g}; socks user {spk}")
-        {"spd": spd, "adr": adr, "dock": dock}[g](eng, in_ns, socks, spk, wpk, apk)
+        {"spd": spd, "adr": adr, "dock": dock, "up": up, "tc1k": tc1k}[g](eng, in_ns, socks, spk, wpk, apk)
         n0 = s3c.cnts()
         a = s4c.s3_answers(c.CLI_NS, 6)
         n1 = s3c.cnts()
