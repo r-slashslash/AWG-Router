@@ -28,6 +28,13 @@ with open(log, "ab") as f:
             if m:
                 x[2] = len(buf); time.sleep(0.7)
                 f.write(b"\n<<ptyrun: " + repr(x[1]).encode() + b">>\n"); f.flush()
+                if x[1] == b"<close>":      # обрыв SSH: терминал закрыт, ядро шлёт SIGHUP
+                    os.close(fd); time.sleep(5)
+                    try:
+                        os.kill(pid, 0); os.waitpid(pid, os.WNOHANG)
+                    except OSError:
+                        pass
+                    sys.exit(129)
                 os.write(fd, x[1])
     else:
         os.kill(pid, signal.SIGKILL)

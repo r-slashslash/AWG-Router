@@ -78,7 +78,9 @@ c5_client_of() { # $1 «контейнер» | папка с awg0.conf на хо
   else
     printf '\n### Client phone\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32%s\n' "$pub" "$addr" "${4:+,$4}" >>"$where/awg0.conf"
   fi
-  { echo "[Interface]"; echo "PrivateKey = $priv"; echo "$conf" | grep -E '^(Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5]) *='
+  # маскировка клиента — вся, как у сервера (3.1: и HeaderProtectionKey, RandomTrailers …), кроме своих строк сервера
+  { echo "[Interface]"; echo "PrivateKey = $priv"
+    echo "$conf" | awk '/^\[Peer\]/ {exit} /^[A-Za-z]/ && !/^(PrivateKey|Address|ListenPort|DNS|MTU|Table|SaveConfig|Pre|Post)/'
     printf '\n[Peer]\nPublicKey = %s\nEndpoint = %s:%s\nAllowedIPs = %s/32, %s/32\nPersistentKeepalive = 5\n' "$srvpub" "$(hostip)" "$port" "$S1" "$S2"; } >"$LOGS/ucli0.conf"
   echo "$addr/32" >"$LOGS/client-addr"; echo "$srvpub" >"$LOGS/hostkey"; echo "$srvpub" >"$LOGS/appkey0"
 }
@@ -169,6 +171,8 @@ c5_chain() {
       log="$LOGS/c5back-again.log"; base; wgbase
       case "${VAR:-same}" in
         same) note "the same command again"; c5_run "$log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$? ;;
+        tty) note "the person: awg-router reconfigure in a terminal, Enter everywhere"
+             python3 "$HERE/ptyrun.py" "$log" 1500 "AWGR_ACCESS=ssh AWGR_ENGINE=go awg-router reconfigure" 'Enter a number \[1\]: =>\n' 'Panel port \[[0-9]*\]: =>\n'; rc=$?; hide_secrets "$DIR" ;;
         update) note "another command: awg-router update"; c5_run "$log" env AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update; rc=$? ;;
       esac
       c4_says "$log" "again" 34; res "cut ${CUT:-mh2}: then ${VAR:-same}: rc=$rc"
@@ -250,8 +254,8 @@ c5_chain() {
       MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap
       log="$LOGS/c5ctrl.log"
       python3 "$HERE/ptyrun.py" "$log" 600 "awg-router reconfigure" 'What should the panel manage\?(?s:.*)Enter a number \[1\]: =>3\n' \
-        'Where should the new tunnels run\?(?s:.*)Enter a number \[1\]: =>2\n' 'How will you open the panel\?(?s:.*)Enter a number \[1\]: =>\x03'; rc=$?
-      c4_says "$log" "reconfigure" 30; res "c5ctrl: Ctrl+C at «How will you open the panel?»: rc=$rc"
+        'Where should the new tunnels run\?(?s:.*)Enter a number \[1\]: =>2\n' 'How will you open the panel\?(?s:.*)Enter a number \[1\]: =>'"$([ "${VAR:-int}" = hup ] && echo '<close>' || echo '\x03')"; rc=$?
+      c4_says "$log" "reconfigure" 30; res "c5ctrl ${VAR:-int}: $([ "${VAR:-int}" = hup ] && echo 'the terminal closed (SSH dropped)' || echo Ctrl+C) at «How will you open the panel?»: rc=$rc; installer alive: $(pgrep -f 'install.sh --reconfigure' >/dev/null && echo yes || echo no)"
       sleep 25; c5_after "c5ctrl: 25 s after Ctrl+C" 30
       note "the person runs it again and takes the recommended answers"; c4_reconf "c5ctrl: again"; c5_after "c5ctrl: again" 60 ;;
     c5noenv)
@@ -270,6 +274,11 @@ c5_chain() {
       t=$(wait_panel 1.27.0 120); c5_after "c5upmode" 120
       wg_up; reboot_emu; c5_after "c5upmode: after the reboot" 90; hostleft "c5upmode: after the reboot"
       note "back to 1.26.0"; upd rel 1.26.0; c5_after "c5upmode: the rollback" 90 ;;
+    c5mvt)     # перенос контейнера приложения в свой, обрыв в хвосте (панель ещё стоит, политика уже «unless-stopped»), «перезагрузка»
+      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; appkey >"$LOGS/hostkey"; appkey >"$LOGS/appkey0"
+      c5_cut mvt "the app's container into ours, the tail" env AWGR_APP=move AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update
+      sleep 6; hm_view "cut mvt: right after"; reboot_emu; sleep 60; c5_after "cut mvt: after the reboot" 30; mvview "cut mvt: after the reboot"
+      note "the same update again"; upd bpx 1.27.0; c5_after "cut mvt: the same update again" 120; mvview "cut mvt: end" ;;
     c5h35)     # свой контейнер «создан, ни разу не запущен»: без записи — панель запускает сама; с записью, чужой, с отметкой перехода — нет
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
       c5_created() { # тот же контейнер — создан заново и не запущен

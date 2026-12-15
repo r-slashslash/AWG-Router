@@ -71,6 +71,23 @@ jobs:
           - {id: h35, chain: c5h35, mode: own}
           - {id: mv-ma5, chain: mvcut, mode: app, cut: ma5}
           - {id: mv-ma2, chain: mvcut, mode: app, cut: ma2}
+          - {id: back-mh2-a-tty, chain: c5back, mode: app, cut: mh2, after: reboot, var: tty}
+          - {id: back-mh2-a-upd, chain: c5back, mode: app, cut: mh2, after: reboot, var: update}
+          - {id: ctrl-hup, chain: c5ctrl, mode: host, var: hup}
+          - {id: mvt, chain: c5mvt, mode: app}
+          - {id: for-move-6-d20, chain: c5for, mode: host, var: move, v6: "1", os: ubuntu-22.04, docker: "20.10"}
+          - {id: hmchain-d20, chain: hmchain, mode: own, os: ubuntu-22.04, docker: "20.10", ufw: "1"}
+          - {id: hmchain-d29, chain: hmchain, mode: own, docker: "29"}
+          - {id: hmchain-arm, chain: hmchain, mode: own, os: ubuntu-24.04-arm, local: "1"}
+          - {id: mvupd-d20, chain: mvupd, mode: app, os: ubuntu-22.04, docker: "20.10"}
+          - {id: mvupd-arm, chain: mvupd, mode: app, os: ubuntu-24.04-arm, local: "1"}
+          - {id: ssmode-c, chain: ssmode, mode: own}
+          - {id: ssmode-h, chain: ssmode, mode: host}
+          - {id: hmcut-hm2, chain: hmcut, mode: own, cut: hm2, after: reboot}
+          - {id: hmcut-hm4, chain: hmcut, mode: own, cut: hm4, after: reboot}
+          - {id: hmcut-hm6, chain: hmcut, mode: own, cut: hm6, after: reboot}
+          - {id: hmbusy, chain: hmbusy, mode: own}
+          - {id: hmoff, chain: hmoff, mode: own}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}
@@ -107,8 +124,41 @@ jobs:
       - name: Chain
         if: steps.g.outputs.run == '1'
         run: |
+          if [ "${{ matrix.local }}" = 1 ]; then R=""; else R="$REFS"; fi
           # shellcheck disable=SC2086
-          $ST0 $REFS bash audit/m6/st.sh chain ${{ matrix.chain }}
+          $ST0 $R bash audit/m6/st.sh chain ${{ matrix.chain }}
       - name: Logs
         if: always() && steps.g.outputs.run == '1'
         run: $ST0 bash audit/m6/st.sh logs || true
+
+  lxc:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: lxc-hmchain, chain: hmchain, mode: own}
+          - {id: lxc-mvupd, chain: mvupd, mode: app}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.id }}
+    env:
+      L0: sudo lxc exec awgr -- env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} CUT=${{ matrix.cut }} F2_LOGS=/root/ch4b
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: This job in this run?
+        id: g
+        run: |
+          if grep -qxE "all|lxc|${{ matrix.id }}" audit/m6/run.txt; then echo "run=1" >>"$GITHUB_OUTPUT"; else echo "not in run.txt"; fi
+      - name: LXD and an unprivileged container
+        if: steps.g.outputs.run == '1'
+        run: sudo bash audit/m6/lxc.sh
+      - name: Chain inside the LXD container
+        if: steps.g.outputs.run == '1'
+        run: |
+          # shellcheck disable=SC2086
+          $L0 $REFS bash /root/src/audit/m6/st.sh chain ${{ matrix.chain }}
+      - name: Logs
+        if: always() && steps.g.outputs.run == '1'
+        run: $L0 bash /root/src/audit/m6/st.sh logs || true

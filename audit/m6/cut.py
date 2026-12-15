@@ -198,7 +198,7 @@ def ni_cond():
     return isinstance(rec, dict) and rec.get("mode") == "host" and not os.path.exists(os.path.join(HOSTDIR, "awg0.conf"))
 
 
-C5 = ("lh", "mh1", "mh2", "mh3", "mh4", "mh5", "sh1", "tail")
+C5 = ("lh", "mh1", "mh2", "mh3", "mh4", "mh5", "sh1", "mvt")
 
 
 def c5_cond():
@@ -206,12 +206,15 @@ def c5_cond():
     «Контейнер → хост» (move_server): mh1 — прежний контейнер остановлен, ещё не переименован; mh2 — переименован, конфига хоста
     ещё нет; mh3 — конфиг хоста есть, awg0 на хосте ещё нет; mh4 — awg0 на хосте работает, установщик ещё не написал, что
     перенёс; mh5 — снимается маршрутизатор. sh1 — обновление в режиме хоста: «Removing the router of the container mode», панель
-    стоит, службы WireGuard уже нет. tail — любой переход: панель остановлена, а «Starting» уже близко (после mh5 и lh)."""
+    стоит, службы WireGuard уже нет. mvt — контейнер приложения перенесён в свой, автозапуск панели уже «unless-stopped»."""
     pan = cinfo("awg-router") or {}
     if (pan.get("State") or {}).get("Running"):
         return False
     if POINT == "lh":
         return log_has("Taking the panel's rules of host mode off the host")
+    if POINT == "mvt":
+        return log_has("The AmneziaWG server runs in the panel's container") \
+            and (pan.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "unless-stopped"
     if POINT == "sh1":
         return log_has("Removing the router of the container mode") and not os.path.exists(WGUNIT)
     if not log_has("Moving AmneziaWG from container"):
