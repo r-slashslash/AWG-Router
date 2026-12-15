@@ -198,6 +198,40 @@ def ni_cond():
     return isinstance(rec, dict) and rec.get("mode") == "host" and not os.path.exists(os.path.join(HOSTDIR, "awg0.conf"))
 
 
+C5 = ("lh", "mh1", "mh2", "mh3", "mh4", "mh5", "sh1", "tail")
+
+
+def c5_cond():
+    """Проверка Ч, часть 4б. lh — «хост → контейнер»: перенос сделан, правила режима хоста снимаются (панель стоит).
+    «Контейнер → хост» (move_server): mh1 — прежний контейнер остановлен, ещё не переименован; mh2 — переименован, конфига хоста
+    ещё нет; mh3 — конфиг хоста есть, awg0 на хосте ещё нет; mh4 — awg0 на хосте работает, установщик ещё не написал, что
+    перенёс; mh5 — снимается маршрутизатор. sh1 — обновление в режиме хоста: «Removing the router of the container mode», панель
+    стоит, службы WireGuard уже нет. tail — любой переход: панель остановлена, а «Starting» уже близко (после mh5 и lh)."""
+    pan = cinfo("awg-router") or {}
+    if (pan.get("State") or {}).get("Running"):
+        return False
+    if POINT == "lh":
+        return log_has("Taking the panel's rules of host mode off the host")
+    if POINT == "sh1":
+        return log_has("Removing the router of the container mode") and not os.path.exists(WGUNIT)
+    if not log_has("Moving AmneziaWG from container"):
+        return False
+    conf = os.path.exists(os.path.join(HOSTDIR, "awg0.conf"))
+    up = os.path.isdir("/sys/class/net/awg0")
+    if POINT == "mh5":
+        return log_has("Removing the router of the container mode")
+    if POINT == "mh4":
+        return conf and up and not log_has("AmneziaWG runs on the host")
+    if POINT == "mh3":
+        return conf and not up
+    n = names()
+    moved = any(k.startswith("amnezia-awg2-moved-") for k in n)
+    if POINT == "mh2":
+        return moved and not conf
+    cur = n.get("amnezia-awg2") or {}
+    return not moved and bool(cur) and cur.get("State") == "exited"
+
+
 inp0 = cinfo("amnezia-awg2") or {}
 started0 = (inp0.get("State") or {}).get("StartedAt")
 seen = {"panel_down": False, "router_gone": False, "panel_gone": False}
@@ -328,6 +362,8 @@ def cond():
         return log_has("Starting") and "docker image rm " in p
     if POINT in NI:                   # этап 2.5, часть 4б: новая установка
         return ni_cond()
+    if POINT in C5:                   # проверка Ч, часть 4б
+        return c5_cond()
     if POINT.startswith("o:"):
         mod = POINT[2:].replace("+", " ")     # часть 5б: «o:app.movehost+check» — пробел в строке ST workflow нельзя
         flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))
@@ -364,7 +400,7 @@ while time.time() - t0 < WAIT:
     if ACTION == "kill" and not alive(PID):
         print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
         sys.exit(2)
-    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
+    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
 else:
     print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
     sys.exit(3)
@@ -422,6 +458,13 @@ if POINT in NI:                 # часть 4б: что было в миг об
           f"own={(own.get('State') or {}).get('Status')}/{(own.get('HostConfig') or {}).get('RestartPolicy', {}).get('Name')} "
           f"guard=[{g}] hostconf={os.path.exists(os.path.join(HOSTDIR, 'awg0.conf'))} "
           f"host_awg0={os.path.isdir('/sys/class/net/awg0')} panel={(pan.get('State') or {}).get('Status')}", flush=True)
+if POINT in C5:
+    n = names()
+    pan = cinfo("awg-router") or {}
+    print(f"CUT {POINT} state: containers={ {k: v.get('State') for k, v in n.items() if k.startswith('amnezia') or k.startswith('awg-router')} } "
+          f"hostconf={os.path.exists(HOSTDIR + '/awg0.conf')} host_awg0={os.path.isdir('/sys/class/net/awg0')} "
+          f"autostart={os.path.lexists(WANTS_AWG)} wgunit={os.path.exists(WGUNIT)} "
+          f"panel_policy={(pan.get('HostConfig') or {}).get('RestartPolicy', {}).get('Name')}", flush=True)
 if POINT in HM:                 # часть 6в: что было в миг обрыва (по ним видно, попал ли обрыв в свой шаг)
     own = cinfo("amnezia-awg2") or {}
     print(f"CUT {POINT} state: mark={os.path.exists(MARK)} host_awg0={os.path.isdir('/sys/class/net/awg0')} "

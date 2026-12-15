@@ -1836,6 +1836,7 @@ chain() {
     oi*) oi_chain "$c" ;;      # этап 2.5, часть 4 — audit/m6/oi.sh
     c4*) c4_chain "$c" ;;      # проверка Ч, часть 4а — audit/m6/ch4.sh
     ni*) ni_chain "$c" ;;      # этап 2.5, часть 4б — audit/m6/ni.sh
+    c5*) c5_chain "$c" ;;      # проверка Ч, часть 4б — audit/m6/ch5.sh
     *) echo "no chain $c"; return 2 ;;
   esac
 }
@@ -1858,6 +1859,8 @@ install_from_rel() {
 . "$HERE/ni.sh"        # этап 2.5, часть 4б: новая установка с выключенными протоколами
 # shellcheck source=/dev/null
 . "$HERE/ch4.sh"       # проверка Ч, часть 4а
+# shellcheck source=/dev/null
+. "$HERE/ch5.sh"       # проверка Ч, часть 4б
 
 case "${1:-}" in
   chain) chain "$2" ;;
