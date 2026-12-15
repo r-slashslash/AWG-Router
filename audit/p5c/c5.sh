@@ -149,6 +149,11 @@ ch3b)  # проверка Ч, часть 3б: сценарии audit/ch3b/g3b.py
   PANEL_PORT=$(envget PANEL_PORT) PANEL_BASE=$(envget PANEL_BASE_PATH) PANEL_PW=$(envget PANEL_PASSWORD) \
     C5_MODE="$MODE" C5_LOGS="$LOGS" C5_HERE="$HERE" G3B="$3" python3 "$SRC/audit/ch3b/g3b.py" ;;
 
+ch6)  # проверка Ч, часть 6: audit/ch6/g6.py (G6 — группа)
+  fwd_open
+  PANEL_PORT=$(envget PANEL_PORT) PANEL_BASE=$(envget PANEL_BASE_PATH) PANEL_PW=$(envget PANEL_PASSWORD) \
+    C5_MODE="$MODE" C5_LOGS="$LOGS" C5_HERE="$HERE" G6="$3" python3 "$SRC/audit/ch6/g6.py" ;;
+
 leave3b)  # проверка Ч, часть 3б: уход панели (audit/ch3b/leave3b.py): $3 — что, $4 — второй контейнер
   fwd_open
   PANEL_PORT=$(envget PANEL_PORT) PANEL_BASE=$(envget PANEL_BASE_PATH) PANEL_PW=$(envget PANEL_PASSWORD) \
