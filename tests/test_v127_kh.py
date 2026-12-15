@@ -29,30 +29,35 @@ from test_v127_f2 import SH, FakeDocker, keep_hup, sh_fn  # noqa: E402
 from test_v127_router import CONF, LAY, FakeRouter, FakeSrv, cp, eng, st  # noqa: E402
 
 
-# ------------------------------------------------------------------------------- Х1-07: ворота отката без срока
+# ------------------------------------------------------------------------------- Х1-07, Ч2а3.03: ворота без срока
 class GateForeverTest(unittest.TestCase):
-    """Откат запускает остановленный вход, а панель уже остановлена: срок ворот GATE_SECS рассчитан на неё. Умри перенос
-    между запуском и правилами — через 30 с клиенты контейнера не панелью шли бы своим NAT мимо выходов (стенд Х: 75 и 474
-    пакета к сайту за «Блокировать»)."""
+    """Умри откат (или упади панель) между запуском входа и правилами — через 30 с срока ворот клиенты контейнера не панелью
+    шли бы своим NAT мимо выходов (стенд Х: 75 и 474 пакета к сайту за «Блокировать»; проверка Ч: 4351)."""
 
-    def close(self, **kw):
+    def close(self, want, kernel="", **gate):
         runs = []
-        with mock.patch.object(system, "run", lambda cmd, **k: runs.append(k.get("input"))), \
-                mock.patch.dict(system._gate, {"on": False}):
-            system.gate_close([51820], **kw)
-        return runs[0]
 
-    def test_rollback_gate_has_no_deadline(self):
-        text = self.close(forever=True)
+        def run(cmd, **k):
+            runs.append(k.get("input"))
+            return subprocess.CompletedProcess(cmd, 0, kernel if "list" in cmd else "", "")
+        with mock.patch.object(system, "run", run), mock.patch.dict(system._gate, {"on": False, "ports": set(), **gate}):
+            system.gate_close(want)
+            self.mine = set(system._gate["ports"])
+        return next(x for x in runs if x)
+
+    def test_gate_has_no_deadline(self):
+        text = self.close([51820])
         self.assertNotIn("timeout 30s", text)
         self.assertIn("add element inet awgr_gate ports { 51820 }", text)
         # прежняя отметка с тем же портом и сроком: повторное добавление срок не снимает — таблица заново, одной транзакцией
         self.assertLess(text.index(f"delete table inet {system.GATE_TABLE}"), text.index("set ports"))
 
-    def test_panel_gate_keeps_its_deadline(self):
-        text = self.close()
-        self.assertIn(f"51820 timeout {system.GATE_SECS}s", text)
-        self.assertNotIn("delete table", text)
+    def test_ports_closed_already_stay_closed(self):
+        """Таблица — заново: порт другого входа, чей страж ещё не встал, — закрыт и после неё; и закрытый прежней панелью."""
+        self.assertIn("ports { 5143, 51820 }", self.close([51820], on=True, ports={5143}))
+        text = self.close([51820], kernel="set ports { type inet_service\n elements = { 5143 timeout 30s expires 9s } }")
+        self.assertIn("ports { 5143, 51820 }", text)
+        self.assertEqual(self.mine, {51820})                # чужой — не «свой»: откроет его страж того входа
 
 
 class GuardFixture(unittest.TestCase):

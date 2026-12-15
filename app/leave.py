@@ -56,7 +56,7 @@ def start_input(name: str):
     (не поднялся: снова остановлен, ворота открыты)."""
     q = urllib.parse.quote(name)
     info = system.docker_get(f"/containers/{q}/json") or {}
-    system.gate_close(system._udp_ports(info), forever=True)     # без срока: панель остановлена (Х1-07)
+    system.gate_close(system._udp_ports(info))          # без срока (Х1-07): панель остановлена, снимет dismantle
     try:
         system.docker_api("POST", f"/containers/{q}/start", timeout=40)
         end = time.monotonic() + START_SECS
@@ -167,7 +167,12 @@ def away_drop() -> None:
                 folders.append(hd)
         except Exception:  # noqa: BLE001
             pass
-        dnsaway.host_drop(t, folders)
+        if not dnsaway.host_drop(t, folders):
+            print(f"Could not remove the table {dnsaway.TABLE} (nft does not answer): the DNS queries of the clients go past the "
+                  f"panel. Remove it by hand: nft delete table inet {dnsaway.TABLE}")
+        # и соединения DNS, начатые, пока таблица стояла: клиент, который спрашивает с одного порта, шёл бы по ним и дальше
+        nets = [n for n in (system._client_net(t), wginput.subnet()) if n]
+        routernet.flush_dns(t, nets)
     except Exception as e:  # noqa: BLE001 — не мешает откату: без панели таблица разве что отдаёт DNS первому серверу
         print(f"Could not remove the DNS of the clients without the panel: {_say(e)}")
 
