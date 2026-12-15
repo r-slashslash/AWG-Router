@@ -1095,7 +1095,9 @@ cutmove)  # $3 container | host: переход режима, и в нужный
 sleep 25
 echo "\$(date +%s.%N) reconfigure to $3 (to be cut)" >>$L/marks.txt
 ( env $env4 bash $DIR/install.sh --reconfigure </dev/null >$L/move-cut.log 2>&1 ) &
+ip=\$!
 for _ in \$(seq 1 60000); do
+  kill -0 \$ip 2>/dev/null || { echo "\$(date +%s.%N) the installer ended before the cut: NO power off" >>$L/marks.txt; exit 0; }
   if [ "$3" = container ]; then [ ! -d /etc/amnezia/amneziawg ] && break
   else grep -q 'Moving AmneziaWG from container' $L/move-cut.log 2>/dev/null && docker ps -a --format '{{.Names}}' | grep -q '^amnezia-awg2-moved-' && break; fi
   sleep 0.01
@@ -1108,6 +1110,8 @@ CM
   systemd-run --unit=awgr25-cutmove "$P/cutmove.sh" >/dev/null 2>&1 && res "cutmove $3: scheduled" ;;
 
 aftermove)  # $3 container | host: после настоящей загрузки — что есть; потом та же команда
+  for _ in $(seq 1 120); do grep -E 'reconfigure to|power off|NO power off' "$L/marks.txt" | tail -1 | grep -q 'power off' && break; sleep 5; done
+  grep -E 'power off' "$L/marks.txt" | tail -1 | grep -q 'in the middle' || res "aftermove $3: FAIL the cut did not happen"
   while [ "$(cut -d. -f1 /proc/uptime)" -lt 170 ]; do sleep 5; done
   res "aftermove $3: $(grep -E 'reconfigure to|power off' "$L/marks.txt" | tail -2 | cut -d' ' -f2- | tr '\n' '|')"
   t0=$(awk '/boot.sh start/{t = $1} END {print t}' "$L/marks.txt")
@@ -1127,6 +1131,8 @@ aftermove)  # $3 container | host: после настоящей загрузк�
 byhand)  # вернуть сервер клиентов руками: отложенная папка своего контейнера — на место, контейнер — заново из неё
   old=$(ls -d "$DIR"/awg-server/data.old-* 2>/dev/null | sort | head -1); k=$(cat "$P/key4b")
   for d in "$DIR"/awg-server/data.old-*; do [ "$(fp4b "$d/awg0.conf")" = "$k" ] && old=$d; done
+  if [ "$(fp4b "$DIR/awg-server/data/awg0.conf")" = "$k" ] || [ "$(fp4b /etc/amnezia/amneziawg/awg0.conf)" = "$k" ] || [ -z "$old" ] || [ "$(fp4b "$old/awg0.conf")" != "$k" ]; then
+    res "byhand: the clients' server is in place already or no folder with it: nothing done"; w4b "byhand"; exit 0; fi
   docker rm -f amnezia-awg2 >/dev/null 2>&1; mv "$DIR/awg-server/data" "$DIR/awg-server/data.empty"; mv "$old" "$DIR/awg-server/data"
   AWGR_INSTALL=container timeout 1800 bash "$DIR/install.sh" </dev/null >"$L/byhand.log" 2>&1; rc=$?; hide_secrets "$DIR"
   t=$(wait_site2 120) && res "byhand: rc=$rc, the clients' server is back: SITE2 (${t}s)" || res "byhand: FAIL rc=$rc, SITE2 NOT reached"

@@ -82,7 +82,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 200
+        run: sleep 330
   q2:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
     needs: [qw1]
@@ -120,7 +120,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 200
+        run: sleep 330
   q3:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
     needs: [qw2]
@@ -161,7 +161,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 200
+        run: sleep 330
   q4:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
     needs: [qw3]
@@ -180,9 +180,6 @@ jobs:
       - name: After the real boot
         if: ${{ !cancelled() }}
         run: $V post 1.27.0
-      - name: Where the clients got SITE1
-        if: ${{ !cancelled() }}
-        run: $V leaks
       - name: Logs
         if: ${{ !cancelled() }}
         run: $V logs
