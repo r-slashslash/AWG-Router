@@ -365,6 +365,10 @@ def gone():
     w = client("wg")
     g3b.A.call("PUT", "clients/" + q(w), {"outbound": f"up:{up}", "rules_mode": "custom", "rules": []})
     time.sleep(25)
+    # порт нового сервера в .env (AWG_INIT_PORT) — по нему панель делает сервер сама (Ч4б.01, часть 4б): здесь — сервер, который был давно
+    res(f"gone the init port in .env: {run('grep -c ^AWG_INIT_PORT=. ' + DIR + '/.env').stdout.strip()}")
+    run(f"sed -i 's/^AWG_INIT_PORT=.*/AWG_INIT_PORT=/' {DIR}/.env; cd {DIR} && docker compose up -d", 120)
+    time.sleep(40)
     run("systemctl disable --now awg-quick@awg0; rm -f /etc/amnezia/amneziawg/awg0.conf")
     time.sleep(40)
     t = now()

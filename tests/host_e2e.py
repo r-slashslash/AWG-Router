@@ -1293,7 +1293,7 @@ def dns_by_proto_host(eng, passes, wpk, apk):
               got.startswith("DNS rcode=3"), got)
     tab = table()
     check("…перехват — с каждого интерфейса к адресу его сервера, 853 — обоим",
-          'iifname "awg0" ip daddr' in tab and f'iifname "{config.WG_IFACE}" ip daddr' in tab
+          'iifname "awg0" udp dport 53 dnat to' in tab and f'iifname "{config.WG_IFACE}" udp dport 53 dnat to' in tab
           and f'iifname {{ "awg0", "{config.WG_IFACE}" }} tcp dport 853' in tab, tab[-900:])
     check("мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
 

@@ -778,6 +778,14 @@ elif isinstance(d, dict) and d.get("mode") == "container" and isinstance(d.get("
 # A server moved from the host switched off (move_host): the record names our container, the way the panel's own
 # system.awg_switch_off_container writes it — with the restart policy switching on gives back ("always", ours: made with "no"
 # for the move, the panel would have taken that one); a change waiting for switching on was dropped by the move
+panel_awg_off() { # is AmneziaWG switched off in the panel's settings (the Server tab; app/protos.py)?
+  python3 -c 'import json, sys
+try:
+    s = json.load(open(sys.argv[1]))["settings"]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(s, dict) and s.get("awg_on") is False else 1)' "$DIR/data/state.json" 2>/dev/null
+}
 awg_off_to_container() { # $1 container
   python3 -c 'import json, os, sys, time
 p, n = sys.argv[1:3]
@@ -1744,6 +1752,10 @@ if [ "${NEW_INSTALL:-0}" = 1 ] && [ -n "$INSTALL_AWG" ]; then
      || [ "$(awg_off_mode)" = "container:$SRV_NAME" ]; then
     AWG_OFF_NEW=1
   fi
+# AmneziaWG switched off in the panel and its container gone ("docker system prune" removes a stopped one; audit Ch, Ч2а2.01): made
+# again switched off — started here, the running panel stopped it at once, and this run ended with "did not start"
+elif [ "$INSTALL_AWG" = container ] && panel_awg_off; then
+  AWG_OFF_NEW=1
 fi
 _awg_new_port=", UDP port $AWG_PORT"; [ "$AWG_OFF_NEW" = 1 ] && _awg_new_port=", switched off"
 case "$INSTALL_AWG" in
