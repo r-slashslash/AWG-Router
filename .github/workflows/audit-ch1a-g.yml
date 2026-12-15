@@ -26,6 +26,8 @@ jobs:
           - {link: macvlan, os: ubuntu-24.04, only: ports}
           - {link: veth, os: ubuntu-22.04, only: ports}
           - {link: macvlan, os: ubuntu-24.04, only: own}
+          - {link: macvlan, os: ubuntu-24.04, only: rst}
+          - {link: macvlan, os: ubuntu-22.04, only: rst}
           - {link: veth, os: ubuntu-22.04, only: own}
           - {link: macvlan, os: ubuntu-24.04, only: who}
           - {link: veth, os: ubuntu-22.04, only: who}

@@ -493,6 +493,46 @@ def who(eng, ctx):
     res(f"WHO WireGuard's switch x14 under 4 watchers of 1 s names: {tot}; SITE {srvlog(9, t00)}")
 
 
+# ------------------------------------------------------------------ rst: перезапуск входа AmneziaWG под клиентом, который шлёт без перерыва
+def rst(eng, ctx):
+    """Случай задания 152300402814 (full, macvlan): после docker restart входа клиент AmneziaWG не вернулся за 2 минуты. Сколько раз из N и
+    что в это время в conntrack хоста (запись без перенаправления в контейнер — клиент шлёт и держит её живой)."""
+    policy(eng, ctx["apk"], outbound="direct")
+    bad = 0
+    port = None
+    for k in range(int(os.environ.get("CH1A_N", "30"))):
+        p = subprocess.Popen(s2c.ns_cmd(C.CLI_NS, "python3", "-c", s2c.STREAM, s2c.S2, "40"), stdout=subprocess.PIPE, text=True)
+        time.sleep(1)
+        t0 = time.time()
+        sh("docker", "restart", "-t", "1", C.NAME)
+        t1 = time.time()
+        back = None
+        while time.time() < t1 + 45:
+            if C.visit(C.CLI_NS, s2c.S2).startswith("SITE"):
+                back = round(time.time() - t1, 1)
+                break
+            time.sleep(0.3)
+        if port is None:
+            port = str(eng.srv.server_view().get("port"))
+        if back is None:
+            bad += 1
+            ct = sh("sh", "-c", f"conntrack -L -p udp 2>/dev/null | grep 'dport={port}' | head -4").stdout.strip().replace("\n", " || ")
+            nat = sh("sh", "-c", f"nft list ruleset 2>/dev/null | grep -E 'udp dport {port}' | head -3; iptables -t nat -S 2>/dev/null | grep 'dport {port}'").stdout.strip().replace("\n", " || ")
+            hs = sh("docker", "exec", C.NAME, "sh", "-c", "awg show all latest-handshakes 2>/dev/null; awg show all transfer 2>/dev/null").stdout.split()[-6:]
+            res(f"RST round {k}: NOT back in 45 s (restart took {round(t1 - t0, 1)} s); conntrack [{ct}]; nat [{nat}]; server handshakes/transfer {hs}")
+            p.kill()
+            time.sleep(35)
+            res(f"RST round {k}: after 35 s without a packet from the client: {C.visit(C.CLI_NS, s2c.S2)[:40]}")
+            C.reconnect(C.CLI_NS)
+            time.sleep(3)
+            res(f"RST round {k}: after the client's reconnect: {C.visit(C.CLI_NS, s2c.S2)[:40]}")
+        else:
+            res(f"RST round {k}: back +{back} s after the restart ({round(t1 - t0, 1)} s)")
+            p.kill()
+        time.sleep(2)
+    res(f"RST total: not back {bad}")
+
+
 def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> None:
     global C
     import s4c
@@ -514,7 +554,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         spk = next((x["public_key"] for x in eng.clients if x.get("proto") == "socks"), None)
         res(f"C setup: link {kind}, kernel {os.uname().release}, python {sys.version.split()[0]}, group {ONLY}; AmneziaWG {ask(c.CLI_NS, n=3)}; "
             f"WireGuard {ask(c.WCLI_NS, n=3)}; D1 {srvlog(1, 0)}")
-        {"sw": sw, "full": full, "path": path, "silent": silence, "kill": kill, "ports": ports, "who": who, "own": own}[ONLY](
+        {"sw": sw, "full": full, "path": path, "silent": silence, "kill": kill, "ports": ports, "who": who, "own": own, "rst": rst}[ONLY](
             eng, {"wpk": wpk, "apk": apk, "spk": spk, "socks": (port, login, pw)})
     except Exception as e:  # noqa: BLE001
         import traceback
