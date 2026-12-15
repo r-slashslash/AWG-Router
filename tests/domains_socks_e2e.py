@@ -46,6 +46,19 @@ try:
     s.connect((sys.argv[1],80)); print(s.recv(100).decode())
 except OSError as e: print("FAIL", type(e).__name__, e.errno)
 """
+# сколько ждать первый байт сайта через выход: hev отвечает на TCP клиента сам, а к прокси идёт следом — меньшее из пяти, мс
+CLIENT_FIRST = r"""
+import socket,sys,time
+best=None
+for _ in range(5):
+    s=socket.socket(); s.settimeout(5); t=time.monotonic()
+    try:
+        s.connect((sys.argv[1],80)); ok=s.recv(100)
+    except OSError as e: print("FAIL", type(e).__name__); sys.exit()
+    s.close()
+    if ok: best=min(best or 1e9,(time.monotonic()-t)*1000)
+print(round(best) if best else "EMPTY")
+"""
 # соединение с данными клиента: TLS ClientHello с именем, запрос HTTP или просто байты
 CLIENT_HELLO = r"""
 import socket,ssl,sys
@@ -473,6 +486,10 @@ def main():
         rules({"rules": [], "default": 1}, sniff=False)
         check("основной выход SOCKS5: TCP через прокси", tcp("8.8.8.8"), "PROXY")
         check("основной выход SOCKS5: UDP через прокси (UDP ASSOCIATE)", udp("8.8.8.8"), "PROXY-UDP")
+        # hev слал приветствие и логин с MSG_MORE и ждал ответа: ядро держало каждый пакет 200 мс (проверка Ч, Ч6.07; Dockerfile)
+        ms = sh("cli", sys.executable, "-c", CLIENT_FIRST, "8.8.8.8", timeout=40).stdout.strip()
+        check(f"первый байт через выход SOCKS5 с логином — без задержки программы выхода ({ms} мс)", ms,
+              lambda g: g.isdigit() and int(g) < 100)
         # 1.21.0: у SOCKS5 без галочки «Пропускать QUIC» UDP 443 — отказ (браузер сразу берёт TCP)
         UPS[0]["no_quic"] = True
         rules({"rules": [], "default": 1}, sniff=False)
