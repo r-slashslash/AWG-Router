@@ -97,6 +97,54 @@ hdl)  # 1б.09: посредник правил по доменам на 1 vCPU 
   done
   pkill -f "$A/hsrv.py"; resume ;;
 
+ct)  # таблица соединений ядра (nf_conntrack_max): новые соединения одного клиента против всех остальных — как есть и с большим пределом
+  pause; ulimit -n 65536
+  K=net.netfilter.nf_conntrack_max; max0=$(sysctl -n $K); echo "$max0" >"$P/ctmax"
+  res "ct: $K $max0, buckets $(sysctl -n net.netfilter.nf_conntrack_buckets), hashsize $(cat /sys/module/nf_conntrack/parameters/hashsize), time_wait $(sysctl -n net.netfilter.nf_conntrack_tcp_timeout_time_wait) s, established $(sysctl -n net.netfilter.nf_conntrack_tcp_timeout_established) s, udp $(sysctl -n net.netfilter.nf_conntrack_udp_timeout)/$(sysctl -n net.netfilter.nf_conntrack_udp_timeout_stream) s, $(grep MemTotal /proc/meminfo | tr -s ' '), records now $(sysctl -n net.netfilter.nf_conntrack_count)"
+  ip netns exec usite python3 "$A/hsrv.py" "$S2" 8099 >/dev/null 2>&1 &
+  sleep 1
+  GW=$(ip netns exec usite ip -4 route show default | awk '{print $3; exit}'); PP=$(envget PANEL_PORT)
+  probe3() { # соединения к самой машине снаружи (SSH, панель) раз в секунду: $1 секунд
+    ip netns exec usite python3 - "$GW" "$PP" "$1" <<'PY'
+import collections, socket, sys, time
+gw, pp, secs = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
+r = {"ssh": [], "panel": []}
+t0 = time.time()
+while time.time() - t0 < secs:
+    for n, p in (("ssh", 22), ("panel", pp)):
+        try:
+            with socket.create_connection((gw, p), 3):
+                r[n].append("ok")
+        except OSError as e:
+            r[n].append(type(e).__name__)
+    time.sleep(1)
+print("to the machine itself: " + ", ".join(f"{k} {dict(collections.Counter(v))}" for k, v in r.items()))
+PY
+  }
+  round() { # $1 метка, $2.. команда нагрузки
+    local w=$1; shift
+    sleep 130
+    python3 "$A/ctwatch.py" 45 "$w" >"$L/ctw.txt" 2>&1 & local c=$!
+    probe3 40 >"$L/ctp.txt" 2>&1 & local q=$!
+    ip netns exec uwg python3 "$A/hcli.py" "$S2" 8099 2 40 >"$L/ctn.txt" 2>&1 & local n=$!
+    "$@" >"$L/ctl.txt" 2>&1
+    wait $c $q $n
+    { sed "s/^/ct $w, the load: /" "$L/ctl.txt"; sed "s/^/ct $w, the other client (WireGuard): /" "$L/ctn.txt"; sed "s/^/ct $w, /" "$L/ctp.txt"; sed "s/^/ct /" "$L/ctw.txt"; } \
+      | noip | sed "s/^/RESULT $MODE /" | tee -a "$L/results.txt"
+  }
+  tcp() { ip netns exec ucli python3 "$A/hcli.py" "$S2" 8099 "$1" 40; }
+  udp() { ip netns exec ucli python3 "$A/udpnew.py" "$S2" "$1" 40; }
+  dm0=$(dmesg | grep -c 'table full')
+  round "as it is, TCP 50/s" tcp 50
+  round "as it is, TCP 250/s" tcp 250
+  res "ct: kernel lines 'table full, dropping packet' +$(( $(dmesg | grep -c 'table full') - dm0 ))"
+  round "as it is, UDP 400/s" udp 400
+  sysctl -qw $K=262144
+  round "limit 262144, TCP 250/s" tcp 250
+  round "limit 262144, UDP 400/s" udp 400
+  sysctl -qw "$K=$max0"; res "ct: $K back to $(sysctl -n $K)"
+  pkill -f "$A/hsrv.py"; resume ;;
+
 ptr)  # $3 метка, $4 doh|dot, $5 серверы: клиент WireGuard шлёт обратные имена (0, 10, 30, 60 в секунду), клиент AmneziaWG — 10 обычных имён в секунду (Ч1а.05)
   lab=$3; pause; setdns "$4" "$5"
   api PUT "clients/$(qk "$(cat "$P/pk-wg")")" '{"outbound": "direct", "rules_mode": "inherit"}' | head -c 100; echo; sleep 12
@@ -208,6 +256,6 @@ PY
   res "awaypost: nft tables [$(nft list tables 2>/dev/null | grep awgr | tr '\n' ' ')] in the router [$(in_ns awg-router-net nft list tables 2>/dev/null | grep awgr | tr '\n' ' ')]"
   api PUT settings '{"on_stop": "keep"}' >/dev/null; sleep 5 ;;
 
-rsums) cat "$L/rsum.txt" 2>/dev/null | tail -n 250; rm -rf "$REC"; pkill -f "http.server --bind 127.0.0.1 8091"; systemctl stop awgr25-list.service 2>/dev/null; true ;;
+rsums) [ -f "$P/ctmax" ] && sysctl -qw "net.netfilter.nf_conntrack_max=$(cat "$P/ctmax")"; cat "$L/rsum.txt" 2>/dev/null | tail -n 250; rm -rf "$REC"; pkill -f "http.server --bind 127.0.0.1 8091"; systemctl stop awgr25-list.service 2>/dev/null; true ;;
 *) echo "unknown step $STEP"; exit 2 ;;
 esac

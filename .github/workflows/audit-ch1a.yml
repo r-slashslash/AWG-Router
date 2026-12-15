@@ -4,6 +4,7 @@
 #             "send everything direct"; a real reboot without the panel; the panel back; container mode again, stop; the VPS as it was.
 #   phase:x - host mode: where the lost queries get lost (counters of every hop), one client's reverse names against another's, the VPS as it was.
 #   phase:y - host mode: the candidate fix of the lost queries (a receive queue of 2 MB), the domain handler under new connections, the VPS as it was.
+#   phase:z - host mode: the kernel's connection table (nf_conntrack_max) on a machine with 1 GB, the VPS as it was.
 #   phase:cl - clean up after a failed phase.
 # Delete together with the branch audit-tmp-ch1a-vps; the owner deletes the tag.
 name: audit-ch1a-vps
@@ -17,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:w') || contains(github.event.head_commit.message, 'phase:x') || contains(github.event.head_commit.message, 'phase:y')
+    if: contains(github.event.head_commit.message, 'phase:w') || contains(github.event.head_commit.message, 'phase:x') || contains(github.event.head_commit.message, 'phase:y') || contains(github.event.head_commit.message, 'phase:z')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -289,6 +290,73 @@ jobs:
       - name: The domain handler under new connections
         if: always()
         run: $V hdl
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Records and their analysis
+        if: always()
+        run: $V rsums
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  z1:
+    if: ${{ !cancelled() && needs.images.result == 'success' && contains(github.event.head_commit.message, 'phase:z') }}
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (host mode, the kernel module)
+        run: $V pre host
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch
+        run: $V up branch
+      - name: WireGuard client
+        run: $V wgprep
+      - name: A list of 300 000 domains, Direct
+        run: $V dlist
+      - name: The kernel's connection table - one client's new connections against everyone
+        if: always()
+        run: $V ct
       - name: Where the clients got SITE1
         if: always()
         run: $V leaks

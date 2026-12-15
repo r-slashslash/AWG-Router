@@ -9,6 +9,9 @@ IP, PORT, RATE, SECS = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), float(
 res, lng = [], []
 
 
+T0 = time.monotonic()
+
+
 async def one(path, box):
     t = time.monotonic()
     try:
@@ -18,9 +21,9 @@ async def one(path, box):
         first = time.monotonic() - t
         n = len(await asyncio.wait_for(r.read(-1), 40))
         w.close()
-        box.append((first, n, "ok"))
+        box.append((first, n, "ok", t - T0))
     except Exception as e:  # noqa: BLE001
-        box.append((time.monotonic() - t, 0, type(e).__name__))
+        box.append((time.monotonic() - t, 0, type(e).__name__, t - T0))
 
 
 async def main():
@@ -32,7 +35,8 @@ async def main():
             n += 1
         await asyncio.sleep(0.004)
     await asyncio.gather(*ts)
-    ok = sorted(x[0] for x in res if x[2] == "ok")
+    ok = sorted(x[0] for x in res if x[2] == "ok") or [0]
+    bad = sorted(x[3] for x in res if x[2] != "ok")
     print(f"port {PORT} {RATE:g} connections/s for {SECS:g} s: {dict(collections.Counter(x[2] for x in res))}; first byte median {ok[len(ok) // 2] * 1000:.0f} ms, "
-          f"90% {ok[int(.9 * len(ok))] * 1000:.0f}, max {ok[-1] * 1000:.0f}; long ones {dict(collections.Counter((x[2], x[1] >= 400000) for x in lng))}")
+          f"90% {ok[int(.9 * len(ok))] * 1000:.0f}, max {ok[-1] * 1000:.0f}; failed {len(bad)} of {len(res)}{f', begun from +{bad[0]:.0f} to +{bad[-1]:.0f} s' if bad else ''}; long ones {dict(collections.Counter((x[2], x[1] >= 400000) for x in lng))}")
 asyncio.run(main())
