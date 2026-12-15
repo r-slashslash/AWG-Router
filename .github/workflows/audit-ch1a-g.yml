@@ -25,6 +25,8 @@ jobs:
           - {link: veth, os: ubuntu-22.04, only: kill}
           - {link: macvlan, os: ubuntu-24.04, only: ports}
           - {link: veth, os: ubuntu-22.04, only: ports}
+          - {link: macvlan, os: ubuntu-24.04, only: own}
+          - {link: veth, os: ubuntu-22.04, only: own}
           - {link: macvlan, os: ubuntu-24.04, only: who}
           - {link: veth, os: ubuntu-22.04, only: who}
     runs-on: ${{ matrix.os }}

@@ -111,6 +111,19 @@ async def main():
                 await dot(rd, asyncio.StreamWriter(t, pr, rd, loop))
             asyncio.ensure_future(serve())
     await loop.create_datagram_endpoint(Udp, local_addr=(IP, 53))
+
+    async def tcp53(r, w):                  # обычный DNS по TCP (путь через выход SOCKS5 — только так)
+        try:
+            while True:
+                q = await r.readexactly(struct.unpack("!H", await r.readexactly(2))[0])
+                m = await answer(q, A2, "tcp", w.get_extra_info("peername")[0])
+                if m is None:
+                    break
+                w.write(struct.pack("!H", len(m)) + m)
+        except (OSError, asyncio.IncompleteReadError):
+            pass
+        w.close()
+    await asyncio.start_server(tcp53, IP, 53)
     await accept()
 
 KEEP = []

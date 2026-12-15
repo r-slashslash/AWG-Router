@@ -187,8 +187,8 @@ def upst(eng, uid, **kw):
 def sw(eng, ctx):
     wpk, apk, spk = ctx["wpk"], ctx["apk"], ctx["spk"]
     for label, setup in (("same policy for all", None),
-                         ("each its own exit", lambda: (policy(eng, wpk, outbound="direct"), policy(eng, apk, outbound="up:" + s2c.UID),
-                                                        policy(eng, spk, outbound="direct")))):
+                         ("WireGuard Block, SOCKS5 the dead exit, AmneziaWG the exit", lambda: (
+                             policy(eng, wpk, outbound="block"), policy(eng, apk, outbound="up:" + s2c.UID), policy(eng, spk, outbound="up:" + s3c.DEAD)))):
         if setup:
             setup()
         settle(eng, 8)
@@ -336,10 +336,36 @@ def kick(eng):
     sh("ip", "netns", "exec", C.SITE_NS, "ss", "-K", "src", D1, "sport", "=", ":853")
 
 
+# ------------------------------------------------------------------ own: 1а.04 — свой DNS правила по доменам
+def own(eng, ctx):
+    from app import domains
+    apk, up = ctx["apk"], "up:" + s2c.UID
+    eng.store.mutate(lambda s: s["lists"].append({"id": "ch1dom", "name": "dom", "kind": "domains", "source": "http://127.0.0.1:1/x"}))
+    os.makedirs(os.path.dirname(domains.path_for("ch1dom")), exist_ok=True)
+    open(domains.path_for("ch1dom"), "w").write("rule.test\n")
+    for label, dns, out, sil in (("tls://D1 then D2 plain, rule through the exit", [f"tls://{D1}", D2], up, ()),
+                                 ("the same, D1 silent", [f"tls://{D1}", D2], up, (D1,)),
+                                 ("only tls://D1, silent", [f"tls://{D1}"], up, (D1,)),
+                                 ("tls://D2, rule Direct, client through the exit", [f"tls://{D2}"], "direct", ()),
+                                 ("tls://D2, rule's exit is down (fallback Block)", [f"tls://{D2}"], "up:" + s3c.DEAD, ()),
+                                 ("tls://D2, rule Block", [f"tls://{D2}"], "block", ())):
+        policy(eng, apk, outbound=up, rules_mode="custom", rules=[{"id": "rd", "lists": ["ch1dom"], "outbound": out, "enabled": True, "comment": "", "dns": dns}])
+        silent(*sil)
+        time.sleep(2)
+        t0 = time.time()
+        rs = rows(askp(C.CLI_NS, "*.rule.test", n=8, gap=0.1, wait=14))
+        a, b = srvlog(1, t0), srvlog(2, t0)
+        other = ask(C.CLI_NS, n=2)
+        res(f"OWN {label}: {summ(rs)}; D1 {a} D2 {b} SITE {srvlog(9, t0)}; other names {other}; panel {view(eng)}")
+        silent()
+
+
 # ------------------------------------------------------------------ kill: 1а.12, 1а.26
 def kill(eng, ctx):
     from app import config
-    for label, fn in (("kill -9 of the DNS program", lambda: os.kill(eng.dns.proc.pid, 9)),
+    time.sleep(62)                      # программа работает дольше минуты: пауза «после падения» не действует
+    for label, fn in (("kill -9 of the DNS program running over a minute", lambda: os.kill(eng.dns.proc.pid, 9)),
+                      ("kill -9 of the DNS program", lambda: os.kill(eng.dns.proc.pid, 9)),
                       ("kill -9 again within a minute", lambda: eng.dns and os.kill(eng.dns.proc.pid, 9)),
                       ("docker kill of the router", lambda: sh("docker", "kill", config.ROUTER_NAME))):
         bp = s3c.Bypass(90)
@@ -355,6 +381,11 @@ def kill(eng, ctx):
             cur = (st or {}).get("state"), bool(eng.dns and eng.dns.proc.poll() is None), eng.dns_addr("awg")
             if not seen or seen[-1][1] != cur:
                 seen.append((round(time.time() - t1, 1), cur))
+                sv = eng.srv.server_view()
+                seen[-1] += ({k: sv.get(k) for k in ("panel_dns", "panel_dns_state", "panel_dns_addr", "panel_dns_addrs")},) if len(seen) in (2, 3) else ()
+                if cur[0] is None:
+                    cfg = eng.srv.client_config(ctx["apk"])["conf"]
+                    seen[-1] += ([x for x in cfg.splitlines() if x.startswith("DNS")],)
             if q.poll() is not None and w.poll() is not None:
                 break
             time.sleep(0.1)
@@ -362,7 +393,7 @@ def kill(eng, ctx):
             rs = [x for x in rows(p) if x[0] >= t1]
             lost = [x for x in rs if x[2] != 0]
             res(f"KILL {label}: {who} without a name {len(lost)} of {len(rs)}, the last +{round(lost[-1][0] - t1, 1) if lost else '-'} s")
-        res(f"KILL {label}: the panel saw (state, alive, address in configs) {seen[:8]}; events {[str(e['msg'])[:80] for e in eng.events[-3:]]}; "
+        res(f"KILL {label}: the panel saw (state, alive, address in configs) {str(seen[:8])[:1500]}; events {[str(e['msg'])[:80] for e in eng.events[-3:]]}; "
             f"SITE {srvlog(9, t0)}; {bp.done()}")
         time.sleep(3)
 
@@ -481,7 +512,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         spk = next((x["public_key"] for x in eng.clients if x.get("proto") == "socks"), None)
         res(f"C setup: link {kind}, kernel {os.uname().release}, python {sys.version.split()[0]}, group {ONLY}; AmneziaWG {ask(c.CLI_NS, n=3)}; "
             f"WireGuard {ask(c.WCLI_NS, n=3)}; D1 {srvlog(1, 0)}")
-        {"sw": sw, "full": full, "path": path, "silent": silence, "kill": kill, "ports": ports, "who": who}[ONLY](
+        {"sw": sw, "full": full, "path": path, "silent": silence, "kill": kill, "ports": ports, "who": who, "own": own}[ONLY](
             eng, {"wpk": wpk, "apk": apk, "spk": spk, "socks": (port, login, pw)})
     except Exception as e:  # noqa: BLE001
         import traceback
