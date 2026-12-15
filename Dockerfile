@@ -68,9 +68,12 @@ RUN git init -q . && git remote add origin https://github.com/WireGuard/wireguar
 # Стек сигналов детектора переполнения — 64 КБ вместо SIGSTKSZ (8 КБ): musl с 1.2.6 (alpine 3.24) сверяет размер
 # с sysconf(_SC_MINSIGSTKSZ), а на процессорах Intel с AMX (Xeon 4-го поколения и новее) это ~13 КБ — sigaltstack
 # отказывал, и hev молча завершался с кодом 254: выходы SOCKS5 не запускались вовсе
+# Приветствие и логин прокси — без MSG_MORE («данные ещё будут»): hev шлёт их и тут же ждёт ответа, а ядро держало такой
+# пакет 200 мс — каждое соединение через выход SOCKS5 открывалось на 0,4 с дольше (без логина — на 0,2 с)
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS hev
 ARG HEV_SHA
 ARG HEV_SIGSTACK=third-part/hev-task-system/src/lib/misc/hev-task-stack-detector.c
+ARG HEV_HELLO=src/core/src/hev-socks5-client.c
 RUN apk add --no-cache git make gcc musl-dev linux-headers
 WORKDIR /src
 RUN git init -q . && git remote add origin https://github.com/heiher/hev-socks5-tunnel \
@@ -79,6 +82,9 @@ RUN git init -q . && git remote add origin https://github.com/heiher/hev-socks5-
  && git submodule -q update --init --recursive --depth 1 \
  && sed -i 's/SIGSTKSZ/(64 * 1024)/g' "/src/${HEV_SIGSTACK}" \
  && test "$(grep -c '(64 \* 1024)' "/src/${HEV_SIGSTACK}")" -eq 2 \
+ && test "$(grep -c 'MSG_WAITALL | MSG_MORE,' "/src/${HEV_HELLO}")" -eq 2 \
+ && sed -i 's/ | MSG_MORE,/,/g' "/src/${HEV_HELLO}" \
+ && test "$(grep -c '| MSG_MORE' "/src/${HEV_HELLO}")" -eq 0 \
  && make -C /src -j"$(nproc)" ENABLE_STATIC=1 \
  && install -D -m 0755 /src/bin/hev-socks5-tunnel /out/hev-socks5-tunnel
 

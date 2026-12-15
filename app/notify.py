@@ -92,6 +92,7 @@ TEXTS = {
         "guard_closed": "⚠️ Контейнер AmneziaWG {name} закрыт: клиентов не удалось направить через маршрутизатор.",
         "guard_closed_wg": "⚠️ Сервер WireGuard закрыт: клиентов не удалось направить через маршрутизатор.",
         "awg_hand_stopped": "⚠️ Контейнер AmneziaWG остановлен — VPN AmneziaWG не работает.",
+        "awg_gone": "⚠️ Контейнер AmneziaWG удалён — VPN AmneziaWG не работает. Вернуть: awg-router reconfigure",
         "wg_input_failed": "⚠️ Сервер WireGuard не работает.",
         "socks_input_failed": "⚠️ Сервер SOCKS5 не работает.",
         "guard_closed_socks": "⚠️ Сервер SOCKS5 закрыт: пользователей не удалось направить через маршрутизатор.",
@@ -161,6 +162,7 @@ TEXTS = {
         "guard_closed": "⚠️ AmneziaWG container {name} is closed: the clients couldn't be routed through the router.",
         "guard_closed_wg": "⚠️ The WireGuard server is closed: the clients couldn't be routed through the router.",
         "awg_hand_stopped": "⚠️ The AmneziaWG container is stopped — the AmneziaWG VPN doesn't work.",
+        "awg_gone": "⚠️ The AmneziaWG container is deleted — the AmneziaWG VPN doesn't work. To bring it back: awg-router reconfigure",
         "wg_input_failed": "⚠️ The WireGuard server doesn't work.",
         "socks_input_failed": "⚠️ The SOCKS5 server doesn't work.",
         "guard_closed_socks": "⚠️ The SOCKS5 server is closed: the users couldn't be routed through the router.",
@@ -230,6 +232,7 @@ TEXTS = {
         "guard_closed": "⚠️ AmneziaWG 容器 {name} 已关闭：无法让客户端经由路由器转发。",
         "guard_closed_wg": "⚠️ WireGuard 服务器已关闭：无法让客户端经由路由器转发。",
         "awg_hand_stopped": "⚠️ AmneziaWG 容器已停止——AmneziaWG VPN 无法使用。",
+        "awg_gone": "⚠️ AmneziaWG 容器已被删除——AmneziaWG VPN 无法使用。恢复命令：awg-router reconfigure",
         "wg_input_failed": "⚠️ WireGuard 服务器无法工作。",
         "socks_input_failed": "⚠️ SOCKS5 服务器无法工作。",
         "guard_closed_socks": "⚠️ SOCKS5 服务器已关闭：无法让用户经由路由器转发。",
@@ -299,6 +302,7 @@ TEXTS = {
         "guard_closed": "⚠️ کانتینر AmneziaWG {name} بسته است: کلاینت‌ها از مسیریاب عبور داده نشدند.",
         "guard_closed_wg": "⚠️ سرور WireGuard بسته است: کلاینت‌ها از مسیریاب عبور داده نشدند.",
         "awg_hand_stopped": "⚠️ کانتینر AmneziaWG متوقف شده است — VPN برای کلاینت‌های AmneziaWG کار نمی‌کند.",
+        "awg_gone": "⚠️ کانتینر AmneziaWG حذف شده است — VPN برای کلاینت‌های AmneziaWG کار نمی‌کند. برای بازگرداندن: awg-router reconfigure",
         "wg_input_failed": "⚠️ سرور WireGuard کار نمی‌کند.",
         "socks_input_failed": "⚠️ سرور SOCKS5 کار نمی‌کند.",
         "guard_closed_socks": "⚠️ سرور SOCKS5 بسته است: کاربران از مسیریاب عبور داده نشدند.",
@@ -364,6 +368,7 @@ ENGINE_EVENTS = {
     "ev.guard_closed": ("server", "guard_closed"),            # VPN закрыт: страж не встал (проверка Х, Х1-06)
     "ev.guard_closed_wg": ("server", "guard_closed_wg"),      # то же у входа WireGuard (этап 2.2)
     "ev.awg_hand_stopped": ("server", "awg_hand_stopped"),    # остановлен командой Docker (этап 2.3, часть 1г)
+    "ev.awg_gone": ("server", "awg_gone"),                    # контейнера нет (docker system prune; Ч2а2.01)
     "ev.wg_input_failed": ("server", "wg_input_failed"),
     "ev.socks_input_failed": ("server", "socks_input_failed"),      # вход SOCKS5 (этап 2.4, часть 3б)
     "ev.socks_port_failed": ("server", "socks_input_failed"),
