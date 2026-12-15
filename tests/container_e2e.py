@@ -1128,7 +1128,7 @@ try:
         if r[1:2] != b"\0": print("FAIL refused", r[:2].hex()); sys.exit()
     else:
         s = socket.create_connection((dst, port), timeout=5)
-    s.settimeout(10)
+    s.settimeout(45)                # у SOCKS5 программа входа принимает быстрее, чем пускает лимит: хвост уходит до полуминуты
     end = time.monotonic() + 3
     while time.monotonic() < end: s.sendall(b"x" * 16384)
     s.shutdown(socket.SHUT_WR)
@@ -1149,7 +1149,7 @@ def up_limits(results, eng, passes, port, login, pw, wg) -> None:
     def up(p):
         ns, *via = who[p]
         got = sh("nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", UP_SEND, SITE_IP, str(UP_PORT), *via,
-                 check=False, timeout=40).stdout.strip()
+                 check=False, timeout=70).stdout.strip()
         try:
             return float(got)
         except ValueError:
