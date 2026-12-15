@@ -472,6 +472,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
         with self.lock:
+            self._drop_upto = getattr(self, "_drop_gen", 0)     # раньше снимка: эти смены пути в нём уже есть (_run_drops)
             st = self.store.snapshot()
             self._pol_memo = None
             try:
