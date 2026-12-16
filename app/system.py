@@ -1897,7 +1897,8 @@ def _iface_in(name: str, iface: str) -> bool:
 # под обычным именем тогда есть, и возврата нет.
 RECOVER_AFTER = 60
 _RENAMED = re.compile(r"(amnezia-awg2?)-(?:old|prev|app)-\d{8}-\d{6}")
-_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved)-\d{8}-\d{6}")      # отложены нарочно: сервером им уже не быть (awg_gone)
+# отложены нарочно, сервером им уже не быть (awg_gone); «-next-» — новый контейнер выключенного, которому обновление не успело дать имя
+_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved|next)-\d{8}-\d{6}")
 recovered: list[str] = []          # что вернули (движок пишет это в журнал событий)
 undone: list[str] = []             # кому вернули прежний конфиг после смены порта, оборванной до остановки (Л4.07)
 
@@ -1947,7 +1948,8 @@ def recover_renamed(start: bool = True) -> str | None:
     имя и автозапуск и запустить. Смена порта, прерванная ещё до переименования, оставляет контейнер с обычным
     именем выключенным и без автозапуска — его тоже. Так же — перенос сервера на хост, оборванный выключением (Ч4б.02):
     контейнер остановлен или уже отложен («-moved-»), а сервера на хосте нет. start=False — AmneziaWG выключен в панели:
-    отложенному переносом — только имя (сервер тогда снова «выключен», а не «контейнера нет»). → имя или None."""
+    отложенному переносом или обновлением («-prev-»: выключенный установщик тоже делает заново из нового образа, Ч6.26) —
+    только имя (сервер тогда снова «выключен», а не «контейнера нет»). → имя или None."""
     if config.AWG_MODE != "container" or config.AWG_CONTAINER:
         return None
     try:
@@ -1965,11 +1967,15 @@ def recover_renamed(start: bool = True) -> str | None:
     # оборванный перенос на хост — первым: рядом может лежать и контейнер приложения давнего переноса («-app-»), и он не
     # сервер этих клиентов; сервер уже на хосте — не возвращать никого
     moving = _cut_move_name()
-    if moving and moving not in names and _served_by_host() or not start and not moving:
+    if moving and moving not in names and _served_by_host():
+        return None
+    if not start and not moving and not (mf and "-prev-" in mark["old"] and mark["old"] in names and mf.group(1) not in names):
         return None
     cands = sorted((n for n in names if _RENAMED.fullmatch(n) and ("-prev-" in n or "-app-" in n or n == mark.get("old"))),
                    key=lambda n: n[-15:])
-    if moving:
+    if not start and not moving:
+        old, name = mark["old"], mf.group(1)
+    elif moving:
         name = moving
         old = name if name in names else max((n for n in names if _MOVED.fullmatch(n) and n.startswith(f"{name}-moved-")),
                                              key=lambda n: n[-15:], default=None)
@@ -2012,7 +2018,9 @@ def recover_renamed(start: bool = True) -> str | None:
         if old != name:
             docker_api("POST", f"/containers/{q(old)}/rename?name={q(name)}")
         if not start:
-            log.warning("container %s was set aside by an interrupted move to the host: its name %s is back", old, name)
+            log.warning("container %s was set aside by an interrupted move to the host or update: its name %s is back", old, name)
+            if by_mark:
+                _port_mark(None)
             return name
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
         _gate_app(name, info)

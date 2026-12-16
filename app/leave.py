@@ -247,8 +247,11 @@ def main(argv=None) -> int:
                 print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
                 return 1
             print(f"{what} can't be removed: {_say(e)}")
-    # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь); и остановленный
-    name = system.find_amnezia_any()
+    # --free — и контейнер, который вела панель до перехода (его страж — прочь); и остановленный. Откат в режиме хоста —
+    # никакой: сервер — служба хоста, а контейнер AmneziaWG рядом панель не ведёт. Сюда откат приводит вход SOCKS5 (он
+    # контейнер и здесь), и чужой контейнер получал правила панели, запускался, если его остановил человек, или не пускал
+    # откат вовсе (Ч3б.01)
+    name = None if config.AWG_MODE == "host" and not a.free else system.find_amnezia_any()
     srv = None
     own = False
     off = system.awg_off_load() if not a.free else {}
