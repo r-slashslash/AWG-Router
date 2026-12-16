@@ -11,6 +11,8 @@
 #   AWGR_MODE=container|host  AWGR_ACCESS=public|ssh  bash install.sh
 #   if AmneziaWG is missing:   AWGR_INSTALL=container|host  AWGR_AWG_PORT=4782 (empty — a random free 4-digit one)
 #   move the Amnezia container's server to the host (same keys, port, clients): AWGR_MODE=host AWGR_MOVE=yes
+#     (a server is on the host already: AWGR_REPLACE=yes sets it aside first)
+#   a new server on the host next to a container that stays: AWGR_MODE=host AWGR_INSTALL=host
 #   an AmneziaWG container not made by the panel: move its server into the panel's own container (same keys, port,
 #     clients) or keep it as it is: AWGR_APP=move|keep (an update without a terminal moves nothing unless told)
 #   replace the AmneziaWG server found on the host with a new one (new keys): AWGR_REPLACE=yes
@@ -445,6 +447,34 @@ hide_stopped() { # $1 the panel's folder → PATH, only where it is needed
   ( trap '' HUP INT; exec 9>&- </dev/null >/dev/null 2>&1; while kill -0 "$$"; do sleep 1; done; rm -rf "${d:?}" ) &
 }
 
+# The words of an automatic install (the variables above) are checked before anything is downloaded or changed: capitals and spaces don't
+# matter, yes is also y, true, 1 and on, and a word that is not on the list stops here. Taken as they came, AWGR_ACCESS=SSH opened the
+# panel to the whole internet, AWGR_MODE=Docker installed a panel without a server, AWGR_MOVE=true was not a "yes" — and each
+# ended with "ready" (Ч4б.07)
+check_words() { # $1 the words, then the variables
+  local list="$1" n v; shift
+  for n in "$@"; do
+    [ -n "${!n:-}" ] || continue
+    v="${!n//[[:space:]]/}"; v="${v,,}"
+    if [ "$list" = "yes|no" ]; then case "$v" in y|true|1|on) v=yes ;; n|false|0|off) v=no ;; esac; fi
+    [[ "$v" =~ ^($list)?$ ]] || { echo "$n=${!n}: ${list//|/ or } is expected. Nothing was changed." >&2; exit 1; }
+    printf -v "$n" '%s' "$v"
+  done
+}
+case " $* " in
+  *" --info "*|*" --uninstall "*) ;;
+  *" --install-kernel "*) check_words "yes|no" AWGR_YES ;;
+  *) check_words "container|host" AWGR_MODE AWGR_INSTALL
+     check_words "public|ssh" AWGR_ACCESS
+     check_words "kernel|go" AWGR_ENGINE
+     check_words "move|keep" AWGR_APP
+     check_words "yes|no" AWGR_MOVE AWGR_REPLACE AWGR_CLIENT_DOMAIN AWGR_WEB AWGR_BUILD
+     [ "${AWGR_BUILD:-}" != yes ] || AWGR_BUILD=1
+     if [ "${AWGR_MOVE:-}" = yes ] && [ "${AWGR_MODE:-}" != host ]; then
+       echo "AWGR_MOVE=yes moves a container's server to the host: AWGR_MODE=host is needed with it. Nothing was changed." >&2; exit 1
+     fi ;;
+esac
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
@@ -791,6 +821,28 @@ amnezia_ppa_debian() {
     > /etc/apt/sources.list.d/amnezia-ppa.list
 }
 
+# "apt-get update" fails when any source of packages on the server does not answer — an old PPA of somebody else's, a mirror that is being
+# synced — and every other list is fresh all the same. Taken for "no", it left the server on amneziawg-go with all the module needs at
+# hand (Ч4б.13). The packages decide: what can't be had after a failed update is asked for once more in 30 s
+KERNEL_APT=""                         # what the last update said when it failed: which source it is
+kernel_apt_update() {
+  local out
+  out="$(apt-get update -qq -o DPkg::Lock::Timeout=300 2>&1 >/dev/null)" && { KERNEL_APT=""; return 0; }
+  printf '%s\n' "$out" >&2
+  KERNEL_APT="apt-get update: $(grep -m1 '^E: ' <<<"$out" | cut -c4-123)"
+}
+kernel_apt() { # packages → 1
+  apt-get install -y -qq "$@" -o DPkg::Lock::Timeout=300 >/dev/null && return 0
+  [ -n "${KERNEL_APT:-}" ] || return 1
+  sleep 30; kernel_apt_update
+  apt-get install -y -qq "$@" -o DPkg::Lock::Timeout=300 >/dev/null
+}
+kernel_get() { apt-get install -y -qq -d "$1" -o DPkg::Lock::Timeout=300 >/dev/null; }    # downloaded only
+kernel_source() { grep -rlE 'ppa\.launchpad(content)?\.net/amnezia/ppa' "${AWGR_APT_SRC:-/etc/apt/sources.list.d}" >/dev/null 2>&1; }
+kernel_pkg() { # the module's package the lists have now, or nothing
+  local p; for p in amneziawg-dkms amneziawg; do apt-cache show "$p" >/dev/null 2>&1 && { echo "$p"; return 0; }; done
+}
+
 install_kernel() {
   step "AmneziaWG kernel module"
   local v id pkg
@@ -823,22 +875,29 @@ install_kernel() {
     [[ "$REPLY" =~ ^[Yy] ]] || die "Cancelled: nothing was changed."
   fi
   export DEBIAN_FRONTEND=noninteractive    # a fresh VM may run unattended-upgrades: wait for the apt lock
-  apt-get update -qq -o DPkg::Lock::Timeout=300 >/dev/null || { kfail "apt-get update failed. The AWG server keeps using amneziawg-go."; return 1; }
-  apt-get install -y -qq "linux-headers-$(uname -r)" dkms gnupg curl -o DPkg::Lock::Timeout=300 >/dev/null \
-    || { kfail "Could not install the kernel headers for $(uname -r) (a custom kernel?). The AWG server keeps using amneziawg-go."; return 1; }
+  kernel_apt_update
+  kernel_apt "linux-headers-$(uname -r)" dkms gnupg curl \
+    || { kfail "Could not install the kernel headers for $(uname -r) (${KERNEL_APT:-a custom kernel?}). The AWG server keeps using amneziawg-go."; return 1; }
   if [ "$id" = ubuntu ]; then
-    # Launchpad's API now and then cuts an answer short (IncompleteRead): three tries before giving up
-    apt-get install -y -qq software-properties-common python3-launchpadlib -o DPkg::Lock::Timeout=300 >/dev/null \
-      && { add-apt-repository -y ppa:amnezia/ppa >/dev/null || { sleep 10; add-apt-repository -y ppa:amnezia/ppa >/dev/null; } \
-           || { sleep 30; add-apt-repository -y ppa:amnezia/ppa >/dev/null; }; } \
+    # Launchpad's API now and then cuts an answer short (IncompleteRead): three tries before giving up. add-apt-repository reads every
+    # source too and fails for somebody else's: what counts is whether the Amnezia one is there
+    kernel_apt software-properties-common python3-launchpadlib \
+      && { add-apt-repository -y ppa:amnezia/ppa >/dev/null || kernel_source || { sleep 10; add-apt-repository -y ppa:amnezia/ppa >/dev/null; } || kernel_source \
+           || { sleep 30; add-apt-repository -y ppa:amnezia/ppa >/dev/null; } || kernel_source; } \
       || { kfail "Could not add ppa:amnezia/ppa (Launchpad unreachable?). The AWG server keeps using amneziawg-go."; return 1; }
   else
     amnezia_ppa_debian \
       || { kfail "Could not add the Amnezia repository (Launchpad or the key server is unreachable). The AWG server keeps using amneziawg-go."; return 1; }
   fi
-  apt-get update -qq -o DPkg::Lock::Timeout=300 >/dev/null || { kfail "apt-get update failed. The AWG server keeps using amneziawg-go."; return 1; }
-  # only the module: the panel brings its own awg and awg-quick, and the AWG server has its own
-  pkg=amneziawg-dkms; apt-cache show "$pkg" >/dev/null 2>&1 || pkg=amneziawg
+  kernel_apt_update
+  # only the module: the panel brings its own awg and awg-quick, and the AWG server has its own. Downloaded first: a server of packages
+  # that does not answer was called "the PPA may not support this kernel"
+  pkg="$(kernel_pkg)"
+  if [ -z "$pkg" ] || ! kernel_get "$pkg"; then
+    sleep 30; kernel_apt_update; pkg="$(kernel_pkg)"
+    [ -n "$pkg" ] && kernel_get "$pkg" \
+      || { kfail "Could not download the module from the Amnezia PPA${KERNEL_APT:+ ($KERNEL_APT)}: try again later. The AWG server keeps using amneziawg-go."; return 1; }
+  fi
   echo "  Building the module ($pkg) …"
   if ! apt-get install -y -qq "$pkg" -o DPkg::Lock::Timeout=300 >/dev/null 2>&1; then
     apt-get remove -y -qq "$pkg" -o DPkg::Lock::Timeout=300 >/dev/null 2>&1   # a failed DKMS build would retry on every kernel update
@@ -908,8 +967,8 @@ host_server_aside() { # $1 the new folder
   while read -r f; do mv -f "$f" "$1/" || return 1; done < <(host_server_files)
 }
 # Stopped, set aside, and only then off at boot: cut off in between, the old server comes back with the next boot
-retire_host_server() {
-  local bak v; bak="$(dirname "$HOSTCONF").removed-$(date +%Y%m%d-%H%M%S)"
+retire_host_server() { # $1 the folder to be (its own by default)
+  local bak v; bak="${1:-$(dirname "$HOSTCONF").removed-$(date +%Y%m%d-%H%M%S)}"
   systemctl stop awg-quick@awg0 >/dev/null 2>&1
   if ! host_server_aside "$bak"; then
     systemctl start awg-quick@awg0 >/dev/null 2>&1
@@ -922,6 +981,19 @@ retire_host_server() {
     rmmod amneziawg 2>/dev/null && modprobe amneziawg 2>/dev/null
   fi
   return 0
+}
+# A container's server takes the place of the one on the host (move_server with REPLACE_HOST, Ч4б.11) and did not come up, or the move was
+# cut off: the one set aside is back, on again if it was. Where it lies is in the third line of $MODE_FROM
+host_server_back() {
+  local a="" on="" d f; d="$(dirname "$HOSTCONF")"
+  read -r a on < <(sed -n '3s/^aside //p' "${MODE_FROM:-/nonexistent}" 2>/dev/null) || true
+  [[ "$a" == "$d".removed-* ]] && [ ! -f "$HOSTCONF" ] && [ -f "$a/$(basename "$HOSTCONF")" ] || return 0
+  mkdir -p "$d"
+  for f in "$a"/*; do [ "${f##*/}" = "$(basename "$HOSTCONF")" ] || mv -f "$f" "$d/" || return 0; done
+  mv -f "$a/$(basename "$HOSTCONF")" "$HOSTCONF" || return 0      # last: cut off before it, the same again goes on
+  rmdir "$a" 2>/dev/null
+  [ "$on" != on ] || systemctl enable --now awg-quick@awg0 >/dev/null 2>&1
+  ok "The AmneziaWG server that was on the host is back"
 }
 # The panel, stopped while the servers change (it leads them: it would start one again, or make a new one). Cut off now — a power
 # loss — it must come back by itself with the next boot: a container stopped by a command stays down under "unless-stopped", and
@@ -1106,8 +1178,8 @@ recover_cut() {
   [ -f "$MODE_FROM" ] || return 0
   from="$(head -n 1 "$MODE_FROM" 2>/dev/null | head -c 16 | tr -cd 'a-z')"
   to="$(envget AWG_MODE)"
-  if [ "$seen" = 0 ] && [ "$to" = host ] && command -v docker >/dev/null && ! recover_move; then
-    from=host
+  if [ "$seen" = 0 ] && [ "$to" = host ] && command -v docker >/dev/null; then
+    if recover_move; then host_server_back; else from=host; fi
   fi
   if [ "$seen" = 0 ] && [ "$from" = new ]; then
     sed -i "s/^AWG_MODE=.*/AWG_MODE=/" "$ENV_FILE" 2>/dev/null     # a new install: the same command asks the same again
@@ -1829,19 +1901,22 @@ find_amnezia() { [ "$HAVE_DOCKER" = 1 ] && docker ps --format '{{.Names}}' 2>/de
 amn_status() { docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
 # A container this installer didn't make (the AmneziaVPN app's) is never set aside without a "yes": its clients' configs
 # hold its keys, and a new server cuts every one of them off. AWGR_REPLACE=yes answers it ahead.
+FOREIGN_YES=""                        # the container already answered about
 foreign_yes() { # $1 container, $2 what is wrong with it
   our_container "$1" && return 0
   [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] && return 0
+  [ "$FOREIGN_YES" != "$1" ] || return 0
   choose "AmneziaWG container $1 (not made by this installer) $2. What should happen?" \
          "Nothing: change nothing and exit" \
          "Stop it, keep it under another name and install a new AmneziaWG server: new keys, its clients need new configs"
   [ "$CHOICE" = 2 ] || die "Container $1 $2: nothing was changed (to replace it with a new server: AWGR_REPLACE=yes)"
+  FOREIGN_YES="$1"
 }
 # The server is on the host and stays there: a container next to it is not the panel's, and this run has no question about one. An update
 # used to start it when a person had stopped it (its port open again, its clients past the panel), and one that didn't start
 # stopped every update (Ч6.15)
 AMN=""; _look=1
-if [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && [ "$RECONF" = 0 ] && [ "${AWGR_MODE:-host}" = host ] && [ -z "${AWGR_MOVE:-}" ]; then _look=0; fi
+if [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && [ "$RECONF" = 0 ] && [ "${AWGR_MODE:-host}" = host ] && ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]]; then _look=0; fi
 [ "$_look" = 0 ] || AMN="$(find_amnezia)"
 BROKEN=""
 if [ "$_look" = 1 ] && [ -z "$AMN" ] && [ "$HAVE_DOCKER" = 1 ]; then   # the container exists but is stopped — start it
@@ -1925,7 +2000,8 @@ saved_port() { # UDP port of the own container's config kept in $SRV_DATA (it su
 }
 
 ask_install() { # AmneziaWG not found: offer to install it
-  local how="${AWGR_INSTALL:-}"
+  # AWGR_MODE answers the question too: with AWGR_MODE=host alone the answer without a terminal was "in Docker containers"
+  local how="${AWGR_INSTALL:-${AWGR_MODE:-}}"
   if [ -z "$how" ]; then
     # 1.27.0 (Р24): the panel runs two servers, AmneziaWG and WireGuard (the panel makes WireGuard itself at its first start,
     # С21), and both go to the same place — the question is where the tunnels run
@@ -1943,6 +2019,11 @@ ask_install() { # AmneziaWG not found: offer to install it
              "No, exit"
     fi
     case "$CHOICE" in 1) how=container ;; 2) how=host ;; *) exit 0 ;; esac
+  fi
+  # the new container takes the name $SRV_NAME: one not made by this installer that has it now — and may serve its clients — is
+  # stopped and renamed below, never without a "yes" (Ч4б.06)
+  if [ "$how" = container ] && [ "$HAVE_DOCKER" = 1 ] && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -x "$SRV_NAME" >/dev/null; then
+    foreign_yes "$SRV_NAME" "has the name the new one needs"
   fi
   # what the new server replaces (REPLACE_HOST, BROKEN) keeps running until the new one is made (replaced_gone, below)
   local keep=""
@@ -1975,22 +2056,36 @@ APP_KEEP="This container as it is"
 # host mode → container mode: the AmneziaWG server on the host stops (the owner 2026-12-09, "always stop it"; the block
 # "The same switch, the AmneziaWG server on the host" below) — said where it is chosen
 HOST_STOPS=""; [ "${PREV_AWG_MODE:-}" = host ] && HOST_STOPS="; the AmneziaWG server on the host stops, its keys and clients stay"
+# A container's server moves to the host, and one is there already (reconfigure after "This container" keeps its folder): its place is
+# taken only when that was said — its folder holds the keys of other clients. AWGR_MOVE=yes alone was skipped without a word: the panel took
+# the one on the host, and the container's clients went straight out (Ч4б.11)
+TO_HOST="Move container $AMN's server to the host: client configs keep working; the server there now is stopped, its config kept"
+# the host's server chosen while a container serves clients: nothing of the panel reaches them any more
+HOST_LEAVES=""
+[ -n "${AMN_STOPPED:-}" ] || HOST_LEAVES="; container $AMN goes on without the panel: its clients go straight out, past exits and rules"
 if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
   if [ -n "$AMN" ] && [ -f "$HOSTCONF" ] && app_movable && [ -z "${AWGR_APP:-}" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN and one on the host. What should the panel manage?" \
            "$APP_OPT$HOST_STOPS" \
            "$APP_KEEP$HOST_STOPS" \
-           "The AmneziaWG server on the host ($HOSTCONF)"
+           "The AmneziaWG server on the host ($HOSTCONF)$HOST_LEAVES" \
+           "$TO_HOST"
     case "$CHOICE" in
       1) AWG_MODE=container; APP_MOVE=1; AWG_APP="" ;;
       2) AWG_MODE=container; AWG_APP=keep ;;
-      *) AWG_MODE=host ;;
+      3) AWG_MODE=host; LEFT_SAID=1 ;;
+      *) AWG_MODE=host; MOVE_FROM="$AMN"; REPLACE_HOST=1 ;;
     esac
   elif [ -n "$AMN" ] && [ -f "$HOSTCONF" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN. What should the panel manage?" \
            "This container (recommended)$HOST_STOPS" \
-           "The AmneziaWG server on the host ($HOSTCONF)"
-    [ "$CHOICE" = 1 ] && AWG_MODE=container || AWG_MODE=host
+           "The AmneziaWG server on the host ($HOSTCONF)$HOST_LEAVES" \
+           "$TO_HOST"
+    case "$CHOICE" in
+      1) AWG_MODE=container ;;
+      2) AWG_MODE=host; LEFT_SAID=1 ;;
+      *) AWG_MODE=host; MOVE_FROM="$AMN"; REPLACE_HOST=1 ;;
+    esac
     [ "$AWG_MODE" = container ] && [[ "${AWGR_APP:-}" =~ ^move$ ]] && app_movable && APP_MOVE=1
   elif [ -n "$AMN" ] && app_movable && [ -z "${AWGR_APP:-}" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN (not made by the panel). What should the panel manage?" \
@@ -2041,8 +2136,35 @@ elif [ "$AWG_MODE" = container ] && [ -z "$AMN" ] && [ "${PREV_AWG_MODE:-}" = ho
 elif [ "$AWG_MODE" = container ] && [ -z "$AMN" ]; then
   [ -n "$BROKEN" ] || warn "The AmneziaWG container was not found"
   ask_install
-elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ] && [ -n "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]]; then
+elif [ "$AWG_MODE" = host ] && [ -n "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]]; then
+  if [ -f "$HOSTCONF" ]; then
+    [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] \
+      || die "AWGR_MOVE=yes: the host has an AmneziaWG server already ($HOSTCONF). Nothing was changed: AWGR_REPLACE=yes sets it aside, its config kept, and moves the one in $AMN"
+    REPLACE_HOST=1
+  fi
   MOVE_FROM="$AMN"
+elif [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] && ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] \
+     && { [ "$RECONF" = 1 ] || [ -z "${PREV_AWG_MODE:-}" ]; }; then
+  # AWGR_MODE=host named with it was taken as the whole answer, and the server stayed. Not with AWGR_MOVE: the same command again after
+  # the move would replace the server it had just moved
+  REPLACE_HOST=1; ask_install
+elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ] && [ -n "$AMN" ] && [ "${AWGR_MODE:-}" = host ] && [ "${AWGR_INSTALL:-}" != host ]; then
+  # host mode is asked for, and the server is in a container. Taken for "not found", a new one was made — in a container again — and the one
+  # that served everybody was stopped and renamed without a question (Ч4б.06)
+  have_tty || die "AWGR_MODE=host: the AmneziaWG server is in container $AMN. Nothing was changed: AWGR_MOVE=yes moves it to the host (same keys and clients), AWGR_INSTALL=host makes a new one"
+  choose "The AmneziaWG server is in the Docker container $AMN, not on the host. What should happen?" \
+         "Move it to the host: client configs keep working; the container is stopped and kept (recommended)" \
+         "A new AmneziaWG server on the host: clients need new configs$HOST_LEAVES" \
+         "Nothing: change nothing and exit"
+  case "$CHOICE" in
+    1) MOVE_FROM="$AMN" ;;
+    2) AWGR_INSTALL=host ask_install ;;
+    *) die "Cancelled: nothing was changed." ;;
+  esac
+elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ] && [ -n "$AMN" ] && [ -z "${AWGR_MODE:-}" ] && [ -z "${AWGR_INSTALL:-}" ] && our_container "$AMN"; then
+  # host mode by .env, its server gone from the host, and ours is here with its clients: the panel leads it, no new one
+  warn "The AmneziaWG server on the host was not found: the panel takes the one in container $AMN"
+  AWG_MODE=container
 elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ]; then
   warn "The AmneziaWG server on the host was not found"
   ask_install
@@ -2060,6 +2182,10 @@ elif [ "$AWG_MODE" = container ] && app_movable; then
   esac
 fi
 [ "${APP_MOVE:-0}" = 1 ] && AWG_APP=""
+# host mode, and the container the panel led stays as it is (its clients see no difference, the panel no longer sees them)
+if [ "$AWG_MODE" = host ] && [ "${PREV_AWG_MODE:-}" = container ] && [ -n "$AMN" ] && [ -z "$AMN_STOPPED" ] && [ -z "$MOVE_FROM" ] && [ -z "${LEFT_SAID:-}" ]; then
+  warn "Container $AMN goes on without the panel: its clients go straight out, past exits and rules"
+fi
 
 # A server on the host puts the panel's rules in by itself when it starts, before the panel does (ExecStartPre
 # of the awg-quick@ service the panel writes): after a reboot clients then don't go past the exits until the panel
@@ -2636,7 +2762,7 @@ replaced_gone() {
   retire_broken
   if [ "${REPLACE_HOST:-0}" = 1 ]; then retire_host_server; REPLACE_HOST=0; fi
 }
-[ "$INSTALL_AWG" = host ] || replaced_gone
+[ "$INSTALL_AWG" = host ] || [ -n "$MOVE_FROM" ] || replaced_gone       # a move to the host sets it aside itself (move_server)
 if [ "$INSTALL_AWG" = container ]; then
   step "Installing AmneziaWG into container $SRV_NAME"
   if [ "${SRV_FRESH:-0}" = 1 ] && [ -n "$(ls -A "$SRV_DATA" 2>/dev/null)" ]; then   # ask_install: files of before host mode
@@ -3047,18 +3173,26 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   fi
   # the module's answer is its last line: Compose prints lines about the container it makes for "run" before it (stage 2.3,
   # part 6c2: "Server in amnezia-awg2:  Container awg-router-awg-router-run-… Creating" on the test VPS)
-  if ! out="$(mover check /move)"; then rm -rf "$tmp"; warn "$(echo "$out" | tail -n 1)"; return 1; fi
+  # "own": a server on the host is no hindrance — it is set aside below (REPLACE_HOST)
+  local own=(); [ "${REPLACE_HOST:-0}" = 1 ] && own=(own)
+  if ! out="$(mover check /move ${own[@]+"${own[@]}"})"; then rm -rf "$tmp"; warn "$(echo "$out" | tail -n 1)"; return 1; fi
   ok "Server in $c: $(echo "$out" | tail -n 1)"
   panel_pause                                       # the running panel manages the container
   pol="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)"; pol="${pol:-always}"
   old="$c-moved-$(date +%Y%m%d-%H%M%S)"
   # cut off from here on, the next run puts it right (recover_move): which container, with what restart policy
   [ -f "${MODE_FROM:-}" ] && printf '%s %s\n' "$c" "$pol" >>"$MODE_FROM" && sync "$MODE_FROM" 2>/dev/null
+  if [ "${REPLACE_HOST:-0}" = 1 ]; then
+    local aside on=off; aside="$(dirname "$HOSTCONF").removed-$(date +%Y%m%d-%H%M%S)"
+    systemctl is-enabled --quiet awg-quick@awg0 2>/dev/null && on=on
+    printf 'aside %s %s\n' "$aside" "$on" >>"$MODE_FROM"; sync "$MODE_FROM" 2>/dev/null
+    retire_host_server "$aside"; REPLACE_HOST=0
+  fi
   docker update --restart no "$c" >/dev/null 2>&1
   docker stop "$c" >/dev/null 2>&1                  # frees the UDP port
   if ! docker rename "$c" "$old" >/dev/null 2>&1; then
     docker update --restart "$pol" "$c" >/dev/null 2>&1; docker start "$c" >/dev/null 2>&1
-    rm -rf "$tmp"; warn "Could not rename container $c"; return 1
+    rm -rf "$tmp"; warn "Could not rename container $c"; host_server_back; return 1
   fi
   # switched off in the panel: on the host too (the switch holds there) — its service is installed, not started; the
   # port, subnet or masking changed while it was off are dropped (they belong to the container's way of starting)
@@ -3087,7 +3221,7 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   docker rename "$old" "$c" >/dev/null 2>&1
   docker update --restart "$pol" "$c" >/dev/null 2>&1
   docker start "$c" >/dev/null 2>&1
-  rm -rf "$tmp"; return 1
+  rm -rf "$tmp"; host_server_back; return 1
 }
 # The WireGuard server kept from host mode was given a subnet next to the host's AmneziaWG server; the container the panel
 # leads now may have that very subnet (check Ts, the tocont-host stand: an app-like container on 10.8.2.0/24). The panel then
@@ -3112,11 +3246,15 @@ sys.exit(0 if a.overlaps(b) else 1)' "$wg" "$awg" 2>/dev/null || return 0
 if [ -n "$MOVE_FROM" ]; then
   step "Moving AmneziaWG from container $MOVE_FROM to the host"
   if ! move_server "$MOVE_FROM"; then
-    warn "The server stays in container $MOVE_FROM, and the panel keeps managing it"
-    AWG_MODE=container
-    sed -i 's/^AWG_MODE=.*/AWG_MODE=container/' "$ENV_FILE"
-    router_up --input "$MOVE_FROM" || warn "Could not set up the router ($(last_line "$DIR/data/router.log")): the panel sets it up when it starts"
-    rm -f "$MODE_FROM"     # nothing has moved: container mode again
+    if [ "${PREV_AWG_MODE:-}" = host ] && [ -f "$HOSTCONF" ]; then      # it was to replace the host's server, which the panel leads
+      warn "The server stays in container $MOVE_FROM, and the panel manages the one on the host as before"
+    else
+      warn "The server stays in container $MOVE_FROM, and the panel keeps managing it"
+      AWG_MODE=container
+      sed -i 's/^AWG_MODE=.*/AWG_MODE=container/' "$ENV_FILE"
+      router_up --input "$MOVE_FROM" || warn "Could not set up the router ($(last_line "$DIR/data/router.log")): the panel sets it up when it starts"
+    fi
+    rm -f "$MODE_FROM"     # nothing has moved: the mode before this run again
   fi
 fi
 

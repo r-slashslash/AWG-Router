@@ -428,6 +428,9 @@ elif cmd == "compose":
         out("port=51820 clients=2\n")
         sys.exit(0)
     if "app.movehost install" in line:
+        if os.environ.get("INSTALL_RC", "0") != "0":
+            out("awg0 did not come up\n")
+            sys.exit(1)
         out("port=51820 clients=2" + (" off" if "--off" in line else "") + "\n")
         sys.exit(0)
     if "app.leave --start" in line:

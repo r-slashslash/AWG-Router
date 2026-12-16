@@ -1777,7 +1777,7 @@ class UpgradeImagesCheckTest(unittest.TestCase):
         text = _read("tests", "e2e", "upgrade.sh")
         i = text.index('grep -F "${ref#*@}"')
         guard = text.rindex('if [ -f "$DIR/IMAGES" ]; then', 0, i)
-        self.assertNotIn("\nfi\n", text[guard:i])
+        self.assertNotRegex(text[guard:i], r"\n\s*fi\n")
         self.assertIn('[ -n "$ref" ] || fail', text[guard:i])
 
 
