@@ -590,6 +590,25 @@ def hand_port(hd: str, port: int) -> dict:
             s.close()
 
 
+CUT_PART = 1000                   # соединений в одном сообщении «cut» (сообщение управления — до socksinput.CTL_MAX байт)
+
+
+def cut(hd: str, conns: list) -> int:
+    """Сбросить открытые соединения пользователей, у которых сменился путь (Ч6.27): [[адрес пользователя, порт, адрес сайта,
+    порт], …] → сколько сброшено. Программа прежнего образа такого сообщения не знает — 0."""
+    n = 0
+    for i in range(0, len(conns), CUT_PART):
+        got = control(hd, {"op": "cut", "conns": conns[i:i + CUT_PART]})
+        n += int((got or {}).get("cut") or 0)
+    return n
+
+
+def online(stats: dict) -> int:
+    """Сколько пользователей подключено (по stats): число; программа прежнего образа ещё отвечает списком логинов (Ч3а.08)."""
+    v = stats.get("online")
+    return len(v) if isinstance(v, list) else int(v or 0)
+
+
 def port_ok(stats: dict, port: int) -> bool:
     """Программа слушает ровно этот порт и TCP, и UDP (по её stats)."""
     return stats.get("tcp") == [int(port)] and stats.get("udp") == [int(port)]
@@ -921,7 +940,7 @@ def remove(host: bool | None = None, native=None) -> list[str]:
     done = host_down(native, d) if host else []
     if info:
         recreate()
-        done.append(f"the SOCKS5 input {config.SOCKS_NAME} is removed" + (f" (its users stay in {d})" if d else ""))
+        done.append(f"the SOCKS5 input {config.SOCKS_NAME} is removed" + system.keys_stay(d, "its users"))
         if d:
             try:
                 os.unlink(guard_path(d))

@@ -258,7 +258,7 @@ def between_once(start, end):
 # строка новой установки — по её комментарию (поломка самой строки не должна ронять модуль)
 _c = SH.index("An update changes no switch\n") + len("An update changes no switch\n")
 NEW_LINE = SH[_c:SH.index("\n", _c) + 1]
-DECIDE = (sh_fn("awg_off_mode") + 'SRV_NAME=amnezia-awg2; MOVE_FROM=""; AWG_MODE=container; AMN=""\n'
+DECIDE = (sh_fn("awg_off_mode") + sh_fn("panel_awg_off") + 'SRV_NAME=amnezia-awg2; MOVE_FROM=""; AWG_MODE=container; AMN=""\n'
           + between_once("AWG_OFF_NEW=0\n", "\nWG_HAD=0") + '\necho "OFF=$AWG_OFF_NEW"\n')
 
 
@@ -305,6 +305,23 @@ class NewInstallShellTest(Shell):
         out = self.decide(1, "container", conf=True,
                           record={"mode": "container", "name": "amnezia-awg2", "own": True, "policy": "always"})
         self.assertIn("OFF=1", out)
+
+    def test_gone_container_comes_back_as_the_panel_has_it(self):
+        """Контейнера нет (`docker system prune` уносит выключенный), команда из строки панели — `awg-router reconfigure`: выключатель
+        «выключен» — контейнер создаётся выключенным; запущенный, его тут же останавливала работающая панель, и установщик
+        кончался «did not start» (решения Ч, часть 2, стенд `c-prune`). Включён — запускается, как раньше."""
+        for awg_on, want in ((False, 1), (True, 0), (None, 0), ("no", 0)):
+            s = {} if awg_on is None else {"awg_on": awg_on}
+            with open(os.path.join(self.data, "state.json"), "w") as f:
+                json.dump({"settings": s}, f)
+            self.assertIn(f"OFF={want}", self.decide(0, "container", conf=True), awg_on)
+        with open(os.path.join(self.data, "state.json"), "w") as f:
+            f.write("{ broken")
+        self.assertIn("OFF=0", self.decide(0, "container", conf=True))
+        with open(os.path.join(self.data, "state.json"), "w") as f:
+            json.dump({"settings": {"awg_on": False}}, f)
+        self.assertIn("OFF=0", self.decide(0, "host"))            # на хосте сервер делает панель — по своему выключателю
+        self.assertIn("OFF=0", self.decide(0, ""))                # обычное обновление: сервер не создаётся
 
     def test_kept_or_moved_server_stays_on(self):
         """Сервер на хосте, контейнер не панелью, перенос — установщик сервер не делает: выключатель не трогается."""
