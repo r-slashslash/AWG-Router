@@ -53,9 +53,19 @@ def _say(e: BaseException) -> str:
 def start_input(name: str):
     """Остановленный вход — запустить под защитой: ворота порта (как любой запуск такого контейнера панелью; правила
     ставит dismantle, он же открывает ворота), свой start.sh 1.27.0 ставит стража из файла. → ContainerTarget или None
-    (не поднялся: снова остановлен, ворота открыты)."""
+    (не поднялся: снова остановлен, ворота открыты).
+
+    Уже работает — не трогать: его запустила панель, которая вернулась сама после перезагрузки (переход режима, оборванный
+    выключением; решения Ч, часть 3б). Docker на такой запуск отвечает кодом 304, и это принималось за отказ: вход
+    останавливали, а панель считала его остановленным человеком — VPN у его клиентов не было до следующей перезагрузки."""
     q = urllib.parse.quote(name)
     info = system.docker_get(f"/containers/{q}/json") or {}
+    if (info.get("State") or {}).get("Running"):
+        try:
+            return system._container_target(name)
+        except system.SysError as e:
+            print(f"AmneziaWG container {name} runs, but its server can't be read: {_say(e)}")
+            return None
     system.gate_close(system._udp_ports(info))          # без срока (Х1-07): панель остановлена, снимет dismantle
     try:
         system.docker_api("POST", f"/containers/{q}/start", timeout=40)
