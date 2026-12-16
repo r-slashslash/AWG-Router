@@ -357,17 +357,6 @@ leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: n
     echo "Nothing was changed: the Docker service does not start (see the lines above). Run the same command again when it works." >&2
     return 1
   fi
-  # host mode, a stopped AmneziaWG container next to the server on the host: not the panel's, but an older installer starts it, and when it
-  # doesn't start (the host's server has its port) stops right there — with this panel already stopped for the move. Somebody's
-  # container, stopped by somebody: not started, not renamed here, the person does it (the h-rb-stopped and h-rb-busy stands)
-  local other
-  if [ "$(sed -n 's/^AWG_MODE=//p' "$1/.env" 2>/dev/null | tail -n 1)" = host ]; then
-    other="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -n 1)"
-    if [ -n "$other" ] && ! docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' >/dev/null; then
-      echo "Nothing was changed: AWG Router ${2:-?} would start the stopped container $other. Rename it first: docker rename $other $other-old — then run the same command again." >&2
-      return 1
-    fi
-  fi
   # host mode: the WireGuard server's own service on the host (1.27.0) — the older version knows nothing of it either
   has_1270 "$1" || return 0
   # a switch of the mode or a move of the server cut off midway: the older version would take the server from where it no longer is
@@ -438,6 +427,22 @@ own_session() {
   if command -v setsid >/dev/null 2>&1; then setsid -w "$@"; else "$@"; fi
 }
 
+# Host mode, and next to the server there a stopped AmneziaWG container — not the panel's. An installer before 1.27.0 starts it and, when it
+# doesn't start (the host's server has its port), ends right there, with this panel already stopped for the move (the h-rb-stopped and
+# h-rb-busy stands). Somebody stopped it, it stays so: for this one run `docker ps` of the older installer doesn't name it.
+hide_stopped() { # $1 the panel's folder → PATH, only where it is needed
+  local d="$1/data/.older" real
+  [ "$(sed -n 's/^AWG_MODE=//p' "$1/.env" 2>/dev/null | tail -n 1)" = host ] || return 0
+  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' >/dev/null || return 0
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' >/dev/null; then return 0; fi
+  real="$(command -v docker)"
+  { mkdir -p "$d" && printf '#!/bin/bash\n[ "${1:-}" = ps ] || exec %q "$@"\n%q "$@" | grep -vxE "amnezia-awg2?"\nexit "${PIPESTATUS[0]}"\n' \
+      "$real" "$real" >"$d/docker" && chmod 755 "$d/docker"; } 2>/dev/null || return 0
+  export PATH="$d:$PATH"
+  # gone with the older installer: it is this very process (exec), so nothing is left to remove it later
+  ( trap '' HUP INT; exec 9>&- </dev/null >/dev/null 2>&1; while kill -0 "$$"; do sleep 1; done; rm -rf "${d:?}" ) &
+}
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
@@ -493,6 +498,7 @@ own_session() {
       exit 1
     fi
     trap - EXIT
+    if [ "$_had" = 1 ] && [ -n "$_v" ] && ! ver_ge "$_v" 1.27.0; then hide_stopped "$_target"; fi
     _args=()
     for a in "$@"; do [ "$a" = "--update" ] || _args+=("$a"); done
     # curl | bash: read the rest of this script off the pipe first, or curl ends the install with
