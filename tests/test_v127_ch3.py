@@ -798,7 +798,8 @@ class WordsTest(unittest.TestCase):
     def test_every_call_of_a_leaving_module_names_the_folders(self):
         """Установщик: удаление, откат, уход из режима, связь — с папками; иначе в терминал шёл ключ `err.update_dir`."""
         text = re.sub(r"\s*\\\n\s*", " ", SH)
-        calls = [x for x in text.splitlines() if "docker compose run" in x and re.search(r"python3 -m app\.(uninstall|leave|linkup)\b", x)]
+        calls = [x for x in text.splitlines() if "docker compose run" in x and re.search(r"python3 -m app\.(uninstall|leave|linkup)\b", x)
+                 and "app.leave --start" not in x]               # только запуск контейнера за воротами: папок не читает
         self.assertGreaterEqual(len(calls), 6)
         for ln in calls:
             self.assertTrue("PANEL_DIRS[@]" in ln or "AWGR_WG_HOST_DIR=" in ln and "AWGR_SOCKS_HOST_DIR=" in ln, ln.strip()[:160])
