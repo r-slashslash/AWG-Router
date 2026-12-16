@@ -65,6 +65,9 @@ jobs:
           - {id: back-mh4-c-un, chain: c5back, mode: own, cut: mh4, after: reboot, var: uninst}
           - {id: back-mh4-a-un, chain: c5back, mode: app, cut: mh4, after: reboot, var: uninst}
           - {id: shm, chain: c5shm, mode: host}
+          - {id: back-mh2-c-rb, chain: c5back, mode: own, cut: mh2, after: reboot, var: rollback}
+          - {id: back-mh4-c-rb, chain: c5back, mode: own, cut: mh4, after: reboot, var: rollback}
+          - {id: back-mh6-a-rb, chain: c5back, mode: app, cut: mh6, after: reboot, var: rollback}
           - {id: mode-new, chain: c5mode, mode: app, var: new}
           - {id: mode-true, chain: c5mode, mode: app, var: "true"}
           - {id: mode-tty, chain: c5mode, mode: app, var: tty}

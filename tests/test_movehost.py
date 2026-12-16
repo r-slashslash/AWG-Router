@@ -419,7 +419,8 @@ class InstallerMoveTest(unittest.TestCase):
     def uninstall_block(self):
         # «убрать всё» (этап 2.4, часть 6б) трогает систему — модуль ядра, источник пакетов, ufw, kernel.panic: в тестах только
         # подделки и пути, которых нет (тесты идут и от root на машинах, где модуль и его источник стоят по-настоящему)
-        return (SAFE_SYSTEM + self.part("our_container() {", "if [ \"$UNINSTALL\" = 1 ]") + "uninstall\n")
+        return (SAFE_SYSTEM + self.part("docker_up() {", "# Is anything of 1.27.0 here that only")
+                + self.part("our_container() {", "if [ \"$UNINSTALL\" = 1 ]") + "uninstall\n")
 
     def test_uninstall_keeps_own_server_and_warns_about_folder(self):
         self.container("amnezia-awg2", ours=True)
@@ -548,7 +549,7 @@ class InstallerMoveTest(unittest.TestCase):
         self.assertNotIn("compose", log)
 
     def test_helper_calls_installer(self):
-        self.assertIn('uninstall)   bash "\\$DIR/install.sh" --uninstall ;;', self.sh)
+        self.assertIn('uninstall)   exec bash "\\$DIR/install.sh" --uninstall ;;', self.sh)
         subprocess.run(["bash", "-n", os.path.join(ROOT, "install.sh")], check=True)
 
 

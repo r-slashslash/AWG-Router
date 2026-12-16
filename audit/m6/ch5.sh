@@ -182,6 +182,16 @@ c5_chain() {
         tty) note "the person: awg-router reconfigure in a terminal, Enter everywhere"
              python3 "$HERE/ptyrun.py" "$log" 1500 "AWGR_ACCESS=ssh AWGR_ENGINE=go awg-router reconfigure" 'Enter a number \[1\]: =>\n' 'Panel port \[[0-9]*\]: =>\n'; rc=$?; hide_secrets "$DIR" ;;
         update) note "another command: awg-router update"; c5_run "$log" env AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update; rc=$? ;;
+        rollback) note "решения Ч, часть 4: откат на 1.26.0 посреди оборванного перехода — отказ, потом та же команда и откат"
+                  oi_snap; c5_run "$log" env AWGR_SRC_URL="$REL_URL" awg-router update; rc=$?
+                  c4_says "$log" "rollback in the middle" 12; oi_same "cut ${CUT:-mh2}: the rollback in the middle"
+                  if [ "$rc" != 0 ] && grep -q 'Finish it first' "$log" && [ "$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/app/version.py")" = 1.27.0 ]; then
+                    res "cut ${CUT:-mh2}: the rollback in the middle is refused, the folder stays of 1.27.0 (as it must)"
+                  else res "cut ${CUT:-mh2}: the rollback in the middle: rc=$rc mark=[$(ls "$DIR"/data/mode-from "$DIR"/data/host-move 2>/dev/null | sed 's,.*/,,' | tr '\n' ' ')] folder $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/app/version.py")"; fi
+                  c5_after "cut ${CUT:-mh2}: after the refusal" 60
+                  c5_run "$LOGS/c5back-fin.log" env AWGR_ACCESS=ssh awg-router reconfigure; res "cut ${CUT:-mh2}: the move finished: rc=$? mode=$(envget AWG_MODE)"
+                  c5_after "cut ${CUT:-mh2}: the move finished" 120
+                  c5_run "$log" env AWGR_SRC_URL="$REL_URL" awg-router update; rc=$? ;;
         uninst) note "решения Ч, часть 3 (Ч6.03): удаление после обрыва — «оставить серверы, убрать настройки»"
                 # спросили ли о сервере AmneziaWG и целы ли его ключи: ответ — по тексту вопроса
                 python3 "$HERE/ptyrun.py" "$log" 900 "awg-router uninstall" 'Type yes: =>yes\n' 'The AmneziaWG server in(?s:.*)Enter a number \[1\]: =>1\n' \

@@ -70,8 +70,9 @@ def commands(text, word):
 
 IMG_FNS = ("image_ref", "docker_arch", "pull_image", "build_image", "no_ready_image", "last_line", "with_spinner",
            "panel_image", "server_image", "our_container", "saved_port", "dns_nets_of", "app_left", "link_input_ip",
-           "router_up", "run_server_container", "refresh_own_server", "old_inputs", "old_image_gone", "image_gone",
-           "panel_image_gone", "own_session", "old_images_mark", "listed_images_gone")
+           "router_up", "run_server_container", "refresh_off_server", "refresh_own_server", "old_inputs", "old_image_gone", "image_gone",
+           "panel_image_gone", "own_session", "old_images_mark", "listed_images_gone", "image_ids", "nameless_images",
+           "build_leftovers")
 
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
@@ -228,15 +229,15 @@ class UpdateTest(Shell):
         self.assertFalse([x for x in log if x.startswith("docker rm -f 3")])
         self.assertIsNone(self.refs_of(prev))
 
-    def test_stopped_own_container_keeps_its_image(self):
-        """Выключенный свой контейнер на обновлении не делается заново (AMN_STOPPED) — и прежний образ остаётся: его
-        держит контейнер, а -f не снимает с него ничего."""
+    def test_own_container_stopped_by_hand_keeps_its_image(self):
+        """Свой контейнер, остановленный командой Docker, на обновлении не делается заново — и прежний образ остаётся: его
+        держит контейнер, а -f не снимает с него ничего. (Выключенный в панели — делается: test_v127_ch4, Ч6.26.)"""
         prev = "sha256:" + "d" * 64
         self.set_state({"d": [PREV, "awg-router:latest", "awg-router-net:latest", "amnezia-awg2:latest"]},
                        {"awg-router": {"status": "running", "image": prev},
                         "amnezia-awg2": own("d", status="exited", policy="no", mounts=[self.srv])})
         self.images(f"PANEL_IMAGE={NEW}\n")
-        r, log = self.run_sh("AMN_STOPPED=off\n" + self.UPDATE)
+        r, log = self.run_sh("AMN_STOPPED=hand\n" + self.UPDATE)
         self.assertIn("DONE", r.stdout, r.stdout + r.stderr)
         st = self.get_state()["containers"]
         self.assertEqual(st["amnezia-awg2"]["image"], prev)
@@ -355,24 +356,24 @@ class UninstallImageTest(Shell):
 
 # ====================================================================== откат: образы прежнего выпуска по его IMAGES
 class OldImagesTest(Shell):
-    def run_old(self, images):
-        os.makedirs(os.path.join(self.tmp, "old", "data"))
-        with open(os.path.join(self.tmp, "old", "IMAGES"), "w") as f:
-            f.write(images)
-        self.set_state({}, {})
-        return self.run_sh(sh_fn("old_images") + f'old_images "{self.tmp}/old" 1.26.0 && echo PULLED\n')
+    """Папка панели — old (в ней data и awg-server/data), скачанная версия — new: её IMAGES, а не IMAGES папки панели
+    (решения Ч, Ч4а.02: распакована рядом)."""
 
-    def run_old_with(self, images, containers):
-        os.makedirs(os.path.join(self.tmp, "old", "data"))
-        with open(os.path.join(self.tmp, "old", "IMAGES"), "w") as f:
+    def run_old(self, images, containers=None, version="1.26.0", end="&& echo PULLED", **env):
+        for d in ("old", "new"):
+            os.makedirs(os.path.join(self.tmp, d), exist_ok=True)
+        with open(os.path.join(self.tmp, "new", "IMAGES"), "w") as f:
             f.write(images)
-        self.set_state({}, containers)
-        return self.run_sh(sh_fn("old_images") + f'old_images "{self.tmp}/old" 1.26.0 && echo PULLED\n')
+        with open(os.path.join(self.tmp, "old", "IMAGES"), "w") as f:
+            f.write(f"PANEL_IMAGE={NEW}\n")                       # образ версии, с которой уходят
+        self.set_state({}, containers or {})
+        return self.run_sh(sh_fn("ver_ge") + sh_fn("old_images")
+                           + f'old_images "{self.tmp}/old" {version} "{self.tmp}/new" {end}\n', **env)
 
     def test_release_before_1270_two_images(self):
         """Свой контейнер AmneziaWG есть — прежний установщик сделает его заново на своём образе сервера: оба образа."""
-        r, log = self.run_old_with(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n",
-                                   {"amnezia-awg2": own("c", mounts=[os.path.join(self.tmp, "old", "awg-server", "data")])})
+        r, log = self.run_old(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n",
+                              {"amnezia-awg2": own("c", mounts=[os.path.join(self.tmp, "old", "awg-server", "data")])})
         self.assertIn("PULLED", r.stdout, r.stdout + r.stderr)
         self.assertEqual([x for x in log if x.startswith("docker pull")], [f"docker pull {OLD_PANEL}", f"docker pull {OLD_SERVER}"])
 
@@ -380,8 +381,7 @@ class OldImagesTest(Shell):
         """Режим хоста и контейнер, поставленный не панелью: образ сервера 1.26.0 прежнему установщику не нужен — его не
         скачивают (стенд части 4: он оставался на диске навсегда, ~20 МБ)."""
         for containers in ({}, {"amnezia-awg2": own("e", mounts=["/opt/amnezia/awg"])}):
-            shutil.rmtree(os.path.join(self.tmp, "old"), ignore_errors=True)
-            r, log = self.run_old_with(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n", containers)
+            r, log = self.run_old(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n", containers)
             self.assertIn("PULLED", r.stdout, r.stdout + r.stderr)
             self.assertEqual([x for x in log if x.startswith("docker pull")], [f"docker pull {OLD_PANEL}"], containers)
 
@@ -391,12 +391,10 @@ class OldImagesTest(Shell):
         self.assertEqual([x for x in log if x.startswith("docker pull")], [f"docker pull {PREV}"])
 
     def test_one_that_does_not_come_stops_the_rollback(self):
-        os.makedirs(os.path.join(self.tmp, "old", "data"))
-        with open(os.path.join(self.tmp, "old", "IMAGES"), "w") as f:
-            f.write(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n")
         # свой контейнер есть — образ сервера прежнему установщику нужен, и он не пришёл
-        self.set_state({}, {"amnezia-awg2": own("c", mounts=[os.path.join(self.tmp, "old", "awg-server", "data")])})
-        r, _ = self.run_sh(sh_fn("old_images") + f'old_images "{self.tmp}/old" 1.26.0 || echo STOP\n', PULL_FAILS=OLD_SERVER)
+        r, _ = self.run_old(f"PANEL_IMAGE={OLD_PANEL}\nSERVER_IMAGE={OLD_SERVER}\n",
+                            {"amnezia-awg2": own("c", mounts=[os.path.join(self.tmp, "old", "awg-server", "data")])},
+                            end="|| echo STOP", PULL_FAILS=OLD_SERVER)
         self.assertIn("STOP", r.stdout)
         self.assertIn("Nothing was changed", r.stderr)
 
@@ -408,9 +406,10 @@ class InstallerOneImageTest(unittest.TestCase):
         образ; образа из awg-server/ установщик не собирает."""
         uses = [ln.strip() for ln in SH.splitlines() if "SERVER_IMAGE" in ln and not ln.lstrip().startswith("#")]
         self.assertEqual(uses[0], "for k in PANEL_IMAGE SERVER_IMAGE; do")
-        # и в нём же — «только где прежний установщик делает свой контейнер заново»
-        self.assertEqual(len(uses), 2)
-        self.assertTrue(uses[1].startswith('if [ "$k" = SERVER_IMAGE ] && ! docker inspect'), uses[1])
+        # и в нём же — «только где прежний установщик делает свой контейнер заново»: не старше 1.22.0 (Ч4а.07) и свой есть
+        self.assertEqual(len(uses), 3)
+        self.assertTrue(uses[1].startswith('if [ "$k" = SERVER_IMAGE ] && [ -n "${2:-}" ] && ! ver_ge "$2" 1.22.0'), uses[1])
+        self.assertTrue(uses[2].startswith('if [ "$k" = SERVER_IMAGE ] && ! docker inspect'), uses[2])
         self.assertIn('"$1/awg-server/data"', sh_fn("old_images"))
         self.assertIn('for k in PANEL_IMAGE SERVER_IMAGE; do', sh_fn("old_images"))
         self.assertNotRegex(SH, r'build_image [^\n]*awg-server')

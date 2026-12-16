@@ -217,7 +217,7 @@ class MoveHostTest(_HostBase):
         self.assertLess(SH.index("server_image; fi"), i)
         self.assertLess(SH.index('move_app "$AMN" || true'), i)
         self.assertLess(i, SH.index('_in=(--input "$AMN")'))
-        self.assertLess(i, SH.index('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" router; then'))   # неудача — роутер прочь
+        self.assertLess(i, SH.index('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" container; then'))   # неудача — роутер прочь
         for x in re.findall(r"^.*docker compose run.*$", sh_fn("move_host"), re.M):
             self.assertIn("own_session", x)
 

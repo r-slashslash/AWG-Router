@@ -136,7 +136,8 @@ def at(lines, pred):
 # ============================================================ 1. выключенный и остановленный AmneziaWG при обновлении
 STOPPED = (sh_fn("find_amnezia") + sh_fn("amn_status") + sh_fn("our_container") + sh_fn("foreign_yes")
            + sh_fn("awg_off_name") + sh_fn("has_1270") + 'choose() { CHOICE=1; }\n'
-           + 'AMN_STOPPED=""\n' + block('AMN="$(find_amnezia)"') + 'echo "AMN=$AMN STOPPED=$AMN_STOPPED"\n')
+           + 'AMN_STOPPED=""; AWG_MODE="${AWG_MODE:-container}"; RECONF="${RECONF:-0}"\n' + between('AMN=""; _look=1', 'if [ "$_look" = 1 ]')
+           + block('if [ "$_look" = 1 ] && [ -z "$AMN" ]') + 'echo "AMN=$AMN STOPPED=$AMN_STOPPED"\n')
 
 
 class StoppedInputTest(Shell):
