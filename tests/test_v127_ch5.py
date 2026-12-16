@@ -381,6 +381,7 @@ class NoDescriptorsTest(unittest.TestCase):
         for _ in range(3):                                  # не один раз: запасные дескрипторы возвращаются
             s = si.control(self.ctl, {"op": "stats"}, timeout=3)
             self.assertEqual((s["ok"], s["online"]), (True, 1))
+            time.sleep(2 * si.ACCEPT_PAUSE + 0.1)           # ждущие приёма забирают всё, что освободилось, кроме запасных
         self.assertGreater(s["fd_full"], 0)
         bad = dict(self.users)
         with open(self.conf, encoding="utf-8") as f:
@@ -833,6 +834,15 @@ class TurnTest(Base):
         """Дольше задержки любой сети и повтора приложения, короче срока, за который приложения бросают запрос (5 с)."""
         self.assertTrue(2 <= si.ASSOC_TURN <= 4)
 
+    def test_the_queue_goes_with_the_program(self):
+        """Программа останавливается: ждущим в очереди — обрыв, а не «связка открыта»."""
+        self.answered(self.ask_assoc(ANNA, ANNA_PW, SRC), 3)
+        b = [self.ask_assoc(BOT, BOT_PW, SRC) for _ in range(8)]
+        self.assertTrue(wait(lambda: self.box.call(lambda: len(self.box.srv.turns[SRC].q)) == 8))
+        self.box.call(self.box.srv.close)
+        self.assertEqual([ts.recvn(c, 10, 2) for c in b], [b""] * 8)
+        self.assertEqual(self.box.call(lambda: (len(self.box.srv.groups), self.box.srv.waiting)), (0, {}))
+
 
 class SwapTest(Base):
     """Датаграмма к связке не привязана: короткий поток занимает связку соседнего потока того же логина, кончается — и первая
@@ -957,6 +967,17 @@ class SwapTest(Base):
         self.answered(self.ask_assoc(BOT, BOT_PW, SRC, cport=ua.getsockname()[1]), 3)
         self.assertEqual(self.echo_udp(ua, bnd, b"named"), b"named")
         self.assertEqual(self.echo.udp_from[-1], ts.A2)
+
+    def test_ended_flows_are_forgotten(self):
+        """Порты кончившихся потоков помнятся GONE_SECS — список не растёт, сколько бы потоков ни прошло."""
+        self.patch(GONE_SECS=0.2)
+        for _ in range(4):
+            a = self.ask_assoc(ANNA, ANNA_PW, SRC)
+            self.assertEqual(self.echo_udp(self.udp(SRC), self.answered(a, 3)), b"x")
+            a.close()
+            self.assertTrue(wait(lambda: self.st("binds") == 0))
+            time.sleep(0.25)
+        self.assertEqual(self.box.call(lambda: len(self.box.srv.gone)), 1)
 
     def test_the_port_is_free_again(self):
         """Порт помнится за прежним логином недолго, своему логину — не мешает никогда; память — только о недавних."""
