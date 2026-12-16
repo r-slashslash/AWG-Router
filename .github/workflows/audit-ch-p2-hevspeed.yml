@@ -11,9 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        road: ["40/0", "5/0", "0/5", "0.4/0.4", "1/0", "5/5"]
+        road: ["40/0/1", "40/0/5", "40/0/20", "40/0/60", "15/0/20", "40/10/20", "15/0/5", "80/0/20"]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7

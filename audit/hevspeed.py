@@ -39,13 +39,13 @@ try:
             d.sh("amz", "ip", "rule", "del", "priority", str(d.config.RULE_PRIO_BASE + 1))
             h = d.start_hev()
             d.rules({"rules": [], "default": 1}, sniff=False)
-            for road, (c, p) in ROADS.items():
-                for ns, dev, ms in (("cli", "c0", c), ("amz", "awg0", c), ("prx", "p0", p), ("inet", "i1", p)):
+            for road, (c, p, *site) in ROADS.items():
+                for ns, dev, ms in (("cli", "c0", c), ("amz", "awg0", c), ("prx", "p0", p), ("inet", "i1", p), ("prx", "lo", site[0] if site else 0)):
                     netem(ns, dev, ms)
                 fb = d.sh("cli", sys.executable, "-c", d.CLIENT_FIRST, "8.8.8.8", timeout=40).stdout.strip()
-                for lim, secs in ((20, 4.0), (5, 6.0), (5, 20.0), (50, 4.0)):
+                for lim, secs in ((5, 20.0), (10, 20.0), (20, 8.0)):
                     cap(lim)
-                    got = [d.speed("8.8.4.4", 5001, "-", secs=secs) for _ in range(RUNS if secs < 10 else 3)]
+                    got = [d.speed("8.8.4.4", 5001, "-", secs=secs) for _ in range(RUNS)]
                     print(f"RESULT {v} road {road} cap {lim}, {secs:.0f} s: median {statistics.median(got):.1f} min {min(got):.1f} all {got}; first byte {fb} ms", flush=True)
                 cap(0)
             h.terminate(); h.wait(5); time.sleep(1)
