@@ -1274,7 +1274,9 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         results.append(("2.4: сайт по имени; имя спрошено с адреса пользователя, его путём через маршрутизатор",
                         got.startswith("SITE") and c[0] > 0 and c[1] > 0, (got, c)))
         results.append(("2.4: с адреса самого входа и с чужих адресов подсети — ни пакета", c[2] == 0 and c[3] == 0, c))
-        results.append(("2.4: неверный пароль — отказ", socks_get(port, login, pw[:-1] + "x") == "AUTHFAIL", ""))
+        wrong = pw[:-1] + ("y" if pw.endswith("x") else "x")             # пароль случайный: кончился на «x» — «неверный» был верным
+        got = socks_get(port, login, wrong)
+        results.append(("2.4: неверный пароль — отказ", got == "AUTHFAIL", got))
         socks_users(results, eng, passes, in_ns, port)
         results.append(("2.4: SOCKS5 — клиенты AmneziaWG и WireGuard ходят, как ходили",
                         wait_site(30).startswith("SITE") and (not wg["on"] or wait_site(30, WCLI_NS).startswith("SITE")),
