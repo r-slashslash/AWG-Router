@@ -162,6 +162,7 @@ c5_chain() {
       hm_snap; hm_cutrun "${CUT:-hm7}" "${AFTER:-reboot}"
       hm_cmp "files after the cut and what followed" "$LOGS/host-before.conf" "$([ "$(envget AWG_MODE)" = host ] && echo "$HOSTCONF" || echo "$DIR/awg-server/data/awg0.conf")" ;;
     c5back)
+      ufw_on
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
       appkey >"$LOGS/hostkey"; hm_view "before the move to the host"
       c5_cut "${CUT:-mh2}" "container → host" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure
@@ -175,8 +176,19 @@ c5_chain() {
         tty) note "the person: awg-router reconfigure in a terminal, Enter everywhere"
              python3 "$HERE/ptyrun.py" "$log" 1500 "AWGR_ACCESS=ssh AWGR_ENGINE=go awg-router reconfigure" 'Enter a number \[1\]: =>\n' 'Panel port \[[0-9]*\]: =>\n'; rc=$?; hide_secrets "$DIR" ;;
         update) note "another command: awg-router update"; c5_run "$log" env AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update; rc=$? ;;
+        uninst) note "решения Ч, часть 3 (Ч6.03): удаление после обрыва — «оставить серверы, убрать настройки»"
+                # спросили ли о сервере AmneziaWG и целы ли его ключи: ответ — по тексту вопроса
+                python3 "$HERE/ptyrun.py" "$log" 900 "awg-router uninstall" 'Type yes: =>yes\n' 'The AmneziaWG server in(?s:.*)Enter a number \[1\]: =>1\n' \
+                  'Panel settings in(?s:.*)Enter a number \[1\]: =>2\n'; rc=$?; hide_secrets "$DIR" ;;
       esac
       c4_says "$log" "again" 34; res "cut ${CUT:-mh2}: then ${VAR:-same}: rc=$rc"
+      [ "${UFW:-0}" = 1 ] && res "cut ${CUT:-mh2}: then ${VAR:-same}: ufw lets the server's port in: $(ufw status | grep -cE "^$(srvport "$HOSTCONF")/udp .*ALLOW") rule(s)"
+      if [ "${VAR:-}" = uninst ]; then
+        res "cut ${CUT:-mh2}: uninstall asked about the AmneziaWG server: $(tr -d '\r' <"$log" | grep -cE 'The AmneziaWG server in|was not made by the panel and stays') times; keys: container $([ -f "$DIR/awg-server/data/awg0.conf" ] && echo there || echo gone), host $([ -f "$HOSTCONF" ] && echo there || echo none); containers=[$(docker ps -a --format '{{.Names}}={{.State}}' | grep -E 'amnezia|awg-router' | sort | tr '\n' ' ')]"
+        t=$(wait_s2 150) && res "cut ${CUT:-mh2}: after the uninstall the client reaches S2 (${t}s)" || res "cut ${CUT:-mh2}: after the uninstall FAIL S2 NOT reached"
+        reboot_emu; t=$(wait_s2 150) && res "cut ${CUT:-mh2}: the uninstall and a reboot: S2 (${t}s)" || res "cut ${CUT:-mh2}: the uninstall and a reboot: FAIL S2 NOT reached"
+        return 0
+      fi
       c5_after "cut ${CUT:-mh2}: then ${VAR:-same}" 120
       reboot_emu; c5_after "cut ${CUT:-mh2}: then ${VAR:-same}, one more reboot" 60 ;;
     c5shm)

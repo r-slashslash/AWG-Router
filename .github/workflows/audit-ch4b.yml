@@ -53,6 +53,17 @@ jobs:
           - {id: back-mh4-c-upd, chain: c5back, mode: own, cut: mh4, after: reboot, var: update}
           - {id: back-mh4-a-upd, chain: c5back, mode: app, cut: mh4, after: reboot, var: update}
           - {id: back-mh4-a-no, chain: c5back, mode: app, cut: mh4, after: "no", var: update}
+          - {id: back-mh1-c-upd, chain: c5back, mode: own, cut: mh1, after: reboot, var: update}
+          - {id: back-mh1-a-upd, chain: c5back, mode: app, cut: mh1, after: reboot, var: update}
+          - {id: back-mh1-a-no, chain: c5back, mode: app, cut: mh1, after: "no", var: update}
+          - {id: back-mh3-c-upd, chain: c5back, mode: own, cut: mh3, after: reboot, var: update}
+          - {id: back-mh3-a, chain: c5back, mode: app, cut: mh3, after: reboot}
+          - {id: back-mh3-a-upd, chain: c5back, mode: app, cut: mh3, after: "no", var: update}
+          - {id: back-mh4-a-ufw, chain: c5back, mode: app, cut: mh4, after: reboot, var: update, ufw: "1"}
+          - {id: back-mh2-c-un, chain: c5back, mode: own, cut: mh2, after: reboot, var: uninst}
+          - {id: back-mh2-a-un, chain: c5back, mode: app, cut: mh2, after: reboot, var: uninst}
+          - {id: back-mh4-c-un, chain: c5back, mode: own, cut: mh4, after: reboot, var: uninst}
+          - {id: back-mh4-a-un, chain: c5back, mode: app, cut: mh4, after: reboot, var: uninst}
           - {id: shm, chain: c5shm, mode: host}
           - {id: mode-new, chain: c5mode, mode: app, var: new}
           - {id: mode-true, chain: c5mode, mode: app, var: "true"}
