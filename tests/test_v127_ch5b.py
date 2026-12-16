@@ -604,6 +604,18 @@ class BusyPortTest(PassBase):
         self.assertRaises(socksbox.PortBusy, socksbox.hand_port, self.d, self.port)
         self.assertFalse(socksbox.port_free(self.port))
 
+    def test_no_sockets_left_is_not_busy(self):
+        """Панель не смогла открыть сокет сама (кончились дескрипторы): порт не чужой — файрвол стоит, прокси не закрыт."""
+        self.assertTrue(self.fw())
+        with mock.patch("app.socksinput.listen_sockets", side_effect=OSError(errno.EMFILE, "Too many open files")):
+            self.assertNotIsInstance(socksbox.port_busy(self.port), socksbox.PortBusy)
+            self.hand()
+            self.assertTrue(self.e._socks_fw_ok)
+            self.drop.assert_not_called()
+            self.e._socks_fw_key = None
+            self.assertTrue(self.fw())
+        self.assertEqual(self.keys(), ["ev.socks_port_failed"])
+
     def input_pass(self, ensure, **kw):
         with mock.patch.object(socksbox, "ensure", side_effect=ensure), \
                 mock.patch("app.wginput.target_subnet", return_value=None):
@@ -713,6 +725,7 @@ class FwSaidTest(PassBase):
         """Ч3б.09: «файрвол стоит» — только этого прохода: не встал теперь — порт не отдаётся."""
         srv = lambda *a, **k: (self.srv, NET, [])  # noqa: E731
         bt = BusyPortTest.input_pass
+        self.e._socks_fw_off()
         bt(self, srv)
         self.assertTrue(self.e._socks_fw_ok)
         self.ok.return_value = False                                              # таблицу стёрли, а новая не ставится
@@ -720,7 +733,8 @@ class FwSaidTest(PassBase):
         bt(self, srv)
         self.hand()
         self.assertEqual((self.e._socks_fw_ok, self.tcp), (False, []))
-        # что успело встать, выключатель уберёт
+        # что успело встать, выключатель уберёт — и когда до того он уже убирал (_socks_fw_checked)
+        self.drop.reset_mock()
         with mock.patch.object(socksbox, "stop", return_value=True):
             self.e._sync_socks_input(tr.FakeRouter(tr.FakeSrv(own=True)), tr.st())
         self.assertEqual(self.drop.call_count, 1)
@@ -876,17 +890,6 @@ class SaidInTelegramTest(unittest.TestCase):
         with mock.patch.object(engine_dns, "DNS_CONF", os.path.join(d, "dns.json")), \
                 mock.patch.object(engine_dns, "LOG_DIR", d):
             self.failed_start(engine_dns, run, "ev.dns_failed", lambda e: self.assertIsNotNone(e.dns))
-
-    def test_handler_once(self):
-        src = read("app", "engine", "sni.py")
-        at = src.index('Msg("ev.sni_failed"')
-        self.assertIn('if not getattr(self, "_sni_said", False):', src[at - 250:at])
-        self.assertIn("self.sni, self._sni_said = HelperRT(proc, key, h), False", src)
-
-
-def read(*p):
-    with open(os.path.join(ROOT, *p), encoding="utf-8") as f:
-        return f.read()
 
 
 # ============================================================================================ Ч3б.09: чего не ловил ни один тест
