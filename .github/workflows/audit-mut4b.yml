@@ -1,0 +1,37 @@
+# ВРЕМЕННО: поломки для задания next (E2E) — решения Ч, часть 4б. Удалить с веткой audit-tmp-ch-p4b-mut.
+name: audit-mut4b
+on:
+  push:
+    branches: [audit-tmp-ch-p4b-mut]
+permissions:
+  contents: read
+jobs:
+  mut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {m: none, mode: container}
+          - {m: build, mode: container}
+          - {m: digest, mode: container}
+          - {m: rollback, mode: container}
+          - {m: rollback, mode: host}
+          - {m: images, mode: container}
+          - {m: port, mode: container}
+          - {m: wgsvc, mode: host}
+    name: ${{ matrix.m }} (${{ matrix.mode }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - env:
+          E2E_GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/src && tar --exclude=./.git --exclude=./audit --exclude=./.github -cf - . | tar -xf - -C /tmp/src
+          cp -r audit/mut4b /tmp/mut4b
+          (cd /tmp/src && python3 /tmp/mut4b/mut.py "${{ matrix.m }}")
+          [ "${{ matrix.m }}" != digest ] || printf 'PANEL_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:%064d\n' 1 >/tmp/src/IMAGES
+          tar -czf "$RUNNER_TEMP/code.tgz" --transform 's,^\.,awg-router,' -C /tmp/src .
+          ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py)
+          sudo E2E_MODE=${{ matrix.mode }} E2E_BACK=1 E2E_TO_SRC="file://$RUNNER_TEMP/code.tgz" E2E_TO_VERSION="$ver" \
+            E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
