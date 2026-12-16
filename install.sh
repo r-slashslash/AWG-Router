@@ -2963,8 +2963,7 @@ if [ ! -f "$DIR/data/status.json" ]; then
     if [ "$(old_panel_router)" = no ] && has_1270 "$DIR"; then
       docker compose stop awg-router >/dev/null 2>&1
       echo "--- $(date -u '+%F %T') app.leave (the new panel did not start)" >>"$DIR/data/router.log"
-      if { flock -w 30 8 2>/dev/null
-           own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave \
+      if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave \
              >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
         router_down
       else
