@@ -164,7 +164,7 @@ class Has1270Test(Base):
         for x in ('docker container inspect "$ROUTER"', 'docker network inspect "$LINK_NET" >/dev/null'):
             self.assertNotIn(x, SH)
         self.assertIn('has_1270 "$1" || return 0', sh_fn("leave_router"))
-        self.assertIn('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" router; then', SH)
+        self.assertIn('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" container; then', SH)
         self.assertIn('if [ "$(old_panel_router)" = no ] && has_1270 "$DIR"; then', SH)
         # до своего первого вызова: откат зовёт его ещё до exec нового установщика
         self.assertLess(SH.index("has_1270() {"), SH.index("leave_router() {"))

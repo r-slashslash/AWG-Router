@@ -20,7 +20,7 @@ c4_old_tgz() { # $1 vX.Y.Z → $LOGS/old-X.Y.Z.tgz (с проверкой сум
   res "v$v: IMAGES=[$(tar -xzOf "$LOGS/old-$v.tgz" awg-router/IMAGES 2>/dev/null | cut -d= -f1 | tr '\n' ' ')]"
 }
 c4_folder() { # $1 метка: чья сейчас папка панели — код, IMAGES, compose, установщик
-  res "$1: folder: VERSION=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/app/version.py" 2>/dev/null) install.sh=$(grep -q '^leave_router()' "$DIR/install.sh" 2>/dev/null && echo 1.27.0 || echo older) IMAGES=[$(sed 's/=.*sha256:\(.\{8\}\).*/=\1/' "$DIR/IMAGES" 2>/dev/null | tr '\n' ' ')] compose_healthcheck=$(grep -c healthcheck "$DIR/docker-compose.yml" 2>/dev/null) running_panel=$(ver 2>/dev/null)"
+  res "$1: folder: VERSION=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/app/version.py" 2>/dev/null) install.sh=$(grep -q '^leave_router()' "$DIR/install.sh" 2>/dev/null && echo 1.27.0 || echo older) IMAGES=[$(sed 's/=.*sha256:\(.\{8\}\).*/=\1/' "$DIR/IMAGES" 2>/dev/null | tr '\n' ' ')] compose_healthcheck=$(grep -c healthcheck "$DIR/docker-compose.yml" 2>/dev/null) running_panel=$(ver 2>/dev/null) app/engine/=$([ -d "$DIR/app/engine" ] && echo there || echo none) app/engine.py=$([ -f "$DIR/app/engine.py" ] && echo there || echo none) left=[$(ls -Ad "$DIR"/.new* 2>/dev/null | tr '\n' ' ')] helper=$([ -x /usr/local/bin/awg-router ] && wc -c </usr/local/bin/awg-router || echo GONE)"
 }
 c4_names() { # $1 метка: имена образов → Id и что за программа в образе панели
   local n i
@@ -46,9 +46,12 @@ c4_left() { # $1 метка: что от 1.27.0 стоит
   res "$1: SOCKS5 port $(cat "$LOGS/sport" 2>/dev/null): $(ss_listening && echo LISTENING || echo closed); host tables: [$(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')]"
 }
 c4_setup() { # 1.26.0 → ветка, WireGuard и SOCKS5 с пользователями
-  install_from_rel; prep 1.26.0 || return 1
-  upd br 1.27.0; wg_up || true; ss_on; c4_folder "1.27.0 works"
+  # NOSOCKS=1 — SOCKS5 не включали ни разу (режим хоста: откат не снимал службу WireGuard, поправка к Ч4а.02); NOWG=1 — WireGuard
+  # (так после новой установки: в режиме хоста о 1.27.0 говорит один контейнер SOCKS5, Ч6.14)
+  install_from_rel; prep 1.26.0 || return 1; nowg
+  upd br 1.27.0; wg_up_or_not || true; [ "${NOSOCKS:-0}" = 1 ] || ss_on; c4_folder "1.27.0 works"
 }
+c4_ss() { [ "${NOSOCKS:-0}" = 1 ] || "$@"; }
 c4_says() { tr -d '\r' <"$1" | sed 's/\x1b\[[0-9;]*m//g; s/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | grep -vE '^ *$|Password:|Link:|ssh -N|https?://<ip>|http://127' | tail -n "${3:-30}" | sed "s/^/$2 says: /"; }
 c4_docker_off() { # Docker не запускается: испорченный daemon.json (и сокет остановлен) — как после неудачной правки
   mkdir -p /etc/docker; cp -p /etc/docker/daemon.json /etc/docker/daemon.json.c4 2>/dev/null || true
@@ -115,7 +118,7 @@ c4_chain() {
       c4_reconf "c4rb"
       c4_folder "c4rb: after reconfigure"; c4_names "c4rb: after reconfigure"; c4_left "c4rb: after reconfigure"
       sleep 20; win "c4rb: after reconfigure"; wwin "c4rb: after reconfigure"; state "c4rb: after reconfigure"
-      c4_ctl "c4rb: after reconfigure"; ss_after "c4rb: after reconfigure"
+      c4_ctl "c4rb: after reconfigure"; c4_ss ss_after "c4rb: after reconfigure"
       reboot_emu; c4_left "c4rb: after the reboot"; c4_ctl "c4rb: after the reboot"; wwin "c4rb: after the reboot"
       note "the way back: an update to the branch"
       upd br 1.27.0; c4_left "c4rb: an update heals it"; c4_ctl "c4rb: after the update"; wgst "c4rb: after the update"; wwin "c4rb: after the update"; oi_left "c4rb: after the update" ;;
@@ -131,7 +134,7 @@ c4_chain() {
       t=$(wait_panel 1.26.0 200) && res "c4dk: again rc=$rc, panel 1.26.0 (${t}s)" || res "c4dk: again rc=$rc, panel now $(ver)"
       sleep 25; c4_left "c4dk: after the rollback"; t=$(wait_s2 120) && res "c4dk: after the rollback S2 (${t}s)" || res "c4dk: after the rollback S2 NOT reached"
       win "c4dk: after the rollback"; wwin "c4dk: after the rollback (the WireGuard client must get nowhere)"; state "c4dk: after the rollback"
-      c4_ctl "c4dk: after the rollback"; ss_gone "c4dk: after the rollback" kept; sswset off; ss_after "c4dk: after the rollback"
+      c4_ctl "c4dk: after the rollback"; c4_ss ss_gone "c4dk: after the rollback" kept; sswset off; c4_ss ss_after "c4dk: after the rollback"
       reboot_emu; c4_left "c4dk: after the reboot"; c4_ctl "c4dk: after the reboot"; wwin "c4dk: after the reboot" ;;
     c4un)
       c4_setup || return 1
@@ -177,6 +180,68 @@ c4_chain() {
       win "c4curl: after it"; wwin "c4curl: after it (the WireGuard client must get nowhere)"; state "c4curl: after it"
       c4_ctl "c4curl: after it"; ss_gone "c4curl: after it" kept; sswset off; ss_after "c4curl: after it"
       reboot_emu; c4_left "c4curl: after the reboot"; c4_ctl "c4curl: after the reboot"; wwin "c4curl: after the reboot" ;;
+    c4full) # решения Ч, часть 4 (Ч4а.05): папка панели на своём маленьком диске, места на нём нет — обновление и откат ничего не меняют
+      truncate -s 90M /root/panel.img; mkfs.ext4 -q -F /root/panel.img; mkdir -p "$DIR"; mount -o loop /root/panel.img "$DIR"; rmdir "$DIR/lost+found"
+      c4_setup || return 1
+      df -Pk "$DIR" | tail -1
+      c4_sum() { (cd "$DIR" && find . -path ./data -prune -o -path ./awg-server -prune -o -name fill -prune -o -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16); }
+      local s0 k
+      for k in 600 40 0; do   # мало места — на распаковку; почти нет — уже на папку
+        oi_snap; s0=$(c4_sum); base
+        dd if=/dev/zero of="$DIR/fill" bs=1k count=$(( $(df -Pk "$DIR" | awk 'NR==2 {print $4}') - k )) 2>/dev/null; [ "$k" = 0 ] && cat /dev/zero >>"$DIR/fill" 2>/dev/null
+        for t in brx rel; do
+          url="file://$LOGS/$t.tgz"; [ "$t" = rel ] && url=$REL_URL; log="$LOGS/c4full-$k-$t.log"
+          AWGR_SRC_URL="$url" awg-router update </dev/null >"$log" 2>&1; rc=$?; c4_says "$log" "$k KB left, $t" 8
+          [ "$s0" = "$(c4_sum)" ] && res "c4full $k KB, $t: rc=$rc, the folder is the same to a byte" || res "c4full $k KB, $t: FAIL rc=$rc the folder changed"
+          c4_folder "c4full $k KB, $t"; oi_same "c4full $k KB, $t"; oi_left "c4full $k KB, $t"
+        done
+        rm -f "$DIR/fill"; win "c4full $k KB"; c4_ctl "c4full $k KB"
+      done
+      upd brx 1.27.0; c4_folder "c4full: room again"; c4_ctl "c4full: room again"; oi_left "c4full: room again"
+      upd rel 1.26.0; c4_folder "c4full: the rollback with room"; c4_ctl "c4full: the rollback with room" ;;
+    c4off) # решения Ч, часть 4 (Ч6.26): AmneziaWG выключен в панели — обновление делает его контейнер на новом образе, не запуская
+      c4_setup || return 1
+      c4_own() { docker container inspect -f '{{.Image}}' amnezia-awg2 2>/dev/null | cut -c8-19; }
+      awg_off "c4off"; offview "c4off: off"; v0=$(c4_own)
+      for t in brx br; do
+        note "update to $t while AmneziaWG is off"; log="$LOGS/c4off-$t.log"
+        AWGR_SRC_URL="file://$LOGS/$t.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; c4_says "$log" "update $t" 24
+        wait_panel 1.27.0 200 >/dev/null; sleep 12; offview "c4off: after $t"
+        v=$(c4_own); i=$(docker image inspect -f '{{.Id}}' awg-router:latest | cut -c8-19)
+        [ "$v" = "$i" ] && [ "$v" != "$v0" ] && res "c4off $t: rc=$rc, the switched-off container is on the new image $v (was $v0), as it must" || res "c4off $t: FAIL rc=$rc image of the switched-off container $v, the panel's $i, before $v0"
+        case "$(cst amnezia-awg2)" in created/no|exited/no) res "c4off $t: it stays off: $(cst amnezia-awg2)" ;; *) res "c4off $t: FAIL it must stay off: $(cst amnezia-awg2)" ;; esac
+        res "c4off $t: set aside: [$(docker ps -a --format '{{.Names}}' | grep -E '^amnezia-awg2-' | tr '\n' ' ')] mark: $([ -f "$DIR/data/port-change.json" ] && echo LEFT || echo none)"
+        docker logs awg-router 2>&1 | grep -iE "amnezia|container|target|ERROR|Traceback" | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | cut -c1-220 | tail -n 8 | sed "s/^/panel log: /"
+        iview "c4off: after $t"; oi_left "c4off: after $t"; wwin "c4off: after $t (the WireGuard client goes on)"
+        v0=$v
+      done
+      reboot_emu; offview "c4off: after the reboot"
+      case "$(cst amnezia-awg2)" in created/no|exited/no) res "c4off: after the reboot it stays off" ;; *) res "c4off: FAIL after the reboot $(cst amnezia-awg2)" ;; esac
+      base; awg_on "c4off"; t=$(wait_s2 120) && res "c4off: switched on: S2 (${t}s), $(cst amnezia-awg2), image $(c4_own)" || res "c4off: FAIL switched on: S2 NOT reached"
+      sleep 15; win "c4off: switched on"; state "c4off: switched on"; c4_ctl "c4off: switched on"
+      note "a port changed while it is off, then an update"
+      awg_off "c4off port"; awg_pend 4799; offview "c4off port: pending"
+      AWGR_SRC_URL="file://$LOGS/brx.tgz" awg-router update </dev/null >"$LOGS/c4off-port.log" 2>&1; rc=$?; hide_secrets "$DIR"; c4_says "$LOGS/c4off-port.log" "update, port pending" 12
+      wait_panel 1.27.0 200 >/dev/null; sleep 12; offview "c4off port: after the update"
+      res "c4off port: rc=$rc, publishes [$(docker inspect -f '{{json .HostConfig.PortBindings}}' amnezia-awg2)], config $(sed -n 's/^ListenPort *= *//p' "$DIR/awg-server/data/awg0.conf"), image $(c4_own)"
+      base; awg_on "c4off port"; client_port 4799
+      t=$(wait_s2 120) && res "c4off port: switched on with the new port: S2 (${t}s)" || res "c4off port: FAIL switched on: S2 NOT reached"
+      res "c4off port: publishes [$(docker inspect -f '{{json .HostConfig.PortBindings}}' amnezia-awg2)]"; sleep 15; win "c4off port: on"; iview "c4off port: on"
+      reboot_emu; res "c4off: the end: $(cst amnezia-awg2)" ;;
+    c4hostapp) # решения Ч, часть 4 (Ч6.15, Ч3б.01): режим хоста, рядом контейнер AmneziaWG, который панель не ведёт
+      c4_setup || return 1
+      app_container || return 1
+      c4_app() { docker container inspect -f '{{.State.Status}}/{{.State.StartedAt}}/{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null | head -1; }
+      c4_apptab() { in_ns amnezia-awg2 nft list tables 2>/dev/null | grep -c awgr || true; }
+      docker stop -t 3 amnezia-awg2 >/dev/null; v0=$(c4_app); upd brx 1.27.0; c4_says "$(lastlog brx)" "update, a stopped container next to it" 16
+      [ "$v0" = "$(c4_app)" ] && res "c4hostapp: the stopped container is left stopped: $v0" || res "c4hostapp: FAIL the container was $v0, now $(c4_app)"
+      docker rm -f amnezia-awg2 >/dev/null; docker create --name amnezia-awg2 --restart no -p 4712:4712/udp amnezia-awg2 >/dev/null
+      docker start amnezia-awg2 >/dev/null 2>&1 && res "c4hostapp: the stand is wrong: it starts" || res "c4hostapp: a container that can't start: $(cst amnezia-awg2)"
+      upd br 1.27.0; c4_says "$(lastlog br)" "update, a broken container next to it" 16
+      note "the rollback next to it"; upd rel 1.26.0; c4_says "$(lastlog rel)" "rollback, a broken container next to it" 16; c4_left "c4hostapp: after the rollback"
+      c4_ctl "c4hostapp: 1.26.0"; upd br 1.27.0; wg_back "c4hostapp: forward"
+      docker rm -f amnezia-awg2 >/dev/null; app_container; v0=$(c4_app); upd rel 1.26.0
+      res "c4hostapp: a running container next to the rollback: before $v0, after $(c4_app); the panel's tables in it: $(c4_apptab) (must be 0)" ;;
     c4hand)
       c4_setup || return 1
       docker stop -t 5 amnezia-awg2 >/dev/null; sleep 12; res "c4hand: stopped by a command: $(cst amnezia-awg2)"

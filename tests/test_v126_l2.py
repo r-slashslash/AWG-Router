@@ -109,7 +109,7 @@ class InstallerLockTest(unittest.TestCase):
         """Замок — до fetch_code в блоке скачивания и до любых изменений при запуске из папки."""
         a = self.sh.index("# Started from a pipe (curl | bash)")
         block = self.sh[a:self.sh.index("\n}\n", a)]
-        self.assertLess(block.index("install_lock"), block.index('fetch_code "$_target"'))
+        self.assertLess(block.index("install_lock"), block.index('fetch_code "$_new"'))
         main = self.sh.index('[ "$(id -u)" = 0 ] || die "Run as root')
         self.assertLess(main, self.sh.index("install_lock\n", main))
         self.assertLess(self.sh.index("install_lock\n", main), self.sh.index('if [ "$KERNEL_ONLY" = 1 ]'))

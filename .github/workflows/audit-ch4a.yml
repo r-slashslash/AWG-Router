@@ -43,7 +43,16 @@ jobs:
           - {id: rb-pull-c, chain: c4rb, mode: own, var: "pull"}
           - {id: rb-pull-a, chain: c4rb, mode: app, var: "pull"}
           - {id: rb-pull-h, chain: c4rb, mode: host, var: "pull"}
+          - {id: rb-pull-hn, chain: c4rb, mode: host, var: "pull", nosocks: "1"}
           - {id: rb-int-c, chain: c4rb, mode: own, var: "int"}
+          - {id: rb-int-h, chain: c4rb, mode: host, var: "int"}
+          - {id: rb-ssh-h, chain: c4rb, mode: host, var: "ssh"}
+          - {id: dk-hs, chain: c4dk, mode: host, nowg: "1"}
+          - {id: off-c, chain: c4off, mode: own}
+          - {id: off-c-d29, chain: c4off, mode: own, docker: "29"}
+          - {id: off-c-d20, chain: c4off, mode: own, os: "ubuntu-22.04", docker: "20.10"}
+          - {id: hostapp-h, chain: c4hostapp, mode: host}
+          - {id: full-c, chain: c4full, mode: own}
           - {id: dk-c, chain: c4dk, mode: own}
           - {id: dk-a, chain: c4dk, mode: app}
           - {id: dk-h, chain: c4dk, mode: host}
@@ -86,7 +95,7 @@ jobs:
     timeout-minutes: 120
     name: ${{ matrix.id }}
     env:
-      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow || 'kill' }} UFW=${{ matrix.ufw }} MODPRE=${{ matrix.modpre }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4a
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow || 'kill' }} UFW=${{ matrix.ufw }} MODPRE=${{ matrix.modpre }} NOSOCKS=${{ matrix.nosocks || '0' }} NOWG=${{ matrix.nowg || '0' }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4a
       REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7

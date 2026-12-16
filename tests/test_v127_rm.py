@@ -527,7 +527,7 @@ class HostServerTest(Shell):
 
     def test_removed_for_good(self):
         self.server()
-        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
         self.assertIn("systemctl disable --now awg-quick@awg0", log)
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")))                  # и пустая /etc/amnezia
         self.assertNotIn("WARN", r.stdout)
@@ -538,7 +538,7 @@ class HostServerTest(Shell):
         self.server()
         for n in ("clientsTable", "wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key"):
             self.touch("etc", "amnezia", "amneziawg", n)
-        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
         self.assertNotIn("other files", r.stdout)
 
@@ -547,13 +547,13 @@ class HostServerTest(Shell):
         for n in ("clientsTable", "wireguard_server_private_key.key"):
             self.touch("etc", "amnezia", "amneziawg", n)
         self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
-        self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
         self.assertEqual(os.listdir(self.amn), ["awg1.conf"])
 
     def test_other_config_stays(self):
         self.server()
         self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
-        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
         self.assertEqual(os.listdir(self.amn), ["awg1.conf"])
         self.assertIn("other files in", r.stdout)
 
@@ -562,7 +562,7 @@ class HostServerTest(Shell):
         self.S["ifaces"] = ["awg0"]
         self.save()
         wants = self.touch("etc", "systemd", "system", "multi-user.target.wants", "awg-quick@awg0.service")
-        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
         self.assertIn("ip link del awg0", log)
         self.assertFalse(os.path.lexists(wants))
         self.assertIn("could not be stopped", r.stdout)
@@ -570,7 +570,7 @@ class HostServerTest(Shell):
 
     def test_refused_but_not_running_says_nothing(self):
         self.server()
-        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
         self.assertNotIn("ip link del awg0", log)
         self.assertNotIn("WARN", r.stdout)
 
@@ -765,8 +765,10 @@ class UninstallFlowTest(Shell):
                  'ask() { REPLY="${ANSWERS%%,*}"; ANSWERS="${ANSWERS#*,}"; }\n'
                  'choose() { CHOICE="${ANSWERS%%,*}"; ANSWERS="${ANSWERS#*,}"; echo "Q $1"; }\n'
                  'own_session() { "$@"; }; app_autostart_back() { :; }; recover_cut() { :; }; trap() { :; }\n'
-                 'remove_host_runtime() { echo "remove_host_runtime"; }; router_down() { echo "router_down"; }\n')
-        body = (piece("our_container() {", "if [ \"$UNINSTALL\" = 1 ]").replace("our_container() {", "_ours_unused() {", 1)
+                 'remove_host_runtime() { echo "remove_host_runtime"; }; router_down() { echo "router_down"; }\n'
+                 + sh_fn("host_server_files"))
+        body = (piece("docker_up() {", "# Is anything of 1.27.0 here that only")
+                + piece("our_container() {", "if [ \"$UNINSTALL\" = 1 ]").replace("our_container() {", "_ours_unused() {", 1)
                 + stubs + extra + "uninstall\necho rc=$?\n")
         return self.run_sh(body, ANSWERS=answers + ",")
 
