@@ -58,8 +58,10 @@ app.socksinput`) и в панель ничего не импортирует: п
 Сокет управления (`--ctl`, Unix, только тот же пользователь — root): одна строка JSON в каждую сторону.
   {"op": "listen"} + сокеты → {"ok": true, "tcp": [порты], "udp": [порты]} — сокеты, которые уже слушаются, не трогаются;
   {"op": "reload"} → {"ok": true, "users": N, "dropped": M} или {"ok": false, "error": …} — прежние настройки остаются;
-  {"op": "cut", "conns": [[адрес пользователя, порт, адрес сайта, порт], …]} → {"ok": true, "cut": N} — сбросить эти открытые
-      соединения CONNECT: у них сменился путь (Ч6.27), остальные соединения пользователя живут;
+  {"op": "sites", "users": [адрес пользователя, …]} → {"ok": true, "sites": {адрес пользователя: [адрес сайта, …]}} — с чем
+      у них открыты соединения CONNECT;
+  {"op": "cut", "conns": [[адрес пользователя, адрес сайта], …]} → {"ok": true, "cut": N} — сбросить эти соединения: у них
+      сменился путь (Ч6.27), остальные соединения пользователя живут;
   {"op": "stats"} → счётчики, порты, сколько пользователей подключено, неверные пароли за сутки, отпечаток файла настроек в
       силе (conf).
 """
@@ -123,7 +125,8 @@ DNS_TTL_MAX, DNS_TTL_MIN, DNS_NEG_TTL, DNS_FAIL_TTL = 300, 5, 30, 5
 DAY = 86_400
 FAIL_ADDRS_MAX = 100_000          # адресов в счётчике «неверный пароль за сутки»
 CTL_SECS = 5.0                    # на одно сообщение управления
-CTL_MAX = 65_536
+CTL_MAX = 65_536                  # байт в сообщении панели
+ANSWER_MAX = 8 * CTL_MAX          # байт в ответе ("sites" — до SESSIONS_MAX адресов сайтов)
 KEEPIDLE, KEEPINTVL, KEEPCNT = 120, 30, 4   # исчезнувший клиент (телефон без сети) не держит соединение вечно
 
 IP_BIND_ADDRESS_NO_PORT = 24      # порт выбирает connect: у каждого адреса пользователя — свои порты
@@ -386,7 +389,7 @@ def control(path: str, msg: dict, fds=(), timeout: float = CTL_SECS) -> dict:
             if not part:
                 break
             buf += part
-            if len(buf) > 4 * CTL_MAX:
+            if len(buf) > ANSWER_MAX:
                 raise ValueError("answer too long")
         return json.loads(buf.split(b"\n", 1)[0] or b"null")
     finally:
@@ -648,13 +651,14 @@ class Pump:
 
 class Session:
     """Одно подключение клиента к прокси: до логина, CONNECT (два Pump) или управляющее соединение UDP ASSOCIATE."""
-    __slots__ = ("srv", "loop", "cli", "ip", "out", "user", "pumps", "closed", "assoc", "halves", "task", "pkey")
+    __slots__ = ("srv", "loop", "cli", "ip", "out", "site", "user", "pumps", "closed", "assoc", "halves", "task", "pkey")
 
     def __init__(self, srv: "Server", cli: socket.socket, ip: str):
         self.srv, self.loop, self.cli, self.ip = srv, srv.loop, cli, ip
         self.task = None
         self.pkey = None              # ключи предела до логина (pre_keys), пока соединение до логина
         self.out = None
+        self.site = None              # адрес сайта, с которым соединились (CONNECT)
         self.user: User | None = None
         self.pumps: tuple = ()
         self.closed = False
@@ -1282,7 +1286,7 @@ class Server:
                 s.out = None
                 out.close()
                 continue
-            rep = REP_OK
+            rep, s.site = REP_OK, ip
             if i and name:
                 self._prefer(s.user, name, ip)
             break
@@ -1444,8 +1448,8 @@ class Server:
     def _turn(self, ip: str) -> None:
         """Разобрать очередь адреса: первому (и следующим того же логина) отвечаем, когда связок других логинов, ждущих
         первой датаграммы, нет. Есть — молчащие дольше ASSOC_TURN закрыть (у занятой связки — только отдать запасной сокет:
-        её поток жив), остальных подождать. Зовётся в том же шаге, где
-        связка дождалась датаграммы (_bind) или кончилась (drop_assoc): иначе между ними встала бы новая."""
+        её поток жив), остальных подождать. Зовётся в том же шаге, где связка дождалась датаграммы (_bind) или кончилась
+        (drop_assoc): иначе между ними встала бы новая."""
         t = self.turns.get(ip)
         if t is None or t.busy:
             return
@@ -1839,33 +1843,29 @@ class Server:
         log.info("SOCKS5: settings read: %d users, %d connections dropped", len(self.users), drop)
         return {"ok": True, "users": len(self.users), "dropped": drop}
 
+    def sites(self, users) -> dict[str, list[str]]:
+        """С какими адресами сайтов у этих пользователей открыты соединения CONNECT: у каких из них сменился путь, знает
+        панель (Ч6.27)."""
+        want = {str(a) for a in users}
+        got = {u.addr: sorted({s.site for s in u.sessions if s.site}) for u in self.users.values() if u.addr in want}
+        return {a: x for a, x in got.items() if x}
+
     def cut(self, conns) -> int:
-        """Сбросить открытые соединения CONNECT, у которых сменился путь (Ч6.27): conns — [адрес пользователя, порт, адрес
-        сайта, порт], как их видит conntrack сети, где стоят правила (ctflush.py удалил эти записи). Сбросом, а не
-        тишиной: приложение, которое только читает (загрузка файла), об удалённой записи не узнало бы минутами. Другие
-        соединения того же пользователя и его UDP не трогаются: датаграммы сами идут новым путём."""
-        want = {tuple(map(str, x)) for x in conns if isinstance(x, (list, tuple)) and len(x) == 4}
-        addrs = {x[0] for x in want}
-        n = 0
-        for u in self.users.values():
-            if u.addr not in addrs:
-                continue
-            for s in [s for s in u.sessions if s.pumps]:
-                try:
-                    key = tuple(map(str, (*s.out.getsockname(), *s.out.getpeername())))
-                except OSError:
-                    continue                  # сайт уже закрыл: конец и так идёт
-                if key in want:
-                    s.abort()
-                    n += 1
-        self.st["cut"] += n
-        return n
+        """Сбросить открытые соединения CONNECT, у которых сменился путь (Ч6.27): conns — [адрес пользователя, адрес сайта].
+        Сбросом, а не тишиной: приложение, которое только читает (загрузка файла), о новом пути не узнало бы минутами.
+        Другие соединения того же пользователя и его UDP не трогаются: датаграммы сами идут новым путём."""
+        want = {tuple(map(str, x)) for x in conns if isinstance(x, (list, tuple)) and len(x) == 2}
+        gone = [s for u in self.users.values() for s in u.sessions if s.site and (u.addr, s.site) in want]
+        for s in gone:
+            s.abort()
+        self.st["cut"] += len(gone)
+        return len(gone)
 
     def stats(self) -> dict:
         now = time.time()
         self._day_prune(now)
         # число, а не логины (Ч3а.08): список на ~7300 подключённых с логинами по 32 знака не помещался в ответ, который
-        # панель читает (4 × CTL_MAX), и она писала «не работает»
+        # панель читает, и она писала «не работает»
         online = sum(1 for u in self.users.values() if u.sessions)
         # conf — отпечаток файла настроек, который сейчас в силе: панель сверяет его с файлом на диске каждый проход и
         # просит перечитать, если они разные (удалённый пользователь не остаётся с доступом, если reload не дошёл)
@@ -1957,6 +1957,8 @@ class Server:
             os.close(fd)
         if op == "reload":
             return self.reload()
+        if op == "sites":
+            return {"ok": True, "sites": self.sites(req.get("users") or [])}
         if op == "cut":
             return {"ok": True, "cut": self.cut(req.get("conns") or [])}
         if op == "stats":
