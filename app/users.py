@@ -912,7 +912,7 @@ class ServerManager:
                     "users": len(sc.peers) if sc else 0, "running": srv is not None,
                     "kind": "host" if t.kind == "host" else "container", "iface": config.SOCKS_IFACE,
                     "listening": bool(sc and stats and socksbox.port_ok(stats, sc.port)),
-                    "online": len(stats.get("online") or []),
+                    "online": socksbox.online(stats),
                     "fails_day": int(stats.get("fails_day") or 0), "fail_addrs_day": int(stats.get("fail_addrs_day") or 0),
                     # порт слушает и IPv6 (сокеты панели в сети хоста — С25): строка «порт не принимает по IPv6» у
                     # входящего адреса IPv6 — по нему, как у WireGuard

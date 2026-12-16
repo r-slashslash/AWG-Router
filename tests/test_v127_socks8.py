@@ -156,14 +156,18 @@ class GroupTest(ts.Base):
         self.assertIsNone(self.ask(ub, bnd, b"late", timeout=0.6))
 
     def test_unused_association_takes_nothing(self):
-        """Связка, по которой датаграмм не было (её сокет не забран), кончилась — сопоставления остальных на месте."""
+        """Связка, по которой датаграмм не было (её сокет не забран), кончилась — сопоставления остальных на месте, и через
+        ASSOC_QUIET тоже. Её сокет — запасной у соседней (решения Ч, часть 5; test_v127_ch5.SwapTest)."""
         ca, ua, bnd = self.assoc()
         cb, ub, _ = self.assoc()
         self.assertEqual(self.ask(ua, bnd, b"a"), b"a")
         cb.close()
         time.sleep(0.3)
-        self.assertEqual(self.counts(), (1, 0, 1))
+        self.assertEqual(self.counts(), (1, 1, 1))
         self.assertEqual(self.ask(ua, bnd, b"a2"), b"a2")
+        ca.close()
+        time.sleep(0.2)
+        self.assertEqual(self.counts(), (0, 0, 0))
 
     def test_mappings_never_outnumber_associations(self):
         """Шесть потоков, четыре связки кончились: сопоставлений два — у потоков, по которым шли датаграммы последними

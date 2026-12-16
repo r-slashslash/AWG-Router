@@ -590,6 +590,31 @@ def hand_port(hd: str, port: int) -> dict:
             s.close()
 
 
+PART = 1000                       # адресов (пар) в одном сообщении «sites» и «cut» (оно — до socksinput.CTL_MAX байт)
+
+
+def sites(hd: str, users: list[str]) -> list[tuple[str, str]]:
+    """[(адрес пользователя SOCKS5, адрес сайта)] — открытые соединения этих пользователей (Ч6.27). Программа прежнего образа
+    такого сообщения не знает — пусто."""
+    out = []
+    for i in range(0, len(users), PART):
+        got = (control(hd, {"op": "sites", "users": users[i:i + PART]}) or {}).get("sites") or {}
+        out += [(a, d) for a, x in got.items() for d in x]
+    return out
+
+
+def cut(hd: str, conns: list) -> int:
+    """Сбросить открытые соединения: [(адрес пользователя, адрес сайта), …] → сколько сброшено."""
+    return sum(int((control(hd, {"op": "cut", "conns": conns[i:i + PART]}) or {}).get("cut") or 0)
+               for i in range(0, len(conns), PART))
+
+
+def online(stats: dict) -> int:
+    """Сколько пользователей подключено (по stats): число; программа прежнего образа ещё отвечает списком логинов (Ч3а.08)."""
+    v = stats.get("online")
+    return len(v) if isinstance(v, list) else int(v or 0)
+
+
 def port_ok(stats: dict, port: int) -> bool:
     """Программа слушает ровно этот порт и TCP, и UDP (по её stats)."""
     return stats.get("tcp") == [int(port)] and stats.get("udp") == [int(port)]
