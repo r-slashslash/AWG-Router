@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -796,10 +797,11 @@ class WordsTest(unittest.TestCase):
 
     def test_every_call_of_a_leaving_module_names_the_folders(self):
         """Установщик: удаление, откат, уход из режима, связь — с папками; иначе в терминал шёл ключ `err.update_dir`."""
-        text = SH.replace("\\\n", " ")
-        for mod in ("app.uninstall", "app.leave --free", "app.leave --host", "app.leave >>", "app.leave)", "app.linkup"):
-            ln = next(x for x in text.splitlines() if f"python3 -m {mod}" in x and "docker compose run" in x)
-            self.assertTrue("PANEL_DIRS[@]" in ln or "AWGR_WG_HOST_DIR=" in ln and "AWGR_SOCKS_HOST_DIR=" in ln, mod)
+        text = re.sub(r"\s*\\\n\s*", " ", SH)
+        calls = [x for x in text.splitlines() if "docker compose run" in x and re.search(r"python3 -m app\.(uninstall|leave|linkup)\b", x)]
+        self.assertGreaterEqual(len(calls), 6)
+        for ln in calls:
+            self.assertTrue("PANEL_DIRS[@]" in ln or "AWGR_WG_HOST_DIR=" in ln and "AWGR_SOCKS_HOST_DIR=" in ln, ln.strip()[:160])
         self.assertIn('PANEL_DIRS=(-e "AWGR_WG_HOST_DIR=$WG_DATA" -e "AWGR_SOCKS_HOST_DIR=$SOCKS_DATA")', SH)
 
     def test_server_not_found_in_words(self):
