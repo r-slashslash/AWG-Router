@@ -12,7 +12,8 @@
 прочь. Без ключа "images" — как раньше (любой образ «sha256:new»): старые тесты этого не видят.
 
 Сборка старым сборщиком (решения Ч, часть 4, Ч4а.06) — DOCKER_BUILDKIT=0 и BUILD_LEAVES=1: шаги сборки остаются образами без
-имени ("parent" — на чём стоит шаг), скачанная основа — образом с одним отпечатком; образ, на котором стоит другой, не удаляется."""
+имени ("parent" — на чём стоит шаг), скачанная основа — образом с одним отпечатком; образ, на котором стоит другой, не удаляется;
+сборка не прошла без --force-rm — остаётся и контейнер упавшего шага, он держит образ под собой. NO_BUILDX=1 — старый сборщик сразу."""
 import hashlib
 import json
 import os
@@ -218,12 +219,16 @@ elif IMG is not None and cmd == "pull":
     out(f"Status: Downloaded newer image for {ref}\n")
 elif IMG is not None and cmd == "build":
     tag = opt("-t")
-    classic = os.environ.get("DOCKER_BUILDKIT") == "0"
+    classic = os.environ.get("DOCKER_BUILDKIT") == "0" or os.environ.get("NO_BUILDX") == "1"
     if classic and os.environ.get("BUILD_LEAVES") == "1":
         base = new_image(["golang@sha256:" + "9" * 64], "base:golang")
         step = new_image([], "step:1")
         IMG[step]["parent"] = base
-        IMG[new_image([], "step:2")]["parent"] = step
+        step2 = new_image([], "step:2")
+        IMG[step2]["parent"] = step
+        if os.environ.get("BUILD_FAILS") == "1" and "--force-rm" not in args:      # шаг не прошёл — его контейнер остаётся
+            C["failed_step"] = {"status": "exited", "image": step2}
+            save()
     if os.environ.get("BUILD_FAILS") == "1" or (not classic and os.environ.get("BUILDKIT_FAILS") == "1"):
         err("ERROR: failed to solve")
     S["builds"] = S.get("builds", 0) + 1
