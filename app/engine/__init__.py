@@ -494,7 +494,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 return
             self._docker_quiet = False
             if isinstance(t, system.HostTarget) and not config.DRY_RUN:
-                if not t.exists and not config.AWG_INIT_PORT and self._others_wanted(st):
+                init_port = system.init_port(t.exists)      # новая установка на хосте: сервер панель делает сама — один раз
+                if not t.exists and not init_port and self._others_wanted(st):
                     # сервера AmneziaWG на хосте нет, а WireGuard или SOCKS5 есть: проход идёт с ними, их выключатели
                     # действуют (Ч2а2.01). awg0 в правилах — закрыт, как у выключенного
                     t.awg_off_srv, t.exists = system.awg_off_host(t), True
@@ -504,9 +505,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     except Exception as e:  # noqa: BLE001
                         self.event("warn", Msg("ev.runtime_failed", error=msg_of(e)))
                     self._runtime_checked = True
-                if not t.exists and config.AWG_INIT_PORT:
+                if not t.exists and init_port:
                     self.target = t
-                    self.srv.init_host(config.AWG_INIT_PORT, config.AWG_INIT_SUBNET)
+                    self.srv.init_host(init_port, config.AWG_INIT_SUBNET)
+                    system.init_port(True)
                     self._runtime_checked = True
             if not t.exists:
                 self.target = t

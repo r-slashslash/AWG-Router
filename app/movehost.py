@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import sys
 import time
 
@@ -158,6 +159,25 @@ def write_hold(t: system.HostTarget) -> str:
     return how
 
 
+# Команды серверного NAT, которые на новом месте ставит панель (или start.sh своего контейнера): пересылка, подмена адреса,
+# порт самого сервера в INPUT. Остальное в Pre/Post-командах конфига — своё у человека (проброс порта на домашний компьютер)
+_NAT_PART = re.compile(r"true|:|sysctl\s.*ip_forward.*|(\S*/)?ip6?tables\s.*(\s(FORWARD|INPUT)\s.*-j\s+ACCEPT|\sPOSTROUTING\s.*-j\s+MASQUERADE)")
+
+
+def own_hooks(src: str) -> bool:
+    """Есть ли в конфиге сервера свои команды человека: они никуда не переезжают (`awgserver.safe_hooks` — чужие команды с полными
+    правами панель не выполняет), остаются в отложенном конфиге — и установщик это говорит (hooks_note; Ч6.30)."""
+    sc, _ = read_source(src)
+    return any(not _NAT_PART.fullmatch(part) for k, v in sc.iface if k in awgserver.HOOK_KEYS
+               for part in awgserver._shell_parts(v))
+
+
+def say_own_hooks(src: str) -> None:
+    """Строка «own hooks» — раньше ответа модуля (ответ — последняя строка)."""
+    if own_hooks(src):
+        print("own hooks")
+
+
 KEY_FILES = ("wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key")
 
 
@@ -239,14 +259,12 @@ def main(argv=None) -> int:
             print(check(a[1]))
         elif a[:1] == ["check"] and len(a) == 3 and a[2] == "own":
             print(check(a[1], own=True))
-        elif a[:1] == ["install"] and len(a) == 2:
-            print(install(a[1]))
-        elif a[:1] == ["install"] and len(a) == 3 and a[2] == "--off":
-            print(install(a[1], off=True))
-        elif a[:1] == ["own"] and len(a) == 3:
-            print(to_own(a[1], a[2]))
-        elif a[:1] == ["own"] and len(a) == 4 and a[3] == "--off":
-            print(to_own(a[1], a[2], off=True))
+        elif a[:1] == ["install"] and a[2:] in ([], ["--off"]) and len(a) > 1:
+            say_own_hooks(a[1])
+            print(install(a[1], off=len(a) == 3))
+        elif a[:1] == ["own"] and a[3:] in ([], ["--off"]) and len(a) > 2:
+            say_own_hooks(a[1])
+            print(to_own(a[1], a[2], off=len(a) == 4))
         elif a == ["undo"]:
             undo()
         else:
