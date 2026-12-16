@@ -527,7 +527,7 @@ class ShellTest(unittest.TestCase):
         self.assertIn("rc=0", out)
 
     def test_setsid_is_used(self):
-        line = next(ln for ln in sh_fn("leave_router").splitlines() if "python3 -m app.leave" in ln)
+        line = next(ln for ln in sh_fn("leave_router").replace("\\\n", " ").splitlines() if "python3 -m app.leave" in ln)
         self.assertIn('${sid[@]+"${sid[@]}"} docker compose run', line)
         self.assertIn("sid=(setsid -w)", sh_fn("leave_router"))
 
