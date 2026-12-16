@@ -103,9 +103,9 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/py" python -c "import pyroute2; print('pyroute2', pyroute2.__version__)"
           uname -r
           # модули для ограничения скорости; у облачных ядер ifb бывает только в linux-modules-extra
-          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || {
             sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
-            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem
           }
           tc -V
 

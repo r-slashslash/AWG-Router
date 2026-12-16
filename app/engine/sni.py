@@ -124,6 +124,8 @@ class SniMixin:
             # режим контейнера (1.27.0): посредник и DNS на сервере слушают адрес маршрутизатора в сети связи; подсеть
             # клиентов — из конфига сервера (входа). Сервер без подсети — негде слушать (как «у интерфейса нет адреса»)
             net = t.client_net()
+            if not net and system.awg_absent(t):
+                net = next((n for n, _ in system.input_nets(t)), None)      # AmneziaWG нет — клиенты других входов (Ч2а2.01)
             return (t.link["router"], net) if net else None
         if system.awg_is_off(t):
             return None
@@ -412,7 +414,8 @@ class SniMixin:
         # ручная смена выхода или адреса (1.25.0): посредник закрывает свои соединения этих клиентов, у которых путь
         # стал другим (sniproxy.Sniffer.drop); номер растёт с каждой сменой — повтор того же он пропускает
         drop = getattr(self, "_drop_sni", None)
-        if drop:
+        # сохранённая, пока шёл этот проход, — со следующим: сейчас посредник получил бы её с прежними политиками (_run_drops)
+        if drop and drop["gen"] <= getattr(self, "_drop_upto", drop["gen"]):
             cfg["drop"] = drop
         mt = {lid: os.path.getmtime(p) if os.path.exists(p) else 0 for lid, p in {**files, **cidrs}.items()}
         h = _sha(json.dumps([cfg, mt], sort_keys=True))

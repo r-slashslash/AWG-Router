@@ -53,10 +53,20 @@ def _say(e: BaseException) -> str:
 def start_input(name: str):
     """Остановленный вход — запустить под защитой: ворота порта (как любой запуск такого контейнера панелью; правила
     ставит dismantle, он же открывает ворота), свой start.sh 1.27.0 ставит стража из файла. → ContainerTarget или None
-    (не поднялся: снова остановлен, ворота открыты)."""
+    (не поднялся: снова остановлен, ворота открыты).
+
+    Уже работает — не трогать: его запустила панель, которая вернулась сама после перезагрузки (переход режима, оборванный
+    выключением; решения Ч, часть 3б). Docker на такой запуск отвечает кодом 304, и это принималось за отказ: вход
+    останавливали, а панель считала его остановленным человеком — VPN у его клиентов не было до следующей перезагрузки."""
     q = urllib.parse.quote(name)
     info = system.docker_get(f"/containers/{q}/json") or {}
-    system.gate_close(system._udp_ports(info), forever=True)     # без срока: панель остановлена (Х1-07)
+    if (info.get("State") or {}).get("Running"):
+        try:
+            return system._container_target(name)
+        except system.SysError as e:
+            print(f"AmneziaWG container {name} runs, but its server can't be read: {_say(e)}")
+            return None
+    system.gate_close(system._udp_ports(info))          # без срока (Х1-07): панель остановлена, снимет dismantle
     try:
         system.docker_api("POST", f"/containers/{q}/start", timeout=40)
         end = time.monotonic() + START_SECS
@@ -167,7 +177,12 @@ def away_drop() -> None:
                 folders.append(hd)
         except Exception:  # noqa: BLE001
             pass
-        dnsaway.host_drop(t, folders)
+        if not dnsaway.host_drop(t, folders):
+            print(f"Could not remove the table {dnsaway.TABLE} (nft does not answer): the DNS queries of the clients go past the "
+                  f"panel. Remove it by hand: nft delete table inet {dnsaway.TABLE}")
+        # и соединения DNS, начатые, пока таблица стояла: клиент, который спрашивает с одного порта, шёл бы по ним и дальше
+        nets = [n for n in (system._client_net(t), wginput.subnet()) if n]
+        routernet.flush_dns(t, nets)
     except Exception as e:  # noqa: BLE001 — не мешает откату: без панели таблица разве что отдаёт DNS первому серверу
         print(f"Could not remove the DNS of the clients without the panel: {_say(e)}")
 
@@ -232,8 +247,11 @@ def main(argv=None) -> int:
                 print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
                 return 1
             print(f"{what} can't be removed: {_say(e)}")
-    # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь); и остановленный
-    name = system.find_amnezia_any()
+    # --free — и контейнер, который вела панель до перехода (его страж — прочь); и остановленный. Откат в режиме хоста —
+    # никакой: сервер — служба хоста, а контейнер AmneziaWG рядом панель не ведёт. Сюда откат приводит вход SOCKS5 (он
+    # контейнер и здесь), и чужой контейнер получал правила панели, запускался, если его остановил человек, или не пускал
+    # откат вовсе (Ч3б.01)
+    name = None if config.AWG_MODE == "host" and not a.free else system.find_amnezia_any()
     srv = None
     own = False
     off = system.awg_off_load() if not a.free else {}

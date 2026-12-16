@@ -71,7 +71,7 @@ class InstallerImagesTest(unittest.TestCase):
         os.chmod(os.path.join(bindir, "docker"), 0o755)
         self.log = os.path.join(self.tmp, "docker.log")
         self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "DOCKER_LOG": self.log,
-                    "PULL": "ok"}
+                    "PULL": "ok", "AWGR_PULL_PAUSE": "0"}
         for k in ("AWGR_BUILD", "AWGR_PULL_TIMEOUT"):
             self.env.pop(k, None)
 
@@ -126,11 +126,12 @@ class InstallerImagesTest(unittest.TestCase):
         self.assertEqual(calls, [f"docker pull {PANEL}", f"docker tag {PANEL} awg-router:latest"])
 
     def test_failed_pull_is_not_tagged(self):
-        for mode in ("fail", "nomatch"):
+        """Обрыв связи — до трёх попыток (решения Ч, Ч4а.08), «такого образа нет» — одна."""
+        for mode, tries in (("fail", 3), ("nomatch", 1)):
             with self.subTest(mode=mode):
                 rc, calls, log = self.pull(PULL=mode)
                 self.assertNotEqual(rc, 0)
-                self.assertEqual(calls, [f"docker pull {PANEL}"])
+                self.assertEqual(calls, [f"docker pull {PANEL}"] * tries)
                 self.assertTrue(log.strip())
 
     def test_registry_that_hangs(self):
@@ -167,7 +168,7 @@ class InstallerImagesTest(unittest.TestCase):
         self.images(f"PANEL_IMAGE={PANEL}\n")
         r, calls = self.run_section(PULL="fail")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(calls, ["pull", "build"])
+        self.assertEqual(calls, ["pull", "pull", "pull", "build"])
         self.assertIn("WARN Could not download the ready image (Error response from daemon", r.stdout)
         self.assertIn("STEP Building the panel", r.stdout)
 
@@ -198,6 +199,7 @@ class StaleImagesTest(unittest.TestCase):
     """IMAGES прежнего релиза не должен пережить его: у архива ветки файла нет, образ собирается."""
 
     def test_branch_update_removes_old_images(self):
+        """Скачанное распаковано рядом (решения Ч, Ч4а.02) — прежний IMAGES уходит, когда оно встаёт на место."""
         h = test_v1106.FetchCodeTest("test_release_first")
         h.setUp()
         self.addCleanup(h.doCleanups)
@@ -205,7 +207,8 @@ class StaleImagesTest(unittest.TestCase):
         os.makedirs(dest)
         with open(os.path.join(dest, "IMAGES"), "w") as f:
             f.write(f"PANEL_IMAGE={PANEL}\n")
-        script = f'REPO=o/r; BRANCH=dev; AWGR_SRC_URL=""\n{h.func}\nfetch_code "{dest}"'
+        script = (f'REPO=o/r; BRANCH=dev; AWGR_SRC_URL=""\n{h.func}\n{func("put_code")}\n'
+                  f'fetch_code "{dest}/.new-1" && put_code "{dest}/.new-1" "{dest}"')
         open(h.env["CURL_LOG"], "w").close()
         r = subprocess.run(["bash", "-uo", "pipefail", "-c", script],
                            env={**h.env, "CODES": "", "SUM": h.sum}, capture_output=True, text=True)

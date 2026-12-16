@@ -45,8 +45,16 @@ def _host(cmd: list[str], timeout: int = 30):
                       timeout=timeout, check=False)
 
 
+_dir: str | None = None          # папка установки по ответу Docker: у работающей панели она не меняется (host_dir)
+
+
 def host_dir() -> str:
-    """Каталог установки на хосте: из метки Compose или из источника тома /data."""
+    """Каталог установки на хосте: из метки Compose или из источника тома /data. Удачный ответ помнится: другая папка — другой
+    контейнер панели. Иначе Docker, который молчит (а контейнеры живут), каждый проход отнимал у правил подсети WireGuard и
+    SOCKS5 — их файлы лежат в этой папке: WireGuard закрывался, а пользователи SOCKS5 шли мимо выходов (Ч6.01)."""
+    global _dir
+    if _dir:
+        return _dir
     try:
         c = system.docker_get(f"/containers/{CONTAINER}/json") or {}
     except OSError:
@@ -58,6 +66,7 @@ def host_dir() -> str:
                 d = os.path.dirname(m["Source"].rstrip("/"))
     if not d or not DIR_RE.match(d) or ".." in d:
         raise UpdateError(Msg("err.update_dir"))
+    _dir = d
     return d
 
 
