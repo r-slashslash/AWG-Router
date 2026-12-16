@@ -1094,6 +1094,89 @@ def socks_get(port, login, pw, dst=SITE_IP, ns=CLI_NS, host=CLI_HOST) -> str:
               pw, dst, check=False, timeout=30).stdout.strip()
 
 
+# отдача: клиент шлёт 3 с (прямо или через вход SOCKS5), сайт отвечает, сколько принял за какое время → Мбит/с
+UP_PORT = 8097
+UP_SINK = r"""
+import socket, sys, threading, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((sys.argv[1], int(sys.argv[2]))); s.listen(8)
+def take(c):
+    n, t = 0, None
+    with c:
+        c.settimeout(15)
+        try:
+            while True:
+                b = c.recv(65536)
+                if not b: break
+                t = t or time.monotonic(); n += len(b)
+            c.sendall(b"%.2f" % (n * 8 / 1e6 / max(time.monotonic() - (t or 0), 0.1)))
+        except OSError: pass
+while True:
+    threading.Thread(target=take, args=(s.accept()[0],), daemon=True).start()
+"""
+UP_SEND = r"""
+import socket, struct, sys, time
+dst, port = sys.argv[1], int(sys.argv[2])
+try:
+    if len(sys.argv) > 3:
+        host, sp, login, pw = sys.argv[3], int(sys.argv[4]), sys.argv[5].encode(), sys.argv[6].encode()
+        s = socket.create_connection((host, sp), timeout=5)
+        s.sendall(b"\x05\x01\x02"); s.recv(2)
+        s.sendall(bytes([1, len(login)]) + login + bytes([len(pw)]) + pw); s.recv(2)
+        s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", port))
+        r = s.recv(10)
+        if r[1:2] != b"\0": print("FAIL refused", r[:2].hex()); sys.exit()
+    else:
+        s = socket.create_connection((dst, port), timeout=5)
+    s.settimeout(45)                # у SOCKS5 программа входа принимает быстрее, чем пускает лимит: хвост уходит до полуминуты
+    end = time.monotonic() + 3
+    while time.monotonic() < end: s.sendall(b"x" * 16384)
+    s.shutdown(socket.SHUT_WR)
+    print(s.recv(32).decode() or "EMPTY")
+except OSError as e: print("FAIL", type(e).__name__)
+"""
+
+
+def up_limits(results, eng, passes, port, login, pw, wg) -> None:
+    """Лимит отдачи у каждого протокола (проверка Ч, Ч2б.04): он держится, а связь есть у всех клиентов. На мосту связи
+    (macvlan нет) с br_netfilter пакет, который лимит вернул из ifb на мост, маршрутизатор не пропускал — VPN не было ни у
+    кого ни по одному протоколу, а панель показывала «работает»."""
+    sink = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, "-c", UP_SINK, SITE_IP, str(UP_PORT)])
+    who = {"awg": [CLI_NS], "socks": [CLI_NS, CLI_HOST, str(port), login, pw]}
+    if wg["on"]:
+        who["wg"] = [WCLI_NS]
+
+    def up(p):
+        ns, *via = who[p]
+        got = sh("nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", UP_SEND, SITE_IP, str(UP_PORT), *via,
+                 check=False, timeout=70).stdout.strip()
+        try:
+            return float(got)
+        except ValueError:
+            return got or "EMPTY"
+
+    def limit(p, mbit):
+        def put(s):
+            sec = s["settings"] if p == "awg" else s["settings"].setdefault(p, {})
+            sec["shaping"] = {"up": mbit} if mbit else {}
+        eng.store.mutate(put)
+        passes(2)
+    try:
+        time.sleep(0.5)
+        free = {p: up(p) for p in who}
+        results.append(("Ч2б.04: без лимитов отдача идёт у всех протоколов",
+                        all(isinstance(v, float) and v > 12 for v in free.values()), free))
+        for p in who:
+            limit(p, 6)
+            got = {x: up(x) for x in who}
+            results.append((f"Ч2б.04: лимит отдачи 6 у {p} — держится, связь есть у всех, остальные не ограничены",
+                            all(isinstance(v, float) for v in got.values()) and 3 < got[p] < 9
+                            and all(v > 12 for x, v in got.items() if x != p), (got, eng.shape_state)))
+            limit(p, None)
+    finally:
+        sink.kill()
+
+
 def wait_socks(port, login, pw, dst=SITE_IP, secs=40) -> str:
     end, got = time.time() + secs, ""
     while time.time() < end:
@@ -1244,6 +1327,7 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         passes()
         got = wait_socks(port, login, pw)
         results.append(("2.4: страж встал — порт передан, работает", got.startswith("SITE"), got))
+        up_limits(results, eng, passes, port, login, pw, wg)
         port = socks_fields(results, eng, passes, in_ns, port, login, pw)
         port = socks_backup(results, eng, passes, in_ns, port, login, pw)
         net = socksbox.subnet(hd) or net

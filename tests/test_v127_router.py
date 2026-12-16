@@ -741,7 +741,7 @@ class RouterRulesTest(unittest.TestCase):
     def test_protections_use_the_link(self):
         r = self.gen(dns_to=LAY["router"])
         for line in ('iifname "eth1" tcp dport 853 reject', 'iifname "eth1" udp dport 853 reject',
-                     f'iifname "eth1" ip daddr != {LAY["router"]} udp dport 53 dnat to {LAY["router"]}:53',
+                     f'iifname "eth1" udp dport 53 dnat to {LAY["router"]}:53',
                      'iifname "eth1" ip daddr 169.254.0.0/16 reject', 'iifname != "eth1" return'):
             self.assertIn(line, r)
 

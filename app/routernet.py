@@ -404,6 +404,11 @@ def ensure_bridge(lay: dict, router_pid: int) -> bool:
     → True, если мост сделан заново (пары всех входов — тоже заново)."""
     from . import system
     ns = _in(router_pid)
+    # br_netfilter (Docker и файрвол Proxmox грузят его сами, и позже панели — потому каждый проход): с ним пакет, который лимит
+    # отдачи вернул из ifb на мост, сеть маршрутизатора не пропускала — VPN не было ни у кого из клиентов (Ч2б.04). Правилам
+    # маршрутизатора он не нужен: они на L3. Модуля нет — нет и ключей (-e)
+    system.run([*ns, "sysctl", "-e", "-qw", *(f"net.bridge.bridge-nf-call-{k}=0" for k in ("iptables", "ip6tables", "arptables"))],
+               check=False, timeout=10)
     links = _links(ns)
     p = system.run([*ns, "ip", "-j", "-4", "addr"], check=False, timeout=10)
     if (links.get(VETH_NAME) or {}).get("kind") == "bridge" and iface_of(p.stdout, lay["router"]) == VETH_NAME:
@@ -598,7 +603,7 @@ def guard_standing(srv) -> bool:
 def close_input(srv) -> bool:
     """«Не можешь поставить настоящего стража — закрытый» (проверка Ф, Ф1-01): вход работает, а стража в нём нет никакого
     (маршрутизатор не встал, страж не применился) — трафик клиентов в отказ. Без этого контейнер, поставленный не
-    панелью, через GATE_SECS открытых ворот вёл клиентов своим NAT мимо маршрутизатора. Стоящий страж не трогать: он и так
+    панелью, вёл бы клиентов своим NAT мимо маршрутизатора, едва откроются ворота его порта. Стоящий страж не трогать: он и так
     ведёт только на адрес готовности. → True, если закрыт сейчас."""
     try:
         if guard_standing(srv):
@@ -819,6 +824,21 @@ def flush_clients(srv) -> None:
     if net is None:
         return
     srv.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": [str(net.network)]}), check=False, timeout=30)
+
+
+def flush_dns(t, nets, timeout: int = 15) -> None:
+    """Записи conntrack DNS клиентов этих подсетей (порт 53, UDP и TCP) в сети t — прочь: сменился тот, кто отвечает (панель
+    остановлена с «Вернуть всё напрямую» или запущена, переключили «DNS на сервере»; Ч1б.03). NAT ядро решает один раз на
+    соединение, а пересыльщик DNS (роутер за целой домашней сетью) спрашивает всегда с одного порта: без этого он шёл прежним
+    путём, пока шлёт, — к программе, которой нет, или мимо неё и мимо выхода. Остальные соединения не трогаются. Звать после
+    новых правил; не вышло — только строка в журнал."""
+    nets = [str(n) for n in nets if n]
+    if not nets or config.DRY_RUN:
+        return
+    try:
+        t.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": nets, "dport": 53}), check=False, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        log.warning("DNS connections of the clients keep their old way: %s", e)
 
 
 def flush_unnatted(t, subnet: str) -> None:
