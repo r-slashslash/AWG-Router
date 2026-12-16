@@ -42,6 +42,7 @@ case "$1" in
   info) [ ! -e "$T/docker-down" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo amd64 ;;
   container) has "${@: -1}" || exit 1; case "$*" in *socks-mode*) echo "${SOCKS_MODE:-}" ;; esac ;;
   network) has "net:${@: -1}" ;;
+  ps) [ -z "${PS:-}" ] || printf '%b\n' "$PS" | { case " $* " in *" -a "*) cat ;; *) grep ' running$' ;; esac; } | cut -d' ' -f1 ;;
   pull) if [ -n "${PULL_KILL:-}" ]; then kill "-$PULL_KILL" "$(cat "$AWGR_LOCK")"; sleep 0.3; fi
         [ -z "${PULL_OUT:-}" ] || echo "$PULL_OUT" >&2; exit "${PULL_RC:-0}" ;;
   image) [ "$2" != inspect ] || echo amd64 ;;
@@ -249,6 +250,31 @@ class RollbackTest(BlockBase):
             os.unlink(p)
 
 
+class StoppedContainerNextToTheHostTest(BlockBase):
+    """Режим хоста, рядом остановленный контейнер AmneziaWG не панели: прежний установщик его запускает, а не запустился — кончается
+    там же, и панель, остановленная ради отката, так и лежит (стенд h-rb-busy). Решает человек — до первого изменения."""
+
+    def test_the_person_renames_it(self):
+        write(os.path.join(self.panel, ".env"), "AWG_MODE=container\nAWG_MODE=host\n")      # действует последняя строка
+        b = self.before()
+        for there in ("awg-router-socks", ""):                   # и когда от 1.27.0 ничего нет
+            r = self.run_it("--update", THERE=there, PS="awg-router running\\namnezia-awg2 exited\\namnezia-awg created")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("AWG Router 1.26.0 would start the stopped container amnezia-awg2. Rename it first: docker rename amnezia-awg2 "
+                          "amnezia-awg2-old — then", r.stderr)
+            self.assertFalse([x for x in self.calls if x.startswith(("docker start", "docker stop", "docker rename", "docker pull"))])
+            self.same_as(b, r)
+
+    def test_goes_on(self):
+        for mode, ps in (("host", "awg-router running\\namnezia-awg2-old exited"), ("host", ""),
+                         ("host", "amnezia-awg2 exited\\namnezia-awg running"), ("container", "amnezia-awg2 exited")):
+            with self.subTest(mode=mode, ps=ps):
+                self.install_panel()
+                write(os.path.join(self.panel, ".env"), f"AWG_MODE={mode}\n")
+                r = self.run_it("--update", PS=ps)
+                self.assertIn("EXEC 1.26.0", r.stdout, r.stdout + r.stderr)
+
+
 class AnyCommandTest(BlockBase):
     """Ч4а.03: установка прежнего выпуска поверх — любой командой — снимает устройство 1.27.0."""
 
@@ -356,13 +382,18 @@ class PutCodeTest(BlockBase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("run the same command again", r.stderr)
         self.assertIn("docker start awg-router", self.calls)
+        self.assertNotIn("▸", r.stdout)                          # установщик прежней папки дальше не пошёл
         self.assertEqual(tree(self.panel)["app/version.py"], b'VERSION = "1.27.0"\n')
         self.assertEqual(self.left(), [])
 
     def test_a_dropped_connection_does_not_stop_it(self):
-        self.mv('case "$*" in *docker-compose.yml*) kill -HUP $PPID; sleep 0.2 ;; esac')
-        r = self.run_it("--update")
-        self.assertIn("EXEC 1.26.0", r.stdout, r.stdout + r.stderr)
+        """Обновление вперёд (у отката HUP отключён раньше, на снятии устройства): обрыв связи и Ctrl+C на самой замене файлов."""
+        for sig in ("HUP", "INT", "TERM"):
+            with self.subTest(sig=sig):
+                self.install_panel()
+                self.mv(f'case "$*" in *docker-compose.yml*) kill -{sig} $PPID; sleep 0.2 ;; esac')
+                r = self.run_it("--update", url=self.release("1.27.1"))
+                self.assertIn("EXEC 1.27.1", r.stdout, r.stdout + r.stderr)
 
     def test_somebody_elses_app_folder_stays(self):
         """Папка без панели, а в ней своя app/ человека (AWGR_DIR): целиком заменяется только наша."""
@@ -479,7 +510,7 @@ class PullTest(unittest.TestCase):
             self.assertIn("no answer in 2 s", f.read())
 
     def test_no_limit_and_not_a_number(self):
-        self.assertEqual(self.pull(CUTS="1", AWGR_PULL_TIMEOUT="0"), ("rc=0", 2))
+        self.assertEqual(self.pull(CUTS="1", AWGR_PULL_TIMEOUT="0", AWGR_PULL_PAUSE="1.2"), ("rc=0", 2))
         self.assertEqual(self.pull(CUTS="1", AWGR_PULL_TIMEOUT="10m"), ("rc=0", 2))
 
     def test_timeout_key_only_where_it_is_known(self):
@@ -565,6 +596,14 @@ class HostLeftoverTest(p5.Shell):
     """Ч4б.05: каждое обновление в режиме хоста стирало службу WireGuard — «маршрутизатором режима контейнера» считался контейнер
     входа SOCKS5, который в режиме хоста законный."""
 
+    def labels(self):
+        """Метки контейнера подделка отдаёт, когда помнит и образы."""
+        with open(self.state) as f:
+            s = json.load(f)
+        s["images"] = {}
+        with open(self.state, "w") as f:
+            json.dump(s, f)
+
     def step(self, containers, mode="host", link=False):
         self.set_state(containers)
         if link:
@@ -572,11 +611,7 @@ class HostLeftoverTest(p5.Shell):
         a = SH.index("# Host mode (a move to the host, --reconfigure)")
         b = SH.index('if [ "$AWG_MODE" = host ] && has_1270', a)
         blk = SH[b:SH.index("\nfi\n", b) + 4]
-        with open(self.state) as f:
-            s = json.load(f)
-        s["images"] = {}                                            # метки контейнера подделка отдаёт, когда помнит и образы
-        with open(self.state, "w") as f:
-            json.dump(s, f)
+        self.labels()
         r, ls = self.run_sh(f'AWG_MODE={mode}\nrouter_down() {{ echo DOWN; }}\napp_autostart_back() {{ :; }}\n'
                             + sh_fn("has_1270") + blk + 'echo END\n')
         self.assertIn("END", r.stdout, r.stderr)
@@ -600,6 +635,7 @@ class HostLeftoverTest(p5.Shell):
         """Откат и «новая панель не запустилась» — видят вход SOCKS5 режима хоста, как раньше."""
         for arg in ("", " router"):
             self.set_state({"awg-router-socks": {"status": "running", "labels": {"awg-router.socks-mode": "host"}}})
+            self.labels()
             r, _ = self.run_sh(sh_fn("has_1270") + f'has_1270 "$DIR"{arg} && echo YES\n')
             self.assertIn("YES", r.stdout, arg)
         self.set_state({})
@@ -918,6 +954,14 @@ class BuildLeftoversTest(oi.Shell):
         self.assertEqual(sorted(i[7] for i in imgs), ["d", "e", "f"])      # и чужой безымянный (e) — на месте
         self.assertFalse([x for x in log if "image rm -f" in x or "image prune" in x])
 
+    def test_without_buildx(self):
+        """Docker без buildx: старый сборщик — с первого раза, второй раз не собирает."""
+        self.BUILD = self.BUILD.replace("echo 0.38.1", ":")
+        out, imgs, log = self.build(BUILD_FAILS="1", NO_BUILDX="1")
+        self.assertEqual((out, len([x for x in log if x.startswith("docker build ")])), ("rc=1", 1), log)
+        self.assertEqual(sorted(i[7] for i in imgs), ["d", "e", "f"])
+        self.assertNotIn("failed_step", self.get_state()["containers"])
+
     def test_classic_build_that_worked(self):
         out, imgs, _ = self.build(BUILDKIT_FAILS="1")
         self.assertEqual(out, "rc=0")
@@ -938,7 +982,8 @@ class BuildLeftoversTest(oi.Shell):
 class WordsTest(unittest.TestCase):
     def test_new_lines_in_plain_english(self):
         head = SH[:SH.index("# Started from a pipe")]
-        for s in ("Cancelled: nothing was changed.", "Nothing was changed: an earlier change of the mode was cut off."):
+        for s in ("Cancelled: nothing was changed.", "Nothing was changed: an earlier change of the mode was cut off.",
+                  "Rename it first: docker rename $other $other-old"):
             self.assertIn(s, head)
 
     def test_everything_the_block_needs_is_above_it(self):

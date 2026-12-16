@@ -356,6 +356,17 @@ leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: n
     echo "Nothing was changed: the Docker service does not start (see the lines above). Run the same command again when it works." >&2
     return 1
   fi
+  # host mode, a stopped AmneziaWG container next to the server on the host: not the panel's, but an older installer starts it, and when it
+  # doesn't start (the host's server has its port) stops right there — with this panel already stopped for the move. Somebody's
+  # container, stopped by somebody: not started, not renamed here, the person does it (the h-rb-stopped and h-rb-busy stands)
+  local other
+  if [ "$(sed -n 's/^AWG_MODE=//p' "$1/.env" 2>/dev/null | tail -n 1)" = host ]; then
+    other="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -n 1)"
+    if [ -n "$other" ] && ! docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' >/dev/null; then
+      echo "Nothing was changed: AWG Router ${2:-?} would start the stopped container $other. Rename it first: docker rename $other $other-old — then run the same command again." >&2
+      return 1
+    fi
+  fi
   # host mode: the WireGuard server's own service on the host (1.27.0) — the older version knows nothing of it either
   has_1270 "$1" || return 0
   # a switch of the mode or a move of the server cut off midway: the older version would take the server from where it no longer is
@@ -2424,7 +2435,7 @@ build_leftovers() { # $1 the Ids of every image before the build (not known — 
   done
 }
 build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3.classic)
-  local free rc was known=0 need=3072     # MB: a build here takes 1.5–2 GB (base images, Go, the build cache)
+  local free rc was known=0 force=() need=3072     # MB: a build here takes 1.5–2 GB (base images, Go, the build cache)
   free="$(df -Pm "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)" 2>/dev/null \
           | awk 'NR == 2 {print $4}')"
   if [[ "$free" =~ ^[0-9]+$ ]] && [ "$free" -lt "$need" ]; then
@@ -2432,9 +2443,11 @@ build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3
     return 1
   fi
   was="$(image_ids)" && known=1
-  docker build -t "$1" "$2" >"$3" 2>&1; rc=$?
-  if [ "$rc" != 0 ] && [ -n "$(buildx_ver)" ]; then   # not when it already was the classic builder
-    DOCKER_BUILDKIT=0 docker build -t "$1" "$2" >"$3.classic" 2>&1; rc=$?
+  # --force-rm, the classic builder's: the step that failed leaves its container otherwise, and that keeps every image under it on the disk
+  [ -n "$(buildx_ver)" ] || force=(--force-rm)
+  docker build ${force[@]+"${force[@]}"} -t "$1" "$2" >"$3" 2>&1; rc=$?
+  if [ "$rc" != 0 ] && [ "${#force[@]}" = 0 ]; then   # not when it already was the classic builder
+    DOCKER_BUILDKIT=0 docker build --force-rm -t "$1" "$2" >"$3.classic" 2>&1; rc=$?
   fi
   docker builder prune -f >/dev/null 2>&1             # the build cache would stay on the disk for good
   [ "$known" = 0 ] || build_leftovers "$was"
