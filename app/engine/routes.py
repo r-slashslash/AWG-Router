@@ -750,7 +750,7 @@ class RoutesMixin:
             conns = [[e["src"], e["dst"]] for e in ctflush.changed(job, rows)] if rows else []
             if conns:
                 log.info("SOCKS5 connections with a new path: %d cut", socksbox.cut(srv.hd, conns))
-        except (OSError, ValueError, AttributeError) as e:
+        except (OSError, ValueError) as e:
             log.info("SOCKS5 connections with a new path: %s", e)
 
     # -------------------------------------------------------- ip rule/route
