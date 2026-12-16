@@ -21,6 +21,7 @@
 по stats, что порта у неё нет, и открывает его снова."""
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import ipaddress
@@ -745,11 +746,11 @@ def _fw_other_port(r: list[str], port: int) -> bool:
 
 
 def _fw_words(line: str) -> list[str]:
-    """Правило `-A <цепочка> …` словами, без «-A <цепочка>»."""
-    try:
-        return shlex.split(line)[2:]
-    except ValueError:
-        return line.split()[2:]
+    """Правило `-A <цепочка> …` словами, без «-A <цепочка>». Разбор кавычек — только где они есть: запретов бывают тысячи."""
+    if '"' in line:
+        with contextlib.suppress(ValueError):
+            return shlex.split(line)[2:]
+    return line.split()[2:]
 
 
 def _fw_means(r: list[str], port: int, chains: dict[str, list[str]], seen: tuple = ()) -> str:
