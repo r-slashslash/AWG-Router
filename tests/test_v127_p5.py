@@ -119,7 +119,7 @@ class Shell(unittest.TestCase):
         return (f'DIR="{self.tmp}"; SRV_DATA="{self.srv}"; WG_DATA="{self.wgd}"; SRV_NAME=amnezia-awg2; ROUTER=awg-router-net\n'
                 f'LINK_NET=awgr-link; HOSTCONF="{self.tmp}/etc/awg0.conf"; HAVE_DOCKER=1; B=""; N=""; Y=""; G=""\n'
                 'warn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }; step() { echo "STEP $1"; }\n'
-                'ok() { echo "OK $1"; }\n' + sh_fn("own_session") + sh_fn("last_line"))
+                'ok() { echo "OK $1"; }\nNAME=awg-router\n' + sh_fn("own_session") + sh_fn("last_line") + sh_fn("panel_pause"))
 
     def run_sh(self, body, **env):
         open(self.log, "w").close()
@@ -407,7 +407,7 @@ class WgSubnetClashTest(Shell):
 # ============================================================ 3. перенос сервера в свой контейнер панели
 class _MoveBase(Shell):
     """Контейнер, поставленный не панелью, в сети AmneziaDNS — общее для тестов переноса в свой контейнер."""
-    BODY = (sh_fn("move_app") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
+    BODY = (sh_fn("hooks_note") + sh_fn("move_app") + sh_fn("own_log") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
             + 'link_input_ip() { echo 10.255.255.243; }\n')
 
     def setUp(self):
@@ -513,8 +513,8 @@ class MoveAppTest(_MoveBase):
 
 
 QUESTIONS = (sh_fn("envget") + sh_fn("ask") + sh_fn("have_tty") + sh_fn("choose") + sh_fn("our_container")
-             + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\nretire_broken() { :; }\n'
-             + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "retire_broken     #")
+             + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\n'
+             + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "# A server on the host puts the panel's rules in by itself")
              + 'echo "MODE=$AWG_MODE MOVE=$APP_MOVE KEEP=$AWG_APP FROM=${MOVE_FROM:-}"\n')
 
 
@@ -662,7 +662,7 @@ class GuardDirectTest(unittest.TestCase):
 # ============================================================ 4. Р24: вопрос и порты
 class AskInstallTest(Shell):
     BODY = (sh_fn("ask") + sh_fn("choose") + sh_fn("port_busy") + sh_fn("awg_port_problem") + sh_fn("awg_random_problem")
-            + sh_fn("random_port") + sh_fn("saved_port") + sh_fn("ask_port") + 'retire_broken() { :; }\n'
+            + sh_fn("random_port") + sh_fn("saved_port") + sh_fn("ask_port") + sh_fn("replaced_port") + sh_fn("conf_port")
             + 'AWG_AVOID=" 1194 "\n' + sh_fn("ask_install") + 'ask_install; echo "HOW=$INSTALL_AWG PORT=$AWG_PORT"\n')
 
     def test_question_and_no_port_question(self):
@@ -801,23 +801,22 @@ class HealDnsNetsTest(_DnsBase):
 class MovePanelPolicyTest(_MoveBase):
     """Стенд части 5б: перенос останавливает панель (она ведёт контейнер). Обрыв между остановкой контейнера приложения и
     запуском своего (пропало питание) оставлял панель остановленной и после перезагрузки («unless-stopped»): ни VPN, ни
-    панели, пока человек не запустит команду снова. Как при откате (Ф2-03): на время переноса — «always», после — своя."""
+    панели, пока человек не запустит команду снова. Как при откате (Ф2-03): на время переноса — «always». Своя политика — с
+    запуском новой панели (`compose up --force-recreate`), а не сразу после переноса (Ч4б.02): впереди маршрутизатор, домен и
+    порт 80, и отключение там оставляло сервер без панели."""
 
-    def test_always_for_the_move_and_its_own_policy_after(self):
+    def test_always_for_the_move_until_the_panel_starts(self):
         r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
                             + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'))
         i = lambda p: at(ls, p)  # noqa: E731
         order = [i(lambda x: x == "docker update --restart always awg-router"),
                  i(lambda x: "compose stop awg-router" in x),
-                 i(lambda x: x == "docker start amnezia-awg2"),
-                 i(lambda x: x == "docker update --restart unless-stopped awg-router")]
+                 i(lambda x: x == "docker start amnezia-awg2")]
         self.assertEqual(order, sorted(order), ls)
-
-    def test_its_own_policy_after_a_failed_move(self):
-        r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
-                            + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'), AWG_UP="0")
-        self.assertEqual([x for x in ls if "awg-router" in x and x.startswith("docker update")][-1],
-                         "docker update --restart unless-stopped awg-router", ls)
+        for up in ("1", "0"):                   # и после неудачного переноса
+            r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
+                                + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'), AWG_UP=up)
+            self.assertFalse([x for x in ls if "unless-stopped" in x], ls)
 
 
 class RollbackMovedDnsLineTest(Shell):
