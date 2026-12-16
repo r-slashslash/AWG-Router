@@ -589,6 +589,36 @@ def main():
                 f.write("\n".join([ds[0], zrtt.hex(), *ds[1:2]]))
             check("QUIC: 0-RTT без бита между первыми пакетами — не мимо выхода (Л2.01)", quic("8.8.8.8", zpath, count=3),
                   lambda g: g != "DIRECT-UDP" and not g.startswith("DIRECT"))
+            loop = r"""
+import socket,sys,collections,time
+ip,path,n,mode=sys.argv[1],sys.argv[2],int(sys.argv[3]),sys.argv[4]
+ds=[bytes.fromhex(l) for l in open(path).read().split()]
+c=collections.Counter(); bad=[]
+for i in range(n):
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(0.6); s.connect((ip,443)); port=s.getsockname()[1]
+    try:
+        for j,d in enumerate(ds):
+            s.send(d)
+            if mode=="gap": time.sleep(0.002)
+        r=s.recv(100).decode()
+    except OSError as e: r="FAIL "+type(e).__name__
+    c[r]+=1
+    if r.startswith("DIRECT"): bad.append((i,port,round(time.time(),3)))
+    s.close()
+print(mode,dict(c),"bad",bad[:20],flush=True)
+"""
+            def ct():
+                o = sh("amz", "conntrack", "-L", "-p", "udp", "--dport", "443").stdout.splitlines()
+                return [x for x in o if "dst=8.8.8.8" in x]
+            print("LOOP ct before:", len(ct()), [x for x in ct()][:12])
+            for round_ in range(6):
+                for mode in ("burst", "gap"):
+                    r = sh("cli", sys.executable, "-c", loop, "8.8.8.8", zpath, "1500", mode, timeout=900)
+                    print("LOOP", round_, r.stdout.strip(), r.stderr[-300:], flush=True)
+                    for port in [str(x[1]) for x in eval(r.stdout.split("bad", 1)[1])][:5]:
+                        print("LOOP   port", port, [x for x in ct() if f"sport={port} " in x], flush=True)
+            print("LOOP sni", open(os.path.join(TMP, "sni-stats.json")).read()[:600], flush=True)
+            sys.exit(0)
             # 1.24.0: номер правила в вердикте QUIC (биты QUIC_SLOT_MASK): q_lab ставит метку соединения и снимает биты
             # до маршрутизации — путь тот же, а таблица учёта по правилам видит трафик правила
             nft("amz", nftgen.racct_ruleset("awg0", [0, config.RULE_DEFAULT_SLOT]))
