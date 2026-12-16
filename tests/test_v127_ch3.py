@@ -9,10 +9,7 @@ import contextlib
 import io
 import json
 import os
-<<<<<<< HEAD
-=======
 import re
->>>>>>> v1.27.0
 import shutil
 import sys
 import tempfile
@@ -353,8 +350,6 @@ class KeysNamedTest(FlowBase):
         self.assertIn("a copy of the AmneziaWG keys from before the move to the host", q)
         self.assertNotIn("keys and clients kept in", q)
 
-<<<<<<< HEAD
-=======
     def test_container_set_aside_is_named(self):
         """Перенос контейнера не панелью в свой (или смена порта), оборванный до появления своего: сервер лежит остановленным под
         другим именем — сказать, какой и как запустить, а не молча «Done»."""
@@ -367,7 +362,6 @@ class KeysNamedTest(FlowBase):
         r, _ = self.go("yes,1,1", host=True)                     # сервер на хосте есть — отложенный ни при чём
         self.assertNotIn("is kept stopped", r.stdout)
 
->>>>>>> v1.27.0
     def test_nothing_to_name(self):
         self.assertNotIn("AmneziaWG", self.asked("yes,1", ours=False))
         self.conf()
@@ -507,29 +501,17 @@ class FailedCopiesTest(rm.Shell):
 
     def test_container_mode(self):
         self.files("awg0.conf.failed-mine")
-<<<<<<< HEAD
-        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
-=======
         self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone\n")
->>>>>>> v1.27.0
         self.assertEqual(os.listdir(self.amn), ["awg0.conf.failed-mine"])
 
     def test_empty_folder_goes(self):
         self.files()
-<<<<<<< HEAD
-        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
-=======
         self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone\n")
->>>>>>> v1.27.0
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")))
 
     def test_host_mode(self):
         self.files("awg0.conf")
-<<<<<<< HEAD
-        r, _ = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
-=======
         r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
->>>>>>> v1.27.0
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
 
 
@@ -612,8 +594,6 @@ class BeforePanelTest(rm.Shell):
         self.assertIn("amneziawg-dkms", self.now()["pkgs"])
         self.assertEqual(os.listdir(self.p("apt", "sources.list.d")), ["ubuntu.sources"])
 
-<<<<<<< HEAD
-=======
     def test_folder_of_the_programs_stays(self):
         """Стенд rmpre-h: пустую /etc/amnezia/amneziawg пакет программ AmneziaWG сделал до панели — «убрать всё» её не уносит, а
         файлы сервера и копии — уносит; без записи «до панели» (и с одним источником) — уходит и папка."""
@@ -634,7 +614,6 @@ class BeforePanelTest(rm.Shell):
                 self.assertIn("is removed with its keys and clients (", r.stdout)
                 self.assertNotIn("other files", r.stdout)
 
->>>>>>> v1.27.0
     def test_no_record_goes_as_before(self):
         self.module()
         self.remove()
@@ -720,11 +699,7 @@ class ModuleAgainTest(unittest.TestCase):
             f.write("[Interface]\nPrivateKey = x\nAddress = 10.8.1.1/24\nListenPort = 4711\n")
         self.calls = []
 
-<<<<<<< HEAD
-    def run_main(self, mode="container", present=False, drop=False, fail=None):
-=======
     def run_main(self, mode="container", present=False, drop=False, fail=None, name="amnezia-awg2"):
->>>>>>> v1.27.0
         srv = mock.Mock(spec=system.ContainerTarget)
         srv.configure_mock(name="amnezia-awg2", iface="awg0", conf_path=self.conf, dir=self.dir, exists=True, pid=1)
         srv.read_file.side_effect = uninstall._read
@@ -742,14 +717,9 @@ class ModuleAgainTest(unittest.TestCase):
         with contextlib.ExitStack() as es:
             for p in (P(uninstall.webfront, "remove"), P(uninstall, "Engine", return_value=eng), P(uninstall, "Store"),
                       P(config, "AWG_MODE", mode), P(system, "docker_get", return_value=None),
-<<<<<<< HEAD
-                      P(system, "docker_api", side_effect=api), P(system, "find_amnezia_any", return_value="amnezia-awg2"),
-                      P(system, "find_amnezia_container", return_value="amnezia-awg2"),
-=======
                       P(system, "docker_api", side_effect=api), P(system, "find_amnezia_any", return_value=name),
                       P(system, "find_amnezia_container", return_value=name), P(system, "recover_renamed", return_value=None),
                       P(system, "awg_hand_stopped", return_value=None),
->>>>>>> v1.27.0
                       P(system, "_container_target", return_value=srv), P(system, "awg_switch_on_container", return_value=None),
                       P(system, "start_app_container"), P(system, "_port_mark_done"), P(system, "start_app_left", return_value=[]),
                       P(system, "awg_on_left", return_value=[]), P(system, "awg_off_drop"), P(system, "gate_open"),
@@ -784,11 +754,6 @@ class ModuleAgainTest(unittest.TestCase):
         with self.assertRaises(system.SysError):
             self.run_main(fail="/restart")
 
-<<<<<<< HEAD
-    def test_auto_mode_still_looks(self):
-        """AWG_MODE=auto: ничего от 1.27.0 — как раньше, поиск сервера (он может быть и на хосте)."""
-        self.run_main(mode="auto")
-=======
     def test_auto_mode(self):
         """AWG_MODE=auto (и пустой — новая установка, оборванная посреди переноса на хост): контейнер есть — тем же путём, вход не
         закрывается; контейнера нет — поиск сервера, как раньше (он может быть на хосте)."""
@@ -796,7 +761,6 @@ class ModuleAgainTest(unittest.TestCase):
         self.discover.assert_not_called()
         self.assertNotIn("CLOSED", self.calls)
         self.run_main(mode="auto", name=None)
->>>>>>> v1.27.0
         self.discover.assert_called()
 
 
@@ -833,19 +797,12 @@ class WordsTest(unittest.TestCase):
 
     def test_every_call_of_a_leaving_module_names_the_folders(self):
         """Установщик: удаление, откат, уход из режима, связь — с папками; иначе в терминал шёл ключ `err.update_dir`."""
-<<<<<<< HEAD
-        text = SH.replace("\\\n", " ")
-        for mod in ("app.uninstall", "app.leave --free", "app.leave --host", "app.leave >>", "app.leave)", "app.linkup"):
-            ln = next(x for x in text.splitlines() if f"python3 -m {mod}" in x and "docker compose run" in x)
-            self.assertTrue("PANEL_DIRS[@]" in ln or "AWGR_WG_HOST_DIR=" in ln and "AWGR_SOCKS_HOST_DIR=" in ln, mod)
-=======
         text = re.sub(r"\s*\\\n\s*", " ", SH)
         calls = [x for x in text.splitlines() if "docker compose run" in x and re.search(r"python3 -m app\.(uninstall|leave|linkup)\b", x)
                  and "app.leave --start" not in x]               # только запуск контейнера за воротами: папок не читает
         self.assertGreaterEqual(len(calls), 6)
         for ln in calls:
             self.assertTrue("PANEL_DIRS[@]" in ln or "AWGR_WG_HOST_DIR=" in ln and "AWGR_SOCKS_HOST_DIR=" in ln, ln.strip()[:160])
->>>>>>> v1.27.0
         self.assertIn('PANEL_DIRS=(-e "AWGR_WG_HOST_DIR=$WG_DATA" -e "AWGR_SOCKS_HOST_DIR=$SOCKS_DATA")', SH)
 
     def test_server_not_found_in_words(self):

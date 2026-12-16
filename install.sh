@@ -1102,11 +1102,7 @@ spares_gone() {
   done
   for c in "${d:?}"/awg0.conf.failed-* "${d:?}"/clientsTable.failed-*; do      # of a move to the host that didn't come up (movehost undo)
     [[ "$c" =~ \.failed-[0-9]{8}-[0-9]{6}$ ]] && [ -f "$c" ] || continue
-<<<<<<< HEAD
-    rm -f "${c:?}" && n=$((n + 1)) && rmdir "$d" 2>/dev/null
-=======
     rm -f "${c:?}" && n=$((n + 1)) && hostdir_gone
->>>>>>> v1.27.0
   done
   if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
     for c in "${SRV_DATA:?}".old-*; do
@@ -2967,12 +2963,8 @@ if [ ! -f "$DIR/data/status.json" ]; then
     if [ "$(old_panel_router)" = no ] && has_1270 "$DIR"; then
       docker compose stop awg-router >/dev/null 2>&1
       echo "--- $(date -u '+%F %T') app.leave (the new panel did not start)" >>"$DIR/data/router.log"
-<<<<<<< HEAD
-      if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
-=======
       if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave \
              >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
->>>>>>> v1.27.0
         router_down
       else
         warn "Could not move the routing back into the AmneziaWG container ($(last_line "$DIR/data/router.log")): run the update again"
