@@ -74,11 +74,19 @@ jobs:
           - {id: oiup-a-d20, chain: oiup, mode: app, os: "ubuntu-22.04", docker: "20.10"}
           - {id: rmall-c, chain: rmall, mode: own, ufw: "1", engine: "kernel"}
           - {id: rmall-h, chain: rmall, mode: host, ufw: "1", engine: "kernel"}
+          - {id: rmpre-c, chain: rmall, mode: own, ufw: "1", engine: "kernel", modpre: "1"}
+          - {id: rmpre-h, chain: rmall, mode: host, ufw: "1", engine: "kernel", modpre: "1"}
+          - {id: twice-c, chain: c4twice, mode: own, var: "again"}
+          - {id: twice-h, chain: c4twice, mode: host, var: "again"}
+          - {id: twice-a, chain: c4twice, mode: app, var: "again"}
+          - {id: never-c, chain: c4twice, mode: own, var: "never"}
+          - {id: never-h, chain: c4twice, mode: host, var: "never"}
+          - {id: never-a, chain: c4twice, mode: app, var: "never"}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}
     env:
-      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow || 'kill' }} UFW=${{ matrix.ufw }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4a
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow || 'kill' }} UFW=${{ matrix.ufw }} MODPRE=${{ matrix.modpre }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4a
       REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7

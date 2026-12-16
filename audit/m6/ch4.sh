@@ -148,6 +148,26 @@ c4_chain() {
       docker logs --tail 12 awg-router 2>&1 | sed 's/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | cut -c1-200 | sed 's/^/panel says: /'
       t=$(wait_s2 60) && res "c4un: the client reaches S2 (${t}s)" || res "c4un: the client does NOT reach S2 (its server has no keys any more)"
       win "c4un: the end" ;;
+    c4twice) # решения Ч, часть 3 (Ч4а.09, Ч5.10): модуль удаления умирает каждый раз — первая команда останавливается с ошибкой, та же
+             # команда доводит (VAR=again) или, если модуль не проходит никогда, идёт без него (VAR=never)
+      if [ "$MODE" = app ]; then install_from_rel; prep 1.26.0 || return 1; upd br 1.27.0; wg_up || return 1; else c4_setup || return 1; fi
+      base; wgbase; touch /run/killun
+      ( while [ -f /run/killun ]; do pkill -9 -f '^python3 -m app.uninstall'; sleep 0.05; done ) >/dev/null 2>&1 &
+      c4_un() { # $1 метка
+        log="$LOGS/c4twice-$1.log"; local cmd="awg-router uninstall"; [ -x /usr/local/bin/awg-router ] || cmd="bash $DIR/install.sh --uninstall"
+        printf 'yes\n1\n1\n' | timeout 900 script -qec "$cmd" /dev/null >"$log" 2>&1; rc=$?
+        c4_says "$log" "uninstall $1" 24
+        res "c4twice $1: rc=$rc, command $([ -x /usr/local/bin/awg-router ] && echo there || echo gone), panel image $(docker image inspect awg-router:latest >/dev/null 2>&1 && echo there || echo gone), router $(docker container inspect awg-router-net >/dev/null 2>&1 && echo there || echo gone), mark $([ -f "$DIR/data/uninstall-failed" ] && echo there || echo none), own $(cst amnezia-awg2) policy $(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null), tables [$(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')], DNS without the panel [$(ls "$DIR"/awg-server/data/awgr-away* /etc/amnezia/amneziawg/awgr-away* 2>/dev/null | sed 's,.*/,,' | tr '\n' ' ')]"
+      }
+      c4_un first
+      t=$(wait_s2 60) && res "c4twice first: S2 (${t}s)" || res "c4twice first: S2 NOT reached"
+      win "c4twice first"
+      [ "${VAR:-again}" = never ] || { rm -f /run/killun; sleep 1; }
+      base; c4_un second; rm -f /run/killun
+      t=$(wait_s2 120) && res "c4twice second: the client reaches S2 (${t}s)" || res "c4twice second: FAIL S2 NOT reached"
+      sleep 10; state "c4twice second"; wwin "c4twice second: the WireGuard client must get nowhere"
+      reboot_emu; t=$(wait_s2 150) && res "c4twice after the reboot: S2 (${t}s)" || res "c4twice after the reboot: FAIL S2 NOT reached"
+      state "c4twice after the reboot" ;;
     c4curl)
       c4_setup || return 1; base; log="$LOGS/c4curl.log"
       # как в README: curl … | bash; последний выпуск сейчас — 1.26.0 (так же выглядит отозванный 1.27.0)

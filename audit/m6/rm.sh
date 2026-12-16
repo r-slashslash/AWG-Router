@@ -224,6 +224,12 @@ rm_reinstall() { # новая установка ветки поверх ост�
 rm_setup() { # новая установка ветки (MODE own|host|app, ENGINE go|kernel): снимок до неё, клиент, мёртвый выход; $1 socks — и SOCKS5
   ufw_on
   [ "${SITE80:-0}" = 1 ] && rm_site80
+  # решения Ч, часть 3: до панели на сервере уже стоят модуль ядра и источник Amnezia и своё правило ufw для порта 80 (ответ «Е», Ч6.31)
+  if [ "${MODPRE:-0}" = 1 ]; then
+    { add-apt-repository -y ppa:amnezia/ppa || { sleep 20; add-apt-repository -y ppa:amnezia/ppa; }; apt-get install -y -qq "linux-headers-$(uname -r)" amneziawg-dkms; modprobe amneziawg; } >"$LOGS/modpre.log" 2>&1
+    ufw allow 80/tcp >/dev/null 2>&1
+    res "modpre: module $(modinfo -F version amneziawg 2>/dev/null || echo NONE), loaded $([ -d /sys/module/amneziawg ] && echo yes || echo no), source $(ls /etc/apt/sources.list.d | grep -ci amnezia)"
+  fi
   rm_snap pre
   install_from "$LOGS/br.tgz"
   prep 1.27.0 || return 1
@@ -232,7 +238,11 @@ rm_setup() { # новая установка ветки (MODE own|host|app, ENGI
   fi
   [ "${1:-}" = socks ] && ss_on
   # правило 80 с пометкой — его ставит установка с доступом по HTTPS (ACCESS=public); здесь — руками, тем же видом
-  ufw allow 80/tcp comment awg-router >/dev/null 2>&1; res "setup: ufw rule 80/tcp marked: $(ufw show added 2>/dev/null | grep -c "80/tcp comment 'awg-router'")"
+  if [ "${MODPRE:-0}" = 1 ]; then    # функция самого установщика на настоящем ufw: чужое правило не помечается
+    res "modpre: what was there before the panel: [$(tr '\n' ' ' <"$DIR/data/before-panel")]"
+    ( UFW_MARK=awg-router; eval "$(awk '/^ufw_allow\(\) /; /^ufw_allow_80\(\) \{/,/^}/' "$DIR/install.sh")"; ufw_allow_80 )
+  else ufw allow 80/tcp comment awg-router >/dev/null 2>&1; fi
+  res "setup: ufw rule 80/tcp marked: $(ufw show added 2>/dev/null | grep -c "80/tcp comment 'awg-router'")"
   state "installed"
 }
 rm_answers() { # $1 remove|server|keep → ответы удаления для этого режима
