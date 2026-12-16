@@ -4,8 +4,6 @@
 несколько адресов — все по очереди (Ч6.28); два логина за одним адресом и UDP — очередь (Ч6.09); удалённый пользователь имён
 больше не спрашивает (Ч3а.05); stats помещается в ответ (Ч3а.08); сменился путь — открытые соединения SOCKS5 сбрасываются
 (Ч6.27). Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
-import contextlib
-import io
 import json
 import os
 import resource
@@ -29,7 +27,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
-from app import config, ctflush, socksbox, socksinput as si  # noqa: E402
+from app import config, socksbox, socksinput as si  # noqa: E402
 from app.engine import Engine  # noqa: E402
 import test_v127_socks as ts  # noqa: E402
 
@@ -1033,130 +1031,134 @@ class BigStatsTest(Base):
 
 # ------------------------------------------------------------------------- Ч6.27: сменился путь — соединения SOCKS5 сброшены
 class CutTest(Base):
-    def open(self, login, pw):
-        c, rep = ts.connect(self.port, login, pw, ts.SITE, self.echo.port)
+    def open(self, login, pw, site=ts.SITE, port=0):
+        c, rep = ts.connect(self.port, login, pw, site, port or self.echo.port)
         self.addCleanup(c.close)
         self.assertEqual((rep, self.roundtrip(c)), (0, b"hello"))
         return c
 
-    def keys(self):
-        """{адрес пользователя: [соединение, как его видит conntrack]} в порядке открытия."""
-        out = {}
-        for c in self.echo.conns:
-            a, p = c.getpeername()
-            out.setdefault(a, []).append([a, p, ts.SITE, self.echo.port])
-        return out
-
-    def cut(self, conns):
-        return si.control(self.box.ctl, {"op": "cut", "conns": conns})
+    def ask(self, **msg):
+        return si.control(self.box.ctl, msg)
 
     def test_only_the_connection_whose_path_changed(self):
-        a1, a2, b = self.open(ANNA, ANNA_PW), self.open(ANNA, ANNA_PW), self.open(BOT, BOT_PW)
-        k = self.keys()
-        self.assertEqual(self.cut([k[ts.A1][0]]), {"ok": True, "cut": 1})
+        other = ts.Echo("127.0.0.78")
+        self.addCleanup(other.close)
+        a1, a2, b = self.open(ANNA, ANNA_PW), self.open(ANNA, ANNA_PW, "127.0.0.78", other.port), self.open(BOT, BOT_PW)
+        self.assertEqual(self.ask(op="cut", conns=[[ts.A1, ts.SITE]]), {"ok": True, "cut": 1})
         a1.settimeout(2)
         with self.assertRaises(ConnectionResetError):       # приложение только читает — и узнаёт сразу
             a1.recv(1)
         self.assertEqual((self.roundtrip(a2), self.roundtrip(b)), (b"hello", b"hello"))
-        self.assertEqual(self.cut(k[ts.A1] + k[ts.A2])["cut"], 2)
+        self.assertEqual(self.ask(op="cut", conns=[[ts.A1, "127.0.0.78"], [ts.A2, ts.SITE]])["cut"], 2)
         self.assertTrue(ts.closed_soon(a2) and ts.closed_soon(b))
         self.assertEqual(self.st("cut"), 3)
 
+    def test_the_list(self):
+        """С кем соединены: только те, о ком спросили, адрес — один раз; закрытое, ещё не соединённое и связка UDP — нет."""
+        self.assertEqual(self.ask(op="sites", users=[ts.A1, ts.A2]), {"ok": True, "sites": {}})
+        a, _, b = self.open(ANNA, ANNA_PW), self.open(ANNA, ANNA_PW), self.open(BOT, BOT_PW)
+        s = self.ask_assoc(BOT, BOT_PW, "127.0.0.44")
+        self.answered(s, 3)
+        self.assertEqual(self.ask(op="sites", users=[ts.A1])["sites"], {ts.A1: [ts.SITE]})
+        self.assertEqual(self.ask(op="sites", users=[ts.A1, ts.A2, "10.9.9.9"])["sites"], {ts.A1: [ts.SITE], ts.A2: [ts.SITE]})
+        b.close()
+        self.assertTrue(wait(lambda: self.ask(op="sites", users=[ts.A2])["sites"] == {}))
+        a.close()
+        refused, rep = ts.connect(self.port, BOT, BOT_PW, DEAD, self.echo.port)
+        self.addCleanup(refused.close)
+        self.assertNotEqual(rep, 0)
+        self.assertEqual(self.ask(op="sites", users=[ts.A2])["sites"], {})
+
     def test_everything_else_lives(self):
-        """Чужая запись, другой порт, другой сайт — ничего; связка UDP и соединение до ответа сайта не трогаются."""
+        """Другой пользователь, другой сайт, мусор — ничего; связка UDP того же пользователя работает и после обрыва."""
         c = self.open(ANNA, ANNA_PW)
-        key = self.keys()[ts.A1][0]
-        for i, v in ((0, ts.A2), (1, key[1] + 1), (2, DEAD), (3, key[3] + 1)):
-            self.assertEqual(self.cut([[*key[:i], v, *key[i + 1:]]])["cut"], 0, i)
-        for junk in ([], [[]], [None], ["x"], [[1, 2, 3]], [[[], {}, 1, None]]):
-            self.assertEqual(self.cut(junk), {"ok": True, "cut": 0})
+        for junk in ([], [[]], [None], ["x"], [[1, 2, 3]], [[[], {}]], [[ts.A2, ts.SITE]], [[ts.A1, DEAD]], [[ts.A1, None]]):
+            self.assertEqual(self.ask(op="cut", conns=junk), {"ok": True, "cut": 0}, junk)
         s = self.ask_assoc(ANNA, ANNA_PW, "127.0.0.44")
         bnd, u = self.answered(s, 3), self.udp("127.0.0.44")
         self.assertEqual(self.echo_udp(u, bnd), b"x")
-        self.assertEqual(self.cut([key])["cut"], 1)
+        self.assertEqual(self.ask(op="cut", conns=[[ts.A1, ts.SITE]])["cut"], 1)
         self.assertTrue(ts.closed_soon(c))
         self.assertEqual(self.echo_udp(u, bnd), b"x")
 
     def test_the_panel_sends_parts(self):
-        """Соединений много: сообщениями, каждое — в предел программы и при самых длинных адресах."""
+        """Адресов много: сообщениями, каждое — в предел программы и при самых длинных адресах."""
         sent = []
-        conns = [["255.255.255.255", 65535, "255.255.255.254", 65535 - i % 100] for i in range(2500)]
-        with mock.patch.object(socksbox, "control", side_effect=lambda hd, m: (sent.append((hd, m)), {"ok": True, "cut": 7})[1]):
+        users = [f"255.255.{i // 250 + 100}.{i % 250}" for i in range(2500)]
+        conns = [[u, "255.255.255.254"] for u in users]
+
+        def program(hd, m):
+            sent.append((hd, m))
+            return {"ok": True, "cut": 7, "sites": {u: ["1.1.1.1", "2.2.2.2"] for u in m.get("users", ())}}
+        with mock.patch.object(socksbox, "control", side_effect=program):
+            got = socksbox.sites("/hd", users)
+            self.assertEqual(got, [(u, d) for u in users for d in ("1.1.1.1", "2.2.2.2")])
+            self.assertEqual([m["users"] for _, m in sent], [users[:1000], users[1000:2000], users[2000:]])
+            del sent[:]
             self.assertEqual(socksbox.cut("/hd", conns), 21)
         self.assertEqual([m["conns"] for _, m in sent], [conns[:1000], conns[1000:2000], conns[2000:]])
         self.assertEqual({hd for hd, _ in sent}, {"/hd"})
         self.assertLess(max(len(json.dumps(m)) for _, m in sent), si.CTL_MAX)
         with mock.patch.object(socksbox, "control", return_value={"ok": False, "error": "unknown op 'cut'"}):
-            self.assertEqual(socksbox.cut("/hd", conns), 0)             # программа прежнего образа
+            self.assertEqual((socksbox.cut("/hd", conns), socksbox.sites("/hd", users)), (0, []))      # программа прежнего образа
 
-
-class CtFlushTellsTest(unittest.TestCase):
-    """ctflush.py перечисляет удалённые соединения TCP пользователей SOCKS5 — и только их."""
-
-    def row(self, src, dst, proto=6, sport=40001, dport=443):
-        import test_v125
-        m = test_v125.CtFlushTest("test_entry")
-        body = m.message(src, dst, proto, dport)
-        self.assertEqual(body.count(struct.pack("!H", 50000)), 1)
-        return ctflush.entry(body.replace(struct.pack("!H", 50000), struct.pack("!H", sport)))
-
-    def run_job(self, job, rows):
-        out = io.StringIO()
-        with mock.patch.object(ctflush.socket, "socket"), mock.patch.object(ctflush, "dump", return_value=rows), \
-                mock.patch.object(ctflush, "delete", side_effect=lambda s, e: len(e)), \
-                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(job))), contextlib.redirect_stdout(out):
-            ctflush.main()
-        return json.loads(out.getvalue())
-
-    def test_the_list(self):
-        path = {"old": {"rules": [], "default": "direct"}, "new": {"rules": [], "default": "block"}}
-        job = {"clients": {"10.8.3.5": path, "10.8.1.2": path}, "lists": {}, "skip": ["10.0.0.0/8"], "quic": [],
-               "tell": ["10.8.3.5"]}
-        rows = [self.row("10.8.3.5", "203.0.113.81"), self.row("10.8.3.5", "203.0.113.82", sport=40002, dport=80),
-                self.row("10.8.3.5", "203.0.113.83", proto=17), self.row("10.8.3.5", "10.8.1.1"),
-                self.row("10.8.1.2", "203.0.113.81")]
-        self.assertEqual(self.run_job(job, rows), {"seen": 5, "deleted": 4, "cut": [
-            ["10.8.3.5", 40001, "203.0.113.81", 443], ["10.8.3.5", 40002, "203.0.113.82", 80]]})
-        del job["tell"]
-        self.assertEqual(self.run_job(job, rows), {"seen": 5, "deleted": 4})
+    def test_the_longest_answer(self):
+        """Все места программы заняты, у каждого соединения свой сайт — ответ помещается в то, что панель читает."""
+        srv = self.box.srv
+        n = si.SESSIONS_MAX
+        fake = [SimpleNamespace(addr=f"255.255.{100 + i // 250}.{i % 250}", sessions=[
+            SimpleNamespace(site=f"203.{100 + j // 10000}.{100 + j // 100 % 100}.{100 + j % 100}") for j in range(i, n, 1000)]) for i in range(1000)]
+        with mock.patch.object(srv, "users", {str(i): u for i, u in enumerate(fake)}):
+            got = self.ask(op="sites", users=[u.addr for u in fake])
+        self.assertEqual(sum(len(x) for x in got["sites"].values()), n)
 
 
 class PathChangeTest(unittest.TestCase):
-    """Проход панели: после новых правил и удаления записей — сбросить те же соединения у программы входа."""
+    """Проход панели: после новых правил и удаления записей — сбросить у программы входа соединения, чей путь сменился."""
+    JOB = {"old": {"rules": [[["l1"], "direct"]], "default": "direct", "drules": []},
+           "new": {"rules": [[["l1"], "direct"]], "default": "block", "drules": []}}
 
-    def run_drops(self, stdout, t=None, clients=None, cut=None):
+    def run_drops(self, sites=(), t=None, clients=None, cut=None):
         e = Engine.__new__(Engine)
-        e._cidrs = lambda lid: []
+        e._cidrs = lambda lid: ["203.0.113.80/32"]
         e.clients = clients if clients is not None else [
             {"ip": "10.8.3.5", "public_key": "s1", "proto": "socks"}, {"ip": "10.8.3.6", "public_key": "s2", "proto": "socks"},
             {"ip": "10.8.1.2", "public_key": "a", "proto": "awg"}, {"ip": "10.8.1.3", "public_key": "b"}]
-        ch = {"old": {"rules": [], "default": "direct", "drules": []}, "new": {"rules": [], "default": "block", "drules": []}}
-        e._drops = {"10.8.3.5": ch, "10.8.1.2": ch}
+        e._drops = {"10.8.3.5": self.JOB, "10.8.1.2": self.JOB}
         t = t or mock.Mock(socks=SimpleNamespace(hd="/hd"))
         log = []
-        t.ns.side_effect = lambda *a, **kw: (log.append("ctflush"), SimpleNamespace(stdout=stdout, stderr=""))[1]
-        with mock.patch.object(config, "DRY_RUN", False), \
+        t.ns.side_effect = lambda *a, **kw: (log.append("ctflush"), SimpleNamespace(stdout='{"seen": 0, "deleted": 0}', stderr=""))[1]
+
+        def ask(hd, users):
+            log.append((hd, users))
+            if isinstance(sites, Exception):
+                raise sites
+            return list(sites)
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(socksbox, "sites", side_effect=ask), \
                 mock.patch.object(socksbox, "cut", side_effect=cut or (lambda hd, c: (log.append((hd, c)), len(c))[1])):
             e._run_drops(t, {})
-        return log, json.loads(t.ns.call_args.kwargs["input"])
+        return log
 
-    def test_the_same_connections(self):
-        conns = [["10.8.3.5", 40001, "203.0.113.81", 443]]
-        log, job = self.run_drops(json.dumps({"seen": 3, "deleted": 2, "cut": conns}))
-        self.assertEqual(log, ["ctflush", ("/hd", conns)])
-        self.assertEqual(job["tell"], ["10.8.3.5"])         # только пользователи SOCKS5 и только со сменой пути
+    def test_the_connections_whose_path_changed(self):
+        """Спрошены только пользователи SOCKS5 и только со сменой пути; сброшены соединения с новым путём — и когда записи
+        conntrack уже нет («deleted: 0»: её убрало ядро); сайт из списка, путь к которому прежний, и местный адрес — живут."""
+        got = self.run_drops([("10.8.3.5", "203.0.113.80"), ("10.8.3.5", "203.0.113.81"), ("10.8.3.5", "192.168.1.5"),
+                              ("10.8.3.5", "198.51.100.7")])
+        self.assertEqual(got, ["ctflush", ("/hd", ["10.8.3.5"]),
+                               ("/hd", [["10.8.3.5", "203.0.113.81"], ["10.8.3.5", "198.51.100.7"]])])
 
     def test_nothing_to_cut(self):
-        for out in (json.dumps({"seen": 3, "deleted": 1, "cut": []}), json.dumps({"seen": 0, "deleted": 0}), "", "oops"):
-            self.assertEqual(self.run_drops(out)[0], ["ctflush"], out)
-        conns = json.dumps({"cut": [["10.8.3.5", 1, "203.0.113.81", 2]]})
-        self.assertEqual(self.run_drops(conns, t=mock.Mock(socks=None))[0], ["ctflush"])      # вход выключен
-        self.assertEqual(self.run_drops(conns, clients=[{"ip": "10.8.1.2", "public_key": "a", "proto": "awg"}])[0], ["ctflush"])
+        ask = ("/hd", ["10.8.3.5"])
+        self.assertEqual(self.run_drops([]), ["ctflush", ask])
+        self.assertEqual(self.run_drops([("10.8.3.5", "203.0.113.80")]), ["ctflush", ask])
+        self.assertEqual(self.run_drops(t=mock.Mock(socks=None)), ["ctflush"])                # вход выключен
+        self.assertEqual(self.run_drops(clients=[{"ip": "10.8.1.2", "public_key": "a", "proto": "awg"}]), ["ctflush"])
 
     def test_a_silent_program_does_not_stop_the_pass(self):
-        conns = json.dumps({"cut": [["10.8.3.5", 1, "203.0.113.81", 2]]})
+        ask = ("/hd", ["10.8.3.5"])
         for err in (socket.timeout("x"), ConnectionRefusedError(), ValueError("answer too long")):
-            self.assertEqual(self.run_drops(conns, cut=mock.Mock(side_effect=err))[0], ["ctflush"])
+            self.assertEqual(self.run_drops(err), ["ctflush", ask])
+            self.assertEqual(self.run_drops([("10.8.3.5", "203.0.113.81")], cut=mock.Mock(side_effect=err)), ["ctflush", ask])
 
     def test_the_words(self):
         """Обещания «переподключатся по новому пути» больше нет: приложение, которое только читает, у VPN не переподключится."""
