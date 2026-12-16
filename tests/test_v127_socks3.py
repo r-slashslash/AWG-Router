@@ -393,7 +393,7 @@ class ShellTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.sd)), ["clientsTable", "run", "socks.conf"])   # пользователи — на месте
 
     def test_rollback_with_only_the_socks_input(self):
-        fns = "".join(sh_fn(n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "has_1270",
+        fns = "".join(sh_fn(n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
                                           "leave_router"))
         r, ls = self.run_sh(fns + f'leave_router "{self.tmp}"\necho "rc=$?"\n', SOCKS_THERE="1")
         self.assertTrue(any("python3 -m app.leave" in x for x in ls), ls)

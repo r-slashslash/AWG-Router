@@ -889,7 +889,10 @@ def awg_gone(hand: bool = False) -> AwgOff | None:
     перезапускается, переименован прерванной сменой порта — его вернёт recover_renamed) или его сейчас пересоздаёт установщик.
     Docker не ответил — исключение: «не знаю», а не «нет»."""
     from . import selfupdate          # selfupdate импортирует system: здесь — при вызове
-    if selfupdate.installer_running() or _mode_move_marked():
+    # переход режима оборван: сервер вернёт recover_renamed или следующий запуск установщика. Но если он уже на хосте, своего
+    # контейнера не будет, и ждать нечего: маршрутизатор, WireGuard и SOCKS5 работают без него (Ч4б.02)
+    moved = bool(_cut_move_name()) and _served_by_host()
+    if selfupdate.installer_running() or _mode_move_marked() and not moved:
         return None
     name = config.AWG_CONTAINER
     if name:
@@ -898,7 +901,9 @@ def awg_gone(hand: bool = False) -> AwgOff | None:
     else:
         mark = _port_mark_get().get("old")
         for n in {x.lstrip("/") for c in docker_get("/containers/json?all=1") or [] for x in c.get("Names", [])}:
-            if n.startswith("amnezia-awg") and (n == mark or not _ASIDE.fullmatch(n)):
+            # сервер уже на хосте — отложенные не в счёт все: и контейнер приложения давнего переноса («-app-») вернулся бы зря
+            if n in ("amnezia-awg", "amnezia-awg2") if moved else \
+                    n.startswith("amnezia-awg") and (n == mark or not _ASIDE.fullmatch(n)):
                 return None
         name = awg_off_load().get("name") or "amnezia-awg2"
     host = _own_server_dir()
@@ -1892,7 +1897,8 @@ def _iface_in(name: str, iface: str) -> bool:
 # под обычным именем тогда есть, и возврата нет.
 RECOVER_AFTER = 60
 _RENAMED = re.compile(r"(amnezia-awg2?)-(?:old|prev|app)-\d{8}-\d{6}")
-_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved)-\d{8}-\d{6}")      # отложены нарочно: сервером им уже не быть (awg_gone)
+# отложены нарочно, сервером им уже не быть (awg_gone); «-next-» — новый контейнер выключенного, которому обновление не успело дать имя
+_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved|next)-\d{8}-\d{6}")
 recovered: list[str] = []          # что вернули (движок пишет это в журнал событий)
 undone: list[str] = []             # кому вернули прежний конфиг после смены порта, оборванной до остановки (Л4.07)
 
@@ -1906,10 +1912,44 @@ def _docker_time(s) -> float:
         return 0.0
 
 
-def recover_renamed() -> str | None:
+_MOVED = re.compile(r"amnezia-awg2?-moved-\d{8}-\d{6}")
+
+
+def _cut_move_name() -> str | None:
+    """Перенос «контейнер → хост» (install.sh, move_server) начат и не закончен: контейнер, который он откладывает. Имя — во
+    второй строке data/mode-from: она пишется до первого изменения, а файл уходит, когда запущена новая панель."""
+    try:
+        with open(os.path.join(config.DATA_DIR, "mode-from")) as f:
+            line = (f.read().split("\n") + [""])[1]
+    except OSError:
+        return None
+    m = re.fullmatch(r"(amnezia-awg2?) [a-z-]+", line)
+    return m.group(1) if m else None
+
+
+def _served_by_host() -> bool:
+    """Сервер AmneziaWG уже на хосте: служба включена (или выключатель панели записан о хосте) — граница та же, что у установщика
+    (recover_move): до включённой службы там может не быть ни правил «до панели», ни имён клиентов. Не узнать — «на хосте»:
+    вернуть контейнер рядом с работающим сервером хуже, чем подождать установщика."""
+    if awg_off_load().get("mode") == "host":
+        return True
+    t = HostTarget(config.AWG_IFACE or "awg0")
+    if not t.exists:
+        return False
+    try:
+        return t.native(["systemctl", "is-enabled", "--quiet", t.unit], check=False, timeout=20).returncode == 0
+    except (SysError, OSError, subprocess.SubprocessError) as e:
+        log.warning("is the AmneziaWG server on the host in service: %s", e)
+        return True
+
+
+def recover_renamed(start: bool = True) -> str | None:
     """Контейнер сервера, оставшийся переименованным после прерванной смены порта или обновления: вернуть ему
     имя и автозапуск и запустить. Смена порта, прерванная ещё до переименования, оставляет контейнер с обычным
-    именем выключенным и без автозапуска — его тоже. → имя или None."""
+    именем выключенным и без автозапуска — его тоже. Так же — перенос сервера на хост, оборванный выключением (Ч4б.02):
+    контейнер остановлен или уже отложен («-moved-»), а сервера на хосте нет. start=False — AmneziaWG выключен в панели:
+    отложенному переносом или обновлением («-prev-»: выключенный установщик тоже делает заново из нового образа, Ч6.26) —
+    только имя (сервер тогда снова «выключен», а не «контейнера нет»). → имя или None."""
     if config.AWG_MODE != "container" or config.AWG_CONTAINER:
         return None
     try:
@@ -1924,9 +1964,24 @@ def recover_renamed() -> str | None:
     # установщик, ставя новый сервер вместо неисправного, — нарочно, его не возвращаем
     mark = _port_mark_get()
     mf = _RENAMED.fullmatch(str(mark.get("old") or ""))
+    # оборванный перенос на хост — первым: рядом может лежать и контейнер приложения давнего переноса («-app-»), и он не
+    # сервер этих клиентов; сервер уже на хосте — не возвращать никого
+    moving = _cut_move_name()
+    if moving and moving not in names and _served_by_host():
+        return None
+    if not start and not moving and not (mf and "-prev-" in mark["old"] and mark["old"] in names and mf.group(1) not in names):
+        return None
     cands = sorted((n for n in names if _RENAMED.fullmatch(n) and ("-prev-" in n or "-app-" in n or n == mark.get("old"))),
                    key=lambda n: n[-15:])
-    if cands:
+    if not start and not moving:
+        old, name = mark["old"], mf.group(1)
+    elif moving:
+        name = moving
+        old = name if name in names else max((n for n in names if _MOVED.fullmatch(n) and n.startswith(f"{name}-moved-")),
+                                             key=lambda n: n[-15:], default=None)
+        if old is None or old == name and not start:
+            return None
+    elif cands:
         old = cands[-1]
         name = _RENAMED.fullmatch(old).group(1)
         if name in names:
@@ -1958,20 +2013,35 @@ def recover_renamed() -> str | None:
             # в нём уже конфиг с новым портом, а Docker открывает прежний: без возврата конфига VPN бы не заработал
             docker_api("PUT", f"/containers/{q(old)}/archive?path={q(mark['dir'])}",
                        body=_tar_one(f"{mark['iface']}.conf", mark["conf"]), timeout=30)
+        if moving and old != name:
+            _host_move_undo()
         if old != name:
             docker_api("POST", f"/containers/{q(old)}/rename?name={q(name)}")
+        if not start:
+            log.warning("container %s was set aside by an interrupted move to the host or update: its name %s is back", old, name)
+            if by_mark:
+                _port_mark(None)
+            return name
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
         _gate_app(name, info)
         docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
     except (SysError, OSError) as e:
         log.warning("container %s left off, could not bring it back: %s", old, e)
         return None
-    log.warning("container %s was left off by an interrupted port change or update: brought back as %s and started",
+    log.warning("container %s was left off by an interrupted port change, update or move: brought back as %s and started",
                 old, name)
     if by_mark:
         _port_mark(None)
     recovered.append(name)
     return name
+
+
+def _host_move_undo() -> None:
+    """Что оборванный перенос успел написать на хост, а в службу не включил, — в сторону, как при неудаче переноса (и как
+    recover_move установщика): иначе следующий перенос на хост отказал бы («уже есть»), а установщик спрашивал бы о нём."""
+    if HostTarget(config.AWG_IFACE or "awg0").exists:
+        from . import movehost            # movehost импортирует system: здесь — при вызове
+        movehost.undo()
 
 
 def _gate_app(name: str, info: dict) -> None:
@@ -2499,7 +2569,8 @@ def discover(awg_on: bool = True, missing_ok: bool = False) -> Target:
             start_app_container(ready=_router_up)
             name = find_amnezia_container() or recover_renamed()
         else:
-            name = find_amnezia_any()       # выключен: и остановленный (обычно — остановленный)
+            # выключен: и остановленный (обычно — остановленный); отложенному оборванным переносом — его имя назад
+            name = find_amnezia_any() or recover_renamed(start=False)
         if mode == "container" and missing_ok and (config.AWG_CONTAINER or not name):
             gone = awg_gone(hand=awg_on)
             if gone is not None:
@@ -2660,6 +2731,53 @@ def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, st
         t.native(["systemctl", "enable", "--now", f"awg-quick@{t.iface}"], timeout=60)
     open_firewall_udp(t, port)
     t.exists = True
+
+
+# Порт новой установки сразу на хосте (AWG_INIT_PORT в окружении контейнера панели) остаётся там, пока контейнер не
+# пересоздадут, — и панель, не найдя сервера, делала по нему новый пустой: после переноса сервера в свой контейнер, который
+# оборвало питание (Ч4б.01), после замены сервера, когда установщик уже отложил прежний (Ч4б.09), после пропажи конфига. Теперь
+# сервер по нему делается один раз. Запись — файлом, а не в state.json: восстановление копии заменяет состояние целиком, а новая
+# установка поверх сохранённых настроек должна его сделать снова — установщик пишет «want <порт>», панель — «made <порт>»
+INIT_SERVER = os.path.join(config.DATA_DIR, "init-server")
+
+
+def init_port(there: bool) -> int:
+    """Порт, на котором панель режима хоста ещё должна сделать новый сервер AmneziaWG, или 0. there — сервер на хосте есть:
+    сделан, запомнить. Записи нет (`.env` руками) — сделать; «want» с другим портом — просил не этот контейнер панели, а новая
+    установка, которая ещё не запустила свой; запись не читается — не делать."""
+    port = config.AWG_INIT_PORT
+    if not port:
+        return 0
+    try:
+        with open(INIT_SERVER) as f:
+            rec = f.read().split()
+    except FileNotFoundError:
+        rec = []
+    except OSError as e:
+        log.warning("init-server: %s", e)
+        return 0
+    if rec[:1] == ["made"]:
+        return 0
+    if there:
+        tmp = INIT_SERVER + ".tmp"
+        try:
+            with open(tmp, "w") as f:
+                f.write(f"made {port}\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, INIT_SERVER)
+        except OSError as e:            # нет места: проход из-за этого не останавливать, следующий запишет
+            log.warning("init-server: %s", e)
+        return 0
+    return 0 if rec[:1] == ["want"] and rec[1:] != [str(port)] else port
+
+
+def keys_stay(d: str | None, what: str) -> str:
+    """Хвост строки о снятом сервере WireGuard или SOCKS5: где остались его ключи и пользователи. Удаление панели, которое
+    уносит и их («Remove them too» — серверы или папку панели; AWGR_DROP, AWGR_PURGE установщика), — без него: «stay in …»
+    стояло за две строки до «removed» (Ч1б.05)."""
+    going = "1" in (os.environ.get("AWGR_DROP"), os.environ.get("AWGR_PURGE"))
+    return f" ({what} stay in {d})" if d and not going else ""
 
 
 # Пометка правил ufw, которые добавляют панель и установщик (этап 2.4, часть 6б; install.sh: UFW_MARK): удаление панели «убрать
