@@ -1,4 +1,4 @@
-# ВРЕМЕННЫЙ стенд проверки Ч, часть 4б, на тестовом VPS в России (основа — audit/vps25 этапа 2.5). Фаза phase:q — новая установка в режиме
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 4б, на тестовом VPS в России (основа — audit/vps25 этапа 2.5). Фаза phase:w — новая установка в режиме
 # хоста → «хост → контейнер», питание пропало после точки невозврата → та же команда → сервер клиентов руками на место → «контейнер → хост»,
 # питание пропало посреди → та же команда → до конца → удаление «оставить», новая установка поверх → перезагрузка → VPS как был. phase:cl — уборка.
 # Удалить с веткой audit-tmp-ch4b-vps; метку audit-ch4b-vps в ghcr.io — владелец.
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:q')
+    if: contains(github.event.head_commit.message, 'phase:w')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -37,7 +37,7 @@ jobs:
           echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
           docker buildx imagetools inspect --raw "$p" | python3 -c 'import json,sys; m=json.load(sys.stdin); print("manifest:", m.get("mediaType"), "layers", sum(l.get("size", 0) for l in m.get("layers", [])) // 1024, "KB" if "layers" in m else [x.get("platform") for x in m.get("manifests", [])])' || true
   q1:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [images]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
@@ -76,7 +76,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   qw1:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [q1]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -84,7 +84,7 @@ jobs:
       - name: Let the VPS reboot before its next job is picked up
         run: sleep 330
   q2:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [qw1]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
@@ -114,7 +114,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   qw2:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [q2]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -122,7 +122,7 @@ jobs:
       - name: Let the VPS reboot before its next job is picked up
         run: sleep 330
   q3:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [qw2]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
@@ -155,7 +155,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   qw3:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [q3]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -163,7 +163,7 @@ jobs:
       - name: Let the VPS reboot before its next job is picked up
         run: sleep 330
   q4:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [qw3]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
