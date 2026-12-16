@@ -724,16 +724,21 @@ class InstallerShellTest(unittest.TestCase):
     # ---------------------------------------------------------------- удаление и режим хоста
     def test_router_down(self):
         body = f'DIR="{self.tmp}"\ntouch "$DIR/data/link.json"\n' + sh_fn(self.sh, "socks_down") + sh_fn(self.sh, "wg_host_down") + sh_fn(self.sh, "router_down") + "router_down\n"
-        r, log = self.run_sh(body, NET_THERE="1")
+        nft = 'nft() { echo "nft $*" >>"$DIR/nft.log"; }\n'
+        r, log = self.run_sh(nft + body, NET_THERE="1")
         for x in ("docker rm -f awg-router-net", "docker volume rm awgr-router", "docker network rm awgr-link"):
             self.assertIn(x, log)
+        with open(os.path.join(self.tmp, "nft.log")) as f:
+            got = f.read()
+        self.assertIn("nft delete table inet awgr_out", got)
+        self.assertIn("nft delete table inet awgr_gate", got)      # ворота без срока (Ч2а3.03): закрытыми не остаются
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "data", "link.json")))
 
     def test_host_mode_takes_the_router_away(self):
         s = self.sh
         a = s.index("# Host mode (a move to the host, --reconfigure)")
         part = s[a:s.index("\nfi\n", a)]
-        self.assertLess(part.index("docker compose stop awg-router"), part.index("python3 -m app.leave --free"))
+        self.assertLess(part.index("\n  panel_pause "), part.index("python3 -m app.leave --free"))
         self.assertLess(part.index("python3 -m app.leave --free"), part.index("router_down"))
         self.assertLess(a, s.index('step "Starting"'))
         self.assertIn('rm -f "$SRV_DATA"/awgr-guard-*.nft', part)

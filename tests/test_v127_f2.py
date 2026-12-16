@@ -120,8 +120,7 @@ class FakeDocker:
         return [mock.patch.object(system, "docker_get", side_effect=self.get),
                 mock.patch.object(system, "docker_api", side_effect=self.api),
                 mock.patch.object(system, "_container_target", side_effect=self.target),
-                mock.patch.object(system, "gate_close", side_effect=lambda ports, forever=False: self.log.extend(
-                    [("gate", ports)] + ([("forever", ports)] if forever else []))),
+                mock.patch.object(system, "gate_close", side_effect=lambda ports: self.log.append(("gate", ports))),
                 mock.patch.object(system, "gate_open", side_effect=lambda always=False: self.log.append(("open",))),
                 mock.patch.object(system, "discover", side_effect=AssertionError("discover"))]
 
@@ -252,8 +251,6 @@ class LeaveStoppedTest(unittest.TestCase):
         done = self.idx(lambda x: x[0] == "dismantle")
         self.assertLess(gate, start)                         # порт закрыт до запуска: своим NAT клиенты не пройдут
         self.assertLess(start, done)
-        # без срока: панель остановлена — умри перенос до правил, через GATE_SECS клиенты шли бы мимо выходов (Х1-07)
-        self.assertIn(("forever", [4711]), self.d.log)
         name, srv, hold = dis.call_args.args
         self.assertEqual(name, "amnezia-awg2")
         self.assertIsNotNone(srv)                            # вход работает: правила «до панели» — в его сеть
@@ -385,7 +382,7 @@ class InstallerAliveTest(unittest.TestCase):
         self.assertFalse(self.running(p.pid))
 
     def test_live_bash(self):
-        p = subprocess.Popen(["bash", "-c", "sleep 30"])
+        p = subprocess.Popen(["bash", "-c", "sleep 30; :"])     # одну команду bash заменяет собой (Ч5.05)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         self.assertTrue(self.running(p.pid))
@@ -394,7 +391,7 @@ class InstallerAliveTest(unittest.TestCase):
         self.assertFalse(self.running(os.getpid()))          # процесс есть, но это не установщик (python)
 
     def test_stale_mark_still_stale(self):
-        p = subprocess.Popen(["bash", "-c", "sleep 30"])
+        p = subprocess.Popen(["bash", "-c", "sleep 30; :"])     # одну команду bash заменяет собой (Ч5.05)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         old = time.time() - selfupdate.STALE - 60
@@ -530,7 +527,7 @@ class ShellTest(unittest.TestCase):
         self.assertIn("rc=0", out)
 
     def test_setsid_is_used(self):
-        line = next(ln for ln in sh_fn("leave_router").splitlines() if "python3 -m app.leave" in ln)
+        line = next(ln for ln in sh_fn("leave_router").replace("\\\n", " ").splitlines() if "python3 -m app.leave" in ln)
         self.assertIn('${sid[@]+"${sid[@]}"} docker compose run', line)
         self.assertIn("sid=(setsid -w)", sh_fn("leave_router"))
 
@@ -672,6 +669,7 @@ class ShellTest(unittest.TestCase):
         body = (f'DIR="{self.tmp}" SRV_DATA="{self.tmp}/awg-server/data" AWG_MODE=host ROUTER=awg-router-net '
                 'LINK_NET=awgr-link\nstep() { :; }; ok() { :; }; warn() { echo "WARN $1"; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
+                + "NAME=awg-router\n" + sh_fn("panel_pause")
                 + sh_fn("last_line") + sh_fn("app_autostart_back") + sh_fn("has_1270") + self.host_block())
         r, log = self.run_sh(body)
         ls = self.lines(log)
@@ -690,7 +688,7 @@ class ShellTest(unittest.TestCase):
         body = (f'DIR="{self.tmp}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old ROUTER=awg-router-net '
                 'LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
-                + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + self.badpanel_block())
+                + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + self.badpanel_block())
         return self.run_sh(body, **env)
 
     def test_older_panel_back_without_the_router(self):

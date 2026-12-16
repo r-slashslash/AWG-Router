@@ -229,7 +229,7 @@ class InstallerMoveTest(unittest.TestCase):
                     DIR="{self.tmp}"; ENV_FILE="$DIR/.env"; SRV_DATA="$DIR/awg-server/data"; IMAGE=awg-router:latest
                     HOSTCONF="$DIR/etc/amnezia/amneziawg/awg0.conf"; HAVE_DOCKER=1; RECONF=${{RECONF:-0}}
                     HOST_UNIT="$DIR/etc/systemd/system/awg-quick@.service"; HOST_BIN="$DIR/usr/local/bin"
-                    WG_BIN="$DIR/usr/local/lib/awg-router"
+                    WG_BIN="$DIR/usr/local/lib/awg-router"; NAME=awg-router
                     B=; N=; step() {{ echo "STEP $1"; }}; ok() {{ echo "OK $1"; }}; warn() {{ echo "WARN $1"; }}
                     die() {{ echo "DIE $1"; exit 1; }}
                     envget() {{ [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }}
@@ -254,6 +254,10 @@ class InstallerMoveTest(unittest.TestCase):
         return self.part("# ------------------------------------------------------------------ AmneziaWG server",
                          'case "$INSTALL_AWG" in') + '\necho "MODE=$AWG_MODE MOVE=$MOVE_FROM INSTALL=$INSTALL_AWG"\n'
 
+    def gone_block(self):
+        """Прежний сервер уходит в последний миг (Ч4б.09): сам шаг — перед созданием нового или запуском панели."""
+        return self.mode_block() + self.part("replaced_gone() {", "\n}\n") + "\n}\nreplaced_gone\n"
+
     def test_choose_move(self):
         self.container("amnezia-awg2")
         # 1.27.0, этап 2.3, часть 5а: у контейнера не панелью первым — перенос в свой контейнер панели, на хост — третий
@@ -275,6 +279,8 @@ class InstallerMoveTest(unittest.TestCase):
         # #25: папку /opt/awg-router удалили, а контейнер этого установщика работает без конфига и держит порт
         self.container("amnezia-awg2", conf=False, ours=True)
         out, log = self.run_sh(self.mode_block(), answers="2", RECONF="1")
+        self.assertNotIn("docker rename", log)                      # вопросы ещё идут: ничего не тронуто
+        out, log = self.run_sh(self.gone_block(), answers="2", RECONF="1")
         self.assertIn("has no AmneziaWG config", out)
         self.assertNotIn("Found an AmneziaWG server in the Docker container", out)
         self.assertIn("MODE=host MOVE= INSTALL=host", out)          # «на хосте» — уже без занятого порта
@@ -282,10 +288,10 @@ class InstallerMoveTest(unittest.TestCase):
         self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-empty-\d{8}-\d{6}")
 
     # Л5.02, Л5.05: «конфига нет» — только ответ самого поиска; сервер приложения AmneziaVPN не заменяется молча
-    def update_run(self, **env):
+    def update_run(self, gone=False, **env):
         with open(os.path.join(self.tmp, ".env"), "w") as f:
             f.write("AWG_MODE=container\n")
-        return self.run_sh(self.mode_block(), **env)
+        return self.run_sh(self.gone_block() if gone else self.mode_block(), **env)
 
     def changed_nothing(self, log):
         for cmd in ("docker rename", "docker update --restart no", "docker stop"):
@@ -336,7 +342,7 @@ class InstallerMoveTest(unittest.TestCase):
         out, log = self.update_run()
         self.assertIn("DIE Container amnezia-awg2 has no AmneziaWG config: nothing was changed", out)
         self.changed_nothing(log)
-        out, log = self.update_run(AWGR_REPLACE="yes", AWGR_INSTALL="container", AWGR_AWG_PORT="42000")
+        out, log = self.update_run(gone=True, AWGR_REPLACE="yes", AWGR_INSTALL="container", AWGR_AWG_PORT="42000")
         self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-empty-\d{8}-\d{6}")
         self.assertIn("INSTALL=container", out)
 
@@ -349,7 +355,8 @@ class InstallerMoveTest(unittest.TestCase):
         self.changed_nothing(log)
 
     def move_block(self):
-        return (self.part("move_server() {", "\n}\n") + "\n}\n" +
+        return ('MODE_FROM="$DIR/data/mode-from"\n' + self.part("hooks_note() {", "\n}\n") + "\n}\n" +
+                self.part("move_server() {", "\n}\n") + "\n}\n" +
                 self.part('if [ -n "$MOVE_FROM" ]; then\n  step "Moving', "\nfi\n") + "\nfi\n" +
                 'echo "MODE=$AWG_MODE"; cat "$ENV_FILE"\n')
 
@@ -431,7 +438,8 @@ class InstallerMoveTest(unittest.TestCase):
         self.container("amnezia-awg2", ours=True)
         out, log = self.run_sh(self.uninstall_block(), answers="yes,1", NO_IMAGE="1")
         self.assertNotIn("compose run", log)
-        self.assertIn("The panel image is gone", out)
+        self.assertIn("There is no panel image", out)
+        self.assertNotIn("already took", out)               # «прошлое удаление уже сняло правила» — бывало неправдой (Ч4а.09)
         out, log = self.run_sh(self.uninstall_block(), answers="yes,1")
         self.assertIn("python3 -m app.uninstall", log)
 
@@ -504,13 +512,13 @@ class InstallerMoveTest(unittest.TestCase):
         out, log = self.run_sh(self.mode_block(), answers="3,1", RECONF="1")
         self.assertIn("Where should the new tunnels run?", out)
         self.assertIn("MODE=container MOVE= INSTALL=container", out)
-        self.assertIn("systemctl disable --now awg-quick@awg0", log)
+        # Ч4б.09: пока идут вопросы, скачивание и модуль, прежний сервер работает
+        self.assertNotIn("systemctl", log)
+        self.assertEqual(self.removed(), [])
+        out, log = self.run_sh(self.gone_block(), answers="3,1", RECONF="1")
+        self.assertLess(log.index("docker compose stop awg-router"), log.index("systemctl stop awg-quick@awg0"))
+        self.assertIn("systemctl disable awg-quick@awg0", log)
         self.assertEqual(len(self.removed()), 1)
-        # порт свободен: старый сервер остановлен раньше выбора порта (с 1.27.0 порт не спрашивается — случайный свободный)
-        with open(os.path.join(ROOT, "install.sh")) as f:
-            sh = f.read()
-        fn = sh[sh.index("ask_install() {"):]
-        self.assertLess(fn.index("retire_host_server; REPLACE_HOST=0"), fn.index("    ask_port\n"))
 
     def test_update_does_not_ask(self):
         self.host_server()                                       # .env уже говорит AWG_MODE=host
@@ -527,7 +535,7 @@ class InstallerMoveTest(unittest.TestCase):
 
     def test_host_server_replace_from_env(self):
         self.host_server()
-        out, log = self.run_sh(self.mode_block(), AWGR_REPLACE="yes", AWGR_INSTALL="host", AWGR_AWG_PORT="42000",
+        out, log = self.run_sh(self.gone_block(), AWGR_REPLACE="yes", AWGR_INSTALL="host", AWGR_AWG_PORT="42000",
                                RECONF="1")
         self.assertNotIn("What should the panel manage", out)
         self.assertIn("MODE=host MOVE= INSTALL=host", out)

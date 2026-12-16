@@ -84,7 +84,7 @@ class _HostBase(Shell):
         return os.path.join(self.data, "mode-from")
 
 
-MOVE = (sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
+MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("hooks_note") + sh_fn("own_log") + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
         + sh_fn("has_1270") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
         + sh_fn("port_busy") + sh_fn("udp_busy") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
@@ -111,7 +111,8 @@ class MoveHostTest(_HostBase):
         self.assertEqual(len(old), 1)                                       # прежние файлы своего — в сторону
         with open(os.path.join(os.path.dirname(self.srv), old[0], "awg0.conf")) as f:
             self.assertIn("21892", f.read())
-        self.assertTrue(os.path.exists(self.mark))                          # снимает блок «тот же переход» после правил
+        with open(self.mark) as f:                                          # снимает запуск новой панели; в ней — куда папка
+            self.assertEqual(f.read().splitlines()[1], os.path.join(self.tmp, moved[0]))
         i = lambda p: at(ls, p)  # noqa: E731
         order = [i(lambda x: x == "docker update --restart always awg-router"),
                  i(lambda x: "compose stop awg-router" in x),
@@ -231,7 +232,7 @@ class MoveAppCheckOwnTest(Shell):
 
 # ============================================================ обрыв: следующий запуск доводит или возвращает
 RECOVER = (sh_fn("our_container") + sh_fn("envget") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container")
-           + sh_fn("router_made_go") + sh_fn("recover_cut")
+           + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("recover_cut")
            + between("# A move or a switch of the mode cut off midway — put right before", 'AMN_STOPPED=""'))
 
 
@@ -277,7 +278,7 @@ class RecoverCutTest(_HostBase):
         self.assertIn("MOVED=1 MODE=container PREV=host", r.stdout)
         c = self.get_state()["amnezia-awg2"]
         self.assertEqual((c["status"], c["policy"]), ("running", "always"))
-        self.assertTrue(os.path.exists(self.mark))                          # снимет блок «тот же переход»
+        self.assertTrue(os.path.exists(self.mark))                          # снимет запуск новой панели
         self.assertNotIn("systemctl enable --now awg-quick@awg0", ls)
 
     def test_folder_aside_switched_off(self):
@@ -301,7 +302,7 @@ class RecoverCutTest(_HostBase):
 
 class LeaveBlockTest(_HostBase):
     """Блок «тот же переход» (app.leave --host) — и когда папки хоста уже нет (перенос, новый сервер вместо прежнего): правила
-    панели и туннели выходов режима хоста — с хоста прочь; отметка переноса — прочь в конце."""
+    панели и туннели выходов режима хоста — с хоста прочь; отметка переноса остаётся до запуска новой панели (Ч4б.02)."""
     BLK = between("# After a move of the host's server into our container (move_host)",
                   "\n# ------------------------------------------------------------------ port 80")
 
@@ -315,7 +316,7 @@ class LeaveBlockTest(_HostBase):
         r, ls = self.run_blk()
         self.assertTrue([x for x in ls if "app.leave --host" in x], ls)
         self.assertIn("Taking the panel's rules of host mode off the host", r.stdout)
-        self.assertFalse(os.path.exists(self.mark))
+        self.assertTrue(os.path.exists(self.mark))
 
     def test_folder_there_as_before(self):
         r, ls = self.run_blk()
@@ -324,14 +325,13 @@ class LeaveBlockTest(_HostBase):
     def test_not_after_container_mode(self):
         r, ls = self.run_blk("container")
         self.assertEqual(ls, [])
-        self.assertFalse(os.path.exists(self.mark))
 
 
 # ============================================================ вопрос и «новый сервер»
 QUESTION = (sh_fn("envget") + sh_fn("have_tty") + sh_fn("choose") + sh_fn("our_container")
             + 'ask() { printf "%s" "$1"; REPLY="${ANSWER:-$2}"; }\n'
-            + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\nretire_broken() { :; }\n'
-            + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "retire_broken     #")
+            + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\n'
+            + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "# A server on the host puts the panel's rules in by itself")
             + 'echo "MODE=$AWG_MODE HOST_MOVE=$HOST_MOVE REPLACE=${REPLACE_HOST:-0}"\n')
 
 
@@ -373,7 +373,7 @@ class FreshAfterHostModeTest(_HostBase):
     """Новый сервер в контейнере после режима хоста («A new AmneziaWG server instead», AWGR_REPLACE): прежние файлы своего
     контейнера — в сторону, новые ключи (раньше брался сервер дня перехода на хост — с его портом и клиентами)."""
     ASK = (sh_fn("ask") + sh_fn("choose") + sh_fn("port_busy") + sh_fn("awg_port_problem") + sh_fn("awg_random_problem")
-           + sh_fn("random_port") + sh_fn("saved_port") + sh_fn("ask_port") + 'retire_broken() { :; }\n'
+           + sh_fn("random_port") + sh_fn("saved_port") + sh_fn("ask_port") + sh_fn("replaced_port") + sh_fn("conf_port")
            + 'AWG_AVOID=" 1194 "\n' + sh_fn("ask_install") + 'ask_install; echo "HOW=$INSTALL_AWG PORT=$AWG_PORT FRESH=${SRV_FRESH:-0}"\n')
 
     def test_saved_port_only_outside_host_mode(self):
@@ -567,12 +567,15 @@ class ModeFromTest(_HostBase):
         i = SH.index(MODE_BLOCK)
         self.assertLess(SH.index('cat > "$ENV_FILE" <<EOF', i) - i, 900)   # перед записью .env
         self.assertLess(SH.index("\nrecover_cut\n"), SH.index('PREV_AWG_MODE="$AWG_MODE"'))
-        end = SH.index('rm -f "$HOST_MOVE_MARK" "$MODE_FROM"')
-        self.assertLess(SH.index("python3 -m app.leave --host"), end)       # после блока «тот же переход»
-        self.assertLess(SH.index("  move_host || true"), end)
-        mv = SH.index('if ! move_server "$MOVE_FROM"; then')
-        self.assertLess(mv, SH.index('rm -f "$MODE_FROM"', mv))            # перенос на хост: назад в контейнер нельзя
-        self.assertLess(SH.index('rm -f "$MODE_FROM"', mv), SH.index("Removing the router of the container mode"))
+        # Ч4б.02: отметки — до запуска новой панели, не раньше: после отключения посередине вернётся прежняя (always)
+        end = SH.index('rm -f "${HOST_MOVE_MARK:-}" "${MODE_FROM:-}"')
+        up = SH.index('docker compose up -d --no-build --force-recreate >"$DIR/data/up.log" 2>&1 || {')
+        self.assertLess(up, end)
+        self.assertLess(end, SH.index("Waiting for start-up and the certificate"))
+        main = SH[SH.index('AWG_MODE="$(envget AWG_MODE)"; ACCESS='):end]
+        self.assertEqual(re.findall(r"^.*rm -f.*(?:MODE_FROM|HOST_MOVE_MARK).*$", main, re.M),
+                         ['    rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"',       # перенос не вышел: всё назад
+                          '    rm -f "$MODE_FROM"     # nothing has moved: container mode again'])
 
 
 class UdpBusyTest(_HostBase):

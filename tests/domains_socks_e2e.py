@@ -46,6 +46,19 @@ try:
     s.connect((sys.argv[1],80)); print(s.recv(100).decode())
 except OSError as e: print("FAIL", type(e).__name__, e.errno)
 """
+# сколько ждать первый байт сайта через выход: hev отвечает на TCP клиента сам, а к прокси идёт следом — меньшее из пяти, мс
+CLIENT_FIRST = r"""
+import socket,sys,time
+best=None
+for _ in range(5):
+    s=socket.socket(); s.settimeout(5); t=time.monotonic()
+    try:
+        s.connect((sys.argv[1],80)); ok=s.recv(100)
+    except OSError as e: print("FAIL", type(e).__name__); sys.exit()
+    s.close()
+    if ok: best=min(best or 1e9,(time.monotonic()-t)*1000)
+print(round(best) if best else "EMPTY")
+"""
 # соединение с данными клиента: TLS ClientHello с именем, запрос HTTP или просто байты
 CLIENT_HELLO = r"""
 import socket,ssl,sys
@@ -321,6 +334,18 @@ def speed(ip, port, name, secs=4.0):
         return 0.0
 
 
+def road(ms):
+    """Дорога клиент — сервер и сервер — прокси, по ms туда и обратно (0 — без неё): замеры под пределом — с ней. Когда от
+    сервера через прокси до сайта — сотые доли миллисекунды (у людей такого нет), TCP внутри hev теряет пакеты в очереди предела
+    пачками и даёт 2–8 из 20 Мбит/с — смотря по тому, через сколько после соединения пошли данные; от 1 мс скорость у всех
+    сборок одна, и когда прокси стоит на том же сервере (Ч6.07)."""
+    for ns, dev in (("cli", "c0"), ("amz", "awg0"), ("prx", "p0"), ("inet", "i1")):
+        sh(ns, "tc", "qdisc", "del", "dev", dev, "root")
+        if ms:
+            p = sh(ns, "tc", "qdisc", "add", "dev", dev, "root", "netem", "delay", f"{ms / 2}ms", "limit", "20000")
+            assert p.returncode == 0, p.stderr
+
+
 def shared_limit(procs, pol):
     """Предел выхода SOCKS5 20 Мбит/с на загрузку — общий для туннеля (hev) и посредника."""
     cap = 20
@@ -473,6 +498,10 @@ def main():
         rules({"rules": [], "default": 1}, sniff=False)
         check("основной выход SOCKS5: TCP через прокси", tcp("8.8.8.8"), "PROXY")
         check("основной выход SOCKS5: UDP через прокси (UDP ASSOCIATE)", udp("8.8.8.8"), "PROXY-UDP")
+        # hev слал приветствие и логин с MSG_MORE и ждал ответа: ядро держало каждый пакет 200 мс (проверка Ч, Ч6.07; Dockerfile)
+        ms = sh("cli", sys.executable, "-c", CLIENT_FIRST, "8.8.8.8", timeout=40).stdout.strip()
+        check(f"первый байт через выход SOCKS5 с логином — без задержки программы выхода ({ms} мс)", ms,
+              lambda g: g.isdigit() and int(g) < 100)
         # 1.21.0: у SOCKS5 без галочки «Пропускать QUIC» UDP 443 — отказ (браузер сразу берёт TCP)
         UPS[0]["no_quic"] = True
         rules({"rules": [], "default": 1}, sniff=False)
@@ -500,8 +529,10 @@ def main():
         # общий предел скорости выхода SOCKS5 для туннеля и посредника
         procs["sni"].terminate()
         procs["sni"].wait(5)
+        road(5)
         shared_limit(procs, pol)
         rule_limits(procs)
+        road(0)
 
         # 1.21.0: правила по доменам не работают (посредника нет) и выбран блок — у таких клиентов всё в блок
         rules(pol, sniff=False, strict=True)

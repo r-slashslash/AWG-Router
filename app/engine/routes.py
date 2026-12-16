@@ -695,20 +695,27 @@ class RoutesMixin:
         pend = getattr(self, "_drops", None)
         if pend is None:
             pend = self._drops = {}
+        gen, at = getattr(self, "_drop_gen", 0) + 1, self.__dict__.setdefault("_drop_at", {})
         for ip, x in changed.items():
-            pend[ip] = {"old": pend.get(ip, x)["old"], "new": x["new"]}
-        self._drop_gen = getattr(self, "_drop_gen", 0) + 1
-        self._drop_sni = {"gen": self._drop_gen, "clients": dict(pend)}
+            pend[ip], at[ip] = {"old": pend.get(ip, x)["old"], "new": x["new"]}, gen
+        self._drop_gen = gen                    # последним: проход, который прочитал этот номер, смену уже видит
+        self._drop_sni = {"gen": gen, "clients": dict(pend)}
         self.trigger()
         return True
 
     def _run_drops(self, t: system.Target, st: dict) -> None:
         """После новых правил nftables: удалить записи conntrack соединений клиентов, чей путь сменился (ctflush.py в
-        сети сервера AWG). Соединения посредника правил по доменам закрывает он сам (_drop_sni в его настройках)."""
-        pend = getattr(self, "_drops", None)
+        сети сервера AWG). Соединения посредника правил по доменам закрывает он сам (_drop_sni в его настройках). Только
+        смены, которые этот проход видел (_drop_upto): сохранённая, пока он шёл, ждёт следующего — её правила ещё не стоят, и
+        запись, удалённая сейчас, завелась бы снова прежним путём и висела (решения Ч, часть 2: двое клиентов подряд)."""
+        left, at = getattr(self, "_drops", None) or {}, getattr(self, "_drop_at", {})
+        upto = getattr(self, "_drop_upto", None)
+        pend = {ip: x for ip, x in list(left.items()) if upto is None or at.get(ip, 0) <= upto}
         if not pend:
             return
-        self._drops = {}
+        for ip, x in pend.items():
+            if left.get(ip) is x:
+                left.pop(ip, None)
         lids = {lid for x in pend.values() for p in (x["old"], x["new"]) for lids, _ in p["rules"] for lid in lids}
         job = {"clients": {ip: {"old": {"rules": x["old"]["rules"], "default": x["old"]["default"]},
                                 "new": {"rules": x["new"]["rules"], "default": x["new"]["default"]}}
