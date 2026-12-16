@@ -272,7 +272,27 @@ def fail(name):
 C = S.setdefault("containers", {})
 rc = 0
 if tool == "docker":
-    if a[:1] == ["ps"]:
+    if S.get("docker_down"):                          # демон не отвечает: ошибкой отвечает любая команда
+        sys.stderr.write("Cannot connect to the Docker daemon\n")
+        sys.exit(1)
+    if a[:2] == ["compose", "run"]:                   # модули панели: коды app.uninstall по очереди (run_rc), потом 0
+        codes = S.get("run_rc", [])
+        rc = codes.pop(0) if "app.uninstall" in a and codes else 0
+        print(f"MODULE rc={rc}")
+    elif a[:2] == ["container", "inspect"]:
+        rc = 0 if a[-1] in C else 1
+    elif a[:1] == ["update"]:
+        rc = 0 if a[-1] in C else 1
+        if a[-1] in C:
+            C[a[-1]]["policy"] = a[1].split("=", 1)[1]
+    elif a[:2] == ["image", "inspect"]:
+        rc = 1 if S.get("no_image") else 0
+        print("" if rc else "sha256:panel")
+    elif a[:1] == ["inspect"] and "{{.State.Status}}" in a:
+        if a[-1] not in C:
+            sys.exit(1)
+        print(C[a[-1]].get("status", "running"))
+    elif a[:1] == ["ps"]:
         if "--filter" in a:
             anc = a[a.index("--filter") + 1].split("=", 1)[1]
             print("\n".join(n for n, c in C.items() if c.get("image") == anc))
@@ -307,7 +327,12 @@ elif tool == "ufw":
         R[:] = [r for r in R if r != spec and not r.startswith(spec + " comment ")]
         R.append(spec + (" comment '" + a[a.index("comment") + 1] + "'" if "comment" in a else ""))
 elif tool == "dpkg":
-    rc = 0 if a[-1] in S.get("pkgs", []) else 1
+    # -s: и у убранного пакета, от которого остались настройки («deinstall ok config-files»), код 0 — как у настоящего
+    rc = 0 if a[-1] in S.get("pkgs", []) or a[-1] in S.get("pkgs_rc", []) else 1
+    if rc == 0 and a[:1] == ["-s"]:
+        print(f"Package: {a[-1]}\nStatus: " + ("install ok installed" if a[-1] in S.get("pkgs", []) else "deinstall ok config-files"))
+elif tool == "modinfo":
+    rc = 0 if S.get("modinfo") else 1
 elif tool == "apt-mark":
     print("\n".join(S.get("auto", [])))
 elif tool == "apt-get":
@@ -338,7 +363,7 @@ elif tool == "ss":
 save()
 sys.exit(rc)
 '''
-TOOLS = ("docker", "ufw", "dpkg", "apt-mark", "apt-get", "rmmod", "sysctl", "systemctl", "ip", "ss")
+TOOLS = ("docker", "ufw", "dpkg", "apt-mark", "apt-get", "rmmod", "sysctl", "systemctl", "ip", "ss", "modinfo")
 
 
 def piece(start, end):
@@ -424,7 +449,7 @@ class Shell(unittest.TestCase):
         self.S["pkgs"] = ["amneziawg-dkms", "docker.io"]
         self.S["panic"] = "10"
         self.save()
-        os.makedirs(self.p("sys", "module", "amneziawg"))
+        os.makedirs(self.p("sys", "module", "amneziawg"), exist_ok=True)
         self.touch("etc", "modules-load.d", "amneziawg.conf", text="amneziawg\n")
         self.touch("etc", "sysctl.d", "90-awg-router-panic.conf", text="kernel.panic = 10\n")
         self.touch("apt", "sources.list.d", "amnezia-ubuntu-ppa-noble.sources",
@@ -582,13 +607,29 @@ class UfwTest(Shell):
         self.assertNotIn("TCP 80", r.stdout)
         self.assertFalse([x for x in log if x.startswith("ufw delete")], log)
 
-    def test_port80_free_goes_marked_or_not(self):
-        for rule in ("allow 80/tcp", "allow 80/tcp comment 'awg-router'"):
+    def test_port80_free_goes_only_marked(self):
+        """Порт 80 свободен: правило с пометкой панели — прочь, без пометки (было до панели или от 1.26.0 — не узнать) остаётся,
+        и об этом строка; чужая пометка — чужое правило, без слов (Ч6.31, владелец 2026-12-16, «Д»)."""
+        for rule, left, word in (("allow 80/tcp comment 'awg-router'", False, False), ("allow 80/tcp", True, True),
+                                 ("allow 80/tcp comment 'site'", True, False)):
             self.rules(rule)
             self.S["tcp_listen"] = [8080]
             self.save()
-            self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw_gone ''\n")
-            self.assertEqual(self.now()["ufw"], [], rule)
+            r, _ = self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw_gone ''\n")
+            self.assertEqual(self.now()["ufw"], [rule] if left else [], rule)
+            self.assertEqual("ufw delete allow 80/tcp" in r.stdout, word, rule)
+
+    def test_port80_rule_from_before_gets_no_mark(self):
+        """Установка: правило 80/tcp, которое уже есть, чужое — не помечать (иначе «убрать всё» закрыло бы сайт, остановленный в
+        эту минуту); нет его — поставить со своей пометкой; своё остаётся своим (Ч6.31)."""
+        for have, want in ((["allow 80/tcp"], ["allow 80/tcp"]), (["allow 80/tcp comment 'site'"], ["allow 80/tcp comment 'site'"]),
+                           ([], ["allow 80/tcp comment 'awg-router'"]),
+                           (["allow 80/tcp comment 'awg-router'"], ["allow 80/tcp comment 'awg-router'"])):
+            self.rules(*have)
+            r, _ = self.run_sh(self.fns("ufw_allow", "ufw_allow_80") + "ufw_allow_80; echo rc=$?\n")
+            self.assertEqual(self.now()["ufw"], want, have)
+            self.assertIn("rc=0", r.stdout)
+        self.assertNotIn("ufw_allow 80/tcp", SH.split("# ---- firewall", 1)[-1].replace("|| ufw_allow 80/tcp", ""))
 
     def test_no_args_no_ufw(self):
         r, _ = self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw() { return 127; }; ufw_gone; echo rc=$?\n")

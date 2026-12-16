@@ -245,6 +245,11 @@ elif cmd == "inspect" or (cmd == "container" and args[1:2] == ["inspect"]):
     name = args[-1]
     c = C.get(name)
     if c is None:
+        # «docker inspect ИМЯ» без вида отвечает и образом с этим именем — как настоящий (Ч4б.03: образ amnezia-awg2 есть всегда,
+        # и проверка «контейнера нет» этой командой не срабатывала никогда); «docker container inspect» — только контейнером
+        if cmd == "inspect" and IMG is not None and find_image(name) is not None:
+            out("\n" if opt("-f") else "[{}]\n")
+            sys.exit(0)
         sys.exit(1)
     fmt = opt("-f") or ""
     if cmd == "container":

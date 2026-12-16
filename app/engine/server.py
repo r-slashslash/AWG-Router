@@ -321,8 +321,7 @@ class ServerMixin:
                     return
         except OSError:
             pass
-        net = t.client_net()
-        if not net:
+        if not t.client_net() and not system.awg_absent(t):
             return              # подсеть не прочиталась — не отмечать «виденным»: сброс сделает следующий проход (Х1-01)
         for n, _ in system.input_nets(t):
             routernet.flush_unnatted(t, n)          # и подсеть WireGuard (этап 2.2)
@@ -341,7 +340,7 @@ class ServerMixin:
         net = t.client_net()
         info = system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}
         bridges = routernet.bridges_of(info)
-        if not net or not bridges:
+        if not bridges or not net and not (system.awg_absent(t) and system.input_nets(t)):
             return
         # подсети всех входов: адрес клиента WireGuard наружу мимо правил маршрутизатора — тоже никогда (этап 2.2)
         # и выключенного AmneziaWG (этап 2.3, часть 1б): его подсеть — с диска (net), запущенный руками — тоже не наружу
@@ -373,7 +372,7 @@ class ServerMixin:
         if os.path.exists(mod._panel(hd, f"{config.WG_IFACE}.conf" if proto == "wg" else socksbox.CONF_NAME)):
             seen.add(proto)
             return
-        awg_net = system._client_net(system.server_of(t)) if t.kind == "host" else t.client_net()
+        awg_net = system.awg_place(t)
         try:
             if proto == "wg":
                 sc, done = wginput.make_off(hd, awg_net, busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t))
@@ -431,11 +430,10 @@ class ServerMixin:
             return
         self.__dict__.setdefault("_off_seen", set()).discard("wg")
         hd = wginput.host_dir()
-        awg_net = t.client_net()
-        if self._wg_clash(t, awg_net, hd, wginput.stop):
+        if self._wg_clash(t, t.client_net(), hd, wginput.stop):
             return
         try:
-            srv, net, done = wginput.ensure(t.link, awg_net, lambda n: self._wg_guard_file(t, st, n),
+            srv, net, done = wginput.ensure(t.link, system.awg_place(t), lambda n: self._wg_guard_file(t, st, n),
                                             busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t),
                                             router_pid=t.pid, hd=hd)
         except Exception as e:  # noqa: BLE001 — вход WireGuard не встал: AmneziaWG работает дальше
@@ -503,6 +501,7 @@ class ServerMixin:
         if self._socks_clash(t, hd, awg_net, wg_net):
             self._socks_fw_off()
             return
+        place = system.awg_place(t)
         try:
             if host:
                 sn = socksbox.subnet(hd) if hd else None
@@ -514,8 +513,8 @@ class ServerMixin:
             srv, net, done = socksbox.ensure(
                 lay, lambda n: routernet.socks_guard_ruleset(lay, n, dns_to),
                 lambda sc: self._socks_program(t, st, hd, sc),
-                (wg_net or awg_net) if awg_net else None,           # подсеть AmneziaWG не прочиталась — не создавать
-                busy=lambda: [awg_net, wg_net, *self._wg_busy(t, st)], avoid=lambda: self._socks_avoid(t, wg_net),
+                (wg_net or place) if place else None,               # подсеть AmneziaWG не прочиталась — не создавать
+                busy=lambda: [place, wg_net, *self._wg_busy(t, st)], avoid=lambda: self._socks_avoid(t, wg_net),
                 router_pid=None if host else t.pid, hd=hd)
         except Exception as e:  # noqa: BLE001 — вход SOCKS5 не встал: VPN работает дальше
             srv, net, done = None, socksbox.subnet(hd), []
@@ -717,6 +716,7 @@ class ServerMixin:
         self._socks_guarded = srv.key if lin else None
         if new_input:
             t.ns(["ip", "neigh", "flush", "to", me], check=False, timeout=10)
+        routernet.flush_dns(srv, [subnet])              # как у других входов: «DNS на сервере» переключили (Ч1б.03)
 
     def _socks_closed(self, srv: system.Target, why) -> None:
         """Страж входа SOCKS5 не встал: закрытый (из входа — ничего) и вслух один раз; порт программе не передаётся."""
@@ -871,11 +871,10 @@ class ServerMixin:
             return
         self.__dict__.setdefault("_off_seen", set()).discard("wg")
         hd = wginput.host_dir()
-        awg_net = system._client_net(t)
-        if self._wg_clash(t, awg_net, hd, wginput.stop_host):
+        if self._wg_clash(t, system._client_net(t), hd, wginput.stop_host):
             return
         try:
-            srv, net, done = wginput.ensure_host(t, awg_net, busy=lambda: self._wg_busy(t, st),
+            srv, net, done = wginput.ensure_host(t, system.awg_place(t), busy=lambda: self._wg_busy(t, st),
                                                  avoid=lambda: self._wg_avoid(t), hd=hd)
         except Exception as e:  # noqa: BLE001 — сервер WireGuard не встал: AmneziaWG работает дальше
             srv, net, done = None, wginput.subnet(hd), []
@@ -1000,13 +999,18 @@ class ServerMixin:
                 log.warning("AmneziaWG: can't switch it on: %s", x)
                 self.event("error", Msg("ev.awg_on_failed", error=x))
         srv = system.server_of(t)
+        gone = isinstance(srv, system.AwgOff) and srv.missing
+        if gone and not getattr(self, "_awg_gone", False) and t.kind == "router":
+            self._gate_left()                   # контейнера нет: закрывать его порт больше не от кого
+        self._awg_gone = gone
         if self.awg_on(st):
-            # выключатель «включён», а контейнер остановлен командой Docker (часть 1г): цель — как у выключенного, сказать один
-            # раз на остановку (и в Telegram): VPN AmneziaWG не работает, пока его не запустят или не выключат
+            # выключатель «включён», а контейнер остановлен командой Docker (часть 1г) или удалён (Ч2а2.01): цель — как у
+            # выключенного, сказать один раз на остановку (и в Telegram): VPN AmneziaWG не работает, пока его не запустят,
+            # не вернут или не выключат
             hand = isinstance(srv, system.AwgOff) and srv.hand
             if hand and getattr(self, "_awg_hand", None) != srv.key:
-                log.warning("AmneziaWG: container %s is stopped by a Docker command", srv.name)
-                self.event("error", Msg("ev.awg_hand_stopped"))
+                log.warning("AmneziaWG: container %s is %s", srv.name, "gone" if gone else "stopped by a Docker command")
+                self.event("error", Msg("ev.awg_gone" if gone else "ev.awg_hand_stopped"))
             self._awg_hand = srv.key if hand else None
             return
         if not isinstance(srv, system.AwgOff):
@@ -1186,6 +1190,15 @@ class ServerMixin:
         except Exception as e:  # noqa: BLE001 — без неё у клиентов просто нет имён, пока панели нет (как до части 2д)
             log.warning("DNS of clients while the panel is away: %s", e)
 
+    def _dns_moved(self, t: system.Target, timeout: int = 15) -> None:
+        """Отвечает на DNS клиентов теперь другой (Ч1б.03) — соединения DNS, начатые прежним путём, прочь: в сети маршрутизатора
+        или хоста; в сетях входов — вместе со стражем (_guard_input, _guard_socks)."""
+        if t.kind == "router":
+            nets = [n for n, _ in system.input_nets(t)]
+        else:
+            nets = [system._client_net(system.server_of(t)), getattr(t, "wg_net", None), getattr(t, "socks_net", None)]
+        routernet.flush_dns(t, [n for n in nets if isinstance(n, str)], timeout=timeout)
+
     def _drop_away(self, t: system.Target) -> None:
         """Правила панели применены (режим хоста): таблица «DNS без панели» — прочь (её ставят остановка с «Вернуть всё
         напрямую» и служба сервера при запуске без панели). Файлы остаются: их ведёт _save_hold."""
@@ -1270,6 +1283,10 @@ class ServerMixin:
         if key == getattr(self, "_guard_key" + sfx, None):
             gone = self._guard_gone(srv, own, lin, lay["ready"], c2c=c2c, direct=direct)
             if not gone:
+                # страж на месте, а ворота эта панель ещё держит: Docker не ответил на перезапуск за срок, nft не снял их с
+                # первого раза — сами они не откроются (Ч2а3.03)
+                if system.gate_pending():
+                    system.gate_open(ports=system.input_ports(srv))
                 return
             # по факту, а не по памяти (проверка Ф): стража убрала чужая программа (Ф1-05) или удалили файл стража своего
             # контейнера — его start.sh после перезапуска шёл бы своим NAT мимо маршрутизатора (Ф1-06)
@@ -1307,17 +1324,19 @@ class ServerMixin:
                 srv.ns(["ip", "neigh", "flush", "dev", lin], check=False, timeout=10)
             for kv in ("net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=2", "net.ipv4.conf.default.rp_filter=2"):
                 srv.ns(["sysctl", "-qw", kv], check=False)
-        except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми (сами откроются через GATE_SECS)
+        except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми, пока он не встанет
             log.warning("guard of %s: %s", srv.name, e)
-            self._guard_closed(srv, msg_of(e), proto)   # а после них — закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
+            self._guard_closed(srv, msg_of(e), proto)   # и закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
             return
         new_input = (getattr(self, "_guard_key" + sfx, None) or (None,))[0] != srv.key
         setattr(self, "_guard_key" + sfx, key)
         setattr(self, "_guard_fail" + sfx, None)
-        # первый страж этого входа у этой панели — и ворота, которые закрыла не она: откат без срока (Х1-07) — его перенос
-        # умер, установщик запустил панель снова; страж стоит — порт открыть можно. Только свои порты: ворота другого входа
-        # держат его клиентов до его стража (этап 2.2)
+        # первый страж этого входа у этой панели — и ворота, которые закрыла не она: прежняя панель упала сразу после запуска
+        # входа (Ч2а3.03), откат — его перенос умер, установщик запустил панель снова (Х1-07); страж стоит — порт открыть
+        # можно. Только свои порты: ворота другого входа держат его клиентов до его стража (этап 2.2)
         system.gate_open(always=new_input, ports=system.input_ports(srv))
+        if new_input and proto == "awg":
+            self._gate_left(system.input_ports(srv))
         if new_input:
             # маршрутизатор мог помнить прежний адрес оборудования входа (вход перезапущен или пересоздан)
             t.ns(["ip", "neigh", "flush", "to", me], check=False, timeout=10)
@@ -1325,6 +1344,23 @@ class ServerMixin:
                 self._clean_input(srv, flush=not had)
             elif not had:
                 routernet.flush_clients(srv)    # записи, начатые до стража (его не было), — заново, уже через него
+        if had:
+            routernet.flush_dns(srv, [subnet])  # прежний страж мог вести порт 53 иначе («DNS на сервере»; Ч1б.03)
+
+    @staticmethod
+    def _gate_left(mine=()) -> None:
+        """Ворота портов, которых у входа AmneziaWG нет (mine — его), — прочь (Ч6.24): смена порта при включении оборвалась сразу после
+        пересоздания контейнера — ворота прежнего порта остались, и другая программа на нём не получала ни одного пакета до
+        перезагрузки сервера. Кроме порта входа WireGuard: он, может быть, как раз запускается через свои."""
+        from .. import wginput
+        try:
+            keep = {wginput.read_conf().port}
+        except Exception:  # noqa: BLE001 — конфига нет или не прочитался
+            keep = set()
+        left = system.gate_ports() - set(mine) - keep
+        if left:
+            log.info("ports %s are not the AmneziaWG server's any more — not closed any more", sorted(left))
+            system.gate_open(ports=sorted(left), always=True)
 
     def _guard_closed(self, srv: system.Target, why, proto: str = "awg") -> None:
         """Страж не встал (нет подсети клиентов, ошибка применения): вход закрыт — VPN нет ни у кого из его клиентов, пока

@@ -921,7 +921,7 @@ def remove(host: bool | None = None, native=None) -> list[str]:
     done = host_down(native, d) if host else []
     if info:
         recreate()
-        done.append(f"the SOCKS5 input {config.SOCKS_NAME} is removed" + (f" (its users stay in {d})" if d else ""))
+        done.append(f"the SOCKS5 input {config.SOCKS_NAME} is removed" + system.keys_stay(d, "its users"))
         if d:
             try:
                 os.unlink(guard_path(d))
