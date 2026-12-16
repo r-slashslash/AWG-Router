@@ -238,10 +238,10 @@ c4_chain() {
       docker rm -f amnezia-awg2 >/dev/null; docker create --name amnezia-awg2 --restart no -p 4712:4712/udp amnezia-awg2 >/dev/null
       docker start amnezia-awg2 >/dev/null 2>&1 && res "c4hostapp: the stand is wrong: it starts" || res "c4hostapp: a container that can't start: $(cst amnezia-awg2)"
       upd br 1.27.0; c4_says "$(lastlog br)" "update, a broken container next to it" 16
-      note "the rollback next to it: refused before anything changes (the 1.26.0 installer would start it and end there), the person renames it"
-      oi_snap; upd rel 1.27.0; c4_says "$(lastlog rel)" "rollback, a broken container next to it" 16; oi_same "c4hostapp: the refused rollback"; c4_folder "c4hostapp: the refused rollback"
-      grep -q 'Rename it first' "$(lastlog rel)" && res "c4hostapp: the rollback names the container (as it must)" || res "c4hostapp: FAIL the rollback did not name the container"
-      docker rename amnezia-awg2 amnezia-awg2-old; upd rel 1.26.0; c4_left "c4hostapp: after the rollback"; docker rm amnezia-awg2-old >/dev/null
+      note "the rollback next to it: the 1.26.0 installer would start it and end there - it is not shown that container"
+      v0=$(c4_app); upd rel 1.26.0; c4_says "$(lastlog rel)" "rollback, a broken container next to it" 16; c4_left "c4hostapp: after the rollback"
+      [ "$v0" = "$(c4_app)" ] && res "c4hostapp: the broken container is as it was: $v0 (as it must)" || res "c4hostapp: FAIL the container was $v0, now $(c4_app)"
+      sleep 3; res "c4hostapp: left in data: [$(ls -Ad "$DIR"/data/.older "$DIR"/.new* 2>/dev/null | tr '\n' ' ')]"
       c4_ctl "c4hostapp: 1.26.0"; upd br 1.27.0; wg_back "c4hostapp: forward"
       docker rm -f amnezia-awg2 >/dev/null; app_container; v0=$(c4_app); upd rel 1.26.0
       res "c4hostapp: a running container next to the rollback: before $v0, after $(c4_app); the panel's tables in it: $(c4_apptab) (must be 0)" ;;
