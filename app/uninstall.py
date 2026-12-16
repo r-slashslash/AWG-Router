@@ -8,6 +8,9 @@ The AmneziaWG server itself and its clients are left untouched — unless the in
 server on the host is stopped before the panel's rules go (Н21), our own container is stopped instead of restarted (Н22), and
 one switched off in the panel is not started. The
 panel's Let's Encrypt validation file in nginx or Apache (webfront.py) is removed too.
+
+The exit code matters: not 0 — the installer runs this once more, then stops the removal (Ч4а.09). So it is safe to run again after
+any step, also with the router gone already.
 """
 from __future__ import annotations
 
@@ -34,9 +37,12 @@ def main() -> int:
             print("Removed the panel's server addresses: " + ", ".join(gone))
     except Exception as e:  # noqa: BLE001
         print(f"Could not remove the panel's server addresses: {e}")
-    if config.AWG_MODE in ("auto", "container") and routernet.present():
+    if config.AWG_MODE == "container" or (config.AWG_MODE == "auto" and routernet.present()):
         # режим контейнера 1.27.0: маршрутизатор с его правилами и выходами — прочь целиком, стража со входа — тоже. Не
-        # через discover(): он создал бы маршрутизатор и связь заново, если их уже нет (повторное удаление). Остановленный
+        # через discover(): он создал бы маршрутизатор и связь заново, если их уже нет (повторное удаление), а без образа
+        # маршрутизатора закрывал вход («нет дороги — не своим NAT»), который открыть уже некому: удаление «оставить
+        # сервер», оборванное в последние секунды, а потом повторённое, оставляло без VPN всех (Ч6.02) — поэтому в режиме
+        # контейнера сюда и тогда, когда от устройства 1.27.0 ничего нет: снять ещё раз безвредно. Остановленный
         # вход — тоже (Ф2-02): отключить от связи и убрать его файлы стража, но не запускать
         name = system.find_amnezia_any()
         srv = None
@@ -98,10 +104,17 @@ def main() -> int:
     try:
         eng.target = system.discover()
     except Exception as e:  # noqa: BLE001
-        print(f"AWG server not found, nothing to clean ({e})")
+        print(f"AWG server not found, nothing to clean ({uitext.text('en', msg_of(e))})")      # текст, не ключ (Ч1б.05)
         return 0
     if not eng.target.exists:
-        print("AWG server not found, nothing to clean")
+        if config.AWG_MODE == "host":
+            # сервера AmneziaWG на хосте нет, а панель вела WireGuard или SOCKS5 (решения Ч, Ч2а2.01: и без него): её правила и
+            # туннели выходов на хосте — всё равно прочь (как в leave.leave_host), а не «нечего убирать» до перезагрузки
+            eng.teardown()
+            routernet.clean_input(eng.target)
+            print("Routing rules removed from the host")
+        else:
+            print("AWG server not found, nothing to clean")
         return 0
     if dropping() and isinstance(eng.target, system.HostTarget):
         stop_host_server(eng.target)        # Н21: сервер — раньше правил панели
@@ -119,6 +132,7 @@ def main() -> int:
         try:
             t.write_file(dnsaway.file_path(os.path.dirname(t.conf_path), t.iface), text, 0o600)
             t.ns(["nft", "-f", "-"], input=text, timeout=30)
+            routernet.flush_dns(t, [system._client_net(t)])     # спрашивающие с одного порта — тоже сразу (Ч1б.03)
             print(f"DNS queries of the clients to the server's own address ({addr}) go to {dns} (the first of the DNS "
                   "servers in the panel's settings) without the panel")
         except Exception as e:  # noqa: BLE001

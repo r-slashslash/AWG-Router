@@ -44,7 +44,7 @@ namespace, and enters the network of the AWG container with `nsenter`.
 - `HostTarget` — AmneziaWG installed on the host (`awg-quick@awg0`);
 - `DemoTarget` — a fake server for `DRY_RUN=1` and for UI work.
 
-Since 1.27.0 (work in progress, stage 2.1) the target of the engine is the *routing network*: in container mode it is
+Since 1.27.0 (stage 2.1) the target of the engine is the *routing network*: in container mode it is
 `RouterTarget` — the panel's router container `awg-router-net` (`app/routernet.py`, started by
 `awg-server/router.sh` from the one image — the panel's, since stage 2.5) with the rules, exits, DNS on the server, the domain handler,
 `tc`, accounting and the outgoing address networks. The AmneziaWG container is its input (`RouterTarget.server`): the
@@ -61,9 +61,12 @@ builds) the panel image only and tags it `awg-router-net` for the router and the
 panel's own AmneziaWG container; the image has no entrypoint, health check or volume of its own, and every container made
 from it names its entrypoint (`routernet.router_body`, `wginput.create_body`, `socksbox.create_body`, the installer's
 `run_server_container`). The installer sets up the link and the router (`app/linkup.py`) and, going back below 1.27.0, to host mode
-or uninstalling, takes them away again with the panel stopped (`app/leave.py`, `routernet.dismantle`).
+or uninstalling, takes them away again with the panel stopped (`app/leave.py`, `routernet.dismantle`). A new install
+(stage 2.5) leaves every server off: the installer writes `data/new-install.json` before any image or container, and the
+panel's first state writes the switches from it (`Store.new_install_off`); switched-off WireGuard and SOCKS5 still get
+their port and subnet at once (`Engine._off_files`).
 
-The second input (1.27.0, stage 2.2, in progress) is the plain WireGuard server `awg-router-wg` (`app/wginput.py`): the
+The second input (1.27.0, stage 2.2) is the plain WireGuard server `awg-router-wg` (`app/wginput.py`): the
 panel itself makes and keeps it — its config and guard file in `<install folder>/awg-server/wg` first, then the
 container from the same image (`AWGR_PROTO=wg`), joined to the link at its fixed address, then started. The pass
 attaches it to the router target (`RouterTarget.wg`, a `system.WgTarget`) and the subnet of its clients from the config
