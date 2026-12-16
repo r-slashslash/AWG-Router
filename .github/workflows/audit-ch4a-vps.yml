@@ -63,7 +63,7 @@ jobs:
         run: $V prep
       - name: An update whose download stops in the middle
         if: ${{ !cancelled() }}
-        run: $V cutpull 9000000
+        run: $V cutpull 9000000 200
       - name: Update to the branch - a real download
         if: ${{ !cancelled() }}
         run: $V up branch

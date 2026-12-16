@@ -996,12 +996,15 @@ table inet awgrcut {
 }
 NFT
   res "cutpull: the download stopped after $(mb $(( $(rxb) - r1 ))) MB ($(since "$t0")s from the start); from here the registry is silent"
+  # $4 — через сколько секунд связь вернулась: решения Ч, часть 4 (Ч4а.08) — первая попытка умирает сама (~3 мин), дальше повтор
+  [ -n "${4:-}" ] && { ( sleep "$4"; nft delete table inet awgrcut; date +%s.%N >"$L/cutpull-back" ) & }
   wait "$up"; rc=$?; t1=$(date +%s.%N)
-  nft delete table inet awgrcut
+  nft delete table inet awgrcut 2>/dev/null
+  [ -f "$L/cutpull-back" ] && res "cutpull: the connection came back $(awk -v a="$t0" '{printf "%.0f", $1 - a}' "$L/cutpull-back")s from the start; nameless images left: $(docker images -qf dangling=true | wc -l); .new folders: [$(ls -d "$DIR"/.new* 2>/dev/null | tr '\n' ' ')]"
   hide_secrets "$DIR"; scrub_logs "$L"
   res "cutpull: update rc=$rc, $(since "$t0")s in all, rx $(mb $(( $(rxb) - r0 ))) MB; the panel now $(ver) (was $v0)"
-  res "cutpull: the installer said: $(grep -E 'Downloading|Could not|building it here|Not enough|Build failed|Nothing' "$log" | sed 's/\x1b\[[0-9;]*m//g' | tr -s ' ' | tr '\n' '|' | cut -c1-600 | noip)"
-  [ "$i0" = "$(docker ps -a --format '{{.Names}} {{.ID}} {{.Image}}' | sort | sha256sum)" ] && res "cutpull: the same containers (as it must)" || res "cutpull: FAIL the containers changed"
+  res "cutpull: the installer said: $(grep -E 'Downloading|Could not|building it here|Not enough|Build failed|Nothing|can.t be downloaded|Done|OK' "$log" | sed 's/\x1b\[[0-9;]*m//g' | tr -s ' ' | tr '\n' '|' | cut -c1-600 | noip)"
+  [ "$i0" = "$(docker ps -a --format '{{.Names}} {{.ID}} {{.Image}}' | sort | sha256sum)" ] && res "cutpull: the same containers$([ "$rc" = 0 ] && echo " — FAIL: rc=0")" || res "cutpull: the containers are new$([ "$rc" = 0 ] && echo " (the update went through, as it must)" || echo " — FAIL: rc=$rc")"
   res "cutpull: the AmneziaWG client through it: $(gap "$L/probe.log" "$t0" "$t1" 3)"
   disk "after cutpull" ;;
 

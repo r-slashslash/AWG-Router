@@ -131,8 +131,9 @@ class FetchCodeTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         src = os.path.join(self.tmp, "src", "awg-router")
         os.makedirs(src)
-        with open(os.path.join(src, "marker"), "w") as f:
-            f.write("ok")
+        for n in ("marker", "docker-compose.yml", "install.sh"):
+            with open(os.path.join(src, n), "w") as f:
+                f.write("ok")
         self.tgz = os.path.join(self.tmp, "good.tgz")
         with tarfile.open(self.tgz, "w:gz") as t:
             t.add(src, arcname="awg-router")

@@ -645,7 +645,7 @@ class AppAutostartEngineTest(unittest.TestCase):
         self.assertIn('app_autostart_back "$DIR"', un)
         head = src[:src.index("# Started from a pipe")]
         self.assertIn("app_autostart_back()", head)
-        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        upd = src[src.index('fetch_code "$_new" || exit 1'):src.index("_args=()")]
         self.assertIn('app_autostart_back "$_target"', upd)
         self.assertIn("1.26.0", upd)
 
