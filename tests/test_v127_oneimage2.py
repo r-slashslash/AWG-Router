@@ -280,7 +280,7 @@ class UpdateTest(Shell):
         r, log = self.run_sh(self.UPDATE)
         self.assertIn("DONE", r.stdout, r.stdout + r.stderr)
         self.assertEqual(len([x for x in log if x.startswith("docker build ")]), 1)
-        self.assertIn(f"docker build -t awg-router:latest {self.tmp}", log)
+        self.assertIn(f"docker build --force-rm -t awg-router:latest {self.tmp}", log)
         new = self.id_of("awg-router:latest")
         self.assertEqual(self.id_of("awg-router-net"), new)
         self.assertEqual(self.id_of("amnezia-awg2"), new)

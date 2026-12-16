@@ -2435,7 +2435,7 @@ build_leftovers() { # $1 the Ids of every image before the build (not known — 
   done
 }
 build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3.classic)
-  local free rc was known=0 need=3072     # MB: a build here takes 1.5–2 GB (base images, Go, the build cache)
+  local free rc was known=0 force=() need=3072     # MB: a build here takes 1.5–2 GB (base images, Go, the build cache)
   free="$(df -Pm "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)" 2>/dev/null \
           | awk 'NR == 2 {print $4}')"
   if [[ "$free" =~ ^[0-9]+$ ]] && [ "$free" -lt "$need" ]; then
@@ -2443,9 +2443,11 @@ build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3
     return 1
   fi
   was="$(image_ids)" && known=1
-  docker build -t "$1" "$2" >"$3" 2>&1; rc=$?
-  if [ "$rc" != 0 ] && [ -n "$(buildx_ver)" ]; then   # not when it already was the classic builder
-    DOCKER_BUILDKIT=0 docker build -t "$1" "$2" >"$3.classic" 2>&1; rc=$?
+  # --force-rm, the classic builder's: the step that failed leaves its container otherwise, and that keeps every image under it on the disk
+  [ -n "$(buildx_ver)" ] || force=(--force-rm)
+  docker build ${force[@]+"${force[@]}"} -t "$1" "$2" >"$3" 2>&1; rc=$?
+  if [ "$rc" != 0 ] && [ "${#force[@]}" = 0 ]; then   # not when it already was the classic builder
+    DOCKER_BUILDKIT=0 docker build --force-rm -t "$1" "$2" >"$3.classic" 2>&1; rc=$?
   fi
   docker builder prune -f >/dev/null 2>&1             # the build cache would stay on the disk for good
   [ "$known" = 0 ] || build_leftovers "$was"

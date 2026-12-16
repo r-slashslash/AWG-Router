@@ -954,6 +954,14 @@ class BuildLeftoversTest(oi.Shell):
         self.assertEqual(sorted(i[7] for i in imgs), ["d", "e", "f"])      # и чужой безымянный (e) — на месте
         self.assertFalse([x for x in log if "image rm -f" in x or "image prune" in x])
 
+    def test_without_buildx(self):
+        """Docker без buildx: старый сборщик — с первого раза, второй раз не собирает."""
+        self.BUILD = self.BUILD.replace("echo 0.38.1", ":")
+        out, imgs, log = self.build(BUILD_FAILS="1", NO_BUILDX="1")
+        self.assertEqual((out, len([x for x in log if x.startswith("docker build ")])), ("rc=1", 1), log)
+        self.assertEqual(sorted(i[7] for i in imgs), ["d", "e", "f"])
+        self.assertNotIn("failed_step", self.get_state()["containers"])
+
     def test_classic_build_that_worked(self):
         out, imgs, _ = self.build(BUILDKIT_FAILS="1")
         self.assertEqual(out, "rc=0")
