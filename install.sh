@@ -1275,6 +1275,12 @@ uninstall() {
     [ "$CHOICE" = 2 ] && drop=1
   elif [ -n "$amn" ]; then
     ok "AmneziaWG container $amn was not made by the panel and stays"
+  elif command -v docker >/dev/null 2>&1; then
+    # a move of a container not made by the panel into ours (move_app) or a change of the port cut off before ours was made: that
+    # server lies stopped under another name, and without a word "Done" left its clients with no VPN for good
+    amn="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(app|prev|moved)-[0-9]{8}-[0-9]{6}$' | sort -t- -k4 | tail -1)"
+    [ -n "$amn" ] && ok "An AmneziaWG container is kept stopped: $amn. To run it: docker rename $amn $SRV_NAME && docker update --restart always $SRV_NAME && docker start $SRV_NAME"
+    amn=""
   fi
   # The panel's folder: its settings (.env, data/) and, for the server in our own container, that server's keys
   # (awg-server/data). A kept server of ours still needs it, so then it isn't even offered.

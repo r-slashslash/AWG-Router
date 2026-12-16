@@ -349,6 +349,18 @@ class KeysNamedTest(FlowBase):
         self.assertIn("a copy of the AmneziaWG keys from before the move to the host", q)
         self.assertNotIn("keys and clients kept in", q)
 
+    def test_container_set_aside_is_named(self):
+        """Перенос контейнера не панелью в свой (или смена порта), оборванный до появления своего: сервер лежит остановленным под
+        другим именем — сказать, какой и как запустить, а не молча «Done»."""
+        self.conf()
+        self.S["containers"] = {"amnezia-awg2-app-20261216-101010": {"image": "sha256:app", "status": "exited"}}
+        r, _ = self.go("yes,1", ours=False)
+        self.assertIn("docker rename amnezia-awg2-app-20261216-101010 amnezia-awg2 && docker update --restart always", r.stdout)
+        self.assertIn("amnezia-awg2-app-20261216-101010", self.now()["containers"])
+        self.setUp()
+        r, _ = self.go("yes,1,1", host=True)                     # сервер на хосте есть — отложенный ни при чём
+        self.assertNotIn("is kept stopped", r.stdout)
+
     def test_nothing_to_name(self):
         self.assertNotIn("AmneziaWG", self.asked("yes,1", ours=False))
         self.conf()
@@ -666,7 +678,7 @@ class ModuleAgainTest(unittest.TestCase):
             f.write("[Interface]\nPrivateKey = x\nAddress = 10.8.1.1/24\nListenPort = 4711\n")
         self.calls = []
 
-    def run_main(self, mode="container", present=False, drop=False, fail=None):
+    def run_main(self, mode="container", present=False, drop=False, fail=None, name="amnezia-awg2"):
         srv = mock.Mock(spec=system.ContainerTarget)
         srv.configure_mock(name="amnezia-awg2", iface="awg0", conf_path=self.conf, dir=self.dir, exists=True, pid=1)
         srv.read_file.side_effect = uninstall._read
@@ -684,8 +696,9 @@ class ModuleAgainTest(unittest.TestCase):
         with contextlib.ExitStack() as es:
             for p in (P(uninstall.webfront, "remove"), P(uninstall, "Engine", return_value=eng), P(uninstall, "Store"),
                       P(config, "AWG_MODE", mode), P(system, "docker_get", return_value=None),
-                      P(system, "docker_api", side_effect=api), P(system, "find_amnezia_any", return_value="amnezia-awg2"),
-                      P(system, "find_amnezia_container", return_value="amnezia-awg2"),
+                      P(system, "docker_api", side_effect=api), P(system, "find_amnezia_any", return_value=name),
+                      P(system, "find_amnezia_container", return_value=name), P(system, "recover_renamed", return_value=None),
+                      P(system, "awg_hand_stopped", return_value=None),
                       P(system, "_container_target", return_value=srv), P(system, "awg_switch_on_container", return_value=None),
                       P(system, "start_app_container"), P(system, "_port_mark_done"), P(system, "start_app_left", return_value=[]),
                       P(system, "awg_on_left", return_value=[]), P(system, "awg_off_drop"), P(system, "gate_open"),
@@ -720,9 +733,13 @@ class ModuleAgainTest(unittest.TestCase):
         with self.assertRaises(system.SysError):
             self.run_main(fail="/restart")
 
-    def test_auto_mode_still_looks(self):
-        """AWG_MODE=auto: ничего от 1.27.0 — как раньше, поиск сервера (он может быть и на хосте)."""
+    def test_auto_mode(self):
+        """AWG_MODE=auto (и пустой — новая установка, оборванная посреди переноса на хост): контейнер есть — тем же путём, вход не
+        закрывается; контейнера нет — поиск сервера, как раньше (он может быть на хосте)."""
         self.run_main(mode="auto")
+        self.discover.assert_not_called()
+        self.assertNotIn("CLOSED", self.calls)
+        self.run_main(mode="auto", name=None)
         self.discover.assert_called()
 
 
