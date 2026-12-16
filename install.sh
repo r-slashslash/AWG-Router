@@ -1046,6 +1046,17 @@ ufw_allow_80() {
 }
 conf_port() { sed -n 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -1; }
 tcp_busy() { ss -Hltnu 2>/dev/null | awk '$1 == "tcp" {print $5}' | grep -E "[:.]$1\$" >/dev/null; }
+# The folder of the host's AmneziaWG when nothing is left in it, and /etc/amnezia with it: an empty one that the programs'
+# package made before the panel (was_before module) stays. Returns 1 when other files are there.
+hostdir_gone() {
+  local d; d="$(dirname "$HOSTCONF")"
+  if [ -d "$d" ]; then
+    [ -z "$(ls -A "$d" 2>/dev/null)" ] || return 1
+    was_before module || rmdir "$d" 2>/dev/null
+  fi
+  [ -d "$d" ] || rmdir "$(dirname "$d")" 2>/dev/null
+  return 0
+}
 # The server on the host with "Remove them too": it goes for good (before — set aside as .removed-<time>). Stopped first — by
 # the panel already, before its rules went (Н21; the same again is harmless); systemd refusing — its interface goes and its
 # start at boot (as wg_host_down). Its config with the keys and clients, its key files and client names (a move from a container
@@ -1063,8 +1074,7 @@ remove_host_server() {
   rm -f "${HOSTCONF:?}" "${d:?}/${HOST_STOP_MARK:?}" "${d:?}"/awgr-*.nft "${d:?}/clientsTable" \
     "${d:?}"/awg0.conf.failed-* "${d:?}"/clientsTable.failed-* \
     "${d:?}/wireguard_server_private_key.key" "${d:?}/wireguard_server_public_key.key" "${d:?}/wireguard_psk.key"
-  if rmdir "$d" 2>/dev/null; then
-    rmdir "$(dirname "$d")" 2>/dev/null       # /etc/amnezia too, when nothing else is there
+  if hostdir_gone; then
     ok "The AmneziaWG server on the host is removed with its keys and clients ($d)"
   else
     ok "The AmneziaWG server on the host is removed with its keys and clients; other files in $d stay"
@@ -1092,7 +1102,11 @@ spares_gone() {
   done
   for c in "${d:?}"/awg0.conf.failed-* "${d:?}"/clientsTable.failed-*; do      # of a move to the host that didn't come up (movehost undo)
     [[ "$c" =~ \.failed-[0-9]{8}-[0-9]{6}$ ]] && [ -f "$c" ] || continue
+<<<<<<< HEAD
     rm -f "${c:?}" && n=$((n + 1)) && rmdir "$d" 2>/dev/null
+=======
+    rm -f "${c:?}" && n=$((n + 1)) && hostdir_gone
+>>>>>>> v1.27.0
   done
   if [ -n "$DIR" ] && [ "$DIR" != / ] && [ -f "$DIR/docker-compose.yml" ]; then
     for c in "${SRV_DATA:?}".old-*; do
@@ -1108,7 +1122,7 @@ spares_gone() {
   for img in ${imgs[@]+"${imgs[@]}"}; do
     image_gone "$img"                  # only when no container uses it (another AmneziaWG may)
   done
-  [ -d "$d" ] || rmdir "$(dirname "$d")" 2>/dev/null     # /etc/amnezia, when nothing else is there
+  hostdir_gone
   [ "$n" -gt 0 ] && ok "Removed $n copies of the AmneziaWG server set aside earlier (their keys and clients)"
   return 0
 }
@@ -1275,6 +1289,12 @@ uninstall() {
     [ "$CHOICE" = 2 ] && drop=1
   elif [ -n "$amn" ]; then
     ok "AmneziaWG container $amn was not made by the panel and stays"
+  elif command -v docker >/dev/null 2>&1; then
+    # a move of a container not made by the panel into ours (move_app) or a change of the port cut off before ours was made: that
+    # server lies stopped under another name, and without a word "Done" left its clients with no VPN for good
+    amn="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(app|prev|moved)-[0-9]{8}-[0-9]{6}$' | sort -t- -k4 | tail -1)"
+    [ -n "$amn" ] && ok "An AmneziaWG container is kept stopped: $amn. To run it: docker rename $amn $SRV_NAME && docker update --restart always $SRV_NAME && docker start $SRV_NAME"
+    amn=""
   fi
   # The panel's folder: its settings (.env, data/) and, for the server in our own container, that server's keys
   # (awg-server/data). A kept server of ours still needs it, so then it isn't even offered.
@@ -2947,7 +2967,12 @@ if [ ! -f "$DIR/data/status.json" ]; then
     if [ "$(old_panel_router)" = no ] && has_1270 "$DIR"; then
       docker compose stop awg-router >/dev/null 2>&1
       echo "--- $(date -u '+%F %T') app.leave (the new panel did not start)" >>"$DIR/data/router.log"
+<<<<<<< HEAD
       if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
+=======
+      if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave \
+             >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
+>>>>>>> v1.27.0
         router_down
       else
         warn "Could not move the routing back into the AmneziaWG container ($(last_line "$DIR/data/router.log")): run the update again"
