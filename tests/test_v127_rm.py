@@ -767,7 +767,8 @@ class UninstallFlowTest(Shell):
                  'own_session() { "$@"; }; app_autostart_back() { :; }; recover_cut() { :; }; trap() { :; }\n'
                  'remove_host_runtime() { echo "remove_host_runtime"; }; router_down() { echo "router_down"; }\n'
                  + sh_fn("host_server_files"))
-        body = (piece("our_container() {", "if [ \"$UNINSTALL\" = 1 ]").replace("our_container() {", "_ours_unused() {", 1)
+        body = (piece("docker_up() {", "# Is anything of 1.27.0 here that only")
+                + piece("our_container() {", "if [ \"$UNINSTALL\" = 1 ]").replace("our_container() {", "_ours_unused() {", 1)
                 + stubs + extra + "uninstall\necho rc=$?\n")
         return self.run_sh(body, ANSWERS=answers + ",")
 

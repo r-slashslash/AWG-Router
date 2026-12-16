@@ -450,7 +450,7 @@ class ShellTest(unittest.TestCase):
         os.chmod(os.path.join(bindir, "docker"), 0o755)
         os.makedirs(os.path.join(self.tmp, "data"))
         self.log = os.path.join(self.tmp, "docker.log")
-        self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "DOCKER_LOG": self.log}
+        self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "DOCKER_LOG": self.log, "AWGR_PULL_PAUSE": "0"}
 
     def run_sh(self, body, timeout=30, **env):
         open(self.log, "w").close()
@@ -461,8 +461,8 @@ class ShellTest(unittest.TestCase):
             return r, f.read()
 
     def leave_body(self):
-        return "".join(sh_fn(n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "has_1270", "leave_router")) \
-            + f'leave_router "{self.tmp}" 1.26.0\necho "rc=$?"\n'
+        return "".join(sh_fn(n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270", "leave_router")) \
+            + f'leave_router "{self.tmp}" 1.26.0 "{self.tmp}"\necho "rc=$?"\n'
 
     def lines(self, log, inspect=True):
         return [ln for ln in log.splitlines() if ln.startswith("docker ")
@@ -492,7 +492,7 @@ class ShellTest(unittest.TestCase):
     def test_rollback_block_policy_back_before_exec(self):
         """Политика возвращается внутри leave_router — до exec старого установщика."""
         a = SH.index("# Started from a pipe (curl | bash)")
-        block = SH[a:SH.index('exec bash "$_target/install.sh"', a)]
+        block = SH[a:SH.index('exec bash "$_target/install.sh" ${_args', a)]
         self.assertIn('leave_router "$_target" "$_v"', block)
         fn = sh_fn("leave_router")
         self.assertLess(fn.index("--restart unless-stopped"), fn.rindex("return 0"))
