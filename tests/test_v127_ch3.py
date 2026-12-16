@@ -500,17 +500,17 @@ class FailedCopiesTest(rm.Shell):
 
     def test_container_mode(self):
         self.files("awg0.conf.failed-mine")
-        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone\n")
         self.assertEqual(os.listdir(self.amn), ["awg0.conf.failed-mine"])
 
     def test_empty_folder_goes(self):
         self.files()
-        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone\n")
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")))
 
     def test_host_mode(self):
         self.files("awg0.conf")
-        r, _ = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
 
 
@@ -592,6 +592,26 @@ class BeforePanelTest(rm.Shell):
         self.remove()
         self.assertIn("amneziawg-dkms", self.now()["pkgs"])
         self.assertEqual(os.listdir(self.p("apt", "sources.list.d")), ["ubuntu.sources"])
+
+    def test_folder_of_the_programs_stays(self):
+        """Стенд rmpre-h: пустую /etc/amnezia/amneziawg пакет программ AmneziaWG сделал до панели — «убрать всё» её не уносит, а
+        файлы сервера и копии — уносит; без записи «до панели» (и с одним источником) — уходит и папка."""
+        fns = self.fns("was_before", "hostdir_gone", "remove_host_server", "image_gone", "spares_gone")
+        for rec, stays in (("module\nsource\n", True), ("source\n", False), (None, False)):
+            with self.subTest(rec=rec):
+                for n in ("awg0.conf", "clientsTable", "awg0.conf.failed-20261216-010101"):
+                    self.touch("etc", "amnezia", "amneziawg", n)
+                if rec is not None:
+                    self.touch("opt", "awg-router", "data", "before-panel", text=rec)
+                else:
+                    os.unlink(os.path.join(self.panel, "data", "before-panel"))
+                r, _ = self.run_sh('BEFORE="$DIR/data/before-panel"\n' + fns + "remove_host_server; spares_gone\n")
+                self.assertEqual(os.path.isdir(self.amn), stays)
+                self.assertEqual(os.path.exists(self.p("etc", "amnezia")), stays)
+                if stays:
+                    self.assertEqual(os.listdir(self.amn), [])
+                self.assertIn("is removed with its keys and clients (", r.stdout)
+                self.assertNotIn("other files", r.stdout)
 
     def test_no_record_goes_as_before(self):
         self.module()

@@ -488,7 +488,7 @@ class SparesTest(Shell):
 
     def test_all_copies_go(self):
         self.setup_spares()
-        r, log = self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone\n")
         left = sorted(os.listdir(self.p("etc", "amnezia")))
         self.assertEqual(left, ["amneziawg.removed-mine"])                         # не имя установщика — не трогаем
         self.assertEqual(sorted(os.listdir(self.p("opt", "awg-router", "awg-server"))), ["data.old-keep"])
@@ -501,17 +501,17 @@ class SparesTest(Shell):
         """Папка без файла панели — её `.old-*` не трогаем (как и папку саму)."""
         self.setup_spares()
         os.unlink(self.p("opt", "awg-router", "docker-compose.yml"))
-        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone\n")
         self.assertIn("data.old-20261203-121212", os.listdir(self.p("opt", "awg-router", "awg-server")))
 
     def test_container_not_removed_keeps_image(self):
         self.S["containers"] = {"amnezia-awg2-moved-20261204-131313": {"image": "sha256:moved"}}
         self.save()
-        self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone\n", FAILS="docker-rm")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone\n", FAILS="docker-rm")
         self.assertNotIn("images_gone", self.now())
 
     def test_nothing_says_nothing(self):
-        r, _ = self.run_sh(self.fns("image_gone", "spares_gone") + "spares_gone; echo rc=$?\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "image_gone", "spares_gone") + "spares_gone; echo rc=$?\n")
         self.assertNotIn("Removed", r.stdout)
         self.assertIn("rc=0", r.stdout)
 
@@ -527,7 +527,7 @@ class HostServerTest(Shell):
 
     def test_removed_for_good(self):
         self.server()
-        r, log = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
         self.assertIn("systemctl disable --now awg-quick@awg0", log)
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")))                  # и пустая /etc/amnezia
         self.assertNotIn("WARN", r.stdout)
@@ -538,7 +538,7 @@ class HostServerTest(Shell):
         self.server()
         for n in ("clientsTable", "wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key"):
             self.touch("etc", "amnezia", "amneziawg", n)
-        r, _ = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
         self.assertNotIn("other files", r.stdout)
 
@@ -547,13 +547,13 @@ class HostServerTest(Shell):
         for n in ("clientsTable", "wireguard_server_private_key.key"):
             self.touch("etc", "amnezia", "amneziawg", n)
         self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
-        self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
         self.assertEqual(os.listdir(self.amn), ["awg1.conf"])
 
     def test_other_config_stays(self):
         self.server()
         self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
-        r, _ = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
         self.assertEqual(os.listdir(self.amn), ["awg1.conf"])
         self.assertIn("other files in", r.stdout)
 
@@ -562,7 +562,7 @@ class HostServerTest(Shell):
         self.S["ifaces"] = ["awg0"]
         self.save()
         wants = self.touch("etc", "systemd", "system", "multi-user.target.wants", "awg-quick@awg0.service")
-        r, log = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n", FAILS="systemctl")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
         self.assertIn("ip link del awg0", log)
         self.assertFalse(os.path.lexists(wants))
         self.assertIn("could not be stopped", r.stdout)
@@ -570,7 +570,7 @@ class HostServerTest(Shell):
 
     def test_refused_but_not_running_says_nothing(self):
         self.server()
-        r, log = self.run_sh(self.fns("remove_host_server") + "remove_host_server\n", FAILS="systemctl")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
         self.assertNotIn("ip link del awg0", log)
         self.assertNotIn("WARN", r.stdout)
 
