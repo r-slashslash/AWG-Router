@@ -224,7 +224,7 @@ class SniMixin:
         valid = {"direct"} | {u["id"] for u in st["upstreams"]}
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
         self.traffic.update_sni(s["pid"], s["bytes"], valid, pk_of,
-                                rule_of=self.rule_keys(st) if self.labels_on() else None)
+                                rule_of=self.rule_keys(st) if self.labels_on() else None, own=self._own_traffic())
 
     def _sni_shared(self, st: dict, rates: dict) -> dict:
         """Общий предел туннеля выхода SOCKS5 и соединений sniproxy.py через прокси: {id выхода:
@@ -470,10 +470,12 @@ class SniMixin:
                 except OSError:
                     tail = ""
                 self.sni_state = {"state": "error", "listen": listen, "error": Msg("sni.start_failed", detail=tail)}
-                self.event("error", Msg("ev.sni_failed", detail=tail))
+                if not getattr(self, "_sni_said", False):       # попытка — раз в минуту, а сказать — один раз (Ч6.20)
+                    self._sni_said = True
+                    self.event("error", Msg("ev.sni_failed", detail=tail))
                 self._sni_no_start = self._sni_wait = True      # не запустился: веб этих клиентов — в блок (Л1.09)
                 return None
-            self.sni = HelperRT(proc, key, h)
+            self.sni, self._sni_said = HelperRT(proc, key, h), False
             self._input_rule(t, "add")
         elif d.cfg_hash != h:
             d.proc.send_signal(signal.SIGHUP)       # перечитать настройки и списки

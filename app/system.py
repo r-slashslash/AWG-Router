@@ -327,15 +327,32 @@ class Target:
             return None
 
     def write_file(self, p: str, text: str, mode: int = 0o600) -> None:
-        hp = self.host_path(p)
-        os.makedirs(os.path.dirname(hp), exist_ok=True)
-        tmp = f"{hp}.awgr-{os.getpid()}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())        # конфиг сервера с клиентами: после сбоя питания не должен оказаться пустым
-        os.replace(tmp, hp)
+        self.write_files([(p, text, mode)])
+
+    def write_files(self, files: list[tuple[str, str, int]]) -> None:
+        """Файлы [(путь, текст, права)] — все или ни одного (решения Ч, Ч3б.02): сначала временные рядом, потом
+        переименования — им места на диске не нужно. Раньше на почти полном диске конфиг записывался, а имена нет: панель
+        отвечала ошибкой, клиента в списке уже не было, а сервер его пускал. Не вышло — временные прочь: в них ключи и
+        пароли, и занятое ими место не даёт вернуть прежний файл."""
+        tmps = []
+        try:
+            for p, text, mode in files:
+                hp = self.host_path(p)
+                os.makedirs(os.path.dirname(hp), exist_ok=True)
+                tmp = f"{hp}.awgr-{os.getpid()}"
+                tmps.append((tmp, hp))
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+                with os.fdopen(fd, "w") as f:
+                    f.write(text)
+                    f.flush()
+                    os.fsync(f.fileno())    # конфиг сервера с клиентами: после сбоя питания не должен оказаться пустым
+            for tmp, hp in tmps:
+                os.replace(tmp, hp)
+        except BaseException:
+            for tmp, _ in tmps:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+            raise
 
     # ------------------------------------------------------------- сервер
     @property
@@ -743,18 +760,18 @@ class AwgOff(Target):
             return Target.read_file(self, p)
         return None if self.missing else _archive_read(self.name, p)
 
-    def write_file(self, p: str, text: str, mode: int = 0o600) -> None:
-        if self._path_of and self._path_of(p):
-            Target.write_file(self, p, text, mode)
+    def write_files(self, files: list[tuple[str, str, int]]) -> None:
+        if self._path_of and all(self._path_of(p) for p, _, _ in files):
+            Target.write_files(self, files)
             return
         if self.missing:
             raise SysError(self.off_msg())
-        d, n = os.path.split(p)
+        d = os.path.dirname(files[0][0])            # конфиг и имена — рядом: одним архивом
         try:
             docker_api("PUT", f"/containers/{urllib.parse.quote(self.name)}/archive?path={urllib.parse.quote(d)}",
-                       body=_tar_one(n, text, mode), timeout=30)
+                       body=_tar([(os.path.basename(p), text, mode) for p, text, mode in files]), timeout=30)
         except (SysError, OSError) as e:
-            raise OSError(f"{self.name}: {p}: {e}") from None
+            raise OSError(f"{self.name}: {files[0][0]}: {e}") from None
 
     def ns(self, cmd, **kw):
         raise SysError(self.off_msg())
@@ -1673,16 +1690,22 @@ def _endpoint(ep: dict, short: str) -> dict:
     return out
 
 
-def _tar_one(name: str, text: str, mode: int = 0o600) -> bytes:
+def _tar(files: list[tuple[str, str, int]]) -> bytes:
+    """Архив из [(имя, текст, права)] — тело `PUT /containers/<имя>/archive`."""
     import io
     import tarfile
-    data = text.encode()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tf:
-        ti = tarfile.TarInfo(name)
-        ti.size, ti.mode, ti.mtime = len(data), mode, int(time.time())
-        tf.addfile(ti, io.BytesIO(data))
+        for name, text, mode in files:
+            data = text.encode()
+            ti = tarfile.TarInfo(name)
+            ti.size, ti.mode, ti.mtime = len(data), mode, int(time.time())
+            tf.addfile(ti, io.BytesIO(data))
     return buf.getvalue()
+
+
+def _tar_one(name: str, text: str, mode: int = 0o600) -> bytes:
+    return _tar([(name, text, mode)])
 
 
 def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_port: int,

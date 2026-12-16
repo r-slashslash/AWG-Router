@@ -99,6 +99,10 @@ class FakeSrv(system.ContainerTarget):
     def write_file(self, p, text, mode=0o600):
         self.files[p] = text
 
+    def write_files(self, files):
+        for x in files:
+            self.write_file(*x)
+
 
 class FakeRouter(system.RouterTarget):
     def __init__(self, srv, pid=21, started="r1", iface="eth1", ready=False):
@@ -129,6 +133,10 @@ class FakeRouter(system.RouterTarget):
 
     def write_file(self, p, text, mode=0o600):
         self.files[p] = text
+
+    def write_files(self, files):
+        for x in files:
+            self.write_file(*x)
 
     def host_path(self, p):
         return "/nonexistent" + p

@@ -868,6 +868,11 @@ class TunnelsMixin:
         return res["udp"] if res else None
 
     # ------------------------------------------------- трафик по выходам
+    def _own_traffic(self) -> set[str]:
+        """Клиенты без счётчика VPN — пользователи SOCKS5 (решения Ч, Ч3б.07): их итоги, лимиты и «90 %» — из таблиц учёта и
+        посредника (Traffic._add_out), а не из `awg show`."""
+        return {c["public_key"] for c in self.clients if c.get("proto") == "socks"}
+
     def _account(self, t: system.Target, st: dict) -> None:
         """Счётчики таблицы учёта → traffic. Ошибка здесь не мешает маршрутизации:
         учёт выключается, и через час (или при смене цели) пробуем снова."""
@@ -905,7 +910,7 @@ class TunnelsMixin:
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now)
+        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic())
 
     # ------------------------------------------------- трафик по правилам (1.24.0)
     def rule_keys(self, st: dict):
@@ -979,7 +984,7 @@ class TunnelsMixin:
                 counters = {}
         self.racct_state = "ok"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now)
+        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic())
 
     @staticmethod
     def quota_target(u: dict) -> str | None:
