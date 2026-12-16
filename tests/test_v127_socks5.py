@@ -324,6 +324,11 @@ class FieldsTest(Base):
         self.assertEqual((v["running"], v["listening"], v["online"], v["fails_day"], v["fail_addrs_day"]),
                          (True, True, 2, 214, 37))
         self.assertEqual(c.call_args.kwargs["timeout"], 2)                # вид не ждёт программу дольше пары секунд
+        # программа отвечает числом (Ч3а.08); списком логинов — только прежний образ, пока его контейнер не пересоздан
+        for got, want in (({"online": 3}, 3), ({"online": 0}, 0), ({"online": []}, 0), ({}, 0)):
+            with mock.patch.object(users, "server_of", side_effect=lambda t, p="awg": srv if p == "socks" else t), \
+                    mock.patch.object(socksbox, "control", return_value=got):
+                self.assertEqual(self.panel.engine.srv.socks_view()["online"], want, got)
 
     def test_other_fields_and_questions(self):
         self.put({"socks": {"docker_visible": True, "shaping": {"down": 50}}})
