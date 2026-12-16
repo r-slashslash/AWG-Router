@@ -1439,7 +1439,7 @@ client_port() { # $1 порт: клиенту AmneziaWG — новый порт 
 }
 offview() { # $1 метка: выключенный AmneziaWG — контейнер или служба, его порт, запись выключателя, что говорит панель
   local c; c=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}/{{.Image}}' amnezia-awg2 2>/dev/null | cut -c1-60)
-  res "$1: off: container=[${c:-none}] host_service=$(systemctl is-active awg-quick@awg0 2>/dev/null | head -1)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1) awg-off.json=[$(tr -d '\n' <"$DIR/data/awg-off.json" 2>/dev/null | cut -c1-200)] server=[$(api GET server 2>/dev/null | jqp '{k: d.get(k) for k in ("awg_on", "pending", "hand", "port", "all_off")}' 2>/dev/null)]"
+  res "$1: off: container=[${c:-none}] host_service=$(systemctl is-active awg-quick@awg0 2>/dev/null | head -1)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1) awg-off.json=[$(sed 's/\(PrivateKey\|PresharedKey\) = [^\\]*/\1 = -/g' "$DIR/data/awg-off.json" 2>/dev/null | tr -d '\n' | cut -c1-200)] server=[$(api GET server 2>/dev/null | jqp '{k: d.get(k) for k in ("awg_on", "pending", "hand", "port", "all_off")}' 2>/dev/null)]"
 }
 hc_start() { python3 "$HERE/hcwatch.py" "${1:-3600}" >>"$LOGS/hcwatch.txt" 2>&1 & echo $! >"$LOGS/hcwatch.pid"; }
 hc_report() { # $1 метка: порядок «сервер на хосте пропал» → «правила панели пропали»

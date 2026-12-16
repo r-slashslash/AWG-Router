@@ -52,7 +52,7 @@ c4_setup() { # 1.26.0 → ветка, WireGuard и SOCKS5 с пользоват�
   upd br 1.27.0; wg_up_or_not || true; [ "${NOSOCKS:-0}" = 1 ] || ss_on; c4_folder "1.27.0 works"
 }
 c4_ss() { [ "${NOSOCKS:-0}" = 1 ] || "$@"; }
-c4_says() { tr -d '\r' <"$1" | sed 's/\x1b\[[0-9;]*m//g; s/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | grep -vE '^ *$|Password:|Link:|ssh -N|https?://<ip>|http://127' | tail -n "${3:-30}" | sed "s/^/$2 says: /"; }
+c4_says() { tr -d '\r\000' <"$1" | sed 's/\^@//g' | sed 's/\x1b\[[0-9;]*m//g; s/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | grep -vE '^ *$|Password:|Link:|ssh -N|https?://<ip>|http://127' | tail -n "${3:-30}" | sed "s/^/$2 says: /"; }
 c4_docker_off() { # Docker не запускается: испорченный daemon.json (и сокет остановлен) — как после неудачной правки
   mkdir -p /etc/docker; cp -p /etc/docker/daemon.json /etc/docker/daemon.json.c4 2>/dev/null || true
   echo '{ "log-driver": ' >/etc/docker/daemon.json
@@ -238,7 +238,10 @@ c4_chain() {
       docker rm -f amnezia-awg2 >/dev/null; docker create --name amnezia-awg2 --restart no -p 4712:4712/udp amnezia-awg2 >/dev/null
       docker start amnezia-awg2 >/dev/null 2>&1 && res "c4hostapp: the stand is wrong: it starts" || res "c4hostapp: a container that can't start: $(cst amnezia-awg2)"
       upd br 1.27.0; c4_says "$(lastlog br)" "update, a broken container next to it" 16
-      note "the rollback next to it"; upd rel 1.26.0; c4_says "$(lastlog rel)" "rollback, a broken container next to it" 16; c4_left "c4hostapp: after the rollback"
+      note "the rollback next to it: refused before anything changes (the 1.26.0 installer would start it and end there), the person renames it"
+      oi_snap; upd rel 1.27.0; c4_says "$(lastlog rel)" "rollback, a broken container next to it" 16; oi_same "c4hostapp: the refused rollback"; c4_folder "c4hostapp: the refused rollback"
+      grep -q 'Rename it first' "$(lastlog rel)" && res "c4hostapp: the rollback names the container (as it must)" || res "c4hostapp: FAIL the rollback did not name the container"
+      docker rename amnezia-awg2 amnezia-awg2-old; upd rel 1.26.0; c4_left "c4hostapp: after the rollback"; docker rm amnezia-awg2-old >/dev/null
       c4_ctl "c4hostapp: 1.26.0"; upd br 1.27.0; wg_back "c4hostapp: forward"
       docker rm -f amnezia-awg2 >/dev/null; app_container; v0=$(c4_app); upd rel 1.26.0
       res "c4hostapp: a running container next to the rollback: before $v0, after $(c4_app); the panel's tables in it: $(c4_apptab) (must be 0)" ;;
