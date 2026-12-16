@@ -472,9 +472,11 @@ class ServerManager:
             self.e.event("warn", Msg("ev.clients_table_kept", file=keep))
         if getattr(t, "base_kind", t.kind) == "host" and awgserver.drop_save_config(sc):
             self.e.event("warn", Msg("ev.saveconfig_off"))
-        t.write_file(t.conf_path, sc.render())
-        if rows is not None:
-            t.write_file(t.clients_table_path, awgserver.render_clients_table(rows), 0o644)
+        if rows is None:
+            t.write_file(t.conf_path, sc.render())
+        else:       # оба файла или ни одного: мало места — и в списке, и у сервера всё прежнее (Ч3б.02)
+            t.write_files([(t.conf_path, sc.render(), 0o600),
+                           (t.clients_table_path, awgserver.render_clients_table(rows), 0o644)])
         if port:
             try:
                 t.change_port(port[0], port[1], old_conf)
@@ -531,9 +533,11 @@ class ServerManager:
     @staticmethod
     def _put_back(t: system.Target, conf: str | None, rows: str | None) -> None:
         try:
-            if conf is not None:
+            if conf is not None and rows is not None:
+                t.write_files([(t.conf_path, conf, 0o600), (t.clients_table_path, rows, 0o644)])
+            elif conf is not None:
                 t.write_file(t.conf_path, conf)
-            if rows is not None:
+            elif rows is not None:
                 t.write_file(t.clients_table_path, rows, 0o644)
         except OSError as e:
             log.warning("could not put the server config back: %s", e)
@@ -912,7 +916,7 @@ class ServerManager:
                     "users": len(sc.peers) if sc else 0, "running": srv is not None,
                     "kind": "host" if t.kind == "host" else "container", "iface": config.SOCKS_IFACE,
                     "listening": bool(sc and stats and socksbox.port_ok(stats, sc.port)),
-                    "online": len(stats.get("online") or []),
+                    "online": socksbox.online(stats),
                     "fails_day": int(stats.get("fails_day") or 0), "fail_addrs_day": int(stats.get("fail_addrs_day") or 0),
                     # порт слушает и IPv6 (сокеты панели в сети хоста — С25): строка «порт не принимает по IPv6» у
                     # входящего адреса IPv6 — по нему, как у WireGuard

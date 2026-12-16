@@ -451,8 +451,8 @@ class AuthTest(Base):
 # ===================================================================================== перебор паролей (С28)
 class GuessTest(Base):
     def test_eight_wrong_then_even_the_right_one_is_refused(self):
-        for _ in range(si.FAIL_MAX):
-            c, _, st = hello(self.port, "anna", "wrong-pass-1234567", src="127.0.0.9")
+        for i in range(si.FAIL_MAX):
+            c, _, st = hello(self.port, "anna", f"wrong-pass-{i}234567", src="127.0.0.9")
             self.assertEqual(st, b"\x01\x01")
             c.close()
         before = self.box.call(lambda: list(self.box.srv.fails["127.0.0.9"]))
@@ -473,8 +473,8 @@ class GuessTest(Base):
         c.close()
 
     def test_seven_wrong_do_not_block(self):
-        for _ in range(si.FAIL_MAX - 1):
-            c, _, st = hello(self.port, "anna", "wrong-pass-1234567", src="127.0.0.11")
+        for i in range(si.FAIL_MAX - 1):
+            c, _, st = hello(self.port, "anna", f"wrong-pass-{i}234567", src="127.0.0.11")
             c.close()
         c, rep = connect(self.port, "anna", "pw-anna-1234567890ab", SITE, self.echo.port, src="127.0.0.11")
         self.assertEqual(rep, 0)
@@ -482,7 +482,7 @@ class GuessTest(Base):
 
     def test_blocked_attempts_do_not_extend_and_the_window_passes(self):
         srv = si.Server.__new__(si.Server)
-        srv.fails, srv.fail_hours, srv.fail_addrs = {}, [], {}
+        srv.fails, srv.fail_pairs, srv.fail_hours, srv.fail_addrs = {}, {}, [], {}
         for i in range(si.FAIL_MAX):
             srv.note_fail("198.51.100.7", now=1000.0 + i)
         self.assertTrue(srv.blocked("198.51.100.7", now=1100.0))
@@ -493,7 +493,7 @@ class GuessTest(Base):
     def test_ipv6_counts_by_64_and_48(self):
         """IPv6: адреса одной /64 — один счёт (их у одного человека миллиарды); /48 — свой предел 32."""
         srv = si.Server.__new__(si.Server)
-        srv.fails, srv.fail_hours, srv.fail_addrs = {}, [], {}
+        srv.fails, srv.fail_pairs, srv.fail_hours, srv.fail_addrs = {}, {}, [], {}
         for i in range(si.FAIL_MAX):
             srv.note_fail(f"2001:db8:1:1::{i + 1:x}", now=10.0)
         self.assertTrue(srv.blocked("2001:db8:1:1::ffff", now=11.0))
@@ -521,7 +521,7 @@ class GuessTest(Base):
 
     def test_prune_forgets_old(self):
         srv = si.Server.__new__(si.Server)
-        srv.fails, srv.fail_hours, srv.fail_addrs = {}, [], {}
+        srv.fails, srv.fail_pairs, srv.fail_hours, srv.fail_addrs = {}, {}, [], {}
         u = si.User("a", "00", "0" * 64, A1)
         u.cache = {"old.test": ("1.2.3.4", 5.0, 0), "new.test": ("1.2.3.5", 5000.0, 0)}
         srv.users = {"a": u}
@@ -533,7 +533,7 @@ class GuessTest(Base):
 
     def test_day_counter(self):
         srv = si.Server.__new__(si.Server)
-        srv.fails, srv.fail_hours, srv.fail_addrs = {}, [], {}
+        srv.fails, srv.fail_pairs, srv.fail_hours, srv.fail_addrs = {}, {}, [], {}
         srv._day_note("198.51.100.1", 1_000_000.0)
         srv._day_note("198.51.100.1", 1_000_100.0)
         srv._day_note("198.51.100.2", 1_003_700.0)
@@ -857,9 +857,12 @@ class UdpTest(Base):
 
     def test_two_logins_from_one_address_never_mixed(self):
         """Две программы на одном адресе (127.0.0.1), обе «с любого порта»: датаграмма не уходит с адреса чужого
-        пользователя — пока непонятно, чья она, она отбрасывается."""
-        c1, u1, bnd = self.assoc("anna", "pw-anna-1234567890ab", src="127.0.0.60")
-        c2, u2, _ = self.assoc("bot", "pw-bot-1234567890abcd", src="127.0.0.60")
+        пользователя — пока непонятно, чья она, она отбрасывается. Вместе они не ждут — их разводит очередь (Ч6.09,
+        test_v127_ch5); здесь очередь обойдена: второй слой держит и без неё."""
+        srv = self.box.srv
+        with mock.patch.object(srv, "do_assoc", srv._open_assoc):
+            c1, u1, bnd = self.assoc("anna", "pw-anna-1234567890ab", src="127.0.0.60")
+            c2, u2, _ = self.assoc("bot", "pw-bot-1234567890abcd", src="127.0.0.60")
         u2.sendto(udp_pkt(SITE, self.echo.port, b"bot"), bnd)
         time.sleep(0.3)
         self.assertEqual(self.echo.udp_from, [])
@@ -1087,7 +1090,7 @@ class HandoverTest(Base):
     def test_stats_and_unknown_op(self):
         a, _ = connect(self.port, "anna", "pw-anna-1234567890ab", SITE, self.echo.port)
         s = si.control(self.box.ctl, {"op": "stats"})
-        self.assertEqual((s["ok"], s["online"], s["users"], s["tcp"]), (True, ["anna"], 2, [self.port]))
+        self.assertEqual((s["ok"], s["online"], s["users"], s["tcp"]), (True, 1, 2, [self.port]))
         self.assertFalse(si.control(self.box.ctl, {"op": "nope"})["ok"])
         self.assertFalse(si.control(self.box.ctl, ["listen"])["ok"])
         a.close()

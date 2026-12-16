@@ -374,7 +374,7 @@ def remove() -> list[str]:
             d = None
     # v=1 — с безымянными томами (Н31): их у входа быть не должно, но образ, в котором есть VOLUME, оставил бы их на диске
     system.docker_api("DELETE", f"/containers/{urllib.parse.quote(config.WG_NAME)}?force=1&v=1", timeout=60)
-    done = [f"the WireGuard input {config.WG_NAME} is removed" + (f" (its keys and clients stay in {d})" if d else "")]
+    done = [f"the WireGuard input {config.WG_NAME} is removed" + system.keys_stay(d, "its keys and clients")]
     if d:
         for n in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
             try:
@@ -652,5 +652,4 @@ def remove_host() -> list[str]:
             except OSError as e:
                 log.warning("WireGuard server: %s: %s", p, e)
     _drop_programs()
-    return [f"the WireGuard server on the host ({system.WG_UNIT}) is removed" + (f" (its keys and clients stay in {hd})"
-                                                                                 if hd else "")]
+    return [f"the WireGuard server on the host ({system.WG_UNIT}) is removed" + system.keys_stay(hd, "its keys and clients")]

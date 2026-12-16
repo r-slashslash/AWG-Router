@@ -392,7 +392,7 @@ class InstallerImagesTest(unittest.TestCase):
     def test_foreign_cpu_image_is_built_here(self):
         out, log = self.t.run_sh(HOST_ARCH="aarch64", IMG_ARCH="amd64")
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:", log)
-        self.assertIn(f"docker build -t awg-router:latest {self.t.tmp}\n", log)     # один образ на всё — один раз
+        self.assertIn(f"docker build --force-rm -t awg-router:latest {self.t.tmp}\n", log)     # один образ на всё — один раз
         self.assertEqual(log.count("docker build "), 1)
         self.assertNotIn("docker tag ghcr", log)
         with open(os.path.join(self.t.tmp, "data", "pull.log")) as f:
@@ -415,7 +415,7 @@ class InstallerImagesTest(unittest.TestCase):
 
     def test_build_cache_removed(self):
         out, log = self.t.run_sh(PULL_RC="1")
-        self.assertIn("docker build -t awg-router:latest", log)
+        self.assertIn("docker build --force-rm -t awg-router:latest", log)
         self.assertIn("docker builder prune -f", log)
 
 
@@ -1777,7 +1777,7 @@ class UpgradeImagesCheckTest(unittest.TestCase):
         text = _read("tests", "e2e", "upgrade.sh")
         i = text.index('grep -F "${ref#*@}"')
         guard = text.rindex('if [ -f "$DIR/IMAGES" ]; then', 0, i)
-        self.assertNotIn("\nfi\n", text[guard:i])
+        self.assertNotRegex(text[guard:i], r"\n\s*fi\n")
         self.assertIn('[ -n "$ref" ] || fail', text[guard:i])
 
 

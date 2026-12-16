@@ -727,7 +727,7 @@ class SniDropTest(unittest.TestCase):
 
 class ReconnectApiTest(unittest.TestCase):
     """После сохранения, которое сменило путь, браузер получает reconnect и говорит «Открытые соединения
-    переподключатся по новому пути»; правка без смены пути — нет."""
+    оборвутся»; правка без смены пути — нет."""
 
     def setUp(self):
         self.st0 = panel.store.snapshot()

@@ -215,7 +215,8 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
 - A manual change of an exit choice (`api.routing.mutate_paths`) compares every client's path before and after
   (`Engine.paths`); only connections whose path changed are closed: `ctflush.py` in the AWG network (conntrack over
   netlink, by client and destination), `sniproxy.drop` for the domain handler, QUIC verdicts of clients whose domain
-  rules changed. Balancing moves and fallbacks never close anything.
+  rules changed; a SOCKS5 user's connections are reset by the input's program itself (`Engine._cut_socks`), so an app
+  that only reads notices at once. Balancing moves and fallbacks never close anything.
 
 ## Domain rules
 
