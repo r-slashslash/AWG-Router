@@ -3,10 +3,6 @@
 Главное — чужой работающий сервер не останавливается без «да», а слово, которого установщик не понял, — отказ до первого изменения, а не
 установка «как получилось». Куски install.sh здесь настоящие, Docker — поддельный (test_movehost.DOCKER, fake_docker_p5.py).
 """
-<<<<<<< HEAD
-import json
-=======
->>>>>>> v1.27.0
 import os
 import re
 import shutil
@@ -221,14 +217,11 @@ class HostAskedForTest(_Mode):
         self.assertIn(line, out)
         out, _ = self.mode(env_mode="container")
         self.assertNotIn(line, out)
-<<<<<<< HEAD
-=======
         os.unlink(os.path.join(self.tmp, "etc/amnezia/amneziawg/awg0.conf"))
         out, _ = self.mode("4", tty=True, env_mode="container", RECONF="1")    # ответ «новый на хосте» сам об этом не говорит
         self.assertIn("MODE=host MOVE= INSTALL=host\n", out)
         self.assertIn(line, out)
         self.host()
->>>>>>> v1.27.0
         out, _ = self.mode(env_mode="", AWGR_MODE="host")                  # панель его не вела
         self.assertNotIn(line, out)
 
@@ -324,10 +317,7 @@ class HostTakenTest(_Mode):
             self.assertRegex(out, rf"  {int(last) - 1}\) The AmneziaWG server on the host \(.*\); container amnezia-awg2 goes on without the panel: "
                                   "its clients go straight out, past exits and rules")
             self.assertIn("MODE=host MOVE= INSTALL=\nREPLACE=0", out)
-<<<<<<< HEAD
-=======
             self.assertEqual(out.count("goes on without the panel"), 1)              # сказано в ответе — второй раз незачем
->>>>>>> v1.27.0
             out, _ = self.mode("1", tty=True, env_mode="container", RECONF="1")
             self.assertIn("MODE=container MOVE= INSTALL=\nREPLACE=0", out)
             q[ours] = out
@@ -452,8 +442,6 @@ class ReplaceOnTheHostTest(p6._HostBase):
                     self.assertEqual(self.env_mode(), mode, r.stdout + r.stderr)
                     self.assertFalse(os.path.exists(self.mode_from))
 
-<<<<<<< HEAD
-=======
     def test_cut_while_it_comes_back(self):
         """Возврат прежнего тоже оборвался: конфиг — последним, и следующий запуск доводит."""
         aside = self.etc + ".removed-20261216-100000"
@@ -465,7 +453,6 @@ class ReplaceOnTheHostTest(p6._HostBase):
         self.recover()
         self.old_is_back()
 
->>>>>>> v1.27.0
     def test_cut_after_the_service_is_on(self):
         """Служба нового сервера включена — перенос состоялся: прежний остаётся в стороне."""
         self.begin()
@@ -477,8 +464,6 @@ class ReplaceOnTheHostTest(p6._HostBase):
         self.assertEqual(len(self.aside("removed")), 1)
         self.assertIn("MODE=host", r.stdout)
 
-<<<<<<< HEAD
-=======
     def test_a_server_already_there_is_not_overwritten(self):
         """Прежний возвращается, только когда на хосте сервера нет."""
         aside = self.etc + ".removed-20261216-100000"
@@ -498,7 +483,6 @@ class ReplaceOnTheHostTest(p6._HostBase):
             r, _ = self.run_sh(f'replaced_gone() {{ echo GONE; }}\nMOVE_FROM="{move}"; INSTALL_AWG="{install}"\n{line}\n')
             self.assertEqual("GONE" in r.stdout, gone, (move, install, r.stderr))
 
->>>>>>> v1.27.0
     def test_only_its_own_folder(self):
         """Третья строка отметки — путь: чужой папки по ней не берут."""
         other = os.path.join(self.tmp, "other")
@@ -541,13 +525,9 @@ class KernelSourcesTest(without_tests(type("_K", (v120.KernelInstallTest,), {}))
 echo "apt-get $*" >>"$LOG"
 n=$(grep -c '^apt-get update' "$LOG")
 case "$*" in
-<<<<<<< HEAD
-  update*) [ "$n" -gt "${UPDATE_OK_AFTER:-99}" ] && exit 0; exit "${UPDATE_RC:-0}" ;;
-=======
   update*) [ "$n" -gt "${UPDATE_OK_AFTER:-99}" ] && exit 0
            [ "${UPDATE_RC:-0}" = 0 ] || printf "W: a warning first\\nE: The repository 'https://old.example/ubuntu noble Release' does not have a Release file.\\nE: more\\n" >&2
            exit "${UPDATE_RC:-0}" ;;
->>>>>>> v1.27.0
   install*) for a in "$@"; do case "$a" in -*) ;; *) [[ " ${MISSING:-} " == *" $a "* ]] && [ "$n" -le "${MISSING_UNTIL:-99}" ] && exit 100 ;; esac; done ;;
 esac
 [[ "$*" == *"install -y -qq amneziawg-dkms"* ]] && touch "$AWGR_SYS/dkms"
@@ -588,11 +568,7 @@ exit "${ADD_RC:-0}"
         self.assertNotIn("sleep", calls)
         rc, out, _ = self.go(MISSING=head, UPDATE_RC="100")
         self.assertEqual(rc, 1)
-<<<<<<< HEAD
-        self.assertIn("(apt-get update fails: see the sources above)", out)
-=======
         self.assertIn("(apt-get update: The repository 'https://old.example/ubuntu noble Release' does not have a Release file.)", out)
->>>>>>> v1.27.0
 
     def test_no_amnezia_source(self):
         rc, out, calls = self.go(ADD_RC="1")
@@ -608,11 +584,7 @@ exit "${ADD_RC:-0}"
             rc, out, calls = self.go(**kw)
             self.assertEqual(rc, 1)
             self.assertIn("DIE Could not download the module from the Amnezia PPA", out)
-<<<<<<< HEAD
-            self.assertEqual("(apt-get update fails" in out, "UPDATE_RC" in kw)
-=======
             self.assertEqual("(apt-get update: The repository 'https://old.example/" in out, "UPDATE_RC" in kw)     # какой источник не отвечает
->>>>>>> v1.27.0
             self.assertNotIn("did not build", out)
             self.assertEqual(calls.count("sleep 30"), 1)
             self.assertNotIn("remove", calls)
@@ -623,15 +595,12 @@ exit "${ADD_RC:-0}"
         self.assertEqual(calls.count("sleep 30"), 1)
         self.assertIn("apt-get install -y -qq -d amneziawg-dkms", calls)
 
-<<<<<<< HEAD
-=======
     def test_the_older_package_name(self):
         """В источнике нет amneziawg-dkms — берётся amneziawg."""
         _, _, calls = self.go(MISSING="amneziawg-dkms")
         self.assertIn("apt-get install -y -qq -d amneziawg -o", calls)
         self.assertNotIn("amneziawg-dkms -o", calls)
 
->>>>>>> v1.27.0
     def test_soft_in_an_install(self):
         """При установке отказ — предупреждение, установка идёт дальше на amneziawg-go."""
         rc, out, _ = self.go(MISSING="amneziawg-dkms amneziawg", KERNEL_SOFT="1")
@@ -640,8 +609,6 @@ exit "${ADD_RC:-0}"
         self.assertNotIn("DIE", out)
 
 
-<<<<<<< HEAD
-=======
 # ======================================================================= обновление, откат и удаление — до выпуска
 def read(*parts):
     with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
@@ -718,6 +685,5 @@ class BeforeReleaseTest(unittest.TestCase):
         self.assertIn("needs.ready.result == 'success'", job(wf, "sbom-sign"))
 
 
->>>>>>> v1.27.0
 if __name__ == "__main__":
     unittest.main()
