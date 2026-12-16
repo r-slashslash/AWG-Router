@@ -379,9 +379,10 @@ class RollbackNoteTest(unittest.TestCase):
         for v in ("1.25.0", "1.25.1", "1.26.0", "2.0.0", None):
             self.assertEqual(self.note("aarch64", v), "", v)
 
-    def test_called_on_update(self):
+    def test_called_where_a_panel_is(self):
+        """И командой установки поверх, не только `--update` (решения Ч, Ч4а.03), — по скачанной версии, она ещё рядом."""
         sh = _read(os.path.join(ROOT, "install.sh"))
-        self.assertIn('fetch_code "$_target" || exit 1\n    if [ "$_update" = 1 ]; then\n      rollback_note "$_target"', sh)
+        self.assertIn('if [ "$_had" = 1 ] && [ -n "$_v" ]; then\n      rollback_note "$_new"', sh)
 
 
 if __name__ == "__main__":

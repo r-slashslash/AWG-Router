@@ -9,7 +9,9 @@
 Там запросы клиентов **к адресу сервера** (порт 53, UDP и TCP) уходят первому серверу из «Серверов DNS» напрямую, обычным
 DNS — перенаправлением в ядре. DNS, вписанный в устройство, идёт, куда шёл («Вернуть всё напрямую»). Приоритет — после
 перехвата панели (`c_dns` — dstnat, страж входа — dstnat - 1): пока правила панели стоят, отвечает её программа, даже если эта
-таблица осталась (нат решает первое перенаправление).
+таблица осталась (нат решает первое перенаправление — потому `c_dns` берёт и запросы к самому адресу сервера, Ч1б.01).
+Ядро решает один раз на соединение: клиент, который спрашивает DNS с одного порта, шёл бы прежним путём, пока шлёт, — его
+записи убирают там же, где меняется путь (routernet.flush_dns, Ч1б.03).
 
 Кто ставит: остановка панели с «Вернуть всё напрямую» (Engine.shutdown); при запуске без панели — режим хоста: файл
 `awgr-away-<интерфейс>.nft` рядом с конфигом сервера, его ставит служба, пока таблицы панели нет (system.UNIT_TEXT,
@@ -99,13 +101,25 @@ def file_path(folder: str, iface: str) -> str:
     return os.path.join(folder, FILE.format(iface=iface))
 
 
-def host_drop(t, folders=()) -> None:
+def table_drop(t, tries: int = 2) -> bool:
+    """Таблица — прочь из сети хоста. → True, когда её точно нет: nft её удалил или ответил «нет такой». Не ответил за срок или
+    отказал — ещё раз (Ч1б.01: молчание nft при откате принимали за «убрана», и имена клиентов шли мимо прежней панели)."""
+    for _ in range(tries):
+        try:
+            p = t.ns(["nft", "delete", "table", "inet", TABLE], check=False, timeout=15)
+        except FileNotFoundError:
+            return True                 # nft нет — нет и таблицы от него
+        except Exception:  # noqa: BLE001 — не ответил
+            continue
+        if p.returncode == 0 or "No such file" in (p.stderr or ""):
+            return True
+    return False
+
+
+def host_drop(t, folders=(), tries: int = 2) -> bool:
     """Режим хоста: таблица — прочь из сети хоста, файлы — из папок серверов (откат, удаление, переход режима). Чего нет —
-    ничего. t — HostTarget (ns — сеть хоста, host_path — путь на диске хоста)."""
-    try:
-        t.ns(["nft", "delete", "table", "inet", TABLE], check=False, timeout=15)
-    except Exception:  # noqa: BLE001 — nft нет или не отвечает: таблицы от него и нет
-        pass
+    ничего. t — HostTarget (ns — сеть хоста, host_path — путь на диске хоста). → False: таблица могла остаться."""
+    gone = table_drop(t, tries)
     for d in folders or (config.HOST_AWG_DIR,):
         for iface in (config.AWG_IFACE or "awg0", config.WG_IFACE):
             try:
@@ -114,3 +128,4 @@ def host_drop(t, folders=()) -> None:
                 pass
             except OSError:
                 pass
+    return gone

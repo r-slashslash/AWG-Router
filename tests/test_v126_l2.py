@@ -109,7 +109,7 @@ class InstallerLockTest(unittest.TestCase):
         """Замок — до fetch_code в блоке скачивания и до любых изменений при запуске из папки."""
         a = self.sh.index("# Started from a pipe (curl | bash)")
         block = self.sh[a:self.sh.index("\n}\n", a)]
-        self.assertLess(block.index("install_lock"), block.index('fetch_code "$_target"'))
+        self.assertLess(block.index("install_lock"), block.index('fetch_code "$_new"'))
         main = self.sh.index('[ "$(id -u)" = 0 ] || die "Run as root')
         self.assertLess(main, self.sh.index("install_lock\n", main))
         self.assertLess(self.sh.index("install_lock\n", main), self.sh.index('if [ "$KERNEL_ONLY" = 1 ]'))
@@ -318,6 +318,10 @@ class PortMarkTest(unittest.TestCase):
             def write_file(self, p, text, mode=0o600):
                 self.files[p] = text
 
+            def write_files(self, files):
+                for x in files:
+                    self.write_file(*x)
+
             def change_port(self, a, b, old):
                 raise system.SysError(system.Msg("srv.port_mark", error="[Errno 28] No space left on device"))
         sm = users.ServerManager.__new__(users.ServerManager)
@@ -494,6 +498,10 @@ class RestartRollbackTest(unittest.TestCase):
             def write_file(self, p, text, mode=0o600):
                 self.files[p] = text
 
+            def write_files(self, files):
+                for x in files:
+                    self.write_file(*x)
+
             def restart(self):
                 self.restarts.append(self.files["/c/awg0.conf"])
 
@@ -572,6 +580,10 @@ class SaveConfigTest(unittest.TestCase):
 
             def write_file(self, p, text, mode=0o600):
                 self.files[p] = text
+
+            def write_files(self, files):
+                for x in files:
+                    self.write_file(*x)
 
             def restart(self):
                 pass
