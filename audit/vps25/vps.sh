@@ -986,9 +986,15 @@ rcap)  # разбор записи: каждое соединение к пор�
 cutpull)  # обновление, у которого скачивание образа встало посреди: исходящие пакеты root к TCP 443 пропадают (Docker — root, раннер — нет)
   v0=$(ver); log="$L/update-cutpull.log"; docker image prune -f >/dev/null 2>&1
   i0=$(docker ps -a --format '{{.Names}} {{.ID}} {{.Image}}' | sort | sha256sum); t0=$(date +%s.%N); r0=$(rxb); mark "update with the download cut in the middle"
-  AWGR_SRC_URL="file://$P/branch.tgz" timeout 3000 awg-router update </dev/null >"$log" 2>&1 &
+  # $5 — что ставить: branch или rel (откат на 1.26.0: «Downloading the images»); PULLMAX — общий срок скачивания, с
+  src="file://$P/branch.tgz"; [ "${5:-branch}" = rel ] && src="$REL_URL"
+  f0=$(cd "$DIR" && find app install.sh IMAGES docker-compose.yml -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+  rm -f "$L/cutpull-back"; pulllog="$DIR/data/pull.log"; [ "${5:-branch}" = rel ] && pulllog="$DIR/data/old-pull.log"; rm -f "$pulllog"; touch "$L/cutpull-on"
+  ( prev=""; while [ -e "$L/cutpull-on" ]; do w=$(tail -n 2 "$pulllog" 2>/dev/null | tr '\r\n' '  ' | noip | cut -c1-300)
+      [ -n "$w" ] && [ "$w" != "$prev" ] && { prev=$w; echo "RESULT own cutpull: +$(since "$t0")s pull says: $w"; }; sleep 0.4; done ) &
+  AWGR_SRC_URL="$src" AWGR_PULL_TIMEOUT="${PULLMAX:-600}" timeout 3000 awg-router update </dev/null >"$log" 2>&1 &
   up=$!
-  for _ in $(seq 1 1200); do grep -q 'Downloading the panel' "$log" 2>/dev/null && break; sleep 0.1; done
+  for _ in $(seq 1 1200); do grep -qE 'Downloading the (panel|images)' "$log" 2>/dev/null && break; sleep 0.1; done
   r1=$(rxb); for _ in $(seq 1 600); do [ $(( $(rxb) - r1 )) -gt "$3" ] && break; sleep 0.05; done
   nft -f - <<NFT
 table inet awgrcut {
@@ -998,8 +1004,11 @@ NFT
   res "cutpull: the download stopped after $(mb $(( $(rxb) - r1 ))) MB ($(since "$t0")s from the start); from here the registry is silent"
   # $4 — через сколько секунд связь вернулась: решения Ч, часть 4 (Ч4а.08) — первая попытка умирает сама (~3 мин), дальше повтор
   [ -n "${4:-}" ] && { ( sleep "$4"; nft delete table inet awgrcut; date +%s.%N >"$L/cutpull-back" ) & }
-  wait "$up"; rc=$?; t1=$(date +%s.%N)
+  wait "$up"; rc=$?; t1=$(date +%s.%N); rm -f "$L/cutpull-on"
   nft delete table inet awgrcut 2>/dev/null
+  f1=$(cd "$DIR" && find app install.sh IMAGES docker-compose.yml -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+  res "cutpull ${5:-branch}: the panel's folder is $([ "$f0" = "$f1" ] && echo "the same to a byte" || echo "of the other version: $(sed -n 's/^VERSION = //p' "$DIR/app/version.py")")"
+  journalctl -u docker --since "@${t0%.*}" --no-pager 2>/dev/null | grep -iE "resolv|next host|not found|pull|error" | noip | cut -c1-330 | tail -n 14 | sed 's/^/docker log: /'
   [ -f "$L/cutpull-back" ] && res "cutpull: the connection came back $(awk -v a="$t0" '{printf "%.0f", $1 - a}' "$L/cutpull-back")s from the start; nameless images left: $(docker images -qf dangling=true | wc -l); .new folders: [$(ls -d "$DIR"/.new* 2>/dev/null | tr '\n' ' ')]"
   hide_secrets "$DIR"; scrub_logs "$L"
   res "cutpull: update rc=$rc, $(since "$t0")s in all, rx $(mb $(( $(rxb) - r0 ))) MB; the panel now $(ver) (was $v0)"

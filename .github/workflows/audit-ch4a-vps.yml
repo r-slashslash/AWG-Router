@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:p')
+    if: contains(github.event.head_commit.message, 'phase:p') || contains(github.event.head_commit.message, 'phase:q')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -205,6 +205,67 @@ jobs:
         run: $V bye
       - name: Workspace owner back
         if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  q:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:q') }}
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archives
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (own container)
+        run: $V pre container
+      - name: AmneziaWG client, dead exit as Default
+        run: $V prep
+      - name: An update whose download stops, the connection comes back
+        if: ${{ !cancelled() }}
+        run: $V cutpull 9000000 200
+      - name: A rollback whose download stops for good
+        if: ${{ !cancelled() }}
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 PULLMAX=240 bash e2e-src/audit/vps25/vps.sh own cutpull 3000000 "" rel
+      - name: A rollback whose download stops, the connection comes back
+        if: ${{ !cancelled() }}
+        run: $V cutpull 3000000 200 rel
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
   cl:
     if: contains(github.event.head_commit.message, 'phase:cl')
