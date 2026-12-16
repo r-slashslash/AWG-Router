@@ -459,12 +459,13 @@ def calm():
     # Docker не отвечает 45 с
     t = now()
     run("kill -STOP $(pidof dockerd)")
-    time.sleep(45)
+    time.sleep(120)
     v = view()
     mid = tally(B, t + 1)
     run("kill -CONT $(pidof dockerd)")
     time.sleep(25)
-    res(f"calm Docker silent for 45 s: the user {mid}; the panel then running={v.get('running')} listening={v.get('listening')}; events {events(t)}")
+    check("calm Docker silent: the journal doesn't say that SOCKS5 doesn't work", not any("socks" in str(e) for e in events(t)), str(events(t)))
+    res(f"calm Docker silent for 120 s: the user {mid}; the panel then running={v.get('running')} listening={v.get('listening')}; events {events(t)}")
     check("calm Docker silent: users go on, the long connection lives", all(k.startswith("SITE ") for k in mid) and not [s for _, s in rows(LO) if "END" in s], f"{tally(B, t)} {rows(LO)[-2:]}")
     # нет файла стража, панель остановлена, вход перезапущен
     run("docker stop -t 12 awg-router")
