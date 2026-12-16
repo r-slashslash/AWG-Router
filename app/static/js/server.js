@@ -277,10 +277,11 @@ function socksKv() {
           ${on && V.available !== false ? `<div><span>${esc(t("srv.socks_fails"))}</span><b>${esc(fails)}</b></div>` : ""}`;
 }
 /** Строка под «Состоянием» SOCKS5 (решения Ч, Ч3б.04; слова — ответ владельца Г): порт закрывает и то, чего панель не видит, —
-    файрвол хостинга, своя таблица nftables сервера, — а «Состояние» — «работает». Только у включённого, открытого «Из интернета» */
+    файрвол хостинга, своя таблица nftables сервера, — а «Состояние» — «работает». Только у работающего, открытого «Из интернета»: «не
+    работает» файрволом не лечится */
 function socksPortHint() {
   const V = srvView();
-  if (srvProto !== "socks" || !srvOn() || V.port == null || (V.accept || {}).internet === false) return "";
+  if (srvProto !== "socks" || !srvOn() || !V.running || !V.listening || V.port == null || (V.accept || {}).internet === false) return "";
   return `<p class="small muted" style="margin-top:-6px">${esc(t("srv.socks_port_hint", { port: V.port }))}</p>`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
