@@ -451,6 +451,7 @@ case "$1" in
   info|image) echo amd64 ;;
   pull) n=$(( $(cat "$T/n" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$T/n"
         [ -z "${SLOW:-}" ] || { [ -z "${TRAP:-}" ] || trap "exit $TRAP" INT; for i in $(seq 1 "$SLOW"); do sleep 0.1; done; }
+        if [ "$n" -ge 2 ] && [ -n "${WHY2:-}" ]; then WHY="$WHY2"; fi
         if [ "$n" -le "${CUTS:-0}" ]; then echo "${WHY:-failed to copy: read: connection timed out}" >&2; exit 1; fi
         echo "Status: Downloaded" ;;
 esac
@@ -499,6 +500,14 @@ class PullTest(unittest.TestCase):
                     'failed to resolve reference "ghcr.io/x": ghcr.io/x: not found'):
             with self.subTest(why=why):
                 self.assertEqual(self.pull(CUTS="9", WHY=why), ("rc=1", 1))
+
+    def test_no_such_image_only_as_the_first_answer(self):
+        """Тестовый VPS, 2026-12-16: скачивание оборвалось, связь вернулась — и ghcr.io ответил «not found» об образе, который только что
+        отдавал. Нет места и нет образа под процессор — конец и со второго раза."""
+        gone = 'failed to resolve reference "ghcr.io/x": ghcr.io/x: not found'
+        self.assertEqual(self.pull(CUTS="2", WHY2=gone), ("rc=0", 3))
+        self.assertEqual(self.pull(CUTS="9", WHY2=gone), ("rc=1", 3))
+        self.assertEqual(self.pull(CUTS="9", WHY2="no space left on device"), ("rc=1", 2))
 
     def test_one_limit_for_all_the_tries(self):
         t0 = time.monotonic()

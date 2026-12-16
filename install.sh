@@ -253,8 +253,9 @@ pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log 
     else timeout ${fg[@]+"${fg[@]}"} "$left" docker pull "$1" >"$3" 2>&1 9>&-; rc=$?; fi      # 9 — install_lock's: not held by a download left behind
     [ "$rc" = 124 ] && echo "no answer in $max s" >>"$3"
     [ "$rc" = 0 ] || [ "$rc" -ge 124 ] && break
-    grep -iE "manifest unknown|no matching manifest|: not found|denied|unauthorized|no space left|cannot connect to the docker daemon" \
-      "$3" >/dev/null && break
+    grep -iE "no matching manifest|no space left|cannot connect to the docker daemon" "$3" >/dev/null && break
+    # "no such image" counts only as the first answer: after a cut download ghcr.io gave it for an image it had just been sending
+    [ "$try" = 1 ] && grep -iE "manifest unknown|: not found|denied|unauthorized" "$3" >/dev/null && break
   done
   trap - INT
   kill -0 "$$" 2>/dev/null || cut=1
