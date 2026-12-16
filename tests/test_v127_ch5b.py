@@ -960,6 +960,8 @@ class HintTest(unittest.TestCase):
         self.assertFalse(self.hint({"on": False}))
         self.assertFalse(self.hint({"accept": LOCAL}))                           # порт снаружи и должен молчать
         self.assertFalse(self.hint({"port": None}))
+        self.assertFalse(self.hint({"listening": False}))                        # «не работает» файрволом не лечится
+        self.assertFalse(self.hint({"running": False}))
         self.assertFalse(self.hint(proto="wg"))
         self.assertFalse(self.hint(proto="awg"))
 
