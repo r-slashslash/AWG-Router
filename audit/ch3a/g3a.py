@@ -188,9 +188,10 @@ for b in ("192.0.2.31", "192.0.2.32", "192.0.2.33"):
 print(" ".join(out))
 '''
     o = (py_ns("uout", code2, OUT4, p, USERS["b"], pw("b"), timeout=60).stdout or "").strip()
-    full = "HELD 16384" in held
+    full = "HELD 2048 " in held         # предел логина (решения Ч, часть 5, Ч3а.02)
+    check("p17 user A is stopped at its own limit", full, held)
     check("p17 user B from other addresses while user A holds every place: gets in (one login can't take the whole proxy)",
-          o.count("IN@") == 3, f"B: {o}; A {'took all 16384' if full else 'did not reach the limit'}")
+          o.count("IN@") == 3, f"B: {o}; A {'holds its 2048' if full else 'is not at the limit'}")
     open(flag, "w").write("x")
     pr.wait(60)
     time.sleep(3)
@@ -492,9 +493,147 @@ except socket.timeout:
     res(f"p25 the control connection over IPv4, datagrams to the server's IPv6: INFO {o} (udp_drop {s.get('udp_drop')})")
 
 
+# ------------------------------------------------------------------ p26: два телефона «всё через прокси» за одним NAT (Ч6.09)
+PHONE = CLIENT_LIB + r'''
+proxy, port, user, pw, tag, nflows, every = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6]), float(sys.argv[7])
+res = {"ok": 0, "lost": 0, "refused": 0, "err": {}}; slow = []; lock = threading.Lock()
+def flow(i):
+    k = "ok"
+    try:
+        t = time.time()
+        s = login(proxy, port, user, pw, timeout=10)
+        rep, ba, bp = assoc(s, 0)
+        slow.append(time.time() - t)
+        if rep: raise ConnectionError(f"rep{rep}")
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(3)
+        for j in range(12 if i % 5 == 0 else 1):          # каждый пятый поток — долгий: датаграмма раз в 0,5 с
+            u.sendto(hdr("203.0.113.81", 17) + f"{tag}-{i}-{j} ".encode(), (proxy, bp))
+            d = u.recv(2048)
+            if f"{tag}-{i}-{j}".encode() not in d: raise ConnectionError("foreign answer")
+            if i % 5 == 0: time.sleep(0.5)
+        u.close(); s.close()
+    except socket.timeout:
+        k = "lost"
+    except Exception as e:
+        k = "refused"; res["err"][str(e)[:30]] = res["err"].get(str(e)[:30], 0) + 1
+    with lock: res[k] += 1
+ts = []
+for i in range(nflows):
+    ts.append(threading.Thread(target=flow, args=(i,))); ts[-1].start(); time.sleep(every)
+for t in ts: t.join()
+slow.sort()
+print(f"PHONE {tag} {res} answer to UDP ASSOCIATE: median {slow[len(slow) // 2]:.2f}s worst {slow[-1]:.2f}s")
+'''
+
+
+def p26():
+    p = port()
+    a = api()
+    for n in ("1", "2"):
+        sh(["tc", "qdisc", "replace", "dev", f"ul{n}", "root", "netem", "delay", "30ms", "25ms"], ns="uout")
+        sh(["tc", "qdisc", "replace", "dev", f"ulc{n}", "root", "netem", "delay", "30ms", "25ms"], ns=f"ucl{n}")
+    f = os.path.join(LOGS, "phone.py")
+    open(f, "w").write(PHONE)
+    echo = os.path.join(LOGS, "echo-s2.log")
+
+    def both(ta, tb):
+        s0 = stats()
+        ps = [subprocess.Popen(["ip", "netns", "exec", ns, "python3", f, OUT4, str(p), USERS[k], pw(k), t, "120", "0.12"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              for ns, k, t in (("ucl1", "a", ta), ("ucl2", "b", tb))]
+        o = [x.communicate(timeout=240) for x in ps]
+        s1 = stats()
+        d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in ("udp_ambiguous", "turned", "turn_late", "udp_drop")}
+        return [(x[0].strip() or x[1][-200:]) for x in o], d
+
+    o, d = both("pA", "pB")
+    check("p26 two phones behind one NAT, 120 UDP flows each with jitter: every flow of both answered",
+          all("'ok': 120" in x for x in o), f"{o}; {d}")
+    pks = json.load(open(os.path.join(LOGS, "pks.json")))
+    import urllib.parse
+    rb = a.call("PUT", "clients/" + urllib.parse.quote(pks[USERS["b"]], safe=""), {"outbound": "block", "rules_mode": "custom", "rules": []})
+    time.sleep(8)
+    o, d = both("qA", "qB")
+    n = sum(1 for ln in open(echo) if "qB-" in ln)
+    na = sum(1 for ln in open(echo) if "qA-" in ln)
+    check("p26 the same with the second login on Block: not one of its datagrams at the site (never through the first login)",
+          n == 0 and na >= 120, f"qB lines at the echo {n}, qA lines {na}; {o}; {d}; {str(rb)[:60]}")
+    check("p26 ... and the first login's flows are all answered", "'ok': 120" in o[0], o[0])
+    a.call("PUT", "clients/" + urllib.parse.quote(pks[USERS["b"]], safe=""), {"outbound": "inherit", "rules_mode": "inherit"})
+    for n in ("1", "2"):
+        sh(["tc", "qdisc", "del", "dev", f"ul{n}", "root"], ns="uout")
+        sh(["tc", "qdisc", "del", "dev", f"ulc{n}", "root"], ns=f"ucl{n}")
+    time.sleep(6)
+
+
+# ------------------------------------------------------------------ p27: дескрипторы программы кончились (Ч3а.06)
+def p27():
+    p, a = port(), api()
+    u = a.call("POST", "users", {"name": "g3a-fd", "proto": "socks"})
+    lg, pw_, pk = u.get("login"), u.get("password"), u.get("public_key")
+    pid = prog_pid()
+    was = nofile().split()
+    lim = fds() + 120
+    r = sh(["prlimit", "--pid", str(pid), f"--nofile={lim}:{was[1] if len(was) > 1 else lim}"])
+    res(f"p27 the program's descriptors {fds()}, its limit now {nofile()} {r.stderr.strip()[:80]}")
+    code = CLIENT_LIB + r'''
+proxy, port, user, pw = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+held = []
+for i in range(200):
+    try:
+        s = login(proxy, port, user, pw, bind="192.0.2.46", timeout=1.5)
+        if s is None or assoc(s)[0] != 0: break
+        held.append(s)
+    except Exception as e:
+        print("STOP", i, type(e).__name__, flush=True); break
+extra = []
+for i in range(20):
+    s = socket.socket(); s.bind(("192.0.2.46", 0)); s.settimeout(2)
+    try: s.connect((proxy, port)); extra.append(s)
+    except OSError: pass
+print("HELD", len(held), f"{time.time():.2f}", flush=True)
+held[0].settimeout(60)
+try: x = held[0].recv(1)
+except OSError as e: x = type(e).__name__
+print("CUT", x, f"{time.time():.2f}", flush=True)
+'''
+    f = os.path.join(LOGS, "p27.py")
+    open(f, "w").write(code)
+    h = subprocess.Popen(["ip", "netns", "exec", "uout", "python3", f, OUT4, str(p), str(lg), str(pw_)], stdout=subprocess.PIPE, text=True)
+    line = ""
+    while "HELD" not in line and h.poll() is None:
+        line = h.stdout.readline()
+    c0, t0 = cpu_secs(), time.time()
+    time.sleep(5)
+    used = (cpu_secs() - c0) / (time.time() - t0)
+    s = stats()
+    check("p27 the program is out of descriptors: its processor is idle and it answers the panel",
+          used < 0.1 and s.get("ok") is True and (s.get("fd_full") or 0) > 0,
+          f"{line.strip()}; cpu {round(100 * used)} %, descriptors {fds()} of {lim}, fd_full {s.get('fd_full')}, limited {s.get('limited')}")
+    t = time.time()
+    r = a.call("DELETE", f"users/{pk}")
+    took = round(time.time() - t, 2)
+    out_ = h.communicate(timeout=70)[0].strip().splitlines()
+    cut = next((x for x in out_ if x.startswith("CUT")), "none")
+    dt = round(float(cut.split()[-1]) - t, 2) if cut != "none" else None
+    check("p27 the user deleted in the panel is cut at once", dt is not None and dt < 3 and "Reset" in cut, f"{cut} -> {dt}s; the panel answered in {took}s {str(r)[:60]}")
+    code2 = CLIENT_LIB + r'''
+t = time.time()
+try:
+    s = login(sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], bind="192.0.2.47", timeout=8); print(f"IN {time.time() - t:.2f}" if s else "REFUSED")
+except Exception as e:
+    print(type(e).__name__)
+'''
+    o = (py_ns("uout", code2, OUT4, p, USERS["b"], pw("b"), timeout=30).stdout or "").strip()
+    check("p27 and the others get in again", o.startswith("IN"), o)
+    sh(["prlimit", "--pid", str(pid), "--nofile=" + (f"{was[0]}:{was[1]}" if len(was) > 1 else "65536:65536")])
+    res(f"p27 the limit back: {nofile()}")
+
+
 if __name__ == "__main__":
     only = os.environ.get("G3A_ONLY", "")
-    for name, fn in (("p21", p21), ("p18", p18), ("p07", p07), ("p09", p09), ("p25", p25), ("p19", p19), ("p17", p17)):
+    for name, fn in (("p21", p21), ("p18", p18), ("p07", p07), ("p09", p09), ("p25", p25), ("p26", p26), ("p19", p19),
+                     ("p27", p27), ("p17", p17)):
         if only and name not in only.split(","):
             continue
         t = time.time()

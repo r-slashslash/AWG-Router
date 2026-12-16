@@ -135,10 +135,11 @@ def do_udp(a):
 
 def do_guess(a):
     out = []
-    for _ in range(a.times):
+    for i in range(a.times):
         try:
             s = conn(a.proxy, a.port, a.bind, 5)
-            out.append(auth(s, a.login, a.pw))
+            # с решений Ч, части 5, повтор той же пары — не новая ошибка: подбор — каждый раз другой пароль
+            out.append(auth(s, a.login, a.pw if a.times == 1 or a.same else f"{a.pw}-{i}"))
             s.close()
         except (OSError, ConnectionError) as e:
             out.append("ERR:" + type(e).__name__)
@@ -222,8 +223,8 @@ def do_long(a):
 
 
 def do_amb(a):
-    """Две связки с одного адреса, оба логина «с любого порта» (как два телефона за одним NAT в один миг): первая датаграмма —
-    от второго логина. Ответа ему быть не должно, пока непонятно, чья она (иначе она ушла бы с адреса первого)."""
+    """Две связки с одного адреса, оба логина «с любого порта» (как два телефона за одним NAT в один миг): второму отвечают,
+    когда первый дождался своей датаграммы (очередь, Ч6.09), и работают оба."""
     out = []
     try:
         c1 = conn(a.proxy, a.port, a.bind)
@@ -231,26 +232,34 @@ def do_amb(a):
         if auth(c1, a.login, a.pw) != "OK" or auth(c2, a.login2, a.pw2) != "OK":
             return "AMB auth failed"
         r1 = request(c1, 3, "0.0.0.0", 0)
-        r2 = request(c2, 3, "0.0.0.0", 0)
-        u2 = socket.socket(fam(a.proxy), socket.SOCK_DGRAM)
-        u2.bind((a.bind, 0))
-        u2.settimeout(1.5)
+        c2.sendall(b"\x05\x03\x00" + addr_part("0.0.0.0") + b"\x00\x00")
+        c2.settimeout(1.0)
+        try:
+            c2.recv(1, socket.MSG_PEEK)
+            out.append("second-opened-AT-ONCE")
+        except socket.timeout:
+            out.append("second-waits")
         hdr = b"\x00\x00\x00" + addr_part(a.dst) + struct.pack("!H", int(a.dport))
-        u2.sendto(hdr + b"amb2 x", (a.proxy, r2[2]))
-        try:
-            u2.recvfrom(2048)
-            out.append("second-login-ANSWERED")
-        except socket.timeout:
-            out.append("second-login-dropped")
-        c2.close()
-        time.sleep(0.5)
-        u2.sendto(hdr + b"amb3 x", (a.proxy, r1[2]))   # второй ушёл — теперь датаграмма с этого адреса ничья, кроме первого
-        try:
-            u2.recvfrom(2048)
-            out.append("after-the-second-left-answered")
-        except socket.timeout:
-            out.append("after-the-second-left-dropped")
+
+        def ask(name, port):
+            u = socket.socket(fam(a.proxy), socket.SOCK_DGRAM)
+            u.bind((a.bind, 0))
+            u.settimeout(1.5)
+            u.sendto(hdr + name.encode() + b" x", (a.proxy, port))
+            try:
+                u.recvfrom(2048)
+                out.append(name + "-answered")
+            except socket.timeout:
+                out.append(name + "-LOST")
+        ask("first", r1[2])
+        c2.settimeout(2.0)
+        ver, rep, _, _ = recvn(c2, 4)
+        recvn(c2, 4)
+        p2, = struct.unpack("!H", recvn(c2, 2))
+        out.append("second-opened" if rep == 0 else f"second-REP{rep}")
+        ask("second", p2)
         c1.close()
+        c2.close()
     except (OSError, ConnectionError) as e:
         out.append("ERR:" + type(e).__name__)
     return "AMB " + " ".join(out)
@@ -335,6 +344,7 @@ def main():
     p.add_argument("--n", type=int, default=5)
     p.add_argument("--tag", default="t")
     p.add_argument("--declare", type=int)
+    p.add_argument("--same", action="store_true")
     p.add_argument("--secs", type=float, default=12)
     p.add_argument("--conc", type=int, default=64)
     a = p.parse_args()

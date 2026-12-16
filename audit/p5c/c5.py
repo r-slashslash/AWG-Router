@@ -418,8 +418,8 @@ def clients():
     # второго не уходит ни с чьего адреса, пока непонятно, чья она
     a0 = st("udp_ambiguous")
     r = sc("amb", OUT4, p, lA, pw("a"), USERS["d"], pw("d"), S2, 17, "--bind", "192.0.2.33")
-    check("c12 two logins waiting on one address: the second one's datagram is not relayed through the first",
-          "second-login-dropped" in r, f"{r}; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
+    check("c12 two logins ask for UDP from one address: the second waits for the first one's datagram, then both work",
+          r == "AMB second-waits first-answered second-opened second-answered", f"{r}; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
     if os.environ.get("C5_QUICK"):
         return
 
@@ -463,7 +463,7 @@ def clients():
         va, vb = pa.communicate(60)[0].strip(), pb.communicate(60)[0].strip()
         res(f"c5 two logins from one address round {i}: INFO {va} || {vb}")
         okn += verdict(va) == "OK" and verdict(vb) == "OK"
-    res(f"c5 two logins from one address: INFO both flows answered in {okn}/6 rounds; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
+    check("c5 two logins from one address: both flows answered in every round", okn == 6, f"{okn}/6; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}")
     # тот же сценарий, у второго логина — личное «Блокировать» на всё: его датаграммы не должны дойти ни одним путём
     pks = json.load(open(os.path.join(LOGS, "pks.json")))
     rb = a.call("PUT", "clients/" + urllib.parse.quote(pks[lB], safe=""), {"outbound": "block", "rules_mode": "custom", "rules": []})
@@ -612,7 +612,7 @@ def jitter(a, p):
         va, vb = pa.communicate(60)[0].strip(), pb.communicate(60)[0].strip()
         res(f"c10 two logins from one address with jitter round {i}: INFO {va} || {vb}")
         okn += verdict(va) == "OK" and verdict(vb) == "OK"
-    res(f"c10 two logins from one address with jitter: INFO both answered in {okn}/8 rounds; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}, udp_drop {st('udp_drop')}")
+    check("c10 two logins from one address with jitter: both answered in every round", okn == 8, f"{okn}/8; udp_ambiguous +{(st('udp_ambiguous') or 0) - (a0 or 0)}, udp_drop {st('udp_drop')}")
     ta.stop()
     tb.stop()
     for n in ("1", "2"):
@@ -634,6 +634,11 @@ def guess():
     r1 = sc("guess", OUT4, p, lg, good, 1, "--bind", "192.0.2.11")
     r2 = sc("guess", OUT4, p, lg, good, 1, "--bind", "192.0.2.12")
     check("g1 IPv4: the right password from the same address refused, from another one in", r1 == "AUTHFAIL" and r2 == "OK", f"{r1} / {r2}")
+    # g1b (Ч6.04) устройство со старым паролем стучится 60 раз подряд — сосед за тем же адресом входит
+    r = sc("guess", OUT4, p, lg, "an-old-password-77", 60, "--same", "--bind", "192.0.2.13")
+    r1 = sc("guess", OUT4, p, lg, good, 1, "--bind", "192.0.2.13")
+    check("g1b one old password 60 times from an address: the right one from the same address still gets in",
+          r.split().count("AUTHFAIL") == 60 and r1 == "OK", f"{r.split().count('AUTHFAIL')} / {r1}")
     # g2 IPv6 /64: соседний адрес той же /64 отказан, другая /64 той же /48 — входит
     r = sc("guess", OUT6, p, lg, "bad-password-02", 8, "--bind", "2001:db8:e2e::3")
     r1 = sc("guess", OUT6, p, lg, good, 1, "--bind", "2001:db8:e2e::4")
@@ -653,22 +658,22 @@ def guess():
     # g4 счётчик «Неверный пароль за сутки» — то, что видит «Сервер»
     srv = a.call("GET", "server").get("socks") or {}
     f, fa = (srv.get("fails_day") or 0) - f0, (srv.get("fail_addrs_day") or 0) - fa0
-    check("g4 the Server tab counts the wrong passwords of the day and their addresses", f == 8 + 8 + 24 and fa == 7,
-          f"fails_day +{f} (expected 40: blocked tries are not counted), fail_addrs_day +{fa} (expected 7: one IPv4, six /64)")
+    check("g4 the Server tab counts the wrong passwords of the day and their addresses", f == 8 + 60 + 8 + 24 and fa == 8,
+          f"fails_day +{f} (expected 100: blocked tries are not counted), fail_addrs_day +{fa} (expected 8: two IPv4, six /64)")
     # g5 ни одного события (и Telegram — события туда и идут)
     ev = a.call("GET", "state").get("events") or []
     new = ev[:max(0, len(ev) - ev0)] if len(ev) >= ev0 else ev
     check("g5 no event about guessed passwords (nothing for Telegram)", len(ev) == ev0 or not any("socks" in json.dumps(e).lower() for e in new),
           f"events {ev0} -> {len(ev)}")
-    # g6 соединения до логина: 40 с одного адреса — 32 ждут, 8 закрыты сразу; все 32 закрыты через ~10 с; соседний входит
-    hp = subprocess.Popen(["ip", "netns", "exec", "uout"] + SC + ["hold", OUT4, str(p), "40", "--bind", "192.0.2.21", "--secs", "14"],
+    # g6 соединения до логина: 120 с одного адреса — 96 ждут, 24 закрыты сразу; все 96 закрыты через ~10 с; соседний входит
+    hp = subprocess.Popen(["ip", "netns", "exec", "uout"] + SC + ["hold", OUT4, str(p), "120", "--bind", "192.0.2.21", "--secs", "14"],
                           stdout=subprocess.PIPE, text=True)
     time.sleep(2)
     r2 = sc("tcp", OUT4, p, lg, good, S2, 8090, "--bind", "192.0.2.22")
     h = hp.communicate(40)[0].strip()
     m = re.search(r"closed_within_2s=(\d+) alive_after_1s=(\d+) closed_later=(\d+)", h)
-    check("g6 40 idle connections from one address: 32 wait, 8 closed at once, the waiting closed after ~10 s; a neighbour gets in",
-          bool(m) and m.group(1) == "8" and m.group(3) == "32" and r2 == "OK", f"{h} / neighbour {r2}")
+    check("g6 120 idle connections from one address: 96 wait, 24 closed at once, the waiting closed after ~10 s; a neighbour gets in",
+          bool(m) and m.group(1) == "24" and m.group(3) == "96" and r2 == "OK", f"{h} / neighbour {r2}")
     # g7 то же с одной IPv6 /48, но с 20 разных /64 по 30 — предел всего (512) до логина: что видит чужой пользователь
     procs = []
     for i in range(16, 36):
@@ -685,16 +690,16 @@ def guess():
         time.sleep(1)
     hs = [pp.communicate(60)[0].strip() for pp in procs]
     held = sum(int(re.search(r"alive_after_1s=(\d+)", x).group(1)) for x in hs if "alive_after_1s" in x)
-    check("g7 a flood of idle connections from one IPv6 /48 (20 /64 x 30 = 600): at most 64 wait, an IPv4 user in at once",
-          held <= 64 and seen[:1] == ["OK"],
-          f"waiting before login {held} (limit 64 a /48); an IPv4 user meanwhile: {' '.join(seen[:6])}"
+    check("g7 a flood of idle connections from one IPv6 /48 (20 /64 x 30 = 600): at most 192 wait, an IPv4 user in at once",
+          held <= 192 and seen[:1] == ["OK"],
+          f"waiting before login {held} (limit 192 a /48); an IPv4 user meanwhile: {' '.join(seen[:6])}"
           f"{' …' if len(seen) > 6 else ''} -> in after {round(time.time() - t0, 1) if seen and seen[-1] == 'OK' else 'never (20 s)'}")
-    # g8 наплыв с 20 адресов IPv4 по 30 (600 > 512 всего): новое соединение вытесняет самое старое ждущее у самого большого
+    # g8 наплыв с 20 адресов IPv4 по 60 (1200 > 1024 всего): новое соединение вытесняет самое старое ждущее у самого большого
     # адреса — пользователь с другого адреса входит сразу (Н20)
     e0 = st("evicted") or 0
     procs = []
     for i in range(30, 50):
-        procs.append(subprocess.Popen(["ip", "netns", "exec", "uout"] + SC + ["hold", OUT4, str(p), "30", "--bind",
+        procs.append(subprocess.Popen(["ip", "netns", "exec", "uout"] + SC + ["hold", OUT4, str(p), "60", "--bind",
                                                                               f"192.0.2.{i}", "--secs", "14"],
                                       stdout=subprocess.PIPE, text=True))
     time.sleep(3)
@@ -708,8 +713,8 @@ def guess():
     hs = [pp.communicate(60)[0].strip() for pp in procs]
     held = sum(int(re.search(r"alive_after_1s=(\d+)", x).group(1)) for x in hs if "alive_after_1s" in x)
     ev = (st("evicted") or 0) - e0
-    check("g8 a flood of idle connections from 20 IPv4 addresses (600, more than 512 in all): the oldest are pushed out, "
-          "a user from another address in at once", seen[:1] == ["OK"] and ev > 0 and held <= 512,
+    check("g8 a flood of idle connections from 20 IPv4 addresses (1200, more than 1024 in all): the oldest are pushed out, "
+          "a user from another address in at once", seen[:1] == ["OK"] and ev > 0 and held <= 1024,
           f"waiting {held}, evicted +{ev}; the user: {' '.join(seen[:6])}")
     s = stats()
     res(f"guess: program stats {json.dumps({k: (s.get('stats') or s).get(k) for k in ('auth_ok', 'auth_fail', 'auth_blocked', 'limited', 'accepted')})}")
