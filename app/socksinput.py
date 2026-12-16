@@ -47,7 +47,9 @@ app.socksinput`) и в панель ничего не импортирует: п
   клиент слал (Н18: у сервера несколько адресов); клиенту из интернета, подключившемуся к частному адресу (облако с NAT 1:1),
   в ответе на UDP ASSOCIATE — публичный адрес сервера из настроек (Н19), а не нули; разные логины за одним адресом ждут
   первой датаграммы по очереди (Ч6.09, Turn): пока непонятно, чья датаграмма, она никому не уходит, а с очередью
-  «непонятно» не бывает;
+  «непонятно» не бывает; поток, чью связку успел занять и закрыть соседний поток того же логина, ждёт на её месте
+  (Assoc.spare), и датаграмма с порта, который только что был у другого логина, чужой связки не займёт (gone): иначе она
+  ушла бы с адреса другого пользователя, по его правилам;
 - часть 6в2: кончившаяся связка группы отдаёт сопоставление, которое первым помолчит ASSOC_QUIET, — живой поток рядом не
   трогается (Н26); каналы ядра для os.splice — из общего запаса только на время передачи, молчащие соединения их не держат
   (Н27: от своего пользователя после ~512 соединений каналы были мельче); проверка назначения датаграммы запоминается у
@@ -110,6 +112,7 @@ UDP_BATCH = 64                    # датаграмм за одно пробу�
 PIPES_FREE = 64                   # пустых каналов ядра в запасе (Н27): больше — закрываются
 ASSOC_QUIET = 5.0                 # сопоставление группы, которое молчит столько, — тихое: его и отдаёт кончившаяся связка (Н26)
 ASSOC_TURN = 3.0                  # очередь логинов одного адреса: связка, молчащая столько, закрывается, если ждёт другой (Ч6.09)
+GONE_SECS = 30.0                  # порт клиента столько помнится за логином, чьё сопоставление кончилось (дольше NAT сам меняет порт)
 UDP_PENDING_MAX = 64              # датаграмм на имя, которое ещё разбирается
 UDP_NAMES_MAX = 64                # имён, которые ждут разбора, у одного сопоставления (Ч3а.04)
 UDP_HELD_MAX = 262_144            # байт, которые ждут разбора имён, у одного сопоставления
@@ -708,8 +711,9 @@ class Session:
 class Assoc:
     """UDP ASSOCIATE — управляющее соединение и его «место»: сокет UDP с адреса пользователя делается сразу (не вышло — отказ
     клиенту, без адреса пользователя — никогда), а забирает его первая датаграмма с нового порта клиента (Bind). Порт клиента
-    из запроса (не 0) — только датаграммы с него (bind — его сопоставление); «с любого порта» — связка в группе (Н17)."""
-    __slots__ = ("sess", "user", "cip", "cport", "out", "bind", "group", "used", "at")
+    из запроса (не 0) — только датаграммы с него (bind — его сопоставление); «с любого порта» — связка в группе (Н17).
+    spare — связке передан сокет закрытой соседки (Server._hand_over): её первую датаграмму, может быть, заняла та."""
+    __slots__ = ("sess", "user", "cip", "cport", "out", "bind", "group", "used", "at", "spare")
 
     def __init__(self, sess: Session, user: User, cip: str, cport: int):
         self.sess, self.user = sess, user
@@ -718,6 +722,7 @@ class Assoc:
         self.group = None
         self.used = False             # сокет уже отдан сопоставлению (первая датаграмма пришла)
         self.at = time.monotonic()    # с какого времени ждёт первой датаграммы (очередь логинов, Ч6.09)
+        self.spare = False
         self.out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.out.setblocking(False)
@@ -803,6 +808,7 @@ class Server:
         self.waiting: dict[str, list[Assoc]] = {}     # адрес клиента → связки, чей сокет ещё не забран
         self.groups: dict[tuple, Group] = {}          # (логин, адрес клиента) → связки «с любого порта» (Н17)
         self.turns: dict[str, Turn] = {}              # адрес клиента → логины, которые ждут своей очереди (Ч6.09)
+        self.gone: dict[tuple, tuple] = {}            # (адрес, порт) клиента → (логин, до какого времени): были у него (Ч6.09)
         self.fail_hours: list[list] = []              # [начало часа, неверных паролей]
         self.fail_addrs: dict[str, float] = {}        # ключ адреса → последний неверный пароль
         self.st = dict(accepted=0, refused_from=0, limited=0, evicted=0, auth_ok=0, auth_fail=0, auth_blocked=0, no_auth=0,
@@ -1259,7 +1265,7 @@ class Server:
         end, rep = self.loop.time() + CONNECT_SECS, REP_HOST
         for i, ip in enumerate(ips):
             left = end - self.loop.time()
-            if s.closed or (i and left <= 0):
+            if i and left <= 0:
                 break
             try:
                 out = s.out = _tcp_from(u.addr)
@@ -1273,8 +1279,6 @@ class Server:
                                        min(CONNECT_NEXT, left / (more + 1)) if more else left)
             except (OSError, asyncio.TimeoutError) as e:
                 rep = _rep_of(e)
-                if s.closed:
-                    break
                 s.out = None
                 out.close()
                 continue
@@ -1439,7 +1443,8 @@ class Server:
 
     def _turn(self, ip: str) -> None:
         """Разобрать очередь адреса: первому (и следующим того же логина) отвечаем, когда связок других логинов, ждущих
-        первой датаграммы, нет. Есть — молчащие дольше ASSOC_TURN закрыть, остальных подождать. Зовётся в том же шаге, где
+        первой датаграммы, нет. Есть — молчащие дольше ASSOC_TURN закрыть (у занятой связки — только отдать запасной сокет:
+        её поток жив), остальных подождать. Зовётся в том же шаге, где
         связка дождалась датаграммы (_bind) или кончилась (drop_assoc): иначе между ними встала бы новая."""
         t = self.turns.get(ip)
         if t is None or t.busy:
@@ -1466,7 +1471,10 @@ class Server:
                     return
                 self.st["turn_late"] += len(late)
                 for a in late:
-                    a.sess.close()
+                    if a.spare:
+                        self._unspare(a)
+                    else:
+                        a.sess.close()
             if self.turns.get(ip) is t:
                 del self.turns[ip]
         finally:
@@ -1526,15 +1534,10 @@ class Server:
         """Связка кончилась (её управляющее соединение закрыто). Её сокет ещё не забран — закрыть. Порт клиента из запроса —
         уходит её сопоставление. «С любого порта» (Н17) — последняя связка группы уносит все сопоставления, иначе — одно, если
         сокет этой связки был забран (сопоставлений не больше, чем связок с датаграммами): то, что первым помолчит
-        ASSOC_QUIET (Н26, _settle; живой поток — никогда)."""
-        if a.out is not None:
-            a.out.close()
-            a.out = None
-        w = self.waiting.get(a.cip)
-        if w and a in w:
-            w.remove(a)
-            if not w:
-                del self.waiting[a.cip]
+        ASSOC_QUIET (Н26, _settle; живой поток — никогда). Её сокет не забран, а соседняя связка занята — может быть, занял
+        её поток этой (_hand_over)."""
+        out, a.out = a.out, None
+        self._unwait(a)
         g = a.group
         if g is None:
             if a.bind is not None:
@@ -1551,11 +1554,43 @@ class Server:
                     self._drop_bind(b)
                 if self.groups.get((g.user.login, g.cip)) is g:
                     del self.groups[(g.user.login, g.cip)]
-            elif a.used and g.binds:
-                g.owed += 1
-                self._settle(g)
+            else:
+                if a.used and g.binds:
+                    g.owed += 1
+                    self._settle(g)
+                if out is not None and self._hand_over(g, out):
+                    out = None
+        if out is not None:
+            out.close()
         a.user.assocs.discard(a)
         self._turn(a.cip)                 # ждала, может быть, она: очередь другого логина (Ч6.09)
+
+    def _unwait(self, a: Assoc) -> None:
+        w = self.waiting.get(a.cip)
+        if w and a in w:
+            w.remove(a)
+            if not w:
+                del self.waiting[a.cip]
+
+    def _hand_over(self, g: Group, out: socket.socket) -> bool:
+        """Связка группы кончилась, её сокет никто не забрал, а рядом — занятая. Датаграмма к связке не привязана: первой, кому
+        досталась соседка, мог быть поток кончившейся (вопрос и ответ уложились раньше, чем пришла первая датаграмма
+        соседнего). Тогда датаграмма соседнего пришла бы, когда не ждёт уже никто, — и пропала, а если следующим открыт
+        другой логин — ушла с его адреса, по его правилам. Поэтому сокет — самой новой занятой связке: она ждёт снова,
+        пока с её открытия не пройдёт ASSOC_TURN (потом её поток уже начался). → передан ли."""
+        now = time.monotonic()
+        x = max((x for x in g.assocs if x.out is None and x.at + ASSOC_TURN > now), key=lambda x: x.at, default=None)
+        if x is None:
+            return False
+        x.out, x.spare = out, True
+        self.waiting.setdefault(x.cip, []).append(x)
+        return True
+
+    def _unspare(self, a: Assoc) -> None:
+        """Запасной сокет занятой связки не понадобился — закрыть его; сама связка и её поток остаются."""
+        self._unwait(a)
+        a.out.close()
+        a.out, a.spare = None, False
 
     def _settle(self, g: Group, now: float | None = None) -> None:
         """Долг группы (Н26): отдать сопоставления, которые молчат ASSOC_QUIET и дольше, — самое тихое первым; пока такого
@@ -1575,6 +1610,11 @@ class Server:
         g.owed = 0
 
     def _drop_bind(self, b: Bind) -> None:
+        now = time.monotonic()
+        self.gone.pop(b.key, None)
+        self.gone[b.key] = (b.user.login, now + GONE_SECS)           # по времени: старые — впереди
+        while self.gone[k := next(iter(self.gone))][1] <= now:
+            del self.gone[k]
         self.loop.remove_reader(b.ofd)
         b.out.close()
         b.pending.clear()
@@ -1587,8 +1627,13 @@ class Server:
         """Первая датаграмма с нового порта клиента: чей это поток. Точный порт из запроса — его связка; иначе связка «с
         любого порта» — но только если все такие с этого адреса — одного логина: два логина с одного адреса (две программы на
         сервере, 127.0.0.1) иначе могли бы получить датаграммы друг друга, и трафик ушёл бы с чужого адреса пользователя.
-        Сокет связки переходит к новому сопоставлению; у связки «с любого порта» сопоставление — в её группе (Н17)."""
+        Порт, который только что был у другого логина (его поток кончился, а датаграммы ещё в дороге), — тоже непонятно.
+        Сокет связки переходит к новому сопоставлению; у связки «с любого порта» сопоставление — в её группе (Н17). Запасной
+        сокет (spare) — последним: он занят — значит, связку этого потока занял кончившийся, его сопоставление группа
+        должна отдать."""
         ip = key[0]
+        for x in [x for x in self.waiting.get(ip, ()) if x.spare and x.at + ASSOC_TURN <= now]:
+            self._unspare(x)
         w = self.waiting.get(ip)
         if not w:
             return None
@@ -1597,18 +1642,21 @@ class Server:
             free = [x for x in w if x.cport == 0]
             if not free:
                 return None
-            if len({x.user.login for x in free}) > 1:
+            was = self.gone.get(key)
+            if len({x.user.login for x in free}) > 1 or (was and was[1] > now and was[0] != free[0].user.login):
                 self.st["udp_ambiguous"] += 1
                 return None
-            a = free[0]
-        w.remove(a)
-        if not w:
-            del self.waiting[ip]
+            a = next((x for x in free if not x.spare), free[0])
+        self._unwait(a)
         b = Bind(a, key, addr, udp, _reply_anc(udp, anc), now)
         if b.group is None:
             a.bind = b
         else:
             b.group.binds[key] = b
+            if a.spare:
+                a.spare = False
+                b.group.owed += 1
+                self._settle(b.group)
         self.binds[key] = b
         self.loop.add_reader(b.ofd, self.on_udp_remote, b)
         self._turn(ip)                    # связка дождалась своей датаграммы — очередь следующего логина (Ч6.09)

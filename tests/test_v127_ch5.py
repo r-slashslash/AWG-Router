@@ -417,6 +417,84 @@ class NoDescriptorsTest(unittest.TestCase):
 
 
 class AcceptPauseTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.errors = []
+        self.box.call(self.box.loop.set_exception_handler, lambda loop, ctx: self.errors.append(ctx))
+
+    def test_both_sockets_rest(self):
+        """Принять нечем (запасных дескрипторов тоже нет): и порт, и сокет управления зовутся раз в ACCEPT_PAUSE, а не без
+        остановки; появились — обслужены те же, кто ждал."""
+        self.patch(ACCEPT_PAUSE=0.2)
+        srv, calls = self.box.srv, []
+
+        def none(*a):
+            calls.append(1)
+            raise OSError(si.errno.EMFILE, "x")
+        with mock.patch.object(srv, "_with_spare", none):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(s.close)
+            s.settimeout(3)
+            s.connect(self.box.ctl)
+            s.sendall(b'{"op": "stats"}\n')
+            time.sleep(0.7)
+        self.assertTrue(2 <= len(calls) <= 5, len(calls))
+        self.assertIn(b'"ok": true', s.recv(65536))
+        listen = srv.tcp[0]
+        fake = mock.Mock(spec=["accept", "fileno"], fileno=listen.fileno, accept=mock.Mock(side_effect=none))
+        calls.clear()
+        self.box.call(lambda: (srv.tcp.__setitem__(0, fake), self.box.loop.add_reader(listen.fileno(), srv.on_accept, fake)))
+        c = socket.create_connection((ts.LO, self.port), timeout=5)
+        self.addCleanup(c.close)
+        c.sendall(b"\x05\x01\x02")
+        time.sleep(0.7)
+        self.assertTrue(2 <= len(calls) <= 5, len(calls))
+        self.box.call(lambda: (srv.tcp.__setitem__(0, listen), self.box.loop.add_reader(listen.fileno(), srv.on_accept, listen)))
+        self.assertEqual(ts.recvn(c, 2), b"\x05\x02")
+        self.assertEqual(self.errors, [])
+
+    def test_the_spare_descriptor(self):
+        """Запасной отдаётся только тогда, когда дескрипторов нет, и сразу возвращается; другая ошибка — как есть."""
+        srv = self.box.srv
+        self.assertEqual(len(srv._spare), si.CTL_SPARE)
+        for code, want in ((si.errno.EMFILE, "ok"), (si.errno.ENOENT, None)):
+            seen = []
+
+            def fn(code=code, seen=seen):
+                seen.append(list(srv._spare))
+                if len(seen) == 1:
+                    raise OSError(code, "x")
+                return "ok"
+            if want:
+                self.assertEqual(self.box.call(srv._with_spare, fn), want)
+                self.assertEqual([len(x) for x in seen], [si.CTL_SPARE, si.CTL_SPARE - 1])
+            else:
+                with self.assertRaises(OSError):
+                    self.box.call(srv._with_spare, fn)
+                self.assertEqual(len(seen), 1)
+            self.assertEqual(len(srv._spare), si.CTL_SPARE)
+        left = list(srv._spare)
+        self.box.call(srv.close)
+        for fd in left:                                     # программа останавливается — запасные закрыты
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+    def test_a_closed_connection_does_not_wait_for_a_pipe(self):
+        """Соединение ждёт канал и закрылось: в цикл его дескриптор не возвращается — номер уже мог достаться другому."""
+        self.patch(ACCEPT_PAUSE=0.3)
+        c, rep = ts.connect(self.port, ANNA, ANNA_PW, ts.SITE, self.echo.port)
+        self.assertEqual(rep, 0)
+        again = []
+        with mock.patch.object(si.Pipes, "take", side_effect=OSError(si.errno.EMFILE, "x")), \
+                mock.patch.object(si.Pump, "_again", lambda p: again.append(p)):
+            c.sendall(b"late")
+            time.sleep(0.1)
+            self.assertEqual(self.st("sessions"), 1)        # ждёт, а не оборвано
+            self.box.call(lambda: [s.abort() for s in list(self.box.srv.sessions)])
+            time.sleep(0.5)
+        c.close()
+        self.assertEqual((again, self.errors), ([], []))
+
     def test_a_replaced_port_is_not_listened_again(self):
         """Порт сменили, пока приём ждал: прежний сокет в цикл не возвращается."""
         self.patch(ACCEPT_PAUSE=0.1)
@@ -427,7 +505,7 @@ class AcceptPauseTest(Base):
         time.sleep(0.3)
         self.assertEqual(old.fileno(), -1)
         c = self.log_in_at(port)
-        self.assertEqual(self.box.call(lambda: len(srv.tcp)), 1)
+        self.assertEqual((self.box.call(lambda: len(srv.tcp)), self.errors), (1, []))
         c.close()
 
     def log_in_at(self, port):
@@ -689,6 +767,15 @@ class TurnTest(Base):
         a2 = self.ask_assoc(ANNA, ANNA_PW, SRC)
         self.assertIsNotNone(self.answered(a2, 1))          # ушедший очередь не держит
 
+    def test_a_stop_answers_nobody_in_the_queue(self):
+        a = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        self.answered(a, 3)
+        b = self.ask_assoc(BOT, BOT_PW, SRC)
+        self.assertTrue(wait(lambda: self.st("turned") == 1))
+        self.box.call(self.box.srv.close)
+        self.assertEqual(ts.recvn(b, 10, 2), b"")           # закрыто, а не «связка готова» от остановленной программы
+        self.assertEqual(self.box.call(lambda: dict(self.box.srv.waiting)), {})
+
     def test_named_port_does_not_wait(self):
         """Порт назван в запросе — непонятного нет: отвечаем сразу, и очередь он не держит."""
         a = self.ask_assoc(ANNA, ANNA_PW, SRC)
@@ -709,7 +796,7 @@ class TurnTest(Base):
         40 мс (дорога). Раньше через несколько секунд UDP пропадал у обоих; теперь отвечено всё."""
         bad, done = [], []
 
-        def phone(login, pw, n):
+        def phone(login, pw, n, base):
             def flow(i):
                 try:
                     c, _, st = ts.hello(self.port, login, pw, SRC)
@@ -718,7 +805,7 @@ class TurnTest(Base):
                         r = ts.recvn(c, 10, 8)
                         time.sleep(0.04)
                         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
-                            u.bind((SRC, 0))
+                            u.bind((SRC, base + i))         # у каждого потока свой порт: случайные изредка повторяются
                             u.settimeout(5)
                             u.sendto(ts.udp_pkt(ts.SITE, self.echo.port, b"%s-%d" % (login.encode(), i)),
                                      (ts.LO, struct.unpack("!H", r[8:10])[0]))
@@ -733,7 +820,7 @@ class TurnTest(Base):
                 time.sleep(0.03)
             for t in ths:
                 t.join(30)
-        ps = [threading.Thread(target=phone, args=x) for x in ((ANNA, ANNA_PW, 20), (BOT, BOT_PW, 20))]
+        ps = [threading.Thread(target=phone, args=x) for x in ((ANNA, ANNA_PW, 20, 20000), (BOT, BOT_PW, 20, 21000))]
         for p in ps:
             p.start()
         for p in ps:
@@ -745,6 +832,153 @@ class TurnTest(Base):
     def test_the_term_is_a_few_seconds(self):
         """Дольше задержки любой сети и повтора приложения, короче срока, за который приложения бросают запрос (5 с)."""
         self.assertTrue(2 <= si.ASSOC_TURN <= 4)
+
+
+class SwapTest(Base):
+    """Датаграмма к связке не привязана: короткий поток занимает связку соседнего потока того же логина, кончается — и первая
+    датаграмма соседнего приходит, когда не ждёт никто или ждёт уже другой логин. Нашёл test_two_busy_phones."""
+
+    def swapped(self):
+        """Две связки anna; поток второй успел раньше, занял первую и кончился → (управляющее первой, адрес, порт второго)."""
+        a1 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        bnd = self.answered(a1, 3)
+        a2 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        self.answered(a2, 3)
+        u2 = self.udp(SRC)
+        self.assertEqual(self.echo_udp(u2, bnd, b"two"), b"two")
+        a2.close()
+        self.assertTrue(wait(lambda: self.st("assocs") == 1))
+        return a1, bnd, u2
+
+    def state(self):
+        srv = self.box.srv
+        return self.box.call(lambda: (len(srv.binds), sum(len(w) for w in srv.waiting.values()), len(srv.groups)))
+
+    def test_the_other_flow_is_not_lost(self):
+        self.patch(ASSOC_QUIET=0.3)
+        a1, bnd, u2 = self.swapped()
+        u1 = self.udp(SRC)
+        self.assertEqual(self.echo_udp(u1, bnd, b"one"), b"one")
+        self.assertEqual(self.echo.udp_from, [ts.A1, ts.A1])
+        self.assertTrue(wait(lambda: self.state() == (1, 0, 1), 2))     # сопоставление кончившегося потока группа отдала
+        self.assertEqual(self.echo_udp(u1, bnd, b"more"), b"more")
+        a1.close()
+        self.assertTrue(wait(lambda: self.state() == (0, 0, 0), 2))
+
+    def test_another_login_never_gets_it(self):
+        """Второй логин уже в очереди: связка ему — после датаграммы соседнего потока, и та ушла со своего адреса."""
+        a1 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        bnd = self.answered(a1, 3)
+        a2 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        self.answered(a2, 3)
+        b = self.ask_assoc(BOT, BOT_PW, SRC)
+        self.assertEqual(self.echo_udp(self.udp(SRC), bnd, b"two"), b"two")
+        a2.close()
+        self.assertIsNone(self.answered(b, 0.4))
+        self.assertEqual(self.echo_udp(self.udp(SRC), bnd, b"one"), b"one")
+        self.assertIsNotNone(self.answered(b, 1))
+        self.assertEqual(self.echo_udp(self.udp(SRC), bnd, b"bot"), b"bot")
+        self.assertEqual(self.echo.udp_from, [ts.A1, ts.A1, ts.A2])
+
+    def test_the_place_is_kept_for_a_while_only(self):
+        """Связка и правда не понадобилась: запасной сокет ждёт ASSOC_TURN с открытия соседней, потом уходит — другой логин
+        получает ответ, а соседняя связка и её поток живут."""
+        self.patch(ASSOC_TURN=0.8, ASSOC_QUIET=0.2)
+        a1 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        bnd, u1 = self.answered(a1, 3), self.udp(SRC)
+        self.assertEqual(self.echo_udp(u1, bnd, b"live"), b"live")
+        a2 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        self.answered(a2, 3)
+        a2.close()
+        self.assertTrue(wait(lambda: self.st("assocs") == 1))
+        out = self.box.call(lambda: self.box.srv.waiting[SRC][0].out)
+        t = time.monotonic()
+        b = self.ask_assoc(BOT, BOT_PW, SRC)
+        self.assertIsNotNone(self.answered(b, 3))
+        self.assertLess(time.monotonic() - t, 1.5)
+        self.assertEqual(out.fileno(), -1)
+        self.assertFalse(ts.closed_soon(a1, 0.3))
+        self.assertEqual(self.echo_udp(u1, bnd, b"still"), b"still")
+        self.assertEqual(self.echo.udp_from, [ts.A1, ts.A1])
+        # давно открытой связке запасной не нужен вовсе: её поток начался
+        time.sleep(0.6)
+        a3 = self.ask_assoc(ANNA, ANNA_PW, "127.0.0.45")
+        self.assertEqual(self.echo_udp(self.udp("127.0.0.45"), self.answered(a3, 3), b"x"), b"x")
+        time.sleep(0.9)
+        a4 = self.ask_assoc(ANNA, ANNA_PW, "127.0.0.45")
+        self.answered(a4, 3)
+        a4.close()
+        self.assertTrue(wait(lambda: "127.0.0.45" not in self.box.call(lambda: dict(self.box.srv.waiting)), 1))
+
+    def test_an_expired_place_takes_no_datagram(self):
+        """Никто не ждал, и запасной сокет пережил свой срок: датаграмма с нового порта его уже не занимает."""
+        self.patch(ASSOC_TURN=0.4)
+        a1, bnd, _ = self.swapped()
+        time.sleep(0.5)
+        u = self.udp(SRC)
+        u.settimeout(0.4)
+        self.assertIsNone(self.echo_udp(u, bnd, b"late"))
+        self.assertEqual(self.state(), (1, 0, 1))
+        self.assertFalse(ts.closed_soon(a1, 0.2))
+
+    def test_an_open_association_comes_first(self):
+        """Открыта новая связка — её датаграмма занимает её, а не запасной сокет: соседний живой поток группа не отдаёт."""
+        self.patch(ASSOC_QUIET=0.2)
+        a1 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        bnd, u1 = self.answered(a1, 3), self.udp(SRC)
+        self.assertEqual(self.echo_udp(u1, bnd, b"live"), b"live")
+        a2 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        self.answered(a2, 3)
+        a2.close()
+        self.assertTrue(wait(lambda: self.st("assocs") == 1))
+        a3 = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        self.answered(a3, 3)
+        self.assertEqual(self.echo_udp(self.udp(SRC), bnd, b"new"), b"new")
+        time.sleep(0.5)
+        self.assertEqual(self.state(), (2, 1, 1))
+        before = len(self.echo.udp_from)
+        self.assertEqual(self.echo_udp(u1, bnd, b"still"), b"still")
+        self.assertEqual(len(self.echo.udp_from), before + 1)
+
+    def test_datagrams_after_the_end(self):
+        """Поток anna кончился, а его датаграммы ещё в дороге: ждущую связку другого логина они не занимают — ни байта с его
+        адреса; у него самого всё работает. Порт назван в запросе — его."""
+        a = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        bnd, ua = self.answered(a, 3), self.udp(SRC)
+        self.assertEqual(self.echo_udp(ua, bnd, b"anna"), b"anna")
+        a.close()
+        self.assertTrue(wait(lambda: self.st("binds") == 0))
+        b = self.ask_assoc(BOT, BOT_PW, SRC)
+        self.answered(b, 3)
+        ua.settimeout(0.4)
+        self.assertIsNone(self.echo_udp(ua, bnd, b"anna-late"))
+        self.assertEqual(self.echo_udp(self.udp(SRC), bnd, b"bot"), b"bot")
+        self.assertEqual((self.echo.udp_from, self.st("udp_ambiguous")), ([ts.A1, ts.A2], 1))
+        self.answered(self.ask_assoc(BOT, BOT_PW, SRC, cport=ua.getsockname()[1]), 3)
+        self.assertEqual(self.echo_udp(ua, bnd, b"named"), b"named")
+        self.assertEqual(self.echo.udp_from[-1], ts.A2)
+
+    def test_the_port_is_free_again(self):
+        """Порт помнится за прежним логином недолго, своему логину — не мешает никогда; память — только о недавних."""
+        self.patch(GONE_SECS=0.5)
+        a = self.ask_assoc(ANNA, ANNA_PW, SRC)
+        bnd, u = self.answered(a, 3), self.udp(SRC)
+        for login, pw, pause in ((ANNA, ANNA_PW, 0), (BOT, BOT_PW, 0.6)):
+            self.assertEqual(self.echo_udp(u, bnd), b"x")
+            a.close()
+            self.assertTrue(wait(lambda: self.st("binds") == 0))
+            time.sleep(pause)
+            a = self.ask_assoc(login, pw, SRC)
+            self.answered(a, 3)
+        self.assertEqual(self.echo_udp(u, bnd, b"bot"), b"bot")
+        self.assertEqual(self.echo.udp_from, [ts.A1, ts.A1, ts.A2])
+        u2 = self.udp(SRC)
+        self.answered(self.ask_assoc(BOT, BOT_PW, SRC), 3)
+        self.assertEqual(self.echo_udp(u2, bnd), b"x")
+        time.sleep(0.6)
+        a.close()
+        self.box.call(lambda: [x.close() for x in list(self.box.srv.sessions)])
+        self.assertEqual(len(self.box.srv.gone), 2)
 
 
 # ------------------------------------------------------------------------- Ч3а.05: удалённый пользователь имён не спрашивает
