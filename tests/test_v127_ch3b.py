@@ -521,13 +521,13 @@ class ReplacedGoneTest(p6._HostBase):
            + sh_fn("host_server_aside") + sh_fn("retire_host_server") + sh_fn("retire_broken") + sh_fn("replaced_gone"))
 
     def test_after_the_image_and_the_module(self):
-        gone = MAIN.index('[ "$INSTALL_AWG" = host ] || replaced_gone')
+        gone = MAIN.index('[ "$INSTALL_AWG" = host ] || [ -n "$MOVE_FROM" ] || replaced_gone')
         for before in ("\npanel_image\n", "KERNEL_SOFT=1 install_kernel", "trap '' HUP", 'cat > "$ENV_FILE" <<EOF'):
             self.assertLess(MAIN.index(before), gone, before)
         self.assertLess(gone, MAIN.index('step "Installing AmneziaWG into container $SRV_NAME"'))
         for x in ("retire_host_server", "retire_broken"):               # нигде раньше
             self.assertEqual(re.findall(rf"^[^#\n]*\b{x}\b(?!\(\)).*$", MAIN, re.M),
-                             [x2 for x2 in sh_fn("replaced_gone").splitlines() if x in x2])
+                             [x2 for x2 in (sh_fn("replaced_gone") + sh_fn("move_server")).splitlines() if x in x2])   # перенос — Ч4б.11
 
     def test_replaced(self):
         r, ls = self.run_sh('BROKEN=""; REPLACE_HOST=1\n' + self.FNS + 'replaced_gone; echo "REPLACE=$REPLACE_HOST"\n')

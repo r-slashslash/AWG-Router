@@ -575,7 +575,7 @@ class ModeFromTest(_HostBase):
         main = SH[SH.index('AWG_MODE="$(envget AWG_MODE)"; ACCESS='):end]
         self.assertEqual(re.findall(r"^.*rm -f.*(?:MODE_FROM|HOST_MOVE_MARK).*$", main, re.M),
                          ['    rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"',       # перенос не вышел: всё назад
-                          '    rm -f "$MODE_FROM"     # nothing has moved: container mode again'])
+                          '    rm -f "$MODE_FROM"     # nothing has moved: the mode before this run again'])
 
 
 class UdpBusyTest(_HostBase):
