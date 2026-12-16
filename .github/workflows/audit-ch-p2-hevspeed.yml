@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        road: ["0/0", "1/1", "2/2", "5/5", "10/2", "2/20"]
+        road: ["40/0", "5/0", "0/5", "0.4/0.4", "1/0", "5/5"]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

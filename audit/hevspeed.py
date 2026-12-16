@@ -7,7 +7,7 @@ from app import shaping, socks  # noqa: E402
 
 ROOT, RUNS = sys.argv[1], int(os.environ.get("RUNS", "5"))
 VARS = os.environ.get("VARS", "old new nodelay v221").split()
-ROADS = {k: v for k, v in {k: tuple(int(x) for x in k.split("/")) for k in os.environ.get("ROADS", "0/0").split()}.items() if k in os.environ.get("ROADS", k).split()}       # туда-обратно, мс: клиент — сервер / сервер — прокси
+ROADS = {k: v for k, v in {k: tuple(float(x) for x in k.split("/")) for k in os.environ.get("ROADS", "0/0").split()}.items() if k in os.environ.get("ROADS", k).split()}       # туда-обратно, мс: клиент — сервер / сервер — прокси
 
 
 def netem(ns, dev, ms):
@@ -43,7 +43,7 @@ try:
                 for ns, dev, ms in (("cli", "c0", c), ("amz", "awg0", c), ("prx", "p0", p), ("inet", "i1", p)):
                     netem(ns, dev, ms)
                 fb = d.sh("cli", sys.executable, "-c", d.CLIENT_FIRST, "8.8.8.8", timeout=40).stdout.strip()
-                for lim, secs in ((20, 4.0), (20, 20.0), (5, 6.0), (50, 4.0)):
+                for lim, secs in ((20, 4.0), (5, 6.0), (5, 20.0), (50, 4.0)):
                     cap(lim)
                     got = [d.speed("8.8.4.4", 5001, "-", secs=secs) for _ in range(RUNS if secs < 10 else 3)]
                     print(f"RESULT {v} road {road} cap {lim}, {secs:.0f} s: median {statistics.median(got):.1f} min {min(got):.1f} all {got}; first byte {fb} ms", flush=True)
