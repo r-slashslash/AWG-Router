@@ -472,9 +472,11 @@ class ServerManager:
             self.e.event("warn", Msg("ev.clients_table_kept", file=keep))
         if getattr(t, "base_kind", t.kind) == "host" and awgserver.drop_save_config(sc):
             self.e.event("warn", Msg("ev.saveconfig_off"))
-        t.write_file(t.conf_path, sc.render())
-        if rows is not None:
-            t.write_file(t.clients_table_path, awgserver.render_clients_table(rows), 0o644)
+        if rows is None:
+            t.write_file(t.conf_path, sc.render())
+        else:       # оба файла или ни одного: мало места — и в списке, и у сервера всё прежнее (Ч3б.02)
+            t.write_files([(t.conf_path, sc.render(), 0o600),
+                           (t.clients_table_path, awgserver.render_clients_table(rows), 0o644)])
         if port:
             try:
                 t.change_port(port[0], port[1], old_conf)
@@ -530,11 +532,10 @@ class ServerManager:
 
     @staticmethod
     def _put_back(t: system.Target, conf: str | None, rows: str | None) -> None:
+        back = [x for x in ((t.conf_path, conf, 0o600), (t.clients_table_path, rows, 0o644)) if x[1] is not None]
         try:
-            if conf is not None:
-                t.write_file(t.conf_path, conf)
-            if rows is not None:
-                t.write_file(t.clients_table_path, rows, 0o644)
+            if back:
+                t.write_files(back)
         except OSError as e:
             log.warning("could not put the server config back: %s", e)
 
