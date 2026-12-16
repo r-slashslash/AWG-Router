@@ -34,6 +34,7 @@ awg-router:latest ему ещё нет (docker tag <ссылка> awg-router:lat
 контейнер создан (created), страж ещё не закрыт (нет off=1); ni3 — «Starting», первого состояния панели (data/state.json) ещё
 нет; ni4 — первое состояние панели записано, панель ещё не готова (status.json нет), установщик ждёт её; nih1 — режим хоста:
 панель делает сервер — запись выключателя (mode host) есть, его конфига ещё нет."""
+import glob
 import http.client
 import json
 import os
@@ -198,7 +199,7 @@ def ni_cond():
     return isinstance(rec, dict) and rec.get("mode") == "host" and not os.path.exists(os.path.join(HOSTDIR, "awg0.conf"))
 
 
-C5 = ("lh", "mh1", "mh2", "mh3", "mh4", "mh5", "mh6", "sh1", "mvt")
+C5 = ("lh", "mr0", "mh1", "mh2", "mh3", "mh4", "mh5", "mh6", "sh1", "mvt")
 
 
 def c5_cond():
@@ -234,6 +235,8 @@ def c5_cond():
     if POINT == "mh2":
         return moved and not conf
     cur = n.get("amnezia-awg2") or {}
+    if POINT == "mr0":      # решения Ч, часть 4б (Ч4б.11): прежний сервер хоста уже в стороне, контейнер ещё работает
+        return not conf and bool(cur) and cur.get("State") == "running" and bool(glob.glob("/etc/amnezia/amneziawg.removed-*"))
     return not moved and bool(cur) and cur.get("State") == "exited"
 
 
@@ -405,7 +408,7 @@ while time.time() - t0 < WAIT:
     if ACTION == "kill" and not alive(PID):
         print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
         sys.exit(2)
-    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
+    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3", "mr0") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
 else:
     print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
     sys.exit(3)

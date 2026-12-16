@@ -146,6 +146,41 @@ C
   res "foreign: awg0 $(systemctl is-active awg-quick@awg0), awg1 $(systemctl is-active awg-quick@awg1), Address $(sed -n 's/^Address *= *//p' "$HDIR/awg0.conf"), wan $wan"
 }
 c5_probe_up() { site_up; touch "$LOGS/prep-done"; client_up; local t; t=$(wait_s2 60) && res "$1: the client reaches S2 (${t}s)" || { res "$1: FAIL the client does not reach S2 from the start"; ip netns exec ucli /usr/local/bin/f2-awg show ucli0 | grep -vE 'key'; }; sleep 3; base; }
+c5_place() { # $1 метка, $2 --reconfigure или пусто: AWGR_MODE=host AWGR_MOVE=yes AWGR_REPLACE=yes; VAR=fail — служба не поднимается, CUT — обрыв и перезагрузка
+  local l=$1 a=$2 cmd old; old="$(c5_key "$HOSTCONF")/$(systemctl is-enabled awg-quick@awg0 2>/dev/null)/$(systemctl is-active awg-quick@awg0)"
+  cmd="env AWGR_MODE=host AWGR_MOVE=yes AWGR_REPLACE=yes AWGR_ACCESS=ssh AWGR_ENGINE=go bash $DIR/install.sh $a"
+  base
+  if [ "${VAR:-}" = fail ]; then
+    note "$l: the service on the host can't start"; mkdir -p /etc/systemd/system/awg-quick@awg0.service.d
+    # не поднимается только перенесённый сервер (порт 4711): прежнему ничего не мешает
+    printf '[Service]\nExecStartPre=/bin/sh -c "! grep -q 4711 /etc/amnezia/amneziawg/awg0.conf"\n' >/etc/systemd/system/awg-quick@awg0.service.d/fail.conf; systemctl daemon-reload
+    # shellcheck disable=SC2086
+    c5_run "$LOGS/c5place0.log" $cmd; rc=$?; c4_says "$LOGS/c5place0.log" "replace, the service can't start" 40
+    t=$(wait_s2 150) && res "$l fail: the container's client reaches S2 (${t}s)" || res "$l fail: FAIL the container's client does NOT reach S2"
+    res "$l fail: rc=$rc mode=$(envget AWG_MODE); the host's server before $old, now $(c5_key "$HOSTCONF")/$(systemctl is-enabled awg-quick@awg0 2>/dev/null)/$(systemctl is-active awg-quick@awg0); aside: $(ls -d "$HDIR".removed-* 2>/dev/null | wc -l)"
+    sleep 8; win "$l fail"; hm_view "$l fail"; rm -rf /etc/systemd/system/awg-quick@awg0.service.d; systemctl daemon-reload; base
+  fi
+  if [ -n "${CUT:-}" ]; then
+    # shellcheck disable=SC2086
+    c5_cut "$CUT" "$l: replace the host's server" $cmd
+    reboot_emu; sleep 40; hm_view "$l cut $CUT: after the reboot"
+    # shellcheck disable=SC2086
+    c5_run "$LOGS/c5place1.log" ${CUTNEXT:-env AWGR_ACCESS=ssh AWGR_ENGINE=go AWGR_MODE=host AWGR_MOVE=yes bash $DIR/install.sh $a}; rc=$?; c4_says "$LOGS/c5place1.log" "the next run" 40
+    t=$(wait_s2 150) && res "$l cut $CUT: the next run (without AWGR_REPLACE): rc=$rc, the container's client reaches S2 (${t}s)" || res "$l cut $CUT: the next run: rc=$rc, FAIL the container's client does NOT reach S2"
+    res "$l cut $CUT: the host's server before $old, now $(c5_key "$HOSTCONF")/$(systemctl is-enabled awg-quick@awg0 2>/dev/null)/$(systemctl is-active awg-quick@awg0); aside: $(ls -d "$HDIR".removed-* 2>/dev/null | wc -l)"
+    hm_view "$l cut $CUT: the next run"; base
+  fi
+  log="$LOGS/c5place.log"
+  # shellcheck disable=SC2086
+  c5_run "$log" $cmd; rc=$?; c4_says "$log" "replace the host's server" 40
+  res "$l + AWGR_REPLACE=yes: rc=$rc mode=$(envget AWG_MODE)"; t=$(wait_panel 1.27.0 120)
+  t=$(wait_s2 150) && res "$l + AWGR_REPLACE=yes: the container's client reaches S2 (${t}s)" || res "$l + AWGR_REPLACE=yes: FAIL the container's client does NOT reach S2"
+  sleep 8; win "$l + AWGR_REPLACE=yes"; hm_view "$l + AWGR_REPLACE=yes"
+  res "$l: the panel's clients $(api GET state 2>/dev/null | jqp '[c.get("name") for c in d["clients"]]'); aside: $(for f in "$HDIR".removed-*/awg0.conf; do [ -f "$f" ] && c5_key "$f"; done | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  c5_run "$LOGS/c5place3.log" $cmd; rc=$?; res "$l: the same command once more: rc=$rc, the key on the host $(c5_key "$HOSTCONF"), aside: $(ls -d "$HDIR".removed-* 2>/dev/null | wc -l)"
+  reboot_emu; t=$(wait_s2 150) && res "$l: after a reboot the client reaches S2 (${t}s)" || res "$l: after a reboot FAIL the client does NOT reach S2"
+}
 c5_awg1() { res "$1: the person's own tunnel awg1: service $(systemctl is-active awg-quick@awg1)/$(systemctl is-enabled awg-quick@awg1 2>/dev/null) link=$([ -d /sys/class/net/awg1 ] && echo up || echo none) conf=$([ -f "$HDIR/awg1.conf" ] && echo in-place || echo "GONE ($(ls -d "$HDIR".*/awg1.conf 2>/dev/null | tr '\n' ' '))")"; }
 c5_wipe() { # чистая машина для следующей установки в том же задании
   docker ps -aq --filter name=awg --filter name=amnezia | xargs -r docker rm -f >/dev/null 2>&1; docker network rm awgr-link >/dev/null 2>&1; docker volume rm awgr-router >/dev/null 2>&1
@@ -243,12 +278,22 @@ c5_chain() {
         yes) note "control: AWGR_MOVE=yes"; c5_run "$log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$? ;;
         reconf) c5_run "$log" env AWGR_MODE=container AWGR_APP=keep AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; res "first install rc=$?"; t=$(wait_s2 120) && res "the panel leads the container: S2 (${t}s)" || res "the panel leads the container: S2 NOT reached"
                 note "reconfigure with AWGR_MODE=host"; c5_run "$log" env AWGR_MODE=host AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" --reconfigure; rc=$? ;;
+        side) note "a new server on the host next to it: AWGR_INSTALL=host"; c5_run "$log" env AWGR_MODE=host AWGR_INSTALL=host AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$? ;;
         tty) note "a new install with AWGR_MODE=host in a terminal, Enter everywhere"
              python3 "$HERE/ptyrun.py" "$log" 1500 "AWGR_MODE=host AWGR_ACCESS=ssh AWGR_ENGINE=go bash $DIR/install.sh" 'Enter a number \[1\]: =>\n' 'Panel port \[[0-9]*\]: =>\n'; rc=$?; hide_secrets "$DIR" ;;
       esac
       c4_says "$log" "install" 60; res "c5mode ${VAR:-new}: rc=$rc, .env mode=$(envget AWG_MODE)"
       t=$(wait_s2 60) && res "c5mode ${VAR:-new}: the app's client reaches S2 (${t}s)" || res "c5mode ${VAR:-new}: the app's client does NOT reach S2 any more"
-      mvview "c5mode ${VAR:-new}"; hm_view "c5mode ${VAR:-new}" ;;
+      mvview "c5mode ${VAR:-new}"; hm_view "c5mode ${VAR:-new}"
+      case "${VAR:-new}" in new|reconf)     # решения Ч, 4б (Ч4б.06): отказ ничего не тронул; та же команда с названным словом — переносит
+        res "c5mode ${VAR:-new}: refused: rc=$rc (must be 1), .env mode=[$(envget AWG_MODE)], the container $(docker inspect -f '{{.State.Status}} started {{.State.StartedAt}}' amnezia-awg2)"
+        log="$LOGS/c5mode2.log"; base; a=""; [ "${VAR:-new}" = reconf ] && a="--reconfigure"
+        # shellcheck disable=SC2086
+        c5_run "$log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" $a; rc=$?
+        c4_says "$log" "with the word it named" 40; res "c5mode ${VAR:-new}, then AWGR_MOVE=yes: rc=$rc mode=$(envget AWG_MODE)"
+        t=$(wait_s2 120) && res "c5mode ${VAR:-new}, then AWGR_MOVE=yes: the app's client reaches S2 (${t}s)" || res "c5mode ${VAR:-new}, then AWGR_MOVE=yes: FAIL the app's client does NOT reach S2"
+        sleep 8; win "c5mode then move"; hm_view "c5mode then move" ;;
+      esac ;;
     c5env)
       for v in "AWGR_INSTALL=container AWGR_ACCESS=SSH" "AWGR_MODE=Docker AWGR_ACCESS=ssh" "AWGR_INSTALL=docker AWGR_ACCESS=ssh" "AWGR_INSTALL=container AWGR_ACCESS=tunnel" "AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_ENGINE=module" "AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_PORT=0080" "AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_AWG_PORT=70000"; do
         note "a new install: $v"; c5_unpack; log="$LOGS/c5env.log"
@@ -334,7 +379,10 @@ c5_chain() {
     c5own)     # свой контейнер, AWGR_MODE=host без AWGR_MOVE
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; appkey >"$LOGS/hostkey"; log="$LOGS/c5own.log"; base; wgbase
       c5_run "$log" env AWGR_MODE=host AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$?
-      c4_says "$log" "reconfigure" 40; res "c5own: asked for host mode, rc=$rc, .env mode=$(envget AWG_MODE)"; c5_after "c5own" 120 ;;
+      c4_says "$log" "reconfigure" 40; res "c5own: asked for host mode, rc=$rc (must be 1), .env mode=$(envget AWG_MODE)"; c5_after "c5own" 120
+      log="$LOGS/c5own2.log"; base; wgbase     # решения Ч, 4б: слово, которое назвал отказ
+      c5_run "$log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$?
+      c4_says "$log" "with AWGR_MOVE=yes" 40; res "c5own then AWGR_MOVE=yes: rc=$rc mode=$(envget AWG_MODE)"; t=$(wait_panel 1.27.0 120); c5_after "c5own then AWGR_MOVE=yes" 120 ;;
     c5both)    # режим хоста → контейнер приложения (сервер хоста остановлен, папка на месте) → AWGR_MODE=host AWGR_MOVE=yes: чей сервер ведёт панель
       MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap
       app_container; log="$LOGS/c5both.log"
@@ -346,7 +394,16 @@ c5_chain() {
       appkey >"$LOGS/hostkey"; t=$(wait_s2 90) && res "c5both: a client of the app's container reaches S2 (${t}s)" || res "c5both: a client of the app's container does NOT reach S2"
       hm_view "c5both: container mode"; base; log="$LOGS/c5both2.log"
       c5_run "$log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$?; c4_says "$log" "move to the host" 30
-      res "c5both: AWGR_MODE=host AWGR_MOVE=yes: rc=$rc mode=$(envget AWG_MODE)"; t=$(wait_panel 1.27.0 120); c5_after "c5both: after AWGR_MOVE=yes" 60; c4_ctl "c5both: after AWGR_MOVE=yes" ;;
+      res "c5both: AWGR_MODE=host AWGR_MOVE=yes: rc=$rc mode=$(envget AWG_MODE)"; t=$(wait_panel 1.27.0 120); c5_after "c5both: after AWGR_MOVE=yes" 60; c4_ctl "c5both: after AWGR_MOVE=yes"
+      # решения Ч, 4б (Ч4б.11): отказ ничего не тронул; AWGR_REPLACE=yes — прежний в сторону, сервер контейнера на его место
+      c5_place "c5both" "--reconfigure" ;;
+    c5two)     # новая установка: на хосте чужой сервер РАБОТАЕТ, рядом контейнер приложения с клиентом стенда
+      c5_foreign; app_container || return 1; site_up
+      c5_client_of app 10.8.2.2 4711; c5_probe_up "a server on the host and an app's container, both running, no panel"
+      c5_unpack; log="$LOGS/c5two.log"
+      c5_run "$log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; c4_says "$log" "a new install: move to the host" 30
+      res "c5two: AWGR_MOVE=yes: rc=$rc (must be 1) .env mode=[$(envget AWG_MODE)] host server: $(systemctl is-active awg-quick@awg0) key=$(c5_key "$HOSTCONF")"
+      c5_place "c5two" "" ;;
     c5h35)     # свой контейнер «создан, ни разу не запущен»: без записи — панель запускает сама; с записью, чужой, с отметкой перехода — нет
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
       c5_created() { # тот же контейнер — создан заново и не запущен

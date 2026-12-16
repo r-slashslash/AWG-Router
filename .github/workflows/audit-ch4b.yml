@@ -122,6 +122,14 @@ jobs:
           - {id: noimg-c, chain: c5noimg, mode: host, var: container}
           - {id: noimg-h, chain: c5noimg, mode: host, var: host}
           - {id: for-move-hook, chain: c5for, mode: host, var: move, hook: "1"}
+          - {id: mode-side, chain: c5mode, mode: app, var: side}
+          - {id: both-fail, chain: c5both, mode: host, var: fail}
+          - {id: both-mr0, chain: c5both, mode: host, cut: mr0}
+          - {id: both-mh2, chain: c5both, mode: host, cut: mh2}
+          - {id: two, chain: c5two, mode: app}
+          - {id: two-fail, chain: c5two, mode: app, var: fail}
+          - {id: two-mr0, chain: c5two, mode: app, cut: mr0}
+          - {id: two-mh2, chain: c5two, mode: app, cut: mh2}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}
