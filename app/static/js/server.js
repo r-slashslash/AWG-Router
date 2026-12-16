@@ -135,7 +135,7 @@ function viewServer() {
       <div class="section-head"><h2>${esc(t("srv.title_of", { proto: name }))}</h2>${awg && SRV.running ? `<button class="btn" id="s-restart">${esc(t("srv.restart"))}</button>` : ""}</div>
       <div class="panel panel-pad">
         ${srvSwitch()}
-        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>
+        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>${socksPortHint()}
         <div class="row2">
           <label class="field"><span>${esc(t(socks ? "srv.port_tcp_udp" : "srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}>${needConfigs("w-port", socks ? "srv.need_links" : undefined)}</label>
           <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${socks ? "" : needConfigs("w-addr")}${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
@@ -275,6 +275,14 @@ function socksKv() {
   return `<div><span>${esc(t("srv.kind"))}</span><b>${esc(V.kind ? t("srv.kind_container") : "—")}</b></div>
           <div><span>${esc(t("srv.state"))}</span><b${state === "on" ? "" : ' class="warn-text"'}>${esc(t("srv.st_" + state))}</b></div>
           ${on && V.available !== false ? `<div><span>${esc(t("srv.socks_fails"))}</span><b>${esc(fails)}</b></div>` : ""}`;
+}
+/** Строка под «Состоянием» SOCKS5 (решения Ч, Ч3б.04; слова — ответ владельца Г): порт закрывает и то, чего панель не видит, —
+    файрвол хостинга, своя таблица nftables сервера, — а «Состояние» — «работает». Только у работающего, открытого «Из интернета»: «не
+    работает» файрволом не лечится */
+function socksPortHint() {
+  const V = srvView();
+  if (srvProto !== "socks" || !srvOn() || !V.running || !V.listening || V.port == null || (V.accept || {}).internet === false) return "";
+  return `<p class="small muted" style="margin-top:-6px">${esc(t("srv.socks_port_hint", { port: V.port }))}</p>`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
 /** движок AmneziaWG: чем работают сервер и туннели к выходам, выбор для выходов, установка модуля ядра */

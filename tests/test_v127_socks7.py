@@ -103,7 +103,7 @@ class OldPortPassTest(unittest.TestCase):
 
     def test_old_port_closed_until_the_program_leaves_it(self):
         self.stats(7400)                                     # программа слушает прежний порт 7400, в файле — уже 4777
-        self.assertEqual(self.e._socks_prog_ports, {7400})
+        self.assertEqual(self.e._socks_prog_ports, {7400, 4777})         # и отданный только что (Ч3б.08)
         self.e._socks_fw(self.st(LOCAL), self.d)
         self.sync.assert_called_once_with(4777, LOCAL, also=(7400,))
         self.e._socks_fw(self.st(LOCAL), self.d)
