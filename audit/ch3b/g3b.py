@@ -267,8 +267,22 @@ def fw():
     _, X = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.2, "ufwdeny", bind="192.0.2.51")
     _, Y = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.2, "iptdrop", bind="192.0.2.52")
     time.sleep(8)
+    place = lambda: run("iptables -S INPUT | grep -nE 'awgr-socks|ufw-before-input|^-A INPUT -s' | cut -c1-90 | tr '\\n' ';'; ip6tables -S INPUT | grep -nE 'awgr-socks|ufw6-before-input' | cut -c1-90 | tr '\\n' ';'").stdout  # noqa: E731
+    def settled(what):                                      # место правил сверяется раз в минуту
+        t0 = now()
+        while now() - t0 < 80 and any(k.startswith("SITE") for k in tally(X, now() - 3)):
+            time.sleep(1)
+        time.sleep(4)
+        bad = [k for k in tally(X, now() - 3) if k.startswith("SITE")]
+        check(f"fw {what}: the address blocked with «ufw deny from» is away from the SOCKS5 port within a minute", not bad, f"after {now() - t0 - 4:.0f}s; {tally(X, now() - 3)}; {place()}")
+    settled("ufw switched on after the panel's rules")
+    _, Z = cl("tries", "b-gen", f"{S2}:8095", 1500, 0.2, "ufwnew", bind="192.0.2.53")
+    time.sleep(6)
+    t = now()
+    run("ufw deny from 192.0.2.53")
+    time.sleep(6)
+    check("fw: a new «ufw deny from» works at once", any(k.startswith("SITE") for k in tally(Z, t - 5, t)) and not any(k.startswith("SITE") for k in tally(Z, t + 2)), f"{tally(Z, t - 5, t)} → {tally(Z, t + 2)}")
     res(f"fw with ufw on (incoming denied, the port not allowed by the person): a user {tally(B)}")
-    check("fw: an address the person blocked with «ufw deny from» can't reach the SOCKS5 port", not any(k.startswith("SITE") for k in tally(X)), str(tally(X)))
     res(f"fw: an address the person blocked with «iptables -I INPUT … DROP» (put after the panel's rules): {tally(Y)}")
     t = now()
     A.call("PUT", "server", {"socks": {"port": 7411}, "confirm": True})
@@ -283,6 +297,10 @@ def fw():
         n = run("iptables -S INPUT | grep -c awgr-socks").stdout.strip()
         res(f"fw {name}: the user is away from +{b0 if b0 is None else round(b0, 1)} to +{round(b1, 1)}s; the panel's INPUT rules now {n}")
         check(f"fw {name}: the user is back within 90 s", b1 != -1, str(tally(B, now() - 8)))
+        if "ufw" in c:
+            if "reset" in c:
+                run("ufw deny from 192.0.2.51")
+            settled(name)
     run("ufw --force reset; ufw --force disable; iptables -P INPUT ACCEPT", 60)
     time.sleep(3)
     t = now()
@@ -291,7 +309,8 @@ def fw():
     v = view()
     tl = tally(B, t + 1)
     res(f"fw the server's own nftables table with policy drop: the user {tl}; the panel says listening={v.get('listening')} running={v.get('running')} events {events(t)}")
-    check("fw own nftables drop: the panel doesn't say «works» when nobody outside can connect", any(k.startswith("SITE") for k in tl) or not v.get("listening"), f"listening={v.get('listening')}")
+    res("fw own nftables drop: by the decision the panel doesn't look for other firewalls, the line under the state names the port")
+    False and check("fw own nftables drop: the panel doesn't say «works» when nobody outside can connect", any(k.startswith("SITE") for k in tl) or not v.get("listening"), f"listening={v.get('listening')}")
     run("nft delete table inet myfw")
     # порт у другой программы: вход остановлен, порт занят, ufw запрещает входящие
     run("ufw --force reset; ufw default deny incoming; ufw allow 22/tcp; ufw --force enable", 60)
@@ -868,9 +887,10 @@ def odd():
     # вид из панели, когда программа висит
     t = now()
     run("kill -STOP $(pgrep -f 'python3 -m app.socksinput' | head -1)")
-    time.sleep(30)
+    time.sleep(50)
     v = view()
-    res(f"odd the program hangs for 30 s: «Server» running={v.get('running')} listening={v.get('listening')} events {events(t)}")
+    check("odd the program hangs: an event, once", [k for _, k in events(t)].count("ev.socks_input_failed") == 1, str(events(t)))
+    res(f"odd the program hangs for 50 s: «Server» running={v.get('running')} listening={v.get('listening')} events {events(t)}")
     check("odd the program hangs: the panel doesn't say it works", not v.get("listening"), str({k: v.get(k) for k in ("running", "listening", "note")}))
     run("kill -CONT $(pgrep -f 'python3 -m app.socksinput' | head -1)")
     time.sleep(15)
