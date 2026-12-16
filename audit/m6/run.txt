@@ -1,14 +1,4 @@
-un-c
-un-h
-unkill-h
-unkill-c
-twice-c
-twice-h
-twice-a
-never-c
-never-h
-never-a
-rmall-c
-rmall-h
-rmpre-c
 rmpre-h
+rmpre-c
+rmall-h
+rmall-c
