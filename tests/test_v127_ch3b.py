@@ -26,7 +26,7 @@ ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
-from app import awgserver, config, dnsaway, movehost, selfupdate, system  # noqa: E402
+from app import awgserver, config, dnsaway, leave, movehost, selfupdate, system  # noqa: E402
 import test_v121f  # noqa: E402
 import test_v127_ch2 as c2  # noqa: E402
 import test_v127_p5 as p5  # noqa: E402
@@ -485,6 +485,36 @@ class GoneWhileMovingTest(c2.GoneFixture):
         rr.assert_called_once_with(start=False)
 
 
+class StartRunningInputTest(unittest.TestCase):
+    """Стенд back-mh1-a-upd: контейнер не панелью уже подняла вернувшаяся панель, а следующая команда установщика запускала его
+    снова (recover_move → app.leave --start) — Docker отвечает 304, и вход останавливали: VPN не было до перезагрузки."""
+
+    def start(self, running, target=None):
+        calls = []
+
+        def api(method, path, timeout=10, body=None):
+            calls.append(path)
+            if path.endswith("/start") and running:
+                raise system.SysError(f"Docker API {method} {path}: HTTP 304 b\'\'")
+        with mock.patch.object(system, "docker_get", return_value={"State": {"Running": running, "Status": "running" if running else "exited"}}), \
+                mock.patch.object(system, "docker_api", side_effect=api), \
+                mock.patch.object(system, "_container_target", side_effect=target or (lambda n: "target " + n)), \
+                mock.patch.object(system, "gate_close", side_effect=lambda p: calls.append("GATE")), \
+                mock.patch.object(system, "gate_open", side_effect=lambda **kw: calls.append("OPEN")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            return leave.start_input(NAME), calls, out.getvalue()
+
+    def test_running_is_left_alone(self):
+        self.assertEqual(self.start(True), ("target " + NAME, [], ""))
+        t, calls, out = self.start(True, target=system.SysError("no config"))
+        self.assertEqual((t, calls), (None, []))                         # не прочитался — тоже не останавливать
+        self.assertIn("can't be read", out)
+
+    def test_stopped_is_started_behind_the_gate(self):
+        t, calls, _ = self.start(False)
+        self.assertEqual((t, calls), ("target " + NAME, ["GATE", f"/containers/{NAME}/start"]))
+
+
 # ======================================================================= Ч4б.09: прежний сервер — в последний миг
 class ReplacedGoneTest(p6._HostBase):
     FNS = (sh_fn("conf_port") + sh_fn("module_version") + sh_fn("module_new_enough") + sh_fn("host_server_files")
@@ -657,6 +687,7 @@ class OwnHooksTest(unittest.TestCase):
         up, down = awgserver.nat_hooks("10.8.1.0/24")
         self.assertEqual(self.own(), "port=51820 clients=1\n")
         self.assertEqual(self.own(("PostUp", up), ("PostDown", down)), "port=51820 clients=1\n")
+        self.assertEqual(self.own(("PostUp", "true-scale up")), "own hooks\nport=51820 clients=1\n")   # «true» — не начало чужой команды
         self.assertEqual(self.own(("PostUp", SCRIPT), ("PostDown", SCRIPT.replace("-I", "-D").replace("-A", "-D"))), "port=51820 clients=1\n")
 
     def test_the_persons_are_named(self):
