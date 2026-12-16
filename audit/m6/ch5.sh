@@ -138,6 +138,7 @@ PrivateKey = $(/usr/local/bin/f2-awg genkey)
 PublicKey = $(/usr/local/bin/f2-awg genkey | /usr/local/bin/f2-awg pubkey)
 AllowedIPs = 10.77.0.2/32
 C
+  [ "${HOOK:-0}" = 1 ] && sed -i 's/^PostUp = /PostUp = iptables -t nat -A PREROUTING -p tcp --dport 8099 -j DNAT --to 10.66.66.2:80; /' "$HDIR/awg0.conf"
   chmod 600 "$HDIR"/*.conf
   c5_client_of "$HDIR" 10.66.66.2 51820 "$c6"
   systemctl daemon-reload; systemctl enable --now awg-quick@awg0 awg-quick@awg1 2>&1 | tail -2
@@ -164,6 +165,11 @@ c5_chain() {
     c5back)
       ufw_on
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1
+      if [ "${PRE:-}" = appmove ]; then    # решения Ч, 3б: рядом лежит «-app-» давнего переноса — его никто не возвращает
+        c5_run "$LOGS/c5pre.log" env AWGR_APP=move AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update; res "pre: the app's container into ours: rc=$?"
+        t=$(wait_s2 120) && res "pre: S2 (${t}s)" || res "pre: S2 NOT reached"
+      fi
+      [ "${OFFAWG:-0}" = 1 ] && { awg_off "c5back"; sleep 12; }
       appkey >"$LOGS/hostkey"; hm_view "before the move to the host"
       c5_cut "${CUT:-mh2}" "container → host" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure
       sleep 6; hm_view "cut ${CUT:-mh2}: right after"
@@ -257,6 +263,7 @@ c5_chain() {
               res "this server: hooks now: $(grep -cE '^Post(Up|Down)' "$HOSTCONF") lines; NAT rules of 10.66.66.0/24: $(iptables -t nat -S POSTROUTING | grep -c '10.66.66.0/24'); unit $(systemctl show -p FragmentPath --value awg-quick@awg0)"
               : >"$log"; c5_ans "awg-router reconfigure" 2 "reconfigure, answer 2 (move)" ;;
       esac
+      grep -c "commands didn't move: they stay in" "$log" | sed "s/^/RESULT $CHAIN $MODE c5for ${VAR:-move}: the line about the person's own commands (HOOK=${HOOK:-0}): /" | tee -a "$LOGS/results.txt"
       t=$(wait_s2 90) && res "c5for ${VAR:-move}: the client reaches S2 (${t}s)" || res "c5for ${VAR:-move}: the client does NOT reach S2 in 90s"
       sleep 8; win "c5for ${VAR:-move}"; hm_view "c5for ${VAR:-move}"; hostleft "c5for ${VAR:-move}"; c5_awg1 "c5for ${VAR:-move}: after"
       tail -n 25 "$DIR/data/awg-run.log" 2>/dev/null | sed 's/^/awg-run.log: /'; cat "$DIR/data/awg-new.log" 2>/dev/null | sed 's/^/awg-new.log: /'
@@ -271,6 +278,28 @@ c5_chain() {
       c4_says "$log" "reconfigure" 30; res "c5ctrl ${VAR:-int}: $([ "${VAR:-int}" = hup ] && echo 'the terminal closed (SSH dropped)' || echo Ctrl+C) at «How will you open the panel?»: rc=$rc; installer alive: $(pgrep -f 'install.sh --reconfigure' >/dev/null && echo yes || echo no)"
       sleep 25; c5_after "c5ctrl: 25 s after Ctrl+C" 30
       note "the person runs it again and takes the recommended answers"; c4_reconf "c5ctrl: again"; c5_after "c5ctrl: again" 60 ;;
+    c5noimg)   # решения Ч, 3б (Ч4б.09): «новый сервер вместо этого», а образ не скачался и не собрался; потом та же команда с образом
+      MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap
+      tar -xzf "$LOGS/nobuild.tgz" --strip-components=1 -C "$DIR"; log="$LOGS/c5noimg.log"; base; wgbase
+      c5_run "$log" env AWGR_REPLACE=yes AWGR_INSTALL="${VAR:-container}" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" --reconfigure; rc=$?
+      c4_says "$log" "reconfigure, no image" 24; res "c5noimg: a new server instead, the image can't be had: rc=$rc"
+      c5_after "c5noimg: after the failed command" 60
+      reboot_emu; c5_after "c5noimg: after a reboot" 60
+      hm_cmp "c5noimg: the server on the host" "$LOGS/host-before.conf" "$HOSTCONF"
+      tar -xzf "$LOGS/br.tgz" --strip-components=1 -C "$DIR"; log="$LOGS/c5noimg2.log"
+      c5_run "$log" env AWGR_REPLACE=yes AWGR_INSTALL="${VAR:-container}" AWGR_AWG_PORT="$(srvport "$LOGS/host-before.conf")" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" --reconfigure; rc=$?
+      c4_says "$log" "reconfigure, the image is there" 40; res "c5noimg: the same command with the image and the old server's port: rc=$rc"
+      t=$(wait_panel 1.27.0 120); sleep 15; hm_view "c5noimg: a new server"; res "c5noimg: data/init-server [$(cat "$DIR/data/init-server" 2>/dev/null)]" ;;
+    c5upcut)   # решения Ч, 3б (Ч4б.01, путь 1): 1.26.0 сразу на хосте → ветка и режим контейнера одной командой, питание пропало в конце переноса
+      install_from_rel; prep 1.26.0 || return 1; hm_snap
+      res "c5upcut: AWG_INIT_PORT of the running 1.26.0 panel=[$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' awg-router | sed -n 's/^AWG_INIT_PORT=//p')]"
+      c5_cut "${CUT:-hm7}" "1.26.0 on the host → the branch in container mode" env AWGR_MODE=container AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update
+      sleep 6; hm_view "cut ${CUT:-hm7}: right after"; reboot_emu; sleep 60; c5_after "cut ${CUT:-hm7}: after the reboot" 30
+      log="$LOGS/c5upcut2.log"; c5_run "$log" env AWGR_MODE=container AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update; rc=$?
+      c4_says "$log" "again" 34; res "c5upcut: the same command again: rc=$rc mode=$(envget AWG_MODE)"; t=$(wait_panel 1.27.0 120)
+      c5_after "cut ${CUT:-hm7}: the same command again" 120
+      hm_cmp "files after the cut and the same command" "$LOGS/host-before.conf" "$DIR/awg-server/data/awg0.conf"
+      reboot_emu; c5_after "cut ${CUT:-hm7}: one more reboot" 90; hostleft "c5upcut: the end" ;;
     c5noenv)
       note "no HOME, no terminal, through a pipe (cloud-init)"; log="$LOGS/c5noenv.log"
       setsid env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin AWGR_SRC_URL="file://$LOGS/br.tgz" bash -c "cat $SRC/install.sh | bash" >"$log" 2>&1; rc=$?

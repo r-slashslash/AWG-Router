@@ -106,11 +106,24 @@ jobs:
           - {id: both, chain: c5both, mode: host}
           - {id: apt-dead, chain: c5apt, mode: own, var: dead}
           - {id: apt-ok, chain: c5apt, mode: own, var: ok}
+          - {id: back-mh3-c, chain: c5back, mode: own, cut: mh3, after: reboot}
+          - {id: back-mh6-c, chain: c5back, mode: own, cut: mh6, after: reboot}
+          - {id: back-mh6-a, chain: c5back, mode: app, cut: mh6, after: reboot, var: update}
+          - {id: back-mh2-pre, chain: c5back, mode: app, cut: mh2, after: reboot, pre: appmove}
+          - {id: back-mh4-pre, chain: c5back, mode: app, cut: mh4, after: reboot, pre: appmove}
+          - {id: back-mh6-pre, chain: c5back, mode: app, cut: mh6, after: reboot, pre: appmove, var: update}
+          - {id: back-mh2-off, chain: c5back, mode: own, cut: mh2, after: reboot, offawg: "1"}
+          - {id: init-hm7-un, chain: c5init, mode: host, cut: hm7, after: uninst}
+          - {id: upcut-hm7, chain: c5upcut, mode: host, cut: hm7}
+          - {id: upcut-hm8, chain: c5upcut, mode: host, cut: hm8}
+          - {id: noimg-c, chain: c5noimg, mode: host, var: container}
+          - {id: noimg-h, chain: c5noimg, mode: host, var: host}
+          - {id: for-move-hook, chain: c5for, mode: host, var: move, hook: "1"}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}
     env:
-      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow || 'kill' }} UFW=${{ matrix.ufw }} AFTER=${{ matrix.after }} NOINIT=${{ matrix.noinit }} V6=${{ matrix.v6 }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4b
+      ST0: sudo env MODE=${{ matrix.mode }} CHAIN=${{ matrix.id }} VAR=${{ matrix.var }} CUT=${{ matrix.cut }} CUTHOW=${{ matrix.cuthow || 'kill' }} UFW=${{ matrix.ufw }} AFTER=${{ matrix.after }} NOINIT=${{ matrix.noinit }} V6=${{ matrix.v6 }} PRE=${{ matrix.pre }} OFFAWG=${{ matrix.offawg }} HOOK=${{ matrix.hook }} ENGINE=${{ matrix.engine || 'go' }} F2_LOGS=/root/ch4b
       REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
