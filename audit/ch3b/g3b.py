@@ -566,22 +566,39 @@ def away():
 
 # ================================================================================================ hang: открытое соединение после смены пути
 def hang():
+    """С решений Ч, части 5 (Ч6.27): обрыв сразу и у приложения, которое только читает; соединение того же пользователя, чей путь
+    не менялся (своё правило к SITE1 — «Напрямую»), его поток UDP и соединение другого пользователя живут через все смены."""
     up, dead = setup()
-    d = add("d", "d-path", "direct")
+    d, e2 = add("d", "d-path", "direct"), add("e", "e-path", "direct")
+    lid = A.call("POST", "lists", {"kind": "manual", "source": f"{S1}/32", "name": "hang-s1"}).get("id")
+    keep = [{"lists": [lid], "outbound": "direct"}]
+    A.call("PUT", "clients/" + q(d), {"outbound": "direct", "rules_mode": "custom", "rules": keep})
     time.sleep(12)
     cur = "direct"
+    KEEP = cl("long", "d-path", f"{S1}:8095", 260, 0, "KEEP", bind="192.0.2.51")[1]
+    OTHER = cl("long", "e-path", f"{S2}:8095", 260, 0, "OTHER", bind="192.0.2.52")[1]
+    UDP = cl("uflow", "d-path", f"{S1}:8096", 260, 0.1, "UDPK", bind="192.0.2.53")[1]
     for i, (name, to) in enumerate([("direct → own exit", f"up:{up}"), ("own exit → direct", "direct"), ("direct → Block", "block")]):
-        logs = {k: cl("long", "d-path", f"{S2}:8095", 330, ev, f"{k}{i}", bind="192.0.2.4%d" % (6 + j))[1]
+        logs = {k: cl("long", "d-path", f"{S2}:8095", 70, ev, f"{k}{i}", bind="192.0.2.4%d" % (6 + j))[1]
                 for j, (k, ev) in enumerate((("READ", 0), ("SEND", 2)))}                    # SEND — приложение само шлёт раз в 2 с (мессенджер)
         time.sleep(5)
         t = now()
-        A.call("PUT", "clients/" + q(d), {"outbound": to, "rules_mode": "custom", "rules": []})
-        time.sleep(300)
+        A.call("PUT", "clients/" + q(d), {"outbound": to, "rules_mode": "custom", "rules": keep})
+        time.sleep(45)
         for k, f in logs.items():
             r = [(round(x - t, 1), s.split(" last")[0]) for x, s in rows(f, t)]
+            e0 = [x for x, s in r if s.startswith("END")]
+            check(f"hang {name}, the app {'only reads' if k == 'READ' else 'sends every 2 s'}: cut at once, not left hanging", bool(e0) and e0[0] < 15 and bool(rows(f)), str(r[:3]))
             e = [x for x, s in r if s.startswith("END")]
-            res(f"hang {name}, the app {'only reads' if k == 'READ' else 'sends every 2 s'}: {'ended at +%ss' % e[0] if e else 'hangs for 300 s'}; {r[:3]}")
-        time.sleep(32)
+            res(f"hang {name}, the app {'only reads' if k == 'READ' else 'sends every 2 s'}: {'ended at +%ss' % e[0] if e else 'hangs for 45 s'}; {r[:3]}")
+        for nm, f in (("of the same user whose path did not change", KEEP), ("of another user", OTHER)):
+            end = [s for _, s in rows(f) if s.startswith("END") or s.startswith("NOSTART")]
+            check(f"hang {name}: the connection {nm} lives", bool(rows(f)) and not end, str(rows(f)[-2:]))
+        rp = [int(s.split()[1]) for x, s in rows(UDP, t) if s.startswith("REPLIES")]
+        res(f"hang {name}: the same user's UDP flow after the change, replies a second: {rp[:12]}")
+        st_ = stats()
+        res(f"hang {name}: the program: cut {st_.get('cut')} dropped {st_.get('dropped')}")
+        time.sleep(28)
         cur = to
     res(f"hang: the last path {cur != 'direct'}")
 
