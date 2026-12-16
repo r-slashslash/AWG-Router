@@ -93,6 +93,17 @@ def main():
            "all": "printf 'yes\\n2\\n2\\n' | script -qec 'awg-router uninstall' /dev/null",
            "tohost": f"AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash {DIR}/install.sh --reconfigure </dev/null",
            "tocont": f"AWGR_MODE=container AWGR_ACCESS=ssh bash {DIR}/install.sh --reconfigure </dev/null"}[what]
+    if app in ("stopped", "busy") and what == "rollback":
+        # решения Ч, часть 4: прежний установщик запустил бы чужой контейнер — отказ до первого изменения, человек переименует, та же команда
+        t = now()
+        r = run(cmd, 1500)
+        out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
+        res(f"leave {what} app={app}, the first run: rc {r.returncode}: {[x.strip()[:230] for x in out.splitlines() if 'Nothing was' in x or 'Rename' in x]}")
+        time.sleep(20)
+        bad = [x for x, s in rows(B, t) if not s.startswith("SITE ")]
+        check(f"leave {what} app={app}: refused, nothing changed", r.returncode != 0 and "Rename it first" in out and not bad
+              and "1.27" in run(f"cat {DIR}/app/version.py").stdout and app_look().startswith("container exited"), f"bad tries {len(bad)}; {app_look()[:80]}")
+        run("docker rename amnezia-awg2 amnezia-awg2-old")
     t = now()
     r = run(cmd, 1500)
     t1 = now()
@@ -131,6 +142,8 @@ def main():
     else:
         ok = tally(B, now() - 8)
         check(f"leave {what}: after the switch the same login and port work", any(k.startswith("SITE ") for k in ok), str(ok))
+    if app in ("stopped", "busy") and what == "rollback":
+        run("docker rename amnezia-awg2-old amnezia-awg2")
     if app != "-":
         res(f"leave {what} app={app}: {app_look()}")
         a = app_look()
