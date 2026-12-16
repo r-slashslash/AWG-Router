@@ -590,17 +590,23 @@ def hand_port(hd: str, port: int) -> dict:
             s.close()
 
 
-CUT_PART = 1000                   # соединений в одном сообщении «cut» (сообщение управления — до socksinput.CTL_MAX байт)
+PART = 1000                       # адресов (пар) в одном сообщении «sites» и «cut» (оно — до socksinput.CTL_MAX байт)
+
+
+def sites(hd: str, users: list[str]) -> list[tuple[str, str]]:
+    """[(адрес пользователя SOCKS5, адрес сайта)] — открытые соединения этих пользователей (Ч6.27). Программа прежнего образа
+    такого сообщения не знает — пусто."""
+    out = []
+    for i in range(0, len(users), PART):
+        got = (control(hd, {"op": "sites", "users": users[i:i + PART]}) or {}).get("sites") or {}
+        out += [(a, d) for a, x in got.items() for d in x]
+    return out
 
 
 def cut(hd: str, conns: list) -> int:
-    """Сбросить открытые соединения пользователей, у которых сменился путь (Ч6.27): [[адрес пользователя, порт, адрес сайта,
-    порт], …] → сколько сброшено. Программа прежнего образа такого сообщения не знает — 0."""
-    n = 0
-    for i in range(0, len(conns), CUT_PART):
-        got = control(hd, {"op": "cut", "conns": conns[i:i + CUT_PART]})
-        n += int((got or {}).get("cut") or 0)
-    return n
+    """Сбросить открытые соединения: [(адрес пользователя, адрес сайта), …] → сколько сброшено."""
+    return sum(int((control(hd, {"op": "cut", "conns": conns[i:i + PART]}) or {}).get("cut") or 0)
+               for i in range(0, len(conns), PART))
 
 
 def online(stats: dict) -> int:
