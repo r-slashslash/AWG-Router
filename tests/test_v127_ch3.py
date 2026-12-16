@@ -233,7 +233,7 @@ class MoveMarkTest(p6._HostBase):
         self.write("container", "host", "amnezia-awg2")
         # установщик убит на первом же изменении контейнера
         self.run_sh(self.vars() + 'AMN_STOPPED=""\n' + sh_fn("move_server")
-                    + 'docker() { [ "$1" = update ] && kill -9 $$; command docker "$@"; }\nmove_server amnezia-awg2\n')
+                    + 'docker() { [ "$1" = update ] && [ "${!#}" = amnezia-awg2 ] && kill -9 $$; command docker "$@"; }\nmove_server amnezia-awg2\n')
         with open(self.mode_from) as f:
             self.assertEqual(f.read(), "container\namnezia-awg2 unless-stopped\n")
 
@@ -511,7 +511,7 @@ class FailedCopiesTest(rm.Shell):
 
     def test_host_mode(self):
         self.files("awg0.conf")
-        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
 
 
@@ -597,7 +597,7 @@ class BeforePanelTest(rm.Shell):
     def test_folder_of_the_programs_stays(self):
         """Стенд rmpre-h: пустую /etc/amnezia/amneziawg пакет программ AmneziaWG сделал до панели — «убрать всё» её не уносит, а
         файлы сервера и копии — уносит; без записи «до панели» (и с одним источником) — уходит и папка."""
-        fns = self.fns("was_before", "hostdir_gone", "remove_host_server", "image_gone", "spares_gone")
+        fns = self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server", "image_gone", "spares_gone")
         for rec, stays in (("module\nsource\n", True), ("source\n", False), (None, False)):
             with self.subTest(rec=rec):
                 for n in ("awg0.conf", "clientsTable", "awg0.conf.failed-20261216-010101"):

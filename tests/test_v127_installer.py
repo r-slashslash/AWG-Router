@@ -738,7 +738,7 @@ class InstallerShellTest(unittest.TestCase):
         s = self.sh
         a = s.index("# Host mode (a move to the host, --reconfigure)")
         part = s[a:s.index("\nfi\n", a)]
-        self.assertLess(part.index("docker compose stop awg-router"), part.index("python3 -m app.leave --free"))
+        self.assertLess(part.index("\n  panel_pause "), part.index("python3 -m app.leave --free"))
         self.assertLess(part.index("python3 -m app.leave --free"), part.index("router_down"))
         self.assertLess(a, s.index('step "Starting"'))
         self.assertIn('rm -f "$SRV_DATA"/awgr-guard-*.nft', part)

@@ -412,7 +412,8 @@ B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; C=$'\e[36m'; N=$'\e[0m'
 step() { printf '\n%s▸ %s%s\n' "$B" "$1" "$N"; }
 ok()   { printf '  %s✓%s %s\n' "$G" "$N" "$1"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$1"; }
-die()  { printf '\n%s✗ %s%s\n' "$R" "$1" "$N"; exit 1; }
+# the panel stopped for a change of the servers (panel_pause) runs again when the run ends here, before its own start below
+die()  { printf '\n%s✗ %s%s\n' "$R" "$1" "$N"; [ "${PANEL_PAUSED:-0}" != 1 ] || docker start "$NAME" >/dev/null 2>&1; exit 1; }
 
 # 2>/dev/null: not as root .env is unreadable (0600) — "awg-router info" then says "Run as root" without a grep error first
 envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
@@ -482,9 +483,14 @@ awg_port_problem() {
     echo "A number from 1 to 65535 is required"
   elif [ "$p" = 53 ]; then
     echo "Port 53 is used by DNS on the server, pick another"
-  elif udp_busy "$p"; then
+  elif udp_busy "$p" && ! replaced_port "$p"; then
     echo "Port $p is in use, pick another"
   fi
+}
+# $1 is the port of the server the new one replaces: it runs until the new one is made (replaced_gone), then the port is free
+replaced_port() {
+  if [ "${REPLACE_HOST:-0}" = 1 ] && [ "$1" = "$(conf_port "$HOSTCONF")" ] && ip link show awg0 >/dev/null 2>&1; then return 0; fi
+  [ -n "${BROKEN:-}" ] && [ -n "$(docker port "$BROKEN" "$1/udp" 2>/dev/null)" ]
 }
 awg_random_problem() { [[ "$AWG_AVOID" == *" $1 "* ]] && echo avoided || awg_port_problem "$1"; }
 
@@ -749,13 +755,53 @@ install_lock
 if [ "$KERNEL_ONLY" = 1 ]; then install_kernel; exit $?; fi
 
 # ------------------------------------------------------------------ the AWG server on the host
-# Set aside, not deleted: the service is stopped and the config folder renamed, so the server can be put
-# back by hand, while the installer and the panel see no server on the host any more.
+# Its files in its folder: the config, the clients' names, the keys a move from a container brings (movehost.KEY_FILES), the panel's
+# files next to them, what a move that didn't come up left. Anything else there is not the server's: a tunnel of the owner's own
+# (awg1.conf) starts from that folder at every boot (Ч4б.08). One list for setting the server aside and for removing it
+host_server_files() {
+  local d f; d="$(dirname "$HOSTCONF")"
+  for f in "$HOSTCONF" "$d"/clientsTable "$d"/wireguard_server_private_key.key "$d"/wireguard_server_public_key.key "$d"/wireguard_psk.key \
+           "$d"/awgr-*.nft "$d/${HOST_STOP_MARK:-awgr-uninstall-stop}" "$d"/awg0.conf.failed-* "$d"/clientsTable.failed-*; do
+    [ -e "$f" ] && printf '%s\n' "$f"
+  done
+  return 0
+}
+# Set aside into $1, not deleted: the server can be put back by hand, while the installer and the panel see no server on the host
+# any more. Alone in its folder — the folder itself, in one step; another config next to it — only the server's files, its config
+# first (recover_cut goes by it; the same call again moves the rest)
+host_server_aside() { # $1 the new folder
+  local d f; d="$(dirname "$HOSTCONF")"
+  if [ ! -e "$1" ] && ! compgen -G "$d/*.conf" | grep -vxF "$HOSTCONF" >/dev/null; then
+    mv "$d" "$1"; return
+  fi
+  mkdir -p "$1" && chmod 700 "$1" || return 1
+  while read -r f; do mv -f "$f" "$1/" || return 1; done < <(host_server_files)
+}
+# Stopped, set aside, and only then off at boot: cut off in between, the old server comes back with the next boot
 retire_host_server() {
-  local d bak; d="$(dirname "$HOSTCONF")"; bak="$d.removed-$(date +%Y%m%d-%H%M%S)"
-  systemctl disable --now awg-quick@awg0 >/dev/null 2>&1
-  mv "$d" "$bak" || die "Could not move $d aside"
+  local bak v; bak="$(dirname "$HOSTCONF").removed-$(date +%Y%m%d-%H%M%S)"
+  systemctl stop awg-quick@awg0 >/dev/null 2>&1
+  if ! host_server_aside "$bak"; then
+    systemctl start awg-quick@awg0 >/dev/null 2>&1
+    die "Could not move $(dirname "$HOSTCONF") aside: the old AmneziaWG server runs again"
+  fi
+  systemctl disable awg-quick@awg0 >/dev/null 2>&1
   ok "The old AmneziaWG server is stopped; its config is kept in $bak"
+  # an older kernel module that only it held: install_kernel, with the server still running, could not unload it
+  if [ "${WANT_KERNEL:-0}" = 1 ] && v="$(module_version)" && [ -n "$v" ] && ! module_new_enough "$v"; then
+    rmmod amneziawg 2>/dev/null && modprobe amneziawg 2>/dev/null
+  fi
+  return 0
+}
+# The panel, stopped while the servers change (it leads them: it would start one again, or make a new one). Cut off now — a power
+# loss — it must come back by itself with the next boot: a container stopped by a command stays down under "unless-stopped", and
+# there was neither the panel nor, after a cut move to the host, a server (check F, F2-03; Ч4б.02: two moves gave it "always", the
+# other stops didn't, and "unless-stopped" was back before the panel was). Every stop of the panel goes through here; its own
+# policy comes back with `docker compose up --force-recreate` at the end
+panel_pause() {
+  docker update --restart always "$NAME" >/dev/null 2>&1
+  docker compose stop awg-router >/dev/null 2>&1
+  PANEL_PAUSED=1
 }
 # The service file and programs the panel put on the host — only if the service file is the panel's own,
 # so an AmneziaWG installed some other way is left alone.
@@ -816,7 +862,11 @@ router_made_go() {
 # no return not reached): back to the server on the host as before the move — ours, made by that move, goes, the service on
 # the host starts again (switched off in the panel — stays stopped), host mode. The folder set aside: the move is done —
 # ours gets its restart policy and starts (switched off — stays stopped, the record names it), and this run takes the
-# panel's rules of host mode off the host as after any move (PREV_AWG_MODE=host; the mark goes there).
+# panel's rules of host mode off the host as after any move (PREV_AWG_MODE=host; the mark goes once the new panel has started).
+# Where the folder goes is in the second line of the mark before it goes: with the server's config there the move is done, also
+# when the host has a config again (Ч4б.01). The panel of host mode comes back with the next boot, and one before 1.27.0, installed
+# straight into host mode, finds no server and makes a new, empty one on the port of that install (AWG_INIT_PORT) — taken for the
+# real one, the same command removed our container with every client in it and moved the empty one. It is set aside.
 # A switch of the mode stopped before it was done (stage 2.3, part 6c, Н8): .env names the new mode from the start of the
 # switch (it is written before Docker, the images and the moves), while the servers and the panel are still in the old one —
 # a cut, a power loss, or a stop that says "nothing was changed" (no image) left it so, and the next run took the switch as
@@ -837,6 +887,8 @@ router_made_go() {
 #    end — host mode stays, its service runs, its port is open in ufw.
 # Switched off in the panel — never started. A container not made by the panel, with the router here, starts only behind the closed
 # port (app.leave --start: the panel's first guard opens it): its own NAT would lead its clients past the exits until then.
+# The panel (restart policy "always" for the switch, panel_pause) does the same by itself after a boot (system.recover_renamed), as long
+# as $MODE_FROM is there: the file goes only once the new panel has started.
 # Before, the check stood below the uninstall and asked "docker inspect <name>", which an image of that name answers as well, so it
 # never worked: the same command again made a new empty server, an update led that one and left the real one on the host to itself,
 # and an uninstall deleted the server's keys without a word about them.
@@ -848,8 +900,6 @@ recover_move() { # → 0: the server is in its container (or nothing was moved y
   moved="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^$c-moved-[0-9]{8}-[0-9]{6}\$" | sort | tail -1)"
   if docker container inspect "$c" >/dev/null 2>&1; then
     [ -n "$pol" ] || return 0                 # stopped before the move began: the container is as it was
-  elif [ -z "$moved" ]; then
-    return 0
   else
     if [ -f "$HOSTCONF" ] && { [ "$(awg_off_mode)" = host ] || systemctl is-enabled --quiet awg-quick@awg0 2>/dev/null; }; then
       n=0
@@ -863,10 +913,11 @@ recover_move() { # → 0: the server is in its container (or nothing was moved y
         if [ -n "$port" ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
           ufw_allow "$port/udp" && ok "Firewall: UDP $port allowed"
         fi
-        ok "A move of the AmneziaWG server from container $c to the host was cut off: it is finished now ($moved is kept stopped)"
+        ok "A move of the AmneziaWG server from container $c to the host was cut off: it is finished now${moved:+ ($moved is kept stopped)}"
         return 1
       fi
     fi
+    [ -n "$moved" ] || return 0
     if [ -f "$HOSTCONF" ]; then
       docker image inspect "$IMAGE" >/dev/null 2>&1 \
         && own_session docker compose run --rm --no-deps -T awg-router python3 -m app.movehost undo >>"$DIR/data/router.log" 2>&1 </dev/null
@@ -891,19 +942,29 @@ recover_move() { # → 0: the server is in its container (or nothing was moved y
   return 0
 }
 recover_cut() {
-  local seen=0 from to
+  local seen=0 from to d aside new
   if [ -f "$HOST_MOVE_MARK" ] && command -v docker >/dev/null; then
-    seen=1
-    if [ -f "$HOSTCONF" ]; then
+    seen=1; d="$(dirname "$HOSTCONF")"
+    aside="$(sed -n 2p "$HOST_MOVE_MARK" 2>/dev/null)"
+    { [[ "$aside" == "$d".moved-* ]] && [ -f "$aside/$(basename "$HOSTCONF")" ]; } || aside=""
+    if [ -f "$HOSTCONF" ] && [ -z "$aside" ]; then
       our_container "$SRV_NAME" && docker rm -f "$SRV_NAME" >/dev/null 2>&1
       router_made_go
       sed -i 's/^AWG_MODE=.*/AWG_MODE=host/' "$ENV_FILE" 2>/dev/null
       [ "$(awg_off_mode)" = host ] || systemctl enable --now awg-quick@awg0 >/dev/null 2>&1
-      docker update --restart unless-stopped awg-router >/dev/null 2>&1
       rm -f "$HOST_MOVE_MARK"
       warn "A move of the AmneziaWG server from the host into a container was cut off: the server on the host is back"
     else
       HOST_MOVED=1
+      if [ -f "$HOSTCONF" ]; then
+        panel_pause                        # it would make one more
+        systemctl disable --now awg-quick@awg0 >/dev/null 2>&1 || ip link del awg0 >/dev/null 2>&1
+        new="$d.removed-$(date +%Y%m%d-%H%M%S)"
+        host_server_aside "$new" || die "Could not move $d aside"
+        warn "The panel had made a new, empty AmneziaWG server on the host meanwhile: it is set aside in $new"
+      elif [ -n "$aside" ] && [ -n "$(host_server_files)" ]; then
+        host_server_aside "$aside"         # cut off between its files (another config is in that folder)
+      fi
       case "$(awg_off_mode)" in
         host) awg_off_to_container "$SRV_NAME" ;;
         "container:$SRV_NAME") ;;
@@ -1063,7 +1124,7 @@ hostdir_gone() {
 # brings them: movehost.KEY_FILES, clientsTable) and the panel's files next to it go; another config in that folder (a tunnel of
 # the server's owner) stays, and so does the folder then.
 remove_host_server() {
-  local d; d="$(dirname "$HOSTCONF")"
+  local d f; d="$(dirname "$HOSTCONF")"
   if ! systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; then
     rm -f "$(dirname "${HOST_UNIT:-/etc/systemd/system/awg-quick@.service}")/multi-user.target.wants/awg-quick@awg0.service"
     if ip link show awg0 >/dev/null 2>&1; then
@@ -1071,9 +1132,7 @@ remove_host_server() {
       warn "The AmneziaWG service awg-quick@awg0 could not be stopped: its interface is taken down, and it no longer starts at boot"
     fi
   fi
-  rm -f "${HOSTCONF:?}" "${d:?}/${HOST_STOP_MARK:?}" "${d:?}"/awgr-*.nft "${d:?}/clientsTable" \
-    "${d:?}"/awg0.conf.failed-* "${d:?}"/clientsTable.failed-* \
-    "${d:?}/wireguard_server_private_key.key" "${d:?}/wireguard_server_public_key.key" "${d:?}/wireguard_psk.key"
+  while read -r f; do rm -f "${f:?}"; done < <(host_server_files)
   if hostdir_gone; then
     ok "The AmneziaWG server on the host is removed with its keys and clients ($d)"
   else
@@ -1339,6 +1398,10 @@ uninstall() {
   local rc=0 try failed="$DIR/data/uninstall-failed"
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     mkdir -p "$DIR/data"
+    # a cut move of the host's server into our container, finished by recover_cut above: what the panel of host mode had put on the
+    # host (its rules, the exits' tunnels) is still there, and app.uninstall of container mode doesn't look at it
+    [ "${HOST_MOVED:-0}" = 1 ] && own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave --host \
+      </dev/null >>"$DIR/data/router.log" 2>&1
     for try in 1 2; do
       own_session docker compose run --rm --no-deps -T -e AWGR_DROP="$drop" -e AWGR_PURGE="$purge" ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.uninstall </dev/null \
         >"$DIR/data/uninstall.out" 2>&1; rc=$?
@@ -1496,6 +1559,7 @@ step "Checking the system"
 mkdir -p "$DIR/data"; chmod 700 "$DIR/data"
 # While this runs, an open panel page says "Updating…" instead of "No connection" when the panel is replaced
 date +%s > "$DIR/data/installing"; trap 'rm -f "$DIR/data/installing"' EXIT
+rm -f "$DIR/data/uninstall-failed"      # an uninstall stopped halfway once: the next one starts over, with its own first stop
 APT_LOG="$DIR/data/apt.log"
 APT_UPDATED=0
 apt_update() {
@@ -1704,7 +1768,7 @@ if [ -n "$AMN" ] && [ -z "${AMN_STOPPED:-}" ]; then
     die "Could not look into container $AMN (docker exec failed: $_rc): nothing was changed, run the same command again"
   fi
 fi
-retire_broken() { # stop the empty container and keep it under another name: frees the port and the name
+retire_broken() { # stop the empty container and keep it under another name: frees the port and the name (replaced_gone)
   [ -n "$BROKEN" ] || return 0
   local old; old="$BROKEN-empty-$(date +%Y%m%d-%H%M%S)"
   docker update --restart no "$BROKEN" >/dev/null 2>&1
@@ -1754,8 +1818,7 @@ ask_install() { # AmneziaWG not found: offer to install it
     fi
     case "$CHOICE" in 1) how=container ;; 2) how=host ;; *) exit 0 ;; esac
   fi
-  retire_broken
-  if [ "${REPLACE_HOST:-0}" = 1 ]; then retire_host_server; REPLACE_HOST=0; fi   # frees its UDP port
+  # what the new server replaces (REPLACE_HOST, BROKEN) keeps running until the new one is made (replaced_gone, below)
   local keep=""
   [ "$how" = container ] && keep="$(saved_port)"
   # after host mode $SRV_DATA holds the files of the container from before it (a move to the host leaves them): a server of
@@ -1871,7 +1934,6 @@ elif [ "$AWG_MODE" = container ] && app_movable; then
   esac
 fi
 [ "${APP_MOVE:-0}" = 1 ] && AWG_APP=""
-retire_broken     # an empty container is no use in any mode, but would keep its port and the name
 
 # A server on the host puts the panel's rules in by itself when it starts, before the panel does (ExecStartPre
 # of the awg-quick@ service the panel writes): after a reboot clients then don't go past the exits until the panel
@@ -2366,8 +2428,16 @@ dns_nets_of() {
 }
 # the app's container a move left behind (move_app: kept stopped as $SRV_NAME-app-<time> until the person removes it)
 app_left() { docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^$SRV_NAME-app-[0-9]{8}-[0-9]{6}\$"; }
+# Why our own container's server did not come up → data/awg-new.log: the container's state and what awg-quick said (start.sh keeps it
+# in the container: Docker keeps no log of it, and the file used to say only "running exit=0"; Ч4б.10)
+own_log() {
+  local q="$DIR/data/awg-quick.log"
+  docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} {{.State.Error}}' "$SRV_NAME" >"$DIR/data/awg-new.log" 2>&1
+  docker cp "$SRV_NAME:/tmp/awg-quick.log" "$q" >/dev/null 2>&1 && cat "$q" >>"$DIR/data/awg-new.log" 2>/dev/null
+  rm -f "$q"
+}
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
-  local ip
+  local ip v6=()
   # a new server: the link, the router and the real guard file before the container is even made (app.linkup); a
   # failure leaves the closed placeholder guard — clients wait for the panel, never past the router
   if [ "${1:-}" = --guard ]; then
@@ -2376,6 +2446,11 @@ run_server_container() { # our own AmneziaWG container from the image $SRV_NAME,
   # without --privileged: amneziawg-go listens to the internet, and a privileged container is one step from root on the host.
   # rp_filter=2 (1.27.0): replies to clients come in from the link while the container's own way out is its network — with
   # the strict check Direct before the panel stops after every restart of the container (router_e2e.py sees it)
+  # a server another script made on the host may have IPv6 addresses, its own or its clients': Docker before 26 switches IPv6 off in a
+  # container, awg-quick failed there on the address, and the move was put back (Ч4б.10). Only for such a server, and only where the
+  # kernel has IPv6 at all — without it Docker refuses the setting and the container
+  grep -E '^[[:space:]]*(Address|AllowedIPs)[[:space:]]*=.*:' "$SRV_DATA/awg0.conf" >/dev/null 2>&1 && [ -d "${AWGR_SYS_IPV6:-/proc/sys/net/ipv6}" ] \
+    && v6=(--sysctl net.ipv6.conf.all.disable_ipv6=0)
   # SRV_POLICY / SRV_START (move_host): "no" until its move is done, not started while switched off in the panel.
   # One image for everything (1.27.0, stage 2.5): the image is the panel's — no entrypoint of its own (its command is the
   # panel), so the server's start script is named here, and no health check (the panel's is in docker-compose.yml; this
@@ -2385,7 +2460,7 @@ run_server_container() { # our own AmneziaWG container from the image $SRV_NAME,
       --cap-add=NET_ADMIN --cap-add=SYS_MODULE --device /dev/net/tun \
       -p "$AWG_PORT:$AWG_PORT/udp" -v /lib/modules:/lib/modules \
       -v "$SRV_DATA:/opt/amnezia/awg" \
-      --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv4.conf.all.rp_filter=2 \
+      --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv4.conf.all.rp_filter=2 ${v6[@]+"${v6[@]}"} \
       "$SRV_NAME" /opt/amnezia/start.sh || return 1
   # joined to the router's link before its first start, by one Docker command and right away: start.sh finds its guard's
   # way at once, and an installer cut off here leaves a container "created, not started" for a moment, not for the
@@ -2404,6 +2479,18 @@ run_server_container() { # our own AmneziaWG container from the image $SRV_NAME,
   [ "${SRV_START:-1}" = 1 ] || return 0
   docker start "$SRV_NAME"
 }
+# What the new server takes the place of — the server on the host ("a new server instead"), an empty container — goes only now: no
+# question about it is left, and the image and the module are there. It went right after the answer before: a cancel at the next question,
+# a dropped SSH connection or an image that didn't come left every client with no VPN, and the same command took the empty server the
+# panel had made meanwhile for the real one (Ч4б.09). A new server on the host is made by the panel at its first pass — there the old one
+# goes right before the panel starts, below
+replaced_gone() {
+  [ -n "$BROKEN" ] || [ "${REPLACE_HOST:-0}" = 1 ] || return 0
+  panel_pause
+  retire_broken
+  if [ "${REPLACE_HOST:-0}" = 1 ]; then retire_host_server; REPLACE_HOST=0; fi
+}
+[ "$INSTALL_AWG" = host ] || replaced_gone
 if [ "$INSTALL_AWG" = container ]; then
   step "Installing AmneziaWG into container $SRV_NAME"
   if [ "${SRV_FRESH:-0}" = 1 ] && [ -n "$(ls -A "$SRV_DATA" 2>/dev/null)" ]; then   # ask_install: files of before host mode
@@ -2469,6 +2556,12 @@ fi
 # --start: the panel's first guard opens it — started here plainly, it led its clients by its own NAT past the router until
 # then). The panel is stopped for the move (it leads the container). What the app does with the moved server later is not
 # checked here (the owner's notes, "not checked").
+# A server moves without the commands of its config (PreUp, PostUp, PreDown, PostDown): where it goes, the panel brings its own NAT. Commands
+# of the person's own there — a port forwarded to a computer at home, say — are named by app.movehost, and it is said where they stay (Ч6.30)
+hooks_note() { # $1 the module's output, $2 where the old config is
+  printf '%s\n' "$1" | grep -x 'own hooks' >/dev/null || return 0
+  warn "Your own PostUp/PostDown commands didn't move: they stay in $2"
+}
 move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the container runs as before)
   local c="$1" tmp out port pub pol old bak="" nets=() i
   tmp="$(mktemp -d)"; chmod 700 "$tmp"
@@ -2488,12 +2581,9 @@ move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (t
     return 1
   fi
   mapfile -t nets < <(dns_nets_of "$c")
-  # the running panel leads the container: stopped for the move. Cut off in the middle (a power loss), it must come back by
-  # itself after the reboot (a container stopped by a command stays down under "unless-stopped") and start the app's
-  # container again behind the gate (system.recover_renamed) — the same as in a rollback (check F, F2-03; stage 2.3, part 5b
-  # stand: without it, cut between the stop and the start, VPN and the panel stayed down until the command was run again)
-  docker update --restart always awg-router >/dev/null 2>&1
-  docker compose stop awg-router >/dev/null 2>&1
+  # the running panel leads the container: stopped for the move; cut off in the middle, it comes back with the next boot and starts the
+  # app's container again behind the gate (system.recover_renamed)
+  panel_pause
   if [ -n "$(ls -A "$SRV_DATA" 2>/dev/null)" ]; then   # an own server's files left from earlier: set aside, not overwritten
     bak="$SRV_DATA.old-$(date +%Y%m%d-%H%M%S)"
     mv "$SRV_DATA" "$bak" || { rm -rf "$tmp"; warn "Could not set $SRV_DATA aside: container $c stays as it is"; return 1; }
@@ -2537,7 +2627,7 @@ move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (t
     docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1 && break
   done
   if ! docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1; then
-    docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} {{.State.Error}}' "$SRV_NAME" >"$DIR/data/awg-new.log" 2>&1
+    own_log
     move_app_back renamed
     warn "The server did not come up in the panel's container (see $DIR/data/awg-run.log, $DIR/data/awg-new.log): container $c runs again as before"
     return 1
@@ -2557,13 +2647,13 @@ if isinstance(d, dict) and d.pop(n, None) is not None:
   rm -rf "$tmp"
   ok "The AmneziaWG server runs in the panel's container $SRV_NAME: UDP port $port, the same keys and clients — client configs stay the same"
   ok "The old container is kept stopped as $old — when everything works: docker rm $old"
+  hooks_note "$out" "the config of container $old"
   AMN="$SRV_NAME"
   return 0
 }
 if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ] && [ -n "$AMN" ] && [ -z "$INSTALL_AWG" ]; then
   step "Moving the AmneziaWG server from container $AMN into the panel's container (clients reconnect within seconds)"
   move_app "$AMN" || true
-  docker update --restart unless-stopped awg-router >/dev/null 2>&1   # its own policy again (move_app: "always" for the move)
 fi
 
 # Host mode → container mode (stage 2.3, part 6b, Н5; the owner 2026-12-09, variant C): the AmneziaWG server of the host moves
@@ -2613,10 +2703,7 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
     warn "$1: the AmneziaWG server stays on the host, and the panel keeps managing it there"
   }
   (umask 077; date +%s >"$HOST_MOVE_MARK")
-  # the running panel leads the server on the host (it would start it again): stopped for the move; cut off, it must come
-  # back by itself after a reboot (a container stopped by a command stays down under "unless-stopped") — as for move_app
-  docker update --restart always awg-router >/dev/null 2>&1
-  docker compose stop awg-router >/dev/null 2>&1
+  panel_pause                                            # it leads the server on the host: it would start it again
   systemctl stop awg-quick@awg0 >/dev/null 2>&1          # the server first: its clients never go out by its own NAT alone
   if [ -n "$(ls -A "$SRV_DATA" 2>/dev/null)" ]; then   # an own server's files of before host mode: set aside, not reused
     bak="$SRV_DATA.old-$(date +%Y%m%d-%H%M%S)"
@@ -2647,15 +2734,17 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
       docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1 && break
     done
     if ! docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1; then
-      docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} {{.State.Error}}' "$SRV_NAME" >"$DIR/data/awg-new.log" 2>&1
+      own_log
       move_host_back "The server did not come up in the panel's container (see $DIR/data/awg-run.log, $DIR/data/awg-new.log)"
       return 1
     fi
   fi
   # the point of no return: the service no longer starts at boot, its folder set aside — then ours starts at boot
   systemctl disable awg-quick@awg0 >/dev/null 2>&1
+  # where it goes is written down first: with the config there the move is done, whatever is on the host by the next run (recover_cut)
   aside="$d.moved-$(date +%Y%m%d-%H%M%S)"
-  mv "$d" "$aside" || { move_host_back "Could not set $d aside"; return 1; }
+  printf '%s\n' "$aside" >>"$HOST_MOVE_MARK"; sync "$HOST_MOVE_MARK" 2>/dev/null
+  host_server_aside "$aside" || [ -f "$aside/$(basename "$HOSTCONF")" ] || { move_host_back "Could not set $d aside"; return 1; }
   if [ ${#off[@]} != 0 ]; then
     awg_off_to_container "$SRV_NAME"
   else
@@ -2668,13 +2757,13 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
     ok "The AmneziaWG server runs in the panel's container $SRV_NAME: UDP port $port, the same keys and clients — client configs stay the same"
   fi
   ok "Its files on the host are kept in $aside"
+  hooks_note "$out" "$aside/$(basename "$HOSTCONF")"
   AMN="$SRV_NAME"; [ ${#off[@]} = 0 ] || AMN_STOPPED=off
   return 0
 }
 if [ "${HOST_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ]; then
   step "Moving the AmneziaWG server from the host into the panel's container (clients reconnect within seconds)"
   move_host || true
-  docker update --restart unless-stopped awg-router >/dev/null 2>&1   # its own policy again ("always" for the move)
 fi
 
 # An update, container mode: the router on the new image (made with the link on an update from 1.26.0), the AmneziaWG
@@ -2740,7 +2829,7 @@ refresh_own_server() {
     [ -n "$old_img" ] && docker image rm "$old_img" >/dev/null 2>&1
     ok "AmneziaWG runs on the new image: container $SRV_NAME, UDP port $AWG_PORT"
   else
-    docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} {{.State.Error}}' "$SRV_NAME" >"$DIR/data/awg-new.log" 2>&1
+    own_log
     docker rm -f "$SRV_NAME" >/dev/null 2>&1
     docker rename "$prev" "$SRV_NAME" >/dev/null 2>&1
     docker update --restart always "$SRV_NAME" >/dev/null 2>&1
@@ -2778,11 +2867,11 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   # part 6c2: "Server in amnezia-awg2:  Container awg-router-awg-router-run-… Creating" on the test VPS)
   if ! out="$(mover check /move)"; then rm -rf "$tmp"; warn "$(echo "$out" | tail -n 1)"; return 1; fi
   ok "Server in $c: $(echo "$out" | tail -n 1)"
-  docker compose stop awg-router >/dev/null 2>&1    # the running panel manages the container
+  panel_pause                                       # the running panel manages the container
   pol="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)"; pol="${pol:-always}"
   old="$c-moved-$(date +%Y%m%d-%H%M%S)"
   # cut off from here on, the next run puts it right (recover_move): which container, with what restart policy
-  [ -f "${MODE_FROM:-}" ] && printf '%s %s\n' "$c" "$pol" >>"$MODE_FROM"
+  [ -f "${MODE_FROM:-}" ] && printf '%s %s\n' "$c" "$pol" >>"$MODE_FROM" && sync "$MODE_FROM" 2>/dev/null
   docker update --restart no "$c" >/dev/null 2>&1
   docker stop "$c" >/dev/null 2>&1                  # frees the UDP port
   if ! docker rename "$c" "$old" >/dev/null 2>&1; then
@@ -2800,6 +2889,7 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
       ok "AmneziaWG runs on the host: $(echo "$out" | tail -n 1); client configs stay the same"
     fi
     ok "The old container is kept stopped as $old — when everything works: docker rm $old"
+    hooks_note "$out" "the config of container $old"
     # Docker no longer stands in front of the port: ufw (when it is on) must let it in, as on a new install and for the
     # panel's own server on the host (system.open_firewall_udp). Before, the line below only asked for it — a switched-off
     # app container moved to the host and switched on kept every client out (stage 2.3, part 5b stand)
@@ -2844,8 +2934,8 @@ if [ -n "$MOVE_FROM" ]; then
     AWG_MODE=container
     sed -i 's/^AWG_MODE=.*/AWG_MODE=container/' "$ENV_FILE"
     router_up --input "$MOVE_FROM" || warn "Could not set up the router ($(last_line "$DIR/data/router.log")): the panel sets it up when it starts"
+    rm -f "$MODE_FROM"     # nothing has moved: container mode again
   fi
-  rm -f "$MODE_FROM"     # moved (no way back to the container from here) or stayed (.env container again)
 fi
 
 # Host mode (a move to the host, --reconfigure): the router of container mode is no use any more, and the panel won't look
@@ -2854,7 +2944,7 @@ fi
 # WireGuard service of host mode never came up (check Ts, Ts3-02) — has_1270 sees it as the other two checks do
 if [ "$AWG_MODE" = host ] && has_1270 "$DIR" router; then
   step "Removing the router of the container mode"
-  docker compose stop awg-router >/dev/null 2>&1        # the running panel would make it again
+  panel_pause                                           # the running panel would make it again
   own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave --free >>"$DIR/data/router.log" 2>&1 \
     || warn "The AmneziaWG container could not be taken off the router ($(last_line "$DIR/data/router.log"))"
   # a container not made by the panel left as it is: in host mode the panel never starts it, so Docker starts it again
@@ -2871,7 +2961,7 @@ fi
 # keys and clients stay in $WG_DATA, and the panel makes its container from them: the same server, client configs work.
 if [ "$AWG_MODE" = container ] && [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ]; then
   step "Removing the WireGuard service of the host mode (its keys stay)"
-  docker compose stop awg-router >/dev/null 2>&1        # the running panel of host mode would make it again
+  panel_pause                                           # the running panel of host mode would make it again
   wg_host_down && ok "Done"
 fi
 # The same switch, the AmneziaWG server on the host (stage 2.3, part 5a; the owner 2026-12-09: "always stop it"): only the
@@ -2891,7 +2981,7 @@ if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ]; then
   else
     step "Taking the panel's rules of host mode off the host"
   fi
-  docker compose stop awg-router >/dev/null 2>&1        # the running panel of host mode would start it again
+  panel_pause                                           # the running panel of host mode would start it again
   # the SOCKS5 input of host mode (stage 2.4, part 3c2) first, by the shell: its open port leads nowhere without the panel of
   # host mode, and its container with the cable's end in it would not do for container mode (the panel makes it again from
   # the same folder: the same users and port). app.leave --host takes the rest of it (its subnet's NAT) and checks again
@@ -2910,7 +3000,6 @@ if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ]; then
   cat "$DIR/data/leave.out" >>"$DIR/data/router.log" 2>/dev/null; rm -f "$DIR/data/leave.out"
   wg_subnet_clash
 fi
-rm -f "$HOST_MOVE_MARK" "$MODE_FROM"   # a move of the host's server and a switch of the mode are through (recover_cut)
 
 # ------------------------------------------------------------------ port 80
 # Let's Encrypt validates the panel address on port 80. If a web server already holds it, the
@@ -2943,8 +3032,18 @@ fi
 
 # ------------------------------------------------------------------ start
 step "Starting"
+# A new server on the host: the panel makes it at its first pass, on this port, once (system.init_port). The one it replaces goes here
+if [ "${INSTALL_AWG:-}" = host ]; then
+  panel_pause                                # the running panel would make one on the port of an earlier install
+  replaced_gone
+  printf 'want %s\n' "$AWG_INIT_PORT" >"$DIR/data/init-server"
+fi
 rm -f "$DIR/data/status.json"
 docker compose up -d --no-build --force-recreate >"$DIR/data/up.log" 2>&1 || { cat "$DIR/data/up.log"; die "Failed to start"; }
+PANEL_PAUSED=0
+# A move of a server and a switch of the mode are through only now (recover_cut): with the marks gone before, a boot in between brought
+# the previous panel back with nothing to tell it where the server is
+rm -f "${HOST_MOVE_MARK:-}" "${MODE_FROM:-}"
 echo "  Waiting for start-up and the certificate (up to 5 minutes)…"
 for _ in $(seq 1 300); do
   [ -f "$DIR/data/status.json" ] && break
@@ -2961,7 +3060,7 @@ if [ ! -f "$DIR/data/status.json" ]; then
     # server the new panel may have made: its container, or in host mode its service on the host, would run next to the
     # older panel with its own NAT (stage 2.2, part 3c)
     if [ "$(old_panel_router)" = no ] && has_1270 "$DIR"; then
-      docker compose stop awg-router >/dev/null 2>&1
+      panel_pause; PANEL_PAUSED=0          # it didn't start: `die` below doesn't start it again
       echo "--- $(date -u '+%F %T') app.leave (the new panel did not start)" >>"$DIR/data/router.log"
       if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave \
              >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then

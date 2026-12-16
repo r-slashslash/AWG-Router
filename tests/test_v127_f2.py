@@ -669,6 +669,7 @@ class ShellTest(unittest.TestCase):
         body = (f'DIR="{self.tmp}" SRV_DATA="{self.tmp}/awg-server/data" AWG_MODE=host ROUTER=awg-router-net '
                 'LINK_NET=awgr-link\nstep() { :; }; ok() { :; }; warn() { echo "WARN $1"; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
+                + "NAME=awg-router\n" + sh_fn("panel_pause")
                 + sh_fn("last_line") + sh_fn("app_autostart_back") + sh_fn("has_1270") + self.host_block())
         r, log = self.run_sh(body)
         ls = self.lines(log)
@@ -687,7 +688,7 @@ class ShellTest(unittest.TestCase):
         body = (f'DIR="{self.tmp}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old ROUTER=awg-router-net '
                 'LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
-                + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + self.badpanel_block())
+                + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + self.badpanel_block())
         return self.run_sh(body, **env)
 
     def test_older_panel_back_without_the_router(self):
