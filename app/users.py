@@ -532,10 +532,13 @@ class ServerManager:
 
     @staticmethod
     def _put_back(t: system.Target, conf: str | None, rows: str | None) -> None:
-        back = [x for x in ((t.conf_path, conf, 0o600), (t.clients_table_path, rows, 0o644)) if x[1] is not None]
         try:
-            if back:
-                t.write_files(back)
+            if conf is not None and rows is not None:
+                t.write_files([(t.conf_path, conf, 0o600), (t.clients_table_path, rows, 0o644)])
+            elif conf is not None:
+                t.write_file(t.conf_path, conf)
+            elif rows is not None:
+                t.write_file(t.clients_table_path, rows, 0o644)
         except OSError as e:
             log.warning("could not put the server config back: %s", e)
 
