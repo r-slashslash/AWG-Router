@@ -1,62 +1,112 @@
-# ВРЕМЕННЫЙ workflow проверки Ч, часть 4а (4а.07): выпуск так, как его делает release.yml, — ТЕ ЖЕ шаги (один образ сразу на две архитектуры под
-# QEMU, подпись индекса, архив с IMAGES, SBOM по отпечатку индекса), только метка audit-ch4a-rel и без черновика; потом этот архив ставит
-# настоящий установщик на машинах amd64 и arm64. Удалить с веткой audit-tmp-ch4a-rel; метку — владелец.
 name: audit-ch4a-rel
 on:
   push:
     branches: [audit-tmp-ch4a-rel]
 permissions:
-  contents: read
+  contents: write
+  packages: write
 jobs:
   draft:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    outputs:
-      digest: ${{ steps.panel.outputs.digest }}
+    outputs:                    # для заданий списка состава (sbom, sbom-sign)
+      state: ${{ steps.v.outputs.state }}
+      tag: ${{ steps.v.outputs.tag }}
+      ver: ${{ steps.v.outputs.ver }}
+      repo: ${{ steps.img.outputs.repo }}
+      panel: ${{ steps.panel.outputs.digest }}
     permissions:
-      contents: read
+      contents: write
       packages: write
-      id-token: write
+      id-token: write           # подпись аттестаций сборки (OIDC)
       attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
-      REPO: ghcr.io/r-slashslash/awg-router
+      GH_REPO: ${{ github.repository }}
     steps:
+      # ключ не остаётся в папке сборки (по умолчанию checkout оставляет его всем шагам задания для git): здесь git
+      # только читает, выпуск меняет gh со своим GH_TOKEN
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-      - name: Machine
-        run: . /etc/os-release; echo "RESULT machine $PRETTY_NAME $(uname -r) docker $(docker version -f '{{.Server.Version}}')"; df -h / | tail -1; date +%s >/tmp/t0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          CHECK: ${{ inputs.check }}
+        run: |
+          ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py)
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::app/version.py: bad VERSION '$ver'"; exit 1; }
+          tag="v$ver"
+          state=$(gh release view "$tag" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)
+          latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo "")
+          if [ "$state" = published ]; then
+            echo "$tag is already released, nothing to do"
+          elif [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest#v}" "$ver" | sort -V | tail -1)" != "$ver" ]; then
+            echo "::error::VERSION $ver is not newer than the latest release $latest"; exit 1
+          fi
+          # ручной запуск: черновик и образы версии — только из main; «check» — только для выпущенной версии
+          # (на новой он собрал бы и опубликовал образы и черновик, а обещает ничего не публиковать)
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$CHECK" = true ] && [ "$state" != published ]; then
+              echo "::error::check is for a version that is already released; $tag isn't, and this run would publish it"; exit 1
+            fi
+            if [ "$CHECK" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::a draft release is made only from main (this run is on $GITHUB_REF)"; exit 1
+            fi
+          fi
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+
+      - name: Image name
+        if: steps.v.outputs.state != 'published' || inputs.check
+        id: img
+        run: echo "repo=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/awg-router" >> "$GITHUB_OUTPUT"
+
+      # binfmt (QEMU для arm64) и BuildKit — тоже чужой код в сборке: по отпечатку, а не по метке по умолчанию
+      # (latest, buildx-stable-1), которую можно переставить на другой код (глубокая проверка 1.23.0, Г8).
+      # Новые версии — руками: hub.docker.com/v2/repositories/<образ>/tags/<метка> (поле digest)
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4
+        if: steps.v.outputs.state != 'published' || inputs.check
         with:
           image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+        if: steps.v.outputs.state != 'published' || inputs.check
         with:
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
+        if: steps.v.outputs.state != 'published' || inputs.check
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+
+      # Образы собираются без кэша GitHub (cache-from/to type=gha): в общий кэш пишут и другие задания —
+      # сетевые тесты с пакетами из интернета, сервер в России, — и отравленный слой попал бы в выпуск.
+      # Сборка от этого на несколько минут дольше.
       - name: Panel image (amd64, arm64)
+        if: steps.v.outputs.state != 'published' || inputs.check
         id: panel
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          provenance: false
-          tags: ${{ env.REPO }}:audit-ch4a-rel
-      - name: Time and what the index holds
-        env:
-          DIGEST: ${{ steps.panel.outputs.digest }}
-        run: |
-          echo "RESULT build and push of both architectures: $(( $(date +%s) - $(cat /tmp/t0) )) s; digest $DIGEST"
-          docker buildx imagetools inspect --raw "$REPO@$DIGEST" >/tmp/idx.json
-          jq -r '"RESULT index: " + .mediaType + " [" + ([.manifests[].platform | .os + "/" + .architecture] | join(", ")) + "]"' /tmp/idx.json
-          for d in $(jq -r '.manifests[].digest' /tmp/idx.json); do docker buildx imagetools inspect --raw "$REPO@$d" | jq -r '"RESULT layers \(.layers | length), \(([.layers[].size] | add) / 1048576 * 10 | floor / 10) MB"'; done
+          push: ${{ steps.v.outputs.state != 'published' }}   # проверка (check) ничего не публикует
+          provenance: false     # без манифестов аттестации: индекс читают и старые Docker
+          tags: ${{ steps.img.outputs.repo }}:audit-ch4a-rel
+
       - name: Anyone can pull the image
+        if: steps.v.outputs.state != 'published'
         env:
+          REPO: ${{ steps.img.outputs.repo }}
           DIGEST: ${{ steps.panel.outputs.digest }}
         run: |
           name="${REPO#ghcr.io/}"
@@ -64,17 +114,33 @@ jobs:
           code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
             "https://ghcr.io/v2/$name/manifests/$DIGEST")
-          echo "RESULT anonymous manifest: HTTP $code"
+          if [ "$code" = 200 ]; then
+            echo "$REPO is public"
+          else
+            msg="The package $REPO is not public (HTTP $code): panels will build the image themselves. Make it public once: github.com/users/${GITHUB_REPOSITORY_OWNER}/packages/container/awg-router/settings → Change visibility → Public."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Подписанное происхождение (кто, из какого коммита и каким workflow собрал); состав образа (SBOM) — заданиями
+      # sbom и sbom-sign ниже. Проверка: gh attestation verify oci://ghcr.io/<владелец>/awg-router:<версия> -R <владелец>/AWG-Router
+      # Аттестации лежат отдельными объектами рядом с образом и манифест образа не меняют (поэтому
+      # provenance: false выше остаётся). continue-on-error: сбой подписи не должен ронять выпуск.
       - name: Attest the panel image (provenance)
+        if: steps.v.outputs.state != 'published'
+        continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-name: ${{ env.REPO }}
+          subject-name: ${{ steps.img.outputs.repo }}
           subject-digest: ${{ steps.panel.outputs.digest }}
           push-to-registry: true
+
       - name: Build the archive
+        if: steps.v.outputs.state != 'published'
         env:
-          PANEL: ${{ env.REPO }}@${{ steps.panel.outputs.digest }}
+          PANEL: ${{ steps.img.outputs.repo }}@${{ steps.panel.outputs.digest }}
         run: |
+          # тот же формат проверяет install.sh (image_ref); с 1.27.0 образ один — одна строка
           [[ "$PANEL" =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad image reference '$PANEL'"; exit 1; }
           printf 'PANEL_IMAGE=%s\n' "$PANEL" > "$RUNNER_TEMP/IMAGES"
           git archive --format=tar.gz --prefix=awg-router/ --add-file="$RUNNER_TEMP/IMAGES" \
@@ -82,52 +148,164 @@ jobs:
           tar -tzf awg-router.tar.gz awg-router/install.sh awg-router/docker-compose.yml awg-router/IMAGES >/dev/null
           sha256sum awg-router.tar.gz > awg-router.tar.gz.sha256
           ls -l awg-router.tar.gz*
-      - name: SBOM of the image (as the sbom job)
-        env:
-          SYFT: anchore/syft:v1.57.2-nonroot@sha256:00a4400827744854ef77b10679e38f991bf74fd20e3f03ffada8d6ee492520c3
-          DIGEST: ${{ steps.panel.outputs.digest }}
-        run: |
-          docker run --rm --cap-drop ALL --security-opt no-new-privileges "$SYFT" scan "registry:$REPO@$DIGEST" -o spdx-json -q > sbom-panel.spdx.json
-          jq -e '.spdxVersion and (.packages | length > 0)' sbom-panel.spdx.json >/dev/null
-          echo "RESULT sbom: $(jq '.packages | length' sbom-panel.spdx.json) packages, $(stat -c %s sbom-panel.spdx.json) bytes; architectures named: $(grep -oE 'arch=[a-z0-9_]+|architecture[^,]{0,20}' sbom-panel.spdx.json | sort | uniq -c | tr -s ' ' | head -5 | tr '\n' ';')"
-          echo "RESULT sbom programs: $(jq -r '.packages[].name' sbom-panel.spdx.json | grep -iE 'amneziawg|wireguard|hev|lego|alpine-baselayout$|^python$|dumb-init' | sort -u | tr '\n' ' ')"
-      - name: Attest the SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+          cat "$RUNNER_TEMP/IMAGES"
+
+      - name: Attest the archive (provenance)
+        if: steps.v.outputs.state != 'published'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-name: ${{ env.REPO }}
-          subject-digest: ${{ steps.panel.outputs.digest }}
-          sbom-path: sbom-panel.spdx.json
-          push-to-registry: true
-      - name: The command release.yml gives people
-        run: |
-          gh attestation verify "oci://$REPO:audit-ch4a-rel" -R r-slashslash/AWG-Router >/tmp/v.txt 2>&1; echo "RESULT gh attestation verify (provenance) rc=$?"; tail -n 6 /tmp/v.txt
-          gh attestation verify "oci://$REPO:audit-ch4a-rel" -R r-slashslash/AWG-Router --predicate-type https://spdx.dev/Document/v2.3 >/tmp/v2.txt 2>&1; echo "RESULT gh attestation verify (SBOM) rc=$?"; tail -n 4 /tmp/v2.txt
+          subject-path: awg-router.tar.gz
+
+      # готовый архив — заданиям try и ready: ставят, проверяют и прикладывают к черновику один и тот же файл
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: steps.v.outputs.state != 'published'
         with:
           name: archive
           path: awg-router.tar.gz*
-          retention-days: 3
+          if-no-files-found: error
+          retention-days: 5
 
-  install:
+  # Этот самый архив с готовым образом ставит настоящий установщик — раньше, чем черновик появится (решения Ч, Ч4а.10):
+  # последний выпуск → этот → откат → снова этот → «удалить всё», с настоящим клиентом, на amd64 и arm64, в обоих
+  # режимах. До 1.27.0 новое обновление впервые проходило у людей. Упало — черновика нет: повтор — «Re-run failed jobs»
+  try:
     needs: draft
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-22.04]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
         mode: [container, host]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: archive
-      - name: 1.26.0 from the release, then the archive of this release
+
+      - name: The latest release → this archive → back → forward → uninstall (AmneziaWG ${{ matrix.mode }})
+        env:
+          E2E_GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.draft.outputs.ver }}
         run: |
-          echo "RESULT machine $(uname -m) docker $(docker version -f '{{.Server.Version}}') ${{ matrix.mode }}"
           sha256sum -c awg-router.tar.gz.sha256
-          sudo env E2E_MODE=${{ matrix.mode }} E2E_FROM=v1.26.0 E2E_TO_SRC="file://$PWD/awg-router.tar.gz" E2E_TO_VERSION=1.27.0 E2E_LOGS=/tmp/e2e bash tests/e2e/upgrade.sh; rc=$?
-          echo "RESULT upgrade.sh rc=$rc"
-          sudo docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' | sed 's/^/RESULT container /'
-          sudo grep -hE 'Downloading|building it here|Building|no ready' /tmp/e2e/*.log | sed 's/\x1b\[[0-9;]*m//g' | sort | uniq -c | sed 's/^/RESULT said /'
-          exit $rc
+          sudo E2E_MODE=${{ matrix.mode }} E2E_BACK=1 E2E_TO_SRC="file://$PWD/awg-router.tar.gz" E2E_TO_VERSION="$VER" \
+            E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: try-${{ matrix.os }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/e2e
+
+  ready:
+    needs: [draft, try]
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      - name: Create or refresh the draft
+        env:
+          TAG: ${{ needs.draft.outputs.tag }}
+          STATE: ${{ needs.draft.outputs.state }}
+        run: |
+          sha256sum -c awg-router.tar.gz.sha256
+          ls -l awg-router.tar.gz*; tar -xzOf awg-router.tar.gz awg-router/IMAGES; echo "here release.yml makes the draft $TAG (state $STATE)"; cat CHANGELOG.md | head -3; ls release-notes | tail -2
+
+  # Список состава образа (SBOM) — отдельным заданием после черновика (Л5.01). syft — чужая программа; раньше её
+  # скачивал и запускал по метке версии (не по отпечатку) action Anchore для SBOM прямо в задании draft, где ключ на
+  # запись выпуска и образов и подпись сборки: переставленная метка подменила бы архив и образы с настоящей подписью.
+  # Здесь у задания только чтение, syft — из образа по отпечатку (как binfmt и BuildKit), в контейнер не передаются
+  # ни окружение, ни файлы раннера: он читает образ из реестра и пишет список в stdout. Новая версия — руками:
+  # hub.docker.com/v2/repositories/anchore/syft/tags/<метка> (поле digest).
+  sbom:
+    needs: draft
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ubuntu-latest
+    continue-on-error: true       # сбой списка не роняет выпуск
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.scan.outputs.ok }}
+    env:
+      SYFT: anchore/syft:v1.57.2-nonroot@sha256:00a4400827744854ef77b10679e38f991bf74fd20e3f03ffada8d6ee492520c3
+      REPO: ${{ needs.draft.outputs.repo }}
+      PANEL: ${{ needs.draft.outputs.panel }}
+    steps:
+      - name: SBOM of the image (syft from an image pinned by digest)
+        id: scan
+        run: |
+          [[ "$REPO" =~ ^ghcr\.io/[a-z0-9][a-z0-9./_-]*$ ]] || { echo "::error::bad image name '$REPO'"; exit 1; }
+          scan() {
+            [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '$1'"; return 1; }
+            docker run --rm --cap-drop ALL --security-opt no-new-privileges "$SYFT" \
+              scan "registry:$REPO@$1" -o spdx-json -q > "$2"
+            jq -e '.spdxVersion and (.packages | length > 0)' "$2" >/dev/null || { echo "::error::$2 is not an SPDX list"; return 1; }
+          }
+          scan "$PANEL" sbom-panel.spdx.json
+          ls -l sbom-*.spdx.json
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: sbom
+          path: sbom-*.spdx.json
+          retention-days: 5
+
+  # Подпись списка и его файл в черновике — без чужого кода: только действия GitHub по SHA и gh/docker раннера.
+  # Файлы из задания sbom здесь только читаются как данные (jq) и подписываются.
+  sbom-sign:
+    needs: [draft, sbom, ready]         # файл списка — в черновик, а его делает ready
+    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' && needs.ready.result == 'success' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write             # файлы списков — в черновик
+      packages: write             # подпись — рядом с образом в ghcr.io
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.draft.outputs.tag }}
+      REPO: ${{ needs.draft.outputs.repo }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: sbom
+
+      - name: The list is an SPDX document
+        run: |
+          jq -e '.spdxVersion and (.packages | length > 0)' sbom-panel.spdx.json >/dev/null \
+            || { echo "::error::sbom-panel.spdx.json is not an SPDX list"; exit 1; }
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Attest the panel SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-name: ${{ needs.draft.outputs.repo }}
+          subject-digest: ${{ needs.draft.outputs.panel }}
+          sbom-path: sbom-panel.spdx.json
+          push-to-registry: true
+
+
