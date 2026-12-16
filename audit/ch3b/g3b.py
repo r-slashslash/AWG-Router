@@ -569,22 +569,39 @@ def hang():
     """С решений Ч, части 5 (Ч6.27): обрыв сразу и у приложения, которое только читает; соединение того же пользователя, чей путь
     не менялся (своё правило к SITE1 — «Напрямую»), его поток UDP и соединение другого пользователя живут через все смены."""
     up, dead = setup()
+    # сайт — за подменой адреса сервера, пакет с внутренним адресом до него не доходит (как в hang2): его сброс прямо на
+    # 10.8.… закрывал соединение раньше, чем панель, и обрыв панелью в режиме хоста было не видно
+    run("""iptables -t nat -I POSTROUTING -s 10.8.0.0/16 -o usite0 -j MASQUERADE
+ip netns exec usite nft insert rule inet cnt i ip saddr { 10.8.0.0/16, 10.255.255.0/24 } counter drop
+command -v conntrack || apt-get install -y -qq conntrack""")
+    net = "nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-net) -n" if MODE == "container" else ""
+
+    def look(when):
+        sip = peers().get("d-path")
+        ct = run(f"{net} conntrack -L -p tcp --dport 8095 2>/dev/null; {net} conntrack -L -p tcp --sport 8095 2>/dev/null").stdout.splitlines()
+        res(f"hang look {when}: {[re.sub(chr(92) + 's+', ' ', x)[:210] for x in ct if f'={sip} ' in x]}")
     d, e2 = add("d", "d-path", "direct"), add("e", "e-path", "direct")
     lid = A.call("POST", "lists", {"kind": "manual", "source": f"{S1}/32", "name": "hang-s1"}).get("id")
     keep = [{"lists": [lid], "outbound": "direct"}]
     A.call("PUT", "clients/" + q(d), {"outbound": "direct", "rules_mode": "custom", "rules": keep})
     time.sleep(12)
     cur = "direct"
-    KEEP = cl("long", "d-path", f"{S1}:8095", 260, 0, "KEEP", bind="192.0.2.51")[1]
-    OTHER = cl("long", "e-path", f"{S2}:8095", 260, 0, "OTHER", bind="192.0.2.52")[1]
-    UDP = cl("uflow", "d-path", f"{S1}:8096", 260, 0.1, "UDPK", bind="192.0.2.53")[1]
-    for i, (name, to) in enumerate([("direct → own exit", f"up:{up}"), ("own exit → direct", "direct"), ("direct → Block", "block")]):
+    KEEP = cl("long", "d-path", f"{S1}:8095", 460, 0, "KEEP", bind="192.0.2.51")[1]
+    OTHER = cl("long", "e-path", f"{S2}:8095", 460, 0, "OTHER", bind="192.0.2.52")[1]
+    UDP = cl("uflow", "d-path", f"{S1}:8096", 460, 0.1, "UDPK", bind="192.0.2.53")[1]
+    for i, (name, to) in enumerate([("direct → own exit", f"up:{up}"), ("own exit → direct", "direct"),
+                                       ("direct → own exit again", f"up:{up}"), ("own exit → direct again", "direct"), ("direct → Block", "block")]):
         logs = {k: cl("long", "d-path", f"{S2}:8095", 70, ev, f"{k}{i}", bind="192.0.2.4%d" % (6 + j))[1]
                 for j, (k, ev) in enumerate((("READ", 0), ("SEND", 2)))}                    # SEND — приложение само шлёт раз в 2 с (мессенджер)
         time.sleep(5)
+        look(name + ", before")
         t = now()
         A.call("PUT", "clients/" + q(d), {"outbound": to, "rules_mode": "custom", "rules": keep})
-        time.sleep(45)
+        time.sleep(1.5)
+        look(name + ", +1.5 s")
+        time.sleep(43)
+        r = run("docker logs --since 60s awg-router 2>&1 | grep 'new path' | tail -4")
+        res(f"hang {name}: the panel's log: {r.stdout.strip()!r}")
         for k, f in logs.items():
             r = [(round(x - t, 1), s.split(" last")[0]) for x, s in rows(f, t)]
             e0 = [x for x, s in r if s.startswith("END")]
