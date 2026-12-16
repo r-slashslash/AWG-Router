@@ -811,7 +811,7 @@ class ReleaseSbomTest(unittest.TestCase):
         from tests.test_v117 import job
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
             cls.text = f.read()
-        cls.draft, cls.sbom, cls.sign = (job(cls.text, n) for n in ("draft", "sbom", "sbom-sign"))
+        cls.draft, cls.sbom, cls.sign, cls.ready = (job(cls.text, n) for n in ("draft", "sbom", "sbom-sign", "ready"))
 
     def test_no_foreign_code_by_tag(self):
         wf = os.path.join(ROOT, ".github", "workflows")
@@ -852,7 +852,7 @@ class ReleaseSbomTest(unittest.TestCase):
 
     def test_stale_lists_removed_on_refresh(self):
         # один образ на всё (1.27.0, этап 2.5): один список состава
-        self.assertIn('gh release delete-asset "$TAG" sbom-panel.spdx.json -y', self.draft)
+        self.assertIn('gh release delete-asset "$TAG" sbom-panel.spdx.json -y', self.ready)
         self.assertIn("ok: ${{ steps.scan.outputs.ok }}", self.sbom)
         for k in ("state", "tag", "repo", "panel"):
             self.assertRegex(self.draft, rf"\n      {k}: \$\{{\{{ steps\.\w+\.outputs\.\w+ \}}\}}\n")
