@@ -1279,7 +1279,7 @@ spares_gone() {
       rm -rf "${c:?}" && n=$((n + 1))
     done
   fi
-  for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(moved|app|prev|empty)-[0-9]{8}-[0-9]{6}$'); do
+  for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(moved|app|prev|empty|next)-[0-9]{8}-[0-9]{6}$'); do
     img="$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null)"
     docker rm -f "$c" >/dev/null 2>&1 || continue
     n=$((n + 1)); [ -n "$img" ] && imgs+=("$img")
@@ -2560,7 +2560,7 @@ own_log() {
   rm -f "$q"
 }
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
-  local ip v6=()
+  local ip v6=() name="${SRV_AS:-$SRV_NAME}"        # SRV_AS — made beside the one that has the name (refresh_off_server)
   # a new server: the link, the router and the real guard file before the container is even made (app.linkup); a
   # failure leaves the closed placeholder guard — clients wait for the panel, never past the router
   if [ "${1:-}" = --guard ]; then
@@ -2578,7 +2578,7 @@ run_server_container() { # our own AmneziaWG container from the image $SRV_NAME,
   # One image for everything (1.27.0, stage 2.5): the image is the panel's — no entrypoint of its own (its command is the
   # panel), so the server's start script is named here, and no health check (the panel's is in docker-compose.yml; this
   # second layer keeps one out even if an image had it): without them the container would run the panel, not the server
-  docker create --name "$SRV_NAME" --restart "${SRV_POLICY:-always}" --log-driver none \
+  docker create --name "$name" --restart "${SRV_POLICY:-always}" --log-driver none \
       --entrypoint dumb-init --no-healthcheck \
       --cap-add=NET_ADMIN --cap-add=SYS_MODULE --device /dev/net/tun \
       -p "$AWG_PORT:$AWG_PORT/udp" -v /lib/modules:/lib/modules \
@@ -2590,17 +2590,17 @@ run_server_container() { # our own AmneziaWG container from the image $SRV_NAME,
   # seconds of a Compose run — the panel doesn't touch it while the installer's mark is fresh (check F, F2-09). Where
   # the kernel has no macvlan the panel lays the link itself, and the guard stays closed until then
   if ip="$(link_input_ip)"; then
-    docker network connect --ip "$ip" "$LINK_NET" "$SRV_NAME" \
-      || echo "Could not join $SRV_NAME to the link $LINK_NET: the panel does it"
+    docker network connect --ip "$ip" "$LINK_NET" "$name" \
+      || echo "Could not join $name to the link $LINK_NET: the panel does it"
   fi
   # a server moved out of a container not made by the panel (move_app): the networks of its DNS service (AmneziaDNS) too —
   # its clients' configs name that address, and the router is not in that network
   local n
   for n in ${EXTRA_NETS[@]+"${EXTRA_NETS[@]}"}; do
-    docker network connect "$n" "$SRV_NAME" || echo "Could not join $SRV_NAME to the network $n"
+    docker network connect "$n" "$name" || echo "Could not join $name to the network $n"
   done
   [ "${SRV_START:-1}" = 1 ] || return 0
-  docker start "$SRV_NAME"
+  docker start "$name"
 }
 # What the new server takes the place of — the server on the host ("a new server instead"), an empty container — goes only now: no
 # question about it is left, and the image and the module are there. It went right after the answer before: a cancel at the next question,
@@ -2905,31 +2905,59 @@ fi
 # the day it was installed. Keys, clients and the port live in $SRV_DATA, so the container is created again with
 # them: clients reconnect within seconds, their configs stay the same. If the new one doesn't come up, the old
 # one is started again. The AmneziaVPN app's container (not ours) is never touched.
+# Our own container switched off in the panel — every new install is, until a person switches it on — made again all the same: not started,
+# with no restart policy, its guard closed as it is, the way a new install makes one. Before, it kept the image of the day it was switched
+# off, and switched on later, an open port ran the previous release's server without a word (Ч6.26; the owner 2026-12-16). Nothing runs, so
+# the new one is made beside it and takes its name at once: the panel that is still at work never finds the server gone. The port is
+# the one Docker publishes now, not the config's: one changed while it is off is only in the config yet, and switching on makes the
+# container again with it (system.awg_switch_on_container)
+refresh_off_server() { # $1 the container, $2 the image it is on
+  local port prev next ok=0
+  port="$(docker inspect -f '{{range $p, $c := .HostConfig.PortBindings}}{{$p}} {{end}}' "$1" 2>/dev/null | sed -n 's,^\([0-9][0-9]*\)/udp $,\1,p')"
+  [ -n "$port" ] || { warn "No UDP port of container $1 found: it keeps its old image"; return 0; }
+  step "Updating the AmneziaWG container $1 (switched off, it stays so)"
+  prev="$1-prev-$(date +%Y%m%d-%H%M%S)"; next="$1-next-$(date +%Y%m%d-%H%M%S)"
+  AWG_PORT="$port"; SRV_AS="$next"; SRV_POLICY=no; SRV_START=0
+  mapfile -t EXTRA_NETS < <(dns_nets_of "$1" $(app_left))
+  if run_server_container >"$DIR/data/awg-run.log" 2>&1; then
+    # cut off between the two names, the panel gives the old one its name back by this mark (system.recover_renamed)
+    (umask 077; printf '{"old": "%s"}\n' "$prev" >"$DIR/data/port-change.json")
+    if docker rename "$1" "$prev" >/dev/null 2>&1; then
+      if docker rename "$next" "$1" >/dev/null 2>&1; then ok=1; else docker rename "$prev" "$1" >/dev/null 2>&1; fi
+    fi
+    rm -f "$DIR/data/port-change.json"
+  fi
+  SRV_AS=""; SRV_POLICY=always; SRV_START=1; EXTRA_NETS=()
+  if [ "$ok" = 1 ]; then
+    docker rm -f "$prev" >/dev/null 2>&1
+    [ -n "$2" ] && docker image rm "$2" >/dev/null 2>&1
+    ok "Container $1 is made from the new image, switched off as before"
+  else
+    docker rm -f "$next" >/dev/null 2>&1
+    warn "Could not make container $1 again (see $DIR/data/awg-run.log): it stays switched off on the old image"
+  fi
+}
 refresh_own_server() {
   [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ] && [ -n "$AMN" ] || return 0
   our_container "$AMN" || return 0
-  local old_img new_img prev port i off=0
+  local old_img new_img prev port i
+  for i in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^$SRV_NAME-next-[0-9]{8}-[0-9]{6}\$"); do
+    docker rm -f "$i" >/dev/null 2>&1         # refresh_off_server cut off before the new one had its name
+  done
   # stopped by a docker command: made again, it would be "created, not started", which the panel starts. It gets the new image at an
   # update while it runs
   if [ "${AMN_STOPPED:-}" = hand ]; then
     ok "The AmneziaWG container $AMN keeps its image while it is stopped: the next update while it runs brings the new one"
     return 0
   fi
-  # switched off in the panel — every new install is, until a person switches it on: made again all the same, not started, with no restart
-  # policy and its guard closed, as a new install makes it. Before, it kept the image of the day it was switched off, and switched on
-  # later, an open port ran the previous release's server without a word (Ч6.26; the owner 2026-12-16)
-  [ "${AMN_STOPPED:-}" = off ] && off=1
   docker tag "$ROUTER" "$SRV_NAME" >/dev/null 2>&1 || { warn "Could not tag the new AmneziaWG image: the server keeps the old one"; return 0; }
   old_img="$(docker inspect -f '{{.Image}}' "$AMN" 2>/dev/null)"
   new_img="$(docker image inspect -f '{{.Id}}' "$SRV_NAME" 2>/dev/null)"
   [ -n "$new_img" ] && [ "$old_img" != "$new_img" ] || return 0
+  if [ "${AMN_STOPPED:-}" = off ]; then refresh_off_server "$AMN" "$old_img"; return 0; fi
   port="$(saved_port)"
-  # a port changed while it is switched off is only in its config yet: switching on makes the container again with it, by the port Docker
-  # publishes now (system.awg_switch_on_container) — so that one stays here
-  [ "$off" = 0 ] || port="$(docker inspect -f '{{range $p, $c := .HostConfig.PortBindings}}{{$p}} {{end}}' "$AMN" 2>/dev/null | sed -n 's,^\([0-9][0-9]*\)/udp $,\1,p')"
-  [ -n "$port" ] || { warn "No UDP port of the AmneziaWG server found: its container $AMN keeps its old image"; return 0; }
-  if [ "$off" = 1 ]; then step "Updating the AmneziaWG container $AMN (switched off, it stays so)"
-  else step "Updating the AmneziaWG container $AMN (clients reconnect within seconds)"; fi
+  [ -n "$port" ] || { warn "No ListenPort in $SRV_DATA/awg0.conf: the AmneziaWG container keeps its old image"; return 0; }
+  step "Updating the AmneziaWG container $AMN (clients reconnect within seconds)"
   prev="$AMN-prev-$(date +%Y%m%d-%H%M%S)"
   # the same mark as a port change in the panel (system.recover_renamed): cut off between the stop and the rename,
   # the container is left stopped under its usual name with no restart policy, and the panel brings it back by the mark
@@ -2937,7 +2965,7 @@ refresh_own_server() {
   docker update --restart no "$AMN" >/dev/null 2>&1
   docker stop "$AMN" >/dev/null 2>&1
   if ! docker rename "$AMN" "$prev" >/dev/null 2>&1; then
-    [ "$off" = 1 ] || { docker update --restart always "$AMN" >/dev/null 2>&1; docker start "$AMN" >/dev/null 2>&1; }
+    docker update --restart always "$AMN" >/dev/null 2>&1; docker start "$AMN" >/dev/null 2>&1
     rm -f "$DIR/data/port-change.json"
     warn "Could not rename the AmneziaWG container: it keeps the old image"; return 0
   fi
@@ -2945,23 +2973,8 @@ refresh_own_server() {
   # a server moved out of an app container keeps AmneziaDNS: its networks, and those of the app's container still kept (a
   # move cut off between making ours and joining it got none — healed here)
   mapfile -t EXTRA_NETS < <(dns_nets_of "$prev" $(app_left))
-  [ "$off" = 0 ] || { SRV_POLICY=no; SRV_START=0; }
   run_server_container >"$DIR/data/awg-run.log" 2>&1; i=$?
-  EXTRA_NETS=(); SRV_POLICY=always; SRV_START=1
-  if [ "$off" = 1 ]; then
-    if [ "$i" = 0 ]; then
-      rm -f "$DIR/data/port-change.json"
-      docker rm -f "$prev" >/dev/null 2>&1
-      [ -n "$old_img" ] && docker image rm "$old_img" >/dev/null 2>&1
-      ok "The AmneziaWG container $SRV_NAME is made from the new image, switched off as before"
-    else
-      docker rm -f "$SRV_NAME" >/dev/null 2>&1
-      docker rename "$prev" "$SRV_NAME" >/dev/null 2>&1
-      rm -f "$DIR/data/port-change.json"
-      warn "Could not make the AmneziaWG container again (see $DIR/data/awg-run.log): it stays switched off on the old image"
-    fi
-    return 0
-  fi
+  EXTRA_NETS=()
   if [ "$i" = 0 ]; then
     for i in 1 2 3 4 5 6 7 8 9 10; do
       sleep 1
@@ -3313,7 +3326,7 @@ wg_summary "$WG_HAD"
 # same place of the new one, and a longer helper (releases before 1.20.0, or one to come) ran the tail of its "uninstall" line there:
 # the command was gone (Ч6.25). "exec" below is the other half: an installer that writes over the file in place — every one before 1.27.0
 HELPER=/usr/local/bin/awg-router
-cat > "$HELPER.new" <<EOF
+cat > "$HELPER.new" <<EOF && chmod 755 "$HELPER.new" && mv -f "$HELPER.new" "$HELPER" || { rm -f "$HELPER.new"; warn "Could not write $HELPER"; }
 #!/usr/bin/env bash
 # AWG Router helper
 DIR="$DIR"
@@ -3334,7 +3347,5 @@ case "\${1:-info}" in
   *) echo "awg-router info | restart | logs | password | 2fa-off | update | reconfigure | install-kernel | uninstall" ;;
 esac
 EOF
-if [ -s "$HELPER.new" ] && chmod 755 "$HELPER.new" && mv -f "$HELPER.new" "$HELPER"; then :
-else rm -f "$HELPER.new"; warn "Could not write $HELPER"; fi
 
 print_info

@@ -762,12 +762,12 @@ class SwitchedOffImageTest(oi.Shell):
 
     PREV_ID = "sha256:" + "d" * 64
 
-    def update(self, ports=None, **env):
+    def update(self, ports=None, extra=None, **env):
         self.set_state({"d": [oi.PREV, "awg-router:latest", "awg-router-net:latest", "amnezia-awg2:latest"]},
                        {"awg-router": {"status": "running", "image": self.PREV_ID},
                         "awg-router-net": {"status": "running", "image": self.PREV_ID},
                         "amnezia-awg2": {**oi.own("d", status="exited", policy="no", mounts=[self.srv]),
-                                         **({"ports": ports} if ports else {})}})
+                                         **({"ports": ports} if ports else {})}, **(extra or {})})
         self.images(f"PANEL_IMAGE={oi.NEW}\n")
         with open(os.path.join(self.srv, "awgr-guard-awg0.nft"), "w") as f:
             f.write("# awgr-guard iface=awg0 off=1\n")
@@ -781,6 +781,11 @@ class SwitchedOffImageTest(oi.Shell):
         self.assertIn("DONE", r.stdout, r.stdout + r.stderr)
         c = self.get_state()["containers"]
         self.assertEqual([n for n in c if n.startswith("amnezia")], ["amnezia-awg2"])
+        # новый — рядом, имя меняется сразу: «сервера нет» работающая панель не видит (событие и Telegram)
+        made = next(i for i, x in enumerate(log) if x.startswith("docker create --name amnezia-awg2-next-"))
+        took = next(i for i, x in enumerate(log) if x.startswith("docker rename amnezia-awg2 amnezia-awg2-prev-"))
+        self.assertLess(made, took)
+        self.assertRegex(log[took + 1], r"^docker rename amnezia-awg2-next-\d{8}-\d{6} amnezia-awg2$")
         c = c["amnezia-awg2"]
         self.assertEqual((c["image"], c["policy"], c["status"]), (self.id_of(oi.NEW), "no", "created"))
         self.assertEqual((c["entrypoint"], c["cmd"], c["healthcheck"]), ("dumb-init", ["/opt/amnezia/start.sh"], "none"))
@@ -800,19 +805,54 @@ class SwitchedOffImageTest(oi.Shell):
         with open(os.path.join(self.bin, "docker")) as f:
             real = f.read()
         write(os.path.join(self.bin, "docker"), real.replace("#!/bin/bash\n", '#!/bin/bash\n[ "$1" != create ] || exit 1\n'), 0o755)
-        r, log = self.update()
-        self.assertIn("WARN Could not make the AmneziaWG container again", r.stdout)
-        c = self.get_state()["containers"]["amnezia-awg2"]
+        self.as_it_was(*self.update())
+
+    def as_it_was(self, r, log):
+        self.assertIn("WARN Could not make container amnezia-awg2 again", r.stdout)
+        c = self.get_state()["containers"]
+        self.assertEqual([n for n in c if n.startswith("amnezia")], ["amnezia-awg2"])
+        c = c["amnezia-awg2"]
         self.assertEqual((c["image"], c["policy"], c["status"]), (self.PREV_ID, "no", "exited"))
         self.assertFalse([x for x in log if x.startswith("docker start")], log)
         self.assertFalse(os.path.exists(os.path.join(self.data, "port-change.json")))
 
+    def test_the_name_not_given(self):
+        """Отказ на любом из двух переименований — прежний контейнер под своим именем, нового нет."""
+        with open(os.path.join(self.bin, "docker")) as f:
+            real = f.read()
+        for pat in ('rename amnezia-awg2 "*', 'rename "*-next-*'):
+            write(os.path.join(self.bin, "docker"),
+                  real.replace("#!/bin/bash\n", f'#!/bin/bash\ncase "$*" in "{pat}) exit 1 ;; esac\n'), 0o755)
+            self.as_it_was(*self.update())
+
+    def test_the_mark_is_there_between_the_names(self):
+        """Обрыв между двумя переименованиями: имя прежнему вернёт панель — по отметке, которая уже лежит (CutRefreshTest)."""
+        with open(os.path.join(self.bin, "docker")) as f:
+            real = f.read()
+        seen = os.path.join(self.tmp, "seen.json")
+        write(os.path.join(self.bin, "docker"), real.replace("#!/bin/bash\n", '#!/bin/bash\n[ "$1" != rename ] || cp '
+                                                             f'"{self.data}/port-change.json" "{seen}"\n'), 0o755)
+        r, log = self.update()
+        with open(seen) as f:
+            old = json.load(f)["old"]
+        self.assertIn(f"docker rename amnezia-awg2 {old}", log, r.stdout)
+
+    def test_a_cut_one_goes_with_the_next_update(self):
+        """Оборвано раньше имён: «-next-» лежит рядом — его убирает следующее обновление (и удаление: spares_gone)."""
+        left = "amnezia-awg2-next-20261216-101010"
+        r, log = self.update(extra={left: oi.own("d", status="created", policy="no", mounts=[self.srv])})
+        self.assertIn(f"docker rm -f {left}", log)
+        self.assertEqual([n for n in self.get_state()["containers"] if n.startswith("amnezia")], ["amnezia-awg2"])
+        self.assertRegex(sh_fn("spares_gone"), r"prev\|empty\|next\)")
+        self.assertTrue(system._ASIDE.fullmatch(left))             # и панель его сервером не считает
+
     def test_the_next_server_starts_as_always(self):
-        """Политика и «не запускать» — только для этого контейнера: следующий вызов run_server_container — обычный."""
-        self.update()
-        r, log = self.run_sh('AMN_STOPPED=off\nrun_server_container() { :; }\nAMN=amnezia-awg2\nINSTALL_AWG=""\n'
-                             'docker tag "$IMAGE" "$ROUTER"\nrefresh_own_server\necho "$SRV_POLICY $SRV_START"\n')
-        self.assertTrue(r.stdout.strip().endswith("always 1") or "unbound" in r.stderr, r.stdout + r.stderr)
+        """Имя «рядом», политика и «не запускать» — только для этого контейнера: следующий вызов run_server_container — обычный."""
+        self.set_state({"d": ["amnezia-awg2:latest"]}, {"amnezia-awg2": oi.own("d", status="exited", mounts=[self.srv])})
+        r, log = self.run_sh('refresh_off_server amnezia-awg2 ""\ndocker rm -f amnezia-awg2\nrun_server_container\n')
+        self.assertIn("docker start amnezia-awg2", log, r.stdout + r.stderr)
+        c = self.get_state()["containers"]["amnezia-awg2"]
+        self.assertEqual((c["policy"], c["status"]), ("always", "running"))
 
 
 class CutRefreshTest(unittest.TestCase):

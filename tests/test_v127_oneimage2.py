@@ -70,7 +70,7 @@ def commands(text, word):
 
 IMG_FNS = ("image_ref", "docker_arch", "pull_image", "build_image", "no_ready_image", "last_line", "with_spinner",
            "panel_image", "server_image", "our_container", "saved_port", "dns_nets_of", "app_left", "link_input_ip",
-           "router_up", "run_server_container", "refresh_own_server", "old_inputs", "old_image_gone", "image_gone",
+           "router_up", "run_server_container", "refresh_off_server", "refresh_own_server", "old_inputs", "old_image_gone", "image_gone",
            "panel_image_gone", "own_session", "old_images_mark", "listed_images_gone", "image_ids", "nameless_images",
            "build_leftovers")
 

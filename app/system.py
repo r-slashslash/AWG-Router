@@ -1897,7 +1897,8 @@ def _iface_in(name: str, iface: str) -> bool:
 # под обычным именем тогда есть, и возврата нет.
 RECOVER_AFTER = 60
 _RENAMED = re.compile(r"(amnezia-awg2?)-(?:old|prev|app)-\d{8}-\d{6}")
-_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved)-\d{8}-\d{6}")      # отложены нарочно: сервером им уже не быть (awg_gone)
+# отложены нарочно, сервером им уже не быть (awg_gone); «-next-» — новый контейнер выключенного, которому обновление не успело дать имя
+_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved|next)-\d{8}-\d{6}")
 recovered: list[str] = []          # что вернули (движок пишет это в журнал событий)
 undone: list[str] = []             # кому вернули прежний конфиг после смены порта, оборванной до остановки (Л4.07)
 
