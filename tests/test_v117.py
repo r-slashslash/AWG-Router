@@ -256,15 +256,19 @@ class WorkflowImagesTest(unittest.TestCase):
         """Ручной запуск check собирает образы, но не пушит их и не трогает архив и черновик."""
         self.assertIn("      check:\n", self.text)
         self.assertIn("|| inputs.check", self.steps["Panel image (amd64, arm64)"])
-        for name in ("Anyone can pull the image", "Build the archive", "Create or refresh the draft",
-                     "Release notes (4 languages)"):
+        for name in ("Anyone can pull the image", "Build the archive", "Release notes (4 languages)"):
             self.assertIn("if: steps.v.outputs.state != 'published'\n", self.steps[name])
             self.assertNotIn("inputs.check", self.steps[name])
+        for name in ("try", "ready"):              # проверка архива и сам черновик — свои задания (1.27.0, решения Ч, часть 4б)
+            j = job(self.text, name)
+            self.assertIn("\n    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'\n", j)
+            self.assertNotIn("inputs.check", j)
 
     def test_archive_after_images_and_carries_them(self):
         names = list(self.steps)
         self.assertLess(names.index("Panel image (amd64, arm64)"), names.index("Build the archive"))
-        self.assertLess(names.index("Build the archive"), names.index("Create or refresh the draft"))
+        self.assertNotIn("Create or refresh the draft", names)         # черновик — после проверки архива: задание ready
+        self.assertIn("- name: Create or refresh the draft\n", job(self.text, "ready"))
         run = self.steps["Build the archive"]
         self.assertIn("--add-file=", run)
         self.assertIn("awg-router/IMAGES", run)

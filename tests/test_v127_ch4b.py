@@ -217,6 +217,11 @@ class HostAskedForTest(_Mode):
         self.assertIn(line, out)
         out, _ = self.mode(env_mode="container")
         self.assertNotIn(line, out)
+        os.unlink(os.path.join(self.tmp, "etc/amnezia/amneziawg/awg0.conf"))
+        out, _ = self.mode("4", tty=True, env_mode="container", RECONF="1")    # ответ «новый на хосте» сам об этом не говорит
+        self.assertIn("MODE=host MOVE= INSTALL=host\n", out)
+        self.assertIn(line, out)
+        self.host()
         out, _ = self.mode(env_mode="", AWGR_MODE="host")                  # панель его не вела
         self.assertNotIn(line, out)
 
@@ -312,6 +317,7 @@ class HostTakenTest(_Mode):
             self.assertRegex(out, rf"  {int(last) - 1}\) The AmneziaWG server on the host \(.*\); container amnezia-awg2 goes on without the panel: "
                                   "its clients go straight out, past exits and rules")
             self.assertIn("MODE=host MOVE= INSTALL=\nREPLACE=0", out)
+            self.assertEqual(out.count("goes on without the panel"), 1)              # сказано в ответе — второй раз незачем
             out, _ = self.mode("1", tty=True, env_mode="container", RECONF="1")
             self.assertIn("MODE=container MOVE= INSTALL=\nREPLACE=0", out)
             q[ours] = out
@@ -436,6 +442,17 @@ class ReplaceOnTheHostTest(p6._HostBase):
                     self.assertEqual(self.env_mode(), mode, r.stdout + r.stderr)
                     self.assertFalse(os.path.exists(self.mode_from))
 
+    def test_cut_while_it_comes_back(self):
+        """Возврат прежнего тоже оборвался: конфиг — последним, и следующий запуск доводит."""
+        aside = self.etc + ".removed-20261216-100000"
+        self.begin()
+        write(self.mode_from, f"container\n{self.NAME} always\naside {aside} on\n")
+        os.rename(self.etc, aside)
+        self.run_sh(self.vars() + 'mv() { command mv "$@"; kill -9 $$; }\n' + sh_fn("host_server_back") + "host_server_back\n")
+        self.assertFalse(os.path.exists(self.conf))
+        self.recover()
+        self.old_is_back()
+
     def test_cut_after_the_service_is_on(self):
         """Служба нового сервера включена — перенос состоялся: прежний остаётся в стороне."""
         self.begin()
@@ -446,6 +463,25 @@ class ReplaceOnTheHostTest(p6._HostBase):
         self.assertIn("it is finished now", r.stdout)
         self.assertEqual(len(self.aside("removed")), 1)
         self.assertIn("MODE=host", r.stdout)
+
+    def test_a_server_already_there_is_not_overwritten(self):
+        """Прежний возвращается, только когда на хосте сервера нет."""
+        aside = self.etc + ".removed-20261216-100000"
+        write(os.path.join(aside, "awg0.conf"), "old")
+        write(self.conf, "new")
+        write(self.mode_from, f"container\n{self.NAME} always\naside {aside} on\n")
+        _, ls = self.run_sh(self.vars() + sh_fn("host_server_back") + "host_server_back\n")
+        with open(self.conf) as f:
+            self.assertEqual(f.read(), "new")
+        self.assertTrue(os.path.exists(os.path.join(aside, "awg0.conf")))
+        self.assertFalse([x for x in ls if x.startswith("systemctl")], ls)
+
+    def test_goes_inside_the_move_not_before(self):
+        """Прежний сервер хоста не останавливается раньше переноса: проверка контейнера может и отказать."""
+        line = re.search(r"(?m)^\[ \"\$INSTALL_AWG\" = host \].* replaced_gone\b.*$", SH).group(0)
+        for move, install, gone in ((self.NAME, "", False), ("", "", True), ("", "container", True), ("", "host", False)):
+            r, _ = self.run_sh(f'replaced_gone() {{ echo GONE; }}\nMOVE_FROM="{move}"; INSTALL_AWG="{install}"\n{line}\n')
+            self.assertEqual("GONE" in r.stdout, gone, (move, install, r.stderr))
 
     def test_only_its_own_folder(self):
         """Третья строка отметки — путь: чужой папки по ней не берут."""
@@ -489,7 +525,9 @@ class KernelSourcesTest(without_tests(type("_K", (v120.KernelInstallTest,), {}))
 echo "apt-get $*" >>"$LOG"
 n=$(grep -c '^apt-get update' "$LOG")
 case "$*" in
-  update*) [ "$n" -gt "${UPDATE_OK_AFTER:-99}" ] && exit 0; exit "${UPDATE_RC:-0}" ;;
+  update*) [ "$n" -gt "${UPDATE_OK_AFTER:-99}" ] && exit 0
+           [ "${UPDATE_RC:-0}" = 0 ] || printf "W: a warning first\\nE: The repository 'https://old.example/ubuntu noble Release' does not have a Release file.\\nE: more\\n" >&2
+           exit "${UPDATE_RC:-0}" ;;
   install*) for a in "$@"; do case "$a" in -*) ;; *) [[ " ${MISSING:-} " == *" $a "* ]] && [ "$n" -le "${MISSING_UNTIL:-99}" ] && exit 100 ;; esac; done ;;
 esac
 [[ "$*" == *"install -y -qq amneziawg-dkms"* ]] && touch "$AWGR_SYS/dkms"
@@ -530,7 +568,7 @@ exit "${ADD_RC:-0}"
         self.assertNotIn("sleep", calls)
         rc, out, _ = self.go(MISSING=head, UPDATE_RC="100")
         self.assertEqual(rc, 1)
-        self.assertIn("(apt-get update fails: see the sources above)", out)
+        self.assertIn("(apt-get update: The repository 'https://old.example/ubuntu noble Release' does not have a Release file.)", out)
 
     def test_no_amnezia_source(self):
         rc, out, calls = self.go(ADD_RC="1")
@@ -546,7 +584,7 @@ exit "${ADD_RC:-0}"
             rc, out, calls = self.go(**kw)
             self.assertEqual(rc, 1)
             self.assertIn("DIE Could not download the module from the Amnezia PPA", out)
-            self.assertEqual("(apt-get update fails" in out, "UPDATE_RC" in kw)
+            self.assertEqual("(apt-get update: The repository 'https://old.example/" in out, "UPDATE_RC" in kw)     # какой источник не отвечает
             self.assertNotIn("did not build", out)
             self.assertEqual(calls.count("sleep 30"), 1)
             self.assertNotIn("remove", calls)
@@ -557,12 +595,94 @@ exit "${ADD_RC:-0}"
         self.assertEqual(calls.count("sleep 30"), 1)
         self.assertIn("apt-get install -y -qq -d amneziawg-dkms", calls)
 
+    def test_the_older_package_name(self):
+        """В источнике нет amneziawg-dkms — берётся amneziawg."""
+        _, _, calls = self.go(MISSING="amneziawg-dkms")
+        self.assertIn("apt-get install -y -qq -d amneziawg -o", calls)
+        self.assertNotIn("amneziawg-dkms -o", calls)
+
     def test_soft_in_an_install(self):
         """При установке отказ — предупреждение, установка идёт дальше на amneziawg-go."""
         rc, out, _ = self.go(MISSING="amneziawg-dkms amneziawg", KERNEL_SOFT="1")
         self.assertEqual(rc, 1)
         self.assertIn("WARN Could not download the module", out)
         self.assertNotIn("DIE", out)
+
+
+# ======================================================================= обновление, откат и удаление — до выпуска
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+def job(text, name):
+    """Задание workflow — от его имени до следующего (PyYAML в тестах нет)."""
+    m = re.search(rf"(?ms)^  {name}:\n.*?(?=^  \S|\Z)", text)
+    assert m, name
+    return m.group(0)
+
+
+class BeforeReleaseTest(unittest.TestCase):
+    """Ч4а.10, Ч0.03: E2E на ветке обновлял 1.25.0 → 1.26.0 — два опубликованных выпуска; новый впервые ставили люди."""
+
+    UP = read("tests", "e2e", "upgrade.sh")
+
+    def previous(self, frm, to=""):
+        """Откуда и куда обновляет upgrade.sh, когда опубликованы 1.26.0 и 1.25.0."""
+        piece = self.UP[self.UP.index('TO_SRC="${E2E_TO_SRC:-}"'):self.UP.index("ver_ge() {")]
+        env = {"PATH": "/usr/bin:/bin", "HOME": "/", "SHLVL": "2", "FROM": frm, **({"E2E_TO_SRC": "file:///x.tgz", "E2E_TO_VERSION": to} if to else {})}
+        r = subprocess.run(["bash", "--norc", "-uo", "pipefail", "-c", 'fail() { echo "FAIL $1"; exit 1; }\nTAGS=(v1.26.0 v1.25.0); LATEST=v1.26.0\n'
+                            + piece + 'echo "$FROM $LATEST"'], env=env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        return r.stdout.strip() + r.stderr
+
+    def test_people_update_from_the_latest_release(self):
+        self.assertEqual(self.previous("previous", "1.27.0"), "v1.26.0 v1.27.0")
+        self.assertEqual(self.previous("latest", "1.27.0"), "v1.26.0 v1.27.0")     # самого 1.27.0 в выпусках ещё нет
+        self.assertEqual(self.previous("v1.24.0", "1.27.0"), "v1.24.0 v1.27.0")
+        self.assertEqual(self.previous("previous", "1.26.0"), "v1.25.0 v1.26.0")   # main: код уже выпущенной версии
+        self.assertEqual(self.previous("previous"), "v1.25.0 v1.26.0")             # задание github — как было
+        self.assertEqual(self.previous("latest"), "v1.26.0 v1.26.0")
+
+    def test_the_whole_round(self):
+        """Круг по порядку: обновление → откат → снова вперёд → удаление, и после каждого шага — настоящий клиент."""
+        back = self.UP[self.UP.index('forward "the first time"'):]
+        steps = ['forward "the first time"', 'step "Back to $FROM"', 'vpn_check "the rollback to $FROM"', 'forward "after the rollback"',
+                 'awg-router uninstall', "left after the uninstall"]
+        self.assertEqual([back.index(x) for x in steps], sorted(back.index(x) for x in steps))
+        fwd = self.UP[self.UP.index("forward() {"):self.UP.index('forward "the first time"')]
+        self.assertIn('|| fail "after the update the panel says $cur, expected $LATEST"', fwd)      # «не запустилось» — красный
+        self.assertIn('vpn_check "$LATEST, $1"', fwd)
+        for rc in ('[ "$rc" = 0 ] || fail "the rollback: exit $rc"', '[ "$rc" = 0 ] || fail "the uninstall: exit $rc"'):
+            self.assertIn(rc, back)
+
+    def test_this_code_on_a_branch(self):
+        wf = read(".github", "workflows", "e2e.yml")
+        nxt = job(wf, "next")
+        self.assertIn("mode: [container, host]", nxt)
+        for x in ("E2E_BACK=1", 'E2E_TO_SRC="file://$RUNNER_TEMP/code.tgz"', 'E2E_TO_VERSION="$ver"', "E2E_GH_TOKEN", "git archive"):
+            self.assertIn(x, nxt)
+        self.assertNotIn("\n    if:", nxt.split("steps:")[0])                # идёт на каждом событии
+        self.assertRegex(wf, r"(?s)\n  push:.*branches: \[\"v\[0-9\]\*\"\].*install\.sh.*Dockerfile.*app/leave\.py.*app/uninstall\.py")
+        for other in ("github", "restart", "russia"):                         # остальные от правки ветки не запускаются
+            self.assertRegex(job(wf, other), r"\n    if: .*github\.event_name != 'push'")
+
+    def test_the_archive_itself_before_the_draft(self):
+        """Черновик — только после того, как его архив поставили, откатили и удалили на обеих архитектурах."""
+        wf = read(".github", "workflows", "release.yml")
+        t, ready = job(wf, "try"), job(wf, "ready")
+        self.assertIn("needs: draft", t)
+        self.assertIn("os: [ubuntu-24.04, ubuntu-24.04-arm]", t)
+        self.assertIn("mode: [container, host]", t)
+        for x in ("E2E_BACK=1", 'E2E_TO_SRC="file://$PWD/awg-router.tar.gz"', "sha256sum -c awg-router.tar.gz.sha256"):
+            self.assertIn(x, t)
+        self.assertNotIn("continue-on-error", t)
+        self.assertIn("needs: [draft, try]", ready)
+        self.assertNotIn("always()", ready)
+        self.assertIn("sha256sum -c awg-router.tar.gz.sha256", ready)
+        self.assertEqual(wf.count("gh release create"), 1)
+        self.assertIn("gh release create", ready)
+        self.assertRegex(job(wf, "draft"), r"(?s)upload-artifact.*name: archive.*path: awg-router\.tar\.gz\*")
+        self.assertIn("needs.ready.result == 'success'", job(wf, "sbom-sign"))
 
 
 if __name__ == "__main__":

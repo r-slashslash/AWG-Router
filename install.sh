@@ -824,8 +824,12 @@ amnezia_ppa_debian() {
 # "apt-get update" fails when any source of packages on the server does not answer — an old PPA of somebody else's, a mirror that is being
 # synced — and every other list is fresh all the same. Taken for "no", it left the server on amneziawg-go with all the module needs at
 # hand (Ч4б.13). The packages decide: what can't be had after a failed update is asked for once more in 30 s
+KERNEL_APT=""                         # what the last update said when it failed: which source it is
 kernel_apt_update() {
-  apt-get update -qq -o DPkg::Lock::Timeout=300 >/dev/null && KERNEL_APT="" || KERNEL_APT="apt-get update fails: see the sources above"
+  local out
+  out="$(apt-get update -qq -o DPkg::Lock::Timeout=300 2>&1 >/dev/null)" && { KERNEL_APT=""; return 0; }
+  printf '%s\n' "$out" >&2
+  KERNEL_APT="apt-get update: $(grep -m1 '^E: ' <<<"$out" | cut -c4-123)"
 }
 kernel_apt() { # packages → 1
   apt-get install -y -qq "$@" -o DPkg::Lock::Timeout=300 >/dev/null && return 0
@@ -871,7 +875,6 @@ install_kernel() {
     [[ "$REPLY" =~ ^[Yy] ]] || die "Cancelled: nothing was changed."
   fi
   export DEBIAN_FRONTEND=noninteractive    # a fresh VM may run unattended-upgrades: wait for the apt lock
-  KERNEL_APT=""
   kernel_apt_update
   kernel_apt "linux-headers-$(uname -r)" dkms gnupg curl \
     || { kfail "Could not install the kernel headers for $(uname -r) (${KERNEL_APT:-a custom kernel?}). The AWG server keeps using amneziawg-go."; return 1; }
@@ -886,7 +889,6 @@ install_kernel() {
     amnezia_ppa_debian \
       || { kfail "Could not add the Amnezia repository (Launchpad or the key server is unreachable). The AWG server keeps using amneziawg-go."; return 1; }
   fi
-  KERNEL_APT=""
   kernel_apt_update
   # only the module: the panel brings its own awg and awg-quick, and the AWG server has its own. Downloaded first: a server of packages
   # that does not answer was called "the PPA may not support this kernel"
@@ -987,7 +989,8 @@ host_server_back() {
   read -r a on < <(sed -n '3s/^aside //p' "${MODE_FROM:-/nonexistent}" 2>/dev/null) || true
   [[ "$a" == "$d".removed-* ]] && [ ! -f "$HOSTCONF" ] && [ -f "$a/$(basename "$HOSTCONF")" ] || return 0
   mkdir -p "$d"
-  for f in "$a"/*; do mv -f "$f" "$d/" || return 0; done
+  for f in "$a"/*; do [ "${f##*/}" = "$(basename "$HOSTCONF")" ] || mv -f "$f" "$d/" || return 0; done
+  mv -f "$a/$(basename "$HOSTCONF")" "$HOSTCONF" || return 0      # last: cut off before it, the same again goes on
   rmdir "$a" 2>/dev/null
   [ "$on" != on ] || systemctl enable --now awg-quick@awg0 >/dev/null 2>&1
   ok "The AmneziaWG server that was on the host is back"
@@ -2070,7 +2073,7 @@ if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
     case "$CHOICE" in
       1) AWG_MODE=container; APP_MOVE=1; AWG_APP="" ;;
       2) AWG_MODE=container; AWG_APP=keep ;;
-      3) AWG_MODE=host ;;
+      3) AWG_MODE=host; LEFT_SAID=1 ;;
       *) AWG_MODE=host; MOVE_FROM="$AMN"; REPLACE_HOST=1 ;;
     esac
   elif [ -n "$AMN" ] && [ -f "$HOSTCONF" ]; then
@@ -2080,7 +2083,7 @@ if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
            "$TO_HOST"
     case "$CHOICE" in
       1) AWG_MODE=container ;;
-      2) AWG_MODE=host ;;
+      2) AWG_MODE=host; LEFT_SAID=1 ;;
       *) AWG_MODE=host; MOVE_FROM="$AMN"; REPLACE_HOST=1 ;;
     esac
     [ "$AWG_MODE" = container ] && [[ "${AWGR_APP:-}" =~ ^move$ ]] && app_movable && APP_MOVE=1
@@ -2180,7 +2183,7 @@ elif [ "$AWG_MODE" = container ] && app_movable; then
 fi
 [ "${APP_MOVE:-0}" = 1 ] && AWG_APP=""
 # host mode, and the container the panel led stays as it is (its clients see no difference, the panel no longer sees them)
-if [ "$AWG_MODE" = host ] && [ "${PREV_AWG_MODE:-}" = container ] && [ -n "$AMN" ] && [ -z "$AMN_STOPPED" ] && [ -z "$MOVE_FROM" ]; then
+if [ "$AWG_MODE" = host ] && [ "${PREV_AWG_MODE:-}" = container ] && [ -n "$AMN" ] && [ -z "$AMN_STOPPED" ] && [ -z "$MOVE_FROM" ] && [ -z "${LEFT_SAID:-}" ]; then
   warn "Container $AMN goes on without the panel: its clients go straight out, past exits and rules"
 fi
 
