@@ -1855,7 +1855,7 @@ class Server:
         Сбросом, а не тишиной: приложение, которое только читает (загрузка файла), о новом пути не узнало бы минутами.
         Другие соединения того же пользователя и его UDP не трогаются: датаграммы сами идут новым путём."""
         want = {tuple(map(str, x)) for x in conns if isinstance(x, (list, tuple)) and len(x) == 2}
-        gone = [s for u in self.users.values() for s in u.sessions if s.site and (u.addr, s.site) in want]
+        gone = [s for u in self.users.values() for s in u.sessions if (u.addr, s.site) in want]
         for s in gone:
             s.abort()
         self.st["cut"] += len(gone)

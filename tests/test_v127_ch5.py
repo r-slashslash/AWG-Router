@@ -1064,10 +1064,18 @@ class CutTest(Base):
         b.close()
         self.assertTrue(wait(lambda: self.ask(op="sites", users=[ts.A2])["sites"] == {}))
         a.close()
-        refused, rep = ts.connect(self.port, BOT, BOT_PW, DEAD, self.echo.port)
-        self.addCleanup(refused.close)
-        self.assertNotEqual(rep, 0)
-        self.assertEqual(self.ask(op="sites", users=[ts.A2])["sites"], {})
+        self.patch(CONNECT_SECS=1.0)
+        tried = []
+
+        async def silent(sk, addr):
+            tried.append(addr)
+            await si.asyncio.sleep(30)
+        with mock.patch.object(self.box.loop, "sock_connect", silent):
+            c = self.log_in(BOT, BOT_PW)
+            c.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(DEAD) + struct.pack("!H", 443))
+            self.assertTrue(wait(lambda: tried))
+            self.assertEqual(self.ask(op="sites", users=[ts.A2])["sites"], {})     # ещё соединяется: пойдёт уже новым путём
+            self.assertEqual(ts.recvn(c, 10, 3)[:2], b"\x05\x04")
 
     def test_everything_else_lives(self):
         """Другой пользователь, другой сайт, мусор — ничего; связка UDP того же пользователя работает и после обрыва."""
