@@ -2662,6 +2662,14 @@ def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, st
     t.exists = True
 
 
+def keys_stay(d: str | None, what: str) -> str:
+    """Хвост строки о снятом сервере WireGuard или SOCKS5: где остались его ключи и пользователи. Удаление панели, которое
+    уносит и их («Remove them too» — серверы или папку панели; AWGR_DROP, AWGR_PURGE установщика), — без него: «stay in …»
+    стояло за две строки до «removed» (Ч1б.05)."""
+    going = "1" in (os.environ.get("AWGR_DROP"), os.environ.get("AWGR_PURGE"))
+    return f" ({what} stay in {d})" if d and not going else ""
+
+
 # Пометка правил ufw, которые добавляют панель и установщик (этап 2.4, часть 6б; install.sh: UFW_MARK): удаление панели «убрать
 # всё» находит по ней и порты, оставшиеся после смены порта
 UFW_MARK = "awg-router"

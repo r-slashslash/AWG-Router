@@ -431,7 +431,8 @@ class InstallerMoveTest(unittest.TestCase):
         self.container("amnezia-awg2", ours=True)
         out, log = self.run_sh(self.uninstall_block(), answers="yes,1", NO_IMAGE="1")
         self.assertNotIn("compose run", log)
-        self.assertIn("The panel image is gone", out)
+        self.assertIn("There is no panel image", out)
+        self.assertNotIn("already took", out)               # «прошлое удаление уже сняло правила» — бывало неправдой (Ч4а.09)
         out, log = self.run_sh(self.uninstall_block(), answers="yes,1")
         self.assertIn("python3 -m app.uninstall", log)
 
