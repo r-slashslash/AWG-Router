@@ -461,6 +461,7 @@ echo "docker $*" >>"$LOG"
 case "$1" in
   info|image) echo amd64 ;;
   pull) n=$(( $(cat "$T/n" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$T/n"
+        [ "$n" = 1 ] || [ -z "${ONCE:-}" ] || SLOW=""
         [ -z "${SLOW:-}" ] || { [ -z "${TRAP:-}" ] || trap "exit $TRAP" INT; for i in $(seq 1 "$SLOW"); do sleep 0.1; done; }
         if [ "$n" -ge 2 ] && [ -n "${WHY2:-}" ]; then WHY="$WHY2"; fi
         if [ "$n" -le "${CUTS:-0}" ]; then echo "${WHY:-failed to copy: read: connection timed out}" >&2; exit 1; fi
@@ -512,13 +513,13 @@ class PullTest(unittest.TestCase):
             with self.subTest(why=why):
                 self.assertEqual(self.pull(CUTS="9", WHY=why), ("rc=1", 1))
 
-    def test_no_such_image_only_as_the_first_answer(self):
-        """Тестовый VPS, 2026-12-16: скачивание оборвалось, связь вернулась — и ghcr.io ответил «not found» об образе, который только что
-        отдавал. Нет места и нет образа под процессор — конец и со второго раза."""
+    def test_no_such_image_is_an_answer_only_at_once(self):
+        """Тестовый VPS, 2026-12-16: связь вернулась посреди попытки — containerd уже бросил спрашивать образ (30 с), спросил тот же
+        отпечаток как слой и на 404 ответил «not found»; следующая попытка образ скачала."""
         gone = 'failed to resolve reference "ghcr.io/x": ghcr.io/x: not found'
-        self.assertEqual(self.pull(CUTS="2", WHY2=gone), ("rc=0", 3))
-        self.assertEqual(self.pull(CUTS="9", WHY2=gone), ("rc=1", 3))
-        self.assertEqual(self.pull(CUTS="9", WHY2="no space left on device"), ("rc=1", 2))
+        self.assertEqual(self.pull(CUTS="1", WHY=gone, SLOW="12", AWGR_PULL_FAST="1"), ("rc=0", 2))
+        self.assertEqual(self.pull(CUTS="9", WHY2=gone, SLOW="12", ONCE="1", AWGR_PULL_FAST="1"), ("rc=1", 2))      # сразу — ответ
+        self.assertEqual(self.pull(CUTS="9", WHY="no space left on device", SLOW="12", AWGR_PULL_FAST="1"), ("rc=1", 1))
 
     def test_one_limit_for_all_the_tries(self):
         t0 = time.monotonic()
@@ -973,6 +974,9 @@ class BuildLeftoversTest(oi.Shell):
         self.assertEqual(out, "rc=1")
         self.assertEqual(sorted(i[7] for i in imgs), ["d", "e", "f"])      # и чужой безымянный (e) — на месте
         self.assertFalse([x for x in log if "image rm -f" in x or "image prune" in x])
+        prune = [i for i, x in enumerate(log) if x.startswith("docker builder prune")]
+        self.assertEqual(len(prune), 1)                          # и кэш — после образов: общий с ними кусок иначе остаётся
+        self.assertGreater(prune[0], max(i for i, x in enumerate(log) if x.startswith("docker image rm")))
 
     def test_without_buildx(self):
         """Docker без buildx: старый сборщик — с первого раза, второй раз не собирает."""
