@@ -768,15 +768,6 @@ class TurnTest(Base):
         a2 = self.ask_assoc(ANNA, ANNA_PW, SRC)
         self.assertIsNotNone(self.answered(a2, 1))          # ушедший очередь не держит
 
-    def test_a_stop_answers_nobody_in_the_queue(self):
-        a = self.ask_assoc(ANNA, ANNA_PW, SRC)
-        self.answered(a, 3)
-        b = self.ask_assoc(BOT, BOT_PW, SRC)
-        self.assertTrue(wait(lambda: self.st("turned") == 1))
-        self.box.call(self.box.srv.close)
-        self.assertEqual(ts.recvn(b, 10, 2), b"")           # закрыто, а не «связка готова» от остановленной программы
-        self.assertEqual(self.box.call(lambda: dict(self.box.srv.waiting)), {})
-
     def test_named_port_does_not_wait(self):
         """Порт назван в запросе — непонятного нет: отвечаем сразу, и очередь он не держит."""
         a = self.ask_assoc(ANNA, ANNA_PW, SRC)
@@ -834,7 +825,7 @@ class TurnTest(Base):
         """Дольше задержки любой сети и повтора приложения, короче срока, за который приложения бросают запрос (5 с)."""
         self.assertTrue(2 <= si.ASSOC_TURN <= 4)
 
-    def test_the_queue_goes_with_the_program(self):
+    def test_a_stop_answers_nobody_in_the_queue(self):
         """Программа останавливается: ждущим в очереди — обрыв, а не «связка открыта»."""
         self.answered(self.ask_assoc(ANNA, ANNA_PW, SRC), 3)
         b = [self.ask_assoc(BOT, BOT_PW, SRC) for _ in range(8)]
