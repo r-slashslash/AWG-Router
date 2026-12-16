@@ -293,11 +293,14 @@ c4_chain() {
       rm -f /var/lib/docker/fill; upd br 1.27.0; oi_left "c4room: room again" ;;
     c4build) # готового образа нет и сборка не проходит: что остаётся на диске (4а.32)
       install_from_rel; prep 1.26.0 || return 1
+      c4_du() { res "$1: $(docker system df --format '{{.Type}}={{.Size}}' | tr '\n' ' ') | $(du -sm /var/lib/docker/* /var/lib/containerd "$DIR" /root /tmp /var/log /home/runner/.docker 2>/dev/null | awk '$1 > 4 {print $2 "=" $1}' | tr '\n' ' ')"; }
+      c4_du "c4build: du before"
       c4_disk "c4build: before"
       for t in 1 2; do
         AWGR_SRC_URL="file://$LOGS/nobuild.tgz" awg-router update </dev/null >"$LOGS/c4build-$t.log" 2>&1; rc=$?
         res "c4build: update $t, no ready image and the build fails: rc=$rc: $(grep -E 'Could not download|Build failed|Not enough' "$LOGS/c4build-$t.log" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-150 | tr '\n' ';')"
         c4_disk "c4build: after failed build $t"
+        c4_du "c4build: du after failed build $t"
       done
       docker images -a --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}' | sed 's/^/image: /'
       upd br 1.27.0; c4_disk "c4build: after a good update"
