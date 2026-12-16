@@ -709,12 +709,12 @@ def fw_rules(port: int, accept: dict) -> dict[str, list[str]]:
 
 # Правила INPUT: где они стоят (решения Ч, Ч3б.03). Порт панель открывает сама, раньше запретов «всем» (решение владельца
 # 2026-12-11 (1)), но запрет человека по адресу отправителя — `ufw deny from X`, `iptables -I INPUT -s X -j DROP`, набор
-# ipset, fail2ban — действует и на порт прокси: наши правила стоят после него. У ufw правила человека — внутри
+# ipset, fail2ban, CrowdSec — действует и на порт прокси: наши правила стоят после него. У ufw правила человека — внутри
 # ufw-before-input (ufw6-… у IPv6), общий отказ — после неё. Меняется всё одной транзакцией iptables-restore: порта без
 # правила не бывает ни на миг, и правило, вставленное в этот миг кем-то ещё, не заденет.
 FW_FAILED = "its INPUT rules were refused: "     # начало строки fw_sync: правило не встало (Ч3б.04)
 _FW_READ = ('for T in iptables ip6tables; do command -v "$T" >/dev/null 2>&1 || continue; echo "AWGR_FW $T"; '
-            '"$T" -w 5 -S INPUT 2>&1 || echo AWGR_FW_FAIL; done; [ -s /proc/net/if_inet6 ] && echo "AWGR_FW v6"; exit 0')
+            '"$T" -w 5 -S 2>&1 || echo AWGR_FW_FAIL; done; [ -s /proc/net/if_inet6 ] && echo "AWGR_FW v6"; exit 0')
 
 
 def _fw_arg(r: list[str], *flags: str) -> str | None:
@@ -744,36 +744,57 @@ def _fw_other_port(r: list[str], port: int) -> bool:
     return True
 
 
-def _fw_spot(rules: list[list[str]], port: int) -> tuple[int, int]:
+def _fw_words(line: str) -> list[str]:
+    """Правило `-A <цепочка> …` словами, без «-A <цепочка>»."""
+    try:
+        return shlex.split(line)[2:]
+    except ValueError:
+        return line.split()[2:]
+
+
+def _fw_means(r: list[str], port: int, chains: dict[str, list[str]], seen: tuple = ()) -> str:
+    """Что чужое правило значит для порта прокси: "ban" — отказ по адресу отправителя, "refuse" — может отказать любому, "" —
+    никому или порта не касается. Своя цепочка — по её содержимому: одни запреты по адресу (CrowdSec, своя MYBANS) — тоже
+    "ban", иначе панель поднимала бы своё правило над ней."""
+    act = _fw_arg(r, "-j", "-g") or ""
+    if act in ("ufw-before-input", "ufw6-before-input") or act.startswith("f2b-"):
+        return "ban"
+    if act in ("", "ACCEPT", "RETURN", "LOG", "NFLOG", "ufw-before-logging-input", "ufw6-before-logging-input"):
+        return ""
+    ipset = r[r.index("--match-set") + 2] if "--match-set" in r[:-2] and _fw_arg(r, "--match-set") else ""
+    if _fw_arg(r, "-s", "--src-range", "--src-cc") or "src" in ipset.split(","):
+        return "ban"
+    if _fw_other_port(r, port) or _fw_arg(r, "--ctstate", "--state") == "INVALID":
+        return ""
+    if act not in chains or act in seen:
+        return "refuse"
+    got = {_fw_means(_fw_words(x), port, chains, (*seen, act)) for x in chains[act]}
+    return "refuse" if "refuse" in got else "ban" if "ban" in got else ""
+
+
+def _fw_spot(rules: list[list[str]], port: int, chains: dict[str, list[str]]) -> tuple[int, int]:
     """Где стоять нашим правилам среди чужих: после первых lo (все запреты по адресу отправителя) и не позже первых hi —
     дальше правило, которое может отказать любому."""
     lo = 0
     for i, r in enumerate(rules):
-        act = _fw_arg(r, "-j", "-g") or ""
-        ipset = r[r.index("--match-set") + 2] if "--match-set" in r[:-2] and _fw_arg(r, "--match-set") else ""
-        source = _fw_arg(r, "-s", "--src-range", "--src-cc") or "src" in ipset.split(",")
-        if act in ("ufw-before-input", "ufw6-before-input") or act.startswith("f2b-") or (source and act != "ACCEPT"):
-            lo = i + 1
-        elif act in ("", "ACCEPT", "LOG", "NFLOG", "ufw-before-logging-input", "ufw6-before-logging-input") or source or \
-                _fw_other_port(r, port) or _fw_arg(r, "--ctstate", "--state") == "INVALID":
-            continue
-        else:
+        what = _fw_means(r, port, chains)
+        if what == "refuse":
             return lo, i
+        if what == "ban":
+            lo = i + 1
     return lo, len(rules)
 
 
 def _fw_restore(have: list[str], want: list[str], port: int) -> str | None:
     """Вход iptables-restore -n: наши правила — нужные и на своём месте (_fw_spot); None — так и стоит. have — строки
-    `-S INPUT`, want — правила без «-A INPUT» (fw_rules)."""
-    rows = []
+    `iptables -S`, want — правила без «-A INPUT» (fw_rules)."""
+    chains: dict[str, list[str]] = {}
     for x in have:
-        if x.startswith("-A INPUT "):
-            try:
-                rows.append((x, shlex.split(x)[2:]))
-            except ValueError:
-                rows.append((x, x.split()[2:]))
+        if x.startswith(("-A ", "-N ")):
+            chains.setdefault(x.split(None, 2)[1], []).extend([x] if x[1] == "A" else [])
+    rows = [(x, _fw_words(x)) for x in chains.pop("INPUT", [])]
     ours = [(x, r) for x, r in rows if (_fw_arg(r, "--comment") or "").startswith(FW_TAG + "-")]
-    lo, hi = _fw_spot([r for x, r in rows if (x, r) not in ours], port)
+    lo, hi = _fw_spot([r for x, r in rows if (x, r) not in ours], port, chains)
     before = []                         # сколько чужих правил перед каждым нашим
     n = 0
     for x, r in rows:

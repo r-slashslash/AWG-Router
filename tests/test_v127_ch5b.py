@@ -347,6 +347,26 @@ class PlaceTest(unittest.TestCase):
                 (("-s 192.0.2.1/32 -j ACCEPT",), 1)):
             self.assertEqual(self.at(*rules), at, rules)
 
+    def test_own_chains_by_what_is_in_them(self):
+        """Своя цепочка человека или программы: одни запреты по адресу (CrowdSec) — запрет; отказывает всем — нет; «всем, кроме
+        своих» — отказ всем. Раньше такая цепочка считалась отказом, и каждую минуту панель ставила своё правило над ней."""
+        crowd = ["-N CROWDSEC_CHAIN", "-A CROWDSEC_CHAIN -m set --match-set crowdsec-blacklists-0 src -m comment --comment \"CrowdSec: a\" "
+                 "-j DROP"]
+        for extra, at in (
+                (crowd, 2),
+                (["-N CROWDSEC_CHAIN", "-N DEEP", "-A CROWDSEC_CHAIN -p tcp -j DEEP", "-A DEEP -s 192.0.2.1/32 -j REJECT"], 2),
+                (["-N CROWDSEC_CHAIN", "-A CROWDSEC_CHAIN -s 10.0.0.0/8 -j RETURN", "-A CROWDSEC_CHAIN -j DROP"], 1),
+                (["-N CROWDSEC_CHAIN", "-N DEEP", "-A CROWDSEC_CHAIN -s 192.0.2.1/32 -j DROP", "-A CROWDSEC_CHAIN -j DEEP",
+                  "-A DEEP -j REJECT"], 1),
+                (["-N CROWDSEC_CHAIN", "-A CROWDSEC_CHAIN -p tcp -m tcp --dport 22 -j DROP"], 1),        # порта не касается
+                ([], 1)):                                                           # не прочитана — считать отказом
+            t = socksbox._fw_restore(S("-j CROWDSEC_CHAIN", "-i lo -j ACCEPT") + extra, WANT, 4777)
+            self.assertIn(f"-I INPUT {at} ", t, extra)
+        self.assertIsNone(socksbox._fw_restore(S("-j CROWDSEC_CHAIN", *ours()) + crowd, WANT, 4777))
+        self.assertIn("-I INPUT 2 ", socksbox._fw_restore(S(*ours(), "-j CROWDSEC_CHAIN") + crowd, WANT, 4777))
+        # пустая цепочка никому не отказывает: дальше неё смотреть можно
+        self.assertIn("-I INPUT 3 ", socksbox._fw_restore(S("-j EMPTY", BAN) + ["-N EMPTY"], WANT, 4777))
+
     def test_in_place_is_left_alone(self):
         o = ours()
         for rules in (o, [BAN, *o], [*UFW[:2], *o, *UFW[2:]], ["-p tcp -m multiport --dports 22 -j f2b-sshd", *o],
@@ -434,6 +454,12 @@ class PlaceRealTest(unittest.TestCase):
         for t, u in (("iptables", "ufw"), ("ip6tables", "ufw6"))[:1 + six]:
             self.assertEqual(self.rules(t), [f"-j {u}-before-logging-input", f"-j {u}-before-input", "OURS", "OURS",
                                              f"-j {u}-after-input"])
+        # цепочка с одними запретами (CrowdSec) — раньше наших и после проверки раз в минуту
+        sh("iptables -F INPUT; iptables -N CROWDSEC_CHAIN; iptables -A CROWDSEC_CHAIN -s 198.51.100.7 -j DROP; "
+           "iptables -I INPUT -j CROWDSEC_CHAIN")
+        for _ in range(2):
+            sync(7400, BOTH)
+            self.assertEqual(self.rules(), ["-j CROWDSEC_CHAIN", "OURS", "OURS"])
         sh("iptables -F INPUT; iptables -A INPUT -p tcp --dport 7400 -j ACCEPT")          # сброс правил — всё снова
         sync(7400, BOTH)
         with mock.patch.object(system, "run", return_value=tr.cp(rc=1)):
