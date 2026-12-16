@@ -237,7 +237,7 @@ docker_arch() { # this server's CPU in Docker's words (amd64, arm64 …)
 # cancelled at this very step went on to the end and took WireGuard and SOCKS5 away (Ч4а.04). Not every timeout knows it (busybox).
 pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log → 130: cancelled (Ctrl+C)
   [ -n "$1" ] || return 1
-  local rc=1 want got try left cut=0 fg=() max="${AWGR_PULL_TIMEOUT:-600}" t0=$SECONDS
+  local rc=1 want got try left cut=0 fg=() max="${AWGR_PULL_TIMEOUT:-600}" t0=$SECONDS t1
   [[ "$max" =~ ^[0-9]+$ ]] || max=600
   timeout --foreground 5 true 2>/dev/null && fg=(--foreground)
   trap 'cut=1' INT
@@ -247,6 +247,7 @@ pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log 
       kill -0 "$$" 2>/dev/null || cut=1       # the installer itself is gone (Ctrl+C in an update: this part runs in the background)
     fi
     [ "$cut" = 0 ] || break
+    t1=$SECONDS
     left=$(( max - (SECONDS - t0) ))
     [ "$max" = 0 ] && left=0                  # no limit
     if [ "$max" != 0 ] && [ "$left" -le 0 ]; then rc=124
@@ -254,8 +255,9 @@ pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log 
     [ "$rc" = 124 ] && echo "no answer in $max s" >>"$3"
     [ "$rc" = 0 ] || [ "$rc" -ge 124 ] && break
     grep -iE "no matching manifest|no space left|cannot connect to the docker daemon" "$3" >/dev/null && break
-    # "no such image" counts only as the first answer: after a cut download ghcr.io gave it for an image it had just been sending
-    [ "$try" = 1 ] && grep -iE "manifest unknown|: not found|denied|unauthorized" "$3" >/dev/null && break
+    # "no such image" is an answer only when it comes at once. With the connection back in the middle of a try, containerd has given up on
+    # the image (30 s), asks for the same digest as a layer and gets 404 for that: "not found" (seen on a server in Russia)
+    [ $(( SECONDS - t1 )) -lt "${AWGR_PULL_FAST:-10}" ] && grep -iE "manifest unknown|: not found|denied|unauthorized" "$3" >/dev/null && break
   done
   trap - INT
   kill -0 "$$" 2>/dev/null || cut=1
@@ -2456,8 +2458,9 @@ build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3
   if [ "$rc" != 0 ] && [ "${#force[@]}" = 0 ]; then   # not when it already was the classic builder
     DOCKER_BUILDKIT=0 docker build --force-rm -t "$1" "$2" >"$3.classic" 2>&1; rc=$?
   fi
-  docker builder prune -f >/dev/null 2>&1             # the build cache would stay on the disk for good
   [ "$known" = 0 ] || build_leftovers "$was"
+  # the build cache would stay on the disk for good; after the images: a piece of it an image still shares is not pruned
+  docker builder prune -f >/dev/null 2>&1
   return "$rc"
 }
 
