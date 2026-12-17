@@ -393,7 +393,7 @@ class SwitchContainerTest(TmpData):
         self.gh.return_value = False
         with dk.patches()[0], dk.patches()[1]:
             system.awg_switch_off_container(NAME)
-        self.gc.assert_called_once_with([51820], forever=True)
+        self.gc.assert_called_once_with([51820])
         self.gc.reset_mock()
         self.gh.return_value = True
         with dk.patches()[0], dk.patches()[1]:
@@ -692,17 +692,17 @@ class EngineOffTest(TmpData):
         with mock.patch.object(Engine, "module_info", return_value={"loaded": True, "version": "3.1", "ok": True}), \
                 mock.patch.object(kernelmod, "block", return_value=None) as blk, \
                 mock.patch.object(kernelmod, "update"), mock.patch.object(system.AwgOff, "start") as start:
-            self.assertEqual(self.e.switch_engine("go")["action"], "restarted")
+            self.assertEqual(self.e.switch_engine("go")["action"], "saved")     # не «перезапускается»: стоит (Ч2а.01)
         blk.assert_called_once()
         start.assert_not_called()
         with mock.patch.object(Engine, "module_info", return_value={"loaded": True, "version": "3.1", "ok": True}), \
                 mock.patch.object(kernelmod, "update"), mock.patch.object(self.e, "restart_server") as rs:
-            self.assertEqual(self.e.switch_engine("kernel")["action"], "restarted")
+            self.assertEqual(self.e.switch_engine("kernel")["action"], "saved")
         rs.assert_not_called()
 
     def test_reconcile_passes_the_switch(self):
         src = read("app", "engine", "__init__.py")
-        self.assertIn("system.discover(awg_on=self.awg_on(st))", src)
+        self.assertIn("system.discover(awg_on=self.awg_on(st), missing_ok=True)", src)
         a = src.index("self._sync_awg_switch(t, st)")
         self.assertLess(a, src.index("self._sync_wg_input(t, st)"))
         self.assertLess(src.index("self._applied_closed = tuple(system.closed_ifaces(t))"),

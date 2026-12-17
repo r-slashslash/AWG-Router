@@ -37,6 +37,9 @@ WG_SETTINGS = "wg_settings"
 # включить там снова
 DNS_GONE = "dns_gone"
 DNS_GONE_SETTINGS = ("dom_filter", "fallback_dns", "fallback_dns_on")
+# сказать один раз после запуска (Engine.tell): [[событие, параметры], …]. В состоянии, а не в памяти: исправление может сделать
+# модуль установщика (перенос, уборка) раньше, чем запустится панель
+TELL = "tell"
 DNS_GONE_FILES = ("dns-set.json", "dns-set-wg.json", "dom-wide.json")
 # один DNS на все протоколы (владелец 2026-12-10 12:29; этап 2.4, часть 2б): серверы DNS, «DNS на сервере» и шифрование —
 # только в settings (protos.DNS_FIELDS). В блоках остальных протоколов они были только в ветке 1.27.0 (этап 2.3, часть 2б) —
@@ -332,11 +335,19 @@ class Store:
     def dns_gone_once(state: dict, source: dict | None = None) -> bool:
         """Один раз для состояния (или копии) до 1.27.0: настройки «фильтра по DNS» и запасного DNS для «Напрямую»
         (DNS_GONE_SETTINGS) — прочь из общих настроек и из настроек протоколов. source — откуда взято состояние (копия).
+        Запасной DNS был включён и действовал («DNS на сервере» включён) — сказать об этом один раз (TELL, Ч6.06): в странах,
+        где шифрованный DNS режут, без него у клиентов «Напрямую» сайты могут не открываться сразу после обновления.
         True — что-то поменялось (впервые или поправлены отметки; файлы фильтра в папке данных тогда убирает
         Store._upgrade — повторно безвредно)."""
-        done = (source if source is not None else state).get("upgraded")
+        src = source if source is not None else state
+        done = src.get("upgraded")
         if isinstance(done, list) and DNS_GONE in done:
             return Store._mark(state, DNS_GONE)
+        was = src.get("settings") if isinstance(src.get("settings"), dict) else {}
+        fb = was.get("fallback_dns")
+        fb = [str(x)[:100] for x in fb if isinstance(x, str) and x.strip()] if isinstance(fb, list) else []
+        if was.get("panel_dns") and was.get("fallback_dns_on") and fb:
+            state[TELL] = [["ev.dns_fallback_gone", {"addr": ", ".join(fb[:4])}]]
         s = state.get("settings") if isinstance(state.get("settings"), dict) else {}
         for sec in [s, *(s.get(p) for p in protos.PROTOS if p != "awg")]:
             if isinstance(sec, dict):

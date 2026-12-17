@@ -597,14 +597,20 @@ def restore_backup(req):
         if kind != "host" and cur is not None and cur.network and sc.network \
                 and cur.network.network != sc.network.network and not engine.srv.subnet_follows_conf(t):
             bad(Msg("err.backup_subnet", backup=str(sc.network.network), now=str(cur.network.network)))
+        # вид подсети — как на «Сервере» (Ч2а6.02: /30 и /32 из копии, поправленной руками, вставали молча, а новому клиенту
+        # адреса уже не было). Та, что у этого сервера и сейчас, — можно: чужой сервер, который панель подхватила с узкой
+        # подсетью, иначе не восстановился бы из своей же копии
+        if not users.subnet_shape_ok(sc.network) and _net(cur) != _net(sc):
+            bad(Msg("err.backup_field", field="server.conf"))
     # нет раздела (копия до 1.27.0, из демо, сервер WireGuard ещё не создан) — сервер WireGuard не трогается (С16)
     wg = _wg_plan(b["server_wg"]) if body.get("server_wg") and b.get("server_wg") is not None else None
     # вход SOCKS5 (этап 2.4, часть 4в): нет раздела (копия до этой части, из демо, вход не включали) или галочки — не трогается
     sx = _socks_plan(b["server_socks"]) if body.get("server_socks") and b.get("server_socks") is not None else None
-    _check_subnets(sc, wg, sx)
+    _check_subnets(sc, wg, sx, cur)
     notes = _plan_ports(t, sc, cur, off, wg, sx)
 
     moved = store.mutate(lambda st: restore_state(st, new))
+    engine.tell()               # настройка копии, которой больше нет, была включена (Store: TELL)
     engine.traffic.replace(b.get("traffic") or {})
     if moved:
         engine.event("warn", Msg("ev.restored_addrs", where=moved[:6], n=len(moved)))
@@ -692,12 +698,20 @@ def _socks_port_now() -> int | None:
     return sc.port if sc is not None and sc.port else None
 
 
-def _check_subnets(sc, wg, sx=None) -> None:
+def _net(sc) -> str | None:
+    """Подсеть из конфига строкой; None — конфига или подсети нет."""
+    return str(sc.network.network) if sc is not None and sc.network else None
+
+
+def _check_subnets(sc, wg, sx=None, cur=None) -> None:
     """Подсети серверов после восстановления — одна проверка (users.subnet_clash, как смена на «Сервере»): подсеть из копии
     не на подсети другого протокола такой, какой та станет (из этой же копии или нынешняя этого сервера, у выключенного — с
     диска и «последний рабочий»), и не на сети связи маршрутизатора. У маршрутизатора две одинаковые подсети — ответы не тому
-    серверу: у всех клиентов одного из протоколов нет интернета, а панель «зелёная» (проверка Ц, Ц1-01). Отказ — до записи."""
+    серверу: у всех клиентов одного из протоколов нет интернета, а панель «зелёная» (проверка Ц, Ц1-01). И не на сети самого
+    сервера (Docker, его адреса; Ч2а6.05) — кроме подсети, которая у протокола здесь и сейчас (cur — конфиг AmneziaWG): копия
+    этого же сервера возвращается как есть. Отказ — до записи."""
     restored = {}
+    now = {"awg": _net(cur), "wg": _net(wg["old"]) if wg is not None else None, "socks": _net(sx["old"]) if sx is not None else None}
     if sc is not None and sc.network:
         restored["awg"] = str(sc.network.network)
     if wg is not None:
@@ -708,11 +722,13 @@ def _check_subnets(sc, wg, sx=None) -> None:
         others = [(q, str(n)) for q, n in engine.srv._other_nets_of(p) if q not in restored]
         others += [(q, n) for q, n in restored.items() if q != p]
         hit = engine.srv.subnet_clash(restored[p], others)
-        if hit is None:
+        if hit is None or hit[0] == "here" and restored[p] == now.get(p):
             continue
         title = protos.TITLE.get(p, p)
         if hit[0] == "link":
             bad(Msg("err.backup_subnet_link", proto=title, backup=restored[p], net=hit[1]))
+        if hit[0] == "here":
+            bad(Msg("err.backup_subnet_here", proto=title, backup=restored[p], net=hit[1]))
         if p == "awg" and hit[0] == "wg":           # подсеть WireGuard этого сервера (копия его не трогает)
             bad(Msg("err.backup_subnet_wg", backup=restored[p], net=hit[1]))
         bad(Msg("err.backup_subnet_proto", proto=title, backup=restored[p], other=protos.TITLE.get(hit[0], hit[0]),

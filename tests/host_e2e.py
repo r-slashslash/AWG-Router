@@ -1192,13 +1192,13 @@ def own_dns_host(eng, passes, wpk, apk):
     for who, ns, a in (("WireGuard", WC_NS, wdns), ("AmneziaWG", AC_NS, adns)):
         got = wait_probe(ns, ok_dns, "dns", a, "dom.test", secs=30)
         check(f"{who}: DNS на сервере на адресе своего протокола отвечает", ok_dns(got), got)
-    # программа упала — панель поднимает её снова (пауза «после падения» — 60 с, в тесте не ждать её)
+    # программа упала — панель поднимает её снова: проработала дольше DNS_LIVED — сразу, без паузы в 60 с (Ч1а.02)
+    time.sleep(max(0.0, dns_mod.DNS_LIVED + 1 - (time.time() - eng.dns.started)))
     p = eng.dns.proc
     p.kill()
     p.wait(10)
     got_w = probe(WC_NS, "dns", "9.9.9.9", "dom.test", timeout=8)
     check("программа DNS упала: клиенту WireGuard имён нет (тест видит дорогу)", not got_w.startswith("DNS rcode=0"), got_w)
-    eng._dns_retry = 0.0
     passes(2)
     got_w = wait_probe(WC_NS, ok_dns, "dns", "9.9.9.9", "dom.test", secs=30)
     got_a = wait_probe(AC_NS, ok_dns, "dns", "9.9.9.9", "dom.test", secs=30)
@@ -1293,7 +1293,7 @@ def dns_by_proto_host(eng, passes, wpk, apk):
               got.startswith("DNS rcode=3"), got)
     tab = table()
     check("…перехват — с каждого интерфейса к адресу его сервера, 853 — обоим",
-          'iifname "awg0" ip daddr' in tab and f'iifname "{config.WG_IFACE}" ip daddr' in tab
+          'iifname "awg0" udp dport 53 dnat to' in tab and f'iifname "{config.WG_IFACE}" udp dport 53 dnat to' in tab
           and f'iifname {{ "awg0", "{config.WG_IFACE}" }} tcp dport 853' in tab, tab[-900:])
     check("мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
 
@@ -1709,6 +1709,19 @@ def uninstall_kept_host(eng, st, passes) -> None:
           not away_table() and not os.path.exists(away), (away_table()[-200:], os.path.exists(away)))
     got = wait_probe(AC_NS, lambda g: g == want, "dns", "9.9.9.9", "plain.test", secs=45)
     check("2.4, 2д: панель снова — DNS клиента AmneziaWG перехвачен её программой", got == want, got)
+    # проверка Ч, Ч1б.01: таблица «DNS без панели» осталась при правилах панели (служба сервера поставила её одновременно с
+    # проходом) — на запрос к адресу сервера отвечает программа (сигнал Firefox — «нет такого имени»), а не первый сервер DNS
+    # прямо с хоста, мимо выхода клиента
+    sh("nft", "-f", "-", input=dnsaway.ruleset(["awg0"], [aaddr], S_DNS))
+    try:
+        got = [probe(AC_NS, "dns", a, CANARY) for a in (aaddr, "9.9.9.9")]
+        check("Ч1б.01: таблица осталась при правилах панели — DNS клиента у её программы", bool(away_table())
+              and all(g.startswith("DNS rcode=3") for g in got), got)
+        sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
+        got = wait_probe(AC_NS, lambda g: g == want, "dns", aaddr, CANARY, secs=8)
+        check("…без правил панели ту же таблицу клиент видит (тест видит дорогу)", got == want, got)
+    finally:
+        sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
 
 
 def wg_addr() -> str:

@@ -19,7 +19,6 @@ import ipaddress
 import json
 import logging
 import os
-import random
 import re
 import shutil
 import socket
@@ -91,14 +90,24 @@ class _UnixHTTP(http.client.HTTPConnection):
         self._path = path
 
     def connect(self):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            s.settimeout(self.timeout)
-            s.connect(self._path)
-        except OSError:
-            s.close()                   # Docker нет или он перезапускается: сокет не оставлять сборщику мусора
-            raise
-        self.sock = s
+        """Файл сокета мёртв или пропал (config.DOCKER_SOCK_MOUNT: Docker пересоздал его на хосте, Ч6.10) — тот же сокет хоста
+        через корень PID 1; до 1.27.0 панель до своего перезапуска не видела Docker вовсе."""
+        paths = [self._path] + ([config.DOCKER_SOCK_HOST] if self._path == config.DOCKER_SOCK_MOUNT else [])
+        first = None
+        for path in paths:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                s.settimeout(self.timeout)
+                s.connect(path)
+            except OSError as e:
+                s.close()               # Docker нет или он перезапускается: сокет не оставлять сборщику мусора
+                first = first or e
+                if path != self._path or isinstance(e, (ConnectionRefusedError, FileNotFoundError)):
+                    continue
+                break                   # не ответил за срок — не «мёртвый файл»: второй раз столько же не ждать
+            self.sock = s
+            return
+        raise first
 
 
 def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | None = None):
@@ -317,15 +326,32 @@ class Target:
             return None
 
     def write_file(self, p: str, text: str, mode: int = 0o600) -> None:
-        hp = self.host_path(p)
-        os.makedirs(os.path.dirname(hp), exist_ok=True)
-        tmp = f"{hp}.awgr-{os.getpid()}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())        # конфиг сервера с клиентами: после сбоя питания не должен оказаться пустым
-        os.replace(tmp, hp)
+        self.write_files([(p, text, mode)])
+
+    def write_files(self, files: list[tuple[str, str, int]]) -> None:
+        """Файлы [(путь, текст, права)] — все или ни одного (решения Ч, Ч3б.02): сначала временные рядом, потом
+        переименования — им места на диске не нужно. Раньше на почти полном диске конфиг записывался, а имена нет: панель
+        отвечала ошибкой, клиента в списке уже не было, а сервер его пускал. Не вышло — временные прочь: в них ключи и
+        пароли, и занятое ими место не даёт вернуть прежний файл."""
+        tmps = []
+        try:
+            for p, text, mode in files:
+                hp = self.host_path(p)
+                os.makedirs(os.path.dirname(hp), exist_ok=True)
+                tmp = f"{hp}.awgr-{os.getpid()}"
+                tmps.append((tmp, hp))
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+                with os.fdopen(fd, "w") as f:
+                    f.write(text)
+                    f.flush()
+                    os.fsync(f.fileno())    # конфиг сервера с клиентами: после сбоя питания не должен оказаться пустым
+            for tmp, hp in tmps:
+                os.replace(tmp, hp)
+        except BaseException:
+            for tmp, _ in tmps:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+            raise
 
     # ------------------------------------------------------------- сервер
     @property
@@ -428,7 +454,8 @@ class ContainerTarget(Target):
         смена движка). Контейнер, который правил панели сам не ставит, — через ворота порта, как запуск после
         перезагрузки (О1): без них клиенты, переподключившиеся раньше правил в новой сети, шли мимо выходов и
         «Блокировать» (проверка У, У7). Открывает их проход после правил; Docker отказал — сразу: контейнер не
-        поднимался заново, а VPN был бы закрыт GATE_SECS зря."""
+        поднимался заново, а VPN был бы закрыт зря. Docker не ответил за срок — не открывать: контейнер может запуститься
+        и позже; откроет проход, который увидит стража на месте."""
         ports = []
         if not self.sets_own_rules():
             try:
@@ -439,7 +466,7 @@ class ContainerTarget(Target):
             gate_close(ports)
         try:
             docker_api("POST", f"/containers/{urllib.parse.quote(self.name)}/{action}", timeout=40)
-        except BaseException:
+        except SysError:
             gate_open(ports=ports)          # только свои: ворота другого входа держат его до его стража (этап 2.2)
             raise
 
@@ -694,25 +721,31 @@ class AwgOff(Target):
     (path_of), контейнера, поставленного не панелью, — через Docker (GET/PUT …/archive работают и у остановленного).
     hand — выключатель «включён», а контейнер остановлен командой Docker (`docker stop`, этап 2.3, часть 1г; ответ владельца
     2026-12-07 08:38): цель как у выключенного — маршрутизатор, выходы и сервер WireGuard работают дальше, а не «контейнера
-    нет»; запускает его только человек (или Docker при своём перезапуске), отказ на запуск — «остановлен командой Docker»."""
+    нет»; запускает его только человек (или Docker при своём перезапуске), отказ на запуск — «остановлен командой Docker».
+    missing — контейнера нет вовсе (`docker system prune` удаляет и выключенный; awg_gone) или сервера нет на хосте (Ч2а2.01): цель
+    та же — WireGuard, SOCKS5 и их выключатели работают дальше. Файлы своего контейнера лежат на диске — сервер из них, вернёт
+    его установщик; файлов нет (ключи были внутри контейнера, поставленного не панелью) — exists ложно: клиентов AmneziaWG нет."""
     kind = "off"
     proto = "awg"
 
     def __init__(self, name: str, iface: str, conf_path: str, base_kind: str, path_of=None, started: str = "",
-                 hand: bool = False):
+                 hand: bool = False, missing: bool = False):
         Target.__init__(self, name, 0, iface, conf_path, started)
         self.base_kind = base_kind
         self.hand = hand
+        self.missing = missing
         self._path_of = path_of
         self.exists = self.read_file(conf_path) is not None
 
     def off_msg(self) -> Msg:
-        """Почему живого сервера нет: выключен выключателем или остановлен командой Docker."""
+        """Почему живого сервера нет: выключен выключателем, остановлен командой Docker или его контейнера нет."""
+        if self.missing:
+            return Msg("sys.host_no_server" if self.base_kind == "host" else "srv.awg_gone")
         return Msg("srv.awg_stopped") if self.hand else Msg("srv.awg_off")
 
     @property
     def key(self) -> str:
-        return f"{'hand' if self.hand else 'off'}:{self.name}:{self.started}"
+        return f"{'gone' if self.missing else 'hand' if self.hand else 'off'}:{self.name}:{self.started}"
 
     def host_path(self, p: str) -> str:
         hp = self._path_of(p) if self._path_of else None
@@ -724,18 +757,20 @@ class AwgOff(Target):
     def read_file(self, p: str) -> str | None:
         if self._path_of and self._path_of(p):
             return Target.read_file(self, p)
-        return _archive_read(self.name, p)
+        return None if self.missing else _archive_read(self.name, p)
 
-    def write_file(self, p: str, text: str, mode: int = 0o600) -> None:
-        if self._path_of and self._path_of(p):
-            Target.write_file(self, p, text, mode)
+    def write_files(self, files: list[tuple[str, str, int]]) -> None:
+        if self._path_of and all(self._path_of(p) for p, _, _ in files):
+            Target.write_files(self, files)
             return
-        d, n = os.path.split(p)
+        if self.missing:
+            raise SysError(self.off_msg())
+        d = os.path.dirname(files[0][0])            # конфиг и имена — рядом: одним архивом
         try:
             docker_api("PUT", f"/containers/{urllib.parse.quote(self.name)}/archive?path={urllib.parse.quote(d)}",
-                       body=_tar_one(n, text, mode), timeout=30)
+                       body=_tar([(os.path.basename(p), text, mode) for p, text, mode in files]), timeout=30)
         except (SysError, OSError) as e:
-            raise OSError(f"{self.name}: {p}: {e}") from None
+            raise OSError(f"{self.name}: {files[0][0]}: {e}") from None
 
     def ns(self, cmd, **kw):
         raise SysError(self.off_msg())
@@ -830,9 +865,7 @@ def awg_off_container(name: str, hand: bool = False) -> AwgOff:
     if config.AWG_IFACE:
         iface = config.AWG_IFACE
     else:
-        names = sorted(os.listdir(host)) if host and os.path.isdir(host) else _archive_list(name, config.AWG_DIR)
-        confs = sorted((n for n in names if n.endswith(".conf") and not n.startswith("awgr-")),
-                       key=lambda n: (n != "awg0.conf", n))
+        confs = _confs(os.listdir(host) if host and os.path.isdir(host) else _archive_list(name, config.AWG_DIR))
         if not confs:
             raise SysError(Msg("sys.no_conf", name=name, dir=config.AWG_DIR))
         iface = confs[0][:-5]
@@ -864,15 +897,85 @@ def awg_hand_stopped() -> str | None:
     return name if _stopped_by_hand(info) else None
 
 
+def awg_gone(hand: bool = False) -> AwgOff | None:
+    """Режим контейнера: контейнера AmneziaWG нет ни в каком виде (Ч2а2.01). Выключенный — остановленный контейнер (а у новой
+    установки — ни разу не запущенный), и обычная уборка диска `docker system prune` его удаляет; удаляют и руками. Панель
+    тогда теряла цель: выходы клиентов WireGuard и SOCKS5 вставали, вкладка «Сервер» пустела, а выключенный SOCKS5 держал порт
+    открытым. → сервер из его файлов (AwgOff, missing), hand — выключатель AmneziaWG «включён»; None — контейнер есть (упал,
+    перезапускается, переименован прерванной сменой порта — его вернёт recover_renamed) или его сейчас пересоздаёт установщик.
+    Docker не ответил — исключение: «не знаю», а не «нет»."""
+    from . import selfupdate          # selfupdate импортирует system: здесь — при вызове
+    # переход режима оборван: сервер вернёт recover_renamed или следующий запуск установщика. Но если он уже на хосте, своего
+    # контейнера не будет, и ждать нечего: маршрутизатор, WireGuard и SOCKS5 работают без него (Ч4б.02)
+    moved = bool(_cut_move_name()) and _served_by_host()
+    if selfupdate.installer_running() or _mode_move_marked() and not moved:
+        return None
+    name = config.AWG_CONTAINER
+    if name:
+        if docker_get(f"/containers/{urllib.parse.quote(name)}/json") is not None:
+            return None
+    else:
+        mark = _port_mark_get().get("old")
+        for n in {x.lstrip("/") for c in docker_get("/containers/json?all=1") or [] for x in c.get("Names", [])}:
+            # сервер уже на хосте — отложенные не в счёт все: и контейнер приложения давнего переноса («-app-») вернулся бы зря
+            if n in ("amnezia-awg", "amnezia-awg2") if moved else \
+                    n.startswith("amnezia-awg") and (n == mark or not _ASIDE.fullmatch(n)):
+                return None
+        name = awg_off_load().get("name") or "amnezia-awg2"
+    host = _own_server_dir()
+    iface = config.AWG_IFACE or "awg0"
+    if host and not config.AWG_IFACE:
+        iface = next(iter(_confs(os.listdir(host))), "awg0.conf")[:-5]
+    root = config.AWG_DIR.rstrip("/") + "/"
+    return AwgOff(name, iface, f"{root}{iface}.conf", "container",
+                  (lambda p: host + "/" + p[len(root):] if p.startswith(root) else None) if host else None,
+                  hand=hand, missing=True)
+
+
+def _own_server_dir() -> str | None:
+    """Папка сервера своего контейнера на диске хоста (<установка>/awg-server/data) — когда последним сервером AmneziaWG был он:
+    рядом с контейнером, поставленным не панелью (запись в app-autostart.json или запись выключателя «не свой»), в ней
+    могут лежать файлы прежнего, давно заменённого сервера."""
+    from . import selfupdate
+    rec = awg_off_load()
+    if _app_saved() or rec.get("mode") == "container" and not rec.get("own"):
+        return None
+    try:
+        d = config.HOST_ROOT + os.path.join(selfupdate.host_dir(), "awg-server", "data")
+    except Exception:  # noqa: BLE001 — папка установки не известна
+        return None
+    return d if os.path.isdir(d) else None
+
+
+def _confs(names) -> list[str]:
+    """Конфиги сервера среди имён файлов его папки: awg0 — первым (как _container_target)."""
+    return sorted((n for n in names if n.endswith(".conf") and not n.startswith("awgr-")),
+                  key=lambda n: (n != "awg0.conf", n))
+
+
 def awg_off_host(t: "HostTarget") -> AwgOff:
-    """Сервер AmneziaWG на хосте выключен (служба остановлена): его файлы — те же, что у HostTarget."""
-    return AwgOff("host", t.iface, t.conf_path, "host", t.host_path, "host")
+    """Сервер AmneziaWG на хосте выключен (служба остановлена): его файлы — те же, что у HostTarget. Конфига нет (сервер ещё не
+    создан или удалён руками) — missing: WireGuard и SOCKS5 работают без него (Ч2а2.01)."""
+    return AwgOff("host", t.iface, t.conf_path, "host", t.host_path, "host", missing=not t.exists)
 
 
 def awg_is_off(t) -> bool:
     """Сервер AmneziaWG этой цели выключен (Р3, С7): его подсеть не в правилах маршрутизатора, его интерфейс на хосте закрыт,
     его вход не ведётся (страж, ворота, «интерфейс пропал»)."""
     return isinstance(getattr(t, "server", None), AwgOff) if isinstance(t, Target) else False
+
+
+def awg_absent(t) -> bool:
+    """Сервера AmneziaWG нет совсем — ни контейнера, ни файлов (Ч2а2.01): «клиентов нет», а не «подсеть не прочиталась»."""
+    s = getattr(t, "server", None) if isinstance(t, Target) else None
+    return isinstance(s, AwgOff) and s.missing and not s.exists
+
+
+def awg_place(t) -> str | None:
+    """Подсеть AmneziaWG, рядом с которой выбирается подсеть нового сервера WireGuard или входа SOCKS5. Сервера AmneziaWG нет —
+    место под него: та, с которой его создаст установщик. None — не прочиталась: новый сервер ждёт (Ц1-01)."""
+    net = _client_net(server_of(t)) if t.kind == "host" else t.client_net()
+    return net or (config.AWG_INIT_SUBNET if awg_absent(t) else None)
 
 
 # ------------------------------------------- выключатель AmneziaWG (1.27.0, этап 2.3, часть 1б; Р3, С7)
@@ -957,12 +1060,16 @@ def awg_off_pending_back() -> str | None:
             return None
         text = srv.read_file(srv.conf_path)
         cur = awgserver.parse(text) if text else None
+        stays = cur is not None and not cur.fits(last)      # клиенты — из новой подсети: она и остаётся (Ч6.12)
         if cur is not None and not cur.same_interface(last):
             srv.write_file(srv.conf_path, cur.with_interface(last).render())
     except (SysError, OSError) as e:
         return f"AmneziaWG: the port, subnet or masking changed while it was off could not be undone: {e}"
     rec.pop("last", None)
     awg_off_save(rec)
+    if stays:
+        return ("AmneziaWG: the port or masking changed while it was off are dropped — it starts with the ones it last ran with; "
+                "its new subnet stays: its clients have their addresses there")
     return ("AmneziaWG: the port, subnet or masking changed while it was off are dropped — it starts with the settings it "
             "last ran with")
 
@@ -991,9 +1098,9 @@ def awg_switch_off_container(name: str) -> bool:
     политика перезапуска; своему — закрытый файл стража (запущенный руками до следующего прохода start.sh не пускает
     клиентов никуда); потом политика «no» (перезагрузка между шагами не должна поднять его снова; у контейнера,
     поставленного не панелью, — как всегда у него, app_autostart_off: его собственная политика — в app-autostart.json);
-    потом остановка; и порт на хосте — воротами без срока (Р3 «порт закрыт»: запущенный руками контейнер не панелью
-    иначе до следующего прохода вёл бы клиентов своим NAT мимо маршрутизатора). Каждый проход — по факту: запущен
-    руками — снова, ворот нет — снова. → True — остановили сейчас (был запущен)."""
+    потом остановка; и порт на хосте — воротами (Р3 «порт закрыт»: запущенный руками контейнер не панелью
+    иначе до следующего прохода вёл бы клиентов своим NAT мимо маршрутизатора), пока его не занял кто-то другой (Ч6.24).
+    Каждый проход — по факту: запущен руками — снова, ворот нет — снова. → True — остановили сейчас (был запущен)."""
     q = urllib.parse.quote(name)
     info = docker_get(f"/containers/{q}/json") or {}
     if not info:
@@ -1013,8 +1120,10 @@ def awg_switch_off_container(name: str) -> bool:
         if own is None:
             own = "awgr-guard" in (_archive_read(name, "/opt/amnezia/start.sh") or "")
         n = int(pol.get("MaximumRetryCount") or 0)
-        rec = {"mode": "container", "name": name, "own": bool(own), "at": time.time(),
-               "policy": (f"{cur}:{n}" if cur == "on-failure" and n else cur) if own else "no"}
+        # своему «no» ставит только эта функция (запись пропала, пока он был выключен): прежняя — «always», как у любого
+        # своего. С «no» в записи включение, откат и удаление оставляли его без автозапуска — после перезагрузки VPN нет (Ч2а3.02)
+        was = "always" if cur == "no" else f"{cur}:{n}" if cur == "on-failure" and n else cur
+        rec = {"mode": "container", "name": name, "own": bool(own), "at": time.time(), "policy": was if own else "no"}
         awg_off_save(rec)                               # сначала запомнить: иначе вернуть было бы нечего
     if rec.get("own"):
         d = routernet.input_dir(name)
@@ -1042,9 +1151,34 @@ def awg_switch_off_container(name: str) -> bool:
         log.info("AmneziaWG: off — %s is stopped and doesn't start by itself", name)
         stopped = True
     ports = _udp_ports(info)
-    if ports and not gate_has(ports):
-        gate_close(ports, forever=True)
+    # порт выключенного держит чужая программа (его и выключили ради неё): ворота отбрасывали бы каждый её пакет, чьим бы он ни
+    # был (Ч6.24). Наш контейнер тогда и руками не запустить — порт занят; освободится — ворота вернёт следующий проход.
+    # Остановили только что — порт ещё держит сам Docker: решит следующий проход
+    alien = [] if stopped else [p for p in ports if p in udp_held()]
+    if alien and gate_ports() & set(alien):
+        log.info("AmneziaWG: off, its port %s is used by another program — not closed any more", alien)
+        gate_open(ports=alien, always=True)
+    rest = [p for p in ports if p not in alien]
+    if rest and not gate_has(rest):
+        gate_close(rest)
     return stopped
+
+
+def udp_held(paths=("/proc/net/udp", "/proc/net/udp6")) -> set[int]:
+    """Порты UDP, которые сейчас слушает программа на хосте (панель — в его сети; опубликованный порт другого контейнера держит
+    сам Docker). Сокет с собеседником — чей-то исходящий запрос со случайного порта, а не служба."""
+    out = set()
+    for path in paths:
+        try:
+            with open(path) as f:
+                next(f, None)
+                for line in f:
+                    x = line.split()
+                    if len(x) > 2 and int(x[2].rsplit(":", 1)[-1], 16) == 0:
+                        out.add(int(x[1].rsplit(":", 1)[1], 16))
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
 
 
 def gate_has(ports) -> bool:
@@ -1132,7 +1266,7 @@ def awg_switch_on_container(ready=None) -> str | None:
             gate_close(ports)
             try:
                 docker_api("POST", f"/containers/{q}/start", timeout=40)
-            except BaseException:
+            except SysError:                        # отказ; не ответил за срок — может запуститься и позже: закрыто
                 gate_open(ports=ports)
                 raise
             if pending and not _holds(lambda: _iface_in(name, srv.iface)):
@@ -1292,6 +1426,8 @@ def awg_switch_on_host(t: "HostTarget") -> bool:
     log.warning("AmneziaWG: %s did not come up with the new settings — the previous ones are back", t.unit)
     t.native(["systemctl", "stop", t.unit], check=False, timeout=60)
     t.write_file(t.conf_path, cur.with_interface(last).render())
+    if cur.port != last.port:
+        open_firewall_udp(t, last.port)         # сервер, переехавший из контейнера выключенным: ufw о прежнем порте не знал
     t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
     awg_off_drop()
     awg_switched.append(("back", t.unit))
@@ -1310,7 +1446,8 @@ class RouterTarget(Target):
         super().__init__(name, pid, iface, f"{routernet.ROUTER_DIR}/router", started)
         self._server = server
         self.link = link                 # routernet.layout + вид сети
-        self.exists = server.exists
+        # контейнера AmneziaWG и его файлов нет — не «не прочитался»: маршрутизатор с WireGuard и SOCKS5 работает (Ч2а2.01)
+        self.exists = server.exists or bool(getattr(server, "missing", False))
         # вход WireGuard (этап 2.2; Engine._sync_wg_input): wg — работающий контейнер (WgTarget) или None; wg_net — подсеть его
         # клиентов из конфига на диске, пока WireGuard включён, — и когда контейнер перезапускается: правила маршрутизатора
         # не пересобираются из-за его перезапуска (со списком России это секунды на 1 vCPU); wg_files — его файлы на диске
@@ -1423,12 +1560,18 @@ def client_groups(t, strict: bool = False) -> list[tuple[str, str, str]]:
 def closed_ifaces(t) -> list[str]:
     """Интерфейсы серверов на хосте, пока они не клиентские: WireGuard выключен или конфига нет, AmneziaWG выключен (этап
     2.3, часть 1б) — с них ничего не пересылается: запущенный руками до следующего прохода сервер не пускает клиентов мимо
-    правил (С7)."""
+    правил (С7). И кабель входа SOCKS5, чья подсеть не прочиталась (Ч6.01)."""
     if getattr(t, "kind", None) != "host":
         return []
     out = [t.iface] if awg_is_off(t) else []
-    if config.WG_IFACE not in client_ifaces(t):
+    mine = client_ifaces(t)
+    if config.WG_IFACE not in mine:
         out.append(config.WG_IFACE)
+    # вход SOCKS5: кабель к хосту лежит, а подсеть его пользователей в этот проход не известна (папка установки не нашлась,
+    # испорченный socks.conf) — закрыт: пересылку и NAT его подсети панель поставила раньше, и без строк о нём пользователи шли
+    # прямо с сервера мимо выходов и «Блокировать» (Ч6.01). Кабеля нет (вход выключен) — и закрывать нечего
+    if config.SOCKS_IFACE not in mine and os.path.isdir(f"/sys/class/net/{config.SOCKS_IFACE}"):
+        out.append(config.SOCKS_IFACE)
     return out
 
 
@@ -1552,16 +1695,22 @@ def _endpoint(ep: dict, short: str) -> dict:
     return out
 
 
-def _tar_one(name: str, text: str, mode: int = 0o600) -> bytes:
+def _tar(files: list[tuple[str, str, int]]) -> bytes:
+    """Архив из [(имя, текст, права)] — тело `PUT /containers/<имя>/archive`."""
     import io
     import tarfile
-    data = text.encode()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tf:
-        ti = tarfile.TarInfo(name)
-        ti.size, ti.mode, ti.mtime = len(data), mode, int(time.time())
-        tf.addfile(ti, io.BytesIO(data))
+        for name, text, mode in files:
+            data = text.encode()
+            ti = tarfile.TarInfo(name)
+            ti.size, ti.mode, ti.mtime = len(data), mode, int(time.time())
+            tf.addfile(ti, io.BytesIO(data))
     return buf.getvalue()
+
+
+def _tar_one(name: str, text: str, mode: int = 0o600) -> bytes:
+    return _tar([(name, text, mode)])
 
 
 def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_port: int,
@@ -1776,6 +1925,8 @@ def _iface_in(name: str, iface: str) -> bool:
 # под обычным именем тогда есть, и возврата нет.
 RECOVER_AFTER = 60
 _RENAMED = re.compile(r"(amnezia-awg2?)-(?:old|prev|app)-\d{8}-\d{6}")
+# отложены нарочно, сервером им уже не быть (awg_gone); «-next-» — новый контейнер выключенного, которому обновление не успело дать имя
+_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved|next)-\d{8}-\d{6}")
 recovered: list[str] = []          # что вернули (движок пишет это в журнал событий)
 undone: list[str] = []             # кому вернули прежний конфиг после смены порта, оборванной до остановки (Л4.07)
 
@@ -1789,10 +1940,44 @@ def _docker_time(s) -> float:
         return 0.0
 
 
-def recover_renamed() -> str | None:
+_MOVED = re.compile(r"amnezia-awg2?-moved-\d{8}-\d{6}")
+
+
+def _cut_move_name() -> str | None:
+    """Перенос «контейнер → хост» (install.sh, move_server) начат и не закончен: контейнер, который он откладывает. Имя — во
+    второй строке data/mode-from: она пишется до первого изменения, а файл уходит, когда запущена новая панель."""
+    try:
+        with open(os.path.join(config.DATA_DIR, "mode-from")) as f:
+            line = (f.read().split("\n") + [""])[1]
+    except OSError:
+        return None
+    m = re.fullmatch(r"(amnezia-awg2?) [a-z-]+", line)
+    return m.group(1) if m else None
+
+
+def _served_by_host() -> bool:
+    """Сервер AmneziaWG уже на хосте: служба включена (или выключатель панели записан о хосте) — граница та же, что у установщика
+    (recover_move): до включённой службы там может не быть ни правил «до панели», ни имён клиентов. Не узнать — «на хосте»:
+    вернуть контейнер рядом с работающим сервером хуже, чем подождать установщика."""
+    if awg_off_load().get("mode") == "host":
+        return True
+    t = HostTarget(config.AWG_IFACE or "awg0")
+    if not t.exists:
+        return False
+    try:
+        return t.native(["systemctl", "is-enabled", "--quiet", t.unit], check=False, timeout=20).returncode == 0
+    except (SysError, OSError, subprocess.SubprocessError) as e:
+        log.warning("is the AmneziaWG server on the host in service: %s", e)
+        return True
+
+
+def recover_renamed(start: bool = True) -> str | None:
     """Контейнер сервера, оставшийся переименованным после прерванной смены порта или обновления: вернуть ему
     имя и автозапуск и запустить. Смена порта, прерванная ещё до переименования, оставляет контейнер с обычным
-    именем выключенным и без автозапуска — его тоже. → имя или None."""
+    именем выключенным и без автозапуска — его тоже. Так же — перенос сервера на хост, оборванный выключением (Ч4б.02):
+    контейнер остановлен или уже отложен («-moved-»), а сервера на хосте нет. start=False — AmneziaWG выключен в панели:
+    отложенному переносом или обновлением («-prev-»: выключенный установщик тоже делает заново из нового образа, Ч6.26) —
+    только имя (сервер тогда снова «выключен», а не «контейнера нет»). → имя или None."""
     if config.AWG_MODE != "container" or config.AWG_CONTAINER:
         return None
     try:
@@ -1807,9 +1992,24 @@ def recover_renamed() -> str | None:
     # установщик, ставя новый сервер вместо неисправного, — нарочно, его не возвращаем
     mark = _port_mark_get()
     mf = _RENAMED.fullmatch(str(mark.get("old") or ""))
+    # оборванный перенос на хост — первым: рядом может лежать и контейнер приложения давнего переноса («-app-»), и он не
+    # сервер этих клиентов; сервер уже на хосте — не возвращать никого
+    moving = _cut_move_name()
+    if moving and moving not in names and _served_by_host():
+        return None
+    if not start and not moving and not (mf and "-prev-" in mark["old"] and mark["old"] in names and mf.group(1) not in names):
+        return None
     cands = sorted((n for n in names if _RENAMED.fullmatch(n) and ("-prev-" in n or "-app-" in n or n == mark.get("old"))),
                    key=lambda n: n[-15:])
-    if cands:
+    if not start and not moving:
+        old, name = mark["old"], mf.group(1)
+    elif moving:
+        name = moving
+        old = name if name in names else max((n for n in names if _MOVED.fullmatch(n) and n.startswith(f"{name}-moved-")),
+                                             key=lambda n: n[-15:], default=None)
+        if old is None or old == name and not start:
+            return None
+    elif cands:
         old = cands[-1]
         name = _RENAMED.fullmatch(old).group(1)
         if name in names:
@@ -1841,20 +2041,35 @@ def recover_renamed() -> str | None:
             # в нём уже конфиг с новым портом, а Docker открывает прежний: без возврата конфига VPN бы не заработал
             docker_api("PUT", f"/containers/{q(old)}/archive?path={q(mark['dir'])}",
                        body=_tar_one(f"{mark['iface']}.conf", mark["conf"]), timeout=30)
+        if moving and old != name:
+            _host_move_undo()
         if old != name:
             docker_api("POST", f"/containers/{q(old)}/rename?name={q(name)}")
+        if not start:
+            log.warning("container %s was set aside by an interrupted move to the host or update: its name %s is back", old, name)
+            if by_mark:
+                _port_mark(None)
+            return name
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
         _gate_app(name, info)
         docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
     except (SysError, OSError) as e:
         log.warning("container %s left off, could not bring it back: %s", old, e)
         return None
-    log.warning("container %s was left off by an interrupted port change or update: brought back as %s and started",
+    log.warning("container %s was left off by an interrupted port change, update or move: brought back as %s and started",
                 old, name)
     if by_mark:
         _port_mark(None)
     recovered.append(name)
     return name
+
+
+def _host_move_undo() -> None:
+    """Что оборванный перенос успел написать на хост, а в службу не включил, — в сторону, как при неудаче переноса (и как
+    recover_move установщика): иначе следующий перенос на хост отказал бы («уже есть»), а установщик спрашивал бы о нём."""
+    if HostTarget(config.AWG_IFACE or "awg0").exists:
+        from . import movehost            # movehost импортирует system: здесь — при вызове
+        movehost.undo()
 
 
 def _gate_app(name: str, info: dict) -> None:
@@ -2017,13 +2232,16 @@ def start_app_container(ready=None) -> str | None:
             log.warning("container %s: could not start it: %s", name, e)
             continue
         if ready is not None:
-            ready()                     # без маршрутизатора — не запускать: через GATE_SECS клиенты шли бы мимо него
+            ready()                     # без маршрутизатора — не запускать: стража не поставить, и ворота не откроются
+        ports = _udp_ports(info)
         try:
             _app_kicked[name] = time.time()
-            gate_close(_udp_ports(info))
+            gate_close(ports)
             docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
         except (SysError, OSError) as e:
             log.warning("container %s: could not start it: %s", name, e)
+            if isinstance(e, SysError):
+                gate_open(ports=ports)  # не запустился (порт занят): держать порт закрытым для чужой программы незачем (Ч6.24)
             continue
         log.warning("container %s was stopped (reboot, Docker restart or a crash): started by the panel", name)
         return name
@@ -2180,14 +2398,14 @@ def docker_log(path: str) -> list[dict]:
 
 # Ворота (О1): сеть контейнера появляется при его запуске — раньше правила панели в неё не поставить, а сервер в нём
 # поднимается за доли секунды. Пока панель ставит в новую сеть свои правила, входящие подключения VPN к опубликованному
-# порту контейнера на хосте отбрасываются (клиенты повторяют рукопожатие через секунды). Элемент набора живёт GATE_SECS
-# и сам пропадает, если панель упадёт посередине; gate_open снимает таблицу сразу после правил (Engine._hold_rules).
-# Ворота отката (leave.start_input) — без срока: панель тогда остановлена (gate_close, forever; проверка Х, Х1-07).
+# порту контейнера на хосте отбрасываются (клиенты повторяют рукопожатие через секунды). Снимает их страж входа
+# (Engine._guard_input) — этой панели или снова запущенной, — отказ Docker, откат и удаление (dismantle, teardown).
+# Без срока (владелец 2026-12-16, ответ А; Ч2а3.03, Ч2а5.01): до 1.27.0 ворота сами открывались через 30 с — панель упала
+# сразу после запуска входа и не вернулась за это время — клиенты контейнера не панелью шли его NAT мимо выходов и
+# «Блокировать» (стенд: 4351 пакет к сайту за мёртвым выходом). Цена: панель не вернулась — VPN у такого контейнера нет.
 # Только пакеты на сам этот сервер (fib daddr type local), как публикация порта в Docker: соединения других контейнеров
-# к чужим серверам на тот же порт проходят (мелочь А10 проверки У). Срок — не дольше 30 с (тест): упади панель между
-# закрытием и открытием — столько VPN не работает ни у кого.
+# к чужим серверам на тот же порт проходят (мелочь А10 проверки У).
 GATE_TABLE = "awgr_gate"
-GATE_SECS = 30
 _gate = {"on": False, "ports": set()}
 
 
@@ -2202,23 +2420,22 @@ def _udp_ports(info: dict) -> list[int]:
     return sorted(out)
 
 
-def gate_close(ports: list[int], forever: bool = False) -> None:
-    """forever — без срока: ворота отката (leave.start_input). Срок GATE_SECS рассчитан на панель, которая откроет их
-    после стража; откат её уже остановил, и умри перенос между запуском входа и его правилами — через 30 с клиенты
-    контейнера не панелью шли бы своим NAT мимо выходов (проверка Х, Х1-07). Такие ворота открывает dismantle, а если
-    перенос умер и установщик снова запустил панель — она сама после стража (Engine._sync_guard). Таблица — заново:
-    повторное добавление элемента срок прежнего не меняет (подводный камень 20)."""
+def gate_close(ports: list[int]) -> None:
+    """Закрыть порты (без срока — выше). Таблица — заново, одной транзакцией: элемент со сроком от прежнего выпуска повторное
+    добавление не меняет на ядре 6.8 (подводный камень 20), а на 6.18 и 7.0 — меняет; уже закрытые порты остаются — и
+    закрытые прежней панелью (упала сразу после запуска входа): их откроет страж своего входа."""
     if not ports:
         return
-    els = ", ".join(f"{p}" if forever else f"{p} timeout {GATE_SECS}s" for p in ports)
-    head = f"table inet {GATE_TABLE}\ndelete table inet {GATE_TABLE}\n" if forever else ""
-    text = (f"{head}table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttype inet_service\n\t\tflags timeout\n\t}}\n"
+    was = set(_gate.get("ports") or ()) or gate_ports()
+    els = ", ".join(str(p) for p in sorted(was | set(ports)))
+    text = (f"table inet {GATE_TABLE}\ndelete table inet {GATE_TABLE}\n"
+            f"table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttype inet_service\n\t\tflags timeout\n\t}}\n"
             f"\tchain pre {{\n\t\ttype filter hook prerouting priority raw; policy accept;\n"
             f"\t\tudp dport @ports fib daddr type local drop\n\t}}\n}}\nadd element inet {GATE_TABLE} ports {{ {els} }}\n")
     try:
         run(["nsenter", "-t", "1", "-n", "--", "nft", "-f", "-"], input=text, timeout=15)
         _gate["on"] = True
-        _gate["ports"] = set(_gate.get("ports") or ()) | set(ports)
+        _gate["ports"] = set(_gate.get("ports") or ()) | set(ports)     # свои: чужие (was) — по факту, в ядре
     except (SysError, OSError, subprocess.TimeoutExpired) as e:
         log.warning("closing the VPN port while the rules go in: %s", e)       # запуск — как без ворот
 
@@ -2227,19 +2444,21 @@ def gate_open(always: bool = False, ports: list[int] | None = None) -> None:
     """Снять ворота: после правил на новой цели; always — удаление панели и остановка (таблица могла остаться пустой).
     ports — только ворота этих портов (вход, чей страж встал, 1.27.0, этап 2.2): входов два и больше, а таблица ворот одна
     — снять её целиком после стража AmneziaWG значило бы открыть и порт другого входа, у которого стража ещё нет (проверка Х,
-    заметка этапу 2.2). С ports и always — эти порты, даже если закрывала не эта панель (ворота отката без срока, Х1-07);
+    заметка этапу 2.2). С ports и always — эти порты, даже если закрывала не эта панель (прежний её запуск, откат; Х1-07);
     без always — только те, что закрыла она сама. Таблица уходит, когда в ней не осталось ни одного порта."""
     if ports is not None:
         _gate_open_ports(ports, always)
         return
     if not (_gate["on"] or always):
         return
-    _gate["on"] = False
-    _gate["ports"] = set()
     try:
         run(["nsenter", "-t", "1", "-n", "--", "nft", "delete", "table", "inet", GATE_TABLE], check=False, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as e:
-        log.warning("opening the VPN port: %s", e)                            # сам откроется через GATE_SECS
+        log.warning("opening the VPN port: %s", e)      # срока у ворот нет: помнить, что не сняты, — следующий проход снова
+        _gate["on"] = True
+        return
+    _gate["on"] = False
+    _gate["ports"] = set()
 
 
 def _gate_open_ports(ports, always: bool) -> None:
@@ -2250,15 +2469,34 @@ def _gate_open_ports(ports, always: bool) -> None:
     host = ["nsenter", "-t", "1", "-n", "--", "nft"]
     try:
         for p in mine:
-            # по одному: удаление элемента, которого нет (сам вышел по сроку), отменило бы всю пачку
+            # по одному: удаление элемента, которого нет (другой вход его и не закрывал), отменило бы всю пачку
             run(host + ["delete", "element", "inet", GATE_TABLE, "ports", "{", str(p), "}"], check=False, timeout=15)
         left = run(host + ["list", "set", "inet", GATE_TABLE, "ports"], check=False, timeout=15)
         if left.returncode == 0 and "elements" not in (left.stdout or ""):
             run(host + ["delete", "table", "inet", GATE_TABLE], check=False, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as e:
-        log.warning("opening the VPN port: %s", e)                            # сам откроется через GATE_SECS
+        # срока у ворот нет: не открылись — помнить их своими, следующий проход откроет (Engine._guard_input)
+        log.warning("opening the VPN port: %s", e)
+        _gate["ports"], _gate["on"] = set(_gate.get("ports") or ()) | set(mine), True
+        return
     _gate["ports"] = set(_gate.get("ports") or ()) - set(mine)
     _gate["on"] = bool(_gate["ports"])
+
+
+def gate_ports() -> set[int]:
+    """Закрытые воротами порты — по факту, в ядре (их закрыла и прежняя панель). Ворот нет или nft не ответил — пусто."""
+    try:
+        p = run(["nsenter", "-t", "1", "-n", "--", "nft", "list", "set", "inet", GATE_TABLE, "ports"], check=False,
+                timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    m = re.search(r"elements\s*=\s*\{([^}]*)\}", p.stdout or "", re.S) if p.returncode == 0 else None
+    return {int(x.split()[0]) for x in (m.group(1).split(",") if m else []) if x.split() and x.split()[0].isdigit()}
+
+
+def gate_pending() -> bool:
+    """Эта панель закрыла ворота и ещё не открыла."""
+    return bool(_gate["on"])
 
 
 def input_ports(srv) -> list[int]:
@@ -2332,13 +2570,17 @@ def find_amnezia_any() -> str | None:
 awg_switched: list[tuple[str, str]] = []   # («on» | «on_failed», имя или ошибка) — для событий движка (Engine._sync_awg_switch)
 
 
-def discover(awg_on: bool = True) -> Target:
-    """Находит сервер AWG согласно AWG_MODE (auto | container | host). awg_on — выключатель AmneziaWG (этап 2.3, часть 1б;
+def discover(awg_on: bool = True, missing_ok: bool = False) -> Target:
+    """Находит сервер AWG согласно AWG_MODE (auto | container | host). missing_ok — проход панели: контейнера AmneziaWG нет
+    совсем — цель и тогда маршрутизатор (awg_gone, Ч2а2.01), а не ошибка «контейнера нет» (её получают остальные: удаление
+    не должно создавать маршрутизатор заново). awg_on — выключатель AmneziaWG (этап 2.3, часть 1б;
     Р3, С7): выключен — сервер AmneziaWG этой цели — его файлы (AwgOff), а не работающий вход или служба: в режиме контейнера
     маршрутизатор и вход WireGuard работают без него (остановленный вход находится, а не «контейнера нет»), контейнер
     приложения панель не запускает. Включили — выключенный выключателем вход запускается здесь же (прежняя политика,
     ворота у поставленного не панелью), раньше, чем его ищут."""
     mode = config.AWG_MODE
+    if mode == "container" and missing_ok:
+        docker_get("/containers/json?all=1")        # Docker молчит — ошибка связи сразу, а не «контейнера нет» через 40 с
     if mode in ("auto", "container"):
         if awg_on:
             try:
@@ -2355,7 +2597,12 @@ def discover(awg_on: bool = True) -> Target:
             start_app_container(ready=_router_up)
             name = find_amnezia_container() or recover_renamed()
         else:
-            name = find_amnezia_any()       # выключен: и остановленный (обычно — остановленный)
+            # выключен: и остановленный (обычно — остановленный); отложенному оборванным переносом — его имя назад
+            name = find_amnezia_any() or recover_renamed(start=False)
+        if mode == "container" and missing_ok and (config.AWG_CONTAINER or not name):
+            gone = awg_gone(hand=awg_on)
+            if gone is not None:
+                return router_target(gone)
         if name:
             if not awg_on:
                 return router_target(awg_off_container(name))
@@ -2498,8 +2745,9 @@ def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, st
     выключателя — первой (как awg_switch_off_host: оборвётся дальше — следующий проход сделает сервер снова, выключенным), служба
     не включается и не запускается, порт ничего не слушает; правило ufw — как у любого нового сервера (включат — порт уже
     открыт: включение открывает в ufw только порт, сменённый, пока он был выключен)."""
-    if t.exists:
+    if t.exists and not awg_absent(t):
         raise SysError(Msg("srv.already_exists"))
+    t.awg_off_srv = None                    # «сервера нет» этого прохода (Ч2а2.01) — уже нет
     if not start:
         awg_off_save({"mode": "host", "unit": t.unit, "at": time.time()})
     install_host_runtime(t)
@@ -2511,6 +2759,53 @@ def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, st
         t.native(["systemctl", "enable", "--now", f"awg-quick@{t.iface}"], timeout=60)
     open_firewall_udp(t, port)
     t.exists = True
+
+
+# Порт новой установки сразу на хосте (AWG_INIT_PORT в окружении контейнера панели) остаётся там, пока контейнер не
+# пересоздадут, — и панель, не найдя сервера, делала по нему новый пустой: после переноса сервера в свой контейнер, который
+# оборвало питание (Ч4б.01), после замены сервера, когда установщик уже отложил прежний (Ч4б.09), после пропажи конфига. Теперь
+# сервер по нему делается один раз. Запись — файлом, а не в state.json: восстановление копии заменяет состояние целиком, а новая
+# установка поверх сохранённых настроек должна его сделать снова — установщик пишет «want <порт>», панель — «made <порт>»
+INIT_SERVER = os.path.join(config.DATA_DIR, "init-server")
+
+
+def init_port(there: bool) -> int:
+    """Порт, на котором панель режима хоста ещё должна сделать новый сервер AmneziaWG, или 0. there — сервер на хосте есть:
+    сделан, запомнить. Записи нет (`.env` руками) — сделать; «want» с другим портом — просил не этот контейнер панели, а новая
+    установка, которая ещё не запустила свой; запись не читается — не делать."""
+    port = config.AWG_INIT_PORT
+    if not port:
+        return 0
+    try:
+        with open(INIT_SERVER) as f:
+            rec = f.read().split()
+    except FileNotFoundError:
+        rec = []
+    except OSError as e:
+        log.warning("init-server: %s", e)
+        return 0
+    if rec[:1] == ["made"]:
+        return 0
+    if there:
+        tmp = INIT_SERVER + ".tmp"
+        try:
+            with open(tmp, "w") as f:
+                f.write(f"made {port}\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, INIT_SERVER)
+        except OSError as e:            # нет места: проход из-за этого не останавливать, следующий запишет
+            log.warning("init-server: %s", e)
+        return 0
+    return 0 if rec[:1] == ["want"] and rec[1:] != [str(port)] else port
+
+
+def keys_stay(d: str | None, what: str) -> str:
+    """Хвост строки о снятом сервере WireGuard или SOCKS5: где остались его ключи и пользователи. Удаление панели, которое
+    уносит и их («Remove them too» — серверы или папку панели; AWGR_DROP, AWGR_PURGE установщика), — без него: «stay in …»
+    стояло за две строки до «removed» (Ч1б.05)."""
+    going = "1" in (os.environ.get("AWGR_DROP"), os.environ.get("AWGR_PURGE"))
+    return f" ({what} stay in {d})" if d and not going else ""
 
 
 # Пометка правил ufw, которые добавляют панель и установщик (этап 2.4, часть 6б; install.sh: UFW_MARK): удаление панели «убрать
@@ -2536,12 +2831,6 @@ def open_firewall_udp(t: HostTarget, port: int) -> None:
 AWG_AVOID = frozenset({1080, 1194, 1701, 1723, 1812, 1813, 1900, 3478, 3479, 4500, 5060, 5061, 5353, 5355})
 # UDP 53 в сети сервера AWG занимает DNS на сервере (dnsproxy.py на адресе сервера в туннеле)
 AWG_RESERVED = frozenset({53})
-
-
-def random_udp_port() -> int:
-    """Случайный четырёхзначный порт для нового сервера AWG: высокие порты некоторые мобильные
-    операторы режут."""
-    return random.choice([p for p in range(1000, 10000) if p not in AWG_AVOID and p not in AWG_RESERVED])
 
 
 # ======================================================================= демо

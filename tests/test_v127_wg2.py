@@ -264,8 +264,8 @@ class ShellWgTest(unittest.TestCase):
 
     def test_rollback_with_only_the_wg_input(self):
         import test_v127_installer as ti
-        fns = "".join(ti.sh_fn(self.t.sh, n) for n in ("image_ref", "docker_arch", "pull_image", "old_images",
-                                                         "has_1270", "leave_router"))
+        fns = "".join(ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+                                                         "leave_router"))
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="1")
         self.assertIn("python3 -m app.leave", log)
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="0")

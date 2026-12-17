@@ -42,12 +42,17 @@ TLS-соединения держатся открытыми (пул на пар
 прежний: одно медленное имя очередь не трогает (следующая его проверка — не раньше CHECK_AGAIN). Молчат все — порядок как
 вписан.
 
+Один клиент — не все (1.27.0, решения Ч): у одного сервера на одном пути — не больше PER_CLIENT имён одного клиента сразу,
+остальные его имена ждут, а места раздаются по клиентам (Seats); очередь к серверу дольше QUEUE_WAIT — имя идёт к следующему
+(Busy, forward): это ещё не «сервер молчит».
+
 Правила по доменам (с 1.21.0, настройка dom). Имя из правила по доменам политики клиента
 разбирается через выход этого правила, а не через основной: соединение с сайтом уйдёт в этот
 выход (sniproxy.py), и адрес нужен оттуда — не подменённый по дороге и рядом с выходом (CDN).
-Правило «блок» и выход, который сейчас не работает, — обычным путём клиента.
+Правило «Блокировать» — обычным путём клиента; выход правила, который сейчас в блоке (подключается, лежит с резервом
+«Блокировать», лимит), — отказ: мимо выхода имена не уходят (владелец 2026-12-16, Ч6.23).
 
-SIGHUP — перечитать настройки. Счётчики — в файл stats раз в 15 секунд (по свежести файла
+SIGHUP — перечитать настройки. Счётчики — в файл stats раз в 15 секунд; пульс — файл beat раз в секунду (по его свежести
 панель видит, что процесс не завис).
 """
 from __future__ import annotations
@@ -93,6 +98,13 @@ NEG_TTL_MAX = 300           # «нет такого имени» / «нет за
 NEG_TTL_DEFAULT = 30        # если в ответе нет SOA
 STATS_EVERY = 15
 MAX_INFLIGHT = 512          # одновременных запросов к серверам; больше — отказ (SERVFAIL)
+# Один клиент — не все (Ч1а.05): имена, над которыми сервер DNS думает секунды (обратные имена у торрента и сканера, домены с
+# молчащими серверами), одного клиента занимали все соединения пути, и без имён оставались остальные. У адреса клиента —
+# столько имён у одного сервера сразу (это половина соединений пути, POOL_SIZE; при ответе за 50 мс — 160 новых имён в секунду:
+# хватает и роутеру с целым домом за ним) и ещё столько ждёт места (Seats); сверх — отказ (SERVFAIL) только ему, если имена
+# стоят, а не идут (_full)
+PER_CLIENT = 8
+PER_CLIENT_WAIT = 64
 JOIN_MAX = 1024             # клиентов, которые ждут один и тот же запрос в пути (Д1, Е3); больше — отказ (SERVFAIL)
 JOIN_ALL = 8192             # и всех таких ждущих вместе: MAX_INFLIGHT разных «мёртвых» имён по JOIN_MAX — гигабайты
 # с: повтор запроса, а тот всё ещё ждёт шифрованный DNS дольше, — одна вторая попытка того же запроса на новом соединении,
@@ -115,6 +127,16 @@ DIRECT_RETRY = 120.0
 
 DOT_PORT, DOH_PORT = 853, 443
 ENC_TIMEOUT = 5.0           # соединение и ответ по DoT/DoH
+# с: имя ждёт соединения к серверу дольше, а в очереди есть следующий — к следующему (Ч1а.06, ответ владельца Б 2026-12-16):
+# перегруженный или медленный первый держал все имена в очереди к себе до срока, хотя второй отвечал сразу. Это не «сервер
+# молчит»: ни проверки, ни «в конец очереди». Последний ждёт без предела
+QUEUE_WAIT = 0.5
+# с: столько имя ждёт места у последнего сервера; дольше его уже не ждёт и само устройство
+TURN_WAIT = ENC_TIMEOUT * 2
+# с: ответ позже — для устройства его не было (оно уже спросило снова); доля таких имён и имён без ответа за BAD_MINUTES
+# минут — строка на «Сервере» (Ч1а.09)
+LATE = 2.0
+BAD_MINUTES = 10
 # с: проверка пути целиком. Контрольный запрос идёт каждому серверу сразу, на своём новом соединении: соединение, TLS и
 # ответ из кэша резолвера — 3–4 пути туда и обратно (из России до Cloudflare ~0,5 с, при задержке 600 мс — ~2,5 с);
 # обычный DNS — две попытки по UDP_TIMEOUT (один потерянный пакет проверки — ещё не «не отвечают»). Больше ENC_TIMEOUT
@@ -146,6 +168,14 @@ DOH_BODY_MAX = 65535        # ответ DNS не длиннее (как у HTTP
 # 2.3, часть 2г: с 4 соединениями из России к Quad9 по DoH уже 50 новых имён в секунду — каждое за 2,5 с и треть
 # процессора 1 vCPU, 100 — почти половина без ответа; с 16 — 0,13 с, все с ответом)
 POOL_SIZE = 16
+# с: имена клиента держат место «подолгу» — в среднем дольше (у последних его имён): им не достаётся последняя четверть мест
+# (Seats), и соединение для обычного имени есть сразу, сколько бы клиентов ни шумело (Ч1а.05)
+SLOW_HOLD = 1.5
+H3_SEATS = 8                # запросов HTTP/3 к одному серверу сразу — столько потоков у dohttp.run_h3
+# байт: очередь приёма сокета UDP (Ч1а.07). Своя системы (около 200 вопросов) под всплеском на одном ядре переполнялась за
+# 0,3 с, и ядро выбрасывало вопросы до программы. Ядро удваивает: 1 МБ — около 1100 вопросов, 3–4 с; больше — нельзя: при
+# постоянной перегрузке очередь росла бы до десятка секунд, и поздно отвечали бы всем
+UDP_RCVBUF = 512 * 1024
 POOL_IDLE = 50.0            # дольше без запросов — соединение закрываем (серверы сами закрывают через ~60 с)
 # Имя сервиса для известных адресов: с ним проверяется сертификат и его ждёт заголовок Host у DoH
 # (Google по голому IP DoH может не отвечать). Остальные адреса проверяются по IP в сертификате.
@@ -168,6 +198,14 @@ _CHECKING: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_check", def
 # Запрос — на своём новом соединении DoT/DoH, мимо пула и его очереди: вторая попытка (Ж1) не должна ждать соединения,
 # которое держит сам первый запрос или «мёртвое» имя. Задаётся в задаче второй попытки (_hedge).
 _FRESH: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_fresh", default=False)
+# После этого сервера есть кого спросить: соединения к нему ждать не дольше QUEUE_WAIT (Busy). Ставит forward.
+_HURRY: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_hurry", default=False)
+# Запрос (Asking), для которого спрашиваются серверы: места у них раздаются по клиентам (Seats). Ставит _lookup.
+_REC: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_rec", default=None)
+
+
+class Busy(Exception):
+    """Места у сервера заняты дольше, чем стоит ждать: в очереди есть следующий (QUEUE_WAIT). Не ошибка сервера."""
 
 
 def check_query() -> bytes:
@@ -395,6 +433,117 @@ class Conn:
             pass
 
 
+class Seats:
+    """Места у одного сервера DNS на одном пути — по клиентам, а не по порядку имён (Ч1а.05): n всего, клиенту — each; остальные
+    его имена ждут. Одного предела мало, когда шумящих несколько: пятеро занимали все соединения обоих серверов, и имена соседа
+    ждали в общей очереди за их именами (песочница: 169 из 249 без ответа). Поэтому (_may, rank):
+    - свободное место — клиенту, чьи имена не держат его подолгу (SLOW_HOLD), среди равных — тому, кто держит меньше;
+    - последняя четверть мест (kept) — не тем, чьи держат подолгу, и не тем, у кого each уже есть;
+    - сверх each — можно, пока свободно больше этой четверти и имена не держат место подолгу: страница с десятками новых имён у
+      обычного клиента открывается, как раньше (дорога 200 мс, 20 имён разом: с твёрдым пределом — 0,65 с вместо 0,43).
+    Очередь — у сервера, а не до них: есть следующий сервер — ждать не дольше QUEUE_WAIT (Busy, Ч1а.06). С очередью до серверов
+    медленный первый (3 с на ответ) занимал весь предел клиента, и второй, который отвечает сразу, оставался не спрошен."""
+
+    def __init__(self, n: int, each: int = 0):
+        self.free, self.each, self.kept = n, each or n // 2, n // 4
+        self.held: dict[str, int] = {}                      # клиент → сколько мест держит
+        self.hold: dict[str, float] = {}                    # клиент → сколько секунд держат место его имена (сглажено)
+        self.wait: dict[str, dict] = {}                     # клиент → его ждущие ({future: запрос}), по порядку
+
+    def rank(self, who: str) -> tuple:
+        """Кому место раньше (меньше — раньше): держат ли его имена место подолгу, сколько держит."""
+        return self.hold.get(who, 0.0) > SLOW_HOLD, self.held.get(who, 0)
+
+    def _may(self, slow: bool, held: int) -> bool:
+        if held < self.each:
+            return self.free > (self.kept if slow else 0)
+        return not slow and self.free > self.kept
+
+    def _deal(self) -> None:
+        while self.free > 0 and self.wait:
+            who = best = None
+            for w in self.wait:
+                r = self.rank(w)
+                if (best is None or r < best) and self._may(*r):
+                    who, best = w, r
+                    if r == (False, 0):
+                        break                   # лучше не бывает: под перегрузкой ждущих — сотни, и такие почти все
+            if who is None:
+                return                          # остальные места освободят те, кто их держит
+            fut = next(iter(self.wait[who]))
+            self._unwait(who, fut)
+            if not fut.done():
+                self.free -= 1
+                self.held[who] = self.held.get(who, 0) + 1
+                fut.set_result(who)
+
+    def _unwait(self, who: str, fut) -> None:
+        self.wait[who].pop(fut, None)
+        if not self.wait[who]:
+            del self.wait[who]
+
+    def _give_back(self, who: str, took: float | None = None) -> None:
+        self.free += 1
+        n = self.held.get(who, 1) - 1
+        if n > 0:
+            self.held[who] = n
+        else:
+            self.held.pop(who, None)
+        if took is not None:
+            # одно медленное имя — ещё не «подолгу», два-три подряд — да
+            self.hold[who] = 0.8 * self.hold.get(who, 0.0) + 0.2 * took
+        self._deal()
+
+    async def _take(self) -> str:
+        """Место имени (_REC) его клиента → чьё оно (другой клиент, который ждёт то же имя, мог отдать своё: move). Спешить
+        (_HURRY) — Busy через QUEUE_WAIT, иначе — TimeoutError через TURN_WAIT."""
+        rec = _REC.get()
+        who = rec.ip if rec is not None else ""
+        fut = asyncio.get_running_loop().create_future()
+        self.wait.setdefault(who, {})[fut] = rec
+        self._deal()
+        if fut.done():
+            return fut.result()
+        if rec is not None:
+            rec.seat = (self, fut)
+            rec.queued = rec.queued or self.held.get(who, 0) >= self.each
+        hurry = _HURRY.get()
+        try:
+            return await asyncio.wait_for(fut, QUEUE_WAIT if hurry else TURN_WAIT)
+        except BaseException as e:
+            if fut.done() and not fut.cancelled():
+                self._give_back(fut.result())   # место дали в тот же миг, когда ждать перестали
+            else:
+                for w in [w for w, x in self.wait.items() if fut in x]:
+                    self._unwait(w, fut)
+            if hurry and isinstance(e, asyncio.TimeoutError):
+                raise Busy from None
+            raise
+        finally:
+            if rec is not None:
+                rec.seat = None
+
+    def move(self, fut, who: str) -> None:
+        """Имя, которое ждёт места одного клиента, спросил другой (who): у кого очередь короче — на том и пойдёт. Иначе сосед,
+        спросивший то же имя, ждал бы чужой очереди."""
+        was = next((w for w, x in self.wait.items() if fut in x), None)
+        if was is None or self.rank(who) >= self.rank(was):
+            return
+        rec = self.wait[was][fut]
+        self._unwait(was, fut)
+        self.wait.setdefault(who, {})[fut] = rec
+        self._deal()
+
+    async def run(self, work):
+        """work() — на месте клиента этого имени."""
+        who = await self._take()
+        began = time.monotonic()
+        try:
+            return await work()
+        finally:
+            self._give_back(who, time.monotonic() - began)
+
+
 class Pool:
     """Соединения к одному серверу по одному пути: не больше POOL_SIZE, по одному запросу на соединение.
     Сервер мог закрыть простаивавшее соединение — тогда запрос повторяется на новом."""
@@ -402,38 +551,40 @@ class Pool:
     def __init__(self, open_fn):
         self.open_fn = open_fn
         self.idle: list[Conn] = []
-        self.sem = asyncio.Semaphore(POOL_SIZE)
+        self.seats = Seats(POOL_SIZE, PER_CLIENT)
 
     async def run(self, fn):
-        async with self.sem:
-            conn = None
-            while self.idle and conn is None:
-                c = self.idle.pop()
-                if c.reusable and time.monotonic() - c.used < POOL_IDLE and not c.reader.at_eof():
-                    conn = c
-                else:
-                    c.close()
-            fresh = conn is None
-            if fresh:
-                conn = await self.open_fn()
+        return await self.seats.run(lambda: self._use(fn))
+
+    async def _use(self, fn):
+        conn = None
+        while self.idle and conn is None:
+            c = self.idle.pop()
+            if c.reusable and time.monotonic() - c.used < POOL_IDLE and not c.reader.at_eof():
+                conn = c
+            else:
+                c.close()
+        fresh = conn is None
+        if fresh:
+            conn = await self.open_fn()
+        try:
+            result = await fn(conn)
+        except BaseException as e:
+            conn.close()                         # и при отмене снаружи (срок в forward): иначе соединение брошено
+            if fresh or not isinstance(e, Exception):
+                raise
+            conn = await self.open_fn()          # старое соединение уже закрыто сервером
             try:
                 result = await fn(conn)
-            except BaseException as e:
-                conn.close()                         # и при отмене снаружи (срок в forward): иначе соединение брошено
-                if fresh or not isinstance(e, Exception):
-                    raise
-                conn = await self.open_fn()          # старое соединение уже закрыто сервером
-                try:
-                    result = await fn(conn)
-                except BaseException:
-                    conn.close()
-                    raise
-            conn.used = time.monotonic()
-            if conn.reusable:
-                self.idle.append(conn)
-            else:
+            except BaseException:
                 conn.close()
-            return result
+                raise
+        conn.used = time.monotonic()
+        if conn.reusable:
+            self.idle.append(conn)
+        else:
+            conn.close()
+        return result
 
     async def once(self, fn):
         """Запрос на своём новом соединении — мимо очереди (POOL_SIZE) и простаивающих соединений, потом соединение
@@ -508,12 +659,14 @@ class Asking:
     вторая попытка (Ж1): hedge — её задача, early — её ответ, пока первый не пришёл (future; done — ответ уже есть или
     ждать вторую попытку больше незачем), spare — её SERVFAIL (ответ, если первый не получит никакого), won — ответ
     запроса дала она, path — состояние пути, взятое до ожидания (DirectPath); paths — у пути с сервером на каждого
-    (each): метка пути «напрямую» → его состояние, тоже взятое до ожидания."""
-    __slots__ = ("waiting", "started", "hedge", "early", "spare", "won", "path", "paths")
+    (each): метка пути «напрямую» → его состояние, тоже взятое до ожидания. Места у серверов (Seats): ip — клиент, спросивший
+    первым; seat — где имя сейчас ждёт места (Seats, future); queued — ждало потому, что у клиента уже PER_CLIENT имён там."""
+    __slots__ = ("waiting", "started", "hedge", "early", "spare", "won", "path", "paths", "ip", "seat", "queued")
 
-    def __init__(self):
+    def __init__(self, ip: str = ""):
         self.waiting, self.started, self.won = 0, time.monotonic(), False
         self.hedge = self.early = self.spare = self.path = self.paths = None
+        self.ip, self.seat, self.queued = ip, None, False
 
 
 def legs_of(route) -> tuple | None:
@@ -565,7 +718,10 @@ def _nets_of(cfg: dict) -> list:
 
 
 def _rest(cfg: dict, nets) -> dict:
-    """Настройки без того, где и кому отвечать, а пути клиентов и клиенты правил по доменам — только из подсетей nets."""
+    """Настройки без того, где и кому отвечать, а пути клиентов и правила по доменам — только клиентов подсетей nets. Правила
+    — по содержанию, а не по имени политики (Ч1а.01): имена — порядковые номера (их даёт движок), и без клиентов выключенного
+    WireGuard у остальных они сдвигались, а политики ушедших пропадали — «другие настройки» при тех же правилах. Списки правил
+    перечитываются и при лёгком перечитывании (_load_lists), в ключах кэша и запросов в пути имён политик нет."""
     def inn(ip) -> bool:
         try:
             a = ipaddress.ip_address(ip)
@@ -577,7 +733,14 @@ def _rest(cfg: dict, nets) -> dict:
         out["routes"] = {ip: r for ip, r in cfg["routes"].items() if inn(ip)}
     dom = cfg.get("dom")
     if isinstance(dom, dict) and isinstance(dom.get("clients"), dict):
-        out["dom"] = {**dom, "clients": {ip: p for ip, p in dom["clients"].items() if inn(ip)}}
+        pols, files = dom.get("policies") or {}, dom.get("lists") or {}
+
+        def rules(name):
+            return [(r, [files.get(lid) for lid in r[0]]) for r in pols.get(name) or ()]
+        common = rules("p_global")
+        own = {ip: rules(p) for ip, p in dom["clients"].items() if inn(ip)}
+        out["dom"] = {**{k: v for k, v in dom.items() if k not in ("clients", "policies", "lists")}, "global": common,
+                      "own": {ip: r for ip, r in own.items() if r != common}}
     return out
 
 
@@ -589,9 +752,20 @@ def listen_only(old: dict, new: dict) -> bool:
         return False
     try:
         common = [n for n in _nets_of(old) if n in _nets_of(new)]
-    except (ValueError, TypeError):
+        return _rest(old, common) == _rest(new, common)
+    except (ValueError, TypeError, IndexError):
         return False
-    return _rest(old, common) == _rest(new, common)
+
+
+def _moved_exits(old: dict, new: dict) -> set[int]:
+    """Метки выходов, чей конфиг сменился, — и удалённых, и новых (cfg exits: метка → отпечаток конфига; Ч1а.08)."""
+    a, b = (c.get("exits") if isinstance(c.get("exits"), dict) else {} for c in (old, new))
+    return {int(m) for m in {*a, *b} if a.get(m) != b.get(m) and str(m).isdigit()}
+
+
+def _through(path, marks: set) -> bool:
+    """Путь из ключа кэша — через один из выходов marks: метка одного пути или серверы со своими путями (legs_of)."""
+    return any(m in marks for _, m, _ in path) if isinstance(path, tuple) else path in marks
 
 
 class ServerState:
@@ -635,6 +809,11 @@ class Proxy:
         self.sstates: dict[tuple, ServerState] = {}
         self.dom_lists: dict[str, set[str]] = {}
         self._dom_files: dict[str, tuple] = {}       # путь → (признаки файла, разобранное): SIGHUP не разбирает заново
+        self.active: dict[str, dict] = {}            # клиент → его имена в пути (Asking), старые первыми (Ч1а.05, _full)
+        self.seats: dict[tuple, Seats] = {}          # места у сервера без пула соединений: (сервер, метка) → Seats
+        self.mins: dict[int, list[int]] = {}         # минута → [имён, без ответа или поздно] (Ч1а.09, _tally)
+        self.names: dict[tuple, tuple] = {}          # (метка, имя сервиса DNS) → (адрес | None, до какого времени)
+        self.finding: dict[tuple, asyncio.Future] = {}   # и поиск адреса, который идёт (Ч1а.04)
         self.asking: dict[tuple, asyncio.Future] = {}    # одинаковые запросы в пути (Д1): ключ → общая задача
         self.joins: dict[asyncio.Future, Asking] = {}    # общая задача → её запрос (ждущие, места, вторая попытка)
         self.followers = 0                               # ждущих сверх первого у всех вместе (Е3)
@@ -675,7 +854,16 @@ class Proxy:
             self.cache_bytes = 0
             # и «не отвечают напрямую» было о прежних серверах или прежнем шифровании
             self.dpaths = {}
-        self.names = {}                              # адреса имён сервисов DNS: пути и общие серверы могли смениться
+            self.mins = {}                           # и доля имён без ответа (Ч1а.09)
+        moved = _moved_exits(old, cfg)
+        if moved:
+            # выход сменил конфиг или новый занял номер удалённого (Ч1а.08): ответы, полученные через прежний, — адреса сайтов
+            # для его страны
+            for k in [k for k in self.cache if _through(k[0], moved)]:
+                self.cache_bytes -= len(self.cache.pop(k)[2])
+        # адреса имён сервисов DNS: пути и общие серверы могли смениться — найти заново; прежние — пока не нашлись (Ч1а.04)
+        self.names = {k: (ip, min(at, time.monotonic())) for k, (ip, at) in self.__dict__.get("names", {}).items() if ip}
+        self.finding = {}
         # запросы, начатые до SIGHUP, отвечают своим клиентам, а новые к ним не присоединяются (Д1): серверы,
         # шифрование или пути правил могли смениться
         self.asking = {}
@@ -685,10 +873,11 @@ class Proxy:
         entries = {e for rules in ((cfg.get("dom") or {}).get("policies") or {}).values()
                    for r in rules or () if isinstance(r, (list, tuple)) and len(r) >= 3 for e in r[2] or ()}
         self.sstates = {k: v for k, v in self.__dict__.get("sstates", {}).items()
-                        if (k[1] in entries if k[0] else not new_up)}
+                        if (k[1] in entries if k[0] else not new_up) and k[2] not in moved}
         for p in self.pools.values():                # пути, серверы или сертификаты могли смениться
             p.close()
         self.pools.clear()
+        self.seats = {}
         for p in self.__dict__.setdefault("h3pools", {}).values():
             p.close()
         self.h3pools.clear()
@@ -713,18 +902,18 @@ class Proxy:
         self.dom_lists, self._dom_files = lists, files
 
     def domain_route(self, ip: str, name: str):
-        """Правило по доменам политики клиента, в чей список входит имя: (путь, серверы) — разбирать через выход правила
-        (путь None — обычным путём клиента: «блок» или выход сейчас не работает) у своих серверов DNS правила (пусто — у
-        общих); None — имя ни в одном правиле. Правило — [списки, путь] или [списки, путь, серверы] (у политики со своим
-        DNS).
-        Без пути (выход правила подключается, лежит или «блок») свой DNS не спрашивается: путь клиента часто
-        «напрямую», и имена сайтов правила ушли бы мимо выхода обычным DNS без шифрования — общие серверы, как
-        до 1.22.0. Свой DNS с адресом, на котором слушает этот DNS, пропускается: он спрашивал бы сам себя."""
+        """Правило по доменам политики клиента, в чей список входит имя: (путь, серверы) — разбирать через выход правила у
+        своих серверов DNS правила (пусто — у общих); None — имя ни в одном правиле. Правило — [списки, путь] или [списки,
+        путь, серверы] (у политики со своим DNS).
+        Путь None — правило «Блокировать»: имя — обычным путём клиента у общих серверов, свой DNS не спрашивается. Путь False
+        — выход правила сейчас в блоке (подключается, лежит с резервом «Блокировать», лимит): отказ (Ч6.23; до 1.27.0 — тоже
+        путём клиента, часто прямо с сервера, — мимо выхода). Свой DNS с адресом, на котором слушает этот DNS,
+        пропускается: он спрашивал бы сам себя."""
         pol = (self.dom.get("clients") or {}).get(ip, "p_global")
         for rule in (self.dom.get("policies") or {}).get(pol) or ():
             if any(match(name, self.dom_lists.get(lid) or ()) for lid in rule[0]):
                 if len(rule) >= 3:
-                    own = () if rule[1] is None else tuple(s for s in rule[2] or () if s not in self.self_addrs)
+                    own = () if not rule[1] else tuple(s for s in rule[2] or () if s not in self.self_addrs)
                     return rule[1], own
                 return rule[1], ()
         return None
@@ -771,7 +960,7 @@ class Proxy:
         servers = dom[1] if dom else ()
         if dom:
             self.stats["by_rule"] = self.stats.get("by_rule", 0) + 1
-        if route is None:
+        if not route:               # None — клиент в блоке; False — выход правила сейчас в блоке (Ч6.23)
             self.stats["refused"] += 1
             return error_reply(query, q, RC_REFUSED)
         if q["qtype"] == T_AAAA and q["qclass"] == 1:
@@ -788,9 +977,9 @@ class Proxy:
             return error_reply(query, q, 0)
         if servers:
             self.stats["own_dns"] = self.stats.get("own_dns", 0) + 1
-        return await self._resolve(query, q, route, servers)
+        return await self._resolve(query, q, route, servers, ip)
 
-    async def _resolve(self, query: bytes, q: dict, route: dict, servers: tuple = ()) -> bytes:
+    async def _resolve(self, query: bytes, q: dict, route: dict, servers: tuple = (), ip: str = "") -> bytes:
         mark, tcp = int(route.get("mark") or 0), bool(route.get("tcp"))
         # путь у каждого сервера (each, этап 2.3, часть 2в) — только у общих серверов: свой DNS правила спрашивается путём
         # правила (domain_route), все его записи одним
@@ -810,6 +999,7 @@ class Proxy:
         now = time.monotonic()
         if hit and hit[0] > now:
             self.stats["cached"] += 1
+            self._tally(False)
             return _for_client(with_ttl(hit[2], hit[3], int(now - hit[1])), query, q)
         # Одинаковый запрос уже в пути — ждать его ответа, а не спрашивать снова (Д1 независимой проверки П31): «мёртвое»
         # имя, которое устройство повторяет раз в секунду-две, держало каждым повтором одно из POOL_SIZE соединений к
@@ -821,12 +1011,16 @@ class Proxy:
         joins = self.__dict__.setdefault("joins", {})            # задача → её запрос (Asking)
         task = asking.get(wkey)
         if task is None:
-            if self.__dict__.get("inflight", 0) >= MAX_INFLIGHT:
+            full = self._full(ip)
+            if full:
                 self.stats["errors"] += 1
-                self.stats["inflight_full"] = self.stats.get("inflight_full", 0) + 1
+                self.stats[full] = self.stats.get(full, 0) + 1
+                if full == "inflight_full":
+                    self._tally(True)           # client_full — клиент занял свою очередь сам: о сервере это ничего не говорит
                 return error_reply(query, q, RC_SERVFAIL)
             self.inflight = self.__dict__.get("inflight", 0) + 1
-            rec = Asking()
+            rec = Asking(ip)
+            self.active.setdefault(ip, {})[rec] = None
             # своя задача, а не задача первого клиента: его отмена (клиент ушёл) не отменяет ответ остальным
             task = asking[wkey] = asyncio.ensure_future(self._lookup(query, q, mark, tcp, servers, key, rec, legs))
             joins[task] = rec
@@ -841,7 +1035,10 @@ class Proxy:
             if rec.waiting >= JOIN_MAX or self.__dict__.get("followers", 0) >= JOIN_ALL:
                 self.stats["errors"] += 1
                 self.stats["join_full"] = self.stats.get("join_full", 0) + 1
+                self._tally(True)
                 return error_reply(query, q, RC_SERVFAIL)
+            if rec.seat is not None and ip != rec.ip:
+                rec.seat[0].move(rec.seat[1], ip)       # имя ждёт в очереди другого клиента, а у этого место есть
             if task in joins:
                 rec.waiting += 1
                 self.followers = self.__dict__.get("followers", 0) + 1
@@ -859,6 +1056,10 @@ class Proxy:
         """Запрос, которого ждали (Д1), кончился: его место свободно, следующий такой же — снова к серверам. rec — из
         замыкания, а не из joins: счёт мест и ждущих возвращается к нулю, что бы ни случилось с joins и asking (SIGHUP)."""
         self.inflight = self.__dict__.get("inflight", 0) - 1
+        mine = self.__dict__.setdefault("active", {}).get(rec.ip) or {}
+        mine.pop(rec, None)
+        if not mine:
+            self.active.pop(rec.ip, None)
         self.followers = self.__dict__.get("followers", 0) - rec.waiting
         rec.waiting = 0
         self.__dict__.setdefault("joins", {}).pop(task, None)
@@ -867,7 +1068,45 @@ class Proxy:
         if rec.hedge is not None and not rec.hedge.done():
             rec.hedge.cancel()                  # _first уже отменяет её; здесь — если задачу отменили снаружи
         if not task.cancelled():
-            task.exception()                    # ошибка уже ушла ждавшим; без них asyncio писал бы её в журнал
+            err = task.exception()              # ошибка уже ушла ждавшим; без них asyncio писал бы её в журнал
+            # доля имён без ответа (Ч1а.09): имя, ждавшее из-за имён своего же клиента, — не в счёт; SERVFAIL сервера — ответ:
+            # сломан сайт
+            if not rec.queued and err is None:
+                r = task.result()
+                self._tally(r is None or (r[3] & 0xF != RC_SERVFAIL and time.monotonic() - rec.started > LATE))
+
+    def _full(self, ip: str) -> str | None:
+        """Имя клиента ip не взять: имя счётчика отказа. inflight_full — в пути уже MAX_INFLIGHT имён; client_full — отказ только
+        ему: у него в пути PER_CLIENT + PER_CLIENT_WAIT и самое старое — дольше QUEUE_WAIT, а когда занята половина мест, — уже
+        PER_CLIENT (вторая половина — тем, у кого в пути мало). None — взять. Срок — чтобы не отказывать всплеску: сотня новых имён
+        разом (браузер вернул вкладки, дом за роутером) приходит за миг (без срока — 28 отказов из 100). Больше срок — хуже: поток
+        одного клиента копил очередь в 256 имён, и лишние шли ко второму серверу, по рукопожатию TLS на имя (VPS, 1 vCPU)."""
+        n, mine = self.__dict__.get("inflight", 0), self.__dict__.setdefault("active", {}).get(ip) or ()
+        if n >= MAX_INFLIGHT:
+            return "inflight_full"
+        if len(mine) >= PER_CLIENT and n >= MAX_INFLIGHT // 2:
+            return "client_full"
+        if len(mine) >= PER_CLIENT + PER_CLIENT_WAIT and time.monotonic() - next(iter(mine)).started > QUEUE_WAIT:
+            return "client_full"
+        return None
+
+    def _tally(self, bad: bool) -> None:
+        """Имена по минутам (Ч1а.09): [спрошено, без ответа программы или позже LATE]. Не errors: туда идёт и SERVFAIL самих
+        серверов DNS (сломанный домен) и всё — за всё время работы."""
+        mins, m = self.__dict__.setdefault("mins", {}), int(time.monotonic() // 60)
+        x = mins.get(m)
+        if x is None:
+            for k in [k for k in mins if k <= m - BAD_MINUTES]:
+                del mins[k]
+            x = mins[m] = [0, 0]
+        x[0] += 1
+        x[1] += bad
+
+    def _recent(self) -> list[int]:
+        """[спрошено, без ответа или поздно] за последние BAD_MINUTES минут."""
+        m = int(time.monotonic() // 60)
+        got = [x for k, x in self.__dict__.get("mins", {}).items() if k > m - BAD_MINUTES]
+        return [sum(x[0] for x in got), sum(x[1] for x in got)]
 
     def _hedge(self, rec: Asking, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple,
                legs: tuple | None = None) -> None:
@@ -881,6 +1120,8 @@ class Proxy:
         идёт по тем же серверам их путями, предел HEDGE_MAX — у такого пути целиком."""
         if rec.hedge is not None or rec.early is None or rec.early.done():
             return                              # уже была, или запрос больше не ждёт серверы
+        if rec.seat is not None and rec.queued:
+            return                              # ждёт, потому что клиент занял свои места: вторая попытка шла бы мимо предела
         if not self._encrypted(servers):
             return
         hedging = self.__dict__.setdefault("hedging", {})
@@ -981,6 +1222,7 @@ class Proxy:
         его отсутствие идёт в состояние пути (DirectPath): «Серверы DNS не отвечают напрямую» на «Сервере». legs — путь у
         каждого сервера (each): в состояние каждого пути «напрямую» — ответили ли его серверы."""
         now = time.monotonic()
+        _REC.set(rec)                           # задача своя: отметка — только у этого имени и того, что она начнёт
         if legs is not None:
             # состояния путей «напрямую» среди путей серверов — взятые до ожидания (SIGHUP мог их заменить)
             paths = {m: self._dp(m) for _, m, _ in legs if self.is_direct(m)}
@@ -1094,14 +1336,27 @@ class Proxy:
         шифрованием из настроек (cfg encrypt); servers — свой DNS правила: каждый своим способом, как
         вписан (srv). Все, кто ответил, ответили SERVFAIL, — этот ответ (серверы на связи, не разрешилось само имя);
         None — не ответил никто. legs — путь у каждого сервера (each, этап 2.3, часть 2в): только эти общие серверы, каждый
-        своим путём (mark, tcp — не нужны); seen — {метка пути «напрямую»: ответил ли хоть один его сервер} у спрошенных."""
+        своим путём (mark, tcp — не нужны); seen — {метка пути «напрямую»: ответил ли хоть один его сервер} у спрошенных.
+        Соединения к серверу заняты дольше QUEUE_WAIT (Busy, Ч1а.06) — к следующему, а к этому — последним и уже без спешки:
+        следующий мог не ответить. Спешить незачем, когда все следующие — в конце очереди (молчат)."""
         servfail = None
-        asks = [(s, mark, tcp) for s in self._order(mark, servers)] if legs is None else self._order_legs(legs)
+        asks = [(s, mark, tcp) for s in self._order(mark, servers)] if legs is None else list(self._order_legs(legs))
         self._recheck(asks, servers)
-        for i, (server, m, t) in enumerate(asks):
-            # молчащий сервер проверяется (вариант В), только если в очереди есть кто-то после него: последнему уходить
-            # некуда
-            reply = await self._ask(query, q, m, t, servers, server, more=i + 1 < len(asks))
+        sts, first, i = self.__dict__.get("sstates") or {}, len(asks), 0
+        while i < len(asks):
+            server, m, t = asks[i]
+            i += 1
+            tok = _HURRY.set(any(not ((x := sts.get((bool(servers), s, mm))) and x.last) for s, mm, _ in asks[i:first]))
+            try:
+                # молчащий сервер проверяется (вариант В), только если в очереди есть кто-то после него: последнему уходить
+                # некуда
+                reply = await self._ask(query, q, m, t, servers, server, more=i < len(asks))
+            except Busy:
+                self.stats["busy"] = self.stats.get("busy", 0) + 1
+                asks.append((server, m, t))
+                continue
+            finally:
+                _HURRY.reset(tok)
             if seen is not None and self.is_direct(m):
                 seen[m] = bool(seen.get(m)) or reply is not None
             if reply is None:
@@ -1252,10 +1507,10 @@ class Proxy:
         try:
             if mode in ("dot", "doh", "doh3"):
                 reply = await asyncio.wait_for(self._enc(out, server, mark, mode), ENC_TIMEOUT * 2)
-            elif tcp:
-                reply = await self._tcp(out, server, mark)       # путь через SOCKS5: UDP там часто не проходит
+            elif tcp:                                            # путь через SOCKS5: UDP там часто не проходит
+                reply = await self._seated(server, mark, lambda: self._tcp(out, server, mark))
             else:
-                reply = await self._udp(out, server, mark)
+                reply = await self._seated(server, mark, lambda: self._udp(out, server, mark))
                 if reply is None and checking:
                     reply = await self._udp(out, server, mark)   # проверка пути: один потерянный пакет — ещё не «молчит»
                 if reply is None:
@@ -1287,18 +1542,53 @@ class Proxy:
         self._answered(key)                  # ответил (SERVFAIL — тоже: сервер на связи) — в конце очереди он больше не нужен
         return reply
 
+    async def _seated(self, server: str, mark: int, work, n: int = MAX_INFLIGHT):
+        """Запрос без пула соединений (обычный DNS, HTTP/3) — на месте клиента у этого сервера (Seats): предел — только на
+        клиента. Проверки и вторые попытки мест не занимают и очереди не ждут, как и с пулом."""
+        if _CHECKING.get() or _FRESH.get():
+            return await work()
+        seats = self.__dict__.setdefault("seats", {})
+        s = seats.get((server, mark))
+        if s is None:
+            s = seats[(server, mark)] = Seats(n, min(PER_CLIENT, n // 2))
+        return await s.run(work)
+
     async def _name_addr(self, name: str, mark: int, tcp: bool) -> str | None:
         """Адрес имени шифрованного сервиса DNS для пути mark — тем же путём (через выход — через выход, «Напрямую —
         адрес» — с этого адреса): у общих серверов DNS из настроек. На пути «Напрямую — адрес» (А11), если они не
         ответили, — у общих серверов без шифрования: с адреса системы так же спрашивает резолвер сервера, через который имя
         ищет панель; сертификат сервиса всё равно проверяется по имени. Кэш по (путь, имя) на TTL ответа
         (NAME_TTL_MIN…NAME_TTL_MAX); не нашёлся — None на NAME_FAIL, чтобы запросы клиентов не ждали его каждый раз, а
-        этим путём адрес искался снова."""
+        этим путём адрес искался снова.
+        Поиск — один на (путь, имя), сколько бы имён правила ни ждали (Ч1а.04): у каждого был свой, и при молчащих общих
+        серверах 150 имён держали 150 мест и соединений. Срок адреса вышел — прежний отвечает, пока ищется новый, и остаётся,
+        если тот не нашёлся (одна неудача забывала рабочий адрес, и имена правила минуту получали отказ). Проверка сервера
+        (_CHECKING, срок 5 с) к чужому поиску не присоединяется: он дольше, и живой сервер ушёл бы в конец очереди."""
         cache = self.__dict__.setdefault("names", {})
         now = time.monotonic()
-        hit = cache.get((mark, name))
+        key = (mark, name)
+        hit = cache.get(key)
         if hit and hit[1] > now:
             return hit[0]
+        old = hit[0] if hit and hit[0] and now - hit[1] < NAME_TTL_MAX else None
+        if _CHECKING.get():
+            return old or await self._find_name(name, mark, tcp, cache)
+        finding = self.__dict__.setdefault("finding", {})
+        task = finding.get(key)
+        if task is None:
+            # своя задача: ушёл первый ждавший — остальным адрес всё равно найдётся
+            task = finding[key] = asyncio.ensure_future(self._find_name(name, mark, tcp, cache))
+
+            def done(t):
+                if finding.get(key) is t:
+                    del finding[key]
+                if not t.cancelled():
+                    t.exception()
+            task.add_done_callback(done)
+        return old or await asyncio.shield(task)
+
+    async def _find_name(self, name: str, mark: int, tcp: bool, cache: dict) -> str | None:
+        """Поиск адреса имени сервиса DNS для _name_addr; нашёлся или нет — в cache (взят до поиска: SIGHUP мог его заменить)."""
         ip, ttl = None, NAME_FAIL
         cfg = getattr(self, "cfg", None) or {}
         tries = [()]                                     # общие серверы с шифрованием из настроек
@@ -1317,11 +1607,14 @@ class Proxy:
                     break
         except (ValueError, UnicodeError, struct.error, IndexError, TypeError):
             got = []
+        hit = cache.get((mark, name))
         if got:
             ip, ttl = got[0][0], max(NAME_TTL_MIN, min(int(got[0][1]), NAME_TTL_MAX))
+        elif hit:
+            ip = hit[0]                         # не нашёлся — прежний остаётся, следующий поиск — через NAME_FAIL
         if len(cache) >= NAMES_MAX:
             cache.clear()
-        cache[(mark, name)] = (ip, now + ttl)
+        cache[(mark, name)] = (ip, time.monotonic() + ttl)
         return ip
 
     def _fail(self, server: str, e) -> None:
@@ -1336,7 +1629,7 @@ class Proxy:
         адрес общего сервера (способ — mode из настроек) или запись своего DNS правила (адрес, имя, порт и путь — из
         неё)."""
         if mode == "doh3":
-            return await self._h3(msg, server, mark)
+            return await self._seated(server, mark, lambda: self._h3(msg, server, mark), H3_SEATS)
         key = (mode, mark, server)
         pool = self.pools.get(key)
         if pool is None:
@@ -1483,7 +1776,7 @@ class Proxy:
             for h in want:
                 if h in ls:
                     continue
-                us = ts = None
+                us = ts = udp = None
                 try:
                     us = _bound(socket.SOCK_DGRAM, h, port)
                     ts = _bound(socket.SOCK_STREAM, h, port)
@@ -1491,7 +1784,9 @@ class Proxy:
                     us = None
                     server = await asyncio.start_server(self.handle_tcp, sock=ts)
                 except OSError as e:
-                    for x in (us, ts):
+                    # UDP уже открыт, а TCP — нет (Ч1а.03): закрыть и его, иначе порт держит сама программа и повтор не
+                    # проходит никогда
+                    for x in (us, ts, udp):
                         if x is not None:
                             x.close()
                     if errs.get(h) != str(e):
@@ -1545,11 +1840,25 @@ class Proxy:
                                "addr_direct": {str(m): [p.ok_at, p.fail_at] for m, p in self.dpaths.items() if m},
                                # молчащие серверы в конце очереди (вариант В): строка на «Сервере»
                                "last": self._last_view(),
+                               "recent": self._recent(),            # [имён, без ответа или поздно] за BAD_MINUTES минут
+                               "closed": dict(self.__dict__.get("listen_err") or {}),   # адреса, которые не открылись
                                **self.stats}, f)
                 os.replace(p + ".tmp", p)
             except OSError:
                 pass
         asyncio.get_running_loop().call_later(STATS_EVERY, self.stats_loop)
+
+    def beat_loop(self) -> None:
+        """Пульс для панели, раз в секунду: цикл событий жив (mtime файла beat). Остановился — панель перезапустит (Ч1а.02):
+        по счётчикам, раз в STATS_EVERY, зависание было видно только через две минуты."""
+        p = self.cfg.get("beat")
+        if p:
+            try:
+                with open(p, "a"):
+                    os.utime(p)
+            except OSError:
+                pass
+        asyncio.get_running_loop().call_later(1.0, self.beat_loop)
 
 
 class UDPServer(asyncio.DatagramProtocol):
@@ -1572,6 +1881,8 @@ class UDPServer(asyncio.DatagramProtocol):
             reply = await self.proxy.resolve(data, q, addr[0])
         except Exception:  # noqa: BLE001
             reply = error_reply(data, q, RC_SERVFAIL)
+        if self.transport is None or self.transport.is_closing():
+            return          # адрес закрыли (выключили протокол), пока имя спрашивалось: отвечать не с чего (Ч1а.03)
         if len(reply) > q["udp_max"]:
             reply = truncated(reply, q)
         self.transport.sendto(reply, addr)
@@ -1613,6 +1924,20 @@ async def probe(servers: list[str], mode: str, port: int = PORT, cafile: str | N
 
 
 IP_FREEBIND = getattr(socket, "IP_FREEBIND", 15)     # Linux; в модуле socket Python 3.13 его нет
+SO_RCVBUFFORCE = 33
+
+
+def _room(s: socket.socket, size: int) -> None:
+    """Очередь приёма сокета — не меньше size (ядро показывает вдвое больше): SO_RCVBUFFORCE — мимо предела системы
+    (net.core.rmem_max), нет прав — SO_RCVBUF, сколько система даст. Больше, чем size, у системы по умолчанию — не трогать."""
+    if s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) >= 2 * size:
+        return
+    for opt in (SO_RCVBUFFORCE, socket.SO_RCVBUF):
+        try:
+            s.setsockopt(socket.SOL_SOCKET, opt, size)
+            return
+        except OSError:
+            continue
 
 
 def _bound(kind: int, host: str, port: int) -> socket.socket:
@@ -1622,6 +1947,8 @@ def _bound(kind: int, host: str, port: int) -> socket.socket:
     try:
         if kind == socket.SOCK_STREAM:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        else:
+            _room(s, UDP_RCVBUF)
         s.setsockopt(socket.SOL_IP, IP_FREEBIND, 1)
         s.bind((host, port))
     except OSError:
@@ -1658,6 +1985,7 @@ async def main(conf_path: str) -> None:
     loop.add_signal_handler(signal.SIGINT, stop.set)
     if globals().get("_EARLY_HUP"):
         await proxy.reload()    # SIGHUP, пришедший до цикла событий: настройки уже новые
+    proxy.beat_loop()
     proxy.stats_loop()
     await stop.wait()
     # соединения клиентов по TCP закрываются сразу (Python 3.13+): иначе простаивающее держится до CLIENT_TCP_IDLE (10 с),

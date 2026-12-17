@@ -74,14 +74,14 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertEqual(selfupdate.log_lines(), ["✓ Done", "exit=0"])
 
     def test_host_dir(self):
-        with mock.patch.object(selfupdate.system, "docker_get", return_value={
+        with mock.patch.object(selfupdate, "_dir", None), mock.patch.object(selfupdate.system, "docker_get", return_value={
                 "Config": {"Labels": {"com.docker.compose.project.working_dir": "/opt/awg-router"}}}):
             self.assertEqual(selfupdate.host_dir(), "/opt/awg-router")
-        with mock.patch.object(selfupdate.system, "docker_get", return_value={
+        with mock.patch.object(selfupdate, "_dir", None), mock.patch.object(selfupdate.system, "docker_get", return_value={
                 "Config": {"Labels": {}}, "Mounts": [{"Destination": "/data", "Source": "/srv/panel/data"}]}):
             self.assertEqual(selfupdate.host_dir(), "/srv/panel")
         for bad in ("/opt/a b", "/opt/$(id)", "relative", "/opt/../etc"):
-            with mock.patch.object(selfupdate.system, "docker_get", return_value={
+            with mock.patch.object(selfupdate, "_dir", None), mock.patch.object(selfupdate.system, "docker_get", return_value={
                     "Config": {"Labels": {"com.docker.compose.project.working_dir": bad}}}):
                 with self.assertRaises(selfupdate.UpdateError):
                     selfupdate.host_dir()

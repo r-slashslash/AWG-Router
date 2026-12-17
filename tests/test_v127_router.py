@@ -99,6 +99,10 @@ class FakeSrv(system.ContainerTarget):
     def write_file(self, p, text, mode=0o600):
         self.files[p] = text
 
+    def write_files(self, files):
+        for x in files:
+            self.write_file(*x)
+
 
 class FakeRouter(system.RouterTarget):
     def __init__(self, srv, pid=21, started="r1", iface="eth1", ready=False):
@@ -129,6 +133,10 @@ class FakeRouter(system.RouterTarget):
 
     def write_file(self, p, text, mode=0o600):
         self.files[p] = text
+
+    def write_files(self, files):
+        for x in files:
+            self.write_file(*x)
 
     def host_path(self, p):
         return "/nonexistent" + p
@@ -741,7 +749,7 @@ class RouterRulesTest(unittest.TestCase):
     def test_protections_use_the_link(self):
         r = self.gen(dns_to=LAY["router"])
         for line in ('iifname "eth1" tcp dport 853 reject', 'iifname "eth1" udp dport 853 reject',
-                     f'iifname "eth1" ip daddr != {LAY["router"]} udp dport 53 dnat to {LAY["router"]}:53',
+                     f'iifname "eth1" udp dport 53 dnat to {LAY["router"]}:53',
                      'iifname "eth1" ip daddr 169.254.0.0/16 reject', 'iifname != "eth1" return'):
             self.assertIn(line, r)
 
