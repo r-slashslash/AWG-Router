@@ -218,7 +218,7 @@ class FirefoxCanaryTest(unittest.TestCase):
         p = dnsproxy.Proxy(conf)
         p.asked = []
 
-        async def resolve(query, q, route, servers=()):
+        async def resolve(query, q, route, servers=(), ip=""):
             p.asked.append((q["name"], route, servers))
             return dnsproxy.error_reply(query, q, 0)
         p._resolve = resolve

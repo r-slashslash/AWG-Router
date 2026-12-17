@@ -13,7 +13,7 @@ import time
 from .. import balance, config, ctflush, nftgen, protos, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
-from .common import RUN_DIR, log
+from .common import HELD, RUN_DIR, log
 
 ROUTES_EVERY = 60                                # маршруты таблиц выходов ставятся заново не реже, с
 CTFLUSH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ctflush.py")
@@ -367,6 +367,8 @@ class RoutesMixin:
                 out, sticky = self.rule_out(st, r, pk, own)
                 lim = rl.get(self.rule_group(r, pk, own) if r.get("id") else "", (None,))[0]
                 if any(lid in dl for lid in r["lists"]):
+                    if out == "block" and (r.get("outbound") != "block" or r.get("balance")):
+                        out = HELD              # блок временный, а не по правилу: DNS должен их различать (Ч6.23)
                     dom.append(([lid for lid in r["lists"] if lid in dl], out))
                     dns.append((dom[-1][0], out, list(r.get("dns") or ())))
                     dslots.append(k)

@@ -97,6 +97,7 @@ TEXTS = {
         "socks_input_failed": "⚠️ Сервер SOCKS5 не работает.",
         "socks_fw_failed": "⚠️ SOCKS5: файрвол порта не встал — снаружи прокси может быть недоступен.",
         "dns_failed": "⚠️ DNS на сервере не запустился.",
+        "dns_fallback_gone": "⚠️ Запасной DNS для «Напрямую» ({addr}) убран. Если сайты не открываются, впишите DNS страны сервера первым в «Серверы DNS».",
         "sni_failed": "⚠️ Обработчик правил по доменам не запустился — сайты у клиентов с такими правилами не открываются.",
         "guard_closed_socks": "⚠️ Сервер SOCKS5 закрыт: пользователей не удалось направить через маршрутизатор.",
         "wg_iface_gone": "⚠️ Интерфейс {iface} сервера WireGuard пропал — панель перезапускает сервер.",
@@ -170,6 +171,7 @@ TEXTS = {
         "socks_input_failed": "⚠️ The SOCKS5 server doesn't work.",
         "socks_fw_failed": "⚠️ SOCKS5: the port's firewall did not go in — the proxy may be unreachable from outside.",
         "dns_failed": "⚠️ DNS on the server did not start.",
+        "dns_fallback_gone": "⚠️ Fallback DNS for “Direct” ({addr}) is gone. If sites don't open, put the DNS of the server's country first in “DNS servers”.",
         "sni_failed": "⚠️ The domain rule handler did not start — sites don't open for clients with such rules.",
         "guard_closed_socks": "⚠️ The SOCKS5 server is closed: the users couldn't be routed through the router.",
         "wg_iface_gone": "⚠️ The WireGuard server's {iface} interface is gone — the panel is restarting the server.",
@@ -243,6 +245,7 @@ TEXTS = {
         "socks_input_failed": "⚠️ SOCKS5 服务器无法工作。",
         "socks_fw_failed": "⚠️ SOCKS5：端口防火墙未能设置——从外部可能无法连接代理。",
         "dns_failed": "⚠️ 服务器上的 DNS 未能启动。",
+        "dns_fallback_gone": "⚠️ 「直连」的备用 DNS（{addr}）已取消。如果网站打不开，请把服务器所在国家的 DNS 写在「DNS 服务器」首位。",
         "sni_failed": "⚠️ 域名规则处理程序未能启动——使用此类规则的客户端无法打开网站。",
         "guard_closed_socks": "⚠️ SOCKS5 服务器已关闭：无法让用户经由路由器转发。",
         "wg_iface_gone": "⚠️ WireGuard 服务器的 {iface} 接口消失了——面板正在重启服务器。",
@@ -316,6 +319,7 @@ TEXTS = {
         "socks_input_failed": "⚠️ سرور SOCKS5 کار نمی‌کند.",
         "socks_fw_failed": "⚠️ SOCKS5: دیوارهٔ آتش درگاه برقرار نشد — شاید پراکسی از بیرون در دسترس نباشد.",
         "dns_failed": "⚠️ DNS روی سرور اجرا نشد.",
+        "dns_fallback_gone": "⚠️ DNS پشتیبان برای «مستقیم» ({addr}) حذف شد. اگر سایت‌ها باز نمی‌شوند، DNS کشور سرور را در ابتدای «سرورهای DNS» بنویسید.",
         "sni_failed": "⚠️ پردازشگر قانون‌های دامنه راه‌اندازی نشد — سایت‌ها برای کلاینت‌های دارای این قانون‌ها باز نمی‌شوند.",
         "guard_closed_socks": "⚠️ سرور SOCKS5 بسته است: کاربران از مسیریاب عبور داده نشدند.",
         "wg_iface_gone": "⚠️ رابط {iface} سرور WireGuard از بین رفت — پنل سرور را دوباره راه‌اندازی می‌کند.",
@@ -380,6 +384,7 @@ ENGINE_EVENTS = {
     "ev.awg_on_failed": ("server", "server_start_failed"),    # включили выключателем, а сервер не поднялся (Ч6.20)
     "ev.dns_failed": ("server", "dns_failed"),                # DNS на сервере и посредник не запустились (Ч6.20)
     "ev.sni_failed": ("server", "sni_failed"),
+    "ev.dns_fallback_gone": ("server", "dns_fallback_gone"),  # обновление убрало включённый «Запасной DNS» (Ч6.06)
     "ev.guard_closed": ("server", "guard_closed"),            # VPN закрыт: страж не встал (проверка Х, Х1-06)
     "ev.guard_closed_wg": ("server", "guard_closed_wg"),      # то же у входа WireGuard (этап 2.2)
     "ev.awg_hand_stopped": ("server", "awg_hand_stopped"),    # остановлен командой Docker (этап 2.3, часть 1г)

@@ -260,8 +260,9 @@ file the server's service applies at start without the panel's table, the router
 kept container — its `start.sh`; an AmneziaWG container not made by the panel — the installer says what to put into the
 configs).
 DNS on the server (`dnsproxy.py`) asks the DNS servers the way the client's traffic goes — through its Default exit —
-and resolves names from domain rules through the rule's exit; all web traffic of the clients with domain rules goes to
-the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
+and resolves names from domain rules through the rule's exit (a name of a rule whose exit is blocked right now — connecting,
+down with the fallback Block, a used-up limit — is refused; a Block rule's names go the client's way); all web traffic of
+the clients with domain rules goes to the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
 rules would take traffic to it (`Engine.dns_block_path`: `"each"` in the path, `dnsproxy.legs_of`), servers those rules
 block aren't asked, and a server whose exit is connecting or down ends the list (a refusal, never the next server
 another way); the cache and the joining of equal queries are per set of such paths.
@@ -278,9 +279,14 @@ never the last one in the queue). Silent to
 its check, it is asked last on that path until it answers again (checked again every 30 s while names go that way); one
 slow name moves nothing, and all silent keeps the order as written. The **Server** tab names such a server and the way it
 doesn't answer (`last` in the program's counters file → `dns_last`).
+One client doesn't take the names of the others (1.27.0): places at a DNS server on one path are dealt by client
+(`dnsproxy.Seats`): eight at once, more while plenty are free, the rest of its names wait; when 64 wait and stand still for over half a
+second, only that client is refused. A name that waits for a place longer than `QUEUE_WAIT` goes to the next server (`Busy`: not "silent", no check). When many
+names get no answer, the **Server** tab says what share (`recent` in the counters file → `unanswered`).
 Until 1.27.0 there were two more settings here (removed, owner's decision 2026-12-05): the **DNS filter** (the `dom4`
 set in its own table `awgr_dom` with a mark bit) and the **Fallback DNS for "Direct"**. An update drops them from the
-state and backups once (`store.DNS_GONE`, with their files `dns-set*.json` and `dom-wide.json`), and the first pass on a
+state and backups once (`store.DNS_GONE`, with their files `dns-set*.json` and `dom-wide.json`; a fallback that was on gets one
+event — `store.TELL`, said by `Engine.tell` at the panel's start), and the first pass on a
 target deletes the old table after the panel's own ruleset is in (`Engine._drop_old_dom`; `routernet.clean_input` for an
 input moved from an older release).
 A rule's own DNS servers are entries (`app/dnsaddr.py`): an IPv4 (plain DNS), `https://name/path` (DoH over
@@ -292,11 +298,11 @@ that address (from an address also the shared servers as plain DNS, when they do
 never leaves past the exit or from another address. On disk and in backups a rule's `dns` keeps the plain addresses only,
 the whole list goes to `dns_all` (`dnsaddr.to_disk` / `from_disk`), so an older panel asks the usual servers instead.
 
-The panel looks at the handler every second: it touches a heartbeat file every second, and a handler that
-exited or stopped touching it for `SNI_HANG` seconds is restarted. While it is down, redirected connections are
-refused. When domain rules can't work at all (the handler isn't running), the panel builds the table without
-the redirect, so listed sites follow the address rules — or, with `routing.strict`, the policies that have
-domain rules become a block.
+The panel looks at the handler and at `dnsproxy.py` every second: each touches a heartbeat file every second, and a program that
+exited or stopped touching it (`SNI_HANG`, `DNS_HANG`) is restarted (a DNS program that died within `DNS_LIVED` seconds of its
+start — after a minute, and the **Server** tab says so). While the handler is down, redirected connections are refused.
+When domain rules can't work at all (the handler isn't running), the panel builds the table without the redirect, so
+listed sites follow the address rules — or, with `routing.strict`, the policies that have domain rules become a block.
 
 ## Speed limits
 

@@ -140,7 +140,7 @@ class DnsEventsTest(unittest.TestCase):
     def test_used(self):
         from app.engine import dns
         src = inspect.getsource(dns.DnsMixin._run_dns)
-        self.assertIn('Msg("ev.dns_died")', src)
+        self.assertIn('Msg("ev.dns_died")', inspect.getsource(dns.DnsMixin._dns_died))
         self.assertIn('Msg("ev.dns_failed", detail=tail)', src)
         self.assertNotIn("dns_died_of", read("app", "static", "i18n.js"))
 
