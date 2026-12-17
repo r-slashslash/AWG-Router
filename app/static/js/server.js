@@ -691,8 +691,9 @@ async function srvReload() {
   srvWaitTill = Date.now() + SRV_WAIT * 1000;
   srvSet(v);
 }
-/** всё включённое работает — переспрашивать нечего (в демо серверов WireGuard и SOCKS5 нет) */
+/** всё включённое работает — переспрашивать нечего (в демо — тоже: ни серверов, ни программы DNS там нет) */
 function srvSettled() {
+  if (SRV.kind === "demo") return true;
   const st = srvProtos().filter((p) => srvView(p).available !== false).map((p) => srvState(p));
   const dns = SRV.panel_dns_state;
   return !st.includes("down") && (!SRV.panel_dns || !st.includes("on") || !!dns && dns.state !== "error");
@@ -796,6 +797,7 @@ bind.server = () => {
     return true;
   };
   const showBar = () => {
+    if (!SRV || !SRV.exists) return;              // поле убирают со страницы вместе с вкладкой — браузер шлёт его «change»
     srvAddrAsk = null;                            // поля изменились — сервер спросит о переносах заново
     srvEdits++;
     $("#s-bar").hidden = !srvDirty();
