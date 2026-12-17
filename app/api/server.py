@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 
-from .. import (config, hostnet, kernelmod, selfupdate, system, tlsconf, tlsmgr, webfront)
+from .. import (config, hostnet, kernelmod, selfupdate, tlsconf, tlsmgr, webfront)
 from ..checks import bad
 from ..i18n import Msg, MsgError, msg_of
 from ..panel import (app, engine, panel_url, store, tls, updates,
@@ -27,7 +27,8 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
                  "srv.port_dns": "port", "srv.port_busy": "port", "srv.bad_subnet": "address",
                  "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address",
-                 "srv.subnet_proto": "address", "srv.subnet_link": "address", "srv.subnet_failed": "address",
+                 "srv.subnet_proto": "address", "srv.subnet_link": "address", "srv.subnet_here": "address",
+                 "srv.subnet_failed": "address",
                  "srv.socks_subnet_small": "address",
                  "srv.socks_accept_none": "accept", "srv.bad_accept": "accept",
                  "ev.awg_off_failed": "awg_on"}
@@ -96,12 +97,17 @@ BLOCKS = {"wg": "update_wg", "socks": "update_socks"}
 @app.put("/api/server")
 def put_server(req):
     body = req.json()
-    if isinstance(body, dict) and isinstance(body.get("socks"), dict):
-        # вход SOCKS5 (этап 2.4, часть 4): только поля его набора (Р26) и его свои — остальное (MTU, keepalive, «видят друг
-        # друга» — у прокси их нет) ошибка у поля, а не молчаливое «сохранено»
-        for k in body["socks"]:
-            if k not in engine.srv.SOCKS_KEYS:
-                bad("err.bad_value", field=f"socks.{k}")
+    if isinstance(body, dict):
+        # только поля своего протокола (ServerManager.KEYS): чужое или с опечаткой — ошибка у поля до первой записи, а не
+        # молчаливое «сохранено» (у SOCKS5 нет MTU и keepalive; DNS — общий, вверху тела; Ч2б.01)
+        for p in protos.PROTOS:
+            sub = body if p == "awg" else body.get(p)
+            for k in sub if isinstance(sub, dict) else ():
+                f = str(k) if p == "awg" else f"{p}.{k}"
+                if k not in engine.srv.KEYS[p] and not (p == "awg" and k in BLOCKS):
+                    bad("err.bad_value", field=f)
+                if k == "address" and not sub[k]:
+                    bad("srv.bad_subnet", field=f)      # пустая подсеть — ошибка, а не «сохранено» (Ч6.33)
     return _put_server(body)
 
 
@@ -262,10 +268,9 @@ def gen_server_params(req):
 def init_server(req):
     body = req.json()
     try:
-        port = int(body.get("port") or system.random_udp_port())
-    except (TypeError, ValueError):
-        bad("srv.bad_port")
-    user_errors(lambda: engine.srv.init_host(port, str(body.get("subnet") or "10.8.1.0/24")))
+        engine.srv.init_host(body.get("port"), body.get("subnet"))
+    except (UserError, MsgError) as e:
+        bad(e.msg, field=server_field(e.msg))       # у поля «Порт» или «Подсеть» формы, как на «Сервере»
     engine.trigger()
     return {"ok": True}
 

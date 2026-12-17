@@ -98,6 +98,14 @@ class OffChangesTest(ApiBase):
 
     def test_subnet_and_masking(self):
         a = self.off()
+        r = self.m.update_server({"address": "10.9.0.0/24", "params": {"S1": "77", "H1": "123456"}})
+        self.assertFalse(r["restarted"])                        # выключенный стоит: не «Сервер перезапущен» (Ч2а.01)
+        self.assertTrue(r["pending"])
+        a = self.off()
+        self.assertFalse(self.m.update_server({"address": "10.9.0.0/24"})["restarted"])
+        a = self.off()
+        self.assertFalse(self.m.update_server({"params": {"S1": "77"}})["restarted"])
+        a = self.off()
         self.m.update_server({"address": "10.9.0.0/24", "params": {"S1": "77", "H1": "123456"}})
         sc = conf_of(a)
         self.assertEqual(str(sc.network.network), "10.9.0.0/24")

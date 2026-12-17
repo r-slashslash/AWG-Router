@@ -280,7 +280,7 @@ elif cmd == "inspect" or (cmd == "container" and args[1:2] == ["inspect"]):
         sys.exit(1)
     fmt = opt("-f") or ""
     if cmd == "container":
-        if fmt and IMG is not None:
+        if fmt and (IMG is not None or fmt == "{{.State.Running}}"):
             out(fmt_container(name, fmt) + "\n")
         sys.exit(0)
     if "exit=" in fmt:
@@ -425,7 +425,7 @@ elif cmd == "compose":
             sys.exit(1)
         with open(os.path.join(own, "awg0.conf"), "w") as f:
             f.write("[Interface]\nListenPort = 51820\n")
-        out("port=51820 clients=2\n")
+        out(os.environ.get("OWN_OUT", "port=51820 clients=2") + "\n")
         sys.exit(0)
     if "app.movehost install" in line:
         if os.environ.get("INSTALL_RC", "0") != "0":

@@ -243,8 +243,24 @@ class ServerConf:
 
     def with_interface(self, other: "ServerConf") -> "ServerConf":
         """Этот конфиг с разделом [Interface] другого (клиенты — эти): возврат «последнего рабочего» у выключенного
-        AmneziaWG (этап 2.3, часть 1г) — клиенты, добавленные, пока он был выключен, остаются."""
-        return ServerConf(iface=list(other.iface), commented=dict(other.commented), peers=list(self.peers))
+        AmneziaWG (этап 2.3, часть 1г) — клиенты, добавленные, пока он был выключен, остаются.
+
+        Подсеть сменили, и после этого добавили клиентов — остаётся новая подсеть (адрес и команды с её NAT), возвращаются порт и
+        маскировка (Ч6.12): адреса клиентов — из новой, конфиги им розданы, с прежней подсетью VPN у них не заработал бы, а
+        сменить её, пока клиенты есть, нельзя."""
+        iface = list(other.iface)
+        if not self.fits(other):
+            keep = ("Address", *HOOK_KEYS)
+            iface = [kv for kv in iface if kv[0] not in keep] + [kv for kv in self.iface if kv[0] in keep]
+        return ServerConf(iface=iface, commented=dict(other.commented), peers=list(self.peers))
+
+    def fits(self, other: "ServerConf") -> bool:
+        """Помещаются ли клиенты этого конфига в подсеть другого: нет клиента из нынешней подсети, которому в той места нет."""
+        mine, his = self.network, other.network
+        if mine is None or his is None or mine.network == his.network:
+            return True
+        ips = [ipaddress.ip_address(p.ip) for p in self.peers if p.ip]
+        return not any(ip in mine.network and ip not in his.network for ip in ips)
 
     def stripped(self) -> str:
         """То, что принимает `awg setconf/syncconf` (без ключей awg-quick и комментариев)."""

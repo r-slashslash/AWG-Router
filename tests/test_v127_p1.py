@@ -241,6 +241,28 @@ class FieldsTest(unittest.TestCase):
                 self.assertEqual(c2.exception.msg.key, key)
         self.assertNotIn("wg", self.state["settings"])
 
+    def test_mtu_limits(self):
+        """Границы MTU клиентов — 1100 и 1500 у AmneziaWG, WireGuard и в копии (Ч2б.05): с меньшим туннель медленнее, а на части сетей
+        теряет пакеты."""
+        from app.api import backup
+        from app.web import HTTPError
+        for v, ok in ((1099, False), (1100, True), (1500, True), (1501, False)):
+            for p in protos.CONFIGS:
+                with self.subTest(mtu=v, proto=p):
+                    sec = {"settings": {"client_mtu": v}} if p == "awg" else {"settings": {"wg": {"client_mtu": v}}}
+                    st = {"routing": {}, "upstreams": [], "lists": [], **sec}
+                    if ok:
+                        self.assertEqual(self.sm._section_patch(p, {"client_mtu": v}, {"settings": {}})["client_mtu"], v)
+                        self.assertEqual(protos.get(backup.clean_backup_state(st), p, "client_mtu"), v)
+                        continue
+                    with self.assertRaises(users.UserError) as c:
+                        self.sm._section_patch(p, {"client_mtu": v}, {"settings": {}})
+                    self.assertEqual(c.exception.msg.key, "srv.bad_mtu")
+                    with self.assertRaises(HTTPError) as h:
+                        backup.clean_backup_state(st)
+                    self.assertEqual((h.exception.detail.key, h.exception.detail.p["field"]),
+                                     ("err.backup_field", "settings.client_mtu" if p == "awg" else "settings.wg.client_mtu"))
+
     def test_keepalive_one_number(self):
         with self.assertRaises(users.UserError):
             self.sm.update_wg({"client_keepalive": "25-35"})      # диапазон — придумка AmneziaWG (Р5)

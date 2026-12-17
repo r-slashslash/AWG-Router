@@ -244,7 +244,7 @@ class MoveToHostFirewallTest(Shell):
 
 class MovehostOffTest(unittest.TestCase):
     """Перенос на хост выключенного: служба поставлена, но не включена и не запущена; запись выключателя — о хосте; порт,
-    сменённый выключенному (ждавший включения), — прочь: сервер переезжает с «последним рабочим» разделом [Interface]."""
+    сменённый выключенному, ждёт включения и там (до решений Ч, части 7, он молча сбрасывался — Ч2а6.04)."""
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -275,12 +275,14 @@ class MovehostOffTest(unittest.TestCase):
         self.assertFalse([x for x in self.native() if "enable" in x and "disable" not in x], self.native())
         self.assertIn("systemctl disable awg-quick@awg0", self.native())
         sc = awgserver.parse(self.files[self.t.conf_path])
-        self.assertEqual(sc.port, 51820)                              # «последний рабочий»
+        self.assertEqual(sc.port, 40000)                              # правка — с сервером
         self.assertTrue(any(k == "PostUp" for k, _ in sc.iface))      # NAT хоста
         with open(self.off) as f:
             rec = json.load(f)
         self.assertEqual(rec["mode"], "host")
-        self.assertNotIn("last", rec)
+        last = awgserver.parse(rec["last"])                           # «последний рабочий» — тоже, и с NAT хоста
+        self.assertEqual(last.port, 51820)
+        self.assertTrue(any(k == "PostUp" for k, _ in last.iface))
 
     def test_on_as_before(self):
         self.t.is_up.return_value = True
@@ -682,7 +684,7 @@ class AskInstallTest(Shell):
 
 
 class WgSummaryTest(Shell):
-    BODY = UFW + sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_summary")
+    BODY = UFW + sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_runs") + sh_fn("wg_summary")
 
     def wg(self, port):
         os.makedirs(self.wgd, exist_ok=True)
@@ -691,6 +693,7 @@ class WgSummaryTest(Shell):
 
     def test_new_wireguard_with_its_port_and_firewall(self):
         self.wg(6184)
+        self.set_state({"awg-router-wg": {"status": "running"}})
         r, ls = self.run_sh(self.BODY + 'WG_WHERE="its own container awg-router-wg"; INSTALL_AWG=container\nwg_summary 0\n',
                             UFW="active")
         self.assertIn("WireGuard (new): its own container awg-router-wg, UDP port 6184 — on", r.stdout)
