@@ -72,6 +72,10 @@ class FakeWg(system.WgTarget):
     def write_file(self, p, text, mode=0o600):
         self.files[p] = text
 
+    def write_files(self, files):
+        for x in files:
+            self.write_file(*x)
+
     def host_path(self, p):
         return "/nonexistent" + p
 

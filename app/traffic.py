@@ -30,6 +30,11 @@ tx — отправлено клиенту (загрузка клиента).
 {id правила | "_d": [rx, tx]}} за RULE_KEEP месяца ("_d" — его «По умолчанию»), "rules" — итоги правил по месяцам
 ({id | "_default": {"months"}}; "_default" — «По умолчанию» клиентов с общими правилами и общим выходом), "racct" —
 последние значения счётчиков таблицы.
+
+Пользователи SOCKS5 (1.27.0; решения Ч, Ч3б.07): счётчика VPN у прокси нет, и итоги клиента (всё время, месяц, сервер) —
+из тех же таблиц, приростом: own — ключи таких клиентов. Не «отдать таблицу как счётчик VPN»
+(update): у выключенного отсчёт становится нулём, а таблица не обнуляется — после «выключить и включить» прошлый месяц
+засчитался бы заново, и лимит снова выключил бы человека.
 """
 from __future__ import annotations
 
@@ -189,21 +194,19 @@ class Traffic:
                 delta = [cur[i] - last[i] if cur[i] >= last[i] else cur[i] for i in (0, 1)]
                 if not any(delta):
                     continue
-                d["total"] = [d["total"][i] + delta[i] for i in (0, 1)]
-                srv = self.server
-                srv["total"] = [srv["total"][i] + delta[i] for i in (0, 1)]
-                _add(srv["months"], mk, delta)
-                _trim(srv["months"])
-                m = d["months"].setdefault(mk, [0, 0])
-                d["months"][mk] = [m[i] + delta[i] for i in (0, 1)]
-                if len(d["months"]) > KEEP_MONTHS:
-                    for old in sorted(d["months"])[:-KEEP_MONTHS]:
-                        d["months"].pop(old, None)
+                self._add_total(d, delta, mk)
         if self._dirty and now - self._saved >= SAVE_EVERY:
             self.save()
 
+    def _add_total(self, d: dict, delta: list[int], mk: str) -> None:
+        """Прирост клиента — к его «всё время» и месяцу и к итогам сервера."""
+        for x in (d, self.server):
+            x["total"] = [x["total"][i] + delta[i] for i in (0, 1)]
+            _add(x["months"], mk, delta)
+            _trim(x["months"])
+
     def update_outs(self, counters: dict[tuple[str, str], list[int]], out_of, pk_of: dict[str, str],
-                    fresh: bool = False, now: float | None = None) -> None:
+                    fresh: bool = False, now: float | None = None, own=()) -> None:
         """Прирост счётчиков таблицы учёта → итоги выходов и разбивка клиентов.
 
         counters: {(ip, интерфейс): [от клиента, к клиенту]} — всё содержимое таблицы;
@@ -212,7 +215,7 @@ class Traffic:
         «клиент + интерфейс», поэтому новая пара считается целиком. Исключение — панель
         впервые видит уже существующую таблицу без своих записей (например, удалили
         traffic.json): тогда, как и у клиентов, первое значение — только точка отсчёта.
-        fresh — таблицу только что создали (в ней ничего не было)."""
+        fresh — таблицу только что создали (в ней ничего не было); own — клиенты без счётчика VPN (SOCKS5): их итоги — отсюда."""
         now = time.time() if now is None else now
         mk = month_key(now)
         with self.lock:
@@ -233,7 +236,7 @@ class Traffic:
                 out = out_of(ifn)
                 if not any(delta) or out is None:
                     continue
-                self._add_out(out, pk_of.get(ip), delta, mk)
+                self._add_out(out, pk_of.get(ip), delta, mk, own)
             # пары, которых больше нет в таблице, забываем: если появятся снова — с нуля
             if seen != self.acct or not self.acct_synced:
                 self.acct = seen
@@ -249,7 +252,7 @@ class Traffic:
         return r
 
     def update_rules(self, counters: dict[tuple[str, int], list[int]], rule_of, pk_of: dict[str, str],
-                     fresh: bool = False, now: float | None = None) -> None:
+                     fresh: bool = False, now: float | None = None, own=()) -> None:
         """Прирост счётчиков awgr_racct ({(ip, номер правила): [от клиента, к клиенту]}) → трафик правил клиентов и
         итоги правил. rule_of(ip, номер) → (ключ у клиента, ключ итога или None) | None — не считать (правила с таким
         номером у клиента уже нет). Первое чтение таблицы, которой нет в файле, — только точки отсчёта, как у
@@ -273,7 +276,7 @@ class Traffic:
                 delta = [cur[i] - last[i] if cur[i] >= last[i] else cur[i] for i in (0, 1)]
                 keys = rule_of(ip, slot) if any(delta) else None
                 if keys:
-                    self._add_rule(pk_of.get(ip), keys, delta, mk)
+                    self._add_rule(pk_of.get(ip), keys, delta, mk, own)
             if seen != self.racct or not self.racct_synced:
                 self.racct = seen
                 self.racct_synced = True
@@ -281,13 +284,20 @@ class Traffic:
         if self._dirty and now - self._saved >= SAVE_EVERY:
             self.save()
 
-    def _add_rule(self, pk: str | None, keys: tuple, delta: list[int], mk: str) -> None:
+    def _client(self, pk: str | None, own) -> dict | None:
+        """Запись клиента. У клиента VPN её заводит update (первый взгляд на его счётчик); у клиента без него (own) — первый
+        его трафик: без записи не считались ни итоги, ни «по выходам», ни личные правила с их лимитом."""
+        if not pk:
+            return None
+        return self.data.setdefault(pk, _rec()) if pk in own else self.data.get(pk)
+
+    def _add_rule(self, pk: str | None, keys: tuple, delta: list[int], mk: str, own=()) -> None:
         ck, tk = keys
         if tk:
             r = self.rules.setdefault(tk, {"months": {}})
             _add(r["months"], mk, delta)
             _trim(r["months"])
-        d = self.data.get(pk) if pk else None
+        d = self._client(pk, own)
         if d is not None and ck:
             br = d.setdefault("by_rule", {})
             _add(br.setdefault(mk, {}), ck, delta)
@@ -304,7 +314,7 @@ class Traffic:
             r, self.rrecent = self.rrecent, {}
         return r
 
-    def _add_out(self, out: str, pk: str | None, delta: list[int], mk: str) -> None:
+    def _add_out(self, out: str, pk: str | None, delta: list[int], mk: str, own=()) -> None:
         rc = self.recent.setdefault((out, pk), [0, 0])
         rc[0] += delta[0]
         rc[1] += delta[1]
@@ -312,14 +322,16 @@ class Traffic:
         o["total"] = [o["total"][i] + delta[i] for i in (0, 1)]
         _add(o["months"], mk, delta)
         _trim(o["months"])
-        d = self.data.get(pk) if pk else None
+        d = self._client(pk, own)
         if d is not None:
             bo = d.setdefault("by_out", {})
             _add(bo.setdefault(mk, {}), out, delta)
             _trim(bo)
+            if pk in own:
+                self._add_total(d, delta, mk)
 
     def update_sni(self, pid: int, vals: dict, valid: set[str], pk_of: dict[str, str],
-                   now: float | None = None, rule_of=None) -> None:
+                   now: float | None = None, rule_of=None, own=()) -> None:
         """Байты sniproxy.py с запуска процесса pid ({"ip|выход": [от клиента, к клиенту]}) →
         прирост к выходам и разбивке клиентов. Новый процесс считает с нуля, поэтому его
         значения — прирост целиком; повторное чтение того же файла ничего не добавляет.
@@ -338,11 +350,11 @@ class Traffic:
                 prev = last.get(key) or [0, 0]
                 delta = [cur[i] - prev[i] if cur[i] >= prev[i] else cur[i] for i in (0, 1)]
                 if any(delta) and m.group(2) in valid:
-                    self._add_out(m.group(2), pk_of.get(m.group(1)), delta, mk)
+                    self._add_out(m.group(2), pk_of.get(m.group(1)), delta, mk, own)
                 if any(delta) and m.group(3) is not None and rule_of:
                     keys = rule_of(m.group(1), int(m.group(3)))
                     if keys:
-                        self._add_rule(pk_of.get(m.group(1)), keys, delta, mk)
+                        self._add_rule(pk_of.get(m.group(1)), keys, delta, mk, own)
             if seen != last or self.sni.get("pid") != pid:
                 self.sni = {"pid": pid, "vals": seen}
                 self._dirty = True

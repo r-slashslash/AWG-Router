@@ -636,13 +636,18 @@ panel_port_problem() {
   fi
 }
 
-# Why a UDP port can't be the AmneziaWG server's: $1 port. 53 is where DNS on the server listens.
+# Why a UDP port can't be the AmneziaWG server's: $1 port. 53 is where DNS on the server listens. The ports of a WireGuard server and a SOCKS5
+# input kept from an earlier install are theirs, though nobody listens on them now: with the same port one of the two never started (Ч2а6.03)
 awg_port_problem() {
   local p="$1"
   if ! [[ "$p" =~ ^[1-9][0-9]*$ ]] || [ "$p" -gt 65535 ]; then
     echo "A number from 1 to 65535 is required"
   elif [ "$p" = 53 ]; then
     echo "Port 53 is used by DNS on the server, pick another"
+  elif [ "$p" = "$(conf_port "${WG_DATA:-}/awgw0.conf")" ]; then
+    echo "Port $p is the WireGuard server's, pick another"
+  elif [ "$p" = "$(conf_port "${SOCKS_DATA:-}/socks.conf")" ]; then
+    echo "Port $p is the SOCKS5 server's, pick another"
   elif udp_busy "$p" && ! replaced_port "$p"; then
     echo "Port $p is in use, pick another"
   fi
@@ -1043,15 +1048,26 @@ except Exception:
     sys.exit(1)
 sys.exit(0 if isinstance(s, dict) and s.get("awg_on") is False else 1)' "$DIR/data/state.json" 2>/dev/null
 }
-awg_off_to_container() { # $1 container
-  python3 -c 'import json, os, sys, time
-p, n = sys.argv[1:3]
+# $2 "moved": the server came here from the host — a port, subnet or masking changed while it was off waits for switching on here too, so the
+# config it last ran with ("last") comes along, without the host's NAT commands (Ч2а6.04: the change was dropped without a word, and the
+# configs handed out after it never connected). A new server takes nothing from an earlier record
+awg_off_to_container() { # $1 container, $2 "moved" or nothing
+  python3 -c 'import json, os, re, sys, time
+p, n, moved = sys.argv[1:4]
+rec = {"mode": "container", "name": n, "own": True, "policy": "always", "at": time.time()}
+if moved:
+    try:
+        old = json.load(open(p))
+    except Exception:
+        old = None
+    if isinstance(old, dict) and old.get("mode") == "host" and isinstance(old.get("last"), str):
+        rec["last"] = re.sub(r"(?mi)^[ \t]*(PreUp|PostUp|PreDown|PostDown|SaveConfig)[ \t]*=.*\n?", "", old["last"])
 fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
-    json.dump({"mode": "container", "name": n, "own": True, "policy": "always", "at": time.time()}, f)
+    json.dump(rec, f)
     f.flush()
     os.fsync(f.fileno())
-os.replace(p + ".tmp", p)' "$DIR/data/awg-off.json" "$1"
+os.replace(p + ".tmp", p)' "$DIR/data/awg-off.json" "$1" "${2:-}"
 }
 # The router and the link that a move of the host's server made (app.linkup in move_host) — when the move is put back: host
 # mode has no use for them. Only these pieces: not router_down, which takes the WireGuard service of host mode away too
@@ -1168,7 +1184,7 @@ recover_cut() {
         host_server_aside "$aside"         # cut off between its files (another config is in that folder)
       fi
       case "$(awg_off_mode)" in
-        host) awg_off_to_container "$SRV_NAME" ;;
+        host) awg_off_to_container "$SRV_NAME" moved ;;
         "container:$SRV_NAME") ;;
         *) docker update --restart always "$SRV_NAME" >/dev/null 2>&1; docker start "$SRV_NAME" >/dev/null 2>&1 ;;
       esac
@@ -2762,6 +2778,19 @@ replaced_gone() {
   retire_broken
   if [ "${REPLACE_HOST:-0}" = 1 ]; then retire_host_server; REPLACE_HOST=0; fi
 }
+# What the subnet of a new server must not touch — it was always 10.8.1.0/24, and a WireGuard server kept on it stayed stopped for good
+# (Ч6.13): the subnets of a kept WireGuard server and SOCKS5 input, Docker's networks, this server's own addresses (not those of the
+# panel's interfaces). app.initserver takes the first free one; a new server on the host gets its subnet from the panel the same way
+taken_nets() {
+  local f
+  for f in "$WG_DATA/awgw0.conf" "$SOCKS_DATA/socks.conf"; do
+    sed -n 's/^[[:space:]]*Address[[:space:]]*=[[:space:]]*\([0-9./]*\).*/\1/p' "$f" 2>/dev/null | head -1
+  done
+  docker network ls -q 2>/dev/null | xargs -r docker network inspect -f '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' 2>/dev/null \
+    | grep -E '^[0-9.]+/[0-9]+$'
+  ip -o -4 addr show 2>/dev/null | awk '$2 !~ /^(awg0|awgw0|awgs0|awlink0|awgr[0-9]+)$/ {split($4, a, "/"); print a[1] "/32"}'
+  return 0
+}
 [ "$INSTALL_AWG" = host ] || [ -n "$MOVE_FROM" ] || replaced_gone       # a move to the host sets it aside itself (move_server)
 if [ "$INSTALL_AWG" = container ]; then
   step "Installing AmneziaWG into container $SRV_NAME"
@@ -2781,8 +2810,9 @@ if [ "$INSTALL_AWG" = container ]; then
     awg_off_to_container "$SRV_NAME"
     SRV_POLICY=no; SRV_START=0
   fi
+  mapfile -t _busy < <(taken_nets)
   docker run --rm --network none -v "$SRV_DATA:/out" "$IMAGE" \
-      python3 -m app.initserver --out /out --port "$AWG_PORT" >"$DIR/data/awg-init.log" 2>&1 \
+      python3 -m app.initserver --out /out --port "$AWG_PORT" ${_busy[@]+"${_busy[@]/#/--busy=}"} >"$DIR/data/awg-init.log" 2>&1 \
     || { cat "$DIR/data/awg-init.log"; die "Failed to create the server config"; }
   docker tag "$ROUTER" "$SRV_NAME" >/dev/null 2>&1 || die "Failed to tag the AmneziaWG image"
   if docker ps -a --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null; then
@@ -2945,9 +2975,9 @@ fi
 # service on the host starts again, host mode (.env). The panel's rules of host mode leave the host after it (the block "The
 # same switch" below: app.leave --host). The mark $HOST_MOVE_MARK: a move cut off is put right by the next run (above).
 # Switched off in the panel (data/awg-off.json, host): it moves switched off — ours made but not started, its guard closed,
-# the record names it; a port, subnet or masking waiting for switching on is dropped, as on a move to the host (part 5a).
+# the record names it; a port, subnet or masking waiting for switching on waits here too, as on a move to the host (Ч2а6.04).
 move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on the host as before, AWG_MODE=host)
-  local d tmp out port bak="" off=() made=0 rnew=0 i aside
+  local d tmp out port new bak="" off=() made=0 rnew=0 i aside
   d="$(dirname "$HOSTCONF")"
   if docker container inspect "$SRV_NAME" >/dev/null 2>&1; then
     warn "A container named $SRV_NAME is there already: the AmneziaWG server stays on the host"; AWG_MODE=host
@@ -2987,7 +3017,10 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
   fi
   port="$(echo "$out" | sed -n 's/^port=\([0-9]*\).*/\1/p' | tail -1)"
   [ -n "$port" ] || { move_host_back "No UDP port in the server's config"; return 1; }
-  if udp_busy "$port"; then move_host_back "UDP port $port is taken by another program"; return 1; fi
+  # switched off, and its port was changed meanwhile: Docker publishes the one it last ran on, the panel moves it to the new one when it is
+  # switched on (as for our own container that was here all the time). Nothing starts now, and the old port may be somebody else's by now
+  new="$(echo "$out" | sed -n 's/^port=.* new=\([0-9]*\).*/\1/p' | tail -1)"
+  if [ -z "$new" ] && udp_busy "$port"; then move_host_back "UDP port $port is taken by another program"; return 1; fi
   docker tag "$ROUTER" "$SRV_NAME" >/dev/null 2>&1
   # the guard closed until the router answers (start.sh: no link — the clients wait); app.linkup writes the real one
   (umask 077; printf '# awgr-guard iface=awg0\n' >"$SRV_DATA/awgr-guard-awg0.nft")
@@ -3018,13 +3051,13 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
   printf '%s\n' "$aside" >>"$HOST_MOVE_MARK"; sync "$HOST_MOVE_MARK" 2>/dev/null
   host_server_aside "$aside" || [ -f "$aside/$(basename "$HOSTCONF")" ] || { move_host_back "Could not set $d aside"; return 1; }
   if [ ${#off[@]} != 0 ]; then
-    awg_off_to_container "$SRV_NAME"
+    awg_off_to_container "$SRV_NAME" moved
   else
     docker update --restart always "$SRV_NAME" >/dev/null 2>&1
   fi
   rm -rf "$tmp"
   if [ ${#off[@]} != 0 ]; then
-    ok "The AmneziaWG server is in the panel's container $SRV_NAME, switched off as in the panel: UDP port $port, the same keys and clients"
+    ok "The AmneziaWG server is in the panel's container $SRV_NAME, switched off as in the panel: UDP port ${new:-$port}, the same keys and clients"
   else
     ok "The AmneziaWG server runs in the panel's container $SRV_NAME: UDP port $port, the same keys and clients — client configs stay the same"
   fi
@@ -3195,7 +3228,7 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
     rm -rf "$tmp"; warn "Could not rename container $c"; host_server_back; return 1
   fi
   # switched off in the panel: on the host too (the switch holds there) — its service is installed, not started; the
-  # port, subnet or masking changed while it was off are dropped (they belong to the container's way of starting)
+  # port, subnet or masking changed while it was off move with it and wait for switching on as before (Ч2а6.04)
   local off=(); [ "${AMN_STOPPED:-}" = off ] && off=(--off)
   if out="$(mover install /move ${off[@]+"${off[@]}"})"; then
     rm -rf "$tmp"
@@ -3446,22 +3479,28 @@ except Exception:
     sys.exit(1)
 sys.exit(0 if isinstance(w, dict) and w.get("on") is False else 1)' "$DIR/data/state.json" 2>/dev/null
 }
+wg_runs() { # is the WireGuard server up: its service in host mode, its container otherwise
+  if [ "${AWG_MODE:-}" = host ]; then systemctl is-active --quiet awg-router-wg 2>/dev/null
+  else [ "$(docker container inspect -f '{{.State.Running}}' awg-router-wg 2>/dev/null)" = true ]; fi
+}
 wg_summary() {
   local p i had="$1"
   if wg_switched_off; then
     [ "${NEW_INSTALL:-0}" = 1 ] || ok "WireGuard: switched off in the panel"     # a new install: new_install_summary says it
     return 0
   fi
-  p="$(wg_port)"
   for i in $(seq 1 30); do
-    [ -n "$p" ] && break
-    sleep 1; p="$(wg_port)"
+    p="$(wg_port)"
+    [ -n "$p" ] && wg_runs && break
+    sleep 1
   done
   if [ -z "$p" ]; then
     warn "WireGuard: the panel is still setting it up"
     return 0
   fi
-  if [ "$had" = 1 ]; then ok "WireGuard server: $WG_WHERE, UDP port $p"
+  if ! wg_runs; then          # its port taken, its subnet on another server's: "✓ WireGuard server" stood here all the same (Ч6.32)
+    warn "WireGuard server: not running yet ($WG_WHERE, UDP port $p) — the panel's events say why"
+  elif [ "$had" = 1 ]; then ok "WireGuard server: $WG_WHERE, UDP port $p"
   else ok "WireGuard (new): $WG_WHERE, UDP port $p — on"; fi
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
     ufw_allow "$p/udp" && ok "Firewall: UDP $p allowed"

@@ -80,8 +80,8 @@ function srvCreate() {
     <section class="section">
       <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2></div></div>
       <div class="panel panel-pad" style="max-width:560px">
-        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
-        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
+        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" data-field="port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
+        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" data-field="address" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
         <button class="btn primary" id="i-create">${esc(t("srv.create_btn"))}</button>
       </div>
     </section>`;
@@ -135,7 +135,7 @@ function viewServer() {
       <div class="section-head"><h2>${esc(t("srv.title_of", { proto: name }))}</h2>${awg && SRV.running ? `<button class="btn" id="s-restart">${esc(t("srv.restart"))}</button>` : ""}</div>
       <div class="panel panel-pad">
         ${srvSwitch()}
-        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>
+        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>${socksPortHint()}
         <div class="row2">
           <label class="field"><span>${esc(t(socks ? "srv.port_tcp_udp" : "srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}>${needConfigs("w-port", socks ? "srv.need_links" : undefined)}</label>
           <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${socks ? "" : needConfigs("w-addr")}${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
@@ -276,6 +276,14 @@ function socksKv() {
           <div><span>${esc(t("srv.state"))}</span><b${state === "on" ? "" : ' class="warn-text"'}>${esc(t("srv.st_" + state))}</b></div>
           ${on && V.available !== false ? `<div><span>${esc(t("srv.socks_fails"))}</span><b>${esc(fails)}</b></div>` : ""}`;
 }
+/** Строка под «Состоянием» SOCKS5 (решения Ч, Ч3б.04; слова — ответ владельца Г): порт закрывает и то, чего панель не видит, —
+    файрвол хостинга, своя таблица nftables сервера, — а «Состояние» — «работает». Только у работающего, открытого «Из интернета»: «не
+    работает» файрволом не лечится */
+function socksPortHint() {
+  const V = srvView();
+  if (srvProto !== "socks" || !srvOn() || !V.running || !V.listening || V.port == null || (V.accept || {}).internet === false) return "";
+  return `<p class="small muted" style="margin-top:-6px">${esc(t("srv.socks_port_hint", { port: V.port }))}</p>`;
+}
 const KERNEL_CMD = "sudo awg-router install-kernel";
 /** движок AmneziaWG: чем работают сервер и туннели к выходам, выбор для выходов, установка модуля ядра */
 function engineSection() {
@@ -374,7 +382,7 @@ async function engChoose(v, from) {
   try {
     const r = await api("POST", "engine/choose", { engine: v });
     if (r.action === "install") { engWatching = true; engWatch(); }
-    else toast(t(r.reboot ? "eng.go_reboot" : "srv.restarting"));
+    else toast(t(r.reboot ? "eng.go_reboot" : r.action === "saved" ? "toast.settings_saved" : "srv.restarting"));
   } catch (e) { toast(e.message, true); }
   engChoosing = false;
   await refresh();
@@ -532,9 +540,9 @@ function srvChanges() {
   const changed = srvProto === "awg" ? Object.keys(SRV.params).filter((k) => (srvDraft[k] || "") !== (SRV.params[k] || "")) : [];
   const pe = $("#s-port"), addr = $("#s-addr");
   const pt = pe && !pe.disabled ? pe.value.trim() : "";
-  const port = pt === "" || +pt === 0 ? V.port : +pt;
+  const port = pe && !pe.disabled ? +pt : V.port;      // пустое поле — 0: неверный порт, а не «прежний» (Ч6.33)
   return { changed, port, serverSide: changed.some((k) => SRV.param_meta[k].side === "server"),
-    portMoved: port !== V.port, subnet: !V.subnet_locked && !!addr && !addr.disabled && addr.value.trim() !== V.address };
+    portMoved: port !== V.port && port > 0, subnet: !V.subnet_locked && !!addr && !addr.disabled && addr.value.trim() !== V.address };
 }
 /** строки в полосе «Сохранить»: что будет при сохранении (раньше — окна браузера перед сохранением) */
 function srvBarWarn() {
@@ -634,7 +642,7 @@ bind.server = () => {
       try {
         await api("POST", "server/init", { port: +$("#i-port").value, subnet: $("#i-subnet").value.trim() });
         toast(t("toast.server_created")); SRV = null; await refresh();
-      } catch (e) { toast(e.message, true); create.disabled = false; }
+      } catch (e) { toast(e.message, true); markField(e, $("#main")); create.disabled = false; }
     };
   }
   if (!SRV || !SRV.exists) return;
@@ -717,11 +725,12 @@ bind.server = () => {
     const P = srvProto, V = srvView(), awg = P === "awg", c = srvChanges();
     const changed = {};
     for (const k of c.changed) changed[k] = srvDraft[k] || "";
-    // пустое поле или 0 — порт не меняется; неверный порт — ошибка у поля сразу
+    // неверный порт — ошибка у поля сразу; пустые порт и подсеть — тоже (Ч6.33: «Настройки сохранены», а порт прежний)
     const addr = $("#s-addr").value.trim(), port = c.port;
     const portErr = port === V.port ? null : !Number.isInteger(port) || port < 1 || port > 65535 ? t("srv.bad_port")
       : port === 53 ? t("srv.port_dns", { port }) : null;      // 53 — DNS на сервере
     if (portErr) { toast(portErr, true); markField({ field: srvField("port") }, $("#main")); return; }
+    if (!addr && !$("#s-addr").disabled) { toast(t("srv.bad_subnet"), true); markField({ field: srvField("address") }, $("#main")); return; }
     if (!socksAcceptOk()) { toast(t("srv.socks_accept_none"), true); markField({ field: "socks.accept" }, $("#main")); return; }
     // перезапуск сервера и клиенты из приложения AmneziaVPN — уже в полосе (srvBarWarn): «Сохранить» и есть «да».
     // Адреса (1.25.0): сначала сервер говорит, что переедет и где стоят убранные адреса (confirm: false) — это
@@ -799,6 +808,10 @@ function panelDnsStatus() {
     // ошибка сертификата при DoH/DoT — адрес шифрования не умеет: сказать словами, что выбрать (Л2.05)
     + (d.upstream_error ? `<div class="small warn-text">${esc(/certificate/i.test(d.upstream_error) && (d.encrypt === "doh" || d.encrypt === "dot")
       ? t("srv.pdns_cert", { mode: t("srv.pdns_mode_" + d.encrypt) }) : t("srv.panel_dns_upfail", { error: d.upstream_error }))}</div>` : "")
+    // адрес одного из протоколов не открылся (занят): его клиентам не отвечает никто, остальным — да (Ч1а.03)
+    + (d.closed ? `<div class="small warn-text">${esc(tm(d.closed))}</div>` : "")
+    // имена остаются без ответа, хотя серверы DNS на связи (перегрузка, медленный сервер): раньше здесь было «Работает» (Ч1а.09)
+    + (d.unanswered ? `<div class="small warn-text">${esc(t("srv.pdns_unanswered", { pct: d.unanswered }))}</div>` : "")
     // серверы DNS не отвечают на пути «Напрямую» (с адреса системы или «Напрямую — адрес»)
     + (d.direct_down ? `<div class="small warn-text">${esc(t("srv.pdns_direct_down"))}</div>` : "")
     // сервер DNS, который не ответил имени и своей проверке, спрашивается последним — отвечает следующий (этап 2.3, часть

@@ -6,10 +6,10 @@
 становится пользователем программы (config.SOCKS_UID, без возможностей ядра) и запускает программу входа (app.socksinput).
 
 - нет файла стража (удалили руками, папку подменили) — закрытый страж, **программа не запускается**: без панели у входа нет
-  ни пользователей, ни дороги; панель пишет файл каждым проходом и пересоздаёт вход;
+  ни пользователей, ни дороги; панель пишет файл каждым проходом — появился, и вход запускается сам (раз в RETRY, Ч3б.06);
 - файл есть, а связи с маршрутизатором ещё нет (связь вида veth: пару панель кладёт после запуска) или страж не встал —
   закрытый страж, программа запускается: порт она получит от панели только после настоящего стража (Engine);
-- закрытый страж и тот не встал (nft не работает) — программа не запускается.
+- закрытый страж и тот не встал (nft не работает) — программа не запускается, попытка — раз в RETRY.
 Только стандартная библиотека; из панели не импортирует ничего."""
 from __future__ import annotations
 
@@ -18,12 +18,14 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 D = os.environ.get("AWGR_SOCKS_DIR", "/opt/awgr-socks")
 UID = int(os.environ.get("AWGR_SOCKS_UID", "39180"))
 GUARD = "guard.nft"
 TABLE = "awgr_sguard"
 LINK_TOKEN = "@LINK@"
+RETRY = 2            # с: стража поставить не вышло (нет файла, nft не работает) — смотреть снова
 
 # закрытый страж — тот же текст, что routernet.socks_closed_ruleset (тест сверяет)
 CLOSED = (f"table inet {TABLE}\ndelete table inet {TABLE}\ntable inet {TABLE} {{\n"
@@ -105,16 +107,20 @@ def drop_privileges(uid: int = UID) -> None:
         raise OSError("still root")
 
 
-def _wait_forever() -> int:
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+def _until_guarded() -> None:
+    """Страж (хотя бы закрытый) стоит, и файл его есть — можно запускать программу. До этого — ждать: контейнер живёт, а
+    программы нет. Раньше ждал вечно: панель файл писала, а SOCKS5 не работал, пока его не выключат и не включат."""
+    if setup(D) not in ("none", "broken"):
+        return
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))       # первому процессу контейнера «по умолчанию» — не слышать
     while True:
-        signal.pause()
+        time.sleep(RETRY)
+        if os.path.exists(os.path.join(D, GUARD)) and setup(D) not in ("none", "broken"):
+            return
 
 
 def main(argv=None) -> int:
-    state = setup(D)
-    if state in ("none", "broken"):
-        return _wait_forever()
+    _until_guarded()
     drop_privileges(UID)
     os.execv(sys.executable, [sys.executable, "-m", "app.socksinput", "--conf", os.path.join(D, "input.json"),
                               "--ctl", os.path.join(D, "ctl.sock"), "--log", os.path.join(D, "socks.log")])

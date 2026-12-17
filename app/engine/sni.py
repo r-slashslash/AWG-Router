@@ -25,20 +25,22 @@ class SniMixin:
     """Правила по доменам: sniproxy.py и QUIC по имени (часть Engine)."""
 
     def _watch_sni(self) -> None:
-        """Присмотр за sniproxy.py раз в секунду (а не раз в RECONCILE_INTERVAL): процесс завершился
-        или его цикл событий стоит дольше SNI_HANG (не обновляет файл пульса) — сразу новый проход,
+        """Присмотр за sniproxy.py и dnsproxy.py раз в секунду (а не раз в RECONCILE_INTERVAL): процесс завершился
+        или его цикл событий стоит дольше SNI_HANG (DNS_HANG; не обновляет файл пульса) — сразу новый проход,
         который его перезапустит. Пока посредника нет, перенаправленные к нему соединения клиентов
-        с правилами по доменам получают отказ."""
+        с правилами по доменам получают отказ; пока нет программы DNS (одна на все протоколы) — имён нет ни у кого (Ч1а.02:
+        за ней до решений Ч не смотрел никто — до 10 с, зависшая — две минуты)."""
         while not self.stop_ev.wait(SNI_WATCH_EVERY):
-            d = self.sni
-            if not d or config.DRY_RUN:
+            if config.DRY_RUN:
                 continue
-            if d.proc.poll() is None and not self._sni_hung():
-                continue
-            if d.proc.poll() is None:
-                log.warning("sniproxy: no heartbeat for %ss, killing", SNI_HANG)
-                d.proc.kill()
-            self.wake.set()
+            for name, d, hung in (("sniproxy", self.sni, self._sni_hung),
+                                  ("dnsproxy", getattr(self, "dns", None), getattr(self, "_dns_hung", None))):
+                if not d or d.proc.poll() is None and not hung():
+                    continue
+                if d.proc.poll() is None:
+                    log.warning("%s: no heartbeat, killing", name)
+                    d.proc.kill()
+                self.wake.set()
 
     def sni_stats(self) -> dict:
         """Счётчики sniproxy.py текущего процесса ({} — нет или чужие)."""
@@ -224,7 +226,7 @@ class SniMixin:
         valid = {"direct"} | {u["id"] for u in st["upstreams"]}
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
         self.traffic.update_sni(s["pid"], s["bytes"], valid, pk_of,
-                                rule_of=self.rule_keys(st) if self.labels_on() else None)
+                                rule_of=self.rule_keys(st) if self.labels_on() else None, own=self._own_traffic())
 
     def _sni_shared(self, st: dict, rates: dict) -> dict:
         """Общий предел туннеля выхода SOCKS5 и соединений sniproxy.py через прокси: {id выхода:
@@ -470,10 +472,12 @@ class SniMixin:
                 except OSError:
                     tail = ""
                 self.sni_state = {"state": "error", "listen": listen, "error": Msg("sni.start_failed", detail=tail)}
-                self.event("error", Msg("ev.sni_failed", detail=tail))
+                if not getattr(self, "_sni_said", False):       # попытка — раз в минуту, а сказать — один раз (Ч6.20)
+                    self._sni_said = True
+                    self.event("error", Msg("ev.sni_failed", detail=tail))
                 self._sni_no_start = self._sni_wait = True      # не запустился: веб этих клиентов — в блок (Л1.09)
                 return None
-            self.sni = HelperRT(proc, key, h)
+            self.sni, self._sni_said = HelperRT(proc, key, h), False
             self._input_rule(t, "add")
         elif d.cfg_hash != h:
             d.proc.send_signal(signal.SIGHUP)       # перечитать настройки и списки

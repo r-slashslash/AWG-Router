@@ -95,6 +95,10 @@ TEXTS = {
         "awg_gone": "⚠️ Контейнер AmneziaWG удалён — VPN AmneziaWG не работает. Вернуть: awg-router reconfigure",
         "wg_input_failed": "⚠️ Сервер WireGuard не работает.",
         "socks_input_failed": "⚠️ Сервер SOCKS5 не работает.",
+        "socks_fw_failed": "⚠️ SOCKS5: файрвол порта не встал — снаружи прокси может быть недоступен.",
+        "dns_failed": "⚠️ DNS на сервере не запустился.",
+        "dns_fallback_gone": "⚠️ Запасной DNS для «Напрямую» ({addr}) убран. Если сайты не открываются, впишите DNS страны сервера первым в «Серверы DNS».",
+        "sni_failed": "⚠️ Обработчик правил по доменам не запустился — сайты у клиентов с такими правилами не открываются.",
         "guard_closed_socks": "⚠️ Сервер SOCKS5 закрыт: пользователей не удалось направить через маршрутизатор.",
         "wg_iface_gone": "⚠️ Интерфейс {iface} сервера WireGuard пропал — панель перезапускает сервер.",
         "server_iface_gone": "⚠️ Интерфейс {iface} сервера AmneziaWG пропал — панель перезапускает сервер.",
@@ -165,6 +169,10 @@ TEXTS = {
         "awg_gone": "⚠️ The AmneziaWG container is deleted — the AmneziaWG VPN doesn't work. To bring it back: awg-router reconfigure",
         "wg_input_failed": "⚠️ The WireGuard server doesn't work.",
         "socks_input_failed": "⚠️ The SOCKS5 server doesn't work.",
+        "socks_fw_failed": "⚠️ SOCKS5: the port's firewall did not go in — the proxy may be unreachable from outside.",
+        "dns_failed": "⚠️ DNS on the server did not start.",
+        "dns_fallback_gone": "⚠️ Fallback DNS for “Direct” ({addr}) is gone. If sites don't open, put the DNS of the server's country first in “DNS servers”.",
+        "sni_failed": "⚠️ The domain rule handler did not start — sites don't open for clients with such rules.",
         "guard_closed_socks": "⚠️ The SOCKS5 server is closed: the users couldn't be routed through the router.",
         "wg_iface_gone": "⚠️ The WireGuard server's {iface} interface is gone — the panel is restarting the server.",
         "server_iface_gone": "⚠️ The AmneziaWG server's {iface} interface is gone — the panel is restarting the server.",
@@ -235,6 +243,10 @@ TEXTS = {
         "awg_gone": "⚠️ AmneziaWG 容器已被删除——AmneziaWG VPN 无法使用。恢复命令：awg-router reconfigure",
         "wg_input_failed": "⚠️ WireGuard 服务器无法工作。",
         "socks_input_failed": "⚠️ SOCKS5 服务器无法工作。",
+        "socks_fw_failed": "⚠️ SOCKS5：端口防火墙未能设置——从外部可能无法连接代理。",
+        "dns_failed": "⚠️ 服务器上的 DNS 未能启动。",
+        "dns_fallback_gone": "⚠️ 「直连」的备用 DNS（{addr}）已取消。如果网站打不开，请把服务器所在国家的 DNS 写在「DNS 服务器」首位。",
+        "sni_failed": "⚠️ 域名规则处理程序未能启动——使用此类规则的客户端无法打开网站。",
         "guard_closed_socks": "⚠️ SOCKS5 服务器已关闭：无法让用户经由路由器转发。",
         "wg_iface_gone": "⚠️ WireGuard 服务器的 {iface} 接口消失了——面板正在重启服务器。",
         "server_iface_gone": "⚠️ AmneziaWG 服务器的 {iface} 接口消失了——面板正在重启服务器。",
@@ -305,6 +317,10 @@ TEXTS = {
         "awg_gone": "⚠️ کانتینر AmneziaWG حذف شده است — VPN برای کلاینت‌های AmneziaWG کار نمی‌کند. برای بازگرداندن: awg-router reconfigure",
         "wg_input_failed": "⚠️ سرور WireGuard کار نمی‌کند.",
         "socks_input_failed": "⚠️ سرور SOCKS5 کار نمی‌کند.",
+        "socks_fw_failed": "⚠️ SOCKS5: دیوارهٔ آتش درگاه برقرار نشد — شاید پراکسی از بیرون در دسترس نباشد.",
+        "dns_failed": "⚠️ DNS روی سرور اجرا نشد.",
+        "dns_fallback_gone": "⚠️ DNS پشتیبان برای «مستقیم» ({addr}) حذف شد. اگر سایت‌ها باز نمی‌شوند، DNS کشور سرور را در ابتدای «سرورهای DNS» بنویسید.",
+        "sni_failed": "⚠️ پردازشگر قانون‌های دامنه راه‌اندازی نشد — سایت‌ها برای کلاینت‌های دارای این قانون‌ها باز نمی‌شوند.",
         "guard_closed_socks": "⚠️ سرور SOCKS5 بسته است: کاربران از مسیریاب عبور داده نشدند.",
         "wg_iface_gone": "⚠️ رابط {iface} سرور WireGuard از بین رفت — پنل سرور را دوباره راه‌اندازی می‌کند.",
         "server_iface_gone": "⚠️ رابط {iface} سرور AmneziaWG از بین رفت — پنل سرور را دوباره راه‌اندازی می‌کند.",
@@ -365,6 +381,10 @@ ENGINE_EVENTS = {
     "ev.target_lost": ("server", "target_lost"),
     "ev.target_restarted": ("server", "target_restarted"),
     "ev.server_start_failed": ("server", "server_start_failed"),
+    "ev.awg_on_failed": ("server", "server_start_failed"),    # включили выключателем, а сервер не поднялся (Ч6.20)
+    "ev.dns_failed": ("server", "dns_failed"),                # DNS на сервере и посредник не запустились (Ч6.20)
+    "ev.sni_failed": ("server", "sni_failed"),
+    "ev.dns_fallback_gone": ("server", "dns_fallback_gone"),  # обновление убрало включённый «Запасной DNS» (Ч6.06)
     "ev.guard_closed": ("server", "guard_closed"),            # VPN закрыт: страж не встал (проверка Х, Х1-06)
     "ev.guard_closed_wg": ("server", "guard_closed_wg"),      # то же у входа WireGuard (этап 2.2)
     "ev.awg_hand_stopped": ("server", "awg_hand_stopped"),    # остановлен командой Docker (этап 2.3, часть 1г)
@@ -372,6 +392,7 @@ ENGINE_EVENTS = {
     "ev.wg_input_failed": ("server", "wg_input_failed"),
     "ev.socks_input_failed": ("server", "socks_input_failed"),      # вход SOCKS5 (этап 2.4, часть 3б)
     "ev.socks_port_failed": ("server", "socks_input_failed"),
+    "ev.socks_fw_failed": ("server", "socks_fw_failed"),        # файрвол порта не встал (решения Ч, Ч6.20)
     "ev.guard_closed_socks": ("server", "guard_closed_socks"),
     "ev.server_iface_gone": ("server", "server_iface_gone"),
     "ev.wg_iface_gone": ("server", "wg_iface_gone"),          # то же у входа WireGuard (этап 2.2)
