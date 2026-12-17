@@ -1,0 +1,43 @@
+# ВРЕМЕННЫЙ стенд проверки Ш, часть 1 (1.34): tests/e2e/upgrade.sh с E2E_BACK=1 против нарочно сломанного установщика — краснеет ли.
+# Образ — audit-sh1-panel ветки audit-tmp-sh1-inst. Удалить с веткой audit-tmp-sh1-e2e.
+name: audit-sh1-e2e
+on:
+  push:
+    branches: [audit-tmp-sh1-e2e]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        j: [leave-container, leave-host, wgkeys-container, wgkeys-host, oldimg-container, refresh-container, unimg-container, unserver-container, unserver-host]
+    name: ${{ matrix.j }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: The archive with the broken installer
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          b=$(cut -d- -f1 <<<"${{ matrix.j }}")
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+          repo=ghcr.io/r-slashslash/awg-router
+          d=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$repo:audit-sh1-panel" | jq -r .digest); docker logout ghcr.io >/dev/null
+          python3 audit/break.py "$b" install.sh
+          mkdir -p "$RUNNER_TEMP/t/awg-router"; git ls-files -z | grep -zvE '^(audit/|\.github/workflows/audit-)' | xargs -0 cp --parents -t "$RUNNER_TEMP/t/awg-router"
+          printf 'PANEL_IMAGE=%s@%s\n' "$repo" "$d" | tee "$RUNNER_TEMP/t/awg-router/IMAGES"
+          tar -C "$RUNNER_TEMP/t" -czf "$RUNNER_TEMP/to.tgz" awg-router
+      - name: The latest release → the broken one → back → forward → uninstall
+        env:
+          E2E_GH_TOKEN: ${{ github.token }}
+        run: |
+          m=$(cut -d- -f2 <<<"${{ matrix.j }}"); ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py)
+          set +e
+          sudo E2E_MODE=$m E2E_BACK=1 E2E_TO_SRC="file://$RUNNER_TEMP/to.tgz" E2E_TO_VERSION="$ver" E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh 2>&1 | tee "$RUNNER_TEMP/o.txt"
+          r=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/o.txt" | grep -E '^(FAIL|PASS)' | tail -1)
+          echo "RESULT ${{ matrix.j }} ${r:-no verdict}"
+          grep -q FAIL <<<"$r" && echo "RESULT ${{ matrix.j }}: the break is SEEN" || echo "RESULT ${{ matrix.j }}: the break is NOT seen"
