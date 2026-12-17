@@ -1,0 +1,95 @@
+# ВРЕМЕННЫЙ стенд проверки Ш, часть 2 (вход SOCKS5 на итоговом коде исправлений по проверке Ч). Группы прежних стендов — audit/p5c, ch3a, ch3b, ch2b2;
+# новые — audit/sh2. Список заданий — audit/sh2/jobs.json, какие идут — run.txt. Удалить с веткой audit-tmp-sh2-net.
+name: audit-sh2
+on:
+  push:
+    branches: [audit-tmp-sh2-net]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - id: p
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json
+          want = [x.split("#")[0].strip() for x in open("audit/sh2/run.txt")]
+          want = [x for x in want if x]
+          jobs = {j["id"]: j for j in json.load(open("audit/sh2/jobs.json"))}
+          bad = [x for x in want if x not in jobs]
+          assert not bad, bad
+          print("jobs=" + json.dumps([jobs[x] for x in want]))
+          PY
+  stand:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
+    timeout-minutes: 85
+    name: ${{ matrix.j.id }}
+    env:
+      C5: sudo env C5_LOGS=/root/c5/logs SH2_VAR=${{ matrix.j.var }} bash audit/p5c/c5.sh ${{ matrix.j.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.j.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.j.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine and the branch archive
+        run: |
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; free -m | head -2
+          sudo mkdir -p /root/c5/logs
+          tar --exclude=./.git --exclude=./audit --exclude=./.github -czf /tmp/branch.tgz --transform 's,^\.,awg-router,' .
+          sudo cp /tmp/branch.tgz /root/c5/branch.tgz
+      - name: The Server tab in Chrome
+        if: matrix.j.step == 'tab'
+        run: sudo bash audit/ch2b2/sw.sh ${{ matrix.j.mode }}
+      - name: Client programs (hev-socks5-tunnel as the panel builds it, sing-box, Xray, nmap)
+        if: matrix.j.tools != ''
+        run: |
+          set -e
+          sudo apt-get install -y -qq nmap >/dev/null
+          docker build -q --target hev -t c5hev . >/dev/null
+          id=$(docker create c5hev); sudo docker cp "$id:/out/hev-socks5-tunnel" /usr/local/bin/; docker rm "$id" >/dev/null
+          curl -fsSL -o /tmp/sb.tgz "https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-linux-amd64.tar.gz"
+          tar -xzf /tmp/sb.tgz -C /tmp && sudo cp /tmp/sing-box-1.14.8-linux-amd64/sing-box /usr/local/bin/
+          curl -fsSL -o /tmp/xr.zip "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip"
+          mkdir -p /tmp/xr && unzip -o -q /tmp/xr.zip -d /tmp/xr && sudo cp /tmp/xr/xray /usr/local/bin/
+          /usr/local/bin/sing-box version | head -1; /usr/local/bin/xray version | head -1
+      - name: Install the branch
+        if: matrix.j.step != 'tab'
+        run: $C5 install
+      - name: Networks
+        if: matrix.j.step != 'tab'
+        run: $C5 net
+      - name: Dead exit, Direct list, DNS servers of the stand
+        if: matrix.j.step != 'tab'
+        run: $C5 prep
+      - name: SOCKS5 on and users
+        if: matrix.j.step != 'tab'
+        run: $C5 socks
+      - name: Group
+        if: matrix.j.step != 'tab'
+        run: $C5 ${{ matrix.j.step }}
+      - name: Summary
+        if: always() && matrix.j.step != 'tab'
+        run: $C5 summary || true
+      - name: Logs
+        if: always() && matrix.j.step != 'tab'
+        run: $C5 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 300

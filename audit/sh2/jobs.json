@@ -1,0 +1,220 @@
+[
+{
+"id": "c-ch3a",
+"mode": "container",
+"step": "ch3a",
+"tools": ""
+},
+{
+"id": "c-clients",
+"mode": "container",
+"step": "clients",
+"tools": "1"
+},
+{
+"id": "c-guess",
+"mode": "container",
+"step": "guess",
+"tools": ""
+},
+{
+"id": "c-paths",
+"mode": "container",
+"step": "ch3b paths"
+},
+{
+"id": "c-fw",
+"mode": "container",
+"step": "ch3b fw"
+},
+{
+"id": "c-users",
+"mode": "container",
+"step": "ch3b users"
+},
+{
+"id": "c-calm",
+"mode": "container",
+"step": "ch3b calm"
+},
+{
+"id": "c-hang",
+"mode": "container",
+"step": "ch3b hang"
+},
+{
+"id": "c-np",
+"mode": "container",
+"step": "ch3b np"
+},
+{
+"id": "c-away",
+"mode": "container",
+"step": "ch3b away"
+},
+{
+"id": "c-hang2",
+"mode": "container",
+"step": "ch3b hang2"
+},
+{
+"id": "c-acct",
+"mode": "container",
+"step": "ch3b acct"
+},
+{
+"id": "c-odd",
+"mode": "container",
+"step": "ch3b odd"
+},
+{
+"id": "h-ch3a",
+"mode": "host",
+"step": "ch3a",
+"tools": ""
+},
+{
+"id": "h-clients",
+"mode": "host",
+"step": "clients",
+"tools": "1"
+},
+{
+"id": "h-guess",
+"mode": "host",
+"step": "guess",
+"tools": ""
+},
+{
+"id": "h-paths",
+"mode": "host",
+"step": "ch3b paths"
+},
+{
+"id": "h-fw",
+"mode": "host",
+"step": "ch3b fw"
+},
+{
+"id": "h-users",
+"mode": "host",
+"step": "ch3b users"
+},
+{
+"id": "h-calm",
+"mode": "host",
+"step": "ch3b calm"
+},
+{
+"id": "h-hang",
+"mode": "host",
+"step": "ch3b hang"
+},
+{
+"id": "h-np",
+"mode": "host",
+"step": "ch3b np"
+},
+{
+"id": "h-away",
+"mode": "host",
+"step": "ch3b away"
+},
+{
+"id": "h-hang2",
+"mode": "host",
+"step": "ch3b hang2"
+},
+{
+"id": "h-acct",
+"mode": "host",
+"step": "ch3b acct"
+},
+{
+"id": "h-odd",
+"mode": "host",
+"step": "ch3b odd"
+},
+{
+"id": "c-paths-d20",
+"mode": "container",
+"step": "ch3b paths",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "h-paths-d20",
+"mode": "host",
+"step": "ch3b paths",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "c-paths-d29",
+"mode": "container",
+"step": "ch3b paths",
+"docker": "29"
+},
+{
+"id": "c-rb-d20",
+"mode": "container",
+"step": "leave3b rollback -",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "h-rb",
+"mode": "host",
+"step": "leave3b rollback -"
+},
+{
+"id": "h-rb-off-app",
+"mode": "host",
+"step": "leave3b off-rollback run"
+},
+{
+"id": "h-keep",
+"mode": "host",
+"step": "leave3b keep -"
+},
+{
+"id": "h-all",
+"mode": "host",
+"step": "leave3b all -"
+},
+{
+"id": "h-tocont",
+"mode": "host",
+"step": "leave3b tocont -"
+},
+{
+"id": "c-rb",
+"mode": "container",
+"step": "leave3b rollback -"
+},
+{
+"id": "c-keep",
+"mode": "container",
+"step": "leave3b keep -"
+},
+{
+"id": "c-all",
+"mode": "container",
+"step": "leave3b all -"
+},
+{
+"id": "c-tohost",
+"mode": "container",
+"step": "leave3b tohost -"
+},
+{
+"id": "c-tab",
+"mode": "container",
+"step": "tab"
+},
+{
+"id": "h-tab",
+"mode": "host",
+"step": "tab"
+}
+]
