@@ -364,12 +364,24 @@ def own(eng, ctx):
 
 
 # ------------------------------------------------------------------ kill: 1а.12, 1а.26
+def twice(eng):
+    """Часть 6 решений: упала, поднята и тут же упала снова — пауза, и вкладка говорит о ней."""
+    pid = eng.dns.proc.pid
+    os.kill(pid, 9)
+    end = time.time() + 30
+    while time.time() < end and not (eng.dns and eng.dns.proc.pid != pid):
+        time.sleep(0.05)
+    os.kill(eng.dns.proc.pid, 9)
+
+
 def kill(eng, ctx):
     from app import config
     time.sleep(62)                      # программа работает дольше минуты: пауза «после падения» не действует
     for label, fn in (("kill -9 of the DNS program running over a minute", lambda: os.kill(eng.dns.proc.pid, 9)),
                       ("kill -9 of the DNS program", lambda: os.kill(eng.dns.proc.pid, 9)),
                       ("kill -9 again within a minute", lambda: eng.dns and os.kill(eng.dns.proc.pid, 9)),
+                      ("kill -9 twice: the second right after the restart (the pause)", lambda: twice(eng)),
+                      ("kill -STOP: alive and hung", lambda: os.kill(eng.dns.proc.pid, 19)),
                       ("docker kill of the router", lambda: sh("docker", "kill", config.ROUTER_NAME))):
         bp = s3c.Bypass(90)
         t0 = time.time()
@@ -381,7 +393,8 @@ def kill(eng, ctx):
         seen = []
         while time.time() < t1 + 80:
             st = eng.dns_state
-            cur = (st or {}).get("state"), bool(eng.dns and eng.dns.proc.poll() is None), eng.dns_addr("awg")
+            cur = (st or {}).get("state"), bool(eng.dns and eng.dns.proc.poll() is None), eng.dns_addr("awg"), \
+                getattr((st or {}).get("error"), "key", None)
             if not seen or seen[-1][1] != cur:
                 seen.append((round(time.time() - t1, 1), cur))
                 sv = eng.srv.server_view()
