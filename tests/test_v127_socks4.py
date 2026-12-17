@@ -661,7 +661,7 @@ class LeaveHostTest(unittest.TestCase):
         order = []
         t = mock.Mock(exists=True, host_path=lambda p: "/nonexistent" + p)
         t.native.side_effect = lambda cmd, **kw: order.append(cmd[0]) or cp()
-        with mock.patch.object(system, "HostTarget", return_value=t), \
+        with mock.patch.object(system, "HostTarget", return_value=t), mock.patch.object(system, "AWG_OFF", "/nonexistent"), \
                 mock.patch.object(socksbox, "remove", side_effect=lambda **kw: order.append(("socks", kw["host"])) or []), \
                 mock.patch("app.engine.Engine"), mock.patch("app.store.Store"), \
                 mock.patch.object(routernet, "clean_input"), contextlib.redirect_stdout(io.StringIO()):
@@ -716,7 +716,7 @@ class ShellTest(unittest.TestCase):
         block = SH[SH.index('if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ]; then', a):]
         block = block[:block.index("\nfi\n")]
         self.assertIn("\n  socks_down\n", block)                       # и без образа панели, и когда app.leave откажет
-        self.assertLess(block.index("docker compose stop awg-router"), block.index("socks_down"))
+        self.assertLess(block.index("\n  panel_pause "), block.index("socks_down"))
         self.assertLess(block.index("socks_down"), block.index("python3 -m app.leave --host"))
 
 

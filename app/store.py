@@ -37,6 +37,13 @@ WG_SETTINGS = "wg_settings"
 # включить там снова
 DNS_GONE = "dns_gone"
 DNS_GONE_SETTINGS = ("dom_filter", "fallback_dns", "fallback_dns_on")
+# сказать один раз после запуска (Engine.tell): [[событие, параметры], …]. В состоянии, а не в памяти: исправление может сделать
+# модуль установщика (перенос, уборка) раньше, чем запустится панель
+TELL = "tell"
+# восстановление из копии пишет сначала настройки, потом файлы серверов: отметка стоит от первой записи до последней. Панель,
+# которая нашла её при запуске (Engine.restore_cut), говорит, что копия восстановлена не полностью (Ч2а4.02). Файл, а не строка в
+# состоянии: убрать его можно и на полном диске
+RESTORING = "restoring"
 DNS_GONE_FILES = ("dns-set.json", "dns-set-wg.json", "dom-wide.json")
 # один DNS на все протоколы (владелец 2026-12-10 12:29; этап 2.4, часть 2б): серверы DNS, «DNS на сервере» и шифрование —
 # только в settings (protos.DNS_FIELDS). В блоках остальных протоколов они были только в ветке 1.27.0 (этап 2.3, часть 2б) —
@@ -110,6 +117,7 @@ class Store:
         self.lock = threading.RLock()
         self.rev = 0
         self._texts: set[str] = set()       # файлы текстов, на которые ссылается записанное состояние
+        self._damaged = False               # state.json был повреждён, взята прежняя копия (_read)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if os.path.exists(path):
             self.state = self._read()
@@ -122,6 +130,11 @@ class Store:
             moved = self._installer_host()
             if self._upgrade() or moved or copied or not os.path.exists(path):  # нет файла — взяли копию (_read)
                 self._write()
+            elif self._damaged:
+                try:
+                    self._write()           # «сказать один раз» — на диск: первым состояние мог открыть модуль установщика
+                except OSError as e:        # диск полон (от этого файл и мог испортиться): панель всё равно запускается
+                    log.warning("state.json: %s", e)
             self._drop_new_install()        # состояние уже есть: файл новой установки — прежний, не для него
         else:
             self.state = copy.deepcopy(DEFAULT_STATE)
@@ -318,12 +331,16 @@ class Store:
     @staticmethod
     def wg_settings_once(state: dict, source: dict | None = None) -> bool:
         """Один раз для состояния (или копии) до 1.27.0 (С10, С16): WireGuard получает копию настроек AmneziaWG
-        (protos.copy_from_awg — только то, чего у него ещё нет). source — откуда взято состояние (копия). True — что-то
-        поменялось."""
-        done = (source if source is not None else state).get("upgraded")
+        (protos.copy_from_awg — только то, чего у него ещё нет). source — откуда взято состояние (копия). Блок протокола в
+        источнике уже есть — копия была, и отметки нет только потому, что её стёрла 1.26.0 (возврат на неё и снова вперёд):
+        ограничение скорости и адреса, которые у WireGuard убрали, возвращались сами (Ч2б.02). Смотреть — в источнике: блок
+        восстанавливаемого состояния создаёт и restore_state. True — что-то поменялось."""
+        src = source if source is not None else state
+        done = src.get("upgraded")
         if isinstance(done, list) and WG_SETTINGS in done:
             return Store._mark(state, WG_SETTINGS)
-        for p in protos.PROTOS:
+        had = src.get("settings") if isinstance(src.get("settings"), dict) else {}
+        for p in [p for p in protos.PROTOS if not isinstance(had.get(p), dict)]:
             protos.copy_from_awg(state, p)
         Store._mark(state, WG_SETTINGS)
         return True
@@ -332,11 +349,19 @@ class Store:
     def dns_gone_once(state: dict, source: dict | None = None) -> bool:
         """Один раз для состояния (или копии) до 1.27.0: настройки «фильтра по DNS» и запасного DNS для «Напрямую»
         (DNS_GONE_SETTINGS) — прочь из общих настроек и из настроек протоколов. source — откуда взято состояние (копия).
+        Запасной DNS был включён и действовал («DNS на сервере» включён) — сказать об этом один раз (TELL, Ч6.06): в странах,
+        где шифрованный DNS режут, без него у клиентов «Напрямую» сайты могут не открываться сразу после обновления.
         True — что-то поменялось (впервые или поправлены отметки; файлы фильтра в папке данных тогда убирает
         Store._upgrade — повторно безвредно)."""
-        done = (source if source is not None else state).get("upgraded")
+        src = source if source is not None else state
+        done = src.get("upgraded")
         if isinstance(done, list) and DNS_GONE in done:
             return Store._mark(state, DNS_GONE)
+        was = src.get("settings") if isinstance(src.get("settings"), dict) else {}
+        fb = was.get("fallback_dns")
+        fb = [str(x)[:100] for x in fb if isinstance(x, str) and x.strip()] if isinstance(fb, list) else []
+        if was.get("panel_dns") and was.get("fallback_dns_on") and fb:
+            state[TELL] = [["ev.dns_fallback_gone", {"addr": ", ".join(fb[:4])}]]
         s = state.get("settings") if isinstance(state.get("settings"), dict) else {}
         for sec in [s, *(s.get(p) for p in protos.PROTOS if p != "awg")]:
             if isinstance(sec, dict):
@@ -434,7 +459,32 @@ class Store:
                 fsync_dir(os.path.dirname(self.path))
             except OSError as err:
                 log.warning("could not put state.json.bak in place: %s", err)
+            # человеку — один раз (Ч2а3.01): последнее изменение пропало. Выключенный сервер мог снова включиться, а включённый —
+            # выключиться, и в журнале об этом стояло только «сервер включён»
+            self._damaged = True
+            told = [x for x in state.get(TELL) or [] if isinstance(x, list) and x and x[0] != "ev.state_damaged"]
+            state[TELL] = [*told, ["ev.state_damaged", {}]]
             return state
+
+    def restoring(self, on: bool) -> None:
+        """Отметка «идёт восстановление из копии» (RESTORING): поставить — на диск до возврата; не записалась — ошибка (ничего
+        ещё не тронуто)."""
+        p = os.path.join(os.path.dirname(self.path), RESTORING)
+        if on:
+            with open(p, "w") as f:
+                f.write(f"{int(time.time())}\n")
+                f.flush()
+                os.fsync(f.fileno())
+            fsync_dir(os.path.dirname(p))
+            return
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+
+    def restore_left(self) -> bool:
+        """Прошлое восстановление из копии оборвалось посреди (отметка на месте)."""
+        return os.path.exists(os.path.join(os.path.dirname(self.path), RESTORING))
 
     def _write(self, state: dict | None = None) -> None:
         state = self.state if state is None else state

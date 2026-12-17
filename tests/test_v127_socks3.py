@@ -386,14 +386,14 @@ class ShellTest(unittest.TestCase):
         self.assertIn(sign, sh_fn("has_1270"))
 
     def test_router_down_removes_it_first(self):
-        r, ls = self.run_sh(sh_fn("socks_down") + sh_fn("wg_host_down") + sh_fn("router_down") + "router_down\n")
+        r, ls = self.run_sh(sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("router_down") + "router_down\n")
         self.assertLess(ls.index("docker rm -f awg-router-socks"), ls.index("docker rm -f awg-router-wg"))
         self.assertLess(ls.index("docker rm -f awg-router-socks"), ls.index("docker rm -f awg-router-net"))
         self.assertEqual(sorted(os.listdir(os.path.join(self.sd, "run"))), ["input.json"])   # файл стража — прочь
         self.assertEqual(sorted(os.listdir(self.sd)), ["clientsTable", "run", "socks.conf"])   # пользователи — на месте
 
     def test_rollback_with_only_the_socks_input(self):
-        fns = "".join(sh_fn(n) for n in ("image_ref", "docker_arch", "pull_image", "old_images", "has_1270",
+        fns = "".join(sh_fn(n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
                                           "leave_router"))
         r, ls = self.run_sh(fns + f'leave_router "{self.tmp}"\necho "rc=$?"\n', SOCKS_THERE="1")
         self.assertTrue(any("python3 -m app.leave" in x for x in ls), ls)
@@ -404,7 +404,7 @@ class ShellTest(unittest.TestCase):
         a = SH.index('if [ ! -f "$DIR/data/status.json" ]; then')
         blk = SH[a:SH.index("\n  die \"The panel did not start\"\nfi\n", a)] + '\n  die "The panel did not start"\nfi\n'
         body = (sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
-                + sh_fn("wg_host_down") + sh_fn("router_down") + blk)
+                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("router_down") + blk)
         return self.run_sh(body, **env)
 
     def test_bad_panel_leave_failed(self):

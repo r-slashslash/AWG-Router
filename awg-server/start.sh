@@ -122,7 +122,14 @@ if [ "$PROTO" = wg ]; then
   exec tail -f /dev/null
 fi
 
-[ -f "$CONF" ] && awg-quick up "$CONF"
+# что сказал awg-quick — в файл: журнала у своего контейнера нет (--log-driver none), и установщик, чей перенос или обновление
+# не поднял сервер, не мог назвать причину (install.sh, own_log; Ч4б.10). Файл не пишется — запуск от него не зависит
+QLOG=${AWGR_QUICK_LOG:-/tmp/awg-quick.log}
+{ : >"$QLOG"; } 2>/dev/null || QLOG=/dev/null
+if [ -f "$CONF" ]; then
+  awg-quick up "$CONF" >"$QLOG" 2>&1
+  cat "$QLOG"
+fi
 # вход со стражем: подмена адреса и пересылка — у маршрутизатора
 [ "${GUARDED:-0}" = 1 ] && exec tail -f /dev/null
 

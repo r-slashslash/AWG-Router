@@ -488,12 +488,18 @@ class TunnelsMixin:
         """Неудачный запуск выхода: следующая попытка — через растущую паузу (10 с … 5 мин),
         событие — только при первой неудаче или другой ошибке, чтобы не засорять журнал и Telegram."""
         prev = self._up_fail.get(uid) or {}
+        worked = (self.health.get(uid) or {}).get("healthy")
         n = prev.get("n", 0) + 1
         f = {"n": n, "sig": sig, "err": err, "next": time.time() + UP_PAUSES[min(n, len(UP_PAUSES)) - 1]}
         self._up_fail[uid] = f
-        self.health[uid] = {"state": "error", "error": err, "retry_at": f["next"]}
-        if not quiet and (n == 1 or str(prev.get("err")) != str(err)):
-            self.event("error", Msg("ev.upstream_error", name=u["name"], error=err))
+        # healthy: False — чтобы «снова работает» пришло, когда он встанет: раньше после неудачного запуска о выходе, который до
+        # того работал, не приходило ни «перестал», ни «снова работает» (Ч2б2.17)
+        self.health[uid] = {"state": "error", "error": err, "retry_at": f["next"], "healthy": False}
+        if quiet:
+            if worked:                  # «туннель упал» в журнале уже есть; что выход лёг — сказать и здесь
+                self._exit_said(self.store.snapshot(), u, False)
+        elif n == 1 or str(prev.get("err")) != str(err):
+            self._exit_said(self.store.snapshot(), u, False, "ev.upstream_error", error=err)
         return f
 
     def _pass_dumps(self, t: system.Target, st: dict) -> tuple[dict | None, dict | None]:
@@ -606,7 +612,7 @@ class TunnelsMixin:
             except Exception:  # noqa: BLE001
                 kind = "awg"
             if kind == "socks5":
-                self._socks_health(t, u, r, now, links)
+                self._socks_health(t, u, r, now, links, st)
                 continue
             if config.DRY_RUN and self._fake and r.iface not in self._fake.handshakes:
                 # в демо второй туннель «мёртвый», чтобы было видно резервирование
@@ -630,11 +636,6 @@ class TunnelsMixin:
             no_traffic = alive and self._beyond(t, uid, r, now, _sha(u.get("config") or "")) >= BEYOND_FAILS
             healthy = alive and not no_traffic
             prev = self.health.get(uid, {}).get("healthy")
-            if prev is not None and prev != healthy:
-                self.event("info" if healthy else "warn",
-                           Msg("ev.upstream_ok" if healthy else
-                               "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed",
-                               name=u["name"], uid=uid))
             if not alive and now - r.started >= RERESOLVE_AFTER and peer and not config.DRY_RUN:
                 self._reresolve(t, u, r, peer, now)
             connecting = not healthy and not hs and now - r.started < CONNECTING_SECS
@@ -646,6 +647,28 @@ class TunnelsMixin:
                 "since": r.started,
                 **({"error": Msg("ex.no_traffic")} if no_traffic else {}),
             }
+            if prev is not None and prev != healthy:
+                self._exit_said(st, u, healthy, "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed")
+
+    def _exit_said(self, st: dict, u: dict, healthy: bool, key: str = "ev.upstream_failed", **p) -> None:
+        """Выход лёг или снова работает — событие и уведомление. Лёг — и куда ушли его клиенты: «на резервном выходе» приходило и
+        тогда, когда резерв — «Блокировать» (так у нового выхода), и человек думал, что клиенты работают (Ч2б2.09)."""
+        if healthy:
+            self.event("info", Msg("ev.upstream_ok", name=u["name"], uid=u["id"]))
+            return
+        self.event("error" if key == "ev.upstream_error" else "warn",
+                   Msg(key, name=u["name"], uid=u["id"], then=self._exit_then(st, u), **p))
+
+    def _exit_then(self, st: dict, u: dict) -> Msg:
+        """Куда сейчас идут клиенты лежащего выхода: через другой выход, напрямую, никуда. Считать от его резерва и после того, как
+        записано, что он лежит: иначе ответом был бы он сам — и у двух выходов, которые стоят резервом друг у друга."""
+        fb = u.get("fallback") or "direct"
+        to = self.resolve(fb, st)
+        if to == "block":
+            return Msg("ev.then_block" if fb == "block" else "ev.then_none")
+        if isinstance(to, int):
+            return Msg("ev.then_via", to=next((x["name"] for x in st["upstreams"] if x["num"] == to), "?"))
+        return Msg("ev.then_direct")
 
     def _beyond_seen(self) -> dict[str, str]:
         """Выходы, за которыми интернет хоть раз отвечал: uid → хеш конфига (data/beyond-seen.json, переживает
@@ -780,7 +803,8 @@ class TunnelsMixin:
                 self._rr_busy.discard(uid)
         threading.Thread(target=run, name=f"reresolve-{uid}", daemon=True).start()
 
-    def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, links: dict | None = None) -> None:
+    def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, links: dict | None = None,
+                      st: dict | None = None) -> None:
         """Выход SOCKS5 работает, если жив hev-socks5-tunnel и недавняя проверка прокси прошла.
         Проверка идёт в фоне раз в минуту, чтобы не задерживать цикл. Неудача после удачи (или первая после запуска
         панели) сразу повторяется через CHECK_RETRY с, и выход лежит только после двух неудач подряд: купленные прокси
@@ -816,9 +840,6 @@ class TunnelsMixin:
         alive = r.proc is None or r.proc.poll() is None
         healthy = bool(alive and res and res["ok"] and now - res["at"] < socks.CHECK_FRESH)
         prev = self.health.get(uid, {}).get("healthy")
-        if prev is not None and prev != healthy:
-            self.event("info" if healthy else "warn",
-                       Msg("ev.upstream_ok" if healthy else "ev.upstream_failed", name=u["name"], uid=uid))
         rx = tx = 0
         if not config.DRY_RUN:
             try:
@@ -839,6 +860,8 @@ class TunnelsMixin:
                             "error": res["error"] if res and not res["ok"] else
                             (None if alive else Msg("socks.tunnel_down")),
                             "rx": rx, "tx": tx}
+        if prev is not None and prev != healthy:
+            self._exit_said(st or self.store.snapshot(), u, healthy)
 
     def _socks_udp(self, t: system.Target, uid: str, r: UpRT, now: float) -> bool | None:
         """Проходит ли UDP через выход SOCKS5 (None — ещё не знаем); проверка — в фоне, первая сразу, потом раз в UDP_EVERY,
@@ -868,6 +891,11 @@ class TunnelsMixin:
         return res["udp"] if res else None
 
     # ------------------------------------------------- трафик по выходам
+    def _own_traffic(self) -> set[str]:
+        """Клиенты без счётчика VPN — пользователи SOCKS5 (решения Ч, Ч3б.07): их итоги, лимиты и «90 %» — из таблиц учёта и
+        посредника (Traffic._add_out), а не из `awg show`."""
+        return {c["public_key"] for c in self.clients if c.get("proto") == "socks"}
+
     def _account(self, t: system.Target, st: dict) -> None:
         """Счётчики таблицы учёта → traffic. Ошибка здесь не мешает маршрутизации:
         учёт выключается, и через час (или при смене цели) пробуем снова."""
@@ -905,7 +933,7 @@ class TunnelsMixin:
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now)
+        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic())
 
     # ------------------------------------------------- трафик по правилам (1.24.0)
     def rule_keys(self, st: dict):
@@ -979,7 +1007,7 @@ class TunnelsMixin:
                 counters = {}
         self.racct_state = "ok"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now)
+        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic())
 
     @staticmethod
     def quota_target(u: dict) -> str | None:

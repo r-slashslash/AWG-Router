@@ -327,7 +327,7 @@ class AppRollbackTest(unittest.TestCase):
 
     def test_installer_marks_before_putting_it_back(self):
         src = read("install.sh")
-        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        upd = src[src.index('fetch_code "$_new" || exit 1'):src.index("_args=()")]
         self.assertLess(upd.index('date +%s > "$_target/data/installing"'), upd.index('app_autostart_back "$_target"'))
         self.assertEqual(selfupdate.INSTALLING, os.path.join(config.DATA_DIR, "installing"))   # та же отметка
 

@@ -8,6 +8,9 @@ The AmneziaWG server itself and its clients are left untouched — unless the in
 server on the host is stopped before the panel's rules go (Н21), our own container is stopped instead of restarted (Н22), and
 one switched off in the panel is not started. The
 panel's Let's Encrypt validation file in nginx or Apache (webfront.py) is removed too.
+
+The exit code matters: not 0 — the installer runs this once more, then stops the removal (Ч4а.09). So it is safe to run again after
+any step, also with the router gone already.
 """
 from __future__ import annotations
 
@@ -34,9 +37,14 @@ def main() -> int:
             print("Removed the panel's server addresses: " + ", ".join(gone))
     except Exception as e:  # noqa: BLE001
         print(f"Could not remove the panel's server addresses: {e}")
-    if config.AWG_MODE in ("auto", "container") and routernet.present():
+    if config.AWG_MODE == "container" or (config.AWG_MODE == "auto"
+                                          and (routernet.present() or system.find_amnezia_any())):
         # режим контейнера 1.27.0: маршрутизатор с его правилами и выходами — прочь целиком, стража со входа — тоже. Не
-        # через discover(): он создал бы маршрутизатор и связь заново, если их уже нет (повторное удаление). Остановленный
+        # через discover(): он создал бы маршрутизатор и связь заново, если их уже нет (повторное удаление), а без образа
+        # маршрутизатора закрывал вход («нет дороги — не своим NAT»), который открыть уже некому: удаление «оставить
+        # сервер», оборванное в последние секунды, а потом повторённое, оставляло без VPN всех (Ч6.02) — поэтому в режиме
+        # контейнера (и auto с контейнером: новая установка, оборванная посреди переноса, режима ещё не знает) сюда и
+        # тогда, когда от устройства 1.27.0 ничего нет: снять ещё раз безвредно. Остановленный
         # вход — тоже (Ф2-02): отключить от связи и убрать его файлы стража, но не запускать
         name = system.find_amnezia_any()
         srv = None
@@ -98,10 +106,17 @@ def main() -> int:
     try:
         eng.target = system.discover()
     except Exception as e:  # noqa: BLE001
-        print(f"AWG server not found, nothing to clean ({e})")
+        print(f"AWG server not found, nothing to clean ({uitext.text('en', msg_of(e))})")      # текст, не ключ (Ч1б.05)
         return 0
     if not eng.target.exists:
-        print("AWG server not found, nothing to clean")
+        if config.AWG_MODE == "host":
+            # сервера AmneziaWG на хосте нет, а панель вела WireGuard или SOCKS5 (решения Ч, Ч2а2.01: и без него): её правила и
+            # туннели выходов на хосте — всё равно прочь (как в leave.leave_host), а не «нечего убирать» до перезагрузки
+            eng.teardown()
+            routernet.clean_input(eng.target)
+            print("Routing rules removed from the host")
+        else:
+            print("AWG server not found, nothing to clean")
         return 0
     if dropping() and isinstance(eng.target, system.HostTarget):
         stop_host_server(eng.target)        # Н21: сервер — раньше правил панели
@@ -143,28 +158,25 @@ def stop_host_server(t) -> None:
     раньше, чем установщик останавливал сервер на хосте, — около 1,4 с его клиенты шли в интернет напрямую (NAT из его PostUp),
     мимо выходов: 5 ответов сайта за мёртвым выходом, дважды из двух. Теперь сервер — первым, как служба WireGuard
     (`wginput.remove_host`) и переход в режим контейнера (`leave.leave_host`): `systemctl disable --now` (сначала автозапуск,
-    PostDown убирает его NAT); systemd отказал — интерфейс прочь (через его NAT никто не пройдёт) и ссылка автозапуска прочь, строка.
+    PostDown убирает его NAT); systemd отказал или висит — интерфейс, его NAT и ссылку автозапуска снимает панель
+    (system.unit_off), строка.
     Цель нашлась до остановки (по конфигу на диске), поэтому правила панели снимаются и после неё."""
     unit = getattr(t, "unit", None) or f"awg-quick@{t.iface}"
     try:
         t.write_file(os.path.join(os.path.dirname(t.conf_path), STOP_MARK), "", 0o600)
     except Exception as e:  # noqa: BLE001 — сервер останавливается и без отметки
         print(f"Could not mark the AmneziaWG server on the host as stopped by the uninstall: {e}")
+    left = False
     try:
-        p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
-        stopped = p.returncode == 0
-    except Exception:  # noqa: BLE001 — systemctl не ответил: как отказ
-        stopped = False
+        stopped = system.unit_off(t.native, unit, t.iface, system._host_conf(t), quick="awg-quick")
+    except Exception as e:  # noqa: BLE001 — удаление идёт дальше
+        print(uitext.text("en", msg_of(e)))
+        stopped, left = False, True
     if stopped:
         print(f"The AmneziaWG server on the host ({unit}) is stopped: it goes with the panel")
         return
-    for cmd in (["ip", "link", "del", t.iface], ["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"]):
-        try:
-            t.native(cmd, check=False)
-        except Exception:  # noqa: BLE001
-            pass
-    print(f"The AmneziaWG server on the host ({unit}) could not be stopped: its interface is taken down, and it no longer "
-          f"starts at boot")
+    print(f"The AmneziaWG server on the host ({unit}) could not be stopped: "
+          + ("" if left else "its interface is taken down, and ") + "it no longer starts at boot")
 
 
 def awg_left() -> list[str]:
