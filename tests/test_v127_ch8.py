@@ -10,6 +10,7 @@
 4. Свой адрес клиента — из адресов его протокола (Ч5.01), имя в вопросах — нынешнее (Ч5.02).
 
 Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
+import copy
 import errno
 import json
 import os
@@ -29,7 +30,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgserver, config, notify, panel, protos, routernet, system, uitext, wginput  # noqa: E402
+from app import awgserver, config, notify, panel, protos, routernet, system, tgbot, uitext, wginput  # noqa: E402
 from app.api import addrs, backup, clients, state  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.i18n import Msg, msg_of, to_json  # noqa: E402
@@ -791,6 +792,14 @@ class RestoreTest(tb.Base):
             self.restore(self.b(), server=True, server_wg=False)
         self.assertTrue(held and all(held), held)
 
+    def test_server_with_its_process_now(self):
+        """Контейнер сделан заново только что, а цель прохода ещё с прежним процессом (Ч2б2.16): файлы — в нынешний."""
+        now, seen, wr = copy.copy(self.t), [], type(self.t).write_files
+        with mock.patch.object(panel.engine.srv, "_alive", return_value=now), \
+                mock.patch.object(type(self.t), "write_files", lambda t, x: seen.append(t) or wr(t, x)):
+            self.restore(self.b(), server=True, server_wg=False)
+        self.assertEqual([t is now for t in seen], [True])
+
     def test_answer_says_it_in_words(self):
         """Ч5.03: что порт другой, говорит и окно — теми же словами, что «Журнал»."""
         now = self.awg_port()
@@ -841,7 +850,7 @@ class WindowTest(unittest.TestCase):
         core = p4.read("app", "static", "js", "core.js")
         code = ("globalThis.document = {documentElement: {}}; globalThis.localStorage = {getItem: () => " + json.dumps(lang) + "};\n"
                 + i18n + "\n" + _fn(core, "function tm(") + "\n"
-                + "const out = {modals: [], toasts: []}; const esc = (x) => String(x); const listName = (x) => x;\n"
+                + "const out = {modals: [], toasts: []}; const esc = (x) => String(x).replace(/</g, '&lt;'); const listName = (x) => x;\n"
                 + "const toast = (m) => out.toasts.push(m); const openModal = (t, b) => out.modals.push(b); const closeModal = () => {};\n"
                 + "const refresh = () => {}; const setTimeout = () => {}; class AuthError extends Error {}\n"
                 + "const els = {}; const $ = (s) => (els[s] = els[s] || {checked: true});\n"
@@ -871,6 +880,12 @@ class WindowTest(unittest.TestCase):
             self.assertNotIn("$t", o["modals"][0])
             o = self.run_js({"ok": True, "restarted": False}, lang)
             self.assertEqual((o["modals"], o["toasts"]), ([], [d["bk.done"]]))
+
+    def test_names_from_the_backup_are_only_text(self):
+        o = self.run_js({"ok": True, "restarted": True, "notes": [
+            {"$t": "ev.restored_addrs", "p": {"where": [{"$t": "ref.client", "p": {"client": "<img src=x onerror=alert(1)>"}}], "n": 1}}]}, "en")
+        self.assertIn("&lt;img", o["modals"][0])
+        self.assertNotIn("<img", o["modals"][0])
 
 
 # ================================================================================================= адреса и имена клиентов
@@ -984,6 +999,10 @@ class TextsTest(unittest.TestCase):
             marks = {l: sorted(re.findall(r"\{(\w+)\}", d[l][k])) for l in LANGS}
             self.assertEqual(len({str(m) for m in marks.values()}), 1, (k, marks))
         self.assertIn("10", uitext.text("en", Msg("ev.restored_port_kept", backup=10, port=20)))
+
+    def test_state_button_under_a_cut_restore(self):
+        """Под сообщением в Telegram — «Состояние»: там видно, какой сервер работает."""
+        self.assertTrue(tgbot.notify_buttons("restore_cut", {}, "en"))
 
 
 if __name__ == "__main__":

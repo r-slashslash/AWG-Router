@@ -145,6 +145,7 @@ class UninstallModuleTest(unittest.TestCase):
     def test_systemctl_hung_is_refusal(self):
         self.run_main(drop=True, t=FakeHost(self.log, boom=True))
         self.assertLess(self.idx(("native", ["ip", "link", "del", "awg0"])), self.idx(("teardown",)))
+        self.idx(("native", ["systemctl", "kill", "--signal=SIGKILL", "awg-quick@awg0"]))      # и остановка больше не висит (Ч2а5.03)
 
     def test_drop_never_starts_a_switched_off_server_host(self):
         """Выключенный в панели AmneziaWG при «убрать» не запускается (правила уже сняты — его клиенты шли бы мимо выходов, пока
