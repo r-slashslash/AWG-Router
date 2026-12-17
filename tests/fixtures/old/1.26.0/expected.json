@@ -270,6 +270,14 @@
      "pk": "+EHJAhMs/q+5fUZJqeV9KAjBbbjlxMoBBkQUHGoKa84="
     }
    },
+   "tell": [
+    [
+     "ev.dns_fallback_gone",
+     {
+      "addr": "77.88.8.8"
+     }
+    ]
+   ],
    "upgraded": [
     "rule_names",
     "client_bot",
@@ -593,6 +601,14 @@
      "pk": "+EHJAhMs/q+5fUZJqeV9KAjBbbjlxMoBBkQUHGoKa84="
     }
    },
+   "tell": [
+    [
+     "ev.dns_fallback_gone",
+     {
+      "addr": "77.88.8.8"
+     }
+    ]
+   ],
    "upgraded": [
     "rule_names",
     "client_bot",
@@ -1292,6 +1308,14 @@
     "pk": "+EHJAhMs/q+5fUZJqeV9KAjBbbjlxMoBBkQUHGoKa84="
    }
   },
+  "tell": [
+   [
+    "ev.dns_fallback_gone",
+    {
+     "addr": "77.88.8.8"
+    }
+   ]
+  ],
   "upgraded": [
    "rule_names",
    "client_bot",

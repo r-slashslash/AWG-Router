@@ -15,6 +15,10 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # app/
 RUN_DIR = "/run/awgr" if not config.DRY_RUN else os.path.join(config.DATA_DIR, "run")
 LOG_DIR = os.path.join(config.DATA_DIR, "logs")
 DNS_PORT = 53
+# выход правила по доменам, который сейчас в блоке, хотя правило — не «Блокировать»: лимит правила с «Блокировать»,
+# балансировка без рабочих выходов. Трафику — тот же блок (RoutesMixin.resolve не знает такого выхода), а DNS отличает: имена
+# такого правила — отказ, а не путём клиента мимо выхода (engine/dns.dns_domains, Ч6.23)
+HELD = "held"
 KERNEL_MIN = 3           # старший номер версии модуля ядра, с которой он понимает AWG 3.1
 
 

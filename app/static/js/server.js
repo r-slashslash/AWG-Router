@@ -807,6 +807,10 @@ function panelDnsStatus() {
     // ошибка сертификата при DoH/DoT — адрес шифрования не умеет: сказать словами, что выбрать (Л2.05)
     + (d.upstream_error ? `<div class="small warn-text">${esc(/certificate/i.test(d.upstream_error) && (d.encrypt === "doh" || d.encrypt === "dot")
       ? t("srv.pdns_cert", { mode: t("srv.pdns_mode_" + d.encrypt) }) : t("srv.panel_dns_upfail", { error: d.upstream_error }))}</div>` : "")
+    // адрес одного из протоколов не открылся (занят): его клиентам не отвечает никто, остальным — да (Ч1а.03)
+    + (d.closed ? `<div class="small warn-text">${esc(tm(d.closed))}</div>` : "")
+    // имена остаются без ответа, хотя серверы DNS на связи (перегрузка, медленный сервер): раньше здесь было «Работает» (Ч1а.09)
+    + (d.unanswered ? `<div class="small warn-text">${esc(t("srv.pdns_unanswered", { pct: d.unanswered }))}</div>` : "")
     // серверы DNS не отвечают на пути «Напрямую» (с адреса системы или «Напрямую — адрес»)
     + (d.direct_down ? `<div class="small warn-text">${esc(t("srv.pdns_direct_down"))}</div>` : "")
     // сервер DNS, который не ответил имени и своей проверке, спрашивается последним — отвечает следующий (этап 2.3, часть
