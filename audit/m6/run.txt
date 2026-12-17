@@ -1,6 +1,2 @@
 hmoff
 hmoffcut-hm7
-hmcut-hm6
-for-new
-both
-back-mh2-off
