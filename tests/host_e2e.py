@@ -1192,13 +1192,13 @@ def own_dns_host(eng, passes, wpk, apk):
     for who, ns, a in (("WireGuard", WC_NS, wdns), ("AmneziaWG", AC_NS, adns)):
         got = wait_probe(ns, ok_dns, "dns", a, "dom.test", secs=30)
         check(f"{who}: DNS на сервере на адресе своего протокола отвечает", ok_dns(got), got)
-    # программа упала — панель поднимает её снова (пауза «после падения» — 60 с, в тесте не ждать её)
+    # программа упала — панель поднимает её снова: проработала дольше DNS_LIVED — сразу, без паузы в 60 с (Ч1а.02)
+    time.sleep(max(0.0, dns_mod.DNS_LIVED + 1 - (time.time() - eng.dns.started)))
     p = eng.dns.proc
     p.kill()
     p.wait(10)
     got_w = probe(WC_NS, "dns", "9.9.9.9", "dom.test", timeout=8)
     check("программа DNS упала: клиенту WireGuard имён нет (тест видит дорогу)", not got_w.startswith("DNS rcode=0"), got_w)
-    eng._dns_retry = 0.0
     passes(2)
     got_w = wait_probe(WC_NS, ok_dns, "dns", "9.9.9.9", "dom.test", secs=30)
     got_a = wait_probe(AC_NS, ok_dns, "dns", "9.9.9.9", "dom.test", secs=30)

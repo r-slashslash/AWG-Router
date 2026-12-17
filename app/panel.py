@@ -50,6 +50,7 @@ tls = TLSManager(lambda: store.peek(engine.srv.public_host), _tls_alt)
 notifier = notify.Notifier(store, lambda st: tls.host() if tls.enabled else engine.srv.public_host(st))
 notifier.buttons_fn = tgbot.notify_buttons
 engine.notifier = notifier
+engine.tell()           # что убрало обновление (Store: TELL) — один раз, в журнал и в Telegram
 
 
 def _tg_route(via: str):

@@ -662,7 +662,7 @@ class DnsDomainTest(unittest.TestCase):
         p = self.proxy()
         seen = []
 
-        async def fake(query, q, route, servers=()):
+        async def fake(query, q, route, servers=(), ip=""):
             seen.append(route)
             return b"\0\0" + query[2:]
         p._resolve = fake

@@ -17,7 +17,16 @@ from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_l
 DNSPROXY = os.path.join(APP_DIR, "dnsproxy_rec.py")      # TEMPORARY: audit stand ch/1a
 DNS_CONF = os.path.join(RUN_DIR, "dns.json")
 DNS_STATS = os.path.join(RUN_DIR, "dns-stats.json")
+DNS_BEAT = os.path.join(RUN_DIR, "dns-beat")      # пульс dnsproxy.py: mtime обновляется раз в секунду
 DNS_LOG = "dnsproxy.log"
+DNS_HANG = 15                   # с: пульса нет дольше — цикл событий стоит (как SNI_HANG у посредника; Ч1а.02)
+# с: программа проработала дольше и упала — запустить сразу; упала раньше (тут же после запуска) — следующая попытка через
+# DNS_PAUSE от запуска. До решений Ч пауза считалась всегда от запуска: первое падение в первую минуту после запуска панели,
+# обновления или перезапуска сервера оставляло всех клиентов без имён до минуты
+DNS_LIVED, DNS_PAUSE = 10, 60
+# «Сервер»: строка о именах без ответа (или дольше 2 с) за последние 10 минут (dnsproxy BAD_MINUTES) — когда их больше этой
+# доли и не меньше числа: пара медленных сайтов у одного человека — не повод (Ч1а.09)
+DNS_BAD_SHARE, DNS_BAD_MIN = 0.05, 20
 # DNS на сервере — одна программа на клиентов всех протоколов (владелец 2026-12-10 12:29; этап 2.4, часть 2б — заменяет
 # программу на протокол этапа 2.3): одни серверы DNS, «DNS на сервере» и шифрование (settings, как в 1.26.0), одна копия
 # списков доменов. Режим контейнера — в маршрутизаторе на его адресе в связи, порт 53, отвечает подсетям всех входов; страж
@@ -278,29 +287,35 @@ class DnsMixin:
 
     def dns_domains(self, st: dict) -> dict:
         """Правила по доменам для dnsproxy.py: имя из правила разбирается через выход правила.
-        → {"lists": {id: файл}, "policies": {имя: [[списки, путь|None]]}, "clients": {IP: имя}}. Путь None — обычным
-        путём клиента (правило «блок», выход не работает): своего DNS правила такое имя не спрашивает — оно не должно уйти
-        мимо выхода. Имена политик — из nftgen.layout, как у nftables и sniproxy.py."""
+        → {"lists": {id: файл}, "policies": {имя: [[списки, путь|None|False]]}, "clients": {IP: имя}}. Путь None — обычным
+        путём клиента (правило «Блокировать»: сайт закрыт навсегда, своего DNS правила такое имя не спрашивает). False —
+        отказ: выход правила сейчас в блоке (подключается, лежит с резервом «Блокировать», лимит, балансировка без рабочих
+        выходов) — сайты закрыты, и их имена мимо выхода тоже не идут (владелец 2026-12-16, ответ Д; Ч6.23 — раньше путём
+        клиента, часто прямо с сервера; как у выхода самого клиента, dns_path). Резерв «Напрямую» — его путь. Имена политик —
+        из nftgen.layout, как у nftables и sniproxy.py."""
         gp, cps = self._policies(st)
         up_nums = {u["num"] for u in self._up_list(st)}
         policies, client_map = nftgen.layout(gp, cps, up_nums, self.sticky_nums())
         route = self._dns_route_fn(st)
+
+        def way(o):
+            if o == "block":
+                return None                     # правило «Блокировать» (временный блок — common.HELD и выходы, _policies)
+            eff = self.resolve(o, st)
+            return (route(eff) if eff != "block" else None) or False
         pols = {}
         for n, p in policies.items():
             rules = []
             if p.get("dns"):
-                # со своим DNS — все правила по сайтам по порядку: [списки, путь|None, серверы]
+                # со своим DNS — все правила по сайтам по порядку: [списки, путь|None|False, серверы]
                 for lids, o, servers in p["dns"]:
-                    eff = self.resolve(o, st)
-                    r = route(eff) if eff != "block" else None
+                    r = way(o)
                     rules.append([list(lids), r, self.dns_entries(servers, _system(r))])
             else:
                 for lids, o in p.get("domain") or ():
-                    eff = self.resolve(o, st)
-                    r = route(eff) if eff != "block" else None
-                    # и без пути (выход подключается, лежит, «блок»): dnsproxy.py должен знать, что имя — из правила
-                    # (записи HTTPS и SVCB ему — «нет»: с ключами ECH правило не узнало бы сайт по имени)
-                    rules.append([list(lids), r])
+                    # и без пути («Блокировать»): dnsproxy.py должен знать, что имя — из правила (записи HTTPS и SVCB
+                    # ему — «нет»: с ключами ECH правило не узнало бы сайт по имени)
+                    rules.append([list(lids), way(o)])
             if rules:
                 pols[n] = rules
         lids = sorted({lid for rules in pols.values() for rule in rules for lid in rule[0]})
@@ -404,16 +419,22 @@ class DnsMixin:
                     d.proc.kill()
 
     def _dns_hung(self) -> bool:
-        """Процесс жив, но цикл событий стоит: счётчики (пишет каждые 15 с) давно не обновлялись."""
+        """Процесс жив, но цикл событий стоит: файл пульса (dnsproxy.py обновляет его каждую секунду) старше DNS_HANG. Пульса нет
+        вовсе — программа ещё не дошла до цикла. Смотрим дважды: после паузы всей машины (перенос VPS на другой сервер) или
+        скачка часов пульс живой программы тоже старый — но только первую секунду."""
         d = self.dns
-        if not d or time.time() - d.started < 120:
+        if not d or time.time() - d.started < DNS_HANG:
             return False
-        try:
-            with open(DNS_STATS) as f:
-                s = json.load(f)
-        except (OSError, ValueError):
+
+        def stale() -> bool:
+            try:
+                return time.time() - os.stat(DNS_BEAT).st_mtime > DNS_HANG
+            except OSError:
+                return time.time() - d.started > DNS_HANG * 4
+        if not stale():
             return False
-        return s.get("pid") == d.proc.pid and time.time() - float(s.get("at") or 0) > 120
+        time.sleep(1.5)
+        return d.proc.poll() is None and stale()
 
     def _sync_dns(self, t: system.Target, st: dict) -> None:
         """Держит dnsproxy.py запущенным, пока включён «DNS на сервере»: одна программа на клиентов всех протоколов (один
@@ -450,10 +471,13 @@ class DnsMixin:
         default, routes = self.dns_routes(st)
         mt = {f: os.path.getmtime(f) if os.path.exists(f) else 0 for f in dom["lists"].values()}
         cfg = {"listen": plan["listen"], "port": DNS_PORT, "clients": plan["nets"][0], "client_nets": plan["nets"],
-               "stats": DNS_STATS, "upstreams": client_dns(sec), "encrypt": dns_encrypt(sec),
+               "stats": DNS_STATS, "beat": DNS_BEAT, "upstreams": client_dns(sec), "encrypt": dns_encrypt(sec),
                "default": default, "routes": routes, "dom": dom,
                # пути «Напрямую — адрес» (их метки): у каждого пути «напрямую» своя проверка «серверы DNS не отвечают»
                "addr_marks": [nftgen.ADDR_LO, nftgen.ADDR_HI],
+               # метка выхода → отпечаток его конфига: выход сменил страну или новый занял номер удалённого — ответы, полученные
+               # через прежний, программа забывает (Ч1а.08)
+               "exits": {str(nftgen.mark_for(u["num"])): _sha(str(u.get("config") or "")) for u in st["upstreams"]},
                # адреса DNS на сервере (и выключенных протоколов, и серверов в VPN): общий сервер или свой DNS правила с
                # таким адресом программа не спрашивает — он спрашивал бы сам себя
                "self": self.dns_selfs(t, plan)}
@@ -473,7 +497,7 @@ class DnsMixin:
         d = self.dns
         if d and (d.key != key or d.proc.poll() is not None or self._dns_hung()):
             if d.key == key:
-                self.event("warn", Msg("ev.dns_died"))
+                self._dns_died(d)
             self._stop_dns()
             d = None
         if d is None or d.cfg_hash != h:
@@ -481,9 +505,20 @@ class DnsMixin:
                 json.dump(cfg, f)
             os.replace(DNS_CONF + ".tmp", DNS_CONF)
         if d is None:
-            if time.time() - self._dns_retry < 60:
+            wait = DNS_PAUSE - (time.time() - self._dns_retry)
+            if wait > 0:
+                # упала сразу после запуска: следующая попытка позже. Сказать, а не промолчать: без состояния вкладка «Сервер»
+                # не писала о DNS ничего, хотя имён не было ни у кого (Ч1а.02); ошибку запуска с подробностями не затирать
+                cur = self.dns_state or {}
+                if getattr(cur.get("error"), "key", "") != "dns.start_failed":
+                    self.dns_state = {"state": "error", "listen": state["listen"], "port": DNS_PORT,
+                                      "error": Msg("dns.restart_wait", s=max(1, round(wait)))}
                 return
             self._dns_retry = time.time()
+            try:
+                os.unlink(DNS_BEAT)         # пульс прошлого процесса: с ним присмотр убил бы новый, пока тот разбирает списки
+            except OSError:
+                pass
             logp = os.path.join(LOG_DIR, DNS_LOG)
             _trim_log(logp)
             with open(logp, "a") as logf:
@@ -509,6 +544,16 @@ class DnsMixin:
             d.proc.send_signal(signal.SIGHUP)       # перечитать пути, серверы и адреса
             d.cfg_hash = h
         self.dns_states[NAME] = state
+
+    def _dns_died(self, d: HelperRT) -> None:
+        """Программа DNS упала или зависла. Проработала DNS_LIVED — запустить сразу, в этом же проходе; пауза (DNS_PAUSE) — только
+        упавшей тут же. Событие — не чаще раза в минуту: падает раз за разом — не поток строк."""
+        now = time.time()
+        if now - d.started >= DNS_LIVED:
+            self._dns_retry = 0.0
+        if now - getattr(self, "_dns_died_at", 0.0) >= 60:
+            self._dns_died_at = now
+            self.event("warn", Msg("ev.dns_died"))
 
     def dns_listen(self) -> list[str]:
         """Адреса DNS на сервере сейчас (пусто — выключен или не запустился): где слушает программа и адреса серверов в
@@ -559,6 +604,17 @@ class DnsMixin:
                     last = self._dns_last(s.get("last"))
                     if last:
                         v["dns_last"] = last
+                    asked, bad = (int(x) for x in s.get("recent") or (0, 0))
+                    if bad >= DNS_BAD_MIN and bad > asked * DNS_BAD_SHARE:
+                        v["unanswered"] = round(100 * bad / asked)      # % имён за 10 минут (Ч1а.09)
+                    shut = s.get("closed") or {}
+                    if shut:
+                        # адрес не открылся (занят): его клиентам не отвечает никто (Ч1а.03); открылся другой — остальным отвечает
+                        err = Msg("dns.start_failed", detail="; ".join(f"{a}: {e}" for a, e in sorted(shut.items())))
+                        if all(a in shut for a in v.get("listens") or [v.get("listen")]):
+                            v.update(state="error", error=err)
+                        else:
+                            v.update(closed=err, addrs={p: a for p, a in (v.get("addrs") or {}).items() if a not in shut})
             except (OSError, ValueError, TypeError):
                 pass
         return v
