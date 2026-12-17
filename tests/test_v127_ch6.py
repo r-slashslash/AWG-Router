@@ -1049,7 +1049,7 @@ class DiedTest(da.LiveData):
         self.beat(age=40)
         dns_mod.time.sleep.side_effect = lambda s: self.beat()
         self.assertFalse(self.e._dns_hung())
-        dns_mod.time.sleep.assert_called_with(1.5)
+        dns_mod.time.sleep.assert_any_call(1.5)                 # не «последний вызов»: sleep подменён у всего процесса
 
     def test_config_names_the_beat(self):
         e = da.eng()
