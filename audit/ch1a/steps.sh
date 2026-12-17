@@ -143,16 +143,31 @@ PY
   tcp() { ip netns exec ucli python3 "$A/hcli.py" "$S2" 8099 "$1" 40; }
   udp() { ip netns exec ucli python3 "$A/udpnew.py" "$S2" "$1" 40; }
   hold() { ip netns exec ucli python3 "$A/hold.py" cli "$S2" 8097 "$1" 400 42; }
-  round "as it is, TCP 50/s" tcp 50
+  [ -n "${CT6:-}" ] || round "as it is, TCP 50/s" tcp 50
   round "as it is, TCP 250/s" tcp 250
   round "as it is, UDP 400/s" udp 400
   round "as it is, 8500 connections stay open" hold 8500
+  [ -n "${CT6:-}" ] && { pkill -f "$A/hold.py"; pkill -f "$A/hsrv.py"; resume; exit 0; }
   sysctl -qw $K=262144
   round "limit 262144, TCP 250/s" tcp 250
   round "limit 262144, 8500 connections stay open" hold 8500
   sysctl -qw "$K=$max0"; res "ct: $K back to $(sysctl -n $K)"
   pkill -f "$A/hold.py"
   pkill -f "$A/hsrv.py"; resume ;;
+
+ctroom)  # $3 метка (save — запомнить, как было до стенда; back — вернуть): таблица соединений ядра — предел, корзины, память (Ч1а.11)
+  m=$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null); b=$(sysctl -n net.netfilter.nf_conntrack_buckets 2>/dev/null)
+  [ "$3" = save ] && echo "${m:-none} ${b:-none}" >"$SNAP/ct"
+  if [ "$3" = back ] && read -r m0 b0 <"$SNAP/ct" && [ "$m0" != none ]; then
+    sysctl -qw "net.netfilter.nf_conntrack_buckets=$b0" "net.netfilter.nf_conntrack_max=$m0"
+  fi
+  res "ctroom $3: nf_conntrack_max ${m:-none}$([ "$3" = back ] && echo " -> $(sysctl -n net.netfilter.nf_conntrack_max)"), buckets ${b:-none}$([ "$3" = back ] && echo " -> $(sysctl -n net.netfilter.nf_conntrack_buckets)"), records $(sysctl -n net.netfilter.nf_conntrack_count 2>/dev/null), $(grep -E 'MemTotal|MemAvailable' /proc/meminfo | tr -s ' ' | tr '\n' ' '), up $(cut -d. -f1 /proc/uptime)s, sysctl.d of the panel [$(grep -l nf_conntrack /etc/sysctl.d/* 2>/dev/null | tr '\n' ' ')], the panel's log [$(grep -h conntrack "$DIR"/data/logs/*.log 2>/dev/null | tail -n 2 | cut -c1-160 | tr '\n' ' ')]" ;;
+
+rcvsize)  # очередь приёма сокетов :53 программы (Ч1а.07): rb — то, что дало ядро
+  res "rcvsize: UDP sockets on :53: $(ss -lunpmH 'sport = :53' 2>/dev/null | tr '\n' ' ' | grep -oE '(dnsproxy|python3|rb[0-9]+|,d[0-9]+)' | tr '\n' ' '), net.core.rmem_max $(sysctl -n net.core.rmem_max), rmem_default $(sysctl -n net.core.rmem_default)" ;;
+
+ct6)  # таблица соединений после исправления: те же нагрузки, что в ct, без прежних пределов
+  CT6=1 bash "$0" "$MODE" ct ;;
 
 ptr)  # $3 метка, $4 doh|dot, $5 серверы: клиент WireGuard шлёт обратные имена (0, 10, 30, 60 в секунду), клиент AmneziaWG — 10 обычных имён в секунду (Ч1а.05)
   lab=$3; pause; setdns "$4" "$5"
