@@ -292,7 +292,8 @@ def c15(eng, passes, pid_of, run_input, port, login, pw, wg):
 def loop_start(eng):
     eng.stop_ev.clear()
     ths = [threading.Thread(target=eng._loop, name="ch2-loop", daemon=True),
-           threading.Thread(target=eng._docker_events, name="ch2-events", daemon=True)]
+           threading.Thread(target=eng._docker_events, name="ch2-events", daemon=True),
+           threading.Thread(target=eng._watch_sni, name="ch2-sni-watch", daemon=True)]       # как Engine.start: присмотр раз в секунду
     for th in ths:
         th.start()
     time.sleep(3)
