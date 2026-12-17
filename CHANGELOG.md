@@ -66,7 +66,7 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   every packet of its clients to the router over an internal Docker network (`awgr-link`, with no way out of its own),
   and the router lets clients through only after its rules are in place — without the router their traffic has nowhere
   to go, never past the rules. Where the kernel can't make such a network (OpenVZ, some LXC) the panel joins the two
-  containers itself. This is what lets plain WireGuard stand next to AmneziaWG later, in its own container behind the
+  containers itself. This is what lets WireGuard and SOCKS5 stand next to AmneziaWG, each in its own container behind the
   same router. The update moves everything once: clients reconnect after a short break (the panel's own AmneziaWG
   container is made again; a device that waits for its own retry can take up to half a minute). After a server reboot,
   while the panel is still starting, Direct works and exits stay blocked, as before. A rollback to an earlier release

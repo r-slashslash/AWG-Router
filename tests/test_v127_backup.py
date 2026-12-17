@@ -73,6 +73,10 @@ class Base(unittest.TestCase):
     входа и вопрос «служба работает» — подделки. Всё, что тест поменял, возвращается."""
 
     def setUp(self):
+        # в копиях прежних выпусков — токен бота: события восстановления уходили настоящему Telegram (часть 9 «Решений Ч»)
+        p = mock.patch.object(panel.engine, "notifier")
+        p.start()
+        self.addCleanup(p.stop)
         if panel.engine.target is None:
             with mock.patch.object(lists, "_fetch", side_effect=OSError("offline")):
                 panel.engine.reconcile()
