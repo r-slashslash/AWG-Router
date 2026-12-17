@@ -54,7 +54,9 @@ with sync_playwright() as pw:
     wait(6); h = head(); R(h[0] == "off" and h[1] == T("srv.all_off").rstrip("."), "a new install, every protocol off — the header:", h)
     for p in ("awg", "wg", "socks"): flip(p, True)
     wait(6); h = head(); R(h[0] == "ok", "all three are on — the header:", h)
-    open_tab("awg"); x = pg.evaluate(JS); R(T("srv.panel_dns") is not None, "the DNS line:", x["dns"][:80])
+    open_tab("awg"); on = pg.is_checked("#s-pdns"); pg.click("#s-pdns"); save(f"DNS on the server {'off' if on else 'on'}", ON)
+    if on: open_tab("awg"); pg.click("#s-pdns"); save("DNS on the server on", ON)
+    x = pg.evaluate(JS); R("10." in x["dns"], "the DNS line came by itself:", x["dns"][:120])
     for n in (1, 2):
         open_tab("awg"); pg.fill("#s-port", str(42000 + n)); save(f"awg new port #{n}", ON)
         flip("awg", False); flip("awg", True)
