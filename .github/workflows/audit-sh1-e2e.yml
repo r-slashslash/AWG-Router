@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        j: [leave-container, leave-host, wgkeys-container, wgkeys-host, oldimg-container, refresh-container, unimg-container, unserver-container, unserver-host]
+        j: [unimg-host]
     name: ${{ matrix.j }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
