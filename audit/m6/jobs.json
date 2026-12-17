@@ -1342,5 +1342,12 @@
 "chain": "s1goless",
 "mode": "host",
 "engine": "go"
+},
+{
+"id": "s1lost-h-upd-rb",
+"chain": "s1lost",
+"mode": "host",
+"var": "upd",
+"after": "reboot"
 }
 ]

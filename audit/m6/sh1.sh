@@ -155,7 +155,10 @@ W
       c4_says "$log" "${VAR:-upd}" 44; res "s1lost ${VAR:-upd}: rc=$rc"; t=$(wait_panel 1.27.0 120); s1_srv "s1lost ${VAR:-upd}"
       t=$(wait_s2 60) && res "s1lost ${VAR:-upd}: the client reaches S2 (${t}s)" || res "s1lost ${VAR:-upd}: the client does NOT reach S2"
       base; sleep 25; win "s1lost ${VAR:-upd}: 25 s later"; s1_nat "s1lost ${VAR:-upd}"
-      res "s1lost ${VAR:-upd}: the panel: $(api GET state 2>/dev/null | jqp 'str([c.get("name") for c in d["clients"]]) + " target " + str(d.get("target"))' | cut -c1-300)"; c4_ctl "s1lost ${VAR:-upd}" ;;
+      res "s1lost ${VAR:-upd}: the panel: $(api GET state 2>/dev/null | jqp 'str([c.get("name") for c in d["clients"]]) + " target " + str(d.get("target"))' | cut -c1-300)"; c4_ctl "s1lost ${VAR:-upd}"
+      if [ "${AFTER:-}" = reboot ]; then
+        reboot_emu; sleep 45; base; sleep 30; win "s1lost ${VAR:-upd}: one more reboot, 30 s"; s1_srv "s1lost ${VAR:-upd}: one more reboot"; s1_nat "s1lost ${VAR:-upd}: one more reboot"; c4_ctl "s1lost ${VAR:-upd}: one more reboot"
+      fi ;;
     s1mark)
       # Ш1.07: оборванный перенос «хост → контейнер», удаление «оставить серверы», потом человек ставит на хост свой сервер — и снова панель
       MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap; c5_key "$HOSTCONF" >"$LOGS/hostkey"
