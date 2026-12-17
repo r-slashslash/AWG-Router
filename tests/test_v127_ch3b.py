@@ -99,7 +99,7 @@ class InitPassTest(_InitBase):
         t.ns, t.native = o.ns, o.ns
         e, seen, made = o.e, [], []
         e.event = mock.Mock()
-        e.srv.init_host = lambda port, subnet: (made.append(port), setattr(t, "exists", True))
+        e.srv.init_host = lambda port, subnet, auto=False: (made.append(port), setattr(t, "exists", True))
         patch(self, mock.patch.object(e, "_others_wanted", return_value=wanted), mock.patch.object(e, "_runtime_checked", True, create=True),
               mock.patch.object(e, "_sync_wg_input", side_effect=lambda t, st: seen.append(t)),
               mock.patch.object(e, "_sync_socks_input"), mock.patch.object(system, "awg_switch_off_host", return_value=False),

@@ -404,7 +404,8 @@ class ListenOnlyTest(unittest.TestCase):
     def test_anything_else_is_a_full_reload(self):
         for kw in ({"upstreams": ["9.9.9.9"]}, {"encrypt": "dot"}, {"default": {"mark": 3, "tcp": False}},
                    {"routes": {"10.8.1.5": {"mark": 8, "tcp": False}, "10.8.2.5": {"mark": 9, "tcp": False}}},
-                   {"dom": {"lists": {"x": "/f"}, "policies": {}, "clients": {}}}):
+                   {"exits": {"8193": "other"}},
+                   {"dom": {"lists": {"x": "/f"}, "policies": {"p_c1": [[["x"], None]]}, "clients": {"10.8.1.5": "p_c1"}}}):
             with self.subTest(kw=kw):
                 self.assertFalse(dnsproxy.listen_only(self.BASE, self.new(**kw)))
         self.assertFalse(dnsproxy.listen_only(self.BASE, self.with_self(["10.8.3.1"])))
@@ -430,7 +431,7 @@ class ProxyReloadTest(unittest.TestCase):
 
     def marks(self, px):
         px.asking = {"k": "task"}
-        px.names = {"n": "1.2.3.4"}
+        px.names = {(7, "n"): ("1.2.3.4", 1e12), (7, "no"): (None, 1e12)}
         pool = mock.Mock()
         px.pools[("srv",)] = pool
         return pool
@@ -446,7 +447,7 @@ class ProxyReloadTest(unittest.TestCase):
             px.load()
         ll.assert_called_once()                                             # списки доменов — перечитаны (файл мог смениться)
         self.assertEqual(px.asking, {"k": "task"})                          # запросы в пути — те же
-        self.assertEqual(px.names, {"n": "1.2.3.4"})
+        self.assertEqual(px.names, {(7, "n"): ("1.2.3.4", 1e12), (7, "no"): (None, 1e12)})
         pool.close.assert_not_called()
         self.assertEqual(px.nets, (dnsproxy.ipaddress.ip_network(AN),))
         self.assertFalse(px.allowed("10.8.2.5"))
@@ -466,7 +467,11 @@ class ProxyReloadTest(unittest.TestCase):
         pool = self.marks(px)
         self.write(p, {**base, "upstreams": ["9.9.9.9"]})
         px.load()
-        self.assertEqual((px.asking, px.names), ({}, {}))
+        self.assertEqual(px.asking, {})
+        # адреса имён сервисов DNS — найти заново (срок вышел), прежние — пока не нашлись (Ч1а.04)
+        self.assertEqual(list(px.names), [(7, "n")])
+        self.assertEqual(px.names[(7, "n")][0], "1.2.3.4")
+        self.assertLessEqual(px.names[(7, "n")][1], time.monotonic())
         pool.close.assert_called()
 
     def test_listen_value(self):

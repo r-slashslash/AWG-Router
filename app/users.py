@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import ipaddress
 import logging
 import re
@@ -107,11 +108,19 @@ def server_of(t, proto: str = "awg"):
     return system.server_of(t, proto)
 
 
+# служебные сети, в которых адрес клиента не работает ни на одном сервере: «эта сеть», петля, адреса без DHCP (там же служебный
+# адрес облака), групповые, зарезервированные и широковещательный. Публичные и 100.64.0.0/10 — можно: так делают нарочно
+NOT_FOR_CLIENTS = tuple(ipaddress.ip_network(x) for x in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"))
+
+
 def subnet_shape_ok(net) -> bool:
-    """Подсеть клиентов сервера: IPv4 и не уже /29 (адрес сервера, клиенты, адреса сети и широковещания). Одна проверка — у
-    поля подсети на «Сервере» (_subnet_ok) и у подсети сервера WireGuard из копии (api/backup.clean_wg_files)."""
-    return isinstance(net, (ipaddress.IPv4Network, ipaddress.IPv4Interface)) and \
-        (net.network if isinstance(net, ipaddress.IPv4Interface) else net).prefixlen <= 29
+    """Подсеть клиентов сервера: IPv4, не уже /29 (адрес сервера, клиенты, адреса сети и широковещания), не шире /8 и не в
+    служебных сетях (NOT_FOR_CLIENTS; Ч2а6.05: с 127.x и 224.x сервер «работал», а интернета у клиентов не было). Одна проверка
+    — у поля подсети на «Сервере» и в форме «Создать сервер» (_subnet_ok) и у подсети каждого сервера из копии (api/backup)."""
+    if isinstance(net, ipaddress.IPv4Interface):
+        net = net.network
+    return isinstance(net, ipaddress.IPv4Network) and 8 <= net.prefixlen <= 29 and \
+        not any(net.overlaps(x) for x in NOT_FOR_CLIENTS)
 
 
 WG_MTU = protos.DEFAULT_MTU["wg"]               # Р5: клиентам WireGuard по умолчанию (своё поле — settings.wg.client_mtu)
@@ -263,7 +272,25 @@ class ServerManager:
             if w is None:
                 raise UserError(Msg("srv.no_socks" if proto == "socks" else "srv.no_wg"))
             return w
-        return server_of(t)
+        return self._alive(server_of(t))
+
+    def _alive(self, s: system.Target) -> system.Target:
+        """Сервер с нынешним процессом. Контейнер только что сделан заново (новый порт, подсеть, маскировка), перезапущен или
+        остановлен (выключатель, восстановление копии), а цель прохода — ещё прежняя: её файлы читались через исчезнувший
+        процесс, и до следующего прохода любое сохранение и действие с клиентом отвечало «Сервер не найден» (Ч2б2.16, Ч2а3.05).
+        Работает — он же с новым процессом (system.target_again); выключен или остановлен командой Docker — его файлы, как у
+        выключенного; иначе (упал, запускается, Docker молчит) — как есть."""
+        if not isinstance(s, system.ContainerTarget) or not s.gone():
+            return s
+        try:
+            now = system.target_again(s)
+            if now is None and s.proto == "awg":
+                on = self.e.awg_on(self.e.store.snapshot())
+                if not on or system.awg_hand_stopped() == s.name:
+                    now = system.awg_off_container(s.name, hand=on)
+        except (system.SysError, OSError, http.client.HTTPException):
+            return s
+        return now or s
 
     def _proto_server(self, proto: str) -> system.Target | None:
         """Сервер протокола, кроме AmneziaWG, которому сейчас можно писать клиентов: WireGuard — работающий; SOCKS5 —
@@ -272,7 +299,9 @@ class ServerManager:
         пользователей для правил, урок Ц1-02). Выключен — None."""
         t = self.e.target
         s = server_of(t, proto)
-        if s is None and proto == "socks" and isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
+        if s is not None:
+            return self._alive(s)
+        if proto == "socks" and isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
             f = getattr(t, "socks_files", None)
             s = f if isinstance(f, system.Target) else None
         return s
@@ -790,9 +819,14 @@ class ServerManager:
                 "link": socksbox.tg_link(host, sc.port, login, pw), "url": socksbox.proxy_url(host, sc.port, login, pw),
                 "warn_host": warn, "local_hosts": local}
 
-    # поля сервера SOCKS5 в `PUT /api/server` (блок "socks"; этап 2.4, часть 4): его набор (Р26, protos.FIELDS) и свои —
-    # выключатель, порт, подсеть; остальное — ошибка у поля (api/server)
-    SOCKS_KEYS = frozenset({"on", "confirm", "port", "address", *protos.FIELDS["socks"]})
+    # что бывает в `PUT /api/server`: у каждого протокола — поля его набора (protos.FIELDS) и свои: выключатель, порт, подсеть;
+    # у AmneziaWG (вверху тела) — ещё адрес панели, маскировка и общий DNS. Остальное — ошибка у поля, а не молчаливое
+    # «сохранено» (api/server; у SOCKS5 — с этапа 2.4, части 4, у всех — Ч2б.01)
+    KEYS = {
+        "awg": frozenset({"awg_on", "confirm", "port", "address", "public_host", "params", *protos.DNS_FIELDS, *protos.FIELDS["awg"]}),
+        "wg": frozenset({"on", "confirm", "port", "address", *protos.FIELDS["wg"]}),
+        "socks": frozenset({"on", "confirm", "port", "address", *protos.FIELDS["socks"]}),
+    }
 
     def update_socks(self, body, ask_only: bool = False) -> dict:
         """Сервер SOCKS5 через API (`PUT /api/server` с `socks`; этап 2.4, части 3б2 и 4; вкладка — часть 4б): выключатель
@@ -824,7 +858,7 @@ class ServerManager:
             port = net = None
             if "port" in body:
                 try:
-                    awg_port = awgserver.parse(server_of(t).read_file(server_of(t).conf_path) or "").port
+                    awg_port = self.load(self._alive(server_of(t)), names=False)[0].port
                 except Exception:  # noqa: BLE001
                     awg_port = None
                 try:
@@ -932,12 +966,30 @@ class ServerManager:
         return ((r or {}).get("userData") or {}).get("clientName") or pk[:8]
 
     # -------------------------------------------------------------- сервер
+    VIEW_WAIT = 5.0             # с: сколько вкладка «Сервер» ждёт проход, когда процесса сервера уже нет
+
     def server_view(self) -> dict:
+        """Вкладка «Сервер». Процесса сервера уже нет, а Docker о нём ничего не сказал (упал, запускается, остановлен между двумя
+        проходами) — подождать проход, он найдёт цель заново, и только потом «Сервер не найден» (Ч2б2.16). Ждать — без замка
+        движка: проходу нужен он же."""
+        end = time.monotonic() + self.VIEW_WAIT
+        while True:
+            try:
+                return self._server_view()
+            except UserError:
+                t = self.e.target
+                s = server_of(t) if t else None
+                if not isinstance(s, system.ContainerTarget) or not s.gone() or time.monotonic() >= end:
+                    raise
+            self.e.trigger()
+            time.sleep(0.25)
+
+    def _server_view(self) -> dict:
         st = self.e.store.snapshot()
         t = self.e.target
         if not t:
             return {"exists": False}
-        t = server_of(t)
+        t = self._alive(server_of(t))
         # контейнера AmneziaWG (или сервера на хосте) нет вовсе (Ч2а2.01): вкладка — как всегда: DNS, WireGuard и SOCKS5 ведут
         # отсюда; файлов нет — у AmneziaWG пустые поля (absent), на хосте — форма «Создать сервер»
         gone = isinstance(t, system.AwgOff) and t.missing
@@ -951,7 +1003,7 @@ class ServerManager:
         return {
             # выключатель (этап 2.3, часть 1б; Р3): выключены оба — ни один клиент не подключится (оранжевая строка, часть 4);
             # kind — чем он был бы включённым (выключенный — его файлы, system.AwgOff)
-            "awg_on": awg_on, "running": not isinstance(t, system.AwgOff),
+            "awg_on": awg_on, "running": not isinstance(t, system.AwgOff), "failed": self._failed("awg"),
             # остановлен командой Docker при включённом выключателе (часть 1г): строка «запустите его или выключите» — часть 4
             "hand": bool(getattr(t, "hand", False)),
             "gone": gone, "absent": gone and not t.exists,
@@ -1000,13 +1052,19 @@ class ServerManager:
             "socks": self.socks_view(st),               # вход SOCKS5 и его поля (этап 2.4, часть 4; вкладка — часть 4б)
         }
 
+    def _failed(self, proto: str) -> bool:
+        """Прошлый проход видел сервер протокола лежащим (Engine.servers_now: интерфейса нет, вход закрыт — страж не встал):
+        «Состояние» вкладки говорит то же, что шапка панели (Ч2б2.14), хотя контейнер и работает."""
+        servers = getattr(self.e, "servers", None)
+        return isinstance(servers, dict) and servers.get(proto) == "down"
+
     # ------------------------------------------------------------ сервер WireGuard (этап 2.2; его поля — этап 2.3)
     def proto_view(self, st: dict, proto: str) -> dict:
         """Поля протокола для API (С10): адреса, «видят контейнеры» и «видят друг друга», MTU и keepalive, ограничение
         скорости. У AmneziaWG те же имена лежат прямо в server_view. DNS — общий (один на все протоколы, этап 2.4, часть
         2б) — в server_view."""
         sec = protos.section(st, proto)
-        out = {"on": protos.is_on(st, proto),
+        out = {"on": protos.is_on(st, proto), "failed": self._failed(proto),
                "client_host": sec.get("client_host") or "",
                "extra_hosts": sec.get("extra_hosts") or [],
                "out_hosts": srcaddr.out_hosts_of(st, proto),
@@ -1103,7 +1161,7 @@ class ServerManager:
             port = net = None
             if "port" in body:
                 try:
-                    awg_port = awgserver.parse(server_of(t).read_file(server_of(t).conf_path) or "").port
+                    awg_port = self.load(self._alive(server_of(t)), names=False)[0].port
                 except Exception:  # noqa: BLE001
                     awg_port = None
                 # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г): к нему вернёт неудачное включение
@@ -1163,9 +1221,9 @@ class ServerManager:
 
     def _subnet_ok(self, value, proto: str) -> str:
         """Новая подсеть клиентов протокола → она же строкой (10.8.2.0/24) или ошибка у поля. Одна проверка на все
-        подсети (С8, проверка Ц, Ц1-01): IPv4 не уже /29, не на подсети другого протокола (wginput.clash: протокол
-        клиента в маршрутизаторе — это его подсеть) и не на сети связи маршрутизатора (связь ставится мимо подсетей
-        входов, Ц1-03, — новая подсеть не должна лечь на неё)."""
+        подсети (С8, проверка Ц, Ц1-01): вид (subnet_shape_ok), не на подсети другого протокола (wginput.clash: протокол
+        клиента в маршрутизаторе — это его подсеть), не на сети связи маршрутизатора (связь ставится мимо подсетей
+        входов, Ц1-03, — новая подсеть не должна лечь на неё) и не на сети самого сервера (Docker, его адреса; Ч2а6.05)."""
         try:
             i = ipaddress.ip_interface(str(value))
         except ValueError:
@@ -1175,6 +1233,8 @@ class ServerManager:
         hit = self.subnet_clash(str(i.network), self._other_nets_of(proto))
         if hit and hit[0] == "link":
             raise UserError(Msg("srv.subnet_link", net=hit[1]))
+        if hit and hit[0] == "here":
+            raise UserError(Msg("srv.subnet_here", net=hit[1]))
         if hit:
             # протокол той подсети, с которой пересеклось (при трёх протоколах — не первый чужой, этап 2.3, часть 1б)
             p, n = hit
@@ -1186,8 +1246,10 @@ class ServerManager:
         """Одна проверка подсети клиентов протокола на все пути (С8, проверка Ц, Ц1-01, Ц1-03): смена на «Сервере»
         (_subnet_ok) и восстановление копии (api/backup, этап 2.3, С16). Не на подсети другого протокола (others — пары
         (протокол, подсеть): с диска, у выключенного тоже, и «последний рабочий» выключенного AmneziaWG; у копии — подсети,
-        которые будут после восстановления) и не на сети связи маршрутизатора (связь ставится мимо подсетей входов —
-        новая подсеть не должна лечь на неё). → (протокол, его подсеть) или ("link", сеть связи) — с чем пересеклось; None."""
+        которые будут после восстановления), не на сети связи маршрутизатора (связь ставится мимо подсетей входов —
+        новая подсеть не должна лечь на неё) и не на сети самого сервера (wginput.own_net_clash: сети Docker, его адреса). Это
+        только о новой подсети: та, что у протокола уже стоит, сюда не приходит (копия этого же сервера должна вернуться).
+        → (протокол, его подсеть), ("link", сеть связи) или ("here", сеть сервера) — с чем пересеклось; None."""
         from . import wginput
         for p, n in others:
             if n and wginput.clash(net, str(n)):
@@ -1196,6 +1258,10 @@ class ServerManager:
             if getattr(self.e.target, "kind", None) == "router" else None
         if link and wginput.clash(net, link):
             return "link", link
+        if getattr(self.e.target, "kind", None) in ("router", "host"):
+            here = wginput.own_net_clash(net, skip=(getattr(server_of(self.e.target), "iface", None),))
+            if here:
+                return "here", here
         return None
 
     def _wg_live(self, t, st: dict, hd: str, old: str, fail: Msg, drop_net: str | None = None) -> None:
@@ -1319,7 +1385,7 @@ class ServerManager:
         if "shaping" in body:                 # общее ограничение скорости клиентов протокола (Р4; очереди — этап 2.3, часть 3)
             from . import checks
             with checks.field("shaping" if proto == "awg" else f"{proto}.shaping"):
-                patch["shaping"] = checks.shaping_limits(body["shaping"])
+                patch["shaping"] = checks.shaping_limits(body["shaping"], strict=True)
         return patch
 
     @staticmethod
@@ -1462,7 +1528,7 @@ class ServerManager:
                     if hand:
                         raise refuse("params")
                     restart = not off                   # выключенному — на диск, применит включение (часть 1г)
-            raw = body.get("port") or sc.port
+            raw = sc.port if body.get("port") is None else body["port"]      # пустой и 0 — ошибка, а не «сохранено» (Ч6.33)
             # 1.5 и true int() молча делал портом 1: только целое число или строка из цифр ASCII («²» и «①» — тоже
             # «цифры» для isdigit, а int() на них падал внутренней ошибкой, Л4.03; как у validate_params)
             if isinstance(raw, bool) or not (isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isascii()
@@ -1684,19 +1750,39 @@ class ServerManager:
         """Новые параметры обфускации (не применяет — возвращает для формы)."""
         return awgserver.generate_params(True)
 
-    def init_host(self, port: int, subnet: str) -> None:
+    def _init_taken(self) -> tuple[list, list]:
+        """Что новый сервер AmneziaWG не берёт: (порты, подсети) WireGuard и SOCKS5 (с диска — и у выключенных) и порт панели."""
+        from . import wginput
+        try:
+            wg = (wginput.read_conf() or awgserver.ServerConf()).port
+        except Exception:  # noqa: BLE001
+            wg = None
+        return [config.PANEL_PORT, wg, self._socks_port()], self._other_nets("awg")
+
+    def init_host(self, port, subnet, auto: bool = False) -> None:
+        """Новый сервер AmneziaWG на хосте. Форма «Создать сервер» (auto=False) — те же проверки порта и подсети, что у полей
+        «Сервера» (Ч2а6.01: форма брала порт и подсеть работающего WireGuard, и его клиенты оставались без VPN); пустое или 0 —
+        свободный порт, подсети нет в запросе — первая свободная. auto — сервер по AWG_INIT_PORT делает сам проход: занятое не
+        отказ (он ронял бы каждый проход, и WireGuard с SOCKS5 остались бы без присмотра), а свободное рядом (и Ч6.13)."""
+        from . import wginput
         with self.e.lock:
             t = self.e.target
             if not isinstance(t, system.HostTarget):
                 raise UserError(Msg("srv.init_only_host"))
-            if not 1 <= port <= 65535:
-                raise UserError(Msg("srv.bad_port")) from None
-            if port in system.AWG_RESERVED:
-                raise UserError(Msg("srv.port_dns", port=port))
+            if t.exists and not system.awg_absent(t):
+                raise UserError(Msg("srv.already_exists"))
+            ports, nets = self._init_taken()
+            bad = wginput.port_problem(port, others=ports) if port else None
+            if bad and not auto:
+                raise UserError(bad)
+            port = wginput.pick_port(avoid=ports) if bad or not port else int(port)
             try:
-                ipaddress.ip_network(str(subnet), strict=False)
-            except ValueError:
-                raise UserError(Msg("err.bad_value")) from None       # раньше — ошибка 500
+                net = self._subnet_ok(subnet, "awg") if subnet else None
+            except UserError:
+                if not auto:
+                    raise
+                net = None
+            subnet = net or wginput.pick_subnet(None, [*nets, *self.e._wg_busy(t, self.e.store.snapshot())])
             # выключатель AmneziaWG «выключен» (новая установка — этап 2.5, часть 3б): сервер — его файлы, служба не запущена
             on = self.e.awg_on(self.e.store.snapshot())
             system.init_host_server(t, port, subnet, awgserver.generate_params(True), start=on)

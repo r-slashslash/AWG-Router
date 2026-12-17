@@ -33,7 +33,7 @@ function clientRulesHtml() {
     </div>`;
   }).join("");
   return `<section class="section" id="cr-sec">
-    <div class="section-head"><div><h2>${esc(t("cr.title"))}</h2></div></div>
+    <div class="section-head"><div><h2>${esc(t("cr.title"))}</h2><p class="muted small">${esc(t("cr.subtitle"))}</p></div></div>
     <div class="add-row rules-add"><button class="btn primary" type="button" id="cr-add">${esc(t("rw.add"))}</button></div>
     ${list.length ? cards : `<p class="muted small" style="margin:0">${esc(t("cr.none"))}</p>`}
   </section>`;

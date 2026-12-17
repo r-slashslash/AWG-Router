@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
 import glob
 import hashlib
@@ -19,7 +20,6 @@ import ipaddress
 import json
 import logging
 import os
-import random
 import re
 import shutil
 import socket
@@ -111,6 +111,21 @@ class _UnixHTTP(http.client.HTTPConnection):
         raise first
 
 
+_DOCKER_ID = re.compile(r"\b[0-9a-f]{64}\b")
+
+
+def _docker_error(method: str, path: str, status: int, body: bytes) -> str:
+    """Отказ Docker — причина (поле message ответа), без номеров из 64 знаков: Docker вставляет в текст новый номер на каждую
+    попытку («… on endpoint awg-router-wg (3f0c…): Bind for 0.0.0.0:6184 failed: port is already allocated»). «Сказать один раз
+    на причину» сравнивает тексты и видел каждый раз другую: до 360 одинаковых сообщений в час, а сама причина обрезалась раньше
+    слов о порте (Ч6.17)."""
+    try:
+        why = json.loads(body)["message"]
+    except (ValueError, KeyError, TypeError):
+        why = body.decode("utf-8", "replace")
+    return _DOCKER_ID.sub("…", f"Docker API {method} {path}: HTTP {status} {str(why).strip()}")[:500]
+
+
 def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | None = None):
     """Запрос к Docker. body: dict — JSON, bytes — архив tar (PUT …/archive)."""
     conn = _UnixHTTP(config.DOCKER_SOCK, timeout)
@@ -126,7 +141,7 @@ def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | N
         if r.status == 404:
             return None
         if r.status >= 300:
-            raise SysError(f"Docker API {method} {path}: HTTP {r.status} {body[:200]!r}")
+            raise SysError(_docker_error(method, path, r.status, body))
         return json.loads(body) if body.strip() else {}
     finally:
         conn.close()
@@ -1061,12 +1076,16 @@ def awg_off_pending_back() -> str | None:
             return None
         text = srv.read_file(srv.conf_path)
         cur = awgserver.parse(text) if text else None
+        stays = cur is not None and not cur.fits(last)      # клиенты — из новой подсети: она и остаётся (Ч6.12)
         if cur is not None and not cur.same_interface(last):
             srv.write_file(srv.conf_path, cur.with_interface(last).render())
     except (SysError, OSError) as e:
         return f"AmneziaWG: the port, subnet or masking changed while it was off could not be undone: {e}"
     rec.pop("last", None)
     awg_off_save(rec)
+    if stays:
+        return ("AmneziaWG: the port or masking changed while it was off are dropped — it starts with the ones it last ran with; "
+                "its new subnet stays: its clients have their addresses there")
     return ("AmneziaWG: the port, subnet or masking changed while it was off are dropped — it starts with the settings it "
             "last ran with")
 
@@ -1423,6 +1442,8 @@ def awg_switch_on_host(t: "HostTarget") -> bool:
     log.warning("AmneziaWG: %s did not come up with the new settings — the previous ones are back", t.unit)
     t.native(["systemctl", "stop", t.unit], check=False, timeout=60)
     t.write_file(t.conf_path, cur.with_interface(last).render())
+    if cur.port != last.port:
+        open_firewall_udp(t, last.port)         # сервер, переехавший из контейнера выключенным: ufw о прежнем порте не знал
     t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
     awg_off_drop()
     awg_switched.append(("back", t.unit))
@@ -1621,6 +1642,19 @@ def _container_target(name: str) -> ContainerTarget:
         conf = confs[0][len(root):]
         iface = os.path.basename(conf)[:-5]
     return ContainerTarget(name, pid, iface, conf, st.get("StartedAt", ""))
+
+
+def target_again(srv: ContainerTarget) -> ContainerTarget | None:
+    """Процесса контейнера сервера уже нет (gone), а проход этого ещё не видел: сменили порт или подсеть — контейнер сделан
+    заново, выключили — остановлен, перезапустили — новый процесс. → тот же сервер с нынешним процессом; None — не работает.
+    Только вопрос к Docker: искать цель (discover) здесь нельзя — он сам запускает контейнеры и ставит ворота, это работа
+    прохода (Ч2б2.16, Ч2а3.05)."""
+    st = (docker_get(f"/containers/{urllib.parse.quote(srv.name)}/json") or {}).get("State") or {}
+    if not st.get("Running") or not st.get("Pid"):
+        return None
+    now = copy.copy(srv)
+    now.pid, now.started = int(st["Pid"]), st.get("StartedAt", "")
+    return None if now.gone() else now
 
 
 # ------------------------------------------------- смена порта контейнера
@@ -2826,12 +2860,6 @@ def open_firewall_udp(t: HostTarget, port: int) -> None:
 AWG_AVOID = frozenset({1080, 1194, 1701, 1723, 1812, 1813, 1900, 3478, 3479, 4500, 5060, 5061, 5353, 5355})
 # UDP 53 в сети сервера AWG занимает DNS на сервере (dnsproxy.py на адресе сервера в туннеле)
 AWG_RESERVED = frozenset({53})
-
-
-def random_udp_port() -> int:
-    """Случайный четырёхзначный порт для нового сервера AWG: высокие порты некоторые мобильные
-    операторы режут."""
-    return random.choice([p for p in range(1000, 10000) if p not in AWG_AVOID and p not in AWG_RESERVED])
 
 
 # ======================================================================= демо

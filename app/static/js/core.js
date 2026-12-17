@@ -415,7 +415,7 @@ function langSelect(id) {
 }
 function bindLang(id) {
   const el = $("#" + id);
-  if (el) el.onchange = () => { setLang(el.value, true); applyStaticTexts(); if (S) { renderStatus(); render(); } };
+  if (el) el.onchange = () => { setLang(el.value, true); applyStaticTexts(); if (S) { renderStatus(); renderKeep(); } };
 }
 /* кнопка «день/ночь» в шапке: солнце — включить светлую тему, луна — тёмную */
 /* значки рисуются сами, а не символами шрифта: «☀» и «☾» в шрифтах Android стоят ниже середины строки */
@@ -524,14 +524,12 @@ function typedFields(skip) {
 /** сохранили один блок вкладки — перерисовать её, вернув набранное в других блоках: на «Системе» «Сохранить» в
     «Настройках» стирало несохранённое в Telegram и наоборот (глубокая проверка 1.23.0) */
 async function refreshKeep(btn) {
-  const keep = typedFields(btn && (btn.closest(".panel") || btn.parentElement));
-  await refresh();
-  for (const [id, v] of keep) {
-    const el = $("#" + id);
-    if (el) { if (typeof v === "boolean") el.checked = v; else el.value = v; }
-  }
+  await refresh(false, btn && (btn.closest(".panel") || btn.parentElement));
 }
-async function refresh(auto = false) {
+/** Состояние с сервера и вкладка заново. auto — опрос. Набранное и не сохранённое остаётся на всех путях (Ч6.08: «Отправить
+    копию сейчас», «Сменить пароль», вход по коду, сертификат стирали поля «Системы»; перезапуск сервера — поля «Сервера»),
+    кроме блока saved — его только что сохранили */
+async function refresh(auto = false, saved = null) {
   const seq = ++stateSeq;
   let same = false;
   try {
@@ -576,16 +574,20 @@ async function refresh(auto = false) {
   }
   if (followUpdate()) return;
   renderStatus();
-  if (same) { if (tab === "clients") fillSpeeds(); return; }
+  if (same) {
+    if (tab === "clients") fillSpeeds();
+    if (tab === "server" && !anyModal()) srvFollow();
+    return;
+  }
   // на вкладке «Маршрутизация» опрос обновляет только строки правил: список скачивается (их предупреждения) или правила
   // поменяли в другой вкладке — иначе нажатие на старой строке сохранило бы прежний набор (проверка 1.23.0). Пока
   // строки сохраняются (inert), не трогаем: ответ опроса мог уйти до сохранения
   const busy = S.lists.some((l) => l.busy);
   const g = tab === "routing" && $("#g-rules");
   if (auto && g && !g.inert && !anyModal() && (busy || listsBusy || JSON.stringify(S.routing.rules) !== rulesDrawn)) drawRoutingRules();
-  // «Сервер» опрос тоже не перерисовывает, кроме блока «Движок AmneziaWG» (после смены движка он менялся только с
-  // перезагрузкой страницы)
-  if (auto && tab === "server" && !anyModal()) { drawEngine(); drawAddrStatus(); }     // и состояния адресов (1.25.0)
+  // «Сервер» опрос тоже не перерисовывает, кроме полос сверху, блока «Движок AmneziaWG» (после смены движка он менялся только с
+  // перезагрузкой страницы), состояний адресов (1.25.0) и шапки сервера, когда она устарела (Ч2б2.13)
+  if (auto && tab === "server" && !anyModal()) { drawBanners(); drawEngine(); drawAddrStatus(); srvFollow(); }
   // трафик по правилам (1.24.0) — только цифры в готовых местах строк
   if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); drawServerAddrs(); }
   listsBusy = busy;
@@ -597,7 +599,7 @@ async function refresh(auto = false) {
   if (auto && a && $("#main").contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
       && Date.now() - lastTyping < 15000) return;
   const t0 = performance.now();
-  render();
+  if (auto) render(); else renderKeep(saved);
   renderCost = performance.now() - t0;
 }
 
@@ -682,7 +684,8 @@ function renderStatus() {
   $("#status").innerHTML = `<span class="state${problem ? " state-bad" : ""}" id="state" title="${esc(hint || "")}"><span class="dot ${kind === "busy" ? "warn" : kind}"></span><b>${esc(label)}</b></span>`
     + sysmonHtml()   // порядок: статус → ресурсы сервера → клиенты
     + (tg ? `<span>${esc(t("n.clients", { n: S.clients.length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "");
-  if (problem) $("#state").onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
+  // подробности ошибки — полосой сверху; о сервере, который лежит, говорит вкладка «Сервер»
+  if (problem) $("#state").onclick = () => statusProblem() ? window.scrollTo({ top: 0, behavior: "smooth" }) : goTab("server");
   // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
   const v = S.version || {};
   const chip = !updatingTo && v.available ? t("status.update", { version: v.latest }) : "";   // во время обновления говорит сам статус
@@ -693,7 +696,7 @@ function renderStatus() {
   $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
 }
 
-/** Шапка: [вид, надпись, подсказка]; вид ok — зелёный, busy — жёлтый (переходное), bad — красный.
+/** Шапка: [вид, надпись, подсказка]; вид ok — зелёный, busy — жёлтый (переходное), bad — красный, off — серый (выключены все).
  *  Переходное состояние важнее ошибки, которую оно и вызывает (сервер перезапускается — интерфейса нет),
  *  ошибка важнее «Запуска…» (первый проход упал — это уже ошибка). */
 function headerState() {
@@ -707,6 +710,9 @@ function headerState() {
   const problem = statusProblem();
   if (problem) return ["bad", t("status.err"), problem];
   if (S.phase === "starting") return ["busy", t("status.starting")];
+  // включённый сервер (или DNS на сервере) не работает дольше 20 с — какой (Ч2б2.14: до того шапка оставалась зелёной)
+  if (S.server_problem) return ["bad", tm(S.server_problem), tm(S.server_problem)];
+  if (S.all_off) return ["off", t("srv.all_off").replace(/[.。]$/, "")];
   return ["ok", t("status.ok")];
 }
 
@@ -734,7 +740,8 @@ function render(force = false) {
   const keepSearch = sEl ? sEl.value : null;
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
   const keepCaret = sEl && document.activeElement === sEl ? [sEl.selectionStart, sEl.selectionEnd] : null;
-  const html = banners() + views.get(tab)();
+  bannersShown = banners();
+  const html = bannersShown + views.get(tab)();
   if (!force && tab === "clients" && patchClients(html)) { fillSpeeds(); return; }
   if (tab === "clients" && clientParts) clientParts.banner = html.slice(0, html.length - clientParts.html.length);
   clientsShown = tab === "clients" ? clientParts : null;
@@ -772,6 +779,17 @@ function tabsShow() {
   row.classList.toggle("fade-end", x < max - 2);
 }
 
+let bannersShown = "";
+/** Полосы сверху заново, не трогая вкладку под ними: конец установки модуля, пока на «Сервере» набирают (Ч2б2.02) */
+function drawBanners() {
+  const h = banners();
+  if (h === bannersShown) return;
+  bannersShown = h;
+  $$("#main > .banner").forEach((el) => el.remove());
+  $("#main").insertAdjacentHTML("afterbegin", h);
+  $$("#main > .banner [data-goto]").forEach((b) => b.onclick = () => goTab(b.dataset.goto));
+  $$("#main > .banner [data-eng]").forEach((b) => b.onclick = () => engAction(b.dataset.eng, b));
+}
 function banners() {
   let h = "";
   const code = (s) => `<span class="mono">${esc(s)}</span>`;
@@ -809,6 +827,7 @@ function tlsProblem() {
   return null;
 }
 const bind = {};
+const kept = {};          // вкладка → что сделать, когда перерисованным полям вернули набранное (renderKeep)
 
 function stateBadge(u) {
   const h = u.health || {};
@@ -878,11 +897,14 @@ $("#modal").addEventListener("close", () => {
 });
 /** перерисовать вкладку после окна, вернув набранное и не сохранённое в её полях: токен бота, название сервера,
     «Обновлять списки каждые» стирались после «Сменить пароль», окна правила и т. п. (проверка 1.25.0, П61) */
-function renderKeep() {
-  const keep = typedFields();
+function renderKeep(skip = null) {
+  const keep = typedFields(skip);
   render();
   for (const [id, v] of keep) {
     const el = $("#" + id);
     if (el) { if (typeof v === "boolean") el.checked = v; else el.value = v; }
   }
+  // что вкладка рисует по набранному: полоса и оранжевые строки «Сервера», подсказки и кнопки «Системы»
+  const back = new Map(Object.entries(kept)).get(tab);
+  if (back && keep.length) back();
 }

@@ -130,6 +130,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._srv_up = True                            # интерфейс сервера был на месте в этом проходе (_watch_server)
         self._srv_tries = 0
         self._srv_next = 0.0
+        self.servers: dict[str, str] = {}              # что работает после последнего прохода (note_servers)
+        self._down_since: dict[str, float] = {}        # что не работает и с какого времени
         self._res: dict[str, dict] = {}       # тревоги по памяти и процессору (_watch_resources)
         self.kernel_fallback: dict | None = None   # модуль ядра не запустил выход: {"error", "at"}
         self.server_engine: str | None = None      # чем работает сервер AWG: kernel | go | None
@@ -178,6 +180,16 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.events[:] = self.events[-100:]
         if self.notifier:
             self.notifier.engine_event(msg)
+
+    def tell(self) -> None:
+        """Сказать один раз то, что записало исправление состояния (state["tell"]: [[событие, параметры], …]; store.Store):
+        в журнал панели и в Telegram. Сказано — убрать."""
+        todo = self.store.peek(lambda st: [(str(k), dict(p)) for k, p in st.get("tell") or ()])
+        if not todo:
+            return
+        for key, p in todo:
+            self.event("warn", Msg(key, **p))
+        self.store.mutate(lambda st: st.pop("tell", None))
 
     def trigger(self) -> None:
         """Пройти как можно скорее (не ждать RECONCILE_INTERVAL)."""
@@ -266,6 +278,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             except Exception as e:  # noqa: BLE001
                 self.last_error = msg_of(e)
                 log.exception("reconcile")
+            try:
+                self.note_servers()
+            except Exception:  # noqa: BLE001
+                log.exception("servers")
             self.wake.wait(config.RECONCILE_INTERVAL)
             self.wake.clear()
 
@@ -472,6 +488,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._watch_resources()
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
+        if not config.DRY_RUN and not getattr(self, "_ct_ok", False):
+            self._ct_ok = hostnet.conntrack_room()      # один раз за запуск, когда таблица соединений ядра уже есть (Ч1а.11)
         with self.lock:
             self._drop_upto = getattr(self, "_drop_gen", 0)     # раньше снимка: эти смены пути в нём уже есть (_run_drops)
             st = self.store.snapshot()
@@ -508,7 +526,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._runtime_checked = True
                 if not t.exists and init_port:
                     self.target = t
-                    self.srv.init_host(init_port, config.AWG_INIT_SUBNET)
+                    self.srv.init_host(init_port, config.AWG_INIT_SUBNET, auto=True)
                     system.init_port(True)
                     self._runtime_checked = True
             if not t.exists:

@@ -809,8 +809,8 @@ class InterfaceTest(unittest.TestCase):
         self.assertIn('SRV_BOXES.forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });', self.js)
 
     def test_lower_buttons_keep_edits(self):
-        """Н33. «Сохранить» скорости и «Перезапустить сервер» не выбрасывают несохранённое выше."""
-        self.assertEqual(self.js.count("saveFirst()"), 2)
+        """Н33. «Перезапустить сервер» не выбрасывает несохранённое выше (у скорости своей кнопки нет с решений Ч, Ч2б2.01)."""
+        self.assertEqual(self.js.count("saveFirst()"), 1)
         self.assertEqual(i18n_text().count('"srv.save_first":'), 4)
 
     def test_first_request_retried(self):

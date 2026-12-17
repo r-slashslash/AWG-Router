@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import random
+import re
 import shutil
 import subprocess
 import urllib.parse
@@ -134,18 +135,49 @@ def _candidates(start: int):
             yield from range(lo, hi + 1, 256)
 
 
-def host_nets() -> list[str]:
-    """Сети на интерфейсах хоста (панель — в сети хоста)."""
+def host_addrs() -> list[tuple[str, ipaddress.IPv4Interface]]:
+    """Адреса IPv4 на интерфейсах хоста (панель — в сети хоста): [(интерфейс, адрес с длиной сети)]."""
     try:
         p = system.run(["ip", "-j", "-4", "addr"], check=False, timeout=10)
         out = []
         for x in json.loads(p.stdout or "[]"):
             for a in x.get("addr_info") or []:
                 if a.get("family") == "inet" and a.get("local"):
-                    out.append(str(ipaddress.ip_interface(f'{a["local"]}/{a.get("prefixlen", 32)}').network))
+                    out.append((str(x.get("ifname") or ""), ipaddress.IPv4Interface(f'{a["local"]}/{a.get("prefixlen", 32)}')))
         return out
-    except (OSError, ValueError, TypeError, system.SysError):
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError, system.SysError):
         return []
+
+
+def host_nets() -> list[str]:
+    """Сети на интерфейсах хоста."""
+    return [str(i.network) for _, i in host_addrs()]
+
+
+# интерфейсы самой панели на хосте: серверы, кабель входа SOCKS5, выходы (у выхода часто адрес из той же подсети 10.8.1.x, что и у
+# клиентов этого сервера, — они друг другу не мешают, так было всегда)
+_OWN_IF = re.compile(rf"awg0|{config.WG_IFACE}|{config.SOCKS_IFACE}|{routernet.VETH_NAME}|{config.IFACE_PREFIX}[0-9]+")
+
+
+def own_net_clash(net: str, skip=()) -> str | None:
+    """Новая подсеть клиентов — на сети самого сервера (Ч2а6.05): сервер «работал», а у клиентов не было интернета, и с первым
+    клиентом подсеть уже не сменить. Занято: сети Docker (адрес в них получает любой контейнер, а клиентам они закрыты) и **адрес
+    самого сервера** — не вся сеть вокруг него: у части хостеров сервер стоит в 10.0.0.0/8, и подсеть 10.8.1.0/24 внутри неё
+    работает (её дорога точнее). Интерфейсы панели не в счёт (_OWN_IF, skip — интерфейс сервера с другим именем). Docker или ядро
+    не ответили — не мешать. → сеть, с которой пересеклось, или None."""
+    n = _nets([net])
+    if not n:
+        return None
+    try:
+        for d in _nets(system.docker_nets()[0]):
+            if n[0].overlaps(d):
+                return str(d)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Docker networks for the subnet check: %s", e)
+    for name, i in host_addrs():
+        if i.ip in n[0] and name not in skip and not _OWN_IF.fullmatch(name):
+            return str(i.network)
+    return None
 
 
 # --------------------------------------------------------------------------------- порт (С9)

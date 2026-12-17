@@ -98,7 +98,8 @@ guard only into the cable; all of it only after rules with `awgs0` (`Engine._soc
 off, a rollback, an uninstall and a switch of mode take the cable and the forwarding away first (`socksbox.host_down`).
 "Accept connections" (from the internet, from the local network) has two layers: the program checks the real source address,
 and the host's firewall around the port (`socksbox.fw_sync`: the table `inet awgr_sport` drops what isn't accepted, the INPUT
-rules marked `awgr-socks-<port>-…` open the port ahead of ufw) — put before the port is handed (`Engine._socks_fw`) and taken
+rules marked `awgr-socks-<port>-…` open the port ahead of ufw's refusal of everything else, but after the server's own bans by
+address — `_fw_spot`) — put before the port is handed (`Engine._socks_fw`), never for a port another program holds, and taken
 away with the input (`fw_drop`, the installer's `socks_down`). Its fields — port, subnet (renumbering its users), addresses,
 speed, "Accept connections" — are set through `PUT /api/server` with `"socks"` (`ServerManager.update_socks`) and drawn on
 the Server tab by a set of their own (`js/server.js`: `viewServer` with `socks`, `socksAccept`, `socksKv`); a backup carries its
@@ -259,8 +260,9 @@ file the server's service applies at start without the panel's table, the router
 kept container — its `start.sh`; an AmneziaWG container not made by the panel — the installer says what to put into the
 configs).
 DNS on the server (`dnsproxy.py`) asks the DNS servers the way the client's traffic goes — through its Default exit —
-and resolves names from domain rules through the rule's exit; all web traffic of the clients with domain rules goes to
-the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
+and resolves names from domain rules through the rule's exit (a name of a rule whose exit is blocked right now — connecting,
+down with the fallback Block, a used-up limit — is refused; a Block rule's names go the client's way); all web traffic of
+the clients with domain rules goes to the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
 rules would take traffic to it (`Engine.dns_block_path`: `"each"` in the path, `dnsproxy.legs_of`), servers those rules
 block aren't asked, and a server whose exit is connecting or down ends the list (a refusal, never the next server
 another way); the cache and the joining of equal queries are per set of such paths.
@@ -277,9 +279,14 @@ never the last one in the queue). Silent to
 its check, it is asked last on that path until it answers again (checked again every 30 s while names go that way); one
 slow name moves nothing, and all silent keeps the order as written. The **Server** tab names such a server and the way it
 doesn't answer (`last` in the program's counters file → `dns_last`).
+One client doesn't take the names of the others (1.27.0): places at a DNS server on one path are dealt by client
+(`dnsproxy.Seats`): eight at once, more while plenty are free, the rest of its names wait; when 64 wait and stand still for over half a
+second, only that client is refused. A name that waits for a place longer than `QUEUE_WAIT` goes to the next server (`Busy`: not "silent", no check). When many
+names get no answer, the **Server** tab says what share (`recent` in the counters file → `unanswered`).
 Until 1.27.0 there were two more settings here (removed, owner's decision 2026-12-05): the **DNS filter** (the `dom4`
 set in its own table `awgr_dom` with a mark bit) and the **Fallback DNS for "Direct"**. An update drops them from the
-state and backups once (`store.DNS_GONE`, with their files `dns-set*.json` and `dom-wide.json`), and the first pass on a
+state and backups once (`store.DNS_GONE`, with their files `dns-set*.json` and `dom-wide.json`; a fallback that was on gets one
+event — `store.TELL`, said by `Engine.tell` at the panel's start), and the first pass on a
 target deletes the old table after the panel's own ruleset is in (`Engine._drop_old_dom`; `routernet.clean_input` for an
 input moved from an older release).
 A rule's own DNS servers are entries (`app/dnsaddr.py`): an IPv4 (plain DNS), `https://name/path` (DoH over
@@ -291,11 +298,11 @@ that address (from an address also the shared servers as plain DNS, when they do
 never leaves past the exit or from another address. On disk and in backups a rule's `dns` keeps the plain addresses only,
 the whole list goes to `dns_all` (`dnsaddr.to_disk` / `from_disk`), so an older panel asks the usual servers instead.
 
-The panel looks at the handler every second: it touches a heartbeat file every second, and a handler that
-exited or stopped touching it for `SNI_HANG` seconds is restarted. While it is down, redirected connections are
-refused. When domain rules can't work at all (the handler isn't running), the panel builds the table without
-the redirect, so listed sites follow the address rules — or, with `routing.strict`, the policies that have
-domain rules become a block.
+The panel looks at the handler and at `dnsproxy.py` every second: each touches a heartbeat file every second, and a program that
+exited or stopped touching it (`SNI_HANG`, `DNS_HANG`) is restarted (a DNS program that died within `DNS_LIVED` seconds of its
+start — after a minute, and the **Server** tab says so). While the handler is down, redirected connections are refused.
+When domain rules can't work at all (the handler isn't running), the panel builds the table without the redirect, so
+listed sites follow the address rules — or, with `routing.strict`, the policies that have domain rules become a block.
 
 ## Speed limits
 
@@ -377,7 +384,7 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 | `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host (or into the panel's own container — `movehost own`: from a container the panel didn't make, or the server on the host when host mode is left), removing the panel's routing (in container mode — the router, its link and the input's guard) |
 | `wginput.py` | The plain WireGuard input (1.27.0): its subnet (the first free /24 after AmneziaWG's) and random port, its config and guard file, the container `awg-router-wg` made, joined to the link and started; made again on a new port or image; the switch (stopped, no autostart), the port check and change, and its removal on a rollback, uninstall or a move to host mode; in host mode — its service on the host (`unit_text`, `ensure_host`, `start_host`, `stop_host`, `remove_host`) |
 | `socksbox.py` | The SOCKS5 input on the panel's side (1.27.0, stage 2.4): its users (`add_user`, `set_password`, `apply_users`; what a user needs to connect — `tg_link`, `proxy_url`), its folder `<install>/awg-server/socks` (the panel's file `socks.conf` — subnet, port and users with their logins and passwords, the same shape as a WireGuard server's config; only the subfolder `run` goes into the container), its subnet (the first free /24 after the other inputs) and random TCP and UDP port, the program's settings file every pass (salted hashes, never passwords), the container `awg-router-socks` from the panel image (no published ports, only the link), the switch (stopped, no autostart), its removal, the port opened in the host's network and handed to the program (`hand_port`), a new port or subnet (`set_server`, `renumber`), the port's firewall (`fw_sync`, `fw_drop`) and the local addresses for its links (`local_hosts`) |
-| `socksstart.py` | The start of the SOCKS5 input's container: its guard first (no guard file — no program), the users' `local` route and their one way to the ready address, then the program as its own user without capabilities |
+| `socksstart.py` | The start of the SOCKS5 input's container: its guard first (no guard file — no program: it waits for the file), the users' `local` route and their one way to the ready address, then the program as its own user without capabilities |
 | `socksinput.py` | The SOCKS5 input's program (1.27.0, stage 2.4; standard library only, in its own container from the panel image): SOCKS5 with a login and a password only, CONNECT and UDP ASSOCIATE, every user's connections and name lookups from that user's own address in the input's subnet, IPv6 destinations refused (0x08), password guessing limited per address (IPv6 /64, /48), "Accept connections" by the real source address, users changed without cutting the others; the port is opened by the panel in the host's network and its sockets handed over the control socket (`control`, `listen_sockets`); `build_config` / `write_config` — its settings file for the panel (salted password hashes) |
 | `linkup.py`, `leave.py` | Run by the installer (container mode, 1.27.0): the link network and the router container, our own AmneziaWG container joined to the link with its guard file before its first start; going back below 1.27.0 or to host mode — everything back into the AmneziaWG container (`routernet.dismantle`); from host mode back to container mode — the AmneziaWG server on the host stopped first (or already moved into our own container by the installer), then the panel's rules and exit tunnels off the host (`leave --host`); a container started behind the closed port (`leave --start`) |
 

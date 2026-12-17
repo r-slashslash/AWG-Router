@@ -492,7 +492,7 @@ class PollGuardsTextTest(unittest.TestCase):
 
     def test_core(self):
         core = read("app", "static", "js", "core.js")
-        ref = _fn(core, "async function refresh(auto = false)")
+        ref = _fn(core, "async function refresh(auto = false, saved = null)")
         self.assertIn("const seq = ++stateSeq;", ref)
         self.assertIn("if (seq < stateShown) return;", ref)
         self.assertIn("stateShown = seq;", ref)
@@ -504,8 +504,9 @@ class PollGuardsTextTest(unittest.TestCase):
         self.assertIn("AbortSignal.timeout(", core)
         typed = _fn(core, "function typedFields(skip)")
         self.assertIn("el.value !== el.defaultValue", typed)
+        self.assertIn("if (auto) render(); else renderKeep(saved);", ref)                 # решения Ч, Ч6.08
         keep = _fn(core, "async function refreshKeep(btn)")
-        self.assertLess(keep.index("typedFields("), keep.index("await refresh()"))
+        self.assertIn('await refresh(false, btn && (btn.closest(".panel") || btn.parentElement));', keep)
 
 
 class EscTest(unittest.TestCase):

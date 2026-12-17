@@ -167,7 +167,11 @@ def _bot_status() -> dict:
     st = store.snapshot()
     t = engine.target
     ts = tls.status()
-    return {"host": notifier.host_fn(st), "server_ok": bool(t and t.exists and not engine.target_error),
+    # то же, что шапка панели (Ч2б2.14): нет цели — «сервер AmneziaWG недоступен», включённый сервер лежит — какой, выключены
+    # все — «Все серверы выключены»
+    bad = "awg" if not (t and t.exists) or engine.target_error else engine.server_problem()
+    return {"host": notifier.host_fn(st), "server_ok": not bad and not engine.all_servers_off(),
+            "server_bad": {"hand": "awg"}.get(bad, bad), "all_off": engine.all_servers_off(),
             "month_bytes": sum(engine.traffic.used(c["public_key"], "month") for c in engine.clients),
             "server_traffic": engine.traffic.server_view(),
             "version": updates.status(),
