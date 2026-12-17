@@ -1008,6 +1008,7 @@ class DiedTest(da.LiveData):
 
     def test_hung(self):
         """Жива, но цикл стоит: пульса нет дольше DNS_HANG (раньше — по счётчикам, две минуты)."""
+        self.beat(age=40)                                       # остался от прежнего процесса
         self.go()
         self.assertFalse(os.path.exists(dns_mod.DNS_BEAT))      # пульс прежнего процесса новому не засчитан
         self.now += 14
