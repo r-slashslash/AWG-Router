@@ -647,7 +647,7 @@ class WgSummaryTest(p5.Shell):
 # ============================================================================================ Ч2б.01, Ч6.33: чужое поле и пустой порт
 class ForeignKeysTest(unittest.TestCase):
     def put(self, body):
-        srv = mock.Mock(KEYS=users.ServerManager.KEYS)
+        srv = mock.Mock()
         srv.update_server.return_value = srv.update_wg.return_value = srv.update_socks.return_value = {}
         eng = mock.Mock(srv=srv)
         with mock.patch.object(server_api, "engine", eng), mock.patch.object(server_api, "tls", mock.Mock()), \
@@ -664,7 +664,7 @@ class ForeignKeysTest(unittest.TestCase):
         return cm.exception.detail.key, cm.exception.field
 
     def test_at_its_field(self):
-        for body, field in (({"bogus": 1}, "bogus"), ({"accept": {"internet": False}}, "accept"), ({"dom_filter": True}, "dom_filter"),
+        for body, field in (({"bogus": 1}, "bogus"), ({"accept": {"internet": False}}, "accept"), ({"wg": {"dom_filter": True}}, "wg.dom_filter"),
                             ({"wg": {"client_dns": "9.9.9.9"}}, "wg.client_dns"), ({"wg": {"accept": {}}}, "wg.accept"),
                             ({"wg": {"awg_on": True}}, "wg.awg_on"), ({"wg": {"params": {}}}, "wg.params"), ({"on": True}, "on"),
                             ({"socks": {"client_mtu": 1300}}, "socks.client_mtu"), ({"client_mtu": 1300, "wg": {"bogus": 1}}, "wg.bogus")):
