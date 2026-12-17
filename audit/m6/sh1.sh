@@ -132,6 +132,39 @@ W
       c5_run "$LOGS/s1stop2.log" env AWGR_MODE=container AWGR_APP=keep AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; c4_says "$LOGS/s1stop2.log" "the next command" 30
       s1_srv "s1stop: the next command rc=$rc"
       t=$(wait_s2 60) && res "s1stop: the client of the host's server reaches S2 (${t}s)" || res "s1stop: the client of the host's server does NOT reach S2 in 60s: nobody started it again" ;;
+    s1lost)
+      # 1.06: питание пропало через несколько секунд после записи .env: на диске .env уже новый, а data/mode-from — пустой (parts/1/probe/lostmark.sh)
+      case "${VAR:-upd}" in
+        app*) app_container || return 1; c5_probe_up "an app's container, no panel"; c5_unpack
+              c5_run "$LOGS/s1lost0.log" env AWGR_MODE=container AWGR_APP=keep AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; hide_secrets "$DIR" 2>/dev/null; prep 1.27.0 || return 1
+              sed -i 's/^AWG_MODE=.*/AWG_MODE=host/' "$DIR/.env"; cmd="env AWGR_MODE=host AWGR_MOVE=yes" ;;
+        *) MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap; c5_key "$HOSTCONF" >"$LOGS/hostkey"
+              sed -i 's/^AWG_MODE=.*/AWG_MODE=container/' "$DIR/.env"; cmd="env AWGR_MODE=container" ;;
+      esac
+      : >"$DIR/data/mode-from"; res "s1lost: .env AWG_MODE=$(sed -n 's/^AWG_MODE=//p' "$DIR/.env"), mode-from $(stat -c %s "$DIR/data/mode-from") bytes"
+      reboot_emu; sleep 45; s1_srv "s1lost: after the reboot"; t=$(wait_s2 60) && res "s1lost: after the reboot: the client reaches S2 (${t}s)" || res "s1lost: after the reboot: the client does NOT reach S2"
+      log="$LOGS/s1lost.log"; base
+      case "${VAR:-upd}" in
+        *upd) c5_run "$log" env AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update; rc=$? ;;
+        # shellcheck disable=SC2086
+        *same) c5_run "$log" $cmd AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$? ;;
+        *tty) python3 "$HERE/ptyrun.py" "$log" 900 "bash $DIR/install.sh --reconfigure" "${ASK:-Enter a number}=>1\n" 'Enter a number=>1\n' 'Enter a number=>1\n' 'Enter a number=>1\n'; rc=$? ;;
+      esac
+      c4_says "$log" "${VAR:-upd}" 44; res "s1lost ${VAR:-upd}: rc=$rc"; t=$(wait_panel 1.27.0 120); s1_srv "s1lost ${VAR:-upd}"
+      t=$(wait_s2 60) && res "s1lost ${VAR:-upd}: the client reaches S2 (${t}s)" || res "s1lost ${VAR:-upd}: the client does NOT reach S2"
+      base; sleep 25; win "s1lost ${VAR:-upd}: 25 s later"; s1_nat "s1lost ${VAR:-upd}"
+      res "s1lost ${VAR:-upd}: the panel: $(api GET state 2>/dev/null | jqp 'str([c.get("name") for c in d["clients"]]) + " target " + str(d.get("target"))' | cut -c1-300)"; c4_ctl "s1lost ${VAR:-upd}" ;;
+    s1mark)
+      # Ш1.07: оборванный перенос «хост → контейнер», удаление «оставить серверы», потом человек ставит на хост свой сервер — и снова панель
+      MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap; c5_key "$HOSTCONF" >"$LOGS/hostkey"
+      c5_cut hm7 "host → container" env AWGR_MODE=container AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure
+      log="$LOGS/s1mark-un.log"
+      python3 "$HERE/ptyrun.py" "$log" 900 "awg-router uninstall" 'Type yes: =>yes\n' 'The AmneziaWG server in(?s:.*)Enter a number \[1\]: =>1\n' 'Panel settings in(?s:.*)Enter a number \[1\]: =>2\n'; rc=$?; hide_secrets "$DIR" 2>/dev/null
+      c4_says "$log" "uninstall" 30; res "s1mark: uninstall rc=$rc; the mark: $([ -f "$DIR/data/host-move" ] && echo LEFT || echo gone)"; s1_srv "s1mark: uninstalled"
+      c5_foreign; s1_srv "s1mark: the person's own server on the host"; n0=$(sha256sum "$HDIR/awg0.conf" | cut -c1-12)
+      c5_unpack; log="$LOGS/s1mark.log"; c5_run "$log" env AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; c4_says "$log" "the panel again" 40
+      s1_srv "s1mark: the panel again rc=$rc"
+      res "s1mark: the person's server: service $(systemctl is-active awg-quick@awg0)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null), its config $([ "$(sha256sum "$HDIR/awg0.conf" 2>/dev/null | cut -c1-12)" = "$n0" ] && echo "in its place" || echo "NOT in its place: $(for f in "$HDIR".*/awg0.conf; do [ "$(sha256sum "$f" 2>/dev/null | cut -c1-12)" = "$n0" ] && echo "$f"; done)"), awg1 $(systemctl is-active awg-quick@awg1)" ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }

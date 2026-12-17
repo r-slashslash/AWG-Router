@@ -1302,5 +1302,34 @@
 "cut": "mh6",
 "after": "no",
 "var": "tty"
+},
+{
+"id": "s1lost-h-upd",
+"chain": "s1lost",
+"mode": "host",
+"var": "upd"
+},
+{
+"id": "s1lost-h-same",
+"chain": "s1lost",
+"mode": "host",
+"var": "same"
+},
+{
+"id": "s1lost-a-upd",
+"chain": "s1lost",
+"mode": "app",
+"var": "appupd"
+},
+{
+"id": "s1lost-a-same",
+"chain": "s1lost",
+"mode": "app",
+"var": "appsame"
+},
+{
+"id": "s1mark",
+"chain": "s1mark",
+"mode": "host"
 }
 ]
