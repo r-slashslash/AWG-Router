@@ -434,6 +434,17 @@ class HandlerTest(LiveData):
         self.assertEqual(self.cfg()["listen"], ["10.8.1.1", "10.8.2.1"])
         self.assertEqual(self.e.sni_state["listens"], ["10.8.1.1", "10.8.2.1"])
 
+    def test_not_started_said_once(self):
+        """Посредник не запускается (порт занят часами): попытка — раз в минуту, событие — одно (решения Ч, часть 5б, Ч6.20:
+        оно уходит и в Telegram); запустился и снова не запускается — ещё одно."""
+        said = lambda: [c.args[1].key for c in self.e.event.call_args_list].count("ev.sni_failed")  # noqa: E731
+        popen = sni_mod.subprocess.Popen
+        for ok, n in ((False, 1), (False, 1), (True, 1), (False, 2)):
+            popen.side_effect = lambda *a, ok=ok, **k: mock.Mock(pid=2000, **{"poll.return_value": None if ok else 1})
+            self.e._sni_retry, self.e.sni = 0.0, None
+            self.assertEqual(self.e._sync_sni(host(), tr.st()), config.SNI_PROXY_PORT if ok else None)
+            self.assertEqual(said(), n)
+
     def test_nowhere_to_listen_blocks(self):
         self.assertIsNone(self.e._sync_sni(host(awg_off=True, wg_net=None), tr.st()))
         self.assertTrue(self.e._sni_wait)

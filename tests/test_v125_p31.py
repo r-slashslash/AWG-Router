@@ -387,7 +387,8 @@ class ManyNamesTest(unittest.TestCase):
         net.check_delay = 0.1                                     # проверка ещё идёт, когда не ответили остальные
 
         async def go():
-            return await asyncio.gather(*[ask(p, f"slow{i}.example") for i in range(50)])
+            # разные клиенты: у одного — не больше PER_CLIENT имён у серверов сразу (Ч1а.05)
+            return await asyncio.gather(*[ask(p, f"slow{i}.example", f"10.8.1.{i + 20}") for i in range(50)])
         with mock.patch.object(dnsproxy, "MAX_INFLIGHT", 60):
             run(go)
         self.assertEqual(len(net.checks()), 1)
@@ -402,7 +403,7 @@ class ManyNamesTest(unittest.TestCase):
         async def go():
             await ask(p, "a.example")
             await settle(p)
-            await asyncio.gather(*[ask(p, f"x{i}.example") for i in range(50)])
+            await asyncio.gather(*[ask(p, f"x{i}.example", f"10.8.1.{i + 20}") for i in range(50)])
             await settle(p)
         with mock.patch.object(dnsproxy, "MAX_INFLIGHT", 60):
             run(go)

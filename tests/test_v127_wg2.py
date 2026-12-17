@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from app import awgserver, config, routernet, system, users, wginput  # noqa: E402
 from app.engine import server as engine_server  # noqa: E402
 from app.i18n import Msg  # noqa: E402
+from app.web import HTTPError  # noqa: E402
 
 import test_v127_router as tr  # noqa: E402
 import test_v127_wg as tw  # noqa: E402
@@ -257,15 +258,15 @@ class ShellWgTest(unittest.TestCase):
 
     def test_router_down_removes_the_wg_input_first(self):
         import test_v127_installer as ti
-        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "socks_down") + ti.sh_fn(self.t.sh, "wg_host_down") + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "socks_down") + ti.sh_fn(self.t.sh, "host_unit_off") + ti.sh_fn(self.t.sh, "wg_host_down") + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body)
         self.assertLess(log.index("docker rm -f awg-router-wg"), log.index("docker rm -f awg-router-net"))
         self.assertEqual(os.listdir(self.wgd), [f"{config.WG_IFACE}.conf"])     # ключ и клиенты — на месте
 
     def test_rollback_with_only_the_wg_input(self):
         import test_v127_installer as ti
-        fns = "".join(ti.sh_fn(self.t.sh, n) for n in ("image_ref", "docker_arch", "pull_image", "old_images",
-                                                         "has_1270", "leave_router"))
+        fns = "".join(ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+                                                         "leave_router"))
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="1")
         self.assertIn("python3 -m app.leave", log)
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="0")
@@ -388,7 +389,7 @@ class SwitchPassTest(unittest.TestCase):
         with mock.patch.object(wginput, "stop", side_effect=system.SysError("boom")):
             self.e._sync_wg_input(self.t, tw.st(wg={"on": False}))
             self.e._sync_wg_input(self.t, tw.st(wg={"on": False}))
-        self.assertEqual([c.args[1].key for c in self.e.event.call_args_list], ["ev.wg_input_failed"])
+        self.assertEqual([c.args[1].key for c in self.e.event.call_args_list], ["ev.wg_off_failed"])
         self.assertIsNone(self.t.wg_net)
 
     def test_on_again(self):
@@ -611,7 +612,9 @@ class BackupSwitchTest(unittest.TestCase):
         from app.api import backup
         self.assertEqual(backup.clean_backup_state({"settings": {"wg": {"on": False}}})["settings"]["wg"], {"on": False})
         self.assertNotIn("wg", backup.clean_backup_state({"settings": {}})["settings"])
-        self.assertNotIn("wg", backup.clean_backup_state({"settings": {"wg": {"on": "garbage"}}})["settings"])
+        with self.assertRaises(HTTPError) as cm:                    # неверное — отказ, а не «включён» (Ч2а4.01)
+            backup.clean_backup_state({"settings": {"wg": {"on": "garbage"}}})
+        self.assertEqual(cm.exception.detail.p, {"field": "settings.wg.on"})
         self.assertNotIn("wg", backup.clean_backup_state({"settings": {"wg": "x"}})["settings"])
 
 

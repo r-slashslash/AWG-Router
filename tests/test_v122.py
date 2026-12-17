@@ -1242,11 +1242,12 @@ class RuleDnsTest(unittest.TestCase):
         return dnsproxy.Proxy(conf)
 
     def test_down_exit_keeps_names_off_plain_dns(self):
-        """Проверка 1.22.0 (Н2): выход правила подключается или лежит (пути нет) — свой DNS правила не
-        спрашивается. Иначе имена сайтов правила шли бы путём клиента («напрямую») обычным DNS без шифрования —
-        мимо выхода. Как до 1.22.0: общие серверы (DoH) путём клиента."""
-        p = self._proxy({"p_global": [[["ru"], None, ["1.1.1.1"], False]]})
-        self.assertEqual(p.domain_route("10.8.1.5", "mail.yandex.ru."), (None, ()))
+        """Проверка 1.22.0 (Н2): выход правила подключается или лежит — свой DNS правила не спрашивается. Иначе имена
+        сайтов правила шли бы путём клиента («напрямую») обычным DNS без шифрования — мимо выхода. До 1.27.0 их спрашивали у
+        общих серверов путём клиента, теперь (False, Ч6.23) — отказ; у правила «Блокировать» (None) — общие серверы."""
+        for way in (None, False):
+            p = self._proxy({"p_global": [[["ru"], way, ["1.1.1.1"], False]]})
+            self.assertEqual(p.domain_route("10.8.1.5", "mail.yandex.ru."), (way, ()))
         up = {"mark": 0x1000, "tcp": False}
         p = self._proxy({"p_global": [[["ru"], up, ["1.1.1.1"], False]]})
         self.assertEqual(p.domain_route("10.8.1.5", "mail.yandex.ru."), (up, ("1.1.1.1",)))

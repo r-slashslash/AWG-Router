@@ -377,6 +377,12 @@ def edit_user(req, pk):
     if body.get("name") is not None:
         name = _client_name(body["name"])
         user_errors(lambda: engine.srv.update_client(pk, name=name))
+
+        def keep(st):           # и в записи его пути: оттуда имя берут «где используется» и вопросы об адресах (Ч5.02)
+            if pk in st["clients"]:
+                st["clients"][pk]["name"] = name
+        if store.peek(lambda st: pk in st["clients"]):
+            store.mutate(keep)
     if body.get("enabled") is not None:
         set_client_enabled(pk, checks.flag(body["enabled"]))
     engine.trigger()

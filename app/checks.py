@@ -551,9 +551,10 @@ def on_stop(v) -> str:
     return v
 
 
-def shaping_limits(sh) -> dict:
-    """Общее ограничение скорости сервера {down, up}: только заданные."""
-    if not isinstance(sh, dict):
+def shaping_limits(sh, strict: bool = False) -> dict:
+    """Общее ограничение скорости сервера {down, up}: только заданные. strict (запрос API) — чужой ключ отвергается: с опечаткой в
+    имени лимит молча снимался (Ч2б.01); в копии лишнее, как и везде в ней, пропускается."""
+    if not isinstance(sh, dict) or strict and set(sh) - {"down", "up"}:
         bad("err.bad_value")
     v = {k: rate(sh.get(k)) for k in ("down", "up")}
     return {k: x for k, x in v.items() if x}

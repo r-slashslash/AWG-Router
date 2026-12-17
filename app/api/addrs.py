@@ -88,7 +88,8 @@ def put_addr_in(req):
         moved = []
         for pk, (name, p) in known.items():
             main = mains.get(p) or mains["awg"]
-            before = m.get(pk) or main
+            own = m.get(pk) if m.get(pk) in choices.get(p, ()) else None       # действующий (users.own_host, Ч5.01)
+            before = own or main
             if pk in pks:
                 if host == main:
                     m.pop(pk, None)

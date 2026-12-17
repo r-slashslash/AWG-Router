@@ -119,7 +119,7 @@ class Shell(unittest.TestCase):
         return (f'DIR="{self.tmp}"; SRV_DATA="{self.srv}"; WG_DATA="{self.wgd}"; SRV_NAME=amnezia-awg2; ROUTER=awg-router-net\n'
                 f'LINK_NET=awgr-link; HOSTCONF="{self.tmp}/etc/awg0.conf"; HAVE_DOCKER=1; B=""; N=""; Y=""; G=""\n'
                 'warn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }; step() { echo "STEP $1"; }\n'
-                'ok() { echo "OK $1"; }\n' + sh_fn("own_session") + sh_fn("last_line"))
+                'ok() { echo "OK $1"; }\nNAME=awg-router\n' + sh_fn("own_session") + sh_fn("last_line") + sh_fn("panel_pause"))
 
     def run_sh(self, body, **env):
         open(self.log, "w").close()
@@ -136,7 +136,8 @@ def at(lines, pred):
 # ============================================================ 1. выключенный и остановленный AmneziaWG при обновлении
 STOPPED = (sh_fn("find_amnezia") + sh_fn("amn_status") + sh_fn("our_container") + sh_fn("foreign_yes")
            + sh_fn("awg_off_name") + sh_fn("has_1270") + 'choose() { CHOICE=1; }\n'
-           + 'AMN_STOPPED=""\n' + block('AMN="$(find_amnezia)"') + 'echo "AMN=$AMN STOPPED=$AMN_STOPPED"\n')
+           + 'AMN_STOPPED=""; AWG_MODE="${AWG_MODE:-container}"; RECONF="${RECONF:-0}"\n' + between('AMN=""; _look=1', 'if [ "$_look" = 1 ]')
+           + block('if [ "$_look" = 1 ] && [ -z "$AMN" ]') + 'echo "AMN=$AMN STOPPED=$AMN_STOPPED"\n')
 
 
 class StoppedInputTest(Shell):
@@ -243,7 +244,7 @@ class MoveToHostFirewallTest(Shell):
 
 class MovehostOffTest(unittest.TestCase):
     """Перенос на хост выключенного: служба поставлена, но не включена и не запущена; запись выключателя — о хосте; порт,
-    сменённый выключенному (ждавший включения), — прочь: сервер переезжает с «последним рабочим» разделом [Interface]."""
+    сменённый выключенному, ждёт включения и там (до решений Ч, части 7, он молча сбрасывался — Ч2а6.04)."""
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -274,12 +275,14 @@ class MovehostOffTest(unittest.TestCase):
         self.assertFalse([x for x in self.native() if "enable" in x and "disable" not in x], self.native())
         self.assertIn("systemctl disable awg-quick@awg0", self.native())
         sc = awgserver.parse(self.files[self.t.conf_path])
-        self.assertEqual(sc.port, 51820)                              # «последний рабочий»
+        self.assertEqual(sc.port, 40000)                              # правка — с сервером
         self.assertTrue(any(k == "PostUp" for k, _ in sc.iface))      # NAT хоста
         with open(self.off) as f:
             rec = json.load(f)
         self.assertEqual(rec["mode"], "host")
-        self.assertNotIn("last", rec)
+        last = awgserver.parse(rec["last"])                           # «последний рабочий» — тоже, и с NAT хоста
+        self.assertEqual(last.port, 51820)
+        self.assertTrue(any(k == "PostUp" for k, _ in last.iface))
 
     def test_on_as_before(self):
         self.t.is_up.return_value = True
@@ -298,6 +301,7 @@ class LeaveHostTest(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d)
         self.calls = []
+        self.up = True
         self.off = os.path.join(self.d, "awg-off.json")
         with open(self.off, "w") as f:
             json.dump({"mode": "host", "unit": "awg-quick@awg0"}, f)
@@ -315,6 +319,10 @@ class LeaveHostTest(unittest.TestCase):
             def native(self, cmd, **kw):
                 test.calls.append(" ".join(cmd))
                 rc = 1 if getattr(test, "refuse", False) and cmd[:2] == ["systemctl", "disable"] else 0
+                if cmd[:3] == ["ip", "link", "del"] or cmd[:2] == ["systemctl", "disable"] and not rc:
+                    test.up = False
+                if cmd[:3] == ["ip", "link", "show"]:
+                    rc = 0 if test.up else 1
                 return subprocess.CompletedProcess(cmd, rc, "", "refused" if rc else "")
 
             def host_path(self, p):
@@ -368,7 +376,7 @@ class ReverseBlockTest(Shell):
     def run_blk(self, prev, **env):
         os.makedirs(os.path.join(self.tmp, "etc"), exist_ok=True)
         open(os.path.join(self.tmp, "etc", "awg0.conf"), "w").close()
-        return self.run_sh('wg_subnet_clash() { echo CLASH; }\n' + f"AWG_MODE=container; PREV_AWG_MODE={prev}\n" + self.BLK, **env)
+        return self.run_sh('wg_subnet_clash() { echo CLASH; }\n' + sh_fn("host_unit_off") + f"AWG_MODE=container; PREV_AWG_MODE={prev}\n" + self.BLK, **env)
 
     def test_after_host_mode(self):
         r, ls = self.run_blk("host")
@@ -407,7 +415,7 @@ class WgSubnetClashTest(Shell):
 # ============================================================ 3. перенос сервера в свой контейнер панели
 class _MoveBase(Shell):
     """Контейнер, поставленный не панелью, в сети AmneziaDNS — общее для тестов переноса в свой контейнер."""
-    BODY = (sh_fn("move_app") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
+    BODY = (sh_fn("hooks_note") + sh_fn("move_app") + sh_fn("own_log") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
             + 'link_input_ip() { echo 10.255.255.243; }\n')
 
     def setUp(self):
@@ -513,8 +521,8 @@ class MoveAppTest(_MoveBase):
 
 
 QUESTIONS = (sh_fn("envget") + sh_fn("ask") + sh_fn("have_tty") + sh_fn("choose") + sh_fn("our_container")
-             + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\nretire_broken() { :; }\n'
-             + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "retire_broken     #")
+             + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\n'
+             + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "# A server on the host puts the panel's rules in by itself")
              + 'echo "MODE=$AWG_MODE MOVE=$APP_MOVE KEEP=$AWG_APP FROM=${MOVE_FROM:-}"\n')
 
 
@@ -662,7 +670,7 @@ class GuardDirectTest(unittest.TestCase):
 # ============================================================ 4. Р24: вопрос и порты
 class AskInstallTest(Shell):
     BODY = (sh_fn("ask") + sh_fn("choose") + sh_fn("port_busy") + sh_fn("awg_port_problem") + sh_fn("awg_random_problem")
-            + sh_fn("random_port") + sh_fn("saved_port") + sh_fn("ask_port") + 'retire_broken() { :; }\n'
+            + sh_fn("random_port") + sh_fn("saved_port") + sh_fn("ask_port") + sh_fn("replaced_port") + sh_fn("conf_port")
             + 'AWG_AVOID=" 1194 "\n' + sh_fn("ask_install") + 'ask_install; echo "HOW=$INSTALL_AWG PORT=$AWG_PORT"\n')
 
     def test_question_and_no_port_question(self):
@@ -681,7 +689,7 @@ class AskInstallTest(Shell):
 
 
 class WgSummaryTest(Shell):
-    BODY = UFW + sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_summary")
+    BODY = UFW + sh_fn("wg_port") + sh_fn("wg_switched_off") + sh_fn("wg_runs") + sh_fn("wg_summary")
 
     def wg(self, port):
         os.makedirs(self.wgd, exist_ok=True)
@@ -690,6 +698,7 @@ class WgSummaryTest(Shell):
 
     def test_new_wireguard_with_its_port_and_firewall(self):
         self.wg(6184)
+        self.set_state({"awg-router-wg": {"status": "running"}})
         r, ls = self.run_sh(self.BODY + 'WG_WHERE="its own container awg-router-wg"; INSTALL_AWG=container\nwg_summary 0\n',
                             UFW="active")
         self.assertIn("WireGuard (new): its own container awg-router-wg, UDP port 6184 — on", r.stdout)
@@ -801,23 +810,22 @@ class HealDnsNetsTest(_DnsBase):
 class MovePanelPolicyTest(_MoveBase):
     """Стенд части 5б: перенос останавливает панель (она ведёт контейнер). Обрыв между остановкой контейнера приложения и
     запуском своего (пропало питание) оставлял панель остановленной и после перезагрузки («unless-stopped»): ни VPN, ни
-    панели, пока человек не запустит команду снова. Как при откате (Ф2-03): на время переноса — «always», после — своя."""
+    панели, пока человек не запустит команду снова. Как при откате (Ф2-03): на время переноса — «always». Своя политика — с
+    запуском новой панели (`compose up --force-recreate`), а не сразу после переноса (Ч4б.02): впереди маршрутизатор, домен и
+    порт 80, и отключение там оставляло сервер без панели."""
 
-    def test_always_for_the_move_and_its_own_policy_after(self):
+    def test_always_for_the_move_until_the_panel_starts(self):
         r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
                             + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'))
         i = lambda p: at(ls, p)  # noqa: E731
         order = [i(lambda x: x == "docker update --restart always awg-router"),
                  i(lambda x: "compose stop awg-router" in x),
-                 i(lambda x: x == "docker start amnezia-awg2"),
-                 i(lambda x: x == "docker update --restart unless-stopped awg-router")]
+                 i(lambda x: x == "docker start amnezia-awg2")]
         self.assertEqual(order, sorted(order), ls)
-
-    def test_its_own_policy_after_a_failed_move(self):
-        r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
-                            + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'), AWG_UP="0")
-        self.assertEqual([x for x in ls if "awg-router" in x and x.startswith("docker update")][-1],
-                         "docker update --restart unless-stopped awg-router", ls)
+        for up in ("1", "0"):                   # и после неудачного переноса
+            r, ls = self.run_sh(self.BODY + 'APP_MOVE=1; AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2\n'
+                                + block('if [ "${APP_MOVE:-0}" = 1 ] && [ "$AWG_MODE" = container ]'), AWG_UP=up)
+            self.assertFalse([x for x in ls if "unless-stopped" in x], ls)
 
 
 class RollbackMovedDnsLineTest(Shell):

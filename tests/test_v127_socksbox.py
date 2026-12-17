@@ -4,6 +4,7 @@ _sync_socks_port) и маршрутизатор, который знает ег�
 выключен, без стража программа не запускается и порт не получает, пароли в контейнер не попадают, трафик пользователей —
 только в маршрутизатор. Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне
 репозитория)."""
+import contextlib
 import json
 import os
 import shutil
@@ -210,10 +211,12 @@ class StartTest(unittest.TestCase):
         for state, started in (("none", False), ("broken", False), ("closed", True), ("guarded", True)):
             order.clear()
             with mock.patch.object(socksstart, "setup", return_value=state), \
-                    mock.patch.object(socksstart, "_wait_forever", side_effect=lambda: order.append("wait") or 0), \
+                    mock.patch.object(socksstart.time, "sleep", side_effect=lambda s: order.append("wait") or sys.exit(0)), \
+                    mock.patch.object(socksstart.signal, "signal"), \
                     mock.patch.object(socksstart, "drop_privileges", side_effect=lambda uid: order.append("drop")), \
                     mock.patch.object(socksstart.os, "execv", side_effect=lambda *a: order.append("exec")):
-                socksstart.main()
+                with contextlib.suppress(SystemExit):
+                    socksstart.main()
             self.assertEqual(order, ["drop", "exec"] if started else ["wait"], state)
 
     def test_program_not_root(self):

@@ -52,7 +52,9 @@ exit 0
 # команды, на которой systemd «не ответил» (как обёртка стенда g2: только «disable --now awg-router-wg»)
 FAKE_SYSTEMCTL = ('#!/bin/sh\necho "systemctl $*" >>"$DOCKER_LOG"\n'
                   'case "$*" in *"${SYSTEMCTL_REFUSE:-@@none@@}"*) echo "refused" >&2; exit 1 ;; esac\n')
-FAKE_IP = '#!/bin/sh\necho "ip $*" >>"$DOCKER_LOG"\n'
+# интерфейс после «остановки», в которой systemd отказал (или IP_UP), — на месте, иначе ушёл со службой
+FAKE_IP = ('#!/bin/sh\necho "ip $*" >>"$DOCKER_LOG"\n'
+           'case "$*" in "link show"*) [ -n "${SYSTEMCTL_REFUSE:-}${IP_UP:-}" ] ;; esac\n')
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("flock"), "needs bash and flock")
@@ -102,8 +104,8 @@ class BadPanelHostTest(Base):
     def body(self):
         return (f'DIR="{self.tmp}" WG_DATA="{self.wgd}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old '
                 'ROUTER=awg-router-net LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
-                + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
-                + sh_fn("wg_host_down") + sh_fn("router_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
+                + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
+                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("router_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
 
     def test_host_service_of_the_new_panel_goes(self):
         open(self.unit, "w").close()
@@ -160,8 +162,8 @@ class ToContainerTest(Base):
     остановлена — иначе её проход сделал бы службу снова."""
 
     def body(self, mode):
-        return (f'DIR="{self.tmp}" WG_DATA="{self.wgd}" AWG_MODE={mode}\nstep() {{ echo "STEP $1"; }}; ok() {{ :; }}\n'
-                + sh_fn("wg_host_down")
+        return (f'DIR="{self.tmp}" WG_DATA="{self.wgd}" AWG_MODE={mode} NAME=awg-router\nstep() {{ echo "STEP $1"; }}; ok() {{ :; }}\n'
+                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("panel_pause")
                 + block("# Container mode after host mode (--reconfigure"))
 
     def test_service_goes_keys_stay(self):

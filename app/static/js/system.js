@@ -15,7 +15,9 @@ function viewSystem() {
   const webLine = !W ? "" : W.kind === "manual" ? t("web.manual_set", { server: webLabel(W) })
     : t("sy.tls_web_file", { server: webLabel(W) });
   const fallback = T.error && T.active !== T.source && !T.busy;
+  // полоса — при уходе с набранным и не сохранённым (leaveOk): у блоков свои кнопки «Сохранить», общей нет
   return `
+  <div class="savebar" id="sy-bar" hidden><span>${esc(t("rt.unsaved"))}</span><span class="actions"><button class="btn sm" id="sy-reset">${esc(t("btn.discard"))}</button></span></div>
   <section class="section">
     <div class="section-head"><h2>${esc(t("sy.access"))}</h2></div>
     <div class="panel panel-pad">
@@ -48,7 +50,7 @@ function viewSystem() {
         <label class="field"><span>${esc(t("sy.panel_name"))}</span><input type="text" id="s-name" maxlength="40" data-field="panel_name" value="${esc(S.settings.panel_name || "")}" placeholder="${esc(S.panel.ip || "")}" dir="auto"></label>
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
-          </div>
+          <input type="text" id="s-stop-v" value="${esc(S.settings.on_stop || "keep")}" hidden></div>
         <div class="actions"><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button><button class="btn sm ghost" id="logout">${esc(t("sy.logout"))}</button></div>
       </div>
     </section>
@@ -76,16 +78,22 @@ function viewSystem() {
     <div id="debug"></div>
   </section>`;
 }
+// выбор «При остановке панели» — в скрытом поле: он такой же набранный и не сохранённый, как остальные (typedFields)
+function stopSeg() { $$("#s-stop button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === $("#s-stop-v").value)); }
+/** набранное вернули в поля (renderKeep): подсказка «через», «Сохранить» адреса панели и выбор — по нему */
+kept.system = () => {
+  stopSeg();
+  ["#tg-via", "#sy-host", "#sy-own"].forEach((sel) => { const el = $(sel); if (el) el.dispatchEvent(new Event(sel === "#sy-host" ? "input" : "change")); });
+};
 bind.system = () => {
   bindLang("lang-sys");
   bindUpdate();
-  let onStop = S.settings.on_stop || "keep";
-  const seg = () => $$("#s-stop button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === onStop));
-  $$("#s-stop button").forEach((b) => b.onclick = () => { onStop = b.dataset.v; seg(); });
-  seg();
+  $$("#s-stop button").forEach((b) => b.onclick = () => { $("#s-stop-v").value = b.dataset.v; stopSeg(); });
+  stopSeg();
+  $("#sy-reset").onclick = () => render();
   $("#s-save").onclick = async () => {
     try {
-      await api("PUT", "settings", { on_stop: onStop, panel_name: $("#s-name").value.trim() });
+      await api("PUT", "settings", { on_stop: $("#s-stop-v").value, panel_name: $("#s-name").value.trim() });
       toast(t("toast.settings_saved")); refreshKeep($("#s-save"));
     }
     catch (e) { toast(e.message, true); }
@@ -239,8 +247,8 @@ function webModal(w) {
 
 /* ============================================ иконка на главный экран телефона */
 let installPrompt = null;   // Chrome/Edge: событие, которое показывает системное окно установки
-window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; if (S && tab === "system") render(); });
-window.addEventListener("appinstalled", () => { installPrompt = null; if (S && tab === "system") render(); });
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; if (S && tab === "system") renderKeep(); });
+window.addEventListener("appinstalled", () => { installPrompt = null; if (S && tab === "system") renderKeep(); });
 function standalone() { return matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; }
 /** «Установить на телефон»: на телефоне — системное окно установки (Chrome) или как добавить вручную;
  *  на компьютере — QR-код адреса панели, чтобы открыть её на телефоне. */
@@ -271,7 +279,7 @@ function installApp() {
     closeModal();
     installPrompt.prompt();
     try { await installPrompt.userChoice; } catch { /* окно закрыли */ }
-    installPrompt = null; render();
+    installPrompt = null; renderKeep();
   };
 }
 
@@ -309,7 +317,7 @@ function followUpdate() {
   return false;
 }
 async function loadUpdateLog() {
-  try { updLog = (await api("GET", "update/status")).log || []; if (tab === "system") render(); } catch { /* панель недоступна */ }
+  try { updLog = (await api("GET", "update/status")).log || []; if (tab === "system") renderKeep(); } catch { /* панель недоступна */ }
 }
 function updateNotice() {
   const v = S.version || {}, u = updState();
@@ -340,7 +348,7 @@ function bindUpdate() {
       S.version = { ...S.version, ...r };
       if (r.error) toast(t("sy.check_failed", { error: r.error }), true);
       else if (!r.available) toast(t("sy.up_to_date"));
-      render();
+      renderKeep();
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); b.disabled = false; }
   };
   $$("[data-update]").forEach((b) => b.onclick = async () => {
@@ -352,7 +360,7 @@ function bindUpdate() {
       const r = await api("POST", "update/run", {});
       updLog = [];
       setUpdating(r.to || v.latest || "…");
-      render();
+      renderKeep();
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); b.disabled = false; }
   });
 }

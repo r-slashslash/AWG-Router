@@ -336,7 +336,7 @@ class HangupTest(unittest.TestCase):
         self.assertIn("rc=0", out)
 
     def host_block(self):
-        a = SH.index('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" router; then')
+        a = SH.index('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" container; then')
         return SH[a:SH.index("\nfi\n", a) + 4]
 
     def panel_back_block(self):

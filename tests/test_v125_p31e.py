@@ -102,7 +102,9 @@ class WaitersLimitTest(unittest.TestCase):
         p = proxy(net)
 
         async def go():
-            tasks = [asyncio.ensure_future(resolve(p, q_msg(f"n{i}.example", qid=i))) for i in range(n)]
+            # у каждого имени свой клиент: у одного — не больше PER_CLIENT у серверов сразу (Ч1а.05)
+            tasks = [asyncio.ensure_future(resolve(p, q_msg(f"n{i}.example", qid=i), f"10.8.{i // 200 + 1}.{i % 200 + 2}"))
+                     for i in range(n)]
             await asyncio.sleep(0.05)
             t0 = time.monotonic()
             extra = await resolve(p, q_msg(f"n{n}.example"))

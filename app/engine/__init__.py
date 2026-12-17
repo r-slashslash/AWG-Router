@@ -130,6 +130,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._srv_up = True                            # интерфейс сервера был на месте в этом проходе (_watch_server)
         self._srv_tries = 0
         self._srv_next = 0.0
+        self.servers: dict[str, str] = {}              # что работает после последнего прохода (note_servers)
+        self._down_since: dict[str, float] = {}        # что не работает и с какого времени
         self._res: dict[str, dict] = {}       # тревоги по памяти и процессору (_watch_resources)
         self.kernel_fallback: dict | None = None   # модуль ядра не запустил выход: {"error", "at"}
         self.server_engine: str | None = None      # чем работает сервер AWG: kernel | go | None
@@ -179,6 +181,28 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if self.notifier:
             self.notifier.engine_event(msg)
 
+    def tell(self) -> None:
+        """Сказать один раз то, что записало исправление состояния (state["tell"]: [[событие, параметры], …]; store.Store):
+        в журнал панели и в Telegram. Сказано — убрать."""
+        todo = self.store.peek(lambda st: [(str(k), dict(p)) for k, p in st.get("tell") or ()])
+        if not todo:
+            return
+        for key, p in todo:
+            self.event("warn", Msg(key, **p))
+        try:
+            self.store.mutate(lambda st: st.pop("tell", None))
+        except OSError as e:            # диск полон: панель запускается и так; сказанное этот запуск не повторит
+            log.warning("what to tell once: %s", e)
+            with self.store.lock:
+                self.store.state.pop("tell", None)
+
+    def restore_cut(self) -> None:
+        """Запуск панели: прошлое восстановление из копии оборвалось между настройками и файлами серверов (Ч2а4.02) — сказать
+        один раз: правила и выходы — уже из копии, а ключ и клиенты серверов — прежние."""
+        if self.store.restore_left():
+            self.event("error", Msg("ev.restore_cut", error=Msg("bk.cut_stopped")))
+            self.store.restoring(False)
+
     def trigger(self) -> None:
         """Пройти как можно скорее (не ждать RECONCILE_INTERVAL)."""
         self.wake.set()
@@ -202,6 +226,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             t = self.target
             names = {t.name, system.server_of(t).name, config.ROUTER_NAME, config.WG_NAME} \
                 if t is not None and t.kind != "host" else set()
+            names.add(config.SOCKS_NAME)    # вход SOCKS5 — в обоих режимах: порт ему отдаёт только проход (Ч2а2.02)
             if name in names or name.startswith("amnezia-awg"):
                 self.wake.set()
             self.docker_started()           # сети Docker сервера (Т8)
@@ -265,6 +290,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             except Exception as e:  # noqa: BLE001
                 self.last_error = msg_of(e)
                 log.exception("reconcile")
+            try:
+                self.note_servers()
+            except Exception:  # noqa: BLE001
+                log.exception("servers")
             self.wake.wait(config.RECONCILE_INTERVAL)
             self.wake.clear()
 
@@ -471,7 +500,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._watch_resources()
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
+        if not config.DRY_RUN and not getattr(self, "_ct_ok", False):
+            self._ct_ok = hostnet.conntrack_room()      # один раз за запуск, когда таблица соединений ядра уже есть (Ч1а.11)
         with self.lock:
+            self._drop_upto = getattr(self, "_drop_gen", 0)     # раньше снимка: эти смены пути в нём уже есть (_run_drops)
             st = self.store.snapshot()
             self._pol_memo = None
             try:
@@ -493,7 +525,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 return
             self._docker_quiet = False
             if isinstance(t, system.HostTarget) and not config.DRY_RUN:
-                if not t.exists and not config.AWG_INIT_PORT and self._others_wanted(st):
+                init_port = system.init_port(t.exists)      # новая установка на хосте: сервер панель делает сама — один раз
+                if not t.exists and not init_port and self._others_wanted(st):
                     # сервера AmneziaWG на хосте нет, а WireGuard или SOCKS5 есть: проход идёт с ними, их выключатели
                     # действуют (Ч2а2.01). awg0 в правилах — закрыт, как у выключенного
                     t.awg_off_srv, t.exists = system.awg_off_host(t), True
@@ -503,9 +536,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     except Exception as e:  # noqa: BLE001
                         self.event("warn", Msg("ev.runtime_failed", error=msg_of(e)))
                     self._runtime_checked = True
-                if not t.exists and config.AWG_INIT_PORT:
+                if not t.exists and init_port:
                     self.target = t
-                    self.srv.init_host(config.AWG_INIT_PORT, config.AWG_INIT_SUBNET)
+                    self.srv.init_host(init_port, config.AWG_INIT_SUBNET, auto=True)
+                    system.init_port(True)
                     self._runtime_checked = True
             if not t.exists:
                 self.target = t
@@ -622,10 +656,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             if listed:
                 try:
                     self.traffic.update(self.clients)
-                    limits.enforce(self)
-                    limits.first_seen(self)
                 except Exception:  # noqa: BLE001
-                    log.exception("traffic/limits")
+                    log.exception("traffic")
             try:
                 self._account(t, st)
                 self._account_rules(t, st)
@@ -636,6 +668,12 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._monthly_report(st)
             except Exception:  # noqa: BLE001
                 log.exception("exit traffic")
+            if listed:
+                try:
+                    limits.enforce(self)        # после таблиц учёта: трафик пользователей SOCKS5 — только из них (Ч3б.07)
+                    limits.first_seen(self)
+                except Exception:  # noqa: BLE001
+                    log.exception("limits")
             self.balancer.feed(self.traffic.take_recent(), time.time())
 
             # пути исходящих адресов (1.25.0): сеть Docker, ip rule, таблицы — до выходов (туннель подключается с адреса)

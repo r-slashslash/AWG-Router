@@ -9,7 +9,11 @@
 `image rm` по имени и по Id, с -f и без — так, как решает настоящий Docker (daemon/images/image_delete.go): по имени без -f —
 снять это имя (единственное имя образа, которым пользуется контейнер, — отказ); по Id без -f — отказ, если у образа имена в
 нескольких хранилищах или им пользуется контейнер; по Id с -f — работающий контейнер — отказ, иначе все имена прочь и образ
-прочь. Без ключа "images" — как раньше (любой образ «sha256:new»): старые тесты этого не видят."""
+прочь. Без ключа "images" — как раньше (любой образ «sha256:new»): старые тесты этого не видят.
+
+Сборка старым сборщиком (решения Ч, часть 4, Ч4а.06) — DOCKER_BUILDKIT=0 и BUILD_LEAVES=1: шаги сборки остаются образами без
+имени ("parent" — на чём стоит шаг), скачанная основа — образом с одним отпечатком; образ, на котором стоит другой, не удаляется;
+сборка не прошла без --force-rm — остаётся и контейнер упавшего шага, он держит образ под собой. NO_BUILDX=1 — старый сборщик сразу."""
 import hashlib
 import json
 import os
@@ -119,6 +123,8 @@ def image_rm(x, force):
         refs.remove(n)
         if refs:
             return
+    elif any(v.get("parent") == i for v in IMG.values()):
+        err(f"Error response from daemon: conflict: unable to delete {i[7:19]} (cannot be forced) - image has dependent child images")
     elif single_reference(refs):
         if users(i, True) or (not force and users(i, False)):
             err(f"Error response from daemon: conflict: unable to delete {i[7:19]} - image is being used by a container")
@@ -148,6 +154,7 @@ def by_name_or_id(x):
 
 def fmt_container(name, fmt):
     c = C[name]
+    fmt = re.sub(r'\{\{index \.Config\.Labels "([^"]*)"\}\}', lambda m: c.get("labels", {}).get(m.group(1), ""), fmt)
     rep = {"{{.Id}}": cid(name), "{{.Image}}": c.get("image", "sha256:img"),
            "{{.State.Running}}": "true" if c.get("status") == "running" else "false",
            "{{.State.Status}}": c.get("status", ""), "{{.Name}}": "/" + name}
@@ -202,6 +209,9 @@ elif IMG is not None and cmd == "tag":
     save()
 elif IMG is not None and cmd == "pull":
     ref = args[-1]
+    S["pulls"] = S.get("pulls", 0) + 1
+    if S["pulls"] <= int(os.environ.get("PULL_CUTS", "0")):
+        err("failed to copy: read tcp 192.0.2.1:41000->198.51.100.1:443: read: connection timed out")
     if ref in os.environ.get("PULL_FAILS", "").split():
         err("Error response from daemon: Get \"https://ghcr.io/v2/\": net/http: TLS handshake timeout")
     new_image([ref], "pull:" + ref)
@@ -209,7 +219,17 @@ elif IMG is not None and cmd == "pull":
     out(f"Status: Downloaded newer image for {ref}\n")
 elif IMG is not None and cmd == "build":
     tag = opt("-t")
-    if os.environ.get("BUILD_FAILS") == "1":
+    classic = os.environ.get("DOCKER_BUILDKIT") == "0" or os.environ.get("NO_BUILDX") == "1"
+    if classic and os.environ.get("BUILD_LEAVES") == "1":
+        base = new_image(["golang@sha256:" + "9" * 64], "base:golang")
+        step = new_image([], "step:1")
+        IMG[step]["parent"] = base
+        step2 = new_image([], "step:2")
+        IMG[step2]["parent"] = step
+        if os.environ.get("BUILD_FAILS") == "1" and "--force-rm" not in args:      # шаг не прошёл — его контейнер остаётся
+            C["failed_step"] = {"status": "exited", "image": step2}
+            save()
+    if os.environ.get("BUILD_FAILS") == "1" or (not classic and os.environ.get("BUILDKIT_FAILS") == "1"):
         err("ERROR: failed to solve")
     S["builds"] = S.get("builds", 0) + 1
     new_image([norm(tag)], f"build:{S['builds']}:{tag}")
@@ -221,10 +241,17 @@ elif IMG is not None and cmd == "info":
     elif "DockerRootDir" in fmt:
         out("/var/lib/docker\n")
 elif IMG is not None and cmd == "images":
+    if "{{.Tag}}" in (opt("--format") or ""):              # image ls -a --no-trunc --format '{{.ID}} {{.Tag}}'
+        if os.environ.get("LS_FAILS") == "1":
+            err("Cannot connect to the Docker daemon")
+        for i, v in IMG.items():
+            for t in [r.rsplit(":", 1)[1] for r in v["refs"] if "@" not in r] or ["<none>"]:
+                out(f"{i} {t}\n")
+        sys.exit(0)
     name = next((a for a in args[1:] if not a.startswith("-")), None)
     for i, v in IMG.items():
         if name is None or any(repo_of(r) == name for r in v["refs"]):
-            out(i[7:19] + "\n")
+            out((i if "--no-trunc" in args else i[7:19]) + "\n")
 elif cmd == "ps":
     allc = "-a" in args or "-aq" in args
     net = anc = None
@@ -245,10 +272,15 @@ elif cmd == "inspect" or (cmd == "container" and args[1:2] == ["inspect"]):
     name = args[-1]
     c = C.get(name)
     if c is None:
+        # «docker inspect ИМЯ» без вида отвечает и образом с этим именем — как настоящий (Ч4б.03: образ amnezia-awg2 есть всегда,
+        # и проверка «контейнера нет» этой командой не срабатывала никогда); «docker container inspect» — только контейнером
+        if cmd == "inspect" and IMG is not None and find_image(name) is not None:
+            out("\n" if opt("-f") else "[{}]\n")
+            sys.exit(0)
         sys.exit(1)
     fmt = opt("-f") or ""
     if cmd == "container":
-        if fmt and IMG is not None:
+        if fmt and (IMG is not None or fmt == "{{.State.Running}}"):
             out(fmt_container(name, fmt) + "\n")
         sys.exit(0)
     if "exit=" in fmt:
@@ -259,6 +291,8 @@ elif cmd == "inspect" or (cmd == "container" and args[1:2] == ["inspect"]):
         out(c.get("policy", "no") + "\n")
     elif "NetworkSettings.Networks" in fmt:
         out("".join(x + " " for x in c.get("nets", [])) + "\n")
+    elif ".HostConfig.PortBindings" in fmt:
+        out("".join(x + " " for x in c.get("ports", {})) + "\n")
     elif ".Mounts" in fmt:
         out("".join(m + "\n" for m in c.get("mounts", [])))
     elif ".Image" in fmt:
@@ -391,9 +425,12 @@ elif cmd == "compose":
             sys.exit(1)
         with open(os.path.join(own, "awg0.conf"), "w") as f:
             f.write("[Interface]\nListenPort = 51820\n")
-        out("port=51820 clients=2\n")
+        out(os.environ.get("OWN_OUT", "port=51820 clients=2") + "\n")
         sys.exit(0)
     if "app.movehost install" in line:
+        if os.environ.get("INSTALL_RC", "0") != "0":
+            out("awg0 did not come up\n")
+            sys.exit(1)
         out("port=51820 clients=2" + (" off" if "--off" in line else "") + "\n")
         sys.exit(0)
     if "app.leave --start" in line:

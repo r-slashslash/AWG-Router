@@ -218,8 +218,10 @@ function goTab(name) {
 /** Уход с вкладки с несохранёнными правками маршрутизации или сервера: вкладка не меняется, полоса «Сохранить»
     загорается — «Сохраните или отмените изменения» (владелец 2026-11-27: окон браузера нет). */
 function leaveOk() {
-  const bar = tab === "routing" && routingDirty() ? $("#savebar") : tab === "server" && srvDirty() ? $("#s-bar") : null;
+  const bar = tab === "routing" && routingDirty() ? $("#savebar") : tab === "server" && srvDirty() ? $("#s-bar")
+    : tab === "system" && typedFields().length ? $("#sy-bar") : null;
   if (!bar) return true;
+  bar.hidden = false;
   barLeave(bar);
   return false;
 }

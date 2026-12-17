@@ -53,9 +53,19 @@ def _say(e: BaseException) -> str:
 def start_input(name: str):
     """Остановленный вход — запустить под защитой: ворота порта (как любой запуск такого контейнера панелью; правила
     ставит dismantle, он же открывает ворота), свой start.sh 1.27.0 ставит стража из файла. → ContainerTarget или None
-    (не поднялся: снова остановлен, ворота открыты)."""
+    (не поднялся: снова остановлен, ворота открыты).
+
+    Уже работает — не трогать: его запустила панель, которая вернулась сама после перезагрузки (переход режима, оборванный
+    выключением; решения Ч, часть 3б). Docker на такой запуск отвечает кодом 304, и это принималось за отказ: вход
+    останавливали, а панель считала его остановленным человеком — VPN у его клиентов не было до следующей перезагрузки."""
     q = urllib.parse.quote(name)
     info = system.docker_get(f"/containers/{q}/json") or {}
+    if (info.get("State") or {}).get("Running"):
+        try:
+            return system._container_target(name)
+        except system.SysError as e:
+            print(f"AmneziaWG container {name} runs, but its server can't be read: {_say(e)}")
+            return None
     system.gate_close(system._udp_ports(info))          # без срока (Х1-07): панель остановлена, снимет dismantle
     try:
         system.docker_api("POST", f"/containers/{q}/start", timeout=40)
@@ -123,12 +133,15 @@ def leave_host() -> int:
         print(f"Could not remove the SOCKS5 input of host mode: {_say(e)} — the panel makes it again for container mode")
     if t.exists:
         unit = f"awg-quick@{iface}"
-        p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
-        if p.returncode != 0:
-            t.native(["ip", "link", "del", iface], check=False)
-            t.native(["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"], check=False)
-            print(f"The AmneziaWG server on the host ({unit}) could not be stopped: its interface is taken down, and it no "
-                  f"longer starts at boot. Stop it by hand: systemctl disable --now {unit}")
+        try:
+            stopped, left = system.unit_off(t.native, unit, iface, system._host_conf(t), quick="awg-quick"), False
+        except Exception as e:  # noqa: BLE001 — переход идёт дальше: правила панели снимаются в любом случае
+            print(_say(e))
+            stopped, left = False, True
+        if not stopped:
+            print(f"The AmneziaWG server on the host ({unit}) could not be stopped: "
+                  + ("" if left else "its interface is taken down, and ") + "it no longer starts at boot. Stop it by hand: "
+                  f"systemctl disable --now {unit}")
             rc = 1
         else:
             print(f"The AmneziaWG server on the host is stopped; its keys and clients stay in {config.HOST_AWG_DIR} "
@@ -237,8 +250,11 @@ def main(argv=None) -> int:
                 print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
                 return 1
             print(f"{what} can't be removed: {_say(e)}")
-    # и в режиме хоста: контейнер, который вела панель до перехода (его страж — прочь); и остановленный
-    name = system.find_amnezia_any()
+    # --free — и контейнер, который вела панель до перехода (его страж — прочь); и остановленный. Откат в режиме хоста —
+    # никакой: сервер — служба хоста, а контейнер AmneziaWG рядом панель не ведёт. Сюда откат приводит вход SOCKS5 (он
+    # контейнер и здесь), и чужой контейнер получал правила панели, запускался, если его остановил человек, или не пускал
+    # откат вовсе (Ч3б.01)
+    name = None if config.AWG_MODE == "host" and not a.free else system.find_amnezia_any()
     srv = None
     own = False
     off = system.awg_off_load() if not a.free else {}

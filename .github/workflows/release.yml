@@ -4,6 +4,7 @@
 # релиза v<VERSION> с архивом кода awg-router.tar.gz, его .sha256 и текстом на 4 языках из
 # release-notes/v<VERSION>.md (нет файла — черновика нет, workflow падает).
 # Новые коммиты с той же версией обновляют этот черновик (архив, текст, коммит тега).
+# Черновик появляется, только когда его архив прошёл обновление с последнего выпуска, откат и удаление (задание try).
 # Владелец открывает Releases и нажимает Publish: тег создаётся при публикации, вводить его не нужно.
 #
 # install.sh скачивает именно этот архив (releases/latest/download/awg-router.tar.gz), поэтому у
@@ -58,6 +59,7 @@ jobs:
     outputs:                    # для заданий списка состава (sbom, sbom-sign)
       state: ${{ steps.v.outputs.state }}
       tag: ${{ steps.v.outputs.tag }}
+      ver: ${{ steps.v.outputs.ver }}
       repo: ${{ steps.img.outputs.repo }}
       panel: ${{ steps.panel.outputs.digest }}
     permissions:
@@ -123,7 +125,6 @@ jobs:
           v="${{ steps.v.outputs.tag }}"
           grep -qE "^## ${v#v} — [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md \
             || { echo "::error::CHANGELOG.md: the section of ${v#v} needs its date (## ${v#v} — YYYY-MM-DD)"; exit 1; }
-          cp "$f" notes.md
 
       - name: Image name
         if: steps.v.outputs.state != 'published' || inputs.check
@@ -218,12 +219,81 @@ jobs:
         with:
           subject-path: awg-router.tar.gz
 
-      - name: Create or refresh the draft
+      # готовый архив — заданиям try и ready: ставят, проверяют и прикладывают к черновику один и тот же файл
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: steps.v.outputs.state != 'published'
+        with:
+          name: archive
+          path: awg-router.tar.gz*
+          if-no-files-found: error
+          retention-days: 5
+
+  # Этот самый архив с готовым образом ставит настоящий установщик — раньше, чем черновик появится (решения Ч, Ч4а.10):
+  # последний выпуск → этот → откат → снова этот → «удалить всё», с настоящим клиентом, на amd64 и arm64, в обоих
+  # режимах. До 1.27.0 новое обновление впервые проходило у людей. Упало — черновика нет: повтор — «Re-run failed jobs»
+  try:
+    needs: draft
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        mode: [container, host]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      - name: The latest release → this archive → back → forward → uninstall (AmneziaWG ${{ matrix.mode }})
         env:
-          TAG: ${{ steps.v.outputs.tag }}
+          E2E_GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.draft.outputs.ver }}
         run: |
-          if [ "${{ steps.v.outputs.state }}" = draft ]; then
+          sha256sum -c awg-router.tar.gz.sha256
+          sudo E2E_MODE=${{ matrix.mode }} E2E_BACK=1 E2E_TO_SRC="file://$PWD/awg-router.tar.gz" E2E_TO_VERSION="$VER" \
+            E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: try-${{ matrix.os }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/e2e
+
+  ready:
+    needs: [draft, try]
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      - name: Create or refresh the draft
+        env:
+          TAG: ${{ needs.draft.outputs.tag }}
+          STATE: ${{ needs.draft.outputs.state }}
+        run: |
+          sha256sum -c awg-router.tar.gz.sha256
+          cp "release-notes/$TAG.md" notes.md
+          if [ "$STATE" = draft ]; then
             gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file notes.md
             gh release upload "$TAG" awg-router.tar.gz awg-router.tar.gz.sha256 --clobber
             # список состава прошлого коммита — не к этому образу; новый приложит задание sbom-sign
@@ -277,8 +347,8 @@ jobs:
   # Подпись списка и его файл в черновике — без чужого кода: только действия GitHub по SHA и gh/docker раннера.
   # Файлы из задания sbom здесь только читаются как данные (jq) и подписываются.
   sbom-sign:
-    needs: [draft, sbom]
-    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' }}
+    needs: [draft, sbom, ready]         # файл списка — в черновик, а его делает ready
+    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' && needs.ready.result == 'success' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:

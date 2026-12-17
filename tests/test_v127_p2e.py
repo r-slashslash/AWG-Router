@@ -176,7 +176,7 @@ class OneCheckTest(unittest.TestCase):
         p = shared(net)
 
         async def go():
-            await asyncio.gather(*(ask(p, f"n{i}.example") for i in range(30)))
+            await asyncio.gather(*(ask(p, f"n{i}.example", f"10.8.1.{i + 10}") for i in range(30)))
             await checked(p)
         run(go)
         self.assertEqual(len(checks_to(net, A)), 1)
@@ -326,7 +326,7 @@ class SlowNameTest(unittest.TestCase):
         p = shared(net)
 
         async def go():
-            await asyncio.gather(*(ask(p, f"s{i}.example") for i in range(10)))
+            await asyncio.gather(*(ask(p, f"s{i}.example", f"10.8.1.{i + 10}") for i in range(10)))
             await checked(p)
             return await ask(p, "ok.example")
         self.assertEqual(run(go)[0], "fb")
@@ -472,7 +472,7 @@ class OwnDnsTest(unittest.TestCase):
         p = self.own(net, ["h3://dns.one/dns-query#192.0.2.1", "198.51.100.2"])
         calls = []
 
-        async def fake_run_h3(pool, msg, host, path, timeout, own=False):
+        async def fake_run_h3(pool, msg, host, path, timeout, own=False, wait=None):
             calls.append((own, timeout, dnsproxy.read_name(msg, 12)))
             raise dohttp.DohError("HTTP/3: silent")
         del p._h3                                   # настоящий _h3 с поддельным run_h3

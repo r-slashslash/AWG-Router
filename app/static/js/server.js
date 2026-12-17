@@ -73,6 +73,14 @@ function srvOn(p = srvProto) { return p === "awg" ? SRV.awg_on !== false : srvVi
 /** выключены все: этот — по галочке (on), остальные — по сохранённому (Р3: «ни один клиент не подключится») */
 function srvAllOff(on) { return !on && srvProtos().every((p) => p === srvProto || !srvOn(p)); }
 function protoName(p = srvProto) { return PROTO_TITLE[p] || p; }
+/** состояние сервера протокола: off — выключен, hand — контейнер остановлен командой Docker, on — работает, down — нет (у
+    SOCKS5 «работает» — только когда вход слушает порт; failed — лежит по словам прохода, как в шапке панели) */
+function srvState(p = srvProto) {
+  const V = srvView(p);
+  if (!srvOn(p)) return "off";
+  if (p === "awg" && SRV.hand && !SRV.gone) return "hand";
+  return V.running && !V.failed && (p !== "socks" || V.listening) ? "on" : "down";
+}
 
 /** «Создать сервер AmneziaWG» — только режим хоста */
 function srvCreate() {
@@ -80,8 +88,8 @@ function srvCreate() {
     <section class="section">
       <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2></div></div>
       <div class="panel panel-pad" style="max-width:560px">
-        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
-        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
+        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" data-field="port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
+        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" data-field="address" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
         <button class="btn primary" id="i-create">${esc(t("srv.create_btn"))}</button>
       </div>
     </section>`;
@@ -100,6 +108,7 @@ function viewServer() {
   }
   if (!srvProtos().includes(srvProto)) srvProto = "awg";
   const d = srvDraft || (srvDraft = { ...SRV.params });
+  srvDrawn = srvForm(SRV);
   // у SOCKS5 свой набор полей (Р26; этап 2.4, часть 4б): «Принимать подключения», порт TCP и UDP, подсеть, меняющаяся и при
   // клиентах; ни MTU, ни keepalive, ни «видят друг друга», ни «DNS в конфигах» — у прокси нет ни туннеля, ни конфига
   const P = srvProto, V = srvView(), awg = P === "awg", socks = P === "socks", name = protoName();
@@ -124,7 +133,7 @@ function viewServer() {
   // у SOCKS5 подсеть меняется и при клиентах (Р26, С24): соединения оборвутся один раз
   const subnetHint = lockKind === "container" ? t("srv.subnet_container_hint") : V.subnet_locked ? t("srv.subnet_locked_hint")
     : P === "socks" ? t("srv.socks_subnet_hint") : "";
-  return `
+  return `<div id="s-form"${srvSaving ? " inert" : ""}>
   <div class="savebar" id="s-bar" ${srvDirty() ? "" : "hidden"}><div class="ask-text"><span id="s-bar-text">${esc(t("rt.unsaved"))}</span><div id="s-bar-warn" class="warn-line"></div></div>
     <span class="actions"><button class="btn sm" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
   ${dnsSection()}
@@ -132,10 +141,10 @@ function viewServer() {
   ${awg && SRV.can_init ? srvCreate() : ""}
   <div class="grid2 pair">
     <section class="section">
-      <div class="section-head"><h2>${esc(t("srv.title_of", { proto: name }))}</h2>${awg && SRV.running ? `<button class="btn" id="s-restart">${esc(t("srv.restart"))}</button>` : ""}</div>
+      <div class="section-head"><h2>${esc(t("srv.title_of", { proto: name }))}</h2>${awg ? `<button class="btn" id="s-restart" ${SRV.running ? "" : "hidden"}>${esc(t("srv.restart"))}</button>` : ""}</div>
       <div class="panel panel-pad">
         ${srvSwitch()}
-        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>
+        <div class="kv" id="s-kv" style="margin-bottom:14px">${srvKv()}</div><div id="s-port-hint">${socksPortHint()}</div>
         <div class="row2">
           <label class="field"><span>${esc(t(socks ? "srv.port_tcp_udp" : "srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}>${needConfigs("w-port", socks ? "srv.need_links" : undefined)}</label>
           <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${socks ? "" : needConfigs("w-addr")}${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
@@ -171,7 +180,7 @@ function viewServer() {
     </div>
   </section>` : ""}
   ${shapingSection()}
-  ${awg ? engineSection() : ""}`;
+  ${awg ? engineSection() : ""}</div>`;
 }
 /** «DNS» — один на все протоколы (владелец 2026-12-10 12:29; имя блока — владелец 17:48), блок над выбором протокола (Р30, вариант 1:
     что выше кнопок протоколов — для всех, ниже — для выбранного; при смене протокола блок не меняется). Поля — общие
@@ -187,15 +196,12 @@ function dnsSection() {
           <label class="check"><input type="checkbox" data-field="panel_dns" id="s-pdns" ${SRV.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
           ${needConfigs("w-pdns")}${needConfigs("w-pdns-on", "srv.pdns_on_configs")}
           <span class="hint">${esc(t("srv.panel_dns_hint", { addr: addrs.join(", ") || "—" }))}</span>
-          ${panelDnsStatus()}
+          <div id="s-dns-state">${panelDnsStatus()}</div>
         </div>
       </div>
       <div>
         <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
           `<option value="${m}" ${(SRV.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
-        <div class="field">
-          
-        </div>
       </div>
     </div></div>
   </section>`;
@@ -213,15 +219,20 @@ function srvProtoPick() {
     закрыт…» у одного выключенного нет (владелец 2026-12-09: «убрать» — у всех протоколов; выключен — видно по галочке и
     «Состоянию») */
 function srvSwitch() {
-  const on = srvOn(), all = srvAllOff(on), awg = srvProto === "awg";
+  const on = srvOn(), all = srvAllOff(on);
   return `<div class="field">
-    <label class="check"><input type="checkbox" data-field="${srvField(awg ? "awg_on" : "on")}" id="s-on" ${on ? "checked" : ""}><span>${esc(t("srv.on_of", { proto: protoName() }))}</span></label>
+    <label class="check"><input type="checkbox" data-field="${srvField(srvProto === "awg" ? "awg_on" : "on")}" id="s-on" ${on ? "checked" : ""}><span>${esc(t("srv.on_of", { proto: protoName() }))}</span></label>
     <span class="field-warn" id="w-alloff" ${all ? "" : "hidden"}>${esc(t("srv.all_off"))}</span>
-    ${awg && SRV.pending ? `<span class="field-warn" id="w-pending">${esc(t("srv.pending"))}</span>` : ""}
-    ${awg && (SRV.hand || SRV.absent && !SRV.can_init) ? `<span class="field-warn" id="w-hand">${esc(t(SRV.gone ? "srv.awg_gone" : "srv.hand_line"))}</span>` : ""}
+    <div id="s-notes">${srvNotes()}</div>
     ${srvProto === "socks" ? `<span class="hint">${esc(t("srv.socks_plain"))}</span>` : ""}
   </div>
   ${srvProto === "socks" ? socksAccept(on) : ""}`;
+}
+/** строки AmneziaWG под выключателем: правки ждут включения; контейнер остановлен командой Docker или его нет */
+function srvNotes() {
+  if (srvProto !== "awg") return "";
+  return (SRV.pending ? `<span class="field-warn" id="w-pending">${esc(t("srv.pending"))}</span>` : "")
+    + (SRV.hand || SRV.absent && !SRV.can_init ? `<span class="field-warn" id="w-hand">${esc(t(SRV.gone ? "srv.awg_gone" : "srv.hand_line"))}</span>` : "");
 }
 /** «Принимать подключения» сервера SOCKS5 (Р27, С27): две галочки сразу под выключателем, по умолчанию обе; видны, пока он
     отмечен (у выключенного важно одно — порт закрыт). Одна «Из локальной сети» — оранжевая строка: порт закрыт снаружи, адреса
@@ -255,26 +266,37 @@ function srvKv() {
   const kind = V.kind;
   const where = kind === "host" ? t("srv.kind_host_of", { proto: protoName() }) : kind === "container" ? t("srv.kind_container")
     : kind === "demo" ? "demo" : "—";
-  const state = !srvOn() ? "off" : awg && SRV.hand && !SRV.gone ? "hand" : V.running ? "on" : "down";
   const dns = V.dns_configs || [];
   return `<div><span>${esc(t("srv.kind"))}</span><b>${esc(where)}</b></div>
           <div><span>${esc(t("sy.iface"))}</span><b>${esc(V.iface || "—")}</b></div>
           ${awg && !SRV.absent ? `<div><span>${esc(t("srv.version"))}</span><b>${esc(SRV.version ? "AWG " + SRV.version : "WireGuard")}</b></div>` : ""}
-          <div><span>${esc(t("srv.state"))}</span><b${state === "on" ? "" : ' class="warn-text"'}>${esc(t("srv.st_" + state))}</b></div>
+          <div><span>${esc(t("srv.state"))}</span>${srvStateHtml()}</div>
           ${dns.length ? `<div><span>${esc(t("srv.dns_configs"))}</span><b><bdi dir="ltr">${esc(dns.join(", "))}</bdi></b></div>` : ""}`;
+}
+/** «Состояние»: «не работает» в первые секунды после своего «Сохранить» — ещё «запускается» (Ч2б2.13) */
+function srvStateHtml() {
+  const st = srvState(), wait = st === "down" && Date.now() < srvWaitTill;
+  return `<b${st === "on" || wait ? "" : ' class="warn-text"'}>${esc(t(wait ? "eng.starting" : "srv.st_" + st))}</b>`;
 }
 /** Шапка сервера SOCKS5 (Р26, Р29): где работает — свой контейнер в обоих режимах (С23; в режиме хоста — без сети Docker, с
     «кабелем» к хосту, но тоже контейнер), состояние — работает (вход запущен и слушает порт) / выключен / не работает; у
     включённого — «Неверный пароль за сутки: N · с M адресов» (С28: счётчик вместо сообщений в Telegram) */
 function socksKv() {
   const V = srvView(), on = srvOn();
-  const state = !on ? "off" : V.running && V.listening ? "on" : "down";
   // «214 · с 37 адресов» (Р29): в fa точка «·» рядом с цифрой читается как цифра ноль (۰) — разделитель у каждого языка свой
   const fails = V.fails_day ? t("srv.socks_fails_n", { n: V.fails_day, from: t("srv.socks_from_addrs", { n: V.fail_addrs_day || 0 }) })
     : fmtNum(0);
   return `<div><span>${esc(t("srv.kind"))}</span><b>${esc(V.kind ? t("srv.kind_container") : "—")}</b></div>
-          <div><span>${esc(t("srv.state"))}</span><b${state === "on" ? "" : ' class="warn-text"'}>${esc(t("srv.st_" + state))}</b></div>
+          <div><span>${esc(t("srv.state"))}</span>${srvStateHtml()}</div>
           ${on && V.available !== false ? `<div><span>${esc(t("srv.socks_fails"))}</span><b>${esc(fails)}</b></div>` : ""}`;
+}
+/** Строка под «Состоянием» SOCKS5 (решения Ч, Ч3б.04; слова — ответ владельца Г): порт закрывает и то, чего панель не видит, —
+    файрвол хостинга, своя таблица nftables сервера, — а «Состояние» — «работает». Только у работающего, открытого «Из интернета»: «не
+    работает» файрволом не лечится */
+function socksPortHint() {
+  const V = srvView();
+  if (srvProto !== "socks" || !srvOn() || !V.running || !V.listening || V.port == null || (V.accept || {}).internet === false) return "";
+  return `<p class="small muted" style="margin-top:-6px">${esc(t("srv.socks_port_hint", { port: V.port }))}</p>`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
 /** движок AmneziaWG: чем работают сервер и туннели к выходам, выбор для выходов, установка модуля ядра */
@@ -374,25 +396,27 @@ async function engChoose(v, from) {
   try {
     const r = await api("POST", "engine/choose", { engine: v });
     if (r.action === "install") { engWatching = true; engWatch(); }
-    else toast(t(r.reboot ? "eng.go_reboot" : "srv.restarting"));
+    else toast(t(r.reboot ? "eng.go_reboot" : r.action === "saved" ? "toast.settings_saved" : "srv.restarting"));
   } catch (e) { toast(e.message, true); }
   engChoosing = false;
-  await refresh();
-  if (tab === "server") render();
+  await refresh(true);
+  drawEngine();
 }
 
 /** Блок «Движок AmneziaWG» заново, если он изменился. Вкладку «Сервер» опрос не перерисовывает (поля формы), а после
  *  смены движка сервер перезапускается и определяется заново: без этого блок до перезагрузки страницы показывал
- *  прежний движок и не подсвечивал выбранный (владелец, 2026-11-20). Пока ставится модуль, блок ведёт engWatch. */
+ *  прежний движок и не подсвечивал выбранный (владелец, 2026-11-20). Пока ставится модуль — он же (engWatch). */
 function drawEngine() {
   const el = $("#engine");
-  if (!el || engChoosing || ((engJob || (S.awg_engine || {}).install || {}).state) === "running") return;
+  if (!el || engChoosing) return;
   const tpl = document.createElement("template");
   tpl.innerHTML = engineSection().trim();
   const fresh = tpl.content.firstElementChild;
   if (!fresh || fresh.outerHTML === el.outerHTML) return;
   el.replaceWith(fresh);
   bindEngine(fresh);
+  const log = $("#eng-log");
+  if (log) log.scrollTop = log.scrollHeight;
 }
 function bindEngine(root) {
   $$("[data-eng-choose]", root).forEach((b) => b.onclick = () => engChoose(b.dataset.engChoose, b));
@@ -433,7 +457,7 @@ function engInstallHtml(E, m) {
 
 async function engAction(act, b) {
   if (act === "open") { goTab("server"); setTimeout(() => { const el = $("#engine"); if (el) el.scrollIntoView(); }, 50); return; }
-  if ((act === "hide" || act === "restart") && srvKeepTyped()) return;
+  if (["hide", "restart", "install"].includes(act) && srvKeepTyped()) return;
   if (act === "hide") {
     try { await api("PUT", "engine", { hidden: S.awg_engine.notice }); await refresh(); } catch (e) { toast(e.message, true); }
     return;
@@ -457,17 +481,18 @@ async function engAction(act, b) {
   }
 }
 
-/** Пока модуль ставится — журнал раз в 2 с; по окончании — предложить перезапуск сервера. */
+/** Пока модуль ставится — журнал раз в 2 с; по окончании — предложить перезапуск сервера. Меняется только блок «Движок» и
+    полоса сверху: вкладка целиком здесь рисовалась раз в 2 с и стирала набранное в её полях (Ч2б2.02) */
 function engWatch() {
   clearTimeout(engTimer);
   const tick = async () => {
     try { engJob = await api("GET", "engine/install"); } catch { engTimer = setTimeout(tick, 4000); return; }
     const log = $("#eng-log");
     if (log) { log.textContent = (engJob.log || []).join("\n"); log.scrollTop = log.scrollHeight; }
-    else if (tab === "server") render();
+    else drawEngine();
     if (engJob.state === "running") { engTimer = setTimeout(tick, 2000); return; }
-    await refresh();
-    if (tab === "server") render();
+    await refresh(true);
+    drawEngine();
     if (!engWatching) return;
     engWatching = false;
     if (engJob.state === "done") {
@@ -479,7 +504,8 @@ function engWatch() {
   };
   tick();
 }
-/** общее ограничение скорости клиентов протокола (Р4: своё у каждого; своё сохранение, без перезапуска интерфейса) */
+/** общее ограничение скорости клиентов протокола (Р4: своё у каждого). Сохраняется общей полосой (Ч2б2.01): со своей кнопкой
+    «Сохранить» набранное пропадало без слова — полоса сверху писала «Настройки сохранены», а ограничения не было */
 function shapingSection() {
   const sh = srvView().shaping || {}, f = srvField("shaping");
   return `
@@ -491,7 +517,6 @@ function shapingSection() {
         <label class="field"><span>${esc(t("sh.down"))}</span><input type="text" id="sh-down" data-field="${f}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.down || ""}"></label>
         <label class="field"><span>${esc(t("sh.up"))}</span><input type="text" id="sh-up" data-field="${f}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${sh.up || ""}"></label>
       </div>
-      <button class="btn primary" id="sh-save">${esc(t("btn.save"))}</button>
     </div>
   </section>`;
 }
@@ -522,19 +547,21 @@ function needConfigs(id, key = "srv.need_configs") {
 let srvAddrAsk = null;   // что сервер сказал о переносе адресов (confirm: false): строки в полосе, «Сохранить» ещё раз — да
 let srvEdits = 0;        // правки полей «Сервера»: ответ сервера на вопрос, пока поля правили, не принимается (А7)
 // поля выбранного протокола и общего блока DNS, набранное в которых несохранённое (галочки — SRV_BOXES)
-const SRV_INPUTS = ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr"];
+const SRV_INPUTS = ["#s-in", "#s-extra", "#s-out-main", "#s-out", "#s-dns", "#s-pdns-enc", "#s-mtu", "#s-ka", "#s-port", "#s-addr",
+  "#sh-down", "#sh-up"];
 const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on", "#s-acc-net", "#s-acc-local"];
 /** галочка протокола в форме: включена ли (нет её — как сохранено) */
 function srvBox(sel, saved) { const el = $(sel); return el ? el.checked : saved; }
 /** что меняется в несохранённом: серверные параметры маскировки (только AmneziaWG), порт, подсеть */
 function srvChanges() {
   const V = srvView();
-  const changed = srvProto === "awg" ? Object.keys(SRV.params).filter((k) => (srvDraft[k] || "") !== (SRV.params[k] || "")) : [];
+  const d = srvDraft || SRV.params;
+  const changed = srvProto === "awg" ? Object.keys(SRV.params).filter((k) => (d[k] || "") !== (SRV.params[k] || "")) : [];
   const pe = $("#s-port"), addr = $("#s-addr");
   const pt = pe && !pe.disabled ? pe.value.trim() : "";
-  const port = pt === "" || +pt === 0 ? V.port : +pt;
+  const port = pe && !pe.disabled ? +pt : V.port;      // пустое поле — 0: неверный порт, а не «прежний» (Ч6.33)
   return { changed, port, serverSide: changed.some((k) => SRV.param_meta[k].side === "server"),
-    portMoved: port !== V.port, subnet: !V.subnet_locked && !!addr && !addr.disabled && addr.value.trim() !== V.address };
+    portMoved: port !== V.port && port > 0, subnet: !V.subnet_locked && !!addr && !addr.disabled && addr.value.trim() !== V.address };
 }
 /** строки в полосе «Сохранить»: что будет при сохранении (раньше — окна браузера перед сохранением) */
 function srvBarWarn() {
@@ -586,7 +613,7 @@ function srvDirty() {
   if (!SRV || !srvDraft) return false;
   return Object.keys(SRV.params).some((k) => (srvDraft[k] || "") !== (SRV.params[k] || "")) || srvFieldsDirty();
 }
-/** набранное в полях адреса, порта, MTU, DNS и галочки (не параметры маскировки): перерисовка вкладки его стирает */
+/** набранное в полях адреса, порта, MTU, DNS, скорости и галочки (не параметры маскировки): перерисовка вкладки его стирает */
 function srvFieldsDirty() {
   if (!SRV || !SRV.exists) return false;
   const V = srvView(), acc = V.accept || {};
@@ -597,10 +624,6 @@ function srvFieldsDirty() {
       const el = $(sel); return el && el.dataset.orig !== undefined && el.value !== el.dataset.orig;
     });
 }
-/** ограничение скорости набрано и не сохранено (у него своя кнопка «Сохранить», полоса о нём не знает) */
-function shTyped() {
-  return ["#sh-down", "#sh-up"].some((sel) => { const el = $(sel); return el && el.dataset.orig !== undefined && el.value !== el.dataset.orig; });
-}
 /** кнопка, после которой вкладка «Сервер» перерисуется: несохранённое в полях — «Сначала сохраните» (глубокая проверка
     1.23.0: «Сгенерировать новые» и выбор движка молча стирали набранный адрес и DNS) */
 function srvKeepTyped(all = true) {
@@ -610,20 +633,146 @@ function srvKeepTyped(all = true) {
   return true;
 }
 /** Другой протокол (Р1): несохранённое — полоса «Сохраните или отмените изменения», как при уходе с вкладки (решение
-    2026-11-27), и вкладка остаётся на прежнем; набранное ограничение скорости — «Сначала сохраните» */
+    2026-11-27), и вкладка остаётся на прежнем */
 function srvPick(p) {
   if (p === srvProto) return;
   if (srvDirty()) { barLeave($("#s-bar")); return; }
-  if (shTyped()) { toast(t("srv.save_first"), true); return; }
   srvProto = p;
   srvAddrAsk = null;
   render();
 }
 async function loadServer() {
-  try { SRV = await api("GET", "server"); } catch (e) { SRV = { exists: false, error: e.message }; }
-  srvDraft = null;
-  if (tab === "server") render();
+  let v;
+  try { v = await api("GET", "server"); } catch (e) { v = { exists: false, error: e.message }; }
+  srvSet(v);
 }
+function srvSet(v) {
+  SRV = v;
+  srvDraft = null;
+  srvStale = false;
+  srvSeen = JSON.stringify((S && S.servers) || {});
+  if (tab === "server") render();
+  srvTick();
+}
+
+/* ------------------------------------- вкладка после «Сохранить» и при опросе (Ч2б2.13, Ч2б2.16, Ч2б2.04) */
+const SRV_WAIT = 20;        // с: столько после «Сохранить» сервер «запускается»; дольше — «не работает»
+let srvSaving = false;      // «Сохранить» отправлено, новой формы ещё нет: поля закрыты — набранное в них пропало бы
+let srvWaitTill = 0;        // до этого времени «не работает» — ещё «запускается», и вкладка переспрашивает раз в секунду
+let srvTimer = null;
+let srvStale = false;       // пока набирали, на сервере поменялись и поля: «Отменить» перечитает вкладку
+let srvDrawn = "";          // поля, с которыми вкладка нарисована (srvForm)
+let srvSeen = "", srvAsked = 0;      // состояние серверов (S.servers), при котором вкладка перечитана, и когда
+
+/** поля закрыты, пока «Сохранить» не кончится новой формой: набранное после нажатия стиралось без слова (Ч2б2.04) */
+function srvLock(on) {
+  srvSaving = on;
+  const el = $("#s-form");
+  if (el) el.inert = on;
+}
+/** GET server после «Сохранить»: процесс сервера сменился этим же сохранением — «не найден» и обрыв связи значат «спросить ещё
+    раз», а не пустая вкладка (Ч2б2.16) */
+async function srvFetch() {
+  for (let i = 0; ; i++) {
+    try { return await api("GET", "server"); } catch (e) {
+      if (i >= SRV_WAIT || !(e.key === "srv.no_server" || e.offline)) return { exists: false, error: e.message };
+    }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+}
+/** сохранено: вкладка перечитывает сервер и следит, пока он не поднимется */
+async function srvReload() {
+  srvDraft = null;                              // сохранено — уйти с вкладки можно
+  const bar = $("#s-bar");
+  if (bar) bar.hidden = true;
+  const v = await srvFetch();
+  await refresh(true);
+  srvSaving = false;
+  srvWaitTill = Date.now() + SRV_WAIT * 1000;
+  srvSet(v);
+}
+/** всё включённое работает — переспрашивать нечего (в демо — тоже: ни серверов, ни программы DNS там нет) */
+function srvSettled() {
+  if (SRV.kind === "demo") return true;
+  const st = srvProtos().filter((p) => srvView(p).available !== false).map((p) => srvState(p));
+  const dns = SRV.panel_dns_state;
+  return !st.includes("down") && (!SRV.panel_dns || !st.includes("on") || !!dns && dns.state !== "error");
+}
+/** раз в секунду после «Сохранить», пока сервер не поднимется, не дольше SRV_WAIT: раньше вкладка спрашивала один раз, через доли
+    секунды, и «не работает» оставалось на экране у работающего сервера (Ч2б2.13) */
+function srvTick() {
+  clearTimeout(srvTimer);
+  if (!srvWaitTill || tab !== "server" || srvSaving || !SRV || !SRV.exists) return;
+  if (srvSettled() || Date.now() >= srvWaitTill) { srvWaitTill = 0; srvDraw(); return; }
+  srvTimer = setTimeout(async () => { await srvAsk(); srvTick(); }, 1000);
+}
+/** перечитать сервер, не трогая набранного */
+async function srvAsk() {
+  const was = SRV;
+  srvAsked = Date.now();
+  srvSeen = JSON.stringify(S.servers || {});
+  let v;
+  try { v = await api("GET", "server"); } catch { return; }      // не ответила — спросит следующий раз
+  if (SRV === was && !srvSaving && tab === "server") srvTake(v);
+}
+/** Опрос: у серверов протоколов что-то изменилось (контейнер остановили командой Docker, сервер упал или поднялся, поменяли с
+    другого устройства) — вкладка перечитывает себя; расходится с шапкой панели — тоже, но не чаще раза в 15 с */
+function srvFollow() {
+  if (!SRV || !SRV.exists || srvSaving || srvWaitTill) return;
+  const now = new Map(Object.entries(S.servers || {}));
+  const off = srvProtos().some((p) => now.has(p) && srvView(p).available !== false && now.get(p) !== srvState(p));
+  if (JSON.stringify(S.servers || {}) !== srvSeen || off && Date.now() - srvAsked > 15000) srvAsk();
+}
+// что на вкладке — состояние, а не поле: меняется само, пока в полях набирают
+const SRV_LIVE = ["running", "failed", "hand", "gone", "pending", "all_off", "kind", "iface", "conf", "version", "dns_configs",
+  "panel_dns_state", "panel_dns_addr", "panel_dns_addrs", "addrs", "v6_listen", "listening", "online", "users", "fails_day",
+  "fail_addrs_day", "local_hosts"];
+/** поля ответа без состояния — одной строкой: с какими нарисована вкладка и какие они теперь */
+function srvForm(v) {
+  const cut = (o) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !SRV_LIVE.includes(k)));
+  const rest = Object.fromEntries((v.protos || []).filter((p) => p !== "awg").map((p) => [p, cut(new Map(Object.entries(v)).get(p))]));
+  return JSON.stringify({ ...cut(v), ...rest });
+}
+/** новый ответ GET server: поменялись и поля (сервер создан, настройки с другого устройства) и в форме ничего не набирают —
+    вкладка заново; иначе — только состояние */
+function srvTake(v) {
+  if (!v || !v.exists) return;
+  const a = document.activeElement, main = $("#main");
+  const busy = srvDirty() || typedFields().length || !!a && !!main && main.contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName);
+  if (srvForm(v) !== srvDrawn) {
+    if (!busy) { SRV = v; srvDraft = null; srvStale = false; render(); return; }
+    srvStale = true;
+  }
+  for (const p of srvProtos()) {
+    const from = new Map(Object.entries(p === "awg" ? v : new Map(Object.entries(v)).get(p) || {}));
+    Object.assign(srvView(p), Object.fromEntries(SRV_LIVE.filter((k) => from.has(k)).map((k) => [k, from.get(k)])));
+  }
+  srvDraw();
+}
+/** состояние на вкладке — по SRV, поля не трогаются */
+function srvDraw() {
+  if (tab !== "server" || !SRV || !SRV.exists) return;
+  const put = (sel, html) => {
+    const el = $(sel);
+    if (!el) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    if (tpl.innerHTML !== el.innerHTML) el.innerHTML = html;
+  };
+  put("#s-kv", srvKv());
+  put("#s-port-hint", socksPortHint());
+  put("#s-notes", srvNotes());
+  put("#s-dns-state", panelDnsStatus());
+  const rs = $("#s-restart"), host = $("#s-in");
+  if (rs) rs.hidden = !SRV.running;
+  if (host) put("#s-in-hint", clientHostHint(host.value));
+}
+// полоса и оранжевые строки — по набранному в полях
+let srvShowBar = () => {};
+kept.server = () => {
+  ["#s-in", "#s-out-main"].forEach((sel) => { const el = $(sel); if (el && el.onchange) el.onchange(); });
+  srvShowBar();
+};
 bind.server = () => {
   const retry = $("#s-retry");
   if (retry) retry.onclick = () => { SRV = null; render(); };
@@ -633,8 +782,8 @@ bind.server = () => {
       create.disabled = true;
       try {
         await api("POST", "server/init", { port: +$("#i-port").value, subnet: $("#i-subnet").value.trim() });
-        toast(t("toast.server_created")); SRV = null; await refresh();
-      } catch (e) { toast(e.message, true); create.disabled = false; }
+        toast(t("toast.server_created")); await srvReload();
+      } catch (e) { toast(e.message, true); markField(e, $("#main")); create.disabled = false; }
     };
   }
   if (!SRV || !SRV.exists) return;
@@ -647,19 +796,8 @@ bind.server = () => {
     flashBar($("#s-bar"));
     return true;
   };
-  ["#sh-down", "#sh-up"].forEach((sel) => { const el = $(sel); if (el) el.dataset.orig = el.value; });
-  $("#sh-save").onclick = async () => {
-    if (saveFirst()) return;
-    const b = $("#sh-save"); b.disabled = true;
-    // своё у каждого протокола (Р4): у AmneziaWG — вверху тела, у других — в своём блоке (одна проверка, _section_patch)
-    const sh = { down: $("#sh-down").value.trim() || null, up: $("#sh-up").value.trim() || null };
-    try {
-      await api("PUT", "server", srvProto === "awg" ? { shaping: sh } : { [srvProto]: { shaping: sh } });
-      toast(t("toast.saved_applying")); SRV = null; await refresh(); loadServer();
-    } catch (e) { toast(e.message, true); markField(e, $("#main")); }
-    b.disabled = false;
-  };
   const showBar = () => {
+    if (!SRV || !SRV.exists) return;              // поле убирают со страницы вместе с вкладкой — браузер шлёт его «change»
     srvAddrAsk = null;                            // поля изменились — сервер спросит о переносах заново
     srvEdits++;
     $("#s-bar").hidden = !srvDirty();
@@ -668,6 +806,7 @@ bind.server = () => {
     $("#s-bar-warn").innerHTML = srvBarWarn().map((x) => `<div>${esc(x)}</div>`).join("");
     srvFieldWarns();
   };
+  srvShowBar = showBar;
   SRV_INPUTS.forEach((sel) => {
     const el = $(sel); if (!el) return;
     el.dataset.orig = el.value; el.oninput = showBar; el.onchange = showBar;
@@ -712,16 +851,17 @@ bind.server = () => {
     render();
     toast(t("toast.generated"));
   };
-  $("#s-reset").onclick = () => { srvDraft = null; render(); };
+  $("#s-reset").onclick = () => { srvDraft = null; if (srvStale) SRV = null; render(); };
   $("#s-save").onclick = async () => {
     const P = srvProto, V = srvView(), awg = P === "awg", c = srvChanges();
     const changed = {};
     for (const k of c.changed) changed[k] = srvDraft[k] || "";
-    // пустое поле или 0 — порт не меняется; неверный порт — ошибка у поля сразу
+    // неверный порт — ошибка у поля сразу; пустые порт и подсеть — тоже (Ч6.33: «Настройки сохранены», а порт прежний)
     const addr = $("#s-addr").value.trim(), port = c.port;
     const portErr = port === V.port ? null : !Number.isInteger(port) || port < 1 || port > 65535 ? t("srv.bad_port")
       : port === 53 ? t("srv.port_dns", { port }) : null;      // 53 — DNS на сервере
     if (portErr) { toast(portErr, true); markField({ field: srvField("port") }, $("#main")); return; }
+    if (!addr && !$("#s-addr").disabled) { toast(t("srv.bad_subnet"), true); markField({ field: srvField("address") }, $("#main")); return; }
     if (!socksAcceptOk()) { toast(t("srv.socks_accept_none"), true); markField({ field: "socks.accept" }, $("#main")); return; }
     // перезапуск сервера и клиенты из приложения AmneziaVPN — уже в полосе (srvBarWarn): «Сохранить» и есть «да».
     // Адреса (1.25.0): сначала сервер говорит, что переедет и где стоят убранные адреса (confirm: false) — это
@@ -736,9 +876,11 @@ bind.server = () => {
     const f = {};
     if (typed("#s-in") || typed("#s-extra")) Object.assign(f, { client_host: $("#s-in").value, extra_hosts: $("#s-extra").value });
     if (typed("#s-out-main") || typed("#s-out")) Object.assign(f, { out_main: $("#s-out-main").value, out_hosts: $("#s-out").value });
-    // DNS в конфигах клиентов зависит от «DNS на сервере» (адрес сервера и первый из серверов DNS)
-    if (typed("#s-dns") || typed("#s-pdns-enc") || flip("#s-pdns", SRV.panel_dns))
-      Object.assign(dns, { client_dns: $("#s-dns").value, panel_dns: $("#s-pdns").checked, panel_dns_enc: $("#s-pdns-enc").value });
+    // каждое поле DNS — само по себе (Ч2б2.03: все три вместе возвращали серверы DNS, которые поменяли с другого устройства);
+    // вопросу «не отвечает по DoH» недостающее сервер берёт из сохранённого (_dns_enc_ask)
+    if (typed("#s-dns")) dns.client_dns = $("#s-dns").value;
+    if (flip("#s-pdns", SRV.panel_dns)) dns.panel_dns = $("#s-pdns").checked;
+    if (typed("#s-pdns-enc")) dns.panel_dns_enc = $("#s-pdns-enc").value;
     if (flip("#s-dock", V.docker_visible)) f.docker_visible = $("#s-dock").checked;
     if (flip("#s-c2c", V.client_to_client)) f.client_to_client = $("#s-c2c").checked;
     // «Принимать подключения» (Р27) — обе галочки вместе: одна в запросе значила бы «другая — да» (users.check_socks_accept)
@@ -748,23 +890,26 @@ bind.server = () => {
     if (flip("#s-on", srvOn())) f[awg ? "awg_on" : "on"] = $("#s-on").checked;      // выключатель (Р3)
     if (typed("#s-mtu")) f.client_mtu = +$("#s-mtu").value;
     if (typed("#s-ka")) f.client_keepalive = $("#s-ka").value.trim();
+    // «Загрузка» и «Отдача» — вместе: без одной из них сервер её снял бы (checks.shaping_limits)
+    if (typed("#sh-down") || typed("#sh-up"))
+      f.shaping = { down: $("#sh-down").value.trim() || null, up: $("#sh-up").value.trim() || null };
     if (Object.keys(changed).length) f.params = changed;
     if (port !== V.port) f.port = port;
     if (!V.subnet_locked && typed("#s-addr")) f.address = addr;
     const body = awg ? { confirm: !!srvAddrAsk, ...dns, ...f }
       : { confirm: !!srvAddrAsk, ...dns, ...(Object.keys(f).length || !Object.keys(dns).length ? { [P]: f } : {}) };
-    $("#s-save").disabled = true;
+    srvLock(true);
     const edits = srvEdits;
     try {
       const r = await api("PUT", "server", body);
       if (r.confirm) {
         // поля правили, пока ждали ответа: он о прежних полях — не принимать (иначе второе «Сохранить» сохранило бы
         // новые адреса без вопроса о них); сохранено ничего не было, «Сохранить» спросит заново
-        if (edits !== srvEdits) { $("#s-save").disabled = false; return; }
+        srvLock(false);
+        if (edits !== srvEdits) return;
         srvAddrAsk = addrConfirmText(r.confirm).split("\n\n");
         $("#s-bar-warn").innerHTML = srvBarWarn().map((x) => `<div>${esc(x)}</div>`).join("");
         flashBar($("#s-bar"));
-        $("#s-save").disabled = false;
         return;
       }
       toast(t(r.restarted ? "toast.server_restarted" : "toast.settings_saved"));
@@ -780,8 +925,8 @@ bind.server = () => {
         if (r.configs) toast(t("toast.relink"));
         if (r.dns_changed) toast(t("toast.reimport"));
       } else if (r.server_side_changed || r.host_changed || r.dns_changed || r.configs || moved) toast(t("toast.reimport"));
-      SRV = null; srvDraft = null; await refresh(); loadServer();
-    } catch (e) { toast(e.message, true); markField(e, $("#main")); $("#s-save").disabled = false; }
+      await srvReload();
+    } catch (e) { srvLock(false); toast(e.message, true); markField(e, $("#main")); }
   };
 };
 
@@ -799,6 +944,10 @@ function panelDnsStatus() {
     // ошибка сертификата при DoH/DoT — адрес шифрования не умеет: сказать словами, что выбрать (Л2.05)
     + (d.upstream_error ? `<div class="small warn-text">${esc(/certificate/i.test(d.upstream_error) && (d.encrypt === "doh" || d.encrypt === "dot")
       ? t("srv.pdns_cert", { mode: t("srv.pdns_mode_" + d.encrypt) }) : t("srv.panel_dns_upfail", { error: d.upstream_error }))}</div>` : "")
+    // адрес одного из протоколов не открылся (занят): его клиентам не отвечает никто, остальным — да (Ч1а.03)
+    + (d.closed ? `<div class="small warn-text">${esc(tm(d.closed))}</div>` : "")
+    // имена остаются без ответа, хотя серверы DNS на связи (перегрузка, медленный сервер): раньше здесь было «Работает» (Ч1а.09)
+    + (d.unanswered ? `<div class="small warn-text">${esc(t("srv.pdns_unanswered", { pct: d.unanswered }))}</div>` : "")
     // серверы DNS не отвечают на пути «Напрямую» (с адреса системы или «Напрямую — адрес»)
     + (d.direct_down ? `<div class="small warn-text">${esc(t("srv.pdns_direct_down"))}</div>` : "")
     // сервер DNS, который не ответил имени и своей проверке, спрашивается последним — отвечает следующий (этап 2.3, часть
