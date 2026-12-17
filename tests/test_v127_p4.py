@@ -172,7 +172,8 @@ class TextsTest(unittest.TestCase):
 STUBS = r"""
 "use strict";
 const LOG = { leave: 0, render: 0, toast: [], flash: 0 };
-const bind = {};
+const bind = {}, kept = {};
+const typedFields = () => [], document = { activeElement: null };
 let tab = "server", S = null, LANG = "ru";
 const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard", socks: "SOCKS5" };
 function t(k, p) { return p ? k + JSON.stringify(p) : k; }
@@ -383,9 +384,9 @@ class PageTest(unittest.TestCase):
         box = {"#s-on": {"checked": False}}
         out = node_page('srvPick("wg"); return [srvProto, LOG.leave];', srv_view(), dom=box)
         self.assertEqual(out, ["awg", 1])                              # снятый выключатель — тоже несохранённое
-        sh = {"#sh-down": {"value": "5", "dataset": {"orig": ""}}}
+        sh = {"#sh-down": {"value": "5", "dataset": {"orig": ""}}}         # скорость — такое же поле (решения Ч, Ч2б2.01)
         out = node_page('srvPick("wg"); return [srvProto, LOG.leave, LOG.toast];', srv_view(), dom=sh)
-        self.assertEqual(out, ["awg", 0, ["srv.save_first"]])
+        self.assertEqual(out, ["awg", 1, []])
         out = node_page('srvPick("wg"); return [srvProto, LOG.leave, LOG.render];', srv_view())
         self.assertEqual(out, ["wg", 0, 1])
 
@@ -453,10 +454,11 @@ class SourceTest(unittest.TestCase):
         self.assertIn('$$("[data-proto]").forEach((b) => b.onclick = () => srvPick(b.dataset.proto));', js)
 
     def test_shaping_per_protocol(self):
+        # скорость — поле протокола (Р4), сохраняется общей полосой: своей кнопки нет (решения Ч, Ч2б2.01). Что и куда уходит —
+        # test_v126_l2.ServerFormDiffTest
         js = read("app", "static", "js", "server.js")
-        save = js.split('$("#sh-save").onclick', 1)[1].split("\n  };", 1)[0]
-        self.assertIn('api("PUT", "server", srvProto === "awg" ? { shaping: sh } : { [srvProto]: { shaping: sh } })', save)
-        self.assertNotIn('"settings"', save)
+        self.assertIn('"#sh-down", "#sh-up"];', js.split("const SRV_INPUTS = ", 1)[1].split("\n", 2)[1])
+        self.assertNotIn("sh-save", js)
 
     def test_lines_are_field_warn(self):
         js = read("app", "static", "js", "server.js")

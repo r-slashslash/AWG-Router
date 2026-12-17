@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import ipaddress
 import logging
 import re
@@ -271,7 +272,25 @@ class ServerManager:
             if w is None:
                 raise UserError(Msg("srv.no_socks" if proto == "socks" else "srv.no_wg"))
             return w
-        return server_of(t)
+        return self._alive(server_of(t))
+
+    def _alive(self, s: system.Target) -> system.Target:
+        """Сервер с нынешним процессом. Контейнер только что сделан заново (новый порт, подсеть, маскировка), перезапущен или
+        остановлен (выключатель, восстановление копии), а цель прохода — ещё прежняя: её файлы читались через исчезнувший
+        процесс, и до следующего прохода любое сохранение и действие с клиентом отвечало «Сервер не найден» (Ч2б2.16, Ч2а3.05).
+        Работает — он же с новым процессом (system.target_again); выключен или остановлен командой Docker — его файлы, как у
+        выключенного; иначе (упал, запускается, Docker молчит) — как есть."""
+        if not isinstance(s, system.ContainerTarget) or not s.gone():
+            return s
+        try:
+            now = system.target_again(s)
+            if now is None and s.proto == "awg":
+                on = self.e.awg_on(self.e.store.snapshot())
+                if not on or system.awg_hand_stopped() == s.name:
+                    now = system.awg_off_container(s.name, hand=on)
+        except (system.SysError, OSError, http.client.HTTPException):
+            return s
+        return now or s
 
     def _proto_server(self, proto: str) -> system.Target | None:
         """Сервер протокола, кроме AmneziaWG, которому сейчас можно писать клиентов: WireGuard — работающий; SOCKS5 —
@@ -280,7 +299,9 @@ class ServerManager:
         пользователей для правил, урок Ц1-02). Выключен — None."""
         t = self.e.target
         s = server_of(t, proto)
-        if s is None and proto == "socks" and isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
+        if s is not None:
+            return self._alive(s)
+        if proto == "socks" and isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
             f = getattr(t, "socks_files", None)
             s = f if isinstance(f, system.Target) else None
         return s
@@ -837,7 +858,7 @@ class ServerManager:
             port = net = None
             if "port" in body:
                 try:
-                    awg_port = awgserver.parse(server_of(t).read_file(server_of(t).conf_path) or "").port
+                    awg_port = self.load(self._alive(server_of(t)), names=False)[0].port
                 except Exception:  # noqa: BLE001
                     awg_port = None
                 try:
@@ -945,12 +966,30 @@ class ServerManager:
         return ((r or {}).get("userData") or {}).get("clientName") or pk[:8]
 
     # -------------------------------------------------------------- сервер
+    VIEW_WAIT = 5.0             # с: сколько вкладка «Сервер» ждёт проход, когда процесса сервера уже нет
+
     def server_view(self) -> dict:
+        """Вкладка «Сервер». Процесса сервера уже нет, а Docker о нём ничего не сказал (упал, запускается, остановлен между двумя
+        проходами) — подождать проход, он найдёт цель заново, и только потом «Сервер не найден» (Ч2б2.16). Ждать — без замка
+        движка: проходу нужен он же."""
+        end = time.monotonic() + self.VIEW_WAIT
+        while True:
+            try:
+                return self._server_view()
+            except UserError:
+                t = self.e.target
+                s = server_of(t) if t else None
+                if not isinstance(s, system.ContainerTarget) or not s.gone() or time.monotonic() >= end:
+                    raise
+            self.e.trigger()
+            time.sleep(0.25)
+
+    def _server_view(self) -> dict:
         st = self.e.store.snapshot()
         t = self.e.target
         if not t:
             return {"exists": False}
-        t = server_of(t)
+        t = self._alive(server_of(t))
         # контейнера AmneziaWG (или сервера на хосте) нет вовсе (Ч2а2.01): вкладка — как всегда: DNS, WireGuard и SOCKS5 ведут
         # отсюда; файлов нет — у AmneziaWG пустые поля (absent), на хосте — форма «Создать сервер»
         gone = isinstance(t, system.AwgOff) and t.missing
@@ -964,7 +1003,7 @@ class ServerManager:
         return {
             # выключатель (этап 2.3, часть 1б; Р3): выключены оба — ни один клиент не подключится (оранжевая строка, часть 4);
             # kind — чем он был бы включённым (выключенный — его файлы, system.AwgOff)
-            "awg_on": awg_on, "running": not isinstance(t, system.AwgOff),
+            "awg_on": awg_on, "running": not isinstance(t, system.AwgOff), "failed": self._failed("awg"),
             # остановлен командой Docker при включённом выключателе (часть 1г): строка «запустите его или выключите» — часть 4
             "hand": bool(getattr(t, "hand", False)),
             "gone": gone, "absent": gone and not t.exists,
@@ -1013,13 +1052,19 @@ class ServerManager:
             "socks": self.socks_view(st),               # вход SOCKS5 и его поля (этап 2.4, часть 4; вкладка — часть 4б)
         }
 
+    def _failed(self, proto: str) -> bool:
+        """Прошлый проход видел сервер протокола лежащим (Engine.servers_now: интерфейса нет, вход закрыт — страж не встал):
+        «Состояние» вкладки говорит то же, что шапка панели (Ч2б2.14), хотя контейнер и работает."""
+        servers = getattr(self.e, "servers", None)
+        return isinstance(servers, dict) and servers.get(proto) == "down"
+
     # ------------------------------------------------------------ сервер WireGuard (этап 2.2; его поля — этап 2.3)
     def proto_view(self, st: dict, proto: str) -> dict:
         """Поля протокола для API (С10): адреса, «видят контейнеры» и «видят друг друга», MTU и keepalive, ограничение
         скорости. У AmneziaWG те же имена лежат прямо в server_view. DNS — общий (один на все протоколы, этап 2.4, часть
         2б) — в server_view."""
         sec = protos.section(st, proto)
-        out = {"on": protos.is_on(st, proto),
+        out = {"on": protos.is_on(st, proto), "failed": self._failed(proto),
                "client_host": sec.get("client_host") or "",
                "extra_hosts": sec.get("extra_hosts") or [],
                "out_hosts": srcaddr.out_hosts_of(st, proto),
@@ -1116,7 +1161,7 @@ class ServerManager:
             port = net = None
             if "port" in body:
                 try:
-                    awg_port = awgserver.parse(server_of(t).read_file(server_of(t).conf_path) or "").port
+                    awg_port = self.load(self._alive(server_of(t)), names=False)[0].port
                 except Exception:  # noqa: BLE001
                     awg_port = None
                 # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г): к нему вернёт неудачное включение

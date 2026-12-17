@@ -1627,8 +1627,8 @@ class UiHandlersTest(unittest.TestCase):
             body = _fn(self.js, head)
             self.assertIn("renderKeep()", body, head)
             self.assertNotRegex(body, r"(?<!Keep)\brender\(\)", head)
-        keep = _fn(self.js, "function renderKeep()")
-        self.assertLess(keep.index("typedFields()"), keep.index("render()"))
+        keep = _fn(self.js, "function renderKeep(skip = null)")
+        self.assertLess(keep.index("typedFields(skip)"), keep.index("render()"))
 
     def test_empty_client_name_says_so(self):
         body = _fn(self.js, "  const go = async () => {\n    const name = $(\"#n-name\")")

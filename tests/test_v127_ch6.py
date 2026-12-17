@@ -1047,7 +1047,9 @@ class DiedTest(da.LiveData):
         self.go()
         self.now += 100
         self.beat(age=40)
-        dns_mod.time.sleep.side_effect = lambda s: self.beat()
+        # пульс обновляет только сам второй взгляд: sleep подменён у всего процесса, и поток другого теста, который в нём спит,
+        # «оживлял» бы программу до первого взгляда
+        dns_mod.time.sleep.side_effect = lambda s: self.beat() if s == 1.5 else None
         self.assertFalse(self.e._dns_hung())
         dns_mod.time.sleep.assert_any_call(1.5)                 # не «последний вызов»: sleep подменён у всего процесса
 

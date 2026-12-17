@@ -34,6 +34,7 @@ SERVER_GRACE = 30        # с: столько интерфейса сервер�
 WG_HOST_RETRY = 60       # с: служба WireGuard на хосте не запустилась — следующая попытка не раньше
 SOCKS_WAIT = 15          # с: столько ждать первого ответа только что запущенной программы входа SOCKS5 (_socks_wait)
 SOCKS_MUTE = 25          # с: программа входа SOCKS5 молчит дольше (третий обычный проход) — событие
+PROBLEM_AFTER = 20       # с: сервер не работает дольше — шапка панели и бот говорят об этом (перезапуск — не мигает)
 SERVER_PAUSES = (60, 120, 300, 600, 1800)   # паузы между попытками поднять сервер, если не помогает, с
 KERNEL_GIVE_UP = 2       # столько перезапусков сервер не поднялся на модуле ядра — панель переводит его на amneziawg-go
 
@@ -103,6 +104,61 @@ class ServerMixin:
         # сразу, а не через RECONCILE_INTERVAL: в новой сети контейнера ещё нет наших правил (_hold_rules)
         self.wake.set()
         return True
+
+    # --------------------------------------------------- что не работает (решения Ч, Ч2б2.14)
+    def servers_now(self, t: system.Target | None, st: dict) -> dict[str, str]:
+        """Серверы протоколов и «DNS на сервере» — что о них знает проход, никого не спрашивая (программу SOCKS5 `/api/state`
+        ждал бы до 2 с): on | off | hand (контейнер остановлен командой Docker) | down. Цели нет — пусто: о ней говорит
+        target_error. Одна функция на шапку панели, вкладку «Сервер» и бота: до 1.27.0 сервер был один, и «цель есть, правила
+        стоят» значило «работает» — с тремя шапка оставалась зелёной, когда включённый лежит."""
+        if t is None or not t.exists:
+            return {}
+        get = lambda name: getattr(self, name, None)  # noqa: E731
+        srv = {p: system.server_of(t, p) for p in protos.PROTOS}
+        real = getattr(t, "kind", None) in ("router", "host")       # демо: серверов WireGuard и SOCKS5 нет
+        out = {}
+        for p in protos.PROTOS:
+            s = srv[p]
+            if not protos.is_on(st, p):
+                out[p] = "off"
+            elif p == "awg" and isinstance(s, system.AwgOff):
+                out[p] = "hand" if s.hand else "down"
+            elif p != "awg" and not real:
+                out[p] = "on"
+            else:
+                tail = "" if p == "awg" else "_" + p
+                shut = s is None or get("_guard_fail" + tail) == s.key       # страж не встал: вход закрыт
+                bad = {"awg": get("_awg_fail") or get("_srv_up") is False,
+                       "wg": get("_wg_fail") or get("_wg_down") is not None,
+                       "socks": get("_socks_fail") or get("_socks_port_fail") or get("_socks_mute")}.get(p)
+                out[p] = "down" if shut or bad else "on"
+        dns = get("dns_state")
+        if dns and dns.get("state") == "error":
+            out["dns"] = "down"
+        return out
+
+    def note_servers(self, now: float | None = None) -> None:
+        """После каждого прохода: что работает и с какого времени не работает (server_problem)."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            self.servers = self.servers_now(self.target, self.store.snapshot())
+            was = getattr(self, "_down_since", {})
+            self._down_since = {k: was.get(k, now) for k, v in self.servers.items() if v in ("down", "hand")}
+
+    def server_problem(self, now: float | None = None) -> str | None:
+        """Первое, что включено и не работает дольше PROBLEM_AFTER: awg | hand | wg | socks | dns. None — всё работает, ещё
+        запускается или об этом говорит другое (цели нет — target_error)."""
+        now = time.monotonic() if now is None else now
+        servers, since = getattr(self, "servers", {}), getattr(self, "_down_since", {})
+        for k in (*protos.PROTOS, "dns"):
+            if servers.get(k) in ("down", "hand") and now - since.get(k, now) >= PROBLEM_AFTER:
+                return "hand" if servers[k] == "hand" else k
+        return None
+
+    def all_servers_off(self) -> bool:
+        """Выключены все протоколы — работать некому (каждая новая установка): не «Работает»."""
+        servers = getattr(self, "servers", {})                     # пусто — цели ещё нет: не «выключены»
+        return all(servers.get(p) == "off" for p in protos.PROTOS)
 
     def _drop_module(self) -> None:
         """Сервер не поднимается на модуле ядра уже KERNEL_GIVE_UP перезапусков: модуль загружен — awg-quick

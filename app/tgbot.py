@@ -126,6 +126,10 @@ TEXTS = {
         "ps_uptime": "Время работы сервера", "ps_ram": "RAM", "ps_cores": "Ядра CPU",
         "ps_load": "Нагрузка CPU (1, 5, 15 мин)", "ps_online": "Клиентов онлайн",
         "ps_month": "Трафик за месяц", "ps_ok": "Работает", "ps_bad": "Сервер AmneziaWG недоступен",
+        "ps_bad_wg": "Сервер WireGuard не работает",
+        "ps_bad_socks": "Сервер SOCKS5 не работает",
+        "ps_bad_dns": "DNS на сервере не работает",
+        "ps_all_off": "Все серверы выключены",
         "ps_upd": "доступна {version}",
         "b_menu": "‹ Меню", "bk_done": "💾 Копия отправлена.", "cfg_done": "📱 Конфиг отправлен.",
         "cmd_panel": "Ссылка на панель", "b_panel": "🖥 Панель", "b_open": "🖥 Открыть панель",
@@ -244,7 +248,11 @@ TEXTS = {
         "ps_dns_off": "off", "ps_dns_err": "not working", "ps_dns_upfail": "DNS servers don't answer", "ps_uptime": "Server uptime", "ps_ram": "RAM",
         "ps_cores": "CPU cores", "ps_load": "CPU load (1, 5, 15 min)",
         "ps_online": "Clients online", "ps_month": "Traffic this month", "ps_ok": "Running",
-        "ps_bad": "AmneziaWG server unavailable", "ps_upd": "{version} available",
+        "ps_bad": "AmneziaWG server unavailable",
+        "ps_bad_wg": "WireGuard server isn't running",
+        "ps_bad_socks": "SOCKS5 server isn't running",
+        "ps_bad_dns": "DNS on the server isn't running",
+        "ps_all_off": "All servers are off", "ps_upd": "{version} available",
         "b_menu": "‹ Menu", "bk_done": "💾 Backup sent.", "cfg_done": "📱 Config sent.",
         "cmd_panel": "Link to the panel", "b_panel": "🖥 Panel", "b_open": "🖥 Open the panel",
         "pn_text": "🖥 <b>AWG Router panel</b>\n{url}",
@@ -308,16 +316,16 @@ TEXTS = {
         "b_add": "➕ 新建客户端", "b_backup": "💾 备份", "b_list": "‹ 客户端",
         "b_refresh": "🔄 刷新", "b_on": "▶️ 启用", "b_off": "⏸ 停用",
         "b_config": "📱 二维码和文件", "b_share": "🔗 个人链接", "b_days": "+30 天",
-        "b_gb": "+10 GB", "b_client": "👤 客户端", "b_check": "🔍 检查“{name}”",
+        "b_gb": "+10 GB", "b_client": "👤 客户端", "b_check": "🔍 检查「{name}」",
         "b_update": "⬆️ 更新到 {version}", "b_update_go": "✅ 是的，更新", "b_cancel": "取消",
         "st_default": "⭐ 默认出口：{out}",
         "st_balance": "⚖️ 出口负载均衡",
-        "st_balance_hint": "“设为默认”会关闭负载均衡。",
+        "st_balance_hint": "「设为默认」会关闭负载均衡。",
         "cd_exit_bal": "出口：{out}（负载均衡）",
         "ex_title": "<b>🌐 出口</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — 已停用",
         "ex_down": "🔴 {name} — 无法工作，其流量：{to}",
         "ex_quota": "📦 {name} — 限额已用完，其流量：{to}",
-        "o_direct": "直连", "o_block": "被阻止", "o_exit": "“{name}”", "o_direct_at": "直连 — {addr}",
+        "o_direct": "直连", "o_block": "被阻止", "o_exit": "「{name}」", "o_direct_at": "直连 — {addr}",
         "cl_title": "<b>👥 客户端</b> · {n}", "cl_empty": "没有客户端。",
         "cd_online": "🟢 在线", "cd_seen": "⚪ {ago}前在线", "cd_never": "⚪ 从未连接",
         "cd_off": "⏸ 已停用", "cd_off_exp": "⏸ 已停用：使用期限已到",
@@ -328,8 +336,8 @@ TEXTS = {
         "cd_app": "📱 不是在面板中创建的：配置只存在于设备上。",
         "ago_m": "{n} 分钟", "ago_h": "{n} 小时", "ago_d": "{n} 天",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
-        "ok_on": "▶️ “{name}”已启用", "ok_off": "⏸ “{name}”已停用",
-        "ok_days": "✅ “{name}”有效期至 {date}", "ok_gb": "✅ “{name}”：限额 {gb} GB",
+        "ok_on": "▶️ 「{name}」已启用", "ok_off": "⏸ 「{name}」已停用",
+        "ok_days": "✅ 「{name}」有效期至 {date}", "ok_gb": "✅ 「{name}」：限额 {gb} GB",
         "cfg_link": "AmneziaVPN 应用的密钥：",
         "cfg_qr_big": "配置太长，无法生成二维码。",
         "share": "🔗 <b>{name}</b> 的个人链接：\n{url}",
@@ -340,8 +348,8 @@ TEXTS = {
         "rt_rule": "规则：列表 {list}（{net}）", "rt_default": "没有匹配的规则：默认出口",
         "rt_now": "当前：{out}（该出口无法工作）", "rt_local": "本地地址：不经过出口。",
         "rt_bad": "这看起来不像 IPv4 地址或域名。", "rt_v6": "隧道内不路由 IPv6。",
-        "pr_wait": "正在检查“{name}”…", "pr_ok": "🔍 “{name}”：经由 {ip} {cc} 访问互联网，{ms} 毫秒", "pr_udp": "，UDP 可通过", "pr_no_udp": "，UDP 不通",
-        "pr_fail": "🔍 “{name}”无响应：{error}",
+        "pr_wait": "正在检查「{name}」…", "pr_ok": "🔍 「{name}」：经由 {ip} {cc} 访问互联网，{ms} 毫秒", "pr_udp": "，UDP 可通过", "pr_no_udp": "，UDP 不通",
+        "pr_fail": "🔍 「{name}」无响应：{error}",
         "df_ok": "⭐ 默认出口：{out}",
         "bk_wait": "正在准备备份…", "bk_fail": "⚠️ 备份未发送：{error}",
         "up_ask": "将面板更新到 {version}？面板会重启几分钟。",
@@ -361,6 +369,10 @@ TEXTS = {
         "ps_dns_upfail": "DNS 服务器无响应", "ps_uptime": "服务器运行时间", "ps_ram": "内存",
         "ps_cores": "核心数", "ps_load": "处理器负载（1、5、15 分钟）",
         "ps_online": "在线客户端", "ps_month": "本月流量", "ps_ok": "运行中", "ps_bad": "AmneziaWG 服务器不可用",
+        "ps_bad_wg": "WireGuard 服务器未运行",
+        "ps_bad_socks": "SOCKS5 服务器未运行",
+        "ps_bad_dns": "服务器上的 DNS 未运行",
+        "ps_all_off": "所有服务器均已关闭",
         "ps_upd": "可更新至 {version}",
         "b_menu": "‹ 菜单", "bk_done": "💾 备份已发送。", "cfg_done": "📱 配置已发送。",
         "cmd_panel": "面板链接", "b_panel": "🖥 面板", "b_open": "🖥 打开面板",
@@ -369,7 +381,7 @@ TEXTS = {
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\n然后打开 {url}",
         "b_delete": "🗑 删除", "b_delete_go": "🗑 是的，删除",
         "del_ask": "永久删除客户端 <b>{name}</b>？其配置和个人链接将失效。",
-        "ok_deleted": "🗑 “{name}”已删除",
+        "ok_deleted": "🗑 「{name}」已删除",
         "b_server": "🗄 服务器", "b_back_server": "‹ 服务器",
         "b_back_exits": "‹ 出口", "sv_title": "🗄 <b>服务器</b>",
         "st_title": "📊 <b>面板 › 服务器</b>",
@@ -479,7 +491,11 @@ TEXTS = {
         "ps_dns_off": "خاموش", "ps_dns_err": "کار نمی‌کند", "ps_dns_upfail": "سرورهای DNS پاسخ نمی‌دهند", "ps_uptime": "مدت کارکرد سرور", "ps_ram": "RAM",
         "ps_cores": "هسته‌های CPU", "ps_load": "بار پردازنده (۱، ۵، ۱۵ دقیقه)",
         "ps_online": "کلاینت‌های آنلاین", "ps_month": "ترافیک این ماه", "ps_ok": "در حال کار",
-        "ps_bad": "سرور AmneziaWG در دسترس نیست", "ps_upd": "نسخهٔ {version} موجود است",
+        "ps_bad": "سرور AmneziaWG در دسترس نیست",
+        "ps_bad_wg": "سرور WireGuard کار نمی‌کند",
+        "ps_bad_socks": "سرور SOCKS5 کار نمی‌کند",
+        "ps_bad_dns": "DNS روی سرور کار نمی‌کند",
+        "ps_all_off": "همهٔ سرورها خاموش‌اند", "ps_upd": "نسخهٔ {version} موجود است",
         "b_menu": "منو ›", "bk_done": "💾 پشتیبان فرستاده شد.", "cfg_done": "📱 پیکربندی فرستاده شد.",
         "cmd_panel": "پیوند پنل", "b_panel": "🖥 پنل", "b_open": "🖥 باز کردن پنل",
         "pn_text": "🖥 <b>پنل AWG Router</b>\n{url}",
@@ -658,10 +674,16 @@ def kb(*rows) -> dict:
     return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in rows if row]}
 
 
+# уведомления о сервере, под которыми кнопка «Состояние»: там видно, какой сервер лежит и что с DNS (Ч2б2.11 — раньше под
+# сообщениями о SOCKS5 и остановленном контейнере её не было)
+STATUS_KEYS = ("target_lost", "server_start_failed", "target_restarted", "guard_closed", "guard_closed_wg", "guard_closed_socks",
+               "wg_input_failed", "socks_input_failed", "socks_fw_failed", "awg_hand_stopped", "awg_gone", "dns_failed")
+
+
 def notify_buttons(key: str, p: dict, lang: str) -> dict | None:
     """Кнопки под уведомлением (notify.Notifier.buttons_fn)."""
     pk, uid = p.get("pk"), p.get("uid")
-    if key in ("exit_down", "exit_no_traffic") and uid:
+    if key in ("exit_down", "exit_no_traffic", "exit_error") and uid:
         return kb([(tr(lang, "b_check", False, name=p.get("name", "")), "pr:" + uid)],
                   [(tr(lang, "b_exits"), "ex")])
     if key.startswith("exit_quota") and uid:
@@ -674,8 +696,7 @@ def notify_buttons(key: str, p: dict, lang: str) -> dict | None:
         return kb([(tr(lang, "b_client"), "c:" + pk)])
     if key == "update_available" and p.get("version"):
         return kb([(tr(lang, "b_update", False, version=p["version"]), "up")])
-    if key in ("target_lost", "server_start_failed", "target_restarted", "guard_closed", "guard_closed_wg",
-               "wg_input_failed"):
+    if key in STATUS_KEYS:
         return kb([(tr(lang, "b_status"), "st")])
     return None
 
@@ -1743,14 +1764,14 @@ class Bot:
                  tr(L, "st_ram", used=fmt_size(mem[0], L) if mem else "—", total=fmt_size(mem[1], L) if mem else "—"),
                  tr(L, "st_online", online=online, total=len(clients)),
                  tr(L, "st_traffic", size=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)),
-                 tr(L, "st_ok" if s.get("server_ok") else "st_bad")]
+                 self._server_line(L, s)]
         rows = []
         if upd:
             rows.append([(tr(L, "b_update", False, version=v["latest"]), "up")])
         rows.append([(tr(L, "b_refresh"), "st")] + self._back_server(c))
         e = h.get("engine") or {}
         png = self._card(L, "status", {
-            "ok": bool(s.get("server_ok")), "version": cur, "latest": v["latest"] if upd else None,
+            "ok": bool(s.get("server_ok")), "bad": s.get("server_bad"), "all_off": bool(s.get("all_off")), "version": cur, "latest": v["latest"] if upd else None,
             "awg": h.get("awg"), "engine": ("kernel", e.get("version")) if e.get("server") == "kernel" else
             ("go",) if e.get("server") == "go" else None,
             "v4": h.get("v4"), "v4_state": h.get("v4_state"), "v6": h.get("v6"), "dns": h.get("dns"),
@@ -1762,6 +1783,16 @@ class Bot:
             self._show_card(c, "status", png, "", kb(*rows), msg)
         else:
             self._show(c, "\n".join(lines), kb(*rows), msg)
+
+    @staticmethod
+    def _server_line(L: str, s: dict) -> str:
+        """Итог «Состояния» текстом: работает, какой сервер лежит или выключены все (то же, что пометка на картинке)."""
+        if s.get("server_ok"):
+            return tr(L, "st_ok")
+        bad = s.get("server_bad")
+        if bad in ("wg", "socks", "dns"):
+            return "⚠️ " + tr(L, "ps_bad_" + bad)
+        return "⏸ " + tr(L, "ps_all_off") if s.get("all_off") and not bad else tr(L, "st_bad")
 
     @staticmethod
     def _engine_line(L: str, e: dict | None) -> list[str]:

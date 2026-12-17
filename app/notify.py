@@ -61,10 +61,15 @@ TEXTS = {
     "ru": {
         "test": "✅ Тестовое сообщение. Уведомления работают.",
         "late": "🕓 Событие произошло {time}.",
-        "exit_down": "⚠️ Выход «{name}» перестал работать. Его клиенты — на резервном выходе.",
-        "exit_no_traffic": "⚠️ Выход «{name}» на связи, но интернета за ним нет. Его клиенты — на резервном выходе.",
+        "exit_down": "⚠️ Выход «{name}» перестал работать. {then}",
+        "exit_no_traffic": "⚠️ Выход «{name}» на связи, но интернета за ним нет. {then}",
+        "exit_error": "⚠️ Выход «{name}» не запускается. {then}",
+        "then_via": "Его клиенты — через «{to}».",
+        "then_direct": "Его клиенты идут напрямую.",
+        "then_block": "Его клиенты без интернета: резерв — «Блокировать».",
+        "then_none": "Его клиенты без интернета.",
         "exit_up": "✅ Выход «{name}» снова работает.",
-        "addr_down": "⚠️ Исходящий адрес {addr} перестал работать. Всё, что шло с него, заблокировано, его выходы — на резервных.",
+        "addr_down": "⚠️ Исходящий адрес {addr} перестал работать. Всё, что шло с него, заблокировано, его выходы — на своих резервах.",
         "addr_up": "✅ Исходящий адрес {addr} снова работает.",
         "exit_quota": "📦 Выход «{name}»: исчерпан лимит {gb} ГБ за месяц. До начала следующего месяца трафик идёт через «{to}».",
         "exit_quota_direct": "📦 Выход «{name}»: исчерпан лимит {gb} ГБ за месяц. До начала следующего месяца трафик идёт напрямую.",
@@ -95,6 +100,7 @@ TEXTS = {
         "awg_gone": "⚠️ Контейнер AmneziaWG удалён — VPN AmneziaWG не работает. Вернуть: awg-router reconfigure",
         "wg_input_failed": "⚠️ Сервер WireGuard не работает.",
         "socks_input_failed": "⚠️ Сервер SOCKS5 не работает.",
+        "port_busy": "Порт занят другой программой.",
         "socks_fw_failed": "⚠️ SOCKS5: файрвол порта не встал — снаружи прокси может быть недоступен.",
         "dns_failed": "⚠️ DNS на сервере не запустился.",
         "dns_fallback_gone": "⚠️ Запасной DNS для «Напрямую» ({addr}) убран. Если сайты не открываются, впишите DNS страны сервера первым в «Серверы DNS».",
@@ -135,10 +141,15 @@ TEXTS = {
     "en": {
         "test": "✅ Test message. Notifications are working.",
         "late": "🕓 This happened at {time}.",
-        "exit_down": "⚠️ Exit “{name}” stopped working. Its clients are on the fallback exit.",
-        "exit_no_traffic": "⚠️ Exit “{name}” answers, but there's no internet behind it. Its clients are on the fallback exit.",
+        "exit_down": "⚠️ Exit “{name}” stopped working. {then}",
+        "exit_no_traffic": "⚠️ Exit “{name}” answers, but there's no internet behind it. {then}",
+        "exit_error": "⚠️ Exit “{name}” fails to start. {then}",
+        "then_via": "Its clients go through “{to}”.",
+        "then_direct": "Its clients go direct.",
+        "then_block": "Its clients have no internet: the fallback is “Block”.",
+        "then_none": "Its clients have no internet.",
         "exit_up": "✅ Exit “{name}” is working again.",
-        "addr_down": "⚠️ Outgoing address {addr} stopped working. Everything from it is blocked; its exits are on their fallbacks.",
+        "addr_down": "⚠️ Outgoing address {addr} stopped working. Everything from it is blocked; its exits are on their own fallbacks.",
         "addr_up": "✅ Outgoing address {addr} is working again.",
         "exit_quota": "📦 Exit “{name}”: the monthly {gb} GB limit is used up. Until next month traffic goes through “{to}”.",
         "exit_quota_direct": "📦 Exit “{name}”: the monthly {gb} GB limit is used up. Until next month traffic goes direct.",
@@ -169,6 +180,7 @@ TEXTS = {
         "awg_gone": "⚠️ The AmneziaWG container is deleted — the AmneziaWG VPN doesn't work. To bring it back: awg-router reconfigure",
         "wg_input_failed": "⚠️ The WireGuard server doesn't work.",
         "socks_input_failed": "⚠️ The SOCKS5 server doesn't work.",
+        "port_busy": "The port is taken by another program.",
         "socks_fw_failed": "⚠️ SOCKS5: the port's firewall did not go in — the proxy may be unreachable from outside.",
         "dns_failed": "⚠️ DNS on the server did not start.",
         "dns_fallback_gone": "⚠️ Fallback DNS for “Direct” ({addr}) is gone. If sites don't open, put the DNS of the server's country first in “DNS servers”.",
@@ -209,23 +221,28 @@ TEXTS = {
     "zh": {
         "test": "✅ 测试消息。通知功能正常。",
         "late": "🕓 事件发生于 {time}。",
-        "exit_down": "⚠️ 出口「{name}」已停止工作。其客户端已改走备用出口。",
-        "exit_no_traffic": "⚠️ 出口「{name}」有响应，但其后没有互联网。其客户端已改走备用出口。",
-        "exit_up": "✅ 出口“{name}”已恢复工作。",
-        "addr_down": "⚠️ 出站地址 {addr} 已停止工作。经由它的流量都已阻止，其出口已改走备用。",
+        "exit_down": "⚠️ 出口「{name}」已停止工作。{then}",
+        "exit_no_traffic": "⚠️ 出口「{name}」有响应，但其后没有互联网。{then}",
+        "exit_error": "⚠️ 出口「{name}」无法启动。{then}",
+        "then_via": "其客户端改走「{to}」。",
+        "then_direct": "其客户端改为直连。",
+        "then_block": "其客户端无法上网：备用为「阻止」。",
+        "then_none": "其客户端无法上网。",
+        "exit_up": "✅ 出口「{name}」已恢复工作。",
+        "addr_down": "⚠️ 出站地址 {addr} 已停止工作。经由它的流量都已阻止，其出口已改走各自的备用。",
         "addr_up": "✅ 出站地址 {addr} 已恢复工作。",
-        "exit_quota": "📦 出口“{name}”：本月 {gb} GB 流量限额已用完。下个月之前流量经由“{to}”。",
-        "exit_quota_direct": "📦 出口“{name}”：本月 {gb} GB 流量限额已用完。下个月之前流量直连。",
-        "exit_quota_block": "📦 出口“{name}”：本月 {gb} GB 流量限额已用完。下个月之前流量被阻止。",
-        "exit_quota_notify": "📦 出口“{name}”：本月 {gb} GB 流量限额已用完。流量仍经由它转发。",
-        "exit_quota_warn": "⚠️ 出口“{name}”：本月 {gb} GB 限额已用掉 90%。",
-        "exit_quota_reset": "✅ 出口“{name}”已重新启用：新的月份开始了。",
-        "rule_quota": "📦 规则“{name}”：本月 {gb} GB 流量限额已用完。下个月之前其流量经由“{to}”。",
-        "rule_quota_direct": "📦 规则“{name}”：本月 {gb} GB 流量限额已用完。下个月之前其流量直连。",
-        "rule_quota_block": "📦 规则“{name}”：本月 {gb} GB 流量限额已用完。下个月之前其流量被阻止。",
-        "rule_quota_notify": "📦 规则“{name}”：本月 {gb} GB 流量限额已用完。流量照常转发。",
-        "rule_quota_warn": "⚠️ 规则“{name}”：本月 {gb} GB 限额已用掉 90%。",
-        "rule_quota_reset": "✅ 规则“{name}”已恢复正常：新的月份开始了。",
+        "exit_quota": "📦 出口「{name}」：本月 {gb} GB 流量限额已用完。下个月之前流量经由「{to}」。",
+        "exit_quota_direct": "📦 出口「{name}」：本月 {gb} GB 流量限额已用完。下个月之前流量直连。",
+        "exit_quota_block": "📦 出口「{name}」：本月 {gb} GB 流量限额已用完。下个月之前流量被阻止。",
+        "exit_quota_notify": "📦 出口「{name}」：本月 {gb} GB 流量限额已用完。流量仍经由它转发。",
+        "exit_quota_warn": "⚠️ 出口「{name}」：本月 {gb} GB 限额已用掉 90%。",
+        "exit_quota_reset": "✅ 出口「{name}」已重新启用：新的月份开始了。",
+        "rule_quota": "📦 规则「{name}」：本月 {gb} GB 流量限额已用完。下个月之前其流量经由「{to}」。",
+        "rule_quota_direct": "📦 规则「{name}」：本月 {gb} GB 流量限额已用完。下个月之前其流量直连。",
+        "rule_quota_block": "📦 规则「{name}」：本月 {gb} GB 流量限额已用完。下个月之前其流量被阻止。",
+        "rule_quota_notify": "📦 规则「{name}」：本月 {gb} GB 流量限额已用完。流量照常转发。",
+        "rule_quota_warn": "⚠️ 规则「{name}」：本月 {gb} GB 限额已用掉 90%。",
+        "rule_quota_reset": "✅ 规则「{name}」已恢复正常：新的月份开始了。",
         "monthly": "📊 {month}汇总",
         "monthly_total": "合计",
         "monthly_exits": "出口",
@@ -243,6 +260,7 @@ TEXTS = {
         "awg_gone": "⚠️ AmneziaWG 容器已被删除——AmneziaWG VPN 无法使用。恢复命令：awg-router reconfigure",
         "wg_input_failed": "⚠️ WireGuard 服务器无法工作。",
         "socks_input_failed": "⚠️ SOCKS5 服务器无法工作。",
+        "port_busy": "端口被其他程序占用。",
         "socks_fw_failed": "⚠️ SOCKS5：端口防火墙未能设置——从外部可能无法连接代理。",
         "dns_failed": "⚠️ 服务器上的 DNS 未能启动。",
         "dns_fallback_gone": "⚠️ 「直连」的备用 DNS（{addr}）已取消。如果网站打不开，请把服务器所在国家的 DNS 写在「DNS 服务器」首位。",
@@ -269,24 +287,29 @@ TEXTS = {
         "login_code_wrong": "⚠️ 来自 {ip} 的登录：密码正确，验证码错误。如果不是你本人，请更改面板密码。",
         "login_code_locked": "🚫 密码正确但验证码错误的次数过多（最后一次来自 {ip}）：登录对所有人关闭 10 分钟。请更改面板密码。",
         "tls_fail": "⚠️ 无法续期面板的 HTTPS 证书。当前证书有效期至 {date}。",
-        "client_expired": "⏰ 客户端“{name}”已停用：使用期限已到。",
-        "client_quota": "📦 客户端“{name}”已停用：{gb} GB 流量限额已用完。",
-        "client_quota_reset": "✅ 客户端“{name}”已重新启用：新的月份开始了。",
+        "client_expired": "⏰ 客户端「{name}」已停用：使用期限已到。",
+        "client_quota": "📦 客户端「{name}」已停用：{gb} GB 流量限额已用完。",
+        "client_quota_reset": "✅ 客户端「{name}」已重新启用：新的月份开始了。",
         "update_available": "🆕 面板 {version} 版本可用：awg-router update",
         "backup": "💾 面板备份。",
         "backup_enc": "💾 面板备份，已用备份密码加密。",
-        "client_expiring": "⏳ 客户端“{name}”将于 {date} 到期（还剩 {days} 天）。",
-        "client_quota_warn": "⚠️ 客户端“{name}”：{gb} GB 限额已用掉 90%。",
+        "client_expiring": "⏳ 客户端「{name}」将于 {date} 到期（还剩 {days} 天）。",
+        "client_quota_warn": "⚠️ 客户端「{name}」：{gb} GB 限额已用掉 90%。",
         "client_first": "🎉 客户端「{name}」首次连接。",
         "pw_changed": "🔑 面板密码已更改（来自 {ip}）。",
     },
     "fa": {
         "test": "✅ پیام آزمایشی. اعلان‌ها کار می‌کنند.",
         "late": "🕓 این رویداد در {time} رخ داد.",
-        "exit_down": "⚠️ خروجی «{name}» از کار افتاد. کلاینت‌های آن روی خروجی پشتیبان هستند.",
-        "exit_no_traffic": "⚠️ خروجی «{name}» پاسخ می‌دهد اما پشت آن اینترنت نیست. کلاینت‌های آن روی خروجی پشتیبان هستند.",
+        "exit_down": "⚠️ خروجی «{name}» از کار افتاد. {then}",
+        "exit_no_traffic": "⚠️ خروجی «{name}» پاسخ می‌دهد اما پشت آن اینترنت نیست. {then}",
+        "exit_error": "⚠️ خروجی «{name}» راه‌اندازی نمی‌شود. {then}",
+        "then_via": "کلاینت‌های آن از «{to}» می‌روند.",
+        "then_direct": "کلاینت‌های آن مستقیم می‌روند.",
+        "then_block": "کلاینت‌های آن اینترنت ندارند: پشتیبان روی «مسدود» است.",
+        "then_none": "کلاینت‌های آن اینترنت ندارند.",
         "exit_up": "✅ خروجی «{name}» دوباره کار می‌کند.",
-        "addr_down": "⚠️ آدرس خروجی {addr} از کار افتاد. هر چه از آن می‌رفت مسدود شد و خروجی‌های آن روی پشتیبان هستند.",
+        "addr_down": "⚠️ آدرس خروجی {addr} از کار افتاد. هر چه از آن می‌رفت مسدود شد و خروجی‌های آن روی پشتیبان خودشان هستند.",
         "addr_up": "✅ آدرس خروجی {addr} دوباره کار می‌کند.",
         "exit_quota": "📦 خروجی «{name}»: سقف ماهانهٔ {gb} گیگابایت تمام شد. تا ماه بعد ترافیک از «{to}» می‌رود.",
         "exit_quota_direct": "📦 خروجی «{name}»: سقف ماهانهٔ {gb} گیگابایت تمام شد. تا ماه بعد ترافیک مستقیم می‌رود.",
@@ -317,6 +340,7 @@ TEXTS = {
         "awg_gone": "⚠️ کانتینر AmneziaWG حذف شده است — VPN برای کلاینت‌های AmneziaWG کار نمی‌کند. برای بازگرداندن: awg-router reconfigure",
         "wg_input_failed": "⚠️ سرور WireGuard کار نمی‌کند.",
         "socks_input_failed": "⚠️ سرور SOCKS5 کار نمی‌کند.",
+        "port_busy": "درگاه در اختیار برنامهٔ دیگری است.",
         "socks_fw_failed": "⚠️ SOCKS5: دیوارهٔ آتش درگاه برقرار نشد — شاید پراکسی از بیرون در دسترس نباشد.",
         "dns_failed": "⚠️ DNS روی سرور اجرا نشد.",
         "dns_fallback_gone": "⚠️ DNS پشتیبان برای «مستقیم» ({addr}) حذف شد. اگر سایت‌ها باز نمی‌شوند، DNS کشور سرور را در ابتدای «سرورهای DNS» بنویسید.",
@@ -357,12 +381,13 @@ TEXTS = {
 }
 
 # событие движка → (категория, текст)
-STATE_PAIRS = {k: p for p in (("exit_down", "exit_no_traffic", "exit_up"), ("addr_down", "addr_up"), ("mem_high", "mem_ok"), ("cpu_high", "cpu_ok"),
+STATE_PAIRS = {k: p for p in (("exit_down", "exit_no_traffic", "exit_error", "exit_up"), ("addr_down", "addr_up"), ("mem_high", "mem_ok"), ("cpu_high", "cpu_ok"),
                                 ("dom_strict_on", "dom_strict_off")) for k in p}
 ENGINE_EVENTS = {
     "ev.container_recovered": ("server", "container_recovered"),
     "ev.upstream_failed": ("exit", "exit_down"),
     "ev.upstream_no_traffic": ("exit", "exit_no_traffic"),      # на связи, а интернета за выходом нет (Л3.11)
+    "ev.upstream_error": ("exit", "exit_error"),                # туннель выхода не запустился (Ч2б2.17)
     "ev.upstream_ok": ("exit", "exit_up"),
     "ev.addr_down": ("exit", "addr_down"),       # исходящий адрес сервера перестал работать (1.25.0)
     "ev.addr_up": ("exit", "addr_up"),
@@ -473,9 +498,26 @@ def public_view(c: dict) -> dict:
             "backup_pw_set": bool(c.get("backup_pw"))}
 
 
+# сервер не работает — и почему: причина не на языке человека, но без неё ничего не понять (Ч6.17). Порт занят — словами
+WITH_REASON = ("wg_input_failed", "socks_input_failed", "server_start_failed")
+PORT_BUSY = re.compile(r"(?i)port is already allocated|address (?:already )?in use")
+
+
+def _reason(tx: dict, error) -> str:
+    if not isinstance(error, str) or not error.strip():
+        return ""                       # Msg — перевод знает только браузер: подробности в «Событиях»
+    return " " + (tx["port_busy"] if PORT_BUSY.search(error) else error.strip()[:300])
+
+
 def render(lang: str, key: str, host: str = "", **params) -> str:
     tx = TEXTS.get(lang) or TEXTS["en"]
     body = tx.get(key) or TEXTS["en"][key]
+    if "{then}" in body:
+        # куда ушли клиенты упавшего выхода (Ч2б2.09): конец фразы выбирается здесь, ключ — один на событие (на нём держатся
+        # защита от повторов и кнопки)
+        body = body.replace("{then}", tx.get("then_" + str(params.get("then")), "")).rstrip()
+    if key in WITH_REASON:
+        body += _reason(tx, params.get("error")).replace("{", "(").replace("}", ")")
     # за один проход: «{date}» в имени клиента раньше заменялся датой следующего параметра
     body = re.sub(r"\{(\w+)\}", lambda m: str(params[m.group(1)]) if m.group(1) in params else m.group(0), body)
     return (f"AWG Router · {host}\n" if host else "AWG Router\n") + body
@@ -914,8 +956,10 @@ class Notifier:
             self._target_lost = True
         m = ENGINE_EVENTS.get(msg.key)
         if m:
+            then = msg.p.get("then")                # Msg("ev.then_via", to=…) → then="via", to=…
+            more = {"then": then.key.removeprefix("ev.then_"), **then.p} if isinstance(then, Msg) else {}
             self.event(m[0], m[1], refs={k: v for k, v in msg.p.items() if k in ("pk", "uid")},
-                       **{k: v for k, v in msg.p.items() if k in ("name", "gb", "to", "date", "days", "iface", "pct", "min", "version", "error", "n",
+                       **more, **{k: v for k, v in msg.p.items() if k in ("name", "gb", "to", "date", "days", "iface", "pct", "min", "version", "error", "n",
                                                             "addr")})
         fn = getattr(self, "client_fn", None)
         if fn and msg.p.get("pk"):

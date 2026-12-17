@@ -694,12 +694,12 @@ class ForeignKeysTest(unittest.TestCase):
         """Имена полей — из самой вкладки (server.js: f, dns и выключатель) и окна адреса панели."""
         js = p4.read("app", "static", "js", "server.js")
         cut = js[js.index("    const dns = {};"):js.index("    const body = awg ?")]
-        names = set(re.findall(r"\bf\.(\w+) =", cut)) | set(re.findall(r"(\w+): \$\(", cut)) - {"internet", "local"}
+        names = set(re.findall(r"\b(?:f|dns)\.(\w+) =", cut)) | set(re.findall(r"(\w+): \$\(", cut)) - {"internet", "local", "down", "up"}
         self.assertTrue({"client_host", "extra_hosts", "out_main", "out_hosts", "client_dns", "panel_dns", "panel_dns_enc", "client_mtu",
-                         "port", "address", "accept", "params", "client_to_client"} <= names, names)
+                         "port", "address", "accept", "params", "client_to_client", "shaping"} <= names, names)
         dns = set(protos.DNS_FIELDS)
-        self.put({"confirm": False, "awg_on": True, "public_host": "x", "shaping": {}, **{k: "1" for k in names - {"accept"}}})
-        wg = {k: "1" for k in names - dns - {"accept", "params"}}
+        self.put({"confirm": False, "awg_on": True, "public_host": "x", "shaping": {}, **{k: "1" for k in names - {"accept", "shaping"}}})
+        wg = {k: "1" for k in names - dns - {"accept", "params", "shaping"}}
         self.put({"confirm": True, "client_dns": "1.1.1.1", "wg": {**wg, "on": True, "shaping": {}}})
         self.put({"socks": {"on": True, "shaping": {}, **{k: "1" for k in (*protos.ADDR_FIELDS, "port", "address", "docker_visible", "accept")}}})
 
