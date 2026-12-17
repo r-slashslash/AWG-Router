@@ -5,11 +5,12 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import socket
 import sys
 import threading
 import time
 
-from .. import balance, config, nftgen, protos, shaping, srcaddr, system
+from .. import balance, config, ctflush, nftgen, protos, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from .common import RUN_DIR, log
@@ -695,20 +696,28 @@ class RoutesMixin:
         pend = getattr(self, "_drops", None)
         if pend is None:
             pend = self._drops = {}
+        gen, at = getattr(self, "_drop_gen", 0) + 1, self.__dict__.setdefault("_drop_at", {})
         for ip, x in changed.items():
-            pend[ip] = {"old": pend.get(ip, x)["old"], "new": x["new"]}
-        self._drop_gen = getattr(self, "_drop_gen", 0) + 1
-        self._drop_sni = {"gen": self._drop_gen, "clients": dict(pend)}
+            pend[ip], at[ip] = {"old": pend.get(ip, x)["old"], "new": x["new"]}, gen
+        self._drop_gen = gen                    # последним: проход, который прочитал этот номер, смену уже видит
+        self._drop_sni = {"gen": gen, "clients": dict(pend)}
         self.trigger()
         return True
 
     def _run_drops(self, t: system.Target, st: dict) -> None:
         """После новых правил nftables: удалить записи conntrack соединений клиентов, чей путь сменился (ctflush.py в
-        сети сервера AWG). Соединения посредника правил по доменам закрывает он сам (_drop_sni в его настройках)."""
-        pend = getattr(self, "_drops", None)
+        сети сервера AWG). Соединения посредника правил по доменам закрывает он сам (_drop_sni в его настройках). Только
+        смены, которые этот проход видел (_drop_upto): сохранённая, пока он шёл, ждёт следующего — её правила ещё не стоят, и
+        запись, удалённая сейчас, завелась бы снова прежним путём и висела (решения Ч, часть 2: двое клиентов подряд).
+        Соединения пользователей SOCKS5 сбрасывает ещё и программа входа (_cut_socks)."""
+        left, at = getattr(self, "_drops", None) or {}, getattr(self, "_drop_at", {})
+        upto = getattr(self, "_drop_upto", None)
+        pend = {ip: x for ip, x in list(left.items()) if upto is None or at.get(ip, 0) <= upto}
         if not pend:
             return
-        self._drops = {}
+        for ip, x in pend.items():
+            if left.get(ip) is x:
+                left.pop(ip, None)
         lids = {lid for x in pend.values() for p in (x["old"], x["new"]) for lids, _ in p["rules"] for lid in lids}
         job = {"clients": {ip: {"old": {"rules": x["old"]["rules"], "default": x["old"]["default"]},
                                 "new": {"rules": x["new"]["rules"], "default": x["new"]["default"]}}
@@ -721,6 +730,28 @@ class RoutesMixin:
             return
         p = t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         log.info("connections with a new path: %s", (p.stdout or p.stderr or "").strip()[:200])
+        self._cut_socks(t, job)
+
+    def _cut_socks(self, t: system.Target, job: dict) -> None:
+        """Открытые соединения пользователей SOCKS5, чей путь сменился, — сбросить в самой программе входа (Ч6.27): приложение,
+        которое только читает (загрузка файла), иначе узнало бы об этом через минуты. Какие — решает то же правило
+        (ctflush.changed), но по списку программы, а не по удалённым записям conntrack: запись соединения с подменой адреса
+        ядро убирает и само, как только первый его пакет уходит через другой интерфейс, — к приходу ctflush.py её уже нет.
+        После него, а не до: новое соединение приложения не должно попасть под удаление записей. Программа не ответила — не
+        ошибка прохода: соединения кончатся сами, как у клиентов VPN."""
+        from .. import socksbox
+        srv = getattr(t, "socks", None)
+        users = sorted(c["ip"] for c in getattr(self, "clients", None) or []
+                       if c.get("proto") == "socks" and c.get("ip") in job["clients"])
+        if srv is None or not users:
+            return
+        try:
+            rows = [{"src": a, "dst": d, "proto": socket.IPPROTO_TCP} for a, d in socksbox.sites(srv.hd, users)]
+            conns = [[e["src"], e["dst"]] for e in ctflush.changed(job, rows)] if rows else []
+            if conns:
+                log.info("SOCKS5 connections with a new path: %d cut", socksbox.cut(srv.hd, conns))
+        except (OSError, ValueError) as e:
+            log.info("SOCKS5 connections with a new path: %s", e)
 
     # -------------------------------------------------------- ip rule/route
     def _sync_rules(self, t: system.Target, add_only: bool = False) -> None:

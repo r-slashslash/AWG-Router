@@ -262,11 +262,11 @@ class AppGateTest(AppFixture):
         self.exited(137)
         self.order.clear()
         system.start_app_container()
-        self.assertEqual(self.order[:2], [("nft", "nft -f"), ("docker", "start")])
-        cmd, text = self.runs[0]
+        self.assertEqual(self.order[:3], [("nft", "nft list"), ("nft", "nft -f"), ("docker", "start")])
+        cmd, text = self.runs[1]
         self.assertEqual(cmd[:5], ["nsenter", "-t", "1", "-n", "--"])           # сеть хоста
         self.assertIn("udp dport @ports fib daddr type local drop", text)     # только на сам сервер (А10)
-        self.assertIn(f"37810 timeout {system.GATE_SECS}s", text)               # сам откроется, если панель упадёт
+        self.assertIn("ports { 37810 }", text)                 # без срока: упади панель — закрыт, пока она не вернётся (Ч2а3.03)
         self.assertIn("priority raw", text)                                      # раньше DNAT Docker
         system.gate_open()
         self.assertEqual(self.runs[-1][0][5:], ["nft", "delete", "table", "inet", system.GATE_TABLE])
@@ -295,7 +295,7 @@ class AppGateTest(AppFixture):
         self.exited(137)
         system.start_app_container()
         with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
-            f.write(self.runs[0][1])
+            f.write(self.runs[1][1])
         self.addCleanup(os.unlink, f.name)
         p = subprocess.run(["unshare", "-n", "nft", "-c", "-f", f.name], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -327,7 +327,7 @@ class AppRollbackTest(unittest.TestCase):
 
     def test_installer_marks_before_putting_it_back(self):
         src = read("install.sh")
-        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        upd = src[src.index('fetch_code "$_new" || exit 1'):src.index("_args=()")]
         self.assertLess(upd.index('date +%s > "$_target/data/installing"'), upd.index('app_autostart_back "$_target"'))
         self.assertEqual(selfupdate.INSTALLING, os.path.join(config.DATA_DIR, "installing"))   # та же отметка
 

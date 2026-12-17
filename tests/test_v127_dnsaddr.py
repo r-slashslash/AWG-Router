@@ -318,23 +318,23 @@ class RulesTest(LiveData):
 
     def test_dns_to_own_address(self):
         t = self.gen(dns_to={"awg0": "10.8.1.1", W: "10.8.2.1"})
-        self.assertIn('iifname "awg0" ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
-        self.assertIn('iifname "awgw0" ip daddr != 10.8.2.1 udp dport 53 dnat to 10.8.2.1:53', t)
-        self.assertIn('iifname "awgw0" ip daddr != 10.8.2.1 tcp dport 53 dnat to 10.8.2.1:53', t)
-        self.assertNotIn('iifname "awgw0" ip daddr != 10.8.1.1', t)
+        self.assertIn('iifname "awg0" udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn('iifname "awgw0" udp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertIn('iifname "awgw0" tcp dport 53 dnat to 10.8.2.1:53', t)
+        self.assertNotRegex(t, r'iifname "awgw0" (udp|tcp) dport 53 dnat to 10\.8\.1\.1')
         # старый конфиг WireGuard с адресом awg0 — перехватом к адресу WireGuard; 853 — у обоих
         self.assertIn('iifname { "awg0", "awgw0" } tcp dport 853 reject', t)
 
     def test_interface_without_address_still_caught(self):
         # адреса программы WireGuard ещё нет (None) — его клиентов к известному, а не мимо перехвата; одной строкой на оба
         t = self.gen(dns_to={"awg0": "10.8.1.1", W: None})
-        self.assertIn('ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
-        self.assertNotRegex(t, r'iifname "awg0" ip daddr != 10\.8\.1\.1 udp')
-        self.assertIn('iifname { "awg0", "awgw0" } ip daddr != 10.8.1.1 udp dport 53', t)
+        self.assertIn('udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertNotIn('iifname "awg0" udp dport 53', t)
+        self.assertIn('iifname { "awg0", "awgw0" } udp dport 53', t)
         # интерфейса нет в словаре — тоже к известному (один DNS на все протоколы, этап 2.4, часть 2б: «DNS на сервере»
         # включён — перехват у всех клиентов, мимо него запрос не уйдёт), 853 — у всех
         t = self.gen(dns_to={"awg0": "10.8.1.1"})
-        self.assertIn(f'iifname {{ "awg0", "{W}" }} ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53', t)
+        self.assertIn(f'iifname {{ "awg0", "{W}" }} udp dport 53 dnat to 10.8.1.1:53', t)
         self.assertIn(f'iifname {{ "awg0", "{W}" }} tcp dport 853 reject', t)
 
     def test_same_address_old_text(self):
@@ -433,6 +433,17 @@ class HandlerTest(LiveData):
         self.assertIs(self.e.sni.proc, proc)
         self.assertEqual(self.cfg()["listen"], ["10.8.1.1", "10.8.2.1"])
         self.assertEqual(self.e.sni_state["listens"], ["10.8.1.1", "10.8.2.1"])
+
+    def test_not_started_said_once(self):
+        """Посредник не запускается (порт занят часами): попытка — раз в минуту, событие — одно (решения Ч, часть 5б, Ч6.20:
+        оно уходит и в Telegram); запустился и снова не запускается — ещё одно."""
+        said = lambda: [c.args[1].key for c in self.e.event.call_args_list].count("ev.sni_failed")  # noqa: E731
+        popen = sni_mod.subprocess.Popen
+        for ok, n in ((False, 1), (False, 1), (True, 1), (False, 2)):
+            popen.side_effect = lambda *a, ok=ok, **k: mock.Mock(pid=2000, **{"poll.return_value": None if ok else 1})
+            self.e._sni_retry, self.e.sni = 0.0, None
+            self.assertEqual(self.e._sync_sni(host(), tr.st()), config.SNI_PROXY_PORT if ok else None)
+            self.assertEqual(said(), n)
 
     def test_nowhere_to_listen_blocks(self):
         self.assertIsNone(self.e._sync_sni(host(awg_off=True, wg_net=None), tr.st()))

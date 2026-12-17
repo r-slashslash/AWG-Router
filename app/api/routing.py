@@ -37,7 +37,7 @@ def forget_lists(gone: list[str]) -> None:
 def mutate_paths(fn):
     """store.mutate для ручных правок выхода или адреса (правила, «По умолчанию», клиент): соединения, чей путь от этого
     стал другим, оборвутся, когда встанут новые правила (Engine.note_change, 1.25.0). → (результат fn, есть ли такие —
-    тогда браузер скажет «Открытые соединения переподключатся по новому пути»)."""
+    тогда браузер скажет «Открытые соединения оборвутся»)."""
     old = store.snapshot()
     res = store.mutate(fn)
     return res, engine.note_change(old, store.snapshot())

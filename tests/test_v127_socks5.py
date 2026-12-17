@@ -34,7 +34,7 @@ SCONF = "[Interface]\nAddress = 10.8.3.1/24\nListenPort = 4777\n"
 LOCAL = {"internet": False, "local": True}
 INET = {"internet": True, "local": False}
 BOTH = {"internet": True, "local": True}
-ROOT_ONLY = os.geteuid() == 0 and shutil.which("unshare") and shutil.which("iptables") and shutil.which("nft")
+ROOT_ONLY = os.geteuid() == 0 and shutil.which("unshare") and shutil.which("nft")
 
 
 class Req:
@@ -324,6 +324,11 @@ class FieldsTest(Base):
         self.assertEqual((v["running"], v["listening"], v["online"], v["fails_day"], v["fail_addrs_day"]),
                          (True, True, 2, 214, 37))
         self.assertEqual(c.call_args.kwargs["timeout"], 2)                # вид не ждёт программу дольше пары секунд
+        # программа отвечает числом (Ч3а.08); списком логинов — только прежний образ, пока его контейнер не пересоздан
+        for got, want in (({"online": 3}, 3), ({"online": 0}, 0), ({"online": []}, 0), ({}, 0)):
+            with mock.patch.object(users, "server_of", side_effect=lambda t, p="awg": srv if p == "socks" else t), \
+                    mock.patch.object(socksbox, "control", return_value=got):
+                self.assertEqual(self.panel.engine.srv.socks_view()["online"], want, got)
 
     def test_other_fields_and_questions(self):
         self.put({"socks": {"docker_visible": True, "shaping": {"down": 50}}})
@@ -410,41 +415,25 @@ class FirewallTextTest(unittest.TestCase):
             self.assertFalse(socksbox.fw_nft_ok(7346, LOCAL))             # стёрли (nft flush ruleset)
 
 
-@unittest.skipUnless(ROOT_ONLY, "real nft and iptables in a namespace of its own: root")
+@unittest.skipUnless(ROOT_ONLY, "real nft in a namespace of its own: root")
 class FirewallRealTest(unittest.TestCase):
-    """Настоящие nft и iptables в своём сетевом пространстве (unshare -n): таблица ядро принимает (fib в input), правила
-    ставятся и снимаются по пометке, повтор ничего не меняет, правило человека с тем же портом не трогается."""
+    """Настоящий nft в своём сетевом пространстве (unshare -n): таблицу ядро принимает (fib в input), повтор ничего не меняет."""
 
-    def run_ns(self, script):
-        return subprocess.run(["unshare", "-n", "sh", "-c", script], capture_output=True, text=True, timeout=60)
-
-    def test_real(self):
+    def test_table(self):
+        """Места правил INPUT и правило человека — test_v127_ch5b.PlaceRealTest."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         steps = []
         for i, (port, acc) in enumerate(((7346, LOCAL), (7346, LOCAL), (7400, BOTH), (7400, INET))):
-            for n, text in ((f"t{i}.nft", socksbox.fw_ruleset(port, acc) or
-                             "table inet awgr_sport\ndelete table inet awgr_sport\n"),
-                            (f"s{i}.sh", socksbox._fw_script(socksbox.fw_rules(port, acc), socksbox.fw_tag(port, acc)))):
-                with open(os.path.join(d, n), "w") as f:
-                    f.write(text)
-            steps.append(f"nft -f {d}/t{i}.nft && sh {d}/s{i}.sh; echo STEP; iptables -S INPUT; ip6tables -S INPUT; "
-                         f"nft list chain inet awgr_sport input 2>/dev/null; echo END")
-        with open(os.path.join(d, "drop.sh"), "w") as f:
-            f.write(socksbox._fw_script({}, None))
-        out = self.run_ns("iptables -I INPUT -p tcp --dport 7346 -j ACCEPT; " + "; ".join(steps) +
-                          f"; sh {d}/drop.sh; echo DROPPED; iptables -S INPUT; ip6tables -S INPUT").stdout
-        parts = out.split("STEP")                  # parts[i] — вывод шага i-1 (после STEP), END, затем вывод шага i
-        listing = [x.split("END")[0] for x in parts[1:]]
-        self.assertEqual(listing[0].count("awgr-socks-7346-local"), 10 + 6 + 1)               # IPv4, IPv6, таблица
-        self.assertNotIn("AWGR_FW", parts[2].split("END")[0] and parts[1].split("END")[1])    # повтор — ничего
-        self.assertNotIn("awgr-socks-7346", listing[2])                                        # прежний порт — прочь
-        self.assertEqual(listing[2].count("awgr-socks-7400-all"), 4)
-        self.assertNotIn('comment "awgr-socks', listing[2])                                      # обе — таблицы нет
+            with open(os.path.join(d, f"t{i}.nft"), "w") as f:
+                f.write(socksbox.fw_ruleset(port, acc) or "table inet awgr_sport\ndelete table inet awgr_sport\n")
+            steps.append(f"nft -f {d}/t{i}.nft; echo STEP; nft list chain inet awgr_sport input 2>/dev/null")
+        out = subprocess.run(["unshare", "-n", "sh", "-c", "; ".join(steps)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stderr, "")
+        listing = out.stdout.split("STEP")[1:]
+        self.assertEqual([x.count('comment "awgr-socks-') for x in listing], [1, 1, 0, 1])      # обе галочки — таблицы нет
+        self.assertIn('comment "awgr-socks-7346-local"', listing[1])
         self.assertIn('comment "awgr-socks-7400-all"', listing[3])                              # одна «интернет» — есть
-        dropped = out.split("DROPPED")[1]
-        self.assertNotIn("awgr-socks", dropped)
-        self.assertIn("-A INPUT -p tcp -m tcp --dport 7346 -j ACCEPT", dropped)                # правило человека
 
 
 # ============================================================================================ проход
@@ -559,7 +548,7 @@ class RemoveTest(unittest.TestCase):
 
     def test_drop_script_removes_every_port(self):
         """Убрать — все правила с пометкой (любой порт: прежний мог остаться от оборванной смены), больше ничего."""
-        s = socksbox._fw_script({}, None)
+        s = socksbox._fw_drop_script()
         self.assertNotIn("-I INPUT", s)
         self.assertIn('grep -- "--comment awgr-socks-" | sed "s/^-A /-D /"', s)
         self.assertNotIn("grep -v", s)

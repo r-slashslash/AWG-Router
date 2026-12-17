@@ -266,6 +266,7 @@ class AccountTest(unittest.TestCase):
 
         class E:
             _account = eng_mod.Engine._account
+            _own_traffic = eng_mod.Engine._own_traffic
         e = E()
         e.traffic = Traffic(os.path.join(tempfile.mkdtemp(), "t.json"))
         e.clients = [{"ip": "10.8.1.2", "public_key": "K"}]

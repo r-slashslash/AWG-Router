@@ -498,8 +498,11 @@ class DnsMixin:
                     tail = ""
                 self.dns_state = {"state": "error", "listen": state["listen"], "port": DNS_PORT,
                                   "error": Msg("dns.start_failed", detail=tail)}
-                self.event("error", Msg("ev.dns_failed", detail=tail))
+                if not getattr(self, "_dns_said", False):       # попытка — раз в минуту, а сказать — один раз (Ч6.20)
+                    self._dns_said = True
+                    self.event("error", Msg("ev.dns_failed", detail=tail))
                 return
+            self._dns_said = False
             self.dns = HelperRT(proc, key, h)
             self._input_rule(t, "add", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
         elif d.cfg_hash != h:

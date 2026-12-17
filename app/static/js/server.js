@@ -74,6 +74,19 @@ function srvOn(p = srvProto) { return p === "awg" ? SRV.awg_on !== false : srvVi
 function srvAllOff(on) { return !on && srvProtos().every((p) => p === srvProto || !srvOn(p)); }
 function protoName(p = srvProto) { return PROTO_TITLE[p] || p; }
 
+/** «Создать сервер AmneziaWG» — только режим хоста */
+function srvCreate() {
+  return `
+    <section class="section">
+      <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2></div></div>
+      <div class="panel panel-pad" style="max-width:560px">
+        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
+        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
+        <button class="btn primary" id="i-create">${esc(t("srv.create_btn"))}</button>
+      </div>
+    </section>`;
+}
+
 // поля по смыслу (владелец 2026-11-19): слева «Сервер …» — выключатель, порт, подсеть, MTU; справа — адреса сервера протокола;
 // над выбором протокола — общий блок «DNS» (dnsSection)
 function viewServer() {
@@ -83,15 +96,7 @@ function viewServer() {
     // панель не ответила — это не «сервера нет»
     if (SRV.error) return `<div class="panel empty"><p>${esc(SRV.error)}</p><button class="btn" id="s-retry">${esc(t("btn.retry"))}</button></div>`;
     if (!SRV.can_init) return `<div class="panel empty"><p>${esc(t("srv.missing"))}</p></div>`;
-    return `
-    <section class="section">
-      <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2></div></div>
-      <div class="panel panel-pad" style="max-width:560px">
-        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
-        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
-        <button class="btn primary" id="i-create">${esc(t("srv.create_btn"))}</button>
-      </div>
-    </section>`;
+    return srvCreate();
   }
   if (!srvProtos().includes(srvProto)) srvProto = "awg";
   const d = srvDraft || (srvDraft = { ...SRV.params });
@@ -124,17 +129,18 @@ function viewServer() {
     <span class="actions"><button class="btn sm" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
   ${dnsSection()}
   ${srvProtoPick()}
+  ${awg && SRV.can_init ? srvCreate() : ""}
   <div class="grid2 pair">
     <section class="section">
       <div class="section-head"><h2>${esc(t("srv.title_of", { proto: name }))}</h2>${awg && SRV.running ? `<button class="btn" id="s-restart">${esc(t("srv.restart"))}</button>` : ""}</div>
       <div class="panel panel-pad">
         ${srvSwitch()}
-        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>
+        <div class="kv" style="margin-bottom:14px">${srvKv()}</div>${socksPortHint()}
         <div class="row2">
           <label class="field"><span>${esc(t(socks ? "srv.port_tcp_udp" : "srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}>${needConfigs("w-port", socks ? "srv.need_links" : undefined)}</label>
           <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${socks ? "" : needConfigs("w-addr")}${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
         </div>
-        ${noConf ? `<p class="small muted" style="margin-top:-6px">${esc(socks ? t("srv.socks_no_conf") : t("srv.no_server_fields", { proto: name }))}</p>` : ""}
+        ${noConf && !(awg && SRV.absent) ? `<p class="small muted" style="margin-top:-6px">${esc(socks ? t("srv.socks_no_conf") : t("srv.no_server_fields", { proto: name }))}</p>` : ""}
         ${socks ? "" : `<div class="row2">
           <label class="field"><span>MTU</span><input type="number" data-field="${srvField("client_mtu")}" id="s-mtu" min="1100" max="1500" value="${V.client_mtu}">${needConfigs("w-mtu")}</label>
           <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="${srvField("client_keepalive")}" id="s-ka" dir="ltr" value="${esc(V.client_keepalive || "")}" placeholder="${esc(t("srv.auto", { v: V.keepalive_auto }))}">${needConfigs("w-ka")}<span class="hint">${esc(t(awg ? "srv.ka_hint" : "srv.ka_hint_wg"))}</span></label>
@@ -155,7 +161,7 @@ function viewServer() {
       </div>
     </section>
   </div>
-  ${awg ? `<section class="section">
+  ${awg && !SRV.absent ? `<section class="section">
     <div class="section-head">
       <div><h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}</div>
       <button class="btn" id="s-gen">${esc(t("srv.generate"))}</button>
@@ -212,7 +218,7 @@ function srvSwitch() {
     <label class="check"><input type="checkbox" data-field="${srvField(awg ? "awg_on" : "on")}" id="s-on" ${on ? "checked" : ""}><span>${esc(t("srv.on_of", { proto: protoName() }))}</span></label>
     <span class="field-warn" id="w-alloff" ${all ? "" : "hidden"}>${esc(t("srv.all_off"))}</span>
     ${awg && SRV.pending ? `<span class="field-warn" id="w-pending">${esc(t("srv.pending"))}</span>` : ""}
-    ${awg && SRV.hand ? `<span class="field-warn" id="w-hand">${esc(t("srv.hand_line"))}</span>` : ""}
+    ${awg && (SRV.hand || SRV.absent && !SRV.can_init) ? `<span class="field-warn" id="w-hand">${esc(t(SRV.gone ? "srv.awg_gone" : "srv.hand_line"))}</span>` : ""}
     ${srvProto === "socks" ? `<span class="hint">${esc(t("srv.socks_plain"))}</span>` : ""}
   </div>
   ${srvProto === "socks" ? socksAccept(on) : ""}`;
@@ -249,11 +255,11 @@ function srvKv() {
   const kind = V.kind;
   const where = kind === "host" ? t("srv.kind_host_of", { proto: protoName() }) : kind === "container" ? t("srv.kind_container")
     : kind === "demo" ? "demo" : "—";
-  const state = !srvOn() ? "off" : awg && SRV.hand ? "hand" : V.running ? "on" : "down";
+  const state = !srvOn() ? "off" : awg && SRV.hand && !SRV.gone ? "hand" : V.running ? "on" : "down";
   const dns = V.dns_configs || [];
   return `<div><span>${esc(t("srv.kind"))}</span><b>${esc(where)}</b></div>
           <div><span>${esc(t("sy.iface"))}</span><b>${esc(V.iface || "—")}</b></div>
-          ${awg ? `<div><span>${esc(t("srv.version"))}</span><b>${esc(SRV.version ? "AWG " + SRV.version : "WireGuard")}</b></div>` : ""}
+          ${awg && !SRV.absent ? `<div><span>${esc(t("srv.version"))}</span><b>${esc(SRV.version ? "AWG " + SRV.version : "WireGuard")}</b></div>` : ""}
           <div><span>${esc(t("srv.state"))}</span><b${state === "on" ? "" : ' class="warn-text"'}>${esc(t("srv.st_" + state))}</b></div>
           ${dns.length ? `<div><span>${esc(t("srv.dns_configs"))}</span><b><bdi dir="ltr">${esc(dns.join(", "))}</bdi></b></div>` : ""}`;
 }
@@ -269,6 +275,14 @@ function socksKv() {
   return `<div><span>${esc(t("srv.kind"))}</span><b>${esc(V.kind ? t("srv.kind_container") : "—")}</b></div>
           <div><span>${esc(t("srv.state"))}</span><b${state === "on" ? "" : ' class="warn-text"'}>${esc(t("srv.st_" + state))}</b></div>
           ${on && V.available !== false ? `<div><span>${esc(t("srv.socks_fails"))}</span><b>${esc(fails)}</b></div>` : ""}`;
+}
+/** Строка под «Состоянием» SOCKS5 (решения Ч, Ч3б.04; слова — ответ владельца Г): порт закрывает и то, чего панель не видит, —
+    файрвол хостинга, своя таблица nftables сервера, — а «Состояние» — «работает». Только у работающего, открытого «Из интернета»: «не
+    работает» файрволом не лечится */
+function socksPortHint() {
+  const V = srvView();
+  if (srvProto !== "socks" || !srvOn() || !V.running || !V.listening || V.port == null || (V.accept || {}).internet === false) return "";
+  return `<p class="small muted" style="margin-top:-6px">${esc(t("srv.socks_port_hint", { port: V.port }))}</p>`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
 /** движок AmneziaWG: чем работают сервер и туннели к выходам, выбор для выходов, установка модуля ядра */
@@ -630,7 +644,6 @@ bind.server = () => {
         toast(t("toast.server_created")); SRV = null; await refresh();
       } catch (e) { toast(e.message, true); create.disabled = false; }
     };
-    return;
   }
   if (!SRV || !SRV.exists) return;
   if ($("#engine")) bindEngine($("#engine"));
