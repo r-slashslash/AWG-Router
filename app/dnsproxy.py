@@ -101,7 +101,8 @@ MAX_INFLIGHT = 512          # одновременных запросов к с�
 # Один клиент — не все (Ч1а.05): имена, над которыми сервер DNS думает секунды (обратные имена у торрента и сканера, домены с
 # молчащими серверами), одного клиента занимали все соединения пути, и без имён оставались остальные. У адреса клиента —
 # столько имён у одного сервера сразу (это половина соединений пути, POOL_SIZE; при ответе за 50 мс — 160 новых имён в секунду:
-# хватает и роутеру с целым домом за ним) и ещё столько ждёт места (Seats); сверх — отказ (SERVFAIL) только ему (_full)
+# хватает и роутеру с целым домом за ним) и ещё столько ждёт места (Seats); сверх — отказ (SERVFAIL) только ему, если имена
+# стоят, а не идут (_full)
 PER_CLIENT = 8
 PER_CLIENT_WAIT = 64
 JOIN_MAX = 1024             # клиентов, которые ждут один и тот же запрос в пути (Д1, Е3); больше — отказ (SERVFAIL)
@@ -808,7 +809,7 @@ class Proxy:
         self.sstates: dict[tuple, ServerState] = {}
         self.dom_lists: dict[str, set[str]] = {}
         self._dom_files: dict[str, tuple] = {}       # путь → (признаки файла, разобранное): SIGHUP не разбирает заново
-        self.active: dict[str, int] = {}             # клиент → сколько его имён в пути (Ч1а.05, _full)
+        self.active: dict[str, dict] = {}            # клиент → его имена в пути (Asking), старые первыми (Ч1а.05, _full)
         self.seats: dict[tuple, Seats] = {}          # места у сервера без пула соединений: (сервер, метка) → Seats
         self.mins: dict[int, list[int]] = {}         # минута → [имён, без ответа или поздно] (Ч1а.09, _tally)
         self.names: dict[tuple, tuple] = {}          # (метка, имя сервиса DNS) → (адрес | None, до какого времени)
@@ -1018,8 +1019,8 @@ class Proxy:
                     self._tally(True)           # client_full — клиент занял свою очередь сам: о сервере это ничего не говорит
                 return error_reply(query, q, RC_SERVFAIL)
             self.inflight = self.__dict__.get("inflight", 0) + 1
-            self.active[ip] = self.active.get(ip, 0) + 1
             rec = Asking(ip)
+            self.active.setdefault(ip, {})[rec] = None
             # своя задача, а не задача первого клиента: его отмена (клиент ушёл) не отменяет ответ остальным
             task = asking[wkey] = asyncio.ensure_future(self._lookup(query, q, mark, tcp, servers, key, rec, legs))
             joins[task] = rec
@@ -1055,10 +1056,9 @@ class Proxy:
         """Запрос, которого ждали (Д1), кончился: его место свободно, следующий такой же — снова к серверам. rec — из
         замыкания, а не из joins: счёт мест и ждущих возвращается к нулю, что бы ни случилось с joins и asking (SIGHUP)."""
         self.inflight = self.__dict__.get("inflight", 0) - 1
-        n = self.__dict__.setdefault("active", {}).get(rec.ip, 0) - 1
-        if n > 0:
-            self.active[rec.ip] = n
-        else:
+        mine = self.__dict__.setdefault("active", {}).get(rec.ip) or {}
+        mine.pop(rec, None)
+        if not mine:
             self.active.pop(rec.ip, None)
         self.followers = self.__dict__.get("followers", 0) - rec.waiting
         rec.waiting = 0
@@ -1077,12 +1077,15 @@ class Proxy:
 
     def _full(self, ip: str) -> str | None:
         """Имя клиента ip не взять: имя счётчика отказа. inflight_full — в пути уже MAX_INFLIGHT имён; client_full — отказ только
-        ему: у него в пути PER_CLIENT + PER_CLIENT_WAIT, а когда занята половина мест, — уже PER_CLIENT (вторая половина — тем, у
-        кого в пути мало). None — взять."""
-        n, mine = self.__dict__.get("inflight", 0), self.__dict__.setdefault("active", {}).get(ip, 0)
+        ему: у него в пути PER_CLIENT + PER_CLIENT_WAIT и самое старое ждёт дольше LATE, а когда занята половина мест, — уже
+        PER_CLIENT (вторая половина — тем, у кого в пути мало). None — взять. Срок — чтобы не отказывать всплеску: сотня новых имён
+        разом (браузер вернул вкладки, дом за роутером) проходит за доли секунды (без срока — 28 отказов из 100)."""
+        n, mine = self.__dict__.get("inflight", 0), self.__dict__.setdefault("active", {}).get(ip) or ()
         if n >= MAX_INFLIGHT:
             return "inflight_full"
-        if mine >= PER_CLIENT + PER_CLIENT_WAIT or mine >= PER_CLIENT and n >= MAX_INFLIGHT // 2:
+        if len(mine) >= PER_CLIENT and n >= MAX_INFLIGHT // 2:
+            return "client_full"
+        if len(mine) >= PER_CLIENT + PER_CLIENT_WAIT and time.monotonic() - next(iter(mine)).started > LATE:
             return "client_full"
         return None
 
