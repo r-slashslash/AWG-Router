@@ -486,7 +486,8 @@ def _cf_get(path: str, token: str) -> tuple[int, dict]:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
-            body = json.loads(e.read() or b"{}")
+            with e:
+                body = json.loads(e.read() or b"{}")
         except ValueError:
             body = {}
         return e.code, body if isinstance(body, dict) else {}

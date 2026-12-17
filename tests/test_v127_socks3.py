@@ -30,7 +30,8 @@ from app import config, routernet, socksbox, system, wginput  # noqa: E402
 import test_v127_router as tr  # noqa: E402
 
 SCONF = "[Interface]\nAddress = 10.8.3.1/24\nListenPort = 4777\n"
-SH = open(os.path.join(ROOT, "install.sh")).read()
+with open(os.path.join(ROOT, "install.sh")) as _f:
+    SH = _f.read()
 
 
 def sh_fn(name: str) -> str:

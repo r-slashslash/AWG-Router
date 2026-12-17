@@ -38,6 +38,11 @@ def st(**kw):
     return tr.st(**kw)
 
 
+def slurp(path):
+    with open(path) as f:
+        return f.read()
+
+
 def write_conf(d, text=SCONF):
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, socksbox.CONF_NAME), "w") as f:
@@ -81,7 +86,7 @@ class ProtocolTest(unittest.TestCase):
         # до части 4б этапа 2.4 SOCKS5 на «Сервере» не было (protos.ON_TAB); с ней у него свой набор полей (Р26) — кнопки всех
         self.assertIn("socks", protos.PROTOS)
         self.assertFalse(hasattr(protos, "ON_TAB"))
-        self.assertIn('"protos": list(protos.PROTOS)', open(os.path.join(ROOT, "app", "users.py")).read())
+        self.assertIn('"protos": list(protos.PROTOS)', slurp(os.path.join(ROOT, "app", "users.py")))
 
     def test_layout_has_its_own_address(self):
         vals = [LAY[k] for k in ("gateway", "router", "awg", "wg", "socks", "ready")]
@@ -516,11 +521,11 @@ class FakeSocks(system.SocksTarget):
         if cmd[:2] == ["nft", "-f"]:
             if self.fail_nft:
                 raise system.SysError("nft: boom")
-            text = kw.get("input") if cmd[2] == "-" else open(cmd[2]).read()
+            text = kw.get("input") if cmd[2] == "-" else slurp(cmd[2])
             self.calls[-1].append(text)
             self.tables.add(routernet.SOCKS_GUARD_TABLE)
         if cmd[:3] == ["ip", "-force", "-batch"]:
-            text = open(cmd[3]).read()
+            text = slurp(cmd[3])
             self.calls[-1].append(text)
             self.local = self.local or "route replace local" in text
             self.rule = self.rule or "rule add pref 7000" in text

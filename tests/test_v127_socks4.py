@@ -38,7 +38,8 @@ NET = "10.8.3.0/24"
 CAB = socksbox.cable_layout("10.255.255.240/28")
 HOST_END, IN_END = CAB["router"], CAB["socks"]
 SCONF = "[Interface]\nAddress = 10.8.3.1/24\nListenPort = 4777\n"
-SH = open(os.path.join(ROOT, "install.sh")).read()
+with open(os.path.join(ROOT, "install.sh")) as _f:
+    SH = _f.read()
 
 
 def cp(stdout="", rc=0):

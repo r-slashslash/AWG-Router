@@ -20,9 +20,9 @@ body:
     attributes:
       label: Mode
       options:
-        - AmneziaVPN container (amnezia-awg2)
-        - Own AmneziaWG server in Docker
-        - AmneziaWG on the host
+        - Docker containers
+        - Docker containers, the AmneziaWG container not made by the panel
+        - On the host
         - Not sure
     validations:
       required: true
