@@ -64,6 +64,20 @@ jobs:
           - {id: xnet-mcast, chain: xnet, mode: own, var: 224.0.0.0/24}
           - {id: xnet-ctl, chain: xnet, mode: own, var: 10.8.5.0/24}
           - {id: xnet-ctl-h, chain: xnet, mode: host, var: 10.8.5.0/24}
+          # решения Ч, часть 7 (audit/ch2a6/p7.sh)
+          - {id: p09-wg, chain: p09, mode: own, var: wg}
+          - {id: p09-socks, chain: p09, mode: own, var: socks, ufw: "1"}
+          - {id: p13-c, chain: p13, mode: own}
+          - {id: p13-h, chain: p13, mode: own, var: host}
+          - {id: pinit, chain: pinit, mode: host}
+          - {id: pinit-auto, chain: pinit, mode: host, var: auto}
+          - {id: pnet-c, chain: pnet, mode: own}
+          - {id: pnet-h, chain: pnet, mode: host}
+          - {id: pmove-h, chain: pmove, mode: own, ufw: "1"}
+          - {id: pmove-back, chain: pmove, mode: own, var: back}
+          - {id: pmove-edith, chain: pmove, mode: own, var: edith, os: ubuntu-22.04, docker: "20.10"}
+          - {id: pkeep-c, chain: pkeep, mode: own}
+          - {id: pkeep-h, chain: pkeep, mode: host}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 120
     name: ${{ matrix.id }}

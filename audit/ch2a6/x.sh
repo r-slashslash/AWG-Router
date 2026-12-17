@@ -13,6 +13,8 @@
 #            WireGuard (VAR=wg) или SOCKS5 (VAR=socks) оставлен — AWGR_AWG_PORT = их порт: что сделает установщик и панель
 # Строки итога — «RESULT …»; FAIL — нарушение. Удалить с веткой audit-tmp-ch2a6-g.
 X="$SRC/audit/ch2a6"
+# shellcheck source=/dev/null
+. "$X/p7.sh"
 
 x_scan() { # $1 метка: полный перебор портов хоста снаружи (сеть uout), кто слушает открытые
   local l p
@@ -271,6 +273,7 @@ x_chain() {
     x09) x09 ;;
     xinit) xinit ;;
     xnet) xnet ;;
+    p*) p_chain "$1" ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }

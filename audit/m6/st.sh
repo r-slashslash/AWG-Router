@@ -1835,6 +1835,7 @@ chain() {
     rm*) rm_chain "$c" ;;      # этап 2.4, часть 6б2 — audit/m6/rm.sh
     oi*) oi_chain "$c" ;;      # этап 2.5, часть 4 — audit/m6/oi.sh
     ni*) ni_chain "$c" ;;      # этап 2.5, часть 4б — audit/m6/ni.sh
+    p09|p13|pinit|pnet|pmove|pkeep) x_chain "$c" ;;        # решения Ч, часть 7 — audit/ch2a6/p7.sh
     x*) x_chain "$c" ;;        # проверка Ч, часть 2а6 — audit/ch2a6/x.sh
     *) echo "no chain $c"; return 2 ;;
   esac
