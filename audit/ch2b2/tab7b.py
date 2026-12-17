@@ -64,7 +64,7 @@ with sync_playwright() as pw:
     open_tab("awg"); pg.fill("#s-port", "42012"); save("awg new port, typed at once after", ON, typed="26", secs=14)
     open_tab("socks"); pg.fill("#sh-down", "40"); pg.fill("#s-port", "42013"); save("socks new port and a speed limit, one Save", ON); open_tab("socks"); R(pg.input_value("#sh-down") == "40", "the speed limit is there")
     # two things in a row: the second one used to answer «server not found»
-    J = """async (steps) => { const out = []; for (const [m, p, b] of steps) { try { const r = await api(m, p, b); out.push(m + ' ' + p + ' ok'); } catch (e) { out.push(m + ' ' + p + ' ' + (e.key || e.message)); } } return out; }"""
+    J = """async (steps) => { const out = []; for (const [m, p, b] of steps) { try { const r = await api(m, p, b ?? undefined); out.push(m + ' ' + p + ' ok'); } catch (e) { out.push(m + ' ' + p + ' ' + (e.key || e.message)); } } return out; }"""
     out = pg.evaluate(J, [["PUT", "server", {"confirm": True, "awg_on": False}], ["PUT", "server", {"confirm": True, "client_mtu": 1311}], ["POST", "users", {"name": "one"}], ["PUT", "server", {"confirm": True, "awg_on": True}], ["GET", "server", None], ["PUT", "server", {"confirm": True, "port": 42021}], ["POST", "users", {"name": "two"}], ["GET", "server", None], ["PUT", "server", {"confirm": True, "client_mtu": 1376}]])
     R(all(o.endswith("ok") for o in out), "one after another without a pause:", out)
     if MODE == "container":
