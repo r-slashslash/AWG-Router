@@ -73,7 +73,7 @@ x_awgconf() { # $1 метка: где конфиг AmneziaWG и какой в н
   for f in "$DIR/awg-server/data/awg0.conf" "$HOSTCONF"; do
     [ -f "$f" ] && res "$1: $f port=$(sed -n 's/^ListenPort *= *//p' "$f" | head -1) Jc=$(sed -n 's/^Jc *= *//p' "$f" | head -1)"
   done
-  res "$1: awg-off.json=[$(tr -d '\n' <"$DIR/data/awg-off.json" 2>/dev/null | sed 's/"PrivateKey[^,]*,//; s/PrivateKey *= *[^\\]*//g' | cut -c1-260)]"
+  res "$1: awg-off.json=[$(tr -d '\n' <"$DIR/data/awg-off.json" 2>/dev/null | sed 's/\(PrivateKey\|PresharedKey\|HeaderProtectionKey\) *= *[^\\]*/\1=-/g' | cut -c1-260)]"
 }
 
 x10() {

@@ -28,7 +28,7 @@ hm_view() { # $1 метка: где сервер AmneziaWG и что вокру�
   key=$(cat "$LOGS/hostkey" 2>/dev/null | cut -c1-8)
   pol=$(docker container inspect -f '{{.State.Status}}/{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null)
   res "$1: hm mode=$(envget AWG_MODE) mark=$([ -f "$DIR/data/host-move" ] && echo yes || echo no) host_service=$(systemctl is-active awg-quick@awg0 2>/dev/null | head -1)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1) host_awg0=$([ -d /sys/class/net/awg0 ] && echo up || echo none) hostdir=$([ -d "$(dirname "$HOSTCONF")" ] && echo yes || echo no) moved=$(ls -d "$(dirname "$HOSTCONF")".moved-* 2>/dev/null | wc -l) own=$own own_port=$(srvport "$DIR/awg-server/data/awg0.conf") host_port=$(srvport "$HOSTCONF") old_data=$(ls -d "$DIR"/awg-server/data.old-* 2>/dev/null | wc -l) router=$(docker container inspect -f '{{.State.Status}}' awg-router-net 2>/dev/null || echo none) link=$(docker network inspect -f '{{.Driver}}' awgr-link 2>/dev/null || echo none) panel=$pol/$(ver 2>/dev/null) wg=$(hsvc) wgc=$(docker container inspect -f '{{.State.Status}}' awg-router-wg 2>/dev/null || echo none) key_host=$hk key_own=$ok key_before=$key"
-  res "$1: hm awg-off.json=[$(tr -d '\n' <"$DIR/data/awg-off.json" 2>/dev/null | cut -c1-160)] ufw=[$(ufw status 2>/dev/null | grep -E '^(47|4[0-9]{3})[0-9]*/udp' | tr -s ' ' | tr '\n' ';' | cut -c1-160)]"
+  res "$1: hm awg-off.json=[$(tr -d '\n' <"$DIR/data/awg-off.json" 2>/dev/null | sed 's/\(PrivateKey\|PresharedKey\|HeaderProtectionKey\) *= *[^\\]*/\1=-/g' | cut -c1-160)] ufw=[$(ufw status 2>/dev/null | grep -E '^(47|4[0-9]{3})[0-9]*/udp' | tr -s ' ' | tr '\n' ';' | cut -c1-160)]"
 }
 
 hm_tohost() { # свой контейнер → режим хоста переносом («Move to host»), без перезагрузки
