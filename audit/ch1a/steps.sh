@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2154
 # ВРЕМЕННЫЙ стенд проверки Ч, часть 1а: шаги DNS на тестовом VPS (подключается из audit/vps25/vps.sh). Программа DNS — app/dnsproxy_rec.py
 # (dnsproxy.py как есть + запись в data/rec). Основа нагрузки — audit/vps24 этапа 2.4 (dnsg, dotg, hostg, dnsload, фаза h).
-A="$SRC/audit/ch1a"; REC="$DIR/data/rec"; mkdir -p "$REC"
+A="$SRC/audit/ch1a"; REC="$DIR/data/rec"; [ -d "$DIR/data" ] && mkdir -p "$REC"
 in_ns() { local p; p=$(docker inspect -f "{{.State.Pid}}" "$1" 2>/dev/null); shift; [ -n "$p" ] && [ "$p" != 0 ] && nsenter -t "$p" -n "$@"; }
 pause() { pkill -STOP -f "python3 $P/(probe|spoll|sprobe)\.py" 2>/dev/null; }
 resume() { pkill -CONT -f "python3 $P/(probe|spoll|sprobe)\.py" 2>/dev/null; }

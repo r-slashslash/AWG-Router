@@ -407,6 +407,8 @@ jobs:
           rm -rf e2e-src && mkdir e2e-src
           curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
             | tar -xz --strip-components=1 -C e2e-src
+      - name: The empty folder a failed run of the stand left
+        run: sudo rmdir /opt/awg-router/data/rec /opt/awg-router/data /opt/awg-router 2>/dev/null || true; ls -d /opt/awg-router || true
       - name: The system before the stand
         run: $V sysnap before
       - name: The connection table before the stand
