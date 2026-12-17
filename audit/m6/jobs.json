@@ -1349,5 +1349,11 @@
 "mode": "host",
 "var": "upd",
 "after": "reboot"
+},
+{
+"id": "s1tag-clean",
+"chain": "s1tag",
+"mode": "own",
+"var": "clean"
 }
 ]

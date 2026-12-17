@@ -173,8 +173,8 @@ W
     s1tag)
       # обрыв «контейнер → хост» в ту секунду, когда маршрутизатор уже убран, а имя его образа ещё нет (mh6); та же команда без перезагрузки; потом обновление с другим образом
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; appkey >"$LOGS/hostkey"
-      c5_cut mh6 "container → host" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure
-      s1_img "s1tag: cut mh6"; c5_run "$LOGS/s1tag.log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "s1tag: the same command rc=$?"; sleep 20; s1_img "s1tag: the same command"
+      [ "${VAR:-cut}" = clean ] || { c5_cut mh6 "container → host" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; s1_img "s1tag: cut mh6"; }
+      c5_run "$LOGS/s1tag.log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "s1tag: the same command rc=$?"; sleep 20; s1_img "s1tag: the same command"
       docker rm "$(docker ps -a --format '{{.Names}}' | grep -- '-moved-' | head -1)" >/dev/null 2>&1; res "s1tag: the kept container removed by the person"
       upd bpx 1.27.0; sleep 70; s1_img "s1tag: an update to another image"; upd br 1.27.0; sleep 70; s1_img "s1tag: one more update" ;;
     s1goless)
