@@ -613,7 +613,7 @@ class SaveConfigTest(unittest.TestCase):
         self.assertFalse(awgserver.drop_save_config(sc))
         src = read("app", "api", "backup.py")
         self.assertIn('if kind == "host" and awgserver.drop_save_config(sc):', src)   # kind — и выключенного (1.27.0)
-        self.assertLess(src.index("awgserver.drop_save_config(sc)"), src.index("t.write_file(t.conf_path, sc.render())"))
+        self.assertLess(src.index("awgserver.drop_save_config(sc)"), src.index("t.write_files([(t.conf_path, sc.render(), 0o600)"))
 
 
 class HostNatAfterFlushTest(unittest.TestCase):

@@ -133,12 +133,15 @@ def leave_host() -> int:
         print(f"Could not remove the SOCKS5 input of host mode: {_say(e)} — the panel makes it again for container mode")
     if t.exists:
         unit = f"awg-quick@{iface}"
-        p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
-        if p.returncode != 0:
-            t.native(["ip", "link", "del", iface], check=False)
-            t.native(["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"], check=False)
-            print(f"The AmneziaWG server on the host ({unit}) could not be stopped: its interface is taken down, and it no "
-                  f"longer starts at boot. Stop it by hand: systemctl disable --now {unit}")
+        try:
+            stopped, left = system.unit_off(t.native, unit, iface, system._host_conf(t), quick="awg-quick"), False
+        except Exception as e:  # noqa: BLE001 — переход идёт дальше: правила панели снимаются в любом случае
+            print(_say(e))
+            stopped, left = False, True
+        if not stopped:
+            print(f"The AmneziaWG server on the host ({unit}) could not be stopped: "
+                  + ("" if left else "its interface is taken down, and ") + "it no longer starts at boot. Stop it by hand: "
+                  f"systemctl disable --now {unit}")
             rc = 1
         else:
             print(f"The AmneziaWG server on the host is stopped; its keys and clients stay in {config.HOST_AWG_DIR} "

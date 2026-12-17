@@ -661,7 +661,7 @@ class LeaveHostTest(unittest.TestCase):
         order = []
         t = mock.Mock(exists=True, host_path=lambda p: "/nonexistent" + p)
         t.native.side_effect = lambda cmd, **kw: order.append(cmd[0]) or cp()
-        with mock.patch.object(system, "HostTarget", return_value=t), \
+        with mock.patch.object(system, "HostTarget", return_value=t), mock.patch.object(system, "AWG_OFF", "/nonexistent"), \
                 mock.patch.object(socksbox, "remove", side_effect=lambda **kw: order.append(("socks", kw["host"])) or []), \
                 mock.patch("app.engine.Engine"), mock.patch("app.store.Store"), \
                 mock.patch.object(routernet, "clean_input"), contextlib.redirect_stdout(io.StringIO()):

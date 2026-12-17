@@ -360,12 +360,17 @@ class ServerManager:
         """Адрес сервера в конфигах клиентов протокола: свой у клиента (pk) — если он среди адресов его протокола, иначе
         выбранный у протокола (С10: свой входящий адрес у каждого) или внешний адрес. Отдельно от public_host — тот же
         адрес у панели и её сертификата."""
-        own = (st.get("chost") or {}).get(pk) if pk else None
-        if own and proto != "awg" and own not in self.host_choices(st, proto):
-            own = None                  # адрес из списка другого протокола: у этого сервера его может не быть
+        own = self.own_host(st, pk, proto) if pk else None
         # не записан (до первого запуска с 1.27.0 — split_hosts) — как у AmneziaWG: тот же сервер
         return own or protos.get(st, proto, "client_host") or \
             (st["settings"].get("client_host") if proto != "awg" else None) or self.public_host(st)
+
+    def own_host(self, st: dict, pk: str, proto: str = "awg") -> str | None:
+        """Свой адрес сервера у клиента, который действует: он есть среди адресов его протокола — одна проверка у всех
+        (Ч5.01: у AmneziaWG её не было, и адрес, убранный на «Сервере», оставался в конфигах, пока он есть у WireGuard, — а туда
+        его скопировало обновление). Нет — None: «как у всех»."""
+        own = (st.get("chost") or {}).get(pk)
+        return own if own and own in self.host_choices(st, proto) else None
 
     def host_choices(self, st: dict, proto: str = "awg") -> list[str]:
         """Адреса, из которых клиенту протокола выбирают свой (#37): основной, выбранный для всех и дополнительные с
@@ -1215,6 +1220,10 @@ class ServerManager:
                 self.e.store.mutate(turn)
                 st = self.e.store.snapshot()
                 self.e._sync_wg_input(t, st)        # сразу: выключили — вход остановлен до ответа
+                why = getattr(self.e, "wg_off_fail", None)
+                if not on and isinstance(why, (str, Msg)):                  # не остановился — ошибка у выключателя, как у AmneziaWG (Ч2а5.03)
+                    self.e.trigger()
+                    raise UserError(Msg("ev.wg_off_failed", error=why))
             self.e.trigger()
             return {"wg": self.wg_view(self.e.store.snapshot()), "configs": configs,
                     **({"reconnect": True} if reconnect else {})}
@@ -1730,9 +1739,19 @@ class ServerManager:
                 out["from"] = srcaddr.main(st) or sys_v4
                 out["to"] = patch["out_main"] or sys_v4
         if "extra_hosts" in patch:
+            # по протоколу клиента (Ч5.01): адрес убрали у AmneziaWG, а у WireGuard он остался — у клиентов AmneziaWG он
+            # сменится. Кого в списке движка нет (его сервер не прочитался) — по адресам всех протоколов, как раньше
+            live = {c["public_key"]: c for c in getattr(self.e, "clients", None) or ()}
             kept = set(self.all_host_choices(after))
-            names = {pk: (st["clients"].get(pk) or {}).get("name") or pk[:8] for pk in st.get("chost") or {}}
-            lost = [Msg("ref.client", client=names[pk]) for pk, h in (st.get("chost") or {}).items() if h not in kept]
+            was, will = set(self.host_choices(st, proto)), set(self.host_choices(after, proto))
+            lost = []
+            for pk, h in (st.get("chost") or {}).items():
+                c = live.get(pk)
+                if h in kept if c is None else (c.get("proto") or "awg") != proto or h not in was or h in will:
+                    continue
+                # имя — нынешнее, от движка (Ч5.02): в состоянии оно есть не у всех, и вместо него стояло начало ключа
+                name = (c or {}).get("name") or (st["clients"].get(pk) or {}).get("name") or pk[:8]
+                lost.append(Msg("ref.client", client=name))
             if lost:
                 out["clients"] = lost
         return {k: (v[:8] if isinstance(v, list) else v) for k, v in out.items()} | \

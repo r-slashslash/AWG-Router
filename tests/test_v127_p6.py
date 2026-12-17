@@ -233,7 +233,7 @@ class MoveAppCheckOwnTest(Shell):
 
 # ============================================================ обрыв: следующий запуск доводит или возвращает
 RECOVER = (sh_fn("our_container") + sh_fn("envget") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container")
-           + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("recover_cut")
+           + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("recover_cut")
            + between("# A move or a switch of the mode cut off midway — put right before", 'AMN_STOPPED=""'))
 
 

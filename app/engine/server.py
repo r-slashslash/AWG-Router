@@ -480,12 +480,9 @@ class ServerMixin:
                 if wginput.stop():
                     log.info("WireGuard input: off — %s is stopped and doesn't start by itself", config.WG_NAME)
                     self.event("info", Msg("ev.wg_off"))
-                self._wg_fail = None
+                self._wg_fail = self.wg_off_fail = None
             except Exception as e:  # noqa: BLE001 — остановить не вышло: его подсети и так нет в правилах маршрутизатора
-                if getattr(self, "_wg_fail", None) != str(e):
-                    self._wg_fail = str(e)
-                    log.warning("WireGuard input: can't stop it: %s", e)
-                    self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+                self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без контейнера (часть 3в)
             return
         self.__dict__.setdefault("_off_seen", set()).discard("wg")
@@ -1020,12 +1017,9 @@ class ServerMixin:
                 if wginput.stop_host():
                     log.info("WireGuard server: off — %s is stopped and doesn't start by itself", system.WG_UNIT)
                     self.event("info", Msg("ev.wg_off_host"))
-                self._wg_fail = None
+                self._wg_fail = self.wg_off_fail = None
             except Exception as e:  # noqa: BLE001 — остановить не вышло: awgw0 и так закрыт в правилах панели
-                if getattr(self, "_wg_fail", None) != str(e):
-                    self._wg_fail = str(e)
-                    log.warning("WireGuard server: can't stop it: %s", e)
-                    self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+                self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без службы (часть 3в)
             return
         self.__dict__.setdefault("_off_seen", set()).discard("wg")
@@ -1060,6 +1054,17 @@ class ServerMixin:
             # «включён» — только если её выключали (не включена); упавшую или остановленную руками — просто снова; после
             # пересечения подсетей (_wg_clash её выключил) — тоже без «включён»: человек её не выключал
             self._wg_pending = (srv, "created" in done or quiet or wginput.host_enabled())
+
+    wg_off_fail = None          # почему WireGuard не выключился — ответ выключателя (users.update_wg)
+
+    def _wg_not_off(self, e: Exception) -> None:
+        """WireGuard выключают, а он не остановился (Ч2а5.03): раньше в журнале стояло «сервер не работает» — о том, который
+        как раз работал, — а сам выключатель отвечал «выключен» без слова."""
+        self.wg_off_fail = msg_of(e)
+        if getattr(self, "_wg_fail", None) != str(e):
+            self._wg_fail = str(e)
+            log.warning("WireGuard: can't stop it: %s", e)
+            self.event("error", Msg("ev.wg_off_failed", error=self.wg_off_fail))
 
     def _wg_clash(self, t: system.Target, awg_net: str | None, hd: str | None, stop) -> bool:
         """Подсети двух серверов пересеклись (проверка Ц, Ц1-01: ручная правка конфига, AWG_INIT_SUBNET новой установки

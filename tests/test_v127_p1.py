@@ -98,7 +98,8 @@ AWG_OLD = {"client_host": "198.51.100.21", "extra_hosts": ["198.51.100.20", "vpn
 
 class UpgradeCopyTest(unittest.TestCase):
     """С10: у обновившихся WireGuard один раз получает копию настроек AmneziaWG — кроме MTU, keepalive и «видят друг
-    друга»; что у него уже записано (выключатель этапа 2.2), не трогается; новая установка — отметка сразу."""
+    друга»; блок WireGuard уже есть — копия была (отметку стёрла 1.26.0, Ч2б.02), и второй раз её нет; новая установка — отметка
+    сразу."""
 
     def path(self, state):
         d = tempfile.mkdtemp()
@@ -116,12 +117,11 @@ class UpgradeCopyTest(unittest.TestCase):
                 "clients": {}, "settings": s, "upgraded": ["rule_names", "client_bot", "bot_switch"]}
 
     def test_copied_once(self):
-        p = self.path(self.old(on=False))
+        p = self.path(self.old())
         st = Store(p).state
         wg = st["settings"]["wg"]
         for k in protos.COPIED:
             self.assertEqual(wg[k], AWG_OLD[k], k)
-        self.assertIs(wg["on"], False)                                # выключатель этапа 2.2 — как был
         # и DNS — общий у всех протоколов (этап 2.4, часть 2б): в блок WireGuard не копируется, остаётся в settings
         for k in ("client_mtu", "client_keepalive", "client_to_client", *protos.DNS_FIELDS):
             self.assertNotIn(k, wg)
@@ -138,12 +138,13 @@ class UpgradeCopyTest(unittest.TestCase):
         self.assertIs(Store(p).state["settings"]["wg"]["docker_visible"], False)
 
     def test_what_it_has_stays(self):
-        # обновление с ветки этапа 2.2 (что-то у WireGuard уже записано) — копия только недостающего; DNS блока WireGuard
-        # (ветка этапа 2.3) уходит — он общий (отметка dns_shared)
+        # блок WireGuard есть (его пишет только 1.27.0) — копии нет: ограничение скорости, которое у него сняли, не возвращается; DNS
+        # блока WireGuard (ветка этапа 2.3) уходит — он общий (отметка dns_shared)
         st = Store(self.path(self.old(on=False, client_dns=["1.1.1.1"], docker_visible=False))).state
         wg = st["settings"]["wg"]
         self.assertEqual(wg["docker_visible"], False)
-        self.assertEqual(wg["shaping"], {"down": 200.0})
+        self.assertNotIn("shaping", wg)
+        self.assertIn("wg_settings", st["upgraded"])
         self.assertNotIn("client_dns", wg)
         self.assertEqual(st["settings"]["client_dns"], ["77.88.8.8"])
 
@@ -398,6 +399,7 @@ class ProfileTest(unittest.TestCase):
                  "clients": {"W": {"name": "phone"}}, "routing": {}, "upstreams": []}
         sm, e = manager(state, mock.Mock(kind="demo", exists=True))
         e.dns_probe.return_value = {}
+        e.clients = [{"public_key": "W", "name": "phone", "proto": "wg"}]
         res = sm.update_wg({"extra_hosts": "", "confirm": False})
         self.assertEqual(res["confirm"]["clients_n"], 1)              # у клиента сменится адрес в конфиге
         self.assertEqual(state["settings"]["wg"]["extra_hosts"], ["198.51.100.2"])     # ничего не записано

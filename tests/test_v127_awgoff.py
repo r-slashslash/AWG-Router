@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import awgserver, config, protos, routernet, system, users  # noqa: E402
 from app.engine import Engine  # noqa: E402
+from app.web import HTTPError  # noqa: E402
 
 import test_v127_router as tr  # noqa: E402
 
@@ -469,10 +470,17 @@ class GateHasTest(unittest.TestCase):
 class SwitchHostTest(TmpData):
     def host(self, active="active", enabled="enabled", up=True):
         h = system.HostTarget("awg0")
+        h.exists = True
+        h.read_file = lambda p: None
         calls = []
+        now = {"up": up}
 
         def native(cmd, **kw):
+            nonlocal up
+            up = now["up"]
             calls.append(list(cmd))
+            if cmd[:3] == ["systemctl", "disable", "--now"] and active == "active" or cmd[:2] == ["awg-quick", "down"]:
+                now["up"] = False
             if cmd[:2] == ["systemctl", "is-active"]:
                 return tr.cp(active + "\n")
             if cmd[:2] == ["systemctl", "is-enabled"]:
@@ -503,12 +511,18 @@ class SwitchHostTest(TmpData):
         self.assertFalse(system.awg_switch_off_host(h))
         self.assertNotIn(["systemctl", "disable", "--now", "awg-quick@awg0"], calls)
 
-    def test_refused_is_an_error(self):
+    def test_refused_is_taken_down(self):
+        """systemd отказал — сервер снимает панель (Ч2а5.03); отказ — только если интерфейс не ушёл и после этого."""
         h, calls = self.host()
         real = h.native
         h.native = lambda cmd, **kw: tr.cp(rc=1) if cmd[:2] == ["systemctl", "disable"] else real(cmd, **kw)
-        with self.assertRaises(system.SysError):
+        self.assertTrue(system.awg_switch_off_host(h))
+        self.assertIn(["awg-quick", "down", "awg0"], calls)
+        self.assertIn(["rm", "-f", "/etc/systemd/system/multi-user.target.wants/awg-quick@awg0.service"], calls)
+        h.native = lambda cmd, **kw: tr.cp(rc=int(cmd[0] != "ip"))
+        with self.assertRaises(system.SysError) as cm:
             system.awg_switch_off_host(h)
+        self.assertEqual(cm.exception.msg.key, "sys.unit_stays")
 
 
 # ---------------------------------------------------------------------------------------------------- движок
@@ -795,16 +809,18 @@ class BackupOffTest(TmpData):
         self.assertIs(st["settings"]["awg_on"], False)
         st = backup.clean_backup_state(base)
         self.assertNotIn("awg_on", st["settings"])                  # нет поля — включён
-        st = backup.clean_backup_state({**base, "settings": {"awg_on": "maybe"}})
-        self.assertNotIn("awg_on", st["settings"])                  # неверное — как нет
+        # неверное — отказ с именем поля (Ч2а4.01): «как нет» молча включало сервер, который в копии выключен
+        with self.assertRaises(HTTPError) as cm:
+            backup.clean_backup_state({**base, "settings": {"awg_on": "maybe"}})
+        self.assertEqual(cm.exception.detail.p, {"field": "settings.awg_on"})
 
     def test_kind_of_the_switched_off(self):
         src = read("app", "api", "backup.py")
         self.assertIn('srv = {"kind": getattr(t, "base_kind", t.kind)', src)
         self.assertIn('kind = getattr(t, "base_kind", t.kind)', src)
         # восстановление у выключенного — файлы, без перезапуска
-        a = src.index("off = isinstance(t, system.AwgOff)")
-        self.assertIn("if not off:\n                t.restart()", src[a:])
+        a = src.index("def _restore_awg(")
+        self.assertLess(src.index("    if off:\n        return notes\n", a), src.index("t.restart()", a))
 
 
 # ---------------------------------------------------------------------------------------------------- откат и удаление

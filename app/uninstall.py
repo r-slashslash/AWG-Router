@@ -158,28 +158,25 @@ def stop_host_server(t) -> None:
     раньше, чем установщик останавливал сервер на хосте, — около 1,4 с его клиенты шли в интернет напрямую (NAT из его PostUp),
     мимо выходов: 5 ответов сайта за мёртвым выходом, дважды из двух. Теперь сервер — первым, как служба WireGuard
     (`wginput.remove_host`) и переход в режим контейнера (`leave.leave_host`): `systemctl disable --now` (сначала автозапуск,
-    PostDown убирает его NAT); systemd отказал — интерфейс прочь (через его NAT никто не пройдёт) и ссылка автозапуска прочь, строка.
+    PostDown убирает его NAT); systemd отказал или висит — интерфейс, его NAT и ссылку автозапуска снимает панель
+    (system.unit_off), строка.
     Цель нашлась до остановки (по конфигу на диске), поэтому правила панели снимаются и после неё."""
     unit = getattr(t, "unit", None) or f"awg-quick@{t.iface}"
     try:
         t.write_file(os.path.join(os.path.dirname(t.conf_path), STOP_MARK), "", 0o600)
     except Exception as e:  # noqa: BLE001 — сервер останавливается и без отметки
         print(f"Could not mark the AmneziaWG server on the host as stopped by the uninstall: {e}")
+    left = False
     try:
-        p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
-        stopped = p.returncode == 0
-    except Exception:  # noqa: BLE001 — systemctl не ответил: как отказ
-        stopped = False
+        stopped = system.unit_off(t.native, unit, t.iface, system._host_conf(t), quick="awg-quick")
+    except Exception as e:  # noqa: BLE001 — удаление идёт дальше
+        print(uitext.text("en", msg_of(e)))
+        stopped, left = False, True
     if stopped:
         print(f"The AmneziaWG server on the host ({unit}) is stopped: it goes with the panel")
         return
-    for cmd in (["ip", "link", "del", t.iface], ["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"]):
-        try:
-            t.native(cmd, check=False)
-        except Exception:  # noqa: BLE001
-            pass
-    print(f"The AmneziaWG server on the host ({unit}) could not be stopped: its interface is taken down, and it no longer "
-          f"starts at boot")
+    print(f"The AmneziaWG server on the host ({unit}) could not be stopped: "
+          + ("" if left else "its interface is taken down, and ") + "it no longer starts at boot")
 
 
 def awg_left() -> list[str]:

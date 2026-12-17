@@ -263,9 +263,8 @@ def put_files(hd: str, conf: str, table: str | None) -> None:
     стража своей подсети до запуска (ensure — как при смене подсети, set_server); в режиме хоста их нет. Запуск с новыми
     файлами — у того, кто зовёт (пересоздать вход или перезапустить службу)."""
     os.makedirs(_panel(hd), mode=0o700, exist_ok=True)
-    _write(_panel(hd, f"{config.WG_IFACE}.conf"), conf, 0o600)
-    if table is not None:
-        _write(_panel(hd, "clientsTable"), table, 0o644)
+    w = system.WgFiles(hd)                  # оба файла или ни одного (Ч3б.02, Ч6.18)
+    w.write_files([(w.conf_path, conf, 0o600), *([(w.clients_table_path, table, 0o644)] if table is not None else [])])
     for g in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
         try:
             os.unlink(_panel(hd, g.format(iface=config.WG_IFACE)))
@@ -619,9 +618,23 @@ def ensure_host(t, awg_net: str | None, busy=(), avoid=(), hd: str | None = None
     return system.WgHostTarget(hd), net, done
 
 
+def host_up() -> bool:
+    """Есть ли на хосте интерфейс сервера WireGuard — что бы ни говорила служба (Ч2а5.03)."""
+    return _host(["ip", "link", "show", config.WG_IFACE], check=False, timeout=10).returncode == 0
+
+
+def _conf_or_none() -> awgserver.ServerConf | None:
+    """Конфиг сервера с диска — правила его PostUp, когда службу снимает сама панель (system.unit_off)."""
+    try:
+        return read_conf()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def start_host(srv) -> None:
     """Включить и запустить службу (С7: включён — поднимается и после перезагрузки) и открыть порт в ufw, если он включён.
-    Звать только когда правила панели с интерфейсом WireGuard уже стоят."""
+    Звать только когда правила панели с интерфейсом WireGuard уже стоят. Интерфейс, оставшийся без службы, — сначала прочь."""
+    system.unit_ready(_host, system.WG_UNIT, config.WG_IFACE, _conf_or_none())
     _host(["systemctl", "enable", "--now", system.WG_UNIT], timeout=60)
     try:
         system.open_firewall_udp(srv, awgserver.parse(srv.read_file(srv.conf_path) or "").port)
@@ -631,14 +644,14 @@ def start_host(srv) -> None:
 
 def stop_host() -> bool:
     """Выключатель на хосте (С7): служба выключена и остановлена — `disable --now`: сначала автозапуск, потом остановка
-    (перезагрузка между ними не поднимет её снова). PostDown убирает NAT и пересылку. Нет службы — ничего.
-    → изменилось ли что-то."""
+    (перезагрузка между ними не поднимет её снова). PostDown убирает NAT и пересылку; не остановилась за срок или упала при
+    остановке — интерфейс и его правила снимает панель (system.unit_off; Ч2а5.03). Нет службы — ничего. → изменилось ли что-то."""
     if not host_present():
         return False
-    if not host_enabled() and not host_active():
+    was = host_up()
+    if not host_enabled() and not host_active() and not was:
         return False
-    _host(["systemctl", "disable", "--now", system.WG_UNIT], timeout=60)
-    return True
+    return system.unit_off(_host, system.WG_UNIT, config.WG_IFACE, _conf_or_none()) or was
 
 
 def _drop_programs() -> bool:
@@ -659,11 +672,17 @@ def _drop_programs() -> bool:
 def remove_host() -> list[str]:
     """Служба WireGuard на хосте прочь (откат ниже 1.27.0, удаление панели): выключена и остановлена, файл службы и файлы
     правил «до панели» — прочь, за ней — своя папка программ панели (wg, wg-quick). Ключ, порт, подсеть и клиенты — в папке
-    сервера (вернутся с 1.27.0, С17). Ошибка — исключение: решает тот, кто зовёт; служба, которую systemd не остановил,
-    оставляет и программы (её ExecStop зовёт их). → что сделано, строками для установщика."""
+    сервера (вернутся с 1.27.0, С17). Службу, которую systemd не остановил, снимает панель: интерфейс и правила — прочь
+    (system.unit_off); так же — интерфейс, оставшийся, когда файла службы уже нет (Ч2а5.03: «убрать всё» оставляло сервер с
+    открытым портом и NAT до перезагрузки). Интерфейс не ушёл — исключение: решает тот, кто зовёт. → что сделано, строками для
+    установщика."""
     if not host_present():
-        return ["the WireGuard programs of the panel on the host are removed"] if _drop_programs() else []
-    _host(["systemctl", "disable", "--now", system.WG_UNIT], timeout=60)
+        done = []
+        if host_up():
+            system.unit_off(_host, system.WG_UNIT, config.WG_IFACE, _conf_or_none())
+            done.append(f"the interface {config.WG_IFACE} left of the WireGuard server on the host is removed")
+        return done + (["the WireGuard programs of the panel on the host are removed"] if _drop_programs() else [])
+    system.unit_off(_host, system.WG_UNIT, config.WG_IFACE, _conf_or_none())
     try:
         os.unlink(config.HOST_ROOT + system.WG_UNIT_PATH)
     except FileNotFoundError:

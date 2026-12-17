@@ -22,7 +22,8 @@ import re
 import sys
 import time
 
-from . import awgconf, awgserver, config, system
+from . import awgconf, awgserver, config, system, uitext
+from .i18n import msg_of
 
 IFACE = "awg0"
 UP_WAIT = 15            # секунд ждать интерфейс после `systemctl enable --now`
@@ -233,7 +234,10 @@ def undo() -> None:
     """Откат неудачного install: служба выключена, файлы отложены с суффиксом — сервер на хосте «не найден»,
     и контейнер снова главный; правила «до панели» этого переноса — прочь (часть 6в2)."""
     t = host_target()
-    t.native(["systemctl", "disable", "--now", f"awg-quick@{IFACE}"], check=False, timeout=60)
+    try:
+        system.unit_off(t.native, f"awg-quick@{IFACE}", IFACE, system._host_conf(t), quick="awg-quick")
+    except Exception as e:  # noqa: BLE001 — возврат идёт дальше: контейнер снова главный
+        print(f"awg-quick@{IFACE}: {uitext.text('en', msg_of(e))}")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for p in (t.conf_path, t.clients_table_path):
         hp = t.host_path(p)

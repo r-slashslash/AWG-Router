@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import config, ctflush, routernet, system  # noqa: E402
 from app.engine import common as engine_common  # noqa: E402
+from app.web import HTTPError  # noqa: E402
 import test_v127_router as tr  # noqa: E402
 from test_v127_router import FakeRouter, FakeSrv, cp, eng, read, st  # noqa: E402
 
@@ -512,8 +513,10 @@ class ClientToClientTest(unittest.TestCase):
         self.assertIs(backup.clean_backup_state(old)["settings"]["client_to_client"], True)   # копия до 1.27.0
         old["settings"]["client_to_client"] = False
         self.assertIs(backup.clean_backup_state(old)["settings"]["client_to_client"], False)
-        old["settings"]["client_to_client"] = "no"                                          # испорчено: как раньше
-        self.assertIs(backup.clean_backup_state(old)["settings"]["client_to_client"], True)
+        old["settings"]["client_to_client"] = "no"                    # испорчено — отказ (Ч2а4.01), а не «видят»
+        with self.assertRaises(HTTPError) as cm:
+            backup.clean_backup_state(old)
+        self.assertEqual(cm.exception.detail.p, {"field": "settings.client_to_client"})
 
     def test_start_sh(self):
         s = tr.ScriptsTest("test_router_without_rules_has_no_ready")
