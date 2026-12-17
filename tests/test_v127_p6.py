@@ -202,7 +202,8 @@ class MoveHostTest(_HostBase):
             self.assertEqual(f.read(), system.CLOSED_GUARD.format(iface="awg0"))
         rec = self.record()
         self.assertEqual((rec["mode"], rec["name"], rec["own"], rec["policy"]), ("container", "amnezia-awg2", True, "always"))
-        self.assertNotIn("last", rec)
+        self.assertIn("ListenPort = 40000", rec["last"])                    # ждёт включения и здесь (решения Ч, Ч2а6.04)
+        self.assertNotIn("PostUp", rec["last"])
         self.assertFalse(os.path.exists(self.etc))
 
     def test_switched_off_back_stays_off(self):
@@ -438,12 +439,12 @@ class MovehostOwnTest(unittest.TestCase):
         self.assertIn("#awgr:disabled", text)                                # отключённый клиент — тоже
         self.assertIn("C" * 43, text)
 
-    def test_switched_off_drops_the_pending_change(self):
+    def test_switched_off_takes_the_pending_change_along(self):
         with open(self.off, "w") as f:
             json.dump({"mode": "host", "last": HOST_CONF.replace("51820", "40000").replace("Jc = 4", "Jc = 7")}, f)
-        self.assertEqual(movehost.to_own(self.src, self.out, off=True), "port=40000 clients=2")
+        self.assertEqual(movehost.to_own(self.src, self.out, off=True), "port=40000 clients=2 new=51820")
         sc = awgserver.parse(self.conf())
-        self.assertEqual((sc.get("ListenPort"), sc.get("Jc")), ("40000", "7"))
+        self.assertEqual((sc.get("ListenPort"), sc.get("Jc")), ("51820", "4"))
         self.assertFalse([k for k, _ in sc.iface if k in ("PostUp", "PostDown", "SaveConfig")])
         self.assertEqual(len(sc.peers), 2)                                  # клиенты — нынешние
         out2 = os.path.join(self.d, "out2")

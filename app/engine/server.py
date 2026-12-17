@@ -142,9 +142,9 @@ class ServerMixin:
                 if not t or not t.exists:
                     raise system.SysError(Msg("srv.no_server"))
                 err = None
+                off = isinstance(system.server_of(t), system.AwgOff)       # выключен (этап 2.3, часть 1б): и не запускать
                 if self.module_info()["loaded"]:
                     self._stop_all()                       # туннели выходов на модуле держат его
-                    off = isinstance(system.server_of(t), system.AwgOff)   # выключен (этап 2.3, часть 1б): и не запускать
                     system.server_of(t).stop()                 # у выключенного — ничего (AwgOff.stop)
                     try:
                         err = None if config.DRY_RUN else kernelmod.block()
@@ -160,7 +160,8 @@ class ServerMixin:
                 self.server_engine = None                  # перечитать после запуска
                 self.event("info", Msg("ev.engine_go_reboot" if err else "ev.engine_go"))
             self.trigger()
-            return {"action": "restarted", "reboot": bool(err)}
+            # выключенный не перезапускался — его и не называть «перезапускается» (Ч2а.01)
+            return {"action": "saved" if off else "restarted", "reboot": bool(err)}
         if choice != "kernel":
             raise ValueError(choice)
         kernelmod.update(choice=None)
@@ -169,7 +170,7 @@ class ServerMixin:
             if self.target is not None and isinstance(system.server_of(self.target), system.AwgOff):
                 self.server_engine = None       # выключен: перезапускать нечего — выходы перейдут на модуль сами
                 self.trigger()
-                return {"action": "restarted"}
+                return {"action": "saved"}
             self.restart_server("engine")
             return {"action": "restarted"}
         kernelmod.start()

@@ -520,7 +520,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._runtime_checked = True
                 if not t.exists and init_port:
                     self.target = t
-                    self.srv.init_host(init_port, config.AWG_INIT_SUBNET)
+                    self.srv.init_host(init_port, config.AWG_INIT_SUBNET, auto=True)
                     system.init_port(True)
                     self._runtime_checked = True
             if not t.exists:

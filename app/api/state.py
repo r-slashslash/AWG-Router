@@ -203,7 +203,7 @@ def put_settings(req):
             else:
                 s.pop("panel_name", None)
         if "shaping" in body:
-            if v := checks.shaping_limits(body["shaping"]):
+            if v := checks.shaping_limits(body["shaping"], strict=True):
                 s["shaping"] = v
             else:
                 s.pop("shaping", None)

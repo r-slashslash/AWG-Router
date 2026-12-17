@@ -461,6 +461,7 @@ class NewInstallShellTest(Shell):
             os.makedirs(self.wgd, exist_ok=True)
             with open(os.path.join(self.wgd, "awgw0.conf"), "w") as f:
                 f.write(CONF)
+            self.set_state({"awg-router-wg": {"status": "running"}})
         r, _ = self.run_sh(f"NEW_INSTALL={new}; AWG_OFF_NEW={awg_new}\n" + self.SUMMARY)
         return r.stdout
 

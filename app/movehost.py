@@ -57,6 +57,14 @@ def host_target() -> system.HostTarget:
     return system.HostTarget(IFACE)
 
 
+def pending_last(sc: awgserver.ServerConf, mode: str) -> awgserver.ServerConf | None:
+    """«Последний рабочий» конфиг выключенного сервера, у которого порт, подсеть или маскировка ждут включения (запись
+    выключателя режима mode); None — ничего не ждёт."""
+    rec = system.awg_off_load()
+    last = system.awg_off_last(rec) if rec.get("mode") == mode else None
+    return last if last is not None and not sc.same_interface(last) else None
+
+
 def check(src: str, own: bool = False) -> str:
     """Копия папки сервера годится для переноса. На хост (own=False) — только туда, где своего сервера ещё нет. В свой
     контейнер (own=True: перенос контейнера не панелью — часть 5а, сервер хоста — часть 6б) сервер на хосте не мешает: при
@@ -75,17 +83,14 @@ def install(src: str, off: bool = False) -> str:
     off — AmneziaWG выключен в панели (этап 2.3, часть 5а; запись system.AWG_OFF о контейнере): на хосте он тоже выключен —
     выключатель действует в обоих режимах. Служба ставится, но не включается и не запускается (иначе его клиенты до первого
     прохода панели шли бы через правила «до панели» — «Напрямую» при выключенном сервере), запись — «режим хоста». Порт,
-    подсеть и маскировка, сменённые выключенному (часть 1г, «last»), — прочь: «последний рабочий» конфиг контейнера без NAT
-    хоста; включение на хосте с возвратом к нему оставило бы сервер без NAT. Сервер переезжает с настройками, с которыми
-    работал последним."""
+    подсеть и маскировка, сменённые выключенному и ждущие включения (часть 1г, «last»), переезжают тоже и ждут дальше
+    (Ч2а6.04): раньше переход их молча сбрасывал — а новые конфиги уже розданы. «Последний рабочий» — с NAT хоста: у контейнера
+    его нет, и неудачное включение, вернув такой конфиг, оставило бы сервер без NAT."""
     sc, table = read_source(src)
     t = host_target()
     if t.exists:
         raise MoveError(f"{config.HOST_AWG_DIR}/{IFACE}.conf already exists on the host")
-    rec = system.awg_off_load() if off else {}
-    last = system.awg_off_last(rec) if rec.get("mode") == "container" else None
-    if last is not None and not sc.same_interface(last):
-        sc = sc.with_interface(last)
+    last = pending_last(sc, "container") if off else None
     awgserver.safe_hooks(sc, True)           # NAT панели вместо iptables из start.sh контейнера
     system.install_host_runtime(t)
     t.write_file(t.conf_path, sc.render())
@@ -96,7 +101,11 @@ def install(src: str, off: bool = False) -> str:
     if off:
         # выключен: служба стоит и при загрузке не встаёт; запись выключателя — о хосте (её читает и откат: С17 включает его)
         t.native(["systemctl", "disable", f"awg-quick@{IFACE}"], check=False, timeout=60)
-        system.awg_off_save({"mode": "host", "unit": f"awg-quick@{IFACE}", "at": time.time()})
+        rec = {"mode": "host", "unit": f"awg-quick@{IFACE}", "at": time.time()}
+        if last is not None:
+            awgserver.safe_hooks(last, True)
+            rec["last"] = last.render()
+        system.awg_off_save(rec)
         return f"port={sc.get('ListenPort')} clients={len(sc.peers)} off"
     t.native(["systemctl", "enable", "--now", f"awg-quick@{IFACE}"], timeout=60)
     for _ in range(UP_WAIT):
@@ -191,14 +200,13 @@ def to_own(src: str, out: str, off: bool = False) -> str:
     клиентов; у сервера хоста их нет — новому клиенту свой). Файлы панели (awgr-*) не переносятся: свой контейнер получит свои.
     Права — как у initserver. Папка out — пустая (старое установщик отложил).
 
-    off — AmneziaWG на хосте выключен в панели (запись system.AWG_OFF режима хоста): переезжает выключенным, а порт, подсеть
-    и маскировка, сменённые выключенному и ждавшие включения (часть 1г, «last»), — прочь, как при переносе выключенного на
-    хост (часть 5а): сервер переезжает с настройками, с которыми работал последним."""
+    off — AmneziaWG на хосте выключен в панели (запись system.AWG_OFF режима хоста): переезжает выключенным, вместе с портом,
+    подсетью и маскировкой, которые ждут включения (Ч2а6.04; как при переносе на хост): «последний рабочий» несёт в новую запись
+    установщик (awg_off_to_container). Порт контейнера тогда — «последнего рабочего» (port=…), а сменённый — словом new=…: то же
+    состояние, что у своего контейнера, которому порт сменили выключенным, — новый порт Docker опубликует при включении
+    (system.awg_switch_on_container), а не поднимется сервер — прежний у него на месте."""
     sc, table = read_source(src)
-    rec = system.awg_off_load() if off else {}
-    last = system.awg_off_last(rec) if rec.get("mode") == "host" else None
-    if last is not None and not sc.same_interface(last):
-        sc = sc.with_interface(last)
+    last = pending_last(sc, "host") if off else None
     awgserver.safe_hooks(sc, False)
     if sc.get("SaveConfig"):
         sc.iface = [(k, v) for k, v in sc.iface if k != "SaveConfig"]
@@ -217,7 +225,8 @@ def to_own(src: str, out: str, off: bool = False) -> str:
             os.fsync(f.fileno())
         os.chmod(path + ".tmp", mode)
         os.replace(path + ".tmp", path)
-    return f"port={sc.get('ListenPort')} clients={len(sc.peers)}"
+    new = f" new={sc.port}" if last is not None and last.port and last.port != sc.port else ""
+    return f"port={last.port if new else sc.port} clients={len(sc.peers)}{new}"
 
 
 def undo() -> None:

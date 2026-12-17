@@ -692,12 +692,12 @@ class EngineOffTest(TmpData):
         with mock.patch.object(Engine, "module_info", return_value={"loaded": True, "version": "3.1", "ok": True}), \
                 mock.patch.object(kernelmod, "block", return_value=None) as blk, \
                 mock.patch.object(kernelmod, "update"), mock.patch.object(system.AwgOff, "start") as start:
-            self.assertEqual(self.e.switch_engine("go")["action"], "restarted")
+            self.assertEqual(self.e.switch_engine("go")["action"], "saved")     # не «перезапускается»: стоит (Ч2а.01)
         blk.assert_called_once()
         start.assert_not_called()
         with mock.patch.object(Engine, "module_info", return_value={"loaded": True, "version": "3.1", "ok": True}), \
                 mock.patch.object(kernelmod, "update"), mock.patch.object(self.e, "restart_server") as rs:
-            self.assertEqual(self.e.switch_engine("kernel")["action"], "restarted")
+            self.assertEqual(self.e.switch_engine("kernel")["action"], "saved")
         rs.assert_not_called()
 
     def test_reconcile_passes_the_switch(self):

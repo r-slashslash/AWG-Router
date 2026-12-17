@@ -19,7 +19,6 @@ import ipaddress
 import json
 import logging
 import os
-import random
 import re
 import shutil
 import socket
@@ -1061,12 +1060,16 @@ def awg_off_pending_back() -> str | None:
             return None
         text = srv.read_file(srv.conf_path)
         cur = awgserver.parse(text) if text else None
+        stays = cur is not None and not cur.fits(last)      # клиенты — из новой подсети: она и остаётся (Ч6.12)
         if cur is not None and not cur.same_interface(last):
             srv.write_file(srv.conf_path, cur.with_interface(last).render())
     except (SysError, OSError) as e:
         return f"AmneziaWG: the port, subnet or masking changed while it was off could not be undone: {e}"
     rec.pop("last", None)
     awg_off_save(rec)
+    if stays:
+        return ("AmneziaWG: the port or masking changed while it was off are dropped — it starts with the ones it last ran with; "
+                "its new subnet stays: its clients have their addresses there")
     return ("AmneziaWG: the port, subnet or masking changed while it was off are dropped — it starts with the settings it "
             "last ran with")
 
@@ -1423,6 +1426,8 @@ def awg_switch_on_host(t: "HostTarget") -> bool:
     log.warning("AmneziaWG: %s did not come up with the new settings — the previous ones are back", t.unit)
     t.native(["systemctl", "stop", t.unit], check=False, timeout=60)
     t.write_file(t.conf_path, cur.with_interface(last).render())
+    if cur.port != last.port:
+        open_firewall_udp(t, last.port)         # сервер, переехавший из контейнера выключенным: ufw о прежнем порте не знал
     t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
     awg_off_drop()
     awg_switched.append(("back", t.unit))
@@ -2826,12 +2831,6 @@ def open_firewall_udp(t: HostTarget, port: int) -> None:
 AWG_AVOID = frozenset({1080, 1194, 1701, 1723, 1812, 1813, 1900, 3478, 3479, 4500, 5060, 5061, 5353, 5355})
 # UDP 53 в сети сервера AWG занимает DNS на сервере (dnsproxy.py на адресе сервера в туннеле)
 AWG_RESERVED = frozenset({53})
-
-
-def random_udp_port() -> int:
-    """Случайный четырёхзначный порт для нового сервера AWG: высокие порты некоторые мобильные
-    операторы режут."""
-    return random.choice([p for p in range(1000, 10000) if p not in AWG_AVOID and p not in AWG_RESERVED])
 
 
 # ======================================================================= демо

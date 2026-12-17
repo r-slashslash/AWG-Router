@@ -80,8 +80,8 @@ function srvCreate() {
     <section class="section">
       <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2></div></div>
       <div class="panel panel-pad" style="max-width:560px">
-        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
-        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
+        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" data-field="port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
+        <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" data-field="address" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
         <button class="btn primary" id="i-create">${esc(t("srv.create_btn"))}</button>
       </div>
     </section>`;
@@ -382,7 +382,7 @@ async function engChoose(v, from) {
   try {
     const r = await api("POST", "engine/choose", { engine: v });
     if (r.action === "install") { engWatching = true; engWatch(); }
-    else toast(t(r.reboot ? "eng.go_reboot" : "srv.restarting"));
+    else toast(t(r.reboot ? "eng.go_reboot" : r.action === "saved" ? "toast.settings_saved" : "srv.restarting"));
   } catch (e) { toast(e.message, true); }
   engChoosing = false;
   await refresh();
@@ -540,9 +540,9 @@ function srvChanges() {
   const changed = srvProto === "awg" ? Object.keys(SRV.params).filter((k) => (srvDraft[k] || "") !== (SRV.params[k] || "")) : [];
   const pe = $("#s-port"), addr = $("#s-addr");
   const pt = pe && !pe.disabled ? pe.value.trim() : "";
-  const port = pt === "" || +pt === 0 ? V.port : +pt;
+  const port = pe && !pe.disabled ? +pt : V.port;      // пустое поле — 0: неверный порт, а не «прежний» (Ч6.33)
   return { changed, port, serverSide: changed.some((k) => SRV.param_meta[k].side === "server"),
-    portMoved: port !== V.port, subnet: !V.subnet_locked && !!addr && !addr.disabled && addr.value.trim() !== V.address };
+    portMoved: port !== V.port && port > 0, subnet: !V.subnet_locked && !!addr && !addr.disabled && addr.value.trim() !== V.address };
 }
 /** строки в полосе «Сохранить»: что будет при сохранении (раньше — окна браузера перед сохранением) */
 function srvBarWarn() {
@@ -642,7 +642,7 @@ bind.server = () => {
       try {
         await api("POST", "server/init", { port: +$("#i-port").value, subnet: $("#i-subnet").value.trim() });
         toast(t("toast.server_created")); SRV = null; await refresh();
-      } catch (e) { toast(e.message, true); create.disabled = false; }
+      } catch (e) { toast(e.message, true); markField(e, $("#main")); create.disabled = false; }
     };
   }
   if (!SRV || !SRV.exists) return;
@@ -725,11 +725,12 @@ bind.server = () => {
     const P = srvProto, V = srvView(), awg = P === "awg", c = srvChanges();
     const changed = {};
     for (const k of c.changed) changed[k] = srvDraft[k] || "";
-    // пустое поле или 0 — порт не меняется; неверный порт — ошибка у поля сразу
+    // неверный порт — ошибка у поля сразу; пустые порт и подсеть — тоже (Ч6.33: «Настройки сохранены», а порт прежний)
     const addr = $("#s-addr").value.trim(), port = c.port;
     const portErr = port === V.port ? null : !Number.isInteger(port) || port < 1 || port > 65535 ? t("srv.bad_port")
       : port === 53 ? t("srv.port_dns", { port }) : null;      // 53 — DNS на сервере
     if (portErr) { toast(portErr, true); markField({ field: srvField("port") }, $("#main")); return; }
+    if (!addr && !$("#s-addr").disabled) { toast(t("srv.bad_subnet"), true); markField({ field: srvField("address") }, $("#main")); return; }
     if (!socksAcceptOk()) { toast(t("srv.socks_accept_none"), true); markField({ field: "socks.accept" }, $("#main")); return; }
     // перезапуск сервера и клиенты из приложения AmneziaVPN — уже в полосе (srvBarWarn): «Сохранить» и есть «да».
     // Адреса (1.25.0): сначала сервер говорит, что переедет и где стоят убранные адреса (confirm: false) — это
