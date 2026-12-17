@@ -347,7 +347,9 @@ class PipesLiveTest(ts.Base):
         rep, _ = ts.request(c, 1, ts.SITE, self.echo.port)
         self.assertEqual(rep, 0)
         c.setblocking(False)
-        end, stuck, held = time.monotonic() + 10, None, []
+        # ждём события (путь встал и в канале есть байты), а не срок: 60 с — только чтобы не висеть вечно; с 10 с тест под
+        # нагрузкой падал сам (решения Ч, часть 5)
+        end, stuck, held = time.monotonic() + 60, None, []
         while time.monotonic() < end:                           # эхо шлёт назад, а этот клиент не читает: путь встаёт
             try:
                 c.send(b"S" * 65536)

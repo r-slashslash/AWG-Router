@@ -51,9 +51,9 @@ NOTES = {
                        "build (`awg` is also copied to the host in host mode).",
     "wireguard-tools": "The WireGuard input (1.27.0) and the host service run this build; the network tests run the real "
                        "`wg` and `wg-quick`.",
-    "hev-socks5-tunnel": "2.20.0 was slower under a speed limit (hev-socks5-core `8e3b4cd`), 2.21.0 too (the stand "
-                         "of 1.27.0: a speed line of `domains_socks_e2e` failed in 4 runs of 6, 2.19.3 — in none): "
-                         "before updating, look at those speed lines in net-tests, several runs.",
+    "hev-socks5-tunnel": "2.20.0 and 2.21.0 looked slower under a speed limit (hev-socks5-core `8e3b4cd`) only on a stand "
+                         "with no delay from the server to the site; from 1 ms every build is the same (1.27.0). Before updating, check "
+                         "that the two patches of the `hev` stage still apply, and the speed lines of `domains_socks_e2e`.",
     "lego": "The image is pinned by digest: take the new tag's digest from Docker Hub (`goacme/lego`).",
     "docker-compose": "Pinned in `install.sh` (`COMPOSE_VERSION` and `plugin_sum`): take the sums of every "
                       "`docker-compose-linux-*` from the release's `checksums.txt`.",

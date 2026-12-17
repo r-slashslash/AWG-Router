@@ -47,6 +47,11 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
             "balance": u["id"] in bal_members, "bal_clients": bal_counts.get(u["id"], 0)}
 
 
+# что не работает (Engine.server_problem) → строка шапки
+SERVER_PROBLEMS = {"hand": Msg("srv.awg_stopped"), "awg": Msg("srv.no_awg"), "wg": Msg("srv.no_wg"),
+                   "socks": Msg("srv.no_socks"), "dns": Msg("srv.no_dns")}
+
+
 def _counts(plan: dict) -> dict[str, int]:
     out: dict[str, int] = {}
     for uid in plan.values():
@@ -116,7 +121,7 @@ def _state_view() -> dict:
             "bot_url": f"https://t.me/{bot_name}?start={share_of[c['public_key']]}"
                        if bot_name and c["public_key"] in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(c["public_key"])),
-            "host": (st.get("chost") or {}).get(c["public_key"]),
+            "host": engine.srv.own_host(st, c["public_key"], c.get("proto") or "awg"),
             "policy": {"outbound": cp.get("outbound", "inherit"),
                        "rules_mode": cp.get("rules_mode", "inherit"),
                        "rules": cp.get("rules") or [], "note": cp.get("note", "")},
@@ -134,13 +139,19 @@ def _state_view() -> dict:
         # «Где работает» — сервер AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор)
         # выключенный выключателем (этап 2.3, часть 1б) — off: true, kind — чем он был бы включённым
         "target": {"container": srv.container, "kind": getattr(srv, "base_kind", srv.kind), "pid": srv.pid,
-                   "iface": srv.iface, "conf": srv.conf_path, "exists": srv.exists,
+                   "iface": srv.iface, "conf": srv.conf_path,
+                   # контейнера нет, а WireGuard и SOCKS5 работают (Ч2а2.01): клиенты и «Сервер» — на месте, в шапке — target_error
+                   "exists": srv.exists or bool(getattr(srv, "missing", False)),
                    "off": isinstance(srv, system.AwgOff),
                    # остановлен командой Docker при включённом выключателе (этап 2.3, часть 1г) — «Где работает», часть 4
                    "hand": bool(getattr(srv, "hand", False))} if (srv := users.server_of(t)) else None,
         "panel": {"url": panel_url(), "access": "ssh" if config.PANEL_HOST.startswith("127.") else "public",
                   "tls": tls.status(), "mode": config.AWG_MODE, "ip": engine.srv.public_host(st)},
         "target_error": engine.target_error,
+        # серверы протоколов (Ч2б2.14): что работает сейчас — вкладка «Сервер» по этому узнаёт, что её шапка устарела; что не
+        # работает дольше 20 с — шапка панели; все выключены — «Все серверы выключены», а не «Работает»
+        "servers": dict(engine.servers), "all_off": engine.all_servers_off(),
+        "server_problem": SERVER_PROBLEMS.get(engine.server_problem()),
         "engine": {"last_apply": engine.last_apply, "last_reconcile": engine.last_reconcile,
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},
         "phase": engine.phase(),
@@ -201,7 +212,7 @@ def put_settings(req):
             else:
                 s.pop("panel_name", None)
         if "shaping" in body:
-            if v := checks.shaping_limits(body["shaping"]):
+            if v := checks.shaping_limits(body["shaping"], strict=True):
                 s["shaping"] = v
             else:
                 s.pop("shaping", None)

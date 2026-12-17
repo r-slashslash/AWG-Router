@@ -29,8 +29,8 @@ class FakeConn:
         pass
 
 
-def pool_run(n, gap=0.0, hold=0.05):
-    """n запросов через один настоящий Pool (gap — пауза между ними; hold — сколько сервер держит запрос) →
+def pool_run(n, gap=0.0, hold=0.05, clients=40):
+    """n запросов от clients клиентов через один настоящий Pool (gap — пауза между ними; hold — сколько сервер держит запрос) →
     (сколько шло одновременно наибольшее, сколько соединений открыто)."""
     async def go():
         opened, busy = [], [0, 0]
@@ -47,9 +47,12 @@ def pool_run(n, gap=0.0, hold=0.05):
             await asyncio.sleep(hold)
             busy[0] -= 1
             return b"ok"
+        async def one(i):
+            dnsproxy._REC.set(dnsproxy.Asking(f"10.8.1.{i % clients + 2}"))     # чьё имя: места — по клиентам (Ч1а.05)
+            await pool.run(fn)
         tasks = []
-        for _ in range(n):
-            tasks.append(asyncio.ensure_future(pool.run(fn)))
+        for i in range(n):
+            tasks.append(asyncio.ensure_future(one(i)))
             if gap:
                 await asyncio.sleep(gap)
         await asyncio.gather(*tasks)
@@ -63,6 +66,8 @@ class PoolWidthTest(unittest.TestCase):
         peak, opened = pool_run(40)
         self.assertEqual(peak, 16)
         self.assertEqual(opened, 16)
+        # один клиент — до 12: последняя четверть мест — не тому, у кого 8 уже есть (Ч1а.05)
+        self.assertEqual(pool_run(40, clients=1), (12, 12))
 
     def test_connections_only_as_needed(self):
         """Запросы по одному — одно соединение, сколько бы их ни было: пул не открывает 16 зря."""

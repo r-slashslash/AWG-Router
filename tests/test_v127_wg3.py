@@ -90,6 +90,8 @@ class HostRoot:
             self.active = self.enabled = True
         if cmd[:3] == ["systemctl", "disable", "--now"]:
             self.active = self.enabled = False
+        if cmd[:3] == ["ip", "link", "show"]:
+            return cp("", 0 if self.active else 1)
         return cp()
 
     def read(self, p):
@@ -134,8 +136,8 @@ class TwoInterfacesRulesTest(unittest.TestCase):
 
     def test_dns_to_the_server_from_both(self):
         dns = "\n".join(lines(self.t, "c_dns"))
-        self.assertIn(f"iifname {SET} ip daddr != 10.8.1.1 udp dport 53 dnat to 10.8.1.1:53", dns)
-        self.assertIn(f"iifname {SET} ip daddr != 10.8.1.1 tcp dport 53 dnat to 10.8.1.1:53", dns)
+        self.assertIn(f"iifname {SET} udp dport 53 dnat to 10.8.1.1:53", dns)
+        self.assertIn(f"iifname {SET} tcp dport 53 dnat to 10.8.1.1:53", dns)
 
     def test_handler_redirect_from_each(self):
         """redirect ведёт на адрес интерфейса, куда пришёл пакет: посредник слушает адрес каждого протокола (этап 2.3, часть
@@ -447,7 +449,7 @@ class StartStopRemoveTest(unittest.TestCase):
     def test_start_enables_and_opens_the_port(self):
         h = HostRoot(self)
         wginput.start_host(system.WgHostTarget(HD))
-        self.assertEqual(h.log[0], ("systemctl", "enable", "--now", "awg-router-wg"))
+        self.assertEqual(h.calls("systemctl")[-1], ("systemctl", "enable", "--now", "awg-router-wg"))
         self.assertIn(("ufw", 4242), h.log)
 
     def test_stop_disables_first(self):
@@ -952,8 +954,8 @@ class ShellHostTest(unittest.TestCase):
             open(os.path.join(self.wgd, n), "w").close()
 
     def test_rollback_with_only_the_host_service(self):
-        fns = "".join(self.ti.sh_fn(self.t.sh, n) for n in ("image_ref", "docker_arch", "pull_image", "old_images",
-                                                              "has_1270", "leave_router"))
+        fns = "".join(self.ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+                                                              "leave_router"))
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="0",
                                WG_UNIT_FILE=self.unit)
         self.assertIn("python3 -m app.leave", log)
@@ -965,7 +967,7 @@ class ShellHostTest(unittest.TestCase):
         self.assertNotIn("python3 -m app.leave", log)
 
     def test_router_down_removes_the_service(self):
-        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "host_unit_off") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body, WG_UNIT_FILE=self.unit)
         self.assertIn("systemctl disable --now awg-router-wg", log)
         self.assertLess(log.index("systemctl disable --now awg-router-wg"), log.index("systemctl daemon-reload"))

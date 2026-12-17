@@ -302,7 +302,7 @@ Here a query takes the same way as the client's traffic, so clients that go out 
 **Names from domain rules.** A name on a domain rule's list is resolved through that rule's exit (with its fallback, like the traffic), not through the client's main exit: the address comes from near the exit the connection will take, and the ISP can't spoof it. For a Direct rule the query leaves straight from the server; for a Block rule it takes the client's usual way.
 
 Limits:
-- while a client's exit is connecting or down and its fallback is Block, its names don't resolve (a refusal): they never leave past the exit;
+- while a client's exit is connecting or down and its fallback is Block, its names don't resolve (a refusal): they never leave past the exit. The same goes for names from a domain rule while the rule's exit is blocked;
 - a query for an IPv6 address (AAAA) gets "no records": the tunnel carries only IPv4, so apps go to IPv4 straight away;
 - rules by addresses (for example, "local networks direct") don't affect DNS: names of such sites are also resolved through the client's main exit, and a CDN may return a node abroad for them (for a client with Block they only choose the way to the DNS servers themselves);
 - the server only forwards queries and does not validate DNSSEC itself — the servers from the "DNS" field do;

@@ -297,7 +297,14 @@ async function showRestore(b) {
     try {
       const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked, server_wg: $("#bk-wg").checked,
         server_socks: $("#bk-socks").checked });
-      closeModal(); toast(t(r.restarted ? "bk.done_server" : "bk.done")); setTimeout(refresh, 1500);
+      const done = t(r.restarted ? "bk.done_server" : "bk.done"), notes = r.notes || [];
+      closeModal();
+      // порт сервера стал другим, адресов копии здесь нет — словами «Журнала» в окне, которое закрывают сами (Ч5.03)
+      if (notes.length) {
+        openModal(t("bk.restore_title"), `<p style="margin-top:0">${esc(done)}</p>${notes.map((m) => `<p class="warn-text">${esc(tm(m))}</p>`).join("")}`,
+          `<button class="btn primary" data-close>${esc(t("btn.close"))}</button>`);
+      } else toast(done);
+      setTimeout(refresh, 1500);
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); $("#bk-go").disabled = false; }
   };
 }

@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import sys
 import time
 
-from . import awgconf, awgserver, config, system
+from . import awgconf, awgserver, config, system, uitext
+from .i18n import msg_of
 
 IFACE = "awg0"
 UP_WAIT = 15            # секунд ждать интерфейс после `systemctl enable --now`
@@ -56,6 +58,14 @@ def host_target() -> system.HostTarget:
     return system.HostTarget(IFACE)
 
 
+def pending_last(sc: awgserver.ServerConf, mode: str) -> awgserver.ServerConf | None:
+    """«Последний рабочий» конфиг выключенного сервера, у которого порт, подсеть или маскировка ждут включения (запись
+    выключателя режима mode); None — ничего не ждёт."""
+    rec = system.awg_off_load()
+    last = system.awg_off_last(rec) if rec.get("mode") == mode else None
+    return last if last is not None and not sc.same_interface(last) else None
+
+
 def check(src: str, own: bool = False) -> str:
     """Копия папки сервера годится для переноса. На хост (own=False) — только туда, где своего сервера ещё нет. В свой
     контейнер (own=True: перенос контейнера не панелью — часть 5а, сервер хоста — часть 6б) сервер на хосте не мешает: при
@@ -74,17 +84,14 @@ def install(src: str, off: bool = False) -> str:
     off — AmneziaWG выключен в панели (этап 2.3, часть 5а; запись system.AWG_OFF о контейнере): на хосте он тоже выключен —
     выключатель действует в обоих режимах. Служба ставится, но не включается и не запускается (иначе его клиенты до первого
     прохода панели шли бы через правила «до панели» — «Напрямую» при выключенном сервере), запись — «режим хоста». Порт,
-    подсеть и маскировка, сменённые выключенному (часть 1г, «last»), — прочь: «последний рабочий» конфиг контейнера без NAT
-    хоста; включение на хосте с возвратом к нему оставило бы сервер без NAT. Сервер переезжает с настройками, с которыми
-    работал последним."""
+    подсеть и маскировка, сменённые выключенному и ждущие включения (часть 1г, «last»), переезжают тоже и ждут дальше
+    (Ч2а6.04): раньше переход их молча сбрасывал — а новые конфиги уже розданы. «Последний рабочий» — с NAT хоста: у контейнера
+    его нет, и неудачное включение, вернув такой конфиг, оставило бы сервер без NAT."""
     sc, table = read_source(src)
     t = host_target()
     if t.exists:
         raise MoveError(f"{config.HOST_AWG_DIR}/{IFACE}.conf already exists on the host")
-    rec = system.awg_off_load() if off else {}
-    last = system.awg_off_last(rec) if rec.get("mode") == "container" else None
-    if last is not None and not sc.same_interface(last):
-        sc = sc.with_interface(last)
+    last = pending_last(sc, "container") if off else None
     awgserver.safe_hooks(sc, True)           # NAT панели вместо iptables из start.sh контейнера
     system.install_host_runtime(t)
     t.write_file(t.conf_path, sc.render())
@@ -95,7 +102,11 @@ def install(src: str, off: bool = False) -> str:
     if off:
         # выключен: служба стоит и при загрузке не встаёт; запись выключателя — о хосте (её читает и откат: С17 включает его)
         t.native(["systemctl", "disable", f"awg-quick@{IFACE}"], check=False, timeout=60)
-        system.awg_off_save({"mode": "host", "unit": f"awg-quick@{IFACE}", "at": time.time()})
+        rec = {"mode": "host", "unit": f"awg-quick@{IFACE}", "at": time.time()}
+        if last is not None:
+            awgserver.safe_hooks(last, True)
+            rec["last"] = last.render()
+        system.awg_off_save(rec)
         return f"port={sc.get('ListenPort')} clients={len(sc.peers)} off"
     t.native(["systemctl", "enable", "--now", f"awg-quick@{IFACE}"], timeout=60)
     for _ in range(UP_WAIT):
@@ -158,6 +169,25 @@ def write_hold(t: system.HostTarget) -> str:
     return how
 
 
+# Команды серверного NAT, которые на новом месте ставит панель (или start.sh своего контейнера): пересылка, подмена адреса,
+# порт самого сервера в INPUT. Остальное в Pre/Post-командах конфига — своё у человека (проброс порта на домашний компьютер)
+_NAT_PART = re.compile(r"true|:|sysctl\s.*ip_forward.*|(\S*/)?ip6?tables\s.*(\s(FORWARD|INPUT)\s.*-j\s+ACCEPT|\sPOSTROUTING\s.*-j\s+MASQUERADE)")
+
+
+def own_hooks(src: str) -> bool:
+    """Есть ли в конфиге сервера свои команды человека: они никуда не переезжают (`awgserver.safe_hooks` — чужие команды с полными
+    правами панель не выполняет), остаются в отложенном конфиге — и установщик это говорит (hooks_note; Ч6.30)."""
+    sc, _ = read_source(src)
+    return any(not _NAT_PART.fullmatch(part) for k, v in sc.iface if k in awgserver.HOOK_KEYS
+               for part in awgserver._shell_parts(v))
+
+
+def say_own_hooks(src: str) -> None:
+    """Строка «own hooks» — раньше ответа модуля (ответ — последняя строка)."""
+    if own_hooks(src):
+        print("own hooks")
+
+
 KEY_FILES = ("wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key")
 
 
@@ -171,14 +201,13 @@ def to_own(src: str, out: str, off: bool = False) -> str:
     клиентов; у сервера хоста их нет — новому клиенту свой). Файлы панели (awgr-*) не переносятся: свой контейнер получит свои.
     Права — как у initserver. Папка out — пустая (старое установщик отложил).
 
-    off — AmneziaWG на хосте выключен в панели (запись system.AWG_OFF режима хоста): переезжает выключенным, а порт, подсеть
-    и маскировка, сменённые выключенному и ждавшие включения (часть 1г, «last»), — прочь, как при переносе выключенного на
-    хост (часть 5а): сервер переезжает с настройками, с которыми работал последним."""
+    off — AmneziaWG на хосте выключен в панели (запись system.AWG_OFF режима хоста): переезжает выключенным, вместе с портом,
+    подсетью и маскировкой, которые ждут включения (Ч2а6.04; как при переносе на хост): «последний рабочий» несёт в новую запись
+    установщик (awg_off_to_container). Порт контейнера тогда — «последнего рабочего» (port=…), а сменённый — словом new=…: то же
+    состояние, что у своего контейнера, которому порт сменили выключенным, — новый порт Docker опубликует при включении
+    (system.awg_switch_on_container), а не поднимется сервер — прежний у него на месте."""
     sc, table = read_source(src)
-    rec = system.awg_off_load() if off else {}
-    last = system.awg_off_last(rec) if rec.get("mode") == "host" else None
-    if last is not None and not sc.same_interface(last):
-        sc = sc.with_interface(last)
+    last = pending_last(sc, "host") if off else None
     awgserver.safe_hooks(sc, False)
     if sc.get("SaveConfig"):
         sc.iface = [(k, v) for k, v in sc.iface if k != "SaveConfig"]
@@ -197,14 +226,18 @@ def to_own(src: str, out: str, off: bool = False) -> str:
             os.fsync(f.fileno())
         os.chmod(path + ".tmp", mode)
         os.replace(path + ".tmp", path)
-    return f"port={sc.get('ListenPort')} clients={len(sc.peers)}"
+    new = f" new={sc.port}" if last is not None and last.port and last.port != sc.port else ""
+    return f"port={last.port if new else sc.port} clients={len(sc.peers)}{new}"
 
 
 def undo() -> None:
     """Откат неудачного install: служба выключена, файлы отложены с суффиксом — сервер на хосте «не найден»,
     и контейнер снова главный; правила «до панели» этого переноса — прочь (часть 6в2)."""
     t = host_target()
-    t.native(["systemctl", "disable", "--now", f"awg-quick@{IFACE}"], check=False, timeout=60)
+    try:
+        system.unit_off(t.native, f"awg-quick@{IFACE}", IFACE, system._host_conf(t), quick="awg-quick")
+    except Exception as e:  # noqa: BLE001 — возврат идёт дальше: контейнер снова главный
+        print(f"awg-quick@{IFACE}: {uitext.text('en', msg_of(e))}")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for p in (t.conf_path, t.clients_table_path):
         hp = t.host_path(p)
@@ -239,14 +272,12 @@ def main(argv=None) -> int:
             print(check(a[1]))
         elif a[:1] == ["check"] and len(a) == 3 and a[2] == "own":
             print(check(a[1], own=True))
-        elif a[:1] == ["install"] and len(a) == 2:
-            print(install(a[1]))
-        elif a[:1] == ["install"] and len(a) == 3 and a[2] == "--off":
-            print(install(a[1], off=True))
-        elif a[:1] == ["own"] and len(a) == 3:
-            print(to_own(a[1], a[2]))
-        elif a[:1] == ["own"] and len(a) == 4 and a[3] == "--off":
-            print(to_own(a[1], a[2], off=True))
+        elif a[:1] == ["install"] and a[2:] in ([], ["--off"]) and len(a) > 1:
+            say_own_hooks(a[1])
+            print(install(a[1], off=len(a) == 3))
+        elif a[:1] == ["own"] and a[3:] in ([], ["--off"]) and len(a) > 2:
+            say_own_hooks(a[1])
+            print(to_own(a[1], a[2], off=len(a) == 4))
         elif a == ["undo"]:
             undo()
         else:

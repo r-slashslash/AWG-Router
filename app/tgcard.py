@@ -73,7 +73,7 @@ PHRASES = {
              "u_mb", "u_gb", "u_tb", "pc_of"),
     "sof": ("pc_of", "ps_v6_none"),
     "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail"),
-    "pill": ("ps_ok", "ps_bad"),
+    "pill": ("ps_ok", "ps_bad", "ps_bad_wg", "ps_bad_socks", "ps_bad_dns", "ps_all_off"),
 }
 LANGS = ("ru", "en", "zh", "fa")
 # Значки — линии в квадрате 24×24, как в макете (рисует инструмент атласа)
@@ -121,7 +121,8 @@ GOLD = (226, 150, 0)          # звезда основного выхода
 DOTS = {"up": GREEN, "wait": (232, 140, 20), "quota": (232, 140, 20), "down": (217, 45, 32), "off": (160, 168, 184)}
 STATE_TEXT = {"up": GREEN_TEXT, "wait": ORANGE, "quota": ORANGE, "down": RED, "off": GRAY}
 PILL = {True: ((227, 245, 236), (11, 107, 74), (14, 159, 110)),     # фон, текст, точка
-        False: ((253, 236, 236), (180, 35, 24), (217, 45, 32))}
+        False: ((253, 236, 236), (180, 35, 24), (217, 45, 32)),
+        None: ((238, 240, 244), (84, 92, 108), (160, 168, 184))}        # выключены все серверы — ни «работает», ни «ошибка»
 
 SP = (" ", "")              # пробел между кусками: шириной пробела своего стиля
 
@@ -519,15 +520,19 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
 
 
 def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
-    """«Состояние» без строки «Хост». d: ok, version, latest, awg, engine ("kernel", версия) | ("go",) | None,
+    """«Состояние» без строки «Хост». d: ok, bad (какой сервер лежит: awg, wg, socks, dns), all_off, version, latest, awg, engine ("kernel", версия) | ("go",) | None,
     v4, v4_state, v6, dns (None — выключен; state, listen, encrypt, queries, cached, upstream_error), uptime (с),
     memory (занято, всего в байтах — уже (число, ключ) у каждого), cores (число или None), load (готовая строка
     «0.14 · 0.11 · 0.09» из tgbot.fmt_load или «—»), online, total, month (число, ключ)."""
     p = Painter(atlas or Atlas(), lang, STATUS_H)
     p.logo("status", PAD_X, PAD_Y + 4)
     # пометка «Работает» / «Сервер AmneziaWG недоступен» — у другого края шапки
-    bg, fg, dot = PILL[bool(d["ok"])]
-    label = p.run("pill", [_p(tx, "ps_ok" if d["ok"] else "ps_bad")])
+    key = "ps_ok"
+    if not d["ok"]:
+        bad = d.get("bad")
+        key = f"ps_bad_{bad}" if bad in ("wg", "socks", "dns") else "ps_all_off" if d.get("all_off") and not bad else "ps_bad"
+    bg, fg, dot = PILL[None if key == "ps_all_off" else bool(d["ok"])]
+    label = p.run("pill", [_p(tx, key)])
     pw, ph = 28 + DOT + 14 + round(label.adv) + 28, 64
     px = W - PAD_X - pw
     if p.rtl:
@@ -597,7 +602,9 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
         if i:
             load.append(("a", " · "))
         load += a(x)
-    rows.append(("pulse", "ps_load", sval(load), None))
+    # нагрузка в сотни (кончилась память, диск встал) шире места рядом с подписью — мельче, как адреса (Ч2б2.05)
+    sizes = [[Seg(x, INK, load)] for x in SHOST_STYLES]
+    rows.append(("pulse", "ps_load", next((x for x in sizes if p.width(x) <= room("ps_load")), sizes[-1]), None))
     mem = d.get("memory")
     ram = sval(tpl(tx["pc_of"], n=_size(tx, mem[0]), total=_size(tx, mem[1]))) if mem else sval(a("—"))
     rows.append(("ram", "ps_ram", ram, None))

@@ -149,7 +149,7 @@ import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import textwrap  # noqa: E402
 
-from app import system  # noqa: E402
+from app import system, wginput  # noqa: E402
 from app import nftgen as _nftgen  # noqa: E402,F401
 from tests.test_v118 import func, install_sh, unsafe_block  # noqa: E402
 
@@ -218,7 +218,7 @@ class InstallerPortsTest(unittest.TestCase):
         sh = re.search(r'^AWG_AVOID=" ([^"]*) "', install_sh(), re.M).group(1)
         self.assertEqual({int(x) for x in sh.split()}, set(system.AWG_AVOID))
         for _ in range(500):
-            p = system.random_udp_port()
+            p = wginput.pick_port(used=set())       # случайный порт нового сервера — одним выбором у всех протоколов
             self.assertTrue(1000 <= p <= 9999 and p not in system.AWG_AVOID)
 
     def test_sni_port_from_env(self):
@@ -662,7 +662,7 @@ class DnsDomainTest(unittest.TestCase):
         p = self.proxy()
         seen = []
 
-        async def fake(query, q, route, servers=()):
+        async def fake(query, q, route, servers=(), ip=""):
             seen.append(route)
             return b"\0\0" + query[2:]
         p._resolve = fake

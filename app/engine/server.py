@@ -2,6 +2,7 @@
 движка), правила «до панели» рядом с конфигом сервера."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import threading
@@ -31,6 +32,9 @@ def closed_ruleset(iface) -> str:
 
 SERVER_GRACE = 30        # с: столько интерфейса сервера в контейнере может не быть, прежде чем панель его поднимет
 WG_HOST_RETRY = 60       # с: служба WireGuard на хосте не запустилась — следующая попытка не раньше
+SOCKS_WAIT = 15          # с: столько ждать первого ответа только что запущенной программы входа SOCKS5 (_socks_wait)
+SOCKS_MUTE = 25          # с: программа входа SOCKS5 молчит дольше (третий обычный проход) — событие
+PROBLEM_AFTER = 20       # с: сервер не работает дольше — шапка панели и бот говорят об этом (перезапуск — не мигает)
 SERVER_PAUSES = (60, 120, 300, 600, 1800)   # паузы между попытками поднять сервер, если не помогает, с
 KERNEL_GIVE_UP = 2       # столько перезапусков сервер не поднялся на модуле ядра — панель переводит его на amneziawg-go
 
@@ -101,6 +105,61 @@ class ServerMixin:
         self.wake.set()
         return True
 
+    # --------------------------------------------------- что не работает (решения Ч, Ч2б2.14)
+    def servers_now(self, t: system.Target | None, st: dict) -> dict[str, str]:
+        """Серверы протоколов и «DNS на сервере» — что о них знает проход, никого не спрашивая (программу SOCKS5 `/api/state`
+        ждал бы до 2 с): on | off | hand (контейнер остановлен командой Docker) | down. Цели нет — пусто: о ней говорит
+        target_error. Одна функция на шапку панели, вкладку «Сервер» и бота: до 1.27.0 сервер был один, и «цель есть, правила
+        стоят» значило «работает» — с тремя шапка оставалась зелёной, когда включённый лежит."""
+        if t is None or not t.exists:
+            return {}
+        get = lambda name: getattr(self, name, None)  # noqa: E731
+        srv = {p: system.server_of(t, p) for p in protos.PROTOS}
+        real = getattr(t, "kind", None) in ("router", "host")       # демо: серверов WireGuard и SOCKS5 нет
+        out = {}
+        for p in protos.PROTOS:
+            s = srv[p]
+            if not protos.is_on(st, p):
+                out[p] = "off"
+            elif p == "awg" and isinstance(s, system.AwgOff):
+                out[p] = "hand" if s.hand else "down"
+            elif p != "awg" and not real:
+                out[p] = "on"
+            else:
+                tail = "" if p == "awg" else "_" + p
+                shut = s is None or get("_guard_fail" + tail) == s.key       # страж не встал: вход закрыт
+                bad = {"awg": get("_awg_fail") or get("_srv_up") is False,
+                       "wg": get("_wg_fail") or get("_wg_down") is not None,
+                       "socks": get("_socks_fail") or get("_socks_port_fail") or get("_socks_mute")}.get(p)
+                out[p] = "down" if shut or bad else "on"
+        dns = get("dns_state")
+        if dns and dns.get("state") == "error":
+            out["dns"] = "down"
+        return out
+
+    def note_servers(self, now: float | None = None) -> None:
+        """После каждого прохода: что работает и с какого времени не работает (server_problem)."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            self.servers = self.servers_now(self.target, self.store.snapshot())
+            was = getattr(self, "_down_since", {})
+            self._down_since = {k: was.get(k, now) for k, v in self.servers.items() if v in ("down", "hand")}
+
+    def server_problem(self, now: float | None = None) -> str | None:
+        """Первое, что включено и не работает дольше PROBLEM_AFTER: awg | hand | wg | socks | dns. None — всё работает, ещё
+        запускается или об этом говорит другое (цели нет — target_error)."""
+        now = time.monotonic() if now is None else now
+        servers, since = getattr(self, "servers", {}), getattr(self, "_down_since", {})
+        for k in (*protos.PROTOS, "dns"):
+            if servers.get(k) in ("down", "hand") and now - since.get(k, now) >= PROBLEM_AFTER:
+                return "hand" if servers[k] == "hand" else k
+        return None
+
+    def all_servers_off(self) -> bool:
+        """Выключены все протоколы — работать некому (каждая новая установка): не «Работает»."""
+        servers = getattr(self, "servers", {})                     # пусто — цели ещё нет: не «выключены»
+        return all(servers.get(p) == "off" for p in protos.PROTOS)
+
     def _drop_module(self) -> None:
         """Сервер не поднимается на модуле ядра уже KERNEL_GIVE_UP перезапусков: модуль загружен — awg-quick
         берёт его и не переходит на amneziawg-go сам, клиенты так и остались бы без связи. Панель запрещает и
@@ -139,9 +198,9 @@ class ServerMixin:
                 if not t or not t.exists:
                     raise system.SysError(Msg("srv.no_server"))
                 err = None
+                off = isinstance(system.server_of(t), system.AwgOff)       # выключен (этап 2.3, часть 1б): и не запускать
                 if self.module_info()["loaded"]:
                     self._stop_all()                       # туннели выходов на модуле держат его
-                    off = isinstance(system.server_of(t), system.AwgOff)   # выключен (этап 2.3, часть 1б): и не запускать
                     system.server_of(t).stop()                 # у выключенного — ничего (AwgOff.stop)
                     try:
                         err = None if config.DRY_RUN else kernelmod.block()
@@ -157,7 +216,8 @@ class ServerMixin:
                 self.server_engine = None                  # перечитать после запуска
                 self.event("info", Msg("ev.engine_go_reboot" if err else "ev.engine_go"))
             self.trigger()
-            return {"action": "restarted", "reboot": bool(err)}
+            # выключенный не перезапускался — его и не называть «перезапускается» (Ч2а.01)
+            return {"action": "saved" if off else "restarted", "reboot": bool(err)}
         if choice != "kernel":
             raise ValueError(choice)
         kernelmod.update(choice=None)
@@ -166,7 +226,7 @@ class ServerMixin:
             if self.target is not None and isinstance(system.server_of(self.target), system.AwgOff):
                 self.server_engine = None       # выключен: перезапускать нечего — выходы перейдут на модуль сами
                 self.trigger()
-                return {"action": "restarted"}
+                return {"action": "saved"}
             self.restart_server("engine")
             return {"action": "restarted"}
         kernelmod.start()
@@ -321,8 +381,7 @@ class ServerMixin:
                     return
         except OSError:
             pass
-        net = t.client_net()
-        if not net:
+        if not t.client_net() and not system.awg_absent(t):
             return              # подсеть не прочиталась — не отмечать «виденным»: сброс сделает следующий проход (Х1-01)
         for n, _ in system.input_nets(t):
             routernet.flush_unnatted(t, n)          # и подсеть WireGuard (этап 2.2)
@@ -341,7 +400,7 @@ class ServerMixin:
         net = t.client_net()
         info = system.docker_get(f"/containers/{config.ROUTER_NAME}/json") or {}
         bridges = routernet.bridges_of(info)
-        if not net or not bridges:
+        if not bridges or not net and not (system.awg_absent(t) and system.input_nets(t)):
             return
         # подсети всех входов: адрес клиента WireGuard наружу мимо правил маршрутизатора — тоже никогда (этап 2.2)
         # и выключенного AmneziaWG (этап 2.3, часть 1б): его подсеть — с диска (net), запущенный руками — тоже не наружу
@@ -373,7 +432,7 @@ class ServerMixin:
         if os.path.exists(mod._panel(hd, f"{config.WG_IFACE}.conf" if proto == "wg" else socksbox.CONF_NAME)):
             seen.add(proto)
             return
-        awg_net = system._client_net(system.server_of(t)) if t.kind == "host" else t.client_net()
+        awg_net = system.awg_place(t)
         try:
             if proto == "wg":
                 sc, done = wginput.make_off(hd, awg_net, busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t))
@@ -421,21 +480,17 @@ class ServerMixin:
                 if wginput.stop():
                     log.info("WireGuard input: off — %s is stopped and doesn't start by itself", config.WG_NAME)
                     self.event("info", Msg("ev.wg_off"))
-                self._wg_fail = None
+                self._wg_fail = self.wg_off_fail = None
             except Exception as e:  # noqa: BLE001 — остановить не вышло: его подсети и так нет в правилах маршрутизатора
-                if getattr(self, "_wg_fail", None) != str(e):
-                    self._wg_fail = str(e)
-                    log.warning("WireGuard input: can't stop it: %s", e)
-                    self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+                self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без контейнера (часть 3в)
             return
         self.__dict__.setdefault("_off_seen", set()).discard("wg")
         hd = wginput.host_dir()
-        awg_net = t.client_net()
-        if self._wg_clash(t, awg_net, hd, wginput.stop):
+        if self._wg_clash(t, t.client_net(), hd, wginput.stop):
             return
         try:
-            srv, net, done = wginput.ensure(t.link, awg_net, lambda n: self._wg_guard_file(t, st, n),
+            srv, net, done = wginput.ensure(t.link, system.awg_place(t), lambda n: self._wg_guard_file(t, st, n),
                                             busy=lambda: self._wg_busy(t, st), avoid=lambda: self._wg_avoid(t),
                                             router_pid=t.pid, hd=hd)
         except Exception as e:  # noqa: BLE001 — вход WireGuard не встал: AmneziaWG работает дальше
@@ -490,6 +545,7 @@ class ServerMixin:
                 self._socks_fail = None
             except Exception as e:  # noqa: BLE001 — не остановился: его подсети нет в правилах, порта ему никто не даст
                 self._socks_failed(e)
+            self._socks_gone()
             self._socks_fw_off()
             self._off_files("socks", t, st)         # новая установка: его файл — сразу, без контейнера (часть 3в)
             return
@@ -501,8 +557,11 @@ class ServerMixin:
             awg_net = t.client_net()
         wg_net = wginput.target_subnet(t)
         if self._socks_clash(t, hd, awg_net, wg_net):
+            self._socks_gone()
             self._socks_fw_off()
             return
+        place = system.awg_place(t)
+        quiet = False
         try:
             if host:
                 sn = socksbox.subnet(hd) if hd else None
@@ -514,12 +573,22 @@ class ServerMixin:
             srv, net, done = socksbox.ensure(
                 lay, lambda n: routernet.socks_guard_ruleset(lay, n, dns_to),
                 lambda sc: self._socks_program(t, st, hd, sc),
-                (wg_net or awg_net) if awg_net else None,           # подсеть AmneziaWG не прочиталась — не создавать
-                busy=lambda: [awg_net, wg_net, *self._wg_busy(t, st)], avoid=lambda: self._socks_avoid(t, wg_net),
+                (wg_net or place) if place else None,               # подсеть AmneziaWG не прочиталась — не создавать
+                busy=lambda: [place, wg_net, *self._wg_busy(t, st)], avoid=lambda: self._socks_avoid(t, wg_net),
                 router_pid=None if host else t.pid, hd=hd)
+            self._socks_last = srv
         except Exception as e:  # noqa: BLE001 — вход SOCKS5 не встал: VPN работает дальше
             srv, net, done = None, socksbox.subnet(hd), []
-            self._socks_failed(e)
+            last = getattr(self, "_socks_last", None)
+            if net and last is not None and os.path.isdir(f"/proc/{last.pid}"):
+                srv = last          # прежний вход жив и пускает людей: проход идёт с ним, страж и порт сверяются и без Docker
+            quiet = srv is not None or isinstance(e, (OSError, http.client.HTTPException))
+            if srv is not None and isinstance(e, (ConnectionError, TimeoutError, FileNotFoundError, http.client.HTTPException)):
+                # Docker не ответил (режим хоста: в режиме контейнера проход на этом кончился раньше, Ч6.11) — это не «SOCKS5 не
+                # работает»
+                log.info("SOCKS5 input: Docker doesn't answer (%s) — the input goes on as it is", e)
+            else:
+                self._socks_failed(e)
         else:
             self._socks_fail = None
         if "waiting" in done:
@@ -533,8 +602,10 @@ class ServerMixin:
         t.socks_files = socksbox.files(hd) if net else None
         if host and not net:
             t.socks_lay = None
-        if net:
+        if net and srv is not None:
             self._socks_fw(st, hd)          # «Принимать подключения», первый слой — до того, как порт отдадут программе
+        elif not quiet:
+            self._socks_fw_off()            # вход не работает: порт открыт снаружи ни для кого — займёт его другой (Ч3б.05)
         if srv is not None and "conf" in done and not {"made", "started", "recreated"} & set(done):
             try:
                 socksbox.control(hd, {"op": "reload"})      # новые пользователи и настройки — без перезапуска (часть 3)
@@ -557,6 +628,11 @@ class ServerMixin:
                 log.info("SOCKS5 input: %s", line)
         return socksbox.stop() or bool(done)
 
+    def _socks_gone(self) -> None:
+        """Входа больше нет (выключен, остановлен пересечением подсетей): что помнили о его программе — забыть."""
+        self._socks_last = self._socks_mute = None
+        self._socks_prog_ports = set()
+
     def _socks_failed(self, e: Exception) -> None:
         if getattr(self, "_socks_fail", None) != str(e):
             self._socks_fail = str(e)
@@ -568,7 +644,9 @@ class ServerMixin:
         inet awgr_sport и правила INPUT с пометкой). По факту: таблица — каждый проход (её стирает и сброс всех правил),
         правила INPUT — когда порт или галочки сменились и раз в HOST_NAT_EVERY (как PostUp серверов на хосте). Порт
         программе передаётся только при стоящем файрволе (_socks_fw_ok, _sync_socks_port): одна «Из локальной сети» не
-        открывает порт наружу ни на миг. Не встал — сказано один раз (событие, Telegram)."""
+        открывает порт наружу ни на миг. Не встал — сказано один раз (событие, Telegram). Порт держит другая программа — ни
+        правил, ни таблицы (решения Ч, Ч3б.05: правило «порт всем» открывало её интернету мимо ufw), освободится — следующий
+        проход. Отказ самого правила INPUT — событие, а порт отдаётся (Ч3б.04: без файрвола на сервере он открыт и так)."""
         from .. import socksbox
         from . import HOST_NAT_EVERY
         sc = socksbox.read_conf(hd)
@@ -580,23 +658,68 @@ class ServerMixin:
         # программа его не отпустит (новый ей передаёт _sync_socks_port уже после файрвола; Н16)
         also = tuple(sorted(p for p in getattr(self, "_socks_prog_ports", ()) if p != port))
         key = (port, acc["internet"], acc["local"], also)
+        stood = getattr(self, "_socks_fw_key", None)
+        if key != stood:
+            who, busy = self._socks_holder(hd, port)
+            if who == "other":
+                self._socks_port_taken(port, busy)
+                return
+            if who == "?" and stood is None:
+                log.info("SOCKS5 input: port %s is held and the program doesn't answer yet — its firewall waits", port)
+                return                  # правила прежнего запуска панели, если есть, остаются как стоят
         now = time.time()
         try:
-            if key == getattr(self, "_socks_fw_key", None) and now < getattr(self, "_socks_fw_at", 0) and \
-                    socksbox.fw_nft_ok(port, acc):
+            if key == stood and now < getattr(self, "_socks_fw_at", 0) and socksbox.fw_nft_ok(port, acc):
                 self._socks_fw_ok = True
                 return
-            for line in (socksbox.fw_sync(port, acc, also=also) if also else socksbox.fw_sync(port, acc)):
-                log.info("SOCKS5 input: %s", line)
-        except Exception as e:  # noqa: BLE001 — файрвол не встал: порт программе не передаётся (второй слой и так
-            self._socks_fw_key = None          # не пустил бы, но порт был бы виден снаружи)
-            if getattr(self, "_socks_fw_fail", None) != str(e):
-                self._socks_fw_fail = str(e)
-                log.warning("SOCKS5 input: its port's firewall: %s", e)
-                self.event("error", Msg("ev.socks_fw_failed", port=port, error=msg_of(e)))
+            done = socksbox.fw_sync(port, acc, also=also) if also else socksbox.fw_sync(port, acc)
+        except Exception as e:  # noqa: BLE001 — файрвол не встал: порт программе не передаётся (второй слой и так не пустил
+            # бы, но порт был бы виден снаружи). Что успело встать, выключатель уберёт по пометке (_socks_fw_checked)
+            self._socks_fw_key, self._socks_fw_checked = None, False
+            self._socks_fw_said(port, str(e), msg_of(e))
             return
-        self._socks_fw_key, self._socks_fw_at, self._socks_fw_fail = key, now + HOST_NAT_EVERY, None
+        if key != stood or len(done) > 1:
+            for line in done:
+                log.info("SOCKS5 input: %s", line)
+        bad = next((x[len(socksbox.FW_FAILED):] for x in done if x.startswith(socksbox.FW_FAILED)), None)
+        self._socks_fw_key, self._socks_fw_at = key, now + HOST_NAT_EVERY
+        self._socks_fw_said(port, bad, bad)
         self._socks_fw_ok = True
+
+    def _socks_fw_said(self, port: int, why: str | None, error) -> None:
+        """Файрвол порта не встал — событие один раз на причину; встал (why — None) — следующая неудача снова вслух."""
+        if why and getattr(self, "_socks_fw_fail", None) != why:
+            log.warning("SOCKS5 input: its port's firewall: %s", why)
+            self.event("error", Msg("ev.socks_fw_failed", port=port, error=error))
+        self._socks_fw_fail = why
+
+    def _socks_holder(self, hd: str, port: int) -> tuple[str, OSError | None]:
+        """Кто держит порт входа: "free" — никто, "ours" — программа входа (после перезапуска панели порт уже у неё), "other" —
+        другая программа, "?" — занят, а программа входа не отвечает (может быть, держит она сама)."""
+        from .. import socksbox
+        if port in getattr(self, "_socks_prog_ports", ()):
+            return "ours", None
+        busy = socksbox.port_busy(port)
+        if not isinstance(busy, socksbox.PortBusy):
+            return "free", None
+        try:
+            got = socksbox.control(hd, {"op": "stats"}, timeout=2)
+        except (OSError, ValueError):
+            return "?", busy
+        return ("ours" if port in (got.get("tcp") or []) + (got.get("udp") or []) else "other"), busy
+
+    def _socks_port_taken(self, port: int, e: OSError) -> None:
+        """Порт входа держит другая программа: правила «порт всем» для неё нет (Ч3б.05), сказать один раз."""
+        self._socks_fw_ok = False
+        self._socks_prog_ports = set(getattr(self, "_socks_prog_ports", ())) - {port}
+        self._socks_fw_off()
+        self._socks_port_said(port, e)
+
+    def _socks_port_said(self, port: int, e: Exception) -> None:
+        if getattr(self, "_socks_port_fail", None) != (port, str(e)):
+            self._socks_port_fail = (port, str(e))
+            log.warning("SOCKS5 input: port %s: %s", port, e)
+            self.event("error", Msg("ev.socks_port_failed", port=port, error=str(e)))
 
     def _socks_fw_off(self) -> None:
         """Вход выключен (или остановлен пересечением подсетей): файрвол его порта прочь — правила INPUT (порт без программы
@@ -717,6 +840,7 @@ class ServerMixin:
         self._socks_guarded = srv.key if lin else None
         if new_input:
             t.ns(["ip", "neigh", "flush", "to", me], check=False, timeout=10)
+        routernet.flush_dns(srv, [subnet])              # как у других входов: «DNS на сервере» переключили (Ч1б.03)
 
     def _socks_closed(self, srv: system.Target, why) -> None:
         """Страж входа SOCKS5 не встал: закрытый (из входа — ничего) и вслух один раз; порт программе не передаётся."""
@@ -817,8 +941,9 @@ class ServerMixin:
         try:
             got = socksbox.control(srv.hd, {"op": "stats"})
         except (OSError, ValueError) as e:
-            log.info("SOCKS5 input: the program doesn't answer yet (%s)", e)
+            self._socks_silent(srv, e)
             return
+        self._socks_mute = None
         if isinstance(got, dict):
             self._socks_prog_ports = {int(p) for p in (got.get("tcp") or []) + (got.get("udp") or [])}
         if isinstance(got, dict) and got.get("conf") != socksbox.conf_sum(srv.hd):
@@ -833,16 +958,47 @@ class ServerMixin:
         if isinstance(got, dict) and socksbox.port_ok(got, port):
             self._socks_port_fail = None
             return
+        # порт — среди портов программы ещё до передачи (Ч3б.08): сменят его до следующего прохода — прежний останется под
+        # таблицей файрвола, пока программа его не отпустит; и когда она порт взяла, а ответить не успела
+        self._socks_prog_ports = {port, *getattr(self, "_socks_prog_ports", ())}
         try:
             ans = socksbox.hand_port(srv.hd, port)
-        except (OSError, ValueError) as e:
-            if getattr(self, "_socks_port_fail", None) != (port, str(e)):
-                self._socks_port_fail = (port, str(e))
-                log.warning("SOCKS5 input: port %s: %s", port, e)
-                self.event("error", Msg("ev.socks_port_failed", port=port, error=str(e)))
+        except socksbox.PortBusy as e:
+            self._socks_port_taken(port, e)
+            return
+        except (OSError, ValueError) as e:      # программа не ответила (порт могла и взять): файрвол — как стоит
+            self._socks_port_said(port, e)
             return
         self._socks_port_fail = None
         log.info("SOCKS5 input: port %s (TCP and UDP) is handed to the program: %s", port, ans)
+
+    def _socks_silent(self, srv: system.Target, e: Exception) -> None:
+        """Программа входа не ответила. Только что запущена (падение, `docker stop`, включение, новая подсеть — Ч2а2.02) —
+        ждать её следующим обычным проходом до 10 с незачем: поток дождётся ответа и разбудит проход, который отдаст ей порт.
+        Молчит дольше SOCKS_MUTE (зависла, не запускается) — событие один раз (Ч3б.06); контейнер не пересоздаётся: при
+        обычной долгой работе программы это обрывало бы всех (решение владельца)."""
+        log.info("SOCKS5 input: the program doesn't answer yet (%s)", e)
+        now = time.monotonic()
+        mute = getattr(self, "_socks_mute", None) or {"since": now, "key": None, "said": False}
+        self._socks_mute = mute
+        if mute["key"] != srv.key:              # новый запуск контейнера
+            mute["key"] = srv.key
+            self._socks_prog_ports = set()      # портов у неё ещё нет
+            threading.Thread(target=self._socks_wait, args=(srv.hd,), name="socks-start", daemon=True).start()
+        if not mute["said"] and now - mute["since"] >= SOCKS_MUTE:
+            mute["said"] = True
+            self.event("error", Msg("ev.socks_input_failed", error=Msg("sys.socks_silent")))
+
+    def _socks_wait(self, hd: str) -> None:
+        from .. import socksbox
+        end = time.monotonic() + SOCKS_WAIT
+        while time.monotonic() < end and not self.stop_ev.wait(0.2):
+            try:
+                socksbox.control(hd, {"op": "stats"}, timeout=2)
+            except (OSError, ValueError):
+                continue
+            self.wake.set()
+            return
 
     def _sync_wg_host(self, t: system.Target, st: dict) -> None:
         """Сервер WireGuard в режиме хоста (этап 2.2, часть 3): служба на хосте, «маршрутизатор» — сам хост. Цель прохода
@@ -861,21 +1017,17 @@ class ServerMixin:
                 if wginput.stop_host():
                     log.info("WireGuard server: off — %s is stopped and doesn't start by itself", system.WG_UNIT)
                     self.event("info", Msg("ev.wg_off_host"))
-                self._wg_fail = None
+                self._wg_fail = self.wg_off_fail = None
             except Exception as e:  # noqa: BLE001 — остановить не вышло: awgw0 и так закрыт в правилах панели
-                if getattr(self, "_wg_fail", None) != str(e):
-                    self._wg_fail = str(e)
-                    log.warning("WireGuard server: can't stop it: %s", e)
-                    self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+                self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без службы (часть 3в)
             return
         self.__dict__.setdefault("_off_seen", set()).discard("wg")
         hd = wginput.host_dir()
-        awg_net = system._client_net(t)
-        if self._wg_clash(t, awg_net, hd, wginput.stop_host):
+        if self._wg_clash(t, system._client_net(t), hd, wginput.stop_host):
             return
         try:
-            srv, net, done = wginput.ensure_host(t, awg_net, busy=lambda: self._wg_busy(t, st),
+            srv, net, done = wginput.ensure_host(t, system.awg_place(t), busy=lambda: self._wg_busy(t, st),
                                                  avoid=lambda: self._wg_avoid(t), hd=hd)
         except Exception as e:  # noqa: BLE001 — сервер WireGuard не встал: AmneziaWG работает дальше
             srv, net, done = None, wginput.subnet(hd), []
@@ -902,6 +1054,17 @@ class ServerMixin:
             # «включён» — только если её выключали (не включена); упавшую или остановленную руками — просто снова; после
             # пересечения подсетей (_wg_clash её выключил) — тоже без «включён»: человек её не выключал
             self._wg_pending = (srv, "created" in done or quiet or wginput.host_enabled())
+
+    wg_off_fail = None          # почему WireGuard не выключился — ответ выключателя (users.update_wg)
+
+    def _wg_not_off(self, e: Exception) -> None:
+        """WireGuard выключают, а он не остановился (Ч2а5.03): раньше в журнале стояло «сервер не работает» — о том, который
+        как раз работал, — а сам выключатель отвечал «выключен» без слова."""
+        self.wg_off_fail = msg_of(e)
+        if getattr(self, "_wg_fail", None) != str(e):
+            self._wg_fail = str(e)
+            log.warning("WireGuard: can't stop it: %s", e)
+            self.event("error", Msg("ev.wg_off_failed", error=self.wg_off_fail))
 
     def _wg_clash(self, t: system.Target, awg_net: str | None, hd: str | None, stop) -> bool:
         """Подсети двух серверов пересеклись (проверка Ц, Ц1-01: ручная правка конфига, AWG_INIT_SUBNET новой установки
@@ -1000,13 +1163,18 @@ class ServerMixin:
                 log.warning("AmneziaWG: can't switch it on: %s", x)
                 self.event("error", Msg("ev.awg_on_failed", error=x))
         srv = system.server_of(t)
+        gone = isinstance(srv, system.AwgOff) and srv.missing
+        if gone and not getattr(self, "_awg_gone", False) and t.kind == "router":
+            self._gate_left()                   # контейнера нет: закрывать его порт больше не от кого
+        self._awg_gone = gone
         if self.awg_on(st):
-            # выключатель «включён», а контейнер остановлен командой Docker (часть 1г): цель — как у выключенного, сказать один
-            # раз на остановку (и в Telegram): VPN AmneziaWG не работает, пока его не запустят или не выключат
+            # выключатель «включён», а контейнер остановлен командой Docker (часть 1г) или удалён (Ч2а2.01): цель — как у
+            # выключенного, сказать один раз на остановку (и в Telegram): VPN AmneziaWG не работает, пока его не запустят,
+            # не вернут или не выключат
             hand = isinstance(srv, system.AwgOff) and srv.hand
             if hand and getattr(self, "_awg_hand", None) != srv.key:
-                log.warning("AmneziaWG: container %s is stopped by a Docker command", srv.name)
-                self.event("error", Msg("ev.awg_hand_stopped"))
+                log.warning("AmneziaWG: container %s is %s", srv.name, "gone" if gone else "stopped by a Docker command")
+                self.event("error", Msg("ev.awg_gone" if gone else "ev.awg_hand_stopped"))
             self._awg_hand = srv.key if hand else None
             return
         if not isinstance(srv, system.AwgOff):
@@ -1186,6 +1354,15 @@ class ServerMixin:
         except Exception as e:  # noqa: BLE001 — без неё у клиентов просто нет имён, пока панели нет (как до части 2д)
             log.warning("DNS of clients while the panel is away: %s", e)
 
+    def _dns_moved(self, t: system.Target, timeout: int = 15) -> None:
+        """Отвечает на DNS клиентов теперь другой (Ч1б.03) — соединения DNS, начатые прежним путём, прочь: в сети маршрутизатора
+        или хоста; в сетях входов — вместе со стражем (_guard_input, _guard_socks)."""
+        if t.kind == "router":
+            nets = [n for n, _ in system.input_nets(t)]
+        else:
+            nets = [system._client_net(system.server_of(t)), getattr(t, "wg_net", None), getattr(t, "socks_net", None)]
+        routernet.flush_dns(t, [n for n in nets if isinstance(n, str)], timeout=timeout)
+
     def _drop_away(self, t: system.Target) -> None:
         """Правила панели применены (режим хоста): таблица «DNS без панели» — прочь (её ставят остановка с «Вернуть всё
         напрямую» и служба сервера при запуске без панели). Файлы остаются: их ведёт _save_hold."""
@@ -1270,6 +1447,10 @@ class ServerMixin:
         if key == getattr(self, "_guard_key" + sfx, None):
             gone = self._guard_gone(srv, own, lin, lay["ready"], c2c=c2c, direct=direct)
             if not gone:
+                # страж на месте, а ворота эта панель ещё держит: Docker не ответил на перезапуск за срок, nft не снял их с
+                # первого раза — сами они не откроются (Ч2а3.03)
+                if system.gate_pending():
+                    system.gate_open(ports=system.input_ports(srv))
                 return
             # по факту, а не по памяти (проверка Ф): стража убрала чужая программа (Ф1-05) или удалили файл стража своего
             # контейнера — его start.sh после перезапуска шёл бы своим NAT мимо маршрутизатора (Ф1-06)
@@ -1307,17 +1488,19 @@ class ServerMixin:
                 srv.ns(["ip", "neigh", "flush", "dev", lin], check=False, timeout=10)
             for kv in ("net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=2", "net.ipv4.conf.default.rp_filter=2"):
                 srv.ns(["sysctl", "-qw", kv], check=False)
-        except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми (сами откроются через GATE_SECS)
+        except Exception as e:  # noqa: BLE001 — страж не встал: ворота остаются закрытыми, пока он не встанет
             log.warning("guard of %s: %s", srv.name, e)
-            self._guard_closed(srv, msg_of(e), proto)   # а после них — закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
+            self._guard_closed(srv, msg_of(e), proto)   # и закрытый страж, не NAT входа мимо маршрутизатора (Ф1-01)
             return
         new_input = (getattr(self, "_guard_key" + sfx, None) or (None,))[0] != srv.key
         setattr(self, "_guard_key" + sfx, key)
         setattr(self, "_guard_fail" + sfx, None)
-        # первый страж этого входа у этой панели — и ворота, которые закрыла не она: откат без срока (Х1-07) — его перенос
-        # умер, установщик запустил панель снова; страж стоит — порт открыть можно. Только свои порты: ворота другого входа
-        # держат его клиентов до его стража (этап 2.2)
+        # первый страж этого входа у этой панели — и ворота, которые закрыла не она: прежняя панель упала сразу после запуска
+        # входа (Ч2а3.03), откат — его перенос умер, установщик запустил панель снова (Х1-07); страж стоит — порт открыть
+        # можно. Только свои порты: ворота другого входа держат его клиентов до его стража (этап 2.2)
         system.gate_open(always=new_input, ports=system.input_ports(srv))
+        if new_input and proto == "awg":
+            self._gate_left(system.input_ports(srv))
         if new_input:
             # маршрутизатор мог помнить прежний адрес оборудования входа (вход перезапущен или пересоздан)
             t.ns(["ip", "neigh", "flush", "to", me], check=False, timeout=10)
@@ -1325,6 +1508,23 @@ class ServerMixin:
                 self._clean_input(srv, flush=not had)
             elif not had:
                 routernet.flush_clients(srv)    # записи, начатые до стража (его не было), — заново, уже через него
+        if had:
+            routernet.flush_dns(srv, [subnet])  # прежний страж мог вести порт 53 иначе («DNS на сервере»; Ч1б.03)
+
+    @staticmethod
+    def _gate_left(mine=()) -> None:
+        """Ворота портов, которых у входа AmneziaWG нет (mine — его), — прочь (Ч6.24): смена порта при включении оборвалась сразу после
+        пересоздания контейнера — ворота прежнего порта остались, и другая программа на нём не получала ни одного пакета до
+        перезагрузки сервера. Кроме порта входа WireGuard: он, может быть, как раз запускается через свои."""
+        from .. import wginput
+        try:
+            keep = {wginput.read_conf().port}
+        except Exception:  # noqa: BLE001 — конфига нет или не прочитался
+            keep = set()
+        left = system.gate_ports() - set(mine) - keep
+        if left:
+            log.info("ports %s are not the AmneziaWG server's any more — not closed any more", sorted(left))
+            system.gate_open(ports=sorted(left), always=True)
 
     def _guard_closed(self, srv: system.Target, why, proto: str = "awg") -> None:
         """Страж не встал (нет подсети клиентов, ошибка применения): вход закрыт — VPN нет ни у кого из его клиентов, пока

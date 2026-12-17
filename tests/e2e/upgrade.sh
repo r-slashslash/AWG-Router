@@ -5,14 +5,18 @@
 #   1. ставит опубликованную версию E2E_FROM из архива релиза, как install.sh (сервер AWG — E2E_MODE);
 #   2. проверяет панель через API и заводит клиента;
 #   3. запускает `awg-router update` — оно ставит последний опубликованный релиз;
-#   4. проверяет: образ панели скачан, а не собран; версия — последняя; клиент и сервер AWG на месте.
+#   4. проверяет: образ панели скачан, а не собран; версия — последняя; клиент и сервер AWG на месте;
+#   5. с E2E_BACK=1 — весь круг, который проходят люди: настоящий клиент AmneziaWG ходит к сайту, прокси SOCKS5 включён → откат на
+#      E2E_FROM (от новой версии не осталось ничего) → снова вперёд (всё вернулось) → «удалить всё» (на машине ничего нашего). После
+#      каждого шага клиент доходит до сайта, а «Блокировать» в панели его останавливает. Только одноразовая машина.
 #
 # Запуск от root на одноразовой машине (машина GitHub Actions) или на тестовом сервере:
-#   E2E_MODE=container|host  E2E_FROM=previous|latest|vX.Y.Z  E2E_CLEANUP=1  bash tests/e2e/upgrade.sh
+#   E2E_MODE=container|host  E2E_FROM=previous|latest|vX.Y.Z  E2E_CLEANUP=1  E2E_BACK=1  bash tests/e2e/upgrade.sh
 # E2E_FROM=latest — установка последней версии и обновление «на неё же»: путь обновления без сборки,
 # когда у прошлой версии ещё нет готовых образов. E2E_CLEANUP=1 — убрать всё за собой (cleanup.sh).
 # Обновление до кода, который ещё не выпущен: E2E_TO_SRC — адрес архива кода (AWGR_SRC_URL, можно file://;
-# с IMAGES внутри — образы скачиваются, без — собираются здесь), E2E_TO_VERSION — версия этого кода.
+# с IMAGES внутри — образы скачиваются, без — собираются здесь), E2E_TO_VERSION — версия этого кода. «previous» тогда — последний
+# опубликованный выпуск: с него на этот код и обновятся люди (решения Ч, Ч0.03: раньше брался предпоследний).
 # Свой контейнер сервера AWG (E2E_MODE=container) с 1.22.0 обновляется вместе с панелью: проверяется, что
 # его образ сменился (при E2E_FROM=latest — что остался тем же), а порт, интерфейс и клиенты сервера — те же.
 # Журналы — в $E2E_LOGS (по умолчанию /tmp/e2e-logs).
@@ -52,13 +56,19 @@ rels=$(curl -fsSL --retry 3 "${auth[@]}" "https://api.github.com/repos/$REPO/rel
 mapfile -t TAGS < <(python3 -c 'import json,sys; [print(r["tag_name"]) for r in json.load(sys.stdin) if not r["draft"] and not r["prerelease"]]' <<<"$rels")
 LATEST="${TAGS[0]:-}"
 [ -n "$LATEST" ] || fail "no published release"
-TO_SRC="${E2E_TO_SRC:-}"
-[ -n "$TO_SRC" ] && LATEST="v${E2E_TO_VERSION:?E2E_TO_VERSION is needed with E2E_TO_SRC}"
+TO_SRC="${E2E_TO_SRC:-}"; PREV="${TAGS[1]:-}"
+if [ -n "$TO_SRC" ]; then
+  PUBLISHED="$LATEST"; LATEST="v${E2E_TO_VERSION:?E2E_TO_VERSION is needed with E2E_TO_SRC}"
+  [ "$PUBLISHED" = "$LATEST" ] || PREV="$PUBLISHED"        # код уже выпущенной версии (main) — с предпоследнего
+fi
 case "$FROM" in
-  latest) FROM="$LATEST" ;;
-  previous) FROM="${TAGS[1]:-}"; [ -n "$FROM" ] || fail "no previous release" ;;
+  latest) FROM="$LATEST"; [ -z "$TO_SRC" ] || FROM="$PREV" ;;       # самого невыпущенного кода в выпусках нет
+  previous) FROM="$PREV" ;;
 esac
+[ -n "$FROM" ] || fail "no previous release"
+ver_ge() { [ "$(printf '%s\n%s\n' "${2#v}" "${1#v}" | sort -V | head -1)" = "${2#v}" ]; }   # $1 >= $2
 ok "from $FROM to $LATEST, AmneziaWG: $MODE"
+BACK="${E2E_BACK:-0}"
 
 # ---------------------------------------------------------------- установка прошлой версии
 step "Install $FROM"
@@ -133,79 +143,215 @@ srv_box() { # свой контейнер сервера AWG: образ, пор
     "$(docker inspect -f '{{range $p, $_ := .NetworkSettings.Ports}}{{$p}} {{end}}' "$c" | tr -d ' ')" \
     "$(docker exec "$c" awg show awg0 peers 2>/dev/null | wc -l)"
 }
-box_before=$(srv_box || true)
-[ -n "$box_before" ] && ok "own AWG container: port $(cut -d' ' -f2 <<<"$box_before"), $(cut -d' ' -f3 <<<"$box_before") clients"
-panel_img_before=$(docker inspect -f '{{.Image}}' awg-router 2>/dev/null || true)
+BOX=$(srv_box || true)
+[ -n "$BOX" ] && ok "own AWG container: port $(cut -d' ' -f2 <<<"$BOX"), $(cut -d' ' -f3 <<<"$BOX") clients"
+
+# ---------------------------------------------------------------- настоящий клиент и сайт (E2E_BACK=1)
+# Клиент AmneziaWG (amneziawg-go и awg — из образа панели) и сайт — в своих сетевых пространствах: их не трогают ни панель, ни Docker.
+# Адрес сайта — не из частных сетей: к частным панель пускает мимо правил
+CLI=e2e-cli; SITE=198.51.100.80; ANSWER="e2e-site-answer"
+CLIW=$(mktemp -d)       # ключ клиента — не в папку журналов: её видят все
+client_up() {
+  local w="$CLIW" port
+  mkdir -p "$w/www" && echo "$ANSWER" >"$w/www/index.html"
+  docker cp awg-router:/usr/bin/awg "$w/awg" && docker cp awg-router:/usr/bin/amneziawg-go "$w/awg-go" || return 1
+  local n h a b
+  for n in "$CLI c 10.251.0" "e2e-site s 198.51.100"; do
+    read -r n h a <<<"$n"; b=2; [ "$h" = s ] && b=80
+    ip netns add "$n" && ip link add "e2e${h}0" type veth peer name "e2e${h}1" && ip link set "e2e${h}1" netns "$n" || return 1
+    ip addr add "$a.1/24" dev "e2e${h}0"; ip link set "e2e${h}0" up
+    ip netns exec "$n" sh -c "ip link set lo up; ip addr add $a.$b/24 dev e2e${h}1; ip link set e2e${h}1 up; ip route add default via $a.1"
+    for c in DOCKER-USER FORWARD; do
+      iptables -I "$c" -i "e2e${h}0" -j ACCEPT 2>/dev/null; iptables -I "$c" -o "e2e${h}0" -j ACCEPT 2>/dev/null
+    done
+  done
+  (cd "$w/www" && exec ip netns exec e2e-site setsid python3 -m http.server 80 --bind "$SITE" >/dev/null 2>&1) &
+  api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")/config" | jq_py 'd["conf"]' >"$w/orig.conf"
+  port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$w/orig.conf")
+  (umask 077; sed -E "/^(DNS|Address|MTU|Table|PersistentKeepalive) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/32#; s#^Endpoint *=.*#Endpoint = 10.251.0.1:$port#" "$w/orig.conf" >"$w/c.conf")
+  ip netns exec "$CLI" "$w/awg-go" e2ec >"$w/go.log" 2>&1; sleep 1
+  ip netns exec "$CLI" "$w/awg" setconf e2ec "$w/c.conf" || return 1
+  ip netns exec "$CLI" ip addr add "$(sed -n 's/^Address *= *\([^, ]*\).*/\1/p' "$w/orig.conf")" dev e2ec
+  ip netns exec "$CLI" ip link set e2ec up; ip netns exec "$CLI" ip route add "$SITE/32" dev e2ec
+}
+site() { [ "$(ip netns exec "$CLI" curl -s --max-time 3 "http://$SITE/" 2>/dev/null)" = "$ANSWER" ]; }
+vpn_check() { # $1 после чего: клиент доходит до сайта; «По умолчанию — Блокировать» в панели его останавливает; назад — снова доходит
+  local i good=0
+  [ "$BACK" = 1 ] || return 0
+  for i in $(seq 1 60); do
+    # сервер пересоздавался: новое рукопожатие сразу, а не когда клиент заметит сам (до 15 с)
+    [ $((i % 10)) != 5 ] || ip netns exec "$CLI" "$CLIW/awg" set e2ec listen-port $((20000 + RANDOM % 20000))
+    site && { good=1; break; }; sleep 2
+  done
+  [ "$good" = 1 ] || fail "$1: the client doesn't get through the VPN"
+  ok "$1: a real AmneziaWG client gets through"
+  api PUT routing '{"default": "block", "rules": []}' >/dev/null || fail "$1: could not set Block in the panel"
+  for i in $(seq 1 15); do site || break; sleep 2; done
+  for i in 1 2 3 4; do site && fail "$1: Block is set in the panel, and the client still gets to the site"; done
+  api PUT routing '{"default": "direct", "rules": []}' >/dev/null || fail "$1: could not set Direct in the panel"
+  for i in $(seq 1 15); do site && break; sleep 2; done
+  site || fail "$1: the client doesn't get through after Block was taken off"
+  ok "$1: the panel's Block stops it"
+}
+# серверы, которых прежняя версия не знает: ключ и порт WireGuard, порт SOCKS5; слушает ли кто порт
+wg_file() { sed -n 's/^PrivateKey *= *//p;s/^ListenPort *= *//p' "$DIR/awg-server/wg/awgw0.conf" 2>/dev/null | sha256sum | cut -c1-12; }
+listens() { ss -Hltnu 2>/dev/null | awk '{print $5}' | grep -E "[:.]$1\$" >/dev/null; }
+if [ "$BACK" = 1 ]; then
+  step "A real client"
+  client_up || fail "could not make the test client"
+  vpn_check "$FROM"
+fi
 
 # ---------------------------------------------------------------- обновление
-step "awg-router update"
-build_mtime=$(stat -c %Y "$DIR/data/build.log" 2>/dev/null || echo none)
-AWGR_SRC_URL="$TO_SRC" awg-router update </dev/null >"$LOGS/update.log" 2>&1
-rc=$?
-hide_secrets "$DIR"
-tail -n 25 "$LOGS/update.log"
-[ "$rc" = 0 ] || fail "awg-router update exit $rc"
-if [ -z "$TO_SRC" ] || [ -f "$DIR/IMAGES" ]; then
-  grep -q "Downloading the panel" "$LOGS/update.log" || fail "the update did not download the ready image"
-  grep -q "Building the panel" "$LOGS/update.log" && fail "the update built the panel instead of downloading it"
-  grep -q "no ready image" "$LOGS/update.log" && fail "the release archive has no IMAGES"
-  [ "$(stat -c %Y "$DIR/data/build.log" 2>/dev/null || echo none)" = "$build_mtime" ] || fail "data/build.log changed: something was built"
-  ok "the ready image was downloaded, nothing was built"
-else
-  ok "code without IMAGES: the images were built here"
-fi
-
-step "Panel $LATEST"
-wait_server || fail "after the update the panel does not see the AmneziaWG server"
-s=$(state)
-cur=$(jq_py 'd["version"]["current"]' <<<"$s")
-[ "v$cur" = "$LATEST" ] || fail "after the update the panel says $cur, expected $LATEST"
-ok "version $cur"
-[ "$(jq_py "any(c['public_key'] == '$pk' for c in d['clients'])" <<<"$s")" = True ] || fail "the client disappeared"
-ok "the client is still there"
-# код без IMAGES (образы собраны здесь): сверять не с чем — пустой ref совпал бы с любым образом
-if [ -f "$DIR/IMAGES" ]; then
-  img=$(docker inspect -f '{{.Image}}' awg-router)
-  ref=$(grep -E '^PANEL_IMAGE=' "$DIR/IMAGES" | cut -d= -f2-)
-  [ -n "$ref" ] || fail "IMAGES has no PANEL_IMAGE"
-  docker image inspect -f '{{join .RepoDigests " "}}' "$img" | grep -F "${ref#*@}" >/dev/null || fail "the running panel is not the image from IMAGES ($ref)"
-  ok "the running panel is $ref"
-else
-  ok "the panel image was built here (the code has no IMAGES)"
-fi
-if [ -n "$box_before" ] && grep -q "refresh_own_server()" "$DIR/install.sh"; then
-  for _ in $(seq 1 20); do docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1 && break; sleep 1; done
-  box_after=$(srv_box) || fail "the own AWG container is gone after the update"
-  [ "$(cut -d' ' -f2 <<<"$box_after")" = "$(cut -d' ' -f2 <<<"$box_before")" ] || fail "the own AWG container has another port"
-  [ "$(cut -d' ' -f3 <<<"$box_after")" = "$(cut -d' ' -f3 <<<"$box_before")" ] || fail "the own AWG container lost clients"
-  if [ "$FROM" = "$LATEST" ]; then
-    # обновление «на ту же версию»: образ сервера тот же, и refresh_own_server его справедливо не трогает
-    [ "$(cut -d' ' -f1 <<<"$box_after")" = "$(cut -d' ' -f1 <<<"$box_before")" ] || fail "the same version replaced the own AWG container"
-    ok "own AWG container: the same version keeps its image, port and clients"
+forward() { # $1 который раз: awg-router update до $LATEST и всё, что должно быть после него
+  local box_before panel_img_before build_mtime box_after pimg img ref err c i
+  box_before=$(srv_box || true)
+  panel_img_before=$(docker inspect -f '{{.Image}}' awg-router 2>/dev/null || true)
+  step "awg-router update ($1)"
+  build_mtime=$(stat -c %Y "$DIR/data/build.log" 2>/dev/null || echo none)
+  AWGR_SRC_URL="$TO_SRC" awg-router update </dev/null >"$LOGS/update.log" 2>&1
+  rc=$?
+  hide_secrets "$DIR"
+  tail -n 25 "$LOGS/update.log"
+  [ "$rc" = 0 ] || fail "awg-router update exit $rc"
+  if [ -z "$TO_SRC" ] || [ -f "$DIR/IMAGES" ]; then
+    grep -q "Downloading the panel" "$LOGS/update.log" || fail "the update did not download the ready image"
+    grep -q "Building the panel" "$LOGS/update.log" && fail "the update built the panel instead of downloading it"
+    grep -q "no ready image" "$LOGS/update.log" && fail "the release archive has no IMAGES"
+    [ "$(stat -c %Y "$DIR/data/build.log" 2>/dev/null || echo none)" = "$build_mtime" ] || fail "data/build.log changed: something was built"
+    ok "the ready image was downloaded, nothing was built"
   else
-    [ "$(cut -d' ' -f1 <<<"$box_after")" != "$(cut -d' ' -f1 <<<"$box_before")" ] || fail "the own AWG container kept its old image"
-    grep -q "AmneziaWG runs on the new image" "$LOGS/update.log" || fail "the installer did not report the new AWG image"
-    ok "own AWG container: new image ($(docker exec amnezia-awg2 cat /etc/alpine-release 2>/dev/null | sed 's/^/Alpine /')), same port and clients"
+    ok "code without IMAGES: the images were built here"
   fi
-fi
-# один образ на всё (1.27.0, этап 2.5): маршрутизатор и свой контейнер AmneziaWG — на образе панели; второго образа
-# обновление не скачивает и не собирает; прежние образы ушли
-if grep -q '^panel_image() {' "$DIR/install.sh"; then
-  pimg=$(docker inspect -f '{{.Image}}' awg-router)
-  for c in awg-router-net ${box_before:+amnezia-awg2}; do
-    docker container inspect "$c" >/dev/null 2>&1 || continue
-    [ "$(docker inspect -f '{{.Image}}' "$c")" = "$pimg" ] || fail "$c runs another image than the panel"
-  done
-  grep -q "The AmneziaWG image" "$LOGS/update.log" && fail "the update got a second image"
-  if [ "$FROM" != "$LATEST" ]; then
-    for i in "$panel_img_before" ${box_before:+"$(cut -d' ' -f1 <<<"$box_before")"}; do
-      [ -n "$i" ] && [ "$i" != "$pimg" ] && docker image inspect "$i" >/dev/null 2>&1 && fail "the previous image $i is still here"
-    done
-  fi
-  ok "one image: the panel, the router and the AmneziaWG container; the previous images are gone"
-fi
-err=$(jq_py 'd["engine"]["last_error"]' <<<"$s")
-[ "$err" = None ] || fail "the panel reports: $err"
-ok "no errors"
 
-printf '\n\033[32mPASS\033[0m %s → %s (%s)\n' "$FROM" "$LATEST" "$MODE"
+  step "Panel $LATEST"
+  wait_server || fail "after the update the panel does not see the AmneziaWG server"
+  s=$(state)
+  cur=$(jq_py 'd["version"]["current"]' <<<"$s")
+  [ "v$cur" = "$LATEST" ] || fail "after the update the panel says $cur, expected $LATEST"
+  ok "version $cur"
+  [ "$(jq_py "any(c['public_key'] == '$pk' for c in d['clients'])" <<<"$s")" = True ] || fail "the client disappeared"
+  ok "the client is still there"
+  # код без IMAGES (образы собраны здесь): сверять не с чем — пустой ref совпал бы с любым образом
+  if [ -f "$DIR/IMAGES" ]; then
+    img=$(docker inspect -f '{{.Image}}' awg-router)
+    ref=$(grep -E '^PANEL_IMAGE=' "$DIR/IMAGES" | cut -d= -f2-)
+    [ -n "$ref" ] || fail "IMAGES has no PANEL_IMAGE"
+    docker image inspect -f '{{join .RepoDigests " "}}' "$img" | grep -F "${ref#*@}" >/dev/null || fail "the running panel is not the image from IMAGES ($ref)"
+    ok "the running panel is $ref"
+  else
+    ok "the panel image was built here (the code has no IMAGES)"
+  fi
+  if [ -n "$box_before" ] && grep -q "refresh_own_server()" "$DIR/install.sh"; then
+    for _ in $(seq 1 20); do docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1 && break; sleep 1; done
+    box_after=$(srv_box) || fail "the own AWG container is gone after the update"
+    [ "$(cut -d' ' -f2 <<<"$box_after")" = "$(cut -d' ' -f2 <<<"$box_before")" ] || fail "the own AWG container has another port"
+    [ "$(cut -d' ' -f3 <<<"$box_after")" = "$(cut -d' ' -f3 <<<"$box_before")" ] || fail "the own AWG container lost clients"
+    if [ "$FROM" = "$LATEST" ]; then
+      # обновление «на ту же версию»: образ сервера тот же, и refresh_own_server его справедливо не трогает
+      [ "$(cut -d' ' -f1 <<<"$box_after")" = "$(cut -d' ' -f1 <<<"$box_before")" ] || fail "the same version replaced the own AWG container"
+      ok "own AWG container: the same version keeps its image, port and clients"
+    else
+      [ "$(cut -d' ' -f1 <<<"$box_after")" != "$(cut -d' ' -f1 <<<"$box_before")" ] || fail "the own AWG container kept its old image"
+      grep -q "AmneziaWG runs on the new image" "$LOGS/update.log" || fail "the installer did not report the new AWG image"
+      ok "own AWG container: new image ($(docker exec amnezia-awg2 cat /etc/alpine-release 2>/dev/null | sed 's/^/Alpine /')), same port and clients"
+    fi
+  fi
+  # один образ на всё (1.27.0, этап 2.5): маршрутизатор и свой контейнер AmneziaWG — на образе панели; второго образа
+  # обновление не скачивает и не собирает; прежние образы ушли
+  if grep -q '^panel_image() {' "$DIR/install.sh"; then
+    pimg=$(docker inspect -f '{{.Image}}' awg-router)
+    for c in awg-router-net ${box_before:+amnezia-awg2}; do
+      docker container inspect "$c" >/dev/null 2>&1 || continue
+      [ "$(docker inspect -f '{{.Image}}' "$c")" = "$pimg" ] || fail "$c runs another image than the panel"
+    done
+    grep -q "The AmneziaWG image" "$LOGS/update.log" && fail "the update got a second image"
+    if [ "$FROM" != "$LATEST" ]; then
+      for i in "$panel_img_before" ${box_before:+"$(cut -d' ' -f1 <<<"$box_before")"}; do
+        [ -n "$i" ] && [ "$i" != "$pimg" ] && docker image inspect "$i" >/dev/null 2>&1 && fail "the previous image $i is still here"
+      done
+    fi
+    ok "one image: the panel, the router and the AmneziaWG container; the previous images are gone"
+  fi
+  err=$(jq_py 'd["engine"]["last_error"]' <<<"$s")
+  [ "$err" = None ] || fail "the panel reports: $err"
+  ok "no errors"
+  vpn_check "$LATEST, $1"
+}
+forward "the first time"
+
+# ---------------------------------------------------------------- откат, снова вперёд, удаление (E2E_BACK=1; решения Ч, Ч4а.10)
+new_layout() { ver_ge "$1" 1.27.0; }       # маршрутизатор, серверы WireGuard и SOCKS5
+servers_on() { # WireGuard и SOCKS5 работают: вход или служба, порты слушают
+  local i wg socks srv
+  for i in $(seq 1 45); do
+    srv=$(api GET server 2>/dev/null || echo '{}')
+    wg=$(jq_py '(d.get("wg") or {}).get("port") or ""' <<<"$srv"); socks=$(jq_py '(d.get("socks") or {}).get("port") or ""' <<<"$srv")
+    if [ -n "$wg" ] && [ -n "$socks" ] && listens "$wg" && listens "$socks"; then echo "$wg $socks"; return 0; fi
+    sleep 2
+  done
+  return 1
+}
+ours_left() { # что от новой версии на машине: контейнеры, сети, тома, служба, таблицы хоста
+  docker ps -a --format '{{.Names}}' | grep -E '^awg-router-(net|wg|socks)$'
+  docker network ls --format '{{.Name}}' | grep -x awgr-link; docker volume ls --format '{{.Name}}' | grep -x awgr-router
+  ls /etc/systemd/system/awg-router-wg.service 2>/dev/null
+  nft list tables 2>/dev/null | grep -E 'awgr_(out|gate|sport|away)'
+  ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(awgw0|awgs0|awlink0)$'
+}
+if [ "$BACK" = 1 ]; then
+  if new_layout "$LATEST"; then
+    step "WireGuard and SOCKS5 of $LATEST"
+    api PUT server '{"wg": {"on": true}, "socks": {"on": true}}' >/dev/null || fail "could not switch WireGuard and SOCKS5 on"
+    ports=$(servers_on) || fail "WireGuard or SOCKS5 doesn't listen on its port"
+    api POST users '{"name":"e2e-wg","proto":"wg"}' >/dev/null || fail "could not add a WireGuard client"
+    api POST users '{"name":"e2e-socks","proto":"socks"}' >/dev/null || fail "could not add a SOCKS5 user"
+    wg_before=$(wg_file); ok "both listen, each has a client"
+  fi
+
+  step "Back to $FROM"
+  AWGR_SRC_URL="$url" awg-router update </dev/null >"$LOGS/back.log" 2>&1; rc=$?
+  hide_secrets "$DIR"; tail -n 25 "$LOGS/back.log"
+  [ "$rc" = 0 ] || fail "the rollback: exit $rc"
+  wait_server || fail "after the rollback the panel does not see the AmneziaWG server"
+  s=$(state); cur=$(jq_py 'd["version"]["current"]' <<<"$s")
+  [ "v$cur" = "$FROM" ] || fail "after the rollback the panel says $cur, expected $FROM"
+  [ "$(jq_py "any(c['public_key'] == '$pk' for c in d['clients'])" <<<"$s")" = True ] || fail "the client disappeared in the rollback"
+  ok "version $cur, the client is still there"
+  if new_layout "$LATEST" && ! new_layout "$FROM"; then
+    left=$(ours_left | sort -u | tr '\n' ' ')
+    [ -z "$left" ] || fail "left of $LATEST after the rollback: $left"
+    for p in $ports; do listens "$p" && fail "port $p of a server $FROM knows nothing of still listens"; done
+    ok "nothing of $LATEST is left, the WireGuard and SOCKS5 ports are closed"
+  fi
+  vpn_check "the rollback to $FROM"
+
+  forward "after the rollback"
+  if new_layout "$LATEST"; then
+    again=$(servers_on) || fail "WireGuard or SOCKS5 did not come back"
+    [ "$again" = "$ports" ] || fail "other ports after the rollback and the update: $ports → $again"
+    [ "$(wg_file)" = "$wg_before" ] || fail "the WireGuard server has another key or port"
+    [ "$(api GET state | jq_py 'sorted(c["name"] for c in d["clients"] if c["name"] in ("e2e-wg", "e2e-socks"))')" = "['e2e-socks', 'e2e-wg']" ] \
+      || fail "the WireGuard client or the SOCKS5 user disappeared"
+    ok "WireGuard and SOCKS5 are back: the same ports, key and users"
+  fi
+
+  step "Uninstall: remove everything"
+  had_etc=0; [ "$MODE" = container ] && [ -d /etc/amnezia ] && had_etc=1
+  printf 'yes\n2\n2\n' | script -qec "awg-router uninstall" /dev/null >"$LOGS/uninstall.log" 2>&1; rc=$?
+  tail -n 25 "$LOGS/uninstall.log"
+  [ "$rc" = 0 ] || fail "the uninstall: exit $rc"
+  left=$(ours_left; docker ps -a --format '{{.Names}}' | grep -E '^(awg-router|amnezia-awg2)'
+         docker image ls --format '{{.Repository}}' | grep -E '^(awg-router|amnezia-awg2|ghcr\.io/r-slashslash/awg-router)'
+         nft list tables 2>/dev/null | grep awgr; ip rule show | awk -F: '$1 >= 20000 && $1 < 21000'
+         ip -o link show | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(awg0|awgr[0-9]+)$'
+         ls -d "$DIR" /usr/local/bin/awg-router /usr/local/lib/awg-router /etc/systemd/system/awg-quick@.service 2>/dev/null
+         [ "$had_etc" = 1 ] || ls -d /etc/amnezia/amneziawg 2>/dev/null)
+  left=$(sort -u <<<"$left" | tr '\n' ' ')
+  [ -z "${left// /}" ] || fail "left after the uninstall: $left"
+  site && fail "the client still gets through after everything was removed"
+  ok "nothing of ours is left"
+fi
+
+[ "$BACK" = 1 ] && round=" → $FROM → $LATEST → removed" || round=""
+printf '\n\033[32mPASS\033[0m %s → %s%s (%s)\n' "$FROM" "$LATEST" "$round" "$MODE"
