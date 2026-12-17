@@ -1,14 +1,20 @@
 """Исправления по проверке Ч 1.27.0, часть 9 («Решения Ч»): последние тесты и документы. Четыре мелкие защиты без теста
 (Ч5.11): права записи выключателя, общий PSK контейнера не панелью, адрес другого протокола у нового клиента, новые подписи
 меню бота; README нового человека (Ч5.04): сервер надо включить, портов установщик не пишет; закрытые ответы HTTP с ошибкой
-(Ч0.01). Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
+(Ч0.01); сайт оборвал соединение через SOCKS5 — приложение видит обрыв. Каждая защита — тестом, который краснеет при её поломке (проверено ломкой: скрипт вне репозитория)."""
+import fcntl
 import io
 import os
 import re
 import shutil
+import socket
 import stat
+import struct
 import sys
 import tempfile
+import termios
+import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -22,11 +28,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import notify, panel, srcnet, system, tgbot, tlsmgr, updates  # noqa: E402
 from app.api import clients  # noqa: E402
+from app import socksinput as si  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 from tests.test_v19 import CHAT, cfg  # noqa: E402
 
 import test_v122 as t122  # noqa: E402
 import test_v127_awgoff as ta  # noqa: E402
+import test_v127_socks as ts  # noqa: E402
 
 PSK = "kP0Iu8y3hYv4mN1r2Q5s6T7u8V9w0X1y2Z3a4B5c6dE="
 OWN = "aB3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R9s0T1u2vA="
@@ -208,6 +216,240 @@ class FirstStepsTest(unittest.TestCase):
                 anchors.add(h.replace(" ", "-"))
             for link in re.findall(r"\]\(#([^)]+)\)", text):
                 self.assertIn(link, anchors, name)
+
+
+class Site:
+    """«Сайт», который ведёт себя по сценарию: act(сокет) — в своём потоке; сброс — hard(сокет)."""
+
+    def __init__(self, act):
+        self.s = socket.create_server((ts.SITE, 0))
+        self.port = self.s.getsockname()[1]
+        self.act, self.out = act, None
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            c, _ = self.s.accept()
+        except OSError:
+            return
+        with c:
+            c.settimeout(20)
+            self.out = self.act(c)
+
+    def close(self):
+        self.s.close()
+
+
+def unacked(c) -> int:
+    return struct.unpack("i", fcntl.ioctl(c.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
+
+
+def delivered(c, secs=10.0) -> None:
+    """Всё отправленное принято той стороной (подтверждено)."""
+    end = time.monotonic() + secs
+    while unacked(c) and time.monotonic() < end:
+        time.sleep(0.01)
+
+
+def hard(c) -> None:
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.close()
+
+
+def read_all(c, pause=0.0, secs=20.0):
+    """→ (что пришло, чем кончилось: «конец», «обрыв» или «молчит»)."""
+    c.settimeout(secs)
+    got = bytearray()
+    while True:
+        try:
+            d = c.recv(16384)
+        except ConnectionResetError:
+            return bytes(got), "обрыв"
+        except socket.timeout:
+            return bytes(got), "молчит"
+        if not d:
+            return bytes(got), "конец"
+        got += d
+        if pause:
+            time.sleep(pause)
+
+
+class SiteResetTest(ts.Base):
+    """SOCKS5: сайт оборвал соединение сбросом — приложение видит обрыв, как через VPN, а не обычный конец (файл без указанной
+    длины выглядел докачанным; ваш ответ 2026-12-18). Пришедшее до обрыва доходит всё — и к медленному приложению."""
+
+    def through(self, act, rcvbuf=0):
+        site = Site(act)
+        self.addCleanup(site.close)
+        c, _, _ = ts.hello(self.port, "anna", "pw-anna-1234567890ab")
+        self.addCleanup(c.close)
+        if rcvbuf:
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+        rep, _ = ts.request(c, 1, ts.SITE, site.port)
+        self.assertEqual(rep, 0)
+        return c, site
+
+    def gone(self, secs=5.0) -> bool:
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            if not self.box.call(lambda: len(self.box.srv.sessions)):
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_reset_is_a_reset(self):
+        def act(c):
+            c.sendall(b"x" * 1000)
+            delivered(c)
+            time.sleep(0.1)
+            hard(c)
+        c, _ = self.through(act)
+        got, how = read_all(c)
+        self.assertEqual((len(got), how), (1000, "обрыв"))
+        self.assertTrue(self.gone())
+
+    def test_normal_end_stays_normal(self):
+        c, _ = self.through(lambda c: (c.sendall(b"x" * 200_000), c.shutdown(socket.SHUT_RDWR)))
+        got, how = read_all(c)
+        self.assertEqual((len(got), how), (200_000, "конец"))
+
+    def test_slow_app_gets_everything_before_the_reset(self):
+        """Сайт отдал всё и оборвал, а приложение медленное: хвост ждёт в программе — он доходит до последнего байта."""
+        data = os.urandom(400_000)
+
+        def act(c):
+            c.sendall(data)
+            delivered(c)
+            hard(c)
+        c, _ = self.through(act, rcvbuf=4096)
+        time.sleep(1.0)
+        got, how = read_all(c, pause=0.002)
+        self.assertEqual((len(got), how), (len(data), "обрыв"))
+        self.assertTrue(got == data)
+
+    def test_answer_before_the_reset_while_uploading(self):
+        """Сайт отказал посреди отправки файла («слишком большой») и оборвал: ответ доходит, потом — обрыв."""
+        def act(c):
+            c.recv(1000)
+            c.sendall(b"413 too large")
+            delivered(c)
+            hard(c)
+        c, _ = self.through(act)
+        stop, seen = threading.Event(), []
+
+        def up():
+            c2 = c.dup()
+            try:
+                while not stop.is_set():
+                    c2.sendall(b"u" * 65536)
+            except OSError as e:
+                seen.append(type(e).__name__)
+            finally:
+                c2.close()
+        th = threading.Thread(target=up, daemon=True)
+        th.start()
+        got, how = read_all(c)
+        stop.set()
+        th.join(5)
+        self.assertEqual(got, b"413 too large")
+        # ошибку сокета ядро отдаёт один раз — тому, кто первым к нему обратился: чтению или отправке
+        self.assertIn("обрыв" if how == "обрыв" else "ConnectionResetError", [how, *seen])
+
+    def test_reset_noticed_by_the_sending_side(self):
+        """Сброс первой заметила отправка (данные приложения и сброс пришли вместе): ответ сайта, который ещё в сокете, доходит."""
+        go, cut = threading.Event(), threading.Event()
+
+        def act(c):
+            c.recv(1000)
+            go.wait(10)
+            c.sendall(b"413 too large")
+            delivered(c)
+            hard(c)
+            cut.set()
+        c, _ = self.through(act)
+        c.sendall(b"first")
+        time.sleep(0.2)
+
+        def together():                     # цикл программы стоит: сброс и новые данные ждут его вместе, отправка — первой
+            s = next(iter(self.box.srv.sessions))
+            go.set()
+            cut.wait(10)
+            c.sendall(b"second")
+            time.sleep(0.1)
+            s.pumps[0].on_read()
+        self.box.call(together)
+        self.assertEqual(read_all(c), (b"413 too large", "обрыв"))
+        self.assertTrue(self.gone())
+
+    def test_after_half_close(self):
+        """Приложение закончило отправку, сайт ответил и оборвал — обрыв."""
+        def act(c):
+            while c.recv(1000):
+                pass
+            c.sendall(b"part")
+            delivered(c)
+            time.sleep(0.1)
+            hard(c)
+        c, _ = self.through(act)
+        c.sendall(b"question")
+        c.shutdown(socket.SHUT_WR)
+        self.assertEqual(read_all(c), (b"part", "обрыв"))
+        self.assertTrue(self.gone())
+
+    def test_end_then_reset_stays_an_end(self):
+        """Сайт закончил как обычно, а сбросил уже потом (приложение послало ещё): всё отдано — для приложения это конец."""
+        def act(c):
+            c.sendall(b"whole")
+            c.shutdown(socket.SHUT_WR)
+            c.recv(4)
+            hard(c)
+        c, _ = self.through(act)
+        c.sendall(b"more")
+        time.sleep(0.2)
+        c.sendall(b"more")                  # сюда сайт уже ответил сбросом
+        self.assertTrue(self.gone())
+        time.sleep(0.1)
+        self.assertEqual(c.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR), 0)       # сброса не было и после конца
+        self.assertEqual(read_all(c), (b"whole", "конец"))
+
+    def test_app_reset_reaches_the_site(self):
+        """В другую сторону так же: приложение оборвало отправку — сайт не примет половину файла за целый."""
+        c, site = self.through(lambda c: read_all(c))
+        c.sendall(b"half")
+        delivered(c)
+        time.sleep(0.2)
+        hard(c)
+        end = time.monotonic() + 5
+        while site.out is None and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(site.out, (b"half", "обрыв"))
+        self.assertTrue(self.gone())
+
+    def test_silent_app_does_not_hold_it(self):
+        """Приложение перестало читать: остаток ждёт его не вечно — столько, сколько ничего не доходит (RST_WAIT)."""
+        def act(c):
+            c.sendall(b"z" * 400_000)
+            delivered(c)
+            hard(c)
+        with mock.patch.object(si, "RST_WAIT", 0.5):
+            self.through(act, rcvbuf=4096)
+            time.sleep(0.4)
+            self.assertFalse(self.gone(0.1))
+            self.assertTrue(self.gone(4))
+
+    def test_removed_user_is_cut_while_waiting(self):
+        """Пользователя убрали, пока остаток ждёт медленное приложение, — обрыв сразу, остаток не досылается."""
+        def act(c):
+            c.sendall(b"z" * 400_000)
+            delivered(c)
+            hard(c)
+        self.through(act, rcvbuf=4096)
+        time.sleep(0.6)
+        self.assertEqual(self.box.call(lambda: len(self.box.srv.sessions)), 1)
+        s = self.box.call(lambda: next(iter(self.box.srv.sessions)))
+        self.box.call(s.abort)
+        self.assertTrue(self.gone(0.3))
+        self.assertIsNone(s.timer)          # ожидание снято: номер дескриптора мог достаться другому соединению
 
 
 if __name__ == "__main__":
