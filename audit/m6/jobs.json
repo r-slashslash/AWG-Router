@@ -1331,5 +1331,16 @@
 "id": "s1mark",
 "chain": "s1mark",
 "mode": "host"
+},
+{
+"id": "s1tag",
+"chain": "s1tag",
+"mode": "own"
+},
+{
+"id": "s1goless",
+"chain": "s1goless",
+"mode": "host",
+"engine": "go"
 }
 ]

@@ -16,6 +16,8 @@ s1_srv() { # $1 метка: что на хосте и в контейнерах
 s1_nat() { # $1 метка: остались ли правила NAT и пересылки серверов хоста
   res "$1: left of the host's servers: links=[$(ls /sys/class/net | grep -xE 'awg0|awgw0|awgs0' | tr '\n' ' ')] MASQUERADE=$(iptables -t nat -S POSTROUTING 2>/dev/null | grep -cE -- '-s 10\.[0-9.]+/24 .*MASQUERADE') FORWARD=$(iptables -S FORWARD 2>/dev/null | grep -cE -- '-[io] (awg0|awgw0) ') panel tables=[$(nft list tables 2>/dev/null | grep awgr | awk '{print $2":"$3}' | tr '\n' ' ')] jobs=[$(systemctl list-jobs --no-legend 2>/dev/null | awk '{print $2"/"$3"/"$4}' | grep -i awg | tr '\n' ' ')] wants=[$(ls /etc/systemd/system/multi-user.target.wants 2>/dev/null | grep -i awg | tr '\n' ' ')]"
 }
+s1_img() { res "$1: images: $(docker images --no-trunc --format '{{.Repository}}:{{.Tag}}={{.ID}}={{.Size}}' | grep -E 'awg-router|amnezia' | sed 's/sha256:\(.\{12\}\)[0-9a-f]*/\1/; s#ghcr.io/r-slashslash/##' | tr '\n' ' ')"; }
+s1_rules() { res "$1: iptables: $( { iptables -S FORWARD; iptables -t nat -S POSTROUTING; } 2>/dev/null | grep -E 'awg|-s 10\.' | sort | uniq -c | tr -s ' ' | tr '\n' '|' | cut -c1-900)"; }
 s1_second() { # второй контейнер AmneziaWG, не панелью: amnezia-awg, порт 4733
   local srv pan; rel_tgz || return 1; srv=$(rel_ref SERVER_IMAGE); pan=$(rel_ref PANEL_IMAGE)
   docker pull -q "$srv" >/dev/null; docker pull -q "$pan" >/dev/null; mkdir -p "$LOGS/second"
@@ -165,6 +167,24 @@ W
       c5_unpack; log="$LOGS/s1mark.log"; c5_run "$log" env AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; c4_says "$log" "the panel again" 40
       s1_srv "s1mark: the panel again rc=$rc"
       res "s1mark: the person's server: service $(systemctl is-active awg-quick@awg0)/$(systemctl is-enabled awg-quick@awg0 2>/dev/null), its config $([ "$(sha256sum "$HDIR/awg0.conf" 2>/dev/null | cut -c1-12)" = "$n0" ] && echo "in its place" || echo "NOT in its place: $(for f in "$HDIR".*/awg0.conf; do [ "$(sha256sum "$f" 2>/dev/null | cut -c1-12)" = "$n0" ] && echo "$f"; done)"), awg1 $(systemctl is-active awg-quick@awg1)" ;;
+    s1tag)
+      # обрыв «контейнер → хост» в ту секунду, когда маршрутизатор уже убран, а имя его образа ещё нет (mh6); та же команда без перезагрузки; потом обновление с другим образом
+      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; appkey >"$LOGS/hostkey"
+      c5_cut mh6 "container → host" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure
+      s1_img "s1tag: cut mh6"; c5_run "$LOGS/s1tag.log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "s1tag: the same command rc=$?"; sleep 20; s1_img "s1tag: the same command"
+      docker rm "$(docker ps -a --format '{{.Names}}' | grep -- '-moved-' | head -1)" >/dev/null 2>&1; res "s1tag: the kept container removed by the person"
+      upd bpx 1.27.0; sleep 70; s1_img "s1tag: an update to another image"; upd br 1.27.0; sleep 70; s1_img "s1tag: one more update" ;;
+    s1goless)
+      # программа amneziawg-go сервера хоста убита (не хватило памяти): интерфейс пропал, а правила его PostUp — нет; панель поднимает сервер снова; потом «убрать всё»
+      MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap; s1_rules "s1goless: before"
+      for n0 in 1 2; do
+        res "s1goless: kill $n0: $(pgrep -af amneziawg-go | head -3 | tr '\n' '|' | cut -c1-160)"; pkill -9 -f 'amneziawg-go awg0'; sleep 3; s1_srv "s1goless: killed $n0"
+        for t in 10 20 30 40 60 90; do sleep 10; [ -d /sys/class/net/awg0 ] && break; done; s1_srv "s1goless: up to ${t}s later"; s1_rules "s1goless: after kill $n0"
+        t=$(wait_s2 60) && res "s1goless: kill $n0: the client reaches S2 (${t}s)" || res "s1goless: kill $n0: the client does NOT reach S2"
+      done
+      pkill -9 -f 'amneziawg-go awg0'; log="$LOGS/s1goless.log"
+      python3 "$HERE/ptyrun.py" "$log" 900 "awg-router uninstall" 'Type yes: =>yes\n' 'The AmneziaWG server in(?s:.*)Enter a number \[1\]: =>2\n' 'Panel settings in(?s:.*)Enter a number \[1\]: =>2\n'; rc=$?
+      c4_says "$log" "uninstall" 30; res "s1goless: remove everything rc=$rc"; s1_rules "s1goless: remove everything" ;;
     *) echo "no chain $1"; return 2 ;;
   esac
 }
