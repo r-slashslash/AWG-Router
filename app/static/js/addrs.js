@@ -353,7 +353,7 @@ function bindPanelAddr() {
         }
       }
       toast(t("toast.settings_saved"));
-      refresh();
+      refreshKeep(btn);
     } catch (e) { toast(e.message, true); markField(e, $("#main")); btn.disabled = false; }
   };
   $("#sy-addr-save").onclick = () => save(false);

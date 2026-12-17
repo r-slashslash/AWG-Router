@@ -1088,6 +1088,7 @@ class SocksUdpTest(unittest.TestCase):
         e.event = lambda level, msg: e.events.append(msg.key)
         self.e, self.tunnels = e, tunnels
         self.u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
+        e.store = mock.Mock(snapshot=lambda: {"upstreams": [self.u]})
         self.r = UpRT(5, "h", "k")
         self.r.socks_ip, self.r.started = "198.51.100.9", 0
         self.udp, self.probes = [], []
@@ -1475,7 +1476,7 @@ class ServerFormDiffTest(unittest.TestCase):
         i, j = js.index(self.START), js.index(self.END) + len(self.END)
         orig = {"#s-in": "vpn.example.com", "#s-extra": "", "#s-out-main": "", "#s-out": "", "#s-dns": "1.1.1.1",
                 "#s-pdns-enc": "", "#s-mtu": "1376", "#s-ka": "25", "#s-port": "51820",
-                "#s-addr": "10.8.0.1/24"}
+                "#s-addr": "10.8.0.1/24", "#sh-down": "", "#sh-up": "20"}
         view = {"panel_dns": True, "docker_visible": False, "client_to_client": False, "port": 51820,
                 "subnet_locked": False}
         boxes = {"#s-pdns": True, "#s-dock": False, "#s-c2c": False, "#s-on": True, **(checks or {})}
@@ -1514,14 +1515,25 @@ class ServerFormDiffTest(unittest.TestCase):
         self.assertEqual(self._body({}, port=6185, proto="wg"), {"confirm": False, "wg": {"port": 6185}})
         # DNS — общий (этап 2.4, часть 2б): вверху тела и при выбранном WireGuard — в его блоке он записался бы мимо
         b = self._body({}, checks={"#s-pdns": False}, proto="wg")
-        self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""})
+        self.assertEqual(b, {"confirm": False, "panel_dns": False})
         b = self._body({"#s-mtu": "1280"}, checks={"#s-pdns": False}, proto="wg")
-        self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": "",
-                             "wg": {"client_mtu": 1280}})
+        self.assertEqual(b, {"confirm": False, "panel_dns": False, "wg": {"client_mtu": 1280}})
+
+    def test_dns_fields_one_by_one(self):
+        # решения Ч, Ч2б2.03: все три вместе возвращали серверы DNS, которые поменяли с другого устройства, — у всех клиентов
+        for edit, checks, want in (({"#s-pdns-enc": "dot"}, {}, {"panel_dns_enc": "dot"}), ({"#s-dns": "9.9.9.9"}, {}, {"client_dns": "9.9.9.9"}),
+                                   ({}, {"#s-pdns": False}, {"panel_dns": False})):
+            self.assertEqual(self._body(edit, checks=checks), {"confirm": False, **want})
+
+    def test_speed_goes_with_the_rest(self):
+        # решения Ч, Ч2б2.01: «Настройки сохранены», а предела скорости нет — он ждал своей кнопки; обе стороны — вместе: без
+        # одной сервер снял бы её
+        sh = {"shaping": {"down": "50", "up": "20"}}
+        self.assertEqual(self._body({"#sh-down": "50", "#s-mtu": "1300"}), {"confirm": False, "client_mtu": 1300, **sh})
+        self.assertEqual(self._body({"#sh-down": "50", "#s-mtu": "1300"}, proto="wg"), {"confirm": False, "wg": {"client_mtu": 1300, **sh}})
+        self.assertEqual(self._body({"#sh-up": ""}), {"confirm": False, "shaping": {"down": None, "up": None}})
 
     def test_related_fields_go_together(self):
-        b = self._body({}, checks={"#s-pdns": False})
-        self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""})
         b = self._body({"#s-extra": "b.example.com"})
         self.assertEqual(b, {"confirm": False, "client_host": "vpn.example.com", "extra_hosts": "b.example.com"})
 

@@ -130,6 +130,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._srv_up = True                            # интерфейс сервера был на месте в этом проходе (_watch_server)
         self._srv_tries = 0
         self._srv_next = 0.0
+        self.servers: dict[str, str] = {}              # что работает после последнего прохода (note_servers)
+        self._down_since: dict[str, float] = {}        # что не работает и с какого времени
         self._res: dict[str, dict] = {}       # тревоги по памяти и процессору (_watch_resources)
         self.kernel_fallback: dict | None = None   # модуль ядра не запустил выход: {"error", "at"}
         self.server_engine: str | None = None      # чем работает сервер AWG: kernel | go | None
@@ -276,6 +278,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             except Exception as e:  # noqa: BLE001
                 self.last_error = msg_of(e)
                 log.exception("reconcile")
+            try:
+                self.note_servers()
+            except Exception:  # noqa: BLE001
+                log.exception("servers")
             self.wake.wait(config.RECONCILE_INTERVAL)
             self.wake.clear()
 

@@ -532,7 +532,7 @@ function bindListHours() {
     const v = hrs.value.trim();
     if (!/^\d+$/.test(v) || +v < 1 || +v > 720) { toast(t("err.hours"), true); markField({ field: "list_update_hours" }, $("#main")); return; }
     hrsSave.disabled = true;
-    try { await api("PUT", "settings", { list_update_hours: +hrs.value }); toast(t("toast.settings_saved")); refresh(); }
+    try { await api("PUT", "settings", { list_update_hours: +hrs.value }); toast(t("toast.settings_saved")); refresh(false, hrs.parentElement); }
     catch (e) { toast(e.message, true); hrsSave.disabled = false; }
   };
 }

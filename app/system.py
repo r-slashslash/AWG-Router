@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
 import glob
 import hashlib
@@ -110,6 +111,21 @@ class _UnixHTTP(http.client.HTTPConnection):
         raise first
 
 
+_DOCKER_ID = re.compile(r"\b[0-9a-f]{64}\b")
+
+
+def _docker_error(method: str, path: str, status: int, body: bytes) -> str:
+    """Отказ Docker — причина (поле message ответа), без номеров из 64 знаков: Docker вставляет в текст новый номер на каждую
+    попытку («… on endpoint awg-router-wg (3f0c…): Bind for 0.0.0.0:6184 failed: port is already allocated»). «Сказать один раз
+    на причину» сравнивает тексты и видел каждый раз другую: до 360 одинаковых сообщений в час, а сама причина обрезалась раньше
+    слов о порте (Ч6.17)."""
+    try:
+        why = json.loads(body)["message"]
+    except (ValueError, KeyError, TypeError):
+        why = body.decode("utf-8", "replace")
+    return _DOCKER_ID.sub("…", f"Docker API {method} {path}: HTTP {status} {str(why).strip()}")[:500]
+
+
 def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | None = None):
     """Запрос к Docker. body: dict — JSON, bytes — архив tar (PUT …/archive)."""
     conn = _UnixHTTP(config.DOCKER_SOCK, timeout)
@@ -125,7 +141,7 @@ def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | N
         if r.status == 404:
             return None
         if r.status >= 300:
-            raise SysError(f"Docker API {method} {path}: HTTP {r.status} {body[:200]!r}")
+            raise SysError(_docker_error(method, path, r.status, body))
         return json.loads(body) if body.strip() else {}
     finally:
         conn.close()
@@ -1626,6 +1642,19 @@ def _container_target(name: str) -> ContainerTarget:
         conf = confs[0][len(root):]
         iface = os.path.basename(conf)[:-5]
     return ContainerTarget(name, pid, iface, conf, st.get("StartedAt", ""))
+
+
+def target_again(srv: ContainerTarget) -> ContainerTarget | None:
+    """Процесса контейнера сервера уже нет (gone), а проход этого ещё не видел: сменили порт или подсеть — контейнер сделан
+    заново, выключили — остановлен, перезапустили — новый процесс. → тот же сервер с нынешним процессом; None — не работает.
+    Только вопрос к Docker: искать цель (discover) здесь нельзя — он сам запускает контейнеры и ставит ворота, это работа
+    прохода (Ч2б2.16, Ч2а3.05)."""
+    st = (docker_get(f"/containers/{urllib.parse.quote(srv.name)}/json") or {}).get("State") or {}
+    if not st.get("Running") or not st.get("Pid"):
+        return None
+    now = copy.copy(srv)
+    now.pid, now.started = int(st["Pid"]), st.get("StartedAt", "")
+    return None if now.gone() else now
 
 
 # ------------------------------------------------- смена порта контейнера

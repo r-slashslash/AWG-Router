@@ -133,6 +133,7 @@ class SocksRetryTest(unittest.TestCase):
         e.event = lambda level, msg: e.events.append((level, msg.key))
         self.e = e
         self.u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
+        e.store = mock.Mock(snapshot=lambda: {"upstreams": [self.u]})      # куда ушли клиенты — в событии (решения Ч, Ч2б2.09)
         self.r = UpRT(3, "h", "k")
         self.r.socks_ip = "198.51.100.9"
         self.r.started = 0
