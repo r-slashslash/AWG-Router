@@ -1252,9 +1252,15 @@ jobs:
       - name: Summary
         if: always()
         run: $V summary
+      - name: Both stops hang again - the uninstall meets them
+        if: always()
+        run: $V hangon
       - name: Uninstall - remove everything
         if: always()
         run: $V wipeg
+      - name: Nothing of the servers is left after it
+        if: always()
+        run: $V hangoff
       - name: The VPS as it was - the kernel module with its source, kernel.panic
         if: always()
         run: $V vpsback

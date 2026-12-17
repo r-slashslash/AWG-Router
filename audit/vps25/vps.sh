@@ -36,6 +36,7 @@ HIP6=$(ip -6 -o addr show dev "${HIF:-eth0}" scope global 2>/dev/null | awk '{pr
 trap '[ -d "$L" ] && scrub_logs "$L"' EXIT
 res() { if [ -d "$L" ]; then printf 'RESULT %s %s\n' "$MODE" "$*" | tee -a "$L/results.txt"; else printf 'RESULT %s %s\n' "$MODE" "$*"; fi; }
 note() { printf '\n--- %s %s\n' "$(date +%T)" "$*"; }
+srv_rules() { echo "forward $(iptables -S FORWARD 2>/dev/null | grep -cE ' (awg0|awgw0) ') nat $(iptables -t nat -S POSTROUTING 2>/dev/null | grep -cE -- '-s 10\.[0-9.]+/[0-9]+ .*MASQUERADE')"; }
 noip() {
   local s; s=$(sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g')
   [ -n "${HIP6:-}" ] && s=${s//$HIP6/<ip6>}
@@ -905,10 +906,31 @@ hang)  # $3 awg | wg: остановка службы висит без срок
   sleep 30; wait "$bg" 2>/dev/null
   res "hang $3: the hang gone +30s: request $([ -s "$L/hang-$3.out" ] && echo "answered in $(cut -d' ' -f1 "$L/hang-$3.out")s" || echo 'no answer'); $unit $(systemctl is-active "$unit" 2>/dev/null | head -1)/$(systemctl is-enabled "$unit" 2>/dev/null | head -1); $ifc $([ -d "/sys/class/net/$ifc" ] && echo UP || echo none); api $(ni_sw)"
   sleep 20
-  res "hang $3: one pass later: $unit $(systemctl is-active "$unit" 2>/dev/null | head -1); $ifc $([ -d "/sys/class/net/$ifc" ] && echo UP || echo none); api $(ni_sw); events: $(api GET events 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); e=d.get("events", d) if isinstance(d, dict) else d; print([str(x.get("msg") or x.get("key"))[:60] for x in (e or [])[-5:]])' 2>/dev/null | noip)"
+  res "hang $3: one pass later: $unit $(systemctl is-active "$unit" 2>/dev/null | head -1); $ifc $([ -d "/sys/class/net/$ifc" ] && echo UP || echo none); api $(ni_sw); events: $(api GET state 2>/dev/null | python3 -c 'import json,sys; e=json.load(sys.stdin).get("events") or []; e=sorted(e, key=lambda x: x.get("ts") or x.get("t") or 0); print([json.dumps(x.get("msg") or x.get("key"), ensure_ascii=False)[:110] for x in e[-5:]])' 2>/dev/null | noip)"
+  a=$(cut -d' ' -f1 "$L/hang-$3.out" 2>/dev/null); res "hang $3: $(awk -v a="${a:-999}" 'BEGIN {print (a < 15) ? "PASS" : "FAIL"}') the switch answered in ${a:-?}s (must be < 15)"
   res "hang $3: back on: $(api PUT server "$on" | head -c 120 | noip)"
   if [ "$3" = wg ]; then t=$(wait_wg 120) && res "hang $3: the WireGuard client reaches SITE2 again (${t}s)" || res "hang $3: FAIL the WireGuard client does NOT reach SITE2 after on"
   else t=$(wait_site2 150) && res "hang $3: the AmneziaWG client reaches SITE2 again (${t}s)" || res "hang $3: FAIL the AmneziaWG client does NOT reach SITE2 after on"; fi ;;
+
+hangon)  # остановка обеих служб снова висит — и так идёт удаление «убрать всё» (Ч2а5.03)
+  for unit in awg-quick@awg0 awg-router-wg; do
+    dd=/etc/systemd/system/$unit.service.d
+    orig=$(systemctl cat "$unit" 2>/dev/null | awk '/^# \//{n++} n == 1 && /^ExecStop=/')
+    mkdir -p "$dd"
+    { printf '[Service]\nExecStop=\nExecStop=/bin/sleep 100003\n'; [ -n "$orig" ] && echo "$orig"; printf 'TimeoutStopSec=infinity\n'; } >"$dd/zz-audit-hang.conf"
+  done
+  systemctl daemon-reload
+  res "hangon: both stops hang; rules of the servers $(srv_rules)" ;;
+
+hangoff)  # после удаления: интерфейсов, служб и правил серверов нет, хотя остановка висела
+  up=""; for i in awg0 awgw0; do [ -d "/sys/class/net/$i" ] && up="$up $i"; done
+  r=$(srv_rules); n=$(pgrep -cf 'sleep 100003')
+  st="$(systemctl is-active awg-quick@awg0 2>/dev/null | head -1) $(systemctl is-active awg-router-wg 2>/dev/null | head -1)"
+  en="$(systemctl is-enabled awg-quick@awg0 2>/dev/null | head -1) $(systemctl is-enabled awg-router-wg 2>/dev/null | head -1)"
+  res "hangoff: $([ -z "$up" ] && [ "$r" = "forward 0 nat 0" ] && [ "$n" = 0 ] && echo PASS || echo FAIL) after the uninstall with hanging stops: interfaces up [${up# }], rules of the servers $r, hanging stops $n, services $st, at boot $en"
+  rm -f /etc/systemd/system/{awg-quick@awg0,awg-router-wg}.service.d/zz-audit-hang.conf
+  rmdir /etc/systemd/system/{awg-quick@awg0,awg-router-wg}.service.d 2>/dev/null
+  pkill -f 'sleep 100003'; systemctl daemon-reload; systemctl reset-failed awg-quick@awg0 awg-router-wg 2>/dev/null ;;
 
 swck)  # $3 метка, $4 ожидаемые выключатели
   sw_check "$3" "$4"; iv "$3" ;;
