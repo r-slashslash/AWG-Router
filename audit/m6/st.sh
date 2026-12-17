@@ -1837,6 +1837,7 @@ chain() {
     c4*) c4_chain "$c" ;;      # проверка Ч, часть 4а — audit/m6/ch4.sh
     ni*) ni_chain "$c" ;;      # этап 2.5, часть 4б — audit/m6/ni.sh
     c5*) c5_chain "$c" ;;      # проверка Ч, часть 4б — audit/m6/ch5.sh
+    s1*) s1_chain "$c" ;;      # проверка Ш, часть 1 — audit/m6/sh1.sh
     *) echo "no chain $c"; return 2 ;;
   esac
 }
@@ -1861,6 +1862,8 @@ install_from_rel() {
 . "$HERE/ch4.sh"       # проверка Ч, часть 4а
 # shellcheck source=/dev/null
 . "$HERE/ch5.sh"       # проверка Ч, часть 4б
+# shellcheck source=/dev/null
+. "$HERE/sh1.sh"       # проверка Ш, часть 1
 
 case "${1:-}" in
   chain) chain "$2" ;;

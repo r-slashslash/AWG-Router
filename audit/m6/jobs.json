@@ -916,5 +916,391 @@
 "chain": "c5two",
 "mode": "app",
 "cut": "mh2"
+},
+{
+"id": "s1rep-mode",
+"chain": "s1rep",
+"mode": "host",
+"var": "mode"
+},
+{
+"id": "s1rep-ctl",
+"chain": "s1rep",
+"mode": "host",
+"var": "ctl"
+},
+{
+"id": "s1two",
+"chain": "s1two",
+"mode": "own"
+},
+{
+"id": "s1gone-move",
+"chain": "s1gone",
+"mode": "own",
+"var": "move"
+},
+{
+"id": "s1gone-upd",
+"chain": "s1gone",
+"mode": "own",
+"var": "upd"
+},
+{
+"id": "s1unit-all-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-all-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1unit-keep-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "keep",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-keep-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "keep",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1unit-rb-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "rb",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-rb-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "rb",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1roff",
+"chain": "s1roff",
+"mode": "own"
+},
+{
+"id": "s1roff-d20",
+"chain": "s1roff",
+"mode": "own",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "s1rr-c",
+"chain": "s1rr",
+"mode": "own",
+"cut": "mh3",
+"after": "reboot"
+},
+{
+"id": "s1rr-a",
+"chain": "s1rr",
+"mode": "app",
+"cut": "mh3",
+"after": "no"
+},
+{
+"id": "s1rr-start-a",
+"chain": "s1rr",
+"mode": "app",
+"cut": "mh2",
+"cut2": "o:app.leave+--start",
+"after": "no"
+},
+{
+"id": "s1cuts",
+"chain": "s1cuts",
+"mode": "host",
+"cut": "hm7",
+"cut2": "mh2"
+},
+{
+"id": "s1cuts-6",
+"chain": "s1cuts",
+"mode": "host",
+"cut": "hm8",
+"cut2": "mh6"
+},
+{
+"id": "s1stop",
+"chain": "s1stop",
+"mode": "app"
+},
+{
+"id": "nb-mh1-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh1-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh1-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh2-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh2-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh2-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh3-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh3-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh3-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh4-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh4-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh4-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh6-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh6",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh6-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh6",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh6-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh6",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh1-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh1-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh1-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh2-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh2-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh2-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh3-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh3-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh3-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh4-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh4-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh4-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh6-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh6-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh6-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "no",
+"var": "tty"
 }
 ]
