@@ -37,6 +37,7 @@ p_kept() { # установка, клиенты обоих, удаление «�
   ni_install; ni_ready "first install" || return 1
   if [ "${1:-}" = net ]; then
     res "AmneziaWG to 10.8.0.0/24: $(api PUT server '{"address": "10.8.0.0/24"}' | cut -c1-160)"
+    awg_on "AmneziaWG on 10.8.0.0/24"; sleep 5; awg_off "AmneziaWG off again"      # прежняя подсеть ждущей правки занята до включения
     res "WireGuard to 10.8.1.0/24: $(api PUT server '{"wg": {"address": "10.8.1.0/24"}}' | cut -c1-160)"
   fi
   ni_prep || return 1
