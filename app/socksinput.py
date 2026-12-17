@@ -86,6 +86,7 @@ import socket
 import stat
 import struct
 import sys
+import termios
 import time
 
 log = logging.getLogger("awgr.socks")
@@ -111,6 +112,8 @@ ACCEPT_PAUSE = 0.2                # дескрипторы кончились: �
 CTL_SPARE = 2                     # запасных дескрипторов: соединение управления и файл настроек
 FD_ERRORS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM})
 UDP_BATCH = 64                    # датаграмм за одно пробуждение
+RST_WAIT = 30.0                  # сторона оборвала: остаток ждёт другую, пока хоть что-то доходит, и ещё столько
+RST_POLL = 0.1                    # как часто смотреть, дошёл ли остаток
 PIPES_FREE = 64                   # пустых каналов ядра в запасе (Н27): больше — закрываются
 ASSOC_QUIET = 5.0                 # сопоставление группы, которое молчит столько, — тихое: его и отдаёт кончившаяся связка (Н26)
 ASSOC_TURN = 3.0                  # очередь логинов одного адреса: связка, молчащая столько, закрывается, если ждёт другой (Ч6.09)
@@ -606,8 +609,11 @@ class Pump:
                 self._give(True)
             return
         except OSError:
-            self.s.close()
-            return
+            if self.s.lost is None:
+                self.s.broken(self.src)
+                if self.s.closed:
+                    return
+            k = 0                         # пришедшее до обрыва ядро отдало раньше ошибки: это всё
         if k == 0:
             self.eof = True
             self.s.loop.remove_reader(self.sfd)
@@ -631,7 +637,7 @@ class Pump:
                     self.s.loop.add_writer(self.dfd, self.flush)
                 return
             except OSError:
-                self.s.close()
+                self.s.broken(self.dst)
                 return
             self.n -= k
         self._give(True)                  # всё дошло — канал в запас: молчащее соединение его не держит (Н27)
@@ -642,6 +648,9 @@ class Pump:
                 self.s.loop.add_reader(self.sfd, self.on_read)
         if self.eof and not self.done:
             self.done = True
+            if self.s.lost is not None:
+                self.s.last()
+                return
             try:
                 self.dst.shutdown(socket.SHUT_WR)
             except OSError:
@@ -651,7 +660,8 @@ class Pump:
 
 class Session:
     """Одно подключение клиента к прокси: до логина, CONNECT (два Pump) или управляющее соединение UDP ASSOCIATE."""
-    __slots__ = ("srv", "loop", "cli", "ip", "out", "site", "user", "pumps", "closed", "assoc", "halves", "task", "pkey")
+    __slots__ = ("srv", "loop", "cli", "ip", "out", "site", "user", "pumps", "closed", "assoc", "halves", "task", "pkey",
+                 "lost", "timer")
 
     def __init__(self, srv: "Server", cli: socket.socket, ip: str):
         self.srv, self.loop, self.cli, self.ip = srv, srv.loop, cli, ip
@@ -664,11 +674,49 @@ class Session:
         self.closed = False
         self.assoc = None
         self.halves = 0
+        self.lost: Pump | None = None      # одна сторона оборвала соединение (broken): Pump, который отдаёт другой остаток
+        self.timer = None             # ждём, пока остаток дойдёт (last)
 
     def half(self) -> None:
         self.halves += 1
         if self.halves >= 2:
             self.close()
+
+    def broken(self, dead: socket.socket) -> None:
+        """Сторона dead оборвала соединение (сброс, срок ядра) — другая увидит обрыв, как через VPN, а не обычный конец: файл без
+        указанной длины выглядел докачанным (владелец 2026-12-18). Пришедшее от dead до обрыва сначала доходит: его Pump дочитывает
+        сокет и канал. Слать туда уже некуда: встречный Pump останавливается."""
+        if self.lost is not None:         # и другая сторона пропала: досылать остаток некому
+            self.abort()
+            return
+        for p in self.pumps:
+            if p.src is dead:
+                self.lost = p
+            else:
+                p.close()
+        if self.lost is None or self.lost.done:     # от dead уже пришёл обычный конец и отдан — добавить нечего
+            self.close()
+            return
+        self.last()
+
+    def last(self, seen: tuple = (), quiet: float = 0.0) -> None:
+        """Остаток дошёл — сброс (раньше он выбросил бы очередь: хвост у медленного клиента). RST_WAIT секунд ничего не доходит
+        или сокет умер — ждать нечего."""
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+        p = self.lost
+        try:
+            n = struct.unpack("i", fcntl.ioctl(p.dfd, termios.TIOCOUTQ, bytes(4)))[0]
+            dead = p.dst.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        except OSError:
+            n, dead = 0, 1
+        now = (p.done, p.n, n)
+        quiet = quiet + RST_POLL if now == seen else 0.0
+        if p.done and n <= 0 or dead or quiet >= RST_WAIT:
+            self.abort()
+            return
+        self.timer = self.loop.call_later(RST_POLL, self.last, now, quiet)
 
     def abort(self) -> None:
         """Обрыв (этап 2.4, часть 3б2): пользователь удалён, выключен, сменил пароль или адрес, снята галочка «Принимать
@@ -689,6 +737,9 @@ class Session:
         self.closed = True
         if self.pkey is not None:
             self.srv.pre_done(self)   # место до логина — сразу, а не когда отменённая задача дойдёт до finally
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
         for p in self.pumps:
             p.close()
         if self.assoc is not None:

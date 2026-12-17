@@ -112,36 +112,37 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   and one DNS program answers the clients of both (in container mode in the router), with one copy of the domain lists
   in memory. Switching one server off or on changes only whom the program answers: the other server's clients lose no
   query and their names stay in its cache. A client config names its own server's address in the VPN.
-- **A SOCKS5 proxy next to AmneziaWG and WireGuard.** An app — Telegram, a program with proxy settings, a program on
-  the server itself — can use the server as a SOCKS5 proxy with a login and a password, and its traffic goes through
-  the same rules, exits, Block, limits and traffic counting as a VPN client's: every proxy user is a client of its
-  own, with its own rules and exit, and its name lookups go the same way (to DNS on the server when it is on). It is
-  **off by default**, so an update opens no port: **Server → SOCKS5 → The SOCKS5 server is on**. Its port (TCP and
-  UDP, random, never 1080), subnet, addresses and speed limit for all its users are its own. **Accept connections**
-  has two ticks, both on by default — **From the internet** and **From the local network** (the server itself, its
-  Docker containers and the private networks on its interfaces); with the local network only, the server's own
-  firewall keeps the port closed to the internet, with ufw or without it, and a connection from a side that was just
-  unticked is cut at once. The addresses you ban on the server (ufw, `iptables -I`, ipset, fail2ban) are banned from
-  the proxy's port too, and a port that another program holds is never opened for it. The tab says that SOCKS5 logins
-  and passwords travel unencrypted, whether the proxy is running and how many wrong passwords it got today and from
-  how many addresses. Password guessing is limited per address (8 wrong in 10 minutes close the address — for IPv6 its
-  /64 — for 10 minutes; 32 per /48), without Telegram messages; the same wrong login and password sent again and again
-  count once, so a device with an old password doesn't lock out everyone behind the same address. Neither connections
-  that never log in (up to 96 from one address) nor one login (up to 2048 connections) can fill the proxy for everyone
-  else. UDP (calls in Telegram) works, also behind a home router, on a server with several addresses and on a cloud
-  server whose public address isn't on its interface, and for two logins behind one address at the same time. A
-  removed, switched-off or re-passworded user is cut at once, nobody else; when a user's exit changes, only the
-  connections whose way changed are cut. A name with several addresses is tried address by address, and a DNS server
-  that answers with an error is passed by. The proxy runs in a container of its own (`awg-router-socks`, from the
-  panel image, without root rights), and the panel opens its port only after the proxy's traffic is held to the
+- **A SOCKS5 proxy next to AmneziaWG and WireGuard.** An app — Telegram, a program with proxy settings, a program on the
+  server itself — can use the server as a SOCKS5 proxy with a login and a password, and its traffic goes through the
+  same rules, exits, Block, limits and traffic counting as a VPN client's: every proxy user is a client of its own, with
+  its own rules and exit, and its name lookups go the same way (to DNS on the server when it is on). It is **off by
+  default**, so an update opens no port: **Server → SOCKS5 → The SOCKS5 server is on**. Its port (TCP and UDP, random,
+  never 1080), subnet, addresses and speed limit for all its users are its own. **Accept connections** has two ticks,
+  both on by default — **From the internet** and **From the local network** (the server itself, its Docker containers
+  and the private networks on its interfaces); with the local network only, the server's own firewall keeps the port
+  closed to the internet, with ufw or without it, and a connection from a side that was just unticked is cut at once.
+  The addresses you ban on the server (ufw, `iptables -I`, ipset, fail2ban) are banned from the proxy's port too, and a
+  port that another program holds is never opened for it. The tab says that SOCKS5 logins and passwords travel
+  unencrypted, whether the proxy is running and how many wrong passwords it got today and from how many addresses.
+  Password guessing is limited per address (8 wrong in 10 minutes close the address — for IPv6 its /64 — for 10 minutes;
+  32 per /48), without Telegram messages; the same wrong login and password sent again and again count once, so a device
+  with an old password doesn't lock out everyone behind the same address. Neither connections that never log in (up to
+  96 from one address) nor one login (up to 2048 connections) can fill the proxy for everyone else. UDP (calls in
+  Telegram) works, also behind a home router, on a server with several addresses and on a cloud server whose public
+  address isn't on its interface, and for two logins behind one address at the same time. A removed, switched-off or
+  re-passworded user is cut at once, nobody else; when a user's exit changes, only the connections whose way changed are
+  cut. A name with several addresses is tried address by address, and a DNS server that answers with an error is passed
+  by. A connection the site breaks off ends as a broken one for the app too, after everything that came before the
+  break: a file cut short doesn't pass for a whole one. The proxy runs in a container of its own (`awg-router-socks`,
+  from the panel image, without root rights), and the panel opens its port only after the proxy's traffic is held to the
   panel's rules — its users never go past them; in host mode the same, with the host as the router. Requests to IPv6
   addresses are refused for now. The tab names the port to open in the firewall when apps can't connect, and an event
-  and a Telegram message say when the server's firewall refuses the panel's rule. A backup carries its users with
-  their logins and passwords (**Restore from file** has a tick for it). A rollback to an earlier release and
-  `awg-router uninstall` remove its container and its port's firewall rules first (its users and port stay for a
-  return; "Remove them too" removes them as well). While it is on it costs about 26 MB of memory. For now users are
-  added through the API (`POST /api/users` with `"proto": "socks"`, a login and a password of your own or random ones;
-  the answer has a `tg://socks` link); the client window, the personal page and the bot come with the next stages.
+  and a Telegram message say when the server's firewall refuses the panel's rule. A backup carries its users with their
+  logins and passwords (**Restore from file** has a tick for it). A rollback to an earlier release and `awg-router
+  uninstall` remove its container and its port's firewall rules first (its users and port stay for a return; "Remove
+  them too" removes them as well). While it is on it costs about 26 MB of memory. For now users are added through the
+  API (`POST /api/users` with `"proto": "socks"`, a login and a password of your own or random ones; the answer has a
+  `tg://socks` link); the client window, the personal page and the bot come with the next stages.
 - **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG, WireGuard or SOCKS5 — and
   below it are all of that server's settings and nothing of the others': its switch, where it runs and whether it is
   running, what its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for
