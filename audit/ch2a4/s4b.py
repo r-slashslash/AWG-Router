@@ -143,6 +143,10 @@ def g06(eng, run_input, socks):
     res(f"B06 events {ev_tail(eng)}")
 
 
+def cuts(eng) -> int:
+    return sum("ev.restore_cut" in str(getattr(e.get("msg"), "key", e.get("msg"))) for e in list(getattr(eng, "events", [])))
+
+
 def rotate_key(data, run_input):
     """Ключ сервера — другой (как у другого сервера): клиент стенда (ключ копии) не подключится."""
     c = C
@@ -214,6 +218,10 @@ def g07(eng, ths, data, run_input, socks):
         res(f"B07 {label}: child exit {code} ({'cut' if code == 137 else 'NOT cut'}); new panel — server key {key_now(data)}; "
             f"client {k} at +{t}s; switches {switches(E)}; AmneziaWG {s3c.policy()}, WireGuard "
             f"{s3c.policy(config.WG_NAME)}, SOCKS5 {s3c.policy(config.SOCKS_NAME)}; events {ev_tail(E, 6)}")
+        n = cuts(E)
+        E.restore_cut()             # второй запуск панели: повторять нечего
+        res(f"B07 {label}: said about the cut {n} times, a second start says {cuts(E) - n}; the mark is "
+            f"{'left' if E.store.restore_left() else 'gone'} — {'ok' if n == 1 and cuts(E) == 1 else 'FAIL CUT-SAID'}")
         out, dt = restore(E, copy.deepcopy(b))
         time.sleep(8)
         t, k = s3c.wait_reach(c.CLI_NS, S2, 40)
@@ -232,6 +240,8 @@ def g07(eng, ths, data, run_input, socks):
     tw, kw = s3c.wait_reach(c.WCLI_NS, S2, 20)
     res(f"B07 disk full on WireGuard's files: answer ({dt}s) {out}; key now {key_now(data)}; AmneziaWG client {k}; "
         f"WireGuard client {kw}; switches {switches(E)}; events {ev_tail(E, 6)}")
+    res(f"B07 disk full: the mark is {'left' if E.store.restore_left() else 'gone'}; leftovers in WireGuard's folder "
+        f"{[x for x in os.listdir(hd) if 'tmp' in x or 'new' in x]}; restore_cut said {cuts(E)} times in all")
     out, dt = restore(E, copy.deepcopy(b))
     time.sleep(10)
     t, k = s3c.wait_reach(c.CLI_NS, S2, 30)
@@ -255,8 +265,120 @@ def g07(eng, ths, data, run_input, socks):
     res(f"B07 restore and the AmneziaWG switch at once: restore { {x: (r.get('restore') or {}).get(x) for x in ('ok', 'error')} }, "
         f"switch answer {r.get('switch')}; now switch {sw['awg']}, input {run} — "
         f"{'consistent' if ok else 'FAIL B-RACE the switch and the server disagree'}; record "
-        f"{__import__('app').system.awg_off_load() or 'none'}")
+        f"{s2c.recs()}")
     return E, ths
+
+
+def conts() -> str:
+    """Контейнеры входа: имя, состояние, политика, порт."""
+    from app import system
+    out = []
+    for n in sorted(x for x in system.docker_containers() if x.startswith(C.NAME)):
+        i = system.docker_get(f"/containers/{n}/json") or {}
+        out.append(f"{n}:{(i.get('State') or {}).get('Status')}/"
+                   f"{((i.get('HostConfig') or {}).get('RestartPolicy') or {}).get('Name')}/{sorted(system._udp_ports(i))}")
+    return " ".join(out) or "none"
+
+
+def conf_port(data) -> int:
+    m = re.search(r"^ListenPort\s*=\s*(\d+)", open(os.path.join(data, "awg0.conf")).read(), re.M)
+    return int(m.group(1)) if m else 0
+
+
+def client_port(data, p):
+    """Клиент стенда — на порт p (его файл и живой туннель)."""
+    c = C
+    m = re.search(r"^PrivateKey\s*=\s*(\S+)", open(os.path.join(data, "awg0.conf")).read(), re.M)
+    spub = c.sh("awg", "pubkey", input=m.group(1) + "\n").stdout.strip()
+    rf = c.RECONNECT[c.CLI_NS][-1]
+    _txt = open(rf).read()
+    open(rf, "w").write(re.sub(r"^Endpoint\s*=.*$", f"Endpoint = {c.CLI_HOST}:{p}", _txt, flags=re.M))
+    s3c.sh(*s2c.ns_cmd(c.CLI_NS, "awg", "set", "awgc", "peer", spub, "endpoint", f"{c.CLI_HOST}:{p}"))
+
+
+def g09(eng, ths, data, run_input, socks):
+    """Исправления, часть 8 (Ч6.05): порт из копии у своего контейнера — работающего, выключенного, занятый порт, остановленный
+    командой Docker. Клиент — со старым конфигом (порт копии)."""
+    c = C
+    p0, p1 = c.R_PORT, c.R_PORT + 7
+    all_on(eng, run_input)
+    b = bind(eng).make_backup()
+    b["state"]["settings"]["awg_on"] = True
+    off = copy.deepcopy(b)
+    off["state"]["settings"]["awg_on"] = False
+
+    def moved(on=True):
+        if conf_port(data) != p1:
+            eng.srv.update_server({"port": p1})
+            time.sleep(6)
+        client_port(data, p1)
+        s3k.settle(eng, "awg", on, 40)
+        client_port(data, p0)
+        t, k = s3c.wait_reach(c.CLI_NS, S2, 10)
+        return k
+
+    def say(label, out, dt, ok, extra=""):
+        res(f"B09 {label}: answer ({dt}s) { {x: out[x] for x in ('ok', 'restarted', 'ports', 'notes', 'error') if x in out} }; "
+            f"config port {conf_port(data)}; containers {conts()}; record {s2c.recs()}; {extra}; events {ev_tail(eng, 4)} — "
+            f"{'ok' if ok else 'FAIL PORT'}")
+
+    was = moved()
+    out, dt = restore(eng, copy.deepcopy(b), True, False, False)
+    t, k = s3c.wait_reach(c.CLI_NS, S2, 40)
+    say("running, another port", out, dt, was == "fail" and k != "fail" and conf_port(data) == p0 and "ports" not in out
+        and "notes" not in out, f"old config before {was}, after {k} at +{t}s")
+
+    was = moved(False)
+    out, dt = restore(eng, copy.deepcopy(b), True, False, False)
+    t, k = s3c.wait_reach(c.CLI_NS, S2, 60)
+    time.sleep(5)
+    say("switched off here, on in the backup", out, dt, was == "fail" and k != "fail" and conf_port(data) == p0
+        and "ports" not in out, f"old config before {was}, after {k} at +{t}s")
+
+    was = moved(False)
+    out, dt = restore(eng, copy.deepcopy(off), True, False, False)
+    time.sleep(8)
+    t, k = s3c.wait_reach(c.CLI_NS, S2, 8)
+    say("switched off here and in the backup", out, dt, k == "fail" and conf_port(data) == p0 and "run" not in s3c.policy()
+        and "ports" not in out, f"client while off {k}")
+    s3k.settle(eng, "awg", True, 60)
+    t, k = s3c.wait_reach(c.CLI_NS, S2, 60)
+    time.sleep(5)
+    say("then switched on", {}, 0, k != "fail" and conf_port(data) == p0, f"old config {k} at +{t}s")
+
+    # включение не выходит: порт копии занял кто-то уже после восстановления — сервер из копии на прежнем порту
+    import socket
+    was = moved(False)
+    out, dt = restore(eng, copy.deepcopy(off), True, False, False)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("0.0.0.0", p0))
+    client_port(data, p1)
+    s3k.settle(eng, "awg", True, 60)
+    t, k = s3c.wait_reach(c.CLI_NS, S2, 40)
+    time.sleep(5)
+    say("off in both, the port taken before the switch-on", out, dt, k != "fail" and conf_port(data) == p1,
+        f"client on the old port of this server {k} at +{t}s")
+
+    # занят до восстановления — нынешний порт и слова в ответе
+    was = moved()
+    out, dt = restore(eng, copy.deepcopy(b), True, False, False)
+    client_port(data, p1)
+    t, k = s3c.wait_reach(c.CLI_NS, S2, 40)
+    say("the port is taken here", out, dt, k != "fail" and conf_port(data) == p1 and len(out.get("notes") or []) == 1
+        and not (out.get("ports") or [{}])[0].get("kept"), f"client on {p1} {k} at +{t}s")
+    s.close()
+
+    # остановлен командой Docker: сам не запускается, порт не взят — словами; `docker start` — сервер из копии на прежнем порту
+    moved()
+    s3c.sh("docker", "stop", "-t", "2", c.NAME)
+    time.sleep(12)
+    out, dt = restore(eng, copy.deepcopy(b), True, False, False)
+    s3c.sh("docker", "start", c.NAME)
+    client_port(data, p1)
+    t, k = s3c.wait_reach(c.CLI_NS, S2, 40)
+    say("stopped by a Docker command", out, dt, k != "fail" and conf_port(data) == p1
+        and (out.get("ports") or [{}])[0].get("kept") is True, f"client after docker start {k} at +{t}s")
+    return eng, ths
 
 
 def main(c, eng, ths, data, run_input, socks, group):
@@ -269,4 +391,6 @@ def main(c, eng, ths, data, run_input, socks, group):
         g06(eng, run_input, socks)
     elif group == "g07":
         eng, ths = g07(eng, ths, data, run_input, socks)
+    elif group == "g09":
+        eng, ths = g09(eng, ths, data, run_input, socks)
     return eng, ths

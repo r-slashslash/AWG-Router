@@ -34,6 +34,8 @@ jobs:
           - {link: veth, os: ubuntu-22.04, only: g07}
           - {link: macvlan, os: ubuntu-24.04, only: g08}
           - {link: veth, os: ubuntu-22.04, only: g08}
+          - {link: macvlan, os: ubuntu-24.04, only: g09}
+          - {link: veth, os: ubuntu-22.04, only: g09}
           - {link: macvlan, os: ubuntu-24.04, only: g04r}
           - {link: veth, os: ubuntu-22.04, only: g04r}
     runs-on: ${{ matrix.os }}
@@ -65,4 +67,4 @@ jobs:
           uname -r; nproc; docker version --format '{{.Server.Version}}'
       - name: Container mode scenarios (audit/ch2a4/ce.py router + s4c.py)
         if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
-        run: sudo env PANEL_PASSWORD=ch2a4-stand-only CH2A4_REALNAME=${{ matrix.only == 'g04r' && '1' || '' }} CH2A4=1 CH2A4_ONLY="${{ matrix.only }}" ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch2a4:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch2a4/ce.py router
+        run: sudo env PANEL_PASSWORD=ch2a4-stand-only CH2A4_REALNAME=${{ (matrix.only == 'g04r' || matrix.only == 'g09') && '1' || '' }} CH2A4=1 CH2A4_ONLY="${{ matrix.only }}" ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch2a4:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch2a4/ce.py router

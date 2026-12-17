@@ -208,7 +208,7 @@ def e04(E, run_input, kind):
     t0 = time.time()
     r = timed(lambda: E.srv.update_server({"awg_on": True}))[:2]
     time.sleep(30)
-    mid = (f"policy {policy()}; record {__import__('app.system', fromlist=['x']).awg_off_load() or 'none'}; gates "
+    mid = (f"policy {policy()}; record {s2c.recs()}; gates "
            f"{gate_elems()}; {state_line(E)}; events {events(E, 6)}")
     if sock:
         sock.close()

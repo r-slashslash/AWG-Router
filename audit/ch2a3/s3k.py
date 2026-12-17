@@ -94,6 +94,9 @@ def new_engine(path):
     from app.engine import Engine
     from app.store import Store
     e = Engine(Store(path))
+    e.tell()                    # как panel.py: сказать один раз и спросить отметку восстановления
+    if hasattr(e, "restore_cut"):
+        e.restore_cut()
     return e, s2c.loop_start(e)
 
 
@@ -150,7 +153,7 @@ def run_point(E, ths, path, run_input, point, action, hook, pre, variant, watch_
     code = os.waitstatus_to_exitcode(status)
     tk = round(time.time() - t0, 2)
     s1 = sw_now(path)
-    rec = system.awg_off_load()
+    rec = s2c.recs()
     pol = policy(c.NAME)
     if variant == "docker":
         sh("systemctl", "restart", "docker")
@@ -174,12 +177,12 @@ def run_point(E, ths, path, run_input, point, action, hook, pre, variant, watch_
     # клиент выключенного протокола (по выключателю после обрыва) — его пробы «через выход» после обрыва
     awg_off_hits = [t for t, k in rows if k != "fail" and t > tk] if not s1["awg"] else []
     res(f"K02 {point} [{variant}]: child exit {code} at +{tk}s ({'hit' if code == 137 else 'NOT hit'}); switches before "
-        f"{s0} after the cut {s1}; record after the cut {rec or 'none'}; policy {pol}; new panel at +{tn}s")
+        f"{s0} after the cut {s1}; record after the cut {rec}; policy {pol}; new panel at +{tn}s")
     res(f"K02 {point} [{variant}]: {watch_name} running spans {spans[:5]}; AmneziaWG client {ta} first {fa}; "
         f"AmneziaWG client reached while its switch was off {len(awg_off_hits)} times {awg_off_hits[:3]}; WireGuard client "
         f"{tw}; SOCKS5 user {tsx}; gates before the new panel {gates_before}, now {gate_elems()}")
     res(f"K02 {point} [{variant}]: converged — switches {s2}; policy {policy(c.NAME)}; record "
-        f"{system.awg_off_load() or 'none'}; {state_line(E2)}")
+        f"{s2c.recs()}; {state_line(E2)}")
     res(f"K02 {point} [{variant}]: {by.done()}")
     evs = [str(e.get("msg"))[:80] for e in list(getattr(E2, "events", []))[-8:]]
     res(f"K02 {point} [{variant}]: events {evs}")

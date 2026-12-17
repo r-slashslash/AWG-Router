@@ -15,6 +15,7 @@ C19 (2а.19): вход «как у приложения» выключен, «п
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -289,6 +290,16 @@ def c15(eng, passes, pid_of, run_input, port, login, pw, wg):
         f"{sorted(eng.rt)}")
 
 
+def recs() -> str:
+    """Запись выключателя AmneziaWG без содержимого last (в нём ключ сервера): только порт «последнего рабочего»."""
+    from app import system
+    r = dict(system.awg_off_load())
+    if "last" in r:
+        m = re.search(r"^ListenPort\s*=\s*(\d+)", str(r["last"]), re.M)
+        r["last"] = f"<config, port {m.group(1) if m else '?'}>"
+    return str(r or "none")
+
+
 def loop_start(eng):
     eng.stop_ev.clear()
     ths = [threading.Thread(target=eng._loop, name="ch2-loop", daemon=True),
@@ -454,7 +465,7 @@ def c19(eng, pid_of, run_input, data):
     window(c, "C19 on by the stale own record (the app's container under the name)", 25, on)
     i = system.docker_get(f"/containers/{c.NAME}/json") or {}
     res(f"C19 after on: policy {((i.get('HostConfig') or {}).get('RestartPolicy') or {}).get('Name')}; record "
-        f"{system.awg_off_load() or 'none'}; app-autostart {system.app_autostart_load() if hasattr(system, 'app_autostart_load') else '?'}")
+        f"{recs()}; app-autostart {system.app_autostart_load() if hasattr(system, 'app_autostart_load') else '?'}")
     run_input(app=True)
     end = time.time() + 90
     while time.time() < end and not c.visit(c.CLI_NS, c.SITE_IP).startswith("SITE"):

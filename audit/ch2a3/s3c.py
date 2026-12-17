@@ -137,7 +137,7 @@ def state_line(eng) -> str:
     t = eng.target
     srv = system.server_of(t) if t is not None else None
     return (f"target {type(t).__name__ if t is not None else None}, server {type(srv).__name__ if srv else None}, "
-            f"awg_on {eng.awg_on(eng.store.snapshot())}, record {system.awg_off_load() or 'none'}, "
+            f"awg_on {eng.awg_on(eng.store.snapshot())}, record {s2c.recs()}, "
             f"error {getattr(eng, 'error', None) or getattr(eng, 'last_error', None)}")
 
 
@@ -156,10 +156,10 @@ def k10(eng, run_input, label, drop_record):
         time.sleep(4)
         eng.wake.set()
         time.sleep(4)
-        res(f"K10 {label}: record removed, two passes — record {system.awg_off_load() or 'none'}; policy {policy()}")
+        res(f"K10 {label}: record removed, two passes — record {s2c.recs()}; policy {policy()}")
     eng.srv.update_server({"awg_on": True})
     t, k = wait_reach(c.CLI_NS, S2, 60)
-    res(f"K10 {label}: on — client {k} at +{t}s; policy {policy()}; record {system.awg_off_load() or 'none'}")
+    res(f"K10 {label}: on — client {k} at +{t}s; policy {policy()}; record {s2c.recs()}")
     by = Bypass(70)
     t0 = time.time()
     pw = PidWatch(c.NAME, t0)
