@@ -1,2 +1,9 @@
-# круг 6: имя образа после обычного переноса и «docker rm» по совету установщика
-s1tag-clean
+# круг 7: служба хоста не останавливается, модуль ядра (интерфейс переживает остановку)
+s1unit-tocont-failed-k
+s1unit-tocont-late-k
+s1unit-tocont-hang90-k
+s1unit-all-failed-k
+s1unit-all-hang90-k
+s1unit-rb-late-k
+s1bad-cont
+s1bad-host

@@ -1355,5 +1355,75 @@
 "chain": "s1tag",
 "mode": "own",
 "var": "clean"
+},
+{
+"id": "s1unit-tocont-failed-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "failed",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-late-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "late",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-hang90-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "hang90",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-all-failed-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "failed",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-all-hang90-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "hang90",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-rb-late-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "rb",
+"cuthow": "late",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1bad-cont",
+"chain": "s1bad",
+"mode": "own",
+"var": "cont",
+"cuthow": "late",
+"engine": "kernel"
+},
+{
+"id": "s1bad-host",
+"chain": "s1bad",
+"mode": "own",
+"var": "host",
+"cuthow": "late",
+"engine": "kernel"
 }
 ]

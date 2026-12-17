@@ -29,15 +29,15 @@ s1_second() { # второй контейнер AmneziaWG, не панелью: 
   docker start amnezia-awg >/dev/null; sleep 4
   res "the second container amnezia-awg: $(cst amnezia-awg), key $(c5_key "$LOGS/second/awg0.conf")"
 }
-s1_bad_stop() { # службы хоста не останавливаются: $1 hang | failed
-  local u cmd='/bin/sleep 900'; [ "$1" = failed ] && cmd=/bin/false
+s1_bad_stop() { # службы хоста не останавливаются: $1 hang (без срока) | hang90 (срок systemd) | failed (уже «failed») | late (ошибка — когда остановят)
+  local u cmd='/bin/sleep 900' to=20; case "$1" in failed|late) cmd=/bin/false ;; hang) to=infinity ;; hang90) to=90 ;; esac
   for u in awg-quick@awg0 awg-router-wg; do
     mkdir -p "/etc/systemd/system/$u.service.d"
-    printf '[Service]\nExecStop=\nExecStop=%s\nTimeoutStopSec=%s\n' "$cmd" "$([ "$1" = hang ] && echo infinity || echo 20)" >"/etc/systemd/system/$u.service.d/s1.conf"
+    printf '[Service]\nExecStop=\nExecStop=%s\nTimeoutStopSec=%s\n' "$cmd" "$to" >"/etc/systemd/system/$u.service.d/s1.conf"
   done
   systemctl daemon-reload
   if [ "$1" = failed ]; then systemctl stop awg-quick@awg0 awg-router-wg 2>/dev/null; sleep 2; fi
-  res "the services can't be stopped ($1): awg0 $(systemctl is-active awg-quick@awg0)/link $([ -d /sys/class/net/awg0 ] && echo up || echo none), awgw0 $(systemctl is-active awg-router-wg)/link $([ -d /sys/class/net/awgw0 ] && echo up || echo none)"
+  res "the services can't be stopped ($1): awg0 $(systemctl is-active awg-quick@awg0)/link $([ -d /sys/class/net/awg0 ] && echo up || echo none), awgw0 $(systemctl is-active awg-router-wg)/link $([ -d /sys/class/net/awgw0 ] && echo up || echo none), module $([ -d /sys/module/amneziawg ] && echo loaded || echo none)"
 }
 s1_good_stop() { rm -rf /etc/systemd/system/awg-quick@awg0.service.d /etc/systemd/system/awg-router-wg.service.d; systemctl daemon-reload; }
 
@@ -159,6 +159,15 @@ W
       if [ "${AFTER:-}" = reboot ]; then
         reboot_emu; sleep 45; base; sleep 30; win "s1lost ${VAR:-upd}: one more reboot, 30 s"; s1_srv "s1lost ${VAR:-upd}: one more reboot"; s1_nat "s1lost ${VAR:-upd}: one more reboot"; c4_ctl "s1lost ${VAR:-upd}: one more reboot"
       fi ;;
+    s1bad)
+      # чужой сервер хоста на модуле ядра, его служба останавливается с ошибкой; новая установка AWGR_REPLACE=yes (retire_host_server)
+      c5_unpack; env AWGR_YES=yes bash "$DIR/install.sh" --install-kernel </dev/null 2>&1 | tail -3; c5_foreign; c5_probe_up "a foreign server on the host (kernel module), no panel yet"
+      s1_bad_stop "${CUTHOW:-late}"; log="$LOGS/s1bad.log"; t0=$(date +%s); if [ "${VAR:-cont}" = host ]; then cmd="env AWGR_MODE=host AWGR_REPLACE=yes"; else cmd="env AWGR_REPLACE=yes"; fi
+      # shellcheck disable=SC2086
+      c5_run "$log" $cmd AWGR_ACCESS=ssh AWGR_ENGINE=kernel bash "$DIR/install.sh"; rc=$?; c4_says "$log" "$cmd" 44; res "s1bad ${VAR:-cont}: rc=$rc in $(( $(date +%s) - t0 ))s"
+      t=$(wait_panel 1.27.0 120); s1_srv "s1bad ${VAR:-cont}"; s1_nat "s1bad ${VAR:-cont}"
+      t=$(wait_s2 40) && res "s1bad ${VAR:-cont}: the OLD server's client still gets to S2 (${t}s): the server named stopped works" || res "s1bad ${VAR:-cont}: the old server's client gets nowhere (as it must)"
+      for t in 1 2 3; do sleep 20; s1_srv "s1bad ${VAR:-cont}: $((t * 20)) s later"; done ;;
     s1mark)
       # Ш1.07: оборванный перенос «хост → контейнер», удаление «оставить серверы», потом человек ставит на хост свой сервер — и снова панель
       MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; hm_snap; c5_key "$HOSTCONF" >"$LOGS/hostkey"
