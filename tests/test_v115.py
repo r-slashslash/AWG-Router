@@ -75,7 +75,7 @@ class ResolveTest(unittest.TestCase):
 
     def test_hang_is_cut_off(self):
         """Резолвер, который не отвечает, не должен вешать движок."""
-        with mock.patch("socket.getaddrinfo", side_effect=lambda *a: time.sleep(5)):
+        with mock.patch("socket.getaddrinfo", side_effect=lambda *a: time.sleep(5) or answer("203.0.113.7")):
             t0 = time.monotonic()
             with self.assertRaises(awgconf.ConfigError):
                 awgconf.resolve_host("slow.example.com", timeout=0.3)

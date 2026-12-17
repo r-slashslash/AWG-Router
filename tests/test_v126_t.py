@@ -622,7 +622,25 @@ class ContainerWordingTest(unittest.TestCase):
             self.assertEqual(len(lines), 2, name)                       # ссылка vpn:// и QR-код на устройстве клиента
             self.assertTrue(all("vpn://" in ln or "QR" in ln or "二维码" in ln for ln in lines), name)
         self.assertNotIn("AmneziaVPN", read("release-notes", "v1.26.0.md"))
+        self.assertNotIn("AmneziaVPN", read("release-notes", "v1.27.0.md"))
         self.assertNotIn("AmneziaVPN", read("docs", "ARCHITECTURE.md"))
+
+    def test_public_files(self):
+        """Ч5.09 (решения Ч, часть 9): SECURITY.md, пример настроек, compose и форма issue — те же слова. Приложения на
+        устройстве остаются одной строкой «не входит» SECURITY.md, на каждом языке."""
+        import re
+        for path in ((".env.example",), ("docker-compose.yml",), (".github", "ISSUE_TEMPLATE", "bug_report.yml")):
+            self.assertNotRegex(read(*path), r"(?i)amneziavpn|amnezia container", path)
+        sec = read("SECURITY.md")
+        self.assertNotRegex(sec, r"(?i)amnezia container|контейнер amnezia\b|amnezia 容器|کانتینر amnezia\b")
+        self.assertEqual(len(re.findall("AmneziaVPN", sec)), 4)
+        self.assertNotIn("amnezia-awg2", sec)                          # образ один на всё: панели
+        # о прокси, чей порт может быть открыт интернету, сообщать нужно: он назван в «Scope» каждого языка
+        parts = re.split(r'<a id="', sec)
+        self.assertEqual(len(parts), 4)
+        for part in parts:
+            self.assertIn("SOCKS5", part)
+            self.assertIn("WireGuard", part.replace("AmneziaWG", ""))
 
 
 if __name__ == "__main__":

@@ -155,7 +155,9 @@ class OldFilesTest(unittest.TestCase):
         conf0 = {n: t.read_file(f"{t.dir}/{n}") for n in (os.path.basename(t.conf_path),) + backup.SERVER_FILES}
         try:
             for v in (versions()[1], versions()[-1]):
-                with self.subTest(v=v), mock.patch.object(panel.engine, "refresh_lists"):
+                # в старых копиях есть токен бота: событие «Запасной DNS … убран» (часть 6 «Решений Ч») уходило настоящему Telegram
+                with self.subTest(v=v), mock.patch.object(panel.engine, "refresh_lists"), \
+                        mock.patch.object(panel.engine, "notifier"):
                     b = read_json(v, "backup.json")
                     self.assertEqual(backup.restore_backup(R({"backup": b, "server": True})),
                                      {"ok": True, "restarted": True})

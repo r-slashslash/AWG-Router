@@ -555,8 +555,9 @@ def _post_direct(url: str, data: bytes, ctype: str, timeout: float) -> tuple[int
             note_date((getattr(r, "headers", None) or {}).get("Date"))
             return getattr(r, "status", 200), r.read()
     except urllib.error.HTTPError as e:
-        note_date((getattr(e, "headers", None) or {}).get("Date"))
-        return e.code, e.read()
+        with e:                     # ответ с ошибкой — тоже открытое соединение (Ч0.01)
+            note_date((getattr(e, "headers", None) or {}).get("Date"))
+            return e.code, e.read()
 
 
 def get_via(route: tuple[int, int], url: str, timeout: float, limit: int) -> tuple[int, str, bool]:

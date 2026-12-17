@@ -20,7 +20,9 @@ browser / Telegram bot
 
 The panel is a single Python process that uses only the standard library, including its own small
 HTTP framework (`app/web.py`). It runs in a privileged container with the host network and PID
-namespace, and enters the network of the AWG container with `nsenter`.
+namespace. In container mode it enters with `nsenter` the network of the router container `awg-router-net`, where the
+rules, exits, DNS on the server and speed limits live (1.27.0), and the servers' containers only for their guard and the
+server itself; in host mode all of it is on the host.
 
 ## Where the code lives
 
@@ -31,7 +33,7 @@ namespace, and enters the network of the AWG container with `nsenter`.
 | API by topic | `app/api/`: `auth` (login, sessions, 2FA, `same_origin`), `clients` (clients, limits, masking, the client's page `/s/…`), `exits`, `routing` (rules, lists, route check), `addrs` (the windows of Routing → Server addresses, 1.25.0), `server` (AWG server, engine, HTTPS, updates), `state` (`/api/state`, settings), `backup`, `telegram` (settings and bot control) |
 | Server addresses (1.25.0) | `app/srcaddr.py` (the "Direct — address" value in memory, on disk and in backups, every place an exit is chosen), `app/engine/addrs.py` (adding, checking and removing addresses, Docker networks), `app/srcnet.py` (the panel's own connections from a chosen address), `app/ctflush.py` (closing connections whose path changed) |
 | Input checks, one per kind of thing | `app/checks.py`; the server's client settings in `users.py` (one check for every protocol's fields, `ServerManager._section_patch`) |
-| Settings per protocol (1.27.0) | `app/protos.py`: the protocols (AmneziaWG, WireGuard; the SOCKS5 input is one more line), where each one's settings live (AmneziaWG's right in `settings`, the others in `settings.<protocol>`), their switch and defaults (a new install switches all three off by a record — `store.NEW_INSTALL`, the file the installer writes where the panel has no settings yet), the one-time copy of AmneziaWG's settings to WireGuard on an update |
+| Settings per protocol (1.27.0) | `app/protos.py`: the protocols (AmneziaWG, WireGuard, SOCKS5 — one line each in `PROTOS`), where each one's settings live (AmneziaWG's right in `settings`, the others in `settings.<protocol>`), their switch and defaults (a new install switches all three off by a record — `store.NEW_INSTALL`, the file the installer writes where the panel has no settings yet), the one-time copy of AmneziaWG's settings to WireGuard on an update |
 | Engine (`Engine`, one class in parts) | `app/engine/`: `__init__` (the pass, loops, events), `tunnels` (exits' tunnels, health, traffic, quotas), `routes` (routing decisions, nftables, ip rule), `sni` (domain rules, QUIC by name), `dns` (DNS on the server), `server` (AWG server, kernel module, rules "before the panel"), `addrs` (server addresses), `speed` (`tc`), `diag` (exit check, route check), `common` |
 | Interface | `app/static/js/`, loaded in the order of `index.html`: `core.js` first (helpers, API, state, header, windows), `addrs.js` (server addresses: Direct — address in exit choices, the Server fields and Routing → Server addresses), a file per tab (`overview`, `clients`, `routing` — rules and the rule window with its lists, also used for a client's own rules, `clientrules` — the Client rules section of Routing (1.24.0), `exits`, `server`, `system`, and `settings` — the System tab's Telegram, password and backup sections); a window over a window (the rule window over the client window) is the second `dialog`, `#modal2`, `start.js` last; texts in `i18n.js`; the light or dark theme — `theme.js` in `<head>` (also on the client's page) |
 
@@ -112,7 +114,13 @@ if the new one doesn't come up. A change or an update of the panel's own contain
 server stopped under another name; `system.recover_renamed` (from `discover`) brings it back with its old config
 (`data/port-change.json`) — and so a move of an app container's server into ours cut off midway (`<name>-app-<time>`: the
 app's container back behind the gate, or ours made and not started yet started; the installer keeps ours in the app's
-AmneziaDNS network on every making of it — `dns_nets_of`, `heal_dns_nets`). A disabled client is kept in the config as a commented block marked
+AmneziaDNS network on every making of it — `dns_nets_of`, `heal_dns_nets`), and so a move of the container's server to
+the host cut off before the server there is in service (`_cut_move_name`: the name is in the second line of the installer's
+`data/mode-from`; the container is stopped under its own name or set aside as `<name>-moved-<time>`) — when the service on
+the host is already enabled (`_served_by_host`), no container is started and the next run of the installer finishes the move.
+In host mode a server asked for by `AWG_INIT_PORT` is made once in the life of an install (`data/init-server`: `want <port>`
+from the installer, `made <port>` from the panel, `system.init_port`): a server that is gone later is never replaced by a new
+empty one. A disabled client is kept in the config as a commented block marked
 `#awgr:disabled`, so its address stays taken.
 
 The server's interface comes from `awg-quick`, which takes the AmneziaWG kernel module when it is loaded
@@ -197,7 +205,7 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
   `ADDR_TABLE_BASE + K`. Host mode: the address on the WAN interface (label `<dev>:awgr`, recorded in `data/addrs.json`
   and `data/own-addrs` for uninstall), `default via gw dev wan src IP` in the table and `snat` in `c_addr_nat`
   (`srcnat - 1`, before Docker's and the system's masquerade). Container mode: a Docker network
-  `zz-awgr-out-K` with `com.docker.network.host_ipv4`, attached to the AWG container with the lowest gateway
+  `zz-awgr-out-K` with `com.docker.network.host_ipv4`, attached to the router container with the lowest gateway
   priority; if Docker makes it the container's default anyway, the panel detaches it and marks the address failed.
   Guards: `c_forward` rejects a marked packet leaving through the wrong interface or with an unknown mark in the
   range; `c_addr_post` (`srcnat + 1`) drops it after NAT when the sender isn't the address. While rules are put in
@@ -214,7 +222,7 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
 - The panel's own connections (updates, lists, lego through `srcnet.ConnectProxy`, `install.sh` via `AWGR_FROM`) go
   from `settings.own_src` while it works, else from the system address (`Engine.own_src`).
 - A manual change of an exit choice (`api.routing.mutate_paths`) compares every client's path before and after
-  (`Engine.paths`); only connections whose path changed are closed: `ctflush.py` in the AWG network (conntrack over
+  (`Engine.paths`); only connections whose path changed are closed: `ctflush.py` in the engine target's network — the router container or the host (conntrack over
   netlink, by client and destination), `sniproxy.drop` for the domain handler, QUIC verdicts of clients whose domain
   rules changed; a SOCKS5 user's connections are reset by the input's program itself (`Engine._cut_socks`), so an app
   that only reads notices at once. Balancing moves and fallbacks never close anything.
@@ -310,8 +318,8 @@ listed sites follow the address rules — or, with `routing.strict`, the policie
 `Engine._sync_shaping` applies them. Only queues owned by the panel (`shaping.HANDLE`,
 `shaping.IFB_PREFIX`) are touched. Nothing set means one `tc qdisc show` per target (to clear leftovers) and nothing else.
 Each protocol has its own shared limit and its own clients (1.27.0): in the router one tree on the link with a branch per
-protocol, picked by the client's subnet; on the host a tree on each server's interface (`awg0`, `awgw0`) with its own
-`ifb` (`awgq0`, `awgqw0`). `Engine.shaping_plan` takes the protocols from `system.client_groups`.
+protocol, picked by the client's subnet; on the host a tree on each server's interface (`awg0`, `awgw0` and `awgs0`, the
+host end of the SOCKS5 input's cable) with its own `ifb` (`awgq0`, `awgqw0`, `awgqs0` — `shaping.ifb_of`). `Engine.shaping_plan` takes the protocols from `system.client_groups`.
 
 ## Panel state
 
@@ -375,7 +383,7 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |
 | `selfupdate.py`, `updates.py` | Update check and self-update from GitHub releases |
 | `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates |
-| `tgreq.py` | A request through an exit (Telegram, list downloads, a name's address), run inside the AWG server's network with the exit's mark |
+| `tgreq.py` | A request through an exit (Telegram, list downloads, a name's address), run inside the engine target's network (the router container or the host) with the exit's mark |
 | `totp.py` | Two-factor sign-in codes (RFC 6238); the secret is in `data/totp.json` |
 | `qr.py`, `static/qrcode.js` | QR codes: PNG for Telegram (no third-party library), the browser's own for the panel and the client's page |
 | `tgcard.py`, `tgcard.atlas` | The bot's menu and Status pictures (PNG, no third-party library): the words, ASCII characters and icons are alpha masks in `tgcard.atlas`, made by `tools/tgcard_atlas.py` in Chrome — run it after changing the `pc_*` / `ps_*` texts in `tgbot.py` (`AtlasTest` fails until then) |

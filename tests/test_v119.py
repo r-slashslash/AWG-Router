@@ -556,6 +556,20 @@ class NetsTest(unittest.TestCase):
         self.assertEqual([ip for ip in outside if ip in n], [])
 
 
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def close_listeners(s) -> None:
+    """Порт посредника, который открыло перечитывание (sync_listeners), — закрыть вместе с тестом (Ч0.01): иначе он висел до
+    сборки мусора, а соседний тест писал «Address already in use»."""
+    for sock, _ in s.listeners.values():
+        sock.close()
+    s.listeners.clear()
+
+
 class ReloadTest(unittest.TestCase):
     """Перечитывание настроек по SIGHUP (Sniffer.on_hup) не останавливает соединения."""
 
@@ -563,13 +577,15 @@ class ReloadTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.path = os.path.join(self.dir, "sni.json")
+        self.port = free_port()
         self.write({"listen": "127.0.0.1"})
         self.sniffer = sniproxy.Sniffer(self.path)
+        self.addCleanup(close_listeners, self.sniffer)
 
     def write(self, cfg) -> None:
         """Новый sni.json, как его пишет панель перед SIGHUP."""
         with open(self.path, "w") as f:
-            f.write(cfg if isinstance(cfg, str) else json.dumps(cfg))
+            f.write(cfg if isinstance(cfg, str) else json.dumps({"port": self.port, **cfg}))
 
     @staticmethod
     async def until(cond, timeout=20.0) -> bool:
@@ -634,7 +650,8 @@ class ReloadTest(unittest.TestCase):
         позже нового); в итоге действуют настройки второго SIGHUP.
         """
         s = self.sniffer
-        first, second = {"listen": "127.0.0.1", "clients": "10.8.0.0/24"}, {"listen": "127.0.0.1", "clients": "10.8.1.0/24"}
+        base = {"listen": "127.0.0.1", "port": self.port}
+        first, second = {**base, "clients": "10.8.0.0/24"}, {**base, "clients": "10.8.1.0/24"}
         started, release = threading.Event(), threading.Event()
         lock = threading.Lock()
         running = [0, 0]                                # [идёт сейчас, наибольшее число одновременно]
@@ -719,7 +736,7 @@ class ReloadTest(unittest.TestCase):
         Ожидание: после первого прежние настройки и запись "reload: ..."; после второго новые.
         """
         s = self.sniffer
-        good = {"listen": "127.0.0.1", "clients": "10.8.1.0/24"}
+        good = {"listen": "127.0.0.1", "port": self.port, "clients": "10.8.1.0/24"}
 
         async def go():
             """Битый файл, затем верный."""
@@ -727,7 +744,7 @@ class ReloadTest(unittest.TestCase):
                 self.write("{not json")
                 s.on_hup()
                 logged = await self.until(lambda: log.called)
-                kept = s.cfg == {"listen": "127.0.0.1"}
+                kept = s.cfg == {"listen": "127.0.0.1", "port": self.port}
                 self.write(good)
                 s.on_hup()
                 return logged, kept, await self.until(lambda: s.cfg == good), log.call_args_list[0].args[0]
@@ -795,11 +812,15 @@ class SharedLimitTest(unittest.TestCase):
 
     def sniffer(self, shared=True):
         """Посредник с пределом загрузки u1 (shared: делится с туннелем) -> (посредник, путь sni.json)."""
-        return sniproxy.Sniffer(self.conf(self.conf_dict(shared))), self.path
+        s = sniproxy.Sniffer(self.conf(self.conf_dict(shared)))
+        self.addCleanup(close_listeners, s)
+        return s, self.path
 
     def conf_dict(self, shared=True, rates=None, entries=None) -> dict:
         """sni.json: rates по умолчанию — предел загрузки u1; entries — свои записи shared для u1."""
-        cfg = {"listen": "127.0.0.1", "rates": {"u1": rates or [0, self.CAP]}}
+        if not hasattr(self, "port"):
+            self.port = free_port()
+        cfg = {"listen": "127.0.0.1", "port": self.port, "rates": {"u1": rates or [0, self.CAP]}}
         if shared:
             cfg["shared"] = {"u1": entries or {"1": {"iface": "awgr1", "dev": "awgq1", "cap": self.CAP,
                                                      "tc": shaping.cap_change("awgq1", 20)}}}
