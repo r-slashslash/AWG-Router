@@ -1176,7 +1176,7 @@ recover_cut() {
       HOST_MOVED=1
       if [ -f "$HOSTCONF" ]; then
         panel_pause                        # it would make one more
-        systemctl disable --now awg-quick@awg0 >/dev/null 2>&1 || ip link del awg0 >/dev/null 2>&1
+        host_unit_off awg-quick@awg0 awg0 "$HOSTCONF"
         new="$d.removed-$(date +%Y%m%d-%H%M%S)"
         host_server_aside "$new" || die "Could not move $d aside"
         warn "The panel had made a new, empty AmneziaWG server on the host meanwhile: it is set aside in $new"
@@ -1255,15 +1255,35 @@ socks_down() {
   command -v nft >/dev/null 2>&1 && nft delete table inet awgr_sport >/dev/null 2>&1
   return 0
 }
+# A server's service on the host stops for good: off at boot, and its interface gone within 15 s whatever systemd does. A stop that hangs,
+# or that failed before ("failed": its own wg-quick down never ran, and disable --now has nothing to do), left the interface up with its
+# port open and its NAT: after "Remove them too" the clients of a removed server went straight out until a reboot (Ч2а5.03). So the
+# interface decides, not systemd's answer; what is left goes here, with the iptables rules of its config (system.unit_off in the panel).
+# Returns 1 when systemd did not stop it
+host_unit_off() { # $1 the unit, $2 its interface, $3 its config
+  local rc=0 net r t=()
+  command -v timeout >/dev/null && t=(timeout 15)
+  ${t[@]+"${t[@]}"} systemctl disable --now "$1" >/dev/null 2>&1 || rc=1
+  ip link show "$2" >/dev/null 2>&1 || return "$rc"
+  ip link del "$2" >/dev/null 2>&1
+  command -v iptables >/dev/null 2>&1 || return "$rc"
+  net="$(sed -n 's/^[[:space:]]*PostUp.* POSTROUTING -s \([0-9./]*\) .*/\1/p' "$3" 2>/dev/null | head -1)"
+  # shellcheck disable=SC2086
+  iptables -S FORWARD 2>/dev/null | awk -v i="$2" '$1 == "-A" && ($3 == "-i" || $3 == "-o") && $4 == i && / -j ACCEPT/ {$1 = "-D"; print}' \
+    | while read -r r; do iptables $r >/dev/null 2>&1; done
+  # shellcheck disable=SC2086
+  [ -z "$net" ] || iptables -t nat -S POSTROUTING 2>/dev/null | awk -v n="$net" '$1 == "-A" && $3 == "-s" && $4 == n && / -j MASQUERADE/ {$1 = "-D"; print}' \
+    | while read -r r; do iptables -t nat $r >/dev/null 2>&1; done
+  return "$rc"
+}
 wg_host_down() {
   local wgd="${WG_DATA:-$DIR/awg-server/wg}" wgu="${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" rc=0
   if [ -f "$wgu" ]; then
-    if systemctl disable --now awg-router-wg >/dev/null 2>&1; then
+    if host_unit_off awg-router-wg awgw0 "$wgd/awgw0.conf"; then
       rm -f "$wgu"
       systemctl daemon-reload >/dev/null 2>&1
       [ -n "${WG_BIN:-}" ] && rm -rf "$WG_BIN"
     else
-      ip link del awgw0 >/dev/null 2>&1
       rm -f "$(dirname "$wgu")/multi-user.target.wants/awg-router-wg.service"
       warn "The WireGuard service awg-router-wg could not be stopped: its interface is taken down, and it no longer starts at boot. Stop it by hand: systemctl disable --now awg-router-wg"
       rc=1
@@ -1342,13 +1362,11 @@ hostdir_gone() {
 # brings them: movehost.KEY_FILES, clientsTable) and the panel's files next to it go; another config in that folder (a tunnel of
 # the server's owner) stays, and so does the folder then.
 remove_host_server() {
-  local d f; d="$(dirname "$HOSTCONF")"
-  if ! systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; then
+  local d f up=0; d="$(dirname "$HOSTCONF")"
+  ip link show awg0 >/dev/null 2>&1 && up=1
+  if ! host_unit_off awg-quick@awg0 awg0 "$HOSTCONF"; then
     rm -f "$(dirname "${HOST_UNIT:-/etc/systemd/system/awg-quick@.service}")/multi-user.target.wants/awg-quick@awg0.service"
-    if ip link show awg0 >/dev/null 2>&1; then
-      ip link del awg0 >/dev/null 2>&1
-      warn "The AmneziaWG service awg-quick@awg0 could not be stopped: its interface is taken down, and it no longer starts at boot"
-    fi
+    [ "$up" = 0 ] || warn "The AmneziaWG service awg-quick@awg0 could not be stopped: its interface is taken down, and it no longer starts at boot"
   fi
   while read -r f; do rm -f "${f:?}"; done < <(host_server_files)
   if hostdir_gone; then
@@ -3344,10 +3362,7 @@ if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ]; then
     sed 's/^/  /' "$DIR/data/leave.out"; ok "Done"
   else
     sed 's/^/  /' "$DIR/data/leave.out"
-    if ! systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; then
-      ip link del awg0 >/dev/null 2>&1
-      rm -f /etc/systemd/system/multi-user.target.wants/awg-quick@awg0.service
-    fi
+    host_unit_off awg-quick@awg0 awg0 "$HOSTCONF" || rm -f /etc/systemd/system/multi-user.target.wants/awg-quick@awg0.service
     warn "The panel's rules may be left on the host until a reboot: the server itself is stopped"
   fi
   cat "$DIR/data/leave.out" >>"$DIR/data/router.log" 2>/dev/null; rm -f "$DIR/data/leave.out"

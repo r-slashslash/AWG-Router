@@ -1128,9 +1128,8 @@ def put_files(hd: str, conf: str, table: str | None, new_subnet: bool) -> None:
     (0644). Другая подсеть — файл стража прежней прочь (как set_server): вход делается заново, и до запуска проход пишет
     стража новой. Файл настроек программы проход сверяет по факту (_socks_program) — его здесь не трогать."""
     os.makedirs(_panel(hd), mode=0o700, exist_ok=True)
-    _write(_panel(hd, CONF_NAME), conf, 0o600)
-    if table is not None:
-        _write(_panel(hd, TABLE_NAME), table, 0o644)
+    w = system.SocksFiles(hd)               # оба файла или ни одного (Ч3б.02, Ч6.18)
+    w.write_files([(w.conf_path, conf, 0o600), *([(w.clients_table_path, table, 0o644)] if table is not None else [])])
     if new_subnet:
         try:
             os.unlink(guard_path(hd))

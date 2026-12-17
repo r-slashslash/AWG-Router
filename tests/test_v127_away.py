@@ -598,7 +598,8 @@ class WgRemoveHostTest(unittest.TestCase):
         f = d + hd + f"/awgr-away-{config.WG_IFACE}.nft"
         open(f, "w").close()
         with mock.patch.object(config, "HOST_ROOT", d), mock.patch.object(wginput, "host_present", return_value=True), \
-                mock.patch.object(wginput, "_host", return_value=cp()), mock.patch.object(wginput, "host_dir", return_value=hd), \
+                mock.patch.object(wginput, "_host", side_effect=lambda cmd, **kw: cp(rc=int(cmd[:3] == ["ip", "link", "show"]))), \
+                mock.patch.object(wginput, "host_dir", return_value=hd), \
                 mock.patch.object(wginput, "_drop_programs", return_value=False):
             wginput.remove_host()
         self.assertFalse(os.path.exists(f))

@@ -46,9 +46,14 @@ class FakeHost(system.HostTarget):
         self.conf_path = "/etc/amnezia/amneziawg/awg0.conf"
         self.exists = True
         self.log, self.refuse, self.boom = log, refuse, boom
+        self.up = True
 
     def native(self, cmd, **kw):
         self.log.append(("native", list(cmd)))
+        if cmd[:3] == ["ip", "link", "show"]:
+            return subprocess.CompletedProcess(cmd, 0 if self.up else 1, "", "")
+        if cmd[:3] == ["ip", "link", "del"] or cmd[:2] == ["systemctl", "disable"] and not (self.refuse or self.boom):
+            self.up = False
         if cmd[:2] == ["systemctl", "disable"]:
             if self.boom:
                 raise subprocess.TimeoutExpired(cmd, 60)
@@ -140,6 +145,7 @@ class UninstallModuleTest(unittest.TestCase):
     def test_systemctl_hung_is_refusal(self):
         self.run_main(drop=True, t=FakeHost(self.log, boom=True))
         self.assertLess(self.idx(("native", ["ip", "link", "del", "awg0"])), self.idx(("teardown",)))
+        self.idx(("native", ["systemctl", "kill", "--signal=SIGKILL", "awg-quick@awg0"]))      # и остановка больше не висит (Ч2а5.03)
 
     def test_drop_never_starts_a_switched_off_server_host(self):
         """Выключенный в панели AmneziaWG при «убрать» не запускается (правила уже сняты — его клиенты шли бы мимо выходов, пока
@@ -527,7 +533,7 @@ class HostServerTest(Shell):
 
     def test_removed_for_good(self):
         self.server()
-        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n")
         self.assertIn("systemctl disable --now awg-quick@awg0", log)
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")))                  # и пустая /etc/amnezia
         self.assertNotIn("WARN", r.stdout)
@@ -538,7 +544,7 @@ class HostServerTest(Shell):
         self.server()
         for n in ("clientsTable", "wireguard_server_private_key.key", "wireguard_server_public_key.key", "wireguard_psk.key"):
             self.touch("etc", "amnezia", "amneziawg", n)
-        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n")
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
         self.assertNotIn("other files", r.stdout)
 
@@ -547,13 +553,13 @@ class HostServerTest(Shell):
         for n in ("clientsTable", "wireguard_server_private_key.key"):
             self.touch("etc", "amnezia", "amneziawg", n)
         self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
-        self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n")
         self.assertEqual(os.listdir(self.amn), ["awg1.conf"])
 
     def test_other_config_stays(self):
         self.server()
         self.touch("etc", "amnezia", "amneziawg", "awg1.conf")
-        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n")
         self.assertEqual(os.listdir(self.amn), ["awg1.conf"])
         self.assertIn("other files in", r.stdout)
 
@@ -562,7 +568,7 @@ class HostServerTest(Shell):
         self.S["ifaces"] = ["awg0"]
         self.save()
         wants = self.touch("etc", "systemd", "system", "multi-user.target.wants", "awg-quick@awg0.service")
-        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
         self.assertIn("ip link del awg0", log)
         self.assertFalse(os.path.lexists(wants))
         self.assertIn("could not be stopped", r.stdout)
@@ -570,7 +576,7 @@ class HostServerTest(Shell):
 
     def test_refused_but_not_running_says_nothing(self):
         self.server()
-        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
+        r, log = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n", FAILS="systemctl")
         self.assertNotIn("ip link del awg0", log)
         self.assertNotIn("WARN", r.stdout)
 

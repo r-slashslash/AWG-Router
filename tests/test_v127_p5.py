@@ -301,6 +301,7 @@ class LeaveHostTest(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d)
         self.calls = []
+        self.up = True
         self.off = os.path.join(self.d, "awg-off.json")
         with open(self.off, "w") as f:
             json.dump({"mode": "host", "unit": "awg-quick@awg0"}, f)
@@ -317,7 +318,13 @@ class LeaveHostTest(unittest.TestCase):
 
             def native(self, cmd, **kw):
                 test.calls.append(" ".join(cmd))
+                if getattr(test, "hang", False) and cmd[:2] == ["systemctl", "disable"]:
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
                 rc = 1 if getattr(test, "refuse", False) and cmd[:2] == ["systemctl", "disable"] else 0
+                if cmd[:3] == ["ip", "link", "del"] or cmd[:2] == ["systemctl", "disable"] and not rc:
+                    test.up = False
+                if cmd[:3] == ["ip", "link", "show"]:
+                    rc = 0 if test.up else 1
                 return subprocess.CompletedProcess(cmd, rc, "", "refused" if rc else "")
 
             def host_path(self, p):
@@ -352,6 +359,15 @@ class LeaveHostTest(unittest.TestCase):
         self.assertIn("TEARDOWN", self.calls)
         self.assertIn("could not be stopped", out.getvalue())
 
+    def test_hung_stop_does_not_stop_the_move(self):
+        """Остановка службы висит (Ч2а5.03): раньше переход падал с ошибкой, а сервер и правила панели оставались."""
+        self.hang = True
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(leave.main(["--host"]), 1)
+        self.assertIn("ip link del awg0", self.calls)
+        self.assertIn("systemctl kill --signal=SIGKILL awg-quick@awg0", self.calls)
+        self.assertIn("TEARDOWN", self.calls)
+
 
 class LeaveStartTest(unittest.TestCase):
     def setUp(self):
@@ -371,7 +387,7 @@ class ReverseBlockTest(Shell):
     def run_blk(self, prev, **env):
         os.makedirs(os.path.join(self.tmp, "etc"), exist_ok=True)
         open(os.path.join(self.tmp, "etc", "awg0.conf"), "w").close()
-        return self.run_sh('wg_subnet_clash() { echo CLASH; }\n' + f"AWG_MODE=container; PREV_AWG_MODE={prev}\n" + self.BLK, **env)
+        return self.run_sh('wg_subnet_clash() { echo CLASH; }\n' + sh_fn("host_unit_off") + f"AWG_MODE=container; PREV_AWG_MODE={prev}\n" + self.BLK, **env)
 
     def test_after_host_mode(self):
         r, ls = self.run_blk("host")

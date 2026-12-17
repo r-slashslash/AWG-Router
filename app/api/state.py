@@ -121,7 +121,7 @@ def _state_view() -> dict:
             "bot_url": f"https://t.me/{bot_name}?start={share_of[c['public_key']]}"
                        if bot_name and c["public_key"] in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(c["public_key"])),
-            "host": (st.get("chost") or {}).get(c["public_key"]),
+            "host": engine.srv.own_host(st, c["public_key"], c.get("proto") or "awg"),
             "policy": {"outbound": cp.get("outbound", "inherit"),
                        "rules_mode": cp.get("rules_mode", "inherit"),
                        "rules": cp.get("rules") or [], "note": cp.get("note", "")},

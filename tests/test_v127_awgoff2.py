@@ -198,7 +198,7 @@ class OffChangesTest(ApiBase):
         self.assertIsNone(system.awg_off_last())
         self.assertEqual(system.awg_off_load()["mode"], "container")
         src = ta.read("app", "api", "backup.py")
-        self.assertIn("system.awg_off_forget()", src)
+        self.assertIn("system.awg_off_forget(prev if not t.missing else None)", src)
 
     def test_wg_keeps_off_its_last_port_and_subnet(self):
         """Порт и подсеть «последнего рабочего» держит выключенный AmneziaWG: к ним вернёт неудачное включение — WireGuard их
@@ -596,9 +596,11 @@ class SwitchOnHostTest(ta.TmpData):
 
     def test_no_change_as_before(self):
         system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0"})
-        h, calls, files = self.host(HOST_CONF, up=False)
+        h, calls, files = self.host(HOST_CONF)
         self.assertTrue(system.awg_switch_on_host(h))
-        self.assertEqual(calls, [["systemctl", "enable", "--now", "awg-quick@awg0"]])
+        self.assertEqual([c for c in calls if c[0] in ("systemctl", "ufw")],
+                         [["systemctl", "is-active", "awg-quick@awg0"], ["systemctl", "enable", "--now", "awg-quick@awg0"]])
+        self.assertEqual(system.awg_off_load(), {})
 
 
 # ---------------------------------------------------------------------------------------------- события

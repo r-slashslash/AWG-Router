@@ -28,7 +28,7 @@ import time
 import urllib.parse
 
 from . import awgserver, config, nftgen, routernet
-from .i18n import Msg, MsgError
+from .i18n import Msg, MsgError, msg_of
 
 log = logging.getLogger("awgr.system")
 
@@ -605,6 +605,72 @@ class HostTarget(Target):
 
 
 
+UNIT_STOP_SECS = 10         # сколько ждать systemd, пока он останавливает службу сервера на хосте (unit_off)
+
+
+def _drop_rules(native, rules: list[tuple[str, str]]) -> None:
+    """Правила iptables из PostUp сервера (awgserver.hook_rules) — прочь, по факту и сколько бы их ни было: их PostDown не
+    выполнился."""
+    if rules:
+        native(["bash", "-c", "\n".join(
+            f"while {{ {chk} ; }} >/dev/null 2>&1; do {{ {chk.replace(' -C ', ' -D ', 1)} ; }} >/dev/null 2>&1 || break; done"
+            for _, chk in rules)], check=False, timeout=15)
+
+
+def unit_off(native, unit: str, iface: str, sc: awgserver.ServerConf | None = None, quick: str | None = None) -> bool:
+    """Остановить сервер на хосте и убрать его из автозапуска — за UNIT_STOP_SECS, что бы ни делал systemd (Ч2а5.03, Ч2а5.04).
+    Решает интерфейс, а не ответ systemd: служба, чья остановка зависла или кончилась ошибкой, свою `wg-quick down` не
+    выполняет, и интерфейс оставался поднятым с открытым портом, а «убрать всё» — с NAT, по которому клиенты удалённого сервера
+    шли прямо в интернет. Ждали её минуту под замком движка, и всё это время панель не сохраняла ничего. Теперь: срок вышел
+    (или systemd отказал, или служба уже «failed») — интерфейс прочь, за ним правила его PostUp (sc — конфиг), а зависшая
+    остановка прерывается: доводить ей нечего, а пока она висит, службу не запустить снова. Интерфейса уже нет, а служба ещё
+    останавливается — не трогать: это PostDown человека. quick — программа для интерфейса, поднятого без службы (awg-quick: его
+    PostDown выполнится). → остановил ли systemd сам (нет — сервера всё равно уже нет); интерфейс не ушёл — SysError."""
+    up = lambda: native(["ip", "link", "show", iface], check=False, timeout=10).returncode == 0  # noqa: E731
+    ok, hung = False, False
+    try:
+        # disable — первым: перезагрузка между ним и остановкой службу не поднимет
+        p = native(["systemctl", "disable", "--now", unit], check=False, timeout=UNIT_STOP_SECS)
+        ok = p.returncode == 0
+        if not ok:
+            log.warning("%s: systemctl: %s", unit, (p.stderr or "").strip()[:200])
+    except (OSError, subprocess.SubprocessError) as e:
+        hung = True
+        log.warning("%s: %s", unit, msg_of(e))
+    if not ok:
+        native(["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"], check=False, timeout=10)
+    if not up():
+        return ok
+    log.warning("%s: %s is still up — the panel takes it down", unit, iface)
+    if quick and not hung:
+        try:
+            native([quick, "down", iface], check=False, timeout=UNIT_STOP_SECS)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("%s: %s", unit, msg_of(e))
+    if up():
+        native(["ip", "link", "del", iface], check=False, timeout=10)
+    _drop_rules(native, awgserver.hook_rules(sc, iface) if sc is not None else [])
+    if hung:
+        native(["systemctl", "kill", "--signal=SIGKILL", unit], check=False, timeout=10)
+    if up():
+        raise SysError(Msg("sys.unit_stays", unit=unit))
+    return False
+
+
+def unit_ready(native, unit: str, iface: str, sc: awgserver.ServerConf | None = None) -> None:
+    """Перед запуском службы сервера на хосте: интерфейс, оставшийся от остановки, которую systemd не довёл, — прочь (wg-quick up
+    ответил бы «already exists»), с правилами его PostUp — иначе они встали бы вторым разом. Прежняя остановка ещё идёт —
+    отказ сразу, а не минута ожидания под замком движка: проход попробует снова."""
+    state = (native(["systemctl", "is-active", unit], check=False, timeout=10).stdout or "").strip()
+    if state == "deactivating":
+        raise SysError(Msg("sys.unit_stopping", unit=unit))
+    if state in ("inactive", "failed", "unknown") and \
+            native(["ip", "link", "show", iface], check=False, timeout=10).returncode == 0:
+        log.warning("%s: %s is up without it — removed before the start", unit, iface)
+        native(["ip", "link", "del", iface], check=False, timeout=10)
+        _drop_rules(native, awgserver.hook_rules(sc, iface) if sc is not None else [])
+
+
 WG_UNIT = "awg-router-wg"                   # служба сервера WireGuard на хосте (wginput.unit_text)
 WG_UNIT_PATH = f"/etc/systemd/system/{WG_UNIT}.service"
 WG_BIN = f"{WG_BIN_DIR}/wg"                 # wg панели на хосте (WgHostTarget.awg_bin)
@@ -1050,11 +1116,16 @@ def awg_off_last(rec: dict | None = None) -> awgserver.ServerConf | None:
     return awgserver.parse(text) if isinstance(text, str) and text.strip() else None
 
 
-def awg_off_forget() -> None:
-    """Копию восстановили выключенному: её конфиг — как есть, без проверки и возврата (как у включённого: перезапуск без
-    возврата) — «последний рабочий» прежнего сервера (может быть с другим ключом) больше не возвращать."""
+def awg_off_forget(last: str | None = None) -> None:
+    """Копию восстановили выключенному: «последний рабочий» прежнего сервера (может быть с другим ключом) больше не
+    возвращать. Порт из копии другой — last, тот же конфиг на прежнем порту: включение сделает то же, что после смены порта
+    выключенному (Ч6.05: свой контейнер — с новым портом, на хосте — порт в ufw), а не выйдет — сервер из копии останется на
+    прежнем; откат и удаление вернут тот порт, который публикует Docker."""
     rec = awg_off_load()
-    if rec.pop("last", None) is not None:
+    if last and rec.get("mode"):
+        rec["last"] = last
+        awg_off_save(rec)
+    elif rec.pop("last", None) is not None:
         awg_off_save(rec)
 
 
@@ -1391,23 +1462,30 @@ def awg_on_left() -> list[str]:
     return done
 
 
+def _host_conf(t) -> awgserver.ServerConf | None:
+    """Конфиг сервера на хосте (правила его PostUp — unit_off); не прочитался — None."""
+    try:
+        return awgserver.parse(t.read_file(t.conf_path) or "")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def awg_switch_off_host(t: "HostTarget") -> bool:
-    """Выключить сервер AmneziaWG на хосте (С7): запись — первой, потом `systemctl disable --now` (PostDown убирает его NAT).
-    Запущенный руками — снова. → True — остановили сейчас."""
+    """Выключить сервер AmneziaWG на хосте (С7): запись — первой, потом `systemctl disable --now` (PostDown убирает его NAT); systemd
+    не остановил за срок — сервер снимает сама панель (unit_off). Запущенный руками — снова. → True — остановили сейчас."""
     if awg_off_load().get("mode") != "host":
         awg_off_save({"mode": "host", "unit": t.unit, "at": time.time()})
     unit = t.unit
     active = (t.native(["systemctl", "is-active", unit], check=False).stdout or "").strip()
     enabled = (t.native(["systemctl", "is-enabled", unit], check=False).stdout or "").strip()
-    if active in ("inactive", "failed", "unknown", "") and enabled != "enabled" and not t.is_up():
+    was = t.is_up()
+    # «deactivating» без интерфейса — доделывает свой PostDown (или висит): сервера уже нет, останавливать второй раз нечего
+    if active in ("inactive", "failed", "unknown", "deactivating", "") and enabled != "enabled" and not was:
         return False
-    p = t.native(["systemctl", "disable", "--now", unit], check=False, timeout=60)
-    if p.returncode != 0:
-        raise SysError(f"systemctl disable --now {unit}: {(p.stderr or '').strip()[:200]}")
-    if t.is_up():
-        t.native(["awg-quick", "down", t.iface], check=False, timeout=30)      # поднятый без службы (руками)
+    ok = unit_off(t.native, unit, t.iface, _host_conf(t), quick="awg-quick")
     log.info("AmneziaWG: off — %s is stopped and doesn't start by itself", unit)
-    return active in ("active", "activating", "reloading")
+    # systemd отказал, а интерфейса и не было, — «остановили» не говорить каждый проход
+    return active in ("active", "activating", "reloading") and (ok or was)
 
 
 def awg_switch_on_host(t: "HostTarget") -> bool:
@@ -1416,13 +1494,26 @@ def awg_switch_on_host(t: "HostTarget") -> bool:
     настройками»: служба поднялась и держится (stays_up) — новый порт в ufw; нет — служба стоп (PostDown — с новым конфигом:
     NAT новой подсети уходит), раздел [Interface] «последнего рабочего» обратно (клиенты — нынешние), запуск с ним, в
     awg_switched — («back», служба). DNS на сервере и посредник слушают адрес из конфига ещё до службы (часть 1в: IP_FREEBIND)
-    — после возврата следующий проход возьмёт прежний адрес. → True — запущен."""
+    — после возврата следующий проход возьмёт прежний адрес. Без правок — тоже «включён», только когда поднялся и слушает свой
+    порт (Ч2а3.04: порт занят — amneziawg-go поднимался на чужом или падал, а панель уже написала «включён»); нет — служба
+    остановлена, запись остаётся, следующая попытка — начисто. → True — запущен."""
     rec = awg_off_load()
     last = awg_off_last(rec)
     text = t.read_file(t.conf_path)
     cur = awgserver.parse(text) if text else None
+    unit_ready(t.native, t.unit, t.iface, cur)
     if cur is None or last is None or cur.same_interface(last):
-        t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
+        why = None
+        try:
+            t.native(["systemctl", "enable", "--now", t.unit], timeout=60)
+            up = t.stays_up(secs=5)
+        except (SysError, OSError, subprocess.SubprocessError) as e:
+            up, why = False, e
+        if not up:
+            t.native(["systemctl", "stop", "--no-block", t.unit], check=False, timeout=10)
+            if cur is not None and cur.port in udp_held():
+                raise SysError(Msg("srv.port_busy", port=cur.port)) from None
+            raise why or SysError(Msg("sys.unit_not_up", unit=t.unit))
         awg_off_drop()
         log.info("AmneziaWG: on — %s is started", t.unit)
         return True

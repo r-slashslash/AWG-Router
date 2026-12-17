@@ -511,7 +511,7 @@ class FailedCopiesTest(rm.Shell):
 
     def test_host_mode(self):
         self.files("awg0.conf")
-        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
+        r, _ = self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n")
         self.assertFalse(os.path.exists(self.p("etc", "amnezia")), r.stdout)
 
 
@@ -597,7 +597,7 @@ class BeforePanelTest(rm.Shell):
     def test_folder_of_the_programs_stays(self):
         """Стенд rmpre-h: пустую /etc/amnezia/amneziawg пакет программ AmneziaWG сделал до панели — «убрать всё» её не уносит, а
         файлы сервера и копии — уносит; без записи «до панели» (и с одним источником) — уходит и папка."""
-        fns = self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server", "image_gone", "spares_gone")
+        fns = self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server", "image_gone", "spares_gone")
         for rec, stays in (("module\nsource\n", True), ("source\n", False), (None, False)):
             with self.subTest(rec=rec):
                 for n in ("awg0.conf", "clientsTable", "awg0.conf.failed-20261216-010101"):

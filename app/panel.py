@@ -51,6 +51,7 @@ notifier = notify.Notifier(store, lambda st: tls.host() if tls.enabled else engi
 notifier.buttons_fn = tgbot.notify_buttons
 engine.notifier = notifier
 engine.tell()           # что убрало обновление (Store: TELL) — один раз, в журнал и в Telegram
+engine.restore_cut()    # восстановление из копии, оборванное прошлым запуском
 
 
 def _tg_route(via: str):

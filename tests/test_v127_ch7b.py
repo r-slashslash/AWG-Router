@@ -363,8 +363,9 @@ class StateAndBotTest(unittest.TestCase):
 class ErrorEventsTest(unittest.TestCase):
     """Ч2б2.17: каждое событие «не работает» доходит до Telegram или стоит в списке «не шлём» с причиной."""
 
-    # выключили в панели, а контейнер не остановился: человек в этот миг смотрит на ответ панели, порт уже закрыт воротами
-    QUIET = {"ev.awg_off_failed"}
+    # выключили в панели, а сервер не остановился: человек в этот миг смотрит на ответ панели, порт уже закрыт воротами (WireGuard — его
+    # подсети нет в правилах, а awgw0 в них закрыт)
+    QUIET = {"ev.awg_off_failed", "ev.wg_off_failed"}
 
     @staticmethod
     def errors():

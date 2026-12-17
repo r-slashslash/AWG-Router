@@ -90,6 +90,8 @@ class HostRoot:
             self.active = self.enabled = True
         if cmd[:3] == ["systemctl", "disable", "--now"]:
             self.active = self.enabled = False
+        if cmd[:3] == ["ip", "link", "show"]:
+            return cp("", 0 if self.active else 1)
         return cp()
 
     def read(self, p):
@@ -447,7 +449,7 @@ class StartStopRemoveTest(unittest.TestCase):
     def test_start_enables_and_opens_the_port(self):
         h = HostRoot(self)
         wginput.start_host(system.WgHostTarget(HD))
-        self.assertEqual(h.log[0], ("systemctl", "enable", "--now", "awg-router-wg"))
+        self.assertEqual(h.calls("systemctl")[-1], ("systemctl", "enable", "--now", "awg-router-wg"))
         self.assertIn(("ufw", 4242), h.log)
 
     def test_stop_disables_first(self):
@@ -965,7 +967,7 @@ class ShellHostTest(unittest.TestCase):
         self.assertNotIn("python3 -m app.leave", log)
 
     def test_router_down_removes_the_service(self):
-        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "host_unit_off") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body, WG_UNIT_FILE=self.unit)
         self.assertIn("systemctl disable --now awg-router-wg", log)
         self.assertLess(log.index("systemctl disable --now awg-router-wg"), log.index("systemctl daemon-reload"))

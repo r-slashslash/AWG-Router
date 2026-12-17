@@ -818,7 +818,7 @@ class RemoveListTest(rm.Shell):
     def test_other_files_of_the_person_stay(self):
         for n in ("awg0.conf", "awgr-hold-awg0.nft", "clientsTable", "awg1.conf", "up.sh"):
             self.touch("etc", "amnezia", "amneziawg", n)
-        self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "remove_host_server") + "remove_host_server\n")
+        self.run_sh(self.fns("was_before", "hostdir_gone", "host_server_files", "host_unit_off", "remove_host_server") + "remove_host_server\n")
         self.assertEqual(sorted(os.listdir(self.amn)), ["awg1.conf", "up.sh"])
 
 

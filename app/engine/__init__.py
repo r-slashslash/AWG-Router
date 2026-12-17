@@ -189,7 +189,19 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             return
         for key, p in todo:
             self.event("warn", Msg(key, **p))
-        self.store.mutate(lambda st: st.pop("tell", None))
+        try:
+            self.store.mutate(lambda st: st.pop("tell", None))
+        except OSError as e:            # диск полон: панель запускается и так; сказанное этот запуск не повторит
+            log.warning("what to tell once: %s", e)
+            with self.store.lock:
+                self.store.state.pop("tell", None)
+
+    def restore_cut(self) -> None:
+        """Запуск панели: прошлое восстановление из копии оборвалось между настройками и файлами серверов (Ч2а4.02) — сказать
+        один раз: правила и выходы — уже из копии, а ключ и клиенты серверов — прежние."""
+        if self.store.restore_left():
+            self.event("error", Msg("ev.restore_cut", error=Msg("bk.cut_stopped")))
+            self.store.restoring(False)
 
     def trigger(self) -> None:
         """Пройти как можно скорее (не ждать RECONCILE_INTERVAL)."""
