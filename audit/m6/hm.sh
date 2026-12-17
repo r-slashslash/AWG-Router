@@ -320,7 +320,9 @@ PY
       base; sleep 20; win "moved off (the AmneziaWG client must get nowhere)"; wwin "moved off (WireGuard works)"
       reboot_emu; offview "moved off, after the reboot"; win "moved off, after the reboot (nowhere)"
       awg_on "hmoff"; offview "switched on"
-      t=$(wait_s2 90) && res "off: switched on — the old config reaches S2 (${t}s)" || res "off: switched on — S2 NOT reached"
+      # решения Ч, часть 7 (Ч2а6.04): правка переезжает и применяется включением — клиенту новый порт
+      client_port 4799
+      t=$(wait_s2 90) && res "off: switched on — the config with the pending port 4799 reaches S2 (${t}s)" || res "off: FAIL switched on — S2 NOT reached on 4799"
       hm_view "switched on"; sleep 10; win "off: switched on"
       reboot_emu; offview "switched on, after the reboot"; hm_after "switched on, after the reboot" ;;
     hmnew)    # Н6: «новый сервер вместо прежнего» после режима хоста — новые ключи; правил и туннелей режима хоста на хосте нет
@@ -363,6 +365,15 @@ PY
       docker container inspect amnezia-awg2 >/dev/null 2>&1 && res "noimg: HM-NEW-CONTAINER-NEXT-TO-THE-HOST ($(docker container inspect -f '{{.State.Status}}' amnezia-awg2))"
       hm_tocont "after noimg"; hm_cmp "files after the move" "$LOGS/host-before.conf" "$DIR/awg-server/data/awg0.conf"
       hm_after "a move after noimg" ;;
+    hmoffcut)  # решения Ч, часть 7: перенос выключенного с ждущей правкой, оборванный после точки невозврата, — правка цела
+      ufw_on
+      hm_prep || return 1; hm_snap
+      awg_off "hmoffcut"; awg_pend 4799; offview "off on the host, a pending port"
+      hm_cutrun "${CUT:-hm7}" "${AFTER:-reboot}"
+      offview "after the cut and the same command"; hm_view "after the cut and the same command"
+      awg_on "hmoffcut"; offview "switched on"; client_port 4799
+      t=$(wait_s2 120) && res "hmoffcut: switched on — the pending port 4799 reaches S2 (${t}s)" || res "hmoffcut: FAIL switched on — S2 NOT reached on 4799"
+      sleep 10; win "hmoffcut: switched on" ;;
     hmcut)
       ufw_on
       hm_prep || return 1; hm_snap

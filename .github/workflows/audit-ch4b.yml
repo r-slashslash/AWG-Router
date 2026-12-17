@@ -102,6 +102,7 @@ jobs:
           - {id: hmcut-hm6, chain: hmcut, mode: own, cut: hm6, after: reboot}
           - {id: hmbusy, chain: hmbusy, mode: own}
           - {id: hmoff, chain: hmoff, mode: own}
+          - {id: hmoffcut-hm7, chain: hmoffcut, mode: own, cut: hm7, after: reboot}
           - {id: for-move-6-d24, chain: c5for, mode: host, var: move, v6: "1", os: ubuntu-22.04, docker: "24.0"}
           - {id: for-move-6-d26, chain: c5for, mode: host, var: move, v6: "1", os: ubuntu-22.04, docker: "26.1"}
           - {id: for-move-6-d27, chain: c5for, mode: host, var: move, v6: "1", os: ubuntu-22.04, docker: "27.5"}
