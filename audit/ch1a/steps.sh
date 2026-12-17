@@ -163,6 +163,16 @@ ctroom)  # $3 метка (save — запомнить, как было до ст
   fi
   res "ctroom $3: nf_conntrack_max ${m:-none}$([ "$3" = back ] && echo " -> $(sysctl -n net.netfilter.nf_conntrack_max)"), buckets ${b:-none}$([ "$3" = back ] && echo " -> $(sysctl -n net.netfilter.nf_conntrack_buckets)"), records $(sysctl -n net.netfilter.nf_conntrack_count 2>/dev/null), $(grep -E 'MemTotal|MemAvailable' /proc/meminfo | tr -s ' ' | tr '\n' ' '), up $(cut -d. -f1 /proc/uptime)s, sysctl.d of the panel [$(grep -l nf_conntrack /etc/sysctl.d/* 2>/dev/null | tr '\n' ' ')], the panel's log [$(grep -h conntrack "$DIR"/data/logs/*.log 2>/dev/null | tail -n 2 | cut -c1-160 | tr '\n' ' ')]" ;;
 
+two)  # $3 метка, $4 кругов: те же 300 новых имён в секунду, но от двух клиентов по 150 (один клиент — не сервер с сотнями людей: места делятся по клиентам)
+  lab=$3; pause; setdns dot "1.1.1.1, 9.9.9.9"
+  api PUT "clients/$(qk "$(cat "$P/pk-wg")")" '{"outbound": "direct", "rules_mode": "inherit"}' | head -c 100; echo; sleep 12
+  for k in $(seq 1 "$4"); do
+    ip netns exec uwg python3 "$A/dnsload.py" "$DNSIP" 150 20 awgr6.test "$lab #$k: WireGuard client 150/s" 5 >"$L/two-w.txt" 2>&1 &
+    ip netns exec ucli python3 "$A/dnsload.py" "$DNSIP" 150 20 awgr6.test "$lab #$k: AmneziaWG client 150/s" 5 >"$L/two-a.txt" 2>&1
+    wait; grep -h '^RESULT' "$L/two-a.txt" "$L/two-w.txt" | sed "s/^RESULT /RESULT $MODE /" | tee -a "$L/results.txt"; sleep 4
+  done
+  res "$lab: counters $(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print({k: d[k] for k in ("queries", "busy", "client_full", "inflight_full", "recent", "errors") if k in d})' "$(ls "$DIR"/data/run/dns-stats.json /run/awg-router/dns-stats.json /run/awgr/dns-stats.json 2>/dev/null | head -1)" 2>/dev/null)"; resume ;;
+
 rcvsize)  # очередь приёма сокетов :53 программы (Ч1а.07): rb — то, что дало ядро
   res "rcvsize: UDP sockets on :53: $(ss -lunpmH 'sport = :53' 2>/dev/null | tr '\n' ' ' | grep -oE '(dnsproxy|python3|rb[0-9]+|,d[0-9]+)' | tr '\n' ' '), net.core.rmem_max $(sysctl -n net.core.rmem_max), rmem_default $(sysctl -n net.core.rmem_default)" ;;
 

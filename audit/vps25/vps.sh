@@ -1350,7 +1350,7 @@ tgone)  # после удаления «убрать всё» с выключе�
   [ -z "$gates" ] && res "tgone: no gates after the uninstall (table awgr_gate: $tab)" || res "tgone: FAIL UN-GATE gates left after the uninstall: [$gates]"
   res "tgone: the app-like input after the uninstall: $(cst amnezia-awg2) (its policy before the panel: always)"
   nft delete table inet awgr_gate 2>/dev/null; true ;;
-ctroom|rcvsize|ct6|dlist|n30|hops|ptr|rcv|hdl|ct|reread|moveg|swdns|stopr|awayboot|awaypost|rsums)
+ctroom|rcvsize|two|ct6|dlist|n30|hops|ptr|rcv|hdl|ct|reread|moveg|swdns|stopr|awayboot|awaypost|rsums)
   # shellcheck source=/dev/null
   . "$SRC/audit/ch1a/steps.sh" ;;
 *) echo "unknown step $STEP"; exit 2 ;;

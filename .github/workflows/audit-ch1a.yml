@@ -561,9 +561,12 @@ jobs:
       - name: The receive queue
         if: always()
         run: $V rcvsize
+      - name: Host - 300 names/s from two clients
+        if: always()
+        run: $V two "two clients" 6
       - name: Host - 300 names/s
         if: always()
-        run: $V hops "queue of the branch" 8
+        run: $V hops "queue of the branch" 4
       - name: One client's reverse names, DoH Cloudflare
         if: always()
         run: $V ptr "host DoH Cloudflare" doh "1.1.1.1, 1.0.0.1"
