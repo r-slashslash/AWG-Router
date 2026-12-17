@@ -27,6 +27,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 from app.engine import Engine  # noqa: E402
+from app.engine import routes as routes_mod  # noqa: E402
 from app import config, ctflush, dnsaway, i18n, leave, nftgen, routernet, selfupdate, socksbox, system, uninstall, users, wginput  # noqa: E402
 import test_v121f  # noqa: E402
 import test_v127_away as aw  # noqa: E402
@@ -763,6 +764,68 @@ class ForwardRuleTest(unittest.TestCase):
         self.assertIn('iifname "awgr*" oifname { "awg0", "awgw0" } ct state new drop', host)
         router = nftgen.generate("eth1", {}, [], pol, {}, link={"subnets": ["10.8.1.0/24"], "net": tr.LAY["subnet"]})
         self.assertIn('iifname "awgr*" oifname "eth1" ct state new drop', router)
+
+
+class LatePathChangeTest(unittest.TestCase):
+    """Двоим клиентам сменили путь подряд: второе сохранение — посреди прохода, который его ещё не видел. Записи соединений
+    второго удалялись раньше его правил и тут же заводились снова прежним путём — соединение висело (стенд `hang2`)."""
+
+    def setUp(self):
+        o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        self.o, self.e = o, o.e
+        self.a, self.b = "a" * 43 + "=", "b" * 43 + "="
+        self.known = [{"ip": "10.8.1.2", "public_key": self.a}, {"ip": "10.8.1.3", "public_key": self.b}]
+        self.changes = 0
+        o.reconcile(o.t, self.clients)
+
+    def clients(self, *a, **kw):
+        return [dict(c) for c in self.known]
+
+    def change(self, pk, out="direct"):
+        old = self.e.store.snapshot()
+        self.e.store.mutate(lambda s: s["clients"].setdefault(pk, {}).update(outbound=out))
+        self.changes += self.e.note_change(old, self.e.store.snapshot())
+
+    def flushed(self, **during):
+        self.o.t.ns.reset_mock()
+        with contextlib.ExitStack() as es:
+            for name, fn in during.items():
+                es.enter_context(mock.patch.object(self.e, name, side_effect=fn))
+            self.o.reconcile(self.o.t, self.clients)
+        return [sorted(json.loads(c.kwargs["input"])["clients"]) for c in self.o.t.ns.call_args_list
+                if c.args[0][-1:] == [routes_mod.CTFLUSH] and "clients" in json.loads(c.kwargs["input"])]
+
+    def test_the_later_one_waits_for_its_rules(self):
+        self.change(self.a)
+
+        def late(t, st):
+            self.change(self.b)
+        self.assertEqual(self.flushed(_sync_dns=late), [["10.8.1.2"]])
+        self.assertEqual(self.changes, 2)
+        self.assertEqual(self.flushed(), [["10.8.1.3"]])
+        self.assertEqual(self.flushed(), [])
+
+    def test_changed_again_meanwhile(self):
+        """Тот же клиент, ещё раз и посреди прохода: сбросить — с правилами последней смены."""
+        self.change(self.a)
+
+        def late(t, st):
+            self.change(self.a, "block")
+        self.assertEqual(self.flushed(_sync_dns=late), [])
+        self.assertEqual(self.changes, 2)
+        self.assertEqual(self.flushed(), [["10.8.1.2"]])
+
+    def test_the_handler_of_domain_rules_too(self):
+        with open(os.path.join(ROOT, "app", "engine", "sni.py"), encoding="utf-8") as f:
+            src = f.read()
+        i = src.index('drop = getattr(self, "_drop_sni", None)')
+        for gen, upto, want in ((3, 2, False), (3, 3, True), (3, 4, True)):
+            e, cfg = mock.Mock(_drop_sni={"gen": gen}, _drop_upto=upto), {}
+            part = src[i:src.index('cfg["drop"] = drop', i) + len('cfg["drop"] = drop')]
+            exec("\n".join(ln[8:] if ln.startswith(" " * 8) else ln for ln in part.splitlines()), {"self": e, "cfg": cfg})
+            self.assertEqual("drop" in cfg, want, (gen, upto))
 
 
 # ----------------------------------------------------------------------------------- Ч1б.03: когда сбрасывать

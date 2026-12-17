@@ -98,7 +98,8 @@ guard only into the cable; all of it only after rules with `awgs0` (`Engine._soc
 off, a rollback, an uninstall and a switch of mode take the cable and the forwarding away first (`socksbox.host_down`).
 "Accept connections" (from the internet, from the local network) has two layers: the program checks the real source address,
 and the host's firewall around the port (`socksbox.fw_sync`: the table `inet awgr_sport` drops what isn't accepted, the INPUT
-rules marked `awgr-socks-<port>-…` open the port ahead of ufw) — put before the port is handed (`Engine._socks_fw`) and taken
+rules marked `awgr-socks-<port>-…` open the port ahead of ufw's refusal of everything else, but after the server's own bans by
+address — `_fw_spot`) — put before the port is handed (`Engine._socks_fw`), never for a port another program holds, and taken
 away with the input (`fw_drop`, the installer's `socks_down`). Its fields — port, subnet (renumbering its users), addresses,
 speed, "Accept connections" — are set through `PUT /api/server` with `"socks"` (`ServerManager.update_socks`) and drawn on
 the Server tab by a set of their own (`js/server.js`: `viewServer` with `socks`, `socksAccept`, `socksKv`); a backup carries its
@@ -215,7 +216,8 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
 - A manual change of an exit choice (`api.routing.mutate_paths`) compares every client's path before and after
   (`Engine.paths`); only connections whose path changed are closed: `ctflush.py` in the AWG network (conntrack over
   netlink, by client and destination), `sniproxy.drop` for the domain handler, QUIC verdicts of clients whose domain
-  rules changed. Balancing moves and fallbacks never close anything.
+  rules changed; a SOCKS5 user's connections are reset by the input's program itself (`Engine._cut_socks`), so an app
+  that only reads notices at once. Balancing moves and fallbacks never close anything.
 
 ## Domain rules
 
@@ -376,7 +378,7 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 | `initserver.py`, `movehost.py`, `uninstall.py` | Run by the installer: a new AWG server in the `amnezia-awg2` layout, moving the container's server to the host (or into the panel's own container — `movehost own`: from a container the panel didn't make, or the server on the host when host mode is left), removing the panel's routing (in container mode — the router, its link and the input's guard) |
 | `wginput.py` | The plain WireGuard input (1.27.0): its subnet (the first free /24 after AmneziaWG's) and random port, its config and guard file, the container `awg-router-wg` made, joined to the link and started; made again on a new port or image; the switch (stopped, no autostart), the port check and change, and its removal on a rollback, uninstall or a move to host mode; in host mode — its service on the host (`unit_text`, `ensure_host`, `start_host`, `stop_host`, `remove_host`) |
 | `socksbox.py` | The SOCKS5 input on the panel's side (1.27.0, stage 2.4): its users (`add_user`, `set_password`, `apply_users`; what a user needs to connect — `tg_link`, `proxy_url`), its folder `<install>/awg-server/socks` (the panel's file `socks.conf` — subnet, port and users with their logins and passwords, the same shape as a WireGuard server's config; only the subfolder `run` goes into the container), its subnet (the first free /24 after the other inputs) and random TCP and UDP port, the program's settings file every pass (salted hashes, never passwords), the container `awg-router-socks` from the panel image (no published ports, only the link), the switch (stopped, no autostart), its removal, the port opened in the host's network and handed to the program (`hand_port`), a new port or subnet (`set_server`, `renumber`), the port's firewall (`fw_sync`, `fw_drop`) and the local addresses for its links (`local_hosts`) |
-| `socksstart.py` | The start of the SOCKS5 input's container: its guard first (no guard file — no program), the users' `local` route and their one way to the ready address, then the program as its own user without capabilities |
+| `socksstart.py` | The start of the SOCKS5 input's container: its guard first (no guard file — no program: it waits for the file), the users' `local` route and their one way to the ready address, then the program as its own user without capabilities |
 | `socksinput.py` | The SOCKS5 input's program (1.27.0, stage 2.4; standard library only, in its own container from the panel image): SOCKS5 with a login and a password only, CONNECT and UDP ASSOCIATE, every user's connections and name lookups from that user's own address in the input's subnet, IPv6 destinations refused (0x08), password guessing limited per address (IPv6 /64, /48), "Accept connections" by the real source address, users changed without cutting the others; the port is opened by the panel in the host's network and its sockets handed over the control socket (`control`, `listen_sockets`); `build_config` / `write_config` — its settings file for the panel (salted password hashes) |
 | `linkup.py`, `leave.py` | Run by the installer (container mode, 1.27.0): the link network and the router container, our own AmneziaWG container joined to the link with its guard file before its first start; going back below 1.27.0 or to host mode — everything back into the AmneziaWG container (`routernet.dismantle`); from host mode back to container mode — the AmneziaWG server on the host stopped first (or already moved into our own container by the installer), then the panel's rules and exit tunnels off the host (`leave --host`); a container started behind the closed port (`leave --start`) |
 

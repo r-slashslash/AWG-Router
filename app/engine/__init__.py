@@ -202,6 +202,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             t = self.target
             names = {t.name, system.server_of(t).name, config.ROUTER_NAME, config.WG_NAME} \
                 if t is not None and t.kind != "host" else set()
+            names.add(config.SOCKS_NAME)    # вход SOCKS5 — в обоих режимах: порт ему отдаёт только проход (Ч2а2.02)
             if name in names or name.startswith("amnezia-awg"):
                 self.wake.set()
             self.docker_started()           # сети Docker сервера (Т8)
@@ -472,6 +473,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
         with self.lock:
+            self._drop_upto = getattr(self, "_drop_gen", 0)     # раньше снимка: эти смены пути в нём уже есть (_run_drops)
             st = self.store.snapshot()
             self._pol_memo = None
             try:
@@ -493,7 +495,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 return
             self._docker_quiet = False
             if isinstance(t, system.HostTarget) and not config.DRY_RUN:
-                if not t.exists and not config.AWG_INIT_PORT and self._others_wanted(st):
+                init_port = system.init_port(t.exists)      # новая установка на хосте: сервер панель делает сама — один раз
+                if not t.exists and not init_port and self._others_wanted(st):
                     # сервера AmneziaWG на хосте нет, а WireGuard или SOCKS5 есть: проход идёт с ними, их выключатели
                     # действуют (Ч2а2.01). awg0 в правилах — закрыт, как у выключенного
                     t.awg_off_srv, t.exists = system.awg_off_host(t), True
@@ -503,9 +506,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     except Exception as e:  # noqa: BLE001
                         self.event("warn", Msg("ev.runtime_failed", error=msg_of(e)))
                     self._runtime_checked = True
-                if not t.exists and config.AWG_INIT_PORT:
+                if not t.exists and init_port:
                     self.target = t
-                    self.srv.init_host(config.AWG_INIT_PORT, config.AWG_INIT_SUBNET)
+                    self.srv.init_host(init_port, config.AWG_INIT_SUBNET)
+                    system.init_port(True)
                     self._runtime_checked = True
             if not t.exists:
                 self.target = t
@@ -622,10 +626,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             if listed:
                 try:
                     self.traffic.update(self.clients)
-                    limits.enforce(self)
-                    limits.first_seen(self)
                 except Exception:  # noqa: BLE001
-                    log.exception("traffic/limits")
+                    log.exception("traffic")
             try:
                 self._account(t, st)
                 self._account_rules(t, st)
@@ -636,6 +638,12 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._monthly_report(st)
             except Exception:  # noqa: BLE001
                 log.exception("exit traffic")
+            if listed:
+                try:
+                    limits.enforce(self)        # после таблиц учёта: трафик пользователей SOCKS5 — только из них (Ч3б.07)
+                    limits.first_seen(self)
+                except Exception:  # noqa: BLE001
+                    log.exception("limits")
             self.balancer.feed(self.traffic.take_recent(), time.time())
 
             # пути исходящих адресов (1.25.0): сеть Docker, ip rule, таблицы — до выходов (туннель подключается с адреса)

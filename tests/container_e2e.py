@@ -1128,7 +1128,7 @@ try:
         if r[1:2] != b"\0": print("FAIL refused", r[:2].hex()); sys.exit()
     else:
         s = socket.create_connection((dst, port), timeout=5)
-    s.settimeout(10)
+    s.settimeout(45)                # у SOCKS5 программа входа принимает быстрее, чем пускает лимит: хвост уходит до полуминуты
     end = time.monotonic() + 3
     while time.monotonic() < end: s.sendall(b"x" * 16384)
     s.shutdown(socket.SHUT_WR)
@@ -1149,7 +1149,7 @@ def up_limits(results, eng, passes, port, login, pw, wg) -> None:
     def up(p):
         ns, *via = who[p]
         got = sh("nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", UP_SEND, SITE_IP, str(UP_PORT), *via,
-                 check=False, timeout=40).stdout.strip()
+                 check=False, timeout=70).stdout.strip()
         try:
             return float(got)
         except ValueError:
@@ -1274,7 +1274,9 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         results.append(("2.4: сайт по имени; имя спрошено с адреса пользователя, его путём через маршрутизатор",
                         got.startswith("SITE") and c[0] > 0 and c[1] > 0, (got, c)))
         results.append(("2.4: с адреса самого входа и с чужих адресов подсети — ни пакета", c[2] == 0 and c[3] == 0, c))
-        results.append(("2.4: неверный пароль — отказ", socks_get(port, login, pw[:-1] + "x") == "AUTHFAIL", ""))
+        wrong = pw[:-1] + ("y" if pw.endswith("x") else "x")             # пароль случайный: кончился на «x» — «неверный» был верным
+        got = socks_get(port, login, wrong)
+        results.append(("2.4: неверный пароль — отказ", got == "AUTHFAIL", got))
         socks_users(results, eng, passes, in_ns, port)
         results.append(("2.4: SOCKS5 — клиенты AmneziaWG и WireGuard ходят, как ходили",
                         wait_site(30).startswith("SITE") and (not wg["on"] or wait_site(30, WCLI_NS).startswith("SITE")),

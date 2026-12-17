@@ -187,7 +187,7 @@ class AutostartLockTest(unittest.TestCase):
         os.makedirs(data)
         dk = FakeDocker(**{"amnezia-awg2": {"policy": "always", "running": True, "status": "running"}})
         src = read("install.sh")
-        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        upd = src[src.index('fetch_code "$_new" || exit 1'):src.index("_args=()")]
         line = next(x for x in upd.splitlines() if '"$_target/data/installing"' in x).strip()
         entered, go = threading.Event(), threading.Event()
         real_off = system.app_autostart_off

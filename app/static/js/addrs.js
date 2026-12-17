@@ -64,7 +64,7 @@ function inState(h) {
   if (!x || x.state === "checking") return { cls: "muted", key: "addr.checking" };
   return x.state === "ok" ? { cls: "ok-text", key: "ra.in_ok", dot: "ok" } : { cls: "bad-text", key: "ra.in_bad", dot: "bad", error: x.error };
 }
-/** «Открытые соединения переподключатся по новому пути» после сохранения, которое сменило путь */
+/** «Открытые соединения оборвутся» после сохранения, которое сменило путь */
 function reconnectToast(r) { if (r && r.reconnect) toast(t("toast.reconnect")); }
 
 /** «Подключаться с адреса» в окне выхода: основной первым (пусто), затем остальные исходящие адреса */
