@@ -179,6 +179,16 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if self.notifier:
             self.notifier.engine_event(msg)
 
+    def tell(self) -> None:
+        """Сказать один раз то, что записало исправление состояния (state["tell"]: [[событие, параметры], …]; store.Store):
+        в журнал панели и в Telegram. Сказано — убрать."""
+        todo = self.store.peek(lambda st: [(str(k), dict(p)) for k, p in st.get("tell") or ()])
+        if not todo:
+            return
+        for key, p in todo:
+            self.event("warn", Msg(key, **p))
+        self.store.mutate(lambda st: st.pop("tell", None))
+
     def trigger(self) -> None:
         """Пройти как можно скорее (не ждать RECONCILE_INTERVAL)."""
         self.wake.set()
@@ -472,6 +482,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._watch_resources()
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
+        if not config.DRY_RUN and not getattr(self, "_ct_ok", False):
+            self._ct_ok = hostnet.conntrack_room()      # один раз за запуск, когда таблица соединений ядра уже есть (Ч1а.11)
         with self.lock:
             self._drop_upto = getattr(self, "_drop_gen", 0)     # раньше снимка: эти смены пути в нём уже есть (_run_drops)
             st = self.store.snapshot()

@@ -1994,6 +1994,9 @@ class DnsGuardsTest(unittest.TestCase):
         class T:
             def sendto(self, data, addr):
                 sent.append(addr)
+
+            def is_closing(self):
+                return False
         srv.connection_made(T())
 
         async def go():

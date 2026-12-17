@@ -605,6 +605,7 @@ def restore_backup(req):
     notes = _plan_ports(t, sc, cur, off, wg, sx)
 
     moved = store.mutate(lambda st: restore_state(st, new))
+    engine.tell()               # настройка копии, которой больше нет, была включена (Store: TELL)
     engine.traffic.replace(b.get("traffic") or {})
     if moved:
         engine.event("warn", Msg("ev.restored_addrs", where=moved[:6], n=len(moved)))
