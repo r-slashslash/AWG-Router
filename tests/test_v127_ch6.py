@@ -352,8 +352,15 @@ class NoisyClientTest(unittest.TestCase):
         p = proxy(Servers(s1=self.dead), ups=(S1,))
         full = dnsproxy.PER_CLIENT + dnsproxy.PER_CLIENT_WAIT
         self.assertEqual(full, 72)
-        p.active, p.inflight = {"a": full, "b": 7, "c": 8}, 100
-        self.assertEqual([p._full(x) for x in "abcd"], ["client_full", None, None, None])
+
+        def names(n, age):
+            recs = {dnsproxy.Asking(): None for _ in range(n)}
+            if recs:
+                next(iter(recs)).started -= age
+            return recs
+        p.active, p.inflight = {"a": names(full, 3), "b": names(7, 3), "c": names(8, 3), "e": names(200, 1)}, 250
+        self.assertEqual([p._full(x) for x in "abcde"], ["client_full", None, None, None, None])     # «e» — всплеск: имена идут
+        p.active.pop("e")
         p.inflight = dnsproxy.MAX_INFLIGHT // 2                 # занята половина: у кого восемь — хватит, остальным — есть
         self.assertEqual([p._full(x) for x in "abcd"], ["client_full", None, "client_full", None])
         p.inflight = dnsproxy.MAX_INFLIGHT
@@ -364,17 +371,31 @@ class NoisyClientTest(unittest.TestCase):
         p = proxy(srv)
 
         async def go():
-            ts = [asyncio.ensure_future(ask(p, f"dead{i}.example", "10.8.1.9")) for i in range(80)]
-            await asyncio.sleep(0.02)
+            ts = [asyncio.ensure_future(ask(p, f"dead{i}.example", "10.8.1.9")) for i in range(72)]
+            await asyncio.sleep(0.15)
+            ts += [asyncio.ensure_future(ask(p, f"more{i}.example", "10.8.1.9")) for i in range(8)]
+            await asyncio.sleep(0.01)
             early = sum(t.done() for t in ts)
             other = await ask(p, "live.example", "10.8.1.5")
             await asyncio.gather(*ts)
             return early, other
-        early, other = run(srv, go())
-        self.assertEqual((early, p.stats["client_full"]), (8, 8))       # 72 в пути, 8 — сразу отказ
+        with mock.patch.object(dnsproxy, "LATE", 0.1):
+            early, other = run(srv, go(), enc=1.0)
+        self.assertEqual((early, p.stats["client_full"]), (8, 8))       # 72 в пути и стоят — новым отказ сразу
         self.assertEqual(other[0], 0)
         self.assertNotIn("inflight_full", p.stats)
-        self.assertEqual(p._recent()[0], 1 + p._recent()[1])    # отказ за свою очередь — не «имя без ответа»
+        self.assertLessEqual(p._recent()[1], 16)                # отказ за свою очередь — не «имя без ответа»
+        idle(self, p)
+
+    def test_a_burst_of_one_client_is_answered(self):
+        """200 новых имён разом от одного клиента: программа свободна — отвечено всё, ни одного отказа."""
+        srv = Servers(s1=lambda n: 0.02, s2=lambda n: 0.02)
+        p = proxy(srv)
+
+        async def go():
+            return await asyncio.gather(*(ask(p, f"n{i}.example") for i in range(200)))
+        self.assertEqual([r for r, _ in run(srv, go(), enc=3.0, queue=0.5)], [0] * 200)
+        self.assertNotIn("client_full", p.stats)
         idle(self, p)
 
     def test_same_name_of_a_neighbour_does_not_wait_in_a_foreign_queue(self):
