@@ -67,6 +67,17 @@ def reach(secs):
     return None
 
 
+def recs() -> str:
+    """Запись выключателя AmneziaWG без содержимого last (в нём ключ сервера)."""
+    import re
+    from app import system
+    r = dict(system.awg_off_load())
+    if "last" in r:
+        m = re.search(r"^ListenPort\s*=\s*(\d+)", str(r["last"]), re.M)
+        r["last"] = f"<config, port {m.group(1) if m else '?'}>"
+    return str(r or "none")
+
+
 def evs(E, n=6):
     return [str(e.get("msg"))[:80] for e in list(getattr(E, "events", []))[-n:]]
 
@@ -96,7 +107,7 @@ def h32(E):
     back = reach(30)
     s.close()
     res(f"H32: client before {t}s; port {newp} saved while off (pending {r.get('pending')}) and held by own UDP socket; on — "
-        f"listen ports seen {seen}; now {lport()}; config port {system.awg_off_load() or 'record gone'}; client on the old port "
+        f"listen ports seen {seen}; now {lport()}; config port {recs()}; client on the old port "
         f"at +{back}s; events {evs(E)}; leaks (block, exit) {m.leaks()}; +{round(time.time() - t0, 1)}s")
 
 
@@ -122,6 +133,120 @@ def h20(E):
     res(f"H20: port {h.AWG_PORT} held by a foreign UDP socket; on — after 40 s: {mid}; WireGuard client via exit "
         f"{sum(wg)}/{len(wg)}; port freed — AmneziaWG client at +{back}s (from +{round(t1 - t0, 1)}s); events {evs(E, 4)}; "
         f"leaks {m.leaks()}")
+
+
+def svc(unit) -> str:
+    h = H
+    return (h.sh("systemctl", "is-active", unit, check=False).stdout.strip() + "/"
+            + h.sh("systemctl", "is-enabled", unit, check=False).stdout.strip())
+
+
+def ipt(net=None) -> dict:
+    """Правила iptables серверов на хосте: сколько с awg0 и awgw0 и сколько MASQUERADE."""
+    h = H
+    f = h.sh("iptables", "-S", "FORWARD", check=False).stdout
+    n = h.sh("iptables", "-t", "nat", "-S", "POSTROUTING", check=False).stdout
+    return {"awg0": f.count(" awg0 "), "awgw0": f.count(" awgw0 "), "masq": sum("-s 10." in x and "MASQ" in x for x in n.splitlines())}
+
+
+def wg_exit():
+    return s2h.ok_exit(H.probe(H.WC_NS, "tcp", H.S_EXIT, "8080", "-", "1"))
+
+
+def h40(E):
+    """Ч2а5.03: остановка службы висит без срока (ExecStop спит раньше своей остановки, TimeoutStopSec=infinity) — выключатель
+    отвечает за ~10 с, интерфейс и правила прочь, остальное в это время работает, включить снова можно."""
+    h = H
+    for name, unit, ifc, off, on in (
+            ("WireGuard", "awg-router-wg", "awgw0", lambda: E.srv.update_wg({"on": False}), lambda: E.srv.update_wg({"on": True})),
+            ("AmneziaWG", "awg-quick@awg0", "awg0", lambda: E.srv.update_server({"awg_on": False}),
+             lambda: E.srv.update_server({"awg_on": True}))):
+        on()
+        E.wake.set()
+        up0 = reach(60) if ifc == "awg0" else next((i for i in range(40) if wg_exit() or time.sleep(1)), None)
+        cat = h.sh("systemctl", "cat", unit, check=False).stdout
+        orig = [x for x in cat.splitlines() if x.startswith("ExecStop=") and x != "ExecStop="]
+        dd = f"/etc/systemd/system/{unit}.service.d"
+        os.makedirs(dd, exist_ok=True)
+        with open(dd + "/zz-hang.conf", "w") as f:
+            f.write("[Service]\nExecStop=\nExecStop=/bin/sleep 100003\n" + "\n".join(orig) + "\nTimeoutStopSec=infinity\n")
+        h.sh("systemctl", "daemon-reload")
+        r0, m = ipt(), h.Mark()
+        t0 = time.time()
+        try:
+            off()
+            err = "off"
+        except Exception as e:  # noqa: BLE001
+            err = f"{type(e).__name__}: {getattr(e, 'msg', e)}"[:200]
+        dt = round(time.time() - t0, 1)
+        gone = None
+        while time.time() - t0 < 40:
+            if not os.path.isdir(f"/sys/class/net/{ifc}"):
+                gone = round(time.time() - t0, 1)
+                break
+            time.sleep(0.2)
+        time.sleep(1)
+        r1, s1 = ipt(), svc(unit)
+        hits = sum((awg_probe().startswith("SITE") if ifc == "awg0" else wg_exit()) for _ in range(5))
+        other = sum((wg_exit() if ifc == "awg0" else awg_probe().startswith("SITE")) for _ in range(5))
+        time.sleep(15)
+        os.unlink(dd + "/zz-hang.conf")
+        h.sh("systemctl", "daemon-reload")
+        ev = evs(E, 6)
+        on()
+        E.wake.set()
+        back = reach(60) if ifc == "awg0" else next((i for i in range(60) if wg_exit() or time.sleep(1)), None)
+        time.sleep(8)
+        r2 = ipt()
+        ok = (up0 is not None and err == "off" and dt < 15 and gone is not None and gone < 20 and r1[ifc] == 0 and hits == 0
+              and other > 0 and back is not None and r2 == r0 and m.leaks() == (0, 0))
+        res(f"H40 {name}: client before at +{up0}; the stop hangs (own ExecStop after it: {len(orig)}); the switch answered in {dt}s "
+            f"({err}); {ifc} gone at +{gone}s; service {s1}; rules before {r0}, off {r1}, on again {r2}; its client reached while off "
+            f"{hits}/5, the other server's client {other}/5; on again — client at +{back}s, service {svc(unit)}; leaks {m.leaks()}; "
+            f"events {ev} — {'ok' if ok else 'FAIL HANG'}")
+
+
+def h41(E):
+    """Ч6.05 на хосте: сервер выключен и на другом порту — порт из копии ждёт включения, клиент со старым конфигом подключается."""
+    from app.api import backup
+    h = H
+    backup.engine, backup.store = E, E.store
+
+    class Req:
+        def __init__(self, body):
+            self.body = body
+
+        def json(self, limit=None):
+            return self.body
+    E.srv.update_server({"awg_on": True})
+    E.wake.set()
+    was = reach(60)
+    b = backup.make_backup()
+    for label, on_in_backup in (("on in the backup", True), ("off in the backup", False)):
+        E.srv.update_server({"port": h.AWG_PORT + 9})
+        time.sleep(6)
+        E.srv.update_server({"awg_on": False})
+        time.sleep(4)
+        b["state"]["settings"]["awg_on"] = on_in_backup
+        t0 = time.time()
+        try:
+            out = backup.restore_backup(Req({"backup": b, "server": True, "server_wg": False, "server_socks": False}))
+        except Exception as e:  # noqa: BLE001
+            out = {"error": f"{type(e).__name__}: {getattr(e, 'msg', e)}"[:200]}
+        dt, mid = round(time.time() - t0, 1), recs()
+        if not on_in_backup:
+            time.sleep(6)
+            off_ok = awg_probe().startswith("SITE") is False
+            E.srv.update_server({"awg_on": True})
+        else:
+            off_ok = True
+        E.wake.set()
+        t = reach(60)
+        time.sleep(3)
+        ok = out.get("ok") and "ports" not in out and off_ok and t is not None and lport() == str(h.AWG_PORT) and recs() == "none"
+        res(f"H41 {label}: client before {was}; restored in {dt}s { {k: out[k] for k in ('ok', 'restarted', 'ports', 'notes', 'error') if k in out} }; "
+            f"record right after {mid}; client with the old config at +{t}s; listen port {lport()}; record {recs()}; events {evs(E, 5)} — "
+            f"{'ok' if ok else 'FAIL PORT'}")
 
 
 def h02(E, ths, path):
@@ -193,7 +318,7 @@ def h02(E, ths, path):
             f"cut {svc}; switch {sw}; awg0 present spans {spans[:4]}; client reached after the cut while off {len(open_hits)} "
             f"{open_hits[:3]}; now awg0 {os.path.isdir('/sys/class/net/awg0')}, service "
             f"{h.sh('systemctl', 'is-enabled', 'awg-quick@awg0', check=False).stdout.strip()}, record "
-            f"{system.awg_off_load() or 'none'}; leaks {m.leaks()}; events {evs(E, 5)}")
+            f"{recs()}; leaks {m.leaks()}; events {evs(E, 5)}")
     return E, ths
 
 
@@ -208,7 +333,8 @@ def main(h, eng, st, passes, wpk, apk, wip, aip, procs) -> None:
     ths = s2h.loop_start(eng)
     E = eng
     try:
-        for name, fn in (("H32", lambda: h32(E)), ("H20", lambda: h20(E))):
+        for name, fn in (("H32", lambda: h32(E)), ("H20", lambda: h20(E)), ("H40", lambda: h40(E)),
+                         ("H41", lambda: h41(E))):
             if want(name) or "khost" in ONLY:
                 try:
                     fn()
