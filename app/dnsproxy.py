@@ -1077,15 +1077,16 @@ class Proxy:
 
     def _full(self, ip: str) -> str | None:
         """Имя клиента ip не взять: имя счётчика отказа. inflight_full — в пути уже MAX_INFLIGHT имён; client_full — отказ только
-        ему: у него в пути PER_CLIENT + PER_CLIENT_WAIT и самое старое ждёт дольше LATE, а когда занята половина мест, — уже
+        ему: у него в пути PER_CLIENT + PER_CLIENT_WAIT и самое старое — дольше QUEUE_WAIT, а когда занята половина мест, — уже
         PER_CLIENT (вторая половина — тем, у кого в пути мало). None — взять. Срок — чтобы не отказывать всплеску: сотня новых имён
-        разом (браузер вернул вкладки, дом за роутером) проходит за доли секунды (без срока — 28 отказов из 100)."""
+        разом (браузер вернул вкладки, дом за роутером) приходит за миг (без срока — 28 отказов из 100). Больше срок — хуже: поток
+        одного клиента копил очередь в 256 имён, и лишние шли ко второму серверу, по рукопожатию TLS на имя (VPS, 1 vCPU)."""
         n, mine = self.__dict__.get("inflight", 0), self.__dict__.setdefault("active", {}).get(ip) or ()
         if n >= MAX_INFLIGHT:
             return "inflight_full"
         if len(mine) >= PER_CLIENT and n >= MAX_INFLIGHT // 2:
             return "client_full"
-        if len(mine) >= PER_CLIENT + PER_CLIENT_WAIT and time.monotonic() - next(iter(mine)).started > LATE:
+        if len(mine) >= PER_CLIENT + PER_CLIENT_WAIT and time.monotonic() - next(iter(mine)).started > QUEUE_WAIT:
             return "client_full"
         return None
 

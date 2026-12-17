@@ -358,7 +358,7 @@ class NoisyClientTest(unittest.TestCase):
             if recs:
                 next(iter(recs)).started -= age
             return recs
-        p.active, p.inflight = {"a": names(full, 3), "b": names(7, 3), "c": names(8, 3), "e": names(200, 1)}, 250
+        p.active, p.inflight = {"a": names(full, 3), "b": names(7, 3), "c": names(8, 3), "e": names(200, 0.3)}, 250
         self.assertEqual([p._full(x) for x in "abcde"], ["client_full", None, None, None, None])     # «e» — всплеск: имена идут
         p.active.pop("e")
         p.inflight = dnsproxy.MAX_INFLIGHT // 2                 # занята половина: у кого восемь — хватит, остальным — есть
@@ -379,8 +379,7 @@ class NoisyClientTest(unittest.TestCase):
             other = await ask(p, "live.example", "10.8.1.5")
             await asyncio.gather(*ts)
             return early, other
-        with mock.patch.object(dnsproxy, "LATE", 0.1):
-            early, other = run(srv, go(), enc=1.0)
+        early, other = run(srv, go(), enc=1.0)
         self.assertEqual((early, p.stats["client_full"]), (8, 8))       # 72 в пути и стоят — новым отказ сразу
         self.assertEqual(other[0], 0)
         self.assertNotIn("inflight_full", p.stats)

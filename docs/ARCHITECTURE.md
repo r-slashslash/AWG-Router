@@ -280,8 +280,8 @@ its check, it is asked last on that path until it answers again (checked again e
 slow name moves nothing, and all silent keeps the order as written. The **Server** tab names such a server and the way it
 doesn't answer (`last` in the program's counters file → `dns_last`).
 One client doesn't take the names of the others (1.27.0): places at a DNS server on one path are dealt by client
-(`dnsproxy.Seats`): eight at once, more while plenty are free, the rest of its names wait, and past 64 waiting only that client is
-refused. A name that waits for a place longer than `QUEUE_WAIT` goes to the next server (`Busy`: not "silent", no check). When many
+(`dnsproxy.Seats`): eight at once, more while plenty are free, the rest of its names wait; when 64 wait and stand still for over two
+seconds, only that client is refused. A name that waits for a place longer than `QUEUE_WAIT` goes to the next server (`Busy`: not "silent", no check). When many
 names get no answer, the **Server** tab says what share (`recent` in the counters file → `unanswered`).
 Until 1.27.0 there were two more settings here (removed, owner's decision 2026-12-05): the **DNS filter** (the `dom4`
 set in its own table `awgr_dom` with a mark bit) and the **Fallback DNS for "Direct"**. An update drops them from the
