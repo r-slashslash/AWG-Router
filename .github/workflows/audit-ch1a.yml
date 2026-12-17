@@ -7,6 +7,7 @@
 #   phase:z - host mode: the kernel's connection table (nf_conntrack_max) on a machine with 1 GB, the VPS as it was.
 #   phase:p6 - part 6 of the decisions: the receive queue of 512 KB, one client's reverse names, the connection table raised by the panel,
 #             a real reboot, the VPS as it was.
+#   phase:q6 - the short one: 300 names a second from one client, reverse names next to another, no reboot, the VPS as it was.
 #   phase:cl - clean up after a failed phase.
 # Delete together with the branch audit-tmp-ch1a-vps; the owner deletes the tag.
 name: audit-ch1a-vps
@@ -20,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'phase:w') || contains(github.event.head_commit.message, 'phase:x') || contains(github.event.head_commit.message, 'phase:y') || contains(github.event.head_commit.message, 'phase:z') || contains(github.event.head_commit.message, 'phase:p6')
+    if: contains(github.event.head_commit.message, 'phase:w') || contains(github.event.head_commit.message, 'phase:x') || contains(github.event.head_commit.message, 'phase:y') || contains(github.event.head_commit.message, 'phase:z') || contains(github.event.head_commit.message, 'phase:p6') || contains(github.event.head_commit.message, 'phase:q6')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -489,6 +490,83 @@ jobs:
       - name: The receive queue
         if: always()
         run: $V rcvsize
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The connection table as before the stand
+        if: always()
+        run: $V ctroom back
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  q1:
+    if: ${{ !cancelled() && needs.images.result == 'success' && contains(github.event.head_commit.message, 'phase:q6') }}
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The empty folder a failed run of the stand left
+        run: sudo rmdir /opt/awg-router/data/rec /opt/awg-router/data /opt/awg-router 2>/dev/null || true; ls -d /opt/awg-router || true
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The connection table before the stand
+        run: $V ctroom save
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (host mode, the kernel module)
+        run: $V pre host
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch
+        run: $V up branch
+      - name: WireGuard client
+        run: $V wgprep
+      - name: A list of 300 000 domains, Direct
+        run: $V dlist
+      - name: The connection table with the panel
+        if: always()
+        run: $V ctroom branch
+      - name: The receive queue
+        if: always()
+        run: $V rcvsize
+      - name: Host - 300 names/s
+        if: always()
+        run: $V hops "queue of the branch" 8
+      - name: One client's reverse names, DoH Cloudflare
+        if: always()
+        run: $V ptr "host DoH Cloudflare" doh "1.1.1.1, 1.0.0.1"
       - name: Logs
         if: always()
         run: $V logs
