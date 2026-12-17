@@ -1,0 +1,68 @@
+name: Audit p9 mutation
+on:
+  push:
+    branches: [audit-tmp-ch-p9-mut]
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Python (ruff)
+        run: |
+          python -m pip install -q ruff==0.16.9
+          ruff check . --output-format github
+
+      - name: Interface scripts (eslint)
+        run: |
+          node --version
+          npx --yes eslint@10.1.0 app/static
+
+      # -W печатает каждый незакрытый файл и сокет, но прогон от этого не краснеет (предупреждение приходит при сборке
+      # мусора) — их ищет в журналах шаг «No unclosed files or sockets» (Ч0.01): на сервере, который работает месяцами, такая
+      # утечка в программе кончается «слишком много открытых файлов»
+      - name: Unit tests (the image's Python)
+        run: |
+          set -o pipefail
+          python -W always::ResourceWarning -m unittest discover tests 2>&1 | tee "$RUNNER_TEMP/unit.log"
+
+      # копия этой версии в коде прошлого выпуска (1.27.0, С16: откат на прошлую версию с копией этой): настоящий код
+      # последнего выпуска, кроме этой версии (tests/test_v127_backup.py, PrevReleaseTest; пропуск здесь — ошибка); с ним же —
+      # «вперёд, назад и снова вперёд» на одном файле состояния (tests/test_v127_ch8.py, OnceCopiedTest)
+      - name: The previous release reads this version's backup and state
+        run: |
+          ver=$(python -c "from app.version import VERSION; print(VERSION)")
+          prev=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                 | grep -vx "v$ver" | sort -V | tail -1)
+          echo "previous release: $prev"
+          git fetch -q --depth 1 origin "refs/tags/$prev:refs/tags/$prev"
+          mkdir -p "$RUNNER_TEMP/prev"
+          git archive "$prev" | tar -x -C "$RUNNER_TEMP/prev"
+          set -o pipefail
+          AWGR_PREV_SRC="$RUNNER_TEMP/prev" AWGR_TEST_PREV=1 python -W always::ResourceWarning -m unittest \
+            tests.test_v127_backup.PrevReleaseTest tests.test_v127_ch8.OnceCopiedTest -v 2>&1 | tee "$RUNNER_TEMP/prev.log"
+
+      # QUIC клиента и сервера есть в OpenSSL 3.5+ образа панели, а не в системной libssl машины GitHub: DoH по HTTP/3
+      # (tests/test_doh_http.py, H3Test) — в самом базовом образе из Dockerfile; пропуск там — ошибка (AWGR_TEST_H3)
+      - name: DoH over HTTP/2 and HTTP/3 (the panel image's OpenSSL)
+        run: |
+          set -o pipefail
+          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | sed -n 1p)
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e AWGR_TEST_H3=1 -v "$PWD:/w:ro" -w /w "$img" sh -c \
+            'apk add -q --no-cache openssl >/dev/null && python3 -c "import ssl; print(ssl.OPENSSL_VERSION)" &&
+             python3 -W always::ResourceWarning -m unittest tests.test_doh_http -v' 2>&1 | tee "$RUNNER_TEMP/doh.log"
+
+      - name: No unclosed files or sockets
+        run: |
+          if grep -n -A2 'ResourceWarning: ' "$RUNNER_TEMP"/unit.log "$RUNNER_TEMP"/prev.log "$RUNNER_TEMP"/doh.log; then
+            echo "::error::a file or a socket is left open (the lines above)"
+            exit 1
+          fi
+

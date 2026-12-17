@@ -70,8 +70,7 @@ def conntrack_room(need: int = CT_MIN, base: str = "/proc/sys/net/netfilter") ->
     стал бы длинным. → True — сделано (или нельзя: LXC, только чтение); False — таблицы ещё нет (модуль не загружен)."""
     path = os.path.join(base, "nf_conntrack_max")
     try:
-        with open(path) as f:
-            now = int(f.read())
+        now = int(open(path).read())
     except (OSError, ValueError):
         return False
     if now >= need:
