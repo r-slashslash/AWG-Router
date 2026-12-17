@@ -96,7 +96,8 @@ class OwnNetTest(unittest.TestCase):
                 ("awgr12", "10.8.4.7/32")]
         for n in ("10.8.1.0/24", "10.8.2.0/24", "10.255.255.0/24", "10.8.3.0/24", "10.8.4.0/24"):
             self.assertIsNone(self.clash(n, mine), n)
-        self.assertEqual(self.clash("10.9.0.0/24", [("awgrouter", "10.9.0.1/24")]), "10.9.0.0/24")       # чужой с похожим именем
+        for name in ("awgrouter", "awg0-lan", "awgw01", "awgr1x"):                                        # чужие с похожим именем
+            self.assertEqual(self.clash("10.9.0.0/24", [(name, "10.9.0.1/24")]), "10.9.0.0/24", name)
         self.assertEqual(self.clash("10.9.0.0/24", [("wg7", "10.9.0.1/24")]), "10.9.0.0/24")
         self.assertIsNone(self.clash("10.9.0.0/24", [("wg7", "10.9.0.1/24")], skip=("wg7",)))            # AWG_IFACE
 
@@ -147,6 +148,14 @@ class ServerSubnetTest(ta2.ApiBase):
         a = self.off(conf=tr.CONF.replace("10.8.1.0/24", "172.17.0.0/16"))
         self.m.update_server({"address": "172.17.0.0/16", "port": 51821})
         self.assertEqual(ta2.conf_of(a).port, 51821)
+
+    def test_the_server_itself_with_another_interface_name(self):
+        """AWG_IFACE: адрес самого сервера — не «сеть этого сервера», как бы его интерфейс ни назывался."""
+        a = self.off()
+        with mock.patch.object(wginput, "host_addrs", return_value=addrs(("wg7", "10.9.0.1/24"))):
+            self.assertEqual(self.m.subnet_clash("10.9.0.0/24", []), ("here", "10.9.0.0/24"))
+            a.iface = "wg7"
+            self.assertIsNone(self.m.subnet_clash("10.9.0.0/24", []))
 
     def test_demo_asks_nobody(self):
         self.e.target = mock.Mock(kind="demo", spec=["kind"])
@@ -386,6 +395,13 @@ class MoveWithEditTest(ta.TmpData):
             awgserver.retarget_nat(sc, "10.8.1.0/24", net)
             sc.set("Address", net)
         return sc.render()
+
+    def test_the_record_of_the_other_mode_is_not_this_servers(self):
+        sc = awgserver.parse(self.edit(self.BASE))
+        with mock.patch.object(system, "awg_off_load", return_value={"mode": "container", "last": self.BASE}):
+            self.assertEqual(movehost.pending_last(sc, "container").port, 4712)
+            self.assertIsNone(movehost.pending_last(sc, "host"))
+            self.assertIsNone(movehost.pending_last(awgserver.parse(self.BASE), "container"))     # ждать нечему
 
     def to_host(self, off=True):
         files = {}
@@ -647,7 +663,7 @@ class WgSummaryTest(p5.Shell):
 # ============================================================================================ Ч2б.01, Ч6.33: чужое поле и пустой порт
 class ForeignKeysTest(unittest.TestCase):
     def put(self, body):
-        srv = mock.Mock(KEYS=users.ServerManager.KEYS)
+        srv = mock.Mock()
         srv.update_server.return_value = srv.update_wg.return_value = srv.update_socks.return_value = {}
         eng = mock.Mock(srv=srv)
         with mock.patch.object(server_api, "engine", eng), mock.patch.object(server_api, "tls", mock.Mock()), \
@@ -664,7 +680,7 @@ class ForeignKeysTest(unittest.TestCase):
         return cm.exception.detail.key, cm.exception.field
 
     def test_at_its_field(self):
-        for body, field in (({"bogus": 1}, "bogus"), ({"accept": {"internet": False}}, "accept"), ({"dom_filter": True}, "dom_filter"),
+        for body, field in (({"bogus": 1}, "bogus"), ({"accept": {"internet": False}}, "accept"), ({"wg": {"dom_filter": True}}, "wg.dom_filter"),
                             ({"wg": {"client_dns": "9.9.9.9"}}, "wg.client_dns"), ({"wg": {"accept": {}}}, "wg.accept"),
                             ({"wg": {"awg_on": True}}, "wg.awg_on"), ({"wg": {"params": {}}}, "wg.params"), ({"on": True}, "on"),
                             ({"socks": {"client_mtu": 1300}}, "socks.client_mtu"), ({"client_mtu": 1300, "wg": {"bogus": 1}}, "wg.bogus")):
@@ -792,6 +808,8 @@ class BackupSubnetTest(tb.Base):
                                                 awgserver.parse("[Interface]\nAddress = 172.17.3.0/24\n")))
         with self.assertRaises(HTTPError):
             backup._check_subnets(awgserver.parse("[Interface]\nAddress = 172.17.3.0/24\n"), None, None, None)
+        self.assertTrue(self.restore(self.awg_backup("172.17.3.0/24"), server=True, server_wg=False)["ok"])
+        self.assertEqual(self.awg_net(), "172.17.3.0/24")
 
 
 if __name__ == "__main__":

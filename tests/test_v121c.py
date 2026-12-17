@@ -219,7 +219,7 @@ class BadTypesTest(unittest.TestCase):
 
     def test_removed_dns_fields_ignored(self):
         """«Фильтр по DNS» и запасной DNS для «Напрямую» убраны в 1.27.0: их поля от старой страницы в браузере
-        (открыта до обновления) не сохраняются и не ломают сохранение — как любое неизвестное поле."""
+        (открыта до обновления) не сохраняются и не ломают сохранение (неизвестное поле — ошибка: test_v127_ch7)."""
         for v in (True, "false", None, [], {}):
             server.put_server(Req({"dom_filter": v, "fallback_dns_on": v, "fallback_dns": v}))
         s = panel.store.snapshot()["settings"]

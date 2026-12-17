@@ -10,8 +10,8 @@ from ..checks import bad
 from ..i18n import Msg, MsgError, msg_of
 from ..panel import (app, engine, panel_url, store, tls, updates,
                      user_errors, write_status)
-from ..users import UserError
-from ..store import Store
+from ..users import ServerManager, UserError
+from ..store import DNS_GONE_SETTINGS, Store
 from ..version import VERSION
 from .. import checks, protos, srcaddr
 
@@ -99,12 +99,13 @@ def put_server(req):
     body = req.json()
     if isinstance(body, dict):
         # только поля своего протокола (ServerManager.KEYS): чужое или с опечаткой — ошибка у поля до первой записи, а не
-        # молчаливое «сохранено» (у SOCKS5 нет MTU и keepalive; DNS — общий, вверху тела; Ч2б.01)
+        # молчаливое «сохранено» (у SOCKS5 нет MTU и keepalive; DNS — общий, вверху тела; Ч2б.01). Настройки, которых
+        # в 1.27.0 больше нет, — от страницы, открытой до обновления: пропускаются и её «Сохранить» не ломают
         for p in protos.PROTOS:
             sub = body if p == "awg" else body.get(p)
             for k in sub if isinstance(sub, dict) else ():
                 f = str(k) if p == "awg" else f"{p}.{k}"
-                if k not in engine.srv.KEYS[p] and not (p == "awg" and k in BLOCKS):
+                if k not in ServerManager.KEYS[p] and not (p == "awg" and (k in BLOCKS or k in DNS_GONE_SETTINGS)):
                     bad("err.bad_value", field=f)
                 if k == "address" and not sub[k]:
                     bad("srv.bad_subnet", field=f)      # пустая подсеть — ошибка, а не «сохранено» (Ч6.33)
