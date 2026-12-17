@@ -499,8 +499,11 @@ class ExitDownTest(unittest.TestCase):
             self.assertNotIn("{", notify.render(l, "exit_down", "h", name="DE"))
 
     def test_socks_exit_says_after_the_state_is_written(self):
+        # два выхода — резерв друг у друга, один уже лежит: до записи ответом был бы сам только что упавший
         u = {**self.st["upstreams"][1], "config": "socks5://198.51.100.9:1080"}
         self.st["upstreams"][1] = u
+        self.st["upstreams"][0]["fallback"] = "up:b"
+        self.e.health["a"] = {"healthy": False, "state": "stale"}
         r = UpRT(5, "h", "k")
         r.socks_ip, r.started = "198.51.100.9", 0
         r.proc = None
@@ -509,7 +512,7 @@ class ExitDownTest(unittest.TestCase):
         with mock.patch.object(tunnels.config, "DRY_RUN", False):
             self.e._socks_health(None, u, r, 1001.0, links={r.iface: {}}, st=self.st)
         (lv, m), = self.e.events
-        self.assertEqual((lv, m.key, m.p["then"].key, m.p["uid"]), ("warn", "ev.upstream_failed", "ev.then_via", "b"))
+        self.assertEqual((lv, m.key, m.p["then"].key, m.p["uid"]), ("warn", "ev.upstream_failed", "ev.then_none", "b"))
 
     def failed(self, err="boom", quiet=False, uid="b"):
         self.e._up_fail = getattr(self.e, "_up_fail", {})
@@ -832,9 +835,9 @@ class EngineBlockTest(unittest.TestCase):
     def test_install_does_not_redraw_the_tab(self):
         out = page("""const b = el(); let drawn = 0; b.replaceWith = () => { drawn++; }; b.outerHTML = "old"; DOM["#engine"] = b;
             Q.other = [{ state: "running", log: [] }, { state: "running", log: [] }, { state: "done", log: ["ok"] }]; engWatching = false; engWatch();
-            await pass(9000); return [LOG.render, drawn, CALLS.filter((c) => c[0] === "refresh")];""", view(), state=self.ENG)
+            await pass(100); const first = drawn; await pass(9000); return [LOG.render, first, CALLS.filter((c) => c[0] === "refresh")];""", view(), state=self.ENG)
         self.assertEqual(out[0], 0)
-        self.assertGreaterEqual(out[1], 2)                                       # а блок «Движок» — обновляется
+        self.assertEqual(out[1], 1)                                              # а блок «Движок» — сразу, пока модуль ещё ставится
         self.assertEqual(out[2], [["refresh", True]])
 
     def test_buttons_ask_to_save_first(self):

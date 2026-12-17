@@ -157,8 +157,8 @@ class ServerMixin:
 
     def all_servers_off(self) -> bool:
         """Выключены все протоколы — работать некому (каждая новая установка): не «Работает»."""
-        servers = getattr(self, "servers", {})
-        return bool(servers) and all(servers.get(p) == "off" for p in protos.PROTOS)
+        servers = getattr(self, "servers", {})                     # пусто — цели ещё нет: не «выключены»
+        return all(servers.get(p) == "off" for p in protos.PROTOS)
 
     def _drop_module(self) -> None:
         """Сервер не поднимается на модуле ядра уже KERNEL_GIVE_UP перезапусков: модуль загружен — awg-quick
