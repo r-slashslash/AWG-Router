@@ -596,7 +596,7 @@ while True:
 """
 METER4 = g3a.CLIENT_LIB + r"""
 proxy, pf, user, pw, dst, outp, secs, bind = sys.argv[1:9]
-f = open(outp, "a", buffering=1); stop = time.time() + float(secs)
+f = open(outp, "a", buffering=1); stop = time.time() + float(secs); last = None
 def say(*a): f.write(" ".join([f"{time.time():.1f}", *map(str, a)]) + "\n")
 while time.time() < stop:
     got = 0
@@ -615,6 +615,7 @@ while time.time() < stop:
             got += len(d)
     except Exception as e:
         if got: say("CUT", round(got / 1e6, 1), type(e).__name__, str(e)[:30])
+        elif str(e)[:30] != last: last = str(e)[:30]; say("ERR", type(e).__name__, last)
         time.sleep(1)
 """
 
@@ -653,6 +654,8 @@ def lim():
         time.sleep(20)
         res(f"lim +{time.time() - t0:.0f}s: " + str({x["who"]: (x["peer"], round(x["mb"])) for x in json.load(open(log)) if not x["t1"]})[:600])
     C, t1 = json.load(open(log)), time.time()
+    st = stats()
+    res(f"lim the program: {({k: st.get(k) for k in ('accepted', 'auth_ok', 'auth_fail', 'auth_blocked', 'limited', 'sessions', 'connect', 'users')})}; view {str({k: g3b.view().get(k) for k in ('fails_day', 'fail_addrs_day', 'online', 'users', 'listening')})}")
     res(f"lim events: {[e for e in g3b.events(t0) if 'quota' in str(e)]}")
     ex, ex2, srv = g3b.EX, "198.51.100.6", None
     for w in want:
