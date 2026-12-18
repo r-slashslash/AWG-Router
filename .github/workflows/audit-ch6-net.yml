@@ -1,0 +1,71 @@
+# ВРЕМЕННЫЙ стенд проверки Ч, часть 6 (1.27.0): новые находки итоговой части — на настоящей новой установке кода dec0615 на машинах GitHub.
+# Основа — стенд части 3а (audit/p5c этапа 2.4). Группы — audit/ch3b/g3b.py; какие идут — слова «only:<id>» в сообщении коммита, без них —
+# все. Удалить с веткой audit-tmp-sh3-6.
+name: audit-ch6-net
+on:
+  push:
+    branches: [audit-tmp-sh3-6]
+permissions:
+  contents: read
+jobs:
+  stand:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: h-quiet, mode: host, group: quiet}
+          - {id: c-quiet, mode: container, group: quiet}
+          - {id: c-prune, mode: container, group: prune}
+          - {id: h-quiet2, mode: host, group: quiet2}
+          - {id: c-quiet2, mode: container, group: quiet2}
+          - {id: h-gone, mode: host, group: gone}
+          - {id: c-uncut, mode: container, group: uncut}
+          - {id: c-unmoved, mode: container, group: unmoved}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 75
+    name: ${{ matrix.id }}
+    env:
+      C5: sudo env C5_LOGS=/root/c5/logs bash audit/p5c/c5.sh ${{ matrix.mode }}
+      RUN: ${{ !contains(github.event.head_commit.message, 'only:') || contains(github.event.head_commit.message, format('only:{0};', matrix.id)) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: env.RUN == 'true'
+      - name: Docker version
+        if: env.RUN == 'true' && matrix.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine and the branch archive
+        if: env.RUN == 'true'
+        run: |
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; free -m | head -2
+          sudo mkdir -p /root/c5/logs
+          tar --exclude=./.git --exclude=./audit --exclude=./.github -czf /tmp/branch.tgz --transform 's,^\.,awg-router,' .
+          sudo cp /tmp/branch.tgz /root/c5/branch.tgz
+      - name: Install the branch
+        if: env.RUN == 'true'
+        run: $C5 install
+      - name: Networks
+        if: env.RUN == 'true'
+        run: $C5 net
+      - name: Dead exit, Direct list, DNS servers of the stand
+        if: env.RUN == 'true'
+        run: $C5 prep
+      - name: SOCKS5 on and users
+        if: env.RUN == 'true'
+        run: $C5 socks
+      - name: Group
+        if: env.RUN == 'true'
+        run: $C5 ch6 ${{ matrix.group }}
+      - name: Logs
+        if: always() && env.RUN == 'true'
+        run: $C5 logs | sed -E 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]+/<ep>/g' | tail -n 400
