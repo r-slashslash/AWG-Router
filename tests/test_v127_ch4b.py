@@ -279,7 +279,7 @@ class HostTakenTest(_Mode):
         self.host()
 
     def test_refused(self):
-        for kw in ({}, {"env_mode": "container"}, {"env_mode": "container", "RECONF": "1"}, {"env_mode": "host"}):
+        for kw in ({}, {"env_mode": "container"}, {"env_mode": "container", "RECONF": "1"}, {"env_mode": "host", "RECONF": "1"}):
             for tty in (False, True):
                 out, log = self.mode(tty=tty, AWGR_MODE="host", AWGR_MOVE="yes", **kw)
                 self.assertIn("DIE AWGR_MOVE=yes: the host has an AmneziaWG server already (", out)
@@ -329,6 +329,7 @@ class HostTakenTest(_Mode):
         self.assertIn("MODE=host MOVE= INSTALL=host\nREPLACE=1", out)
         out, _ = self.mode(env_mode="host", RECONF="1", AWGR_MODE="host", AWGR_REPLACE="yes")
         self.assertIn("MODE=host MOVE= INSTALL=host\nREPLACE=1", out)
+        write(os.path.join(self.tmp, "data", "state.json"), "{}")             # панель здесь уже работала — это обновление
         out, _ = self.mode(env_mode="host", AWGR_MODE="host", AWGR_REPLACE="yes")
         self.assertIn("MODE=host MOVE= INSTALL=\nREPLACE=0", out)
 
@@ -339,7 +340,7 @@ class ReplaceOnTheHostTest(p6._HostBase):
 
     NAME = "amnezia-awg2"
     FNS = (p5.UFW + sh_fn("conf_port") + sh_fn("module_version") + sh_fn("module_new_enough") + sh_fn("host_server_files") + sh_fn("host_server_aside")
-           + sh_fn("retire_host_server") + sh_fn("host_server_back") + sh_fn("hooks_note") + sh_fn("move_server") + 'AMN_STOPPED=""\n')
+           + sh_fn("host_unit_off") + sh_fn("retire_host_server") + sh_fn("host_server_back") + sh_fn("hooks_note") + sh_fn("move_server") + 'AMN_STOPPED=""\n')
 
     def setUp(self):
         super().setUp()
@@ -422,7 +423,9 @@ class ReplaceOnTheHostTest(p6._HostBase):
     def test_cut_at_every_step(self):
         """Питание пропало на любом шаге до включённой службы: следующий запуск возвращает и контейнер, и прежний сервер хоста."""
         kill = 'kill -9 $$'
-        cuts = {"before the stop": f'systemctl() {{ [ "$1" != stop ] || {kill}; command systemctl "$@"; }}\n',
+        own = 'timeout() { shift; "$@"; }; '                              # остановка идёт под timeout: он зовёт программу, а не функцию
+        cuts = {"before the stop": own + f'systemctl() {{ [ "$1" != stop ] || {kill}; command systemctl "$@"; }}\n',
+                "stopped, not set aside": own + f'systemctl() {{ command systemctl "$@"; [ "$1" != stop ] || {kill}; }}\n',
                 "set aside, not disabled": f'systemctl() {{ [ "$1" != disable ] || {kill}; command systemctl "$@"; }}\n',
                 "the container not stopped": f'docker() {{ [ "$1 ${{@: -1}}" != "update {self.NAME}" ] || {kill}; command docker "$@"; }}\n',
                 "renamed": f'mover() {{ :; }}; docker() {{ command docker "$@"; local r=$?; [ "$1" != rename ] || {kill}; return $r; }}\n'}
@@ -436,9 +439,10 @@ class ReplaceOnTheHostTest(p6._HostBase):
                     self.begin(first)
                     r, _ = self.go(pre)
                     self.assertNotIn("rc=", r.stdout, r.stdout + r.stderr)
-                    r, _ = self.recover(SYSTEMCTL_REFUSE="is-enabled")
+                    r, ls = self.recover(SYSTEMCTL_REFUSE="is-enabled")
                     self.old_is_back()
                     self.container_is_back()
+                    self.assertIn("systemctl enable --now awg-quick@awg0", ls)       # и работает: остановленный стоял до перезагрузки (Ш1.04)
                     self.assertEqual(self.env_mode(), mode, r.stdout + r.stderr)
                     self.assertFalse(os.path.exists(self.mode_from))
 
@@ -682,7 +686,7 @@ class BeforeReleaseTest(unittest.TestCase):
         self.assertEqual(wf.count("gh release create"), 1)
         self.assertIn("gh release create", ready)
         self.assertRegex(job(wf, "draft"), r"(?s)upload-artifact.*name: archive.*path: awg-router\.tar\.gz\*")
-        self.assertIn("needs.ready.result == 'success'", job(wf, "sbom-sign"))
+        self.assertIn("needs.ready.outputs.made == '1'", job(wf, "sbom-sign"))      # черновик сделал этот прогон (Ш1.05)
 
 
 if __name__ == "__main__":

@@ -523,7 +523,7 @@ class OldImageTest(unittest.TestCase):
         with open(os.path.join(tmp, "data", "old-images"), "w") as f:
             f.write("sha256:old\n")
         open(log, "w").close()
-        subprocess.run(["bash", "-uo", "pipefail", "-c", f"DIR={tmp} IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old\n" + blk
+        subprocess.run(["bash", "-uo", "pipefail", "-c", f"DIR={tmp} IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old SRV_NAME=amnezia-awg2 ROUTER=awg-router-net\n" + blk
                         + "old_image_gone\n"],
                        env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "DOCKER_LOG": log, "SOCKS_IMAGE": image},
                        check=True, timeout=30)

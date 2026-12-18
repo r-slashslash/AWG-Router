@@ -971,10 +971,44 @@ host_server_aside() { # $1 the new folder
   mkdir -p "$1" && chmod 700 "$1" || return 1
   while read -r f; do mv -f "$f" "$1/" || return 1; done < <(host_server_files)
 }
+# A server's service on the host stops for good: off at boot, and its interface gone within 15 s whatever systemd does. A stop that hangs,
+# or that failed before ("failed": its own wg-quick down never ran, and disable --now has nothing to do), left the interface up with its
+# port open and its NAT: after "Remove them too" the clients of a removed server went straight out until a reboot (Ч2а5.03). So the
+# interface decides, not systemd's answer; what is left goes here, with the iptables rules of its config (system.unit_off in the panel).
+# The rules go also when the interface is gone already: amneziawg-go killed (no memory left) never ran its PostDown, and every start added
+# one more set of them (Ш1.08) — but not while the unit is still stopping: that is a PostDown at work.
+# "stop": it stays on at boot — a move or a replacement cut off before the server's folder goes brings it back with the next boot.
+# Returns 1 when systemd did not stop it
+host_unit_off() { # $1 the unit, $2 its interface, $3 its config, $4 "stop" or nothing (off at boot too)
+  local rc=0 hung=0 net r t=()
+  command -v timeout >/dev/null && t=(timeout 15)
+  if [ "${4:-}" = stop ]; then ${t[@]+"${t[@]}"} systemctl stop "$1" >/dev/null 2>&1 || rc=$?
+  else ${t[@]+"${t[@]}"} systemctl disable --now "$1" >/dev/null 2>&1 || rc=$?; fi
+  [ "$rc" != 124 ] || hung=1
+  [ "$rc" = 0 ] || rc=1
+  if ip link show "$2" >/dev/null 2>&1; then
+    ip link del "$2" >/dev/null 2>&1
+    # nothing is left for the stop that hangs, and while it does the service can't start again
+    [ "$hung" = 0 ] || ${t[@]+"${t[@]}"} systemctl kill --signal=SIGKILL "$1" >/dev/null 2>&1
+  elif [ "$rc" != 0 ] && [ "$(${t[@]+"${t[@]}"} systemctl is-active "$1" 2>/dev/null)" = deactivating ]; then
+    return 1
+  fi
+  command -v iptables >/dev/null 2>&1 || return "$rc"
+  net="$(sed -n 's/^[[:space:]]*PostUp.* POSTROUTING -s \([0-9./]*\) .*/\1/p' "$3" 2>/dev/null | head -1)"
+  # shellcheck disable=SC2086
+  iptables -S FORWARD 2>/dev/null | awk -v i="$2" '$1 == "-A" && ($3 == "-i" || $3 == "-o") && $4 == i && / -j ACCEPT/ {$1 = "-D"; print}' \
+    | while read -r r; do iptables $r >/dev/null 2>&1; done
+  # shellcheck disable=SC2086
+  [ -z "$net" ] || iptables -t nat -S POSTROUTING 2>/dev/null | awk -v n="$net" '$1 == "-A" && $3 == "-s" && $4 == n && / -j MASQUERADE/ {$1 = "-D"; print}' \
+    | while read -r r; do iptables -t nat $r >/dev/null 2>&1; done
+  return "$rc"
+}
 # Stopped, set aside, and only then off at boot: cut off in between, the old server comes back with the next boot
 retire_host_server() { # $1 the folder to be (its own by default)
   local bak v; bak="${1:-$(dirname "$HOSTCONF").removed-$(date +%Y%m%d-%H%M%S)}"
-  systemctl stop awg-quick@awg0 >/dev/null 2>&1
+  # by the interface, not by systemd's answer: a stop that failed or hung left it up on the kernel module, and "stopped" was said of a
+  # server whose clients went on past the panel (Ш1.12)
+  host_unit_off awg-quick@awg0 awg0 "$HOSTCONF" stop
   if ! host_server_aside "$bak"; then
     systemctl start awg-quick@awg0 >/dev/null 2>&1
     die "Could not move $(dirname "$HOSTCONF") aside: the old AmneziaWG server runs again"
@@ -988,14 +1022,20 @@ retire_host_server() { # $1 the folder to be (its own by default)
   return 0
 }
 # A container's server takes the place of the one on the host (move_server with REPLACE_HOST, Ч4б.11) and did not come up, or the move was
-# cut off: the one set aside is back, on again if it was. Where it lies is in the third line of $MODE_FROM
+# cut off: the one set aside is back, on again if it was. Where it lies is in the third line of $MODE_FROM. With its config in place and
+# not in that folder it was cut off before the folder went, or after it came back: only the service is left to do — it stayed stopped until
+# a reboot, and cut off on the way back, off for good (Ш1.04). A config in both — another server is there: not touched
 host_server_back() {
   local a="" on="" d f; d="$(dirname "$HOSTCONF")"
   read -r a on < <(sed -n '3s/^aside //p' "${MODE_FROM:-/nonexistent}" 2>/dev/null) || true
-  [[ "$a" == "$d".removed-* ]] && [ ! -f "$HOSTCONF" ] && [ -f "$a/$(basename "$HOSTCONF")" ] || return 0
-  mkdir -p "$d"
-  for f in "$a"/*; do [ "${f##*/}" = "$(basename "$HOSTCONF")" ] || mv -f "$f" "$d/" || return 0; done
-  mv -f "$a/$(basename "$HOSTCONF")" "$HOSTCONF" || return 0      # last: cut off before it, the same again goes on
+  [[ "$a" == "$d".removed-* ]] || return 0
+  if [ -f "$a/$(basename "$HOSTCONF")" ]; then
+    [ ! -f "$HOSTCONF" ] || return 0
+    mkdir -p "$d"
+    for f in "$a"/*; do [ "${f##*/}" = "$(basename "$HOSTCONF")" ] || mv -f "$f" "$d/" || return 0; done
+    mv -f "$a/$(basename "$HOSTCONF")" "$HOSTCONF" || return 0      # last: cut off before it, the same again goes on
+  fi
+  [ -f "$HOSTCONF" ] || return 0
   rmdir "$a" 2>/dev/null
   [ "$on" != on ] || systemctl enable --now awg-quick@awg0 >/dev/null 2>&1
   ok "The AmneziaWG server that was on the host is back"
@@ -1084,7 +1124,11 @@ router_made_go() {
 # Where the folder goes is in the second line of the mark before it goes: with the server's config there the move is done, also
 # when the host has a config again (Ч4б.01). The panel of host mode comes back with the next boot, and one before 1.27.0, installed
 # straight into host mode, finds no server and makes a new, empty one on the port of that install (AWG_INIT_PORT) — taken for the
-# real one, the same command removed our container with every client in it and moved the empty one. It is set aside.
+# real one, the same command removed our container with every client in it and moved the empty one. It is set aside — only an empty
+# one: a server with clients there is somebody's, and which of the two stays is for the person to say (Ш1.07, Ш1.09: a mark left by an
+# earlier move stopped a working server, called empty). The mark is short-lived all the same: an uninstall removes it, and so does a move
+# back to the host before its first change (move_server; the first line of $MODE_FROM is "host" then, and with the server back in our
+# container the panel's rules of host mode are still to be taken off the host, as after the first move).
 # A switch of the mode stopped before it was done (stage 2.3, part 6c, Н8): .env names the new mode from the start of the
 # switch (it is written before Docker, the images and the moves), while the servers and the panel are still in the old one —
 # a cut, a power loss, or a stop that says "nothing was changed" (no image) left it so, and the next run took the switch as
@@ -1173,7 +1217,12 @@ recover_cut() {
       rm -f "$HOST_MOVE_MARK"
       warn "A move of the AmneziaWG server from the host into a container was cut off: the server on the host is back"
     else
+      if [ -f "$HOSTCONF" ] && grep -iE '^[[:space:]]*#?[[:space:]]*\[Peer\]' "$HOSTCONF" >/dev/null 2>&1; then
+        warn "The host has an AmneziaWG server with clients ($HOSTCONF), and an earlier move of the host's server into container $SRV_NAME was cut off"
+        die "Nothing was changed. To keep the server on the host: rm $HOST_MOVE_MARK; to set it aside: systemctl disable --now awg-quick@awg0 && mv $d $d.old. Then run the same command again"
+      fi
       HOST_MOVED=1
+      sed -i 's/^AWG_MODE=.*/AWG_MODE=container/' "$ENV_FILE" 2>/dev/null      # "host" already when a move back stopped before its first change
       if [ -f "$HOSTCONF" ]; then
         panel_pause                        # it would make one more
         host_unit_off awg-quick@awg0 awg0 "$HOSTCONF"
@@ -1197,6 +1246,9 @@ recover_cut() {
   if [ "$seen" = 0 ] && [ "$to" = host ] && command -v docker >/dev/null; then
     if recover_move; then host_server_back; else from=host; fi
   fi
+  # host mode before the switch, but no server on the host, and ours is here: it moved into our container in an earlier run that was cut off
+  # too. The panel of host mode has its rules on the host still — as after any move
+  if [ "$seen" = 0 ] && [ "$from" = host ] && [ ! -f "$HOSTCONF" ] && our_container "$SRV_NAME"; then from=container; HOST_MOVED=1; fi
   if [ "$seen" = 0 ] && [ "$from" = new ]; then
     sed -i "s/^AWG_MODE=.*/AWG_MODE=/" "$ENV_FILE" 2>/dev/null     # a new install: the same command asks the same again
   elif [ "$seen" = 0 ] && { [ "$from" = host ] || [ "$from" = container ]; } && [ -n "$to" ] && [ "$to" != "$from" ]; then
@@ -1254,27 +1306,6 @@ socks_down() {
   done
   command -v nft >/dev/null 2>&1 && nft delete table inet awgr_sport >/dev/null 2>&1
   return 0
-}
-# A server's service on the host stops for good: off at boot, and its interface gone within 15 s whatever systemd does. A stop that hangs,
-# or that failed before ("failed": its own wg-quick down never ran, and disable --now has nothing to do), left the interface up with its
-# port open and its NAT: after "Remove them too" the clients of a removed server went straight out until a reboot (Ч2а5.03). So the
-# interface decides, not systemd's answer; what is left goes here, with the iptables rules of its config (system.unit_off in the panel).
-# Returns 1 when systemd did not stop it
-host_unit_off() { # $1 the unit, $2 its interface, $3 its config
-  local rc=0 net r t=()
-  command -v timeout >/dev/null && t=(timeout 15)
-  ${t[@]+"${t[@]}"} systemctl disable --now "$1" >/dev/null 2>&1 || rc=1
-  ip link show "$2" >/dev/null 2>&1 || return "$rc"
-  ip link del "$2" >/dev/null 2>&1
-  command -v iptables >/dev/null 2>&1 || return "$rc"
-  net="$(sed -n 's/^[[:space:]]*PostUp.* POSTROUTING -s \([0-9./]*\) .*/\1/p' "$3" 2>/dev/null | head -1)"
-  # shellcheck disable=SC2086
-  iptables -S FORWARD 2>/dev/null | awk -v i="$2" '$1 == "-A" && ($3 == "-i" || $3 == "-o") && $4 == i && / -j ACCEPT/ {$1 = "-D"; print}' \
-    | while read -r r; do iptables $r >/dev/null 2>&1; done
-  # shellcheck disable=SC2086
-  [ -z "$net" ] || iptables -t nat -S POSTROUTING 2>/dev/null | awk -v n="$net" '$1 == "-A" && $3 == "-s" && $4 == n && / -j MASQUERADE/ {$1 = "-D"; print}' \
-    | while read -r r; do iptables -t nat $r >/dev/null 2>&1; done
-  return "$rc"
 }
 wg_host_down() {
   local wgd="${WG_DATA:-$DIR/awg-server/wg}" wgu="${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" rc=0
@@ -1386,8 +1417,10 @@ image_gone() { # $1 the image's Id
 }
 # The server's copies set aside along the way — its keys and clients, with "Remove them too" for it: the host's folder set aside
 # by a move to a container or a new server (<folder>.moved-<time>, .removed-<time>), our container's files before a move into it
-# ($SRV_DATA.old-<time>), the containers a move, an update or an empty one renamed and kept stopped (<name>-moved-, -app-, -prev-,
-# -empty-<time>) and their images when no container uses them any more. Only the names the installer gives.
+# ($SRV_DATA.old-<time>), the containers a move, an update, a change of the port or a new server in place of one that doesn't start
+# renamed and kept stopped (<name>-moved-, -app-, -prev-, -next-, -old-, -empty-<time>) and their images when no container uses them any
+# more. Only the names the installer and the panel give. One of them left was "another AmneziaWG" for other_awg: the kernel module and
+# its source stayed with it (Ш1.06).
 spares_gone() {
   local d c img n=0 imgs=()
   d="$(dirname "$HOSTCONF")"
@@ -1405,7 +1438,7 @@ spares_gone() {
       rm -rf "${c:?}" && n=$((n + 1))
     done
   fi
-  for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(moved|app|prev|empty|next)-[0-9]{8}-[0-9]{6}$'); do
+  for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(moved|app|old|prev|empty|next)-[0-9]{8}-[0-9]{6}$'); do
     img="$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null)"
     docker rm -f "$c" >/dev/null 2>&1 || continue
     n=$((n + 1)); [ -n "$img" ] && imgs+=("$img")
@@ -1469,7 +1502,7 @@ before_panel() {
     modinfo amneziawg >/dev/null 2>&1 && l=(module)
     grep -rlE "$AMN_PPA" "$APT_SRC_DIR" >/dev/null 2>&1 && l+=(source)
   fi
-  mkdir -p "$DIR/data" && printf '%s\n' "${l[@]-}" >"$BEFORE"
+  mkdir -p "$DIR/data" && printf '%s\n' "${l[@]-}" >"$BEFORE" && sync "$BEFORE" 2>/dev/null      # empty after a power loss, it would say "nothing was there"
 }
 was_before() { grep -x "$1" "${BEFORE:-/nonexistent}" >/dev/null 2>&1; }   # $1 module | source
 # The Amnezia source of packages (PPA): its lists of sources (add-apt-repository's on Ubuntu, amnezia-ppa.list on Debian), its key
@@ -1574,7 +1607,7 @@ uninstall() {
   elif command -v docker >/dev/null 2>&1; then
     # a move of a container not made by the panel into ours (move_app) or a change of the port cut off before ours was made: that
     # server lies stopped under another name, and without a word "Done" left its clients with no VPN for good
-    amn="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(app|prev|moved)-[0-9]{8}-[0-9]{6}$' | sort -t- -k4 | tail -1)"
+    amn="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(app|prev|moved|old)-[0-9]{8}-[0-9]{6}$' | sort -t- -k4 | tail -1)"
     [ -n "$amn" ] && ok "An AmneziaWG container is kept stopped: $amn. To run it: docker rename $amn $SRV_NAME && docker update --restart always $SRV_NAME && docker start $SRV_NAME"
     amn=""
   fi
@@ -1627,8 +1660,10 @@ uninstall() {
     mkdir -p "$DIR/data"
     # a cut move of the host's server into our container, finished by recover_cut above: what the panel of host mode had put on the
     # host (its rules, the exits' tunnels) is still there, and app.uninstall of container mode doesn't look at it
-    [ "${HOST_MOVED:-0}" = 1 ] && own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave --host \
-      </dev/null >>"$DIR/data/router.log" 2>&1
+    if [ "${HOST_MOVED:-0}" = 1 ]; then
+      own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave --host </dev/null >>"$DIR/data/router.log" 2>&1 \
+        || warn "The panel's rules of host mode may be left on the host until a reboot"
+    fi
     for try in 1 2; do
       own_session docker compose run --rm --no-deps -T -e AWGR_DROP="$drop" -e AWGR_PURGE="$purge" ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.uninstall </dev/null \
         >"$DIR/data/uninstall.out" 2>&1; rc=$?
@@ -1648,6 +1683,9 @@ uninstall() {
   else
     warn "There is no panel image: if any of the panel's rules are left on the server, they go at the next reboot"
   fi
+  # the mark of a cut move (finished above) goes with the panel: the folder may stay, and the next install, months later, took a server the
+  # person had put on the host meanwhile for one to set aside (Ш1.07)
+  rm -f "${HOST_MOVE_MARK:-}"
   app_autostart_back "$DIR"                 # the app's container starts on its own again (the panel did it, 1.26.0)
   # rules the AWG server applies at start until the panel takes over — without the panel they would stay; the guard of
   # 1.27.0 too: without the router it would leave the clients of our own container nowhere to go
@@ -1756,10 +1794,14 @@ old_images_mark() {
   mkdir -p "$DIR/data" && printf '%s\n' "$ids" >"$DIR/data/old-images.tmp" && mv -f "$DIR/data/old-images.tmp" "$DIR/data/old-images"
 }
 listed_images_gone() {
-  local id cur; cur="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
+  local id n cur; cur="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
   for id in $(cat "$DIR/data/old-images" 2>/dev/null); do
     [ "$id" = "$cur" ] && continue
     [ -z "$(docker ps -aq --filter "ancestor=$id" 2>/dev/null)" ] || continue
+    # our own names on it first: after a move to the host nobody takes $SRV_NAME off it, and an image named elsewhere stays (Ш1.11: 126 MB)
+    for n in "$SRV_NAME" "$ROUTER"; do
+      [ "$(docker image inspect -f '{{.Id}}' "$n" 2>/dev/null)" != "$id" ] || docker image rm "$n" >/dev/null 2>&1
+    done
     docker image rm "$id" >/dev/null 2>&1
   done
   rm -f "$DIR/data/old-images"
@@ -1948,9 +1990,13 @@ foreign_yes() { # $1 container, $2 what is wrong with it
 }
 # The server is on the host and stays there: a container next to it is not the panel's, and this run has no question about one. An update
 # used to start it when a person had stopped it (its port open again, its clients past the panel), and one that didn't start
-# stopped every update (Ч6.15)
-AMN=""; _look=1
-if [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && [ "$RECONF" = 0 ] && [ "${AWGR_MODE:-host}" = host ] && ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]]; then _look=0; fi
+# stopped every update (Ч6.15). AWGR_MOVE=yes asks nothing new either: the server is on the host. With a second container on the server the
+# same command again set the server it had just moved aside and moved the other one in its place (Ш1.02)
+AMN=""; _look=1; ON_HOST="The AmneziaWG server is on the host already: nothing to move (a container's server in its place: awg-router reconfigure)"
+if [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && [ "$RECONF" = 0 ] && [ "${AWGR_MODE:-host}" = host ]; then
+  _look=0
+  ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] || ok "$ON_HOST"
+fi
 [ "$_look" = 0 ] || AMN="$(find_amnezia)"
 BROKEN=""
 if [ "$_look" = 1 ] && [ -z "$AMN" ] && [ "$HAVE_DOCKER" = 1 ]; then   # the container exists but is stopped — start it
@@ -2097,6 +2143,9 @@ TO_HOST="Move container $AMN's server to the host: client configs keep working; 
 # the host's server chosen while a container serves clients: nothing of the panel reaches them any more
 HOST_LEAVES=""
 [ -n "${AMN_STOPPED:-}" ] || HOST_LEAVES="; container $AMN goes on without the panel: its clients go straight out, past exits and rules"
+# AWGR_REPLACE=yes about the server on the host — on a new install and with --reconfigure, never on an update. A new install that stopped
+# halfway is still new (no settings of the panel yet), though its .env names the mode already
+replace_said() { [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] && { [ "$RECONF" = 1 ] || [ -z "${PREV_AWG_MODE:-}" ] || [ "${NEW_INSTALL:-0}" = 1 ]; }; }
 if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
   if [ -n "$AMN" ] && [ -f "$HOSTCONF" ] && app_movable && [ -z "${AWGR_APP:-}" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN and one on the host. What should the panel manage?" \
@@ -2168,8 +2217,14 @@ elif [ "$AWG_MODE" = container ] && [ -z "$AMN" ] && [ "${PREV_AWG_MODE:-}" = ho
   # container (move_host; Н5, variant C) — before, a new container came up with the files of an earlier one or new keys
   HOST_MOVE=1
 elif [ "$AWG_MODE" = container ] && [ -z "$AMN" ]; then
-  [ -n "$BROKEN" ] || warn "The AmneziaWG container was not found"
+  # AWGR_REPLACE=yes with the mode named: the server on the host is the one to replace — it went on next to the new one, past the panel, and
+  # nothing was said of it (Ш1.01). After host mode it stops in any case ("The same switch" below)
+  if [ -f "$HOSTCONF" ] && [ "${PREV_AWG_MODE:-}" != host ] && replace_said; then REPLACE_HOST=1
+  elif [ -z "$BROKEN" ]; then warn "The AmneziaWG container was not found"; fi
   ask_install
+elif [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && [ -n "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] && [ "${PREV_AWG_MODE:-}" = host ] \
+     && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-moved-[0-9]{8}-[0-9]{6}$' >/dev/null; then
+  ok "$ON_HOST"        # the same command with --reconfigure: the one on the host came from a container already
 elif [ "$AWG_MODE" = host ] && [ -n "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]]; then
   if [ -f "$HOSTCONF" ]; then
     [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] \
@@ -2177,8 +2232,7 @@ elif [ "$AWG_MODE" = host ] && [ -n "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]];
     REPLACE_HOST=1
   fi
   MOVE_FROM="$AMN"
-elif [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] && ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] \
-     && { [ "$RECONF" = 1 ] || [ -z "${PREV_AWG_MODE:-}" ]; }; then
+elif [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] && replace_said; then
   # AWGR_MODE=host named with it was taken as the whole answer, and the server stayed. Not with AWGR_MOVE: the same command again after
   # the move would replace the server it had just moved
   REPLACE_HOST=1; ask_install
@@ -2199,6 +2253,17 @@ elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ] && [ -n "$AMN" ] && [ -z "${
   # host mode by .env, its server gone from the host, and ours is here with its clients: the panel leads it, no new one
   warn "The AmneziaWG server on the host was not found: the panel takes the one in container $AMN"
   AWG_MODE=container
+elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ] && [ -z "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] \
+     && { [ -f "$SRV_DATA/awg0.conf" ] || { [ -n "${PREV_AWG_MODE:-}" ] && [ "${AWGR_INSTALL:-}" != host ]; }; }; then
+  # the server is asked to move — the same keys and clients — and its container is not there ("docker system prune" takes a stopped one, an
+  # update cut off renames it). A new empty server was made on the host, and nothing was said of the keys (Ш1.03). On a server where the panel
+  # never was there is nothing to lose: a new one, as without the word
+  if [ -f "$SRV_DATA/awg0.conf" ] && [ "${PREV_AWG_MODE:-}" != host ]; then
+    die "AWGR_MOVE=yes: the AmneziaWG container is not there. Nothing was changed: its keys and clients are in $SRV_DATA. Make it again: bash $DIR/install.sh — then run the same command again"
+  fi
+  _kept="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(app|prev|moved|old)-[0-9]{8}-[0-9]{6}$' | sort -t- -k4 | tail -1)"
+  [ -z "$_kept" ] || warn "An AmneziaWG container is kept stopped: $_kept. To run it: docker rename $_kept ${_kept%-*-*-*} && docker start ${_kept%-*-*-*}"
+  die "AWGR_MOVE=yes: there is no AmneziaWG container to move. Nothing was changed (a new server on the host: AWGR_INSTALL=host without AWGR_MOVE)"
 elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ]; then
   warn "The AmneziaWG server on the host was not found"
   ask_install
@@ -2486,7 +2551,9 @@ fi
 # — and for any move of the server to the host (recover_move; "new" — a new install, there was no mode before)
 if [ -n "${MOVE_FROM:-}" ] \
    || { [ -n "${PREV_AWG_MODE:-}" ] && [ -n "$AWG_MODE" ] && [ "$PREV_AWG_MODE" != "$AWG_MODE" ]; }; then
-  mkdir -p "$DIR/data"; (umask 077; printf '%s\n' "${PREV_AWG_MODE:-new}" >"$MODE_FROM")
+  # on the disk before .env names the new mode: a power loss in the next half a minute left the note empty and .env new — the next run made
+  # a second, empty server and left the one with the clients without a panel (Ш1.10)
+  mkdir -p "$DIR/data"; (umask 077; printf '%s\n' "${PREV_AWG_MODE:-new}" >"$MODE_FROM"); sync "$MODE_FROM" 2>/dev/null
 fi
 HAD_ENV=0
 SSH_USER="$(ssh_user 2>/dev/null)"   # for the ssh tunnel command in --info, which may run without sudo later,
@@ -3022,9 +3089,11 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
     rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"
     warn "$1: the AmneziaWG server stays on the host, and the panel keeps managing it there"
   }
-  (umask 077; date +%s >"$HOST_MOVE_MARK")
+  (umask 077; date +%s >"$HOST_MOVE_MARK"); sync "$HOST_MOVE_MARK" 2>/dev/null
   panel_pause                                            # it leads the server on the host: it would start it again
-  systemctl stop awg-quick@awg0 >/dev/null 2>&1          # the server first: its clients never go out by its own NAT alone
+  # the server first: its clients never go out by its own NAT alone; left up by a stop that failed, it held its own port, and no move
+  # was possible (Ш1.12)
+  host_unit_off awg-quick@awg0 awg0 "$HOSTCONF" stop
   if [ -n "$(ls -A "$SRV_DATA" 2>/dev/null)" ]; then   # an own server's files of before host mode: set aside, not reused
     bak="$SRV_DATA.old-$(date +%Y%m%d-%H%M%S)"
     mv "$SRV_DATA" "$bak" || { bak=""; move_host_back "Could not set $SRV_DATA aside"; return 1; }
@@ -3231,6 +3300,9 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   panel_pause                                       # the running panel manages the container
   pol="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)"; pol="${pol:-always}"
   old="$c-moved-$(date +%Y%m%d-%H%M%S)"
+  # a move of the host's server into this container, cut off and finished by this run: its mark has done its part. Left, a cut here made the
+  # next run take the server on the host for an empty one, set it aside and make a new one (Ш1.09)
+  rm -f "${HOST_MOVE_MARK:-}"
   # cut off from here on, the next run puts it right (recover_move): which container, with what restart policy
   [ -f "${MODE_FROM:-}" ] && printf '%s %s\n' "$c" "$pol" >>"$MODE_FROM" && sync "$MODE_FROM" 2>/dev/null
   if [ "${REPLACE_HOST:-0}" = 1 ]; then
