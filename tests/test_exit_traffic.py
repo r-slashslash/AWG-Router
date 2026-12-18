@@ -183,8 +183,11 @@ class ExitQuotaTest(unittest.TestCase):
             quota_target = staticmethod(Engine.quota_target)
             _exit_quotas = Engine._exit_quotas
             resolve = Engine.resolve
+
+            def limit_reached(s, st, rules=(), exits=None):     # начатые соединения (test_v127_sh3)
+                s.over.append(exits)
         e = E()
-        e.store, e.traffic, e.acct_state, e.events = Store(), Tr(), "ok", []
+        e.store, e.traffic, e.acct_state, e.events, e.over = Store(), Tr(), "ok", [], []
         e.health = {"u1": {"healthy": True}, "u2": {"healthy": True}}
         e.event = lambda lvl, m: e.events.append(m.key)
         return e
@@ -205,6 +208,7 @@ class ExitQuotaTest(unittest.TestCase):
         e._exit_quotas(e.store.snapshot())
         e._exit_quotas(e.store.snapshot())
         self.assertEqual(e.events, ["ev.upstream_quota_warn", "ev.upstream_quota_direct"])
+        self.assertEqual(e.over, [{"u1": "direct"}])            # начатые соединения закрыть — один раз
 
     def test_targets(self):
         from app.engine import Engine
