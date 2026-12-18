@@ -132,14 +132,20 @@ static void ratem(int up, const char *ip, double mbit, double secs) {
         if (up) { while (owe) { ssize_t k = send(s, zero, owe > BUF ? BUF : owe, MSG_NOSIGNAL); if (k <= 0) break; owe -= k; got += k; } double d = nx - now(); if (d > 0) usleep(d * 1e6 + 1); else if (owe) epoll_wait(ep, ev, 4, 1); }
         else { double d = nx - now(); int k = epoll_wait(ep, ev, 4, d > 0 ? (int)(d * 1000) + 1 : 0); if (k > 0) { ssize_t g; while ((g = recv(s, buf, BUF, 0)) > 0) got += g; } } }
     printf("{\"mbps\": %.2f}\n", got * 8 / (now() - t0) / 1e6); }
+static void ratex(int up, const char *ip, int n, double mbit, double secs) { /* mbit — всего на n соединений */
+    int *fd = calloc(n, sizeof *fd); struct epoll_event ev[64]; for (int i = 0; i < n; i++) { fd[i] = dial(ip, up ? 5001 : 5006); if (!up) add(fd[i], EPOLLIN); }
+    usleep(800000); double t0 = now(), per = 16384 * 8 / (mbit * 1e6), nx = t0; uint64_t got = 0, skip = 0; int c = 0;
+    while (now() - t0 < secs) { double t = now(); while (nx <= t) { int s = fd[c]; c = (c + 1) % n; if (up) { ssize_t k = send(s, zero, 16384, MSG_NOSIGNAL); if (k > 0) got += k; else skip++; } else { uint64_t v = 16384; send(s, &v, 8, MSG_NOSIGNAL); } nx += per; }
+        double d = nx - now(); if (up) { if (d > 0) usleep(d * 1e6 + 1); } else { int k = epoll_wait(ep, ev, 64, d > 0 ? (int)(d * 1000) + 1 : 0); for (int i = 0; i < k; i++) { ssize_t g; while ((g = recv(ev[i].data.fd, buf, BUF, 0)) > 0) got += g; } } }
+    printf("{\"mbps\": %.2f, \"skip\": %lu}\n", got * 8 / (now() - t0) / 1e6, skip); }
 static void cps(const char *ip, int conc, double secs) {
     struct epoll_event ev[256]; static char st[MAXFD]; uint64_t ok = 0, bad = 0; double t0 = now(); for (int i = 0; i < conc; i++) { int s = dial(ip, 5007); if (s >= 0) { st[s] = 0; add(s, EPOLLOUT); } }
     while (now() - t0 < secs) { int k = epoll_wait(ep, ev, 256, 100); for (int i = 0; i < k; i++) { int s = ev[i].data.fd, fin = 0; if (!st[s]) { if (send(s, zero, 64, MSG_NOSIGNAL) != 64) fin = 2; else { st[s] = 1; mod(s, EPOLLIN); } } else { ssize_t g = recv(s, buf, 128, 0); if (g > 0) st[s] = 2; else if (g == 0) fin = st[s] == 2 ? 1 : 2; else if (errno != EAGAIN) fin = 2; }
             if (fin) { if (fin == 1) ok++; else bad++; close(s); int c = dial(ip, 5007); if (c >= 0) { st[c] = 0; add(c, EPOLLOUT); } } } }
     printf("{\"cps\": %.1f, \"bad\": %lu}\n", ok / (now() - t0), bad); }
-static void ttfb(const char *ip, int conc, int reps) { double *all = calloc(conc * reps, 8), *last = calloc(reps, 8); int n = 0, bad = 0; struct epoll_event ev[256]; static double t0[MAXFD];
-    for (int r = 0; r < reps; r++) { int open = 0; double b = now(); for (int i = 0; i < conc; i++) { int s = dial(ip, 5005); t0[s] = now(); add(s, EPOLLIN); open++; }
-        while (open && now() - b < 15) { int k = epoll_wait(ep, ev, 256, 100); for (int i = 0; i < k; i++) { int s = ev[i].data.fd; ssize_t g = recv(s, buf, 200, 0); double t = now(); if (g > 0) all[n++] = (t - t0[s]) * 1000; else bad++; close(s); open--; if (!open) last[r] = (t - b) * 1000; } } usleep(150000); }
+static void ttfb(const char *ip, int conc, int reps, int q) { static char sent[MAXFD]; double *all = calloc(conc * reps, 8), *last = calloc(reps, 8); int n = 0, bad = 0; struct epoll_event ev[256]; static double t0[MAXFD];
+    for (int r = 0; r < reps; r++) { int open = 0; double b = now(); for (int i = 0; i < conc; i++) { int s = dial(ip, q ? 5003 : 5005); t0[s] = now(); sent[s] = 0; add(s, q ? EPOLLOUT : EPOLLIN); open++; }
+        while (open && now() - b < 15) { int k = epoll_wait(ep, ev, 256, 100); for (int i = 0; i < k; i++) { int s = ev[i].data.fd; if (q && !sent[s]) { sent[s] = 1; send(s, zero, 300, MSG_NOSIGNAL); mod(s, EPOLLIN); continue; } ssize_t g = recv(s, buf, 200, 0); double t = now(); if (g > 0) all[n++] = (t - t0[s]) * 1000; else bad++; close(s); open--; if (!open) last[r] = (t - b) * 1000; } } usleep(150000); }
     qsort(all, n, 8, cmp); qsort(last, reps, 8, cmp); printf("{\"p50\": %.1f, \"p90\": %.1f, \"max\": %.1f, \"last_p50\": %.1f, \"n\": %d, \"bad\": %d}\n", n ? all[n / 2] : -1, n ? all[n * 9 / 10] : -1, n ? all[n - 1] : -1, last[reps / 2], n, bad); }
 static void hold(const char *ip, int n) { int *fd = calloc(n, sizeof *fd), ok = 0, open = 0; double t0 = now(); struct epoll_event ev[256]; static char st[MAXFD]; int next = 0;
     while (ok < n && now() - t0 < 60) { while (open < 100 && next < n) { int s = dial(ip, 5003); if (s < 0) die("dial"); fd[next++] = s; st[s] = 0; add(s, EPOLLOUT); open++; }
@@ -167,6 +173,6 @@ int main(int c, char **v) { signal(SIGPIPE, SIG_IGN); struct rlimit r = {MAXFD -
     F = calloc(MAXFD + 1, sizeof *F); if (c < 2) return 2; char *m = v[1];
     if (!strcmp(m, "sink")) sink(); else if (!strcmp(m, "proxy")) { if (c > 5) { PU = v[4]; PP = v[5]; } proxy(v[2], atoi(v[3])); }
     else if (!strcmp(m, "down") || !strcmp(m, "up")) streams(m[0] == 'u', v[2], atoi(v[3]), atof(v[4]), atof(v[5])); else if (!strcmp(m, "rate")) ratem(v[2][0] == 'u', v[3], atof(v[4]), atof(v[5]));
-    else if (!strcmp(m, "cps")) cps(v[2], atoi(v[3]), atof(v[4])); else if (!strcmp(m, "ttfb")) ttfb(v[2], atoi(v[3]), atoi(v[4])); else if (!strcmp(m, "hold")) hold(v[2], atoi(v[3]));
+    else if (!strcmp(m, "cps")) cps(v[2], atoi(v[3]), atof(v[4])); else if (!strcmp(m, "ttfb")) ttfb(v[2], atoi(v[3]), atoi(v[4]), c > 5); else if (!strcmp(m, "ratem")) ratex(v[2][0] == 'u', v[3], atoi(v[4]), atof(v[5]), atof(v[6])); else if (!strcmp(m, "hold")) hold(v[2], atoi(v[3]));
     else if (!strcmp(m, "ping")) ping(v[2], atof(v[3]), atof(v[4])); else if (!strcmp(m, "udp")) udpm(0, v[2], atoi(v[3]), atof(v[4]), atoi(v[5]), atof(v[6]));
     else if (!strcmp(m, "udpnew")) udpm(1, v[2], 0, atof(v[3]), 64, atof(v[4])); else if (!strcmp(m, "udpfan")) udpm(2, v[2], 1, atof(v[3]), 200, atof(v[4])); else return 2; return 0; }

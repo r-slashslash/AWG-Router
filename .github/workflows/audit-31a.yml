@@ -51,3 +51,29 @@ jobs:
           for i in 1 2 3 4 5; do docker pull -q "${{ needs.image.outputs.ref }}" && break; sleep 15; done
       - name: Stand
         run: sudo env ${{ matrix.j.env }} TAG="${{ matrix.j.name }}" bash audit/s31/job.sh "${{ needs.image.outputs.ref }}"
+  proxies:
+    if: contains(github.event.head_commit.message, 'px:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: bash audit/s31/proxies.sh "$PWD"
+  lxc:
+    needs: image
+    if: contains(github.event.head_commit.message, 'lxc:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: sudo bash audit/s31/lxc.sh "${{ needs.image.outputs.ref }}"
+  ru-look:
+    if: contains(github.event.head_commit.message, 'rulook:')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 10
+    steps:
+      - name: What the VPS has (nothing is changed)
+        run: |
+          nproc; uname -r; free -m | head -2; df -h / | tail -1; python3 -V; uptime
+          for m in ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem wireguard nft_tproxy nft_socket nf_tproxy_ipv4 veth tun; do printf '%s: ' $m; sudo modinfo -F filename $m 2>/dev/null || echo none; done
+          command -v nft ip tc wg ethtool taskset gcc || true
+          sudo docker ps -a --format '{{.Names}} {{.Status}}' | head; ip -br netns list 2>/dev/null | head -3 || true

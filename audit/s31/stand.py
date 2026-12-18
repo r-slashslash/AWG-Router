@@ -185,7 +185,7 @@ class Prog:
         police = name == "own-police"
         conf = {"exits": [{"port": 10501, "host": PRX, "pport": 1080, "user": USER if auth else "", "password": PW if auth else "",
                            "rates": [0, 0] if police else [c * 125000 for c in cap], "limiter": "bucket" if name == "own-bucket" else "fair"}],
-                "warm": 8 if name == "own-warm" else 0, "gso": name != "own-nogso", "fast": name != "own-slow",
+                "warm": 8 if name == "own-warm" else 0, "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "gso": name != "own-nogso", "fast": name != "own-slow",
                 **({"with_sni": os.path.join(HERE, "..", "..")} if name == "own-sni" else {})}
         with open(f"{W}/own.json", "w") as f:
             json.dump(conf, f)
@@ -398,13 +398,43 @@ def g_first(dev, progs):
                 pr = Prog(n, dev, auth=auth)
                 netem(40, p)
                 for k in (1, 10):
-                    r = cli("ttfb", SITE, k, 20)
+                    r = cli("ttfb", SITE, k, 20, "q")
                     result(prog=n, scn=f"first x{k}", auth=auth, proxy_ms=p, **r)
                 netem()
                 pr.stop()
 
 
-G = {"fn": g_fn, "speed": g_speed, "rate": g_rate, "cap": g_cap, "loss": g_loss, "udp": g_udp, "conns": g_conns, "first": g_first}
+def g_ratex(dev, progs):
+    """Процессор всей машины при равной скорости двадцатью соединениями (у hev одно соединение столько не даёт)."""
+    netem(15, 5)
+    for rep in range(2):
+        for n in progs if rep else progs[::-1]:
+            pr = Prog(n, dev)
+            for mb in (50, 200, 500):
+                for d in ("down", "up"):
+                    meas(pr, f"ratex {d} {mb}", "ratem", d, SITE, 20, mb, 8)
+            pr.stop()
+    netem()
+
+
+def g_call(dev, progs):
+    """Звонок (UDP, 100 пакетов в секунду по 160 байт) под пределом выхода, пока рядом качают."""
+    for mb in (5, 20):
+        for n in progs:
+            pr = Prog(n, dev, cap=(mb, mb))
+            netem(40, 20)
+            for d in ("down", "up"):
+                for k in (1, 8):
+                    b = start_cli(d, SITE, k, 12, 1)
+                    time.sleep(3)
+                    r = cli("udp", SITE, 1, 100, 160, 8)
+                    g = json.loads(b.communicate(timeout=30)[0] or "{}")
+                    result(prog=n, scn=f"call {d}{k}", cap=mb, bulk=g.get("mbps"), **r)
+            netem()
+            pr.stop()
+
+
+G = {"ratex": g_ratex, "call": g_call, "fn": g_fn, "speed": g_speed, "rate": g_rate, "cap": g_cap, "loss": g_loss, "udp": g_udp, "conns": g_conns, "first": g_first}
 
 
 def main():

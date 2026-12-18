@@ -283,6 +283,7 @@ class Exit:
         self.sessions, self.bytes = set(), [0, 0]
         self.warm, self.pool = conf.get("warm", 0), collections.deque()
         self.filling = 0
+        self.pipe = conf.get("pipe", 0)        # 1 — приветствие, логин и запрос одной пачкой; 2 — и первые байты клиента
         self.gso, self.fast = conf.get("gso", True), conf.get("fast", True)
         self.flows, self.spoofs = {}, collections.OrderedDict()
         self.tcp = self.listener(socket.SOCK_STREAM)
@@ -343,7 +344,34 @@ class Exit:
         finally:
             self.filling -= 1
 
-    async def ask(self, cmd, ip, port):
+    async def ask_pipe(self, cmd, ip, port, early=b""):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK)
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            await LOOP.sock_connect(s, self.addr)
+            b = b"\x05\x01\x02\x01" + bytes([len(self.user)]) + self.user + bytes([len(self.pw)]) + self.pw if self.user else b"\x05\x01\x00"
+            s.send(b + b"\x05" + bytes([cmd]) + b"\x00\x01" + socket.inet_aton(ip) + struct.pack("!H", port) + early)
+            h = await recvn(s, 8 if self.user else 6)
+            if self.user and (h[1] != 2 or h[3]) or not self.user and h[1]:
+                raise OSError("login rejected")
+            h = h[-4:]
+            if h[1]:
+                raise OSError(f"refused {h[1]}")
+            a = await recvn(s, 6 if h[3] == 1 else 18)
+            return s, socket.inet_ntoa(a[:4]) if h[3] == 1 else "0.0.0.0", struct.unpack("!H", a[-2:])[0]
+        except BaseException:
+            s.close()
+            raise
+
+    async def ask(self, cmd, ip, port, cli=None):
+        if self.pipe:
+            early = b""
+            if self.pipe == 2 and cli is not None:
+                try:
+                    early = cli.recv(4096)
+                except BlockingIOError:
+                    pass
+            return await self.ask_pipe(cmd, ip, port, early)
         s = None
         while self.pool and s is None:
             s, at = self.pool.popleft()
@@ -381,7 +409,7 @@ class Exit:
             if ip == "127.0.0.1":
                 raise OSError("not redirected")
             async with asyncio.timeout(TIMEOUT):
-                s, _, _ = await self.ask(1, ip, port)
+                s, _, _ = await self.ask(1, ip, port, c)
         except (OSError, asyncio.TimeoutError):
             try:
                 c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)
@@ -488,7 +516,7 @@ class Flow:
 
     def up(self, dst, n):
         if self.out is None or self.wait is not None:
-            if self.wait is not None and len(self.wait) < 64:
+            if self.wait is not None and len(self.wait) < 512:
                 self.wait.append(b"\0\0\0\1" + dst + bytes(BUF[:n]))
             return
         try:
