@@ -1,0 +1,52 @@
+# ВРЕМЕННЫЙ стенд этапа 3.1, часть 1: замер своего выхода SOCKS5 против hev. Удалить с веткой.
+name: audit-31a
+on:
+  push:
+    branches: [audit-tmp-31a]
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.b.outputs.ref }}
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - id: m
+        run: echo "matrix=$(python3 audit/s31/matrix.py)" | tee -a "$GITHUB_OUTPUT"
+      - id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for i in 1 2 3; do docker build -q --target hev -t s31-hev . && break; sleep 10; done
+          repo=ghcr.io/r-slashslash/awg-router
+          docker build -q -f audit/s31/Dockerfile --build-arg "PYIMG=$(grep -oE 'python:3[^ ]+' Dockerfile | tail -1)" -t "$repo:audit-31a" .
+          docker push -q "$repo:audit-31a"
+          echo "ref=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-31a")" | tee -a "$GITHUB_OUTPUT"
+  stand:
+    needs: image
+    if: needs.image.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJson(needs.image.outputs.matrix) }}
+    name: ${{ matrix.j.name }}
+    runs-on: ${{ matrix.j.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Tools
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables wireguard-tools ethtool >/dev/null
+          M="ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem wireguard nft_tproxy nft_socket"
+          sudo modprobe -a $M || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a $M; }
+          for i in 1 2 3 4 5; do docker pull -q "${{ needs.image.outputs.ref }}" && break; sleep 15; done
+      - name: Stand
+        run: sudo env ${{ matrix.j.env }} TAG="${{ matrix.j.name }}" bash audit/s31/job.sh "${{ needs.image.outputs.ref }}"

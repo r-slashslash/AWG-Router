@@ -1,0 +1,425 @@
+"""ВРЕМЕННЫЙ стенд этапа 3.1, часть 1: свой выход SOCKS5 (own.py) против hev-socks5-tunnel.
+
+  s31c клиент ──(wg0 — WireGuard ядра, или veth)── s31r «маршрутизатор»: выход ──(r1)── s31p прокси ──(p1)── s31s «сайт» 198.51.100.0/24
+
+Метка клиента → правила выхода N (метка 0x8001 → ip rule → таблица 1001): у hev — default dev awgr1, у своего — local default dev lo
+и tproxy. Итог — строки «RESULT {json}». Группы — GROUPS (через запятую), программы — PROGS.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", ".."))
+from app import shaping, socks  # noqa: E402
+
+W = os.environ.get("WORK", "/tmp/s31")
+NT, HEV = os.environ.get("NT", W + "/nt"), os.environ.get("HEV", "hev-socks5-tunnel")
+LINK = os.environ.get("LINK", "veth")
+PIN = os.environ.get("PIN", "")                 # «1 vCPU»: всё на одном ядре
+PY = os.environ.get("OWNPY", sys.executable).split()
+TAG = os.environ.get("TAG", "")
+NS = ("s31c", "s31r", "s31p", "s31s")
+SITE, PRX = "198.51.100.7", "10.31.2.2"
+USER, PW = "alice", "s3cret-pw"
+MARK, TABLE = 0x8001, 1001
+NOTC = os.environ.get("NOTC") == "1"
+
+
+def run(*c, ns=None, check=True, **kw):
+    if ns:
+        c = ("ip", "netns", "exec", ns) + c
+    p = subprocess.run(c, capture_output=True, text=True, **kw)
+    if check and p.returncode:
+        raise RuntimeError(f"{' '.join(c)}: {p.stderr.strip()[-400:]}")
+    return p
+
+
+def bg(ns, *c, log="x", **kw):
+    pre = ["taskset", "-c", PIN] if PIN else []
+    return subprocess.Popen(["ip", "netns", "exec", ns, *pre, *c], stdout=kw.pop("stdout", subprocess.DEVNULL),
+                            stderr=open(f"{W}/{log}.log", "a"), **kw)
+
+
+def result(**kw):
+    print("RESULT " + json.dumps({"tag": TAG, **kw}, ensure_ascii=False), flush=True)
+
+
+def veth(a, na, b, nb, pa, pb):
+    run("ip", "-n", na, "link", "add", a, "type", "veth", "peer", "name", b, "netns", nb)
+    for n, d, ad in ((na, a, pa), (nb, b, pb)):
+        run("ip", "-n", n, "addr", "add", ad, "dev", d)
+        run("ip", "-n", n, "link", "set", d, "up")
+
+
+def setup():
+    for n in NS:
+        run("ip", "netns", "del", n, check=False)
+    for n in NS:
+        run("ip", "netns", "add", n)
+        run("ip", "-n", n, "link", "set", "lo", "up")
+        for k, v in (("net.ipv4.conf.all.rp_filter", 0), ("net.ipv4.conf.default.rp_filter", 0), ("net.ipv4.ip_forward", 1),
+                     ("net.ipv4.ip_local_port_range", "2000 64000"), ("net.ipv4.tcp_max_syn_backlog", 8192), ("net.core.somaxconn", 8192),
+                     ("net.ipv4.tcp_tw_reuse", 1)):
+            try:
+                run("sh", "-c", f"echo {v} > /proc/sys/{k.replace('.', '/')}", ns=n)
+            except RuntimeError:
+                pass
+    veth("c0", "s31c", "r0", "s31r", "10.31.1.2/24", "10.31.1.1/24")
+    veth("r1", "s31r", "p0", "s31p", "10.31.2.1/24", f"{PRX}/24")
+    veth("p1", "s31p", "s0", "s31s", "10.31.3.1/24", "10.31.3.2/24")
+    for n, d in (("s31r", "r1"), ("s31p", "p0"), ("s31p", "p1"), ("s31s", "s0")):     # как у сетевой карты: GRO и для приёма
+        run("ethtool", "-K", d, "gro", "on", ns=n, check=False) if not NOTC else None
+    run("ip", "-n", "s31s", "route", "add", "local", "198.51.100.0/24", "dev", "lo")
+    run("ip", "-n", "s31s", "route", "add", "default", "via", "10.31.3.1")
+    run("ip", "-n", "s31p", "route", "add", "198.51.100.0/24", "via", "10.31.3.2")
+    run("ip", "-n", "s31p", "route", "add", "default", "via", "10.31.2.1")
+    run("ip", "-n", "s31r", "route", "add", "198.51.100.0/24", "via", PRX)              # «напрямую» — тем же путём, без прокси
+    dev = "r0"
+    if LINK == "wg":
+        dev = "wg0"
+        ka, kb = (run("wg", "genkey").stdout.strip() for _ in "ab")
+        pa, pb = (run("wg", "pubkey", input=k).stdout.strip() for k in (ka, kb))
+        for n, key, peer, ip, port, end in (("s31c", ka, pb, "10.8.1.2/24", 5181, "10.31.1.1:5182"), ("s31r", kb, pa, "10.8.1.1/24", 5182, "10.31.1.2:5181")):
+            run("ip", "-n", n, "link", "add", "wg0", "type", "wireguard")
+            with open(f"{W}/{n}.key", "w") as f:
+                f.write(key)
+            run("wg", "set", "wg0", "private-key", f"{W}/{n}.key", "listen-port", str(port), "peer", peer, "allowed-ips", "0.0.0.0/0", "endpoint", end, ns=n)
+            run("ip", "-n", n, "addr", "add", ip, "dev", "wg0")
+            run("ip", "-n", n, "link", "set", "wg0", "up", "mtu", "1420")
+        run("ip", "-n", "s31c", "route", "add", "198.51.100.0/24", "dev", "wg0")
+    else:
+        run("ip", "-n", "s31c", "route", "add", "198.51.100.0/24", "via", "10.31.1.1")
+    run("ip", "-n", "s31r", "rule", "add", "fwmark", hex(MARK), "table", str(TABLE), "priority", "100")
+    return dev
+
+
+def nft(text):
+    with open(f"{W}/r.nft", "w") as f:
+        f.write(text)
+    run("nft", "-f", f"{W}/r.nft", ns="s31r")
+
+
+def rules(dev, own, police=None):
+    """Правила «маршрутизатора»: всё клиента — выход 1. own — tproxy; police — предел скорости ядром: (байт/с от клиента, к клиенту)."""
+    t = "table inet t31\ndelete table inet t31\ntable inet t31 {\n chain c_pre {\n  type filter hook prerouting priority mangle + 10;\n"
+    if own is None:
+        return nft(t + " }\n}\n")
+    if own:
+        t += "  iifname \"lo\" meta mark 0x8001 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:10501 accept\n"
+    t += f"  iifname != \"{dev}\" return\n  meta mark set 0x8001\n"
+    if own:
+        # tproxy без сокета (программы нет) правило не завершает: дальше — отказ сразу, а не молчание до срока; ICMP — тоже
+        t += "  meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:10501 accept\n"
+        t += "  meta l4proto tcp reject with tcp reset\n  counter reject with icmpx type admin-prohibited\n"
+    t += " }\n"
+    if police and any(police):
+        up, down = police
+        t += " chain c_inp {\n  type filter hook input priority filter;\n"
+        if up:
+            t += f"  iifname \"{dev}\" limit rate over {int(up)} bytes/second drop\n"
+        if down:
+            t += f"  iifname \"r1\" ip saddr {PRX} limit rate over {int(down)} bytes/second drop\n"
+        t += " }\n"
+    nft(t + f" chain c_fwd {{\n  type filter hook forward priority filter;\n  iifname \"{dev}\" meta mark 0x8001 oifname != \"awgr1\" counter reject\n }}\n}}\n")
+
+
+def netem(c=0.0, p=0.0, loss=0.0, dirs="both"):
+    """Дорога туда и обратно, мс: c — клиент ↔ сервер, p — сервер ↔ прокси; loss — потери в процентах на дороге клиента."""
+    if NOTC:
+        return
+    for n, d, ms, ls in (("s31c", "c0", c, loss if dirs in ("both", "up") else 0), ("s31r", "r0", c, loss if dirs in ("both", "down") else 0), ("s31r", "r1", p, 0), ("s31p", "p0", p, 0)):
+        run("tc", "qdisc", "del", "dev", d, "root", ns=n, check=False)
+        if ms or ls:
+            run("tc", "qdisc", "add", "dev", d, "root", "netem", "limit", "100000", *(["delay", f"{ms / 2}ms"] if ms else []), *(["loss", f"{ls}%"] if ls else []), ns=n)
+
+
+def cap_hev(up=0, down=0):
+    """Предел выхода hev — как у панели: очередь tc на TUN выхода."""
+    run("tc", "qdisc", "del", "dev", "awgr1", "root", ns="s31r", check=False)
+    run("tc", "qdisc", "del", "dev", "awgr1", "ingress", ns="s31r", check=False)
+    run("ip", "-n", "s31r", "link", "del", "awgq1", check=False)
+    cmds = shaping.cap_tree("awgr1", up) if up else []
+    if down:
+        run("ip", "-n", "s31r", "link", "add", "awgq1", "type", "ifb")
+        run("ip", "-n", "s31r", "link", "set", "awgq1", "up")
+        cmds += shaping.cap_tree("awgq1", down) + shaping.redirect("awgr1", "awgq1")
+    if cmds:
+        with open(f"{W}/cap", "w") as f:
+            f.write("\n".join(cmds) + "\n")
+        run("tc", "-batch", f"{W}/cap", ns="s31r")
+
+
+class Prog:
+    """Программа выхода: hev | own (fair) | own-bucket | own-warm | own-nogso | direct (без выхода — для сравнения)."""
+    def __init__(self, name, dev, auth=True, cap=(0, 0)):
+        self.name, self.dev, self.p, self.cap = name, dev, None, cap
+        self.px = bg("s31p", NT, "proxy", PRX, "1080", *([USER, PW] if auth else []), log="proxy")
+        time.sleep(0.3)
+        run("ip", "-n", "s31r", "route", "del", "default", "table", str(TABLE), check=False)
+        run("ip", "-n", "s31r", "route", "del", "local", "default", "dev", "lo", "table", str(TABLE), check=False)
+        if name == "direct":
+            rules(dev, None)
+            return
+        if name == "hev":
+            cfg = f"{W}/hev.yml"
+            with open(cfg, "w") as f:
+                f.write(socks.hev_config("awgr1", 1, PRX, {"port": 1080, **({"user": USER, "password": PW} if auth else {})}))
+            self.p = bg("s31r", HEV, cfg, log="hev")
+            for _ in range(100):
+                if run("ip", "-n", "s31r", "link", "show", "awgr1", check=False).returncode == 0 if not NOTC else os.path.exists("/x"):
+                    break
+                time.sleep(0.05)
+                if NOTC and _ > 10:
+                    break
+            run("sh", "-c", "echo 2 > /proc/sys/net/ipv4/conf/awgr1/rp_filter", ns="s31r", check=False)
+            run("ip", "-n", "s31r", "route", "add", "default", "dev", "awgr1", "table", str(TABLE))
+            rules(dev, False)
+            if any(cap):
+                cap_hev(*cap)
+            return
+        run("ip", "-n", "s31r", "route", "add", "local", "default", "dev", "lo", "src", "10.31.2.1", "table", str(TABLE))
+        police = name == "own-police"
+        conf = {"exits": [{"port": 10501, "host": PRX, "pport": 1080, "user": USER if auth else "", "password": PW if auth else "",
+                           "rates": [0, 0] if police else [c * 125000 for c in cap], "limiter": "bucket" if name == "own-bucket" else "fair"}],
+                "warm": 8 if name == "own-warm" else 0, "gso": name != "own-nogso", "fast": name != "own-slow",
+                **({"with_sni": os.path.join(HERE, "..", "..")} if name == "own-sni" else {})}
+        with open(f"{W}/own.json", "w") as f:
+            json.dump(conf, f)
+        self.p = bg("s31r", *PY, os.path.join(HERE, "own.py"), f"{W}/own.json", log="own")
+        rules(dev, True, [c * 125000 for c in cap] if police else None)
+        for _ in range(100):
+            if any(f":{10501:04X} " in ln for ln in run("cat", "/proc/net/tcp", ns="s31r").stdout.splitlines()):
+                break
+            time.sleep(0.05)
+        time.sleep(0.5 if name == "own-warm" else 0.1)
+
+    def pid(self):
+        return self.p.pid if self.p else None
+
+    def mem(self):
+        if not self.p:
+            return {}
+        out = {}
+        try:
+            with open(f"/proc/{self.pid()}/smaps_rollup") as f:
+                for ln in f:
+                    if ln.startswith(("Rss", "Pss:", "Private_Dirty")):
+                        out[ln.split(":")[0].lower()] = int(ln.split()[1])
+        except OSError:
+            pass
+        return out
+
+    def cpu(self):
+        if not self.p:
+            return 0.0
+        with open(f"/proc/{self.pid()}/stat") as f:
+            v = f.read().rsplit(")", 1)[1].split()
+        return (int(v[11]) + int(v[12])) / os.sysconf("SC_CLK_TCK")
+
+    def stop(self):
+        for p in (self.p, self.px):
+            if p:
+                p.send_signal(signal.SIGTERM)
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+        time.sleep(0.2)
+
+
+def busy():
+    with open("/proc/stat") as f:
+        v = [int(x) for x in f.readline().split()[1:9]]
+    return (sum(v) - v[3] - v[4]) / os.sysconf("SC_CLK_TCK")
+
+
+def cli(*a, timeout=90):
+    pre = ["taskset", "-c", PIN] if PIN else []
+    p = run(*pre, NT, *[str(x) for x in a], ns="s31c", check=False, timeout=timeout)
+    try:
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return {"error": (p.stderr or "no output")[-200:]}
+
+
+def start_cli(*a):
+    return bg("s31c", NT, *[str(x) for x in a], log="cli", stdout=subprocess.PIPE, stdin=subprocess.PIPE, text=True)
+
+
+def meas(pr, scn, *a, **extra):
+    b, c, t = busy(), pr.cpu(), time.monotonic()
+    r = cli(*a)
+    dt = time.monotonic() - t
+    r.update(cpu_all=round(100 * (busy() - b) / dt, 1), cpu_prog=round(100 * (pr.cpu() - c) / dt, 1))
+    result(prog=pr.name, scn=scn, **extra, **r)
+    return r
+
+
+# ------------------------------------------------------------------ группы
+def g_fn(dev, progs):
+    """Работает ли: TCP, UDP, веер, трафик самого сервера с меткой, мимо выхода — ничего (и когда программы нет)."""
+    for n in progs:
+        pr = Prog(n, dev)
+        meas(pr, "ttfb1", "ttfb", SITE, 1, 10)
+        meas(pr, "udp", "udp", SITE, 4, 400, 200, 2)
+        meas(pr, "udpfan", "udpfan", SITE, 500, 2)
+        code = ("import socket,time\nout=[]\nfor typ,port in ((1,5005),(2,5004)):\n s=socket.socket(2,typ); s.setsockopt(1,36,0x8001); s.settimeout(3)\n"
+                f" try:\n  s.connect(('{SITE}',port)); typ==2 and s.send(b'x'*20); out.append((len(s.recv(200)),s.getsockname()[0]))\n except OSError as e: out.append(repr(e))\nprint(out)")
+        result(prog=n, scn="icmp", got=run("ping", "-c", "2", "-W", "1", SITE, ns="s31c", check=False).stdout.strip().replace("\n", " | ")[-160:] if not NOTC else "-")
+        result(prog=n, scn="own traffic", got=run(sys.executable, "-c", code, ns="s31r", check=False).stdout.strip())
+        if pr.p:
+            run("nft", "reset", "counters", ns="s31r", check=False)
+            before = run("cat", "/proc/net/dev", ns="s31s").stdout
+            pr.p.kill()
+            pr.p.wait()
+            t = cli("ttfb", SITE, 5, 3, timeout=60)
+            u = cli("udp", SITE, 2, 100, 100, 2)
+            after = run("cat", "/proc/net/dev", ns="s31s").stdout
+            rx = [int(x.split("s0:")[1].split()[1]) for x in (before, after)]
+            result(prog=n, scn="program killed", tcp=t, udp=u, packets_to_site=rx[1] - rx[0])
+        pr.stop()
+
+
+def g_speed(dev, progs):
+    for road in ((1, 1), (40, 20)):
+        for n in progs:
+            pr = Prog(n, dev)
+            netem(*road)
+            for scn, a in (("down1", ("down", SITE, 1, 6, 4)), ("up1", ("up", SITE, 1, 6, 4)), ("down8", ("down", SITE, 8, 6, 4)), ("up8", ("up", SITE, 8, 6, 4))):
+                meas(pr, scn, *a, road=road)
+            netem()
+            pr.stop()
+
+
+def g_rate(dev, progs):
+    """Процессор всей машины при ровной скорости: разница между программами — цена выхода."""
+    netem(40, 20)
+    for n in progs:
+        pr = Prog(n, dev)
+        for mb in (50, 200):
+            for d in ("down", "up"):
+                meas(pr, f"rate {d} {mb}", "rate", d, SITE, mb, 8)
+        pr.stop()
+    netem()
+
+
+CAPS = [float(x) for x in os.environ.get("CAPS", "5,20,100").split(",")]
+ROADS = [tuple(float(y) for y in x.split("/")) for x in os.environ.get("ROADS", "40/20,40/1,120/20").split(",")]
+
+
+def g_cap(dev, progs):
+    """Под пределом скорости: сколько из предела, как делят соединения и какова задержка у соседа, пока один и восемь качают."""
+    for road in ROADS:
+        for mb in CAPS:
+            for n in progs:
+                pr = Prog(n, dev, cap=(mb, mb))
+                netem(*road)
+                for d in ("down", "up"):
+                    for k in (1, 8):
+                        pg = start_cli("ping", SITE, 13, 50)
+                        r = cli(d, SITE, k, 10, 3)
+                        try:
+                            png = json.loads(pg.communicate(timeout=30)[0])
+                        except (ValueError, subprocess.TimeoutExpired):
+                            pg.kill()
+                            png = {}
+                        result(prog=n, scn=f"cap {d}{k}", cap=mb, road=road, **r, ping=png)
+                netem()
+                pr.stop()
+
+
+def g_loss(dev, progs):
+    """Потери на дороге клиента (мобильная связь)."""
+    for loss in (0.1, 0.5, 1, 2, 4):
+        for n in progs:
+            pr = Prog(n, dev)
+            for d in ("down", "up"):
+                netem(40, 20, loss, d)
+                meas(pr, f"loss {d}", d, SITE, 1, 10, 3, loss=loss)
+            netem()
+            pr.stop()
+
+
+def g_udp(dev, progs):
+    netem(40, 20)
+    for n in progs:
+        pr = Prog(n, dev)
+        for scn, a in (("udp call 100x60", ("udp", SITE, 1, 100, 160, 6)), ("udp 2000 pps 1200", ("udp", SITE, 1, 2000, 1200, 6)), ("udp 5000 pps 1200 x10", ("udp", SITE, 10, 5000, 1200, 6)),
+                       ("udp 200 flows 2000", ("udp", SITE, 200, 2000, 200, 6)), ("udp new flows 200", ("udpnew", SITE, 200, 6)), ("udp fan 1000", ("udpfan", SITE, 1000, 6))):
+            meas(pr, scn, *a)
+        netem(1, 1)
+        for sz in (200, 1200):
+            for k in (1, 8):
+                meas(pr, f"udp max x{k} {sz}", "udp", SITE, k, 0, sz, 6)
+        netem(40, 20)
+        result(prog=n, scn="mem after udp", **pr.mem())
+        pr.stop()
+    netem()
+
+
+def g_conns(dev, progs):
+    for n in progs:
+        pr = Prog(n, dev)
+        result(prog=n, scn="mem idle", **pr.mem())
+        netem(40, 20)
+        for k in (200, 1000, 3000):
+            h = start_cli("hold", SITE, k)
+            r = json.loads(h.stdout.readline() or "{}")
+            time.sleep(1)
+            c = pr.cpu()
+            t = cli("ttfb", SITE, 1, 10)
+            time.sleep(2)
+            m = pr.mem()
+            h.stdin.close()
+            a = h.stdout.read()
+            h.wait()
+            result(prog=n, scn=f"hold {k}", **r, ttfb=t.get("p50"), cpu_s=round(pr.cpu() - c, 2), end=a.strip(), **m)
+        netem(1, 1)
+        for k in (1, 32):
+            meas(pr, f"cps x{k}", "cps", SITE, k, 6)
+        result(prog=n, scn="mem after", **pr.mem())
+        netem()
+        pr.stop()
+
+
+def g_first(dev, progs):
+    """Первый байт: одно соединение и десять разом; логин и без; дорога прокси 20, 60, 150."""
+    for auth in (True, False):
+        for p in (20, 60, 150):
+            for n in progs:
+                pr = Prog(n, dev, auth=auth)
+                netem(40, p)
+                for k in (1, 10):
+                    r = cli("ttfb", SITE, k, 20)
+                    result(prog=n, scn=f"first x{k}", auth=auth, proxy_ms=p, **r)
+                netem()
+                pr.stop()
+
+
+G = {"fn": g_fn, "speed": g_speed, "rate": g_rate, "cap": g_cap, "loss": g_loss, "udp": g_udp, "conns": g_conns, "first": g_first}
+
+
+def main():
+    os.makedirs(W, exist_ok=True)
+    dev = setup()
+    sink = bg("s31s", NT, "sink", log="sink")
+    time.sleep(0.5)
+    progs = os.environ.get("PROGS", "hev,own").split(",")
+    try:
+        for g in os.environ.get("GROUPS31", "fn").split(","):
+            t = time.monotonic()
+            G[g](dev, progs)
+            print(f"group {g}: {time.monotonic() - t:.0f} s", flush=True)
+    finally:
+        sink.kill()
+        for n in NS:
+            run("ip", "netns", "del", n, check=False)
+
+
+if __name__ == "__main__":
+    main()

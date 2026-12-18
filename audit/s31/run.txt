@@ -1,0 +1,4 @@
+fn-veth | ubuntu-24.04 | GROUPS31=fn LINK=veth PROGS=direct,hev,own,own-police
+fn-wg | ubuntu-24.04 | GROUPS31=fn LINK=wg PROGS=direct,hev,own
+fn-wg-22 | ubuntu-22.04 | GROUPS31=fn LINK=wg PROGS=direct,hev,own
+speed-wg | ubuntu-24.04 | GROUPS31=speed,rate LINK=wg PROGS=direct,hev,own
