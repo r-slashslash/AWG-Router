@@ -1,13 +1,13 @@
-# круг 2: новые группы (audit/sh2/g2.py)
-c-nat2-random
-c-nat2-keep
-c-nat2-block
-c-rst
-c-fd2
-c-acct2
-h-nat2-keep
-h-nat2-block
-h-rst
-h-fd2
-h-acct2
-c-soak
+# круг 3: оба логина работают, проба исправления (turnfix.py), посредник
+c-nat3-r1
+c-nat3-r1-fix
+c-nat3-c1
+c-nat3-c1-fix
+c-nat3-c0
+c-nat3-c0-fix
+h-nat3-r1
+h-nat3-r1-fix
+h-nat3-c1-fix
+c-nat3-one
+c-acct3
+h-acct3

@@ -19,6 +19,7 @@ def echo(ip, port, logp):
     while True:
         d, a = s.recvfrom(65535)
         log.write(f"{time.time():.3f} {d[:40].decode('latin-1').split()[0] if d.strip() else '-'}\n")
+        open(logp + '.src', 'a').write(f"{time.time():.3f} {a[0]} {d[:40].decode('latin-1').split()[0] if d.strip() else '-'}\n")
         s.sendto(d, a)
 
 

@@ -80,6 +80,58 @@ def nat2():
           f"{len(nb)} datagrams of {len(fl)} flows of B reached the site (A's: {len(na)}); {some}")
 
 
+# ================================================================================================ nat3
+def nat3():
+    """Как nat2, но оба логина работают: A — «Напрямую», B — через свой выход SOCKS5 (у сайта — 198.51.100.2). Вид: <NAT>:<потери %>:<логинов>."""
+    kind, loss, n = V.split(":")
+    up, _ = g3b.setup()
+    a, p = g3b.A, port()
+    nat = {"random": "snat to 192.0.2.50 fully-random", "keep": "snat to 192.0.2.50", "cgn": "meta l4proto udp snat to 192.0.2.50:20000-21999 fully-random"}[kind]
+    sh(["nft", "delete", "table", "ip", "c5nat"], ns="uout")
+    r0 = sh(["nft", "-f", "-"], ns="uout", inp=f"""table ip c5nat {{
+  chain post {{
+    type nat hook postrouting priority 100; policy accept;
+    ip saddr 10.77.0.0/16 oifname "uo1" {nat}
+    ip saddr 10.77.0.0/16 oifname "uo1" snat to 192.0.2.50
+  }}
+}}
+""")
+    sh(["sysctl", "-w", "net.netfilter.nf_conntrack_udp_timeout=30", "net.netfilter.nf_conntrack_udp_timeout_stream=120"], ns="uout")
+    for x in ("1", "2"):
+        for ns, dev in (("uout", f"ul{x}"), (f"ucl{x}", f"ulc{x}")):
+            sh(["tc", "qdisc", "replace", "dev", dev, "root", "netem", "delay", "40ms", "15ms", "loss", f"{loss}%"], ns=ns)
+    pks = json.load(open(os.path.join(LOGS, "pks.json")))
+    for k, o in (("a", "direct"), ("b", f"up:{up}")):
+        a.call("PUT", "clients/" + q(pks[USERS[k]]), {"outbound": o, "rules_mode": "custom", "rules": []})
+    time.sleep(15)
+    os.environ["SB_UDP"] = "60s"
+    t = [c5.Tunnel("hev", "ucl1", USERS["a"], pw("a"), OUT4, p)] + ([c5.Tunnel("sb", "ucl2", USERS["b"], pw("b"), OUT4, p)] if n == "2" else [])
+    s0, secs = stats(), 1200
+    ps = [subprocess.Popen(["ip", "netns", "exec", ns, "python3", H + "/app.py", tag, S2, "17", str(secs), "1.5"], stdout=subprocess.PIPE, text=True)
+          for ns, tag in (("ucl1", "nA"), ("ucl2", "nB"))[:int(n)]]
+    o = [x.communicate(timeout=secs + 120)[0].strip() for x in ps]
+    s1 = stats()
+    ex = g3b.EX
+    cnt = {"nA": {}, "nB": {}}
+    bad = {}
+    for ln in open(os.path.join(LOGS, "echo-s2.log.src")):
+        x = ln.split()
+        tag = x[-1][:2]
+        if tag not in cnt or len(x) < 3:
+            continue
+        via = "exit" if any(y == ex or y.startswith(ex + ":") for y in x) else "direct"
+        cnt[tag][via] = cnt[tag].get(via, 0) + 1
+        if (tag == "nA") == (via == "exit"):
+            bad.setdefault(x[-1].rsplit("-", 1)[0], []).append(via)
+    d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in ("udp_ambiguous", "turned", "turn_late", "udp_drop", "udp_out", "auth_ok")}
+    fix = os.environ.get("SH2_VAR", "") or "as released"
+    for x in o:
+        res(f"nat3 {V} {fix}: {x}")
+    res(f"nat3 {V} {fix}: the program {d}; tunnels alive {[x.alive() for x in t]}; nat {r0.returncode}; a line of the site's log: {ln.strip()[:120]}")
+    check(f"nat3 {V} {fix}: no datagram from the other user's address", not bad and bool(cnt["nA"]),
+          f"datagrams at the site by tag and way {cnt}; foreign {sum(map(len, bad.values()))} datagrams of {len(bad)} flows: {[(k, v[0], len(v)) for k, v in list(bad.items())[:6]]}")
+
+
 # ================================================================================================ rst
 RSTSITE = r'''
 import fcntl, socket, struct, sys, threading, time
@@ -243,6 +295,51 @@ while True:
 '''
 
 
+def acct3():
+    """Посредник правил по доменам: счёт и лимит правила у пользователя SOCKS5; сброс правил nft на хосте — выход SOCKS5 после него."""
+    up, _ = g3b.setup()
+    a = g3b.A
+    g3b.wport()
+    site = popen("usite", LONGSITE, S2)
+    pk = {"m-dom": g3b.add("m-dom", "m-dom", "direct"), "m-exit": g3b.add("m-exit", "m-exit", f"up:{up}")}
+    lid = a.call("POST", "lists", {"kind": "domains", "source": "site2.p5c", "name": "acct-dom"}).get("id")
+    r = a.call("PUT", "clients/" + q(pk["m-dom"]), {"outbound": "direct", "rules_mode": "custom", "rules": [
+        {"lists": [lid], "outbound": f"up:{up}", "quota_gb": 0.1, "quota_action": "block"}]})
+    time.sleep(25)
+    popen("uout", METER, OUT4, g3b.PF, "m-dom", PASS, "tcp", S2, 80, f"{LOGS}/meter-m-dom", 400, "192.0.2.23")
+    popen("uout", METER, OUT4, g3b.PF, "m-exit", PASS, "tcp", S2, 8095, f"{LOGS}/meter-m-exit", 400, "192.0.2.22")
+
+    def look(tag):
+        s = a.call("GET", "state")
+        o = {}
+        for w in pk:
+            c = next((c for c in s.get("clients") or [] if c.get("public_key") == pk[w]), {})
+            try:
+                x = open(f"{LOGS}/meter-{w}").read().splitlines()[-1].split()
+            except (OSError, IndexError):
+                x = [0, 0, 0]
+            o[w] = {"got": round(int(x[1]) / 1e6, 1), "cut": int(x[2]), "panel": round((c.get("traffic") or {}).get("total_tx", 0) / 1e6, 1), "rules": c.get("rule_traffic")}
+        res(f"acct3 {tag}: {o}")
+        return o
+    time.sleep(60)
+    look("60 s")
+    run("nft flush ruleset" if MODE == "host" else "nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-net) -n nft flush ruleset")
+    if MODE == "host":
+        run("iptables -t nat -A POSTROUTING -s 198.51.100.0/30 ! -d 203.0.113.0/24 -j MASQUERADE; systemctl restart docker")
+    time.sleep(40)
+    x1 = look("40 s after every nftables rule was flushed (host mode: Docker restarted to put its own back)")
+    time.sleep(40)
+    x2 = look("40 s more")
+    check("acct3 the user of a SOCKS5 exit works after the flush", x2["m-exit"]["got"] - x1["m-exit"]["got"] > 20, f"{x1['m-exit']} {x2['m-exit']}; exit {next((u.get('health') for u in a.call('GET', 'state')['upstreams'] if u['id'] == up), None)}"[:400])
+    time.sleep(40)
+    x3 = look("40 s more")
+    time.sleep(20)
+    x4 = look("20 s more")
+    check("acct3 the domain rule's quota (107 MB) stops the download through the panel's relay", x4["m-dom"]["got"] == x3["m-dom"]["got"] and 80 < x4["m-dom"]["got"] < 135,
+          f"{x3['m-dom']} {x4['m-dom']}; api {str(r)[:60]}; events {[e for e in g3b.events(0) if 'quota' in str(e)]}")
+    site.kill()
+
+
 def acct2():
     up, dead = g3b.setup()
     a = g3b.A
@@ -404,7 +501,7 @@ def soak():
 if __name__ == "__main__":
     g = os.environ["G2"]
     try:
-        {"nat2": nat2, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
+        {"nat2": nat2, "nat3": nat3, "acct3": acct3, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()

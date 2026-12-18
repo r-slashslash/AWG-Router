@@ -281,5 +281,80 @@
 "id": "c-soak",
 "mode": "container",
 "step": "sh2 soak"
+},
+{
+"id": "c-nat3-r1",
+"mode": "container",
+"step": "sh2 nat3 random:1:2",
+"tools": "1"
+},
+{
+"id": "c-nat3-r1-fix",
+"mode": "container",
+"step": "sh2 nat3 random:1:2",
+"tools": "1",
+"var": "fix"
+},
+{
+"id": "c-nat3-c1",
+"mode": "container",
+"step": "sh2 nat3 cgn:1:2",
+"tools": "1"
+},
+{
+"id": "c-nat3-c1-fix",
+"mode": "container",
+"step": "sh2 nat3 cgn:1:2",
+"tools": "1",
+"var": "fix"
+},
+{
+"id": "c-nat3-c0",
+"mode": "container",
+"step": "sh2 nat3 cgn:0:2",
+"tools": "1"
+},
+{
+"id": "c-nat3-c0-fix",
+"mode": "container",
+"step": "sh2 nat3 cgn:0:2",
+"tools": "1",
+"var": "fix"
+},
+{
+"id": "h-nat3-r1",
+"mode": "host",
+"step": "sh2 nat3 random:1:2",
+"tools": "1"
+},
+{
+"id": "h-nat3-r1-fix",
+"mode": "host",
+"step": "sh2 nat3 random:1:2",
+"tools": "1",
+"var": "fix"
+},
+{
+"id": "h-nat3-c1-fix",
+"mode": "host",
+"step": "sh2 nat3 cgn:1:2",
+"tools": "1",
+"var": "fix"
+},
+{
+"id": "c-nat3-one",
+"mode": "container",
+"step": "sh2 nat3 cgn:1:1",
+"tools": "1"
+},
+{
+"id": "c-acct3",
+"mode": "container",
+"step": "sh2 acct3"
+},
+{
+"id": "h-acct3",
+"mode": "host",
+"step": "sh2 acct3"
 }
 ]
