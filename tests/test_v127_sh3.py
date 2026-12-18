@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import copy
 import errno
+import io
 import json
 import os
 import shutil
@@ -170,6 +171,12 @@ class ClockBackTest(ch6.DiedTest):
         self.die()
         self.assertEqual(self.go(11), (2, "on"))
         self.assertEqual(self.events(), ["ev.dns_died"])
+
+
+class ClockTest(unittest.TestCase):
+    def test_not_the_wall_one(self):
+        with mock.patch.object(engine_common.time, "time", side_effect=AssertionError("настенные часы")):
+            engine_common.clock()
 
 
 class HandlerClockTest(unittest.TestCase):
@@ -371,17 +378,24 @@ class OpeningTest(unittest.TestCase):
     """Настоящее соединение через посредника: путь сменился, пока оно открывалось к сайту, — не остаётся на прежнем."""
 
     def test_drop_while_it_opens(self):
-        for dropped in (True, False):
+        for dropped, want in ((None, b"SITE"), ("de", b""), ("nl", b"SITE")):
             with self.subTest(dropped=dropped):
-                self.assertEqual(asyncio.run(self.go(dropped)), b"" if dropped else b"SITE")
+                self.assertEqual(asyncio.run(self.go(dropped, want)), want)
 
-    async def go(self, dropped):
+    def test_drop_of_a_rule_s_exit(self):
+        """Сайт — из списка правила: выход соединения — правила, а не «По умолчанию»."""
+        self.assertEqual(asyncio.run(self.go("nl", b"", rule=True)), b"")
+        self.assertEqual(asyncio.run(self.go("de", b"SITE", rule=True)), b"SITE")
+
+    async def go(self, dropped, says, rule=False):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         p = os.path.join(d, "sni.json")
+        with open(os.path.join(d, "yt"), "w") as f:
+            f.write("site.example\n")
         with open(p, "w") as f:
-            json.dump({"listen": "127.0.0.1", "clients": "127.0.0.0/8",
-                       "policies": {"p_global": {"mark": 0, "rules": [], "acct": {"default": "de"}}}}, f)
+            json.dump({"listen": "127.0.0.1", "clients": "127.0.0.0/8", "lists": {"yt": os.path.join(d, "yt")}, "policies": {
+                "p_global": {"mark": 0, "rules": [{"lists": ["yt"], "to": {"mark": 0, "acct": "nl"}}] if rule else [], "acct": {"default": "de"}}}}, f)
         s = sniproxy.Sniffer(p)
         app, mine = socket.socketpair()
         site, out = socket.socketpair()
@@ -408,16 +422,19 @@ class OpeningTest(unittest.TestCase):
         async def direct(*a):
             await asyncio.sleep(0.05)
             if dropped:
-                s.cfg = {**s.cfg, "drop": [{"gen": 1, "clients": {}, "exits": ["de"]}]}
+                s.cfg = {**s.cfg, "drop": [{"gen": 1, "clients": {}, "exits": [dropped]}]}
                 s.drop(({}, {}))
             return out
         out.setblocking(False)
-        site.sendall(b"SITE")
+        if says:                                                # сайт ещё молчит — и всё равно закрыто сразу
+            site.sendall(says)
         app.settimeout(3)
         with mock.patch.object(sniproxy, "peek_name", peek), mock.patch.object(sniproxy, "direct_socket", direct), \
                 mock.patch.object(sniproxy, "no_delay"), mock.patch.object(sniproxy, "keepalive"), mock.patch.object(sniproxy, "log"):
             task = asyncio.ensure_future(s.client(Conn()))
             got = await asyncio.get_running_loop().run_in_executor(None, lambda: app.recv(100))
+            if not got:                                         # закрыто сразу, а не когда сайт сам закроет соединение
+                await asyncio.wait_for(asyncio.shield(task), 2)
             for x in (app, site):
                 x.close()
             await asyncio.wait_for(task, 5)
@@ -464,6 +481,11 @@ class LimitTest(td.Base):
         self.e.traffic.rule_used.return_value = 100
         self.assertEqual(self.run_quotas(td.state(default="direct", rules=[self.rule("notify")])), [])
         self.assertEqual([c.args[1].key for c in self.e.event.call_args_list], ["ev.rule_quota_notify"])
+
+    def test_exit_that_only_tells(self):
+        self.e.traffic.out_used.side_effect = lambda uid: 100
+        self.assertEqual(self.run_quotas(self.exit_state("notify", default="up:de")), [])
+        self.assertEqual([c.args[1].key for c in self.e.event.call_args_list], ["ev.upstream_quota_notify"])
 
     def test_not_yet(self):
         self.e.traffic.rule_used.return_value = 99
@@ -516,6 +538,11 @@ class LimitTest(td.Base):
         rows = [row(A, m1), row(A, m1 | ctflush.QUIC_CT_BIT), row(A, m2), row(A, 0), row(B, m2 | ctflush.QUIC_CT_BIT), row("10.9.9.9", m1)]
         job = {"clients": {}, "lists": {}, "marks": [m1], "who": [A, B]}
         self.assertEqual(ctflush.changed(job, rows), rows[:2])
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(job))), mock.patch.object(ctflush.socket, "socket"), \
+                mock.patch.object(ctflush, "dump", side_effect=lambda s, want: [r for r in rows if r["src"] in want]), \
+                mock.patch.object(ctflush, "delete", side_effect=lambda s, es: len(es)), mock.patch("builtins.print") as said:
+            ctflush.main()                                      # из ядра берутся записи только названных клиентов
+        self.assertEqual(json.loads(said.call_args[0][0]), {"seen": 5, "deleted": 2})
 
 
 # ============================================================================================================ Ш3.05
@@ -602,6 +629,10 @@ class SilentHelpersTest(unittest.TestCase):
         self.assertEqual(now["policies"], before["policies"])
         self.assertEqual(now["drop"], [])
         self.assertIn(A, e._drops_sni)                          # дойдёт первым проходом, когда Docker ответит
+        self.o.t.kind = "container"
+        self.o.reconcile(self.o.t)
+        with open(sni_mod.SNI_CONF) as f:
+            self.assertEqual([list(d["clients"]) for d in json.load(f)["drop"]], [[A]])
 
     def test_not_wanted_ones_stay_down(self):
         self.e.store.mutate(lambda st: st["settings"].update(panel_dns=False))

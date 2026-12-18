@@ -889,11 +889,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if st is None or config.DRY_RUN:
             return
         self._drop_upto = upto
-        for d, state, hung, sync in ((self.sni, self.sni_state, self._sni_hung, self._sync_sni),
-                                     (self.dns, self.dns_state, self._dns_hung, self._sync_dns)):
-            lives = d is not None and d.proc.poll() is None and not hung()
-            if lives or d is None and (state or {}).get("state") != "error":
-                continue                        # работает или не нужна
+        for d, hung, sync in ((self.sni, self._sni_hung, self._sync_sni), (self.dns, self._dns_hung, self._sync_dns)):
+            if d is not None and d.proc.poll() is None and not hung():
+                continue
             try:
                 sync(t, st)
             except Exception:  # noqa: BLE001 — следующий проход попробует снова

@@ -313,6 +313,9 @@ class ApiTest(ta2.ApiBase):
 
     def test_other_fields_do_not_restart(self):
         self.m.update_server({"client_mtu": 1300})
+        ta.off_files(self.tmp, conf=ta.CONF.replace(" = ", "="))    # и когда текст файла другой без правок (пишет его приложение)
+        self.assertNotEqual(self.m.load(self.off)[0].render(), self.off.read_file(self.off.conf_path))
+        self.m.update_server({"client_mtu": 1310})
         self.assertEqual(self.calls, [])
 
     def test_switched_off(self):
@@ -323,9 +326,9 @@ class ApiTest(ta2.ApiBase):
 
     def test_backup_keeps_its_port(self):
         from app.api import backup
-        self.assertFalse(backup._port_moves(self.off))              # с портом из копии он, запустившись, был бы глух
-        self.off.down = None
         with mock.patch("app.routernet.input_dir", return_value="/x"):
+            self.assertFalse(backup._port_moves(self.off))          # с портом из копии он, запустившись, был бы глух
+            self.off.down = None
             self.assertTrue(backup._port_moves(self.off))
 
 
