@@ -1,0 +1,66 @@
+# TEMPORARY audit stand, check ch part 1a (DNS on the server, the program): container mode - audit/ch1a/ce.py router + s1a.py.
+# The result - RESULT lines of the job. A group - by its word '<group>:' in the commit message. Delete with the branch audit-tmp-sh3-1a.
+name: audit-ch1a-g
+on:
+  push:
+    branches: [audit-tmp-sh3-1a]
+permissions:
+  contents: read
+jobs:
+  ctr:
+    if: contains(github.event.head_commit.message, 'ctr:')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {link: macvlan, os: ubuntu-24.04, only: sw}
+          - {link: veth, os: ubuntu-22.04, only: sw}
+          - {link: macvlan, os: ubuntu-24.04, only: full}
+          - {link: veth, os: ubuntu-22.04, only: full}
+          - {link: macvlan, os: ubuntu-24.04, only: path}
+          - {link: veth, os: ubuntu-22.04, only: path}
+          - {link: macvlan, os: ubuntu-24.04, only: silent}
+          - {link: veth, os: ubuntu-22.04, only: silent}
+          - {link: macvlan, os: ubuntu-24.04, only: kill}
+          - {link: veth, os: ubuntu-22.04, only: kill}
+          - {link: macvlan, os: ubuntu-24.04, only: ports}
+          - {link: veth, os: ubuntu-22.04, only: ports}
+          - {link: macvlan, os: ubuntu-24.04, only: own}
+          - {link: macvlan, os: ubuntu-24.04, only: rst}
+          - {link: macvlan, os: ubuntu-22.04, only: rst}
+          - {link: veth, os: ubuntu-22.04, only: own}
+          - {link: macvlan, os: ubuntu-24.04, only: who}
+          - {link: veth, os: ubuntu-22.04, only: who}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, awg, amneziawg-go, wg, hev-socks5-tunnel)
+        if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables conntrack >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools hev; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          if [ "${{ matrix.link }}" = veth ]; then
+            sudo modprobe -r macvlan || true
+            echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+            if [ "${{ matrix.brnf }}" = 0 ]; then sudo rmmod br_netfilter || true; echo "install br_netfilter /bin/false" | sudo tee /etc/modprobe.d/no-brnf.conf; else sudo modprobe br_netfilter; fi
+          fi
+          sudo modprobe -a ifb sch_htb cls_u32 act_mirred sch_ingress || true
+          if [ "${{ matrix.brnf }}" = 1 ]; then sudo modprobe br_netfilter; fi
+          lsmod | grep -E '^(br_netfilter|macvlan|ifb) ' || true
+          uname -r; nproc; docker version --format '{{.Server.Version}}'
+      - name: Container mode scenarios (audit/ch1a/ce.py router + s1a.py)
+        if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        run: sudo env PANEL_PASSWORD=ch1a-stand-only CH1A=1 CH1A_ONLY="${{ matrix.only }}" ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch1a:audit/ch2a4:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch1a/ce.py router
