@@ -26,6 +26,7 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           for i in 1 2 3; do docker build -q --target hev -t s31-hev . && break; sleep 10; done
+          gcc -O2 -static -o audit/s31/nt audit/s31/nt.c
           repo=ghcr.io/r-slashslash/awg-router
           docker build -q -f audit/s31/Dockerfile --build-arg "PYIMG=$(grep -oE 'python:3[^ ]+' Dockerfile | tail -1)" -t "$repo:audit-31a" .
           docker push -q "$repo:audit-31a"
