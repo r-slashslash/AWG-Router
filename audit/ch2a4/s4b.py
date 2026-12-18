@@ -505,8 +505,8 @@ def g11(eng, ths, data, run_input):
             w = c.visit(c.WCLI_NS, S2)
             a = c.visit(c.CLI_NS, S2)
             t = eng.target
-            seen.append(f"+{time.time() - t0:.0f}s AmneziaWG {s3c.policy(c.NAME)} client {s3c.kind_of(a)} | WireGuard client {s3c.kind_of(w)} | target "
-                        f"{type(t).__name__ if t else None} error {str(eng.target_error)[:60]} exits {[r.state for r in eng.rt.values()]} servers {getattr(eng, 'servers', None)}")
+            seen.append(f"+{time.time() - t0:.0f}s AmneziaWG {s3c.policy(c.NAME)} client {str(a)[:24]} | WireGuard client {str(w)[:24]} | target "
+                        f"{type(t).__name__ if t else None} error {str(eng.target_error)[:60]} exits running {len(eng.rt)} servers {getattr(eng, 'servers', None)}")
             c.reconnect(c.WCLI_NS)
             time.sleep(max(0, every - 2))
         for s in seen:
