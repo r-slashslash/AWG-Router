@@ -570,7 +570,15 @@ class HostTarget(Target):
             return True
         return not got.isdigit() or int(got) == want
 
+    def _lost_rules(self) -> None:
+        """Сервер запускают снова, а его интерфейс пропал сам (amneziawg-go завершён при нехватке памяти): PostDown не выполнял никто,
+        и набор правил его PostUp лежит до сих пор — запуск добавил бы ещё один, и так каждый раз, до перезагрузки (Ш1.08)."""
+        if not self.is_up():
+            sc = _host_conf(self)
+            _drop_rules(self.native, awgserver.hook_rules(sc, self.iface) if sc is not None else [])
+
     def restart(self) -> None:
+        self._lost_rules()
         unit = self.unit
         if self.native(["systemctl", "cat", unit], check=False).returncode == 0:
             self.native(["systemctl", "restart", unit], timeout=60)
@@ -597,6 +605,7 @@ class HostTarget(Target):
             self.native(["awg-quick", "down", self.iface], check=False, timeout=30)
 
     def start(self) -> None:
+        self._lost_rules()
         unit = self._unit()
         if unit:
             self.native(["systemctl", "start", unit], timeout=60)
@@ -624,7 +633,8 @@ def unit_off(native, unit: str, iface: str, sc: awgserver.ServerConf | None = No
     шли прямо в интернет. Ждали её минуту под замком движка, и всё это время панель не сохраняла ничего. Теперь: срок вышел
     (или systemd отказал, или служба уже «failed») — интерфейс прочь, за ним правила его PostUp (sc — конфиг), а зависшая
     остановка прерывается: доводить ей нечего, а пока она висит, службу не запустить снова. Интерфейса уже нет, а служба ещё
-    останавливается — не трогать: это PostDown человека. quick — программа для интерфейса, поднятого без службы (awg-quick: его
+    останавливается — не трогать: это PostDown человека; не останавливается — правила прочь и тогда: у погибшей программы сервера
+    PostDown не выполнился, и после каждой гибели их на набор больше (Ш1.08). quick — программа для интерфейса, поднятого без службы (awg-quick: его
     PostDown выполнится). → остановил ли systemd сам (нет — сервера всё равно уже нет); интерфейс не ушёл — SysError."""
     up = lambda: native(["ip", "link", "show", iface], check=False, timeout=10).returncode == 0  # noqa: E731
     ok, hung = False, False
@@ -639,7 +649,10 @@ def unit_off(native, unit: str, iface: str, sc: awgserver.ServerConf | None = No
         log.warning("%s: %s", unit, msg_of(e))
     if not ok:
         native(["rm", "-f", f"/etc/systemd/system/multi-user.target.wants/{unit}.service"], check=False, timeout=10)
+    rules = awgserver.hook_rules(sc, iface) if sc is not None else []
     if not up():
+        if ok or (native(["systemctl", "is-active", unit], check=False, timeout=10).stdout or "").strip() != "deactivating":
+            _drop_rules(native, rules)
         return ok
     log.warning("%s: %s is still up — the panel takes it down", unit, iface)
     if quick and not hung:
@@ -649,7 +662,7 @@ def unit_off(native, unit: str, iface: str, sc: awgserver.ServerConf | None = No
             log.warning("%s: %s", unit, msg_of(e))
     if up():
         native(["ip", "link", "del", iface], check=False, timeout=10)
-    _drop_rules(native, awgserver.hook_rules(sc, iface) if sc is not None else [])
+    _drop_rules(native, rules)
     if hung:
         native(["systemctl", "kill", "--signal=SIGKILL", unit], check=False, timeout=10)
     if up():
@@ -659,15 +672,16 @@ def unit_off(native, unit: str, iface: str, sc: awgserver.ServerConf | None = No
 
 def unit_ready(native, unit: str, iface: str, sc: awgserver.ServerConf | None = None) -> None:
     """Перед запуском службы сервера на хосте: интерфейс, оставшийся от остановки, которую systemd не довёл, — прочь (wg-quick up
-    ответил бы «already exists»), с правилами его PostUp — иначе они встали бы вторым разом. Прежняя остановка ещё идёт —
-    отказ сразу, а не минута ожидания под замком движка: проход попробует снова."""
+    ответил бы «already exists»), с правилами его PostUp — иначе они встали бы вторым разом. Правила — и когда интерфейса уже нет
+    (программа сервера погибла, Ш1.08). Прежняя остановка ещё идёт — отказ сразу, а не минута ожидания под замком движка: проход
+    попробует снова."""
     state = (native(["systemctl", "is-active", unit], check=False, timeout=10).stdout or "").strip()
     if state == "deactivating":
         raise SysError(Msg("sys.unit_stopping", unit=unit))
-    if state in ("inactive", "failed", "unknown") and \
-            native(["ip", "link", "show", iface], check=False, timeout=10).returncode == 0:
-        log.warning("%s: %s is up without it — removed before the start", unit, iface)
-        native(["ip", "link", "del", iface], check=False, timeout=10)
+    if state in ("inactive", "failed", "unknown"):
+        if native(["ip", "link", "show", iface], check=False, timeout=10).returncode == 0:
+            log.warning("%s: %s is up without it — removed before the start", unit, iface)
+            native(["ip", "link", "del", iface], check=False, timeout=10)
         _drop_rules(native, awgserver.hook_rules(sc, iface) if sc is not None else [])
 
 
@@ -715,6 +729,7 @@ class WgHostTarget(HostTarget):
         return self._bin
 
     def restart(self) -> None:
+        self._lost_rules()
         self.native(["systemctl", "restart", self.unit], timeout=60)
 
     def psk_for_new_client(self) -> str:
