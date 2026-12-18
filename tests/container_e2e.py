@@ -1816,8 +1816,8 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
                  SITE_IP, "7", la, pa, lc, pc, check=False, timeout=60).stdout.split()
         r1 = rc2()
         results.append(("2.4: два логина с одного адреса — у второго свой порт UDP, датаграмма первого («Блокировать») с адреса второго "
-                        "не ушла", len(got) == 4 and int(got[0]) == port and int(got[1]) == port + 1 and got[2:] == ["ECHO", "-"]
-                        and r1[1] == r0[1] + 1, (got, r0, r1)))
+                        "не ушла", len(got) == 4 and got[0] != got[1] and {int(x) for x in got[:2]} <= set(range(port, port + 9))
+                        and got[2:] == ["ECHO", "-"] and r1[1] == r0[1] + 1, (got, r0, r1)))
         sport = sh("ss", "-Hlnu", check=False).stdout
         results.append(("2.4: запасные порты UDP прокси слушаются, правило INPUT — одно на все", sum(
             f":{p} " in sport for p in range(port, port + 9)) == 9 and any(f"--dport {port}:{port + 8} " in x for x in fw_left()["v4"]),

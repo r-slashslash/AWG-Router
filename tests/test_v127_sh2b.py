@@ -424,6 +424,18 @@ class PassTest(unittest.TestCase):
             self.assertEqual(self.fw.call_args.kwargs["udp"], tuple(range(self.port + 1, self.port + 9)))
         self.assertEqual(self.box.call(lambda: set(self.box.srv.ids)), ids)
 
+    def test_a_pause_of_the_program_takes_nothing_away(self):
+        """Программа один проход не ответила и ответила снова: запасные порты всё это время её — файрвол их не закрывает ни на
+        один проход."""
+        self.run_pass()
+        self.alive = False
+        with mock.patch.object(self.e, "_socks_wait"):
+            self.run_pass()
+        self.alive = True
+        self.assertEqual(self.run_pass(), self.all())
+        for c in self.fw.call_args_list:
+            self.assertEqual(c.kwargs.get("udp"), tuple(range(self.port + 1, self.port + 9)))
+
     def test_new_port_among_the_reserve(self):
         """Порт прокси сменили на один из его запасных: для UDP он уже у программы, и это не «занят другой программой»."""
         self.run_pass()

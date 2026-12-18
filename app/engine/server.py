@@ -739,7 +739,7 @@ class ServerMixin:
         from .. import socksbox
         if port in getattr(self, "_socks_prog_ports", ()):
             return "ours", None
-        busy = socksbox.port_busy(port, getattr(self, "_socks_prog_udp", None) or ())
+        busy = socksbox.port_busy(port)
         if not isinstance(busy, socksbox.PortBusy):
             return "free", None
         try:
