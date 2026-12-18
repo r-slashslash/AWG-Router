@@ -356,5 +356,11 @@
 "id": "h-acct3",
 "mode": "host",
 "step": "sh2 acct3"
+},
+{
+"id": "c-closed",
+"mode": "container",
+"step": "sh2 closed",
+"tools": "1"
 }
 ]

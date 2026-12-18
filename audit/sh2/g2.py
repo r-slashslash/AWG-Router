@@ -132,6 +132,29 @@ def nat3():
           f"datagrams at the site by tag and way {cnt}; foreign {sum(map(len, bad.values()))} datagrams of {len(bad)} flows: {[(k, v[0], len(v)) for k, v in list(bad.items())[:6]]}")
 
 
+# ================================================================================================ closed
+FLOW = """
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 17)); t0 = time.time()
+for i, t in enumerate([float(x) for x in sys.argv[3].split(',')]):
+    time.sleep(max(0, t0 + t - time.time())); s.send(f"{sys.argv[2]}-{i} ".encode() + b"x" * 60)
+"""
+
+
+def closed():
+    """Вход закрыл связку, не дождавшись датаграммы (так делает очередь Ч6.09): откроет ли программа новую или шлёт дальше без связки."""
+    for kind in ("hev", "sb"):
+        logp = f"{LOGS}/fake-{kind}.log"; prt = {"hev": 7771, "sb": 7772}[kind]
+        f = subprocess.Popen(["python3", H + "/fakeproxy.py", OUT4, str(prt), logp])
+        time.sleep(1)
+        os.environ.update(HEV_UDP="60000", SB_UDP="5m")
+        t = c5.Tunnel(kind, "ucl1" if kind == "hev" else "ucl2", "x", "y", OUT4, prt)
+        sh(["ip", "netns", "exec", t.ns, "python3", "-c", FLOW, S2, kind, "0,1,5,10,20,40"], timeout=80)
+        time.sleep(2)
+        res(f"closed {kind}: " + " | ".join(x.split(" ", 1)[1] + " @" + str(round(float(x.split()[0]) % 1000, 1)) for x in open(logp).read().splitlines())[:1500])
+        t.stop(); f.kill()
+
+
 # ================================================================================================ rst
 RSTSITE = r'''
 import fcntl, socket, struct, sys, threading, time
@@ -505,7 +528,7 @@ def soak():
 if __name__ == "__main__":
     g = os.environ["G2"]
     try:
-        {"nat2": nat2, "nat3": nat3, "acct3": acct3, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
+        {"closed": closed, "nat2": nat2, "nat3": nat3, "acct3": acct3, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
