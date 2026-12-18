@@ -666,7 +666,7 @@ class NoteChangeTest(unittest.TestCase):
         new = copy.deepcopy(self.st)
         new["routing"]["rules"][0]["outbound"] = "direct@" + A
         self.assertTrue(self.e.note_change(self.st, new))
-        self.assertEqual(self.e._drop_sni["clients"]["10.8.1.2"]["new"]["rules"], [[["l1"], "direct@" + A]])
+        self.assertEqual(self.e._drops_sni["10.8.1.2"]["new"]["rules"], [[["l1"], "direct@" + A]])
 
     def test_comment_only_no_change(self):
         import copy
@@ -708,16 +708,16 @@ class SniDropTest(unittest.TestCase):
             json.dump({"listen": "127.0.0.1"}, f)
         s = sniproxy.Sniffer(p)                 # настоящий: self.path — путь к файлу (П1 полной проверки)
         socks = {k: (Sock(), Sock()) for k in ("ru", "other", "site")}
-        s.live = {1: ("10.8.1.2", None, "77.88.55.242", *socks["ru"]),
-                  2: ("10.8.1.2", None, "8.8.8.8", *socks["other"]),
-                  3: ("10.8.1.2", "youtube.com", "142.250.1.1", *socks["site"])}
+        s.live = {1: ("10.8.1.2", None, "77.88.55.242", "direct", *socks["ru"]),
+                  2: ("10.8.1.2", None, "8.8.8.8", "u1", *socks["other"]),
+                  3: ("10.8.1.2", "youtube.com", "142.250.1.1", "u1", *socks["site"])}
         s.qdone = {("10.8.1.2", 5000, "1.1.1.1", 443): (1, 0)}
         nets = {"ru": sniproxy.Nets(["77.88.0.0/18"])}
         doms = {"yt": {"youtube.com"}}
         s.lists, s.nets = doms, nets
-        s.cfg = {"drop": {"gen": 1, "clients": {"10.8.1.2": {
+        s.cfg = {"drop": [{"gen": 1, "clients": {"10.8.1.2": {
             "old": {"rules": [[["ru"], "direct@system"]], "drules": [[["yt"], "up:u1"]], "default": "up:u1"},
-            "new": {"rules": [[["ru"], "direct@" + A]], "drules": [[["yt"], "up:u1"]], "default": "up:u1"}}}}}
+            "new": {"rules": [[["ru"], "direct@" + A]], "drules": [[["yt"], "up:u1"]], "default": "up:u1"}}}}]}
         self.assertEqual(s.drop((doms, nets)), 1)
         self.assertTrue(socks["ru"][0].shut and socks["ru"][1].shut)
         self.assertFalse(socks["other"][0].shut or socks["site"][0].shut)
@@ -735,7 +735,7 @@ class ReconnectApiTest(unittest.TestCase):
 
     def tearDown(self):
         panel.store.mutate(lambda s: (s.clear(), s.update(self.st0)))
-        panel.engine._drops = {}
+        panel.engine._drops, panel.engine._drops_sni = {}, {}
 
     def test_put_routing(self):
         from app.api import routing

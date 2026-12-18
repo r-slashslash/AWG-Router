@@ -74,10 +74,12 @@ function srvOn(p = srvProto) { return p === "awg" ? SRV.awg_on !== false : srvVi
 function srvAllOff(on) { return !on && srvProtos().every((p) => p === srvProto || !srvOn(p)); }
 function protoName(p = srvProto) { return PROTO_TITLE[p] || p; }
 /** состояние сервера протокола: off — выключен, hand — контейнер остановлен командой Docker, on — работает, down — нет (у
-    SOCKS5 «работает» — только когда вход слушает порт; failed — лежит по словам прохода, как в шапке панели) */
+    SOCKS5 «работает» — только когда вход слушает порт; failed — лежит по словам прохода, как в шапке панели). live_on —
+    выключатель на сервере сейчас: с другого устройства его сняли, а здесь набирают — галочка ждёт «Отменить», а «Состояние» —
+    «выключен», а не «не работает» (Ш3.07) */
 function srvState(p = srvProto) {
   const V = srvView(p);
-  if (!srvOn(p)) return "off";
+  if (V.live_on === false || V.live_on === undefined && !srvOn(p)) return "off";
   if (p === "awg" && SRV.hand && !SRV.gone) return "hand";
   return V.running && !V.failed && (p !== "socks" || V.listening) ? "on" : "down";
 }
@@ -228,11 +230,12 @@ function srvSwitch() {
   </div>
   ${srvProto === "socks" ? socksAccept(on) : ""}`;
 }
-/** строки AmneziaWG под выключателем: правки ждут включения; контейнер остановлен командой Docker или его нет */
+/** строки AmneziaWG под выключателем: правки ждут включения; контейнер остановлен командой Docker, его нет или он не запускается */
 function srvNotes() {
   if (srvProto !== "awg") return "";
   return (SRV.pending ? `<span class="field-warn" id="w-pending">${esc(t("srv.pending"))}</span>` : "")
-    + (SRV.hand || SRV.absent && !SRV.can_init ? `<span class="field-warn" id="w-hand">${esc(t(SRV.gone ? "srv.awg_gone" : "srv.hand_line"))}</span>` : "");
+    + (SRV.hand || SRV.absent && !SRV.can_init ? `<span class="field-warn" id="w-hand">${esc(t(SRV.gone ? "srv.awg_gone" : "srv.hand_line"))}</span>` : "")
+    + (SRV.down ? `<span class="field-warn" id="w-down">${esc(tm(SRV.down))}</span>` : "");
 }
 /** «Принимать подключения» сервера SOCKS5 (Р27, С27): две галочки сразу под выключателем, по умолчанию обе; видны, пока он
     отмечен (у выключенного важно одно — порт закрыт). Одна «Из локальной сети» — оранжевая строка: порт закрыт снаружи, адреса
@@ -659,15 +662,23 @@ function srvSet(v) {
 /* ------------------------------------- вкладка после «Сохранить» и при опросе (Ч2б2.13, Ч2б2.16, Ч2б2.04) */
 const SRV_WAIT = 20;        // с: столько после «Сохранить» сервер «запускается»; дольше — «не работает»
 let srvSaving = false;      // «Сохранить» отправлено, новой формы ещё нет: поля закрыты — набранное в них пропало бы
+let srvNext = "";           // вкладка, на которую нажали, пока сохраняется: перейти, когда сохранится (Ш3.06)
 let srvWaitTill = 0;        // до этого времени «не работает» — ещё «запускается», и вкладка переспрашивает раз в секунду
 let srvTimer = null;
 let srvStale = false;       // пока набирали, на сервере поменялись и поля: «Отменить» перечитает вкладку
 let srvDrawn = "";          // поля, с которыми вкладка нарисована (srvForm)
 let srvSeen = "", srvAsked = 0;      // состояние серверов (S.servers), при котором вкладка перечитана, и когда
 
+/** уход с «Сервера», пока идёт сохранение: не «Сохраните или отмените» — обе кнопки закрыты, — а перейти, когда сохранится */
+function srvHold(name) {
+  if (tab !== "server" || !srvSaving) return false;
+  srvNext = name === "server" ? "" : name;
+  return true;
+}
 /** поля закрыты, пока «Сохранить» не кончится новой формой: набранное после нажатия стиралось без слова (Ч2б2.04) */
 function srvLock(on) {
   srvSaving = on;
+  if (!on) srvNext = "";                        // не сохранилось или спрашивает — остаётся здесь
   const el = $("#s-form");
   if (el) el.inert = on;
 }
@@ -686,9 +697,11 @@ async function srvReload() {
   srvDraft = null;                              // сохранено — уйти с вкладки можно
   const bar = $("#s-bar");
   if (bar) bar.hidden = true;
+  if (srvNext) { const to = srvNext; srvLock(false); goTab(to); refresh(true); return; }
   const v = await srvFetch();
   await refresh(true);
   srvSaving = false;
+  if (srvNext) { const to = srvNext; srvNext = ""; goTab(to); return; }
   srvWaitTill = Date.now() + SRV_WAIT * 1000;
   srvSet(v);
 }
@@ -725,7 +738,7 @@ function srvFollow() {
   if (JSON.stringify(S.servers || {}) !== srvSeen || off && Date.now() - srvAsked > 15000) srvAsk();
 }
 // что на вкладке — состояние, а не поле: меняется само, пока в полях набирают
-const SRV_LIVE = ["running", "failed", "hand", "gone", "pending", "all_off", "kind", "iface", "conf", "version", "dns_configs",
+const SRV_LIVE = ["running", "failed", "hand", "gone", "down", "live_on", "pending", "all_off", "kind", "iface", "conf", "version", "dns_configs",
   "panel_dns_state", "panel_dns_addr", "panel_dns_addrs", "addrs", "v6_listen", "listening", "online", "users", "fails_day",
   "fail_addrs_day", "local_hosts"];
 /** поля ответа без состояния — одной строкой: с какими нарисована вкладка и какие они теперь */
@@ -746,7 +759,8 @@ function srvTake(v) {
   }
   for (const p of srvProtos()) {
     const from = new Map(Object.entries(p === "awg" ? v : new Map(Object.entries(v)).get(p) || {}));
-    Object.assign(srvView(p), Object.fromEntries(SRV_LIVE.filter((k) => from.has(k)).map((k) => [k, from.get(k)])));
+    Object.assign(srvView(p), Object.fromEntries(SRV_LIVE.filter((k) => from.has(k)).map((k) => [k, from.get(k)])),
+      { live_on: from.get(p === "awg" ? "awg_on" : "on") !== false });
   }
   srvDraw();
 }

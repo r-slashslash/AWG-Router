@@ -813,11 +813,11 @@ def _check_subnets(sc, wg, sx=None, cur=None) -> None:
 def _port_moves(t) -> bool:
     """Может ли панель поставить AmneziaWG на порт из копии: сервер на хосте и свой контейнер — да (и выключенный: применит
     включение; и контейнер, которого сейчас нет: установщик сделает его по конфигу). Контейнер, поставленный не панелью, —
-    его программа порт назначила сама, пересоздавать его молча нельзя; остановленный командой Docker запускает человек, и с
-    новым портом он не подключился бы — сказать (Ч6.05)."""
+    его программа порт назначила сама, пересоздавать его молча нельзя; остановленный командой Docker запускает человек, а тот, что
+    не запускается (Ш3.10), — панель как есть: с новым портом они не подключились бы — сказать (Ч6.05)."""
     if getattr(t, "base_kind", t.kind) == "host":
         return True
-    if isinstance(t, system.AwgOff) and (t.missing or t.hand):
+    if isinstance(t, system.AwgOff) and (t.missing or t.hand or t.down is not None):
         return t.missing
     try:
         return routernet.input_dir(t.name) is not None

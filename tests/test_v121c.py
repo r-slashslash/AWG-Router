@@ -180,9 +180,10 @@ class SniStaleBeatTest(unittest.TestCase):
                 mock.patch.object(subprocess, "Popen", return_value=proc):
             self.assertEqual(e._sync_sni(t, st), config.SNI_PROXY_PORT)
             self.assertFalse(os.path.exists(engine.sni.SNI_BEAT))
-            e.sni.started = time.time() - engine.sni.SNI_HANG - 5
+            at = e.sni.started
+            e.sni.started, e.sni._beat = at - engine.sni.SNI_HANG - 5, (None, at - engine.sni.SNI_HANG - 5)
             self.assertFalse(e._sni_hung())                  # первого пульса ещё нет — ждём SNI_HANG × 4
-            e.sni.started = time.time() - engine.sni.SNI_HANG * 4 - 5
+            e.sni._beat = (None, at - engine.sni.SNI_HANG * 4 - 5)
             self.assertTrue(e._sni_hung())
         e.sni = None
 

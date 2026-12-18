@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -443,16 +442,22 @@ class PanelTest(unittest.TestCase):
         old = e.sni
         e.sni = eng.HelperRT(mock.Mock(pid=4242), "k", "h")
         try:
-            # 1.21.0: по файлу пульса, который посредник обновляет каждую секунду
-            e.sni.started = time.time() - 600
-            open(eng.sni.SNI_BEAT, "a").close()
-            os.utime(eng.sni.SNI_BEAT, (time.time() - 300, time.time() - 300))
-            self.assertTrue(e._sni_hung())
-            os.utime(eng.sni.SNI_BEAT)
-            self.assertFalse(e._sni_hung())
-            e.sni.started = time.time() - 2          # только что запущен — рано судить
-            os.utime(eng.sni.SNI_BEAT, (time.time() - 300, time.time() - 300))
-            self.assertFalse(e._sni_hung())
+            # 1.21.0: по файлу пульса, который посредник обновляет каждую секунду; 1.27.0 — сколько он не меняется (Ш3.04)
+            from app.engine import common
+            now = common.clock()
+            with mock.patch.object(common, "clock", side_effect=lambda: now), mock.patch.object(common.time, "sleep"):
+                e.sni.proc.poll.return_value = None
+                open(eng.sni.SNI_BEAT, "a").close()
+                os.utime(eng.sni.SNI_BEAT, (1000, 1000))
+                self.assertFalse(e._sni_hung())
+                now += 16
+                self.assertTrue(e._sni_hung())
+                os.utime(eng.sni.SNI_BEAT)
+                self.assertFalse(e._sni_hung())
+                now += 300
+                e.sni = eng.HelperRT(e.sni.proc, "k", "h")      # только что запущен — рано судить
+                now += 2
+                self.assertFalse(e._sni_hung())
         finally:
             e.sni = old
 

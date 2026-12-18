@@ -1013,6 +1013,8 @@ class ServerManager:
             "awg_on": awg_on, "running": not isinstance(t, system.AwgOff), "failed": self._failed("awg"),
             # остановлен командой Docker при включённом выключателе (часть 1г): строка «запустите его или выключите» — часть 4
             "hand": bool(getattr(t, "hand", False)),
+            # включён, а контейнер не запускается (Ш3.10): почему — строкой под выключателем
+            "down": t.off_msg() if getattr(t, "down", None) is not None else None,
             "gone": gone, "absent": gone and not t.exists,
             "can_init": gone and not t.exists and getattr(t, "base_kind", "") == "host",
             # порт, подсеть или маскировка поменяны выключенному — применятся при включении (часть 1г; строка — часть 4)
@@ -1499,6 +1501,8 @@ class ServerManager:
             # остановлен командой Docker или удалён, а выключатель «включён»; файлов нет совсем — и у выключенного менять нечего
             gone = isinstance(t, system.AwgOff) and t.missing
             hand = gone and not t.exists or awg_on and isinstance(t, system.AwgOff) and t.hand
+            # не запускается (порт занят, Ш3.10): новые порт, подсеть или маскировка — как раз то, чем это лечат
+            down = awg_on and isinstance(t, system.AwgOff) and t.down is not None
 
             def refuse(field: str) -> UserError:
                 return UserError(Msg("srv.awg_gone" if gone else "srv.awg_hand_change", field=field))
@@ -1617,10 +1621,17 @@ class ServerManager:
                 # выключен: только на диск; включение — «перезапуск с новыми настройками» с проверкой и возвратом. Текст
                 # файла бывает другим и без правок (конфиг приложения AmneziaVPN): «новое» — только другой раздел [Interface]
                 srv_changed = not sc.same_interface(awgserver.parse(last_text or ""))
+                if srv_changed and down:
+                    # тем же путём, что правки выключенного: запись выключателя — и следующий проход включит его с ними, пересоздав
+                    # контейнер под новый порт (system.awg_switch_on_container); не выйдет — вернёт прежние
+                    system.awg_switch_off_container(t.name)
                 if srv_changed:
                     system.awg_off_note(last_text)
                 self._write(t, sc, None)
-                if srv_changed:
+                if srv_changed and down:
+                    restart = True
+                    self.e.trigger()
+                elif srv_changed:
                     pending = True
                     self.e.event("info", Msg("ev.awg_off_saved"))
             elif changed_conf:
@@ -1659,10 +1670,10 @@ class ServerManager:
             self.e.trigger()
             return
         try:
-            if isinstance(t, system.AwgOff) and not t.hand:
+            if isinstance(t, system.AwgOff) and not t.hand and t.down is None:
                 stopped = False                         # уже стоит (включили и сразу выключили до прохода)
             elif isinstance(t, system.AwgOff):
-                # остановлен командой Docker (часть 1г): запись выключателя — сразу, до ответа (правки на стороне сервера
+                # остановлен командой Docker (часть 1г) или не запускается: запись выключателя — сразу, до ответа (правки на стороне сервера
                 # этим же сохранением ей нужны: «последний рабочий» конфиг)
                 system.awg_switch_off_container(t.name)
                 stopped = False

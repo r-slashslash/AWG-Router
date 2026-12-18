@@ -689,8 +689,8 @@ class Sniffer:
         # записывается в conntrack, поэтому повтор получает то же решение отсюда
         self.qdone: dict[tuple, tuple[int, float]] = {}
         self._quic_logged = -1e9            # когда последний раз писали ошибку разбора QUIC в журнал
-        # открытые соединения (1.25.0): id → (клиент, имя сайта, адрес сайта, сокет клиента, сокет к сайту) — их
-        # закрывает ручная смена пути клиента (drop); drop_gen — номер последней такой смены, которую уже сделали
+        # открытые соединения (1.25.0): id → (клиент, имя сайта, адрес сайта, выход, сокет клиента, сокет к сайту — None, пока
+        # не открыт): их закрывает смена пути клиента (drop); drop_gen — номер последней такой смены, которую уже сделали
         self.live: dict[int, tuple] = {}
         self.drop_gen = None
         # слушающие сокеты по адресу (этап 2.3, часть 1в: в режиме хоста — адрес каждого протокола): адрес → (сокет,
@@ -743,30 +743,37 @@ class Sniffer:
         return str(pol.get("default"))
 
     def drop(self, old: tuple) -> int:
-        """Ручная смена выхода или адреса у правил клиентов (настройки "drop" от панели, 1.25.0): открытые соединения,
-        у которых путь стал другим, закрываются — приложение откроет новое, и оно пойдёт новым путём. Соединения
-        других правил остаются. Автоматические переносы (балансировка, резерв) сюда не попадают. → сколько закрыто."""
-        d = self.cfg.get("drop") or {}
-        gen = d.get("gen")
-        if gen is None or gen == getattr(self, "drop_gen", None):
-            return 0
-        self.drop_gen = gen
-        clients, n = d.get("clients") or {}, 0
+        """Смены пути от панели (настройки "drop": [{"gen", "clients", "exits"}, …] по порядку; 1.25.0): сменили руками выход или
+        адрес, кончился месячный лимит. Открытые соединения клиентов, у которых путь стал другим, и все соединения через
+        выходы "exits" закрываются — приложение откроет новое, и оно пойдёт новым путём. Соединения других правил остаются.
+        Автоматические переносы (балансировка, резерв) сюда не попадают. Сделанные (номер не больше drop_gen) пропускаются;
+        до какой дошли — в счётчиках: панель убирает их из настроек. → сколько закрыто."""
+        n = 0
+        for d in self.cfg.get("drop") or []:
+            if getattr(self, "drop_gen", None) is None or d["gen"] > self.drop_gen:
+                self.drop_gen = self.stats["drop"] = d["gen"]
+                n += self.drop_one(d, old)
+        return n
+
+    def drop_one(self, d: dict, old: tuple) -> int:
+        """Одна смена пути из drop."""
+        clients, exits, n = d.get("clients") or {}, d.get("exits") or (), 0
         new = (self.lists, self.nets)
-        for key, (peer, name, dip, *socks) in list(self.__dict__.setdefault("live", {}).items()):
+        for key, (peer, name, dip, out, *socks) in list(self.__dict__.setdefault("live", {}).items()):
             c = clients.get(peer)
-            if not c or self.rule_path(c["old"], old, name, dip) == self.rule_path(c["new"], new, name, dip):
+            if out not in exits and (not c or self.rule_path(c["old"], old, name, dip)
+                                     == self.rule_path(c["new"], new, name, dip)):
                 continue
-            for x in socks:
+            for x in filter(None, socks):
                 try:
                     x.shutdown(socket.SHUT_RDWR)        # пересылка увидит конец и закроет оба сокета сама
                 except OSError:
                     pass
             self.live.pop(key, None)
             n += 1
-        # решения QUIC, которые ещё не в conntrack (сервер не ответил): у этих клиентов — заново
+        # решения QUIC, которые ещё не в conntrack (сервер не ответил): у этих клиентов — заново (у выхода с лимитом — все)
         self.qdone = {k: v for k, v in getattr(self, "qdone", {}).items()
-                      if not (isinstance(k, tuple) and k and k[0] in clients)}
+                      if not exits and not (isinstance(k, tuple) and k and k[0] in clients)}
         if n:
             log(f"closed {n} connections with a new path")
         return n
@@ -1019,17 +1026,22 @@ class Sniffer:
             no_delay(sock)
             keepalive(sock)
             if lid:
-                cnt, lim = self.counter(peer, to.get("acct"), slot), _lim(to.get("lim"))
+                via, lim = to.get("acct"), _lim(to.get("lim"))
             else:
-                mo, ms, lim = self.miss_rule(peer, dip)
-                cnt = self.counter(peer, mo, ms)
+                via, slot, lim = self.miss_rule(peer, dip)
+            cnt = self.counter(peer, via, slot)
             if lim:
                 # ограничение скорости правила: метка сокета к клиенту даёт номер ограничения соединению клиента
                 # (nftables ограничивает по нему то, что приходит от клиента), к сайту — ответам сайта
                 sock.setsockopt(socket.SOL_SOCKET, SO_MARK, with_lim(0, lim))
             act = [time.monotonic()]
+            live = self.__dict__.setdefault("live", {})         # тесты: __new__
+            # и пока соединение с сайтом открывается: смена пути в этот миг иначе его не видела, и оно жило на прежнем
+            live[id(sock)] = (peer, name, dip, via, sock, None)
             out = await self.open_upstream(to, name, dip, dport, data, lim)
-            self.__dict__.setdefault("live", {})[id(sock)] = (peer, name, dip, sock, out)   # тесты: __new__
+            if id(sock) not in live:
+                return                                          # путь сменился, пока открывалось (drop)
+            live[id(sock)] = (peer, name, dip, via, sock, out)
             if cnt is not None:
                 cnt[0] += len(data)
             # через прокси — мимо туннеля выхода: его ограничение скорости — здесь; с меткой
