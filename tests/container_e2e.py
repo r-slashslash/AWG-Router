@@ -1419,6 +1419,10 @@ def socks_fields(results, eng, passes, in_ns, port, login, pw) -> int:
         el = long_end(pl)
         got4, got6, loc = out4(), out6(), socks_get(port, login, pw)
         fw = fw_left()
+        chain = sh("nft", "list", "chain", "inet", "awgr_sport", "input", check=False).stdout
+        results.append(("2.4: одна «Из локальной сети» — запасные порты UDP закрыты той же таблицей, TCP этих номеров — нет",
+                        f"udp dport {{ {port + 1}" in chain and f"{port + 8} }}" in chain
+                        and f"{{ tcp, udp }} th dport {port} " in chain, chain))
         results.append(("2.4, часть 4: одна «Из локальной сети» — снаружи порт молчит (IPv4 и IPv6), свои входят",
                         silent(got4) and silent(got6) and loc.startswith("SITE"), (got4, got6, loc)))
         results.append(("2.4, часть 4: сняли «Из интернета» — долгое соединение снаружи оборвано сразу",
@@ -1660,6 +1664,40 @@ except OSError as e:
     print("FAIL", e)
 """
 
+# два логина с одного адреса, оба «с любого порта» (решения Ш, Ш2.01): связки открыты вместе, первый ещё молчит; потом его связка
+# закрыта, а датаграмма пришла. Печатает: порты UDP обоих, ответ второму, ответ первому (ждём «-»)
+SOCKS_TWO = r"""
+import socket, struct, sys
+host, port, dst, dport = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+def assoc(login, pw):
+    s = socket.create_connection((host, port), timeout=8)
+    s.sendall(b"\x05\x01\x02" + bytes([1, len(login)]) + login.encode() + bytes([len(pw)]) + pw.encode())
+    b = b""
+    while len(b) < 4: b += s.recv(4 - len(b))
+    s.sendall(b"\x05\x03\x00\x01" + bytes(6))
+    r = b""
+    while len(r) < 10: r += s.recv(10 - len(r))
+    return s, struct.unpack(">H", r[8:10])[0]
+def ask(p, n=1):
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.settimeout(1.5)
+    for _ in range(n):
+        u.sendto(b"\x00\x00\x00\x01" + socket.inet_aton(dst) + struct.pack(">H", dport) + b"ping", (host, p))
+        try:
+            return u.recvfrom(2048)[0][10:].decode()
+        except socket.timeout:
+            pass
+    return "-"
+try:
+    a, pa = assoc(sys.argv[5], sys.argv[6])
+    b, pb = assoc(sys.argv[7], sys.argv[8])
+    a.close()
+    late = ask(pa, 2)
+    print(pa, pb, ask(pb, 3), late)
+except OSError as e:
+    print("FAIL", e)
+"""
+
 
 def socks_long(port, login, pw, dst, dport, secs) -> subprocess.Popen:
     return subprocess.Popen(["nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_LONG,
@@ -1773,6 +1811,17 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
         n, r1 = counts(), rc2()
         results.append(("2.4: UDP ASSOCIATE (звонки) — через вход и маршрутизатор к эху, с адреса пользователя, мимо — 0",
                         got == "ECHO" and r1[1] > r0[1] and n[0] == 0 and n[1] > 0, (got, r0, r1, n)))
+        r0 = rc2()
+        got = sh("nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_TWO, CLI_HOST, str(port),
+                 SITE_IP, "7", la, pa, lc, pc, check=False, timeout=60).stdout.split()
+        r1 = rc2()
+        results.append(("2.4: два логина с одного адреса — у второго свой порт UDP, датаграмма первого («Блокировать») с адреса второго "
+                        "не ушла", len(got) == 4 and got[0] != got[1] and {int(x) for x in got[:2]} <= set(range(port, port + 9))
+                        and got[2:] == ["ECHO", "-"] and r1[1] == r0[1] + 1, (got, r0, r1)))
+        sport = sh("ss", "-Hlnu", check=False).stdout
+        results.append(("2.4: запасные порты UDP прокси слушаются, правило INPUT — одно на все", sum(
+            f":{p} " in sport for p in range(port, port + 9)) == 9 and any(f"--dport {port}:{port + 8} " in x for x in fw_left()["v4"]),
+            (sport[-600:], fw_left()["v4"])))
         # долгие соединения: выключили одного, удалили другого — обрыв только их
         pa_, pb_, pc_ = (socks_long(port, lg, pw_, SITE_IP, 5001, 14) for lg, pw_ in ((la, pa), (lb, pb), (lc, pc)))
         time.sleep(4)

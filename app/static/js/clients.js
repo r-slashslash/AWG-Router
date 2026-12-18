@@ -210,7 +210,7 @@ bind.clients = () => {
 };
 
 function goTab(name) {
-  if (!leaveOk()) return;
+  if (srvHold(name) || !leaveOk()) return;
   if (askDone) askDone(false);                  // вопрос в полосе сверху — о кнопке прежней вкладки
   if (tab === "server" && name !== "server") { SRV = null; srvDraft = null; }
   tab = name; history.replaceState(null, "", "#" + tab); render(); window.scrollTo(0, 0);
