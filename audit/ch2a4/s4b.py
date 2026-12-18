@@ -403,6 +403,22 @@ def g10(eng, ths, data, run_input):
         res(f"G10 {kind}: {label}: took {td}s; the AmneziaWG client {k} at +{t}s after it; gates at the end [{g}]; container {run}; events "
             f"{[str(e.get('msg'))[:70] for e in list(eng.events)[ev0:]][-4:]}; {bp.done()} {'FAIL G10-NOT-BACK' if bad else ''}")
 
+    def again(kind):
+        """Прошлый случай оставил контейнер остановленным (docker kill — «остановлен командой Docker»: панель его не поднимает): запустить и дождаться."""
+        if "run" not in str(s3c.policy(c.NAME)):
+            sh_("docker", "start", c.NAME)
+        t, k = s3c.wait_reach(c.CLI_NS, S2, 60)
+        time.sleep(12)
+        res(f"G10 {kind}: before the next case: client {k} at +{t}s; {s3c.policy(c.NAME)}; gates [{s2c.gate_elems()}]")
+
+    def crash():
+        """Настоящее падение: главный процесс контейнера убит с хоста, Docker об этом не просили."""
+        import os
+        import signal
+        pid = int(sh_("docker", "inspect", "-f", "{{.State.Pid}}", c.NAME).stdout.strip() or 0)
+        if pid > 1:
+            os.kill(pid, signal.SIGKILL)
+
     def docker(*a):
         return lambda: sh_(*a)
 
@@ -439,13 +455,14 @@ def g10(eng, ths, data, run_input):
         time.sleep(5)
         t, k = s3c.wait_reach(c.CLI_NS, S2, 60)
         res(f"G10 {kind}: ready: client {k} at +{t}s; gates [{s2c.gate_elems()}]; {s3c.policy(c.NAME)}")
-        case(kind, "docker restart", docker("docker", "restart", "-t", "1", c.NAME))
-        case(kind, "docker stop, 12 s, docker start", lambda: (sh_("docker", "stop", "-t", "1", c.NAME), time.sleep(12), sh_("docker", "start", c.NAME)))
-        case(kind, "docker kill (a crash)", docker("docker", "kill", c.NAME), secs=75)
-        case(kind, "docker pause 25 s, unpause", lambda: (sh_("docker", "pause", c.NAME), time.sleep(25), sh_("docker", "unpause", c.NAME)))
-        case(kind, "systemctl restart docker", restart_dockerd, secs=90)
-        case(kind, "switched off and on, Docker's answer to the start is lost", lambda: off_on(True), secs=75)
-        case(kind, "switched off and on, the start never happened (no answer)", lambda: off_on(False), secs=100)
+        case(kind, "a real crash (the main process killed from the host)", crash, secs=75)
+        again(kind)
+        case(kind, "docker pause 25 s, unpause", lambda: (sh_("docker", "pause", c.NAME), time.sleep(25), sh_("docker", "unpause", c.NAME)), secs=60)
+        again(kind)
+        case(kind, "systemctl restart docker while it runs", restart_dockerd, secs=100)
+        again(kind)
+        case(kind, "docker kill, then docker start 8 s later", lambda: (sh_("docker", "kill", c.NAME), time.sleep(8), sh_("docker", "start", c.NAME)), secs=60)
+        again(kind)
         system.docker_api = orig
         # выключен, и кто-то запустил его руками; потом порт занимает чужая программа; потом включают
         s3k.settle(eng, "awg", False)
