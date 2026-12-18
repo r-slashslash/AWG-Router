@@ -3190,7 +3190,7 @@ refresh_off_server() { # $1 the container, $2 the image it is on
   mapfile -t EXTRA_NETS < <(dns_nets_of "$1" $(app_left))
   if run_server_container >"$DIR/data/awg-run.log" 2>&1; then
     # cut off between the two names, the panel gives the old one its name back by this mark (system.recover_renamed)
-    (umask 077; printf '{"old": "%s"}\n' "$prev" >"$DIR/data/port-change.json")
+    (umask 077; printf '{"old": "%s"}\n' "$prev" >"$DIR/data/port-change.json"); sync "$DIR/data/port-change.json" 2>/dev/null
     if docker rename "$1" "$prev" >/dev/null 2>&1; then
       if docker rename "$next" "$1" >/dev/null 2>&1; then ok=1; else docker rename "$prev" "$1" >/dev/null 2>&1; fi
     fi
@@ -3230,7 +3230,7 @@ refresh_own_server() {
   prev="$AMN-prev-$(date +%Y%m%d-%H%M%S)"
   # the same mark as a port change in the panel (system.recover_renamed): cut off between the stop and the rename,
   # the container is left stopped under its usual name with no restart policy, and the panel brings it back by the mark
-  (umask 077; printf '{"old": "%s"}\n' "$prev" >"$DIR/data/port-change.json")
+  (umask 077; printf '{"old": "%s"}\n' "$prev" >"$DIR/data/port-change.json"); sync "$DIR/data/port-change.json" 2>/dev/null
   docker update --restart no "$AMN" >/dev/null 2>&1
   docker stop "$AMN" >/dev/null 2>&1
   if ! docker rename "$AMN" "$prev" >/dev/null 2>&1; then
