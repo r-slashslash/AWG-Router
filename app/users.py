@@ -935,7 +935,7 @@ class ServerManager:
         «кабель»), слушает ли программа порт, кто сейчас подключён и «Неверный пароль за сутки: N · с M адресов» (С28 — по
         stats программы, без ожидания: не ответила — нули), слушает ли порт IPv6 и адреса для своих программ (Р27: строка
         при одной «Из локальной сети»). Демо — available: false (входа нет)."""
-        from . import socksbox
+        from . import socksbox, socksinput
         st = st or self.e.store.snapshot()
         t = self.e.target
         out = {"available": getattr(t, "kind", None) in ("router", "host"), **self.proto_view(st, "socks")}
@@ -952,6 +952,8 @@ class ServerManager:
             except (OSError, ValueError):
                 stats = {}
         out.update({"port": sc.port if sc else None, "address": str(sc.network.network) if sc else "",
+                    # последний запасной порт UDP (Ш2.01): «откройте в файрволе…» называет все
+                    "udp_last": [sc.port, *socksinput.extra_ports(sc.port)][-1] if sc else None,
                     "users": len(sc.peers) if sc else 0, "running": srv is not None,
                     "kind": "host" if t.kind == "host" else "container", "iface": config.SOCKS_IFACE,
                     "listening": bool(sc and stats and socksbox.port_ok(stats, sc.port)),

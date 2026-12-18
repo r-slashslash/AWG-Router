@@ -296,7 +296,8 @@ function socksKv() {
 function socksPortHint() {
   const V = srvView();
   if (srvProto !== "socks" || !srvOn() || !V.running || !V.listening || V.port == null || (V.accept || {}).internet === false) return "";
-  return `<p class="small muted" style="margin-top:-6px">${esc(t("srv.socks_port_hint", { port: V.port }))}</p>`;
+  const udp = V.udp_last > V.port ? `${V.port}–${V.udp_last}` : V.port;        // и запасные порты UDP (Ш2.01)
+  return `<p class="small muted" style="margin-top:-6px">${th("srv.socks_port_hint", { port: V.port, udp: `<bdi dir="ltr">${udp}</bdi>` })}</p>`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
 /** движок AmneziaWG: чем работают сервер и туннели к выходам, выбор для выходов, установка модуля ядра */
