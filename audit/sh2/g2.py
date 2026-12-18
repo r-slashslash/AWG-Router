@@ -620,6 +620,24 @@ while time.time() < stop:
 """
 
 
+def silent_user(w):
+    """Пользователь, который ни разу не дошёл до сайта: что говорит приложение, какая у него политика у посредника и у панели."""
+    try:
+        res(f"lim SILENT {w}: the app says {open(f'{LOGS}/m4-{w}').read().splitlines()[-3:]}")
+        c = next((x for x in g3b.A.call("GET", "state").get("clients") or [] if x.get("name") == w), {})
+        ip = c.get("ip")
+        res(f"lim SILENT {w}: {str({k: c.get(k) for k in ('ip', 'enabled', 'blocked', 'via', 'outbound', 'rules_mode', 'online')})}; rules {str(c.get('rules'))[:200]}")
+        j = json.loads(g3b.run("docker exec awg-router cat /run/awgr/sni.json").stdout or "{}")
+        cm = j.get("client_policy") or {}
+        pol = cm.get(ip) if isinstance(cm, dict) else None
+        res(f"lim SILENT {w}: sni keys {sorted(j)}; its policy {pol}: {str((j.get('policies') or {}).get(pol))[:300]}")
+        res(f"lim SILENT {w}: sni stats {g3b.run('docker exec awg-router cat /run/awgr/sni-stats.json').stdout[:700]}")
+        res(f"lim SILENT {w}: panel log {g3b.run('docker logs --tail 25 awg-router 2>&1').stdout[-1500:]}")
+        res(f"lim SILENT {w}: nft {g3b.run('docker exec awg-router-net nft list ruleset 2>/dev/null | grep -n ' + str(ip) + ' | head -20').stdout[:900]}")
+    except Exception as e:  # noqa: BLE001
+        res(f"lim SILENT {w}: {e!r}")
+
+
 def lim():
     """Месячный лимит правила по доменам и выхода кончился — начатая загрузка: «Блокировать», «Напрямую», «другой выход»; чужая без лимита
     живёт. Пользователи SOCKS5 и клиент WireGuard; путь — по адресу, с которого пришли на сайт."""
@@ -653,6 +671,10 @@ def lim():
     for _ in range(8):
         time.sleep(20)
         res(f"lim +{time.time() - t0:.0f}s: " + str({x["who"]: (x["peer"], round(x["mb"])) for x in json.load(open(log)) if not x["t1"]})[:600])
+        if _ in (0, 2):
+            seen = {x["who"] for x in json.load(open(log))}
+            for w in [w for w in want if w not in seen]:
+                silent_user(w)
     C, t1 = json.load(open(log)), time.time()
     st = stats()
     res(f"lim the program: {({k: st.get(k) for k in ('accepted', 'auth_ok', 'auth_fail', 'auth_blocked', 'limited', 'sessions', 'connect', 'users')})}; view {str({k: g3b.view().get(k) for k in ('fails_day', 'fail_addrs_day', 'online', 'users', 'listening')})}")
