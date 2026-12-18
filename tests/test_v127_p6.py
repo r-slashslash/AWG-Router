@@ -84,7 +84,7 @@ class _HostBase(Shell):
         return os.path.join(self.data, "mode-from")
 
 
-MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("hooks_note") + sh_fn("own_log") + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
+MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("hooks_note") + sh_fn("own_log") + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
         + sh_fn("has_1270") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
         + sh_fn("port_busy") + sh_fn("udp_busy") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
@@ -566,7 +566,7 @@ class ModeFromTest(_HostBase):
 
     def test_order_in_the_installer(self):
         i = SH.index(MODE_BLOCK)
-        self.assertLess(SH.index('cat > "$ENV_FILE" <<EOF', i) - i, 900)   # перед записью .env
+        self.assertLess(SH.index('cat > "$ENV_FILE" <<EOF', i) - i, 1200)   # перед записью .env
         self.assertLess(SH.index("\nrecover_cut\n"), SH.index('PREV_AWG_MODE="$AWG_MODE"'))
         # Ч4б.02: отметки — до запуска новой панели, не раньше: после отключения посередине вернётся прежняя (always)
         end = SH.index('rm -f "${HOST_MOVE_MARK:-}" "${MODE_FROM:-}"')
@@ -576,6 +576,7 @@ class ModeFromTest(_HostBase):
         main = SH[SH.index('AWG_MODE="$(envget AWG_MODE)"; ACCESS='):end]
         self.assertEqual(re.findall(r"^.*rm -f.*(?:MODE_FROM|HOST_MOVE_MARK).*$", main, re.M),
                          ['    rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"',       # перенос не вышел: всё назад
+                          '  rm -f "${HOST_MOVE_MARK:-}"',                      # начат обратный: первый уже доведён (Ш1.09)
                           '    rm -f "$MODE_FROM"     # nothing has moved: the mode before this run again'])
 
 

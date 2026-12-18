@@ -56,9 +56,11 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   `AWGR_MODE=host` next to a working AmneziaWG container used to stop it and make a new empty server with new keys;
   now it stops before any change and names the answers — `AWGR_MOVE=yes` (the same keys and clients on the host) or
   `AWGR_INSTALL=host` (a new server next to it). `AWGR_MOVE=yes` while the host already has a server is refused too,
-  instead of quietly taking the old one; with `AWGR_REPLACE=yes` the old one is set aside. Words are taken in any case
-  (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only), and a word the installer
-  doesn't know stops it with the list of the known ones.
+  instead of quietly taking the old one; with `AWGR_REPLACE=yes` the old one is set aside — also next to
+  `AWGR_MODE=container` on a new install, where it went on past the panel. The same command run again after the move
+  changes nothing, and `AWGR_MOVE=yes` with no container left to move stops instead of making a new, empty server.
+  Words are taken in any case (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only), and
+  a word the installer doesn't know stops it with the list of the known ones.
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
@@ -293,12 +295,14 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   running on the host. Now the next run of the installer — the same command, an update or an uninstall — goes back to
   the mode before, or finishes the switch when the server had already moved; run the same command again to switch. A
   switch from a container to the host cut off by a power loss puts itself right after the reboot: the panel comes back
-  and starts the container again.
+  and starts the container again. A server with clients that stands on the host meanwhile is never set aside: the
+  installer stops and names both ways out.
 - **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
   the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
   rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service
   was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
-  `nft flush ruleset`, and says so in its events.
+  `nft flush ruleset`, and says so in its events. And when the server's program dies (no memory left), its rules go
+  before the server starts again, instead of one more set of them every time.
 - **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
   panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
   containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
