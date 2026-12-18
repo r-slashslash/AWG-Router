@@ -381,6 +381,100 @@ def g09(eng, ths, data, run_input, socks):
     return eng, ths
 
 
+def g10(eng, ths, data, run_input):
+    """Проверка Ш, часть 3: ворота порта без срока — кто их снимает на каждом запуске контейнера НЕ панелью и когда Docker не ответил панели на её
+    собственный запуск. Итог каждого случая — через сколько клиент снова ходит, что в воротах через 45 с; мимо выходов — Bypass."""
+    from app import system
+    c = C
+    orig = system.docker_api
+
+    def case(kind, label, do, secs=45, want_back=True):
+        bp = s3c.Bypass(secs + 8)
+        t0 = time.time()
+        ev0 = len(getattr(eng, "events", []))
+        do()
+        td = round(time.time() - t0, 1)
+        t, k = s3c.wait_reach(c.CLI_NS, S2, secs)
+        left = max(0, secs - (time.time() - t0))
+        time.sleep(left)
+        g = s2c.gate_elems()
+        run = s3c.policy(c.NAME)
+        bad = (not str(k).startswith(("SITE", "up", "ttl")) and k == "fail" or k in (None, "-")) and want_back
+        res(f"G10 {kind}: {label}: took {td}s; the AmneziaWG client {k} at +{t}s after it; gates at the end [{g}]; container {run}; events "
+            f"{[str(e.get('msg'))[:70] for e in list(eng.events)[ev0:]][-4:]}; {bp.done()} {'FAIL G10-NOT-BACK' if bad else ''}")
+
+    def docker(*a):
+        return lambda: sh_(*a)
+
+    def sh_(*a):
+        return s3c.sh(*a)
+
+    def restart_dockerd():
+        sh_("systemctl", "restart", "docker")
+
+    def lost_answer(after):
+        """Docker не ответил на «start» панели: after — запуск всё же случился (ответ потерян), иначе — не случился."""
+        def w(method, path, *a, **k):
+            if method == "POST" and path.endswith("/start") and c.NAME in path:
+                if after:
+                    orig(method, path, *a, **k)
+                system.docker_api = orig
+                raise TimeoutError("timed out")
+            return orig(method, path, *a, **k)
+        return w
+
+    def off_on(after):
+        s3k.settle(eng, "awg", False)
+        time.sleep(3)
+        system.docker_api = lost_answer(after)
+        try:
+            eng.srv.update_server({"awg_on": True})
+        except Exception as e:  # noqa: BLE001
+            res(f"G10 the switch answered: {type(e).__name__}: {str(e)[:160]}")
+        eng.wake.set()
+        time.sleep(1)
+    for kind in ("own", "app"):
+        run_input(app=True) if kind == "app" else run_input()
+        s3k.settle(eng, "awg", True)
+        time.sleep(5)
+        t, k = s3c.wait_reach(c.CLI_NS, S2, 60)
+        res(f"G10 {kind}: ready: client {k} at +{t}s; gates [{s2c.gate_elems()}]; {s3c.policy(c.NAME)}")
+        case(kind, "docker restart", docker("docker", "restart", "-t", "1", c.NAME))
+        case(kind, "docker stop, 12 s, docker start", lambda: (sh_("docker", "stop", "-t", "1", c.NAME), time.sleep(12), sh_("docker", "start", c.NAME)))
+        case(kind, "docker kill (a crash)", docker("docker", "kill", c.NAME), secs=75)
+        case(kind, "docker pause 25 s, unpause", lambda: (sh_("docker", "pause", c.NAME), time.sleep(25), sh_("docker", "unpause", c.NAME)))
+        case(kind, "systemctl restart docker", restart_dockerd, secs=90)
+        case(kind, "switched off and on, Docker's answer to the start is lost", lambda: off_on(True), secs=75)
+        case(kind, "switched off and on, the start never happened (no answer)", lambda: off_on(False), secs=100)
+        system.docker_api = orig
+        # выключен, и кто-то запустил его руками; потом порт занимает чужая программа; потом включают
+        s3k.settle(eng, "awg", False)
+        time.sleep(12)
+        res(f"G10 {kind}: switched off: gates [{s2c.gate_elems()}]")
+        bp = s3c.Bypass(40)
+        sh_("docker", "start", c.NAME)
+        t, k = s3c.wait_reach(c.CLI_NS, S2, 15)
+        time.sleep(20)
+        res(f"G10 {kind}: switched off, started by hand: the client {k}; gates [{s2c.gate_elems()}]; {s3c.policy(c.NAME)}; {bp.done()}")
+        import socket
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            u.bind(("0.0.0.0", c.R_PORT))
+            eng.wake.set()
+            time.sleep(15)
+            res(f"G10 {kind}: the port of the switched-off server is taken by another program: gates [{s2c.gate_elems()}]")
+        except OSError as e:
+            res(f"G10 {kind}: the port can't be taken: {e}")
+        u.close()
+        eng.wake.set()
+        time.sleep(14)
+        res(f"G10 {kind}: the other program is gone: gates [{s2c.gate_elems()}]")
+        case(kind, "switched on again", lambda: s3k.settle(eng, "awg", True), secs=60)
+        s2c.loop_stop(eng, ths)
+        ths[:] = s2c.loop_start(eng)
+    return eng, ths
+
+
 def main(c, eng, ths, data, run_input, socks, group):
     global C
     C = c
@@ -391,6 +485,8 @@ def main(c, eng, ths, data, run_input, socks, group):
         g06(eng, run_input, socks)
     elif group == "g07":
         eng, ths = g07(eng, ths, data, run_input, socks)
+    elif group == "g10":
+        eng, ths = g10(eng, ths, data, run_input)
     elif group == "g09":
         eng, ths = g09(eng, ths, data, run_input, socks)
     return eng, ths

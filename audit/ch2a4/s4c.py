@@ -301,7 +301,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
             import s3e
             s3c.ONLY[:] = ["E05", "E06"]
             s3e.main(c, eng, run_input, data, socks)
-        elif g.startswith("g0"):
+        elif g.startswith("g0") or g == "g10":
             import s4b
             eng, ths = s4b.main(c, eng, ths, data, run_input, socks, g)
         # снова SITE3 в конце: правило действует и после сценариев

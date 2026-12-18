@@ -36,6 +36,8 @@ jobs:
           - {link: veth, os: ubuntu-22.04, only: g08}
           - {link: macvlan, os: ubuntu-24.04, only: g09}
           - {link: veth, os: ubuntu-22.04, only: g09}
+          - {link: macvlan, os: ubuntu-24.04, only: g10}
+          - {link: veth, os: ubuntu-22.04, only: g10}
           - {link: macvlan, os: ubuntu-24.04, only: g04r}
           - {link: veth, os: ubuntu-22.04, only: g04r}
     runs-on: ${{ matrix.os }}
