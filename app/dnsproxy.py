@@ -1593,10 +1593,12 @@ class Proxy:
         cfg = getattr(self, "cfg", None) or {}
         tries = [()]                                     # общие серверы с шифрованием из настроек
         if mark and self.is_direct(mark):
-            if _busy(self._dp(mark).probe):
-                tries = []          # этим путём проверяются (П31: проверка — секунды) — не ждать их снова
             if (cfg.get("encrypt") or "plain") != "plain":
+                if _busy(self._dp(mark).probe):
+                    tries = []      # этим путём проверяются (П31: проверка — секунды) — не ждать их снова
                 tries.append(tuple(cfg.get("upstreams") or ()))     # те же серверы, обычным DNS
+            # без шифрования в настройках заменить их нечем — спрашиваются и во время проверки: иначе не спрошен никто, а «не
+            # нашёлся» помнится минуту, и от одного соседа с мёртвыми именами сайты правила не открывались ни у кого (Ш3.09)
         got = []
         try:
             query = a_query(name)

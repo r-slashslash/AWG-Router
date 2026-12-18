@@ -56,9 +56,11 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   `AWGR_MODE=host` next to a working AmneziaWG container used to stop it and make a new empty server with new keys;
   now it stops before any change and names the answers — `AWGR_MOVE=yes` (the same keys and clients on the host) or
   `AWGR_INSTALL=host` (a new server next to it). `AWGR_MOVE=yes` while the host already has a server is refused too,
-  instead of quietly taking the old one; with `AWGR_REPLACE=yes` the old one is set aside. Words are taken in any case
-  (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only), and a word the installer
-  doesn't know stops it with the list of the known ones.
+  instead of quietly taking the old one; with `AWGR_REPLACE=yes` the old one is set aside — also next to
+  `AWGR_MODE=container` on a new install, where it went on past the panel. The same command run again after the move
+  changes nothing, and `AWGR_MOVE=yes` with no container left to move stops instead of making a new, empty server.
+  Words are taken in any case (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only), and
+  a word the installer doesn't know stops it with the list of the known ones.
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
@@ -129,14 +131,17 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   with an old password doesn't lock out everyone behind the same address. Neither connections that never log in (up to
   96 from one address) nor one login (up to 2048 connections) can fill the proxy for everyone else. UDP (calls in
   Telegram) works, also behind a home router, on a server with several addresses and on a cloud server whose public
-  address isn't on its interface, and for two logins behind one address at the same time. A removed, switched-off or
+  address isn't on its interface. When several logins are behind one address (a home, an office, a mobile network), each
+  gets a UDP port of its own, so no packet goes by a neighbour's rules: the first one uses the proxy's port, the others
+  the eight after it. If the hosting's firewall keeps those closed, the logins share the proxy's port and take turns. A
+  port of the eight that a VPN server needs is given to it at once. A removed, switched-off or
   re-passworded user is cut at once, nobody else; when a user's exit changes, only the connections whose way changed are
   cut. A name with several addresses is tried address by address, and a DNS server that answers with an error is passed
   by. A connection the site breaks off ends as a broken one for the app too, after everything that came before the
   break: a file cut short doesn't pass for a whole one. The proxy runs in a container of its own (`awg-router-socks`,
   from the panel image, without root rights), and the panel opens its port only after the proxy's traffic is held to the
   panel's rules — its users never go past them; in host mode the same, with the host as the router. Requests to IPv6
-  addresses are refused for now. The tab names the port to open in the firewall when apps can't connect, and an event
+  addresses are refused for now. The tab names the ports to open in the firewall when apps can't connect, and an event
   and a Telegram message say when the server's firewall refuses the panel's rule. A backup carries its users with their
   logins and passwords (**Restore from file** has a tick for it). A rollback to an earlier release and `awg-router
   uninstall` remove its container and its port's firewall rules first (its users and port stay for a return; "Remove
@@ -293,12 +298,14 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   running on the host. Now the next run of the installer — the same command, an update or an uninstall — goes back to
   the mode before, or finishes the switch when the server had already moved; run the same command again to switch. A
   switch from a container to the host cut off by a power loss puts itself right after the reboot: the panel comes back
-  and starts the container again.
+  and starts the container again. A server with clients that stands on the host meanwhile is never set aside: the
+  installer stops and names both ways out.
 - **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
   the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
   rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service
   was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
-  `nft flush ruleset`, and says so in its events.
+  `nft flush ruleset`, and says so in its events. And when the server's program dies (no memory left), its rules go
+  before the server starts again, instead of one more set of them every time.
 - **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
   panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
   containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
