@@ -195,6 +195,17 @@ class OwnPortTest(Two):
         self.assertEqual(self.echo_udp(u, pb, b"bot"), b"bot")
         self.assertEqual(self.echo.udp_from, [ts.A1, ts.A2])
 
+    def test_named_ones_in_use_are_not_silent(self):
+        self.patch(ASSOC_TURN=0.2)
+        self.open(ANNA)
+        for _ in range(si.SILENT_MAX + 1):
+            u = self.udp(SRC)
+            c, p = self.open(BOT, cport=u.getsockname()[1])
+            self.assertEqual(self.echo_udp(u, p), b"x")
+        time.sleep(0.4)
+        self.assertEqual(self.st("deaf"), 0)
+        self.assertFalse(ts.closed_soon(c, 0.05))
+
     def test_ports_ran_out(self):
         """Логинов на адресе больше, чем портов: последнему — порт прокси, по очереди (Ч6.09), остальные не ждут никого."""
         self.cfg_many(2)

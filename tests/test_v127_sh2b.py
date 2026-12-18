@@ -2,6 +2,7 @@
 как они уступают серверам VPN; место правил порта среди чужих (Ш2.07), файрвол, который меняют в тот же миг (Ш2.08), новый порт
 занят (Ш2.09). Программа входа — настоящая, в своём потоке; порты — настоящие. Каждая защита — тестом, который краснеет при её
 поломке (проверено ломкой)."""
+import ast
 import os
 import re
 import shlex
@@ -412,7 +413,7 @@ class PassTest(unittest.TestCase):
         self.run_pass()
         new = self.port + 2
         self.conf(new)
-        self.e._socks_prog_ports = self.e._socks_prog_udp = self.e._socks_fw_key = self.e._socks_res = None
+        self.e._socks_prog_ports = self.e._socks_prog_udp = self.e._socks_fw_key = self.e._socks_spare = None
         with tcp(new):
             self.e._socks_prog_ports, self.e._socks_prog_udp = set(), set()
             self.assertEqual(self.e._socks_holder(self.d, new)[0], "other")
@@ -484,6 +485,31 @@ class PassTest(unittest.TestCase):
             si.write_config(os.path.join(self.d, "run", socksbox.INPUT_CONF), cfg)
             self.run_pass()
             self.assertEqual(self.box.call(lambda: len(self.box.srv.users)), 0)
+
+
+class EngineNamesTest(unittest.TestCase):
+    """Движок собран из частей (engine/*.py), а self у них один: имя, которое заводят две части, — одна ячейка на двоих. Запасные
+    порты однажды заняли `_socks_res` проверки выходов SOCKS5 — и ни один такой выход не поднимался (нашёл стенд)."""
+
+    def test_one_name_one_part(self):
+        at = {}
+        d = os.path.join(os.path.dirname(HERE), "app", "engine")
+        for n in sorted(os.listdir(d)):
+            if not n.endswith(".py"):
+                continue
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for x in ast.walk(tree):
+                ts_ = x.targets if isinstance(x, ast.Assign) else [x.target] if isinstance(x, (ast.AnnAssign, ast.AugAssign)) else []
+                for t in ts_:
+                    for y in ast.walk(t):
+                        if isinstance(y, ast.Attribute) and isinstance(y.value, ast.Name) and y.value.id == "self" and \
+                                isinstance(y.ctx, ast.Store):
+                            at.setdefault(y.attr, set()).add(n)
+        shared = {k: sorted(v - {"__init__.py"}) for k, v in at.items() if len(v - {"__init__.py"}) > 1}
+        self.assertEqual(shared, {"kernel_fallback": ["server.py", "tunnels.py"], "server_engine": ["server.py", "tunnels.py"]})
+        # заведено в __init__.py с типом и наполняется другой частью — тоже её
+        self.assertNotIn("server.py", at["_socks_res"])
 
 
 class AvoidTest(unittest.TestCase):
