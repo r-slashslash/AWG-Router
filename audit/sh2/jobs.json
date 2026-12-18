@@ -216,5 +216,70 @@
 "id": "h-tab",
 "mode": "host",
 "step": "tab"
+},
+{
+"id": "c-nat2-random",
+"mode": "container",
+"step": "sh2 nat2 random",
+"tools": "1"
+},
+{
+"id": "c-nat2-keep",
+"mode": "container",
+"step": "sh2 nat2 keep",
+"tools": "1"
+},
+{
+"id": "c-nat2-block",
+"mode": "container",
+"step": "sh2 nat2 block",
+"tools": "1"
+},
+{
+"id": "c-rst",
+"mode": "container",
+"step": "sh2 rst"
+},
+{
+"id": "c-fd2",
+"mode": "container",
+"step": "sh2 fd2"
+},
+{
+"id": "c-acct2",
+"mode": "container",
+"step": "sh2 acct2"
+},
+{
+"id": "h-nat2-keep",
+"mode": "host",
+"step": "sh2 nat2 keep",
+"tools": "1"
+},
+{
+"id": "h-nat2-block",
+"mode": "host",
+"step": "sh2 nat2 block",
+"tools": "1"
+},
+{
+"id": "h-rst",
+"mode": "host",
+"step": "sh2 rst"
+},
+{
+"id": "h-fd2",
+"mode": "host",
+"step": "sh2 fd2"
+},
+{
+"id": "h-acct2",
+"mode": "host",
+"step": "sh2 acct2"
+},
+{
+"id": "c-soak",
+"mode": "container",
+"step": "sh2 soak"
 }
 ]

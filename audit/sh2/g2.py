@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""ВРЕМЕННЫЙ стенд проверки Ш, часть 2 (вход SOCKS5 на итоговом коде). Группы (шаг c5.sh sh2 <группа> <вид>):
+  nat2   два телефона с настоящими hev и sing-box (сроки по умолчанию) за одним NAT, потери и дрожание; второй логин — «Блокировать»: его датаграмм у
+         сайта быть не должно; вид — как NAT раздаёт порты: random, keep (сохраняет порт), block (512 портов на адрес, срок молчания 30 с);
+  rst    сайт отдал всё и оборвал: что видит приложение через «Напрямую», свой выход, правило по доменам (посредник);
+  fd2    дескрипторы программы кончились: живое соединение, смена порта, возвращение;
+  acct2  учёт: сколько получил человек и сколько насчитала панель на каждом событии (выключить — включить, перезапуски, сброс правил);
+  soak   час нагрузки: дескрипторы и память.
+Итог — строки RESULT. Удалить с веткой audit-tmp-sh2-net."""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+
+H = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.environ["C5_HERE"], os.path.join(H, "..", "ch3b"), os.path.join(H, "..", "ch3a")]
+import c5  # noqa: E402
+import g3a  # noqa: E402
+import g3b  # noqa: E402
+from c5 import LOGS, MODE, OUT4, S2, USERS, api, check, port, pw, res, sh, stats  # noqa: E402
+
+V = os.environ.get("G2V", "")
+PASS = "Stand3b-pass"
+run = g3b.run
+
+
+def q(pk):
+    return urllib.parse.quote(pk, safe="")
+
+
+def popen(ns, code, *args):
+    f = os.path.join(LOGS, f"g2-{abs(hash(code)) % 10**8}.py")
+    open(f, "w").write(code)
+    pre = ["ip", "netns", "exec", ns] if ns else []
+    return subprocess.Popen(pre + ["python3", f, *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+# ================================================================================================ nat2
+def nat2():
+    a, p = api(), port()
+    nat = {"random": "snat to 192.0.2.50 fully-random", "keep": "snat to 192.0.2.50",
+           "block": "meta l4proto udp snat to 192.0.2.50:20000-20511"}[V]
+    sh(["nft", "delete", "table", "ip", "c5nat"], ns="uout")
+    r0 = sh(["nft", "-f", "-"], ns="uout", inp=f"""table ip c5nat {{
+  chain post {{
+    type nat hook postrouting priority 100; policy accept;
+    ip saddr 10.77.0.0/16 oifname "uo1" {nat}
+    ip saddr 10.77.0.0/16 oifname "uo1" snat to 192.0.2.50
+  }}
+}}
+""")
+    sh(["sysctl", "-w", "net.netfilter.nf_conntrack_udp_timeout=30", "net.netfilter.nf_conntrack_udp_timeout_stream=60"], ns="uout")
+    for n in ("1", "2"):
+        for ns, dev in (("uout", f"ul{n}"), (f"ucl{n}", f"ulc{n}")):
+            sh(["tc", "qdisc", "replace", "dev", dev, "root", "netem", "delay", "40ms", "20ms", "loss", "3%"], ns=ns)
+    pks = json.load(open(os.path.join(LOGS, "pks.json")))
+    r = a.call("PUT", "clients/" + q(pks[USERS["b"]]), {"outbound": "block", "rules_mode": "custom", "rules": []})
+    time.sleep(8)
+    ta = c5.Tunnel("hev", "ucl1", USERS["a"], pw("a"), OUT4, p)
+    tb = c5.Tunnel("sb", "ucl2", USERS["b"], pw("b"), OUT4, p)
+    s0, secs = stats(), 1500
+    ps = [subprocess.Popen(["ip", "netns", "exec", ns, "python3", H + "/app.py", t, S2, "17", str(secs), "1.5"],
+                           stdout=subprocess.PIPE, text=True) for ns, t in (("ucl1", "nA"), ("ucl2", "nB"))]
+    o = [x.communicate(timeout=secs + 120)[0].strip() for x in ps]
+    s1 = stats()
+    lines = [ln.split() for ln in open(os.path.join(LOGS, "echo-s2.log"))]
+    nb = [x for x in lines if x[-1].startswith("nB-")]
+    na = [x for x in lines if x[-1].startswith("nA-")]
+    fl = {}
+    for x in nb:
+        fl.setdefault(x[-1].rsplit("-", 1)[0], []).append(float(x[0]))
+    d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in ("udp_ambiguous", "turned", "turn_late", "udp_drop", "udp_out", "auth_ok")}
+    for x in o:
+        res(f"nat2 {V}: {x}")
+    res(f"nat2 {V}: the program {d}; tunnels alive {ta.alive()} {tb.alive()}; api {str(r)[:50]}; nat {r0.returncode}")
+    some = [(k, len(v)) for k, v in list(fl.items())[:8]]
+    check(f"nat2 {V}: not one datagram of the blocked login at the site", not nb,
+          f"{len(nb)} datagrams of {len(fl)} flows of B reached the site (A's: {len(na)}); {some}")
+
+
+# ================================================================================================ rst
+RSTSITE = r'''
+import fcntl, socket, struct, sys, threading, time
+ls = socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); ls.bind((sys.argv[1], int(sys.argv[2]))); ls.listen(64)
+def one(c):
+    b = c.recv(2000)
+    c.sendall(b"HTTP/1.0 200 OK\r\nServer: x\r\n\r\n"); blob = b"z" * 50000
+    for _ in range(60): c.sendall(blob)
+    while struct.unpack("i", fcntl.ioctl(c, 0x5411, bytes(4)))[0]: time.sleep(0.02)
+    if b"reset" in b: c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.close()
+while True:
+    c, _ = ls.accept(); threading.Thread(target=one, args=(c,), daemon=True).start()
+'''
+RSTAPP = g3a.CLIENT_LIB + r'''
+proxy, port, user, pw, dst, dport, how, rate = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6]), sys.argv[7], float(sys.argv[8])
+if proxy == "-": s = socket.create_connection((dst, dport))
+else:
+    s = login(proxy, port, user, pw); r = connect(s, dst, dport)
+    if r[1]: print("REP", r[1]); sys.exit()
+s.sendall(f"GET /{how} HTTP/1.0\r\nHost: site2.p5c\r\n\r\n".encode()); s.settimeout(45); n, t = 0, time.time()
+while True:
+    try: d = s.recv(16384)
+    except OSError as e: end = type(e).__name__; break
+    if not d: end = "EOF"; break
+    n += len(d)
+    if rate: time.sleep(len(d) / rate)
+print(n, end, f"{time.time() - t:.1f}s")
+'''
+
+
+def rst():
+    up, dead = g3b.setup()
+    a, p = g3b.A, port()
+    x = popen("usite", RSTSITE, S2, 80)
+    g3b.add("rst-d", "rst-d", "direct")
+    g3b.add("rst-e", "rst-e", f"up:{up}")
+    m = g3b.add("rst-m", "rst-m", "direct")
+    lid = a.call("POST", "lists", {"kind": "domains", "source": "site2.p5c", "name": "rst-dom"}).get("id")
+    r = a.call("PUT", "clients/" + q(m), {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [lid], "outbound": "direct"}]})
+    time.sleep(25)
+    for who, what in (("-", "without a proxy"), ("rst-d", "Direct"), ("rst-e", "through an exit that is a SOCKS5 proxy (hev)"),
+                      ("rst-m", "by a domain rule (the panel's own relay)")):
+        for how, rate in (("reset", 0), ("reset", 300e3), ("fin", 0)):
+            o = g3a.py_ns("uout", RSTAPP, OUT4 if who != "-" else "-", p, who, PASS, S2, 80, how, rate, timeout=80)
+            res(f"rst {what}, the site {'resets' if how == 'reset' else 'ends normally'}, the app reads "
+                f"{'at 300 KB/s' if rate else 'at full speed'}: INFO {(o.stdout or o.stderr).strip()[-120:]}")
+    res(f"rst api {str(r)[:80]}; list {lid}")
+    x.kill()
+
+
+# ================================================================================================ fd2
+STUCK = g3a.CLIENT_LIB + r'''
+proxy, port, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); held = []
+for i in range(n):
+    try:
+        s = login(proxy, port, sys.argv[4], sys.argv[5], bind="192.0.2.%d" % (20 + i % 8), timeout=3)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        if connect(s, "203.0.113.81", 8095)[1]: break
+        s.sendall(b"BULKstuck\n"); held.append(s)
+    except Exception as e: print("STOP", i, type(e).__name__, flush=True); break
+print("HELD", len(held), flush=True)
+time.sleep(float(sys.argv[6]))
+for s in held: s.close()
+print("RELEASED", flush=True); time.sleep(1)
+'''
+
+
+def fd2():
+    g3b.setup()
+    a, p = g3b.A, port()
+    g3b.add("fd-bad", "fd-bad", "direct")
+    g3b.add("fd-good", "fd-good", "direct")
+    time.sleep(12)
+    _, long_ = g3b.cl("long", "fd-good", f"{S2}:8095", 260, 0, "GOOD", bind="192.0.2.47")
+    _, u = g3b.cl("uflow", "fd-good", f"{S2}:8096", 260, 0.05, "GOODU", bind="192.0.2.48")
+    time.sleep(5)
+    pid, was = c5.prog_pid(), g3a.nofile().split()
+    lim = g3a.fds() + 600
+    sh(["prlimit", "--pid", str(pid), f"--nofile={lim}:{was[1]}"])
+    t0 = time.time()
+    st = popen("uout", STUCK, OUT4, p, 400, "fd-bad", PASS, 120)
+    o = []
+    while time.time() - t0 < 60 and not any("HELD" in x for x in o):
+        o.append(st.stdout.readline().strip())
+    t1 = time.time()
+    time.sleep(20)
+    s = stats()
+    gaps = [(round(x - t1, 1), y) for x, y in g3b.rows(long_, t0)]
+    res(f"fd2 the program's descriptors {g3a.fds()} of {lim} (its own limit {was}); {o}; pipes {s.get('pipes')} free {s.get('pipes_free')} "
+        f"fd_full {s.get('fd_full')}")
+    check("fd2 at the limit: an open connection of another user goes on", not any(y.startswith(("GAP", "END")) for _, y in gaps), str(gaps[:5]))
+    v = g3b.view()
+    res(f"fd2 at the limit the panel says running={v.get('running')} listening={v.get('listening')}; events {g3b.events(t0)[:5]}")
+    new = p + 11 if p < 9900 else p - 11
+    t2 = time.time()
+    r = a.call("PUT", "server", {"socks": {"port": new}, "confirm": True})
+    g3b.wport()
+    seen = []
+    while time.time() - t2 < 32:
+        s = stats()
+        x = (s.get("tcp"), s.get("udp"))
+        if not seen or seen[-1][1] != x:
+            seen.append((round(time.time() - t2, 1), x))
+        time.sleep(0.2)
+    check("fd2 the port changed at the limit: the program always listens on one of the two", all(x[0] for _, x in seen),
+          f"{p} -> {new}: {seen}; api {str(r)[:60]}; events {g3b.events(t2)[:4]}")
+    st.wait(150)
+    t3, back = time.time(), None
+    _, tr = g3b.cl("tries", "fd-good", f"{S2}:8095", 60, 0.2, "after", bind="192.0.2.49")
+    while time.time() - t3 < 50 and back is None:
+        good = [x for x, y in g3b.rows(tr) if y.startswith("SITE")]
+        back = round(good[0] - t3, 1) if good else None
+        time.sleep(0.5)
+    rp = [int(y.split()[1]) for _, y in g3b.rows(u, t0) if y.startswith("REPLIES")]
+    res(f"fd2 the stuck connections gone: a new user is in after {back}s; listens {stats().get('tcp')}; the good user's UDP, replies a second: {rp[:70]}")
+    check("fd2 after the limit: SOCKS5 works again by itself", back is not None, str(g3b.tally(tr)))
+
+
+# ================================================================================================ acct2
+METER = g3a.CLIENT_LIB + r'''
+proxy, pf, user, pw, mode, dst, dport, outp = sys.argv[1:9]
+tot, err, f = 0, 0, open(outp, "a", buffering=1); stop = time.time() + float(sys.argv[9]); last = 0
+def tick():
+    global last
+    if time.time() - last >= 0.5: last = time.time(); f.write(f"{last:.3f} {tot} {err}\n")
+while time.time() < stop:
+    try:
+        s = login(proxy, int(open(pf).read()), user, pw, bind=sys.argv[10], timeout=4)
+        if s is None: raise ConnectionError("auth")
+        if mode == "tcp":
+            if connect(s, dst, int(dport))[1]: raise ConnectionError("rep")
+            s.settimeout(1.5)
+            s.sendall(b"BULKm\r\n\r\n" if int(dport) != 80 else b"GET /long HTTP/1.1\r\nHost: site2.p5c\r\n\r\n")
+            while time.time() < stop:
+                d = s.recv(65536)
+                if not d: raise ConnectionError("eof")
+                tot += len(d); tick()
+        else:
+            rep, ba, bp = assoc(s); u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind((sys.argv[10], 0)); u.setblocking(False); miss = 0
+            while time.time() < stop:
+                for _ in range(5): u.sendto(hdr(dst, int(dport)) + b"UM " + b"u" * 1000, (proxy, bp))
+                time.sleep(0.01); g = 0
+                try:
+                    while True: g += len(u.recv(2048)) - 10
+                except OSError: pass
+                tot += g; miss = 0 if g else miss + 1; tick()
+                if miss > 150: raise ConnectionError("udp silent")
+    except Exception as e: err += 1; tick(); time.sleep(0.3)
+'''
+LONGSITE = r'''
+import socket, sys, threading, time
+ls = socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); ls.bind((sys.argv[1], 80)); ls.listen(64)
+def one(c):
+    try:
+        c.recv(2000); c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n")
+        while True: c.sendall(b"x" * 20480); time.sleep(0.02)
+    except OSError: c.close()
+while True:
+    c, _ = ls.accept(); threading.Thread(target=one, args=(c,), daemon=True).start()
+'''
+
+
+def acct2():
+    up, dead = g3b.setup()
+    a = g3b.A
+    g3b.wport()
+    site = popen("usite", LONGSITE, S2)
+    W = {"t-direct": ("direct", "tcp", 8095, "192.0.2.21"), "t-exit": (f"up:{up}", "tcp", 8095, "192.0.2.22"),
+         "t-dom": ("direct", "tcp", 80, "192.0.2.23"), "u-direct": ("direct", "udp", 8096, "192.0.2.24")}
+    pk = {w: g3b.add(w, w, o) for w, (o, *_) in W.items()}
+    lid = a.call("POST", "lists", {"kind": "domains", "source": "site2.p5c", "name": "acct-dom"}).get("id")
+    a.call("PUT", "clients/" + q(pk["t-dom"]), {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [lid], "outbound": "direct"}]})
+    time.sleep(25)
+    for w, (_, m, dp, b) in W.items():
+        popen("uout", METER, OUT4, g3b.PF, w, PASS, m, S2, dp, f"{LOGS}/meter-{w}", 1100, b)
+
+    def app(w):
+        try:
+            x = open(f"{LOGS}/meter-{w}").read().splitlines()[-1].split()
+            return int(x[1]), int(x[2])
+        except (OSError, IndexError):
+            return 0, 0
+
+    def pan():
+        s = a.call("GET", "state")
+        if "clients" not in s:
+            a.call("POST", "login", {"password": os.environ["PANEL_PW"]})
+            s = a.call("GET", "state")
+        c = {x["public_key"]: x.get("traffic") or {} for x in s.get("clients") or []}
+        return {w: c.get(k, {}).get("total_tx", 0) for w, k in pk.items()}, s.get("server_traffic") or {}
+
+    def pair():
+        """Панель считает раз в проход: ждём, пока её числа сменятся, и берём числа человека за тот же миг."""
+        p0, srv = pan()
+        p1, t = p0, time.time()
+        while time.time() - t < 25:
+            p1, srv = pan()
+            if all(p1[w] != p0[w] for w in W):
+                break
+            time.sleep(0.3)
+        return {w: app(w) for w in W}, p1, srv
+
+    cont = MODE == "container"
+    net = "nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-net) -n" if cont else ""
+    wait = "for i in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:$PANEL_PORT/ && break; sleep 1; done"
+    steps = [("nothing (control)", "true"), ("SOCKS5 off and on", None), ("the panel restarted", "docker restart -t 10 awg-router; " + wait),
+             ("the panel killed (kill -9)", "docker kill -s KILL awg-router; sleep 8; docker start awg-router; " + wait),
+             ("every nftables rule flushed", f"{net} nft flush ruleset"),
+             ("the router restarted", "docker restart -t 2 awg-router-net") if cont else ("nothing (2nd control)", "true"),
+             ("the SOCKS5 container restarted", "docker restart -t 2 awg-router-socks"), ("nothing (last control)", "true")]
+    time.sleep(20)
+    a0, p0, _ = pair()
+    for name, c in steps:
+        t = time.time()
+        if c is None:
+            a.call("PUT", "server", {"socks": {"on": False}})
+            time.sleep(4)
+            a.call("PUT", "server", {"socks": {"on": True}})
+        else:
+            run(c)
+        time.sleep(45)
+        a1, p1, srv = pair()
+        o = {}
+        for w in W:
+            da, dp = a1[w][0] - a0[w][0], p1[w] - p0[w]
+            o[w] = (round(da / 1e6, 1), round(dp / 1e6, 1), round(dp / da, 3) if da else None)
+        bad = {w: x for w, x in o.items() if x[2] is None or not 0.97 <= x[2] <= 1.12}
+        res(f"acct2 {name}: MB the person got / the panel counted / ratio: {o}; reconnects { {w: a1[w][1] - a0[w][1] for w in W} } in {time.time() - t:.0f}s")
+        check(f"acct2 {name}: the panel counts what the person got (0.97-1.12 with IP headers)", not bad, str(bad))
+        a0, p0 = a1, p1
+    res(f"acct2 in all: { {w: (a1[w][0], p1[w]) for w in W} }; the server's total {srv}")
+    # лимиты посреди загрузки: правило по доменам и правило по адресам
+    r1 = a.call("PUT", "clients/" + q(pk["t-dom"]), {"outbound": "direct", "rules_mode": "custom", "rules": [
+        {"lists": [lid], "outbound": "direct", "quota_gb": 0.03, "quota_action": "block"}]})
+    lst = a.call("POST", "lists", {"kind": "manual", "source": f"{S2}/32", "name": "acct-ip"}).get("id")
+    r2 = a.call("PUT", "clients/" + q(pk["t-direct"]), {"outbound": "direct", "rules_mode": "custom", "rules": [
+        {"lists": [lst], "outbound": "direct", "quota_gb": 0.03, "quota_action": "block"}]})
+    t = time.time()
+    m0 = {w: app(w)[0] for w in W}
+    time.sleep(100)
+    m1 = {w: app(w)[0] for w in W}
+    time.sleep(15)
+    m2 = {w: app(w)[0] for w in W}
+    s = a.call("GET", "state")
+    rt = {w: next((c.get("rule_traffic") for c in s.get("clients") or [] if c.get("public_key") == pk[w]), None) for w in ("t-direct", "t-dom")}
+    got = {w: (round((m1[w] - m0[w]) / 1e6, 1), round((m2[w] - m1[w]) / 1e6, 1)) for w in W}
+    ev = [e for e in g3b.events(t) if "quota" in str(e)]
+    res(f"acct2 rule quotas of 32 MB: api {str(r1)[:60]} {str(r2)[:60]}; MB the person got in 100 s, in the next 15 s: {got}; rule traffic {str(rt)[:300]}; events {ev}")
+    for w in ("t-direct", "t-dom"):
+        check(f"acct2 the quota of the user's own rule stops {w} at 1 MB/s not later than a pass", got[w][1] == 0 and 20 < got[w][0] < 60, str(got[w]))
+    site.kill()
+
+
+# ================================================================================================ soak
+LOAD = g3a.CLIENT_LIB + r'''
+proxy, port, user, pw, secs, seed, bind = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], float(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
+rnd = random.Random(seed); end = time.time() + secs; C = {}
+KINDS = ("tcp", "half", "abort", "udp", "name", "badname", "idle", "wrong", "refused")
+def one():
+    while time.time() < end:
+        k = rnd.choices(KINDS, (5, 2, 3, 6, 3, 2, 1, 1, 1))[0]
+        try:
+            s = login(proxy, port, user, pw + ("x" if k == "wrong" else ""), bind=bind, timeout=10)
+            if s is None: C[k] = C.get(k, 0) + 1; continue
+            if k in ("tcp", "half", "abort", "idle", "refused"):
+                r = connect(s, "203.0.113.81", 8091 if k != "refused" else 9)
+                if r[1] == 0:
+                    recvn(s, 5); d = os.urandom(rnd.choice((10, 3000, 200000)))
+                    t = threading.Thread(target=lambda: s.sendall(d), daemon=True); t.start()
+                    if k == "abort": s.recv(100); s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    else: assert recvn(s, len(d)) == d
+                    if k == "half": s.shutdown(socket.SHUT_WR); s.recv(10)
+                    if k == "idle": time.sleep(20)
+            elif k == "udp":
+                rep, ba, bp = assoc(s); u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind((bind, 0)); u.settimeout(2)
+                for j in range(rnd.choice((1, 1, 5))): u.sendto(hdr("203.0.113.81", 17) + b"soak " * rnd.choice((1, 200)), (proxy, bp)); u.recv(2048)
+                u.close()
+            elif k != "wrong":
+                n = b"site2.p5c" if k == "name" else b"x%d.p5c" % rnd.randrange(10**6)
+                s.sendall(b"\x05\x01\x00\x03" + bytes([len(n)]) + n + struct.pack(">H", 8091)); recvn(s, 10)
+            s.close(); C[k] = C.get(k, 0) + 1
+        except Exception as e:
+            x = "err " + k + " " + type(e).__name__; C[x] = C.get(x, 0) + 1
+        time.sleep(rnd.random() * 0.2)
+T = [threading.Thread(target=one) for _ in range(25)]
+for t in T: t.start()
+for t in T: t.join()
+print("LOAD", user, C)
+'''
+
+
+def soak():
+    a, p, secs = api(), port(), 3000
+    f0 = g3a.fds()
+    ps = [popen("uout", LOAD, OUT4, p, USERS[k], pw(k), secs, i, f"192.0.2.{20 + i}") for i, k in enumerate("abcd")]
+    t0, rows_ = time.time(), []
+    while time.time() - t0 < secs - 20:
+        time.sleep(60)
+        s, n = stats(), len(rows_)
+        rows_.append((g3a.fds(), c5.rss_mb(), s.get("sessions"), s.get("binds"), round(c5.cpu_secs())))
+        if n % 5 == 1:
+            a.call("PUT", "server", {"socks": {"accept": {"internet": True, "local": n % 2 == 1}}})
+        if n % 7 == 3:
+            u = a.call("POST", "users", {"name": f"soak{n}", "proto": "socks"})
+            a.call("DELETE", f"users/{u.get('public_key')}")
+    o = [x.communicate(timeout=120)[0].strip()[-600:] for x in ps]
+    time.sleep(8)
+    s = stats()
+    res(f"soak {secs}s: (descriptors, MB, sessions, binds, cpu s) every 4 min {rows_[::4]}")
+    for x in o:
+        res("soak " + x)
+    keys = ("accepted", "auth_ok", "auth_fail", "auth_blocked", "limited", "evicted", "connect", "udp_in", "udp_out", "udp_drop", "udp_ambiguous", "fd_full",
+            "reloads", "dropped")
+    left = g3a.fds() - 2 * (s.get("pipes_free") or 0) - f0
+    res(f"soak at the end: sessions {s.get('sessions')} assocs {s.get('assocs')} binds {s.get('binds')} pipes {s.get('pipes')} free {s.get('pipes_free')} "
+        f"descriptors {g3a.fds()} (at the start {f0}) rss {c5.rss_mb()} MB; { {k: s.get(k) for k in keys} }")
+    check("soak: nothing left after the load", s.get("sessions") == 0 and s.get("binds") == 0 and abs(left) <= 4 and (c5.rss_mb() or 0) < 45,
+          f"descriptors left {left}, rss {c5.rss_mb()} MB")
+
+
+if __name__ == "__main__":
+    g = os.environ["G2"]
+    try:
+        {"nat2": nat2, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check(f"{g}: the scenario reached its end", False, repr(e)[:300])
+    finally:
+        for x in g3b.bg:
+            if x.poll() is None:
+                x.terminate()

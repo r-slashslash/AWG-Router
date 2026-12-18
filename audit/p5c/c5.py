@@ -260,14 +260,14 @@ class Tunnel:
                         f"  port: {prt}\n  udp: '{udp}'\n  username: '{login}'\n  password: '{password}'\n"
                         + (f"  udp-address: '{ua}'\n" if ua else "")
                         + "misc:\n  log-file: stderr\n  log-level: warn\n  connect-timeout: 5000\n"
-                        "  udp-read-write-timeout: 4000\n")
+                        f"  udp-read-write-timeout: {os.environ.get('HEV_UDP', '4000')}\n")
             cmd = ["/usr/local/bin/hev-socks5-tunnel", conf]
         elif kind == "sb":
             self.dev = "sbt0"
             conf = os.path.join(LOGS, f"{tag}.json")
             json.dump({"log": {"level": "warn"},
                        "inbounds": [{"type": "tun", "tag": "tun", "interface_name": self.dev, "address": ["172.19.0.1/30"],
-                                     "mtu": 1500, "auto_route": False, "stack": "gvisor", "udp_timeout": "4s"}],
+                                     "mtu": 1500, "auto_route": False, "stack": "gvisor", "udp_timeout": os.environ.get("SB_UDP", "4s")}],
                        "outbounds": [{"type": "socks", "tag": "px", "server": proxy, "server_port": prt, "version": "5",
                                       "username": login, "password": password}],
                        "route": {"final": "px"}}, open(conf, "w"))
