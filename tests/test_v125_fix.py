@@ -62,11 +62,11 @@ class SniDropRealTest(unittest.TestCase):
         p = _sni_conf(d, base, cidrs={"ru": "77.88.0.0/18\n"})
         s = sniproxy.Sniffer(p)
         socks = {k: (Sock(), Sock()) for k in ("ru", "other")}
-        s.live = {1: ("10.8.1.2", None, "77.88.55.242", *socks["ru"]),
-                  2: ("10.8.1.2", None, "8.8.8.8", *socks["other"])}
-        drop = {"gen": 7, "clients": {"10.8.1.2": {
+        s.live = {1: ("10.8.1.2", None, "77.88.55.242", "direct", *socks["ru"]),
+                  2: ("10.8.1.2", None, "8.8.8.8", "u1", *socks["other"])}
+        drop = [{"gen": 7, "clients": {"10.8.1.2": {
             "old": {"rules": [[["ru"], "direct@system"]], "drules": [], "default": "up:u1"},
-            "new": {"rules": [[["ru"], "up:u2"]], "drules": [], "default": "up:u1"}}}}
+            "new": {"rules": [[["ru"], "up:u2"]], "drules": [], "default": "up:u1"}}}}]
         _sni_conf(d, {**base, "drop": drop}, cidrs={"ru": "77.88.0.0/18\n"})
         s.apply(sniproxy.load(p, s.files))
         self.assertTrue(socks["ru"][0].shut and socks["ru"][1].shut)

@@ -739,7 +739,7 @@ class RoutesMixin:
                     r["outbound"], r["balance"] = to, None
         over = {f"up:{uid}": to for uid, to in (exits or {}).items()}
         spots = [(c, "outbound") for c in new["clients"].values()] + \
-            [(r, "outbound") for r in [*new["routing"]["rules"], *own] if not r.get("balance")] + \
+            [(r, "outbound") for r in [*new["routing"]["rules"], *own]] + \
             ([] if self.balance_on(st) else [(new["routing"], "default")])
         for o, f in spots:
             o[f] = over.get(o.get(f), o.get(f))
