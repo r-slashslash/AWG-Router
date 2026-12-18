@@ -708,7 +708,7 @@ class PortPassTest(unittest.TestCase):
 
     def test_handed_when_missing(self):
         _, hp = self.run_port({"tcp": [], "udp": []})
-        hp.assert_called_once_with(self.d, 4777)
+        hp.assert_called_once_with(self.d, 4777, (), {"tcp": [], "udp": []})
 
     def test_not_again_when_there(self):
         _, hp = self.run_port({"tcp": [4777], "udp": [4777]})

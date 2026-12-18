@@ -196,7 +196,8 @@ class InstallerMoveTest(unittest.TestCase):
             os.makedirs(os.path.join(self.state, d))
         bindir = os.path.join(self.tmp, "bin")
         os.makedirs(bindir)
-        for name, text in (("docker", DOCKER), ("systemctl", "#!/bin/sh\necho \"systemctl $*\" >> \"$DOCKER_LOG\"\n")):
+        for name, text in (("docker", DOCKER), ("systemctl", "#!/bin/sh\necho \"systemctl $*\" >> \"$DOCKER_LOG\"\n"),
+                           ("ip", "#!/bin/sh\nexit 1\n"), ("iptables", "#!/bin/sh\nexit 1\n")):      # не настоящие: тесты идут от root
             with open(os.path.join(bindir, name), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(bindir, name), 0o755)

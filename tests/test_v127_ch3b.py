@@ -132,6 +132,9 @@ class MovedAndMadeAgainTest(p6._HostBase):
         self.away = os.path.join(self.tmp, "etc.moved-20261216-101010")
 
     def cut(self, aside=True, files=("awg0.conf",), line2=None, off=False):
+        if os.path.exists(os.path.join(self.etc, "awg0.conf")) and aside and files:
+            with open(os.path.join(self.etc, "awg0.conf"), "w") as f:      # его сделала прежняя панель: клиентов в нём нет
+                f.write("[Interface]\nListenPort = 4711\n")
         if aside:
             os.makedirs(self.away)
             for n in files:
@@ -518,7 +521,7 @@ class StartRunningInputTest(unittest.TestCase):
 # ======================================================================= Ч4б.09: прежний сервер — в последний миг
 class ReplacedGoneTest(p6._HostBase):
     FNS = (sh_fn("conf_port") + sh_fn("module_version") + sh_fn("module_new_enough") + sh_fn("host_server_files")
-           + sh_fn("host_server_aside") + sh_fn("retire_host_server") + sh_fn("retire_broken") + sh_fn("replaced_gone"))
+           + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("retire_host_server") + sh_fn("retire_broken") + sh_fn("replaced_gone"))
 
     def test_after_the_image_and_the_module(self):
         gone = MAIN.index('[ "$INSTALL_AWG" = host ] || [ -n "$MOVE_FROM" ] || replaced_gone')
@@ -532,8 +535,8 @@ class ReplacedGoneTest(p6._HostBase):
     def test_replaced(self):
         r, ls = self.run_sh('BROKEN=""; REPLACE_HOST=1\n' + self.FNS + 'replaced_gone; echo "REPLACE=$REPLACE_HOST"\n')
         self.assertEqual([x for x in ls if not x.startswith("docker ps")],
-                         ["docker update --restart always awg-router", "docker compose stop awg-router",
-                          "systemctl stop awg-quick@awg0", "systemctl disable awg-quick@awg0"])
+                         ["docker update --restart always awg-router", "docker compose stop awg-router", "systemctl stop awg-quick@awg0",
+                          "ip link show awg0", "ip link del awg0", "systemctl disable awg-quick@awg0"])      # интерфейс остался — прочь (Ш1.12)
         self.assertIn("REPLACE=0", r.stdout)
         self.assertEqual(len(self.aside("removed")), 1)
         self.assertFalse(os.path.exists(self.etc))

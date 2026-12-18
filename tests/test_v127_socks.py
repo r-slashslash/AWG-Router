@@ -524,7 +524,7 @@ class GuessTest(Base):
         srv.fails, srv.fail_pairs, srv.fail_hours, srv.fail_addrs = {}, {}, [], {}
         u = si.User("a", "00", "0" * 64, A1)
         u.cache = {"old.test": ("1.2.3.4", 5.0, 0), "new.test": ("1.2.3.5", 5000.0, 0)}
-        srv.users = {"a": u}
+        srv.users, srv.places, srv.deaf = {"a": u}, {}, {}
         srv.note_fail("198.51.100.3", now=10.0)
         srv.note_fail("198.51.100.4", now=200.0)
         srv.prune(now=10.0 + si.FAIL_WINDOW + 1)
@@ -860,7 +860,7 @@ class UdpTest(Base):
         пользователя — пока непонятно, чья она, она отбрасывается. Вместе они не ждут — их разводит очередь (Ч6.09,
         test_v127_ch5); здесь очередь обойдена: второй слой держит и без неё."""
         srv = self.box.srv
-        with mock.patch.object(srv, "do_assoc", srv._open_assoc):
+        with mock.patch.object(srv, "do_assoc", lambda s, cport: srv._open_assoc(s, cport, (s.ip, srv.main))):
             c1, u1, bnd = self.assoc("anna", "pw-anna-1234567890ab", src="127.0.0.60")
             c2, u2, _ = self.assoc("bot", "pw-bot-1234567890abcd", src="127.0.0.60")
         u2.sendto(udp_pkt(SITE, self.echo.port, b"bot"), bnd)
