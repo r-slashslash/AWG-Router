@@ -464,5 +464,15 @@
 "mode": "host",
 "step": "sh2 nat3 cgn:1:2",
 "tools": "1"
+},
+{
+"id": "c-lim",
+"mode": "container",
+"step": "sh2 lim"
+},
+{
+"id": "h-lim",
+"mode": "host",
+"step": "sh2 lim"
 }
 ]

@@ -575,6 +575,107 @@ def acct2():
     site.kill()
 
 
+# ================================================================================================ lim (решения Ш, часть 3: Ш2.11)
+SITE4 = r"""
+import json, os, socket, sys, threading, time
+ls = socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); ls.bind((sys.argv[1], 80)); ls.listen(64)
+C = []
+def one(c, p):
+    r = {"who": "?", "peer": p[0], "t0": time.time(), "t1": None, "mb": 0.0}
+    try:
+        r["who"] = c.recv(2000).split(b" ")[1].decode()[1:]; C.append(r)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n"); c.settimeout(8)
+        while True: c.sendall(b"x" * 40960); r["mb"] += 0.04096; r["last"] = time.time(); time.sleep(0.02)
+    except (OSError, IndexError): r["t1"] = time.time(); c.close()
+def dump():
+    while True:
+        open(sys.argv[2] + ".tmp", "w").write(json.dumps(C)); os.replace(sys.argv[2] + ".tmp", sys.argv[2]); time.sleep(0.5)
+threading.Thread(target=dump, daemon=True).start()
+while True:
+    c, p = ls.accept(); threading.Thread(target=one, args=(c, p), daemon=True).start()
+"""
+METER4 = g3a.CLIENT_LIB + r"""
+proxy, pf, user, pw, dst, outp, secs, bind = sys.argv[1:9]
+f = open(outp, "a", buffering=1); stop = time.time() + float(secs)
+def say(*a): f.write(" ".join([f"{time.time():.1f}", *map(str, a)]) + "\n")
+while time.time() < stop:
+    got = 0
+    try:
+        if proxy == "-":
+            s = socket.create_connection((dst, 80), timeout=5)
+        else:
+            s = login(proxy, int(open(pf).read()), user, pw, bind=bind, timeout=4)
+            if s is None: raise ConnectionError("auth")
+            if connect(s, dst, 80)[1]: raise ConnectionError("rep")
+        s.settimeout(40); s.sendall(b"GET /" + user.encode() + b" HTTP/1.1\r\nHost: site2.p5c\r\n\r\n")
+        while time.time() < stop:
+            d = s.recv(65536)
+            if not d: raise ConnectionError("eof")
+            if not got: say("OPEN")
+            got += len(d)
+    except Exception as e:
+        if got: say("CUT", round(got / 1e6, 1), type(e).__name__, str(e)[:30])
+        time.sleep(1)
+"""
+
+
+def lim():
+    """Месячный лимит правила по доменам и выхода кончился — начатая загрузка: «Блокировать», «Напрямую», «другой выход»; чужая без лимита
+    живёт. Пользователи SOCKS5 и клиент WireGuard; путь — по адресу, с которого пришли на сайт."""
+    os.makedirs("/etc/netns/uexit", exist_ok=True)
+    open("/etc/netns/uexit/hosts", "w").write(f"127.0.0.1 localhost\n{S2} site2.p5c\n")
+    up, _ = g3b.setup()
+    a = g3b.A
+    up2 = g3b.wg_exit()
+    up3 = a.call("POST", "upstreams", {"name": "lim-exit", "config": f"socks5://exu:exppass1@{g3b.EX}:1080", "fallback": "block"}).get("id")
+    r = a.call("PUT", f"upstreams/{up3}", {"quota_gb": 0.1, "quota_action": "block"})
+    res(f"lim the exit with a limit: {str(r)[:120]}")
+    wpk, _ = g3b.wg_client()
+    g3b.wport()
+    log = f"{LOGS}/site4.json"
+    site = popen("usite", SITE4, S2, log)
+    lid = a.call("POST", "lists", {"kind": "domains", "source": "site2.p5c", "name": "lim-dom"}).get("id")
+    L = {"quota_gb": 0.1}
+    want = {"s-block": {"outbound": f"up:{up}", **L, "quota_action": "block"}, "s-dir": {"outbound": f"up:{up}", **L, "quota_action": "direct"},
+            "s-up": {"outbound": f"up:{up}", **L, "quota_action": f"up:{up2}"}, "s-keep": {"outbound": f"up:{up}"},
+            "s-exit": {"outbound": f"up:{up3}"}, "w-dir": {"outbound": f"up:{up}", **L, "quota_action": "direct"},
+            "s-awg": {"outbound": f"up:{up2}", **L, "quota_action": "block"}}
+    for w, rule in want.items():
+        pk = wpk if w[0] == "w" else g3b.add(w, w, "direct")
+        x = a.call("PUT", "clients/" + q(pk), {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [lid], **rule}]})
+        if "http_error" in x:
+            res(f"lim {w}: FAIL {str(x)[:200]}")
+    time.sleep(25)
+    for i, w in enumerate(want):
+        popen("uapp" if w[0] == "w" else "uout", METER4, "-" if w[0] == "w" else OUT4, g3b.PF, w, PASS, S2, f"{LOGS}/m4-{w}", 200, f"192.0.2.{20 + i}")
+    t0 = time.time()
+    for _ in range(8):
+        time.sleep(20)
+        res(f"lim +{time.time() - t0:.0f}s: " + str({x["who"]: (x["peer"], round(x["mb"])) for x in json.load(open(log)) if not x["t1"]})[:600])
+    C, t1 = json.load(open(log)), time.time()
+    res(f"lim events: {[e for e in g3b.events(t0) if 'quota' in str(e)]}")
+    ex, ex2, srv = g3b.EX, "198.51.100.6", None
+    for w in want:
+        mine = sorted((x for x in C if x["who"] == w), key=lambda x: x["t0"])
+        row = [(x["peer"], round(x["t0"] - t0), round((x["t1"] or t1) - t0), round(x["mb"]), "open" if not x["t1"] else "cut") for x in mine]
+        try:
+            said = [" ".join(x.split()[1:]) for x in open(f"{LOGS}/m4-{w}").read().splitlines()]
+        except OSError:
+            said = []
+        live = [x for x in mine if not x["t1"] and t1 - x.get("last", 0) < 5]
+        first = mine[0] if mine else {}
+        if w == "s-keep":
+            check(f"lim {w}: without a limit the download goes on", len(live) == 1 and len(mine) == 1, f"{row}; {said}")
+        elif w in ("s-block", "s-exit", "s-awg"):
+            check(f"lim {w}: past the limit nothing goes", not live and 80 < first.get("mb", 0) < 175 and len(mine) == 1, f"{row}; {said}")
+        else:
+            peers = {x["peer"] for x in mine[1:]}
+            good = peers == {ex2} if w == "s-up" else bool(peers) and not peers & {ex, ex2}
+            check(f"lim {w}: the started one is closed, the new one goes the new way", bool(first.get("t1")) and 80 < first.get("mb", 0) < 175 and good and len(live) == 1,
+                  f"{row}; {said}")
+    site.kill()
+
+
 # ================================================================================================ soak
 LOAD = g3a.CLIENT_LIB + r'''
 proxy, port, user, pw, secs, seed, bind = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], float(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
@@ -645,7 +746,7 @@ def soak():
 if __name__ == "__main__":
     g = os.environ["G2"]
     try:
-        {"closed": closed, "resv": resv, "nat2": nat2, "nat3": nat3, "acct3": acct3, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
+        {"closed": closed, "lim": lim, "resv": resv, "nat2": nat2, "nat3": nat3, "acct3": acct3, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
