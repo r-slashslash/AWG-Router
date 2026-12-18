@@ -1,2 +1,8 @@
-# круг 5: что делают программы, когда вход закрыл связку
-c-closed
+# круг 6: второму логину с того же адреса — свой порт UDP (udpports.py)
+c-ports-r1
+c-ports-c1
+c-ports-c0
+h-ports-r1
+h-ports-c1
+h-ports-r3
+h-nat3-r3
