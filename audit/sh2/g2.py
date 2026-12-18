@@ -666,7 +666,14 @@ def lim():
             res(f"lim {w}: FAIL {str(x)[:200]}")
     time.sleep(25)
     for i, w in enumerate(want):
-        popen("uapp" if w[0] == "w" else "uout", METER4, "-" if w[0] == "w" else OUT4, g3b.PF, w, PASS, S2, f"{LOGS}/m4-{w}", 200, f"192.0.2.{20 + i}")
+        for _ in range(5):      # приложение стенда изредка не запускалось вовсе (его файла нет) — к прокси это не относится
+            popen("uapp" if w[0] == "w" else "uout", METER4, "-" if w[0] == "w" else OUT4, g3b.PF, w, PASS, S2, f"{LOGS}/m4-{w}", 200, f"192.0.2.{20 + i}")
+            end = time.time() + 3
+            while time.time() < end and not os.path.exists(f"{LOGS}/m4-{w}"):
+                time.sleep(0.1)
+            if os.path.exists(f"{LOGS}/m4-{w}"):
+                break
+            res(f"lim {w}: the stand's app did not start, once more")
     t0 = time.time()
     for _ in range(8):
         time.sleep(20)

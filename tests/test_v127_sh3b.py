@@ -18,7 +18,11 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from app import config, notify, protos, selfupdate, system, tgbot  # noqa: E402
+<<<<<<< HEAD
 from app.i18n import Msg  # noqa: E402
+=======
+from app.i18n import Msg, to_json  # noqa: E402
+>>>>>>> v1.27.0
 import test_v121f  # noqa: E402
 import test_v127_awgoff as ta  # noqa: E402
 import test_v127_awgoff2 as ta2  # noqa: E402
@@ -422,7 +426,11 @@ class TabTest(unittest.TestCase):
         self.assertTrue(ch7b.page("const a = srvForm(SRV); SRV.live_on = false; SRV.down = {}; return a === srvForm(SRV);", ch7b.view()))
 
     def test_why_it_does_not_start(self):
+<<<<<<< HEAD
         why = {"$t": "ev.awg_down", "error": "exit code 1"}
+=======
+        why = to_json(Msg("ev.awg_down", error="exit code 1"))
+>>>>>>> v1.27.0
         html = ch7b.page("return srvNotes();", ch7b.view(running=False, down=why))
         self.assertIn('id="w-down"', html)
         self.assertNotIn("w-down", ch7b.page("return srvNotes();", ch7b.view(down=None)))
