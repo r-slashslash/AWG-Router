@@ -21,6 +21,8 @@ jobs:
           - {id: h-gone, mode: host, group: gone}
           - {id: c-uncut, mode: container, group: uncut}
           - {id: c-unmoved, mode: container, group: unmoved}
+          - {id: c-mute, mode: container, group: mute}
+          - {id: h-mute, mode: host, group: mute}
     runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 75
     name: ${{ matrix.id }}

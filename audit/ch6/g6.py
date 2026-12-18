@@ -389,10 +389,125 @@ def gone():
     check("gone: «Create the server» in the panel makes it", s.get("port") == 47123 and not s.get("gone"), f"{str(r)[:120]}; {({k: s.get(k) for k in ('exists', 'gone', 'port', 'running', 'awg_on')})}; {state()}")
 
 
+# ---------------------------------------------------------------- проверка Ш, часть 3: Docker молчит, а на сервере что-то происходит
+DNSQ = r"""
+import random,socket,struct,sys,time
+srv,secs,out=sys.argv[1],float(sys.argv[2]),open(sys.argv[3],"a",buffering=1)
+end=time.time()+secs
+while time.time()<end:
+    nm="x%07d.ch6mute.test"%random.randrange(10**7); qid=random.randbytes(2); t=time.time()
+    q=qid+struct.pack("!5H",0x0100,1,0,0,0)+b"".join(bytes([len(p)])+p.encode() for p in nm.split("."))+b"\0\0\1\0\1"
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2.5); st="none"
+    try:
+        s.sendto(q,(srv,53)); r=s.recv(4096); st="RC%d"%(r[3]&15)
+    except OSError: pass
+    s.close(); out.write("%.3f %s\n"%(t,st)); time.sleep(0.5)
+"""
+
+
+def pids(what):
+    return [int(x) for x in run(f"pgrep -f '[p]ython3 .*{what}'").stdout.split()]
+
+
+def call(label, m, path, body=None):
+    t = now()
+    r = g3b.A.call(m, path, body) if body is not None else g3b.A.call(m, path)
+    res(f"mute {label}: answered in {now() - t:.1f}s: {str(r)[:230]}")
+    return r
+
+
+def first(out, t0, good, secs=0):
+    """через сколько после t0 первая строка, которая good"""
+    end = now() + secs
+    while True:
+        x = next((round(t - t0, 1) for t, s_ in g3b.rows(out, t0) if good(s_)), None)
+        if x is not None or now() >= end:
+            return x
+        time.sleep(1)
+
+
+def mute():
+    """Docker не отвечает (dockerd остановлен сигналом, контейнеры живут) 200 с; в это время: «Блокировать» клиенту, удаление пользователя, новый
+    пользователь, выход упал (резерв «Напрямую»), программы DNS и посредника упали, «Сохранить» на «Сервере». Что действует и когда."""
+    up, dead = g3b.setup()
+    ex2 = subprocess.Popen(["ip", "netns", "exec", "uexit", "python3", os.path.join(H, "..", "..", "tests", "e2e_servers.py"), "socks", g3b.EX, "1082", "exu", "exppass1"],
+                           stderr=open(LOGS + "/uexit2.err", "w"))
+    up2 = g3b.A.call("POST", "upstreams", {"name": "dies", "config": f"socks5://exu:exppass1@{g3b.EX}:1082", "fallback": "direct"}).get("id")
+    add("d", "d-direct", "direct")
+    add("c", "c-gone", "direct")
+    w = client("wg")
+    r = g3b.A.call("PUT", "server", {"panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
+    res(f"mute DNS on the server: {str(r)[:160]}")
+    time.sleep(20)
+    add("f", "f-exit", f"up:{up2}")
+    k = add("b", "b-block", "direct")
+    g3b.A.call("PUT", "clients/" + q(w), {"outbound": "direct", "rules_mode": "custom", "rules": []})
+    add("x", "x-exit", f"up:{up}")
+    srv = g3b.A.call("GET", "server")
+    dns_at = ((srv.get("panel_dns_state") or {}).get("addrs") or {}).get("wg") or "10.8.2.1"
+    run(f"ip netns exec uapp ip route replace {dns_at}/32 dev uapp0")
+    time.sleep(25)
+    st = g3b.A.call("GET", "state")
+    res(f"mute exits: {[(u.get('name'), (u.get('health') or {}).get('state')) for u in st.get('upstreams') or []]}; DNS {dns_at}; programs dns {pids('dnsproxy.py')} sni {pids('sniproxy.py')}")
+    logs = {"block": cl("tries", "b-block", f"{S2}:8095", 420, 0.3, "mb", bind="192.0.2.44")[1],
+            "gone": cl("tries", "c-gone", f"{S2}:8095", 420, 0.3, "mc", bind="192.0.2.45")[1],
+            "exit2": cl("tries", "f-exit", f"{S2}:8095", 420, 0.3, "mf", bind="192.0.2.46")[1],
+            "wg": cl("tries", "-", f"{S2}:8095", 420, 0.5, "mw", ns="uapp", bind="-", proxy="-")[1],
+            "exit": cl("tries", "x-exit", f"{S2}:8095", 420, 0.3, "mx", bind="192.0.2.47")[1]}
+    dl = LOGS + "/mdns.log"
+    g3b.bg.append(subprocess.Popen(["ip", "netns", "exec", "uapp", "python3", "-c", DNSQ, dns_at, "420", dl]))
+    time.sleep(12)
+    t = now()
+    res(f"mute before: {({n: tally(f) for n, f in logs.items()})}; DNS {tally(dl)}")
+    run("kill -STOP $(pidof dockerd)")
+    time.sleep(12)
+    tb = now()
+    call("Docker silent: Block for a client", "PUT", "clients/" + q(k), {"outbound": "block", "rules_mode": "custom", "rules": []})
+    users = {u.get("name"): u.get("public_key") for u in g3b.A.call("GET", "state").get("clients") or []}
+    td = now()
+    call("Docker silent: a user deleted", "DELETE", "users/" + q(users.get("c") or "-"))
+    call("Docker silent: a WireGuard client added", "POST", "users", {"name": "late", "proto": "wg"})
+    call("Docker silent: MTU saved", "PUT", "server", {"wg": {"client_mtu": 1380}, "confirm": True})
+    call("Docker silent: the Server tab", "GET", "server")
+    te = now()
+    ex2.kill()
+    tk = now()
+    p0 = pids("dnsproxy.py"), pids("sniproxy.py")
+    for p in p0[0]:
+        os.kill(p, 9)
+    seen = []
+    while now() - t < 200:
+        s_ = g3b.A.call("GET", "state")
+        cur = (str(s_.get("target_error"))[:120], s_.get("server_problem") and str(s_["server_problem"])[:60], [(u.get("name"), (u.get("health") or {}).get("state")) for u in s_.get("upstreams") or []],
+               bool(pids("dnsproxy.py")), round(now() - float((s_.get("engine") or {}).get("last_reconcile") or 0)) // 30 * 30)
+        if not seen or seen[-1][1] != cur:
+            seen.append((round(now() - t), cur))
+        time.sleep(4)
+    t1 = now()
+    for x in seen[:14]:
+        res(f"mute the panel during the silence +{x[0]}s: error {x[1][0]}; problem {x[1][1]}; exits {x[1][2]}; the DNS program runs {x[1][3]}; the last whole pass ~{x[1][4]} s ago")
+    site_ = lambda s_: s_.startswith("SITE ")  # noqa: E731
+    lastb = [x - tb for x, s_ in g3b.rows(logs["block"], tb, t1) if site_(s_)]
+    lastg = [x - td for x, s_ in g3b.rows(logs["gone"], td, t1) if site_(s_)]
+    check("mute: Block takes effect while Docker is silent", not lastb or lastb[-1] < 25, f"{len(lastb)} answers of the site after it, the last +{lastb[-1]:.0f}s" if lastb else "")
+    check("mute: the deleted user is cut off while Docker is silent", not lastg or lastg[-1] < 25, f"{len(lastg)} answers after it, the last +{lastg[-1]:.0f}s" if lastg else "")
+    back2 = [x - te for x, s_ in g3b.rows(logs["exit2"], te + 5, t1) if site_(s_)]
+    check("mute: the exit died — its fallback (Direct) works while Docker is silent", bool(back2) and back2[0] < 130, f"first +{back2[0]:.0f}s" if back2 else f"none in {t1 - te:.0f}s: {tally(logs['exit2'], te + 5, t1)}")
+    dd = [x - tk for x, s_ in g3b.rows(dl, tk + 1, t1) if s_ != "none"]
+    check("mute: the DNS program died — names are back while Docker is silent", bool(dd) and dd[0] < 30, f"first +{dd[0]:.1f}s" if dd else f"none in {t1 - tk:.0f}s")
+    past = [x for x, s_ in g3b.rows(logs["exit"], t, t1) if site_(s_) and " 198.51.100.2" not in s_]
+    check("mute: the user with a working exit never went past it", not past, f"{tally(logs['exit'], t, t1)}")
+    t2 = now()
+    run("kill -CONT $(pidof dockerd)")
+    time.sleep(60)
+    res(f"mute Docker answers again: Block {tally(logs['block'], t2 + 15)}; gone {tally(logs['gone'], t2 + 15)}; exit2 {tally(logs['exit2'], t2 + 15)}; names {tally(dl, t2 + 15)}; "
+        f"names first +{first(dl, t2, lambda s_: s_ != 'none')}; {state()}; events {events(t)}")
+
+
 if __name__ == "__main__":
     grp = os.environ["G6"]
     try:
-        {"quiet": quiet, "quiet2": quiet2, "prune": prune, "gone": gone, "uncut": uncut, "unmoved": unmoved}[grp]()
+        {"quiet": quiet, "quiet2": quiet2, "prune": prune, "gone": gone, "uncut": uncut, "unmoved": unmoved, "mute": mute}[grp]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
