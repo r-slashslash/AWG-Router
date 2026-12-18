@@ -226,8 +226,13 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   connections are there); a higher value of your own stays, and nothing is written to the disk.
 - **Exits no longer stop when Docker doesn't answer.** In container mode one silent Docker request (10 seconds) made
   the panel take the server for gone and stop the tunnels of every exit, and clients with an exit had no internet
-  until Docker was back. The tunnels and rules now stay as they are. When Docker is updated without stopping the
+  until Docker was back. The tunnels and rules now stay as they are, and a program of DNS on the server or of the
+  domain rules that dies meanwhile is started again without Docker. When Docker is updated without stopping the
   containers, the panel finds it again by itself.
+- **A used-up monthly limit stops what is already downloading.** The limit of a domain rule, and of an exit its sites
+  go through, held only new connections: a long download or a video went on through the exit until it ended, tens of
+  gigabytes past the limit. Now the open connections are closed at once, whatever comes after the limit — Block, Direct
+  or another exit; an app opens a new one, and it goes the new way.
 - **"Nothing was changed" after a rollback or an update that didn't go through is true now.** The code of the other
   version was unpacked right into the panel's folder before the installer knew whether it could go on: after a refused
   rollback the next `awg-router reconfigure` quietly installed the old version. The new code now waits next to the
@@ -255,7 +260,9 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   app reconnects within a couple of seconds of sending something, instead of hanging for minutes.
 - **The panel and the bot say which server isn't running, and why.** The header and the bot's Status stayed on a green
   "Running" while the AmneziaWG, WireGuard or SOCKS5 server was down: now they name it after 20 seconds, and say when
-  every server is off. **Server** follows its servers by itself: "starting…" after **Save** until the server is up,
+  every server is off. When another program takes the AmneziaWG port first after a reboot, the panel says that the port
+  is taken, keeps the other servers and their exits working, lets you change the port on **Server**, and starts the
+  container by itself within a minute after the port is free. **Server** follows its servers by itself: "starting…" after **Save** until the server is up,
   then every change of its state, without touching what you are typing. "The exit stopped working" in Telegram says
   where its clients went — through which exit, directly, or that they have no internet because the fallback is Block;
   a server that doesn't start comes with the reason, once, not every 10 seconds.

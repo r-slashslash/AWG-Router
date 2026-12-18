@@ -1008,18 +1008,19 @@ _fallen: dict = {"name": None, "since": 0.0, "tried": None, "error": ""}     # �
 
 
 class AwgFalling(SysError):
-    """Контейнер AmneziaWG включён и не работает, но ещё меньше AWG_FALL_SECS: прежнюю цель не трогать (Engine._awg_falling)."""
+    """Контейнер AmneziaWG включён и не работает, но ещё меньше AWG_FALL_SECS, а прежняя цель жива: её не трогать."""
 
 
-def awg_down(ready=None) -> AwgOff | bool | None:
+def awg_down(ready=None, live: bool = False) -> AwgOff | bool | None:
     """Контейнер AmneziaWG есть, выключатель «включён», руками его не останавливали, а он не работает (Ш3.10): Docker после
     перезагрузки не смог его запустить — порт заняла другая программа (второй раз он не пробует), — или контейнер падает по
     кругу. Панель тогда теряла цель: выходы вставали и у клиентов WireGuard и SOCKS5, «Сервер» пустел, и само ничего не
     возвращалось, даже когда порт освобождался. → сервер из его файлов (AwgOff, down — причина): остальное работает, как без
-    выключенного; True — сейчас запустился (искать заново); None — контейнера нет, он работает или им занят установщик. Меньше
-    AWG_FALL_SECS — AwgFalling. Раз в AWG_START_EVERY — пробует запустить: поставленный не панелью — через ворота порта, как
-    любой его запуск панелью (О1, У7), и если автозапуск ему не выключил человек; того, чей автозапуск выключила панель,
-    запускает start_app_container. ready — маршрутизатор до запуска (Ф1-01)."""
+    выключенного; True — сейчас запустился (искать заново); None — контейнера нет, он работает или им занят установщик. live —
+    прежняя цель прохода жива: меньше AWG_FALL_SECS — AwgFalling, пусть поднимет Docker; нет её (панель или Docker только что
+    запустились) — ждать нечего, выходы клиентов WireGuard и SOCKS5 и так стоят. Раз в AWG_START_EVERY — пробует запустить:
+    поставленный не панелью — через ворота порта, как любой его запуск панелью (О1, У7), и если автозапуск ему не выключил
+    человек; того, чей автозапуск выключила панель, запускает start_app_container. ready — маршрутизатор до запуска (Ф1-01)."""
     from . import selfupdate          # selfupdate импортирует system: здесь — при вызове
     name = config.AWG_CONTAINER or find_amnezia_any()
     info = docker_get(f"/containers/{urllib.parse.quote(name)}/json") if name else None
@@ -1029,7 +1030,7 @@ def awg_down(ready=None) -> AwgOff | bool | None:
     now = time.monotonic()
     if _fallen["name"] != name:
         _fallen.update(name=name, since=now, tried=None, error="")
-    if now - _fallen["since"] < AWG_FALL_SECS:
+    if live and now - _fallen["since"] < AWG_FALL_SECS:
         raise AwgFalling(Msg("sys.container_stopped", name=name))
     if not st.get("Restarting") and (_fallen["tried"] is None or now - _fallen["tried"] >= AWG_START_EVERY):
         _fallen["tried"] = now
@@ -1044,7 +1045,8 @@ def awg_down(ready=None) -> AwgOff | bool | None:
 
 def _awg_start_again(name: str, info: dict, ready) -> bool:
     """Запустить лежащий контейнер AmneziaWG (awg_down). Не вышло — причина в _fallen; Docker отказал — ворота открыть
-    (порт держит чужая программа, Ч6.24), не ответил — нет: контейнер может запуститься и позже."""
+    (порт держит чужая программа, Ч6.24), не ответил — нет: контейнер может запуститься и позже. Docker успел запустить его
+    раньше (304) — тоже вышло."""
     own = _own_mount(info)
     pol = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "no"
     if name in _app_saved() or pol == "no" and not own:
@@ -1056,12 +1058,13 @@ def _awg_start_again(name: str, info: dict, ready) -> bool:
     try:
         docker_api("POST", f"/containers/{urllib.parse.quote(name)}/start", timeout=40)
     except (SysError, OSError) as e:
-        if isinstance(e, SysError):
-            gate_open(ports=ports)
-        if _fallen["error"] != str(e):
-            log.warning("AmneziaWG: container %s doesn't start: %s", name, e)
-        _fallen["error"] = str(e)
-        return False
+        if "HTTP 304" not in str(e):
+            if isinstance(e, SysError):
+                gate_open(ports=ports)
+            if _fallen["error"] != str(e):
+                log.warning("AmneziaWG: container %s doesn't start: %s", name, e)
+            _fallen["error"] = str(e)
+            return False
     log.warning("AmneziaWG: container %s was down (a reboot or a crash): started by the panel", name)
     return True
 
@@ -1640,8 +1643,9 @@ class RouterTarget(Target):
         super().__init__(name, pid, iface, f"{routernet.ROUTER_DIR}/router", started)
         self._server = server
         self.link = link                 # routernet.layout + вид сети
-        # контейнера AmneziaWG и его файлов нет — не «не прочитался»: маршрутизатор с WireGuard и SOCKS5 работает (Ч2а2.01)
-        self.exists = server.exists or bool(getattr(server, "missing", False))
+        # контейнера AmneziaWG и его файлов нет (или он не запускается, Ш3.10, и файлов не прочитать) — не «не прочитался»:
+        # маршрутизатор с WireGuard и SOCKS5 работает (Ч2а2.01)
+        self.exists = server.exists or bool(getattr(server, "missing", False)) or getattr(server, "down", None) is not None
         # вход WireGuard (этап 2.2; Engine._sync_wg_input): wg — работающий контейнер (WgTarget) или None; wg_net — подсеть его
         # клиентов из конфига на диске, пока WireGuard включён, — и когда контейнер перезапускается: правила маршрутизатора
         # не пересобираются из-за его перезапуска (со списком России это секунды на 1 vCPU); wg_files — его файлы на диске
@@ -2777,10 +2781,10 @@ def find_amnezia_any() -> str | None:
 awg_switched: list[tuple[str, str]] = []   # («on» | «on_failed», имя или ошибка) — для событий движка (Engine._sync_awg_switch)
 
 
-def discover(awg_on: bool = True, missing_ok: bool = False) -> Target:
+def discover(awg_on: bool = True, missing_ok: bool = False, live: bool = False) -> Target:
     """Находит сервер AWG согласно AWG_MODE (auto | container | host). missing_ok — проход панели: контейнера AmneziaWG нет
     совсем (awg_gone, Ч2а2.01) или он не запускается (awg_down, Ш3.10) — цель и тогда маршрутизатор, а не ошибка «контейнера
-    нет» (её получают остальные: удаление не должно создавать маршрутизатор заново). awg_on — выключатель AmneziaWG (этап 2.3, часть 1б;
+    нет» (её получают остальные: удаление не должно создавать маршрутизатор заново); live — прежняя цель прохода жива. awg_on — выключатель AmneziaWG (этап 2.3, часть 1б;
     Р3, С7): выключен — сервер AmneziaWG этой цели — его файлы (AwgOff), а не работающий вход или служба: в режиме контейнера
     маршрутизатор и вход WireGuard работают без него (остановленный вход находится, а не «контейнера нет»), контейнер
     приложения панель не запускает. Включили — выключенный выключателем вход запускается здесь же (прежняя политика,
@@ -2820,9 +2824,9 @@ def discover(awg_on: bool = True, missing_ok: bool = False) -> Target:
                 # AWG_CONTAINER в .env (его имя находится и остановленным): остановлен командой Docker — как выключенный
                 if awg_hand_stopped() == name:
                     return router_target(awg_off_container(name, hand=True))
-                down = awg_down(_router_up) if mode == "container" and missing_ok else None     # и между перезапусками Docker
+                down = awg_down(_router_up, live) if mode == "container" and missing_ok else None       # и между перезапусками Docker
                 if down:
-                    return discover(awg_on, missing_ok) if down is True else router_target(down)
+                    return discover(awg_on, missing_ok, live) if down is True else router_target(down)
                 raise
             _fallen["name"] = None
             if not isinstance(srv, ContainerTarget):
@@ -2839,9 +2843,9 @@ def discover(awg_on: bool = True, missing_ok: bool = False) -> Target:
         hand = awg_hand_stopped() if awg_on else None
         if hand:
             return router_target(awg_off_container(hand, hand=True))
-        down = awg_down(_router_up) if awg_on and mode == "container" and missing_ok else None
+        down = awg_down(_router_up, live) if awg_on and mode == "container" and missing_ok else None
         if down:
-            return discover(awg_on, missing_ok) if down is True else router_target(down)
+            return discover(awg_on, missing_ok, live) if down is True else router_target(down)
         if mode == "container":
             raise SysError(Msg("sys.no_container"))
     t = HostTarget(config.AWG_IFACE or "awg0")
