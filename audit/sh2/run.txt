@@ -1,8 +1,20 @@
-# круг 6: второму логину с того же адреса — свой порт UDP (udpports.py)
-c-ports-r1
-c-ports-c1
-c-ports-c0
-h-ports-r1
-h-ports-c1
-h-ports-r3
+# решения Ш, часть 2, круг 1: код исправления — свой порт UDP второму логину, предел дескрипторов, файрвол порта
+c-resv
+h-resv
+c-nat2-random
+c-nat2-keep
+c-nat2-block
+h-nat2-keep
+h-nat2-block
+c-nat3-r1
+c-nat3-c0
+h-nat3-c1
 h-nat3-r3
+c-nat3-ufw
+h-nat3-ufw
+c-nat3-shut
+c-nat3-one
+c-fd2
+h-fd2
+c-fw
+h-fw

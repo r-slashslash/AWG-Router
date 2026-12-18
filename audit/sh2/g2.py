@@ -71,7 +71,7 @@ def nat2():
     fl = {}
     for x in nb:
         fl.setdefault(x[-1].rsplit("-", 1)[0], []).append(float(x[0]))
-    d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in ("udp_ambiguous", "turned", "turn_late", "udp_drop", "udp_out", "auth_ok")}
+    d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in ("udp_ambiguous", "turned", "turn_late", "udp_drop", "udp_out", "auth_ok", "own_port", "deaf")}
     for x in o:
         res(f"nat2 {V}: {x}")
     res(f"nat2 {V}: the program {d}; tunnels alive {ta.alive()} {tb.alive()}; api {str(r)[:50]}; nat {r0.returncode}")
@@ -83,7 +83,7 @@ def nat2():
 # ================================================================================================ nat3
 def nat3():
     """Как nat2, но оба логина работают: A — «Напрямую», B — через свой выход SOCKS5 (у сайта — 198.51.100.2). Вид: <NAT>:<потери %>:<логинов>."""
-    kind, loss, n = V.split(":")
+    kind, loss, n, *more = V.split(":")
     up, _ = g3b.setup()
     a, p = g3b.A, port()
     nat = {"random": "snat to 192.0.2.50 fully-random", "keep": "snat to 192.0.2.50", "cgn": "meta l4proto udp snat to 192.0.2.50:20000-21999 fully-random"}[kind]
@@ -94,8 +94,16 @@ def nat3():
     ip saddr 10.77.0.0/16 oifname "uo1" {nat}
     ip saddr 10.77.0.0/16 oifname "uo1" snat to 192.0.2.50
   }}
+  chain shut {{
+    type filter hook forward priority 0; policy accept;
+    {f"udp dport {p + 1}-{p + 8} counter drop" if "shut" in more else ""}
+  }}
 }}
 """)
+    if "ufw" in more:       # файрвол сервера запрещает входящие: запасные порты открывает только правило панели
+        run("ufw --force reset >/dev/null; ufw default deny incoming; ufw allow 22/tcp; ufw --force enable", 60)
+        time.sleep(70)
+        res("nat3 ufw: " + run("iptables -S INPUT | grep awgr-socks | tr '\\n' ';'").stdout)
     sh(["sysctl", "-w", "net.netfilter.nf_conntrack_udp_timeout=30", "net.netfilter.nf_conntrack_udp_timeout_stream=120"], ns="uout")
     for x in ("1", "2"):
         for ns, dev in (("uout", f"ul{x}"), (f"ucl{x}", f"ulc{x}")):
@@ -123,13 +131,121 @@ def nat3():
         cnt[tag][via] = cnt[tag].get(via, 0) + 1
         if (tag == "nA") == (via == "exit"):
             bad.setdefault(x[-1].rsplit("-", 1)[0], []).append(via)
-    d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in ("udp_ambiguous", "turned", "turn_late", "udp_drop", "udp_out", "auth_ok")}
+    d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in ("udp_ambiguous", "turned", "turn_late", "udp_drop", "udp_out", "auth_ok", "own_port", "deaf")}
     fix = os.environ.get("SH2_VAR", "") or "as released"
     for x in o:
         res(f"nat3 {V} {fix}: {x}")
     res(f"nat3 {V} {fix}: the program {d}; tunnels alive {[x.alive() for x in t]}; nat {r0.returncode}; a line of the site's log: {ln.strip()[:120]}")
     check(f"nat3 {V} {fix}: no datagram from the other user's address", not bad and bool(cnt["nA"]),
           f"datagrams at the site by tag and way {cnt}; foreign {sum(map(len, bad.values()))} datagrams of {len(bad)} flows: {[(k, v[0], len(v)) for k, v in list(bad.items())[:6]]}")
+
+
+# ================================================================================================ resv
+TWO = """
+import socket, struct, sys, time
+host, port, dst, users = sys.argv[1], int(sys.argv[2]), sys.argv[3], [x.split(':') for x in sys.argv[4].split(',')]
+def rd(s, n):
+    b = b''
+    while len(b) < n:
+        x = s.recv(n - len(b))
+        if not x: raise OSError('closed')
+        b += x
+    return b
+S = []
+try:
+    for lg, pw in users:
+        s = socket.create_connection((host, port), timeout=5)
+        s.sendall(b'\\5\\1\\2' + bytes([1, len(lg)]) + lg.encode() + bytes([len(pw)]) + pw.encode()); rd(s, 4)
+        s.sendall(b'\\5\\3\\0\\1' + bytes(6)); S.append((s, struct.unpack('!H', rd(s, 10)[8:])[0]))
+    o = []
+    for (s, p), (lg, _) in zip(S, users):
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(1.5); got = '-'
+        for _ in range(3):
+            u.sendto(b'\\0\\0\\0\\1' + socket.inet_aton(dst) + struct.pack('!H', 17) + lg.encode() + b'-resv', (host, p))
+            try: u.recv(2048); got = 'ok'; break
+            except OSError: pass
+        o.append(f'{p}:{got}')
+    print(' '.join(o))
+except OSError as e: print('FAIL', e)
+"""
+
+
+def resv():
+    """Запасные порты UDP на настоящей установке с ufw: кто слушает, чьи правила, порт WireGuard вписан из запасных, смена порта прокси на запасной,
+    «Из локальной сети», перезапуск панели, выключатель."""
+    a, p = api(), port()
+    us = ",".join(f"{USERS[k]}:{pw(k)}" for k in "abcd")
+    two = lambda pr: popen("uout", TWO, OUT4, pr, S2, us).communicate(timeout=60)[0].strip()  # noqa: E731
+    lis = lambda: sorted(int(x.split()[3].rsplit(":", 1)[1]) for x in run("ss -Hlnup | grep python3").stdout.splitlines())  # noqa: E731
+    fw_ = lambda: run("iptables -S INPUT | grep awgr-socks | cut -c10-110 | tr '\\n' ';'").stdout  # noqa: E731
+
+    def till(f, secs=45):
+        t, x = time.time(), None
+        while time.time() - t < secs:
+            x = f()
+            if x:
+                return round(time.time() - t, 1)
+            time.sleep(1)
+        return None
+    run("ufw --force reset >/dev/null; ufw default deny incoming; ufw allow 22/tcp; ufw --force enable", 60)
+    time.sleep(70)
+    g, s = two(p), stats()
+    check("resv ufw denies incoming: four logins of one address, each on its own UDP port", g == " ".join(f"{p + i}:ok" for i in range(4)),
+          f"{g}; the program listens on UDP {s.get('udp')}; INPUT {fw_()}")
+    # порт WireGuard — из запасных
+    a.call("PUT", "server", {"wg": {"on": True}, "confirm": True})
+    wgp = lambda: ((a.call("GET", "server").get("wg") or {}).get("port"))  # noqa: E731
+    time.sleep(25)
+    w0, want = wgp(), p + 2
+    r = a.call("PUT", "server", {"wg": {"port": want}, "confirm": True})
+    ok = till(lambda: wgp() == want and want not in (stats().get("udp") or [want]) and
+              (run(f"docker ps --format '{{{{.Ports}}}}' | grep ':{want}->'").stdout if MODE == "container" else
+               run(f"wg show all listen-port 2>/dev/null | grep -w {want}; ss -Hlnu | grep ':{want} '").stdout), 60)
+    check("resv the WireGuard server takes a port of the reserve at once", ok is not None, f"{w0} -> {want}: after {ok}s; api {str(r)[:120]}; {run('ss -Hlnup | grep :' + str(want)).stdout[:200]}")
+    g = two(p)
+    check("resv …and the logins go on past it", g == f"{p}:ok {p + 1}:ok {p + 3}:ok {p + 4}:ok", g)
+    time.sleep(75)
+    s = stats()
+    check("resv …and it is not taken back", want not in (s.get("udp") or [want]) and f"{want}" not in fw_() and wgp() == want, f"UDP {s.get('udp')}; INPUT {fw_()}")
+    run("docker restart awg-router-wg" if MODE == "container" else "systemctl restart awg-quick@awgw0 wg-quick@awgw0 2>/dev/null; true")
+    time.sleep(8)
+    res(f"resv the WireGuard server restarted: {run('docker ps --format {{.Names}}:{{.Ports}} | grep wg; ss -Hlnu | grep :' + str(want)).stdout[:200]}")
+    # порт прокси — на запасной
+    t0, new = time.time(), p + 5
+    r = a.call("PUT", "server", {"socks": {"port": new}, "confirm": True})
+    g3b.wport()
+    ok = till(lambda: stats().get("tcp") == [new])
+    time.sleep(12)
+    g, s = two(new), stats()
+    check("resv the proxy's port moved to one of its reserve", ok is not None and g == " ".join(f"{new + i}:ok" for i in range(4)),
+          f"after {ok}s; {g}; UDP {s.get('udp')}; INPUT {fw_()}; api {str(r)[:80]}; events {g3b.events(t0)[:4]}")
+    # одна «Из локальной сети»
+    a.call("PUT", "server", {"socks": {"accept": {"internet": False, "local": True}}})
+    time.sleep(3)
+    r0 = run("nft list chain inet awgr_sport input").stdout
+    knock = popen("uout", "import socket,sys\nfor q in range(int(sys.argv[2]), int(sys.argv[2]) + 9):\n u = socket.socket(2, 2); u.settimeout(.4); u.connect((sys.argv[1], q)); u.send(b'x')\n"
+                  " try: u.recv(9)\n except ConnectionRefusedError: print(q, 'refused')\n except OSError: pass\nprint('done')", OUT4, new).communicate(timeout=30)[0].split("\n")
+    check("resv only from the local network: the reserve is silent from outside too", two(new).startswith("FAIL") and "done" in knock[0], f"{two(new)}; {knock}; {' '.join(r0.split())[:400]}")
+    a.call("PUT", "server", {"socks": {"accept": {"internet": True, "local": True}}})
+    # перезапуск панели: программа та же, порты те же
+    pid = c5.prog_pid()
+    run("docker restart awg-router")
+    time.sleep(45)
+    g = two(new)
+    check("resv the panel restarted: the same program, the same ports", c5.prog_pid() == pid and g == " ".join(f"{new + i}:ok" for i in range(4)), f"{g}; pid {pid} {c5.prog_pid()}; UDP {stats().get('udp')}")
+    # программа упала
+    run(f"kill -9 {c5.prog_pid()}")
+    ok = till(lambda: len(stats().get("udp") or []) == 9)
+    check("resv the program died: every port is back by itself", ok is not None, f"after {ok}s; {two(new)}")
+    a = api()
+    a.call("PUT", "server", {"socks": {"on": False}})
+    time.sleep(15)
+    left = [x for x in lis() if new <= x <= new + 8]
+    check("resv switched off: no port, no rule", not left and not fw_().strip() and run("nft list table inet awgr_sport").returncode != 0, f"{left}; {fw_()}")
+    a.call("PUT", "server", {"socks": {"on": True}})
+    ok = till(lambda: stats().get("tcp") == [new] and len(stats().get("udp") or []) == 9, 60)
+    check("resv switched on again", ok is not None, f"after {ok}s; {two(new)}; INPUT {fw_()}")
+    run("ufw --force reset; ufw --force disable", 60)
 
 
 # ================================================================================================ closed
@@ -528,7 +644,7 @@ def soak():
 if __name__ == "__main__":
     g = os.environ["G2"]
     try:
-        {"closed": closed, "nat2": nat2, "nat3": nat3, "acct3": acct3, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
+        {"closed": closed, "resv": resv, "nat2": nat2, "nat3": nat3, "acct3": acct3, "rst": rst, "fd2": fd2, "acct2": acct2, "soak": soak}[g]()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()

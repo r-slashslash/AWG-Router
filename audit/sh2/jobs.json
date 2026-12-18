@@ -410,5 +410,59 @@
 "mode": "host",
 "step": "sh2 nat3 random:3:2",
 "tools": "1"
+},
+{
+"id": "c-resv",
+"mode": "container",
+"step": "sh2 resv",
+"tools": ""
+},
+{
+"id": "c-nat3-shut",
+"mode": "container",
+"step": "sh2 nat3 random:1:2:shut",
+"tools": "1"
+},
+{
+"id": "c-nat3-ufw",
+"mode": "container",
+"step": "sh2 nat3 cgn:1:2:ufw",
+"tools": "1"
+},
+{
+"id": "c-nat3-r3",
+"mode": "container",
+"step": "sh2 nat3 random:3:2",
+"tools": "1"
+},
+{
+"id": "h-resv",
+"mode": "host",
+"step": "sh2 resv",
+"tools": ""
+},
+{
+"id": "h-nat3-shut",
+"mode": "host",
+"step": "sh2 nat3 random:1:2:shut",
+"tools": "1"
+},
+{
+"id": "h-nat3-ufw",
+"mode": "host",
+"step": "sh2 nat3 cgn:1:2:ufw",
+"tools": "1"
+},
+{
+"id": "h-nat3-c0",
+"mode": "host",
+"step": "sh2 nat3 cgn:0:2",
+"tools": "1"
+},
+{
+"id": "h-nat3-c1",
+"mode": "host",
+"step": "sh2 nat3 cgn:1:2",
+"tools": "1"
 }
 ]
