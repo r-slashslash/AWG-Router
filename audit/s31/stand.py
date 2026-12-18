@@ -164,10 +164,10 @@ class Prog:
         if name == "direct":
             rules(dev, None)
             return
-        if name == "hev":
+        if name.startswith("hev"):
             cfg = f"{W}/hev.yml"
             with open(cfg, "w") as f:
-                f.write(socks.hev_config("awgr1", 1, PRX, {"port": 1080, **({"user": USER, "password": PW} if auth else {})}))
+                f.write(socks.hev_config("awgr1", 1, PRX, {"port": 1080, **({"user": USER, "password": PW} if auth else {})}) + ("  tcp-buffer-size: 262144\n" if name == "hev-big" else ""))
             self.p = bg("s31r", HEV, cfg, log="hev")
             for _ in range(100):
                 if run("ip", "-n", "s31r", "link", "show", "awgr1", check=False).returncode == 0 if not NOTC else os.path.exists("/x"):
@@ -335,12 +335,12 @@ def g_cap(dev, progs):
 
 def g_loss(dev, progs):
     """Потери на дороге клиента (мобильная связь)."""
-    for loss in (0.1, 0.5, 1, 2, 4):
-        for n in progs:
+    for loss, n in [(x, n) for rep in range(2) for x in (0.1, 0.5, 1, 2, 4) for n in (progs if rep else progs[::-1])]:
+        if True:
             pr = Prog(n, dev)
             for d in ("down", "up"):
                 netem(40, 20, loss, d)
-                meas(pr, f"loss {d}", d, SITE, 1, 10, 3, loss=loss)
+                meas(pr, f"loss {d}", d, SITE, 1, 15, 3, loss=loss)
             netem()
             pr.stop()
 
@@ -365,6 +365,9 @@ def g_udp(dev, progs):
 def g_conns(dev, progs):
     for n in progs:
         pr = Prog(n, dev)
+        if n == "direct":
+            pr.stop()
+            continue
         result(prog=n, scn="mem idle", **pr.mem())
         netem(40, 20)
         for k in (200, 1000, 3000):

@@ -5,6 +5,7 @@ R=/tmp/s31root; mkdir -p "$R" /tmp/s31
 id=$(docker create "$1" true); docker export "$id" | tar -x -C "$R"; docker rm "$id" >/dev/null
 mkdir -p "$R/$PWD" "$R/tmp/s31"; mount --bind "$PWD" "$R/$PWD"; mount --bind /tmp/s31 "$R/tmp/s31"; mount -t proc proc "$R/proc"
 cp "$R/usr/local/bin/nt" "$R/usr/local/bin/hev-socks5-tunnel" /tmp/s31/
+if [ "$ONECPU" = 1 ]; then for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 >"$c" || echo "no offline $c"; done; fi
 nproc; lscpu | grep 'Model name'; uname -r; free -m | head -2; "$R/usr/local/bin/python3" -V 2>/dev/null || chroot "$R" python3 -V
 export HEV=/tmp/s31/hev-socks5-tunnel OWNPY="chroot $R /usr/local/bin/python3"
 python3 audit/s31/stand.py || { tail -n 20 /tmp/s31/*.log; exit 1; }

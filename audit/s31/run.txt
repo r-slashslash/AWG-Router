@@ -1,4 +1,10 @@
-fn-veth | ubuntu-24.04 | GROUPS31=fn LINK=veth PROGS=direct,hev,own,own-police
-fn-wg | ubuntu-24.04 | GROUPS31=fn LINK=wg PROGS=direct,hev,own
-fn-wg-22 | ubuntu-22.04 | GROUPS31=fn LINK=wg PROGS=direct,hev,own
-speed-wg | ubuntu-24.04 | GROUPS31=speed,rate LINK=wg PROGS=direct,hev,own
+cap-40-20 | ubuntu-24.04 | GROUPS31=cap LINK=wg ROADS=40/20 PROGS=hev,hev-big,own,own-bucket,own-police
+cap-40-1 | ubuntu-24.04 | GROUPS31=cap LINK=wg ROADS=40/1 PROGS=hev,hev-big,own,own-bucket,own-police
+cap-120-20 | ubuntu-24.04 | GROUPS31=cap LINK=wg ROADS=120/20 PROGS=hev,hev-big,own,own-bucket,own-police
+cap-15-5 | ubuntu-24.04 | GROUPS31=cap LINK=wg ROADS=15/5 PROGS=hev,hev-big,own,own-bucket,own-police
+loss | ubuntu-24.04 | GROUPS31=loss LINK=wg PROGS=direct,hev,hev-big,own
+udp | ubuntu-24.04 | GROUPS31=udp LINK=wg PROGS=direct,hev,own,own-nogso,own-slow
+conns | ubuntu-24.04 | GROUPS31=conns LINK=wg PROGS=hev,own,own-sni
+first | ubuntu-24.04 | GROUPS31=first LINK=veth PROGS=hev,own,own-warm
+speed-1cpu | ubuntu-24.04 | GROUPS31=speed,rate LINK=wg ONECPU=1 PROGS=direct,hev,hev-big,own
+udp-1cpu | ubuntu-24.04 | GROUPS31=udp,conns LINK=wg ONECPU=1 PROGS=direct,hev,own
