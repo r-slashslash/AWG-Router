@@ -588,7 +588,7 @@ class PassTest(unittest.TestCase):
                 mock.patch.object(socksbox, "control") as ctl, \
                 mock.patch("app.wginput.target_subnet", return_value=None):
             self.e._sync_socks_input(self.t, st(socks={"on": True}))
-        ctl.assert_called_once_with(self.d, {"op": "reload"})
+        self.assertEqual([c.args for c in ctl.call_args_list if c.args[1]["op"] != "stats"], [(self.d, {"op": "reload"})])
 
     def test_no_creation_without_the_awg_subnet(self):
         self.t.client_net = lambda: None

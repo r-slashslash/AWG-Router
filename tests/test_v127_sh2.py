@@ -316,6 +316,7 @@ class SilentPortTest(Two):
         self.assertEqual(p[1], self.box.srv.extra[1])
         self.assertTrue(ts.closed_soon(c, 2))
         self.assertEqual(self.open(BOT)[1], pb)
+        self.assertEqual(self.echo_udp(self.udp(SRC), pb), b"x")            # порт bot работает — о порте u0 это не говорит ничего
         self.assertEqual(self.box.call(self.box.srv._port_for, SRC, "u0"), self.port)
 
     def test_the_proxy_port_is_never_left(self):
@@ -340,13 +341,15 @@ class StrayTest(Two):
         self.assertEqual(self.echo_udp(u, pa), b"x")
         a.close()
         self.assertTrue(wait(lambda: self.st("binds") == 0))
+        self.open(BOT)
+        self.assertEqual(self.echo_udp(self.udp(SRC), pa), b"x")        # и bot здесь уже живёт — место его
         for _ in range(3):
             time.sleep(0.3)
             u.sendto(ts.udp_pkt(ts.SITE, self.echo.port, b"stray"), pa)
         self.open(BOT)
         u.settimeout(0.4)
         self.assertIsNone(self.echo_udp(u, pa, b"stray"))
-        self.assertEqual(self.echo.udp_from, [ts.A1])
+        self.assertEqual(self.echo.udp_from, [ts.A1, ts.A2])
 
     def test_after_a_restart(self):
         """Программа только что запущена, хозяев портов не знает, а поток прежней связки anna шлёт на порт прокси. Первым
@@ -508,6 +511,31 @@ class ListenersTest(Two):
         self.assertEqual((self.box.srv.ports(self.box.srv.tcp), self.box.srv.ports(self.box.srv.udp)), ([self.port], was))
         self.log_in(ANNA, ANNA_PW).close()
 
+    def test_cut_on_the_way(self):
+        """Ядро отбросило часть сокетов и сказало об этом флагом (MSG_CTRUNC): отказ, прежние порты работают."""
+        real = socket.recv_fds
+
+        def cut(*a):
+            msg, fds, flags, addr = real(*a)
+            return msg, fds, flags | socket.MSG_CTRUNC, addr
+        t, u, _ = ts.same_port_pair()
+        with t, u, mock.patch.object(socket, "recv_fds", cut):
+            self.assertFalse(self.ctl({"op": "listen"}, [t])["ok"])
+            self.assertTrue(self.ctl({"op": "stats"})["ok"])
+        self.assertEqual(self.box.srv.ports(self.box.srv.tcp), [self.port])
+
+    def test_the_spare_ones_come_back_between_the_parts(self):
+        """Сообщение панели пришло частями: пока программа ждёт остальное, запас на месте — его не займут новые соединения."""
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(c.close)
+        c.connect(self.box.ctl)
+        c.sendall(b'{"op": ')
+        time.sleep(0.2)
+        self.assertEqual(len(self.box.srv._spare), si.CTL_SPARE)
+        c.sendall(b'"stats"}\n')
+        c.settimeout(3)
+        self.assertIn(b'"ok": true', c.recv(65536))
+
     def test_listen_sockets(self):
         """Что открывает панель: TCP и UDP порта и свободные запасные; занятый — пропущен, то, что у программы уже есть, —
         не открывается; занят сам порт — ошибка, и ни одного сокета не осталось."""
@@ -655,6 +683,17 @@ class NoPipeTest(c5.Base):
         self.assertTrue(wait(lambda: self.st("sessions") == 0))
         self.assertTrue(ts.closed_soon(x, 2))
 
+    def test_the_app_is_gone_after_its_end(self):
+        """Приложение закончило отправку, а потом оборвало соединение: сайт шлёт в никуда — закрыто сразу, процессор свободен."""
+        c, x = self.pair()
+        c.shutdown(socket.SHUT_WR)
+        self.assertEqual(ts.recvn(x, 1, 2), b"")
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        c.close()
+        time.sleep(0.1)
+        x.sendall(b"anybody?")
+        self.assertTrue(wait(lambda: self.st("sessions") == 0, 2))
+
     def test_pipes_again(self):
         """Дескрипторы появились — снова канал ядра."""
         c, x = self.pair()
@@ -747,6 +786,34 @@ class DayListTest(unittest.TestCase):
 
 # ------------------------------------------------------------------------- Ш2.13: защиты без теста
 class UnwatchedTest(Two):
+    def test_both_sides_are_gone(self):
+        """Сайт отдал и оборвал, остаток ждёт приложение, а оно тоже оборвало: досылать некому — закрыто сразу, а не через
+        RST_WAIT. Остаток — и в очереди сокета (программа уже всё отправила), и в канале программы."""
+        for size, rcvbuf in ((150_000, 4096), (3_000_000, 4096)):
+            ls = socket.socket()
+            ls.bind((ts.SITE, 0))
+            ls.listen(1)
+            self.addCleanup(ls.close)
+            c, _, _ = ts.hello(self.port, ANNA, ANNA_PW)
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            self.assertEqual(ts.request(c, 1, ts.SITE, ls.getsockname()[1])[0], 0)
+            x, _ = ls.accept()
+            x.setblocking(False)
+            left = size
+            while left > 0:
+                try:
+                    left -= x.send(b"r" * min(left, 100_000))
+                except BlockingIOError:
+                    break
+            time.sleep(0.2)
+            x.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            x.close()
+            time.sleep(0.2)
+            self.assertEqual(self.st("sessions"), 1, size)
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            c.close()
+            self.assertTrue(wait(lambda: self.st("sessions") == 0, 4 * si.RST_POLL), size)
+
     def test_one_password_over_many_logins(self):
         """Подбор одного пароля по разным логинам: каждая пара — новая ошибка, восьмая закрывает адрес (Ч6.04)."""
         for i in range(si.FAIL_MAX):

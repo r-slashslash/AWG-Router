@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -273,6 +274,7 @@ class PassTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.e = tr.eng()
+        self.e.wake = threading.Event()
         self.addCleanup(mock.patch.stopall)
         self.fw = mock.patch.object(socksbox, "fw_sync", side_effect=lambda *a, **k: ["x"]).start()
         mock.patch.object(socksbox, "fw_nft_ok", return_value=True).start()
@@ -362,7 +364,9 @@ class PassTest(unittest.TestCase):
         self.run_pass()
         p = self.port + 4
         self.assertIsNone(wginput.port_problem(p, 51820))
-        with udp(p):                                         # сервер VPN поднялся
+        for _ in range(3):                                   # сервер VPN ещё не поднялся: порт свободен, но уже его
+            self.assertEqual(self.run_pass(), self.all(but=[p]))
+        with udp(p):
             for _ in range(3):
                 self.assertEqual(self.run_pass(), self.all(but=[p]))
                 self.clock += 10
@@ -386,12 +390,51 @@ class PassTest(unittest.TestCase):
         self.assertEqual(self.has(), self.all(but=[p]))
 
     def test_the_program_restarted(self):
-        """Программа только что запущена, портов у неё нет: порт прокси — сразу, запасные — следующим проходом, а не через
-        минуту, и по новой проверке."""
+        """Программа только что запущена, портов у неё нет: порт прокси — сразу, запасные — следующим проходом (он разбужен), а не
+        через минуту, и по новой проверке."""
         self.run_pass()
+        self.e.wake.clear()
         self.box.call(self.box.srv.set_listeners, [])
         self.assertEqual(self.run_pass()[0], [self.port])
+        self.assertTrue(self.e.wake.is_set())
         self.assertEqual(self.run_pass(), self.all())
+
+    def panel_restart(self):
+        for k in ("_socks_prog_ports", "_socks_prog_udp", "_socks_fw_key", "_socks_spare", "_socks_fresh", "_socks_mute"):
+            self.e.__dict__.pop(k, None)
+
+    def test_a_panel_restart_takes_nothing_away(self):
+        """Панель перезапустилась: запасные порты «заняты» — самой программой. Связки вторых логинов живут, файрвол — со всеми
+        портами с первого прохода; и когда программа ответила не сразу."""
+        self.run_pass()
+        ids = self.box.call(lambda: set(self.box.srv.ids))
+        self.panel_restart()
+        self.assertEqual(self.run_pass(), self.all())
+        self.assertEqual(self.fw.call_args, mock.call(self.port, BOTH, udp=tuple(range(self.port + 1, self.port + 9))))
+        for known in (True, False):
+            self.panel_restart()
+            self.alive = False
+            self.e._socks_fw_ok = self.e._socks_fresh = False
+            self.e._socks_reserve(self.t, self.d, None, known)
+            self.alive = True
+            self.e._socks_fw_ok, self.e._socks_guarded, self.e.ruleset = True, "k", f"… {NET} …"
+            self.e._sync_socks_port(self.t)
+            self.assertEqual(self.has(), self.all())
+            self.run_pass()
+            self.assertEqual(self.fw.call_args.kwargs["udp"], tuple(range(self.port + 1, self.port + 9)))
+        self.assertEqual(self.box.call(lambda: set(self.box.srv.ids)), ids)
+
+    def test_a_pause_of_the_program_takes_nothing_away(self):
+        """Программа один проход не ответила и ответила снова: запасные порты всё это время её — файрвол их не закрывает ни на
+        один проход."""
+        self.run_pass()
+        self.alive = False
+        with mock.patch.object(self.e, "_socks_wait"):
+            self.run_pass()
+        self.alive = True
+        self.assertEqual(self.run_pass(), self.all())
+        for c in self.fw.call_args_list:
+            self.assertEqual(c.kwargs.get("udp"), tuple(range(self.port + 1, self.port + 9)))
 
     def test_new_port_among_the_reserve(self):
         """Порт прокси сменили на один из его запасных: для UDP он уже у программы, и это не «занят другой программой»."""
@@ -413,12 +456,13 @@ class PassTest(unittest.TestCase):
         self.run_pass()
         new = self.port + 2
         self.conf(new)
-        self.e._socks_prog_ports = self.e._socks_prog_udp = self.e._socks_fw_key = self.e._socks_spare = None
+        self.panel_restart()
         with tcp(new):
             self.e._socks_prog_ports, self.e._socks_prog_udp = set(), set()
             self.assertEqual(self.e._socks_holder(self.d, new)[0], "other")
             self.e._socks_prog_ports, self.e._socks_prog_udp = set(), set()
         self.assertEqual(self.e._socks_holder(self.d, new)[0], "free")
+        self.panel_restart()
         self.assertEqual(self.run_pass(), self.all(new))
 
     def test_sockets_did_not_arrive(self):
