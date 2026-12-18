@@ -1,0 +1,19 @@
+# TEMPORARY audit stand (check sh, part 3): is the kernel's connection limit one for the machine or one per network. Delete with the branch.
+name: audit-sh3-ct
+on:
+  push:
+    branches: [audit-tmp-sh3-1a]
+permissions:
+  contents: read
+jobs:
+  ct:
+    if: contains(github.event.head_commit.message, 'ctmax:')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: sudo bash audit/ch1a/ctmax.sh

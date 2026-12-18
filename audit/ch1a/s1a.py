@@ -546,6 +546,52 @@ def rst(eng, ctx):
     res(f"RST total: not back {bad}")
 
 
+# ------------------------------------------------------------------ held: проверка Ш, часть 3 — имена правила, чей выход сейчас закрыт
+def held(eng, ctx):
+    """Правило «*.rule.test — через выход» при разных «По умолчанию» клиента; выход работает, лежит (резерв «Блокировать»), подключается (правка
+    выхода). Кого и откуда спросили об именах правила — журналы серверов; «direct» при закрытом выходе — имена мимо выхода."""
+    from app import domains
+    apk, up, dead = ctx["apk"], "up:" + s2c.UID, "up:" + s3c.DEAD
+    eng.store.mutate(lambda s: s["lists"].append({"id": "ch1dom", "name": "dom", "kind": "domains", "source": "http://127.0.0.1:1/x"}))
+    os.makedirs(os.path.dirname(domains.path_for("ch1dom")), exist_ok=True)
+    open(domains.path_for("ch1dom"), "w").write("rule.test\n")
+
+    def asked(t0, what):
+        out = {}
+        for k in (1, 2, 9):
+            for ln in open(f"{W}/d{k}.log"):
+                t, kind, peer, name = ln.split()
+                if float(t) >= t0 and what in name:
+                    frm = "exit" if peer in (D1, D2, C.SITE_IP, "127.0.0.1", "198.51.100.80") else "direct"
+                    out[f"D{k}/{frm}"] = out.get(f"D{k}/{frm}", 0) + 1
+        return out
+    R = lambda out, **k: {"id": "rd", "lists": ["ch1dom"], "outbound": out, "enabled": True, "comment": "", **k}  # noqa: E731
+    for dflt in ("block", "direct", up):
+        for label, out in (("the exit works", up), ("the exit is down, its fallback Block", dead)):
+            policy(eng, apk, outbound=dflt, rules_mode="custom", rules=[R(out)])
+            time.sleep(2)
+            t0 = time.time()
+            rs = rows(askp(C.CLI_NS, "*.rule.test", n=12, gap=0.1, wait=6))
+            a = asked(t0, "rule.test")
+            past = out == dead and bool(a) or out == up and any("direct" in k for k in a)
+            res(f"HELD default {dflt}, {label}: {summ(rs)}; asked about the rule's names: {a or 'nobody'} — {'FAIL HELD names past the exit' if past else 'ok'}")
+    # панель перезапущена (новый Engine на тех же файлах) и выход правят: сколько секунд имена правила идут прямо с сервера
+    policy(eng, apk, outbound="block", rules_mode="custom", rules=[R(up)])
+    t0 = time.time()
+    p = askp(C.CLI_NS, "*.rule.test", n=150, gap=0.1, wait=3)
+    time.sleep(3)
+    t1 = time.time()
+    upst(eng, s2c.UID, config=f"socks5://u:p@{C.SITE_IP}:1082")
+    eng.wake.set()
+    time.sleep(8)
+    upst(eng, s2c.UID, config=f"socks5://{s2c.EU}:{s2c.EP}@{C.SITE_IP}:1080")
+    eng.wake.set()
+    rs = rows(p)
+    a = asked(t1, "rule.test")
+    res(f"HELD default block, the exit is edited to a dead proxy for 8 s: {summ(rs)}; asked since the edit: {a} — "
+        f"{'FAIL HELD names past the exit' if any('direct' in k for k in a) else 'ok'}")
+
+
 def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> None:
     global C
     import s4c
@@ -567,7 +613,7 @@ def main(c, results, eng, passes, pid_of, in_ns, kind, wg, run_input, data) -> N
         spk = next((x["public_key"] for x in eng.clients if x.get("proto") == "socks"), None)
         res(f"C setup: link {kind}, kernel {os.uname().release}, python {sys.version.split()[0]}, group {ONLY}; AmneziaWG {ask(c.CLI_NS, n=3)}; "
             f"WireGuard {ask(c.WCLI_NS, n=3)}; D1 {srvlog(1, 0)}")
-        {"sw": sw, "full": full, "path": path, "silent": silence, "kill": kill, "ports": ports, "who": who, "own": own, "rst": rst}[ONLY](
+        {"sw": sw, "full": full, "path": path, "silent": silence, "kill": kill, "ports": ports, "who": who, "own": own, "rst": rst, "held": held}[ONLY](
             eng, {"wpk": wpk, "apk": apk, "spk": spk, "socks": (port, login, pw)})
     except Exception as e:  # noqa: BLE001
         import traceback
