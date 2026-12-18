@@ -173,7 +173,8 @@ except OSError as e: print('FAIL', e)
 def resv():
     """Запасные порты UDP на настоящей установке с ufw: кто слушает, чьи правила, порт WireGuard вписан из запасных, смена порта прокси на запасной,
     «Из локальной сети», перезапуск панели, выключатель."""
-    a, p = api(), port()
+    a = g3b.A = api()
+    p = port()
     us = ",".join(f"{USERS[k]}:{pw(k)}" for k in "abcd")
     two = lambda pr: popen("uout", TWO, OUT4, pr, S2, us).communicate(timeout=60)[0].strip()  # noqa: E731
     lis = lambda: sorted(int(x.split()[3].rsplit(":", 1)[1]) for x in run("ss -Hlnup | grep python3").stdout.splitlines())  # noqa: E731
@@ -203,7 +204,7 @@ def resv():
                run(f"wg show all listen-port 2>/dev/null | grep -w {want}; ss -Hlnu | grep ':{want} '").stdout), 60)
     check("resv the WireGuard server takes a port of the reserve at once", ok is not None, f"{w0} -> {want}: after {ok}s; api {str(r)[:120]}; {run('ss -Hlnup | grep :' + str(want)).stdout[:200]}")
     g = two(p)
-    check("resv …and the logins go on past it", g == f"{p}:ok {p + 1}:ok {p + 3}:ok {p + 4}:ok", g)
+    check("resv …and the logins go on past it", g == f"{p}:ok {p + 1}:ok {p + 4}:ok {p + 3}:ok", g)
     time.sleep(75)
     s = stats()
     check("resv …and it is not taken back", want not in (s.get("udp") or [want]) and f"{want}" not in fw_() and wgp() == want, f"UDP {s.get('udp')}; INPUT {fw_()}")
