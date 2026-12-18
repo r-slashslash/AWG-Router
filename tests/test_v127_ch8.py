@@ -110,7 +110,7 @@ class UnitOffTest(unittest.TestCase):
     def test_stopped_by_systemd(self):
         h = Host()
         self.assertTrue(self.off(h, quick="awg-quick"))
-        self.assertEqual(h.log, [["systemctl", "disable", "--now", UNIT], ["ip", "link", "show", "awg0"]])
+        self.assertEqual([c for c in h.log if c not in h.drops()], [["systemctl", "disable", "--now", UNIT], ["ip", "link", "show", "awg0"]])
 
     def test_hung_stop_is_finished_by_the_panel(self):
         """Ч2а5.03: остановка висит — интерфейс прочь, за ним правила его PostUp, висящая остановка прервана."""
@@ -390,7 +390,10 @@ class InstallerUnitOffTest(wc.Base):
         sh = wc.sh_fn("host_unit_off")
         self.assertIn("t=(timeout 15)", sh)
         src = p4.read("install.sh")
-        self.assertEqual(len(re.findall(r"systemctl disable --now", src.replace('systemctl disable --now awg-router-wg"', ""))), 1)
+        # в остальных местах — только слова человеку
+        self.assertEqual([x.strip()[:4] for x in src.splitlines() if "systemctl disable --now" in x and "host_unit_off" not in x], ["else", "die ", "warn"])
+        self.assertEqual([x for x in src.splitlines() if "systemctl stop" in x and not x.lstrip().startswith("#")],
+                         [x for x in sh.splitlines() if "systemctl stop" in x])      # прежний сервер хоста — тоже только через неё (Ш1.12)
 
 
 # ================================================================================================= state.json
