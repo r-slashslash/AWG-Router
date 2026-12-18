@@ -1,0 +1,1415 @@
+# Проверка Ч, часть 2а5 (остаток 2а.14): phase:u — режим хоста на модуле ядра, WireGuard выключен → настоящая перезагрузка →
+# оба выключены → настоящая перезагрузка → включение → настоящее зависание остановки службы под выключателем; удалить с веткой.
+# Часть 2а4 (2а.18, 2а.14): phase:t — 1.26.0 над контейнером «как у приложения» → обновление на ветку (С10) →
+# WireGuard, SOCKS5, копия 1.27.0 → AmneziaWG выключен → настоящая перезагрузка (взгляд и ворота с первых секунд) → включение,
+# выключение → откат на 1.26.0 с выключенным → копия 1.27.0 в настоящую 1.26.0 → снова вперёд (С10 один раз) → выключен →
+# удаление «убрать всё» (ворота, вход приложения) → VPS как был. Ветка audit-tmp-ch2a4-vps = audit-tmp-ch2a2-vps + эти шаги;
+# удалить вместе с ней; метку audit-sh3-panel в пакете ghcr.io — владелец.
+# Проверка Ч, часть 2а2 (2а.01, 2а.11): phase:s — обновление 1.26.0 → ветка (выключатели обновившегося: записи нет),
+# выключение AmneziaWG и WireGuard из панели, настоящая перезагрузка, взгляд с первых секунд загрузки, включение. Ветка
+# audit-tmp-ch2a2-vps = audit-tmp-25i + v1.27.0 (dec0615); удалить вместе с ней.
+# ВРЕМЕННЫЙ стенд этапа 2.5, часть 5 (1.27.0): один образ на тестовом VPS в России (audit/vps25/vps.sh). Задание images
+# собирает образ ветки (amd64) на машине GitHub и кладёт его в ghcr.io меткой audit-sh3-panel; на VPS — архив кода с IMAGES
+# одной строкой на него (обновление его скачивает по-настоящему). Перезагрузки — настоящие: задание VPS кончается
+# перезагрузкой, следующее ждёт раннер (задание wait на машине GitHub — 150 с).
+# Фазы — словами в сообщении коммита:
+#   phase:diag — что на машине;
+#   phase:a — режим контейнера (свой контейнер AmneziaWG): скачивание с ghcr.io (образ ветки ×3, два образа 1.26.0 ×2) →
+#             установка 1.26.0 → клиент AmneziaWG за мёртвым выходом → обновление на ветку (скачивание) → клиенты WireGuard и
+#             SOCKS5 → перезагрузка → откат на 1.26.0 (скачивание его образов) → перезагрузка → снова вперёд с IMAGES на
+#             несуществующий отпечаток (готового нет: сборка на месте или отказ) → сборка той же командой на 1 vCPU (время,
+#             память, место) → снова вперёд (скачивание) → перезагрузка → удаление «убрать всё» → VPS как был;
+#   phase:b — режим хоста: установка 1.26.0 → обновление → перезагрузка → откат → перезагрузка → вперёд → перезагрузка →
+#             удаление → VPS как был;
+#   phase:cl — уборка после упавшей фазы (удаление «убрать всё», VPS как был).
+# Часть 5б — новая установка ветки с выключенными протоколами (phase:n — режим контейнера, phase:m — режим хоста): ключ
+# этого прогона (key) → новая установка, всё выключено, клиент AmneziaWG и пользователи SOCKS5 выключенным, правки до
+# включения (n1) → снаружи из настоящего интернета (x1: машина GitHub; цель — шифром) → перезагрузка (n2, w1) → после загрузки
+# всё ещё выключено (n3) → снаружи (x2) → включение каждого (n4) → снаружи (x3) → перезагрузка (n5, w2) → работает (n6) →
+# снаружи (x4) → удаление «убрать всё», VPS как был (n7).
+# Удалить вместе с веткой audit-tmp-25i; метку audit-sh3-panel в пакете ghcr.io — владелец.
+name: audit-sh3-2a5-vps
+on:
+  push:
+    branches: [audit-tmp-sh3-2a5-vps]
+permissions:
+  contents: read
+concurrency:
+  group: audit-sh3-vps
+  cancel-in-progress: false
+jobs:
+  diag:
+    if: contains(github.event.head_commit.message, 'phase:diag')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 15
+    steps:
+      - name: What is on the machine
+        run: |
+          uptime; nproc; free -m; df -Pm /
+          sudo docker system df; sudo docker volume ls -q | wc -l
+          sudo du -xsm /var/log /home /root /var/cache/apt 2>/dev/null | sort -rn
+          sudo du -xsm /var/log/* 2>/dev/null | sort -rn | head -8
+          modinfo -F version amneziawg 2>/dev/null || echo none
+          ls -d /opt/awg-router /opt/awgr25 /var/lib/awgr25 2>/dev/null || true
+  uc:
+    if: contains(github.event.head_commit.message, 'phase:zclean')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 10
+    steps:
+      - name: Rules of the panel left after phase u (samesys - ipt_rules 0 -> 2) - show and remove
+        run: |
+          echo "before: $({ sudo iptables-save; sudo ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0')"
+          { sudo iptables-save; sudo ip6tables-save; } 2>/dev/null | grep -E 'awgr|awg0|awgw0|awgs0' | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g; s/[0-9a-f]+:[0-9a-f:]+/<ip6>/g'
+          for v in iptables ip6tables; do for t in filter nat mangle raw; do
+            sudo "$v" -t "$t" -S 2>/dev/null | grep -E 'awgr|awg0|awgw0|awgs0' | sed 's/^-A /-D /' | while read -r r; do
+              eval "sudo $v -t $t $r" && echo "removed one rule from $v $t"
+            done
+          done; done
+          for i in awg0 awgw0 awgs0; do ip link show "$i" >/dev/null 2>&1 && echo "interface $i is there" || echo "no $i"; done
+          systemctl is-active awg-quick@awg0 awg-router-wg 2>/dev/null || true
+          ls /etc/systemd/system/awg-router-wg.service* /etc/systemd/system/awg-quick@awg0.service.d 2>&1 | head -5
+          echo "after: $({ sudo iptables-save; sudo ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0')"
+  images:
+    if: contains(github.event.head_commit.message, 'phase:u') || contains(github.event.head_commit.message, 'phase:t') || contains(github.event.head_commit.message, 'phase:s') || contains(github.event.head_commit.message, 'phase:a') || contains(github.event.head_commit.message, 'phase:b') || (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m') || (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch's one image (amd64), audit-sh3-panel
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          t0=$(date +%s); docker build -q -t "$repo:audit-sh3-panel" . ; echo "build $(( $(date +%s) - t0 ))s"
+          for i in 1 2 3; do docker push -q "$repo:audit-sh3-panel" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-sh3-panel")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
+          docker buildx imagetools inspect --raw "$p" | python3 -c 'import json,sys; m=json.load(sys.stdin); print("manifest:", m.get("mediaType"), "layers", sum(l.get("size", 0) for l in m.get("layers", [])) // 1024, "KB" if "layers" in m else [x.get("platform") for x in m.get("manifests", [])])' || true
+  a1:
+    if: contains(github.event.head_commit.message, 'phase:a')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archives (IMAGES one line; and one on a digest that does not exist)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Downloads from ghcr.io - the branch's one image x3 against 1.26.0's two x2
+        run: $V pulls
+      - name: Install 1.26.0 (own container, the kernel module)
+        run: $V pre container
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        run: $V up branch
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (container mode, the branch)
+        run: $V reboot "the branch"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  aw1:
+    if: contains(github.event.head_commit.message, 'phase:a')
+    needs: [a1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  a2:
+    if: contains(github.event.head_commit.message, 'phase:a')
+    needs: [aw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (the branch)
+        run: $V post 1.27.0
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Rollback to 1.26.0 - its images downloaded by its IMAGES
+        run: $V rollback
+      - name: Reboot in 20 s (container mode, 1.26.0)
+        run: $V reboot "1.26.0"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  aw2:
+    if: contains(github.event.head_commit.message, 'phase:a')
+    needs: [a2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  a3:
+    if: contains(github.event.head_commit.message, 'phase:a')
+    needs: [aw2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (1.26.0)
+        run: $V post 1.26.0
+      - name: Forward with IMAGES on a digest that does not exist - no ready image
+        if: always()
+        run: $V noimg
+      - name: A build here on 1 vCPU - the installer's command (time, memory, disk)
+        if: always()
+        run: $V buildme
+      - name: Forward again - a real download
+        run: $V fwd
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (container mode, the branch again)
+        run: $V reboot "the branch again"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  aw3:
+    if: contains(github.event.head_commit.message, 'phase:a')
+    needs: [a3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  a4:
+    if: contains(github.event.head_commit.message, 'phase:a')
+    needs: [aw3]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (the branch again)
+        run: $V post 1.27.0
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  b1:
+    if: contains(github.event.head_commit.message, 'phase:b')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh host
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archives
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (host mode, the kernel module)
+        run: $V pre host
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        run: $V up branch
+      - name: WireGuard client (host service)
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (host mode, the branch)
+        run: $V reboot "the branch"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  bw1:
+    if: contains(github.event.head_commit.message, 'phase:b')
+    needs: [b1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  b2:
+    if: contains(github.event.head_commit.message, 'phase:b')
+    needs: [bw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh host
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (the branch)
+        run: $V post 1.27.0
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Rollback to 1.26.0 (host mode - only its panel image)
+        run: $V rollback
+      - name: A build here on 1 vCPU next to 1.26.0 in host mode; the installer's own cleanup of the cache
+        if: always()
+        run: $V buildme
+      - name: Reboot in 20 s (host mode, 1.26.0)
+        run: $V reboot "1.26.0"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  bw2:
+    if: contains(github.event.head_commit.message, 'phase:b')
+    needs: [b2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  b3:
+    if: contains(github.event.head_commit.message, 'phase:b')
+    needs: [bw2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh host
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (1.26.0)
+        run: $V post 1.26.0
+      - name: Forward again - a real download
+        run: $V fwd
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (host mode, the branch again)
+        run: $V reboot "the branch again"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  bw3:
+    if: contains(github.event.head_commit.message, 'phase:b')
+    needs: [b3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  b4:
+    if: contains(github.event.head_commit.message, 'phase:b')
+    needs: [bw3]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh host
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot (the branch again)
+        run: $V post 1.27.0
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  key:
+    if: (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m') || (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      pub: ${{ steps.k.outputs.pub }}
+    steps:
+      - name: A key pair for this run (the private key never leaves GitHub's machines)
+        id: k
+        run: |
+          mkdir -p "$RUNNER_TEMP/rdv"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/rdv/priv.pem" 2>/dev/null
+          echo "pub=$(openssl pkey -in "$RUNNER_TEMP/rdv/priv.pem" -pubout | base64 -w0)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+  n1:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, images, cl]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }}
+    outputs:
+      ct: ${{ steps.ct.outputs.ct }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        if: ${{ !cancelled() }}
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        if: ${{ !cancelled() }}
+        run: $V machine
+      - name: The branch archives
+        if: ${{ !cancelled() }}
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: A new install of the branch - the look every 0.05 s from before it
+        if: ${{ !cancelled() }}
+        run: $V ninst ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'container' }}
+      - name: All off - files, nothing runs, no port listens
+        if: ${{ !cancelled() }}
+        run: $V noff "new install"
+      - name: The dead exit; an AmneziaWG client and SOCKS5 users added while off; they get nowhere
+        if: ${{ !cancelled() }}
+        run: $V nprep
+      - name: Edits while off - ports and subnets
+        if: ${{ !cancelled() }}
+        run: $V nedit
+      - name: The VPS's own outside network - IPv4 and IPv6
+        if: ${{ !cancelled() }}
+        run: $V nlocal off
+      - name: The look so far
+        if: ${{ !cancelled() }}
+        run: $V nwatch "new install and the edits"
+      - name: The target for GitHub's machine - encrypted with its public key
+        id: ct
+        if: ${{ !cancelled() }}
+        env:
+          PUB: ${{ needs.key.outputs.pub }}
+        run: |
+          ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }} ctout | sed -n 's/^CT //p')
+          [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"; echo "target: ${#ct} characters of cipher"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  x1:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, images, n1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and passwords are masked)
+        env:
+          CT: ${{ needs.n1.outputs.ct }}
+        run: |
+          ck=${CT%%.*}; cd=${CT#*.}
+          K=$(echo "$ck" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+          echo "$cd" | base64 -d | K="$K" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K >"$RUNNER_TEMP/t.json"
+          python3 - "$RUNNER_TEMP/t.json" <<'PY2'
+          import json, sys
+          t = json.load(open(sys.argv[1]))
+          print("::add-mask::" + t["h"])
+          for _, pw in t.get("u", []):
+              print("::add-mask::" + pw)
+          print(f"decrypted: ports {t['ap']} {t['wp']} {t['sp']} (before the edit {t['ap0']} {t['wp0']} {t['sp0']}), AmneziaWG client {bool(t['ac'])}, WireGuard client {bool(t['wc'])}, SOCKS5 users {len(t.get('u', []))}")
+          PY2
+      - name: nmap, the WireGuard kernel module, the branch's image (clients run in it)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq nmap >/dev/null 2>&1; nmap --version | head -1
+          sudo modprobe wireguard && echo "wireguard module loaded"
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+          docker pull -q "${{ needs.images.outputs.panel }}"
+      - name: From the real internet - all off after a new install and the edits
+        run: python3 audit/vps25/ext25.py "$RUNNER_TEMP/t.json" off x1 --image "${{ needs.images.outputs.panel }}"
+  n2:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [x1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 15
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Reboot in 20 s (all off)
+        if: ${{ !cancelled() }}
+        run: $V reboot "all off"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  w1:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [n2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  n3:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, w1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }}
+    outputs:
+      ct: ${{ steps.ct.outputs.ct }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - still all off, nothing came up, no port listened from the first seconds
+        if: ${{ !cancelled() }}
+        run: $V npost
+      - name: The VPS's own outside network - IPv4 and IPv6
+        if: ${{ !cancelled() }}
+        run: $V nlocal off
+      - name: The target for GitHub's machine - encrypted with its public key
+        id: ct
+        if: ${{ !cancelled() }}
+        env:
+          PUB: ${{ needs.key.outputs.pub }}
+        run: |
+          ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }} ctout | sed -n 's/^CT //p')
+          [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"; echo "target: ${#ct} characters of cipher"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  x2:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, images, n3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and passwords are masked)
+        env:
+          CT: ${{ needs.n3.outputs.ct }}
+        run: |
+          ck=${CT%%.*}; cd=${CT#*.}
+          K=$(echo "$ck" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+          echo "$cd" | base64 -d | K="$K" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K >"$RUNNER_TEMP/t.json"
+          python3 - "$RUNNER_TEMP/t.json" <<'PY2'
+          import json, sys
+          t = json.load(open(sys.argv[1]))
+          print("::add-mask::" + t["h"])
+          for _, pw in t.get("u", []):
+              print("::add-mask::" + pw)
+          print(f"decrypted: ports {t['ap']} {t['wp']} {t['sp']} (before the edit {t['ap0']} {t['wp0']} {t['sp0']}), AmneziaWG client {bool(t['ac'])}, WireGuard client {bool(t['wc'])}, SOCKS5 users {len(t.get('u', []))}")
+          PY2
+      - name: nmap, the WireGuard kernel module, the branch's image (clients run in it)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq nmap >/dev/null 2>&1; nmap --version | head -1
+          sudo modprobe wireguard && echo "wireguard module loaded"
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+          docker pull -q "${{ needs.images.outputs.panel }}"
+      - name: From the real internet - all off after the real reboot
+        run: python3 audit/vps25/ext25.py "$RUNNER_TEMP/t.json" off x2 --image "${{ needs.images.outputs.panel }}"
+  n4:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, x2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }}
+    outputs:
+      ct: ${{ steps.ct.outputs.ct }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Switch on each in the panel - on the ports and subnets set while off
+        if: ${{ !cancelled() }}
+        run: $V non
+      - name: The VPS's own outside network - IPv4 and IPv6
+        if: ${{ !cancelled() }}
+        run: $V nlocal on
+      - name: Where the clients got SITE1 so far
+        if: ${{ !cancelled() }}
+        run: $V leaks
+      - name: The target for GitHub's machine - encrypted with its public key
+        id: ct
+        if: ${{ !cancelled() }}
+        env:
+          PUB: ${{ needs.key.outputs.pub }}
+        run: |
+          ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }} ctout | sed -n 's/^CT //p')
+          [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"; echo "target: ${#ct} characters of cipher"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  x3:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, images, n4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and passwords are masked)
+        env:
+          CT: ${{ needs.n4.outputs.ct }}
+        run: |
+          ck=${CT%%.*}; cd=${CT#*.}
+          K=$(echo "$ck" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+          echo "$cd" | base64 -d | K="$K" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K >"$RUNNER_TEMP/t.json"
+          python3 - "$RUNNER_TEMP/t.json" <<'PY2'
+          import json, sys
+          t = json.load(open(sys.argv[1]))
+          print("::add-mask::" + t["h"])
+          for _, pw in t.get("u", []):
+              print("::add-mask::" + pw)
+          print(f"decrypted: ports {t['ap']} {t['wp']} {t['sp']} (before the edit {t['ap0']} {t['wp0']} {t['sp0']}), AmneziaWG client {bool(t['ac'])}, WireGuard client {bool(t['wc'])}, SOCKS5 users {len(t.get('u', []))}")
+          PY2
+      - name: nmap, the WireGuard kernel module, the branch's image (clients run in it)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq nmap >/dev/null 2>&1; nmap --version | head -1
+          sudo modprobe wireguard && echo "wireguard module loaded"
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+          docker pull -q "${{ needs.images.outputs.panel }}"
+      - name: From the real internet - all on
+        run: python3 audit/vps25/ext25.py "$RUNNER_TEMP/t.json" on x3 --image "${{ needs.images.outputs.panel }}"
+  n5:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [x3]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 15
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Reboot in 20 s (all on)
+        if: ${{ !cancelled() }}
+        run: $V reboot "all on"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  w2:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [n5]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  n6:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, w2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }}
+    outputs:
+      ct: ${{ steps.ct.outputs.ct }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - all on
+        if: ${{ !cancelled() }}
+        run: $V post 1.27.0
+      - name: The VPS's own outside network - IPv4 and IPv6
+        if: ${{ !cancelled() }}
+        run: $V nlocal on
+      - name: The target for GitHub's machine - encrypted with its public key
+        id: ct
+        if: ${{ !cancelled() }}
+        env:
+          PUB: ${{ needs.key.outputs.pub }}
+        run: |
+          ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }} ctout | sed -n 's/^CT //p')
+          [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"; echo "target: ${#ct} characters of cipher"
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  x4:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [key, images, n6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and passwords are masked)
+        env:
+          CT: ${{ needs.n6.outputs.ct }}
+        run: |
+          ck=${CT%%.*}; cd=${CT#*.}
+          K=$(echo "$ck" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+          echo "$cd" | base64 -d | K="$K" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K >"$RUNNER_TEMP/t.json"
+          python3 - "$RUNNER_TEMP/t.json" <<'PY2'
+          import json, sys
+          t = json.load(open(sys.argv[1]))
+          print("::add-mask::" + t["h"])
+          for _, pw in t.get("u", []):
+              print("::add-mask::" + pw)
+          print(f"decrypted: ports {t['ap']} {t['wp']} {t['sp']} (before the edit {t['ap0']} {t['wp0']} {t['sp0']}), AmneziaWG client {bool(t['ac'])}, WireGuard client {bool(t['wc'])}, SOCKS5 users {len(t.get('u', []))}")
+          PY2
+      - name: nmap, the WireGuard kernel module, the branch's image (clients run in it)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq nmap >/dev/null 2>&1; nmap --version | head -1
+          sudo modprobe wireguard && echo "wireguard module loaded"
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+          docker pull -q "${{ needs.images.outputs.panel }}"
+      - name: From the real internet - all on after the real reboot
+        run: python3 audit/vps25/ext25.py "$RUNNER_TEMP/t.json" on x4 --image "${{ needs.images.outputs.panel }}"
+  n7:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
+    needs: [x4]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:m') && 'host' || 'own' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Where the clients got SITE1
+        if: ${{ !cancelled() }}
+        run: $V leaks
+      - name: Logs
+        if: ${{ !cancelled() }}
+        run: $V logs
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: ${{ !cancelled() }}
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: ${{ !cancelled() }}
+        run: $V vpsback
+      - name: Clean up the stand
+        if: ${{ !cancelled() }}
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: ${{ !cancelled() }}
+        run: $V ufwback
+      - name: The system as before the stand
+        if: ${{ !cancelled() }}
+        run: $V samesys
+      - name: The stand gone
+        if: ${{ !cancelled() }}
+        run: $V bye
+      - name: Workspace owner back
+        if: ${{ !cancelled() }}
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  r1:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')) }}
+    needs: [key, images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:rh') && 'host' || 'own' }}
+    outputs:
+      ct: ${{ steps.ct.outputs.ct }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        if: ${{ !cancelled() }}
+        run: $V sysnap before
+      - name: The branch archives
+        if: ${{ !cancelled() }}
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: A new install of the branch
+        if: ${{ !cancelled() }}
+        run: $V ninst ${{ contains(github.event.head_commit.message, 'phase:rh') && 'host' || 'container' }}
+      - name: SOCKS5 on, users, packet capture on its port
+        if: ${{ !cancelled() }}
+        run: $V rprep
+      - name: The target for GitHub's machine - encrypted with its public key
+        id: ct
+        if: ${{ !cancelled() }}
+        env:
+          PUB: ${{ needs.key.outputs.pub }}
+        run: |
+          ct=$(sudo env PYTHONDONTWRITEBYTECODE=1 PUB_B64="$PUB" bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:rh') && 'host' || 'own' }} ctout | sed -n 's/^CT //p')
+          [ -n "$ct" ] && echo "ct=$ct" >>"$GITHUB_OUTPUT"; echo "target: ${#ct} characters of cipher"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  rx:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')) }}
+    needs: [key, images, r1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rdv
+          key: rdv-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: The target (decrypted here; the address and passwords are masked)
+        env:
+          CT: ${{ needs.r1.outputs.ct }}
+        run: |
+          ck=${CT%%.*}; cd=${CT#*.}
+          K=$(echo "$ck" | base64 -d | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/rdv/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+          echo "$cd" | base64 -d | K="$K" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K >"$RUNNER_TEMP/t.json"
+          python3 - "$RUNNER_TEMP/t.json" <<'PY2'
+          import json, sys
+          t = json.load(open(sys.argv[1]))
+          print("::add-mask::" + t["h"])
+          for _, pw in t.get("u", []):
+              print("::add-mask::" + pw)
+          print(f"decrypted: SOCKS5 port {t['sp']}, users {len(t.get('u', []))}")
+          PY2
+      - name: SOCKS5 from the real internet - 120 rounds of three connections (CONNECT SITE2, CONNECT SITE1, UDP ASSOCIATE)
+        run: python3 audit/vps25/ext25.py "$RUNNER_TEMP/t.json" rep rx
+  r2:
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:rh') || contains(github.event.head_commit.message, 'phase:rc')) }}
+    needs: [rx]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'phase:rh') && 'host' || 'own' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: Every connection from outside in the capture
+        if: ${{ !cancelled() }}
+        run: $V rcap
+      - name: Where the clients got SITE1
+        if: ${{ !cancelled() }}
+        run: $V leaks
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: ${{ !cancelled() }}
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: ${{ !cancelled() }}
+        run: $V vpsback
+      - name: Clean up the stand
+        if: ${{ !cancelled() }}
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: ${{ !cancelled() }}
+        run: $V ufwback
+      - name: The system as before the stand
+        if: ${{ !cancelled() }}
+        run: $V samesys
+      - name: The stand gone
+        if: ${{ !cancelled() }}
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  cl:
+    if: contains(github.event.head_commit.message, 'phase:cl')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh own
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system now
+        if: always()
+        run: $V sysnap now
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  s1:
+    if: contains(github.event.head_commit.message, 'phase:s')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (own container, the kernel module)
+        run: $V pre container
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        run: $V up branch
+      - name: 2a.11 - the switches of an updated install (no record)
+        if: always()
+        run: $V swck "after the update" '[true, true, false]'
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: AmneziaWG and WireGuard off from the panel, SOCKS5 stays on
+        run: $V swoff
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (AmneziaWG and WireGuard off)
+        run: $V reboot "AmneziaWG and WireGuard off"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  sw1:
+    if: contains(github.event.head_commit.message, 'phase:s')
+    needs: [s1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  s2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:s') }}
+    needs: [sw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - the switched-off stay off, SOCKS5 works
+        run: $V swpost
+      - name: Both on after the boot
+        if: always()
+        run: $V swon
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  u1:
+    if: contains(github.event.head_commit.message, 'phase:u')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 (host mode, the kernel module)
+        run: $V pre host
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        run: $V up branch
+      - name: 2a.11 - the switches of an updated install (no record)
+        if: always()
+        run: $V swck "after the update" '[true, true, false]'
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: WireGuard off from the panel, AmneziaWG and SOCKS5 stay on
+        run: $V swoffw
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (WireGuard off)
+        run: $V reboot "WireGuard off (host mode)"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  uw1:
+    if: contains(github.event.head_commit.message, 'phase:u')
+    needs: [u1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  u2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
+    needs: [uw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - WireGuard stays off, AmneziaWG and SOCKS5 work; then AmneziaWG off too
+        run: $V swpostw
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (both off)
+        run: $V reboot "AmneziaWG and WireGuard off (host mode)"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  uw2:
+    if: contains(github.event.head_commit.message, 'phase:u')
+    needs: [u2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  u3:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
+    needs: [uw2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - the switched-off stay off, SOCKS5 works
+        run: $V swpost
+      - name: Both on after the boot
+        if: always()
+        run: $V swon
+      - name: A real hang of the WireGuard service's stop under the switch
+        if: always()
+        run: $V hang wg
+      - name: A real hang of the AmneziaWG service's stop under the switch
+        if: always()
+        run: $V hang awg
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Both stops hang again - the uninstall meets them
+        if: always()
+        run: $V hangon
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: Nothing of the servers is left after it
+        if: always()
+        run: $V hangoff
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  t1:
+    if: contains(github.event.head_commit.message, 'phase:t')
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        run: $V machine
+      - name: The branch archive (IMAGES one line)
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 over an app-like AmneziaWG container
+        run: $V apre
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        run: $V up branch
+      - name: The switches of an updated install
+        if: always()
+        run: $V swck "after the update" '[true, true, false]'
+      - name: C10 on a real update, then a WireGuard edit
+        if: always()
+        run: $V c10a
+      - name: WireGuard client
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        run: $V socks
+      - name: A 1.27.0 backup with everything
+        run: $V tbak
+      - name: AmneziaWG (app-like input) off from the panel, looks from the next boot
+        run: $V toff "before the reboot" boot
+      - name: Where the clients got SITE1 so far
+        if: always()
+        run: $V leaks
+      - name: Reboot in 20 s (the app-like input off)
+        run: $V reboot "app-like input off"
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+  tw1:
+    if: contains(github.event.head_commit.message, 'phase:t')
+    needs: [t1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Let the VPS reboot before its next job is picked up
+        run: sleep 150
+  t2:
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:t') }}
+    needs: [tw1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 100
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh sw
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: After the real boot - the off app-like input never ran, its gate
+        run: $V tpost
+      - name: Switched on - the gate goes, the client through
+        if: always()
+        run: $V ton
+      - name: Off again
+        if: always()
+        run: $V toff "again" -
+      - name: Rollback to 1.26.0 with the app-like input off
+        if: always()
+        run: $V rollback
+      - name: After the rollback - gates, its policy, the client
+        if: always()
+        run: $V trb
+      - name: The 1.27.0 backup into the real 1.26.0
+        if: always()
+        run: $V rbak
+      - name: Forward to the branch again
+        if: always()
+        run: $V fwd
+      - name: C10 once - the WireGuard edit stays
+        if: always()
+        run: $V c10b
+      - name: The switches after forward
+        if: always()
+        run: $V swck "after fwd" '[true, true, true]'
+      - name: Off before the uninstall
+        if: always()
+        run: $V toff "before the uninstall" -
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: After the uninstall - gates, the app-like input
+        if: always()
+        run: $V tgone
+      - name: Where the clients got SITE1
+        if: always()
+        run: $V leaks
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
