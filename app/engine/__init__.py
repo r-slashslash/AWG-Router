@@ -514,7 +514,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 while system.undone:        # смена порта оборвалась до остановки: прежний конфиг и автозапуск
                     self.event("warn", Msg("ev.port_change_undone", name=system.undone.pop(0)))
             except Exception as e:  # noqa: BLE001
-                if self._docker_silent(e):
+                if self._docker_silent(e) or self._awg_falling(e):
+                    self._helpers_back()
                     return
                 if self.target is not None:
                     self.event("error", Msg("ev.target_lost", error=msg_of(e)))
@@ -573,8 +574,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             except Exception:  # noqa: BLE001
                 log.exception("engine check")
             srv = system.server_of(t)
-            # контейнера AmneziaWG нет, а его выключатель «включён»: остальное работает, но «ошибки нет» — неправда
-            self.target_error = srv.off_msg() if self.awg_on(st) and isinstance(srv, system.AwgOff) and srv.missing else None
+            # контейнера AmneziaWG нет или он не запускается, а его выключатель «включён»: остальное работает, но «ошибки нет» —
+            # неправда
+            self.target_error = srv.off_msg() if self.awg_on(st) and isinstance(srv, system.AwgOff) \
+                and (srv.missing or srv.down is not None) else None
             if self.notifier and self.target_error is None:
                 self.notifier.target_ok()
             fresh = self.target is None or self.target.key != t.key or not self.target.exists
@@ -853,6 +856,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             except Exception as e:  # noqa: BLE001
                 log.exception("shaping")
                 self.shape_state = {"state": "error", "error": msg_of(e)}
+            self._done = (st, self._drop_upto)
             self._pass_done()
 
     def _docker_silent(self, e: BaseException) -> bool:
@@ -867,6 +871,33 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._docker_quiet = True
             self.event("warn", self.target_error)
         return True
+
+    def _awg_falling(self, e: BaseException) -> bool:
+        """Контейнер AmneziaWG упал только что (system.AwgFalling), а маршрутизатор жив: проход кончается, ничего не трогая, — Docker
+        поднимет его за секунды, и выходы клиентов WireGuard и SOCKS5 из-за этого не останавливаются. Не поднял — цель без него
+        (system.awg_down, Ш3.10)."""
+        t = self.target
+        return isinstance(e, system.AwgFalling) and getattr(t, "kind", None) == "router" and not t.gone()
+
+    def _helpers_back(self) -> None:
+        """Проход кончился раньше программ DNS и правил по доменам, а Docker им не нужен (Ш3.05): упавшую или зависшую поднять с
+        прежней целью и настройками последнего удачного прохода — правила в ядре от него же, а изменения ждут все вместе
+        («изменения не применяются»), и сменам пути сказано быть не должно (_drop_upto). Без этого имён не было ни у кого, пока
+        Docker не ответит. Работающую не трогать: файлы выключенного контейнера не панелью читаются через Docker, и «не
+        прочиталось» остановило бы её."""
+        t, (st, upto) = self.target, getattr(self, "_done", (None, None))
+        if st is None or config.DRY_RUN:
+            return
+        self._drop_upto = upto
+        for d, state, hung, sync in ((self.sni, self.sni_state, self._sni_hung, self._sync_sni),
+                                     (self.dns, self.dns_state, self._dns_hung, self._sync_dns)):
+            lives = d is not None and d.proc.poll() is None and not hung()
+            if lives or d is None and (state or {}).get("state") != "error":
+                continue                        # работает или не нужна
+            try:
+                sync(t, st)
+            except Exception:  # noqa: BLE001 — следующий проход попробует снова
+                log.exception("a helper while Docker is silent")
 
     @staticmethod
     def _others_wanted(st: dict) -> bool:

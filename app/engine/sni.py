@@ -11,7 +11,7 @@ import time
 
 from .. import config, domains, lists, nftgen, shaping, system
 from ..i18n import Msg
-from .common import APP_DIR, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, log
+from .common import APP_DIR, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, clock, log
 
 SNIPROXY = os.path.join(APP_DIR, "sniproxy.py")
 SNI_CONF = os.path.join(RUN_DIR, "sni.json")
@@ -307,22 +307,25 @@ class SniMixin:
         self._input_ifs = ifs
 
     def _sni_hung(self) -> bool:
-        """Процесс жив, но цикл событий стоит: файл пульса (sniproxy.py обновляет его каждую
-        секунду) старше SNI_HANG. Пульса нет вовсе — посредник ещё не дошёл до цикла."""
+        """Посредник жив, но его цикл событий стоит (HelperRT.hung)."""
         d = self.sni
-        if not d or time.time() - d.started < SNI_HANG:
-            return False
-        try:
-            return time.time() - os.stat(SNI_BEAT).st_mtime > SNI_HANG
-        except OSError:
-            return time.time() - d.started > SNI_HANG * 4
+        return bool(d) and d.hung(SNI_BEAT, SNI_HANG)
 
-    def _sni_beat_since(self, started: float) -> bool:
-        """Посредник дошёл до своего цикла: пульс есть и не старше его запуска (файл удаляется перед каждым запуском)."""
-        try:
-            return os.stat(SNI_BEAT).st_mtime >= started - 1
-        except OSError:
-            return False
+    def _sni_drops(self) -> list[dict]:
+        """Смены пути для посредника (note_change; 1.25.0): он закрывает свои открытые соединения, чей путь стал другим
+        (sniproxy.Sniffer.drop). → [{"gen", "clients", "exits"}, …] по порядку, номер растёт — сделанные он пропускает. Прежние
+        остаются в настройках, пока он не написал в счётчиках, что до них дошёл: два прохода подряд переписали бы файл раньше,
+        чем он его прочитал, и первая смена пропала бы (Ш3.02). Убираются — только вместе с новой: лишний SIGHUP ни к чему."""
+        sent = self.__dict__.setdefault("_sni_sent", [])
+        ready = self.drops_ready(self.__dict__.setdefault("_drops_sni", {}))
+        if ready:
+            done = self.sni_stats().get("drop")
+            sent = [d for d in sent if self.sni and not (isinstance(done, int) and d["gen"] <= done)]
+            self._sni_gen = getattr(self, "_sni_gen", 0) + 1
+            sent.append({"gen": self._sni_gen, "clients": {k: x for k, x in ready.items() if not k.startswith("up:")},
+                         "exits": sorted(k[3:] for k in ready if k.startswith("up:"))})
+            self._sni_sent = sent
+        return sent
 
     def _sync_sni(self, t: system.Target, st: dict) -> int | None:
         """Держит sniproxy.py запущенным, пока в правилах есть списки доменов.
@@ -413,12 +416,7 @@ class SniMixin:
                                                      for i, (l, o) in enumerate(policies[n]["domain"])],
                                 "acct": acct(policies[n])}
                             for n, m in marks.items()}}
-        # ручная смена выхода или адреса (1.25.0): посредник закрывает свои соединения этих клиентов, у которых путь
-        # стал другим (sniproxy.Sniffer.drop); номер растёт с каждой сменой — повтор того же он пропускает
-        drop = getattr(self, "_drop_sni", None)
-        # сохранённая, пока шёл этот проход, — со следующим: сейчас посредник получил бы её с прежними политиками (_run_drops)
-        if drop and drop["gen"] <= getattr(self, "_drop_upto", drop["gen"]):
-            cfg["drop"] = drop
+        cfg["drop"] = self._sni_drops()
         mt = {lid: os.path.getmtime(p) if os.path.exists(p) else 0 for lid, p in {**files, **cidrs}.items()}
         h = _sha(json.dumps([cfg, mt], sort_keys=True))
         # адреса — не в ключе: их смена — SIGHUP (посредник открывает и закрывает слушающие сокеты сам)
@@ -427,9 +425,9 @@ class SniMixin:
         if d and (d.key != key or d.proc.poll() is not None or self._sni_hung()):
             if d.key == key:
                 self.event("warn", Msg("ev.sni_died"))
-                # не дошёл до своего цикла (ни одного пульса: порт занят, списки не влезли в память) — не запустился,
-                # а не упал работающим (Л1.09)
-                self._sni_no_start = not self._sni_beat_since(d.started)
+                # не дошёл до своего цикла (ни одного пульса — файл удаляется перед каждым запуском: порт занят, списки не
+                # влезли в память) — не запустился, а не упал работающим (Л1.09)
+                self._sni_no_start = not os.path.exists(SNI_BEAT)
             self._stop_sni()
             d = None
         if d is None or d.cfg_hash != h:
@@ -438,7 +436,7 @@ class SniMixin:
                 json.dump(cfg, f)
             os.replace(SNI_CONF + ".tmp", SNI_CONF)
         if d is None:
-            wait = 60 - (time.time() - self._sni_retry)
+            wait = 60 - (clock() - self._sni_retry) if self._sni_retry else 0     # 0.0 — запустить сразу
             if wait > 0:
                 # посредник недавно уже запускали и он остановился: следующая попытка позже
                 # (ошибку запуска с подробностями не затираем). Не смог запуститься — 80/443 и QUIC клиентов с правилами
@@ -452,7 +450,7 @@ class SniMixin:
                     self.sni_state = {"state": "error", "listen": listen,
                                       "error": Msg("sni.restart_wait", s=max(1, round(wait)))}
                 return None
-            self._sni_retry = time.time()
+            self._sni_retry = clock()
             # пульс прошлого процесса устарел: с ним присмотр убил бы новый посредник через SNI_HANG,
             # если разбор больших списков при запуске дольше (без файла — только через SNI_HANG × 4)
             try:

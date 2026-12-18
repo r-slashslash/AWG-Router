@@ -10,7 +10,7 @@ import time
 
 from .. import awgserver, config, dnsaway, hostnet, kernelmod, nftgen, protos, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
-from .common import KERNEL_MIN, RUN_DIR, log
+from .common import KERNEL_MIN, RUN_DIR, clock, log
 
 V6_TABLE = "awgr6"
 
@@ -31,6 +31,7 @@ def closed_ruleset(iface) -> str:
 
 
 SERVER_GRACE = 30        # с: столько интерфейса сервера в контейнере может не быть, прежде чем панель его поднимет
+AWG_DOWN_SAY = 600       # с: контейнер AmneziaWG падает по кругу — сказать об этом не чаще
 WG_HOST_RETRY = 60       # с: служба WireGuard на хосте не запустилась — следующая попытка не раньше
 SOCKS_WAIT = 15          # с: столько ждать первого ответа только что запущенной программы входа SOCKS5 (_socks_wait)
 SOCKS_MUTE = 25          # с: программа входа SOCKS5 молчит дольше (третий обычный проход) — событие
@@ -1246,13 +1247,19 @@ class ServerMixin:
             self._gate_left()                   # контейнера нет: закрывать его порт больше не от кого
         self._awg_gone = gone
         if self.awg_on(st):
-            # выключатель «включён», а контейнер остановлен командой Docker (часть 1г) или удалён (Ч2а2.01): цель — как у
-            # выключенного, сказать один раз на остановку (и в Telegram): VPN AmneziaWG не работает, пока его не запустят,
-            # не вернут или не выключат
-            hand = isinstance(srv, system.AwgOff) and srv.hand
+            # выключатель «включён», а контейнер остановлен командой Docker (часть 1г), удалён (Ч2а2.01) или не запускается
+            # (Ш3.10): цель — как у выключенного, сказать один раз на остановку (и в Telegram): VPN AmneziaWG не работает, пока
+            # его не запустят, не вернут или не выключат. Контейнер, который падает по кругу, — не чаще раза в AWG_DOWN_SAY
+            down = isinstance(srv, system.AwgOff) and srv.down is not None
+            hand = down or isinstance(srv, system.AwgOff) and srv.hand
             if hand and getattr(self, "_awg_hand", None) != srv.key:
-                log.warning("AmneziaWG: container %s is %s", srv.name, "gone" if gone else "stopped by a Docker command")
-                self.event("error", Msg("ev.awg_gone" if gone else "ev.awg_hand_stopped"))
+                log.warning("AmneziaWG: container %s is %s", srv.name,
+                            "down" if down else "gone" if gone else "stopped by a Docker command")
+                if not down:
+                    self.event("error", Msg("ev.awg_gone" if gone else "ev.awg_hand_stopped"))
+                elif clock() - getattr(self, "_awg_down_at", -AWG_DOWN_SAY) >= AWG_DOWN_SAY:
+                    self._awg_down_at = clock()
+                    self.event("error", srv.off_msg())
             self._awg_hand = srv.key if hand else None
             return
         if not isinstance(srv, system.AwgOff):
