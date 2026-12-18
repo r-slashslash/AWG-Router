@@ -2210,7 +2210,7 @@ def socks_fw_host(eng, passes, port, login, pw) -> int:
         check("2.4, часть 4: одна «Из локальной сети» — снаружи порт молчит, сам сервер (127.0.0.1) входит",
               out.startswith("FAIL") and "timed out" in out and here.startswith("SITE"), (out, here, fw_left()))
         eng.srv.update_socks({"accept": {"internet": True, "local": True}})
-        new = next(p for p in range(port + 1, port + 200) if socksbox.port_free(p))
+        new = next(p for p in range(port + 1, port + 9) if not listening(p, "tcp"))      # один из запасных: UDP его уже у программы
         eng.srv.update_socks({"port": new})
         up = socks_wait(passes, new)
         got = swait(new, login, pw, S_DIRECT, lambda g: g.startswith("SITE"), secs=30)
