@@ -979,7 +979,7 @@ class HintTest(unittest.TestCase):
     def hint(self, sx=None, proto="socks"):
         import test_v127_p4b as p4b
         out = p4b.page("return viewServer();", sx, proto=proto)
-        return 'srv.socks_port_hint{"port":4777}' in out
+        return 'srv.socks_port_hint{"port":4777,' in out
 
     def test_when(self):
         self.assertTrue(self.hint())

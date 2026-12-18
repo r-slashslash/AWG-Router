@@ -210,7 +210,8 @@ def port_problem(port, current: int | None = None, used: set[int] | None = None,
     AWG_AVOID обходит только случайный выбор порта — вписать его можно, проверка Ц, Ц1-04), не порт сервера другого
     протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний current — не
     «занят»). → сообщение для ошибки у поля или None. Одна проверка на все протоколы (этап 2.3): её зовут и смена порта
-    WireGuard, и смена порта AmneziaWG (users.update_server)."""
+    WireGuard, и смена порта AmneziaWG (users.update_server). Порт, который держит запасным прокси SOCKS5 (Ш2.01), — свободен:
+    программа входа отдаёт его тут же (socksbox.give_way), и минуту его никто не возьмёт снова (Engine._socks_reserve)."""
     if isinstance(port, bool) or not (isinstance(port, int) or (isinstance(port, str) and port.strip().isascii()
                                                                 and port.strip().isdigit())):
         return Msg("srv.bad_port")
@@ -222,8 +223,12 @@ def port_problem(port, current: int | None = None, used: set[int] | None = None,
     if port in system.AWG_RESERVED:
         return Msg("srv.port_dns", port=port)
     used = udp_ports_in_use() if used is None else used
-    if port in {int(p) for p in others if p} or port in used:
+    if port in {int(p) for p in others if p}:
         return Msg("srv.port_busy", port=port)
+    if port in used:
+        from . import socksbox
+        if not socksbox.give_way(port):
+            return Msg("srv.port_busy", port=port)
     return None
 
 

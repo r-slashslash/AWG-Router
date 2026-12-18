@@ -139,7 +139,7 @@ class SamePairTest(Base):
     def bare(self):
         srv = si.Server.__new__(si.Server)
         srv.fails, srv.fail_pairs, srv.fail_hours, srv.fail_addrs = {}, {}, [], {}
-        srv.pair_salt, srv.users = b"s" * 16, {}
+        srv.pair_salt, srv.users, srv.places, srv.deaf = b"s" * 16, {}, {}, {}
         return srv
 
     def test_window_and_addresses(self):
@@ -299,7 +299,7 @@ class NamesLimitTest(Base):
             u.sendto(ts.udp_pkt("site.test", self.echo.port, bytes([65 + i]) * 3000), bnd)
         self.assertTrue(wait(lambda: self.st("udp_drop") == 5))
         b = self.box.call(lambda: next(iter(self.box.srv.binds.values())))
-        self.assertEqual(b.held, 9000)
+        self.assertEqual(b.held, 3 * (3000 + si.HELD_COST))
         self.dns.silent = False
         got = sorted(u.recvfrom(65536)[0][-1:] for _ in range(3))
         self.assertEqual((got, b.held, b.pending), ([b"A", b"B", b"C"], 0, {}))
@@ -400,19 +400,16 @@ class NoDescriptorsTest(unittest.TestCase):
         with open(self.log, encoding="utf-8") as f:
             self.assertEqual(f.read().count("out of file descriptors"), 1)               # не строкой на каждую попытку
 
-    def test_open_connections_wait_for_a_pipe(self):
-        """Открытому соединению нужен канал, а дескрипторов нет: данные ждут, соединение не рвётся."""
+    def test_open_connections_work_without_a_pipe(self):
+        """Открытому соединению нужен канал, а дескрипторов нет: данные идут и без него, не рвутся и не ждут (Ш2.04)."""
         c, rep = ts.connect(self.port, BOT, BOT_PW, ts.SITE, self.echo.port)
         self.addCleanup(c.close)
         self.assertEqual(rep, 0)
         self.fill()
-        c.sendall(b"late")
-        c.settimeout(0.7)
-        with self.assertRaises(socket.timeout):
-            c.recv(10)                                      # канала нет — молчит, а не сброс
-        for x in self.conns[:6]:
-            x.close()
-        self.assertEqual(ts.recvn(c, 4, 5), b"late")
+        self.assertEqual(si.control(self.ctl, {"op": "stats"}, timeout=3)["pipes"], 0)
+        for i in range(3):
+            c.sendall(b"now%d" % i)
+            self.assertEqual(ts.recvn(c, 4, 2), b"now%d" % i)
 
 
 class AcceptPauseTest(Base):
@@ -477,22 +474,6 @@ class AcceptPauseTest(Base):
         for fd in left:                                     # программа останавливается — запасные закрыты
             with self.assertRaises(OSError):
                 os.fstat(fd)
-
-    def test_a_closed_connection_does_not_wait_for_a_pipe(self):
-        """Соединение ждёт канал и закрылось: в цикл его дескриптор не возвращается — номер уже мог достаться другому."""
-        self.patch(ACCEPT_PAUSE=0.3)
-        c, rep = ts.connect(self.port, ANNA, ANNA_PW, ts.SITE, self.echo.port)
-        self.assertEqual(rep, 0)
-        again = []
-        with mock.patch.object(si.Pipes, "take", side_effect=OSError(si.errno.EMFILE, "x")), \
-                mock.patch.object(si.Pump, "_again", lambda p: again.append(p)):
-            c.sendall(b"late")
-            time.sleep(0.1)
-            self.assertEqual(self.st("sessions"), 1)        # ждёт, а не оборвано
-            self.box.call(lambda: [s.abort() for s in list(self.box.srv.sessions)])
-            time.sleep(0.5)
-        c.close()
-        self.assertEqual((again, self.errors), ([], []))
 
     def test_a_replaced_port_is_not_listened_again(self):
         """Порт сменили, пока приём ждал: прежний сокет в цикл не возвращается."""
@@ -827,7 +808,7 @@ class TurnTest(Base):
         """Программа останавливается: ждущим в очереди — обрыв, а не «связка открыта»."""
         self.answered(self.ask_assoc(ANNA, ANNA_PW, SRC), 3)
         b = [self.ask_assoc(BOT, BOT_PW, SRC) for _ in range(8)]
-        self.assertTrue(wait(lambda: self.box.call(lambda: len(self.box.srv.turns[SRC].q)) == 8))
+        self.assertTrue(wait(lambda: self.box.call(lambda: len(self.box.srv.turns[SRC, self.port].q)) == 8))
         self.box.call(self.box.srv.close)
         self.assertEqual([ts.recvn(c, 10, 2) for c in b], [b""] * 8)
         self.assertEqual(self.box.call(lambda: (len(self.box.srv.groups), self.box.srv.waiting)), (0, {}))
@@ -890,7 +871,7 @@ class SwapTest(Base):
         self.answered(a2, 3)
         a2.close()
         self.assertTrue(wait(lambda: self.st("assocs") == 1))
-        out = self.box.call(lambda: self.box.srv.waiting[SRC][0].out)
+        out = self.box.call(lambda: self.box.srv.waiting[SRC, self.port][0].out)
         t = time.monotonic()
         b = self.ask_assoc(BOT, BOT_PW, SRC)
         self.assertIsNotNone(self.answered(b, 3))
@@ -907,7 +888,7 @@ class SwapTest(Base):
         a4 = self.ask_assoc(ANNA, ANNA_PW, "127.0.0.45")
         self.answered(a4, 3)
         a4.close()
-        self.assertTrue(wait(lambda: "127.0.0.45" not in self.box.call(lambda: dict(self.box.srv.waiting)), 1))
+        self.assertTrue(wait(lambda: ("127.0.0.45", self.port) not in self.box.call(lambda: dict(self.box.srv.waiting)), 1))
 
     def test_an_expired_place_takes_no_datagram(self):
         """Никто не ждал, и запасной сокет пережил свой срок: датаграмма с нового порта его уже не занимает."""
