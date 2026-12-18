@@ -1,0 +1,116 @@
+# Временный стенд проверки Ч, часть 1б (AWG Router 1.27.0, код dec0615): DNS там, где панели нет. Режим хоста — копия
+# tests/host_e2e.py (audit/ch1b/he.py) со сценариями audit/ch1b/s1b.py; режим контейнера — копия container_e2e.py router
+# (audit/ch1b/ce.py) со сценариями audit/ch1b/s1c.py. Итог — строки RESULT в журнале задания. Удалить вместе с веткой
+# audit-tmp-sh3-1b (удаляет владелец).
+name: audit-ch1b
+on:
+  push:
+    branches: [audit-tmp-sh3-1b]
+permissions:
+  contents: read
+jobs:
+  host:
+    if: contains(github.event.head_commit.message, 'host:')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, ufw, awg, amneziawg-go, wg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          uname -r; nproc
+      - name: Host mode scenarios (audit/ch1b/he.py + s1b.py)
+        run: sudo env CH1B=1 CH1B_RACE=40 CH1B_ONLY=${{ contains(github.event.head_commit.message, 'r2:') && 'A2,C2' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch1b" "$(which python)" audit/ch1b/he.py
+      - name: Logs
+        if: always()
+        run: |
+          for f in /tmp/ch1b/*.log; do echo "=== $f"; sudo cat "$f"; done
+          sudo journalctl -u awg-quick@awg0 --no-pager -o short-precise | tail -n 120 || true
+  ctr:
+    if: contains(github.event.head_commit.message, 'ctr:')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {link: macvlan, os: ubuntu-24.04}
+          - {link: veth, os: ubuntu-22.04}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, awg, amneziawg-go, wg, hev-socks5-tunnel)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools hev; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          if [ "${{ matrix.link }}" = veth ]; then
+            sudo modprobe -r macvlan || true
+            echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+            sudo modprobe br_netfilter
+          fi
+          uname -r; nproc; docker version --format '{{.Server.Version}}'
+      - name: Container mode scenarios (audit/ch1b/ce.py router + s1c.py)
+        run: sudo env CH1B=1 CH1B_ONLY=${{ contains(github.event.head_commit.message, 'r2:') && 'A2' || '' }} ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch1b" "$(which python)" audit/ch1b/ce.py router
+      - name: Logs
+        if: always()
+        run: |
+          for f in /tmp/ch1b/*.log; do echo "=== $f"; sudo cat "$f"; done
+  ff:
+    if: contains(github.event.head_commit.message, 'ff:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Firefox with DoH on by default against the canary
+        run: |
+          firefox --version || true; command -v firefox; ls -l "$(command -v firefox)" || true; geckodriver --version | head -1 || true
+          sudo python3 -m venv /opt/ffv && sudo /opt/ffv/bin/pip install -q selenium && /opt/ffv/bin/python -c 'import selenium; print("selenium", selenium.__version__)'
+          sudo ip netns add ffns
+          sudo ip link add ffh type veth peer name ffc
+          sudo ip link set ffc netns ffns
+          sudo ip addr add 10.77.0.1/30 dev ffh
+          sudo ip link set ffh up
+          sudo ip netns exec ffns ip addr add 10.77.0.2/30 dev ffc
+          sudo ip netns exec ffns ip link set ffc up
+          sudo ip netns exec ffns ip link set lo up
+          sudo ip netns exec ffns ip route add default via 10.77.0.1
+          sudo sysctl -qw net.ipv4.ip_forward=1
+          sudo iptables -t nat -A POSTROUTING -s 10.77.0.0/30 -j MASQUERADE
+          sudo iptables -I FORWARD -s 10.77.0.0/30 -j ACCEPT
+          sudo iptables -I FORWARD -d 10.77.0.0/30 -j ACCEPT
+          sudo mkdir -p /etc/netns/ffns
+          echo "nameserver 10.77.0.1" | sudo tee /etc/netns/ffns/resolv.conf
+          D=$(getent ahostsv4 mozilla.cloudflare-dns.com | awk '{print $1}' | sort -u | tr '\n' ',' | sed 's/,$//')
+          echo "doh ips: $D"; dig +short use-application-dns.net @1.1.1.1 || true
+          for m in nx fwd; do
+            printf 'table inet ff\ndelete table inet ff\ntable inet ff {\n counter doh {}\n counter dns {}\n chain o {\n  type filter hook output priority 0; policy accept;\n  ip daddr { %s } tcp dport 443 tcp flags syn counter name "doh"\n  udp dport 53 counter name "dns"\n }\n}\n' "$D" | sudo ip netns exec ffns nft -f -
+            sudo python3 audit/ch1b/dnsf.py "$m" "/tmp/dnsf-$m.log" &
+            sleep 1
+            sudo /opt/ffv/bin/python audit/ch1b/ff.py "$m" 60
+            sudo pkill -f "audit/ch1b/dnsf.py $m" || true
+            echo "names asked ($m):"; sort "/tmp/dnsf-$m.log" | uniq -c | sort -rn | head -25
+          done
