@@ -83,7 +83,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 330
+        run: sleep 420
   q2:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [qw1]
@@ -121,7 +121,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 330
+        run: sleep 420
   q3:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [qw2]
@@ -162,7 +162,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 330
+        run: sleep 420
   q4:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:w') }}
     needs: [qw3]

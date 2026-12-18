@@ -607,7 +607,7 @@ reboot)  # настоящая перезагрузка: служба проб �
   sitecnt "$L/seg-$(date +%s).json"
   systemctl enable awgr25-probe.service >/dev/null 2>&1
   mark "reboot in 20 s (mode $(nmode), $3)"
-  systemd-run --on-active=20 /bin/systemctl reboot >/dev/null 2>&1 && res "reboot in 20 s ($3)" ;;
+  systemd-run --on-active=90 /bin/systemctl reboot >/dev/null 2>&1 && res "reboot in 90 s ($3)" ;;
 
 post)  # $3 версия: после настоящей загрузки — панель, клиенты, что видит Docker
   while [ "$(cut -d. -f1 /proc/uptime)" -lt 150 ]; do sleep 5; done
@@ -1104,8 +1104,9 @@ cutmove)  # $3 container | host: переход режима, и в нужный
   if [ "$3" = host ]; then env4="AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh"; else env4="AWGR_MODE=container AWGR_ACCESS=ssh"; fi
   cat >"$P/cutmove.sh" <<CM
 #!/bin/bash
-sleep 25
+sleep 90
 echo "\$(date +%s.%N) reconfigure to $3 (to be cut)" >>$L/marks.txt
+sync      # всё до команды — на диске; что пишет сам установщик, на диск уводит только его собственный sync (Ш1.10)
 ( env $env4 bash $DIR/install.sh --reconfigure </dev/null >$L/move-cut.log 2>&1 ) &
 ip=\$!
 for _ in \$(seq 1 60000); do
@@ -1115,7 +1116,7 @@ for _ in \$(seq 1 60000); do
   sleep 0.01
 done
 echo "\$(date +%s.%N) power off in the middle: \$(docker ps -a --format '{{.Names}}={{.State}}' | grep -E 'awg|amnezia' | tr '\n' ' ') host folder \$([ -d /etc/amnezia/amneziawg ] && echo there || echo gone) host conf \$([ -f /etc/amnezia/amneziawg/awg0.conf ] && echo there || echo none)" >>$L/marks.txt
-sync
+sync $L/marks.txt
 systemctl reboot --force --force
 CM
   chmod 755 "$P/cutmove.sh"
