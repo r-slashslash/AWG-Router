@@ -88,7 +88,7 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           repo=ghcr.io/r-slashslash/awg-router
-          t0=$(date +%s); docker build -q -t "$repo:audit-sh3-panel" . ; echo "build $(( $(date +%s) - t0 ))s"
+          t0=$(date +%s); for i in 1 2 3 4; do docker build -q -t "$repo:audit-sh3-panel" . && break; [ $i = 4 ] && exit 1; sleep 40; done; echo "build $(( $(date +%s) - t0 ))s"
           for i in 1 2 3; do docker push -q "$repo:audit-sh3-panel" && break; sleep 15; done
           p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-sh3-panel")
           echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
@@ -1185,8 +1185,8 @@ jobs:
       - name: Let the VPS reboot before its next job is picked up
         run: sleep 210
   u2:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
-    needs: [uw1]
+    if: ${{ !cancelled() && needs.images.result == 'success' && contains(github.event.head_commit.message, 'phase:u') }}
+    needs: [images, uw1]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
     env:
@@ -1218,8 +1218,8 @@ jobs:
       - name: Let the VPS reboot before its next job is picked up
         run: sleep 210
   u3:
-    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
-    needs: [uw2]
+    if: ${{ !cancelled() && needs.images.result == 'success' && contains(github.event.head_commit.message, 'phase:u') }}
+    needs: [images, uw2]
     runs-on: [self-hosted, russia]
     timeout-minutes: 90
     env:
