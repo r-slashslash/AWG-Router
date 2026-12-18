@@ -521,9 +521,10 @@ class PassFwTest(unittest.TestCase):
         with mock.patch.object(socksbox, "ensure", return_value=(srv, NET, [])), \
                 mock.patch("app.wginput.target_subnet", return_value=None), \
                 mock.patch.object(system, "docker_nets", return_value=([], [])), \
+                mock.patch.object(socksbox, "udp_free", return_value=True), \
                 mock.patch("app.wginput.host_nets", return_value=[]):
             self.e._sync_socks_input(t, self.st(INET))
-        self.sync.assert_called_once_with(4777, INET)
+        self.sync.assert_called_once_with(4777, INET, udp=tuple(range(4778, 4786)))         # и запасные порты UDP (Ш2.01)
         self.drop.assert_not_called()
 
 

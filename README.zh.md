@@ -161,7 +161,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
   Let's Encrypt certificate valid until 2026-11-04 08:15, renews automatically
 ```
 
-> **防火墙：** 请开放你所开启的服务器的 **UDP** 端口（面板中 **服务器 → 端口（UDP）**）、TCP **80** 端口（安装时以及续期时 Let's Encrypt 都会通过它验证服务器——IP 证书每隔几天续期一次——请保持开放；其余时间没有程序监听它）和面板端口。如果主机商在控制面板中有自己的防火墙（AWS、Oracle、Google Cloud…），也要在那里开放这些端口：没有 UDP 端口，面板能打开，但客户端无法连接。
+> **防火墙：** 请开放你所开启的服务器的 **UDP** 端口（面板中 **服务器 → 端口（UDP）**）、TCP **80** 端口（安装时以及续期时 Let's Encrypt 都会通过它验证服务器——IP 证书每隔几天续期一次——请保持开放；其余时间没有程序监听它）和面板端口。如果主机商在控制面板中有自己的防火墙（AWS、Oracle、Google Cloud…），也要在那里开放这些端口：没有 UDP 端口，面板能打开，但客户端无法连接。SOCKS5 服务器需要它自己的端口（TCP 和 UDP）以及其后的八个端口（UDP）：同一地址（家里、办公室）后面有多个登录名时，每个登录名使用各自的 UDP 端口。
 >
 > 安装程序会自动在 ufw 中开放这些端口。如果服务器本身还有防火墙规则（Oracle Cloud 的镜像只放行 SSH），也要在那里开放——在 Oracle 上：在 `/etc/iptables/rules.v4` 的 REJECT 行之前为 80 和面板端口添加 `-A INPUT -p tcp -m state --state NEW -m tcp --dport PORT -j ACCEPT`（主机上的服务器还要为 AmneziaWG 端口添加 `-p udp`），然后运行 `iptables-restore < /etc/iptables/rules.v4`。
 

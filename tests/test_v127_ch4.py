@@ -679,7 +679,7 @@ class HostUpdateLooksForNoContainerTest(p5.Shell):
         return self.run_sh(pre + "\n" + self.PIECE, **env)
 
     def test_stopped_stays_stopped(self):
-        for env in ({}, {"AWGR_MODE": "host"}):
+        for env in ({}, {"AWGR_MODE": "host"}, {"AWGR_MODE": "host", "AWGR_MOVE": "yes"}):     # повтор переноса — тоже (Ш1.02)
             r, ls = self.go({"status": "exited"}, **env)
             self.assertIn("AMN= BROKEN=", r.stdout, r.stdout + r.stderr)
             self.assertEqual([x for x in ls if x.startswith("docker start")], [])
@@ -694,7 +694,7 @@ class HostUpdateLooksForNoContainerTest(p5.Shell):
     def test_still_looked_for_where_it_is_asked_about(self):
         up = {"status": "running"}
         for kw in ({"conf": False}, {"pre": "AWG_MODE=host; RECONF=1"}, {"pre": "AWG_MODE=container; RECONF=0"}, {"pre": 'AWG_MODE=""; RECONF=0'},
-                   {"AWGR_MODE": "container"}, {"AWGR_MOVE": "yes"}):
+                   {"AWGR_MODE": "container"}):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(os.path.join(self.tmp, "etc", "awg0.conf"))
             r, _ = self.go(up, **kw)

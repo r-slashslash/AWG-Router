@@ -2,6 +2,7 @@
 ip rule и маршруты таблиц выходов, sysctl."""
 from __future__ import annotations
 
+import copy
 import ipaddress
 import json
 import os
@@ -387,7 +388,12 @@ class RoutesMixin:
             # адресам ведут туда же: домен проверяется раньше них и мог бы увести сайт мимо правила по
             # адресу. Так готовые правила страны на новой установке («всё — напрямую») не включают перехват
             plain = int(default) if isinstance(default, int) else default
-            if dom and not keep and all(self.resolve(o, st) == plain for _, o in dom) and \
+            # «По умолчанию — Блокировать»: путь имён такого клиента — не отказ, а как правила вели бы к серверам DNS (dns_path,
+            # #65). Правило, чей выход закрыт сейчас, а не по настройке (лежит, подключается, лимит), остаётся ради отказа его
+            # именам: выброшенное, оно спрашивало бы их прямо с сервера (Ч6.23, Ш3.01). У остальных путь клиента — тот же отказ
+            held = pol["default"] == "block" and not pol.get("balanced") and \
+                any(o != "block" and self.resolve(o, st) == "block" for _, o in dom)
+            if dom and not keep and not held and all(self.resolve(o, st) == plain for _, o in dom) and \
                     all((int(o) if isinstance(o, int) else o) == plain for _, o in ip_rules):
                 dom, dslots, dlims = [], [], []
             if pol.get("balanced") and isinstance(default, int) and default in self.bal_nums:
@@ -686,40 +692,68 @@ class RoutesMixin:
             out[c["ip"]] = {"rules": rules, "drules": drules, "default": default}
         return out
 
-    def note_change(self, old: dict, new: dict) -> bool:
-        """Сохранили выход или адрес правила, «По умолчанию», клиента (вручную): соединения, у которых путь стал другим,
-        оборвутся после того, как встанут новые правила (_run_drops), — иначе открытые соединения шли бы новым путём с
-        прежней подменой адреса (зависали) или доживали на старом (посредник, решения QUIC). Перенос балансировкой и
-        переход на резерв сюда не попадают: они не сохраняют настроек. True — такие соединения могут быть."""
+    def note_change(self, old: dict, new: dict, exits=()) -> bool:
+        """Сохранили выход или адрес правила, «По умолчанию», клиента (вручную) или кончился месячный лимит (limit_reached):
+        соединения, у которых путь стал другим, оборвутся после того, как встанут новые правила (_run_drops), — иначе открытые
+        соединения шли бы новым путём с прежней подменой адреса (зависали) или доживали на старом (посредник, решения QUIC).
+        Перенос балансировкой и переход на резерв сюда не попадают: они не сохраняют настроек. exits — выходы, чьи открытые
+        соединения закрыть все, каким бы путём они туда ни попали. True — такие соединения могут быть."""
         a, b = self.paths(old), self.paths(new)
         changed = {ip: {"old": a[ip], "new": b[ip]} for ip in a.keys() & b.keys() if a[ip] != b[ip]}
-        if not changed:
+        if not changed and not exits:
             return False
-        pend = getattr(self, "_drops", None)
-        if pend is None:
-            pend = self._drops = {}
         gen, at = getattr(self, "_drop_gen", 0) + 1, self.__dict__.setdefault("_drop_at", {})
-        for ip, x in changed.items():
-            pend[ip], at[ip] = {"old": pend.get(ip, x)["old"], "new": x["new"]}, gen
+        # очередей две: записи conntrack (_run_drops) и соединения посредника (_sni_drops). Каждая убирает смену сама, когда её
+        # отдала: с одной на двоих первый из трёх подряд сохранённых клиентов до посредника не доходил (Ш3.02)
+        for pend in (self.__dict__.setdefault("_drops", {}), self.__dict__.setdefault("_drops_sni", {})):
+            for ip, x in changed.items():
+                pend[ip] = {"old": pend.get(ip, x)["old"], "new": x["new"]}
+            pend.update({f"up:{uid}": {} for uid in exits})
+        at.update(dict.fromkeys([*changed, *(f"up:{uid}" for uid in exits)], gen))
         self._drop_gen = gen                    # последним: проход, который прочитал этот номер, смену уже видит
-        self._drop_sni = {"gen": gen, "clients": dict(pend)}
         self.trigger()
         return True
 
+    def drops_ready(self, pend: dict) -> dict:
+        """Смены пути из очереди pend, которые этот проход видел (_drop_upto), — забрать их из неё. Сохранённая, пока он шёл, ждёт
+        следующего: её правила ещё не стоят, и запись, удалённая сейчас, завелась бы снова прежним путём и висела (решения Ч,
+        часть 2: двое клиентов подряд), а посредник получил бы её с прежними политиками."""
+        at, upto = getattr(self, "_drop_at", {}), getattr(self, "_drop_upto", None)
+        ready = {k: x for k, x in list(pend.items()) if upto is None or at.get(k, 0) <= upto}
+        for k, x in ready.items():
+            if pend.get(k) is x:
+                pend.pop(k, None)
+        return ready
+
+    def limit_reached(self, st: dict, rules=(), exits: dict | None = None) -> None:
+        """Месячный лимит правил (rules: [(ключ клиента | None, id, quota_action)]) или выходов (exits: {id: куда теперь}) кончился:
+        их начатые соединения закрываются, куда бы ни вели новые — в блок, «Напрямую», на другой выход (Ш2.11, владелец
+        2026-12-18). Правило по адресам ядро останавливает само, а соединение посредника и решённый по имени QUIC шли бы прежним
+        выходом сверх лимита, пока не кончатся. Считается так, будто человек сменил выход сам; у балансировки и резерва выход
+        соединения в настройках не виден — его закрывают по самому выходу."""
+        new = {**st, "routing": copy.deepcopy(st["routing"]), "clients": copy.deepcopy(st["clients"])}
+        own = [r for c in new["clients"].values() for r in c.get("rules") or []]
+        for pk, rid, to in rules:
+            for r in new["routing"]["rules"] if pk is None else new["clients"][pk].get("rules") or []:
+                if r.get("id") == rid:
+                    r["outbound"], r["balance"] = to, None
+        over = {f"up:{uid}": to for uid, to in (exits or {}).items()}
+        spots = [(c, "outbound") for c in new["clients"].values()] + \
+            [(r, "outbound") for r in [*new["routing"]["rules"], *own]] + \
+            ([] if self.balance_on(st) else [(new["routing"], "default")])
+        for o, f in spots:
+            o[f] = over.get(o.get(f), o.get(f))
+        self.note_change(st, new, exits or ())
+
     def _run_drops(self, t: system.Target, st: dict) -> None:
         """После новых правил nftables: удалить записи conntrack соединений клиентов, чей путь сменился (ctflush.py в
-        сети сервера AWG). Соединения посредника правил по доменам закрывает он сам (_drop_sni в его настройках). Только
-        смены, которые этот проход видел (_drop_upto): сохранённая, пока он шёл, ждёт следующего — её правила ещё не стоят, и
-        запись, удалённая сейчас, завелась бы снова прежним путём и висела (решения Ч, часть 2: двое клиентов подряд).
-        Соединения пользователей SOCKS5 сбрасывает ещё и программа входа (_cut_socks)."""
-        left, at = getattr(self, "_drops", None) or {}, getattr(self, "_drop_at", {})
-        upto = getattr(self, "_drop_upto", None)
-        pend = {ip: x for ip, x in list(left.items()) if upto is None or at.get(ip, 0) <= upto}
+        сети сервера AWG). Соединения посредника правил по доменам закрывает он сам (_sni_drops). Только смены, которые этот
+        проход видел (drops_ready). Соединения пользователей SOCKS5 сбрасывает ещё и программа входа (_cut_socks)."""
+        pend = self.drops_ready(getattr(self, "_drops", None) or {})
         if not pend:
             return
-        for ip, x in pend.items():
-            if left.get(ip) is x:
-                left.pop(ip, None)
+        over = {k[3:] for k in pend if k.startswith("up:")}
+        pend = {ip: x for ip, x in pend.items() if not ip.startswith("up:")}
         lids = {lid for x in pend.values() for p in (x["old"], x["new"]) for lids, _ in p["rules"] for lid in lids}
         job = {"clients": {ip: {"old": {"rules": x["old"]["rules"], "default": x["old"]["default"]},
                                 "new": {"rules": x["new"]["rules"], "default": x["new"]["default"]}}
@@ -727,6 +761,9 @@ class RoutesMixin:
                "lists": {lid: self._cidrs(lid) for lid in sorted(lids)},
                "skip": list(nftgen.LOCAL_NETS),
                "quic": sorted(ip for ip, x in pend.items() if x["old"]["drules"] != x["new"]["drules"])}
+        marks = [nftgen.mark_for(u["num"]) for u in st["upstreams"] if u["id"] in over] if over else []
+        if marks:           # лимит выхода: соединения, которые запомнили его сами (балансировка, QUIC по имени сайта)
+            job |= {"marks": marks, "who": sorted(c["ip"] for c in self.clients if c.get("ip"))}
         if config.DRY_RUN:
             log.info("connections with a new path: %d clients", len(pend))
             return
