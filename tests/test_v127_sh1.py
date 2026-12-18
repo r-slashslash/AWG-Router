@@ -283,6 +283,17 @@ class MarkOfAnEarlierMoveTest(cb.without_tests(type("_M", (c3.RecoverMoveTest,),
         self.assertIn("MOVED=1 MODE=container PREV=host", r.stdout, r.stdout + r.stderr)
         self.assertEqual(self.env_mode(), "container")
 
+    def test_the_server_stayed_on_the_host(self):
+        """Переход с хоста в контейнер остановился до переноса, а рядом лежит прежний наш контейнер: сервер клиентов — на хосте, режим — хост."""
+        cb.write(os.path.join(self.etc, "awg0.conf"), p6.HOST_CONF)
+        cb.write(self.env_file, "PANEL_PORT=1\nAWG_MODE=container\n")
+        cb.write(self.mode_from, "host\n")
+        self.set_state({NAME: {**self.own(), "status": "exited"}}, {NAME: {"awg0.conf": p5.CONF}})
+        r, _ = self.recover()
+        self.assertIn("MODE=host PREV=host", r.stdout, r.stdout + r.stderr)
+        self.assertNotIn("MOVED=1", r.stdout)
+        self.assertEqual(self.env_mode(), "host")
+
     def test_a_server_with_clients_is_not_empty(self):
         """На хосте тем временем появился сервер с клиентами: остановиться и сказать; какой из двух остаётся, решает человек."""
         peer = "[Peer]\nPublicKey = x\nAllowedIPs = 10.8.1.2/32\n"
@@ -355,6 +366,13 @@ class OnTheDiskTest(p6._HostBase):
         r, ls = self.run_sh(self.vars() + self.SYNC + 'AMN=""; AMN_STOPPED=""; AWG_MODE=container\n' + p6.MOVE
                             + 'systemctl() { :; }; panel_pause() { echo PAUSE; }\nmove_host\n')
         self.assertRegex(r.stdout, rf"SYNC {re.escape(self.mark)} \[\d+\] env=container\nPAUSE")
+
+    def test_the_mark_between_the_two_names(self):
+        """Обновление выключенного: по этой записке панель возвращает контейнеру имя (recover_renamed) — она на диске раньше, чем имён нет."""
+        fn = sh_fn("refresh_off_server")
+        self.assertLess(fn.index('sync "$DIR/data/port-change.json"'), fn.index('docker rename "$1" "$prev"'))
+        fn = sh_fn("refresh_own_server")
+        self.assertLess(fn.index('sync "$DIR/data/port-change.json"'), fn.index('docker update --restart no "$AMN"'))
 
     def test_what_was_before_the_panel(self):
         r, _ = self.run_sh(self.vars() + self.SYNC + 'BEFORE="$DIR/data/before-panel"; APT_SRC_DIR=/nonexistent; AMN_PPA=x; MODLOAD=/nonexistent\n'
@@ -520,6 +538,9 @@ class LostRulesTest(unittest.TestCase):
         h = c8.Host(up=False, refuse=True, state="failed")
         self.assertFalse(system.unit_off(h, c8.UNIT, "awg0", c8.SC))
         self.assertEqual(len(h.drops()), 1)
+        h = c8.Host(up=False, refuse=True, state="deactivating")            # интерфейс ушёл, PostDown ещё выполняется: его дело
+        self.assertFalse(system.unit_off(h, c8.UNIT, "awg0", c8.SC))
+        self.assertEqual(h.drops(), [])
 
 
 # ======================================================================= удаление, образы
