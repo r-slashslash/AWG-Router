@@ -72,6 +72,11 @@ s1_chain() {
       else c5_run "$log" env AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update; rc=$?; fi
       c4_says "$log" "${VAR:-move}" 34; t=$(wait_panel 1.27.0 120); s1_srv "s1gone ${VAR:-move}: rc=$rc"
       res "s1gone: the keys kept in the panel's folder: $(c5_key "$DIR/awg-server/data/awg0.conf"), clients $(c5_peers "$DIR/awg-server/data/awg0.conf")"
+      if [ "${VAR:-move}" = move ] && [ "$rc" != 0 ]; then      # сделать то, что сказал установщик: контейнер — снова, потом та же команда
+        note "the installer's own advice"; c5_run "$LOGS/s1gone-a1.log" env AWGR_ACCESS=ssh bash "$DIR/install.sh"; res "s1gone: 'Make it again': rc=$?"; s1_srv "s1gone: made again"
+        c5_run "$LOGS/s1gone-a2.log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh"; res "s1gone: the same command again: rc=$?"; c4_says "$LOGS/s1gone-a2.log" "again" 24
+        t=$(wait_panel 1.27.0 120); s1_srv "s1gone: the same command again"
+      fi
       awg_on "s1gone"; t=$(wait_s2 120) && res "s1gone ${VAR:-move}: switched on: the client reaches S2 (${t}s)" || res "s1gone ${VAR:-move}: switched on: the client does NOT reach S2 in 120s" ;;
     s1unit)
       ufw_on; MODE=host install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; ss_on; hm_snap; appkey >/dev/null
