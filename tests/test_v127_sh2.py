@@ -28,6 +28,34 @@ ANNA, ANNA_PW, BOT, BOT_PW, wait = c5.ANNA, c5.ANNA_PW, c5.BOT, c5.BOT_PW, c5.wa
 SRC = "127.0.0.40"                        # общий внешний адрес двоих (роутер дома, мобильная сеть)
 
 
+def udp(port, host="0.0.0.0"):
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind((host, port))
+    return u
+
+
+def tcp(port, host="0.0.0.0"):
+    t = socket.socket()
+    t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    t.bind((host, port))
+    t.listen(1)
+    return t
+
+
+def window(n=20):
+    """Порт, за которым ещё n свободны и для TCP, и для UDP: тесты меняют порт прокси внутри этого окна."""
+    first = 21_000 + os.getpid() * 97 % 11_000              # два прогона рядом — не одно и то же окно; выше 32 768 — порты клиентов
+    for base in (*range(first, 32_000, 97), *range(21_000, first, 97)):
+        try:
+            for p in range(base, base + n):
+                for s in (tcp(p), udp(p)):
+                    s.close()
+            return base
+        except OSError:
+            continue
+    raise RuntimeError("no free window of ports")
+
+
 def udp_socks(n, host=ts.LO):
     out = []
     for _ in range(n):
@@ -146,6 +174,16 @@ class OwnPortTest(Two):
         time.sleep(0.8)
         self.assertEqual(self.open("u0")[1][1], self.port)
 
+    def test_the_port_is_held_by_any_open_association(self):
+        """Одна связка anna кончилась, другая открыта и молчит дольше PORT_KEEP — порт прокси по-прежнему её."""
+        self.patch(PORT_KEEP=0.3)
+        a, _ = self.open(ANNA)
+        self.open(ANNA)
+        a.close()
+        self.assertTrue(wait(lambda: self.st("assocs") == 1))
+        time.sleep(0.5)
+        self.assertNotEqual(self.open(BOT)[1][1], self.port)
+
     def test_named_port_on_its_own_socket(self):
         """Порт клиента назван в запросе — и он ждёт на своём нашем порту."""
         _, pa = self.open(ANNA)
@@ -156,6 +194,17 @@ class OwnPortTest(Two):
         self.assertEqual(self.echo_udp(u, pa, b"anna"), b"anna")
         self.assertEqual(self.echo_udp(u, pb, b"bot"), b"bot")
         self.assertEqual(self.echo.udp_from, [ts.A1, ts.A2])
+
+    def test_named_ones_in_use_are_not_silent(self):
+        self.patch(ASSOC_TURN=0.2)
+        self.open(ANNA)
+        for _ in range(si.SILENT_MAX + 1):
+            u = self.udp(SRC)
+            c, p = self.open(BOT, cport=u.getsockname()[1])
+            self.assertEqual(self.echo_udp(u, p), b"x")
+        time.sleep(0.4)
+        self.assertEqual(self.st("deaf"), 0)
+        self.assertFalse(ts.closed_soon(c, 0.05))
 
     def test_ports_ran_out(self):
         """Логинов на адресе больше, чем портов: последнему — порт прокси, по очереди (Ч6.09), остальные не ждут никого."""
@@ -217,7 +266,9 @@ class SilentPortTest(Two):
         time.sleep(1.0)
         b, p2 = self.open(BOT)
         self.assertEqual(p2, pb)
+        self.assertEqual(self.open(BOT, timeout=2)[1][1], self.port)        # пробует одна связка, остальные не ждут
         self.assertTrue(ts.closed_soon(b, 2))
+        self.assertEqual(self.st("deaf"), 2)
         self.udp(SRC).sendto(ts.udp_pkt(ts.SITE, self.echo.port, b"late"), pb)      # sing-box: та же связка, повтор
         self.assertTrue(wait(lambda: not self.box.call(lambda: dict(self.box.srv.deaf))))
         self.assertEqual(self.open(BOT)[1], pb)
@@ -361,6 +412,16 @@ class StrayTest(Two):
         self.assertIn((SRC, self.port), srv.places)
         self.assertIn(("198.51.100.49", self.port), srv.places)
 
+    def test_the_oldest_place_goes_first(self):
+        self.patch(PLACES_MAX=10)
+        srv, ks = self.box.srv, [(f"198.51.100.{i}", self.port) for i in range(12)]
+
+        def use(k):
+            srv._claim(k, "x")
+            srv._unclaim(k, "x")
+        self.box.call(lambda: [use(k) for k in (*ks[:10], ks[0], ks[10])])
+        self.assertEqual([k in srv.places for k in (ks[0], ks[1], ks[9], ks[10])], [True, False, True, True])
+
 
 # ------------------------------------------------------------------------- сокеты порта: передать, оставить, отдать
 class ListenersTest(Two):
@@ -450,12 +511,7 @@ class ListenersTest(Two):
     def test_listen_sockets(self):
         """Что открывает панель: TCP и UDP порта и свободные запасные; занятый — пропущен, то, что у программы уже есть, —
         не открывается; занят сам порт — ошибка, и ни одного сокета не осталось."""
-        for _ in range(20):
-            t, u, p = ts.same_port_pair()
-            t.close()
-            u.close()
-            if p < 65000:
-                break
+        p = window()
         self.assertEqual(si.extra_ports(p), list(range(p + 1, p + 9)))
         self.assertEqual(si.extra_ports(65530), list(range(65531, 65536)))
         self.assertEqual(si.extra_ports(65535), [])
@@ -465,9 +521,8 @@ class ListenersTest(Two):
             for s in socks:
                 s.close()
             return r
-        free = [x for x in si.extra_ports(p) if got_free(x)]
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy:
-            busy.bind(("0.0.0.0", free[0]))
+        free = si.extra_ports(p)
+        with udp(free[0]):
             self.assertEqual(got(si.listen_sockets(p, "::", free)), [("tcp", p), ("udp", p), *(("udp", x) for x in free[1:])])
             self.assertEqual(got(si.listen_sockets(p, "0.0.0.0", free[1:], {("tcp", p), ("udp", free[1])})),
                              [("udp", p), *(("udp", x) for x in free[2:])])
@@ -475,14 +530,6 @@ class ListenersTest(Two):
             with self.assertRaises(OSError) as e:
                 si.listen_sockets(free[0], "::", free[1:])
             self.assertEqual((e.exception.errno, len(os.listdir("/proc/self/fd"))), (errno.EADDRINUSE, before))
-
-
-def got_free(port):
-    try:
-        si._listener(socket.SOCK_DGRAM, "0.0.0.0", port).close()
-    except OSError:
-        return False
-    return True
 
 
 class HandAtTheLimitTest(c5.NoDescriptorsTest):

@@ -131,14 +131,17 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   with an old password doesn't lock out everyone behind the same address. Neither connections that never log in (up to
   96 from one address) nor one login (up to 2048 connections) can fill the proxy for everyone else. UDP (calls in
   Telegram) works, also behind a home router, on a server with several addresses and on a cloud server whose public
-  address isn't on its interface, and for two logins behind one address at the same time. A removed, switched-off or
+  address isn't on its interface. When several logins are behind one address (a home, an office, a mobile network), each
+  gets a UDP port of its own, so no packet goes by a neighbour's rules: the first one uses the proxy's port, the others
+  the eight after it. If the hosting's firewall keeps those closed, the logins share the proxy's port and take turns. A
+  port of the eight that a VPN server needs is given to it at once. A removed, switched-off or
   re-passworded user is cut at once, nobody else; when a user's exit changes, only the connections whose way changed are
   cut. A name with several addresses is tried address by address, and a DNS server that answers with an error is passed
   by. A connection the site breaks off ends as a broken one for the app too, after everything that came before the
   break: a file cut short doesn't pass for a whole one. The proxy runs in a container of its own (`awg-router-socks`,
   from the panel image, without root rights), and the panel opens its port only after the proxy's traffic is held to the
   panel's rules — its users never go past them; in host mode the same, with the host as the router. Requests to IPv6
-  addresses are refused for now. The tab names the port to open in the firewall when apps can't connect, and an event
+  addresses are refused for now. The tab names the ports to open in the firewall when apps can't connect, and an event
   and a Telegram message say when the server's firewall refuses the panel's rule. A backup carries its users with their
   logins and passwords (**Restore from file** has a tick for it). A rollback to an earlier release and `awg-router
   uninstall` remove its container and its port's firewall rules first (its users and port stay for a return; "Remove

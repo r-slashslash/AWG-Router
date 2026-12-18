@@ -1048,7 +1048,7 @@ class Server:
         self._day_prune(time.time())
         for k in [k for k, x in self.places.items() if x.owner(now) is None]:
             del self.places[k]
-        for k in [k for k, t in self.deaf.items() if t <= now]:
+        for k in [k for k, t in self.deaf.items() if t + PORT_KEEP <= now]:
             del self.deaf[k]
         for u in self.users.values():
             for n in [n for n, c in u.cache.items() if c[1] <= now]:
@@ -1651,6 +1651,11 @@ class Server:
         """Запрос UDP ASSOCIATE: порт — _port_for. «С любого порта», а там уже ждёт первой датаграммы связка другого логина (или
         ждут очереди другие) — встать в очередь (Turn, Ч6.09); иначе открыть сразу."""
         place = (s.ip, self._port_for(s.ip, s.user.login))
+        if place[1] != self.main and s.ip in self.deaf:
+            # запасные порты до этого адреса не доходили: пробует одна связка, остальные тем временем — на порту прокси
+            x = self.places.get(place)
+            if x is None or not x.heard:
+                self.deaf[s.ip] = time.monotonic() + 2 * ASSOC_TURN
         if self.udp and cport == 0 and (place in self.turns or self._others(place, s.user.login)):
             self.st["turned"] += 1
             self.turns.setdefault(place, Turn()).q.append(s)

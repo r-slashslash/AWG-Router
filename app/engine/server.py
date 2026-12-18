@@ -632,7 +632,7 @@ class ServerMixin:
 
     def _socks_gone(self) -> None:
         """Входа больше нет (выключен, остановлен пересечением подсетей): что помнили о его программе — забыть."""
-        self._socks_last = self._socks_mute = self._socks_res = None
+        self._socks_last = self._socks_mute = self._socks_spare = None
         self._socks_prog_ports, self._socks_prog_udp = set(), set()
 
     def _socks_failed(self, e: Exception) -> None:
@@ -643,7 +643,7 @@ class ServerMixin:
 
     def _socks_reserve(self, t: system.Target, hd: str, wg_net, known: bool) -> None:
         """Запасные порты UDP прокси (Ш2.01; второму и следующим логинам с одного адреса) — какие из следующих за его портом
-        брать: self._socks_res = (порт прокси, когда решено, запасные). Мимо портов серверов VPN и панели — и стоящих сейчас:
+        брать: self._socks_spare = (порт прокси, когда решено, запасные). Мимо портов серверов VPN и панели — и стоящих сейчас:
         сервер, который запускается, должен найти свой порт свободным; конфиг AmneziaWG не прочитался (known) — новых не брать. Занятые
         другой программой — без них. Решается заново раз в HOST_NAT_EVERY, при смене порта и когда программа своих не держит
         (только что запущена): тогда же недостающие и передаются (_socks_fresh)."""
@@ -651,17 +651,17 @@ class ServerMixin:
         from . import HOST_NAT_EVERY
         port, now = (socksbox.read_conf(hd) or awgserver.ServerConf()).port, time.monotonic()
         mine = getattr(self, "_socks_prog_udp", None) or set()
-        res = getattr(self, "_socks_res", None)
+        res = getattr(self, "_socks_spare", None)
         if res and res[0] == port and now < res[1] + HOST_NAT_EVERY and set(res[2]) <= mine:
             return
         want = socksbox.reserve(port, self._socks_avoid(t, wg_net)) if port else []
-        self._socks_res = (port, now if known else now - HOST_NAT_EVERY,
+        self._socks_spare = (port, now if known else now - HOST_NAT_EVERY,
                            tuple(p for p in want if p in mine or known and socksbox.udp_free(p)))
         self._socks_fresh = True
 
     def _socks_extra(self, port: int) -> tuple[int, ...]:
         """Запасные порты UDP этого порта прокси, решённые _socks_reserve."""
-        res = getattr(self, "_socks_res", None)
+        res = getattr(self, "_socks_spare", None)
         return res[2] if res and res[0] == port else ()
 
     def _socks_fw(self, st: dict, hd: str) -> None:
@@ -1010,7 +1010,7 @@ class ServerMixin:
             # запасного, решённого раньше, у программы нет. Отдан серверу VPN (socksbox.give_way) — не брать его минуту: конфиг с
             # этим портом ещё пишется. Программа только что запущена — решит следующий проход
             extra = tuple(p for p in extra if p in mine)
-            self._socks_res = (port, time.monotonic(), extra) if whole else None
+            self._socks_spare = (port, time.monotonic(), extra) if whole else None
         if whole:
             self._socks_port_fail = None
             if mine == {port, *extra}:
@@ -1035,7 +1035,7 @@ class ServerMixin:
             self._socks_prog_ports = {int(p) for p in ans["tcp"]}
         self._socks_prog_udp = {int(p) for p in ans.get("udp") or [port, *extra]}
         if not set(extra) <= self._socks_prog_udp:      # запасной успели занять: файрвол его больше не открывает
-            self._socks_res = (port, time.monotonic(), tuple(p for p in extra if p in self._socks_prog_udp))
+            self._socks_spare = (port, time.monotonic(), tuple(p for p in extra if p in self._socks_prog_udp))
         log.info("SOCKS5 input: port %s (TCP and UDP) is handed to the program: %s", port, ans)
 
     def _socks_silent(self, srv: system.Target, e: Exception) -> None:
