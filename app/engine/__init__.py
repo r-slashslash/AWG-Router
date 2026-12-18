@@ -508,13 +508,16 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._pol_memo = None
             try:
                 # выключатель AmneziaWG (этап 2.3, часть 1б): выключен — цель без его работающего сервера (system.AwgOff)
-                t = self._fake if config.DRY_RUN else system.discover(awg_on=self.awg_on(st), missing_ok=True)
+                t = self._fake if config.DRY_RUN else \
+                    system.discover(awg_on=self.awg_on(st), missing_ok=True, live=self._router_lives())
                 while system.recovered:     # прерванная смена порта или обновление: контейнер вернули (system.py)
                     self.event("warn", Msg("ev.container_recovered", name=system.recovered.pop(0)))
                 while system.undone:        # смена порта оборвалась до остановки: прежний конфиг и автозапуск
                     self.event("warn", Msg("ev.port_change_undone", name=system.undone.pop(0)))
             except Exception as e:  # noqa: BLE001
-                if self._docker_silent(e) or self._awg_falling(e):
+                # контейнер AmneziaWG упал только что, а цель жива: Docker поднимет его за секунды — выходы клиентов WireGuard и
+                # SOCKS5 из-за этого не останавливать; не поднимет — цель без него (system.awg_down, Ш3.10)
+                if isinstance(e, system.AwgFalling) or self._docker_silent(e):
                     self._helpers_back()
                     return
                 if self.target is not None:
@@ -863,8 +866,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         """Режим контейнера: Docker не ответил, а маршрутизатор прежней цели жив (Ч6.11) — выходы, правила и серверы работают и без
         Docker: проход кончается, ничего не трогая. До 1.27.0 один ответ позже 10 с значил «сервера нет» — панель останавливала
         все выходы, и у клиентов с выходом не было интернета, пока Docker не ответит. Сказать — один раз на молчание."""
-        t = self.target
-        if not isinstance(e, (OSError, http.client.HTTPException)) or getattr(t, "kind", None) != "router" or t.gone():
+        if not isinstance(e, (OSError, http.client.HTTPException)) or not self._router_lives():
             return False
         self.target_error = Msg("ev.docker_silent", error=str(e)[:200])
         if not getattr(self, "_docker_quiet", False):
@@ -872,12 +874,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self.event("warn", self.target_error)
         return True
 
-    def _awg_falling(self, e: BaseException) -> bool:
-        """Контейнер AmneziaWG упал только что (system.AwgFalling), а маршрутизатор жив: проход кончается, ничего не трогая, — Docker
-        поднимет его за секунды, и выходы клиентов WireGuard и SOCKS5 из-за этого не останавливаются. Не поднял — цель без него
-        (system.awg_down, Ш3.10)."""
+    def _router_lives(self) -> bool:
+        """Режим контейнера: маршрутизатор прежней цели жив — выходы и правила в его сети работают."""
         t = self.target
-        return isinstance(e, system.AwgFalling) and getattr(t, "kind", None) == "router" and not t.gone()
+        return getattr(t, "kind", None) == "router" and not t.gone()
 
     def _helpers_back(self) -> None:
         """Проход кончился раньше программ DNS и правил по доменам, а Docker им не нужен (Ш3.05): упавшую или зависшую поднять с
