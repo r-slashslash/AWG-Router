@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 import uuid
 
+from . import system
 from .i18n import Msg
 
 log = logging.getLogger("awgr.notify")
@@ -424,6 +425,7 @@ ENGINE_EVENTS = {
     "ev.guard_closed_wg": ("server", "guard_closed_wg"),      # то же у входа WireGuard (этап 2.2)
     "ev.awg_hand_stopped": ("server", "awg_hand_stopped"),    # остановлен командой Docker (этап 2.3, часть 1г)
     "ev.awg_gone": ("server", "awg_gone"),                    # контейнера нет (docker system prune; Ч2а2.01)
+    "ev.awg_down": ("server", "server_start_failed"),         # включён, но не запускается: порт занят (Ш3.10)
     "ev.wg_input_failed": ("server", "wg_input_failed"),
     "ev.socks_input_failed": ("server", "socks_input_failed"),      # вход SOCKS5 (этап 2.4, часть 3б)
     "ev.socks_port_failed": ("server", "socks_input_failed"),
@@ -510,13 +512,14 @@ def public_view(c: dict) -> dict:
 
 # сервер не работает — и почему: причина не на языке человека, но без неё ничего не понять (Ч6.17). Порт занят — словами
 WITH_REASON = ("wg_input_failed", "socks_input_failed", "server_start_failed")
-PORT_BUSY = re.compile(r"(?i)port is already allocated|address (?:already )?in use")
 
 
 def _reason(tx: dict, error) -> str:
+    if isinstance(error, Msg) and error.key == "srv.port_busy":
+        return " " + tx["port_busy"]
     if not isinstance(error, str) or not error.strip():
         return ""                       # Msg — перевод знает только браузер: подробности в «Событиях»
-    return " " + (tx["port_busy"] if PORT_BUSY.search(error) else error.strip()[:300])
+    return " " + (tx["port_busy"] if system.PORT_BUSY.search(error) else error.strip()[:300])
 
 
 def render(lang: str, key: str, host: str = "", **params) -> str:

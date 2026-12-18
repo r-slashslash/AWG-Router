@@ -272,6 +272,8 @@ jobs:
     needs: [draft, try]
     if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
     runs-on: ubuntu-latest
+    outputs:
+      made: ${{ steps.make.outputs.made }}
     permissions:
       contents: write
     env:
@@ -286,14 +288,27 @@ jobs:
         with:
           name: archive
 
+      # Есть ли черновик — спросить здесь и сейчас, а не взять ответ задания draft: тот дан до часа проверки try, и «Re-run failed jobs»
+      # повторяет его же. Загрузка файла не прошла, задание повторили — черновиков становилось два, один без архива; повтор старого
+      # прогона менял архив и коммит свежего черновика на прежние (Ш1.05). Не ответил GitHub — это не «черновика нет»
       - name: Create or refresh the draft
+        id: make
         env:
           TAG: ${{ needs.draft.outputs.tag }}
-          STATE: ${{ needs.draft.outputs.state }}
         run: |
           sha256sum -c awg-router.tar.gz.sha256
           cp "release-notes/$TAG.md" notes.md
-          if [ "$STATE" = draft ]; then
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "main has a newer commit, $head: the draft is made by its run" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if state=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>gh.err); then :
+          elif grep -qi "release not found" gh.err; then state=none
+          else cat gh.err; echo "::error::GitHub did not say whether $TAG is there"; exit 1; fi
+          if [ "$state" = published ]; then
+            echo "::error::$TAG is released already: nothing was changed in it"; exit 1
+          elif [ "$state" = draft ]; then
             gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file notes.md
             gh release upload "$TAG" awg-router.tar.gz awg-router.tar.gz.sha256 --clobber
             # список состава прошлого коммита — не к этому образу; новый приложит задание sbom-sign
@@ -302,6 +317,7 @@ jobs:
             gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AWG Router $TAG" \
               --notes-file notes.md awg-router.tar.gz awg-router.tar.gz.sha256
           fi
+          echo "made=1" >> "$GITHUB_OUTPUT"
           echo "Draft $TAG is ready: open Releases and press Publish." >> "$GITHUB_STEP_SUMMARY"
 
   # Список состава образа (SBOM) — отдельным заданием после черновика (Л5.01). syft — чужая программа; раньше её
@@ -348,7 +364,7 @@ jobs:
   # Файлы из задания sbom здесь только читаются как данные (jq) и подписываются.
   sbom-sign:
     needs: [draft, sbom, ready]         # файл списка — в черновик, а его делает ready
-    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' && needs.ready.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' && needs.ready.outputs.made == '1' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:

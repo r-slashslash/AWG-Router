@@ -2,7 +2,7 @@
 
 Запускается в сети сервера AWG: `nsenter -t PID -n -- python3 ctflush.py`, задание — JSON на stdin:
     {"clients": {IP клиента: {"old": путь, "new": путь}}, "lists": {id списка: [сети]}, "skip": [сети],
-     "quic": [IP клиентов, у которых поменялись правила по доменам]}
+     "quic": [IP клиентов, у которых поменялись правила по доменам], "marks": [метки выходов], "who": [IP клиентов]}
 или {"subnets": [сети]} — все записи отправителей из этих сетей (1.27.0: вход AmneziaWG сменил устройство — страж
 маршрутизатора встал или снят, и прежняя подмена адреса в записях соединений клиентов уже неверна); с "nonat": true —
 только записи без подмены адреса (новый маршрутизатор: пересылал без правил, Ф1-02); с "dport": порт — только записи
@@ -12,7 +12,9 @@
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
 пакет соединения идёт новым путём уже без прежней подмены адреса, сайт отвечает сбросом, и приложение подключается
 заново. Остальные соединения клиента не трогаются. Решения QUIC по имени сайта (ct mark с QUIC_CT_BIT) у клиентов из
-"quic" удаляются все: по адресу не видно, к какому правилу по доменам они относились.
+"quic" удаляются все: по адресу не видно, к какому правилу по доменам они относились. У клиентов из "who" — записи, чья
+метка соединения — выход из "marks" (его месячный лимит кончился, Ш2.11): балансировка и QUIC по имени держат выход у самого
+соединения.
 
 Без iproute2 и conntrack-tools: netlink (NETLINK_NETFILTER, ctnetlink) из стандартной библиотеки.
 Печатает JSON: {"seen": записей клиентов, "deleted": удалено}."""
@@ -181,9 +183,13 @@ def changed(job: dict, entries: list[dict]) -> list[dict]:
     skip = Nets(job.get("skip") or [])
     clients = job.get("clients") or {}
     quic = set(job.get("quic") or ())
+    who, marks = set(job.get("who") or ()), set(job.get("marks") or ())
     out = []
     for e in entries:
         c = clients.get(e["src"])
+        if e["src"] in who and e.get("mark", 0) & ~QUIC_CT_BIT in marks:
+            out.append(e)
+            continue
         if c is None and e["src"] not in quic:
             continue
         ip = int(ipaddress.IPv4Address(e["dst"]))
@@ -232,7 +238,7 @@ def main() -> None:
             if job.get("dport"):
                 todo = [e for e in todo if e["dport"] == job["dport"]]
         else:
-            mine = dump(s, frozenset(job.get("clients") or {}) | frozenset(job.get("quic") or ()))
+            mine = dump(s, frozenset(job.get("clients") or {}).union(job.get("quic") or (), job.get("who") or ()))
             todo = changed(job, mine)
         print(json.dumps({"seen": len(mine), "deleted": delete(s, todo)}))
 

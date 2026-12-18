@@ -1,6 +1,7 @@
 """Хранение настроек панели в /data/state.json."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -471,11 +472,17 @@ class Store:
         ещё не тронуто)."""
         p = os.path.join(os.path.dirname(self.path), RESTORING)
         if on:
-            with open(p, "w") as f:
-                f.write(f"{int(time.time())}\n")
-                f.flush()
-                os.fsync(f.fileno())
-            fsync_dir(os.path.dirname(p))
+            try:
+                with open(p, "w") as f:
+                    f.write(f"{int(time.time())}\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                fsync_dir(os.path.dirname(p))
+            except OSError:
+                # место кончилось на ней самой: пустой файл сказал бы при следующем запуске «восстановлено не полностью» (Ш3.03)
+                with contextlib.suppress(OSError):
+                    os.unlink(p)
+                raise
             return
         try:
             os.unlink(p)
