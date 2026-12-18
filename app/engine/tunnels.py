@@ -1035,6 +1035,7 @@ class TunnelsMixin:
         mk = month_key()
         patches: dict[tuple, dict] = {}
         names = {c["public_key"]: c.get("name") or c.get("ip") or c["public_key"][:8] for c in self.clients}
+        over = []               # лимит кончился сейчас, и трафик уходит: начатые соединения закрыть (limit_reached)
         found = [(None, r) for r in st["routing"]["rules"]]
         for pk, cp in st["clients"].items():
             if cp.get("rules_mode") == "custom":
@@ -1052,6 +1053,8 @@ class TunnelsMixin:
             p = {}
             if used >= q and r.get("quota_hit") != mk:
                 p["quota_hit"] = p["quota_warned"] = mk
+                if to != "notify":
+                    over.append((pk, r["id"], to))
                 if to == "notify":
                     self.event("warn", Msg("ev.rule_quota_notify", name=name, gb=gb))
                 elif to in ("direct", "block"):
@@ -1079,6 +1082,8 @@ class TunnelsMixin:
                         x.update({k: v for k, v in p.items() if v is not None})
                         for k in [k for k, v in p.items() if v is None]:
                             x.pop(k, None)
+            if over:
+                self.limit_reached(st, rules=over)      # до записи отметок: диск полон — соединения всё равно закрыты
             self.store.mutate(fn)
 
     def _monthly_report(self, st: dict) -> None:
@@ -1122,6 +1127,7 @@ class TunnelsMixin:
             return
         mk = month_key()
         patches: dict[str, dict] = {}
+        over: dict[str, str] = {}       # лимит кончился сейчас: выход → куда теперь (limit_reached)
         for u in st["upstreams"]:
             q = u.get("quota")
             if not q:
@@ -1133,6 +1139,8 @@ class TunnelsMixin:
             p = {}
             if used >= q and u.get("quota_hit") != mk:
                 p["quota_hit"] = p["quota_warned"] = mk
+                if fb:
+                    over[u["id"]] = to
                 if to is None:
                     self.event("warn", Msg("ev.upstream_quota_notify", name=u["name"], gb=gb, uid=u["id"]))
                 elif to in ("direct", "block"):
@@ -1155,4 +1163,6 @@ class TunnelsMixin:
                 for x in s["upstreams"]:
                     if x["id"] in patches:
                         x.update(patches[x["id"]])
+            if over:
+                self.limit_reached(st, exits=over)
             self.store.mutate(fn)

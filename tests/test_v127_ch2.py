@@ -818,14 +818,11 @@ class LatePathChangeTest(unittest.TestCase):
         self.assertEqual(self.flushed(), [["10.8.1.2"]])
 
     def test_the_handler_of_domain_rules_too(self):
-        with open(os.path.join(ROOT, "app", "engine", "sni.py"), encoding="utf-8") as f:
-            src = f.read()
-        i = src.index('drop = getattr(self, "_drop_sni", None)')
-        for gen, upto, want in ((3, 2, False), (3, 3, True), (3, 4, True)):
-            e, cfg = mock.Mock(_drop_sni={"gen": gen}, _drop_upto=upto), {}
-            part = src[i:src.index('cfg["drop"] = drop', i) + len('cfg["drop"] = drop')]
-            exec("\n".join(ln[8:] if ln.startswith(" " * 8) else ln for ln in part.splitlines()), {"self": e, "cfg": cfg})
-            self.assertEqual("drop" in cfg, want, (gen, upto))
+        """Посредник получает смену тем же проходом, что и правила ядра, — не раньше (test_v127_sh3.DropQueueTest)."""
+        for upto, want in ((0, []), (1, ["10.8.1.2"])):
+            e = self.e
+            e.sni, e._drops_sni, e._drop_at, e._drop_upto, e._sni_sent = None, {"10.8.1.2": {}}, {"10.8.1.2": 1}, upto, []
+            self.assertEqual([ip for d in e._sni_drops() for ip in d["clients"]], want, upto)
 
 
 # ----------------------------------------------------------------------------------- Ч1б.03: когда сбрасывать

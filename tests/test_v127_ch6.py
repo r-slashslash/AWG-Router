@@ -972,8 +972,8 @@ class DiedTest(da.LiveData):
             self.procs.append(p)
             return p
         for p in (mock.patch.object(dns_mod.subprocess, "Popen", side_effect=popen), mock.patch.object(dns_mod.time, "sleep"),
-                  mock.patch.object(dns_mod.time, "time", side_effect=lambda: self.now),
-                  mock.patch.object(engine_common.time, "time", side_effect=lambda: self.now),
+                  mock.patch.object(dns_mod, "clock", side_effect=lambda: self.now),
+                  mock.patch.object(engine_common, "clock", side_effect=lambda: self.now),
                   mock.patch.object(dns_mod, "_trim_log")):
             p.start()
             self.addCleanup(p.stop)
@@ -1036,17 +1036,20 @@ class DiedTest(da.LiveData):
         self.assertFalse(self.e._dns_hung())
         self.now += 20
         self.assertTrue(self.e._dns_hung())                     # и за минуту до цикла не дошла
-        self.beat(age=14)
+        self.beat()
         self.assertFalse(self.e._dns_hung())
-        self.beat(age=16)
+        self.now += 14
+        self.assertFalse(self.e._dns_hung())
+        self.now += 2
         self.assertTrue(self.e._dns_hung())
         self.assertEqual(self.go()[0], 2)
 
     def test_paused_machine_is_not_a_hang(self):
-        """Перенос VPS, скачок часов: пульс живой программы стар только до её следующей секунды — смотрим дважды."""
+        """Перенос VPS, `docker pause`: пульс живой программы прежний только до её следующей секунды — смотрим дважды."""
         self.go()
-        self.now += 100
         self.beat(age=40)
+        self.assertFalse(self.e._dns_hung())
+        self.now += 100
         # пульс обновляет только сам второй взгляд: sleep подменён у всего процесса, и поток другого теста, который в нём спит,
         # «оживлял» бы программу до первого взгляда
         dns_mod.time.sleep.side_effect = lambda s: self.beat() if s == 1.5 else None

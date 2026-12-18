@@ -281,13 +281,14 @@ class SniHeartbeatTest(unittest.TestCase):
         proc = mock.Mock()
         proc.poll.return_value = None
         eng.sni = engine.HelperRT(proc, "k", "h")
-        eng.sni.started = time.time() - 600
+        eng.sni.started -= 600
         open(engine.sni.SNI_BEAT, "a").close()
-        os.utime(engine.sni.SNI_BEAT, (time.time() - 300, time.time() - 300))
+        os.utime(engine.sni.SNI_BEAT, (1000, 1000))
+        eng.sni._beat = (os.stat(engine.sni.SNI_BEAT).st_mtime_ns, eng.sni.started)     # с тех пор пульс тот же
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(engine.sni, "SNI_WATCH_EVERY", 0.01):
             th = threading.Thread(target=eng._watch_sni, daemon=True)
             th.start()
-            self.assertTrue(eng.wake.wait(2))
+            self.assertTrue(eng.wake.wait(5))               # второй взгляд — через 1,5 с
             eng.stop_ev.set()
             th.join(2)
         proc.kill.assert_called()

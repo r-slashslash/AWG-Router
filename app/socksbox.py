@@ -16,7 +16,8 @@
   0640: root пишет, группа программы читает), ctl.sock — сокет управления, socks.log — её журнал,
   guard.nft — файл стража (его пишет панель до контейнера; нет — программа не запускается, socksstart).
 
-Порт открывает панель в сети хоста (socksinput.listen_sockets: TCP и UDP, IPv4 и IPv6 на одном номере) и передаёт программе
+Порт открывает панель в сети хоста (socksinput.listen_sockets: TCP и UDP, IPv4 и IPv6 на одном номере, и восемь следующих
+портов UDP — запасные: второму и следующим логинам с одного адреса, Ш2.01) и передаёт программе
 по сокету управления **только после стража** (С25, Engine._sync_socks_port): вход видит настоящий адрес каждого клиента, а
 пока стража нет, порт не слушает никто. Себе панель сокетов не оставляет: программа перезапустилась — следующий проход видит
 по stats, что порта у неё нет, и открывает его снова."""
@@ -131,14 +132,37 @@ def tcp_ports_in_use(paths=("/proc/net/tcp", "/proc/net/tcp6")) -> set[int]:
 
 def pick_port(avoid=(), used: set[int] | None = None) -> int:
     """Случайный порт 1000–9999, свободный и для TCP, и для UDP: не порт AmneziaWG, WireGuard и панели (avoid), не их
-    исключения (system.AWG_AVOID, AWG_RESERVED). Не 1080 и не другой «известный» порт прокси — его сканеры пробуют первым."""
+    исключения (system.AWG_AVOID, AWG_RESERVED). Не 1080 и не другой «известный» порт прокси — его сканеры пробуют первым.
+    Сначала — те, за которыми свободны и все запасные (reserve)."""
     from . import wginput
     used = (wginput.udp_ports_in_use() | tcp_ports_in_use()) if used is None else used
     bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | {1080}
     free = [p for p in range(1000, 10000) if p not in bad]
     if not free:
         raise system.SysError(Msg("sys.socks_no_port"))
-    return random.choice(free)
+    return random.choice([p for p in free if not bad.intersection(socksinput.extra_ports(p))] or free)
+
+
+def reserve(port: int, avoid=()) -> list[int]:
+    """Запасные порты UDP порта прокси (Ш2.01) мимо портов других серверов (avoid) и тех, что заняты другими протоколами по
+    обычаю (system.AWG_AVOID, AWG_RESERVED)."""
+    bad = system.AWG_AVOID | system.AWG_RESERVED | {int(p) for p in avoid if p}
+    return [p for p in socksinput.extra_ports(port) if p not in bad]
+
+
+def give_way(port: int) -> bool:
+    """Порт понадобился другому серверу, а программа входа держит его запасным (Ш2.01): отдать сразу — запасной не важнее
+    порта, вписанного человеком или взятого из копии. Порт самого прокси не отдаётся. → свободен ли теперь."""
+    hd = None if config.DRY_RUN else host_dir()
+    if not hd:
+        return False
+    try:
+        got = control(hd, {"op": "stats"}, timeout=2)
+        if port not in (got.get("udp") or []) or port in (got.get("tcp") or []):
+            return False
+        return port not in control(hd, {"op": "release", "udp": [port]}, timeout=2)["udp"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def new_server(hd: str, after: str | None, busy=(), avoid=(), used: set[int] | None = None) -> awgserver.ServerConf:
@@ -221,21 +245,23 @@ class PortBusy(OSError):
     """Порт держит другая программа (решения Ч, Ч3б.05) — не «программа входа не ответила»: её порт снаружи не открывать."""
 
 
-def _listen(port: int) -> list:
-    """Сокеты порта входа (socksinput.listen_sockets): занят другой программой — PortBusy."""
+def _listen(port: int, udp=(), have=()) -> list:
+    """Сокеты порта входа (socksinput.listen_sockets: udp — запасные порты, have — что у программы уже есть): занят другой
+    программой — PortBusy."""
     try:
-        return socksinput.listen_sockets(int(port))
+        return socksinput.listen_sockets(int(port), extra=udp, have=have)
     except OSError as e:
         if e.errno == errno.EADDRINUSE:
             raise PortBusy(*e.args) from None
         raise
 
 
-def port_busy(port: int) -> OSError | None:
+def port_busy(port: int, own=()) -> OSError | None:
     """Почему порт не открыть прямо сейчас и для TCP, и для UDP (None — свободен): те же сокеты, что потом получит программа.
-    Проверка «занят» по спискам портов не видит чужой сокет на одном адресе или гонку."""
+    Проверка «занят» по спискам портов не видит чужой сокет на одном адресе или гонку. own — порты UDP самой программы входа:
+    новый порт прокси бывает одним из прежних запасных."""
     try:
-        socks = _listen(port)
+        socks = _listen(port, have={("udp", p) for p in own})
     except OSError as e:
         return e
     for x in socks:
@@ -245,6 +271,17 @@ def port_busy(port: int) -> OSError | None:
 
 def port_free(port: int) -> bool:
     return port_busy(port) is None
+
+
+def udp_free(port: int) -> bool:
+    """Свободен ли порт для UDP — запасному порту больше ничего не нужно (Ш2.01)."""
+    try:
+        socks = _listen(port, have={("tcp", int(port))})
+    except OSError:
+        return False
+    for x in socks:
+        x.close()
+    return True
 
 
 def _conf(hd: str, after: str | None, busy, avoid, done: list) -> awgserver.ServerConf | None:
@@ -606,13 +643,17 @@ def control(hd: str, msg: dict, fds=(), timeout: float | None = None) -> dict:
     return socksinput.control(ctl_path(hd), msg, fds, timeout=timeout)
 
 
-def hand_port(hd: str, port: int) -> dict:
-    """Открыть порт в сети хоста (TCP и UDP) и передать программе (С25). Свои копии сокетов панель сразу закрывает: порт
-    держит программа, а её смерть его освобождает — следующий проход откроет снова. PortBusy — порт занят другой программой;
-    прочий OSError — программа не ответила (порт она при этом могла и взять)."""
-    socks = _listen(port)
+def hand_port(hd: str, port: int, udp=(), got: dict | None = None) -> dict:
+    """Открыть порт в сети хоста (TCP и UDP) и запасные порты (udp; занятые — без них) и передать программе (С25); что у неё
+    уже есть (got — её stats) — не открывать, а назвать: оно остаётся, а лишнее она закроет. Свои копии сокетов панель сразу
+    закрывает: порт держит программа, а её смерть его освобождает — следующий проход откроет снова. PortBusy — порт занят другой
+    программой; прочий OSError — программа не ответила (порт она при этом могла и взять)."""
+    got = got or {}
+    keep = {"tcp": [p for p in got.get("tcp") or [] if p == port],
+            "udp": [p for p in got.get("udp") or [] if p == port or p in udp]}
+    socks = _listen(port, udp, {(k, p) for k, x in keep.items() for p in x})
     try:
-        return control(hd, {"op": "listen"}, [s.fileno() for s in socks])
+        return control(hd, {"op": "listen", **({"keep": keep} if keep["tcp"] or keep["udp"] else {})}, [s.fileno() for s in socks])
     finally:
         for s in socks:
             s.close()
@@ -644,8 +685,8 @@ def online(stats: dict) -> int:
 
 
 def port_ok(stats: dict, port: int) -> bool:
-    """Программа слушает ровно этот порт и TCP, и UDP (по её stats)."""
-    return stats.get("tcp") == [int(port)] and stats.get("udp") == [int(port)]
+    """Программа слушает этот порт и TCP, и UDP, и никакого другого TCP (по её stats; запасные порты UDP — отдельно)."""
+    return stats.get("tcp") == [int(port)] and int(port) in (stats.get("udp") or [])
 
 
 # --------------------------------------------------------------------------------- «Принимать подключения»: файрвол
@@ -655,6 +696,7 @@ def port_ok(stats: dict, port: int) -> bool:
 # - таблица `inet awgr_sport` (правило «готово к IPv6»: inet): одна «Из локальной сети» — к порту (TCP и UDP) с остальных
 #   адресов отброшено без ответа (сканер не видит, что порт есть); одна «Из интернета» — отброшено с локальных; обе — таблицы
 #   нет. Локальные — те же, что у программы: socksinput.LOCAL_NETS и адреса самого сервера (fib saddr type local);
+# - запасные порты UDP (Ш2.01) — под той же таблицей и с теми же правилами, но только UDP: TCP того же номера — чей угодно;
 # - правила INPUT с пометкой `awgr-socks-<порт>-<all|local>` (iptables и ip6tables; раньше общих запретов ufw и любого
 #   файрвола на iptables, но после запретов по адресу — _fw_spot): «Из интернета» — порт всем, одна «Из локальной сети» — только с петли и частных сетей. Своё панель узнаёт по
 #   пометке: правило человека с тем же портом не тронет, а прежний порт и прежний набор убирает по факту.
@@ -677,35 +719,55 @@ def _nets(version: int, loopback: bool = True) -> list[str]:
     return [str(n) for n in socksinput.LOCAL_NETS if n.version == version and (loopback or not n.is_loopback)]
 
 
-def fw_ruleset(port: int, accept: dict, also=()) -> str | None:
+def _set(ports) -> str:
+    """Порты для правила nftables: один — числом, несколько — набором."""
+    ps = sorted({int(p) for p in ports})
+    return str(ps[0]) if len(ps) == 1 else f"{{ {', '.join(map(str, ps))} }}"
+
+
+def fw_ruleset(port: int, accept: dict, also=(), udp=()) -> str | None:
     """Таблица inet awgr_sport (одной транзакцией вместо прежней) или None — обе галочки: отбрасывать нечего. also — порты,
     которые программа ещё слушает (смена порта: прежний закрыт той же таблицей, пока программа его не отпустила — этап 2.4,
-    часть 5, Н16)."""
+    часть 5, Н16). udp — запасные порты UDP, нынешние и те, что программа ещё держит (Ш2.01)."""
     if accept.get("internet") and accept.get("local"):
         return None
-    more = sorted({int(p) for p in also} - {int(port)})
-    dport = f"{{ {', '.join(str(p) for p in (int(port), *more))} }}" if more else str(int(port))
+    ports = {int(port), *(int(p) for p in also)}
+    more = {int(p) for p in udp} - ports
+    tag = f'jump sport comment "{fw_tag(port, accept)}"\n'
     verdict = "accept" if not accept.get("internet") else "drop"
     tail = "\t\tdrop\n" if not accept.get("internet") else ""
     return (f"table inet {FW_TABLE}\ndelete table inet {FW_TABLE}\ntable inet {FW_TABLE} {{\n"
             f"\tset local4 {{\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(4))} }}\n\t}}\n"
             f"\tset local6 {{\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(6))} }}\n\t}}\n"
             f"\tchain input {{\n\t\ttype filter hook input priority filter - 10; policy accept;\n"
-            f"\t\tmeta l4proto {{ tcp, udp }} th dport {dport} jump sport comment \"{fw_tag(port, accept)}\"\n\t}}\n"
+            f"\t\tmeta l4proto {{ tcp, udp }} th dport {_set(ports)} {tag}"
+            + (f"\t\tudp dport {_set(more)} {tag}" if more else "") + "\t}\n"
             f"\tchain sport {{\n\t\tfib saddr type local {verdict}\n\t\tip saddr @local4 {verdict}\n"
             f"\t\tip6 saddr @local6 {verdict}\n{tail}\t}}\n}}\n")
 
 
-def fw_rules(port: int, accept: dict) -> dict[str, list[str]]:
+def _spans(ports) -> list[str]:
+    """Порты для --dport: подряд идущие — одним «от:до»."""
+    out: list[list[int]] = []
+    for p in sorted({int(p) for p in ports}):
+        if out and out[-1][1] == p - 1:
+            out[-1][1] = p
+        else:
+            out.append([p, p])
+    return [str(a) if a == b else f"{a}:{b}" for a, b in out]
+
+
+def fw_rules(port: int, accept: dict, udp=()) -> dict[str, list[str]]:
     """Правила INPUT порта (без «-I INPUT»): {"iptables": […], "ip6tables": […]}. «Из интернета» — порт всем (одну «Из
     интернета» дотягивает таблица: локальных она отбрасывает); одна «Из локальной сети» — петля (с неё же — адреса самого
-    сервера) и частные сети."""
+    сервера) и частные сети. udp — запасные порты: только UDP."""
     tag = fw_tag(port, accept)
+    dports = [("tcp", str(int(port))), *(("udp", x) for x in _spans([port, *udp]))]
     out = {}
     for tool, ver in (("iptables", 4), ("ip6tables", 6)):
         srcs = [""] if accept.get("internet") else ["-i lo "] + [f"-s {n} " for n in _nets(ver, loopback=False)]
-        out[tool] = [f"{src}-p {proto} --dport {int(port)} -m comment --comment {tag} -j ACCEPT"
-                     for src in srcs for proto in ("tcp", "udp")]
+        out[tool] = [f"{src}-p {proto} --dport {dport} -m comment --comment {tag} -j ACCEPT"
+                     for src in srcs for proto, dport in dports]
     return out
 
 
@@ -715,6 +777,11 @@ def fw_rules(port: int, accept: dict) -> dict[str, list[str]]:
 # ufw-before-input (ufw6-… у IPv6), общий отказ — после неё. Меняется всё одной транзакцией iptables-restore: порта без
 # правила не бывает ни на миг, и правило, вставленное в этот миг кем-то ещё, не заденет.
 FW_FAILED = "its INPUT rules were refused: "     # начало строки fw_sync: правило не встало (Ч3б.04)
+FW_TRIES = 3                                     # столько раз ставим, если файрвол в тот же миг меняет кто-то ещё (Ш2.08)
+# цели, которые пакета не решают: он идёт дальше по цепочке (Ш2.07)
+FW_PASS_BY = frozenset({"", "ACCEPT", "RETURN", "LOG", "NFLOG", "ULOG", "MARK", "CONNMARK", "SET", "TCPMSS", "TRACE", "CT", "NOTRACK",
+                        "AUDIT", "SECMARK", "CONNSECMARK", "DSCP", "TOS", "TTL", "HL", "ECN", "CLASSIFY", "LED", "CHECKSUM",
+                        "RATEEST", "TEE", "HMARK", "IDLETIMER", "ufw-before-logging-input", "ufw6-before-logging-input"})
 _FW_READ = ('for T in iptables ip6tables; do command -v "$T" >/dev/null 2>&1 || continue; echo "AWGR_FW $T"; '
             '"$T" -w 5 -S 2>&1 || echo AWGR_FW_FAIL; done; [ -s /proc/net/if_inet6 ] && echo "AWGR_FW v6"; exit 0')
 
@@ -732,18 +799,41 @@ def _fw_key(r: list[str]) -> tuple:
     return tuple(_fw_arg(r, f) for f in ("-s", "-i", "-p", "--dport", "--comment", "-j"))
 
 
-def _fw_other_port(r: list[str], port: int) -> bool:
-    """Правило только о других портах или не о TCP и UDP — пакета к порту прокси не касается."""
-    if (_fw_arg(r, "-p") or "tcp") not in ("tcp", "udp"):
+def _fw_other_port(r: list[str], port: int, udp=()) -> bool:
+    """Правило только о других портах или не о TCP и UDP — пакета к порту прокси (и к запасным, UDP) не касается."""
+    proto = _fw_arg(r, "-p") or ""
+    if proto not in ("", "tcp", "udp"):
         return True
     ports = _fw_arg(r, "--dport", "--dports")
     if not ports:
         return False
+    ours = (port,) if proto == "tcp" else (port, *udp)
     for x in ports.split(","):
         lo, _, hi = x.partition(":")
-        if not lo.isdigit() or not (hi or lo).isdigit() or int(lo) <= port <= int(hi or lo):
+        if not lo.isdigit() or not (hi or lo).isdigit() or any(int(lo) <= p <= int(hi or lo) for p in ours):
             return False
     return True
+
+
+def _fw_odd(r: list[str]) -> bool:
+    """Правило только о пакетах, которыми обычное подключение не начинается (Ш2.07): испорченные, вторые куски (-f), TCP с
+    флагами, при которых первого пакета (один SYN) оно не касается, — наборы «против сканеров» (NULL, XMAS, SYN+FIN) и «новое
+    соединение не с SYN»."""
+    state = _fw_arg(r, "--ctstate", "--state")
+    if state and set(state.split(",")) <= {"INVALID", "UNTRACKED"}:
+        return True
+    if any(w in ("-f", "--fragment") and (i == 0 or r[i - 1] != "!") for i, w in enumerate(r)):
+        return True
+    if "--syn" in r:
+        i = r.index("--syn")
+        return i > 0 and r[i - 1] == "!"
+    if "--tcp-flags" not in r[:-2]:
+        return False
+    i = r.index("--tcp-flags")
+    mask, flags = (set() if x == "NONE" else {"FIN", "SYN", "RST", "PSH", "ACK", "URG"} if x == "ALL" else set(x.split(","))
+                   for x in r[i + 1:i + 3])
+    hit = ({"SYN"} & mask) == flags
+    return hit == (i > 0 and r[i - 1] == "!")
 
 
 def _fw_words(line: str) -> list[str]:
@@ -754,32 +844,33 @@ def _fw_words(line: str) -> list[str]:
     return line.split()[2:]
 
 
-def _fw_means(r: list[str], port: int, chains: dict[str, list[str]], seen: tuple = ()) -> str:
+def _fw_means(r: list[str], port: int, chains: dict[str, list[str]], seen: tuple = (), udp=()) -> str:
     """Что чужое правило значит для порта прокси: "ban" — отказ по адресу отправителя, "refuse" — может отказать любому, "" —
     никому или порта не касается. Своя цепочка — по её содержимому: одни запреты по адресу (CrowdSec, своя MYBANS) — тоже
-    "ban", иначе панель поднимала бы своё правило над ней."""
+    "ban", иначе панель поднимала бы своё правило над ней. Чего обычное подключение не касается (_fw_odd) и что пакета не
+    решает (FW_PASS_BY), — "": иначе правило панели вставало бы над ним и над всеми запретами ниже (Ш2.07)."""
     act = _fw_arg(r, "-j", "-g") or ""
     if act in ("ufw-before-input", "ufw6-before-input") or act.startswith("f2b-"):
         return "ban"
-    if act in ("", "ACCEPT", "RETURN", "LOG", "NFLOG", "ufw-before-logging-input", "ufw6-before-logging-input"):
+    if act in FW_PASS_BY:
         return ""
     ipset = r[r.index("--match-set") + 2] if "--match-set" in r[:-2] and _fw_arg(r, "--match-set") else ""
     if _fw_arg(r, "-s", "--src-range", "--src-cc") or "src" in ipset.split(","):
         return "ban"
-    if _fw_other_port(r, port) or _fw_arg(r, "--ctstate", "--state") == "INVALID":
+    if _fw_other_port(r, port, udp) or _fw_odd(r):
         return ""
     if act not in chains or act in seen:
         return "refuse"
-    got = {_fw_means(_fw_words(x), port, chains, (*seen, act)) for x in chains[act]}
+    got = {_fw_means(_fw_words(x), port, chains, (*seen, act), udp) for x in chains[act]}
     return "refuse" if "refuse" in got else "ban" if "ban" in got else ""
 
 
-def _fw_spot(rules: list[list[str]], port: int, chains: dict[str, list[str]]) -> tuple[int, int]:
+def _fw_spot(rules: list[list[str]], port: int, chains: dict[str, list[str]], udp=()) -> tuple[int, int]:
     """Где стоять нашим правилам среди чужих: после первых lo (все запреты по адресу отправителя) и не позже первых hi —
     дальше правило, которое может отказать любому."""
     lo = 0
     for i, r in enumerate(rules):
-        what = _fw_means(r, port, chains)
+        what = _fw_means(r, port, chains, udp=udp)
         if what == "refuse":
             return lo, i
         if what == "ban":
@@ -787,7 +878,7 @@ def _fw_spot(rules: list[list[str]], port: int, chains: dict[str, list[str]]) ->
     return lo, len(rules)
 
 
-def _fw_restore(have: list[str], want: list[str], port: int) -> str | None:
+def _fw_restore(have: list[str], want: list[str], port: int, udp=()) -> str | None:
     """Вход iptables-restore -n: наши правила — нужные и на своём месте (_fw_spot); None — так и стоит. have — строки
     `iptables -S`, want — правила без «-A INPUT» (fw_rules)."""
     chains: dict[str, list[str]] = {}
@@ -796,7 +887,7 @@ def _fw_restore(have: list[str], want: list[str], port: int) -> str | None:
             chains.setdefault(x.split(None, 2)[1], []).extend([x] if x[1] == "A" else [])
     rows = [(x, _fw_words(x)) for x in chains.pop("INPUT", [])]
     ours = [(x, r) for x, r in rows if (_fw_arg(r, "--comment") or "").startswith(FW_TAG + "-")]
-    lo, hi = _fw_spot([r for x, r in rows if (x, r) not in ours], port, chains)
+    lo, hi = _fw_spot([r for x, r in rows if (x, r) not in ours], port, chains, udp)
     before = []                         # сколько чужих правил перед каждым нашим
     n = 0
     for x, r in rows:
@@ -811,33 +902,43 @@ def _fw_restore(have: list[str], want: list[str], port: int) -> str | None:
                       *(f"-I INPUT {lo + 1} {r}" for r in reversed(want)), "COMMIT"]) + "\n"
 
 
-def _fw_input(native, port: int, accept: dict) -> list[str]:
+def _fw_input(native, port: int, accept: dict, udp=()) -> list[str]:
     """Правила INPUT порта (iptables и ip6tables) — по факту: те ли и на месте ли. → строки; отказ — FW_FAILED (порт при этом
-    отдаётся: без файрвола на сервере он открыт и так). ip6tables без IPv6 в ядре правил не принимает — это не отказ."""
-    out = native(["sh", "-c", _FW_READ], check=False, timeout=30).stdout or ""
-    v6 = "AWGR_FW v6" in out.splitlines()
-    parts = {p.split("\n", 1)[0].strip(): p.split("\n")[1:] for p in out.split("AWGR_FW ")[1:]}
-    want, done, bad = fw_rules(port, accept), [], []
-    for tool in ("iptables", "ip6tables"):
-        have = parts.get(tool)
-        if have is None:
-            continue                    # такого файрвола на сервере нет
-        why = None
-        if "AWGR_FW_FAIL" in have:
-            why = next((x for x in have if x and not x.startswith(("#", "-", "AWGR_FW"))), "?")
-        else:
-            text = _fw_restore(have, want[tool], port)
-            if text:
-                q = shlex.quote(text)
-                p = native(["sh", "-c", f"printf %s {q} | {tool}-restore -w 5 -n 2>/dev/null || "
-                                        f"printf %s {q} | {tool}-restore -n 2>&1"], check=False, timeout=30)
-                if p.returncode != 0:
-                    why = next((x for x in (p.stdout or p.stderr or "").splitlines() if x.strip() and x[0] != "#"), "?")
-                else:
-                    done.append(f"its INPUT rules ({tool}) are put after the server's own bans by address")
-        if why and (tool == "iptables" or v6):
-            bad.append(f"{tool}: {why.strip()[:200]}")
-    return done + ([FW_FAILED + "; ".join(bad)] if bad else [])
+    отдаётся: без файрвола на сервере он открыт и так). ip6tables без IPv6 в ядре правил не принимает — это не отказ.
+    Записали — читаем снова (Ш2.08): между чтением и записью правила мог сменить fail2ban, ufw или человек — номер строки
+    устарел, наше встало выше запрета или не встало вовсе. Не так — ещё раз, до FW_TRIES; отказ — только после них."""
+    want, done, why = fw_rules(port, accept, udp), {}, {}
+    for n in range(FW_TRIES + 1):
+        out = native(["sh", "-c", _FW_READ], check=False, timeout=30).stdout or ""
+        v6 = "AWGR_FW v6" in out.splitlines()
+        parts = {p.split("\n", 1)[0].strip(): p.split("\n")[1:] for p in out.split("AWGR_FW ")[1:]}
+        again = False
+        for tool in ("iptables", "ip6tables"):
+            have = parts.get(tool)
+            if have is None or tool == "ip6tables" and not v6 and tool in why:
+                continue                # такого файрвола на сервере нет; IPv6 нет — правил он не примет, сколько ни проси
+            if "AWGR_FW_FAIL" in have:
+                why[tool] = next((x for x in have if x and not x.startswith(("#", "-", "AWGR_FW"))), "?")
+                continue
+            text = _fw_restore(have, want[tool], port, udp)
+            if not text:
+                why.pop(tool, None)
+                continue
+            if n == FW_TRIES:
+                why.setdefault(tool, "the rules keep changing")
+                continue
+            again = True
+            q = shlex.quote(text)
+            p = native(["sh", "-c", f"printf %s {q} | {tool}-restore -w 5 -n 2>/dev/null || "
+                                    f"printf %s {q} | {tool}-restore -n 2>&1"], check=False, timeout=30)
+            if p.returncode != 0:
+                why[tool] = next((x for x in (p.stdout or p.stderr or "").splitlines() if x.strip() and x[0] != "#"), "?")
+            else:
+                done[tool] = f"its INPUT rules ({tool}) are put after the server's own bans by address"
+        if not again:
+            break
+    bad = [f"{tool}: {x.strip()[:200]}" for tool, x in why.items() if tool == "iptables" or v6]
+    return [*done.values(), *([FW_FAILED + "; ".join(bad)] if bad else [])]
 
 
 def _fw_drop_script() -> str:
@@ -862,17 +963,18 @@ def fw_nft_ok(port: int, accept: dict) -> bool:
     return p.returncode == 0 and f'"{fw_tag(port, accept)}"' in (p.stdout or "")
 
 
-def fw_sync(port: int, accept: dict, native=None, also=()) -> list[str]:
+def fw_sync(port: int, accept: dict, native=None, also=(), udp=(), old_udp=()) -> list[str]:
     """Файрвол порта (оба слоя на хосте) — таким, как нужно: сначала таблица (закрывающее — раньше открывающего: снятая
     «Из интернета» закрывает порт до того, как правило INPUT его откроет), потом правила INPUT. Таблица не встала —
     исключение (тот, кто зовёт, порт программе не передаёт), правило INPUT — строка FW_FAILED. also — порты, которые
-    программа ещё слушает (fw_ruleset). → что сделано, строками."""
-    text = fw_ruleset(port, accept, also)
+    программа ещё слушает (fw_ruleset); udp — запасные порты UDP (Ш2.01), old_udp — прежние запасные, которых программа ещё не
+    отпустила: их только закрывает таблица. → что сделано, строками."""
+    text = fw_ruleset(port, accept, also, (*udp, *old_udp))
     _nft_host(text or f"table inet {FW_TABLE}\ndelete table inet {FW_TABLE}\n")
     done = [f"the SOCKS5 port {int(port)}: " + ("only from the local network" if not accept.get("internet") else
                                                 "only from the internet" if not accept.get("local") else
                                                 "from the internet and the local network")]
-    return done + _fw_input(native or _host_native(), int(port), accept)
+    return done + _fw_input(native or _host_native(), int(port), accept, tuple(udp))
 
 
 def fw_drop(native=None) -> list[str]:

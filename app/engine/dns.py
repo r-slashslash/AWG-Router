@@ -12,7 +12,7 @@ import time
 from .. import config, dnsaddr, domains, nftgen, protos, system
 from ..i18n import Msg
 from ..users import client_dns, dns_encrypt
-from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, log
+from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, clock, log
 
 DNSPROXY = os.path.join(APP_DIR, "dnsproxy_rec.py")      # TEMPORARY: audit stand sh/3
 DNS_CONF = os.path.join(RUN_DIR, "dns.json")
@@ -419,22 +419,9 @@ class DnsMixin:
                     d.proc.kill()
 
     def _dns_hung(self) -> bool:
-        """Процесс жив, но цикл событий стоит: файл пульса (dnsproxy.py обновляет его каждую секунду) старше DNS_HANG. Пульса нет
-        вовсе — программа ещё не дошла до цикла. Смотрим дважды: после паузы всей машины (перенос VPS на другой сервер) или
-        скачка часов пульс живой программы тоже старый — но только первую секунду."""
+        """Программа DNS жива, но её цикл событий стоит (HelperRT.hung)."""
         d = self.dns
-        if not d or time.time() - d.started < DNS_HANG:
-            return False
-
-        def stale() -> bool:
-            try:
-                return time.time() - os.stat(DNS_BEAT).st_mtime > DNS_HANG
-            except OSError:
-                return time.time() - d.started > DNS_HANG * 4
-        if not stale():
-            return False
-        time.sleep(1.5)
-        return d.proc.poll() is None and stale()
+        return bool(d) and d.hung(DNS_BEAT, DNS_HANG)
 
     def _sync_dns(self, t: system.Target, st: dict) -> None:
         """Держит dnsproxy.py запущенным, пока включён «DNS на сервере»: одна программа на клиентов всех протоколов (один
@@ -505,7 +492,7 @@ class DnsMixin:
                 json.dump(cfg, f)
             os.replace(DNS_CONF + ".tmp", DNS_CONF)
         if d is None:
-            wait = DNS_PAUSE - (time.time() - self._dns_retry)
+            wait = DNS_PAUSE - (clock() - self._dns_retry) if self._dns_retry else 0     # 0.0 — запустить сразу
             if wait > 0:
                 # упала сразу после запуска: следующая попытка позже. Сказать, а не промолчать: без состояния вкладка «Сервер»
                 # не писала о DNS ничего, хотя имён не было ни у кого (Ч1а.02); ошибку запуска с подробностями не затирать
@@ -514,7 +501,7 @@ class DnsMixin:
                     self.dns_state = {"state": "error", "listen": state["listen"], "port": DNS_PORT,
                                       "error": Msg("dns.restart_wait", s=max(1, round(wait)))}
                 return
-            self._dns_retry = time.time()
+            self._dns_retry = clock()
             try:
                 os.unlink(DNS_BEAT)         # пульс прошлого процесса: с ним присмотр убил бы новый, пока тот разбирает списки
             except OSError:
@@ -548,10 +535,10 @@ class DnsMixin:
     def _dns_died(self, d: HelperRT) -> None:
         """Программа DNS упала или зависла. Проработала DNS_LIVED — запустить сразу, в этом же проходе; пауза (DNS_PAUSE) — только
         упавшей тут же. Событие — не чаще раза в минуту: падает раз за разом — не поток строк."""
-        now = time.time()
+        now = clock()
         if now - d.started >= DNS_LIVED:
             self._dns_retry = 0.0
-        if now - getattr(self, "_dns_died_at", 0.0) >= 60:
+        if now - getattr(self, "_dns_died_at", -60.0) >= 60:
             self._dns_died_at = now
             self.event("warn", Msg("ev.dns_died"))
 

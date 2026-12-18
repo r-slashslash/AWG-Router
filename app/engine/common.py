@@ -22,6 +22,13 @@ HELD = "held"
 KERNEL_MIN = 3           # старший номер версии модуля ядра, с которой он понимает AWG 3.1
 
 
+def clock() -> float:
+    """Часы для «сколько прошло»: назад не ходят. Настенные (time.time) переводят синхронизация времени и руки — пауза перед
+    запуском программы растягивалась на весь сдвиг, а зависшая не замечалась, пока часы не догонят (Ш3.04). Бывают меньше минуты
+    (сервер только загрузился): «не запускали» — отдельно (0.0), а не «давно»."""
+    return time.monotonic()
+
+
 def _sha(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()[:16]
 
@@ -62,8 +69,30 @@ class UpRT:
 
 
 class HelperRT:
-    """Запущенный вспомогательный процесс (sniproxy.py)."""
+    """Запущенный вспомогательный процесс (sniproxy.py, dnsproxy.py). started — по clock()."""
 
     def __init__(self, proc: subprocess.Popen, key: str, cfg_hash: str):
         self.proc, self.key, self.cfg_hash = proc, key, cfg_hash
-        self.started = time.time()
+        self.started = clock()
+        self._beat: tuple = (None, self.started)     # пульс (mtime файла) и с какого времени он такой
+
+    def _still(self, path: str, secs: float) -> bool:
+        """Пульс не меняется дольше secs (ни одного ещё не было — secs × 4: программа разбирает списки). Время файла — только
+        «тот же или новый»: сравнивать его с часами нельзя, их переводят."""
+        try:
+            m = os.stat(path).st_mtime_ns
+        except OSError:
+            m = None
+        now = clock()
+        if m != self._beat[0]:
+            self._beat = (m, now)
+        return now - self._beat[1] > (secs if m is not None else secs * 4)
+
+    def hung(self, path: str, secs: float) -> bool:
+        """Процесс жив, но его цикл событий стоит: пульс path (программа обновляет его раз в секунду) прежний дольше secs.
+        Смотрим дважды: после паузы всей машины (перенос VPS на другой сервер, `docker pause`) он прежний и у живой программы —
+        но только первую секунду."""
+        if not self._still(path, secs):
+            return False
+        time.sleep(1.5)
+        return self.proc.poll() is None and self._still(path, secs)

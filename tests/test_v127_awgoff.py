@@ -716,7 +716,7 @@ class EngineOffTest(TmpData):
 
     def test_reconcile_passes_the_switch(self):
         src = read("app", "engine", "__init__.py")
-        self.assertIn("system.discover(awg_on=self.awg_on(st), missing_ok=True)", src)
+        self.assertIn("system.discover(awg_on=self.awg_on(st), missing_ok=True, live=self._router_lives())", src)
         a = src.index("self._sync_awg_switch(t, st)")
         self.assertLess(a, src.index("self._sync_wg_input(t, st)"))
         self.assertLess(src.index("self._applied_closed = tuple(system.closed_ifaces(t))"),
