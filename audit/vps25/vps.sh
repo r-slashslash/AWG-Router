@@ -643,8 +643,8 @@ socks)  # SOCKS5: включить, пользователи loc (с самог�
 reboot)  # настоящая перезагрузка: служба проб — до Docker
   sitecnt "$L/seg-$(date +%s).json"
   systemctl enable awgr25-probe.service >/dev/null 2>&1
-  mark "reboot in 20 s (mode $(nmode), $3)"
-  systemd-run --on-active=20 /bin/systemctl reboot >/dev/null 2>&1 && res "reboot in 20 s ($3)" ;;
+  mark "reboot in 90 s (mode $(nmode), $3)"
+  systemd-run --on-active=90 --timer-property=AccuracySec=1s /bin/systemctl reboot >/dev/null 2>&1 && res "reboot in 90 s ($3)" ;;
 
 post)  # $3 версия: после настоящей загрузки — панель, клиенты, что видит Docker
   while [ "$(cut -d. -f1 /proc/uptime)" -lt 150 ]; do sleep 5; done

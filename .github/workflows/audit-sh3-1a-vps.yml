@@ -122,7 +122,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   w2:
     if: ${{ !cancelled() && needs.ww1.result != 'skipped' }}
     needs: [ww1]
@@ -465,7 +465,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   p2:
     if: ${{ !cancelled() && needs.pw1.result != 'skipped' }}
     needs: [pw1]
