@@ -24,36 +24,11 @@ from app import config, socksbox, socksinput as si, system, users, wginput  # no
 from app.engine import HOST_NAT_EVERY  # noqa: E402
 import test_v127_ch5b as cb  # noqa: E402
 import test_v127_router as tr  # noqa: E402
+import test_v127_sh2 as sh2  # noqa: E402
 import test_v127_socks as ts  # noqa: E402
 
+tcp, udp, window = sh2.tcp, sh2.udp, sh2.window
 BOTH, LOCAL, NET, BAN, S = cb.BOTH, cb.LOCAL, cb.NET, cb.BAN, cb.S
-
-
-def udp(port, host="0.0.0.0"):
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.bind((host, port))
-    return u
-
-
-def tcp(port, host="0.0.0.0"):
-    t = socket.socket()
-    t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    t.bind((host, port))
-    t.listen(1)
-    return t
-
-
-def window(n=20):
-    """Порт, за которым ещё n свободны и для TCP, и для UDP: тесты меняют порт прокси внутри этого окна."""
-    for base in range(21_000, 60_000, 97):
-        try:
-            for p in range(base, base + n):
-                for s in (tcp(p), udp(p)):
-                    s.close()
-            return base
-        except OSError:
-            continue
-    raise RuntimeError("no free window of ports")
 
 
 # ------------------------------------------------------------------------- какие порты
@@ -406,7 +381,7 @@ class PassTest(unittest.TestCase):
         from app.api import backup
         self.run_pass()
         p = self.port + 6
-        self.assertEqual(backup._free_port(p, 51820, [self.port], wginput.udp_ports_in_use(("/proc/net/udp",))), p)
+        self.assertEqual(backup._free_port(p, 51820, [self.port], wginput.udp_ports_in_use(("/proc/net/udp", "/proc/net/udp6"))), p)
         self.assertEqual(self.has(), self.all(but=[p]))
 
     def test_the_program_restarted(self):
