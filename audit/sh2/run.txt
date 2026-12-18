@@ -1,13 +1,5 @@
-# круг 3: оба логина работают, проба исправления (turnfix.py), посредник
-c-nat3-r1
-c-nat3-r1-fix
-c-nat3-c1
-c-nat3-c1-fix
-c-nat3-c0
-c-nat3-c0-fix
-h-nat3-r1
-h-nat3-r1-fix
-h-nat3-c1-fix
-c-nat3-one
+# круг 4: посредник — лимит правила и обрыв сайта
 c-acct3
 h-acct3
+c-rst
+h-rst

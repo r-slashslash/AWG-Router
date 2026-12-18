@@ -164,14 +164,16 @@ print(n, end, f"{time.time() - t:.1f}s")
 
 
 def rst():
+    os.makedirs("/etc/netns/uexit", exist_ok=True)     # посредник даёт выходу имя: выход разрешает его сам
+    open("/etc/netns/uexit/hosts", "w").write(f"127.0.0.1 localhost\n{S2} site2.p5c\n")
     up, dead = g3b.setup()
     a, p = g3b.A, port()
     x = popen("usite", RSTSITE, S2, 80)
     g3b.add("rst-d", "rst-d", "direct")
     g3b.add("rst-e", "rst-e", f"up:{up}")
-    m = g3b.add("rst-m", "rst-m", "direct")
+    m = g3b.add("rst-m", "rst-m", f"up:{up}")
     lid = a.call("POST", "lists", {"kind": "domains", "source": "site2.p5c", "name": "rst-dom"}).get("id")
-    r = a.call("PUT", "clients/" + q(m), {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [lid], "outbound": "direct"}]})
+    r = a.call("PUT", "clients/" + q(m), {"outbound": f"up:{up}", "rules_mode": "custom", "rules": [{"lists": [lid], "outbound": "direct"}]})
     time.sleep(25)
     for who, what in (("-", "without a proxy"), ("rst-d", "Direct"), ("rst-e", "through an exit that is a SOCKS5 proxy (hev)"),
                       ("rst-m", "by a domain rule (the panel's own relay)")):
@@ -297,6 +299,8 @@ while True:
 
 def acct3():
     """Посредник правил по доменам: счёт и лимит правила у пользователя SOCKS5; сброс правил nft на хосте — выход SOCKS5 после него."""
+    os.makedirs("/etc/netns/uexit", exist_ok=True)     # посредник даёт выходу имя: выход разрешает его сам
+    open("/etc/netns/uexit/hosts", "w").write(f"127.0.0.1 localhost\n{S2} site2.p5c\n")
     up, _ = g3b.setup()
     a = g3b.A
     g3b.wport()
