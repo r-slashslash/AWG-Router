@@ -1,0 +1,70 @@
+# Временный стенд проверки Ч, часть 2а4 (AWG Router 1.27.0, код dec0615): сайт за мёртвым выходом по-настоящему (2а4.01),
+# окно Ч2а3.03 на veth (g02), C19 на чистой машине (g03a/b/c), обрыв смены порта с окном 75 с (g04), копии (g05–g07).
+# Режим контейнера — копия container_e2e.py router (audit/ch2a4/ce.py) со сценариями audit/ch2a4/s4c.py и s4b.py (помощники
+# частей 2а2 и 2а3). Итог — строки RESULT в журнале задания. Группы — словом «<группа>:» в сообщении коммита. Удалить вместе с
+# веткой audit-tmp-sh3-2a4 (удаляет владелец).
+name: audit-ch2a4
+on:
+  push:
+    branches: [audit-tmp-sh3-2a4]
+permissions:
+  contents: read
+jobs:
+  ctr:
+    if: contains(github.event.head_commit.message, 'ctr:')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {link: macvlan, os: ubuntu-24.04, only: g02}
+          - {link: veth, os: ubuntu-22.04, only: g02}
+          - {link: macvlan, os: ubuntu-24.04, only: g03a}
+          - {link: veth, os: ubuntu-22.04, only: g03a}
+          - {link: macvlan, os: ubuntu-24.04, only: g03b}
+          - {link: veth, os: ubuntu-22.04, only: g03b}
+          - {link: macvlan, os: ubuntu-24.04, only: g03c}
+          - {link: veth, os: ubuntu-22.04, only: g03c}
+          - {link: macvlan, os: ubuntu-24.04, only: g04}
+          - {link: veth, os: ubuntu-22.04, only: g04}
+          - {link: macvlan, os: ubuntu-24.04, only: g05}
+          - {link: veth, os: ubuntu-22.04, only: g05}
+          - {link: macvlan, os: ubuntu-24.04, only: g06}
+          - {link: veth, os: ubuntu-22.04, only: g06}
+          - {link: macvlan, os: ubuntu-24.04, only: g07}
+          - {link: veth, os: ubuntu-22.04, only: g07}
+          - {link: macvlan, os: ubuntu-24.04, only: g08}
+          - {link: veth, os: ubuntu-22.04, only: g08}
+          - {link: macvlan, os: ubuntu-24.04, only: g09}
+          - {link: veth, os: ubuntu-22.04, only: g09}
+          - {link: macvlan, os: ubuntu-24.04, only: g04r}
+          - {link: veth, os: ubuntu-22.04, only: g04r}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, awg, amneziawg-go, wg, hev-socks5-tunnel)
+        if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables conntrack >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools hev; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          if [ "${{ matrix.link }}" = veth ]; then
+            sudo modprobe -r macvlan || true
+            echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+            sudo modprobe br_netfilter
+          fi
+          uname -r; nproc; docker version --format '{{.Server.Version}}'
+      - name: Container mode scenarios (audit/ch2a4/ce.py router + s4c.py)
+        if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        run: sudo env PANEL_PASSWORD=ch2a4-stand-only CH2A4_REALNAME=${{ (matrix.only == 'g04r' || matrix.only == 'g09') && '1' || '' }} CH2A4=1 CH2A4_ONLY="${{ matrix.only }}" ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch2a4:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch2a4/ce.py router
