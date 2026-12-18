@@ -1,0 +1,1 @@
+GROUPS31=ratex,speed,udp,conns,cap,loss LINK=wg CAPS=20 ROADS=40/20 PROGS=direct,hev,own

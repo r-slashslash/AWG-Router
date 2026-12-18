@@ -46,7 +46,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq nftables wireguard-tools ethtool >/dev/null
-          M="ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem wireguard nft_tproxy nft_socket"
+          M="tcp_bbr ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem wireguard nft_tproxy nft_socket"
           sudo modprobe -a $M || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a $M; }
           for i in 1 2 3 4 5; do docker pull -q "${{ needs.image.outputs.ref }}" && break; sleep 15; done
       - name: Stand
@@ -77,3 +77,18 @@ jobs:
           for m in ifb sch_htb sch_fq_codel act_mirred cls_matchall sch_netem wireguard nft_tproxy nft_socket nf_tproxy_ipv4 veth tun; do printf '%s: ' $m; sudo modinfo -F filename $m 2>/dev/null || echo none; done
           command -v nft ip tc wg ethtool taskset gcc || true
           sudo docker ps -a --format '{{.Names}} {{.Status}}' | head; ip -br netns list 2>/dev/null | head -3 || true
+  ru:
+    needs: image
+    if: contains(github.event.head_commit.message, 'rugo:')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Pull
+        run: |
+          ok=0; for i in 1 2 3 4 5 6 7 8; do sudo docker pull -q "${{ needs.image.outputs.ref }}" >/dev/null 2>&1 && { ok=1; break; }; sleep 20; done; echo "image pulled: $ok"; [ $ok = 1 ]
+      - name: Stand on 1 vCPU
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 $(cat audit/s31/ru.txt) TAG=ru bash audit/s31/ru.sh "${{ needs.image.outputs.ref }}"
+      - name: Workspace back to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" || true

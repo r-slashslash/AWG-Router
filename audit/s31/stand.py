@@ -185,7 +185,7 @@ class Prog:
         police = name == "own-police"
         conf = {"exits": [{"port": 10501, "host": PRX, "pport": 1080, "user": USER if auth else "", "password": PW if auth else "",
                            "rates": [0, 0] if police else [c * 125000 for c in cap], "limiter": "bucket" if name == "own-bucket" else "fair"}],
-                "warm": 8 if name == "own-warm" else 0, "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "gso": name != "own-nogso", "fast": name != "own-slow",
+                "warm": 8 if name == "own-warm" else 0, "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "cc": "bbr" if name == "own-bbr" else "", "gso": name != "own-nogso", "fast": name != "own-slow",
                 **({"with_sni": os.path.join(HERE, "..", "..")} if name == "own-sni" else {})}
         with open(f"{W}/own.json", "w") as f:
             json.dump(conf, f)
@@ -317,6 +317,8 @@ def g_cap(dev, progs):
     for road in ROADS:
         for mb in CAPS:
             for n in progs:
+                if n == "direct":
+                    continue
                 pr = Prog(n, dev, cap=(mb, mb))
                 netem(*road)
                 for d in ("down", "up"):
@@ -335,7 +337,7 @@ def g_cap(dev, progs):
 
 def g_loss(dev, progs):
     """Потери на дороге клиента (мобильная связь)."""
-    for loss, n in [(x, n) for rep in range(2) for x in (0.1, 0.5, 1, 2, 4) for n in (progs if rep else progs[::-1])]:
+    for loss, n in [(x, n) for rep in range(2) for x in (0, 0.1, 0.5, 1, 2, 4) for n in (progs if rep else progs[::-1])]:
         if True:
             pr = Prog(n, dev)
             for d in ("down", "up"):

@@ -86,6 +86,7 @@ static void pump(int s) { struct fdst *f = &F[s], *o; int d = f->peer; ssize_t k
 static void reply(int s, int rep, struct sockaddr_in *b) { unsigned char r[10] = {5, rep, 0, 1}; if (b) { memcpy(r + 4, &b->sin_addr, 4); memcpy(r + 8, &b->sin_port, 2); } send(s, r, 10, MSG_NOSIGNAL); }
 static void mkpipe(struct fdst *f) { int p[2]; if (pipe2(p, O_NONBLOCK)) die("pipe"); f->pr = p[0]; f->pw = p[1]; fcntl(p[1], F_SETPIPE_SZ, BUF); }
 static void pcli(int s) { struct fdst *f = &F[s]; ssize_t k;
+    if (f->st == 8) return; /* соединение с сайтом ещё открывается: байты клиента ждут в сокете */
     if (f->st == 9) { pump(s); if (F[s].kind && F[s].peer) pump(F[s].peer); return; }
     for (;;) { int need = f->st == 0 ? (f->n < 2 ? 2 : 2 + (unsigned char)f->b[1]) : f->st == 1 ? (f->n < 2 ? 2 : f->n < 3 + (unsigned char)f->b[1] ? 3 + (unsigned char)f->b[1] : 3 + (unsigned char)f->b[1] + (unsigned char)f->b[2 + (unsigned char)f->b[1]]) : f->st == 2 ? 10 : 600;
         if (f->n < need) { k = recv(s, f->b + f->n, need - f->n, 0); if (k <= 0) { if (k == 0 || errno != EAGAIN) pclose2(s); return; } f->n += k; continue; }

@@ -287,6 +287,9 @@ class Exit:
         self.gso, self.fast = conf.get("gso", True), conf.get("fast", True)
         self.flows, self.spoofs = {}, collections.OrderedDict()
         self.tcp = self.listener(socket.SOCK_STREAM)
+        self.cc = (conf.get("cc") or "").encode()
+        if self.cc:                               # принятые сокеты наследуют: к клиенту — BBR, система не меняется
+            self.tcp.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, self.cc)
         self.tcp.listen(4096)
         self.udp = self.listener(socket.SOCK_DGRAM)
         self.udp.setsockopt(socket.SOL_IP, IP_RECVORIGDSTADDR, 1)
@@ -317,6 +320,8 @@ class Exit:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK)
         try:
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.cc:
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, self.cc)
             await LOOP.sock_connect(s, self.addr)
             s.send(b"\x05\x02\x00\x02" if self.user else b"\x05\x01\x00")
             r = await recvn(s, 2)
@@ -348,6 +353,8 @@ class Exit:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK)
         try:
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.cc:
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, self.cc)
             await LOOP.sock_connect(s, self.addr)
             b = b"\x05\x01\x02\x01" + bytes([len(self.user)]) + self.user + bytes([len(self.pw)]) + self.pw if self.user else b"\x05\x01\x00"
             s.send(b + b"\x05" + bytes([cmd]) + b"\x00\x01" + socket.inet_aton(ip) + struct.pack("!H", port) + early)

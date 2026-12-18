@@ -1,4 +1,3 @@
-ratex | ubuntu-24.04 | GROUPS31=ratex LINK=wg PROGS=direct,hev,hev-big,own
-ratex-1cpu | ubuntu-24.04 | GROUPS31=ratex LINK=wg ONECPU=1 PROGS=direct,hev,hev-big,own
-call | ubuntu-24.04 | GROUPS31=call LINK=wg PROGS=hev,own,own-police
 first | ubuntu-24.04 | GROUPS31=first LINK=veth PROGS=hev,own,own-pipe,own-early,own-warm
+loss-bbr | ubuntu-24.04 | GROUPS31=loss LINK=wg PROGS=hev,own,own-bbr
+bbr | ubuntu-24.04 | GROUPS31=speed,ratex,cap LINK=wg CAPS=5,20,100 ROADS=40/20 PROGS=own,own-bbr
