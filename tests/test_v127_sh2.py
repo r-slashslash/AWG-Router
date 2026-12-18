@@ -5,6 +5,7 @@
 import collections
 import errno
 import os
+import select
 import socket
 import struct
 import sys
@@ -788,28 +789,33 @@ class DayListTest(unittest.TestCase):
 class UnwatchedTest(Two):
     def test_both_sides_are_gone(self):
         """Сайт отдал и оборвал, остаток ждёт приложение, а оно тоже оборвало: досылать некому — закрыто сразу, а не через
-        RST_WAIT. Остаток — и в очереди сокета (программа уже всё отправила), и в канале программы."""
-        for size, rcvbuf in ((150_000, 4096), (3_000_000, 4096)):
+        RST_WAIT. Остаток — и в очереди сокета (программа уже всё отправила), и в канале программы: об обрыве сайта она тогда
+        узнаёт, когда приложение шлёт ему ещё."""
+        for size in (150_000, 64 << 20):
             ls = socket.socket()
             ls.bind((ts.SITE, 0))
             ls.listen(1)
             self.addCleanup(ls.close)
             c, _, _ = ts.hello(self.port, ANNA, ANNA_PW)
-            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             self.assertEqual(ts.request(c, 1, ts.SITE, ls.getsockname()[1])[0], 0)
             x, _ = ls.accept()
             x.setblocking(False)
             left = size
-            while left > 0:
+            while left > 0 and select.select([], [x], [], 0.5)[1]:       # 0,5 с не берут — полны и очередь приложения, и канал
                 try:
                     left -= x.send(b"r" * min(left, 100_000))
                 except BlockingIOError:
-                    break
+                    pass
             time.sleep(0.2)
             x.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             x.close()
             time.sleep(0.2)
             self.assertEqual(self.st("sessions"), 1, size)
+            c.sendall(b"more")
+            lost = lambda: self.box.call(lambda: [x.lost.n for x in self.box.srv.sessions if x.lost is not None])  # noqa: E731
+            self.assertTrue(wait(lost, 2), size)
+            self.assertEqual(lost()[0] > 0, size > 1_000_000, size)
             c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             c.close()
             self.assertTrue(wait(lambda: self.st("sessions") == 0, 4 * si.RST_POLL), size)
