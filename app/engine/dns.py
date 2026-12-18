@@ -14,7 +14,7 @@ from ..i18n import Msg
 from ..users import client_dns, dns_encrypt
 from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, log
 
-DNSPROXY = os.path.join(APP_DIR, "dnsproxy.py")
+DNSPROXY = os.path.join(APP_DIR, "dnsproxy_rec.py")      # TEMPORARY: audit stand sh/3
 DNS_CONF = os.path.join(RUN_DIR, "dns.json")
 DNS_STATS = os.path.join(RUN_DIR, "dns-stats.json")
 DNS_BEAT = os.path.join(RUN_DIR, "dns-beat")      # пульс dnsproxy.py: mtime обновляется раз в секунду
