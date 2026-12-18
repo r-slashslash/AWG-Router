@@ -1,0 +1,85 @@
+# Временный стенд проверки Ч, часть 2а3 (AWG Router 1.27.0, код dec0615): выключатели протоколов на путях запуска не панелью.
+# Режим контейнера — копия container_e2e.py router (audit/ch2a3/ce.py) со сценариями audit/ch2a3/s3c.py; режим хоста — копия
+# host_e2e.py (audit/ch2a3/he.py) со сценариями audit/ch2a3/s3h.py. Итог — строки RESULT в журнале задания. Какие сценарии —
+# audit/ch2a3/only.txt (пусто — все). Удалить вместе с веткой audit-tmp-sh3-2a3 (удаляет владелец).
+name: audit-ch2a3
+on:
+  push:
+    branches: [audit-tmp-sh3-2a3]
+permissions:
+  contents: read
+jobs:
+  ctr:
+    if: contains(github.event.head_commit.message, 'ctr:')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {link: macvlan, os: ubuntu-24.04, only: kawg}
+          - {link: veth, os: ubuntu-22.04, only: kawg}
+          - {link: macvlan, os: ubuntu-24.04, only: kapp}
+          - {link: veth, os: ubuntu-22.04, only: kapp}
+          - {link: macvlan, os: ubuntu-24.04, only: kwgs}
+          - {link: veth, os: ubuntu-22.04, only: kwgs}
+          - {link: macvlan, os: ubuntu-24.04, only: kedit}
+          - {link: veth, os: ubuntu-22.04, only: kedit}
+          - {link: macvlan, os: ubuntu-24.04, only: kdiag}
+          - {link: veth, os: ubuntu-22.04, only: kdiag}
+          - {link: macvlan, os: ubuntu-24.04, only: K10}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, awg, amneziawg-go, wg, hev-socks5-tunnel)
+        if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables conntrack >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools hev; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          if [ "${{ matrix.link }}" = veth ]; then
+            sudo modprobe -r macvlan || true
+            echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+            sudo modprobe br_netfilter
+          fi
+          uname -r; nproc; docker version --format '{{.Server.Version}}'
+      - name: Container mode scenarios (audit/ch2a3/ce.py router + s3c.py)
+        if: contains(github.event.head_commit.message, format('{0}:', matrix.only))
+        run: sudo env CH2A3=1 CH2A3_ONLY="${{ matrix.only }}" ${{ matrix.link == 'veth' && 'E2E_NO_MACVLAN=1' || '' }} PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch2a3/ce.py router
+  host:
+    if: contains(github.event.head_commit.message, 'host:')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools (nftables, ufw, awg, amneziawg-go, wg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          uname -r; nproc
+      - name: Host mode scenarios (audit/ch2a3/he.py + s3h.py)
+        run: sudo env CH2A3=1 CH2A3_ONLY="$(cat audit/ch2a3/only.txt 2>/dev/null)" PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=".:audit/ch2a3:audit/ch2a2" "$(which python)" audit/ch2a3/he.py
