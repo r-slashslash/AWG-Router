@@ -492,6 +492,50 @@ def g10(eng, ths, data, run_input):
     return eng, ths
 
 
+def g11(eng, ths, data, run_input):
+    """Проверка Ш, часть 3: контейнер AmneziaWG включён, но не запускается (его порт занят после перезапуска Docker), — что у клиентов WireGuard и SOCKS5
+    через выход, что говорит панель, и возвращается ли всё само, когда порт освободился."""
+    import socket
+    c = C
+
+    def look(label, secs, every=8):
+        t0, seen = time.time(), []
+        ev0 = len(eng.events)
+        while time.time() - t0 < secs:
+            w = c.visit(c.WCLI_NS, S2)
+            a = c.visit(c.CLI_NS, S2)
+            t = eng.target
+            seen.append(f"+{time.time() - t0:.0f}s AmneziaWG {s3c.policy(c.NAME)} client {s3c.kind_of(a)} | WireGuard client {s3c.kind_of(w)} | target "
+                        f"{type(t).__name__ if t else None} error {str(eng.target_error)[:60]} exits {[r.state for r in eng.rt.values()]} servers {getattr(eng, 'servers', None)}")
+            c.reconnect(c.WCLI_NS)
+            time.sleep(max(0, every - 2))
+        for s in seen:
+            res(f"G11 {label}: {s}")
+        res(f"G11 {label}: events {[str(e.get('msg'))[:90] for e in list(eng.events)[ev0:]]}; gates [{s2c.gate_elems()}]")
+    run_input()
+    s3k.settle(eng, "awg", True)
+    time.sleep(8)
+    look("before", 8)
+    s3c.sh("systemctl", "stop", "docker.socket", "docker.service")
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for _ in range(40):
+        try:
+            u.bind(("0.0.0.0", c.R_PORT))
+            break
+        except OSError:
+            time.sleep(0.25)
+    res(f"G11 the port {c.R_PORT} is held by another program: {u.getsockname()}")
+    s3c.sh("systemctl", "start", "docker.socket", "docker.service")
+    bp = s3c.Bypass(112)
+    look("Docker is back, the port is taken", 100)
+    res(f"G11 the port is taken: {bp.done()}")
+    u.close()
+    look("the port is free again", 100)
+    s3c.sh("docker", "start", c.NAME)
+    look("docker start by hand", 24)
+    return eng, ths
+
+
 def main(c, eng, ths, data, run_input, socks, group):
     global C
     C = c
@@ -504,6 +548,8 @@ def main(c, eng, ths, data, run_input, socks, group):
         eng, ths = g07(eng, ths, data, run_input, socks)
     elif group == "g10":
         eng, ths = g10(eng, ths, data, run_input)
+    elif group == "g11":
+        eng, ths = g11(eng, ths, data, run_input)
     elif group == "g09":
         eng, ths = g09(eng, ths, data, run_input, socks)
     return eng, ths
