@@ -92,7 +92,7 @@ class HelperRT:
         """Процесс жив, но его цикл событий стоит: пульс path (программа обновляет его раз в секунду) прежний дольше secs.
         Смотрим дважды: после паузы всей машины (перенос VPS на другой сервер, `docker pause`) он прежний и у живой программы —
         но только первую секунду."""
-        if clock() - self.started < secs or not self._still(path, secs):
+        if not self._still(path, secs):
             return False
         time.sleep(1.5)
         return self.proc.poll() is None and self._still(path, secs)
