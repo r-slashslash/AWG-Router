@@ -141,7 +141,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   a2:
     if: contains(github.event.head_commit.message, 'phase:a')
     needs: [aw1]
@@ -176,7 +176,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   a3:
     if: contains(github.event.head_commit.message, 'phase:a')
     needs: [aw2]
@@ -217,7 +217,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   a4:
     if: contains(github.event.head_commit.message, 'phase:a')
     needs: [aw3]
@@ -311,7 +311,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   b2:
     if: contains(github.event.head_commit.message, 'phase:b')
     needs: [bw1]
@@ -349,7 +349,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   b3:
     if: contains(github.event.head_commit.message, 'phase:b')
     needs: [bw2]
@@ -384,7 +384,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   b4:
     if: contains(github.event.head_commit.message, 'phase:b')
     needs: [bw3]
@@ -572,7 +572,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   n3:
     if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
     needs: [key, w1]
@@ -752,7 +752,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   n6:
     if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'phase:n') || contains(github.event.head_commit.message, 'phase:m')) }}
     needs: [key, w2]
@@ -1081,7 +1081,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   s2:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:s') }}
     needs: [sw1]
@@ -1183,7 +1183,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   u2:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
     needs: [uw1]
@@ -1216,7 +1216,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   u3:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:u') }}
     needs: [uw2]
@@ -1335,7 +1335,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Let the VPS reboot before its next job is picked up
-        run: sleep 150
+        run: sleep 210
   t2:
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'phase:t') }}
     needs: [tw1]
