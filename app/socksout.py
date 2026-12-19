@@ -1175,7 +1175,11 @@ class UdpLoop(threading.Thread):
             os.eventfd_read(self.wake)
         while self.todo:
             fn, a = self.todo.popleft()
-            fn(*a)
+            try:
+                fn(*a)
+            except Exception:
+                os.eventfd_write(self.wake, 1)        # остальные просьбы — не забыть
+                raise
 
     def run(self) -> None:
         pruned = said = 0.0
@@ -1649,7 +1653,7 @@ class Program:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        old = os.umask(0o077)                 # 0600 с самого создания
+        old = os.umask(0o077)                 # чужим — ничего, с самого создания
         try:
             s.bind(path)
         except OSError:

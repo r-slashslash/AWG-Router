@@ -1,7 +1,1 @@
-# имя | машина | переменные
-fn | ubuntu-24.04 | GROUPS31=fn,first PROGS=hev,own,new,new-step LINK=wg
-speed | ubuntu-24.04 | ONECPU=1 GROUPS31=speed,ratex PROGS=hev,own,new LINK=wg SROADS=40/20
-loss | ubuntu-24.04 | GROUPS31=loss LOSS=0.5,2 PROGS=hev,new,new-nobbr LINK=wg
-cap | ubuntu-24.04 | GROUPS31=cap,call CAPS=5,100 ROADS=15/20 PROGS=hev,new LINK=wg
-udp | ubuntu-24.04 | ONECPU=1 GROUPS31=udp,conns PROGS=hev,own-u3,new LINK=wg
-mem | ubuntu-24.04 | GROUPS31=mem NEWOPT=alone PROGS=new-free,new ROADS=40/20 MEMK=1,8,32 MEMD=down,up LINK=wg
+mem | ubuntu-24.04 | GROUPS31=mem PROGS=new-alone-free,new-alone ROADS=40/20,120/20 MEMK=1,8,32 MEMD=down,up LINK=wg

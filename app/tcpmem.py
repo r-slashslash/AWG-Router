@@ -9,9 +9,8 @@
 Правило. Пока программа вместе со всеми своими соединениями помещается в свою долю, ядро само подбирает каждому размер
 очередей, как обычно: одна загрузка получает всё. Не помещается — считается уровень L: соединению, которому хватает меньше
 L, не мешает ничто, остальным — не больше L, а вместе — ровно доля (так наливают воду в сосуды разной глубины). Постоянный
-размер на соединение не годится: одной загрузке он мал (на тестовом VPS — вдвое медленнее), тысяче — велик. И всегда: принятого
-от прокси лежит не больше, чем клиент забирает за HOLD, — у медленного клиента быстрый прокси наполнял мегабайты, которые
-просто ждут.
+размер на соединение не годится: одной загрузке он мал (на тестовом VPS — вдвое медленнее), тысяче — велик. И всегда: принятое,
+которое только лежит (клиент медленнее прокси), убирается — у медленного клиента быстрый прокси наполнял мегабайты.
 Доля — половина нижней границы `tcp_mem`, но не больше того, что оставили другие программы сервера (`/proc/net/sockstat`
 считает всех): до границы, за которой ядро начинает сжимать, не доходит никто.
 
@@ -34,10 +33,10 @@ SAFE = 0.8                        # а все программы вместе �
 LEAST = 0.125                     # но нам — не меньше: чужая память не останавливает выход совсем
 SMALL = 65536                     # соединение, где лежит меньше, без движения не смотрим
 L_MIN = 16384                     # меньше не сжимаем: окно в несколько пакетов ещё работает
-KEEP = 262_144                    # принятое, которое другая сторона ещё не забрала: столько можно всегда
-SLOW = 0.5                        # лишнее лежит столько секунд подряд — сжать
-SHRINK = 0.1                      # очередь приёма — вдвое меньше не чаще
-HOLD = 0.3                        # и не больше, чем она забирает за столько секунд
+KEEP = 131_072                    # принятого, которое другая сторона ещё не забрала, столько может лежать всегда
+HOLD, LAG = 0.5, 0.3              # лишнее — то, что пролежало столько секунд и больше, чем она забирает за столько
+GENTLE = 0.25                     # за раз уменьшать на столько от прочитанного
+STEP = 8192                       # ради меньшего предел не двигать
 EVERY, SOON = 0.1, 0.025          # как часто смотреть, пока что-то идёт; занято больше трети доли — чаще: за 0,1 с
                                   # быстрая сеть кладёт десятки мегабайт
 DUTY = 20                         # и не чаще, чем раз в столько длительностей самого просмотра (тысячи соединений)
@@ -101,8 +100,8 @@ class Ceiling:
         self.low = low_bound(tcp_mem)
         self.hot: list = []
         self.big: set = set()
-        self.slow: dict = {}          # сокет → с какого времени в нём лежит лишнее
-        self.cut: dict = {}           # сокет → когда его очередь приёма сжимали
+        self.idle: dict = {}          # сокет → [с какого времени смотрим, меньше всего в очереди приёма, размер без лишнего,
+                                      # прочитано с тех пор, как его уменьшали, прочитано с начала просмотра]
         self.tight: dict = {}         # (сокет, 0 приём | 1 отправка) → размер, который у очереди был до нашего предела
         self.total = 0                # занято нашими соединениями в прошлый просмотр
         self.peak = 0
@@ -122,12 +121,25 @@ class Ceiling:
     def forget(self, s) -> None:
         """Соединение закрывается: его сокетов больше нет."""
         self.big.discard(s)
-        if self.tight or self.slow:
-            for sk in s.socks:
-                self.slow.pop(sk, None)
-                self.cut.pop(sk, None)
+        for sk in s.socks:
+            self.idle.pop(sk, None)
+            if self.tight:
                 self.tight.pop((sk, 0), None)
                 self.tight.pop((sk, 1), None)
+
+    def spare(self, sk, used: int, buf: int, took: int, now: float) -> float:
+        """Размер очереди приёма без лишнего. Лишнее — то, меньше чего в ней не бывало за последние HOLD секунд, и больше, чем
+        другая сторона забирает за LAG: убрать его она не заметит, ей всегда есть что отдать (так узнаёт лишнюю очередь CoDel ядра)."""
+        x = self.idle.setdefault(sk, [now, used, INF, 0, 0])
+        x[1] = min(x[1], used)
+        x[3] += took
+        x[4] += took
+        dt = now - x[0]
+        if dt >= HOLD:
+            keep = max(KEEP, x[4] / dt * LAG)
+            x[:3] = now, used, (max(2 * KEEP, buf - x[1] + keep) if x[1] > keep else INF)
+            x[4] = 0
+        return x[2]
 
     def room(self) -> float:
         """Сколько можно занять нашим соединениям вместе, байт."""
@@ -147,26 +159,17 @@ class Ceiling:
                 continue
             mine = 0
             for i, sk in enumerate(s.socks):
-                rate, s.took[i] = s.took[i] / dt, 0
-                s.pace(i, rate)
-                keep = max(KEEP, rate * HOLD)
+                took, s.took[i] = s.took[i], 0
+                s.pace(i, took / dt)
                 try:
                     m = struct.unpack("=9i", sk.getsockopt(socket.SOL_SOCKET, SO_MEMINFO, 36))
                 except (OSError, struct.error):
                     continue
                 mine += m[0] + m[5] + max(0, m[4])        # принято, отправлено, взято впрок (бывает и меньше нуля)
-                for way, used, buf in ((0, m[0], m[1]), (1, m[5], m[3])):
-                    if way == 0 and used > keep:
-                        # другая сторона столько не забирает: лишнее только лежит. Не с первого раза: в начале загрузки
-                        # клиент только разгоняется, а сжатая очередь — брошенные пакеты
-                        want, most = keep, (keep if t0 - self.slow.setdefault(sk, t0) >= SLOW else INF)
-                    else:
-                        if way == 0:
-                            self.slow.pop(sk, None)
-                        # упёрся в наш предел — сколько ему нужно на самом деле, не видно: просит сколько дадут
-                        want, most = (INF if used >= buf * PRESSED and (sk, way) in self.tight else used), INF
-                    wants.append(want)
-                    rows.append((sk, way, used, buf, most))
+                # отправка упёрлась в наш предел — сколько ей нужно на самом деле, не видно: просит сколько дадут
+                wants += m[0], INF if m[5] >= m[3] * PRESSED and (sk, 1) in self.tight else m[5]
+                rows.append((sk, 0, m[0], m[1], self.spare(sk, m[0], m[1], took, t0)))
+                rows.append((sk, 1, m[5], m[3], INF))
             total += mine
             if mine >= SMALL:
                 big.add(s)
@@ -181,24 +184,24 @@ class Ceiling:
             self.armed = True
             self.later(max(SOON if total > room / 3 else EVERY, (self.now() - t0) * DUTY), self.tick)
 
-    def _fit(self, sk, way: int, used: int, buf: int, most: float) -> None:
-        """Предел одной очереди по нынешнему уровню."""
+    def _fit(self, sk, way: int, used: int, buf: int, spare: float) -> None:
+        """Предел одной очереди: нынешний уровень и (у приёма) размер без лишнего."""
         was = self.tight.get((sk, way))
-        most = min(most, self.L or INF)
+        most = min(self.L or INF, spare)
         if most < buf:
-            if was is None and used <= most / 2 or buf - most < most / 8:
+            if was is None and used <= most / 2 and spare == INF:
                 return
             if way == 0:
-                # окно уже обещано другой стороне: пакеты, которым не нашлось места, ядро бросает. Поэтому — не больше чем
-                # вдвое за раз и не чаще SHRINK: обещанное успевает прийти. Очередь полна — и окна нет, бросать нечего
-                now = self.now()
-                if now - self.cut.get(sk, -SHRINK) < SHRINK:
-                    return
-                self.cut[sk] = now
-                most = max(most, buf / 2)
+                # место в окне уже обещано другой стороне: пакеты, которым его не нашлось, ядро бросает, и скорость падает в
+                # разы. Поэтому — понемногу, на долю прочитанного: столько освободится раньше, чем придёт обещанное
+                most = max(most, buf - self.idle[sk][3] * GENTLE)
+            if buf - most < min(STEP, buf / 8):
+                return
+            if way == 0:
+                self.idle[sk][3] = 0
             self.tight.setdefault((sk, way), buf)
             self._set(sk, way, int(most))
-        elif was is not None and (used >= buf * PRESSED or way or used <= buf * EMPTY):
+        elif was is not None and (way or used <= buf * EMPTY):
             # места снова хватает (или другая сторона успевает забирать): вдвое за раз и не больше прежнего — иначе все разом
             # снова займут всё; дошли до прежнего — дальше снова решает ядро
             size = min(buf * 2, most, was)
@@ -221,8 +224,6 @@ class Ceiling:
         """Прежний размер, и подбирает его снова ядро. До 5.14 вернуть это нельзя — остаётся прежний размер."""
         self._set(sk, way, size)
         self.tight.pop((sk, way), None)
-        if way == 0:
-            self.cut.pop(sk, None)
         other = (sk, 1 - way) in self.tight
         try:
             # биты: 1 — отправку, 2 — приём держим мы; другая очередь этого сокета остаётся с нашим пределом
