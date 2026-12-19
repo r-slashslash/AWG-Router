@@ -570,6 +570,7 @@ class Session:
             self.abort()                      # отказ сразу, а не молчание
             return
         self.px = sk
+        self.prog.ceil.open(sk)
         self.pumps = (Pump(self, 0, self.cli, sk), Pump(self, 1, sk, self.cli))
         self.set_gates()
         for p in self.pumps:

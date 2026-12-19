@@ -32,6 +32,7 @@ PAGE = 4096
 SHARE = 0.5                       # доля нижней границы tcp_mem — нашим соединениям
 SAFE = 0.8                        # а все программы вместе — не выше этой части границы
 LEAST = 0.125                     # но нам — не меньше: чужая память не останавливает выход совсем
+ROOMY = 1 << 20                   # на соединение приходится меньше — тесно
 SMALL = 65536                     # соединение, где лежит меньше, без движения не смотрим
 L_MIN = 16384                     # меньше не сжимаем: окно в несколько пакетов ещё работает
 KEEP = 131_072                    # принятого, которое другая сторона ещё не забрала, столько может лежать всегда
@@ -107,6 +108,9 @@ class Ceiling:
         self.total = 0                # занято нашими соединениями в прошлый просмотр
         self.peak = 0
         self.L: float | None = None
+        self.busy = self.fresh = 0    # соединений, где что-то шло, в прошлый просмотр и открытых после него
+        self.each = INF               # тесно — сколько приходится на одно соединение, иначе INF
+        self.grant = 0.0              # тесно — насколько сейчас может вырасти одна очередь приёма
         self.armed, self.at = False, now()
 
     def set_low(self, tcp_mem) -> None:
@@ -118,6 +122,15 @@ class Ceiling:
         if not self.armed:
             self.armed, self.at = True, self.now()
             self.later(EVERY, self.tick)
+
+    def open(self, sk) -> None:
+        """Соединение с прокси открылось. Вместе с теми, что открылись только что, на сервере тесно — окно сразу малое, растёт по
+        мере надобности (tick): сотня загрузок разом набирала всё, что есть, раньше, чем мы посмотрим, — ядро растит окно вдвое
+        за каждый оборот."""
+        self.fresh += 1
+        each = self.low * SHARE / (self.busy + self.fresh)
+        if each < ROOMY and self._set(sk, 0, int(max(2 * L_MIN, min(KEEP, each / 2)))):
+            self.tight[(sk, 0)] = ROOMY * 4
 
     def forget(self, s) -> None:
         """Соединение закрывается: его сокетов больше нет."""
@@ -179,6 +192,18 @@ class Ceiling:
         room = self.room()
         lv = level(wants, room)
         self.L = None if lv is None else max(lv, L_MIN)
+        self.busy, self.fresh = len(todo), 0
+        each = room / max(1, self.busy)
+        self.each = each if each < ROOMY else INF
+        if self.each < ROOMY:
+            # тесно: окна растим мы, а не ядро, и раздаём им только то, что свободно
+            hungry = 0
+            for sk, way, used, buf, _ in rows:
+                if way == 0:
+                    if (sk, 0) not in self.tight and buf > self.each and self._set(sk, 0, buf):
+                        self.tight[(sk, 0)] = max(buf, ROOMY * 4)
+                    hungry += used <= buf * EMPTY
+            self.grant = max(0.0, room - total) / 2 / max(1, hungry)
         for row in rows:
             self._fit(*row)
         if self.big or self.tight or self.hot:
@@ -206,6 +231,8 @@ class Ceiling:
             # места снова хватает (или другая сторона успевает забирать): вдвое за раз и не больше прежнего — иначе все разом
             # снова займут всё; дошли до прежнего — дальше снова решает ядро
             size = min(buf * 2, most, was)
+            if way == 0 and self.each < ROOMY:
+                size = min(size, buf + self.grant)
             if size >= was:
                 self._free(sk, way, was)
             elif size - buf > buf / 8:
