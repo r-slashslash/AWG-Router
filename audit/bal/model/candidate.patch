@@ -1,0 +1,520 @@
+diff --git a/app/api/exits.py b/app/api/exits.py
+index d1ed332..c3d467b 100644
+--- a/app/api/exits.py
++++ b/app/api/exits.py
+@@ -164,6 +164,9 @@ def _exit_rates(body: dict) -> dict:
+     for k in ("rate_down", "rate_up"):
+         with field(k):
+             out.update(checks.rates({k: body[k]}) if k in body else {})
++    if "width" in body:
++        with field("width"):
++            out["width"] = checks.rate(body["width"])
+     return out
+ 
+ 
+diff --git a/app/api/state.py b/app/api/state.py
+index 5ed918a..e614759 100644
+--- a/app/api/state.py
++++ b/app/api/state.py
+@@ -41,7 +41,7 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
+             "quota": u.get("quota"), "quota_action": engine.quota_target(u) or "notify",
+             "over_quota": bool(u.get("quota")) and engine.traffic.out_used(u["id"]) >= u["quota"],
+             "traffic": engine.traffic.out_view(u["id"]),
+-            "rate_down": u.get("rate_down"), "rate_up": u.get("rate_up"),
++            "rate_down": u.get("rate_down"), "rate_up": u.get("rate_up"), "width": u.get("width"),
+             # сейчас, байт/с: [от клиентов, к клиентам]
+             "speed": [round(x) for x in engine.balancer.rate(u["id"])],
+             "balance": u["id"] in bal_members, "bal_clients": bal_counts.get(u["id"], 0)}
+diff --git a/app/balance.py b/app/balance.py
+index 5460d44..2517879 100644
+--- a/app/balance.py
++++ b/app/balance.py
+@@ -1,32 +1,36 @@
+ """Балансировка: клиенты «как у всех» распределяются по рабочим выходам балансировки вместо выхода
+ по умолчанию. Только расчёт — без команд; результат движок кладёт в правила nftables (Sticky).
+ 
+-Скорости выходов и клиентов — сглаженные приращения учёта трафика (Traffic.take_recent).
+-Загрузка выхода — доля от его ограничения скорости (большая из двух сторон). Выход без
+-ограничения считается таким же мощным, как самый мощный из ограниченных участников; если
+-ограничений нет ни у кого — у всех одинаковая условная мощность NOMINAL, то есть сравниваются
+-просто Мбит/с.
+-
+-  * клиент без выхода (новый или его выход выпал: упал, выключен, исчерпал квоту, снят с
+-    балансировки) — сразу на самый свободный выход; при равной загрузке (ночью все около нуля) —
+-    туда, где меньше активных клиентов, затем меньше клиентов вообще (с поправкой на мощность);
+-  * перекос: перенос одного активного клиента с самого загруженного выхода снизил бы его загрузку
+-    хотя бы на (1 − GAIN) и не перегрузил бы другой выход. Перекос должен держаться SUSTAIN секунд;
+-    переносов — не чаще одного за STEP, одного клиента — не чаще раза в CLIENT_PAUSE. Перенос не
+-    рвёт открытые соединения (ct mark, nftgen.Sticky): через новый выход идут только новые.
++Скорости выходов и клиентов — сглаженные приращения учёта трафика (Traffic.take_recent): «сейчас» (TAU) и среднее
++примерно за 5 минут (AVG) — по нему назначают и судят, тесно ли каналу. Загрузка выхода — доля от его ширины канала
++(большая из двух сторон); ширина — поле выхода, а ограничение скорости — её предел: больше через выход не пройдёт.
++Ширина неизвестна — как у самого широкого из известных; не известна ни у кого — у всех одинаковая условная NOMINAL, то
++есть сравниваются просто Мбит/с.
++
++  * клиент без выхода (новый или его выход выпал: упал, выключен, исчерпал квоту, снят с балансировки) — сразу туда, где
++    с его трафиком загрузка будет меньше; при равной (ночью все около нуля) — где меньше активных клиентов, затем меньше
++    клиентов вообще (с поправкой на ширину). Клиентов без выхода много — тяжёлые первыми. Решения всех балансировок видны
++    друг другу сразу (Exits.extra, Exits.seats), а не через минуту, когда трафик дойдёт до учёта;
++  * пока часть выходов только подключается (запуск панели, перезагрузка сервера), назначение — временное: выход ответил —
++    его прежние клиенты возвращаются, остальные временные раздаются заново (раньше все оставались на ответившем первым);
++  * перенос — только когда каналу тесно: занят больше чем на BUSY дольше HOLD, и перенос одного активного клиента снизил бы
++    загрузку самого загруженного хотя бы на (1 − GAIN). Ширина не известна ни у кого — тесно с половины NOMINAL. Переносов —
++    не чаще одного за STEP, одного клиента — не чаще раза в CLIENT_PAUSE.
++    Перенос не рвёт открытые соединения (ct mark, nftgen.Sticky): через новый выход идут только новые.
+ """
+ from __future__ import annotations
+ 
+ import math
+ 
+-TAU = 30.0               # сглаживание скорости, с
++TAU = 30.0               # сглаживание скорости «сейчас», с
++AVG = 300.0              # среднее для назначений и «тесно ли каналу», с
++BUSY = 0.5               # каналу тесно: занят больше чем наполовину…
++HOLD = 180               # …столько секунд подряд
+ ACTIVE_BPS = 20_000      # клиент активен: больше 20 КБ/с хотя бы в одну сторону
+-BUSY_BPS = 250_000       # перекос не считаем, пока самый загруженный выход везёт меньше 2 Мбит/с
+ GAIN = 0.85              # перенос должен снизить загрузку самого загруженного выхода хотя бы на 15 %
+-SUSTAIN = 120            # перекос держится столько секунд — переносим
+ STEP = 180               # не чаще одного переноса за столько секунд
+ CLIENT_PAUSE = 600       # одного клиента — не чаще раза в 10 минут
+-NOMINAL = 100.0          # Мбит/с: условная мощность, когда ограничений нет ни у одного участника
++NOMINAL = 100.0          # Мбит/с: условная ширина, когда она не известна ни у кого
+ MAX_GAP = 120            # пауза между замерами больше — замер не считаем (панель стояла)
+ QUANT = 0.05             # загрузки, отличающиеся меньше чем на 5 %, считаются равными
+ 
+@@ -35,192 +39,244 @@ def _bps(mbit: float) -> float:
+     return mbit * 1_000_000 / 8
+ 
+ 
+-class Balancer:
++def _smooth(rates: dict, src: dict, dt: float, tau: float) -> None:
++    a = 1 - math.exp(-dt / tau)
++    for k in set(rates) | set(src):
++        inst = src.get(k, (0, 0))
++        old = rates.get(k, (0.0, 0.0))
++        new = [old[i] + a * (inst[i] / dt - old[i]) for i in (0, 1)]
++        if k not in src and max(new) < 100:
++            rates.pop(k, None)        # затихло — забываем
++        else:
++            rates[k] = new
++
++
++class Exits:
++    """Что знают о выходах все балансировки вместе — основная, у протоколов и в правилах."""
++
+     def __init__(self):
++        self.avg: dict[str, list[float]] = {}      # выход → среднее [от клиентов, к клиентам], байт/с
++        self.extra: dict[str, list[float]] = {}    # назначенное только что: трафик придёт, но в среднем его ещё нет
++        self.seats: dict[int, dict[str, int]] = {}      # балансировка → {выход: сколько клиентов}
++
++    def add(self, uid: str, est) -> None:
++        x = self.extra.setdefault(uid, [0.0, 0.0])
++        x[0] += est[0]
++        x[1] += est[1]
++
++    def load(self, uid: str) -> list[float]:
++        a, x = self.avg.get(uid, (0.0, 0.0)), self.extra.get(uid, (0.0, 0.0))
++        return [a[0] + x[0], a[1] + x[1]]
++
++    def fade(self, dt: float) -> None:
++        """Среднее растёт к новому трафику ровно так, как убывает это: сумма верна и сразу, и через пять минут."""
++        k = math.exp(-dt / AVG)
++        for uid, x in list(self.extra.items()):
++            if max(x) < 100:
++                del self.extra[uid]
++            else:
++                self.extra[uid] = [x[0] * k, x[1] * k]
++
++
++class Balancer:
++    def __init__(self, exits: Exits | None = None):
++        self.exits = exits or Exits()
+         self.exit_rate: dict[str, list[float]] = {}            # выход → [от клиентов, к клиентам], байт/с
+         self.client_rate: dict[tuple[str, str], list[float]] = {}   # (клиент, выход) → то же
++        self.client_avg: dict[tuple[str, str], list[float]] = {}    # то же, среднее за ~5 минут
+         self.assign: dict[str, str] = {}       # клиент → id выхода
++        self.wait: dict[str, str | None] = {}  # назначен на время: клиент → выход, который подключается (None — не было)
+         self.moved: dict[str, float] = {}      # клиент → когда переносили
++        self._seen: set[str] = set()           # рабочие выходы прошлого прохода
+         self._last: float | None = None
+         self._imb_since: float | None = None
+         self._last_move = 0.0
+         self.last_move: dict | None = None     # {"pk", "from", "to", "at"} — для журнала
+ 
+     # ------------------------------------------------------------ скорости
++    def _gap(self, now: float) -> float | None:
++        last, self._last = self._last, now
++        return now - last if last is not None and 0 < now - last <= MAX_GAP else None
++
+     def feed(self, deltas: dict[tuple[str, str | None], list[int]], now: float) -> None:
+         """Прирост байт по (выход, клиент) с прошлого вызова → сглаженные скорости."""
+-        last, self._last = self._last, now
+-        if last is None or not 0 < now - last <= MAX_GAP:
++        dt = self._gap(now)
++        if dt is None:
+             return
+-        dt = now - last
+-        a = 1 - math.exp(-dt / TAU)
+         per_exit: dict[str, list[int]] = {}
+         per_client: dict[tuple[str, str], list[int]] = {}
+         for (out, pk), d in deltas.items():
+-            e = per_exit.setdefault(out, [0, 0])
+-            e[0] += d[0]
+-            e[1] += d[1]
+-            if pk:
+-                c = per_client.setdefault((pk, out), [0, 0])
+-                c[0] += d[0]
+-                c[1] += d[1]
+-        for rates, src in ((self.exit_rate, per_exit), (self.client_rate, per_client)):
+-            for k in set(rates) | set(src):
+-                inst = src.get(k, (0, 0))
+-                old = rates.get(k, [0.0, 0.0])
+-                new = [old[i] + a * (inst[i] / dt - old[i]) for i in (0, 1)]
+-                if k not in src and max(new) < 100:
+-                    rates.pop(k, None)        # затихло — забываем
+-                else:
+-                    rates[k] = new
++            for box, k in ((per_exit, out), (per_client, (pk, out))) if pk else ((per_exit, out),):
++                x = box.setdefault(k, [0, 0])
++                x[0] += d[0]
++                x[1] += d[1]
++        _smooth(self.exit_rate, per_exit, dt, TAU)
++        _smooth(self.client_rate, per_client, dt, TAU)
++        _smooth(self.exits.avg, per_exit, dt, AVG)
++        _smooth(self.client_avg, per_client, dt, AVG)
++        self.exits.fade(dt)
+ 
+     def feed_clients(self, deltas: dict[tuple[str, str], list[int]], now: float) -> None:
+         """Только скорости клиентов (балансировка в правиле, 1.24.0): {(выход, клиент): прирост байт трафика правила}.
+-        Скорости выходов у такой балансировки — общие с основной (весь трафик выхода): exit_rate ставит движок."""
+-        last, self._last = self._last, now
+-        if last is None or not 0 < now - last <= MAX_GAP:
++        Скорости выходов у такой балансировки — общие с основной (весь трафик выхода): exit_rate и exits ставит движок."""
++        dt = self._gap(now)
++        if dt is None:
+             return
+-        dt = now - last
+-        a = 1 - math.exp(-dt / TAU)
+         src = {(pk, out): d for (out, pk), d in deltas.items() if out and pk}
+-        for k in set(self.client_rate) | set(src):
+-            inst = src.get(k, (0, 0))
+-            old = self.client_rate.get(k, [0.0, 0.0])
+-            new = [old[i] + a * (inst[i] / dt - old[i]) for i in (0, 1)]
+-            if k not in src and max(new) < 100:
+-                self.client_rate.pop(k, None)
+-            else:
+-                self.client_rate[k] = new
++        _smooth(self.client_rate, src, dt, TAU)
++        _smooth(self.client_avg, src, dt, AVG)
+ 
+     def rate(self, out: str) -> list[float]:
+         return list(self.exit_rate.get(out, [0.0, 0.0]))
+ 
+     # ------------------------------------------------------------ загрузка
+     @staticmethod
+-    def capacities(members: list[dict]) -> dict[str, tuple[float, float]]:
+-        """{id: (мощность отдачи, мощность загрузки)} в байт/с, см. описание модуля."""
++    def capacities(members: list[dict]) -> dict[str, tuple[float, float, float]]:
++        """{id: (предел отдачи, предел загрузки, ширина канала)} в байт/с, см. описание модуля. Ширина — на обе стороны вместе:
++        всё, что идёт через выход, его сервер и принимает, и отдаёт, — и загрузка, и отдача клиентов занимают его отдачу."""
++        top = [max((min(x for x in (m.get(k), m.get("width")) if x) for m in members if m.get(k) or m.get("width")),
++                   default=NOMINAL) for k in ("up", "down")]
+         out = {}
+-        tops = []
+-        for i in ("up", "down"):
+-            vals = [m[i] for m in members if m.get(i)]
+-            tops.append(max(vals) if vals else NOMINAL)
+         for m in members:
+-            out[m["id"]] = (_bps(m.get("up") or tops[0]), _bps(m.get("down") or tops[1]))
++            w = m.get("width")
++            side = [m.get(k) or w or top[i] for i, k in enumerate(("up", "down"))]
++            out[m["id"]] = (_bps(side[0]), _bps(side[1]), _bps(w or max(side)))
+         return out
+ 
+     @staticmethod
+     def _load(r, cap) -> float:
+-        return max(r[0] / cap[0], r[1] / cap[1])
+-
+-    def loads(self, members: list[dict]) -> dict[str, float]:
+-        caps = self.capacities(members)
+-        return {i: self._load(self.rate(i), c) for i, c in caps.items()}
++        return max(r[0] / cap[0], r[1] / cap[1], (r[0] + r[1]) / cap[2])
+ 
+     # ------------------------------------------------------------ назначение
+-    def pick(self, members: list[dict], loads: dict[str, float] | None = None) -> str | None:
+-        """Самый свободный выход для нового клиента."""
++    def pick(self, members: list[dict], est=(0.0, 0.0)) -> str | None:
++        """Выход для клиента без выхода: загрузка вместе с его трафиком (est) — наименьшая."""
+         if not members:
+             return None
+         caps = self.capacities(members)
+-        loads = loads if loads is not None else self.loads(members)
+-        ids = [m["id"] for m in members]
+-        active = {i: 0 for i in ids}
+-        total = {i: 0 for i in ids}
++        ids = list(caps)
++        active, total = dict.fromkeys(ids, 0), dict.fromkeys(ids, 0)
+         for pk, uid in self.assign.items():
+             if uid in total:
+                 total[uid] += 1
+-                if max(self.client_rate.get((pk, uid), (0, 0))) >= ACTIVE_BPS:
++                if max(self.client_avg.get((pk, uid), (0, 0))) >= ACTIVE_BPS:
+                     active[uid] += 1
+-        w = {i: caps[i][1] for i in ids}
+-        return min(ids, key=lambda i: (round(loads[i] / QUANT), active[i] / w[i], total[i] / w[i], ids.index(i)))
++        others = {i: sum(n.get(i, 0) for b, n in self.exits.seats.items() if b != id(self)) for i in ids}
++
++        def key(i):
++            r, w = self.exits.load(i), min(caps[i][1:])
++            return (round(self._load([r[0] + est[0], r[1] + est[1]], caps[i]) / QUANT), active[i] / w, total[i] / w,
++                    others[i] / w, ids.index(i))
++        return min(ids, key=key)
+ 
+-    def plan(self, members: list[dict], clients: list[str], now: float) -> dict[str, str]:
+-        """members — [{"id", "up", "down"}] рабочих выходов балансировки (ограничения в Мбит/с или
+-        None) в порядке списка; clients — ключи клиентов «как у всех». → {клиент: id выхода}."""
++    def plan(self, members: list[dict], clients: list[str], now: float, pending=()) -> dict[str, str]:
++        """members — [{"id", "up", "down", "width"}] рабочих выходов балансировки (Мбит/с или None) в порядке списка;
++        clients — ключи клиентов «как у всех»; pending — её выходы, которые ещё подключаются. → {клиент: id выхода}."""
+         ids = {m["id"] for m in members}
+         keep = set(clients)
+-        self.assign = {pk: u for pk, u in self.assign.items() if pk in keep}
+         self.moved = {pk: t for pk, t in self.moved.items() if pk in keep}
++        self.wait = {pk: u for pk, u in self.wait.items() if pk in keep} if pending or self.wait else {}
++        was: dict[str, str] = {}
++        for pk, uid in list(self.assign.items()):
++            if pk not in keep:
++                del self.assign[pk]
++            elif uid not in ids:
++                was[pk] = self.assign.pop(pk)
++                if uid in pending:
++                    self.wait.setdefault(pk, uid)
++        grown = ids - self._seen
++        self._seen = ids
+         if not members:
+-            self.assign = {}
+             self._imb_since = None
++            self.exits.seats.pop(id(self), None)
+             return {}
+-        loads = self.loads(members)
+-        caps = self.capacities(members)
+-        proj = {i: self.rate(i) for i in ids}             # скорости выходов с учётом уже назначенных
+-        per_exit = self.counts()
++        for pk, home in list(self.wait.items()):
++            if home in ids:                     # прежний выход ответил — клиент снова на нём
++                self.assign[pk] = home
++                was.pop(pk, None)
++                del self.wait[pk]
++            elif grown:                         # ответил ещё один — временных раздать заново
++                self.assign.pop(pk, None)
++        per_exit: dict[str, int] = {}
++        for uid in [*self.assign.values(), *was.values()]:
++            per_exit[uid] = per_exit.get(uid, 0) + 1
+         typical = self._typical()
+-        for pk in sorted(clients):
+-            if self.assign.get(pk) not in ids:
+-                prev = self.assign.pop(pk, None)
+-                uid = self.pick(members, loads)
+-                self.assign[pk] = uid
+-                if prev is not None:
+-                    self.moved[pk] = now
+-                # Нагрузка выхода растёт с каждым назначенным клиентом. Без этого все клиенты упавшего
+-                # выхода уходили на один и тот же самый свободный выход (нагрузки считались один раз).
+-                est = self._estimate(pk, prev, per_exit, typical)
+-                proj[uid] = [proj[uid][0] + est[0], proj[uid][1] + est[1]]
+-                loads[uid] = self._load(proj[uid], caps[uid])
+-        self._rebalance(members, loads, now)
++        est = {pk: self._estimate(pk, was.get(pk), per_exit, typical) for pk in sorted(keep) if pk not in self.assign}
++        for pk in sorted(est, key=lambda pk: -max(est[pk])):
++            self.assign[pk] = uid = self.pick(members, est[pk])
++            self.exits.add(uid, est[pk])
++            if pending:
++                self.wait.setdefault(pk, None)
++            elif pk in was:
++                self.moved[pk] = now
++        if not pending:
++            self.wait = {}
++        self._rebalance(members, now)
++        self.exits.seats[id(self)] = self.counts()
+         return dict(self.assign)
+ 
++    def home(self) -> dict[str, str]:
++        """Назначения для файла: временный клиент — на выходе, которого он ждёт; не было такого — не записан."""
++        return {pk: self.wait.get(pk, uid) for pk, uid in self.assign.items() if self.wait.get(pk, uid)} | {
++            pk: u for pk, u in self.wait.items() if u}
++
+     def _typical(self) -> list[float]:
+         """Средняя скорость активного клиента — оценка для клиента, о котором ничего не известно."""
+-        act = [r for r in self.client_rate.values() if max(r) >= ACTIVE_BPS]
++        act = [r for r in self.client_avg.values() if max(r) >= ACTIVE_BPS]
+         if not act:
+             return [0.0, 0.0]
+         return [sum(r[0] for r in act) / len(act), sum(r[1] for r in act) / len(act)]
+ 
+     def _estimate(self, pk: str, prev: str | None, per_exit: dict[str, int], typical: list[float]) -> list[float]:
+-        """Сколько клиент добавит выходу: его недавняя скорость (через любой выход), иначе доля скорости
++        """Сколько клиент добавит выходу: его средний трафик через прежний выход (нет — наибольший через любой), иначе доля
+         прежнего выхода на одного его клиента (клиент упавшего выхода), иначе средний активный клиент."""
+-        own = [r for (p, _), r in self.client_rate.items() if p == pk]
++        if (pk, prev) in self.client_avg:
++            return list(self.client_avg[(pk, prev)])
++        own = [r for (p, _), r in self.client_avg.items() if p == pk]
+         if own:
+             return list(max(own, key=max))
+         if prev is not None and per_exit.get(prev):
+-            r = self.rate(prev)
++            r = self.exits.avg.get(prev, (0.0, 0.0))
+             return [r[0] / per_exit[prev], r[1] / per_exit[prev]]
+         return list(typical)
+ 
+-    def _rebalance(self, members: list[dict], loads: dict[str, float], now: float) -> None:
+-        if len(members) < 2:
+-            self._imb_since = None
+-            return
++    # ------------------------------------------------------------ перенос
++    def _rebalance(self, members: list[dict], now: float) -> None:
+         caps = self.capacities(members)
++        loads = {i: self._load(self.exits.load(i), c) for i, c in caps.items()}
+         hi = max(loads, key=loads.get)
+-        if max(self.rate(hi)) < BUSY_BPS:
++        best = self._best(hi, loads, caps, now) if loads[hi] > BUSY and len(members) > 1 else None
++        if not best:
+             self._imb_since = None
+             return
+-        best = None
++        if self._imb_since is None:
++            self._imb_since = now
++        if now - self._imb_since < HOLD or now - self._last_move < STEP:
++            return
++        _, pk, lo, r = best
++        self.assign[pk] = lo
++        self.exits.add(lo, r)
++        self.moved[pk] = self._last_move = now
++        self._imb_since = None
++        self.last_move = {"pk": pk, "from": hi, "to": lo, "at": now}
++
++    def _best(self, hi: str, loads: dict, caps: dict, now: float) -> tuple | None:
++        """Перенос, после которого самый загруженный из двух выходов загружен меньше всего, — если выигрыш стоит того."""
++        best, h = None, self.exits.load(hi)
+         for pk, uid in self.assign.items():
+             if uid != hi or now - self.moved.get(pk, -1e18) < CLIENT_PAUSE:
+                 continue
+-            r = self.client_rate.get((pk, hi))
++            r = self.client_avg.get((pk, hi))
+             if not r or max(r) < ACTIVE_BPS:
+                 continue
+-            h = self.rate(hi)
+             new_hi = self._load([max(h[0] - r[0], 0), max(h[1] - r[1], 0)], caps[hi])
+-            for m in members:
+-                lo = m["id"]
++            for lo in caps:
+                 if lo == hi:
+                     continue
+-                low = self.rate(lo)
++                low = self.exits.load(lo)
+                 new_max = max(new_hi, self._load([low[0] + r[0], low[1] + r[1]], caps[lo]))
+                 if new_max <= GAIN * loads[hi] and (best is None or new_max < best[0]):
+-                    best = (new_max, pk, lo)
+-        if not best:
+-            self._imb_since = None
+-            return
+-        if self._imb_since is None:
+-            self._imb_since = now
+-        if now - self._imb_since < SUSTAIN or now - self._last_move < STEP:
+-            return
+-        _, pk, lo = best
+-        self.assign[pk] = lo
+-        self.moved[pk] = self._last_move = now
+-        self._imb_since = None
+-        self.last_move = {"pk": pk, "from": hi, "to": lo, "at": now}
++                    best = (new_max, pk, lo, r)
++        return best
+ 
+     def counts(self) -> dict[str, int]:
+         out: dict[str, int] = {}
+diff --git a/app/static/i18n.js b/app/static/i18n.js
+index 99a0c65..6a51ac5 100644
+--- a/app/static/i18n.js
++++ b/app/static/i18n.js
+@@ -3098,7 +3098,7 @@ Object.assign(I18N.ru, {
+   "ex.rate": "Ограничение скорости",
+   "ex.rate_down": "Загрузка через выход, всего, Мбит/с",
+   "ex.rate_up": "Отдача через выход, всего, Мбит/с",
+-  "ex.rate_hint": "При балансировке это и мощность выхода.",
++  "ex.width": "Ширина канала для балансировки, Мбит⁠/⁠с", "ex.width_hint": "Для балансировки. Пусто — как у самого широкого из её выходов.", "ex.width_card": "Ширина канала", "bal.no_width": "Ширина канала не указана: {exits}", "ex.width_down": "Ширина для балансировки: загрузка, Мбит/с", "ex.width_up": "Ширина для балансировки: отдача, Мбит/с",
+   "cl.balanced": "балансировка",
+   "cl.rate": "Ограничение скорости",
+   "cl.rate_down": "Скорость загрузки, Мбит/с",
+@@ -3134,7 +3134,7 @@ Object.assign(I18N.en, {
+   "ex.rate": "Speed limit",
+   "ex.rate_down": "Download via exit, total, Mbit/s",
+   "ex.rate_up": "Upload via exit, total, Mbit/s",
+-  "ex.rate_hint": "With load balancing it is also the exit's capacity.",
++  "ex.width": "Channel width for load balancing, Mbit/s", "ex.width_hint": "For load balancing. Empty — the same as its widest exit.", "ex.width_card": "Channel width", "bal.no_width": "Channel width is not set: {exits}", "ex.width_down": "Channel width: download, Mbit/s", "ex.width_up": "Channel width: upload, Mbit/s",
+   "cl.balanced": "load balancing",
+   "cl.rate": "Speed limit",
+   "cl.rate_down": "Download speed, Mbit/s",
+@@ -3170,7 +3170,7 @@ Object.assign(I18N.zh, {
+   "ex.rate": "速度限制",
+   "ex.rate_down": "经出口下载（合计），Mbit/s",
+   "ex.rate_up": "经出口上传（合计），Mbit/s",
+-  "ex.rate_hint": "启用负载均衡时，它也代表出口的容量。",
++  "ex.width": "用于负载均衡的信道带宽，Mbit/s", "ex.width_hint": "用于负载均衡。留空则视为与其中带宽最大的出口相同。", "ex.width_card": "信道带宽", "bal.no_width": "未填写信道带宽：{exits}", "ex.width_down": "信道带宽：下载，Mbit/s", "ex.width_up": "信道带宽：上传，Mbit/s",
+   "cl.balanced": "负载均衡",
+   "cl.rate": "速度限制",
+   "cl.rate_down": "下载速度，Mbit/s",
+@@ -3206,7 +3206,7 @@ Object.assign(I18N.fa, {
+   "ex.rate": "محدودیت سرعت",
+   "ex.rate_down": "دانلود از طریق خروجی، مجموع، مگابیت/ث",
+   "ex.rate_up": "آپلود از طریق خروجی، مجموع، مگابیت/ث",
+-  "ex.rate_hint": "در توزیع بار، این مقدار توان خروجی هم هست.",
++  "ex.width": "پهنای کانال برای توزیع بار، مگابیت/ث", "ex.width_hint": "برای توزیع بار. خالی یعنی برابر با پهن‌ترین خروجی آن.", "ex.width_card": "پهنای کانال", "bal.no_width": "پهنای کانال مشخص نشده: {exits}", "ex.width_down": "پهنای کانال: دانلود، مگابیت/ث", "ex.width_up": "پهنای کانال: آپلود، مگابیت/ث",
+   "cl.balanced": "توزیع بار",
+   "cl.rate": "محدودیت سرعت",
+   "cl.rate_down": "سرعت دانلود، مگابیت/ث",
+diff --git a/app/static/js/exits.js b/app/static/js/exits.js
+index 9b4bc96..83f3388 100644
+--- a/app/static/js/exits.js
++++ b/app/static/js/exits.js
+@@ -34,6 +34,7 @@ function viewExits() {
+             : `<div><span>${esc(t("ex.traffic"))}</span><b>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</b></div>`}
+           ${acctOn() && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u)}</b></div>` : ""}
+           ${(u.rate_down || u.rate_up) && !(acctOn() && u.enabled) ? `<div><span>${esc(t("ex.rate"))}</span><b>${rateHtml(u.rate_down, u.rate_up)}</b></div>` : ""}
++          ${u.width ? `<div><span>${esc(t("ex.width_card"))}</span><b>${mbpsHtml([fmtNum(u.width)])}</b></div>` : ""}
+           ${balCount(u) !== null ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: balCount(u) }))}</b></div>` : ""}
+           ${u.quota ? `<div><span>${esc(t(u.quota_action === "notify" ? "ex.limit_notify" : "ex.limit"))}</span><b>${exitQuota(u)}</b></div>` : ""}
+           ${u.quota && u.quota_action !== "notify" ? `<div><span>${esc(t("ex.quota_action"))}</span><b>${outChip(u.quota_action)}</b></div>` : ""}
+@@ -266,7 +267,13 @@ async function editUpstream(id) {
+       <label class="field"><span>${esc(t("ex.rate_up"))}</span>
+         <input type="text" data-field="rate_up" id="u-ru" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_up ? u.rate_up : ""}"></label>
+     </div>
+-    <p class="small muted" style="margin:-6px 0 14px">${esc(t("ex.rate_hint"))}</p>
++    ${localStorage.getItem("mock") === "2" ? `<div class="row2">
++      <label class="field"><span>${esc(t("ex.width_down"))}</span>
++        <input type="text" data-field="width" id="u-w" inputmode="decimal" autocomplete="off" value="${u && u.width ? u.width : ""}"></label>
++      <label class="field"><span>${esc(t("ex.width_up"))}</span>
++        <input type="text" data-field="width" id="u-w2" inputmode="decimal" autocomplete="off" value="${u && u.width ? u.width : ""}"></label>
++    </div>` : `<label class="field"><span>${esc(t("ex.width"))}</span>
++      <input type="text" data-field="width" id="u-w" inputmode="decimal" autocomplete="off" value="${u && u.width ? u.width : ""}"></label>`}
+   `, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
+   u && u.iface);
+   const F = { host: $("#u-sh"), port: $("#u-sp"), user: $("#u-su"), pass: $("#u-sw") };
+diff --git a/app/static/js/routing.js b/app/static/js/routing.js
+index fb42abe..1d55fc1 100644
+--- a/app/static/js/routing.js
++++ b/app/static/js/routing.js
+@@ -445,7 +445,12 @@ function balBox(d, p) {
+       : !u.enabled ? t("bal.off") : quotaSwitched(u) ? t("bal.quota") : up ? "" : t("bal.down");
+     return `<label class="check"><input type="checkbox" data-bal="${esc(u.id)}" ${on ? "checked" : ""}><span><bdi>${esc(u.name)}</bdi>${why ? ` <span class="muted small">— ${esc(why)}</span>` : ""}</span></label>`;
+   };
+-  return `<div class="field"><span>${esc(t("bal.exits"))}</span><div class="check-cols">${S.upstreams.map(row).join("")}</div></div>`;
++  return `<div class="field"><span>${esc(t("bal.exits"))}</span><div class="check-cols">${S.upstreams.map(row).join("")}</div>${noWidth(S.upstreams.filter((u) => !d.balance.skip.includes(u.id)))}</div>`;
++}
++/** у одних выходов балансировки ширина канала известна, у других нет — назвать, у кого */
++function noWidth(us) {
++  const know = (u) => u.width || u.rate_down || u.rate_up, no = us.filter((u) => u.enabled && !know(u));
++  return no.length && no.length < us.length ? `<span class="field-warn">${esc(t("bal.no_width", { exits: no.map((u) => u.name).join(sep("list")) }))}</span>` : "";
+ }
+ /** строка «По умолчанию» протокола p с его балансировкой (Р16); одна на экране — без имени, трафик — всех протоколов */
+ function defaultRowHtml(p, d) {
