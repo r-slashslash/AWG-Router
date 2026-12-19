@@ -1,24 +1,21 @@
-"""Сквозная проверка выхода SOCKS5 (hev-socks5-tunnel) и правил по доменам для него (sniproxy.py)
-в сетевых пространствах. Нужны root, nft, pyroute2 и hev-socks5-tunnel в PATH.
+"""Сквозная проверка выхода SOCKS5 (программа socksout.py) и правил по доменам для него (sniproxy.py)
+в сетевых пространствах. Нужны root, nft, iproute2 и pyroute2.
 
    cli ──(awg0 10.8.1.0/24)── amz ──(eth0)── inet ──── prx
                                │                         SOCKS5 172.21.0.2:1080 (логин/пароль),
-                               └─ awgr1: hev-socks5-tunnel → SOCKS5 в prx
+                               └─ socksout.py (tproxy) → SOCKS5 в prx
 
 У inet и prx свои серверы на одних и тех же «внешних» адресах (8.8.8.8, 8.8.4.4, 77.88.55.242):
 в inet они отвечают DIRECT, в prx — PROXY. Так видно, каким путём прошло соединение. SOCKS5 в prx
 знает имена *.test (CONNECT по имени), поэтому видно и то, что прокси передано имя сайта.
 
 В amz работают ровно те части панели, что и на сервере: правила nftgen.generate (перенаправление
-в sniproxy.py, блок QUIC, цепочки type route для соединений без совпадения), сам sniproxy.py,
-конфиг socks.hev_config и проверка socks.check.
+в sniproxy.py, блок QUIC, цепочки type route для соединений без совпадения, c_socks), сам sniproxy.py,
+socksout.py и проверка socks.check.
 Запуск: sudo PYTHONPATH=<pyroute2>:. python3 tests/domains_socks_e2e.py
-hev-socks5-tunnel открывает сокеты AF_INET6: в ядре должна быть поддержка IPv6 (на обычных
-серверах она есть; в песочнице без IPv6 нужна подмена сокетов на IPv4 через LD_PRELOAD).
 """
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,7 +25,7 @@ import time
 from pyroute2 import IPRoute, NetNS, netns
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import config, nftgen, shaping, socks  # noqa: E402
+from app import config, nftgen, socks, socksinput  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRV = os.path.join(HERE, "e2e_servers.py")
@@ -46,7 +43,7 @@ try:
     s.connect((sys.argv[1],80)); print(s.recv(100).decode())
 except OSError as e: print("FAIL", type(e).__name__, e.errno)
 """
-# сколько ждать первый байт сайта через выход: hev отвечает на TCP клиента сам, а к прокси идёт следом — меньшее из пяти, мс
+# сколько ждать первый байт сайта через выход: TCP клиента кончается на сервере, а к прокси программа идёт следом — меньшее из пяти, мс
 CLIENT_FIRST = r"""
 import socket,sys,time
 best=None
@@ -192,7 +189,7 @@ def setup():
         "prx-http": bg("prx", sys.executable, SRV, "http", "PROXY", *targets),
         "prx-echo": bg("prx", sys.executable, SRV, "echo", "PROXY-UDP", "8.8.8.8"),
         "socks": bg("prx", sys.executable, SRV, "socks", "172.21.0.2", "1080", USER, PW, *NAMES, log="socks"),
-        # потоки для замера скорости: big.test (правило по доменам → посредник) и 8.8.4.4 (правило по адресу → hev)
+        # потоки для замера скорости: big.test (правило по доменам → посредник) и 8.8.4.4 (правило по адресу → программа выходов)
         # 9.9.9.9:443 — правило по адресу, но TCP 443 у клиента с правилами по доменам идёт через посредник (1.24.0:
         # ограничение скорости правила общее для этой дороги и транзитной 8.8.4.4:5001)
         "prx-stream": bg("prx", sys.executable, SRV, "stream", "1.1.1.1:443", "8.8.4.4:5001", "9.9.9.9:443",
@@ -202,64 +199,54 @@ def setup():
     return procs
 
 
-def cpu() -> str:
-    """Процессор и ядро машины: от процессора зависит стек сигналов (AMX), см. hev_diag."""
-    try:
-        with open("/proc/cpuinfo") as f:
-            text = f.read()
-    except OSError:
-        return f"ядро: {os.uname().release}"
-    model = next((ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("model name")), "?")
-    amx = " amx_tile" in text
-    return f"процессор: {model}{' (AMX)' if amx else ''}; ядро: {os.uname().release}"
+PORT, LIM_PORTS = config.SOX_PORTS[0], {0: config.SOX_PORTS[1], 1: config.SOX_PORTS[2]}
+OUT_CONF, OUT_CTL = os.path.join(TMP, "socksout.json"), os.path.join(TMP, "socksout.sock")
 
 
-def hev_diag(cfg):
-    """hev завершился молча (код 254 — любая ошибка запуска): процессор, ядро и системные вызовы.
-    Так было на Intel с AMX, пока сборка не увеличила стек сигналов (musl 1.2.6, см. Dockerfile)."""
-    print(f"  {cpu()}")
-    if shutil.which("strace"):
-        out = os.path.join(TMP, "hev.strace")
-        sh("amz", "timeout", "5", "strace", "-f", "-o", out, socks.HEV, cfg, timeout=15)
-        with open(out) as f:
-            lines = f.read().splitlines()
-        print("  strace (конец):\n    " + "\n    ".join(lines[-40:]))
-    else:
-        print("  strace нет")
+def out_conf(rates=(0, 0), limits=None, proxy="172.21.0.2"):
+    """Настройки программы выходов — как их собирает engine/sox.py: rates — предел выхода (от клиентов, к ним), limits — пределы
+    правил {номер: (к клиентам, от них)}, байт/с."""
+    limits = limits or {}
+    cfg = {"version": 1, "cc": "bbr", "nets": ["10.8.1.0/24"],
+           "exits": {"u1": {"ip": proxy, "port": 1080, "user": USER, "password": PW, "burst": True, "up": rates[0], "down": rates[1]}},
+           "limits": {str(j): {"down": d, "up": u} for j, (d, u) in limits.items()},
+           "listen": [{"port": PORT, "exit": "u1", "lim": None}, *({"port": LIM_PORTS[j], "exit": "u1", "lim": str(j)} for j in limits)]}
+    with open(OUT_CONF, "w") as f:
+        json.dump(cfg, f)
+    UPS[0]["sox"] = {"port": PORT, "lims": {j: LIM_PORTS[j] for j in limits}}
 
 
-def start_hev():
-    cfg = os.path.join(TMP, "awgr1.yml")
-    with open(cfg, "w") as f:
-        f.write(socks.hev_config("awgr1", 1, "172.21.0.2", {"port": 1080, "user": USER, "password": PW}))
-    for attempt in range(3):
-        p = bg("amz", socks.HEV, cfg, log=f"hev{attempt}")
-        for _ in range(150):                      # до 15 с: на занятой машине CI интерфейс бывает не сразу
-            with NetNS("amz") as ip:
-                if ip.link_lookup(ifname="awgr1"):
-                    break
-            if p.poll() is not None:
-                break
-            time.sleep(0.1)
-        with NetNS("amz") as ip:
-            if ip.link_lookup(ifname="awgr1"):
-                break
-        with open(os.path.join(TMP, f"hev{attempt}.log")) as f:
-            print(f"hev-socks5-tunnel не поднял awgr1 (попытка {attempt + 1}, код {p.poll()}): {f.read()[-400:]!r}")
-        if attempt == 0:
-            hev_diag(cfg)
-        p.kill()
-        time.sleep(1)
-    sysctl("amz", "net.ipv4.conf.awgr1.rp_filter", 2)
-    with NetNS("amz") as ip:
-        table = config.TABLE_BASE + 1
-        ip.rule("add", fwmark=nftgen.mark_for(1), table=table, priority=config.RULE_PRIO_BASE + 1)
-        ip.route("replace", dst="0.0.0.0/0", type="unreachable", table=table, priority=4096)
-        ip.route("replace", dst="0.0.0.0/0", oif=ip.link_lookup(ifname="awgr1")[0], table=table)
-    return p
+def out_reload(**kw):
+    out_conf(**kw)
+    r = socksinput.control(OUT_CTL, {"op": "reload"})
+    assert r["ok"] and not r["failed"], r
 
 
-UPS = [{"num": 1, "snat": "", "mtu": 8500}]
+def run_out():
+    p = bg("amz", sys.executable, os.path.join(HERE, "..", "app", "socksout.py"), "--conf", OUT_CONF, "--ctl", OUT_CTL, log="socksout")
+    for _ in range(100):
+        try:
+            if PORT in socksinput.control(OUT_CTL, {"op": "stats"})["ports"]:
+                return p
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    with open(os.path.join(TMP, "socksout.log")) as f:
+        raise AssertionError("socksout.py не запустился: " + f.read()[-600:])
+
+
+def start_out():
+    """Выход 1 — SOCKS5: программа и её дорога (Engine._sync_rules): метка выхода → «этот сервер», к клиентам — основная таблица."""
+    out_conf()
+    for c in (["rule", "add", "to", "10.8.1.0/24", "lookup", "main", "priority", str(config.RULE_PRIO_CLIENTS)],
+              ["rule", "add", "fwmark", hex(nftgen.mark_for(1)), "lookup", str(config.TABLE_BASE + 1), "priority", str(config.RULE_PRIO_BASE + 1)],
+              ["route", "replace", "unreachable", "default", "metric", "4096", "table", str(config.TABLE_BASE + 1)],
+              ["route", "replace", "local", "default", "dev", "lo", "src", "127.0.0.1", "table", str(config.TABLE_BASE + 1)]):
+        r = sh("amz", "ip", *c)
+        assert r.returncode == 0, (c, r.stderr)
+    return run_out()
+
+
+UPS = [{"num": 1, "snat": "", "mtu": 8500, "sox": {"port": PORT, "lims": {}}}]
 IP_LISTS = {"via": ["8.8.4.4/32", "9.9.9.9/32"]}
 
 
@@ -341,9 +328,8 @@ def speed(ip, port, name, secs=4.0):
 
 def road(ms):
     """Дорога клиент — сервер и сервер — прокси, по ms туда и обратно (0 — без неё): замеры под пределом — с ней. Когда от
-    сервера через прокси до сайта — сотые доли миллисекунды (у людей такого нет), TCP внутри hev теряет пакеты в очереди предела
-    пачками и даёт 2–8 из 20 Мбит/с — смотря по тому, через сколько после соединения пошли данные; от 1 мс скорость у всех
-    сборок одна, и когда прокси стоит на том же сервере (Ч6.07)."""
+    сервера через прокси до сайта — сотые доли миллисекунды (у людей такого нет), замер говорит о стенде: у прежней программы
+    (TCP внутри неё) выходило 2–8 из 20 Мбит/с (Ч6.07)."""
     for ns, dev in (("cli", "c0"), ("amz", "awg0"), ("prx", "p0"), ("inet", "i1")):
         sh(ns, "tc", "qdisc", "del", "dev", dev, "root")
         if ms:
@@ -352,48 +338,25 @@ def road(ms):
 
 
 def shared_limit(procs, pol):
-    """Предел выхода SOCKS5 20 Мбит/с на загрузку — общий для туннеля (hev) и посредника."""
-    cap = 20
-    tc = lambda *a: sh("amz", "tc", *a)
-    sh("amz", "ip", "link", "add", "awgq1", "type", "ifb")
-    sh("amz", "ip", "link", "set", "awgq1", "up")
-    for cmds in (shaping.cap_tree("awgq1", cap), shaping.redirect("awgr1", "awgq1")):
-        path = os.path.join(TMP, "tc.batch")
-        with open(path, "w") as f:
-            f.write("\n".join(cmds) + "\n")
-        p = sh("amz", "tc", "-batch", path)
-        assert p.returncode == 0, p.stderr
-    bps = cap * 125_000
-    extra = {"rates": {"u1": [0, bps]},
-             "shared": {"u1": {"1": {"iface": "awgr1", "dev": "awgq1", "cap": bps,
-                                     "tc": shaping.cap_change("awgq1", cap)}}}}
-    procs["sni"] = start_sni(sni_conf(pol, {"socks": SOCKS, "acct": "u1"}, extra))
+    """Предел выхода SOCKS5 20 Мбит/с на загрузку держит программа выходов — и для транзита, и для соединений посредника «по метке»
+    (сайт без совпадения по домену) вместе. Соединения посредника с самим прокси (сайт из правила по доменам) до части 3в держит он
+    сам, тем же числом: вместе с транзитом — до двух пределов."""
+    bps = 20 * 125_000
+    out_reload(rates=(0, bps))
+    procs["sni"] = start_sni(sni_conf(pol, {"socks": SOCKS, "acct": "u1"}, {"rates": {"u1": [0, bps]}}))
     try:
+        within = lambda lo, hi: (lambda g: lo <= float(g) <= hi)  # noqa: E731
+        check("предел 20: только сайт из правила по доменам (посредник)", f"{speed('1.1.1.1', 443, 'big.test')}", within(13, 23))
+        check("предел 20: только транзит (программа выходов)", f"{speed('8.8.4.4', 5001, '-')}", within(17, 22))
         res = {}
-        alone_sni = speed("1.1.1.1", 443, "big.test")
-        alone_tun = speed("8.8.4.4", 5001, "-")
-        if alone_tun < 13:          # hev изредка замирает на секунду посреди замера (Ч6.07; 1 раз из 14) — лучший из двух
-            print(f"     туннель: первый замер {alone_tun} Мбит/с — ещё один")
-            alone_tun = max(alone_tun, speed("8.8.4.4", 5001, "-"))
         th = [threading.Thread(target=lambda k=k, a=a: res.__setitem__(k, speed(*a, secs=5.0)))
-              for k, a in (("sni", ("1.1.1.1", 443, "big.test")), ("tun", ("8.8.4.4", 5001, "-")))]
+              for k, a in (("sni", ("9.9.9.9", 443, "raw")), ("out", ("8.8.4.4", 5001, "-")))]
         [t.start() for t in th]
         [t.join() for t in th]
-        within = lambda lo, hi: (lambda g: lo <= float(g) <= hi)
-        check("предел 20: только сайт из правила по доменам (посредник)", f"{alone_sni}", within(13, 23))
-        check("предел 20: только трафик через туннель (hev)", f"{alone_tun}", within(13, 23))
-        both = res.get("sni", 0) + res.get("tun", 0)
-        check(f"обе дороги сразу: вместе не больше предела ({res})", f"{round(both, 2)}", within(13, 24))
-        check("обе дороги сразу: каждой достаётся заметная доля",
-              f"{min(res.get('sni', 0), res.get('tun', 0))}", within(4, 20))
-        procs["sni"].terminate()
-        procs["sni"].wait(5)
-        q = tc("class", "show", "dev", "awgq1").stdout
-        check("посредник остановлен: туннелю вернулся весь предел", q.strip().replace("\n", " ")[:90],
-              lambda g: "rate 20Mbit" in g)
+        check(f"транзит и посредник по метке сразу: вместе не больше предела ({res})", f"{round(sum(res.values()), 2)}", within(16, 23))
+        check("…и поровну", f"{min(res.values())}", within(7, 13))
     finally:
-        tc("qdisc", "del", "dev", "awgr1", "ingress")
-        sh("amz", "ip", "link", "del", "awgq1")
+        out_reload()
 
 
 def rule_limits(procs):
@@ -416,12 +379,14 @@ def rule_limits(procs):
             json.dump(cfg, f)
         return p
     within = lambda lo, hi: (lambda g: lo <= float(g) <= hi)  # noqa: E731
-    rules(pol, labels=True, limits={0: (10 * 125_000, 0), 1: (6 * 125_000, 0)})
+    lims = {0: (10 * 125_000, 0), 1: (6 * 125_000, 0)}
+    out_reload(limits=lims)
+    rules(pol, labels=True, limits=lims)
     procs["sni"] = start_sni(conf())
     try:
         check("ограничение правила по доменам 6: сайт через посредник (SOCKS5)", f"{speed('1.1.1.1', 443, 'big.test')}",
               within(3.3, 7.2))
-        check("ограничение правила по адресам 10: транзитом (ядро)", f"{speed('8.8.4.4', 5001, '-')}", within(5.5, 12))
+        check("ограничение правила по адресам 10: транзитом (порт программы)", f"{speed('8.8.4.4', 5001, '-')}", within(8, 11.5))
         check("…через посредник (TCP 443 без совпадения по домену)", f"{speed('9.9.9.9', 443, 'raw')}", within(5.5, 12))
         res = {}
         th = [threading.Thread(target=lambda k=k, a=a: res.__setitem__(k, speed(*a, secs=5.0)))
@@ -446,6 +411,7 @@ def rule_limits(procs):
     finally:
         procs["sni"].terminate()
         procs["sni"].wait(5)
+        out_reload()
 
 
 def udp(ip, port=7):
@@ -479,17 +445,14 @@ def socks_check(pw):
 
 
 def main():
-    if not shutil.which(socks.HEV):
-        print("hev-socks5-tunnel не найден в PATH")
-        return 1
-    print(cpu())
+    print("ядро:", os.uname().release)
     procs = setup()
-    procs["hev"] = start_hev()
+    procs["out"] = start_out()
     try:
         # ---------------------------------------------------- проверка прокси панелью
         check("socks.check: верный логин", socks_check(PW), "ok")
         check("socks.check: неверный пароль", socks_check("nope"), "socks.auth_failed")
-        # 1.22.0: здоровье выхода — из сети сервера AWG (socks.check_in), как ходит hev; из сети машины прокси
+        # 1.22.0: здоровье выхода — из сети сервера AWG (socks.check_in), как ходит программа выходов; из сети машины прокси
         # не виден — так проверяла панель раньше и ошибалась, когда сети сервера и панели видят прокси по-разному
         r = socks.check_in(AmzTarget(), {"host": "proxy.name", "port": 1080, "user": USER, "password": PW},
                            "172.21.0.2")
@@ -506,7 +469,7 @@ def main():
         rules({"rules": [], "default": 1}, sniff=False)
         check("основной выход SOCKS5: TCP через прокси", tcp("8.8.8.8"), "PROXY")
         check("основной выход SOCKS5: UDP через прокси (UDP ASSOCIATE)", udp("8.8.8.8"), "PROXY-UDP")
-        # hev слал приветствие и логин с MSG_MORE и ждал ответа: ядро держало каждый пакет 200 мс (проверка Ч, Ч6.07; Dockerfile)
+        # прежняя программа слала приветствие и логин с MSG_MORE и ждала ответа: ядро держало каждый пакет 200 мс (проверка Ч, Ч6.07)
         ms = sh("cli", sys.executable, "-c", CLIENT_FIRST, "8.8.8.8", timeout=40).stdout.strip()
         check(f"первый байт через выход SOCKS5 с логином — без задержки программы выхода ({ms} мс)", ms,
               lambda g: g.isdigit() and int(g) < 100)
@@ -527,7 +490,7 @@ def main():
         check("HTTP, Host из списка → через SOCKS5", hello("8.8.8.8", "http:foreign.test", 80), "PROXY")
         check("TLS, домен не из списка → напрямую", hello("77.88.55.242", "ru.test"), "DIRECT")
         check("не TLS на 443 (имени нет) → напрямую", hello("77.88.55.242", "-"), "DIRECT")
-        check("без совпадения, но адрес в правиле на SOCKS5 → через hev", hello("8.8.4.4", "other.test"), "PROXY")
+        check("без совпадения, но адрес в правиле на SOCKS5 → через программу выходов", hello("8.8.4.4", "other.test"), "PROXY")
         check("QUIC (UDP 443) у клиента с правилами по доменам блокируется", udp("8.8.8.8", 443), "FAIL")
         check("остальной UDP — как раньше (напрямую)", udp("8.8.8.8"), "DIRECT-UDP")
         check("клиент молчит (сервер говорит первым): соединение идёт через 3 с", tcp("77.88.55.242", 6), "DIRECT")
@@ -599,7 +562,7 @@ def main():
                   lambda g: g != "DIRECT-UDP" and not g.startswith("DIRECT"))
             # 1.24.0: номер правила в вердикте QUIC (биты QUIC_SLOT_MASK): q_lab ставит метку соединения и снимает биты
             # до маршрутизации — путь тот же, а таблица учёта по правилам видит трафик правила
-            nft("amz", nftgen.racct_ruleset("awg0", [0, config.RULE_DEFAULT_SLOT]))
+            nft("amz", nftgen.racct_ruleset("awg0", [0, config.RULE_DEFAULT_SLOT], True))
             qlp = {**qpol, "slots": [], "dslots": [0]}
             bits = 1 << config.QUIC_SLOT_SHIFT
             for want, qm in (("PROXY-UDP", nftgen.mark_for(1)), ("DIRECT-UDP", config.QUIC_DIRECT_MARK)):
@@ -644,7 +607,7 @@ def main():
         procs["sni"].terminate()
         procs["sni"].wait(5)
         procs["sni"] = start_sni(sni_conf(pol, {"mark": nftgen.mark_for(1), "acct": "u1"}))
-        check("домен → выход по метке: соединение в туннеле выхода", hello("8.8.8.8", "foreign.test"), "PROXY")
+        check("домен → выход по метке: соединение — в программе выходов", hello("8.8.8.8", "foreign.test"), "PROXY")
         check("…к адресу из DNS клиента: подменённый адрес не исправляется",
               hello("192.0.2.1", "foreign.test"), lambda g: g != "PROXY")
         check("…домен не из списка — по-прежнему напрямую", hello("77.88.55.242", "ru.test"), "DIRECT")
@@ -668,6 +631,18 @@ def main():
         rules(pol, sniff=False)
         check("правила без посредника: HTTPS работает по правилам адресов", hello("8.8.8.8", "foreign.test"), "DIRECT")
         check("…и правило по адресу на SOCKS5 по-прежнему действует", hello("8.8.4.4", "x.test"), "PROXY")
+
+        # программа выходов упала — отказ сразу, мимо выхода ничего; поднялась — снова работает
+        rules({"rules": [], "default": 1}, sniff=False)
+        check("выход SOCKS5 работает", tcp("8.8.8.8"), "PROXY")
+        procs["out"].kill()
+        procs["out"].wait(5)
+        t = time.monotonic()
+        got = tcp("8.8.8.8"), udp("8.8.8.8")
+        check(f"программы выходов нет: TCP и UDP — отказ ({got})", f"{got[0][:4]} {got[1][:4]}", "FAIL FAIL")
+        check("…сразу, а не по сроку", f"{time.monotonic() - t:.1f}", lambda g: float(g) < 3)
+        procs["out"] = run_out()
+        check("программа поднялась: снова через прокси", tcp("8.8.8.8"), "PROXY")
 
         # прокси упал — трафик выхода не утекает напрямую
         procs["socks"].terminate()

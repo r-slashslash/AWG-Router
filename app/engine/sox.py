@@ -136,7 +136,9 @@ class SoxMixin:
         exits = self._sox_exits(st)
         d = self.sox
         if not exits:
-            self._stop_sox()
+            if d:
+                self._stop_sox()
+                self._sox_input(t, "del")
             self._sox_retry, self._sox_ports, self._sox_late = 0.0, {}, {}
             return
         if d and (d.key != t.key or d.proc.poll() is not None or self._sox_hung()):

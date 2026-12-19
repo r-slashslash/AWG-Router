@@ -2,7 +2,8 @@
 #   tests/netns_e2e.py         — маршрутизация панели: клиент уходит в выход или напрямую по правилам;
 #   tests/awg_real_e2e.py      — настоящий туннель AmneziaWG: .conf и vpn:// подключаются, отключённый
 #                                клиент — нет;
-#   tests/domains_socks_e2e.py — выход SOCKS5 (hev-socks5-tunnel) и правила по доменам (sniproxy);
+#   tests/domains_socks_e2e.py — выход SOCKS5 (socksout.py) и правила по доменам (sniproxy);
+#   tests/test_v127_s31f.py    — дорога выхода SOCKS5 в ядре: настоящие правила и проход движка (юнит-тест, но от root);
 #   tests/shaping_e2e.py       — ограничение скорости (tc: клиенты, все вместе, выходы) и балансировка
 #                                (открытое соединение остаётся на прежнем выходе);
 #   tests/router_e2e.py        — режим контейнера 1.27.0 в пространствах имён: входы AmneziaWG и WireGuard (страж) →
@@ -21,7 +22,7 @@
 # Задание veth: связь входа и маршрутизатора там, где ядро не умеет macvlan (OpenVZ, LXC) — пара veth от панели.
 # Задание kernel: модуль ядра AmneziaWG ставится той же командой, что у пользователей
 # (install.sh --install-kernel), и настоящий туннель идёт на нём и вперемешку с amneziawg-go.
-# awg, amneziawg-go, hev-socks5-tunnel, wg и wg-quick собираются из стадий текущего Dockerfile — те же версии и флаги,
+# awg, amneziawg-go, wg и wg-quick собираются из стадий текущего Dockerfile — те же версии и флаги,
 # что попадут в образ следующего релиза. pyroute2 и nftables ставятся только на машину CI (в панель
 # не попадают: там по-прежнему только стандартная библиотека).
 # Задание lint: проверка кода — Python (ruff, ruff.toml) и скрипты интерфейса (eslint, eslint.config.mjs):
@@ -113,7 +114,7 @@ jobs:
       - name: Tools (nftables, pyroute2)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq nftables strace >/dev/null   # strace — разбор, если hev не запустится
+          sudo apt-get install -y -qq nftables >/dev/null
           python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
           nft --version
           PYTHONPATH="$RUNNER_TEMP/py" python -c "import pyroute2; print('pyroute2', pyroute2.__version__)"
@@ -125,10 +126,10 @@ jobs:
           }
           tc -V
 
-      - name: AmneziaWG, WireGuard tools and hev-socks5-tunnel from the Dockerfile stages
+      - name: AmneziaWG and WireGuard tools from the Dockerfile stages
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          for stage in awg-go awg-tools wg-tools hev; do
+          for stage in awg-go awg-tools wg-tools; do
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
             id=$(docker create "e2e-$stage")
             docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
@@ -151,6 +152,11 @@ jobs:
         # 1.27.0, С4: WireGuard ядра ↔ ядро, amneziawg-go без маскировки ↔ WireGuard ядра в обе стороны; с маскировкой — нет
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/wg_compat_e2e.py
+
+      - name: The road of a SOCKS5 exit in the kernel (test_v127_s31f.py)
+        # 1.27.0, этап 3.1: правила панели и проход движка, клиент в своей сети, программа socksout.py, прокси — без Docker
+        if: always()
+        run: sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f -v
 
       - name: Server outgoing addresses (addrs_e2e.py)
         # 1.25.0: «Напрямую — адрес», защита, выходы AWG и SOCKS5 со второго адреса
@@ -203,13 +209,12 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Tools (nftables, awg, amneziawg-go, wg, hev-socks5-tunnel); macvlan forbidden, br_netfilter loaded
-        # hev-socks5-tunnel — выход SOCKS5 стенда: личный выход пользователя входа SOCKS5 (этап 2.4, часть 3б2)
+      - name: Tools (nftables, awg, amneziawg-go, wg); macvlan forbidden, br_netfilter loaded
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq nftables >/dev/null
           mkdir -p "$RUNNER_TEMP/bin"
-          for stage in awg-go awg-tools wg-tools hev; do
+          for stage in awg-go awg-tools wg-tools; do
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
             id=$(docker create "e2e-$stage")
             docker cp "$id:/out/." "$RUNNER_TEMP/bin/"

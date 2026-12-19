@@ -375,7 +375,7 @@ python3 -m unittest discover tests                                     # configs
 sudo PYTHONPATH=<pyroute2>:. python3 tests/netns_e2e.py                 # routing in network namespaces
 sudo PATH=<awg,amneziawg-go>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/awg_real_e2e.py
                                                                         # a real AWG tunnel client ↔ server
-sudo PATH=<hev-socks5-tunnel>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/domains_socks_e2e.py
+sudo PYTHONPATH=<pyroute2>:. python3 tests/domains_socks_e2e.py
                                                                         # a SOCKS5 exit and domain rules
 DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # demo without a server
 ```
