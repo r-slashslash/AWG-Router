@@ -209,7 +209,7 @@ class StorageTest(unittest.TestCase):
     def test_references_and_replace(self):
         st = state("up:u1", wg="up:u1", socks="up:u2")
         refs = Store.outbound_refs(st, "up:u1")
-        self.assertEqual([m.key for m in refs], ["ref.default", "ref.of_proto"])
+        self.assertEqual([(m.key, m.p["proto"]) for m in refs], [("ref.of_proto", "AmneziaWG"), ("ref.of_proto", "WireGuard")])
         self.assertEqual(refs[1].p["proto"], "WireGuard")
         Store.replace_outbound(st, "up:u1", "up:u3")
         self.assertEqual([protos.route(st, p)["default"] for p in ALL], ["up:u3", "up:u3", "up:u2"])
@@ -503,7 +503,7 @@ class DirectTest(unittest.TestCase):
         self.assertIn(("ref.client", "a5"), awg)
         self.assertNotIn(("ref.client", "w5"), awg)
         self.assertIn("ref.of_proto", [k for k, _ in wg])
-        self.assertIn("ref.default", [k for k, _ in awg])
+        self.assertIn("ref.of_proto", [k for k, _ in awg])      # записей две — обе с именем (часть 2а)
         srv = users.ServerManager(self.e)
         self.assertIn("moved", srv._addr_changes(st, {"out_main": ""}, "wg"))
         st["settings"]["wg"]["on"] = False                      # выключен — переезжать некому

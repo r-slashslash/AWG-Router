@@ -179,6 +179,8 @@ is `settings.<protocol>.route`; **no record means "the same as AmneziaWG"** (`pr
 whatever looks for an exit in the settings goes through `protos.routes`, not through `routing.default`. On disk and in
 backups a rule's `protos` is `settings.rule_protos`, and a rule that isn't for AmneziaWG is written switched off
 (`protos.to_disk` / `from_disk`): the previous release knows nothing about protocols and would apply it to everyone.
+In the browser (`js/core.js`: `shownProtos`, `defOf`, `ruleFor`; `js/routing.js`: `defaultsBody`) the tabs show one Default
+row per switched-on protocol — one row without a name while at most one is on.
 `Engine._policies` returns the other protocols' policies under the keys `@wg` and `@socks`. When one of them differs from
 AmneziaWG's, a client the rules don't name — also a client the panel hasn't seen yet — is matched by its protocol: the
 subnet in the router, the interface on the host (`nftgen.proto_lines`), `net_policy` in `sniproxy.py`, `nets` in

@@ -116,6 +116,15 @@ def in_play(st: dict, ps=None) -> list[str]:
 
 
 # ------------------------------------------------------------------ где стоит выход
+def of_default(st: dict, proto: str, what: Msg) -> Msg:
+    """Подпись записи «По умолчанию» протокола: одна на всех — просто what; записей несколько — с именами тех включённых, кто по
+    ней идёт («выход по умолчанию — AmneziaWG, SOCKS5»)."""
+    if len(protos.routes(st)) < 2:
+        return what
+    ps = in_play(st, protos.followers(st)) if proto == "awg" else [proto]
+    return Msg("ref.of_proto", what=what, proto=", ".join(protos.TITLE[p] for p in ps))
+
+
 def _rule_slots(rule: dict, label, ps=None):
     yield rule, "outbound", label, ps
     yield rule, "balance_fb", label, ps
@@ -128,8 +137,7 @@ def proto_slots(st: dict, proto_of=None):
     (proto_of: ключ клиента → протокол; в состоянии его нет)."""
     from .store import Store
     for p, r in protos.routes(st):
-        yield r, "default", Msg("ref.default") if p == "awg" else \
-            Msg("ref.of_proto", what=Msg("ref.default"), proto=protos.TITLE[p]), protos.followers(st) if p == "awg" else [p]
+        yield r, "default", of_default(st, p, Msg("ref.default")), protos.followers(st) if p == "awg" else [p]
     r = st.get("routing")
     if isinstance(r, dict):
         for i, rule in enumerate(r.get("rules") or []):
@@ -291,9 +299,8 @@ def places(st: dict) -> list[tuple[str, dict, str, Msg]]:
     r = st.get("routing") or {}
     # при балансировке «По умолчанию» — это выход, когда все выходы балансировки недоступны; у каждой записи — своя
     for p, rec in protos.routes(st):
-        what = Msg("ra.p_default_bal" if (rec.get("balance") or {}).get("on") else "ra.p_default")
         add("default" if p == "awg" else "default@" + p, rec, "default",
-            what if p == "awg" else Msg("ref.of_proto", what=what, proto=protos.TITLE[p]))
+            of_default(st, p, Msg("ra.p_default_bal" if (rec.get("balance") or {}).get("on") else "ra.p_default")))
     for i, rule in enumerate(r.get("rules") or []):
         for f, sfx in kinds.items():
             if f == "outbound" and rule.get("balance"):
@@ -337,6 +344,12 @@ def place_protos(st: dict, key: str, proto_of=None) -> list[str]:
 def place_proto(st: dict, key: str, proto_of=None) -> str:
     """Один протокол места key — чьим основным адресом его подписать, когда там просто «Напрямую»: первый из включённых."""
     return in_play(st, place_protos(st, key, proto_of))[0]
+
+
+def place_addrs(st: dict, key: str, v: str, proto_of=None) -> list[str]:
+    """С каких адресов идёт место key с выходом v: просто «Напрямую» — с основного адреса каждого из своих включённых протоколов
+    (обычно он у всех один), «Напрямую — адрес» — с него."""
+    return list(dict.fromkeys(addr_of(st, v, p) for p in in_play(st, place_protos(st, key, proto_of))))
 
 
 def addr_of(st: dict, v: str, proto: str = "awg") -> str:

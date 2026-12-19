@@ -70,7 +70,7 @@ function viewClients() {
       <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
       <td data-m="sub">${activity}</td>
       <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
-      <td data-m="right">${effChip(c.effective, wanted)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
+      <td data-m="right">${effChip(c.effective, wanted, c.proto)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
         : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
     </tr>`];
   });
@@ -147,9 +147,9 @@ function arrows(x, period = "month") {
 }
 function quotaSwitched(u) { return !!(u.enabled && u.over_quota && u.quota_action !== "notify"); }
 // варианты «Когда лимит исчерпан»: уведомить, блокировать, напрямую, другие выходы (не сам)
-function quotaOptions(u) {
+function quotaOptions(u, ps) {
   const sel = u ? u.quota_action : "notify";
-  const opts = [["notify", t("ex.qa_notify")], ["block", t("out.block")], ...directOptions(sel)];   // «Напрямую — адрес»
+  const opts = [["notify", t("ex.qa_notify")], ["block", t("out.block")], ...directOptions(sel, ps)];   // «Напрямую — адрес»
   for (const x of S.upstreams) if (!u || x.id !== u.id) opts.push(["up:" + x.id, x.name]);
   const cur = opts.some(([v]) => v === sel) ? sel : isDirect(sel) ? "direct" : sel;
   return opts.map(([v, l, off]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}</option>`).join("");
@@ -354,7 +354,8 @@ function editClient(pk, section = null) {
   const c = S.clients.find((x) => x.public_key === pk);
   if (!c) return;
   const draft = { outbound: c.policy.outbound, rules_mode: c.policy.rules_mode, note: c.policy.note,
-    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules) };
+    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules, c.proto) };
+  const proto = c.proto || "awg";
   let view = section || (c.has_config ? "connect" : "route");
   const L = c.limits || {};
   openModal(c.name || c.ip, `
@@ -367,7 +368,7 @@ function editClient(pk, section = null) {
     <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div><div id="c-conn"></div>${clientLinks(c)}</div>
     <div id="c-pane-route" class="c-pane">
       <label class="field"><span>${esc(t("cl.default_exit"))}</span>
-        <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(S.routing.default) }) })}</select>
+        <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(defOf(proto).default, [proto]) }), ps: [proto] })}</select>
         <span class="hint" id="c-out-bind">${bindHintHtml(draft.outbound)}</span>
       </label>
       <div class="field"><span>${esc(t("cl.rules"))}</span>
@@ -530,11 +531,11 @@ function editClient(pk, section = null) {
     $$("#c-mode button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === draft.rules_mode));
     const box = $("#c-rules");
     if (draft.rules_mode === "inherit") {
-      box.innerHTML = S.routing.rules.length ? rulesSummary(S.routing.rules, "c") + elseLine
+      box.innerHTML = S.routing.rules.some((r) => ruleFor(r, proto)) ? rulesSummary(S.routing.rules, "c", proto) + elseLine
         : `<p class="muted small">${esc(t("cl.no_global"))}</p>`;
       watchRules(box);
     } else {
-      box.innerHTML = ruleRowsHtml(draft.rules, "c") + elseLine + `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
+      box.innerHTML = ruleRowsHtml(draft.rules, "c", "", proto) + elseLine + `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
       bindRuleRows(box, draft.rules, (next) => { setRules(next); drawMode(); }, openOwn);
       $("#c-rule-add").onclick = () => openOwn(null);
     }

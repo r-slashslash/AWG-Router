@@ -34,12 +34,12 @@ function viewExits() {
             : `<div><span>${esc(t("ex.traffic"))}</span><b>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</b></div>`}
           ${acctOn() && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u)}</b></div>` : ""}
           ${(u.rate_down || u.rate_up) && !(acctOn() && u.enabled) ? `<div><span>${esc(t("ex.rate"))}</span><b>${rateHtml(u.rate_down, u.rate_up)}</b></div>` : ""}
-          ${balOn() && u.balance ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: u.bal_clients }))}</b></div>` : ""}
+          ${balCount(u) !== null ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: balCount(u) }))}</b></div>` : ""}
           ${u.quota ? `<div><span>${esc(t(u.quota_action === "notify" ? "ex.limit_notify" : "ex.limit"))}</span><b>${exitQuota(u)}</b></div>` : ""}
           ${u.quota && u.quota_action !== "notify" ? `<div><span>${esc(t("ex.quota_action"))}</span><b>${outChip(u.quota_action)}</b></div>` : ""}
           <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>
         </div>
-        ${u.refs.length ? `<div class="small muted">${esc(t("ex.used_by", { refs: tm(u.refs) }))}</div>` : ""}
+        ${throughHtml(u)}
         <div class="actions">
           <button class="btn sm" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
           <button class="btn sm" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
@@ -88,6 +88,46 @@ bind.exits = () => {
   $$("[data-del]").forEach((b) => b.onclick = () => deleteUpstream(upstreamById(b.dataset.del), b));
 };
 
+/** «Через него идут: …» на карточке выхода (Р13; этап 3.1): чей трафик сейчас идёт сюда — «По умолчанию» включённых
+    протоколов и их балансировка, включённые правила, клиенты с этим выходом; резерв — отдельной фразой. Идут так клиенты всех
+    включённых протоколов — без имён, как строка на «Обзоре». Всё, где выход стоит и бездействует (выключенное правило, запись выключенного
+    протокола), называет окно удаления — u.refs */
+function throughHtml(u) {
+  const out = "up:" + u.id, on = shownProtos();
+  const line = (key, ps) => t(ps.length < on.length ? key + "_p" : key, { protos: protoNames(ps) });
+  const way = [], spare = [];
+  const at = (how) => on.filter((p) => how(defOf(p)));
+  const plain = at((d) => !d.balance.on && d.default === out);
+  const bal = u.enabled ? at((d) => d.balance.on && !d.balance.skip.includes(u.id)) : [];
+  const balFb = at((d) => d.balance.on && d.default === out);
+  if (plain.length) way.push(line("ex.thr_default", plain));
+  if (bal.length) way.push(line("ex.thr_bal", bal));
+  if (balFb.length) spare.push(line("ex.fb_bal", balFb));
+  const rule = (r, client, own) => {
+    if (r.enabled === false) return;
+    const ps = own ? [] : on.filter((p) => ruleFor(r, p));
+    if (!own && !ps.length) return;                                   // правило только для выключенного протокола
+    const names = r.lists.map(listName), name = r.comment || (names.length > 1 ? `${names[0]} +${fmtNum(names.length - 1)}` : names[0] || "—");
+    const main = r.balance && r.balance.length ? r.balance.includes(u.id) : r.outbound === out;
+    if (main) way.push(own ? t("ref.client_rule", { rule: name, client }) : r.protos ? t("ex.thr_rule_p", { rule: name, protos: protoNames(ps) }) : t("ex.thr_rule", { rule: name }));
+    else if (r.balance_fb === out || r.quota_action === out) spare.push(own ? t("ex.fb_client_rule", { rule: name, client }) : t("ex.fb_rule", { rule: name }));
+  };
+  S.routing.rules.forEach((r) => rule(r));
+  for (const c of S.clients) {
+    const client = c.name || c.ip;
+    if (c.policy.outbound === out) way.push(t("ref.client", { client }));
+    if (c.policy.rules_mode === "custom") (c.policy.rules || []).forEach((r) => rule(r, client, true));
+  }
+  const tg = S.settings.telegram || {};
+  if (tg.enabled && tg.via === out) way.push(t("ref.telegram"));
+  for (const x of S.upstreams) {
+    if (x.fallback === out) spare.push(t("ref.fallback", { name: x.name }));
+    if (x.quota && x.quota_action === out) spare.push(t("ref.quota", { name: x.name }));
+  }
+  const s = spare.join(sep("refs")), dot = LANG === "zh" ? "。" : ". ";
+  const text = [way.length ? t("ex.through", { refs: way.join(sep("refs")) }) : "", s && s[0].toLocaleUpperCase(LANG) + s.slice(1)].filter(Boolean).join(dot);
+  return text ? `<div class="small muted">${esc(text)}</div>` : "";
+}
 /** удаление выхода: если он где-то используется — выбрать, что встанет на его место */
 async function deleteUpstream(u, from) {
   if (!u.refs.length) {
@@ -168,6 +208,8 @@ async function editUpstream(id) {
     const exits = r.balance.map((id) => (upstreamById(id) || {}).name).filter(Boolean).join(" + ");
     return `<p class="small muted" data-rbal-ex>${th("ex.route_bal", { rule: `<bdi>${esc(name)}</bdi>`, exits: `<bdi>${esc(exits)}</bdi>` })}</p>`;
   };
+  // «По умолчанию» — чьих клиентов (этап 3.1): включено два и больше протоколов — кнопками, один — прежней галочкой
+  const defPs = shownProtos();
   const dlists = S.lists.filter((l) => l.kind === "domains" && l.id !== (u && u.own_list));
   const nlists = S.lists.filter((l) => l.kind !== "domains");
   const box = (l) => `<label class="check"><input type="checkbox" data-rl="${esc(l.id)}" ${routed.has(l.id) ? "checked" : ""}><span><bdi>${esc(listName(l.id))}</bdi></span></label>`;
@@ -202,7 +244,8 @@ async function editUpstream(id) {
       ${group(t("ex.route_dlists"), dlists)}
       ${group(t("ex.route_nlists"), nlists)}
       ${balRules.map(balLine).join("")}
-      <label class="check"><input type="checkbox" id="u-rdef" ${out && S.routing.default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>
+      ${defPs.length > 1 ? `<div class="field"><span>${esc(t("ex.route_default_p"))}</span>${protoPicks("u-rdefs", defPs, out ? defPs.filter((p) => !defOf(p).balance.on && defOf(p).default === out) : [])}</div>`
+    : `<label class="check"><input type="checkbox" id="u-rdef" ${out && defOf(defPs[0]).default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>`}
     </fieldset>
     <label class="field"><span>${esc(t("ex.fallback"))}</span>
       <select data-field="fallback" id="u-fb">${outOptions(u ? u.fallback : "block", { exclude: out })}</select>
@@ -231,7 +274,11 @@ async function editUpstream(id) {
   let routeTouched = false, rdefTouched = false;
   // новый выход AWG становится основным, если основного ещё нет и в нём не вписаны свои сайты: вписали сайты — выход для
   // них, а не для всего трафика (решение владельца 2026-11-21)
-  const rdefAuto = () => kind !== "socks5" && S.routing.default === "direct" && !$("#u-doms").value.trim();
+  const rdefAuto = () => {
+    const auto = kind !== "socks5" && !$("#u-doms").value.trim();
+    if ($("#u-rdef")) $("#u-rdef").checked = auto && defOf(defPs[0]).default === "direct";
+    $$("#u-rdefs [data-pp]").forEach((x) => { const d = defOf(x.dataset.pp); x.checked = auto && !d.balance.on && d.default === "direct"; });
+  };
   const toFields = () => {
     const f = socksParse(ta.value);
     if (f) for (const k in F) F[k].value = f[k];
@@ -245,7 +292,7 @@ async function editUpstream(id) {
     $("#u-sf").hidden = !socks;
     $("#u-filef").hidden = socks;
     // новый выход AWG, пока ничего не выбрано, становится основным, если основного ещё нет (как раньше)
-    if (!u && !routeTouched) $("#u-rdef").checked = rdefAuto();
+    if (!u && !routeTouched) rdefAuto();
     $("#u-conf-l").textContent = t(socks ? "ex.socks_line" : "ex.config");
     $("#u-conf-h").textContent = socks ? t("ex.socks_line_hint") : t("ex.config_hint");
     ta.placeholder = "";
@@ -267,8 +314,8 @@ async function editUpstream(id) {
     if (!u && looksSocks(ta.value)) { buf.socks5 = ta.value.trim(); buf.awg = ""; kind = "socks5"; draw(); }   // вставили прокси — сразу SOCKS5
   };
   $$("#u-route input, #u-route textarea").forEach((el) => el.addEventListener("input", () => routeTouched = true));
-  $("#u-rdef").addEventListener("change", () => { rdefTouched = true; });
-  $("#u-doms").addEventListener("input", () => { if (!u && !rdefTouched) $("#u-rdef").checked = rdefAuto(); });
+  $("#u-rdef, #u-rdefs").addEventListener("change", () => { rdefTouched = true; });
+  $("#u-doms").addEventListener("input", () => { if (!u && !rdefTouched) rdefAuto(); });
   $("#u-file").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     ta.value = buf.awg = (await f.text()).trim();
@@ -286,11 +333,12 @@ async function editUpstream(id) {
     if (kind === "socks5") body.quic = $("#u-quic").checked;
     if ($("#u-bind")) body.bind = $("#u-bind").value;          // «Подключаться с адреса» (1.25.0)
     if (routeTouched || !u) {
-      const picked = $$("#u-route [data-rl]").filter((x) => x.checked).map((x) => x.dataset.rl);
-      body.routing = { domains: $("#u-doms").value.trim(), default: $("#u-rdef").checked,
-        domain_lists: picked.filter((x) => dlists.some((l) => l.id === x)),
-        net_lists: picked.filter((x) => nlists.some((l) => l.id === x)) };
-      if (!u && !body.routing.domains && !picked.length && !body.routing.default) delete body.routing;
+      const ticked = $$("#u-route [data-rl]").filter((x) => x.checked).map((x) => x.dataset.rl);
+      const def = $("#u-rdef") ? $("#u-rdef").checked : picked($("#u-rdefs"));
+      body.routing = { domains: $("#u-doms").value.trim(), default: def,
+        domain_lists: ticked.filter((x) => dlists.some((l) => l.id === x)),
+        net_lists: ticked.filter((x) => nlists.some((l) => l.id === x)) };
+      if (!u && !body.routing.domains && !ticked.length && (def === false || def.length === 0)) delete body.routing;
     }
     const btn = $("#u-save"); btn.disabled = true;
     try {

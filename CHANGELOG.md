@@ -7,8 +7,8 @@ it grows, so every user-visible change gets a new version.
 
 In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to AmneziaWG — their servers are in, in both
 modes, with settings, speed limits and backups of their own on the **Server** tab and the same DNS for clients as
-AmneziaWG; their clients in the panel and the bot, rules per server and WireGuard exits come stage by stage. An own port
-for an additional incoming address comes later. The independent check of these servers, of DNS and of the installer (147
+AmneziaWG, and rules and **Default** of their own; their clients in the panel and the bot and WireGuard exits come stage by
+stage. An own port for an additional incoming address comes later. The independent check of these servers, of DNS and of the installer (147
 findings, 2026-12-16) is worked into the items below. Most important first.
 
 - **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the panel's
@@ -148,6 +148,16 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   them too" removes them as well). While it is on it costs about 26 MB of memory. For now users are added through the
   API (`POST /api/users` with `"proto": "socks"`, a login and a password of your own or random ones; the answer has a
   `tg://socks` link); the client window, the personal page and the bot come with the next stages.
+- **Default and rules of their own for every server.** With two or three servers on, **Routing** shows a **Default** row for
+  each of them — AmneziaWG, WireGuard, SOCKS5 — with its own exit or its own load balancing, its own "If all exits are
+  unavailable" and its own traffic of the month: phones on AmneziaWG can go through the Netherlands and routers on WireGuard
+  through Finland. Nothing changes at the update: a server that was never set apart goes the same way as AmneziaWG, also one
+  switched on later, and when one row changes, the others stay as they were on the screen. A shared rule has **For clients** —
+  all servers, or only some ("WireGuard only" stands next to the rule on **Routing** and **Overview**); a client's own rules
+  start as a copy of the ones that were for his server. The exit window asks whose default the exit is, the exit's card says
+  what goes through it and for whom ("Through this exit: …", load balancing included, instead of "Used by"), and **Route
+  check** answers for "Any WireGuard client". One server on — everything looks as before. After a rollback to 1.26.0, which has
+  one Default and rules for everyone, a rule not for AmneziaWG is switched off there, and works again after the next update.
 - **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG, WireGuard or SOCKS5 — and
   below it are all of that server's settings and nothing of the others': its switch, where it runs and whether it is
   running, what its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for
@@ -181,8 +191,9 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   outgoing address** on **Server**, but Direct of every client went from AmneziaWG's, whatever the field of the other
   servers said. Now Direct of a WireGuard client or a SOCKS5 user — in rules, as the Default, as an exit's fallback and
   for DNS queries — goes from the main address of that server, and changing it moves only that server's clients. A rule
-  for everyone with an address chosen by hand keeps it. Where the servers have the same main address, as after an
-  update, nothing changes.
+  for everyone with an address chosen by hand keeps it. Where the main addresses differ, an exit choice meant for several
+  servers reads **Direct — main address**, and **Routing → Server addresses** says whose main address each one is. Where the
+  servers have the same main address, as after an update, nothing changes.
 - **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own
   DoH when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS
   on the server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the

@@ -587,17 +587,19 @@ class AddrsMixin:
         uses: dict[str, dict] = {}
         if srcaddr.out_hosts(st):
             for key, o, f, label in srcaddr.places(st):
-                at = srcaddr.addr_of(st, o[f], srcaddr.place_proto(st, key, self.proto_of))
-                u = uses.setdefault(at, {"direct": [], "direct_n": 0, "exits": []})
-                u["direct_n"] += 1
-                if len(u["direct"]) < 4:
-                    u["direct"].append(label)
+                # просто «Напрямую» в общем месте — с основного адреса каждого протокола: место стоит на всех этих адресах
+                for at in srcaddr.place_addrs(st, key, o[f], self.proto_of):
+                    u = uses.setdefault(at, {"direct": [], "direct_n": 0, "exits": []})
+                    u["direct_n"] += 1
+                    if len(u["direct"]) < 4:
+                        u["direct"].append(label)
             for x in st["upstreams"]:
                 uses.setdefault(srcaddr.bind_of(st, x), {"direct": [], "direct_n": 0, "exits": []})["exits"].append(
                     x["name"])
         return {"system": {"ip": self.system_v4(), "seen": getattr(self, "public_v4", None),
                            "cc": getattr(self, "public_cc", None)},
-                "main": srcaddr.main(st), "own_src": (st.get("settings") or {}).get("own_src") or "",
+                # основной — у каждого протокола свой (Ч2б.03): «Напрямую» в выборе выхода — адрес тех, чьё это место
+                "main": srcaddr.main(st), "mains": {p: srcaddr.main(st, p) for p in protos.PROTOS}, "own_src": (st.get("settings") or {}).get("own_src") or "",
                 "own_now": srcnet_source(self, st),
                 "out": [one(ip) for ip in srcaddr.out_hosts(st)],
                 "in": [one(ip) for ip in self.inbound_ips(st) if ip not in srcaddr.out_hosts(st)], "uses": uses}

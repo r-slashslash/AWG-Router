@@ -649,8 +649,7 @@ class Store:
         r = state["routing"]
         for p, rec in protos.routes(state):
             if rec["default"] == target:
-                refs.append(Msg("ref.default") if p == "awg" else
-                            Msg("ref.of_proto", what=Msg("ref.default"), proto=protos.TITLE[p]))
+                refs.append(srcaddr.of_default(state, p, Msg("ref.default")))
         # балансировка в правиле и куда трафик правила, когда его месячный лимит исчерпан (1.24.0)
         uses = lambda rule: rule["outbound"] == target or rule.get("balance_fb") == target or (  # noqa: E731
             rule.get("quota_action") == target) or (target.startswith("up:") and target[3:] in (rule.get("balance") or ()))
