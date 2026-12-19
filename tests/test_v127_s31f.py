@@ -699,7 +699,7 @@ class HostNftTest(unittest.TestCase):
 
     def test_other_tables_of_the_host(self):
         from app import socksbox
-        with mock.patch.object(system, "run") as run, mock.patch.object(system, "gate_ports", lambda: set()):
+        with mock.patch.object(system, "run") as run, mock.patch.object(system, "gate_ports", lambda: set()), mock.patch.dict(system._gate):
             system.gate_close([47201])
         for text in (run.call_args.kwargs["input"], socksbox.fw_ruleset(1080, {"internet": False, "local": True})):
             self.assertIn("\tset ", text)
