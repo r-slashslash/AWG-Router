@@ -849,12 +849,14 @@ class ApiTest(unittest.TestCase):
                         for n in (31, 32)]
         self.x, self.y = ("up:" + i for i in self.ids)
         self.st0 = panel.store.snapshot()
+        # списки — только страны: общее состояние прогона несёт и списки доменов других тестов без текста (копия их не примет)
         panel.store.mutate(lambda st: (st["routing"].update(default="direct", rules=[]), st["routing"].pop("balance", None),
+                                       st.update(lists=[x for x in st["lists"] if x["kind"] == "country"]),
                                        self.on("awg", "wg")(st)))
 
     def tearDown(self):
         panel.store.mutate(lambda st: st.update(routing=self.st0["routing"], clients=self.st0["clients"],
-                                               settings=self.st0["settings"]))
+                                               settings=self.st0["settings"], lists=self.st0["lists"]))
         for i in self.ids:
             if Store.upstream(panel.store.snapshot(), i):
                 api_exits.del_upstream(Req({"replace": "direct"}), i)
@@ -943,6 +945,7 @@ class ApiTest(unittest.TestCase):
         panel.store.mutate(lambda st: api_exits.apply_exit_routing(st, self.ids[0], {"net_lists": ["ru", "ir"]}, "n"))
         rs = panel.store.snapshot()["routing"]["rules"]
         self.assertTrue([r for r in rs if "ir" in r["lists"] and not r.get("protos")])
+        self.assertEqual([r["lists"] for r in rs if r.get("protos")], [["ru"]])     # а его список, тоже отмеченный, — на месте
         self.assertFalse([r for r in rs if r.get("protos") and "ir" in r["lists"]])
 
     def test_bot_button_is_for_everyone(self):

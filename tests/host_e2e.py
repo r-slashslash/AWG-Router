@@ -83,6 +83,15 @@ DOCK_NAME, DOCK_PUB = "awgr-host-e2e-dock", 18080
 SITE = r"""
 import socket, sys, threading
 ips, ip6 = sys.argv[1].split(","), sys.argv[2]
+def drain(c):       # дочитать запрос и закрыть: закрыть с непрочитанным — сброс, и быстрый клиент (WireGuard ядра, без
+    try:            # посредника) вместо ответа видит «соединение сброшено»
+        c.shutdown(socket.SHUT_WR)
+        c.settimeout(3)
+        while c.recv(4096):
+            pass
+    except OSError:
+        pass
+    c.close()
 def tcp(ip, port, fam=socket.AF_INET):
     s = socket.socket(fam)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -94,7 +103,7 @@ def tcp(ip, port, fam=socket.AF_INET):
             c.sendall(f"SITE {ip}:{port} from {a[0]}".encode())
         except OSError:
             pass
-        c.close()
+        threading.Thread(target=drain, args=(c,), daemon=True).start()
 def udp(ip, port):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind((ip, port))
