@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 
 from .. import config, ctflush, nftgen, shaping, socksinput, system
@@ -13,6 +14,7 @@ from ..i18n import Msg
 from .common import APP_DIR, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, _trim_log, clock, log
 
 SOCKSOUT = os.path.join(APP_DIR, "socksout.py")
+CTFLUSH = os.path.join(APP_DIR, "ctflush.py")
 SOX_CONF = os.path.join(RUN_DIR, "socksout.json")
 SOX_CTL = os.path.join(RUN_DIR, "socksout.sock")
 SOX_BEAT = os.path.join(RUN_DIR, "socksout-beat")   # пульс программы: время файла обновляется раз в секунду
@@ -340,9 +342,15 @@ class SoxMixin:
             log.info("SOCKS5 exits: connections with a new path: %s cut", got.get("cut"))
             self._sox_todo = {"exits": set(), "conns": set()}
 
-    def _sox_drops(self, st: dict) -> None:
-        """Конец прохода, новые правила стоят: выходы, которые только что перестали работать, и то, что в прошлый раз не дошло."""
+    def _sox_drops(self, t: system.Target, st: dict) -> None:
+        """Конец прохода, новые правила стоят: выходы, которые только что перестали работать, и то, что в прошлый раз не дошло. Записи
+        conntrack этих выходов — тоже прочь (по метке, которую ставит c_socks): у них нет подмены адреса, и поток UDP ушёл бы
+        «Напрямую» с внутренним адресом клиента."""
         left = self._sox_left(st)
+        if left and not config.DRY_RUN:
+            job = {"marks": [nftgen.mark_for(r.num) for uid, r in self.sox_runs().items() if uid in left],
+                   "who": sorted(c["ip"] for c in self.clients if c.get("ip"))}
+            t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         jobs, self._sox_jobs = getattr(self, "_sox_jobs", []), []
         todo = getattr(self, "_sox_todo", None) or {}
         for job in jobs:

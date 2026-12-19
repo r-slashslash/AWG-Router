@@ -3,13 +3,10 @@
 (`unshare -n`, только root): RoadTest запускает этот же файл. Каждая защита проверена ломкой (скрипт вне репозитория).
 python3 -m unittest tests.test_v127_s31f"""
 import contextlib
-import json
 import os
-import re
 import shutil
 import signal
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -25,8 +22,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, ctflush, nftgen, protos, socks, system, traffic  # noqa: E402
-from app.engine import common, sox, tunnels  # noqa: E402
+from app import config, ctflush, nftgen, socks, system, traffic  # noqa: E402
+from app.engine import common  # noqa: E402
 
 import sox_net  # noqa: E402
 import test_v127_router as tr  # noqa: E402
@@ -94,6 +91,8 @@ def real_cases():
                       mock.patch.object(system, "closed_ifaces", lambda t: []), mock.patch.object(socks, "CHECK_RETRY", 0.1),
                       mock.patch.object(system, "client_groups", lambda t, strict=False: [("awg", "iface", "awg0")])):
                 self.stack.enter_context(p)
+            for d in (common.RUN_DIR, common.LOG_DIR):
+                os.makedirs(d, exist_ok=True)
             sox_net.link_up("lo")
             self.cli, self.net = sox_net.Space(), sox_net.Space()
             self.stack.callback(self.net.close)
@@ -118,7 +117,7 @@ def real_cases():
                 for a in (SITE, SITE2):
                     sox_net.addr("lo", a + "/32")
                 sox_net.route("10.8.1.0/24", via="192.0.2.1")
-                return self.serve("DIRECT", ("0.0.0.0", 443)), self.serve("DIRECT", ("0.0.0.0", 53), udp=True)
+                return [self.serve("DIRECT", (a, p), udp=p == 53) for a in (SITE, SITE2) for p in (443, 53)]
             self.cli.run(cli)
             self.net.run(inet)
             for k, v in (("ip_forward", 1), ("conf.all.src_valid_mark", 1), ("conf.all.rp_filter", 2)):
@@ -179,7 +178,7 @@ def real_cases():
             e._sync_rules(t)
             if drops:
                 e._run_drops(t, st)
-                e._sox_drops(st)
+                e._sox_drops(t, st)
 
         def ready(self, st):
             """Проходы, пока проверка прокси не скажет «работает»."""
@@ -194,7 +193,7 @@ def real_cases():
             raise AssertionError(self.e.health)
 
         # --- клиент ---
-        def dial(self, ip=SITE, port=443, udp=False, timeout=3):
+        def dial(self, ip=SITE, port=443, udp=False, timeout=1.5):
             def go():
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM)
                 self.stack.callback(s.close)
@@ -204,8 +203,13 @@ def real_cases():
             return self.cli.run(go)
 
         def says(self, s, data=b"hi"):
-            s.sendall(data)
-            return s.recv(65536)
+            for last in (False, False, True) if s.type == socket.SOCK_DGRAM else (True,):
+                s.send(data)
+                try:
+                    return s.recv(65536)
+                except TimeoutError:            # датаграмма в миг смены пути пропадает, как в жизни
+                    if last:
+                        raise
 
     class RealRoad(Road):
         def test_through_the_exit(self):
@@ -220,7 +224,7 @@ def real_cases():
             b = self.dial(SITE2)
             self.assertEqual(self.says(b, b"y" * 3000)[:7], b"PROXY y")
             self.assertEqual(self.proxy.asked[-1], (1, SITE2, 443))
-            self.assertEqual(self.proxy.bursts[-1][:3], b"\x05\x01\x02")            # одной отправкой: проверка сказала «понимает»
+            self.assertEqual(self.proxy.bursts[-1], 6 + len("alice") + len("s3cret") + 10)     # одной отправкой: проверка сказала «понимает»
             self.step(st)
             self.step(st)
             c = self.e.traffic.data["a"] if "a" in self.e.traffic.data else {}
@@ -326,6 +330,9 @@ def real_cases():
             self.assertEqual(e31.ending(s), "reset")
             self.assertEqual(self.says(u), b"DIRECT hi")
             self.assertEqual(self.says(self.dial()), b"DIRECT hi")
+            with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, ctflush.NETLINK_NETFILTER) as nl:
+                nl.bind((0, 0))                         # запись потока — новая: подмена адреса у неё своя, а не «никакой»
+                self.assertEqual({x["mark"] for x in ctflush.dump(nl, {CLIENT})}, {0})
 
         def test_late_data_after_a_path_change(self):
             """Записи conntrack уже убраны, а программа ещё шлёт клиенту: записи «сайт → клиент» это завести не должно."""
@@ -474,6 +481,7 @@ for _c in real_cases():
         _t = _in_a_network_of_its_own(_c.__name__, _n)
         _t.__doc__ = getattr(_c, _n).__doc__
         setattr(RoadTest, _n, _t)
+del _c                          # иначе unittest нашёл бы в модуле и сам класс
 
 
 if __name__ == "__main__":

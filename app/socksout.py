@@ -119,7 +119,7 @@ IP_TRANSPARENT, IP_RECVORIGDSTADDR = 19, 20
 IPV6_TRANSPARENT, IPV6_RECVORIGDSTADDR = 75, 74
 IP_MTU_DISCOVER, IPV6_MTU_DISCOVER = 10, 23
 SPLICE = getattr(os, "SPLICE_F_MOVE", 1) | getattr(os, "SPLICE_F_NONBLOCK", 2)
-LINGER0 = struct.pack("ii", 1, 0)
+LINGER0, NO_LINGER = struct.pack("ii", 1, 0), struct.pack("ii", 0, 0)
 FD_ERRORS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM})
 CMD_CONNECT, CMD_UDP = 1, 3
 REPLY = {1: "general failure", 2: "not allowed by ruleset", 3: "network unreachable", 4: "host unreachable",
@@ -578,6 +578,7 @@ class Session:
             self.abort()                      # отказ сразу, а не молчание
             return
         self.px = sk
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)      # у принятого — от слушающего сокета (Port)
         self.prog.ceil.open(sk)
         self.pumps = (Pump(self, 0, self.cli, sk), Pump(self, 1, sk, self.cli))
         self.set_gates()
@@ -637,13 +638,11 @@ class Session:
         self.timer = LOOP.call_later(RST_POLL, self.last, now, quiet)
 
     def abort(self) -> None:
-        """Обрыв: сброс обеим сторонам, а не обычное закрытие."""
-        for sk in self.socks:
-            with contextlib.suppress(OSError):
-                sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)
-        self.close()
+        """Обрыв: сброс обеим сторонам, а не обычное закрытие. Так сокеты и стоят с начала: программу убили — сбросом закроет их и
+        ядро, иначе недокачанный файл выглядел бы целым."""
+        self.close(cut=True)
 
-    def close(self) -> None:
+    def close(self, cut: bool = False) -> None:
         if self.closed:
             return
         self.closed = True
@@ -665,6 +664,8 @@ class Session:
             self.prog.clients.pop(self.client, None)
         for sk in self.socks:
             with contextlib.suppress(OSError):
+                if not cut:                   # обычный конец: остаток ещё уходит
+                    sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, NO_LINGER)
                 sk.close()
 
 
@@ -1340,6 +1341,7 @@ class Port:
         self.tcp = self.socket(host, port, socket.SOCK_STREAM)
         try:
             keep(self.tcp)                    # принятые соединения наследуют всё это
+            self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)
             if prog.cc:
                 try:
                     self.tcp.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, prog.cc.encode())

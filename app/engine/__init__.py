@@ -857,7 +857,7 @@ class Engine(TunnelsMixin, SoxMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixi
             except Exception:  # noqa: BLE001
                 log.exception("connections with a new path")
             try:
-                self._sox_drops(st)             # и всё, что шло через выход SOCKS5, который перестал работать
+                self._sox_drops(t, st)             # и всё, что шло через выход SOCKS5, который перестал работать
             except Exception:  # noqa: BLE001
                 log.exception("connections of SOCKS5 exits")
             try:
