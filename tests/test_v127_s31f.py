@@ -665,14 +665,14 @@ class HostNftTest(unittest.TestCase):
 
     def both(self, n):
         a, b = (nftgen.generate("awg0", {f"n{i}": [f"1.1.1.{i}/32"] for i in range(40)}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
-                                {"rules": [], "default": "direct"}, self.clients(n), vmaps=v) for v in (True, False))
+                                {"rules": [], "default": "direct"}, self.clients(n), host_nft=v) for v in (False, True))
         return dict(re.findall(r"(10\.8\.\S+) : goto (p_\w+),", a)), b
 
     def test_the_same_way_for_everyone(self):
         for n in (0, 1, 8, 9, 17, 300):
             want, text = self.both(n)
             self.assertEqual(len(want), n)
-            self.assertNotRegex(text, "vmap|verdict")
+            self.assertNotRegex(text, r"vmap|verdict|\ttype ipv4_addr\n")
             for ip in [*want, "10.7.0.1", "10.8.1.1", "10.8.9.9"]:
                 got, steps = self.walk(text, "c_prerouting", ip)
                 self.assertEqual(got, want.get(ip, "p_global"), (n, ip))
@@ -689,7 +689,21 @@ class HostNftTest(unittest.TestCase):
                 with mock.patch.object(e, "_policies", lambda st, *a: ({"rules": [], "default": "direct", "domain": [(["d1"], "block")]},
                                                                    {CLIENT: {"rules": [], "default": "block", "domain": []}})):
                     text = e.build_ruleset(t, state([]), 10443)
-                self.assertEqual(("vmap @clients" in text, "meta mark vmap" in text), (has, has), kind)
+                self.assertEqual(("vmap @clients" in text, "meta mark vmap" in text, "\ttype ipv4_addr\n" in text), (has,) * 3, kind)
+
+    def test_file_for_the_system_itself(self):
+        """Файл «до панели» загружает nft системы: `typeof` самый старый (Ubuntu 20.04) не знает."""
+        text = nftgen.generate("awg0", {}, [], {"rules": [], "default": "block"}, self.clients(3), host_nft=True, hold=True)
+        self.assertNotIn("typeof", text)
+        self.assertNotIn("verdict", text)
+
+    def test_other_tables_of_the_host(self):
+        from app import socksbox
+        with mock.patch.object(system, "run") as run, mock.patch.object(system, "gate_ports", lambda: set()):
+            system.gate_close([47201])
+        for text in (run.call_args.kwargs["input"], socksbox.fw_ruleset(1080, {"internet": False, "local": True})):
+            self.assertIn("\tset ", text)
+            self.assertNotRegex(text, r"\t\ttype (ipv|inet_service)")
 
 
 class AccountTextTest(unittest.TestCase):

@@ -2640,7 +2640,7 @@ def gate_close(ports: list[int]) -> None:
     was = set(_gate.get("ports") or ()) or gate_ports()
     els = ", ".join(str(p) for p in sorted(was | set(ports)))
     text = (f"table inet {GATE_TABLE}\ndelete table inet {GATE_TABLE}\n"
-            f"table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttype inet_service\n\t\tflags timeout\n\t}}\n"
+            f"table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttypeof udp dport\n\t\tflags timeout\n\t}}\n"
             f"\tchain pre {{\n\t\ttype filter hook prerouting priority raw; policy accept;\n"
             f"\t\tudp dport @ports fib daddr type local drop\n\t}}\n}}\nadd element inet {GATE_TABLE} ports {{ {els} }}\n")
     try:

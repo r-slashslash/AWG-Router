@@ -384,8 +384,8 @@ def _policy_key(policy: dict) -> tuple:
     return key
 
 
-def _set_block(name: str, cidrs: list[str], comment: str = "") -> str:
-    lines = [f"\tset {name} {{", "\t\ttype ipv4_addr", "\t\tflags interval",
+def _set_block(name: str, cidrs: list[str], comment: str = "", key: str = "type ipv4_addr") -> str:
+    lines = [f"\tset {name} {{", "\t\t" + key, "\t\tflags interval",
              "\t\tauto-merge"]
     if comment:
         lines.append(f'\t\tcomment "{comment}"')
@@ -633,12 +633,8 @@ LEAF = 8                # строк в одной цепочке выбора (
 
 
 def _pick(name: str, field: str, pairs: list[tuple[int, str, str]]) -> tuple[str, list[str]]:
-    """Выбор цепочки по значению без карты вердиктов: (строки на место, цепочки). pairs — (число для порядка, как писать, куда).
-    Немного — просто строками; много — деревом сравнений: на сотне клиентов 4 шага и до восьми строк, а не сто.
-
-    Для режима хоста: там таблицу панели читает и nft самой системы, а прежние его выпуски (Debian 11 и 12: 0.9.8, 1.0.6) падают на
-    карте вердиктов, записанной новым nft из образа, — целиком, на любой команде. Служба сервера WireGuard тогда не запускалась («нет
-    правил панели»), не работал и файрвол, которым пользуется сам владелец сервера."""
+    """Выбор цепочки по значению без карты вердиктов (generate, host_nft): (строки на место, цепочки). pairs — (число для порядка, как
+    писать, куда). Немного — просто строками; много — деревом сравнений: на сотне клиентов 4 шага и до восьми строк, а не сто."""
     pairs = sorted(pairs)
     if len(pairs) <= LEAF:
         return "".join(f"\t\t{field} {v} goto {to}\n" for _, v, to in pairs), []
@@ -699,7 +695,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
              link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(),
-             bal_wait=(), sox_reject: bool = True, vmaps: bool = True) -> str:
+             bal_wait=(), sox_reject: bool = True, host_nft: bool = False) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -751,7 +747,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     интерфейса — к адресу его сервера; адреса пока нет (None) — к первому известному. Одинаковые адреса у всех — прежний
     текст.
     upstreams — {"num", "snat", "mtu", "no_quic"}; выход SOCKS5 — ещё "sox" (sox_chains; sox_reject — её reject).
-    vmaps — выбор политики клиента картой вердиктов; режим хоста — без неё (_pick).
+    host_nft — режим хоста: таблицу панели читает и nft самой системы, а прежние его выпуски (Debian 11 и 12: 0.9.8, 1.0.6) падают —
+    целиком, на любой команде, — на карте вердиктов и на наборах `type ipv4_addr`, записанных новым nft из образа. Служба сервера
+    WireGuard тогда не запускалась («нет правил панели»), не работал и файрвол владельца сервера. Поэтому выбор политики — сравнениями
+    (_pick), наборы — `typeof`; файл «до панели» (hold) загружает сам nft системы, и там наборы прежние: 0.9.3 (Ubuntu 20.04) `typeof`
+    не знает.
     hold — правила «до панели» (файл сервера, без туннелей: выходы в блок): первая строка c_prerouting с отметкой HOLD_MARK.
     По ней проход панели узнаёт, что вместо её набора стоят они (служба сервера загрузила свой файл, пока таблицы панели не
     было), — и ставит свой, даже когда его текст не менялся."""
@@ -776,14 +776,15 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     available = {lid for lid in used_lists if lists.get(lid)}
 
     quic = bool(quic and marks)
+    key = "typeof ip saddr" if host_nft and not hold else "type ipv4_addr"
     out = [f"table ip {T}", f"delete table ip {T}", f"table ip {T} {{"]
-    out.append(_set_block("local4", LOCAL_NETS))
+    out.append(_set_block("local4", LOCAL_NETS, key=key))
     nets = sorted(set((docker or {}).get("nets") or ()))
     dock_who = _docker_who(wg_iface, docker)              # кому закрыты (без галочки «видят контейнеры»)
     if nets:
-        out.append(_set_block("dock4", nets))
+        out.append(_set_block("dock4", nets, key=key))
     for lid in sorted(available):
-        out.append(_set_block(f"l_{lid}", lists[lid]))
+        out.append(_set_block(f"l_{lid}", lists[lid], key=key))
     limits = {int(j): v for j, v in (limits or {}).items() if 0 <= int(j) < config.RULE_LIM_MAX} if labels else {}
     for j, pair in sorted(limits.items()):
         for d, bps in zip("du", pair):
@@ -792,7 +793,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                 # TCP через VPN с задержкой 100–200 мс добирает до предела; первая секунда после паузы может быть быстрее
                 out.append(f"\tlimit rl_{j}_{d} {{\n\t\trate over {int(bps)} bytes/second\n\t}}")
 
-    if vmaps:
+    if not host_nft:
         to_policy = "\t\tip saddr vmap @clients\n"
         out.append("\tmap clients {")
         out.append("\t\ttype ipv4_addr : verdict")
@@ -941,7 +942,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                      *([queue] if "p_global" in marks else [])]
         quic_who = "".join(f"\t\t{x}\n" for x in lines)
         for sname, elems in sets.items():
-            out.append(f"\tset {sname} {{\n\t\ttype ipv4_addr\n"
+            out.append(f"\tset {sname} {{\n\t\t{key}\n"
                        + (f"\t\telements = {{ {', '.join(elems)} }}\n" if elems else "") + "\t}")
         keep = 0xFFFFFFFF ^ config.QUIC_CT_BIT
         # Чужая метка до нас (wg-quick с полным туннелем: `meta mark set ct mark` в premangle) — не решение: c_prerouting
@@ -973,7 +974,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # соединения sniproxy.py без совпадения по домену: обычные правила политики клиента
         # (метка политики → цепочка q_*; смена метки в type route — новый выбор маршрута)
         oq = lambda o: "oq" + out_chain(o)[1:]          # o_u1 → oq_u1, ob_u1 → oqb_u1, o_direct → oq_direct
-        if vmaps:
+        if not host_nft:
             by_mark = "\t\tmeta mark vmap { " + ", ".join(f"{m:#x} : goto q_{n}" for n, m in marks.items()) + " }\n"
         else:
             by_mark, tree = _pick("cm_", "meta mark", [(m, f"{m:#x}", f"q_{n}") for n, m in marks.items()])
