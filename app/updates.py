@@ -106,7 +106,7 @@ class UpdateChecker:
 
     def status(self) -> dict:
         return {"current": VERSION, "latest": self.latest, "available": self.available,
-                "checked": self.checked, "error": self.error}
+                "checked": self.checked, "error": self.error, "repo": REPO}
 
     def check(self) -> None:
         try:

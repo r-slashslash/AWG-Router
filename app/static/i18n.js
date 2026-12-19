@@ -2053,18 +2053,22 @@ Object.assign(I18N.fa, {
   "srv.cps_size": "{key}: بسته {size} بایت است، بیش از {max} — تکه‌تکه می‌شود",
 });
 
-// метка новой версии в строке состояния
+// значок версии в шапке (1.27.0, #90): подсказка при наведении
 Object.assign(I18N.ru, {
-  "status.update": "доступна {version}",
+  "top.ver": "AWG Router {version}. Нажмите, чтобы открыть выпуск на GitHub",
+  "top.ver_new": "Установлена {current}, доступна {latest}. Обновление — на вкладке «Система»",
 });
 Object.assign(I18N.en, {
-  "status.update": "{version} available",
+  "top.ver": "AWG Router {version}. Click to open the release on GitHub",
+  "top.ver_new": "{current} is installed, {latest} is available. Update on the System tab",
 });
 Object.assign(I18N.zh, {
-  "status.update": "可更新到 {version}",
+  "top.ver": "AWG Router {version}。点击在 GitHub 上打开该版本",
+  "top.ver_new": "已安装 {current}，新版本 {latest} 可用。请在「系统」标签页更新",
 });
 Object.assign(I18N.fa, {
-  "status.update": "نسخهٔ {version} آماده است",
+  "top.ver": "AWG Router {version}. برای باز کردن این انتشار در GitHub کلیک کنید",
+  "top.ver_new": "نسخهٔ {current} نصب است، نسخهٔ {latest} آماده است. به‌روزرسانی در زبانهٔ «سیستم»",
 });
 
 /* 1.8.0: Telegram через выход */

@@ -647,6 +647,31 @@ function renderBrandTraffic() {
   el.innerHTML = `${esc(t("status.traffic"))}: <b>${esc(fmtBytes(sum))}</b>`;
 }
 
+/* Значок версии в шапке (#90, 1.27.0): номер версии — ссылка на выпуск на GitHub; вышла новая — значок выделен
+   и показывает обе («v1.26.0 → 1.27.0»: на телефоне нет наведения, поэтому обе — в самом значке), обе — и в
+   подсказке. Меняется на месте и только по изменению: шапка перерисовывается на каждом опросе, а правка
+   элемента под курсором закрывает всплывающую подсказку. */
+let verDrawn = "";
+function drawVersionBadge() {
+  const el = $("#ver"), v = (S && S.version) || {};
+  if (!el || !v.current) return;
+  const isNew = !!v.available && !updatingTo;      // во время обновления говорит сам статус (как точка на «Системе»)
+  const key = [v.current, isNew ? v.latest : "", isNew, LANG, v.repo].join("|");
+  if (key === verDrawn) return;
+  verDrawn = key;
+  el.href = `https://github.com/${v.repo || "r-slashslash/AWG-Router"}/releases/tag/v${isNew ? v.latest : v.current}`;
+  $(".ver-cur", el).textContent = "v" + v.current;
+  const to = $(".ver-to", el), late = $(".ver-latest", el);
+  to.hidden = late.hidden = !isNew;                // без новой версии в значке только установленный номер
+  to.textContent = isNew ? " → " : "";
+  late.textContent = isNew ? v.latest : "";
+  el.classList.toggle("new", isNew);
+  const hint = isNew ? t("top.ver_new", { current: v.current, latest: v.latest })
+    : t("top.ver", { version: v.current });
+  el.title = hint;
+  el.setAttribute("aria-label", hint);
+}
+
 // процессор и память сервера — в строке состояния; 90 % и выше выделяются цветом
 function sysmonHtml() {
   const m = S.system;
@@ -681,12 +706,9 @@ function renderStatus() {
     + sysmonHtml()   // порядок: статус → ресурсы сервера → клиенты
     + (tg ? `<span>${esc(t("n.clients", { n: S.clients.length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "");
   if (problem) $("#state").onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
-  // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
+  // новая версия: значок версии в шапке (drawVersionBadge) и точка на вкладке «Система»
   const v = S.version || {};
-  const chip = !updatingTo && v.available ? t("status.update", { version: v.latest }) : "";   // во время обновления говорит сам статус
-  if (chip) $("#status").insertAdjacentHTML("beforeend", `<button type="button" class="upd-chip" id="upd-chip">${esc(chip)}</button>`);
-  const uc = $("#upd-chip");
-  if (uc) uc.onclick = () => goTab("system");
+  drawVersionBadge();
   $("#tabs [data-tab=system]").classList.toggle("has-news", !!v.available && !updatingTo);
   $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
 }

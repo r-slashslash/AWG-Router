@@ -3,6 +3,14 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
+## 1.27.0 — 2026-12-19
+
+- **The panel's version lives in the header (#90).** A small badge next to the theme switch shows the installed
+  version on every tab. Clicking it opens that release's page on GitHub; when a new version is out, the badge is
+  highlighted and shows both versions ("v1.26.0 → 1.27.0" — phones have no hover, so both numbers are right in
+  the badge), and hovering says the same in words. The "available" chip in the status line is gone — the badge
+  replaces it (the dot on System stays).
+
 ## 1.26.0 — 2026-12-04
 
 Fixes from the independent check of 1.25.0 (145 findings, the owner's decisions of 2026-12-03), six additions of the
