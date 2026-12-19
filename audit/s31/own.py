@@ -329,6 +329,8 @@ class Exit:
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if self.cc:
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, self.cc)
+            if RCVBUF:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)      # ядро удваивает
             await LOOP.sock_connect(s, self.addr)
             s.send(b"\x05\x02\x00\x02" if self.user else b"\x05\x01\x00")
             r = await recvn(s, 2)
@@ -362,6 +364,8 @@ class Exit:
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if self.cc:
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, self.cc)
+            if RCVBUF:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)      # ядро удваивает
             await LOOP.sock_connect(s, self.addr)
             b = b"\x05\x01\x02\x01" + bytes([len(self.user)]) + self.user + bytes([len(self.pw)]) + self.pw if self.user else b"\x05\x01\x00"
             s.send(b + b"\x05" + bytes([cmd]) + b"\x00\x01" + socket.inet_aton(ip) + struct.pack("!H", port) + early)
@@ -841,7 +845,7 @@ class Conn:
 
 
 TASKS = set()
-LOWAT = 0
+LOWAT = RCVBUF = 0
 
 
 def spawn(co):
@@ -851,13 +855,13 @@ def spawn(co):
 
 
 def main():
-    global LOOP, U, LOWAT
+    global LOOP, U, LOWAT, RCVBUF
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
     LOOP = asyncio.new_event_loop()
     with open(sys.argv[1]) as f:
         conf = json.load(f)
-    LOWAT = conf.get("lowat", 0)
+    LOWAT, RCVBUF = conf.get("lowat", 0), conf.get("rcvbuf", 0)
     if conf.get("with_sni"):                # «внутри посредника»: те же модули в памяти и его списки
         sys.path.insert(0, conf["with_sni"])
         from app import sniproxy  # noqa: F401

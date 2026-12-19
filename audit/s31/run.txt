@@ -1,1 +1,1 @@
-diag-1cpu | ubuntu-24.04 | GROUPS31=diag LINK=wg ONECPU=1 PROGS=hev,own
+mem-1cpu | ubuntu-24.04 | SMALLBUF=1 GROUPS31=diag,speed LINK=wg ONECPU=1 PROGS=hev,own,own-mem

@@ -68,6 +68,10 @@ def setup():
                 run("sh", "-c", f"echo {v} > /proc/sys/{k.replace('.', '/')}", ns=n)
             except RuntimeError:
                 pass
+    if os.environ.get("SMALLBUF") == "1":       # память TCP — одна на машину: отрезки самого стенда держать малыми (у людей их на сервере нет)
+        for n, mb in (("s31c", 2), ("s31p", 1), ("s31s", 1)):
+            for k, d in (("rmem", 131072), ("wmem", 16384)):
+                run("sh", "-c", f"echo '4096 {d} {mb << 20}' > /proc/sys/net/ipv4/tcp_{k}", ns=n)
     veth("c0", "s31c", "r0", "s31r", "10.31.1.2/24", "10.31.1.1/24")
     veth("r1", "s31r", "p0", "s31p", "10.31.2.1/24", f"{PRX}/24")
     veth("p1", "s31p", "s0", "s31s", "10.31.3.1/24", "10.31.3.2/24")
@@ -192,7 +196,7 @@ class Prog:
         police = name == "own-police"
         conf = {"exits": [{"port": 10501, "host": PRX, "pport": 1080, "user": USER if auth else "", "password": PW if auth else "",
                            "rates": [0, 0] if police else [c * 125000 for c in cap], "limiter": "bucket" if name == "own-bucket" else "fair"}],
-                "warm": 8 if name == "own-warm" else 0, "udp": {"own-u1": 1, "own-u3": 3}.get(name, 0), "uthread": int(name == "own-u2"), "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "cc": "bbr" if name == "own-bbr" else "", "lowat": 131072 if name == "own-lowat" else 0, "gso": name != "own-nogso", "fast": name != "own-slow",
+                "warm": 8 if name == "own-warm" else 0, "udp": {"own-u1": 1, "own-u3": 3}.get(name, 0), "uthread": int(name == "own-u2"), "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "cc": "bbr" if name == "own-bbr" else "", "lowat": 262144 if name == "own-mem" else 131072 if name == "own-lowat" else 0, "rcvbuf": 1 << 20 if name == "own-mem" else 0, "gso": name != "own-nogso", "fast": name != "own-slow",
                 **({"with_sni": os.path.join(HERE, "..", "..")} if name == "own-sni" else {})}
         with open(f"{W}/own.json", "w") as f:
             json.dump(conf, f)
