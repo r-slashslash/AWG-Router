@@ -81,10 +81,10 @@ def setup():
                 run("sh", "-c", f"echo {v} > /proc/sys/{k.replace('.', '/')}", ns=n)
             except RuntimeError:
                 pass
-    if os.environ.get("SMALLBUF") == "1":       # память TCP — одна на машину: отрезки самого стенда держать малыми (у людей их на сервере нет)
-        for n, mb in (("s31c", 2), ("s31p", 1), ("s31s", 1)):
+    if os.environ.get("SMALLBUF"):       # память TCP — одна на машину: отрезки самого стенда держать малыми (у людей их на сервере нет)
+        for n, mb in (("s31c", 2), ("s31p", 1), ("s31s", 1)) if os.environ["SMALLBUF"] == "1" else (("s31c", 1), ("s31p", 0.25), ("s31s", 0.25)):
             for k, d in (("rmem", 131072), ("wmem", 16384)):
-                run("sh", "-c", f"echo '4096 {d} {mb << 20}' > /proc/sys/net/ipv4/tcp_{k}", ns=n)
+                run("sh", "-c", f"echo '4096 {min(d, int(mb * 2**19))} {int(mb * 2**20)}' > /proc/sys/net/ipv4/tcp_{k}", ns=n)
     veth("c0", "s31c", "r0", "s31r", "10.31.1.2/24", "10.31.1.1/24")
     veth("r1", "s31r", "p0", "s31p", "10.31.2.1/24", f"{PRX}/24")
     veth("p1", "s31p", "s0", "s31s", "10.31.3.1/24", "10.31.3.2/24")
