@@ -185,7 +185,15 @@ class Proc:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.settimeout(20)
                 s.sendto(q_msg(f"x{i}." + name if i else name), ("127.0.0.1", self.port))
-                out.append(s.recv(4096))
+                try:
+                    out.append(s.recv(4096))
+                except TimeoutError:
+                    # один раз за сотни прогонов на машине GitHub (2026-12-19) ответа не было вовсе, и журнал молчал: сказать,
+                    # жива ли программа и что она писала (порт занят?)
+                    code = self.proc.poll()
+                    self.proc.terminate()
+                    raise AssertionError(f"no answer in 20 s on port {self.port}; exit code {code}; "
+                                         f"{self.proc.stdout.read()[-2000:]!r}") from None
         return out
 
     def close(self):

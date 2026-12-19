@@ -16,7 +16,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import dnsaddr, lists, srcaddr, traffic  # noqa: E402
+from app import dnsaddr, lists, protos, srcaddr, traffic  # noqa: E402
 from app.store import Store  # noqa: E402
 from app import panel  # noqa: E402
 from app.api import backup, clients, exits, routing  # noqa: E402
@@ -166,6 +166,8 @@ class ExitReferencesTest(unittest.TestCase):
             st0 = panel.store.snapshot()
             try:
                 # правило с балансировкой (1.24.0): выход в группе и резерв группы — тоже ссылки
+                # «По умолчанию» WireGuard и SOCKS5 (этап 3.1) — тоже ссылки
+                panel.store.mutate(lambda st: [st["settings"].setdefault(p, {}).update(route={"default": out}) for p in ("wg", "socks")])
                 routing.put_routing(R({"default": out, "rules": [
                     {"lists": ["ru"], "outbound": out},
                     {"lists": ["ir"], "outbound": "direct", "balance": [x, y], "balance_fb": out},
@@ -176,7 +178,7 @@ class ExitReferencesTest(unittest.TestCase):
                 panel.store.mutate(lambda st: st["settings"].setdefault("telegram", {}).update(via=out))
                 # каждое место из outbound_refs: умолчание, правило, правило с балансировкой, правило с лимитом, резерв
                 # и квота Y, Telegram, клиент, его правило
-                self.assertEqual(len(Store.outbound_refs(panel.store.snapshot(), out)), 9)
+                self.assertEqual(len(Store.outbound_refs(panel.store.snapshot(), out)), 11)
                 exits.del_upstream(R({"replace": "direct"}), x)
                 st = panel.store.snapshot()
                 self.assertNotIn(f'"{out}"', json.dumps(st))
@@ -248,6 +250,9 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 panel.store.mutate(lambda s: s["routing"]["rules"].append(
                     {"id": "r_dnstest", "lists": [dl], "outbound": "direct", "enabled": True, "comment": "",
                      "dns": ["tls://dns.google", "77.88.8.8"]}))
+                # правило «только для …» (1.27.0, этап 3.1): на диске и в копии — settings.rule_protos
+                panel.store.mutate(lambda s: s["routing"]["rules"].append(
+                    {"id": "r_wgtest", "lists": ["ru"], "outbound": "direct", "enabled": True, "comment": "", "protos": ["wg"]}))
                 # клиенты видят контейнеры Docker (1.26.0, Л1.08)
                 panel.store.mutate(lambda s: s["settings"].update(docker_visible=True))
                 # настройки WireGuard (1.27.0, этап 2.3, С10, С16) — все его поля; выключатель AmneziaWG (часть 1б)
@@ -256,12 +261,14 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                     "on": False,
                     "docker_visible": True, "client_to_client": True, "client_mtu": 1380, "client_keepalive": "30",
                     "shaping": {"down": 30, "up": 10}, "client_host": "198.51.100.21",
-                    "extra_hosts": ["198.51.100.22"], "out_hosts": ["198.51.100.31"], "out_main": "198.51.100.31"}))
+                    "extra_hosts": ["198.51.100.22"], "out_hosts": ["198.51.100.31"], "out_main": "198.51.100.31",
+                    "route": {"default": "up:" + x, "balance": {"on": True, "skip": [x]}}}))     # «По умолчанию» (этап 3.1)
                 # настройки SOCKS5 (этап 2.4, часть 4в) — все поля его набора (Р26, Р27)
                 panel.store.mutate(lambda s: s["settings"].update(socks={
                     "on": True, "docker_visible": True, "shaping": {"down": 40, "up": 20},
                     "accept": {"internet": False, "local": True}, "client_host": "198.51.100.23",
-                    "extra_hosts": ["198.51.100.24"], "out_hosts": ["198.51.100.32"], "out_main": "198.51.100.32"}))
+                    "extra_hosts": ["198.51.100.24"], "out_hosts": ["198.51.100.32"], "out_main": "198.51.100.32",
+                    "route": {"default": "direct@198.51.100.32"}}))
                 st = panel.store.snapshot(texts=True)          # так состояние выглядит в резервной копии
                 new = backup.clean_backup_state(st)
             finally:
@@ -293,7 +300,9 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
             r"shares\.[\w-]{20,}", "shares.<tok>", p)))
         self.assertIn("outbound_src", json.dumps(st))       # в копии адрес — рядом с "direct", как поймёт 1.24.0
         self.assertIn('"dns_all"', json.dumps(st))          # и DoT своего DNS — рядом с обычными адресами
-        lost = {norm(p) for p in walk(st, dnsaddr.to_disk(srcaddr.to_disk(new)))} - self.DROPPED
+        self.assertEqual(st["settings"]["rule_protos"], {"r_wgtest": {"protos": ["wg"], "on": True}})
+        self.assertEqual([r.get("protos") for r in new["routing"]["rules"] if r["id"] == "r_wgtest"], [["wg"]])
+        lost = {norm(p) for p in walk(st, dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(new))))} - self.DROPPED
         self.assertEqual(sorted(lost), [], "add these fields to clean_backup_state (or to DROPPED with a reason)")
 
 

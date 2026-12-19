@@ -82,43 +82,81 @@ def out_hosts(st: dict) -> list[str]:
 
 
 def main(st: dict, proto: str = "awg") -> str:
-    """Основной исходящий адрес протокола: "" — адрес системы, иначе IPv4 из его списка. Что значит «Напрямую» в
-    правилах — основной AmneziaWG: политики по протоколам (и «Напрямую» клиентов WireGuard с его основным) — этап 3.1."""
+    """Основной исходящий адрес протокола: "" — адрес системы, иначе IPv4 из его списка. Он и есть «Напрямую» его клиентов —
+    в правилах, «По умолчанию», резерве выхода и запросах DNS (Ч2б.03, этап 3.1: до него у всех был адрес AmneziaWG)."""
     m = protos.get(st, proto, "out_main") or ""
     return m if m in out_hosts_of(st, proto) else ""
 
 
+# ------------------------------------------------------------------ «Напрямую» по протоколам (этап 3.1, часть 2; Ч2б.03)
+TAG = "~"           # «выход~протокол» — выход в терминах настроек для клиентов протокола, чей основной адрес — не AmneziaWG
+
+
+def tag(st: dict, out: str, proto: str) -> str:
+    """Выход правила по доменам для клиентов протокола: «Напрямую» (и «Напрямую» резерва выхода) у них — со своего основного
+    адреса. Правила по доменам идут в посредника и DNS строкой выхода, и по ней одной разбирается путь (Engine.resolve);
+    строка — и ключ политики: у протоколов с разными адресами политики разные. Адреса одинаковые (почти у всех) — та же строка,
+    что до этапа 3.1: ни правила, ни настройки программ у людей не меняются. Выбранному адресу и «Блокировать» пометка ни к чему."""
+    if proto == "awg" or out == "block" or out.startswith(PFX) or main(st, proto) == main(st):
+        return out
+    return f"{out}{TAG}{proto}"
+
+
+def untag(out: str) -> tuple[str, str | None]:
+    """«выход~протокол» → (выход, протокол); без пометки — (выход, None)."""
+    v, sep, p = out.rpartition(TAG)
+    return (v, p) if sep and p in protos.PROTOS else (out, None)
+
+
+def in_play(st: dict, ps=None) -> list[str]:
+    """Протоколы, чьих клиентов касается место (ps; None — всех): только включённые — адрес выключенного сейчас ничей. Все
+    выключены — AmneziaWG, как раньше."""
+    ps = protos.PROTOS if ps is None else ps
+    return [p for p in ps if protos.is_on(st, p)] or (["awg"] if "awg" in ps else list(ps)[:1])
+
+
 # ------------------------------------------------------------------ где стоит выход
-def _rule_slots(rule: dict, label):
-    yield rule, "outbound", label
-    yield rule, "balance_fb", label
-    yield rule, "quota_action", label
+def _rule_slots(rule: dict, label, ps=None):
+    yield rule, "outbound", label, ps
+    yield rule, "balance_fb", label, ps
+    yield rule, "quota_action", label, ps
 
 
-def slots(st: dict):
-    """Все поля выхода в состоянии: (объект, имя поля, подпись места — Msg или None)."""
+def proto_slots(st: dict, proto_of=None):
+    """Все поля выхода в состоянии: (объект, имя поля, подпись места — Msg или None, чьих клиентов касается — протоколы или
+    None: любых). «По умолчанию» протокола (protos.routes) — его и тех, у кого своей записи нет; места клиента — его протокола
+    (proto_of: ключ клиента → протокол; в состоянии его нет)."""
     from .store import Store
+    for p, r in protos.routes(st):
+        yield r, "default", Msg("ref.default") if p == "awg" else \
+            Msg("ref.of_proto", what=Msg("ref.default"), proto=protos.TITLE[p]), protos.followers(st) if p == "awg" else [p]
     r = st.get("routing")
     if isinstance(r, dict):
-        yield r, "default", Msg("ref.default")
         for i, rule in enumerate(r.get("rules") or []):
             if isinstance(rule, dict):
-                yield from _rule_slots(rule, Store._rule_ref(rule, i))
+                yield from _rule_slots(rule, Store._rule_ref(rule, i), protos.rule_protos(rule))
     for u in st.get("upstreams") or []:
         if isinstance(u, dict):
-            yield u, "fallback", Msg("ref.fallback", name=u.get("name") or "")
-            yield u, "quota_action", Msg("ref.quota", name=u.get("name") or "")
+            yield u, "fallback", Msg("ref.fallback", name=u.get("name") or ""), None
+            yield u, "quota_action", Msg("ref.quota", name=u.get("name") or ""), None
     for pk, c in (st.get("clients") or {}).items():
         if not isinstance(c, dict):
             continue
         name = c.get("name") or str(pk)[:8]
-        yield c, "outbound", Msg("ref.client", client=name)
+        ps = (proto_of(pk) or "awg",) if proto_of is not None else None
+        yield c, "outbound", Msg("ref.client", client=name), ps
         for i, rule in enumerate(c.get("rules") or []):
             if isinstance(rule, dict):
-                yield from _rule_slots(rule, Store._rule_ref(rule, i, name))
+                yield from _rule_slots(rule, Store._rule_ref(rule, i, name), ps)
     tg = (st.get("settings") or {}).get("telegram")
     if isinstance(tg, dict):
-        yield tg, "via", Msg("ref.telegram")
+        yield tg, "via", Msg("ref.telegram"), ("awg",)      # свои запросы панели — с основного адреса AmneziaWG
+
+
+def slots(st: dict):
+    """proto_slots без протоколов: (объект, имя поля, подпись места)."""
+    for o, f, label, _ in proto_slots(st):
+        yield o, f, label
 
 
 def pinned(st: dict) -> bool:
@@ -151,13 +189,14 @@ def from_disk(st: dict) -> dict:
     return st
 
 
-def fold(st: dict, v: str) -> str:
-    """«Напрямую — основной адрес» записывается просто "direct": он и переезжает при смене основного."""
+def fold(st: dict, v: str, ps=None) -> str:
+    """«Напрямую — основной адрес» записывается просто "direct": он и переезжает при смене основного. ps — чьих клиентов
+    касается место (in_play). У них разные основные адреса — остаётся выбранный: «Напрямую» увело бы клиентов другого
+    протокола на другой адрес."""
     _, a = split(v)
     if a is None:
         return v
-    m = main(st)
-    return DIRECT if (a == SYSTEM and not m) or a == m else v
+    return DIRECT if {main(st, p) or SYSTEM for p in in_play(st, ps)} == {a} else v
 
 
 def normalize(st: dict, moved: list | None = None) -> bool:
@@ -173,7 +212,7 @@ def normalize(st: dict, moved: list | None = None) -> bool:
         if "out_main" in sec and (not sec["out_main"] or sec["out_main"] not in out_hosts_of(st, p)):
             protos.edit(st, p).pop("out_main")
             changed = True
-    for o, f, label in slots(st):
+    for o, f, label, ps in proto_slots(st):
         v, a = split(o.get(f))
         if a is None:
             continue
@@ -182,7 +221,7 @@ def normalize(st: dict, moved: list | None = None) -> bool:
             if label is not None:
                 moved.append(label)
         else:
-            o[f] = fold(st, o[f])
+            o[f] = fold(st, o[f], ps)
         changed = changed or o[f] != PFX + a
     m = main(st)
     for u in st.get("upstreams") or []:
@@ -203,12 +242,18 @@ def normalize(st: dict, moved: list | None = None) -> bool:
     return changed
 
 
-def refs(st: dict, a: str) -> list[Msg]:
+def refs(st: dict, a: str, proto: str | None = None, proto_of=None) -> list[Msg]:
     """Где стоит исходящий адрес a (IPv4 или system): «Напрямую — a» в выборе выхода и подключение выходов. Основной
-    адрес стоит и везде, где выбрано просто «Напрямую» (первая строка выбора)."""
+    адрес стоит и везде, где выбрано просто «Напрямую» (первая строка выбора), — у клиентов своего протокола. proto — только
+    места, где «Напрямую» — основной адрес этого протокола (он сменится); подключение выходов и свои соединения сервера — у
+    AmneziaWG."""
     m = main(st) or SYSTEM
-    out = [label for o, f, label in slots(st) if label is not None and (
-        o.get(f) == PFX + a or (a == m and o.get(f) == DIRECT))]
+    of = lambda ps: [proto] if proto and (ps is None or proto in ps) else [] if proto else in_play(st, ps)  # noqa: E731
+    out = [label for o, f, label, ps in proto_slots(st, proto_of) if label is not None and (
+        (proto is None and o.get(f) == PFX + a) or
+        (o.get(f) == DIRECT and any((main(st, p) or SYSTEM) == a for p in of(ps))))]
+    if proto not in (None, "awg"):
+        return out
     for u in st.get("upstreams") or []:
         b = (u.get("bind") or m) if isinstance(u, dict) else None
         if b == a and isinstance(u, dict):
@@ -235,7 +280,7 @@ def _name(rule: dict):
 
 def places(st: dict) -> list[tuple[str, dict, str, Msg]]:
     """Места, где сейчас «Напрямую» (с любым адресом): (ключ места, объект, поле, подпись). Ключ — для окна
-    исходящего адреса («Маршрутизация» → «Адреса сервера»): default | rule:<id>:<поле> | client:<ключ> |
+    исходящего адреса («Маршрутизация» → «Адреса сервера»): default | default@<протокол> | rule:<id>:<поле> | client:<ключ> |
     crule:<ключ>:<id>:<поле> | exit:<id>:<поле> | tg."""
     out = []
     kinds = {"outbound": "", "balance_fb": "_fb", "quota_action": "_q"}
@@ -244,8 +289,11 @@ def places(st: dict) -> list[tuple[str, dict, str, Msg]]:
         if is_direct(o.get(f)):
             out.append((key, o, f, label))
     r = st.get("routing") or {}
-    # при балансировке «По умолчанию» — это выход, когда все выходы балансировки недоступны
-    add("default", r, "default", Msg("ra.p_default_bal" if (r.get("balance") or {}).get("on") else "ra.p_default"))
+    # при балансировке «По умолчанию» — это выход, когда все выходы балансировки недоступны; у каждой записи — своя
+    for p, rec in protos.routes(st):
+        what = Msg("ra.p_default_bal" if (rec.get("balance") or {}).get("on") else "ra.p_default")
+        add("default" if p == "awg" else "default@" + p, rec, "default",
+            what if p == "awg" else Msg("ref.of_proto", what=what, proto=protos.TITLE[p]))
     for i, rule in enumerate(r.get("rules") or []):
         for f, sfx in kinds.items():
             if f == "outbound" and rule.get("balance"):
@@ -270,9 +318,30 @@ def places(st: dict) -> list[tuple[str, dict, str, Msg]]:
     return out
 
 
-def addr_of(st: dict, v: str) -> str:
-    """Адрес места «Напрямую»: system или IPv4 (просто direct — основной)."""
-    return split(v)[1] or main(st) or SYSTEM
+def place_protos(st: dict, key: str, proto_of=None) -> list[str]:
+    """Чьих клиентов касается место key (places): своей записи «По умолчанию», правила «только для …», клиента (proto_of: ключ
+    клиента → протокол); «Напрямую» там — основной адрес этих протоколов."""
+    kind, _, rest = key.partition(":")
+    if kind == "default":
+        return protos.followers(st)
+    if kind.startswith("default@"):
+        return [kind[len("default@"):]]
+    if kind == "rule":
+        rule = next((x for x in (st.get("routing") or {}).get("rules") or () if str(x.get("id")) == rest.rpartition(":")[0]), {})
+        return list(protos.rule_protos(rule))
+    if kind in ("client", "crule") and proto_of is not None:
+        return [proto_of(rest if kind == "client" else rest.rpartition(":")[0].rpartition(":")[0]) or "awg"]
+    return ["awg"] if kind == "tg" else list(protos.PROTOS)
+
+
+def place_proto(st: dict, key: str, proto_of=None) -> str:
+    """Один протокол места key — чьим основным адресом его подписать, когда там просто «Напрямую»: первый из включённых."""
+    return in_play(st, place_protos(st, key, proto_of))[0]
+
+
+def addr_of(st: dict, v: str, proto: str = "awg") -> str:
+    """Адрес места «Напрямую»: system или IPv4 (просто direct — основной протокола)."""
+    return split(v)[1] or main(st, proto) or SYSTEM
 
 
 # ------------------------------------------------------------------ ввод

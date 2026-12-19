@@ -89,6 +89,9 @@ class OutboundCheckTest(unittest.TestCase):
         self.assertEqual(checks.outbound(st, "direct@" + A), "direct@" + A)
         self.assertEqual(checks.outbound(st, "direct@system"), "direct")     # основной — адрес системы
         st["settings"]["out_main"] = A
+        # включён и WireGuard, а его основной — адрес системы (этап 3.1, Ч2б.03): «Напрямую» увело бы его клиентов с A
+        self.assertEqual(checks.outbound(st, "direct@" + A), "direct@" + A)
+        st["settings"]["wg"] = {"on": False}
         self.assertEqual(checks.outbound(st, "direct@" + A), "direct")       # основной записывается просто direct
         self.assertEqual(checks.outbound(st, "direct@system"), "direct@system")
         with self.assertRaises(HTTPError) as e:
@@ -135,7 +138,7 @@ class NormalizeTest(unittest.TestCase):
 
     def test_new_main_becomes_plain_direct(self):
         """Переезд: всё на новом основном — просто «Напрямую», значит переедет и при следующей смене."""
-        st = state(out_hosts=[A, B])
+        st = state(out_hosts=[A, B], wg={"on": False})      # у WireGuard основной мог бы быть другим (этап 3.1, Ч2б.03)
         st["routing"]["default"] = "direct@" + B
         st["upstreams"][0]["bind"] = B
         st["settings"]["out_main"] = B

@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import bisect
 import fcntl
+import functools
 import ipaddress
 import json
 import os
@@ -595,6 +596,11 @@ class Conf:
     files: dict = field(default_factory=dict)       # разобранные списки для следующего load (_cached)
 
 
+@functools.lru_cache(maxsize=64)
+def _net(text: str):
+    return ipaddress.ip_network(text, strict=False)
+
+
 def _in_nets(ip: str, nets) -> bool:
     """Адрес — из подсетей клиентов (nets — кортеж; одна сеть — как раньше)."""
     try:
@@ -779,7 +785,11 @@ class Sniffer:
         return n
 
     def policy(self, client: str) -> dict:
-        pname = (self.cfg.get("client_policy") or {}).get(client, "p_global")
+        """Политика клиента: его личная, иначе общая его протокола (net_policy: подсеть → политика; этап 3.1, часть 2), иначе общая
+        AmneziaWG — в том же порядке, что c_prerouting в nftables."""
+        pname = (self.cfg.get("client_policy") or {}).get(client)
+        if pname is None:
+            pname = next((n for net, n in (self.cfg.get("net_policy") or {}).items() if _in_nets(client, (_net(net),))), "p_global")
         return (self.cfg.get("policies") or {}).get(pname) or {}
 
     def decide(self, client: str, name: str | None) -> tuple[dict, str | None]:

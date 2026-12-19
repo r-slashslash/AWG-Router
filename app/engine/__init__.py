@@ -159,7 +159,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.balancer = balance.Balancer()      # скорости выходов и распределение клиентов
         self.bal: dict[str, str] = {}           # балансировка: клиент → id выхода (пусто — выключена)
         self.bal_new: str | None = None         # выход для нового клиента (ещё не в self.bal)
-        self.bal_nums: set[int] = set()         # номера рабочих выходов балансировки
+        self.bal_nums: set[int] = set()         # номера рабочих выходов балансировок «По умолчанию» — всех протоколов
+        # у каждой записи «По умолчанию» (protos.routes) своя балансировка (этап 3.1, часть 2): {протокол: {"new", "nums",
+        # "members"}} и расчёт остальных, кроме AmneziaWG (self.balancer)
+        self.bal_by: dict[str, dict] = {}
+        self._bals: dict[str, balance.Balancer] = {}
         # балансировка в правилах (1.24.0): {ключ группы: Balancer}, {ключ: {клиент: id выхода}}, {ключ: выход нового}
         self.rbal: dict = {}
         self.rbal_plan: dict[str, dict[str, str]] = {}
@@ -697,7 +701,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._balance(st)
             except Exception:  # noqa: BLE001
                 log.exception("balance")
-                self.bal, self.bal_new, self.bal_nums = {}, None, set()
+                self.bal, self.bal_new, self.bal_nums, self.bal_by = {}, None, set(), {}
             # политики клиентов дальше в проходе одни и те же (посредник, DNS, правила): считаются один раз (_policies)
             self._pol_memo = {"st": st, "tid": threading.get_ident(), "v": {}}
             try:

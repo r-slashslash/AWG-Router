@@ -888,6 +888,7 @@ def router_mode(results, sc_priv) -> None:
             RECONNECT[CLI_NS] = ["awg", "setconf", "awgc", f.name]
 
         if wg["on"]:
+            by_proto_router(results, eng, passes, in_ns, wleaks, wreset)
             dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset)
             awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)
@@ -1804,6 +1805,26 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
         got_c = socks_get(port, lc, pc, SITE2_IP)
         results.append(("2.4: остальные пользователи SOCKS5 — как у всех («Напрямую»)",
                         got_c.startswith("SITE2") and HOST_IP in got_c and s2() > n2, got_c))
+        # «По умолчанию» SOCKS5 — своё (этап 3.1, часть 2): пользователь без личных настроек — через выход, мимо него ни пакета; у
+        # AmneziaWG — «Напрямую»; «Блокировать» — никуда; записи нет — снова туда же, куда AmneziaWG
+        from app import protos
+        eng.store.mutate(lambda s: protos.set_route(s, "socks", "up:" + uid))
+        passes(2)
+        n3 = s2()
+        got_c = wait_socks(port, lc, pc, SITE2_IP)
+        got_w = visit(CLI_NS)
+        results.append(("3.1: «По умолчанию» SOCKS5 — выход: пользователь через него, мимо — 0, клиент AmneziaWG — «Напрямую»",
+                        got_c.startswith("SITE2") and HOST_IP not in got_c and s2() == n3 and got_w == f"SITE from {HOST_IP}",
+                        (got_c, got_w, n3, s2())))
+        eng.store.mutate(lambda s: protos.set_route(s, "socks", "block"))
+        passes(2)
+        got_c = socks_get(port, lc, pc, SITE2_IP)
+        results.append(("3.1: «По умолчанию» SOCKS5 — «Блокировать»: отказ, мимо — 0", not got_c.startswith("SITE2") and s2() == n3,
+                        (got_c, n3, s2())))
+        eng.store.mutate(lambda s: protos.drop_route(s, "socks"))
+        passes(2)
+        got_c = wait_socks(port, lc, pc, SITE2_IP)
+        results.append(("3.1: своей записи у SOCKS5 нет — туда же, куда AmneziaWG", got_c.startswith("SITE2") and HOST_IP in got_c, got_c))
         reset_counts()
         r0 = rc2()
         got = sh("nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_UDP, CLI_HOST, str(port),
@@ -1866,6 +1887,93 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
         sh("ip", "route", "del", f"{SITE2_IP}/32", check=False)
         for ip in (SITE2_IP, "1.1.1.1"):
             sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "del", f"{ip}/32", "dev", "lo", check=False)
+
+
+def by_proto_router(results, eng, passes, in_ns, wleaks, wreset) -> None:
+    """Этап 3.1, часть 2 (Р14, Р16, Ч2б.03) в маршрутизаторе на настоящем Docker: «По умолчанию» WireGuard и AmneziaWG — своё у
+    каждого, у клиентов без личных настроек — по подсети протокола (так идёт и клиент, о котором панель ещё не знает);
+    «Напрямую» WireGuard — со своего основного исходящего адреса (своя сеть Docker адреса), AmneziaWG — с адреса системы.
+    Сайт — не в частной сети (SITE2_IP): к частным клиенты идут напрямую с сервера при любом «По умолчанию» (@local4)."""
+    from app import config, protos
+    was = eng.store.snapshot()
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", f"{SITE2_IP}/32", "dev", "lo", check=False)
+    sh("ip", "route", "replace", f"{SITE2_IP}/32", "via", SITE_IP)
+    for ns, dev in ((CLI_NS, "awgc"), (WCLI_NS, "wgc")):
+        sh("nsenter", f"--net=/var/run/netns/{ns}", "--", "ip", "route", "replace", f"{SITE2_IP}/32", "dev", dev)
+    site2 = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, os.path.join(ROOT, "tests", "e2e_servers.py"),
+                              "http", "SITE2", SITE2_IP])
+    # мимо маршрутизатора: из сети входа AmneziaWG (его NAT) или с адресом самого клиента
+    own = ", ".join(sorted({IN_SUB, "10.8.2.0/24", eng.target.wg_net}))
+    sh("nft", "-f", "-", input=("table inet e2e_31 {\n chain f {\n  type filter hook forward priority -10; policy accept;\n"
+                                f"  ip saddr {{ {own} }} ip daddr {SITE2_IP} counter\n }}\n}}\n"))
+
+    def past() -> int:
+        p = sh("nft", "-j", "list", "table", "inet", "e2e_31", check=False)
+        return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
+
+    def route(awg, wg, n=2):
+        def fn(s):
+            s["routing"]["default"] = awg
+            protos.set_route(s, "wg", wg)
+        eng.store.mutate(fn)
+        passes(n)
+
+    def see(ns, want, secs=30) -> str:
+        """Ответ сайта клиенту: want — с какого адреса ждём, None — не доходит."""
+        end = time.time() + secs
+        while True:
+            got = visit(ns, SITE2_IP)
+            if (got == f"SITE2 from {want}") if want else not got.startswith("SITE"):
+                return "ok"
+            if time.time() > end:
+                return got or "?"
+            time.sleep(0.5)
+    reset_counts()
+    wreset()
+    for what, awg, wgd, a, w in (("AmneziaWG — «Напрямую», WireGuard — «Блокировать»", "direct", "block", HOST_IP, None),
+                                 ("AmneziaWG — «Блокировать», WireGuard — «Напрямую»", "block", "direct", None, HOST_IP)):
+        route(awg, wgd)
+        got = see(CLI_NS, a), see(WCLI_NS, w)
+        results.append((f"3.1: «По умолчанию» по протоколам: {what}", got == ("ok", "ok"), got))
+    tab = in_ns(config.ROUTER_NAME, "nft", "list", "chain", "ip", "awgr", "c_prerouting")
+    wnet = eng.target.wg_net
+    results.append(("3.1: в маршрутизаторе клиенты WireGuard — по своей подсети, после личных политик",
+                    tab is not None and f"ip saddr {wnet} goto p_" in tab.stdout
+                    and tab.stdout.index("@clients") < tab.stdout.index(f"ip saddr {wnet} goto p_"), tab and tab.stdout[-500:]))
+
+    # «Напрямую» WireGuard — со второго адреса хоста; проверку адреса настоящим интернетом заменяет ответ «работает»
+    sh("ip", "addr", "add", f"{SECOND}/32", "dev", "awgrsite0", "label", "awgrsite0:aw")
+    pr, eng._addr_probe = eng._addr_probe, lambda ip, k=None: {"ok": True, "ip": ip, "cc": "ZZ", "latency_ms": 1}
+    fine = lambda: eng.addr_rt().__setitem__(SECOND, {"state": "ok", "seen": SECOND, "cc": "ZZ", "at": time.time()})  # noqa: E731
+    try:
+        eng.store.mutate(lambda s: protos.edit(s, "wg").update(out_hosts=[SECOND], out_main=SECOND))
+        fine()
+        route("direct", "direct")
+        fine()
+        passes(2)
+        got = see(CLI_NS, HOST_IP), see(WCLI_NS, SECOND)
+        results.append(("3.1: у WireGuard свой основной исходящий адрес — сайт видит его, у AmneziaWG — адрес системы",
+                        got == ("ok", "ok"), (got, eng.addr_rt().get(SECOND), getattr(eng, "_addr_live", None))))
+        eng.store.mutate(lambda s: (s["settings"].update(out_hosts=[SECOND], out_main=SECOND),
+                                    protos.edit(s, "wg").pop("out_main")))
+        fine()
+        passes(3)
+        got = see(CLI_NS, SECOND), see(WCLI_NS, HOST_IP)
+        results.append(("3.1: и наоборот: основной — у AmneziaWG, WireGuard — с адреса системы", got == ("ok", "ok"), got))
+    finally:
+        eng._addr_probe = pr
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], settings=was["settings"]))
+        passes(3)
+        sh("ip", "addr", "del", f"{SECOND}/32", "dev", "awgrsite0", check=False)
+    got = see(CLI_NS, HOST_IP), see(WCLI_NS, HOST_IP)
+    n, wn, pn = counts(), wleaks(), past()
+    results.append(("3.1: вернули — оба «Напрямую»; за всё время мимо маршрутизатора — 0",
+                    got == ("ok", "ok") and n[0] == 0 and wn == 0 and pn == 0, (got, n, wn, pn)))
+    site2.kill()
+    sh("nft", "delete", "table", "inet", "e2e_31", check=False)
+    sh("ip", "route", "del", f"{SITE2_IP}/32", check=False)
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "del", f"{SITE2_IP}/32", "dev", "lo", check=False)
 
 
 def ask(ns, server=SITE_IP, name="plain.test") -> str:

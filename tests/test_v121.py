@@ -81,7 +81,7 @@ class DomainsAnyExitTest(unittest.TestCase):
         uid = self.awg()
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o):
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o):
             to = panel.engine._sni_target(st, "up:" + uid)
         self.assertEqual(to, {"mark": nftgen.mark_for(num), "acct": uid})
 
@@ -90,11 +90,11 @@ class DomainsAnyExitTest(unittest.TestCase):
         self.rules("direct", ([self.lid], "up:" + uid))
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o):
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o):
             gp, _ = panel.engine._policies(st)
         self.assertEqual(gp["domain"], [([self.lid], "up:" + uid)])
         # выход лёг и резерв — «напрямую», как и всё остальное: перехват не нужен до его возвращения
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: "direct" if o == "up:" + uid else o):
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: "direct" if o == "up:" + uid else o):
             gp, _ = panel.engine._policies(st)
         self.assertEqual(gp["domain"], [])
 
@@ -683,7 +683,7 @@ class EngineDomainDnsTest(DomainsAnyExitTest):
         self.rules("direct", ([self.lid], "up:" + uid), ([self.lid], "block"))
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o):
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o):
             d = panel.engine.dns_domains(st)
             # «блок» (путь None): dnsproxy.py должен знать, что имя — из правила (записи HTTPS и SVCB — «нет»)
             self.assertEqual(d["policies"]["p_global"], [[[self.lid], {"mark": nftgen.mark_for(num), "tcp": False}],
@@ -712,7 +712,7 @@ class EngineDomainDnsTest(DomainsAnyExitTest):
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
         with mock.patch.object(e._fake, "ns", side_effect=ns), \
-                mock.patch.object(e, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o), \
+                mock.patch.object(e, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o), \
                 mock.patch.object(e, "_sync_sni", return_value=_config.SNI_PROXY_PORT), \
                 mock.patch.object(e, "_watch_server", return_value=False):
             e._quic_nft, e.applied_hash = None, None

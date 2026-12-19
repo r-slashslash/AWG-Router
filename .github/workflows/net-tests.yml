@@ -68,7 +68,8 @@ jobs:
 
       # копия этой версии в коде прошлого выпуска (1.27.0, С16: откат на прошлую версию с копией этой): настоящий код
       # последнего выпуска, кроме этой версии (tests/test_v127_backup.py, PrevReleaseTest; пропуск здесь — ошибка); с ним же —
-      # «вперёд, назад и снова вперёд» на одном файле состояния (tests/test_v127_ch8.py, OnceCopiedTest)
+      # «вперёд, назад и снова вперёд» на одном файле состояния (tests/test_v127_ch8.py, OnceCopiedTest; правила и «По
+      # умолчанию» протоколов — tests/test_v127_s31b.py, DowngradeTest)
       - name: The previous release reads this version's backup and state
         run: |
           ver=$(python -c "from app.version import VERSION; print(VERSION)")
@@ -80,7 +81,7 @@ jobs:
           git archive "$prev" | tar -x -C "$RUNNER_TEMP/prev"
           set -o pipefail
           AWGR_PREV_SRC="$RUNNER_TEMP/prev" AWGR_TEST_PREV=1 python -W always::ResourceWarning -m unittest \
-            tests.test_v127_backup.PrevReleaseTest tests.test_v127_ch8.OnceCopiedTest -v 2>&1 | tee "$RUNNER_TEMP/prev.log"
+            tests.test_v127_backup.PrevReleaseTest tests.test_v127_ch8.OnceCopiedTest tests.test_v127_s31b.DowngradeTest -v 2>&1 | tee "$RUNNER_TEMP/prev.log"
 
       # QUIC клиента и сервера есть в OpenSSL 3.5+ образа панели, а не в системной libssl машины GitHub: DoH по HTTP/3
       # (tests/test_doh_http.py, H3Test) — в самом базовом образе из Dockerfile; пропуск там — ошибка (AWGR_TEST_H3)

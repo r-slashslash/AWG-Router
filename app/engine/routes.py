@@ -24,13 +24,36 @@ class RoutesMixin:
     """Маршрутизация: решения и правила nftables / ip rule (часть Engine)."""
 
     # --------------------------------------------------------------- policy
-    def resolve(self, out: str, st: dict, depth: int = 0):
+    @staticmethod
+    def who(pk: str | None) -> tuple[str | None, str | None]:
+        """О ком спрашивают: ключ клиента → (ключ, None); «@wg» — общая политика протокола (этап 3.1, часть 2) → (None, "wg");
+        None — общая политика AmneziaWG → (None, "awg")."""
+        if pk and pk.startswith("@"):
+            return None, pk[1:] if pk[1:] in protos.PROTOS else "awg"
+        return pk or None, None if pk else "awg"
+
+    def proto_of(self, pk: str | None) -> str:
+        """Протокол клиента — по серверу, где он записан (list_clients); «@wg» — wg; не известен — AmneziaWG. Словарь — один на
+        список клиентов: спрашивают его на каждого клиента по нескольку раз за проход."""
+        cid, proto = self.who(pk)
+        if cid is None:
+            return proto
+        cs = getattr(self, "clients", None) or ()
+        memo = getattr(self, "_proto_memo", None)
+        if memo is None or memo[0] is not cs or memo[1] != len(cs):
+            memo = self._proto_memo = (cs, len(cs), {c["public_key"]: c.get("proto") or "awg" for c in cs if c.get("public_key")})
+        return memo[2].get(cid, "awg")
+
+    def resolve(self, out: str, st: dict, depth: int = 0, proto: str | None = None):
         """Выход из настроек → фактический: 'direct' (с адреса системы) | Addr (с дополнительного исходящего адреса,
-        1.25.0) | 'block' | номер туннеля."""
-        if out == "block" or (out == "direct" and not srcaddr.main(st)):
+        1.25.0) | 'block' | номер туннеля. proto — чей клиент (этап 3.1, Ч2б.03): «Напрямую» — с основного адреса его протокола,
+        и у резерва выхода тоже; None — по пометке выхода (srcaddr.tag), нет её — AmneziaWG (свои запросы панели)."""
+        out, tagged = srcaddr.untag(out)
+        proto = proto or tagged or "awg"
+        if out == "block" or (out == "direct" and not srcaddr.main(st, proto)):
             return out                  # «Напрямую» с адреса системы — как до 1.25.0
         if srcaddr.is_direct(out):
-            return self.direct_out(out, st)
+            return self.direct_out(out, st, proto)
         if depth > 6:
             return "block"
         if out.startswith("up:"):
@@ -47,13 +70,13 @@ class RoutesMixin:
                     # выход «подключается» — блок, а не резерв (П12 полной проверки 1.25.0, как решения Н1 и Г1)
                     return "block"
                 # адрес, с которого выход подключается к своему серверу, не работает: выход — неработающий, его резерв
-                return self.resolve(u.get("fallback") or "direct", st, depth + 1)
+                return self.resolve(u.get("fallback") or "direct", st, depth + 1, proto)
             known = u["id"] in self.health     # нет записи: проверки ещё не было (первый проход после запуска панели)
             h = self.health.get(u["id"], {})
             if u.get("enabled", True) and h.get("healthy"):
                 if not self.over_quota(u):
                     return u["num"]
-                return self.resolve(self.quota_target(u), st, depth + 1)
+                return self.resolve(self.quota_target(u), st, depth + 1, proto)
             if u.get("enabled", True) and (not known or h.get("state") == "connecting"):
                 # выход только что запущен и ещё не ответил (запуск и обновление панели, перезапуск сервера, правка
                 # выхода): обычно это доли секунды — блок, а не резерв, иначе с резервом «Напрямую» клиенты до
@@ -61,14 +84,14 @@ class RoutesMixin:
                 # Выход без записи — тоже блок: правила до запуска туннелей (_hold_rules) ставятся раньше первой
                 # проверки, и с резервом «Напрямую» после запуска панели клиенты 1–2 с шли мимо выхода
                 return "block"
-            return self.resolve(u.get("fallback") or "direct", st, depth + 1)
+            return self.resolve(u.get("fallback") or "direct", st, depth + 1, proto)
         return "block"
 
-    def direct_out(self, out: str, st: dict):
+    def direct_out(self, out: str, st: dict, proto: str = "awg"):
         """«Напрямую» (основной исходящий адрес) или «Напрямую — адрес» → 'direct' (адрес системы) | Addr | 'block':
         адрес не работает или его путь ещё не стоит (сеть Docker, ip rule, подмена адреса) — блок, а не адрес системы:
         молча с другого адреса ничего не уходит (решение владельца 2026-11-26)."""
-        a = srcaddr.split(out)[1] or srcaddr.main(st) or srcaddr.SYSTEM
+        a = srcaddr.split(out)[1] or srcaddr.main(st, proto) or srcaddr.SYSTEM
         if a == srcaddr.SYSTEM:
             return "direct"
         live = getattr(self, "_addr_live", None) or {}
@@ -102,35 +125,39 @@ class RoutesMixin:
         return nftgen.addr_mark(k)
 
     def policy_for(self, st: dict, pk: str | None) -> dict:
-        """Политика в терминах настроек (до резолва), с учётом настроек клиента."""
-        g = st["routing"]
-        cp = st["clients"].get(pk or "", {})
-        rules = g["rules"]
+        """Политика в терминах настроек (до резолва), с учётом настроек клиента. Общая — у каждого протокола своя (этап 3.1,
+        часть 2): общие правила, которые для него (Р14), и его «По умолчанию» (protos.route; своей записи нет — AmneziaWG).
+        pk — ключ клиента или «@протокол» (who): новый клиент, которого панель ещё не знает."""
+        cid, _ = self.who(pk)
+        proto = self.proto_of(pk)
+        cp = st["clients"].get(cid or "", {})
         if cp.get("rules_mode") == "custom":
             rules = cp.get("rules") or []
-        default = g["default"]
+        else:
+            rules = [r for r in st["routing"]["rules"] if not r.get("protos") or proto in protos.rule_protos(r)]
+        default = protos.route(st, proto)["default"]
         if cp.get("outbound") and cp["outbound"] != "inherit":
             default = cp["outbound"]
         rules = [r for r in rules if r.get("enabled", True) and r.get("lists")]
-        return {"rules": rules,
+        return {"rules": rules, "proto": proto,
                 "default": default, "custom": bool(cp) and (
                     cp.get("rules_mode") == "custom" or cp.get("outbound", "inherit") != "inherit"),
                 # выход по умолчанию — общий, и включена балансировка: выход выбирает она
-                "balanced": self.balance_on(st) and cp.get("outbound", "inherit") == "inherit",
+                "balanced": self.balance_on(st, proto) and cp.get("outbound", "inherit") == "inherit",
                 # правило с балансировкой (1.24.0): выход правила у каждого клиента свой — нужна его политика
                 "rbal": any(r.get("balance") for r in rules), "own": cp.get("rules_mode") == "custom"}
 
     # ---------------------------------------------------------- балансировка
     @staticmethod
-    def balance_on(st: dict) -> bool:
-        return bool((st["routing"].get("balance") or {}).get("on"))
+    def balance_on(st: dict, proto: str = "awg") -> bool:
+        return bool((protos.route(st, proto).get("balance") or {}).get("on"))
 
-    def balance_members(self, st: dict) -> list[dict]:
-        """Рабочие выходы балансировки: включены, в списке, запущены, работают и не исчерпали квоту
-        (иначе resolve вёл бы на их резерв). Ограничения скорости — мощность для расчёта загрузки."""
-        if not self.balance_on(st):
+    def balance_members(self, st: dict, proto: str = "awg") -> list[dict]:
+        """Рабочие выходы балансировки «По умолчанию» протокола (Р16: у каждого своя): включены, в списке, запущены, работают и
+        не исчерпали квоту (иначе resolve вёл бы на их резерв). Ограничения скорости — мощность для расчёта загрузки."""
+        if not self.balance_on(st, proto):
             return []
-        skip = set((st["routing"].get("balance") or {}).get("skip") or [])
+        skip = set((protos.route(st, proto).get("balance") or {}).get("skip") or [])
         return [{"id": u["id"], "num": u["num"], "up": shaping.mbit(u.get("rate_up")),
                  "down": shaping.mbit(u.get("rate_down"))}
                 for u in st["upstreams"] if u["id"] not in skip and u["id"] in self.rt
@@ -179,7 +206,8 @@ class RoutesMixin:
         if not r.get("balance"):
             return r["outbound"], False
         g = self.rule_group(r, pk, own)
-        uid = ((getattr(self, "rbal_plan", None) or {}).get(g) or {}).get(pk) if pk else \
+        cid, _ = self.who(pk)
+        uid = ((getattr(self, "rbal_plan", None) or {}).get(g) or {}).get(cid) if cid else \
             (getattr(self, "rbal_new", None) or {}).get(g)
         if uid and uid in r["balance"] and Store.upstream(st, uid):
             return "up:" + uid, True
@@ -197,7 +225,7 @@ class RoutesMixin:
         groups = {}
         for r in st["routing"]["rules"]:
             if r.get("balance") and r.get("enabled", True) and r.get("lists"):
-                groups[r["id"]] = (r, general)
+                groups[r["id"]] = (r, [pk for pk in general if self.proto_of(pk) in protos.rule_protos(r)])
         for pk in sorted(own & ips):
             for r in st["clients"][pk].get("rules") or []:
                 if r.get("balance") and r.get("enabled", True) and r.get("lists"):
@@ -235,19 +263,47 @@ class RoutesMixin:
         except Exception:  # noqa: BLE001  — без распределения правила идут на свой резерв, остальное как обычно
             log.exception("rule balance")
             self.rbal, self.rbal_plan, self.rbal_new, self.rbal_nums = {}, {}, {}, set()
-        members = self.balance_members(st)
-        pks = [c["public_key"] for c in self.clients if c.get("ip")
-               and self.policy_for(st, c["public_key"])["balanced"]]
-        self.bal = self.balancer.plan(members, pks, time.time())
-        self.bal_new = self.balancer.pick(members)
-        self.bal_nums = {m["num"] for m in members}
-        mv = self.balancer.last_move
-        if mv and mv.get("logged") is None:
-            mv["logged"] = True
-            name = lambda uid: (Store.upstream(st, uid) or {}).get("name", uid)
-            c = next((x for x in self.clients if x["public_key"] == mv["pk"]), {})
-            self.event("info", Msg("ev.balance_move", client=c.get("name") or c.get("ip") or mv["pk"][:8],
-                                   **{"from": name(mv["from"])}, to=name(mv["to"])))
+        # балансировка у каждой записи «По умолчанию» своя (Р16, С15): протокол без своей записи — вместе с AmneziaWG, как было.
+        # Скорости выходов и клиентов — общие: загрузка выхода — весь его трафик, чей бы он ни был
+        prev, was = dict(getattr(self, "bal", None) or {}), getattr(self, "_bals", None) or {}
+        pks: dict[str, list[str]] = {}
+        own = {p for p, _ in protos.routes(st)}
+        for c in self.clients:
+            if c.get("ip") and (pol := self.policy_for(st, c["public_key"]))["balanced"]:
+                pks.setdefault(pol["proto"] if pol["proto"] in own else "awg", []).append(c["public_key"])
+        self._bals, self.bal, self.bal_by = {}, {}, {}
+        now = time.time()
+        for p in sorted(own, key=protos.PROTOS.index):
+            b = self.balancer if p == "awg" else was.get(p)
+            if b is None:
+                b = balance.Balancer()
+            for pk in pks.get(p, ()):           # запись протокола появилась или ушла: клиенты — на своих нынешних выходах
+                if pk in prev:
+                    b.assign.setdefault(pk, prev[pk])
+            if p != "awg":
+                b.exit_rate, b.client_rate = self.balancer.exit_rate, self.balancer.client_rate
+                self._bals[p] = b
+            members = self.balance_members(st, p)
+            self.bal.update(b.plan(members, pks.get(p, []), now))
+            self.bal_by[p] = {"new": b.pick(members), "nums": {m["num"] for m in members}, "members": [m["id"] for m in members]}
+            mv = b.last_move
+            if mv and mv.get("logged") is None:
+                mv["logged"] = True
+                name = lambda uid: (Store.upstream(st, uid) or {}).get("name", uid)
+                c = next((x for x in self.clients if x["public_key"] == mv["pk"]), {})
+                self.event("info", Msg("ev.balance_move", client=c.get("name") or c.get("ip") or mv["pk"][:8],
+                                       **{"from": name(mv["from"])}, to=name(mv["to"])))
+        self.bal_new = self.bal_by["awg"]["new"]
+        self.bal_nums = set().union(*(x["nums"] for x in self.bal_by.values()))
+
+    def bal_of(self, st: dict, proto: str) -> dict:
+        """Балансировка, по которой идут клиенты протокола «как у всех» (его запись или AmneziaWG): {"new": выход для нового
+        клиента, "nums": номера рабочих выходов}."""
+        by = getattr(self, "bal_by", None) or {}
+        p = proto if protos.own_route(st, proto) is not None else "awg"
+        if p in by:
+            return by[p]
+        return {"new": self.bal_new, "nums": self.bal_nums} if p == "awg" else {"new": None, "nums": set()}
 
     def default_out(self, st: dict, pk: str | None, pol: dict | None = None) -> str:
         """Выход по умолчанию клиента в терминах настроек: при балансировке — выход, который она
@@ -255,12 +311,14 @@ class RoutesMixin:
         выход по умолчанию: он же запасной)."""
         pol = pol or self.policy_for(st, pk)
         if pol.get("balanced"):
-            uid = self.bal.get(pk) if pk else self.bal_new
+            cid, _ = self.who(pk)
+            proto = pol.get("proto") or "awg"
+            uid = self.bal.get(cid) if cid else self.bal_of(st, proto)["new"]
             if uid and Store.upstream(st, uid):
                 return "up:" + uid
             # рабочих выходов балансировки нет, а какой-то из отмеченных только подключается (запуск панели, проверки ещё
             # не было): блок, а не запасной выход — с запасным «Напрямую» клиенты шли бы мимо выходов (решения Н1, Г1)
-            skip = set((st["routing"].get("balance") or {}).get("skip") or [])
+            skip = set((protos.route(st, proto).get("balance") or {}).get("skip") or [])
             if self.rule_pending(st, {u["id"] for u in st["upstreams"] if u["id"] not in skip}):
                 return "block"
         return pol["default"]
@@ -343,7 +401,9 @@ class RoutesMixin:
         return out
 
     def _policies(self, st: dict, labels: bool | None = None) -> tuple[dict, dict]:
-        """Общая и личные политики для nftables и sniproxy.py: правила по адресам — с выходом
+        """Общая и личные политики для nftables, sniproxy.py и DNS: общая AmneziaWG и {IP клиента: политика}; «@wg», «@socks»
+        среди ключей — общие политики остальных включённых протоколов (этап 3.1, часть 2): по ним идёт клиент, которого панель ещё
+        не знает, — по «По умолчанию» своего протокола, а не AmneziaWG (nftgen.layout, generate: groups). Правила по адресам — с выходом
         после резолва; правила со списками доменов — отдельно (их выход резолвит sniproxy-конфиг).
         labels (по умолчанию — labels_on): у политики номера её правил (slots — у правил по адресам, dslots — по
         доменам; номер — место правила среди включённых правил клиента) для учёта трафика по правилам.
@@ -362,6 +422,7 @@ class RoutesMixin:
 
         def conv(pol: dict, pk: str | None) -> dict:
             ip_rules, dom, dns, slots, dslots, lims, dlims = [], [], [], [], [], [], []
+            proto = pol["proto"]
             keep = False          # правило по сайтам с ограничением скорости или лимитом: посредник нужен, чтобы их считать
             for k, r in enumerate(pol["rules"]):
                 own = pol.get("own", False)
@@ -370,19 +431,20 @@ class RoutesMixin:
                 if any(lid in dl for lid in r["lists"]):
                     if out == "block" and (r.get("outbound") != "block" or r.get("balance")):
                         out = HELD              # блок временный, а не по правилу: DNS должен их различать (Ч6.23)
+                    out = srcaddr.tag(st, out, proto)       # «Напрямую» — с основного адреса протокола (Ч2б.03)
                     dom.append(([lid for lid in r["lists"] if lid in dl], out))
                     dns.append((dom[-1][0], out, list(r.get("dns") or ())))
                     dslots.append(k)
                     dlims.append(lim)
                     keep = keep or lim is not None or bool(labels and r.get("quota"))
                 else:
-                    eff = self.resolve(out, st)
+                    eff = self.resolve(out, st, proto=proto)
                     # балансировка в правиле: соединение держится на выходе, пока тот среди рабочих (как у «По умолчанию»)
                     ip_rules.append((r["lists"], nftgen.Sticky(eff) if sticky and isinstance(eff, int)
                                      and eff in (getattr(self, "rbal_nums", None) or ()) else eff))
                     slots.append(k)
                     lims.append(lim)
-            default = self.resolve(self.default_out(st, pk, pol), st)
+            default = self.resolve(self.default_out(st, pk, pol), st, proto=proto)
             # правила по доменам, которые ведут туда же, куда всё остальное, ничего не меняют —
             # но включили бы перехват всего HTTPS/HTTP клиента посредником. Только если и правила по
             # адресам ведут туда же: домен проверяется раньше них и мог бы увести сайт мимо правила по
@@ -396,7 +458,7 @@ class RoutesMixin:
             if dom and not keep and not held and all(self.resolve(o, st) == plain for _, o in dom) and \
                     all((int(o) if isinstance(o, int) else o) == plain for _, o in ip_rules):
                 dom, dslots, dlims = [], [], []
-            if pol.get("balanced") and isinstance(default, int) and default in self.bal_nums:
+            if pol.get("balanced") and isinstance(default, int) and default in self.bal_of(st, proto)["nums"]:
                 default = nftgen.Sticky(default)     # открытые соединения не переезжают
             # «dns» — все правила по сайтам по порядку со своим DNS (engine/dns.py), только если он у кого-то
             # задан; не выбрасываются вместе с dom выше: правило, ведущее туда же, нужно ради своего DNS
@@ -409,7 +471,7 @@ class RoutesMixin:
             return out
 
         gp = conv(self.policy_for(st, None), None)
-        cps = {}
+        cps = {"@" + p: conv(self.policy_for(st, "@" + p), "@" + p) for p in protos.PROTOS if p != "awg" and protos.is_on(st, p)}
         for c in self.clients:
             if not c.get("ip"):
                 continue
@@ -468,7 +530,21 @@ class RoutesMixin:
                                dns_to=self.dns_targets(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
                                docker=self.docker_block(t, st), link=self.link_info(t),
                                c2c=c2c, closed_ifaces=system.closed_ifaces(t) if iface is None else (),
-                               own_nets=self.own_nets(t), hold=hold)
+                               own_nets=self.own_nets(t), hold=hold, groups=self.proto_groups(t))
+
+    @staticmethod
+    def proto_groups(t: system.Target) -> list[tuple[str, str, str]]:
+        """Как в правилах отличить клиентов протокола (system.client_groups): подсеть в маршрутизаторе, интерфейс на хосте."""
+        try:
+            return [g for g in system.client_groups(t) if all(isinstance(x, str) for x in g)]
+        except Exception:  # noqa: BLE001 — цели нет, подделка теста: одна общая политика, как было
+            return []
+
+    def proto_nets(self, t: system.Target) -> dict[str, str]:
+        """Подсеть клиентов каждого протокола — для посредника и DNS, которые видят только адрес клиента."""
+        if getattr(t, "kind", None) == "router":
+            return {p: v for p, how, v in self.proto_groups(t) if how == "net"}
+        return {p: n for p, _, n in self.listen_addrs(t)}
 
     @staticmethod
     def c2c(st: dict, proto: str = "awg") -> bool:
@@ -661,11 +737,11 @@ class RoutesMixin:
         return config.DRY_RUN or (self.sni_stats().get("quic") == "on")
 
     # ------------------------------------------------- ручная смена пути: обрыв соединений (1.25.0)
-    def path_sig(self, st: dict, out: str) -> str:
-        """Выход в настройках → строка пути: «Напрямую» — с адресом (основной сейчас), чтобы смена основного тоже была
-        сменой пути; балансировка — её выходы и резерв (кого из них выбрала она сама — не смена)."""
+    def path_sig(self, st: dict, out: str, proto: str = "awg") -> str:
+        """Выход в настройках → строка пути: «Напрямую» — с адресом (основной протокола сейчас), чтобы смена основного тоже
+        была сменой пути; балансировка — её выходы и резерв (кого из них выбрала она сама — не смена)."""
         if srcaddr.is_direct(out):
-            return srcaddr.PFX + (srcaddr.split(out)[1] or srcaddr.main(st) or srcaddr.SYSTEM)
+            return srcaddr.PFX + (srcaddr.split(out)[1] or srcaddr.main(st, proto) or srcaddr.SYSTEM)
         return str(out)
 
     def paths(self, st: dict) -> dict[str, dict]:
@@ -677,18 +753,19 @@ class RoutesMixin:
             if not c.get("ip"):
                 continue
             pol = self.policy_for(st, c["public_key"])
+            proto = pol["proto"]
             rules, drules = [], []
             for r in pol["rules"]:
                 if r.get("balance"):
-                    sig = f"bal:{','.join(r['balance'])}|{self.path_sig(st, r.get('balance_fb') or 'block')}"
+                    sig = f"bal:{','.join(r['balance'])}|{self.path_sig(st, r.get('balance_fb') or 'block', proto)}"
                 else:
-                    sig = self.path_sig(st, r["outbound"])
+                    sig = self.path_sig(st, r["outbound"], proto)
                 (drules if any(lid in dl for lid in r["lists"]) else rules).append([list(r["lists"]), sig])
             if pol.get("balanced"):
-                skip = ",".join(sorted((st["routing"].get("balance") or {}).get("skip") or []))
-                default = f"bal:-{skip}|{self.path_sig(st, pol['default'])}"
+                skip = ",".join(sorted((protos.route(st, proto).get("balance") or {}).get("skip") or []))
+                default = f"bal:-{skip}|{self.path_sig(st, pol['default'], proto)}"
             else:
-                default = self.path_sig(st, pol["default"])
+                default = self.path_sig(st, pol["default"], proto)
             out[c["ip"]] = {"rules": rules, "drules": drules, "default": default}
         return out
 
@@ -731,7 +808,7 @@ class RoutesMixin:
         2026-12-18). Правило по адресам ядро останавливает само, а соединение посредника и решённый по имени QUIC шли бы прежним
         выходом сверх лимита, пока не кончатся. Считается так, будто человек сменил выход сам; у балансировки и резерва выход
         соединения в настройках не виден — его закрывают по самому выходу."""
-        new = {**st, "routing": copy.deepcopy(st["routing"]), "clients": copy.deepcopy(st["clients"])}
+        new = {**st, **{k: copy.deepcopy(st[k]) for k in ("routing", "clients", "settings") if k in st}}
         own = [r for c in new["clients"].values() for r in c.get("rules") or []]
         for pk, rid, to in rules:
             for r in new["routing"]["rules"] if pk is None else new["clients"][pk].get("rules") or []:
@@ -740,7 +817,7 @@ class RoutesMixin:
         over = {f"up:{uid}": to for uid, to in (exits or {}).items()}
         spots = [(c, "outbound") for c in new["clients"].values()] + \
             [(r, "outbound") for r in [*new["routing"]["rules"], *own]] + \
-            ([] if self.balance_on(st) else [(new["routing"], "default")])
+            [(rec, "default") for p, rec in protos.routes(new) if not self.balance_on(st, p)]
         for o, f in spots:
             o[f] = over.get(o.get(f), o.get(f))
         self.note_change(st, new, exits or ())

@@ -173,6 +173,17 @@ with load balancing (`balance`, 1.24.0) has its own `Balancer` per rule (per cli
 rule): `Engine.rule_out` gives the exit it assigned, the rule's `balance_fb` when none works, Block while a ticked exit
 is still connecting, and the rule's `quota_action` once its monthly limit is used up.
 
+Every protocol has its own general policy (1.27.0, stage 3.1): the shared rules meant for its clients (a rule's `protos`; no
+field — everyone) and its own Default with its own load balancing. AmneziaWG's Default stays in `routing`, the others'
+is `settings.<protocol>.route`; **no record means "the same as AmneziaWG"** (`protos.route`, `routes`, `followers`), so
+whatever looks for an exit in the settings goes through `protos.routes`, not through `routing.default`. On disk and in
+backups a rule's `protos` is `settings.rule_protos`, and a rule that isn't for AmneziaWG is written switched off
+(`protos.to_disk` / `from_disk`): the previous release knows nothing about protocols and would apply it to everyone.
+`Engine._policies` returns the other protocols' policies under the keys `@wg` and `@socks`. When one of them differs from
+AmneziaWG's, a client the rules don't name — also a client the panel hasn't seen yet — is matched by its protocol: the
+subnet in the router, the interface on the host (`nftgen.proto_lines`), `net_policy` in `sniproxy.py`, `nets` in
+`dnsproxy.py`. When none differs, the ruleset and both configs are byte for byte what they were.
+
 Traffic by rule (1.24.0): every line of a policy chain sets a conntrack label with the rule's number — its place
 among the client's enabled rules, `RULE_DEFAULT_SLOT` for Default — and the table `awgr_racct`
 (`nftgen.racct_ruleset`, kept like `awgr_acct`: chains rewritten, sets with counters kept) counts bytes per client
@@ -201,6 +212,11 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
   address. On disk and in backups it is `direct` plus `<field>_src` (`srcaddr.to_disk` / `from_disk`), so 1.24 reads
   Direct and sends it from the system address. An exit's `bind` is the address it connects from. `srcaddr.normalize`
   turns an unknown address into the main one and reports where (backup restore, a removed address).
+- Each protocol has a main address of its own (1.27.0), and plain `direct` is the one of the client's protocol: in rules, in
+  Default, as an exit's fallback and for DNS (`Engine.resolve(…, proto=)`). A domain rule reaches `sniproxy.py` and
+  `dnsproxy.py` as the exit's string, so for a protocol whose main address differs from AmneziaWG's the string carries it
+  (`direct~wg`, `srcaddr.tag`). A chosen address turns into plain `direct` (`srcaddr.fold`) only when it is the main one
+  of every switched-on protocol the place is for.
 - `Engine.resolve` gives `direct` (the system address), an `nftgen.Addr` or `block`: an address is used only while
   its state is `ok` and its path is live (`_addr_live`); otherwise the traffic is blocked, never sent from another
   address. An exit whose `bind` doesn't work counts as down and follows its fallback.

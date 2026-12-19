@@ -177,6 +177,12 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   exit's limit work as before — the strictest one wins. The update gives WireGuard a copy of AmneziaWG's limit, so the
   two together can now take up to twice as much; the panel doesn't warn when the limits add up to more than the
   server's channel.
+- **Direct leaves from the main address of the client's own server.** AmneziaWG, WireGuard and SOCKS5 each have a **Main
+  outgoing address** on **Server**, but Direct of every client went from AmneziaWG's, whatever the field of the other
+  servers said. Now Direct of a WireGuard client or a SOCKS5 user — in rules, as the Default, as an exit's fallback and
+  for DNS queries — goes from the main address of that server, and changing it moves only that server's clients. A rule
+  for everyone with an address chosen by hand keeps it. Where the servers have the same main address, as after an
+  update, nothing changes.
 - **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own
   DoH when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS
   on the server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the

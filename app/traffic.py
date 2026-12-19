@@ -59,10 +59,16 @@ RACCT_KEY_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}\|\d{1,2}\Z")
 RULE_RE = re.compile(r"^[a-z0-9_]{1,24}\Z")       # id правила (store.ID_RE), "_d", "_default"
 RULE_KEEP = 2            # трафик клиента по правилам — за этот и прошлый месяц (иначе файл растёт на клиентах × правилах)
 CLIENT_DEFAULT = "_d"    # «По умолчанию» самого клиента в by_rule
-GENERAL_DEFAULT = "_default"    # «По умолчанию» общих правил в итогах правил
+GENERAL_DEFAULT = "_default"    # «По умолчанию» общих правил в итогах правил — клиентов AmneziaWG; у остальных — general_default
 FORMAT = 2
 KEEP_MONTHS = 24
 SAVE_EVERY = 60
+
+
+def general_default(proto: str) -> str:
+    """Ключ итога «По умолчанию» протокола (этап 3.1, Р16): у AmneziaWG — прежний, у остальных — «_default_wg». Панель до 1.27.0
+    такие ключи читает и хранит (RULE_RE), но не показывает."""
+    return GENERAL_DEFAULT if proto == "awg" else f"{GENERAL_DEFAULT}_{proto}"
 
 
 def month_key(ts: float | None = None) -> str:

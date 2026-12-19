@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, config, cps, limits, nftgen, socks, system, traffic
+from .. import awgconf, config, cps, limits, nftgen, protos, socks, system, traffic
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
@@ -938,8 +938,8 @@ class TunnelsMixin:
     # ------------------------------------------------- трафик по правилам (1.24.0)
     def rule_keys(self, st: dict):
         """(ip, номер правила) → (ключ у клиента, ключ итога) | None. Номер — место правила среди включённых правил
-        клиента со списками (как в _policies); RULE_DEFAULT_SLOT — его «По умолчанию» (в итог «_default» — только у
-        клиента с общими правилами и общим выходом). Итоги правил — только по общим правилам: свои правила клиента
+        клиента со списками (как в _policies); RULE_DEFAULT_SLOT — его «По умолчанию» (в итог «По умолчанию» его протокола,
+        traffic.general_default, — только у клиента с общими правилами и общим выходом). Итоги правил — только по общим правилам: свои правила клиента
         начинаются с копии общих с теми же id, и их трафик иначе попал бы в итог общего правила. Правила клиента
         берутся из настроек сейчас: после перестановки правил открытые соединения ещё со старым номером — их остаток
         уйдёт в правило, которое теперь на этом месте."""
@@ -951,13 +951,13 @@ class TunnelsMixin:
                 pk = pk_of.get(ip)
                 pol = self.policy_for(st, pk) if pk else None
                 own = (st["clients"].get(pk) or {}).get("rules_mode") == "custom" if pk else False
-                cache[ip] = (pol["rules"], not own, not pol["custom"]) if pol else None
+                cache[ip] = (pol["rules"], not own, None if pol["custom"] else traffic.general_default(pol["proto"])) if pol else None
             c = cache[ip]
             if not c:
                 return None
             rules, general_rules, general = c
             if slot == config.RULE_DEFAULT_SLOT:
-                return traffic.CLIENT_DEFAULT, (traffic.GENERAL_DEFAULT if general else None)
+                return traffic.CLIENT_DEFAULT, general
             rid = rules[slot].get("id") if 0 <= slot < len(rules) else None
             return (rid, rid if general_rules else None) if rid else None
         return of
@@ -965,7 +965,7 @@ class TunnelsMixin:
     def rule_slots(self, st: dict) -> list[int]:
         """Номера правил, которые сейчас могут стоять в метках: от 0 до наибольшего числа правил у клиента и «По
         умолчанию» (строки таблицы awgr_racct)."""
-        n = max([len(self.policy_for(st, None)["rules"])]
+        n = max([len(self.policy_for(st, "@" + p)["rules"]) for p in protos.PROTOS]
                 + [len(self.policy_for(st, c["public_key"])["rules"]) for c in self.clients if c.get("ip")])
         return [*range(min(n, config.RULE_DEFAULT_SLOT)), config.RULE_DEFAULT_SLOT]
 
@@ -1112,10 +1112,12 @@ class TunnelsMixin:
                 if rows:
                     lines += ["", tx["monthly_exits"] + ":"] + [f"• {n} — {pair(v)}" for n, v in rows]
                 top = sorted(((names[k], v) for k, v in rules.items() if k in names and sum(v)), key=lambda x: -sum(x[1]))
-                if "_default" in rules and sum(rules["_default"]):
-                    top = top[:5] + [(tx["monthly_default"], rules["_default"])]
+                # «По умолчанию» — своё у каждого протокола (этап 3.1); трафик был у одного — без его имени, как раньше
+                dflt = [(p, v) for p in protos.PROTOS if sum(v := rules.get(traffic.general_default(p)) or [0, 0])]
+                top = top[:6 - len(dflt)] + [(tx["monthly_default"] + (f" ({protos.TITLE[p]})" if len(dflt) > 1 else ""), v)
+                                             for p, v in dflt]
                 if top:
-                    lines += ["", tx["monthly_rules"] + ":"] + [f"• {n} — {pair(v)}" for n, v in top[:6]]
+                    lines += ["", tx["monthly_rules"] + ":"] + [f"• {n} — {pair(v)}" for n, v in top]
                 return "\n".join(lines)
             self.notifier.report("monthly", build)
         self.traffic.mark_reported(prev)

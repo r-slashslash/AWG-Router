@@ -151,22 +151,41 @@ class DnsMixin:
         """Путь запросов DNS: основной выход политики клиента (с резервированием, как у его
         трафика); у «По умолчанию — Блокировать» — как правила вели бы трафик к серверам DNS (dns_path, #65) — к общим
         серверам DNS (settings.client_dns: один DNS на все протоколы, их и спрашивает программа).
-        → (путь по умолчанию, {IP клиента: путь}) — только отличающиеся от общего.
+        → (путь по умолчанию, {IP клиента: путь}) — только отличающиеся от общего; «@wg» среди ключей — общий путь протокола со
+        своей общей политикой (этап 3.1, часть 2), тогда клиенты — все (dns_nets: иначе путь клиента WireGuard «как у AmneziaWG»
+        стал бы путём его протокола).
         Путь — {"mark", "tcp"} (метка выхода; через SOCKS5 — по TCP) или None — блок. Выход,
         которого сейчас нет среди запущенных, — тоже блок: метка без правила ip rule ушла бы
         напрямую. У «Блокировать» с серверами на разных путях — ещё "each": свой путь у каждого сервера (dns_block_path,
         этап 2.3, часть 2в)."""
         gp, cps = self._policies(st)
+        split = {k for k in cps if k.startswith("@")}
+        if split:
+            _, client_map = nftgen.layout(gp, cps, {u["num"] for u in self._up_list(st)}, self.sticky_nums())
+            split = {k for k in split if client_map.get(k, "p_global") != "p_global"}
         route = self._dns_route_fn(st)
         servers = client_dns(st["settings"])
         default = self.dns_path(st, None, gp["default"], route, servers)[0]
         pk_of = {c["ip"]: c["public_key"] for c in getattr(self, "clients", None) or () if c.get("ip")}
         routes = {}
         for ip, pol in cps.items():
-            r = self.dns_path(st, pk_of.get(ip), pol["default"], route, servers)[0]
-            if r != default:
+            if ip.startswith("@") and ip not in split:
+                continue
+            r = self.dns_path(st, ip if ip in split else pk_of.get(ip), pol["default"], route, servers)[0]
+            if r != default or split:
                 routes[ip] = r
         return default, routes
+
+    def dns_nets(self, t: system.Target, routes: dict, dom: dict) -> dict:
+        """Общие пути и политики протоколов, которые не как у AmneziaWG, — по подсети: {подсеть: {"route", "policy"}} (dnsproxy
+        видит только адрес клиента). Из routes и dom["clients"] ключи протоколов уходят сюда. {} — у всех одно: настройки
+        программы — какими были до этапа 3.1."""
+        ps = {k: v for k, v in dom["clients"].items() if k.startswith("@")}
+        for k in ps:
+            dom["clients"].pop(k)
+        ways = {k: routes.pop(k) for k in [k for k in routes if k.startswith("@")]}
+        return {net: {"route": ways["@" + p], "policy": ps["@" + p]} for p, net in sorted(self.proto_nets(t).items())
+                if "@" + p in ways}
 
     def dns_path(self, st: dict, pk: str | None, eff, route, servers) -> tuple[dict | None, object]:
         """Путь запросов DNS клиента pk (None — общая политика), у которого выход по умолчанию после resolve — eff.
@@ -236,14 +255,14 @@ class DnsMixin:
             if hit is None or (hit.get("outbound") == "block" and not hit.get("balance")):
                 continue                # ни одно правило («По умолчанию» — блок) или правило «Блокировать»
             out, _ = self.rule_out(st, hit, pk, own)
-            eff = self.resolve(out, st)
+            eff = self.resolve(out, st, proto=pol.get("proto"))
             path = route(eff)
             if path is None:            # выход правила подключается, лежит, лимит — временный блок
                 return legs or [(ip, None, eff)]
             legs.append((ip, path, eff))
         if legs:
             return legs
-        eff = self.resolve("direct", st)
+        eff = self.resolve("direct", st, proto=pol.get("proto"))    # с основного адреса его протокола (Ч2б.03)
         return [(None, route(eff), eff)]
 
     def dns_paths(self, st: dict, pk: str | None, eff, route, servers) -> list[tuple]:
@@ -456,10 +475,11 @@ class DnsMixin:
             return
         dom = self.dns_domains(st)
         default, routes = self.dns_routes(st)
+        nets = self.dns_nets(t, routes, dom)
         mt = {f: os.path.getmtime(f) if os.path.exists(f) else 0 for f in dom["lists"].values()}
         cfg = {"listen": plan["listen"], "port": DNS_PORT, "clients": plan["nets"][0], "client_nets": plan["nets"],
                "stats": DNS_STATS, "beat": DNS_BEAT, "upstreams": client_dns(sec), "encrypt": dns_encrypt(sec),
-               "default": default, "routes": routes, "dom": dom,
+               "default": default, "routes": routes, "dom": dom, **({"nets": nets} if nets else {}),
                # пути «Напрямую — адрес» (их метки): у каждого пути «напрямую» своя проверка «серверы DNS не отвечают»
                "addr_marks": [nftgen.ADDR_LO, nftgen.ADDR_HI],
                # метка выхода → отпечаток его конфига: выход сменил страну или новый занял номер удалённого — ответы, полученные

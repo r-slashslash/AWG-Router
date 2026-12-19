@@ -586,8 +586,9 @@ class AddrsMixin:
                     "error": x.get("error"), "ours": ip in own}
         uses: dict[str, dict] = {}
         if srcaddr.out_hosts(st):
-            for _, o, f, label in srcaddr.places(st):
-                u = uses.setdefault(srcaddr.addr_of(st, o[f]), {"direct": [], "direct_n": 0, "exits": []})
+            for key, o, f, label in srcaddr.places(st):
+                at = srcaddr.addr_of(st, o[f], srcaddr.place_proto(st, key, self.proto_of))
+                u = uses.setdefault(at, {"direct": [], "direct_n": 0, "exits": []})
                 u["direct_n"] += 1
                 if len(u["direct"]) < 4:
                     u["direct"].append(label)
