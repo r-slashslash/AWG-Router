@@ -1892,9 +1892,25 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
 def by_proto_router(results, eng, passes, in_ns, wleaks, wreset) -> None:
     """Этап 3.1, часть 2 (Р14, Р16, Ч2б.03) в маршрутизаторе на настоящем Docker: «По умолчанию» WireGuard и AmneziaWG — своё у
     каждого, у клиентов без личных настроек — по подсети протокола (так идёт и клиент, о котором панель ещё не знает);
-    «Напрямую» WireGuard — со своего основного исходящего адреса (своя сеть Docker адреса), AmneziaWG — с адреса системы."""
+    «Напрямую» WireGuard — со своего основного исходящего адреса (своя сеть Docker адреса), AmneziaWG — с адреса системы.
+    Сайт — не в частной сети (SITE2_IP): к частным клиенты идут напрямую с сервера при любом «По умолчанию» (@local4)."""
     from app import config, protos
     was = eng.store.snapshot()
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "add", f"{SITE2_IP}/32", "dev", "lo", check=False)
+    sh("ip", "route", "replace", f"{SITE2_IP}/32", "via", SITE_IP)
+    for ns, dev in ((CLI_NS, "awgc"), (WCLI_NS, "wgc")):
+        sh("nsenter", f"--net=/var/run/netns/{ns}", "--", "ip", "route", "replace", f"{SITE2_IP}/32", "dev", dev)
+    site2 = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, os.path.join(ROOT, "tests", "e2e_servers.py"),
+                              "http", "SITE2", SITE2_IP])
+    # мимо маршрутизатора: из сети входа AmneziaWG (его NAT) или с адресом самого клиента
+    own = ", ".join(sorted({IN_SUB, "10.8.2.0/24", eng.target.wg_net}))
+    sh("nft", "-f", "-", input=("table inet e2e_31 {\n chain f {\n  type filter hook forward priority -10; policy accept;\n"
+                                f"  ip saddr {{ {own} }} ip daddr {SITE2_IP} counter\n }}\n}}\n"))
+
+    def past() -> int:
+        p = sh("nft", "-j", "list", "table", "inet", "e2e_31", check=False)
+        return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
 
     def route(awg, wg, n=2):
         def fn(s):
@@ -1907,8 +1923,8 @@ def by_proto_router(results, eng, passes, in_ns, wleaks, wreset) -> None:
         """Ответ сайта клиенту: want — с какого адреса ждём, None — не доходит."""
         end = time.time() + secs
         while True:
-            got = visit(ns)
-            if (got == f"SITE from {want}") if want else not got.startswith("SITE"):
+            got = visit(ns, SITE2_IP)
+            if (got == f"SITE2 from {want}") if want else not got.startswith("SITE"):
                 return "ok"
             if time.time() > end:
                 return got or "?"
@@ -1951,9 +1967,13 @@ def by_proto_router(results, eng, passes, in_ns, wleaks, wreset) -> None:
         passes(3)
         sh("ip", "addr", "del", f"{SECOND}/32", "dev", "awgrsite0", check=False)
     got = see(CLI_NS, HOST_IP), see(WCLI_NS, HOST_IP)
-    n, wn = counts(), wleaks()
-    results.append(("3.1: вернули — оба «Напрямую»; за всё время мимо маршрутизатора — 0", got == ("ok", "ok") and n[0] == 0 and wn == 0,
-                    (got, n, wn)))
+    n, wn, pn = counts(), wleaks(), past()
+    results.append(("3.1: вернули — оба «Напрямую»; за всё время мимо маршрутизатора — 0",
+                    got == ("ok", "ok") and n[0] == 0 and wn == 0 and pn == 0, (got, n, wn, pn)))
+    site2.kill()
+    sh("nft", "delete", "table", "inet", "e2e_31", check=False)
+    sh("ip", "route", "del", f"{SITE2_IP}/32", check=False)
+    sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "del", f"{SITE2_IP}/32", "dev", "lo", check=False)
 
 
 def ask(ns, server=SITE_IP, name="plain.test") -> str:
