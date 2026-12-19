@@ -3,8 +3,10 @@
 (`unshare -n`, только root): RoadTest запускает этот же файл. Каждая защита проверена ломкой (скрипт вне репозитория).
 python3 -m unittest tests.test_v127_s31f"""
 import contextlib
+import ipaddress
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -634,6 +636,60 @@ class RulesTextTest(unittest.TestCase):
         inp = a.split("chain rl_i {")[1].split("\n\t}")[0]
         self.assertIn('iifname "awg0" ct status dnat ct label', inp)
         self.assertIn('iifname != { "awg0", "lo" } ct label', inp)
+
+
+class HostNftTest(unittest.TestCase):
+    """Режим хоста: таблицу панели читает и nft самой системы. Прежние (Debian 11 и 12) падают на карте вердиктов от нового nft —
+    на любой команде, и служба сервера WireGuard не запускалась. Там выбор политики — сравнениями."""
+
+    @staticmethod
+    def walk(text, at, ip):
+        """Куда попал бы пакет: цепочка at, правила `ip saddr …`."""
+        chains = {m[1]: [x.strip() for x in m[2].strip().split("\n")] for m in re.finditer(r"\tchain (\S+) \{\n(.*?)\n\t\}", text, re.S)}
+        num, steps = int(ipaddress.ip_address(ip)), []
+
+        def run(name):
+            for ln in chains[name]:
+                steps.append(ln)
+                m = re.fullmatch(r"(?:ip saddr (< )?(\S+) )?(goto|jump) (\S+)", ln)
+                if m is None or m[2] and not (num < int(ipaddress.ip_address(m[2])) if m[1] else ip == m[2]):
+                    continue
+                got = m[4] if m[4].startswith("p_") else run(m[4])
+                if got or m[3] == "goto":               # после jump разбор идёт дальше, после goto — нет
+                    return got
+            return None
+        return run(at), len(steps)
+
+    def clients(self, n):
+        return {f"10.8.{i // 250 + 1}.{i % 250 + 2}": {"rules": [([f"n{i % 40}"], 1)], "default": "block" if i % 3 else "direct"} for i in range(n)}
+
+    def both(self, n):
+        a, b = (nftgen.generate("awg0", {f"n{i}": [f"1.1.1.{i}/32"] for i in range(40)}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
+                                {"rules": [], "default": "direct"}, self.clients(n), vmaps=v) for v in (True, False))
+        return dict(re.findall(r"(10\.8\.\S+) : goto (p_\w+),", a)), b
+
+    def test_the_same_way_for_everyone(self):
+        for n in (0, 1, 8, 9, 17, 300):
+            want, text = self.both(n)
+            self.assertEqual(len(want), n)
+            self.assertNotRegex(text, "vmap|verdict")
+            for ip in [*want, "10.7.0.1", "10.8.1.1", "10.8.9.9"]:
+                got, steps = self.walk(text, "c_prerouting", ip)
+                self.assertEqual(got, want.get(ip, "p_global"), (n, ip))
+                self.assertLess(steps, 30)
+
+    def test_where(self):
+        with mock.patch.object(system, "closed_ifaces", lambda t: []), mock.patch.object(system, "client_ifaces", lambda t: ["awg0"]), \
+                mock.patch.object(system, "client_groups", lambda t, strict=False: [("awg", "iface", "awg0")]), \
+                mock.patch.object(system, "input_nets", lambda t: []):
+            for kind, has in (("host", False), ("router", True)):
+                t = FakeT(kind)
+                t.link = {"subnet": "10.255.255.240/28"}
+                e = engine(t)
+                with mock.patch.object(e, "_policies", lambda st, *a: ({"rules": [], "default": "direct", "domain": [(["d1"], "block")]},
+                                                                   {CLIENT: {"rules": [], "default": "block", "domain": []}})):
+                    text = e.build_ruleset(t, state([]), 10443)
+                self.assertEqual(("vmap @clients" in text, "meta mark vmap" in text), (has, has), kind)
 
 
 class AccountTextTest(unittest.TestCase):
