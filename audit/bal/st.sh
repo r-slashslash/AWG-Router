@@ -10,6 +10,7 @@ LOGS=/tmp/st-logs; mkdir -p "$LOGS"
 modprobe sch_netem 2>/dev/null || { apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null 2>&1; modprobe sch_netem; }
 mkdir -p "$DIR"
 tar -C "$SRC" --exclude=.git -cf - . | tar -C "$DIR" -xf -
+[ -z "${ST_OLD:-}" ] || sed -i 's/bal_wait=() if hold else self.bal_wait(st))/bal_wait=())/' "$DIR/app/engine/routes.py"
 AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1 \
   || { tail -30 "$LOGS/install.log"; exit 1; }
 hide_secrets "$DIR"

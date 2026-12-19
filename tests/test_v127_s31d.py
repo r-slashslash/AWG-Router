@@ -7,6 +7,8 @@
 - балансировки (основная, протоколов, в правилах) видят назначения друг друга сразу."""
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -527,6 +529,40 @@ class EngineTest(unittest.TestCase):
         e._balance(self.st)
         e._balance(self.st)
         self.assertEqual(sorted(c.args[1].key for c in e.event.call_args_list), ["ev.balance_move", "ev.rule_balance_move"])
+
+    def test_open_connections_wait_for_their_exit(self):
+        """Панель перезапущена, ответил один выход: соединения, открытые через другой, ждут его. Через ответивший сайт увидел бы их с
+        чужого адреса и оборвал — так на стенде рвалась закачка (audit-tmp-31d, режим хоста)."""
+        e = self.engine(u1="up", u2="connecting", u3="stale")
+        e._balance(self.st)
+        self.assertEqual(e.bal_wait(self.st), {2})
+        gp, cps = e._policies(self.st)
+        gen = lambda **kw: b31.nftgen.generate("rt0", {"n1": ["1.2.3.0/24"]}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}], gp, cps, None,  # noqa: E731
+                                               balance=e.sticky_nums(), groups=b31.groups(), **kw)
+        self.assertEqual(b31.chain(gen(bal_wait={2}), "ob_u1"),
+                         ["ct mark { 0x2001 } meta mark set ct mark accept", "ct mark { 0x2002 } goto o_block",
+                          "meta mark set 0x2001 ct mark set 0x2001 accept"])
+        self.assertEqual(gen(bal_wait={1}), gen())                          # рабочий не ждут; ждать некого — текст прежний
+        for uid in ("u2", "u3"):
+            e.health[uid] = {"healthy": True, "state": "up"}
+        self.assertEqual(e.bal_wait(self.st), set())
+
+    def test_who_is_waited_for(self):
+        st = b31.state("direct", wg=("direct", {"on": True, "skip": ["u1", "u3"]}))
+        e = self.engine(u1="connecting", u2="connecting", u3="connecting")
+        self.assertEqual(e.bal_wait(st), {2})                               # балансировка одного WireGuard
+        self.assertEqual(e.bal_wait(b31.state("up:u1")), set())
+        st = b31.state("up:u1", clients={"a5": {"outbound": "inherit", "rules_mode": "custom", "rules": [
+            b31.rule("c", "n1", "up:u3", balance=["u3"], balance_fb="block")]}})
+        self.assertEqual(e.bal_wait(st), {3})                               # и правило самого клиента
+
+    @unittest.skipUnless(shutil.which("nft") and os.geteuid() == 0, "nft от root")
+    def test_kernel_accepts_waiting(self):
+        S = b31.nftgen.Sticky
+        text = b31.nftgen.generate("awg0", {}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}], {"rules": [], "default": S(1)}, {},
+                                   balance={1}, bal_wait={2, 3}, quic=True)
+        p = subprocess.run(["nft", "-c", "-f", "-"], input=text, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_pending_exits(self):
         e = self.engine(u2="connecting", u3="stale")

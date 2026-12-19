@@ -297,6 +297,14 @@ class RoutesMixin:
             log.warning("%s: %s", BALANCE_FILE, e)       # диск полон: назначения живут, пока жива панель
         self.__dict__["_bal_saved"] = now
 
+    def bal_wait(self, st: dict) -> set[int]:
+        """Номера выходов балансировок, которые ещё подключаются: открытые через них соединения ждут их (nftgen, bal_wait)."""
+        ids = {u for p, _ in protos.routes(st) for u in self.balance_ids(st, p)}
+        for rules in (st["routing"].get("rules") or [], *(c.get("rules") or [] for c in st["clients"].values())):
+            ids.update(u for r in rules for u in r.get("balance") or ())
+        wait = self.pending_exits(st, ids) if ids else ()
+        return {u["num"] for u in st["upstreams"] if u["id"] in wait}
+
     def sticky_nums(self) -> set[int]:
         """Выходы, у которых открытые соединения держатся на выходе (Sticky): рабочие выходы основной балансировки и
         балансировок в правилах. Одинаково для nftables, sniproxy.py и DNS на сервере (nftgen.layout)."""
@@ -578,7 +586,8 @@ class RoutesMixin:
                                dns_to=self.dns_targets(t, st), sni_wait=sniff_port is None and (hold or sni_wait),
                                docker=self.docker_block(t, st), link=self.link_info(t),
                                c2c=c2c, closed_ifaces=system.closed_ifaces(t) if iface is None else (),
-                               own_nets=self.own_nets(t), hold=hold, groups=self.proto_groups(t))
+                               own_nets=self.own_nets(t), hold=hold, groups=self.proto_groups(t),
+                               bal_wait=() if hold else self.bal_wait(st))
 
     @staticmethod
     def proto_groups(t: system.Target) -> list[tuple[str, str, str]]:

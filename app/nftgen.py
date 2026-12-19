@@ -241,15 +241,17 @@ def _no_quic(block: bool) -> str:
     return f"\t\tudp dport 443 meta mark set {config.MARK_BLOCK:#x} accept\n" if block else ""
 
 
-def _sticky_chain(name: str, num: int, alive: list[int], no_quic: bool = False, quic: bool = False) -> str:
+def _sticky_chain(name: str, num: int, alive: list[int], no_quic: bool = False, quic: bool = False, wait=()) -> str:
     marks = ", ".join(f"{mark_for(n):#x}" for n in alive)
+    held = f"\t\tct mark {{ {', '.join(f'{mark_for(n):#x}' for n in sorted(wait))} }} goto o_block\n" if wait else ""
     m = mark_for(num)
     # QUIC «пропустить» (очередь, сайт не из правил): решение — этот выход, и оно остаётся в conntrack
     # с QUIC_CT_BIT, иначе после ответа сервера строка блока QUIC в политике оборвала бы соединение
     qpass = (f"\t\tudp dport 443 meta mark {config.QUIC_PASS_MARK:#x} meta mark set {m:#x} "
              f"ct mark set {m | config.QUIC_CT_BIT:#x} accept\n") if quic else ""
-    # соединение, уже записанное на рабочий выход, доживает на нём; новое QUIC к выходу без QUIC — отказ
-    return (f"\tchain {name} {{\n\t\tct mark {{ {marks} }} meta mark set ct mark accept\n{_no_quic(no_quic)}"
+    # соединение, уже записанное на рабочий выход, доживает на нём; на выход, который ещё подключается, — ждёт его (блок на
+    # доли секунды): через другой выход сайт увидел бы его с чужого адреса и оборвал; новое QUIC к выходу без QUIC — отказ
+    return (f"\tchain {name} {{\n\t\tct mark {{ {marks} }} meta mark set ct mark accept\n{held}{_no_quic(no_quic)}"
             f"{qpass}\t\tmeta mark set {m:#x} ct mark set {m:#x} accept\n\t}}")
 
 
@@ -581,7 +583,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=()) -> str:
+             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(),
+             bal_wait=()) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -605,7 +608,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     правилами по доменам TCP 80/443 и QUIC — в блок (сайты в это время не открываются, но и мимо выхода не идут, З2);
     остальной их трафик — по правилам по адресам и «По умолчанию». strict важнее (весь их трафик — в блок).
     balance — номера рабочих выходов балансировки: соединение, записанное в conntrack на один из них,
-    остаётся на нём (цепочки ob_u*, выход Sticky в политике).
+    остаётся на нём (цепочки ob_u*, выход Sticky в политике). bal_wait — номера её выходов, которые ещё подключаются
+    (запуск панели, перезапуск туннеля): записанные на них соединения ждут их, а не уходят через другой выход.
     docker — {"nets": [сети Docker сервера], "dns": [адреса AmneziaDNS], "open": галочка «Клиенты видят контейнеры
         Docker»}: клиентам закрыт путь к контейнерам Docker (Л1.08), кроме опубликованных портов (ct status dnat) и DNS
         приложения AmneziaVPN (порт 53); с open — открыт. И так и так соединение, которое Docker перенаправил в свой
@@ -743,7 +747,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         out.append(f"\tchain o_u{u['num']} {{\n{_no_quic(u['num'] in no_quic)}"
                    f"\t\tmeta mark set {mark_for(u['num']):#x} accept\n\t}}")
     for n in alive:
-        out.append(_sticky_chain(f"ob_u{n}", n, alive, n in no_quic, quic))
+        out.append(_sticky_chain(f"ob_u{n}", n, alive, n in no_quic, quic, set(bal_wait) - set(alive)))
 
     fwd = [
         "\tchain c_forward {",
