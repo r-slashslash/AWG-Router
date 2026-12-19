@@ -98,6 +98,8 @@ PORTION = 0.005                   # порция предела скорости
 PORTION_MIN, PORTION_MAX = 4096, 65_536
 UDP_FLOWS, UDP_CLIENT = 4096, 1024  # связок всего и у одного адреса; больше — уходит самая тихая
 UDP_IDLE, UDP_SHORT = 120.0, 30.0   # молчит столько — закрыть; один вопрос и один ответ (DNS) — раньше
+UDP_RETRY = 5.0                   # прокси связку не дал — столько не просить снова: иначе каждая датаграмма звонка открывала
+                                  # бы новое соединение с ним
 UDP_HELD = 8 << 20                # байт во всех очередях, которые ждут связку
 UDP_WAIT = 512                    # пакетов в очереди одной (64 теряли начало)
 UDP_LIVE = 16                     # с этого пакета у потока свой сокет
@@ -1009,10 +1011,13 @@ class Flow:
 
     # --- связка ---
     def opened(self, ctl: socket.socket | None, bound=None) -> None:
-        if self.dead or ctl is None:
+        if self.dead:
             if ctl is not None:
                 ctl.close()
-            self.close()
+            return
+        if ctl is None:
+            self.unwait()                     # остаётся на UDP_RETRY (stale): её датаграммы — прочь
+            self.at = time.monotonic()
             return
         self.ctl = ctl
         try:
@@ -1062,6 +1067,8 @@ class Flow:
 
     def up(self, port: "Port", key: bytes, data: memoryview) -> None:
         """Датаграмма клиента с общего сокета: начало потока, редкие собеседники."""
+        if self.wait is None and self.out is None:
+            return                            # прокси связку не дал
         n = len(data)
         gates = self.ex.prog.gates(port.ex, port.lim, 0)
         if gates and self.cut(gates, 0, [n], n)[0] < 1:
@@ -1086,6 +1093,8 @@ class Flow:
         self.moved(0, n, 1)
 
     def stale(self, now: float) -> bool:
+        if self.wait is None and self.out is None:
+            return now - self.at > UDP_RETRY
         return now - self.at > (UDP_SHORT if self.n[0] <= 2 and self.n[1] <= 2 else UDP_IDLE)
 
     def close(self) -> None:
@@ -1190,7 +1199,7 @@ class UdpLoop(threading.Thread):
                     if cb:
                         cb()
                 now = self.alive = time.monotonic()
-                if now - pruned >= 5:
+                if now - pruned >= 1:
                     pruned = now
                     self.prune(now)
             except Exception:  # noqa: BLE001 — одна ошибка не должна молча оставить без UDP всех
@@ -1332,6 +1341,7 @@ class Port:
     def __init__(self, prog: "Program", host: str, port: int):
         self.ex: Exit | None = None
         self.lim: str | None = None
+        self.addr = (host, port)
         self.tcp = self.socket(host, port, socket.SOCK_STREAM)
         try:
             keep(self.tcp)                    # принятые соединения наследуют всё это
@@ -1566,7 +1576,7 @@ class Program:
             c.setblocking(False)
             self.st["accepted"] += 1
             site = site_of(c)
-            if site == port.tcp.getsockname()[:2] or site[0].startswith("127."):
+            if site == port.addr or site[0].startswith("127."):
                 self.st["stray"] += 1         # пришли прямо на порт, а не через правила
                 reset(c)
             elif self.count >= SESSIONS_MAX or self.clients.get(peer[0], 0) >= CLIENT_MAX:

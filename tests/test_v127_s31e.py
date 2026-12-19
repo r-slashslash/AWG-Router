@@ -25,7 +25,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from app import socksinput, tcpmem  # noqa: E402
+from app import socks, socksinput, tcpmem  # noqa: E402
 from app import socksout as so  # noqa: E402
 
 LO, SITE = "127.0.0.1", "198.51.100.7"
@@ -414,7 +414,7 @@ class HandshakeTest(Case):
 
     def test_no_proxy(self):
         p = self.proxy()
-        p.port = free_port()
+        p.host = "127.0.0.9"
         self.refused("refused", p, 0)
 
     def test_error_goes_away(self):
@@ -454,6 +454,52 @@ class HandshakeTest(Case):
         until(lambda: p.logins)
         self.assertEqual(p.logins, [(USER.encode(), PW.encode())])
         b.do(d.stop)
+
+
+class BurstCheckTest(Case):
+    """Проверка прокси панелью узнаёт, понимает ли он пачку (socks.burst_check)."""
+
+    def test_kinds(self):
+        for auth in (True, False):
+            for mode, want in (("ok", True), ("refuse", True), ("swallow", False), ("silent", None)):
+                p = self.proxy(auth=auth, mode=mode)
+                self.assertIs(socks.burst_check(LO, p.port, *((USER, PW) if auth else ()), timeout=0.4), want, (auth, mode))
+            self.assertIsNone(socks.burst_check(LO, free_port(), *((USER, PW) if auth else ())))
+        p = self.proxy(mode="drop")
+        self.assertIs(socks.burst_check(LO, p.port, USER, PW), False)
+        p = self.proxy(auth=False)
+        self.assertIs(socks.burst_check(LO, p.port, USER, PW), False)        # пачка с логином, а прокси его не спрашивает
+
+    def test_with_the_check(self):
+        """Вместе с обычной проверкой и только по просьбе; прокси, который не понял пачку, всё равно работает."""
+        def site(c, _to):
+            p.hello(c)
+            c.recv(1000)
+            c.sendall(b"tls")
+        for mode, want in (("ok", True), ("swallow", False)):
+            p = self.proxy(site=site, mode=mode)
+            conf = {"host": LO, "port": p.port, "user": USER, "password": PW}
+            with mock.patch.object(socks, "BURST_WAIT", 0.3):
+                r = socks.check({**conf, "burst": True})
+            self.assertEqual((r["ok"], r["burst"]), (True, want))
+            n = len(p.bursts)
+            self.assertNotIn("burst", socks.check(conf))
+            self.assertEqual(len(p.bursts), n + 1)
+
+    def test_from_the_network_of_the_server(self):
+        class T:
+            @staticmethod
+            def ns(argv, input=None, timeout=None, check=True):
+                return subprocess.run(argv, input=input, capture_output=True, text=True, timeout=timeout)
+
+        def site(c, _to):
+            p.hello(c)
+            c.recv(1000)
+            c.sendall(b"tls")
+        p = self.proxy(site=site)
+        conf = {"port": p.port, "user": USER, "password": PW}
+        self.assertIs(socks.check_in(T(), {**conf, "burst": True}, LO)["burst"], True)
+        self.assertNotIn("burst", socks.check_in(T(), conf, LO))
 
 
 # --------------------------------------------------------------------------------- передача
@@ -1265,14 +1311,22 @@ class UdpLoopTest(Case):
         until(lambda: u.held == 0 and not u.flows and not u.per)
 
     def test_refused_association(self):
+        """Прокси не умеет UDP: спрашиваем раз в UDP_RETRY, а не на каждую датаграмму."""
         p = self.proxy(mode="refuse")
         b = self.box(p)
         done, out = threading.Event(), []
         b.prog.udp.call(lambda: (out.append(b.prog.udp.new_flow(b.prog.exits["e1"], ("1.1.1.1", 1))), done.set()))
         done.wait(5)
-        until(lambda: out[0].dead)
-        self.assertEqual(p.asked, [(3, "0.0.0.0", 0)])
-        self.assertFalse(b.prog.udp.flows)
+        f = out[0]
+        until(lambda: f.wait is None)
+        port = next(iter(b.prog.ports.values()))
+        done.clear()
+        b.prog.udp.call(lambda: ([f.up(port, so.key_of(SITE, 9), memoryview(b"x")) for _ in range(9)], done.set()))
+        done.wait(5)
+        self.assertEqual((p.asked, f.dead, b.prog.udp.held), ([(3, "0.0.0.0", 0)], False, 0))
+        self.assertEqual([f.stale(f.at + t) for t in (so.UDP_RETRY - 1, so.UDP_RETRY + 1)], [False, True])
+        f.at -= so.UDP_RETRY
+        until(lambda: not b.prog.udp.flows)
 
     def test_error_does_not_stop_udp(self):
         b = self.box(self.proxy())
@@ -1382,32 +1436,47 @@ class CeilingTest(unittest.TestCase):
         self.assertEqual(s.sets, [(1, 32 * MB), (1, 48 * MB), ("lock", 0)])
         self.assertFalse(self.c.tight)
 
-    def test_receive_queue_shrinks_by_halves(self):
-        """Окно уже обещано: вдвое за раз и не чаще SHRINK, иначе ядро бросает пришедшее."""
+    def test_receive_queue_shrinks_gently(self):
+        """Место в окне уже обещано: за раз — не больше доли прочитанного, иначе ядро бросает пришедшее. Не читают — ждём."""
         cs = [Con(Sk(), Sk(r=30 * MB, rb=32 * MB)) for _ in range(8)]
-        self.tick(*cs, took=(0, 50 * MB), dt=0.03)
         s = cs[0].socks[1]
-        self.assertEqual(s.buf[0], 16 * MB)
-        self.tick(*cs, took=(0, 50 * MB), dt=0.03)
-        self.assertEqual(s.buf[0], 16 * MB)
-        self.tick(*cs, took=(0, 50 * MB), n=40, dt=0.03)
-        self.assertAlmostEqual(s.buf[0] / MB, 4, delta=0.6)
+        self.tick(*cs, took=(0, 0), n=3, dt=0.03)
+        self.assertEqual(s.sets, [])
+        self.tick(*cs, took=(0, 4 * MB), dt=0.03)
+        self.assertEqual(s.buf[0] / MB, 32 - 4 * tcpmem.GENTLE)
+        self.tick(*cs, took=(0, 4 * MB), n=4, dt=0.03)
+        self.assertEqual(s.buf[0] / MB, 32 - 20 * tcpmem.GENTLE)
+        self.tick(*cs, took=(0, 4 * MB), n=100, dt=0.03)
+        self.assertEqual(s.buf[0] / MB, 4)
 
-    def test_what_the_client_does_not_take(self):
-        """Прокси быстрый, клиент медленный: принятого лежит не больше, чем клиент забирает за HOLD, — и не с первой секунды."""
+    def test_what_only_lies_there(self):
+        """Прокси быстрый, клиент медленный: принятое, которое он не успевает забирать, убирается — не больше, чем он берёт за LAG."""
         c = Con(Sk(), Sk(r=5 * MB))
         s = c.socks[1]
-        self.tick(c, took=(0, 200_000), n=4)
-        self.assertEqual(s.sets, [])
-        self.tick(c, took=(0, 200_000), n=40)
-        want = 200_000 / 0.1 * tcpmem.HOLD
-        self.assertLess(s.buf[0], want * 1.2)
-        self.assertGreater(s.buf[0], want * 0.9)
-        # клиент ускорился и вычерпал очередь: окно мешает — растёт обратно
+
+        def step(n, took):
+            for _ in range(n):
+                self.tick(c, took=(0, took))
+                s.r = min(s.r, s.buf[0] - MB)         # ядро держит в очереди не больше предела
+        step(5, 200_000)
+        self.assertEqual(s.sets, [], "not from the first half a second: a download only starts")
+        step(400, 200_000)
+        self.assertLess(s.r, 200_000 / 0.1 * tcpmem.LAG * 1.2)
+        self.assertGreater(s.r, tcpmem.KEEP)
+        # клиент ускорился и вычерпал очередь: мешает уже окно — растёт обратно, потом размер снова подбирает ядро
         s.r = 1000
-        self.tick(c, took=(0, 5 * MB), n=6)
+        step(20, 5 * MB)
         self.assertEqual(s.buf[0], 6 * MB)
         self.assertEqual(s.sets[-1], ("lock", 0))
+
+    def test_queue_that_empties_is_not_spare(self):
+        """Очередь бывает большой, но и пустеет: она работает, трогать её нельзя; и у быстрого клиента — тоже."""
+        a, b = Con(Sk(), Sk()), Con(Sk(), Sk(r=5 * MB))
+        for i in range(60):
+            a.socks[1].r = 0 if i % 4 == 0 else 5 * MB
+            b.took = [0, 2 * MB]
+            self.tick(a, took=(0, 200_000)) if b.hot else (self.c.add(b), self.tick(a, took=(0, 200_000)))
+        self.assertEqual([a.socks[1].sets, b.socks[1].sets], [[], []])
 
     def test_vanished_client_is_watched(self):
         """Телефон пропал: ничего не идёт, а лежит много, — занятое им считается."""
@@ -1456,10 +1525,10 @@ class CeilingTest(unittest.TestCase):
     def test_forget(self):
         c = Con(Sk(w=90 * MB, sb=90 * MB), Sk(r=9 * MB, rb=9 * MB))
         self.tick(c, n=12)
-        self.assertTrue(self.c.tight and self.c.slow and self.c.cut and self.c.big)
+        self.assertTrue(self.c.tight and self.c.idle and self.c.big)
         c.closed = True
         self.c.forget(c)
-        self.assertFalse(self.c.tight or self.c.slow or self.c.cut or self.c.big)
+        self.assertFalse(self.c.tight or self.c.idle or self.c.big)
 
     def test_many_are_looked_at_less_often(self):
         """Просмотр сам занимает процессор: не чаще чем раз в DUTY его длительностей."""
