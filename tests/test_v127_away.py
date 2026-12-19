@@ -61,10 +61,12 @@ class RulesetTest(unittest.TestCase):
         text = dnsaway.ruleset(["awg0", "awgw0"], ["10.8.2.1", "10.8.1.1"], S)
         self.assertTrue(text.startswith(f"table inet {dnsaway.TABLE}\ndelete table inet {dnsaway.TABLE}\n"))
         self.assertIn("type nat hook prerouting priority dstnat + 10;", text)   # после перехвата панели и стража
-        self.assertIn('iifname { "awg0", "awgw0" } ip daddr { 10.8.1.1, 10.8.2.1 } meta l4proto { tcp, udp } th dport 53 '
+        self.assertIn('iifname { "awg0", "awgw0" } ip daddr { 10.8.1.1, 10.8.2.1 } tcp dport 53 '
                       f"dnat ip to {S}:53", text)
         one = dnsaway.ruleset(["awg0"], ["10.8.1.1"], S)
-        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.1 meta l4proto {{ tcp, udp }} th dport 53 dnat ip to {S}:53', one)
+        for p in ("udp", "tcp"):                # по одной: подмену порта для обоих сразу nft 0.9.3 (Ubuntu 20.04) не понимает
+            self.assertIn(f'\t\tiifname "awg0" ip daddr 10.8.1.1 {p} dport 53 dnat ip to {S}:53\n', one)
+        self.assertNotIn("th dport", one)
 
     def test_nothing_to_redirect(self):
         self.assertIsNone(dnsaway.ruleset(["awg0"], [], S))
@@ -75,7 +77,7 @@ class RulesetTest(unittest.TestCase):
     def test_ipv6_ready(self):
         """Правило «готово к IPv6»: адреса и сервер — любого вида, перенаправление — того же вида, что сервер."""
         text = dnsaway.ruleset(["awg0"], ["10.8.1.1", "fd00::1"], "2001:db8::53")
-        self.assertIn("ip6 daddr fd00::1 meta l4proto { tcp, udp } th dport 53 dnat ip6 to [2001:db8::53]:53", text)
+        self.assertIn("ip6 daddr fd00::1 tcp dport 53 dnat ip6 to [2001:db8::53]:53", text)
         self.assertNotIn("10.8.1.1", text)
         self.assertIsNone(dnsaway.ruleset(["awg0"], ["fd00::1"], S))
 
@@ -84,15 +86,16 @@ class RulesetTest(unittest.TestCase):
         self.assertEqual(routernet.restore_ruleset("eth9"),
                          "table ip awgr\ndelete table ip awgr\ntable ip awgr {\n"
                          "\tchain c_postrouting {\n\t\ttype nat hook postrouting priority srcnat - 1; policy accept;\n"
-                         '\t\tiifname "eth9" oifname != "eth9" masquerade\n\t}\n}\n')
+                         '\t\toifname != { "eth9", "lo" } masquerade\n\t}\n}\n')
         self.assertEqual(routernet.restore_ruleset("eth9", "10.255.255.242", None), routernet.restore_ruleset("eth9"))
 
     def test_router_text_with_dns(self):
         text = routernet.restore_ruleset("eth9", "10.255.255.242", S)
         self.assertIn("chain c_away {\n\t\ttype nat hook prerouting priority dstnat + 10; policy accept;\n"
-                      f'\t\tiifname "eth9" ip daddr 10.255.255.242 meta l4proto {{ tcp, udp }} th dport 53 dnat to {S}:53',
+                      f'\t\tiifname "eth9" ip daddr 10.255.255.242 udp dport 53 dnat to {S}:53\n'
+                      f'\t\tiifname "eth9" ip daddr 10.255.255.242 tcp dport 53 dnat to {S}:53\n',
                       text)
-        self.assertIn('iifname "eth9" oifname != "eth9" masquerade', text)       # «напрямую» — как было
+        self.assertIn('oifname != { "eth9", "lo" } masquerade', text)       # «напрямую» — как было
         tok = routernet.restore_ruleset(routernet.LINK_TOKEN, "10.255.255.242", S)
         self.assertIn(f'iifname "{routernet.LINK_TOKEN}" ip daddr', tok)       # файл «до панели»: имя подставит router.sh
 
@@ -167,8 +170,8 @@ class HoldFilesTest(unittest.TestCase):
         e._save_hold(t, st())
         hold = t.files[routernet.ROUTER_HOLD]
         self.assertIn("chain c_away", hold)
-        self.assertIn(f'iifname "{routernet.LINK_TOKEN}" ip daddr {tr.LAY["router"]} meta l4proto {{ tcp, udp }} '
-                      f"th dport 53 dnat to {S}:53", hold)
+        self.assertIn(f'iifname "{routernet.LINK_TOKEN}" ip daddr {tr.LAY["router"]} '
+                      f"tcp dport 53 dnat to {S}:53", hold)
         e._save_hold(t, st(servers=("8.8.8.8",)))
         self.assertIn("dnat to 8.8.8.8:53", t.files[routernet.ROUTER_HOLD])
         e._save_hold(t, st(dns=False))
@@ -463,7 +466,7 @@ class UninstallTest(unittest.TestCase):
 
     def test_own_container(self):
         away, out = self.container()
-        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.1 meta l4proto {{ tcp, udp }} th dport 53 dnat ip to {S}:53', away)
+        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.1 tcp dport 53 dnat ip to {S}:53', away)
 
     def test_not_made_by_the_panel(self):
         away, out = self.container(own=False)
@@ -515,7 +518,7 @@ class UninstallTest(unittest.TestCase):
 
     def test_host_kept(self):
         text, applied, out = self.host()
-        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.1 meta l4proto {{ tcp, udp }} th dport 53 dnat ip to {S}:53', text)
+        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.1 tcp dport 53 dnat ip to {S}:53', text)
         self.assertEqual(applied, [text])                                # и сейчас, не только при следующем запуске
         self.assertIn(f"go to {S}", out)
 
@@ -581,7 +584,7 @@ class MoveHostTest(p62.HoldBeforeStartTest):
         self.addCleanup(lambda: Store().mutate(lambda s: s["settings"].update({"panel_dns": False})))
         p62.movehost.install(self.src)
         away = self.host(config.HOST_AWG_DIR + "/awgr-away-awg0.nft")
-        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.0 meta l4proto {{ tcp, udp }} th dport 53 dnat ip to {S}:53', away)
+        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.0 tcp dport 53 dnat ip to {S}:53', away)
         self.assertIsNone(self.host(p62.HOLD))
         self.cmds.clear()
         p62.movehost.undo()

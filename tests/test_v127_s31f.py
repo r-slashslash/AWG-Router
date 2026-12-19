@@ -699,11 +699,34 @@ class HostNftTest(unittest.TestCase):
 
     def test_other_tables_of_the_host(self):
         from app import socksbox
-        with mock.patch.object(system, "run") as run, mock.patch.object(system, "gate_ports", lambda: set()):
+        with mock.patch.object(system, "run") as run, mock.patch.object(system, "gate_ports", lambda: set()), mock.patch.dict(system._gate):
             system.gate_close([47201])
         for text in (run.call_args.kwargs["input"], socksbox.fw_ruleset(1080, {"internet": False, "local": True})):
             self.assertIn("\tset ", text)
             self.assertNotRegex(text, r"\t\ttype (ipv|inet_service)")
+
+
+class OldKernelTest(unittest.TestCase):
+    """Ядро до 5.7 (Ubuntu 20.04) после выбора маршрута не помнит, откуда пришёл пакет: `iifname` там не совпадает никогда. Подмена
+    адреса «Напрямую» в маршрутизаторе так и не делалась — клиенты в режиме контейнера были без интернета."""
+
+    def test_no_incoming_interface_after_routing(self):
+        lay = routernet.layout("10.255.255.240/28")
+        sox = {"num": 1, "snat": "", "mtu": 8500, "sox": {"port": 10500}}
+        awg = {"num": 3, "snat": "10.9.0.2", "mtu": 1280}
+        pol = {"rules": [], "default": 1, "domain": [(["d1"], "up:u1")]}
+        texts = [nftgen.generate(["awg0"], {}, [sox, awg], pol, {}, 10443, quic=True, labels=True, limits={0: (1, 1)},
+                                 addrs={1: {"ip": "192.0.2.5", "dev": "eth0", "nat": "snat"}}, dns_to="10.8.1.1", host_nft=host, link=link)
+                 for host, link in ((True, None), (False, {"subnets": ["10.8.1.0/24"], "net": lay["subnet"]}))]
+        texts += [routernet.restore_ruleset("eth1", lay["router"], "1.1.1.1"),
+                  routernet.guard_ruleset("awg0", lay, "10.8.1.0/24", nat_direct=True, dns_to=lay["router"], direct_dns=["172.29.172.254"], link="eth1", c2c=True)]
+        seen = 0
+        for text in texts:
+            for c in re.findall(r"\tchain \S+ \{\n(.*?)\n\t\}", text, re.S):
+                if "hook postrouting" in c:
+                    seen += 1
+                    self.assertNotIn("iifname", c)
+        self.assertGreater(seen, 8)
 
 
 class AccountTextTest(unittest.TestCase):
@@ -869,6 +892,32 @@ class ProgramTest(e31.Case):
             b = self.box(self.proxy(), nets=["10.8.1.0/24"])
             f = [e31.UdpLoopTest.flow(self, b, (ip, n)) for ip in ("10.8.1.2", "127.0.0.1") for n in (1, 2, 3)]
         self.assertEqual([x.dead for x in f], [True, False, False, False, False, False])
+
+    def test_ordinary_end_loses_nothing(self):
+        """Сокеты с начала стоят «закрыть сбросом» (программу убили — это не конец файла), а обычный конец отдаёт всё: приложение
+        отдало файл и закрылось, сайт уже ответил и дочитывает не торопясь."""
+        got, done = [], threading.Event()
+
+        def site(c, to):
+            e31.Proxy.hello(c)
+            c.shutdown(socket.SHUT_WR)
+            time.sleep(0.5)
+            n = 0
+            try:
+                while d := c.recv(1 << 15):
+                    n += len(d)
+                    time.sleep(0.001)
+                got.append(n)
+            except OSError as e:
+                got.append(e)
+            done.set()
+        b = self.box(self.proxy(site=site))
+        c = self.conn(b)
+        self.assertEqual(c.recv(1), b"")
+        c.sendall(bytes(2_000_000))
+        c.close()
+        self.assertTrue(done.wait(10))
+        self.assertEqual(got, [2_000_000])
 
     def test_answers_may_be_split(self):
         """Ответ UDP больше MTU туннеля клиента (сайт его видит как «обычный интернет» в 1500) делится, а не пропадает."""

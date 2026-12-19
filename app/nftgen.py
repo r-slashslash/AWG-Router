@@ -352,7 +352,8 @@ def link_chains(wg_iface: str, link: dict) -> list[str]:
     самих входов — сообщения о размере пакета); всё прочее с неё — в никуда, раньше любых решений (raw), поэтому каждая
     строка «iifname <связь>» ниже значит «от клиента». «Напрямую» — подмена адреса клиента на адрес маршрутизатора на его
     выходе в интернет; позже (srcnat) подмены выходов и адресов (srcnat - 1): соединение берёт первую сделанную. Не в
-    туннели выходов (awgr*: SOCKS5 — свой tun) и не обратно в связь."""
+    туннели выходов (awgr*) и не обратно в связь. Откуда пакет пришёл, эта строка узнаёт по адресу клиента, а не по интерфейсу: после
+    выбора маршрута ядро до 5.7 (Ubuntu 20.04) его уже не помнит, и «Напрямую» там не работало вовсе — адрес клиента не менялся."""
     w = wg_iface
     subs = ", ".join(sorted(set(link.get("subnets") or ()))) or "0.0.0.0/32"
     return [f"""\tchain c_link {{
@@ -362,7 +363,7 @@ def link_chains(wg_iface: str, link: dict) -> list[str]:
 \t\tiifname "{w}" drop
 \t}}""", f"""\tchain c_link_nat {{
 \t\ttype nat hook postrouting priority srcnat; policy accept;
-\t\tiifname "{w}" oifname != "{w}" oifname != "{config.IFACE_PREFIX}*" masquerade
+\t\tip saddr {{ {subs} }} oifname != "{w}" oifname != "{config.IFACE_PREFIX}*" masquerade
 \t}}"""]
 
 

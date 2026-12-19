@@ -81,7 +81,7 @@ class UpstreamConf:
     socks: dict = field(default_factory=dict)   # host, port, user, password
 
 
-SOCKS_MTU = 8500                   # как советует hev-socks5-tunnel: TCP он завершает сам
+SOCKS_MTU = 8500                   # TCP кончается на самом сервере (socksout.py): MTU туннеля здесь нет
 _SOCKS_URL = re.compile(r"^socks(?:5h?|5)?://", re.I)
 _HOST_PORT_USER_PASS = re.compile(r"^([A-Za-z0-9.-]+):(\d{1,5}):([^:\s]+):(\S+)\Z")
 _HOSTNAME = re.compile(r"^(?=.{1,253}\Z)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\Z")

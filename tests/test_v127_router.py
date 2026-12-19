@@ -736,7 +736,7 @@ class RouterRulesTest(unittest.TestCase):
 
     def test_nat_for_direct_not_into_tunnels_or_back(self):
         r = self.gen()
-        self.assertIn('iifname "eth1" oifname != "eth1" oifname != "awgr*" masquerade', r)
+        self.assertIn('ip saddr { 10.8.1.0/24 } oifname != "eth1" oifname != "awgr*" masquerade', r)
         c = r[r.index("chain c_link_nat {"):]
         self.assertIn("priority srcnat;", c[:c.index("}")])        # после подмен выходов и адресов (srcnat - 1)
 
