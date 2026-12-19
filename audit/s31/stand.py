@@ -93,6 +93,13 @@ def setup():
         run("ip", "-n", "s31c", "route", "add", "198.51.100.0/24", "dev", "wg0")
     else:
         run("ip", "-n", "s31c", "route", "add", "198.51.100.0/24", "via", "10.31.1.1")
+    # у людей src_valid_mark = 1 (ставит панель и Docker-контейнеры): обратная проверка адреса клиента идёт с меткой выхода и
+    # приходила бы в «local default» — пакет отбрасывался бы как чужой (так черновик не работал на VPS вовсе). К клиентам — main
+    run("sh", "-c", f"echo {os.environ.get('SVM', '1')} > /proc/sys/net/ipv4/conf/all/src_valid_mark", ns="s31r")
+    run("sh", "-c", f"echo {os.environ.get('RPF', '2')} > /proc/sys/net/ipv4/conf/all/rp_filter", ns="s31r")
+    if os.environ.get("NOTO") != "1":
+        for net in ("10.8.1.0/24", "10.31.1.0/24"):
+            run("ip", "-n", "s31r", "rule", "add", "to", net, "table", "main", "priority", "90")
     run("ip", "-n", "s31r", "rule", "add", "fwmark", hex(MARK), "table", str(TABLE), "priority", "100")
     return dev
 
@@ -238,9 +245,12 @@ def busy():
     return (sum(v) - v[3] - v[4]) / os.sysconf("SC_CLK_TCK")
 
 
-def cli(*a, timeout=90):
+def cli(*a, timeout=60):
     pre = ["taskset", "-c", PIN] if PIN else []
-    p = run(*pre, NT, *[str(x) for x in a], ns="s31c", check=False, timeout=timeout)
+    try:
+        p = run(*pre, NT, *[str(x) for x in a], ns="s31c", check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"error": "timeout"}
     try:
         return json.loads(p.stdout.strip().splitlines()[-1])
     except (IndexError, ValueError):
@@ -337,7 +347,7 @@ def g_cap(dev, progs):
 
 def g_loss(dev, progs):
     """Потери на дороге клиента (мобильная связь)."""
-    for loss, n in [(x, n) for rep in range(2) for x in (0, 0.1, 0.5, 1, 2, 4) for n in (progs if rep else progs[::-1])]:
+    for loss, n in [(x, n) for rep in range(int(os.environ.get("REP", "2"))) for x in [float(v) for v in os.environ.get("LOSS", "0,0.1,0.5,1,2,4").split(",")] for n in (progs if rep else progs[::-1])]:
         if True:
             pr = Prog(n, dev)
             for d in ("down", "up"):
