@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import itertools
 
 from . import config
@@ -628,6 +629,33 @@ def _dns_rules(names: list[str], w: str, dns_to) -> tuple[list[tuple[str, str]],
     return [(f'iifname "{n}" ', a) for n, a in dns_of.items()], list(names)
 
 
+LEAF = 8                # строк в одной цепочке выбора (_pick)
+
+
+def _pick(name: str, field: str, pairs: list[tuple[int, str, str]]) -> tuple[str, list[str]]:
+    """Выбор цепочки по значению без карты вердиктов: (строки на место, цепочки). pairs — (число для порядка, как писать, куда).
+    Немного — просто строками; много — деревом сравнений: на сотне клиентов 4 шага и до восьми строк, а не сто.
+
+    Для режима хоста: там таблицу панели читает и nft самой системы, а прежние его выпуски (Debian 11 и 12: 0.9.8, 1.0.6) падают на
+    карте вердиктов, записанной новым nft из образа, — целиком, на любой команде. Служба сервера WireGuard тогда не запускалась («нет
+    правил панели»), не работал и файрвол, которым пользуется сам владелец сервера."""
+    pairs = sorted(pairs)
+    if len(pairs) <= LEAF:
+        return "".join(f"\t\t{field} {v} goto {to}\n" for _, v, to in pairs), []
+    out, todo, n = [], [(0, pairs)], 1
+    while todo:
+        i, part = todo.pop()
+        if len(part) <= LEAF:
+            body = "".join(f"\t\t{field} {v} goto {to}\n" for _, v, to in part)
+        else:
+            mid = len(part) // 2
+            body = f"\t\t{field} < {part[mid][1]} goto {name}{n}\n\t\tgoto {name}{n + 1}\n"
+            todo += [(n, part[:mid]), (n + 1, part[mid:])]
+            n += 2
+        out.append(f"\tchain {name}{i} {{\n{body}\t}}")
+    return f"\t\tjump {name}0\n", out
+
+
 def sox_chains(wg_iface, ups: list[dict], reject: bool = True) -> list[str]:
     """Дорога выходов SOCKS5 (этап 3.1, часть 3б; DEVELOPMENT.md, «SOCKS5 exits of our own»). ups — выходы с "sox": {"port": порт
     программы | None, "lims": {номер ограничения: порт}}. Пакет с меткой такого выхода маршрут ведёт на этот же сервер (таблица
@@ -671,7 +699,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
              link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(),
-             bal_wait=(), sox_reject: bool = True) -> str:
+             bal_wait=(), sox_reject: bool = True, vmaps: bool = True) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -723,6 +751,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     интерфейса — к адресу его сервера; адреса пока нет (None) — к первому известному. Одинаковые адреса у всех — прежний
     текст.
     upstreams — {"num", "snat", "mtu", "no_quic"}; выход SOCKS5 — ещё "sox" (sox_chains; sox_reject — её reject).
+    vmaps — выбор политики клиента картой вердиктов; режим хоста — без неё (_pick).
     hold — правила «до панели» (файл сервера, без туннелей: выходы в блок): первая строка c_prerouting с отметкой HOLD_MARK.
     По ней проход панели узнаёт, что вместо её набора стоят они (служба сервера загрузила свой файл, пока таблицы панели не
     было), — и ставит свой, даже когда его текст не менялся."""
@@ -763,14 +792,19 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                 # TCP через VPN с задержкой 100–200 мс добирает до предела; первая секунда после паузы может быть быстрее
                 out.append(f"\tlimit rl_{j}_{d} {{\n\t\trate over {int(bps)} bytes/second\n\t}}")
 
-    out.append("\tmap clients {")
-    out.append("\t\ttype ipv4_addr : verdict")
-    if client_map:
-        out.append("\t\telements = {")
-        for ip, ch in client_map.items():
-            out.append(f"\t\t\t{ip} : goto {ch},")
-        out.append("\t\t}")
-    out.append("\t}")
+    if vmaps:
+        to_policy = "\t\tip saddr vmap @clients\n"
+        out.append("\tmap clients {")
+        out.append("\t\ttype ipv4_addr : verdict")
+        if client_map:
+            out.append("\t\telements = {")
+            for ip, ch in client_map.items():
+                out.append(f"\t\t\t{ip} : goto {ch},")
+            out.append("\t\t}")
+        out.append("\t}")
+    else:
+        to_policy, tree = _pick("cl_", "ip saddr", [(int(ipaddress.ip_address(ip)), ip, ch) for ip, ch in client_map.items()])
+        out += tree
 
     # QUIC, разобранный по имени (метка из очереди или из conntrack), — сразу на выбранный путь, и
     # решение запоминается в conntrack для остальных пакетов соединения. «Пропустить» тоже
@@ -794,8 +828,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
 \t\tiifname != {w} return{f' comment "{HOLD_MARK}"' if hold else ""}
 \t\tip daddr @local4 return
-{closed}{quic_line}\t\tip saddr vmap @clients
-{proto_goto}\t\tgoto p_global
+{closed}{quic_line}{to_policy}{proto_goto}\t\tgoto p_global
 \t}}""")
 
     if nets:
@@ -940,11 +973,14 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # соединения sniproxy.py без совпадения по домену: обычные правила политики клиента
         # (метка политики → цепочка q_*; смена метки в type route — новый выбор маршрута)
         oq = lambda o: "oq" + out_chain(o)[1:]          # o_u1 → oq_u1, ob_u1 → oqb_u1, o_direct → oq_direct
-        vm = ", ".join(f"{m:#x} : goto q_{n}" for n, m in marks.items())
+        if vmaps:
+            by_mark = "\t\tmeta mark vmap { " + ", ".join(f"{m:#x} : goto q_{n}" for n, m in marks.items()) + " }\n"
+        else:
+            by_mark, tree = _pick("cm_", "meta mark", [(m, f"{m:#x}", f"q_{n}") for n, m in marks.items()])
+            out += tree
         out.append(f"""\tchain c_output {{
 \t\ttype route hook output priority mangle; policy accept;
-\t\tmeta mark vmap {{ {vm} }}
-\t}}""")
+{by_mark}\t}}""")
         for n in marks:
             out.append(_policy_chain("q_" + n, policies[n], available, False, oq).replace(
                 f"\tchain q_{n} {{", f"\tchain q_{n} {{\n\t\tip daddr @local4 goto oq_direct", 1))

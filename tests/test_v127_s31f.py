@@ -3,8 +3,10 @@
 (`unshare -n`, только root): RoadTest запускает этот же файл. Каждая защита проверена ломкой (скрипт вне репозитория).
 python3 -m unittest tests.test_v127_s31f"""
 import contextlib
+import ipaddress
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -23,7 +25,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, ctflush, nftgen, routernet, socks, socksout as so, system, traffic  # noqa: E402
+from app import balance, config, ctflush, nftgen, routernet, socks, socksout as so, system, traffic  # noqa: E402
 from app.engine import common, sox, tunnels  # noqa: E402
 
 import sox_net  # noqa: E402
@@ -426,6 +428,13 @@ class AliveTest(UnitCase):
         self.assertTrue(self.e.sox_alive("u1", r, ok))
         self.assertTrue(self.e.sox_alive("u1", r, None))            # срок — заново
 
+    def test_hung_is_back_before_the_fallback(self):
+        """Зависшую замечают через SOX_HANG (и секунду присмотра) — к этому времени клиенты ещё не на резерве."""
+        r = self.run_exit(1)
+        self.e.sox_alive("u1", r, None)                             # зависла сразу после ответа
+        self.now += sox.SOX_HANG + 5
+        self.assertTrue(self.e.sox_alive("u1", r, None))
+
 
     def check_proxy(self, r, **got):
         seen = []
@@ -627,6 +636,60 @@ class RulesTextTest(unittest.TestCase):
         inp = a.split("chain rl_i {")[1].split("\n\t}")[0]
         self.assertIn('iifname "awg0" ct status dnat ct label', inp)
         self.assertIn('iifname != { "awg0", "lo" } ct label', inp)
+
+
+class HostNftTest(unittest.TestCase):
+    """Режим хоста: таблицу панели читает и nft самой системы. Прежние (Debian 11 и 12) падают на карте вердиктов от нового nft —
+    на любой команде, и служба сервера WireGuard не запускалась. Там выбор политики — сравнениями."""
+
+    @staticmethod
+    def walk(text, at, ip):
+        """Куда попал бы пакет: цепочка at, правила `ip saddr …`."""
+        chains = {m[1]: [x.strip() for x in m[2].strip().split("\n")] for m in re.finditer(r"\tchain (\S+) \{\n(.*?)\n\t\}", text, re.S)}
+        num, steps = int(ipaddress.ip_address(ip)), []
+
+        def run(name):
+            for ln in chains[name]:
+                steps.append(ln)
+                m = re.fullmatch(r"(?:ip saddr (< )?(\S+) )?(goto|jump) (\S+)", ln)
+                if m is None or m[2] and not (num < int(ipaddress.ip_address(m[2])) if m[1] else ip == m[2]):
+                    continue
+                got = m[4] if m[4].startswith("p_") else run(m[4])
+                if got or m[3] == "goto":               # после jump разбор идёт дальше, после goto — нет
+                    return got
+            return None
+        return run(at), len(steps)
+
+    def clients(self, n):
+        return {f"10.8.{i // 250 + 1}.{i % 250 + 2}": {"rules": [([f"n{i % 40}"], 1)], "default": "block" if i % 3 else "direct"} for i in range(n)}
+
+    def both(self, n):
+        a, b = (nftgen.generate("awg0", {f"n{i}": [f"1.1.1.{i}/32"] for i in range(40)}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
+                                {"rules": [], "default": "direct"}, self.clients(n), vmaps=v) for v in (True, False))
+        return dict(re.findall(r"(10\.8\.\S+) : goto (p_\w+),", a)), b
+
+    def test_the_same_way_for_everyone(self):
+        for n in (0, 1, 8, 9, 17, 300):
+            want, text = self.both(n)
+            self.assertEqual(len(want), n)
+            self.assertNotRegex(text, "vmap|verdict")
+            for ip in [*want, "10.7.0.1", "10.8.1.1", "10.8.9.9"]:
+                got, steps = self.walk(text, "c_prerouting", ip)
+                self.assertEqual(got, want.get(ip, "p_global"), (n, ip))
+                self.assertLess(steps, 30)
+
+    def test_where(self):
+        with mock.patch.object(system, "closed_ifaces", lambda t: []), mock.patch.object(system, "client_ifaces", lambda t: ["awg0"]), \
+                mock.patch.object(system, "client_groups", lambda t, strict=False: [("awg", "iface", "awg0")]), \
+                mock.patch.object(system, "input_nets", lambda t: []):
+            for kind, has in (("host", False), ("router", True)):
+                t = FakeT(kind)
+                t.link = {"subnet": "10.255.255.240/28"}
+                e = engine(t)
+                with mock.patch.object(e, "_policies", lambda st, *a: ({"rules": [], "default": "direct", "domain": [(["d1"], "block")]},
+                                                                   {CLIENT: {"rules": [], "default": "block", "domain": []}})):
+                    text = e.build_ruleset(t, state([]), 10443)
+                self.assertEqual(("vmap @clients" in text, "meta mark vmap" in text), (has, has), kind)
 
 
 class AccountTextTest(unittest.TestCase):
@@ -906,6 +969,8 @@ def real_cases():
             return s
 
         # --- проход панели ---
+        balanced = False
+
         def step(self, st, drops=True):
             e, t = self.e, self.e.target
             e._pol_memo, e._drop_upto = None, getattr(e, "_drop_gen", 0)
@@ -914,6 +979,8 @@ def real_cases():
             e._sync_upstreams(t, st)
             e._sync_rules(t, add_only=True)
             e._update_health(t, st)
+            if self.balanced:
+                e._balance(st)
             e._sync_sox(t, st)
             t.ns(["nft", "-f", "-"], input=e.build_ruleset(t, st, None))
             e._sync_rules(t)
@@ -1007,7 +1074,7 @@ def real_cases():
                 self.says(u)
                 self.says(u)
             self.assertLess(time.monotonic() - t, 1)
-            self.e.sox.started -= 60
+            self.e._sox_retry -= sox.SOX_PAUSE      # проработала дольше паузы
             self.step(st)
             self.assertEqual(self.says(self.dial()), b"PROXY hi")
             self.assertEqual(self.e._sox_ports, ports)
@@ -1074,6 +1141,34 @@ def real_cases():
             with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, ctflush.NETLINK_NETFILTER) as nl:
                 nl.bind((0, 0))                         # запись потока — новая: подмена адреса у неё своя, а не «никакой»
                 self.assertEqual({x["mark"] for x in ctflush.dump(nl, {CLIENT})}, {0})
+
+        def test_balancing(self):
+            """Балансировка: клиента перенесли на другой выход — открытое доживает на прежнем, новое — через новый; выход лёг —
+            его клиенты на другом."""
+            one, two = (self.make_proxy(name=n) for n in (b"ONE ", b"TWO "))
+            st = state([up(1, one.port), up(2, two.port)], default="direct")
+            st["routing"]["balance"] = {"on": True}
+            self.balanced, self.e.balancer = True, balance.Balancer()
+            self.e._bal_load = lambda: {"default": {}, "rules": {}}
+            self.e._bal_save = lambda: None
+            self.ready(st)
+            self.e.balancer.assign["a"] = "u1"
+            self.step(st)
+            s, u = self.dial(), self.dial(port=53, udp=True)
+            self.assertEqual(self.says(s), b"ONE hi")
+            for _ in range(20):
+                self.says(u)
+            self.e.balancer.assign["a"] = "u2"
+            self.step(st)
+            self.assertEqual(self.says(self.dial()), b"TWO hi")
+            self.assertEqual(self.says(s), b"ONE hi")
+            n = len(one.grams)
+            self.says(u)
+            self.assertEqual(len(one.grams), n + 1)         # и поток UDP — тот же
+            with mock.patch.object(self.e, "_socks_res", {**self.e._socks_res, "u1": {"ok": False, "ms": None, "error": None, "at": time.time()}}):
+                self.step(st)
+                self.assertEqual(e31.ending(s), "reset")    # его выход лёг
+                self.assertEqual(self.says(self.dial()), b"TWO hi")
 
         def test_late_data_after_a_path_change(self):
             """Записи conntrack уже убраны, а программа ещё шлёт клиенту: записи «сайт → клиент» это завести не должно."""
