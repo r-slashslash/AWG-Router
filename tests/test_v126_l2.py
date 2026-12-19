@@ -1089,7 +1089,8 @@ class SocksUdpTest(unittest.TestCase):
         self.e, self.tunnels = e, tunnels
         self.u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
         e.store = mock.Mock(snapshot=lambda: {"upstreams": [self.u]})
-        self.r = UpRT(5, "h", "k")
+        self.r = UpRT(5, "h", "k", "socks5")
+        e._sox_ports = {("u1", None): 10500}
         self.r.socks_ip, self.r.started = "198.51.100.9", 0
         self.udp, self.probes = [], []
         self.now = 1000.0
@@ -1109,7 +1110,7 @@ class SocksUdpTest(unittest.TestCase):
     def step(self, at, *udp):
         self.now = at
         self.udp = list(udp)
-        self.e._socks_health(self.t, self.u, self.r, at, links={self.r.iface: {}})
+        self.e._socks_health(self.t, self.u, self.r, at, {"exits": {"u1": {}}, "ports": [10500]})
         self.assertEqual(self.udp, [], "проверок UDP меньше, чем ждали")
         return self.e.health["u1"]
 

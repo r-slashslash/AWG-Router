@@ -144,7 +144,7 @@ class FakeRouter(system.RouterTarget):
 
 def eng():
     e = Engine.__new__(Engine)
-    e._hold_key, e._hold_ok, e.applied_hash = None, {}, "h1"
+    e._hold_key, e._hold_ok, e.applied_hash, e.rt = None, {}, "h1", {}
     e._dock = (0, ["172.17.0.0/16", "172.29.172.0/24"], ["172.29.172.254"])
     e.event = mock.Mock()
     e.srv = users.ServerManager(e)      # как у настоящего движка: входящие адреса протоколов (вход SOCKS5, Н19)

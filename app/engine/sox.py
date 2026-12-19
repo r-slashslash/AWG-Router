@@ -19,13 +19,13 @@ SOX_CONF = os.path.join(RUN_DIR, "socksout.json")
 SOX_CTL = os.path.join(RUN_DIR, "socksout.sock")
 SOX_BEAT = os.path.join(RUN_DIR, "socksout-beat")   # пульс программы: время файла обновляется раз в секунду
 SOX_HANG = 15            # с: пульс прежний дольше — программа зависла
-SOX_LIVED = 10           # с: проработала столько — упавшую запускать сразу, в этом же проходе
-SOX_PAUSE = 10           # с: упавшую раньше — не чаще
+SOX_PAUSE = 10           # с: между запусками — столько: проработавшая дольше поднимается сразу, в этом же проходе
 SOX_GRACE = 15           # с: программы (или порта выхода) нет столько — выход не работает, клиенты — по его резерву; до того — отказ
 SOX_START = 3.0          # с: столько проход ждёт, пока запущенная программа ответит
 SOX_ASK = 2.0            # с: ответ программы на вопрос панели
 SOX_PAIRS_MAX = 512      # портов «выход, ограничение правила»; больше — такое правило на выходе SOCKS5 без своего ограничения
 PORT_BAD_SECS = 600      # с: порт занят другой программой — столько его не пробовать
+PROBE = "awgr_probe"     # таблица nftables на миг проверки (sox_probe)
 TCP_MEM = "/proc/sys/net/ipv4/tcp_mem"
 
 
@@ -143,7 +143,9 @@ class SoxMixin:
             return
         if d and (d.key != t.key or d.proc.poll() is not None or self._sox_hung()):
             if d.key == t.key:
-                self._sox_died(d, st)
+                self._sox_died(st)
+            else:
+                self._sox_retry = 0.0            # сеть сервера новая: программа не падала — ждать нечего
             self._stop_sox()
             d = None
         for _ in range(4):                       # порт занят другой программой — с другим, сразу
@@ -224,12 +226,10 @@ class SoxMixin:
             except OSError:
                 pass
 
-    def _sox_died(self, d: HelperRT, st: dict) -> None:
-        """Упала или зависла: соединения всех выходов SOCKS5 оборваны. Проработала SOX_LIVED — снова сейчас же. В журнал — не чаще
-        раза в минуту: падает раз за разом — не поток строк."""
+    def _sox_died(self, st: dict) -> None:
+        """Упала или зависла: соединения всех выходов SOCKS5 оборваны. В журнал — не чаще раза в минуту: падает раз за разом — не
+        поток строк."""
         now = clock()
-        if now - d.started >= SOX_LIVED:
-            self._sox_retry = 0.0
         if now - getattr(self, "_sox_died_at", -60.0) >= 60:
             self._sox_died_at = now
             runs = self.sox_runs()
@@ -269,17 +269,19 @@ class SoxMixin:
 
     # ------------------------------------------------------------ ядро
     def sox_probe(self, t: system.Target) -> str:
-        """Умеет ли ядро цели дорогу этих выходов: "reject" | "drop" (старое: отказа в prerouting нет) | ошибка nft. Один раз на цель:
-        `nft -c` — проверка ядром без применения."""
+        """Умеет ли ядро цели дорогу этих выходов: "reject" | "drop" (старое: отказа в prerouting нет) | ошибка nft. Один раз на цель.
+        Правила ставятся на самом деле, отдельной таблицей, и сразу убираются: `nft -c` старое ядро (5.4) до конца не проверяет и
+        «отказ» пропускает — а весь набор правил потом не встал бы. Метка — номера 0: такого выхода не бывает, трафика это не касается."""
         got = getattr(self, "_sox_kernel", None)
         if got is None or got[0] != t.key:
             path, err = os.path.join(RUN_DIR, "sox-probe.nft"), ""
             for way in ("reject", "drop"):
                 with open(path, "w") as f:
-                    f.write("table ip awgr_probe {\n" + "\n".join(nftgen.sox_chains("awg0", [{"num": 1, "sox": {"port": 1}}],
-                                                                                    way == "reject")) + "\n}\n")
-                p = t.ns(["nft", "-c", "-f", path], check=False, timeout=30)
+                    f.write(f"table ip {PROBE} {{}}\ndelete table ip {PROBE}\ntable ip {PROBE} {{\n" + "\n".join(
+                        nftgen.sox_chains("awg0", [{"num": 0, "sox": {"port": 1}}], way == "reject")) + "\n}\n")
+                p = t.ns(["nft", "-f", path], check=False, timeout=30)
                 if p.returncode == 0:
+                    t.ns(["nft", "delete", "table", "ip", PROBE], check=False, timeout=30)
                     break
                 err = err or (p.stderr or p.stdout or "").strip()[-200:] or "nft"
             else:
@@ -319,30 +321,31 @@ class SoxMixin:
         was, self._sox_on = getattr(self, "_sox_on", set()), now
         return {uid for uid in was - now if uid in runs}
 
-    def _cut_sox(self, job: dict, exits) -> None:
+    def _cut_sox(self, job: dict, exits) -> bool:
         """Оборвать в программе соединения, чей путь сменился: какие — решает то же правило, что у записей conntrack (ctflush.changed),
         exits — все через эти выходы. После новых правил и ctflush: приложение подключится заново уже новым путём. Программа не
-        ответила — следующий проход (_sox_todo)."""
+        ответила (→ False) — следующий проход (_sox_todo, _sox_jobs)."""
         todo = self.__dict__.setdefault("_sox_todo", {"exits": set(), "conns": set()})
         todo["exits"] |= set(exits)
         clients = sorted({*job.get("clients", ()), *job.get("quic", ())})
         if self.sox is None or config.DRY_RUN:
             self._sox_todo = {"exits": set(), "conns": set()}
-            return
+            return True
         if clients:
             got = self.sox_ask({"op": "conns", "clients": clients})
             if got is None:
                 self._sox_jobs = [*getattr(self, "_sox_jobs", []), job][-8:]
-                return
+                return False
             rows = [{"src": c, "dst": s, "proto": proto, "dport": port,
                      "mark": ctflush.QUIC_CT_BIT if proto == socket.IPPROTO_UDP else 0} for c, s, _, proto, port in got["conns"]]
             todo["conns"] |= {(e["src"], e["dst"]) for e in ctflush.changed({k: v for k, v in job.items() if k != "who"}, rows)}
         if todo["exits"] or todo["conns"]:
             got = self.sox_ask({"op": "cut", "exits": sorted(todo["exits"]), "conns": sorted(map(list, todo["conns"]))})
             if got is None:
-                return
+                return False
             log.info("SOCKS5 exits: connections with a new path: %s cut", got.get("cut"))
             self._sox_todo = {"exits": set(), "conns": set()}
+        return True
 
     def _sox_drops(self, t: system.Target, st: dict) -> None:
         """Конец прохода, новые правила стоят: выходы, которые только что перестали работать, и то, что в прошлый раз не дошло. Записи
@@ -355,7 +358,10 @@ class SoxMixin:
             t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         jobs, self._sox_jobs = getattr(self, "_sox_jobs", []), []
         todo = getattr(self, "_sox_todo", None) or {}
-        for job in jobs:
-            self._cut_sox(job, ())
-        if left or todo.get("exits") or todo.get("conns"):
-            self._cut_sox({}, left)
+        if not jobs and (left or todo.get("exits") or todo.get("conns")):
+            jobs = [{}]
+        for i, job in enumerate(jobs):
+            if not self._cut_sox(job, left):
+                self._sox_jobs += jobs[i + 1:]       # не отвечает: каждый вопрос держал бы проход SOX_ASK
+                break
+            left = ()

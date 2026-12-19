@@ -692,9 +692,6 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 3а. «По умолчанию» и правила по протоколам (этап 3.1)
     by_proto_host(eng, st, passes, wip, wip2, aip)
 
-    # ---------------------------------------------------------------- 3а'. выход SOCKS5 своей программой (этап 3.1, часть 3б)
-    socks_exit_host(eng, st, passes, wip, aip)
-
     # ---------------------------------------------------------------- 3б. скорость по протоколам (этап 2.3, часть 3)
     # после c2c: перезапуск службы WireGuard здесь — второй клиент WireGuard молчит и до своего keepalive недоступен
     speed_host(eng, st, passes, wpk, wip, aip)
@@ -704,6 +701,10 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 5. ufw, выключатель и порт под трафиком
     ufw_switch_port(eng, st, passes, wpk, wip)
+
+    # ---------------------------------------------------------------- 5а. выход SOCKS5 своей программой (этап 3.1, часть 3б)
+    # после flushes: `ufw disable` оставляет пересылке ACCEPT вместо DROP от Docker, а там он нужен
+    socks_exit_host(eng, st, passes, wip, aip)
 
     # ---------------------------------------------------------------- 6. долгое соединение через перезапуск службы
     long_conn(passes, wip)
@@ -884,6 +885,8 @@ def socks_exit_host(eng, st, passes, wip, aip):
     srv = os.path.join(ROOT, "tests", "e2e_servers.py")
     proxy = lambda: subprocess.Popen(["ip", "netns", "exec", EXIT_NS, sys.executable, srv, "socks", EXIT_IP, "1080", user, pw,  # noqa: E731
                                       f"dom.test={S_DIRECT}"])
+    nx(SITE_NS, "ip", "addr", "add", "1.1.1.1/32", "dev", "lo", check=False)        # цель проверки прокси (socks.check)
+    site11 = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, srv, "http", "CHECK", "1.1.1.1"])
     px = proxy()
     time.sleep(1)
     tcp = lambda ns, ip=S_EXIT: probe(ns, "tcp", ip, "8080")  # noqa: E731
@@ -1008,6 +1011,8 @@ def socks_exit_host(eng, st, passes, wip, aip):
         check("выход выключен: программы нет, правил «к клиентам» нет", pid() == 0 and f"{config.RULE_PRIO_CLIENTS}:" not in left, left)
     finally:
         px.kill()
+        site11.kill()
+        nx(SITE_NS, "ip", "addr", "del", "1.1.1.1/32", "dev", "lo", check=False)
         lst.close()
         st.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
         passes(3)
@@ -1163,7 +1168,7 @@ def docker_nets(passes, st=None):
     if not check("контейнер Docker для проверки запущен", p.returncode == 0, p.stderr[-300:]):
         return
     try:
-        ip = sh("docker", "inspect", "-f", "{{.NetworkSettings.IPAddress}}", DOCK_NAME).stdout.strip()
+        ip = sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", DOCK_NAME).stdout.strip()
         time.sleep(1)
         passes(1)                                       # сети Docker панель перечитывает по запуску контейнера (Т8)
         got = probe(WC_NS, "tcp", ip, "8080", "-", "3")

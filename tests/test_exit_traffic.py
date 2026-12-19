@@ -269,7 +269,7 @@ class AccountTest(unittest.TestCase):
                 return ns(cmd)
 
         class E:
-            _account = eng_mod.Engine._account
+            _account, _acct_sox, sox_runs, rt = eng_mod.Engine._account, eng_mod.Engine._acct_sox, eng_mod.Engine.sox_runs, {}
             _own_traffic = eng_mod.Engine._own_traffic
         e = E()
         e.traffic = Traffic(os.path.join(tempfile.mkdtemp(), "t.json"))

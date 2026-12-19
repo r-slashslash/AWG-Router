@@ -34,6 +34,9 @@ USER, PW = "alice", "s3cret:pw"
 TMP = tempfile.mkdtemp(prefix="awgr-e2e-")
 NAMES = ["foreign.test=8.8.8.8", "www.foreign.test=8.8.8.8", "cdnfoo.test=8.8.4.4", "ru.test=77.88.55.242",
          "big.test=1.1.1.1"]
+# адрес сервера — адрес сети, как в контейнере AmneziaVPN (Address = 10.8.1.0/24); до ядра 5.14 такой адрес — «всем сразу», и
+# на паре veth (у туннеля соседей нет) к нему не обратиться
+SRV_IP = "10.8.1.0" if tuple(map(int, os.uname().release.split(".")[:2])) >= (5, 14) else "10.8.1.1"
 SOCKS = {"ip": "172.21.0.2", "port": 1080, "user": USER, "password": PW}
 
 CLIENT_TCP = r"""
@@ -169,9 +172,8 @@ def setup():
                 ip.route("add", **r)
 
     targets = ["8.8.8.8", "8.8.4.4", "77.88.55.242"]
-    conf("cli", [("c0", "10.8.1.2", 24)], [dict(dst="0.0.0.0/0", gateway="10.8.1.0")])
-    # адрес сервера — адрес сети, как в контейнере AmneziaVPN (Address = 10.8.1.0/24)
-    conf("amz", [("awg0", "10.8.1.0", 24), ("eth0", "172.20.0.1", 24)], [dict(dst="0.0.0.0/0", gateway="172.20.0.2")])
+    conf("cli", [("c0", "10.8.1.2", 24)], [dict(dst="0.0.0.0/0", gateway=SRV_IP)])
+    conf("amz", [("awg0", SRV_IP, 24), ("eth0", "172.20.0.1", 24)], [dict(dst="0.0.0.0/0", gateway="172.20.0.2")])
     conf("inet", [("i0", "172.20.0.2", 24), ("i1", "172.21.0.1", 24)], lo=targets)
     conf("prx", [("p0", "172.21.0.2", 24)], [dict(dst="0.0.0.0/0", gateway="172.21.0.1")],
          lo=targets + ["1.1.1.1", "9.9.9.9"])
@@ -291,7 +293,7 @@ def sni_conf(policy, to, extra=None, qmark=None):
     lists["dq"] = os.path.join(TMP, "dq.domains")
     policies, cmap = nftgen.layout(policy, {}, {1})
     marks = nftgen.sniff_marks(policies)
-    cfg = {"listen": "10.8.1.0", "port": config.SNI_PROXY_PORT, "clients": "10.8.1.0/24",
+    cfg = {"listen": SRV_IP, "port": config.SNI_PROXY_PORT, "clients": "10.8.1.0/24",
            "stats": os.path.join(TMP, "sni-stats.json"), "lists": lists, "client_policy": cmap,
            "policies": {n: {"mark": m, "rules": [{"lists": l, "to": to, "qmark": qmark or config.MARK_BLOCK}
                                                   for l, _ in policies[n]["domain"]]}
@@ -356,6 +358,8 @@ def shared_limit(procs, pol):
         check(f"транзит и посредник по метке сразу: вместе не больше предела ({res})", f"{round(sum(res.values()), 2)}", within(16, 23))
         check("…и поровну", f"{min(res.values())}", within(7, 13))
     finally:
+        procs["sni"].terminate()
+        procs["sni"].wait(5)
         out_reload()
 
 
@@ -395,6 +399,7 @@ def rule_limits(procs):
         [t.join() for t in th]
         check(f"обе дороги одного правила сразу: вместе не больше 10 ({res})",
               f"{round(res.get('sni', 0) + res.get('tun', 0), 2)}", within(5.5, 12.5))
+        out_reload()
         rules(pol, labels=True)
         check("ограничения сняты: снова полная скорость", f"{speed('8.8.4.4', 5001, '-')}", within(30, 1e9))
         # сайт правила на выход-туннель по метке: метка выхода с номером ограничения. С rl_lab — через туннель; набор без
@@ -638,9 +643,10 @@ def main():
         procs["out"].kill()
         procs["out"].wait(5)
         t = time.monotonic()
-        got = tcp("8.8.8.8"), udp("8.8.8.8")
-        check(f"программы выходов нет: TCP и UDP — отказ ({got})", f"{got[0][:4]} {got[1][:4]}", "FAIL FAIL")
-        check("…сразу, а не по сроку", f"{time.monotonic() - t:.1f}", lambda g: float(g) < 3)
+        got = tcp("8.8.8.8")
+        check("программы выходов нет: TCP — отказ сразу, а не по сроку", f"{got} {time.monotonic() - t:.1f}",
+              lambda g: g.startswith("FAIL") and float(g.split()[-1]) < 2)
+        check("…и UDP — отказ", udp("8.8.8.8"), "FAIL")
         procs["out"] = run_out()
         check("программа поднялась: снова через прокси", tcp("8.8.8.8"), "PROXY")
 
