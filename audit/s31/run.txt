@@ -1,1 +1,1 @@
-mem-up | ubuntu-24.04 | GROUPS31=mem PROGS=new-alone-free,new-alone,new-alone-free,new-alone ROADS=120/20 MEMK=1,8 MEMD=up LINK=wg
+# пусто

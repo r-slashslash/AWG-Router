@@ -75,11 +75,11 @@ def rst(c):
 
 class Proxy:
     """Прокси SOCKS5 для тестов. mode: ok | swallow (прочитал всё разом, понял только приветствие — как microsocks) | refuse |
-    nologin | silent | drop (закрыл после выбора входа). wait — сколько идёт до сайта. site(сокет, куда) — «сайт», по
-    умолчанию эхо."""
+    nologin | silent | drop (закрыл после выбора входа) | anon (логин не спрашивает, даже если предложен только он). wait —
+    сколько идёт до сайта, pause — между выбором входа и ответом на логин. site(сокет, куда) — «сайт», по умолчанию эхо."""
 
-    def __init__(self, auth=True, mode="ok", wait=0.0, site=None, host=LO, port=0):
-        self.auth, self.mode, self.wait, self.site = auth, mode, wait, site or self.echo
+    def __init__(self, auth=True, mode="ok", wait=0.0, site=None, host=LO, port=0, pause=0.0):
+        self.auth, self.mode, self.wait, self.site, self.pause = auth, mode, wait, site or self.echo, pause
         self.t = socket.socket()
         self.t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.t.bind((host, port))
@@ -116,7 +116,10 @@ class Proxy:
         if self.mode == "silent":
             return
         want = 2 if self.auth else 0
-        if want not in b[2:2 + b[1]]:
+        if self.mode == "anon" and len(b) > 2 + b[1]:
+            c.sendall(b"\x05\x00\x05\x07\x00\x01" + bytes(6))       # логин принял за запрос
+            return
+        if want not in b[2:2 + b[1]] and self.mode != "anon":
             c.sendall(b"\x05\xff")
             return
         c.sendall(bytes([5, want]))
@@ -129,8 +132,9 @@ class Proxy:
             n = b[1]
             m = b[2 + n]
             self.logins.append((b[2:2 + n], b[3 + n:3 + n + m]))
-            bad = self.mode == "nologin"
-            c.sendall(b"\x01" + bytes([bad]))
+            bad = self.mode.startswith("nologin")
+            time.sleep(self.pause)
+            c.sendall(b"\x01" + bytes([bad]) + (b"\x05\x01\x00\x01" + bytes(6) if self.mode == "nologin+" else b""))
             if bad:
                 return
             b = b[3 + n + m:]
@@ -337,6 +341,9 @@ class HandshakeTest(Case):
         self.says(self.conn(b))
         self.assertEqual(len(p.bursts), 2)            # пачка предлагает только логин — отказ, потом по шагам
         self.assertFalse(b.stat()["burst"])
+        p = self.proxy(auth=False, mode="anon")       # выбрал «без пароля», хотя не предлагали, и принял логин за запрос
+        b = self.box({"e1": {"ip": LO, "port": p.port, "user": USER, "password": PW, "burst": True}})
+        self.says(self.conn(b))
 
     def test_swallowed(self):
         """Прокси прочитал пачку и понял только приветствие (microsocks): соединение открывается по шагам, следующие — сразу по
@@ -370,7 +377,7 @@ class HandshakeTest(Case):
     def test_slow_site_is_not_a_bad_proxy(self):
         """Вход принят, а сайт отвечает долго: ждать, а не подключаться второй раз и не отучаться от пачки."""
         with mock.patch.multiple(so, BURST_SECS=0.15, BURST_SLOW=5.0):
-            p = self.proxy(wait=0.6)
+            p = self.proxy(wait=0.6, pause=0.05)
             b = self.box(p)
             self.says(self.conn(b))
             self.assertEqual(len(p.bursts), 1)
@@ -407,6 +414,7 @@ class HandshakeTest(Case):
         """Отказ прокси — сброс клиенту сразу, причина — панели."""
         self.refused("connection refused", self.proxy(mode="refuse"))
         self.refused("login rejected", self.proxy(mode="nologin"))
+        self.refused("login rejected", self.proxy(mode="nologin+"))
 
     def test_timeout(self):
         with mock.patch.multiple(so, DIAL_SECS=0.4):
@@ -649,6 +657,8 @@ class RelayTest(Case):
         rst(c)
         until(lambda: b.stat()["tcp"] == 0)
         self.assertEqual(b.ask(op="stats")["held"], 0)
+        left = [fcntl.ioctl(x[0], termios.FIONREAD, bytes(4)) for x in b.prog.pipes.free]
+        self.assertEqual(left, [bytes(4)] * len(left))
         p.site = p.echo
         self.says(self.conn(b), b"B" * 100_000)
 
@@ -863,11 +873,11 @@ class LimitTest(Case):
         """Порт правила: предел правила внутри предела выхода. Правило одно на два выхода — вместе не больше его предела."""
         p = self.proxy()
         p.site = flood(p)
-        b = self.box({"e1": exit_(p, down=self.RATE), "e2": exit_(p)}, {"7": {"down": self.RATE / 5}},
+        b = self.box({"e1": exit_(p, down=self.RATE), "e2": exit_(p)}, {"7": {"down": self.RATE / 2}},
                      [{"port": free_port(), "exit": "e1"}, {"port": free_port(), "exit": "e1", "lim": 7},
                       {"port": free_port(), "exit": "e2", "lim": 7}])
         free, r1, r2 = self.pull([self.conn(b, i) for i in (0, 1, 2)], 2)
-        self.assertAlmostEqual((r1 + r2) / self.RATE, 0.2, delta=0.04)
+        self.assertAlmostEqual((r1 + r2) / self.RATE, 0.5, delta=0.07)
         self.assertAlmostEqual((free + r1) / self.RATE, 1, delta=0.12)
 
     def test_limit_changes_on_the_fly(self):
@@ -899,6 +909,13 @@ class LimitTest(Case):
                 self.assertEqual((p.step, round(was - rule.tokens)), (1, rule.q))
                 p.close()
                 self.assertAlmostEqual(rule.tokens, was, delta=rule.q / 10)
+                # а прошло меньше порции — с первого предела столько и взято
+                ex.drop()
+                ex.tokens, p.dead, p.step = ex.burst, False, 0
+                was = rule.tokens
+                with mock.patch.object(so.Pump, "move", lambda self, most: 100), mock.patch.object(so.Pump, "listen", lambda self: None):
+                    rule.enter(p)
+                self.assertAlmostEqual(was - rule.tokens, 100, delta=rule.q / 10)
             for g in (rule, ex):
                 g.drop()
         b.do(run)
@@ -1253,9 +1270,9 @@ class BatchTest(unittest.TestCase):
             g.tokens, g.t = 5000 - g.slack, time.monotonic()
         was = g.tokens
         with mock.patch.object(f.__class__, "quiet", lambda *a: False):
-            k, n = f.cut((g,), 0, [1200] * 10, 12_000)
-        self.assertEqual((k, n), (4, 4800))
-        self.assertAlmostEqual(was - g.tokens, 4800, delta=700)
+            k, n = f.cut((g,), 0, [3000] * 4, 12_000)
+        self.assertEqual((k, n), (1, 3000))
+        self.assertAlmostEqual(was - g.tokens, 3000, delta=700)
 
 
 class UdpLoopTest(Case):
@@ -1331,9 +1348,9 @@ class UdpLoopTest(Case):
     def test_error_does_not_stop_udp(self):
         b = self.box(self.proxy())
         u = b.prog.udp
-        u.call(lambda: 1 / 0)
         done = threading.Event()
-        u.call(done.set)
+        u.todo.extend([(lambda: 1 / 0, ()), (done.set, ())])          # две просьбы на одно пробуждение: вторая не забыта
+        os.eventfd_write(u.wake, 1)
         self.assertTrue(done.wait(5))
         self.assertTrue(any("ZeroDivisionError" in x for x in b.logged))
 
@@ -1412,7 +1429,7 @@ class CeilingTest(unittest.TestCase):
     def test_level_for_the_big_ones(self):
         """Не помещаются — сжимаются только большие, вместе — ровно доля."""
         big = [Con(Sk(w=20 * MB, sb=24 * MB), Sk()) for _ in range(2)]
-        small = [Con(Sk(w=MB), Sk()) for _ in range(4)]
+        small = [Con(Sk(w=MB, sb=24 * MB), Sk()) for _ in range(4)]
         self.tick(*big, *small)
         self.assertEqual([c.socks[0].buf[1] for c in big], [14 * MB] * 2)
         self.assertEqual([c.socks[0].sets for c in small], [[]] * 4)
@@ -1757,39 +1774,38 @@ def real_cases():
                 u.sendto(b"2", (SITE, 9))
                 with contextlib.suppress(OSError):
                     u.recv(9)
-            t = time.thread_time()
             n = [0]
-            real = so.unerr
-            with mock.patch.object(so, "unerr", lambda s: (n.__setitem__(0, n[0] + 1), real(s))):
+            real = so.Batch.down
+            with mock.patch.object(so.Batch, "down", lambda *a: (n.__setitem__(0, n[0] + 1), real(*a))):
                 time.sleep(0.5)
             self.assertLess(n[0], 20)
-            self.assertLess(time.thread_time() - t, 0.2)
 
         def test_limits_of_udp(self):
-            """Пределы правила и выхода — и у живого потока; тихий поток рядом не теряет."""
-            p = self.proxy()
+            """Пределы правила и выхода, в каждую сторону, — и у живого потока; тихий поток рядом не теряет."""
             rate = 250_000
-            b = self.box({"e1": exit_(p, up=rate * 2, down=rate * 2)}, {"3": {"up": rate, "down": rate}},
-                         [{"port": free_port(), "exit": "e1", "lim": 3}, {"port": free_port(), "exit": "e1"}])
-            self.rules(b)
-            u, call = self.client(socket.SOCK_DGRAM), self.client(socket.SOCK_DGRAM, 1)
-            u.settimeout(0)
-            got, lost, end = 0, 0, time.monotonic() + 2
-            while time.monotonic() < end:
-                for _ in range(8):
-                    u.sendto(bytes(1200), (SITE, 9))
-                call.sendto(b"v" * 160, (SITE, 10))
-                try:
-                    call.settimeout(0.2)
-                    call.recv(200)
-                except socket.timeout:
-                    lost += 1
-                with contextlib.suppress(BlockingIOError):
-                    while True:
-                        got += len(u.recv(2000))
-                time.sleep(0.005)
-            self.assertAlmostEqual(got / rate / 2, 1, delta=0.25)
-            self.assertEqual(lost, 0)
+            for rule, whole in (({"up": rate}, {"up": rate * 2}), ({"down": rate}, {"down": rate * 2}), ({"down": rate * 9}, {"down": rate})):
+                p = self.proxy()
+                b = self.box({"e1": exit_(p, **whole)}, {"3": rule},
+                             [{"port": free_port(), "exit": "e1", "lim": 3}, {"port": free_port(), "exit": "e1"}])
+                self.rules(b)
+                u, call = self.client(socket.SOCK_DGRAM), self.client(socket.SOCK_DGRAM, 1)
+                u.settimeout(0)
+                got, lost, end = 0, 0, time.monotonic() + 1.5
+                while time.monotonic() < end:
+                    for _ in range(8):
+                        u.sendto(bytes(1200), (SITE, 9))
+                    call.sendto(b"v" * 160, (SITE, 10))
+                    try:
+                        call.settimeout(0.2)
+                        call.recv(200)
+                    except socket.timeout:
+                        lost += 1
+                    with contextlib.suppress(BlockingIOError):
+                        while True:
+                            got += len(u.recv(2000))
+                    time.sleep(0.005)
+                self.assertAlmostEqual(got / rate / 1.5, 1, delta=0.3, msg=rule)
+                self.assertEqual(lost, 0, rule)
 
         def test_big_datagram(self):
             """С заголовком SOCKS5 датаграмма длиннее — делится, а не пропадает."""

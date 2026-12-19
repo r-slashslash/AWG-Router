@@ -32,5 +32,5 @@ ssh-keygen -q -t ed25519 -N '' -f k; sudo mkdir -p /run/sshd; sudo /usr/sbin/ssh
 sleep 1; ssh -i k -p 2222 -o StrictHostKeyChecking=no -N -D 127.0.0.1:2008 "$USER@127.0.0.1" >ssh.log 2>&1 &
 ss-server -s 127.0.0.1 -p 2101 -k kk -m aes-256-gcm >/dev/null 2>&1 & ss-local -s 127.0.0.1 -p 2101 -l 2009 -k kk -m aes-256-gcm >/dev/null 2>&1 &
 sleep 4; ss -Hltn | grep -E ':20[0-9][0-9]' | awk '{print $4}' | tr '\n' ' '
-python3 "$HERE/audit/s31/proxies.py"
+cd "$HERE"; sudo env PYTHONDONTWRITEBYTECODE=1 python3 audit/s31/proxies2.py; cd $W
 for f in dante.log xray.log sb.log hev.log 3p.log gost.log ssh.log; do echo "== $f"; tail -n 3 $f; done; exit 0

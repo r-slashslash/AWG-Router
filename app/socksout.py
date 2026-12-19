@@ -914,16 +914,10 @@ class Batch:
         if n > 0 and self.tx(fd, tab, n) < 0 and ctypes.get_errno() == errno.ECONNREFUSED:
             self.tx(fd, tab, n)               # это был отложенный отказ на прежнюю отправку; сейчас — сама отправка
 
-    def recv(self, s: socket.socket, fd: int, tab: int) -> int:
-        k = self.rx(fd, tab, self.N)
-        if k < 0 and ctypes.get_errno() not in (errno.EAGAIN, errno.EINTR):
-            unerr(s)
-        return k
-
     def up(self, c: "Conn") -> None:
         """От клиента к прокси: пачка живого потока."""
         f, ln, iov, buf, hl = c.f, self.up_len, self.up_iov, self.buf, self.hl
-        k = self.recv(c.s, c.fd, self.up_r)
+        k = self.rx(c.fd, self.up_r, self.N)          # ошибку (ICMP «порт недоступен») ядро отдаёт один раз: читать дальше
         if k <= 0:
             return
         h, tot = c.head, 0
@@ -940,7 +934,7 @@ class Batch:
     def down(self, f: "Flow") -> None:
         """От прокси к клиенту: ответы одного собеседника подряд — одним вызовом с его сокета."""
         S, buf, ln, iov, hl = self.S, self.buf, self.dn_len, self.dn_iov, self.hl
-        k = self.recv(f.out, f.fd, self.dn_r)
+        k = self.rx(f.fd, self.dn_r, self.N)
         i = tot = cnt = 0
         while i < k:
             key, j = bytes(buf[i * S + 3:i * S + hl]), i
@@ -963,12 +957,6 @@ class Batch:
             i = j
         if cnt:
             f.moved(1, tot, cnt)
-
-
-def unerr(s: socket.socket) -> None:
-    """Отложенная ошибка сокета (ICMP «порт недоступен») — прочитать, иначе событие повторялось бы вечно."""
-    with contextlib.suppress(OSError):
-        s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
 
 
 class Flow:
@@ -1216,10 +1204,7 @@ class UdpLoop(threading.Thread):
         for _ in range(64):
             try:
                 n, anc, _, src = port.udp.recvmsg_into([self.buf], 64)
-            except (BlockingIOError, InterruptedError):
-                return
             except OSError:
-                unerr(port.udp)
                 return
             key = None
             for lev, typ, d in anc:
