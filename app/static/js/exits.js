@@ -89,12 +89,12 @@ bind.exits = () => {
 };
 
 /** «Через него идут: …» на карточке выхода (Р13; этап 3.1): чей трафик сейчас идёт сюда — «По умолчанию» включённых
-    протоколов и их балансировка, включённые правила, клиенты с этим выходом; резерв — отдельной фразой. Имена протоколов —
-    только когда их включено больше одного. Всё, где выход стоит и бездействует (выключенное правило, запись выключенного
+    протоколов и их балансировка, включённые правила, клиенты с этим выходом; резерв — отдельной фразой. Идут так клиенты всех
+    включённых протоколов — без имён, как строка на «Обзоре». Всё, где выход стоит и бездействует (выключенное правило, запись выключенного
     протокола), называет окно удаления — u.refs */
 function throughHtml(u) {
-  const out = "up:" + u.id, on = shownProtos(), many = on.length > 1;
-  const line = (key, ps, p = {}) => t(many ? key + "_p" : key, { ...p, protos: protoNames(ps) });
+  const out = "up:" + u.id, on = shownProtos();
+  const line = (key, ps) => t(ps.length < on.length ? key + "_p" : key, { protos: protoNames(ps) });
   const way = [], spare = [];
   const at = (how) => on.filter((p) => how(defOf(p)));
   const plain = at((d) => !d.balance.on && d.default === out);
@@ -124,8 +124,8 @@ function throughHtml(u) {
     if (x.fallback === out) spare.push(t("ref.fallback", { name: x.name }));
     if (x.quota && x.quota_action === out) spare.push(t("ref.quota", { name: x.name }));
   }
-  const s = spare.join(sep("list")), dot = LANG === "zh" ? "。" : ". ";
-  const text = [way.length ? t("ex.through", { refs: way.join(sep("list")) }) : "", s && s[0].toLocaleUpperCase(LANG) + s.slice(1)].filter(Boolean).join(dot);
+  const s = spare.join(sep("refs")), dot = LANG === "zh" ? "。" : ". ";
+  const text = [way.length ? t("ex.through", { refs: way.join(sep("refs")) }) : "", s && s[0].toLocaleUpperCase(LANG) + s.slice(1)].filter(Boolean).join(dot);
   return text ? `<div class="small muted">${esc(text)}</div>` : "";
 }
 /** удаление выхода: если он где-то используется — выбрать, что встанет на его место */

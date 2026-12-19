@@ -13,10 +13,10 @@ function defaultLines() {
   const ps = shownProtos(), eff = (p) => (S.proto_effective || {})[p];
   const same = ps.every((p) => sameDef(defOf(p), defOf(ps[0])) && eff(p) === eff(ps[0]));
   return (same ? ps.slice(0, 1) : ps).map((p) => {
-    const d = defOf(p), now = effChip(eff(p), d.default, p), exits = balOf(p).members;
+    const d = defOf(p), now = effChip(eff(p), d.default, p), exits = S.upstreams.filter((u) => balOf(p).members.includes(u.id));
     const exit = !d.balance.on ? now : !exits.length ? th("ov.bal_down", { exit: now })
-      : same ? th("ov.bal", { exits: exits.map((id) => outChip("up:" + id)).join(" ") })
-        : balChip(exits.map((id) => `<bdi>${esc((upstreamById(id) || {}).name || "")}</bdi>`).join(" · "));
+      : same ? th("ov.bal", { exits: exits.map((u) => outChip("up:" + u.id)).join(" ") })
+        : balChip(exits.map((u) => `<bdi>${esc(u.name)}</bdi>`).join(" · "));
     const html = same ? th("ov.everything_else", { exit }) : th("ov.else_p", { proto: `<bdi>${esc(PROTO_TITLE[p])}</bdi>`, exit });
     return `<div style="margin-top:10px">${html}</div>`;
   }).join("");

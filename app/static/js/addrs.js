@@ -12,6 +12,8 @@ function mainOf(ps) {
   const seen = new Set((its.length ? its : [ps.includes("awg") ? "awg" : ps[0]]).map((p) => (A.mains || {})[p] || ""));
   return seen.size > 1 ? null : [...seen][0];
 }
+/** чей основной исходящий адрес — key (IPv4 или system): включённые протоколы */
+const mainFor = (key) => shownProtos().filter((p) => (((S.addrs || {}).mains || {})[p] || "system") === key);
 /** исходящие адреса для выбора выхода: [{v, ip, state}], основной первым (ip null — у каждого протокола свой); пусто — адрес
     один (просто «Напрямую») */
 function directAddrs(ps) {
@@ -210,7 +212,11 @@ function serverAddrsHtml() {
   }).join("");
   const outs = [{ ip: (A.system || {}).ip || "", key: "system", state: "ok", seen: (A.system || {}).seen, cc: (A.system || {}).cc },
     ...(A.out || []).filter((x) => x.state !== "bad").map((x) => ({ ...x, key: x.ip }))];
-  const mainKey = A.main || "system";
+  // основной — у протоколов он бывает разным (этап 3.1): тогда с именами тех, чей он
+  const mainPill = (key) => {
+    const ps = mainFor(key);
+    return ps.length ? ` <span class="pill">${esc(mainOf() === null ? t("ref.of_proto", { what: t("ra.main"), proto: protoNames(ps) }) : t("ra.main"))}</span>` : "";
+  };
   const outCards = (A.out || []).length ? outs.map((x) => {
     const u = (A.uses || {})[x.key] || { direct: [], direct_n: 0, exits: [] };
     const where = [];
@@ -219,7 +225,7 @@ function serverAddrsHtml() {
     if (A.own_src && x.key === A.own_src) where.push(t("ref.own_src"));
     const down = x.state === "failed";
     return `<button type="button" class="panel addr-card ${down ? "down" : ""}" data-addr-out="${esc(x.key)}">
-      <span class="addr-main"><span><b dir="ltr" class="mono">${esc(x.ip || "—")}</b>${x.key === mainKey ? ` <span class="pill">${esc(t("ra.main"))}</span>` : ""}</span>
+      <span class="addr-main"><span><b dir="ltr" class="mono">${esc(x.ip || "—")}</b>${mainPill(x.key)}</span>
         <span class="small ${down ? "bad-text" : x.state === "ok" ? "ok-text" : "muted"}"><span class="dot ${down ? "bad" : x.state === "ok" ? "ok" : ""}"></span>${down ? esc(t("ra.down")) : seesHtml(x.seen, x.cc) || esc(t("addr.checking"))}</span>
         ${where.length ? `<span class="small muted">${esc(where.join(" · "))}</span>` : ""}</span>${chev}</button>`;
   }).join("") : `<p class="muted small" style="margin:0">${esc(t("ra.out_none"))}</p>`;
@@ -299,10 +305,13 @@ async function openAddrOut(key) {
   const exits = P.exits.map((u) => row("data-exit", u.id, `<bdi>${esc(u.name)}</bdi>`, u.addr, "ra.exit_from",
     u.refs.length ? ` · ${esc(tm(u.refs))}` : "")).join("");
   const down = x.state === "failed";
+  const ipHtml = (a) => `<bdi dir="ltr">${esc(ipOf(a))}</bdi>`;
+  const mainsHtml = mainOf() !== null ? ipHtml(P.main || "system") : ["system", ...(A.out || []).map((o) => o.ip)].filter((a) => mainFor(a).length)
+    .map((a) => `${ipHtml(a)} (${esc(protoNames(mainFor(a)))})`).join(esc(sep("list")));
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(x.ip || "—")}</b>
       <div class="small ${down ? "bad-text" : x.state === "ok" ? "ok-text" : "muted"}"><span class="dot ${down ? "bad" : x.state === "ok" ? "ok" : ""}"></span>${down ? esc(t("ra.down"))
         : x.state === "ok" ? th("ra.works", { sees: seesHtml(x.seen, x.cc, true) }) : esc(t("addr.checking"))}</div></div>
-    <p class="small muted">${th("ra.out_text", { main: `<bdi dir="ltr">${esc(ipOf(P.main || "system"))}</bdi>` })}</p>
+    <p class="small muted">${th("ra.out_text", { main: mainsHtml })}</p>
     <div class="addr-grp small muted">${esc(t("ra.g_direct"))}</div>
     <div id="ra-direct">${direct || `<p class="muted small">${esc(t("ra.none_direct"))}</p>`}</div>
     <div class="addr-grp small muted">${esc(t("ra.g_exits"))}</div>
