@@ -8,8 +8,9 @@ setup)
   set -e
   . /etc/os-release; echo "$PRETTY_NAME, $(uname -r)"
   systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+  [ "$VERSION_CODENAME" = bullseye ] && sed -i '/security/d' /etc/apt/sources.list    # хранилище обновлений закрыто вместе с поддержкой
   for i in 1 2 3; do apt-get -o DPkg::Lock::Timeout=300 update -qq && break; sleep 10; done
-  apt-get -o DPkg::Lock::Timeout=300 install -y -qq docker.io iptables iproute2 nftables ufw openssl >/dev/null
+  apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends docker.io iptables iproute2 nftables ufw openssl ca-certificates >/dev/null
   mkdir -p /root/wrap /root/nft; tar -C /root/nft -xf /root/out/nft.tar
   n=$(cd /root/nft && find . -name nft -type f | head -1)
   printf '#!/bin/sh\nexec /root/nft/lib/ld-musl-x86_64.so.1 --library-path /root/nft/usr/lib:/root/nft/lib /root/nft/%s "$@"\n' "$n" > /root/wrap/nft
@@ -24,6 +25,7 @@ setup)
 road) python3 -m unittest tests.test_v127_s31f -v ;;
 domains) python3 tests/domains_socks_e2e.py ;;
 router) python3 tests/container_e2e.py router ;;
-host) command -v wg >/dev/null; docker tag awgr-prebuilt e2e-wg-tools; E2E_DOCK_IMAGE=e2e-wg-tools python3 tests/host_e2e.py ;;
+host) docker tag awgr-prebuilt e2e-wg-tools; E2E_DOCK_IMAGE=e2e-wg-tools python3 tests/host_e2e.py; rc=$?
+  journalctl -u awg-router-wg -u awg-quick@awg0 --no-pager 2>/dev/null | head -60; exit $rc ;;
 dmesg) dmesg | grep -iE 'warn|bug|oops|call trace|nft|tproxy' | tail -60; free -m ;;
 esac
