@@ -23,7 +23,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, ctflush, nftgen, routernet, socks, socksout as so, system, traffic  # noqa: E402
+from app import balance, config, ctflush, nftgen, routernet, socks, socksout as so, system, traffic  # noqa: E402
 from app.engine import common, sox, tunnels  # noqa: E402
 
 import sox_net  # noqa: E402
@@ -906,6 +906,8 @@ def real_cases():
             return s
 
         # --- проход панели ---
+        balanced = False
+
         def step(self, st, drops=True):
             e, t = self.e, self.e.target
             e._pol_memo, e._drop_upto = None, getattr(e, "_drop_gen", 0)
@@ -914,6 +916,8 @@ def real_cases():
             e._sync_upstreams(t, st)
             e._sync_rules(t, add_only=True)
             e._update_health(t, st)
+            if self.balanced:
+                e._balance(st)
             e._sync_sox(t, st)
             t.ns(["nft", "-f", "-"], input=e.build_ruleset(t, st, None))
             e._sync_rules(t)
@@ -1007,7 +1011,7 @@ def real_cases():
                 self.says(u)
                 self.says(u)
             self.assertLess(time.monotonic() - t, 1)
-            self.e.sox.started -= 60
+            self.e._sox_retry -= sox.SOX_PAUSE      # проработала дольше паузы
             self.step(st)
             self.assertEqual(self.says(self.dial()), b"PROXY hi")
             self.assertEqual(self.e._sox_ports, ports)
@@ -1074,6 +1078,34 @@ def real_cases():
             with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, ctflush.NETLINK_NETFILTER) as nl:
                 nl.bind((0, 0))                         # запись потока — новая: подмена адреса у неё своя, а не «никакой»
                 self.assertEqual({x["mark"] for x in ctflush.dump(nl, {CLIENT})}, {0})
+
+        def test_balancing(self):
+            """Балансировка: клиента перенесли на другой выход — открытое доживает на прежнем, новое — через новый; выход лёг —
+            его клиенты на другом."""
+            one, two = (self.make_proxy(name=n) for n in (b"ONE ", b"TWO "))
+            st = state([up(1, one.port), up(2, two.port)], default="direct")
+            st["routing"]["balance"] = {"on": True}
+            self.balanced, self.e.balancer = True, balance.Balancer()
+            self.e._bal_load = lambda: {"default": {}, "rules": {}}
+            self.e._bal_save = lambda: None
+            self.ready(st)
+            self.e.balancer.assign["a"] = "u1"
+            self.step(st)
+            s, u = self.dial(), self.dial(port=53, udp=True)
+            self.assertEqual(self.says(s), b"ONE hi")
+            for _ in range(20):
+                self.says(u)
+            self.e.balancer.assign["a"] = "u2"
+            self.step(st)
+            self.assertEqual(self.says(self.dial()), b"TWO hi")
+            self.assertEqual(self.says(s), b"ONE hi")
+            n = len(one.grams)
+            self.says(u)
+            self.assertEqual(len(one.grams), n + 1)         # и поток UDP — тот же
+            with mock.patch.object(self.e, "_socks_res", {**self.e._socks_res, "u1": {"ok": False, "ms": None, "error": None, "at": time.time()}}):
+                self.step(st)
+                self.assertEqual(e31.ending(s), "reset")    # его выход лёг
+                self.assertEqual(self.says(self.dial()), b"TWO hi")
 
         def test_late_data_after_a_path_change(self):
             """Записи conntrack уже убраны, а программа ещё шлёт клиенту: записи «сайт → клиент» это завести не должно."""
