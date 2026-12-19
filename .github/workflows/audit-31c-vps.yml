@@ -1,0 +1,124 @@
+# ВРЕМЕННЫЙ стенд этапа 3.1, часть 2а: обновление 1.26.0 -> ветка на тестовом VPS, по клиенту каждого протокола, «По умолчанию» и
+# правила по протоколам, откат на 1.26.0 и снова вперёд, удаление, VPS как был (audit/vps25/vps.sh). Удалить вместе с веткой;
+# метку audit-31c-panel в пакете ghcr.io — владелец.
+name: audit-31c-vps
+on:
+  push:
+    branches: [audit-tmp-31c-vps]
+permissions:
+  contents: read
+concurrency:
+  group: audit-sh3-vps
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:p')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch's one image (amd64), audit-31c-panel
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3 4; do docker build -q -t "$repo:audit-31c-panel" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$repo:audit-31c-panel" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-31c-panel")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
+  p1:
+    if: always() && (contains(github.event.head_commit.message, 'phase:p') || contains(github.event.head_commit.message, 'phase:cl'))
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'mode:host') && 'host' || 'own' }}
+      GO: ${{ contains(github.event.head_commit.message, 'phase:p') && needs.images.result == 'success' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        if: env.GO == 'true'
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        if: env.GO == 'true'
+        run: $V machine
+      - name: The branch archives
+        if: env.GO == 'true'
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0
+        if: env.GO == 'true'
+        run: $V pre ${{ contains(github.event.head_commit.message, 'mode:host') && 'host' || 'container' }}
+      - name: AmneziaWG client, dead exit as Default, SITE2 and Russia Direct, DNS on the server
+        if: env.GO == 'true'
+        run: $V prep
+      - name: Update 1.26.0 to the branch - a real download
+        if: env.GO == 'true'
+        run: $V up branch
+      - name: Just updated - nobody is set apart
+        if: env.GO == 'true'
+        run: $V bpst
+      - name: WireGuard client
+        if: env.GO == 'true'
+        run: $V wgprep
+      - name: SOCKS5 on, two users
+        if: env.GO == 'true'
+        run: $V socks
+      - name: Where the clients got SITE1 so far
+        if: env.GO == 'true'
+        run: $V leaks
+      - name: Default and rules per protocol
+        if: env.GO == 'true'
+        run: $V byproto
+      - name: Rollback to 1.26.0 with a rule for WireGuard only
+        if: env.GO == 'true'
+        run: $V rollback
+      - name: 1.26.0 - the rule is off, AmneziaWG doesn't get it
+        if: env.GO == 'true'
+        run: $V bpseen "1.26.0 after the rollback" "0 - -"
+      - name: Forward again
+        if: env.GO == 'true'
+        run: $V fwd
+      - name: The rule is back, for WireGuard only
+        if: env.GO == 'true'
+        run: $V bpseen "forward again" "0 1 0"
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye
+      - name: Workspace owner back
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
