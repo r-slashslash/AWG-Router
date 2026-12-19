@@ -1,1 +1,1 @@
-GROUPS31=udp LINK=wg PROGS=hev,own-u3,own-u1,own-u3,hev
+SROADS=40/20 CAPS=20,100 ROADS=40/20 GROUPS31=speed,cap LINK=wg PROGS=direct,hev,own,own-bbr

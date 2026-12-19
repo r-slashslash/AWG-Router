@@ -296,7 +296,7 @@ def g_fn(dev, progs):
 
 
 def g_speed(dev, progs):
-    for road in ((1, 1), (40, 20)):
+    for road in [tuple(float(y) for y in x.split("/")) for x in os.environ.get("SROADS", "1/1,40/20").split(",")]:
         for n in progs:
             pr = Prog(n, dev)
             netem(*road)

@@ -79,7 +79,7 @@ static const char *PU, *PP; static struct sockaddr_in PA;
 static void pclose2(int s) { struct fdst *f = &F[s]; int p = f->peer; if (f->pr) { close(f->pr); close(f->pw); f->pr = 0; } f->kind = K_NONE; close(s);
     if (p > 0 && F[p].kind) { F[p].peer = 0; pclose2(p); } }
 static void pump(int s) { struct fdst *f = &F[s], *o; int d = f->peer; ssize_t k; if (!d) return; o = &F[d]; (void)o;
-    for (int r = 0; r < 16; r++) {
+    for (;;) { /* до EAGAIN: события — по перепаду, недочитанное иначе ждало бы следующего */
         if (!f->inpipe && !f->eof) { k = splice(s, 0, f->pw, 0, BUF, SPLICE_F_MOVE | SPLICE_F_NONBLOCK); if (k < 0) { if (errno == EAGAIN) return; pclose2(s); return; } if (!k) { f->eof = 1; } f->inpipe = k; }
         while (f->inpipe) { k = splice(f->pr, 0, d, 0, f->inpipe, SPLICE_F_MOVE | SPLICE_F_NONBLOCK); if (k < 0) { if (errno == EAGAIN) return; pclose2(s); return; } f->inpipe -= k; }
         if (f->eof) { if (f->eof == 1) { shutdown(d, SHUT_WR); f->eof = 2; if (F[d].eof == 2) pclose2(s); } return; } } }
