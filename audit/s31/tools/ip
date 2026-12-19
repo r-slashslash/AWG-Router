@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+"""Малый ip для песочницы (iproute2 здесь нет): netns, link, addr, route, rule — только то, что зовёт стенд audit/s31."""
+import ctypes, os, socket, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+D = "/run/netns"
+def setns(n):
+    fd = os.open(f"{D}/{n}", os.O_RDONLY)
+    if libc.setns(fd, 0): raise OSError(ctypes.get_errno(), "setns")
+def attr(t, d): return struct.pack("HH", len(d) + 4, t) + d + b"\0" * (-len(d) % 4)
+def nl(typ, flags, body):
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0); s.bind((0, 0))
+    s.send(struct.pack("IHHII", 16 + len(body), typ, 5 | flags, 1, 0) + body)
+    r = s.recv(65536); e = struct.unpack("i", r[16:20])[0]
+    if e: sys.exit(f"netlink {typ}: {os.strerror(-e)}")
+def idx(d): return socket.if_nametoindex(d)
+def pfx(x):
+    a, _, p = x.partition("/"); return socket.inet_aton(a), int(p or 32)
+a = sys.argv[1:]
+if a[0] == "netns":
+    if a[1] == "add":
+        os.makedirs(D, exist_ok=True); open(f"{D}/{a[2]}", "a").close()
+        if libc.unshare(0x40000000): sys.exit("unshare")
+        if libc.mount(b"/proc/self/ns/net", f"{D}/{a[2]}".encode(), None, 4096, None): sys.exit("mount")
+    elif a[1] == "del":
+        libc.umount2(f"{D}/{a[2]}".encode(), 2)
+        try: os.remove(f"{D}/{a[2]}")
+        except OSError: sys.exit(1)
+    elif a[1] == "exec":
+        setns(a[2])
+        os.execvp(a[3], a[3:])
+    sys.exit()
+if a[0] == "-n": setns(a[1]); a = a[2:]
+o = dict(zip(a[2:], a[3:]))
+if a[:2] == ["link", "add"]:
+    peer = a[a.index("name") + 1]; b = struct.pack("BxHiII", 0, 0, 0, 0, 0)
+    pb = b + attr(3, peer.encode() + b"\0")
+    if "netns" in o: pb += attr(28, struct.pack("I", os.open(f"{D}/{o['netns']}", os.O_RDONLY)))
+    nl(16, 0x600, b + attr(3, a[2].encode() + b"\0") + attr(18, attr(1, b"veth\0") + attr(2, attr(1, pb))))
+elif a[:2] == ["link", "set"]:
+    d = a[a.index("dev") + 1] if "dev" in a else a[2]; m = attr(4, struct.pack("I", int(o["mtu"]))) if "mtu" in a else b""
+    nl(16, 0, struct.pack("BxHiII", 0, 0, idx(d), 1, 1) + m)
+elif a[:2] == ["addr", "add"]:
+    ip, p = pfx(a[2]); nl(20, 0x600, struct.pack("BBBBi", 2, p, 0, 0, idx(o["dev"])) + attr(2, ip) + attr(1, ip))
+elif a[0] == "route":
+    r = a[2:]; typ = 1
+    if r[0] in ("local", "unreachable"): typ = {"local": 2, "unreachable": 7}[r[0]]; r = r[1:]
+    ip, p = (b"", 0) if r[0] == "default" else pfx(r[0]); o = dict(zip(r[1::2], r[2::2])); t = int(o.get("table", 254))
+    b = struct.pack("BBBBBBBBI", 2, p, 0, 0, t if t < 256 else 0, 4, 254 if typ == 2 else 253 if "dev" in o and "via" not in o else 0, typ, 0) + attr(15, struct.pack("I", t))
+    if ip: b += attr(1, ip)
+    if "via" in o: b += attr(5, socket.inet_aton(o["via"]))
+    if "dev" in o: b += attr(4, struct.pack("i", idx(o["dev"])))
+    if "src" in o: b += attr(7, socket.inet_aton(o["src"]))
+    if "metric" in o: b += attr(6, struct.pack("I", int(o["metric"])))
+    if a[1] == "del": nl(25, 0, b)
+    else: nl(24, 0x500 if a[1] == "replace" else 0x600, b)
+elif a[0] == "rule":
+    o = dict(zip(a[2::2], a[3::2])); t = 254 if o['table'] == 'main' else int(o['table'])
+    t = 254 if t == 254 else t
+    ds, dl = pfx(o["to"]) if "to" in o else (b"", 0)
+    nl(32, 0x600, struct.pack("BBBBBBBBI", 2, dl, 0, 0, t if t < 256 else 0, 0, 0, 1, 0) + attr(15, struct.pack("I", t)) + (attr(1, ds) if ds else b"") + (attr(10, struct.pack("I", int(o["fwmark"], 0))) if "fwmark" in o else b"") + attr(6, struct.pack("I", int(o["priority"]))))
+else: sys.exit(f"ip shim: {a}")

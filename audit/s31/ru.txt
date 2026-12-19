@@ -1,0 +1,1 @@
+SMALLBUF=1 SROADS=40/20 CAPS=100 ROADS=40/20 GROUPS31=fn,diag,speed,mem MEMK=1,8,32 MEMD=down,up LINK=wg PROGS=own-mem,new
