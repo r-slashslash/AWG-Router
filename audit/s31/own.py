@@ -419,6 +419,8 @@ class Exit:
     async def client(self, c):
         try:
             c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if LOWAT:
+                c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NOTSENT_LOWAT, LOWAT)
             ip, port = c.getsockname()
             if ip == "127.0.0.1":
                 raise OSError("not redirected")
@@ -839,6 +841,7 @@ class Conn:
 
 
 TASKS = set()
+LOWAT = 0
 
 
 def spawn(co):
@@ -848,12 +851,13 @@ def spawn(co):
 
 
 def main():
-    global LOOP, U
+    global LOOP, U, LOWAT
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
     LOOP = asyncio.new_event_loop()
     with open(sys.argv[1]) as f:
         conf = json.load(f)
+    LOWAT = conf.get("lowat", 0)
     if conf.get("with_sni"):                # «внутри посредника»: те же модули в памяти и его списки
         sys.path.insert(0, conf["with_sni"])
         from app import sniproxy  # noqa: F401

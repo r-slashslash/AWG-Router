@@ -192,7 +192,7 @@ class Prog:
         police = name == "own-police"
         conf = {"exits": [{"port": 10501, "host": PRX, "pport": 1080, "user": USER if auth else "", "password": PW if auth else "",
                            "rates": [0, 0] if police else [c * 125000 for c in cap], "limiter": "bucket" if name == "own-bucket" else "fair"}],
-                "warm": 8 if name == "own-warm" else 0, "udp": {"own-u1": 1, "own-u3": 3}.get(name, 0), "uthread": int(name == "own-u2"), "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "cc": "bbr" if name == "own-bbr" else "", "gso": name != "own-nogso", "fast": name != "own-slow",
+                "warm": 8 if name == "own-warm" else 0, "udp": {"own-u1": 1, "own-u3": 3}.get(name, 0), "uthread": int(name == "own-u2"), "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "cc": "bbr" if name == "own-bbr" else "", "lowat": 131072 if name == "own-lowat" else 0, "gso": name != "own-nogso", "fast": name != "own-slow",
                 **({"with_sni": os.path.join(HERE, "..", "..")} if name == "own-sni" else {})}
         with open(f"{W}/own.json", "w") as f:
             json.dump(conf, f)
@@ -446,7 +446,45 @@ def g_call(dev, progs):
             pr.stop()
 
 
-G = {"ratex": g_ratex, "call": g_call, "fn": g_fn, "speed": g_speed, "rate": g_rate, "cap": g_cap, "loss": g_loss, "udp": g_udp, "conns": g_conns, "first": g_first}
+def g_diag(dev, progs):
+    """Почему восемь загрузок через прокси на VPS медленнее одной: память TCP и её счётчики."""
+    def cnt():
+        out = {}
+        for n in NS:
+            t = run("cat", "/proc/net/netstat", "/proc/net/snmp", ns=n).stdout.splitlines()
+            for h, v in zip(t[::2], t[1::2]):
+                for k, x in zip(h.split()[1:], v.split()[1:]):
+                    if any(w in k for w in ("Prune", "Collaps", "Pressure", "Drop", "RetransSegs", "ZeroWindow", "OfoPruned", "TCPTimeouts", "AbortOnMemory")):
+                        out[f"{n[-1]}.{k}"] = int(x)
+        return out
+    print("tcp_mem", open("/proc/sys/net/ipv4/tcp_mem").read().split(), "rmem", open("/proc/sys/net/ipv4/tcp_rmem").read().split(), "wmem", open("/proc/sys/net/ipv4/tcp_wmem").read().split(), flush=True)
+    netem(40, 20)
+    for n in progs:
+        pr = Prog(n, dev)
+        for k in (1, 2, 4, 8):
+            b = cnt()
+            h = start_cli("down", SITE, k, 8, 4)
+            mem = []
+            for _ in range(5):
+                time.sleep(2)
+                mem.append(next(x for x in open("/proc/net/sockstat") if x.startswith("TCP:")).split()[-1])
+                mem[-1] += "/" + "/".join(next(x for x in run("cat", "/proc/net/sockstat", ns=q).stdout.splitlines() if x.startswith("TCP:")).split()[2] for q in NS[1:2])
+            ss = {}
+            for q in NS:
+                for ln in run("ss", "-tmn", ns=q, check=False).stdout.split("ESTAB")[1:]:
+                    m = ln.split("skmem:(", 1)
+                    if len(m) == 2:
+                        f = {x.rstrip("0123456789"): int("".join(c for c in x if c.isdigit()) or 0) for x in m[1].split(")")[0].split(",")}
+                        ss.setdefault(q[-1], []).append((f.get("r", 0) // 1024, f.get("w", 0) // 1024 if "w" in f else f.get("t", 0) // 1024))
+            r = json.loads(h.communicate(timeout=30)[0] or "{}")
+            a2 = cnt()
+            result(prog=n, scn=f"diag down{k}", mbps=r.get("mbps"), tcp_pages=mem, kb={q: (sum(x[0] for x in v), sum(x[1] for x in v), len(v)) for q, v in ss.items()},
+                   counters={c: a2[c] - b.get(c, 0) for c in a2 if a2[c] - b.get(c, 0)})
+        pr.stop()
+    netem()
+
+
+G = {"diag": g_diag, "ratex": g_ratex, "call": g_call, "fn": g_fn, "speed": g_speed, "rate": g_rate, "cap": g_cap, "loss": g_loss, "udp": g_udp, "conns": g_conns, "first": g_first}
 
 
 def main():

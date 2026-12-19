@@ -1,1 +1,1 @@
-speed-1cpu | ubuntu-24.04 | SROADS=40/20 GROUPS31=speed LINK=wg ONECPU=1 PROGS=direct,hev,own,own-bbr
+diag-1cpu | ubuntu-24.04 | GROUPS31=diag LINK=wg ONECPU=1 PROGS=hev,own
