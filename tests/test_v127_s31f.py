@@ -706,6 +706,29 @@ class HostNftTest(unittest.TestCase):
             self.assertNotRegex(text, r"\t\ttype (ipv|inet_service)")
 
 
+class OldKernelTest(unittest.TestCase):
+    """Ядро до 5.7 (Ubuntu 20.04) после выбора маршрута не помнит, откуда пришёл пакет: `iifname` там не совпадает никогда. Подмена
+    адреса «Напрямую» в маршрутизаторе так и не делалась — клиенты в режиме контейнера были без интернета."""
+
+    def test_no_incoming_interface_after_routing(self):
+        lay = routernet.layout("10.255.255.240/28")
+        sox = {"num": 1, "snat": "", "mtu": 8500, "sox": {"port": 10500}}
+        awg = {"num": 3, "snat": "10.9.0.2", "mtu": 1280}
+        pol = {"rules": [], "default": 1, "domain": [(["d1"], "up:u1")]}
+        texts = [nftgen.generate(["awg0"], {}, [sox, awg], pol, {}, 10443, quic=True, labels=True, limits={0: (1, 1)},
+                                 addrs={1: {"ip": "192.0.2.5", "dev": "eth0", "nat": "snat"}}, dns_to="10.8.1.1", host_nft=host, link=link)
+                 for host, link in ((True, None), (False, {"subnets": ["10.8.1.0/24"], "net": lay["subnet"]}))]
+        texts += [routernet.restore_ruleset("eth1", lay["router"], "1.1.1.1"),
+                  routernet.guard_ruleset("awg0", lay, "10.8.1.0/24", nat_direct=True, dns_to=lay["router"], direct_dns=["172.29.172.254"], link="eth1", c2c=True)]
+        seen = 0
+        for text in texts:
+            for c in re.findall(r"\tchain \S+ \{\n(.*?)\n\t\}", text, re.S):
+                if "hook postrouting" in c:
+                    seen += 1
+                    self.assertNotIn("iifname", c)
+        self.assertGreater(seen, 8)
+
+
 class AccountTextTest(unittest.TestCase):
     def el(self, name, ip, key, n):
         return {"set": {"table": nftgen.ACCT_TABLE, "name": name, "elem": [{"elem": {"val": {"concat": [ip, key]}, "counter": {"packets": 1, "bytes": n}}}]}}

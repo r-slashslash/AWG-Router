@@ -84,7 +84,7 @@ class RulesetTest(unittest.TestCase):
         self.assertEqual(routernet.restore_ruleset("eth9"),
                          "table ip awgr\ndelete table ip awgr\ntable ip awgr {\n"
                          "\tchain c_postrouting {\n\t\ttype nat hook postrouting priority srcnat - 1; policy accept;\n"
-                         '\t\tiifname "eth9" oifname != "eth9" masquerade\n\t}\n}\n')
+                         '\t\toifname != { "eth9", "lo" } masquerade\n\t}\n}\n')
         self.assertEqual(routernet.restore_ruleset("eth9", "10.255.255.242", None), routernet.restore_ruleset("eth9"))
 
     def test_router_text_with_dns(self):
@@ -92,7 +92,7 @@ class RulesetTest(unittest.TestCase):
         self.assertIn("chain c_away {\n\t\ttype nat hook prerouting priority dstnat + 10; policy accept;\n"
                       f'\t\tiifname "eth9" ip daddr 10.255.255.242 meta l4proto {{ tcp, udp }} th dport 53 dnat to {S}:53',
                       text)
-        self.assertIn('iifname "eth9" oifname != "eth9" masquerade', text)       # «напрямую» — как было
+        self.assertIn('oifname != { "eth9", "lo" } masquerade', text)       # «напрямую» — как было
         tok = routernet.restore_ruleset(routernet.LINK_TOKEN, "10.255.255.242", S)
         self.assertIn(f'iifname "{routernet.LINK_TOKEN}" ip daddr', tok)       # файл «до панели»: имя подставит router.sh
 

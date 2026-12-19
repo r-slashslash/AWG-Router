@@ -713,13 +713,14 @@ def restore_ruleset(link: str = LINK_TOKEN, router_ip: str | None = None, dns: s
     """«Когда панель останавливают → Вернуть всё напрямую» (on_stop = restore): без панели всё должно идти напрямую — в
     маршрутизаторе это подмена адреса клиентов на его выходе в интернет, без правил панели. dns — с «DNS на сервере» (этап
     2.4, часть 2д, защита «В»): страж входа ведёт порт 53 клиентов к адресу маршрутизатора router_ip, а программы DNS без
-    панели нет — запросы оттуда первому серверу из «Серверов DNS» (dnsaway.chain). Без dns — текст как до части 2д."""
+    панели нет — запросы оттуда первому серверу из «Серверов DNS» (dnsaway.chain). Без dns — без этой цепочки. Подмена — всему, что уходит не
+    в связь: интерфейса, откуда пришёл пакет, ядро до 5.7 здесь не помнит (nftgen.link_chains), а свой адрес на свой же — не подмена."""
     from . import dnsaway
     T = "awgr"
     return (f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
             + dnsaway.chain(link, router_ip, dns) +
             "\tchain c_postrouting {\n\t\ttype nat hook postrouting priority srcnat - 1; policy accept;\n"
-            f'\t\tiifname "{link}" oifname != "{link}" masquerade\n\t}}\n}}\n')
+            f'\t\toifname != {{ "{link}", "lo" }} masquerade\n\t}}\n}}\n')
 
 
 def routes_text(routes) -> str:
