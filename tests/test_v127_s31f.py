@@ -546,11 +546,20 @@ class FirewallTest(UnitCase):
 class KernelProbeTest(UnitCase):
     def test_ways(self):
         for codes, want in (([0], "reject"), ([1, 0], "drop"), ([1, 1], "no such thing")):
-            self.e._sox_kernel, left = None, list(codes)
-            self.t.ns = lambda cmd, **kw: mock.Mock(returncode=left.pop(0), stdout="", stderr="no such thing")
+            self.e._sox_kernel, left, gone = None, list(codes), []
+
+            def ns(cmd, left=left, gone=gone, **kw):
+                if cmd[1] == "delete":
+                    gone.append(cmd[-1])
+                    return
+                self.assertNotIn("-c", cmd)                         # 5.4 так не проверяет, где «отказ» стоит
+                with open(cmd[-1]) as f:
+                    self.assertIn("tproxy", f.read())
+                return mock.Mock(returncode=left.pop(0), stdout="", stderr="no such thing")
+            self.t.ns = ns
             self.assertEqual(self.e.sox_probe(self.t), want)
             self.assertEqual(self.e.sox_probe(self.t), want)        # один раз на цель
-            self.assertEqual(left, [])
+            self.assertEqual((left, gone), ([], [sox.PROBE] if want != "no such thing" else []))
 
     def test_rules_of_an_old_kernel(self):
         """5.4 (Ubuntu 20.04): отказа в prerouting нет — весь набор правил из-за одной строки не встал бы."""

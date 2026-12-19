@@ -25,6 +25,7 @@ SOX_START = 3.0          # с: столько проход ждёт, пока з
 SOX_ASK = 2.0            # с: ответ программы на вопрос панели
 SOX_PAIRS_MAX = 512      # портов «выход, ограничение правила»; больше — такое правило на выходе SOCKS5 без своего ограничения
 PORT_BAD_SECS = 600      # с: порт занят другой программой — столько его не пробовать
+PROBE = "awgr_probe"     # таблица nftables на миг проверки (sox_probe)
 TCP_MEM = "/proc/sys/net/ipv4/tcp_mem"
 
 
@@ -268,17 +269,19 @@ class SoxMixin:
 
     # ------------------------------------------------------------ ядро
     def sox_probe(self, t: system.Target) -> str:
-        """Умеет ли ядро цели дорогу этих выходов: "reject" | "drop" (старое: отказа в prerouting нет) | ошибка nft. Один раз на цель:
-        `nft -c` — проверка ядром без применения."""
+        """Умеет ли ядро цели дорогу этих выходов: "reject" | "drop" (старое: отказа в prerouting нет) | ошибка nft. Один раз на цель.
+        Правила ставятся на самом деле, отдельной таблицей, и сразу убираются: `nft -c` старое ядро (5.4) до конца не проверяет и
+        «отказ» пропускает — а весь набор правил потом не встал бы. Метка — номера 0: такого выхода не бывает, трафика это не касается."""
         got = getattr(self, "_sox_kernel", None)
         if got is None or got[0] != t.key:
             path, err = os.path.join(RUN_DIR, "sox-probe.nft"), ""
             for way in ("reject", "drop"):
                 with open(path, "w") as f:
-                    f.write("table ip awgr_probe {\n" + "\n".join(nftgen.sox_chains("awg0", [{"num": 1, "sox": {"port": 1}}],
-                                                                                    way == "reject")) + "\n}\n")
-                p = t.ns(["nft", "-c", "-f", path], check=False, timeout=30)
+                    f.write(f"table ip {PROBE} {{}}\ndelete table ip {PROBE}\ntable ip {PROBE} {{\n" + "\n".join(
+                        nftgen.sox_chains("awg0", [{"num": 0, "sox": {"port": 1}}], way == "reject")) + "\n}\n")
+                p = t.ns(["nft", "-f", path], check=False, timeout=30)
                 if p.returncode == 0:
+                    t.ns(["nft", "delete", "table", "ip", PROBE], check=False, timeout=30)
                     break
                 err = err or (p.stderr or p.stdout or "").strip()[-200:] or "nft"
             else:
