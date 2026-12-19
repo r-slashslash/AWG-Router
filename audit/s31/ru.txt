@@ -1,1 +1,1 @@
-SMALLBUF=1 SROADS=40/20 LOSS=0.5 REP=1 CAPS=20 ROADS=40/20 GROUPS31=fn,speed,cap,loss,udp,conns LINK=wg PROGS=hev,new
+SMALLBUF=1 ROADS=40/20,120/20 GROUPS31=mem MEMK=8,32 LINK=wg PROGS=new-free,new,new-free,new
