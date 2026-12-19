@@ -709,7 +709,7 @@ class Dial:
 
     def fail(self, why: str) -> None:
         self.stop()
-        self.ex.note(why)
+        self.ex.note(("UDP: " if self.req[1] == CMD_UDP else "") + why)      # прокси без UDP для сайтов работает
         self.done(None, None)
 
     def late(self) -> None:

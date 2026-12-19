@@ -562,7 +562,30 @@ def g_mem(dev, progs):
         netem()
 
 
-G = {"mem": g_mem, "diag": g_diag, "ratex": g_ratex, "call": g_call, "fn": g_fn, "speed": g_speed, "rate": g_rate, "cap": g_cap, "loss": g_loss, "udp": g_udp, "conns": g_conns, "first": g_first}
+def g_move(dev, progs):
+    """Живой поток UDP и соединение TCP, а правила сменились: куда идут пакеты без cut (DEVELOPMENT.md, «Own SOCKS5 exits»)."""
+    code = ("import socket,sys,time\nu=socket.socket(2,2); u.settimeout(1); c=socket.socket(); c.settimeout(1)\n"
+            f"c.connect(('{SITE}',5003)); n=0\ndef ask():\n global n; n+=1; out=[]\n for f in (lambda: (u.sendto(b'%d'%n,('{SITE}',5004)), u.recv(99)), lambda: (c.send(b'%d'%n), c.recv(99))):\n"
+            "  try: f(); out.append('answered')\n  except OSError as e: out.append(type(e).__name__)\n return out\n"
+            "for _ in range(30): r=ask()\nprint('live',r,flush=True)\nfor ln in sys.stdin:\n for _ in range(3): r=ask()\n print(ln.strip(),r,flush=True)\n")
+    pr = Prog("new", dev)
+    p = bg("s31c", sys.executable, "-c", code, log="move", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    out = [p.stdout.readline().strip()]
+    head = "table inet t31\ndelete table inet t31\ntable inet t31 {\n"
+    for name, text in (("no rules at all (Direct)", " chain a {\n }\n"), ("drop in forward", ' chain f {\n  type filter hook forward priority filter;\n  iifname "r0" drop\n }\n'),
+                       ("drop in prerouting", ' chain p {\n  type filter hook prerouting priority mangle + 10;\n  iifname "r0" drop\n }\n')):
+        nft(head + text + "}\n")
+        a = pr.stats()["exits"]["e1"]
+        p.stdin.write(name + "\n")
+        p.stdin.flush()
+        out.append(p.stdout.readline().strip() + f" · through the proxy {pr.stats()['exits']['e1']['up'] - a['up']} B")
+    for x in out:
+        result(scn="move", got=x)
+    p.kill()
+    pr.stop()
+
+
+G = {"move": g_move, "mem": g_mem, "diag": g_diag, "ratex": g_ratex, "call": g_call, "fn": g_fn, "speed": g_speed, "rate": g_rate, "cap": g_cap, "loss": g_loss, "udp": g_udp, "conns": g_conns, "first": g_first}
 
 
 def main():

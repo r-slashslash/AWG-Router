@@ -1,1 +1,1 @@
-# пусто
+final | ubuntu-24.04 | GROUPS31=fn,speed,loss PROGS=hev,new LOSS=0.5 REP=1 SROADS=40/20 LINK=wg

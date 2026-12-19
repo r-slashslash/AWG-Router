@@ -1341,6 +1341,7 @@ class UdpLoopTest(Case):
         b.prog.udp.call(lambda: ([f.up(port, so.key_of(SITE, 9), memoryview(b"x")) for _ in range(9)], done.set()))
         done.wait(5)
         self.assertEqual((p.asked, f.dead, b.prog.udp.held), ([(3, "0.0.0.0", 0)], False, 0))
+        self.assertEqual(b.stat()["error"], "UDP: refused: connection refused")
         self.assertEqual([f.stale(f.at + t) for t in (so.UDP_RETRY - 1, so.UDP_RETRY + 1)], [False, True])
         f.at -= so.UDP_RETRY
         until(lambda: not b.prog.udp.flows)
