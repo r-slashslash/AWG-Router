@@ -160,7 +160,7 @@ if mode == "down":
 else:
     buf = b"y" * 65536; t0 = time.monotonic()
     while time.monotonic() - t0 < 4: s.sendall(buf)
-    s.shutdown(socket.SHUT_WR); n, dt = s.recv(100).decode().split()
+    s.settimeout(60); s.shutdown(socket.SHUT_WR); n, dt = s.recv(100).decode().split()
     print(round(int(n) * 8 / float(dt) / 1e6, 2))
 """
 
@@ -704,7 +704,7 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 5а. выход SOCKS5 своей программой (этап 3.1, часть 3б)
     # после flushes: `ufw disable` оставляет пересылке ACCEPT вместо DROP от Docker, а там он нужен
-    socks_exit_host(eng, st, passes, wip, aip)
+    socks_exit_host(eng, st, passes, wip, aip, procs)
 
     # ---------------------------------------------------------------- 6. долгое соединение через перезапуск службы
     long_conn(passes, wip)
@@ -875,7 +875,7 @@ def by_proto_host(eng, st, passes, wip, wip2, aip):
     check("3.1: к адресу выхода мимо него — 0 пакетов", m.leaks()[1] == 0, m.leaks())
 
 
-def socks_exit_host(eng, st, passes, wip, aip):
+def socks_exit_host(eng, st, passes, wip, aip, procs):
     """Выход SOCKS5 своей программой (socksout.py; этап 3.1, часть 3б) в режиме хоста, рядом с ufw: клиенты обоих протоколов, TCP и
     UDP — сайт видит адрес прокси, мимо — 0; INPUT сервера открыт только тому, что идёт в программу (порты самого сервера клиентам
     по-прежнему закрыты); программа упала и зависла — отказ, а не мимо, и панель поднимает её сама; прокси не отвечает — резерв;
@@ -885,8 +885,10 @@ def socks_exit_host(eng, st, passes, wip, aip):
     srv = os.path.join(ROOT, "tests", "e2e_servers.py")
     proxy = lambda: subprocess.Popen(["ip", "netns", "exec", EXIT_NS, sys.executable, srv, "socks", EXIT_IP, "1080", user, pw,  # noqa: E731
                                       f"dom.test={S_DIRECT}"])
-    nx(SITE_NS, "ip", "addr", "add", "1.1.1.1/32", "dev", "lo", check=False)        # цель проверки прокси (socks.check)
-    site11 = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, srv, "http", "CHECK", "1.1.1.1"])
+    # цель проверки прокси (socks.check) и выхода AWG; до конца прогона: пропала бы — панель сочла бы, что выход без интернета
+    nx(SITE_NS, "ip", "addr", "add", "1.1.1.1/32", "dev", "lo", check=False)
+    procs.append(subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, srv, "http", "CHECK", "1.1.1.1"]))
+    said = list(eng.events)                             # журнал — последние 100 строк: следующим проверкам нужны их прежние места
     px = proxy()
     time.sleep(1)
     tcp = lambda ns, ip=S_EXIT: probe(ns, "tcp", ip, "8080")  # noqa: E731
@@ -896,11 +898,24 @@ def socks_exit_host(eng, st, passes, wip, aip):
     inp = lambda: [x for x in sh("iptables", "-S", "INPUT", check=False).stdout.split("\n") if "0x2000/0xffffff00" in x]  # noqa: E731
 
     def route(wg="direct", exit_rule="up:usox"):
+        """Как человек на вкладке «Маршрутизация» (api.routing.mutate_paths): и обрыв открытого, у которого сменился путь."""
         def fn(s):
             protos.set_route(s, "wg", wg)
             next(x for x in s["routing"]["rules"] if x["id"] == "r_exit")["outbound"] = exit_rule
+        old = st.snapshot()
         st.mutate(fn)
+        eng.note_change(old, st.snapshot())
         passes(2)
+
+    def back(test, *a, secs=40) -> str:
+        """Ответ клиенту, пока панель делает свои проходы."""
+        end, got = time.time() + secs, ""
+        while time.time() < end:
+            got = probe(WC_NS, *a)
+            if test(got):
+                break
+            passes(1, 1)
+        return got
 
     def hold(ns, ip=S_EXIT):
         """Открытое соединение клиента с сайтом (поток 9000 есть только у S_DIRECT): живо ли — по росту принятого."""
@@ -955,15 +970,18 @@ def socks_exit_host(eng, st, passes, wip, aip):
         got = [tcp(WC_NS), tcp(AC_NS), probe(WC_NS, "udp", S_EXIT, "7")]
         check("программа упала: соединениям отказ, мимо — 0", all(map(failed, got)) and m.leaks()[1] == 0, (got, m.leaks()))
         passes(1)
-        got = wait_probe(WC_NS, via, "tcp", S_EXIT, "8080", secs=25)
+        got = back(via, "tcp", S_EXIT, "8080")
         check("…следующий проход поднял её — снова через прокси", via(got) and pid() not in (0, p0), (got, p0, pid()))
-        p0 = pid()
+        failed_n = lambda: sum(getattr(x["msg"], "key", "") == "ev.upstream_failed" for x in eng.events)  # noqa: E731
+        p0, sick = pid(), failed_n()
         os.kill(p0, 19)                                  # SIGSTOP: процесс есть, не отвечает
         end = time.time() + 60
         while pid() in (0, p0) and time.time() < end:
             passes(1, 2)
-        got = wait_probe(WC_NS, via, "tcp", S_EXIT, "8080", secs=25)
-        check("программа зависла: панель перезапустила её — снова через прокси", via(got) and pid() not in (0, p0), (got, p0, pid()))
+        sick = failed_n() - sick
+        got = back(via, "tcp", S_EXIT, "8080")
+        check("программа зависла: панель перезапустила её — снова через прокси, на резерв клиентов не уводила",
+              via(got) and pid() not in (0, p0) and not sick, (got, p0, pid(), sick))
 
         # «По умолчанию» WireGuard — выход: предел, учёт, обрыв открытого при смене пути
         route(wg="up:usox")
@@ -1011,12 +1029,11 @@ def socks_exit_host(eng, st, passes, wip, aip):
         check("выход выключен: программы нет, правил «к клиентам» нет", pid() == 0 and f"{config.RULE_PRIO_CLIENTS}:" not in left, left)
     finally:
         px.kill()
-        site11.kill()
-        nx(SITE_NS, "ip", "addr", "del", "1.1.1.1/32", "dev", "lo", check=False)
         lst.close()
         st.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
         passes(3)
         sh("ufw", "--force", "disable", check=False)
+    eng.events[:] = said
     gw, ga = (wait_probe(n, ok_from(a), "tcp", S_DIRECT, "8080", secs=20) for n, a in ((WC_NS, wip), (AC_NS, aip)))
     check("выход SOCKS5 убран — оба «Напрямую» со своих адресов, как было", ok_from(wip)(gw) and ok_from(aip)(ga), (gw, ga))
 

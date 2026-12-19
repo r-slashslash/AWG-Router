@@ -426,6 +426,13 @@ class AliveTest(UnitCase):
         self.assertTrue(self.e.sox_alive("u1", r, ok))
         self.assertTrue(self.e.sox_alive("u1", r, None))            # срок — заново
 
+    def test_hung_is_back_before_the_fallback(self):
+        """Зависшую замечают через SOX_HANG (и секунду присмотра) — к этому времени клиенты ещё не на резерве."""
+        r = self.run_exit(1)
+        self.e.sox_alive("u1", r, None)                             # зависла сразу после ответа
+        self.now += sox.SOX_HANG + 5
+        self.assertTrue(self.e.sox_alive("u1", r, None))
+
 
     def check_proxy(self, r, **got):
         seen = []
