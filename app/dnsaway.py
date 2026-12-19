@@ -59,7 +59,8 @@ def _addr(a) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 
 
 def rule(ifaces, daddrs, srv: str, family: bool = True) -> str | None:
-    """Строка перенаправления: с интерфейсов клиентов к адресам сервера, порт 53 (TCP и UDP) → srv:53. Адреса — того же вида,
+    """Строки перенаправления (UDP и TCP — по одной: файл службы загружает nft самой системы, а прежний — 0.9.3, Ubuntu 20.04 — подмену
+    порта для обоих сразу не понимает, и вся таблица не вставала): с интерфейсов клиентов к адресам сервера, порт 53 (TCP и UDP) → srv:53. Адреса — того же вида,
     что srv (IPv4 к IPv6 не перенаправить); их нет — None. family — в таблице inet (`dnat ip to`), иначе в таблице ip
     (маршрутизатор: `dnat to`)."""
     s = _addr(srv)
@@ -73,8 +74,7 @@ def rule(ifaces, daddrs, srv: str, family: bool = True) -> str | None:
     to = f"{s}:53" if s.version == 4 else f"[{s}]:53"
     iif = f'"{names[0]}"' if len(names) == 1 else "{ " + ", ".join(f'"{n}"' for n in names) + " }"
     dst = str(got[0]) if len(got) == 1 else "{ " + ", ".join(map(str, got)) + " }"
-    return (f"iifname {iif} {fam} daddr {dst} meta l4proto {{ tcp, udp }} th dport 53 "
-            f"dnat {fam + ' ' if family else ''}to {to}")
+    return "\n\t\t".join(f"iifname {iif} {fam} daddr {dst} {p} dport 53 dnat {fam + ' ' if family else ''}to {to}" for p in ("udp", "tcp"))
 
 
 def ruleset(ifaces, daddrs, srv: str | None) -> str | None:
