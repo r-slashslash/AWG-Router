@@ -1536,8 +1536,14 @@ class CeilingTest(unittest.TestCase):
     def test_old_kernel_and_no_rights(self):
         s = Sk(force=False, lock=False)
         self.c.tight = {(s, 1): 5}
-        self.c._free(s, 1, MB)
-        self.assertEqual((s.sets, self.c.tight), ([(1, MB)], {}))
+        self.c._free(s, 1, MB // 4)
+        self.assertEqual((s.sets, self.c.tight), ([(1, MB // 4)], {}))
+        # без права на большие очереди (LXC): предел, который ядро молча урезало бы, не ставим, приём не трогаем
+        s.sets.clear()
+        self.assertEqual([self.c._set(s, 1, MB), self.c._set(s, 1, MB // 4), self.c._set(s, 0, MB // 4)], [False, True, False])
+        cs = [Con(Sk(w=30 * MB, sb=32 * MB, force=False), Sk()) for _ in range(2)]
+        self.tick(*cs)
+        self.assertFalse(self.c.tight)
 
     def test_forget(self):
         c = Con(Sk(w=90 * MB, sb=90 * MB), Sk(r=9 * MB, rb=9 * MB))
@@ -1812,6 +1818,10 @@ def real_cases():
             p = self.proxy()
             b = self.box(p)
             self.rules(b)
+            lo = socket.if_nametoindex("lo")
+            for mtu in (65536, 1500):         # как у настоящей дороги; вернуть — когда тест кончится
+                netlink(16, 0, struct.pack("BxHiII", 0, 0, lo, 1, 1) + attr(4, struct.pack("I", mtu)))
+            self.addCleanup(lambda: netlink(16, 0, struct.pack("BxHiII", 0, 0, lo, 1, 1) + attr(4, struct.pack("I", 65536))))
             u = self.client(socket.SOCK_DGRAM)
             for n in (1472, 9000, 60_000):
                 d = os.urandom(n)

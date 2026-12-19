@@ -2,7 +2,6 @@
 import json
 import os
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -10,13 +9,11 @@ import time
 os.environ["AWGR_S31E_INNER"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from app import socks  # noqa: E402
-from app import socksout as so  # noqa: E402
 from tests import test_v127_s31e as T  # noqa: E402
 
 P = {"dante": 2001, "microsocks": 2002, "xray": 2003, "sing-box": 2004, "hev-socks5-server": 2005, "3proxy": 2006, "gost": 2007, "ssh -D": 2008, "ss-local": 2009}
 NOAUTH = {"ssh -D", "ss-local"}
 SITE = "198.51.100.7"
-subprocess.run(["ip", "addr", "add", SITE + "/32", "dev", "lo"], check=True)
 
 
 def echo():
@@ -46,9 +43,9 @@ class C(T.Road, T.Case):
         pass
 
 
-for f in (echo, uecho):
-    threading.Thread(target=f, daemon=True).start()
-time.sleep(0.2)
+if sys.argv[1:] == ["site"]:                    # в своей сети: адрес сайта на этом сервере занят не нами
+    threading.Thread(target=uecho, daemon=True).start()
+    echo()
 for name, port in P.items():
     auth = name not in NOAUTH
     cred = {} if not auth else {"user": "pxu", "password": "pxpass12"}
@@ -59,7 +56,7 @@ for name, port in P.items():
         b = T.Box({"e1": {"ip": "127.0.0.1", "port": port, "burst": burst, **cred}})
         t.rules(b)
         ok, ms = 0, []
-        for i in range(10):
+        for _ in range(10):
             c = t.client()
             c.settimeout(8)
             try:

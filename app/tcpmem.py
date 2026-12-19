@@ -27,6 +27,7 @@ SO_MEMINFO = 55
 SO_BUF_LOCK = 72                  # ядро 5.14+: вернуть ядру подбор размера очереди
 SO_FORCE = (33, 32)               # SO_RCVBUFFORCE, SO_SNDBUFFORCE — мимо net.core.*mem_max (нужен CAP_NET_ADMIN)
 SO_PLAIN = (socket.SO_RCVBUF, socket.SO_SNDBUF)
+PLAIN_MAX = 212_992               # больше без этого права ядро молча не даёт (net.core.wmem_max как у всех)
 PAGE = 4096
 SHARE = 0.5                       # доля нижней границы tcp_mem — нашим соединениям
 SAFE = 0.8                        # а все программы вместе — не выше этой части границы
@@ -199,8 +200,8 @@ class Ceiling:
                 return
             if way == 0:
                 self.idle[sk][3] = 0
-            self.tight.setdefault((sk, way), buf)
-            self._set(sk, way, int(most))
+            if self._set(sk, way, int(most)):
+                self.tight.setdefault((sk, way), buf)
         elif was is not None and (way or used <= buf * EMPTY):
             # места снова хватает (или другая сторона успевает забирать): вдвое за раз и не больше прежнего — иначе все разом
             # снова займут всё; дошли до прежнего — дальше снова решает ядро
@@ -211,14 +212,16 @@ class Ceiling:
                 self._set(sk, way, int(size))
 
     @staticmethod
-    def _set(sk, way: int, size: int) -> None:
-        # ядро удваивает переданное число: в очередь входят и накладные
-        for opt in (SO_FORCE[way], SO_PLAIN[way]):
+    def _set(sk, way: int, size: int) -> bool:
+        """Размер очереди. Ядро удваивает переданное число: в него входят и накладные. Без CAP_NET_ADMIN на машине (LXC) — только
+        отправке и только малый: приёму вернуть прежнее окно потом было бы нечем."""
+        for opt in (SO_FORCE[way], *([SO_PLAIN[1]] if way and size // 2 <= PLAIN_MAX else [])):
             try:
                 sk.setsockopt(socket.SOL_SOCKET, opt, size // 2)
-                return
+                return True
             except OSError:
                 continue
+        return False
 
     def _free(self, sk, way: int, size: int) -> None:
         """Прежний размер, и подбирает его снова ядро. До 5.14 вернуть это нельзя — остаётся прежний размер."""
