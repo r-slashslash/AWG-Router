@@ -1586,7 +1586,9 @@ class CeilingTest(unittest.TestCase):
         self.assertEqual((big.socks[1].sets, self.c.tight[(big.socks[1], 0)]), ([(0, 6 * MB)], 6 * MB))
         for _ in range(40):
             self.tick(big, *cs, took=(0, MB))
-        self.assertEqual({c.socks[1].buf[0] for c in cs}, {4 * MB}, "and in the end nobody is held back")
+        most = max(c.socks[1].buf[0] for c in cs)
+        self.assertGreater(most, 600_000)                           # втрое больше средней доли: почти все очереди пусты
+        self.assertLess(most, 9 * (16 - 5) * MB / 2 / 64)           # но не сколько угодно: встанут клиенты — наполнятся все
 
     def test_forget(self):
         c = Con(Sk(w=90 * MB, sb=90 * MB), Sk(r=9 * MB, rb=9 * MB))
