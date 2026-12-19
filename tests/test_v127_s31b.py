@@ -123,6 +123,13 @@ class StorageTest(unittest.TestCase):
         protos.drop_route(st, "wg")
         self.assertEqual(protos.followers(st), list(ALL))
 
+    def test_record_is_a_copy(self):
+        st = state(bal={"on": True, "skip": ["u1"]})
+        protos.set_route(st, "wg", "direct", protos.route(st, "awg")["balance"])
+        protos.route(st, "wg")["balance"]["skip"].append("u2")
+        protos.route(st, "wg")["balance"]["on"] = False
+        self.assertEqual(st["routing"]["balance"], {"on": True, "skip": ["u1"]})
+
     def test_drop_leaves_no_empty_block(self):
         # у того, кто SOCKS5 не включал, блока нет (в нём пустом — «обе галочки»); запись ушла — и блок
         st = state()

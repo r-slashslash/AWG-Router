@@ -183,7 +183,8 @@ def followers(st: dict) -> list[str]:
 
 
 def set_route(st: dict, proto: str, default: str, balance: dict | None = None) -> None:
-    """Записать «По умолчанию» протокола (внутри Store.mutate); balance None — без балансировки."""
+    """Записать «По умолчанию» протокола (внутри Store.mutate); balance None — без балансировки (своя копия: запись, взятая у
+    другого протокола, не должна меняться вместе с ней)."""
     if proto == "awg":
         rec = st["routing"]
     else:
@@ -191,7 +192,7 @@ def set_route(st: dict, proto: str, default: str, balance: dict | None = None) -
     rec["default"] = default
     rec.pop("balance", None)
     if balance:
-        rec["balance"] = balance
+        rec["balance"] = _clone(balance)
 
 
 def drop_route(st: dict, proto: str) -> None:
