@@ -1,1 +1,1 @@
-SMALLBUF=2 ROADS=40/20 GROUPS31=mem MEMK=8,32 LINK=wg PROGS=hev,new,new-nobbr,hev,new,new-nobbr
+PARTS=0.15 SMALLBUF=2 ROADS=40/20 GROUPS31=mem MEMK=32 LINK=wg PROGS=new,new-nobbr,new,new-alone,new
