@@ -197,15 +197,17 @@ def _recv(c, n):
 def _pipe(a, b):
     socks_ = [a, b]
     try:
-        while True:
+        while socks_:
             r, _, _ = select.select(socks_, [], [], 60)
             if not r:
                 return
             for s in r:
-                d = s.recv(65536)
-                if not d:
-                    return
-                (b if s is a else a).sendall(d)
+                d, to = s.recv(65536), b if s is a else a
+                if d:
+                    to.sendall(d)
+                else:                       # одна сторона закончила — другая ещё отвечает (отдача файла и ответ сайта)
+                    socks_.remove(s)
+                    to.shutdown(socket.SHUT_WR)
     except OSError:
         pass
     finally:

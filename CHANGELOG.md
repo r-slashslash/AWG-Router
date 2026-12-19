@@ -344,6 +344,11 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
   `nft flush ruleset`, and says so in its events. And when the server's program dies (no memory left), its rules go
   before the server starts again, instead of one more set of them every time.
+- **Host mode on Debian 11 and 12: the server's own `nft` works while the panel runs.** Any `nft` command there, and a
+  firewall program that uses it, crashed as soon as the panel's rules were loaded: the older nftables of these systems
+  can't read some of the sets written by the newer nftables of the panel's image. Clients didn't notice, but the new
+  WireGuard server couldn't start: its service asks `nft` whether the panel's rules are in place. On the host the panel
+  now writes them in a form every nftables reads.
 - **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
   panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
   containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
