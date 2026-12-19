@@ -553,6 +553,15 @@ input:disabled { background: var(--surface-2); color: var(--muted); }
 .input-btn { display: flex; gap: 8px; align-items: stretch; }
 .input-btn input { flex: 1; min-width: 0; }
 .code-input { max-width: 180px; font-family: var(--mono); font-size: 1.15rem !important; letter-spacing: .25em; text-align: center; }
+/* «только WireGuard» у правила (этап 3.1, Р15) и кнопки протоколов с галочками: окно правила, окно выхода */
+.tag-proto { margin-inline-start: 8px; color: var(--primary); border-color: color-mix(in srgb, var(--primary) 35%, transparent); background: color-mix(in srgb, var(--primary) 8%, var(--surface)); }
+.tag-proto:first-child { margin-inline-start: 0; }
+.picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.pick { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px 8px 11px; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.pick input { margin: 0; accent-color: var(--primary); }
+.pick:has(input:checked) { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, var(--surface)); }
+.picks.invalid { box-shadow: none; }
+.picks.invalid .pick { border-color: var(--bad); }
 .tag-warn { background: color-mix(in srgb, var(--warn) 12%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
 .meter { height: 4px; border-radius: 2px; background: var(--surface-2); border: 1px solid var(--rule); margin-top: 4px; overflow: hidden; min-width: 80px; }
 .meter span { display: block; height: 100%; background: var(--ok); }

@@ -2,6 +2,25 @@
 "use strict";
 
 /* ================================================================ обзор */
+/** куда сейчас идёт трафик неработающего выхода. «Напрямую» — как в его настройке: у клиентов разных протоколов это могут быть
+    разные адреса (этап 3.1), а u.effective — путь клиента AmneziaWG */
+function insteadChip(u) {
+  const to = quotaSwitched(u) ? u.quota_action : u.fallback;
+  return isDirect(u.effective) && isDirect(to) ? outChip(to) : effChip(u.effective);
+}
+/** «По умолчанию» словами: у каждого включённого протокола своя строка; ведут все одинаково — одна, как раньше */
+function defaultLines() {
+  const ps = shownProtos(), eff = (p) => (S.proto_effective || {})[p];
+  const same = ps.every((p) => sameDef(defOf(p), defOf(ps[0])) && eff(p) === eff(ps[0]));
+  return (same ? ps.slice(0, 1) : ps).map((p) => {
+    const d = defOf(p), now = effChip(eff(p), d.default, p), exits = balOf(p).members;
+    const exit = !d.balance.on ? now : !exits.length ? th("ov.bal_down", { exit: now })
+      : same ? th("ov.bal", { exits: exits.map((id) => outChip("up:" + id)).join(" ") })
+        : balChip(exits.map((id) => `<bdi>${esc((upstreamById(id) || {}).name || "")}</bdi>`).join(" · "));
+    const html = same ? th("ov.everything_else", { exit }) : th("ov.else_p", { proto: `<bdi>${esc(PROTO_TITLE[p])}</bdi>`, exit });
+    return `<div style="margin-top:10px">${html}</div>`;
+  }).join("");
+}
 function viewOverview() {
   const counts = {}, assigned = {};
   for (const c of S.clients) {
@@ -36,8 +55,8 @@ function viewOverview() {
       acctOn() ? `<span>${esc(t("ex.month"))} ${arrows(u.traffic)}</span>`
         : h.rx != null && u.enabled ? `<span>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</span>` : "",
       acctOn() && !dead && (u.rate_down || u.rate_up || Math.max(...(u.speed || [0])) >= 12500) ? `<span>${speedHtml(u)}</span>` : "",
-      balOn() && u.balance ? `<span>⚖️ ${esc(t("ex.bal_clients", { n: u.bal_clients }))}</span>` : "",
-      dead ? `<span>${esc(na ? t("ov.assigned_now", { n: na }) : t("ov.traffic_goes"))} ${effChip(u.effective)}</span>` : "",
+      balCount(u) !== null ? `<span>⚖️ ${esc(t("ex.bal_clients", { n: balCount(u) }))}</span>` : "",
+      dead ? `<span>${esc(na ? t("ov.assigned_now", { n: na }) : t("ov.traffic_goes"))} ${insteadChip(u)}</span>` : "",
     ].join("");
     lines += track(dead ? "dead" : "", lineVar(u), `<h3><bdi>${esc(u.name)}</bdi></h3>${stateBadge(u)}`, meta,
       countHtml(u.num) + (u.enabled ? probeSide("up:" + u.id) : ""));
@@ -66,9 +85,7 @@ function viewOverview() {
     <div class="ov-c2">
       <div class="panel panel-pad">
         ${rulesSummary(S.routing.rules)}
-        <div style="margin-top:10px">${!balOn() ? th("ov.everything_else", { exit: effChip(S.global_effective, S.routing.default) })
-          : balMembers().length ? th("ov.everything_bal", { exits: balMembers().map((id) => outChip("up:" + id)).join(" ") })
-          : th("ov.everything_bal_down", { exit: effChip(S.global_effective, S.routing.default) })}</div>
+        ${defaultLines()}
       </div>
       <div class="section-head" style="margin-top:20px"><h2>${esc(t("ov.log"))}</h2></div>
       <div class="panel panel-pad ov-log">${ev}</div>

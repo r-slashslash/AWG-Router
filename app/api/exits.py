@@ -51,9 +51,13 @@ def apply_exit_routing(st: dict, uid: str, r: dict, name: str) -> tuple[str | No
         if any(p not in protos.PROTOS for p in d):
             bad("err.bad_rules")
         routing.set_defaults(st, out, d, [p for p in protos.PROTOS if protos.is_on(st, p)])
-    for _, rec in protos.routes(st) if isinstance(d, bool) else ():      # галочка — у всех протоколов
-        if d or rec["default"] == out:
-            rec["default"] = out if d else "direct"
+    # галочка (включён один протокол; страница, открытая до обновления) — у всех включённых. Своя запись выключенного остаётся:
+    # на экране её нет, и снятая галочка молча увела бы его клиентов «Напрямую»
+    elif isinstance(d, bool):
+        for p in [p for p in protos.PROTOS if protos.is_on(st, p)] or ["awg"]:
+            rec = protos.route(st, p)
+            if d or rec["default"] == out:
+                rec["default"] = out if d else "direct"
     if drop and not Store.list_refs(st, drop):
         st["lists"] = [x for x in st["lists"] if x["id"] != drop]
         u.pop("own_list", None)

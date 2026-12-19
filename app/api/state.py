@@ -166,6 +166,8 @@ def _state_view() -> dict:
         "engine": {"last_apply": engine.last_apply, "last_reconcile": engine.last_reconcile,
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},
         "phase": engine.phase(),
+        # включённые протоколы (этап 3.1, часть 2а): по строке «По умолчанию» на каждый, кнопки «Для клиентов»
+        "protos_on": [p for p in protos.PROTOS if protos.is_on(st, p)],
         # protos — свои «По умолчанию» остальных протоколов (этап 3.1, Р16); нет в списке — туда же, куда AmneziaWG
         "routing": {**st["routing"], "protos": {p: r for p, r in protos.routes(st) if p != "awg"}},
         "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),

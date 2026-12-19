@@ -55,7 +55,7 @@ class NoButtonsTest(unittest.TestCase):
         add = '<div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button></div>'
         self.assertTrue(add in js, add)
         ov = read("app", "static", "js", "overview.js")
-        under = "${rulesSummary(S.routing.rules)}\n        <div style="      # под правилами — сразу «Остальное»
+        under = "${rulesSummary(S.routing.rules)}\n        ${defaultLines()}"      # под правилами — сразу «По умолчанию»
         self.assertTrue(under in ov, under)
         self.assertFalse("cp-" in read("app", "static", "app.css"))
 

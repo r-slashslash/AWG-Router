@@ -22,10 +22,11 @@ def _known(st: dict, a) -> str:
 
 @app.get("/api/addr-places")
 def addr_places(req):
-    """Для окна исходящего адреса: места «Напрямую» (ключ, подпись, адрес сейчас) и выходы (адрес подключения, где
-    стоят). Адрес system — адрес системы (в браузере — его IP)."""
+    """Для окна исходящего адреса: места «Напрямую» (ключ, подпись, адрес сейчас; mains — просто «Напрямую» у протоколов с
+    разными основными адресами) и выходы (адрес подключения, где стоят). Адрес system — адрес системы (в браузере — его IP)."""
     st = store.snapshot()
-    return {"direct": [{"key": k, "label": label, "addr": srcaddr.addr_of(st, o[f], srcaddr.place_proto(st, k, engine.proto_of))}
+    return {"direct": [{"key": k, "label": label, "addr": srcaddr.addr_of(st, o[f], srcaddr.place_proto(st, k, engine.proto_of)),
+                        "mains": len(srcaddr.place_addrs(st, k, o[f], engine.proto_of)) > 1}
                        for k, o, f, label in srcaddr.places(st)],
             "exits": [{"id": u["id"], "name": u["name"], "addr": srcaddr.bind_of(st, u),
                        "refs": Store.outbound_refs(st, "up:" + u["id"])[:4]} for u in st["upstreams"]],

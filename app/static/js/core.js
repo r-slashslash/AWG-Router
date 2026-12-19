@@ -232,31 +232,37 @@ function listName(id) {
   if (l.name) return l.name;
   return l.kind === "country" ? countryName(l.source) : (l.source || l.id);
 }
-function exitName(v) {
-  if (isDirect(v)) return directName(v);          // «Напрямую» или «Напрямую — адрес» (1.25.0)
+/** ps здесь и ниже — чьих клиентов касается место (протоколы; нет — всех включённых): «Напрямую» у протокола — со своего
+    основного адреса (этап 3.1, Ч2б.03; addrs.js, mainOf) */
+function exitName(v, ps) {
+  if (isDirect(v)) return directName(v, ps);      // «Напрямую» или «Напрямую — адрес» (1.25.0)
   if (v === "block") return t("out.block");
   const u = typeof v === "string" && v.startsWith("up:") ? upstreamById(v.slice(3)) : null;
   return u ? u.name : t("out.deleted");
 }
 
+/** правило действует на клиентов протокола (этап 3.1, Р14): «для кого» не выбрано — на всех */
+const ruleFor = (r, p) => !r.protos || r.protos.includes(p);
 /** Свои правила клиента начинаются с копии общих — без месячного лимита и ограничения скорости (1.24.0): у общего
-    правила они на всех его клиентов вместе, а у копии были бы свои, отдельные — клиент выпал бы из общего предела */
-function copyRules(rules) {
-  return structuredClone(rules).map((r) => {
-    for (const k of ["quota", "quota_gb", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up"]) delete r[k];
+    правила они на всех его клиентов вместе, а у копии были бы свои, отдельные — клиент выпал бы из общего предела.
+    proto — протокол клиента: только те правила, что на него действовали (этап 3.1), и без «для кого» — клиент один */
+function copyRules(rules, proto = "awg") {
+  return structuredClone(rules).filter((r) => ruleFor(r, proto)).map((r) => {
+    for (const k of ["quota", "quota_gb", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up", "protos"]) delete r[k];
     return r;
   });
 }
 /** чип выхода по значению из настроек: direct | block | up:<id> */
 /** выход правила: с балансировкой (1.24.0) — «⚖ выход · выход», иначе — как outChip */
-function ruleOutChip(r) {
+function ruleOutChip(r, ps = r.protos) {
   const ids = (r && r.balance) || [];
-  if (!ids.length) return outChip(r.outbound);
+  if (!ids.length) return outChip(r.outbound, "", ps);
   const names = ids.map((id) => { const u = upstreamById(id); return u ? `<bdi>${esc(u.name)}</bdi>` : ""; }).filter(Boolean);
-  return `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
+  return balChip(names.join(" · ") || esc(t("out.deleted")));
 }
-function outChip(v, extra = "") {
-  if (isDirect(v)) return `<span class="line direct">${esc(directName(v))}${extra}</span>`;
+const balChip = (html) => `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${html}</span>`;
+function outChip(v, extra = "", ps = undefined) {
+  if (isDirect(v)) return `<span class="line direct">${esc(directName(v, ps))}${extra}</span>`;
   if (v === "block") return `<span class="line block">${esc(t("out.block"))}${extra}</span>`;
   if (typeof v === "string" && v.startsWith("up:")) {
     const u = upstreamById(v.slice(3));
@@ -265,23 +271,24 @@ function outChip(v, extra = "") {
   }
   return `<span class="line">${esc(v)}</span>`;
 }
-/** чип фактического выхода (после резерва): direct | block | номер туннеля */
-function effChip(eff, wanted) {
+/** чип фактического выхода (после резерва): direct | block | номер туннеля; proto — чей клиент (этап 3.1) */
+function effChip(eff, wanted, proto = "awg") {
+  const ps = [proto];
   // фактический «direct» — с адреса системы; основной исходящий адрес — другой (1.25.0): это «Напрямую — адрес системы»
-  if (eff === "direct" && (S.addrs || {}).main) eff = "direct@system";
+  if (eff === "direct" && mainOf(ps)) eff = "direct@system";
   const val = isDirect(eff) || eff === "block" ? eff : "up:" + (upstreamByNum(eff) || {}).id;
-  if (wanted && !sameOut(wanted, val)) {
+  if (wanted && !sameOut(wanted, val, ps)) {
     const w = wanted.startsWith("up:") ? (upstreamById(wanted.slice(3)) || {}).name : null;
-    const html = outChip(val, w ? ` <span class="sub">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "");
+    const html = outChip(val, w ? ` <span class="sub">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "", ps);
     return html.replace('class="line', 'class="line fallback');
   }
-  return outChip(val);
+  return outChip(val, "", ps);
 }
-function outOptions(selected, { inherit = null, exclude = null, block = true } = {}) {
+function outOptions(selected, { inherit = null, exclude = null, block = true, ps = undefined } = {}) {
   const opts = [];
   if (inherit !== null) opts.push(["inherit", inherit]);
   // «Напрямую» — у каждого исходящего адреса своё, основной первым (1.25.0); неработающий — серый
-  opts.push(...directOptions(selected));
+  opts.push(...directOptions(selected, ps));
   for (const u of S.upstreams) if ("up:" + u.id !== exclude) opts.push(["up:" + u.id, u.name]);   // просто имя выхода: «Выход: Германия»
   if (block) opts.push(["block", t("out.block")]);
   const sel = opts.some(([v]) => v === selected) ? selected : isDirect(selected) ? "direct" : selected;
@@ -290,8 +297,32 @@ function outOptions(selected, { inherit = null, exclude = null, block = true } =
 /* балансировка и ограничение скорости */
 /** имена протоколов (protos.TITLE панели): «Сервер», «Клиенты», «Выходы» */
 const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard", socks: "SOCKS5" };
-function balOn() { return !!(S.routing.balance && S.routing.balance.on); }
-function balMembers() { return (S.balance && S.balance.members) || []; }
+const PROTO_ALL = Object.keys(PROTO_TITLE);
+const protoNames = (ps) => ps.map((p) => PROTO_TITLE[p] || p).join(sep("list"));
+/* «По умолчанию» по протоколам (1.27.0, этап 3.1; владелец 2026-12-19): у каждого включённого — своя строка; включён один или
+   ни одного — одна, без имени, как раньше */
+const shownProtos = () => (S.protos_on && S.protos_on.length ? S.protos_on : ["awg"]);
+/** своя запись «По умолчанию» протокола; нет её — идёт туда же, куда AmneziaWG */
+const ownRoute = (p) => (p === "awg" ? S.routing : (S.routing.protos || {})[p] || null);
+/** «По умолчанию» протокола, каким оно действует */
+function defOf(p) {
+  const r = ownRoute(p) || S.routing, b = r.balance || {};
+  return { default: r.default, balance: { on: !!b.on, skip: b.skip || [] } };
+}
+/** балансировка «По умолчанию» протокола: рабочие выходы и сколько его клиентов на каждом */
+const balOf = (p) => ((S.balance || {}).protos || {})[p] || { members: [], clients: {} };
+/** сколько клиентов на выходе по балансировкам «По умолчанию» всех строк; ни в одной его нет — null */
+function balCount(u) {
+  const ps = shownProtos().filter((p) => defOf(p).balance.on && balOf(p).members.includes(u.id));
+  return ps.length ? ps.reduce((n, p) => n + (balOf(p).clients[u.id] || 0), 0) : null;
+}
+/** пометка правила «только …» (Р15) */
+const onlyTag = (r) => (r.protos ? `<span class="tag tag-proto">${esc(t("rl.only", { protos: protoNames(r.protos) }))}</span>` : "");
+/** кнопки протоколов с галочками: «Для клиентов» в окне правила, «По умолчанию для клиентов» в окне выхода */
+function protoPicks(id, ps, on, field = "") {
+  return `<div class="picks" id="${id}"${field ? ` data-field="${field}"` : ""}>${ps.map((p) => `<label class="pick"><input type="checkbox" data-pp="${p}" ${on.includes(p) ? "checked" : ""}><span>${esc(PROTO_TITLE[p])}</span></label>`).join("")}</div>`;
+}
+const picked = (box) => $$("[data-pp]", box).filter((x) => x.checked).map((x) => x.dataset.pp);
 /** байт/с → Мбит/с для показа */
 function fmtMbps(bps) {
   const m = (bps || 0) * 8 / 1e6;
@@ -353,11 +384,13 @@ function ruleWhat(r) {
 }
 /** строки правил политики: слева — что ловит правило (его списки), справа — выход. Выключенное правило —
  *  серое и зачёркнутое, со своим номером */
-/** Список правил словами. tr = "c" — с местами для трафика клиента по правилам (окно клиента, 1.24.0) */
-function rulesSummary(rules, tr = "") {
-  if (!rules.length) return `<p class="muted small" style="margin:0">${esc(t("ov.no_rules"))}</p>`;
+/** Список правил словами. tr = "c" — с местами для трафика клиента по правилам (окно клиента, 1.24.0). proto — только
+    правила, что действуют на клиентов протокола (окно клиента, этап 3.1): номера — как на «Маршрутизации», без пометок */
+function rulesSummary(rules, tr = "", proto = null) {
+  if (!rules.some((r) => !proto || ruleFor(r, proto))) return `<p class="muted small" style="margin:0">${esc(t("ov.no_rules"))}</p>`;
   return `<ol class="summary rule-sum">${rules.map((r, i) => {
-    const n = r.lists.length;
+    if (proto && !ruleFor(r, proto)) return "";
+    const n = r.lists.length, tag = proto ? "" : onlyTag(r);
     const cls = [r.enabled === false ? "off" : "", n > 1 ? "many" : "", n > 2 ? "three" : "", openRules.has(r.id) ? "open" : ""]
       .filter(Boolean).join(" ");
     const name = ruleOwnName(r);
@@ -368,8 +401,8 @@ function rulesSummary(rules, tr = "") {
       .filter(([, ls]) => ls.length)
       .map(([k, ls]) => `<div class="small warn-text rule-warn">⚠ ${th(k, { lists: names(ls) })}</div>`).join("");
     return `<li class="${cls}"${r.enabled === false ? ` title="${esc(t("rl.off"))}"` : ""}>
-      <span class="rule-n">${esc(fmtNum(i + 1))}.</span>${name ? `<div class="rule-name"><bdi>${esc(name)}</bdi></div>` : ""}
-      <div class="rule-row"><span class="rule-what">${ruleWhat(r)}</span><span class="rule-dash" aria-hidden="true">—</span>${ruleOutChip(r)}${r.balance && r.balance.length && tr === "c" ? `<span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"></span>` : ""}</div>${warn}</li>`;
+      <span class="rule-n">${esc(fmtNum(i + 1))}.</span>${name || tag ? `<div class="rule-name">${name ? `<bdi>${esc(name)}</bdi>` : ""}${tag}</div>` : ""}
+      <div class="rule-row"><span class="rule-what">${ruleWhat(r)}</span><span class="rule-dash" aria-hidden="true">—</span>${ruleOutChip(r, proto ? [proto] : r.protos)}${r.balance && r.balance.length && tr === "c" ? `<span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"></span>` : ""}</div>${warn}</li>`;
   }).join("")}</ol>`;
 }
 /* Телефон: выход правила не влез в строку рядом со списками — показываем один список и «+N» (не влез и тогда —
