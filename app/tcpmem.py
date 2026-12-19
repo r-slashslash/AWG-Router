@@ -43,7 +43,7 @@ GENTLE = 0.25                     # за раз уменьшать на стол
 STEP = 8192                       # ради меньшего предел не двигать
 EVERY, SOON = 0.1, 0.025          # как часто смотреть, пока что-то идёт; занято больше трети доли — чаще: за 0,1 с
                                   # быстрая сеть кладёт десятки мегабайт
-DUTY = 20                         # и не чаще, чем раз в столько длительностей самого просмотра (тысячи соединений)
+DUTY = 20                         # и не чаще, чем раз в столько затрат процессора на сам просмотр (тысячи соединений)
 PRESSED, EMPTY = 0.7, 0.3         # очередь занята на столько — соединению мало того, что есть; почти пуста — мешает окно
 INF = float("inf")
 
@@ -99,8 +99,8 @@ class Ceiling:
     прошлого просмотра), hot (False), closed и pace(номер сокета, байт/с — с какой скоростью из него читали); программа зовёт
     add(), когда у соединения с hot == False что-то прошло."""
 
-    def __init__(self, later, tcp_mem=None, usage=in_use, now=time.monotonic):
-        self.later, self.usage, self.now = later, usage, now
+    def __init__(self, later, tcp_mem=None, usage=in_use, now=time.monotonic, cpu=time.thread_time):
+        self.later, self.usage, self.now, self.cpu = later, usage, now, cpu
         self.low = low_bound(tcp_mem)
         self.hot: list = []
         self.big: set = set()
@@ -164,7 +164,9 @@ class Ceiling:
         return max(self.low * LEAST, min(self.low * SHARE, self.low * SAFE - others))
 
     def tick(self) -> None:
-        t0 = self.now()
+        # затраты — временем процессора, а не по часам: сервер занят целиком — просмотр то и дело прерывают, и по часам он вышел бы
+        # вдесятеро дороже, а смотреть реже нельзя именно тогда
+        t0, c0 = self.now(), self.cpu()
         dt, self.at, self.armed = max(t0 - self.at, SOON / 2), t0, False
         todo = self.big.union(self.hot)
         for s in self.hot:
@@ -210,7 +212,7 @@ class Ceiling:
             self._fit(*row)
         if self.big or self.tight or self.hot:
             self.armed = True
-            self.later(max(SOON if total > room / 3 else EVERY, (self.now() - t0) * DUTY), self.tick)
+            self.later(max(SOON if total > room / 3 else EVERY, (self.cpu() - c0) * DUTY), self.tick)
 
     def _fit(self, sk, way: int, used: int, buf: int, spare: float) -> None:
         """Предел одной очереди: нынешний уровень и (у приёма) размер без лишнего."""

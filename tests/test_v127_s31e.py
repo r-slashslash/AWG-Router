@@ -300,6 +300,14 @@ class Case(unittest.TestCase):
         self.addCleanup(c.close)
         return c
 
+    def turned_away(self, b, **kw):
+        """Новое соединение сброшено. Сброс может обогнать и само «соединилось»."""
+        try:
+            c = self.conn(b, **kw)
+        except ConnectionResetError:
+            return
+        self.assertEqual(ending(c), "reset")
+
     def says(self, c, data=b"hello"):
         c.sendall(data)
         self.assertEqual(recvn(c, len(data)), data)
@@ -436,7 +444,7 @@ class HandshakeTest(Case):
         p = self.proxy(mode="refuse")
         b = self.box(p)
         for _ in range(5):
-            self.assertEqual(ending(self.conn(b)), "reset")
+            self.turned_away(b)
         self.assertEqual(sum("refused" in x for x in b.logged), 1)
 
     def test_bytes_right_after_the_answer(self):
@@ -737,9 +745,9 @@ class AcceptTest(Case):
         b = self.box(p)
         for site in ((LO, b.port()), ("127.0.0.9", 80)):
             b.site = site
-            self.assertEqual(ending(self.conn(b)), "reset")
+            self.turned_away(b)
         b.site = next(iter(b.prog.ports.values())).addr = ("::1", 7)           # и сам порт с другим адресом петли (IPv6)
-        self.assertEqual(ending(self.conn(b)), "reset")
+        self.turned_away(b)
         self.assertEqual((p.bursts, b.ask(op="stats")["stray"]), ([], 3))
 
     def test_one_client_does_not_take_every_place(self):
@@ -749,7 +757,7 @@ class AcceptTest(Case):
             cs = [self.conn(b) for _ in range(3)]
             for c in cs:
                 self.says(c)
-            self.assertEqual(ending(self.conn(b)), "reset")
+            self.turned_away(b)
             self.says(self.conn(b, host="127.0.0.5"))
             cs[0].close()
             until(lambda: b.stat()["tcp"] == 3)
@@ -762,7 +770,7 @@ class AcceptTest(Case):
             cs = [self.conn(b, host=f"127.0.0.{i}") for i in (5, 6)]
             for c in cs:
                 self.says(c)
-            self.assertEqual(ending(self.conn(b, host="127.0.0.7")), "reset")
+            self.turned_away(b, host="127.0.0.7")
 
     def test_out_of_descriptors(self):
         """Принять нечем: приём ждёт, а не крутит процессор; панель слышно; место появилось — принимает снова."""
@@ -1409,8 +1417,8 @@ class CeilingTest(unittest.TestCase):
     """Нижняя граница — 64 МБ, доля — 32."""
 
     def setUp(self):
-        self.now, self.todo, self.used = 1000.0, [], None
-        self.c = tcpmem.Ceiling(lambda t, fn: self.todo.append((t, fn)), [64 * 256], lambda: self.used, lambda: self.now)
+        self.now, self.cpu, self.todo, self.used = 1000.0, 7.0, [], None
+        self.c = tcpmem.Ceiling(lambda t, fn: self.todo.append((t, fn)), [64 * 256], lambda: self.used, lambda: self.now, lambda: self.cpu)
 
     def tick(self, *cons, took=(0, 0), n=1, dt=0.1):
         for _ in range(n):
@@ -1599,12 +1607,13 @@ class CeilingTest(unittest.TestCase):
         self.assertFalse(self.c.tight or self.c.idle or self.c.big)
 
     def test_many_are_looked_at_less_often(self):
-        """Просмотр сам занимает процессор: не чаще чем раз в DUTY его длительностей."""
+        """Просмотр сам занимает процессор: не чаще чем раз в DUTY его затрат. Прервали посреди просмотра — затраты не растут."""
         c = Con(Sk(w=MB), Sk())
         real = c.socks[0].getsockopt
 
         def slow(*a):
-            self.now += 0.05
+            self.now += 0.4
+            self.cpu += 0.05
             return real(*a)
         c.socks[0].getsockopt = slow
         self.tick(c)
