@@ -1,1 +1,1 @@
-mem-1cpu | ubuntu-24.04 | SMALLBUF=1 GROUPS31=diag,speed LINK=wg ONECPU=1 PROGS=hev,own,own-mem
+# пусто: задания — строками «имя | машина | переменные»
