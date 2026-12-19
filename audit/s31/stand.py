@@ -82,7 +82,7 @@ def setup():
             except RuntimeError:
                 pass
     if os.environ.get("SMALLBUF"):       # память TCP — одна на машину: отрезки самого стенда держать малыми (у людей их на сервере нет)
-        for n, mb in (("s31c", 2), ("s31p", 1), ("s31s", 1)) if os.environ["SMALLBUF"] == "1" else (("s31c", 1), ("s31p", 0.25), ("s31s", 0.25)):
+        for n, mb in (("s31c", 2), ("s31p", 1), ("s31s", 1)) if os.environ["SMALLBUF"] == "1" else (("s31c", 1), ("s31p", 0.25), ("s31s", 0.25)) if os.environ["SMALLBUF"] == "2" else (("s31c", 0.5), ("s31p", 0.0625), ("s31s", 0.0625)):
             for k, d in (("rmem", 131072), ("wmem", 16384)):
                 run("sh", "-c", f"echo '4096 {min(d, int(mb * 2**19))} {int(mb * 2**20)}' > /proc/sys/net/ipv4/tcp_{k}", ns=n)
     veth("c0", "s31c", "r0", "s31r", "10.31.1.2/24", "10.31.1.1/24")
