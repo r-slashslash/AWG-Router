@@ -505,13 +505,14 @@ class ExitDownTest(unittest.TestCase):
         self.st["upstreams"][1] = u
         self.st["upstreams"][0]["fallback"] = "up:b"
         self.e.health["a"] = {"healthy": False, "state": "stale"}
-        r = UpRT(5, "h", "k")
+        r = UpRT(5, "h", "k", "socks5")
+        self.e._sox_ports = {("b", None): 10500}
         r.socks_ip, r.started = "198.51.100.9", 0
         r.proc = None
         self.e._socks_res = {"b": {"ok": False, "ms": None, "at": 1000.0, "error": "x", "since": 0}}
         self.e._socks_busy, self.e._parsed = {"b"}, {}
         with mock.patch.object(tunnels.config, "DRY_RUN", False):
-            self.e._socks_health(None, u, r, 1001.0, links={r.iface: {}}, st=self.st)
+            self.e._socks_health(None, u, r, 1001.0, {"exits": {"b": {}}, "ports": [10500]}, st=self.st)
         (lv, m), = self.e.events
         self.assertEqual((lv, m.key, m.p["then"].key, m.p["uid"]), ("warn", "ev.upstream_failed", "ev.then_none", "b"))
 
