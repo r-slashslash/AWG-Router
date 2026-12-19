@@ -1,0 +1,56 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Маршрутизация по протоколам</title>
+<meta name="claude:search" content="Макет и решения этапа 3.1, части 2 выпуска 1.27.0 панели AWG Router: свои строки «По умолчанию» у AmneziaWG, WireGuard и SOCKS5, кнопки протоколов в правиле, «Напрямую» со своего адреса. Снимки настоящей демо-панели и девять решений простыми словами. Также: макет вкладки «Маршрутизация», правила по протоколам.">
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--p:light-dark(#fff,#211e1b);--ink:light-dark(#141210,#f0ece6);--mut:light-dark(#5d574f,#b0a89d);--ln:light-dark(#141210,#6b645b);--hl:light-dark(#d8d3cb,#37322d);--ac:light-dark(#c8371e,#ff7a5f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Onest,system-ui,sans-serif;overflow-x:clip}
+.w{max-width:1180px;margin:auto;padding-inline:max(16px,4vw)}
+h1{font-size:clamp(32px,6vw,50px);line-height:1.05;margin:0 0 16px;font-weight:800;max-width:17ch}
+h2{font-size:clamp(22px,3vw,29px);line-height:1.15;margin:0 0 12px;max-width:30ch}p,li{max-width:66ch}p{margin:0 0 12px}
+img{max-width:100%;height:auto;display:block}figure{margin:0}figcaption{font-size:14px;color:var(--mut);margin-top:8px}
+.no{color:var(--mut);font-size:15px}
+</style></head><body>
+<style>header{padding-block:clamp(28px,5vw,56px)}header .w{display:grid;gap:28px}@media(min-width:820px){header .w{grid-template-columns:1.2fr 1fr;align-items:start}}
+header img{border:1px solid var(--ln);width:100%;max-width:400px}.ask{border-top:6px solid var(--ac);padding-top:14px;margin-top:22px}.ask ul{margin:0;padding-inline-start:1.1em}.ask li{margin-bottom:6px}</style>
+<header><div class="w"><div><h1>У каждого протокола — свой выход «По умолчанию»</h1>
+<p>Сейчас строка «По умолчанию» одна на всех, и правила действуют на всех. После этой части клиентов AmneziaWG, WireGuard и SOCKS5 можно вести разными путями: например, телефоны — через Нидерланды, роутеры WireGuard — через Финляндию.</p>
+<p>Кода ещё нет. Картинки — демо-панель с новой разметкой, числа на них придуманы. Саму вкладку я прогнал на 4 языках, на ширине компьютера и телефона: вбок ничего не вылезает.</p>
+<div class="ask"><p><b>Нужен ваш ответ.</b> «Да» — принимаю всё. Не подходит что-то одно — напишите его номер.</p><p>Важнее остальных 1 и 2: макет рисовался для двух протоколов, а их стало три, и любой можно выключить.</p></div></div>
+<figure><img src="img/three_m.png" width="686" height="1702" alt="Низ «Общих правил»: три строки «По умолчанию» — AmneziaWG с балансировкой, WireGuard через Finland WG, SOCKS5 напрямую"><figcaption>«Маршрутизация», включены все три протокола. У AmneziaWG — балансировка со своими выходами и своим «Если все выходы недоступны».</figcaption></figure></div></header>
+<style>section{background:var(--p);border-top:4px solid var(--ink);padding:24px clamp(14px,2.6vw,32px) 22px;margin-block:22px}.r{display:grid;gap:6px 24px}.r>b{font-size:40px;line-height:1;font-weight:800;color:var(--ac)}
+@media(min-width:820px){.r{grid-template-columns:3.2rem minmax(0,1fr)}}.figs{display:flex;flex-wrap:wrap;gap:20px;margin:16px 0 4px;align-items:flex-start}.figs figure{flex:0 1 340px}.figs img{border:1px solid var(--hl);width:100%}</style>
+<main class="w">
+<section class="r"><b>1</b><div><h2>Строка есть только у включённого протокола</h2>
+<p>Включены два — две строки. Включён один или ни одного — одна строка «По умолчанию», как сейчас, без слова о протоколе. Кто пользуется только AmneziaWG, разницы не увидит.</p>
+<p class="no">Отклонено: всегда три строки — лишнее у тех, кому нужен один протокол; серая строка с пометкой «выключен» — вы уже убирали такую пометку на «Сервере» 9 декабря.</p>
+<div class="figs"><figure><img src="img/upd_m.png" width="686" height="897" alt="Две строки: AmneziaWG и WireGuard, обе через Netherlands"><figcaption>Два протокола. Так увидит обновившийся с 1.26.0: WireGuard у него включён.</figcaption></figure><figure><img src="img/one_m.png" width="686" height="567" alt="Одна строка «По умолчанию»"><figcaption>Один протокол — всё как сейчас.</figcaption></figure></div></div></section>
+<section class="r"><b>2</b><div><h2>Пока протокол не настроили отдельно, он идёт туда же, куда AmneziaWG</h2>
+<p>Пример: «По умолчанию» — Нидерланды, и вы включаете SOCKS5. Его строка появится сразу с Нидерландами. Без этого пользователи прокси пошли бы в интернет с адреса вашего сервера, а вы бы об этом не знали.</p>
+<p>После обновления ни у кого ничего не меняется: обе строки показывают прежний выход. Сменили одну строку — другая остаётся, как на экране. Если строка на экране одна, она меняет выход и тем, кто выключен и отдельно не настроен.</p>
+<p class="no">Отклонено: скопировать выход один раз при обновлении, как другие настройки. После возврата на 1.26.0 и нового обновления копия оказалась бы старой.</p></div></section>
+<section class="r"><b>3</b><div><h2>В правиле — кнопки протоколов, в списке — пометка «только …»</h2>
+<p>Кнопки «Для клиентов» — под именем правила, у нового нажаты все. Все нажаты — правило для всех, и для протокола, который включат позже. Не нажата ни одна — «Отметьте хотя бы один протокол», сохранить нельзя. Включён один протокол — кнопок нет.</p>
+<p>Своё правило клиента кнопок не имеет. Когда клиенту делают свои правила из копии общих, в копию попадут только те, что на него действовали.</p>
+<div class="figs"><figure><img src="img/rule_m.png" width="678" height="1175" alt="Окно правила: «Для клиентов» — AmneziaWG и SOCKS5 нажаты, WireGuard нет"><figcaption>Правило для AmneziaWG и SOCKS5.</figcaption></figure><figure><img src="img/ov_m.png" alt="«Обзор»: пометки у правил и три строки «По умолчанию»"><figcaption>«Обзор»: те же пометки, «По умолчанию» — строкой на протокол. Пути одинаковые — одна строка, как сейчас.</figcaption></figure></div></div></section>
+<section class="r"><b>4</b><div><h2>Окно выхода: для чьих клиентов он «По умолчанию»</h2>
+<p>Сейчас там галочка «Остальной трафик — тоже через этот выход». С одним протоколом она остаётся. С двумя и тремя вместо неё кнопки «По умолчанию для клиентов».</p>
+<div class="figs"><figure><img src="img/exit_m.png" width="678" height="1014" alt="Окно выхода: «По умолчанию для клиентов», нажата WireGuard"><figcaption>«Выходы» → «Изменить».</figcaption></figure><figure><img src="img/card_m.png" width="750" height="1161" alt="Карточка выхода со строкой «Через него идут»"><figcaption>Решение 5 — серая строка внизу карточки.</figcaption></figure></div></div></section>
+<section class="r"><b>5</b><div><h2>«Через него идут: …» вместо «Используется: …»</h2>
+<p>Вы приняли это 4 декабря (Р13), здесь — для трёх протоколов. Строка называет, чьи клиенты идут через выход, и впервые — балансировку. Резерв — отдельной фразой: «Резерв у „USA proxy“».</p></div></section>
+<section class="r"><b>6</b><div><h2>«Проверка маршрута»: «Любой клиент WireGuard»</h2>
+<p>Вместо «Любой (общие правила)» — по строке на включённый протокол: ответ у них теперь бывает разным. Тоже ваше решение 4 декабря (Р17).</p></div></section>
+<section class="r"><b>7</b><div><h2>«Напрямую» — с адреса своего протокола</h2>
+<p>Это находка Ч2б.03. На «Сервере» у WireGuard можно выбрать свой исходящий адрес, под полем написано «Сайты видят …», а сайты видят адрес AmneziaWG. Станет правдой: в правилах, в «Если выход недоступен», в «Проверке маршрута» и у запросов DNS напрямую.</p>
+<p>Когда адреса у протоколов разные, в общем правиле вместо «Напрямую — 203.0.113.5» будет «Напрямую — основной адрес»: у каждого он свой. Касается только серверов с несколькими адресами.</p></div></section>
+<section class="r"><b>8</b><div><h2>Кнопка бота «Сделать основным» пока меняет выход у всех</h2>
+<p>Так она работает и сейчас. Выбор «для чьих клиентов» придёт в бота этапом 3.2, как вы решили 10 декабря.</p></div></section>
+<section class="r"><b>9</b><div><h2>Возврат на 1.26.0: правило «только WireGuard» там выключено</h2>
+<p>1.26.0 о протоколах не знает. Иначе правило «Офис — напрямую» для роутеров начало бы действовать на все телефоны AmneziaWG. Вернётесь на 1.27.0 — правило снова работает, и снова только для WireGuard.</p>
+<p>Так будет, даже если на 1.26.0 вы меняли правила. Сверил с её кодом: незнакомые пометки внутри правил она при сохранении стирает, поэтому пометки и отдельные выходы протоколов лягут рядом с настройками самих протоколов — их она не трогает.</p>
+<p class="no">Само выключение решено 4 декабря (С15), место хранения — новое.</p></div></section>
+<style>.plan{display:grid;gap:0;margin:0;padding:0;list-style:none}.plan li{display:grid;grid-template-columns:6.5rem minmax(0,1fr);gap:14px;padding:12px 0;border-top:1px solid var(--hl);max-width:none}.plan b{font-weight:800}</style>
+<section><h2>Работа — два чата, а не один</h2><ol class="plan"><li><b>Часть 2</b><span>Этот чат: сами правила, балансировка и «Напрямую» по протоколам, DNS, учёт, копии, возврат на 1.26.0, сетевые проверки «мимо выхода — никогда». На вкладках ещё ничего не видно.</span></li><li><b>Часть 2а</b><span>Вкладки и окна с этой страницы, тексты на 4 языках, проверка в браузере.</span></li></ol>
+<p style="margin-top:12px">Причина: общими правилами пользуются ядро, посредник по доменам, DNS, учёт трафика, обрыв соединений и «Проверка маршрута» — каждое место надо переделать и проверить на утечку отдельно. Есть и опасное место: клиент, о котором панель ещё не знает, сейчас идёт по общей строке. С тремя строками он обязан попасть в строку своего протокола, иначе первые секунды шёл бы чужим путём.</p></section>
+</main></body></html>
