@@ -300,6 +300,14 @@ class Case(unittest.TestCase):
         self.addCleanup(c.close)
         return c
 
+    def turned_away(self, b, **kw):
+        """Новое соединение сброшено. Сброс может обогнать и само «соединилось»."""
+        try:
+            c = self.conn(b, **kw)
+        except ConnectionResetError:
+            return
+        self.assertEqual(ending(c), "reset")
+
     def says(self, c, data=b"hello"):
         c.sendall(data)
         self.assertEqual(recvn(c, len(data)), data)
@@ -436,7 +444,7 @@ class HandshakeTest(Case):
         p = self.proxy(mode="refuse")
         b = self.box(p)
         for _ in range(5):
-            self.assertEqual(ending(self.conn(b)), "reset")
+            self.turned_away(b)
         self.assertEqual(sum("refused" in x for x in b.logged), 1)
 
     def test_bytes_right_after_the_answer(self):
@@ -593,6 +601,14 @@ class RelayTest(Case):
         self.assertEqual(until(lambda: seen), ["reset"])
         until(lambda: b.stat()["tcp"] == 0)
 
+    def test_a_crowd_is_noticed(self):
+        """Программа говорит потолку о каждом открывшемся соединении: тесно — окно к прокси малое."""
+        with mock.patch.object(tcpmem.Ceiling, "open", autospec=True) as op:
+            b = self.box(self.proxy())
+            self.says(self.conn(b))
+            s = next(iter(b.prog.exits["e1"].sessions))
+            op.assert_called_once_with(b.prog.ceil, s.px)
+
     def test_slow_client_holds_little(self):
         """Клиент не читает: сервер не копит — прокси ждёт."""
         sent = [0]
@@ -729,9 +745,9 @@ class AcceptTest(Case):
         b = self.box(p)
         for site in ((LO, b.port()), ("127.0.0.9", 80)):
             b.site = site
-            self.assertEqual(ending(self.conn(b)), "reset")
+            self.turned_away(b)
         b.site = next(iter(b.prog.ports.values())).addr = ("::1", 7)           # и сам порт с другим адресом петли (IPv6)
-        self.assertEqual(ending(self.conn(b)), "reset")
+        self.turned_away(b)
         self.assertEqual((p.bursts, b.ask(op="stats")["stray"]), ([], 3))
 
     def test_one_client_does_not_take_every_place(self):
@@ -741,7 +757,7 @@ class AcceptTest(Case):
             cs = [self.conn(b) for _ in range(3)]
             for c in cs:
                 self.says(c)
-            self.assertEqual(ending(self.conn(b)), "reset")
+            self.turned_away(b)
             self.says(self.conn(b, host="127.0.0.5"))
             cs[0].close()
             until(lambda: b.stat()["tcp"] == 3)
@@ -754,7 +770,7 @@ class AcceptTest(Case):
             cs = [self.conn(b, host=f"127.0.0.{i}") for i in (5, 6)]
             for c in cs:
                 self.says(c)
-            self.assertEqual(ending(self.conn(b, host="127.0.0.7")), "reset")
+            self.turned_away(b, host="127.0.0.7")
 
     def test_out_of_descriptors(self):
         """Принять нечем: приём ждёт, а не крутит процессор; панель слышно; место появилось — принимает снова."""
@@ -1401,8 +1417,8 @@ class CeilingTest(unittest.TestCase):
     """Нижняя граница — 64 МБ, доля — 32."""
 
     def setUp(self):
-        self.now, self.todo, self.used = 1000.0, [], None
-        self.c = tcpmem.Ceiling(lambda t, fn: self.todo.append((t, fn)), [64 * 256], lambda: self.used, lambda: self.now)
+        self.now, self.cpu, self.todo, self.used = 1000.0, 7.0, [], None
+        self.c = tcpmem.Ceiling(lambda t, fn: self.todo.append((t, fn)), [64 * 256], lambda: self.used, lambda: self.now, lambda: self.cpu)
 
     def tick(self, *cons, took=(0, 0), n=1, dt=0.1):
         for _ in range(n):
@@ -1549,6 +1565,39 @@ class CeilingTest(unittest.TestCase):
         self.tick(*cs)
         self.assertFalse(self.c.tight)
 
+    def test_crowd_opens_with_small_windows(self):
+        """Сотня загрузок открылась разом, раньше первого просмотра: окна сразу малые. Немного — обычные; прошла толпа — снова."""
+        sks = [Sk(rb=131_072) for _ in range(2000)]
+        for s in sks:
+            self.c.open(s)
+        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 31)
+        self.assertEqual([sks[i].buf[0] for i in (40, 399, 1999)], [131_072, int(32 * MB / 400 / 2) // 2 * 2, 2 * tcpmem.L_MIN])
+        self.assertEqual(len(self.c.tight), 2000 - 32)
+        self.tick(Con(Sk(), Sk()))
+        s = Sk(rb=131_072)
+        self.c.open(s)
+        self.assertEqual(s.sets, [])
+        self.assertFalse(self.c._set(Sk(force=False), 0, 65536))
+        self.c.fresh, n = 5000, len(self.c.tight)
+        self.c.open(Sk(force=False))
+        self.assertEqual(len(self.c.tight), n)
+
+    def test_crowd_grows_only_into_what_is_free(self):
+        """Тесно: окна растим мы, и всем вместе — не больше половины свободного за раз; те, что успело раздуть ядро, — не дальше."""
+        cs = [Con(Sk(rb=131_072), Sk(rb=200_000)) for _ in range(64)]
+        big = Con(Sk(rb=131_072), Sk(r=5 * MB, rb=6 * MB))
+        for c in cs:
+            self.c.tight[(c.socks[1], 0)] = 4 * MB
+        self.c.low = 32 * MB                                        # доля 16 МБ на 65 соединений
+        self.tick(big, *cs, took=(0, MB))
+        self.assertEqual({c.socks[1].buf[0] for c in cs}, {200_000 + int((16 - 5) * MB / 2 / 64)})
+        self.assertEqual((big.socks[1].sets, self.c.tight[(big.socks[1], 0)]), ([(0, 6 * MB)], 6 * MB))
+        for _ in range(40):
+            self.tick(big, *cs, took=(0, MB))
+        most = max(c.socks[1].buf[0] for c in cs)
+        self.assertGreater(most, 600_000)                           # втрое больше средней доли: почти все очереди пусты
+        self.assertLess(most, 9 * (16 - 5) * MB / 2 / 64)           # но не сколько угодно: встанут клиенты — наполнятся все
+
     def test_forget(self):
         c = Con(Sk(w=90 * MB, sb=90 * MB), Sk(r=9 * MB, rb=9 * MB))
         self.tick(c, n=12)
@@ -1558,12 +1607,13 @@ class CeilingTest(unittest.TestCase):
         self.assertFalse(self.c.tight or self.c.idle or self.c.big)
 
     def test_many_are_looked_at_less_often(self):
-        """Просмотр сам занимает процессор: не чаще чем раз в DUTY его длительностей."""
+        """Просмотр сам занимает процессор: не чаще чем раз в DUTY его затрат. Прервали посреди просмотра — затраты не растут."""
         c = Con(Sk(w=MB), Sk())
         real = c.socks[0].getsockopt
 
         def slow(*a):
-            self.now += 0.05
+            self.now += 0.4
+            self.cpu += 0.05
             return real(*a)
         c.socks[0].getsockopt = slow
         self.tick(c)
