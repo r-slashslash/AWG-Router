@@ -202,7 +202,7 @@ class Ceiling:
                 if way == 0:
                     if (sk, 0) not in self.tight and buf > self.each and self._set(sk, 0, buf):
                         self.tight[(sk, 0)] = max(buf, ROOMY * 4)
-                    hungry += used <= buf * EMPTY
+                    hungry += used <= buf * EMPTY and (sk, 0) in self.tight
             self.grant = max(0.0, room - total) / 2 / max(1, hungry)
         for row in rows:
             self._fit(*row)

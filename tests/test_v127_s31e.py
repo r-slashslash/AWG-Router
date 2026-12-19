@@ -593,6 +593,14 @@ class RelayTest(Case):
         self.assertEqual(until(lambda: seen), ["reset"])
         until(lambda: b.stat()["tcp"] == 0)
 
+    def test_a_crowd_is_noticed(self):
+        """Программа говорит потолку о каждом открывшемся соединении: тесно — окно к прокси малое."""
+        with mock.patch.object(tcpmem.Ceiling, "open", autospec=True) as op:
+            b = self.box(self.proxy())
+            self.says(self.conn(b))
+            s = next(iter(b.prog.exits["e1"].sessions))
+            op.assert_called_once_with(b.prog.ceil, s.px)
+
     def test_slow_client_holds_little(self):
         """Клиент не читает: сервер не копит — прокси ждёт."""
         sent = [0]
@@ -1548,6 +1556,37 @@ class CeilingTest(unittest.TestCase):
         cs = [Con(Sk(w=30 * MB, sb=32 * MB, force=False), Sk()) for _ in range(2)]
         self.tick(*cs)
         self.assertFalse(self.c.tight)
+
+    def test_crowd_opens_with_small_windows(self):
+        """Сотня загрузок открылась разом, раньше первого просмотра: окна сразу малые. Немного — обычные; прошла толпа — снова."""
+        sks = [Sk(rb=131_072) for _ in range(2000)]
+        for s in sks:
+            self.c.open(s)
+        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 31)
+        self.assertEqual([sks[i].buf[0] for i in (40, 399, 1999)], [131_072, int(32 * MB / 400 / 2) // 2 * 2, 2 * tcpmem.L_MIN])
+        self.assertEqual(len(self.c.tight), 2000 - 32)
+        self.tick(Con(Sk(), Sk()))
+        s = Sk(rb=131_072)
+        self.c.open(s)
+        self.assertEqual(s.sets, [])
+        self.assertFalse(self.c._set(Sk(force=False), 0, 65536))
+        self.c.fresh, n = 5000, len(self.c.tight)
+        self.c.open(Sk(force=False))
+        self.assertEqual(len(self.c.tight), n)
+
+    def test_crowd_grows_only_into_what_is_free(self):
+        """Тесно: окна растим мы, и всем вместе — не больше половины свободного за раз; те, что успело раздуть ядро, — не дальше."""
+        cs = [Con(Sk(rb=131_072), Sk(rb=200_000)) for _ in range(64)]
+        big = Con(Sk(rb=131_072), Sk(r=5 * MB, rb=6 * MB))
+        for c in cs:
+            self.c.tight[(c.socks[1], 0)] = 4 * MB
+        self.c.low = 32 * MB                                        # доля 16 МБ на 65 соединений
+        self.tick(big, *cs, took=(0, MB))
+        self.assertEqual({c.socks[1].buf[0] for c in cs}, {200_000 + int((16 - 5) * MB / 2 / 64)})
+        self.assertEqual((big.socks[1].sets, self.c.tight[(big.socks[1], 0)]), ([(0, 6 * MB)], 6 * MB))
+        for _ in range(40):
+            self.tick(big, *cs, took=(0, MB))
+        self.assertEqual({c.socks[1].buf[0] for c in cs}, {4 * MB}, "and in the end nobody is held back")
 
     def test_forget(self):
         c = Con(Sk(w=90 * MB, sb=90 * MB), Sk(r=9 * MB, rb=9 * MB))
