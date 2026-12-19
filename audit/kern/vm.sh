@@ -25,7 +25,9 @@ setup)
 road) python3 -m unittest tests.test_v127_s31f -v ;;
 domains) python3 tests/domains_socks_e2e.py ;;
 router) python3 tests/container_e2e.py router ;;
-host) docker tag awgr-prebuilt e2e-wg-tools; E2E_DOCK_IMAGE=e2e-wg-tools python3 tests/host_e2e.py; rc=$?
+host) (while sleep 3; do /usr/sbin/nft list tables > /dev/null 2>&1; echo "nft of this system: rc $?"; done) > /tmp/mon.log 2>&1 &
+  trap 'sort /tmp/mon.log | uniq -c' EXIT
+  docker tag awgr-prebuilt e2e-wg-tools; E2E_DOCK_IMAGE=e2e-wg-tools python3 tests/host_e2e.py; rc=$?
   journalctl -u awg-router-wg -u awg-quick@awg0 --no-pager 2>/dev/null | head -60; exit $rc ;;
 dmesg) dmesg | grep -iE 'warn|bug|oops|call trace|nft|tproxy' | tail -60; free -m ;;
 esac
