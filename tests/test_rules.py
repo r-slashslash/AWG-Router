@@ -220,7 +220,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
             panel.engine.reconcile()
             x = exits.add_upstream(R({"name": "X", "config": "socks5://198.51.100.9:1080", "quota_gb": 5,
                                      "quota_action": "direct", "routing": {"domains": "a.example"},
-                                     "rate_down": 80, "rate_up": 20, "quic": True}))["id"]
+                                     "rate_down": 80, "rate_up": 20, "width_down": 300, "width_up": 100,
+                                     "quic": True}))["id"]
             pk = panel.engine.clients[0]["public_key"]
             st0 = panel.store.snapshot()
             try:

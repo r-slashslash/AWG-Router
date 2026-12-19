@@ -28,7 +28,7 @@ from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
 from ..users import ServerManager
 from .addrs import AddrsMixin
-from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
+from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, clock, log
 from .diag import DiagMixin
 from .dns import DnsMixin
 from .routes import RoutesMixin
@@ -684,7 +684,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     limits.first_seen(self)
                 except Exception:  # noqa: BLE001
                     log.exception("limits")
-            self.balancer.feed(self.traffic.take_recent(), time.time())
+            self.balancer.feed(self.traffic.take_recent(), clock())
 
             # пути исходящих адресов (1.25.0): сеть Docker, ip rule, таблицы — до выходов (туннель подключается с адреса)
             # и до правил nftables с метками адресов; не встал путь — «Напрямую — адрес» блокируется (Engine.resolve)

@@ -532,8 +532,11 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         lid = next(x["id"] for x in panel.store.snapshot()["lists"] if x["kind"] != "domains")
         panel.store.mutate(lambda st: (protos.set_route(st, "wg", "block"), st["routing"]["rules"].append(
             {"id": "r_only_wg", "lists": [lid], "outbound": "block", "enabled": True, "comment": "", "protos": ["wg"]})))
+        # ширина канала выхода (этап 3.1, часть 2б): прошлый выпуск её не знает — выход берёт, поле отбрасывает
+        panel.store.mutate(lambda st: st["upstreams"][0].update(width_down=300.0, width_up=50.0))
         self.t.kind = self.kind0
         b = backup.make_backup()
+        self.assertEqual(b["state"]["upstreams"][0]["width_down"], 300.0)
         self.assertEqual(b["panel_version"], __import__("app.version", fromlist=["VERSION"]).VERSION)
         b["server_wg"] = {"conf": "awgw0.conf", "files": {"awgw0.conf": wg_conf(), "clientsTable": wg_table()}}
         b["server_socks"] = {"conf": "socks.conf", "files": {
@@ -574,6 +577,7 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertNotIn("rule_protos", st["settings"])
         self.assertEqual(st["routing"]["default"], new["routing"]["default"])
         self.assertEqual([(u["id"], u["name"]) for u in st["upstreams"]], [(u["id"], u["name"]) for u in new["upstreams"]])
+        self.assertFalse([k for u in st["upstreams"] for k in u if k.startswith("width")])
         self.assertEqual(sorted(st["clients"]), sorted(new["clients"]))
         self.assertEqual(sorted(x["id"] for x in st["lists"]), sorted(x["id"] for x in new["lists"]))
         for k in ("client_dns", "client_mtu", "client_keepalive", "panel_dns", "shaping"):

@@ -109,6 +109,10 @@ def rate(v) -> float | None:
     return round(v, 3)
 
 
+# Мбит/с у выхода: ограничения скорости и ширина канала — одна проверка у API и у копии
+EXIT_RATES = ("rate_down", "rate_up", "width_down", "width_up")
+
+
 def rates(body: dict, prefix: str = "rate_") -> dict:
     """{rate_down, rate_up} из тела запроса — только те, что в нём есть."""
     return {k: rate(body[prefix + k[5:]]) for k in ("rate_down", "rate_up") if prefix + k[5:] in body}

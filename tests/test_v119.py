@@ -260,13 +260,14 @@ class StickyRulesetTest(unittest.TestCase):
 # ----------------------------------------------------------------- балансировка
 def feed_rates(b, rates: dict, now: float):
     """Установившиеся скорости: {(клиент, выход): (отдача, загрузка) в Мбит/с}."""
-    b.client_rate = {k: [v[0] * MB, v[1] * MB] for k, v in rates.items()}
+    b.client_avg = {k: [v[0] * MB, v[1] * MB] for k, v in rates.items()}
     per = {}
     for (_pk, out), v in rates.items():
         e = per.setdefault(out, [0.0, 0.0])
         e[0] += v[0] * MB
         e[1] += v[1] * MB
-    b.exit_rate = per
+    b.exits.avg = per
+    b.exits.extra.clear()
     b._last = now
 
 
@@ -308,24 +309,24 @@ class BalancerTest(unittest.TestCase):
         self.assertEqual(b.plan(self.M, ["k1", "k2", "k3"], t)["k1"], "a")     # перекос только начался
         feed_rates(b, rates, t + 60)
         self.assertEqual(b.plan(self.M, ["k1", "k2", "k3"], t + 60), {"k1": "a", "k2": "a", "k3": "b"})
-        feed_rates(b, rates, t + balance.SUSTAIN + 1)
-        got = b.plan(self.M, ["k1", "k2", "k3"], t + balance.SUSTAIN + 1)
+        feed_rates(b, rates, t + balance.HOLD + 1)
+        got = b.plan(self.M, ["k1", "k2", "k3"], t + balance.HOLD + 1)
         self.assertEqual(list(got.values()).count("b"), 2)                     # один активный переехал
         self.assertEqual(b.last_move["from"], "a")
         moved = b.last_move["pk"]
         # перекос не ушёл (старые соединения доживают) — следующий перенос не раньше STEP,
         # и того же клиента обратно — не раньше CLIENT_PAUSE
-        later = t + balance.SUSTAIN + 1 + balance.SUSTAIN + 5
+        later = t + balance.HOLD + 1 + balance.HOLD + 5
         b.assign[moved] = "a"
         feed_rates(b, rates, later)
-        b.plan(self.M, ["k1", "k2", "k3"], later - balance.SUSTAIN)
+        b.plan(self.M, ["k1", "k2", "k3"], later - balance.HOLD)
         got = b.plan(self.M, ["k1", "k2", "k3"], later)
         self.assertEqual(got[moved], "a")
 
     def test_no_move_when_quiet_or_no_gain(self):
         b = balance.Balancer()
         b.assign = {"k1": "a", "k2": "b"}
-        feed_rates(b, {("k1", "a"): (0.1, 1)}, 0)               # меньше BUSY_BPS
+        feed_rates(b, {("k1", "a"): (0.1, 1)}, 0)               # каналу не тесно
         for t in (0, 500, 1000):
             self.assertEqual(b.plan(self.M, ["k1", "k2"], t), {"k1": "a", "k2": "b"})
         # один тяжёлый клиент: перенос ничего не даст (на другом станет так же)

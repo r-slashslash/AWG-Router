@@ -468,7 +468,8 @@ class BalancerSpreadTest(unittest.TestCase):
         A, B, C = ({"id": x, "up": None, "down": None} for x in "ABC")
         clients = [f"pk{i:02d}" for i in range(60)]
         b.plan([A, B, C], clients, 1000.0)
-        b.exit_rate = {"A": [0, 1_500_000], "B": [0, 1_500_000], "C": [0, 500_000]}
+        b.exits.avg = {"A": [0, 1_500_000], "B": [0, 1_500_000], "C": [0, 500_000]}
+        b.client_avg = {(pk, "A"): [0, 75_000] for pk, uid in b.assign.items() if uid == "A"}
         plan = b.plan([B, C], clients, 1010.0)
         from collections import Counter
         n = Counter(plan.values())
@@ -481,18 +482,19 @@ class BalancerSpreadTest(unittest.TestCase):
         b = balance.Balancer()
         A, B, C = ({"id": x, "up": None, "down": None} for x in "ABC")
         b.assign = {"heavy": "A", "x1": "B", "x2": "C"}
-        b.client_rate = {("heavy", "A"): [0, 5_000_000]}
-        b.exit_rate = {"A": [0, 5_000_000], "B": [0, 100_000], "C": [0, 100_000]}
+        b.client_avg = {("heavy", "A"): [0, 5_000_000]}
+        b.exits.avg = {"A": [0, 5_000_000], "B": [0, 100_000], "C": [0, 100_000]}
         b.plan([B, C], ["heavy", "x1", "x2", "new1"], 1000.0)
         self.assertNotEqual(b.assign["new1"], b.assign["heavy"])   # новый — не к тяжёлому
 
     def test_estimate(self):
+        """Клиент упавшего выхода — его трафик через этот выход (не было — ноль, а не чужая доля); пришёл с другого пути —
+        самый большой из своих; нового панель не знает — средний активный."""
         b = balance.Balancer()
-        b.client_rate = {("p", "A"): [10, 30_000], ("q", "B"): [0, 50_000]}
-        b.exit_rate = {"A": [100, 400_000]}
-        self.assertEqual(b._estimate("p", "A", {"A": 4}, [0, 0]), [10, 30_000])
-        self.assertEqual(b._estimate("z", "A", {"A": 4}, [0, 0]), [25, 100_000])
-        self.assertEqual(b._estimate("z", None, {}, b._typical()), [5.0, 40_000.0])
+        b.client_avg = {("p", "A"): [10, 30_000], ("p", "direct"): [0, 90_000], ("q", "B"): [0, 60_000]}
+        got = b._estimates(["p", "z", "new"], {"p": "A", "z": "A"})
+        self.assertEqual(got, {"p": [10, 30_000], "z": [0, 0], "new": [10 / 3, 60_000.0]})
+        self.assertEqual(b._estimates(["p"], {})["p"], [0, 90_000])
 
 
 class LimitsRecheckTest(unittest.TestCase):

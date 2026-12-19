@@ -159,11 +159,12 @@ def get_upstream_config(req, uid):
 
 
 def _exit_rates(body: dict) -> dict:
-    """Ограничения скорости выхода — каждое со своим полем формы."""
+    """Ограничения скорости выхода и ширина его канала (#89: только для балансировки) — каждое со своим полем формы."""
     out = {}
-    for k in ("rate_down", "rate_up"):
-        with field(k):
-            out.update(checks.rates({k: body[k]}) if k in body else {})
+    for k in checks.EXIT_RATES:
+        if k in body:
+            with field(k):
+                out[k] = checks.rate(body[k])
     return out
 
 

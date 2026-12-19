@@ -277,7 +277,7 @@ def _clean_backup_state(new: dict) -> dict:
              "fallback": "direct", "created": u.get("created") if checks.number(u.get("created")) else None,
              "quota": soft(lambda: checks.quota(u.get("quota")), None), "quota_action": "notify",
              "quota_hit": checks.month(u.get("quota_hit")), "quota_warned": checks.month(u.get("quota_warned"))}
-        for k in ("rate_down", "rate_up"):
+        for k in checks.EXIT_RATES:
             if u.get(k) not in (None, "") and (v := at(f"{f}.{k}", lambda: checks.rate(u[k]))):
                 e[k] = v
         if "quic" in u and soft(lambda: checks.quic(u["quic"]), False) and pc.kind == "socks5":
