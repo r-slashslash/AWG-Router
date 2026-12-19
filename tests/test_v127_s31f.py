@@ -870,6 +870,32 @@ class ProgramTest(e31.Case):
             f = [e31.UdpLoopTest.flow(self, b, (ip, n)) for ip in ("10.8.1.2", "127.0.0.1") for n in (1, 2, 3)]
         self.assertEqual([x.dead for x in f], [True, False, False, False, False, False])
 
+    def test_ordinary_end_loses_nothing(self):
+        """Сокеты с начала стоят «закрыть сбросом» (программу убили — это не конец файла), а обычный конец отдаёт всё: приложение
+        отдало файл и закрылось, сайт уже ответил и дочитывает не торопясь."""
+        got, done = [], threading.Event()
+
+        def site(c, to):
+            e31.Proxy.hello(c)
+            c.shutdown(socket.SHUT_WR)
+            time.sleep(0.5)
+            n = 0
+            try:
+                while d := c.recv(1 << 15):
+                    n += len(d)
+                    time.sleep(0.001)
+                got.append(n)
+            except OSError as e:
+                got.append(e)
+            done.set()
+        b = self.box(self.proxy(site=site))
+        c = self.conn(b)
+        self.assertEqual(c.recv(1), b"")
+        c.sendall(bytes(2_000_000))
+        c.close()
+        self.assertTrue(done.wait(10))
+        self.assertEqual(got, [2_000_000])
+
     def test_answers_may_be_split(self):
         """Ответ UDP больше MTU туннеля клиента (сайт его видит как «обычный интернет» в 1500) делится, а не пропадает."""
         for fam, level, opt in ((socket.AF_INET, socket.SOL_IP, 10), (socket.AF_INET6, socket.IPPROTO_IPV6, 23)):
