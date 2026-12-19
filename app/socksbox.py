@@ -728,7 +728,7 @@ def _set(ports) -> str:
 def fw_ruleset(port: int, accept: dict, also=(), udp=()) -> str | None:
     """Таблица inet awgr_sport (одной транзакцией вместо прежней) или None — обе галочки: отбрасывать нечего. also — порты,
     которые программа ещё слушает (смена порта: прежний закрыт той же таблицей, пока программа его не отпустила — этап 2.4,
-    часть 5, Н16). udp — запасные порты UDP, нынешние и те, что программа ещё держит (Ш2.01)."""
+    часть 5, Н16). Наборы — `typeof`: таблица стоит на хосте, а прежний nft системы на `type` от нового падает (nftgen, host_nft). udp — запасные порты UDP, нынешние и те, что программа ещё держит (Ш2.01)."""
     if accept.get("internet") and accept.get("local"):
         return None
     ports = {int(port), *(int(p) for p in also)}
@@ -737,8 +737,8 @@ def fw_ruleset(port: int, accept: dict, also=(), udp=()) -> str | None:
     verdict = "accept" if not accept.get("internet") else "drop"
     tail = "\t\tdrop\n" if not accept.get("internet") else ""
     return (f"table inet {FW_TABLE}\ndelete table inet {FW_TABLE}\ntable inet {FW_TABLE} {{\n"
-            f"\tset local4 {{\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(4))} }}\n\t}}\n"
-            f"\tset local6 {{\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(6))} }}\n\t}}\n"
+            f"\tset local4 {{\n\t\ttypeof ip saddr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(4))} }}\n\t}}\n"
+            f"\tset local6 {{\n\t\ttypeof ip6 saddr\n\t\tflags interval\n\t\telements = {{ {', '.join(_nets(6))} }}\n\t}}\n"
             f"\tchain input {{\n\t\ttype filter hook input priority filter - 10; policy accept;\n"
             f"\t\tmeta l4proto {{ tcp, udp }} th dport {_set(ports)} {tag}"
             + (f"\t\tudp dport {_set(more)} {tag}" if more else "") + "\t}\n"

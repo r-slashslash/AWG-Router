@@ -88,7 +88,7 @@ class Proxy:
         self.u.bind((host, 0))
         self.host, self.port = self.t.getsockname()
         self.bursts, self.asked, self.logins, self.early = [], [], [], []     # сколько байт пришло разом, куда, кто, лишнее
-        self.conns, self.grams, self.assoc, self.stop = [], [], [], False
+        self.conns, self.grams, self.assoc, self.stop, self.tail = [], [], [], False, b""     # tail — чем дополнить ответ UDP
         self.threads = [threading.Thread(target=self.accept, daemon=True), threading.Thread(target=self.udp, daemon=True)]
         for t in self.threads:
             t.start()
@@ -172,7 +172,7 @@ class Proxy:
                 continue
             self.grams.append((a, d))
             with contextlib.suppress(OSError):
-                self.u.sendto(d, a)
+                self.u.sendto(d + self.tail, a)
 
     def close(self):
         self.stop = True
@@ -193,7 +193,10 @@ class Box:
         self.path, self.ctl = os.path.join(self.d, "out.json"), os.path.join(self.d, "c.sock")
         self.site = (SITE, 80)
         if listen is None:
-            listen = [{"port": free_port(), "exit": u} for u in exits]
+            ports: list = []
+            while len(ports) < len(exits):              # свободный порт бывает и тем же, что в прошлый раз
+                ports += {free_port()} - {*ports}
+            listen = [{"port": q, "exit": u} for q, u in zip(ports, exits)]
         self.conf = {"version": 1, "exits": exits, "limits": limits or {}, "listen": listen, "beat": os.path.join(self.d, "beat"), **conf}
         self.write()
         self.patches = [] if INNER else [mock.patch.object(so, "transparent", lambda s: None),
@@ -1119,8 +1122,8 @@ class ControlTest(Case):
         self.says(self.conn(b, 0, "127.0.0.5"))
         self.says(self.conn(b, 1, "127.0.0.6"))
         self.assertEqual(b.ask(op="conns", clients=["127.0.0.5", "127.0.0.6", "1.1.1.1"])["conns"],
-                         [["127.0.0.5", SITE, "e1"], ["127.0.0.6", SITE, "e2"]])
-        self.assertEqual(b.ask(op="conns", clients=["127.0.0.5"])["conns"], [["127.0.0.5", SITE, "e1"]])
+                         [["127.0.0.5", SITE, "e1", 6, 80], ["127.0.0.6", SITE, "e2", 6, 80]])
+        self.assertEqual(b.ask(op="conns", clients=["127.0.0.5"])["conns"], [["127.0.0.5", SITE, "e1", 6, 80]])
 
     def test_odd_messages(self):
         b = self.box(self.proxy())
@@ -1733,13 +1736,12 @@ def real_cases():
             c.connect((SITE, 8080))
             self.says(c, os.urandom(200_000))
             self.assertEqual(p.asked, [(1, SITE, 8080)])
-            self.assertEqual(b.ask(op="conns", clients=["10.9.0.1"])["conns"], [["10.9.0.1", SITE, "e1"]])
+            self.assertEqual(b.ask(op="conns", clients=["10.9.0.1"])["conns"], [["10.9.0.1", SITE, "e1", 6, 8080]])
 
         def test_directly_to_the_port(self):
             p = self.proxy()
             b = self.box(p)
-            with socket.create_connection((LO, b.port()), timeout=3) as c:
-                self.assertEqual(ending(c), "reset")
+            self.turned_away(b)
             u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.addCleanup(u.close)
             u.sendto(b"x", (LO, b.port()))
@@ -1777,7 +1779,7 @@ def real_cases():
             self.assertEqual((st["udp"], st["up"]), (1, st["down"]))
             f = next(iter(b.prog.udp.flows.values()))
             self.assertEqual([so.of_key(k) for k in f.conns], [(SITE, 53)])
-            self.assertEqual(b.ask(op="conns", clients=["10.9.0.1"])["conns"], [["10.9.0.1", SITE, "e1"]])
+            self.assertEqual(b.ask(op="conns", clients=["10.9.0.1"])["conns"], [["10.9.0.1", SITE, "e1", 17, 53]])
             # путь сменился: без cut ядро отдаёт пакеты прежнему сокету, с ним — новому выходу
             u.setsockopt(socket.SOL_SOCKET, so.SO_MARK, MARK[1])
             u.sendto(b"moved", (SITE, 53))

@@ -160,7 +160,7 @@ if mode == "down":
 else:
     buf = b"y" * 65536; t0 = time.monotonic()
     while time.monotonic() - t0 < 4: s.sendall(buf)
-    s.shutdown(socket.SHUT_WR); n, dt = s.recv(100).decode().split()
+    s.settimeout(60); s.shutdown(socket.SHUT_WR); n, dt = s.recv(100).decode().split()
     print(round(int(n) * 8 / float(dt) / 1e6, 2))
 """
 
@@ -702,6 +702,10 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 5. ufw, выключатель и порт под трафиком
     ufw_switch_port(eng, st, passes, wpk, wip)
 
+    # ---------------------------------------------------------------- 5а. выход SOCKS5 своей программой (этап 3.1, часть 3б)
+    # после flushes: `ufw disable` оставляет пересылке ACCEPT вместо DROP от Docker, а там он нужен
+    socks_exit_host(eng, st, passes, wip, aip, procs)
+
     # ---------------------------------------------------------------- 6. долгое соединение через перезапуск службы
     long_conn(passes, wip)
 
@@ -871,6 +875,169 @@ def by_proto_host(eng, st, passes, wip, wip2, aip):
     check("3.1: к адресу выхода мимо него — 0 пакетов", m.leaks()[1] == 0, m.leaks())
 
 
+def socks_exit_host(eng, st, passes, wip, aip, procs):
+    """Выход SOCKS5 своей программой (socksout.py; этап 3.1, часть 3б) в режиме хоста, рядом с ufw: клиенты обоих протоколов, TCP и
+    UDP — сайт видит адрес прокси, мимо — 0; INPUT сервера открыт только тому, что идёт в программу (порты самого сервера клиентам
+    по-прежнему закрыты); программа упала и зависла — отказ, а не мимо, и панель поднимает её сама; прокси не отвечает — резерв;
+    «Блокировать» и другой выход обрывают открытое; предел выхода и учёт; выключили — следов нет."""
+    print("\n----- выход SOCKS5 своей программой")
+    user, pw, was = "px", "p-e2e", st.snapshot()
+    srv = os.path.join(ROOT, "tests", "e2e_servers.py")
+    proxy = lambda: subprocess.Popen(["ip", "netns", "exec", EXIT_NS, sys.executable, srv, "socks", EXIT_IP, "1080", user, pw,  # noqa: E731
+                                      f"dom.test={S_DIRECT}"])
+    # цель проверки прокси (socks.check) и выхода AWG; до конца прогона: пропала бы — панель сочла бы, что выход без интернета
+    nx(SITE_NS, "ip", "addr", "add", "1.1.1.1/32", "dev", "lo", check=False)
+    procs.append(subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, srv, "http", "CHECK", "1.1.1.1"]))
+    said = list(eng.events)                             # журнал — последние 100 строк: следующим проверкам нужны их прежние места
+    px = proxy()
+    time.sleep(1)
+    tcp = lambda ns, ip=S_EXIT: probe(ns, "tcp", ip, "8080")  # noqa: E731
+    via = lambda g: g.startswith(("SITE", "ECHO")) and f"from {EXIT_OUT}" in g  # noqa: E731
+    up = lambda s: next(u for u in s["upstreams"] if u["id"] == "usox")  # noqa: E731
+    pid = lambda: eng.sox.proc.pid if eng.sox else 0  # noqa: E731
+    inp = lambda: [x for x in sh("iptables", "-S", "INPUT", check=False).stdout.split("\n") if "0x2000/0xffffff00" in x]  # noqa: E731
+
+    def route(wg="direct", exit_rule="up:usox"):
+        """Как человек на вкладке «Маршрутизация» (api.routing.mutate_paths): и обрыв открытого, у которого сменился путь."""
+        def fn(s):
+            protos.set_route(s, "wg", wg)
+            next(x for x in s["routing"]["rules"] if x["id"] == "r_exit")["outbound"] = exit_rule
+        old = st.snapshot()
+        st.mutate(fn)
+        eng.note_change(old, st.snapshot())
+        passes(2)
+
+    def back(test, *a, secs=40) -> str:
+        """Ответ клиенту, пока панель делает свои проходы."""
+        end, got = time.time() + secs, ""
+        while time.time() < end:
+            got = probe(WC_NS, *a)
+            if test(got):
+                break
+            passes(1, 1)
+        return got
+
+    def hold(ns, ip=S_EXIT):
+        """Открытое соединение клиента с сайтом (поток 9000 есть только у S_DIRECT): живо ли — по росту принятого."""
+        return subprocess.Popen(["ip", "netns", "exec", ns, sys.executable, "-c",
+                                 "import socket,sys,time\ns=socket.create_connection((sys.argv[1],9000),5)\nn=0\n"
+                                 "try:\n while True:\n  d=s.recv(65536)\n  if not d: break\n  n+=len(d); time.sleep(.01)\n"
+                                 "except OSError: pass\nprint('CLOSED',n,flush=True)", ip], stdout=subprocess.PIPE, text=True)
+
+    def ended(p, secs=8) -> bool:
+        try:
+            p.wait(secs)
+            return True
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return False
+    m = Mark()
+    sh("ufw", "--force", "enable", check=False)
+    on = "Status: active" in sh("ufw", "status", check=False).stdout
+    if not on:
+        note("ufw не включился — рядом с ufw не проверено")
+    lst = socket.create_server((HOST_SITE, 8099))       # порт самого сервера, ufw его клиентам не открывал
+    try:
+        st.mutate(lambda s: s["upstreams"].append({"id": "usox", "name": "Proxy", "num": 2, "enabled": True, "fallback": "block",
+                                                   "config": f"socks5://{user}:{pw}@{EXIT_IP}:1080", "created": time.time()}))
+        route()
+        for who, ns in (("WireGuard", WC_NS), ("AmneziaWG", AC_NS)):
+            got = wait_probe(ns, via, "tcp", S_EXIT, "8080", secs=40)
+            check(f"SOCKS5 (своя программа): {who}, TCP — сайт видит адрес прокси", via(got), (got, eng.events[-4:]))
+            got = wait_probe(ns, via, "udp", S_EXIT, "7", secs=10)
+            check(f"SOCKS5 (своя программа): {who}, UDP — тоже", via(got), got)
+        got = [x for x in sh("ip", "rule", "show").stdout.split("\n") if x.startswith(f"{config.RULE_PRIO_CLIENTS}:")]
+        check("SOCKS5: правила «к клиентам — основная таблица» стоят", got, got)
+        if on:
+            check("SOCKS5: INPUT сервера открыт пакетам выхода на интерфейсах клиентов, не к самому серверу",
+                  len(inp()) >= 2 and all("! --dst-type LOCAL" in x for x in inp()), inp())
+            route(wg="up:usox")
+            got = probe(WC_NS, "conn", HOST_SITE, "8099")
+            check("SOCKS5: закрытый порт самого сервера клиенту не открылся (ufw)", got != "CONNECTED", got)
+            route()
+            for x in inp():
+                sh("iptables", *x.replace("-A", "-D", 1).split(), check=False)
+            got = tcp(WC_NS)
+            check("без правила INPUT ufw отбросил бы соединение (тест видит дорогу)", failed(got), got)
+            eng._sox_input(eng.target, "add")
+            got = wait_probe(WC_NS, via, "tcp", S_EXIT, "8080", secs=10)
+            check("…вернули — снова ходит", via(got), got)
+
+        # программа упала и зависла: отказ, а не мимо; поднимает её проход
+        p0 = pid()
+        os.kill(p0, 9)
+        time.sleep(0.3)
+        got = [tcp(WC_NS), tcp(AC_NS), probe(WC_NS, "udp", S_EXIT, "7")]
+        check("программа упала: соединениям отказ, мимо — 0", all(map(failed, got)) and m.leaks()[1] == 0, (got, m.leaks()))
+        passes(1)
+        got = back(via, "tcp", S_EXIT, "8080")
+        check("…следующий проход поднял её — снова через прокси", via(got) and pid() not in (0, p0), (got, p0, pid()))
+        failed_n = lambda: sum(getattr(x["msg"], "key", "") == "ev.upstream_failed" for x in eng.events)  # noqa: E731
+        p0, sick = pid(), failed_n()
+        os.kill(p0, 19)                                  # SIGSTOP: процесс есть, не отвечает
+        end = time.time() + 60
+        while pid() in (0, p0) and time.time() < end:
+            passes(1, 2)
+        sick = failed_n() - sick
+        got = back(via, "tcp", S_EXIT, "8080")
+        check("программа зависла: панель перезапустила её — снова через прокси, на резерв клиентов не уводила",
+              via(got) and pid() not in (0, p0) and not sick, (got, p0, pid(), sick))
+
+        # «По умолчанию» WireGuard — выход: предел, учёт, обрыв открытого при смене пути
+        route(wg="up:usox")
+        st.mutate(lambda s: up(s).update(rate_down=8, rate_up=5))
+        passes(2)
+        near("SOCKS5: загрузка — предел выхода 8", mbps(WC_NS), 8, lo=0.75)
+        near("SOCKS5: отдача — предел выхода 5", mbps(WC_NS, "up"), 5, lo=0.75)
+        st.mutate(lambda s: [up(s).pop(k) for k in ("rate_down", "rate_up")])
+        passes(2)
+        mon = eng.traffic.out_month("usox")
+        check("SOCKS5: учёт выхода видит трафик в обе стороны", min(mon) > 1_000_000, mon)
+        free = mbps(WC_NS)
+        check(f"SOCKS5: без предела — полная скорость: {free} Мбит/с", free > 24, free)
+        for what, to in (("«Блокировать»", "block"), ("другой выход", "up:ue2e"), ("«Напрямую»", "direct")):
+            route(wg="up:usox")
+            wait_probe(WC_NS, via, "tcp", S_DIRECT, "8080", secs=20)
+            h = hold(WC_NS, S_DIRECT)
+            time.sleep(2)
+            live = h.poll() is None
+            route(wg=to)
+            check(f"SOCKS5: путь сменили на {what} — открытое через выход оборвано", live and ended(h), live)
+
+        # прокси не отвечает — выход не работает, резерв «Блокировать»: мимо — 0; снова отвечает — снова через него
+        route(wg="up:usox")
+        px.kill()
+        px.wait(5)
+        end = time.time() + 90
+        while (eng.health.get("usox") or {}).get("healthy", True) and time.time() < end:
+            passes(1, 2)
+        got = tcp(WC_NS)
+        check("прокси не отвечает: панель видит, резерв «Блокировать» — отказ", failed(got)
+              and not (eng.health.get("usox") or {}).get("healthy", True), (got, eng.health.get("usox")))
+        px = proxy()
+        end, got = time.time() + 120, ""
+        while not via(got) and time.time() < end:
+            passes(1, 2)
+            got = tcp(WC_NS)
+        check("…прокси вернулся — клиенты снова через него", via(got), (got, eng.health.get("usox")))
+        check("всё это время к адресу выхода мимо него — 0 пакетов", m.leaks()[1] == 0, m.leaks())
+
+        # выключили: программы, портов, правил INPUT и маршрутов «к клиентам» нет
+        st.mutate(lambda s: up(s).update(enabled=False))
+        passes(2)
+        left = sh("ip", "rule", "show").stdout
+        check("выход выключен: программы нет, правил «к клиентам» нет", pid() == 0 and f"{config.RULE_PRIO_CLIENTS}:" not in left, left)
+    finally:
+        px.kill()
+        lst.close()
+        st.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        passes(3)
+        sh("ufw", "--force", "disable", check=False)
+    eng.events[:] = said
+    gw, ga = (wait_probe(n, ok_from(a), "tcp", S_DIRECT, "8080", secs=20) for n, a in ((WC_NS, wip), (AC_NS, aip)))
+    check("выход SOCKS5 убран — оба «Напрямую» со своих адресов, как было", ok_from(wip)(gw) and ok_from(aip)(ga), (gw, ga))
+
+
 def mbps(ns, mode="down") -> float:
     p = nx(ns, sys.executable, "-c", SPEED, mode, S_DIRECT, check=False, timeout=40)
     try:
@@ -1018,7 +1185,7 @@ def docker_nets(passes, st=None):
     if not check("контейнер Docker для проверки запущен", p.returncode == 0, p.stderr[-300:]):
         return
     try:
-        ip = sh("docker", "inspect", "-f", "{{.NetworkSettings.IPAddress}}", DOCK_NAME).stdout.strip()
+        ip = sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", DOCK_NAME).stdout.strip()
         time.sleep(1)
         passes(1)                                       # сети Docker панель перечитывает по запуску контейнера (Т8)
         got = probe(WC_NS, "tcp", ip, "8080", "-", "3")

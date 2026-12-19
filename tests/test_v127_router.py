@@ -144,7 +144,7 @@ class FakeRouter(system.RouterTarget):
 
 def eng():
     e = Engine.__new__(Engine)
-    e._hold_key, e._hold_ok, e.applied_hash = None, {}, "h1"
+    e._hold_key, e._hold_ok, e.applied_hash, e.rt = None, {}, "h1", {}
     e._dock = (0, ["172.17.0.0/16", "172.29.172.0/24"], ["172.29.172.254"])
     e.event = mock.Mock()
     e.srv = users.ServerManager(e)      # как у настоящего движка: входящие адреса протоколов (вход SOCKS5, Н19)
@@ -736,7 +736,7 @@ class RouterRulesTest(unittest.TestCase):
 
     def test_nat_for_direct_not_into_tunnels_or_back(self):
         r = self.gen()
-        self.assertIn('iifname "eth1" oifname != "eth1" oifname != "awgr*" masquerade', r)
+        self.assertIn('ip saddr { 10.8.1.0/24 } oifname != "eth1" oifname != "awgr*" masquerade', r)
         c = r[r.index("chain c_link_nat {"):]
         self.assertIn("priority srcnat;", c[:c.index("}")])        # после подмен выходов и адресов (srcnat - 1)
 

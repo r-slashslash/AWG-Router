@@ -122,6 +122,9 @@ class _NowThread:
         self.target()
 
 
+SOX = {"exits": {"u1": {}}, "ports": [10500]}              # ответ программы выходов: выход u1 держит
+
+
 class SocksRetryTest(unittest.TestCase):
     """Одна неудачная проверка рабочего прокси уводила клиентов на резерв на минуту (с «Напрямую» — с адреса
     сервера); теперь неудача сразу повторяется, и выход лежит только после двух неудач подряд."""
@@ -134,8 +137,9 @@ class SocksRetryTest(unittest.TestCase):
         self.e = e
         self.u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
         e.store = mock.Mock(snapshot=lambda: {"upstreams": [self.u]})      # куда ушли клиенты — в событии (решения Ч, Ч2б2.09)
-        self.r = UpRT(3, "h", "k")
+        self.r = UpRT(3, "h", "k", "socks5")
         self.r.socks_ip = "198.51.100.9"
+        e._sox_ports = {("u1", None): 10500}
         self.r.started = 0
         self.answers = []
         self.sleeps = []
@@ -148,8 +152,8 @@ class SocksRetryTest(unittest.TestCase):
 
     def check(self, now, *answers):
         self.answers = [{"ok": a, "ms": 5, "at": now, "error": None} for a in answers]
-        self.e._socks_health(None, self.u, self.r, now, links={self.r.iface: {}})
-        self.e._socks_health(None, self.u, self.r, now, links={self.r.iface: {}})   # проход после проверки
+        self.e._socks_health(None, self.u, self.r, now, SOX)
+        self.e._socks_health(None, self.u, self.r, now, SOX)   # проход после проверки
         self.assertEqual(self.answers, [], "проверок было меньше, чем ждали")
         return self.e.health["u1"]["healthy"]
 
@@ -1482,7 +1486,7 @@ class ExitHealthTest(unittest.TestCase):
     """Л3.07: здоровье выходов. AWG — «работает», пока рукопожатие моложе rekey_after + 70 с (между сменами ключей
     здоровый выход не моргает на резерв); SOCKS5 сразу после запуска — «подключается» (блок), а не «не отвечает»
     (резерв, с «Напрямую» — мимо выхода); проверка SOCKS5 — из сети сервера AWG и с меткой адреса «Подключаться с
-    адреса», как сам hev."""
+    адреса», как сама программа выходов."""
 
     def awg_state(self, age):
         from tests.test_v121f import StartingExitTest
@@ -1507,8 +1511,9 @@ class ExitHealthTest(unittest.TestCase):
         e.events, e.trigger = [], lambda: None
         e.event = lambda level, msg: e.events.append((level, msg.key))
         u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
-        r = UpRT(3, "h", "k")
+        r = UpRT(3, "h", "k", "socks5")
         r.socks_ip, r.mark = "198.51.100.9", 0x2101
+        e._sox_ports = {("u1", None): 10500}
         return e, u, r
 
     def test_socks_just_started_is_connecting(self):
@@ -1516,7 +1521,7 @@ class ExitHealthTest(unittest.TestCase):
         e._socks_busy.add("u1")                                       # проверка ещё идёт, ответа нет
         r.started = time.time()
         with mock.patch.object(config, "DRY_RUN", False):
-            e._socks_health(None, u, r, time.time(), links={r.iface: {}})
+            e._socks_health(None, u, r, time.time(), SOX)
         self.assertEqual(e.health["u1"]["state"], "connecting")
 
     def test_socks_check_from_server_network_with_mark(self):
@@ -1527,7 +1532,7 @@ class ExitHealthTest(unittest.TestCase):
                 mock.patch.object(socks, "check_in", lambda tg, conf, ip: seen.append((tg, conf.get("mark"), ip)) or
                                   {"ok": True, "ms": 5, "at": time.time(), "error": None}), \
                 mock.patch.object(socks, "check", side_effect=AssertionError("из сети панели")):
-            e._socks_health(t, u, r, time.time(), links={r.iface: {}})
+            e._socks_health(t, u, r, time.time(), SOX)
         self.assertEqual(seen, [(t, 0x2101, "198.51.100.9")])
 
 

@@ -956,36 +956,6 @@ class SharedLimitTest(unittest.TestCase):
         s.apply(sniproxy.load(self.conf(self.conf_dict(rates=[0, self.CAP / 2], entries=half))))
         self.assertNotIn(("u1", 1), s.share_state)
 
-    def test_engine_passes_only_socks_with_limits(self):
-        from types import SimpleNamespace
-        st = panel.store.snapshot()
-        socks_id = exits.add_upstream(Req({"name": "S", "config": "socks5://198.51.100.77:1080",
-                                          "rate_down": 20}))["id"]
-        awg_id = exits.add_upstream(Req({"name": "A", "config": UP.format(n=41), "rate_down": 20}))["id"]
-        try:
-            st = panel.store.snapshot()
-            e = panel.engine
-            saved = dict(e.rt)
-            for uid in (socks_id, awg_id):
-                u = store_mod.Store.upstream(st, uid)
-                e.rt[uid] = SimpleNamespace(num=u["num"], iface=f"awgr{u['num']}", target_key="k")
-            rates = {socks_id: [0, 2_500_000], awg_id: [0, 2_500_000]}
-            got = e._sni_shared(st, rates)
-            self.assertEqual(set(got), {socks_id})
-            n = store_mod.Store.upstream(st, socks_id)["num"]
-            self.assertEqual(got[socks_id]["1"]["dev"], f"awgq{n}")
-            self.assertEqual(got[socks_id]["1"]["iface"], f"awgr{n}")
-            self.assertNotIn("0", got[socks_id])                 # отдача без предела — не делится
-            e._sni_shared_devs = {f"awgq{n}"}
-            e._shape[f"awgq{n}"] = "h"
-            e._stop_sni()                                        # посредник остановлен — очередь заново
-            self.assertNotIn(f"awgq{n}", e._shape)
-        finally:
-            e.rt.clear()
-            e.rt.update(saved)
-            for uid in (socks_id, awg_id):
-                exits.del_upstream(Req({"replace": "direct"}), uid)
-
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 

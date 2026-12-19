@@ -549,7 +549,8 @@ class RoutesMixin:
                 # QUIC через SOCKS5 — только с галочкой: многие прокси без UDP, и браузер ждал бы
                 # QUIC впустую, прежде чем перейти на TCP
                 ups.append({"num": u["num"], "snat": pc.address, "mtu": pc.mtu,
-                            "no_quic": pc.kind == "socks5" and not u.get("quic")})
+                            "no_quic": pc.kind == "socks5" and not u.get("quic"),
+                            **({"sox": self.sox_ports(u["id"])} if pc.kind == "socks5" else {})})
         return ups
 
     def build_ruleset(self, t: system.Target, st: dict, sniff_port: int | None = None, quic: bool = False,
@@ -587,7 +588,9 @@ class RoutesMixin:
                                docker=self.docker_block(t, st), link=self.link_info(t),
                                c2c=c2c, closed_ifaces=system.closed_ifaces(t) if iface is None else (),
                                own_nets=self.own_nets(t), hold=hold, groups=self.proto_groups(t),
-                               bal_wait=() if hold else self.bal_wait(st))
+                               bal_wait=() if hold else self.bal_wait(st),
+                               host_nft=getattr(t, "kind", None) == "host",
+                               sox_reject=(getattr(self, "_sox_kernel", None) or ("", "reject"))[1] != "drop")
 
     @staticmethod
     def proto_groups(t: system.Target) -> list[tuple[str, str, str]]:
@@ -903,6 +906,7 @@ class RoutesMixin:
             return
         p = t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         log.info("connections with a new path: %s", (p.stdout or p.stderr or "").strip()[:200])
+        self._cut_sox(job, over)                # выходы SOCKS5: их соединения держит программа, без неё они остались бы на прежнем
         self._cut_socks(t, job)
 
     def _cut_socks(self, t: system.Target, job: dict) -> None:
@@ -933,17 +937,30 @@ class RoutesMixin:
         время запуска) или прошло ROUTES_EVERY: исчезнуть сами они могут только вместе с интерфейсом.
         add_only — проход сразу после запуска туннелей, до правил nftables с их метками (метка без своего
         ip rule ушла бы по основной таблице, мимо выхода): только добавить недостающее. Лишнее убирается в
-        конце прохода, когда новые правила nftables уже не ставят метку остановленного выхода."""
+        конце прохода, когда новые правила nftables уже не ставят метку остановленного выхода.
+        Выход SOCKS5 (этап 3.1, часть 3б): в его таблице `local default dev lo` — пакет с его меткой остаётся на этом сервере, и
+        nftables отдаёт его программе (nftgen.sox_chains). Этот маршрут — только после правил: без них такой пакет достался бы
+        любой программе сервера, которая слушает этот порт. И «к подсетям клиентов — основная таблица» раньше правил выходов
+        (RULE_PRIO_CLIENTS): иначе обратная проверка адреса клиента (с меткой, src_valid_mark) отбрасывала бы всё подряд. src —
+        127.0.0.1: адрес отправителя своих запросов через выход (DNS, проверки); он есть всегда, а адрес сайта здесь не годится."""
         want = {r.num: r for r in self.rt.values()}
-        key = (t.key, tuple(sorted((n, r.iface, r.started) for n, r in want.items())))
+        sox = {n for n, r in want.items() if getattr(r, "kind", "awg") == "socks5"}
+        nets = self._near_nets(t) if sox else []
+        key = (t.key, tuple(sorted((n, r.iface, r.started) for n, r in want.items())), tuple(nets))
         if add_only and getattr(self, "_rules_ok", None) == key:
             return              # туннели те же, что при прошлой сверке: правила и маршруты уже на месте
         lo, hi = config.RULE_PRIO_BASE + 1, config.RULE_PRIO_BASE + config.MAX_UPSTREAMS
         have = self._ip_rules(t)
-        present = set()
+        present, near = set(), set()
         cmds, adds = [], []
         for rule in have:
             prio = rule.get("priority", 0)
+            if prio == config.RULE_PRIO_CLIENTS:
+                net = f"{rule.get('dst')}/{rule.get('dstlen', 32)}"
+                if net in nets and net not in near and str(rule.get("table")) == "main":
+                    near.add(net)
+                elif not add_only and (nets or not sox):        # подсети не прочитались — «не знаю», а не «их нет»
+                    cmds.append(f"rule del priority {prio} to {net}")
             if not lo <= prio <= hi:
                 continue
             num = prio - config.RULE_PRIO_BASE
@@ -961,6 +978,7 @@ class RoutesMixin:
             if num not in present:
                 adds.append((num, ["rule", "add", "fwmark", hex(nftgen.mark_for(num)), "lookup",
                                    str(config.TABLE_BASE + num), "priority", str(config.RULE_PRIO_BASE + num)]))
+        cmds += [f"rule add to {n} lookup main priority {config.RULE_PRIO_CLIENTS}" for n in nets if n not in near]
         cmds += [" ".join(a) for _, a in adds]
         now = time.time()
         routes = key != getattr(self, "_routes_key", None) or now - getattr(self, "_routes_at", 0) >= ROUTES_EVERY
@@ -969,7 +987,10 @@ class RoutesMixin:
                 table = config.TABLE_BASE + num
                 # Если туннель исчезнет, останется unreachable — трафик не утечёт мимо
                 cmds.append(f"route replace unreachable default metric 4096 table {table}")
-                cmds.append(f"route replace default dev {want[num].iface} table {table}")
+                if num not in sox:
+                    cmds.append(f"route replace default dev {want[num].iface} table {table}")
+                elif not add_only:
+                    cmds.append(f"route replace local default dev lo src 127.0.0.1 table {table}")
         if not cmds:
             self._rules_ok = key
             return
@@ -986,8 +1007,15 @@ class RoutesMixin:
                         t.ns(["ip", *a])
             return
         if routes:
-            self._routes_key, self._routes_at = key, now
+            # до правил nftables маршруты выходов SOCKS5 не ставились: их поставит конец прохода
+            self._routes_key, self._routes_at = None if add_only and sox else key, now
         self._rules_ok = key
+
+    def _near_nets(self, t: system.Target) -> list[str]:
+        """Подсети клиентов и связь с входами: к ним — всегда по основной таблице (_sync_rules). Со связи приходят и сообщения
+        входа «пакет велик» о соединениях программы выходов."""
+        link = (getattr(t, "link", None) or {}).get("subnet") if getattr(t, "kind", None) == "router" else None
+        return sorted({n for n in [*self.own_nets(t), link] if isinstance(n, str) and n})
 
     @staticmethod
     def _ip_rules(t: system.Target) -> list[dict]:

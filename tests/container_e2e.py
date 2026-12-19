@@ -1734,7 +1734,7 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
                                 f"  ip daddr {SITE2_IP} counter\n }}\n}}\n"))
     srv = os.path.join(ROOT, "tests", "e2e_servers.py")
     for args, env in ((["http", "SITE2", SITE2_IP, "1.1.1.1"], None), (["echo", "ECHO", SITE_IP], None),
-                      (["stream", f"{SITE_IP}:5001"], None),
+                      (["echo", "ECHO2", SITE2_IP], None), (["stream", f"{SITE_IP}:5001"], None),
                       (["socks", SITE_IP, "1080", EXIT_USER, EXIT_PW], {**os.environ, "AWGR_PEERS": peers})):
         procs.append(subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, srv, *args], env=env))
     time.sleep(1)
@@ -1756,9 +1756,12 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
         ips = {k: socksbox.read_conf(config.SOCKS_HOST_DIR).peer(k).ip for k in users_}
         results.append(("2.4: три пользователя через API — у каждого свой адрес, логин и пароль",
                         len(set(ips.values())) == 3 and len({la, lb, lc}) == 3 and len({pa, pb, pc}) == 3, ips))
-        in_ns(config.ROUTER_NAME, "nft", "-f", "-", input=(
-            "table inet e2e_socks2 {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
-            f"  ip saddr {ips[a]} ip daddr {SITE2_IP} counter\n  ip saddr {ips[c]} udp dport 7 counter\n }}\n}}\n"))
+
+        def count_in_router():
+            in_ns(config.ROUTER_NAME, "nft", "-f", "-", input=(
+                "table inet e2e_socks2 {\n chain p {\n  type filter hook prerouting priority -300; policy accept;\n"
+                f"  ip saddr {ips[a]} ip daddr {SITE2_IP} counter\n  ip saddr {ips[c]} udp dport 7 counter\n }}\n}}\n"))
+        count_in_router()
 
         def rc2():
             p = in_ns(config.ROUTER_NAME, "nft", "-j", "list", "table", "inet", "e2e_socks2")
@@ -1825,6 +1828,10 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
         passes(2)
         got_c = wait_socks(port, lc, pc, SITE2_IP)
         results.append(("3.1: своей записи у SOCKS5 нет — туда же, куда AmneziaWG", got_c.startswith("SITE2") and HOST_IP in got_c, got_c))
+        own_exit_router(results, eng, passes, uid, s2, lambda *a: sh(
+            "nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_UDP, CLI_HOST, str(port), lb, pb, *a,
+            check=False, timeout=40).stdout.strip(), lambda: socks_get(port, lb, pb, SITE2_IP))
+        count_in_router()               # контейнер маршрутизатора перезапускали — сеть новая
         reset_counts()
         r0 = rc2()
         got = sh("nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_UDP, CLI_HOST, str(port),
@@ -1887,6 +1894,58 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
         sh("ip", "route", "del", f"{SITE2_IP}/32", check=False)
         for ip in (SITE2_IP, "1.1.1.1"):
             sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "del", f"{ip}/32", "dev", "lo", check=False)
+
+
+def own_exit_router(results, eng, passes, uid, past, udp_b, tcp_b) -> None:
+    """Выход SOCKS5 своей программой (socksout.py; этап 3.1, часть 3б) в маршрутизаторе на настоящем Docker: пользователь входа
+    SOCKS5 и клиент AmneziaWG — TCP и UDP через прокси; программа упала — отказ, а не мимо, проход её поднимает; перезапуск
+    контейнера маршрутизатора — тоже; мимо прокси за всё это — ни пакета (past — к сайту через машину)."""
+    from app import config
+    good = lambda g: g.startswith("SITE2") and HOST_IP not in g  # noqa: E731
+    awg = lambda: visit(CLI_NS, SITE2_IP)  # noqa: E731
+    pid = lambda: eng.sox.proc.pid if eng.sox else 0  # noqa: E731
+
+    def both(secs) -> tuple[str, str]:
+        end = time.time() + secs
+        while True:
+            got = tcp_b(), awg()
+            if all(map(good, got)) or time.time() > end:
+                return got
+            time.sleep(1)
+    was = eng.store.snapshot()["routing"]["default"]
+    sh("nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", "ip", "route", "replace", f"{SITE2_IP}/32", "dev", "awgc")
+    try:
+        eng.store.mutate(lambda s: s["routing"].__setitem__("default", "up:" + uid))
+        passes(2)
+        n0, got = past(), both(30)
+        results.append(("3.1: выход SOCKS5 своей программой — пользователь SOCKS5 и клиент AmneziaWG через прокси", all(map(good, got)), got))
+        got = udp_b(SITE2_IP, "7")
+        results.append(("3.1: UDP пользователя SOCKS5 — через прокси", got == "ECHO2", got))
+        p0 = pid()
+        os.kill(p0, 9)
+        time.sleep(0.5)
+        got = tcp_b(), awg()
+        results.append(("3.1: программа выходов упала — отказ, а не мимо", not any(g.startswith("SITE2") for g in got) and past() == n0,
+                        (got, n0, past())))
+        passes(1)
+        got = both(30)
+        results.append(("3.1: …следующий проход поднял её", all(map(good, got)) and pid() not in (0, p0), (got, p0, pid())))
+        p0 = pid()
+        sh("docker", "restart", "-t", "1", config.ROUTER_NAME, timeout=60, check=False)
+        t0 = time.time()
+        while time.time() - t0 < 90:
+            passes(1)
+            got = both(1)
+            if all(map(good, got)):
+                break
+        results.append(("3.1: контейнер маршрутизатора перезапущен — выход снова работает, прежняя программа остановлена",
+                        all(map(good, got)) and pid() not in (0, p0) and not os.path.exists(f"/proc/{p0}/ns"),
+                        (got, p0, pid(), round(time.time() - t0), eng.events[-4:])))
+        results.append(("3.1: мимо прокси за всё это время — ни пакета", past() == n0, (n0, past())))
+    finally:
+        eng.store.mutate(lambda s: s["routing"].__setitem__("default", was))
+        passes(2)
+        sh("nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", "ip", "route", "del", f"{SITE2_IP}/32", "dev", "awgc", check=False)
 
 
 def by_proto_router(results, eng, passes, in_ns, wleaks, wreset) -> None:
