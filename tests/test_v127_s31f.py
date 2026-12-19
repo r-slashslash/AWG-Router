@@ -1066,14 +1066,15 @@ def real_cases():
             os.killpg(self.e.sox.proc.pid, signal.SIGKILL)
             self.e.sox.proc.wait()
             self.assertEqual(e31.ending(s), "reset")
-            t = time.monotonic()
-            with self.assertRaises(ConnectionRefusedError):
+            t, quick = time.monotonic(), self.e.sox_probe(self.e.target) == "reject"      # ядро до 5.9 отказать здесь не умеет: молчит
+            with self.assertRaises(ConnectionRefusedError if quick else TimeoutError):
                 self.dial()
             u = self.dial(port=53, udp=True, timeout=1)
             with self.assertRaises(OSError):
                 self.says(u)
                 self.says(u)
-            self.assertLess(time.monotonic() - t, 1)
+            if quick:
+                self.assertLess(time.monotonic() - t, 1)
             self.e._sox_retry -= sox.SOX_PAUSE      # проработала дольше паузы
             self.step(st)
             self.assertEqual(self.says(self.dial()), b"PROXY hi")

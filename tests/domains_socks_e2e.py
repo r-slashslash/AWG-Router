@@ -36,7 +36,9 @@ NAMES = ["foreign.test=8.8.8.8", "www.foreign.test=8.8.8.8", "cdnfoo.test=8.8.4.
          "big.test=1.1.1.1"]
 # адрес сервера — адрес сети, как в контейнере AmneziaVPN (Address = 10.8.1.0/24); до ядра 5.14 такой адрес — «всем сразу», и
 # на паре veth (у туннеля соседей нет) к нему не обратиться
-SRV_IP = "10.8.1.0" if tuple(map(int, os.uname().release.split(".")[:2])) >= (5, 14) else "10.8.1.1"
+KERNEL = tuple(map(int, os.uname().release.split(".")[:2]))
+SRV_IP = "10.8.1.0" if KERNEL >= (5, 14) else "10.8.1.1"
+REJECT = KERNEL >= (5, 9)           # отказ в prerouting (Engine.sox_probe)
 SOCKS = {"ip": "172.21.0.2", "port": 1080, "user": USER, "password": PW}
 
 CLIENT_TCP = r"""
@@ -254,7 +256,7 @@ IP_LISTS = {"via": ["8.8.4.4/32", "9.9.9.9/32"]}
 
 def rules(policy, sniff=True, quic=False, strict=False, balance=frozenset(), labels=False, limits=None):
     nft("amz", nftgen.generate("awg0", IP_LISTS, UPS, policy, {}, config.SNI_PROXY_PORT if sniff else None,
-                               balance, quic=quic, strict=strict, labels=labels, limits=limits))
+                               balance, quic=quic, strict=strict, labels=labels, limits=limits, sox_reject=REJECT))
     if quic:
         # как панель при смене правил по доменам (Engine._run_drops): прежние решения QUIC — прочь. Порт клиента изредка
         # совпадал с портом прошлого потока теста, и ядро ещё помнило его «напрямую» (1 раз на 24 тысячи потоков — не утечка)
@@ -645,7 +647,7 @@ def main():
         t = time.monotonic()
         got = tcp("8.8.8.8")
         check("программы выходов нет: TCP — отказ сразу, а не по сроку", f"{got} {time.monotonic() - t:.1f}",
-              lambda g: g.startswith("FAIL") and float(g.split()[-1]) < 2)
+              lambda g: g.startswith("FAIL") and (not REJECT or float(g.split()[-1]) < 2))
         check("…и UDP — отказ", udp("8.8.8.8"), "FAIL")
         procs["out"] = run_out()
         check("программа поднялась: снова через прокси", tcp("8.8.8.8"), "PROXY")
