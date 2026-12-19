@@ -496,6 +496,8 @@ class ServerTest(unittest.TestCase):
         def fn(st):
             st["settings"].update(out_hosts=[A1], out_main=A1)
             protos.edit(st, "wg").update(out_hosts=[A2], out_main=A2)
+            st.update(clients={})                       # общее состояние прогона несёт места других тестов
+            st["settings"]["telegram"] = {}
             st["routing"].update(default="direct", rules=[b.rule("q", "ru", "direct"), b.rule("w", "ru", "direct", "wg")])
         panel.store.mutate(fn)
 
@@ -530,6 +532,8 @@ class ServerTest(unittest.TestCase):
         st = b.state("up:u1", wg="up:u1")
         st["settings"]["socks"] = {"on": False}
         self.assertEqual([m.p["proto"] for m in Store.outbound_refs(st, "up:u1")], ["AmneziaWG", "WireGuard"])
+        st["settings"]["socks"] = {"on": True}                  # идёт следом за AmneziaWG — назван вместе с ним
+        self.assertEqual([m.p["proto"] for m in Store.outbound_refs(st, "up:u1")], ["AmneziaWG, SOCKS5", "WireGuard"])
 
 
 if __name__ == "__main__":

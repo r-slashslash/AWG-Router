@@ -209,7 +209,7 @@ class StorageTest(unittest.TestCase):
     def test_references_and_replace(self):
         st = state("up:u1", wg="up:u1", socks="up:u2")
         refs = Store.outbound_refs(st, "up:u1")
-        self.assertEqual([(m.key, m.p["proto"]) for m in refs], [("ref.of_proto", "AmneziaWG, SOCKS5"), ("ref.of_proto", "WireGuard")])
+        self.assertEqual([(m.key, m.p["proto"]) for m in refs], [("ref.of_proto", "AmneziaWG"), ("ref.of_proto", "WireGuard")])
         self.assertEqual(refs[1].p["proto"], "WireGuard")
         Store.replace_outbound(st, "up:u1", "up:u3")
         self.assertEqual([protos.route(st, p)["default"] for p in ALL], ["up:u3", "up:u3", "up:u2"])
