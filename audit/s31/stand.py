@@ -227,7 +227,7 @@ class Prog:
         self.ctl = f"{W}/new.sock" if name.startswith("new") else None
         if self.ctl:
             self.p = bg("s31r", *PY, os.path.join(HERE, "newrun.py"), "--conf", f"{W}/own.json", "--ctl", self.ctl, log="new",
-                        env={**os.environ, "NEWOPT": os.environ.get("NEWOPT", "") + (",alone" if "alone" in name else "")})
+                        env={**os.environ, "NEWOPT": os.environ.get("NEWOPT", "") + (",alone" if "alone" in name else ""), "PROGNAME": name})
         else:
             self.p = bg("s31r", *PY, os.path.join(HERE, "own.py"), f"{W}/own.json", log="own")
         rules(dev, True, [c * 125000 for c in cap] if police else None)

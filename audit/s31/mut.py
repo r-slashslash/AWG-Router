@@ -38,10 +38,9 @@ MUT = [
             self.s.broken(self.src)
         return not self.s.closed''', '''        self.s.close()
         return False''', R),
- (P, '''           if self.s.lost is not None:
-                self.s.last()
-                return
-''', '', R),
+ (P, '''if self.s.lost is not None:
+                self.s.last()''', '''if False:
+                self.s.last()''', R),
  (P, 'if p.done and n <= 0 or dead or quiet >= RST_WAIT:', 'if p.done or dead or quiet >= RST_WAIT:', R),
  (P, 'if empty and p[2] >= PIPE and len', 'if p[2] >= PIPE and len', R),
  (P, 'self.s.prog.pipes.give(self.pipe, self.n == 0)', 'self.s.prog.pipes.give(self.pipe, True)', R),
@@ -157,13 +156,23 @@ MUT = [
  (M, 'self.idle.pop(sk, None)', 'pass', K),
  (M, '(2 if way else 1) if other else 0', '(1 if way else 2) if other else 0', K),
  (M, 'SOON if total > room / 3 else EVERY', 'EVERY', K),
- (M, '(self.now() - t0) * DUTY', '0', K),
+ (M, '(self.cpu() - c0) * DUTY', '0', K),
+ (M, '(self.cpu() - c0) * DUTY', '(self.now() - t0) * DUTY', K),
  (M, 'max(lv, L_MIN)', 'lv', K),
  (M, 'if was is None and used <= most / 2 and spare == INF:\n                return', 'pass', K),
  (M, 'max(0, m[4])', 'm[4]', K),
  (M, 'if way and size // 2 <= PLAIN_MAX else []', 'if False else []', K),
  (M, 'if way and size // 2 <= PLAIN_MAX else []', 'if way else []', K),
  (M, 'if way and size // 2 <= PLAIN_MAX else []', 'if size // 2 <= PLAIN_MAX else []', K),
+ (M, 'if each < ROOMY and self._set(sk, 0,', 'if False and self._set(sk, 0,', K),
+ (M, 'self.fresh += 1', 'pass', K),
+ (M, 'self.busy, self.fresh = len(todo), 0', 'self.busy = len(todo)', K),
+ (M, 'max(2 * L_MIN, min(KEEP, each / 2))', 'min(KEEP, each / 2)', K),
+ (M, 'max(2 * L_MIN, min(KEEP, each / 2))', 'max(2 * L_MIN, each / 2)', K),
+ (M, 'size = min(size, buf + self.grant)', 'pass', K),
+ (M, 'max(0.0, room - total) / 2 / max(1, hungry)', 'max(0.0, room - total) / 2', K),
+ (M, 'if (sk, 0) not in self.tight and buf > self.each and self._set(sk, 0, buf):', 'if False:', K),
+ (P, 'self.prog.ceil.open(sk)', 'pass', R),
  (M, 'if low > 0:\n            return low', 'return low', K),
 ]
 def one(i):
