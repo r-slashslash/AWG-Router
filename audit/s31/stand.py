@@ -192,7 +192,7 @@ class Prog:
         police = name == "own-police"
         conf = {"exits": [{"port": 10501, "host": PRX, "pport": 1080, "user": USER if auth else "", "password": PW if auth else "",
                            "rates": [0, 0] if police else [c * 125000 for c in cap], "limiter": "bucket" if name == "own-bucket" else "fair"}],
-                "warm": 8 if name == "own-warm" else 0, "udp": int(name == "own-u1"), "uthread": int(name == "own-u2"), "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "cc": "bbr" if name == "own-bbr" else "", "gso": name != "own-nogso", "fast": name != "own-slow",
+                "warm": 8 if name == "own-warm" else 0, "udp": {"own-u1": 1, "own-u3": 3}.get(name, 0), "uthread": int(name == "own-u2"), "pipe": {"own-pipe": 1, "own-early": 2}.get(name, 0), "cc": "bbr" if name == "own-bbr" else "", "gso": name != "own-nogso", "fast": name != "own-slow",
                 **({"with_sni": os.path.join(HERE, "..", "..")} if name == "own-sni" else {})}
         with open(f"{W}/own.json", "w") as f:
             json.dump(conf, f)

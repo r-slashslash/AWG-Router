@@ -1,2 +1,2 @@
-udp-1cpu | ubuntu-24.04 | GROUPS31=udp LINK=wg ONECPU=1 PROGS=hev,own,own-u1,own-u2
-udp | ubuntu-24.04 | GROUPS31=udp LINK=wg PROGS=hev,own,own-u1,own-u2
+udp-1cpu | ubuntu-24.04 | GROUPS31=udp LINK=wg ONECPU=1 PROGS=hev,own-u1,own-u3
+udp | ubuntu-24.04 | GROUPS31=udp LINK=wg PROGS=hev,own-u1,own-u3

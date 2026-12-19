@@ -9,6 +9,7 @@
 """
 import asyncio
 import collections
+import ctypes
 import errno
 import fcntl
 import gc
@@ -288,6 +289,7 @@ class Exit:
         self.pipe = conf.get("pipe", 0)        # 1 — приветствие, логин и запрос одной пачкой; 2 — и первые байты клиента
         self.gso, self.fast = conf.get("gso", True), conf.get("fast", True)
         self.mode = conf.get("udp", 0)         # 1 — свой поток и по пакету за событие, без GRO/GSO
+        self.batch = Batch() if self.mode == 3 else None
         if self.mode:
             self.gso = False
         self.flows, self.spoofs = {}, collections.OrderedDict()
@@ -466,6 +468,11 @@ class Exit:
                 self.spoofs.popitem(False)[1][0].close()
         return e[0]
 
+    @staticmethod
+    def err(s):
+        """Отложенная ошибка сокета (ICMP «порт недоступен») — прочитать, иначе событие повторялось бы вечно."""
+        s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+
     def prune(self, now):
         for k in [k for k, f in self.flows.items() if now - f.at > UDP_IDLE]:
             self.flows[k].close()
@@ -513,12 +520,100 @@ class UdpLoop(threading.Thread):
                     f()
 
 
+class Batch:
+    """Пачки UDP: recvmmsg и sendmmsg через ctypes — до 64 пакетов за вызов. Место пакета — 64 КБ (целая датаграмма), но память
+    занимают только тронутые страницы. Вверх: данные ложатся после места под заголовок SOCKS5; вниз — заголовок срезается адресом."""
+    N, S = 64, 65552
+
+    def __init__(self):
+        lib = ctypes.CDLL(None, use_errno=True)
+        self.rx, self.tx = lib.recvmmsg, lib.sendmmsg
+        self.rx.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
+        self.tx.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint, ctypes.c_int)
+        self.keep = []
+        import mmap
+        self.mm = mmap.mmap(-1, self.N * self.S)
+        self.buf = memoryview(self.mm)
+        base = self.addr(self.mm)
+        self.up_r, self.up_len, _ = self.vec(base + 10, 65536)
+        self.up_s, _, self.up_iov = self.vec(base, 0)
+        self.dn_r, self.dn_len, _ = self.vec(base, 65536)
+        self.dn_s, _, self.dn_iov = self.vec(base + 10, 0)
+
+    def addr(self, b):
+        c = (ctypes.c_char * len(b)).from_buffer(b)
+        self.keep.append(c)
+        return ctypes.addressof(c)
+
+    def vec(self, base, n):
+        iov, msg = bytearray(16 * self.N), bytearray(64 * self.N)
+        ia, ma = self.addr(iov), self.addr(msg)
+        for i in range(self.N):
+            struct.pack_into("QQ", iov, 16 * i, base + i * self.S, n)
+            struct.pack_into("QIxxxxQQQQixxxxIxxxx", msg, 64 * i, 0, 0, ia + 16 * i, 1, 0, 0, 0, 0)
+        return ma, memoryview(msg).cast("I"), memoryview(iov).cast("Q")
+
+    def up(self, c):
+        """От клиента к прокси: соединённый сокет потока c → связка."""
+        f, S, buf, ln, iov = c.f, self.S, self.buf, self.up_len, self.up_iov
+        k = self.rx(c.fd, self.up_r, self.N, 0x40, None)
+        if k <= 0:
+            if k < 0 and ctypes.get_errno() not in (errno.EAGAIN, errno.EINTR):
+                f.ex.err(c.s)
+            return
+        h, tot = c.h, 0
+        for i in range(k):
+            n = ln[16 * i + 14]
+            buf[i * S:i * S + 10] = h
+            iov[2 * i + 1] = n + 10
+            tot += n
+        lim = f.ex.lim[0]
+        if lim and not lim.udp(tot):
+            return
+        self.tx(f.ofd, self.up_s, k, 0x40)
+        f.at = time.monotonic()
+        f.ex.bytes[0] += tot
+
+    def down(self, f):
+        """От прокси к клиенту: ответы одного сайта подряд — одним вызовом с его соединённого сокета."""
+        S, buf, ln, iov, ex = self.S, self.buf, self.dn_len, self.dn_iov, f.ex
+        k = self.rx(f.ofd, self.dn_r, self.N, 0x40, None)
+        if k <= 0:
+            if k < 0 and ctypes.get_errno() not in (errno.EAGAIN, errno.EINTR):
+                ex.err(f.out)
+            return
+        i = tot = 0
+        while i < k:
+            o = i * S
+            key, j = bytes(buf[o + 4:o + 10]), i
+            while True:
+                n = ln[16 * j + 14]
+                iov[2 * j + 1] = max(0, n - 10)
+                tot += n
+                j += 1
+                if j == k or buf[j * S + 4:j * S + 10] != key:
+                    break
+            c = f.conns.get(key)
+            if c:
+                self.tx(c.fd, self.dn_s + 64 * i, j - i, 0x40)
+            else:
+                try:
+                    s = ex.spoof(key)
+                    for x in range(i, j):
+                        s.sendto(buf[x * S + 10:x * S + 10 + iov[2 * x + 1]], f.src)
+                except OSError:
+                    pass
+            i = j
+        f.at = time.monotonic()
+        ex.bytes[1] += tot
+
+
 U = None            # цикл UDP: LOOP или свой поток
 
 
 class Flow:
     """UDP одного адреса и порта клиента: одна связка с прокси на все его сайты."""
-    __slots__ = ("ex", "src", "ctl", "out", "wait", "at", "dead", "seen", "conns")
+    __slots__ = ("ofd", "ex", "src", "ctl", "out", "wait", "at", "dead", "seen", "conns")
 
     def __init__(self, ex, src):
         self.ex, self.src, self.ctl, self.out, self.wait, self.at = ex, src, None, None, [], 0.0
@@ -537,7 +632,9 @@ class Flow:
             if self.ex.gso:
                 o.setsockopt(17, UDP_GRO, 1)
             o.connect((self.ex.addr[0] if ip == "0.0.0.0" else ip, port))
-            U.add_reader(o.fileno(), self.on_out1 if self.ex.mode else self.on_out)
+            self.ofd = o.fileno()
+            B = self.ex.batch
+            U.add_reader(o.fileno(), (lambda: B.down(self)) if B else self.on_out1 if self.ex.mode else self.on_out)
             LOOP.add_reader(self.ctl.fileno(), self.on_ctl)
             for p in self.wait:
                 o.send(p)
@@ -658,7 +755,7 @@ class Flow:
 class Conn:
     """Живой поток клиент ↔ сайт: соединённый сокет с адресом сайта. Ядро отдаёт ему пакеты раньше общего сокета tproxy и без
     адресов в каждом, а с UDP_GRO — пачками."""
-    __slots__ = ("f", "s", "h", "b", "mv", "tail")
+    __slots__ = ("f", "s", "h", "fd", "b", "mv", "tail")
 
     def __init__(self, f, dst):
         self.f, self.h = f, b"\0\0\0\1" + dst
@@ -674,6 +771,11 @@ class Conn:
         except OSError:
             s.close()
             raise
+        self.fd = s.fileno()
+        if f.ex.batch:
+            B = f.ex.batch
+            U.add_reader(s.fileno(), lambda: B.up(self))
+            return
         if f.ex.mode:                               # заголовок SOCKS5 уже лежит перед местом для пакета: одна отправка без склейки
             self.b = bytearray(65536)
             self.b[:10] = self.h

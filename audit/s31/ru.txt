@@ -1,1 +1,1 @@
-GROUPS31=udp LINK=wg PROGS=direct,hev,own,own-u1,own-u2
+GROUPS31=udp LINK=wg PROGS=hev,own-u3,own-u1,own-u3,hev
