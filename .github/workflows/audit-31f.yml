@@ -1,0 +1,66 @@
+name: audit-31f old kernels
+on:
+  push:
+    branches: [audit-tmp-31f-kern]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Image, programs, python
+        run: |
+          mkdir -p out/bin
+          docker build -q -t awgr-prebuilt .
+          docker save awgr-prebuilt | gzip -1 > out/image.tgz
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." out/bin/; docker rm "$id" >/dev/null
+          done
+          docker run --rm --entrypoint sh awgr-prebuilt -c 'n=$(command -v nft); tar -ch /lib/ld-musl-x86_64.so.1 $n $(ldd $n | awk "{print \$3}" | grep ^/)' > out/nft.tar
+          python3 -m pip install -q uv
+          python3 -m uv python install 3.13 --install-dir "$PWD/out/py"
+          python3 -m pip install -q --target out/pyr pyroute2==0.9.7
+          ls -l out out/bin out/py
+          tar -C out -cf out.tar .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: out
+          path: out.tar
+          retention-days: 2
+  vm:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [focal, bullseye, jammy, bookworm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: out
+      - name: Boot
+        env:
+          OS: ${{ matrix.os }}
+        run: bash audit/kern/boot.sh "$OS"
+      - name: Setup
+        run: bash audit/kern/in.sh setup
+      - name: The road in the kernel
+        if: always()
+        run: bash audit/kern/in.sh road
+      - name: SOCKS5 exit and domain rules
+        if: always()
+        run: bash audit/kern/in.sh domains
+      - name: Container mode on real Docker
+        if: always()
+        run: bash audit/kern/in.sh router
+      - name: Host mode
+        if: always()
+        run: bash audit/kern/in.sh host
+      - name: Kernel log
+        if: always()
+        run: bash audit/kern/in.sh dmesg
