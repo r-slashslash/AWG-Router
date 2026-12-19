@@ -23,6 +23,7 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
 
 Настройки (файл 0600: в нём пароли прокси; перечитать — {"op": "reload"} или SIGHUP, испорченный — остаются прежние):
   {"version": 1, "beat": путь файла-пульса, "tcp_mem": [три числа ядра, страниц], "cc": "bbr",
+   "nets": [подсети клиентов: предел «на один адрес» — только для них, а не для соединений самого сервера],
    "exits": {id: {"ip", "port", "user", "password", "mark": метка сокетов к прокси, "burst": true|false,
                   "up": байт/с от клиентов, "down": к клиентам}},
    "limits": {номер: {"up", "down"}} — предел правила, один на все выходы,
@@ -34,7 +35,7 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
   {"op": "reload"} → {"ok": true, "cut": N, "failed": {порт: ошибка}} или {"ok": false, "error"};
   {"op": "stats"} → {"ok": true, "exits": {id: {"up", "down" — байт с запуска, "tcp", "udp" — открыто, "fails", "error",
       "error_age", "burst"}}, "ports": [порты], "conf": отпечаток файла, …};
-  {"op": "conns", "clients": [адрес]} → {"ok": true, "conns": [[клиент, сайт, выход], …]};
+  {"op": "conns", "clients": [адрес]} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт сайта], …]};
   {"op": "cut", "exits": [id], "clients": [адрес], "conns": [[клиент, сайт], …]} → {"ok": true, "cut": N} — оборвать: всё
       через эти выходы, всё этих клиентов, эти пары. **Смена пути без cut открытое не переводит** — ни TCP, ни UDP с
       соединённым сокетом: ядро отдаёт пакеты ему раньше, чем спрашивает маршрут.
@@ -177,6 +178,11 @@ def family(ip: str) -> int:
     return socket.AF_INET6 if ":" in ip else socket.AF_INET
 
 
+def whole(s: socket.socket) -> None:
+    """Датаграмма больше, чем проходит по дороге, делится, а не пропадает."""
+    s.setsockopt(*((socket.IPPROTO_IPV6, IPV6_MTU_DISCOVER) if s.family == socket.AF_INET6 else (socket.SOL_IP, IP_MTU_DISCOVER)), 0)
+
+
 def big(s: socket.socket) -> None:
     for way in (0, 1):
         for opt in (tcpmem.SO_FORCE[way], tcpmem.SO_PLAIN[way]):
@@ -224,6 +230,7 @@ class Conf:
         self.beat = d.get("beat") or ""
         self.tcp_mem = d.get("tcp_mem")
         self.cc = str(d.get("cc") or "")
+        self.nets = [ipaddress.ip_network(n) for n in d.get("nets") or ()]
         self.exits, self.limits, self.listen = {}, {}, {}
         for uid, e in (d.get("exits") or {}).items():
             user, pw = str(e.get("user") or "").encode(), str(e.get("password") or "").encode()
@@ -547,10 +554,11 @@ class Pump:
 
 class Session:
     """Соединение клиента: пока открывается прокси — Dial, потом две стороны."""
-    __slots__ = ("prog", "ex", "lim", "cli", "px", "client", "site", "dial", "pumps", "halves", "lost", "timer", "closed", "hot", "took")
+    __slots__ = ("prog", "ex", "lim", "cli", "px", "client", "site", "sport", "dial", "pumps", "halves", "lost", "timer", "closed", "hot",
+                 "took")
 
     def __init__(self, prog: "Program", port: "Port", cli: socket.socket, client: str, site: tuple):
-        self.prog, self.ex, self.lim, self.cli, self.client, self.site = prog, port.ex, port.lim, cli, client, site[0]
+        self.prog, self.ex, self.lim, self.cli, self.client, (self.site, self.sport) = prog, port.ex, port.lim, cli, client, site
         self.px = self.dial = self.lost = self.timer = None
         self.pumps: tuple = ()
         self.halves, self.closed, self.hot, self.took = 0, False, False, [0, 0]
@@ -1014,8 +1022,7 @@ class Flow:
             o = self.out = socket.socket(family(ip), socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
             if self.ex.mark:
                 o.setsockopt(socket.SOL_SOCKET, SO_MARK, self.ex.mark)
-            # с заголовком SOCKS5 датаграмма длиннее, чем слал клиент: пусть делится, а не пропадает
-            o.setsockopt(*((socket.IPPROTO_IPV6, IPV6_MTU_DISCOVER) if o.family == socket.AF_INET6 else (socket.SOL_IP, IP_MTU_DISCOVER)), 0)
+            whole(o)                          # с заголовком SOCKS5 она длиннее, чем слал клиент
             big(o)
             o.connect((ip, port))
         except OSError as e:
@@ -1112,6 +1119,7 @@ class Conn:
         try:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             transparent(s)
+            whole(s)
             big(s)
             s.bind(of_key(key))
             s.connect(f.src)
@@ -1220,7 +1228,7 @@ class UdpLoop(threading.Thread):
 
     def new_flow(self, ex: "Exit", src: tuple) -> Flow:
         mine = self.per.setdefault(src[0], set())
-        for pool, most in ((mine, UDP_CLIENT), (self.flows.values(), UDP_FLOWS)):
+        for pool, most in ((mine, UDP_CLIENT if self.prog.ours(src[0]) else UDP_FLOWS), (self.flows.values(), UDP_FLOWS)):
             if len(pool) >= most:
                 min(pool, key=lambda f: f.at).close()      # мест нет — уходит та, что молчит дольше всех
         f = self.flows[(ex, src)] = Flow(self, ex, src)
@@ -1246,6 +1254,7 @@ class UdpLoop(threading.Thread):
                 try:
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     transparent(s)
+                    whole(s)
                     s.bind(of_key(key))
                 except OSError:
                     s.close()
@@ -1565,11 +1574,16 @@ class Program:
             if site == port.addr or site[0].startswith("127."):
                 self.st["stray"] += 1         # пришли прямо на порт, а не через правила
                 reset(c)
-            elif self.count >= SESSIONS_MAX or self.clients.get(peer[0], 0) >= CLIENT_MAX:
+            elif self.count >= SESSIONS_MAX or self.clients.get(peer[0], 0) >= CLIENT_MAX and self.ours(peer[0]):
                 self.st["refused"] += 1
                 reset(c)
             else:
                 Session(self, port, c, peer[0], site)
+
+    def ours(self, ip: str) -> bool:
+        """Адрес клиента, а не самого сервера: посредник правил по доменам ведёт отсюда соединения сразу всех клиентов."""
+        a = ipaddress.ip_address(ip)
+        return not self.conf.nets or any(a in n for n in self.conf.nets if n.version == a.version)
 
     def associate(self, f: Flow) -> None:
         """Связка UDP для потока f: рукопожатие — здесь, готовый сокет — в поток UDP."""
@@ -1596,10 +1610,10 @@ class Program:
 
     def conns(self, clients) -> list:
         want = {str(x) for x in clients}
-        out = {(s.client, s.site, uid) for uid, ex in self.exits.items() for s in ex.sessions if s.client in want}
+        out = {(s.client, s.site, uid, socket.IPPROTO_TCP, s.sport) for uid, ex in self.exits.items() for s in ex.sessions if s.client in want}
         for f in list(self.udp.flows.values()):           # другой поток: копии словарей
             if f.src[0] in want:
-                out |= {(f.src[0], of_key(k)[0], f.ex.uid) for k in list(f.conns)}
+                out |= {(f.src[0], ip, f.ex.uid, socket.IPPROTO_UDP, port) for ip, port in map(of_key, list(f.conns))}
         return sorted(map(list, out))
 
     def stats(self) -> dict:

@@ -88,8 +88,49 @@ table ip {T} {{
 """
 
 
+def acct_sox_marker(wg_iface) -> str:
+    return f"awgr-acct-sox {ACCT_VER} {ifkey(wg_iface)}"
+
+
+# соединения своих выходов SOCKS5 у самого сервера: пакет клиента к чужому адресу, который отдан программе (tproxy), и её ответ с
+# этого чужого адреса. Посредник правил по доменам и DNS на сервере сюда не попадают: у них адрес сервера
+SOX_UP, SOX_DOWN = "fib daddr type unicast", "fib saddr type unicast"
+
+
+def acct_sox(wg_iface) -> str:
+    """Учёт выходов SOCKS5 в той же таблице (этап 3.1, часть 3б): их соединения кончаются на самом сервере — в forward их нет.
+    Ключ — адрес клиента и метка выхода из conntrack (её ставит c_socks). Только когда такой выход есть: остальным таблица — байт
+    в байт прежняя. Наборы со счётчиками остаются, цепочки пишутся заново."""
+    T, w = ACCT_TABLE, ifm(wg_iface)
+    out = [f"table ip {T} {{}}"]
+    for name in ("up_m", "down_m"):
+        out.append(f"add set ip {T} {name} {{ type ipv4_addr . mark; size 65535; flags dynamic; }}")
+    for hook in ("input", "output"):
+        out += [f"add chain ip {T} c_acct_{hook} {{ type filter hook {hook} priority filter + 10; policy accept; }}",
+                f"flush chain ip {T} c_acct_{hook}"]
+    out.append(f'add rule ip {T} c_acct_input iifname {w} {SOX_UP} update @up_m {{ ip saddr . ct mark counter }} '
+               f'comment "{acct_sox_marker(wg_iface)}"')
+    out.append(f"add rule ip {T} c_acct_output oifname {w} {SOX_DOWN} update @down_m {{ ip daddr . ct mark counter }}")
+    return "\n".join(out) + "\n"
+
+
+def acct_has_sox(data: dict, wg_iface) -> bool:
+    marker = acct_sox_marker(wg_iface)
+    return any(isinstance(x, dict) and isinstance(x.get("rule"), dict) and x["rule"].get("comment") == marker
+               for x in (data.get("nftables") or [] if isinstance(data, dict) else []))
+
+
+def _acct_out(key) -> str | None:
+    """Второй элемент ключа учёта → интерфейс «другой стороны»: имя — как есть, метка выхода SOCKS5 — имя его номера (awgrN; решение
+    QUIC по имени держит в метке ещё и QUIC_CT_BIT). Другая метка — не выход: не считать."""
+    if isinstance(key, str):
+        return key
+    n = (key & ~config.QUIC_CT_BIT) - config.MARK_BASE if isinstance(key, int) and not isinstance(key, bool) else 0
+    return f"{config.IFACE_PREFIX}{n}" if 1 <= n <= config.MAX_UPSTREAMS else None
+
+
 def parse_acct(data: dict, wg_iface) -> dict[tuple[str, str], list[int]] | None:
-    """`nft -j list table ip awgr_acct` → {(ip, интерфейс): [от клиента, к клиенту]}.
+    """`nft -j list table ip awgr_acct` → {(ip, интерфейс): [от клиента, к клиенту]}; выход SOCKS5 — под именем awgrN.
     None — таблица не наша или устарела (нужно пересоздать)."""
     items = data.get("nftables") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -101,9 +142,9 @@ def parse_acct(data: dict, wg_iface) -> dict[tuple[str, str], list[int]] | None:
     out: dict[tuple[str, str], list[int]] = {}
     for x in items:
         s = x.get("set") if isinstance(x, dict) else None
-        if not isinstance(s, dict) or s.get("table") != ACCT_TABLE or s.get("name") not in ("up", "down"):
+        if not isinstance(s, dict) or s.get("table") != ACCT_TABLE or s.get("name") not in ("up", "down", "up_m", "down_m"):
             continue
-        i = 0 if s["name"] == "up" else 1
+        i = 0 if s["name"].startswith("up") else 1
         for e in s.get("elem") or []:
             e = e.get("elem") if isinstance(e, dict) else None
             if not isinstance(e, dict):
@@ -111,10 +152,11 @@ def parse_acct(data: dict, wg_iface) -> dict[tuple[str, str], list[int]] | None:
             key = (e.get("val") or {}).get("concat") if isinstance(e.get("val"), dict) else None
             cnt = e.get("counter") or {}
             b = cnt.get("bytes") if isinstance(cnt, dict) else None
-            if not (isinstance(key, list) and len(key) == 2 and all(isinstance(k, str) for k in key)
-                    and isinstance(b, int) and b >= 0):
+            if not (isinstance(key, list) and len(key) == 2 and isinstance(key[0], str) and isinstance(b, int) and b >= 0):
                 continue
-            out.setdefault((key[0], key[1]), [0, 0])[i] = b
+            dev = _acct_out(key[1])
+            if dev:
+                out.setdefault((key[0], dev), [0, 0])[i] += b      # выход SOCKS5: обычные соединения и QUIC по имени — вместе
     return out
 
 
@@ -126,12 +168,13 @@ def racct_marker(wg_iface) -> str:
     return f"awgr-racct {RACCT_VER} {ifkey(wg_iface)}"
 
 
-def racct_ruleset(wg_iface, slots) -> str:
+def racct_ruleset(wg_iface, slots, sox: bool = False) -> str:
     """Учёт трафика по правилам (1.24.0): счётчик на пару «адрес клиента + номер правила» по метке соединения
     (ct label), которую ставят цепочки политик (_policy_chain с labels). Отдельная таблица, как awgr_acct: основная
     пересоздаётся при каждой правке, а эта — никогда. Строки по номерам правил меняются (их столько, сколько
     номеров в политиках), поэтому цепочки очищаются и пишутся заново, а наборы со счётчиками остаются (add —
-    без ошибки, если набор уже есть). Только считает: на путь пакетов не влияет."""
+    без ошибки, если набор уже есть). Только считает: на путь пакетов не влияет.
+    sox — есть выход SOCKS5: его соединения — в input и output (acct_sox)."""
     T, w = RACCT_TABLE, ifm(wg_iface)
     out = [f"table ip {T} {{}}"]
     for name in ("up", "down"):
@@ -142,6 +185,10 @@ def racct_ruleset(wg_iface, slots) -> str:
         out.append(f"flush chain ip {T} {c}")
     out.append(f'add rule ip {T} c_racct iifname {w} oifname != {w} jump r_up comment "{racct_marker(wg_iface)}"')
     out.append(f'add rule ip {T} c_racct oifname {w} iifname != {w} jump r_down')
+    if sox:
+        for hook, who in (("input", f"iifname {w} {SOX_UP} jump r_up"), ("output", f"oifname {w} {SOX_DOWN} jump r_down")):
+            out += [f"add chain ip {T} c_racct_{hook} {{ type filter hook {hook} priority filter + 11; policy accept; }}",
+                    f"flush chain ip {T} c_racct_{hook}", f"add rule ip {T} c_racct_{hook} {who}"]
     for k in sorted({int(x) for x in slots}):
         out.append(f"add rule ip {T} r_up ct label {k} update @up {{ ip saddr . {k:#x} counter }} return")
         out.append(f"add rule ip {T} r_down ct label {k} update @down {{ ip daddr . {k:#x} counter }} return")
@@ -508,7 +555,7 @@ def _lim_label(j: int) -> str:
             f"ct label set {config.RULE_LIM_BASE + j} ct label set {config.RULE_LIM_ANY}\n")
 
 
-def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool) -> list[str]:
+def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: bool = False) -> list[str]:
     """Ограничение скорости правил (1.24.0). Предел — общий «limit» на правило и сторону; пакеты сверх него
     отбрасываются там, куда приходят: от клиента (транзитные — forward, к sniproxy.py — input) и из сети (транзитные к
     клиенту — forward, ответы сайтов посреднику — input). Потеря при приёме для отправителя — обычная потеря в сети:
@@ -517,7 +564,9 @@ def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool) -> list[
     c_rlim_out (labels, даже без ограничений: на неё полагается номер в метках сокетов посредника, см. _rlim_key) —
     номер ограничения из метки сокета sniproxy.py → метки соединения, биты снимаются (и служебная RULE_LIM_TAG у сокетов
     без своей метки); type route: с исходной меткой маршрут выбирается заново, до c_output. Только метки панели
-    (_own_lim): на сервере «на хосте» цепочка видит пакеты всех программ, а Tailscale держит в тех же битах свои метки."""
+    (_own_lim): на сервере «на хосте» цепочка видит пакеты всех программ, а Tailscale держит в тех же битах свои метки.
+    sox — есть выход SOCKS5: предел правила на его дороге держит сама программа (порт пары «выход, номер»), и здесь её соединения
+    — мимо: и с клиентом (к посреднику — только перенаправленные, dnat), и с самим сервером (через lo)."""
     out = []
     if labels:
         strip = 0xFFFFFFFF ^ config.RULE_LIM_MASK
@@ -529,15 +578,17 @@ def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool) -> list[
     if not limits:
         return out
     fw, inp = [], []
+    inner = ifm([*ifaces(wg), "lo"] if sox else wg)
     wg = ifm(wg)
+    mine = "ct status dnat " if sox else ""
     for j, (down, up) in sorted(limits.items()):
         lab = f"ct label {config.RULE_LIM_BASE + j}"
         if up:
             fw.append(f'\t\tiifname {wg} {lab} limit name "rl_{j}_u" drop')
-            inp.append(f'\t\tiifname {wg} {lab} limit name "rl_{j}_u" drop')
+            inp.append(f'\t\tiifname {wg} {mine}{lab} limit name "rl_{j}_u" drop')
         if down:
             fw.append(f'\t\toifname {wg} {lab} limit name "rl_{j}_d" drop')
-            inp.append(f'\t\tiifname != {wg} {lab} limit name "rl_{j}_d" drop')
+            inp.append(f'\t\tiifname != {inner} {lab} limit name "rl_{j}_d" drop')
     out.append("\tchain rl_f {\n" + "\n".join(fw) + "\n\t}")
     out.append("\tchain rl_i {\n" + "\n".join(inp) + "\n\t}")
     # до c_forward и до учёта (racct — filter + 11): отброшенное не считается
@@ -577,6 +628,42 @@ def _dns_rules(names: list[str], w: str, dns_to) -> tuple[list[tuple[str, str]],
     return [(f'iifname "{n}" ', a) for n, a in dns_of.items()], list(names)
 
 
+def sox_chains(wg_iface, ups: list[dict], reject: bool = True) -> list[str]:
+    """Дорога выходов SOCKS5 (этап 3.1, часть 3б; DEVELOPMENT.md, «SOCKS5 exits of our own»). ups — выходы с "sox": {"port": порт
+    программы | None, "lims": {номер ограничения: порт}}. Пакет с меткой такого выхода маршрут ведёт на этот же сервер (таблица
+    выхода — `local default dev lo`): наружу мимо выхода ему уйти некуда. Здесь он отдаётся сокету программы, нет программы или
+    порта — отказ сразу.
+
+    c_socks — после всех подмен адреса (DNS на сервере, посредник, порты Docker: dstnat … dstnat + 10). По строкам:
+      * перенаправленное ими и адреса самого сервера — мимо, как у остальных выходов;
+      * «пакет велик» и другие ошибки ICMP о соединениях программы (их шлёт вход: у его туннеля MTU меньше, чем у связи) — ей же:
+        иначе большие пакеты к такому клиенту пропадали бы молча, соединение висело;
+      * «Блокировать» — отказ уже здесь: пакет живого соединения ядро отдаёт сокету программы раньше, чем дойдёт до c_forward;
+      * метка выхода — в conntrack: по ней ответ программы считается в трафик этого выхода (acct_sox).
+    c_socks_out — с выхода к клиентам только ответы (как строка `iifname "awgr*"` в c_forward, Ч3б.10): повтор последних данных
+    программой после смены пути завёл бы запись «сайт → клиент», и пакеты клиента пошли бы по ней со своим внутренним адресом.
+    reject — ядро умеет отказ в prerouting (5.9+); нет — пакет пропадает молча."""
+    w = ifm(wg_iface)
+    marks = sorted(mark_for(u["num"]) for u in ups)
+    every = ", ".join(f"{m:#x}" for m in marks)
+    known = ", ".join(f"{m:#x}" for m in [*marks, *(m | config.QUIC_CT_BIT for m in marks)])
+    no = "reject with icmp type admin-prohibited" if reject else "drop"
+    out = ["\tchain c_socks {", "\t\ttype filter hook prerouting priority dstnat + 20; policy accept;",
+           "\t\tct status dnat return", "\t\tfib daddr type local return",
+           f"\t\tiifname {w} meta l4proto icmp ct state related ct mark {{ {known} }} meta mark set {marks[0]:#x} accept",
+           f"\t\tiifname {w} meta mark {config.MARK_BLOCK:#x} {no}", f"\t\tmeta mark != {{ {every} }} return",
+           f"\t\tct mark & {config.QUIC_CT_BIT:#x} == 0x0 ct mark set meta mark"]
+    for u in sorted(ups, key=lambda x: x["num"]):
+        m, s = mark_for(u["num"]), u["sox"]
+        rows = [(f"ct label {config.RULE_LIM_BASE + int(j)} ", p) for j, p in sorted((s.get("lims") or {}).items())] + [("", s.get("port"))]
+        out += [f"\t\tmeta mark {m:#x} {lab}meta l4proto {{ tcp, udp }} tproxy to 127.0.0.1:{int(p)} accept" for lab, p in rows if p]
+    if reject:
+        out.append("\t\tmeta l4proto tcp reject with tcp reset")
+    out += [f"\t\t{no}", "\t}", "\tchain c_socks_out {", "\t\ttype filter hook output priority filter; policy accept;",
+            f"\t\toifname {w} ct state new fib saddr type != local drop", "\t}"]
+    return ["\n".join(out)]
+
+
 def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              global_policy: dict, client_policies: dict[str, dict], sniff_port: int | None = None,
              balance: set[int] | frozenset = frozenset(),
@@ -584,7 +671,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
              link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(),
-             bal_wait=()) -> str:
+             bal_wait=(), sox_reject: bool = True) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -635,6 +722,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     программа DNS слушает адреса всех серверов (один DNS на все протоколы — этап 2.4, часть 2б), запросы клиентов с
     интерфейса — к адресу его сервера; адреса пока нет (None) — к первому известному. Одинаковые адреса у всех — прежний
     текст.
+    upstreams — {"num", "snat", "mtu", "no_quic"}; выход SOCKS5 — ещё "sox" (sox_chains; sox_reject — её reject).
     hold — правила «до панели» (файл сервера, без туннелей: выходы в блок): первая строка c_prerouting с отметкой HOLD_MARK.
     По ней проход панели узнаёт, что вместо её набора стоят они (служба сервера загрузила свой файл, пока таблицы панели не
     было), — и ставит свой, даже когда его текст не менялся."""
@@ -644,6 +732,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     # DNS на сервере (этап 2.3, часть 1в): [(«эти клиенты», адрес)]; у всех один — одной строкой
     dns_rules, dns_ifs = _dns_rules(names, w, dns_to)
     up_nums = {u["num"] for u in upstreams}
+    sox = [u for u in upstreams if u.get("sox")]
+    tuns = [u for u in sorted(upstreams, key=lambda x: x["num"]) if not u.get("sox")]      # у выхода SOCKS5 туннеля нет
     alive = sorted(n for n in balance if n in up_nums)
     policies, client_map = layout(global_policy, client_policies, up_nums, balance)
     by_proto = proto_lines(client_map, groups)
@@ -793,12 +883,14 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         "reject with icmp type admin-prohibited",
         *_addr_guard(addrs, "reject with icmp type admin-prohibited"),
     ]
-    for u in sorted(upstreams, key=lambda x: x["num"]):
+    for u in tuns:
         ifn = f"{config.IFACE_PREFIX}{u['num']}"
         fwd += [_mss(f'oifname "{ifn}"', u), _mss(f'iifname "{ifn}"', u)]
     fwd.append("\t}")
     out.append("\n".join(fwd))
-    out.extend(_limit_chains(wg_iface, limits, labels))
+    out.extend(_limit_chains(wg_iface, limits, labels, bool(sox)))
+    if sox:
+        out += sox_chains(wg_iface, sox, sox_reject)
 
     if quic:
         # первые пакеты новых соединений QUIC клиентов с правилами по доменам — в очередь ядра
@@ -867,7 +959,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
             out.append(_sticky_chain(f"oqb_u{n}", n, alive))
         # MSS clamp для соединений sniproxy.py: они локальные (output), а не транзитные, поэтому
         # правило из c_forward их не видит — без него SYN объявит MSS 1460 под MTU туннеля ~1280
-        mss = [_mss(f'oifname "{config.IFACE_PREFIX}{u["num"]}"', u) for u in sorted(upstreams, key=lambda x: x["num"])]
+        mss = [_mss(f'oifname "{config.IFACE_PREFIX}{u["num"]}"', u) for u in tuns]
         if mss:
             out.append("\tchain c_mss_out {\n\t\ttype filter hook postrouting priority mangle; policy accept;\n"
                        + "\n".join(mss) + "\n\t}")
@@ -913,8 +1005,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 
     post = ["\tchain c_postrouting {",
             "\t\ttype nat hook postrouting priority srcnat - 1; policy accept;"]
-    for u in sorted(upstreams, key=lambda x: x["num"]):
-        if not u.get("snat"):          # SOCKS5: соединения завершает hev-socks5-tunnel, SNAT не нужен
+    for u in tuns:
+        if not u.get("snat"):
             continue
         ifn = f"{config.IFACE_PREFIX}{u['num']}"
         # адрес туннеля не назначаем на интерфейс (он часто пересекается с подсетью

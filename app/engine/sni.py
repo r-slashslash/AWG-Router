@@ -34,12 +34,15 @@ class SniMixin:
             if config.DRY_RUN:
                 continue
             for name, d, hung in (("sniproxy", self.sni, self._sni_hung),
-                                  ("dnsproxy", getattr(self, "dns", None), getattr(self, "_dns_hung", None))):
+                                  ("dnsproxy", getattr(self, "dns", None), getattr(self, "_dns_hung", None)),
+                                  ("socksout", self.sox, self._sox_hung)):
                 if not d or d.proc.poll() is None and not hung():
                     continue
                 if d.proc.poll() is None:
                     log.warning("%s: no heartbeat, killing", name)
                     d.proc.kill()
+                self.wake.set()
+            if self._sox_due():
                 self.wake.set()
 
     def sni_stats(self) -> dict:
@@ -192,7 +195,7 @@ class SniMixin:
         acct = u["id"] if u else None           # для учёта трафика выхода (sniproxy считает байты)
         if pc and pc.kind == "socks5":
             try:
-                mark = self.exit_mark(st, u)    # «Подключаться с адреса» выхода, как у hev (1.25.0, П32)
+                mark = self.exit_mark(st, u)    # «Подключаться с адреса» выхода (1.25.0, П32)
             except Exception:  # noqa: BLE001 — адресу нет номера: выход и так лежит (bind_ok), не с адреса системы
                 return {"block": True}
             return {"socks": {"ip": (r.socks_ip if r and r.socks_ip else pc.socks["host"]), "port": pc.socks["port"],
@@ -228,35 +231,7 @@ class SniMixin:
         self.traffic.update_sni(s["pid"], s["bytes"], valid, pk_of,
                                 rule_of=self.rule_keys(st) if self.labels_on() else None, own=self._own_traffic())
 
-    def _sni_shared(self, st: dict, rates: dict) -> dict:
-        """Общий предел туннеля выхода SOCKS5 и соединений sniproxy.py через прокси: {id выхода:
-        {"0" — отдача | "1" — загрузка: {"iface", "dev", "cap", "tc"}}}. dev — где стоит очередь tc
-        этой стороны (awgrN или его ifb), tc — команда смены её скорости (shaping.cap_change)."""
-        out = {}
-        for u in st["upstreams"]:
-            r = self.rt.get(u["id"])
-            if not r or u["id"] not in rates:
-                continue
-            try:
-                if self.parsed(u).kind != "socks5":
-                    continue
-            except Exception:  # noqa: BLE001
-                continue
-            dirs = {}
-            for i, key, dev in ((0, "rate_up", r.iface), (1, "rate_down", shaping.ifb_for(r.num))):
-                m = shaping.mbit(u.get(key))
-                if m:
-                    dirs[str(i)] = {"iface": r.iface, "dev": dev, "cap": rates[u["id"]][i],
-                                    "tc": shaping.cap_change(dev, m)}
-            if dirs:
-                out[u["id"]] = dirs
-        return out
-
     def _stop_sni(self) -> None:
-        # доли туннелей, которые делил посредник, — заново из настроек (панель пересоздаст очереди)
-        for dev in self._sni_shared_devs:
-            self._shape.pop(dev, None)
-        self._sni_shared_devs = set()
         d, self.sni = self.sni, None
         if d and d.proc.poll() is None:
             d.proc.terminate()
@@ -304,6 +279,8 @@ class SniMixin:
             self._input_rule(t, "add")
         if getattr(self, "dns", None) is not None:
             self._input_rule(t, "add", [("udp", 53), ("tcp", 53)])
+        if self.sox is not None:
+            self._sox_input(t, "add")
         self._input_ifs = ifs
 
     def _sni_hung(self) -> bool:
@@ -403,11 +380,9 @@ class SniMixin:
         bps = lambda v: int((shaping.mbit(v) or 0) * 125_000)
         rates = {u["id"]: [bps(u.get("rate_up")), bps(u.get("rate_down"))] for u in st["upstreams"]
                  if shaping.mbit(u.get("rate_up")) or shaping.mbit(u.get("rate_down"))}
-        shared = self._sni_shared(st, rates)
-        self._sni_shared_devs = {d["dev"] for dirs in shared.values() for d in dirs.values()}
         cfg = {"listen": listen if len(listens) == 1 else listens, "port": config.SNI_PROXY_PORT, "clients": net,
                "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
-               "lists": files, "cidrs": cidrs, "rates": rates, "shared": shared,
+               "lists": files, "cidrs": cidrs, "rates": rates,
                # общие политики протоколов, которые не как у AmneziaWG (этап 3.1, часть 2), — по подсети клиента; тогда и личные —
                # все, и без правил по доменам: иначе такой клиент нашёлся бы в политике своего протокола
                "client_policy": {ip: n for ip, n in client_map.items() if not ip.startswith("@") and (n in marks or by_net)},

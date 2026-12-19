@@ -1,4 +1,4 @@
-"""Туннели к выходам (AmneziaWG — awgrN, SOCKS5 — hev-socks5-tunnel): запуск и остановка, движок
+"""Туннели к выходам (AmneziaWG — awgrN; выходы SOCKS5 — общая программа, engine/sox.py): запуск и остановка, движок
 выходов (модуль ядра или amneziawg-go), их живость по рукопожатиям, повторный разбор имён, счётчики трафика и квоты."""
 from __future__ import annotations
 
@@ -113,32 +113,31 @@ class TunnelsMixin:
                 r.proc.wait(5)
             except subprocess.TimeoutExpired:
                 r.proc.kill()
+        if r.kind == "socks5":
+            return                  # его соединения закроет программа, когда прочитает настройки без него (_sync_sox)
         t = self.target
         if t and t.key == r.target_key:
             t.ns(["ip", "link", "del", r.iface], check=False)
-        for p in (f"{SOCK_DIR}/{r.iface}.sock", os.path.join(RUN_DIR, f"{r.iface}.yml")):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+        try:
+            os.remove(f"{SOCK_DIR}/{r.iface}.sock")
+        except OSError:
+            pass
 
     def _stop_all(self) -> None:
         for uid in list(self.rt):
             self._stop_up(uid)
+        self._stop_sox()
 
     def _start_up(self, t: system.Target, uid: str, u: dict, pc: awgconf.UpstreamConf,
                   conf_hash: str, mark: int = 0) -> None:
-        r = UpRT(u["num"], conf_hash, t.key)
+        r = UpRT(u["num"], conf_hash, t.key, pc.kind)
         r.mark = mark               # «Подключаться с адреса» (1.25.0): метка внешних пакетов туннеля, 0 — адрес системы
         ifn = r.iface
         t.ns(["ip", "link", "del", ifn], check=False)
         if pc.kind == "socks5":
-            self._start_socks(t, r, u, pc)
+            self._start_socks(t, r, pc)
             self.rt[uid] = r
             self._socks_res.pop(uid, None)
-            t.ns(["ip", "addr", "replace", f"169.254.200.{u['num']}/32", "dev", ifn], check=False)
-            t.ns(["ip", "link", "set", ifn, "up"], check=False)
-            t.ns(["sysctl", "-qw", f"net.ipv4.conf.{ifn}.rp_filter=2"], check=False)
             self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
             return
         setconf = pc.setconf
@@ -346,14 +345,11 @@ class TunnelsMixin:
             raise system.SysError(Msg("sys.no_v6_container" if t.kind == "container" else "sys.no_v6_route",
                                       ip=ip))
 
-    def _start_socks(self, t: system.Target, r: UpRT, u: dict, pc: awgconf.UpstreamConf) -> None:
-        """hev-socks5-tunnel в сети сервера: создаёт TUN awgrN и отправляет всё из него в прокси."""
+    def _start_socks(self, t: system.Target, r: UpRT, pc: awgconf.UpstreamConf) -> None:
+        """Выход SOCKS5: адрес прокси (имя разбирает панель) и умеет ли ядро его дорогу. Соединения ведёт общая программа — она
+        узнает о выходе в этом же проходе (_sync_sox)."""
         if config.DRY_RUN:
             return
-        if not os.path.exists("/proc/sys/net/ipv6"):
-            # hev-socks5-tunnel открывает сокеты AF_INET6 (IPv4 внутри них): нужна поддержка
-            # IPv6 в ядре; выключенный sysctl disable_ipv6 не мешает, мешает загрузка с ipv6.disable=1
-            raise system.SysError(Msg("sys.socks_no_ipv6"))
         host = pc.socks["host"]
         if host in getattr(self, "_pre_failed", ()):   # уже ждали его в _prefetch_hosts
             raise system.SysError(Msg("socks.resolve", host=host))
@@ -362,44 +358,10 @@ class TunnelsMixin:
         except socks.SocksError as e:
             raise system.SysError(e.msg) from None
         self._v6_route(t, ip)
+        why = self.sox_probe(t)
+        if why not in ("reject", "drop"):
+            raise system.SysError(Msg("sys.socks_start_failed", iface=r.iface, detail=why))
         r.socks_ip = ip
-        path = os.path.join(RUN_DIR, f"{r.iface}.yml")      # в нём пароль прокси — только для root
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(socks.hev_config(r.iface, r.num, ip, pc.socks, mark=getattr(r, "mark", 0)))
-        logp = os.path.join(LOG_DIR, f"{r.iface}.log")
-        with open(logp, "w") as logf:
-            r.proc = subprocess.Popen(["nsenter", "-t", str(t.pid), "-n", "--", socks.HEV, path],
-                                      stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-        up = False
-        for _ in range(50):
-            if r.proc.poll() is not None:
-                break
-            links = self._links(t)
-            if links and r.iface in links:
-                up = True
-                break
-            time.sleep(0.1)
-        try:
-            os.remove(path)          # hev прочитал настройки при запуске
-        except OSError:
-            pass
-        if not up:
-            if r.proc.poll() is None:
-                r.proc.kill()
-            try:
-                r.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                pass
-            try:
-                with open(logp) as f:
-                    tail = f.read()[-300:].strip()
-            except OSError:
-                tail = ""
-            # hev молчит о части ошибок запуска (все — код 254): хотя бы код, чтобы было с чем разбираться
-            if not tail and r.proc.returncode is not None:
-                tail = f"exit code {r.proc.returncode}"
-            raise system.SysError(Msg("sys.socks_start_failed", iface=r.iface, detail=tail))
 
     def _links(self, t: system.Target) -> set[str] | None:
         """Интерфейсы сети сервера; None — не узнать (демо, `ip` завис): тогда живость туннелей по ним не проверяется.
@@ -454,7 +416,7 @@ class TunnelsMixin:
                 self._up_fail.pop(uid, None)            # настройки или сервер сменились — пробуем сразу
                 f = None
             r = self.rt.get(uid)
-            alive = bool(r) and (links is None or r.iface in links) and \
+            alive = bool(r) and (r.kind == "socks5" or links is None or r.iface in links) and \
                 (r.proc is None or r.proc.poll() is None)
             if r and alive and f and now - r.started >= FLAP_SECS:
                 self._up_fail.pop(uid, None)            # туннель держится — счёт неудач сначала
@@ -503,9 +465,9 @@ class TunnelsMixin:
         return f
 
     def _pass_dumps(self, t: system.Target, st: dict) -> tuple[dict | None, dict | None]:
-        """Состояние всех туннелей за проход одним вызовом каждого вида (а не по вызову на выход): `awg show
-        all dump` — рукопожатия и трафик выходов AWG, `ip -j -s link show` — счётчики туннелей SOCKS5.
-        None — не вышло: тогда каждый выход спрашивается отдельно, как раньше."""
+        """Состояние всех выходов за проход одним вопросом каждого вида (а не по вопросу на выход): `awg show
+        all dump` — рукопожатия и трафик выходов AWG, ответ программы выходов SOCKS5 — их счётчики и порты.
+        None — не вышло: выход AWG тогда спрашивается отдельно, как раньше."""
         if config.DRY_RUN or not self.rt:
             return None, None
         kinds = set()
@@ -516,7 +478,7 @@ class TunnelsMixin:
                 except Exception:  # noqa: BLE001
                     kinds.add("awg")
         awg_on, socks_on = len(kinds - {"socks5"}) > 0, "socks5" in kinds
-        dumps = links = None
+        dumps = stats = None
         if awg_on:
             if time.time() < getattr(self, "_awg_each_until", 0):
                 dumps = self._dump_each(t, st)      # общий ответ недавно завис: не ждать его 10 с каждый проход
@@ -531,13 +493,9 @@ class TunnelsMixin:
                     log.warning("awg show all: no answer in 10 s (a hung amneziawg-go?)")
                     self._awg_each_until = time.time() + AWG_ALL_RETRY
                     dumps = self._dump_each(t, st)
-        if socks_on:
-            try:
-                p = t.ns(["ip", "-j", "-s", "link", "show"], check=False, timeout=10)
-                links = {x.get("ifname"): x.get("stats64") or {} for x in json.loads(p.stdout or "[]")}
-            except (ValueError, AttributeError, subprocess.TimeoutExpired):
-                links = None                        # счётчики SOCKS5 — не сейчас; проход идёт дальше (Л3.06)
-        return dumps, links
+        if socks_on and self.sox is not None:
+            stats = self.sox_ask({"op": "stats"})
+        return dumps, stats
 
     def _dump_each(self, t: system.Target, st: dict) -> dict[str, dict]:
         """Рукопожатия каждого запущенного туннеля AWG своим `awg show <iface> dump` — все сразу, в своих потоках, с
@@ -590,7 +548,7 @@ class TunnelsMixin:
 
     def _update_health(self, t: system.Target, st: dict) -> None:
         now = time.time()
-        dumps, links = self._pass_dumps(t, st)
+        dumps, stats = self._pass_dumps(t, st)
         for u in st["upstreams"]:
             uid = u["id"]
             if not u.get("enabled", True):
@@ -612,7 +570,7 @@ class TunnelsMixin:
             except Exception:  # noqa: BLE001
                 kind = "awg"
             if kind == "socks5":
-                self._socks_health(t, u, r, now, links, st)
+                self._socks_health(t, u, r, now, stats, st)
                 continue
             if config.DRY_RUN and self._fake and r.iface not in self._fake.handshakes:
                 # в демо второй туннель «мёртвый», чтобы было видно резервирование
@@ -803,9 +761,9 @@ class TunnelsMixin:
                 self._rr_busy.discard(uid)
         threading.Thread(target=run, name=f"reresolve-{uid}", daemon=True).start()
 
-    def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, links: dict | None = None,
+    def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, stats: dict | None = None,
                       st: dict | None = None) -> None:
-        """Выход SOCKS5 работает, если жив hev-socks5-tunnel и недавняя проверка прокси прошла.
+        """Выход SOCKS5 работает, если его держит программа выходов (sox_alive) и недавняя проверка прокси прошла.
         Проверка идёт в фоне раз в минуту, чтобы не задерживать цикл. Неудача после удачи (или первая после запуска
         панели) сразу повторяется через CHECK_RETRY с, и выход лежит только после двух неудач подряд: купленные прокси
         иногда не отвечают на одно соединение из многих, и одна такая неудача уводила клиентов на резерв на минуту, с
@@ -816,15 +774,17 @@ class TunnelsMixin:
                                     "error": None if r.num != 2 else Msg("socks.timeout")}
         res = self._socks_res.get(uid)
         if (not res or now - res["at"] >= socks.CHECK_EVERY) and uid not in self._socks_busy:
-            # с того же адреса, с которого к прокси подключается hev (1.25.0)
-            conf = {**self.parsed(u).socks, **({"mark": r.mark} if getattr(r, "mark", 0) else {})}
+            # с того же адреса, с которого к прокси подключается программа (1.25.0); заодно — понимает ли он рукопожатие одной
+            # отправкой
+            conf = {**self.parsed(u).socks, "burst": True, **({"mark": r.mark} if getattr(r, "mark", 0) else {})}
             self._socks_busy.add(uid)
 
             ip = r.socks_ip if not config.DRY_RUN else None
 
             def run(uid=uid, conf=conf, ip=ip, prev=res):
+                got = None
                 try:
-                    # из сети сервера AWG, как hev: из сети панели прокси может быть виден иначе
+                    # из сети сервера AWG, как сама программа: из сети панели прокси может быть виден иначе
                     ask = lambda: socks.check_in(t, conf, ip) if ip else socks.check(conf)
                     got = ask()
                     if not got["ok"] and (prev is None or prev["ok"]):
@@ -833,32 +793,26 @@ class TunnelsMixin:
                     self._socks_res[uid] = got
                 finally:
                     self._socks_busy.discard(uid)
+                    learned = got.get("burst") if got else None         # None — не узнать: как было
+                    news = learned is not None and learned != r.burst
+                    if news:
+                        r.burst = learned
                     ok = bool((self._socks_res.get(uid) or {}).get("ok"))
-                    if ok != bool((self.health.get(uid) or {}).get("healthy")):
+                    if news or ok != bool((self.health.get(uid) or {}).get("healthy")):
                         self.trigger()      # состояние изменилось — пересчитать правила сразу
             threading.Thread(target=run, name=f"socks-{uid}", daemon=True).start()
-        alive = r.proc is None or r.proc.poll() is None
+        alive = config.DRY_RUN or self.sox_alive(uid, r, stats)
         healthy = bool(alive and res and res["ok"] and now - res["at"] < socks.CHECK_FRESH)
         prev = self.health.get(uid, {}).get("healthy")
-        rx = tx = 0
-        if not config.DRY_RUN:
-            try:
-                if links is not None and r.iface in links:      # из общего ответа прохода (_pass_dumps)
-                    st64 = links[r.iface]
-                else:
-                    p = t.ns(["ip", "-j", "-s", "link", "show", "dev", r.iface], check=False, timeout=10)
-                    st64 = (json.loads(p.stdout or "[]") or [{}])[0].get("stats64") or {}
-                # TUN со стороны ядра: rx — пришло от прокси (к клиентам), tx — ушло в прокси
-                rx, tx = st64.get("rx", {}).get("bytes", 0), st64.get("tx", {}).get("bytes", 0)
-            except (ValueError, IndexError, AttributeError, subprocess.TimeoutExpired):
-                pass
+        mine = ((stats or {}).get("exits") or {}).get(uid) or {}        # байты данных с запуска программы: к клиентам и от них
+        rx, tx = mine.get("down", 0), mine.get("up", 0)
         udp = self._socks_udp(t, uid, r, now) if healthy else None
         state = "up" if healthy else ("connecting" if not res and now - r.started < CONNECTING_SECS else "stale")
         self.health[uid] = {"state": state, "healthy": healthy, "iface": r.iface, "since": r.started, "udp": udp,
                             "kind": "socks5", "check_age": now - res["at"] if res else None,
                             "latency_ms": res["ms"] if res else None,
                             "error": res["error"] if res and not res["ok"] else
-                            (None if alive else Msg("socks.tunnel_down")),
+                            (None if alive else self.sox_error or Msg("socks.tunnel_down")),
                             "rx": rx, "tx": tx}
         if prev is not None and prev != healthy:
             self._exit_said(st or self.store.snapshot(), u, healthy)
@@ -904,10 +858,11 @@ class TunnelsMixin:
             return
         fresh = False
         p = t.ns(["nft", "-j", "list", "table", "ip", nftgen.ACCT_TABLE], check=False, timeout=20)
-        counters = None
+        counters, data = None, {}
         if p.returncode == 0:
             try:
-                counters = nftgen.parse_acct(json.loads(p.stdout or "{}"), system.client_ifaces(t))
+                data = json.loads(p.stdout or "{}")
+                counters = nftgen.parse_acct(data, system.client_ifaces(t))
             except ValueError:
                 counters = None
         if counters is None:
@@ -925,6 +880,7 @@ class TunnelsMixin:
                 return
             counters, fresh = {}, True
         self.acct_state, self.acct_error, self._acct_key = "ok", None, t.key
+        self._acct_sox(t, data if not fresh else {}, now)
         by_num = {u["num"]: u["id"] for u in st["upstreams"]}
         pfx = config.IFACE_PREFIX
 
@@ -934,6 +890,19 @@ class TunnelsMixin:
             return "direct"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
         self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic())
+
+    def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
+        """Есть выход SOCKS5 — в таблице учёта и его цепочки (nftgen.acct_sox): его соединения кончаются на самом сервере."""
+        ifs = system.client_ifaces(t)
+        if not self.sox_runs() or nftgen.acct_has_sox(data, ifs) or now < getattr(self, "_acct_sox_retry", 0.0):
+            return
+        path = os.path.join(RUN_DIR, "acct-sox.nft")
+        with open(path, "w") as f:
+            f.write(nftgen.acct_sox(ifs))
+        r = t.ns(["nft", "-f", path], check=False, timeout=60)
+        if r.returncode != 0:
+            self._acct_sox_retry = now + 3600
+            log.warning("traffic of SOCKS5 exits is not counted: %s", (r.stderr or r.stdout or "").strip()[-300:])
 
     # ------------------------------------------------- трафик по правилам (1.24.0)
     def rule_keys(self, st: dict):
@@ -987,12 +956,12 @@ class TunnelsMixin:
                 counters = nftgen.parse_racct(json.loads(p.stdout or "{}"), system.client_ifaces(t))
             except ValueError:
                 counters = None
-        want = (t.key, tuple(system.client_ifaces(t)), tuple(self.rule_slots(st)))
+        want = (t.key, tuple(system.client_ifaces(t)), tuple(self.rule_slots(st)), bool(self.sox_runs()))
         fresh = p.returncode != 0               # таблицы не было: всё в её счётчиках — новый трафик
         if counters is None or getattr(self, "_racct_slots", None) != want:
             path = os.path.join(RUN_DIR, "racct.nft")
             with open(path, "w") as f:
-                f.write(nftgen.racct_ruleset(list(want[1]), want[2]))
+                f.write(nftgen.racct_ruleset(list(want[1]), want[2], want[3]))
             r = t.ns(["nft", "-f", path], check=False, timeout=60)
             if r.returncode != 0:
                 err = (r.stderr or r.stdout or "").strip()[-300:]

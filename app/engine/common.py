@@ -55,8 +55,9 @@ def _trim_log(path: str) -> None:
 class UpRT:
     """Состояние запущенного туннеля."""
 
-    def __init__(self, num: int, conf_hash: str, target_key: str):
+    def __init__(self, num: int, conf_hash: str, target_key: str, kind: str = "awg"):
         self.num = num
+        self.kind = kind                        # awg — свой туннель awgrN | socks5 — в общей программе (engine/sox.py), туннеля нет
         self.iface = f"{config.IFACE_PREFIX}{num}"
         self.conf_hash = conf_hash
         self.target_key = target_key
@@ -66,6 +67,8 @@ class UpRT:
         self.engine = "go"                      # go (amneziawg-go) | kernel (модуль ядра amneziawg)
         self.reresolved = 0.0                   # когда последний раз заново разбирали имя из Endpoint
         self.mark = 0                           # метка внешних пакетов (подключение с исходящего адреса, 1.25.0)
+        self.burst: bool | None = None          # SOCKS5: прокси понимает рукопожатие одной отправкой (socks.burst_check)
+        self.sox_lost: float | None = None      # SOCKS5: с какого времени программа выход не держит (clock)
 
 
 class HelperRT:

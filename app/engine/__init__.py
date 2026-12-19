@@ -2,12 +2,12 @@
 
 Каждые RECONCILE_INTERVAL секунд (и сразу после изменений в панели):
   * находит контейнер Amnezia (если он перезапустился — всё создаётся заново);
-  * поднимает/гасит туннели awgrN к выходным серверам (AWG или прокси SOCKS5);
+  * поднимает/гасит туннели awgrN к выходным серверам и программу выходов SOCKS5;
   * держит sniproxy.py для правил по доменам;
   * проверяет «живость» туннелей по рукопожатиям и переключает на резерв;
   * генерирует и атомарно применяет nftables, синхронизирует ip rule / маршруты.
 
-Части класса Engine — по темам, в соседних модулях: tunnels (выходы), routes (маршрутизация и nftables), sni
+Части класса Engine — по темам, в соседних модулях: tunnels (выходы), sox (программа выходов SOCKS5), routes (маршрутизация и nftables), sni
 (правила по доменам), dns (DNS на сервере), server (сервер AWG и модуль ядра), speed (ограничения скорости), diag
 (проверки по запросу); общее — common. Здесь — сам проход (reconcile), циклы, события и остановка.
 """
@@ -34,6 +34,7 @@ from .dns import DnsMixin
 from .routes import RoutesMixin
 from .server import ServerMixin
 from .sni import SniMixin
+from .sox import SoxMixin
 from .speed import SpeedMixin
 from .tunnels import TunnelsMixin
 
@@ -66,7 +67,7 @@ def wmem_msg(err: str) -> Msg | None:
                keep=f"echo net.core.wmem_max={need} > /etc/sysctl.d/90-awg-router.conf")
 
 
-class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
+class Engine(TunnelsMixin, SoxMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
     def __init__(self, store: Store):
         self.store = store
         self.lock = threading.RLock()
@@ -173,7 +174,6 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._shape: dict[str, str] = {}        # интерфейс → хеш применённой очереди; "ing:<if>" → ifb
         self._shape_key: str | None = None      # цель, на которой уже убрано всё лишнее
         self._shape_retry = 0.0
-        self._sni_shared_devs: set[str] = set()  # очереди tc, долю которых сейчас ставит sniproxy.py
         os.makedirs(RUN_DIR, exist_ok=True)
         os.makedirs(LOG_DIR, exist_ok=True)
 
@@ -487,6 +487,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._host_nat_back(s)
             except Exception:  # noqa: BLE001
                 log.exception("host NAT check")
+        if self.sox is not None:
+            self._sox_input(t, "add")           # входящие программы выходов SOCKS5 стирает тот же сброс
         # вход SOCKS5 на хосте (этап 2.4, часть 3в2): его пересылка и NAT — не PostUp службы, а панели (_socks_host_up) —
         # тем же взглядом, пока его кабель лежит
         if getattr(t, "socks", None) is not None and getattr(t, "socks_net", None) and \
@@ -705,6 +707,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             # политики клиентов дальше в проходе одни и те же (посредник, DNS, правила): считаются один раз (_policies)
             self._pol_memo = {"st": st, "tid": threading.get_ident(), "v": {}}
             try:
+                self._sync_sox(t, st)           # порты выходов SOCKS5 — до правил, которые на них ведут
+            except Exception:  # noqa: BLE001 — выходы SOCKS5 не работают (sox_alive), остальное идёт дальше
+                log.exception("SOCKS5 exits")
+            try:
                 sniff = self._sync_sni(t, st)
             except Exception as e:  # noqa: BLE001
                 log.exception("sniproxy")
@@ -851,6 +857,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             except Exception:  # noqa: BLE001
                 log.exception("connections with a new path")
             try:
+                self._sox_drops(st)             # и всё, что шло через выход SOCKS5, который перестал работать
+            except Exception:  # noqa: BLE001
+                log.exception("connections of SOCKS5 exits")
+            try:
                 self._addr_pass(t, st, add_only=False)      # ip rule адресов, которых больше нет
             except Exception:  # noqa: BLE001
                 log.exception("addresses")
@@ -884,7 +894,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         return getattr(t, "kind", None) == "router" and not t.gone()
 
     def _helpers_back(self) -> None:
-        """Проход кончился раньше программ DNS и правил по доменам, а Docker им не нужен (Ш3.05): упавшую или зависшую поднять с
+        """Проход кончился раньше программ выходов SOCKS5, DNS и правил по доменам, а Docker им не нужен (Ш3.05): упавшую или зависшую поднять с
         прежней целью и настройками последнего удачного прохода — правила в ядре от него же, а изменения ждут все вместе
         («изменения не применяются»), и сменам пути сказано быть не должно (_drop_upto). Без этого имён не было ни у кого, пока
         Docker не ответит. Работающую не трогать: файлы выключенного контейнера не панелью читаются через Docker, и «не
@@ -893,7 +903,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if st is None or config.DRY_RUN:
             return
         self._drop_upto = upto
-        for d, hung, sync in ((self.sni, self._sni_hung, self._sync_sni), (self.dns, self._dns_hung, self._sync_dns)):
+        for d, hung, sync in ((self.sox, self._sox_hung, self._sync_sox), (self.sni, self._sni_hung, self._sync_sni),
+                              (self.dns, self._dns_hung, self._sync_dns)):
             if d is not None and d.proc.poll() is None and not hung():
                 continue
             try:
@@ -1008,12 +1019,15 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._v6_key = None
                 self._input_rule(t, "del")
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
+                self._sox_input(t, "del")
                 self._acct_key = None
                 self._racct_slots = None
                 p = t.ns(["ip", "-j", "rule", "show"], check=False)
                 try:
                     for rule in json.loads(p.stdout or "[]"):
                         prio = rule.get("priority", 0)
+                        if prio == config.RULE_PRIO_CLIENTS:
+                            t.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
                         if config.RULE_PRIO_BASE < prio <= config.RULE_PRIO_BASE + config.MAX_UPSTREAMS:
                             t.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
                             t.ns(["ip", "route", "flush", "table",

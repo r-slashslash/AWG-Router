@@ -785,7 +785,7 @@ def clean_input(srv, keep=()) -> None:
     try:
         for rule in json.loads(p.stdout or "[]"):
             prio = rule.get("priority", 0)
-            if config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
+            if prio == config.RULE_PRIO_CLIENTS or config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
                 srv.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
     except (ValueError, TypeError, AttributeError):
         pass
