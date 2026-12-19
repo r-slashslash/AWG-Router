@@ -340,6 +340,7 @@ function bindUpdate() {
     try {
       const r = await api("POST", "update/check", {});
       S.version = { ...S.version, ...r };
+      renderStatus();                              // значок версии в шапке — сразу, а не следующим опросом
       if (r.error) toast(t("sy.check_failed", { error: r.error }), true);
       else if (!r.available) toast(t("sy.up_to_date"));
       render();
