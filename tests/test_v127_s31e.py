@@ -453,15 +453,16 @@ class HandshakeTest(Case):
 
     def test_old_login_is_not_for_the_new_proxy(self):
         """Прокси выхода сменили, пока связка UDP подключалась к прежнему: новый логин прежнему не уходит."""
-        p = self.proxy()
-        b = self.box({"e1": exit_(p, burst=False)})
-        with mock.patch.object(so.Dial, "start", lambda self: None):
-            d = b.do(so.Dial, b.prog.exits["e1"], so.CMD_UDP, so.key_of("0.0.0.0", 0), lambda *a: None)
-        b.reload(exits={"e1": exit_(p, burst=False, user="new", password="new", port=free_port())})
-        b.do(d.start)
-        until(lambda: p.logins)
-        self.assertEqual(p.logins, [(USER.encode(), PW.encode())])
-        b.do(d.stop)
+        for burst in (False, True):
+            p = self.proxy()
+            b = self.box({"e1": exit_(p, burst=burst)})
+            with mock.patch.object(so.Dial, "start", lambda self: None):
+                d = b.do(so.Dial, b.prog.exits["e1"], so.CMD_UDP, so.key_of("0.0.0.0", 0), lambda *a: None)
+            b.reload(exits={"e1": exit_(p, burst=burst, user="new", password="new", port=free_port())})
+            b.do(d.start)
+            until(lambda p=p: p.logins)
+            self.assertEqual(p.logins, [(USER.encode(), PW.encode())])
+            b.do(d.stop)
 
 
 class BurstCheckTest(Case):
@@ -729,7 +730,9 @@ class AcceptTest(Case):
         for site in ((LO, b.port()), ("127.0.0.9", 80)):
             b.site = site
             self.assertEqual(ending(self.conn(b)), "reset")
-        self.assertEqual((p.bursts, b.ask(op="stats")["stray"]), ([], 2))
+        b.site = next(iter(b.prog.ports.values())).addr = ("::1", 7)           # и сам порт с другим адресом петли (IPv6)
+        self.assertEqual(ending(self.conn(b)), "reset")
+        self.assertEqual((p.bursts, b.ask(op="stats")["stray"]), ([], 3))
 
     def test_one_client_does_not_take_every_place(self):
         with mock.patch.object(so, "CLIENT_MAX", 3):
