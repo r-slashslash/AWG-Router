@@ -158,7 +158,7 @@ class Balancer:
             if uid in total:
                 total[uid] += 1
                 active[uid] += max(self.client_avg.get((pk, uid), (0,))) >= ACTIVE_BPS
-        seats = {i: sum(n.get(i, 0) for n in list(self.exits.seats.values())) for i in ids}
+        seats = {i: sum(n.get(i, 0) for b, n in list(self.exits.seats.items()) if b is not self) for i in ids}
 
         def pick(est=(0.0, 0.0), take=False) -> str:
             busy = max(est) >= ACTIVE_BPS
@@ -187,9 +187,11 @@ class Balancer:
             for pk in [pk for pk in d if pk not in keep]:
                 del d[pk]
         if not ids:
-            # рабочих нет: кто где был, помнить — вернётся связь, и все они вернутся на свои места
+            # рабочих нет: кто где был, помнить — вернётся связь, и все они вернутся на свои места. Никто нигде не был —
+            # балансировка была выключена: ждать некого, назначения сразу настоящие
             self.wait = self.home()
-            self.assign, self._lent, self._seen, self._dark, self._tight_since = {}, {}, set(), True, None
+            self._dark = bool(self.wait)
+            self.assign, self._lent, self._seen, self._tight_since = {}, {}, set(), None
             self.exits.seats.pop(self, None)
             return {}
         if self._dark:
@@ -228,7 +230,8 @@ class Balancer:
         return dict(self.assign)
 
     def home(self) -> dict[str, str]:
-        """Кто на каком выходе — помнить через перезапуск панели: временный клиент — на том, которого он ждёт."""
+        """Кто на каком выходе — помнить через перезапуск панели: временный клиент — на том, которого он ждёт; временный, у
+        которого своего ещё не было, — ни на каком: иначе перезапуск в эту секунду оставил бы всех на ответившем первым."""
         return {pk: uid for pk, uid in {**self.assign, **self.wait}.items() if uid}
 
     def _estimates(self, pks: list[str], was: dict[str, str]) -> dict[str, list[float]]:

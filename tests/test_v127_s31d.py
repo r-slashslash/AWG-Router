@@ -58,6 +58,21 @@ class StartTest(unittest.TestCase):
         self.assertEqual(Counter(b.plan(ms("a", "b"), KS, 1, {"c"}).values()), {"a": 15, "b": 15})
         self.assertEqual(Counter(b.plan(ms("a", "b", "c"), KS, 2).values()), {"a": 10, "b": 10, "c": 10})
         self.assertEqual((b.wait, b._lent), ({}, {}))
+        self.assertEqual(b.assign, balance.Balancer().plan(ms("a", "b", "c"), KS, 0))       # та же раскладка, что сразу на трёх
+
+    def test_switched_on_is_not_temporary(self):
+        """Балансировку включили, выходы работают: назначения сразу настоящие — перезапуск панели через минуту их не потеряет (стенд
+        audit-tmp-31d: первые две минуты в файл не писалось ничего)."""
+        b = balance.Balancer()
+        b.plan([], [], 0)                                                   # выключена: ни выходов, ни клиентов
+        got = b.plan(ms("a", "b", "c"), KS, 10)
+        self.assertEqual((b.home(), b.wait), (got, {}))
+
+    def test_first_exit_is_not_written_as_home(self):
+        """Файла нет, ответил один: перезапустят в эту секунду — все на нём не останутся."""
+        b = balance.Balancer()
+        b.plan(ms("a"), KS, 0, {"b", "c"})
+        self.assertEqual(b.home(), {})
 
     def home(self):
         """Раскладка, которой балансировщик сам не сделал бы."""
@@ -451,6 +466,7 @@ class EngineTest(unittest.TestCase):
         e._balance(b31.state("direct"))
         self.assertFalse(os.path.exists(self.file))                         # балансировки нет — и файла нет
         e._balance(self.st)
+        self.assertEqual(self.saved(), {"default": e.bal, "rules": e.rbal_plan})        # включили — записано сразу
         with mock.patch.object(routes.os, "replace") as w:
             e._balance(self.st)
         w.assert_not_called()

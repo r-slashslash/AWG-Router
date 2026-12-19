@@ -12,6 +12,7 @@ BASE = f"http://127.0.0.1:{os.environ['ST_PORT']}{os.environ['ST_BASE']}/api/"
 MODE, LOGS, PASS = os.environ["ST_MODE"], os.environ["ST_LOGS"], os.environ["ST_PASS"]
 N = int(os.environ.get("ST_CLIENTS", "30"))
 op = None
+BAD = []
 
 
 def call(m, p, body=None, timeout=30):
@@ -73,6 +74,7 @@ def watch(label, do, secs=60, before=None, want=None):
     now = got[1] if got else {}
     moved = sum(1 for k, v in now.items() if before.get(k) != v)
     ok = "" if want is None else " | PASS" if want(now, before, moved) else " | FAIL"
+    BAD.append(label) if "FAIL" in ok else None
     print(f"RESULT {MODE} | {label} | {cnt(now)} | сменили выход {moved} из {len(now)}{ok}", flush=True)
     return now
 
@@ -131,3 +133,4 @@ sh("docker", "stop", "-t", "1", "ex3")
 watch("перезапуск панели, E3 мёртв", lambda: sh("docker", "restart", "awg-router"), 60,
       want=lambda n, w, m: count(n) == {"E1": 15, "E2": 15} and m == 10)
 watch("E3 снова запущен", lambda: sh("docker", "start", "ex3"), 60, want=SAME)
+raise SystemExit(f"красных: {BAD}" if BAD else 0)
