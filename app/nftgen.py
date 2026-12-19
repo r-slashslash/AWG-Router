@@ -404,6 +404,9 @@ def layout(global_policy: dict, client_policies: dict[str, dict], up_nums: set[i
     """Уникальные политики и какому клиенту какая: ({имя: политика}, {IP клиента: имя}).
     Политика: {"rules": [(списки, выход)], "default": выход, "domain": [(списки доменов, выход)]}.
     Ту же раскладку использует sniproxy.py (через engine), поэтому имена должны совпадать.
+    Ключ «@wg» среди client_policies — общая политика протокола (этап 3.1, часть 2: Engine._policies); та же, что у AmneziaWG, —
+    её нет в ответе, и всё как до этапа 3.1. Хоть одна своя — в ответе и клиенты с политикой p_global: иначе клиент WireGuard с
+    политикой как у AmneziaWG попал бы в общую своего протокола (split).
     balance — номера рабочих выходов балансировки: Sticky на другой выход становится обычным."""
     def norm(policy: dict) -> dict:
         # выход на несуществующий туннель → блок (безопасный вариант)
@@ -438,9 +441,20 @@ def layout(global_policy: dict, client_policies: dict[str, dict], up_nums: set[i
         if key not in chains:
             chains[key] = f"p_{len(chains)}"
             policies[chains[key]] = p
-        if chains[key] != "p_global":
-            client_map[ip] = chains[key]
-    return policies, client_map
+        client_map[ip] = chains[key]
+    split = any(ip.startswith("@") and n != "p_global" for ip, n in client_map.items())
+    return policies, {ip: n for ip, n in client_map.items() if n != "p_global" or split}
+
+
+def proto_lines(client_map: dict[str, str], groups) -> list[tuple[str, str]]:
+    """Общие политики протоколов, которые не как у AmneziaWG: [(условие «клиенты этого протокола», имя политики)] — после карты
+    личных политик и до p_global. groups — system.client_groups: в маршрутизаторе протокол — подсеть, на хосте — интерфейс."""
+    out = []
+    for p, how, v in groups or ():
+        n = client_map.get("@" + p)
+        if n and n != "p_global":
+            out.append((f"ip saddr {v} " if how == "net" else f'iifname "{v}" ', n))
+    return out
 
 
 def sniff_marks(policies: dict, slots: dict | None = None) -> dict[str, int]:
@@ -567,7 +581,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False) -> str:
+             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=()) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -607,6 +621,9 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     "snat" (на хосте: подменить адрес отправителя на этот) | "masq" (в контейнере: адрес этой сети, дальше — Docker).
     Адрес без пути — блок (o_a<K> ставит метку блока): метка адреса без своего ip rule ушла бы по основной таблице —
     «Напрямую» с адреса системы.
+    groups — [(протокол, "net" | "iface", подсеть или интерфейс)] (этап 3.1, часть 2): у протокола со своей общей политикой
+    («@wg» в client_policies) клиент, которого нет в карте, — по ней: панель узнаёт о новом клиенте на миг позже, чем он
+    подключается, и по политике AmneziaWG он шёл бы мимо выхода своего протокола.
     dns_to — адрес DNS на сервере (включён «DNS на сервере», 1.25.0, П5): все обычные запросы DNS клиентов (UDP и TCP
     53, к любому адресу) идут к нему — и второй DNS из конфига, и DNS, вписанный на устройстве: иначе имена сайтов правил
     «через выход» уходили бы мимо выхода открытым текстом. DoT и DoQ клиентов (порт 853) — отказ (Л2.06). Свои запросы
@@ -625,6 +642,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     up_nums = {u["num"] for u in upstreams}
     alive = sorted(n for n in balance if n in up_nums)
     policies, client_map = layout(global_policy, client_policies, up_nums, balance)
+    by_proto = proto_lines(client_map, groups)
+    client_map = {ip: n for ip, n in client_map.items() if not ip.startswith("@")}
     addrs = {int(k): v for k, v in (addrs or {}).items() if 1 <= int(k) <= config.ADDR_MAX}
     addr_ks = sorted({o.k for p in policies.values() for o in [p["default"], *(o for _, o in p["rules"])]
                       if isinstance(o, Addr)} | set(addrs))
@@ -676,12 +695,13 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                  f"\t\tudp dport 443 meta mark != 0x0 "
                  f"meta mark != {config.QUIC_PASS_MARK:#x} "
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
+    proto_goto = "".join(f"\t\t{who}goto {n}\n" for who, n in by_proto)
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
 \t\tiifname != {w} return{f' comment "{HOLD_MARK}"' if hold else ""}
 \t\tip daddr @local4 return
 {closed}{quic_line}\t\tip saddr vmap @clients
-\t\tgoto p_global
+{proto_goto}\t\tgoto p_global
 \t}}""")
 
     if nets:
@@ -780,14 +800,20 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # первые пакеты новых соединений QUIC клиентов с правилами по доменам — в очередь ядра
         # (sniproxy.py); соединение с решением в conntrack берёт метку оттуда. Приоритет раньше
         # c_prerouting: её строка выше видит метку вердикта
-        if "p_global" in marks:
-            elems = sorted(ip for ip, n in client_map.items() if n not in marks)
-            who, sname = "ip saddr != @q_skip ", "q_skip"
-        else:
-            elems = sorted(ip for ip, n in client_map.items() if n in marks)
-            who, sname = "ip saddr @q_take ", "q_take"
-        out.append(f"\tset {sname} {{\n\t\ttype ipv4_addr\n"
-                   + (f"\t\telements = {{ {', '.join(elems)} }}\n" if elems else "") + "\t}")
+        take, skip = (sorted(ip for ip, n in client_map.items() if (n in marks) is x) for x in (True, False))
+        queue = f"queue num {config.QUIC_QUEUE} bypass"
+        sets = {"q_skip": skip} if "p_global" in marks else {"q_take": take}
+        lines = [("ip saddr != @q_skip " if "p_global" in marks else "ip saddr @q_take ") + queue]
+        if by_proto:
+            # у протоколов свои общие политики: сначала личные (обе стороны), потом протокол, потом общая AmneziaWG
+            sets = {"q_skip": skip, "q_take": take}
+            lines = [f"ip saddr @q_take {queue}", "ip saddr @q_skip return",
+                     *(f"{who}{queue if n in marks else 'return'}" for who, n in by_proto),
+                     *([queue] if "p_global" in marks else [])]
+        quic_who = "".join(f"\t\t{x}\n" for x in lines)
+        for sname, elems in sets.items():
+            out.append(f"\tset {sname} {{\n\t\ttype ipv4_addr\n"
+                       + (f"\t\telements = {{ {', '.join(elems)} }}\n" if elems else "") + "\t}")
         keep = 0xFFFFFFFF ^ config.QUIC_CT_BIT
         # Чужая метка до нас (wg-quick с полным туннелем: `meta mark set ct mark` в premangle) — не решение: c_prerouting
         # принял бы её как решение очереди, а решение для остановленного выхода ушло бы мимо него (проверка исправлений)
@@ -805,8 +831,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 {closed}\t\tmeta mark set 0x0
 \t\tct mark {{ {restore} }} meta mark set ct mark & {keep:#x} accept
 \t\tct state != new return
-\t\t{who}queue num {config.QUIC_QUEUE} bypass
-\t}}""")
+{quic_who}\t}}""")
 
     if marks:
         # TCP 80/443 клиентов с правилами по доменам — в sniproxy.py на адресе сервера в туннеле. redirect ведёт на адрес

@@ -5,8 +5,8 @@ import ipaddress
 import re
 import socket
 
-from .. import (awgconf, checks, domains, lists)
-from ..checks import bad
+from .. import (awgconf, checks, domains, lists, protos, srcaddr)
+from ..checks import bad, field
 from ..i18n import Msg
 from ..panel import (app, engine, store)
 from ..store import TEXT_KINDS, Store, new_id
@@ -63,11 +63,55 @@ def put_routing(req):
             st["routing"]["balance"] = bal
         if strict:
             st["routing"]["strict"] = True
+        put_routes(st, body.get("protos"))
+        # «Напрямую» с основного адреса — «direct»: основной у тех, кто этой записи следует (кто именно — видно только теперь)
+        st["routing"]["default"] = srcaddr.fold(st, st["routing"]["default"], protos.followers(st))
         return drop_unused_lists(st, before - rule_lists(st["routing"]["rules"]))
     gone, changed = mutate_paths(fn)
     forget_lists(gone)
     engine.trigger()
     return {"ok": True, **reconnect(changed)}
+
+
+def put_routes(st: dict, v) -> None:
+    """«По умолчанию» остальных протоколов (этап 3.1, Р16) из запроса: {протокол: {"default", "balance"?} | null — снова туда же,
+    куда AmneziaWG}. Протокол не назван — как есть. Ошибка — у поля default_<протокол>."""
+    if v is None:
+        return
+    if not isinstance(v, dict) or any(p not in protos.PROTOS or p == "awg" for p in v):
+        bad("err.bad_value")
+    for p, r in v.items():
+        if r is None:
+            protos.drop_route(st, p)
+            continue
+        with field(f"default_{p}"):
+            rec = checks.route(st, r, p)
+        protos.set_route(st, p, rec["default"], rec.get("balance"))
+
+
+def set_defaults(st: dict, out: str, on: list[str], shown) -> None:
+    """«По умолчанию» — выход out у протоколов on из показанных shown (окно выхода, бот); у показанного, но снятого, чьё «По
+    умолчанию» — этот выход, — «Напрямую». Запись AmneziaWG — и у тех, кто ей следует: показанный и не отмеченный получает свою
+    с прежним выходом, иначе сменился бы вместе с ней. Показан один (или ни одного) и своей записи у него нет — меняется запись
+    AmneziaWG: и у выключенных, которых отдельно не настраивали. Балансировка у отмеченного выключается (её выходы остаются)."""
+    if len(shown) < 2 and (not shown or protos.own_route(st, shown[0]) is None):
+        shown, on = ["awg"], ["awg"] if on else []
+    want = {}
+    for p in shown:
+        r = protos.route(st, p)
+        if p in on:
+            b = r.get("balance")
+            want[p] = (out, {**b, "on": False} if b else None)
+        elif r["default"] == out and not (r.get("balance") or {}).get("on"):
+            want[p] = ("direct", r.get("balance"))
+    if "awg" in want:
+        for p in protos.followers(st):
+            if p != "awg" and p in shown and want.get(p) != want["awg"]:
+                r = protos.route(st, p)
+                protos.set_route(st, p, *want.get(p, (r["default"], r.get("balance") and dict(r["balance"]))))
+    for p, (d, b) in want.items():
+        if p == "awg" or protos.own_route(st, p) is not None or want.get("awg") != (d, b):
+            protos.set_route(st, p, d, b)
 
 
 def keep_quota_marks(old_rules, rules: list[dict]) -> None:
@@ -90,8 +134,14 @@ def trace(req):
     return trace_target(body.get("client") or None, str(body.get("ip", "")).strip())
 
 
+def any_of(client: str) -> bool:
+    """«@wg» — «Любой клиент WireGuard» в «Проверке маршрута» (этап 3.1, Р17)."""
+    return client[:1] == "@" and client[1:] in protos.PROTOS
+
+
 def trace_target(client: str | None, ip: str) -> dict:
-    """Куда пойдёт трафик до IP или домена (из панели и из Telegram)."""
+    """Куда пойдёт трафик до IP или домена (из панели и из Telegram). client — ключ клиента, «@wg» — любой клиент протокола,
+    None — любой клиент AmneziaWG."""
     if ":" in ip:
         try:
             ipaddress.IPv6Address(ip.strip("[]").split("/", 1)[0])
@@ -104,7 +154,7 @@ def trace_target(client: str | None, ip: str) -> dict:
             # как разберёт имя DNS клиента — через его выход (resolve_name), а не DNS провайдера хоста
             if not checks.HOSTNAME_RE.fullmatch(ip.lower().rstrip(".")):
                 raise ValueError(ip)            # не имя в интернете (localhost и т. п.) — как раньше
-            resolved, via = engine.resolve_name(client if client and awgconf.KEY_RE.match(client) else None, ip)
+            resolved, via = engine.resolve_name(client if client and (awgconf.KEY_RE.match(client) or any_of(client)) else None, ip)
         except Exception:  # noqa: BLE001  — выхода нет, блок, демо: резолвер панели, как раньше
             try:
                 infos = socket.getaddrinfo(ip, None, socket.AF_INET)

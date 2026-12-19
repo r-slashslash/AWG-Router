@@ -10,7 +10,7 @@ import time
 from types import SimpleNamespace
 
 from .. import (checks, config, hostnet, notify,
-                selfupdate, tgbot)
+                protos, selfupdate, tgbot)
 from ..checks import bad
 from ..i18n import Msg, msg_of
 from ..panel import (app, engine, notifier, panel_url, store, tls, updates,
@@ -147,11 +147,14 @@ _codes: dict[str, tuple[str, float]] = {}       # номер бота (из то
 
 # --------------------------------------------------- управление из Telegram
 def set_default_outbound(out: str) -> None:
-    """«Сделать основным» в боте: выход по умолчанию для всех — балансировка выключается."""
+    """«Сделать основным» в боте: выход по умолчанию для всех — у всех протоколов (выбор «для чьих клиентов» — этап 3.2);
+    балансировка выключается."""
     def fn(st):
-        st["routing"]["default"] = checks.outbound(st, out)
-        if (st["routing"].get("balance") or {}).get("on"):
-            st["routing"]["balance"]["on"] = False
+        new = checks.outbound(st, out)
+        for _, rec in protos.routes(st):
+            rec["default"] = new
+            if (rec.get("balance") or {}).get("on"):
+                rec["balance"]["on"] = False
     store.mutate(fn)
     engine.trigger()
 

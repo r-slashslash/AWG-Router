@@ -1733,7 +1733,7 @@ class ServerManager:
     def _addr_changes(self, st: dict, patch: dict, proto: str = "awg") -> dict | None:
         """Что изменится от новых адресов протокола, — до сохранения (вопрос в полосе «Сохранить»): убранный с машины
         исходящий адрес (его нет больше ни в одном списке) — где он стоял (перейдёт на основной), смена основного — что на
-        нём (переедет на новый; «Напрямую» в правилах — основной AmneziaWG до политик по протоколам, этап 3.1), убранный
+        нём (переедет на новый: «Напрямую» клиентов этого протокола, Ч2б.03), убранный
         входящий — у каких клиентов он в конфиге (им нужен новый конфиг). None — спрашивать не о чем."""
         out = {}
         mine = set(srcaddr.out_hosts_of(st, proto))
@@ -1743,13 +1743,15 @@ class ServerManager:
             where = [m for a in gone for m in srcaddr.refs(st, a) if a != srcaddr.main(st)]
             if where:
                 out["removed"] = where
-        if proto == "awg" and "out_main" in patch and patch["out_main"] != srcaddr.main(st) and \
+        if "out_main" in patch and patch["out_main"] != srcaddr.main(st, proto) and \
                 (not patch["out_main"] or patch["out_main"] in patch.get("out_hosts", mine)):
-            moved = srcaddr.refs(st, srcaddr.main(st) or srcaddr.SYSTEM)
+            # у выключенного протокола переезжать некому (у AmneziaWG — свои запросы панели и подключения выходов)
+            moved = srcaddr.refs(st, srcaddr.main(st, proto) or srcaddr.SYSTEM, proto, getattr(self.e, "proto_of", None)) \
+                if proto == "awg" or protos.is_on(st, proto) else []
             if moved:
                 out["moved"] = moved
                 sys_v4 = getattr(self.e, "system_v4", lambda: None)() or srcaddr.SYSTEM
-                out["from"] = srcaddr.main(st) or sys_v4
+                out["from"] = srcaddr.main(st, proto) or sys_v4
                 out["to"] = patch["out_main"] or sys_v4
         if "extra_hosts" in patch:
             # по протоколу клиента (Ч5.01): адрес убрали у AmneziaWG, а у WireGuard он остался — у клиентов AmneziaWG он

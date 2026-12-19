@@ -68,6 +68,7 @@ if __name__ == "__main__":
 
 import asyncio
 import contextvars
+import functools
 import ipaddress
 import json
 import os
@@ -717,8 +718,28 @@ def _nets_of(cfg: dict) -> list:
     return nets
 
 
+@functools.lru_cache(maxsize=64)
+def _net(text: str):
+    return ipaddress.ip_network(text, strict=False)
+
+
+def proto_of_net(cfg: dict, ip: str) -> dict | None:
+    """Общий путь и политика протокола клиента, когда они не как у AmneziaWG (cfg nets: подсеть → {"route", "policy"}; этап 3.1,
+    часть 2): клиент, которого в настройках нет, — по «По умолчанию» своего протокола. None — как у AmneziaWG."""
+    nets = cfg.get("nets")
+    if not nets:
+        return None
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return None
+    return next((v for n, v in nets.items() if a in _net(n)), None)
+
+
 def _rest(cfg: dict, nets) -> dict:
-    """Настройки без того, где и кому отвечать, а пути клиентов и правила по доменам — только клиентов подсетей nets. Правила
+    """Настройки без того, где и кому отвечать, а пути клиентов и правила по доменам — только клиентов подсетей nets. Записи
+    протоколов (nets) — тоже только этих подсетей, а записи клиентов — только отличные от того, что у них было бы и так: со своей
+    общей политикой у WireGuard в настройках перечислены все личные, и выключатель WireGuard убирал бы их у AmneziaWG. Правила
     — по содержанию, а не по имени политики (Ч1а.01): имена — порядковые номера (их даёт движок), и без клиентов выключенного
     WireGuard у остальных они сдвигались, а политики ушедших пропадали — «другие настройки» при тех же правилах. Списки правил
     перечитываются и при лёгком перечитывании (_load_lists), в ключах кэша и запросов в пути имён политик нет."""
@@ -728,9 +749,12 @@ def _rest(cfg: dict, nets) -> dict:
         except ValueError:
             return False
         return any(a in n for n in nets)
-    out = {k: v for k, v in cfg.items() if k not in LISTEN_KEYS}
+    out = {k: v for k, v in cfg.items() if k not in (*LISTEN_KEYS, "nets")}
+    mine = {n: v for n, v in (cfg.get("nets") or {}).items() if _net(n) in nets}
     if isinstance(cfg.get("routes"), dict):
-        out["routes"] = {ip: r for ip, r in cfg["routes"].items() if inn(ip)}
+        out["routes"] = {ip: r for ip, r in cfg["routes"].items()
+                         if inn(ip) and r != (proto_of_net(cfg, ip) or {"route": cfg.get("default")})["route"]}
+    out["net_routes"] = {n: v["route"] for n, v in mine.items()}
     dom = cfg.get("dom")
     if isinstance(dom, dict) and isinstance(dom.get("clients"), dict):
         pols, files = dom.get("policies") or {}, dom.get("lists") or {}
@@ -738,9 +762,11 @@ def _rest(cfg: dict, nets) -> dict:
         def rules(name):
             return [(r, [files.get(lid) for lid in r[0]]) for r in pols.get(name) or ()]
         common = rules("p_global")
+        usual = lambda ip: rules(n["policy"]) if (n := proto_of_net(cfg, ip)) else common  # noqa: E731
         own = {ip: rules(p) for ip, p in dom["clients"].items() if inn(ip)}
         out["dom"] = {**{k: v for k, v in dom.items() if k not in ("clients", "policies", "lists")}, "global": common,
-                      "own": {ip: r for ip, r in own.items() if r != common}}
+                      "nets": {n: rules(v["policy"]) for n, v in mine.items()},
+                      "own": {ip: r for ip, r in own.items() if r != usual(ip)}}
     return out
 
 
@@ -909,7 +935,9 @@ class Proxy:
         — выход правила сейчас в блоке (подключается, лежит с резервом «Блокировать», лимит): отказ (Ч6.23; до 1.27.0 — тоже
         путём клиента, часто прямо с сервера, — мимо выхода). Свой DNS с адресом, на котором слушает этот DNS,
         пропускается: он спрашивал бы сам себя."""
-        pol = (self.dom.get("clients") or {}).get(ip, "p_global")
+        pol = (self.dom.get("clients") or {}).get(ip)
+        if pol is None:
+            pol = (proto_of_net(getattr(self, "cfg", None) or {}, ip) or {}).get("policy", "p_global")
         for rule in (self.dom.get("policies") or {}).get(pol) or ():
             if any(match(name, self.dom_lists.get(lid) or ()) for lid in rule[0]):
                 if len(rule) >= 3:
@@ -933,9 +961,12 @@ class Proxy:
         return lo <= mark <= hi
 
     def route(self, ip: str) -> dict | None:
-        """Путь запросов клиента: {"mark", "tcp"}; None — блок."""
+        """Путь запросов клиента: {"mark", "tcp"}; None — блок. Своего нет — путь его протокола (proto_of_net), иначе общий."""
         r = (self.cfg.get("routes") or {}).get(ip, "default")
-        return self.cfg.get("default") if r == "default" else r
+        if r != "default":
+            return r
+        n = proto_of_net(self.cfg, ip)
+        return n["route"] if n else self.cfg.get("default")
 
     def allowed(self, ip: str) -> bool:
         try:

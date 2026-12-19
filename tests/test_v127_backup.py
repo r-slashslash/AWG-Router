@@ -20,7 +20,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import awgserver, config, lists, panel, system, wginput  # noqa: E402
+from app import awgserver, config, lists, panel, protos, system, wginput  # noqa: E402
 from app.api import backup  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 
@@ -528,6 +528,10 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
             # вход SOCKS5 (этап 2.4, часть 4в): включён, только «Из локальной сети», свои поля
             socks={"on": True, "accept": {"internet": False, "local": True}, "docker_visible": True,
                    "shaping": {"down": 40, "up": 20}}))
+        # «По умолчанию» и правило только WireGuard (этап 3.1, С15): правило в файле копии — выключенным
+        lid = next(x["id"] for x in panel.store.snapshot()["lists"] if x["kind"] != "domains")
+        panel.store.mutate(lambda st: (protos.set_route(st, "wg", "block"), st["routing"]["rules"].append(
+            {"id": "r_only_wg", "lists": [lid], "outbound": "block", "enabled": True, "comment": "", "protos": ["wg"]})))
         self.t.kind = self.kind0
         b = backup.make_backup()
         self.assertEqual(b["panel_version"], __import__("app.version", fromlist=["VERSION"]).VERSION)
@@ -565,6 +569,10 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         # своё — как в копии
         new = b["state"]
         self.assertEqual([r["id"] for r in st["routing"]["rules"]], [r["id"] for r in new["routing"]["rules"]])
+        mine = next(r for r in st["routing"]["rules"] if r["id"] == "r_only_wg")
+        self.assertEqual((mine["enabled"], mine.get("protos")), (False, None))      # клиенты AmneziaWG под него не попадают
+        self.assertNotIn("rule_protos", st["settings"])
+        self.assertEqual(st["routing"]["default"], new["routing"]["default"])
         self.assertEqual([(u["id"], u["name"]) for u in st["upstreams"]], [(u["id"], u["name"]) for u in new["upstreams"]])
         self.assertEqual(sorted(st["clients"]), sorted(new["clients"]))
         self.assertEqual(sorted(x["id"] for x in st["lists"]), sorted(x["id"] for x in new["lists"]))

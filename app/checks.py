@@ -16,7 +16,7 @@ import copy
 import math
 import re
 
-from . import awgconf, config, cps, dnsaddr, dohttp, domains, limits, lists, notify, shaping, srcaddr, users
+from . import awgconf, config, cps, dnsaddr, dohttp, domains, limits, lists, notify, protos, shaping, srcaddr, users
 from .i18n import Msg, MsgError
 from .store import ID_RE, Store, new_id
 from .web import HTTPError
@@ -136,10 +136,11 @@ def any_address():
         _any_addr.reset(tok)
 
 
-def outbound(st: dict, v, allow_inherit: bool = False) -> str:
+def outbound(st: dict, v, allow_inherit: bool = False, ps=None) -> str:
     """Выход: direct | direct@<адрес> (1.25.0: «Напрямую» с исходящего адреса — system или один из дополнительных) |
     block | up:<id> существующего выхода (у клиента ещё inherit — «как у всех»). «Напрямую — основной адрес» — просто
-    direct (srcaddr.fold): так он переезжает вместе с основным."""
+    direct (srcaddr.fold): так он переезжает вместе с основным. ps — клиентам каких протоколов (None — всех): у каждого
+    протокола основной адрес свой."""
     if not isinstance(v, str):
         bad("err.bad_outbound")
     if v in ("direct", "block") or (allow_inherit and v == "inherit"):
@@ -149,7 +150,7 @@ def outbound(st: dict, v, allow_inherit: bool = False) -> str:
         if _any_addr.get() and srcaddr.valid(a):
             return v
         if a == srcaddr.SYSTEM or a in srcaddr.out_hosts(st):
-            return srcaddr.fold(st, v)
+            return srcaddr.fold(st, v, ps)
         bad(Msg("err.unknown_address", value=a[:60]))
     if v.startswith("up:") and Store.upstream(st, v[3:]):
         return v
@@ -158,14 +159,15 @@ def outbound(st: dict, v, allow_inherit: bool = False) -> str:
 
 def bind(st: dict, v) -> str:
     """С какого исходящего адреса выход подключается к своему серверу («Подключаться с адреса», 1.25.0): "" —
-    основной, "system" или один из дополнительных. Основной записывается пустым: он переезжает вместе с основным."""
+    основной (AmneziaWG: подключения самого сервера — с него), "system" или один из дополнительных. Основной записывается
+    пустым: он переезжает вместе с основным."""
     if v in (None, ""):
         return ""
     if not isinstance(v, str) or not srcaddr.valid(v):
         bad("err.bad_value")
     if not _any_addr.get() and v != srcaddr.SYSTEM and v not in srcaddr.out_hosts(st):
         bad(Msg("err.unknown_address", value=v[:60]))
-    return "" if not _any_addr.get() and srcaddr.fold(st, srcaddr.PFX + v) == "direct" else v
+    return "" if not _any_addr.get() and srcaddr.fold(st, srcaddr.PFX + v, ["awg"]) == "direct" else v
 
 
 def own_src(st: dict, v) -> str:
@@ -188,7 +190,7 @@ def rules(st: dict, rules, self_dns=None, look=None) -> list[dict]:
     if not isinstance(rules, list) or len(rules) > config.MAX_RULES:
         bad("err.bad_rules")
     selfs = {self_dns} if isinstance(self_dns, str) else {a for a in self_dns or () if isinstance(a, str)}
-    out = []
+    out, ids_seen = [], set()
     for i, r in enumerate(rules):
         if not isinstance(r, dict):
             bad("err.bad_rules")
@@ -198,16 +200,24 @@ def rules(st: dict, rules, self_dns=None, look=None) -> list[dict]:
         for lid in ls:
             if not Store.lst(st, lid):
                 bad(Msg("err.unknown_list", id=lid))
-        to = outbound(st, r.get("outbound"))
+        with field(f"rule_protos_{i}"):
+            ps = rule_protos(r.get("protos"))
+        to = outbound(st, r.get("outbound"), ps=ps)
         # списки доменов и списки сетей в одном правиле не смешиваются: домены sniproxy.py
         # проверяет раньше правил по адресам (по имени в начале соединения), выход — любой
         if len({Store.lst(st, lid)["kind"] == "domains" for lid in ls}) > 1:
             bad("err.rule_mixed_domains")
         rid = r.get("id") if isinstance(r.get("id"), str) and ID_RE.match(r.get("id", "")) else new_id("r_")
+        if rid in ids_seen:             # по id — трафик, лимит и «для кого» правила (protos.to_disk): у двух правил он свой
+            rid = new_id("r_")
+        ids_seen.add(rid)
         out.append({"id": rid, "lists": list(dict.fromkeys(ls)),
                     "outbound": to,
                     "enabled": flag(r.get("enabled"), True),     # "false" строкой — не «включено»
                     "comment": str(r.get("comment") or "")[:80]})
+        # «Для клиентов» (этап 3.1, Р14): поле — только когда правило не для всех; у своих правил клиента его нет (client_policy)
+        if ps is not None:
+            out[-1]["protos"] = ps
         # балансировка в правиле (1.24.0, #53): выходы группы и куда трафик, когда не работает ни один. Поле пишется,
         # только если задано; outbound — первый выход группы: панель до 1.24.0 поведёт правило через него
         bal = r.get("balance")
@@ -218,14 +228,14 @@ def rules(st: dict, rules, self_dns=None, look=None) -> list[dict]:
                     bad("err.bad_value")
                 ids = [outbound(st, "up:" + x)[3:] for x in dict.fromkeys(bal)]
             with field(f"rule_balance_fb_{i}"):
-                fb = outbound(st, r.get("balance_fb") or "block")
+                fb = outbound(st, r.get("balance_fb") or "block", ps=ps)
             out[-1].update(outbound="up:" + ids[0], balance=ids, balance_fb=fb)
         # месячный лимит правила (1.24.0): как у выхода — что делать, когда исчерпан; отметки событий — месяц
         with field(f"rule_quota_{i}"):
             q = quota_gb(r.get("quota_gb")) if "quota_gb" in r else quota(r.get("quota"))
         if q:
             with field(f"rule_quota_action_{i}"):
-                qa = quota_action(st, r.get("quota_action"), None)
+                qa = quota_action(st, r.get("quota_action"), None, ps)
             out[-1].update(quota=q, quota_action=qa)
             for k in ("quota_hit", "quota_warned"):
                 if isinstance(r.get(k), str) and re.match(r"^\d{4}-\d{2}\Z", r[k]):
@@ -275,6 +285,30 @@ def dns_names_known(entries, look, out: str = "direct", st: dict | None = None) 
         for n in names:
             if n not in got:
                 bad(Msg("err.dns_name", name=n))
+
+
+def rule_protos(v) -> list[str] | None:
+    """«Для клиентов» общего правила (этап 3.1, Р14): протоколы в порядке protos.PROTOS; None — для всех (поля нет или названы
+    все): такое правило действует и для протокола, который появится позже. Ни одного — отказ."""
+    if v is None:
+        return None
+    if not isinstance(v, list) or any(p not in protos.PROTOS for p in v):
+        bad("err.bad_value")
+    if not v:
+        bad("err.rule_protos")
+    out = [p for p in protos.PROTOS if p in v]
+    return None if len(out) == len(protos.PROTOS) else out
+
+
+def route(st: dict, v, proto: str) -> dict:
+    """«По умолчанию» протокола (этап 3.1, Р16): {"default", "balance"?} — те же проверки, что у routing.default и
+    routing.balance AmneziaWG."""
+    if not isinstance(v, dict):
+        bad("err.bad_value")
+    out = {"default": outbound(st, v.get("default"), ps=[proto])}
+    if v.get("balance") is not None:
+        out["balance"] = balance(st, v["balance"])
+    return out
 
 
 def balance(st: dict, b) -> dict:
@@ -366,11 +400,11 @@ def fallback(st: dict, uid: str | None, v, loops_ok: bool = False) -> str:
     return fb
 
 
-def quota_action(st: dict, v, uid: str | None) -> str:
+def quota_action(st: dict, v, uid: str | None, ps=None) -> str:
     """Что делать при исчерпании квоты: 'notify' или выход (direct / block / up:<id>, не сам)."""
     if v in (None, "", "notify"):
         return "notify"
-    out = outbound(st, v)
+    out = outbound(st, v, ps=ps)
     if uid and out == "up:" + uid:
         bad("err.quota_self")
     return out
@@ -457,7 +491,9 @@ def client_policy(st: dict, body: dict, self_dns=None, look=None) -> dict:
         bad("err.bad_value")
     return {"outbound": outbound(st, body.get("outbound", "inherit"), allow_inherit=True),
             "rules_mode": mode,
-            "rules": rules(st, body.get("rules") or [], self_dns, look) if mode == "custom" else [],
+            # «для кого» — только у общих правил: у клиента один протокол (Р14)
+            "rules": [{k: x for k, x in r.items() if k != "protos"}
+                      for r in rules(st, body.get("rules") or [], self_dns, look)] if mode == "custom" else [],
             "note": str(body.get("note") or "")[:120]}
 
 
@@ -608,7 +644,7 @@ def telegram(st: dict, base: dict, body: dict, backup: bool = False) -> dict:
                          else bad("err.bad_value"), "lang")
     if "via" in body:
         with field("via"):
-            via = outbound(st, (body["via"] or "direct") if backup else body["via"])
+            via = outbound(st, (body["via"] or "direct") if backup else body["via"], ps=("awg",))
             if via == "block":
                 bad("err.bad_value")
         c["via"] = via

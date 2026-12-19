@@ -130,7 +130,7 @@ ip,name=sys.argv[1],sys.argv[2]
 i,o=ssl.MemoryBIO(),ssl.MemoryBIO(); obj=ssl.create_default_context().wrap_bio(i,o,server_hostname=name)
 try: obj.do_handshake()
 except ssl.SSLWantReadError: pass
-s=socket.socket(); s.settimeout(5); s.bind(("10.8.1.2",0))
+s=socket.socket(); s.settimeout(5); s.bind((sys.argv[3] if len(sys.argv)>3 else "10.8.1.2",0))
 try:
     s.connect((ip,443)); s.sendall(o.read()); print(s.recv(100).decode() or "EMPTY")
 except OSError as e: print("FAIL", type(e).__name__)
@@ -139,7 +139,8 @@ CLIENT_QUIC = r"""
 import socket,sys
 ip,path=sys.argv[1],sys.argv[2]
 ds=[bytes.fromhex(l) for l in open(path).read().split()][:2]
-s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(3); s.bind(("10.8.1.2",0)); s.connect((ip,443))
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(3)
+s.bind((sys.argv[3] if len(sys.argv)>3 else "10.8.1.2",0)); s.connect((ip,443))
 try:
     for d in ds: s.send(d)
     print(s.recv(100).decode())
@@ -390,7 +391,7 @@ def router_rules(t, gp, cps=None, alive=True, dns_to=None, sniff=None, quic=Fals
     """Правила панели в маршрутизаторе, как их ставит build_ruleset (link= из Engine.link_info), и ip rule выхода."""
     link = Engine.link_info(t)
     nft("rtr", nftgen.generate(t.iface, LISTS, UPS if alive else [], gp, cps or {}, sniff, labels=labels,
-                               dns_to=dns_to, quic=quic, link=link, docker=docker))
+                               dns_to=dns_to, quic=quic, link=link, docker=docker, groups=Engine.proto_groups(t)))
     table = config.TABLE_BASE + 1
     if f"fwmark {hex(nftgen.mark_for(1))}" not in sh("rtr", "ip", "rule", "show").stdout:
         sh("rtr", "ip", "rule", "add", "fwmark", hex(nftgen.mark_for(1)), "table", str(table),
@@ -778,6 +779,10 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
     sh("rtr", "ip", "link", "set", "awgr1", "up", check=True)
     no_leak("WireGuard: панель")
 
+    # 2б. «По умолчанию» и правила — по протоколам (этап 3.1, часть 2)
+    route_by_proto(kind, t, hold)
+    router_rules(t, gp)
+
     # 2а. скорость по протоколам (этап 2.3, часть 3): ветка на протокол на связи маршрутизатора
     speed_by_proto(kind, e, t)
     router_rules(t, gp)
@@ -882,6 +887,68 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
     t.wg, t.wg_net = None, None
 
 
+def route_by_proto(kind, t, hold):
+    """У WireGuard своя общая политика («@wg», как её отдаёт Engine._policies): её держится и клиент, которого в правилах нет
+    (панель о нём ещё не знает), а клиенты AmneziaWG — своей; выход у протокола лежит — его клиентам некуда идти, другим — есть
+    куда. Правила по доменам и QUIC — посредник с политикой по подсети (net_policy)."""
+    print(f"\n----- «По умолчанию» и правила по протоколам ({kind})")
+    p = lambda out, *rules: {"rules": list(rules), "default": out}  # noqa: E731
+    U, D = "UP1 from 10.8.1.3", "DIRECT from 172.20.0.2"
+    for what, awg, wg, a, w in (("AmneziaWG — выход, WireGuard — «Напрямую»", p(1), p("direct"), U, D),
+                                ("AmneziaWG — «Напрямую», WireGuard — выход", p("direct"), p(1), D, U),
+                                ("AmneziaWG — выход, WireGuard — «Блокировать»", p(1), p("block"), U, "FAIL"),
+                                ("AmneziaWG — «Блокировать», WireGuard — выход", p("block"), p(1), "FAIL", U)):
+        router_rules(t, awg, {"@wg": wg})
+        expect(f"{what}: клиент AmneziaWG", "foreign", a)
+        wexpect(f"{what}: клиент WireGuard, которого нет в правилах", "foreign", w)
+        wexpect(f"{what}: он же, UDP", "other", w, kind="udp", port=443)
+    router_rules(t, p("direct"), {"@wg": p(1)})
+    sh("rtr", "ip", "link", "set", "awgr1", "down", check=True)
+    wexpect("выход WireGuard упал до реакции панели: его клиенту некуда идти, не «Напрямую»", "foreign", "FAIL")
+    expect("…а клиент AmneziaWG («Напрямую») ходит", "foreign", D)
+    sh("rtr", "ip", "link", "set", "awgr1", "up", check=True)
+    # правило — только одному протоколу, «По умолчанию» — одно
+    ru = (["ru"], "direct")
+    router_rules(t, p(1), {"@wg": p(1, ru)})
+    wexpect("правило «только WireGuard»: RU его клиента — напрямую", "russian", D)
+    expect("…а клиента AmneziaWG — через выход", "russian", U)
+    router_rules(t, p(1, ru), {"@wg": p(1)})
+    expect("правило «только AmneziaWG»: RU его клиента — напрямую", "russian", D)
+    wexpect("…а клиента WireGuard — через выход", "russian", U)
+    # клиент WireGuard с личной политикой, совпавшей с общей AmneziaWG: своя, а не его протокола
+    router_rules(t, p(1), {"@wg": p("block"), "10.8.2.3": p(1)})
+    wexpect("личный выход клиента WireGuard, как у AmneziaWG: по нему", "foreign", U, src="10.8.2.3")
+    wexpect("…а остальные клиенты WireGuard — «Блокировать»", "foreign", "FAIL")
+    # тест видит дорогу: без строк протоколов клиент, которого нет в правилах, шёл бы как клиент AmneziaWG
+    with_groups = Engine.proto_groups
+    Engine.proto_groups = staticmethod(lambda _t: [])
+    router_rules(t, p("direct"), {"@wg": p(1)})
+    wexpect("без строк протоколов новый клиент WireGuard ушёл бы «Напрямую» (тест видит дорогу)", "foreign", D)
+    Engine.proto_groups = staticmethod(with_groups)
+    router_rules(t, p(1))
+    no_leak("политики по протоколам")
+
+    # правила по доменам — у одного протокола; клиента WireGuard посредник узнаёт по подсети
+    dom = {"rules": [], "default": "direct", "domain": [(["dvid"], 1), (["dq"], 1)]}
+    for who, awg, wg in (("WireGuard", p("direct"), dom), ("AmneziaWG", dom, p("direct"))):
+        sni = start_sni(awg, {"@wg": wg})
+        hold.append(sni)
+        q = quic_ok()
+        router_rules(t, awg, {"@wg": wg}, sniff=config.SNI_PROXY_PORT, quic=q)
+        for proto, ns, src in (("AmneziaWG", "cli", "10.8.1.2"), ("WireGuard", "wcl", "10.8.2.2")):
+            want = U.split()[0] if proto == who else D
+            got = hello("8.8.8.8", "foreign.test", ns, src)
+            check(f"правило по доменам только {who}: сайт клиента {proto} → {got}", got.startswith(want), got)
+            got = hello("8.8.8.8", "other.test", ns, src)
+            check(f"правило по доменам только {who}: сайт не из правила, клиент {proto} → {got}", got.startswith(D), got)
+            if q:
+                got = sh(ns, sys.executable, "-c", CLIENT_QUIC, "8.8.8.8", QUIC_V1, src, timeout=20).stdout.strip()
+                check(f"правило по доменам только {who}: QUIC клиента {proto} → {got}", got.startswith(want), got)
+        sni.kill()
+        sni.wait()
+    no_leak("правила по доменам по протоколам")
+
+
 def quic_ok() -> bool:
     try:
         nft("rtr", "table ip qprobe {\n chain c {\n  type filter hook prerouting priority 0;\n"
@@ -891,16 +958,18 @@ def quic_ok() -> bool:
         return False
 
 
-def start_sni(policy):
+def start_sni(policy, cps=None):
     """Настоящий sniproxy.py в маршрутизаторе — конфиг, как его собирает Engine._sync_sni: слушает адрес маршрутизатора
-    в связи (Engine.tunnel_addr у цели «маршрутизатор»), клиенты — подсеть входа."""
+    в связи (Engine.tunnel_addr у цели «маршрутизатор»), клиенты — подсеть входа; cps с «@wg» — и подсеть WireGuard со своей
+    политикой (net_policy)."""
     lists = {}
     for lid, names in (("dvid", "foreign.test\n"), ("dq", "quic.test\n")):
         p = os.path.join(TMP, f"{lid}.domains")
         with open(p, "w") as f:
             f.write(names)
         lists[lid] = p
-    policies, cmap = nftgen.layout(policy, {}, {1})
+    policies, cmap = nftgen.layout(policy, cps or {}, {1})
+    wgp = cmap.pop("@wg", "p_global")
     marks = nftgen.sniff_marks(policies)
     to = {"mark": nftgen.mark_for(1), "acct": "u1"}
     cfg = {"listen": LAY["router"], "port": config.SNI_PROXY_PORT, "clients": SUBNET,
@@ -908,6 +977,8 @@ def start_sni(policy):
            "policies": {n: {"mark": m, "rules": [{"lists": l, "to": to, "qmark": nftgen.mark_for(1)}
                                                   for l, _ in policies[n]["domain"]]} for n, m in marks.items()},
            "quic": {"queue": config.QUIC_QUEUE, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK}}
+    if cps:
+        cfg.update(client_nets=[SUBNET, WG_SUBNET], net_policy={} if wgp == "p_global" else {WG_SUBNET: wgp})
     path = os.path.join(TMP, "sni.json")
     with open(path, "w") as f:
         json.dump(cfg, f)
@@ -920,8 +991,8 @@ def start_sni(policy):
     return p
 
 
-def hello(ip, name):
-    return sh("cli", sys.executable, "-c", CLIENT_HELLO, ip, name, timeout=15).stdout.strip()
+def hello(ip, name, ns="cli", src="10.8.1.2"):
+    return sh(ns, sys.executable, "-c", CLIENT_HELLO, ip, name, src, timeout=15).stdout.strip()
 
 
 def speed(ns="cli", src=None, up=False):

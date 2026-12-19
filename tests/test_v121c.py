@@ -132,7 +132,7 @@ class DnsOwnPolicyTest(unittest.TestCase):
         with mock.patch.object(e, "_policies", return_value=(
                 {"rules": [], "default": "direct", "domain": [([self.lid], "up:" + self.uid)]},
                 {ip: {"rules": [], "default": num, "domain": []}})), \
-                mock.patch.object(e, "resolve", side_effect=lambda o, s: num if o == "up:" + self.uid else o):
+                mock.patch.object(e, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + self.uid else o):
             d = e.dns_domains(st)
         self.assertIn(ip, d["clients"])
         self.assertNotIn(d["clients"][ip], d["policies"])

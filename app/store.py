@@ -214,6 +214,8 @@ class Store:
             changed = True
         if Store.split_hosts(self.state):
             changed = True
+        if protos.fix_routes(self.state):
+            changed = True              # выход из «По умолчанию» протокола удалили в прежнем выпуске
         if srcaddr.normalize(self.state):
             changed = True              # адрес, которого нет в списке сервера (файл правили руками): основной
         return changed
@@ -434,7 +436,7 @@ class Store:
             if not isinstance(d, dict):
                 raise ValueError("state is not an object")
             # «Напрямую — адрес» (1.25.0): в памяти одной строкой "direct@…"; свой DNS правила — весь список в "dns"
-            return dnsaddr.from_disk(srcaddr.from_disk(d))
+            return protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(d)))
         try:
             return load(self.path)
         except (OSError, ValueError) as e:
@@ -500,8 +502,9 @@ class Store:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             # «Напрямую — адрес» — как поймёт панель до 1.25.0: "direct" и адрес рядом (srcaddr.to_disk); в своём DNS
-            # правила — только обычные адреса, DoH и DoT — рядом (dnsaddr.to_disk)
-            json.dump(dnsaddr.to_disk(srcaddr.to_disk(state)), f, ensure_ascii=False, indent=2)
+            # правила — только обычные адреса, DoH и DoT — рядом (dnsaddr.to_disk); «только для WireGuard» — выключенным
+            # правилом и отметкой рядом (protos.to_disk)
+            json.dump(dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(state))), f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
         # прежняя версия — жёсткой ссылкой рядом (тот же файл, без копирования): её читает _read
@@ -594,7 +597,7 @@ class Store:
                         l["source"] = self._read_text(l)
                         l.pop("text", None)
                 # «Напрямую — адрес» и свой DNS правила в копии — как на диске (прежние выпуски поймут)
-                st = dnsaddr.to_disk(srcaddr.to_disk(st))
+                st = dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(st)))
             return st
 
     def peek(self, fn):
@@ -644,8 +647,10 @@ class Store:
         """Где используется выход (например 'up:u1a2b3c')."""
         refs = []
         r = state["routing"]
-        if r["default"] == target:
-            refs.append(Msg("ref.default"))
+        for p, rec in protos.routes(state):
+            if rec["default"] == target:
+                refs.append(Msg("ref.default") if p == "awg" else
+                            Msg("ref.of_proto", what=Msg("ref.default"), proto=protos.TITLE[p]))
         # балансировка в правиле и куда трафик правила, когда его месячный лимит исчерпан (1.24.0)
         uses = lambda rule: rule["outbound"] == target or rule.get("balance_fb") == target or (  # noqa: E731
             rule.get("quota_action") == target) or (target.startswith("up:") and target[3:] in (rule.get("balance") or ()))
@@ -702,8 +707,9 @@ class Store:
                 rule["quota_action"] = pick(last="notify")
 
         r = state["routing"]
-        if r["default"] == target:
-            r["default"] = pick()
+        for _, rec in protos.routes(state):     # и «По умолчанию» остальных протоколов
+            if rec["default"] == target:
+                rec["default"] = pick()
         for rule in r["rules"]:
             fix_rule(rule)
         for u in state["upstreams"]:

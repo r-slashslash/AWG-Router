@@ -52,6 +52,16 @@ SERVER_PROBLEMS = {"hand": Msg("srv.awg_stopped"), "awg": Msg("srv.no_awg"), "wg
                    "socks": Msg("srv.no_socks"), "dns": Msg("srv.no_dns")}
 
 
+def _bal_protos(st: dict, members: dict[str, set]) -> dict[str, dict]:
+    """Балансировка «По умолчанию» каждого протокола (Р16): {протокол: {"members": рабочие выходы, "clients": {выход: сколько его
+    клиентов на нём}}} — у протокола без своей записи выходы общие с AmneziaWG, а клиенты — его."""
+    out = {p: {"members": sorted(members[p if p in members else "awg"]), "clients": {}} for p in protos.PROTOS}
+    for pk, uid in engine.bal.items():
+        n = out[engine.proto_of(pk)]["clients"]
+        n[uid] = n.get(uid, 0) + 1
+    return out
+
+
 def _counts(plan: dict) -> dict[str, int]:
     out: dict[str, int] = {}
     for uid in plan.values():
@@ -97,7 +107,8 @@ def get_state(req):
 def _state_view() -> dict:
     st = store.snapshot()
     t = engine.target
-    bal_members = {m["id"] for m in engine.balance_members(st)}
+    bal_protos = {p: {m["id"] for m in engine.balance_members(st, p)} for p, _ in protos.routes(st)}
+    bal_members = set().union(*bal_protos.values())     # рабочие выходы балансировок «По умолчанию» — всех протоколов
     bal_counts = {}
     for uid in engine.bal.values():
         bal_counts[uid] = bal_counts.get(uid, 0) + 1
@@ -131,7 +142,7 @@ def _state_view() -> dict:
             **({"rule_traffic": engine.traffic.client_rules(c["public_key"])}
                if cp.get("rules_mode") == "custom" else {}),
             "balanced": pol["balanced"] and out != pol["default"],
-            "effective": engine.resolve(out, st),
+            "effective": engine.resolve(out, st, proto=pol["proto"]),
         })
     rows.sort(key=lambda c: tuple(int(x) for x in (c.get("ip") or "255.255.255.255").split(".")))
     return {
@@ -155,13 +166,15 @@ def _state_view() -> dict:
         "engine": {"last_apply": engine.last_apply, "last_reconcile": engine.last_reconcile,
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},
         "phase": engine.phase(),
-        "routing": st["routing"],
+        # protos — свои «По умолчанию» остальных протоколов (этап 3.1, Р16); нет в списке — туда же, куда AmneziaWG
+        "routing": {**st["routing"], "protos": {p: r for p, r in protos.routes(st) if p != "awg"}},
         "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),
                   # у каждого протокола свои (С10): окно клиента WireGuard выбирает из своих (этап 3.2)
                   "by_proto": {p: {"default": engine.srv.client_host(st, None, p),
                                    "choices": engine.srv.host_choices(st, p)} for p in protos.PROTOS}},
         "addrs": engine.addrs_view(st),         # исходящие и входящие адреса сервера (1.25.0)
         "global_effective": engine.resolve(engine.default_out(st, None), st),
+        "proto_effective": {p: engine.resolve(engine.default_out(st, "@" + p), st, proto=p) for p in protos.PROTOS},
         "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},
         "security": {"totp": bool(totp.load()), "session_hours": auth.SESSION_TTL // 3600,
                      "password_custom": bool(auth.custom_password())},
@@ -173,7 +186,7 @@ def _state_view() -> dict:
         # бот сейчас идёт запасным путём: выбранный не отвечает (notify.Paths, 1.23.0)
         "tg_path": notify.paths.view(notify.cfg_of(st)["via"]),
         "upstreams": [_upstream_view(st, u, bal_members, bal_counts) for u in st["upstreams"]],
-        "balance": {"members": sorted(bal_members), "new": engine.bal_new},
+        "balance": {"members": sorted(bal_members), "new": engine.bal_new, "protos": _bal_protos(st, bal_protos)},
         "shaping": engine.shape_state and {k: v for k, v in engine.shape_state.items() if k != "sig"},
         "direct_traffic": engine.traffic.out_view("direct"),
         "server_traffic": engine.traffic.server_view(),

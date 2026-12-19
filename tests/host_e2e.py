@@ -19,6 +19,8 @@ amneziawg-go в своей сети за хостом, который выпус
   * Docker ставит пересылке DROP — клиент ходит (FORWARD из PostUp); сброс правил (`iptables -F`, `nft flush ruleset`) —
     пересылка и NAT возвращаются;
   * клиенты AmneziaWG и WireGuard друг друга не видят; клиенты WireGuard друг друга — по своей настройке;
+  * «По умолчанию», правила и «Напрямую» — по протоколам (этап 3.1, часть 2): выход, «Блокировать», резерв, DNS и правило по
+    сайтам у клиентов WireGuard свои, у AmneziaWG и пользователей SOCKS5 — свои; со своим основным исходящим адресом;
   * скорость по протоколам (этап 2.3, часть 3): своё дерево tc на awgw0 и свой ifb отдачи (awgqw0) по настройкам WireGuard —
     его общий и личный лимит, AmneziaWG не задет; служба перезапущена — дерево снова; сняли — ничего не осталось;
   * ufw включён — порт открыт; выключатель и смена порта WireGuard под трафиком — клиенты AmneziaWG ничего не замечают;
@@ -62,6 +64,7 @@ AWG_PORT = 47201
 SITE_NS, EXIT_NS = "awgrhs", "awgrhx"
 WC_NS, WC2_NS, AC_NS = "awgrhw", "awgrhv", "awgrha"
 HOST_SITE, SITE6, HOST6 = "198.51.100.1", "fd00:5::80", "fd00:5::1"
+HOST2 = "198.51.100.2"          # второй исходящий адрес хоста — основной у WireGuard (этап 3.1, часть 2; Ч2б.03)
 S_DIRECT, S_BLOCK, S_EXIT, S_DNS = "198.51.100.80", "198.51.100.81", "198.51.100.82", "198.51.100.53"
 S_DNS2 = "198.51.100.54"        # второй DNS «в интернете»: plain.test у него — S_EXIT (свои серверы DNS протокола, этап 2.3, 2б)
 # сигнал Firefox (этап 2.4, часть 2г): у «интернета» стенда имя есть (адрес) — «нет такого имени» даёт только DNS на сервере
@@ -677,6 +680,9 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 3. клиенты друг к другу
     c2c(eng, st, passes, wip, wip2, aip)
 
+    # ---------------------------------------------------------------- 3а. «По умолчанию» и правила по протоколам (этап 3.1)
+    by_proto_host(eng, st, passes, wip, wip2, aip)
+
     # ---------------------------------------------------------------- 3б. скорость по протоколам (этап 2.3, часть 3)
     # после c2c: перезапуск службы WireGuard здесь — второй клиент WireGuard молчит и до своего keepalive недоступен
     speed_host(eng, st, passes, wpk, wip, aip)
@@ -724,6 +730,136 @@ def run(procs, exit_conf):
     # последним: настоящий app.uninstall снимает службу WireGuard и правила панели — и включённый вход SOCKS5 (часть 3в2)
     socks_on_again(eng, st, passes)
     uninstall_kept_host(eng, st, passes)
+
+
+def dns_from() -> dict[str, int]:
+    """Запросы к серверу DNS «в интернете» с начала прогона: с какого адреса сколько."""
+    p = nx(SITE_NS, "nft", "-j", "list", "table", "inet", "e2e_rt", check=False)
+    out = {}
+    for x in json.loads(p.stdout or "{}").get("nftables", []):
+        r = x.get("rule")
+        if r and r.get("comment"):
+            out[r["comment"]] = next(e["counter"]["packets"] for e in r["expr"] if "counter" in e)
+    return out
+
+
+def by_proto_host(eng, st, passes, wip, wip2, aip):
+    """Этап 3.1, часть 2 (Р14, Р16, Ч2б.03): у WireGuard своё «По умолчанию» — выход, «Блокировать», — у AmneziaWG «Напрямую», и
+    наоборот; клиенты без личных настроек в правилах не названы: по интерфейсу, как и клиент, о котором панель ещё не знает;
+    выход лежит — клиентам WireGuard некуда идти; запросы DNS — тем же путём; правило «только для …» по адресам и по сайтам;
+    «Напрямую» WireGuard — со своего основного исходящего адреса: трафик, посредник, DNS."""
+    print("\n----- «По умолчанию», правила и «Напрямую» по протоколам")
+    was = st.snapshot()
+    cnt = [(a, f"ip saddr {a} ip daddr {S_DNS} udp dport 53") for a in (EXIT_OUT, HOST_SITE, HOST2)] + \
+        [("wg-past", f"ip saddr {{ {wip}, {wip2} }} ip daddr {S_DIRECT}")]
+    nx(SITE_NS, "nft", "-f", "-", input="table inet e2e_rt {\n chain p {\n  type filter hook prerouting priority -300; policy "
+       "accept;\n" + "".join(f'  {m} counter comment "{n}"\n' for n, m in cnt) + " }\n}\n")
+
+    def route(awg, wg, rules=None, n=2):
+        def fn(s):
+            s["routing"]["default"] = awg
+            protos.set_route(s, "wg", wg)
+            s["routing"]["rules"] = [dict(r) for r in was["routing"]["rules"]] if rules is None else rules
+        st.mutate(fn)
+        passes(n)
+
+    def asks(ns, name):
+        """Клиент спросил имя, которого в кэше нет: с какого адреса ушёл запрос к серверу DNS."""
+        a = dns_from()
+        probe(ns, "dns", "9.9.9.9", name)
+        time.sleep(0.3)
+        b = dns_from()
+        return sorted(k for k in b if b[k] > a.get(k, 0) and k != "wg-past")
+    get = lambda ns, want, ip=S_DIRECT, port="8080", *a: wait_probe(ns, want, "tcp", ip, port, *a, secs=20)  # noqa: E731
+
+    m = Mark()
+    route("direct", "up:ue2e")
+    k0 = dns_from()["wg-past"]
+    for who, ns in (("первый", WC_NS), ("второй", WC2_NS)):
+        got = get(ns, ok_from(EXIT_OUT))
+        check(f"3.1: «По умолчанию» WireGuard — выход: {who} клиент WireGuard — через выход", ok_from(EXIT_OUT)(got), got)
+    got = get(AC_NS, ok_from(aip))
+    check("3.1: …а клиент AmneziaWG — «Напрямую»", ok_from(aip)(got), got)
+    tab = table()
+    body = tab.split("chain c_prerouting")[-1].split("\n\t}")[0]
+    check("3.1: клиентов WireGuard в карте личных политик нет — политика по интерфейсу (и у нового клиента)",
+          wip not in tab.split("map clients")[-1].split("}")[0] and f'iifname "{config.WG_IFACE}" goto p_' in body, body)
+    w, a = asks(WC_NS, "r1.test"), asks(AC_NS, "r2.test")
+    check("3.1: запросы DNS — тем же путём: у WireGuard через выход, у AmneziaWG с сервера", (w, a) == ([EXIT_OUT], [HOST_SITE]),
+          (w, a))
+    st.mutate(lambda s: s["upstreams"][0].update(enabled=False))
+    passes(2)
+    got = probe(WC_NS, "tcp", S_DIRECT, "8080")
+    check("3.1: выход WireGuard выключен (резерв «Блокировать») — его клиенту некуда идти", failed(got), got)
+    got = get(AC_NS, ok_from(aip))
+    check("3.1: …а клиент AmneziaWG ходит", ok_from(aip)(got), got)
+    st.mutate(lambda s: s["upstreams"][0].update(enabled=True))
+    passes(3)
+    got = get(WC_NS, ok_from(EXIT_OUT))
+    check("3.1: выход снова работает — клиент WireGuard через него", ok_from(EXIT_OUT)(got), got)
+    n = dns_from()["wg-past"] - k0
+    check("3.1: всё это время мимо выхода от клиентов WireGuard — 0 пакетов", n == 0, n)
+
+    route("up:ue2e", "direct")
+    gw, ga = get(WC_NS, ok_from(wip)), get(AC_NS, ok_from(EXIT_OUT))
+    check("3.1: наоборот: WireGuard — «Напрямую», AmneziaWG — выход", ok_from(wip)(gw) and ok_from(EXIT_OUT)(ga), (gw, ga))
+    route("direct", "block")
+    gw, ga = probe(WC_NS, "tcp", S_DIRECT, "8080"), get(AC_NS, ok_from(aip))
+    check("3.1: WireGuard — «Блокировать», AmneziaWG — «Напрямую»", failed(gw) and ok_from(aip)(ga), (gw, ga))
+
+    # правила «только для …»: по адресам — у WireGuard, по сайтам — у AmneziaWG
+    rules = [{"id": "r_dom", "lists": ["ldom"], "outbound": "up:ue2e", "enabled": True, "comment": "", "protos": ["awg"]},
+             {"id": "r_exit", "lists": ["lexit"], "outbound": "up:ue2e", "enabled": True, "comment": ""},
+             {"id": "r_block", "lists": ["lblock"], "outbound": "block", "enabled": True, "comment": "", "protos": ["wg"]}]
+    route("direct", "direct", rules, n=3)
+    gw, ga = probe(WC_NS, "tcp", S_BLOCK, "8080"), get(AC_NS, ok_from(aip), S_BLOCK)
+    check("3.1: правило «Блокировать» только для WireGuard — у AmneziaWG его нет", failed(gw) and ok_from(aip)(ga), (gw, ga))
+    gw, ga = get(WC_NS, ok_from(wip), S_DIRECT, "80", "dom.test"), get(AC_NS, ok_from(EXIT_OUT), S_DIRECT, "80", "dom.test")
+    check("3.1: правило по сайтам только для AmneziaWG — у WireGuard сайт напрямую, без посредника",
+          ok_from(wip)(gw) and ok_from(EXIT_OUT)(ga), (gw, ga))
+    rules[0]["protos"] = ["wg"]
+    route("direct", "direct", rules, n=3)
+    gw, ga = get(WC_NS, ok_from(EXIT_OUT), S_DIRECT, "80", "dom.test"), get(AC_NS, ok_from(aip), S_DIRECT, "80", "dom.test")
+    check("3.1: и наоборот: правило по сайтам только для WireGuard", ok_from(EXIT_OUT)(gw) and ok_from(aip)(ga), (gw, ga))
+    gw, ga = asks(WC_NS, "dom.test"), asks(AC_NS, "dom.test")
+    check("3.1: имя сайта из него WireGuard спрашивает через выход, AmneziaWG — с сервера", EXIT_OUT not in ga
+          and HOST_SITE not in gw, (gw, ga))
+
+    # «Напрямую» WireGuard — со своего основного адреса. Адрес — на интерфейсе к сайту: дорогу «в интернет» ему панель берёт у
+    # машины, а сайт стенда — за awgrhs0; проверку адреса настоящим интернетом заменяет ответ «работает»
+    wan, pr = eng._wan, eng._addr_probe
+    sh("ip", "addr", "add", f"{HOST2}/32", "dev", "awgrhs0", "label", "awgrhs0:aw")
+    eng._wan = lambda: {"dev": "awgrhs0", "gw": ""}
+    eng._addr_probe = lambda ip, k=None: {"ok": True, "ip": ip, "cc": "ZZ", "latency_ms": 1}
+    try:
+        rules[0]["outbound"] = "direct"
+        st.mutate(lambda s: protos.edit(s, "wg").update(out_hosts=[HOST2], out_main=HOST2))
+        eng.addr_rt()[HOST2] = {"state": "ok", "seen": HOST2, "cc": "ZZ", "at": time.time()}
+        route("direct", "direct", rules, n=4)
+        eng.addr_rt()[HOST2] = {"state": "ok", "seen": HOST2, "cc": "ZZ", "at": time.time()}
+        passes(2)
+        gw, ga = get(WC_NS, ok_from(HOST2)), get(AC_NS, ok_from(aip))
+        check("3.1: у WireGuard свой основной исходящий адрес — его «Напрямую» с него, AmneziaWG — как было",
+              ok_from(HOST2)(gw) and ok_from(aip)(ga), (gw, ga, eng.addr_rt(), getattr(eng, "_addr_live", None), eng.events[-5:]))
+        route("block", "block", rules, n=3)         # «По умолчанию» — блок: правило по сайтам «Напрямую» и DNS видны отдельно
+        gw = get(WC_NS, ok_from(HOST2), S_DIRECT, "80", "dom.test")
+        check("3.1: правило по сайтам «Напрямую» (посредник) — тоже с его адреса", ok_from(HOST2)(gw), gw)
+        gw, ga = asks(WC_NS, "r3.test"), asks(AC_NS, "r4.test")
+        check("3.1: запросы DNS клиентов WireGuard — с его адреса, AmneziaWG — с адреса системы",
+              (gw, ga) == ([HOST2], [HOST_SITE]), (gw, ga))
+        st.mutate(lambda s: s["upstreams"][0].update(enabled=False, fallback="direct"))
+        route("up:ue2e", "up:ue2e", rules, n=3)
+        gw, ga = get(WC_NS, ok_from(HOST2)), get(AC_NS, ok_from(aip))
+        check("3.1: резерв выхода «Напрямую» — у каждого со своего адреса", ok_from(HOST2)(gw) and ok_from(aip)(ga), (gw, ga))
+    finally:
+        eng._wan, eng._addr_probe = wan, pr
+        st.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        passes(3)
+        sh("ip", "addr", "del", f"{HOST2}/32", "dev", "awgrhs0", check=False)
+        nx(SITE_NS, "nft", "delete", "table", "inet", "e2e_rt", check=False)
+    gw, ga = get(WC_NS, ok_from(wip)), get(AC_NS, ok_from(aip))
+    check("3.1: вернули — оба «Напрямую» со своих адресов, как было", ok_from(wip)(gw) and ok_from(aip)(ga), (gw, ga))
+    check("3.1: к адресу выхода мимо него — 0 пакетов", m.leaks()[1] == 0, m.leaks())
 
 
 def mbps(ns, mode="down") -> float:
@@ -2086,6 +2222,21 @@ def socks_host(eng, st, passes) -> None:
           not got.startswith("SITE") and s1[3] == s0[3], (got, s0, s1))
     got = swait(port, lb, pb, S_DIRECT, ok_from(EXIT_OUT))
     check("2.4, 3в2: личный выход пользователя — сайт видит выход", ok_from(EXIT_OUT)(got), got)
+    # «По умолчанию» SOCKS5 — своё (этап 3.1, часть 2): пользователь без личных настроек — через выход, без него — никуда
+    st.mutate(lambda s: protos.set_route(s, "socks", "up:ue2e"))
+    passes(2)
+    got = swait(port, lc, pc, S_DIRECT, ok_from(EXIT_OUT))
+    ga = wait_probe(AC_NS, lambda g: g.startswith("SITE") and EXIT_OUT not in g, "tcp", S_DIRECT, "8080", secs=20)
+    check("3.1: «По умолчанию» SOCKS5 — выход: пользователь через выход, клиент AmneziaWG — «Напрямую»",
+          ok_from(EXIT_OUT)(got) and ga.startswith("SITE") and EXIT_OUT not in ga, (got, ga))
+    st.mutate(lambda s: protos.set_route(s, "socks", "block"))
+    passes(2)
+    got = sget(port, lc, pc, S_DIRECT)
+    check("3.1: «По умолчанию» SOCKS5 — «Блокировать»: отказ", not got.startswith("SITE"), got)
+    st.mutate(lambda s: protos.drop_route(s, "socks"))
+    passes(2)
+    got = swait(port, lc, pc, S_DIRECT, ok_from(ips[c]))
+    check("3.1: своей записи нет — снова туда же, куда AmneziaWG («Напрямую»)", ok_from(ips[c])(got), got)
     got = nx(SK_NS, sys.executable, "-c", SOCKS_UDP, SK_HOST, str(port), lc, pc, S_DIRECT, "7", check=False,
              timeout=40).stdout.strip()
     check("2.4, 3в2: UDP ASSOCIATE (звонки) — эхо отвечает адресу пользователя", got.startswith("ECHO")

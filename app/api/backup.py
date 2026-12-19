@@ -226,8 +226,9 @@ def clean_backup_state(new: dict) -> dict:
     резерв» у квоты, прежние имена шаблонов маскировки, IPv6 DNS, подписи правил с именем выхода."""
     with checks.any_address():          # «Напрямую — адрес»: какие адреса есть у сервера, решает restore_state
         try:
-            if srcaddr.pinned(new) or dnsaddr.on_disk(new):    # и свой DNS правила с DoH/DoT (как на диске)
-                new = dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new)))
+            # и свой DNS правила с DoH/DoT, и «для кого» правила (как на диске)
+            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new):
+                new = protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new))))
         except (TypeError, AttributeError, ValueError):
             pass    # поля неверного вида: проверка ниже назовёт поле, а не «внутренняя ошибка» (П57)
         return _clean_backup_state(new)
@@ -401,6 +402,10 @@ def _clean_backup_state(new: dict) -> dict:
     for p in protos.PROTOS:
         if p != "awg" and (sec := _clean_proto(s.get(p), p, f"settings.{p}")):
             out[p] = sec
+        # «По умолчанию» протокола (этап 3.1, Р16); нет записи — туда же, куда AmneziaWG: так и из копии до 1.27.0 (С16)
+        if p != "awg" and isinstance(s.get(p), dict) and s[p].get(protos.ROUTE) is not None:
+            rec = at(f"settings.{p}.route", lambda: checks.route(st, s[p][protos.ROUTE], p))
+            protos.set_route(st, p, rec["default"], rec.get("balance"))
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):
         out["panel_dns_enc"] = v
     if out.get("panel_dns") and "panel_dns_enc" not in out:

@@ -66,7 +66,7 @@ class DiagMixin:
         t = self.target
         if config.DRY_RUN or not t or not t.exists:
             raise system.SysError(Msg("tr.no_dns_path"))
-        eff = self.resolve(self.default_out(st, pk), st)
+        eff = self.resolve(self.default_out(st, pk), st, proto=self.proto_of(pk))
         # серверы DNS — общие (один DNS на все протоколы, этап 2.4, часть 2б): их спрашивает DNS на сервере
         paths = self.dns_paths(st, pk, eff, self._dns_route_fn(st), client_dns(st["settings"]))
         for path, e in paths:
@@ -141,7 +141,7 @@ class DiagMixin:
         return res
 
     def trace(self, pk: str | None, ip: str, name: str | None = None) -> dict:
-        """Куда пойдёт трафик клиента до ip. name — домен, по которому его нашли: правила со
+        """Куда пойдёт трафик клиента до ip. pk — ключ клиента или «@wg» — любой клиент протокола (Р17; None — AmneziaWG). name — домен, по которому его нашли: правила со
         списками доменов (HTTPS/HTTP) проверяются по нему первыми — так же, как в sniproxy.py."""
         st = self.store.snapshot()
         dl = self.domain_lists(st)
@@ -157,11 +157,14 @@ class DiagMixin:
                 return {"result": "direct", "effective": "direct",
                         "steps": [Msg("tr.local", ip=ip, net=net)]}
         pol = self.policy_for(st, pk)
+        proto = self.proto_of(pk)
+        pk, _ = self.who(pk)                    # «любой клиент» — новый: выход балансировки — для нового клиента
+        who = pk or "@" + proto
         steps.append(Msg("tr.client_rules" if pk and st["clients"].get(pk, {}).get("rules_mode")
                          == "custom" else "tr.global_rules"))
         def out_of(r: dict) -> str:
             """Выход правила для клиента; с балансировкой (1.24.0) — шаг «балансировка в правиле: выход …»."""
-            out, _ = self.rule_out(st, r, pk, pol.get("own", False))
+            out, _ = self.rule_out(st, r, who, pol.get("own", False))
             if r.get("balance"):
                 steps.append(Msg("tr.rule_balance" if pk else "tr.rule_balance_new",
                                  exit=(Store.upstream(st, out[3:]) or {}).get("name", out) if out.startswith("up:")
@@ -174,7 +177,7 @@ class DiagMixin:
                 if dom:
                     steps.append(Msg("tr.match_domain", list=lid, domain=dom))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps,
                             "rule": r.get("comment") or r["id"], "domain": dom}
         for r in pol["rules"]:
             for lid in r["lists"]:
@@ -184,9 +187,9 @@ class DiagMixin:
                 if hit:
                     steps.append(Msg("tr.match", list=lid, net=hit))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps,
                             "rule": r.get("comment") or r["id"]}
-        out = self.default_out(st, pk, pol)
+        out = self.default_out(st, who, pol)
         if out != pol["default"]:
             steps.append(Msg("tr.balance" if pk else "tr.balance_new",
                              exit=(Store.upstream(st, out[3:]) or {}).get("name", out)))
@@ -194,4 +197,4 @@ class DiagMixin:
             steps.append(Msg("tr.default_client" if pk and st["clients"].get(pk, {}).get(
                 "outbound", "inherit") != "inherit" else "tr.balance_down" if pol.get("balanced")
                 else "tr.default"))
-        return {"result": out, "effective": self.resolve(out, st), "steps": steps}
+        return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps}

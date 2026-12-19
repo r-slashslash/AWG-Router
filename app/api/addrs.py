@@ -25,7 +25,7 @@ def addr_places(req):
     """Для окна исходящего адреса: места «Напрямую» (ключ, подпись, адрес сейчас) и выходы (адрес подключения, где
     стоят). Адрес system — адрес системы (в браузере — его IP)."""
     st = store.snapshot()
-    return {"direct": [{"key": k, "label": label, "addr": srcaddr.addr_of(st, o[f])}
+    return {"direct": [{"key": k, "label": label, "addr": srcaddr.addr_of(st, o[f], srcaddr.place_proto(st, k, engine.proto_of))}
                        for k, o, f, label in srcaddr.places(st)],
             "exits": [{"id": u["id"], "name": u["name"], "addr": srcaddr.bind_of(st, u),
                        "refs": Store.outbound_refs(st, "up:" + u["id"])[:4]} for u in st["upstreams"]],
@@ -44,9 +44,13 @@ def put_addr_out(req):
     def fn(st):
         a = _known(st, body.get("addr"))
         for k, o, f, _ in srcaddr.places(st):
+            p = srcaddr.place_proto(st, k, engine.proto_of)
+            if k in keys and srcaddr.addr_of(st, o[f], p) == a:
+                continue        # уже с него: просто «Напрямую» общего правила не становится выбранным адресом — у клиентов
+                                # WireGuard со своим основным он сменился бы сам собой
             if k in keys:
-                o[f] = srcaddr.fold(st, srcaddr.PFX + a)
-            elif srcaddr.addr_of(st, o[f]) == a:
+                o[f] = srcaddr.fold(st, srcaddr.PFX + a, srcaddr.place_protos(st, k, engine.proto_of))
+            elif srcaddr.addr_of(st, o[f], p) == a:
                 o[f] = srcaddr.DIRECT                       # снятая галочка — основной адрес
         for u in st["upstreams"]:
             if u["id"] in ids:

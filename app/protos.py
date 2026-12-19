@@ -141,3 +141,134 @@ def _clone(v):
     if isinstance(v, dict):
         return {k: _clone(x) for k, x in v.items()}
     return v
+
+
+# ------------------------------------------------------------------ маршрутизация по протоколам (этап 3.1, часть 2; Р14–Р16, С15)
+# «По умолчанию» AmneziaWG — на прежнем месте (routing.default, routing.balance), у остальных протоколов — запись в их блоке,
+# settings.<протокол>.route: {"default", "balance"}. **Нет записи — туда же, куда AmneziaWG** (владелец 2026-12-19): протокол,
+# который включили, не уходит «Напрямую» молча, а у обновившихся ничего не меняется без всякой копии. Записи — не в routing:
+# 1.26.0 пишет routing заново при каждом сохранении правил, а блоки протоколов не трогает — после возврата они на месте
+ROUTE = "route"
+# общее правило «только для …» — поле rule["protos"]: список протоколов (нет поля — для всех, и для тех, что появятся). На
+# диске и в копиях — не в правиле, а здесь, по id правила (to_disk): 1.26.0 незнакомые поля правил стирает
+RULE_PROTOS = "rule_protos"
+
+
+def own_route(st: dict, proto: str) -> dict | None:
+    """Своя запись «По умолчанию» протокола (у AmneziaWG — routing). None — её нет: идёт туда же, куда AmneziaWG."""
+    if proto == "awg":
+        return st["routing"]
+    r = section(st, proto).get(ROUTE)
+    return r if isinstance(r, dict) and isinstance(r.get("default"), str) else None
+
+
+def route(st: dict, proto: str = "awg") -> dict:
+    """«По умолчанию» протокола, каким оно действует: {"default", "balance"?} — только читать."""
+    return own_route(st, proto) or st["routing"]
+
+
+def routes(st: dict) -> list[tuple[str, dict]]:
+    """Все записи «По умолчанию»: [(протокол, запись)] — AmneziaWG первым. Всё, что ищет или меняет выход в настройках, — по
+    ним, а не по одной routing."""
+    out = [("awg", st["routing"])] if isinstance(st.get("routing"), dict) else []
+    for p in PROTOS:
+        if p != "awg" and (r := own_route(st, p)) is not None:
+            out.append((p, r))
+    return out
+
+
+def followers(st: dict) -> list[str]:
+    """Протоколы, чьё «По умолчанию» сейчас — запись AmneziaWG: он сам и те, у кого своей записи нет."""
+    return [p for p in PROTOS if p == "awg" or own_route(st, p) is None]
+
+
+def set_route(st: dict, proto: str, default: str, balance: dict | None = None) -> None:
+    """Записать «По умолчанию» протокола (внутри Store.mutate); balance None — без балансировки."""
+    if proto == "awg":
+        rec = st["routing"]
+    else:
+        rec = edit(st, proto)[ROUTE] = {}
+    rec["default"] = default
+    rec.pop("balance", None)
+    if balance:
+        rec["balance"] = balance
+
+
+def drop_route(st: dict, proto: str) -> None:
+    """Убрать свою запись протокола: снова туда же, куда AmneziaWG."""
+    s = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    if proto != "awg" and isinstance(s.get(proto), dict):
+        s[proto].pop(ROUTE, None)
+        if not s[proto]:
+            s.pop(proto)                # блок был только ради неё: у тех, кто SOCKS5 не включал, его нет
+
+
+def rule_protos(r: dict) -> tuple[str, ...]:
+    """Для клиентов каких протоколов общее правило: поле protos или — его нет — все."""
+    v = r.get("protos")
+    return tuple(p for p in PROTOS if p in v) if isinstance(v, (list, tuple)) and v else PROTOS
+
+
+def to_disk(st: dict) -> dict:
+    """Состояние для state.json и копии: «для кого» общих правил — в settings.rule_protos по id правила, а правило, которое не
+    для AmneziaWG, записано **выключенным** (С15): прежний выпуск о протоколах не знает, и «Офис — напрямую» для роутеров
+    WireGuard начало бы действовать на всех клиентов AmneziaWG. Таких правил нет — то же самое состояние, без копии."""
+    rules = [r for r in (st.get("routing") or {}).get("rules") or () if isinstance(r, dict)]
+    if not any(r.get("protos") for r in rules):
+        return st
+    out = _clone(st)
+    marks = out.setdefault("settings", {})[RULE_PROTOS] = {}
+    for r in out["routing"]["rules"]:
+        ps = r.pop("protos", None)
+        if not ps:
+            continue
+        marks[r["id"]] = {"protos": list(ps)}
+        if "awg" not in ps:
+            marks[r["id"]]["on"] = r.get("enabled", True)
+            r["enabled"] = False
+    return out
+
+
+def marked(st: dict) -> bool:
+    """Есть ли в состоянии с диска или из копии отметки «для кого» (from_disk нужен)."""
+    s = st.get("settings") if isinstance(st, dict) else None
+    return isinstance(s, dict) and RULE_PROTOS in s
+
+
+def from_disk(st: dict) -> dict:
+    """Обратно (в том же состоянии): отметки — в правила. Правило не для AmneziaWG включено, если было включено у нас или его
+    включил человек в прежнем выпуске; чьего id больше нет (правило удалили там) — отметка ни к чему. Неверное — без отметки, но
+    выключенным: правило «только WireGuard», ставшее общим, увело бы клиентов AmneziaWG."""
+    if not marked(st):
+        return st
+    marks = st["settings"].pop(RULE_PROTOS)
+    if not isinstance(marks, dict):
+        return st
+    for r in (st.get("routing") or {}).get("rules") or ():
+        m = marks.get(r.get("id")) if isinstance(r, dict) and isinstance(r.get("id"), str) else None
+        ps = m.get("protos") if isinstance(m, dict) else None
+        ps = [p for p in PROTOS if p in ps] if isinstance(ps, list) else []
+        if not ps:
+            continue
+        if len(ps) < len(PROTOS):
+            r["protos"] = ps
+        if "awg" not in ps and m.get("on") is True:
+            r["enabled"] = True
+    return st
+
+
+def fix_routes(st: dict) -> bool:
+    """Записи «По умолчанию» протоколов после прежнего выпуска: он о них не знает, и удалённый там выход остаётся в них. Такая
+    запись — «Блокировать», а не путь AmneziaWG: мимо выхода, который выбрал человек, его клиенты не идут. True — поменялось."""
+    ups = {"up:" + u["id"] for u in st.get("upstreams") or () if isinstance(u, dict) and isinstance(u.get("id"), str)}
+    changed = False
+    for p, r in routes(st):
+        if p == "awg":
+            continue
+        if r["default"].startswith("up:") and r["default"] not in ups:
+            r["default"], changed = "block", True
+        b = r.get("balance")
+        if isinstance(b, dict) and isinstance(b.get("skip"), list) and \
+                (keep := [x for x in b["skip"] if f"up:{x}" in ups]) != b["skip"]:
+            b["skip"], changed = keep, True
+    return changed

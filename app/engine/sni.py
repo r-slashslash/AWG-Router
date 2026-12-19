@@ -397,6 +397,8 @@ class SniMixin:
             if qlab and m and m != config.MARK_BLOCK and k is not None:
                 m |= ((int(k) + 1) << config.QUIC_SLOT_SHIFT) | lim(p, "dlims", i)
             return m
+        by_net = {net_: client_map["@" + p] for p, net_ in sorted(self.proto_nets(t).items())
+                  if client_map.get("@" + p, "p_global") != "p_global"}
         # ограничения скорости выходов SOCKS5 для соединений через прокси (байт/с; 0 — нет)
         bps = lambda v: int((shaping.mbit(v) or 0) * 125_000)
         rates = {u["id"]: [bps(u.get("rate_up")), bps(u.get("rate_down"))] for u in st["upstreams"]
@@ -406,7 +408,10 @@ class SniMixin:
         cfg = {"listen": listen if len(listens) == 1 else listens, "port": config.SNI_PROXY_PORT, "clients": net,
                "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
                "lists": files, "cidrs": cidrs, "rates": rates, "shared": shared,
-               "client_policy": {ip: n for ip, n in client_map.items() if n in marks},
+               # общие политики протоколов, которые не как у AmneziaWG (этап 3.1, часть 2), — по подсети клиента; тогда и личные —
+               # все, и без правил по доменам: иначе такой клиент нашёлся бы в политике своего протокола
+               "client_policy": {ip: n for ip, n in client_map.items() if not ip.startswith("@") and (n in marks or by_net)},
+               **({"net_policy": by_net} if by_net else {}),
                "quic": {"queue": config.QUIC_QUEUE, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},
                "policies": {n: {"mark": m, "rules": [{"lists": l, "to": self._sni_target(st, o),
                                                       "qmark": qmark(policies[n], i, o),
