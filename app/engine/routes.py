@@ -300,7 +300,7 @@ class RoutesMixin:
     def bal_wait(self, st: dict) -> set[int]:
         """Номера выходов балансировок, которые ещё подключаются: открытые через них соединения ждут их (nftgen, bal_wait)."""
         ids = {u for p, _ in protos.routes(st) for u in self.balance_ids(st, p)}
-        for rules in (st["routing"].get("rules") or [], *(c.get("rules") or [] for c in st["clients"].values())):
+        for rules in (st["routing"].get("rules") or [], *(c.get("rules") or [] for c in (st.get("clients") or {}).values())):
             ids.update(u for r in rules for u in r.get("balance") or ())
         wait = self.pending_exits(st, ids) if ids else ()
         return {u["num"] for u in st["upstreams"] if u["id"] in wait}

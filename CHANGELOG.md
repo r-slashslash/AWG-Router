@@ -162,7 +162,8 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   reboot every balanced client ended up on the exit that answered first and stayed there — 30, 0 and 0 clients on three
   working exits; after a panel restart or update — 15, 15 and 0 (so it was before, too). Now the panel remembers who was on
   which exit: for the second or two while the exits connect, clients use the one that answered, then everyone returns to
-  his own, so sites don't see a new address after every update. The same when the server lost its internet for a while. An
+  his own, so sites don't see a new address after every update; what was open through an exit that is still connecting waits
+  for it instead of going through another one, where the site broke it off. The same when the server lost its internet for a while. An
   exit that was down while the others worked doesn't pull its former clients back. The exit window has **Width for
   balancing** — download and upload, Mbit/s: it limits nothing and only tells load balancing how much the exit can carry; a
   speed limit still counts as the width, too. When some of the balanced exits have a width and others don't, an orange line

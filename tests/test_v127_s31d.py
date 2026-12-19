@@ -547,6 +547,16 @@ class EngineTest(unittest.TestCase):
             e.health[uid] = {"healthy": True, "state": "up"}
         self.assertEqual(e.bal_wait(self.st), set())
 
+    def test_ruleset_is_told_who_to_wait_for(self):
+        e = self.engine(u1="up", u2="connecting", u3="stale")
+        e._sniff_slots = {}
+        e._balance(self.st)
+        with mock.patch.object(b31.nftgen, "generate", return_value="") as gen:
+            e.build_ruleset(panel.engine.target, self.st)
+            self.assertEqual(set(gen.call_args.kwargs["bal_wait"]), {2})
+            e.build_ruleset(panel.engine.target, self.st, hold=True)                   # «до панели» туннелей нет: все выходы — в блок
+            self.assertFalse(gen.call_args.kwargs["bal_wait"])
+
     def test_who_is_waited_for(self):
         st = b31.state("direct", wg=("direct", {"on": True, "skip": ["u1", "u3"]}))
         e = self.engine(u1="connecting", u2="connecting", u3="connecting")
