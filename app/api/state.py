@@ -42,6 +42,7 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
             "over_quota": bool(u.get("quota")) and engine.traffic.out_used(u["id"]) >= u["quota"],
             "traffic": engine.traffic.out_view(u["id"]),
             "rate_down": u.get("rate_down"), "rate_up": u.get("rate_up"),
+            "width_down": u.get("width_down"), "width_up": u.get("width_up"),
             # сейчас, байт/с: [от клиентов, к клиентам]
             "speed": [round(x) for x in engine.balancer.rate(u["id"])],
             "balance": u["id"] in bal_members, "bal_clients": bal_counts.get(u["id"], 0)}

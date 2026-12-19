@@ -168,7 +168,9 @@ match. The accounting table `awgr_acct` is never rebuilt together with `awgr`, o
 
 Which exit a client uses is decided in `engine.resolve`: the chosen exit if it works, otherwise the
 fallback; an exit over its monthly quota follows `quota_action`. With load balancing on,
-`balance.Balancer` assigns the least busy exit and moves a client only after sustained overload. A rule
+`balance.Balancer` assigns the least busy exit (its load with the client's own traffic, against the channel width or the
+speed limit) and moves a client only when a channel stays more than half busy. `data/balance.json` keeps who is on which
+exit over a panel restart; until every exit has answered the assignments are temporary. A rule
 with load balancing (`balance`, 1.24.0) has its own `Balancer` per rule (per client and rule for a client's own
 rule): `Engine.rule_out` gives the exit it assigned, the rule's `balance_fb` when none works, Block while a ticked exit
 is still connecting, and the rule's `quota_action` once its monthly limit is used up.

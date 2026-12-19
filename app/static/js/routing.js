@@ -180,7 +180,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     const live = u.enabled !== false && !quotaSwitched(u) && (u.health || {}).healthy;
     const why = !on ? "" : n ? t("ex.bal_clients", { n }) : !u.enabled ? t("bal.off") : quotaSwitched(u) ? t("bal.quota") : live ? "" : t("bal.down");
     return `<label class="check"><input type="checkbox" data-rbal="${esc(u.id)}" ${on ? "checked" : ""}><span><bdi>${esc(u.name)}</bdi>${why ? ` <span class="muted small">— ${esc(why)}</span>` : ""}</span></label>`;
-  }).join("")}</div>` : `<p class="small muted" style="margin:0">${esc(t("bal.no_exits"))}</p>`}</div>
+  }).join("")}</div>${noWidthHtml(S.upstreams.filter((u) => (r.balance || []).includes(u.id)))}` : `<p class="small muted" style="margin:0">${esc(t("bal.no_exits"))}</p>`}</div>
       <label class="field" style="margin-bottom:0"><span>${esc(t("bal.fallback"))}</span>
         <select id="rw-bal-fb">${outOptions(r.balance_fb || "block", { ps: ps0 })}</select></label>
     </div>
@@ -256,6 +256,10 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     $("#rw-bal", m).hidden = e.target.value !== "balance";
     $("#rw-out-bind", m).innerHTML = bindHintHtml(e.target.value);     // с какого адреса подключается этот выход
   };
+  $$("[data-rbal]", m).forEach((i) => i.onchange = () => {
+    const on = $$("[data-rbal]", m).filter((x) => x.checked).map((x) => x.dataset.rbal);
+    noWidthSet(m, S.upstreams.filter((u) => on.includes(u.id)));
+  });
 
   const drawDns = (dom) => {
     const box = $("#rw-dns", m);
@@ -433,6 +437,14 @@ async function saveRules(rules) {
   await refreshKeep();
   return true;
 }
+/** выходы балансировки us, у которых ширина канала не известна, а у других известна: такой считается самым широким (#89).
+    Ограничение скорости загрузки — тоже ширина. У всех или ни у кого — строки нет */
+function noWidthText(us) {
+  const on = us.filter((u) => u.enabled), no = on.filter((u) => !u.width_down && !u.width_up && !u.rate_down);
+  return no.length && no.length < on.length ? t("bal.no_width", { exits: no.map((u) => u.name).join(sep("list")) }) : "";
+}
+const noWidthHtml = (us) => `<span class="field-warn" data-no-width ${noWidthText(us) ? "" : "hidden"}>${esc(noWidthText(us))}</span>`;
+const noWidthSet = (box, us) => { const el = $("[data-no-width]", box); el.textContent = noWidthText(us); el.hidden = !el.textContent; };
 /** выходы балансировки протокола p: галочки и состояние каждого */
 function balBox(d, p) {
   if (!S.upstreams.length) return `<p class="small muted" style="margin:0">${esc(t("bal.no_exits"))}</p>`;
@@ -445,7 +457,7 @@ function balBox(d, p) {
       : !u.enabled ? t("bal.off") : quotaSwitched(u) ? t("bal.quota") : up ? "" : t("bal.down");
     return `<label class="check"><input type="checkbox" data-bal="${esc(u.id)}" ${on ? "checked" : ""}><span><bdi>${esc(u.name)}</bdi>${why ? ` <span class="muted small">— ${esc(why)}</span>` : ""}</span></label>`;
   };
-  return `<div class="field"><span>${esc(t("bal.exits"))}</span><div class="check-cols">${S.upstreams.map(row).join("")}</div></div>`;
+  return `<div class="field"><span>${esc(t("bal.exits"))}</span><div class="check-cols">${S.upstreams.map(row).join("")}</div>${noWidthHtml(S.upstreams.filter((u) => !d.balance.skip.includes(u.id)))}</div>`;
 }
 /** строка «По умолчанию» протокола p с его балансировкой (Р16); одна на экране — без имени, трафик — всех протоколов */
 function defaultRowHtml(p, d) {
@@ -556,6 +568,7 @@ bind.routing = () => {
     const id = i.dataset.bal, b = draft.rows[i.closest("[data-bal-of]").dataset.balOf].balance;
     b.skip = b.skip.filter((x) => x !== id);
     if (!i.checked) b.skip.push(id);
+    noWidthSet(i.closest("[data-bal-of]"), S.upstreams.filter((u) => !b.skip.includes(u.id)));
     upd();
   });
   $("#g-reset").onclick = () => { routingDraft = null; render(); };

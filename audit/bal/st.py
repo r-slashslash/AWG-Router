@@ -53,7 +53,7 @@ def cnt(who):
     return " ".join(f"{k}:{v}" for k, v in sorted(c.items()))
 
 
-def watch(label, do, secs=60, before=None):
+def watch(label, do, secs=60, before=None, want=None):
     before = before or (look() or ({}, {}))[1]
     t0 = time.time()
     do()
@@ -72,8 +72,16 @@ def watch(label, do, secs=60, before=None):
     print("\n".join(rows), flush=True)
     now = got[1] if got else {}
     moved = sum(1 for k, v in now.items() if before.get(k) != v)
-    print(f"RESULT {MODE} | {label} | {cnt(now)} | сменили выход {moved} из {len(now)}", flush=True)
+    ok = "" if want is None else " | PASS" if want(now, before, moved) else " | FAIL"
+    print(f"RESULT {MODE} | {label} | {cnt(now)} | сменили выход {moved} из {len(now)}{ok}", flush=True)
     return now
+
+
+def count(who):
+    return dict(collections.Counter(who.values()))
+
+
+SAME = lambda now, was, moved: moved == 0 and len(now) == N  # noqa: E731
 
 
 for _ in range(60):
@@ -90,19 +98,36 @@ for n in (1, 2, 3):
         ids.append(call("POST", "upstreams", {"name": f"E{n}", "config": f.read(), "fallback": "block"})["id"])
 time.sleep(20)
 watch("балансировка включена, все три выхода работают", lambda: call("PUT", "routing", {
-    "default": "block", "rules": [], "balance": {"on": True, "skip": []}}), 25)
-for i in range(3):
-    watch(f"перезапуск панели, раз {i + 1}", lambda: sh("docker", "restart", "awg-router"), 50)
-if MODE == "container":
-    watch("перезапуск маршрутизатора при работающей панели", lambda: sh("docker", "restart", "-t", "3", "awg-router-net"), 50)
+    "default": "block", "rules": [], "balance": {"on": True, "skip": []}}), 25,
+      want=lambda n, w, m: count(n) == {"E1": 10, "E2": 10, "E3": 10})
 for i in range(2):
-    watch(f"перезапуск Docker (как перезагрузка), раз {i + 1}", lambda: sh("systemctl", "restart", "docker"), 80)
+    watch(f"перезапуск панели, раз {i + 1}", lambda: sh("docker", "restart", "awg-router"), 50, want=SAME)
+if MODE == "container":
+    watch("перезапуск маршрутизатора при работающей панели", lambda: sh("docker", "restart", "-t", "3", "awg-router-net"), 50, want=SAME)
+for i in range(2):
+    watch(f"перезапуск Docker (как перезагрузка), раз {i + 1}", lambda: sh("systemctl", "restart", "docker"), 80, want=SAME)
 conf = open(f"{LOGS}/ex2.conf").read()
 watch("у E2 сменили MTU в конфиге (туннель перезапущен)", lambda: call(
-    "PUT", "upstreams/" + ids[1], {"config": conf.replace("[Peer]", "MTU = 1300\n\n[Peer]", 1)}), 40)
+    "PUT", "upstreams/" + ids[1], {"config": conf.replace("[Peer]", "MTU = 1300\n\n[Peer]", 1)}), 40, want=SAME)
+f = "/opt/awg-router/data/balance.json"
+print("файл:", os.path.getsize(f) if os.path.exists(f) else "нет", flush=True)
+sh("rm", "-f", f)
+watch("перезапуск панели без файла (первый запуск новой версии)", lambda: (sh("docker", "stop", "awg-router"), sh("rm", "-f", f), sh("docker", "start", "awg-router")), 50,
+      want=lambda n, w, m: count(n) == {"E1": 10, "E2": 10, "E3": 10})
+for n in (1, 2, 3):
+    sh("docker", "stop", "-t", "1", f"ex{n}")
+was = look()[1]
+watch("интернет пропал у всех выходов", lambda: None, 215, before=was)
+
+
+def back():
+    for n in (2, 1, 3):
+        sh("docker", "start", f"ex{n}")
+        time.sleep(15)
+
+
+watch("выходы возвращаются по одному через 15 с", back, 60, before=was, want=SAME)
 sh("docker", "stop", "-t", "1", "ex3")
-watch("перезапуск панели, E3 мёртв", lambda: sh("docker", "restart", "awg-router"), 60)
-watch("E3 снова запущен", lambda: sh("docker", "start", "ex3"), 60)
-sh("docker", "stop", "-t", "1", "ex1")
-watch("E1 лёг при работающей панели", lambda: None, 230)
-watch("E1 снова запущен", lambda: sh("docker", "start", "ex1"), 60)
+watch("перезапуск панели, E3 мёртв", lambda: sh("docker", "restart", "awg-router"), 60,
+      want=lambda n, w, m: count(n) == {"E1": 15, "E2": 15} and m == 10)
+watch("E3 снова запущен", lambda: sh("docker", "start", "ex3"), 60, want=SAME)

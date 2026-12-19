@@ -393,8 +393,9 @@ class RuleBalanceTest(unittest.TestCase):
             self.e.health[uid] = {"state": "up", "healthy": True}
         # скорости выходов общего балансировщика — от прошлых проходов (в демо трафик случайный): с ними все клиенты
         # без своей скорости уходили на один выход, и тест иногда падал в общем прогоне (проверка 1.25.0, П69)
-        self.e.balancer.exit_rate.clear()
-        self.e.balancer.client_rate.clear()
+        self.e.balancer.exits.avg.clear()
+        self.e.balancer.exits.extra.clear()
+        self.e.balancer.client_avg.clear()
         self.st0 = panel.store.snapshot()
 
     def tearDown(self):
@@ -501,11 +502,11 @@ class RuleBalanceTest(unittest.TestCase):
         """Вход: прирост трафика правила у клиента. Ожидание: растёт скорость клиента на его выходе, скорости выходов
         не трогаются (они общие с основной балансировкой)."""
         b = balance.Balancer()
-        b.exit_rate = {"u1": [1.0, 1.0]}
+        b.exits.avg, b.exits.now = {"u1": [1.0, 1.0]}, {"u1": [2.0, 2.0]}
         b.feed_clients({("u1", "PK"): [0, 0]}, 100.0)
         b.feed_clients({("u1", "PK"): [1000, 900000]}, 110.0)
-        self.assertGreater(b.client_rate[("PK", "u1")][1], 0)
-        self.assertEqual(b.exit_rate, {"u1": [1.0, 1.0]})
+        self.assertGreater(b.client_avg[("PK", "u1")][1], 0)
+        self.assertEqual((b.exits.avg, b.exits.now), ({"u1": [1.0, 1.0]}, {"u1": [2.0, 2.0]}))
 
 
 class RuleQuotaTest(unittest.TestCase):

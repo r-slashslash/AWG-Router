@@ -26,14 +26,14 @@ for ms in ${ST_RTT:-5 60 150}; do
   mkdir -p "$LOGS/ex$n"
   printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\n' "$sk" "$cp" >"$LOGS/ex$n/awg0.conf"
   docker run -d --name "ex$n" --restart unless-stopped --cap-add NET_ADMIN --device /dev/net/tun -p "5300$n:51820/udp" \
-    -v "$LOGS/ex$n:/c:ro" --entrypoint sh "$IMG" -c "tc qdisc add dev eth0 root netem delay ${ms}ms; amneziawg-go awg0 && awg setconf awg0 /c/awg0.conf && ip addr add 10.99.$n.1/24 dev awg0 && ip link set awg0 up && exec sleep infinity" >/dev/null
+    -v "$LOGS/ex$n:/c:ro" -v "$SRC/audit/bal:/s:ro" --entrypoint sh "$IMG" -c "tc qdisc add dev eth0 root netem delay ${ms}ms; amneziawg-go awg0 && awg setconf awg0 /c/awg0.conf && ip addr add 10.99.$n.1/24 dev awg0 && ip link set awg0 up && ip addr add 198.51.100.80/32 dev lo && exec python3 -u /s/site.py E$n" >/dev/null
   printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.%s.2/32\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = %s:5300%s\n' "$ck" "$n" "$sp" "$host" "$n" >"$LOGS/ex$n.conf"
 done
 sleep 2
 docker exec ex1 awg show | sed 's/[A-Za-z0-9+\/]\{42,\}=*/***/g'
 E() { grep -E "^$1=" "$DIR/.env" | tail -1 | cut -d= -f2-; }
 ST_PORT=$(E PANEL_PORT) ST_BASE=$(E PANEL_BASE_PATH) ST_PASS=$(E PANEL_PASSWORD) ST_MODE=$MODE ST_LOGS=$LOGS \
-  python3 "$SRC/audit/bal/st.py"
+  PYTHONPATH="$SRC" ST_IMG="$IMG" ST_HOST="$host" python3 "$SRC/audit/bal/${ST_KIND:-st}.py"
 rc=$?
 docker logs --tail 60 awg-router 2>&1 | grep -v 'GET /' | tail -40
 exit $rc

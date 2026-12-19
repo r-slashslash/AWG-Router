@@ -97,7 +97,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 策略中的规则按「匹配什么 → 去哪里」显示：左边是它的列表（`域名 work (20)`、出口自己的网站按第一个域名显示 `youtube.com +19`、`俄罗斯、中国 +1`、`办公室 (12 个网络)`），然后是出口——宽屏上紧跟在列表之后，手机上位于右边缘；若出口放不下，只显示第一个列表和 `+N`；规则自己的名称以灰色小字显示在上方；已关闭的规则留在原位，显示为灰色并带删除线。
 - 出口窗口先选择类型（AmneziaWG 或 SOCKS5）。SOCKS5 有单独的地址、端口、用户名和密码字段（它们组成连接字符串，粘贴的字符串也会自动填入字段）。两种类型的经此出口的路由都在同一窗口设置：网站（域名）、域名列表和网络列表，或全部流量。保存为普通的全局规则；已关闭的规则、规则名称和顺序保持不变。
 - 每个客户端都可以有自己的出口和规则：它们替代全局规则，并在同一个规则窗口中设置。所有这些规则也集中在 **路由 → 客户端规则** 中，可在那里添加、修改和删除。
-- **负载均衡**（可选），代替默认出口：每个客户端分配到所选出口中最空闲的一个；若出口设置了速度限制，负载按该限制计算。如果一个出口过载而另一个空闲，几分钟内会把部分客户端迁移过去，已打开的连接不会断开；出口故障时其客户端会立即迁移。规则和客户端自己的出口照常生效。
+- **负载均衡**（可选），代替默认出口：每个客户端分配到所选出口中最空闲的一个；负载按出口的信道带宽（出口窗口中的 **负载均衡用带宽**）或其速度限制计算。只有当信道连续几分钟占用超过一半时才会迁移客户端，已打开的连接不会断开；出口故障时其客户端会立即迁移。重启后，每个客户端都会回到原来的出口。规则和客户端自己的出口照常生效。
 - **规则内的负载均衡**：把规则的出口选为 **负载均衡** 并勾选出口，规则的客户端会以同样的方式分配到这些出口。如果一个都不可用，规则的流量会被阻止（或走您选择的路径）。
 - **按规则统计流量**：在 **路由** 中每条规则和 **默认** 下方显示其所有客户端本月的下载和上传量；客户端窗口显示该客户端按各条规则的流量（本月和上月）。规则窗口显示本月按该规则用量最多的客户端。
 - 规则可以设置 **每月流量限额**，按其所有客户端合计：用完后，到 1 日之前该规则的流量直连、被阻止或转到另一个出口，由您选择（或者只收到通知）。还可以设置 **速度限制**，下载和上传分别设置，同样按其所有客户端合计。客户端自己的规则从通用规则的副本开始，不带这些限制。已经打开的连接在重新连接之前保持开始时的速度限制。
@@ -407,6 +407,7 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 <tr>
 <td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>安装程序错误中说明 Docker Compose 未能安装的原因 <a href="https://github.com/r-slashslash/AWG-Router/issues/57">#57</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/OhSirius"><img src="https://github.com/OhSirius.png?size=128" width="72" alt=""><br><b>OhSirius</b></a><br>💻<br><sub>机器人「状态」屏幕上的处理器核心数和负载 <a href="https://github.com/r-slashslash/AWG-Router/pull/72">#72</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/aarpro"><img src="https://github.com/aarpro.png?size=128" width="72" alt=""><br><b>aarpro</b></a><br>💡<br><sub>按信道带宽进行负载均衡，仅在信道拥挤时才迁移客户端 <a href="https://github.com/r-slashslash/AWG-Router/issues/89">#89</a></sub></td>
 </tr>
 </table>
 

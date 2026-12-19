@@ -158,6 +158,19 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   what goes through it and for whom ("Through this exit: …", load balancing included, instead of "Used by"), and **Route
   check** answers for "Any WireGuard client". One server on — everything looks as before. After a rollback to 1.26.0, which has
   one Default and rules for everyone, a rule not for AmneziaWG is switched off there, and works again after the next update.
+- **Load balancing that survives a restart and moves clients only when a channel is tight** (#89, aarpro). After a server
+  reboot every balanced client ended up on the exit that answered first and stayed there — 30, 0 and 0 clients on three
+  working exits; after a panel restart or update — 15, 15 and 0 (so it was before, too). Now the panel remembers who was on
+  which exit: for the second or two while the exits connect, clients use the one that answered, then everyone returns to
+  his own, so sites don't see a new address after every update. The same when the server lost its internet for a while. An
+  exit that was down while the others worked doesn't pull its former clients back. The exit window has **Width for
+  balancing** — download and upload, Mbit/s: it limits nothing and only tells load balancing how much the exit can carry; a
+  speed limit still counts as the width, too. When some of the balanced exits have a width and others don't, an orange line
+  names those without. A client is moved to another exit only when a channel has been more than half busy for three minutes,
+  not to keep the numbers even (with no width known anywhere a channel counts as 100 Mbit/s): in a model of a busy server
+  moves drop from over a hundred a day to a few. A new client goes where there will be more room with its own traffic,
+  heavy clients are placed first, the traffic is the average of about five minutes, and load balancing of Default and of
+  rules see each other's choices at once (three rules could pick the same exit together).
 - **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG, WireGuard or SOCKS5 — and
   below it are all of that server's settings and nothing of the others': its switch, where it runs and whether it is
   running, what its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for

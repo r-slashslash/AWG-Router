@@ -149,7 +149,7 @@ class RowsTest(unittest.TestCase):
         self.assertRegex(html["wg"], r'id="g-default-wg".*value="block" selected')
         self.assertRegex(html["socks"], r'value="balance" selected')
         self.assertIn('id="g-bal-wg" hidden', html["wg"])
-        self.assertNotIn("hidden", html["socks"])
+        self.assertRegex(html["socks"], r'id="g-bal-socks" ?>')
         self.assertRegex(html["socks"], r'(?s)id="g-bal-fb-socks".*value="up:u3" selected')
         self.assertRegex(html["socks"], r'data-bal="u1" checked')
         self.assertRegex(html["socks"], r'data-bal="u2" ?>')

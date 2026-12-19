@@ -231,6 +231,7 @@ with mock.patch.object(lists, "_fetch", side_effect=OSError("offline")):
     seen = [[r["id"], r["enabled"], sorted(r)] for r in st["routing"]["rules"]]
     live = [r["id"] for r in panel.engine.policy_for(st, None)["rules"]]
     rules = st["routing"]["rules"]
+    exits.edit_upstream(R({"name": "renamed there"}), "u2")
     routing.put_routing(R({"default": "direct", "rules": [rules[2], {**rules[0], "comment": "edited there"}, rules[1]]}))
     exits.del_upstream(R({"replace": "direct"}), "u1")
 print(json.dumps({"seen": seen, "live": live, "rule_fields": [sorted(r) for r in panel.store.snapshot()["routing"]["rules"]]}))
@@ -254,6 +255,7 @@ print(json.dumps({"seen": seen, "live": live, "rule_fields": [sorted(r) for r in
                                                          rule("r2", "n1", "up:u2", "awg", "socks"), rule("r3", "n1", "up:u2")])
             protos.set_route(st, "wg", "up:u1")
             protos.set_route(st, "socks", "up:u2", {"on": True, "skip": ["u1"]})
+            st["upstreams"][1].update(width_down=300.0, width_up=50.0)          # ширина канала (часть 2б): там её нет
         Store(p).mutate(fn)
         r = subprocess.run([sys.executable, "-c", self.DRIVER, os.path.abspath(src)], capture_output=True, text=True, cwd=d, timeout=120,
                            env={**os.environ, "DATA_DIR": d, "DRY_RUN": "1", "PANEL_PASSWORD": "prev-test", "PYTHONDONTWRITEBYTECODE": "1"})
@@ -268,6 +270,8 @@ print(json.dumps({"seen": seen, "live": live, "rule_fields": [sorted(r) for r in
         # выход WireGuard удалили там: у него «Блокировать», а не путь AmneziaWG («Напрямую»); у SOCKS5 — как было
         self.assertEqual([protos.route(st, x)["default"] for x in ALL], ["direct", "block", "up:u2"])
         self.assertEqual(protos.route(st, "socks")["balance"], {"on": True, "skip": []})
+        u = Store.upstream(st, "u2")
+        self.assertEqual((u["name"], u["width_down"], u["width_up"]), ("renamed there", 300.0, 50.0))     # после возврата — на месте
 
 
 # ============================================================================================ политики

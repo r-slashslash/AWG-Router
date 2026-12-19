@@ -34,6 +34,7 @@ function viewExits() {
             : `<div><span>${esc(t("ex.traffic"))}</span><b>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</b></div>`}
           ${acctOn() && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u)}</b></div>` : ""}
           ${(u.rate_down || u.rate_up) && !(acctOn() && u.enabled) ? `<div><span>${esc(t("ex.rate"))}</span><b>${rateHtml(u.rate_down, u.rate_up)}</b></div>` : ""}
+          ${u.width_down || u.width_up ? `<div><span>${esc(t("ex.width"))}</span><b>${rateHtml(u.width_down, u.width_up)}</b></div>` : ""}
           ${balCount(u) !== null ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: balCount(u) }))}</b></div>` : ""}
           ${u.quota ? `<div><span>${esc(t(u.quota_action === "notify" ? "ex.limit_notify" : "ex.limit"))}</span><b>${exitQuota(u)}</b></div>` : ""}
           ${u.quota && u.quota_action !== "notify" ? `<div><span>${esc(t("ex.quota_action"))}</span><b>${outChip(u.quota_action)}</b></div>` : ""}
@@ -266,7 +267,12 @@ async function editUpstream(id) {
       <label class="field"><span>${esc(t("ex.rate_up"))}</span>
         <input type="text" data-field="rate_up" id="u-ru" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_up ? u.rate_up : ""}"></label>
     </div>
-    <p class="small muted" style="margin:-6px 0 14px">${esc(t("ex.rate_hint"))}</p>
+    <div class="row2">
+      <label class="field"><span>${esc(t("ex.width_down"))}</span>
+        <input type="text" data-field="width_down" id="u-wd" inputmode="decimal" autocomplete="off" value="${u && u.width_down ? u.width_down : ""}"></label>
+      <label class="field"><span>${esc(t("ex.width_up"))}</span>
+        <input type="text" data-field="width_up" id="u-wu" inputmode="decimal" autocomplete="off" value="${u && u.width_up ? u.width_up : ""}"></label>
+    </div>
   `, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
   u && u.iface);
   const F = { host: $("#u-sh"), port: $("#u-sp"), user: $("#u-su"), pass: $("#u-sw") };
@@ -325,7 +331,8 @@ async function editUpstream(id) {
   $("#u-save").onclick = async () => {
     const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value,
       quota_gb: $("#u-quota").value.trim(), quota_action: $("#u-qa").value,
-      rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null };
+      rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null,
+      width_down: $("#u-wd").value.trim() || null, width_up: $("#u-wu").value.trim() || null };
     let c = ta.value.trim();
     // окно в режиме SOCKS5: строка без схемы («proxy.example.com») — тоже прокси, а не ссылка vpn:// (П65)
     if (kind === "socks5" && c && !/^socks(5h?)?:\/\//i.test(c) && !/^[^\s:@\/\[\]]+:\d{1,5}:/.test(c)) c = "socks5://" + c;

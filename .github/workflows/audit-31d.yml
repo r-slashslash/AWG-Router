@@ -5,15 +5,17 @@ on:
 permissions:
   contents: read
 jobs:
-  start:
-    if: contains(github.event.head_commit.message, 'go:start')
+  st:
+    if: contains(github.event.head_commit.message, 'go:')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         mode: [container, host]
+        kind: [st, traffic]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Where the clients go after the panel starts
-        run: sudo ST_MODE=${{ matrix.mode }} bash audit/bal/st.sh
+      - name: Load balancing on a real install
+        if: contains(github.event.head_commit.message, 'go:all') || contains(github.event.head_commit.message, matrix.kind)
+        run: sudo ST_MODE=${{ matrix.mode }} ST_KIND=${{ matrix.kind }} bash audit/bal/st.sh
