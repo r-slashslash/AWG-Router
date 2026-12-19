@@ -170,15 +170,47 @@ def connect_check(host: str, port: int, user: str = "", password: str = "",
         s.close()
 
 
+BURST_WAIT = 2.5            # с: по шагам прокси уже ответил, а на пачку молчит столько (или втрое дольше прежнего) — не понимает
+
+
+def burst_check(host: str, port: int, user: str = "", password: str = "", target: tuple[str, int] = CHECK_TARGETS[0],
+                timeout: float = BURST_WAIT, mark: int = 0) -> bool | None:
+    """Понимает ли прокси приветствие, логин и запрос одной отправкой (свои выходы, socksout.py: соединение открывается на две
+    дороги до прокси быстрее; microsocks, например, не понимает). Отказ в самом запросе — тоже понял. None — не узнать:
+    прокси не подключился или не сказал ни слова."""
+    u, p = user.encode(), password.encode()
+    data = (b"\x05\x01\x02\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p if user else b"\x05\x01\x00")
+    data += b"\x05\x01\x00\x01" + socket.inet_aton(target[0]) + struct.pack("!H", target[1])
+    need, got = (6 if user else 4), b""
+    try:
+        with _connect(host, port, timeout, mark) as s:
+            end = time.monotonic() + timeout
+            s.sendall(data)
+            while len(got) < need:
+                s.settimeout(max(0.01, end - time.monotonic()))
+                part = s.recv(need - len(got))
+                if not part:
+                    break
+                got += part
+    except OSError:
+        pass
+    if len(got) < 2 or got[0] != 5:
+        return None
+    return len(got) == need and got[1] == (2 if user else 0) and (not user or got[3] == 0) and got[-2] == 5
+
+
 def check(conf: dict) -> dict:
     """Проверка выхода: {"ok", "ms", "error", "at"}. Успех — если хоть одна цель ответила из-за
-    прокси (не просто открыла соединение, см. `connect_check(data=True)`)."""
+    прокси (не просто открыла соединение, см. `connect_check(data=True)`). conf["burst"] — узнать заодно, понимает ли прокси
+    пачку: ответ — в "burst" (burst_check)."""
     err = None
     for target in CHECK_TARGETS:
         try:
             ms = connect_check(conf["host"], conf["port"], conf.get("user", ""),
                                conf.get("password", ""), target, data=True, mark=int(conf.get("mark") or 0))
-            return {"ok": True, "ms": ms, "error": None, "at": time.time()}
+            more = {"burst": burst_check(conf["host"], conf["port"], conf.get("user", ""), conf.get("password", ""), target,
+                                         max(BURST_WAIT, 3 * ms / 1000), int(conf.get("mark") or 0))} if conf.get("burst") else {}
+            return {"ok": True, "ms": ms, "error": None, "at": time.time(), **more}
         except SocksError as e:
             err = e.msg
             if e.msg.key in ("socks.unreachable", "socks.not_socks5", "socks.auth_failed",
@@ -207,7 +239,8 @@ def check_in(t, conf: dict, ip: str, timeout: int = 30) -> dict:
         err = Msg(err["$t"], **(err.get("p") or {}))
     elif not d.get("ok"):
         err = err or Msg("socks.unreachable", error=(p.stderr or "no answer").strip()[:120])
-    return {"ok": bool(d.get("ok")), "ms": d.get("ms"), "error": None if d.get("ok") else err, "at": time.time()}
+    return {"ok": bool(d.get("ok")), "ms": d.get("ms"), "error": None if d.get("ok") else err, "at": time.time(),
+            **({"burst": d["burst"]} if "burst" in d else {})}
 
 
 def main() -> None:
