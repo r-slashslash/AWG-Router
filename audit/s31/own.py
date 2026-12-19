@@ -15,10 +15,12 @@ import gc
 import json
 import os
 import resource
+import select
 import signal
 import socket
 import struct
 import sys
+import threading
 import time
 
 IP_TRANSPARENT, IP_RECVORIGDSTADDR, UDP_SEGMENT, UDP_GRO = 19, 20, 103, 104
@@ -285,6 +287,9 @@ class Exit:
         self.filling = 0
         self.pipe = conf.get("pipe", 0)        # 1 — приветствие, логин и запрос одной пачкой; 2 — и первые байты клиента
         self.gso, self.fast = conf.get("gso", True), conf.get("fast", True)
+        self.mode = conf.get("udp", 0)         # 1 — свой поток и по пакету за событие, без GRO/GSO
+        if self.mode:
+            self.gso = False
         self.flows, self.spoofs = {}, collections.OrderedDict()
         self.tcp = self.listener(socket.SOCK_STREAM)
         self.cc = (conf.get("cc") or "").encode()
@@ -295,7 +300,7 @@ class Exit:
         self.udp.setsockopt(socket.SOL_IP, IP_RECVORIGDSTADDR, 1)
         big(self.udp)
         LOOP.add_reader(self.tcp.fileno(), self.on_accept)
-        LOOP.add_reader(self.udp.fileno(), self.on_udp)
+        U.add_reader(self.udp.fileno(), self.on_udp)
         for _ in range(self.warm):
             self.refill()
 
@@ -482,6 +487,35 @@ def gro(anc):
     return 0
 
 
+class UdpLoop(threading.Thread):
+    """UDP — свой поток с epoll вместо asyncio: на каждый пакет меньше работы Python (слабый сервер — вдвое больше пакетов)."""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.ep, self.h = select.epoll(), {}
+
+    def add_reader(self, fd, cb):
+        self.h[fd] = cb
+        self.ep.register(fd, select.EPOLLIN)
+
+    def remove_reader(self, fd):
+        if self.h.pop(fd, None):
+            try:
+                self.ep.unregister(fd)
+            except OSError:
+                pass
+
+    def run(self):
+        h, poll = self.h, self.ep.poll
+        while True:
+            for fd, _ in poll():
+                f = h.get(fd)
+                if f:
+                    f()
+
+
+U = None            # цикл UDP: LOOP или свой поток
+
+
 class Flow:
     """UDP одного адреса и порта клиента: одна связка с прокси на все его сайты."""
     __slots__ = ("ex", "src", "ctl", "out", "wait", "at", "dead", "seen", "conns")
@@ -489,7 +523,7 @@ class Flow:
     def __init__(self, ex, src):
         self.ex, self.src, self.ctl, self.out, self.wait, self.at = ex, src, None, None, [], 0.0
         self.dead, self.seen, self.conns = False, {}, {}
-        spawn(self.open())
+        LOOP.call_soon_threadsafe(spawn, self.open())
 
     async def open(self):
         try:
@@ -503,7 +537,7 @@ class Flow:
             if self.ex.gso:
                 o.setsockopt(17, UDP_GRO, 1)
             o.connect((self.ex.addr[0] if ip == "0.0.0.0" else ip, port))
-            LOOP.add_reader(o.fileno(), self.on_out)
+            U.add_reader(o.fileno(), self.on_out1 if self.ex.mode else self.on_out)
             LOOP.add_reader(self.ctl.fileno(), self.on_ctl)
             for p in self.wait:
                 o.send(p)
@@ -540,6 +574,26 @@ class Flow:
                     pass
             elif len(self.seen) > 4096:
                 self.seen.clear()
+
+    def on_out1(self):
+        ex = self.ex
+        try:
+            n = self.out.recv_into(BUF)
+        except OSError:
+            return
+        if n < 10 or BUF[3] != 1 or ex.lim[1] and not ex.lim[1].udp(n):
+            return
+        k = bytes(BUF[4:10])
+        c = self.conns.get(k)
+        try:
+            if c:
+                c.s.send(BUF[10:n])
+            else:
+                ex.spoof(k).sendto(BUF[10:n], self.src)
+        except OSError:
+            pass
+        self.at = time.monotonic()
+        ex.bytes[1] += n - 10
 
     def on_out(self):
         ex, out = self.ex, self.out
@@ -597,14 +651,14 @@ class Flow:
         for s in (self.ctl, self.out):
             if s is not None:
                 if s.fileno() >= 0:
-                    LOOP.remove_reader(s.fileno())
+                    (U if s is self.out else LOOP).remove_reader(s.fileno())
                 s.close()
 
 
 class Conn:
     """Живой поток клиент ↔ сайт: соединённый сокет с адресом сайта. Ядро отдаёт ему пакеты раньше общего сокета tproxy и без
     адресов в каждом, а с UDP_GRO — пачками."""
-    __slots__ = ("f", "s", "h")
+    __slots__ = ("f", "s", "h", "b", "mv", "tail")
 
     def __init__(self, f, dst):
         self.f, self.h = f, b"\0\0\0\1" + dst
@@ -620,7 +674,28 @@ class Conn:
         except OSError:
             s.close()
             raise
-        LOOP.add_reader(s.fileno(), self.on_read)
+        if f.ex.mode:                               # заголовок SOCKS5 уже лежит перед местом для пакета: одна отправка без склейки
+            self.b = bytearray(65536)
+            self.b[:10] = self.h
+            self.mv = memoryview(self.b)
+            self.tail = self.mv[10:]
+            U.add_reader(s.fileno(), self.on_read1)
+            return
+        U.add_reader(s.fileno(), self.on_read)
+
+    def on_read1(self):
+        """Один пакет за событие, без recvmsg и без разбора: UDP_GRO здесь выключен."""
+        f = self.f
+        try:
+            n = self.s.recv_into(self.tail)
+            lim = f.ex.lim[0]
+            if lim and not lim.udp(n):
+                return
+            f.out.send(self.mv[:n + 10])
+        except OSError:
+            return
+        f.at = time.monotonic()
+        f.ex.bytes[0] += n
 
     def on_read(self):
         f, h = self.f, self.h
@@ -657,7 +732,7 @@ class Conn:
                             pass
 
     def close(self):
-        LOOP.remove_reader(self.s.fileno())
+        U.remove_reader(self.s.fileno())
         self.s.close()
 
 
@@ -671,7 +746,7 @@ def spawn(co):
 
 
 def main():
-    global LOOP
+    global LOOP, U
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
     LOOP = asyncio.new_event_loop()
@@ -680,7 +755,10 @@ def main():
     if conf.get("with_sni"):                # «внутри посредника»: те же модули в памяти и его списки
         sys.path.insert(0, conf["with_sni"])
         from app import sniproxy  # noqa: F401
+    U = UdpLoop() if conf.get("udp") or conf.get("uthread") else LOOP
     exits = [Exit(d, conf) for d in conf["exits"]]
+    if U is not LOOP:
+        U.start()
     gc.collect()
     gc.freeze()
 

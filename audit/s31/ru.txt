@@ -1,1 +1,1 @@
-REP=1 LOSS=0.5,2 GROUPS31=fn,ratex,speed,udp,conns,cap,loss LINK=wg CAPS=20 ROADS=40/20 PROGS=direct,hev,own,own-bbr
+GROUPS31=udp LINK=wg PROGS=direct,hev,own,own-u1,own-u2
