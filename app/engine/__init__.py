@@ -31,6 +31,7 @@ from .addrs import AddrsMixin
 from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, clock, log
 from .diag import DiagMixin
 from .dns import DnsMixin
+from .roads import RoadsMixin
 from .routes import RoutesMixin
 from .server import ServerMixin
 from .sni import SniMixin
@@ -67,7 +68,7 @@ def wmem_msg(err: str) -> Msg | None:
                keep=f"echo net.core.wmem_max={need} > /etc/sysctl.d/90-awg-router.conf")
 
 
-class Engine(TunnelsMixin, SoxMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
+class Engine(TunnelsMixin, SoxMixin, RoadsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
     def __init__(self, store: Store):
         self.store = store
         self.lock = threading.RLock()
@@ -856,6 +857,10 @@ class Engine(TunnelsMixin, SoxMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixi
                 self._run_drops(t, st)          # ручная смена пути: обрыв соединений, у которых он сменился (1.25.0)
             except Exception:  # noqa: BLE001
                 log.exception("connections with a new path")
+            try:
+                self._road_drops(t, st)         # выход упал или вернулся: соединения с подменой адреса от прежней дороги
+            except Exception:  # noqa: BLE001
+                log.exception("connections of exits with a new way")
             try:
                 self._sox_drops(t, st)             # и всё, что шло через выход SOCKS5, который перестал работать
             except Exception:  # noqa: BLE001

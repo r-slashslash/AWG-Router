@@ -1004,7 +1004,8 @@ class PassProcessesTest(unittest.TestCase):
         st = {"upstreams": [{"id": f"u{n}", "num": n, "name": f"x{n}"} for n in (1, 2, 3)]}
         with mock.patch.object(engine.config, "DRY_RUN", False):
             e._update_health(t, st)
-        self.assertEqual([c.args[0][:3] for c in t.ns.call_args_list], [["awg", "show", "all"]])
+        # вопросы — одним запуском; «set» — новый порт выходу, который работал и перестал (1.27.0, #75)
+        self.assertEqual([c.args[0][:3] for c in t.ns.call_args_list if c.args[0][1] == "show"], [["awg", "show", "all"]])
         self.assertEqual((e.health["u1"]["rx"], e.health["u3"]["rx"]), (11, 0))
 
     def test_missing_iface_asked_alone(self):
@@ -1020,7 +1021,7 @@ class PassProcessesTest(unittest.TestCase):
         st = {"upstreams": [{"id": "u1", "num": 1, "name": "a"}, {"id": "u4", "num": 4, "name": "b"}]}
         with mock.patch.object(engine.config, "DRY_RUN", False):
             e._update_health(t, st)
-        self.assertEqual(calls, [["awg", "show", "all", "dump"], ["awg", "show", "awgr4", "dump"]])
+        self.assertEqual([c for c in calls if c[1] == "show"], [["awg", "show", "all", "dump"], ["awg", "show", "awgr4", "dump"]])
         self.assertEqual(e.health["u4"]["rx"], 6)
 
     def _rules_t(self, rules="[]", rc=0):

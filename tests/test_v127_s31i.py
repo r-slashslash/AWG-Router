@@ -105,7 +105,7 @@ def eng(server="kernel", mod=None, forced="auto"):
     e = engine.Engine.__new__(engine.Engine)
     e.rt, e.health, e._up_fail, e._parsed, e.target = {}, {}, {}, {}, None
     e.kernel_fallback, e.server_engine, e._srv_iface, e.sox = None, server, server is not None, None
-    e._rr_busy, e._socks_res = set(), {}
+    e._rr_busy, e._socks_res, e.lock = set(), {}, threading.RLock()
     e.events = []
     e.event = lambda lvl, m: e.events.append(m.key)
     e.module_info = lambda: dict(OK_MOD if mod is None else mod)
