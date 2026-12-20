@@ -9,6 +9,7 @@ import errno
 import functools
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -26,7 +27,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, domains, lists, sniproxy, socksinput, socksout as so, tcpmem  # noqa: E402
+from app import config, domains, lists, nftgen, sniproxy, socksinput, socksout as so, tcpmem  # noqa: E402
 from app.engine import sni, sox  # noqa: E402
 
 import test_v127_s31e as e31  # noqa: E402
@@ -87,6 +88,8 @@ class Desk:
         self.write()
         self.do(lambda: self.s.apply(sniproxy.load(self.path, self.s.files)))
 
+    linger = RST        # как у слушающего сокета посредника
+
     def open(self, hello=HELLO, to=(SITE, 80), host=CLI, rcvbuf=0):
         """→ сокет приложения."""
         with socket.create_server((LO, 0)) as ls:
@@ -95,7 +98,7 @@ class Desk:
                 app.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
             app.settimeout(10)
             app.bind((host, 0))
-            ls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, RST)      # как у слушающего сокета посредника
+            ls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, self.linger)
             app.connect(ls.getsockname())
             c, _ = ls.accept()
         sk = Came(fileno=c.detach())
@@ -308,6 +311,26 @@ class ByNameTest(Case):
         self.got(self.app(d), HELLO)
         self.assertEqual(d.stat("active"), (1,))
 
+    def test_the_program_is_killed(self):
+        """Программу убили, сказать она ничего не успела: посредник всё равно всё забыл. А заметил он это только на следующей отправке —
+        соединение уходит уже к новой программе, а не в отказ."""
+        p, b, d = self.both()
+        path = os.path.join(d.d, "h.sock")
+        os.symlink(b.hand, path)
+        d.s.cfg["sox"]["path"] = path
+        c = self.app(d)
+        self.got(c, HELLO)
+        d.do(lambda: d.loop.remove_reader(d.s.exits.sk.fileno()))
+        with mock.patch.object(so.Link, "report", lambda x: None):
+            self.unbox()
+        self.assertEqual(e31.ending(c), "reset")
+        self.assertEqual(d.stat("active"), (1,))                # ещё не знает
+        b = self.box({"e1": e31.exit_(p)})
+        os.unlink(path)
+        os.symlink(b.hand, path)
+        self.got(self.app(d), HELLO)
+        self.assertEqual((d.stat("active", "errors"), len(d.do(lambda: dict(d.s.exits.live)))), ((1, 0), 1))
+
     def test_the_handler_goes(self):
         """Ушёл посредник (упал, правил по доменам больше нет): его соединения сбрасываются, остальные живут."""
         _, b, d = self.both()
@@ -333,8 +356,10 @@ class ByNameTest(Case):
     def test_socket_gets_what_accepted_ones_have(self):
         """У отданного сокета — то же, что у принятых программой: BBR (где ядро умеет), сброс при гибели программы, малая очередь."""
         p, b, d = self.both(box={"cc": "reno"})
+        d.linger = struct.pack("ii", 0, 0)                      # и от слушающего сокета посредника не зависит
         self.got(self.app(d), HELLO)
         s = b.do(lambda: next(iter(b.prog.exits["e1"].sessions)))
+        self.assertEqual(s.first, b"")                          # начало отдано — памяти не держит
         get = lambda lev, opt, n=0: s.cli.getsockopt(lev, opt, n) if n else s.cli.getsockopt(lev, opt)      # noqa: E731
         self.assertEqual(get(socket.IPPROTO_TCP, socket.TCP_CONGESTION, 16).rstrip(b"\0"), b"reno")
         self.assertEqual(get(socket.SOL_SOCKET, socket.SO_LINGER, 8), RST)
@@ -426,7 +451,7 @@ class JoinTest(Case):
         self.got(c, OTHER)
         self.says(c, b"more" * 1000)
         self.assertEqual(p.asked, [(1, SITE, 80)])              # по адресу: имя ни в каком списке
-        self.assertTrue(d.tasks[0].done())
+        e31.until(lambda: d.tasks[0].done(), what="the handler is out")
         st = b.ask(op="stats")
         self.assertEqual((st["joined"], st["taken"], st["exits"]["e1"]["tcp"]), (1, 0, 1))
         self.assertEqual((b.prog.clients, b.prog.local), ({CLI: 1}, {}))
@@ -437,6 +462,17 @@ class JoinTest(Case):
         c.close()
         self.quiet(d)
         self.assertEqual(b.prog.clients, {})
+
+    def test_client_has_too_many(self):
+        """Предел на одного клиента — и при передаче открытого соединения: обрыв, а счёт клиентов и соединений сходится."""
+        with mock.patch.object(so, "CLIENT_MAX", 1):
+            _, b, d = self.both()
+            c = self.app(d, OTHER)
+            self.got(c, OTHER)
+            self.assertEqual(e31.ending(self.app(d, OTHER)), "reset")
+            e31.until(lambda: d.stat("active") == (1,), what="active == 1")
+            self.says(c)
+            self.assertEqual((b.prog.clients, b.prog.count, b.prog.local, b.ask(op="stats")["refused"]), ({CLI: 1}, 1, {}, 1))
 
     def test_message_overtakes_the_accept(self):
         """Сообщение пришло раньше, чем программа приняла само соединение; и приём, и сообщение — в любом порядке."""
@@ -565,17 +601,23 @@ class JoinTest(Case):
         s = b.do(lambda: next(iter(b.prog.exits["e1"].sessions)))
         out, _ = e31.Case.conn(self, b), None
         self.says(out)
+        new, over = self.conn(b), self.conn(b)
+        gone = over.getsockname()
+        e31.until(lambda: len(b.prog.local) == 3, what="three of its own")
+        over.close()
+        e31.until(lambda: len(b.prog.local) == 2, what="the closed one is forgotten")
         link = b.do(lambda: next(iter(b.prog.links)))
         said = []
         with mock.patch.object(so.Link, "say", lambda x, m: said.append(m)):
-            for i, of, ip in ((90, self.outs[0], SITE), (91, out.getsockname(), "203.0.113.1"), (92, out.getsockname(), SITE)):
-                a, z = socket.socketpair()
-                z.close()
+            for i, of, ip in ((90, self.outs[0], SITE), (91, new.getsockname(), "203.0.113.1"), (92, out.getsockname(), SITE), (93, gone, SITE)):
+                with socket.create_server((LO, 0)) as ls, socket.create_connection(ls.getsockname()):
+                    a, _ = ls.accept()
                 b.do(link.join, {"id": i, "of": of, "ip": ip, "port": 80, "acct": "x"}, a, b"", 0)
                 self.assertEqual(a.fileno(), -1)
-        self.assertEqual(said, [{"no": [90]}, {"no": [91]}, {"no": [92]}])
+        self.assertEqual(said, [{"no": [90]}, {"no": [91]}, {"no": [92]}, {"no": [93]}])
         self.assertIs(s.closed, False)
         self.says(out)
+        self.says(new)
         self.says(c)
 
 
@@ -610,6 +652,7 @@ class NewPathTest(Case):
         self.assertEqual(b.ask(op="cut", conns=[[CLI, SITE]])["cut"], 1)
         self.assertEqual(e31.ending(plain), "reset")
         self.says(c)
+        self.assertEqual(b.ask(op="conns", clients=[CLI])["conns"], [])
         self.assertEqual(b.ask(op="cut", exits=["e1"])["cut"], 1)
         self.assertEqual(e31.ending(c), "reset")
         c = self.app(d)
@@ -736,7 +779,18 @@ class RelayTest(Case):
         self.quiet(d)
         self.assertEqual(d.s.bytes, {f"{CLI}|direct": [len(OTHER) + len(up), len(down)]})
         self.assertEqual(d.stat("errors"), (0,))
-        self.assertEqual(d.do(lambda: (d.s.ceil.idle, d.s.ceil.big, d.s.ceil.tight)), ({}, set(), {}))
+
+    def test_the_ceiling_forgets_closed_ones(self):
+        """Просмотренное потолком памяти соединение закрылось — его сокетов потолок больше не держит."""
+        d, c, x = self.pair()
+        x.sendall(b"hi")
+        self.got(c, b"hi")
+        ceil = d.s.ceil
+        e31.until(lambda: len(ceil.idle) == 2, what="a look of the ceiling")
+        c.close()
+        x.close()
+        self.quiet(d)
+        self.assertEqual(d.do(lambda: (dict(ceil.idle), set(ceil.big), dict(ceil.tight))), ({}, set(), {}))
 
     def test_a_cut_download_is_not_complete(self):
         """Сайт оборвал файл без указанной длины: всё пришедшее доходит, потом — обрыв, и у медленного приложения тоже."""
@@ -786,12 +840,9 @@ class RelayTest(Case):
         x.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, RST)
         x.close()
         time.sleep(0.1)
-        with contextlib.suppress(OSError):
-            c.sendall(b"more")
-            time.sleep(0.1)
-            c.sendall(b"more")
+        c.sendall(b"more")
         self.quiet(d)
-        self.assertEqual(d.stat("errors"), (0,))
+        self.assertEqual((d.stat("errors"), c.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR), c.recv(1)), ((0,), 0, b""))
 
     def test_both_break(self):
         """Обе стороны оборвали, остаток девать некуда: закрыто сразу, а не через RST_WAIT."""
@@ -1033,6 +1084,19 @@ class EngineTest(f31.UnitCase):
         self.e._sync_sni(self.t, st)
         with open(sni.SNI_CONF) as f:
             self.assertNotIn("sox", json.load(f))
+
+
+    def test_every_way_is_remembered(self):
+        """Любой выбранный путь соединения посредника остаётся в conntrack (c_pin) — и «Напрямую», и адрес, и выход, и балансировка."""
+        a = nftgen.Addr("198.51.100.7", 3)
+        ups = [{"id": f"u{n}", "num": n, "kind": "wg", "mtu": 1280} for n in (1, 2)]
+        txt = nftgen.generate("awg0", {}, ups, {"rules": [], "default": nftgen.Sticky(1), "domain": [(["d"], "u2")]}, {"10.8.1.2": {
+            "rules": [], "default": a, "domain": [(["d"], "direct")]}}, 10443, addrs={3: {"ip": a.ip, "dev": "eth0", "gw": "", "nat": "snat"}},
+            balance={1, 2})
+        ways = re.findall(r"chain (oqb?_\w+) \{\n(.*?)\n\t\}", txt, re.S)
+        self.assertEqual(sorted(n for n, _ in ways), ["oq_a3", "oq_block", "oq_direct", "oq_u1", "oq_u2", "oqb_u1", "oqb_u2"])
+        for name, body in ways:
+            self.assertEqual("ct mark set" in body, name != "oq_block", name)
 
 
 class Plain:
