@@ -1,5 +1,5 @@
 """Память при нагрузке: раз в 0,5 с — PSS программ панели, буферы TCP ядра (хост и маршрутизатор), свободно.  vmem.py <секунд>"""
-import glob, os, re, sys, time
+import glob, re, sys, time
 NAMES = ("app.main", "sniproxy.py", "dnsproxy.py", "socksout.py", "hev-socks5-tunnel")
 def pids():
     out = {}

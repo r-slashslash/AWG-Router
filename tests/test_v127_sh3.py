@@ -212,9 +212,10 @@ class HandlerClockTest(unittest.TestCase):
             pass
         self.procs[-1].rc = 1
         with mock.patch.object(sni_mod.time, "time", side_effect=lambda: 1000.0):       # часы ушли назад на годы
-            self.assertEqual(self.go(10), 1)
-            self.assertEqual(self.e.sni_state["error"].p, {"s": 50})                    # а не «через 10 250 с»
-            self.assertEqual(self.go(51), 2)
+            # проработал меньше SNI_LIVED (10 с) — пауза; дольше — подняли бы сразу (этап 3.1, часть 3г)
+            self.assertEqual(self.go(9), 1)
+            self.assertEqual(self.e.sni_state["error"].p, {"s": 51})                    # а не «через 10 250 с»
+            self.assertEqual(self.go(52), 2)
             with open(sni_mod.SNI_BEAT, "w"):
                 pass
             self.assertFalse(self.e._sni_hung())

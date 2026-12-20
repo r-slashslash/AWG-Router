@@ -232,6 +232,10 @@ sx_chain() {
     sxrm)
       ufw_on; sx_snap pre; rm_snap pre; install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up; rm_snap inst; sx_uninst remove; rm_snap after; rm_cmp "remove everything" after
       sx_snap after; diff "$LOGS/sx-snap-pre" "$LOGS/sx-snap-after" && res "sxrm: PASS rules, routes and iptables as before the panel" || res "sxrm: FAIL SX-LEFT (the difference above)" ;;
+    sxrmup)   # обновились с 1.26.0 и удаляют всё: кто и какой дорогой идёт мимо, пока панель уходит (sxsniff.py)
+      ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before
+      nohup python3 "$SXH/sxsniff.py" 60 "$PX" "$S3,$S4,$S5,$S6" >"$LOGS/sx-sniff.log" 2>&1 & p=$!
+      sleep 3; sx_uninst remove; wait "$p"; sed 's/^/sniff /' "$LOGS/sx-sniff.log" | cut -c1-900 ;;
     sxstop)   # «Когда панель останавливают → Вернуть всё напрямую»: остановка и запуск под живыми соединениями
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up; api PUT settings '{"on_stop": "restore"}' | cut -c1-120; sleep 2
       note "sx: the panel stopped with 'Send everything direct'"; sx_base; docker stop awg-router >/dev/null; sleep 60

@@ -25,5 +25,8 @@
 {"id": "vm-bookworm-c", "chain": "sxup", "mode": "own", "where": "vm", "vm": "bookworm"},
 {"id": "stop-c", "chain": "sxstop", "mode": "own"},
 {"id": "stop-h", "chain": "sxstop", "mode": "host"},
-{"id": "rb-h-nowg", "chain": "sxnowg", "mode": "host"}
+{"id": "rb-h-nowg", "chain": "sxnowg", "mode": "host"},
+{"id": "rmup-c", "chain": "sxrmup", "mode": "own"},
+{"id": "rmup-c-d29", "chain": "sxrmup", "mode": "own", "docker": "29.1"},
+{"id": "rmup-h", "chain": "sxrmup", "mode": "host", "ufw": "1"}
 ]
