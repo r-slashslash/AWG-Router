@@ -280,6 +280,21 @@ sx_chain() {
       sx_reboot; sleep 40; res "sx after a reboot without the panel: $(sx_say)"; sx_left "uninstall keep, rebooted" gone ;;
     sxrb)     # короче: только обновление, откат, вперёд
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; sx_upd rel 1.26.0 was; sx_upd br 1.27.0 before ;;
+    sxwarp)   # Cloudflare WARP (С19). ТОЛЬКО с «да» владельца: wgcf заводит у Cloudflare безымянное устройство и принимает их условия
+      [ "${WARP_OK:-}" = yes ] || { res "sxwarp: not started: needs the owner's yes"; return 1; }
+      local w="$LOGS/warp" id tok u; mkdir -p "$w"; chmod 700 "$w"
+      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_net
+      curl -fsSL --retry 3 -o "$w/wgcf" "$(curl -fsSL https://api.github.com/repos/ViRb3/wgcf/releases/latest | jqp 'next(a["browser_download_url"] for a in d["assets"] if a["name"].endswith("linux_amd64"))')" && chmod +x "$w/wgcf" || { res "sxwarp: no wgcf"; return 1; }
+      (cd "$w" && ./wgcf register --accept-tos >reg.log 2>&1 && ./wgcf generate >>reg.log 2>&1); id=$(sed -n "s/^device_id *= *'\(.*\)'/\1/p" "$w/wgcf-account.toml"); tok=$(sed -n "s/^access_token *= *'\(.*\)'/\1/p" "$w/wgcf-account.toml")
+      for t in "$id" "$tok" $(sed -n 's/^\(PrivateKey\|Address\) *= *//p' "$w/wgcf-profile.conf" | tr ',' ' '); do echo "::add-mask::$t"; done
+      [ -s "$w/wgcf-profile.conf" ] || { res "sxwarp: no profile"; return 1; }
+      u=$(api POST upstreams "$(python3 -c 'import json, sys; print(json.dumps({"name": "WARP", "config": open(sys.argv[1]).read(), "fallback": "block"}))' "$w/wgcf-profile.conf")" | jqp 'd["id"]')
+      sx_cli usw 10.246.6 "{\"outbound\": \"up:$u\", \"rules_mode\": \"custom\", \"rules\": []}" - 1.1.1.1 -
+      for t in $(seq 1 40); do p=$(ip netns exec usw curl -s --max-time 6 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^warp=//p'); [ "$p" = on ] && break; sleep 2; done
+      [ "$p" = on ] && res "sxwarp: PASS the client sees warp=on (try $t)" || res "sxwarp: FAIL warp=[$p]"
+      res "sxwarp: 'Check': $(api POST probe "{\"outbound\": \"up:$u\"}" | jqp 'json.dumps({k: d.get(k) for k in ("ok", "latency_ms", "error", "_err")})'); the tunnel: $(sx_ns "$(hmode && echo host || echo awg-router-net)" ip -d link show type wireguard | grep -oE '^[0-9]+: awgr[0-9]+' | tr '\n' ' ')"
+      t=$(ip netns exec usw curl -s -o /dev/null --max-time 20 -w '%{speed_download}' 'https://1.1.1.1/cdn-cgi/trace'); ip netns exec usw ping -c 5 -W 2 1.1.1.1 | tail -2
+      res "sxwarp: the device removed: $(curl -s -o /dev/null -w '%{http_code}' -X DELETE "https://api.cloudflareclient.com/v0a2158/reg/$id" -H "Authorization: Bearer $tok")"; rm -rf "$w" ;;
     sxfall)   # выход упал, резерв — «Напрямую»: что с уже открытыми соединениями (замер, не проверка)
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up
       api PUT "clients/$(sx_q "$(cat "$LOGS/usa.pk")")" "{\"outbound\": \"up:$(cat "$LOGS/sx-u2")\", \"rules_mode\": \"custom\", \"rules\": []}" | cut -c1-100; sleep 20

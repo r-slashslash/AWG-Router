@@ -35,7 +35,7 @@ jobs:
           want = re.search(r"go:([A-Za-z0-9_,-]+);", os.environ["MSG"]).group(1).split(",")
           bad = [x for x in want if x != "all" and x not in {j["id"] for j in jobs}]
           assert not bad, bad
-          jobs = [j for j in jobs if "all" in want or j["id"] in want]
+          jobs = [j for j in jobs if ("all" in want and not j["id"].startswith("warp")) or j["id"] in want]      # warp-* — только названные
           for k in ("jobs", "lxc", "vm"):
               got = [j for j in jobs if j.get("where", "jobs") == k]
               print(f"{k}=" + json.dumps(got))
@@ -81,7 +81,7 @@ jobs:
     timeout-minutes: 120
     name: ${{ matrix.j.id }}
     env:
-      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} CUT=${{ matrix.j.cut }} CUTHOW=${{ matrix.j.cuthow || 'kill' }} UFW=${{ matrix.j.ufw }} NOWG=${{ matrix.j.nowg || '0' }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/sx
+      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} CUT=${{ matrix.j.cut }} CUTHOW=${{ matrix.j.cuthow || 'kill' }} UFW=${{ matrix.j.ufw }} NOWG=${{ matrix.j.nowg || '0' }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/sx WARP_OK=${{ contains(github.event.head_commit.message, 'warp:yes') && 'yes' || 'no' }}
       REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELLATE_REF=${{ needs.images.outputs.panellate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7

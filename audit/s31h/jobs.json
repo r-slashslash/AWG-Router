@@ -42,5 +42,7 @@
 {"id": "rate-h", "chain": "sxrate", "mode": "host"},
 {"id": "rate-c-k", "chain": "sxrate", "mode": "own", "engine": "kernel", "os": "ubuntu-24.04"},
 {"id": "fall-c", "chain": "sxfall", "mode": "own"},
-{"id": "fall-h", "chain": "sxfall", "mode": "host"}
+{"id": "fall-h", "chain": "sxfall", "mode": "host"},
+{"id": "warp-c", "chain": "sxwarp", "mode": "own"},
+{"id": "warp-h", "chain": "sxwarp", "mode": "host"}
 ]
