@@ -20,7 +20,7 @@ import time
 from pyroute2 import IPRoute, NetNS, netns
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import config, nftgen, web  # noqa: E402
+from app import config, nftgen, routernet, web  # noqa: E402
 
 NS = ["cli", "amz", "inet", "up1"]
 TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "metadata": "169.254.169.254", "azure": "168.63.129.16"}
@@ -249,6 +249,9 @@ def nft(ns, text):
     assert p.returncode == 0, p.stderr
 
 
+DNS_TO = [None]         # «DNS на сервере» в прошлом применении
+
+
 def panel_apply(global_policy, clients, upstream_alive=True, labels=False, balance=frozenset(), dns_to=None, **kw):
     """То, что делает engine.reconcile() внутри контейнера Amnezia. labels — учёт трафика по правилам (1.24.0)."""
     for k in ("all", "default", "awgr1"):
@@ -256,6 +259,12 @@ def panel_apply(global_policy, clients, upstream_alive=True, labels=False, balan
     ups = [{"num": 1, "snat": "10.8.1.3", "mtu": 1280}] if upstream_alive else []
     nft("amz", nftgen.generate("awg0", {"ru": ["77.88.0.0/18", "5.3.0.0/16"]}, ups,
                                global_policy, clients, None, balance, labels=labels, dns_to=dns_to, **kw))
+    if dns_to != DNS_TO[0]:
+        # сменился тот, кто отвечает на DNS, — старые записи conntrack прочь, как у панели (routernet.flush_dns): NAT решён один раз
+        # на соединение, и запрос, которому случайно достался недавний порт, получал ответ прежнего (net-tests 50570280482)
+        DNS_TO[0] = dns_to
+        p = sh("amz", sys.executable, routernet.CTFLUSH, input=json.dumps({"subnets": ["10.8.1.0/24"], "dport": 53}))
+        assert p.returncode == 0, p.stderr
     with NetNS("amz") as ip:
         table = config.TABLE_BASE + 1
         if not ip.get_rules(priority=config.RULE_PRIO_BASE + 1):
