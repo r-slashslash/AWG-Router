@@ -4,12 +4,13 @@
 # Клиенты (amneziawg-go, каждый в своей сети):
 #   usa — выход SOCKS5 с логином, резерв «Блокировать»: сайт S3; новые соединения, долгое, поток UDP, закачка 20 Мбит/с всё время;
 #   usb — «Блокировать», и только сайт sx.test (S4) — правилом по сайтам в тот же выход;
+#   usd — выход SOCKS5, а сайт sd.test (S6) — правилом по сайтам «Напрямую»: и новые, и долгое соединение;
 #   usc — «Блокировать» совсем: сайт S5, ни одного ответа и ни одного пакета.
 # Итог смотрит САЙТ: кто пришёл не с адреса прокси — строка «чужие» и счётчик nft (FAIL SX-LEAK). Хвосты — sx_left (FAIL SX-LEFT).
 # Цепочки: sxup (1.26.0 → ветка → перезапуски → откат → вперёд → удаление «оставить» → перезагрузка), sxmode (режим туда и обратно),
 #   sxrm (удаление «убрать всё»), sxbad (новая панель не поднялась — назад на 1.26.0), sxcut (обрыв отката CUT и та же команда снова).
 # Удалить с веткой audit-tmp-31h.
-SXH="$SRC/audit/s31h"; PX=198.51.100.2; S3=203.0.113.82; S4=203.0.113.83; S5=203.0.113.84
+SXH="$SRC/audit/s31h"; PX=198.51.100.2; S3=203.0.113.82; S4=203.0.113.83; S5=203.0.113.84; S6=203.0.113.85
 sx_ok() { # $1 интерфейс: проход через файрвол Docker, как в настоящий интернет
   local c; for c in DOCKER-USER FORWARD; do
     iptables -C "$c" -i "$1" -j ACCEPT 2>/dev/null || iptables -I "$c" -i "$1" -j ACCEPT 2>/dev/null
@@ -22,8 +23,7 @@ sx_net() { # сеть прокси и сайта (и снова — после �
   ip addr add 198.51.100.1/30 dev px0 2>/dev/null; ip link set px0 up
   ip netns exec upx sh -c "ip addr add $PX/30 dev px1; ip link set px1 up; ip link set lo up; ip route add default via 198.51.100.1" 2>/dev/null
   sx_ok px0; sx_nat 198.51.100.0/30 ! -d 203.0.113.0/24      # к сайту — своим адресом, в интернет (проверка прокси) — адресом машины
-  if [ "${UFW:-0}" = 1 ]; then ufw allow in on px0 >/dev/null 2>&1; fi
-  local i; for i in $S3 $S4 $S5; do ip netns exec usite ip addr add "$i/24" dev usite1 2>/dev/null; done
+  local i; for i in $S3 $S4 $S5 $S6; do ip netns exec usite ip addr add "$i/24" dev usite1 2>/dev/null; done
   ip netns exec usite nft list table inet sxcnt >/dev/null 2>&1 || ip netns exec usite nft -f - <<NFT
 table inet sxcnt {
   chain i {
@@ -34,11 +34,13 @@ table inet sxcnt {
   }
 }
 NFT
+  # режим хоста: сайт за своим интерфейсом, а MASQUERADE сервера — только на интерфейс интернета; здесь — так же, как там
+  if hmode || [ -f "$HOSTCONF" ]; then for i in $S3 $S4 $S5 $S6; do sx_nat 10.8.0.0/16 -d "$i"; done; fi
   pgrep -f "e2e_servers.py socks $PX 1080" >/dev/null || for i in "1080 sxuser sxpass sx.test=$S4" "1081"; do
     # shellcheck disable=SC2086
     nohup ip netns exec upx python3 "$SRC/tests/e2e_servers.py" socks "$PX" $i >>"$LOGS/px.log" 2>&1 &
   done
-  pgrep -f "sxsite.py $PX" >/dev/null || nohup ip netns exec usite python3 "$SXH/sxsite.py" "$PX" "$LOGS/sx-foreign.log" "$S3" "$S4" "$S5" >"$LOGS/sxsite.log" 2>&1 &
+  pgrep -f "sxsite.py $PX" >/dev/null || nohup ip netns exec usite python3 "$SXH/sxsite.py" "$PX" "$LOGS/sx-foreign.log" "$S3" "$S4" "$S5" "$S6" >"$LOGS/sxsite.log" 2>&1 &
   touch "$LOGS/sx-foreign.log"; sleep 1
 }
 sx_cli() { # $1 сеть, $2 адрес veth (10.25x.y), $3 политика клиента (JSON), $4 виды проб, $5 сайт, $6 имя сайта → клиент готов
@@ -84,23 +86,25 @@ PY
 }
 sx_q() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
 sx_up() { # выход SOCKS5, список сайтов, три клиента; ждать, пока выход работает
-  local u1 l1 t; sx_net
+  local u1 l1 l2 t; sx_net
   u1=$(api POST upstreams "{\"name\": \"sox\", \"config\": \"socks5://sxuser:sxpass@$PX:1080\", \"fallback\": \"block\"}" | jqp 'd["id"]')
   api POST upstreams "{\"name\": \"sox-nologin\", \"config\": \"socks5://$PX:1081\", \"fallback\": \"direct\"}" | jqp 'd["id"]' >"$LOGS/sx-u2"
   l1=$(api POST lists '{"kind": "domains", "source": "sx.test", "name": "sx"}' | jqp 'd["id"]'); echo "$u1" >"$LOGS/sx-u1"; echo "$l1" >"$LOGS/sx-l1"
+  l2=$(api POST lists '{"kind": "domains", "source": "sd.test", "name": "sd"}' | jqp 'd["id"]')
   res "sx: exit $u1, second exit $(cat "$LOGS/sx-u2"), list $l1"
   sx_cli usa 10.246.0 "{\"outbound\": \"up:$u1\", \"rules_mode\": \"custom\", \"rules\": []}" TLUB "$S3" -
-  sx_cli usb 10.246.1 "{\"outbound\": \"block\", \"rules_mode\": \"custom\", \"rules\": [{\"lists\": [\"$l1\"], \"outbound\": \"up:$u1\"}]}" N "$S4" sx.test
+  sx_cli usb 10.246.1 "{\"outbound\": \"block\", \"rules_mode\": \"custom\", \"rules\": [{\"lists\": [\"$l1\"], \"outbound\": \"up:$u1\"}]}" NM "$S4" sx.test
+  sx_cli usd 10.246.3 "{\"outbound\": \"up:$u1\", \"rules_mode\": \"custom\", \"rules\": [{\"lists\": [\"$l2\"], \"outbound\": \"direct\"}]}" NM "$S6" sd.test
   sx_cli usc 10.246.2 '{"outbound": "block", "rules_mode": "custom", "rules": []}' TU "$S5" -
   t=$(sx_wait 120) && res "sx: everything goes through the proxy after ${t}s" || res "sx: FAIL not through the proxy in 120s: $(sx_say)"
   sx_base
 }
 sx_last() { tail -n 400 "$LOGS/sx-$1.log" 2>/dev/null | awk -v k="$2" '$2 == k {v = $3 " " $4} END {print v}'; }
-sx_say() { echo "usa T=[$(sx_last usa T)] U=[$(sx_last usa U)]; usb N=[$(sx_last usb N)]; usc T=[$(sx_last usc T)]"; }
+sx_say() { echo "usa T=[$(sx_last usa T)] U=[$(sx_last usa U)]; usb N=[$(sx_last usb N)]; usd N=[$(sx_last usd N)]; usc T=[$(sx_last usc T)]"; }
 sx_wait() { # $1 с → через сколько usa (TCP и UDP) и usb снова видны сайту с адреса прокси (три взгляда подряд)
   local i ok=0
   for i in $(seq 1 "$1"); do
-    if [ "$(sx_last usa T)" = "OK $PX" ] && [ "$(sx_last usb N)" = "OK $PX" ] && [ "$(sx_last usa U)" = "OK $PX" ]; then ok=$((ok + 1)); else ok=0; fi
+    if [ "$(sx_last usa T)" = "OK $PX" ] && [ "$(sx_last usb N)" = "OK $PX" ] && [ "$(sx_last usa U)" = "OK $PX" ] && case "$(sx_last usd N)" in "OK $PX") false ;; OK*) true ;; *) false ;; esac; then ok=$((ok + 1)); else ok=0; fi
     [ "$ok" -ge 3 ] && { echo "$i"; return 0; }; sleep 1
   done
   return 1
@@ -116,6 +120,7 @@ sx_win() { # $1 метка, $2 direct — «Напрямую» здесь зак
   local t0 a b c f n1 n2 n3; read -r t0 a b c f <"$LOGS/sx-base"; read -r n1 n2 n3 <<<"$(sx_cnt)"
   res "$1: sx usa: $(python3 "$SXH/sxwin.py" "$LOGS/sx-usa.log" "$t0" "$PX")"
   res "$1: sx usb: $(python3 "$SXH/sxwin.py" "$LOGS/sx-usb.log" "$t0" "$PX")"
+  res "$1: sx usd (Direct by name): $(python3 "$SXH/sxwin.py" "$LOGS/sx-usd.log" "$t0" "$PX")"
   res "$1: sx usc: $(python3 "$SXH/sxwin.py" "$LOGS/sx-usc.log" "$t0" "$PX")"
   if [ $((n1 - a + n2 - b + n3 - c)) = 0 ]; then res "$1: sx past the exit: 0 packets"
   else
@@ -172,7 +177,7 @@ sx_again() { # $1 метка, $2 с, остальное — что случил�
   t=$(sx_wait "$s") && res "$l: all through the proxy (${t}s)" || res "$l: FAIL not through the proxy in ${s}s: $(sx_say)"
   sleep 6; sx_win "$l"
 }
-sx_reboot() { if hmode || [ -f "$HOSTCONF" ]; then reboot_host; else reboot_emu; fi; sx_net; local i; for i in usa usb usc; do sx_ok "${i}0"; done; sx_nat 10.246.0.0/30; sx_nat 10.246.1.0/30; sx_nat 10.246.2.0/30; }
+sx_reboot() { if hmode || [ -f "$HOSTCONF" ]; then reboot_host; else reboot_emu; fi; sx_net; local i; for i in usa usb usc usd; do sx_ok "${i}0"; done; sx_nat 10.246.0.0/30; sx_nat 10.246.1.0/30; sx_nat 10.246.2.0/30; sx_nat 10.246.3.0/30; }
 sx_reconf() { # $1 host|container: смена режима тем же установщиком
   local t log="$LOGS/sxmode-$1.log"; note "sx: to $1"; base; sx_base
   if [ "$1" = host ]; then AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$log" 2>&1
@@ -217,12 +222,23 @@ sx_chain() {
       sx_reboot; sleep 40; res "sx after a reboot without the panel: $(sx_say)"; sx_left "uninstall keep, rebooted" gone ;;
     sxrb)     # короче: только обновление, откат, вперёд
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; sx_upd rel 1.26.0 was; sx_upd br 1.27.0 before ;;
+    sxnowg)   # WireGuard выключен: от 1.27.0 на хосте — только дорога выхода SOCKS5 (has_1270 видит её одну)
+      ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; api PUT server '{"wg": {"on": false}}' | cut -c1-100; sleep 25
+      res "sxnowg: WireGuard off: unit $([ -f "$WGUNIT" ] && echo file || echo none), awg-off $([ -f "$DIR/data/awg-off.json" ] && echo yes || echo no)"
+      sx_upd rel 1.26.0 was ;;
     sxmode)
       ufw_on; install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up; sx_left "new install" before
       if [ "$MODE" = host ]; then sx_reconf container; sx_reconf host; else sx_reconf host; sx_reconf container; fi ;;
     sxrm)
       ufw_on; sx_snap pre; rm_snap pre; install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up; rm_snap inst; sx_uninst remove; rm_snap after; rm_cmp "remove everything" after
       sx_snap after; diff "$LOGS/sx-snap-pre" "$LOGS/sx-snap-after" && res "sxrm: PASS rules, routes and iptables as before the panel" || res "sxrm: FAIL SX-LEFT (the difference above)" ;;
+    sxstop)   # «Когда панель останавливают → Вернуть всё напрямую»: остановка и запуск под живыми соединениями
+      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up; api PUT settings '{"on_stop": "restore"}' | cut -c1-120; sleep 2
+      note "sx: the panel stopped with 'Send everything direct'"; sx_base; docker stop awg-router >/dev/null; sleep 60
+      res "sxstop: stopped 60 s ago: $(sx_say)"
+      case "$(sx_last usa T)/$(sx_last usa U)" in "OK $PX"*|*"/OK $PX") res "sxstop: FAIL still through the proxy" ;; "OK "*"/OK "*) res "sxstop: PASS TCP and the same UDP flow go direct" ;; *) res "sxstop: FAIL after 60 s: $(sx_say)" ;; esac
+      sx_win "sxstop: stopped" direct; sx_left "sxstop: stopped" gone
+      sx_again "the panel started again" 120 docker start awg-router; sx_left "sxstop: started" before ;;
     sxbad)
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; note "the new panel does not start"; sx_base
       AWGR_SRC_URL="file://$LOGS/late.tgz" timeout 2400 awg-router update </dev/null >"$LOGS/bad.log" 2>&1; res "sxbad: rc=$?"; tail -n 12 "$LOGS/bad.log"; hide_secrets "$DIR"
@@ -231,7 +247,7 @@ sx_chain() {
       sx_upd br 1.27.0 before ;;
     sxcut)
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before
-      sx_base; cutrun "${CUT:-r5}" rel 1.26.0; sx_net; for p in usa usb usc; do sx_ok "${p}0"; done
+      sx_base; cutrun "${CUT:-r5}" rel 1.26.0; sx_net; for p in usa usb usc usd; do sx_ok "${p}0"; done
       t=$(sx_wait 180) && res "sxcut ${CUT:-r5}: all through the proxy (${t}s)" || res "sxcut ${CUT:-r5}: FAIL not through the proxy: $(sx_say)"; sleep 10; sx_win "sxcut ${CUT:-r5}"; sx_left "sxcut ${CUT:-r5}" was ;;
     *) echo "no chain $1"; return 2 ;;
   esac

@@ -333,6 +333,8 @@ start_daemon() { # → 1: it does not start (the end of its log is shown)
 # "container" — the same as "router", asked in host mode: what is left of container mode. The SOCKS5 input is a container in host mode too
 # (its label says whose): taken for a leftover, it made every update there remove the WireGuard service of the host and the panel make it
 # again — its clients without a connection for 16–18 s (Ч4б.05).
+# And, unless $2 is given, what SOCKS5 exits have on the host in host mode (stage 3.1, part 3d): the rule with priority 19990 is there while
+# such an exit is (exits_down). Alone — WireGuard and SOCKS5 off — it was nobody's, and a rollback left all of it until a reboot.
 has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs only, "container" — of container mode → 0: there is
   if docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
       || [ -f "$1/data/link.json" ] || docker container inspect awg-router-wg >/dev/null 2>&1; then
@@ -343,7 +345,7 @@ has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs 
       && [ "$(docker container inspect -f '{{index .Config.Labels "awg-router.socks-mode"}}' awg-router-socks 2>/dev/null)" = host ] || return 0
   fi
   [ "${2:-}" != router ] && [ "${2:-}" != container ] && { [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] \
-      || [ -f "$1/data/awg-off.json" ]; }
+      || [ -f "$1/data/awg-off.json" ] || ip rule show 2>/dev/null | grep '^19990:' >/dev/null; }
 }
 
 # 1.27.0 moved everything that decides where clients' traffic goes (the panel's rules, exits, DNS on the server, the domain
@@ -371,8 +373,10 @@ leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: n
   old_images "$1" "${2:-}" "${3:-$1}" || return 1
   if has_1270 "$1" router; then
     echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
-  else
+  elif [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] || [ -f "$1/data/awg-off.json" ]; then
     echo "Removing the WireGuard server and switching AmneziaWG on (the panel stops for it) …"
+  else
+    echo "Taking what version $2 doesn't know off the host (the panel stops for it) …"
   fi
   # From here a dropped SSH connection must not kill the installer (the same as after the last question below): the
   # panel is stopped and the routing half moved, and the older panel would never finish the move. The output goes to a
@@ -1323,10 +1327,30 @@ wg_host_down() {
   rm -f "$wgd"/awgr-hold-*.nft "$wgd"/awgr-hold6-*.nft 2>/dev/null
   return "$rc"
 }
+# SOCKS5 exits in host mode (stage 3.1): the panel's own program takes their connections on this server, so the host has a rule in INPUT that
+# lets them in, "to the clients' subnets — the main table" before the exits' rules, and "everything is this server" in the exits' tables. An
+# older version knows none of it. The panel takes it away itself (app.leave, app.uninstall); this is for when it couldn't. What is left in the
+# exits' tables is "unreachable" — a marked packet goes nowhere. The same again is harmless.
+exits_down() {
+  local i n
+  if command -v iptables >/dev/null 2>&1; then
+    for i in awg0 awgw0 awgs0; do
+      while iptables -C INPUT -i "$i" -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT 2>/dev/null; do
+        iptables -D INPUT -i "$i" -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT || break
+      done
+    done
+  fi
+  while ip rule show 2>/dev/null | grep '^19990:' >/dev/null; do ip rule del priority 19990 2>/dev/null || break; done
+  for n in $(ip rule show 2>/dev/null | sed -nE 's/^20[0-9]{3}:.* lookup (2[0-9]{3})( .*)?$/\1/p'); do
+    ip route del local default dev lo table "$n" 2>/dev/null
+  done
+  return 0
+}
 router_down() {
   local c
   local wgd="${WG_DATA:-$DIR/awg-server/wg}"
   socks_down
+  exits_down
   # the WireGuard input first: without the router its clients have nowhere to go, and an older version knows nothing of it
   docker rm -f awg-router-wg >/dev/null 2>&1
   rm -f "$wgd"/awgr-guard-*.nft "$wgd"/awgr-guard6-*.nft 2>/dev/null
@@ -3435,6 +3459,7 @@ if [ "$AWG_MODE" = container ] && [ "${PREV_AWG_MODE:-}" = host ]; then
   else
     sed 's/^/  /' "$DIR/data/leave.out"
     host_unit_off awg-quick@awg0 awg0 "$HOSTCONF" || rm -f /etc/systemd/system/multi-user.target.wants/awg-quick@awg0.service
+    exits_down
     warn "The panel's rules may be left on the host until a reboot: the server itself is stopped"
   fi
   cat "$DIR/data/leave.out" >>"$DIR/data/router.log" 2>/dev/null; rm -f "$DIR/data/leave.out"

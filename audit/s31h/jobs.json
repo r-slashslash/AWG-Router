@@ -22,5 +22,8 @@
 {"id": "vm-focal-h", "chain": "sxup", "mode": "host", "where": "vm", "vm": "focal"},
 {"id": "vm-bullseye-h", "chain": "sxup", "mode": "host", "where": "vm", "vm": "bullseye"},
 {"id": "vm-bookworm-h", "chain": "sxup", "mode": "host", "where": "vm", "vm": "bookworm"},
-{"id": "vm-bookworm-c", "chain": "sxup", "mode": "own", "where": "vm", "vm": "bookworm"}
+{"id": "vm-bookworm-c", "chain": "sxup", "mode": "own", "where": "vm", "vm": "bookworm"},
+{"id": "stop-c", "chain": "sxstop", "mode": "own"},
+{"id": "stop-h", "chain": "sxstop", "mode": "host"},
+{"id": "rb-h-nowg", "chain": "sxnowg", "mode": "host"}
 ]

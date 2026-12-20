@@ -1,10 +1,10 @@
 """Клиент стенда части 3г (в своей сети, туннель AmneziaWG): строки «время вид итог …» в stdout.
   T — раз в 0,3 с новое соединение к <адрес>:8088 (N — к :80 с именем сайта, путь — по правилу по сайтам);
   L — одно долгое соединение к :7200 на весь прогон: NEW <адрес, которым нас видит сайт>, потом как кончилось (RST, CLOSED) или
-      SILENT — 20 с ни байта, хотя сайт шлёт каждые 0,5 с (зависло); M — то же по имени (:80 нельзя — он отвечает сразу, поэтому нет);
+      SILENT — 20 с ни байта, хотя сайт шлёт каждые 0,5 с (зависло); NOCONN — не открылось; M — то же к :80 по имени сайта;
   U — один сокет UDP на весь прогон, эхо раз в 0,25 с: OK <адрес> | MISS <подряд>;
   B — закачка 20 Мбит/с: раз в 5 с — сколько Мбит/с; обрыв — снова.
-    sxprobe.py <виды: TNLUB> <адрес> <имя сайта или -> <секунд>"""
+    sxprobe.py <виды: TNLMUB> <адрес> <имя сайта или -> <секунд>"""
 import socket
 import sys
 import threading
@@ -51,30 +51,32 @@ def short(kind, port, name):
         time.sleep(0.3)
 
 
-def longconn():
+def longconn(kind, port, hello):
     while time.time() < END:
         s = socket.socket()
         s.settimeout(5)
+        buf = b""
         try:
-            s.connect((IP, 7200))
-            s.settimeout(20)
-            buf = b""
+            s.connect((IP, port))
+            if hello:
+                s.sendall(hello)
             while True:
                 part = s.recv(4096)
                 if not part:
-                    out("L CLOSED")
+                    out(f"{kind} {'CLOSED' if buf is None else 'NOCONN'}")
                     break
                 if buf is not None:
                     buf += part
                     if b"\n" in buf:
-                        out("L NEW " + buf.split(b"\n")[0].decode().split()[-1])
+                        out(f"{kind} NEW " + buf.split(b"\n")[0].decode().split()[-1])
                         buf = None
+                        s.settimeout(20)
         except socket.timeout:
-            out("L SILENT")
+            out(f"{kind} {'SILENT' if buf is None else 'NOCONN'}")
         except ConnectionResetError:
-            out("L RST")
+            out(f"{kind} {'RST' if buf is None else 'NOCONN'}")
         except OSError as e:
-            out(f"L FAIL {e.errno}")
+            out(f"{kind} FAIL{e.errno}")
         finally:
             s.close()
         time.sleep(1)
@@ -126,7 +128,7 @@ def bulk():
         time.sleep(1)
 
 
-jobs = {"T": lambda: short("T", 8088, "x"), "N": lambda: short("N", 80, NAME), "L": longconn, "U": udp, "B": bulk}
+jobs = {"T": lambda: short("T", 8088, "x"), "N": lambda: short("N", 80, NAME), "L": lambda: longconn("L", 7200, b""), "M": lambda: longconn("M", 80, f"GET /push HTTP/1.1\r\nHost: {NAME}\r\n\r\n".encode()), "U": udp, "B": bulk}
 for k in KINDS:
     threading.Thread(target=jobs[k], daemon=True).start()
 while time.time() < END:

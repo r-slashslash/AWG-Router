@@ -113,7 +113,8 @@ def batch(line):
                 pass
         return None
     kind = {"unreachable": 7, "local": 2}.get(w[2], 1)
-    return route(dev=opt.get("dev"), table=table, kind=kind, src=opt.get("src"), metric=int(opt.get("metric", 0)))
+    return route(dev=opt.get("dev"), table=table, kind=kind, src=opt.get("src"), metric=int(opt.get("metric", 0)),
+                 typ=DELROUTE if w[1] == "del" else NEWROUTE)
 
 
 def ip(args, text=None):

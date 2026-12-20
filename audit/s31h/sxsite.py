@@ -2,7 +2,7 @@
   TCP :80 и :8088 — «PEER <адрес>»; :7200 — долгое соединение: «PEER <адрес>», потом строка раз в 0,5 с; :7201 — поток 20 Мбит/с;
   :7202 — поток без предела; UDP :7300 — эхо «<что прислали>|<адрес>».
 Каждый, кто пришёл не с адреса прокси, — строка в журнал «чужие» (время, куда, откуда, вид).
-    sxsite.py <адрес прокси> <журнал> <S3> <S4> <S5>"""
+    sxsite.py <адрес прокси> <журнал> <S3> <S4> <S5> <S6>"""
 import resource
 import socket
 import sys
@@ -43,7 +43,9 @@ def run(fn, c, peer):
 
 def answer(c, peer):
     c.settimeout(3)
-    c.recv(4096)
+    if c.recv(4096).startswith(b"GET /push"):      # долгое соединение по имени сайта (:80, через посредника правил по доменам)
+        c.settimeout(None)
+        return push(c, peer)
     body = f"PEER {peer} END"
     c.sendall(f"HTTP/1.0 200 OK\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode())
 

@@ -20,6 +20,9 @@ SNI_STATS = os.path.join(RUN_DIR, "sni-stats.json")
 SNI_BEAT = os.path.join(RUN_DIR, "sni-beat")      # пульс sniproxy.py: mtime обновляется раз в секунду
 SNI_WATCH_EVERY = 1                               # как часто панель смотрит на sniproxy.py, с
 SNI_HANG = 15                                     # пульса нет дольше — цикл событий стоит
+# с: проработал столько — не «не запускается», а упал: поднять сразу; пауза SNI_PAUSE — только упавшему раньше (как у программы DNS). До
+# этапа 3.1, части 3г пауза считалась от запуска всегда, и упавший в первую минуту оставлял сайты из правил без правил до минуты
+SNI_LIVED, SNI_PAUSE = 10, 60
 
 
 class SniMixin:
@@ -403,6 +406,8 @@ class SniMixin:
                 # не дошёл до своего цикла (ни одного пульса — файл удаляется перед каждым запуском: порт занят, списки не
                 # влезли в память) — не запустился, а не упал работающим (Л1.09)
                 self._sni_no_start = not os.path.exists(SNI_BEAT)
+                if not self._sni_no_start and clock() - d.started >= SNI_LIVED:
+                    self._sni_retry = 0.0
             self._stop_sni()
             d = None
         if d is None or d.cfg_hash != h:
@@ -411,7 +416,7 @@ class SniMixin:
                 json.dump(cfg, f)
             os.replace(SNI_CONF + ".tmp", SNI_CONF)
         if d is None:
-            wait = 60 - (clock() - self._sni_retry) if self._sni_retry else 0     # 0.0 — запустить сразу
+            wait = SNI_PAUSE - (clock() - self._sni_retry) if self._sni_retry else 0     # 0.0 — запустить сразу
             if wait > 0:
                 # посредник недавно уже запускали и он остановился: следующая попытка позже
                 # (ошибку запуска с подробностями не затираем). Не смог запуститься — 80/443 и QUIC клиентов с правилами

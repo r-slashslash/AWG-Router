@@ -27,7 +27,7 @@ for x in rows:
             if g > gap[k]:
                 gap[k], at[k] = g, last.get(k, t0)
             last[k] = t
-    elif k == "L":
+    elif k in "LM":
         kinds[k][("NEW-" + ("PROXY" if x[3] == proxy else "SERVER")) if r == "NEW" else r] += 1
     elif k == "U":
         if r == "OK":
@@ -42,7 +42,7 @@ for x in rows:
         else:
             bulk.append(float(r))
 out = []
-for k in "TNLUB":
+for k in "TNLMUB":
     if k in kinds:
         out.append(k + "{" + " ".join(f"{a}={b}" for a, b in sorted(kinds[k].items())) + "}")
 for k in "TN":
