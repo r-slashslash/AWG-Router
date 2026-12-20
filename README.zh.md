@@ -273,13 +273,13 @@ AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go`
 如何安装模块：
 1. 全新安装时，如果服务器适用，安装程序会询问使用哪种引擎；直接回车即选择模块。如需预先指定：`AWGR_ENGINE=kernel` 或 `AWGR_ENGINE=go`。
 2. 已安装的面板：点击 **安装模块** 按钮（在顶部通知中或 **服务器 → AmneziaWG 引擎** 中），或在服务器上运行 `sudo awg-router install-kernel`。模块从 Amnezia PPA 编译，检查版本为 3.x（更旧的版本会被删除），并在系统启动时加载（`/etc/modules-load.d/amneziawg.conf`）。之后面板会提示重启 AWG 服务器：服务器会自行改用模块（awg-quick 优先使用内核）。
-3. 通往出口的隧道跟随服务器：同样使用模块，无需任何选择。若想让出口固定使用某个引擎而不跟随服务器（例如排查问题时查看 amneziawg-go 日志），请在 `/opt/awg-router/.env` 中设置 `EXIT_ENGINE=go` 或 `EXIT_ENGINE=kernel`，然后运行 `cd /opt/awg-router && docker compose up -d`（`awg-router restart` 不会重新读取 `.env`）。
+3. AmneziaWG 出口跟随服务器：同样使用模块，无需任何选择。使用普通 WireGuard 配置的出口不依赖此引擎：它们使用 Linux 内核内置的 WireGuard；服务器内核没有 WireGuard 时（OpenVZ、LXC），则与 AmneziaWG 出口相同。若想让出口固定使用某个引擎而不跟随服务器（例如排查问题时查看 amneziawg-go 日志），请在 `/opt/awg-router/.env` 中设置 `EXIT_ENGINE=go`（WireGuard 出口也一样）或 `EXIT_ENGINE=kernel`，然后运行 `cd /opt/awg-router && docker compose up -d`（`awg-router restart` 不会重新读取 `.env`）。
 
 如果模块出了问题，服务器仍保持可用：
 - 模块编译或加载失败——安装程序或按钮会提示，服务器使用 amneziawg-go 运行；
 - 内核更新后模块无法加载——服务器会自行以 amneziawg-go 启动，面板会提示（Telegram 中也会）并建议重新安装模块；
 - 服务器重启两次后仍无法在模块上启动——面板会停用模块，将服务器切换到 amneziawg-go 并通知你；**重试** 按钮可恢复模块；
-- 模块无法启动通往出口的隧道——出口改用 amneziawg-go，直到下次重启服务器。
+- 模块无法启动通往出口的隧道——AmneziaWG 出口改用 amneziawg-go，直到下次重启服务器。
 
 安装模块时还会设置 `kernel.panic = 10`（如果你没有自己的设置）：内核出错后服务器会自动重启，而不是卡死。**服务器 → AmneziaWG 引擎** 显示服务器使用的引擎和已加载的模块。内核模块可能是以前安装留下的；如果其版本低于 3.x 而服务器使用 AWG 3.1 参数，面板会发出警告（Telegram 中也会）。要手动切换引擎，请使用同一区块中的 **引擎**：选择 amneziawg-go 会在不使用模块的情况下重启 AWG 服务器（模块仍已安装，但不会加载）；选择内核模块会重新加载模块（或先安装）并重启服务器；客户端几秒内重新连接。要彻底删除模块：`apt remove amneziawg-dkms && rm -f /etc/modules-load.d/amneziawg.conf`，然后重启服务器。
 

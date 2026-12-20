@@ -74,7 +74,7 @@ class ReconcileOrderTest(unittest.TestCase):
             return ok(rc=0 if self.table["present"] else 1)
         elif cmd[:3] == ["ip", "-force", "-batch"]:
             self.log.append(("ip", "rule add fwmark 0x2001" in kw.get("input", "")))
-        elif cmd[:3] == ["awg", "show", "all"]:
+        elif cmd[1:3] == ["show", "all"]:
             return ok(f"awgr1\tPRIV\tPUB\t0\toff\nawgr1\tPEER\t(none)\t198.51.100.1:51820\t0.0.0.0/0\t"
                       f"{int(time.time())}\t1\t1\toff\n")
         elif cmd[:4] == ["ip", "-j", "link", "show"]:
@@ -83,8 +83,9 @@ class ReconcileOrderTest(unittest.TestCase):
             return ok("[]")
         return ok()
 
-    def start_up(self, t, uid, u, pc, h, mark=0):
+    def start_up(self, t, uid, u, pc, h, mark=0, engine=None):
         self.e.rt[uid] = UpRT(u["num"], h, t.key)
+        self.e.rt[uid].engine = engine
         self.log.append(("tunnel", u["num"]))
 
     def reconcile(self, t, clients=None):

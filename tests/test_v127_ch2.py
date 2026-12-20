@@ -925,6 +925,7 @@ class FlushDnsTest(unittest.TestCase):
         order = []
         t.ns.side_effect = lambda cmd, **kw: order.append("table")
         with mock.patch.object(uninstall.webfront, "remove"), mock.patch.object(uninstall, "Engine", return_value=eng), \
+                mock.patch.object(routernet, "drop_tunnels"), \
                 mock.patch.object(uninstall, "Store"), mock.patch.object(config, "AWG_MODE", "host"), \
                 mock.patch.object(socksbox, "remove", return_value=[]), mock.patch.object(wginput, "remove_host", return_value=[]), \
                 mock.patch.object(system, "discover", return_value=t), mock.patch.object(uninstall, "awg_left", return_value=[]), \
@@ -947,6 +948,7 @@ class StopFlushTest(unittest.TestCase):
             setattr(e, n, mock.Mock())
         e._away_host_on = lambda t, st: t.calls.append(["AWAY"])
         e._router_routes = lambda t: []
+        e.store = mock.Mock(snapshot=lambda: {"upstreams": []})
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(system, "gate_open"), \
                 mock.patch.object(system, "app_autostart_back"), mock.patch.object(dnsaway, "host_drop") as self.dropped, \
                 mock.patch.object(routernet, "flush_dns",

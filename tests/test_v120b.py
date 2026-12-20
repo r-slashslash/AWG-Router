@@ -230,7 +230,7 @@ class EnginePendingTest(unittest.TestCase):
     def test_awg_exits_wait_and_socks_do_not(self):
         from test_v115 import conf
         e = self.e
-        st = {"upstreams": [{"id": "ua", "name": "A", "num": 1, "config": conf("203.0.113.7:51820")},
+        st = {"upstreams": [{"id": "ua", "name": "A", "num": 1, "config": conf("203.0.113.7:51820", awg=True)},
                             {"id": "us", "name": "S", "num": 2, "config": "socks5://203.0.113.8:1080"}]}
         t = mock.Mock(key="k", pid=1)
         e.rt, e._up_fail = {}, {}

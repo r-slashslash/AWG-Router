@@ -98,6 +98,7 @@ class UninstallModuleTest(unittest.TestCase):
             if mode == "host":
                 from app import socksbox, wginput
                 es.enter_context(mock.patch.object(routernet, "present", return_value=False))
+                es.enter_context(mock.patch.object(routernet, "drop_tunnels"))
                 es.enter_context(mock.patch.object(socksbox, "remove", return_value=[]))
                 es.enter_context(mock.patch.object(wginput, "remove_host", return_value=[]))
                 es.enter_context(mock.patch.object(system, "discover", return_value=t))

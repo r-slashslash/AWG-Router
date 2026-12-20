@@ -303,7 +303,10 @@ function socksPortHint() {
   return `<p class="small muted" style="margin-top:-6px">${th("srv.socks_port_hint", { port: V.port, udp: `<bdi dir="ltr">${udp}</bdi>` })}</p>`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
-/** движок AmneziaWG: чем работают сервер и туннели к выходам, выбор для выходов, установка модуля ядра */
+/** Чем работают выходы (HTML): выходы WireGuard — на WireGuard ядра, от движка AmneziaWG не зависят (Р25); где ядро его не умеет — на нём
+ *  же. Слова — без bdi: в fa строка «WireGuard …», начатая латиницей, встала бы в нём слева направо */
+const exitEngine = (e) => e === "wg" ? esc(t("eng.wg_kernel")) : e === "kernel" ? esc(t("eng.kernel")) : "<bdi>amneziawg-go</bdi>";
+/** движок AmneziaWG: чем работают сервер и выходы, выбор движка, установка модуля ядра */
 function engineSection() {
   const E = S.awg_engine;
   if (!E) return "";
@@ -326,7 +329,8 @@ function engineSection() {
       <div class="kv" style="margin-bottom:14px">
         <div><span>${esc(t("eng.server"))}</span><b><bdi>${esc(srv)}</bdi></b></div>
         <div><span>${esc(t("eng.module"))}</span><b>${mod}</b></div>
-        <div><span>${esc(t("eng.exits"))}</span><b><bdi>${esc(E.exits_now === "kernel" ? t("eng.kernel") : "amneziawg-go")}</bdi></b></div>
+        <div><span>${esc(t("eng.exits"))}</span><b>${exitEngine(E.exits_now)}</b></div>
+        ${E.exits_wg ? `<div><span>${esc(t("eng.exits_wg"))}</span><b>${exitEngine(E.exits_wg)}</b></div>` : ""}
       </div>
       ${engineChooser(E, m)}
       ${E.forced ? `<p class="small muted">${esc(t("eng.forced", { value: E.forced }))}</p>` : ""}
@@ -337,7 +341,7 @@ function engineSection() {
   </section>`;
 }
 
-/** «Движок» в «Подключении к Amnezia»: на чём работает сервер (у модуля — с версией). Туннели к выходам идут за
+/** «Движок» в «Подключении к Amnezia»: на чём работает сервер (у модуля — с версией). Выходы AmneziaWG идут за
  *  сервером, поэтому отдельной строкой — только если движки разошлись (модуль не запустил туннель, EXIT_ENGINE). */
 function engineKv() {
   const E = S.awg_engine;
@@ -347,7 +351,7 @@ function engineKv() {
   const srv = E.server === "kernel" && m.version ? `${esc(t("sy.kernel"))} <bdi dir="ltr" class="nowrap">${esc(m.version)}</bdi>`
     : `<bdi>${esc(name(E.server))}</bdi>`;
   let h = `<div><span>${esc(t("sy.engine"))}</span><b>${srv}</b></div>`;
-  if (E.server && E.exits_now !== E.server) h += `<div><span>${esc(t("sy.tunnels"))}</span><b><bdi>${esc(name(E.exits_now))}</bdi></b></div>`;
+  if (E.server && E.exits_now !== E.server) h += `<div><span>${esc(t("eng.exits"))}</span><b><bdi>${esc(name(E.exits_now))}</bdi></b></div>`;
   return h;
 }
 

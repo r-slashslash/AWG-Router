@@ -763,7 +763,7 @@ PY
 # The AmneziaWG kernel module (recommended) encrypts inside the kernel and uses far fewer system resources
 # than amneziawg-go. A new install asks for it when the server fits (kernel_fit); `awg-router install-kernel`
 # and the panel's "Install the module" button run install_kernel too. With the module the AWG server moves
-# to it by itself after a restart (awg-quick prefers the kernel), and tunnels to exits follow the server.
+# to it by itself after a restart (awg-quick prefers the kernel), and the AmneziaWG exits follow the server.
 # Only a 3.x module speaks AWG 3.1 — an older one leaves the server without awg0, so it is removed again.
 # Any failure leaves the server on amneziawg-go: during an install (KERNEL_SOFT=1) it is a warning, not a stop.
 AWG_SYS="${AWGR_SYS:-/sys}"; OS_RELEASE="${AWGR_OS_RELEASE:-/etc/os-release}"

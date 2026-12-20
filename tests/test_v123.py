@@ -50,7 +50,7 @@ class EngineSettleTest(unittest.TestCase):
         e.target, e.lock = t, mock.MagicMock()
         e.kernel_fallback, e._srv_tries, e._srv_next = None, 0, 0.0
         with mock.patch.object(e, "module_info", create=True, return_value={"loaded": True}), \
-                mock.patch.object(e, "_stop_all", create=True), mock.patch.object(e, "event", create=True), \
+                mock.patch.object(e, "_stop_awg"), mock.patch.object(e, "event", create=True), \
                 mock.patch.object(e, "trigger", create=True), \
                 mock.patch.object(engine_mod.server.kernelmod, "update"):
             self.assertEqual(e.switch_engine("go")["action"], "restarted")

@@ -763,6 +763,19 @@ def present() -> bool:
         return False                        # Docker не отвечает (или его нет): маршрутизатора не найти
 
 
+def drop_tunnels(srv) -> None:
+    """Туннели выходов (awgrN) — прочь по именам: их держит ядро, и новый движок (удаление, уход из режима) о них не знает.
+    Выходы WireGuard — на WireGuard ядра и там, где сервер на amneziawg-go (этап 3.1, часть 4)."""
+    p = srv.ns(["ip", "-j", "link", "show"], check=False)
+    try:
+        names = [x.get("ifname") or "" for x in json.loads(p.stdout or "[]")]
+    except (ValueError, TypeError, AttributeError):
+        return
+    for n in names:
+        if n.startswith(config.IFACE_PREFIX) and n[len(config.IFACE_PREFIX):].isdigit():
+            srv.ns(["ip", "link", "del", n], check=False)
+
+
 def clean_input(srv, keep=()) -> None:
     """Из сети входа — всё, что панель ставила туда до 1.27.0 (правила, учёт, «фильтр по DNS», IPv6, туннели выходов, их ip
     rule). Обновление с 1.26.0: у контейнера, поставленного не панелью, сеть та же (Engine._clean_input); откат и удаление
@@ -774,14 +787,7 @@ def clean_input(srv, keep=()) -> None:
                      ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6"), ("inet", dnsaway.TABLE)):
         if (fam, tab) not in keep:
             srv.ns(["nft", "delete", "table", fam, tab], check=False)
-    p = srv.ns(["ip", "-j", "link", "show"], check=False)
-    try:
-        for x in json.loads(p.stdout or "[]"):
-            n = x.get("ifname") or ""
-            if n.startswith(config.IFACE_PREFIX) and n[len(config.IFACE_PREFIX):].isdigit():
-                srv.ns(["ip", "link", "del", n], check=False)
-    except (ValueError, TypeError, AttributeError):
-        pass
+    drop_tunnels(srv)
     p = srv.ns(["ip", "-j", "rule", "show"], check=False)
     try:
         for rule in json.loads(p.stdout or "[]"):
@@ -846,8 +852,8 @@ def flush_dns(t, nets, timeout: int = 15) -> None:
         log.warning("DNS connections of the clients keep their old way: %s", e)
 
 
-def flush_exits(t, nets, marks, timeout: int = 15) -> None:
-    """Записи conntrack клиентов, шедших через выходы с этими метками, — прочь: панель ушла (остановка с «Вернуть всё
+def flush_exits(t, nets, marks, nat=(), timeout: int = 15) -> None:
+    """Записи conntrack клиентов, шедших через выходы с этими метками и адресами туннелей (nat), — прочь: панель ушла (остановка с «Вернуть всё
     напрямую», удаление), и выходов больше нет (этап 3.1, часть 3г). NAT ядро решает один раз на соединение: звонок или чужой
     VPN (UDP) шёл бы дальше с прежней подменой — у выхода SOCKS5 с адресом клиента, у AmneziaWG с адресом туннеля — и молчал,
     пока приложение само не сделает паузу (стенд: больше минуты). Звать после снятия ip rule выходов."""
@@ -855,7 +861,8 @@ def flush_exits(t, nets, marks, timeout: int = 15) -> None:
     if not nets or config.DRY_RUN:
         return
     try:
-        t.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": nets, "marks": list(marks)}), check=False, timeout=timeout)
+        t.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": nets, "marks": list(marks), "nat": list(nat)}), check=False,
+             timeout=timeout)
     except Exception as e:  # noqa: BLE001
         log.warning("connections through the exits keep their old way: %s", e)
 

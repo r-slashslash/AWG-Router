@@ -191,6 +191,7 @@ class StopTest(unittest.TestCase):
         e = tr.eng()
         e.target = t
         e.lock = mock.MagicMock()
+        e.store = mock.Mock(snapshot=lambda: {"upstreams": []})
         for n in ("_stop_all", "_stop_sni", "_stop_dns", "_clear_shaping", "_input_rule"):
             setattr(e, n, mock.Mock())
         e._router_routes = lambda t: []

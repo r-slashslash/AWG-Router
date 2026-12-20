@@ -695,7 +695,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
-             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(),
+             link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(), late=(),
              bal_wait=(), sox_reject: bool = True, host_nft: bool = False) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
@@ -753,6 +753,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     WireGuard тогда не запускалась («нет правил панели»), не работал и файрвол владельца сервера. Поэтому выбор политики — сравнениями
     (_pick), наборы — `typeof`; файл «до панели» (hold) загружает сам nft системы, и там наборы прежние: 0.9.3 (Ubuntu 20.04) `typeof`
     не знает.
+    late — [(номер выхода, адрес его туннеля)]: куда отдавать сбросы ядра (c_late) — все выходы AmneziaWG и WireGuard из настроек, а не
+    только запущенные: туннель встаёт раньше набора, который о нём знает.
     hold — правила «до панели» (файл сервера, без туннелей: выходы в блок): первая строка c_prerouting с отметкой HOLD_MARK.
     По ней проход панели узнаёт, что вместо её набора стоят они (служба сервера загрузила свой файл, пока таблицы панели не
     было), — и ставит свой, даже когда его текст не менялся."""
@@ -1062,6 +1064,16 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         post.append(f'\t\toifname "{ifn}" snat to {u["snat"]}')
     post.append("\t}")
     out.append("\n".join(post))
+
+    # сброс от самого ядра: программа панели (посредник, DNS на сервере) и туннель перезапустились вместе, сайт шлёт дальше, а сокета уже
+    # нет. У такого пакета метки нет, и он уходил основной таблицей — мимо выхода, с адресом туннеля (этап 3.1, часть 4; так было и до
+    # 1.27.0). Чьё это соединение, видно по адресу туннеля, которым оно подменено: сброс — туда же, и сайт его получает. Отказ панели
+    # клиенту (reject) сюда не попадает: у него ct state related
+    marks_of = {ip: mark_for(n) for n, ip in sorted(late, reverse=True)}
+    if marks_of:
+        out.append("\tchain c_late {\n\t\ttype route hook output priority mangle - 2; policy accept;\n"
+                   + "\n".join(f"\t\tmeta mark 0x0 tcp flags & rst == rst ct state established ct reply ip daddr {ip} meta mark set {m:#x}"
+                               for ip, m in sorted(marks_of.items(), key=lambda x: x[1])) + "\n\t}")
 
     out.append("}")
     return "\n".join(out) + "\n"

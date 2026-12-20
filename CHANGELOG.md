@@ -7,8 +7,8 @@ it grows, so every user-visible change gets a new version.
 
 In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to AmneziaWG — their servers are in, in both
 modes, with settings, speed limits and backups of their own on the **Server** tab and the same DNS for clients as
-AmneziaWG, and rules and **Default** of their own; their clients in the panel and the bot and WireGuard exits come stage by
-stage. An own port for an additional incoming address comes later. The independent check of these servers, of DNS and of the installer (147
+AmneziaWG, and rules and **Default** of their own; exits with a WireGuard config run on the kernel's own WireGuard; the
+clients of both servers in the panel and the bot come stage by stage. An own port for an additional incoming address comes later. The independent check of these servers, of DNS and of the installer (147
 findings, 2026-12-16) is worked into the items below. Most important first.
 
 - **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the panel's
@@ -30,7 +30,8 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   is left on the server — the AmneziaWG kernel module with the Amnezia package source, its boot file and the reboot
   after a kernel panic. What was there before the panel stays: a new install notes whether the module and the package
   source were already on the server. Docker stays. The ufw rules the installer and the panel add are marked
-  `awg-router` now, so the ports a port change left open go too.
+  `awg-router` now, so the ports a port change left open go too. In host mode every uninstall also takes the tunnels to
+  exits that a killed panel left in the kernel.
 - **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on
   the host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the
   rules. Before, a server moved out of a container the panel didn't make started with no rules at all, and for the
@@ -75,6 +76,16 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   have, a rollback to 1.26.0 brings the old program back. The price: about 22 MB of memory on a server with a SOCKS5
   exit, and on a server with one core dozens of downloads at once get less in all (32 on that test server — about 115
   Mbit/s instead of 200).
+- **Exits with a WireGuard config run on the WireGuard of the Linux kernel.** An exit whose config has no AmneziaWG
+  settings (most VPN services, Cloudflare WARP, a WireGuard server of your own) ran on the engine of the AmneziaWG
+  server, most often the `amneziawg-go` program. Its tunnel is now the kernel's own: through such an exit, with the
+  server on amneziawg-go, one download got 880 Mbit/s instead of 735 in host mode and 390 instead of 357 in container
+  mode on the same test machine, with 10–20% less CPU per gigabyte for the whole way. These exits no longer depend on
+  the AmneziaWG engine: switching it, or a kernel module that fails, doesn't interrupt them, they start without waiting
+  for the AmneziaWG server, and an `amneziawg-go` that hangs doesn't hide how they are. Where the kernel has no
+  WireGuard (OpenVZ, some LXC) they run as before. Nothing to set up: an update restarts each of them once, a rollback
+  to 1.26.0 brings the old engine back. **Server → AmneziaWG engine** names the two apart — **AmneziaWG exits** and
+  **WireGuard exits**. `EXIT_ENGINE=go` in `.env` still puts every exit on amneziawg-go.
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
@@ -276,7 +287,9 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   containers, the panel finds it again by itself.
 - **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
   calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
-  paused, for over a minute. And the program of domain rules, when it falls in the first minute after its start, is
+  paused, for over a minute. When the panel restarts while a site of a domain rule is still sending, the kernel's reset
+  for the connection that is gone goes back into the exit: it used to leave the server directly — an empty packet with
+  the tunnel's address — and the site never got it. And the program of domain rules, when it falls in the first minute after its start, is
   started again at once: its sites didn't open for up to a minute.
 - **A used-up monthly limit stops what is already downloading.** The limit of a domain rule, and of an exit its sites
   go through, held only new connections: a long download or a video went on through the exit until it ended, tens of

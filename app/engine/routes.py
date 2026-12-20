@@ -588,6 +588,7 @@ class RoutesMixin:
                                docker=self.docker_block(t, st), link=self.link_info(t),
                                c2c=c2c, closed_ifaces=system.closed_ifaces(t) if iface is None else (),
                                own_nets=self.own_nets(t), hold=hold, groups=self.proto_groups(t),
+                               late=() if hold else self._tunnel_ips(st),
                                bal_wait=() if hold else self.bal_wait(st),
                                host_nft=getattr(t, "kind", None) == "host",
                                sox_reject=(getattr(self, "_sox_kernel", None) or ("", "reject"))[1] != "drop")
