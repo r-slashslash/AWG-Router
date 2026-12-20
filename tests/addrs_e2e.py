@@ -269,6 +269,7 @@ def exits():
             for b in ("awg", "amneziawg-go")}
     if have["awg"] and have["amneziawg-go"]:
         exit_awg()
+        exit_awg(kernel=True)
     else:
         print("-- выход AWG: нет awg / amneziawg-go в PATH — пропуск")
     exit_socks()
@@ -278,23 +279,30 @@ def awg(*args, inp=None):
     return subprocess.run(["awg", *args], input=inp, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def up_go(ns, ifn, conf, addr):
-    log = open(f"/tmp/{ifn}.log", "w")
-    procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", "amneziawg-go", "-f", ifn],
-                                  stdout=log, stderr=log))
-    for _ in range(50):
-        if os.path.exists(f"/var/run/amneziawg/{ifn}.sock"):
-            break
-        time.sleep(0.1)
+def up_go(ns, ifn, conf, addr, kernel=False):
+    if kernel:
+        sh(ns, "ip", "link", "add", ifn, "type", "wireguard", check=True)
+    else:
+        if os.path.exists(f"/var/run/amneziawg/{ifn}.sock"):      # от прошлого туннеля с тем же именем
+            os.unlink(f"/var/run/amneziawg/{ifn}.sock")
+        log = open(f"/tmp/{ifn}.log", "w")
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", "amneziawg-go", "-f", ifn],
+                                      stdout=log, stderr=log))
+        for _ in range(50):
+            if os.path.exists(f"/var/run/amneziawg/{ifn}.sock"):
+                break
+            time.sleep(0.1)
     with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
         f.write(conf)
-    sh(ns, "awg", "setconf", ifn, f.name, check=True)
+    sh(ns, "wg" if kernel else "awg", "setconf", ifn, f.name, check=True)
     sh(ns, "ip", "addr", "add", addr, "dev", ifn, check=True)
     sh(ns, "ip", "link", "set", ifn, "up", check=True)
 
 
-def exit_awg():
-    """Выход AWG: внешний сервер в inet; туннель панели awgr1 с FwMark второго адреса (как _start_up)."""
+def exit_awg(kernel=False):
+    """Выход AWG: внешний сервер в inet; туннель панели awgr1 с FwMark второго адреса (как _start_up). kernel — выход
+    WireGuard на WireGuard ядра (этап 3.1, часть 4)."""
+    what = "выход WireGuard (ядро)" if kernel else "выход AWG"
     spriv, spub = (k := awg("genkey")), awg("pubkey", inp=k + "\n")
     cpriv, cpub = (k := awg("genkey")), awg("pubkey", inp=k + "\n")
     up_go("ainet", "awgs", f"[Interface]\nPrivateKey = {spriv}\nListenPort = 51820\n\n"
@@ -304,7 +312,7 @@ def exit_awg():
                                   f"Endpoint = {GW}:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 1\n",
                                   nftgen.addr_mark(1))
     check("setconf выхода с FwMark второго адреса", f"FwMark = {nftgen.addr_mark(1):#x}" in setconf)
-    up_go("asrv", "awgr1", setconf, "169.254.200.1/32")
+    up_go("asrv", "awgr1", setconf, "169.254.200.1/32", kernel)
     with NetNS("asrv") as ip:
         t = config.TABLE_BASE + 1
         ip.rule("add", fwmark=nftgen.mark_for(1), table=t, priority=config.RULE_PRIO_BASE + 1)
@@ -312,10 +320,12 @@ def exit_awg():
     apply({"rules": [], "default": 1}, ups=[{"num": 1, "snat": "10.99.0.2", "mtu": 1280}])
     time.sleep(2)
     ep = sh("ainet", "awg", "show", "awgs", "endpoints").stdout
-    check("выход AWG подключается со второго адреса (так его видит сервер выхода)", f"{SECOND}:" in ep, ep.strip())
-    expect("клиент через выход AWG (с адреса туннеля)", "SITE from 10.99.0.2")
+    check(f"{what} подключается со второго адреса (так его видит сервер выхода)", f"{SECOND}:" in ep, ep.strip())
+    expect(f"клиент через {what} (с адреса туннеля)", "SITE from 10.99.0.2")
     sh("asrv", "ip", "link", "del", "awgr1")
+    sh("asrv", "ip", "rule", "del", "priority", str(config.RULE_PRIO_BASE + 1))
     sh("ainet", "ip", "link", "del", "awgs")
+    time.sleep(1)
 
 
 def exit_socks():

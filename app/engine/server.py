@@ -166,7 +166,7 @@ class ServerMixin:
         берёт его и не переходит на amneziawg-go сам, клиенты так и остались бы без связи. Панель запрещает и
         выгружает модуль (kernelmod.block), и следующий перезапуск поднимает сервер на amneziawg-go; выходы
         идут следом. Снова — кнопкой «Попробовать снова» (install.sh --install-kernel снимает запрет)."""
-        self._stop_all()                       # туннели выходов на модуле держат его
+        self._stop_awg()                       # туннели выходов на модуле держат его
         try:
             err = kernelmod.block()
         except OSError as e:
@@ -201,7 +201,7 @@ class ServerMixin:
                 err = None
                 off = isinstance(system.server_of(t), system.AwgOff)       # выключен (этап 2.3, часть 1б): и не запускать
                 if self.module_info()["loaded"]:
-                    self._stop_all()                       # туннели выходов на модуле держат его
+                    self._stop_awg()                       # туннели выходов на модуле держат его
                     system.server_of(t).stop()                 # у выключенного — ничего (AwgOff.stop)
                     try:
                         err = None if config.DRY_RUN else kernelmod.block()

@@ -663,7 +663,7 @@ class ExitEngineTest(unittest.TestCase):
         t = mock.Mock(pid=1, key="k")
         t.ns = ns
         from test_v115 import conf
-        pc = awgconf.parse_upstream(conf("203.0.113.7:51820"))
+        pc = awgconf.parse_upstream(conf("203.0.113.7:51820", awg=True))
         # без настоящих /var/run/amneziawg и журналов: тесты в CI идут не от root
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(subprocess, "Popen") as po, \
                 mock.patch.object(os.path, "exists", return_value=True), \
@@ -699,8 +699,8 @@ class ExitEngineTest(unittest.TestCase):
     def test_state_and_no_choice(self):
         panel.engine.reconcile()
         st = state.get_state(None)
-        self.assertEqual(sorted(st["awg_engine"]), ["choice", "disabled", "exits_now", "fallback", "fit", "fit_why", "forced",
-                                                    "install", "lost", "min", "module", "notice", "old", "server"])
+        self.assertEqual(sorted(st["awg_engine"]), ["choice", "disabled", "exits_now", "exits_wg", "fallback", "fit", "fit_why",
+                                                    "forced", "install", "lost", "min", "module", "notice", "old", "server"])
         self.assertIsNone(st["awg_engine"]["forced"])
         self.assertFalse(hasattr(main, "set_engine"))   # отдельного выбора для выходов нет; ручной — на весь сервер
         from test_api import good_state
@@ -730,7 +730,7 @@ class ReviewFixesTest(unittest.TestCase):
                 raise system.SysError("Invalid argument")
         t = mock.Mock(pid=1, key="k")
         t.ns.return_value = subprocess.CompletedProcess([], 0, "", "")
-        pc = awgconf.parse_upstream(conf("203.0.113.7:51820"))
+        pc = awgconf.parse_upstream(conf("203.0.113.7:51820", awg=True))
         err = None
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(subprocess, "Popen") as po, \
                 mock.patch.object(os.path, "exists", return_value=True), \

@@ -24,6 +24,8 @@ LOCAL_ONLY_KEYS = {"fwmark", "listenport"}
 # ключи [Peer], которые знает awg setconf; [Interface] — awgserver.AWG_PARAMS и PrivateKey, FwMark, ListenPort (сверено с
 # src/config.c amneziawg-tools v3.1.20260812; новая версия AmneziaWG — сверить снова, DEVELOPMENT.md)
 PEER_KEYS = {"publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive", "advancedsecurity"}
+# из них — те, что знает и `wg setconf` обычного WireGuard (src/config.c wireguard-tools v1.0.20260223)
+WG_PEER_KEYS = PEER_KEYS - {"advancedsecurity"}
 
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 
@@ -79,6 +81,7 @@ class UpstreamConf:
     version: str = ""
     kind: str = "awg"              # "awg" | "socks5"
     socks: dict = field(default_factory=dict)   # host, port, user, password
+    plain: bool = False            # обычный WireGuard: весь setconf понимает `wg` — такой выход идёт на WireGuard ядра
 
 
 SOCKS_MTU = 8500                   # TCP кончается на самом сервере (socksout.py): MTU туннеля здесь нет
@@ -360,7 +363,23 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         rekey_after=_range_max(ilow.get("rekeyaftertime", ""), 120),
         params=params,
         version=protocol_version(ilow),
+        plain=_is_plain(params, peer),
     )
+
+
+def _is_plain(params: dict, peer: list[tuple[str, str]]) -> bool:
+    """Весь ли конфиг выхода понимает обычный WireGuard (1.27.0, этап 3.1, часть 4; Р25): в [Interface] кроме ключа ничего, в
+    [Peer] — только ключи `wg`, keepalive — одно число (диапазон «22-30» — это AWG 3). Строка, которой не знает и он
+    (сохранена до 1.26.0), — не обычный: такой выход идёт прежним путём и говорит то же, что говорил."""
+    if params:
+        return False
+    for k, v in peer:
+        kl = k.lower()
+        if v and kl not in WG_PEER_KEYS:
+            return False
+        if kl == "persistentkeepalive" and v and v.lower() != "off" and not (v.isascii() and v.isdigit() and int(v) < 65536):
+            return False
+    return True
 
 
 def split_endpoint(endpoint: str) -> tuple[str, str]:

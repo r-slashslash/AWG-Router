@@ -85,7 +85,8 @@ SOCKS_UID = 39_180
 SOCKS_IFACE = "awgs0"
 
 # userspace (amneziawg-go, по умолчанию) или kernel (модуль amneziawg на хосте)
-# туннели к выходам: auto — тем же, чем сервер (модуль ядра или amneziawg-go); go / kernel — принудительно
+# туннели к выходам: auto — выходы AmneziaWG тем же, чем сервер (модуль ядра или amneziawg-go), выходы WireGuard — на
+# WireGuard ядра; go — все на amneziawg-go, kernel — все в ядре, не глядя на сервер
 EXIT_ENGINE = os.environ.get("EXIT_ENGINE", "auto").strip().lower()
 if EXIT_ENGINE not in ("auto", "go", "kernel"):
     EXIT_ENGINE = "auto"

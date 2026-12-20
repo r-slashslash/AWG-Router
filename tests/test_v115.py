@@ -30,8 +30,9 @@ from app import awgconf, config, dnsproxy, engine, system, tgbot, tgcard, users 
 KEY = "A" * 42 + "E="
 
 
-def conf(endpoint: str) -> str:
-    return (f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.2/32\n\n"
+def conf(endpoint: str, awg: bool = False) -> str:
+    """awg — с маскировкой: выход на движке AmneziaWG (обычный с 1.27.0 — на WireGuard ядра, test_v127_s31i)."""
+    return (f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.2/32\n{'Jc = 4' if awg else ''}\n"
             f"[Peer]\nPublicKey = {KEY}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\n")
 
 
@@ -123,7 +124,7 @@ class StartUpTest(unittest.TestCase):
         self.t = mock.Mock(pid=4321, key="k")
         self.t.ns.return_value = mock.Mock(returncode=0, stdout="", stderr="")
         self.u = {"num": 2, "name": "exit"}
-        self.pc = awgconf.parse_upstream(conf("relay.example.com:30070"))
+        self.pc = awgconf.parse_upstream(conf("relay.example.com:30070", awg=True))
         self.eng = engine.Engine.__new__(engine.Engine)
         self.eng.rt = {}
         self.eng.event = mock.Mock()
