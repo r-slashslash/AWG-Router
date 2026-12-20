@@ -193,19 +193,8 @@ class SniMixin:
         except Exception:  # noqa: BLE001
             socks = False
         acct = u["id"] if u else None           # для учёта трафика выхода (sniproxy считает байты)
-<<<<<<< HEAD
-        if pc and pc.kind == "socks5":
-            try:
-                mark = self.exit_mark(st, u)    # «Подключаться с адреса» выхода (1.25.0, П32)
-            except Exception:  # noqa: BLE001 — адресу нет номера: выход и так лежит (bind_ok), не с адреса системы
-                return {"block": True}
-            return {"socks": {"ip": (r.socks_ip if r and r.socks_ip else pc.socks["host"]), "port": pc.socks["port"],
-                              "user": pc.socks["user"], "password": pc.socks["password"], "mark": mark},
-                    "acct": acct}
-=======
         if socks:
             return {"exit": acct, "acct": acct}     # прокси, логин и исходящий адрес знает программа выходов
->>>>>>> audit-tmp-31g
         return {"mark": nftgen.mark_for(eff), "acct": acct}
 
     @staticmethod
@@ -381,15 +370,6 @@ class SniMixin:
             return m
         by_net = {net_: client_map["@" + p] for p, net_ in sorted(self.proto_nets(t).items())
                   if client_map.get("@" + p, "p_global") != "p_global"}
-<<<<<<< HEAD
-        # ограничения скорости выходов SOCKS5 для соединений через прокси (байт/с; 0 — нет)
-        bps = lambda v: int((shaping.mbit(v) or 0) * 125_000)
-        rates = {u["id"]: [bps(u.get("rate_up")), bps(u.get("rate_down"))] for u in st["upstreams"]
-                 if shaping.mbit(u.get("rate_up")) or shaping.mbit(u.get("rate_down"))}
-        cfg = {"listen": listen if len(listens) == 1 else listens, "port": config.SNI_PROXY_PORT, "clients": net,
-               "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
-               "lists": files, "cidrs": cidrs, "rates": rates,
-=======
         # программа выходов SOCKS5: куда отдавать соединения и какие выходы — её (сайт не из списков, а правила по адресам ведут в
         # такой выход — клиента забирает она)
         runs = sorted(self.sox_runs())
@@ -398,7 +378,6 @@ class SniMixin:
                "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
                "lists": files, "cidrs": cidrs, **({"sox": {"path": sox.SOX_HAND, "exits": runs}} if runs else {}),
                **({"tcp_mem": mem} if mem else {}),
->>>>>>> audit-tmp-31g
                # общие политики протоколов, которые не как у AmneziaWG (этап 3.1, часть 2), — по подсети клиента; тогда и личные —
                # все, и без правил по доменам: иначе такой клиент нашёлся бы в политике своего протокола
                "client_policy": {ip: n for ip, n in client_map.items() if not ip.startswith("@") and (n in marks or by_net)},

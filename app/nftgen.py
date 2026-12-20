@@ -985,16 +985,12 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
             out += tree
         out.append(f"""\tchain c_output {{
 \t\ttype route hook output priority mangle; policy accept;
-<<<<<<< HEAD
-{by_mark}\t}}""")
-=======
 \t\tmeta mark {config.SNIFF_OUT_BASE:#x}-{config.QUIC_PASS_MARK - 1:#x} ct state established ct mark != 0x0 goto c_pin
 {by_mark}\t}}
 \tchain c_pin {{
 \t\tct mark {config.DIRECT_CT_MARK:#x} meta mark set 0x0 accept
 \t\tmeta mark set ct mark accept
 \t}}""")
->>>>>>> audit-tmp-31g
         for n in marks:
             out.append(_policy_chain("q_" + n, policies[n], available, False, oq).replace(
                 f"\tchain q_{n} {{", f"\tchain q_{n} {{\n\t\tip daddr @local4 goto oq_direct", 1))

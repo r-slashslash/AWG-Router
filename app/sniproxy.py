@@ -12,11 +12,7 @@ ClientHello (SNI) или заголовок Host у HTTP — и решает:
     DNS) с меткой этого выхода; «блок» — соединение закрывается;
   * иначе → соединение к исходному адресу с меткой «политика клиента N»: цепочка nftables
     type route (hook output) проверяет обычные правила по адресам и ставит метку нужного выхода
-<<<<<<< HEAD
-    (AWG, SOCKS5 через программу выходов, напрямую или блок).
-=======
     (AWG, SOCKS5, напрямую или блок). Привели в выход SOCKS5 — клиента забирает его программа.
->>>>>>> audit-tmp-31g
 Если выход правила не работает, панель передаёт его резервный путь (метку, напрямую или блок).
 QUIC (UDP 443, с 1.21.0): первые пакеты новых соединений QUIC таких клиентов приходят из очереди
 ядра (NFQUEUE, nfqueue.py); имя сайта достаётся из Initial (quic.py), и пакет получает метку:
@@ -1039,32 +1035,7 @@ class Sniffer:
         """Под чем считать байты: «клиент|выход» и (учёт по правилам) «клиент|выход|номер правила»."""
         if not out:
             return None
-<<<<<<< HEAD
-        key = f"{client}|{out}" if not isinstance(slot, int) or isinstance(slot, bool) else f"{client}|{out}|{slot}"
-        return self.bytes.setdefault(key, [0, 0])
-
-    async def open_upstream(self, to: dict, name: str | None, dip: str, dport: int, data: bytes,
-                            lim: int = 0) -> socket.socket:
-        """Соединение с сайтом по решению decide (через SOCKS5 или с меткой выхода) и отправка
-        первых байт клиента, прочитанных ради имени сайта. lim — номер ограничения скорости правила в битах метки:
-        rl_lab в nftables ставит по нему метку соединения и снимает биты до выбора маршрута."""
-        if to.get("socks"):
-            # метка адреса «Подключаться с адреса» выхода (как у программы выходов и проверки), 0 — адрес системы
-            out = await socks_connect(to["socks"], name, dip, dport, with_lim(int(to["socks"].get("mark") or 0), lim))
-        else:
-            out = await direct_socket(dip, dport, with_lim(int(to.get("mark") or 0), lim))
-        try:
-            no_delay(out)
-            keepalive(out)
-            if data:
-                await send_all(out, data)
-        except BaseException:
-            out.close()
-            raise
-        return out
-=======
         return f"{client}|{out}" if not isinstance(slot, int) or isinstance(slot, bool) else f"{client}|{out}|{slot}"
->>>>>>> audit-tmp-31g
 
     async def client(self, sock: socket.socket) -> None:
         """Одно перенаправленное соединение: имя сайта, выбор пути, пересылка (Relay) или передача программе выходов."""

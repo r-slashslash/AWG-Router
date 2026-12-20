@@ -39,11 +39,7 @@ NAMES = ["foreign.test=8.8.8.8", "www.foreign.test=8.8.8.8", "cdnfoo.test=8.8.4.
 KERNEL = tuple(map(int, os.uname().release.split(".")[:2]))
 SRV_IP = "10.8.1.0" if KERNEL >= (5, 14) else "10.8.1.1"
 REJECT = KERNEL >= (5, 9)           # отказ в prerouting (Engine.sox_probe)
-<<<<<<< HEAD
-SOCKS = {"ip": "172.21.0.2", "port": 1080, "user": USER, "password": PW}
-=======
 SOCKS = {"exit": "u1", "acct": "u1"}        # куда посредник ведёт сайт из правила: программе выходов, выход 1
->>>>>>> audit-tmp-31g
 
 CLIENT_TCP = r"""
 import socket,sys
@@ -208,11 +204,7 @@ def setup():
 
 
 PORT, LIM_PORTS = config.SOX_PORTS[0], {0: config.SOX_PORTS[1], 1: config.SOX_PORTS[2]}
-<<<<<<< HEAD
-OUT_CONF, OUT_CTL = os.path.join(TMP, "socksout.json"), os.path.join(TMP, "socksout.sock")
-=======
 OUT_CONF, OUT_CTL, OUT_HAND = (os.path.join(TMP, x) for x in ("socksout.json", "socksout.sock", "socksout-in.sock"))
->>>>>>> audit-tmp-31g
 
 
 def out_conf(rates=(0, 0), limits=None, proxy="172.21.0.2"):
@@ -235,12 +227,8 @@ def out_reload(**kw):
 
 
 def run_out():
-<<<<<<< HEAD
-    p = bg("amz", sys.executable, os.path.join(HERE, "..", "app", "socksout.py"), "--conf", OUT_CONF, "--ctl", OUT_CTL, log="socksout")
-=======
     p = bg("amz", sys.executable, os.path.join(HERE, "..", "app", "socksout.py"), "--conf", OUT_CONF, "--ctl", OUT_CTL, "--hand", OUT_HAND,
            log="socksout")
->>>>>>> audit-tmp-31g
     for _ in range(100):
         try:
             if PORT in socksinput.control(OUT_CTL, {"op": "stats"})["ports"]:
@@ -369,25 +357,6 @@ def with_acct(path, rules, default="direct"):
 
 
 def shared_limit(procs, pol):
-<<<<<<< HEAD
-    """Предел выхода SOCKS5 20 Мбит/с на загрузку держит программа выходов — и для транзита, и для соединений посредника «по метке»
-    (сайт без совпадения по домену) вместе. Соединения посредника с самим прокси (сайт из правила по доменам) до части 3в держит он
-    сам, тем же числом: вместе с транзитом — до двух пределов."""
-    bps = 20 * 125_000
-    out_reload(rates=(0, bps))
-    procs["sni"] = start_sni(sni_conf(pol, {"socks": SOCKS, "acct": "u1"}, {"rates": {"u1": [0, bps]}}))
-    try:
-        within = lambda lo, hi: (lambda g: lo <= float(g) <= hi)  # noqa: E731
-        check("предел 20: только сайт из правила по доменам (посредник)", f"{speed('1.1.1.1', 443, 'big.test')}", within(13, 23))
-        check("предел 20: только транзит (программа выходов)", f"{speed('8.8.4.4', 5001, '-')}", within(17, 22))
-        res = {}
-        th = [threading.Thread(target=lambda k=k, a=a: res.__setitem__(k, speed(*a, secs=5.0)))
-              for k, a in (("sni", ("9.9.9.9", 443, "raw")), ("out", ("8.8.4.4", 5001, "-")))]
-        [t.start() for t in th]
-        [t.join() for t in th]
-        check(f"транзит и посредник по метке сразу: вместе не больше предела ({res})", f"{round(sum(res.values()), 2)}", within(16, 23))
-        check("…и поровну", f"{min(res.values())}", within(7, 13))
-=======
     """Предел выхода SOCKS5 20 Мбит/с на загрузку держит программа выходов — один на все дороги в него: транзит, сайт из правила
     по доменам (посредник отдал соединение по имени) и сайт без совпадения (правила по адресам привели его соединение туда же).
     До части 3в у посредника был свой предел: вместе — до двух."""
@@ -409,7 +378,6 @@ def shared_limit(procs, pol):
         check("…и поровну", f"{min(res.values())}", within(4.5, 9))
         now = stats()
         check("посредника в середине нет: отданы по имени и по адресу", f"{now['taken'] - was['taken']} {now['joined'] - was['joined']}", "2 1")
->>>>>>> audit-tmp-31g
     finally:
         procs["sni"].terminate()
         procs["sni"].wait(5)

@@ -38,10 +38,7 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
   {"op": "stats"} → {"ok": true, "exits": {id: {"up", "down" — байт с запуска, "tcp", "udp" — открыто, "fails", "error",
       "error_age", "burst"}}, "ports": [порты], "conf": отпечаток файла, …};
   {"op": "conns", "clients": [адрес]} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт сайта], …]};
-<<<<<<< HEAD
-=======
       без соединений посредника: их путь решает имя сайта, и смену пути для них считает он сам (Link, "cut");
->>>>>>> audit-tmp-31g
   {"op": "cut", "exits": [id], "clients": [адрес], "conns": [[клиент, сайт], …]} → {"ok": true, "cut": N} — оборвать: всё
       через эти выходы, всё этих клиентов, эти пары (из conns). **Смена пути без cut открытое не переводит** — ни TCP, ни UDP с
       соединённым сокетом: ядро отдаёт пакеты ему раньше, чем спрашивает маршрут.
@@ -593,14 +590,6 @@ class Pump:
 
 
 class Session:
-<<<<<<< HEAD
-    """Соединение клиента: пока открывается прокси — Dial, потом две стороны."""
-    __slots__ = ("prog", "ex", "lim", "cli", "px", "client", "site", "sport", "dial", "pumps", "halves", "lost", "timer", "closed", "hot",
-                 "took")
-
-    def __init__(self, prog: "Program", port: "Port", cli: socket.socket, client: str, site: tuple):
-        self.prog, self.ex, self.lim, self.cli, self.client, (self.site, self.sport) = prog, port.ex, port.lim, cli, client, site
-=======
     """Соединение клиента: пока открывается прокси — Dial, потом две стороны. key — куда просить прокси (имя сайта или адрес). link —
     соединение отдал посредник правил по доменам: id и acct (ключ учёта) — его, first — уже прочитанное им начало. peer — откуда
     пришло соединение самого сервера (Program.local): посредник ещё может отдать сюда и клиента (join)."""
@@ -610,7 +599,6 @@ class Session:
     def __init__(self, prog: "Program", ex: "Exit", lim: str | None, cli: socket.socket, client: str, site: tuple, key: bytes | None = None,
                  peer: tuple | None = None, link: "Link | None" = None, uid: int = 0, acct: str = "", first: bytes = b""):
         self.prog, self.ex, self.lim, self.cli, self.client, (self.site, self.sport) = prog, ex, lim, cli, client, site
->>>>>>> audit-tmp-31g
         self.px = self.dial = self.lost = self.timer = None
         self.pumps: tuple = ()
         self.halves, self.closed, self.hot, self.took, self.used = 0, False, False, [0, 0], False
@@ -1838,13 +1826,9 @@ class Program:
             if site == port.addr or site[0].startswith("127."):
                 self.st["stray"] += 1         # пришли прямо на порт, а не через правила
                 reset(c)
-<<<<<<< HEAD
-            elif self.count >= SESSIONS_MAX or self.clients.get(peer[0], 0) >= CLIENT_MAX and self.ours(peer[0]):
-=======
                 continue
             mine = not self.ours(peer[0])     # соединение самого сервера: посредник, DNS, проверки
             if self.full(peer[0], mine):
->>>>>>> audit-tmp-31g
                 self.st["refused"] += 1
                 reset(c)
             else:
@@ -1880,11 +1864,6 @@ class Program:
         a = ipaddress.ip_address(ip)
         return not self.conf.nets or any(a in n for n in self.conf.nets if n.version == a.version)
 
-    def ours(self, ip: str) -> bool:
-        """Адрес клиента, а не самого сервера: посредник правил по доменам ведёт отсюда соединения сразу всех клиентов."""
-        a = ipaddress.ip_address(ip)
-        return not self.conf.nets or any(a in n for n in self.conf.nets if n.version == a.version)
-
     def associate(self, f: Flow) -> None:
         """Связка UDP для потока f: рукопожатие — здесь, готовый сокет — в поток UDP."""
         # 0.0.0.0:0 — откуда придут датаграммы, заранее не известно
@@ -1910,12 +1889,8 @@ class Program:
 
     def conns(self, clients) -> list:
         want = {str(x) for x in clients}
-<<<<<<< HEAD
-        out = {(s.client, s.site, uid, socket.IPPROTO_TCP, s.sport) for uid, ex in self.exits.items() for s in ex.sessions if s.client in want}
-=======
         out = {(s.client, s.site, uid, socket.IPPROTO_TCP, s.sport) for uid, ex in self.exits.items() for s in ex.sessions
                if s.client in want and s.link is None}
->>>>>>> audit-tmp-31g
         for f in list(self.udp.flows.values()):           # другой поток: копии словарей
             if f.src[0] in want:
                 out |= {(f.src[0], ip, f.ex.uid, socket.IPPROTO_UDP, port) for ip, port in map(of_key, list(f.conns))}
