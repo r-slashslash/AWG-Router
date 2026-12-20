@@ -37,5 +37,8 @@
 {"id": "vmrb-bullseye-c", "chain": "sxrb", "mode": "own", "where": "vm", "vm": "bullseye"},
 {"id": "vmrmup-focal-c", "chain": "sxrmup", "mode": "own", "where": "vm", "vm": "focal"},
 {"id": "up-c-nokern", "chain": "sxup", "mode": "own", "var": "nokern"},
-{"id": "up-h-nokern", "chain": "sxup", "mode": "host", "var": "nokern"}
+{"id": "up-h-nokern", "chain": "sxup", "mode": "host", "var": "nokern"},
+{"id": "rate-c", "chain": "sxrate", "mode": "own"},
+{"id": "rate-h", "chain": "sxrate", "mode": "host"},
+{"id": "rate-c-k", "chain": "sxrate", "mode": "own", "engine": "kernel", "os": "ubuntu-24.04"}
 ]

@@ -244,6 +244,18 @@ sx_uninst() { # $1 keep|remove: удаление; после keep сервер �
   sx_left "uninstall $1" gone
 }
 
+sx_cpu() { awk '/^cpu /{print $2+$3+$4+$7+$8}' /proc/stat; }        # занято, тиков по 10 мс
+sx_rate() { # $1 метка: закачка в 1 и 8 потоков через выход — Мбит/с и секунд процессора всей машины на гигабайт
+  local r n t v b; pkill -f sxprobe.py; sleep 5
+  for i in $(seq 1 60); do v=$(ip netns exec usp timeout 8 "$SXH/nt" ttfb 203.0.113.86 1 1 q 2>/dev/null); case "$v" in *'"n": 1'*) break ;; esac; sleep 1; done
+  res "$1: rate: ready after $i: $v, nproc $(nproc)"
+  for r in 1 2 3; do for n in 1 8; do
+    b=$(ip netns exec usp cat /sys/class/net/uspw/statistics/rx_bytes 2>/dev/null); b=$(ip netns exec usp sh -c 'ip -s -j link show uspw' | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["stats64"]["rx"]["bytes"])'); t=$(sx_cpu)
+    v=$(ip netns exec usp "$SXH/nt" down 203.0.113.86 "$n" 12 4 2>&1 | tail -1); t=$(( $(sx_cpu) - t ))
+    b=$(( $(ip netns exec usp sh -c 'ip -s -j link show uspw' | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["stats64"]["rx"]["bytes"])') - b ))
+    res "$1: rate round $r x$n: $v; cpu $(python3 -c "print(round($t / 100 / ($b / 1e9), 2))") s per GB"; sleep 3
+  done; done
+}
 sx_chain() {
   local t p
   [ "${VAR:-}" = nokern ] && wg_hide
@@ -266,6 +278,12 @@ sx_chain() {
       sx_reboot; sleep 40; res "sx after a reboot without the panel: $(sx_say)"; sx_left "uninstall keep, rebooted" gone ;;
     sxrb)     # короче: только обновление, откат, вперёд
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; sx_upd rel 1.26.0 was; sx_upd br 1.27.0 before ;;
+    sxrate)   # скорость и процессор выхода: 1.26.0 и ветка, та же машина
+      install_from_rel; prep 1.26.0 || return 1; sx_up
+      ip netns exec usite ip addr add 203.0.113.86/24 dev usite1; chmod 755 "$SXH/nt"; nohup ip netns exec usite "$SXH/nt" site 203.0.113.86 >/dev/null 2>&1 &
+      hmode && sx_nat 10.8.0.0/16 -d 203.0.113.86
+      sx_cli usp 10.246.4 "{\"outbound\": \"up:$(cat "$LOGS/sx-u1")\", \"rules_mode\": \"custom\", \"rules\": []}" - 203.0.113.86 -
+      sx_rate 1.26.0; sx_upd br 1.27.0 before; sx_rate 1.27.0 ;;
     sxnowg)   # WireGuard выключен: от 1.27.0 на хосте — только дорога выхода SOCKS5 (has_1270 видит её одну)
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; api PUT server '{"wg": {"on": false}}' | cut -c1-100; sleep 25
       res "sxnowg: WireGuard off: unit $([ -f "$WGUNIT" ] && echo file || echo none), awg-off $([ -f "$DIR/data/awg-off.json" ] && echo yes || echo no)"
