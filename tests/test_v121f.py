@@ -556,7 +556,7 @@ class PartialHelloTest(unittest.TestCase):
 
         async def peek(sk, port):
             return b"\x16\x03\x01\x02\x00", False
-        with mock.patch.object(sniproxy, "peek_name", peek), mock.patch.object(s, "open_upstream") as up:
+        with mock.patch.object(sniproxy, "peek_name", peek), mock.patch.object(sniproxy, "direct_socket") as up:
             asyncio.run(s.client(sock))
         up.assert_not_called()
         self.assertEqual(s.stats["partial"], 1)

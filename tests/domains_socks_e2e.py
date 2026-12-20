@@ -39,7 +39,7 @@ NAMES = ["foreign.test=8.8.8.8", "www.foreign.test=8.8.8.8", "cdnfoo.test=8.8.4.
 KERNEL = tuple(map(int, os.uname().release.split(".")[:2]))
 SRV_IP = "10.8.1.0" if KERNEL >= (5, 14) else "10.8.1.1"
 REJECT = KERNEL >= (5, 9)           # отказ в prerouting (Engine.sox_probe)
-SOCKS = {"ip": "172.21.0.2", "port": 1080, "user": USER, "password": PW}
+SOCKS = {"exit": "u1", "acct": "u1"}        # куда посредник ведёт сайт из правила: программе выходов, выход 1
 
 CLIENT_TCP = r"""
 import socket,sys
@@ -204,7 +204,7 @@ def setup():
 
 
 PORT, LIM_PORTS = config.SOX_PORTS[0], {0: config.SOX_PORTS[1], 1: config.SOX_PORTS[2]}
-OUT_CONF, OUT_CTL = os.path.join(TMP, "socksout.json"), os.path.join(TMP, "socksout.sock")
+OUT_CONF, OUT_CTL, OUT_HAND = (os.path.join(TMP, x) for x in ("socksout.json", "socksout.sock", "socksout-in.sock"))
 
 
 def out_conf(rates=(0, 0), limits=None, proxy="172.21.0.2"):
@@ -227,7 +227,8 @@ def out_reload(**kw):
 
 
 def run_out():
-    p = bg("amz", sys.executable, os.path.join(HERE, "..", "app", "socksout.py"), "--conf", OUT_CONF, "--ctl", OUT_CTL, log="socksout")
+    p = bg("amz", sys.executable, os.path.join(HERE, "..", "app", "socksout.py"), "--conf", OUT_CONF, "--ctl", OUT_CTL, "--hand", OUT_HAND,
+           log="socksout")
     for _ in range(100):
         try:
             if PORT in socksinput.control(OUT_CTL, {"op": "stats"})["ports"]:
@@ -301,7 +302,7 @@ def sni_conf(policy, to, extra=None, qmark=None):
                                                   for l, _ in policies[n]["domain"]]}
                         for n, m in marks.items()},
            "quic": {"queue": config.QUIC_QUEUE, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},
-           **(extra or {})}
+           "sox": {"path": OUT_HAND, "exits": ["u1"]}, **(extra or {})}
     p = os.path.join(TMP, "sni.json")
     with open(p, "w") as f:
         json.dump(cfg, f)
@@ -341,24 +342,42 @@ def road(ms):
             assert p.returncode == 0, p.stderr
 
 
+def with_acct(path, rules, default="direct"):
+    """К настройкам посредника — куда ведут правила по адресам (так их даёт engine._sync_sni: учёт и «чьё это соединение»)."""
+    with open(path) as f:
+        cfg = json.load(f)
+    for v in cfg["policies"].values():
+        v["acct"] = {"rules": rules, "default": default, "slot": config.RULE_DEFAULT_SLOT}
+    cfg["cidrs"] = {"via": os.path.join(TMP, "via.cidrs")}
+    with open(cfg["cidrs"]["via"], "w") as f:
+        f.write("\n".join(IP_LISTS["via"]) + "\n")
+    with open(path, "w") as f:
+        json.dump(cfg, f)
+    return path
+
+
 def shared_limit(procs, pol):
-    """Предел выхода SOCKS5 20 Мбит/с на загрузку держит программа выходов — и для транзита, и для соединений посредника «по метке»
-    (сайт без совпадения по домену) вместе. Соединения посредника с самим прокси (сайт из правила по доменам) до части 3в держит он
-    сам, тем же числом: вместе с транзитом — до двух пределов."""
+    """Предел выхода SOCKS5 20 Мбит/с на загрузку держит программа выходов — один на все дороги в него: транзит, сайт из правила
+    по доменам (посредник отдал соединение по имени) и сайт без совпадения (правила по адресам привели его соединение туда же).
+    До части 3в у посредника был свой предел: вместе — до двух."""
     bps = 20 * 125_000
     out_reload(rates=(0, bps))
-    procs["sni"] = start_sni(sni_conf(pol, {"socks": SOCKS, "acct": "u1"}, {"rates": {"u1": [0, bps]}}))
+    stats = lambda: socksinput.control(OUT_CTL, {"op": "stats"})  # noqa: E731
+    was = stats()
+    procs["sni"] = start_sni(with_acct(sni_conf(pol, SOCKS), [[["via"], "u1"]]))
     try:
         within = lambda lo, hi: (lambda g: lo <= float(g) <= hi)  # noqa: E731
-        check("предел 20: только сайт из правила по доменам (посредник)", f"{speed('1.1.1.1', 443, 'big.test')}", within(13, 23))
-        check("предел 20: только транзит (программа выходов)", f"{speed('8.8.4.4', 5001, '-')}", within(17, 22))
+        check("предел 20: только сайт из правила по доменам (по имени)", f"{speed('1.1.1.1', 443, 'big.test')}", within(17, 22))
+        check("предел 20: только транзит", f"{speed('8.8.4.4', 5001, '-')}", within(17, 22))
         res = {}
         th = [threading.Thread(target=lambda k=k, a=a: res.__setitem__(k, speed(*a, secs=5.0)))
-              for k, a in (("sni", ("9.9.9.9", 443, "raw")), ("out", ("8.8.4.4", 5001, "-")))]
+              for k, a in (("name", ("1.1.1.1", 443, "big.test")), ("addr", ("9.9.9.9", 443, "raw")), ("out", ("8.8.4.4", 5001, "-")))]
         [t.start() for t in th]
         [t.join() for t in th]
-        check(f"транзит и посредник по метке сразу: вместе не больше предела ({res})", f"{round(sum(res.values()), 2)}", within(16, 23))
-        check("…и поровну", f"{min(res.values())}", within(7, 13))
+        check(f"три дороги сразу: вместе не больше предела ({res})", f"{round(sum(res.values()), 2)}", within(16, 23))
+        check("…и поровну", f"{min(res.values())}", within(4.5, 9))
+        now = stats()
+        check("посредника в середине нет: отданы по имени и по адресу", f"{now['taken'] - was['taken']} {now['joined'] - was['joined']}", "2 1")
     finally:
         procs["sni"].terminate()
         procs["sni"].wait(5)
@@ -374,16 +393,7 @@ def rule_limits(procs):
     lim = lambda j: (j + 1) << config.RULE_LIM_SHIFT  # noqa: E731
 
     def conf(to=None):
-        p = sni_conf(pol, to or {"socks": SOCKS, "acct": "u1", "lim": lim(1)})
-        cfg = json.load(open(p))
-        for v in cfg["policies"].values():
-            v["acct"] = {"rules": [[["via"], "u1", 0, lim(0)]], "default": "direct", "slot": config.RULE_DEFAULT_SLOT}
-        cfg["cidrs"] = {"via": os.path.join(TMP, "via.cidrs")}
-        with open(cfg["cidrs"]["via"], "w") as f:
-            f.write("\n".join(IP_LISTS["via"]) + "\n")
-        with open(p, "w") as f:
-            json.dump(cfg, f)
-        return p
+        return with_acct(sni_conf(pol, to or {**SOCKS, "lim": lim(1)}), [[["via"], "u1", 0, lim(0)]])
     within = lambda lo, hi: (lambda g: lo <= float(g) <= hi)  # noqa: E731
     lims = {0: (10 * 125_000, 0), 1: (6 * 125_000, 0)}
     out_reload(limits=lims)
@@ -490,7 +500,7 @@ def main():
         # ---------------------------------------------------- правила по доменам
         pol = {"rules": [(["via"], 1)], "default": "direct", "domain": [(["dvid"], "up:u1")]}
         rules(pol)
-        procs["sni"] = start_sni(sni_conf(pol, {"socks": SOCKS}))
+        procs["sni"] = start_sni(sni_conf(pol, SOCKS))
         check("TLS, домен из списка → через SOCKS5", hello("8.8.8.8", "foreign.test"), "PROXY")
         check("поддомен www.foreign.test → через SOCKS5", hello("8.8.8.8", "www.foreign.test"), "PROXY")
         check("подменённый адрес (192.0.2.1): прокси получил имя сайта", hello("192.0.2.1", "foreign.test"), "PROXY")
@@ -586,7 +596,7 @@ def main():
             procs["sni"].terminate()
             procs["sni"].wait(5)
             rules(qpol, quic=True)
-            procs["sni"] = start_sni(sni_conf(qpol, {"socks": SOCKS}, qmark=config.MARK_BLOCK))
+            procs["sni"] = start_sni(sni_conf(qpol, SOCKS, qmark=config.MARK_BLOCK))
             check("QUIC: сайт из правила на SOCKS5 → отказ (HTTPS через прокси по имени)", quic("8.8.8.8"), "FAIL")
             procs["sni"].terminate()
             procs["sni"].wait(5)
@@ -622,7 +632,7 @@ def main():
         # SIGHUP: новые списки без перезапуска
         procs["sni"].terminate()
         procs["sni"].wait(5)
-        conf = sni_conf(pol, {"socks": SOCKS})
+        conf = sni_conf(pol, SOCKS)
         procs["sni"] = start_sni(conf)
         with open(os.path.join(TMP, "dvid.domains"), "w") as f:
             f.write("ru.test\n")

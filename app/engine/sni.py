@@ -9,8 +9,9 @@ import signal
 import subprocess
 import time
 
-from .. import config, domains, lists, nftgen, shaping, system
+from .. import config, domains, lists, nftgen, system
 from ..i18n import Msg
+from . import sox
 from .common import APP_DIR, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, clock, log
 
 SNIPROXY = os.path.join(APP_DIR, "sniproxy.py")
@@ -176,9 +177,9 @@ class SniMixin:
         return t.iface
 
     def _sni_target(self, st: dict, out: str) -> dict:
-        """Куда sniproxy.py ведёт соединение с совпавшим доменом: выход SOCKS5 — командой CONNECT
-        с именем сайта; выход AWG и «напрямую» — к исходному адресу с меткой выхода (адрес клиент
-        получил из своего DNS); «блок» — соединение закрывается. Неработающий выход — его резерв."""
+        """Куда sniproxy.py ведёт соединение с совпавшим доменом: выход SOCKS5 — отдаёт программе выходов
+        с именем сайта (engine/sox.py); выход AWG и «напрямую» — к исходному адресу с меткой выхода (адрес
+        клиент получил из своего DNS); «блок» — соединение закрывается. Неработающий выход — его резерв."""
         eff = self.resolve(out, st)
         if eff == "block":
             return {"block": True}
@@ -187,20 +188,13 @@ class SniMixin:
         if eff == "direct":
             return {"mark": 0, "acct": "direct"}
         u = next((x for x in st["upstreams"] if x["num"] == eff), None)
-        r = self.rt.get(u["id"]) if u else None
         try:
-            pc = self.parsed(u) if u else None
+            socks = bool(u) and self.parsed(u).kind == "socks5"
         except Exception:  # noqa: BLE001
-            pc = None
+            socks = False
         acct = u["id"] if u else None           # для учёта трафика выхода (sniproxy считает байты)
-        if pc and pc.kind == "socks5":
-            try:
-                mark = self.exit_mark(st, u)    # «Подключаться с адреса» выхода (1.25.0, П32)
-            except Exception:  # noqa: BLE001 — адресу нет номера: выход и так лежит (bind_ok), не с адреса системы
-                return {"block": True}
-            return {"socks": {"ip": (r.socks_ip if r and r.socks_ip else pc.socks["host"]), "port": pc.socks["port"],
-                              "user": pc.socks["user"], "password": pc.socks["password"], "mark": mark},
-                    "acct": acct}
+        if socks:
+            return {"exit": acct, "acct": acct}     # прокси, логин и исходящий адрес знает программа выходов
         return {"mark": nftgen.mark_for(eff), "acct": acct}
 
     @staticmethod
@@ -376,23 +370,24 @@ class SniMixin:
             return m
         by_net = {net_: client_map["@" + p] for p, net_ in sorted(self.proto_nets(t).items())
                   if client_map.get("@" + p, "p_global") != "p_global"}
-        # ограничения скорости выходов SOCKS5 для соединений через прокси (байт/с; 0 — нет)
-        bps = lambda v: int((shaping.mbit(v) or 0) * 125_000)
-        rates = {u["id"]: [bps(u.get("rate_up")), bps(u.get("rate_down"))] for u in st["upstreams"]
-                 if shaping.mbit(u.get("rate_up")) or shaping.mbit(u.get("rate_down"))}
+        # программа выходов SOCKS5: куда отдавать соединения и какие выходы — её (сайт не из списков, а правила по адресам ведут в
+        # такой выход — клиента забирает она)
+        runs = sorted(self.sox_runs())
+        mem = sox.tcp_mem()
         cfg = {"listen": listen if len(listens) == 1 else listens, "port": config.SNI_PROXY_PORT, "clients": net,
                "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
-               "lists": files, "cidrs": cidrs, "rates": rates,
+               "lists": files, "cidrs": cidrs, **({"sox": {"path": sox.SOX_HAND, "exits": runs}} if runs else {}),
+               **({"tcp_mem": mem} if mem else {}),
                # общие политики протоколов, которые не как у AmneziaWG (этап 3.1, часть 2), — по подсети клиента; тогда и личные —
                # все, и без правил по доменам: иначе такой клиент нашёлся бы в политике своего протокола
                "client_policy": {ip: n for ip, n in client_map.items() if not ip.startswith("@") and (n in marks or by_net)},
                **({"net_policy": by_net} if by_net else {}),
                "quic": {"queue": config.QUIC_QUEUE, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},
-               "policies": {n: {"mark": m, "rules": [{"lists": l, "to": self._sni_target(st, o),
+               "policies": {n: {"mark": m, "rules": [{"lists": l, "to": {**self._sni_target(st, o),
+                                                                    **({"lim": b} if (b := lim(policies[n], "dlims", i)) else {})},
                                                       "qmark": qmark(policies[n], i, o),
                                                       **({"slot": k} if (k := slot(policies[n], "dslots", i)) is not None
-                                                         else {}),
-                                                      **({"lim": b} if (b := lim(policies[n], "dlims", i)) else {})}
+                                                         else {})}
                                                      for i, (l, o) in enumerate(policies[n]["domain"])],
                                 "acct": acct(policies[n])}
                             for n, m in marks.items()}}
@@ -411,7 +406,7 @@ class SniMixin:
             self._stop_sni()
             d = None
         if d is None or d.cfg_hash != h:
-            fd = os.open(SNI_CONF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # пароли прокси
+            fd = os.open(SNI_CONF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
                 json.dump(cfg, f)
             os.replace(SNI_CONF + ".tmp", SNI_CONF)

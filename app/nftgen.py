@@ -973,7 +973,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         out.append("\tchain c_sniff {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n"
                    + "\n".join(sn) + "\n\t}")
         # соединения sniproxy.py без совпадения по домену: обычные правила политики клиента
-        # (метка политики → цепочка q_*; смена метки в type route — новый выбор маршрута)
+        # (метка политики → цепочка q_*; смена метки в type route — новый выбор маршрута). Путь выбирается один раз, первым
+        # пакетом, и остаётся в conntrack (c_pin): метка у сокета — номер политики, а её сменяет любая правка правил, выход,
+        # который лёг, перенос балансировкой — открытые соединения с прежним номером молча пропадали (c_guard_post), а
+        # доставшийся другому номер повёл бы их чужим путём. Кому путь сменили, того посредник обрывает сам (drop). Только
+        # метки панели: на сервере «на хосте» в conntrack пишут и чужие программы
         oq = lambda o: "oq" + out_chain(o)[1:]          # o_u1 → oq_u1, ob_u1 → oqb_u1, o_direct → oq_direct
         if not host_nft:
             by_mark = "\t\tmeta mark vmap { " + ", ".join(f"{m:#x} : goto q_{n}" for n, m in marks.items()) + " }\n"
@@ -982,17 +986,23 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
             out += tree
         out.append(f"""\tchain c_output {{
 \t\ttype route hook output priority mangle; policy accept;
-{by_mark}\t}}""")
+\t\tmeta mark {config.SNIFF_OUT_BASE:#x}-{config.QUIC_PASS_MARK - 1:#x} ct state established ct mark {config.MARK_BASE:#x}-{config.ADDR_MARK_BASE + 0xFF:#x} goto c_pin
+{by_mark}\t}}
+\tchain c_pin {{
+\t\tct mark {config.DIRECT_CT_MARK:#x} meta mark set 0x0 accept
+\t\tmeta mark set ct mark accept
+\t}}""")
         for n in marks:
             out.append(_policy_chain("q_" + n, policies[n], available, False, oq).replace(
                 f"\tchain q_{n} {{", f"\tchain q_{n} {{\n\t\tip daddr @local4 goto oq_direct", 1))
-        out.append("\tchain oq_direct {\n\t\tmeta mark set 0x0 accept\n\t}")
+        pin = lambda m, ct=None: f"\t\tmeta mark set {m:#x} ct mark set {ct or m:#x} accept"
+        out.append(f"\tchain oq_direct {{\n{pin(0, config.DIRECT_CT_MARK)}\n\t}}")
         out.append("\tchain oq_block {\n\t\treject with tcp reset\n\t}")
         for k in addr_ks:
-            out.append(f"\tchain oq_a{k} {{\n\t\tmeta mark set {addr_mark(k):#x} accept\n\t}}" if k in addrs
+            out.append(f"\tchain oq_a{k} {{\n{pin(addr_mark(k))}\n\t}}" if k in addrs
                        else f"\tchain oq_a{k} {{\n\t\treject with tcp reset\n\t}}")
         for u in sorted(upstreams, key=lambda x: x["num"]):
-            out.append(f"\tchain oq_u{u['num']} {{\n\t\tmeta mark set {mark_for(u['num']):#x} accept\n\t}}")
+            out.append(f"\tchain oq_u{u['num']} {{\n{pin(mark_for(u['num']))}\n\t}}")
         for n in alive:
             out.append(_sticky_chain(f"oqb_u{n}", n, alive))
         # MSS clamp для соединений sniproxy.py: они локальные (output), а не транзитные, поэтому

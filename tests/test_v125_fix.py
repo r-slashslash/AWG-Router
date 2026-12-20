@@ -42,11 +42,13 @@ def _sni_conf(d: str, cfg: dict, lists: dict[str, str] | None = None, cidrs: dic
     return p
 
 
-class Sock:
+class Stop:
+    """Чем закрыть соединение (sniproxy.Live.stop)."""
+
     def __init__(self):
         self.shut = False
 
-    def shutdown(self, how):
+    def __call__(self):
         self.shut = True
 
 
@@ -61,16 +63,15 @@ class SniDropRealTest(unittest.TestCase):
                 "policies": {"p_global": {"mark": 1, "rules": []}}}
         p = _sni_conf(d, base, cidrs={"ru": "77.88.0.0/18\n"})
         s = sniproxy.Sniffer(p)
-        socks = {k: (Sock(), Sock()) for k in ("ru", "other")}
-        s.live = {1: ("10.8.1.2", None, "77.88.55.242", "direct", *socks["ru"]),
-                  2: ("10.8.1.2", None, "8.8.8.8", "u1", *socks["other"])}
+        stops = {k: Stop() for k in ("ru", "other")}
+        s.live = {sniproxy.Live("10.8.1.2", None, "77.88.55.242", "direct", stops["ru"]),
+                  sniproxy.Live("10.8.1.2", None, "8.8.8.8", "u1", stops["other"])}
         drop = [{"gen": 7, "clients": {"10.8.1.2": {
             "old": {"rules": [[["ru"], "direct@system"]], "drules": [], "default": "up:u1"},
             "new": {"rules": [[["ru"], "up:u2"]], "drules": [], "default": "up:u1"}}}}]
         _sni_conf(d, {**base, "drop": drop}, cidrs={"ru": "77.88.0.0/18\n"})
         s.apply(sniproxy.load(p, s.files))
-        self.assertTrue(socks["ru"][0].shut and socks["ru"][1].shut)
-        self.assertFalse(socks["other"][0].shut)
+        self.assertEqual([k for k, x in stops.items() if x.shut], ["ru"])
 
     def test_reload_survives_a_failed_apply(self):
         """Сбой применения настроек не обрывает перечитывание: следующий SIGHUP снова читает файл."""
@@ -136,23 +137,11 @@ class SniQuicUnknownClientTest(unittest.TestCase):
         self.assertEqual(s.quic_mark("10.8.1.2", "example.com"), 0xE100)
 
 
-class SniSocksFromBindTest(unittest.TestCase):
-    """П32: посредник подключается к прокси SOCKS5 выхода с адреса «Подключаться с адреса», а не с адреса системы."""
+class SniSocksTargetTest(unittest.TestCase):
+    """Посредник о прокси не знает ничего: ни адреса, ни логина, ни метки «Подключаться с адреса» (П32 — теперь у программы
+    выходов): соединение отдаётся ей по номеру выхода (1.27.0, этап 3.1, часть 3в)."""
 
-    def test_socks_socket_gets_the_address_mark(self):
-        seen = {}
-
-        async def fake(s, host, ip, port, mark=0):
-            seen["mark"] = mark
-            raise OSError("stop")
-        s = sniproxy.Sniffer.__new__(sniproxy.Sniffer)
-        with mock.patch.object(sniproxy, "socks_connect", fake):
-            with self.assertRaises(OSError):
-                asyncio.run(s.open_upstream({"socks": {"ip": "1.2.3.4", "port": 1080, "mark": 0x2101}},
-                                            "a.com", "5.6.7.8", 443, b""))
-        self.assertEqual(seen["mark"], 0x2101)
-
-    def test_engine_target_has_the_mark(self):
+    def test_engine_target_is_the_exit(self):
         from app.engine import Engine
         e = Engine.__new__(Engine)
         u = {"id": "u1", "num": 1, "config": "socks5://198.51.100.9:1080", "enabled": True}
@@ -161,8 +150,7 @@ class SniSocksFromBindTest(unittest.TestCase):
         e.resolve = lambda out, st: 1
         e.parsed = lambda u: type("P", (), {"kind": "socks5", "socks": {"host": "198.51.100.9", "port": 1080,
                                                                        "user": "", "password": ""}})()
-        e.exit_mark = lambda st, u: 0x2103
-        self.assertEqual(Engine._sni_target(e, st, "up:u1")["socks"]["mark"], 0x2103)
+        self.assertEqual(Engine._sni_target(e, st, "up:u1"), {"exit": "u1", "acct": "u1"})
 
 
 class SniEarlyHupTest(unittest.TestCase):

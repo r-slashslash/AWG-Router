@@ -98,14 +98,6 @@ def _class(dev: str, parent: str, minor: int, rate: float, ceil: float) -> str:
             f"ceil {_rate(ceil)} burst {b} cburst {b} quantum {q}")
 
 
-def cap_change(dev: str, m: float) -> list[str]:
-    """Команда смены скорости класса cap_tree(dev, m) без пересоздания очереди: {kbit} — новая скорость
-    в кбит/с (её подставляет sniproxy.py, когда делит предел выхода SOCKS5 со своими соединениями)."""
-    b, q = _sizes(m, m)
-    return ["tc", "class", "change", "dev", dev, "parent", f"{HANDLE}:", "classid", f"{HANDLE}:1", "htb",
-            "rate", "{kbit}kbit", "ceil", "{kbit}kbit", "burst", str(b), "cburst", str(b), "quantum", str(q)]
-
-
 def _leaf(dev: str, minor: int) -> str:
     return f"qdisc add dev {dev} parent {HANDLE}:{minor:x} fq_codel"
 

@@ -7,7 +7,6 @@ import socket
 import struct
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest import mock
@@ -238,7 +237,7 @@ class SniTrafficTest(unittest.TestCase):
                "client_policy": {"10.8.1.9": "p_1"},
                "policies": {"p_global": {"mark": 1, "rules": [], "acct": {"rules": [[["ln"], "u1"]],
                                                                            "default": "direct"}},
-                            "p_1": {"mark": 2, "rules": [{"lists": ["ld"], "to": {"socks": {}, "acct": "u2"}}],
+                            "p_1": {"mark": 2, "rules": [{"lists": ["ld"], "to": {"exit": "u2", "acct": "u2"}}],
                                     "acct": {"rules": [[["ln"], None]], "default": "u3"}}}}
         p = os.path.join(d, "sni.json")
         with open(p, "w") as f:
@@ -250,9 +249,9 @@ class SniTrafficTest(unittest.TestCase):
         self.assertEqual(s.miss_out("10.8.1.9", "8.8.8.8"), "u3")
         to, lid = s.decide("10.8.1.9", "www.example.com")
         self.assertEqual((to["acct"], lid), ("u2", "ld"))
-        self.assertIsNone(s.counter("10.8.1.9", None))
-        s.counter("10.8.1.9", "u2")[0] += 5
-        self.assertEqual(s.bytes, {"10.8.1.9|u2": [5, 0]})
+        self.assertIsNone(s.acct_key("10.8.1.9", None, 3))
+        self.assertEqual([s.acct_key("10.8.1.9", "u2", n) for n in (None, 0, 7, True)],
+                         ["10.8.1.9|u2", "10.8.1.9|u2|0", "10.8.1.9|u2|7", "10.8.1.9|u2"])
 
     def test_client_gone_before_peername(self):
         """Клиент пропал до разбора соединения: посредник закрывает сокет и не падает при записи в журнал.
@@ -273,147 +272,20 @@ class SniTrafficTest(unittest.TestCase):
         self.assertTrue(log.call_args.args[0].startswith("?: "), log.call_args)
         self.assertEqual((s.stats["active"], s.stats["errors"]), (0, 1))
 
-    @unittest.skipUnless(hasattr(os, "splice"), "нужен os.splice (Linux)")
-    def test_splice_pipe_relays_counts_and_half_closes(self):
-        """Пересылка внутри ядра доставляет поток целиком, считает байты и передаёт конец потока.
+    def test_stop_all_waits_sides_even_if_cancelled_again(self):
+        """Соединение отменяют дважды (остановка посредника, смена пути), пока стороны ещё снимают регистрацию.
 
-        Вход: 3 МБ по TCP через пару сокетов посредника, затем SHUT_WR у отправителя.
-        Ожидание: получатель видит те же байты и EOF, счётчик равен объёму, время активности обновлено.
-        """
-        payload = os.urandom(3 * 1024 * 1024)
-        received, eof, cnt, act, _ = self._splice_relay(payload)
-        self.assertEqual(received, payload)
-        self.assertTrue(eof)
-        self.assertEqual(cnt, [len(payload), 0])
-        self.assertGreater(act[0], 0)
-
-    @unittest.skipUnless(hasattr(os, "splice"), "нужен os.splice (Linux)")
-    def test_splice_pipe_bucket_limits_rate(self):
-        """Ограничение скорости выхода SOCKS5 действует на пересылку внутри ядра.
-
-        Вход: 1,2 МБ через бак 4 МБ/с (запас 200 КБ), сторона загрузки (счётчик cnt[1]).
-        Ожидание: передача не быстрее (1,2 МБ - запас) / 4 МБ/с = 0,25 с, но и без лишних пауз;
-        бак, счётчик своей стороны и получатель видят весь объём.
-        """
-        payload = os.urandom(1_200_000)
-        bucket = sniproxy.Bucket(4_000_000)
-        received, eof, cnt, _, dt = self._splice_relay(payload, bucket, side=1)
-        self.assertGreater(dt, 0.2)
-        self.assertLess(dt, 1.0)
-        self.assertEqual(received, payload)
-        self.assertTrue(eof)
-        self.assertEqual(cnt, [0, len(payload)])
-        self.assertEqual(bucket.total, len(payload))
-
-    @unittest.skipUnless(hasattr(os, "splice"), "нужен os.splice (Linux)")
-    def test_splice_pipe_cancel_closes_pipe_and_sends_eof(self):
-        """Отмена (соединение молчит дольше IDLE_TIMEOUT) не оставляет открытых каналов.
-
-        Вход: splice_pipe отменяется через 0,1 с, пока ждёт данных от молчащего отправителя или
-        ждёт бак (1 КБ/с, отправлено 100 КБ).
-        Ожидание: оба дескриптора канала закрыты, получатель дочитывает до EOF (а не ждёт до
-        таймаута сокета).
-        """
-        for case, rate, data in (("ждёт данных", None, b""), ("ждёт бак", 1000, b"x" * 100_000)):
-            with self.subTest(case):
-                sender, proxy_in = _tcp_pair()
-                proxy_out, receiver = _tcp_pair()
-                try:
-                    sender.sendall(data)
-
-                    async def run():
-                        """Запускает пересылку, отменяет её и отдаёт дескрипторы созданного канала."""
-                        proxy_in.setblocking(False)
-                        proxy_out.setblocking(False)
-                        bucket = sniproxy.Bucket(rate) if rate else None
-                        fds = []
-                        real_pipe2 = os.pipe2
-                        with mock.patch.object(sniproxy.os, "pipe2",
-                                               side_effect=lambda flags: fds.extend(real_pipe2(flags)) or fds):
-                            task = asyncio.ensure_future(
-                                sniproxy.splice_pipe(proxy_in, proxy_out, [0, 0], 0, [0.0], bucket))
-                            await asyncio.sleep(0.1)
-                        task.cancel()
-                        with self.assertRaises(asyncio.CancelledError):
-                            await task
-                        return fds
-                    for fd in asyncio.run(run()):
-                        with self.assertRaises(OSError):
-                            os.fstat(fd)
-                    receiver.settimeout(5)
-                    got = b""
-                    while chunk := receiver.recv(65536):    # запас бака мог пройти до отмены
-                        got += chunk
-                    self.assertLessEqual(len(got), len(data))
-                finally:
-                    for s in (sender, proxy_in, proxy_out, receiver):
-                        s.close()
-
-    def test_relay_both_stops_other_side_on_error(self):
-        """Одна сторона соединения упала (например, не хватило дескрипторов на канал splice).
-
-        Вход: первая сторона сразу бросает OSError, вторая ждёт данных.
-        Ожидание: вторая остановлена до возврата (вызывающий сразу закрывает сокеты: живая сторона
-        ждала бы на закрытом и снова выданном ядром дескрипторе), ошибка идёт дальше.
-        """
-        stopped = []
-
-        async def fails():
-            """Сторона, упавшая сразу."""
-            raise OSError(24, "Too many open files")
-
-        async def run():
-            """-> какие стороны успели остановиться к возврату relay_both."""
-            with self.assertRaises(OSError):
-                await sniproxy.relay_both(fails(), _side(3600, stopped), [time.monotonic()])
-            return list(stopped)            # до того, как asyncio.run отменит оставшиеся задачи
-        self.assertEqual(asyncio.run(run()), ["cancelled"])
-
-    def test_relay_both_half_close_keeps_other_side(self):
-        """Клиент закрыл запись (запрос отправлен), а ответ сайта ещё идёт.
-
-        Вход: одна сторона заканчивается нормально сразу, другая через 0,2 с.
-        Ожидание: вторая сторона доработала до конца, а не отменена вместе с первой.
+        Вход: стороны после отмены освобождаются 0,1 с; задача, которая их останавливает, отменяется во время этого ожидания.
+        Ожидание: к выходу из stop_all обе стороны остановлены (иначе вызывающий закрыл бы сокеты под ними), а отмена доходит
+        до вызывающего.
         """
         stopped = []
 
         async def run():
-            """Обе стороны заканчиваются сами, в разное время."""
-            await sniproxy.relay_both(_side(0, stopped), _side(0.2, stopped), [time.monotonic()])
-            return list(stopped)
-        self.assertEqual(asyncio.run(run()), ["done", "done"])
-
-    def test_relay_both_stops_idle_connection(self):
-        """Соединение молчит дольше IDLE_TIMEOUT: обе стороны останавливаются.
-
-        Вход: IDLE_TIMEOUT 0,05 с, время последних данных давно в прошлом, обе стороны ждут.
-        Ожидание: relay_both возвращается быстро и без ошибки, обе стороны отменены.
-        """
-        stopped = []
-
-        async def run():
-            """Обе стороны ждут бесконечно; выйти можно только по простою."""
-            await asyncio.wait_for(sniproxy.relay_both(_side(3600, stopped), _side(3600, stopped), [0.0]), 5)
-            return list(stopped)
-        with mock.patch.object(sniproxy, "IDLE_TIMEOUT", 0.05):
-            self.assertEqual(asyncio.run(run()), ["cancelled", "cancelled"])
-
-    def test_relay_both_waits_sides_even_if_cancelled_again(self):
-        """Соединение отменяют дважды (остановка посредника), пока стороны ещё снимают регистрацию.
-
-        Вход: стороны после отмены освобождаются 0,1 с; задача relay_both отменяется второй раз
-        во время этого ожидания.
-        Ожидание: к выходу из relay_both обе стороны остановлены (иначе вызывающий закрыл бы сокеты
-        под ними), а отмена доходит до вызывающего.
-        """
-        stopped = []
-
-        async def run():
-            """Отменяет relay_both дважды и смотрит, кто остановился к её выходу."""
-            task = asyncio.ensure_future(sniproxy.relay_both(_side(3600, stopped, linger=0.1),
-                                                             _side(3600, stopped, linger=0.1), [time.monotonic()]))
+            """Отменяет ожидающего и смотрит, кто остановился к его выходу."""
+            sides = [asyncio.ensure_future(_side(3600, stopped, linger=0.1)) for _ in range(2)]
             await asyncio.sleep(0.05)
-            task.cancel()
+            task = asyncio.ensure_future(sniproxy.stop_all(sides))
             await asyncio.sleep(0.02)
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
@@ -480,57 +352,15 @@ class SniTrafficTest(unittest.TestCase):
         browser.sendall(b"GET / HTTP/1.1\r\nHost: site.test\r\n\r\n")
         seen = []
 
-        async def fake_splice(src, dst, *args):
-            """Вместо пересылки: TCP_NODELAY стороны, из которой читали бы."""
-            seen.append(src.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
-        with mock.patch.object(sniproxy, "splice_pipe", fake_splice):
+        async def fake_run(relay):
+            """Вместо пересылки: TCP_NODELAY обеих сторон."""
+            seen.extend(x.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) for x in relay.socks)
+            return True
+        with mock.patch.object(sniproxy.Relay, "run", fake_run):
             asyncio.run(s.client(sock))
         self.assertEqual(len(seen), 2)
         self.assertTrue(all(seen), seen)
         self.assertEqual((s.stats["conns"], s.stats["errors"]), (1, 0))
-
-    @staticmethod
-    def _splice_relay(payload: bytes, bucket=None, side=0) -> tuple[bytes, bool, list, list, float]:
-        """Пропускает payload через splice_pipe между двумя парами loopback-сокетов.
-        -> (что получил получатель, увидел ли он EOF до закрытия сокетов, счётчик, время активности,
-        длительность пересылки)."""
-        sender, proxy_in = _tcp_pair()
-        proxy_out, receiver = _tcp_pair()
-        received = bytearray()
-
-        def send():
-            """Отправитель закрывает свою сторону записи, как браузер после запроса."""
-            sender.sendall(payload)
-            sender.shutdown(socket.SHUT_WR)
-
-        def receive():
-            """Чтение до EOF доказывает, что посредник передал конец потока."""
-            while chunk := receiver.recv(65536):
-                received.extend(chunk)
-
-        async def run():
-            """Пересылка одной стороны; время меряется только по ней, без запуска потоков и цикла."""
-            proxy_in.setblocking(False)
-            proxy_out.setblocking(False)
-            cnt, act = [0, 0], [0.0]
-            t0 = time.monotonic()
-            await asyncio.wait_for(sniproxy.splice_pipe(proxy_in, proxy_out, cnt, side, act, bucket), 20)
-            return cnt, act, time.monotonic() - t0
-
-        sending = threading.Thread(target=send, daemon=True)
-        receiving = threading.Thread(target=receive, daemon=True)
-        sending.start()
-        receiving.start()
-        try:
-            cnt, act, dt = asyncio.run(run())
-            receiving.join(5)               # сокеты ещё открыты: EOF мог прийти только от shutdown
-            eof = not receiving.is_alive()
-        finally:
-            for s in (sender, proxy_in, proxy_out, receiver):
-                s.close()
-            sending.join(20)
-            receiving.join(20)
-        return bytes(received), eof, cnt, act, dt
 
 
 class SniproxyServeTest(unittest.TestCase):
@@ -605,7 +435,7 @@ class SniproxyServeTest(unittest.TestCase):
 
 
 async def _side(seconds: float, stopped: list, linger: float = 0.0) -> None:
-    """Сторона соединения для relay_both: работает seconds и пишет в stopped, как закончила.
+    """Сторона соединения: работает seconds и пишет в stopped, как закончила.
     linger — сколько она освобождается после отмены (снимает регистрацию дескрипторов)."""
     try:
         await asyncio.sleep(seconds)

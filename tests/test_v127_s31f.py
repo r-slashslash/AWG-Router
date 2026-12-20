@@ -108,7 +108,7 @@ class UnitCase(unittest.TestCase):
                   mock.patch.object(sox.subprocess, "Popen", popen),
                   mock.patch.object(sox.socksinput, "control", lambda path, m, timeout=0: self.answers[m["op"]](m)),
                   mock.patch.object(system, "client_ifaces", lambda t: ["awg0"]),
-                  *(mock.patch.object(sox, k, os.path.join(self.dirs, k)) for k in ("SOX_CONF", "SOX_CTL", "SOX_BEAT", "LOG_DIR", "RUN_DIR"))):
+                  *(mock.patch.object(sox, k, os.path.join(self.dirs, k)) for k in ("SOX_CONF", "SOX_CTL", "SOX_HAND", "SOX_BEAT", "LOG_DIR", "RUN_DIR"))):
             p.start()
             self.addCleanup(p.stop)
         os.mkdir(sox.LOG_DIR)
@@ -245,7 +245,8 @@ class ConfTest(UnitCase):
         self.assertEqual((c["beat"], c["cc"], c["tcp_mem"], c["nets"]), (sox.SOX_BEAT, "bbr", [1, 2, 3], ["10.8.1.0/24"]))
         self.assertEqual([(x["exit"], x["lim"]) for x in c["listen"]], [("u1", None), ("u2", None)])
         self.assertEqual(os.stat(sox.SOX_CONF).st_mode & 0o777, 0o600)         # пароли прокси
-        self.assertEqual(self.started, [["nsenter", "-t", "1", "-n", "--", "python3", sox.SOCKSOUT, "--conf", sox.SOX_CONF, "--ctl", sox.SOX_CTL]])
+        self.assertEqual(self.started, [["nsenter", "-t", "1", "-n", "--", "python3", sox.SOCKSOUT, "--conf", sox.SOX_CONF, "--ctl", sox.SOX_CTL,
+                                         "--hand", sox.SOX_HAND]])
         with open(sox.SOX_CONF, "rb") as f:
             p = so.Conf(f.read())                                   # и сама программа это понимает
         self.assertEqual((p.exits["u1"]["rates"], sorted(p.listen.values())), ((625_000, 1_000_000), [("u1", None), ("u2", None)]))
@@ -1032,7 +1033,7 @@ def real_cases():
             return s
 
         # --- проход панели ---
-        balanced = False
+        balanced = names = False        # names — и посредник правил по доменам (test_v127_s31g)
 
         def step(self, st, drops=True):
             e, t = self.e, self.e.target
@@ -1045,7 +1046,7 @@ def real_cases():
             if self.balanced:
                 e._balance(st)
             e._sync_sox(t, st)
-            t.ns(["nft", "-f", "-"], input=e.build_ruleset(t, st, None))
+            t.ns(["nft", "-f", "-"], input=e.build_ruleset(t, st, e._sync_sni(t, st) if self.names else None))
             e._sync_rules(t)
             if drops:
                 e._run_drops(t, st)
@@ -1372,12 +1373,12 @@ class RoadTest(unittest.TestCase):
     """Каждая проверка RealRoad и TooBig — в своей сети и своём процессе: после себя ядро ничего не оставляет следующей."""
 
 
-def _in_a_network_of_its_own(cls, name):
+def _in_a_network_of_its_own(cls, name, module="tests.test_v127_s31f", env="AWGR_S31F_INNER"):
     def test(self):
         with tempfile.TemporaryFile("w+") as f, tempfile.TemporaryDirectory() as d:
             r = subprocess.run(["unshare", "-n", sys.executable, "-W", "error::ResourceWarning", "-m", "unittest",
-                                f"tests.test_v127_s31f.{cls}.{name}"], cwd=ROOT, stdout=f, stderr=f,
-                               env={**os.environ, "AWGR_S31F_INNER": "1", "DATA_DIR": d}, timeout=90)
+                                f"{module}.{cls}.{name}"], cwd=ROOT, stdout=f, stderr=f,
+                               env={**os.environ, "AWGR_S31F_INNER": "1", env: "1", "DATA_DIR": d}, timeout=90)
             f.seek(0)
             out = f.read()
         self.assertEqual(r.returncode, 0, out[-7000:])
