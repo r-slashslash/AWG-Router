@@ -387,7 +387,7 @@ class ShellTest(unittest.TestCase):
         self.assertIn(sign, sh_fn("has_1270"))
 
     def test_router_down_removes_it_first(self):
-        r, ls = self.run_sh(sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("router_down") + "router_down\n")
+        r, ls = self.run_sh(sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down") + "router_down\n")
         self.assertLess(ls.index("docker rm -f awg-router-socks"), ls.index("docker rm -f awg-router-wg"))
         self.assertLess(ls.index("docker rm -f awg-router-socks"), ls.index("docker rm -f awg-router-net"))
         self.assertEqual(sorted(os.listdir(os.path.join(self.sd, "run"))), ["input.json"])   # файл стража — прочь
@@ -405,7 +405,7 @@ class ShellTest(unittest.TestCase):
         a = SH.index('if [ ! -f "$DIR/data/status.json" ]; then')
         blk = SH[a:SH.index("\n  die \"The panel did not start\"\nfi\n", a)] + '\n  die "The panel did not start"\nfi\n'
         body = (sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
-                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("router_down") + blk)
+                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down") + blk)
         return self.run_sh(body, **env)
 
     def test_bad_panel_leave_failed(self):

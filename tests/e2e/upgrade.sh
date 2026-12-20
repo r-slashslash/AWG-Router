@@ -6,9 +6,10 @@
 #   2. проверяет панель через API и заводит клиента;
 #   3. запускает `awg-router update` — оно ставит последний опубликованный релиз;
 #   4. проверяет: образ панели скачан, а не собран; версия — последняя; клиент и сервер AWG на месте;
-#   5. с E2E_BACK=1 — весь круг, который проходят люди: настоящий клиент AmneziaWG ходит к сайту, прокси SOCKS5 включён → откат на
+#   5. с E2E_BACK=1 — весь круг, который проходят люди: настоящий клиент AmneziaWG ходит к сайту — напрямую и через выход SOCKS5, прокси SOCKS5 включён → откат на
 #      E2E_FROM (от новой версии не осталось ничего) → снова вперёд (всё вернулось) → «удалить всё» (на машине ничего нашего). После
-#      каждого шага клиент доходит до сайта, а «Блокировать» в панели его останавливает. Только одноразовая машина.
+#      каждого шага клиент доходит до сайта, «Блокировать» в панели его останавливает, а через выход сайт видит адрес прокси и
+#      только его (1.27.0: выходы SOCKS5 ведёт своя программа панели, до неё — hev). Только одноразовая машина.
 #
 # Запуск от root на одноразовой машине (машина GitHub Actions) или на тестовом сервере:
 #   E2E_MODE=container|host  E2E_FROM=previous|latest|vX.Y.Z  E2E_CLEANUP=1  E2E_BACK=1  bash tests/e2e/upgrade.sh
@@ -150,13 +151,14 @@ BOX=$(srv_box || true)
 # Клиент AmneziaWG (amneziawg-go и awg — из образа панели) и сайт — в своих сетевых пространствах: их не трогают ни панель, ни Docker.
 # Адрес сайта — не из частных сетей: к частным панель пускает мимо правил
 CLI=e2e-cli; SITE=198.51.100.80; ANSWER="e2e-site-answer"
+WHO=198.51.100.81; PROXY=198.51.101.2; EXIT=""      # WHO отвечает адресом того, кто пришёл; прокси SOCKS5 — в своей сети
 CLIW=$(mktemp -d)       # ключ клиента — не в папку журналов: её видят все
 client_up() {
   local w="$CLIW" port
   mkdir -p "$w/www" && echo "$ANSWER" >"$w/www/index.html"
   docker cp awg-router:/usr/bin/awg "$w/awg" && docker cp awg-router:/usr/bin/amneziawg-go "$w/awg-go" || return 1
   local n h a b
-  for n in "$CLI c 10.251.0" "e2e-site s 198.51.100"; do
+  for n in "$CLI c 10.251.0" "e2e-site s 198.51.100" "e2e-px p 198.51.101"; do
     read -r n h a <<<"$n"; b=2; [ "$h" = s ] && b=80
     ip netns add "$n" && ip link add "e2e${h}0" type veth peer name "e2e${h}1" && ip link set "e2e${h}1" netns "$n" || return 1
     ip addr add "$a.1/24" dev "e2e${h}0"; ip link set "e2e${h}0" up
@@ -166,14 +168,20 @@ client_up() {
     done
   done
   (cd "$w/www" && exec ip netns exec e2e-site setsid python3 -m http.server 80 --bind "$SITE" >/dev/null 2>&1) &
+  ip netns exec e2e-site ip addr add "$WHO/24" dev e2es1
+  setsid ip netns exec e2e-site python3 "$HERE/../e2e_servers.py" http site "$WHO" >/dev/null 2>&1 &
+  setsid ip netns exec e2e-px python3 "$HERE/../e2e_servers.py" socks "$PROXY" 1080 e2e-user e2e-pass >/dev/null 2>&1 &
+  # проверка прокси панелью ходит через него в интернет; к сайту прокси приходит своим адресом
+  iptables -t nat -A POSTROUTING -s "$PROXY" ! -d 198.51.100.0/24 -j MASQUERADE
   api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")/config" | jq_py 'd["conf"]' >"$w/orig.conf"
   port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$w/orig.conf")
-  (umask 077; sed -E "/^(DNS|Address|MTU|Table|PersistentKeepalive) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/32#; s#^Endpoint *=.*#Endpoint = 10.251.0.1:$port#" "$w/orig.conf" >"$w/c.conf")
+  (umask 077; sed -E "/^(DNS|Address|MTU|Table|PersistentKeepalive) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/31#; s#^Endpoint *=.*#Endpoint = 10.251.0.1:$port#" "$w/orig.conf" >"$w/c.conf")
   ip netns exec "$CLI" "$w/awg-go" e2ec >"$w/go.log" 2>&1; sleep 1
   ip netns exec "$CLI" "$w/awg" setconf e2ec "$w/c.conf" || return 1
   ip netns exec "$CLI" ip addr add "$(sed -n 's/^Address *= *\([^, ]*\).*/\1/p' "$w/orig.conf")" dev e2ec
-  ip netns exec "$CLI" ip link set e2ec up; ip netns exec "$CLI" ip route add "$SITE/32" dev e2ec
+  ip netns exec "$CLI" ip link set e2ec up; ip netns exec "$CLI" ip route add "$SITE/31" dev e2ec
 }
+who() { ip netns exec "$CLI" timeout 4 bash -c 'cat <"/dev/tcp/$0/80"' "$WHO" 2>/dev/null; }      # «site from <адрес, который видит сайт>»
 site() { [ "$(ip netns exec "$CLI" curl -s --max-time 3 "http://$SITE/" 2>/dev/null)" = "$ANSWER" ]; }
 vpn_check() { # $1 после чего: клиент доходит до сайта; «По умолчанию — Блокировать» в панели его останавливает; назад — снова доходит
   local i good=0
@@ -192,6 +200,22 @@ vpn_check() { # $1 после чего: клиент доходит до сай�
   for i in $(seq 1 15); do site && break; sleep 2; done
   site || fail "$1: the client doesn't get through after Block was taken off"
   ok "$1: the panel's Block stops it"
+  exit_check "$1"
+}
+exit_check() { # $1 после чего: через выход SOCKS5 сайт видит адрес прокси и ни разу — другой
+  local i w good=0
+  if [ -z "$EXIT" ]; then
+    EXIT=$(api POST upstreams "{\"name\": \"e2e-exit\", \"config\": \"socks5://e2e-user:e2e-pass@$PROXY:1080\", \"fallback\": \"block\"}" | jq_py 'd["id"]')
+    [ -n "$EXIT" ] || fail "$1: could not add a SOCKS5 exit"
+  fi
+  api PUT routing "{\"default\": \"up:$EXIT\", \"rules\": []}" >/dev/null || fail "$1: could not send everything to the SOCKS5 exit"
+  for i in $(seq 1 60); do [ "$(who)" = "site from $PROXY" ] && { good=1; break; }; sleep 2; done
+  [ "$good" = 1 ] || fail "$1: the client doesn't get through the SOCKS5 exit"
+  for i in $(seq 1 10); do
+    w=$(who); [ -z "$w" ] || [ "$w" = "site from $PROXY" ] || fail "$1: the client went past the SOCKS5 exit"
+  done
+  ok "$1: through the SOCKS5 exit the site sees the proxy"
+  api PUT routing '{"default": "direct", "rules": []}' >/dev/null || fail "$1: could not set Direct in the panel"
 }
 # серверы, которых прежняя версия не знает: ключ и порт WireGuard, порт SOCKS5; слушает ли кто порт
 wg_file() { sed -n 's/^PrivateKey *= *//p;s/^ListenPort *= *//p' "$DIR/awg-server/wg/awgw0.conf" 2>/dev/null | sha256sum | cut -c1-12; }
@@ -298,6 +322,9 @@ ours_left() { # что от новой версии на машине: конт�
   ls /etc/systemd/system/awg-router-wg.service 2>/dev/null
   nft list tables 2>/dev/null | grep -E 'awgr_(out|gate|sport|away)'
   ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(awgw0|awgs0|awlink0)$'
+  # дорога выходов SOCKS5 (этап 3.1): «к клиентам» ведёт main, метка выхода во входе хоста, дорога в саму машину
+  ip rule show 2>/dev/null | grep '^19990:'; iptables -S INPUT 2>/dev/null | grep -- '--mark 0x2000/0xffffff00'
+  ip route show table all type local 2>/dev/null | grep '^local default .*table 20[0-9][0-9]'
 }
 if [ "$BACK" = 1 ]; then
   if new_layout "$LATEST"; then

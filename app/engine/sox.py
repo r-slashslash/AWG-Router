@@ -42,6 +42,42 @@ def tcp_mem(path: str = TCP_MEM) -> list[int] | None:
     return v if len(v) == 3 and all(x > 0 for x in v) else None
 
 
+def input_rule(t: system.Target, op: str) -> None:
+    """Режим хоста: соединения, которые система отдаёт программе, для файрвола сервера (ufw) — входящие, и он их отбросил бы.
+    Разрешить — только пакеты с меткой выхода и не к самому серверу: закрытые порты сервера клиентам не открываются."""
+    if getattr(t, "kind", None) != "host" or config.DRY_RUN:
+        return
+    names = [config.SOCKS_IFACE, config.WG_IFACE, *system.client_ifaces(t)] if op == "del" else system.client_ifaces(t)
+    cmds = []
+    for ifn in dict.fromkeys(names):
+        rule = (f"INPUT -i {ifn} -m mark --mark {config.MARK_BASE:#x}/{nftgen.EXIT_MASK:#x} "
+                "-m addrtype ! --dst-type LOCAL -j ACCEPT")
+        cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}" if op == "add" else
+                    f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
+    try:
+        t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)], check=False, timeout=30)
+    except Exception as e:  # noqa: BLE001
+        log.info("input rule of SOCKS5 exits: %s", e)
+
+
+def leave_host(t: system.Target) -> None:
+    """Откат ниже 1.27.0 в режиме хоста: то от дороги выходов SOCKS5, чего прежняя версия не знает и не уберёт до перезагрузки, —
+    разрешение в INPUT, «к подсетям клиентов — основная таблица» и «всё — этот сервер» в таблицах выходов. Сами таблицы и их ip rule
+    остаются, в них — только «некуда»: пока прежняя панель не поднимет свои туннели, пакет с меткой выхода не уйдёт никуда. Правила
+    nftables стоят до прежней панели: программы нет, и клиентам таких выходов — отказ. Повторно — безвредно."""
+    input_rule(t, "del")
+    p = t.ns(["ip", "-j", "rule", "show"], check=False)
+    try:
+        prios = [int(r.get("priority") or 0) for r in json.loads(p.stdout or "[]")]
+    except (ValueError, TypeError, AttributeError):
+        return
+    lo, hi = config.RULE_PRIO_BASE + 1, config.RULE_PRIO_BASE + config.MAX_UPSTREAMS
+    cmds = [f"rule del priority {x}" for x in prios if x == config.RULE_PRIO_CLIENTS]
+    cmds += [f"route del local default dev lo table {config.TABLE_BASE + x - config.RULE_PRIO_BASE}" for x in prios if lo <= x <= hi]
+    if cmds:
+        t.ns(["ip", "-force", "-batch", "-"], input="\n".join(cmds) + "\n", check=False)
+
+
 class SoxMixin:
     """Выходы SOCKS5: программа socksout.py (часть Engine)."""
     sox: HelperRT | None = None
@@ -255,21 +291,8 @@ class SoxMixin:
             return None
 
     def _sox_input(self, t: system.Target, op: str) -> None:
-        """Режим хоста: соединения, которые система отдаёт программе, для файрвола сервера (ufw) — входящие, и он их отбросил бы.
-        Разрешить — только пакеты с меткой выхода и не к самому серверу: закрытые порты сервера клиентам не открываются."""
-        if getattr(t, "kind", None) != "host" or config.DRY_RUN:
-            return
-        names = [config.SOCKS_IFACE, config.WG_IFACE, *system.client_ifaces(t)] if op == "del" else system.client_ifaces(t)
-        cmds = []
-        for ifn in dict.fromkeys(names):
-            rule = (f"INPUT -i {ifn} -m mark --mark {config.MARK_BASE:#x}/{nftgen.EXIT_MASK:#x} "
-                    "-m addrtype ! --dst-type LOCAL -j ACCEPT")
-            cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}" if op == "add" else
-                        f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
-        try:
-            t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)], check=False, timeout=30)
-        except Exception as e:  # noqa: BLE001
-            log.info("input rule of SOCKS5 exits: %s", e)
+        """Входящие соединения программы в файрволе хоста (input_rule)."""
+        input_rule(t, op)
 
     # ------------------------------------------------------------ ядро
     def sox_probe(self, t: system.Target) -> str:

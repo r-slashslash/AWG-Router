@@ -105,7 +105,7 @@ class BadPanelHostTest(Base):
         return (f'DIR="{self.tmp}" WG_DATA="{self.wgd}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old '
                 'ROUTER=awg-router-net LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
                 + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
-                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("router_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
+                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
 
     def test_host_service_of_the_new_panel_goes(self):
         open(self.unit, "w").close()

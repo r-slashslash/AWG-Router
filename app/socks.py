@@ -21,7 +21,6 @@ import time
 from .awgconf import ConfigError, resolve_host
 from .i18n import Msg
 
-HEV = "hev-socks5-tunnel"
 CHECK_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
 CHECK_EVERY = 60
 CHECK_RETRY = 6             # с: неудачная проверка рабочего прокси повторяется; лежит — после двух неудач подряд (Л3.13)
@@ -40,32 +39,6 @@ def resolve(host: str, timeout: float | None = None) -> str:
         return resolve_host(host, timeout)
     except ConfigError:
         raise SocksError(Msg("socks.resolve", host=host)) from None
-
-
-def _yq(s: str) -> str:
-    """Строка для YAML в одинарных кавычках."""
-    return "'" + str(s).replace("'", "''") + "'"
-
-
-def hev_config(iface: str, num: int, server_ip: str, s: dict, mark: int = 0) -> str:
-    """Настройки прежней программы выходов, hev-socks5-tunnel: уйдут вместе с ней из образа (этап 3.1, часть 3г). mark (1.25.0) — метка его сокетов к прокси: с какого исходящего адреса сервера."""
-    lines = [
-        "tunnel:",
-        f"  name: {_yq(iface)}",
-        "  mtu: 8500",
-        f"  ipv4: {_yq(f'169.254.200.{num}')}",
-        "socks5:",
-        f"  address: {_yq(server_ip)}",
-        f"  port: {int(s['port'])}",
-        "  udp: 'udp'",
-    ]
-    if s.get("user"):
-        lines += [f"  username: {_yq(s['user'])}", f"  password: {_yq(s.get('password', ''))}"]
-    if mark:
-        lines.append(f"  mark: {int(mark)}")
-    # log-file — явно: новые версии hev (2.10+) по умолчанию не пишут никуда, а причину отказа панель читает из его вывода
-    lines += ["misc:", "  log-file: stderr", "  log-level: warn", "  connect-timeout: 10000", "  limit-nofile: 65535"]
-    return "\n".join(lines) + "\n"
 
 
 class SocksError(Exception):

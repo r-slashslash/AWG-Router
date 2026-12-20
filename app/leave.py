@@ -232,6 +232,12 @@ def main(argv=None) -> int:
             from . import socksbox
             for line in socksbox.host_down():
                 print(line[:1].upper() + line[1:])
+            # и дорога выходов SOCKS5 (этап 3.1, часть 3г): прежняя версия ведёт их своей программой и этого не знает
+            from .engine import sox
+            try:
+                sox.leave_host(system.HostTarget(config.AWG_IFACE or "awg0"))
+            except Exception as e:  # noqa: BLE001 — откату не мешает: остатки безвредны и уходят с перезагрузкой
+                print(f"Could not take the rules of SOCKS5 exits off the host: {_say(e)}")
     if not routernet.present():
         print("No router of 1.27.0 here: nothing to move back")
         return 0

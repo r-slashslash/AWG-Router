@@ -47,6 +47,11 @@ for t in iptables ip6tables; do
   done
 done
 nft delete table inet awgr_sport 2>/dev/null || true
+# дорога выходов SOCKS5 (этап 3.1): метка выхода во входе хоста и правило «к клиентам»
+iptables -S INPUT 2>/dev/null | grep -- '--mark 0x2000/0xffffff00' | sed 's/^-A /-D /' | while read -r r; do
+  iptables $r 2>/dev/null || true
+done
+while ip rule del priority 19990 2>/dev/null; do :; done
 for l in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awgr[0-9]+' | cut -d@ -f1); do
   ip link del "$l" || true
 done

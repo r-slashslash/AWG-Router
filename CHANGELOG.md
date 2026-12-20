@@ -61,6 +61,20 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   changes nothing, and `AWGR_MOVE=yes` with no container left to move stops instead of making a new, empty server.
   Words are taken in any case (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only), and
   a word the installer doesn't know stops it with the list of the known ones.
+- **SOCKS5 exits are many times faster.** Connections through a SOCKS5 proxy are now carried by a program of the
+  panel's own instead of hev-socks5-tunnel, which kept no more than 64 KB of a connection on the way: the farther a
+  client was from the server, the slower every file and video — 13 Mbit/s at 40 ms, 4 Mbit/s at 120 ms, whatever the
+  line. Now a connection goes as fast as the line and the proxy allow: on a small test server with one core the same
+  download went from 12 to about 200 Mbit/s, and from 8 to 250 over a line that loses 0.5% of packets, as mobile ones
+  do. Sites open up to half a second sooner (the first byte there — 0.19 s instead of 0.68): the old program held its
+  own greeting to a proxy with a password back for 0.4 s at every connection, and the new one sends the login and the
+  request together to proxies that take it. An exit's speed limit is kept exactly and shared evenly — a call next to
+  downloads isn't delayed — and sites of domain rules are under the same limit. When a client or a rule moves from a
+  SOCKS5 exit to another way, its open connections are cut at once and the app reconnects, instead of hanging for
+  minutes. SOCKS5 exits no longer need IPv6 in the server's kernel. Nothing to set up: an update moves the exits you
+  have, a rollback to 1.26.0 brings the old program back. The price: about 22 MB of memory on a server with a SOCKS5
+  exit, and on a server with one core dozens of downloads at once get less in all (32 on that test server — about 115
+  Mbit/s instead of 200).
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
@@ -260,6 +274,10 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   until Docker was back. The tunnels and rules now stay as they are, and a program of DNS on the server or of the
   domain rules that dies meanwhile is started again without Docker. When Docker is updated without stopping the
   containers, the panel finds it again by itself.
+- **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
+  calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
+  paused, for over a minute. And the program of domain rules, when it falls in the first minute after its start, is
+  started again at once: its sites didn't open for up to a minute.
 - **A used-up monthly limit stops what is already downloading.** The limit of a domain rule, and of an exit its sites
   go through, held only new connections: a long download or a video went on through the exit until it ended, tens of
   gigabytes past the limit. Now the open connections are closed at once, whatever comes after the limit — Block, Direct
@@ -285,10 +303,6 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   the questions are answered and the image is there: a cancelled or failed replacement leaves it running. Another
   tunnel of yours in `/etc/amnezia/amneziawg` stays in place, and your own `PostUp` commands, which don't move, are
   named with the file they stay in.
-- **SOCKS5 exits open connections up to 0.4 s faster.** The program of the exit held its own greeting to the proxy
-  back at every new connection — 0.4 s with a password, 0.2 s without; a page with ten addresses opened a second
-  later. And when a client or a rule moves from a SOCKS5 exit to another way, its open connections are cut cleanly: an
-  app reconnects within a couple of seconds of sending something, instead of hanging for minutes.
 - **The speed limit of a rule with sites holds all their connections.** Since 1.24.0 it held only HTTP/3: ordinary
   connections (TCP) to the sites of a domain rule went at full speed, whatever the rule said. Rules with countries,
   networks and the limits of exits and clients worked.

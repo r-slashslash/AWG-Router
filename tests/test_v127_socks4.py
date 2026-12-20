@@ -675,7 +675,7 @@ class LeaveHostTest(unittest.TestCase):
         with mock.patch.object(config, "AWG_MODE", "host"), mock.patch.object(wginput, "host_present", return_value=False), \
                 mock.patch.object(leave, "away_drop"), mock.patch.object(routernet, "present", return_value=False), \
                 mock.patch.object(socksbox, "host_down", return_value=["the cable is removed"]) as hd, \
-                contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch("app.engine.sox.leave_host"), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(leave.main([]), 0)
         hd.assert_called_once_with()
         self.assertIn("The cable is removed", out.getvalue())

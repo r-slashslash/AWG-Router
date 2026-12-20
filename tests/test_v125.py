@@ -559,11 +559,6 @@ class ExitBindTest(unittest.TestCase):
         self.assertIn("[Interface]\nFwMark = 0x2101\n", out)
         self.assertNotIn("FwMark", awgconf.with_fwmark(conf, 0))
 
-    def test_hev_mark(self):
-        from app import socks
-        self.assertIn("  mark: 8449\n", socks.hev_config("awgr1", 1, "198.51.100.9", {"port": 1080}, mark=0x2101))
-        self.assertNotIn("mark:", socks.hev_config("awgr1", 1, "198.51.100.9", {"port": 1080}))
-
     def test_helper_paths(self):
         """Посредник правил по доменам и DNS на сервере ведут «Напрямую — адрес» с меткой адреса; учёт — «Напрямую»."""
         from app import nftgen

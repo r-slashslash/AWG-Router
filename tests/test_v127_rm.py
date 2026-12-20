@@ -193,8 +193,9 @@ class UninstallModuleTest(unittest.TestCase):
 
 
 class OwnStopTest(unittest.TestCase):
-    """Н22: dismantle(stop=True) — свой вход останавливается (не перезапуск), и раньше, чем снята защита хоста: со снятым
-    стражем и без своего NAT его пакеты уходили бы с адресом клиента (проверка Х, Х1-04); чужой контейнер не трогается."""
+    """Н22: dismantle(stop=True) — свой вход останавливается (не перезапуск), и раньше, чем снят его страж (со своим NAT — после
+    обновления с 1.26.0 — он пускал бы клиентов мимо выходов: стенд этапа 3.1, части 3г) и защита хоста (без своего NAT пакеты
+    уходили бы с адресом клиента: проверка Х, Х1-04); чужой контейнер не трогается."""
 
     def setUp(self):
         import test_v127_installer as ti
@@ -203,9 +204,10 @@ class OwnStopTest(unittest.TestCase):
         self.d.setUp()
         self.addCleanup(self.d.doCleanups)
 
-    def run_it(self, own=True, **kw):
+    def run_it(self, own=True, fail=None, log=None, **kw):
         ti = self.ti
         j = ti.Journal()
+        j.fail, j.log = fail or {}, j.log if log is None else log
         s = ti.Srv(j, own=own)
         with contextlib.ExitStack() as es:
             for p in j.patches():
@@ -227,6 +229,22 @@ class OwnStopTest(unittest.TestCase):
         self.assertFalse(self.calls(log, "restart"))
         self.assertLess(stop[0], log.index(("outguard",)))
         self.assertIn("amnezia-awg2 is stopped: it goes with the panel", done)
+        router = [i for i, x in enumerate(log) if x[:2] == ("docker", "DELETE") and "awg-router-net" in str(x)]
+        self.assertLess(stop[0], router[0], log)                # и раньше маршрутизатора
+        self.assertFalse([x for x in log if x[0] == "ns"], log)  # страж не снимался: сети входа уже нет
+        self.assertFalse([x for x in done if "guard" in x], done)
+
+    def test_stop_wins_over_restart(self):
+        log, _ = self.run_it(stop=True)
+        self.assertEqual((len(self.calls(log, "stop")), len(self.calls(log, "restart"))), (1, 0), log)
+
+    def test_not_stopped_keeps_the_guard(self):
+        """Docker не остановил вход — ошибка до того, как снят хоть один страж: установщик повторит."""
+        log = []
+        with self.assertRaises(system.SysError):
+            self.run_it(restart=False, stop=True, fail={"/stop": system.SysError("no answer")}, log=log)
+        self.assertEqual(len(self.calls(log, "stop")), 1)
+        self.assertFalse([x for x in log if x[0] in ("ns", "outguard")], log)
 
     def test_default_still_restarts(self):
         log, done = self.run_it()

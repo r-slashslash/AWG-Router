@@ -788,6 +788,10 @@ def clean_input(srv, keep=()) -> None:
             prio = rule.get("priority", 0)
             if prio == config.RULE_PRIO_CLIENTS or config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
                 srv.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
+            for lo, table, n in ((config.RULE_PRIO_BASE, config.TABLE_BASE, config.MAX_UPSTREAMS),
+                                 (config.ADDR_PRIO_BASE, config.ADDR_TABLE_BASE, config.ADDR_MAX)):
+                if lo < prio <= lo + n:         # туннель забрал свой маршрут с собой, а «некуда» оставалось до перезапуска контейнера
+                    srv.ns(["ip", "route", "flush", "table", str(table + prio - lo)], check=False)
     except (ValueError, TypeError, AttributeError):
         pass
 
@@ -840,6 +844,20 @@ def flush_dns(t, nets, timeout: int = 15) -> None:
         t.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": nets, "dport": 53}), check=False, timeout=timeout)
     except Exception as e:  # noqa: BLE001
         log.warning("DNS connections of the clients keep their old way: %s", e)
+
+
+def flush_exits(t, nets, marks, timeout: int = 15) -> None:
+    """Записи conntrack клиентов, шедших через выходы с этими метками, — прочь: панель ушла (остановка с «Вернуть всё
+    напрямую», удаление), и выходов больше нет (этап 3.1, часть 3г). NAT ядро решает один раз на соединение: звонок или чужой
+    VPN (UDP) шёл бы дальше с прежней подменой — у выхода SOCKS5 с адресом клиента, у AmneziaWG с адресом туннеля — и молчал,
+    пока приложение само не сделает паузу (стенд: больше минуты). Звать после снятия ip rule выходов."""
+    nets = [str(n) for n in nets if n]
+    if not nets or config.DRY_RUN:
+        return
+    try:
+        t.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": nets, "marks": list(marks)}), check=False, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        log.warning("connections through the exits keep their old way: %s", e)
 
 
 def flush_unnatted(t, subnet: str) -> None:
@@ -938,7 +956,7 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     удаление и режим хоста идут (их установщик снимет его сам, router_down). away — DNS клиентов без панели (удаление с оставленным сервером, этап 2.4,
     часть 2д: dnsaway.ruleset): свой вход получает его файлом рядом с конфигом, start.sh без стража ставит его до сервера;
     без away файл прочь (откат: прежняя версия его не знает). stop — удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой
-    вход не перезапускается, а останавливается — его сейчас же уберёт установщик. → что сделано, строками для установщика."""
+    вход не перезапускается, а останавливается, и раньше, чем снят страж, — его сейчас же уберёт установщик. → что сделано, строками для установщика."""
     from . import socksbox, system, wginput
     q = urllib.parse.quote
     done = []
@@ -953,6 +971,15 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
             done.append(f"{what} could not be removed: {e}")
     own = bool(srv is not None and srv.guard_capable())
     d = input_dir(name) if name else None
+    iface = srv.iface if srv is not None else "awg0"
+    if stop and own:
+        # удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой вход уходит вместе с панелью — и останавливается первым, пока
+        # на нём страж. Запущенный без стража (обновление с 1.26.0: страж встал на работающий) он делает NAT и сам: страж прочь — и
+        # клиенты шли мимо «Блокировать» и выходов, пока вход не остановят после маршрутизатора (стенд этапа 3.1, части 3г: 0,25 с на
+        # машине GitHub, до секунды на тестовом VPS). Не остановился — ошибка: страж остаётся, установщик повторит
+        system.docker_api("POST", f"/containers/{q(name)}/stop?t=3", timeout=60)
+        done.append(f"{name} is stopped: it goes with the panel")
+        srv = None                          # его сети больше нет: снимать в ней нечего, файлы — ниже
     if srv is not None:
         if hold:
             # правила «до панели» — раньше уборки прежних таблиц: они заменяют таблицу панели одной транзакцией (delete и
@@ -974,7 +1001,6 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
         guard_off(srv)                      # и записи соединений клиентов — прочь (flush_clients)
         done.append(f"the guard of {name} is off")
     if d:
-        iface = srv.iface if srv is not None else "awg0"
         for n in (GUARD_NAME, GUARD6_NAME):
             try:
                 os.unlink(os.path.join(d, n.format(iface=iface)))
@@ -1035,14 +1061,7 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     except FileNotFoundError:
         pass
     system.gate_open(always=True)
-    if stop and own:
-        # удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой вход уходит вместе с панелью. Перезапущенный, он своим NAT
-        # пускал клиентов мимо выходов, пока установщик его не убирал (~1,5 с; стенд — 11–47 пакетов к сайту за мёртвым
-        # выходом); остановленный — никого, и раньше, чем снята защита хоста (без стража и без своего NAT пакеты уходили бы с
-        # адресом клиента)
-        system.docker_api("POST", f"/containers/{q(name)}/stop?t=3", timeout=60)
-        done.append(f"{name} is stopped: it goes with the panel")
-    elif restart and own:
+    if restart and own and not stop:
         system.docker_api("POST", f"/containers/{q(name)}/restart?t=3", timeout=60)
         done.append(f"{name} is restarted: it does its own NAT again")
     # без маршрутизатора защита хоста ни к чему — но только когда свой вход снова делает NAT сам: со снятым стражем и до

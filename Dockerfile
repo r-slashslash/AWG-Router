@@ -1,6 +1,5 @@
 # AWG Router — панель управления AmneziaWG: клиенты, сервер, каскадная маршрутизация.
-# Собирает amneziawg-go и awg (AWG 3.1) из исходников Amnezia, hev-socks5-tunnel (выходы SOCKS5);
-# lego берётся из официального образа.
+# Собирает amneziawg-go и awg (AWG 3.1) из исходников Amnezia, wg — из исходников WireGuard; lego берётся из официального образа.
 #
 # Один образ на всё (1.27.0, этап 2.5): из него же — свой контейнер AmneziaWG, вход WireGuard, маршрутизатор и вход SOCKS5;
 # отдельного образа сервера (awg-server/Dockerfile) больше нет — из awg-server/ в образ идут только start.sh и router.sh.
@@ -20,11 +19,6 @@ ARG AWG_TOOLS_SHA=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
 ARG WG_TOOLS_REF=v1.0.20260223
 ARG WG_TOOLS_SHA=49ce333da02056ae7b22ee2aeb6afe8aaed79b19
 ARG LEGO_IMAGE=goacme/lego:v5.8.2@sha256:35bc1a435059c2404229a97485668e74c1152dd0233fbe896bfc18c3961e6392
-# 2.20.0 и 2.21.0 не брали за медленный выход под пределом скорости (~2–12 Мбит/с вместо ~16, hev-socks5-core 8e3b4cd). Это
-# был стенд без задержки между сервером, прокси и сайтом: от 1 мс скорость у всех сборок одна (1.27.0, Ч6.07, road() в
-# domains_socks_e2e). Менять номер незачем: то, что исправляла 8e3b4cd, — в стадии hev, а в этапе 3.1 программа своя
-ARG HEV_REF=2.19.3
-ARG HEV_SHA=c5584feca8f6df70ee53eb2879e034b849a3d15a
 
 FROM ${LEGO_IMAGE} AS lego
 
@@ -63,31 +57,6 @@ RUN git init -q . && git remote add origin https://github.com/WireGuard/wireguar
  && install -D -m 0755 /src/src/wg /out/wg \
  && install -D -m 0755 /src/src/wg-quick/linux.bash /out/wg-quick
 
-# hev-socks5-tunnel (MIT): TUN → SOCKS5 для выходов через прокси. Его части (подмодули git) закреплены
-# самим коммитом hev: подменить их, не поменяв его хеш, нельзя.
-# Стек сигналов детектора переполнения — 64 КБ вместо SIGSTKSZ (8 КБ): musl с 1.2.6 (alpine 3.24) сверяет размер
-# с sysconf(_SC_MINSIGSTKSZ), а на процессорах Intel с AMX (Xeon 4-го поколения и новее) это ~13 КБ — sigaltstack
-# отказывал, и hev молча завершался с кодом 254: выходы SOCKS5 не запускались вовсе
-# Приветствие и логин прокси — без MSG_MORE («данные ещё будут»): hev шлёт их и тут же ждёт ответа, а ядро держало такой
-# пакет 200 мс — каждое соединение через выход SOCKS5 открывалось на 0,4 с дольше (без логина — на 0,2 с)
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS hev
-ARG HEV_SHA
-ARG HEV_SIGSTACK=third-part/hev-task-system/src/lib/misc/hev-task-stack-detector.c
-ARG HEV_HELLO=src/core/src/hev-socks5-client.c
-RUN apk add --no-cache git make gcc musl-dev linux-headers
-WORKDIR /src
-RUN git init -q . && git remote add origin https://github.com/heiher/hev-socks5-tunnel \
- && git fetch -q --depth 1 origin "${HEV_SHA}" && git checkout -q FETCH_HEAD \
- && test "$(git rev-parse HEAD)" = "${HEV_SHA}" \
- && git submodule -q update --init --recursive --depth 1 \
- && sed -i 's/SIGSTKSZ/(64 * 1024)/g' "/src/${HEV_SIGSTACK}" \
- && test "$(grep -c '(64 \* 1024)' "/src/${HEV_SIGSTACK}")" -eq 2 \
- && test "$(grep -c 'MSG_WAITALL | MSG_MORE,' "/src/${HEV_HELLO}")" -eq 2 \
- && sed -i 's/ | MSG_MORE,/,/g' "/src/${HEV_HELLO}" \
- && test "$(grep -c '| MSG_MORE' "/src/${HEV_HELLO}")" -eq 0 \
- && make -C /src -j"$(nproc)" ENABLE_STATIC=1 \
- && install -D -m 0755 /src/bin/hev-socks5-tunnel /out/hev-socks5-tunnel
-
 FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
 # по этой метке GHCR связывает готовый образ с репозиторием
 LABEL org.opencontainers.image.source="https://github.com/r-slashslash/AWG-Router"
@@ -102,7 +71,6 @@ COPY --from=awg-tools /out/awg-quick /usr/bin/awg-quick
 COPY --from=wg-tools /out/wg /usr/bin/wg
 COPY --from=wg-tools /out/wg-quick /usr/bin/wg-quick
 COPY --from=lego /lego /usr/bin/lego
-COPY --from=hev /out/hev-socks5-tunnel /usr/bin/hev-socks5-tunnel
 # скрипты запуска контейнеров серверов (start.sh: свой AmneziaWG, вход WireGuard) и маршрутизатора (router.sh) — на тех же
 # местах, что в образе сервера до этапа 2.5; /opt/amnezia/awg — папка сервера своего контейнера (туда монтируется его папка)
 COPY awg-server/start.sh awg-server/router.sh /opt/amnezia/

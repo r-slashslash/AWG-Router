@@ -1442,11 +1442,16 @@ class ServerMixin:
     def _dns_moved(self, t: system.Target, timeout: int = 15) -> None:
         """Отвечает на DNS клиентов теперь другой (Ч1б.03) — соединения DNS, начатые прежним путём, прочь: в сети маршрутизатора
         или хоста; в сетях входов — вместе со стражем (_guard_input, _guard_socks)."""
+        routernet.flush_dns(t, self._nets_of_clients(t), timeout=timeout)
+
+    @staticmethod
+    def _nets_of_clients(t: system.Target) -> list[str]:
+        """Подсети клиентов всех серверов — в сети маршрутизатора или хоста."""
         if t.kind == "router":
             nets = [n for n, _ in system.input_nets(t)]
         else:
             nets = [system._client_net(system.server_of(t)), getattr(t, "wg_net", None), getattr(t, "socks_net", None)]
-        routernet.flush_dns(t, [n for n in nets if isinstance(n, str)], timeout=timeout)
+        return [n for n in nets if isinstance(n, str)]
 
     def _drop_away(self, t: system.Target) -> None:
         """Правила панели применены (режим хоста): таблица «DNS без панели» — прочь (её ставят остановка с «Вернуть всё
