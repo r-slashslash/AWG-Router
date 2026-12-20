@@ -191,6 +191,7 @@ sx_left() { # $1 метка, $2 gone — от 1.27.0 не должно оста�
       *) res "$1: FAIL SX-KIND: [$seen]" ;;
     esac
   fi
+  nft list ruleset >"$LOGS/nft-all" 2>&1 && res "$1: the system's nft ($(nft --version | awk '{print $2}')) reads everything, c_late lines $(grep -c 'ct reply ip daddr' "$LOGS/nft-all")" || res "$1: FAIL the system's nft: $(tail -c 200 "$LOGS/nft-all")"
   prog=$(pgrep -af 'socksout\.py|hev-socks5-tunnel' | grep -v pgrep | awk '{for (i = 2; i <= NF; i++) if ($i ~ /socksout\.py|hev-socks5-tunnel$/) print $i}' | sed 's,.*/,,' | sort | uniq -c | tr -s ' ' | tr '\n' ';')
   res "$1: sx programs: [$prog] exits: $(api GET state 2>/dev/null | jqp '[(u["name"], (u.get("health") or {}).get("state"), (u.get("health") or {}).get("healthy"), (u.get("traffic") or {}).get("month")) for u in d["upstreams"]]' 2>/dev/null | cut -c1-400)"
   [ "$2" != before ] && case "$prog" in *socksout*) bad="$bad socksout" ;; esac
