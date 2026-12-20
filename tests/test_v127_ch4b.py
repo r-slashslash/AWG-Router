@@ -565,7 +565,8 @@ exit "${ADD_RC:-0}"
         self.assertEqual(calls.count("sleep 30"), 1)
 
     def test_no_headers(self):
-        head = "linux-headers-6.8.0-45-generic"
+        # самодельное ядро: ни заголовков, ни мета-пакетов его вида (устаревшее и ждущее перезагрузки — test_v127_kold)
+        head = "linux-headers-6.8.0-45-generic linux-image-generic linux-headers-generic"
         rc, out, calls = self.go(MISSING=head)                                # списки свежие — второй раз просить незачем
         self.assertEqual(rc, 1)
         self.assertIn("Could not install the kernel headers for 6.8.0-45-generic (a custom kernel?)", out)

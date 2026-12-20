@@ -852,9 +852,65 @@ kernel_pkg() { # the module's package the lists have now, or nothing
   local p; for p in amneziawg-dkms amneziawg; do apt-cache show "$p" >/dev/null 2>&1 && { echo "$p"; return 0; }; done
 }
 
+# Debian keeps the headers only of its current kernels, and a server is rebooted far less often than its kernel is updated: the headers of
+# the running kernel are gone, though the kernel is a stock one (the owner 2026-12-21 05:07). Two cases have a command of their own: a
+# newer kernel is in /boot and waits for a reboot; or the kernel is outdated and its kind (amd64, cloud-amd64, generic, aws …) has a
+# newer one. The installer updates nothing and doesn't reboot. With AWGR_WHY=1 (the panel's button) a line "why=…" before the message
+# tells the panel which case it is; kernel.log keeps it, the panel hides it like "exit=".
+BOOT_DIR="${AWGR_BOOT:-/boot}"
+kernel_name_kind() { # the kind in a kernel's name: Debian 13 6.12.74+deb13+1-cloud-amd64, Debian 12 6.1.0-28-amd64, Ubuntu 6.8.0-45-generic
+  local k
+  if [[ "$1" =~ \+deb[0-9]+(\+[0-9]+)?-([a-z0-9.+-]+)$ ]]; then k="${BASH_REMATCH[2]}"
+  elif [[ "$1" =~ ^[0-9.]+-[0-9]+-([a-z][a-z0-9.+-]*)$ ]] && [ "$(. "$OS_RELEASE" 2>/dev/null && echo "${ID:-}")" = debian ]; then
+    k="${BASH_REMATCH[1]}"
+  else k="${1##*-}"
+  fi
+  [[ "$k" =~ ^[a-z][a-z0-9.+-]*$ ]] && echo "$k"
+}
+kernel_kind() { # the kind whose kernel and headers the lists have: the installed meta package first, else the running kernel's name
+  local p k
+  for p in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-*' 2>/dev/null | awk '$1 == "ii" {print $2}'); do
+    k="${p#linux-image-}"
+    [[ "$k" =~ ^[a-z][a-z0-9.+-]*$ ]] || continue            # linux-image-6.12.74+deb13+1-amd64 is one kernel, not a kind
+    apt-cache show "linux-image-$k" >/dev/null 2>&1 && apt-cache show "linux-headers-$k" >/dev/null 2>&1 && { echo "$k"; return 0; }
+  done
+  k="$(kernel_name_kind "$1")" || return 0
+  apt-cache show "linux-image-$k" >/dev/null 2>&1 && apt-cache show "linux-headers-$k" >/dev/null 2>&1 && echo "$k"
+}
+kernel_waits() { # the newest kernel of the same kind in /boot, when it is newer than the running one
+  local f v new="" kind; kind="$(kernel_name_kind "$1")"
+  for f in "$BOOT_DIR"/vmlinuz-*; do
+    [ -f "$f" ] || continue
+    v="${f##*/vmlinuz-}"
+    [ "$(kernel_name_kind "$v")" = "$kind" ] || continue
+    new="$(printf '%s\n%s\n' "$new" "$v" | sort -V | tail -1)"
+  done
+  [ -n "$new" ] && [ "$new" != "$1" ] && [ "$(printf '%s\n%s\n' "$1" "$new" | sort -V | tail -1)" = "$new" ] && echo "$new"
+}
+kernel_stale() { # → 1 when the headers are gone for one of the two known reasons (the message is said)
+  local cur new kind cmd; cur="$(uname -r)"
+  apt-cache show "linux-headers-$cur" >/dev/null 2>&1 && return 0
+  new="$(kernel_waits "$cur")"
+  if [ -n "$new" ]; then
+    [ "${AWGR_WHY:-0}" = 1 ] && echo "why=reboot"
+    kfail "A newer kernel ($new) is installed and waits for a reboot: reboot the server, then install the module again. The AWG server keeps using amneziawg-go."
+    return 1
+  fi
+  if [ -n "${KERNEL_APT:-}" ]; then     # the lists didn't all come: a mirror being synced may have the headers in half a minute (Ч4б.13)
+    sleep 30; kernel_apt_update
+    apt-cache show "linux-headers-$cur" >/dev/null 2>&1 && return 0
+  fi
+  kind="$(kernel_kind "$cur")"
+  [ -n "$kind" ] || return 0
+  cmd="apt-get update && apt-get install -y linux-image-$kind linux-headers-$kind && reboot"
+  [ "${AWGR_WHY:-0}" = 1 ] && echo "why=old $cmd"
+  kfail "Kernel $cur is outdated: its headers are no longer in the repository. Update the kernel and reboot ($cmd), then install the module again. The AWG server keeps using amneziawg-go."
+  return 1
+}
+
 install_kernel() {
   step "AmneziaWG kernel module"
-  local v id pkg
+  local v id pkg kind
   rm -f "$MODBLOCK"          # the panel switched the module off after a failure: trying again means allowing it
   v=$(module_version)
   if [ -n "$v" ] && module_new_enough "$v"; then
@@ -885,6 +941,7 @@ install_kernel() {
   fi
   export DEBIAN_FRONTEND=noninteractive    # a fresh VM may run unattended-upgrades: wait for the apt lock
   kernel_apt_update
+  kernel_stale || return 1
   kernel_apt "linux-headers-$(uname -r)" dkms gnupg curl \
     || { kfail "Could not install the kernel headers for $(uname -r) (${KERNEL_APT:-a custom kernel?}). The AWG server keeps using amneziawg-go."; return 1; }
   if [ "$id" = ubuntu ]; then
@@ -908,7 +965,9 @@ install_kernel() {
       || { kfail "Could not download the module from the Amnezia PPA${KERNEL_APT:+ ($KERNEL_APT)}: try again later. The AWG server keeps using amneziawg-go."; return 1; }
   fi
   echo "  Building the module ($pkg) …"
-  if ! apt-get install -y -qq "$pkg" -o DPkg::Lock::Timeout=300 >/dev/null 2>&1; then
+  # --reinstall: a package that is there already (the module was lost with a kernel update — DKMS had no headers for the new kernel) is
+  # built for the running kernel again; without it apt did nothing, the module didn't load, and the package was removed (stand 2026-12-21)
+  if ! apt-get install -y -qq "$pkg" --reinstall -o DPkg::Lock::Timeout=300 >/dev/null 2>&1; then
     apt-get remove -y -qq "$pkg" -o DPkg::Lock::Timeout=300 >/dev/null 2>&1   # a failed DKMS build would retry on every kernel update
     kfail "The module did not build for kernel $(uname -r): the Amnezia PPA may not support this kernel yet (details: /var/lib/dkms/amneziawg/*/build/make.log). Nothing changed — the AWG server keeps using amneziawg-go."
     return 1
@@ -932,6 +991,11 @@ install_kernel() {
       return 1
     fi
   fi
+  # kernel headers of its kind too: with them a kernel update brings the new kernel's headers, and DKMS rebuilds the module for it by itself
+  # (dkms recommends only linux-headers-amd64 or -generic, and nothing where apt takes no recommends). Not having them stops nothing
+  kind="$(kernel_kind "$(uname -r)")"
+  [ -z "$kind" ] || dpkg-query -W -f='${db:Status-Abbrev}' "linux-headers-$kind" 2>/dev/null | grep '^ii' >/dev/null \
+    || apt-get install -y -qq "linux-headers-$kind" -o DPkg::Lock::Timeout=300 >/dev/null 2>&1 || true
   ok "Kernel module loaded: version ${v:-?}"
   module_autoload && ok "Loaded at boot too ($MODLOAD)"
   kernel_panic_reboot
