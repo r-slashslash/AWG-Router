@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Старые системы целиком (QEMU, audit/kern/boot.sh): внутрь — весь клон с .git и свой Python 3.13 для скриптов стенда (у установщика — python
+# самой системы: он первым в PATH не стоит). Docker ставит сам установщик панели, как у людей.
+S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o LogLevel=ERROR -o ServerAliveInterval=15 root@127.0.0.1"
+if [ "$1" = setup ]; then
+  set -e
+  python3 -m pip install -q uv && python3 -m uv python install 3.13 --install-dir "$PWD/vmpy"
+  $S 'mkdir -p /root/src /root/py; tar -C /root/py -xf -' < <(tar -C vmpy -cf - .)
+  tar --exclude=./disk.img --exclude=./seed.img --exclude=./vmpy -cf - . | $S 'tar -C /root/src -xf -'
+  $S bash -s <<'V'
+export DEBIAN_FRONTEND=noninteractive
+. /etc/os-release; echo "$PRETTY_NAME, $(uname -r)"
+systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer 2>/dev/null
+[ "$VERSION_CODENAME" = bullseye ] && sed -i '/security/d' /etc/apt/sources.list
+for i in 1 2 3; do apt-get -o DPkg::Lock::Timeout=300 update -qq && break; sleep 10; done
+apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends git curl iproute2 iptables nftables wireguard-tools ufw ca-certificates python3 >/dev/null
+P=$(ls -d /root/py/cpython-3.13*/bin | head -1); mkdir -p /root/wrap; ln -sf "$P/python3.13" /root/wrap/python3
+/root/wrap/python3 --version; python3 --version; nft --version
+sysctl -w net.netfilter.nf_log_all_netns=1
+V
+  exit
+fi
+shift; E=$1; shift
+$S "cd /root/src && env PATH=/root/wrap:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $E bash audit/m6/st.sh $*"
