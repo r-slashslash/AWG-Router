@@ -1332,11 +1332,20 @@ wg_host_down() {
 # older version knows none of it. The panel takes it away itself (app.leave, app.uninstall); this is for when it couldn't. What is left in the
 # exits' tables is "unreachable" — a marked packet goes nowhere. The same again is harmless.
 exits_down() {
-  local i n
+  local i n r
   if command -v iptables >/dev/null 2>&1; then
     for i in awg0 awgw0 awgs0; do
       while iptables -C INPUT -i "$i" -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT 2>/dev/null; do
         iptables -D INPUT -i "$i" -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT || break
+      done
+    done
+    # DNS on the server and the domain rule handler at WireGuard and SOCKS5 (sox.own_input_drop): an older version knows neither
+    # interface, and the lines stayed until a reboot
+    for i in awgw0 awgs0; do
+      for r in "udp 53" "tcp 53" "tcp ${SNI_PORT:-10443}"; do
+        while iptables -C INPUT -i "$i" -p "${r% *}" --dport "${r#* }" -j ACCEPT 2>/dev/null; do
+          iptables -D INPUT -i "$i" -p "${r% *}" --dport "${r#* }" -j ACCEPT || break
+        done
       done
     done
   fi
