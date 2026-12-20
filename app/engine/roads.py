@@ -25,11 +25,23 @@ class RoadsMixin:
     def road_host(self, u: dict, spare: bool = False) -> tuple[str, str]:
         """(адрес или имя сервера выхода, порт): из конфига или запасной. Нет его, он тот же или конфиг не разбирается — пусто."""
         try:
-            host, port = awgconf.split_endpoint(self.parsed(u).endpoint)
+            pc = self.parsed(u)
+            if not pc.endpoint:                 # обратный выход (PR #71): дороги к серверу нет — сервер звонит сам
+                return "", ""
+            host, port = awgconf.split_endpoint(pc.endpoint)
             two = awgconf.spare_endpoint(u.get("spare") or "", port) if spare else ("", "")
         except awgconf.ConfigError:             # конфиг не разбирается: выход и так не запустится
             return "", ""
         return (host, port) if not spare else two if two != (host, port) else ("", "")
+
+    def reverse(self, u: dict) -> bool:
+        """Обратный выход (PR #71; этап 3.1, часть 6а): его сервер звонит сам — ни своей дороги, ни адреса подключения, ни нового
+        порта отправителя у него нет (порт — тот, на который звонят)."""
+        try:
+            pc = self.parsed(u)
+        except awgconf.ConfigError:
+            return False
+        return bool(pc.kind == "awg" and pc.listen_port and not pc.endpoint)
 
     def exit_inside(self, u: dict, spare: bool = False) -> bool:
         """Сервер выхода — в частной сети (#70: внутренняя сеть провайдера, сеть Docker этой машины): туннель идёт туда дорогой самой
@@ -42,7 +54,7 @@ class RoadsMixin:
         """С этой дороги выход может подключиться: с адреса системы и к серверу во внутренней сети — всегда, с исходящего адреса — если тот
         работает и его путь стоит (иначе туннель стучится в никуда: маршрут адреса — unreachable)."""
         b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM or self.exit_inside(u, spare):
+        if b == srcaddr.SYSTEM or self.exit_inside(u, spare) or self.reverse(u):
             return True
         return isinstance(self.direct_out(srcaddr.PFX + b, st), nftgen.Addr)
 
@@ -50,7 +62,7 @@ class RoadsMixin:
         """Метка внешних пакетов туннеля выхода («Подключаться с адреса»): 0 — адрес системы (и к серверу во внутренней сети,
         exit_inside), иначе метка адреса."""
         b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM or self.exit_inside(u, spare):
+        if b == srcaddr.SYSTEM or self.exit_inside(u, spare) or self.reverse(u):
             return 0
         k = self.addr_slot(b)
         if not k:                       # адресов больше, чем номеров: не бывает (srcaddr.OUT_HOSTS_MAX = ADDR_MAX)
@@ -104,7 +116,7 @@ class RoadsMixin:
         """Выход не отвечает — подключаться с нового порта (PORT_EVERY). Туннель не перезапускается: перезапущенный полминуты
         «подключается», и клиенты, которые уже идут по резерву, сидели бы это время без связи. fell — работал и перестал: он и так
         молчал дольше PORT_EVERY (возраст рукопожатия) — новый порт сразу. Событие — одно на простой."""
-        if alive:
+        if alive or getattr(r, "rev", False):    # у обратного выхода порт — тот, на который звонит его сервер
             r.silent = None
             return
         now = clock()

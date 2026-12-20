@@ -154,7 +154,7 @@ BOX=$(srv_box || true)
 # Клиент AmneziaWG (amneziawg-go и awg — из образа панели) и сайт — в своих сетевых пространствах: их не трогают ни панель, ни Docker.
 # Адрес сайта — не из частных сетей: к частным панель пускает мимо правил
 CLI=e2e-cli; SITE=198.51.100.80; ANSWER="e2e-site-answer"
-WHO=198.51.100.81; PROXY=198.51.101.2; WGX=198.51.101.3; EXIT=""; WGEXIT=""   # WHO отвечает адресом того, кто пришёл; прокси SOCKS5 и сервер выхода WireGuard — в своей сети
+WHO=198.51.100.81; PROXY=198.51.101.2; WGX=198.51.101.3; EXIT=""; WGEXIT=""; REVEXIT=""; REVPORT=51830   # WHO отвечает адресом того, кто пришёл; прокси SOCKS5 и сервер выхода WireGuard — в своей сети
 CLIW=$(mktemp -d)       # ключ клиента — не в папку журналов: её видят все
 client_up() {
   local w="$CLIW" port
@@ -181,6 +181,15 @@ client_up() {
   ip netns exec e2e-px "$w/awg" setconf e2ex "$w/x.conf" || return 1
   ip netns exec e2e-px sh -c "ip addr add $WGX/24 dev e2ep1; ip addr add 10.252.0.1/24 dev e2ex; ip link set e2ex up; sysctl -qw net.ipv4.ip_forward=1
     iptables -t nat -A POSTROUTING -s 10.252.0.0/24 -o e2ep1 -j SNAT --to-source $WGX" || return 1
+  # сервер обратного выхода (этап 3.1, часть 6а): тот же сервер выхода сам звонит на порт REVPORT хоста — у выхода панели ListenPort, без
+  # Endpoint; к сайту выпускает тем же адресом
+  for n in s c; do (umask 077; "$w/awg" genkey >"$w/r$n"; "$w/awg" pubkey <"$w/r$n" >"$w/r$n.pub"); done
+  (umask 077; printf '[Interface]\nPrivateKey = %s\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.253.0.2/32\nEndpoint = 198.51.101.1:%s\nPersistentKeepalive = 5\n' \
+    "$(cat "$w/rs")" "$(cat "$w/rc.pub")" "$REVPORT" >"$w/r.conf")
+  ip netns exec e2e-px "$w/awg-go" e2erx >"$w/rgo.log" 2>&1; sleep 1
+  ip netns exec e2e-px "$w/awg" setconf e2erx "$w/r.conf" || return 1
+  ip netns exec e2e-px sh -c "ip addr add 10.253.0.1/24 dev e2erx; ip link set e2erx up
+    iptables -t nat -A POSTROUTING -s 10.253.0.0/24 -o e2ep1 -j SNAT --to-source $WGX" || return 1
   # проверка прокси панелью ходит через него в интернет; к сайту прокси приходит своим адресом
   iptables -t nat -A POSTROUTING -s "$PROXY" ! -d 198.51.100.0/24 -j MASQUERADE
   api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")/config" | jq_py 'd["conf"]' >"$w/orig.conf"
@@ -222,17 +231,64 @@ print(json.dumps({"name": "e2e-wgexit", "fallback": "block", "config": f"[Interf
   through "$1" SOCKS5 "$EXIT" "$PROXY"
   through "$1" WireGuard "$WGEXIT" "$WGX"
   wgexit_kind "$1"
+  rev_check "$1"
   api PUT routing '{"default": "direct", "rules": []}' >/dev/null || fail "$1: could not set Direct in the panel"
 }
-through() { # $1 после чего, $2 вид выхода, $3 его id, $4 адрес, который должен видеть сайт
+rev_check() { # $1 после чего: обратный выход (этап 3.1, часть 6а) — с 1.27.0 через него; версия до неё его конфиг не разберёт: его клиенты ждут
+  local i w
+  if [ -z "$REVEXIT" ] && new_layout "v$cur"; then
+    REVEXIT=$(api POST upstreams "$(python3 -c 'import json, sys; k, p, port = sys.argv[1:]
+print(json.dumps({"name": "e2e-revexit", "fallback": "direct", "config": f"[Interface]\nPrivateKey = {k}\nAddress = 10.253.0.2/32\nListenPort = {port}\n\n[Peer]\nPublicKey = {p}\nAllowedIPs = 0.0.0.0/0\n"}))' \
+      "$(cat "$CLIW/rc")" "$(cat "$CLIW/rs.pub")" "$REVPORT")" | jq_py 'd["id"]')
+    [ -n "$REVEXIT" ] || fail "$1: could not add a reverse exit"
+  fi
+  [ -n "$REVEXIT" ] || return 0
+  if new_layout "v$cur"; then
+    # его сервер звонит сам: сначала — что выход на связи (иначе его резерв «Напрямую» и «мимо выхода» ниже — без объяснения)
+    w=""
+    for i in $(seq 1 30); do
+      [ "$(api GET state | jq_py "next((u.get('health') or {}).get('healthy') for u in d['upstreams'] if u['id'] == '$REVEXIT')")" = True ] && { w=up; break; }; sleep 2
+    done
+    [ -n "$w" ] || { rev_diag; fail "$1: the server of the reverse exit doesn't connect"; }
+    through "$1" "reverse WireGuard" "$REVEXIT" "$WGX" || { rev_diag; fail "$1: the client went past the reverse WireGuard exit"; }
+    return 0
+  fi
+  # его резерв — «Напрямую», но прежний выпуск видит «Блокировать» (revexit.to_disk): ни одного ответа мимо выхода
+  api PUT routing "{\"default\": \"up:$REVEXIT\", \"rules\": []}" >/dev/null || fail "$1: could not send everything to the reverse exit"
+  sleep 4
+  for i in $(seq 1 8); do
+    w=$(who); [ -z "$w" ] || fail "$1: version $cur doesn't know the reverse exit, and its client went on: $w"; sleep 1
+  done
+  ok "$1: version $cur doesn't know the reverse exit — its clients wait, nothing goes past"
+}
+through() { # $1 после чего, $2 вид выхода, $3 его id, $4 адрес, который должен видеть сайт; мимо выхода — код 1 (что видел сайт — на экран)
   local i w good=0
+  # сайт видит один адрес за разными выходами: сперва «Блокировать», чтобы ответ ниже был не от прежнего правила — панель
+  # применяет его в следующем проходе, а не в ответе API
+  api PUT routing '{"default": "block", "rules": []}' >/dev/null || fail "$1: could not set Block in the panel"
+  for i in $(seq 1 10); do [ -z "$(who)" ] && break; sleep 1; done
   api PUT routing "{\"default\": \"up:$3\", \"rules\": []}" >/dev/null || fail "$1: could not send everything to the $2 exit"
   for i in $(seq 1 60); do [ "$(who)" = "site from $4" ] && { good=1; break; }; sleep 2; done
   [ "$good" = 1 ] || fail "$1: the client doesn't get through the $2 exit"
   for i in $(seq 1 10); do
-    w=$(who); [ -z "$w" ] || [ "$w" = "site from $4" ] || fail "$1: the client went past the $2 exit"
+    w=$(who); [ -z "$w" ] || [ "$w" = "site from $4" ] || { echo "  the site saw: $w"; [ "$3" = "$REVEXIT" ] && return 1; fail "$1: the client went past the $2 exit"; }
   done
   ok "$1: through the $2 exit the site sees the exit's address"
+}
+rev_diag() { # обратный выход не на связи: что видят панель, ядро и его сервер (журнал прогона)
+  echo "--- reverse exit: the panel's health"
+  api GET state | jq_py "json.dumps(next({k: v for k, v in (u.get('health') or {}).items() if k != 'endpoint'} for u in d['upstreams'] if u['id'] == '$REVEXIT'), default=str)" 2>&1
+  echo "--- sockets on port $REVPORT (the host; the router)"
+  ss -Huan "sport = :$REVPORT" 2>&1
+  docker container inspect awg-router-net >/dev/null 2>&1 && nsenter -t "$(docker inspect -f '{{.State.Pid}}' awg-router-net)" -n ss -Huan "sport = :$REVPORT" 2>&1
+  echo "--- INPUT"; iptables -S INPUT 2>&1 | grep -n -- 'rexit\|DROP\|REJECT' | head
+  echo "--- the exit server: handshake, bytes"
+  ip netns exec e2e-px "$CLIW/awg" show e2erx latest-handshakes 2>&1 | awk '{print $2}'
+  ip netns exec e2e-px "$CLIW/awg" show e2erx transfer 2>&1 | awk '{print $2, $3}'
+  tail -5 "$CLIW/rgo.log" 2>&1
+  echo "--- tunnels listening"
+  for c in wg awg; do command -v "$c" >/dev/null && "$c" show all listen-port 2>&1; done
+  docker exec awg-router sh -c 'wg show all listen-port; awg show all listen-port' 2>&1 | head
 }
 wgexit_kind() { # $1 после чего: с 1.27.0 выход с обычным WireGuard — на WireGuard ядра (есть в ядре), до неё — на движке AmneziaWG
   local i dev kind want=wireguard net=()
@@ -353,6 +409,9 @@ ours_left() { # что от новой версии на машине: конт�
   # дорога выходов SOCKS5 (этап 3.1): «к клиентам» ведёт main, метка выхода во входе хоста, дорога в саму машину
   ip rule show 2>/dev/null | grep '^19990:'; iptables -S INPUT 2>/dev/null | grep -E -- '--mark 0x2000/0xffffff00|-i awg[ws]0 '
   ip route show table all type local 2>/dev/null | grep '^local default .*table 20[0-9][0-9]'
+  # обратные выходы (этап 3.1, часть 6а): правило INPUT их порта и сам порт
+  iptables -S INPUT 2>/dev/null | grep -- '--comment awgr-rexit-'
+  listens "$REVPORT" && echo "reverse exit port $REVPORT listens"
 }
 if [ "$BACK" = 1 ]; then
   if new_layout "$LATEST"; then

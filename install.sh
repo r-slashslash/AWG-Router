@@ -345,7 +345,8 @@ has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs 
       && [ "$(docker container inspect -f '{{index .Config.Labels "awg-router.socks-mode"}}' awg-router-socks 2>/dev/null)" = host ] || return 0
   fi
   [ "${2:-}" != router ] && [ "${2:-}" != container ] && { [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] \
-      || [ -f "$1/data/awg-off.json" ] || ip rule show 2>/dev/null | grep '^19990:' >/dev/null; }
+      || [ -f "$1/data/awg-off.json" ] || ip rule show 2>/dev/null | grep '^19990:' >/dev/null \
+      || { command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -- '--comment awgr-rexit-' >/dev/null; }; }
 }
 
 # 1.27.0 moved everything that decides where clients' traffic goes (the panel's rules, exits, DNS on the server, the domain
@@ -1396,7 +1397,28 @@ wg_host_down() {
 # older version knows none of it. The panel takes it away itself (app.leave, app.uninstall); this is for when it couldn't. What is left in the
 # exits' tables is "unreachable" — a marked packet goes nowhere. The same again is harmless.
 exits_down() {
-  local i n r
+  local i n r t p ports=""
+  # reverse exits (stage 3.1, part 6a): their tunnels wait on a port of the host, an older version can't read their configs — the
+  # tunnels listening on those ports (host mode; container mode — only a move into the router cut off) and their INPUT rules go
+  for t in iptables ip6tables; do
+    command -v "$t" >/dev/null 2>&1 || continue
+    ports="$ports $("$t" -S INPUT 2>/dev/null | grep -- '--comment awgr-rexit-' | grep -oE -- '--dport [0-9:]+' | cut -d' ' -f2)"
+    "$t" -S INPUT 2>/dev/null | grep -- '--comment awgr-rexit-' | sed 's/^-A /-D /' | while read -r r; do
+      # shellcheck disable=SC2086
+      "$t" $r >/dev/null 2>&1
+    done
+  done
+  if [ -n "${ports// /}" ]; then
+    for t in awg wg "${WG_BIN:-/usr/local/lib/awg-router}/bin/wg"; do
+      command -v "$t" >/dev/null 2>&1 || [ -x "$t" ] || continue
+      "$t" show all listen-port 2>/dev/null | while read -r i p; do
+        [[ "$i" =~ ^awgr[0-9]+$ ]] || continue
+        for r in $ports; do
+          { [ "$p" = "$r" ] || { [[ "$r" == *:* ]] && [ "$p" -ge "${r%:*}" ] && [ "$p" -le "${r#*:}" ]; }; } && ip link del "$i" 2>/dev/null
+        done
+      done
+    done
+  fi
   if command -v iptables >/dev/null 2>&1; then
     for i in awg0 awgw0 awgs0; do
       while iptables -C INPUT -i "$i" -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT 2>/dev/null; do

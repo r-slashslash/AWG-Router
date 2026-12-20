@@ -34,6 +34,7 @@ CONNECTING_SECS = 30     # с после запуска выхода без от
 BEYOND_EVERY = 60
 BEYOND_FAILS = 3
 BEYOND_SEEN = os.path.join(config.DATA_DIR, "beyond-seen.json")
+REV_SEEN = os.path.join(config.DATA_DIR, "rexit-seen.json")      # обратные выходы: откуда их сервер звонил в последний раз
 # Выход SOCKS5: проходит ли UDP (UDP ASSOCIATE прокси) — сразу после запуска и раз в UDP_EVERY. Без UDP у клиентов без
 # «DNS на сервере» не находились имена сайтов, а панель писала «работает» (Л3.14); выход при этом рабочий — TCP идёт
 UDP_EVERY = 300
@@ -129,6 +130,8 @@ class TunnelsMixin:
         t = self.target
         if t and t.key == r.target_key:
             t.ns(["ip", "link", "del", r.iface], check=False)
+            if getattr(r, "rev", False) and t.kind == "router":     # обратный, не доехавший до маршрутизатора (_born_ns)
+                system.HostTarget(config.AWG_IFACE or "awg0").ns(["ip", "link", "del", r.iface], check=False)
         try:
             os.remove(f"{SOCK_DIR}/{r.iface}.sock")
         except OSError:
@@ -153,6 +156,20 @@ class TunnelsMixin:
         r.plain = pc.plain
         ifn = r.iface
         t.ns(["ip", "link", "del", ifn], check=False)
+        # обратный выход (PR #71; этап 3.1, часть 6а): туннель ждёт звонка своего сервера на порту из конфига. Его сокет — в сети
+        # хоста в обоих режимах: в режиме контейнера туннель создаётся там и только потом переезжает в маршрутизатор — сокет
+        # WireGuard (и модуля AmneziaWG, и amneziawg-go) остаётся в сети, где он создан. Порт виден снаружи без Docker
+        away = self._born_away(t, pc)
+        born = system.HostTarget(config.AWG_IFACE or "awg0").ns if away else t.ns
+        if pc.listen_port:
+            r.rev = True
+            port = pc.listen_port
+            if away:
+                born(["ip", "link", "del", ifn], check=False)       # кусок оборванного переезда
+            if port in system.AWG_RESERVED:
+                raise system.SysError(Msg("srv.port_dns", port=port))
+            if not config.DRY_RUN and born(["ss", "-Huan", f"sport = :{port}"]).stdout.strip():
+                raise system.SysError(Msg("sys.exit_port_busy", port=port))
         if pc.kind == "socks5":
             self._start_socks(t, r, pc)
             self.rt[uid] = r
@@ -160,7 +177,7 @@ class TunnelsMixin:
             self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
             return
         setconf = pc.setconf
-        if not config.DRY_RUN:
+        if not config.DRY_RUN and pc.endpoint:
             # имя из Endpoint разбираем здесь, в сети панели, до создания интерфейса: в сети
             # контейнера Amnezia свой резолвер не работает (127.0.0.53 от systemd-resolved)
             host = awgconf.split_endpoint(pc.endpoint)[0]
@@ -175,6 +192,10 @@ class TunnelsMixin:
             self._v6_route(t, ip)
             setconf = awgconf.setconf_for(pc, ip)
             self._start_road(r, pc, host, ip)
+        if r.rev:
+            # перезапуск: B со старым сеансом заново сам позвонит не раньше чем через 2 минуты — стучимся к нему сами (revexit.dial_back)
+            from .. import revexit
+            setconf = revexit.dial_back(setconf, self._rev_seen().get(uid))
         setconf = awgconf.with_fwmark(setconf, r.mark)
         r.engine = engine or self.up_engine(t, pc)
         kernel_err = None       # awg setconf на модуле не прошёл: ошибка модуля или самого конфига
@@ -184,10 +205,11 @@ class TunnelsMixin:
             self.rt[uid] = r
             if not config.DRY_RUN:
                 try:
-                    t.ns(["ip", "link", "add", ifn, "type", "wireguard"])
+                    born(["ip", "link", "add", ifn, "type", "wireguard"])
                 except Exception:
                     self._wg_kernel = ("", False)       # модуль с тех пор убрали — следующая попытка спросит ядро заново
                     raise
+                self._move_in(t, born, ifn, away)
             self._setconf(t, ifn, setconf, "wg")
         elif r.engine == "kernel":
             # Модуль не создал интерфейс — это отказ модуля: amneziawg-go до перезапуска сервера
@@ -195,9 +217,12 @@ class TunnelsMixin:
             # выхода не должна снимать с модуля все выходы, поэтому тот же конфиг сперва пробуем на amneziawg-go.
             try:
                 if not config.DRY_RUN:
-                    t.ns(["ip", "link", "add", ifn, "type", "amneziawg"])
+                    born(["ip", "link", "add", ifn, "type", "amneziawg"])
+                    self._move_in(t, born, ifn, away)
             except Exception as e:  # noqa: BLE001
                 t.ns(["ip", "link", "del", ifn], check=False)
+                if away:
+                    born(["ip", "link", "del", ifn], check=False)
                 if not config.DRY_RUN and self._net_lost(t):
                     # сеть сервера пропала посреди прохода (контейнер перезапустили): это не отказ модуля, и выходы
                     # не переводятся на amneziawg-go — следующий проход запустит их в новой сети (П17)
@@ -223,7 +248,7 @@ class TunnelsMixin:
                 # иначе каждый перезапуск туннеля оставлял бы открытый файл
                 with open(os.path.join(LOG_DIR, f"{ifn}.log"), "w") as logf:
                     r.proc = subprocess.Popen(
-                        ["nsenter", "-t", str(t.pid), "-n", "--", "amneziawg-go", "-f", ifn],
+                        ["nsenter", "-t", str(1 if away else t.pid), "-n", "--", "amneziawg-go", "-f", ifn],
                         stdout=logf, stderr=subprocess.STDOUT, env=env, start_new_session=True)
                 for _ in range(50):
                     if os.path.exists(sock) or r.proc.poll() is not None:
@@ -236,6 +261,10 @@ class TunnelsMixin:
                     except subprocess.TimeoutExpired:
                         pass
                     raise system.SysError(Msg("sys.awg_start_failed", iface=ifn))
+                if away:
+                    # MTU — ещё в сети хоста: amneziawg-go узнаёт его по событиям своей сети, переехавший интерфейс их не шлёт
+                    born(["ip", "link", "set", ifn, "mtu", str(pc.mtu)])
+                    self._move_in(t, born, ifn, away)
             self.rt[uid] = r
             self._setconf(t, ifn, setconf)       # не прошёл и здесь — конфиг плох, модуль ни при чём
             if kernel_err is not None:                  # amneziawg-go принял то, что не принял модуль
@@ -248,7 +277,24 @@ class TunnelsMixin:
         t.ns(["ip", "addr", "replace", f"169.254.200.{u['num']}/32", "dev", ifn])
         t.ns(["ip", "link", "set", ifn, "mtu", str(pc.mtu), "up"])
         t.ns(["sysctl", "-qw", f"net.ipv4.conf.{ifn}.rp_filter=2"], check=False)
-        self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
+        self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"],
+                               endpoint=pc.endpoint or f":{pc.listen_port}"))
+
+    @staticmethod
+    def _born_away(t: system.Target, pc: awgconf.UpstreamConf) -> bool:
+        """Создаётся ли туннель выхода не в сети цели, а в сети хоста: обратный выход в режиме контейнера (его сокет ждёт там)."""
+        return bool(pc.kind == "awg" and pc.listen_port and t.kind == "router")
+
+    @staticmethod
+    def _move_in(t: system.Target, born, ifn: str, away: bool) -> None:
+        """Туннель, созданный в сети хоста (_born_away), — в сеть маршрутизатора; сокет остаётся, где родился. Не переехал — прочь."""
+        if not away:
+            return
+        try:
+            born(["ip", "link", "set", ifn, "netns", str(t.pid)])
+        except Exception:
+            born(["ip", "link", "del", ifn], check=False)
+            raise
 
     @staticmethod
     def _net_lost(t: system.Target) -> bool:
@@ -386,6 +432,8 @@ class TunnelsMixin:
                 pc = self.parsed(u)
             except awgconf.ConfigError:
                 continue
+            if not pc.endpoint:
+                continue
             # имя прокси SOCKS5 тоже: socks.resolve в _start_socks иначе разбирал бы его отдельно
             host = pc.socks["host"] if pc.kind == "socks5" else awgconf.split_endpoint(pc.endpoint)[0]
             try:
@@ -466,7 +514,13 @@ class TunnelsMixin:
         except ValueError:
             return set()
 
+    def exit_ports_known(self, st: dict) -> None:
+        """Порты обратных выходов — в общую проверку портов (wginput.EXIT_PORTS): каждым проходом и сразу после сохранения выхода."""
+        from .. import revexit, wginput
+        wginput.EXIT_PORTS = frozenset(revexit.ports(st, self.parsed))
+
     def _sync_upstreams(self, t: system.Target, st: dict) -> None:
+        self.exit_ports_known(st)
         wanted = {u["id"]: u for u in st["upstreams"] if u.get("enabled", True)}
         for uid in list(self.rt):
             r = self.rt[uid]
@@ -529,6 +583,33 @@ class TunnelsMixin:
                 except Exception as e:  # noqa: BLE001
                     self._stop_up(uid)
                     self._failed_up(uid, sig, msg_of(e), u)
+
+    def _sync_rexit_fw(self, st: dict) -> None:
+        """Правило INPUT портов обратных выходов на хосте (PR #71; этап 3.1, часть 6а): сокет их туннелей слушает в сети хоста в обоих
+        режимах, а файрвол хоста (ufw) звонок их сервера иначе не пропустил бы. По факту — при смене портов сразу, иначе раз в
+        HOST_NAT_EVERY (ufw reload, iptables -F); портов нет — прочь. Выключенный выход порт не держит."""
+        from .. import revexit, socksbox
+        from . import HOST_NAT_EVERY
+        if config.DRY_RUN:
+            return
+        want = tuple(sorted(p for p, uid in revexit.ports(st, self.parsed).items()
+                            if (Store.upstream(st, uid) or {}).get("enabled", True)))
+        now = time.time()
+        # с запуска — «правил нет»: без обратных выходов панель файрвол не трогает (остатки чужого запуска убирают откат и удаление)
+        if want == getattr(self, "_rexit_fw", ()) and now < getattr(self, "_rexit_fw_at", 0):
+            return
+        if not want and getattr(self, "_rexit_fw", ()) == ():
+            self._rexit_fw_at = now + HOST_NAT_EVERY
+            return
+        try:
+            done = revexit.fw_sync(want)
+        except Exception as e:  # noqa: BLE001 — не встало: звонок пройдёт, только если файрвола нет; следующий проход — снова
+            log.warning("reverse exits: their INPUT rules: %s", e)
+            self._rexit_fw = None
+            return
+        for line in done:
+            (log.warning if line.startswith(socksbox.FW_FAILED) else log.info)("reverse exits: %s", line)
+        self._rexit_fw, self._rexit_fw_at = want, now + HOST_NAT_EVERY
 
     def _failed_up(self, uid: str, sig: str, err, u: dict, quiet: bool = False) -> dict:
         """Неудачный запуск выхода: следующая попытка — через растущую паузу (10 с … 5 мин),
@@ -700,8 +781,25 @@ class TunnelsMixin:
                 "since": r.started,
                 **({"error": Msg("ex.no_traffic")} if no_traffic else {}),
             }
-            if prev is not None and prev != healthy:
+            if getattr(r, "rev", False) and alive and peer:
+                self._rev_learn(st, uid, peer.get("endpoint"))
+            if getattr(r, "rev", False) and not no_traffic:
+                self._no_call(st, u, r, healthy, prev, age, now, limit)
+            elif prev is not None and prev != healthy:
                 self._exit_said(st, u, healthy, "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed")
+
+    def _no_call(self, st: dict, u: dict, r: UpRT, healthy: bool, prev, age, now: float, limit: float) -> None:
+        """Обратный выход (PR #71): его сервер B не звонит дольше limit (как у любого выхода — «не отвечает»; и до первого звонка
+        после добавления или запуска панели) — «выходной сервер не подключается», один раз на простой; позвонил — «снова работает»."""
+        if healthy:
+            if prev is not None and prev != healthy:
+                self._exit_said(st, u, True)
+            r.no_call_said = False
+            return
+        silent = age if age is not None else now - r.started
+        if silent >= limit and not r.no_call_said:
+            r.no_call_said = True
+            self.event("warn", Msg("ev.exit_no_call", name=u["name"], uid=u["id"]))
 
     def _exit_said(self, st: dict, u: dict, healthy: bool, key: str = "ev.upstream_failed", **p) -> None:
         """Выход лёг или снова работает — событие и уведомление. Лёг — и куда ушли его клиенты: «на резервном выходе» приходило и
@@ -754,6 +852,38 @@ class TunnelsMixin:
             os.replace(tmp, BEYOND_SEEN)
         except OSError as e:
             log.info("beyond-seen: %s", e)                # не записалось — помнится до перезапуска панели
+
+    def _rev_seen(self) -> dict[str, str]:
+        """Обратные выходы: uid → откуда их сервер звонил в последний раз (data/rexit-seen.json: переживает перезапуск панели, а
+        amneziawg-go — нет)."""
+        seen = self.__dict__.get("_rev_ok")
+        if seen is None:
+            try:
+                with open(REV_SEEN) as f:
+                    seen = {str(k): str(v) for k, v in json.load(f).items()}
+            except (OSError, ValueError, AttributeError):
+                seen = {}
+            self.__dict__["_rev_ok"] = seen
+        return seen
+
+    def _rev_learn(self, st: dict, uid: str, ep) -> None:
+        """Сервер обратного выхода на связи с адреса ep — запомнить (на диск — только когда адрес сменился)."""
+        from .. import revexit
+        seen = self._rev_seen()
+        if not revexit.seen_ok(ep) or seen.get(uid) == ep:
+            return
+        seen[uid] = ep
+        ids = {u.get("id") for u in st.get("upstreams") or () if isinstance(u, dict)}
+        for k in [k for k in seen if k not in ids]:
+            del seen[k]
+        try:
+            tmp = REV_SEEN + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)        # адреса чужих серверов — не всем
+            with os.fdopen(fd, "w") as f:
+                json.dump(seen, f)
+            os.replace(tmp, REV_SEEN)
+        except OSError as e:
+            log.info("rexit-seen: %s", e)                 # не записалось — помнится до перезапуска панели
 
     def _beyond(self, t: system.Target, uid: str, r: UpRT, now: float, chash: str = "") -> int:
         """Неудач подряд у проверки за туннелем этого запуска выхода; новая — в фоне раз в BEYOND_EVERY (пока идёт — в
@@ -827,6 +957,8 @@ class TunnelsMixin:
         try:
             pc = self.parsed(u)
         except awgconf.ConfigError:
+            return
+        if not pc.endpoint:
             return
         host, port = awgconf.split_endpoint(pc.endpoint)
         try:

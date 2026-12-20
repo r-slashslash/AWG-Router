@@ -95,6 +95,13 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   applies only then. The journal and Telegram say "switched to the spare one" and "is back on the server's main address". To a
   spare address outside, the exit connects from the address in **Connect from address**. The price: one small DNS question
   through such an exit every 5 seconds while it is idle (up to 5 MB a day). SOCKS5 exits have no spare address.
+- **Reverse exits** (#71, hehmonke). An AmneziaWG or WireGuard exit whose config has `ListenPort` and no `Endpoint` waits
+  for its server to connect: the exit's server calls this one (handy when this server can't reach it, but it can reach this
+  server). The port is opened on the server in both modes, also behind ufw; it can't be the port of a server of any protocol,
+  and the other way round. Balancing, the fallback and **Block** work as with any exit; when its server doesn't connect for
+  about three minutes, the journal and Telegram say "the exit server isn't connecting — check it", once. A rollback to 1.26.0
+  doesn't know such exits: their clients wait instead of going direct, and the port is closed by the rollback and by an
+  uninstall.
 - **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
   answering, its fallback (another exit or Direct) took its clients over, but connections already open kept the address
   of the old way and hung until the app gave up: a call, another VPN inside, a download — minutes. The same when the

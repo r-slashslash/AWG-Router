@@ -23,6 +23,7 @@ sys.path.insert(0, ROOT)
 from app import awgserver, config, lists, panel, protos, system, wginput  # noqa: E402
 from app.api import backup  # noqa: E402
 from app.web import HTTPError  # noqa: E402
+from app.store import Store  # noqa: E402
 
 
 def key() -> str:
@@ -509,7 +510,13 @@ body = {"backup": b, "server": True, "server_wg": True, "server_socks": True}
 with mock.patch.object(panel.engine, "refresh_lists"):
     res = backup.restore_backup(type("R", (), {"json": lambda s, *a: body})())
 t = panel.engine.target
-print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf": t.read_file(t.conf_path),
+with mock.patch.object(lists, "_fetch", side_effect=OSError("offline")):
+    panel.engine.reconcile()
+st = panel.store.snapshot()
+# демо «отвечает» за любой туннель: куда пойдут клиенты, когда выход не отвечает (как туннель к 127.0.0.1 у настоящего) — его резерв
+panel.engine.health.update({u["id"]: {"state": "stale", "healthy": False} for u in st["upstreams"]})
+ways = {u["id"]: panel.engine.resolve("up:" + u["id"], st) for u in st["upstreams"]}
+print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf": t.read_file(t.conf_path), "ways": ways,
                   "version": __import__("app.version", fromlist=["VERSION"]).VERSION}))
 """
 
@@ -536,6 +543,11 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         # отбрасывает
         awg = next(i for i, u in enumerate(panel.store.snapshot()["upstreams"]) if "[Interface]" in u["config"])
         panel.store.mutate(lambda st: (st["upstreams"][0].update(width_down=300.0, width_up=50.0), st["upstreams"][awg].update(spare="203.0.113.7")))
+        # обратный выход (этап 3.1, часть 6а): прошлый выпуск его конфиг не разберёт — его клиенты ждут, а не идут на его резерв «Напрямую»
+        revc = ("[Interface]\nPrivateKey = " + "a" * 42 + "A=\nAddress = 10.98.6.2/32\nListenPort = 51936\n\n[Peer]\nPublicKey = " + "b" * 42 +
+                "E=\nAllowedIPs = 0.0.0.0/0\n")
+        panel.store.mutate(lambda st: st["upstreams"].append({"id": "urev", "name": "reverse", "num": Store.free_num(st), "config": revc,
+                                                              "enabled": True, "fallback": "direct", "created": 1.0}))
         self.t.kind = self.kind0
         b = backup.make_backup()
         self.assertEqual((b["state"]["upstreams"][0]["width_down"], b["state"]["upstreams"][awg]["spare"]), (300.0, "203.0.113.7"))
@@ -580,6 +592,11 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertEqual(st["routing"]["default"], new["routing"]["default"])
         self.assertEqual([(u["id"], u["name"]) for u in st["upstreams"]], [(u["id"], u["name"]) for u in new["upstreams"]])
         self.assertFalse([k for u in st["upstreams"] for k in u if k.startswith("width") or k == "spare"])
+        rv = next(u for u in st["upstreams"] if u["id"] == "urev")
+        self.assertEqual((rv["fallback"], out["ways"]["urev"]), ("block", "block"))      # мимо выхода — никогда
+        self.assertIn("Endpoint = 127.0.0.1:51936", rv["config"])            # конфиг разобран, копия восстановлена целиком
+        u0 = st["upstreams"][0]
+        self.assertEqual(out["ways"][u0["id"]], u0.get("fallback") or "direct")         # у обычного — его резерв, как был
         self.assertEqual(sorted(st["clients"]), sorted(new["clients"]))
         self.assertEqual(sorted(x["id"] for x in st["lists"]), sorted(x["id"] for x in new["lists"]))
         for k in ("client_dns", "client_mtu", "client_keepalive", "panel_dns", "shaping"):

@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, protos, routernet, socksbox, srcaddr,
+from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, protos, revexit, routernet, socksbox, srcaddr,
                 system, users, wginput)
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
@@ -227,8 +227,8 @@ def clean_backup_state(new: dict) -> dict:
     with checks.any_address():          # «Напрямую — адрес»: какие адреса есть у сервера, решает restore_state
         try:
             # и свой DNS правила с DoH/DoT, и «для кого» правила (как на диске)
-            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new):
-                new = protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new))))
+            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new) or revexit.marked(new):
+                new = revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new)))))
         except (TypeError, AttributeError, ValueError):
             pass    # поля неверного вида: проверка ниже назовёт поле, а не «внутренняя ошибка» (П57)
         return _clean_backup_state(new)
