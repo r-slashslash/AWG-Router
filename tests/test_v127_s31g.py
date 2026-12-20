@@ -248,6 +248,16 @@ class ByNameTest(Case):
             self.assertTrue(want * 0.8 < n / 1e6 < want * 1.3, (down, lim, n))
             c.close()
 
+    def test_first_bytes_are_under_the_limit(self):
+        """Начало, которое прочитал посредник, уходит сразу, но в предел засчитано: следующее ждёт за него."""
+        b = self.box({"e1": e31.exit_(self.proxy(), up=2e4)}, nets=[CLI + "/32"])
+        body = HELLO[:-2] + b"X: " + b"y" * 40_000 + b"\r\n\r\n"
+        c, t = self.app(self.desk(b), body), time.monotonic()
+        self.got(c, body)
+        self.assertLess(time.monotonic() - t, 1)
+        self.says(c, b"more")
+        self.assertGreater(time.monotonic() - t, 1.4)
+
     def test_both_ways_share_the_exits_limit(self):
         """Соединение от посредника и обычное вместе — не больше предела выхода (до части 3в — до двух)."""
         def site(c, to):
@@ -459,6 +469,7 @@ class JoinTest(Case):
         e31.until(lambda: d.s.bytes == {f"{CLI}|e1|7": [n, n]}, what="bytes")
         self.assertEqual((b.stat()["up"], b.stat()["down"]), (n, n))
         self.assertEqual(d.stat("active", "errors"), (1, 0))
+        self.assertEqual([x.ip for x in d.do(lambda: list(d.s.live))], [SITE])     # смена пути его найдёт (Sniffer.drop)
         c.close()
         self.quiet(d)
         self.assertEqual(b.prog.clients, {})
