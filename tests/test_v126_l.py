@@ -1545,7 +1545,7 @@ class ExitTunnelMarkTest(unittest.TestCase):
         e.rt, e.event = {}, lambda *a, **kw: None
         e.exit_engine = lambda: "go"
         got = []
-        e._setconf = lambda t, ifn, conf: got.append(conf)
+        e._setconf = lambda t, ifn, conf, tool: got.append(conf)
         t = mock.Mock(key="k")
         t.ns.return_value = mock.Mock(returncode=0, stdout="", stderr="")
         u = {"id": "u1", "num": 1, "name": "NL", "config": UP}

@@ -925,6 +925,7 @@ class FlushDnsTest(unittest.TestCase):
         order = []
         t.ns.side_effect = lambda cmd, **kw: order.append("table")
         with mock.patch.object(uninstall.webfront, "remove"), mock.patch.object(uninstall, "Engine", return_value=eng), \
+                mock.patch.object(routernet, "drop_tunnels"), \
                 mock.patch.object(uninstall, "Store"), mock.patch.object(config, "AWG_MODE", "host"), \
                 mock.patch.object(socksbox, "remove", return_value=[]), mock.patch.object(wginput, "remove_host", return_value=[]), \
                 mock.patch.object(system, "discover", return_value=t), mock.patch.object(uninstall, "awg_left", return_value=[]), \

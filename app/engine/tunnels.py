@@ -1,5 +1,6 @@
-"""Туннели к выходам (AmneziaWG — awgrN; выходы SOCKS5 — общая программа, engine/sox.py): запуск и остановка, движок
-выходов (модуль ядра или amneziawg-go), их живость по рукопожатиям, повторный разбор имён, счётчики трафика и квоты."""
+"""Туннели к выходам (AmneziaWG и WireGuard — awgrN; выходы SOCKS5 — общая программа, engine/sox.py): запуск и остановка,
+движок выходов (AmneziaWG — модуль ядра или amneziawg-go, WireGuard — WireGuard ядра), их живость по рукопожатиям, повторный
+разбор имён, счётчики трафика и квоты."""
 from __future__ import annotations
 
 import ipaddress
@@ -47,6 +48,14 @@ _speed_lock = threading.Lock()
 
 AWG_EACH_SECS = 2.0      # с: общий `awg show all dump` завис — каждый туннель AWG спрашивается отдельно, все сразу, столько
 AWG_ALL_RETRY = 60       # с: после зависшего общего ответа (или туннеля) проходы спрашивают туннели по одному столько секунд
+WG_PROBE_IF = "awgr-wgexit"     # пробный интерфейс WireGuard (wg_kernel); не имя службы и входа («awgr-wgprobe»): проба в тот же
+#                                 миг сказала бы им «ядро без WireGuard»
+
+
+def tool_of(r) -> str:
+    """Чем настраивать и спрашивать туннель выхода: WireGuard ядра — `wg`, модуль AmneziaWG и amneziawg-go — `awg` (`awg`
+    интерфейсов WireGuard не видит, `wg` — интерфейсов AmneziaWG)."""
+    return "wg" if getattr(r, "engine", None) == "wg" else "awg"
 
 
 class TunnelsMixin:
@@ -128,10 +137,18 @@ class TunnelsMixin:
             self._stop_up(uid)
         self._stop_sox()
 
+    def _stop_awg(self) -> None:
+        """Туннели на движке AmneziaWG — прочь: его модуль выгружают или меняют на amneziawg-go, а они его держат. Выходы
+        WireGuard на WireGuard ядра и выходы SOCKS5 к нему отношения не имеют — работают дальше (Р25)."""
+        for uid, r in list(self.rt.items()):
+            if r.kind != "socks5" and tool_of(r) == "awg":
+                self._stop_up(uid)
+
     def _start_up(self, t: system.Target, uid: str, u: dict, pc: awgconf.UpstreamConf,
-                  conf_hash: str, mark: int = 0) -> None:
+                  conf_hash: str, mark: int = 0, engine: str | None = None) -> None:
         r = UpRT(u["num"], conf_hash, t.key, pc.kind)
         r.mark = mark               # «Подключаться с адреса» (1.25.0): метка внешних пакетов туннеля, 0 — адрес системы
+        r.plain = pc.plain
         ifn = r.iface
         t.ns(["ip", "link", "del", ifn], check=False)
         if pc.kind == "socks5":
@@ -156,9 +173,20 @@ class TunnelsMixin:
             self._v6_route(t, ip)
             setconf = awgconf.setconf_for(pc, ip)
         setconf = awgconf.with_fwmark(setconf, mark)
-        r.engine = self.exit_engine()
+        r.engine = engine or self.up_engine(t, pc)
         kernel_err = None       # awg setconf на модуле не прошёл: ошибка модуля или самого конфига
-        if r.engine == "kernel":
+        if r.engine == "wg":
+            # что ядро умеет WireGuard, уже известно (wg_kernel), а конфиг — из одних его ключей (plain): не принял — ошибка
+            # этого выхода, с паузой и повтором, а не повод уводить его на движок AmneziaWG
+            self.rt[uid] = r
+            if not config.DRY_RUN:
+                try:
+                    t.ns(["ip", "link", "add", ifn, "type", "wireguard"])
+                except Exception:
+                    self._wg_kernel = ("", False)       # модуль с тех пор убрали — следующая попытка спросит ядро заново
+                    raise
+            self._setconf(t, ifn, setconf, "wg")
+        elif r.engine == "kernel":
             # Модуль не создал интерфейс — это отказ модуля: amneziawg-go до перезапуска сервера
             # (kernel_fallback). Не принял конфиг — ещё не ясно чей отказ: опечатка в конфиге
             # выхода не должна снимать с модуля все выходы, поэтому тот же конфиг сперва пробуем на amneziawg-go.
@@ -167,7 +195,7 @@ class TunnelsMixin:
                     t.ns(["ip", "link", "add", ifn, "type", "amneziawg"])
             except Exception as e:  # noqa: BLE001
                 t.ns(["ip", "link", "del", ifn], check=False)
-                if not config.DRY_RUN and not t.is_up():
+                if not config.DRY_RUN and self._net_lost(t):
                     # сеть сервера пропала посреди прохода (контейнер перезапустили): это не отказ модуля, и выходы
                     # не переводятся на amneziawg-go — следующий проход запустит их в новой сети (П17)
                     raise system.SysError(msg_of(e)) from None
@@ -209,7 +237,7 @@ class TunnelsMixin:
             self._setconf(t, ifn, setconf)       # не прошёл и здесь — конфиг плох, модуль ни при чём
             if kernel_err is not None:                  # amneziawg-go принял то, что не принял модуль
                 self._kernel_failed(ifn, kernel_err, conf=True, cause=cps.kernel_problem(pc.params))
-        else:
+        elif r.engine == "kernel":
             self.rt[uid] = r
         # Служебный link-local адрес: без IPv4-адреса ядро при включённом rp_filter
         # отбрасывает входящие пакеты на интерфейсе. Настоящий адрес туннеля (часто
@@ -219,8 +247,50 @@ class TunnelsMixin:
         t.ns(["sysctl", "-qw", f"net.ipv4.conf.{ifn}.rp_filter=2"], check=False)
         self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
 
+    @staticmethod
+    def _net_lost(t: system.Target) -> bool:
+        """Сети цели больше нет (контейнер перезапустили посреди прохода). Сеть хоста не пропадает, а awg0 на нём может не быть и
+        законно (AmneziaWG выключен): по нему отказ модуля принимался за пропавшую сеть, и выход не запускался вовсе."""
+        return bool(t.gone()) if t.kind == "host" else not t.is_up()
+
+    def up_engine(self, t: system.Target, pc: awgconf.UpstreamConf, eng: str | None = None) -> str:
+        """Чем запускать этот выход: обычный WireGuard — на WireGuard ядра Linux, от сервера AmneziaWG и его модуля он не
+        зависит (1.27.0, этап 3.1, часть 4; Р25, С6, вместо решения 2026-11-14 «выходы идут за сервером» для них). Где ядро
+        WireGuard не умеет (OpenVZ, LXC без модуля на хосте) — как выход AmneziaWG (eng): без маскировки они совместимы."""
+        return "wg" if pc.plain and self.wg_kernel(t) else eng or self.exit_engine()
+
+    def wg_kernel(self, t: system.Target) -> bool:
+        """Умеет ли ядро WireGuard — пробным интерфейсом, один раз на цель; модуль ядро грузит по этому же запросу само.
+        Ответ держится до новой цели или перезапуска панели: появись WireGuard посреди работы, выходы не перезапускаются.
+        Спрашивать надо раньше запуска: выход, которому остаётся движок AmneziaWG, ждёт сервер (engine_pending).
+        Сеть цели пропала посреди вопроса — это не ответ: SysError, следующий проход спросит новую (П17)."""
+        if config.EXIT_ENGINE == "go":
+            return False
+        if config.DRY_RUN:
+            return True
+        known = self.__dict__.get("_wg_kernel", ("", False))
+        if known[0] == t.key:
+            return known[1]
+        t.ns(["ip", "link", "del", WG_PROBE_IF], check=False)      # от панели, убитой посреди пробы: «уже есть» — не «не умеет»
+        try:
+            t.ns(["ip", "link", "add", WG_PROBE_IF, "type", "wireguard"], timeout=20)
+            ok = True
+        except Exception as e:  # noqa: BLE001
+            if self._net_lost(t):
+                raise system.SysError(msg_of(e)) from None
+            log.info("no WireGuard in the kernel (%s): WireGuard exits run on the AmneziaWG engine", e)
+            ok = False
+        finally:
+            t.ns(["ip", "link", "del", WG_PROBE_IF], check=False)
+        self._wg_kernel = (t.key, ok)
+        return ok
+
+    def wg_exits_engine(self) -> str | None:
+        """На чём сейчас работают выходы WireGuard — для «Движка AmneziaWG» на «Сервере»; нет ни одного — None."""
+        return next((r.engine for r in list(self.rt.values()) if getattr(r, "plain", False)), None)
+
     def exit_engine(self, st: dict | None = None) -> str:
-        """Чем запускать туннели к выходам: тем же, чем работает сервер (выбора нет, решение владельца
+        """Чем запускать туннели к выходам AmneziaWG: тем же, чем работает сервер (выбора нет, решение владельца
         2026-11-14). Сервер на модуле ядра (его выбрал awg-quick: модуль загружен) — выходы тоже, если модуль
         3.x и не отказал (kernel_fallback держится до перезапуска сервера). EXIT_ENGINE=go|kernel в .env —
         для разбора проблем: всегда amneziawg-go или модуль без оглядки на сервер."""
@@ -284,7 +354,7 @@ class TunnelsMixin:
                 and self.module_info()["ok"])
 
     def _prefetch_hosts(self, wanted: dict, now: float) -> None:
-        """Имена из Endpoint выходов AWG, которые этот проход будет запускать, разбираются разом
+        """Имена из Endpoint выходов (wanted), которые этот проход будет запускать, разбираются разом
         (`awgconf.resolve_many`): по очереди каждое неразрешимое имя держало бы проход — а с ним блокировку
         движка, выдачу конфигов и личные страницы клиентов — по RESOLVE_TIMEOUT секунд. Одно имя разбирает
         сам `_start_up`, как раньше."""
@@ -322,13 +392,13 @@ class TunnelsMixin:
         else:
             self.event("warn", Msg("ev.kernel_conf" if conf else "ev.kernel_fallback", iface=ifn, error=err))
 
-    def _setconf(self, t: system.Target, ifn: str, setconf: str) -> None:
+    def _setconf(self, t: system.Target, ifn: str, setconf: str, tool: str = "awg") -> None:
         path = os.path.join(RUN_DIR, f"{ifn}.conf")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(setconf)
         try:
-            t.ns(["awg", "setconf", ifn, path])
+            t.ns([tool, "setconf", ifn, path])
         finally:
             if not config.DRY_RUN:
                 os.remove(path)
@@ -392,22 +462,20 @@ class TunnelsMixin:
         now = time.time()
         eng = self.exit_engine()
         wait_engine = self.engine_pending()
-        self._waiting = set()                       # выходы AWG, которые этот проход не запустил, ожидая сервер
-        if wait_engine:
-            self._pre, self._pre_failed = {}, set()     # выходы AWG ждут сервер: разбирать имена незачем
-        else:
-            self._prefetch_hosts(wanted, now)
+        self._waiting = set()                       # выходы на движке AmneziaWG, которые этот проход не запустил, ожидая сервер
+        plan = {}                                   # выход → (конфиг, метка адреса, движок): раньше имён — кому их разбирать
         for uid, u in wanted.items():
             try:
                 pc = self.parsed(u)
-            except awgconf.ConfigError as e:
-                self.health[uid] = {"state": "error", "error": e.msg}
-                continue
-            try:
                 mark = self.exit_mark(st, u)
-            except system.SysError as e:
+                plan[uid] = pc, mark, self.up_engine(t, pc, eng) if pc.kind == "awg" else None
+            except (awgconf.ConfigError, system.SysError) as e:
                 self.health[uid] = {"state": "error", "error": e.msg}
-                continue
+        # кто ждёт сервер, тому разбирать имя незачем; выходы WireGuard и SOCKS5 его не ждут
+        waits = {uid for uid, (pc, _, how) in plan.items() if wait_engine and pc.kind == "awg" and how != "wg"}
+        self._prefetch_hosts({uid: wanted[uid] for uid in plan if uid not in waits}, now)
+        for uid, (pc, mark, how) in plan.items():
+            u = wanted[uid]
             # с другого адреса — другой туннель: метка внешних пакетов задаётся при запуске
             h = _sha((pc.setconf if pc.kind == "awg" else pc.raw) + str(pc.mtu) + (f"|{mark:#x}" if mark else ""))
             sig = f"{h}|{t.key}"
@@ -421,7 +489,7 @@ class TunnelsMixin:
             if r and alive and f and now - r.started >= FLAP_SECS:
                 self._up_fail.pop(uid, None)            # туннель держится — счёт неудач сначала
                 f = None
-            if r and pc.kind == "awg" and r.engine != eng and alive:
+            if r and pc.kind == "awg" and r.engine != how and alive:
                 self._stop_up(uid)                      # выбрали другой движок — перезапуск на нём
                 r = None
             if r and (r.conf_hash != h or not alive):
@@ -437,11 +505,11 @@ class TunnelsMixin:
             if not r:
                 if f and now < f["next"]:
                     continue                            # пауза после неудачи (UP_PAUSES)
-                if wait_engine and pc.kind == "awg":
+                if uid in waits:
                     self._waiting.add(uid)
                     continue                            # интерфейса сервера ещё нет: см. engine_pending
                 try:
-                    self._start_up(t, uid, u, pc, h, mark)
+                    self._start_up(t, uid, u, pc, h, mark, how)
                 except Exception as e:  # noqa: BLE001
                     self._stop_up(uid)
                     self._failed_up(uid, sig, msg_of(e), u)
@@ -466,46 +534,55 @@ class TunnelsMixin:
 
     def _pass_dumps(self, t: system.Target, st: dict) -> tuple[dict | None, dict | None]:
         """Состояние всех выходов за проход одним вопросом каждого вида (а не по вопросу на выход): `awg show
-        all dump` — рукопожатия и трафик выходов AWG, ответ программы выходов SOCKS5 — их счётчики и порты.
-        None — не вышло: выход AWG тогда спрашивается отдельно, как раньше."""
+        all dump` — рукопожатия и трафик выходов AmneziaWG, `wg show all dump` — выходов на WireGuard ядра (этап 3.1, часть 4),
+        ответ программы выходов SOCKS5 — их счётчики и порты. None — не вышло: выход тогда спрашивается отдельно, как раньше."""
         if config.DRY_RUN or not self.rt:
             return None, None
-        kinds = set()
+        tools, socks_on = set(), False
         for u in st["upstreams"]:
             if u["id"] in self.rt and u.get("enabled", True):
                 try:
-                    kinds.add(self.parsed(u).kind)
+                    socks = self.parsed(u).kind == "socks5"
                 except Exception:  # noqa: BLE001
-                    kinds.add("awg")
-        awg_on, socks_on = len(kinds - {"socks5"}) > 0, "socks5" in kinds
+                    socks = False
+                if socks:
+                    socks_on = True
+                else:
+                    tools.add(tool_of(self.rt[u["id"]]))
         dumps = stats = None
-        if awg_on:
-            if time.time() < getattr(self, "_awg_each_until", 0):
-                dumps = self._dump_each(t, st)      # общий ответ недавно завис: не ждать его 10 с каждый проход
-            else:
-                try:
-                    p = t.ns(["awg", "show", "all", "dump"], check=False, timeout=10)
-                    dumps = system.parse_all_dump(p.stdout) if p.stdout else None
-                except subprocess.TimeoutExpired:
-                    # завис amneziawg-go какого-то выхода (или сервера): каждый проход падал бы здесь, резерв не
-                    # включался бы никогда (П27). Общий ответ не говорит, какой туннель завис, — спросить каждый
-                    # отдельно: иначе клиенты здоровых выходов уходили на резерв, с «Напрямую» — мимо выхода (З1)
-                    log.warning("awg show all: no answer in 10 s (a hung amneziawg-go?)")
-                    self._awg_each_until = time.time() + AWG_ALL_RETRY
-                    dumps = self._dump_each(t, st)
+        for tool in sorted(tools, reverse=True):    # wg — первым: ядро отвечает сразу, а amneziawg-go может и висеть
+            got = self._dump_all(t, st, tool)
+            if got is not None:
+                dumps = {**(dumps or {}), **got}
         if socks_on and self.sox is not None:
             stats = self.sox_ask({"op": "stats"})
         return dumps, stats
 
-    def _dump_each(self, t: system.Target, st: dict) -> dict[str, dict]:
-        """Рукопожатия каждого запущенного туннеля AWG своим `awg show <iface> dump` — все сразу, в своих потоках, с
+    def _dump_all(self, t: system.Target, st: dict, tool: str) -> dict[str, dict] | None:
+        """Общий ответ одной программы (`awg` или `wg`): зависший туннель одного движка другого не касается — и срок «спрашивать
+        по одному» у каждой свой."""
+        if time.time() < getattr(self, f"_{tool}_each_until", 0):
+            return self._dump_each(t, st, tool)     # общий ответ недавно завис: не ждать его 10 с каждый проход
+        try:
+            p = t.ns([tool, "show", "all", "dump"], check=False, timeout=10)
+            return system.parse_all_dump(p.stdout) if p.stdout else None
+        except subprocess.TimeoutExpired:
+            # завис amneziawg-go какого-то выхода (или сервера): каждый проход падал бы здесь, резерв не
+            # включался бы никогда (П27). Общий ответ не говорит, какой туннель завис, — спросить каждый
+            # отдельно: иначе клиенты здоровых выходов уходили на резерв, с «Напрямую» — мимо выхода (З1)
+            log.warning("%s show all: no answer in 10 s%s", tool, " (a hung amneziawg-go?)" if tool == "awg" else "")
+            setattr(self, f"_{tool}_each_until", time.time() + AWG_ALL_RETRY)
+            return self._dump_each(t, st, tool)
+
+    def _dump_each(self, t: system.Target, st: dict, tool: str = "awg") -> dict[str, dict]:
+        """Рукопожатия каждого запущенного туннеля этой программы своим `awg show <iface> dump` — все сразу, в своих потоках, с
         общим сроком AWG_EACH_SECS: проход не растягивается на число зависших. Ответивший туннель — по своему ответу,
         зависший — без пиров (нет рукопожатия: «stale», его клиенты на резерве). Хоть один завис — проходы ещё
         AWG_ALL_RETRY спрашивают по одному, а не общим ответом (З1)."""
         ifaces = []
         for u in st["upstreams"]:
             r = self.rt.get(u["id"])
-            if r is None or not u.get("enabled", True):
+            if r is None or not u.get("enabled", True) or tool_of(r) != tool:
                 continue
             try:
                 if self.parsed(u).kind == "socks5":
@@ -520,12 +597,12 @@ class TunnelsMixin:
 
         def ask(iface: str) -> None:
             try:
-                p = t.ns(["awg", "show", iface, "dump"], check=False, timeout=AWG_EACH_SECS)
+                p = t.ns([tool, "show", iface, "dump"], check=False, timeout=AWG_EACH_SECS)
                 out[iface] = system._parse_dump(p.stdout or "") if p.returncode == 0 else {}
             except subprocess.TimeoutExpired:
                 pass                            # завис: в out нет — ниже {}
             except Exception as e:  # noqa: BLE001
-                log.info("awg show %s: %s", iface, e)
+                log.info("%s show %s: %s", tool, iface, e)
                 out[iface] = {}
         threads = []
         for i in ifaces:
@@ -539,11 +616,11 @@ class TunnelsMixin:
             th.join(max(0.0, end - time.monotonic()))
         hung = sorted(i for i in ifaces if i not in out)
         if hung:
-            self._awg_each_until = time.time() + AWG_ALL_RETRY
-            if hung != getattr(self, "_awg_hung", []):
-                log.warning("awg show: no answer from %s in %s s (a hung amneziawg-go?)", ", ".join(hung),
-                            AWG_EACH_SECS)
-        self._awg_hung = hung
+            setattr(self, f"_{tool}_each_until", time.time() + AWG_ALL_RETRY)
+            if hung != getattr(self, f"_{tool}_hung", []):
+                log.warning("%s show: no answer from %s in %s s%s", tool, ", ".join(hung), AWG_EACH_SECS,
+                            " (a hung amneziawg-go?)" if tool == "awg" else "")
+        setattr(self, f"_{tool}_hung", hung)
         return {i: dict(out.get(i) or {}) for i in ifaces}
 
     def _update_health(self, t: system.Target, st: dict) -> None:
@@ -578,7 +655,7 @@ class TunnelsMixin:
             peers = (dumps or {}).get(r.iface)
             if peers is None:                   # нет в общем ответе — спросить сам туннель, как раньше
                 try:
-                    p = t.ns(["awg", "show", r.iface, "dump"], check=False, timeout=10)
+                    p = t.ns([tool_of(r), "show", r.iface, "dump"], check=False, timeout=10)
                     peers = system._parse_dump(p.stdout) if p.returncode == 0 else {}
                 except subprocess.TimeoutExpired:
                     peers = {}
@@ -714,7 +791,7 @@ class TunnelsMixin:
                 continue                    # SOCKS5 будит проход сам (проверка прокси); since — тот же запуск
             if now - r.started >= CONNECTING_SECS:
                 return True
-            p = t.ns(["awg", "show", r.iface, "latest-handshakes"], check=False, timeout=5)
+            p = t.ns([tool_of(r), "show", r.iface, "latest-handshakes"], check=False, timeout=5)
             for line in (p.stdout or "").splitlines():
                 parts = line.split()
                 if len(parts) == 2 and parts[1].isdigit() and int(parts[1]) > 0:
@@ -723,7 +800,7 @@ class TunnelsMixin:
 
     def _reresolve(self, t: system.Target, u: dict, r: UpRT, peer: dict, now: float) -> None:
         """Туннель с именем в Endpoint не отвечает: разбираем имя заново и, если адрес сменился,
-        меняем его у пира (`awg set … endpoint`) без перезапуска. Работающий туннель не трогаем:
+        меняем его у пира (`awg set … endpoint`, у WireGuard ядра — `wg set`) без перезапуска. Работающий туннель не трогаем:
         сбой DNS или подменённый ответ не должны уводить живой туннель на чужой адрес.
         Разбор идёт в фоне, чтобы не задерживать цикл, и не чаще раза в RERESOLVE_EVERY."""
         uid = u["id"]
@@ -752,7 +829,7 @@ class TunnelsMixin:
                 # имя стало указывать только на IPv6, а пути туда нет: адрес не меняем. Только журнал —
                 # проверка идёт раз в RERESOLVE_EVERY, событие с уведомлением повторялось бы каждую минуту
                 self._v6_route(t, ip)
-                t.ns(["awg", "set", r.iface, "peer", pc.peer_public_key, "endpoint", addr], timeout=15)
+                t.ns([tool_of(r), "set", r.iface, "peer", pc.peer_public_key, "endpoint", addr], timeout=15)
                 self.event("info", Msg("ev.endpoint_changed", name=u["name"], host=host,
                                        old=cur or "—", new=addr))
             except Exception as e:  # noqa: BLE001

@@ -121,6 +121,12 @@ def main() -> int:
     if dropping() and isinstance(eng.target, system.HostTarget):
         stop_host_server(eng.target)        # Н21: сервер — раньше правил панели
     eng.teardown()
+    # туннели выходов, которых свежий Engine не знает: панель, убитая без остановки, оставляет их в ядре (выходы WireGuard —
+    # теперь и там, где сервер на amneziawg-go), и без неё они стучались бы к своим серверам до перезагрузки
+    try:
+        routernet.drop_tunnels(eng.target)
+    except Exception as e:  # noqa: BLE001 — удаление идёт дальше
+        print(f"Could not remove the tunnels to exits: {uitext.text('en', msg_of(e))}")
     print(f"Routing rules removed from {eng.target.name}")
     # DNS клиентов оставленного сервера (этап 2.4, часть 2д, защита «В»): файл рядом с конфигом — его ставит служба при
     # каждом запуске (system.UNIT_TEXT: таблицы панели больше нет), и сейчас

@@ -763,6 +763,19 @@ def present() -> bool:
         return False                        # Docker не отвечает (или его нет): маршрутизатора не найти
 
 
+def drop_tunnels(srv) -> None:
+    """Туннели выходов (awgrN) — прочь по именам: их держит ядро, и новый движок (удаление, уход из режима) о них не знает.
+    Выходы WireGuard — на WireGuard ядра и там, где сервер на amneziawg-go (этап 3.1, часть 4)."""
+    p = srv.ns(["ip", "-j", "link", "show"], check=False)
+    try:
+        names = [x.get("ifname") or "" for x in json.loads(p.stdout or "[]")]
+    except (ValueError, TypeError, AttributeError):
+        return
+    for n in names:
+        if n.startswith(config.IFACE_PREFIX) and n[len(config.IFACE_PREFIX):].isdigit():
+            srv.ns(["ip", "link", "del", n], check=False)
+
+
 def clean_input(srv, keep=()) -> None:
     """Из сети входа — всё, что панель ставила туда до 1.27.0 (правила, учёт, «фильтр по DNS», IPv6, туннели выходов, их ip
     rule). Обновление с 1.26.0: у контейнера, поставленного не панелью, сеть та же (Engine._clean_input); откат и удаление
@@ -774,14 +787,7 @@ def clean_input(srv, keep=()) -> None:
                      ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6"), ("inet", dnsaway.TABLE)):
         if (fam, tab) not in keep:
             srv.ns(["nft", "delete", "table", fam, tab], check=False)
-    p = srv.ns(["ip", "-j", "link", "show"], check=False)
-    try:
-        for x in json.loads(p.stdout or "[]"):
-            n = x.get("ifname") or ""
-            if n.startswith(config.IFACE_PREFIX) and n[len(config.IFACE_PREFIX):].isdigit():
-                srv.ns(["ip", "link", "del", n], check=False)
-    except (ValueError, TypeError, AttributeError):
-        pass
+    drop_tunnels(srv)
     p = srv.ns(["ip", "-j", "rule", "show"], check=False)
     try:
         for rule in json.loads(p.stdout or "[]"):

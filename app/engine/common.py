@@ -64,7 +64,8 @@ class UpRT:
         self.proc: subprocess.Popen | None = None
         self.started = time.time()
         self.socks_ip: str | None = None        # адрес прокси SOCKS5 (имя разрешает панель)
-        self.engine = "go"                      # go (amneziawg-go) | kernel (модуль ядра amneziawg)
+        self.engine = "go"                      # go (amneziawg-go) | kernel (модуль ядра amneziawg) | wg (WireGuard ядра)
+        self.plain = False                      # обычный WireGuard (awgconf.UpstreamConf.plain)
         self.reresolved = 0.0                   # когда последний раз заново разбирали имя из Endpoint
         self.mark = 0                           # метка внешних пакетов (подключение с исходящего адреса, 1.25.0)
         self.burst: bool | None = None          # SOCKS5: прокси понимает рукопожатие одной отправкой (socks.burst_check)
