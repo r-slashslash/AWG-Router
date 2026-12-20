@@ -976,7 +976,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # (метка политики → цепочка q_*; смена метки в type route — новый выбор маршрута). Путь выбирается один раз, первым
         # пакетом, и остаётся в conntrack (c_pin): метка у сокета — номер политики, а её сменяет любая правка правил, выход,
         # который лёг, перенос балансировкой — открытые соединения с прежним номером молча пропадали (c_guard_post), а
-        # доставшийся другому номер повёл бы их чужим путём. Кому путь сменили, того посредник обрывает сам (drop)
+        # доставшийся другому номер повёл бы их чужим путём. Кому путь сменили, того посредник обрывает сам (drop). Только
+        # метки панели: на сервере «на хосте» в conntrack пишут и чужие программы
         oq = lambda o: "oq" + out_chain(o)[1:]          # o_u1 → oq_u1, ob_u1 → oqb_u1, o_direct → oq_direct
         if not host_nft:
             by_mark = "\t\tmeta mark vmap { " + ", ".join(f"{m:#x} : goto q_{n}" for n, m in marks.items()) + " }\n"
@@ -985,7 +986,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
             out += tree
         out.append(f"""\tchain c_output {{
 \t\ttype route hook output priority mangle; policy accept;
-\t\tmeta mark {config.SNIFF_OUT_BASE:#x}-{config.QUIC_PASS_MARK - 1:#x} ct state established ct mark != 0x0 goto c_pin
+\t\tmeta mark {config.SNIFF_OUT_BASE:#x}-{config.QUIC_PASS_MARK - 1:#x} ct state established ct mark {config.MARK_BASE:#x}-{config.ADDR_MARK_BASE + 0xFF:#x} goto c_pin
 {by_mark}\t}}
 \tchain c_pin {{
 \t\tct mark {config.DIRECT_CT_MARK:#x} meta mark set 0x0 accept

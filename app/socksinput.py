@@ -132,6 +132,7 @@ LOWAT, LOWAT_FAST = 65_536, 262_144  # неотправленного в сок�
                                   # отправителя, а не в памяти сервера; второе — быстрой стороне
 FAST = 6_000_000                  # быстрая — от стольких байт/с (и пока не стала вчетверо медленнее)
 TCP_NOTSENT_LOWAT = 25            # в модуле socket есть не у каждого Python
+TCP_CLOSE = 7                     # состояние сокета в TCP_INFO
 PIPES_FREE = 64                   # пустых каналов ядра в запасе (Н27): больше — закрываются
 ASSOC_QUIET = 5.0                 # сопоставление группы, которое молчит столько, — тихое: его и отдаёт кончившаяся связка (Н26)
 ASSOC_TURN = 3.0                  # очередь логинов одного адреса: связка, молчащая столько, закрывается, если ждёт другой (Ч6.09)
@@ -1072,8 +1073,13 @@ class Server:
             self.prune()
 
     def prune(self, now: float | None = None) -> None:
-        """Забыть старое: счётчики перебора, неверные пароли за сутки, кэш имён."""
+        """Забыть старое: счётчики перебора, неверные пароли за сутки, кэш имён. И заметить обрыв там, где его не видно: приложение
+        перестало читать, а сайт тем временем оборвал — его сокет мы не читаем, пока не ушло прежнее."""
         now = time.monotonic() if now is None else now
+        for s in list(self.sessions):
+            for p in s.pumps:
+                if p.blocked and s.lost is None and _dead(p.src):
+                    s.broken(p.src)
         for k in [k for k, v in self.fails.items() if not v or v[-1] < now - FAIL_WINDOW]:
             del self.fails[k]
         for k in [k for k in self.fail_pairs if k not in self.fails]:
@@ -2342,6 +2348,14 @@ def _keepalive(s: socket.socket) -> None:
     for opt, v in (("TCP_KEEPIDLE", KEEPIDLE), ("TCP_KEEPINTVL", KEEPINTVL), ("TCP_KEEPCNT", KEEPCNT)):
         if hasattr(socket, opt):
             s.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), v)
+
+
+def _dead(s: socket.socket) -> bool:
+    """Соединения больше нет: другая сторона его оборвала (или ядро не дождалось ответа)."""
+    try:
+        return s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSE
+    except OSError:
+        return True
 
 
 def _lowat(s: socket.socket, n: int) -> None:

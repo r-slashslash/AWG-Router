@@ -427,15 +427,19 @@ class SiteResetTest(ts.Base):
 
     def test_silent_app_does_not_hold_it(self):
         """Приложение перестало читать: остаток ждёт его не вечно — столько, сколько ничего не доходит (RST_WAIT)."""
-        def act(c):
-            c.sendall(b"z" * 400_000)
-            delivered(c)
-            hard(c)
-        with mock.patch.object(si, "RST_WAIT", 0.5):
-            self.through(act, rcvbuf=4096)
-            time.sleep(0.4)
-            self.assertFalse(self.gone(0.1))
-            self.assertTrue(self.gone(4))
+        for size in (50_000, 150_000):      # до LOWAT — всё уже в сокете приложения; больше — остаток в канале, обрыв видит prune
+            def act(c, size=size):
+                c.sendall(b"z" * size)
+                delivered(c)
+                hard(c)
+            with mock.patch.object(si, "RST_WAIT", 0.5):
+                self.through(act, rcvbuf=4096)
+                time.sleep(0.4)
+                self.assertFalse(self.gone(0.1))
+                if size > si.LOWAT:
+                    self.assertFalse(self.gone(1))
+                    self.box.call(self.box.srv.prune)
+                self.assertTrue(self.gone(4), size)
 
     def test_removed_user_is_cut_while_waiting(self):
         """Пользователя убрали, пока остаток ждёт медленное приложение, — обрыв сразу, остаток не досылается."""

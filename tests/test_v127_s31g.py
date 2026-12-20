@@ -822,6 +822,16 @@ class RelayTest(Case):
             e31.until(lambda: d.stat("active") == (0,), 5, what="closed")
             self.assertGreater(time.monotonic() - t, 0.3)
 
+    def test_a_break_nobody_reads(self):
+        """Приложение не читает, остаток больше очереди, сайт оборвал: его сокет не читается — обрыв виден взглядом раз в LOOK_EVERY."""
+        with mock.patch.object(sniproxy, "RST_WAIT", 0.5), mock.patch.object(sniproxy, "LOOK_EVERY", 0.5):
+            d, c, x = self.pair(rcvbuf=4096)
+            x.sendall(b"r" * 150_000)
+            time.sleep(0.2)
+            e31.rst(x)
+            self.assertEqual(d.stat("active"), (1,))
+            e31.until(lambda: d.stat("active") == (0,), 5, what="closed")
+
     def test_site_does_not_open(self):
         """Сайт не открылся — приложению сброс; порт посредника, служебный адрес, «блок», незнакомая политика — обычный конец, как и было."""
         with socket.create_server((LO, 0)) as ls:
@@ -1215,7 +1225,8 @@ def real_case():
             self.e.sox.proc.wait()
             for s in cs:
                 self.assertEqual(e31.ending(s), "reset")
-            for hello in (HELLO, OTHER):
+            quick = self.e.sox_probe(self.e.target) == "reject"     # ядро до 5.9 отказать в этом месте не умеет: второй ждёт срока
+            for hello in (HELLO, OTHER) if quick else (HELLO,):
                 s, t = self.dial(), time.monotonic()
                 s.sendall(hello)
                 self.assertEqual(e31.ending(s), "reset")
