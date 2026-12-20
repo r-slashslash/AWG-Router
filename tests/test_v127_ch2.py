@@ -948,6 +948,7 @@ class StopFlushTest(unittest.TestCase):
             setattr(e, n, mock.Mock())
         e._away_host_on = lambda t, st: t.calls.append(["AWAY"])
         e._router_routes = lambda t: []
+        e.store = mock.Mock(snapshot=lambda: {"upstreams": []})
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(system, "gate_open"), \
                 mock.patch.object(system, "app_autostart_back"), mock.patch.object(dnsaway, "host_drop") as self.dropped, \
                 mock.patch.object(routernet, "flush_dns",
