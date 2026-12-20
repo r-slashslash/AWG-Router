@@ -271,7 +271,7 @@ class KernelModTest(unittest.TestCase):
             self.assertEqual(kernelmod.start()["state"], "running")
         run = calls[-1]
         self.assertEqual(run[:3], ["systemd-run", "--unit", kernelmod.UNIT])
-        self.assertIn('AWGR_YES=y bash "/opt/awg-router/install.sh" --install-kernel', run[-1])
+        self.assertIn('AWGR_YES=y AWGR_WHY=1 bash "/opt/awg-router/install.sh" --install-kernel', run[-1])   # why= — доп. задача 2026-12-21
         self.assertIn('echo "exit=$?" >>"/opt/awg-router/data/kernel.log"', run[-1])
         with open(kernelmod.LOG, "a") as f:
             f.write("  ✗ The module did not build\nexit=1\n")

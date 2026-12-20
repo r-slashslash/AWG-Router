@@ -504,7 +504,7 @@ class KernelInstallTest(unittest.TestCase):
         e = {"PATH": self.bin + ":/usr/bin:/bin", "AWGR_SYS": self.sys, "AWGR_OS_RELEASE": osr, "LOG": self.log,
              "AWGR_MODLOAD": self.modload, "AWGR_MODBLOCK": os.path.join(self.tmp, "modprobe.d", "block.conf"),
              "AWGR_PANIC_CONF": os.path.join(self.tmp, "sysctl.d", "panic.conf"),
-             "NEWVER": newver, "VIRT": virt, "AWGR_YES": yes, **env}
+             "NEWVER": newver, "VIRT": virt, "AWGR_YES": yes, "AWGR_BOOT": os.path.join(self.tmp, "boot"), **env}
         p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=e, timeout=30)
         calls = pathlib.Path(self.log).read_text() if os.path.exists(self.log) else ""
         return p.returncode, p.stdout, calls
