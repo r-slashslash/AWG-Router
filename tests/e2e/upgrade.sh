@@ -6,10 +6,12 @@
 #   2. проверяет панель через API и заводит клиента;
 #   3. запускает `awg-router update` — оно ставит последний опубликованный релиз;
 #   4. проверяет: образ панели скачан, а не собран; версия — последняя; клиент и сервер AWG на месте;
-#   5. с E2E_BACK=1 — весь круг, который проходят люди: настоящий клиент AmneziaWG ходит к сайту — напрямую и через выход SOCKS5, прокси SOCKS5 включён → откат на
+#   5. с E2E_BACK=1 — весь круг, который проходят люди: настоящий клиент AmneziaWG ходит к сайту — напрямую, через выход SOCKS5 и через
+#      выход с обычным WireGuard, прокси SOCKS5 включён → откат на
 #      E2E_FROM (от новой версии не осталось ничего) → снова вперёд (всё вернулось) → «удалить всё» (на машине ничего нашего). После
-#      каждого шага клиент доходит до сайта, «Блокировать» в панели его останавливает, а через выход сайт видит адрес прокси и
-#      только его (1.27.0: выходы SOCKS5 ведёт своя программа панели, до неё — hev). Только одноразовая машина.
+#      каждого шага клиент доходит до сайта, «Блокировать» в панели его останавливает, а через выход сайт видит адрес выхода и
+#      только его (1.27.0: выходы SOCKS5 ведёт своя программа панели, до неё — hev; выходы с обычным WireGuard — WireGuard ядра, до
+#      неё — движок AmneziaWG). Только одноразовая машина.
 #
 # Запуск от root на одноразовой машине (машина GitHub Actions) или на тестовом сервере:
 #   E2E_MODE=container|host  E2E_FROM=previous|latest|vX.Y.Z  E2E_CLEANUP=1  E2E_BACK=1  bash tests/e2e/upgrade.sh
@@ -69,6 +71,7 @@ esac
 [ -n "$FROM" ] || fail "no previous release"
 ver_ge() { [ "$(printf '%s\n%s\n' "${2#v}" "${1#v}" | sort -V | head -1)" = "${2#v}" ]; }   # $1 >= $2
 ok "from $FROM to $LATEST, AmneziaWG: $MODE"
+new_layout() { ver_ge "$1" 1.27.0; }       # маршрутизатор, серверы WireGuard и SOCKS5, свои дороги выходов
 BACK="${E2E_BACK:-0}"
 
 # ---------------------------------------------------------------- установка прошлой версии
@@ -151,7 +154,7 @@ BOX=$(srv_box || true)
 # Клиент AmneziaWG (amneziawg-go и awg — из образа панели) и сайт — в своих сетевых пространствах: их не трогают ни панель, ни Docker.
 # Адрес сайта — не из частных сетей: к частным панель пускает мимо правил
 CLI=e2e-cli; SITE=198.51.100.80; ANSWER="e2e-site-answer"
-WHO=198.51.100.81; PROXY=198.51.101.2; EXIT=""      # WHO отвечает адресом того, кто пришёл; прокси SOCKS5 — в своей сети
+WHO=198.51.100.81; PROXY=198.51.101.2; WGX=198.51.101.3; EXIT=""; WGEXIT=""   # WHO отвечает адресом того, кто пришёл; прокси SOCKS5 и сервер выхода WireGuard — в своей сети
 CLIW=$(mktemp -d)       # ключ клиента — не в папку журналов: её видят все
 client_up() {
   local w="$CLIW" port
@@ -171,6 +174,13 @@ client_up() {
   ip netns exec e2e-site ip addr add "$WHO/24" dev e2es1
   setsid ip netns exec e2e-site python3 "$HERE/../e2e_servers.py" http site "$WHO" >/dev/null 2>&1 &
   setsid ip netns exec e2e-px python3 "$HERE/../e2e_servers.py" socks "$PROXY" 1080 e2e-user e2e-pass >/dev/null 2>&1 &
+  # сервер выхода WireGuard: amneziawg-go без маскировки — для выхода обычный WireGuard; к сайту выпускает своим адресом
+  for n in s c; do (umask 077; "$w/awg" genkey >"$w/x$n"; "$w/awg" pubkey <"$w/x$n" >"$w/x$n.pub"); done
+  (umask 077; printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.252.0.2/32\n' "$(cat "$w/xs")" "$(cat "$w/xc.pub")" >"$w/x.conf")
+  ip netns exec e2e-px "$w/awg-go" e2ex >"$w/xgo.log" 2>&1; sleep 1
+  ip netns exec e2e-px "$w/awg" setconf e2ex "$w/x.conf" || return 1
+  ip netns exec e2e-px sh -c "ip addr add $WGX/24 dev e2ep1; ip addr add 10.252.0.1/24 dev e2ex; ip link set e2ex up; sysctl -qw net.ipv4.ip_forward=1
+    iptables -t nat -A POSTROUTING -s 10.252.0.0/24 -o e2ep1 -j SNAT --to-source $WGX" || return 1
   # проверка прокси панелью ходит через него в интернет; к сайту прокси приходит своим адресом
   iptables -t nat -A POSTROUTING -s "$PROXY" ! -d 198.51.100.0/24 -j MASQUERADE
   api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$pk")/config" | jq_py 'd["conf"]' >"$w/orig.conf"
@@ -202,20 +212,39 @@ vpn_check() { # $1 после чего: клиент доходит до сай�
   ok "$1: the panel's Block stops it"
   exit_check "$1"
 }
-exit_check() { # $1 после чего: через выход SOCKS5 сайт видит адрес прокси и ни разу — другой
-  local i w good=0
-  if [ -z "$EXIT" ]; then
-    EXIT=$(api POST upstreams "{\"name\": \"e2e-exit\", \"config\": \"socks5://e2e-user:e2e-pass@$PROXY:1080\", \"fallback\": \"block\"}" | jq_py 'd["id"]')
-    [ -n "$EXIT" ] || fail "$1: could not add a SOCKS5 exit"
-  fi
-  api PUT routing "{\"default\": \"up:$EXIT\", \"rules\": []}" >/dev/null || fail "$1: could not send everything to the SOCKS5 exit"
-  for i in $(seq 1 60); do [ "$(who)" = "site from $PROXY" ] && { good=1; break; }; sleep 2; done
-  [ "$good" = 1 ] || fail "$1: the client doesn't get through the SOCKS5 exit"
-  for i in $(seq 1 10); do
-    w=$(who); [ -z "$w" ] || [ "$w" = "site from $PROXY" ] || fail "$1: the client went past the SOCKS5 exit"
-  done
-  ok "$1: through the SOCKS5 exit the site sees the proxy"
+exit_check() { # $1 после чего: через выход SOCKS5 и через выход WireGuard сайт видит адрес выхода и ни разу — другой
+  [ -n "$EXIT" ] || EXIT=$(api POST upstreams "{\"name\": \"e2e-exit\", \"config\": \"socks5://e2e-user:e2e-pass@$PROXY:1080\", \"fallback\": \"block\"}" | jq_py 'd["id"]')
+  [ -n "$EXIT" ] || fail "$1: could not add a SOCKS5 exit"
+  [ -n "$WGEXIT" ] || WGEXIT=$(api POST upstreams "$(python3 -c 'import json, sys; k, p, ep = sys.argv[1:]
+print(json.dumps({"name": "e2e-wgexit", "fallback": "block", "config": f"[Interface]\nPrivateKey = {k}\nAddress = 10.252.0.2/32\n\n[Peer]\nPublicKey = {p}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {ep}\nPersistentKeepalive = 25\n"}))' \
+    "$(cat "$CLIW/xc")" "$(cat "$CLIW/xs.pub")" "$PROXY:51820")" | jq_py 'd["id"]')
+  [ -n "$WGEXIT" ] || fail "$1: could not add a WireGuard exit"
+  through "$1" SOCKS5 "$EXIT" "$PROXY"
+  through "$1" WireGuard "$WGEXIT" "$WGX"
+  wgexit_kind "$1"
   api PUT routing '{"default": "direct", "rules": []}' >/dev/null || fail "$1: could not set Direct in the panel"
+}
+through() { # $1 после чего, $2 вид выхода, $3 его id, $4 адрес, который должен видеть сайт
+  local i w good=0
+  api PUT routing "{\"default\": \"up:$3\", \"rules\": []}" >/dev/null || fail "$1: could not send everything to the $2 exit"
+  for i in $(seq 1 60); do [ "$(who)" = "site from $4" ] && { good=1; break; }; sleep 2; done
+  [ "$good" = 1 ] || fail "$1: the client doesn't get through the $2 exit"
+  for i in $(seq 1 10); do
+    w=$(who); [ -z "$w" ] || [ "$w" = "site from $4" ] || fail "$1: the client went past the $2 exit"
+  done
+  ok "$1: through the $2 exit the site sees the exit's address"
+}
+wgexit_kind() { # $1 после чего: с 1.27.0 выход с обычным WireGuard — на WireGuard ядра (есть в ядре), до неё — на движке AmneziaWG
+  local i dev kind want=wireguard net=()
+  dev=$(api GET state | jq_py "next(u['iface'] for u in d['upstreams'] if u['id'] == '$WGEXIT')")
+  # где туннели выходов: у маршрутизатора (1.27.0), в контейнере сервера (до неё) или на хосте
+  for i in awg-router-net amnezia-awg2; do
+    [ "$MODE" = container ] && docker container inspect "$i" >/dev/null 2>&1 && { net=(nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$i")" -n); break; }
+  done
+  kind=$("${net[@]}" ip -d link show "$dev" 2>/dev/null | awk 'NR > 2 && $1 ~ /^(wireguard|amneziawg|tun)$/ {print $1; exit}')
+  new_layout "v$cur" && ip link add e2ewgt type wireguard 2>/dev/null && ip link del e2ewgt || want="tun|amneziawg"
+  [[ "$kind" =~ ^($want)$ ]] || fail "$1: the WireGuard exit's tunnel is «$kind», expected $want"
+  ok "$1: the WireGuard exit's tunnel is $kind"
 }
 # серверы, которых прежняя версия не знает: ключ и порт WireGuard, порт SOCKS5; слушает ли кто порт
 wg_file() { sed -n 's/^PrivateKey *= *//p;s/^ListenPort *= *//p' "$DIR/awg-server/wg/awgw0.conf" 2>/dev/null | sha256sum | cut -c1-12; }
@@ -305,7 +334,6 @@ forward() { # $1 который раз: awg-router update до $LATEST и всё
 forward "the first time"
 
 # ---------------------------------------------------------------- откат, снова вперёд, удаление (E2E_BACK=1; решения Ч, Ч4а.10)
-new_layout() { ver_ge "$1" 1.27.0; }       # маршрутизатор, серверы WireGuard и SOCKS5
 servers_on() { # WireGuard и SOCKS5 работают: вход или служба, порты слушают
   local i wg socks srv
   for i in $(seq 1 45); do
