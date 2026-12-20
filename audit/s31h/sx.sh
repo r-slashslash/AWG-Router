@@ -10,9 +10,10 @@ wgx_up() { # выходной сервер: WireGuard ядра, без него 
     printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.3/32\n' "$(cat "$k.c2.pub")"
     printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.4/32\n' "$(cat "$k.c3.pub")"; } >"$k.conf"; chmod 600 "$k".*
   if ip netns exec upx ip link add wgx type wireguard 2>/dev/null && command -v wg >/dev/null; then ip netns exec upx wg setconf wgx "$k.conf"
-  else ip netns exec upx ip link del wgx 2>/dev/null; ip netns exec upx "${SXBIN:-/usr/local/bin/f2-}awg-go" wgx >/dev/null 2>&1; sleep 1; ip netns exec upx "${SXBIN:-/usr/local/bin/f2-}awg" setconf wgx "$k.conf"; fi
+  elif ip netns exec upx ip link del wgx 2>/dev/null; ip netns exec upx ip link add wgx type amneziawg 2>/dev/null; then ip netns exec upx "${SXBIN:-/usr/local/bin/f2-}awg" setconf wgx "$k.conf"      # без маскировки — обычный WireGuard
+  else ip netns exec upx "${SXBIN:-/usr/local/bin/f2-}awg-go" wgx >/dev/null 2>&1; sleep 1; ip netns exec upx "${SXBIN:-/usr/local/bin/f2-}awg" setconf wgx "$k.conf"; fi
   ip netns exec upx sh -c "ip addr add 10.97.0.1/24 dev wgx; ip link set wgx up; sysctl -qw net.ipv4.ip_forward=1; iptables -t nat -A POSTROUTING -s 10.97.0.0/24 -o px1 -j MASQUERADE"
-  res "sx: the exit server runs on $(ip netns exec upx ip -d link show wgx | grep -oE '^ +(wireguard|tun)' | tr -d ' ')"
+  res "sx: the exit server runs on $(ip netns exec upx ip -d link show wgx | grep -oE '^ +(wireguard|amneziawg|tun)' | tr -d ' ')"
 }
 wgx_conf() { # $1 c1|c2, $2 адрес → конфиг обычного WireGuard строкой JSON
   python3 -c 'import json, sys; k, a, s, ep = sys.argv[1:]; print(json.dumps(f"[Interface]\nPrivateKey = {k}\nAddress = {a}/32\nDNS = 1.1.1.1\nMTU = 1380\n\n[Peer]\nPublicKey = {s}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {ep}:51820\nPersistentKeepalive = 5\n"))' \
