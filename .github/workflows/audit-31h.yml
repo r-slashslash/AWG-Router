@@ -1,10 +1,10 @@
 # ВРЕМЕННЫЙ стенд этапа 3.1, часть 3г: выходы SOCKS5 на путях обновления, отката, удаления и смены режима (audit/s31h/sx.sh на стенде
 # установщика audit/m6). Какие задания идут — слово в сообщении коммита: «go:<id>,<id>;» или «go:all;» (список — audit/s31h/jobs.json).
 # Удалить с веткой audit-tmp-31h; метки audit-31h-* в ghcr.io — владелец.
-name: audit-31h
+name: audit-31i
 on:
   push:
-    branches: [audit-tmp-31h]
+    branches: [audit-tmp-31i-st]
 permissions:
   contents: read
 jobs:
@@ -49,8 +49,8 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
-          for i in 1 2 3; do docker build -q -t "$r:audit-31h-panel" . && break; [ $i = 3 ] && exit 1; sleep 30; done
-          printf 'FROM %s\nRUN echo another >/another\n' "$r:audit-31h-panel" | docker build -q -t "$r:audit-31h-panelx" -
+          for i in 1 2 3; do docker build -q -t "$r:audit-31i-panel" . && break; [ $i = 3 ] && exit 1; sleep 30; done
+          printf 'FROM %s\nRUN echo another >/another\n' "$r:audit-31i-panel" | docker build -q -t "$r:audit-31i-panelx" -
           # panellate: 40 с работает как настоящая (ставит свои правила и программы), потом падает до status.json
           rm -rf /tmp/pl && mkdir /tmp/pl && cp app/main.py /tmp/pl/
           python3 - /tmp/pl/main.py <<'PY'
@@ -62,11 +62,11 @@ jobs:
           t = t.replace(old, "    import time as _t\n    _t.sleep(40)\n    print('stand: the late panel dies before status.json', flush=True)\n    os._exit(1)\n")
           open(p, "w").write(t)
           PY
-          printf 'FROM %s\nCOPY main.py /opt/awg-router/app/main.py\nRUN rm -rf /opt/awg-router/app/__pycache__/main.*\n' "$r:audit-31h-panel" >/tmp/pl/Dockerfile
-          docker build -q -t "$r:audit-31h-panellate" /tmp/pl
+          printf 'FROM %s\nCOPY main.py /opt/awg-router/app/main.py\nRUN rm -rf /opt/awg-router/app/__pycache__/main.*\n' "$r:audit-31i-panel" >/tmp/pl/Dockerfile
+          docker build -q -t "$r:audit-31i-panellate" /tmp/pl
           for t in panel panelx panellate; do
-            for i in 1 2 3; do docker push -q "$r:audit-31h-$t" >/dev/null && break; sleep 10; done
-            echo "$t=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-31h-$t" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+            for i in 1 2 3; do docker push -q "$r:audit-31i-$t" >/dev/null && break; sleep 10; done
+            echo "$t=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-31i-$t" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
           done
           cat "$GITHUB_OUTPUT"
 

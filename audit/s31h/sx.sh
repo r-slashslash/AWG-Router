@@ -1,4 +1,31 @@
 # shellcheck shell=bash
+# ЧАСТЬ 4 (ветка audit-tmp-31i-st): те же цепочки, но выход — обычный WireGuard (SXK=wg, по умолчанию): вместо прокси в сети upx — сервер WireGuard,
+# который выпускает к сайту своим адресом $PX. SXK=socks — как в части 3г. VAR=nokern — модуль wireguard спрятан (OpenVZ, LXC).
+SXK="${SXK:-wg}"
+wgx_up() { # выходной сервер: WireGuard ядра, без него — amneziawg-go без маскировки
+  local i k="$LOGS/wgx"; ip netns exec upx ip link show wgx >/dev/null 2>&1 && return 0
+  [ -s "$k.c2.pub" ] || for i in s c1 c2; do docker exec awg-router awg genkey >"$k.$i"; docker exec -i awg-router awg pubkey <"$k.$i" >"$k.$i.pub"; done
+  { printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n' "$(cat "$k.s")"
+    printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.2/32\n' "$(cat "$k.c1.pub")"
+    printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.3/32\n' "$(cat "$k.c2.pub")"; } >"$k.conf"; chmod 600 "$k".*
+  if ip netns exec upx ip link add wgx type wireguard 2>/dev/null && command -v wg >/dev/null; then ip netns exec upx wg setconf wgx "$k.conf"
+  else ip netns exec upx ip link del wgx 2>/dev/null; ip netns exec upx /usr/local/bin/f2-awg-go wgx >/dev/null 2>&1; sleep 1; ip netns exec upx /usr/local/bin/f2-awg setconf wgx "$k.conf"; fi
+  ip netns exec upx sh -c "ip addr add 10.97.0.1/24 dev wgx; ip link set wgx up; sysctl -qw net.ipv4.ip_forward=1; iptables -t nat -A POSTROUTING -s 10.97.0.0/24 -o px1 -j MASQUERADE"
+  res "sx: the exit server runs on $(ip netns exec upx ip -d link show wgx | grep -oE '^ +(wireguard|tun)' | tr -d ' ')"
+}
+wgx_conf() { # $1 c1|c2, $2 адрес → конфиг обычного WireGuard строкой JSON
+  python3 -c 'import json, sys; k, a, s, ep = sys.argv[1:]; print(json.dumps(f"[Interface]\nPrivateKey = {k}\nAddress = {a}/32\nDNS = 1.1.1.1\nMTU = 1380\n\n[Peer]\nPublicKey = {s}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {ep}:51820\nPersistentKeepalive = 5\n"))' \
+    "$(cat "$LOGS/wgx.$1")" "$2" "$(cat "$LOGS/wgx.s.pub")" "$PX"
+}
+wg_hide() { # ядро без WireGuard: убрать сам файл модуля (запрет в modprobe.d вход WireGuard обходит)
+  local f; ip -o link show type wireguard | awk -F': ' '{print $2}' | while read -r f; do ip link del "$f"; done; modprobe -r wireguard 2>/dev/null
+  f=$(modinfo -F filename wireguard 2>/dev/null); [ -f "$f" ] && mv "$f" /root/wg.hidden && depmod
+  ip link add wgt type wireguard 2>/dev/null && { ip link del wgt; res "sx: FAIL WireGuard is still in the kernel"; } || res "sx: no WireGuard in the kernel"
+}
+sx_kinds() { # $1 где → «имя выхода=вид туннеля» у двух выходов стенда
+  local n i; for n in sox sox-nologin; do i=$(api GET state 2>/dev/null | jqp "next((u['iface'] for u in d['upstreams'] if u['name'] == '$n'), '')" 2>/dev/null); [ -n "$i" ] || continue
+    printf '%s=%s ' "$i" "$(sx_ns "$1" ip -d link show "$i" 2>/dev/null | grep -oE '^ +(wireguard|amneziawg|tun)' | head -1 | tr -d ' ')"; done
+}
 # ВРЕМЕННЫЙ стенд этапа 3.1, часть 3г: выход SOCKS5 у людей на путях обновления, отката, удаления и смены режима — на настоящем установщике.
 # Подключается из audit/m6/st.sh. Прокси — своя сеть upx (198.51.100.2: :1080 с логином, :1081 без), сайт — S3, S4, S5 в сети usite.
 # Клиенты (amneziawg-go, каждый в своей сети):
@@ -36,10 +63,10 @@ table inet sxcnt {
 NFT
   # режим хоста: сайт за своим интерфейсом, а MASQUERADE сервера — только на интерфейс интернета; здесь — так же, как там
   if hmode || [ -f "$HOSTCONF" ]; then for i in $S3 $S4 $S5 $S6; do sx_nat 10.8.0.0/16 -d "$i"; done; fi
-  pgrep -f "e2e_servers.py socks $PX 1080" >/dev/null || for i in "1080 sxuser sxpass sx.test=$S4" "1081"; do
+  if [ "$SXK" = wg ]; then wgx_up; else pgrep -f "e2e_servers.py socks $PX 1080" >/dev/null || for i in "1080 sxuser sxpass sx.test=$S4" "1081"; do
     # shellcheck disable=SC2086
     nohup ip netns exec upx python3 "$SRC/tests/e2e_servers.py" socks "$PX" $i >>"$LOGS/px.log" 2>&1 &
-  done
+  done; fi
   pgrep -f "sxsite.py $PX" >/dev/null || nohup ip netns exec usite python3 "$SXH/sxsite.py" "$PX" "$LOGS/sx-foreign.log" "$S3" "$S4" "$S5" "$S6" >"$LOGS/sxsite.log" 2>&1 &
   touch "$LOGS/sx-foreign.log"; sleep 1
 }
@@ -86,9 +113,10 @@ PY
 }
 sx_q() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
 sx_up() { # выход SOCKS5, список сайтов, три клиента; ждать, пока выход работает
-  local u1 l1 l2 t; sx_net
-  u1=$(api POST upstreams "{\"name\": \"sox\", \"config\": \"socks5://sxuser:sxpass@$PX:1080\", \"fallback\": \"block\"}" | jqp 'd["id"]')
-  api POST upstreams "{\"name\": \"sox-nologin\", \"config\": \"socks5://$PX:1081\", \"fallback\": \"direct\"}" | jqp 'd["id"]' >"$LOGS/sx-u2"
+  local u1 l1 l2 t c1="\"socks5://sxuser:sxpass@$PX:1080\"" c2="\"socks5://$PX:1081\""; sx_net
+  [ "$SXK" = wg ] && { c1=$(wgx_conf c1 10.97.0.2); c2=$(wgx_conf c2 10.97.0.3); }
+  u1=$(api POST upstreams "{\"name\": \"sox\", \"config\": $c1, \"fallback\": \"block\"}" | jqp 'd["id"]')
+  api POST upstreams "{\"name\": \"sox-nologin\", \"config\": $c2, \"fallback\": \"direct\"}" | jqp 'd["id"]' >"$LOGS/sx-u2"
   l1=$(api POST lists '{"kind": "domains", "source": "sx.test", "name": "sx"}' | jqp 'd["id"]'); echo "$u1" >"$LOGS/sx-u1"; echo "$l1" >"$LOGS/sx-l1"
   l2=$(api POST lists '{"kind": "domains", "source": "sd.test", "name": "sd"}' | jqp 'd["id"]')
   res "sx: exit $u1, second exit $(cat "$LOGS/sx-u2"), list $l1"
@@ -133,7 +161,7 @@ sx_ns() { # $1 host | имя контейнера, остальное — ком
   local w=$1; shift; if [ "$w" = host ]; then "$@"; else in_ns "$w" "$@"; fi
 }
 sx_left() { # $1 метка, $2 gone — от 1.27.0 не должно остаться ничего; before — есть дорога 1.27.0; was — выходы 1.26.0 (hev)
-  local w where rules tabs loc inp prog ports bad=""
+  local w where rules tabs loc inp prog ports bad="" links kinds seen=""
   if hmode || [ ! -f "$DIR/.env" ] || ! docker container inspect awg-router >/dev/null 2>&1; then where="host"; else where=""; fi
   for w in awg-router-net amnezia-awg2; do [ "$(docker container inspect -f '{{.State.Running}}' "$w" 2>/dev/null)" = true ] && where="$where $w"; done
   [ -n "$where" ] || where=host
@@ -145,12 +173,23 @@ sx_left() { # $1 метка, $2 gone — от 1.27.0 не должно оста�
     inp=$(sx_ns "$w" iptables -S INPUT 2>/dev/null | grep -c '0x2000/0xffffff00')
     ports=$(sx_ns "$w" ss -Hltn 2>/dev/null | awk '{print $4}' | grep -cE '^127\.0\.0\.1:1(0[5-9]|1[0-9]|2[0-4])[0-9][0-9]$')
     res "$1: sx state in $w: rules=[$rules] tables=[$tabs] INPUT-marks=$inp program-ports=$ports conntrack=[$(sx_ns "$w" python3 "$SXH/sxct.py" 2>&1 | tail -1 | cut -c1-200)] nft=[$(sx_ns "$w" nft list tables 2>/dev/null | awk '{print $2":"$3}' | grep awgr | tr '\n' ' ')]"
+    if [ "$SXK" = wg ]; then
+      links=$(sx_ns "$w" ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^awgr([0-9]+|-wg)' | tr '\n' ' '); kinds=$(sx_kinds "$w")
+      res "$1: sx tunnels in $w: [$links] of the stand's exits: [$kinds]"; seen="$seen$kinds"
+      [ "$2" = gone ] && [ -n "$links" ] && bad="$bad tunnels@$w"; case "$links" in *awgr-wg*) bad="$bad probe@$w" ;; esac
+    fi
     if [ "$2" != before ]; then
       echo "$rules" | grep -q 19990 && bad="$bad 19990@$w"; [ "$loc" != 0 ] && bad="$bad local-default@$w"; [ "$inp" != 0 ] && bad="$bad INPUT@$w"
       [ "$ports" != 0 ] && bad="$bad ports@$w"
       [ "$2" = gone ] && [ -n "$rules$tabs" ] && bad="$bad rules-or-tables@$w"
     fi
   done
+  if [ "$SXK" = wg ] && [ "$2" != gone ]; then   # 1.27.0 — WireGuard ядра (VAR=nokern — amneziawg-go), 1.26.0 — движок AmneziaWG
+    case "$2/${VAR:-}/$(echo "$seen" | grep -oE '=(wireguard|amneziawg|tun)' | sort -u | tr -d '\n')" in
+      before/nokern/=tun|before/*/=wireguard|was/*/=tun|was/*/=amneziawg) res "$1: sx PASS the tunnels are of the right kind: $seen" ;;
+      *) res "$1: FAIL SX-KIND: [$seen]" ;;
+    esac
+  fi
   prog=$(pgrep -af 'socksout\.py|hev-socks5-tunnel' | grep -v pgrep | awk '{for (i = 2; i <= NF; i++) if ($i ~ /socksout\.py|hev-socks5-tunnel$/) print $i}' | sed 's,.*/,,' | sort | uniq -c | tr -s ' ' | tr '\n' ';')
   res "$1: sx programs: [$prog] exits: $(api GET state 2>/dev/null | jqp '[(u["name"], (u.get("health") or {}).get("state"), (u.get("health") or {}).get("healthy"), (u.get("traffic") or {}).get("month")) for u in d["upstreams"]]' 2>/dev/null | cut -c1-400)"
   [ "$2" != before ] && case "$prog" in *socksout*) bad="$bad socksout" ;; esac
@@ -206,14 +245,18 @@ sx_uninst() { # $1 keep|remove: удаление; после keep сервер �
 
 sx_chain() {
   local t p
+  [ "${VAR:-}" = nokern ] && wg_hide
   case "$1" in
     sxup)
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_left "1.26.0" was; sx_probe "1.26.0"; sx_mem "1.26.0"
       sx_upd br 1.27.0 before
-      sx_again "the program of the exits killed" 60 pkill -9 -f 'python3 .*socksout\.py'
+      if [ "$SXK" = wg ]; then sx_again "the tunnel of the exit deleted" 60 sx_ns "$(hmode && echo host || echo awg-router-net)" ip link del "$(sx_kinds host | cut -d= -f1)"
+        sx_again "the panel killed" 120 eval 'docker kill awg-router >/dev/null; sleep 8; docker start awg-router'
+        sx_again "the AmneziaWG server restarted" 120 eval 'if hmode; then systemctl restart awg-quick@awg0; else docker restart amnezia-awg2; fi'
+      else sx_again "the program of the exits killed" 60 pkill -9 -f 'python3 .*socksout\.py'; fi
       sx_again "the domain handler killed" 60 pkill -9 -f 'python3 .*sniproxy\.py'
       sx_again "the panel restarted" 120 docker restart awg-router
-      p=$(pgrep -f 'python3 .*socksout\.py' | head -1); sx_again "the program hung" 90 kill -STOP "$p"
+      [ "$SXK" = wg ] || { p=$(pgrep -f 'python3 .*socksout\.py' | head -1); sx_again "the program hung" 90 kill -STOP "$p"; }
       if hmode; then sx_again "iptables -F INPUT" 90 iptables -F INPUT; else sx_again "the router restarted" 120 docker restart awg-router-net; fi
       sx_base; sx_reboot; t=$(sx_wait 240) && res "sx reboot: all through the proxy (${t}s)" || res "sx reboot: FAIL not through the proxy in 240s: $(sx_say)"; sleep 10; sx_win "reboot"
       sx_upd rel 1.26.0 was
