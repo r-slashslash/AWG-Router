@@ -11,7 +11,7 @@ import time
 
 from .. import config, ctflush, nftgen, shaping, socksinput, system
 from ..i18n import Msg
-from .common import APP_DIR, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, _trim_log, clock, log
+from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, _trim_log, clock, log
 
 SOCKSOUT = os.path.join(APP_DIR, "socksout.py")
 CTFLUSH = os.path.join(APP_DIR, "ctflush.py")
@@ -60,12 +60,29 @@ def input_rule(t: system.Target, op: str) -> None:
         log.info("input rule of SOCKS5 exits: %s", e)
 
 
+def own_input_drop(t: system.Target) -> None:
+    """Откат ниже 1.27.0 в режиме хоста: разрешения DNS на сервере и посредника правил по доменам в INPUT (SniMixin._input_rule) на
+    интерфейсах WireGuard и SOCKS5 — прочь: прежняя версия этих интерфейсов не знает, и строки оставались до перезагрузки (тестовый
+    VPS, этап 3.1, часть 4). Строки awg0 — её же, она их и ведёт."""
+    if config.DRY_RUN:
+        return
+    cmds = [f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule} || break; done"
+            for ifn in (config.WG_IFACE, config.SOCKS_IFACE)
+            for proto, port in (("udp", DNS_PORT), ("tcp", DNS_PORT), ("tcp", int(config.SNI_PROXY_PORT)))
+            for rule in [f"INPUT -i {ifn} -p {proto} --dport {port} -j ACCEPT"]]
+    try:
+        t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)], check=False, timeout=30)
+    except Exception as e:  # noqa: BLE001
+        log.info("input rules of WireGuard and SOCKS5: %s", e)
+
+
 def leave_host(t: system.Target) -> None:
     """Откат ниже 1.27.0 в режиме хоста: то от дороги выходов SOCKS5, чего прежняя версия не знает и не уберёт до перезагрузки, —
-    разрешение в INPUT, «к подсетям клиентов — основная таблица» и «всё — этот сервер» в таблицах выходов. Сами таблицы и их ip rule
+    разрешение в INPUT (и DNS с посредником у WireGuard и SOCKS5 — own_input_drop), «к подсетям клиентов — основная таблица» и «всё — этот сервер» в таблицах выходов. Сами таблицы и их ip rule
     остаются, в них — только «некуда»: пока прежняя панель не поднимет свои туннели, пакет с меткой выхода не уйдёт никуда. Правила
     nftables стоят до прежней панели: программы нет, и клиентам таких выходов — отказ. Повторно — безвредно."""
     input_rule(t, "del")
+    own_input_drop(t)
     p = t.ns(["ip", "-j", "rule", "show"], check=False)
     try:
         prios = [int(r.get("priority") or 0) for r in json.loads(p.stdout or "[]")]

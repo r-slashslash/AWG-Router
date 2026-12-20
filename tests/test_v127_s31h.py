@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -179,8 +180,9 @@ case "$op" in -C) [ -n "$n" ] ;; -D) [ -n "$n" ] && sed -i "${n}d" "$ST/input" ;
     def test_the_shell_takes_it_away(self):
         self.put("rules", self.ROAD)
         rule = "INPUT -i {} -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT\n"
-        other = "INPUT -i awg0 -p udp --dport 53 -j ACCEPT\n"
-        self.put("input", rule.format("awg0") * 2 + other + rule.format("awgw0") + rule.format("awgs0"))
+        other = "INPUT -i awg0 -p udp --dport 53 -j ACCEPT\nINPUT -i awg0 -p tcp --dport 10443 -j ACCEPT\nINPUT -i awgw0 -p tcp --dport 22 -j ACCEPT\n"
+        ours = "".join(f"INPUT -i {i} -p {p} -j ACCEPT\n" for i in ("awgw0", "awgs0") for p in ("udp --dport 53", "tcp --dport 53", "tcp --dport 10443"))
+        self.put("input", rule.format("awg0") * 2 + other + ours * 2 + rule.format("awgw0") + rule.format("awgs0"))
         for _ in (1, 2):                                # повторно — безвредно
             self.assertEqual(self.sh(sh_fn("exits_down") + "exits_down; echo rc=$?\n").stdout, "rc=0\n")
             self.assertEqual(self.get("input"), other)
@@ -198,6 +200,21 @@ case "$op" in -C) [ -n "$n" ] ;; -D) [ -n "$n" ] && sed -i "${n}d" "$ST/input" ;
         self.assertIn(f"iptables -I INPUT -i awg0 {spec};", cmd)
         self.assertEqual(sh_fn("exits_down").count(f'INPUT -i "$i" {spec}'), 2)
         self.assertIn(f"'^{config.RULE_PRIO_CLIENTS}:'", sh_fn("has_1270"))
+
+    def test_dns_and_handler_of_the_other_servers(self):
+        """DNS на сервере и посредник у WireGuard и SOCKS5: 1.26.0 этих интерфейсов не знает — разрешения в INPUT убирает откат; строки awg0
+        остаются (их ведёт и она). Текст — тот же, каким их ставит панель."""
+        t, put = f31.FakeT("host", "h"), f31.FakeT("host", "h")
+        with mock.patch.object(config, "DRY_RUN", False), \
+                mock.patch.object(system, "client_ifaces", lambda t: ["awg0", "awgw0", "awgs0"]):
+            sox.leave_host(t)
+            e = Engine.__new__(Engine)
+            e._input_rule(put, "add")
+            e._input_rule(put, "add", [("udp", 53), ("tcp", 53)])
+        said = lambda f, op: set(re.findall(rf"iptables -{op} (INPUT [^;|]*--dport [^;|]*ACCEPT)", " ".join(str(c[0]) for c in f.log)))  # noqa: E731
+        added = said(put, "I")
+        self.assertEqual(len(added), 9)
+        self.assertEqual(said(t, "D"), {r for r in added if "-i awg0 " not in r})
 
     def test_every_way_out(self):
         self.assertIn("\n  exits_down\n", sh_fn("router_down"))

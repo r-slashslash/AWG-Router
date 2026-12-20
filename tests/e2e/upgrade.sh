@@ -351,7 +351,7 @@ ours_left() { # что от новой версии на машине: конт�
   nft list tables 2>/dev/null | grep -E 'awgr_(out|gate|sport|away)'
   ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(awgw0|awgs0|awlink0)$'
   # дорога выходов SOCKS5 (этап 3.1): «к клиентам» ведёт main, метка выхода во входе хоста, дорога в саму машину
-  ip rule show 2>/dev/null | grep '^19990:'; iptables -S INPUT 2>/dev/null | grep -- '--mark 0x2000/0xffffff00'
+  ip rule show 2>/dev/null | grep '^19990:'; iptables -S INPUT 2>/dev/null | grep -E -- '--mark 0x2000/0xffffff00|-i awg[ws]0 '
   ip route show table all type local 2>/dev/null | grep '^local default .*table 20[0-9][0-9]'
 }
 if [ "$BACK" = 1 ]; then
