@@ -252,6 +252,43 @@ sx_engine() { # off — выходы WireGuard на движке AmneziaWG (пр
   docker restart awg-router >/dev/null; sleep 5; wait_panel 1.27.0 120 >/dev/null; sleep 10
   res "engine of WireGuard exits: $1: $(sx_kinds "$(hmode && echo host || echo awg-router-net)")"
 }
+sx_warp_del() { # устройство WARP — прочь, чем бы проверка ни кончилась; ключи — с диска
+  local w="$LOGS/warp" id tok c n; [ -s "$w/wgcf-account.toml" ] || { rm -rf "$w"; return 0; }
+  id=$(sed -nE "s/^device_id *= *['\"](.*)['\"].*/\1/p" "$w/wgcf-account.toml"); tok=$(sed -nE "s/^access_token *= *['\"](.*)['\"].*/\1/p" "$w/wgcf-account.toml")
+  for n in v0a2158 v0a1922 v0a4005 v0a2158 v0a1922; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X DELETE "https://api.cloudflareclient.com/$n/reg/$id" -H "Authorization: Bearer $tok" -H 'User-Agent: okhttp/3.12.1' -H 'CF-Client-Version: a-6.3-2158'); case "$c" in 2*) break ;; esac; sleep 5; done
+  res "sxwarp: the device at Cloudflare removed: HTTP $c ($n); asked again: HTTP $(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://api.cloudflareclient.com/v0a2158/reg/$id" -H "Authorization: Bearer $tok" -H 'User-Agent: okhttp/3.12.1' -H 'CF-Client-Version: a-6.3-2158')"
+  case "$c" in 2*) rm -rf "$w" ;; esac
+}
+sx_warp_see() { # $1 метка, $2 id выхода
+  local t p="" where; where=$(hmode && echo host || echo awg-router-net)
+  for t in $(seq 1 60); do p=$(ip netns exec usw curl -sk --max-time 6 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^warp=//p'); [ "$p" = on ] && break; sleep 2; done
+  [ "$p" = on ] && res "sxwarp: $1: PASS the client's site says warp=on (try $t)" || res "sxwarp: $1: FAIL the client's site says warp=[$p]"
+  for t in 1 2 3 4 5; do ip netns exec usw curl -sk -o /dev/null --max-time 8 -w '%{time_total} ' https://1.1.1.1/cdn-cgi/trace; done | sed "s/^/sxwarp $1: seconds per request: /"; echo
+  res "sxwarp: $1: 'Check': $(api POST probe "{\"outbound\": \"up:$2\"}" | jqp 'json.dumps({k: d.get(k) for k in ("ok", "latency_ms", "error", "_err")})' | cut -c1-200); health $(api GET state | jqp 'next(((u.get("health") or {}).get("state"), (u.get("health") or {}).get("healthy")) for u in d["upstreams"] if u["name"] == "WARP")'); kinds: $(for t in $(sx_ns "$where" ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awgr[0-9]+'); do printf '%s=%s ' "$t" "$(sx_ns "$where" ip -d link show "$t" | grep -oE '^ +(wireguard|amneziawg|tun)' | tr -d ' ')"; done)"
+}
+sx_warp() {
+  [ "${WARP_OK:-}" = yes ] || { res "sxwarp: not started: needs the owner's yes"; return 1; }
+  local w="$LOGS/warp" u t url rc
+  install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_net
+  mkdir -p "$w"; chmod 700 "$w"
+  url=$(curl -fsSL https://api.github.com/repos/ViRb3/wgcf/releases/latest | jqp 'next(a["browser_download_url"] for a in d["assets"] if a["name"].endswith("linux_amd64"))'); echo "wgcf: ${url##*/}"
+  curl -fsSL --retry 3 -o "$w/wgcf" "$url" && chmod +x "$w/wgcf" || { res "sxwarp: no wgcf"; return 1; }
+  trap 'sx_warp_del; scrub_logs "$LOGS"' EXIT
+  (cd "$w" && ./wgcf register --accept-tos >reg.log 2>&1); rc=$?; (cd "$w" && ./wgcf generate >gen.log 2>&1)
+  for t in $(sed -nE "s/^(device_id|access_token|private_key|license_key) *= *['\"](.*)['\"].*/\2/p" "$w/wgcf-account.toml" 2>/dev/null) $(sed -nE 's/^(PrivateKey|Address) *= *//p' "$w/wgcf-profile.conf" 2>/dev/null | tr ',' ' '); do echo "::add-mask::$t"; done
+  [ -s "$w/wgcf-profile.conf" ] || { res "sxwarp: FAIL no profile (register rc=$rc)"; return 1; }
+  echo "the profile's lines: $(sed -nE 's/^([A-Za-z]+) *=.*/\1/p' "$w/wgcf-profile.conf" | tr '\n' ' ')"
+  u=$(api POST upstreams "$(python3 -c 'import json, sys; print(json.dumps({"name": "WARP", "config": open(sys.argv[1]).read(), "fallback": "block"}))' "$w/wgcf-profile.conf")" | jqp 'd["id"]')
+  [ -n "$u" ] || { res "sxwarp: FAIL the panel did not take the config"; return 1; }
+  sx_cli usw 10.246.6 "{\"outbound\": \"up:$u\", \"rules_mode\": \"custom\", \"rules\": []}" - 1.1.1.1 -
+  sx_warp_see "container mode" "$u"
+  api PUT "clients/$(sx_q "$(cat "$LOGS/usw.pk")")" '{"outbound": "direct", "rules_mode": "custom", "rules": []}' >/dev/null; sleep 4
+  res "sxwarp: the same client sent Direct: warp=$(ip netns exec usw curl -sk --max-time 6 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^warp=//p') (off is right: the test sees the difference)"
+  api PUT "clients/$(sx_q "$(cat "$LOGS/usw.pk")")" "{\"outbound\": \"up:$u\", \"rules_mode\": \"custom\", \"rules\": []}" >/dev/null
+  AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh timeout 1800 bash "$DIR/install.sh" --reconfigure </dev/null >"$LOGS/sxmode-warp.log" 2>&1; res "sxwarp: to host mode rc=$? mode now $(envget AWG_MODE)"; hide_secrets "$DIR"; wait_panel 1.27.0 120 >/dev/null
+  sx_warp_see "host mode" "$u"
+  api DELETE "upstreams/$u" | cut -c1-120; sx_warp_del; trap 'scrub_logs "$LOGS"' EXIT
+}
 sx_cpu() { awk '/^cpu /{print $2+$3+$4+$7+$8}' /proc/stat; }        # занято, тиков по 10 мс
 sx_rate() { # $1 метка: закачка в 1 и 8 потоков через выход — Мбит/с и секунд процессора всей машины на гигабайт
   local r n t v b; pkill -f sxprobe.py; sleep 5
@@ -286,21 +323,7 @@ sx_chain() {
       sx_reboot; sleep 40; res "sx after a reboot without the panel: $(sx_say)"; sx_left "uninstall keep, rebooted" gone ;;
     sxrb)     # короче: только обновление, откат, вперёд
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; sx_upd rel 1.26.0 was; sx_upd br 1.27.0 before ;;
-    sxwarp)   # Cloudflare WARP (С19). ТОЛЬКО с «да» владельца: wgcf заводит у Cloudflare безымянное устройство и принимает их условия
-      [ "${WARP_OK:-}" = yes ] || { res "sxwarp: not started: needs the owner's yes"; return 1; }
-      local w="$LOGS/warp" id tok u; mkdir -p "$w"; chmod 700 "$w"
-      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_net
-      curl -fsSL --retry 3 -o "$w/wgcf" "$(curl -fsSL https://api.github.com/repos/ViRb3/wgcf/releases/latest | jqp 'next(a["browser_download_url"] for a in d["assets"] if a["name"].endswith("linux_amd64"))')" && chmod +x "$w/wgcf" || { res "sxwarp: no wgcf"; return 1; }
-      (cd "$w" && ./wgcf register --accept-tos >reg.log 2>&1 && ./wgcf generate >>reg.log 2>&1); id=$(sed -n "s/^device_id *= *'\(.*\)'/\1/p" "$w/wgcf-account.toml"); tok=$(sed -n "s/^access_token *= *'\(.*\)'/\1/p" "$w/wgcf-account.toml")
-      for t in "$id" "$tok" $(sed -n 's/^\(PrivateKey\|Address\) *= *//p' "$w/wgcf-profile.conf" | tr ',' ' '); do echo "::add-mask::$t"; done
-      [ -s "$w/wgcf-profile.conf" ] || { res "sxwarp: no profile"; return 1; }
-      u=$(api POST upstreams "$(python3 -c 'import json, sys; print(json.dumps({"name": "WARP", "config": open(sys.argv[1]).read(), "fallback": "block"}))' "$w/wgcf-profile.conf")" | jqp 'd["id"]')
-      sx_cli usw 10.246.6 "{\"outbound\": \"up:$u\", \"rules_mode\": \"custom\", \"rules\": []}" - 1.1.1.1 -
-      for t in $(seq 1 40); do p=$(ip netns exec usw curl -s --max-time 6 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^warp=//p'); [ "$p" = on ] && break; sleep 2; done
-      [ "$p" = on ] && res "sxwarp: PASS the client sees warp=on (try $t)" || res "sxwarp: FAIL warp=[$p]"
-      res "sxwarp: 'Check': $(api POST probe "{\"outbound\": \"up:$u\"}" | jqp 'json.dumps({k: d.get(k) for k in ("ok", "latency_ms", "error", "_err")})'); the tunnel: $(sx_ns "$(hmode && echo host || echo awg-router-net)" ip -d link show type wireguard | grep -oE '^[0-9]+: awgr[0-9]+' | tr '\n' ' ')"
-      t=$(ip netns exec usw curl -s -o /dev/null --max-time 20 -w '%{speed_download}' 'https://1.1.1.1/cdn-cgi/trace'); ip netns exec usw ping -c 5 -W 2 1.1.1.1 | tail -2
-      res "sxwarp: the device removed: $(curl -s -o /dev/null -w '%{http_code}' -X DELETE "https://api.cloudflareclient.com/v0a2158/reg/$id" -H "Authorization: Bearer $tok")"; rm -rf "$w" ;;
+    sxwarp) sx_warp ;;      # Cloudflare WARP (С19), только с «да» владельца
     sxfall)   # выход упал, резерв — «Напрямую»: что с уже открытыми соединениями (замер, не проверка)
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up
       api PUT "clients/$(sx_q "$(cat "$LOGS/usa.pk")")" "{\"outbound\": \"up:$(cat "$LOGS/sx-u2")\", \"rules_mode\": \"custom\", \"rules\": []}" | cut -c1-100; sleep 20
