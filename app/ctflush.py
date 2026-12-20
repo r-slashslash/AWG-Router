@@ -6,8 +6,8 @@
 или {"subnets": [сети]} — все записи отправителей из этих сетей (1.27.0: вход AmneziaWG сменил устройство — страж
 маршрутизатора встал или снят, и прежняя подмена адреса в записях соединений клиентов уже неверна); с "nonat": true —
 только записи без подмены адреса (новый маршрутизатор: пересылал без правил, Ф1-02); с "dport": порт — только записи
-к этому порту (DNS клиентов, когда сменился тот, кто отвечает, Ч1б.03: остальные соединения живут); с "marks" — только
-шедшие через эти выходы (панель ушла, этап 3.1, часть 3г).
+к этому порту (DNS клиентов, когда сменился тот, кто отвечает, Ч1б.03: остальные соединения живут); с "marks" и "nat" — только
+шедшие через эти выходы (панель ушла, этап 3.1, часть 3г): по метке и по адресу туннеля, которым подменён адрес клиента.
 путь — {"rules": [[[id списков], выход], …] (правила по адресам по порядку), "default": выход}; выход — строка
 настроек («up:id», «direct@адрес», «block», балансировка). Запись conntrack клиента (адрес отправителя — клиент) к
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
@@ -209,10 +209,11 @@ def unnatted(entries: list[dict]) -> list[dict]:
     return [e for e in entries if e.get("rdst") == e["src"]]
 
 
-def through(entries: list[dict], marks) -> list[dict]:
-    """Записи соединений, шедших через выходы с этими метками."""
-    marks = set(marks)
-    return [e for e in entries if e.get("mark", 0) & ~QUIC_CT_BIT in marks]
+def through(entries: list[dict], marks, nat=()) -> list[dict]:
+    """Записи соединений, шедших через выходы с этими метками или с подменой адреса на адрес туннеля (nat): у выходов AmneziaWG и
+    WireGuard метку записи ставят только балансировка и решение по имени, остальное видно по подмене (этап 3.1, часть 4)."""
+    marks, nat = set(marks), set(nat)
+    return [e for e in entries if e.get("mark", 0) & ~QUIC_CT_BIT in marks or (e.get("rdst") in nat and e["rdst"] != e["src"])]
 
 
 def delete(sock: socket.socket, entries: list[dict]) -> int:
@@ -245,7 +246,7 @@ def main() -> None:
             if job.get("dport"):
                 todo = [e for e in todo if e["dport"] == job["dport"]]
             if job.get("marks"):
-                todo = through(todo, job["marks"])
+                todo = through(todo, job["marks"], job.get("nat") or ())
         else:
             mine = dump(s, frozenset(job.get("clients") or {}).union(job.get("quic") or (), job.get("who") or ()))
             todo = changed(job, mine)

@@ -137,9 +137,10 @@ def kind_of(t, iface: str) -> str:
     """Чем работает туннель: wireguard, amneziawg, tun; нет интерфейса — «»."""
     p = t.ns(["ip", "-d", "-j", "link", "show", iface], check=False)
     try:
-        return ((json.loads(p.stdout or "[]") or [{}])[0].get("linkinfo") or {}).get("info_kind") or "?"
-    except (ValueError, IndexError):
-        return ""
+        links = json.loads(p.stdout or "[]")
+    except ValueError:
+        links = []
+    return (links[0].get("linkinfo") or {}).get("info_kind") or "?" if links else ""
 
 
 def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, tuple[str, str]]) -> None:
