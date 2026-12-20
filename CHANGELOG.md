@@ -78,10 +78,10 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   Mbit/s instead of 200).
 - **Exits with a WireGuard config run on the WireGuard of the Linux kernel.** An exit whose config has no AmneziaWG
   settings (most VPN services, Cloudflare WARP, a WireGuard server of your own) ran on the engine of the AmneziaWG
-  server, most often the `amneziawg-go` program. Its tunnel is now the kernel's own: through such an exit, with the
-  server on amneziawg-go, one download got 880 Mbit/s instead of 735 in host mode and 390 instead of 357 in container
-  mode on the same test machine, with 10–20% less CPU per gigabyte for the whole way. These exits no longer depend on
-  the AmneziaWG engine: switching it, or a kernel module that fails, doesn't interrupt them, they start without waiting
+  server, most often the `amneziawg-go` program. Its tunnel is now the kernel's own. With the server on amneziawg-go one
+  download through such an exit got 880 Mbit/s instead of 735 in host mode and 390 instead of 357 in container mode on
+  the same test machine, with 10–20% less CPU per gigabyte; with the server on the AmneziaWG kernel module the speed is
+  the same as before. These exits no longer depend on the AmneziaWG engine: switching it, or a kernel module that fails, doesn't interrupt them, they start without waiting
   for the AmneziaWG server, and an `amneziawg-go` that hangs doesn't hide how they are. Where the kernel has no
   WireGuard (OpenVZ, some LXC) they run as before. Nothing to set up: an update restarts each of them once, a rollback
   to 1.26.0 brings the old engine back. **Server → AmneziaWG engine** names the two apart — **AmneziaWG exits** and
