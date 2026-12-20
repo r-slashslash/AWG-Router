@@ -40,5 +40,7 @@
 {"id": "up-h-nokern", "chain": "sxup", "mode": "host", "var": "nokern"},
 {"id": "rate-c", "chain": "sxrate", "mode": "own"},
 {"id": "rate-h", "chain": "sxrate", "mode": "host"},
-{"id": "rate-c-k", "chain": "sxrate", "mode": "own", "engine": "kernel", "os": "ubuntu-24.04"}
+{"id": "rate-c-k", "chain": "sxrate", "mode": "own", "engine": "kernel", "os": "ubuntu-24.04"},
+{"id": "fall-c", "chain": "sxfall", "mode": "own"},
+{"id": "fall-h", "chain": "sxfall", "mode": "host"}
 ]

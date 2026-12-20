@@ -278,6 +278,14 @@ sx_chain() {
       sx_reboot; sleep 40; res "sx after a reboot without the panel: $(sx_say)"; sx_left "uninstall keep, rebooted" gone ;;
     sxrb)     # короче: только обновление, откат, вперёд
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; sx_upd rel 1.26.0 was; sx_upd br 1.27.0 before ;;
+    sxfall)   # выход упал, резерв — «Напрямую»: что с уже открытыми соединениями (замер, не проверка)
+      install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up
+      api PUT "clients/$(sx_q "$(cat "$LOGS/usa.pk")")" "{\"outbound\": \"up:$(cat "$LOGS/sx-u2")\", \"rules_mode\": \"custom\", \"rules\": []}" | cut -c1-100; sleep 20
+      res "sxfall: through the second exit: $(sx_say)"; sx_base
+      if [ "$SXK" = wg ]; then ip netns exec upx wg set wgx peer "$(cat "$LOGS/wgx.c2.pub")" remove; else pkill -f 'e2e_servers.py socks 198.51.100.2 1081'; fi
+      for t in $(seq 1 400); do [ "$(sx_last usa T)" = "OK 203.0.113.1" ] && break; sleep 1; done; res "sxfall: new connections go Direct after ${t}s"
+      sx_base; for t in 10 30 60; do sleep $((t > 10 ? 25 : 10)); res "sxfall: ${t}s later: $(sx_say)"; done; sx_win "sxfall: fell" direct
+      tail -n 3 "$LOGS/sx-usa.log"; grep ' L ' "$LOGS/sx-usa.log" | tail -n 5 ;;
     sxrate)   # скорость и процессор выхода: 1.26.0 и ветка, та же машина
       install_from_rel; prep 1.26.0 || return 1; sx_up
       ip netns exec usite ip addr add 203.0.113.86/24 dev usite1; chmod 755 "$SXH/nt"; nohup ip netns exec usite "$SXH/nt" site 203.0.113.86 >/dev/null 2>&1 &
