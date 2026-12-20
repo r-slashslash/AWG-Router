@@ -22,7 +22,7 @@ setup)
   for m in nft_tproxy nf_tproxy_ipv4 nft_fib_ipv4 nft_reject_ipv4 nft_queue macvlan ifb sch_htb tcp_bbr wireguard; do
     printf '%-18s ' $m; modprobe $m 2>/dev/null && echo yes || echo no; done
   ;;
-road) python3 -m unittest tests.test_v127_s31f -v ;;
+road) python3 -m unittest tests.test_v127_s31f tests.test_v127_s31g.HandRoadTest -v ;;
 domains) python3 tests/domains_socks_e2e.py ;;
 router) python3 tests/container_e2e.py router ;;
 host) (while sleep 3; do /usr/sbin/nft list tables > /dev/null 2>&1; echo "nft of this system: rc $?"; done) > /tmp/mon.log 2>&1 &

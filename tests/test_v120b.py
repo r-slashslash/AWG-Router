@@ -72,10 +72,10 @@ class SniDirectTest(unittest.TestCase):
 
         sock = Direct(fileno=conn.detach())
         browser.sendall(b"GET / HTTP/1.1\r\nHost: site.test\r\n\r\n")
-        with mock.patch.object(sniproxy, "direct_socket") as ds, mock.patch.object(sniproxy, "socks_connect") as sc:
+        with mock.patch.object(sniproxy, "direct_socket") as ds, mock.patch.object(s.exits, "give") as give:
             asyncio.run(s.client(sock))
         ds.assert_not_called()
-        sc.assert_not_called()
+        give.assert_not_called()
         self.assertEqual((s.stats["conns"], s.stats["active"], s.stats["errors"]), (0, 0, 0))
         self.assertEqual(s.stats["direct"], 1)
         browser.settimeout(3)

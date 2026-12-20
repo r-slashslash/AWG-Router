@@ -966,7 +966,7 @@ def _sniffer(rules, client_policy=None, net="10.8.1.0/24"):
     s.qflows, s.qdone, s.queue = {}, {}, FakeQueue()
     s.lists = {"dq": {"quic.test"}, "bl": {"listed.test"}}
     s.net = ipaddress.ip_network(net)
-    s.bytes, s.buckets = {}, {}
+    s.bytes, s.live, s.exits = {}, set(), sniproxy.Exits(s)
     s.cfg = {"client_policy": client_policy or {},
              "quic": {"queue": 1, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},
              "policies": {"p_global": {"mark": 0, "rules": rules}, "p_1": {"rules": []}}}
@@ -974,7 +974,7 @@ def _sniffer(rules, client_policy=None, net="10.8.1.0/24"):
 
 
 def _client(s, peer="10.8.1.2", name="listed.test", dip="192.0.2.1"):
-    """Одно перенаправленное соединение через Sniffer.client: (peek вызван, open_upstream вызван)."""
+    """Одно перенаправленное соединение через Sniffer.client: (peek вызван, соединялся с сайтом)."""
     import socket as so
     sock = mock.Mock()
     sock.getpeername.return_value = (peer, 5)
@@ -986,7 +986,7 @@ def _client(s, peer="10.8.1.2", name="listed.test", dip="192.0.2.1"):
         peeked.append(port)
         return b"x", name
     with mock.patch.object(sniproxy, "peek_name", peek), \
-            mock.patch.object(s, "open_upstream", side_effect=OSError("stop")) as up:
+            mock.patch.object(sniproxy, "direct_socket", side_effect=OSError("stop")) as up:
         asyncio.run(s.client(sock))
     return bool(peeked), up.called
 
@@ -1089,10 +1089,10 @@ class QuicAssemblerLimitsTest(unittest.TestCase):
 
 
 class SniTargetsTest(unittest.TestCase):
-    """Л2.24: выход SOCKS5, у адреса «Подключаться с адреса» которого нет номера, — блок, а не подключение с адреса
-    системы. Л2.22: настройки посредника (пароли прокси) — только для root."""
+    """Л2.24: выход SOCKS5, у адреса «Подключаться с адреса» которого нет номера, — отказ, а не подключение с адреса
+    системы: такого выхода у программы выходов нет, и взять соединение ей некуда. Л2.22: настройки посредника — только для root."""
 
-    def test_socks_exit_without_address_number_blocks(self):
+    def test_socks_exit_without_address_number_has_no_way(self):
         from app.engine import Engine
         e = Engine.__new__(Engine)
         u = {"id": "u1", "num": 3, "config": "socks5://bob:pw@198.51.100.20:1080"}
@@ -1101,10 +1101,8 @@ class SniTargetsTest(unittest.TestCase):
                                                                    "user": "bob", "password": "pw"})
         e.resolve = lambda out, st: 3
         st = {"upstreams": [u]}
-        with mock.patch.object(Engine, "exit_mark", side_effect=KeyError("addr")):
-            self.assertEqual(Engine._sni_target(e, st, "up:u1"), {"block": True})
-        with mock.patch.object(Engine, "exit_mark", return_value=0x2101):
-            self.assertEqual(Engine._sni_target(e, st, "up:u1")["socks"]["mark"], 0x2101)
+        self.assertEqual(Engine._sni_target(e, st, "up:u1"), {"exit": "u1", "acct": "u1"})
+        self.assertEqual(e._sox_exits(st), {})                  # не запущен (адрес без номера) — программа о нём не знает
 
     def test_config_root_only(self):
         h = HandlerCannotStartTest("test_alive_but_never_reached_its_loop")
@@ -1307,7 +1305,7 @@ class AddrQuicAndBalanceRulesetTest(unittest.TestCase):
         txt = nftgen.generate("awg0", {}, [], g, {}, 10443, addrs={})
         self.assertIn("chain oq_a3 {\n\t\treject with tcp reset\n\t}", txt)
         txt = nftgen.generate("awg0", {}, [], g, {}, 10443, addrs={3: {"ip": A, "dev": "eth0", "gw": "", "nat": "snat"}})
-        self.assertIn(f"chain oq_a3 {{\n\t\tmeta mark set {nftgen.addr_mark(3):#x} accept", txt)
+        self.assertIn(f"chain oq_a3 {{\n\t\tmeta mark set {nftgen.addr_mark(3):#x} ct mark set {nftgen.addr_mark(3):#x} accept", txt)
 
     def test_balance_only_running_exits(self):
         from app import nftgen

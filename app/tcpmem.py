@@ -97,10 +97,11 @@ def level(wants: list, room: float) -> float | None:
 class Ceiling:
     """Потолок одной программы. Соединение — любой объект с полями socks (его сокеты), took (сколько байт прочитано из каждого с
     прошлого просмотра), hot (False), closed и pace(номер сокета, байт/с — с какой скоростью из него читали); программа зовёт
-    add(), когда у соединения с hot == False что-то прошло."""
+    add(), когда у соединения с hot == False что-то прошло. recv=False — очередь приёма не трогать (программа без CAP_NET_ADMIN,
+    вход SOCKS5: вернуть прежнее окно было бы нечем), только отправку."""
 
-    def __init__(self, later, tcp_mem=None, usage=in_use, now=time.monotonic, cpu=time.thread_time):
-        self.later, self.usage, self.now, self.cpu = later, usage, now, cpu
+    def __init__(self, later, tcp_mem=None, usage=in_use, now=time.monotonic, cpu=time.thread_time, recv: bool = True):
+        self.later, self.usage, self.now, self.cpu, self.recv = later, usage, now, cpu, recv
         self.low = low_bound(tcp_mem)
         self.hot: list = []
         self.big: set = set()
@@ -129,6 +130,8 @@ class Ceiling:
         """Соединение с прокси открылось. Вместе с теми, что открылись только что, на сервере тесно — окно сразу малое, растёт по
         мере надобности (tick): сотня загрузок разом набирала всё, что есть, раньше, чем мы посмотрим, — ядро растит окно вдвое
         за каждый оборот."""
+        if not self.recv:
+            return
         self.fresh += 1
         each = self.low * SHARE / (self.busy + self.fresh)
         if each < ROOMY and self._set(sk, 0, int(max(2 * L_MIN, min(KEEP, each / 2)))):
@@ -138,10 +141,13 @@ class Ceiling:
         """Соединение закрывается: его сокетов больше нет."""
         self.big.discard(s)
         for sk in s.socks:
-            self.idle.pop(sk, None)
-            if self.tight:
-                self.tight.pop((sk, 0), None)
-                self.tight.pop((sk, 1), None)
+            self.leave(sk)
+
+    def leave(self, sk) -> None:
+        self.idle.pop(sk, None)
+        if self.tight:
+            self.tight.pop((sk, 0), None)
+            self.tight.pop((sk, 1), None)
 
     def spare(self, sk, used: int, buf: int, took: int, now: float) -> float:
         """Размер очереди приёма без лишнего. Лишнее — то, меньше чего в ней не бывало за последние HOLD секунд, и больше, чем
@@ -186,7 +192,8 @@ class Ceiling:
                 mine += m[0] + m[5] + max(0, m[4])        # принято, отправлено, взято впрок (бывает и меньше нуля)
                 # отправка упёрлась в наш предел — сколько ей нужно на самом деле, не видно: просит сколько дадут
                 wants += m[0], INF if m[5] >= m[3] * PRESSED and (sk, 1) in self.tight else m[5]
-                rows.append((sk, 0, m[0], m[1], self.spare(sk, m[0], m[1], took, t0)))
+                if self.recv:
+                    rows.append((sk, 0, m[0], m[1], self.spare(sk, m[0], m[1], took, t0)))
                 rows.append((sk, 1, m[5], m[3], INF))
             total += mine
             if mine >= SMALL:

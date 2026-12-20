@@ -499,37 +499,6 @@ class RatesApiTest(unittest.TestCase):
 
 
 # ----------------------------------------------------------------- sniproxy
-class BucketTest(unittest.TestCase):
-    def test_rate_and_shared(self):
-        async def go():
-            b = sniproxy.Bucket(4_000_000)              # 4 МБ/с, запас 200 КБ
-            t0 = time.monotonic()
-            # два соединения берут по 600 КБ кусками по 100 КБ из одного бака
-            async def conn():
-                for _ in range(6):
-                    await b.take(100_000)
-            await asyncio.gather(conn(), conn())
-            return time.monotonic() - t0
-        dt = asyncio.run(go())
-        self.assertGreater(dt, 0.2)                      # (1,2 МБ − запас) / 4 МБ/с ≈ 0,25 с
-        self.assertLess(dt, 1.0)
-
-    def test_reload_keeps_buckets(self):
-        d = tempfile.mkdtemp()
-        p = os.path.join(d, "sni.json")
-        with open(p, "w") as f:
-            json.dump({"listen": "127.0.0.1", "rates": {"u1": [125000, 0]}}, f)
-        s = sniproxy.Sniffer(p)
-        self.assertEqual(set(s.buckets), {("u1", 0)})
-        b = s.buckets[("u1", 0)]
-        s.reload()
-        self.assertIs(s.buckets[("u1", 0)], b)            # та же скорость — бак тот же
-        with open(p, "w") as f:
-            json.dump({"listen": "127.0.0.1", "rates": {}}, f)
-        s.reload()
-        self.assertEqual(s.buckets, {})
-
-
 class NetsTest(unittest.TestCase):
     """Nets: поиск адреса соединения в списке CIDR панели (учёт трафика без совпадения по домену)."""
 
@@ -795,6 +764,7 @@ class SniproxyProcessTest(unittest.TestCase):
         self.assertEqual(soft_now, str(hard))
 
 
+<<<<<<< HEAD
 class SharedLimitTest(unittest.TestCase):
     """Предел выхода SOCKS5 общий для туннеля (hev) и соединений посредника через прокси."""
     CAP = 2_500_000.0            # 20 Мбит/с
@@ -957,6 +927,8 @@ class SharedLimitTest(unittest.TestCase):
         self.assertNotIn(("u1", 1), s.share_state)
 
 
+=======
+>>>>>>> audit-tmp-31g
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 

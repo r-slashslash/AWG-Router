@@ -190,7 +190,7 @@ class Box:
 
     def __init__(self, exits, limits=None, listen=None, **conf):
         self.d = tempfile.mkdtemp(prefix="s31e-")
-        self.path, self.ctl = os.path.join(self.d, "out.json"), os.path.join(self.d, "c.sock")
+        self.path, self.ctl, self.hand = (os.path.join(self.d, x) for x in ("out.json", "c.sock", "h.sock"))
         self.site = (SITE, 80)
         if listen is None:
             ports: list = []
@@ -207,7 +207,7 @@ class Box:
         self.patches.append(mock.patch.object(so, "log", self.logged.append))
         self.patches[-1].start()
         self.loop = so.LOOP = asyncio.new_event_loop()
-        self.prog = so.Program(self.path, self.ctl)
+        self.prog = so.Program(self.path, self.ctl, self.hand)
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
         self.failed = self.do(self.prog.start)

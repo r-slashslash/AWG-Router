@@ -7,7 +7,7 @@
 ставит панель (часть 3б), программа сама в сети ничего не меняет и наружу открывает одно: соединения с прокси из настроек.
 
 Запускается панелью в сети цели, из панели не импортирует ничего, только стандартная библиотека:
-    nsenter -t PID -n -- python3 socksout.py --conf /run/awgr/out.json --ctl /run/awgr/out.sock
+    nsenter -t PID -n -- python3 socksout.py --conf /run/awgr/out.json --ctl /run/awgr/out.sock --hand /run/awgr/in.sock
 
 TCP — команда CONNECT и os.splice через общий запас каналов ядра: данные в программу не копируются. Сайт или прокси оборвали
 соединение — приложение сначала получает всё пришедшее, потом видит обрыв (а не обычный конец: недокачанный файл выглядел бы
@@ -20,6 +20,8 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
 ответил; пакеты — пачками (recvmmsg, sendmmsg); живому потоку «клиент ↔ сайт» — свой соединённый сокет.
 **Предел скорости** (Fair) — выхода и правила: очередь по соединениям, порциями по 5 мс предела; соединение, которое молчало,
 идёт раньше тех, что качают; UDP и TCP делят предел пополам, тихий поток UDP (звонок) проходит и тогда.
+**Посредник правил по доменам** (sniproxy.py, часть 3в) сам с прокси не говорит: соединение клиента он отдаёт сюда готовым (Link,
+сокет --hand) — с именем сайта и первыми байтами, прочитанными ради имени. Скорость, трафик и обрывы у выхода считает одно место.
 
 Настройки (файл 0600: в нём пароли прокси; перечитать — {"op": "reload"} или SIGHUP, испорченный — остаются прежние):
   {"version": 1, "beat": путь файла-пульса, "tcp_mem": [три числа ядра, страниц], "cc": "bbr",
@@ -36,12 +38,18 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
   {"op": "stats"} → {"ok": true, "exits": {id: {"up", "down" — байт с запуска, "tcp", "udp" — открыто, "fails", "error",
       "error_age", "burst"}}, "ports": [порты], "conf": отпечаток файла, …};
   {"op": "conns", "clients": [адрес]} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт сайта], …]};
+<<<<<<< HEAD
+=======
+      без соединений посредника: их путь решает имя сайта, и смену пути для них считает он сам (Link, "cut");
+>>>>>>> audit-tmp-31g
   {"op": "cut", "exits": [id], "clients": [адрес], "conns": [[клиент, сайт], …]} → {"ok": true, "cut": N} — оборвать: всё
-      через эти выходы, всё этих клиентов, эти пары. **Смена пути без cut открытое не переводит** — ни TCP, ни UDP с
+      через эти выходы, всё этих клиентов, эти пары (из conns). **Смена пути без cut открытое не переводит** — ни TCP, ни UDP с
       соединённым сокетом: ядро отдаёт пакеты ему раньше, чем спрашивает маршрут.
+"error" — последняя неудача любого соединения (и «сайт отказал»), а не здоровье выхода: его знает проверка прокси.
 Пульс — файл beat, раз в секунду, пока живы оба потока: стоит — панель перезапускает программу."""
 from __future__ import annotations
 
+import array
 import asyncio
 import collections
 import contextlib
@@ -110,6 +118,10 @@ SPOOFS = 1024                     # сокетов с адресами сайт�
 UDP_BUF = 4 << 20
 QUIET_SECS, QUIET_PART = 0.25, 8  # тихий поток UDP: за столько — не больше такой части предела
 CTL_SECS, CTL_MAX = 5.0, 262_144
+HAND_MAX = 131_072                # сообщение посредника: строка JSON и первые байты клиента (до 64 КБ)
+HAND_EVERY = 1.0                  # как часто говорить ему, сколько прошло и что кончилось
+HAND_PART = 1000                  # ключей учёта и номеров в одном сообщении
+JOIN_TRIES, JOIN_WAIT = 2, 0.005  # соединение посредника ещё не в очереди приёма: столько раз взглянуть снова, через столько
 LOG_EVERY = 60.0                  # одна и та же беда выхода — в журнал не чаще
 BEAT_STALE = 5.0                  # поток UDP стоит дольше — пульса нет
 
@@ -118,13 +130,14 @@ TCP_NOTSENT_LOWAT = 25            # в модуле socket есть не у ка
 IP_TRANSPARENT, IP_RECVORIGDSTADDR = 19, 20
 IPV6_TRANSPARENT, IPV6_RECVORIGDSTADDR = 75, 74
 IP_MTU_DISCOVER, IPV6_MTU_DISCOVER = 10, 23
+MSG_CMSG_CLOEXEC = 0x40000000
 SPLICE = getattr(os, "SPLICE_F_MOVE", 1) | getattr(os, "SPLICE_F_NONBLOCK", 2)
 LINGER0, NO_LINGER = struct.pack("ii", 1, 0), struct.pack("ii", 0, 0)
 FD_ERRORS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM})
 CMD_CONNECT, CMD_UDP = 1, 3
 REPLY = {1: "general failure", 2: "not allowed by ruleset", 3: "network unreachable", 4: "host unreachable",
          5: "connection refused", 6: "TTL expired", 7: "command not supported", 8: "address type not supported"}
-BAD = (OSError, ValueError, TypeError, KeyError, AttributeError)
+BAD = (OSError, ValueError, TypeError, LookupError, AttributeError)
 
 
 def log(text: str) -> None:
@@ -453,10 +466,14 @@ class Pump:
             self.eof = True
             self.deaf()
             return
-        self.s.ex.bytes[self.i] += k
-        self.s.took[self.i] += k
-        if not self.s.hot:
-            self.s.prog.ceil.add(self.s)
+        s = self.s
+        s.ex.bytes[self.i] += k
+        s.took[self.i] += k
+        if s.link is not None:
+            s.link.add(s.acct, self.i, k)
+        if not s.hot:
+            s.used = True
+            s.prog.ceil.add(s)
 
     def ended(self) -> bool:
         """Ошибка чтения: другая сторона оборвала соединение. → ещё есть, кому отдать остаток."""
@@ -468,6 +485,29 @@ class Pump:
         if self.pipe is not None:
             self.s.prog.pipes.give(self.pipe, self.n == 0)
             self.pipe = None
+
+    def push(self, data: bytes) -> None:
+        """Байты клиента, которые посредник уже прочитал ради имени сайта, — раньше всего остального."""
+        for g in self.gates:
+            g.take(len(data))
+        self.got(len(data))
+        try:
+            k = self.dst.send(data)
+        except (BlockingIOError, InterruptedError):
+            k = 0
+        except OSError:
+            self.s.broken(self.dst)
+            return
+        if k < len(data):                     # не влезли: остаток — в канал ядра, дальше как прочитанное
+            try:
+                self.pipe = self.s.prog.pipes.take()
+                self.n = os.write(self.pipe[1], data[k:])
+            except OSError:
+                pass
+            if self.n < len(data) - k:
+                self.s.abort()                # начало потерять нельзя: лучше обрыв
+                return
+            self.flush()
 
     def copy(self, most: int) -> int:
         """Канала нет: дескрипторы кончились (Ш2.04). Через буфер программы: взгляд, отправка, потом чтение ровно
@@ -553,20 +593,61 @@ class Pump:
 
 
 class Session:
+<<<<<<< HEAD
     """Соединение клиента: пока открывается прокси — Dial, потом две стороны."""
     __slots__ = ("prog", "ex", "lim", "cli", "px", "client", "site", "sport", "dial", "pumps", "halves", "lost", "timer", "closed", "hot",
                  "took")
 
     def __init__(self, prog: "Program", port: "Port", cli: socket.socket, client: str, site: tuple):
         self.prog, self.ex, self.lim, self.cli, self.client, (self.site, self.sport) = prog, port.ex, port.lim, cli, client, site
+=======
+    """Соединение клиента: пока открывается прокси — Dial, потом две стороны. key — куда просить прокси (имя сайта или адрес). link —
+    соединение отдал посредник правил по доменам: id и acct (ключ учёта) — его, first — уже прочитанное им начало. peer — откуда
+    пришло соединение самого сервера (Program.local): посредник ещё может отдать сюда и клиента (join)."""
+    __slots__ = ("prog", "ex", "lim", "cli", "px", "client", "site", "sport", "dial", "pumps", "halves", "lost", "timer", "closed", "hot",
+                 "took", "used", "link", "id", "acct", "first", "peer")
+
+    def __init__(self, prog: "Program", ex: "Exit", lim: str | None, cli: socket.socket, client: str, site: tuple, key: bytes | None = None,
+                 peer: tuple | None = None, link: "Link | None" = None, uid: int = 0, acct: str = "", first: bytes = b""):
+        self.prog, self.ex, self.lim, self.cli, self.client, (self.site, self.sport) = prog, ex, lim, cli, client, site
+>>>>>>> audit-tmp-31g
         self.px = self.dial = self.lost = self.timer = None
         self.pumps: tuple = ()
-        self.halves, self.closed, self.hot, self.took = 0, False, False, [0, 0]
+        self.halves, self.closed, self.hot, self.took, self.used = 0, False, False, [0, 0], False
+        self.link, self.id, self.acct, self.first, self.peer = link, uid, acct, first, peer
         self.ex.sessions.add(self)
-        prog.count += 1
-        prog.clients[client] = prog.clients.get(client, 0) + 1
-        self.dial = Dial(self.ex, CMD_CONNECT, key_of(*site), self.opened)
+        prog.enter(self)
+        if link is not None:
+            link.live[uid] = self
+        if peer is not None:
+            prog.local[peer] = self
+        self.dial = Dial(self.ex, CMD_CONNECT, key or key_of(*site), self.opened)
         self.dial.start()
+
+    def join(self, cli: socket.socket, client: str, link: "Link", uid: int, acct: str, first: bytes) -> bool:
+        """Посредник открыл соединение к сайту, чьё имя ни в каком списке, и правила по адресам привели его сюда: дальше — прямо с
+        клиентом, без посредника в середине. Выход и предел правила уже выбрали правила nftables — по этому соединению. → False:
+        через него уже что-то прошло или оно кончилось — посредник ведёт его сам, как и раньше."""
+        if self.closed or self.used or self.halves or self.link is not None or self.lost is not None or any(p.eof for p in self.pumps):
+            return False
+        try:
+            self.prog.own(cli)
+        except OSError:                       # клиента уже нет
+            return False
+        for p in self.pumps:
+            p.close()
+        old = self.cli
+        self.prog.ceil.leave(old)
+        self.prog.leave(self)
+        self.prog.local.pop(self.peer, None)
+        self.cli, self.client, self.peer = cli, client, None
+        self.link, self.id, self.acct, self.first = link, uid, acct, first
+        self.prog.enter(self)
+        link.live[uid] = self
+        old.close()
+        if self.px is not None:
+            self.run()
+        return True
 
     @property
     def socks(self) -> tuple:
@@ -580,8 +661,14 @@ class Session:
         self.px = sk
         sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)      # у принятого — от слушающего сокета (Port)
         self.prog.ceil.open(sk)
-        self.pumps = (Pump(self, 0, self.cli, sk), Pump(self, 1, sk, self.cli))
+        self.run()
+
+    def run(self) -> None:
+        self.pumps = (Pump(self, 0, self.cli, self.px), Pump(self, 1, self.px, self.cli))
         self.set_gates()
+        first, self.first = self.first, b""
+        if first:
+            self.pumps[0].push(first)
         for p in self.pumps:
             p.listen()
 
@@ -656,12 +743,11 @@ class Session:
             p.close()
         self.prog.ceil.forget(self)
         self.ex.sessions.discard(self)
-        self.prog.count -= 1
-        n = self.prog.clients.get(self.client, 1) - 1
-        if n:
-            self.prog.clients[self.client] = n
-        else:
-            self.prog.clients.pop(self.client, None)
+        self.prog.leave(self)
+        if self.peer is not None:
+            self.prog.local.pop(self.peer, None)
+        if self.link is not None:
+            self.link.over(self.id, self.px is None)
         for sk in self.socks:
             with contextlib.suppress(OSError):
                 if not cut:                   # обычный конец: остаток ещё уходит
@@ -863,6 +949,174 @@ class Dial:
         self.stop(shut=False)
         self.ex.error = None
         self.done(self.sk, (ip, port))
+
+
+# --------------------------------------------------------------------------------- посредник правил по доменам
+class Link:
+    """Посредник правил по доменам (sniproxy.py), подключённый к сокету --hand (SOCK_SEQPACKET: сообщение доходит целиком). От него —
+    строка JSON, за ней первые байты клиента, с ними сокет клиента (SCM_RIGHTS):
+      {"id", "exit", "name", "ip", "port", "lim", "acct"} — соединение к сайту из правила: открыть через выход по имени сайта (адрес
+          находит сам прокси); lim — номер ограничения правила или null, acct — ключ, под которым он считает трафик. Не открылось —
+          клиенту сброс, отвечать ему не нужно;
+      {"id", "of": [адрес, порт], "ip", "port", "acct"} — соединение, которое он открыл отсюда (of — его сторона) и которое правила
+          привели в эту программу: дальше — прямо с клиентом (Session.join). Ответ — сразу: {"ok": [id]} или {"no": [id]};
+      {"cut": [id, …]} — путь сменился, оборвать.
+    Ему — раз в секунду, если есть что: {"sum": {acct: [от клиента, к клиенту] — байт с прошлого раза}, "end": [кончились], "bad":
+    сколько из них не открылось}.
+    Соединения — его: ушёл он (упал, правил по доменам больше нет) — им сброс, как если бы вёл их он сам: сменить им путь было бы
+    уже некому."""
+
+    def __init__(self, prog: "Program", sk: socket.socket):
+        self.prog, self.sk, self.fd, self.closed = prog, sk, sk.fileno(), False
+        self.live: dict[int, Session] = {}
+        self.sums: dict[str, list] = {}
+        self.ends: list[int] = []
+        self.bad, self.out, self.waits = 0, collections.deque(), False
+        LOOP.add_reader(self.fd, self.on_read)
+        self.timer = LOOP.call_later(HAND_EVERY, self.tick)
+
+    # --- от посредника ---
+    def on_read(self) -> None:
+        for _ in range(64):
+            try:
+                data, anc, _, _ = self.sk.recvmsg(HAND_MAX, socket.CMSG_SPACE(16), MSG_CMSG_CLOEXEC)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                data, anc = b"", ()
+            got = array.array("i")
+            for lev, typ, d in anc:
+                if (lev, typ) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                    got.frombytes(d[:len(d) - len(d) % got.itemsize])
+            socks = [socket.socket(fileno=fd) for fd in got]
+            if not data:
+                self.close()
+                return
+            try:
+                self.take(data, socks.pop() if socks else None)
+            except BAD as e:
+                self.prog.grumble(f"a connection of the domain rules is refused: {e!r}")
+            for sk in socks:
+                sk.close()
+
+    def take(self, data: bytes, sk: socket.socket | None) -> None:
+        head, _, first = data.partition(b"\n")
+        d = None
+        try:
+            d = json.loads(head)
+            for i in d.get("cut") or ():
+                s = self.live.get(i)
+                if s is not None:
+                    self.prog.st["cut"] += 1
+                    s.abort()
+            if "id" not in d:
+                return
+            if sk is None:                    # дескрипторы кончились: ядро сокет не отдало
+                raise OSError("no socket")
+            if "of" in d:
+                self.join(d, sk, first, JOIN_TRIES)
+                sk = None
+                return
+            client, ex = sk.getpeername()[0], self.prog.exits.get(d["exit"])
+            if ex is None or self.prog.full(client):
+                self.prog.st["refused"] += 1
+                self.over(d["id"], True)
+                return
+            self.prog.own(sk)
+            key, lim = name_key(d["name"], d["port"]), d.get("lim")
+            self.prog.st["taken"] += 1
+            cli, sk = sk, None
+            Session(self.prog, ex, None if lim is None else str(lim), cli, client, (d["ip"], d["port"]), key, link=self, uid=d["id"],
+                    acct=d["acct"], first=first)
+        except BAD:
+            if isinstance(d, dict) and "id" in d:
+                self.over(d["id"], True)
+            raise
+        finally:
+            if sk is not None:
+                reset(sk)
+
+    def join(self, d: dict, cli: socket.socket, first: bytes, tries: int) -> None:
+        key = (*d["of"], d["ip"], d["port"])
+        s = self.prog.local.get(key)
+        if s is None and not self.closed:     # сообщение обогнало приём
+            for p in list(self.prog.ports.values()):
+                self.prog.on_accept(p)
+            s = self.prog.local.get(key)
+            if s is None and tries:
+                LOOP.call_later(JOIN_WAIT, self.join, d, cli, first, tries - 1)
+                return
+        ok = False
+        if s is not None and not self.closed:
+            with contextlib.suppress(*BAD):
+                client = cli.getpeername()[0]
+                if self.prog.full(client):
+                    self.prog.st["refused"] += 1
+                    s.abort()
+                ok = s.join(cli, client, self, d["id"], d["acct"], first)
+        if ok:
+            self.prog.st["joined"] += 1
+        else:
+            cli.close()                       # свой дескриптор: у посредника остался его
+        self.say({"ok" if ok else "no": [d["id"]]})
+
+    # --- ему ---
+    def add(self, acct: str, i: int, n: int) -> None:
+        b = self.sums.get(acct)
+        if b is None:
+            b = self.sums[acct] = [0, 0]
+        b[i] += n
+
+    def over(self, uid: int, bad: bool) -> None:
+        self.live.pop(uid, None)
+        self.ends.append(uid)
+        self.bad += bad
+
+    def tick(self) -> None:
+        self.timer = LOOP.call_later(HAND_EVERY, self.tick)
+        if not self.out:                      # не читает — подождёт: байты складываются
+            self.report()
+
+    def report(self) -> None:
+        while (self.sums or self.ends) and not self.closed:
+            part = {k: self.sums.pop(k) for k in list(self.sums)[:HAND_PART]}
+            ends, self.ends = self.ends[:HAND_PART], self.ends[HAND_PART:]
+            bad, self.bad = self.bad, 0
+            self.say({"sum": part, "end": ends, "bad": bad})
+
+    def say(self, msg: dict) -> None:
+        if not self.closed:
+            self.out.append(json.dumps(msg).encode())
+            self.flush()
+
+    def flush(self) -> None:
+        while self.out:
+            try:
+                self.sk.send(self.out[0])
+            except (BlockingIOError, InterruptedError):
+                if not self.waits:
+                    self.waits = True
+                    LOOP.add_writer(self.fd, self.flush)
+                return
+            except OSError:
+                self.close()
+                return
+            self.out.popleft()
+        if self.waits:
+            self.waits = False
+            LOOP.remove_writer(self.fd)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self.timer.cancel()
+        LOOP.remove_reader(self.fd)
+        LOOP.remove_writer(self.fd)
+        self.sk.close()
+        self.prog.links.discard(self)
+        for s in list(self.live.values()):
+            s.abort()
 
 
 # --------------------------------------------------------------------------------- UDP
@@ -1377,22 +1631,24 @@ class Port:
 
 
 class Program:
-    def __init__(self, conf_path: str, ctl_path: str = ""):
-        self.conf_path, self.ctl_path = conf_path, ctl_path
+    def __init__(self, conf_path: str, ctl_path: str = "", hand_path: str = ""):
+        self.conf_path, self.ctl_path, self.hand_path = conf_path, ctl_path, hand_path
         self.conf = self.read()
         self.exits: dict[str, Exit] = {}
         self.lims: dict[str, list] = {}       # номер → [Fair от клиентов, Fair к клиентам]
         self.ports: dict[tuple, Port] = {}
         self.clients: dict[str, int] = {}     # адрес клиента → его соединений
         self.count = 0                        # соединений всего
+        self.local: dict[tuple, Session] = {}         # соединения самого сервера: (его адрес и порт, адрес и порт сайта) → соединение
+        self.links: set[Link] = set()         # посредник правил по доменам
         self.dials: set[Dial] = set()         # рукопожатия связок UDP
         self.pipes, self.held = Pipes(), 0    # held — байт в каналах, чья другая сторона не читает
         self.buf = memoryview(bytearray(COPY_MAX))
         self.cc, self.no_cc = "", False
         self.ceil = tcpmem.Ceiling(LOOP.call_later, self.conf.tcp_mem)
         self.udp = UdpLoop(self)
-        self.st = dict(accepted=0, refused=0, stray=0, fd_full=0, cut=0, reloads=0)
-        self._ctl, self._spare, self._tasks, self._beat = None, [], set(), None
+        self.st = dict(accepted=0, refused=0, stray=0, fd_full=0, cut=0, reloads=0, taken=0, joined=0)
+        self._ctl, self._hand, self._spare, self._tasks, self._beat = None, None, [], set(), None
         self.said: dict[str, float] = {}      # строка журнала → когда написана
         self.born = time.monotonic()
 
@@ -1408,6 +1664,9 @@ class Program:
             self._ctl = self.ctl_listen(self.ctl_path)
             LOOP.add_reader(self._ctl.fileno(), self.ctl_accept)
             self.spare()
+        if self.hand_path:
+            self._hand = self.ctl_listen(self.hand_path, socket.SOCK_SEQPACKET)
+            LOOP.add_reader(self._hand.fileno(), self.hand_accept)
         self.udp.start()
         failed = self.apply(self.conf)[1]
         self.beat()
@@ -1420,6 +1679,9 @@ class Program:
         for ex in self.exits.values():
             for s in list(ex.sessions):
                 s.abort()                     # сбросом: обычный конец выглядел бы докачанным файлом
+        for x in list(self.links):
+            x.report()                        # последние байты — посреднику
+            x.close()
         for d in self.dials:
             d.stop()
         if self.udp.is_alive():
@@ -1431,10 +1693,10 @@ class Program:
         self.ports = {}
         if self._beat is not None:
             self._beat.cancel()
-        if self._ctl is not None:
-            LOOP.remove_reader(self._ctl.fileno())
-            self._ctl.close()
-            self._ctl = None
+        for sk in filter(None, (self._ctl, self._hand)):
+            LOOP.remove_reader(sk.fileno())
+            sk.close()
+        self._ctl = self._hand = None
         for t in self._tasks:
             t.cancel()
         self.pipes.close()
@@ -1576,11 +1838,47 @@ class Program:
             if site == port.addr or site[0].startswith("127."):
                 self.st["stray"] += 1         # пришли прямо на порт, а не через правила
                 reset(c)
+<<<<<<< HEAD
             elif self.count >= SESSIONS_MAX or self.clients.get(peer[0], 0) >= CLIENT_MAX and self.ours(peer[0]):
+=======
+                continue
+            mine = not self.ours(peer[0])     # соединение самого сервера: посредник, DNS, проверки
+            if self.full(peer[0], mine):
+>>>>>>> audit-tmp-31g
                 self.st["refused"] += 1
                 reset(c)
             else:
-                Session(self, port, c, peer[0], site)
+                Session(self, port.ex, port.lim, c, peer[0], site, peer=(*peer[:2], *site) if mine else None)
+
+    def full(self, client: str, mine: bool = False) -> bool:
+        """Больше соединений нельзя: всего или у этого клиента."""
+        return self.count >= SESSIONS_MAX or not mine and self.clients.get(client, 0) >= CLIENT_MAX
+
+    def enter(self, s: Session) -> None:
+        self.count += 1
+        self.clients[s.client] = self.clients.get(s.client, 0) + 1
+
+    def leave(self, s: Session) -> None:
+        self.count -= 1
+        n = self.clients.get(s.client, 1) - 1
+        if n:
+            self.clients[s.client] = n
+        else:
+            self.clients.pop(s.client, None)
+
+    def own(self, c: socket.socket) -> None:
+        """Сокет клиента, который отдал посредник: всё то же, что у принятых здесь (Port)."""
+        c.setblocking(False)
+        keep(c)
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)
+        if self.cc and not self.no_cc:
+            with contextlib.suppress(OSError):
+                c.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, self.cc.encode())
+
+    def ours(self, ip: str) -> bool:
+        """Адрес клиента, а не самого сервера: посредник правил по доменам ведёт отсюда соединения сразу всех клиентов."""
+        a = ipaddress.ip_address(ip)
+        return not self.conf.nets or any(a in n for n in self.conf.nets if n.version == a.version)
 
     def ours(self, ip: str) -> bool:
         """Адрес клиента, а не самого сервера: посредник правил по доменам ведёт отсюда соединения сразу всех клиентов."""
@@ -1603,7 +1901,7 @@ class Program:
         if not (exits or clients or pairs):
             return 0
         gone = [s for ex in self.exits.values() for s in ex.sessions
-                if ex in exits or s.client in clients or (s.client, s.site) in pairs]
+                if ex in exits or s.client in clients or (s.client, s.site) in pairs and s.link is None]
         for s in gone:
             s.abort()
         self.udp.call(self.udp.cut, exits, clients, pairs)
@@ -1612,7 +1910,12 @@ class Program:
 
     def conns(self, clients) -> list:
         want = {str(x) for x in clients}
+<<<<<<< HEAD
         out = {(s.client, s.site, uid, socket.IPPROTO_TCP, s.sport) for uid, ex in self.exits.items() for s in ex.sessions if s.client in want}
+=======
+        out = {(s.client, s.site, uid, socket.IPPROTO_TCP, s.sport) for uid, ex in self.exits.items() for s in ex.sessions
+               if s.client in want and s.link is None}
+>>>>>>> audit-tmp-31g
         for f in list(self.udp.flows.values()):           # другой поток: копии словарей
             if f.src[0] in want:
                 out |= {(f.src[0], ip, f.ex.uid, socket.IPPROTO_UDP, port) for ip, port in map(of_key, list(f.conns))}
@@ -1624,7 +1927,7 @@ class Program:
         return {"ok": True, "version": VERSION, "pid": os.getpid(), "up_secs": round(now - self.born), "conf": self.conf.sum,
                 "ports": sorted(k[1] for k in self.ports), "cc": "" if self.no_cc else self.cc,
                 "mem": self.ceil.total, "mem_peak": self.ceil.peak, "mem_low": self.ceil.low, "tight": len(self.ceil.tight),
-                "pipes": self.pipes.made, "held": self.held, **self.st,
+                "pipes": self.pipes.made, "held": self.held, "links": len(self.links), **self.st,
                 "exits": {uid: {"up": ex.bytes[0] + ex.ubytes[0], "down": ex.bytes[1] + ex.ubytes[1], "tcp": len(ex.sessions),
                                 "udp": flows[uid], "fails": ex.fails, "error": ex.error,
                                 "error_age": round(now - ex.error_at) if ex.error else None, "burst": ex.burst}
@@ -1661,10 +1964,10 @@ class Program:
 
     # --- сокет управления ---
     @staticmethod
-    def ctl_listen(path: str) -> socket.socket:
+    def ctl_listen(path: str, typ: int = socket.SOCK_STREAM) -> socket.socket:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s = socket.socket(socket.AF_UNIX, typ)
         old = os.umask(0o077)                 # чужим — ничего, с самого создания
         try:
             s.bind(path)
@@ -1691,11 +1994,31 @@ class Program:
             self._tasks.add(t)
             t.add_done_callback(self._tasks.discard)
 
+    @staticmethod
+    def trusted(c: socket.socket) -> bool:
+        """С той стороны — root или свой пользователь."""
+        return struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] in (0, os.geteuid())
+
+    def hand_accept(self) -> None:
+        """Подключился посредник правил по доменам."""
+        try:
+            c, _ = self.with_spare(self._hand.accept)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError as e:
+            if e.errno in FD_ERRORS:
+                self.rest(self._hand, self.hand_accept)
+            return
+        if not self.trusted(c):
+            c.close()
+            return
+        c.setblocking(False)
+        self.links.add(Link(self, c))
+
     async def ctl_conn(self, c: socket.socket) -> None:
         try:
             c.setblocking(False)
-            uid = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
-            if uid not in (0, os.geteuid()):
+            if not self.trusted(c):
                 return
             async with asyncio.timeout(CTL_SECS):
                 buf = b""
@@ -1742,13 +2065,14 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="AWG Router SOCKS5 exits")
     p.add_argument("--conf", required=True, help="settings file written by the panel")
     p.add_argument("--ctl", default="", help="control socket")
+    p.add_argument("--hand", default="", help="socket where the domain handler passes connections")
     a = p.parse_args(argv)
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft < hard:
         resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
     LOOP = asyncio.new_event_loop()
     try:
-        prog = Program(a.conf, a.ctl)
+        prog = Program(a.conf, a.ctl, a.hand)
         for sig in (signal.SIGTERM, signal.SIGINT):
             LOOP.add_signal_handler(sig, LOOP.stop)
         LOOP.add_signal_handler(signal.SIGHUP, prog.reload)

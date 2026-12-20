@@ -5,13 +5,18 @@
 Клиенты, у которых в правилах есть список доменов, отправляют сюда свои TCP-соединения на
 порты 443 и 80 (nftables, redirect). Посредник читает начало соединения — имя сайта из TLS
 ClientHello (SNI) или заголовок Host у HTTP — и решает:
-  * имя есть в списке из правила → на выход SOCKS5 соединение открывается через прокси командой
-    CONNECT с именем сайта (адрес находит сам прокси, поэтому подменённый местным DNS адрес
-    ничему не мешает); на выход AWG и «напрямую» — к исходному адресу (тому, что клиент получил
-    из своего DNS) с меткой этого выхода; «блок» — соединение закрывается;
+  * имя есть в списке из правила → выход SOCKS5: соединение клиента целиком отдаётся программе
+    выходов (socksout.py; Exits) вместе с именем сайта — она просит прокси по имени (адрес находит
+    сам прокси, поэтому подменённый местным DNS адрес ничему не мешает), и дальше оно идёт мимо
+    посредника; выход AWG и «напрямую» — к исходному адресу (тому, что клиент получил из своего
+    DNS) с меткой этого выхода; «блок» — соединение закрывается;
   * иначе → соединение к исходному адресу с меткой «политика клиента N»: цепочка nftables
     type route (hook output) проверяет обычные правила по адресам и ставит метку нужного выхода
+<<<<<<< HEAD
     (AWG, SOCKS5 через программу выходов, напрямую или блок).
+=======
+    (AWG, SOCKS5, напрямую или блок). Привели в выход SOCKS5 — клиента забирает его программа.
+>>>>>>> audit-tmp-31g
 Если выход правила не работает, панель передаёт его резервный путь (метку, напрямую или блок).
 QUIC (UDP 443, с 1.21.0): первые пакеты новых соединений QUIC таких клиентов приходят из очереди
 ядра (NFQUEUE, nfqueue.py); имя сайта достаётся из Initial (quic.py), и пакет получает метку:
@@ -21,14 +26,9 @@ ClientHello, которое не собралось за QUIC_HOLD, и QUIC бе
 ушёл бы мимо своего выхода. Остальные пакеты соединения берут метку из conntrack (цепочка c_quic).
 Данные соединений пересылаются внутри ядра (splice), без копирования в Python: через посредника
 идёт весь TCP 80/443 таких клиентов, а не только сайты из списков.
-Ограничение скорости выхода SOCKS5 (rates в настройках): соединения через CONNECT идут к прокси
-мимо туннеля выхода, и очередь tc на нём их не видит — их ограничивает общий для выхода «бак
-токенов» в каждую сторону; splice берёт из бака каждую порцию до отправки дальше.
-Предел выхода у двух дорог общий (shared): раз в секунду посредник смотрит, сколько идёт через
-туннель (/proc/net/dev — счётчики своей сети) и через него самого, и делит предел (share):
-каждой дороге — то, что не занято другой, но не меньше половины. Свою долю он ставит баку, долю
-туннеля — классу tc на нём (tc class change, очередь не пересоздаётся). При остановке и когда
-выход пропадает из настроек туннель получает весь предел обратно.
+Сайт или клиент оборвал соединение — другой получает сначала всё пришедшее, потом тоже обрыв
+(сброс), а не обычный конец: файл без указанной длины выглядел бы докачанным (Relay). Память ядра
+под эти соединения — не больше общего потолка (tcpmem.py).
 SIGHUP — перечитать настройки и списки (разбор идёт в потоке, соединения его не ждут; списки,
 файлы которых не менялись, заново не разбираются).
 Счётчики и байты по «клиент|выход» — в файл stats раз в 15 секунд и при остановке (по ним панель
@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import collections
+import contextlib
 import fcntl
 import functools
 import ipaddress
@@ -47,18 +49,19 @@ import resource
 import signal
 import socket
 import struct
-import subprocess
 import sys
+import termios
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from . import nfqueue, quic
+    from . import nfqueue, quic, tcpmem
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import nfqueue  # type: ignore[no-redef]  # noqa: E402
     import quic  # type: ignore[no-redef]  # noqa: E402
+    import tcpmem  # type: ignore[no-redef]  # noqa: E402
 
 SO_MARK = 36
 SO_ORIGINAL_DST = 80
@@ -103,7 +106,15 @@ PEEK_MAX = 64 * 1024
 # одной записью, программы обхода DPI — двумя-тремя; тысячи крошечных записей заставляли разбирать всё заново после каждой
 TLS_RECORDS_MAX = 64
 CONNECT_TIMEOUT = 10.0
-BUF = 256 * 1024
+BUF = 256 * 1024            # за раз через канал ядра у быстрой стороны
+# неотправленного в сокете не больше (как у программы выходов): остальное ждёт у отправителя, а не в памяти сервера. Мало — с
+# начала: ядро растит окно по тому, как быстро читаются первые порции; быстрой стороне (от FAST байт/с) — столько, чтобы не ждала
+LOWAT, LOWAT_FAST, FAST = 65536, 262144, 6_000_000
+TCP_NOTSENT_LOWAT = 25      # в модуле socket есть не у каждого Python
+LINGER0, NO_LINGER = struct.pack("ii", 1, 0), struct.pack("ii", 0, 0)
+TCP_CLOSE = 7               # состояние сокета в TCP_INFO: соединения больше нет
+RST_WAIT, RST_POLL = 30.0, 0.5      # остаток после обрыва: столько ждём, пока он доходит, и как часто смотрим
+HAND_MAX = 1024             # соединений в очереди к программе выходов: больше — она стоит, новым отказ
 # splice без блокировки (ожидание готовности сокета остаётся за циклом событий); MOVE просит ядро
 # переносить страницы, а не копировать. Запасные числа: модуль импортируется и там, где splice нет
 # (тесты на macOS), сами вызовы splice там не выполняются.
@@ -263,85 +274,11 @@ async def peek_name(sock: socket.socket, dport: int) -> tuple[bytes, str | None]
     return data, name or None
 
 
-# --------------------------------------------------------------- SOCKS5
-async def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    """Ровно n байт ответа прокси. Лишнее не читается: данные сайта, пришедшие сразу за ответом,
-    остаются в сокете, и их пересылает splice."""
-    loop = asyncio.get_running_loop()
-    buf = b""
-    while len(buf) < n:
-        chunk = await asyncio.wait_for(loop.sock_recv(sock, n - len(buf)), CONNECT_TIMEOUT)
-        if not chunk:
-            raise OSError("socks: connection closed")
-        buf += chunk
-    return buf
-
-
-async def _connect_any(host: str, port: int, mark: int = 0) -> socket.socket:
-    """Подключение к прокси. Панель передаёт адрес, а если не смогла его разрешить, то имя; у имени
-    может быть несколько адресов (IPv4 и IPv6), поэтому они пробуются по очереди. Адрес, который
-    не подходит сети сервера (IPv6 без IPv6), тоже просто пропускается."""
-    loop = asyncio.get_running_loop()
-    err = None
-    for family, kind, proto, _, addr in await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM):
-        try:
-            s = socket.socket(family, kind, proto)
-        except OSError as e:
-            err = e
-            continue
-        try:
-            if mark:
-                s.setsockopt(socket.SOL_SOCKET, SO_MARK, mark)
-            s.setblocking(False)
-            await loop.sock_connect(s, addr)
-            return s
-        except OSError as e:
-            s.close()
-            err = e
-        except BaseException:
-            s.close()
-            raise
-    raise err                                           # getaddrinfo не отдаёт пустой список
-
-
+# --------------------------------------------------------------- соединения к сайту
 async def send_all(sock: socket.socket, data: bytes) -> None:
     """Отправка с пределом времени: собеседник, который принял соединение, но не читает,
     иначе держал бы задачу и её сокеты бесконечно (IDLE_TIMEOUT сюда не доходит)."""
     await asyncio.wait_for(asyncio.get_running_loop().sock_sendall(sock, data), CONNECT_TIMEOUT)
-
-
-async def socks_connect(s: dict, host: str | None, ip: str, port: int, mark: int = 0) -> socket.socket:
-    """Соединение через прокси: CONNECT по имени (или по адресу, если имени нет).
-    Возвращает сырой сокет: дальше поток идёт через splice, как и на прямом пути.
-    mark — метка сокета с номером ограничения скорости правила (with_lim; 0 — нет): по нему nftables ограничивает ответы."""
-    sock = await asyncio.wait_for(_connect_any(s["ip"], int(s["port"]), mark), CONNECT_TIMEOUT)
-    try:
-        user, pw = (s.get("user") or "").encode(), (s.get("password") or "").encode()
-        await send_all(sock, b"\x05\x02\x00\x02" if user else b"\x05\x01\x00")
-        ver, method = await _recv_exact(sock, 2)
-        if ver != 5 or method == 0xFF:
-            raise OSError("socks: no acceptable auth method")
-        if method == 2:
-            await send_all(sock, b"\x01" + bytes([len(user)]) + user + bytes([len(pw)]) + pw)
-            if (await _recv_exact(sock, 2))[1] != 0:
-                raise OSError("socks: login rejected")
-        if host:
-            hb = host.encode("idna") if any(ord(c) > 127 for c in host) else host.encode()
-            addr = b"\x03" + bytes([len(hb)]) + hb
-        else:
-            addr = b"\x01" + socket.inet_aton(ip)
-        await send_all(sock, b"\x05\x01\x00" + addr + struct.pack("!H", port))
-        head = await _recv_exact(sock, 4)
-        if head[1] != 0:
-            raise OSError(f"socks: connect failed ({head[1]})")
-        n = {1: 4, 4: 16}.get(head[3])
-        if n is None:
-            n = (await _recv_exact(sock, 1))[0]          # адрес-имя: длина в первом байте
-        await _recv_exact(sock, n + 2)
-        return sock
-    except BaseException:
-        sock.close()
-        raise
 
 
 async def direct_socket(ip: str, port: int, mark: int) -> socket.socket:
@@ -359,29 +296,17 @@ async def direct_socket(ip: str, port: int, mark: int) -> socket.socket:
     return s
 
 
-def no_delay(sock: socket.socket) -> None:
-    """Без алгоритма Нейгла: мелкие порции (рукопожатие TLS, кадры HTTP/2) уходят сразу, а не ждут
-    подтверждения предыдущих. Потоки asyncio включали это сами; splice работает с сырыми сокетами."""
-    try:
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    except OSError:
-        pass
-
-
-def keepalive(sock: socket.socket) -> None:
-    """Пропавший клиент (телефон ушёл из сети без FIN) не держит соединение вечно."""
-    try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-        for opt, v in zip(("TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_KEEPCNT"), KEEPALIVE):
-            if hasattr(socket, opt):
-                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), v)
-    except OSError:
-        pass
-
-
-SHARE_EVERY = 1.0          # как часто делить предел выхода между туннелем и посредником, с
-TC_REFRESH = 10.0          # долю туннеля повторяем не реже (панель могла пересоздать очередь)
-SHARE_SMOOTH = 0.5         # сглаживание скоростей при делении
+def tune(sock: socket.socket) -> None:
+    """Мелкие порции (рукопожатие TLS, кадры HTTP/2) уходят сразу, а не ждут подтверждения предыдущих; пропавший собеседник (телефон
+    ушёл из сети без FIN) не держит соединение вечно; неотправленного в очереди — LOWAT; закрытие — сбросом, пока соединение не
+    кончилось само (Sniffer.client)."""
+    opts = [(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1), (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+            (socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, LOWAT), (socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)]
+    opts += [(socket.IPPROTO_TCP, getattr(socket, o), v) for o, v in zip(("TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_KEEPCNT"), KEEPALIVE)
+             if hasattr(socket, o)]
+    for lev, opt, v in opts:
+        with contextlib.suppress(OSError):
+            sock.setsockopt(lev, opt, v)
 
 
 def _lim(v) -> int:
@@ -389,7 +314,7 @@ def _lim(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 and not v & ~0x00FF0000 else 0
 
 
-# config.RULE_LIM_TAG: метка сокета без своей (к клиенту, к прокси, «напрямую»), когда у него номер ограничения скорости.
+# config.RULE_LIM_TAG: метка сокета без своей (к клиенту, «напрямую»), когда у него номер ограничения скорости.
 # nftables снимает номер (rl_lab) только с меток панели: на сервере «на хосте» те же биты у чужих программ (Tailscale)
 LIM_TAG = 0xE1F0
 
@@ -399,45 +324,6 @@ def with_lim(mark: int, lim: int) -> int:
     if not lim:
         return mark
     return mark | lim if mark else LIM_TAG | lim
-
-
-def share(cap: float, other: float) -> float:
-    """Доля одной дороги в общем пределе cap: то, что не занято другой, но не меньше половины —
-    когда качают обе, предел делится примерно поровну, когда одна — она получает весь."""
-    return max(cap - other, cap / 2)
-
-
-def net_dev(text: str) -> dict[str, tuple[int, int]]:
-    """/proc/net/dev → {интерфейс: (принято, отправлено)} в байтах."""
-    out = {}
-    for line in text.splitlines()[2:]:
-        name, _, rest = line.partition(":")
-        f = rest.split()
-        if len(f) >= 9:
-            out[name.strip()] = (int(f[0]), int(f[8]))
-    return out
-
-
-class Bucket:
-    """Ограничение скорости, общее для всех соединений одного выхода в одну сторону: каждое
-    соединение берёт байты из бака и, уйдя в минус, ждёт, пока бак не наполнится."""
-
-    def __init__(self, rate: float):
-        self.rate = float(rate)                       # байт/с
-        self.cap = self.rate                          # предел из настроек (rate — текущая доля)
-        self.burst = max(self.rate * 0.05, 65536.0)
-        self.tokens = self.burst
-        self.t = time.monotonic()
-        self.total = 0                                # байт через бак — скорость посредника по выходу
-
-    async def take(self, n: int) -> None:
-        self.total += n
-        now = time.monotonic()
-        self.tokens = min(self.burst, self.tokens + (now - self.t) * self.rate)
-        self.t = now
-        self.tokens -= n
-        if self.tokens < 0:
-            await asyncio.sleep(-self.tokens / self.rate)
 
 
 async def _ready(fd: int, writable: bool) -> None:
@@ -452,80 +338,303 @@ async def _ready(fd: int, writable: bool) -> None:
         remove(fd)
 
 
-async def splice_pipe(src: socket.socket, dst: socket.socket, cnt: list | None, i: int, act: list,
-                      bucket: Bucket | None) -> None:
-    """Копирует поток src -> dst внутри ядра: сокет -> канал -> сокет через splice.
-
-    Данные не попадают в Python: копирование в пространство пользователя и обратно стоило
-    большей части CPU посредника. cnt[i]: счётчик байт (учёт трафика выходов), act[0]: время
-    последних данных, bucket: ограничение скорости выхода SOCKS5. Пока бак ждёт, прочитанное
-    лежит в канале, а сокет src не читается: TCP притормаживает отправителя.
-    """
-    rp, wp = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
-    try:
-        try:
-            fcntl.fcntl(wp, fcntl.F_SETPIPE_SZ, BUF)    # меньше переключений на каждый мегабайт
-        except OSError:
-            pass                                        # лимит pipe-user-pages: остаётся размер по умолчанию
-        while True:
-            try:
-                n = os.splice(src.fileno(), wp, BUF, flags=SPLICE_FLAGS)
-            except BlockingIOError:
-                await _ready(src.fileno(), False)
-                continue
-            if n == 0:
-                break                                   # собеседник закрыл запись
-            if cnt is not None:
-                cnt[i] += n
-            act[0] = time.monotonic()
-            if bucket is not None:
-                await bucket.take(n)
-            # Канал опустошается до следующего чтения: так EAGAIN при чтении означает только пустой сокет.
-            while n:
-                try:
-                    n -= os.splice(rp, dst.fileno(), n, flags=SPLICE_FLAGS)
-                except BlockingIOError:
-                    await _ready(dst.fileno(), True)
-    except OSError:
-        pass
-    finally:
-        os.close(rp)
-        os.close(wp)
-        try:
-            dst.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-
-
-async def relay_both(up: Awaitable[None], down: Awaitable[None], act: list) -> None:
-    """Обе стороны соединения: до конца или пока соединение молчит дольше IDLE_TIMEOUT (act[0] -
-    время последних данных). Сокеты потом закрывает вызывающий, поэтому возврат только когда обе
-    стороны остановлены: иначе уцелевшая ждала бы на закрытом дескрипторе, который ядро уже выдало
-    другому соединению. Сторона, закончившая нормально (собеседник закрыл запись), другую не
-    останавливает. Ошибка одной стороны останавливает другую и поднимается дальше."""
-    tasks = [asyncio.ensure_future(up), asyncio.ensure_future(down)]
-    try:
-        while True:
-            done, pending = await asyncio.wait(tasks, timeout=min(60, IDLE_TIMEOUT),
-                                               return_when=asyncio.FIRST_EXCEPTION)
-            if not pending or any(t.exception() for t in done) or time.monotonic() - act[0] > IDLE_TIMEOUT:
-                break
-    finally:
-        for t in tasks:
-            t.cancel()
-        # Повторная отмена (остановка посредника) не прерывает это ожидание: стороны ещё снимают
-        # свои дескрипторы с цикла событий, а сразу за возвратом сокеты закрываются.
-        cancelled = False
-        while not all(t.done() for t in tasks):
-            try:
-                await asyncio.wait(tasks)
-            except asyncio.CancelledError:
-                cancelled = True
-        if cancelled:
-            raise asyncio.CancelledError
+async def stop_all(tasks: list) -> None:
+    """Отменить и дождаться: сокеты закрываются сразу за возвратом, а стороны ещё снимают свои дескрипторы с цикла событий —
+    уцелевшая ждала бы на закрытом дескрипторе, который ядро уже выдало другому соединению. Повторная отмена (остановка
+    посредника, смена пути) ожидания не прерывает."""
     for t in tasks:
-        if not t.cancelled() and t.exception():
-            raise t.exception()
+        t.cancel()
+    cancelled = False
+    while not all(t.done() for t in tasks):
+        try:
+            await asyncio.wait(tasks)
+        except asyncio.CancelledError:
+            cancelled = True
+    for t in tasks:
+        if not t.cancelled():
+            t.exception()                   # прочитана: иначе asyncio пишет в журнал «never retrieved»
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+class Broken(OSError):
+    """Сторона side (0 — клиент, 1 — сайт) оборвала соединение: сброс, срок ядра."""
+
+    def __init__(self, side: int, e: OSError):
+        super().__init__(e.errno, e.strerror)
+        self.side = side
+
+
+class Relay:
+    """Соединение, которое ведёт сам посредник: клиент (сторона 0) ↔ сайт (сторона 1). Данные идут внутри ядра, сокет → канал →
+    сокет (splice): копирование в программу и обратно стоило большей части процессора. cnt — счётчики байт (учёт трафика
+    выходов). socks, took, hot, closed и pace — для потолка памяти TCP (tcpmem.Ceiling)."""
+    __slots__ = ("socks", "cnt", "ceil", "took", "hot", "closed", "fast", "done", "lost", "sent", "at")
+
+    def __init__(self, cli: socket.socket, site: socket.socket, cnt: list | None, ceil: tcpmem.Ceiling):
+        self.socks, self.cnt, self.ceil = (cli, site), cnt, ceil
+        self.took, self.hot, self.closed, self.fast = [0, 0], False, False, [False, False]
+        self.done = [False, False]          # обычный конец этой стороны отдан другой
+        self.lost: int | None = None        # сторона, которая оборвала
+        self.sent = 0                       # байт отдано дальше (движется ли остаток)
+        self.at = time.monotonic()          # время последних данных
+
+    def pace(self, i: int, rate: float) -> None:
+        """Скорость стороны i за последний просмотр потолка: быстрой — порции и запас неотправленного больше."""
+        fast = rate > (FAST / 4 if self.fast[i] else FAST)
+        if fast != self.fast[i]:
+            self.fast[i] = fast
+            with contextlib.suppress(OSError):
+                self.socks[1 - i].setsockopt(socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, LOWAT_FAST if fast else LOWAT)
+
+    async def pipe(self, i: int) -> None:
+        """От стороны i к другой, пока она не закончит. Обрыв любой — Broken."""
+        src, dst = self.socks[i], self.socks[1 - i]
+        rp, wp = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            with contextlib.suppress(OSError):              # лимит pipe-user-pages: остаётся размер по умолчанию
+                fcntl.fcntl(wp, fcntl.F_SETPIPE_SZ, BUF)
+            while True:
+                try:
+                    n = os.splice(src.fileno(), wp, BUF if self.fast[i] else LOWAT, flags=SPLICE_FLAGS)
+                except BlockingIOError:
+                    await _ready(src.fileno(), False)
+                    continue
+                except OSError as e:
+                    raise Broken(i, e) from None            # пришедшее до обрыва ядро отдало раньше ошибки, и оно уже отдано дальше
+                if not n:
+                    break                                   # собеседник закрыл запись
+                if self.cnt is not None:
+                    self.cnt[i] += n
+                self.took[i] += n
+                if not self.hot:
+                    self.ceil.add(self)
+                self.at = time.monotonic()
+                # Канал опустошается до следующего чтения: так EAGAIN при чтении означает только пустой сокет.
+                while n:
+                    try:
+                        k = os.splice(rp, dst.fileno(), n, flags=SPLICE_FLAGS)
+                    except BlockingIOError:
+                        await _ready(dst.fileno(), True)
+                        continue
+                    except OSError as e:
+                        raise Broken(1 - i, e) from None
+                    n -= k
+                    self.sent += k
+        finally:
+            os.close(rp)
+            os.close(wp)
+        if self.lost is None:                               # после обрыва конец — не конец: другой стороне — сброс (rest)
+            self.done[i] = True
+            with contextlib.suppress(OSError):
+                dst.shutdown(socket.SHUT_WR)
+
+    async def run(self) -> bool:
+        """До конца обеих сторон; закончившая первой другую не останавливает. → False: обрыв или тишина дольше IDLE_TIMEOUT —
+        закрывать сбросом."""
+        tasks = [asyncio.ensure_future(self.pipe(i)) for i in (0, 1)]
+        try:
+            while True:
+                done, pending = await asyncio.wait(tasks, timeout=min(60, IDLE_TIMEOUT), return_when=asyncio.FIRST_EXCEPTION)
+                e = next((t.exception() for t in done if t.exception()), None)
+                if isinstance(e, Broken):
+                    return await self.rest(e.side, tasks)
+                if e is not None:
+                    raise e
+                if not pending:
+                    return True
+                if time.monotonic() - self.at > IDLE_TIMEOUT:
+                    return False
+        finally:
+            await stop_all(tasks)
+
+    async def rest(self, dead: int, tasks: list) -> bool:
+        """Сторона dead оборвала соединение. Пришедшее от неё до обрыва сначала доходит до другой (сброс выбросил бы очередь), слать
+        ей уже некуда (владелец 2026-12-18; как socksinput.Session.broken). RST_WAIT секунд ничего не доходит — ждать нечего.
+        → True: её обычный конец уже отдан, добавить нечего."""
+        if self.done[dead]:
+            return True
+        self.lost = dead
+        tasks[1 - dead].cancel()
+        sk, seen, since, pause = self.socks[1 - dead], None, time.monotonic(), 0.02
+        while True:
+            try:
+                n = struct.unpack("i", fcntl.ioctl(sk.fileno(), termios.TIOCOUTQ, bytes(4)))[0]
+                gone = sk.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSE
+            except OSError:
+                return False
+            now = (tasks[dead].done(), self.sent, n)
+            if gone or now[0] and n <= 0:
+                return False
+            if now != seen:
+                seen, since = now, time.monotonic()
+            elif time.monotonic() - since >= RST_WAIT:
+                return False
+            await asyncio.sleep(pause)
+            pause = min(RST_POLL, pause * 2)
+
+
+class Live:
+    """Открытое соединение клиента — чтобы закрыть его, когда сменится его путь (Sniffer.drop). out — выход (для учёта), stop — чем
+    закрыть: отменить свою задачу или сказать программе выходов."""
+    __slots__ = ("peer", "name", "ip", "out", "stop")
+
+    def __init__(self, peer: str, name: str | None, ip: str, out: str | None, stop: Callable[[], object]):
+        self.peer, self.name, self.ip, self.out, self.stop = peer, name, ip, out, stop
+
+
+class Exits:
+    """Программа выходов SOCKS5 (socksout.py; что кому говорится — её Link): посредник отдаёт ей соединения клиентов, чей путь —
+    такой выход, и дальше в них не участвует: у выхода одно место, где считаются скорость, трафик и обрывы. Она упала или
+    закрылась — их сбросила она сама; ушёл посредник — их сбросит она. Нет её — отказ сразу, другого пути у них нет."""
+
+    def __init__(self, sni: "Sniffer"):
+        self.sni, self.sk, self.n = sni, None, 0
+        self.out: collections.deque = collections.deque()       # (сообщение, сокет клиента | None, закрыть ли его потом)
+        self.waits = False
+        self.live: dict[int, Live] = {}                         # отданные: номер → соединение
+        self.asked: dict[int, asyncio.Future] = {}              # ждут ответа «взяла» (join)
+        self.said = -ACCEPT_LOG_EVERY
+
+    def open(self) -> bool:
+        if self.sk is not None:
+            return True
+        sk = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
+        try:
+            sk.connect((self.sni.cfg.get("sox") or {}).get("path") or "")
+        except OSError as e:
+            sk.close()
+            if time.monotonic() - self.said >= ACCEPT_LOG_EVERY:
+                self.said = time.monotonic()
+                log(f"SOCKS5 exits: the program doesn't answer: {e}")
+            return False
+        self.sk = sk
+        asyncio.get_running_loop().add_reader(sk.fileno(), self.on_read)
+        return True
+
+    def give(self, live: Live, sock: socket.socket, msg: dict, data: bytes, keep: bool = False) -> int | None:
+        """Отдать соединение клиента с уже прочитанным началом. → его номер или None: отдать некому. keep — сокет остаётся и у
+        посредника (он ещё не знает, взяла ли она: join)."""
+        for _ in range(2):                                      # программу перезапустили, а конец прежней связи ещё не прочитан
+            if len(self.out) >= HAND_MAX or not self.open():
+                return None
+            self.n += 1
+            i, sk = self.n, self.sk
+            item = self.put({"id": i, **msg}, data, sock)
+            if self.sk is not sk:
+                continue                                        # оборвалась на этой отправке: соединение ещё у нас
+            self.live[i] = live
+            if not keep:
+                if self.out and self.out[-1] is item:
+                    item[2] = True
+                else:
+                    sock.close()                                # только свой дескриптор: соединение уже у неё
+            return i
+        return None
+
+    async def join(self, live: Live, sock: socket.socket, out: socket.socket, msg: dict, data: bytes) -> bool:
+        """Соединение out правила привели в программу выходов: пусть дальше ведёт клиента сама, без посредника в середине (он
+        перекладывал бы байты второй раз, и до клиента они шли бы без её BBR). → False: не взяла — ведём сами."""
+        i = self.give(live, sock, {"of": out.getsockname()[:2], **msg}, data, True)
+        if i is None:
+            return False
+        fut = self.asked[i] = asyncio.get_running_loop().create_future()
+        try:
+            ok = await asyncio.wait_for(fut, CONNECT_TIMEOUT)
+        except BaseException:                                   # путь сменился или она стоит: взяла — пусть оборвёт
+            self.asked.pop(i, None)
+            self.live.pop(i, None)
+            self.put({"cut": [i]})
+            raise
+        if ok:
+            live.stop = functools.partial(self.cut, i)
+        else:
+            self.live.pop(i, None)
+        return ok
+
+    def cut(self, i: int) -> None:
+        """Сменился путь. Номер остаётся в live, пока она не скажет, что соединение кончилось."""
+        self.put({"cut": [i]})
+
+    def put(self, msg: dict, data: bytes = b"", sock: socket.socket | None = None) -> list:
+        item = [json.dumps(msg).encode() + b"\n" + data, sock, False]
+        if self.sk is not None:
+            self.out.append(item)
+            if not self.waits:
+                self.flush()
+        return item
+
+    def flush(self) -> None:
+        while self.out:
+            msg, sock, close = self.out[0]
+            anc = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", sock.fileno()))] if sock is not None and sock.fileno() >= 0 else []
+            try:
+                self.sk.sendmsg([msg], anc)
+            except BlockingIOError:
+                if not self.waits:
+                    self.waits = True
+                    asyncio.get_running_loop().add_writer(self.sk.fileno(), self.flush)
+                return
+            except OSError as e:
+                log(f"SOCKS5 exits: {e}")
+                self.close()
+                return
+            self.out.popleft()
+            if close:
+                sock.close()
+        if self.waits:
+            self.waits = False
+            asyncio.get_running_loop().remove_writer(self.sk.fileno())
+
+    def on_read(self) -> None:
+        while self.sk is not None:
+            try:
+                data = self.sk.recv(1 << 20)
+            except BlockingIOError:
+                return
+            except OSError:
+                data = b""
+            if not data:
+                self.close()
+                return
+            d = json.loads(data)
+            for key, (up, down) in (d.get("sum") or {}).items():
+                b = self.sni.bytes.setdefault(key, [0, 0])
+                b[0] += up
+                b[1] += down
+            self.sni.stats["errors"] += d.get("bad") or 0
+            for i in d.get("end") or ():
+                self.ended(i)
+            for word in ("ok", "no"):
+                for i in d.get(word) or ():
+                    fut = self.asked.pop(i, None)
+                    if fut is not None and not fut.done():
+                        fut.set_result(word == "ok")
+
+    def ended(self, i: int) -> None:
+        live = self.live.pop(i, None)
+        if live is not None:
+            self.sni.live.discard(live)
+            self.sni.stats["active"] -= 1
+
+    def close(self) -> None:
+        """Программы больше нет: отданное она сбросила. Кто ждал ответа — ведёт свои сам: соединение с ней у них уже оборвано."""
+        loop, sk, self.sk = asyncio.get_running_loop(), self.sk, None
+        loop.remove_reader(sk.fileno())
+        loop.remove_writer(sk.fileno())
+        sk.close()
+        self.waits, out = False, list(self.out)
+        self.out.clear()
+        for _, sock, close in out:
+            if close:
+                sock.close()                                    # не дошло: сбросом (LINGER0 — со слушающего сокета)
+        for i, fut in list(self.asked.items()):
+            self.live.pop(i, None)
+            if not fut.done():
+                fut.set_result(False)
+        self.asked.clear()
+        for i in list(self.live):
+            self.ended(i)
 
 
 def _ipv4_range(text: str) -> int | None:
@@ -590,8 +699,6 @@ class Conf:
     cfg: dict
     lists: dict[str, set[str]]                      # домены списков из правил
     nets: dict[str, Nets]                           # адреса списков: учёт трафика без совпадения
-    rates: dict[tuple[str, int], float]             # (выход, сторона) -> байт/с для бака
-    shared: dict[tuple[str, int], dict]             # общий предел туннеля и посредника: {"iface", "cap", "tc"}
     net: tuple                                      # подсети клиентов, которых посредник обслуживает (все входы)
     files: dict = field(default_factory=dict)       # разобранные списки для следующего load (_cached)
 
@@ -608,11 +715,6 @@ def _in_nets(ip: str, nets) -> bool:
     except ValueError:
         return False
     return any(a in n for n in (nets if isinstance(nets, tuple) else (nets,)))
-
-
-def _positive(v) -> bool:
-    """Число больше нуля из JSON. bool — подкласс int в Python, но true пределом не считается."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
 
 
 def _domains(f: Iterable[str]) -> set[str]:
@@ -655,22 +757,10 @@ def load(path: str, prev: dict | None = None) -> Conf:
             nets[lid] = _cached("cidrs", p, prev, files, Nets)
         except OSError as e:
             log(f"cidrs {lid}: {e}")
-    rates = {}
-    for out, pair in (cfg.get("rates") or {}).items():
-        for i in (0, 1):
-            v = pair[i] if isinstance(pair, list) and len(pair) == 2 else 0
-            if _positive(v):
-                rates[(out, i)] = float(v)
-    shared = {}
-    for out, dirs in (cfg.get("shared") or {}).items():
-        for i in (0, 1):
-            d = (dirs or {}).get(str(i)) if isinstance(dirs, dict) else None
-            if isinstance(d, dict) and (out, i) in rates and isinstance(d.get("tc"), list) and _positive(d.get("cap")):
-                shared[(out, i)] = d
     # подсети всех входов (1.27.0, этап 2.2: и клиенты WireGuard); нет поля — одна подсеть, как было
     net = tuple(ipaddress.ip_network(n, strict=False) for n in cfg.get("client_nets") or ()) or \
         (ipaddress.ip_network(cfg.get("clients") or "0.0.0.0/0", strict=False),)
-    return Conf(cfg, lists, nets, rates, shared, net, files)
+    return Conf(cfg, lists, nets, net, files)
 
 
 # --------------------------------------------------------------- посредник
@@ -682,9 +772,8 @@ class Sniffer:
         # байты по «клиент|выход» с запуска процесса: панель добавляет их к трафику выходов
         # (соединения через посредника — не транзитные, таблица учёта nftables их не видит)
         self.bytes: dict[str, list[int]] = {}
-        self.buckets: dict[tuple[str, int], Bucket] = {}   # (выход, 0 — отдача | 1 — загрузка)
-        self.shared: dict[tuple[str, int], dict] = {}
-        self.share_state: dict[tuple[str, int], dict] = {}  # скорости и последняя доля tc для деления
+        self.ceil = tcpmem.Ceiling(lambda *a: asyncio.get_running_loop().call_later(*a))    # память ядра под соединения
+        self.exits = Exits(self)            # программа выходов SOCKS5
         self.hup_pending = False            # пришёл SIGHUP, который ещё не перечитан
         self.reload_task: asyncio.Task | None = None
         self.files: dict = {}               # разобранные списки прошлого перечитывания (Conf.files)
@@ -695,9 +784,9 @@ class Sniffer:
         # записывается в conntrack, поэтому повтор получает то же решение отсюда
         self.qdone: dict[tuple, tuple[int, float]] = {}
         self._quic_logged = -1e9            # когда последний раз писали ошибку разбора QUIC в журнал
-        # открытые соединения (1.25.0): id → (клиент, имя сайта, адрес сайта, выход, сокет клиента, сокет к сайту — None, пока
-        # не открыт): их закрывает смена пути клиента (drop); drop_gen — номер последней такой смены, которую уже сделали
-        self.live: dict[int, tuple] = {}
+        # открытые соединения (1.25.0), свои и отданные программе выходов: их закрывает смена пути клиента (drop); drop_gen —
+        # номер последней такой смены, которую уже сделали
+        self.live: set[Live] = set()
         self.drop_gen = None
         # слушающие сокеты по адресу (этап 2.3, часть 1в: в режиме хоста — адрес каждого протокола): адрес → (сокет,
         # задача приёма); listen_err — последняя ошибка открытия (в журнал — один раз на ошибку)
@@ -707,30 +796,14 @@ class Sniffer:
 
     def reload(self) -> None:
         """Перечитать настройки сразу, в вызывающем потоке (запуск посредника)."""
-        self.give_back(self.apply(load(self.path, self.files)))
+        self.apply(load(self.path, self.files))
 
-    def give_back(self, ds) -> None:
-        """Туннелям этих выходов — весь предел, с ожиданием tc (запуск и остановка: цикл событий
-        ещё или уже не обслуживает соединения)."""
-        for d in ds:
-            self.tc_set(d, d["cap"], wait=False)
-
-    def apply(self, c: Conf) -> list[dict]:
-        """Подменяет настройки. Бак с прежней скоростью остаётся тем же: открытые соединения держат
-        ссылку на него, и с новым баком предел выхода делился бы надвое.
-        -> настройки tc выходов, которые больше не делятся: их туннелям нужно вернуть весь предел."""
+    def apply(self, c: Conf) -> None:
+        """Подменяет настройки."""
         old = (getattr(self, "lists", {}), getattr(self, "nets", {}))
         self.cfg, self.lists, self.nets, self.net, self.files = c.cfg, c.lists, c.nets, c.net, c.files
+        self.ceil.set_low(c.cfg.get("tcp_mem"))
         self.drop(old)
-        old_buckets = self.buckets
-        self.buckets = {k: b if (b := old_buckets.get(k)) and b.cap == r else Bucket(r)
-                        for k, r in c.rates.items()}
-        old, self.shared = self.shared, c.shared
-        # Скорости для деления считаются от счётчика бака: при новом баке или новом пределе старое
-        # состояние дало бы ложную (даже отрицательную) скорость посредника.
-        self.share_state = {k: v for k, v in self.share_state.items()
-                            if c.shared.get(k) == old.get(k) and self.buckets.get(k) is old_buckets.get(k)}
-        return [d for k, d in old.items() if k not in c.shared or c.shared[k].get("tc") != d.get("tc")]
 
     def rule_path(self, pol: dict, maps: tuple, name: str | None, ip: str) -> str:
         """Путь соединения по пути настроек (drop): правила по доменам — по имени (они раньше), по адресам — по адресу
@@ -756,7 +829,7 @@ class Sniffer:
         до какой дошли — в счётчиках: панель убирает их из настроек. → сколько закрыто."""
         n = 0
         for d in self.cfg.get("drop") or []:
-            if getattr(self, "drop_gen", None) is None or d["gen"] > self.drop_gen:
+            if self.drop_gen is None or d["gen"] > self.drop_gen:
                 self.drop_gen = self.stats["drop"] = d["gen"]
                 n += self.drop_one(d, old)
         return n
@@ -765,20 +838,16 @@ class Sniffer:
         """Одна смена пути из drop."""
         clients, exits, n = d.get("clients") or {}, d.get("exits") or (), 0
         new = (self.lists, self.nets)
-        for key, (peer, name, dip, out, *socks) in list(self.__dict__.setdefault("live", {}).items()):
-            c = clients.get(peer)
-            if out not in exits and (not c or self.rule_path(c["old"], old, name, dip)
-                                     == self.rule_path(c["new"], new, name, dip)):
+        for x in list(self.live):
+            c = clients.get(x.peer)
+            if x.out not in exits and (not c or self.rule_path(c["old"], old, x.name, x.ip)
+                                       == self.rule_path(c["new"], new, x.name, x.ip)):
                 continue
-            for x in filter(None, socks):
-                try:
-                    x.shutdown(socket.SHUT_RDWR)        # пересылка увидит конец и закроет оба сокета сама
-                except OSError:
-                    pass
-            self.live.pop(key, None)
+            self.live.discard(x)
+            x.stop()                                    # сбросом: обычный конец выглядел бы докачанным файлом
             n += 1
         # решения QUIC, которые ещё не в conntrack (сервер не ответил): у этих клиентов — заново (у выхода с лимитом — все)
-        self.qdone = {k: v for k, v in getattr(self, "qdone", {}).items()
+        self.qdone = {k: v for k, v in self.qdone.items()
                       if not exits and not (isinstance(k, tuple) and k and k[0] in clients)}
         if n:
             log(f"closed {n} connections with a new path")
@@ -793,7 +862,7 @@ class Sniffer:
         return (self.cfg.get("policies") or {}).get(pname) or {}
 
     def decide(self, client: str, name: str | None) -> tuple[dict, str | None]:
-        """→ (куда: {"socks"} | {"mark"} | {"block"}, список). Без совпадения — метка политики."""
+        """→ (куда: {"exit"} | {"mark"} | {"block"}, список). Без совпадения — метка политики."""
         return self.decide_rule(client, name)[:2]
 
     def decide_rule(self, client: str, name: str | None) -> tuple[dict, str | None, int | None]:
@@ -965,10 +1034,12 @@ class Sniffer:
             return None, None, 0
         return acct.get("default"), acct.get("slot"), 0
 
-    def counter(self, client: str, out: str | None, slot: int | None = None) -> list | None:
-        """Байты по «клиент|выход» и (учёт по правилам) «клиент|выход|номер правила»."""
+    @staticmethod
+    def acct_key(client: str, out: str | None, slot: int | None = None) -> str | None:
+        """Под чем считать байты: «клиент|выход» и (учёт по правилам) «клиент|выход|номер правила»."""
         if not out:
             return None
+<<<<<<< HEAD
         key = f"{client}|{out}" if not isinstance(slot, int) or isinstance(slot, bool) else f"{client}|{out}|{slot}"
         return self.bytes.setdefault(key, [0, 0])
 
@@ -991,12 +1062,15 @@ class Sniffer:
             out.close()
             raise
         return out
+=======
+        return f"{client}|{out}" if not isinstance(slot, int) or isinstance(slot, bool) else f"{client}|{out}|{slot}"
+>>>>>>> audit-tmp-31g
 
     async def client(self, sock: socket.socket) -> None:
-        """Одно перенаправленное соединение: имя сайта, выбор пути, пересылка через splice."""
+        """Одно перенаправленное соединение: имя сайта, выбор пути, пересылка (Relay) или передача программе выходов."""
         sock.setblocking(False)
-        out = None
-        counted = False
+        out = relay = live = None
+        counted = cut = False       # cut — закрыть сбросом, а не обычным концом
         peer = "?"                  # для журнала, если клиент пропал раньше, чем узнали его адрес
         try:
             peer = sock.getpeername()[0]
@@ -1031,128 +1105,65 @@ class Sniffer:
                 self.stats["by_list"][lid] = self.stats["by_list"].get(lid, 0) + 1
             if to.get("block"):
                 return
-            if (to.get("socks") or to.get("mark")) and dip in own_addrs():
-                to = {**to, "socks": None, "mark": 0}           # сам этот сервер — без выхода (У6)
-            no_delay(sock)
-            keepalive(sock)
+            own = dip in own_addrs()
+            if own and (to.get("exit") or to.get("mark")):
+                to = {**to, "exit": None, "mark": 0}            # сам этот сервер — без выхода (У6)
             if lid:
                 via, lim = to.get("acct"), _lim(to.get("lim"))
             else:
                 via, slot, lim = self.miss_rule(peer, dip)
-            cnt = self.counter(peer, via, slot)
+            key = self.acct_key(peer, via, slot)
+            cut = True                                          # дальше любой конец, кроме обычного, — обрыв
+            site = {"ip": dip, "port": dport, "acct": key}
+            # соединение в live и пока открывается: смена пути в этот миг иначе его не видела, и оно жило на прежнем
+            live = Live(peer, name, dip, via, asyncio.current_task().cancel)
+            self.live.add(live)
+            if to.get("exit"):
+                i = self.exits.give(live, sock, {"exit": to["exit"], "name": name, "lim": (lim >> 16) - 1 if lim else None, **site}, data)
+                if i is None:
+                    raise OSError("SOCKS5 exits: no program")
+                live.stop = functools.partial(self.exits.cut, i)
+                live = sock = None                              # дальше оно — её, до «кончилось» (Exits.ended)
+                counted = False
+                return
+            # ограничение скорости правила: метка сокета даёт его номер соединению (к сайту — ответам сайта, к клиенту — тому, что
+            # приходит от клиента), nftables ограничивает по нему
+            out = await direct_socket(dip, dport, with_lim(int(to.get("mark") or 0), lim))
+            tune(out)
+            if not own and via in ((self.cfg.get("sox") or {}).get("exits") or ()) and await self.exits.join(live, sock, out, site, data):
+                live = None                                     # сокет клиента — и у неё: здесь закрывается только свой дескриптор
+                counted = False
+                sock.close()
+                sock = None
+                return
+            tune(sock)
             if lim:
-                # ограничение скорости правила: метка сокета к клиенту даёт номер ограничения соединению клиента
-                # (nftables ограничивает по нему то, что приходит от клиента), к сайту — ответам сайта
                 sock.setsockopt(socket.SOL_SOCKET, SO_MARK, with_lim(0, lim))
-            act = [time.monotonic()]
-            live = self.__dict__.setdefault("live", {})         # тесты: __new__
-            # и пока соединение с сайтом открывается: смена пути в этот миг иначе его не видела, и оно жило на прежнем
-            live[id(sock)] = (peer, name, dip, via, sock, None)
-            out = await self.open_upstream(to, name, dip, dport, data, lim)
-            if id(sock) not in live:
-                return                                          # путь сменился, пока открывалось (drop)
-            live[id(sock)] = (peer, name, dip, via, sock, out)
-            if cnt is not None:
-                cnt[0] += len(data)
-            # через прокси — мимо туннеля выхода: его ограничение скорости — здесь; с меткой
-            # соединение идёт через туннель выхода, и его ограничивает tc там
-            bk = [self.buckets.get((to.get("acct"), i)) if to.get("socks") else None for i in (0, 1)]
-            await relay_both(splice_pipe(sock, out, cnt, 0, act, bk[0]),
-                             splice_pipe(out, sock, cnt, 1, act, bk[1]), act)
+            cnt = self.bytes.setdefault(key, [0, 0]) if key else None
+            if data:
+                await send_all(out, data)
+                if cnt is not None:
+                    cnt[0] += len(data)
+            self.ceil.open(out)
+            relay = Relay(sock, out, cnt, self.ceil)
+            cut = not await relay.run()
         except (OSError, asyncio.TimeoutError, ValueError) as e:
             self.stats["errors"] += 1
             if self.cfg.get("debug"):
                 log(f"{peer}: {e!r}")
         finally:
-            self.__dict__.setdefault("live", {}).pop(id(sock), None)
+            if live is not None:
+                self.live.discard(live)
             if counted:
                 self.stats["active"] -= 1
-            for c in (sock, out):
-                if c is not None:
-                    try:
-                        c.close()
-                    except OSError:
-                        pass
-
-    # ------------------------------------------------ общий предел выхода SOCKS5
-    def tc_set(self, d: dict, bps: float, wait: bool = True):
-        """Скорость класса tc туннеля → bps (байт/с). wait=False — дождаться tc здесь же, до 5 с
-        (запуск и остановка); иначе процесс tc отдаётся вызывающему, чтобы ждать его вне цикла."""
-        argv = [str(x).replace("{kbit}", str(max(1, int(bps * 8 / 1000)))) for x in d["tc"]]
-        try:
-            p = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        except OSError as e:
-            log(f"tc: {e}")
-            return None
-        if not wait:
-            try:
-                p.wait(5)
-            except subprocess.TimeoutExpired:
-                p.kill()
-            return None
-        return p
-
-    def share_tick(self, dev: dict[str, tuple[int, int]], now: float) -> list:
-        """Одно деление: новые доли бакам и туннелям. → [(настройка, байт/с)] — что поставить tc."""
-        todo = []
-        for k, d in self.shared.items():
-            out, i = k
-            b = self.buckets[k]
-            st = self.share_state.setdefault(k, {"t": now, "own": b.total, "tun": None,
-                                                  "r_own": 0.0, "r_tun": 0.0, "tc": None, "tc_at": 0.0})
-            dt = now - st["t"]
-            c = dev.get(d.get("iface") or "")
-            # отправлено в туннель — отдача клиентов (0), принято из туннеля — загрузка (1)
-            tun = c[1] if c and i == 0 else c[0] if c else None
-            if dt > 0:
-                inst_own = (b.total - st["own"]) / dt
-                inst_tun = (tun - st["tun"]) / dt if tun is not None and st["tun"] is not None and tun >= st["tun"] else 0.0
-                st["r_own"] += SHARE_SMOOTH * (inst_own - st["r_own"])
-                st["r_tun"] += SHARE_SMOOTH * (inst_tun - st["r_tun"])
-            st.update(t=now, own=b.total, tun=tun)
-            cap = float(d["cap"])
-            b.rate = share(cap, st["r_tun"])
-            want = share(cap, st["r_own"])
-            if st["tc"] is None or abs(want - st["tc"]) > cap * 0.03 or now - st["tc_at"] >= TC_REFRESH:
-                st["tc"], st["tc_at"] = want, now
-                todo.append((d, want))
-        return todo
-
-    async def share_loop(self) -> None:
-        while True:
-            await asyncio.sleep(SHARE_EVERY)
-            if not self.shared:
-                continue
-            try:
-                with open("/proc/net/dev") as f:
-                    dev = net_dev(f.read())
-            except OSError:
-                dev = {}
-            await self.share_once(dev, time.monotonic())
-
-    async def share_once(self, dev: dict[str, tuple[int, int]], now: float) -> None:
-        """Одно деление с установкой долей туннелям. Пока ждём tc одного выхода, SIGHUP мог убрать
-        другой из деления и уже вернуть его туннелю весь предел: запоздалая доля его бы урезала."""
-        for d, bps in self.share_tick(dev, now):
-            if not any(x is d for x in self.shared.values()):
-                continue
-            p = self.tc_set(d, bps)
-            if p is not None:
-                await asyncio.get_running_loop().run_in_executor(None, self._reap, p)
-
-    @staticmethod
-    def _reap(p) -> None:
-        try:
-            _, err = p.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            return
-        if p.returncode and err:
-            log(f"tc: {err.decode(errors='replace').strip()[-200:]}")
-
-    def restore(self) -> None:
-        """Остановка: туннелям — весь предел."""
-        self.give_back(self.shared.values())
+            if relay is not None:
+                relay.closed = True
+                self.ceil.forget(relay)
+            for c in filter(None, (sock, out)):
+                with contextlib.suppress(OSError):
+                    if not cut:
+                        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, NO_LINGER)
+                    c.close()
 
     def write_stats(self) -> None:
         p = self.cfg.get("stats")
@@ -1169,7 +1180,7 @@ class Sniffer:
         loop = asyncio.get_running_loop()
         port = int(self.cfg.get("port") or 10443)
         # обработчики — до listen: SIGTERM в первые миллисекунды после того, как порт открылся, иначе убивал процесс
-        # сразу, без restore() в main (Л10.02); SIGHUP до них ловит main (EARLY_HUP)
+        # сразу, без последних счётчиков в main (Л10.02); SIGHUP до них ловит main (EARLY_HUP)
         loop.add_signal_handler(signal.SIGHUP, self.on_hup)
         loop.add_signal_handler(signal.SIGTERM, loop.stop)
         if EARLY_HUP:
@@ -1181,7 +1192,6 @@ class Sniffer:
             self.listeners[h] = self.open_listener(h, port)
         log(f"listening on {', '.join(listen_addrs(self.cfg))}:{port}, {len(self.lists)} domain lists")
         self.open_queue()
-        asyncio.ensure_future(self.share_loop())
         n = 0
         while True:
             if n % STATS_EVERY == 0:
@@ -1199,6 +1209,8 @@ class Sniffer:
         try:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.setsockopt(socket.SOL_IP, IP_FREEBIND, 1)
+            # принятые наследуют: посредника убили — ядро закроет их сбросом, а не обычным концом недокачанного файла
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)
             listener.bind((host, port))
             listener.listen(1024)
             listener.setblocking(False)
@@ -1296,15 +1308,11 @@ class Sniffer:
                 log(f"reload: {e}")             # прежние настройки остаются
                 continue
             try:
-                ds = self.apply(conf)
+                self.apply(conf)
             except Exception as e:  # noqa: BLE001 — иначе задача молча умирает, и следующий SIGHUP её не разбудит
                 log(f"apply: {e!r}")
                 continue
             self.sync_listeners()               # адреса сменились — сразу, не ждать секунды serve
-            for d in ds:
-                p = self.tc_set(d, d["cap"])    # выход ушёл из деления — весь предел туннелю
-                if p is not None:
-                    await loop.run_in_executor(None, self._reap, p)
 
 
 def log(text: str) -> None:
@@ -1363,7 +1371,6 @@ def main() -> None:
     finally:
         task.cancel()
         s.write_stats()
-        s.restore()
 
 
 if __name__ == "__main__":
