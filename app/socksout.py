@@ -616,7 +616,7 @@ class Session:
         """Посредник открыл соединение к сайту, чьё имя ни в каком списке, и правила по адресам привели его сюда: дальше — прямо с
         клиентом, без посредника в середине. Выход и предел правила уже выбрали правила nftables — по этому соединению. → False:
         через него уже что-то прошло или оно кончилось — посредник ведёт его сам, как и раньше."""
-        if self.closed or self.used or self.halves or self.link is not None or self.lost is not None or any(p.eof for p in self.pumps):
+        if self.closed or self.used or self.halves or self.lost is not None or any(p.eof for p in self.pumps):
             return False
         try:
             self.prog.own(cli)
