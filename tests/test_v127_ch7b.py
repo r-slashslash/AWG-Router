@@ -510,7 +510,7 @@ class ExitDownTest(unittest.TestCase):
         r.socks_ip, r.started = "198.51.100.9", 0
         r.proc = None
         self.e._socks_res = {"b": {"ok": False, "ms": None, "at": 1000.0, "error": "x", "since": 0}}
-        self.e._socks_busy, self.e._parsed = {"b"}, {}
+        self.e._socks_busy, self.e._parsed, self.e._rr_busy = {"b"}, {}, set()
         with mock.patch.object(tunnels.config, "DRY_RUN", False):
             self.e._socks_health(None, u, r, 1001.0, {"exits": {"b": {}}, "ports": [10500]}, st=self.st)
         (lv, m), = self.e.events

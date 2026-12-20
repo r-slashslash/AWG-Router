@@ -514,7 +514,7 @@ class ResolveAddrTest(unittest.TestCase):
     def eng(self, **settings):
         from app.engine import Engine
         e = Engine.__new__(Engine)
-        e.health, e.rt = {"u1": {"healthy": True}}, {}
+        e.health, e.rt, e._parsed = {"u1": {"healthy": True}}, {}, {}
         e._addr_rt = {A: {"state": "ok"}, B: {"state": "failed"}}
         e._addr_live = {1: {"ip": A, "dev": "eth0"}, 2: {"ip": B, "dev": "eth0"}}
         e.over_quota = lambda u: False

@@ -131,7 +131,7 @@ class SocksRetryTest(unittest.TestCase):
 
     def setUp(self):
         e = Engine.__new__(Engine)
-        e.health, e._socks_res, e._socks_busy, e._parsed = {}, {}, set(), {}
+        e.health, e._socks_res, e._socks_busy, e._parsed, e._rr_busy = {}, {}, set(), {}, set()
         e.events, e.trigger = [], lambda: None
         e.event = lambda level, msg: e.events.append((level, msg.key))
         self.e = e
@@ -1505,7 +1505,7 @@ class ExitHealthTest(unittest.TestCase):
 
     def socks_engine(self):
         e = Engine.__new__(Engine)
-        e.health, e._socks_res, e._socks_busy, e._parsed = {}, {}, set(), {}
+        e.health, e._socks_res, e._socks_busy, e._parsed, e._rr_busy = {}, {}, set(), {}, set()
         e.events, e.trigger = [], lambda: None
         e.event = lambda level, msg: e.events.append((level, msg.key))
         u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}

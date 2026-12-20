@@ -172,7 +172,8 @@ class TunnelsMixin:
                     raise system.SysError(e.msg) from None
             self._v6_route(t, ip)
             setconf = awgconf.setconf_for(pc, ip)
-        setconf = awgconf.with_fwmark(setconf, mark)
+            self._start_road(r, pc, host, ip)
+        setconf = awgconf.with_fwmark(setconf, r.mark)
         r.engine = engine or self.up_engine(t, pc)
         kernel_err = None       # awg setconf на модуле не прошёл: ошибка модуля или самого конфига
         if r.engine == "wg":
@@ -441,6 +442,7 @@ class TunnelsMixin:
         except socks.SocksError as e:
             raise system.SysError(e.msg) from None
         self._v6_route(t, ip)
+        self._start_road(r, pc, host, ip)
         why = self.sox_probe(t)
         if why not in ("reject", "drop"):
             raise system.SysError(Msg("sys.socks_start_failed", iface=r.iface, detail=why))
@@ -489,8 +491,7 @@ class TunnelsMixin:
         self._prefetch_hosts({uid: wanted[uid] for uid in plan if uid not in waits}, now)
         for uid, (pc, mark, how) in plan.items():
             u = wanted[uid]
-            # с другого адреса — другой туннель: метка внешних пакетов задаётся при запуске
-            h = _sha((pc.setconf if pc.kind == "awg" else pc.raw) + str(pc.mtu) + (f"|{mark:#x}" if mark else ""))
+            h = self.up_hash(pc, mark)              # с другого адреса — другой туннель
             sig = f"{h}|{t.key}"
             f = self._up_fail.get(uid)
             if f and f["sig"] != sig:
@@ -687,6 +688,8 @@ class TunnelsMixin:
             if not alive and now - r.started >= RERESOLVE_AFTER and peer and not config.DRY_RUN:
                 self._reresolve(t, u, r, peer, now)
             connecting = not healthy and not hs and now - r.started < CONNECTING_SECS
+            if not config.DRY_RUN and (alive or peer):          # пира нет — туннель не ответил на вопрос, порт ни при чём
+                self._fresh_port(t, u, r, alive, bool(hs))
             self.health[uid] = {
                 "state": "up" if healthy else ("connecting" if connecting else "stale"),
                 "healthy": healthy, "handshake_age": age, "iface": r.iface,
@@ -812,9 +815,9 @@ class TunnelsMixin:
         return False
 
     def _reresolve(self, t: system.Target, u: dict, r: UpRT, peer: dict, now: float) -> None:
-        """Туннель с именем в Endpoint не отвечает: разбираем имя заново и, если адрес сменился,
-        меняем его у пира (`awg set … endpoint`, у WireGuard ядра — `wg set`) без перезапуска. Работающий туннель не трогаем:
-        сбой DNS или подменённый ответ не должны уводить живой туннель на чужой адрес.
+        """Выход с именем в Endpoint не отвечает (peer["endpoint"] — к какому адресу он подключается): разбираем имя заново и, если адрес сменился,
+        меняем его без перезапуска — у туннеля _move_road, прокси SOCKS5 узнает программа выходов в следующем проходе. Работающий не
+        трогаем: сбой DNS или подменённый ответ не должны уводить живой выход на чужой адрес.
         Разбор идёт в фоне, чтобы не задерживать цикл, и не чаще раза в RERESOLVE_EVERY."""
         uid = u["id"]
         if now - r.reresolved < RERESOLVE_EVERY or uid in self._rr_busy:
@@ -835,14 +838,24 @@ class TunnelsMixin:
         def run():
             try:
                 ip = awgconf.resolve_host(host)
-                addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+                addr = awgconf.hostport(ip, port)
                 cur = peer.get("endpoint")
-                if cur == addr or uid not in self.rt or self.rt[uid] is not r:
+                if cur == addr:
                     return
                 # имя стало указывать только на IPv6, а пути туда нет: адрес не меняем. Только журнал —
                 # проверка идёт раз в RERESOLVE_EVERY, событие с уведомлением повторялось бы каждую минуту
                 self._v6_route(t, ip)
-                t.ns([tool_of(r), "set", r.iface, "peer", pc.peer_public_key, "endpoint", addr], timeout=15)
+                with self.lock:                 # не посреди прохода: адрес, метка и отпечаток выхода меняются вместе
+                    if self.rt.get(uid) is not r:
+                        return
+                    self.__dict__.setdefault("_ep_ip", {})[host] = ip
+                    mark = self.exit_mark(self.store.snapshot(), u)
+                    if pc.kind == "socks5":
+                        r.socks_ip, r.mark, r.conf_hash = ip, mark, self.up_hash(pc, mark)
+                        self._socks_res.pop(uid, None)          # прежний ответ — о прежнем адресе: проверить сразу
+                        self.trigger()
+                    else:
+                        self._move_road(t, r, pc, addr, mark)
                 self.event("info", Msg("ev.endpoint_changed", name=u["name"], host=host,
                                        old=cur or "—", new=addr))
             except Exception as e:  # noqa: BLE001
@@ -863,7 +876,7 @@ class TunnelsMixin:
             self._socks_res[uid] = {"ok": r.num != 2, "ms": 35, "at": now,
                                     "error": None if r.num != 2 else Msg("socks.timeout")}
         res = self._socks_res.get(uid)
-        if (not res or now - res["at"] >= socks.CHECK_EVERY) and uid not in self._socks_busy:
+        if (not res or now - res["at"] >= (socks.CHECK_EVERY if res["ok"] else socks.CHECK_DOWN)) and uid not in self._socks_busy:
             # с того же адреса, с которого к прокси подключается программа (1.25.0); заодно — понимает ли он рукопожатие одной
             # отправкой
             conf = {**self.parsed(u).socks, "burst": True, **({"mark": r.mark} if getattr(r, "mark", 0) else {})}
@@ -893,6 +906,9 @@ class TunnelsMixin:
             threading.Thread(target=run, name=f"socks-{uid}", daemon=True).start()
         alive = config.DRY_RUN or self.sox_alive(uid, r, stats)
         healthy = bool(alive and res and res["ok"] and now - res["at"] < socks.CHECK_FRESH)
+        if res and not res["ok"] and now - r.started >= RERESOLVE_AFTER and r.socks_ip:
+            # у прокси, заданного именем, сменился адрес
+            self._reresolve(t, u, r, {"endpoint": awgconf.hostport(r.socks_ip, self.parsed(u).socks["port"])}, now)
         prev = self.health.get(uid, {}).get("healthy")
         mine = ((stats or {}).get("exits") or {}).get(uid) or {}        # байты данных с запуска программы: к клиентам и от них
         rx, tx = mine.get("down", 0), mine.get("up", 0)

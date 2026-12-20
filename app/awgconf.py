@@ -388,6 +388,11 @@ def split_endpoint(endpoint: str) -> tuple[str, str]:
     return host.strip("[]"), port
 
 
+def hostport(ip: str, port) -> str:
+    """Обратно: адрес и порт → «ip:port» или «[v6]:port» (так же его показывают `wg` и `awg`)."""
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
 def _lookup(host: str, out: list) -> None:
     """Разбор имени в отдельном потоке: getaddrinfo нельзя прервать, а ждать его без предела нельзя."""
     for fam in (socket.AF_INET, socket.AF_INET6):
@@ -452,7 +457,7 @@ def setconf_for(pc: UpstreamConf, ip: str) -> str:
     host, port = split_endpoint(pc.endpoint)
     if ip == host:
         return pc.setconf
-    addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    addr = hostport(ip, port)
     out = []
     for line in pc.setconf.split("\n"):
         if line.split("=", 1)[0].strip().lower() == "endpoint" and "=" in line:

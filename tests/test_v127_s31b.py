@@ -77,7 +77,7 @@ def engine(ks=tuple(IPS), down=()):
     e.health = {u["id"]: {"healthy": u["id"] not in down, "state": "stale" if u["id"] in down else "up"} for u in UPS}
     e.rt = {u["id"]: mock.Mock(num=u["num"]) for u in UPS}
     e.over_quota = lambda u: False
-    e.parsed = lambda u: mock.Mock(kind="awg", address="10.0.0.2", mtu=1420)
+    e.parsed = lambda u: mock.Mock(kind="awg", address="10.0.0.2", mtu=1420, endpoint="198.51.100.9:51820")
     e.balancer = balance.Balancer()
     e.bal, e.bal_new, e.bal_nums, e._addr_live, e._labels = {}, None, set(), {}, True
     e.clients = [{"public_key": k, "ip": IPS[k], "name": k, "proto": PROTO[k[0]]} for k in ks]

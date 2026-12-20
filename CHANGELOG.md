@@ -86,6 +86,29 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   WireGuard (OpenVZ, some LXC) they run as before. Nothing to set up: an update restarts each of them once, a rollback
   to 1.26.0 brings the old engine back. **Server → AmneziaWG engine** names the two apart — **AmneziaWG exits** and
   **WireGuard exits**. `EXIT_ENGINE=go` in `.env` still puts every exit on amneziawg-go.
+- **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
+  answering, its fallback (another exit or Direct) took its clients over, but connections already open kept the address
+  of the old way and hung until the app gave up: a call, another VPN inside, a download — minutes. The same when the
+  exit came back. Now such connections are closed at once, and the apps connect again over the new way. Connections on their own way — other clients', other exits', sites with rules — aren't touched. With
+  the fallback **Block** there is nowhere to go, so connections wait and go on when the exit is back. With load
+  balancing only the connections of the exit that stopped are closed. The price: an app that only reads (a download
+  over TCP) notices by its own timeout, as with a way changed by hand.
+- **An exit that doesn't answer connects from a new port** (#75, #76). Some providers block not only the address of
+  the exit's server but the flow itself — the sender's address and port — and keep it blocked after the server is
+  reachable again, so the exit came back only after a restart by hand. An AmneziaWG or WireGuard exit that has been
+  silent for 3 minutes now takes a new source port, and again every 3 minutes; the tunnel isn't restarted. The journal
+  says so once per outage.
+- **A SOCKS5 exit is back about 15 seconds after its proxy**, not up to a minute: a proxy that is down is checked every
+  15 seconds. A proxy set by name is looked up again while it is down, so it is found at its new address.
+- **An exit in an internal network works with additional outgoing addresses** (#70). When the server of an exit has an
+  internal address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, or a name that leads there) and an
+  outgoing address was chosen for it or is the main one, the panel sent the tunnel to the internet from that address, and
+  it never connected. Now it goes the way the server itself goes there; **Connect from address** doesn't apply to it, and
+  an outgoing address that stops working doesn't take it down. The exit window says so.
+- **The panel tells the truth about internal addresses** (#70). An outgoing address that didn't work was called "removed
+  from the system" even when the panel had never added it. An internal incoming address was checked through the internet
+  and called "not on the server", though clients of that network connected to it; now it is "present on the server". An
+  address moved from incoming to outgoing is checked from the start.
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container

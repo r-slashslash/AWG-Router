@@ -253,7 +253,8 @@ async function editUpstream(id) {
       <span class="hint">${esc(t("ex.fallback_hint"))}</span>
     </label>
     ${directAddrs().length ? `<label class="field"><span>${esc(t("ex.bind"))}</span>
-      <select data-field="bind" id="u-bind">${bindOptions(u ? u.bind || "" : "")}</select></label>` : ""}
+      <select data-field="bind" id="u-bind">${bindOptions(u ? u.bind || "" : "")}</select>
+      <span class="hint" id="u-inside" hidden>${esc(t("ex.bind_inside_hint"))}</span></label>` : ""}
     <div class="row2">
       <label class="field"><span>${esc(t("ex.quota"))}</span>
         <input type="text" data-field="quota_gb" id="u-quota" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.quota ? +(u.quota / 1024 ** 3).toFixed(3) : ""}"></label>
@@ -289,6 +290,12 @@ async function editUpstream(id) {
     const f = socksParse(ta.value);
     if (f) for (const k in F) F[k].value = f[k];
   };
+  // сервер выхода во внутренней сети (#70): выбранный адрес там ни при чём. Имя вместо адреса знает только панель — для сохранённого
+  const inside = () => {
+    if (!$("#u-inside")) return;
+    const ep = kind === "socks5" ? (socksParse(ta.value) || {}).host : (/^\s*Endpoint\s*=\s*(.*):\d+\s*$/im.exec(ta.value) || [])[1];
+    $("#u-inside").hidden = !(privateIp((ep || "").trim()) || (u && u.inside && ta.value.trim() === conf.trim()));
+  };
   const draw = () => {
     const socks = kind === "socks5";
     $$("#u-kind button").forEach((b) => {
@@ -305,6 +312,7 @@ async function editUpstream(id) {
     ta.classList.toggle("short", socks);
     ta.value = buf[kind];
     if (socks) toFields();
+    inside();
   };
   $$("#u-kind button").forEach((b) => b.onclick = () => {
     if (b.disabled || b.dataset.v === kind) return;
@@ -313,8 +321,10 @@ async function editUpstream(id) {
   Object.values(F).forEach((el) => el.oninput = () => {
     if (el === F.port) el.value = el.value.replace(/\D/g, "");
     ta.value = buf.socks5 = socksBuild({ host: F.host.value.trim(), port: F.port.value.trim(), user: F.user.value, pass: F.pass.value });
+    inside();
   });
   ta.oninput = () => {
+    inside();
     if (kind === "socks5") { buf.socks5 = ta.value; toFields(); return; }
     buf.awg = ta.value;
     if (!u && looksSocks(ta.value)) { buf.socks5 = ta.value.trim(); buf.awg = ""; kind = "socks5"; draw(); }   // вставили прокси — сразу SOCKS5
@@ -324,7 +334,7 @@ async function editUpstream(id) {
   $("#u-doms").addEventListener("input", () => { if (!u && !rdefTouched) rdefAuto(); });
   $("#u-file").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    ta.value = buf.awg = (await f.text()).trim();
+    ta.value = buf.awg = (await f.text()).trim(); inside();
     if (!$("#u-name").value) $("#u-name").value = f.name.replace(/\.(conf|txt|vpn)$/i, "").slice(0, 40);
   };
   draw();
