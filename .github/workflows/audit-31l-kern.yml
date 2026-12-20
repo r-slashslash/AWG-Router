@@ -1,0 +1,39 @@
+name: audit-31l kernel older than the repository
+on:
+  push:
+    branches: [audit-tmp-31l-kern]
+permissions:
+  contents: read
+jobs:
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rec: [on, off]
+        meta: [yes, no]
+    env:
+      REC: ${{ matrix.rec }}
+      META: ${{ matrix.meta }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Boot the oldest Debian 13 cloud image
+        run: bash audit/kold/boot.sh
+      - name: Setup
+        run: bash audit/kold/in.sh setup
+      - name: Case 2 - the kernel is outdated
+        run: bash audit/kold/in.sh old
+      - name: Case 1 - a newer kernel waits for a reboot
+        run: bash audit/kold/in.sh pending
+      - name: Reboot
+        run: bash audit/kold/in.sh reboot
+      - name: The module builds after the reboot
+        run: bash audit/kold/in.sh built
+      - name: An even newer kernel - does DKMS rebuild by itself
+        run: bash audit/kold/in.sh newer
+      - name: Reboot onto it
+        run: bash audit/kold/in.sh reboot
+      - name: The module after the kernel update
+        if: always()
+        run: bash audit/kold/in.sh final
