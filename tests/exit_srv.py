@@ -180,8 +180,9 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
         sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
         procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{site_ns}", "--", sys.executable,
                                        os.path.join(HERE, "e2e_servers.py"), "http", "PAST", X_SITE]))
+        tunnels_of = ", ".join(f'"{config.IFACE_PREFIX}{n}"' for n in range(1, 10))      # awgr* — и кабели самого теста
         sh("nft", "-f", "-", input=("table inet e2e_x {\n chain f {\n  type filter hook postrouting priority -10; policy accept;\n"
-                                    f'  oifname != "{config.IFACE_PREFIX}*" ip daddr {{ {X_SITE}, {X_PUSH} }} counter\n }}\n}}\n'))
+                                    f"  oifname != {{ {tunnels_of} }} ip daddr {{ {X_SITE}, {X_PUSH} }} counter\n }}\n}}\n"))
         for ns, dev in clients.values():
             nx(ns, "ip", "route", "replace", f"{X_SITE}/32", "dev", dev)
         exits += [Exit(1, "WGX", False).up(), Exit(2, "AWGX", True).up()]

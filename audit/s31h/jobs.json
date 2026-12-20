@@ -44,5 +44,6 @@
 {"id": "fall-c", "chain": "sxfall", "mode": "own"},
 {"id": "fall-h", "chain": "sxfall", "mode": "host"},
 {"id": "warp-c", "chain": "sxwarp", "mode": "own"},
-{"id": "warp-h", "chain": "sxwarp", "mode": "host"}
+{"id": "warp-h", "chain": "sxwarp", "mode": "host"},
+{"id": "rate-h-k", "chain": "sxrate", "mode": "host", "engine": "kernel"}
 ]

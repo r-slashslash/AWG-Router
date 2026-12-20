@@ -259,7 +259,11 @@ upd() { # $1 метка, $2 архив (file://… или адрес выпус�
   mark "update $1 ($2)"
   python3 "$HERE/msamp.py" "$L/msamp-$1.log" "$HIF" 0 /dev/null 3600 >/dev/null 2>&1 &
   local sp=$!
-  AWGR_SRC_URL="$2" timeout 3000 awg-router update </dev/null >"$log" 2>&1; rc=$?
+  local n; for n in 1 2 3 4 5; do      # ghcr.io из России рвётся: обновление тогда честно не состоялось — ещё раз
+    AWGR_SRC_URL="$2" timeout 3000 awg-router update </dev/null >"$log" 2>&1; rc=$?
+    [ "$rc" != 0 ] && grep -q 'Could not download' "$log" || break
+    res "$1: try $n: the image was not downloaded, once more"; sleep 20
+  done
   kill "$sp" 2>/dev/null
   local t1; t1=$(date +%s.%N)
   hide_secrets "$DIR"; scrub_logs "$L"
@@ -525,6 +529,13 @@ PY
 case "$STEP" in
 sxprep) vsx_prep ;;
 sxspeed) vsx_speed "$3" ;;
+sxab) sx_engine off; vsx_speed "branch, WireGuard exits on the AmneziaWG engine"; sx_engine on ;;
+iptclean)  # строки iptables, оставшиеся от прошлого прогона стенда (панели на машине нет)
+  [ -e "$DIR" ] && { res "iptclean: $DIR exists, nothing touched"; exit 0; }
+  for t in filter nat mangle; do for b in iptables ip6tables; do
+    "$b" -t "$t" -S 2>/dev/null | grep -E 'awgr|awg0|awgw0|awgs0' | grep '^-A ' | while read -r r; do echo "$t: $r" | noip; eval "$b -t $t ${r/#-A/-D}"; done
+  done; done
+  res "iptclean: left $({ iptables-save; ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0')" ;;
 sxup) vsx_upd up-branch "file://$P/branch.tgz" 1.27.0 before ;;
 sxback) vsx_upd rollback "$REL_URL" 1.26.0 was ;;
 sxfwd) vsx_upd fwd "file://$P/branch.tgz" 1.27.0 before ;;

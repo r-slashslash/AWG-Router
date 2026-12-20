@@ -53,6 +53,8 @@ jobs:
             [ "$i" = 12 ] && exit 1; sleep 15
           done
           tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - name: iptables lines left by the last run
+        run: $V iptclean
       - name: The system before the stand
         if: env.GO == 'true'
         run: $V sysnap before
@@ -80,6 +82,9 @@ jobs:
       - name: Speed and memory on the branch
         if: env.GO == 'true'
         run: $V sxspeed branch
+      - name: The same with WireGuard exits on the AmneziaWG engine
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'ab:yes')
+        run: $V sxab
       - name: Rollback to 1.26.0
         if: env.GO == 'true'
         run: $V sxback

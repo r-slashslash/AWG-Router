@@ -246,6 +246,12 @@ sx_uninst() { # $1 keep|remove: удаление; после keep сервер �
   sx_left "uninstall $1" gone
 }
 
+sx_engine() { # off — выходы WireGuard на движке AmneziaWG (правка кода в контейнере панели), on — как есть
+  local a='if pc.plain and self.wg_kernel(t) else' b='if False else' t; [ "$1" = on ] && { t=$a; a=$b; b=$t; }
+  docker exec awg-router sed -i "s/return \"wg\" $a/return \"wg\" $b/" /opt/awg-router/app/engine/tunnels.py; docker exec awg-router grep -c "return \"wg\" $b" /opt/awg-router/app/engine/tunnels.py
+  docker restart awg-router >/dev/null; sleep 5; wait_panel 1.27.0 120 >/dev/null; sleep 10
+  res "engine of WireGuard exits: $1: $(sx_kinds "$(hmode && echo host || echo awg-router-net)")"
+}
 sx_cpu() { awk '/^cpu /{print $2+$3+$4+$7+$8}' /proc/stat; }        # занято, тиков по 10 мс
 sx_rate() { # $1 метка: закачка в 1 и 8 потоков через выход — Мбит/с и секунд процессора всей машины на гигабайт
   local r n t v b; pkill -f sxprobe.py; sleep 5
@@ -308,7 +314,7 @@ sx_chain() {
       ip netns exec usite ip addr add 203.0.113.86/24 dev usite1; chmod 755 "$SXH/nt"; nohup ip netns exec usite "$SXH/nt" site 203.0.113.86 >/dev/null 2>&1 &
       hmode && sx_nat 10.8.0.0/16 -d 203.0.113.86
       sx_cli usp 10.246.4 "{\"outbound\": \"up:$(cat "$LOGS/sx-u1")\", \"rules_mode\": \"custom\", \"rules\": []}" - 203.0.113.86 -
-      sx_rate 1.26.0; sx_upd br 1.27.0 before; sx_rate 1.27.0 ;;
+      sx_rate 1.26.0; sx_upd br 1.27.0 before; sx_rate 1.27.0; sx_engine off; sx_rate "1.27.0 on the AmneziaWG engine"; sx_engine on; sx_rate "1.27.0 again" ;;
     sxnowg)   # WireGuard выключен: от 1.27.0 на хосте — только дорога выхода SOCKS5 (has_1270 видит её одну)
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; api PUT server '{"wg": {"on": false}}' | cut -c1-100; sleep 25
       res "sxnowg: WireGuard off: unit $([ -f "$WGUNIT" ] && echo file || echo none), awg-off $([ -f "$DIR/data/awg-off.json" ] && echo yes || echo no)"
