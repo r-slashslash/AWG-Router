@@ -21,4 +21,5 @@ V
   exit
 fi
 shift; E=$1; shift
-$S "cd /root/src && env PATH=/root/wrap:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $E bash audit/m6/st.sh $*"
+# вывод — в файл: пробы и сайт, запущенные стендом, держали бы соединение ssh открытым и после его конца
+$S "cd /root/src && env PATH=/root/wrap:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $E bash audit/m6/st.sh $* >/root/st.out 2>&1 </dev/null; echo rc=\$?; cat /root/st.out"

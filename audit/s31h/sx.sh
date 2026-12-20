@@ -166,7 +166,7 @@ sx_mem() { # $1 метка: память программ панели
 sx_upd() { # $1 архив, $2 версия, $3 вид хвостов (before|was): обновление или откат под нагрузкой
   local t0 rc t log url; [ "$1" = rel ] && url="$REL_URL" || url="file://$LOGS/$1.tgz"
   note "sx: update to $1"; base; sx_base; t0=$(date +%s); log="$LOGS/update-$1-$t0.log"
-  env PATH="${PATH#/root/wrap:}" AWGR_SRC_URL="$url" timeout 2400 awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; tail -n 14 "$log"   # старые системы: python — самой системы
+  env PATH="${PATH#/root/wrap:}" AWGR_SRC_URL="$url" timeout 2400 awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; tail -n "${SXTAIL:-14}" "$log"; [ -n "${SXTAIL:-}" ] && { echo "== router.log"; tail -n 40 "$DIR/data/router.log"; docker images; docker ps -a; }   # старые системы: python — самой системы
   t=$(wait_panel "$2" 300) && res "sx update to $1: rc=$rc in $(( $(date +%s) - t0 ))s, panel $2 after ${t}s" || res "sx update to $1: FAIL rc=$rc, panel $2 NOT up (now $(ver))"
   t=$(sx_wait 180) && res "sx update to $1: all through the proxy again (${t}s after the panel)" || res "sx update to $1: FAIL not through the proxy in 180s: $(sx_say)"
   t=$(wait_s2 60) && res "sx update to $1: the Direct client works" || res "sx update to $1: FAIL the Direct client does not"

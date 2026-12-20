@@ -30,5 +30,9 @@
 {"id": "rmup-c-d29", "chain": "sxrmup", "mode": "own", "docker": "29.1"},
 {"id": "rmup-h", "chain": "sxrmup", "mode": "host", "ufw": "1"},
 {"id": "modeup-c", "chain": "sxmodeup", "mode": "own"},
-{"id": "modeup-h", "chain": "sxmodeup", "mode": "host", "ufw": "1"}
+{"id": "modeup-h", "chain": "sxmodeup", "mode": "host", "ufw": "1"},
+{"id": "vmrb-focal-c", "chain": "sxrb", "mode": "own", "where": "vm", "vm": "focal"},
+{"id": "vmrb-focal-h", "chain": "sxrb", "mode": "host", "where": "vm", "vm": "focal"},
+{"id": "vmrb-bullseye-h", "chain": "sxrb", "mode": "host", "where": "vm", "vm": "bullseye"},
+{"id": "vmrb-bullseye-c", "chain": "sxrb", "mode": "own", "where": "vm", "vm": "bullseye"}
 ]

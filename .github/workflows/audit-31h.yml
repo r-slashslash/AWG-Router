@@ -153,7 +153,7 @@ jobs:
         run: bash audit/s31h/vmin.sh setup
       - name: Chain
         env:
-          E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} ENGINE=go F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
+          E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} ENGINE=go SXTAIL=200 F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
         run: bash audit/s31h/vmin.sh run "$E" chain ${{ matrix.j.chain }}
       - name: Logs
         if: always()

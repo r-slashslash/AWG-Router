@@ -72,7 +72,7 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   under the same limit. When a client or a rule moves from a SOCKS5 exit to another way, its open connections are cut
   at once and the app reconnects, instead of hanging for minutes. SOCKS5 exits no longer need IPv6 in the server's
   kernel. Nothing to set up: an update moves the exits you have, a rollback to 1.26.0 brings the old program back. The
-  price: about 24 MB of memory on a server with a SOCKS5 exit.
+  price: about 22 MB of memory on a server with a SOCKS5 exit.
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
@@ -272,6 +272,10 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   until Docker was back. The tunnels and rules now stay as they are, and a program of DNS on the server or of the
   domain rules that dies meanwhile is started again without Docker. When Docker is updated without stopping the
   containers, the panel finds it again by itself.
+- **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
+  calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
+  paused, for over a minute. And the program of domain rules, when it falls in the first minute after its start, is
+  started again at once: its sites didn't open for up to a minute.
 - **A used-up monthly limit stops what is already downloading.** The limit of a domain rule, and of an exit its sites
   go through, held only new connections: a long download or a video went on through the exit until it ended, tens of
   gigabytes past the limit. Now the open connections are closed at once, whatever comes after the limit — Block, Direct
