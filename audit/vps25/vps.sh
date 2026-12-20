@@ -833,10 +833,13 @@ sysnap)  # $3 имя: что от панели и установщика ест�
   res "sysnap $3: $(grep -vE '^  ' "$SNAP/sys-$3.txt" | tr '\n' ';' | noip | cut -c1-1200)" ;;
 
 wipeg)  # удаление «убрать всё» (машину потом вернёт vpsback)
+  nohup python3 "$SRC/audit/s31h/sxsniff.py" 70 "$PX" "$S3,$S4,$S5,$S6" >"$L/sniff.log" 2>&1 & sniff=$!
+  sleep 4
   mark "uninstall: remove everything"
   printf 'yes\n2\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$L/uninstall.log" 2>&1
   rc=$?; mark "uninstall ended rc=$rc"
   res "wipeg: uninstall rc=$rc $(tail -n 3 "$L/uninstall.log" | tr '\n' ' ' | noip | cut -c1-300)"
+  wait "$sniff"; sed 's/^/sniff /' "$L/sniff.log" | sed "s/${HIP//./\\.}/<server>/g" | cut -c1-900
   disk "after uninstall" ;;
 
 vpsback)  # VPS — как был до стенда: модуль ядра с источником Amnezia и kernel.panic (установщик ветки, --install-kernel)

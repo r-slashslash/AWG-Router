@@ -1,7 +1,7 @@
 """Кто и какой дорогой шёл к сайту стенда мимо прокси: все интерфейсы хоста, пакеты к S3–S6 не с адреса прокси, и ход снятия.
     sxsniff.py <секунд> <адрес прокси> <адреса сайтов через запятую>   — печатает сводку: интерфейс, куда, откуда, сколько, первый и последний миг
 Рядом — раз в 30 мс: таблица awgr_out на хосте, контейнеры (по pid), таблицы и NAT входа."""
-import collections, json, socket, struct, subprocess, sys, threading, time
+import collections, json, socket, subprocess, sys, threading, time
 DUR, PX, SITES = float(sys.argv[1]), sys.argv[2], set(sys.argv[3].split(","))
 T0 = time.time(); seen, first, last = collections.Counter(), {}, {}; log = []
 def sh(*a):

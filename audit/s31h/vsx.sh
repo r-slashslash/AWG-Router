@@ -35,6 +35,12 @@ vsx_load() { # сайт и прокси на C (снова — после жив
   tc qdisc replace dev px0 root netem delay 10ms limit 100000; ip netns exec upx tc qdisc replace dev px1 root netem delay 10ms limit 100000
   sleep 1
 }
+vsx_buf() { # $1 клиенту, $2 прокси и сайту — потолок буферов TCP стенда, КБ: память TCP у ядра одна на машину, а у людей сайт, прокси и клиент — не здесь
+  local n k m; for n in usp usq upx usite; do for k in rmem wmem; do
+    case "$n" in us[pq]) m=$(($1 * 1024)) ;; *) m=$(($2 * 1024)) ;; esac
+    ip netns exec "$n" sh -c "echo '4096 $([ $k = rmem ] && echo 131072 || echo 16384) $m' >/proc/sys/net/ipv4/tcp_$k"
+  done; done
+}
 vsx_one() { # $1 сеть, $2 сайт, $3 имя, $4 сколько → Мбит/с
   ip netns exec "$1" env HOSTHDR="$3" "$P/bin/nt" down "$2" "$4" 12 5 2>&1 | tail -1
 }
@@ -46,7 +52,7 @@ vsx_speed() { # $1 метка: три дороги × 1, 8, 32 загрузки,
     # shellcheck disable=SC2086
     set -- "$1" $k; res "$1: vsx $2 first byte, ms: $(ip netns exec "$3" env HOSTHDR="$5" timeout 60 "$P/bin/nt" ttfb "$4" 1 15 q 2>&1 | tail -1)"
   done
-  for r in 1 2; do for n in 1 8 32; do for k in "plain usp $S7 x.test" "name usq $S7 sy.test" "addr usq $S8 other.test"; do
+  for r in 1 2; do for n in 1 8 32; do [ "$n" = 32 ] && vsx_buf 1024 256 || vsx_buf 2048 1024; for k in "plain usp $S7 x.test" "name usq $S7 sy.test" "addr usq $S8 other.test"; do
     # shellcheck disable=SC2086
     set -- "$1" $k
     t=$(awk '/^cpu /{print $2+$3+$4+$7+$8, $2+$3+$4+$5+$6+$7+$8}' /proc/stat)

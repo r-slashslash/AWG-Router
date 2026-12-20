@@ -28,5 +28,7 @@
 {"id": "rb-h-nowg", "chain": "sxnowg", "mode": "host"},
 {"id": "rmup-c", "chain": "sxrmup", "mode": "own"},
 {"id": "rmup-c-d29", "chain": "sxrmup", "mode": "own", "docker": "29.1"},
-{"id": "rmup-h", "chain": "sxrmup", "mode": "host", "ufw": "1"}
+{"id": "rmup-h", "chain": "sxrmup", "mode": "host", "ufw": "1"},
+{"id": "modeup-c", "chain": "sxmodeup", "mode": "own"},
+{"id": "modeup-h", "chain": "sxmodeup", "mode": "host", "ufw": "1"}
 ]

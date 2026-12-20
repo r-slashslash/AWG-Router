@@ -236,6 +236,12 @@ sx_chain() {
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before
       nohup python3 "$SXH/sxsniff.py" 60 "$PX" "$S3,$S4,$S5,$S6" >"$LOGS/sx-sniff.log" 2>&1 & p=$!
       sleep 3; sx_uninst remove; wait "$p"; sed 's/^/sniff /' "$LOGS/sx-sniff.log" | cut -c1-900 ;;
+    sxmodeup) # обновились с 1.26.0 (страж встал на работающий контейнер, у которого и свой NAT) и переходят в другой режим и назад
+      ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before
+      for m in $([ "$MODE" = host ] && echo container host || echo host container); do
+        nohup python3 "$SXH/sxsniff.py" 90 "$PX" "$S3,$S4,$S5,$S6" >"$LOGS/sx-sniff.log" 2>&1 & p=$!
+        sleep 3; sx_reconf "$m"; wait "$p"; sed "s/^/sniff $m /" "$LOGS/sx-sniff.log" | cut -c1-900
+      done ;;
     sxstop)   # «Когда панель останавливают → Вернуть всё напрямую»: остановка и запуск под живыми соединениями
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up; api PUT settings '{"on_stop": "restore"}' | cut -c1-120; sleep 2
       note "sx: the panel stopped with 'Send everything direct'"; sx_base; docker stop awg-router >/dev/null; sleep 60
