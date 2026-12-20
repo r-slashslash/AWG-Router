@@ -296,6 +296,8 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
             time.sleep(0.5)
         check("выходы рядом: посредник и туннель перезапущены — сброс пришёл сайту через выход, мимо — 0",
               bool(opened) and any(x.startswith("END") for x in push()) and past() == n, (push(), past() - n))
+        # правило — прочь: посредник, упавший сразу после запуска, вернётся через минуту и взял бы TCP 80 остальных шагов (GET молчит)
+        eng.store.mutate(lambda s: s["routing"].update(rules=[]))
         route("up:uxawg", "up:uxwg")
 
         # ---- ядро без WireGuard (OpenVZ, LXC): тот же выход на движке AmneziaWG, сервер его тот же
