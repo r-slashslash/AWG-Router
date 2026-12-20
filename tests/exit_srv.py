@@ -3,7 +3,7 @@
 
 Выходные серверы — в соседних сетях за хостом: обычный WireGuard на WireGuard ядра и AmneziaWG с маскировкой (amneziawg-go).
 Сайт X_SITE есть у каждого внутри (отвечает своим именем: видно, через какой выход пришёл клиент) и за хостом — туда попадает
-только то, что прошло мимо выхода (счётчик: должно быть 0).
+только то, что прошло мимо выхода (счётчик: должно быть 0). X_PUSH — сайт правила по доменам внутри выхода WireGuard: шлёт без конца.
 """
 import json
 import os
@@ -13,12 +13,13 @@ import tempfile
 import threading
 import time
 
-from app import config, protos
+from app import config, lists, protos
 from app.engine import tunnels
 from app.store import Store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 X_SITE = "198.51.100.90"
+X_PUSH = "198.51.100.91"
 MASK = "Jc = 4\nJmin = 40\nJmax = 70\nS1 = 50\nS2 = 60\nH1 = 11\nH2 = 22\nH3 = 33\nH4 = 44\n"
 GET = r"""
 import socket,sys
@@ -26,6 +27,21 @@ s=socket.socket(); s.settimeout(2)
 try:
     s.connect((sys.argv[1], 80)); print(s.recv(100).decode() or "EMPTY")
 except OSError as e: print("FAIL", e)
+"""
+PUSH = r"""
+import socket,sys,threading,time
+ls=socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); ls.bind((sys.argv[1], 80)); ls.listen(8)
+def one(c):
+    try:
+        print("OPEN", c.recv(2000)[:5], flush=True)
+        while True: c.sendall(b"x"*100); time.sleep(0.2)
+    except OSError as e: print("END", type(e).__name__, flush=True)
+while True: threading.Thread(target=one, args=(ls.accept()[0],), daemon=True).start()
+"""
+HOLD = r"""
+import socket,sys
+s=socket.create_connection((sys.argv[1], 80), 5); s.sendall(b"GET / HTTP/1.1\r\nHost: push.test\r\n\r\n"); s.settimeout(90)
+while s.recv(4096): pass
 """
 
 
@@ -131,6 +147,7 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
     was = eng.store.snapshot()
     said = list(eng.events)
     procs, exits = [], []
+    push_log = os.path.join(tempfile.mkdtemp(), "push")
     get = lambda who: nx(clients[who][0], sys.executable, "-c", GET, X_SITE, check=False, timeout=20).stdout.strip()  # noqa: E731
 
     def past() -> int:
@@ -162,8 +179,8 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
         sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
         procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{site_ns}", "--", sys.executable,
                                        os.path.join(HERE, "e2e_servers.py"), "http", "PAST", X_SITE]))
-        sh("nft", "-f", "-", input=("table inet e2e_x {\n chain f {\n  type filter hook forward priority -10; policy accept;\n"
-                                    f"  ip daddr {X_SITE} counter\n }}\n}}\n"))
+        sh("nft", "-f", "-", input=("table inet e2e_x {\n chain f {\n  type filter hook postrouting priority -10; policy accept;\n"
+                                    f'  oifname != "{config.IFACE_PREFIX}*" ip daddr {{ {X_SITE}, {X_PUSH} }} counter\n }}\n}}\n'))
         for ns, dev in clients.values():
             nx(ns, "ip", "route", "replace", f"{X_SITE}/32", "dev", dev)
         exits += [Exit(1, "WGX", False).up(), Exit(2, "AWGX", True).up()]
@@ -237,6 +254,46 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
         check("выходы рядом: правила и туннели ставятся заново — клиенты ждут, мимо — 0", got == ("ok", "ok") and past() == zero
               and not any(x.startswith("PAST") for x in s1 + s2), (got, past() - zero, s1[:4], s2[:4]))
 
+        # ---- правило по доменам в выход WireGuard; посредник и туннель перезапускаются вместе (перезапуск панели), сайт шлёт
+        # дальше: сброс ядра — через выход (сайт узнаёт, что соединения нет), а не мимо него с адресом туннеля
+        nx(w.ns, "ip", "addr", "add", f"{X_PUSH}/32", "dev", "lo")
+        with open(push_log, "w") as f:
+            procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{w.ns}", "--", sys.executable, "-c", PUSH, X_PUSH], stdout=f))
+        sh("ip", "route", "replace", f"{X_PUSH}/32", "via", site_gw)
+        cns, cdev = clients["awg"]
+        nx(cns, "ip", "route", "replace", f"{X_PUSH}/32", "dev", cdev)
+        lst = {"id": "lxpush", "kind": "domains", "source": "push.test\n", "name": "X push"}
+        lst.update(lists.refresh(lst))
+
+        def by_name(s):
+            s["lists"].append(lst)
+            s["routing"].update(default="block", rules=[{"id": "r_xpush", "lists": ["lxpush"], "outbound": "up:uxwg", "enabled": True, "comment": ""}])
+        eng.store.mutate(by_name)
+        passes(2)
+        push = lambda: open(push_log).read().split("\n")  # noqa: E731
+        hold = None
+        for _ in range(10):
+            hold = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{cns}", "--", sys.executable, "-c", HOLD, X_PUSH], stderr=subprocess.DEVNULL)
+            procs.append(hold)
+            time.sleep(2)
+            if any(x.startswith("OPEN") for x in push()) and hold.poll() is None:
+                break
+            passes(1)
+        opened = [x for x in push() if x.startswith("OPEN")]
+        n = past()
+        rt("uxwg").started -= tunnels.FLAP_SECS + 1
+        t.ns(["ip", "link", "del", rt("uxwg").iface])
+        eng.sni.proc.kill()
+        eng.sni.proc.wait(10)
+        time.sleep(1)
+        passes(2)
+        end = time.time() + 30
+        while time.time() < end and not any(x.startswith("END") for x in push()):
+            time.sleep(0.5)
+        check("выходы рядом: посредник и туннель перезапущены — сброс пришёл сайту через выход, мимо — 0",
+              bool(opened) and any(x.startswith("END") for x in push()) and past() == n, (push(), past() - n))
+        route("up:uxawg", "up:uxwg")
+
         # ---- ядро без WireGuard (OpenVZ, LXC): тот же выход на движке AmneziaWG, сервер его тот же
         eng.wg_kernel = lambda t: False
         passes(2)
@@ -271,7 +328,7 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
         check("выходы рядом: выключенный выход WireGuard — интерфейса нет", not kind_of(t, num), kind_of(t, num))
     finally:
         eng.__dict__.pop("wg_kernel", None)
-        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"], lists=was["lists"]))
         passes(3)
         eng.events[:] = said
         for p in procs:
@@ -279,7 +336,9 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
         for x in exits:
             x.down()
         sh("nft", "delete", "table", "inet", "e2e_x", check=False)
-        sh("ip", "route", "del", f"{X_SITE}/32", check=False)
+        for x in (X_SITE, X_PUSH):
+            sh("ip", "route", "del", f"{x}/32", check=False)
+        nx(clients["awg"][0], "ip", "route", "del", f"{X_PUSH}/32", "dev", clients["awg"][1], check=False)
         nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
         for ns, dev in clients.values():
             nx(ns, "ip", "route", "del", f"{X_SITE}/32", "dev", dev, check=False)
