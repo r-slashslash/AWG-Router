@@ -237,6 +237,31 @@ class ServerConf:
             out.append("")
         return "\n".join(out)
 
+    def same_interface(self, other: "ServerConf") -> bool:
+        """Раздел [Interface] тот же (порт, подсеть, маскировка, ключ, PostUp/PostDown) — клиенты не в счёт."""
+        return self.iface == other.iface and self.commented == other.commented
+
+    def with_interface(self, other: "ServerConf") -> "ServerConf":
+        """Этот конфиг с разделом [Interface] другого (клиенты — эти): возврат «последнего рабочего» у выключенного
+        AmneziaWG (этап 2.3, часть 1г) — клиенты, добавленные, пока он был выключен, остаются.
+
+        Подсеть сменили, и после этого добавили клиентов — остаётся новая подсеть (адрес и команды с её NAT), возвращаются порт и
+        маскировка (Ч6.12): адреса клиентов — из новой, конфиги им розданы, с прежней подсетью VPN у них не заработал бы, а
+        сменить её, пока клиенты есть, нельзя."""
+        iface = list(other.iface)
+        if not self.fits(other):
+            keep = ("Address", *HOOK_KEYS)
+            iface = [kv for kv in iface if kv[0] not in keep] + [kv for kv in self.iface if kv[0] in keep]
+        return ServerConf(iface=iface, commented=dict(other.commented), peers=list(self.peers))
+
+    def fits(self, other: "ServerConf") -> bool:
+        """Помещаются ли клиенты этого конфига в подсеть другого: нет клиента из нынешней подсети, которому в той места нет."""
+        mine, his = self.network, other.network
+        if mine is None or his is None or mine.network == his.network:
+            return True
+        ips = [ipaddress.ip_address(p.ip) for p in self.peers if p.ip]
+        return not any(ip in mine.network and ip not in his.network for ip in ips)
+
     def stripped(self) -> str:
         """То, что принимает `awg setconf/syncconf` (без ключей awg-quick и комментариев)."""
         out = ["[Interface]"]
@@ -471,6 +496,18 @@ def _one_line(prof: ClientProfile, peer: Peer, priv: str, params: dict[str, str]
         raise ServerConfError(Msg("err.bad_value"))
 
 
+def url_host(host: str, brackets: bool = True) -> str:
+    """Адрес сервера в ссылке или конфиге клиента — одна функция на все такие места (правило «готово к IPv6», этап 2.4):
+    адрес IPv6 — в квадратных скобках (`[addr]:port` — Endpoint конфига, socks5://), где адрес и порт — отдельные поля
+    (tg://socks) — brackets=False, без скобок; уже в скобках — так же. Имя и IPv4 — как есть."""
+    h = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        v6 = ipaddress.ip_address(h.split("%", 1)[0]).version == 6
+    except ValueError:
+        v6 = False
+    return f"[{h}]" if v6 and brackets else h
+
+
 def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
                 override: dict[str, str] | None = None) -> str:
     """override — свои параметры клиента поверх серверных (I1–I5; пустое значение — убрать)."""
@@ -488,8 +525,7 @@ def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
     lines += ["", "[Peer]", f"PublicKey = {prof.server_pub}"]
     if peer.psk:
         lines.append(f"PresharedKey = {peer.psk}")
-    host = f"[{prof.host}]" if ":" in prof.host else prof.host
-    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {host}:{prof.port}",
+    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {url_host(prof.host)}:{prof.port}",
               f"PersistentKeepalive = {prof.keepalive}", ""]
     return "\n".join(lines)
 
@@ -611,6 +647,14 @@ def drop_save_config(sc: "ServerConf") -> bool:
     return True
 
 
+def plain_text_ok(text: str) -> bool:
+    """В строках файла, которые читаются (без комментариев), нет управляющих и невидимых знаков: bash выбрасывает NUL
+    («Post\\0Up» для него — PostUp), перевод строки другого вида разрезал бы строку. Одна проверка у файлов серверов из
+    копии (foreign_ok) и у файла входа SOCKS5 (api/backup.clean_socks_files, этап 2.4, часть 4в)."""
+    live = "".join(ln.split("#", 1)[0] for ln in text.split("\n"))
+    return not any(c not in "\t\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in live)
+
+
 def foreign_ok(text: str, sc: ServerConf) -> bool:
     """Чужой конфиг сервера (резервная копия): то, что awg-quick прочтёт не так, как parse, — отказ. bash
     выбрасывает NUL («Post\\0Up» для него — PostUp, и safe_hooks его не узнал бы), а строка «[Interface] = x» в
@@ -618,8 +662,7 @@ def foreign_ok(text: str, sc: ServerConf) -> bool:
     управляющих и невидимых символов, имена ключей — только латиница и цифры. У клиентов остаются только
     известные поля (sc меняется). Комментарии не проверяются: awg-quick их не читает, а в них бывают имена
     с эмодзи."""
-    live = "".join(ln.split("#", 1)[0] for ln in text.split("\n"))
-    if any(c not in "\t\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in live):
+    if not plain_text_ok(text):
         return False
     if not all(NAME_RE.match(k) for k, _ in sc.iface):
         return False

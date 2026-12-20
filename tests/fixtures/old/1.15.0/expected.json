@@ -207,6 +207,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -250,7 +251,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -503,6 +507,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -531,7 +536,8 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:u397e19"
-    }
+    },
+    "wg": {}
    },
    "shares": {
     "URVfh78nCG1x3L5GtLnY0Ij0": {
@@ -546,7 +552,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -1201,6 +1210,9 @@
     "lang": "ru",
     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "via": "up:u397e19"
+   },
+   "wg": {
+    "client_host": "198.51.100.21"
    }
   },
   "shares": {
@@ -1216,7 +1228,10 @@
   "upgraded": [
    "rule_names",
    "client_bot",
-   "bot_switch"
+   "bot_switch",
+   "wg_settings",
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

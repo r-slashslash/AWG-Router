@@ -74,7 +74,7 @@ class ReconcileOrderTest(unittest.TestCase):
             return ok(rc=0 if self.table["present"] else 1)
         elif cmd[:3] == ["ip", "-force", "-batch"]:
             self.log.append(("ip", "rule add fwmark 0x2001" in kw.get("input", "")))
-        elif cmd[:3] == ["awg", "show", "all"]:
+        elif cmd[1:3] == ["show", "all"]:
             return ok(f"awgr1\tPRIV\tPUB\t0\toff\nawgr1\tPEER\t(none)\t198.51.100.1:51820\t0.0.0.0/0\t"
                       f"{int(time.time())}\t1\t1\toff\n")
         elif cmd[:4] == ["ip", "-j", "link", "show"]:
@@ -83,8 +83,9 @@ class ReconcileOrderTest(unittest.TestCase):
             return ok("[]")
         return ok()
 
-    def start_up(self, t, uid, u, pc, h, mark=0):
+    def start_up(self, t, uid, u, pc, h, mark=0, engine=None):
         self.e.rt[uid] = UpRT(u["num"], h, t.key)
+        self.e.rt[uid].engine = engine
         self.log.append(("tunnel", u["num"]))
 
     def reconcile(self, t, clients=None):
@@ -305,7 +306,9 @@ class HoldFileTest(unittest.TestCase):
 class MoveHostHoldTest(unittest.TestCase):
     def test_hold_file_moved_to_host(self):
         """Н5. Вход: перенос сервера из своего контейнера на хост, в папке контейнера есть файл правил «до
-        панели». Ожидание: он на хосте рядом с конфигом — служба ставит его до подъёма сервера."""
+        панели». Ожидание: файл на хосте рядом с конфигом — служба ставит его до подъёма сервера. С этапа 2.3, части 6в2 —
+        не копия файла контейнера (с 1.27.0 его там нет, у контейнера приложения не было никогда), а правила панели режима
+        хоста (movehost.write_hold; подробно — tests/test_v127_p62.py)."""
         root, src = tempfile.mkdtemp(), tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         self.addCleanup(shutil.rmtree, src)
@@ -330,7 +333,9 @@ class MoveHostHoldTest(unittest.TestCase):
                 mock.patch.object(system, "install_host_runtime"), mock.patch.object(system, "open_firewall_udp"):
             movehost.install(src)
         with open(f"{root}{config.HOST_AWG_DIR}/awgr-hold-awg0.nft") as f:
-            self.assertEqual(f.read(), "table ip awgr {}\n")
+            hold = f.read()
+        self.assertNotEqual(hold, "table ip awgr {}\n")
+        self.assertIn(nftgen.HOLD_MARK, hold)
 
 
 # ============================================================ этап 2: безопасность
@@ -552,7 +557,7 @@ class PartialHelloTest(unittest.TestCase):
 
         async def peek(sk, port):
             return b"\x16\x03\x01\x02\x00", False
-        with mock.patch.object(sniproxy, "peek_name", peek), mock.patch.object(s, "open_upstream") as up:
+        with mock.patch.object(sniproxy, "peek_name", peek), mock.patch.object(sniproxy, "direct_socket") as up:
             asyncio.run(s.client(sock))
         up.assert_not_called()
         self.assertEqual(s.stats["partial"], 1)
@@ -798,12 +803,15 @@ class InterfaceTest(unittest.TestCase):
         self.assertIn('document.body.append($("#toasts"))', self.js)
 
     def test_dns_filter_shows_save_bar(self):
-        """Н32. Галочка «только для адресов из ответов этого DNS» показывает «Сохранить»."""
-        self.assertIn('["#s-pdns", "#s-domf", "#s-dock"].forEach', self.js)       # и галочка Docker (1.26.0)
+        """Н32. Галочки «DNS на сервере» и Docker (1.26.0) показывают «Сохранить» (галочка «только для адресов из ответов
+        этого DNS» убрана в 1.27.0 вместе с «фильтром по DNS»)."""
+        # 1.27.0, этап 2.3, часть 4: и «Клиенты видят друг друга», и выключатель сервера протокола
+        self.assertIn('const SRV_BOXES = ["#s-pdns", "#s-dock", "#s-c2c", "#s-on", "#s-acc-net", "#s-acc-local"];', self.js)
+        self.assertIn('SRV_BOXES.forEach((sel) => { if ($(sel)) $(sel).onchange = showBar; });', self.js)
 
     def test_lower_buttons_keep_edits(self):
-        """Н33. «Сохранить» скорости и «Перезапустить сервер» не выбрасывают несохранённое выше."""
-        self.assertEqual(self.js.count("saveFirst()"), 2)
+        """Н33. «Перезапустить сервер» не выбрасывает несохранённое выше (у скорости своей кнопки нет с решений Ч, Ч2б2.01)."""
+        self.assertEqual(self.js.count("saveFirst()"), 1)
         self.assertEqual(i18n_text().count('"srv.save_first":'), 4)
 
     def test_first_request_retried(self):
@@ -1050,7 +1058,8 @@ class RuleNameKeptTest(unittest.TestCase):
                 json.dump(self.state(), f)                         # state.json 1.20.0: отметки нет
             s = Store(path)
             self.assertEqual(s.state["routing"]["rules"][0]["comment"], "")
-            self.assertEqual(s.state["upgraded"], ["rule_names", "client_bot", "bot_switch"])     # client_bot — с 1.22.0
+            self.assertEqual(s.state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone",
+                                             "dns_shared"])     # client_bot — с 1.22.0
             s.state["routing"]["rules"][0]["comment"] = "mobile"   # своё название, как у выхода
             s._write()
             s = Store(path)                                        # следующий запуск
@@ -1058,7 +1067,8 @@ class RuleNameKeptTest(unittest.TestCase):
 
     def test_new_install(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(Store(os.path.join(d, "state.json")).state["upgraded"], ["rule_names", "client_bot", "bot_switch"])
+            self.assertEqual(Store(os.path.join(d, "state.json")).state["upgraded"], ["rule_names", "client_bot", "bot_switch", "wg_settings", "dns_gone",
+                                                                "dns_shared"])
 
     def test_backup(self):
         old = self.state()
@@ -1269,7 +1279,7 @@ class UninstallPurgeTest(unittest.TestCase):
         out, log = self.run_un("yes,1", ours=True)      # свой сервер остаётся — его ключи в этой папке
         self.assertNotIn("Panel settings in", out)
         self.assertTrue(os.path.exists(os.path.join(self.panel, ".env")))
-        self.assertIn("do not delete", out)
+        self.assertIn("while it is in use", out)
 
     def test_own_server_removed_then_settings(self):
         out, log = self.run_un("yes,2,2", ours=True)

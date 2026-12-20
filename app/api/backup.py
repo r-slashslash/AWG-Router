@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ipaddress
 import copy
+import errno
 import json
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, srcaddr,
-                system, users)
+from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, protos, routernet, socksbox, srcaddr,
+                system, users, wginput)
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
@@ -46,7 +49,7 @@ def get_backup_encrypted(req):
 def make_backup() -> dict:
     st = store.snapshot(texts=True)          # тексты ручных списков — в самой копии, как до 1.21.0
     srv = None
-    t = engine.target
+    t = users.server_of(engine.target)       # сервер AmneziaWG (в режиме контейнера — вход, 1.27.0)
     if t and t.exists:
         files = {}
         with engine.lock:
@@ -54,10 +57,53 @@ def make_backup() -> dict:
                 text = t.read_file(f"{t.dir}/{name}")
                 if text is not None:
                     files[name] = text
-        srv = {"kind": t.kind, "conf": os.path.basename(t.conf_path), "files": files}
+        # выключенный AmneziaWG (этап 2.3, часть 1б) — тем, чем он был бы включённым: копию принимает такой же сервер
+        srv = {"kind": getattr(t, "base_kind", t.kind), "conf": os.path.basename(t.conf_path), "files": files}
+    # сервер WireGuard (1.27.0, этап 2.3, С16) и вход SOCKS5 (этап 2.4, часть 4в, С32) — своими разделами рядом с server:
+    # прежние выпуски их не знают и не трогают
     return {"format": BACKUP_FORMAT, "version": 1, "panel_version": VERSION, "created": time.time(),
             "host": engine.srv.public_host(st), "state": st, "traffic": engine.traffic.export(),
-            "server": srv}
+            "server": srv, "server_wg": wg_section(), "server_socks": socks_section()}
+
+
+WG_FILES = ("clientsTable",)            # кроме конфига: имена клиентов (ключей сервера отдельными файлами у WireGuard нет)
+
+
+def wg_section() -> dict | None:
+    """Сервер WireGuard для копии (1.27.0, этап 2.3, С16): где он есть — режим контейнера (вход) и режим хоста (служба). В
+    демо его нет — None: копия без него, восстановление его не трогает."""
+    if getattr(engine.target, "kind", None) not in ("router", "host"):
+        return None
+    hd = wginput.host_dir()
+    return wg_files(hd) if hd else None
+
+
+def wg_files(hd: str) -> dict | None:
+    """Файлы сервера WireGuard из его папки на диске хоста: конфиг (ключ сервера, порт, подсеть, клиенты) и имена клиентов —
+    при любом состоянии его контейнера или службы (у выключенного и остановленного тоже: они на диске всегда). Конфига нет
+    (сервер ещё не создан) — None."""
+    w = wginput.files(hd)
+    name = os.path.basename(w.conf_path)
+    files = {}
+    with engine.lock:
+        for n in (name,) + WG_FILES:
+            text = w.read_file(f"{w.dir}/{n}")
+            if text is not None:
+                files[n] = text
+    return {"conf": name, "files": files} if name in files else None
+
+
+def socks_section() -> dict | None:
+    """Вход SOCKS5 для копии (этап 2.4, часть 4в; С32): файл панели (подсеть, порт, пользователи — с логинами и паролями) и
+    имена с диска — где вход бывает (режим контейнера и хоста), и у выключенного. Демо или вход ещё не включали — None:
+    копия без него, восстановление его не трогает."""
+    if getattr(engine.target, "kind", None) not in ("router", "host"):
+        return None
+    hd = socksbox.host_dir()
+    if not hd:
+        return None
+    with engine.lock:
+        return socksbox.backup_files(hd)
 
 
 def send_backup(c: dict) -> None:
@@ -147,13 +193,23 @@ def restore_state(st: dict, new: dict) -> list:
     сервера из копии никогда не добавляются в его систему (новый сервер назвался бы чужим адресом): правила, клиенты и
     выходы с адресом, которого здесь нет, переходят на основной. → эти места (для сообщения)."""
     own = {k: st["settings"].get(k) for k in OWN_SETTINGS}
+    # у остальных протоколов адреса машины — тоже свои (С10): входящие и исходящие этого сервера, не из копии
+    own_p = {p: {k: protos.get(st, p, k) for k in protos.OWN} for p in protos.PROTOS if p != "awg"}
     st.clear()
     st.update(new)
     for k, v in own.items():
         st["settings"].pop(k, None)
         if v:
             st["settings"][k] = v
-    ok = set(engine.srv.host_choices(st))
+    for p, vals in own_p.items():
+        if p not in protos.CONFIGS and not any(vals.values()) and not isinstance(st["settings"].get(p), dict):
+            continue                    # SOCKS5, который не включали: нечего оставлять и блока нет — не создавать пустой
+        sec = protos.edit(st, p)
+        for k, v in vals.items():
+            sec.pop(k, None)
+            if v:
+                sec[k] = v
+    ok = set(engine.srv.all_host_choices(st))
     st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in ok}
     moved: list = []
     srcaddr.normalize(st, moved)
@@ -170,8 +226,9 @@ def clean_backup_state(new: dict) -> dict:
     резерв» у квоты, прежние имена шаблонов маскировки, IPv6 DNS, подписи правил с именем выхода."""
     with checks.any_address():          # «Напрямую — адрес»: какие адреса есть у сервера, решает restore_state
         try:
-            if srcaddr.pinned(new) or dnsaddr.on_disk(new):    # и свой DNS правила с DoH/DoT (как на диске)
-                new = dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new)))
+            # и свой DNS правила с DoH/DoT, и «для кого» правила (как на диске)
+            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new):
+                new = protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new))))
         except (TypeError, AttributeError, ValueError):
             pass    # поля неверного вида: проверка ниже назовёт поле, а не «внутренняя ошибка» (П57)
         return _clean_backup_state(new)
@@ -220,13 +277,15 @@ def _clean_backup_state(new: dict) -> dict:
              "fallback": "direct", "created": u.get("created") if checks.number(u.get("created")) else None,
              "quota": soft(lambda: checks.quota(u.get("quota")), None), "quota_action": "notify",
              "quota_hit": checks.month(u.get("quota_hit")), "quota_warned": checks.month(u.get("quota_warned"))}
-        for k in ("rate_down", "rate_up"):
+        for k in checks.EXIT_RATES:
             if u.get(k) not in (None, "") and (v := at(f"{f}.{k}", lambda: checks.rate(u[k]))):
                 e[k] = v
         if "quic" in u and soft(lambda: checks.quic(u["quic"]), False) and pc.kind == "socks5":
             e["quic"] = True
         if u.get("bind") not in (None, "") and (b := at(f + ".bind", lambda: checks.bind(st, u["bind"]))):
             e["bind"] = b            # «Подключаться с адреса» (1.25.0); адрес чужого сервера снимет restore_state
+        if u.get("spare") not in (None, "") and (s := at(f + ".spare", lambda: checks.spare(u["spare"], pc))):
+            e["spare"] = s
         # свой список сайтов выхода (окно выхода): только если это список доменов из этой же
         # копии и он ещё не принадлежит другому выходу
         own = u.get("own_list")
@@ -328,18 +387,31 @@ def _clean_backup_state(new: dict) -> dict:
     if s.get("client_dns") is not None:
         # IPv6 DNS из копий до 1.6.0 не берём: в туннеле только IPv4
         out["client_dns"] = at("settings.client_dns", lambda: users.check_client_dns(s["client_dns"], old_v6=True))
-    for k in ("panel_dns", "dom_filter", "docker_visible"):
+    # «фильтр по DNS» (dom_filter) и запасной DNS для «Напрямую» (fallback_dns, fallback_dns_on) копий до 1.27.0 не берутся:
+    # их больше нет (решение владельца 2026-12-05)
+    for k in ("panel_dns", "docker_visible"):
         if (v := soft(lambda: users.check_flag(s.get(k)), None)) is not None:
             out[k] = v
+    # «Клиенты видят друг друга» (1.27.0, проверка Ф, Ф1-04): копия до 1.27.0 этого поля не знает — там видели. Неверное — отказ, а
+    # не «поля нет»: «нет» строкой открывало клиентов друг другу (Ч2а4.01)
+    out["client_to_client"] = at("settings.client_to_client", lambda: users.check_flag(s.get("client_to_client", True)))
+    # выключатель AmneziaWG (этап 2.3, часть 1б; Р3, С16): выключенный в копии — выключен и после восстановления; нет поля —
+    # включён; неверное — отказ: «выключен», записанное руками не так, молча включало сервер (Ч2а4.01)
+    if "awg_on" in s:
+        out[protos.switch_key("awg")] = at("settings.awg_on", lambda: users.check_flag(s["awg_on"]))
+    # настройки остальных протоколов (1.27.0, этап 2.3, С16): свой блок settings.<протокол> — те же проверки, что у полей
+    # AmneziaWG (и у API: _clean_proto); адреса машины — этого сервера, не из копии (restore_state)
+    for p in protos.PROTOS:
+        if p != "awg" and (sec := _clean_proto(s.get(p), p, f"settings.{p}")):
+            out[p] = sec
+        # «По умолчанию» протокола (этап 3.1, Р16); нет записи — туда же, куда AmneziaWG: так и из копии до 1.27.0 (С16)
+        if p != "awg" and isinstance(s.get(p), dict) and s[p].get(protos.ROUTE) is not None:
+            rec = at(f"settings.{p}.route", lambda: checks.route(st, s[p][protos.ROUTE], p))
+            protos.set_route(st, p, rec["default"], rec.get("balance"))
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):
         out["panel_dns_enc"] = v
     if out.get("panel_dns") and "panel_dns_enc" not in out:
         out["panel_dns_enc"] = Store.missing_dns_enc(new)     # как при запуске (Store._upgrade): по выпуску копии
-    # запасной DNS для «Напрямую» (1.25.0): неверный — без него (как без галочки), копии всегда прощали DNS
-    if fb := soft(lambda: users.check_fallback_dns(s.get("fallback_dns")), None):
-        out["fallback_dns"] = fb
-        if soft(lambda: users.check_flag(s.get("fallback_dns_on")), None):
-            out["fallback_dns_on"] = True
     if s.get("client_mtu") not in (None, ""):
         out["client_mtu"] = at("settings.client_mtu", lambda: users.check_mtu(s["client_mtu"]))
     if s.get("client_keepalive") not in (None, "") and \
@@ -354,11 +426,50 @@ def _clean_backup_state(new: dict) -> dict:
     Store.drop_auto_comments_once(st, new)    # копия до 1.21.0: правила из окна выхода с его именем
     Store.client_bot_once(st, new)            # копия до 1.22.0: бот только для уведомлений — без приглашений
     Store.bot_switch_once(st, new)            # копия до 1.23.0: бот без уведомлений, но с управлением — включён
+    Store.wg_settings_once(st, new)           # копия до 1.27.0: WireGuard — копия настроек AmneziaWG из копии (С16)
+    Store.dns_gone_once(st, new)              # копия до 1.27.0: «фильтра по DNS» и запасного DNS больше нет (отметка)
+    Store.dns_shared_once(st, new)            # DNS — общий у всех протоколов (отметка; поля блоков уже не взяты)
     return st
 
 
-def clean_server_files(srv: dict, kind: str) -> tuple[awgserver.ServerConf, dict[str, str]]:
-    """Файлы сервера из резервной копии → проверенный конфиг и служебные файлы."""
+def _clean_proto(w, proto: str, path: str) -> dict:
+    """Блок настроек протокола из копии (settings.wg) → проверенный: те же проверки, что у AmneziaWG и у API (users.check_*,
+    checks.shaping_limits). Выключатель (С7): выключенный в копии — выключен и после восстановления; нет поля — включён (как у
+    новых и обновившихся). Остальные галочки копии прощались всегда — неверное как нет (у них «нет» — безопасная сторона);
+    выключатель, MTU, keepalive и ограничение скорости — отказ с именем поля, как у AmneziaWG. DNS — общий (settings), здесь
+    его нет."""
+    at, soft = checks.backup_field, checks.forgive
+    if not isinstance(w, dict):
+        return {}                     # нет блока или он не того вида — умолчания (так прощал копии этап 2.2)
+    out = {}
+    own = protos.FIELDS[proto]          # только поля его набора (у SOCKS5 — без MTU, keepalive и «видят друг друга», Р26)
+    if "on" in w:
+        out[protos.switch_key(proto)] = at(f"{path}.on", lambda: users.check_flag(w["on"]))
+    # DNS — один на все протоколы (владелец 2026-12-10 12:29; этап 2.4, часть 2б): его настройки — только в settings, из блока
+    # протокола (копия ветки 1.27.0 этапа 2.3) не берутся
+    for k in ("docker_visible", "client_to_client"):
+        if k in own and (v := soft(lambda: users.check_flag(w.get(k)), None)) is not None:
+            out[k] = v
+    if "client_mtu" in own and w.get("client_mtu") not in (None, ""):
+        out["client_mtu"] = at(f"{path}.client_mtu", lambda: users.check_mtu(w["client_mtu"]))
+    if "client_keepalive" in own and w.get("client_keepalive") not in (None, "") and \
+            (v := at(f"{path}.client_keepalive", lambda: users.check_keepalive(w["client_keepalive"], ranges=False))):
+        out["client_keepalive"] = v
+    if w.get("shaping") is not None and (v := at(f"{path}.shaping", lambda: checks.shaping_limits(w["shaping"]))):
+        out["shaping"] = v
+    # «Принимать подключения» входа SOCKS5 (Р27, С27; этап 2.4, часть 4в): та же проверка, что у API (users.check_socks_accept);
+    # неверное или обе снятые — отказ с именем поля (молча «обе» открыло бы прокси интернету, «ни одной» не бывает); обе
+    # отмечены — без записи, как после сохранения на «Сервере» (_tidy)
+    if "accept" in own and w.get("accept") is not None:
+        acc = at(f"{path}.accept", lambda: users.check_socks_accept(w["accept"]))
+        if not all(acc.values()):
+            out["accept"] = acc
+    return out
+
+
+def clean_server_files(srv: dict, kind: str, field: str = "server") -> tuple[awgserver.ServerConf, dict[str, str]]:
+    """Файлы сервера из резервной копии → проверенный конфиг и служебные файлы. Одна проверка у обоих серверов (С16):
+    AmneziaWG — раздел server, WireGuard — server_wg (field — имя раздела в ошибке у поля)."""
     files = srv.get("files")
     if not isinstance(files, dict):
         bad("err.backup_format")
@@ -369,15 +480,15 @@ def clean_server_files(srv: dict, kind: str) -> tuple[awgserver.ServerConf, dict
     if not awgconf.KEY_RE.match(sc.get("PrivateKey")) or not sc.network:
         bad("err.backup_format")
     if not awgserver.foreign_ok(conf, sc):
-        bad(Msg("err.backup_field", field="server.conf"))
+        bad(Msg("err.backup_field", field=f"{field}.conf"))
     for p in sc.peers:
         if not awgconf.KEY_RE.match(p.public_key) or (p.psk and not awgconf.KEY_RE.match(p.psk)):
-            bad(Msg("err.backup_field", field="server.peers"))
+            bad(Msg("err.backup_field", field=f"{field}.peers"))
         # поле приходит только из копии (у клиентов панели — /32 из подсети), проверка — здесь (Л4.02)
         if not awgserver.allowed_ips_ok(p.allowed_ips):
-            bad(Msg("err.backup_field", field="server.peers.AllowedIPs"))
+            bad(Msg("err.backup_field", field=f"{field}.peers.AllowedIPs"))
     if awgserver.peers_cover_all(sc.peers):
-        bad(Msg("err.backup_field", field="server.peers.AllowedIPs"))
+        bad(Msg("err.backup_field", field=f"{field}.peers.AllowedIPs"))
     awgserver.safe_hooks(sc, kind == "host")
     out = {}
     for name in ("wireguard_psk.key", "wireguard_server_public_key.key"):
@@ -385,7 +496,7 @@ def clean_server_files(srv: dict, kind: str) -> tuple[awgserver.ServerConf, dict
         if text is None:
             continue
         if not isinstance(text, str) or not awgconf.KEY_RE.match(text.strip()):
-            bad(Msg("err.backup_field", field=f"server.{name}"))
+            bad(Msg("err.backup_field", field=f"{field}.{name}"))
         out[name] = text.strip() + "\n"
     if isinstance(files.get("clientsTable"), str):
         out["clientsTable"] = awgserver.render_clients_table(
@@ -393,8 +504,80 @@ def clean_server_files(srv: dict, kind: str) -> tuple[awgserver.ServerConf, dict
     return sc, out
 
 
+def clean_wg_files(srv: dict, host_mode: bool) -> tuple[awgserver.ServerConf, str | None]:
+    """Раздел server_wg копии (сервер WireGuard, 1.27.0, этап 2.3, С16) → проверенный конфиг и имена клиентов: та же проверка,
+    что у сервера AmneziaWG (clean_server_files: ключи, AllowedIPs, «весь интернет половинками», команды PostUp/PostDown —
+    режима этого сервера: в контейнере их нет, на хосте — стандартный NAT панели), и то, что WireGuard не примет: ничего от
+    AmneziaWG (маскировка, I1–I5, H1–H4 — к серверу WireGuard из AmneziaWG ничего не просачивается: на ядре он не поднялся бы, на
+    amneziawg-go не принял бы обычных клиентов) и подсеть — как на «Сервере» (IPv4, не уже /29). SaveConfig — прочь (конфиг
+    хранит панель, Л4.01)."""
+    if not isinstance(srv, dict):
+        bad("err.backup_format")
+    sc, out = clean_server_files(srv, "host" if host_mode else "router", "server_wg")
+    if any(awgserver.canon(k) in awgserver.AWG_PARAMS for k, _ in sc.iface) or not users.subnet_shape_ok(sc.network):
+        bad(Msg("err.backup_field", field="server_wg.conf"))
+    awgserver.drop_save_config(sc)
+    return sc, out.get("clientsTable")
+
+
+def clean_socks_files(srv) -> tuple[awgserver.ServerConf, str | None]:
+    """Раздел server_socks копии (вход SOCKS5, этап 2.4, часть 4в, С32) → проверенный файл панели и имена. Файл собирается
+    заново только из проверенного (свой файл панели — ничего «как есть»): подсеть — как на «Сервере» (IPv4, не уже /29;
+    users.subnet_shape_ok), порт 1–65535 (занят ли здесь — _plan_ports), у пользователя — номер видом ключа клиента (по нему
+    его личные правила, выход, сроки и лимиты), один адрес /32 в подсети (не адрес сети, не широковещательный и не первый —
+    он «сервера»), логин и пароль — та же проверка, что у API (checks.socks_login, socks_password: строка Password и ссылка
+    socks5:// остаются одной строкой), номер, адрес и логин — у двух одинаковыми не бывают (и у выключенных). Выключенный —
+    выключен. Что ещё было в файле (ключи, команды) — не берётся. Управляющие знаки — отказ, как у серверов VPN."""
+    f = "server_socks"
+    if not isinstance(srv, dict) or not isinstance(srv.get("files"), dict):
+        bad("err.backup_format")
+    conf = srv["files"].get(socksbox.CONF_NAME)
+    if not isinstance(conf, str):
+        bad("err.backup_format")
+    if not awgserver.plain_text_ok(conf):
+        bad(Msg("err.backup_field", field=f"{f}.conf"))
+    raw = awgserver.parse(conf)
+    net = raw.network
+    if net is None or not users.subnet_shape_ok(net) or not 1 <= raw.port <= 65535:
+        bad(Msg("err.backup_field", field=f"{f}.conf"))
+    n = net.network
+    first = next(n.hosts())
+    sc = awgserver.ServerConf()
+    sc.set("Address", f"{first}/{n.prefixlen}")
+    sc.set("ListenPort", str(raw.port))
+    ids, addrs, names = set(), {str(first)}, set()
+    for p in raw.peers:
+        if not awgconf.KEY_RE.match(p.public_key) or p.public_key in ids:
+            bad(Msg("err.backup_field", field=f"{f}.peers"))
+        ids.add(p.public_key)
+        try:
+            ip = ipaddress.ip_interface(p.allowed_ips.strip())
+        except ValueError:
+            ip = None
+        if ip is None or ip.network.prefixlen != 32 or ip.ip not in n or \
+                ip.ip in (n.network_address, n.broadcast_address) or str(ip.ip) in addrs:
+            bad(Msg("err.backup_field", field=f"{f}.peers.AllowedIPs"))
+        addrs.add(str(ip.ip))
+        login, pw = socksbox.login_of(p)
+        checks.backup_field(f"{f}.peers.Login", lambda: checks.socks_login(login))
+        if login in names:
+            bad(Msg("err.backup_field", field=f"{f}.peers.Login"))
+        names.add(login)
+        checks.backup_field(f"{f}.peers.Password", lambda: checks.socks_password(pw))
+        q = awgserver.Peer(p.public_key, "", f"{ip.ip}/32", enabled=p.enabled)
+        q.extra = [("Login", login), ("Password", pw)]
+        sc.peers.append(q)
+    table = srv["files"].get(socksbox.TABLE_NAME)
+    table = awgserver.render_clients_table(awgserver.parse_clients_table(table)) if isinstance(table, str) else None
+    return sc, table
+
+
 @app.post("/api/restore")
 def restore_backup(req):
+    """«Восстановить из файла»: состояние панели и, если просили, файлы серверов — AmneziaWG (server), WireGuard (server_wg,
+    1.27.0, этап 2.3, С16) и входа SOCKS5 (server_socks, этап 2.4, часть 4в, С32). Всё проверяется до первой записи: поля
+    состояния, файлы серверов, подсети и порты, какими они станут (одна проверка подсети — users.subnet_clash, порта —
+    wginput.port_problem; у SOCKS5 — TCP и UDP)."""
     body = req.json(BACKUP_BODY)
     b = body.get("backup")
     if not isinstance(b, dict) or b.get("format") != BACKUP_FORMAT or not isinstance(b.get("state"), dict):
@@ -402,52 +585,410 @@ def restore_backup(req):
     if not all(k in b["state"] for k in ("routing", "upstreams", "lists", "settings")):
         bad("err.backup_format")
     new = clean_backup_state(b["state"])
+    with engine.lock:           # целиком: проход между настройками и файлами выключил бы сервер по копии под рукой
+        return _restore(body, b, new)
+
+
+def _restore(body: dict, b: dict, new: dict) -> dict:
     srv = b.get("server") if body.get("server") else None
-    t = engine.target
+    t = users.server_of(engine.target)       # сервер AmneziaWG (в режиме контейнера — вход, 1.27.0)
+    if t is not None:
+        t = engine.srv._alive(t)             # с нынешним процессом: его контейнер мог быть сделан заново только что
     sc = None
+    cur = None
+    off = False
     srv_files: dict[str, str] = {}
     if srv:
         if not isinstance(srv, dict):
             bad("err.backup_format")
         if not t or not t.exists:
             bad("srv.no_server")
-        if srv.get("kind") != t.kind:
+        kind = getattr(t, "base_kind", t.kind)      # выключенный AmneziaWG (system.AwgOff) — тем, чем он был бы включённым
+        if srv.get("kind") != kind:
             bad("err.backup_kind")
-        sc, srv_files = clean_server_files(srv, t.kind)
+        sc, srv_files = clean_server_files(srv, kind)
+        off = isinstance(t, system.AwgOff)
+        cur = engine.srv.load(t)[0] if t.read_file(t.conf_path) else None
         # контейнер приложения AmneziaVPN: подсеть вписана в его start.sh, и с другой подсетью у клиентов «Напрямую» не
         # было интернета (Л4.12); «Сервер» её там не меняет — и копия тоже. Отказ — до того, как что-то записано
-        cur = engine.srv.load(t)[0] if t.kind != "host" and t.read_file(t.conf_path) else None
-        if cur is not None and cur.network and sc.network and cur.network.network != sc.network.network \
-                and not engine.srv.subnet_follows_conf(t):
+        if kind != "host" and cur is not None and cur.network and sc.network \
+                and cur.network.network != sc.network.network and not engine.srv.subnet_follows_conf(t):
             bad(Msg("err.backup_subnet", backup=str(sc.network.network), now=str(cur.network.network)))
+        # вид подсети — как на «Сервере» (Ч2а6.02: /30 и /32 из копии, поправленной руками, вставали молча, а новому клиенту
+        # адреса уже не было). Та, что у этого сервера и сейчас, — можно: чужой сервер, который панель подхватила с узкой
+        # подсетью, иначе не восстановился бы из своей же копии
+        if not users.subnet_shape_ok(sc.network) and _net(cur) != _net(sc):
+            bad(Msg("err.backup_field", field="server.conf"))
+    # нет раздела (копия до 1.27.0, из демо, сервер WireGuard ещё не создан) — сервер WireGuard не трогается (С16)
+    wg = _wg_plan(b["server_wg"]) if body.get("server_wg") and b.get("server_wg") is not None else None
+    # вход SOCKS5 (этап 2.4, часть 4в): нет раздела (копия до этой части, из демо, вход не включали) или галочки — не трогается
+    sx = _socks_plan(b["server_socks"]) if body.get("server_socks") and b.get("server_socks") is not None else None
+    _check_subnets(sc, wg, sx, cur)
+    want = sc.port if sc is not None else None
+    notes = _plan_ports(t, sc, cur, off, wg, sx)
 
-    moved = store.mutate(lambda st: restore_state(st, new))
-    engine.traffic.replace(b.get("traffic") or {})
-    if moved:
-        engine.event("warn", Msg("ev.restored_addrs", where=moved[:6], n=len(moved)))
+    files = sc is not None or wg is not None or sx is not None
+    if files:
+        store.restoring(True)   # до первой записи; не записалась (нет места) — ничего и не тронуто
+    try:
+        moved = store.mutate(lambda st: restore_state(st, new))
+    except BaseException:
+        if files:
+            store.restoring(False)
+        raise
     restarted = False
-    if sc is not None:
-        with engine.lock:
-            cur = engine.srv.load(t)[0] if t.read_file(t.conf_path) else None
-            if t.kind != "host" and cur is not None:
-                sc.set("ListenPort", str(cur.port))   # порт контейнера задан Docker'ом
-            awgserver.upgrade_i1(sc)                  # старый I1 AmneziaVPN в копии
-            if t.kind == "host" and awgserver.drop_save_config(sc):     # Л4.01
-                engine.event("warn", Msg("ev.saveconfig_off"))
-            t.write_file(t.conf_path, sc.render())
-            for name, text in srv_files.items():
-                t.write_file(f"{t.dir}/{name}", text, 0o644 if name == "clientsTable" else 0o600)
-            if isinstance(t, system.HostTarget):
-                system.open_firewall_udp(t, sc.port)
-            t.restart()
-            restarted = True
-        engine.event("warn", Msg("ev.restored_server"))
+    try:
+        engine.tell()           # настройка копии, которой больше нет, была включена (Store: TELL)
+        engine.traffic.replace(b.get("traffic") or {})
+        if sc is not None:
+            notes = _restore_awg(t, sc, srv_files, kind, off, cur, want, notes)
+            restarted = not off
+            engine.event("warn", Msg("ev.restored_server"))
+        if wg is not None:
+            restarted = _restore_wg(wg) or restarted
+            engine.event("warn", Msg("ev.restored_wg"))
+        if sx is not None:
+            restarted = _restore_socks(sx) or restarted
+            engine.event("warn", Msg("ev.restored_socks"))
+    except Exception as e:  # noqa: BLE001 — настройки уже из копии: «ничего не сохранено» было бы неправдой (Ч6.18)
+        log.exception("restore")
+        full = isinstance(e, OSError) and e.errno == errno.ENOSPC
+        msg = Msg("ev.restore_cut", error=Msg("bk.cut_space") if full else msg_of(e))
+        engine.event("error", msg)
+        store.restoring(False)      # сказано сейчас — следующему запуску повторять нечего
+        engine.applied_hash = None
+        engine.trigger()
+        bad(msg, 507 if full else 500)
+    if files:
+        store.restoring(False)
     else:
         engine.event("info", Msg("ev.restored"))
+    said = []
+    if moved:
+        said.append(Msg("ev.restored_addrs", where=moved[:6], n=len(moved)))
+    for proto, want, got, kept in notes:
+        if kept:                        # порт свободен, а взять его панель не может (_port_moves)
+            said.append(Msg("ev.restored_port_kept", backup=want, port=got))
+        elif proto == "socks":          # у SOCKS5 не конфиги, а ссылки (Р28)
+            said.append(Msg("ev.restored_port_socks", backup=want, port=got))
+        else:
+            said.append(Msg("ev.restored_port", proto=protos.TITLE.get(proto, proto), backup=want, port=got))
+    for m in said:
+        engine.event("warn", m)
+    _socks_now(store.snapshot())
     engine.applied_hash = None
     engine.trigger()
     threading.Thread(target=lambda: engine.refresh_lists(False), daemon=True).start()
     out = {"ok": True, "restarted": restarted}
     if moved:                   # места с адресами, которых у этого сервера нет: теперь основной адрес
         out.update(moved=moved[:6], moved_n=len(moved))
+    if notes:                   # порт сервера из копии здесь занят (kept — не взят): его клиентам нужны новые конфиги
+        out["ports"] = [{"proto": p, "backup": w, "port": g, **({"kept": True} if k else {})} for p, w, g, k in notes]
+    if said:                    # то же словами — окну восстановления: раньше об этом знал только «Журнал» (Ч5.03)
+        out["notes"] = said
     return out
+
+
+def _awg_port_now(off: bool, port: int | None) -> int | None:
+    """Порт, на котором сервер AmneziaWG работал последним: у выключенного, которому порт сменили до включения, он — в записи
+    выключателя (его и публикует Docker), а в конфиге — уже новый."""
+    last = system.awg_off_last() if off else None
+    return last.port if last is not None and last.port else port
+
+
+def _restore_awg(t, sc, files: dict[str, str], kind: str, off: bool, cur, want: int | None, notes: list) -> list:
+    """Файлы сервера AmneziaWG из копии — в его папку и в работу; без возврата: копия — как есть. Порт из копии у своего
+    контейнера — тем же путём, что смена порта на «Сервере» (Target.change_port: порт задаёт Docker при создании); не вышло —
+    сервер из копии на прежнем порту, строкой в notes. Выключенный прочитает файлы, когда его включат, — и с портом из копии
+    (awg_off_forget). → notes."""
+    awgserver.upgrade_i1(sc)                  # старый I1 AmneziaVPN в копии
+    if kind == "host" and awgserver.drop_save_config(sc):     # Л4.01
+        engine.event("warn", Msg("ev.saveconfig_off"))
+    real = _awg_port_now(off, cur.port if cur is not None else None)
+    port = (real, sc.port) if real and real != sc.port else None
+    prev = None
+    if port:
+        same = awgserver.parse(sc.render())
+        same.set("ListenPort", str(port[0]))
+        prev = same.render()
+    if off:
+        # раньше файлов: оборвись здесь — «последний рабочий» прежнего сервера не вернёт его ключ к клиентам копии. Контейнера
+        # нет (его сделает установщик — по конфигу) — прежнего порта тоже нет
+        system.awg_off_forget(prev if not t.missing else None)
+    # все файлы или ни одного (users: Ч3б.02): новый ключ со старым списком имён хуже прежнего целиком
+    t.write_files([(t.conf_path, sc.render(), 0o600),
+                   *((f"{t.dir}/{n}", text, 0o644 if n == "clientsTable" else 0o600) for n, text in files.items())])
+    if off:
+        return notes
+    if isinstance(t, system.HostTarget):
+        system.open_firewall_udp(t, sc.port)
+    try:
+        if port and kind != "host":
+            try:
+                t.change_port(port[0], port[1], prev)
+            except system.SysError as e:
+                log.warning("restore: port %s: %s", port[1], e)
+                notes = [x for x in notes if x[0] != "awg"] + [("awg", want, port[0], False)]
+                if getattr(e.msg, "key", None) == "srv.port_mark":       # смены не было — контейнер ещё с прежним конфигом
+                    t.restart()
+        else:
+            t.restart()
+    except (system.SysError, OSError, subprocess.SubprocessError) as e:
+        # файлы на месте, а сервер не поднялся: поднимать его — дело прохода; остальные серверы копии — восстановить
+        log.warning("restore: %s", e)
+        engine.event("error", Msg("ev.server_start_failed", error=msg_of(e)))
+    return notes
+
+
+def _wg_plan(srv) -> dict:
+    """Раздел server_wg копии → что будет записано (до любой записи): где сервер WireGuard этого сервера (папка на диске
+    хоста — в обоих режимах одна), проверенный конфиг и имена, его нынешний конфиг (порт, подсеть — для проверок и уборки).
+    Сервера WireGuard здесь нет (демо, папка установки не известна) — отказ: восстановите без него."""
+    host = getattr(engine.target, "kind", None) == "host"
+    if getattr(engine.target, "kind", None) not in ("router", "host"):
+        bad("err.backup_no_wg")
+    hd = wginput.host_dir()
+    if not hd:
+        bad("err.backup_no_wg")
+    sc, table = clean_wg_files(srv, host)
+    return {"hd": hd, "sc": sc, "table": table, "old": wginput.read_conf(hd), "host": host}
+
+
+def _socks_plan(srv) -> dict:
+    """Раздел server_socks копии → что будет записано (до любой записи): папка входа SOCKS5 этого сервера (на диске хоста, в
+    обоих режимах одна), проверенный файл панели и имена, его нынешний файл (порт и подсеть — для проверок и уборки).
+    Входа здесь нет (демо, папка установки не известна) — отказ: восстановите без него."""
+    host = getattr(engine.target, "kind", None) == "host"
+    if getattr(engine.target, "kind", None) not in ("router", "host"):
+        bad("err.backup_no_socks")
+    hd = socksbox.host_dir()
+    if not hd:
+        bad("err.backup_no_socks")
+    sc, table = clean_socks_files(srv)
+    return {"hd": hd, "sc": sc, "table": table, "old": socksbox.read_conf(hd), "host": host}
+
+
+def _socks_port_now() -> int | None:
+    """Порт входа SOCKS5 этого сервера (из его файла на диске, и у выключенного: включат — он откроет его снова) — его не
+    берут порты других протоколов (одна проверка порта). Нет входа — None."""
+    if getattr(engine.target, "kind", None) not in ("router", "host"):
+        return None
+    try:
+        sc = socksbox.read_conf()
+    except Exception:  # noqa: BLE001
+        return None
+    return sc.port if sc is not None and sc.port else None
+
+
+def _net(sc) -> str | None:
+    """Подсеть из конфига строкой; None — конфига или подсети нет."""
+    return str(sc.network.network) if sc is not None and sc.network else None
+
+
+def _check_subnets(sc, wg, sx=None, cur=None) -> None:
+    """Подсети серверов после восстановления — одна проверка (users.subnet_clash, как смена на «Сервере»): подсеть из копии
+    не на подсети другого протокола такой, какой та станет (из этой же копии или нынешняя этого сервера, у выключенного — с
+    диска и «последний рабочий»), и не на сети связи маршрутизатора. У маршрутизатора две одинаковые подсети — ответы не тому
+    серверу: у всех клиентов одного из протоколов нет интернета, а панель «зелёная» (проверка Ц, Ц1-01). И не на сети самого
+    сервера (Docker, его адреса; Ч2а6.05) — кроме подсети, которая у протокола здесь и сейчас (cur — конфиг AmneziaWG): копия
+    этого же сервера возвращается как есть. Отказ — до записи."""
+    restored = {}
+    now = {"awg": _net(cur), "wg": _net(wg["old"]) if wg is not None else None, "socks": _net(sx["old"]) if sx is not None else None}
+    if sc is not None and sc.network:
+        restored["awg"] = str(sc.network.network)
+    if wg is not None:
+        restored["wg"] = str(wg["sc"].network.network)
+    if sx is not None:
+        restored["socks"] = str(sx["sc"].network.network)
+    for p in sorted(restored, key=lambda x: x != "wg"):     # сначала WireGuard: его подсеть меняется копией и с нынешней
+        others = [(q, str(n)) for q, n in engine.srv._other_nets_of(p) if q not in restored]
+        others += [(q, n) for q, n in restored.items() if q != p]
+        hit = engine.srv.subnet_clash(restored[p], others)
+        if hit is None or hit[0] == "here" and restored[p] == now.get(p):
+            continue
+        title = protos.TITLE.get(p, p)
+        if hit[0] == "link":
+            bad(Msg("err.backup_subnet_link", proto=title, backup=restored[p], net=hit[1]))
+        if hit[0] == "here":
+            bad(Msg("err.backup_subnet_here", proto=title, backup=restored[p], net=hit[1]))
+        if p == "awg" and hit[0] == "wg":           # подсеть WireGuard этого сервера (копия его не трогает)
+            bad(Msg("err.backup_subnet_wg", backup=restored[p], net=hit[1]))
+        bad(Msg("err.backup_subnet_proto", proto=title, backup=restored[p], other=protos.TITLE.get(hit[0], hit[0]),
+                net=hit[1]))
+
+
+def _port_moves(t) -> bool:
+    """Может ли панель поставить AmneziaWG на порт из копии: сервер на хосте и свой контейнер — да (и выключенный: применит
+    включение; и контейнер, которого сейчас нет: установщик сделает его по конфигу). Контейнер, поставленный не панелью, —
+    его программа порт назначила сама, пересоздавать его молча нельзя; остановленный командой Docker запускает человек, а тот, что
+    не запускается (Ш3.10), — панель как есть: с новым портом они не подключились бы — сказать (Ч6.05)."""
+    if getattr(t, "base_kind", t.kind) == "host":
+        return True
+    if isinstance(t, system.AwgOff) and (t.missing or t.hand or t.down is not None):
+        return t.missing
+    try:
+        return routernet.input_dir(t.name) is not None
+    except (system.SysError, OSError):
+        return False
+
+
+def _plan_ports(t, sc, cur, off: bool, wg, sx=None) -> list[tuple[str, int, int, bool]]:
+    """Порты серверов после восстановления (до записи) — одна проверка порта (wginput.port_problem, как на «Сервере»): порт
+    из копии свободен — он (старые конфиги клиентов работают и на новом сервере с тем же адресом); занят на этом сервере
+    программой, опубликованным портом Docker или другим протоколом — нынешний порт этого сервера (нет нынешнего — случайный
+    свободный), событием: клиентам нужны новые конфиги. Так же — своему контейнеру AmneziaWG и выключенному: раньше они молча
+    оставались на нынешнем, и после новой установки (все серверы выключены, порт случайный) по старым конфигам не подключался
+    никто (Ч6.05). Где панель порт поставить не может (_port_moves), — нынешний, и об этом — строкой. Порт сервера, который
+    копия перезапускает, — не «занят»: он уходит; у выключенного — держится за ним до включения. Вход SOCKS5 (этап 2.4,
+    часть 4в) — последним и по занятым TCP **и** UDP, с пробой самих сокетов (порт откроет панель в сети хоста), не на порту
+    AmneziaWG и WireGuard, какими они станут; его порт — нынешний или из копии — не берёт ни один другой протокол. Меняет ListenPort в конфигах sc, wg["sc"] и sx["sc"]. → [(протокол, порт из копии, порт после
+    восстановления, порт свободен, но не взят)]."""
+    notes = []
+    used = wginput.udp_ports_in_use()
+    sx_old = sx["old"].port if sx is not None and sx["old"] is not None and sx["old"].port else None
+    socks_port = sx["sc"].port if sx is not None else _socks_port_now()
+    wg_old = wg["old"].port if wg is not None and wg["old"] is not None else None
+    awg_now = cur.port if cur is not None else None
+    if awg_now is None:
+        try:
+            awg_now = awgserver.parse(t.read_file(t.conf_path) or "").port if t else None
+        except Exception:  # noqa: BLE001
+            awg_now = None
+    if sc is not None and cur is not None and sc.port != cur.port and not _port_moves(t):
+        notes.append(("awg", sc.port, cur.port, True))
+        sc.set("ListenPort", str(cur.port))
+    elif sc is not None:
+        # порт из копии, если он здесь свободен (до 1.27.0 на хосте брался как есть — и на порту WireGuard этого сервера
+        # AmneziaWG не поднялся бы)
+        if wg is not None:
+            wg_port = wg["sc"].port
+        else:
+            now = wginput.read_conf() if getattr(engine.target, "kind", None) in ("router", "host") else None
+            wg_port = now.port if now is not None else None
+        want = sc.port
+        got = _free_port(want, awg_now, [wg_port, socks_port], used - {awg_now} - ({wg_old} if wg is not None else set()))
+        if got != want:
+            sc.set("ListenPort", str(got))
+            notes.append(("awg", want, got, False))
+    awg_final = sc.port if sc is not None else awg_now
+    # выключенный AmneziaWG до включения остаётся и на своём прежнем порту: контейнер его держит, неудачное включение вернёт
+    real = _awg_port_now(off, awg_now)
+    held = system.awg_held_ports() if sc is None else [real] if off and real != awg_final else []
+    if wg is not None:
+        busy = used - ({awg_now} if sc is not None else set())      # AmneziaWG из копии уходит со своего порта
+        want = wg["sc"].port
+        got = _free_port(want, wg_old, [awg_final, socks_port, *held], busy)
+        if got != want:
+            wg["sc"].set("ListenPort", str(got))
+            notes.append(("wg", want, got, False))
+    if sx is not None:
+        wg_final = wg["sc"].port if wg is not None else None
+        if wg_final is None:
+            try:
+                now = wginput.read_conf()
+                wg_final = now.port if now is not None else None
+            except Exception:  # noqa: BLE001
+                wg_final = None
+        # уходят со своих портов AmneziaWG и WireGuard из копии — их порт вход может взять (сервер уходит с него сейчас, при
+        # восстановлении, а порт входу передаёт проход позже). Нынешний порт самого входа — не «занят» (port_problem). Наоборот
+        # — нет: порт, который держит работающая программа входа до прохода, серверу VPN, который поднимается прямо сейчас, не
+        # отдать (Docker не опубликовал бы его) — у них порт входа в others
+        leaving = {p for p in (awg_now if sc is not None else None, wg_old if wg is not None else None) if p}
+        busy = (used | socksbox.tcp_ports_in_use()) - leaving
+        want = sx["sc"].port
+        got = _free_port(want, sx_old, [awg_final, wg_final, *held], busy, socksbox.pick_port,
+                         lambda p: p in leaving or socksbox.port_free(p))
+        if got != want:
+            sx["sc"].set("ListenPort", str(got))
+            notes.append(("socks", want, got, False))
+    return notes
+
+
+def _free_port(want, current, others, used, pick=None, probe=None) -> int:
+    """Порт из копии, если он здесь свободен (wginput.port_problem; probe — и пробой самих сокетов: у входа SOCKS5); иначе
+    нынешний (если не занят другим протоколом); иначе случайный свободный (pick: wginput.pick_port, у SOCKS5 —
+    socksbox.pick_port — свободный и для TCP, и не 1080)."""
+    others = [p for p in others if p]
+    if want and wginput.port_problem(want, current, used=used, others=others) is None and \
+            (probe is None or int(want) == current or probe(int(want))):
+        return int(want)
+    if current and current not in others:
+        return int(current)
+    return (pick or wginput.pick_port)(avoid=others, used=used)
+
+
+def _restore_socks(sx: dict) -> bool:
+    """Файлы входа SOCKS5 из копии — в его папку и в работу (этап 2.4, часть 4в; С32) тем же путём, что смена порта и подсети
+    на «Сервере» (users.update_socks): другая подсеть — в режиме хоста сначала его кабель, пересылка и NAT прежней (host_down
+    читает подсеть из файла — до записи), потом файлы (файл стража прежней подсети — прочь), потом контейнер — заново
+    (работающий и остановленный: страж и маршрут local прежней подсети уходят с ним); та же подсеть — только файлы. Дальше —
+    сразу (_socks_now, тот же путь, что после сохранения на «Сервере»): включён ли вход и «Принимать подключения» — из
+    восстановленных настроек, файл настроек программы — по факту с новыми пользователями и reload (обрываются только те, у
+    кого изменились логин или пароль, и удалённые: соль прежних паролей остаётся), новый порт передаст проход. Как у других
+    серверов — без возврата. → сделан ли вход заново."""
+    hd, sc = sx["hd"], sx["sc"]
+    old = sx["old"]
+    moved = old is None or old.network is None or old.network.network != sc.network.network
+    with engine.lock:
+        t = engine.target
+        if moved and sx["host"] and old is not None:
+            for line in socksbox.host_down(t.native, hd):
+                log.info("SOCKS5 input after a restore: %s", line)
+        socksbox.put_files(hd, sc.render(), sx["table"], moved)
+        if not moved or not socksbox.exists():
+            return False                    # пользователи — программе сразу (_socks_now: файл настроек и reload)
+        try:
+            socksbox.recreate()             # _socks_now сделает его заново: страж новой подсети — до запуска (ensure)
+        except Exception as e:  # noqa: BLE001 — не убрался: вслух; его пользователи не входят (адрес новой подсети не
+            # привязать — отказ, а не мимо), пока вход не сделают заново (выключатель)
+            engine._socks_failed(e)
+            return False
+        return True
+
+
+def _socks_now(st: dict) -> None:
+    """Вход SOCKS5 — сразу по восстановленным настройкам (выключен ли, «Принимать подключения», файлы), до ответа, как
+    сохранение на «Сервере» (users.update_socks): копия, где он выключен или открыт только локальной сети, не оставляет порт
+    открытым до следующего прохода. Демо и цели без маршрутизатора — ничего (_sync_socks_input сам знает)."""
+    t = engine.target
+    sync = getattr(engine, "_sync_socks_input", None)
+    if t is None or not callable(sync) or getattr(t, "kind", None) not in ("router", "host"):
+        return
+    with engine.lock:
+        try:
+            sync(t, st)
+        except Exception as e:  # noqa: BLE001 — сделает проход
+            log.warning("SOCKS5 input after a restore: %s", e)
+
+
+def _restore_wg(wg: dict) -> bool:
+    """Файлы сервера WireGuard из копии — в его папку и в работу (1.27.0, этап 2.3, С16). Включён — режим контейнера: вход
+    пересоздаётся (следующий проход — тем же порядком, что при создании: файл стража новой подсети, к связи до запуска,
+    wginput.ensure); режим хоста — перезапуск службы, порт — в ufw, правило NAT прежней подсети прочь (PostDown при
+    перезапуске читает уже новый файл). Выключен — только файлы: включат — поднимется с ними (С7). Как у AmneziaWG — без
+    возврата: копия — как есть. → перезапущен ли сервер."""
+    hd, sc = wg["hd"], wg["sc"]
+    old_net = str(wg["old"].network.network) if wg["old"] is not None and wg["old"].network else None
+    with engine.lock:
+        on = engine.wg_on(store.snapshot())
+        live = users.server_of(engine.target, "wg")
+        wginput.put_files(hd, sc.render(), wg["table"])
+        if wg["host"]:
+            if live is None or not wginput.host_active():
+                return False            # служба не работает: включённую запустит проход после правил (_wg_host_up)
+            if on:
+                try:
+                    live.restart()
+                except Exception as e:  # noqa: BLE001 — не поднялась: проход скажет и попробует снова
+                    log.warning("WireGuard server after a restore: %s", e)
+                system.open_firewall_udp(live, sc.port)
+            if old_net and old_net != str(sc.network.network):
+                live.native(["sh", "-c", awgserver.drop_nat_cmd(old_net)], check=False, timeout=30)
+            return on
+        if not on:
+            return False                # остановлен; включат — ensure поднимет его с этими файлами
+        try:
+            wginput.recreate()          # проход сразу создаст его заново (engine.trigger)
+        except Exception as e:  # noqa: BLE001 — не убрался: проход сам пересоздаст вход с другим портом
+            log.warning("WireGuard input after a restore: %s", e)
+        return True

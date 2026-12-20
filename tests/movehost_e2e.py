@@ -126,6 +126,12 @@ def main():
         results.append(("хук контейнера не перенесён", "-i awg0 -j ACCEPT" not in hooks, ""))
         nat = sh("iptables", "-t", "nat", "-S", "POSTROUTING", check=False).stdout
         results.append(("NAT панели на хосте", "10.8.1.0/24" in nat, nat[-300:]))
+        # этап 2.3, часть 6в2: файл «до панели» пишет сам перенос (movehost.write_hold) — служба поставила его до подъёма
+        # сервера, nft этой машины его текст принял (без него сервер поднимался без правил — клиенты мимо выходов)
+        t = sh("nft", "list", "table", "ip", config.NFT_TABLE, check=False)
+        results.append(("служба поставила правила «до панели» из переноса (выходы закрыты до панели)",
+                        t.returncode == 0 and nftgen.HOLD_MARK in t.stdout and "o_block" in t.stdout,
+                        (t.stderr or t.stdout)[-300:]))
 
         # клиент в своём пространстве имён, связь с хостом — через veth
         sh("ip", "netns", "add", NS)

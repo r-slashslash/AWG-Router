@@ -153,6 +153,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "telegram": {
@@ -194,7 +195,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -379,6 +383,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "telegram": {
@@ -405,7 +410,8 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "direct"
-    }
+    },
+    "wg": {}
    },
    "shares": {
     "0eEegmTLHcUaGapMzr-28xA3": {
@@ -420,7 +426,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -987,6 +996,12 @@
     },
     "lang": "ru",
     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "wg": {
+    "client_host": "vpn.example.com",
+    "extra_hosts": [
+     "vpn.example.com"
+    ]
    }
   },
   "shares": {
@@ -1002,7 +1017,10 @@
   "upgraded": [
    "rule_names",
    "client_bot",
-   "bot_switch"
+   "bot_switch",
+   "wg_settings",
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

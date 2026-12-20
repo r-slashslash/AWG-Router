@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Перезапуск и «перезагрузка» сервера AWG с настоящей установкой панели (1.21.0): клиенты не идут мимо выходов,
-# пока панель не поставила свои правила.
+# пока панель не поставила свои правила. Режим контейнера с 1.27.0: правила панели — в маршрутизаторе awg-router-net
+# (его router.sh ставит их «до панели» сам), контейнер AmneziaWG — вход со стражем (только на адрес готовности
+# маршрутизатора): перезапускаются и вход, и маршрутизатор.
 #
 #   1. ставит панель из этой копии кода (install.sh, образы собираются здесь), сервер AWG — E2E_MODE;
 #   2. добавляет выход AWG без связи с резервом «Блокировать» и второй, по умолчанию, с резервом «Напрямую»
@@ -87,15 +89,21 @@ wait_panel() {
   return 1
 }
 
-# правила в сети сервера AWG: контейнер — его сеть, хост — сеть хоста
-srv_pid() { docker inspect -f '{{.State.Pid}}' amnezia-awg2 2>/dev/null; }
+# правила панели: режим контейнера (1.27.0) — сеть маршрутизатора, хост — сеть хоста
+pid_of() { docker inspect -f '{{.State.Pid}}' "$1" 2>/dev/null; }
+srv_pid() { pid_of amnezia-awg2; }
 rules() {
   if [ "$MODE" = container ]; then
-    local pid; pid=$(srv_pid)
+    local pid; pid=$(pid_of awg-router-net)
     [ -n "$pid" ] && [ "$pid" != 0 ] && nsenter -t "$pid" -n nft list table ip awgr 2>/dev/null
   else
     nft list table ip awgr 2>/dev/null
   fi
+}
+# страж входа: трафик клиентов — только на адрес готовности маршрутизатора
+guard_up() {
+  local pid; pid=$(srv_pid)
+  [ -n "$pid" ] && [ "$pid" != 0 ] && nsenter -t "$pid" -n nft list table ip awgr_guard 2>/dev/null | grep "rt ip nexthop" >/dev/null
 }
 has_rules() { rules >/dev/null; }
 full_rules() { rules | grep "chain o_u1 " >/dev/null; }          # правила панели: туннель выхода 1 есть
@@ -123,6 +131,74 @@ wait_for() { # $1 — сколько секунд ждать, дальше ко�
 }
 panel() { (cd "$DIR" && docker compose "$@") >/dev/null 2>&1; }
 
+# ---------------------------------------------------------------- новая установка: протоколы выключены (этап 2.5, часть 3б)
+# Новая установка — AmneziaWG, WireGuard и SOCKS5 выключены, портов нет (владелец 2026-12-13): выключенный сервер AmneziaWG —
+# его файлы (контейнер сделан, не запущен, без автозапуска; служба на хосте не включена), WireGuard и SOCKS5 ещё не сделаны.
+# Включает их человек на «Сервере» — здесь тот же запрос API
+step "A new install: every protocol is off, no port open"
+wait_panel || die "the panel does not see the AmneziaWG server"
+srv=$(api GET server) || die "no answer from /api/server"
+[ "$(jq_py 'd.get("awg_on")' <<<"$srv")" = False ] && ok "AmneziaWG is off" || bad "AmneziaWG is not off after a new install"
+[ "$(jq_py '(d.get("wg") or {}).get("on")' <<<"$srv")" = False ] && ok "WireGuard is off" \
+  || bad "WireGuard is not off after a new install"
+[ "$(jq_py '(d.get("socks") or {}).get("on")' <<<"$srv")" = False ] && ok "SOCKS5 is off" \
+  || bad "SOCKS5 is not off after a new install"
+awg_port=$(jq_py 'd.get("port") or ""' <<<"$srv")
+sleep 8          # проходы панели после её запуска: выключенное так и стоит
+udp_listen() { ss -Hlun 2>/dev/null | awk '{print $4}' | grep -E "[:.]$1\$" >/dev/null; }
+if [ -n "$awg_port" ] && ! udp_listen "$awg_port"; then ok "nothing listens on the AmneziaWG port $awg_port"
+else bad "the AmneziaWG port ${awg_port:-?} listens after a new install"; fi
+if [ "$MODE" = container ]; then
+  [ "$(docker container inspect -f '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = "false no" ] \
+    && ok "the AmneziaWG container is made, not running, no restart policy" \
+    || bad "the AmneziaWG container runs or would start at boot"
+  docker container inspect awg-router-wg >/dev/null 2>&1 && bad "the WireGuard container is there" || ok "no WireGuard container"
+else
+  systemctl is-enabled --quiet awg-quick@awg0 2>/dev/null && bad "the AmneziaWG service is enabled" \
+    || ok "the AmneziaWG service is not enabled"
+  ip link show awg0 >/dev/null 2>&1 && bad "awg0 is up" || ok "no awg0"
+  [ -f /etc/systemd/system/awg-router-wg.service ] && bad "the WireGuard service is there" || ok "no WireGuard service"
+fi
+docker container inspect awg-router-socks >/dev/null 2>&1 && bad "the SOCKS5 container is there" || ok "no SOCKS5 container"
+# WireGuard и SOCKS5 выключенными — уже со своими файлами (этап 2.5, часть 3в): порт и подсеть видны до включения, порт молчит
+tcp_listen() { ss -Hltn 2>/dev/null | awk '{print $4}' | grep -E "[:.]$1\$" >/dev/null; }
+wg_port=""; socks_port=""
+for _ in $(seq 1 30); do
+  srv=$(api GET server) || break
+  wg_port=$(jq_py '(d.get("wg") or {}).get("port") or ""' <<<"$srv")
+  socks_port=$(jq_py '(d.get("socks") or {}).get("port") or ""' <<<"$srv")
+  [ -n "$wg_port" ] && [ -n "$socks_port" ] && break
+  sleep 2
+done
+if [ -n "$wg_port" ] && [ -n "$(jq_py '(d.get("wg") or {}).get("address") or ""' <<<"$srv")" ]; then
+  ok "WireGuard, off, has its port $wg_port and subnet $(jq_py 'd["wg"]["address"]' <<<"$srv") already"
+else bad "WireGuard, off, has no port or subnet after a new install"; fi
+[ -n "$wg_port" ] && udp_listen "$wg_port" && bad "the WireGuard port $wg_port listens while it is off" \
+  || ok "nothing listens on the WireGuard port"
+if [ -n "$socks_port" ] && [ -n "$(jq_py '(d.get("socks") or {}).get("address") or ""' <<<"$srv")" ]; then
+  ok "SOCKS5, off, has its port $socks_port and subnet $(jq_py 'd["socks"]["address"]' <<<"$srv") already"
+else bad "SOCKS5, off, has no port or subnet after a new install"; fi
+[ -n "$socks_port" ] && { tcp_listen "$socks_port" || udp_listen "$socks_port"; } \
+  && bad "the SOCKS5 port $socks_port listens while it is off" || ok "nothing listens on the SOCKS5 port"
+[ -n "$wg_port" ] && [ "$wg_port" != "$socks_port" ] && [ "$wg_port" != "$awg_port" ] && [ "$socks_port" != "$awg_port" ] \
+  && ok "three different ports" || bad "the ports of the servers are not all different ($awg_port, $wg_port, $socks_port)"
+api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || die "could not switch AmneziaWG and WireGuard on"
+awg_up() {
+  if [ "$MODE" = container ]; then docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1; else ip link show awg0 >/dev/null 2>&1; fi
+}
+t=$(wait_for 90 awg_up) && ok "switched on in the panel: AmneziaWG is up (${t}s)" || die "AmneziaWG did not come up after switching it on"
+if [ "$MODE" = container ]; then
+  [ "$(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = always ] \
+    && ok "and starts at boot again (always)" || bad "the AmneziaWG container has no restart policy always after switching on"
+else
+  systemctl is-enabled --quiet awg-quick@awg0 2>/dev/null && ok "and its service is enabled" \
+    || bad "the AmneziaWG service is not enabled after switching on"
+  udp_listen "$awg_port" && ok "its port $awg_port listens" || bad "nothing listens on $awg_port after switching on"
+fi
+wg_now=$(api GET server | jq_py '(d.get("wg") or {}).get("port") or ""')
+[ -n "$wg_port" ] && [ "$wg_now" = "$wg_port" ] && ok "WireGuard switched on on the port it had while off ($wg_port)" \
+  || bad "WireGuard's port changed when it was switched on ($wg_port → $wg_now)"
+
 step "Panel and an exit without a connection (fallback: block)"
 wait_panel || die "the panel does not see the AmneziaWG server"
 k1=$(docker exec awg-router awg genkey); k2=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
@@ -140,8 +216,22 @@ api PUT routing "{\"default\": \"up:$id2\", \"rules\": []}" >/dev/null || die "c
 # лежит дольше CONNECTING_SECS — его клиенты на резерве «Напрямую», так задумано (при работающей панели)
 t=$(wait_for 120 direct_now) && ok "the second exit is down: its clients are on the fallback Direct (${t}s)" \
   || bad "the fallback Direct of the second exit did not come"
-if [ "$MODE" = container ]; then hold="$DIR/awg-server/data/awgr-hold-awg0.nft"; else hold=/etc/amnezia/amneziawg/awgr-hold-awg0.nft; fi
-t=$(wait_for 30 test -f "$hold") && ok "rules «before the panel» are saved next to the server's config" || bad "no $hold"
+if [ "$MODE" = container ]; then
+  # файл «до панели» маршрутизатора — в его томе (router.sh ставит его до адреса готовности); рядом с конфигом своего
+  # входа — файл стража (start.sh ставит его до сервера)
+  hold="$LOGS/router-hold.nft"
+  fetch_hold() { docker exec awg-router-net cat /opt/awgr/awgr-hold.nft >"$hold" 2>/dev/null && [ -s "$hold" ]; }
+  t=$(wait_for 30 fetch_hold) && ok "rules «before the panel» are saved in the router's volume" || bad "no router hold file"
+  guard_file="$DIR/awg-server/data/awgr-guard-awg0.nft"
+  [ -f "$guard_file" ] && grep "rt ip nexthop" "$guard_file" >/dev/null && ok "the guard file is next to the server's config" \
+    || bad "no guard file next to the server's config"
+  guard_up && ok "the guard of the AmneziaWG container is up" || bad "no guard in the AmneziaWG container"
+  docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' awg-router-net 2>/dev/null | grep -x always >/dev/null \
+    && ok "the router starts by itself (restart policy always)" || bad "the router has no restart policy always"
+else
+  hold=/etc/amnezia/amneziawg/awgr-hold-awg0.nft
+  t=$(wait_for 30 test -f "$hold") && ok "rules «before the panel» are saved next to the server's config" || bad "no $hold"
+fi
 if [ -f "$hold" ] && ! grep -q "chain o_u1 " "$hold" && grep -q "goto o_block" "$hold"; then
   ok "in them the exit without a tunnel is a block"
 else
@@ -155,12 +245,23 @@ fi
 
 # ---------------------------------------------------------------- перезапуск при работающей панели
 if [ "$MODE" = container ]; then
-  step "The AWG container restarts while the panel runs"
+  step "The AWG container (the input) restarts while the panel runs"
+  # правила — в маршрутизаторе, а его сеть та же: решение панели («выход лежит — резерв») не меняется. Новая сеть — у
+  # входа, и в ней до сервера встаёт страж (трафику клиентов — только маршрутизатору)
+  before=$(p_global)
   docker restart -t 3 amnezia-awg2 >/dev/null
-  t=$(wait_for 10 has_rules) && ok "rules are there right after the start (${t}s): the container put them in itself" \
-    || bad "no rules in the new container network"
+  t=$(wait_for 10 guard_up) && ok "its guard is up right after the start (${t}s): start.sh put it in before the server" \
+    || bad "no guard in the new network of the AmneziaWG container"
+  full_rules && ok "the router's rules stay as they were" || bad "the router's rules are gone after the input restarted"
+  sleep 8
+  [ "$(p_global)" = "$before" ] && ok "8 s after the restart — the router's policy is the same (the panel decided, not the restart)" \
+    || { bad "the router's policy changed after the input restarted"; p_global >"$LOGS/p_global-after.txt"; }
+  step "The router restarts while the panel runs"
+  docker restart -t 3 awg-router-net >/dev/null
+  t=$(wait_for 10 has_rules) && ok "rules are there right after the start (${t}s): router.sh put them in itself" \
+    || bad "no rules in the new router network"
   no_direct_for 8 && ok "8 s after the restart — nothing direct, though the exit's fallback is Direct" \
-    || bad "clients of the exit with the fallback Direct went direct after the restart"
+    || bad "clients of the exit with the fallback Direct went direct after the router restarted"
   t=$(wait_for 30 full_rules) && ok "the panel's own rules followed in ${t}s (Docker events, not the next pass)" \
     || bad "the panel did not put its rules in within 30 s"
 else
@@ -169,13 +270,39 @@ else
   full_rules && ok "the panel's rules stay: the service doesn't replace a table that is there" || bad "the panel's rules are gone"
 fi
 
+# ---------------------------------------------------------------- хост: сервер WireGuard (1.27.0, этап 2.2, часть 3)
+wg_up() { systemctl is-active --quiet awg-router-wg && ip link show awgw0 >/dev/null 2>&1; }
+wg_rules() { rules | grep -F 'iifname != { "awg0", "awgw0" } return' >/dev/null; }
+WGD="$DIR/awg-server/wg"
+if [ "$MODE" = host ]; then
+  step "The WireGuard server on the host"
+  t=$(wait_for 90 wg_up) && ok "the panel made and started its service awg-router-wg (${t}s)" \
+    || { bad "no WireGuard service on the host"; systemctl status awg-router-wg >"$LOGS/wg-status.txt" 2>&1; }
+  wg_rules && ok "the panel's rules look at both client interfaces" || bad "the panel's rules don't look at awgw0"
+  iptables -C FORWARD -i awgw0 -j ACCEPT 2>/dev/null && ok "its forwarding is allowed (Docker's FORWARD is DROP)" \
+    || bad "no FORWARD rule for awgw0"
+  [ -f "$WGD/awgr-hold-awgw0.nft" ] && ok "its rules «before the panel» are next to its config" || bad "no $WGD/awgr-hold-awgw0.nft"
+fi
+
 # ---------------------------------------------------------------- «перезагрузка»
 step "Reboot: the server starts before the panel"
 panel stop
 if [ "$MODE" = container ]; then
-  docker restart -t 3 amnezia-awg2 >/dev/null              # новая сеть контейнера — правил панели в ней нет
+  # новые сети обоих контейнеров — правил панели в них нет; после перезагрузки Docker поднимает их сам, в любом порядке
+  docker restart -t 3 awg-router-net amnezia-awg2 >/dev/null
+  t=$(wait_for 10 guard_up) && ok "the input put its guard in by itself (${t}s)" || bad "no guard in the input without the panel"
 else
+  # сервер WireGuard без правил панели не запускается вовсе (файла «до панели» нет — его клиенты ждут панель)
+  nft delete table ip awgr 2>/dev/null
+  mv "$WGD/awgr-hold-awgw0.nft" "$WGD/hold.away"
+  systemctl restart awg-router-wg 2>/dev/null && bad "the WireGuard service started without any rules of the panel" \
+    || ok "without the panel's rules the WireGuard service doesn't start"
+  ip link show awgw0 >/dev/null 2>&1 && bad "awgw0 is up without the panel's rules" || ok "and awgw0 is not up"
+  mv "$WGD/hold.away" "$WGD/awgr-hold-awgw0.nft"
   nft delete table ip awgr 2>/dev/null                       # после перезагрузки таблицы нет
+  systemctl restart awg-router-wg                            # служба WireGuard — первой: правила «до панели» ставит она
+  wg_up && wg_rules && ok "the WireGuard service put the «before the panel» rules (both interfaces) in before its server" \
+    || bad "the WireGuard service is not up with the rules «before the panel»"
   systemctl restart awg-quick@awg0
 fi
 t=$(wait_for 15 hold_rules) && ok "without the panel the server put the «before the panel» rules in (${t}s)" \
@@ -200,7 +327,25 @@ fi
 step "Uninstall removes the rules file"
 panel down
 (cd "$DIR" && timeout 120 docker compose run --rm --no-deps -T awg-router python3 -m app.uninstall) >"$LOGS/uninstall.log" 2>&1
-[ ! -f "$hold" ] && ok "no rules file after uninstall: without the panel the server won't block anything" || bad "$hold is still there"
+if [ "$MODE" = container ]; then
+  # 1.27.0: маршрутизатор с его правилами и сеть связи — прочь, стража со входа — тоже; свой вход перезапущен и снова
+  # сам делает NAT
+  docker container inspect awg-router-net >/dev/null 2>&1 && bad "the router is still there" || ok "the router is removed"
+  docker network inspect awgr-link >/dev/null 2>&1 && bad "the link network is still there" || ok "the link network is removed"
+  [ ! -f "$DIR/awg-server/data/awgr-guard-awg0.nft" ] && [ ! -f "$DIR/awg-server/data/awgr-hold-awg0.nft" ] \
+    && ok "no guard or rules file next to the server's config" || bad "a guard or rules file is still next to the config"
+  for _ in $(seq 1 30); do docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1 && break; sleep 1; done
+  pid=$(srv_pid)
+  nsenter -t "$pid" -n nft list table ip awgr_guard >/dev/null 2>&1 && bad "the guard is still in the AmneziaWG container" \
+    || ok "no guard in the AmneziaWG container"
+  docker exec amnezia-awg2 iptables -t nat -S 2>/dev/null | grep MASQUERADE >/dev/null \
+    && ok "the AmneziaWG container does its own NAT again" || bad "no NAT of its own in the AmneziaWG container"
+else
+  [ ! -f "$hold" ] && ok "no rules file after uninstall: without the panel the server won't block anything" || bad "$hold is still there"
+  [ ! -f /etc/systemd/system/awg-router-wg.service ] && ! ip link show awgw0 >/dev/null 2>&1 \
+    && ok "the WireGuard service is removed" || bad "the WireGuard service is still there"
+  [ -f "$WGD/awgw0.conf" ] && ok "its keys and clients stay in $WGD" || bad "the WireGuard server's config is gone"
+fi
 
 [ "$FAILS" = 0 ] || { cp -f "$DIR"/data/*.log "$LOGS/" 2>/dev/null; docker logs --tail 200 awg-router >"$LOGS/panel-container.log" 2>&1
                       printf '\n\033[31mFAIL: %s checks\033[0m\n' "$FAILS"; exit 1; }

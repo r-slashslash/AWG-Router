@@ -26,7 +26,7 @@ MAGIC = b"AWGRATLAS1\n"
 
 W = 1280                   # ширина картинки: столько Telegram и хранит, мельче на телефоне — буквы мельче
 MENU_H = 800
-STATUS_H = 1150
+STATUS_H = 1334             # 12 строк: 1.27.0 добавило ядра и нагрузку CPU (+2 строки)
 PAD_X = 88
 PAD_Y = 64
 ROW_H = 92                 # строка: 2 точки линии сверху и 90 под текст
@@ -67,13 +67,13 @@ PHRASES = {
     "lab": ("pc_server", "pc_exits", "pc_version", "pc_clients", "pc_online", "pc_traffic"),
     "val": ("u_mb", "u_gb", "u_tb"),
     "of": ("pc_of", "pc_none", "ex_direct", "px_up", "px_wait", "px_quota", "px_down", "px_off", "px_balance"),
-    "slab": ("pc_version", "ps_awg", "ps_engine", "ps_v4", "ps_v6", "ps_dns", "ps_uptime", "ps_ram", "ps_online",
-             "ps_month"),
+    "slab": ("pc_version", "ps_awg", "ps_engine", "ps_v4", "ps_v6", "ps_dns", "ps_uptime", "ps_ram", "ps_cores",
+             "ps_load", "ps_online", "ps_month"),
     "sval": ("ps_kernel", "st_dns_plain", "ps_dns_off", "ps_dns_err", "ps_v4_wait", "ps_v4_fail", "up_dh", "up_hm",
              "u_mb", "u_gb", "u_tb", "pc_of"),
     "sof": ("pc_of", "ps_v6_none"),
-    "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail", "ps_dns_err_sub"),
-    "pill": ("ps_ok", "ps_bad"),
+    "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail"),
+    "pill": ("ps_ok", "ps_bad", "ps_bad_wg", "ps_bad_socks", "ps_bad_dns", "ps_all_off"),
 }
 LANGS = ("ru", "en", "zh", "fa")
 # Значки — линии в квадрате 24×24, как в макете (рисует инструмент атласа)
@@ -93,6 +93,11 @@ ICONS = {
     "compass": '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5 5-2z"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "ram": '<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 17v3M12 17v3M17 17v3M7 10v4M12 10v4M17 10v4"/>',
+    # ядра процессора — четыре квадрата (у «Движка» — микросхема с ножками, chip)
+    "cores": '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/>'
+             '<rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/>'
+             '<rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>',
+    "pulse": '<path d="M3 12h4l2.5-6 4 12 2.5-6h5"/>',
     "star": '<path d="M12 3.2l2.6 5.5 6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.5l6-.8z" fill="#fff"/>',
     "scale": '<path d="M12 4v16M7 20h10M5 7h14"/><path d="M5 7l-3 6a3 3 0 0 0 6 0z"/><path d="M19 7l-3 6a3 3 0 0 0 6 0z"/>',
 }
@@ -116,7 +121,8 @@ GOLD = (226, 150, 0)          # звезда основного выхода
 DOTS = {"up": GREEN, "wait": (232, 140, 20), "quota": (232, 140, 20), "down": (217, 45, 32), "off": (160, 168, 184)}
 STATE_TEXT = {"up": GREEN_TEXT, "wait": ORANGE, "quota": ORANGE, "down": RED, "off": GRAY}
 PILL = {True: ((227, 245, 236), (11, 107, 74), (14, 159, 110)),     # фон, текст, точка
-        False: ((253, 236, 236), (180, 35, 24), (217, 45, 32))}
+        False: ((253, 236, 236), (180, 35, 24), (217, 45, 32)),
+        None: ((238, 240, 244), (84, 92, 108), (160, 168, 184))}        # выключены все серверы — ни «работает», ни «ошибка»
 
 SP = (" ", "")              # пробел между кусками: шириной пробела своего стиля
 
@@ -514,14 +520,19 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
 
 
 def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
-    """«Состояние» без строки «Хост». d: ok, version, latest, awg, engine ("kernel", версия) | ("go",) | None,
+    """«Состояние» без строки «Хост». d: ok, bad (какой сервер лежит: awg, wg, socks, dns), all_off, version, latest, awg, engine ("kernel", версия) | ("go",) | None,
     v4, v4_state, v6, dns (None — выключен; state, listen, encrypt, queries, cached, upstream_error), uptime (с),
-    memory (занято, всего в байтах — уже (число, ключ) у каждого), online, total, month (число, ключ)."""
+    memory (занято, всего в байтах — уже (число, ключ) у каждого), cores (число или None), load (готовая строка
+    «0.14 · 0.11 · 0.09» из tgbot.fmt_load или «—»), online, total, month (число, ключ)."""
     p = Painter(atlas or Atlas(), lang, STATUS_H)
     p.logo("status", PAD_X, PAD_Y + 4)
     # пометка «Работает» / «Сервер AmneziaWG недоступен» — у другого края шапки
-    bg, fg, dot = PILL[bool(d["ok"])]
-    label = p.run("pill", [_p(tx, "ps_ok" if d["ok"] else "ps_bad")])
+    key = "ps_ok"
+    if not d["ok"]:
+        bad = d.get("bad")
+        key = f"ps_bad_{bad}" if bad in ("wg", "socks", "dns") else "ps_all_off" if d.get("all_off") and not bad else "ps_bad"
+    bg, fg, dot = PILL[None if key == "ps_all_off" else bool(d["ok"])]
+    label = p.run("pill", [_p(tx, key)])
     pw, ph = 28 + DOT + 14 + round(label.adv) + 28, 64
     px = W - PAD_X - pw
     if p.rtl:
@@ -563,7 +574,6 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
         dval = sval([_p(tx, "ps_dns_off")], GRAY)
     elif dns.get("state") != "on":
         dval = sval([_p(tx, "ps_dns_err")], RED)
-        dsub = [Seg("sub", GRAY, [_p(tx, "ps_dns_err_sub")])]
     else:
         mode = {"doh": "DoH", "dot": "DoT"}.get(dns.get("encrypt") or "plain")
         addr = _ascii(dns.get("listen") or "—")
@@ -584,6 +594,17 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     else:
         upv = sval(tpl(tx["up_hm"], h=str(up // 3600), m=str(up % 3600 // 60)))
     rows.append(("clock", "ps_uptime", upv, None))
+    rows.append(("cores", "ps_cores", sval(a(str(d["cores"]))) if d.get("cores") else sval(a("—")), None))
+    # три числа и разделители — своими кусками, как у DNS: справа налево (fa) первым справа стоит 1 мин — как в
+    # подписи «(۱، ۵، ۱۵ دقیقه)», в тексте бота и в подсказке веб-панели (там порядок делает сам Telegram и браузер)
+    load = []
+    for i, x in enumerate((d.get("load") or "—").split(" · ")):
+        if i:
+            load.append(("a", " · "))
+        load += a(x)
+    # нагрузка в сотни (кончилась память, диск встал) шире места рядом с подписью — мельче, как адреса (Ч2б2.05)
+    sizes = [[Seg(x, INK, load)] for x in SHOST_STYLES]
+    rows.append(("pulse", "ps_load", next((x for x in sizes if p.width(x) <= room("ps_load")), sizes[-1]), None))
     mem = d.get("memory")
     ram = sval(tpl(tx["pc_of"], n=_size(tx, mem[0]), total=_size(tx, mem[1]))) if mem else sval(a("—"))
     rows.append(("ram", "ps_ram", ram, None))

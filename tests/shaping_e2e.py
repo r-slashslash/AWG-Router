@@ -7,6 +7,10 @@ pyroute2, модули ядра ifb, sch_htb, act_mirred, cls_u32, cls_matchall)
 
 Очереди tc ставит тот же код, что в панели (Engine._sync_shaping, цель — пространство amz), правила
 nftables — nftgen.generate. Туннели заменены veth: для очередей и маршрутов разницы нет.
+
+По протоколам (1.27.0, этап 2.3, часть 3; Р4, С12): у клиента и адреса подсети второго протокола (10.8.2.0/24 — как у
+WireGuard) на том же awg0; цель «как маршрутизатор» (RouterLike: протокол — подсеть) получает одно дерево с веткой на
+протокол — общий лимит одного протокола клиентов другого не держит.
 Скорость меряется настоящей передачей TCP: загрузка — у клиента, отдача — на сервере.
 Запуск: sudo PYTHONPATH=<pyroute2>:. python3 tests/shaping_e2e.py
 """
@@ -67,7 +71,8 @@ print(name, round(n * 8 / (time.monotonic() - t0) / 1e6, 2))
 """
 UPLOAD = r"""
 import socket, sys, time
-s = socket.create_connection((sys.argv[1], 5002), timeout=5)
+src = sys.argv[3] if len(sys.argv) > 3 else None
+s = socket.create_connection((sys.argv[1], 5002), timeout=5, source_address=(src, 0) if src else None)
 buf = b"y" * 65536; t0 = time.monotonic()
 while time.monotonic() - t0 < float(sys.argv[2]): s.sendall(buf)
 s.shutdown(socket.SHUT_WR); n, dt = s.recv(100).decode().split()
@@ -128,8 +133,12 @@ def setup():
     conf("cli", [("c0", "10.8.1.2", 24)], [dict(dst="0.0.0.0/0", gateway="10.8.1.1")])
     with NetNS("cli") as ip:
         ip.addr("add", index=ip.link_lookup(ifname="c0")[0], address="10.8.1.3", prefixlen=24)
+        for a in ("10.8.2.2", "10.8.2.9"):             # второй протокол (подсеть WireGuard): клиент и адрес без класса
+            ip.addr("add", index=ip.link_lookup(ifname="c0")[0], address=a, prefixlen=24)
     conf("amz", [("awg0", "10.8.1.1", 24), ("eth0", "172.20.0.2", 24), ("awgr1", "169.254.200.1", 32),
                  ("awgr2", "169.254.200.2", 32)], [dict(dst="0.0.0.0/0", gateway="172.20.0.1")])
+    with NetNS("amz") as ip:
+        ip.addr("add", index=ip.link_lookup(ifname="awg0")[0], address="10.8.2.1", prefixlen=24)
     conf("inet", [("i0", "172.20.0.1", 24)])
     for n in (1, 2):
         conf(f"up{n}", [(f"u{n}", None, 0)])
@@ -148,7 +157,7 @@ def setup():
     for k in ("all", "default", "awgr1", "awgr2", "eth0", "awg0"):
         sysctl("amz", f"net.ipv4.conf.{k}.rp_filter", 2)
     nft("amz", "table ip amnezia {\n chain c_post {\n  type nat hook postrouting priority 100;\n"
-               "  oifname \"eth0\" ip saddr 10.8.1.0/24 masquerade\n }\n}\n")
+               "  oifname \"eth0\" ip saddr 10.8.0.0/16 masquerade\n }\n}\n")
     with NetNS("amz") as ip:
         for n in (1, 2):
             table = config.TABLE_BASE + n
@@ -204,6 +213,21 @@ class Target:
         return sh("amz", *cmd, timeout=kw.get("timeout", 30))
 
 
+class RouterLike(Target):
+    """Как связь маршрутизатора (режим контейнера): клиенты обоих протоколов приходят на один интерфейс, протокол — подсеть
+    (system.client_groups: AmneziaWG — подсеть его конфига, WireGuard — wg_net). fail — подсеть AmneziaWG не читается
+    (вход перезапускается под проходом)."""
+    kind = "router"
+
+    def __init__(self, wg_net="10.8.2.0/24", fail=False):
+        self.wg_net, self.fail = wg_net, fail
+
+    def client_net(self):
+        if self.fail:
+            raise OSError("input restarting")
+        return "10.8.1.0/24"
+
+
 def engine():
     """Engine только с тем, что нужно _sync_shaping (без контейнера и state.json)."""
     os.makedirs(eng_mod.common.RUN_DIR, exist_ok=True)
@@ -218,21 +242,25 @@ def engine():
         shaping_plan = eng_mod.Engine.shaping_plan
     e = E()
     e.rt = {f"u{n}": SimpleNamespace(num=n, iface=f"awgr{n}", target_key=Target.key) for n in (1, 2)}
-    e.clients = [{"ip": "10.8.1.2", "public_key": "A"}, {"ip": "10.8.1.3", "public_key": "B"}]
+    e.clients = [{"ip": "10.8.1.2", "public_key": "A"}, {"ip": "10.8.1.3", "public_key": "B"},
+                 {"ip": "10.8.2.2", "public_key": "C", "proto": "wg"}]
     e.events = []
     e.event = lambda lvl, m: e.events.append(str(m))
     e.shape_state, e._shape, e._shape_key, e._shape_retry = None, {}, None, 0.0
     return e
 
 
-def state(total=None, limits=None, exits=None):
-    return {"settings": {"shaping": total} if total else {}, "limits": limits or {},
-            "upstreams": [{"id": f"u{n}", "num": n, **((exits or {}).get(n) or {})} for n in (1, 2)]}
+def state(total=None, limits=None, exits=None, wg=None):
+    s = {"settings": {"shaping": total} if total else {}, "limits": limits or {},
+         "upstreams": [{"id": f"u{n}", "num": n, **((exits or {}).get(n) or {})} for n in (1, 2)]}
+    if wg:
+        s["settings"]["wg"] = {"shaping": wg}          # общий лимит второго протокола — settings.wg (protos)
+    return s
 
 
-def shape(e, st):
+def shape(e, st, t=None):
     config.DRY_RUN = False
-    e._sync_shaping(Target(), st)
+    e._sync_shaping(t or Target(), st)
     assert not (e.shape_state or {}).get("error"), e.shape_state
     return e.shape_state
 
@@ -243,8 +271,8 @@ def down(src=None, secs=3.0):
     return (out[0], float(out[1])) if len(out) == 2 else ("FAIL", 0.0)
 
 
-def upload(secs=3.0):
-    out = sh("cli", sys.executable, "-c", UPLOAD, TARGET, str(secs), timeout=30).stdout.split()
+def upload(secs=3.0, src=None):
+    out = sh("cli", sys.executable, "-c", UPLOAD, TARGET, str(secs), *([src] if src else []), timeout=30).stdout.split()
     return float(out[0]) if out else 0.0
 
 
@@ -262,6 +290,65 @@ def near(label, got, want, lo=0.6, hi=1.15):
 def check(label, ok, detail=""):
     print(f"{'OK ' if ok else 'BAD'} {label:62} {detail}")
     return ok
+
+
+def both(a, b, secs=4.0):
+    """Два клиента качают одновременно: {источник: Мбит/с}."""
+    res = {}
+    th = [threading.Thread(target=lambda s=s: res.__setitem__(s, down(s, secs)[1])) for s in (a, b)]
+    [t.start() for t in th]
+    [t.join() for t in th]
+    return res
+
+
+def protocols(e):
+    """1.27.0, этап 2.3, часть 3: связь маршрутизатора — ветка на протокол (по подсети), настоящий tc."""
+    out = []
+    r = RouterLike()
+    shape(e, state(total={"down": 20}), r)
+    out.append(near("протоколы: общий лимит AmneziaWG 20 — его клиент", down("10.8.1.2")[1], 20))
+    sp = down("10.8.2.2")[1]
+    out.append(check("протоколы: клиент WireGuard общим лимитом AmneziaWG не ограничен (до части 3 — 20)", sp > 100,
+                     f"{sp} Мбит/с"))
+    shape(e, state(total={"down": 20}, wg={"down": 8}), r)
+    res = both("10.8.1.2", "10.8.2.2")
+    out.append(near("протоколы: одновременно — клиент AmneziaWG в своей ветке 20", res.get("10.8.1.2", 0), 20, 0.6, 1.2))
+    out.append(near("протоколы: одновременно — клиент WireGuard в своей ветке 8", res.get("10.8.2.2", 0), 8, 0.6, 1.2))
+    out.append(near("протоколы: адрес подсети WireGuard без своего класса (10.8.2.9) — в ветке WireGuard",
+                    down("10.8.2.9")[1], 8))
+    shape(e, state(wg={"down": 8}, limits={"C": {"rate_down": 3}}), r)
+    out.append(near("протоколы: личный лимит клиента WireGuard 3 внутри его общего 8", down("10.8.2.2")[1], 3))
+    sp = down("10.8.1.2")[1]
+    out.append(check("протоколы: у AmneziaWG ничего — его клиент не ограничен", sp > 100, f"{sp} Мбит/с"))
+    shape(e, state(wg={"up": 6}), r)
+    out.append(near("протоколы: отдача WireGuard 6 (ifb на входе связи, ветка по подсети)", upload(src="10.8.2.2"), 6))
+    sp = upload(src="10.8.1.2")
+    out.append(check("протоколы: отдача клиента AmneziaWG не ограничена", sp > 18, f"{sp} Мбит/с"))
+    # подсеть AmneziaWG не прочиталась (вход перезапускается под проходом) — «не знаю»: очереди как стояли
+    shape(e, state(total={"down": 20}, wg={"down": 8}), r)
+    config.DRY_RUN = False
+    e._sync_shaping(RouterLike(fail=True), state())
+    out.append(near("протоколы: подсеть не прочиталась — очереди как стояли (WireGuard 8)", down("10.8.2.2")[1], 8))
+    # WireGuard выключен (подсети нет в правилах): ветки нет
+    shape(e, state(total={"down": 20}, wg={"down": 8}), RouterLike(wg_net=None))
+    sp = down("10.8.2.2")[1]
+    out.append(check("протоколы: WireGuard выключен — его ветки нет", sp > 100, f"{sp} Мбит/с"))
+    out.append(near("протоколы: …AmneziaWG по-прежнему 20", down("10.8.1.2")[1], 20))
+    # нагрузка на 1 vCPU у людей: ветки с лимитом выше скорости линии против «без очередей»
+    shape(e, state(), r)
+    base, b_sp = cost()
+    shape(e, state(total={"down": 50_000, "up": 50_000}, wg={"down": 50_000, "up": 50_000},
+                   limits={"A": {"rate_down": 50_000}}), r)
+    under, u_sp = cost()
+    print(f"    нагрузка, тиков ядра на ГБ: без очередей {base:.1f} ({b_sp} Мбит/с), ветки протоколов {under:.1f} ({u_sp})")
+    out.append(check("протоколы: нагрузка с ветками — не больше полутора раз", under <= base * 1.5 + 2,
+                     f"{under:.1f} против {base:.1f}"))
+    shape(e, state(), r)
+    q = sh("amz", "tc", "qdisc", "show").stdout
+    links = sh("amz", "ip", "-o", "link", "show").stdout
+    out.append(check("протоколы: выключено — наших очередей и ifb не осталось",
+                     f"htb {shaping.HANDLE}:" not in q and "awgq" not in links))
+    return out
 
 
 def main():
@@ -305,6 +392,8 @@ def main():
         results.append(check("выключено: наших очередей и ifb не осталось",
                              f"htb {shaping.HANDLE}:" not in q and "awgq" not in links))
         results.append(check("выключено: скорость снова полная", down()[1] > 100))
+
+        results += protocols(e)
 
         # 1.24.0: ограничение скорости правила — общий «limit» nftables, отброс там, куда пакеты приходят
         rule_limit({0: (12, 5)})

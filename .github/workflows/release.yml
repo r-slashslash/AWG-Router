@@ -4,16 +4,17 @@
 # релиза v<VERSION> с архивом кода awg-router.tar.gz, его .sha256 и текстом на 4 языках из
 # release-notes/v<VERSION>.md (нет файла — черновика нет, workflow падает).
 # Новые коммиты с той же версией обновляют этот черновик (архив, текст, коммит тега).
+# Черновик появляется, только когда его архив прошёл обновление с последнего выпуска, откат и удаление (задание try).
 # Владелец открывает Releases и нажимает Publish: тег создаётся при публикации, вводить его не нужно.
 #
 # install.sh скачивает именно этот архив (releases/latest/download/awg-router.tar.gz), поэтому у
 # файла растёт счётчик скачиваний: установки и обновления панелей.
 #
-# Готовые образы: из того же коммита собираются образ панели и образ сервера AWG (оба — amd64 и arm64; сервер
-# собирается из alpine и golang с 1.22.0, для arm64 — с 1.25.0) и уходят в
-# ghcr.io/<владелец>/awg-router с тегами <VERSION> и server-<VERSION>. Их digest записывается в файл
-# IMAGES внутри архива: install.sh скачивает образ по digest вместо сборки на сервере (сборка ходит
-# в dl-cdn.alpinelinux.org и в GitHub по git, а они фильтруются в России, Китае, Иране — issue #8).
+# Готовый образ: из того же коммита собирается образ панели (amd64 и arm64) — с 1.27.0 один на всё: из него же свой
+# контейнер AmneziaWG, вход WireGuard, маршрутизатор и вход SOCKS5 (этап 2.5; до 1.27.0 был ещё образ сервера AWG с тегом
+# server-<VERSION> — прежние выпуски свои метки сохраняют) — и уходит в ghcr.io/<владелец>/awg-router с тегом <VERSION>.
+# Его digest записывается в файл IMAGES внутри архива (PANEL_IMAGE=…): install.sh скачивает образ по digest вместо сборки
+# на сервере (сборка ходит в dl-cdn.alpinelinux.org и в GitHub по git, а они фильтруются в России, Китае, Иране — issue #8).
 # Архив проверяется по .sha256, digest — сам по себе отпечаток содержимого, так что образ тот же,
 # что собрал workflow. Пакет в GHCR должен быть публичным; если анонимно он не скачивается,
 # workflow предупреждает, а install.sh собирает образ на месте, как раньше.
@@ -32,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       check:
-        description: "Only check: build the images, publish nothing (for a version that is already released)"
+        description: "Only check: build the image, publish nothing (for a version that is already released)"
         type: boolean
         default: false
 
@@ -58,9 +59,9 @@ jobs:
     outputs:                    # для заданий списка состава (sbom, sbom-sign)
       state: ${{ steps.v.outputs.state }}
       tag: ${{ steps.v.outputs.tag }}
+      ver: ${{ steps.v.outputs.ver }}
       repo: ${{ steps.img.outputs.repo }}
       panel: ${{ steps.panel.outputs.digest }}
-      server: ${{ steps.server.outputs.digest }}
     permissions:
       contents: write
       packages: write
@@ -124,7 +125,6 @@ jobs:
           v="${{ steps.v.outputs.tag }}"
           grep -qE "^## ${v#v} — [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md \
             || { echo "::error::CHANGELOG.md: the section of ${v#v} needs its date (## ${v#v} — YYYY-MM-DD)"; exit 1; }
-          cp "$f" notes.md
 
       - name: Image name
         if: steps.v.outputs.state != 'published' || inputs.check
@@ -165,18 +165,7 @@ jobs:
           provenance: false     # без манифестов аттестации: индекс читают и старые Docker
           tags: ${{ steps.img.outputs.repo }}:${{ steps.v.outputs.ver }}
 
-      - name: AmneziaWG server image (amd64, arm64)
-        if: steps.v.outputs.state != 'published' || inputs.check
-        id: server
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
-        with:
-          context: awg-server
-          platforms: linux/amd64,linux/arm64
-          push: ${{ steps.v.outputs.state != 'published' }}   # проверка (check) ничего не публикует
-          provenance: false
-          tags: ${{ steps.img.outputs.repo }}:server-${{ steps.v.outputs.ver }}
-
-      - name: Anyone can pull the images
+      - name: Anyone can pull the image
         if: steps.v.outputs.state != 'published'
         env:
           REPO: ${{ steps.img.outputs.repo }}
@@ -195,7 +184,7 @@ jobs:
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # Подписанное происхождение (кто, из какого коммита и каким workflow собрал); состав образов (SBOM) — заданиями
+      # Подписанное происхождение (кто, из какого коммита и каким workflow собрал); состав образа (SBOM) — заданиями
       # sbom и sbom-sign ниже. Проверка: gh attestation verify oci://ghcr.io/<владелец>/awg-router:<версия> -R <владелец>/AWG-Router
       # Аттестации лежат отдельными объектами рядом с образом и манифест образа не меняют (поэтому
       # provenance: false выше остаётся). continue-on-error: сбой подписи не должен ронять выпуск.
@@ -208,26 +197,14 @@ jobs:
           subject-digest: ${{ steps.panel.outputs.digest }}
           push-to-registry: true
 
-      - name: Attest the AmneziaWG server image (provenance)
-        if: steps.v.outputs.state != 'published'
-        continue-on-error: true
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-name: ${{ steps.img.outputs.repo }}
-          subject-digest: ${{ steps.server.outputs.digest }}
-          push-to-registry: true
-
       - name: Build the archive
         if: steps.v.outputs.state != 'published'
         env:
           PANEL: ${{ steps.img.outputs.repo }}@${{ steps.panel.outputs.digest }}
-          SERVER: ${{ steps.img.outputs.repo }}@${{ steps.server.outputs.digest }}
         run: |
-          # тот же формат проверяет install.sh (image_ref)
-          for r in "$PANEL" "$SERVER"; do
-            [[ "$r" =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad image reference '$r'"; exit 1; }
-          done
-          printf 'PANEL_IMAGE=%s\nSERVER_IMAGE=%s\n' "$PANEL" "$SERVER" > "$RUNNER_TEMP/IMAGES"
+          # тот же формат проверяет install.sh (image_ref); с 1.27.0 образ один — одна строка
+          [[ "$PANEL" =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad image reference '$PANEL'"; exit 1; }
+          printf 'PANEL_IMAGE=%s\n' "$PANEL" > "$RUNNER_TEMP/IMAGES"
           git archive --format=tar.gz --prefix=awg-router/ --add-file="$RUNNER_TEMP/IMAGES" \
             -o awg-router.tar.gz HEAD
           tar -tzf awg-router.tar.gz awg-router/install.sh awg-router/docker-compose.yml awg-router/IMAGES >/dev/null
@@ -242,23 +219,108 @@ jobs:
         with:
           subject-path: awg-router.tar.gz
 
-      - name: Create or refresh the draft
+      # готовый архив — заданиям try и ready: ставят, проверяют и прикладывают к черновику один и тот же файл
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: steps.v.outputs.state != 'published'
+        with:
+          name: archive
+          path: awg-router.tar.gz*
+          if-no-files-found: error
+          retention-days: 5
+
+  # Этот самый архив с готовым образом ставит настоящий установщик — раньше, чем черновик появится (решения Ч, Ч4а.10):
+  # последний выпуск → этот → откат → снова этот → «удалить всё», с настоящим клиентом, на amd64 и arm64, в обоих
+  # режимах. До 1.27.0 новое обновление впервые проходило у людей. Упало — черновика нет: повтор — «Re-run failed jobs»
+  try:
+    needs: draft
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        mode: [container, host]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      - name: The latest release → this archive → back → forward → uninstall (AmneziaWG ${{ matrix.mode }})
         env:
-          TAG: ${{ steps.v.outputs.tag }}
+          E2E_GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.draft.outputs.ver }}
         run: |
-          if [ "${{ steps.v.outputs.state }}" = draft ]; then
+          sha256sum -c awg-router.tar.gz.sha256
+          sudo E2E_MODE=${{ matrix.mode }} E2E_BACK=1 E2E_TO_SRC="file://$PWD/awg-router.tar.gz" E2E_TO_VERSION="$VER" \
+            E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: try-${{ matrix.os }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/e2e
+
+  ready:
+    needs: [draft, try]
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ubuntu-latest
+    outputs:
+      made: ${{ steps.make.outputs.made }}
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      # Есть ли черновик — спросить здесь и сейчас, а не взять ответ задания draft: тот дан до часа проверки try, и «Re-run failed jobs»
+      # повторяет его же. Загрузка файла не прошла, задание повторили — черновиков становилось два, один без архива; повтор старого
+      # прогона менял архив и коммит свежего черновика на прежние (Ш1.05). Не ответил GitHub — это не «черновика нет»
+      - name: Create or refresh the draft
+        id: make
+        env:
+          TAG: ${{ needs.draft.outputs.tag }}
+        run: |
+          sha256sum -c awg-router.tar.gz.sha256
+          cp "release-notes/$TAG.md" notes.md
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "main has a newer commit, $head: the draft is made by its run" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if state=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>gh.err); then :
+          elif grep -qi "release not found" gh.err; then state=none
+          else cat gh.err; echo "::error::GitHub did not say whether $TAG is there"; exit 1; fi
+          if [ "$state" = published ]; then
+            echo "::error::$TAG is released already: nothing was changed in it"; exit 1
+          elif [ "$state" = draft ]; then
             gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file notes.md
             gh release upload "$TAG" awg-router.tar.gz awg-router.tar.gz.sha256 --clobber
-            # списки состава прошлого коммита — не к этим образам; новые приложит задание sbom-sign
-            for f in sbom-panel.spdx.json sbom-server.spdx.json; do gh release delete-asset "$TAG" "$f" -y 2>/dev/null || true; done
+            # список состава прошлого коммита — не к этому образу; новый приложит задание sbom-sign
+            gh release delete-asset "$TAG" sbom-panel.spdx.json -y 2>/dev/null || true
           else
             gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AWG Router $TAG" \
               --notes-file notes.md awg-router.tar.gz awg-router.tar.gz.sha256
           fi
+          echo "made=1" >> "$GITHUB_OUTPUT"
           echo "Draft $TAG is ready: open Releases and press Publish." >> "$GITHUB_STEP_SUMMARY"
 
-  # Список состава образов (SBOM) — отдельным заданием после черновика (Л5.01). syft — чужая программа; раньше её
+  # Список состава образа (SBOM) — отдельным заданием после черновика (Л5.01). syft — чужая программа; раньше её
   # скачивал и запускал по метке версии (не по отпечатку) action Anchore для SBOM прямо в задании draft, где ключ на
   # запись выпуска и образов и подпись сборки: переставленная метка подменила бы архив и образы с настоящей подписью.
   # Здесь у задания только чтение, syft — из образа по отпечатку (как binfmt и BuildKit), в контейнер не передаются
@@ -277,9 +339,8 @@ jobs:
       SYFT: anchore/syft:v1.57.2-nonroot@sha256:00a4400827744854ef77b10679e38f991bf74fd20e3f03ffada8d6ee492520c3
       REPO: ${{ needs.draft.outputs.repo }}
       PANEL: ${{ needs.draft.outputs.panel }}
-      SERVER: ${{ needs.draft.outputs.server }}
     steps:
-      - name: SBOM of both images (syft from an image pinned by digest)
+      - name: SBOM of the image (syft from an image pinned by digest)
         id: scan
         run: |
           [[ "$REPO" =~ ^ghcr\.io/[a-z0-9][a-z0-9./_-]*$ ]] || { echo "::error::bad image name '$REPO'"; exit 1; }
@@ -290,7 +351,6 @@ jobs:
             jq -e '.spdxVersion and (.packages | length > 0)' "$2" >/dev/null || { echo "::error::$2 is not an SPDX list"; return 1; }
           }
           scan "$PANEL" sbom-panel.spdx.json
-          scan "$SERVER" sbom-server.spdx.json
           ls -l sbom-*.spdx.json
           echo "ok=1" >> "$GITHUB_OUTPUT"
 
@@ -300,11 +360,11 @@ jobs:
           path: sbom-*.spdx.json
           retention-days: 5
 
-  # Подпись списков и их файлы в черновике — без чужого кода: только действия GitHub по SHA и gh/docker раннера.
+  # Подпись списка и его файл в черновике — без чужого кода: только действия GitHub по SHA и gh/docker раннера.
   # Файлы из задания sbom здесь только читаются как данные (jq) и подписываются.
   sbom-sign:
-    needs: [draft, sbom]
-    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' }}
+    needs: [draft, sbom, ready]         # файл списка — в черновик, а его делает ready
+    if: ${{ !cancelled() && github.event_name != 'release' && needs.sbom.outputs.ok == '1' && needs.ready.outputs.made == '1' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:
@@ -322,11 +382,10 @@ jobs:
         with:
           name: sbom
 
-      - name: The lists are SPDX documents
+      - name: The list is an SPDX document
         run: |
-          for f in sbom-panel.spdx.json sbom-server.spdx.json; do
-            jq -e '.spdxVersion and (.packages | length > 0)' "$f" >/dev/null || { echo "::error::$f is not an SPDX list"; exit 1; }
-          done
+          jq -e '.spdxVersion and (.packages | length > 0)' sbom-panel.spdx.json >/dev/null \
+            || { echo "::error::sbom-panel.spdx.json is not an SPDX list"; exit 1; }
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Attest the panel SBOM
@@ -337,16 +396,8 @@ jobs:
           sbom-path: sbom-panel.spdx.json
           push-to-registry: true
 
-      - name: Attest the server SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
-        with:
-          subject-name: ${{ needs.draft.outputs.repo }}
-          subject-digest: ${{ needs.draft.outputs.server }}
-          sbom-path: sbom-server.spdx.json
-          push-to-registry: true
-
-      - name: Attach the lists to the draft
-        run: gh release upload "$TAG" sbom-panel.spdx.json sbom-server.spdx.json --clobber
+      - name: Attach the list to the draft
+        run: gh release upload "$TAG" sbom-panel.spdx.json --clobber
 
   published:
     if: github.event_name == 'release'
@@ -382,7 +433,7 @@ jobs:
         env:
           ASSETS_PRESENT: '[.assets[].name] | (index("awg-router.tar.gz") != null and index("awg-router.tar.gz.sha256") != null)'
 
-      - name: The published archive carries the ready images
+      - name: The published archive carries the ready image
         run: |
           rm -rf check && mkdir check
           gh release download "$TAG" -p awg-router.tar.gz -D check

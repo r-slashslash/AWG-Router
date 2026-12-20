@@ -1,5 +1,6 @@
-"""Туннели к выходам (AmneziaWG — awgrN, SOCKS5 — hev-socks5-tunnel): запуск и остановка, движок
-выходов (модуль ядра или amneziawg-go), их живость по рукопожатиям, повторный разбор имён, счётчики трафика и квоты."""
+"""Туннели к выходам (AmneziaWG и WireGuard — awgrN; выходы SOCKS5 — общая программа, engine/sox.py): запуск и остановка,
+движок выходов (AmneziaWG — модуль ядра или amneziawg-go, WireGuard — WireGuard ядра), их живость по рукопожатиям, повторный
+разбор имён, счётчики трафика и квоты."""
 from __future__ import annotations
 
 import ipaddress
@@ -10,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, config, cps, limits, nftgen, socks, system, traffic
+from .. import awgconf, config, cps, limits, nftgen, protos, socks, system, traffic
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
@@ -47,6 +48,14 @@ _speed_lock = threading.Lock()
 
 AWG_EACH_SECS = 2.0      # с: общий `awg show all dump` завис — каждый туннель AWG спрашивается отдельно, все сразу, столько
 AWG_ALL_RETRY = 60       # с: после зависшего общего ответа (или туннеля) проходы спрашивают туннели по одному столько секунд
+WG_PROBE_IF = "awgr-wgexit"     # пробный интерфейс WireGuard (wg_kernel); не имя службы и входа («awgr-wgprobe»): проба в тот же
+#                                 миг сказала бы им «ядро без WireGuard»
+
+
+def tool_of(r) -> str:
+    """Чем настраивать и спрашивать туннель выхода: WireGuard ядра — `wg`, модуль AmneziaWG и amneziawg-go — `awg` (`awg`
+    интерфейсов WireGuard не видит, `wg` — интерфейсов AmneziaWG)."""
+    return "wg" if getattr(r, "engine", None) == "wg" else "awg"
 
 
 class TunnelsMixin:
@@ -76,7 +85,7 @@ class TunnelsMixin:
 
     def _speed_sample(self, s: dict, t, now: float) -> None:
         try:
-            live = t.dump()
+            live = system.server_of(t).dump()          # клиенты — на сервере (в режиме контейнера — во входе, 1.27.0)
         except Exception:  # noqa: BLE001  — сервер перезапускается или не отвечает: скорость подождёт
             live = None
         with _speed_lock:
@@ -107,29 +116,41 @@ class TunnelsMixin:
         r = self.rt.pop(uid, None)
         if not r:
             return
+        if getattr(r, "road", None):
+            r.road.close()
         if r.proc and r.proc.poll() is None:
             r.proc.terminate()
             try:
                 r.proc.wait(5)
             except subprocess.TimeoutExpired:
                 r.proc.kill()
+        if r.kind == "socks5":
+            return                  # его соединения закроет программа, когда прочитает настройки без него (_sync_sox)
         t = self.target
         if t and t.key == r.target_key:
             t.ns(["ip", "link", "del", r.iface], check=False)
-        for p in (f"{SOCK_DIR}/{r.iface}.sock", os.path.join(RUN_DIR, f"{r.iface}.yml")):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+        try:
+            os.remove(f"{SOCK_DIR}/{r.iface}.sock")
+        except OSError:
+            pass
 
     def _stop_all(self) -> None:
         for uid in list(self.rt):
             self._stop_up(uid)
+        self._stop_sox()
+
+    def _stop_awg(self) -> None:
+        """Туннели на движке AmneziaWG — прочь: его модуль выгружают или меняют на amneziawg-go, а они его держат. Выходы
+        WireGuard на WireGuard ядра и выходы SOCKS5 к нему отношения не имеют — работают дальше (Р25)."""
+        for uid, r in list(self.rt.items()):
+            if r.kind != "socks5" and tool_of(r) == "awg":
+                self._stop_up(uid)
 
     def _start_up(self, t: system.Target, uid: str, u: dict, pc: awgconf.UpstreamConf,
-                  conf_hash: str, mark: int = 0) -> None:
-        r = UpRT(u["num"], conf_hash, t.key)
+                  conf_hash: str, mark: int = 0, engine: str | None = None) -> None:
+        r = UpRT(u["num"], conf_hash, t.key, pc.kind)
         r.mark = mark               # «Подключаться с адреса» (1.25.0): метка внешних пакетов туннеля, 0 — адрес системы
+        r.plain = pc.plain
         ifn = r.iface
         t.ns(["ip", "link", "del", ifn], check=False)
         if pc.listen_port:
@@ -139,12 +160,9 @@ class TunnelsMixin:
             if not config.DRY_RUN and t.ns(["ss", "-Huan", f"sport = :{port}"]).stdout.strip():
                 raise system.SysError(Msg("sys.exit_port_busy", port=port))
         if pc.kind == "socks5":
-            self._start_socks(t, r, u, pc)
+            self._start_socks(t, r, pc)
             self.rt[uid] = r
             self._socks_res.pop(uid, None)
-            t.ns(["ip", "addr", "replace", f"169.254.200.{u['num']}/32", "dev", ifn], check=False)
-            t.ns(["ip", "link", "set", ifn, "up"], check=False)
-            t.ns(["sysctl", "-qw", f"net.ipv4.conf.{ifn}.rp_filter=2"], check=False)
             self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
             return
         setconf = pc.setconf
@@ -162,10 +180,22 @@ class TunnelsMixin:
                     raise system.SysError(e.msg) from None
             self._v6_route(t, ip)
             setconf = awgconf.setconf_for(pc, ip)
-        setconf = awgconf.with_fwmark(setconf, mark)
-        r.engine = self.exit_engine()
+            self._start_road(r, pc, host, ip)
+        setconf = awgconf.with_fwmark(setconf, r.mark)
+        r.engine = engine or self.up_engine(t, pc)
         kernel_err = None       # awg setconf на модуле не прошёл: ошибка модуля или самого конфига
-        if r.engine == "kernel":
+        if r.engine == "wg":
+            # что ядро умеет WireGuard, уже известно (wg_kernel), а конфиг — из одних его ключей (plain): не принял — ошибка
+            # этого выхода, с паузой и повтором, а не повод уводить его на движок AmneziaWG
+            self.rt[uid] = r
+            if not config.DRY_RUN:
+                try:
+                    t.ns(["ip", "link", "add", ifn, "type", "wireguard"])
+                except Exception:
+                    self._wg_kernel = ("", False)       # модуль с тех пор убрали — следующая попытка спросит ядро заново
+                    raise
+            self._setconf(t, ifn, setconf, "wg")
+        elif r.engine == "kernel":
             # Модуль не создал интерфейс — это отказ модуля: amneziawg-go до перезапуска сервера
             # (kernel_fallback). Не принял конфиг — ещё не ясно чей отказ: опечатка в конфиге
             # выхода не должна снимать с модуля все выходы, поэтому тот же конфиг сперва пробуем на amneziawg-go.
@@ -174,7 +204,7 @@ class TunnelsMixin:
                     t.ns(["ip", "link", "add", ifn, "type", "amneziawg"])
             except Exception as e:  # noqa: BLE001
                 t.ns(["ip", "link", "del", ifn], check=False)
-                if not config.DRY_RUN and not t.is_up():
+                if not config.DRY_RUN and self._net_lost(t):
                     # сеть сервера пропала посреди прохода (контейнер перезапустили): это не отказ модуля, и выходы
                     # не переводятся на amneziawg-go — следующий проход запустит их в новой сети (П17)
                     raise system.SysError(msg_of(e)) from None
@@ -216,7 +246,7 @@ class TunnelsMixin:
             self._setconf(t, ifn, setconf)       # не прошёл и здесь — конфиг плох, модуль ни при чём
             if kernel_err is not None:                  # amneziawg-go принял то, что не принял модуль
                 self._kernel_failed(ifn, kernel_err, conf=True, cause=cps.kernel_problem(pc.params))
-        else:
+        elif r.engine == "kernel":
             self.rt[uid] = r
         # Служебный link-local адрес: без IPv4-адреса ядро при включённом rp_filter
         # отбрасывает входящие пакеты на интерфейсе. Настоящий адрес туннеля (часто
@@ -227,8 +257,63 @@ class TunnelsMixin:
         self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"],
                                endpoint=pc.endpoint or f":{pc.listen_port}"))
 
+    @staticmethod
+    def _net_lost(t: system.Target) -> bool:
+        """Сети цели больше нет (контейнер перезапустили посреди прохода). Сеть хоста не пропадает, а awg0 на нём может не быть и
+        законно (AmneziaWG выключен): по нему отказ модуля принимался за пропавшую сеть, и выход не запускался вовсе."""
+        return bool(t.gone()) if t.kind == "host" else not t.is_up()
+
+    def up_engine(self, t: system.Target, pc: awgconf.UpstreamConf, eng: str | None = None) -> str:
+        """Чем запускать этот выход: обычный WireGuard — на WireGuard ядра Linux, от сервера AmneziaWG и его модуля он не
+        зависит (1.27.0, этап 3.1, часть 4; Р25, С6, вместо решения 2026-11-14 «выходы идут за сервером» для них). Где ядро
+        WireGuard не умеет (OpenVZ, LXC без модуля на хосте) — как выход AmneziaWG (eng): без маскировки они совместимы."""
+        return "wg" if pc.plain and self.wg_kernel(t) else eng or self.exit_engine()
+
+    def wg_kernel(self, t: system.Target) -> bool:
+        """Умеет ли ядро WireGuard — пробным интерфейсом, один раз на цель; модуль ядро грузит по этому же запросу само.
+        Ответ держится до новой цели или перезапуска панели: появись WireGuard посреди работы, выходы не перезапускаются.
+        Спрашивать надо раньше запуска: выход, которому остаётся движок AmneziaWG, ждёт сервер (engine_pending).
+        Сеть цели пропала посреди вопроса — это не ответ: SysError, следующий проход спросит новую (П17)."""
+        if config.EXIT_ENGINE == "go":
+            return False
+        if config.DRY_RUN:
+            return True
+        known = self.__dict__.get("_wg_kernel", ("", False))
+        if known[0] == t.key:
+            return known[1]
+        t.ns(["ip", "link", "del", WG_PROBE_IF], check=False)      # от панели, убитой посреди пробы: «уже есть» — не «не умеет»
+        try:
+            t.ns(["ip", "link", "add", WG_PROBE_IF, "type", "wireguard"], timeout=20)
+            ok = True
+        except Exception as e:  # noqa: BLE001
+            if self._net_lost(t):
+                raise system.SysError(msg_of(e)) from None
+            log.info("no WireGuard in the kernel (%s): WireGuard exits run on the AmneziaWG engine", e)
+            ok = False
+        finally:
+            t.ns(["ip", "link", "del", WG_PROBE_IF], check=False)
+        self._wg_kernel = (t.key, ok)
+        return ok
+
+    def _tunnel_ips(self, st: dict | None = None) -> list[tuple[int, str]]:
+        """[(номер выхода, адрес его туннеля)] выходов AmneziaWG и WireGuard из настроек: этим адресом подменён адрес клиентов и программ
+        панели, идущих через выход."""
+        out = []
+        for u in (st or self.store.snapshot()).get("upstreams") or []:
+            try:
+                pc = self.parsed(u)
+            except awgconf.ConfigError:         # испорченный конфиг: через такой выход никто и не шёл
+                continue
+            if pc.kind == "awg" and pc.address:
+                out.append((u["num"], pc.address))
+        return out
+
+    def wg_exits_engine(self) -> str | None:
+        """На чём сейчас работают выходы WireGuard — для «Движка AmneziaWG» на «Сервере»; нет ни одного — None."""
+        return next((r.engine for r in list(self.rt.values()) if getattr(r, "plain", False)), None)
+
     def exit_engine(self, st: dict | None = None) -> str:
-        """Чем запускать туннели к выходам: тем же, чем работает сервер (выбора нет, решение владельца
+        """Чем запускать туннели к выходам AmneziaWG: тем же, чем работает сервер (выбора нет, решение владельца
         2026-11-14). Сервер на модуле ядра (его выбрал awg-quick: модуль загружен) — выходы тоже, если модуль
         3.x и не отказал (kernel_fallback держится до перезапуска сервера). EXIT_ENGINE=go|kernel в .env —
         для разбора проблем: всегда amneziawg-go или модуль без оглядки на сервер."""
@@ -247,24 +332,34 @@ class TunnelsMixin:
         if config.DRY_RUN:
             self.server_engine = "kernel" if self.module_info()["loaded"] else "go"
             return
-        if self._srv_engine_at[0] != t.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
+        # интерфейс и ключ — сервера: в режиме контейнера (1.27.0) это вход, а у маршрутизатора `t.iface` — его связь
+        # (macvlan или veth: ни модуль, ни amneziawg-go — «неизвестно», и выходы шли бы на amneziawg-go при сервере на
+        # модуле); вход перезапустился, а маршрутизатор тот же — новый сервер, читать заново
+        srv = system.server_of(t)
+        if isinstance(srv, system.AwgOff):
+            # выключен (этап 2.3, часть 1б): интерфейса нет — выходы идут тем, чем пошёл бы сервер (awg-quick берёт модуль,
+            # если он загружен), а не на amneziawg-go из-за «неизвестно»: выключатель не должен перезапускать выходы
+            self.server_engine = "kernel" if self.module_info()["loaded"] else "go"
+            self._srv_iface = True
+            self._srv_engine_at = (srv.key, now)
+        elif self._srv_engine_at[0] != srv.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
                 or self.server_engine is None:
-            p = t.ns(["ip", "-d", "link", "show", t.iface], check=False, timeout=10)
+            p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=10)
             out = p.stdout if p.returncode == 0 else ""
             self._srv_iface = p.returncode == 0
             seen = ("kernel" if re.search(r"^\s+(amneziawg|wireguard)\b", out, re.M) else
                     "go" if re.search(r"^\s+tun\b", out, re.M) else None)
-            if seen is not None or self._srv_engine_at[0] != t.key:
+            if seen is not None or self._srv_engine_at[0] != srv.key:
                 self.server_engine = seen     # не прочиталось у той же цели — прежнее, выходы не дёргаем
-            if self._srv_engine_at[0] != t.key and self._srv_engine_at[0]:
+            if self._srv_engine_at[0] != srv.key and self._srv_engine_at[0]:
                 self.kernel_fallback = None   # сервер перезапущен (новая цель): модуль пробуем снова
-            self._srv_engine_at = (t.key, now)
+            self._srv_engine_at = (srv.key, now)
         m = self.module_info()
         old = bool(m["loaded"] and m["version"]) and not m["ok"]     # версию не узнать — не пугаем
         if not old:
             self.module_warn = None
             return
-        if not AWG31_KEYS.search(t.read_file(t.conf_path) or ""):
+        if not AWG31_KEYS.search(srv.read_file(srv.conf_path) or ""):
             self.module_warn = None
             return
         self.module_warn = m["version"] or "?"
@@ -282,7 +377,7 @@ class TunnelsMixin:
                 and self.module_info()["ok"])
 
     def _prefetch_hosts(self, wanted: dict, now: float) -> None:
-        """Имена из Endpoint выходов AWG, которые этот проход будет запускать, разбираются разом
+        """Имена из Endpoint выходов (wanted), которые этот проход будет запускать, разбираются разом
         (`awgconf.resolve_many`): по очереди каждое неразрешимое имя держало бы проход — а с ним блокировку
         движка, выдачу конфигов и личные страницы клиентов — по RESOLVE_TIMEOUT секунд. Одно имя разбирает
         сам `_start_up`, как раньше."""
@@ -322,13 +417,13 @@ class TunnelsMixin:
         else:
             self.event("warn", Msg("ev.kernel_conf" if conf else "ev.kernel_fallback", iface=ifn, error=err))
 
-    def _setconf(self, t: system.Target, ifn: str, setconf: str) -> None:
+    def _setconf(self, t: system.Target, ifn: str, setconf: str, tool: str = "awg") -> None:
         path = os.path.join(RUN_DIR, f"{ifn}.conf")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(setconf)
         try:
-            t.ns(["awg", "setconf", ifn, path])
+            t.ns([tool, "setconf", ifn, path])
         finally:
             if not config.DRY_RUN:
                 os.remove(path)
@@ -345,14 +440,11 @@ class TunnelsMixin:
             raise system.SysError(Msg("sys.no_v6_container" if t.kind == "container" else "sys.no_v6_route",
                                       ip=ip))
 
-    def _start_socks(self, t: system.Target, r: UpRT, u: dict, pc: awgconf.UpstreamConf) -> None:
-        """hev-socks5-tunnel в сети сервера: создаёт TUN awgrN и отправляет всё из него в прокси."""
+    def _start_socks(self, t: system.Target, r: UpRT, pc: awgconf.UpstreamConf) -> None:
+        """Выход SOCKS5: адрес прокси (имя разбирает панель) и умеет ли ядро его дорогу. Соединения ведёт общая программа — она
+        узнает о выходе в этом же проходе (_sync_sox)."""
         if config.DRY_RUN:
             return
-        if not os.path.exists("/proc/sys/net/ipv6"):
-            # hev-socks5-tunnel открывает сокеты AF_INET6 (IPv4 внутри них): нужна поддержка
-            # IPv6 в ядре; выключенный sysctl disable_ipv6 не мешает, мешает загрузка с ipv6.disable=1
-            raise system.SysError(Msg("sys.socks_no_ipv6"))
         host = pc.socks["host"]
         if host in getattr(self, "_pre_failed", ()):   # уже ждали его в _prefetch_hosts
             raise system.SysError(Msg("socks.resolve", host=host))
@@ -361,44 +453,11 @@ class TunnelsMixin:
         except socks.SocksError as e:
             raise system.SysError(e.msg) from None
         self._v6_route(t, ip)
+        self._start_road(r, pc, host, ip)
+        why = self.sox_probe(t)
+        if why not in ("reject", "drop"):
+            raise system.SysError(Msg("sys.socks_start_failed", iface=r.iface, detail=why))
         r.socks_ip = ip
-        path = os.path.join(RUN_DIR, f"{r.iface}.yml")      # в нём пароль прокси — только для root
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(socks.hev_config(r.iface, r.num, ip, pc.socks, mark=getattr(r, "mark", 0)))
-        logp = os.path.join(LOG_DIR, f"{r.iface}.log")
-        with open(logp, "w") as logf:
-            r.proc = subprocess.Popen(["nsenter", "-t", str(t.pid), "-n", "--", socks.HEV, path],
-                                      stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-        up = False
-        for _ in range(50):
-            if r.proc.poll() is not None:
-                break
-            links = self._links(t)
-            if links and r.iface in links:
-                up = True
-                break
-            time.sleep(0.1)
-        try:
-            os.remove(path)          # hev прочитал настройки при запуске
-        except OSError:
-            pass
-        if not up:
-            if r.proc.poll() is None:
-                r.proc.kill()
-            try:
-                r.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                pass
-            try:
-                with open(logp) as f:
-                    tail = f.read()[-300:].strip()
-            except OSError:
-                tail = ""
-            # hev молчит о части ошибок запуска (все — код 254): хотя бы код, чтобы было с чем разбираться
-            if not tail and r.proc.returncode is not None:
-                tail = f"exit code {r.proc.returncode}"
-            raise system.SysError(Msg("sys.socks_start_failed", iface=r.iface, detail=tail))
 
     def _links(self, t: system.Target) -> set[str] | None:
         """Интерфейсы сети сервера; None — не узнать (демо, `ip` завис): тогда живость туннелей по ним не проверяется.
@@ -429,36 +488,33 @@ class TunnelsMixin:
         now = time.time()
         eng = self.exit_engine()
         wait_engine = self.engine_pending()
-        self._waiting = set()                       # выходы AWG, которые этот проход не запустил, ожидая сервер
-        if wait_engine:
-            self._pre, self._pre_failed = {}, set()     # выходы AWG ждут сервер: разбирать имена незачем
-        else:
-            self._prefetch_hosts(wanted, now)
+        self._waiting = set()                       # выходы на движке AmneziaWG, которые этот проход не запустил, ожидая сервер
+        plan = {}                                   # выход → (конфиг, метка адреса, движок): раньше имён — кому их разбирать
         for uid, u in wanted.items():
             try:
                 pc = self.parsed(u)
-            except awgconf.ConfigError as e:
-                self.health[uid] = {"state": "error", "error": e.msg}
-                continue
-            try:
                 mark = self.exit_mark(st, u)
-            except system.SysError as e:
+                plan[uid] = pc, mark, self.up_engine(t, pc, eng) if pc.kind == "awg" else None
+            except (awgconf.ConfigError, system.SysError) as e:
                 self.health[uid] = {"state": "error", "error": e.msg}
-                continue
-            # с другого адреса — другой туннель: метка внешних пакетов задаётся при запуске
-            h = _sha((pc.setconf if pc.kind == "awg" else pc.raw) + str(pc.mtu) + (f"|{mark:#x}" if mark else ""))
+        # кто ждёт сервер, тому разбирать имя незачем; выходы WireGuard и SOCKS5 его не ждут
+        waits = {uid for uid, (pc, _, how) in plan.items() if wait_engine and pc.kind == "awg" and how != "wg"}
+        self._prefetch_hosts({uid: wanted[uid] for uid in plan if uid not in waits}, now)
+        for uid, (pc, mark, how) in plan.items():
+            u = wanted[uid]
+            h = self.up_hash(pc, mark)              # с другого адреса — другой туннель
             sig = f"{h}|{t.key}"
             f = self._up_fail.get(uid)
             if f and f["sig"] != sig:
                 self._up_fail.pop(uid, None)            # настройки или сервер сменились — пробуем сразу
                 f = None
             r = self.rt.get(uid)
-            alive = bool(r) and (links is None or r.iface in links) and \
+            alive = bool(r) and (r.kind == "socks5" or links is None or r.iface in links) and \
                 (r.proc is None or r.proc.poll() is None)
             if r and alive and f and now - r.started >= FLAP_SECS:
                 self._up_fail.pop(uid, None)            # туннель держится — счёт неудач сначала
                 f = None
-            if r and pc.kind == "awg" and r.engine != eng and alive:
+            if r and pc.kind == "awg" and r.engine != how and alive:
                 self._stop_up(uid)                      # выбрали другой движок — перезапуск на нём
                 r = None
             if r and (r.conf_hash != h or not alive):
@@ -474,11 +530,11 @@ class TunnelsMixin:
             if not r:
                 if f and now < f["next"]:
                     continue                            # пауза после неудачи (UP_PAUSES)
-                if wait_engine and pc.kind == "awg":
+                if uid in waits:
                     self._waiting.add(uid)
                     continue                            # интерфейса сервера ещё нет: см. engine_pending
                 try:
-                    self._start_up(t, uid, u, pc, h, mark)
+                    self._start_up(t, uid, u, pc, h, mark, how)
                 except Exception as e:  # noqa: BLE001
                     self._stop_up(uid)
                     self._failed_up(uid, sig, msg_of(e), u)
@@ -487,60 +543,71 @@ class TunnelsMixin:
         """Неудачный запуск выхода: следующая попытка — через растущую паузу (10 с … 5 мин),
         событие — только при первой неудаче или другой ошибке, чтобы не засорять журнал и Telegram."""
         prev = self._up_fail.get(uid) or {}
+        worked = (self.health.get(uid) or {}).get("healthy")
         n = prev.get("n", 0) + 1
         f = {"n": n, "sig": sig, "err": err, "next": time.time() + UP_PAUSES[min(n, len(UP_PAUSES)) - 1]}
         self._up_fail[uid] = f
-        self.health[uid] = {"state": "error", "error": err, "retry_at": f["next"]}
-        if not quiet and (n == 1 or str(prev.get("err")) != str(err)):
-            self.event("error", Msg("ev.upstream_error", name=u["name"], error=err))
+        # healthy: False — чтобы «снова работает» пришло, когда он встанет: раньше после неудачного запуска о выходе, который до
+        # того работал, не приходило ни «перестал», ни «снова работает» (Ч2б2.17)
+        self.health[uid] = {"state": "error", "error": err, "retry_at": f["next"], "healthy": False}
+        if quiet:
+            if worked:                  # «туннель упал» в журнале уже есть; что выход лёг — сказать и здесь
+                self._exit_said(self.store.snapshot(), u, False)
+        elif n == 1 or str(prev.get("err")) != str(err):
+            self._exit_said(self.store.snapshot(), u, False, "ev.upstream_error", error=err)
         return f
 
     def _pass_dumps(self, t: system.Target, st: dict) -> tuple[dict | None, dict | None]:
-        """Состояние всех туннелей за проход одним вызовом каждого вида (а не по вызову на выход): `awg show
-        all dump` — рукопожатия и трафик выходов AWG, `ip -j -s link show` — счётчики туннелей SOCKS5.
-        None — не вышло: тогда каждый выход спрашивается отдельно, как раньше."""
+        """Состояние всех выходов за проход одним вопросом каждого вида (а не по вопросу на выход): `awg show
+        all dump` — рукопожатия и трафик выходов AmneziaWG, `wg show all dump` — выходов на WireGuard ядра (этап 3.1, часть 4),
+        ответ программы выходов SOCKS5 — их счётчики и порты. None — не вышло: выход тогда спрашивается отдельно, как раньше."""
         if config.DRY_RUN or not self.rt:
             return None, None
-        kinds = set()
+        tools, socks_on = set(), False
         for u in st["upstreams"]:
             if u["id"] in self.rt and u.get("enabled", True):
                 try:
-                    kinds.add(self.parsed(u).kind)
+                    socks = self.parsed(u).kind == "socks5"
                 except Exception:  # noqa: BLE001
-                    kinds.add("awg")
-        awg_on, socks_on = len(kinds - {"socks5"}) > 0, "socks5" in kinds
-        dumps = links = None
-        if awg_on:
-            if time.time() < getattr(self, "_awg_each_until", 0):
-                dumps = self._dump_each(t, st)      # общий ответ недавно завис: не ждать его 10 с каждый проход
-            else:
-                try:
-                    p = t.ns(["awg", "show", "all", "dump"], check=False, timeout=10)
-                    dumps = system.parse_all_dump(p.stdout) if p.stdout else None
-                except subprocess.TimeoutExpired:
-                    # завис amneziawg-go какого-то выхода (или сервера): каждый проход падал бы здесь, резерв не
-                    # включался бы никогда (П27). Общий ответ не говорит, какой туннель завис, — спросить каждый
-                    # отдельно: иначе клиенты здоровых выходов уходили на резерв, с «Напрямую» — мимо выхода (З1)
-                    log.warning("awg show all: no answer in 10 s (a hung amneziawg-go?)")
-                    self._awg_each_until = time.time() + AWG_ALL_RETRY
-                    dumps = self._dump_each(t, st)
-        if socks_on:
-            try:
-                p = t.ns(["ip", "-j", "-s", "link", "show"], check=False, timeout=10)
-                links = {x.get("ifname"): x.get("stats64") or {} for x in json.loads(p.stdout or "[]")}
-            except (ValueError, AttributeError, subprocess.TimeoutExpired):
-                links = None                        # счётчики SOCKS5 — не сейчас; проход идёт дальше (Л3.06)
-        return dumps, links
+                    socks = False
+                if socks:
+                    socks_on = True
+                else:
+                    tools.add(tool_of(self.rt[u["id"]]))
+        dumps = stats = None
+        for tool in sorted(tools, reverse=True):    # wg — первым: ядро отвечает сразу, а amneziawg-go может и висеть
+            got = self._dump_all(t, st, tool)
+            if got is not None:
+                dumps = {**(dumps or {}), **got}
+        if socks_on and self.sox is not None:
+            stats = self.sox_ask({"op": "stats"})
+        return dumps, stats
 
-    def _dump_each(self, t: system.Target, st: dict) -> dict[str, dict]:
-        """Рукопожатия каждого запущенного туннеля AWG своим `awg show <iface> dump` — все сразу, в своих потоках, с
+    def _dump_all(self, t: system.Target, st: dict, tool: str) -> dict[str, dict] | None:
+        """Общий ответ одной программы (`awg` или `wg`): зависший туннель одного движка другого не касается — и срок «спрашивать
+        по одному» у каждой свой."""
+        if time.time() < getattr(self, f"_{tool}_each_until", 0):
+            return self._dump_each(t, st, tool)     # общий ответ недавно завис: не ждать его 10 с каждый проход
+        try:
+            p = t.ns([tool, "show", "all", "dump"], check=False, timeout=10)
+            return system.parse_all_dump(p.stdout) if p.stdout else None
+        except subprocess.TimeoutExpired:
+            # завис amneziawg-go какого-то выхода (или сервера): каждый проход падал бы здесь, резерв не
+            # включался бы никогда (П27). Общий ответ не говорит, какой туннель завис, — спросить каждый
+            # отдельно: иначе клиенты здоровых выходов уходили на резерв, с «Напрямую» — мимо выхода (З1)
+            log.warning("%s show all: no answer in 10 s%s", tool, " (a hung amneziawg-go?)" if tool == "awg" else "")
+            setattr(self, f"_{tool}_each_until", time.time() + AWG_ALL_RETRY)
+            return self._dump_each(t, st, tool)
+
+    def _dump_each(self, t: system.Target, st: dict, tool: str = "awg") -> dict[str, dict]:
+        """Рукопожатия каждого запущенного туннеля этой программы своим `awg show <iface> dump` — все сразу, в своих потоках, с
         общим сроком AWG_EACH_SECS: проход не растягивается на число зависших. Ответивший туннель — по своему ответу,
         зависший — без пиров (нет рукопожатия: «stale», его клиенты на резерве). Хоть один завис — проходы ещё
         AWG_ALL_RETRY спрашивают по одному, а не общим ответом (З1)."""
         ifaces = []
         for u in st["upstreams"]:
             r = self.rt.get(u["id"])
-            if r is None or not u.get("enabled", True):
+            if r is None or not u.get("enabled", True) or tool_of(r) != tool:
                 continue
             try:
                 if self.parsed(u).kind == "socks5":
@@ -555,12 +622,12 @@ class TunnelsMixin:
 
         def ask(iface: str) -> None:
             try:
-                p = t.ns(["awg", "show", iface, "dump"], check=False, timeout=AWG_EACH_SECS)
+                p = t.ns([tool, "show", iface, "dump"], check=False, timeout=AWG_EACH_SECS)
                 out[iface] = system._parse_dump(p.stdout or "") if p.returncode == 0 else {}
             except subprocess.TimeoutExpired:
                 pass                            # завис: в out нет — ниже {}
             except Exception as e:  # noqa: BLE001
-                log.info("awg show %s: %s", iface, e)
+                log.info("%s show %s: %s", tool, iface, e)
                 out[iface] = {}
         threads = []
         for i in ifaces:
@@ -574,16 +641,16 @@ class TunnelsMixin:
             th.join(max(0.0, end - time.monotonic()))
         hung = sorted(i for i in ifaces if i not in out)
         if hung:
-            self._awg_each_until = time.time() + AWG_ALL_RETRY
-            if hung != getattr(self, "_awg_hung", []):
-                log.warning("awg show: no answer from %s in %s s (a hung amneziawg-go?)", ", ".join(hung),
-                            AWG_EACH_SECS)
-        self._awg_hung = hung
+            setattr(self, f"_{tool}_each_until", time.time() + AWG_ALL_RETRY)
+            if hung != getattr(self, f"_{tool}_hung", []):
+                log.warning("%s show: no answer from %s in %s s%s", tool, ", ".join(hung), AWG_EACH_SECS,
+                            " (a hung amneziawg-go?)" if tool == "awg" else "")
+        setattr(self, f"_{tool}_hung", hung)
         return {i: dict(out.get(i) or {}) for i in ifaces}
 
     def _update_health(self, t: system.Target, st: dict) -> None:
         now = time.time()
-        dumps, links = self._pass_dumps(t, st)
+        dumps, stats = self._pass_dumps(t, st)
         for u in st["upstreams"]:
             uid = u["id"]
             if not u.get("enabled", True):
@@ -605,7 +672,7 @@ class TunnelsMixin:
             except Exception:  # noqa: BLE001
                 kind = "awg"
             if kind == "socks5":
-                self._socks_health(t, u, r, now, links)
+                self._socks_health(t, u, r, now, stats, st)
                 continue
             if config.DRY_RUN and self._fake and r.iface not in self._fake.handshakes:
                 # в демо второй туннель «мёртвый», чтобы было видно резервирование
@@ -613,7 +680,7 @@ class TunnelsMixin:
             peers = (dumps or {}).get(r.iface)
             if peers is None:                   # нет в общем ответе — спросить сам туннель, как раньше
                 try:
-                    p = t.ns(["awg", "show", r.iface, "dump"], check=False, timeout=10)
+                    p = t.ns([tool_of(r), "show", r.iface, "dump"], check=False, timeout=10)
                     peers = system._parse_dump(p.stdout) if p.returncode == 0 else {}
                 except subprocess.TimeoutExpired:
                     peers = {}
@@ -629,22 +696,41 @@ class TunnelsMixin:
             no_traffic = alive and self._beyond(t, uid, r, now, _sha(u.get("config") or "")) >= BEYOND_FAILS
             healthy = alive and not no_traffic
             prev = self.health.get(uid, {}).get("healthy")
-            if prev is not None and prev != healthy:
-                self.event("info" if healthy else "warn",
-                           Msg("ev.upstream_ok" if healthy else
-                               "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed",
-                               name=u["name"], uid=uid))
             if not alive and now - r.started >= RERESOLVE_AFTER and peer and not config.DRY_RUN:
                 self._reresolve(t, u, r, peer, now)
             connecting = not healthy and not hs and now - r.started < CONNECTING_SECS
+            if not config.DRY_RUN and (alive or peer):          # пира нет — туннель не ответил на вопрос, порт ни при чём
+                self._fresh_port(t, u, r, alive, bool(hs))
             self.health[uid] = {
                 "state": "up" if healthy else ("connecting" if connecting else "stale"),
                 "healthy": healthy, "handshake_age": age, "iface": r.iface,
                 "rx": peer["rx"] if peer else 0, "tx": peer["tx"] if peer else 0,
-                "endpoint": peer["endpoint"] if peer else None,
+                "endpoint": peer["endpoint"] if peer else None, "spare": self.on_spare(u),
                 "since": r.started,
                 **({"error": Msg("ex.no_traffic")} if no_traffic else {}),
             }
+            if prev is not None and prev != healthy:
+                self._exit_said(st, u, healthy, "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed")
+
+    def _exit_said(self, st: dict, u: dict, healthy: bool, key: str = "ev.upstream_failed", **p) -> None:
+        """Выход лёг или снова работает — событие и уведомление. Лёг — и куда ушли его клиенты: «на резервном выходе» приходило и
+        тогда, когда резерв — «Блокировать» (так у нового выхода), и человек думал, что клиенты работают (Ч2б2.09)."""
+        if healthy:
+            self.event("info", Msg("ev.upstream_ok", name=u["name"], uid=u["id"]))
+            return
+        self.event("error" if key == "ev.upstream_error" else "warn",
+                   Msg(key, name=u["name"], uid=u["id"], then=self._exit_then(st, u), **p))
+
+    def _exit_then(self, st: dict, u: dict) -> Msg:
+        """Куда сейчас идут клиенты лежащего выхода: через другой выход, напрямую, никуда. Считать от его резерва и после того, как
+        записано, что он лежит: иначе ответом был бы он сам — и у двух выходов, которые стоят резервом друг у друга."""
+        fb = u.get("fallback") or "direct"
+        to = self.resolve(fb, st)
+        if to == "block":
+            return Msg("ev.then_block" if fb == "block" else "ev.then_none")
+        if isinstance(to, int):
+            return Msg("ev.then_via", to=next((x["name"] for x in st["upstreams"] if x["num"] == to), "?"))
+        return Msg("ev.then_direct")
 
     def _beyond_seen(self) -> dict[str, str]:
         """Выходы, за которыми интернет хоть раз отвечал: uid → хеш конфига (data/beyond-seen.json, переживает
@@ -732,7 +818,7 @@ class TunnelsMixin:
                 continue                    # SOCKS5 будит проход сам (проверка прокси); since — тот же запуск
             if now - r.started >= CONNECTING_SECS:
                 return True
-            p = t.ns(["awg", "show", r.iface, "latest-handshakes"], check=False, timeout=5)
+            p = t.ns([tool_of(r), "show", r.iface, "latest-handshakes"], check=False, timeout=5)
             for line in (p.stdout or "").splitlines():
                 parts = line.split()
                 if len(parts) == 2 and parts[1].isdigit() and int(parts[1]) > 0:
@@ -740,12 +826,12 @@ class TunnelsMixin:
         return False
 
     def _reresolve(self, t: system.Target, u: dict, r: UpRT, peer: dict, now: float) -> None:
-        """Туннель с именем в Endpoint не отвечает: разбираем имя заново и, если адрес сменился,
-        меняем его у пира (`awg set … endpoint`) без перезапуска. Работающий туннель не трогаем:
-        сбой DNS или подменённый ответ не должны уводить живой туннель на чужой адрес.
+        """Выход с именем в Endpoint не отвечает (peer["endpoint"] — к какому адресу он подключается): разбираем имя заново и, если адрес сменился,
+        меняем его без перезапуска — у туннеля _move_road, прокси SOCKS5 узнает программа выходов в следующем проходе. Работающий не
+        трогаем: сбой DNS или подменённый ответ не должны уводить живой выход на чужой адрес.
         Разбор идёт в фоне, чтобы не задерживать цикл, и не чаще раза в RERESOLVE_EVERY."""
         uid = u["id"]
-        if now - r.reresolved < RERESOLVE_EVERY or uid in self._rr_busy:
+        if now - r.reresolved < RERESOLVE_EVERY or uid in self._rr_busy or u.get("spare"):     # с запасным — свой присмотр (spare.py)
             return
         try:
             pc = self.parsed(u)
@@ -765,14 +851,25 @@ class TunnelsMixin:
         def run():
             try:
                 ip = awgconf.resolve_host(host)
-                addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+                addr = awgconf.hostport(ip, port)
                 cur = peer.get("endpoint")
-                if cur == addr or uid not in self.rt or self.rt[uid] is not r:
+                if cur == addr:
                     return
                 # имя стало указывать только на IPv6, а пути туда нет: адрес не меняем. Только журнал —
                 # проверка идёт раз в RERESOLVE_EVERY, событие с уведомлением повторялось бы каждую минуту
                 self._v6_route(t, ip)
-                t.ns(["awg", "set", r.iface, "peer", pc.peer_public_key, "endpoint", addr], timeout=15)
+                with self.lock:                 # не посреди прохода: адрес, метка и отпечаток выхода меняются вместе
+                    if self.rt.get(uid) is not r:
+                        return
+                    self.__dict__.setdefault("_ep_ip", {})[host] = ip
+                    mark = self.exit_mark(self.store.snapshot(), u)
+                    if pc.kind == "socks5":
+                        r.socks_ip, r.mark, r.conf_hash = ip, mark, self.up_hash(pc, mark)
+                        self._socks_res.pop(uid, None)          # прежний ответ — о прежнем адресе: проверить сразу
+                        self.trigger()
+                    else:
+                        self._move_road(t, r, pc, addr, mark)
+                        r.conf_hash = self.up_hash(pc, mark)
                 self.event("info", Msg("ev.endpoint_changed", name=u["name"], host=host,
                                        old=cur or "—", new=addr))
             except Exception as e:  # noqa: BLE001
@@ -781,8 +878,9 @@ class TunnelsMixin:
                 self._rr_busy.discard(uid)
         threading.Thread(target=run, name=f"reresolve-{uid}", daemon=True).start()
 
-    def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, links: dict | None = None) -> None:
-        """Выход SOCKS5 работает, если жив hev-socks5-tunnel и недавняя проверка прокси прошла.
+    def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, stats: dict | None = None,
+                      st: dict | None = None) -> None:
+        """Выход SOCKS5 работает, если его держит программа выходов (sox_alive) и недавняя проверка прокси прошла.
         Проверка идёт в фоне раз в минуту, чтобы не задерживать цикл. Неудача после удачи (или первая после запуска
         панели) сразу повторяется через CHECK_RETRY с, и выход лежит только после двух неудач подряд: купленные прокси
         иногда не отвечают на одно соединение из многих, и одна такая неудача уводила клиентов на резерв на минуту, с
@@ -792,16 +890,18 @@ class TunnelsMixin:
             self._socks_res[uid] = {"ok": r.num != 2, "ms": 35, "at": now,
                                     "error": None if r.num != 2 else Msg("socks.timeout")}
         res = self._socks_res.get(uid)
-        if (not res or now - res["at"] >= socks.CHECK_EVERY) and uid not in self._socks_busy:
-            # с того же адреса, с которого к прокси подключается hev (1.25.0)
-            conf = {**self.parsed(u).socks, **({"mark": r.mark} if getattr(r, "mark", 0) else {})}
+        if (not res or now - res["at"] >= (socks.CHECK_EVERY if res["ok"] else socks.CHECK_DOWN)) and uid not in self._socks_busy:
+            # с того же адреса, с которого к прокси подключается программа (1.25.0); заодно — понимает ли он рукопожатие одной
+            # отправкой
+            conf = {**self.parsed(u).socks, "burst": True, **({"mark": r.mark} if getattr(r, "mark", 0) else {})}
             self._socks_busy.add(uid)
 
             ip = r.socks_ip if not config.DRY_RUN else None
 
             def run(uid=uid, conf=conf, ip=ip, prev=res):
+                got = None
                 try:
-                    # из сети сервера AWG, как hev: из сети панели прокси может быть виден иначе
+                    # из сети сервера AWG, как сама программа: из сети панели прокси может быть виден иначе
                     ask = lambda: socks.check_in(t, conf, ip) if ip else socks.check(conf)
                     got = ask()
                     if not got["ok"] and (prev is None or prev["ok"]):
@@ -810,36 +910,32 @@ class TunnelsMixin:
                     self._socks_res[uid] = got
                 finally:
                     self._socks_busy.discard(uid)
+                    learned = got.get("burst") if got else None         # None — не узнать: как было
+                    news = learned is not None and learned != r.burst
+                    if news:
+                        r.burst = learned
                     ok = bool((self._socks_res.get(uid) or {}).get("ok"))
-                    if ok != bool((self.health.get(uid) or {}).get("healthy")):
+                    if news or ok != bool((self.health.get(uid) or {}).get("healthy")):
                         self.trigger()      # состояние изменилось — пересчитать правила сразу
             threading.Thread(target=run, name=f"socks-{uid}", daemon=True).start()
-        alive = r.proc is None or r.proc.poll() is None
+        alive = config.DRY_RUN or self.sox_alive(uid, r, stats)
         healthy = bool(alive and res and res["ok"] and now - res["at"] < socks.CHECK_FRESH)
+        if res and not res["ok"] and now - r.started >= RERESOLVE_AFTER and r.socks_ip:
+            # у прокси, заданного именем, сменился адрес
+            self._reresolve(t, u, r, {"endpoint": awgconf.hostport(r.socks_ip, self.parsed(u).socks["port"])}, now)
         prev = self.health.get(uid, {}).get("healthy")
-        if prev is not None and prev != healthy:
-            self.event("info" if healthy else "warn",
-                       Msg("ev.upstream_ok" if healthy else "ev.upstream_failed", name=u["name"], uid=uid))
-        rx = tx = 0
-        if not config.DRY_RUN:
-            try:
-                if links is not None and r.iface in links:      # из общего ответа прохода (_pass_dumps)
-                    st64 = links[r.iface]
-                else:
-                    p = t.ns(["ip", "-j", "-s", "link", "show", "dev", r.iface], check=False, timeout=10)
-                    st64 = (json.loads(p.stdout or "[]") or [{}])[0].get("stats64") or {}
-                # TUN со стороны ядра: rx — пришло от прокси (к клиентам), tx — ушло в прокси
-                rx, tx = st64.get("rx", {}).get("bytes", 0), st64.get("tx", {}).get("bytes", 0)
-            except (ValueError, IndexError, AttributeError, subprocess.TimeoutExpired):
-                pass
+        mine = ((stats or {}).get("exits") or {}).get(uid) or {}        # байты данных с запуска программы: к клиентам и от них
+        rx, tx = mine.get("down", 0), mine.get("up", 0)
         udp = self._socks_udp(t, uid, r, now) if healthy else None
         state = "up" if healthy else ("connecting" if not res and now - r.started < CONNECTING_SECS else "stale")
         self.health[uid] = {"state": state, "healthy": healthy, "iface": r.iface, "since": r.started, "udp": udp,
                             "kind": "socks5", "check_age": now - res["at"] if res else None,
                             "latency_ms": res["ms"] if res else None,
                             "error": res["error"] if res and not res["ok"] else
-                            (None if alive else Msg("socks.tunnel_down")),
+                            (None if alive else self.sox_error or Msg("socks.tunnel_down")),
                             "rx": rx, "tx": tx}
+        if prev is not None and prev != healthy:
+            self._exit_said(st or self.store.snapshot(), u, healthy)
 
     def _socks_udp(self, t: system.Target, uid: str, r: UpRT, now: float) -> bool | None:
         """Проходит ли UDP через выход SOCKS5 (None — ещё не знаем); проверка — в фоне, первая сразу, потом раз в UDP_EVERY,
@@ -869,6 +965,11 @@ class TunnelsMixin:
         return res["udp"] if res else None
 
     # ------------------------------------------------- трафик по выходам
+    def _own_traffic(self) -> set[str]:
+        """Клиенты без счётчика VPN — пользователи SOCKS5 (решения Ч, Ч3б.07): их итоги, лимиты и «90 %» — из таблиц учёта и
+        посредника (Traffic._add_out), а не из `awg show`."""
+        return {c["public_key"] for c in self.clients if c.get("proto") == "socks"}
+
     def _account(self, t: system.Target, st: dict) -> None:
         """Счётчики таблицы учёта → traffic. Ошибка здесь не мешает маршрутизации:
         учёт выключается, и через час (или при смене цели) пробуем снова."""
@@ -877,16 +978,17 @@ class TunnelsMixin:
             return
         fresh = False
         p = t.ns(["nft", "-j", "list", "table", "ip", nftgen.ACCT_TABLE], check=False, timeout=20)
-        counters = None
+        counters, data = None, {}
         if p.returncode == 0:
             try:
-                counters = nftgen.parse_acct(json.loads(p.stdout or "{}"), t.iface)
+                data = json.loads(p.stdout or "{}")
+                counters = nftgen.parse_acct(data, system.client_ifaces(t))
             except ValueError:
                 counters = None
         if counters is None:
             path = os.path.join(RUN_DIR, "acct.nft")
             with open(path, "w") as f:
-                f.write(nftgen.acct_ruleset(t.iface))
+                f.write(nftgen.acct_ruleset(system.client_ifaces(t)))
             r = t.ns(["nft", "-f", path], check=False, timeout=60)
             if r.returncode != 0:
                 err = (r.stderr or r.stdout or "").strip()[-300:]
@@ -898,6 +1000,7 @@ class TunnelsMixin:
                 return
             counters, fresh = {}, True
         self.acct_state, self.acct_error, self._acct_key = "ok", None, t.key
+        self._acct_sox(t, data if not fresh else {}, now)
         by_num = {u["num"]: u["id"] for u in st["upstreams"]}
         pfx = config.IFACE_PREFIX
 
@@ -906,13 +1009,26 @@ class TunnelsMixin:
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now)
+        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic())
+
+    def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
+        """Есть выход SOCKS5 — в таблице учёта и его цепочки (nftgen.acct_sox): его соединения кончаются на самом сервере."""
+        ifs = system.client_ifaces(t)
+        if not self.sox_runs() or nftgen.acct_has_sox(data, ifs) or now < getattr(self, "_acct_sox_retry", 0.0):
+            return
+        path = os.path.join(RUN_DIR, "acct-sox.nft")
+        with open(path, "w") as f:
+            f.write(nftgen.acct_sox(ifs))
+        r = t.ns(["nft", "-f", path], check=False, timeout=60)
+        if r.returncode != 0:
+            self._acct_sox_retry = now + 3600
+            log.warning("traffic of SOCKS5 exits is not counted: %s", (r.stderr or r.stdout or "").strip()[-300:])
 
     # ------------------------------------------------- трафик по правилам (1.24.0)
     def rule_keys(self, st: dict):
         """(ip, номер правила) → (ключ у клиента, ключ итога) | None. Номер — место правила среди включённых правил
-        клиента со списками (как в _policies); RULE_DEFAULT_SLOT — его «По умолчанию» (в итог «_default» — только у
-        клиента с общими правилами и общим выходом). Итоги правил — только по общим правилам: свои правила клиента
+        клиента со списками (как в _policies); RULE_DEFAULT_SLOT — его «По умолчанию» (в итог «По умолчанию» его протокола,
+        traffic.general_default, — только у клиента с общими правилами и общим выходом). Итоги правил — только по общим правилам: свои правила клиента
         начинаются с копии общих с теми же id, и их трафик иначе попал бы в итог общего правила. Правила клиента
         берутся из настроек сейчас: после перестановки правил открытые соединения ещё со старым номером — их остаток
         уйдёт в правило, которое теперь на этом месте."""
@@ -924,13 +1040,13 @@ class TunnelsMixin:
                 pk = pk_of.get(ip)
                 pol = self.policy_for(st, pk) if pk else None
                 own = (st["clients"].get(pk) or {}).get("rules_mode") == "custom" if pk else False
-                cache[ip] = (pol["rules"], not own, not pol["custom"]) if pol else None
+                cache[ip] = (pol["rules"], not own, None if pol["custom"] else traffic.general_default(pol["proto"])) if pol else None
             c = cache[ip]
             if not c:
                 return None
             rules, general_rules, general = c
             if slot == config.RULE_DEFAULT_SLOT:
-                return traffic.CLIENT_DEFAULT, (traffic.GENERAL_DEFAULT if general else None)
+                return traffic.CLIENT_DEFAULT, general
             rid = rules[slot].get("id") if 0 <= slot < len(rules) else None
             return (rid, rid if general_rules else None) if rid else None
         return of
@@ -938,7 +1054,7 @@ class TunnelsMixin:
     def rule_slots(self, st: dict) -> list[int]:
         """Номера правил, которые сейчас могут стоять в метках: от 0 до наибольшего числа правил у клиента и «По
         умолчанию» (строки таблицы awgr_racct)."""
-        n = max([len(self.policy_for(st, None)["rules"])]
+        n = max([len(self.policy_for(st, "@" + p)["rules"]) for p in protos.PROTOS]
                 + [len(self.policy_for(st, c["public_key"])["rules"]) for c in self.clients if c.get("ip")])
         return [*range(min(n, config.RULE_DEFAULT_SLOT)), config.RULE_DEFAULT_SLOT]
 
@@ -957,15 +1073,15 @@ class TunnelsMixin:
         counters = None
         if p.returncode == 0:
             try:
-                counters = nftgen.parse_racct(json.loads(p.stdout or "{}"), t.iface)
+                counters = nftgen.parse_racct(json.loads(p.stdout or "{}"), system.client_ifaces(t))
             except ValueError:
                 counters = None
-        want = (t.key, t.iface, tuple(self.rule_slots(st)))
+        want = (t.key, tuple(system.client_ifaces(t)), tuple(self.rule_slots(st)), bool(self.sox_runs()))
         fresh = p.returncode != 0               # таблицы не было: всё в её счётчиках — новый трафик
         if counters is None or getattr(self, "_racct_slots", None) != want:
             path = os.path.join(RUN_DIR, "racct.nft")
             with open(path, "w") as f:
-                f.write(nftgen.racct_ruleset(t.iface, want[2]))
+                f.write(nftgen.racct_ruleset(list(want[1]), want[2], want[3]))
             r = t.ns(["nft", "-f", path], check=False, timeout=60)
             if r.returncode != 0:
                 err = (r.stderr or r.stdout or "").strip()[-300:]
@@ -980,7 +1096,7 @@ class TunnelsMixin:
                 counters = {}
         self.racct_state = "ok"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now)
+        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic())
 
     @staticmethod
     def quota_target(u: dict) -> str | None:
@@ -1008,6 +1124,7 @@ class TunnelsMixin:
         mk = month_key()
         patches: dict[tuple, dict] = {}
         names = {c["public_key"]: c.get("name") or c.get("ip") or c["public_key"][:8] for c in self.clients}
+        over = []               # лимит кончился сейчас, и трафик уходит: начатые соединения закрыть (limit_reached)
         found = [(None, r) for r in st["routing"]["rules"]]
         for pk, cp in st["clients"].items():
             if cp.get("rules_mode") == "custom":
@@ -1025,6 +1142,8 @@ class TunnelsMixin:
             p = {}
             if used >= q and r.get("quota_hit") != mk:
                 p["quota_hit"] = p["quota_warned"] = mk
+                if to != "notify":
+                    over.append((pk, r["id"], to))
                 if to == "notify":
                     self.event("warn", Msg("ev.rule_quota_notify", name=name, gb=gb))
                 elif to in ("direct", "block"):
@@ -1052,6 +1171,8 @@ class TunnelsMixin:
                         x.update({k: v for k, v in p.items() if v is not None})
                         for k in [k for k, v in p.items() if v is None]:
                             x.pop(k, None)
+            if over:
+                self.limit_reached(st, rules=over)      # до записи отметок: диск полон — соединения всё равно закрыты
             self.store.mutate(fn)
 
     def _monthly_report(self, st: dict) -> None:
@@ -1080,10 +1201,12 @@ class TunnelsMixin:
                 if rows:
                     lines += ["", tx["monthly_exits"] + ":"] + [f"• {n} — {pair(v)}" for n, v in rows]
                 top = sorted(((names[k], v) for k, v in rules.items() if k in names and sum(v)), key=lambda x: -sum(x[1]))
-                if "_default" in rules and sum(rules["_default"]):
-                    top = top[:5] + [(tx["monthly_default"], rules["_default"])]
+                # «По умолчанию» — своё у каждого протокола (этап 3.1); трафик был у одного — без его имени, как раньше
+                dflt = [(p, v) for p in protos.PROTOS if sum(v := rules.get(traffic.general_default(p)) or [0, 0])]
+                top = top[:6 - len(dflt)] + [(tx["monthly_default"] + (f" ({protos.TITLE[p]})" if len(dflt) > 1 else ""), v)
+                                             for p, v in dflt]
                 if top:
-                    lines += ["", tx["monthly_rules"] + ":"] + [f"• {n} — {pair(v)}" for n, v in top[:6]]
+                    lines += ["", tx["monthly_rules"] + ":"] + [f"• {n} — {pair(v)}" for n, v in top]
                 return "\n".join(lines)
             self.notifier.report("monthly", build)
         self.traffic.mark_reported(prev)
@@ -1095,6 +1218,7 @@ class TunnelsMixin:
             return
         mk = month_key()
         patches: dict[str, dict] = {}
+        over: dict[str, str] = {}       # лимит кончился сейчас: выход → куда теперь (limit_reached)
         for u in st["upstreams"]:
             q = u.get("quota")
             if not q:
@@ -1106,6 +1230,8 @@ class TunnelsMixin:
             p = {}
             if used >= q and u.get("quota_hit") != mk:
                 p["quota_hit"] = p["quota_warned"] = mk
+                if fb:
+                    over[u["id"]] = to
                 if to is None:
                     self.event("warn", Msg("ev.upstream_quota_notify", name=u["name"], gb=gb, uid=u["id"]))
                 elif to in ("direct", "block"):
@@ -1128,4 +1254,6 @@ class TunnelsMixin:
                 for x in s["upstreams"]:
                     if x["id"] in patches:
                         x.update(patches[x["id"]])
+            if over:
+                self.limit_reached(st, exits=over)
             self.store.mutate(fn)

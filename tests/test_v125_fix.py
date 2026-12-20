@@ -42,11 +42,13 @@ def _sni_conf(d: str, cfg: dict, lists: dict[str, str] | None = None, cidrs: dic
     return p
 
 
-class Sock:
+class Stop:
+    """Чем закрыть соединение (sniproxy.Live.stop)."""
+
     def __init__(self):
         self.shut = False
 
-    def shutdown(self, how):
+    def __call__(self):
         self.shut = True
 
 
@@ -61,16 +63,15 @@ class SniDropRealTest(unittest.TestCase):
                 "policies": {"p_global": {"mark": 1, "rules": []}}}
         p = _sni_conf(d, base, cidrs={"ru": "77.88.0.0/18\n"})
         s = sniproxy.Sniffer(p)
-        socks = {k: (Sock(), Sock()) for k in ("ru", "other")}
-        s.live = {1: ("10.8.1.2", None, "77.88.55.242", *socks["ru"]),
-                  2: ("10.8.1.2", None, "8.8.8.8", *socks["other"])}
-        drop = {"gen": 7, "clients": {"10.8.1.2": {
+        stops = {k: Stop() for k in ("ru", "other")}
+        s.live = {sniproxy.Live("10.8.1.2", None, "77.88.55.242", "direct", stops["ru"]),
+                  sniproxy.Live("10.8.1.2", None, "8.8.8.8", "u1", stops["other"])}
+        drop = [{"gen": 7, "clients": {"10.8.1.2": {
             "old": {"rules": [[["ru"], "direct@system"]], "drules": [], "default": "up:u1"},
-            "new": {"rules": [[["ru"], "up:u2"]], "drules": [], "default": "up:u1"}}}}
+            "new": {"rules": [[["ru"], "up:u2"]], "drules": [], "default": "up:u1"}}}}]
         _sni_conf(d, {**base, "drop": drop}, cidrs={"ru": "77.88.0.0/18\n"})
         s.apply(sniproxy.load(p, s.files))
-        self.assertTrue(socks["ru"][0].shut and socks["ru"][1].shut)
-        self.assertFalse(socks["other"][0].shut)
+        self.assertEqual([k for k, x in stops.items() if x.shut], ["ru"])
 
     def test_reload_survives_a_failed_apply(self):
         """Сбой применения настроек не обрывает перечитывание: следующий SIGHUP снова читает файл."""
@@ -136,23 +137,11 @@ class SniQuicUnknownClientTest(unittest.TestCase):
         self.assertEqual(s.quic_mark("10.8.1.2", "example.com"), 0xE100)
 
 
-class SniSocksFromBindTest(unittest.TestCase):
-    """П32: посредник подключается к прокси SOCKS5 выхода с адреса «Подключаться с адреса», а не с адреса системы."""
+class SniSocksTargetTest(unittest.TestCase):
+    """Посредник о прокси не знает ничего: ни адреса, ни логина, ни метки «Подключаться с адреса» (П32 — теперь у программы
+    выходов): соединение отдаётся ей по номеру выхода (1.27.0, этап 3.1, часть 3в)."""
 
-    def test_socks_socket_gets_the_address_mark(self):
-        seen = {}
-
-        async def fake(s, host, ip, port, mark=0):
-            seen["mark"] = mark
-            raise OSError("stop")
-        s = sniproxy.Sniffer.__new__(sniproxy.Sniffer)
-        with mock.patch.object(sniproxy, "socks_connect", fake):
-            with self.assertRaises(OSError):
-                asyncio.run(s.open_upstream({"socks": {"ip": "1.2.3.4", "port": 1080, "mark": 0x2101}},
-                                            "a.com", "5.6.7.8", 443, b""))
-        self.assertEqual(seen["mark"], 0x2101)
-
-    def test_engine_target_has_the_mark(self):
+    def test_engine_target_is_the_exit(self):
         from app.engine import Engine
         e = Engine.__new__(Engine)
         u = {"id": "u1", "num": 1, "config": "socks5://198.51.100.9:1080", "enabled": True}
@@ -161,8 +150,7 @@ class SniSocksFromBindTest(unittest.TestCase):
         e.resolve = lambda out, st: 1
         e.parsed = lambda u: type("P", (), {"kind": "socks5", "socks": {"host": "198.51.100.9", "port": 1080,
                                                                        "user": "", "password": ""}})()
-        e.exit_mark = lambda st, u: 0x2103
-        self.assertEqual(Engine._sni_target(e, st, "up:u1")["socks"]["mark"], 0x2103)
+        self.assertEqual(Engine._sni_target(e, st, "up:u1"), {"exit": "u1", "acct": "u1"})
 
 
 class SniEarlyHupTest(unittest.TestCase):
@@ -231,15 +219,12 @@ class RulesetFixTest(unittest.TestCase):
     def test_sniff_mark_only_for_new_connections(self):
         """П2: соединение, открытое до перенаправления, не получает метку посредника (с ней оно шло по основной
         таблице мимо выхода); пакеты перенаправленных — к посреднику; страховка в c_forward."""
-        for dom in (False, True):
-            txt = _ruleset(dom_filter=dom)
-            pol = _chain(txt, "p_global")
-            from app import nftgen
-            pre = nftgen.DOM_MATCH if dom else ""
-            self.assertIn(f"{pre}tcp dport {{ 80, 443 }} ct state new meta mark set 0xd000 accept", pol)
-            self.assertIn(f"{pre}tcp dport {{ 80, 443 }} ct status dnat {nftgen.DOM_CLEAR} accept", pol)
-            self.assertNotIn("} meta mark set 0xd000", pol)
-            self.assertIn('iifname "awg0" meta mark 0xd000 reject', _chain(txt, "c_forward"))
+        txt = _ruleset()
+        pol = _chain(txt, "p_global")
+        self.assertIn("\t\ttcp dport { 80, 443 } ct state new meta mark set 0xd000 accept", pol)
+        self.assertIn("\t\ttcp dport { 80, 443 } ct status dnat accept", pol)
+        self.assertNotIn("} meta mark set 0xd000", pol)
+        self.assertIn('iifname "awg0" meta mark 0xd000 reject', _chain(txt, "c_forward"))
 
     def test_marks_after_foreign_mangle(self):
         """П10: метки ставятся после чужих цепочек mangle (premangle wg-quick, priority -150, стирает метку UDP);
@@ -275,7 +260,7 @@ class RulesetFixTest(unittest.TestCase):
     def test_kernel_accepts(self):
         from app import nftgen
         a = nftgen.Addr(A, 1)
-        for kw in ({"dom_filter": True},            # без quic: в песочнице нет nft_queue
+        for kw in ({},                              # без quic: в песочнице нет nft_queue
                    {"gp": {"rules": [(["ru"], a)], "default": a, "domain": [(["yt"], 1)]},
                     "addrs": {1: {"ip": A, "dev": "eth0", "gw": "203.0.113.1", "nat": "snat"}}}):
             txt = _ruleset(**kw)
@@ -382,8 +367,9 @@ class InstallerHupTest(unittest.TestCase):
 
 
 class InstallerImagesTest(unittest.TestCase):
-    """П4, П6: образ сервера не для этого процессора — сборка на месте; перед сборкой — место на диске, после —
-    уборка кэша сборки. Функции install.sh вырезаны, docker и df поддельные (как RefreshOwnServerTest)."""
+    """П4, П6: образ не для этого процессора — сборка на месте; перед сборкой — место на диске, после — уборка кэша
+    сборки. С 1.27.0 образ один (этап 2.5) — образ панели, он же образ своего контейнера и маршрутизатора. Функции install.sh
+    вырезаны, docker и df поддельные (как RefreshOwnServerTest)."""
 
     def setUp(self):
         from tests import test_v122
@@ -394,9 +380,10 @@ class InstallerImagesTest(unittest.TestCase):
     def test_foreign_cpu_image_is_built_here(self):
         out, log = self.t.run_sh(HOST_ARCH="aarch64", IMG_ARCH="amd64")
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:", log)
-        self.assertIn("docker build -t amnezia-awg2", log)
-        self.assertNotIn("docker tag", log)
-        with open(os.path.join(self.t.tmp, "data", "awg-pull.log")) as f:
+        self.assertIn(f"docker build --force-rm -t awg-router:latest {self.t.tmp}\n", log)     # один образ на всё — один раз
+        self.assertEqual(log.count("docker build "), 1)
+        self.assertNotIn("docker tag ghcr", log)
+        with open(os.path.join(self.t.tmp, "data", "pull.log")) as f:
             self.assertIn("the ready image is for amd64, this server is arm64", f.read())
 
     def test_same_cpu_image_is_used(self):
@@ -407,13 +394,16 @@ class InstallerImagesTest(unittest.TestCase):
     def test_little_disk_space_no_build(self):
         out, log = self.t.run_sh(PULL_RC="1", FREE_MB="1700")
         self.assertNotIn("docker build", log)
-        self.assertIn("keeps the old one", out)
-        with open(os.path.join(self.t.tmp, "data", "awg-build.log")) as f:
+        # ни образа, ни сборки — установщик останавливается, ничего не меняя: ни маршрутизатора, ни своего контейнера
+        self.assertIn("DIE Build failed", out)
+        self.assertNotIn("docker create", log)
+        self.assertNotIn("docker stop", log)
+        with open(os.path.join(self.t.tmp, "data", "build.log")) as f:
             self.assertIn("Not enough disk space to build here: 1700 MB free", f.read())
 
     def test_build_cache_removed(self):
         out, log = self.t.run_sh(PULL_RC="1")
-        self.assertIn("docker build -t amnezia-awg2", log)
+        self.assertIn("docker build --force-rm -t awg-router:latest", log)
         self.assertIn("docker builder prune -f", log)
 
 
@@ -563,12 +553,13 @@ class InstallerEnvTest(unittest.TestCase):
 
 
 class ReleaseArmTest(unittest.TestCase):
-    """П4: образ сервера AWG в выпуске — и для arm64 (на ARM контейнер сервера падал по кругу)."""
+    """П4: образ сервера AWG в выпуске — и для arm64 (на ARM контейнер сервера падал по кругу). С 1.27.0 это образ панели
+    (один на всё, этап 2.5)."""
 
     def test_server_image_for_arm64(self):
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml")) as f:
             text = f.read()
-        a = text.index("id: server\n")
+        a = text.index("id: panel\n")
         self.assertIn("platforms: linux/amd64,linux/arm64", text[a:text.index("tags:", a)])
 
 
@@ -587,7 +578,7 @@ class BindPendingTest(unittest.TestCase):
     def eng(self, state, live=True):
         from app.engine import Engine
         e = Engine.__new__(Engine)
-        e.health, e.rt = {"u1": {"healthy": True}}, {}
+        e.health, e.rt, e._parsed = {"u1": {"healthy": True}}, {}, {}
         e._addr_rt = {A: {"state": state}} if state else {}
         e._addr_live = {1: {"ip": A, "dev": "eth0"}} if live else {}
         e.over_quota = lambda u: False
@@ -731,9 +722,11 @@ class HoldFilesTest(unittest.TestCase):
     def test_unit_has_separate_ipv6_command(self):
         from app import system
         pre = [ln for ln in system.UNIT_TEXT.splitlines() if ln.startswith("ExecStartPre=-")]
-        self.assertEqual(len(pre), 2)
+        # третья — DNS клиентов без панели (1.27.0, этап 2.4, часть 2д), своей командой: её отказ не мешает правилам
+        self.assertEqual(len(pre), 3)
         self.assertIn("awgr-hold-%i.nft", pre[0])
         self.assertIn("awgr-hold6-%i.nft", pre[1])
+        self.assertIn("awgr-away-%i.nft", pre[2])
         self.assertNotIn("awgr-hold6", pre[0])
 
     def test_start_sh_applies_both(self):
@@ -972,7 +965,7 @@ class DnsRedirectTest(unittest.TestCase):
         c = _chain(txt, "c_dns")
         self.assertIn("type nat hook prerouting priority dstnat;", c)
         for p in ("udp", "tcp"):
-            self.assertIn(f'iifname "awg0" ip daddr != 10.8.1.1 {p} dport 53 dnat to 10.8.1.1:53', c)
+            self.assertIn(f'iifname "awg0" {p} dport 53 dnat to 10.8.1.1:53', c)
         self.assertNotIn("c_dns", _ruleset())
 
     def engine(self, panel_dns):
@@ -1609,7 +1602,7 @@ class UiHandlersTest(unittest.TestCase):
     js = panel_js.source()
 
     def test_buttons_report_errors(self):
-        for head in ('$("#reapply").onclick', '$("#logout").onclick', '$("#s-gen").onclick'):
+        for head in ('$("#reapply").onclick', '$("#logout").onclick', 'if (gen) gen.onclick'):
             self.assertRegex(_fn(self.js, head), r"catch \(e\) \{ if \(!\(e instanceof AuthError\)\) toast\(e\.message, true\)",
                              head)
 
@@ -1622,8 +1615,8 @@ class UiHandlersTest(unittest.TestCase):
             body = _fn(self.js, head)
             self.assertIn("renderKeep()", body, head)
             self.assertNotRegex(body, r"(?<!Keep)\brender\(\)", head)
-        keep = _fn(self.js, "function renderKeep()")
-        self.assertLess(keep.index("typedFields()"), keep.index("render()"))
+        keep = _fn(self.js, "function renderKeep(skip = null)")
+        self.assertLess(keep.index("typedFields(skip)"), keep.index("render()"))
 
     def test_empty_client_name_says_so(self):
         body = _fn(self.js, "  const go = async () => {\n    const name = $(\"#n-name\")")
@@ -1772,7 +1765,7 @@ class UpgradeImagesCheckTest(unittest.TestCase):
         text = _read("tests", "e2e", "upgrade.sh")
         i = text.index('grep -F "${ref#*@}"')
         guard = text.rindex('if [ -f "$DIR/IMAGES" ]; then', 0, i)
-        self.assertNotIn("\nfi\n", text[guard:i])
+        self.assertNotRegex(text[guard:i], r"\n\s*fi\n")
         self.assertIn('[ -n "$ref" ] || fail', text[guard:i])
 
 
@@ -1989,6 +1982,9 @@ class DnsGuardsTest(unittest.TestCase):
         class T:
             def sendto(self, data, addr):
                 sent.append(addr)
+
+            def is_closing(self):
+                return False
         srv.connection_made(T())
 
         async def go():
@@ -2093,15 +2089,20 @@ class ServerContainerFlagsTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "docker"), "w") as f:
-            f.write(f'#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "{d}/args"\n')
+            # 1.27.0: контейнер создаётся (create), подключается к связи маршрутизатора и только потом запускается
+            f.write(f'#!/bin/sh\n[ "$1" = create ] || [ "$1" = run ] || exit 0\nfor a in "$@"; do echo "$a"; done > "{d}/args"\n')
         os.chmod(os.path.join(d, "docker"), 0o755)
-        subprocess.run(["bash", "-c", fn + 'SRV_NAME=amnezia-awg2 AWG_PORT=4782 SRV_DATA=/x run_server_container'],
+        subprocess.run(["bash", "-c", fn + 'router_up() { :; }\n'
+                                           'SRV_NAME=amnezia-awg2 AWG_PORT=4782 SRV_DATA=/x run_server_container'],
                        env={**os.environ, "PATH": d + ":" + os.environ["PATH"]}, check=True)
         with open(os.path.join(d, "args")) as f:
             args = f.read().split()
         self.assertNotIn("--privileged", args)
         for x in ("--cap-add=NET_ADMIN", "--cap-add=SYS_MODULE", "/dev/net/tun", "net.ipv4.conf.all.src_valid_mark=1"):
             self.assertIn(x, args)
+        # этап 2.1 (часть 1б): ответы клиентам приходят из связи, а дорога входа наружу — своя сеть; со строгой проверкой
+        # обратного пути «Напрямую» до панели не работает после каждого перезапуска контейнера
+        self.assertIn("net.ipv4.conf.all.rp_filter=2", args)
 
 
 class QuicForeignMarkTest(unittest.TestCase):
@@ -2114,9 +2115,8 @@ class QuicForeignMarkTest(unittest.TestCase):
                             {"rules": [], "default": 1, "domain": [(["d"], 1)]}, {}, 1234, frozenset(), quic=True)
         q = r[r.index("\tchain c_quic {"):]
         q = q[:q.index("\n\t}")]
-        # чужая метка стирается; остаётся только бит набора «фильтра по DNS» (его ставит своя таблица, Л8.09)
-        from app import config
-        wipe = f"meta mark set meta mark & {config.DOM_BIT:#x}"
+        # чужая метка стирается вся (до 1.27.0 оставался бит набора «фильтра по DNS» — фильтр убран)
+        wipe = "meta mark set 0x0"
         self.assertLess(q.index("ip daddr @local4 return"), q.index(wipe))
         self.assertLess(q.index(wipe), q.index("ct mark {"))
 

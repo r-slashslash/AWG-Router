@@ -2,15 +2,28 @@
 #   tests/netns_e2e.py         — маршрутизация панели: клиент уходит в выход или напрямую по правилам;
 #   tests/awg_real_e2e.py      — настоящий туннель AmneziaWG: .conf и vpn:// подключаются, отключённый
 #                                клиент — нет;
-#   tests/domains_socks_e2e.py — выход SOCKS5 (hev-socks5-tunnel) и правила по доменам (sniproxy);
+#   tests/domains_socks_e2e.py — выход SOCKS5 (socksout.py) и правила по доменам (sniproxy);
+#   tests/test_v127_s31f.py    — дорога выхода SOCKS5 в ядре: настоящие правила и проход движка (юнит-тест, но от root);
+#   tests/test_v127_s31j.py    — выход AmneziaWG или WireGuard упал или вернулся: что с открытыми соединениями (так же);
 #   tests/shaping_e2e.py       — ограничение скорости (tc: клиенты, все вместе, выходы) и балансировка
 #                                (открытое соединение остаётся на прежнем выходе);
+#   tests/router_e2e.py        — режим контейнера 1.27.0 в пространствах имён: входы AmneziaWG и WireGuard (страж) →
+#                                связь (macvlan; мост и пары veth) → маршрутизатор (правила, адрес готовности, DNS на
+#                                сервере, посредник, tc);
+#   tests/wg_compat_e2e.py     — сервер обычного WireGuard (1.27.0, С4): WireGuard ядра и amneziawg-go без маскировки с
+#                                обычным клиентом в обе стороны, конфиги панели через настоящий wg-quick;
 #   tests/container_e2e.py     — свой контейнер сервера AWG ставит правила панели до подъёма сервера, события Docker;
+#                                1.27.0 — маршрутизатор и входы (AmneziaWG и WireGuard с настоящим клиентом WireGuard
+#                                ядра) на настоящем Docker, проход панели, перезапуски, смена порта WireGuard; всё — из
+#                                одного образа (образ панели целиком, этап 2.5): своя точка входа, без проверки здоровья
+#                                и безымянных томов у каждого контейнера;
 #   tests/movehost_e2e.py      — перенос сервера на хост; служба awg-quick ставит правила «до панели».
-# Задание dns-set: набор «фильтра по DNS» на настоящем nftables двух ядер (tests/dns_set_check.py).
+# Задание host: режим хоста 1.27.0 на настоящей сети (tests/host_e2e.py) — серверы AmneziaWG и WireGuard службами на самой
+# машине, настоящий проход панели, настоящие клиенты; своя машина: тест меняет файрвол, ufw и модули ядра.
+# Задание veth: связь входа и маршрутизатора там, где ядро не умеет macvlan (OpenVZ, LXC) — пара veth от панели.
 # Задание kernel: модуль ядра AmneziaWG ставится той же командой, что у пользователей
 # (install.sh --install-kernel), и настоящий туннель идёт на нём и вперемешку с amneziawg-go.
-# awg, amneziawg-go и hev-socks5-tunnel собираются из стадий текущего Dockerfile — те же версии и флаги,
+# awg, amneziawg-go, wg и wg-quick собираются из стадий текущего Dockerfile — те же версии и флаги,
 # что попадут в образ следующего релиза. pyroute2 и nftables ставятся только на машину CI (в панель
 # не попадают: там по-прежнему только стандартная библиотека).
 # Задание lint: проверка кода — Python (ruff, ruff.toml) и скрипты интерфейса (eslint, eslint.config.mjs):
@@ -29,7 +42,7 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
@@ -47,21 +60,51 @@ jobs:
           node --version
           npx --yes eslint@10.1.0 app/static
 
+      # -W печатает каждый незакрытый файл и сокет, но прогон от этого не краснеет (предупреждение приходит при сборке
+      # мусора) — их ищет в журналах шаг «No unclosed files or sockets» (Ч0.01): на сервере, который работает месяцами, такая
+      # утечка в программе кончается «слишком много открытых файлов»
       - name: Unit tests (the image's Python)
-        run: python -W always::ResourceWarning -m unittest discover tests
+        run: |
+          set -o pipefail
+          python -W always::ResourceWarning -m unittest discover tests 2>&1 | tee "$RUNNER_TEMP/unit.log"
+
+      # копия этой версии в коде прошлого выпуска (1.27.0, С16: откат на прошлую версию с копией этой): настоящий код
+      # последнего выпуска, кроме этой версии (tests/test_v127_backup.py, PrevReleaseTest; пропуск здесь — ошибка); с ним же —
+      # «вперёд, назад и снова вперёд» на одном файле состояния (tests/test_v127_ch8.py, OnceCopiedTest; правила и «По
+      # умолчанию» протоколов — tests/test_v127_s31b.py, DowngradeTest)
+      - name: The previous release reads this version's backup and state
+        run: |
+          ver=$(python -c "from app.version import VERSION; print(VERSION)")
+          prev=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                 | grep -vx "v$ver" | sort -V | tail -1)
+          echo "previous release: $prev"
+          git fetch -q --depth 1 origin "refs/tags/$prev:refs/tags/$prev"
+          mkdir -p "$RUNNER_TEMP/prev"
+          git archive "$prev" | tar -x -C "$RUNNER_TEMP/prev"
+          set -o pipefail
+          AWGR_PREV_SRC="$RUNNER_TEMP/prev" AWGR_TEST_PREV=1 python -W always::ResourceWarning -m unittest \
+            tests.test_v127_backup.PrevReleaseTest tests.test_v127_ch8.OnceCopiedTest tests.test_v127_s31b.DowngradeTest -v 2>&1 | tee "$RUNNER_TEMP/prev.log"
 
       # QUIC клиента и сервера есть в OpenSSL 3.5+ образа панели, а не в системной libssl машины GitHub: DoH по HTTP/3
       # (tests/test_doh_http.py, H3Test) — в самом базовом образе из Dockerfile; пропуск там — ошибка (AWGR_TEST_H3)
       - name: DoH over HTTP/2 and HTTP/3 (the panel image's OpenSSL)
         run: |
-          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | head -1)
+          set -o pipefail
+          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | sed -n 1p)
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e AWGR_TEST_H3=1 -v "$PWD:/w:ro" -w /w "$img" sh -c \
             'apk add -q --no-cache openssl >/dev/null && python3 -c "import ssl; print(ssl.OPENSSL_VERSION)" &&
-             python3 -W always::ResourceWarning -m unittest tests.test_doh_http -v'
+             python3 -W always::ResourceWarning -m unittest tests.test_doh_http -v' 2>&1 | tee "$RUNNER_TEMP/doh.log"
+
+      - name: No unclosed files or sockets
+        run: |
+          if grep -n -A2 'ResourceWarning: ' "$RUNNER_TEMP"/unit.log "$RUNNER_TEMP"/prev.log "$RUNNER_TEMP"/doh.log; then
+            echo "::error::a file or a socket is left open (the lines above)"
+            exit 1
+          fi
 
   net:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
@@ -72,22 +115,22 @@ jobs:
       - name: Tools (nftables, pyroute2)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq nftables strace >/dev/null   # strace — разбор, если hev не запустится
+          sudo apt-get install -y -qq nftables >/dev/null
           python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
           nft --version
           PYTHONPATH="$RUNNER_TEMP/py" python -c "import pyroute2; print('pyroute2', pyroute2.__version__)"
           uname -r
           # модули для ограничения скорости; у облачных ядер ifb бывает только в linux-modules-extra
-          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || {
             sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
-            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem
           }
           tc -V
 
-      - name: AmneziaWG and hev-socks5-tunnel from the Dockerfile stages
+      - name: AmneziaWG and WireGuard tools from the Dockerfile stages
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          for stage in awg-go awg-tools hev; do
+          for stage in awg-go awg-tools wg-tools; do
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
             id=$(docker create "e2e-$stage")
             docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
@@ -95,10 +138,26 @@ jobs:
           done
           ls -l "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/awg" --version
+          "$RUNNER_TEMP/bin/wg" --version
 
       - name: Routing (netns_e2e.py)
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/netns_e2e.py
+
+      - name: Container mode router layout (router_e2e.py)
+        # 1.27.0: вход → связь → маршрутизатор; связь — macvlan и пара veth (запасной способ)
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/router_e2e.py
+
+      - name: Plain WireGuard server compatibility (wg_compat_e2e.py)
+        # 1.27.0, С4: WireGuard ядра ↔ ядро, amneziawg-go без маскировки ↔ WireGuard ядра в обе стороны; с маскировкой — нет
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/wg_compat_e2e.py
+
+      - name: The roads of exits in the kernel (test_v127_s31f.py, test_v127_s31j.py)
+        # 1.27.0, этап 3.1: правила панели и проход движка, клиент в своей сети, программа socksout.py, прокси — без Docker
+        if: always()
+        run: sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j -v
 
       - name: Server outgoing addresses (addrs_e2e.py)
         # 1.25.0: «Напрямую — адрес», защита, выходы AWG и SOCKS5 со второго адреса
@@ -137,16 +196,13 @@ jobs:
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/movehost_e2e.py
 
-  dns-set:
-    # «Фильтр по DNS» на настоящем nftables (tests/dns_set_check.py): повторная запись адреса обновляет его срок в наборе,
-    # пакеты к нему ни разу не проходят мимо набора, resync — одной транзакцией. Две машины: на 22.04 ядро 6.8 (повторный
-    # add element срок не продлевает вовсе — адрес выпадал через 30 минут, Е2 проверки исправлений П31), на 24.04 — 7.x
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+  veth:
+    # Режим контейнера 1.27.0 там, где ядро не умеет macvlan (OpenVZ, LXC): модуль выгружен и запрещён, связь входов и
+    # маршрутизатора — мост в маршрутизаторе и пара veth от каждого входа (кладёт панель). Настоящий Docker, клиенты
+    # amneziawg-go и WireGuard ядра: без панели после перезапуска клиенты ждут её, с ней — ходят; мимо маршрутизатора — ни
+    # пакета (container_e2e.py router). br_netfilter загружен (Docker 24 и 26 грузят его сами): мост — и с ним
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
@@ -154,15 +210,70 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: nftables
+      - name: Tools (nftables, awg, amneziawg-go, wg); macvlan forbidden, br_netfilter loaded
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq nftables >/dev/null
-          nft --version
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add awgr-d0 type dummy
+          if sudo ip link add link awgr-d0 name awgr-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del awgr-d0
+          sudo modprobe br_netfilter
+          sysctl net.bridge.bridge-nf-call-iptables
+
+      - name: Router and input over a veth pair (container_e2e.py router)
+        run: sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router
+
+  host:
+    # Режим хоста 1.27.0 на настоящей сети (tests/host_e2e.py, этап 2.2, часть 3б): сервер AmneziaWG и служба WireGuard
+    # awg-router-wg на самой машине, настоящий проход панели, клиенты WireGuard ядра и AmneziaWG, сайт и выход за хостом:
+    # выход, «Напрямую», «Блокировать», правила по доменам, DNS на сервере, IPv6, служебные адреса облака и сети Docker,
+    # пересылка при DROP Docker, сброс правил, ufw, служба без панели, выключатель и порт под трафиком, долгое соединение,
+    # WireGuard ядра запрещён, скорость по протоколам (дерево tc на awgw0). Своя машина: тест включает ufw, сбрасывает
+    # правила и выгружает модуль wireguard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools (nftables, ufw, awg, amneziawg-go, wg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          # модули ограничения скорости (этап 2.3, часть 3: дерево на awgw0 и его ifb); у облачных ядер ifb — в modules-extra
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
           uname -r
 
-      - name: DNS filter set on the real kernel (dns_set_check.py)
-        run: sudo unshare -n "$(which python)" tests/dns_set_check.py
+      - name: Host mode on the real network (host_e2e.py)
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py
+
+      - name: Service logs
+        if: failure()
+        run: |
+          sudo journalctl -u awg-router-wg -u awg-quick@awg0 -n 80 --no-pager || true
+          sudo cat /tmp/awgr-host-*.log 2>/dev/null | tail -40 || true
 
   kernel:
     # Не держит выпуск: сборка DKMS зависит от PPA Amnezia и ядра машины GitHub. Падение видно в прогоне

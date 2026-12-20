@@ -5,15 +5,15 @@ from __future__ import annotations
 import re
 import time
 
-from .. import (config, hostnet, kernelmod, selfupdate, system, tlsconf, tlsmgr, webfront)
+from .. import (config, hostnet, kernelmod, selfupdate, tlsconf, tlsmgr, webfront)
 from ..checks import bad
 from ..i18n import Msg, MsgError, msg_of
 from ..panel import (app, engine, panel_url, store, tls, updates,
                      user_errors, write_status)
-from ..users import UserError
-from ..store import Store
+from ..users import ServerManager, UserError
+from ..store import DNS_GONE_SETTINGS, Store
 from ..version import VERSION
-from .. import checks, srcaddr
+from .. import checks, protos, srcaddr
 
 # Ошибки настроек сервера (users.update_server) → поле формы «Сервер»; ошибки параметров AWG — по ключу
 SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hosts",
@@ -22,13 +22,16 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.out_main_removed": "out_main",
                  "srv.bad_client_host": "client_host", "srv.bad_dns": "client_dns", "srv.dns_v6": "client_dns",
                  "srv.bad_mtu": "client_mtu", "srv.bad_keepalive": "client_keepalive",
-                 "srv.bad_dns_enc": "panel_dns_enc", "srv.bad_fallback_dns": "fallback_dns",
-                 "srv.fallback_dns_many": "fallback_dns", "srv.fallback_dns_self": "fallback_dns",
-                 "srv.fallback_dns_empty": "fallback_dns", "err.dns_name": "fallback_dns",
-                 "err.h3_unsupported": "fallback_dns",
+                 "srv.bad_keepalive_one": "client_keepalive",
+                 "srv.bad_dns_enc": "panel_dns_enc",
                  "srv.bad_port": "port", "srv.port_failed": "port", "srv.port_mark": "port",
-                 "srv.port_dns": "port", "srv.bad_subnet": "address",
-                 "srv.subnet_locked": "address", "srv.subnet_container": "address"}
+                 "srv.port_dns": "port", "srv.port_busy": "port", "srv.bad_subnet": "address",
+                 "srv.subnet_locked": "address", "srv.subnet_container": "address", "srv.subnet_wg": "address",
+                 "srv.subnet_proto": "address", "srv.subnet_link": "address", "srv.subnet_here": "address",
+                 "srv.subnet_failed": "address",
+                 "srv.socks_subnet_small": "address",
+                 "srv.socks_accept_none": "accept", "srv.bad_accept": "accept",
+                 "ev.awg_off_failed": "awg_on"}
 PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
                 "srv.int_max")
 
@@ -38,6 +41,8 @@ def server_field(m) -> str | None:
         return None
     if m.key in PARAM_ERRORS and isinstance(m.p.get("key"), str):
         return "params." + m.p["key"]
+    if m.key in ("srv.awg_hand_change", "srv.awg_gone", "srv.socks_no_conf") and isinstance(m.p.get("field"), str):
+        return m.p["field"]             # контейнер остановлен командой Docker: у того поля, которое без него не поменять (1г)
     return SERVER_FIELDS.get(m.key)
 
 
@@ -77,14 +82,90 @@ def get_server(req):
     return user_errors(engine.srv.server_view)
 
 
+def proto_field(proto: str, m) -> str:
+    """Поле ошибки в блоке протокола (`wg.port`, `wg.client_mtu`): у каждого протокола свои поля на «Сервере» (С10),
+    ошибка — у своего, не у поля AmneziaWG. Неизвестное — сам блок."""
+    f = server_field(m) if isinstance(m, Msg) and m.key not in PARAM_ERRORS else None
+    return f"{proto}.{f}" if f else proto
+
+
+# блоки протоколов, кроме AmneziaWG, в теле `PUT /api/server`: у каждого свой метод ServerManager (поля AmneziaWG — вверху
+# тела, как до 1.27.0); порядок — protos.PROTOS
+BLOCKS = {"wg": "update_wg", "socks": "update_socks"}
+
+
 @app.put("/api/server")
 def put_server(req):
     body = req.json()
+    if isinstance(body, dict):
+        # только поля своего протокола (ServerManager.KEYS): чужое или с опечаткой — ошибка у поля до первой записи, а не
+        # молчаливое «сохранено» (у SOCKS5 нет MTU и keepalive; DNS — общий, вверху тела; Ч2б.01). Настройки, которых
+        # в 1.27.0 больше нет, — от страницы, открытой до обновления: пропускаются и её «Сохранить» не ломают
+        for p in protos.PROTOS:
+            sub = body if p == "awg" else body.get(p)
+            for k in sub if isinstance(sub, dict) else ():
+                f = str(k) if p == "awg" else f"{p}.{k}"
+                if k not in ServerManager.KEYS[p] and not (p == "awg" and (k in BLOCKS or k in DNS_GONE_SETTINGS)):
+                    bad("err.bad_value", field=f)
+                if k == "address" and not sub[k]:
+                    bad("srv.bad_subnet", field=f)      # пустая подсеть — ошибка, а не «сохранено» (Ч6.33)
+    return _put_server(body)
+
+
+def _block(proto: str, sub, ask_only: bool = False) -> dict:
+    try:
+        fn = getattr(engine.srv, BLOCKS[proto])
+        return fn(sub, ask_only=True) if ask_only else fn(sub)
+    except (UserError, MsgError) as e:
+        bad(e.msg, field=proto_field(proto, e.msg))
+
+
+def _put_server(body):
     names = tls.names()
+    blocks = [(p, body[p]) for p in protos.PROTOS if p in BLOCKS and isinstance(body, dict) and p in body]
+    if blocks:
+        rest = {k: v for k, v in body.items() if k not in BLOCKS}
+        if body.get("confirm") is False and (set(rest) - {"confirm"} or len(blocks) > 1):
+            # вопросы — все до первой записи: общий DNS (один на все протоколы, этап 2.4, часть 2б; блок над выбором
+            # протокола — сохраняется при любом выбранном) и поля AmneziaWG — update_server, поля других протоколов — их
+            # методы; спрашивать не о чем — сохранить без второго вопроса (и без второй проверки серверов DNS)
+            ask = {}
+            if set(rest) - {"confirm"}:
+                try:
+                    a = engine.srv.update_server(rest, ask_only=True)
+                except (UserError, MsgError) as e:
+                    bad(e.msg, field=server_field(e.msg))
+                ask.update(a.get("confirm") or {})
+            for p, sub in blocks:
+                w = _block(p, {**sub, "confirm": False} if isinstance(sub, dict) else sub, ask_only=True)
+                ask.update(w.get("confirm") or {})
+            if ask:
+                return {"confirm": ask}
+            body = {k: v for k, v in body.items() if k != "confirm"}
+        out = {}
+        for p, _ in blocks:
+            sub = body[p]
+            if isinstance(sub, dict) and "confirm" in body:
+                sub = {**sub, "confirm": body["confirm"]}     # вопрос до сохранения — и о полях этого протокола
+            got = _block(p, sub)
+            if "confirm" in got:
+                return got                 # браузер спросит и пришлёт снова; ничего не сохранено
+            out = {**out, **got, "configs": bool(out.get("configs") or got.get("configs"))}
+            sub = body[p] if isinstance(body[p], dict) else {}
+            if "out_hosts" in sub or "extra_hosts" in sub or "client_host" in sub:
+                st = store.snapshot()
+                engine.addrs_wake(retry=[*srcaddr.out_hosts(st), *engine.inbound_ips(st)])
+        body = {k: v for k, v in body.items() if k not in BLOCKS}
+        if not set(body) - {"confirm"}:
+            return out                 # только другие протоколы: настройки AmneziaWG не трогать
+    else:
+        out = None
     try:
         res = engine.srv.update_server(body)
     except (UserError, MsgError) as e:
         bad(e.msg, field=server_field(e.msg))
+    if out:
+        res = {**res, **out}
     if "confirm" in res:
         return res                     # браузер спросит в полосе «Сохранить» и пришлёт снова (адреса не сохранены)
     # адреса: проверить сейчас; сохранили снова — и неработавшие проверяются с начала
@@ -188,10 +269,9 @@ def gen_server_params(req):
 def init_server(req):
     body = req.json()
     try:
-        port = int(body.get("port") or system.random_udp_port())
-    except (TypeError, ValueError):
-        bad("srv.bad_port")
-    user_errors(lambda: engine.srv.init_host(port, str(body.get("subnet") or "10.8.1.0/24")))
+        engine.srv.init_host(body.get("port"), body.get("subnet"))
+    except (UserError, MsgError) as e:
+        bad(e.msg, field=server_field(e.msg))       # у поля «Порт» или «Подсеть» формы, как на «Сервере»
     engine.trigger()
     return {"ok": True}
 

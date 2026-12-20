@@ -9,11 +9,8 @@ updates:
       codeql-action:
         patterns:
           - "github/codeql-action*"
+  # один образ на всё (1.27.0): Dockerfile — только в корне (awg-server/Dockerfile убран)
   - package-ecosystem: docker
     directory: /
-    schedule:
-      interval: weekly
-  - package-ecosystem: docker
-    directory: /awg-server
     schedule:
       interval: weekly

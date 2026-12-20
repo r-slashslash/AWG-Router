@@ -15,19 +15,19 @@ let clientRulesDrawn = "";
 function clientRulesHtml() {
   const list = customClients();
   const cards = list.map((c) => {
-    const pk = esc(c.public_key), tr = c.traffic || {};
-    const inherit = t("out.inherit_now", { exit: exitName(S.routing.default) });
+    const pk = esc(c.public_key), tr = c.traffic || {}, proto = c.proto || "awg";
+    const inherit = t("out.inherit_now", { exit: exitName(defOf(proto).default, [proto]) });
     return `<div class="panel panel-pad cr-card" data-cr="${pk}">
       <div class="cr-head">
         <div class="cr-who"><b><bdi>${esc(c.name || c.ip)}</bdi></b> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>
           <div class="small muted"><span>${esc(t("rt.month"))}</span> <span class="nowrap">↓ ${esc(fmtBytes(tr.month_tx))} ↑ ${esc(fmtBytes(tr.month_rx))}</span></div></div>
         <div class="cr-acts"><button class="btn sm" type="button" data-cr-add>${esc(t("rw.add"))}</button><button class="btn sm" type="button" data-cr-reset>${esc(t("cr.reset"))}</button></div>
       </div>
-      <div class="cr-rules">${ruleRowsHtml(c.policy.rules || [], "c", c.public_key)}</div>
+      <div class="cr-rules">${ruleRowsHtml(c.policy.rules || [], "c", c.public_key, proto)}</div>
       <div class="default-row" style="margin-top:8px">
         <div class="rule-n" style="padding:0">∗</div>
         <div><b>${esc(t("cr.else"))}</b><div class="small muted rule-tr" data-rtr-c="_d" data-rtr-pk="${pk}"></div></div>
-        <select data-cr-out aria-label="${esc(t("cr.else"))}">${outOptions(c.policy.outbound || "inherit", { inherit })}</select>
+        <select data-cr-out aria-label="${esc(t("cr.else"))}">${outOptions(c.policy.outbound || "inherit", { inherit, ps: [proto] })}</select>
         <div></div>
       </div>
     </div>`;
@@ -63,7 +63,7 @@ function openClientRule(pk = null) {
       if (!c) { toast(t("cr.need_client"), true); return false; }
       // у клиента с общими правилами свои начинаются с копии общих, как в окне клиента; новое — последним
       const own = c.policy && c.policy.rules_mode === "custom";
-      const base = own ? (c.policy.rules || []) : copyRules(S.routing.rules);
+      const base = own ? (c.policy.rules || []) : copyRules(S.routing.rules, c.proto);
       return saveClientRules(c, { rules_mode: "custom", rules: [...base, nr] });
     },
   });

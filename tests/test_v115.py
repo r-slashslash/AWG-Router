@@ -30,8 +30,9 @@ from app import awgconf, config, dnsproxy, engine, system, tgbot, tgcard, users 
 KEY = "A" * 42 + "E="
 
 
-def conf(endpoint: str) -> str:
-    return (f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.2/32\n\n"
+def conf(endpoint: str, awg: bool = False) -> str:
+    """awg — с маскировкой: выход на движке AmneziaWG (обычный с 1.27.0 — на WireGuard ядра, test_v127_s31i)."""
+    return (f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.2/32\n{'Jc = 4' if awg else ''}\n"
             f"[Peer]\nPublicKey = {KEY}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\n")
 
 
@@ -79,7 +80,7 @@ class ResolveTest(unittest.TestCase):
 
     def test_hang_is_cut_off(self):
         """Резолвер, который не отвечает, не должен вешать движок."""
-        with mock.patch("socket.getaddrinfo", side_effect=lambda *a: time.sleep(5)):
+        with mock.patch("socket.getaddrinfo", side_effect=lambda *a: time.sleep(5) or answer("203.0.113.7")):
             t0 = time.monotonic()
             with self.assertRaises(awgconf.ConfigError):
                 awgconf.resolve_host("slow.example.com", timeout=0.3)
@@ -146,7 +147,7 @@ class StartUpTest(unittest.TestCase):
         self.t = mock.Mock(pid=4321, key="k")
         self.t.ns.return_value = mock.Mock(returncode=0, stdout="", stderr="")
         self.u = {"num": 2, "name": "exit"}
-        self.pc = awgconf.parse_upstream(conf("relay.example.com:30070"))
+        self.pc = awgconf.parse_upstream(conf("relay.example.com:30070", awg=True))
         self.eng = engine.Engine.__new__(engine.Engine)
         self.eng.rt = {}
         self.eng.event = mock.Mock()
@@ -252,7 +253,8 @@ class ReresolveTest(unittest.TestCase):
 
     def make(self, endpoint="relay.example.com:30070"):
         eng = engine.Engine.__new__(engine.Engine)
-        eng._rr_busy = set()
+        eng._rr_busy, eng.lock, eng.store = set(), threading.RLock(), mock.Mock()
+        eng.exit_mark = lambda st, u: 0
         eng.event = mock.Mock()
         pc = awgconf.parse_upstream(conf(endpoint))
         eng.parsed = lambda u: pc
@@ -577,6 +579,10 @@ class DnsRoutesTest(unittest.TestCase):
         kinds = {"s": "socks5", "a": "awg"}
         eng.parsed = lambda u: mock.Mock(kind=kinds[u["id"]])
         eng.rt = {"a": mock.Mock(num=2), "s": mock.Mock(num=3)}
+        eng.clients = []
+        # блок здесь — временный (выход клиента лежит, его резерв «Блокировать»): отказ. Блок по настройкам — #65,
+        # tests/test_v127_dns.py
+        eng.policy_for = lambda st, pk: {"default": "up:a", "rules": [], "balanced": False}
         eng._policies = lambda st: ({"default": 2, "rules": [], "domain": []}, {
             "10.8.1.5": {"default": "direct", "rules": [], "domain": []},
             "10.8.1.6": {"default": 3, "rules": [], "domain": []},
@@ -584,7 +590,7 @@ class DnsRoutesTest(unittest.TestCase):
             "10.8.1.8": {"default": 2, "rules": [(["ru"], "direct")], "domain": []},
             "10.8.1.9": {"default": 4, "rules": [], "domain": []}})
         with mock.patch.object(config, "DRY_RUN", False):
-            default, routes = eng.dns_routes({"upstreams": [socks_u, awg_u]})
+            default, routes = eng.dns_routes({"upstreams": [socks_u, awg_u], "settings": {}})
         self.assertEqual(default, {"mark": 0x2002, "tcp": False})
         self.assertEqual(routes, {"10.8.1.5": {"mark": 0, "tcp": False},
                                   "10.8.1.6": {"mark": 0x2003, "tcp": True},
@@ -596,8 +602,9 @@ class PanelDnsConfigTest(unittest.TestCase):
         sc = mock.Mock()
         sc.get = lambda k: "10.8.1.1/24" if k == "Address" else ""
         self.assertEqual(users.profile_dns({"client_dns": ["9.9.9.9", "1.1.1.1"]}, sc), ["9.9.9.9", "1.1.1.1"])
+        # с DNS на сервере — только его адрес (дважды: AmneziaVPN, этап 2.4, часть 2г), без серверов из настроек
         self.assertEqual(users.profile_dns({"client_dns": ["9.9.9.9", "1.1.1.1"], "panel_dns": True}, sc),
-                         ["10.8.1.1", "9.9.9.9"])
+                         ["10.8.1.1", "10.8.1.1"])
         sc.get = lambda k: "10.8.1.0/24" if k == "Address" else ""
         self.assertEqual(users.profile_dns({"panel_dns": True}, sc)[0], "10.8.1.0")
         self.assertEqual(users.profile_dns({"panel_dns": True}, sc, "10.8.1.1")[0], "10.8.1.1")   # где слушает

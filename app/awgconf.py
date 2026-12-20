@@ -24,6 +24,8 @@ LOCAL_ONLY_KEYS = {"fwmark", "listenport"}
 # ключи [Peer], которые знает awg setconf; [Interface] — awgserver.AWG_PARAMS и PrivateKey, FwMark, ListenPort (сверено с
 # src/config.c amneziawg-tools v3.1.20260812; новая версия AmneziaWG — сверить снова, DEVELOPMENT.md)
 PEER_KEYS = {"publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive", "advancedsecurity"}
+# из них — те, что знает и `wg setconf` обычного WireGuard (src/config.c wireguard-tools v1.0.20260223)
+WG_PEER_KEYS = PEER_KEYS - {"advancedsecurity"}
 
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 
@@ -79,10 +81,11 @@ class UpstreamConf:
     version: str = ""
     kind: str = "awg"              # "awg" | "socks5"
     socks: dict = field(default_factory=dict)   # host, port, user, password
+    plain: bool = False            # обычный WireGuard: весь setconf понимает `wg` — такой выход идёт на WireGuard ядра
     listen_port: int = 0
 
 
-SOCKS_MTU = 8500                   # как советует hev-socks5-tunnel: TCP он завершает сам
+SOCKS_MTU = 8500                   # TCP кончается на самом сервере (socksout.py): MTU туннеля здесь нет
 _SOCKS_URL = re.compile(r"^socks(?:5h?|5)?://", re.I)
 _HOST_PORT_USER_PASS = re.compile(r"^([A-Za-z0-9.-]+):(\d{1,5}):([^:\s]+):(\S+)\Z")
 _HOSTNAME = re.compile(r"^(?=.{1,253}\Z)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\Z")
@@ -373,14 +376,58 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         rekey_after=_range_max(ilow.get("rekeyaftertime", ""), 120),
         params=params,
         version=protocol_version(ilow),
+        plain=_is_plain(params, peer),
         listen_port=listen_port,
     )
+
+
+def _is_plain(params: dict, peer: list[tuple[str, str]]) -> bool:
+    """Весь ли конфиг выхода понимает обычный WireGuard (1.27.0, этап 3.1, часть 4; Р25): в [Interface] кроме ключа ничего, в
+    [Peer] — только ключи `wg`, keepalive — одно число (диапазон «22-30» — это AWG 3). Строка, которой не знает и он
+    (сохранена до 1.26.0), — не обычный: такой выход идёт прежним путём и говорит то же, что говорил."""
+    if params:
+        return False
+    for k, v in peer:
+        kl = k.lower()
+        if v and kl not in WG_PEER_KEYS:
+            return False
+        if kl == "persistentkeepalive" and v and v.lower() != "off" and not (v.isascii() and v.isdigit() and int(v) < 65536):
+            return False
+    return True
 
 
 def split_endpoint(endpoint: str) -> tuple[str, str]:
     """«host:port» или «[v6]:port» → (host, port). Порт остаётся строкой, как в конфиге."""
     host, _, port = endpoint.strip().rpartition(":")
     return host.strip("[]"), port
+
+
+def hostport(ip: str, port) -> str:
+    """Обратно: адрес и порт → «ip:port» или «[v6]:port» (так же его показывают `wg` и `awg`)."""
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
+SPARE_NAME = re.compile(r"(?=.{1,253}\Z)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?\.?", re.I)
+
+
+def spare_endpoint(v: str, port: str) -> tuple[str, str]:
+    """«Запасной адрес сервера»: IP или имя, можно с портом → (адрес, порт); без порта — port, как в Endpoint. IPv6 с портом — в скобках."""
+    v = v.strip()
+    m = re.fullmatch(r"\[([0-9a-f:.]+)\](?::(\d{1,5}))?", v, re.I)
+    if m:
+        host, own = m[1], m[2]
+    elif v.count(":") > 1:
+        host, own = v, None
+    else:
+        host, sep, own = v.partition(":")
+        own = own if sep else None
+    try:
+        good = bool(ipaddress.ip_address(host)) and (":" in host) == bool(m or v.count(":") > 1)
+    except ValueError:
+        good = bool(SPARE_NAME.fullmatch(host)) and not m
+    if not good or own is not None and not (own.isascii() and own.isdigit() and 1 <= int(own) <= 65535):
+        raise ConfigError(Msg("ex.bad_spare"))
+    return host, str(int(own)) if own else port
 
 
 def _lookup(host: str, out: list) -> None:
@@ -447,7 +494,7 @@ def setconf_for(pc: UpstreamConf, ip: str) -> str:
     host, port = split_endpoint(pc.endpoint)
     if ip == host:
         return pc.setconf
-    addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    addr = hostport(ip, port)
     out = []
     for line in pc.setconf.split("\n"):
         if line.split("=", 1)[0].strip().lower() == "endpoint" and "=" in line:

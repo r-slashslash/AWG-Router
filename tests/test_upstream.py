@@ -52,11 +52,12 @@ class UpstreamTest(unittest.TestCase):
         self.assertEqual(r, {"newer": ("2.20.0", B)})
 
     def test_skipped_version(self):
-        """Сознательно не взятая hev 2.20.0 не напоминает о себе; более новая — напоминает."""
+        """Сознательно не взятая версия не напоминает о себе; более новая — напоминает."""
         remote = upstream.tags(LS)
-        self.assertEqual(upstream.compare("hev-socks5-tunnel", "2.19.3", A, remote), {})
-        remote["2.20.1"] = C
-        self.assertEqual(upstream.compare("hev-socks5-tunnel", "2.19.3", A, remote), {"newer": ("2.20.1", C)})
+        with mock.patch.dict(upstream.SKIP, {"prog": {"2.20.0"}}):
+            self.assertEqual(upstream.compare("prog", "2.19.3", A, remote), {})
+            remote["2.20.1"] = C
+            self.assertEqual(upstream.compare("prog", "2.19.3", A, remote), {"newer": ("2.20.1", C)})
 
     def test_moved_tag(self):
         r = upstream.compare("x", "2.20.0", A, upstream.tags(LS))
@@ -64,11 +65,11 @@ class UpstreamTest(unittest.TestCase):
 
     def test_report(self):
         self.assertEqual(upstream.report([("x", "1.0", {})]), ("", ""))
-        title, body = upstream.report([("hev-socks5-tunnel", "2.19.3", {"newer": ("2.20.1", C)}),
+        title, body = upstream.report([("wireguard-tools", "2.19.3", {"newer": ("2.20.1", C)}),
                                        ("amneziawg-go", "v3.1.1", {"moved": B})])
-        self.assertEqual(title, "New upstream versions: hev-socks5-tunnel 2.20.1, amneziawg-go tag moved")
-        self.assertIn(f"| hev-socks5-tunnel | 2.19.3 | 2.20.1 | `{C}` |", body)
-        self.assertIn("domains_socks_e2e", body)
+        self.assertEqual(title, "New upstream versions: wireguard-tools 2.20.1, amneziawg-go tag moved")
+        self.assertIn(f"| wireguard-tools | 2.19.3 | 2.20.1 | `{C}` |", body)
+        self.assertIn(upstream.NOTES["wireguard-tools"], body)
         self.assertIn(f"amneziawg-go v3.1.1: now `{B}`", body)
 
     def test_workflow_title_prefix(self):

@@ -41,7 +41,7 @@ function viewClients() {
   clientParts = null;
   const head = `
     <div class="section-head">
-      <div><h2>${esc(t("cl.title"))}</h2><p class="muted small">${esc(t("cl.subtitle"))}</p></div>
+      <div><h2>${esc(t("cl.title"))}</h2></div>
       <div class="add-row">
         ${S.clients.length ? `<input type="search" id="client-search" placeholder="${esc(t("cl.search"))}" style="max-width:240px">
           <select id="client-sort" aria-label="${esc(t("cl.sort"))}" style="width:auto">${CLIENT_SORTS.map((k) =>
@@ -50,7 +50,7 @@ function viewClients() {
       </div>
     </div>`;
   if (serverMissing()) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p><button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button></div></section>`;
-  if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p><p class="small">${esc(t("cl.empty_hint2"))}</p></div></section>`;
+  if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p></div></section>`;
   const rowList = sortedClients().map((c) => {
     const live = c.live || {};
     const age = live.handshake ? S.now - live.handshake : null;
@@ -70,7 +70,7 @@ function viewClients() {
       <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
       <td data-m="sub">${activity}</td>
       <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
-      <td data-m="right">${effChip(c.effective, wanted)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
+      <td data-m="right">${effChip(c.effective, wanted, c.proto)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
         : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
     </tr>`];
   });
@@ -147,9 +147,9 @@ function arrows(x, period = "month") {
 }
 function quotaSwitched(u) { return !!(u.enabled && u.over_quota && u.quota_action !== "notify"); }
 // варианты «Когда лимит исчерпан»: уведомить, блокировать, напрямую, другие выходы (не сам)
-function quotaOptions(u) {
+function quotaOptions(u, ps) {
   const sel = u ? u.quota_action : "notify";
-  const opts = [["notify", t("ex.qa_notify")], ["block", t("out.block")], ...directOptions(sel)];   // «Напрямую — адрес»
+  const opts = [["notify", t("ex.qa_notify")], ["block", t("out.block")], ...directOptions(sel, ps)];   // «Напрямую — адрес»
   for (const x of S.upstreams) if (!u || x.id !== u.id) opts.push(["up:" + x.id, x.name]);
   const cur = opts.some(([v]) => v === sel) ? sel : isDirect(sel) ? "direct" : sel;
   return opts.map(([v, l, off]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}</option>`).join("");
@@ -210,7 +210,7 @@ bind.clients = () => {
 };
 
 function goTab(name) {
-  if (!leaveOk()) return;
+  if (srvHold(name) || !leaveOk()) return;
   if (askDone) askDone(false);                  // вопрос в полосе сверху — о кнопке прежней вкладки
   if (tab === "server" && name !== "server") { SRV = null; srvDraft = null; }
   tab = name; history.replaceState(null, "", "#" + tab); render(); window.scrollTo(0, 0);
@@ -218,30 +218,31 @@ function goTab(name) {
 /** Уход с вкладки с несохранёнными правками маршрутизации или сервера: вкладка не меняется, полоса «Сохранить»
     загорается — «Сохраните или отмените изменения» (владелец 2026-11-27: окон браузера нет). */
 function leaveOk() {
-  const bar = tab === "routing" && routingDirty() ? $("#savebar") : tab === "server" && srvDirty() ? $("#s-bar") : null;
+  const bar = tab === "routing" && routingDirty() ? $("#savebar") : tab === "server" && srvDirty() ? $("#s-bar")
+    : tab === "system" && typedFields().length ? $("#sy-bar") : null;
   if (!bar) return true;
+  bar.hidden = false;
   barLeave(bar);
   return false;
 }
 
 /** Свой адрес сервера в конфиге клиента (#37): «как у всех» и адреса с вкладки «Сервер».
  *  Выбора нет, пока у сервера один адрес. */
-function hostSelect(id, cur, hint = "cl.host_hint") {
+function hostSelect(id, cur) {
   const H = S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default);
   if (!choices.length && !cur) return "";
   const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, h])];
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
   return `<label class="field"><span>${esc(t("cl.host"))}</span>
     <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-    <span class="hint">${esc(t(hint))}</span>${id === "c-host" ? `<span class="hint warn-text" id="c-host-warn" hidden>${esc(t("cl.need_config"))}</span>` : ""}</label>`;
+    ${id === "c-host" ? `<span class="field-warn" id="c-host-warn" hidden>${esc(t("cl.need_config"))}</span>` : ""}</label>`;
 }
 
 function addClient() {
   openModal(t("cl.add_title"), `
     <label class="field"><span>${esc(t("cl.name"))}</span>
-      <input type="text" id="n-name" maxlength="60" placeholder="${esc(t("cl.name_ph"))}" autofocus>
-      <span class="hint">${esc(t("cl.add_hint"))}</span>
-    </label>${hostSelect("n-host", "", "cl.host_new_hint")}`,
+      <input type="text" id="n-name" maxlength="60" autofocus>
+    </label>${hostSelect("n-host", "")}`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="n-save">${esc(t("cl.create"))}</button>`);
   const go = async () => {
     const name = $("#n-name").value.trim();
@@ -353,7 +354,8 @@ function editClient(pk, section = null) {
   const c = S.clients.find((x) => x.public_key === pk);
   if (!c) return;
   const draft = { outbound: c.policy.outbound, rules_mode: c.policy.rules_mode, note: c.policy.note,
-    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules) };
+    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules, c.proto) };
+  const proto = c.proto || "awg";
   let view = section || (c.has_config ? "connect" : "route");
   const L = c.limits || {};
   openModal(c.name || c.ip, `
@@ -366,14 +368,14 @@ function editClient(pk, section = null) {
     <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div><div id="c-conn"></div>${clientLinks(c)}</div>
     <div id="c-pane-route" class="c-pane">
       <label class="field"><span>${esc(t("cl.default_exit"))}</span>
-        <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(S.routing.default) }) })}</select>
-        <span class="hint">${esc(t("cl.default_exit_hint"))}</span><span class="hint" id="c-out-bind">${bindHintHtml(draft.outbound)}</span>
+        <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(defOf(proto).default, [proto]) }), ps: [proto] })}</select>
+        <span class="hint" id="c-out-bind">${bindHintHtml(draft.outbound)}</span>
       </label>
       <div class="field"><span>${esc(t("cl.rules"))}</span>
         <div class="seg" id="c-mode"><button type="button" data-v="inherit">${esc(t("cl.rules_global"))}</button><button type="button" data-v="custom">${esc(t("cl.rules_own"))}</button></div>
       </div>
       <div id="c-rules"></div>
-      <label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}" placeholder="${esc(t("cl.note_ph"))}"></label>
+      <label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}"></label>
     </div>
     <div id="c-pane-manage" class="c-pane">
       <label class="field"><span>${esc(t("cl.name"))}</span><input type="text" id="c-name" maxlength="60" value="${esc(c.name)}"></label>
@@ -393,9 +395,8 @@ function editClient(pk, section = null) {
         <label class="field"><span>${esc(t("cl.rate_up"))}</span>
           <input type="text" data-field="rate_up" id="c-ru" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${L.rate_up || ""}"></label>
       </div>
-      <p class="small muted" style="margin:-6px 0 14px">${esc(t("cl.rate_hint"))}</p>
       <div class="manage-row">
-        <div><b>${esc(t(c.enabled ? "cl.disable" : "cl.enable"))}</b><div class="small muted">${esc(t(c.enabled ? "cl.disable_hint" : "cl.enable_hint"))}</div></div>
+        <div><b>${esc(t(c.enabled ? "cl.disable" : "cl.enable"))}</b></div>
         <button class="btn sm" id="c-toggle">${esc(t(c.enabled ? "cl.disable_btn" : "cl.enable_btn"))}</button>
       </div>
     </div>
@@ -428,8 +429,7 @@ function editClient(pk, section = null) {
         <select id="c-cps"><option value="server" ${cur === "server" ? "selected" : ""}>${esc(srvLabel)}</option>
           ${presets.map((p) => `<option value="${p.id}" ${cur === p.id ? "selected" : ""}>${esc(cpsName(p.id))}</option>`).join("")}
           <option value="custom" ${cur === "custom" ? "selected" : ""}>${esc(t("cps.custom"))}</option></select>
-        <span class="hint">${esc(t("cl.cps_hint"))}</span>
-        <span class="hint warn-text" id="c-cps-warn" ${cpsChanged ? "" : "hidden"}>${esc(t("cl.need_config"))}</span></label>
+        <span class="field-warn" id="c-cps-warn" ${cpsChanged ? "" : "hidden"}>${esc(t("cl.need_config"))}</span></label>
       <div id="c-cps-custom" hidden></div>`;
     const sel = $("#c-cps"), custom = $("#c-cps-custom");
     const save = async (body) => {
@@ -473,7 +473,6 @@ function editClient(pk, section = null) {
         <div class="connect">
           <div class="qr-box">${qrImage(cfg.conf)}</div>
           <div class="connect-actions">
-            <p class="small muted" style="margin-top:0">${esc(t("cl.qr_hint"))}</p>
             <button class="btn" id="c-dl">${esc(t("cl.download"))}</button>
             <button class="btn" id="c-link">${esc(t("cl.copy_link"))}</button>
             <button class="btn ghost" id="c-copy">${esc(t("cl.copy_conf"))}</button>
@@ -532,11 +531,11 @@ function editClient(pk, section = null) {
     $$("#c-mode button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === draft.rules_mode));
     const box = $("#c-rules");
     if (draft.rules_mode === "inherit") {
-      box.innerHTML = S.routing.rules.length ? rulesSummary(S.routing.rules, "c") + elseLine
+      box.innerHTML = S.routing.rules.some((r) => ruleFor(r, proto)) ? rulesSummary(S.routing.rules, "c", proto) + elseLine
         : `<p class="muted small">${esc(t("cl.no_global"))}</p>`;
       watchRules(box);
     } else {
-      box.innerHTML = ruleRowsHtml(draft.rules, "c") + elseLine + `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
+      box.innerHTML = ruleRowsHtml(draft.rules, "c", "", proto) + elseLine + `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
       bindRuleRows(box, draft.rules, (next) => { setRules(next); drawMode(); }, openOwn);
       $("#c-rule-add").onclick = () => openOwn(null);
     }
@@ -598,13 +597,13 @@ function clientLinks(c) {
   const ssh = S.panel && S.panel.access === "ssh";
   const has = !!c.share_url;
   const row = (title, hint, url, id) => `<div class="manage-row">
-      <div style="min-width:0"><b>${esc(title)}</b><div class="small muted">${esc(hint)}</div>
+      <div style="min-width:0"><b>${esc(title)}</b>${hint ? `<div class="small muted">${esc(hint)}</div>` : ""}
         ${url ? `<div class="mono small share-url" dir="ltr">${esc(url)}</div>` : ""}</div>
       ${url ? `<div class="actions" style="flex:none"><button class="btn sm" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
     </div>`;
   return `<div class="client-links">
-    ${row(t("cl.share"), t(ssh ? "cl.share_ssh" : "cl.share_hint"), ssh ? null : c.share_url, "c-share-copy")}
-    ${row(t("cl.bot_invite"), t(c.bot_url ? "cl.bot_hint" : "cl.bot_off"), c.bot_url, "c-bot-copy")}
+    ${row(t("cl.share"), ssh ? t("cl.share_ssh") : "", ssh ? null : c.share_url, "c-share-copy")}
+    ${row(t("cl.bot_invite"), c.bot_url ? "" : t("cl.bot_off"), c.bot_url, "c-bot-copy")}
     <div class="actions"><button class="btn sm" id="c-links-renew">${esc(t(has ? "cl.links_renew" : "cl.share_create"))}</button></div>
   </div>`;
 }

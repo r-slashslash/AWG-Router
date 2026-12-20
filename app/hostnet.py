@@ -1,9 +1,12 @@
 """Адреса хоста без внешних запросов. Панель работает в сети хоста (network_mode: host),
 поэтому /proc/net здесь показывает сетевые интерфейсы и сокеты самого сервера."""
 import ipaddress
+import logging
 import os
 import threading
 import time
+
+log = logging.getLogger("awgr.hostnet")
 
 # флаги адреса в /proc/net/if_inet6: временный, ошибка DAD, устаревший, ещё проверяется
 _SKIP_FLAGS = 0x01 | 0x08 | 0x20 | 0x40
@@ -53,6 +56,38 @@ def udp6_listening(port: int, path: str = "/proc/net/udp6") -> bool:
         except ValueError:
             continue
     return False
+
+
+CT_MIN = 65536            # записей в таблице соединений ядра — не меньше (Ч1а.11)
+
+
+def conntrack_room(need: int = CT_MIN, base: str = "/proc/sys/net/netfilter") -> bool:
+    """Таблица соединений ядра — не меньше need записей (Ч1а.11). Размер ядро выбирает по памяти: на сервере с 1 ГБ — 8192 на
+    всех, а открытое соединение держит место до 5 суток; десятки активных устройств — и новые соединения не открываются ни у
+    кого, даже SSH к самому серверу. Предел один на машину, панель живёт в сети хоста и пишет его сама: файл в sysctl.d при
+    загрузке читается раньше, чем Docker загрузит модуль, и молча пропускается. Больше, чем need, — чьё-то решение, не
+    трогать. Память занимают только записи, которые есть (~0,3 КБ). Корзины — вместе: на 65 536 записей их 8192, и поиск
+    стал бы длинным. → True — сделано (или нельзя: LXC, только чтение); False — таблицы ещё нет (модуль не загружен)."""
+    path = os.path.join(base, "nf_conntrack_max")
+    try:
+        with open(path) as f:
+            now = int(f.read())
+    except (OSError, ValueError):
+        return False
+    if now >= need:
+        return True
+    for name in ("nf_conntrack_max", "nf_conntrack_buckets"):
+        p = os.path.join(base, name)
+        try:
+            with open(p) as f:
+                was = int(f.read())
+            if was < need:
+                with open(p, "w") as f:
+                    f.write(str(need))
+                log.info("%s: %s -> %s", name, was, need)
+        except (OSError, ValueError) as e:
+            log.info("%s: %s", name, e)
+    return True
 
 
 def uptime(path: str = "/proc/uptime") -> int | None:

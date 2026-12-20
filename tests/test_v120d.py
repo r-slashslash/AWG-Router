@@ -164,7 +164,7 @@ class SoftFailTest(InstallerBase):
         rc, out, calls = self.run_sh("KERNEL_SOFT=1 KERNEL_NEW_SERVER=1 install_kernel\n", AWGR_YES="n")
         self.assertEqual(rc, 0, out)                                   # ответ уже дан на вопрос о движке
         self.assertIn("OK Kernel module loaded: version 3.1.20261113", out)
-        self.assertNotIn("Restart the AWG server", out)                # новый сервер сразу поднимется на модуле
+        self.assertNotIn("moves to the module when it restarts", out)                # новый сервер сразу поднимется на модуле
 
 
 class ModuleExtrasTest(InstallerBase):
@@ -350,7 +350,7 @@ class EngineWatchTest(unittest.TestCase):
         e = self.e
         e._srv_down, e._srv_tries, e._srv_next = None, 0, 0.0
         e.wake = mock.Mock()
-        e._stop_all = mock.Mock()
+        e._stop_awg = mock.Mock()
         t = mock.Mock(kind="host", iface="awg0")                       # на хосте — без SERVER_GRACE
         t.is_up = lambda: False
         now = [1000.0]
@@ -362,7 +362,7 @@ class EngineWatchTest(unittest.TestCase):
                 if e._srv_tries == engine.server.KERNEL_GIVE_UP:
                     blk.assert_not_called()            # первые перезапуски — как раньше
         blk.assert_called_once()
-        e._stop_all.assert_called()
+        e._stop_awg.assert_called()
         self.assertEqual(t.restart.call_count, 5)
         kinds = [x[1] for x in e.events if x[1].startswith("ev.kernel")]
         self.assertEqual(kinds, ["ev.kernel_disabled"])
@@ -372,7 +372,7 @@ class EngineWatchTest(unittest.TestCase):
     def test_unload_failed_says_reboot(self):
         e = self.e
         e._srv_tries = engine.server.KERNEL_GIVE_UP + 1
-        e._stop_all = mock.Mock()
+        e._stop_awg = mock.Mock()
         with mock.patch.object(kernelmod, "block", return_value="in use"):
             e._drop_module()
         self.assertEqual(e.events[-1][1], "ev.kernel_disabled_reboot")
@@ -507,7 +507,7 @@ class SwitchEngineTest(unittest.TestCase):
         self.e.events, self.e.rt, self.e.kernel_fallback, self.e.server_engine = [], {}, None, "kernel"
         self.e.event = lambda lvl, m: self.e.events.append(m.key)
         self.e.wake = mock.Mock()
-        self.e._stop_all = mock.Mock()
+        self.e._stop_awg = mock.Mock()
         self.calls = []
         self.t = mock.Mock(exists=True)
         self.t.stop.side_effect = lambda: self.calls.append("stop")
@@ -522,7 +522,7 @@ class SwitchEngineTest(unittest.TestCase):
             r = self.e.switch_engine("go")
         self.assertEqual(r, {"action": "restarted", "reboot": False})
         self.assertEqual(self.calls, ["stop", "block", "start"])       # модуль выгружается, пока сервер стоит
-        self.e._stop_all.assert_called_once()
+        self.e._stop_awg.assert_called_once()
         blk.assert_called_once()
         self.assertEqual(kernelmod.load()["choice"], "go")
         self.assertEqual(self.e.events, ["ev.engine_go"])

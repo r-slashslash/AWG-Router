@@ -2,6 +2,25 @@
 "use strict";
 
 /* ================================================================ обзор */
+/** куда сейчас идёт трафик неработающего выхода. «Напрямую» — как в его настройке: у клиентов разных протоколов это могут быть
+    разные адреса (этап 3.1), а u.effective — путь клиента AmneziaWG */
+function insteadChip(u) {
+  const to = quotaSwitched(u) ? u.quota_action : u.fallback;
+  return isDirect(u.effective) && isDirect(to) ? outChip(to) : effChip(u.effective);
+}
+/** «По умолчанию» словами: у каждого включённого протокола своя строка; ведут все одинаково — одна, как раньше */
+function defaultLines() {
+  const ps = shownProtos(), eff = (p) => (S.proto_effective || {})[p];
+  const same = ps.every((p) => sameDef(defOf(p), defOf(ps[0])) && eff(p) === eff(ps[0]));
+  return (same ? ps.slice(0, 1) : ps).map((p) => {
+    const d = defOf(p), now = effChip(eff(p), d.default, p), exits = S.upstreams.filter((u) => balOf(p).members.includes(u.id));
+    const exit = !d.balance.on ? now : !exits.length ? th("ov.bal_down", { exit: now })
+      : same ? th("ov.bal", { exits: exits.map((u) => outChip("up:" + u.id)).join(" ") })
+        : balChip(exits.map((u) => `<bdi>${esc(u.name)}</bdi>`).join(" · "));
+    const html = same ? th("ov.everything_else", { exit }) : th("ov.else_p", { proto: `<bdi>${esc(PROTO_TITLE[p])}</bdi>`, exit });
+    return `<div style="margin-top:10px">${html}</div>`;
+  }).join("");
+}
 function viewOverview() {
   const counts = {}, assigned = {};
   for (const c of S.clients) {
@@ -31,18 +50,18 @@ function viewOverview() {
     const dead = !u.enabled || !h.healthy || quotaSwitched(u);
     const na = assigned["up:" + u.id] || 0;
     const meta = [
-      `<span><bdi>${esc(u.endpoint || "")}</bdi></span>`,
+      `<span><bdi>${esc(exitServer(u))}</bdi></span>`,
       h.healthy ? `<span>${esc(u.kind === "socks5" ? t("ov.socks_ms", { ms: h.latency_ms ?? "?" }) : t("ov.handshake", { ago: fmtAge(h.handshake_age) }))}</span>` : "",
       acctOn() ? `<span>${esc(t("ex.month"))} ${arrows(u.traffic)}</span>`
         : h.rx != null && u.enabled ? `<span>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</span>` : "",
       acctOn() && !dead && (u.rate_down || u.rate_up || Math.max(...(u.speed || [0])) >= 12500) ? `<span>${speedHtml(u)}</span>` : "",
-      balOn() && u.balance ? `<span>⚖️ ${esc(t("ex.bal_clients", { n: u.bal_clients }))}</span>` : "",
-      dead ? `<span>${esc(na ? t("ov.assigned_now", { n: na }) : t("ov.traffic_goes"))} ${effChip(u.effective)}</span>` : "",
+      balCount(u) !== null ? `<span>⚖️ ${esc(t("ex.bal_clients", { n: balCount(u) }))}</span>` : "",
+      dead ? `<span>${esc(na ? t("ov.assigned_now", { n: na }) : t("ov.traffic_goes"))} ${insteadChip(u)}</span>` : "",
     ].join("");
     lines += track(dead ? "dead" : "", lineVar(u), `<h3><bdi>${esc(u.name)}</bdi></h3>${stateBadge(u)}`, meta,
       countHtml(u.num) + (u.enabled ? probeSide("up:" + u.id) : ""));
   }
-  lines += track("direct", "var(--direct)", `<h3>${esc(t("out.direct"))}</h3><span class="muted small">${esc(t("ov.direct_sub"))}</span>`,
+  lines += track("direct", "var(--direct)", `<h3>${esc(t("out.direct"))}</h3>`,
     acctOn() ? `<span>${esc(t("ex.month"))} ${arrows(S.direct_traffic)}</span>` : "", countHtml("direct") + probeSide("direct"));
   if (counts.block) lines += track("dead", "var(--block)", `<h3>${esc(t("ov.blocked"))}</h3>`, "", countHtml("block"));
 
@@ -58,48 +77,23 @@ function viewOverview() {
 
   return `
   <div class="ov-grid">
-    <div class="section-head ov-head ov-h1"><div><h2>${esc(t("ov.title"))}</h2><p class="muted small">${esc(t("ov.subtitle"))}</p></div>
+    <div class="section-head ov-head ov-h1"><div><h2>${esc(t("ov.title"))}</h2></div>
       <button class="btn" data-goto="exits" data-add>${esc(t("ov.add_exit"))}</button></div>
-    <div class="section-head ov-head ov-h2"><div><h2>${esc(t("ov.policy"))}</h2><p class="muted small">${esc(t("ov.policy_sub"))}</p></div>
+    <div class="section-head ov-head ov-h2"><div><h2>${esc(t("ov.policy"))}</h2></div>
       <button class="btn" data-goto="routing">${esc(t("btn.edit"))}</button></div>
     <div class="map-lines ov-c1">${lines}</div>
     <div class="ov-c2">
       <div class="panel panel-pad">
         ${rulesSummary(S.routing.rules)}
-        ${countryButtons()}
-        <div style="margin-top:10px">${!balOn() ? th("ov.everything_else", { exit: effChip(S.global_effective, S.routing.default) })
-          : balMembers().length ? th("ov.everything_bal", { exits: balMembers().map((id) => outChip("up:" + id)).join(" ") })
-          : th("ov.everything_bal_down", { exit: effChip(S.global_effective, S.routing.default) })}</div>
+        ${defaultLines()}
       </div>
       <div class="section-head" style="margin-top:20px"><h2>${esc(t("ov.log"))}</h2></div>
       <div class="panel panel-pad ov-log">${ev}</div>
     </div>
   </div>`;
 }
-/* Готовые правила стран (решение владельца 2026-11-19): пока общих правил нет совсем — «Применить для …» во всех
-   языках, первой страна языка интерфейса. Нажатие: список страны, список её доменов и два правила «Напрямую» (POST
-   /api/country-preset), и DNS на сервере включается: без него свой DNS страны не работает. Вопроса нет и при выданных
-   конфигах: включённый DNS на сервере перехватывает обычный DNS и прежних (П5, Л10.03). */
-const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };
-function countryButtons() {
-  if (S.routing.rules.length || !S.country_presets) return "";
-  const order = (COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).filter((cc) => S.country_presets[cc]);
-  return `<div class="cp-box">
-    <div class="cp-btns">${order.map((cc) => `<button class="btn sm" data-cp="${cc}">${esc(t("cp.apply_" + cc))}</button>`).join("")}</div></div>`;
-}
-async function applyCountry(cc, b) {
-  const pseudo = Object.assign([{ dns: S.country_presets[cc].dns }], { _cc: true });
-  $$("[data-cp]").forEach((x) => { x.disabled = true; });
-  try {
-    await api("POST", "country-preset", { cc, apply: true });
-    toast(t("cp.applied", { country: countryName(cc) }));
-    await panelDnsOn(pseudo);
-    await refresh();
-  } catch (e) {
-    toast(e.message, true);
-    $$("[data-cp]").forEach((x) => { x.disabled = false; });
-  }
-}
+/* Кнопок «Применить для России / Китая / Ирана» нет (владелец 2026-12-10 18:00; этап 2.4, часть 2е): пока правил нет —
+   строка «Правил нет…» и «Изменить» в заголовке; правила страны делаются в окне правила, как любые другие. */
 
 bind.overview = () => {
   // общий переход: закрывает вопрос в полосе сверху и прокручивает наверх; «Добавить выход» сразу открывает окно (П64)
@@ -108,5 +102,4 @@ bind.overview = () => {
     if (b.hasAttribute("data-add") && tab === "exits") editUpstream(null);
   });
   $$("[data-probe]").forEach((b) => b.onclick = () => runProbe(b.dataset.probe, render));
-  $$("[data-cp]").forEach((b) => b.onclick = () => applyCountry(b.dataset.cp, b));
 };

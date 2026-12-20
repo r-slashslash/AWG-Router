@@ -260,13 +260,14 @@ class StickyRulesetTest(unittest.TestCase):
 # ----------------------------------------------------------------- балансировка
 def feed_rates(b, rates: dict, now: float):
     """Установившиеся скорости: {(клиент, выход): (отдача, загрузка) в Мбит/с}."""
-    b.client_rate = {k: [v[0] * MB, v[1] * MB] for k, v in rates.items()}
+    b.client_avg = {k: [v[0] * MB, v[1] * MB] for k, v in rates.items()}
     per = {}
     for (_pk, out), v in rates.items():
         e = per.setdefault(out, [0.0, 0.0])
         e[0] += v[0] * MB
         e[1] += v[1] * MB
-    b.exit_rate = per
+    b.exits.avg = per
+    b.exits.extra.clear()
     b._last = now
 
 
@@ -308,24 +309,24 @@ class BalancerTest(unittest.TestCase):
         self.assertEqual(b.plan(self.M, ["k1", "k2", "k3"], t)["k1"], "a")     # перекос только начался
         feed_rates(b, rates, t + 60)
         self.assertEqual(b.plan(self.M, ["k1", "k2", "k3"], t + 60), {"k1": "a", "k2": "a", "k3": "b"})
-        feed_rates(b, rates, t + balance.SUSTAIN + 1)
-        got = b.plan(self.M, ["k1", "k2", "k3"], t + balance.SUSTAIN + 1)
+        feed_rates(b, rates, t + balance.HOLD + 1)
+        got = b.plan(self.M, ["k1", "k2", "k3"], t + balance.HOLD + 1)
         self.assertEqual(list(got.values()).count("b"), 2)                     # один активный переехал
         self.assertEqual(b.last_move["from"], "a")
         moved = b.last_move["pk"]
         # перекос не ушёл (старые соединения доживают) — следующий перенос не раньше STEP,
         # и того же клиента обратно — не раньше CLIENT_PAUSE
-        later = t + balance.SUSTAIN + 1 + balance.SUSTAIN + 5
+        later = t + balance.HOLD + 1 + balance.HOLD + 5
         b.assign[moved] = "a"
         feed_rates(b, rates, later)
-        b.plan(self.M, ["k1", "k2", "k3"], later - balance.SUSTAIN)
+        b.plan(self.M, ["k1", "k2", "k3"], later - balance.HOLD)
         got = b.plan(self.M, ["k1", "k2", "k3"], later)
         self.assertEqual(got[moved], "a")
 
     def test_no_move_when_quiet_or_no_gain(self):
         b = balance.Balancer()
         b.assign = {"k1": "a", "k2": "b"}
-        feed_rates(b, {("k1", "a"): (0.1, 1)}, 0)               # меньше BUSY_BPS
+        feed_rates(b, {("k1", "a"): (0.1, 1)}, 0)               # каналу не тесно
         for t in (0, 500, 1000):
             self.assertEqual(b.plan(self.M, ["k1", "k2"], t), {"k1": "a", "k2": "b"})
         # один тяжёлый клиент: перенос ничего не даст (на другом станет так же)
@@ -498,37 +499,6 @@ class RatesApiTest(unittest.TestCase):
 
 
 # ----------------------------------------------------------------- sniproxy
-class BucketTest(unittest.TestCase):
-    def test_rate_and_shared(self):
-        async def go():
-            b = sniproxy.Bucket(4_000_000)              # 4 МБ/с, запас 200 КБ
-            t0 = time.monotonic()
-            # два соединения берут по 600 КБ кусками по 100 КБ из одного бака
-            async def conn():
-                for _ in range(6):
-                    await b.take(100_000)
-            await asyncio.gather(conn(), conn())
-            return time.monotonic() - t0
-        dt = asyncio.run(go())
-        self.assertGreater(dt, 0.2)                      # (1,2 МБ − запас) / 4 МБ/с ≈ 0,25 с
-        self.assertLess(dt, 1.0)
-
-    def test_reload_keeps_buckets(self):
-        d = tempfile.mkdtemp()
-        p = os.path.join(d, "sni.json")
-        with open(p, "w") as f:
-            json.dump({"listen": "127.0.0.1", "rates": {"u1": [125000, 0]}}, f)
-        s = sniproxy.Sniffer(p)
-        self.assertEqual(set(s.buckets), {("u1", 0)})
-        b = s.buckets[("u1", 0)]
-        s.reload()
-        self.assertIs(s.buckets[("u1", 0)], b)            # та же скорость — бак тот же
-        with open(p, "w") as f:
-            json.dump({"listen": "127.0.0.1", "rates": {}}, f)
-        s.reload()
-        self.assertEqual(s.buckets, {})
-
-
 class NetsTest(unittest.TestCase):
     """Nets: поиск адреса соединения в списке CIDR панели (учёт трафика без совпадения по домену)."""
 
@@ -556,6 +526,20 @@ class NetsTest(unittest.TestCase):
         self.assertEqual([ip for ip in outside if ip in n], [])
 
 
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def close_listeners(s) -> None:
+    """Порт посредника, который открыло перечитывание (sync_listeners), — закрыть вместе с тестом (Ч0.01): иначе он висел до
+    сборки мусора, а соседний тест писал «Address already in use»."""
+    for sock, _ in s.listeners.values():
+        sock.close()
+    s.listeners.clear()
+
+
 class ReloadTest(unittest.TestCase):
     """Перечитывание настроек по SIGHUP (Sniffer.on_hup) не останавливает соединения."""
 
@@ -563,13 +547,15 @@ class ReloadTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.path = os.path.join(self.dir, "sni.json")
+        self.port = free_port()
         self.write({"listen": "127.0.0.1"})
         self.sniffer = sniproxy.Sniffer(self.path)
+        self.addCleanup(close_listeners, self.sniffer)
 
     def write(self, cfg) -> None:
         """Новый sni.json, как его пишет панель перед SIGHUP."""
         with open(self.path, "w") as f:
-            f.write(cfg if isinstance(cfg, str) else json.dumps(cfg))
+            f.write(cfg if isinstance(cfg, str) else json.dumps({"port": self.port, **cfg}))
 
     @staticmethod
     async def until(cond, timeout=20.0) -> bool:
@@ -634,7 +620,8 @@ class ReloadTest(unittest.TestCase):
         позже нового); в итоге действуют настройки второго SIGHUP.
         """
         s = self.sniffer
-        first, second = {"listen": "127.0.0.1", "clients": "10.8.0.0/24"}, {"listen": "127.0.0.1", "clients": "10.8.1.0/24"}
+        base = {"listen": "127.0.0.1", "port": self.port}
+        first, second = {**base, "clients": "10.8.0.0/24"}, {**base, "clients": "10.8.1.0/24"}
         started, release = threading.Event(), threading.Event()
         lock = threading.Lock()
         running = [0, 0]                                # [идёт сейчас, наибольшее число одновременно]
@@ -719,7 +706,7 @@ class ReloadTest(unittest.TestCase):
         Ожидание: после первого прежние настройки и запись "reload: ..."; после второго новые.
         """
         s = self.sniffer
-        good = {"listen": "127.0.0.1", "clients": "10.8.1.0/24"}
+        good = {"listen": "127.0.0.1", "port": self.port, "clients": "10.8.1.0/24"}
 
         async def go():
             """Битый файл, затем верный."""
@@ -727,7 +714,7 @@ class ReloadTest(unittest.TestCase):
                 self.write("{not json")
                 s.on_hup()
                 logged = await self.until(lambda: log.called)
-                kept = s.cfg == {"listen": "127.0.0.1"}
+                kept = s.cfg == {"listen": "127.0.0.1", "port": self.port}
                 self.write(good)
                 s.on_hup()
                 return logged, kept, await self.until(lambda: s.cfg == good), log.call_args_list[0].args[0]
@@ -775,194 +762,6 @@ class SniproxyProcessTest(unittest.TestCase):
         with open(f"/proc/{proc.pid}/limits") as f:
             soft_now = next(x.split()[3] for x in f if x.startswith("Max open files"))
         self.assertEqual(soft_now, str(hard))
-
-
-class SharedLimitTest(unittest.TestCase):
-    """Предел выхода SOCKS5 общий для туннеля (hev) и соединений посредника через прокси."""
-    CAP = 2_500_000.0            # 20 Мбит/с
-
-    def test_share(self):
-        self.assertEqual(sniproxy.share(self.CAP, 0), self.CAP)               # другая дорога молчит — всё
-        self.assertEqual(sniproxy.share(self.CAP, self.CAP), self.CAP / 2)    # обе качают — пополам
-        self.assertEqual(sniproxy.share(self.CAP, self.CAP * 0.3), self.CAP * 0.7)
-
-    def test_net_dev(self):
-        text = ("Inter-|   Receive                            |  Transmit\n"
-                " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets\n"
-                "    lo:     100       1    0    0    0     0          0         0      100       1 0 0 0 0 0 0\n"
-                " awgr1: 5000000    3000    0    0    0     0          0         0   200000    1500 0 0 0 0 0 0\n")
-        self.assertEqual(sniproxy.net_dev(text), {"lo": (100, 100), "awgr1": (5_000_000, 200_000)})
-
-    def sniffer(self, shared=True):
-        """Посредник с пределом загрузки u1 (shared: делится с туннелем) -> (посредник, путь sni.json)."""
-        return sniproxy.Sniffer(self.conf(self.conf_dict(shared))), self.path
-
-    def conf_dict(self, shared=True, rates=None, entries=None) -> dict:
-        """sni.json: rates по умолчанию — предел загрузки u1; entries — свои записи shared для u1."""
-        cfg = {"listen": "127.0.0.1", "rates": {"u1": rates or [0, self.CAP]}}
-        if shared:
-            cfg["shared"] = {"u1": entries or {"1": {"iface": "awgr1", "dev": "awgq1", "cap": self.CAP,
-                                                     "tc": shaping.cap_change("awgq1", 20)}}}
-        return cfg
-
-    def conf(self, cfg: dict) -> str:
-        """Пишет sni.json во временный каталог теста (один на тест) -> путь."""
-        if not hasattr(self, "path"):
-            d = tempfile.mkdtemp()
-            self.addCleanup(shutil.rmtree, d)
-            self.path = os.path.join(d, "sni.json")
-        with open(self.path, "w") as f:
-            json.dump(cfg, f)
-        return self.path
-
-    def test_tick_splits(self):
-        s, _ = self.sniffer()
-        b = s.buckets[("u1", 1)]
-        todo = s.share_tick({"awgr1": (0, 0)}, 0.0)
-        self.assertEqual([x[1] for x in todo], [self.CAP])                  # сначала туннелю весь предел
-        # туннель качает 20 Мбит/с, посредник молчит: баку — половина, туннелю — всё
-        rx = 0
-        for t in range(1, 12):
-            rx += int(self.CAP)
-            todo = s.share_tick({"awgr1": (rx, 0)}, float(t))
-        self.assertAlmostEqual(b.rate, self.CAP / 2, delta=self.CAP * 0.02)
-        # посредник тоже качает 10 Мбит/с — туннелю остаётся половина
-        for t in range(12, 24):
-            rx += int(self.CAP / 2)
-            b.total += int(self.CAP / 2)
-            todo = s.share_tick({"awgr1": (rx, 0)}, float(t))
-        st = s.share_state[("u1", 1)]
-        self.assertAlmostEqual(st["tc"], self.CAP / 2, delta=self.CAP * 0.05)
-        argv = [x.replace("{kbit}", "10000") for x in shaping.cap_change("awgq1", 20)]
-        self.assertEqual(argv[:9], ["tc", "class", "change", "dev", "awgq1", "parent", f"{shaping.HANDLE}:",
-                                    "classid", f"{shaping.HANDLE}:1"])
-        self.assertIn("10000kbit", argv)
-
-    def test_restore_on_reload_and_stop(self):
-        s, p = self.sniffer()
-        calls = []
-        s.tc_set = lambda d, bps, wait=True: calls.append((d["dev"], bps))
-        with open(p, "w") as f:
-            json.dump({"listen": "127.0.0.1", "rates": {"u1": [0, self.CAP]}}, f)
-        s.reload()                                              # выход больше не делится — весь предел туннелю
-        self.assertEqual(calls, [("awgq1", self.CAP)])
-        self.assertEqual(s.shared, {})
-        s2, _ = self.sniffer()
-        calls2 = []
-        s2.tc_set = lambda d, bps, wait=True: calls2.append((d["dev"], bps))
-        s2.restore()
-        self.assertEqual(calls2, [("awgq1", self.CAP)])
-
-    def test_no_bucket_no_sharing(self):
-        s, _ = self.sniffer()
-        self.assertIn(("u1", 1), s.shared)
-        d = tempfile.mkdtemp()
-        p = os.path.join(d, "sni.json")
-        with open(p, "w") as f:
-            json.dump({"listen": "127.0.0.1", "shared": {"u1": {"1": {"iface": "awgr1", "cap": 1, "tc": ["true"]}}}}, f)
-        self.assertEqual(sniproxy.Sniffer(p).shared, {})        # без предела в rates делить нечего
-
-    def test_shared_without_numeric_cap_ignored(self):
-        """Выход без числового предела не делится: иначе возврат предела туннелю упал бы на нём.
-
-        Вход: shared без cap, со строковым, логическим, нулевым и отрицательным cap.
-        Ожидание: ни один выход не попал в деление.
-        """
-        for cap in (None, "20", True, 0, -1):
-            with self.subTest(cap=cap):
-                entry = {"iface": "awgr1", "tc": ["true"], **({} if cap is None else {"cap": cap})}
-                p = self.conf(self.conf_dict(entries={"1": entry}))
-                self.assertEqual(sniproxy.Sniffer(p).shared, {})
-
-    def test_restore_on_hup(self):
-        """SIGHUP убрал выход из деления: туннель получает весь предел, tc ждётся вне цикла событий.
-
-        Вход: посредник делит предел u1; новый sni.json без shared; on_hup.
-        Ожидание: tc поставлен на весь предел, процесс tc дождались не в потоке цикла, деления больше нет.
-        """
-        s, _ = self.sniffer()
-        proc = object()
-        reaped = []
-        self.conf(self.conf_dict(shared=False))
-
-        async def go():
-            """SIGHUP и ожидание, пока процесс tc не дождутся."""
-            with mock.patch.object(s, "tc_set", return_value=proc) as tc_set, \
-                    mock.patch.object(s, "_reap", side_effect=lambda p: reaped.append((p, threading.current_thread()))):
-                s.on_hup()
-                await ReloadTest.until(lambda: reaped)
-            return tc_set.call_args_list
-        calls = asyncio.run(go())
-        self.assertEqual([(c.args[0]["dev"], c.args[1]) for c in calls], [("awgq1", self.CAP)])
-        self.assertEqual([p for p, _ in reaped], [proc])
-        self.assertIsNot(reaped[0][1], threading.main_thread())
-        self.assertEqual(s.shared, {})
-
-    def test_share_skips_exit_dropped_during_tc(self):
-        """Пока деление ждёт tc одного выхода, SIGHUP убрал из деления другой: ему доля уже не ставится.
-
-        Вход: делятся обе стороны u1; во время ожидания первого tc настройки меняются на «без shared»
-        (туннель второй стороны уже получил весь предел от перечитывания).
-        Ожидание: поставлена доля только первой стороне; запоздалая доля второй не урезает туннель.
-        """
-        entries = {str(i): {"iface": "awgr1", "dev": f"awgq{i}", "cap": self.CAP, "tc": shaping.cap_change(f"awgq{i}", 20)}
-                   for i in (0, 1)}
-        s = sniproxy.Sniffer(self.conf(self.conf_dict(rates=[self.CAP, self.CAP], entries=entries)))
-        dropped = sniproxy.load(self.conf(self.conf_dict(shared=False, rates=[self.CAP, self.CAP])))
-        proc = object()
-
-        async def go():
-            """Одно деление; перечитывание случается во время ожидания первого tc."""
-            with mock.patch.object(s, "tc_set", return_value=proc) as tc_set, \
-                    mock.patch.object(s, "_reap", side_effect=lambda p: s.apply(dropped)):
-                await s.share_once({"awgr1": (0, 0)}, 0.0)
-            return [c.args[0]["dev"] for c in tc_set.call_args_list]
-        self.assertEqual(asyncio.run(go()), ["awgq0"])
-
-    def test_changed_share_restarts_rate_state(self):
-        """Предел выхода изменился: скорости для деления считаются заново, а не от старого бака.
-
-        Вход: одно деление; затем те же настройки (состояние остаётся) и настройки с другим пределом.
-        Ожидание: при тех же настройках состояние деления сохранено, при новом пределе сброшено
-        (новый бак начинает счёт с нуля, старое состояние дало бы отрицательную скорость).
-        """
-        s, _ = self.sniffer()
-        s.share_tick({"awgr1": (0, 0)}, 0.0)
-        s.apply(sniproxy.load(self.conf(self.conf_dict())))
-        self.assertIn(("u1", 1), s.share_state)
-        half = {"1": {"iface": "awgr1", "dev": "awgq1", "cap": self.CAP / 2, "tc": shaping.cap_change("awgq1", 10)}}
-        s.apply(sniproxy.load(self.conf(self.conf_dict(rates=[0, self.CAP / 2], entries=half))))
-        self.assertNotIn(("u1", 1), s.share_state)
-
-    def test_engine_passes_only_socks_with_limits(self):
-        from types import SimpleNamespace
-        st = panel.store.snapshot()
-        socks_id = exits.add_upstream(Req({"name": "S", "config": "socks5://198.51.100.77:1080",
-                                          "rate_down": 20}))["id"]
-        awg_id = exits.add_upstream(Req({"name": "A", "config": UP.format(n=41), "rate_down": 20}))["id"]
-        try:
-            st = panel.store.snapshot()
-            e = panel.engine
-            saved = dict(e.rt)
-            for uid in (socks_id, awg_id):
-                u = store_mod.Store.upstream(st, uid)
-                e.rt[uid] = SimpleNamespace(num=u["num"], iface=f"awgr{u['num']}", target_key="k")
-            rates = {socks_id: [0, 2_500_000], awg_id: [0, 2_500_000]}
-            got = e._sni_shared(st, rates)
-            self.assertEqual(set(got), {socks_id})
-            n = store_mod.Store.upstream(st, socks_id)["num"]
-            self.assertEqual(got[socks_id]["1"]["dev"], f"awgq{n}")
-            self.assertEqual(got[socks_id]["1"]["iface"], f"awgr{n}")
-            self.assertNotIn("0", got[socks_id])                 # отдача без предела — не делится
-            e._sni_shared_devs = {f"awgq{n}"}
-            e._shape[f"awgq{n}"] = "h"
-            e._stop_sni()                                        # посредник остановлен — очередь заново
-            self.assertNotIn(f"awgq{n}", e._shape)
-        finally:
-            e.rt.clear()
-            e.rt.update(saved)
-            for uid in (socks_id, awg_id):
-                exits.del_upstream(Req({"replace": "direct"}), uid)
 
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

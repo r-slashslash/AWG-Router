@@ -1,10 +1,7 @@
 """Выходы через прокси SOCKS5.
 
-Трафик клиентов в SOCKS5 переводит hev-socks5-tunnel (MIT, github.com/heiher/hev-socks5-tunnel):
-он создаёт в сети сервера AWG интерфейс awgrN (TUN) и всё, что в него попадает, отправляет
-через прокси — TCP командой CONNECT, UDP через UDP ASSOCIATE. Дальше всё как у выходов AWG:
-метка fwmark → своя таблица маршрутизации → default dev awgrN. Собственные соединения
-hev-socks5-tunnel к прокси без метки и идут напрямую, поэтому в петлю не попадают.
+Трафик клиентов в SOCKS5 переводит программа панели (socksout.py, этап 3.1; движок — engine/sox.py): TCP — командой CONNECT,
+UDP — через UDP ASSOCIATE. Здесь — адрес прокси и его проверка.
 
 Здоровье выхода: раз в минуту панель подключается к прокси сама, проходит вход по логину,
 просит соединение с 1.1.1.1:443 (или 8.8.8.8:443) и посылает туда начало TLS-рукопожатия.
@@ -24,9 +21,9 @@ import time
 from .awgconf import ConfigError, resolve_host
 from .i18n import Msg
 
-HEV = "hev-socks5-tunnel"
 CHECK_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
 CHECK_EVERY = 60
+CHECK_DOWN = 15             # с: лежащий прокси — чаще: снова доступен — выход возвращается сразу, а не до минуты спустя
 CHECK_RETRY = 6             # с: неудачная проверка рабочего прокси повторяется; лежит — после двух неудач подряд (Л3.13)
 CHECK_FRESH = 200           # результат проверки старше — выход считается неработающим
 
@@ -36,39 +33,13 @@ REPLY = {1: "general failure", 2: "not allowed by ruleset", 3: "network unreacha
 
 
 def resolve(host: str, timeout: float | None = None) -> str:
-    """Адрес прокси для hev-socks5-tunnel (имя он не разрешает): IPv4, если есть, иначе IPv6. С пределом
+    """Адрес прокси для программы выходов (имя она не разрешает): IPv4, если есть, иначе IPv6. С пределом
     времени (awgconf.resolve_host): разбор идёт в проходе движка под его блокировкой, и молчащий DNS
     держал бы десятки секунд и проход, и выдачу конфигов, и личные страницы клиентов."""
     try:
         return resolve_host(host, timeout)
     except ConfigError:
         raise SocksError(Msg("socks.resolve", host=host)) from None
-
-
-def _yq(s: str) -> str:
-    """Строка для YAML в одинарных кавычках."""
-    return "'" + str(s).replace("'", "''") + "'"
-
-
-def hev_config(iface: str, num: int, server_ip: str, s: dict, mark: int = 0) -> str:
-    """Настройки hev-socks5-tunnel. mark (1.25.0) — метка его сокетов к прокси: с какого исходящего адреса сервера."""
-    lines = [
-        "tunnel:",
-        f"  name: {_yq(iface)}",
-        "  mtu: 8500",
-        f"  ipv4: {_yq(f'169.254.200.{num}')}",
-        "socks5:",
-        f"  address: {_yq(server_ip)}",
-        f"  port: {int(s['port'])}",
-        "  udp: 'udp'",
-    ]
-    if s.get("user"):
-        lines += [f"  username: {_yq(s['user'])}", f"  password: {_yq(s.get('password', ''))}"]
-    if mark:
-        lines.append(f"  mark: {int(mark)}")
-    # log-file — явно: новые версии hev (2.10+) по умолчанию не пишут никуда, а причину отказа панель читает из его вывода
-    lines += ["misc:", "  log-file: stderr", "  log-level: warn", "  connect-timeout: 10000", "  limit-nofile: 65535"]
-    return "\n".join(lines) + "\n"
 
 
 class SocksError(Exception):
@@ -88,7 +59,7 @@ def _recv(s: socket.socket, n: int) -> bytes:
 
 
 def _connect(host: str, port: int, timeout: float, mark: int = 0) -> socket.socket:
-    """Соединение с прокси; mark — метка сокета (SO_MARK): тот же путь, что у hev с этого исходящего адреса."""
+    """Соединение с прокси; mark — метка сокета (SO_MARK): тот же путь, что у программы выходов с этого исходящего адреса."""
     if not mark:
         return socket.create_connection((host, port), timeout=timeout)
     last = None
@@ -170,15 +141,47 @@ def connect_check(host: str, port: int, user: str = "", password: str = "",
         s.close()
 
 
+BURST_WAIT = 2.5            # с: по шагам прокси уже ответил, а на пачку молчит столько (или втрое дольше прежнего) — не понимает
+
+
+def burst_check(host: str, port: int, user: str = "", password: str = "", target: tuple[str, int] = CHECK_TARGETS[0],
+                timeout: float = BURST_WAIT, mark: int = 0) -> bool | None:
+    """Понимает ли прокси приветствие, логин и запрос одной отправкой (свои выходы, socksout.py: соединение открывается на две
+    дороги до прокси быстрее; microsocks, например, не понимает). Отказ в самом запросе — тоже понял. None — не узнать:
+    прокси не подключился или не сказал ни слова."""
+    u, p = user.encode(), password.encode()
+    data = (b"\x05\x01\x02\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p if user else b"\x05\x01\x00")
+    data += b"\x05\x01\x00\x01" + socket.inet_aton(target[0]) + struct.pack("!H", target[1])
+    need, got = (6 if user else 4), b""
+    try:
+        with _connect(host, port, timeout, mark) as s:
+            end = time.monotonic() + timeout
+            s.sendall(data)
+            while len(got) < need:
+                s.settimeout(max(0.01, end - time.monotonic()))
+                part = s.recv(need - len(got))
+                if not part:
+                    break
+                got += part
+    except OSError:
+        pass
+    if len(got) < 2 or got[0] != 5:
+        return None
+    return len(got) == need and got[1] == (2 if user else 0) and (not user or got[3] == 0) and got[-2] == 5
+
+
 def check(conf: dict) -> dict:
     """Проверка выхода: {"ok", "ms", "error", "at"}. Успех — если хоть одна цель ответила из-за
-    прокси (не просто открыла соединение, см. `connect_check(data=True)`)."""
+    прокси (не просто открыла соединение, см. `connect_check(data=True)`). conf["burst"] — узнать заодно, понимает ли прокси
+    пачку: ответ — в "burst" (burst_check)."""
     err = None
     for target in CHECK_TARGETS:
         try:
             ms = connect_check(conf["host"], conf["port"], conf.get("user", ""),
                                conf.get("password", ""), target, data=True, mark=int(conf.get("mark") or 0))
-            return {"ok": True, "ms": ms, "error": None, "at": time.time()}
+            more = {"burst": burst_check(conf["host"], conf["port"], conf.get("user", ""), conf.get("password", ""), target,
+                                         max(BURST_WAIT, 3 * ms / 1000), int(conf.get("mark") or 0))} if conf.get("burst") else {}
+            return {"ok": True, "ms": ms, "error": None, "at": time.time(), **more}
         except SocksError as e:
             err = e.msg
             if e.msg.key in ("socks.unreachable", "socks.not_socks5", "socks.auth_failed",
@@ -191,7 +194,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def check_in(t, conf: dict, ip: str, timeout: int = 30) -> dict:
-    """check() из сети сервера AWG — оттуда, откуда к прокси ходит hev-socks5-tunnel (1.22.0). Из сети панели
+    """check() из сети сервера AWG — оттуда, откуда к прокси ходит программа выходов (1.22.0). Из сети панели
     проверка ошибалась: прокси на 127.0.0.1 самого VPS «работал», хотя из контейнера сервера его не видно, и
     наоборот. Имя прокси разобрано заранее (ip): в чужой сети может не быть DNS. Пароль — через stdin, не в
     командной строке (её видят все процессы)."""
@@ -207,7 +210,8 @@ def check_in(t, conf: dict, ip: str, timeout: int = 30) -> dict:
         err = Msg(err["$t"], **(err.get("p") or {}))
     elif not d.get("ok"):
         err = err or Msg("socks.unreachable", error=(p.stderr or "no answer").strip()[:120])
-    return {"ok": bool(d.get("ok")), "ms": d.get("ms"), "error": None if d.get("ok") else err, "at": time.time()}
+    return {"ok": bool(d.get("ok")), "ms": d.get("ms"), "error": None if d.get("ok") else err, "at": time.time(),
+            **({"burst": d["burst"]} if "burst" in d else {})}
 
 
 def main() -> None:

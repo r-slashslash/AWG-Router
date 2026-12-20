@@ -171,31 +171,8 @@ class AllowedIpsPiecesTest(unittest.TestCase):
             self.clean(", ".join(["10.8.1.2/32", *eights[:128]]), ", ".join(["10.8.1.3/32", *eights[128:]]))
 
 
-# ------------------------------------------------- Т2: таблица «фильтра по DNS» после сброса правил
-class DomTableAfterFlushTest(unittest.TestCase):
-    """Правила на сервере сбросили целиком (служба nftables, `nft flush ruleset`): проход ставит заново таблицу панели — и
-    в том же проходе таблицу «фильтра по DNS» (awgr_dom, force). Иначе ключ цели тот же, и набор не ставился до
-    перезапуска панели: сайты из правил по доменам шли по «По умолчанию», с «Напрямую» — мимо выхода. Ловит мутацию
-    A30 проверки Т."""
-
-    def setUp(self):
-        from tests import test_v126_l
-        self.t = test_v126_l.DomTableEngineTest("test_once_per_target_and_again_after_a_reset")
-        self.t.setUp()
-        self.addCleanup(self.t.doCleanups)
-
-    def test_same_pass_after_a_flush(self):
-        t = self.t
-        t.st()
-        with mock.patch.object(t.e, "_sync_dns"):
-            t.o.reconcile(t.t)
-            first = len(t.applied())
-            self.assertGreaterEqual(first, 1)
-            t.o.table["present"] = False                    # таблицы панели не стало — сбросили всё
-            t.set_present = False
-            t.o.reconcile(t.t)
-        self.assertEqual(len(t.applied()), first + 1)
-
+# ------------------------------------------------- Т2: таблица «фильтра по DNS» после сброса правил — фильтр убран в
+# 1.27.0 (этап 2.3, часть 2), тест ушёл вместе с ним
 
 
 # ------------------------------------------------- Т7, О1, Т4, Т14: контейнер приложения AmneziaVPN
@@ -285,11 +262,11 @@ class AppGateTest(AppFixture):
         self.exited(137)
         self.order.clear()
         system.start_app_container()
-        self.assertEqual(self.order[:2], [("nft", "nft -f"), ("docker", "start")])
-        cmd, text = self.runs[0]
+        self.assertEqual(self.order[:3], [("nft", "nft list"), ("nft", "nft -f"), ("docker", "start")])
+        cmd, text = self.runs[1]
         self.assertEqual(cmd[:5], ["nsenter", "-t", "1", "-n", "--"])           # сеть хоста
         self.assertIn("udp dport @ports fib daddr type local drop", text)     # только на сам сервер (А10)
-        self.assertIn(f"37810 timeout {system.GATE_SECS}s", text)               # сам откроется, если панель упадёт
+        self.assertIn("ports { 37810 }", text)                 # без срока: упади панель — закрыт, пока она не вернётся (Ч2а3.03)
         self.assertIn("priority raw", text)                                      # раньше DNAT Docker
         system.gate_open()
         self.assertEqual(self.runs[-1][0][5:], ["nft", "delete", "table", "inet", system.GATE_TABLE])
@@ -318,7 +295,7 @@ class AppGateTest(AppFixture):
         self.exited(137)
         system.start_app_container()
         with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
-            f.write(self.runs[0][1])
+            f.write(self.runs[1][1])
         self.addCleanup(os.unlink, f.name)
         p = subprocess.run(["unshare", "-n", "nft", "-c", "-f", f.name], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -350,7 +327,7 @@ class AppRollbackTest(unittest.TestCase):
 
     def test_installer_marks_before_putting_it_back(self):
         src = read("install.sh")
-        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        upd = src[src.index('fetch_code "$_new" || exit 1'):src.index("_args=()")]
         self.assertLess(upd.index('date +%s > "$_target/data/installing"'), upd.index('app_autostart_back "$_target"'))
         self.assertEqual(selfupdate.INSTALLING, os.path.join(config.DATA_DIR, "installing"))   # та же отметка
 
@@ -645,7 +622,25 @@ class ContainerWordingTest(unittest.TestCase):
             self.assertEqual(len(lines), 2, name)                       # ссылка vpn:// и QR-код на устройстве клиента
             self.assertTrue(all("vpn://" in ln or "QR" in ln or "二维码" in ln for ln in lines), name)
         self.assertNotIn("AmneziaVPN", read("release-notes", "v1.26.0.md"))
+        self.assertNotIn("AmneziaVPN", read("release-notes", "v1.27.0.md"))
         self.assertNotIn("AmneziaVPN", read("docs", "ARCHITECTURE.md"))
+
+    def test_public_files(self):
+        """Ч5.09 (решения Ч, часть 9): SECURITY.md, пример настроек, compose и форма issue — те же слова. Приложения на
+        устройстве остаются одной строкой «не входит» SECURITY.md, на каждом языке."""
+        import re
+        for path in ((".env.example",), ("docker-compose.yml",), (".github", "ISSUE_TEMPLATE", "bug_report.yml")):
+            self.assertNotRegex(read(*path), r"(?i)amneziavpn|amnezia container", path)
+        sec = read("SECURITY.md")
+        self.assertNotRegex(sec, r"(?i)amnezia container|контейнер amnezia\b|amnezia 容器|کانتینر amnezia\b")
+        self.assertEqual(len(re.findall("AmneziaVPN", sec)), 4)
+        self.assertNotIn("amnezia-awg2", sec)                          # образ один на всё: панели
+        # о прокси, чей порт может быть открыт интернету, сообщать нужно: он назван в «Scope» каждого языка
+        parts = re.split(r'<a id="', sec)
+        self.assertEqual(len(parts), 4)
+        for part in parts:
+            self.assertIn("SOCKS5", part)
+            self.assertIn("WireGuard", part.replace("AmneziaWG", ""))
 
 
 if __name__ == "__main__":

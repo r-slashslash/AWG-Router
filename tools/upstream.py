@@ -3,7 +3,7 @@
 Запуск: python3 tools/upstream.py [--out <папка>]
 
 Dependabot обновляет действия workflow и образы в FROM, но не исходники, которые Dockerfile скачивает по хешу
-коммита (amneziawg-go, amneziawg-tools, hev-socks5-tunnel), и не образ lego из ARG. Скрипт берёт закреплённые
+коммита (amneziawg-go, amneziawg-tools, wireguard-tools), и не образ lego из ARG. Скрипт берёт закреплённые
 версии из Dockerfile, спрашивает у их репозиториев список тегов (`git ls-remote --tags`) и печатает, что вышло
 новее. Сам ничего не обновляет. С --out пишет в папку `title` и `body.md` для issue (только если есть что
 сказать); это делает еженедельный `.github/workflows/upstream.yml`.
@@ -26,7 +26,7 @@ TITLE = "New upstream versions"
 PROGRAMS = (
     ("amneziawg-go", "https://github.com/amnezia-vpn/amneziawg-go", "AWG_GO_REF", "AWG_GO_SHA"),
     ("amneziawg-tools", "https://github.com/amnezia-vpn/amneziawg-tools", "AWG_TOOLS_REF", "AWG_TOOLS_SHA"),
-    ("hev-socks5-tunnel", "https://github.com/heiher/hev-socks5-tunnel", "HEV_REF", "HEV_SHA"),
+    ("wireguard-tools", "https://github.com/WireGuard/wireguard-tools", "WG_TOOLS_REF", "WG_TOOLS_SHA"),
     ("lego", "https://github.com/go-acme/lego", "LEGO_IMAGE", None),
 )
 
@@ -37,17 +37,17 @@ INSTALL_PROGRAMS = (
     ("docker-buildx", "https://github.com/docker/buildx", "BUILDX_VERSION"),
 )
 
-# Версии, которые проверены и сознательно не взяты: о них issue не напоминает (о более новых — напоминает)
-SKIP = {
-    "hev-socks5-tunnel": {"2.20.0"},
-}
+# Версии, которые проверены и сознательно не взяты: о них issue не напоминает (о более новых — напоминает). {программа: {версии}}
+SKIP: dict[str, set[str]] = {}
 
 # Что сказать в issue о новой версии программы
 NOTES = {
-    "amneziawg-go": "AmneziaWG versions are the same in `Dockerfile` and `awg-server/Dockerfile`.",
-    "amneziawg-tools": "AmneziaWG versions are the same in `Dockerfile` and `awg-server/Dockerfile`.",
-    "hev-socks5-tunnel": "2.20.0 was slower under a speed limit (hev-socks5-core `8e3b4cd`): before updating, "
-                         "look at the speed lines of `domains_socks_e2e` in net-tests.",
+    "amneziawg-go": "One image for everything (1.27.0): the panel, our own AmneziaWG container and the router run this "
+                    "build; the network tests run the real tunnel.",
+    "amneziawg-tools": "One image for everything (1.27.0): the panel, our own AmneziaWG container and the router run this "
+                       "build (`awg` is also copied to the host in host mode).",
+    "wireguard-tools": "The WireGuard input (1.27.0) and the host service run this build; the network tests run the real "
+                       "`wg` and `wg-quick`.",
     "lego": "The image is pinned by digest: take the new tag's digest from Docker Hub (`goacme/lego`).",
     "docker-compose": "Pinned in `install.sh` (`COMPOSE_VERSION` and `plugin_sum`): take the sums of every "
                       "`docker-compose-linux-*` from the release's `checksums.txt`.",

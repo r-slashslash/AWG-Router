@@ -72,10 +72,10 @@ class SniDirectTest(unittest.TestCase):
 
         sock = Direct(fileno=conn.detach())
         browser.sendall(b"GET / HTTP/1.1\r\nHost: site.test\r\n\r\n")
-        with mock.patch.object(sniproxy, "direct_socket") as ds, mock.patch.object(sniproxy, "socks_connect") as sc:
+        with mock.patch.object(sniproxy, "direct_socket") as ds, mock.patch.object(s.exits, "give") as give:
             asyncio.run(s.client(sock))
         ds.assert_not_called()
-        sc.assert_not_called()
+        give.assert_not_called()
         self.assertEqual((s.stats["conns"], s.stats["active"], s.stats["errors"]), (0, 0, 0))
         self.assertEqual(s.stats["direct"], 1)
         browser.settimeout(3)
@@ -230,7 +230,7 @@ class EnginePendingTest(unittest.TestCase):
     def test_awg_exits_wait_and_socks_do_not(self):
         from test_v115 import conf
         e = self.e
-        st = {"upstreams": [{"id": "ua", "name": "A", "num": 1, "config": conf("203.0.113.7:51820")},
+        st = {"upstreams": [{"id": "ua", "name": "A", "num": 1, "config": conf("203.0.113.7:51820", awg=True)},
                             {"id": "us", "name": "S", "num": 2, "config": "socks5://203.0.113.8:1080"}]}
         t = mock.Mock(key="k", pid=1)
         e.rt, e._up_fail = {}, {}

@@ -1,0 +1,273 @@
+"""Общий потолок памяти TCP у программы, которая ведёт соединения с двух сторон (1.27.0, этап 3.1, часть 3а; решение 10 —
+журнал владельца 2026-12-19). Только стандартная библиотека, из панели не импортирует ничего.
+
+Запас памяти под данные TCP у ядра один на весь сервер (`tcp_mem`; на 1 ГБ — 38–77 МБ). Программа, которая принимает
+соединение клиента и открывает своё, держит в ядре две очереди на каждое: принятое, но ещё не прочитанное, и отправленное, но
+ещё не подтверждённое, — до десяти мегабайт у одной быстрой загрузки. Запас кончился — ядро сжимает окна и бросает пакеты у
+**всех** соединений сервера, а не только у этой программы (замер части 1).
+
+Правило. Пока программа вместе со всеми своими соединениями помещается в свою долю, ядро само подбирает каждому размер
+очередей, как обычно: одна загрузка получает всё. Не помещается — считается уровень L: соединению, которому хватает меньше
+L, не мешает ничто, остальным — не больше L, а вместе — ровно доля (так наливают воду в сосуды разной глубины). Постоянный
+размер на соединение не годится: одной загрузке он мал (на тестовом VPS — вдвое медленнее), тысяче — велик. И всегда: принятое,
+которое только лежит (клиент медленнее прокси), убирается — у медленного клиента быстрый прокси наполнял мегабайты.
+Открылась сотня соединений разом — тесно (на каждое меньше ROOMY): окна сразу малые, растим их мы, а не ядро, и только в то,
+что свободно; посмотри мы позже, они уже заняли бы всё, а забрать принятое назад нельзя.
+Доля — половина нижней границы `tcp_mem`, но не больше того, что оставили другие программы сервера (`/proc/net/sockstat`
+считает всех): до границы, за которой ядро начинает сжимать, не доходит никто.
+
+Занятое соединением — SO_MEMINFO (байты вместе с накладными ядра: мелкие пакеты занимают втрое больше своих данных).
+Смотреть — только те соединения, где что-то шло с прошлого раза, и те, где уже лежит много (пропавший телефон не читает, а
+очередь к нему стоит). Предел ставится на очередь (SO_RCVBUF, SO_SNDBUF) и снимается, когда снова всем хватает."""
+from __future__ import annotations
+
+import socket
+import struct
+import time
+
+SO_MEMINFO = 55
+SO_BUF_LOCK = 72                  # ядро 5.14+: вернуть ядру подбор размера очереди
+SO_FORCE = (33, 32)               # SO_RCVBUFFORCE, SO_SNDBUFFORCE — мимо net.core.*mem_max (нужен CAP_NET_ADMIN)
+SO_PLAIN = (socket.SO_RCVBUF, socket.SO_SNDBUF)
+PLAIN_MAX = 212_992               # больше без этого права ядро молча не даёт (net.core.wmem_max как у всех)
+PAGE = 4096
+SHARE = 0.5                       # доля нижней границы tcp_mem — нашим соединениям
+SAFE = 0.8                        # а все программы вместе — не выше этой части границы
+LEAST = 0.125                     # но нам — не меньше: чужая память не останавливает выход совсем
+ROOMY = 1 << 20                   # на соединение приходится меньше — тесно
+SMALL = 65536                     # соединение, где лежит меньше, без движения не смотрим
+L_MIN = 16384                     # меньше не сжимаем: окно в несколько пакетов ещё работает
+KEEP = 131_072                    # принятого, которое другая сторона ещё не забрала, столько может лежать всегда
+HOLD, LAG = 0.5, 0.3              # лишнее — то, что пролежало столько секунд и больше, чем она забирает за столько
+GENTLE = 0.25                     # за раз уменьшать на столько от прочитанного
+STEP = 8192                       # ради меньшего предел не двигать
+EVERY, SOON = 0.1, 0.025          # как часто смотреть, пока что-то идёт; занято больше трети доли — чаще: за 0,1 с
+                                  # быстрая сеть кладёт десятки мегабайт
+DUTY = 20                         # и не чаще, чем раз в столько затрат процессора на сам просмотр (тысячи соединений)
+PRESSED, EMPTY = 0.7, 0.3         # очередь занята на столько — соединению мало того, что есть; почти пуста — мешает окно
+INF = float("inf")
+
+
+def low_bound(tcp_mem=None, meminfo: str = "/proc/meminfo") -> int:
+    """Нижняя граница tcp_mem в байтах. В сети маршрутизатора файла /proc/sys/net/ipv4/tcp_mem нет (он один на машину и виден
+    только в её основной сети) — числа передаёт панель; нет и их — как считает ядро при запуске: 3/64 памяти."""
+    try:
+        low = int(tcp_mem[0]) * PAGE
+        if low > 0:
+            return low
+    except (TypeError, ValueError, IndexError):
+        pass
+    try:
+        with open("/proc/sys/net/ipv4/tcp_mem") as f:
+            return int(f.read().split()[0]) * PAGE
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        with open(meminfo) as f:
+            return int(f.readline().split()[1]) * 1024 * 3 // 64
+    except (OSError, ValueError, IndexError):
+        return 32 << 20
+
+
+def in_use(path: str = "/proc/net/sockstat") -> int | None:
+    """Сколько памяти TCP занято на всей машине (во всех её сетях), байт; None — не узнать."""
+    try:
+        with open(path) as f:
+            for ln in f:
+                if ln.startswith("TCP:"):
+                    w = ln.split()
+                    return int(w[w.index("mem") + 1]) * PAGE
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def level(wants: list, room: float) -> float | None:
+    """Уровень L, при котором сумма min(x, L) равна room. None — помещаются все, ограничивать некого."""
+    left = float(room)
+    wants = sorted(wants)
+    for i, x in enumerate(wants):
+        n = len(wants) - i
+        if x * n > left:
+            return left / n
+        left -= x
+    return None
+
+
+class Ceiling:
+    """Потолок одной программы. Соединение — любой объект с полями socks (его сокеты), took (сколько байт прочитано из каждого с
+    прошлого просмотра), hot (False), closed и pace(номер сокета, байт/с — с какой скоростью из него читали); программа зовёт
+    add(), когда у соединения с hot == False что-то прошло. recv=False — очередь приёма не трогать (программа без CAP_NET_ADMIN,
+    вход SOCKS5: вернуть прежнее окно было бы нечем), только отправку."""
+
+    def __init__(self, later, tcp_mem=None, usage=in_use, now=time.monotonic, cpu=time.thread_time, recv: bool = True):
+        self.later, self.usage, self.now, self.cpu, self.recv = later, usage, now, cpu, recv
+        self.low = low_bound(tcp_mem)
+        self.hot: list = []
+        self.big: set = set()
+        self.idle: dict = {}          # сокет → [с какого времени смотрим, меньше всего в очереди приёма, размер без лишнего,
+                                      # прочитано с тех пор, как его уменьшали, прочитано с начала просмотра]
+        self.tight: dict = {}         # (сокет, 0 приём | 1 отправка) → размер, который у очереди был до нашего предела
+        self.total = 0                # занято нашими соединениями в прошлый просмотр
+        self.peak = 0
+        self.L: float | None = None
+        self.busy = self.fresh = 0    # соединений, где что-то шло, в прошлый просмотр и открытых после него
+        self.each = INF               # тесно — сколько приходится на одно соединение, иначе INF
+        self.grant = 0.0              # тесно — насколько сейчас может вырасти одна очередь приёма
+        self.armed, self.at = False, now()
+
+    def set_low(self, tcp_mem) -> None:
+        self.low = low_bound(tcp_mem)
+
+    def add(self, s) -> None:
+        s.hot = True
+        self.hot.append(s)
+        if not self.armed:
+            self.armed, self.at = True, self.now()
+            self.later(EVERY, self.tick)
+
+    def open(self, sk) -> None:
+        """Соединение с прокси открылось. Вместе с теми, что открылись только что, на сервере тесно — окно сразу малое, растёт по
+        мере надобности (tick): сотня загрузок разом набирала всё, что есть, раньше, чем мы посмотрим, — ядро растит окно вдвое
+        за каждый оборот."""
+        if not self.recv:
+            return
+        self.fresh += 1
+        each = self.low * SHARE / (self.busy + self.fresh)
+        if each < ROOMY and self._set(sk, 0, int(max(2 * L_MIN, min(KEEP, each / 2)))):
+            self.tight[(sk, 0)] = ROOMY * 4
+
+    def forget(self, s) -> None:
+        """Соединение закрывается: его сокетов больше нет."""
+        self.big.discard(s)
+        for sk in s.socks:
+            self.leave(sk)
+
+    def leave(self, sk) -> None:
+        self.idle.pop(sk, None)
+        if self.tight:
+            self.tight.pop((sk, 0), None)
+            self.tight.pop((sk, 1), None)
+
+    def spare(self, sk, used: int, buf: int, took: int, now: float) -> float:
+        """Размер очереди приёма без лишнего. Лишнее — то, меньше чего в ней не бывало за последние HOLD секунд, и больше, чем
+        другая сторона забирает за LAG: убрать его она не заметит, ей всегда есть что отдать (так узнаёт лишнюю очередь CoDel ядра)."""
+        x = self.idle.setdefault(sk, [now, used, INF, 0, 0])
+        x[1] = min(x[1], used)
+        x[3] += took
+        x[4] += took
+        dt = now - x[0]
+        if dt >= HOLD:
+            keep = max(KEEP, x[4] / dt * LAG)
+            x[:3] = now, used, (max(2 * KEEP, buf - x[1] + keep) if x[1] > keep else INF)
+            x[4] = 0
+        return x[2]
+
+    def room(self) -> float:
+        """Сколько можно занять нашим соединениям вместе, байт."""
+        used = self.usage()
+        others = max(0, used - self.total) if used is not None else 0
+        return max(self.low * LEAST, min(self.low * SHARE, self.low * SAFE - others))
+
+    def tick(self) -> None:
+        # затраты — временем процессора, а не по часам: сервер занят целиком — просмотр то и дело прерывают, и по часам он вышел бы
+        # вдесятеро дороже, а смотреть реже нельзя именно тогда
+        t0, c0 = self.now(), self.cpu()
+        dt, self.at, self.armed = max(t0 - self.at, SOON / 2), t0, False
+        todo = self.big.union(self.hot)
+        for s in self.hot:
+            s.hot = False
+        self.hot, big, rows, total, wants = [], set(), [], 0, []
+        for s in todo:
+            if s.closed:
+                continue
+            mine = 0
+            for i, sk in enumerate(s.socks):
+                took, s.took[i] = s.took[i], 0
+                s.pace(i, took / dt)
+                try:
+                    m = struct.unpack("=9i", sk.getsockopt(socket.SOL_SOCKET, SO_MEMINFO, 36))
+                except (OSError, struct.error):
+                    continue
+                mine += m[0] + m[5] + max(0, m[4])        # принято, отправлено, взято впрок (бывает и меньше нуля)
+                # отправка упёрлась в наш предел — сколько ей нужно на самом деле, не видно: просит сколько дадут
+                wants += m[0], INF if m[5] >= m[3] * PRESSED and (sk, 1) in self.tight else m[5]
+                if self.recv:
+                    rows.append((sk, 0, m[0], m[1], self.spare(sk, m[0], m[1], took, t0)))
+                rows.append((sk, 1, m[5], m[3], INF))
+            total += mine
+            if mine >= SMALL:
+                big.add(s)
+        self.total, self.big = total, big
+        self.peak = max(self.peak, total)
+        room = self.room()
+        lv = level(wants, room)
+        self.L = None if lv is None else max(lv, L_MIN)
+        self.busy, self.fresh = len(todo), 0
+        each = room / max(1, self.busy)
+        self.each = each if each < ROOMY else INF
+        if self.each < ROOMY:
+            # тесно: окна растим мы, а не ядро, и раздаём им только то, что свободно
+            hungry = 0
+            for sk, way, used, buf, _ in rows:
+                if way == 0:
+                    if (sk, 0) not in self.tight and buf > self.each and self._set(sk, 0, buf):
+                        self.tight[(sk, 0)] = max(buf, ROOMY * 4)
+                    hungry += used <= buf * EMPTY and (sk, 0) in self.tight
+            self.grant = max(0.0, room - total) / 2 / max(1, hungry)
+        for row in rows:
+            self._fit(*row)
+        if self.big or self.tight or self.hot:
+            self.armed = True
+            self.later(max(SOON if total > room / 3 else EVERY, (self.cpu() - c0) * DUTY), self.tick)
+
+    def _fit(self, sk, way: int, used: int, buf: int, spare: float) -> None:
+        """Предел одной очереди: нынешний уровень и (у приёма) размер без лишнего."""
+        was = self.tight.get((sk, way))
+        most = min(self.L or INF, spare)
+        if most < buf:
+            if was is None and used <= most / 2 and spare == INF:
+                return
+            if way == 0:
+                # место в окне уже обещано другой стороне: пакеты, которым его не нашлось, ядро бросает, и скорость падает в
+                # разы. Поэтому — понемногу, на долю прочитанного: столько освободится раньше, чем придёт обещанное
+                most = max(most, buf - self.idle[sk][3] * GENTLE)
+            if buf - most < min(STEP, buf / 8):
+                return
+            if way == 0:
+                self.idle[sk][3] = 0
+            if self._set(sk, way, int(most)):
+                self.tight.setdefault((sk, way), buf)
+        elif was is not None and (way or used <= buf * EMPTY):
+            # места снова хватает (или другая сторона успевает забирать): вдвое за раз и не больше прежнего — иначе все разом
+            # снова займут всё; дошли до прежнего — дальше снова решает ядро
+            size = min(buf * 2, most, was)
+            if way == 0 and self.each < ROOMY:
+                size = min(size, buf + self.grant)            # мельче 1/8 не растёт — выходит, не больше восьми таких долей
+            if size >= was:
+                self._free(sk, way, was)
+            elif size - buf > buf / 8:
+                self._set(sk, way, int(size))
+
+    @staticmethod
+    def _set(sk, way: int, size: int) -> bool:
+        """Размер очереди. Ядро удваивает переданное число: в него входят и накладные. Без CAP_NET_ADMIN на машине (LXC) — только
+        отправке и только малый: приёму вернуть прежнее окно потом было бы нечем."""
+        for opt in (SO_FORCE[way], *([SO_PLAIN[1]] if way and size // 2 <= PLAIN_MAX else [])):
+            try:
+                sk.setsockopt(socket.SOL_SOCKET, opt, size // 2)
+                return True
+            except OSError:
+                continue
+        return False
+
+    def _free(self, sk, way: int, size: int) -> None:
+        """Прежний размер, и подбирает его снова ядро. До 5.14 вернуть это нельзя — остаётся прежний размер."""
+        self._set(sk, way, size)
+        self.tight.pop((sk, way), None)
+        other = (sk, 1 - way) in self.tight
+        try:
+            # биты: 1 — отправку, 2 — приём держим мы; другая очередь этого сокета остаётся с нашим пределом
+            sk.setsockopt(socket.SOL_SOCKET, SO_BUF_LOCK, (2 if way else 1) if other else 0)
+        except OSError:
+            pass

@@ -468,7 +468,8 @@ class BalancerSpreadTest(unittest.TestCase):
         A, B, C = ({"id": x, "up": None, "down": None} for x in "ABC")
         clients = [f"pk{i:02d}" for i in range(60)]
         b.plan([A, B, C], clients, 1000.0)
-        b.exit_rate = {"A": [0, 1_500_000], "B": [0, 1_500_000], "C": [0, 500_000]}
+        b.exits.avg = {"A": [0, 1_500_000], "B": [0, 1_500_000], "C": [0, 500_000]}
+        b.client_avg = {(pk, "A"): [0, 75_000] for pk, uid in b.assign.items() if uid == "A"}
         plan = b.plan([B, C], clients, 1010.0)
         from collections import Counter
         n = Counter(plan.values())
@@ -481,18 +482,19 @@ class BalancerSpreadTest(unittest.TestCase):
         b = balance.Balancer()
         A, B, C = ({"id": x, "up": None, "down": None} for x in "ABC")
         b.assign = {"heavy": "A", "x1": "B", "x2": "C"}
-        b.client_rate = {("heavy", "A"): [0, 5_000_000]}
-        b.exit_rate = {"A": [0, 5_000_000], "B": [0, 100_000], "C": [0, 100_000]}
+        b.client_avg = {("heavy", "A"): [0, 5_000_000]}
+        b.exits.avg = {"A": [0, 5_000_000], "B": [0, 100_000], "C": [0, 100_000]}
         b.plan([B, C], ["heavy", "x1", "x2", "new1"], 1000.0)
         self.assertNotEqual(b.assign["new1"], b.assign["heavy"])   # новый — не к тяжёлому
 
     def test_estimate(self):
+        """Клиент упавшего выхода — его трафик через этот выход (не было — ноль, а не чужая доля); пришёл с другого пути —
+        самый большой из своих; нового панель не знает — средний активный."""
         b = balance.Balancer()
-        b.client_rate = {("p", "A"): [10, 30_000], ("q", "B"): [0, 50_000]}
-        b.exit_rate = {"A": [100, 400_000]}
-        self.assertEqual(b._estimate("p", "A", {"A": 4}, [0, 0]), [10, 30_000])
-        self.assertEqual(b._estimate("z", "A", {"A": 4}, [0, 0]), [25, 100_000])
-        self.assertEqual(b._estimate("z", None, {}, b._typical()), [5.0, 40_000.0])
+        b.client_avg = {("p", "A"): [10, 30_000], ("p", "direct"): [0, 90_000], ("q", "B"): [0, 60_000]}
+        got = b._estimates(["p", "z", "new"], {"p": "A", "z": "A"})
+        self.assertEqual(got, {"p": [10, 30_000], "z": [0, 0], "new": [10 / 3, 60_000.0]})
+        self.assertEqual(b._estimates(["p"], {})["p"], [0, 90_000])
 
 
 class LimitsRecheckTest(unittest.TestCase):
@@ -870,7 +872,8 @@ class HoldRulesTest(unittest.TestCase):
         with open(os.path.join(d, "start.sh"), encoding="utf-8") as f:
             sh = f.read()
         self.assertLess(sh.index("awgr-hold-awg0.nft"), sh.index('awg-quick up "$CONF"'))
-        with open(os.path.join(d, "Dockerfile"), encoding="utf-8") as f:
+        # один образ на всё (этап 2.5): nft для start.sh — в образе панели
+        with open(os.path.join(d, "..", "Dockerfile"), encoding="utf-8") as f:
             self.assertIn("nftables", f.read())
 
     def _eng(self, kind="host", start_sh=""):
@@ -889,20 +892,23 @@ class HoldRulesTest(unittest.TestCase):
             e._save_hold(t, {"settings": {}})
             e._save_hold(t, {"settings": {}})                 # то же — второй раз не пишется
         t.write_file.assert_any_call("/etc/amnezia/amneziawg/awgr-hold-awg0.nft", "table ip awgr\n", 0o600)
-        # IPv6 клиентов — отдельным файлом (П11 полной проверки 1.25.0)
+        # IPv6 клиентов — отдельным файлом (П11 полной проверки 1.25.0); на хосте — и интерфейс сервера WireGuard, включён
+        # он или нет (1.27.0, этап 2.2, часть 3: запущенный руками выключенный сервер IPv6 не пересылает)
         t.write_file.assert_any_call("/etc/amnezia/amneziawg/awgr-hold6-awg0.nft",
-                                     engine.server.v6_ruleset("awg0"), 0o600)
+                                     engine.server.v6_ruleset(["awg0", "awgw0"]), 0o600)
         self.assertEqual(t.write_file.call_count, 2)
-        self.assertEqual(e.build_ruleset.call_args.kwargs, {"hold": True})
+        self.assertEqual(e.build_ruleset.call_args.kwargs, {"hold": True, "iface": None})
 
     def test_restore_mode_removes(self):
         e, t = self._eng()
         with mock.patch.object(engine.config, "DRY_RUN", False), mock.patch("os.unlink") as ul:
             e._save_hold(t, {"settings": {"on_stop": "restore"}})
         t.write_file.assert_not_called()
+        # и файл «DNS без панели» (этап 2.4, часть 2д): «DNS на сервере» выключен — его нет
         self.assertEqual([c.args[0] for c in ul.call_args_list],
                          ["/nonexistent/etc/amnezia/amneziawg/awgr-hold-awg0.nft",
-                          "/nonexistent/etc/amnezia/amneziawg/awgr-hold6-awg0.nft"])
+                          "/nonexistent/etc/amnezia/amneziawg/awgr-hold6-awg0.nft",
+                          "/nonexistent/etc/amnezia/amneziawg/awgr-away-awg0.nft"])
 
     def test_container_only_ours(self):
         e, t = self._eng("container", "#!/bin/bash\n# AmneziaVPN\n")
@@ -998,7 +1004,8 @@ class PassProcessesTest(unittest.TestCase):
         st = {"upstreams": [{"id": f"u{n}", "num": n, "name": f"x{n}"} for n in (1, 2, 3)]}
         with mock.patch.object(engine.config, "DRY_RUN", False):
             e._update_health(t, st)
-        self.assertEqual([c.args[0][:3] for c in t.ns.call_args_list], [["awg", "show", "all"]])
+        # вопросы — одним запуском; «set» — новый порт выходу, который работал и перестал (1.27.0, #75)
+        self.assertEqual([c.args[0][:3] for c in t.ns.call_args_list if c.args[0][1] == "show"], [["awg", "show", "all"]])
         self.assertEqual((e.health["u1"]["rx"], e.health["u3"]["rx"]), (11, 0))
 
     def test_missing_iface_asked_alone(self):
@@ -1014,7 +1021,7 @@ class PassProcessesTest(unittest.TestCase):
         st = {"upstreams": [{"id": "u1", "num": 1, "name": "a"}, {"id": "u4", "num": 4, "name": "b"}]}
         with mock.patch.object(engine.config, "DRY_RUN", False):
             e._update_health(t, st)
-        self.assertEqual(calls, [["awg", "show", "all", "dump"], ["awg", "show", "awgr4", "dump"]])
+        self.assertEqual([c for c in calls if c[1] == "show"], [["awg", "show", "all", "dump"], ["awg", "show", "awgr4", "dump"]])
         self.assertEqual(e.health["u4"]["rx"], 6)
 
     def _rules_t(self, rules="[]", rc=0):
@@ -1165,11 +1172,18 @@ class ErrorFieldTest(unittest.TestCase):
 
     def test_browser_marks_fields(self):
         js = panel_js.source()
-        for fld in ("config socks", "socks", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}"):
+        for fld in ("config socks", "socks", "name", "token", "chat_id", "params.${k}"):
+            self.assertIn(f'data-field="{fld}"', js)
+        # поля «Сервера» — выбранного протокола (1.27.0, этап 2.3, часть 4): у AmneziaWG «port», у WireGuard «wg.port»;
+        # DNS — общий блок (этап 2.4, часть 2б): имя поля без блока протокола
+        for fld in ("port", "address", "client_mtu"):
+            self.assertIn(f'data-field="${{srvField("{fld}")}}"', js)
+        for fld in ("client_dns", "panel_dns", "panel_dns_enc"):
             self.assertIn(f'data-field="{fld}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare),
-        # адрес панели и исходящий адрес самого сервера на вкладке «Система» (1.25.0)
-        self.assertEqual(js.count("markField(e, "), 8)
+        # адрес панели и исходящий адрес самого сервера на вкладке «Система» (1.25.0), порт и подсеть в форме «Создать сервер»
+        # (1.27.0; у ограничения скорости своего «Сохранить» нет — решения Ч, Ч2б2.01)
+        self.assertEqual(js.count("markField(e, "), 9)
         self.assertIn("pendingS = data", js)
 
 
