@@ -977,10 +977,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         # пакетом, и остаётся в conntrack (c_pin): метка у сокета — номер политики, а её сменяет любая правка правил, выход,
         # который лёг, перенос балансировкой — открытые соединения с прежним номером молча пропадали (c_guard_post), а
         # доставшийся другому номер повёл бы их чужим путём. Кому путь сменили, того посредник обрывает сам (drop). Только
-        # метки панели: на сервере «на хосте» в conntrack пишут и чужие программы.
-        # Без метки — сброс от самого ядра: посредник и туннель перезапустили вместе, сайт шлёт дальше, а сокета уже нет. Такой сброс
-        # уходил основной таблицей — мимо выхода, с адресом туннеля; теперь — путём своего соединения, и сайт его получает. Отказ
-        # самой панели клиенту (reject) сюда не попадает: у него ct state related
+        # метки панели: на сервере «на хосте» в conntrack пишут и чужие программы
         oq = lambda o: "oq" + out_chain(o)[1:]          # o_u1 → oq_u1, ob_u1 → oqb_u1, o_direct → oq_direct
         if not host_nft:
             by_mark = "\t\tmeta mark vmap { " + ", ".join(f"{m:#x} : goto q_{n}" for n, m in marks.items()) + " }\n"
@@ -990,7 +987,6 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         out.append(f"""\tchain c_output {{
 \t\ttype route hook output priority mangle; policy accept;
 \t\tmeta mark {config.SNIFF_OUT_BASE:#x}-{config.QUIC_PASS_MARK - 1:#x} ct state established ct mark {config.MARK_BASE:#x}-{config.ADDR_MARK_BASE + 0xFF:#x} goto c_pin
-\t\tmeta mark 0x0 tcp flags & rst == rst ct state established ct mark {config.MARK_BASE:#x}-{config.ADDR_MARK_BASE + 0xFF:#x} goto c_pin
 {by_mark}\t}}
 \tchain c_pin {{
 \t\tct mark {config.DIRECT_CT_MARK:#x} meta mark set 0x0 accept
@@ -1066,6 +1062,16 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         post.append(f'\t\toifname "{ifn}" snat to {u["snat"]}')
     post.append("\t}")
     out.append("\n".join(post))
+
+    # сброс от самого ядра: программа панели (посредник, DNS на сервере) и туннель перезапустились вместе, сайт шлёт дальше, а сокета уже
+    # нет. У такого пакета метки нет, и он уходил основной таблицей — мимо выхода, с адресом туннеля (этап 3.1, часть 4; так было и до
+    # 1.27.0). Чьё это соединение, видно по адресу туннеля, которым оно подменено: сброс — туда же, и сайт его получает. Отказ панели
+    # клиенту (reject) сюда не попадает: у него ct state related
+    late = {u["snat"]: mark_for(u["num"]) for u in reversed(tuns) if u.get("snat")}
+    if late:
+        out.append("\tchain c_late {\n\t\ttype route hook output priority mangle - 2; policy accept;\n"
+                   + "\n".join(f"\t\tmeta mark 0x0 tcp flags & rst == rst ct state established ct reply ip daddr {ip} meta mark set {m:#x}"
+                               for ip, m in sorted(late.items(), key=lambda x: x[1])) + "\n\t}")
 
     out.append("}")
     return "\n".join(out) + "\n"
