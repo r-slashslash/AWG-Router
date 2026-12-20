@@ -18,8 +18,9 @@ vsx_prep() { # после prep: выход с логином (питон — п�
   ip netns add upx 2>/dev/null; ip netns exec upx ip link set lo up; ip netns exec upx ip addr add 1.1.1.1/32 dev lo 2>/dev/null
   nohup ip netns exec upx python3 "$SRC/tests/e2e_servers.py" http chk 1.1.1.1 >/dev/null 2>&1 &
   sx_up; vsx_stop
-  local u l m; cp "$SXH/nt" "$P/bin/nt"; chmod 755 "$P/bin/nt"
-  u=$(api POST upstreams "{\"name\": \"sox-fast\", \"config\": \"socks5://sxuser:sxpass@$PX:1082\", \"fallback\": \"block\"}" | jqp 'd["id"]'); echo "$u" >"$L/sx-u3"
+  local u l m c="\"socks5://sxuser:sxpass@$PX:1082\""; cp "$SXH/nt" "$P/bin/nt"; chmod 755 "$P/bin/nt"
+  [ "$SXK" = wg ] && c=$(wgx_conf c3 10.97.0.4)
+  u=$(api POST upstreams "{\"name\": \"sox-fast\", \"config\": $c, \"fallback\": \"block\"}" | jqp 'd["id"]'); echo "$u" >"$L/sx-u3"
   l=$(api POST lists '{"kind": "domains", "source": "sy.test", "name": "sy"}' | jqp 'd["id"]')
   vsx_load
   SXENG=kernel SXMASK=32 SXMTU=1420 sx_cli usp 10.246.4 "{\"outbound\": \"up:$u\", \"rules_mode\": \"custom\", \"rules\": []}" - "$S7" -
@@ -31,7 +32,7 @@ vsx_prep() { # после prep: выход с логином (питон — п�
 vsx_load() { # сайт и прокси на C (снова — после живучести «job»)
   ip netns exec usite ip addr add "$S7/24" dev usite1 2>/dev/null; ip netns exec usite ip addr add "$S8/24" dev usite1 2>/dev/null
   pgrep -f "$P/bin/nt site" >/dev/null || nohup ip netns exec usite "$P/bin/nt" site "$S7" "$S8" >/dev/null 2>&1 &
-  pgrep -f "$P/bin/nt proxy" >/dev/null || NAMEIP=$S7 nohup ip netns exec upx "$P/bin/nt" proxy "$PX" 1082 sxuser sxpass >/dev/null 2>&1 &
+  [ "$SXK" = wg ] || pgrep -f "$P/bin/nt proxy" >/dev/null || NAMEIP=$S7 nohup ip netns exec upx "$P/bin/nt" proxy "$PX" 1082 sxuser sxpass >/dev/null 2>&1 &
   tc qdisc replace dev px0 root netem delay 10ms limit 100000; ip netns exec upx tc qdisc replace dev px1 root netem delay 10ms limit 100000
   sleep 1
 }

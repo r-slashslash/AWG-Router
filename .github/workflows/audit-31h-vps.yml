@@ -1,10 +1,10 @@
 # ВРЕМЕННЫЙ стенд этапа 3.1, часть 3г: выходы SOCKS5 на тестовом VPS (1 vCPU, 1 ГБ) — 1.26.0, скорость и память, обновление на ветку,
 # снова скорость и память, откат, вперёд, удаление, VPS как был (audit/vps25/vps.sh + audit/s31h/vsx.sh). Слова в сообщении коммита:
 # «phase:p» — прогон, «phase:cl» — только уборка, «mode:host» — режим хоста. Удалить с веткой audit-tmp-31h.
-name: audit-31h-vps
+name: audit-31i-vps
 on:
   push:
-    branches: [audit-tmp-31h]
+    branches: [audit-tmp-31i-st]
 permissions:
   contents: read
 concurrency:
@@ -22,7 +22,7 @@ jobs:
       panel: ${{ steps.b.outputs.panel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Build and push the branch's one image (amd64), audit-31h-vps
+      - name: Build and push the branch's one image (amd64), audit-31i-vps
         id: b
         env:
           TOKEN: ${{ github.token }}
@@ -30,9 +30,9 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           repo=ghcr.io/r-slashslash/awg-router
-          for i in 1 2 3 4; do docker build -q -t "$repo:audit-31h-vps" . && break; [ $i = 4 ] && exit 1; sleep 40; done
-          for i in 1 2 3; do docker push -q "$repo:audit-31h-vps" && break; sleep 15; done
-          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-31h-vps")
+          for i in 1 2 3 4; do docker build -q -t "$repo:audit-31i-vps" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$repo:audit-31i-vps" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-31i-vps")
           echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
   p1:
     if: always() && (contains(github.event.head_commit.message, 'phase:p') || contains(github.event.head_commit.message, 'phase:cl'))

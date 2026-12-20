@@ -4,12 +4,13 @@
 SXK="${SXK:-wg}"
 wgx_up() { # выходной сервер: WireGuard ядра, без него — amneziawg-go без маскировки
   local i k="$LOGS/wgx"; ip netns exec upx ip link show wgx >/dev/null 2>&1 && return 0
-  [ -s "$k.c2.pub" ] || for i in s c1 c2; do docker exec awg-router awg genkey >"$k.$i"; docker exec -i awg-router awg pubkey <"$k.$i" >"$k.$i.pub"; done
+  [ -s "$k.c3.pub" ] || for i in s c1 c2 c3; do docker exec awg-router awg genkey >"$k.$i"; docker exec -i awg-router awg pubkey <"$k.$i" >"$k.$i.pub"; done
   { printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n' "$(cat "$k.s")"
     printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.2/32\n' "$(cat "$k.c1.pub")"
-    printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.3/32\n' "$(cat "$k.c2.pub")"; } >"$k.conf"; chmod 600 "$k".*
+    printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.3/32\n' "$(cat "$k.c2.pub")"
+    printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.97.0.4/32\n' "$(cat "$k.c3.pub")"; } >"$k.conf"; chmod 600 "$k".*
   if ip netns exec upx ip link add wgx type wireguard 2>/dev/null && command -v wg >/dev/null; then ip netns exec upx wg setconf wgx "$k.conf"
-  else ip netns exec upx ip link del wgx 2>/dev/null; ip netns exec upx /usr/local/bin/f2-awg-go wgx >/dev/null 2>&1; sleep 1; ip netns exec upx /usr/local/bin/f2-awg setconf wgx "$k.conf"; fi
+  else ip netns exec upx ip link del wgx 2>/dev/null; ip netns exec upx "${SXBIN:-/usr/local/bin/f2-}awg-go" wgx >/dev/null 2>&1; sleep 1; ip netns exec upx "${SXBIN:-/usr/local/bin/f2-}awg" setconf wgx "$k.conf"; fi
   ip netns exec upx sh -c "ip addr add 10.97.0.1/24 dev wgx; ip link set wgx up; sysctl -qw net.ipv4.ip_forward=1; iptables -t nat -A POSTROUTING -s 10.97.0.0/24 -o px1 -j MASQUERADE"
   res "sx: the exit server runs on $(ip netns exec upx ip -d link show wgx | grep -oE '^ +(wireguard|tun)' | tr -d ' ')"
 }
@@ -306,4 +307,4 @@ sx_chain() {
     *) echo "no chain $1"; return 2 ;;
   esac
 }
-sx_snap() { { ip rule; ip route show table all | grep -vE 'usite|uc[01]|usa|usb|usc|px[01]|docker|cache|fe80|ff00|^broadcast|^multicast'; iptables -S INPUT; } 2>/dev/null | grep -vE 'awgr-|px0|ufw|f2b|DOCKER|linkdown|expires' | sed 's/ proto [a-z]*//' | sort >"$LOGS/sx-snap-$1"; }
+sx_snap() { { ip rule; ip route show table all | grep -vE 'usite|uc[01]|usa|usb|usc|usd|px[01]|docker|cache|fe80|ff00|^broadcast|^multicast'; iptables -S INPUT; } 2>/dev/null | grep -vE 'awgr-|px0|ufw|f2b|DOCKER|linkdown|expires' | sed 's/ proto [a-z]*//' | sort >"$LOGS/sx-snap-$1"; }
