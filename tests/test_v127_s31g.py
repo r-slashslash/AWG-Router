@@ -1025,6 +1025,21 @@ class EngineTest(f31.UnitCase):
             self.assertNotIn("sox", json.load(f))
 
 
+class Plain:
+    """Соединение сайта без прокси: ответ «открыто» (Proxy.hello) ему не нужен."""
+
+    def __init__(self, sk):
+        self.sk, self.said = sk, False
+
+    def sendall(self, data):
+        if self.said:
+            self.sk.sendall(data)
+        self.said = True
+
+    def __getattr__(self, n):
+        return getattr(self.sk, n)
+
+
 # ============================================================================================ настоящее ядро
 def real_case():
     class HandRoad(f31.real_cases()[0].__base__):
@@ -1222,6 +1237,33 @@ def real_case():
             self.step(st)
             self.assertEqual((self.ask()[1], self.ask(OTHER)[1]), (b"TWO " + HELLO, b"PROXY " + OTHER))
             self.assertEqual(self.stats()["links"], 1)
+
+        def test_site_breaks(self):
+            """Сайт (или прокси) оборвал файл без указанной длины: клиенту — всё пришедшее и обрыв, на каждой из трёх дорог."""
+            def site(c, to):
+                e31.Proxy.hello(c)
+                c.recv(4096)
+                c.sendall(b"d" * 60_000)
+                time.sleep(0.2)                         # дошло: иначе сброс выбросил бы своё же неотправленное
+                e31.rst(c)
+            st = self.st()
+            self.ready(st)
+            self.proxy.site = self.two.site = site
+
+            def inet():
+                ls = socket.create_server((f31.SITE2, 80))
+                self.stack.callback(ls.close)
+                threading.Thread(target=lambda: site(Plain(ls.accept()[0]), None), daemon=True).start()
+            self.net.run(inet)
+            for hello, ip, port in ((HELLO, f31.SITE, 443), (OTHER, f31.SITE, 443), (OTHER, f31.SITE2, 80)):
+                s = self.dial(ip, port, timeout=5)
+                s.sendall(hello)
+                n = 0
+                with self.assertRaises(ConnectionResetError):
+                    while d := s.recv(65536):
+                        n += len(d)
+                    self.fail("an ordinary end")
+                self.assertEqual(n, 60_000)
 
         def test_last_domain_rule_is_gone(self):
             """Правил по доменам больше нет — нет и посредника, и его соединений: путь у них был по имени."""
