@@ -303,8 +303,9 @@ function socksPortHint() {
   return `<p class="small muted" style="margin-top:-6px">${th("srv.socks_port_hint", { port: V.port, udp: `<bdi dir="ltr">${udp}</bdi>` })}</p>`;
 }
 const KERNEL_CMD = "sudo awg-router install-kernel";
-/** Чем работают выходы: выходы WireGuard — на WireGuard ядра, от движка AmneziaWG не зависят (Р25); где ядро его не умеет — на нём же */
-const exitEngine = (e) => e === "wg" ? t("eng.wg_kernel") : e === "kernel" ? t("eng.kernel") : "amneziawg-go";
+/** Чем работают выходы (HTML): выходы WireGuard — на WireGuard ядра, от движка AmneziaWG не зависят (Р25); где ядро его не умеет — на нём
+ *  же. Слова — без bdi: в fa строка «WireGuard …», начатая латиницей, встала бы в нём слева направо */
+const exitEngine = (e) => e === "wg" ? esc(t("eng.wg_kernel")) : e === "kernel" ? esc(t("eng.kernel")) : "<bdi>amneziawg-go</bdi>";
 /** движок AmneziaWG: чем работают сервер и выходы, выбор движка, установка модуля ядра */
 function engineSection() {
   const E = S.awg_engine;
@@ -328,8 +329,8 @@ function engineSection() {
       <div class="kv" style="margin-bottom:14px">
         <div><span>${esc(t("eng.server"))}</span><b><bdi>${esc(srv)}</bdi></b></div>
         <div><span>${esc(t("eng.module"))}</span><b>${mod}</b></div>
-        <div><span>${esc(t("eng.exits"))}</span><b><bdi>${esc(exitEngine(E.exits_now))}</bdi></b></div>
-        ${E.exits_wg ? `<div><span>${esc(t("eng.exits_wg"))}</span><b><bdi>${esc(exitEngine(E.exits_wg))}</bdi></b></div>` : ""}
+        <div><span>${esc(t("eng.exits"))}</span><b>${exitEngine(E.exits_now)}</b></div>
+        ${E.exits_wg ? `<div><span>${esc(t("eng.exits_wg"))}</span><b>${exitEngine(E.exits_wg)}</b></div>` : ""}
       </div>
       ${engineChooser(E, m)}
       ${E.forced ? `<p class="small muted">${esc(t("eng.forced", { value: E.forced }))}</p>` : ""}
