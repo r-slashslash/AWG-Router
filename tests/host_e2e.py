@@ -56,6 +56,8 @@ from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
 
+import exit_srv  # noqa: E402
+
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 DATA = os.environ["DATA_DIR"]
 WG_DIR = "/opt/awgr-host-e2e/awg-server/wg"          # папка сервера WireGuard на хосте (как <установка>/awg-server/wg)
@@ -706,6 +708,9 @@ def run(procs, exit_conf):
     # после flushes: `ufw disable` оставляет пересылке ACCEPT вместо DROP от Docker, а там он нужен
     socks_exit_host(eng, st, passes, wip, aip, procs)
 
+    # ---------------------------------------------------------------- 5б. выходы WireGuard и AmneziaWG рядом (этап 3.1, часть 4)
+    wg_exit_host(eng, st, passes)
+
     # ---------------------------------------------------------------- 6. долгое соединение через перезапуск службы
     long_conn(passes, wip)
 
@@ -1036,6 +1041,27 @@ def socks_exit_host(eng, st, passes, wip, aip, procs):
     eng.events[:] = said
     gw, ga = (wait_probe(n, ok_from(a), "tcp", S_DIRECT, "8080", secs=20) for n, a in ((WC_NS, wip), (AC_NS, aip)))
     check("выход SOCKS5 убран — оба «Напрямую» со своих адресов, как было", ok_from(wip)(gw) and ok_from(aip)(ga), (gw, ga))
+
+
+def wg_exit_host(eng, st, passes):
+    """Выходы WireGuard (на WireGuard ядра) и AmneziaWG рядом в режиме хоста (exit_srv.side_by_side) и предел скорости выхода на
+    WireGuard ядра — у постоянного выхода стенда: его сервер — amneziawg-go без маскировки (совместимость, С4)."""
+    print("\n----- выходы WireGuard и AmneziaWG рядом")
+    exit_srv.side_by_side(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")})
+    was = st.snapshot()
+    up = lambda s: next(u for u in s["upstreams"] if u["id"] == "ue2e")  # noqa: E731
+    try:
+        st.mutate(lambda s: (protos.set_route(s, "wg", "up:ue2e"), up(s).update(rate_down=8, rate_up=5)))
+        passes(2)
+        got = wait_probe(WC_NS, ok_from(EXIT_OUT), "tcp", S_DIRECT, "8080", secs=40)
+        k = exit_srv.kind_of(eng.target, eng.rt["ue2e"].iface) if "ue2e" in eng.rt else ""
+        check("постоянный выход стенда (сервер — amneziawg-go без маскировки) — на WireGuard ядра", ok_from(EXIT_OUT)(got)
+              and k == "wireguard", (got, k))
+        near("выход WireGuard: загрузка — предел выхода 8", mbps(WC_NS), 8)
+        near("выход WireGuard: отдача — предел выхода 5", mbps(WC_NS, "up"), 5)
+    finally:
+        st.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        passes(2)
 
 
 def mbps(ns, mode="down") -> float:
@@ -2069,9 +2095,11 @@ def away_no_panel(waddr, aaddr) -> None:
 
 
 def no_kernel_wg(eng, passes, wpk):
-    """WireGuard ядра запрещён (как macvlan в задании veth): служба — на awg-quick (amneziawg-go без маскировки)."""
+    """WireGuard ядра запрещён (как macvlan в задании veth): служба — на awg-quick (amneziawg-go без маскировки); выход с обычным
+    конфигом WireGuard — на движке AmneziaWG (этап 3.1, часть 4)."""
     for ns, dev in ((WC_NS, "wgc"), (WC2_NS, "wgc2")):
         nx(ns, "ip", "link", "del", dev, check=False)
+    eng._stop_all()                         # туннель выхода держит модуль; что ядро больше не умеет, панель узнаёт сама
     sh("systemctl", "stop", system.WG_UNIT, timeout=60, check=False)
     r = sh("modprobe", "-r", "wireguard", check=False)
     builtin = "builtin" in sh("modinfo", "-F", "filename", "wireguard", check=False).stdout
@@ -2096,8 +2124,13 @@ def no_kernel_wg(eng, passes, wpk):
         m = Mark()
         got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=40)
         check("без WireGuard ядра клиент WireGuard ходит «Напрямую»", ok_from(wip)(got), got)
+        for _ in range(12):                 # первый запуск — отказ ядра и пауза 10 с, второй — уже на движке AmneziaWG
+            if "ue2e" in eng.rt:
+                break
+            passes(1)
         got = wait_probe(WC_NS, ok_from(EXIT_OUT), "tcp", S_EXIT, "8080", secs=30)
-        check("…через выход", ok_from(EXIT_OUT)(got), got)
+        k = exit_srv.kind_of(eng.target, eng.rt["ue2e"].iface) if "ue2e" in eng.rt else ""
+        check("…через выход — он теперь на движке AmneziaWG", ok_from(EXIT_OUT)(got) and k in ("tun", "amneziawg"), (got, k))
         got = probe(WC_NS, "tcp", S_BLOCK, "8080")
         check("…«Блокировать» — отказ, мимо — 0", failed(got) and m.leaks() == (0, 0), (got, m.leaks()))
         passes(2)

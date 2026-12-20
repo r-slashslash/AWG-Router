@@ -34,6 +34,8 @@ from app import awgconf, awgserver, nftgen, socksbox, system, users, wginput  # 
 from app.engine import Engine  # noqa: E402
 from app.store import Store  # noqa: E402
 
+import exit_srv  # noqa: E402
+
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 IMAGE, NAME = "awgr-e2e", "amnezia-awg-e2e"
 # один образ на всё (этап 2.5): своей точки входа у образа нет (CMD — панель), контейнер сервера называет свою — как установщик;
@@ -889,6 +891,9 @@ def router_mode(results, sc_priv) -> None:
 
         if wg["on"]:
             by_proto_router(results, eng, passes, in_ns, wleaks, wreset)
+            # выходы WireGuard (на WireGuard ядра) и AmneziaWG рядом в маршрутизаторе (этап 3.1, часть 4)
+            exit_srv.side_by_side(lambda name, good, detail="": results.append((f"3.1: {name}", good, detail)), eng, passes,
+                                  SITE_NS, SITE_IP, {"awg": (CLI_NS, "awgc"), "wg": (WCLI_NS, "wgc")})
             dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset)
             awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)
