@@ -174,6 +174,19 @@ def bind(st: dict, v) -> str:
     return "" if not _any_addr.get() and srcaddr.fold(st, srcaddr.PFX + v, ["awg"]) == "direct" else v
 
 
+def spare(v, pc) -> str:
+    """«Запасной адрес сервера» выхода AmneziaWG или WireGuard (#70): "" — нет. У SOCKS5 его не бывает."""
+    if v in (None, "") or pc.kind != "awg":
+        return ""
+    if not isinstance(v, str):
+        bad("ex.bad_spare")
+    try:
+        awgconf.spare_endpoint(v, "1")
+    except awgconf.ConfigError as e:
+        bad(e.msg)
+    return v.strip()
+
+
 def own_src(st: dict, v) -> str:
     """С какого адреса выходит сам сервер (обновления, списки, сертификат; 1.25.0): "" — как в системе, иначе один из
     дополнительных исходящих адресов."""

@@ -36,6 +36,7 @@ from .routes import RoutesMixin
 from .server import ServerMixin
 from .sni import SniMixin
 from .sox import SoxMixin
+from .spare import SpareMixin
 from .speed import SpeedMixin
 from .tunnels import TunnelsMixin
 
@@ -68,7 +69,7 @@ def wmem_msg(err: str) -> Msg | None:
                keep=f"echo net.core.wmem_max={need} > /etc/sysctl.d/90-awg-router.conf")
 
 
-class Engine(TunnelsMixin, SoxMixin, RoadsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
+class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
     def __init__(self, store: Store):
         self.store = store
         self.lock = threading.RLock()
@@ -220,6 +221,7 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, RoutesMixin, SniMixin, DnsMixin
         threading.Thread(target=self._watch_sni, name="sni-watch", daemon=True).start()
         if not config.DRY_RUN:
             threading.Thread(target=self._watch_connecting, name="exit-connecting", daemon=True).start()
+            threading.Thread(target=self._watch_spare, name="exit-spare", daemon=True).start()     # запасные адреса выходов (#70)
         if not config.DRY_RUN and os.path.exists(config.DOCKER_SOCK):
             threading.Thread(target=self._docker_events, name="docker-events", daemon=True).start()
 
@@ -700,6 +702,7 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, RoutesMixin, SniMixin, DnsMixin
             # ip rule запущенных выходов — сразу, до DNS на сервере и правил nftables с их метками
             self._sync_rules(t, add_only=True)
             self._update_health(t, st)
+            self._spare_note(st)                # выходы с запасным адресом — присмотр между проходами (#70)
             try:
                 self._balance(st)
             except Exception:  # noqa: BLE001

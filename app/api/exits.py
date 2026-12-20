@@ -137,6 +137,9 @@ def add_upstream(req):
         with field("bind"):                     # «Подключаться с адреса» (1.25.0); пусто — основной
             if b := checks.bind(st, body.get("bind")):
                 u["bind"] = b
+        with field("spare"):                    # «Запасной адрес сервера» (#70)
+            if s := checks.spare(body.get("spare"), pc):
+                u["spare"] = s
         st["upstreams"].append(u)
         for _, rec in protos.routes(st) if body.get("make_default") else ():
             if rec["default"] in ("direct", "block"):
@@ -210,6 +213,12 @@ def edit_upstream(req, uid):
             if old_kind and pc.kind != old_kind:
                 bad("err.exit_kind_change", field="config")
             u["config"] = pc.raw
+        if "spare" in body:
+            with field("spare"):
+                if s := checks.spare(body["spare"], engine.parsed(u)):
+                    u["spare"] = s
+                else:
+                    u.pop("spare", None)
         if "quota_gb" in body:
             with field("quota_action"):
                 action = checks.quota_action(st, body.get("quota_action"), uid)

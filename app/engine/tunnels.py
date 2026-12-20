@@ -116,6 +116,8 @@ class TunnelsMixin:
         r = self.rt.pop(uid, None)
         if not r:
             return
+        if getattr(r, "road", None):
+            r.road.close()
         if r.proc and r.proc.poll() is None:
             r.proc.terminate()
             try:
@@ -694,7 +696,7 @@ class TunnelsMixin:
                 "state": "up" if healthy else ("connecting" if connecting else "stale"),
                 "healthy": healthy, "handshake_age": age, "iface": r.iface,
                 "rx": peer["rx"] if peer else 0, "tx": peer["tx"] if peer else 0,
-                "endpoint": peer["endpoint"] if peer else None,
+                "endpoint": peer["endpoint"] if peer else None, "spare": self.on_spare(u),
                 "since": r.started,
                 **({"error": Msg("ex.no_traffic")} if no_traffic else {}),
             }
@@ -820,7 +822,7 @@ class TunnelsMixin:
         трогаем: сбой DNS или подменённый ответ не должны уводить живой выход на чужой адрес.
         Разбор идёт в фоне, чтобы не задерживать цикл, и не чаще раза в RERESOLVE_EVERY."""
         uid = u["id"]
-        if now - r.reresolved < RERESOLVE_EVERY or uid in self._rr_busy:
+        if now - r.reresolved < RERESOLVE_EVERY or uid in self._rr_busy or u.get("spare"):     # с запасным — свой присмотр (spare.py)
             return
         try:
             pc = self.parsed(u)
@@ -856,6 +858,7 @@ class TunnelsMixin:
                         self.trigger()
                     else:
                         self._move_road(t, r, pc, addr, mark)
+                        r.conf_hash = self.up_hash(pc, mark)
                 self.event("info", Msg("ev.endpoint_changed", name=u["name"], host=host,
                                        old=cur or "—", new=addr))
             except Exception as e:  # noqa: BLE001

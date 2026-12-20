@@ -393,6 +393,29 @@ def hostport(ip: str, port) -> str:
     return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
 
 
+SPARE_NAME = re.compile(r"(?=.{1,253}\Z)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?\.?", re.I)
+
+
+def spare_endpoint(v: str, port: str) -> tuple[str, str]:
+    """«Запасной адрес сервера»: IP или имя, можно с портом → (адрес, порт); без порта — port, как в Endpoint. IPv6 с портом — в скобках."""
+    v = v.strip()
+    m = re.fullmatch(r"\[([0-9a-f:.]+)\](?::(\d{1,5}))?", v, re.I)
+    if m:
+        host, own = m[1], m[2]
+    elif v.count(":") > 1:
+        host, own = v, None
+    else:
+        host, sep, own = v.partition(":")
+        own = own if sep else None
+    try:
+        good = bool(ipaddress.ip_address(host)) and (":" in host) == bool(m or v.count(":") > 1)
+    except ValueError:
+        good = bool(SPARE_NAME.fullmatch(host)) and not m
+    if not good or own is not None and not (own.isascii() and own.isdigit() and 1 <= int(own) <= 65535):
+        raise ConfigError(Msg("ex.bad_spare"))
+    return host, str(int(own)) if own else port
+
+
 def _lookup(host: str, out: list) -> None:
     """Разбор имени в отдельном потоке: getaddrinfo нельзя прервать, а ждать его без предела нельзя."""
     for fam in (socket.AF_INET, socket.AF_INET6):

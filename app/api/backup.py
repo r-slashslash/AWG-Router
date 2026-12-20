@@ -284,6 +284,8 @@ def _clean_backup_state(new: dict) -> dict:
             e["quic"] = True
         if u.get("bind") not in (None, "") and (b := at(f + ".bind", lambda: checks.bind(st, u["bind"]))):
             e["bind"] = b            # «Подключаться с адреса» (1.25.0); адрес чужого сервера снимет restore_state
+        if u.get("spare") not in (None, "") and (s := at(f + ".spare", lambda: checks.spare(u["spare"], pc))):
+            e["spare"] = s
         # свой список сайтов выхода (окно выхода): только если это список доменов из этой же
         # копии и он ещё не принадлежит другому выходу
         own = u.get("own_list")

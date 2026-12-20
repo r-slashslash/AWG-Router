@@ -124,7 +124,7 @@ function addrLine(x, out) {
   const err = esc(x.error ? tm(x.error) : "—");
   if (x.state === "ok" || (!out && x.inside)) {
     const s = out ? th("addr.st_works", { ip, sees: seesHtml(x.seen, x.cc, true) })
-      : th(x.ours ? "addr.st_added" : "addr.st_here", { ip }) + (x.inside ? ` · ${esc(t("addr.in_inside_hint"))}` : "");
+      : th(x.ours ? "addr.st_added" : "addr.st_here", { ip }) + (x.inside ? ` · ${esc(t("addr.st_inside"))}` : "");
     return `<div class="small addr-st ok">✓ ${s}</div>`;
   }
   if (!out && (x.state === "failed" || x.state === "bad")) return `<div class="small addr-st bad">✕ ${th("addr.st_in_bad", { ip, error: err })}</div>`;

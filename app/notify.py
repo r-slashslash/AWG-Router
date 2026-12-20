@@ -70,6 +70,8 @@ TEXTS = {
         "then_block": "Его клиенты без интернета: резерв — «Блокировать».",
         "then_none": "Его клиенты без интернета.",
         "exit_up": "✅ Выход «{name}» снова работает.",
+        "exit_spare": "⚠️ Выход «{name}»: основной адрес сервера не отвечает — перешёл на запасной.",
+        "exit_main": "✅ Выход «{name}» вернулся на основной адрес сервера.",
         "addr_down": "⚠️ Исходящий адрес {addr} перестал работать. Всё, что шло с него, заблокировано, его выходы — на своих резервах.",
         "addr_up": "✅ Исходящий адрес {addr} снова работает.",
         "exit_quota": "📦 Выход «{name}»: исчерпан лимит {gb} ГБ за месяц. До начала следующего месяца трафик идёт через «{to}».",
@@ -152,6 +154,8 @@ TEXTS = {
         "then_block": "Its clients have no internet: the fallback is “Block”.",
         "then_none": "Its clients have no internet.",
         "exit_up": "✅ Exit “{name}” is working again.",
+        "exit_spare": "⚠️ Exit “{name}”: the server's main address is not responding — switched to the spare one.",
+        "exit_main": "✅ Exit “{name}” is back on the server's main address.",
         "addr_down": "⚠️ Outgoing address {addr} stopped working. Everything from it is blocked; its exits are on their own fallbacks.",
         "addr_up": "✅ Outgoing address {addr} is working again.",
         "exit_quota": "📦 Exit “{name}”: the monthly {gb} GB limit is used up. Until next month traffic goes through “{to}”.",
@@ -234,6 +238,8 @@ TEXTS = {
         "then_block": "其客户端无法上网：备用为「阻止」。",
         "then_none": "其客户端无法上网。",
         "exit_up": "✅ 出口「{name}」已恢复工作。",
+        "exit_spare": "⚠️ 出口「{name}」：服务器主地址无响应——已切换到备用地址。",
+        "exit_main": "✅ 出口「{name}」已恢复使用服务器主地址。",
         "addr_down": "⚠️ 出站地址 {addr} 已停止工作。经由它的流量都已阻止，其出口已改走各自的备用。",
         "addr_up": "✅ 出站地址 {addr} 已恢复工作。",
         "exit_quota": "📦 出口「{name}」：本月 {gb} GB 流量限额已用完。下个月之前流量经由「{to}」。",
@@ -316,6 +322,8 @@ TEXTS = {
         "then_block": "کلاینت‌های آن اینترنت ندارند: پشتیبان روی «مسدود» است.",
         "then_none": "کلاینت‌های آن اینترنت ندارند.",
         "exit_up": "✅ خروجی «{name}» دوباره کار می‌کند.",
+        "exit_spare": "⚠️ خروجی «{name}»: آدرس اصلی سرور پاسخ نمی‌دهد — به آدرس پشتیبان رفت.",
+        "exit_main": "✅ خروجی «{name}» به آدرس اصلی سرور برگشت.",
         "addr_down": "⚠️ آدرس خروجی {addr} از کار افتاد. هر چه از آن می‌رفت مسدود شد و خروجی‌های آن روی پشتیبان خودشان هستند.",
         "addr_up": "✅ آدرس خروجی {addr} دوباره کار می‌کند.",
         "exit_quota": "📦 خروجی «{name}»: سقف ماهانهٔ {gb} گیگابایت تمام شد. تا ماه بعد ترافیک از «{to}» می‌رود.",
@@ -390,7 +398,7 @@ TEXTS = {
 }
 
 # событие движка → (категория, текст)
-STATE_PAIRS = {k: p for p in (("exit_down", "exit_no_traffic", "exit_error", "exit_up"), ("addr_down", "addr_up"), ("mem_high", "mem_ok"), ("cpu_high", "cpu_ok"),
+STATE_PAIRS = {k: p for p in (("exit_down", "exit_no_traffic", "exit_error", "exit_up"), ("addr_down", "addr_up"), ("exit_spare", "exit_main"), ("mem_high", "mem_ok"), ("cpu_high", "cpu_ok"),
                                 ("dom_strict_on", "dom_strict_off")) for k in p}
 ENGINE_EVENTS = {
     "ev.container_recovered": ("server", "container_recovered"),
@@ -398,6 +406,8 @@ ENGINE_EVENTS = {
     "ev.upstream_no_traffic": ("exit", "exit_no_traffic"),      # на связи, а интернета за выходом нет (Л3.11)
     "ev.upstream_error": ("exit", "exit_error"),                # туннель выхода не запустился (Ч2б2.17)
     "ev.upstream_ok": ("exit", "exit_up"),
+    "ev.exit_spare": ("exit", "exit_spare"),    # запасной адрес сервера выхода (#70)
+    "ev.exit_main": ("exit", "exit_main"),
     "ev.addr_down": ("exit", "addr_down"),       # исходящий адрес сервера перестал работать (1.25.0)
     "ev.addr_up": ("exit", "addr_up"),
     "ev.upstream_quota": ("exit", "exit_quota"),

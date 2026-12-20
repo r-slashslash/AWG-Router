@@ -69,6 +69,7 @@ class UpRT:
         self.reresolved = 0.0                   # когда последний раз заново разбирали имя из Endpoint
         self.silent: float | None = None        # с какого времени не отвечает или когда сменили порт (clock; roads._fresh_port)
         self.port_said = False                  # про новый порт в этот простой уже сказано
+        self.road = None                        # присмотр за запасным адресом (spare.Road)
         self.mark = 0                           # метка внешних пакетов (подключение с исходящего адреса, 1.25.0)
         self.burst: bool | None = None          # SOCKS5: прокси понимает рукопожатие одной отправкой (socks.burst_check)
         self.sox_lost: float | None = None      # SOCKS5: с какого времени программа выход не держит (clock)

@@ -25,7 +25,7 @@ function viewExits() {
         <div>${st}</div>
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
         <div class="kv">
-          <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(u.endpoint || "—")}</bdi></b></div>
+          <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(exitServer(u) || "—")}</bdi></b></div>
           ${u.kind === "socks5" ? `<div><span>${esc(t("ex.socks_user"))}</span><b><bdi>${esc(u.socks_user || t("ex.socks_noauth"))}</bdi></b></div>`
             : `<div><span>${esc(t("ex.address"))}</span><b><bdi>${esc(u.address || "—")}</bdi></b></div>`}
           ${acctOn()
@@ -248,6 +248,9 @@ async function editUpstream(id) {
       ${defPs.length > 1 ? `<div class="field"><span>${esc(t("ex.route_default_p"))}</span>${protoPicks("u-rdefs", defPs, out ? defPs.filter((p) => !defOf(p).balance.on && defOf(p).default === out) : [])}</div>`
     : `<label class="check"><input type="checkbox" id="u-rdef" ${out && defOf(defPs[0]).default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>`}
     </fieldset>
+    <label class="field" id="u-sparef"><span>${esc(t("ex.spare"))}</span>
+      <input type="text" data-field="spare" id="u-spare" dir="ltr" spellcheck="false" autocomplete="off" maxlength="300" value="${esc(u ? u.spare || "" : "")}">
+      <span class="hint">${esc(t("ex.spare_hint"))}</span></label>
     <label class="field"><span>${esc(t("ex.fallback"))}</span>
       <select data-field="fallback" id="u-fb">${outOptions(u ? u.fallback : "block", { exclude: out })}</select>
       <span class="hint">${esc(t("ex.fallback_hint"))}</span>
@@ -290,11 +293,12 @@ async function editUpstream(id) {
     const f = socksParse(ta.value);
     if (f) for (const k in F) F[k].value = f[k];
   };
-  // сервер выхода во внутренней сети (#70): выбранный адрес там ни при чём. Имя вместо адреса знает только панель — для сохранённого
+  // сервер выхода во внутренней сети (#70): выбранный адрес там ни при чём — кроме запасного снаружи. Имя знает только панель: для сохранённого
   const inside = () => {
     if (!$("#u-inside")) return;
     const ep = kind === "socks5" ? (socksParse(ta.value) || {}).host : (/^\s*Endpoint\s*=\s*(.*):\d+\s*$/im.exec(ta.value) || [])[1];
-    $("#u-inside").hidden = !(privateIp((ep || "").trim()) || (u && u.inside && ta.value.trim() === conf.trim()));
+    const spare = kind === "socks5" ? "" : $("#u-spare").value.trim().replace(/:\d+$/, "");
+    $("#u-inside").hidden = !(privateIp((ep || "").trim()) || (u && u.inside && ta.value.trim() === conf.trim())) || !!(spare && !privateIp(spare));
   };
   const draw = () => {
     const socks = kind === "socks5";
@@ -303,7 +307,7 @@ async function editUpstream(id) {
       b.disabled = !!u && b.dataset.v !== kind;          // тип существующего выхода не меняется
     });
     $("#u-sf").hidden = !socks;
-    $("#u-filef").hidden = socks;
+    $("#u-filef").hidden = $("#u-sparef").hidden = socks;       // у SOCKS5 запасного адреса нет
     // новый выход AWG, пока ничего не выбрано, становится основным, если основного ещё нет (как раньше)
     if (!u && !routeTouched) rdefAuto();
     $("#u-conf-l").textContent = t(socks ? "ex.socks_line" : "ex.config");
@@ -323,6 +327,7 @@ async function editUpstream(id) {
     ta.value = buf.socks5 = socksBuild({ host: F.host.value.trim(), port: F.port.value.trim(), user: F.user.value, pass: F.pass.value });
     inside();
   });
+  $("#u-spare").oninput = inside;
   ta.oninput = () => {
     inside();
     if (kind === "socks5") { buf.socks5 = ta.value; toFields(); return; }
@@ -339,7 +344,7 @@ async function editUpstream(id) {
   };
   draw();
   $("#u-save").onclick = async () => {
-    const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value,
+    const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value, spare: kind === "socks5" ? "" : $("#u-spare").value.trim(),
       quota_gb: $("#u-quota").value.trim(), quota_action: $("#u-qa").value,
       rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null,
       width_down: $("#u-wd").value.trim() || null, width_up: $("#u-wu").value.trim() || null };

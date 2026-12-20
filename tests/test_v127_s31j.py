@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -606,9 +607,11 @@ class TabTest(unittest.TestCase):
           await editUpstream("u1");                     // сохранённый конфиг не меняли: имя во внутренней сети
           seen.push(!EL["#u-inside"].hidden);
           put(conf("other.example.com"));
+          put(conf("10.0.0.3"));
+          for (const v of ["203.0.113.7:99", "10.0.0.4:99", ""]) { $("#u-spare").value = v; $("#u-spare").oninput(); seen.push(!EL["#u-inside"].hidden); }
           return [seen, bindHintHtml("up:u1"), bindHintHtml("up:u2") !== ""];""", {"system": {"ip": "203.0.113.5"}, "main": "", "mains": {},
                                                                                   "out": [{"ip": "198.51.100.7", "state": "ok"}]})
-        self.assertEqual(got, [[False, True, False, False, False, True, False, True, False], "", True])
+        self.assertEqual(got, [[False, True, False, False, False, True, False, True, False, True, False, True, True], "", True])
 
     def test_the_view(self):
         from app.api import state as api_state
@@ -619,6 +622,20 @@ class TabTest(unittest.TestCase):
 
 
 # ============================================================================================ настоящее ядро
+def hwaddr(dev: str) -> bytes:
+    """MAC интерфейса в сети этого потока."""
+    import fcntl
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        return fcntl.ioctl(s.fileno(), 0x8927, struct.pack("256s", dev.encode()))[18:24]       # SIOCGIFHWADDR
+
+
+def neigh(dev: str, ip: str, mac: bytes) -> None:
+    """Постоянная запись ARP: ip — за этим MAC."""
+    import sox_net
+    body = struct.pack("BBHiHBB", socket.AF_INET, 0, 0, socket.if_nametoindex(dev), 0x80, 0, 1)        # NUD_PERMANENT
+    sox_net.ask(28, sox_net.CREATE | sox_net.REPLACE, body + sox_net.attr(1, socket.inet_aton(ip)) + sox_net.attr(2, mac))   # RTM_NEWNEIGH
+
+
 def real_case():
     """Класс с настоящей дорогой — функцией, чтобы прямой прогон модуля его не находил."""
     import sox_net
@@ -637,13 +654,17 @@ def real_case():
                 x.wire(f"awgr{n}", "x0")
                 sox_net.link_up(f"awgr{n}")
                 sox_net.addr(f"awgr{n}", f"169.254.200.{n}/32")
-                sox_net.sysctl(f"net.ipv4.conf.awgr{n}.proxy_arp", 1)
+                mac = hwaddr(f"awgr{n}")
 
-                def inner(n=n, a=a):
+                def inner(n=n, a=a, mac=mac):
                     for d in ("lo", "x0"):
                         sox_net.link_up(d)
                     sox_net.addr("x0", "10.99.0.1/24")
                     sox_net.route(a + "/32", dev="x0")
+                    neigh("x0", a, mac)         # адрес туннеля — за awgrN, без proxy ARP
+                    # вопрос ARP о сайте приходит с адреса awgrN: без пути к нему его отбросит rp_filter, а он у новой сети — от системы
+                    # (у Ubuntu 2, в песочнице 0: здесь проходило, на машине GitHub — нет)
+                    sox_net.route(f"169.254.200.{n}/32", dev="x0")
                     for s in (SITE, SITE2):
                         sox_net.addr("lo", s + "/32")
                         self.serve(f"X{n}", (s, 443))

@@ -86,6 +86,15 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   WireGuard (OpenVZ, some LXC) they run as before. Nothing to set up: an update restarts each of them once, a rollback
   to 1.26.0 brings the old engine back. **Server → AmneziaWG engine** names the two apart — **AmneziaWG exits** and
   **WireGuard exits**. `EXIT_ENGINE=go` in `.env` still puts every exit on amneziawg-go.
+- **A spare address for the server of an exit** (#70). **Spare server address** in the window of an AmneziaWG or WireGuard
+  exit is a second way to the same server: an IP or a name, with a port of its own if it differs. When the main address
+  (the config's `Endpoint`) stops answering, the tunnel moves to the spare one without a restart — in about 2 seconds under
+  load, in about 7 when the exit is idle, — and open connections live on. The main address is asked every 3 minutes (a ping
+  past the tunnel, then a trial of 2 seconds) and less often if it keeps failing; a server that doesn't answer pings is tried
+  once an hour. While both are silent the panel tries them in turn every 10 seconds, and **If the server stops responding**
+  applies only then. The journal and Telegram say "switched to the spare one" and "is back on the server's main address". To a
+  spare address outside, the exit connects from the address in **Connect from address**. The price: one small DNS question
+  through such an exit every 5 seconds while it is idle (up to 5 MB a day). SOCKS5 exits have no spare address.
 - **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
   answering, its fallback (another exit or Direct) took its clients over, but connections already open kept the address
   of the old way and hung until the app gave up: a call, another VPN inside, a download — minutes. The same when the

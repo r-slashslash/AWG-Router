@@ -223,6 +223,8 @@ function schedulePoll() {
 
 const LINE_COLORS = 8;
 function upstreamById(id) { return S.upstreams.find((u) => u.id === id); }
+/** адрес сервера выхода: из конфига, а пока идёт по запасному — тот */
+function exitServer(u) { const h = u.health || {}; return (u.enabled && h.spare && h.endpoint) || u.endpoint || ""; }
 function upstreamByNum(n) { return S.upstreams.find((u) => u.num === n); }
 function lineVar(u) { return `var(--l${((u.num - 1) % LINE_COLORS) + 1})`; }
 function listObj(id) { return S && S.lists.find((x) => x.id === id); }

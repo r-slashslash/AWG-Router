@@ -222,6 +222,10 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                      "quota_action": "direct", "routing": {"domains": "a.example"},
                                      "rate_down": 80, "rate_up": 20, "width_down": 300, "width_up": 100,
                                      "quic": True}))["id"]
+            # «Запасной адрес сервера» (1.27.0, #70) — только у выхода AmneziaWG и WireGuard
+            key = "A" * 42 + "E="
+            y = exits.add_upstream(R({"name": "Y", "spare": "203.0.113.7:99", "config": f"[Interface]\nPrivateKey = {key}\nAddress = 10.97.0.2/32\n"
+                                      f"[Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.0.0.3:51820\n"}))["id"]
             pk = panel.engine.clients[0]["public_key"]
             st0 = panel.store.snapshot()
             try:
@@ -285,6 +289,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                    if "socks" in st0["settings"] else None)
                 panel.store.mutate(lambda s: [s["routing"].pop(k, None) for k in ("balance", "strict")])
                 exits.del_upstream(R({"replace": "direct"}), x)
+                exits.del_upstream(R({"replace": "direct"}), y)
+        self.assertEqual(next(u for u in new["upstreams"] if u["id"] == y)["spare"], "203.0.113.7:99")
 
         def walk(a, b, path=""):
             if isinstance(a, dict):
