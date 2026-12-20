@@ -24,6 +24,17 @@ from .i18n import msg_of
 from .store import Store
 
 
+def rev_drop(eng) -> None:
+    """Обратные выходы (PR #71; этап 3.1, часть 6а): туннели, оставшиеся в сети хоста (режим хоста; в режиме контейнера — только
+    оборванный переезд), и правило INPUT их порта — прочь: порт без панели ждал бы звонка до перезагрузки."""
+    from . import revexit
+    try:
+        for line in revexit.leave_host(system.HostTarget(config.AWG_IFACE or "awg0"), eng.store.snapshot()):
+            print(line[:1].upper() + line[1:])
+    except Exception as e:  # noqa: BLE001 — удаление идёт дальше
+        print(f"Could not remove the reverse exits from the host: {uitext.text('en', msg_of(e))}")
+
+
 def main() -> int:
     signal.signal(signal.SIGHUP, signal.SIG_IGN)     # обрыв SSH не обрывает снятие на полпути (проверка Ф, Ф2-04)
     try:
@@ -114,6 +125,7 @@ def main() -> int:
             # туннели выходов на хосте — всё равно прочь (как в leave.leave_host), а не «нечего убирать» до перезагрузки
             eng.teardown()
             routernet.clean_input(eng.target)
+            rev_drop(eng)
             print("Routing rules removed from the host")
         else:
             print("AWG server not found, nothing to clean")
@@ -127,6 +139,7 @@ def main() -> int:
         routernet.drop_tunnels(eng.target)
     except Exception as e:  # noqa: BLE001 — удаление идёт дальше
         print(f"Could not remove the tunnels to exits: {uitext.text('en', msg_of(e))}")
+    rev_drop(eng)
     print(f"Routing rules removed from {eng.target.name}")
     # DNS клиентов оставленного сервера (этап 2.4, часть 2д, защита «В»): файл рядом с конфигом — его ставит служба при
     # каждом запуске (system.UNIT_TEXT: таблицы панели больше нет), и сейчас

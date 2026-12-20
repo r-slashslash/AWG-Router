@@ -175,8 +175,8 @@ def bind(st: dict, v) -> str:
 
 
 def spare(v, pc) -> str:
-    """«Запасной адрес сервера» выхода AmneziaWG или WireGuard (#70): "" — нет. У SOCKS5 его не бывает."""
-    if v in (None, "") or pc.kind != "awg":
+    """«Запасной адрес сервера» выхода AmneziaWG или WireGuard (#70): "" — нет. У SOCKS5 и обратного выхода его не бывает."""
+    if v in (None, "") or pc.kind != "awg" or not pc.endpoint:     # и у обратного выхода (PR #71): его сервер звонит сам
         return ""
     if not isinstance(v, str):
         bad("ex.bad_spare")

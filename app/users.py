@@ -1437,6 +1437,22 @@ class ServerManager:
         # убранный исходящий адрес: где он стоял — основной; новый основной — «просто Напрямую» (переезд)
         srcaddr.normalize(st)
 
+    def proto_ports(self) -> list[int]:
+        """Порты серверов всех протоколов — и выключенных (с диска): их не берёт порт обратного выхода (этап 3.1, часть 6а; одна
+        проверка — wginput.port_problem, обратно — wginput.EXIT_PORTS)."""
+        from . import wginput
+        out = []
+        try:
+            out.append(self.load(self._alive(server_of(self.e.target)), names=False)[0].port)
+        except Exception:  # noqa: BLE001 — сервера нет или он выключен: его порт — в awg_held_ports
+            pass
+        try:
+            out.append((wginput.read_conf() or awgserver.ServerConf()).port)
+        except Exception:  # noqa: BLE001
+            pass
+        out += [self._socks_port(), *system.awg_held_ports()]
+        return [int(p) for p in out if p]
+
     def _socks_port(self) -> int | None:
         """Порт входа SOCKS5 (из его файла — и у выключенного: включат, и он откроет порт снова) — его не берёт порт AmneziaWG и
         WireGuard (одна проверка порта на все протоколы; этап 2.4, часть 4в). Нет входа или демо — None."""

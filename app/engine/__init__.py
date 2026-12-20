@@ -699,6 +699,10 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
                 log.exception("addresses")
                 self._addr_live = {}
             self._sync_upstreams(t, st)
+            try:
+                self._sync_rexit_fw(st)         # порт обратных выходов на хосте (этап 3.1, часть 6а)
+            except Exception:  # noqa: BLE001
+                log.exception("reverse exits")
             # ip rule запущенных выходов — сразу, до DNS на сервере и правил nftables с их метками
             self._sync_rules(t, add_only=True)
             self._update_health(t, st)

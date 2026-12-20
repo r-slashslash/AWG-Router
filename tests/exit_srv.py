@@ -720,3 +720,171 @@ def t_port(t, r) -> str:
     """С какого порта подключается туннель выхода."""
     p = t.ns([tunnels.tool_of(r), "show", r.iface, "listen-port"], check=False)
     return (p.stdout or "").strip()
+
+
+# ======================================================================= обратные выходы (PR #71; этап 3.1, часть 6а — сторона A)
+JUNK = r"""
+import socket,sys
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2); s.sendto(bytes(148),(sys.argv[1],int(sys.argv[2])))
+try: print("ANSWER", len(s.recvfrom(2000)[0]))
+except OSError: print("SILENT")
+"""
+
+
+def reverse_exits(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, tuple[str, str]]) -> None:
+    """Выход ждёт звонка своего сервера: в конфиге выхода ListenPort и нет Endpoint, сервер B звонит сам (у его клиента Endpoint — адрес
+    хоста и этот порт). Обычный WireGuard (WireGuard ядра) и AmneziaWG с маскировкой (amneziawg-go), оба режима. В режиме контейнера
+    туннель создаётся в сети хоста и переезжает в маршрутизатор: сокет слушает на хосте. Перед портом — «отказ всем» в INPUT, как у ufw:
+    звонок проходит только через правило панели."""
+    was, said = eng.store.snapshot(), list(eng.events)
+    procs, exits, t0 = [], [], time.time()
+    P = {"ur6": 51936, "ur7": 51937}
+    get = lambda who: nx(clients[who][0], sys.executable, "-c", GET, X_SITE, check=False, timeout=20).stdout.strip()  # noqa: E731
+    heard = lambda key: [m for m in eng.events if m["t"] >= t0 and getattr(m["msg"], "key", "") == key]  # noqa: E731
+
+    def past() -> int:
+        p = sh("nft", "-j", "list", "table", "inet", "e2e_x", check=False)
+        return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
+
+    def see(who, want, secs=45) -> str:
+        end = time.time() + secs
+        while True:
+            got = get(who)
+            if (got.startswith(want + " ") if want else got.startswith("FAIL")):
+                return "ok"
+            if time.time() > end:
+                return got or "?"
+            passes(1)
+
+    def calls(x: Exit, port: int | None) -> None:
+        """Сервер выхода звонит на хост (port) или замолкает (None)."""
+        tool = "awg" if x.masked else "wg"
+        if port is None:
+            nx(x.ns, "ip", "link", "set", x.dev, "down")
+            return
+        nx(x.ns, "ip", "link", "set", x.dev, "up")
+        nx(x.ns, tool, "set", x.dev, "peer", x.cpub, "endpoint", f"{x.host}:{port}", "persistent-keepalive", "5",
+           "allowed-ips", f"{x.inner}.2/32")
+
+    def rev_conf(x: Exit, port: int) -> str:
+        return (f"[Interface]\nPrivateKey = {x.cpriv}\nAddress = {x.inner}.2/32\nListenPort = {port}\nMTU = 1380\n"
+                f"{MASK if x.masked else ''}\n[Peer]\nPublicKey = {x.spub}\nAllowedIPs = 0.0.0.0/0, ::/0\n")
+
+    def host_listens(port: int) -> bool:
+        return bool(sh("ss", "-Huan", f"sport = :{port}", check=False).stdout.strip())
+    try:
+        nx(site_ns, "ip", "addr", "add", f"{X_SITE}/32", "dev", "lo", check=False)
+        sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{site_ns}", "--", sys.executable,
+                                       os.path.join(HERE, "e2e_servers.py"), "http", "PAST", X_SITE]))
+        tunnels_of = ", ".join(f'"{config.IFACE_PREFIX}{n}"' for n in range(1, 10))
+        sh("nft", "-f", "-", input=("table inet e2e_x {\n chain f {\n  type filter hook postrouting priority -10; policy accept;\n"
+                                    f"  oifname != {{ {tunnels_of} }} ip daddr {{ {X_SITE}, {X_PUSH} }} counter\n }}\n}}\n"))
+        for ns, dev in clients.values():
+            nx(ns, "ip", "route", "replace", f"{X_SITE}/32", "dev", dev)
+        w, a = Exit(6, "RWG", False), Exit(7, "RAWG", True)
+        exits += [w.up(), a.up()]
+        # «отказ всем» на порты, как у ufw: без правила панели звонок до туннеля не дойдёт
+        for p in P.values():
+            sh("iptables", "-A", "INPUT", "-p", "udp", "--dport", str(p), "-j", "DROP")
+
+        def add(s):
+            for uid, x in (("ur6", w), ("ur7", a)):
+                s["upstreams"].append({"id": uid, "name": f"X reverse {x.name}", "num": Store.free_num(s), "config": rev_conf(x, P[uid]),
+                                       "enabled": True, "fallback": "block", "created": time.time()})
+            s["routing"].update(default="up:ur7", rules=[])
+            protos.set_route(s, "wg", "up:ur6")
+        eng.store.mutate(add)
+        passes(2)
+        z = past()
+
+        # ---- сервер ещё не звонил: «подключается» — блок, а не мимо
+        got = get("awg"), get("wg")
+        check("обратный выход: сервер ещё не звонил — клиенты в блоке, мимо — 0", all(x.startswith("FAIL") for x in got) and past() == z,
+              (got, past() - z, eng.health.get("ur6"), eng.health.get("ur7")))
+        rule = [ln for ln in sh("iptables", "-S", "INPUT").stdout.splitlines() if "awgr-rexit-udp" in ln]
+        check("обратный выход: правило INPUT панели — на оба порта, раньше «отказа всем»", len(rule) == 1
+              and all(str(p) in rule[0] for p in P.values()), sh("iptables", "-S", "INPUT").stdout[-800:])
+        t = eng.target
+        where = {uid: (host_listens(p), bool(t.ns(["ss", "-Huan", f"sport = :{p}"], check=False).stdout.strip()) if t.kind == "router"
+                       else None) for uid, p in P.items()}
+        check("обратный выход: порт слушает хост (в режиме контейнера — не маршрутизатор)", all(h and not r for h, r in where.values()), where)
+
+        # ---- сервер позвонил: через выход, своим путём
+        calls(w, P["ur6"])
+        calls(a, P["ur7"])
+        got = see("wg", "RWG"), see("awg", "RAWG")
+        check("обратный выход: сервер позвонил — клиент WireGuard через обычный, клиент AmneziaWG — через маскированный", got == ("ok", "ok")
+              and past() == z, (got, past() - z, eng.health.get("ur6"), eng.health.get("ur7"), eng.events[-6:]))
+        r6, r7 = eng.rt.get("ur6"), eng.rt.get("ur7")
+        kinds = kind_of(t, r6.iface) if r6 else "", kind_of(t, r7.iface) if r7 else ""
+        loose = [i for i in (r6, r7) if i and t.kind == "router" and sh("ip", "link", "show", i.iface, check=False).returncode == 0]
+        check("обратный выход: туннели — в сети цели (WireGuard ядра и движок AmneziaWG), в сети хоста их нет",
+              kinds[0] == "wireguard" and kinds[1] in ("tun", "amneziawg") and not loose, (kinds, loose))
+        h = {u: eng.health.get(u) or {} for u in P}
+        check("обратный выход: панель видит звонок — работает, адрес сервера — откуда он звонит",
+              all(x.get("state") == "up" for x in h.values()) and (h["ur6"].get("endpoint") or "").startswith(w.ip + ":")
+              and (h["ur7"].get("endpoint") or "").startswith(a.ip + ":"), h)
+        junk = nx(w.ns, sys.executable, "-c", JUNK, w.host, str(P["ur7"]), check=False).stdout.strip()     # не его сервер, без ключа
+        check("обратный выход: чужому порт не отвечает", junk == "SILENT", junk)
+
+        # ---- сервер замолчал: резерв выхода («Блокировать»), событие один раз; позвонил снова — работает
+        for uid in P:
+            eng.parsed(next(u for u in eng.store.snapshot()["upstreams"] if u["id"] == uid)).rekey_after = -60
+        calls(w, None)
+        calls(a, None)
+        end = time.time() + 60
+        while time.time() < end and not all((eng.health.get(u) or {}).get("state") == "stale" for u in P):
+            passes(1)
+            time.sleep(1)
+        passes(2)
+        got = get("wg"), get("awg")
+        said_now = {u: len([m for m in heard("ev.exit_no_call") if m["msg"].p.get("uid") == u]) for u in P}
+        check("обратный выход: сервер замолчал — его резерв «Блокировать», мимо — 0, «выходной сервер не подключается» — один раз",
+              all(x.startswith("FAIL") for x in got) and past() == z and said_now == {"ur6": 1, "ur7": 1},
+              (got, past() - z, said_now, {u: eng.health.get(u) for u in P}))
+        for uid in P:
+            eng.parsed(next(u for u in eng.store.snapshot()["upstreams"] if u["id"] == uid)).rekey_after = 120
+        calls(w, P["ur6"])
+        calls(a, P["ur7"])
+        got = see("wg", "RWG"), see("awg", "RAWG")
+        check("обратный выход: позвонил снова — снова через него", got == ("ok", "ok") and past() == z, got)
+
+        # ---- туннель выхода перезапущен (обновление, перезапуск панели): у B сеанс ещё «свежий», и сам он позвонит заново только через
+        # 2–3 минуты — туннель стучится к нему сам, туда, откуда тот звонил (revexit.dial_back)
+        for uid in P:
+            eng._stop_up(uid)
+        t1 = time.time()
+        passes(1)
+        end = t1 + 40
+        while time.time() < end and not all((eng.health.get(u) or {}).get("state") == "up" for u in P):
+            passes(1)
+            time.sleep(1)
+        secs = round(time.time() - t1)
+        got = see("wg", "RWG", 10), see("awg", "RAWG", 10)
+        check("обратный выход: туннель перезапущен — снова на связи за секунды (стучится к своему серверу сам), мимо — 0",
+              got == ("ok", "ok") and secs < 40 and past() == z, (secs, got, past() - z, {u: eng.health.get(u) for u in P}))
+
+        # ---- выход убран: порт закрыт, правила INPUT панели нет
+        eng.store.mutate(lambda s: (s.update(upstreams=[u for u in s["upstreams"] if u["id"] not in P]),
+                                    s["routing"].update(default="block"), protos.set_route(s, "wg", "block")))
+        passes(3)
+        left = [p for p in P.values() if host_listens(p)], [ln for ln in sh("iptables", "-S", "INPUT").stdout.splitlines()
+                                                             if "awgr-rexit" in ln]
+        check("обратный выход: убран — порт никто не слушает, правила INPUT панели нет", left == ([], []), left)
+    finally:
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        passes(3)
+        eng.events[:] = said
+        for p in procs:
+            p.kill()
+        for x in exits:
+            x.down()
+        for p in P.values():
+            sh("iptables", "-D", "INPUT", "-p", "udp", "--dport", str(p), "-j", "DROP", check=False)
+        sh("nft", "delete", "table", "inet", "e2e_x", check=False)
+        sh("ip", "route", "del", f"{X_SITE}/32", check=False)
+        nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
+        for ns, dev in clients.values():
+            nx(ns, "ip", "route", "del", f"{X_SITE}/32", "dev", dev, check=False)

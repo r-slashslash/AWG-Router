@@ -136,7 +136,7 @@ def pick_port(avoid=(), used: set[int] | None = None) -> int:
     Сначала — те, за которыми свободны и все запасные (reserve)."""
     from . import wginput
     used = (wginput.udp_ports_in_use() | tcp_ports_in_use()) if used is None else used
-    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | {1080}
+    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | {1080} | wginput.EXIT_PORTS
     free = [p for p in range(1000, 10000) if p not in bad]
     if not free:
         raise system.SysError(Msg("sys.socks_no_port"))
@@ -146,7 +146,8 @@ def pick_port(avoid=(), used: set[int] | None = None) -> int:
 def reserve(port: int, avoid=()) -> list[int]:
     """Запасные порты UDP порта прокси (Ш2.01) мимо портов других серверов (avoid) и тех, что заняты другими протоколами по
     обычаю (system.AWG_AVOID, AWG_RESERVED)."""
-    bad = system.AWG_AVOID | system.AWG_RESERVED | {int(p) for p in avoid if p}
+    from . import wginput
+    bad = system.AWG_AVOID | system.AWG_RESERVED | {int(p) for p in avoid if p} | wginput.EXIT_PORTS
     return [p for p in socksinput.extra_ports(port) if p not in bad]
 
 
@@ -799,10 +800,11 @@ def _fw_key(r: list[str]) -> tuple:
     return tuple(_fw_arg(r, f) for f in ("-s", "-i", "-p", "--dport", "--comment", "-j"))
 
 
-def _fw_other_port(r: list[str], port: int, udp=()) -> bool:
-    """Правило только о других портах или не о TCP и UDP — пакета к порту прокси (и к запасным, UDP) не касается."""
+def _fw_other_port(r: list[str], port: int, udp=(), tcp: bool = True) -> bool:
+    """Правило только о других портах или не о TCP и UDP — пакета к порту прокси (и к запасным, UDP) не касается. tcp=False — порт
+    только UDP (обратные выходы, revexit): правило о TCP его не касается."""
     proto = _fw_arg(r, "-p") or ""
-    if proto not in ("", "tcp", "udp"):
+    if proto not in ("", "tcp", "udp") or proto == "tcp" and not tcp:
         return True
     ports = _fw_arg(r, "--dport", "--dports")
     if not ports:
@@ -844,7 +846,7 @@ def _fw_words(line: str) -> list[str]:
     return line.split()[2:]
 
 
-def _fw_means(r: list[str], port: int, chains: dict[str, list[str]], seen: tuple = (), udp=()) -> str:
+def _fw_means(r: list[str], port: int, chains: dict[str, list[str]], seen: tuple = (), udp=(), tcp: bool = True) -> str:
     """Что чужое правило значит для порта прокси: "ban" — отказ по адресу отправителя, "refuse" — может отказать любому, "" —
     никому или порта не касается. Своя цепочка — по её содержимому: одни запреты по адресу (CrowdSec, своя MYBANS) — тоже
     "ban", иначе панель поднимала бы своё правило над ней. Чего обычное подключение не касается (_fw_odd) и что пакета не
@@ -857,20 +859,20 @@ def _fw_means(r: list[str], port: int, chains: dict[str, list[str]], seen: tuple
     ipset = r[r.index("--match-set") + 2] if "--match-set" in r[:-2] and _fw_arg(r, "--match-set") else ""
     if _fw_arg(r, "-s", "--src-range", "--src-cc") or "src" in ipset.split(","):
         return "ban"
-    if _fw_other_port(r, port, udp) or _fw_odd(r):
+    if _fw_other_port(r, port, udp, tcp) or _fw_odd(r):
         return ""
     if act not in chains or act in seen:
         return "refuse"
-    got = {_fw_means(_fw_words(x), port, chains, (*seen, act), udp) for x in chains[act]}
+    got = {_fw_means(_fw_words(x), port, chains, (*seen, act), udp, tcp) for x in chains[act]}
     return "refuse" if "refuse" in got else "ban" if "ban" in got else ""
 
 
-def _fw_spot(rules: list[list[str]], port: int, chains: dict[str, list[str]], udp=()) -> tuple[int, int]:
+def _fw_spot(rules: list[list[str]], port: int, chains: dict[str, list[str]], udp=(), tcp: bool = True) -> tuple[int, int]:
     """Где стоять нашим правилам среди чужих: после первых lo (все запреты по адресу отправителя) и не позже первых hi —
     дальше правило, которое может отказать любому."""
     lo = 0
     for i, r in enumerate(rules):
-        what = _fw_means(r, port, chains, udp=udp)
+        what = _fw_means(r, port, chains, udp=udp, tcp=tcp)
         if what == "refuse":
             return lo, i
         if what == "ban":
@@ -878,16 +880,17 @@ def _fw_spot(rules: list[list[str]], port: int, chains: dict[str, list[str]], ud
     return lo, len(rules)
 
 
-def _fw_restore(have: list[str], want: list[str], port: int, udp=()) -> str | None:
+def _fw_restore(have: list[str], want: list[str], port: int, udp=(), tag: str = FW_TAG, tcp: bool = True) -> str | None:
     """Вход iptables-restore -n: наши правила — нужные и на своём месте (_fw_spot); None — так и стоит. have — строки
-    `iptables -S`, want — правила без «-A INPUT» (fw_rules)."""
+    `iptables -S`, want — правила без «-A INPUT» (fw_rules). tag — чьи правила: порта SOCKS5 или обратных выходов (revexit) —
+    друг друга они не трогают."""
     chains: dict[str, list[str]] = {}
     for x in have:
         if x.startswith(("-A ", "-N ")):
             chains.setdefault(x.split(None, 2)[1], []).extend([x] if x[1] == "A" else [])
     rows = [(x, _fw_words(x)) for x in chains.pop("INPUT", [])]
-    ours = [(x, r) for x, r in rows if (_fw_arg(r, "--comment") or "").startswith(FW_TAG + "-")]
-    lo, hi = _fw_spot([r for x, r in rows if (x, r) not in ours], port, chains, udp)
+    ours = [(x, r) for x, r in rows if (_fw_arg(r, "--comment") or "").startswith(tag + "-")]
+    lo, hi = _fw_spot([r for x, r in rows if (x, r) not in ours], port, chains, udp, tcp)
     before = []                         # сколько чужих правил перед каждым нашим
     n = 0
     for x, r in rows:
@@ -902,12 +905,12 @@ def _fw_restore(have: list[str], want: list[str], port: int, udp=()) -> str | No
                       *(f"-I INPUT {lo + 1} {r}" for r in reversed(want)), "COMMIT"]) + "\n"
 
 
-def _fw_input(native, port: int, accept: dict, udp=()) -> list[str]:
+def _fw_input(native, port: int, accept: dict, udp=(), want: dict | None = None, tag: str = FW_TAG, tcp: bool = True) -> list[str]:
     """Правила INPUT порта (iptables и ip6tables) — по факту: те ли и на месте ли. → строки; отказ — FW_FAILED (порт при этом
     отдаётся: без файрвола на сервере он открыт и так). ip6tables без IPv6 в ядре правил не принимает — это не отказ.
     Записали — читаем снова (Ш2.08): между чтением и записью правила мог сменить fail2ban, ufw или человек — номер строки
     устарел, наше встало выше запрета или не встало вовсе. Не так — ещё раз, до FW_TRIES; отказ — только после них."""
-    want, done, why = fw_rules(port, accept, udp), {}, {}
+    want, done, why = want or fw_rules(port, accept, udp), {}, {}
     for n in range(FW_TRIES + 1):
         out = native(["sh", "-c", _FW_READ], check=False, timeout=30).stdout or ""
         v6 = "AWGR_FW v6" in out.splitlines()
@@ -920,7 +923,7 @@ def _fw_input(native, port: int, accept: dict, udp=()) -> list[str]:
             if "AWGR_FW_FAIL" in have:
                 why[tool] = next((x for x in have if x and not x.startswith(("#", "-", "AWGR_FW"))), "?")
                 continue
-            text = _fw_restore(have, want[tool], port, udp)
+            text = _fw_restore(have, want[tool], port, udp, tag, tcp)
             if not text:
                 why.pop(tool, None)
                 continue
@@ -941,9 +944,9 @@ def _fw_input(native, port: int, accept: dict, udp=()) -> list[str]:
     return [*done.values(), *([FW_FAILED + "; ".join(bad)] if bad else [])]
 
 
-def _fw_drop_script() -> str:
+def _fw_drop_script(tag: str = FW_TAG) -> str:
     """Скрипт «убрать все правила INPUT с нашей пометкой» (любой порт: прежний мог остаться от оборванной смены)."""
-    body = (f'"$T" -S INPUT 2>/dev/null | grep -- "--comment {FW_TAG}-" | sed "s/^-A /-D /" | '
+    body = (f'"$T" -S INPUT 2>/dev/null | grep -- "--comment {tag}-" | sed "s/^-A /-D /" | '
             f'while read -r r; do "$T" $r >/dev/null 2>&1 && echo AWGR_FW_DEL; done')
     return "set -u\n" + "\n".join(f'T={t}\nif command -v "$T" >/dev/null 2>&1; then\n  {body}\nfi'
                                   for t in ("iptables", "ip6tables")) + "\nexit 0\n"
