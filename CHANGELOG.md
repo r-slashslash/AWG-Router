@@ -289,6 +289,16 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   back at every new connection — 0.4 s with a password, 0.2 s without; a page with ten addresses opened a second
   later. And when a client or a rule moves from a SOCKS5 exit to another way, its open connections are cut cleanly: an
   app reconnects within a couple of seconds of sending something, instead of hanging for minutes.
+- **The speed limit of a rule with sites holds all their connections.** Since 1.24.0 it held only HTTP/3: ordinary
+  connections (TCP) to the sites of a domain rule went at full speed, whatever the rule said. Rules with countries,
+  networks and the limits of exits and clients worked.
+- **Open sites no longer hang after a rule is edited.** At a client with domain rules, every open web connection whose
+  site isn't in a list went silent when any of its rules was edited, when an exit of the rules went down, or when load
+  balancing moved the client: the app waited until it gave up by itself. Now such connections go on the way they were
+  opened, and only those whose way was really changed are closed — at once, so that the app reconnects.
+- **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the
+  site or the proxy reached the app as an ordinary end, so a file without a stated size was saved incomplete without
+  an error. The app now gets everything that came and then the break, as it would without the panel.
 - **The panel and the bot say which server isn't running, and why.** The header and the bot's Status stayed on a green
   "Running" while the AmneziaWG, WireGuard or SOCKS5 server was down: now they name it after 20 seconds, and say when
   every server is off. When another program takes the AmneziaWG port first after a reboot, the panel says that the port

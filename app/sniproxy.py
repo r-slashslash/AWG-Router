@@ -115,6 +115,7 @@ HAND_MAX = 1024             # соединений в очереди к прог
 # переносить страницы, а не копировать. Запасные числа: модуль импортируется и там, где splice нет
 # (тесты на macOS), сами вызовы splice там не выполняются.
 SPLICE_FLAGS = getattr(os, "SPLICE_F_MOVE", 1) | getattr(os, "SPLICE_F_NONBLOCK", 2)
+LOOK_EVERY = 60             # как часто смотреть, живо ли соединение, где ничего не происходит
 IDLE_TIMEOUT = 900          # соединение без данных в обе стороны дольше — закрываем
 KEEPALIVE = (120, 30, 4)    # TCP keepalive: пропавший без FIN собеседник виден через ~4 мин
 STATS_EVERY = 15
@@ -431,7 +432,7 @@ class Relay:
         tasks = [asyncio.ensure_future(self.pipe(i)) for i in (0, 1)]
         try:
             while True:
-                done, pending = await asyncio.wait(tasks, timeout=min(60, IDLE_TIMEOUT), return_when=asyncio.FIRST_EXCEPTION)
+                done, pending = await asyncio.wait(tasks, timeout=min(LOOK_EVERY, IDLE_TIMEOUT), return_when=asyncio.FIRST_EXCEPTION)
                 e = next((t.exception() for t in done if t.exception()), None)
                 if isinstance(e, Broken):
                     return await self.rest(e.side, tasks)
@@ -439,10 +440,22 @@ class Relay:
                     raise e
                 if not pending:
                     return True
+                # приложение перестало читать, а сайт тем временем оборвал: его сокет не читается, пока не ушло прежнее, и обрыва
+                # никто не видел бы
+                dead = next((i for i in (0, 1) if not self.done[i] and self.gone(i)), None)
+                if dead is not None:
+                    return await self.rest(dead, tasks)
                 if time.monotonic() - self.at > IDLE_TIMEOUT:
                     return False
         finally:
             await stop_all(tasks)
+
+    def gone(self, i: int) -> bool:
+        """Соединения с этой стороной больше нет."""
+        try:
+            return self.socks[i].getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSE
+        except OSError:
+            return True
 
     async def rest(self, dead: int, tasks: list) -> bool:
         """Сторона dead оборвала соединение. Пришедшее от неё до обрыва сначала доходит до другой (сброс выбросил бы очередь), слать
@@ -456,11 +469,10 @@ class Relay:
         while True:
             try:
                 n = struct.unpack("i", fcntl.ioctl(sk.fileno(), termios.TIOCOUTQ, bytes(4)))[0]
-                gone = sk.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSE
             except OSError:
                 return False
             now = (tasks[dead].done(), self.sent, n)
-            if gone or now[0] and n <= 0:
+            if self.gone(1 - dead) or now[0] and n <= 0:
                 return False
             if now != seen:
                 seen, since = now, time.monotonic()

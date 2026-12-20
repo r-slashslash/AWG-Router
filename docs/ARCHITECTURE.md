@@ -35,7 +35,7 @@ server itself; in host mode all of it is on the host.
 | Input checks, one per kind of thing | `app/checks.py`; the server's client settings in `users.py` (one check for every protocol's fields, `ServerManager._section_patch`) |
 | Settings per protocol (1.27.0) | `app/protos.py`: the protocols (AmneziaWG, WireGuard, SOCKS5 — one line each in `PROTOS`), where each one's settings live (AmneziaWG's right in `settings`, the others in `settings.<protocol>`), their switch and defaults (a new install switches all three off by a record — `store.NEW_INSTALL`, the file the installer writes where the panel has no settings yet), the one-time copy of AmneziaWG's settings to WireGuard on an update |
 | Engine (`Engine`, one class in parts) | `app/engine/`: `__init__` (the pass, loops, events), `tunnels` (exits' tunnels, health, traffic, quotas), `sox` (the program of SOCKS5 exits: its settings and ports, start and watch, cutting connections whose path changed), `routes` (routing decisions, nftables, ip rule), `sni` (domain rules, QUIC by name), `dns` (DNS on the server), `server` (AWG server, kernel module, rules "before the panel"), `addrs` (server addresses), `speed` (`tc`), `diag` (exit check, route check), `common` |
-| SOCKS5 exits of our own (1.27.0, stage 3.1) | `app/socksout.py` (one process for every such exit: TCP and UDP of clients to the proxies, speed limits, counters, its control socket), `app/engine/sox.py` (the engine's side), `nftgen.sox_chains` (the way in: an exit's mark → `local default dev lo` → tproxy to the exit's port), `app/tcpmem.py` (one ceiling of kernel TCP memory for all its connections) |
+| SOCKS5 exits of our own (1.27.0, stage 3.1) | `app/socksout.py` (one process for every such exit: TCP and UDP of clients to the proxies, speed limits, counters, its control socket), `app/engine/sox.py` (the engine's side), `nftgen.sox_chains` (the way in: an exit's mark → `local default dev lo` → tproxy to the exit's port), `app/tcpmem.py` (one ceiling of kernel TCP memory for all its connections; the domain handler and the SOCKS5 input have their own) |
 | Interface | `app/static/js/`, loaded in the order of `index.html`: `core.js` first (helpers, API, state, header, windows), `addrs.js` (server addresses: Direct — address in exit choices, the Server fields and Routing → Server addresses), a file per tab (`overview`, `clients`, `routing` — rules and the rule window with its lists, also used for a client's own rules, `clientrules` — the Client rules section of Routing (1.24.0), `exits`, `server`, `system`, and `settings` — the System tab's Telegram, password and backup sections); a window over a window (the rule window over the client window) is the second `dialog`, `#modal2`, `start.js` last; texts in `i18n.js`; the light or dark theme — `theme.js` in `<head>` (also on the client's page) |
 
 ## The AWG server ("Target")
@@ -192,7 +192,7 @@ subnet in the router, the interface on the host (`nftgen.proto_lines`), `net_pol
 Traffic by rule (1.24.0): every line of a policy chain sets a conntrack label with the rule's number — its place
 among the client's enabled rules, `RULE_DEFAULT_SLOT` for Default — and the table `awgr_racct`
 (`nftgen.racct_ruleset`, kept like `awgr_acct`: chains rewritten, sets with counters kept) counts bytes per client
-and number. `sniproxy.py` counts its own connections by `client|exit|number`; `Engine.rule_keys` maps numbers back
+and number. `sniproxy.py` counts its own connections, and those it handed over (the program reports them once a second), by `client|exit|number`; `Engine.rule_keys` maps numbers back
 to rules for `traffic.py`. A QUIC verdict carries the number in `QUIC_SLOT_MASK`, which the chain `q_lab` turns into
 the label and takes off before routing.
 
@@ -254,12 +254,18 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
 ## Domain rules
 
 Domain rules can lead to any exit. nftables redirects TCP 80/443 of such clients to
-`sniproxy.py`, which reads the site name (SNI or Host header): a match goes through a SOCKS5 proxy by name,
-or to its original address with the mark of an AmneziaWG exit or Direct, or is closed for Block;
-anything else goes to its original address with the client's policy mark. A domain rule that leads where
+`sniproxy.py`, which reads the site name (SNI or Host header): a match is handed to the program of SOCKS5 exits
+(`socksout.py`), which asks the proxy for the site by name, or goes to its original address with the mark of an
+AmneziaWG exit or Direct, or is closed for Block; anything else goes to its original address with the client's policy
+mark. Handing over means the client's socket itself (`SCM_RIGHTS` over a unix socket, `--hand`) with the bytes already
+read: the handler is out of the way from then on, and the exit's limit, counters and breaks are kept in one place. A
+connection the address rules led to a SOCKS5 exit is taken over the same way after it is open (`Session.join`); its
+way is still chosen by nftables. If the program is gone, the connection is reset — there is no other way for it. The way
+of a connection the handler keeps stays in conntrack (`c_pin`), since its socket's mark is a policy number that changes. A domain rule that leads where
 everything else goes, with no address rules, changes nothing and turns no redirect on. A connection whose
 original address is the handler itself was opened to its port directly, not redirected, and is closed. Once
-the path is chosen, data is relayed inside the kernel (`splice`), so Python only reads the name and counts bytes.
+the path is chosen, data is relayed inside the kernel (`splice`), so Python only reads the name and counts bytes
+(`Relay`). A break on one side is a break on the other, after everything that came before it.
 
 QUIC (UDP 443) of these clients is read by name too: the first packets of a new connection go to a kernel
 queue (`nfqueue.py`, netlink without libraries), `quic.py` decrypts the Initial packets (their keys come from
