@@ -550,24 +550,32 @@ class LateResetTest(unittest.TestCase):
     """Посредник правил по доменам и туннель выхода перезапустили вместе, а сайт шлёт дальше: сокета нет, и ядро отвечает сбросом без
     метки. Он шёл основной таблицей — мимо выхода, с адресом туннеля (стенд части 4; так было и в 1.26.0, у выходов AmneziaWG)."""
 
-    def late(self, *ups) -> list[str]:
-        txt = nftgen.generate("awg0", {}, list(ups), {"rules": [], "default": "direct"}, {})
+    def late(self, *late) -> list[str]:
+        txt = nftgen.generate("awg0", {}, [], {"rules": [], "default": "direct"}, {}, late=late)
         m = re.search(r"chain c_late \{\n(.*?)\n\t\}", txt, re.S)
         return [x.strip() for x in m[1].splitlines()] if m else []
 
     def test_goes_to_the_exit_of_its_connection(self):
         """Чьё соединение — по адресу туннеля, которым оно подменено: метки conntrack у соединений посредника по имени и DNS нет."""
-        a, b = ({"num": n, "snat": f"10.97.0.{n}", "mtu": 1280} for n in (2, 3))
-        sox = {"num": 4, "snat": None, "mtu": 8500, "sox": {"port": 10500}}
         rule = "meta mark 0x0 tcp flags & rst == rst ct state established ct reply ip daddr 10.97.0.{} meta mark set {:#x}"
-        self.assertEqual(self.late(a, b, sox), ["type route hook output priority mangle - 2; policy accept;",
-                                                rule.format(2, 0x2002), rule.format(3, 0x2003)])
+        self.assertEqual(self.late((3, "10.97.0.3"), (2, "10.97.0.2")), ["type route hook output priority mangle - 2; policy accept;",
+                                                                        rule.format(2, 0x2002), rule.format(3, 0x2003)])
         # одинаковый адрес у двух выходов (у WARP он у всех один) — одно правило: сброс может уйти не в тот выход, но не мимо выходов
-        self.assertEqual(self.late(a, {**b, "snat": a["snat"]})[1:], [rule.format(2, 0x2002)])
-
-    def test_no_tunnels_no_chain(self):
-        self.assertEqual(self.late({"num": 4, "snat": None, "mtu": 8500, "sox": {"port": 10500}}), [])
+        self.assertEqual(self.late((2, "10.97.0.2"), (3, "10.97.0.2"))[1:], [rule.format(2, 0x2002)])
         self.assertEqual(self.late(), [])
+
+    def test_known_before_the_tunnels(self):
+        """Туннель встаёт раньше полного набора: о его адресе знают уже правила «до туннелей» и набор остановленной панели; в файле «до
+        панели», который грузит nft самого сервера, туннелей нет — и этих правил тоже."""
+        from app import panel
+        panel.engine.reconcile()
+        e = panel.engine
+        st = e.store.snapshot()
+        st["upstreams"].append({**up(199, WG), "enabled": True})
+        rule = f"ct reply ip daddr {awgconf.parse_upstream(WG).address} meta mark set {nftgen.mark_for(199):#x}"
+        for kw, want in (({"sni_wait": True}, 1), ({}, 1), ({"hold": True}, 0)):
+            self.assertNotIn("u199", e.rt)
+            self.assertEqual(e.build_ruleset(e.target, st, None, **kw).count(rule), want, kw)
 
 
 # ------------------------------------------------------------------------------------------ панель уходит

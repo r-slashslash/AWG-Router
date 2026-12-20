@@ -244,11 +244,11 @@ class ExitsGoneTest(unittest.TestCase):
         self.assertEqual(jobs, [{"subnets": ["10.8.1.0/24"], "marks": [1], "nat": ["10.97.0.2"]}])
 
     def test_addresses_of_every_tunnel(self):
-        ups = [{"id": "a", "config": self.CONF.format("10.97.0.2"), "enabled": True}, {"id": "b", "config": self.CONF.format("10.97.0.3"), "enabled": False},
+        ups = [{"id": "a", "num": 1, "config": self.CONF.format("10.97.0.2"), "enabled": True}, {"id": "b", "num": 2, "config": self.CONF.format("10.97.0.3"), "enabled": False},
                {"id": "c", "config": "socks5://192.0.2.7:1080", "enabled": True}, {"id": "d", "config": "broken", "enabled": True}]
         e = Engine.__new__(Engine)
         e._parsed, e.store = {}, mock.Mock(snapshot=lambda: {"upstreams": ups})
-        self.assertEqual(e._tunnel_ips(), ["10.97.0.2", "10.97.0.3"])
+        self.assertEqual(e._tunnel_ips(), [(1, "10.97.0.2"), (2, "10.97.0.3")])
 
     def test_never_stops_the_teardown(self):
         t = mock.Mock()
@@ -278,7 +278,7 @@ class ExitsGoneTest(unittest.TestCase):
             t.host_path = lambda p: d + p
             t.wg_net = "10.8.2.0/24"
             e = ta.StopTest.bare(self, t)
-            e._parsed, e.store = {}, mock.Mock(snapshot=lambda: {"upstreams": [{"id": "a", "config": self.CONF.format("10.97.0.2")}]})
+            e._parsed, e.store = {}, mock.Mock(snapshot=lambda: {"upstreams": [{"id": "a", "num": 1, "config": self.CONF.format("10.97.0.2")}]})
             e.teardown()
         self.assertEqual(calls.count("flush"), 1)
         self.assertGreater(calls.index("flush"), max(i for i, c in enumerate(calls) if c.startswith("ip rule del")))
