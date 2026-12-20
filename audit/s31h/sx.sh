@@ -247,11 +247,11 @@ sx_uninst() { # $1 keep|remove: удаление; после keep сервер �
 sx_cpu() { awk '/^cpu /{print $2+$3+$4+$7+$8}' /proc/stat; }        # занято, тиков по 10 мс
 sx_rate() { # $1 метка: закачка в 1 и 8 потоков через выход — Мбит/с и секунд процессора всей машины на гигабайт
   local r n t v b; pkill -f sxprobe.py; sleep 5
-  for i in $(seq 1 60); do v=$(ip netns exec usp timeout 8 "$SXH/nt" ttfb 203.0.113.86 1 1 q 2>/dev/null); case "$v" in *'"n": 1'*) break ;; esac; sleep 1; done
+  for i in $(seq 1 60); do v=$(ip netns exec usp env HOSTHDR=x.test timeout 8 "$SXH/nt" ttfb 203.0.113.86 1 1 q 2>/dev/null); case "$v" in *'"n": 1'*) break ;; esac; sleep 1; done
   res "$1: rate: ready after $i: $v, nproc $(nproc)"
   for r in 1 2 3; do for n in 1 8; do
     b=$(ip netns exec usp cat /sys/class/net/uspw/statistics/rx_bytes 2>/dev/null); b=$(ip netns exec usp sh -c 'ip -s -j link show uspw' | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["stats64"]["rx"]["bytes"])'); t=$(sx_cpu)
-    v=$(ip netns exec usp "$SXH/nt" down 203.0.113.86 "$n" 12 4 2>&1 | tail -1); t=$(( $(sx_cpu) - t ))
+    v=$(ip netns exec usp env HOSTHDR=x.test "$SXH/nt" down 203.0.113.86 "$n" 12 4 2>&1 | tail -1); t=$(( $(sx_cpu) - t ))
     b=$(( $(ip netns exec usp sh -c 'ip -s -j link show uspw' | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["stats64"]["rx"]["bytes"])') - b ))
     res "$1: rate round $r x$n: $v; cpu $(python3 -c "print(round($t / 100 / ($b / 1e9), 2))") s per GB"; sleep 3
   done; done
