@@ -48,8 +48,11 @@ jobs:
       - name: Code (archive, not git)
         run: |
           rm -rf e2e-src && mkdir e2e-src
-          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
-            | tar -xz --strip-components=1 -C e2e-src
+          for i in $(seq 1 12); do      # до GitHub из России соединение рвётся
+            curl -fsSL --max-time 120 -o code.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf code.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
       - name: The system before the stand
         if: env.GO == 'true'
         run: $V sysnap before
