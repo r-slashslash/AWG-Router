@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_v127_s31f as f31  # noqa: E402
 
-from app import awgconf, balance, config, ctflush, nftgen, srcaddr, system  # noqa: E402
+from app import awgconf, balance, ctflush, nftgen, srcaddr  # noqa: E402
 from app.engine import common, roads, tunnels  # noqa: E402
 
 INNER = bool(os.environ.get("AWGR_S31J_INNER"))
@@ -456,6 +456,109 @@ class ProxyCheckTest(f31.UnitCase):
                 while self.e._socks_busy and time.monotonic() < end:
                     threading.Event().wait(0.01)
             self.assertEqual(c.call_count, asks, (ok, age))
+
+
+# ============================================================================================ правда об адресах сервера (Н9, Н10)
+IN, OUT = "10.0.0.2", "198.51.100.9"
+
+
+class AddressTruthTest(unittest.TestCase):
+    """«Убран из системы» — только про адрес, который панель убрала; внутренний входящий — «есть на сервере», без проверки интернетом."""
+
+    def setUp(self):
+        import test_v125
+        self.t = test_v125.AddressesInSystemTest("test_added_checked_and_removed")
+        self.t.setUp()
+        self.addCleanup(self.t.tearDown)
+        for a in (IN, OUT):
+            self.t.host.probe[a] = {"ok": False, "err": "no_connection", "detail": "timed out"}
+
+    def tick(self, **settings):
+        self.t.tick(**settings)
+        return {x["ip"]: x for k in ("in", "out") for x in self.t.eng.addrs_view(self.t.store.snapshot())[k]}
+
+    def test_an_address_of_the_owner(self):
+        """Внутренний адрес второй сетевой карты вписан в исходящие: не работает, но на месте — «убран» про него неправда."""
+        self.t.host.addrs[IN] = {"dev": "eth1", "label": "eth1"}
+        x = self.tick(out_hosts=[IN])[IN]
+        self.assertEqual((x["state"], x["removed"], x["inside"], self.t.host.removed), ("bad", False, True, []))
+        self.assertEqual(self.t.events, ["ev.addr_bad_here"])
+
+    def test_an_address_the_panel_took_away(self):
+        x = self.tick(out_hosts=[OUT])[OUT]
+        self.assertEqual((x["state"], x["removed"], x["inside"], self.t.host.removed), ("bad", True, False, [OUT]))
+        self.assertEqual(self.t.events, ["ev.addr_bad"])
+        self.t.host.addrs[OUT] = {"dev": "eth1", "label": "eth1"}       # человек добавил его сам
+        self.t.eng.addrs_wake(retry=[OUT])
+        self.assertIs(self.tick()[OUT]["removed"], False)
+
+    def test_incoming_inside(self):
+        self.t.host.addrs[IN] = {"dev": "eth1", "label": "eth1"}
+        with mock.patch.object(self.t.eng, "_addr_probe", side_effect=AssertionError("не спрашивать")):
+            x = self.tick(extra_hosts=[IN])[IN]
+        self.assertEqual((x["state"], x["inside"], x["ours"], self.t.events), ("ok", True, False, []))
+        del self.t.host.addrs[IN]                                       # сетевую карту убрали: не добавлять его на интерфейс интернета
+        x = self.tick()[IN]
+        self.assertEqual((x["state"], x["inside"], x["error"].key, self.t.host.added), ("failed", False, "addr.gone", []))
+        self.t.host.addrs[IN] = {"dev": "eth1", "label": "eth1"}
+        self.assertEqual(self.tick()[IN]["state"], "ok")
+
+    def test_incoming_that_is_not_there(self):
+        """Внутренний адрес, которого на сервере нет: как раньше — проверка и «нет на сервере»."""
+        self.t.eng.public_v4 = "203.0.113.5"
+        x = self.tick(extra_hosts=[IN])[IN]
+        self.assertEqual((x["state"], x["removed"], self.t.host.removed, self.t.events), ("bad", True, [IN], ["ev.addr_bad"]))
+
+
+class TabTest(unittest.TestCase):
+    """Слова на вкладках — код вкладок в node."""
+
+    def run_js(self, code, addrs=None, **st):
+        import test_v127_s31c as c
+        return c.node(code, {**c.state(**st), **({"addrs": addrs} if addrs else {})})
+
+    def test_address_lines(self):
+        got = self.run_js("""const x = (o) => addrLine({ ip: "10.0.0.2", error: { $t: "addr.gone", p: {} }, ...o }, false).replace(/<[^>]+>/g, "");
+          const y = (o) => addrLine({ error: { $t: "addr.gone", p: {} }, state: "bad", ...o }, true).replace(/<[^>]+>/g, "");
+          return [x({ state: "ok", inside: true }), x({ state: "bad", inside: true }), x({ state: "ok", ours: true }), x({ state: "failed" }),
+            y({ ip: "10.0.0.2", inside: true }), y({ ip: "203.0.113.9", removed: true }), y({ ip: "203.0.113.9" })];""")
+        here, gone = "✓ 10.0.0.2 — есть на сервере · внутренний адрес — для клиентов из этой сети", "адреса больше нет в системе сервера"
+        self.assertEqual(got, [here, here, "✓ 10.0.0.2 — панель добавила его в систему сервера", f"✕ 10.0.0.2 — нет на сервере: {gone}",
+                               f"✕ 10.0.0.2 — не заработал: {gone}. Новая проверка — через 15 минут."
+                               "Внутренний адрес: в интернет с него не выйти, а выходу во внутренней сети он не нужен.",
+                               f"✕ 203.0.113.9 — не заработал: {gone}. Убран из системы, новая проверка — через 15 минут.",
+                               f"✕ 203.0.113.9 — не заработал: {gone}. Новая проверка — через 15 минут."])
+
+    def test_state_in_the_window_of_an_address(self):
+        addrs = {"system": {"ip": "203.0.113.5"}, "out": [], "in": [{"ip": "10.0.0.2", "state": "bad", "inside": True}], "mains": {}}
+        self.assertEqual(self.run_js('return inState("10.0.0.2").key;', addrs), "ra.in_ok")
+
+    def test_same_networks_as_the_server(self):
+        ips = ["10.0.0.3", "172.15.0.1", "172.16.0.1", "172.31.9.9", "172.32.0.1", "192.168.1.1", "192.169.0.1", "100.63.0.1", "100.64.0.1",
+               "100.127.0.1", "100.128.0.1", "203.0.113.7", "host.lan", ""]
+        self.assertEqual(self.run_js(f"return {json.dumps(ips)}.map(privateIp);"), [srcaddr.private(x) for x in ips])
+
+    def test_exit_window(self):
+        """Подсказка под «Подключаться с адреса» — по адресу в конфиге, у имени — по тому, что знает панель."""
+        got = self.run_js("""const seen = [], conf = (h) => `[Peer]\nEndpoint = ${h}:51820\n`;
+          const put = (v) => { EL["#u-conf"].value = v; EL["#u-conf"].oninput(); seen.push(!EL["#u-inside"].hidden); };
+          await editUpstream(null);
+          seen.push(!EL["#u-inside"].hidden);
+          [conf("10.0.0.3"), conf("203.0.113.7"), conf("exit.lan"), conf("[fd00::1]"), "socks5://172.17.0.2:1080", "socks5://203.0.113.7:1080"].forEach(put);
+          S.upstreams[0].inside = true;
+          await editUpstream("u1");                     // сохранённый конфиг не меняли: имя во внутренней сети
+          seen.push(!EL["#u-inside"].hidden);
+          put(conf("other.example.com"));
+          return [seen, bindHintHtml("up:u1"), bindHintHtml("up:u2") !== ""];""", {"system": {"ip": "203.0.113.5"}, "main": "", "mains": {},
+                                                                                  "out": [{"ip": "198.51.100.7", "state": "ok"}]})
+        self.assertEqual(got, [[False, True, False, False, False, True, False, True, False], "", True])
+
+    def test_the_view(self):
+        from app.api import state as api_state
+        from app.panel import engine
+        st = engine.store.snapshot()
+        for host, want in (("10.0.0.3", True), ("203.0.113.7", False)):
+            self.assertIs(api_state._upstream_view(st, up(77, A1, host=host), set(), {})["inside"], want)
 
 
 # ============================================================================================ настоящее ядро
