@@ -483,6 +483,8 @@ class KernelInstallTest(unittest.TestCase):
             # файл модуля есть, только когда пакет поставлен (или задан FILEVER)
             "modinfo": '[ -n "${FILEVER:-}" ] && { echo "$FILEVER"; exit 0; }; [ -f "$AWGR_SYS/dkms" ] && echo "$NEWVER" || exit 1',
             "sysctl": 'case "$1" in -n) echo "${PANIC:-0}";; *) echo "sysctl $*" >> "$LOG";; esac',
+            # пакетов хоста тест не видит: на машинах GitHub стоит linux-image-azure, и «вид ядра» брался оттуда (этап 3.1, часть 6а)
+            "dpkg-query": 'exit 1',
         }
         for name, body in stubs.items():
             path = os.path.join(self.bin, name)

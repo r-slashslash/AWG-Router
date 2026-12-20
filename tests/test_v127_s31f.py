@@ -1095,7 +1095,8 @@ def real_cases():
                 self.assertEqual(self.says(u, b"x" * 500), b"x" * 500)
             b = self.dial(SITE2)
             self.assertEqual(self.says(b, b"y" * 3000)[:7], b"PROXY y")
-            self.assertEqual(self.proxy.asked[-1], (1, SITE2, 443))
+            # последний CONNECT: проверка прокси панелью (UDP ASSOCIATE) может прийти и после него (net-tests 50691968216)
+            self.assertEqual([a for a in self.proxy.asked if a[0] == 1][-1], (1, SITE2, 443))
             self.assertEqual(self.proxy.bursts[-1], 6 + len("alice") + len("s3cret") + 10)     # одной отправкой: проверка сказала «понимает»
             self.step(st)
             self.step(st)
