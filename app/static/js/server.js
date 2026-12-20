@@ -431,6 +431,13 @@ function bindEngine(root) {
   $$("[data-eng]", root).forEach((b) => b.onclick = () => engAction(b.dataset.eng, b));
   const ec = $("#eng-copy", root);
   if (ec) ec.onclick = () => copyText(KERNEL_CMD);
+  const wc = $("#eng-why-copy", root);
+  if (wc) wc.onclick = engWhyCopy;
+}
+const ENG_WHY = { reboot: "eng.inst_reboot", old: "eng.inst_old" };
+function engWhyCopy() {
+  const job = engJob || (S.awg_engine || {}).install || {};
+  if (job.cmd) copyText(job.cmd);
 }
 
 /** «Установка модуля ядра»: модуль уже работает — блока нет; сервер не подходит — только почему; иначе кнопка,
@@ -454,6 +461,10 @@ function engInstallHtml(E, m) {
   const ready = m.loaded && m.ok;
   let h = "";
   if (job.state === "running") h += `<p class="small"><b>${esc(t("eng.inst_progress"))}</b></p>`;
+  else if (job.state === "failed" && ENG_WHY[job.why] && job.cmd)
+    // заголовков ядра нет: новое ядро ждёт перезагрузки или ядро устарело — что сделать, и команда (доп. задача 2026-12-21)
+    h += `<p class="small bad">${esc(t(ENG_WHY[job.why]))}</p><pre class="code" dir="ltr">${esc(job.cmd)}</pre>
+      <div><button class="btn sm" id="eng-why-copy">${esc(t("web.copy"))}</button></div>`;
   else if (job.state === "failed") h += `<p class="small bad">${esc(t("eng.inst_failed"))}</p>`;
   else if (job.state === "done" && ready) h += `<p class="small">${esc(t("eng.inst_done"))}</p>`;
   if (!ready && job.state !== "running")

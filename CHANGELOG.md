@@ -469,6 +469,15 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   password or the language used to drop it without a word; now the panel asks to save or discard it, as on **Server**.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
   panel answered with an error and dropped the client from the list while its access stayed.
+- **"Install the kernel module" on a server that hasn't been rebooted for a while.** Debian keeps kernel headers only for its
+  current kernels, so on a stock kernel the module failed with "a custom kernel?" (in 1.26.0 too). Now the installer and
+  **Server → AmneziaWG engine** tell the two real cases apart and give the command: a newer kernel is installed and waits for
+  a reboot (`reboot`), or the running kernel is outdated (`apt-get update && apt-get install -y linux-image-<kind>
+  linux-headers-<kind> && reboot`, with the kernel's own kind — `cloud-amd64`, `amd64`, `generic`, `aws` …). The installer
+  updates and reboots nothing by itself. With the module the headers of the kernel's kind are installed too, so the next
+  kernel update rebuilds the module by itself (checked on Debian 13: without them the module was gone after the reboot). And
+  **Install** after such an update no longer removes the module ("built but doesn't load"): it is rebuilt for the running
+  kernel.
 - **The kernel module installs even when some package source of the server doesn't answer.** An error of `apt-get
   update` in a source that has nothing to do with AmneziaWG left the server on the slower engine; now only missing
   packages stop it, and the installer names the source that doesn't answer.
