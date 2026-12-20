@@ -129,8 +129,12 @@ empty one. A disabled client is kept in the config as a commented block marked
 
 The server's interface comes from `awg-quick`, which takes the AmneziaWG kernel module when it is loaded
 and `amneziawg-go` otherwise; the panel shows which one runs and warns when a module older than 3.x meets
-an AWG 3.1 config. Tunnels to exits follow the server's engine (`EXIT_ENGINE=go` in `.env` can
-pin them to `amneziawg-go`; `kernel` there doesn't keep them on a module that fails or isn't 3.x); any failure on the module moves them back to `amneziawg-go` until the server restarts. If the server's interface disappears while its target is
+an AWG 3.1 config. AmneziaWG exits follow the server's engine (`EXIT_ENGINE=go` in `.env` can
+pin them to `amneziawg-go`; `kernel` there doesn't keep them on a module that fails or isn't 3.x); any failure on the module moves them back to `amneziawg-go` until the server restarts. An exit whose config is plain WireGuard
+(`awgconf.UpstreamConf.plain`: every line of it is one `wg` knows) runs on the kernel's own WireGuard, set up and asked
+with `wg`, and has nothing to do with that engine: it doesn't wait for the AmneziaWG server and stays up while the engine
+is switched. The panel asks the kernel once per target with a probe interface (`TunnelsMixin.wg_kernel`); where there is no
+WireGuard, and with `EXIT_ENGINE=go`, such an exit runs as an AmneziaWG one without masking. If the server's interface disappears while its target is
 still there (for example, the kernel killed `amneziawg-go` when memory ran out), the engine restarts the
 server with growing pauses.
 

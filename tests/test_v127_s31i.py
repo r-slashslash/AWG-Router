@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgconf, config, engine, kernelmod, routernet, system, uninstall  # noqa: E402
+from app import awgconf, config, engine, kernelmod, nftgen, routernet, system, uninstall  # noqa: E402
 from app.engine import common, tunnels  # noqa: E402
 
 KEY = "A" * 42 + "E="
@@ -545,25 +546,58 @@ class TabTest(unittest.TestCase):
             self.assertEqual(state.get_state(None)["awg_engine"]["exits_wg"], "wg")
 
 
+# ------------------------------------------------------------------------------------------ сброс от ядра
+class LateResetTest(unittest.TestCase):
+    """Посредник правил по доменам и туннель выхода перезапустили вместе, а сайт шлёт дальше: сокета нет, и ядро отвечает сбросом без
+    метки. Он шёл основной таблицей — мимо выхода, с адресом туннеля (стенд части 4; так было и в 1.26.0)."""
+
+    def rules(self, **kw) -> str:
+        ups = [{"id": "u1", "num": 1, "kind": "awg", "mtu": 1280}]
+        return nftgen.generate("awg0", {}, ups, {"rules": [], "default": "direct", **kw}, {}, 10443)
+
+    def test_goes_the_way_of_its_connection(self):
+        chain = re.search(r"chain c_output \{\n(.*?)\n\t\}", self.rules(domain=[(["d"], "u1")]), re.S)[1].splitlines()
+        reset = [x.strip() for x in chain if "rst" in x]
+        self.assertEqual(reset, ["meta mark 0x0 tcp flags & rst == rst ct state established ct mark 0x2000-0x21ff goto c_pin"])
+        # только сброс без метки: остальные свои пакеты сервера без метки — не наши (на хосте — чужих программ)
+        self.assertEqual([x for x in chain if "meta mark 0x0 " in x and "rst" not in x], [])
+
+    def test_no_domain_rules_no_chain(self):
+        self.assertNotIn("rst ==", self.rules())
+
+
 # ------------------------------------------------------------------------------------------ панель уходит
 class LeaveTest(unittest.TestCase):
-    def test_uninstall_takes_the_tunnels_a_killed_panel_left(self):
-        """Режим хоста: панель убили, туннели ядра остались; удаление строит новый движок и о них не знает — без clean_input они
-        стучались бы к своим серверам до перезагрузки."""
-        log = []
+    def uninstall(self, drop) -> tuple[int, str]:
         t = mock.Mock(kind="host", iface="awg0", conf_path="/etc/amnezia/amneziawg/awg0.conf", exists=True)
         t.name = "host"
         e = mock.Mock(target=t)
-        e.teardown.side_effect = lambda: log.append("teardown")
+        e.teardown.side_effect = lambda: drop("teardown")
+        out = io.StringIO()
         with mock.patch.object(uninstall, "Engine", return_value=e), mock.patch.object(uninstall, "Store", create=True), \
                 mock.patch.object(config, "AWG_MODE", "host"), mock.patch.object(routernet, "present", return_value=False), \
                 mock.patch.object(system, "find_amnezia_any", return_value=None), mock.patch.object(system, "discover", return_value=t), \
                 mock.patch("app.socksbox.remove", return_value=[]), mock.patch("app.wginput.remove_host", return_value=[]), \
                 mock.patch.object(uninstall, "away_of", return_value=(None, None, None)), mock.patch.object(uninstall, "awg_left", return_value=[]), \
                 mock.patch.object(uninstall, "disabled_note"), mock.patch.object(uninstall.signal, "signal", create=True), \
-                mock.patch.object(routernet, "drop_tunnels", side_effect=lambda x: log.append(x)), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(uninstall.main(), 0)
-        self.assertEqual(log, ["teardown", t])
+                mock.patch.object(routernet, "drop_tunnels", side_effect=lambda x: drop(x.name)), contextlib.redirect_stdout(out):
+            return uninstall.main(), out.getvalue()
+
+    def test_uninstall_takes_the_tunnels_a_killed_panel_left(self):
+        """Режим хоста: панель убили, туннели ядра остались; удаление строит новый движок и о них не знает — без drop_tunnels они
+        стучались бы к своим серверам до перезагрузки."""
+        log = []
+        self.assertEqual(self.uninstall(log.append)[0], 0)
+        self.assertEqual(log, ["teardown", "host"])
+
+    def test_uninstall_goes_on_without_it(self):
+        def drop(what):
+            if what == "host":
+                raise system.SysError("no nsenter")
+        rc, out = self.uninstall(drop)
+        self.assertEqual(rc, 0)
+        self.assertIn("Could not remove the tunnels to exits: no nsenter", out)
+        self.assertIn("Routing rules removed from host", out)
 
     def test_only_tunnels_of_exits(self):
         net = Net()
