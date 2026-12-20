@@ -167,8 +167,4 @@ class RoadsMixin:
         ups = [u["id"] for u in st["upstreams"] if nftgen.mark_for(u["num"]) in left and (u["id"] in moved or u["id"] in bal)
                and u["id"] not in self.sox_runs()]
         if ups:
-            gen = getattr(self, "_drop_gen", 0) + 1
-            self.__dict__.setdefault("_drops_sni", {}).update({f"up:{uid}": {} for uid in ups})
-            self.__dict__.setdefault("_drop_at", {}).update({f"up:{uid}": gen for uid in ups})
-            self._drop_gen = gen
-            self.trigger()
+            self._queue_drops(("_drops_sni",), {}, ups)

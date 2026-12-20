@@ -4,6 +4,10 @@
 Выходные серверы — в соседних сетях за хостом: обычный WireGuard на WireGuard ядра и AmneziaWG с маскировкой (amneziawg-go).
 Сайт X_SITE есть у каждого внутри (отвечает своим именем: видно, через какой выход пришёл клиент) и за хостом — туда попадает
 только то, что прошло мимо выхода (счётчик: должно быть 0). X_PUSH — сайт правила по доменам внутри выхода WireGuard: шлёт без конца.
+
+road_changes (часть 5): дорога выхода меняется на ходу. Выход упал или вернулся — открытые соединения («звонок» по UDP одним сокетом и
+долгое TCP) не молчат; сервер выхода во внутренней сети (#70) — через неё, что бы ни было с исходящими адресами; режут поток (адрес и
+порт отправителя, #75, #76) — новый порт.
 """
 import json
 import os
@@ -14,7 +18,7 @@ import threading
 import time
 
 from app import config, lists, protos
-from app.engine import tunnels
+from app.engine import roads, tunnels
 from app.store import Store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +48,49 @@ s=socket.create_connection((sys.argv[1], 80), 5); s.sendall(b"GET / HTTP/1.1\r\n
 while s.recv(4096): pass
 """
 
+# сайт: эхо UDP и TCP с именем того, кто отвечает
+ECHO = r"""
+import socket,sys,threading
+name,ip=sys.argv[1].encode(),sys.argv[2]
+u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.bind((ip,5353))
+t=socket.socket(); t.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); t.bind((ip,5354)); t.listen(16)
+def one(c):
+    try:
+        while c.recv(100): c.sendall(name+b"\n")
+    except OSError: pass
+def tcp():
+    while True: threading.Thread(target=one,args=(t.accept()[0],),daemon=True).start()
+threading.Thread(target=tcp,daemon=True).start()
+while True:
+    try: d,a=u.recvfrom(2000); u.sendto(name,a)
+    except OSError: pass
+"""
+# клиент: «звонок» — один сокет UDP на весь прогон; долгое TCP: END — оборвалось, приложение открывает новое
+CALL = r"""
+import socket,sys,threading,time
+ip=sys.argv[1]
+def out(*a): print(round(time.time(),2),*a,flush=True)
+def udp():
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(0.5); s.connect((ip,5353))
+    while True:
+        try: s.send(b"x"); out("U",s.recv(100).decode())
+        except OSError: out("U","-")
+        time.sleep(0.2)
+def tcp():
+    while True:
+        s=socket.socket(); s.settimeout(2)
+        try:
+            s.connect((ip,5354)); out("T","OPEN")
+            while True:
+                s.sendall(b"x")
+                try: out("T",s.recv(100).decode().split()[0])
+                except socket.timeout: out("T","-")
+                time.sleep(0.3)
+        except (OSError,IndexError) as e: out("T","END",type(e).__name__)
+        s.close(); time.sleep(0.3)
+threading.Thread(target=udp,daemon=True).start(); tcp()
+"""
+
 
 def sh(*cmd, check=True, **kw):
     r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=kw.pop("timeout", 60), **kw)
@@ -58,13 +105,15 @@ def nx(ns, *cmd, **kw):
 
 class Exit:
     """Выходной сервер в своей сети за хостом. n — номер: сети 192.0.8.<4n>/30 и 10.98.<n>.0/24. masked — AmneziaWG с
-    маскировкой на amneziawg-go, иначе — обычный WireGuard ядра."""
+    маскировкой на amneziawg-go, иначе — обычный WireGuard ядра. Есть у него и внутренняя сеть с хостом, как у одного провайдера:
+    10.77.<n>.0/30 (веха awgrxi<n> ↔ in0)."""
 
     def __init__(self, n: int, name: str, masked: bool):
         self.n, self.name, self.masked, self.procs = n, name, masked, []
         self.ns, self.dev, self.port = f"awgrxs{n}", f"awgrsrv{n}", 51900 + n
         self.host, self.ip = f"192.0.8.{4 * n + 1}", f"192.0.8.{4 * n + 2}"
         self.inner = f"10.98.{n}"
+        self.in_host, self.in_ip = f"10.77.{n}.1", f"10.77.{n}.2"
         tool = "awg" if masked else "wg"
         self.spriv, self.cpriv = (sh(tool, "genkey").stdout.strip() for _ in range(2))
         self.spub, self.cpub = (sh(tool, "pubkey", input=k + "\n").stdout.strip() for k in (self.spriv, self.cpriv))
@@ -78,6 +127,11 @@ class Exit:
                   ["route", "add", "default", "via", self.host], ["addr", "add", f"{X_SITE}/32", "dev", "lo"],
                   ["addr", "add", "1.1.1.1/32", "dev", "lo"]):
             nx(self.ns, "ip", *c)
+        sh("ip", "link", "add", f"awgrxi{self.n}", "type", "veth", "peer", "name", "in0", "netns", self.ns)
+        sh("ip", "addr", "add", f"{self.in_host}/30", "dev", f"awgrxi{self.n}")
+        sh("ip", "link", "set", f"awgrxi{self.n}", "up")
+        nx(self.ns, "ip", "addr", "add", f"{self.in_ip}/30", "dev", "in0")
+        nx(self.ns, "ip", "link", "set", "in0", "up")
         srv = os.path.join(HERE, "e2e_servers.py")
         self.procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{self.ns}", "--", sys.executable, srv, "http", self.name,
                                             X_SITE, "1.1.1.1"]))
@@ -101,10 +155,15 @@ class Exit:
         nx(self.ns, "ip", "link", "set", self.dev, "up")
         return self
 
-    def conf(self, port: int | None = None) -> str:
+    def peer(self) -> str:
+        """Откуда к серверу пришёл последний пакет выхода панели: «адрес:порт» или «»."""
+        out = nx(self.ns, "awg" if self.masked else "wg", "show", self.dev, "endpoints").stdout.split()
+        return out[1] if len(out) > 1 and out[1] != "(none)" else ""
+
+    def conf(self, port: int | None = None, host: str | None = None) -> str:
         """Конфиг выхода, как его дал бы хозяин сервера."""
         return (f"[Interface]\nPrivateKey = {self.cpriv}\nAddress = {self.inner}.2/32\nMTU = 1380\n{MASK if self.masked else ''}\n"
-                f"[Peer]\nPublicKey = {self.spub}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {self.ip}:{port or self.port}\n"
+                f"[Peer]\nPublicKey = {self.spub}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {host or self.ip}:{port or self.port}\n"
                 f"PersistentKeepalive = 5\n")
 
     def down(self) -> None:
@@ -112,6 +171,7 @@ class Exit:
             p.kill()
         sh("ip", "netns", "del", self.ns, check=False)
         sh("ip", "link", "del", f"awgrxh{self.n}", check=False)
+        sh("ip", "link", "del", f"awgrxi{self.n}", check=False)
 
 
 class Visits:
@@ -351,3 +411,220 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
     left = [i for i in (f"{config.IFACE_PREFIX}{n}" for n in range(1, 9)) if kind_of(eng.target, i)
             and i not in {r.iface for r in eng.rt.values()}]
     check("выходы рядом: убрали — туннелей выходов не осталось", not left, left)
+
+
+class Talk:
+    """Открытые соединения клиента (CALL): что отвечали «звонку» (U) и долгому TCP (T) с отметки mark."""
+
+    def __init__(self, ns: str):
+        self.log = os.path.join(tempfile.mkdtemp(), "talk")
+        self.f = open(self.log, "w")
+        self.p = subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", CALL, X_SITE], stdout=self.f)
+        self.t0 = 0.0
+
+    def mark(self) -> None:
+        self.t0 = time.time()
+
+    def got(self, kind: str) -> list[str]:
+        out = []
+        with open(self.log) as f:
+            for ln in f:
+                t, k, v = (ln.split(None, 2) + ["", ""])[:3]
+                if ln.endswith("\n") and k == kind and float(t) >= self.t0:
+                    out.append(v.strip())
+        return out
+
+    def wait(self, want: str, secs=20, tail=3) -> bool:
+        """И «звонок», и TCP отвечают именем want — последние tail раз подряд."""
+        end = time.time() + secs
+        while time.time() < end:
+            if all(self.got(k)[-tail:] == [want] * tail for k in "UT"):
+                return True
+            time.sleep(0.3)
+        return False
+
+    def stop(self) -> None:
+        self.p.kill()
+        self.p.wait()
+        self.f.close()
+
+
+def road_changes(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, tuple[str, str]], second: tuple[str, str],
+                 wan: dict | None = None) -> None:
+    """second — (второй адрес хоста, интерфейс к сайту); wan — «дорога в интернет» хоста для адреса (режим хоста: у машины она своя)."""
+    was, said = eng.store.snapshot(), list(eng.events)
+    procs, exits, talks = [], [], []
+    patched = {k: getattr(eng, k) for k in ("_addr_probe", "_wan")}
+    every = roads.PORT_EVERY
+    heard = lambda: [m["msg"].key for m in eng.events]  # noqa: E731
+
+    def limit(uid, rekey):
+        """Сколько рукопожатию можно быть старым — выход «лёг» через секунды, а не через три минуты."""
+        u = next(u for u in eng.store.snapshot()["upstreams"] if u["id"] == uid)
+        eng.parsed(u).rekey_after = rekey
+
+    def state_of(uid, want, secs=40) -> str:
+        end = time.time() + secs
+        while time.time() < end:
+            passes(1)
+            if (eng.health.get(uid) or {}).get("state") == want:
+                return "ok"
+        return str(eng.health.get(uid))
+
+    def route(awg, wg):
+        def fn(s):
+            s["routing"].update(default=awg, rules=[])
+            protos.set_route(s, "wg", wg)
+        eng.store.mutate(fn)
+        passes(2)
+    try:
+        nx(site_ns, "ip", "addr", "add", f"{X_SITE}/32", "dev", "lo", check=False)
+        sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
+        for ns, dev in clients.values():
+            nx(ns, "ip", "route", "replace", f"{X_SITE}/32", "dev", dev)
+        w, a = Exit(4, "WGR", False), Exit(5, "AWGR", True)
+        exits += [w.up(), a.up()]
+        for ns, name in ((site_ns, "PAST"), (w.ns, w.name), (a.ns, a.name)):
+            procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", ECHO, name, X_SITE]))
+
+        def add(s):
+            for uid, name, conf in (("ux4", "X road WireGuard", w.conf()), ("ux5", "X road AmneziaWG", a.conf())):
+                s["upstreams"].append({"id": uid, "name": name, "num": Store.free_num(s), "config": conf, "enabled": True,
+                                       "fallback": "direct", "created": time.time()})
+        eng.store.mutate(add)
+        route("up:ux5", "up:ux4")
+
+        # ---- выход упал, резерв — «Напрямую»: звонок и долгое соединение переезжают, а не молчат; у соседа — ни одного обрыва
+        for who, uid, own, other, far in (("wg", "ux4", "WGR", "awg", "AWGR"), ("awg", "ux5", "AWGR", "wg", "WGR")):
+            kind = {"wg": "WireGuard", "awg": "AmneziaWG"}[who]
+            mine, his = Talk(clients[who][0]), Talk(clients[other][0])
+            talks += [mine, his]
+            ups = state_of("ux4", "up"), state_of("ux5", "up")
+            ok = mine.wait(own) and his.wait(far)
+            check(f"дорога: выход {kind} — звонок и долгое TCP через него", ok, (ups, mine.got("U")[-3:], mine.got("T")[-3:], his.got("U")[-3:]))
+            his.mark()
+            mine.mark()
+            limit(uid, -69)
+            fell = state_of(uid, "stale")
+            ok = mine.wait("PAST")
+            check(f"дорога: выход {kind} упал — звонок тем же сокетом идёт по резерву, TCP оборвалось и открыто заново",
+                  fell == "ok" and ok and any(x.startswith("END") for x in mine.got("T")), (fell, mine.got("U")[-3:], mine.got("T")[-8:]))
+            silent = [len(x) for x in "".join("-" if v == "-" else "+" for v in mine.got("U")).split("+") if x]
+            check("дорога: …молчал не дольше трёх секунд", max(silent or [0]) <= 5, silent)
+            mine.mark()
+            limit(uid, 120)
+            back = state_of(uid, "up")
+            ok = mine.wait(own)
+            check(f"дорога: выход {kind} вернулся — снова через него, TCP с резерва оборвалось", back == "ok" and ok
+                  and any(x.startswith("END") for x in mine.got("T")), (back, mine.got("U")[-3:], mine.got("T")[-8:]))
+            h = his.got("T"), his.got("U")
+            check("дорога: …а у клиента другого выхода — ни одного обрыва", not any(x.startswith("END") for x in h[0])
+                  and set(h[0]) == set(h[1]) == {far}, (sorted(set(h[0])), sorted(set(h[1]))))
+            mine.stop()
+            his.stop()
+
+        # ---- резерв «Блокировать»: соединения ждут, выход вернулся — продолжаются
+        eng.store.mutate(lambda s: [u.update(fallback="block") for u in s["upstreams"] if u["id"] == "ux4"])
+        passes(1)
+        mine = Talk(clients["wg"][0])
+        talks.append(mine)
+        ok = mine.wait("WGR")
+        mine.mark()
+        limit("ux4", -69)
+        fell = state_of("ux4", "stale")
+        time.sleep(3)
+        quiet = mine.got("U")[-3:]
+        limit("ux4", 120)
+        back = state_of("ux4", "up")
+        ok = ok and mine.wait("WGR")
+        check("дорога: резерв «Блокировать» — мимо ничего, выход вернулся — те же соединения продолжились", ok and (fell, back) == ("ok", "ok")
+              and quiet == ["-"] * 3 and not any(x.startswith("END") for x in mine.got("T")) and "PAST" not in mine.got("U"),
+              (fell, back, quiet, mine.got("T")[-6:]))
+
+        # ---- режут поток: адрес сервера открыт, а пакеты с прежнего порта пропадают — новый порт проходит (#75, #76)
+        roads.PORT_EVERY = 10 ** 6
+        port = w.peer().rpartition(":")[2]
+        nx(w.ns, "nft", "-f", "-", input=f"table ip e2e_cut {{\n chain c {{\n  type filter hook prerouting priority -300;\n  udp sport {port} counter drop\n }}\n}}\n")
+        mine.mark()
+        limit("ux4", -60)
+        fell = state_of("ux4", "stale", 60)
+        r = eng.rt["ux4"]
+        n0 = heard().count("ev.exit_port")
+        # работал и перестал — порт сменился тут же, в том же проходе; чтобы увидеть прежний, режем и новый
+        port2 = t_port(eng.target, r)
+        check("дорога: поток режут — выход лёг, панель сразу взяла новый порт отправителя", fell == "ok" and port2 not in ("", port) and n0 >= 1,
+              (fell, port, port2, heard()[-4:]))
+        up_again = state_of("ux4", "up", 40)
+        ok = mine.wait("WGR", 30)
+        check("дорога: …и с него выход вернулся сам, туннель тот же", up_again == "ok" and ok and eng.rt["ux4"] is r
+              and w.peer().rpartition(":")[2] == port2, (up_again, w.peer(), mine.got("U")[-3:]))
+        nx(w.ns, "nft", "delete", "table", "ip", "e2e_cut")
+        limit("ux4", 120)
+        mine.stop()
+
+        # ---- #70: сервер выхода во внутренней сети провайдера
+        addr, dev = second
+        sh("ip", "addr", "add", f"{addr}/32", "dev", dev, "label", f"{dev}:aw")
+        if wan is not None:
+            eng._wan = lambda: dict(wan)
+        eng._addr_probe = lambda ip, k=None: {"ok": True, "ip": ip, "cc": "ZZ", "latency_ms": 1}
+
+        def settings(out_main, state="ok"):
+            eng.store.mutate(lambda s: s["settings"].update(out_hosts=[addr] if state else [], out_main=out_main))
+            eng.addr_rt().clear()
+            if state:
+                eng.addr_rt()[addr] = {"state": state, "seen": addr, "cc": "ZZ", "at": time.time(), **({"fails": 3} if state == "failed" else {})}
+
+        def spoof(on):
+            nx(w.ns, "nft", "delete", "table", "ip", "e2e_spoof", check=False)
+            if on:
+                nx(w.ns, "nft", "-f", "-", input=f"table ip e2e_spoof {{\n chain c {{\n  type filter hook prerouting priority -300;\n  iifname \"in0\" ip saddr != {w.in_host} drop\n }}\n}}\n")
+
+        def exit_to(host, **kw):
+            """Выход заново (новое рукопожатие), с сервером по адресу host."""
+            eng.store.mutate(lambda s: [u.update(config=w.conf(host=host), enabled=False, **kw) for u in s["upstreams"] if u["id"] == "ux4"])
+            passes(1)
+            eng.store.mutate(lambda s: [u.update(enabled=True) for u in s["upstreams"] if u["id"] == "ux4"])
+            return state_of("ux4", "up", 25)
+        for what, main, bind, state, filt in (("без дополнительных адресов", "", "", "", False),
+                                              ("с основным исходящим адресом", addr, "", "ok", False),
+                                              ("«Подключаться с адреса» — дополнительный, чужие адреса во внутреннюю сеть не пускают", "", addr, "ok", True),
+                                              ("адрес, с которого подключаться, перестал работать", "", addr, "failed", False)):
+            settings(main, state)
+            spoof(filt)
+            got = exit_to(w.in_ip, bind=bind)
+            peer, said_by = w.peer().rpartition(":")[0], nx(clients["wg"][0], sys.executable, "-c", GET, X_SITE, check=False, timeout=20).stdout.strip()
+            check(f"#70, сервер во внутренней сети, {what}: подключён через неё, клиент через выход", got == "ok" and peer == w.in_host
+                  and said_by.startswith("WGR "), (got, peer, said_by, eng.rt["ux4"].mark if "ux4" in eng.rt else None))
+        settings(addr, "ok")
+        spoof(False)
+        passes(2)
+        got = exit_to(w.ip, bind="")
+        check("#70: к внешнему адресу — по-прежнему с исходящего адреса", got == "ok" and eng.rt["ux4"].mark > 0 and w.peer().startswith(addr + ":"),
+              (got, w.peer(), eng.addr_rt(), getattr(eng, "_addr_live", None)))
+    finally:
+        roads.PORT_EVERY = every
+        for k, v in patched.items():
+            setattr(eng, k, v)
+        for x in talks:
+            if x.p.poll() is None:
+                x.stop()
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        eng.addr_rt().clear()
+        passes(3)
+        eng.events[:] = said
+        for p in procs:
+            p.kill()
+        for x in exits:
+            x.down()
+        sh("ip", "addr", "del", f"{second[0]}/32", "dev", second[1], check=False)
+        sh("ip", "route", "del", f"{X_SITE}/32", check=False)
+        nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
+        for ns, dev in clients.values():
+            nx(ns, "ip", "route", "del", f"{X_SITE}/32", "dev", dev, check=False)
+
+
+def t_port(t, r) -> str:
+    """С какого порта подключается туннель выхода."""
+    p = t.ns([tunnels.tool_of(r), "show", r.iface, "listen-port"], check=False)
+    return (p.stdout or "").strip()

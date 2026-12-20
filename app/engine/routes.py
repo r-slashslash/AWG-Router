@@ -841,17 +841,22 @@ class RoutesMixin:
         changed = {ip: {"old": a[ip], "new": b[ip]} for ip in a.keys() & b.keys() if a[ip] != b[ip]}
         if not changed and not exits:
             return False
-        gen, at = getattr(self, "_drop_gen", 0) + 1, self.__dict__.setdefault("_drop_at", {})
         # очередей две: записи conntrack (_run_drops) и соединения посредника (_sni_drops). Каждая убирает смену сама, когда её
         # отдала: с одной на двоих первый из трёх подряд сохранённых клиентов до посредника не доходил (Ш3.02)
-        for pend in (self.__dict__.setdefault("_drops", {}), self.__dict__.setdefault("_drops_sni", {})):
+        self._queue_drops(("_drops", "_drops_sni"), changed, exits)
+        return True
+
+    def _queue_drops(self, queues, changed: dict, exits) -> None:
+        """Смены пути клиентов (changed) и выходы, чьи соединения закрыть, — в очереди; заберёт их следующий проход."""
+        gen, at = getattr(self, "_drop_gen", 0) + 1, self.__dict__.setdefault("_drop_at", {})
+        for name in queues:
+            pend = self.__dict__.setdefault(name, {})
             for ip, x in changed.items():
                 pend[ip] = {"old": pend.get(ip, x)["old"], "new": x["new"]}
             pend.update({f"up:{uid}": {} for uid in exits})
         at.update(dict.fromkeys([*changed, *(f"up:{uid}" for uid in exits)], gen))
         self._drop_gen = gen                    # последним: проход, который прочитал этот номер, смену уже видит
         self.trigger()
-        return True
 
     def drops_ready(self, pend: dict) -> dict:
         """Смены пути из очереди pend, которые этот проход видел (_drop_upto), — забрать их из неё. Сохранённая, пока он шёл, ждёт
