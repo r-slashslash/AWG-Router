@@ -22,7 +22,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import config, ctflush, leave, nftgen, routernet, socksbox, system, wginput  # noqa: E402
-from app.engine import sni, sox  # noqa: E402
+from app.engine import Engine, sni, sox  # noqa: E402
 
 import sox_net  # noqa: E402
 import test_v127_s31f as f31  # noqa: E402
@@ -211,6 +211,9 @@ class ExitsGoneTest(unittest.TestCase):
 
     ROWS = [{"src": "10.8.1.2", "dst": "9.9.9.9", "dport": p, "proto": 17, "mark": m, "rdst": "10.8.1.2", "tuple": b"x"}
             for p, m in ((1, 0x2002), (2, 0x2002 | ctflush.QUIC_CT_BIT), (3, 0), (4, 0x2000), (5, 0x2101), (6, 0x20C8))]
+    ROWS.append({**ROWS[2], "dport": 7, "rdst": "10.97.0.2"})       # выход AmneziaWG или WireGuard: метки нет, адрес подменён
+    CONF = ("[Interface]\nPrivateKey = " + "A" * 43 + "=\nAddress = {}/32\n[Peer]\nPublicKey = " + "B" * 42 + "A=\n"
+            "AllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.1:51820\n")
 
     def test_only_connections_of_the_exits(self):
         out, got = io.StringIO(), []
@@ -223,9 +226,29 @@ class ExitsGoneTest(unittest.TestCase):
             self.assertIn("10.8.1.7", d.call_args.args[1])
             self.assertNotIn("10.9.1.7", d.call_args.args[1])
         with mock.patch.object(config, "DRY_RUN", False):
-            routernet.flush_exits(mock.Mock(ns=ns), ["10.8.1.0/24", None], range(config.MARK_BASE + 1, config.MARK_BASE + 201))
-        self.assertEqual(got, [1, 2, 6])                        # «Напрямую», свой адрес и прочие живут
-        self.assertEqual(json.loads(out.getvalue()), {"seen": 6, "deleted": 3})
+            routernet.flush_exits(mock.Mock(ns=ns), ["10.8.1.0/24", None], range(config.MARK_BASE + 1, config.MARK_BASE + 201),
+                                  ["10.97.0.2"])
+        self.assertEqual(got, [1, 2, 6, 7])                     # «Напрямую», свой адрес и прочие живут
+        self.assertEqual(json.loads(out.getvalue()), {"seen": 7, "deleted": 4})
+
+    def test_by_the_address_of_the_tunnel(self):
+        """Выход AmneziaWG и WireGuard без балансировки метки в записи не оставляет: поток UDP после «Вернуть всё напрямую» шёл в
+        интернет с адресом туннеля и молчал (стенд части 4)."""
+        row = lambda port, rdst, src="10.8.1.2": {"src": src, "dst": "9.9.9.9", "dport": port, "proto": 17, "mark": 0, "rdst": rdst}  # noqa: E731
+        rows = [row(1, "10.97.0.2"), row(2, "203.0.113.1"), row(3, "10.8.1.2"), row(4, "10.97.0.3"), row(5, None), row(6, "10.97.0.2", "10.97.0.2")]
+        self.assertEqual([e["dport"] for e in ctflush.through(rows, [0x2001], ["10.97.0.2", "10.97.0.3"])], [1, 4])
+        jobs = []
+        with mock.patch.object(config, "DRY_RUN", False):
+            routernet.flush_exits(mock.Mock(ns=lambda cmd, input=None, **kw: jobs.append(json.loads(input))), ["10.8.1.0/24"], [1],  # noqa: A002
+                                  ["10.97.0.2"])
+        self.assertEqual(jobs, [{"subnets": ["10.8.1.0/24"], "marks": [1], "nat": ["10.97.0.2"]}])
+
+    def test_addresses_of_every_tunnel(self):
+        ups = [{"id": "a", "config": self.CONF.format("10.97.0.2"), "enabled": True}, {"id": "b", "config": self.CONF.format("10.97.0.3"), "enabled": False},
+               {"id": "c", "config": "socks5://192.0.2.7:1080", "enabled": True}, {"id": "d", "config": "broken", "enabled": True}]
+        e = Engine.__new__(Engine)
+        e._parsed, e.store = {}, mock.Mock(snapshot=lambda: {"upstreams": ups})
+        self.assertEqual(e._tunnel_ips(), ["10.97.0.2", "10.97.0.3"])
 
     def test_never_stops_the_teardown(self):
         t = mock.Mock()
@@ -254,11 +277,13 @@ class ExitsGoneTest(unittest.TestCase):
             self.addCleanup(shutil.rmtree, d)
             t.host_path = lambda p: d + p
             t.wg_net = "10.8.2.0/24"
-            ta.StopTest.bare(self, t).teardown()
+            e = ta.StopTest.bare(self, t)
+            e._parsed, e.store = {}, mock.Mock(snapshot=lambda: {"upstreams": [{"id": "a", "config": self.CONF.format("10.97.0.2")}]})
+            e.teardown()
         self.assertEqual(calls.count("flush"), 1)
         self.assertGreater(calls.index("flush"), max(i for i, c in enumerate(calls) if c.startswith("ip rule del")))
-        (who, nets, marks), kw = f.call_args
-        self.assertEqual((who, nets, kw), (t, ["10.8.1.0/24", "10.8.2.0/24"], {"timeout": 3}))      # срок — из 10 с Docker
+        (who, nets, marks, nat), kw = f.call_args
+        self.assertEqual((who, nets, nat, kw), (t, ["10.8.1.0/24", "10.8.2.0/24"], ["10.97.0.2"], {"timeout": 3}))      # срок — из 10 с Docker
         self.assertEqual((min(marks), max(marks)), (0x2001, 0x20C8))
 
 

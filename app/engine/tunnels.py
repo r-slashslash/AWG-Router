@@ -285,6 +285,18 @@ class TunnelsMixin:
         self._wg_kernel = (t.key, ok)
         return ok
 
+    def _tunnel_ips(self, st: dict | None = None) -> list[str]:
+        """Адреса туннелей выходов AmneziaWG и WireGuard из их конфигов: ими подменён адрес клиентов, шедших через выход."""
+        out = set()
+        for u in (st or self.store.snapshot()).get("upstreams") or []:
+            try:
+                pc = self.parsed(u)
+            except awgconf.ConfigError:         # испорченный конфиг: через такой выход никто и не шёл
+                continue
+            if pc.kind == "awg" and pc.address:
+                out.add(pc.address)
+        return sorted(out)
+
     def wg_exits_engine(self) -> str | None:
         """На чём сейчас работают выходы WireGuard — для «Движка AmneziaWG» на «Сервере»; нет ни одного — None."""
         return next((r.engine for r in list(self.rt.values()) if getattr(r, "plain", False)), None)
