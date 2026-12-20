@@ -852,7 +852,16 @@ def reverse_exits(check, eng, passes, site_ns: str, site_gw: str, clients: dict[
         check("обратный выход: позвонил снова — снова через него", got == ("ok", "ok") and past() == z, got)
 
         # ---- туннель выхода перезапущен (обновление, перезапуск панели): у B сеанс ещё «свежий», и сам он позвонит заново только через
-        # 2–3 минуты — туннель стучится к нему сам, туда, откуда тот звонил (revexit.dial_back)
+        # 2–3 минуты (новое рукопожатие — когда его ключу 120 с) — туннель стучится к нему сам, туда, откуда тот звонил (revexit.dial_back).
+        # Сеанс B — новый прямо перед перезапуском: со старым (к 120 с) B позвонил бы и сам, и проверка ничего бы не проверяла
+        for x, uid in ((w, "ur6"), (a, "ur7")):
+            x.forget()
+            calls(x, P[uid])
+        end = time.time() + 30
+        while time.time() < end and not all(((eng.health.get(u) or {}).get("handshake_age") or 99) < 8 for u in P):
+            passes(1)
+            time.sleep(1)
+        fresh = {u: (eng.health.get(u) or {}).get("handshake_age") for u in P}
         for uid in P:
             eng._stop_up(uid)
         t1 = time.time()
@@ -864,7 +873,8 @@ def reverse_exits(check, eng, passes, site_ns: str, site_gw: str, clients: dict[
         secs = round(time.time() - t1)
         got = see("wg", "RWG", 10), see("awg", "RAWG", 10)
         check("обратный выход: туннель перезапущен — снова на связи за секунды (стучится к своему серверу сам), мимо — 0",
-              got == ("ok", "ok") and secs < 40 and past() == z, (secs, got, past() - z, {u: eng.health.get(u) for u in P}))
+              all(f is not None and f < 8 for f in fresh.values()) and got == ("ok", "ok") and secs < 40 and past() == z,
+              (fresh, secs, got, past() - z, {u: eng.health.get(u) for u in P}))
 
         # ---- выход убран: порт закрыт, правила INPUT панели нет
         eng.store.mutate(lambda s: (s.update(upstreams=[u for u in s["upstreams"] if u["id"] not in P]),
