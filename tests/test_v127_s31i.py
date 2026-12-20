@@ -516,11 +516,10 @@ class TabTest(unittest.TestCase):
 
         def rows(**kw):
             html = ui.page("return engineSection();", ui.view(), state={"awg_engine": {**base, **kw}})
-            return {x.split("</span>")[0].split(">")[-1]: x.split("<bdi>")[1].split("</bdi>")[0]
-                    for x in html.split("<div>") if x.startswith("<span>") and "<bdi>" in x}
-        self.assertEqual(rows(exits_wg="wg"), {"eng.server": "eng.kernel", "eng.exits": "eng.kernel", "eng.exits_wg": "eng.wg_kernel"})
-        self.assertEqual(rows(exits_wg="go", exits_now="go"), {"eng.server": "eng.kernel", "eng.exits": "amneziawg-go",
-                                                               "eng.exits_wg": "amneziawg-go"})
+            return dict(re.findall(r"<div><span>(eng\.exits\w*)</span><b>(.*?)</b></div>", html))
+        # слова — без bdi: «WireGuard هستهٔ Linux» начат латиницей и встал бы в нём слева направо; имя программы — в bdi
+        self.assertEqual(rows(exits_wg="wg"), {"eng.exits": "eng.kernel", "eng.exits_wg": "eng.wg_kernel"})
+        self.assertEqual(rows(exits_wg="go", exits_now="go"), {"eng.exits": "<bdi>amneziawg-go</bdi>", "eng.exits_wg": "<bdi>amneziawg-go</bdi>"})
         self.assertEqual(rows(exits_wg="kernel")["eng.exits_wg"], "eng.kernel")
         self.assertNotIn("eng.exits_wg", rows(exits_wg=None))
         self.assertNotIn("eng.exits_wg", rows())                            # панель ещё прежняя, страница уже новая
