@@ -236,9 +236,10 @@ sx_chain() {
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up; api PUT settings '{"on_stop": "restore"}' | cut -c1-120; sleep 2
       note "sx: the panel stopped with 'Send everything direct'"; sx_base; docker stop awg-router >/dev/null; sleep 60
       res "sxstop: stopped 60 s ago: $(sx_say)"
-      case "$(sx_last usa T)/$(sx_last usa U)" in "OK $PX"*|*"/OK $PX") res "sxstop: FAIL still through the proxy" ;; "OK "*"/OK "*) res "sxstop: PASS TCP and the same UDP flow go direct" ;; *) res "sxstop: FAIL after 60 s: $(sx_say)" ;; esac
+      case "$(sx_last usa T)/$(sx_last usa U)" in "OK $PX"*|*"/OK $PX") res "sxstop: FAIL still through the proxy" ;; "OK 203.0.113.1"*"/OK 203.0.113.1"*) res "sxstop: PASS TCP and the same UDP flow go direct" ;; *) res "sxstop: FAIL after 60 s: $(sx_say)" ;; esac
       sx_win "sxstop: stopped" direct; sx_left "sxstop: stopped" gone
-      sx_again "the panel started again" 120 docker start awg-router; sx_left "sxstop: started" before ;;
+      sx_base; docker start awg-router >/dev/null; t=$(sx_wait 120) && res "sxstop: started: all through the proxy (${t}s)" || res "sxstop: FAIL not through the proxy: $(sx_say)"
+      sx_win "sxstop: started, until its rules" direct; sx_base; sleep 30; sx_win "sxstop: started, with its rules"; sx_left "sxstop: started" before ;;
     sxbad)
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; note "the new panel does not start"; sx_base
       AWGR_SRC_URL="file://$LOGS/late.tgz" timeout 2400 awg-router update </dev/null >"$LOGS/bad.log" 2>&1; res "sxbad: rc=$?"; tail -n 12 "$LOGS/bad.log"; hide_secrets "$DIR"

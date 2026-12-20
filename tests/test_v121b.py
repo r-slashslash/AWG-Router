@@ -183,7 +183,7 @@ class ProbeTest(unittest.TestCase):
             self.assertFalse(probe.udp_ok(timeout=0.2))
 
     def test_latency_is_time_to_first_answer(self):
-        """Не время connect(): у SOCKS5 его принимает сам hev-socks5-tunnel (0 мс)."""
+        """Не время connect(): у SOCKS5 его принимает сама программа выходов (0 мс)."""
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))
         srv.listen(1)

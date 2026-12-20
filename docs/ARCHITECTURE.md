@@ -239,7 +239,7 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
   `bad` — never worked, taken out of the system until the Server tab is saved again. An incoming IP that equals the
   public address or what an outgoing address is seen as counts as present (1:1 NAT, AWS).
 - An exit connecting from an address carries its mark: `FwMark` in the AmneziaWG config (`awgconf.with_fwmark`),
-  `mark` in hev-socks5-tunnel, `SO_MARK` in the SOCKS5 health check.
+  `SO_MARK` on the connections of SOCKS5 exits to their proxy (`socksout.py`) and in the proxy's check.
 - DNS on the server asks with the address's mark too; the check of a Direct path (whether the DNS servers answer from
   there) covers every Direct path — mark 0 and the address marks (`addr_marks`) — each with its own state
   (`dnsproxy.DirectPath`), always from the same address.

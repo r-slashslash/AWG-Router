@@ -326,16 +326,16 @@ AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go`
 ## 路由原理
 
 面板运行在独立容器中（`network_mode: host`、`pid: host`、`privileged`），通过 `nsenter` 进入规则所在的网络命名空间：主机模式下就是主机本身；容器模式下（自 1.27.0 起）是路由容器 `awg-router-net`。AmneziaWG 容器通过 Docker 内部网络（`awgr-link`）把客户端的每个数据包交给路由容器，自己只保留服务器和一个守卫：没有路由容器，客户端的流量无处可去。
-- 每个出口都有一条隧道 `awgrN` 和独立的路由表。SOCKS5 出口使用 [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) 接口：进入它的流量都会经过代理。
+- 每个出口都有自己的路由表。AmneziaWG 出口是隧道 `awgrN`。经 SOCKS5 出口的连接由面板自己的程序（`socksout.py`，所有此类出口共用一个）在服务器上接收，再经代理转发；发往该出口的数据包没有其他路径可以离开服务器。
 - 域名规则：有这类规则的客户端的 TCP 80/443 会被重定向到服务器网络中的处理程序（`sniproxy.py`）。它读取网站名称（SNI 或 Host）；匹配时通过 SOCKS5 代理按名称连接，AmneziaWG 出口和直连则带着该出口的标记连到原地址；否则带着客户端策略的标记连到原地址，由通常的地址规则选择路径（output 钩子中的 nftables `type route` 链）。数据在内核中转发（`splice`），不经过 Python 复制。这类客户端的 HTTP/3（QUIC，UDP 443）：这类客户端新连接的最初几个数据包进入内核队列（NFQUEUE）；处理程序从 QUIC Initial 数据包中读取名称（v1 和 v2，被拆到多个数据包中的 ClientHello 会重新拼合），并给数据包打上出口标记（AmneziaWG 出口、直连），或对「阻止」以及未勾选「允许 QUIC（HTTP/3）经由代理」的 SOCKS5 拒绝（浏览器改用 HTTPS，代理在那里拿到名称）；勾选后 QUIC 经由代理的 UDP ASSOCIATE 传输；不在列表中的网站按通常规则走；该决定记入 conntrack，用于连接的其余数据包。100 毫秒内没有拼合的 ClientHello 会被拒绝。开启服务器上的 DNS 后，域名规则中的名称经规则的出口解析。面板每秒检查一次处理程序，它退出或卡住时会重启它；处理程序不工作期间，面板会移除重定向，只按地址规则走——或者勾选 **路由 → 域名规则不工作时，阻止其客户端的全部流量** 后，这类客户端在它恢复前全部被阻止。面板本身不运行时（已停止、正在重启或更新，或服务器刚启动而面板还没启动），这类客户端的 TCP 80/443 和 QUIC 会被拒绝，因此域名规则中的网站绝不会按地址规则走。
 - 客户端数据包由 `ip awgr` 表中的 nftables 规则打标记。
 - 出口服务器上的隧道地址通过 SNAT 替换，不会与你的客户端冲突。
-- 出站地址：**直连 — 地址** 有自己的标记和路由表（`default via <网关> src <地址>`）。在主机上，面板把地址添加到连接互联网的接口（标签 `<接口>:awgr`），并把发送方地址换成它（`snat`，在普通 masquerade 之前）；在容器模式下，每个地址是一个带 `com.docker.network.host_ipv4` 的 Docker 网络，连接到路由容器，路由容器中按标记的路由指向它。`c_forward` 和 `postrouting` 中的防护会丢弃将从错误接口或错误地址离开的带标记数据包，因此出问题的地址绝不会让流量从主地址泄漏出去。从某个地址连接的出口也带有该标记（AmneziaWG 隧道的 `FwMark`、hev-socks5-tunnel 的 `mark`）。手动更改出口时，面板只关闭路径发生变化的连接（`ctflush.py`，通过 netlink 操作 conntrack；域名处理程序自己关闭它的连接）；负载均衡和备用出口不会关闭任何连接。
+- 出站地址：**直连 — 地址** 有自己的标记和路由表（`default via <网关> src <地址>`）。在主机上，面板把地址添加到连接互联网的接口（标签 `<接口>:awgr`），并把发送方地址换成它（`snat`，在普通 masquerade 之前）；在容器模式下，每个地址是一个带 `com.docker.network.host_ipv4` 的 Docker 网络，连接到路由容器，路由容器中按标记的路由指向它。`c_forward` 和 `postrouting` 中的防护会丢弃将从错误接口或错误地址离开的带标记数据包，因此出问题的地址绝不会让流量从主地址泄漏出去。从某个地址连接的出口也带有该标记（AmneziaWG 隧道的 `FwMark`、与 SOCKS5 代理连接的 `SO_MARK`）。手动更改出口时，面板只关闭路径发生变化的连接（`ctflush.py`，通过 netlink 操作 conntrack；域名处理程序自己关闭它的连接）；负载均衡和备用出口不会关闭任何连接。
 - 如果隧道消失，其路由表中会保留 `unreachable` 路由，流量不会绕过出口泄漏。
 - 面板停止、重启或更新期间，经出口的流量会被阻止，有域名规则的客户端也打不开网站（这样这些规则中的网站不会绕过其出口）；**系统 → 设置 → 面板停止时 → 全部改为直连** 会让所有流量改从本服务器的 IP 发出（绕过出口）。例外：容器模式下，如果服务器内核不支持 macvlan（OpenVZ、精简内核），重启后在面板运行之前客户端无法连接。
 - 刚启动的出口（面板启动或更新、AWG 服务器重启、修改了出口）最多有 30 秒时间响应，在此期间其客户端被阻止，而不是改走备用；通常一秒内就会响应。以前备用为「直连」时，每次面板启动后其客户端约有 10 秒直接上网。
 - 按规则统计流量：策略链给每个连接打上带有其规则编号的 conntrack 标签（`ct label`），单独的表（`awgr_racct`）按客户端和规则统计字节数；域名规则的处理程序自己统计它的连接。规则的速度限制是每条规则每个方向一个 nftables `limit`：超出部分在数据包到达服务器的地方（来自客户端和来自互联网）被丢弃，发送方看到的是普通丢包，TCP 随之降速。在 GitHub 的测试机上，这使转发所用的 CPU 时间增加了 2–7%。
-- 负载均衡把每个客户端固定到一个出口，每个连接在 conntrack 中记住自己的出口（`ct mark`），因此迁移客户端时只有它的新连接走新出口。速度限制使用 `tc` HTB 队列：客户端的限制在客户端接口（`awg0`）上，出口的限制在 `awgrN` 上；入站流量通过 `ifb` 设备限制。
+- 负载均衡把每个客户端固定到一个出口，每个连接在 conntrack 中记住自己的出口（`ct mark`），因此迁移客户端时只有它的新连接走新出口。速度限制使用 `tc` HTB 队列：客户端的限制在客户端接口（`awg0`）上，AmneziaWG 出口的限制在 `awgrN` 上；入站流量通过 `ifb` 设备限制。SOCKS5 出口的限制由其程序执行。
 
 所有已应用的内容都可在 **系统** 选项卡的 **当前生效的配置** 中查看。
 
@@ -360,7 +360,6 @@ AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go`
 - 隧道内仅支持 IPv4。客户端可通过 IPv4 或 IPv6 连接服务器，面板也可通过两者打开。出站地址仅支持 IPv4。
 - 面板从选定的出站地址下载列表和更新并获取证书，但 Docker 镜像从系统地址下载，通过 Cloudflare 验证域名时 lego 的 DNS 查询也从系统地址发出。
 - 域名规则能看到 HTTPS、HTTP 和 HTTP/3（TCP 443 和 80、UDP 443），浏览器隐藏名称时（Encrypted Client Hello）看不到网站，这类连接按地址规则走。内核没有数据包队列（`nfnetlink_queue`，部分 OpenVZ/LXC 服务器上没有）时，有域名规则的客户端对所有网站关闭 HTTP/3，与 1.21.0 之前相同。在“主机上的 AWG”模式下，如果防火墙只用 nftables（例如 firewalld），请允许客户端接口上 TCP 10443 端口的入站流量；使用 iptables 或 ufw 时面板会自动处理。
-- SOCKS5 出口需要内核支持 IPv6（除了以 `ipv6.disable=1` 启动的服务器，都具备）。
 - 容器模式下经 IPv6 的出口需要 Docker 启用 IPv6：容器网络默认没有 IPv6，面板会直接说明原因，而不只是显示“无连接”。在 `/etc/docker/daemon.json` 中加入 `"ipv6": true, "fixed-cidr-v6": "fd5a:3c71:9e20::/64", "ip6tables": true`（保留文件中已有的设置；Docker 27 之前的版本还需要 `"experimental": true`），然后运行 `systemctl restart docker`——这会重启所有容器。也可以为出口改用 IPv4 地址或带 A 记录的域名。不想重启 Docker：用 `awg-router reconfigure` 把 AmneziaWG 服务器迁移到主机上（密钥、端口和客户端不变，客户端配置继续可用）——在主机上，出口使用主机自身的网络，包括 IPv6。
 - 国家列表基于注册数据生成。针对特定服务，ASN 列表更准确。
 - 按规则统计流量以及规则的每月限额和速度限制需要内核支持连接标签（`ct label`；部分 OpenVZ/LXC 服务器没有）。没有时面板会提示不统计按规则的流量；其他功能照常工作。
@@ -375,12 +374,12 @@ python3 -m unittest discover tests                                     # 配置�
 sudo PYTHONPATH=<pyroute2>:. python3 tests/netns_e2e.py                 # 网络命名空间中的路由
 sudo PATH=<awg,amneziawg-go>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/awg_real_e2e.py
                                                                         # 真实的 AWG 隧道 客户端 ↔ 服务器
-sudo PATH=<hev-socks5-tunnel>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/domains_socks_e2e.py
+sudo PYTHONPATH=<pyroute2>:. python3 tests/domains_socks_e2e.py
                                                                         # SOCKS5 出口和域名规则
 DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需服务器的演示模式
 ```
 
-面板本身只依赖 Python 标准库。Docker 镜像额外包含 `amneziawg-go`、`amneziawg-tools`、`hev-socks5-tunnel` 和 `lego`。
+面板本身只依赖 Python 标准库。Docker 镜像额外包含 `amneziawg-go`、`amneziawg-tools`、`wireguard-tools` 和 `lego`。
 
 ## 致谢
 
@@ -417,7 +416,6 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 
 - [AmneziaWG](https://github.com/amnezia-vpn) — 协议、`amneziawg-go` 和 `amneziawg-tools`
 - [lego](https://github.com/go-acme/lego) — Let's Encrypt 客户端
-- [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) — SOCKS5 出口（MIT）
 - [ipverse](https://github.com/ipverse) — 国家和 ASN 的 IP 列表
 - [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator)，作者 Kazuhiko Arase（MIT）
 - 字体 [Golos Text](https://github.com/googlefonts/golos-text), [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), [Vazirmatn](https://github.com/rastikerdar/vazirmatn)（SIL Open Font License 1.1）

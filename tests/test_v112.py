@@ -1,7 +1,7 @@
 """1.12.0: выходы SOCKS5 и правила по доменам для них (sniproxy.py: имя сайта из TLS/HTTP).
 
 python3 -m unittest discover tests
-Сквозная проверка с настоящими nftables, sniproxy.py и hev-socks5-tunnel — tests/domains_socks_e2e.py.
+Сквозная проверка с настоящими nftables, sniproxy.py и socksout.py — tests/domains_socks_e2e.py.
 """
 import os
 import socket
@@ -126,15 +126,6 @@ class SocksParseTest(unittest.TestCase):
     def test_awg_configs_unaffected(self):
         self.assertFalse(awgconf.is_socks("vpn://AAAAeJyrVkrLz1eyUkpKLFKqBQAb"))
         self.assertFalse(awgconf.is_socks("[Interface]\nPrivateKey = x\n"))
-
-    def test_hev_config(self):
-        y = socks.hev_config("awgr3", 3, "203.0.113.9", {"port": 1080, "user": "a'b", "password": "p: #1"})
-        self.assertIn("name: 'awgr3'", y)
-        self.assertIn("ipv4: '169.254.200.3'", y)
-        self.assertIn("address: '203.0.113.9'", y)
-        self.assertIn("username: 'a''b'", y)                 # кавычка в YAML удваивается
-        self.assertIn("password: 'p: #1'", y)
-        self.assertNotIn("username", socks.hev_config("awgr1", 1, "1.2.3.4", {"port": 1}))
 
 
 class SocksCheckTest(unittest.TestCase):

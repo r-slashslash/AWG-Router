@@ -842,6 +842,20 @@ def flush_dns(t, nets, timeout: int = 15) -> None:
         log.warning("DNS connections of the clients keep their old way: %s", e)
 
 
+def flush_exits(t, nets, marks, timeout: int = 15) -> None:
+    """Записи conntrack клиентов, шедших через выходы с этими метками, — прочь: панель ушла (остановка с «Вернуть всё
+    напрямую», удаление), и выходов больше нет (этап 3.1, часть 3г). NAT ядро решает один раз на соединение: звонок или чужой
+    VPN (UDP) шёл бы дальше с прежней подменой — у выхода SOCKS5 с адресом клиента, у AmneziaWG с адресом туннеля — и молчал,
+    пока приложение само не сделает паузу (стенд: больше минуты). Звать после снятия ip rule выходов."""
+    nets = [str(n) for n in nets if n]
+    if not nets or config.DRY_RUN:
+        return
+    try:
+        t.ns([sys.executable, CTFLUSH], input=json.dumps({"subnets": nets, "marks": list(marks)}), check=False, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        log.warning("connections through the exits keep their old way: %s", e)
+
+
 def flush_unnatted(t, subnet: str) -> None:
     """Записи conntrack клиентов **без подмены адреса** в только что запущенном маршрутизаторе — прочь (проверка Ф, Ф1-02).
     Docker до 28 даёт маршрутизатору прежний адрес оборудования, и вход шлёт ему трафик клиентов ещё до его правил: запись,

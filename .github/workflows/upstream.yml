@@ -1,5 +1,5 @@
 # Раз в неделю: вышли ли новые версии чужих программ в образах, за которыми не следит Dependabot
-# (amneziawg-go, amneziawg-tools, hev-socks5-tunnel, lego) — tools/upstream.py. Ничего не обновляет: держит одно
+# (amneziawg-go, amneziawg-tools, wireguard-tools, lego) — tools/upstream.py. Ничего не обновляет: держит одно
 # открытое issue с тем, что вышло, и закрывает его, когда всё снова свежее.
 name: Upstream versions
 

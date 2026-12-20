@@ -652,6 +652,7 @@ class TeardownTest(unittest.TestCase):
         o.t.kind = "router"
         o.e.target = o.t
         with mock.patch.object(o.e, "_drop_hold"), mock.patch.object(o.e, "_clear_shaping"), \
+                mock.patch.object(o.e, "_nets_of_clients", return_value=[]), \
                 mock.patch.object(o.e, "_input_rule") as ir, mock.patch.object(routernet, "restore_ruleset",
                                                                               return_value=""):
             o.e.teardown()

@@ -21,7 +21,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, leave, nftgen, routernet, socksbox, system, wginput  # noqa: E402
+from app import config, ctflush, leave, nftgen, routernet, socksbox, system, wginput  # noqa: E402
 from app.engine import sni, sox  # noqa: E402
 
 import sox_net  # noqa: E402
@@ -203,6 +203,85 @@ case "$op" in -C) [ -n "$n" ] ;; -D) [ -n "$n" ] && sed -i "${n}d" "$ST/input" ;
         self.assertIn("\n  exits_down\n", sh_fn("router_down"))
         a = SH.index('-m app.leave --host >"$DIR/data/leave.out"')           # переход режима: панель не смогла — оболочка
         self.assertIn("    exits_down\n", SH[a:SH.index("\nfi\n", a)])
+
+
+# ============================================================================================ панель ушла: начатые соединения
+class ExitsGoneTest(unittest.TestCase):
+    """Снятие правил удаляет записи conntrack соединений, шедших через выходы: их NAT решён под путь, которого больше нет."""
+
+    ROWS = [{"src": "10.8.1.2", "dst": "9.9.9.9", "dport": p, "proto": 17, "mark": m, "rdst": "10.8.1.2", "tuple": b"x"}
+            for p, m in ((1, 0x2002), (2, 0x2002 | ctflush.QUIC_CT_BIT), (3, 0), (4, 0x2000), (5, 0x2101), (6, 0x20C8))]
+
+    def test_only_connections_of_the_exits(self):
+        out, got = io.StringIO(), []
+
+        def ns(cmd, input=None, **kw):  # noqa: A002
+            with mock.patch.object(ctflush.socket, "socket"), mock.patch.object(ctflush, "dump", return_value=self.ROWS) as d, \
+                    mock.patch.object(ctflush, "delete", side_effect=lambda s, e: got.extend(x["dport"] for x in e) or len(e)), \
+                    mock.patch.object(sys, "stdin", io.StringIO(input)), contextlib.redirect_stdout(out):
+                ctflush.main()
+            self.assertIn("10.8.1.7", d.call_args.args[1])
+            self.assertNotIn("10.9.1.7", d.call_args.args[1])
+        with mock.patch.object(config, "DRY_RUN", False):
+            routernet.flush_exits(mock.Mock(ns=ns), ["10.8.1.0/24", None], range(config.MARK_BASE + 1, config.MARK_BASE + 201))
+        self.assertEqual(got, [1, 2, 6])                        # «Напрямую», свой адрес и прочие живут
+        self.assertEqual(json.loads(out.getvalue()), {"seen": 6, "deleted": 3})
+
+    def test_never_stops_the_teardown(self):
+        t = mock.Mock()
+        t.ns.side_effect = subprocess.TimeoutExpired("x", 3)
+        with mock.patch.object(config, "DRY_RUN", False), self.assertLogs("awgr", "WARNING"):
+            routernet.flush_exits(t, ["10.8.1.0/24"], [1], timeout=3)
+        self.assertEqual(t.ns.call_args.kwargs["timeout"], 3)
+        t.ns.reset_mock()
+        with mock.patch.object(config, "DRY_RUN", False):
+            routernet.flush_exits(t, [None], [1])
+        t.ns.assert_not_called()                                # подсетей нет — не «все отправители»
+
+    def test_after_the_rules(self):
+        """teardown: сначала уходят ip rule выходов, потом записи, — раньше новый пакет завёл бы прежнюю запись снова."""
+        import test_v127_away as ta
+        import test_v127_router as tr
+        calls, rules = [], json.dumps([{"priority": p} for p in (0, 19990, 20001, 20200, 32766)])
+
+        def ns(cmd, **kw):
+            calls.append(" ".join(cmd[:5]))
+            return mock.Mock(returncode=0, stdout=rules if cmd[-2:] == ["rule", "show"] else "[]", stderr="")
+        with mock.patch.object(config, "DRY_RUN", True), \
+                mock.patch.object(routernet, "flush_exits", side_effect=lambda *a, **kw: calls.append("flush")) as f:
+            t = tr.FakeRouter(tr.FakeSrv())
+            t.ns, d = ns, tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d)
+            t.host_path = lambda p: d + p
+            t.wg_net = "10.8.2.0/24"
+            ta.StopTest.bare(self, t).teardown()
+        self.assertEqual(calls.count("flush"), 1)
+        self.assertGreater(calls.index("flush"), max(i for i, c in enumerate(calls) if c.startswith("ip rule del")))
+        (who, nets, marks), kw = f.call_args
+        self.assertEqual((who, nets, kw), (t, ["10.8.1.0/24", "10.8.2.0/24"], {"timeout": 3}))      # срок — из 10 с Docker
+        self.assertEqual((min(marks), max(marks)), (0x2001, 0x20C8))
+
+
+# ============================================================================================ сборка и круг обновления
+class RoundTest(unittest.TestCase):
+    """hev ушёл из образа целиком, а круг E2E (релиз → код → назад → вперёд → удаление) ходит через выход SOCKS5."""
+
+    def read(self, *p):
+        with open(os.path.join(ROOT, *p), encoding="utf-8") as f:
+            return f.read()
+
+    def test_no_hev(self):
+        for p in (("Dockerfile",), ("app", "socks.py"), ("tools", "upstream.py"), ("README.md",), ("README.ru.md",), ("README.zh.md",),
+                  ("README.fa.md",), ("docs", "ARCHITECTURE.md"), (".github", "workflows", "upstream.yml")):
+            self.assertNotRegex(self.read(*p), r"(?i)(?<![a-z])hev(?![a-z])", p)
+
+    def test_the_round_goes_through_an_exit(self):
+        up = self.read("tests", "e2e", "upgrade.sh")
+        check = up[up.index("vpn_check() {"):up.index("\n}\n", up.index("vpn_check() {"))]
+        self.assertIn('exit_check "$1"', check)                 # после каждого шага круга — и через выход
+        left = up[up.index("ours_left() {"):up.index("\n}\n", up.index("ours_left() {"))]
+        self.assertIn(f"grep '^{config.RULE_PRIO_CLIENTS}:'", left)
+        self.assertIn(f"--mark {config.MARK_BASE:#x}/{nftgen.EXIT_MASK:#010x}", left)
 
 
 # ============================================================================================ посредник после падения

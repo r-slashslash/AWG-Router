@@ -1027,17 +1027,5 @@ class BridgeNetfilterTest(unittest.TestCase):
             self.assertIn(f"net.bridge.bridge-nf-call-{k}=0", got[0])
 
 
-# ----------------------------------------------------------------------------------------- Ч6.07: сборка программы выхода
-class HevBuildTest(unittest.TestCase):
-    def test_hello_is_not_held(self):
-        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as f:
-            src = f.read()
-        hev = src[src.index("AS hev\n"):src.index("COPY --from=awg-go")]
-        self.assertIn("sed -i 's/ | MSG_MORE,/,/g'", hev)
-        self.assertLess(hev.index("MSG_WAITALL | MSG_MORE,' "), hev.index("sed -i 's/ | MSG_MORE"))     # было два — заменены
-        self.assertIn("""test "$(grep -c '| MSG_MORE' "/src/${HEV_HELLO}")" -eq 0""", hev)
-        self.assertLess(hev.index("-eq 0"), hev.index("make -C /src"))
-
-
 if __name__ == "__main__":
     unittest.main()
