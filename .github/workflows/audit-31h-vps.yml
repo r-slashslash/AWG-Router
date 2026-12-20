@@ -40,7 +40,7 @@ jobs:
     runs-on: [self-hosted, russia]
     timeout-minutes: 150
     env:
-      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'mode:host') && 'host' || 'own' }}
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 SXK=${{ contains(github.event.head_commit.message, 'socks:yes') && 'socks' || 'wg' }} bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'mode:host') && 'host' || 'own' }}
       GO: ${{ contains(github.event.head_commit.message, 'phase:p') && needs.images.result == 'success' }}
     steps:
       - name: Workspace owner

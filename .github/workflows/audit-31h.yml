@@ -1,6 +1,7 @@
 # ВРЕМЕННЫЙ стенд этапа 3.1, часть 3г: выходы SOCKS5 на путях обновления, отката, удаления и смены режима (audit/s31h/sx.sh на стенде
 # установщика audit/m6). Какие задания идут — слово в сообщении коммита: «go:<id>,<id>;» или «go:all;» (список — audit/s31h/jobs.json).
-# Удалить с веткой audit-tmp-31h; метки audit-31h-* в ghcr.io — владелец.
+# «socks:yes» — выход стенда SOCKS5 (как в части 3г), без него — обычный WireGuard (часть 4).
+# Удалить с веткой audit-tmp-31i-st; метки audit-31i-* в ghcr.io — владелец.
 name: audit-31i
 on:
   push:
@@ -81,7 +82,7 @@ jobs:
     timeout-minutes: 120
     name: ${{ matrix.j.id }}
     env:
-      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} CUT=${{ matrix.j.cut }} CUTHOW=${{ matrix.j.cuthow || 'kill' }} UFW=${{ matrix.j.ufw }} NOWG=${{ matrix.j.nowg || '0' }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/sx WARP_OK=${{ contains(github.event.head_commit.message, 'warp:yes') && 'yes' || 'no' }}
+      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} CUT=${{ matrix.j.cut }} CUTHOW=${{ matrix.j.cuthow || 'kill' }} UFW=${{ matrix.j.ufw }} NOWG=${{ matrix.j.nowg || '0' }} ENGINE=${{ matrix.j.engine || 'go' }} SXK=${{ contains(github.event.head_commit.message, 'socks:yes') && 'socks' || 'wg' }} F2_LOGS=/root/sx WARP_OK=${{ contains(github.event.head_commit.message, 'warp:yes') && 'yes' || 'no' }}
       REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELLATE_REF=${{ needs.images.outputs.panellate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -124,7 +125,7 @@ jobs:
     timeout-minutes: 120
     name: ${{ matrix.j.id }}
     env:
-      IN: sudo lxc exec awgr -- env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} ENGINE=go F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} bash /root/src/audit/m6/st.sh
+      IN: sudo lxc exec awgr -- env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} SXK=${{ contains(github.event.head_commit.message, 'socks:yes') && 'socks' || 'wg' }} ENGINE=go F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} bash /root/src/audit/m6/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: LXD and the container
@@ -153,7 +154,7 @@ jobs:
         run: bash audit/s31h/vmin.sh setup
       - name: Chain
         env:
-          E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} ENGINE=go SXTAIL=200 F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
+          E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} SXK=${{ contains(github.event.head_commit.message, 'socks:yes') && 'socks' || 'wg' }} ENGINE=go SXTAIL=200 F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
         run: bash audit/s31h/vmin.sh run "$E" chain ${{ matrix.j.chain }}
       - name: Logs
         if: always()
