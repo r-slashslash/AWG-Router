@@ -52,9 +52,9 @@ sx_cli() { # $1 сеть, $2 адрес veth (10.25x.y), $3 политика к�
   pk=$(cat "$LOGS/$ns.pk")
   [ -s "$LOGS/$ns.orig" ] || api GET "users/$(sx_q "$pk")/config" | jqp 'd["conf"]' >"$LOGS/$ns.orig"
   h=$(hostip); p=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$LOGS/$ns.orig")
-  python3 - "$LOGS/$ns.orig" "$h:${SXPORT:-$p}" "$LOGS/$ns" "$5" <<'PY'
+  python3 - "$LOGS/$ns.orig" "$h:${SXPORT:-$p}" "$LOGS/$ns" "$5" "${SXMASK:-32}" <<'PY'
 import sys
-src, ep, out, site = sys.argv[1:5]
+src, ep, out, site, mask = sys.argv[1:6]
 iface, peer, sec = [], [], None
 for ln in open(src).read().splitlines():
     s = ln.strip()
@@ -71,18 +71,18 @@ for ln in open(src).read().splitlines():
     elif sec == "[Peer]" and k not in ("AllowedIPs", "Endpoint", "PersistentKeepalive"):
         peer.append(f"{k} = {v}")
 open(out + ".conf", "w").write("[Interface]\n" + "\n".join(iface) + "\n\n[Peer]\n" + "\n".join(peer)
-                               + f"\nEndpoint = {ep}\nAllowedIPs = {site}/32\nPersistentKeepalive = 5\n")
+                               + f"\nEndpoint = {ep}\nAllowedIPs = {site}/{mask}\nPersistentKeepalive = 5\n")
 PY
   chmod 600 "$LOGS/$ns.conf"; a=$(cat "$LOGS/$ns.addr")
   { ip netns add "$ns"; ip link add "${ns}0" type veth peer name "${ns}1"; ip link set "${ns}1" netns "$ns"
     ip addr add "$net.1/30" dev "${ns}0"; ip link set "${ns}0" up
     ip netns exec "$ns" sh -c "ip addr add $net.2/30 dev ${ns}1; ip link set ${ns}1 up; ip link set lo up; ip route add $h/32 via $net.1"
     sx_nat "$net.0/30"; sx_ok "${ns}0"
-    ip netns exec "$ns" ip link show "${ns}w" || { ip netns exec "$ns" /usr/local/bin/f2-awg-go "${ns}w"; sleep 1; }
-    ip netns exec "$ns" /usr/local/bin/f2-awg setconf "${ns}w" "$LOGS/$ns.conf"
-    ip netns exec "$ns" ip addr add "$a" dev "${ns}w"; ip netns exec "$ns" ip link set "${ns}w" mtu 1280 up
-    ip netns exec "$ns" ip route add "$5/32" dev "${ns}w"; } >>"$LOGS/sx-net.log" 2>&1
-  pgrep -f "sxprobe.py $4 $5 " >/dev/null || nohup ip netns exec "$ns" python3 "$SXH/sxprobe.py" "$4" "$5" "$6" 14400 >>"$LOGS/sx-$ns.log" 2>&1 &
+    ip netns exec "$ns" ip link show "${ns}w" || { [ "${SXENG:-}" = kernel ] && ip netns exec "$ns" ip link add "${ns}w" type amneziawg; } || { ip netns exec "$ns" "${SXBIN:-/usr/local/bin/f2-}awg-go" "${ns}w"; sleep 1; }
+    ip netns exec "$ns" "${SXBIN:-/usr/local/bin/f2-}awg" setconf "${ns}w" "$LOGS/$ns.conf"
+    ip netns exec "$ns" ip addr add "$a" dev "${ns}w"; ip netns exec "$ns" ip link set "${ns}w" mtu "${SXMTU:-1280}" up
+    ip netns exec "$ns" ip route add "$5/${SXMASK:-32}" dev "${ns}w"; } >>"$LOGS/sx-net.log" 2>&1
+  [ "$4" = - ] || pgrep -f "sxprobe.py $4 $5 " >/dev/null || nohup ip netns exec "$ns" python3 "$SXH/sxprobe.py" "$4" "$5" "$6" 14400 >>"$LOGS/sx-$ns.log" 2>&1 &
 }
 sx_q() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
 sx_up() { # выход SOCKS5, список сайтов, три клиента; ждать, пока выход работает

@@ -1,0 +1,121 @@
+# ВРЕМЕННЫЙ стенд этапа 3.1, часть 3г: выходы SOCKS5 на тестовом VPS (1 vCPU, 1 ГБ) — 1.26.0, скорость и память, обновление на ветку,
+# снова скорость и память, откат, вперёд, удаление, VPS как был (audit/vps25/vps.sh + audit/s31h/vsx.sh). Слова в сообщении коммита:
+# «phase:p» — прогон, «phase:cl» — только уборка, «mode:host» — режим хоста. Удалить с веткой audit-tmp-31h.
+name: audit-31h-vps
+on:
+  push:
+    branches: [audit-tmp-31h]
+permissions:
+  contents: read
+concurrency:
+  group: audit-sh3-vps
+  cancel-in-progress: false
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'phase:p')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the branch's one image (amd64), audit-31h-vps
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3 4; do docker build -q -t "$repo:audit-31h-vps" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$repo:audit-31h-vps" && break; sleep 15; done
+          p=$(docker inspect -f '{{index .RepoDigests 0}}' "$repo:audit-31h-vps")
+          echo "panel=$p" >>"$GITHUB_OUTPUT"; echo "$p"
+  p1:
+    if: always() && (contains(github.event.head_commit.message, 'phase:p') || contains(github.event.head_commit.message, 'phase:cl'))
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    env:
+      V: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/vps25/vps.sh ${{ contains(github.event.head_commit.message, 'mode:host') && 'host' || 'own' }}
+      GO: ${{ contains(github.event.head_commit.message, 'phase:p') && needs.images.result == 'success' }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          curl -fsSL --retry 3 "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" \
+            | tar -xz --strip-components=1 -C e2e-src
+      - name: The system before the stand
+        if: env.GO == 'true'
+        run: $V sysnap before
+      - name: The machine and ghcr.io
+        if: env.GO == 'true'
+        run: $V machine
+      - name: The branch archives
+        if: env.GO == 'true'
+        run: $V branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0
+        if: env.GO == 'true'
+        run: $V pre ${{ contains(github.event.head_commit.message, 'mode:host') && 'host' || 'container' }}
+      - name: AmneziaWG client, dead exit as Default
+        if: env.GO == 'true'
+        run: $V prep
+      - name: SOCKS5 exits and their clients
+        if: env.GO == 'true'
+        run: $V sxprep
+      - name: Speed and memory on 1.26.0
+        if: env.GO == 'true'
+        run: $V sxspeed 1.26.0
+      - name: Update 1.26.0 to the branch - a real download
+        if: env.GO == 'true'
+        run: $V sxup
+      - name: Speed and memory on the branch
+        if: env.GO == 'true'
+        run: $V sxspeed branch
+      - name: Rollback to 1.26.0
+        if: env.GO == 'true'
+        run: $V sxback
+      - name: Forward again
+        if: env.GO == 'true'
+        run: $V sxfwd
+      - name: Where the clients got SITE1
+        if: env.GO == 'true'
+        run: $V leaks
+      - name: Window of the uninstall
+        if: env.GO == 'true'
+        run: $V sxbase
+      - name: Logs
+        if: always()
+        run: $V logs
+      - name: Uninstall - remove everything
+        if: always()
+        run: $V wipeg
+      - name: Nothing of the exits is left
+        if: always()
+        run: $V sxgone
+      - name: Summary
+        if: always()
+        run: $V summary
+      - name: The networks of this part
+        if: always()
+        run: $V sxclean
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always()
+        run: $V vpsback
+      - name: Clean up the stand
+        if: always()
+        run: $V clean
+      - name: ufw rules from before the stand back
+        if: always()
+        run: $V ufwback
+      - name: The system as before the stand
+        if: always()
+        run: $V samesys
+      - name: The stand gone
+        if: always()
+        run: $V bye

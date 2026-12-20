@@ -788,6 +788,10 @@ def clean_input(srv, keep=()) -> None:
             prio = rule.get("priority", 0)
             if prio == config.RULE_PRIO_CLIENTS or config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
                 srv.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
+            for lo, table, n in ((config.RULE_PRIO_BASE, config.TABLE_BASE, config.MAX_UPSTREAMS),
+                                 (config.ADDR_PRIO_BASE, config.ADDR_TABLE_BASE, config.ADDR_MAX)):
+                if lo < prio <= lo + n:         # туннель забрал свой маршрут с собой, а «некуда» оставалось до перезапуска контейнера
+                    srv.ns(["ip", "route", "flush", "table", str(table + prio - lo)], check=False)
     except (ValueError, TypeError, AttributeError):
         pass
 

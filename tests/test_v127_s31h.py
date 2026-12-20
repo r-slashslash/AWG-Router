@@ -262,6 +262,23 @@ class ExitsGoneTest(unittest.TestCase):
         self.assertEqual((min(marks), max(marks)), (0x2001, 0x20C8))
 
 
+class TablesGoneTest(unittest.TestCase):
+    """Контейнер AmneziaWG, поставленный не панелью, после 1.26.0: вместе с ip rule выходов и адресов уходят и их таблицы."""
+
+    def test_flushed_with_the_rules(self):
+        import test_v127_router as tr
+        calls, prios = [], (0, 19989, 19990, 20001, 20200, 20201, 20301, 32766)
+
+        def ns(cmd, **kw):
+            calls.append(" ".join(cmd))
+            return mock.Mock(returncode=0, stdout=json.dumps([{"priority": p} for p in prios]) if cmd[-2:] == ["rule", "show"] else "[]")
+        srv = tr.FakeSrv()
+        srv.ns = ns
+        routernet.clean_input(srv)
+        self.assertEqual([c.split()[-1] for c in calls if c.startswith("ip route flush")],
+                         [str(config.TABLE_BASE + 1), str(config.TABLE_BASE + 200), str(config.ADDR_TABLE_BASE + 1)])
+
+
 # ============================================================================================ сборка и круг обновления
 class RoundTest(unittest.TestCase):
     """hev ушёл из образа целиком, а круг E2E (релиз → код → назад → вперёд → удаление) ходит через выход SOCKS5."""
