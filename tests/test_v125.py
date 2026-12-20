@@ -487,7 +487,7 @@ class RulesetAddrTest(unittest.TestCase):
         a = nftgen.Addr(A, 1)
         txt = self.gen({"rules": [(["l1"], a)], "default": "direct", "domain": [(["d1"], "direct@" + A)]},
                        sniff=10443, quic=True, addrs=self.INFRA)
-        self.assertIn("chain oq_a1 {\n\t\tmeta mark set 0x2101 accept", txt)
+        self.assertIn("chain oq_a1 {\n\t\tmeta mark set 0x2101 ct mark set 0x2101 accept", txt)
         self.assertIn("0x40002101", txt)          # решение QUIC «этот адрес» берётся из conntrack, пока путь есть
 
     def test_policy_key_by_slot(self):
@@ -698,11 +698,10 @@ class SniDropTest(unittest.TestCase):
     def test_drop(self):
         from app import sniproxy
 
-        class Sock:
-            def __init__(self):
-                self.shut = False
+        class Stop:
+            shut = False
 
-            def shutdown(self, how):
+            def __call__(self):
                 self.shut = True
         d = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, d)
@@ -710,10 +709,10 @@ class SniDropTest(unittest.TestCase):
         with open(p, "w") as f:
             json.dump({"listen": "127.0.0.1"}, f)
         s = sniproxy.Sniffer(p)                 # настоящий: self.path — путь к файлу (П1 полной проверки)
-        socks = {k: (Sock(), Sock()) for k in ("ru", "other", "site")}
-        s.live = {1: ("10.8.1.2", None, "77.88.55.242", "direct", *socks["ru"]),
-                  2: ("10.8.1.2", None, "8.8.8.8", "u1", *socks["other"]),
-                  3: ("10.8.1.2", "youtube.com", "142.250.1.1", "u1", *socks["site"])}
+        stops = {k: Stop() for k in ("ru", "other", "site")}
+        s.live = {sniproxy.Live("10.8.1.2", None, "77.88.55.242", "direct", stops["ru"]),
+                  sniproxy.Live("10.8.1.2", None, "8.8.8.8", "u1", stops["other"]),
+                  sniproxy.Live("10.8.1.2", "youtube.com", "142.250.1.1", "u1", stops["site"])}
         s.qdone = {("10.8.1.2", 5000, "1.1.1.1", 443): (1, 0)}
         nets = {"ru": sniproxy.Nets(["77.88.0.0/18"])}
         doms = {"yt": {"youtube.com"}}
@@ -722,8 +721,7 @@ class SniDropTest(unittest.TestCase):
             "old": {"rules": [[["ru"], "direct@system"]], "drules": [[["yt"], "up:u1"]], "default": "up:u1"},
             "new": {"rules": [[["ru"], "direct@" + A]], "drules": [[["yt"], "up:u1"]], "default": "up:u1"}}}}]}
         self.assertEqual(s.drop((doms, nets)), 1)
-        self.assertTrue(socks["ru"][0].shut and socks["ru"][1].shut)
-        self.assertFalse(socks["other"][0].shut or socks["site"][0].shut)
+        self.assertEqual([k for k, x in stops.items() if x.shut], ["ru"])
         self.assertEqual(s.qdone, {})
         self.assertEqual(s.drop((doms, nets)), 0)         # тот же номер — уже сделано
 

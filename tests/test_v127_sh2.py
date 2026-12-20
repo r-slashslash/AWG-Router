@@ -664,7 +664,8 @@ class NoPipeTest(c5.Base):
     def test_a_break_after_the_rest(self):
         """Сайт оборвал: приложение получает всё, что пришло раньше, и сброс — как и с каналом (владелец 2026-12-18)."""
         c, x = self.pair()
-        x.sendall(b"d" * 300_000)
+        # больше прокси у себя не держит (tcpmem, LOWAT): остальное ждало бы у сайта, и сайт выбросил бы его сам
+        x.sendall(b"d" * 200_000)
         time.sleep(0.2)
         x.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         x.close()
@@ -674,7 +675,7 @@ class NoPipeTest(c5.Base):
                 d = c.recv(65536)
                 self.assertTrue(d)
                 got += len(d)
-        self.assertEqual(got, 300_000)
+        self.assertEqual(got, 200_000)
 
     def test_the_app_is_gone(self):
         """Приложение оборвало, а сайт шлёт: соединение закрыто с обеих сторон."""
@@ -791,7 +792,7 @@ class UnwatchedTest(Two):
         """Сайт отдал и оборвал, остаток ждёт приложение, а оно тоже оборвало: досылать некому — закрыто сразу, а не через
         RST_WAIT. Остаток — и в очереди сокета (программа уже всё отправила), и в канале программы: об обрыве сайта она тогда
         узнаёт, когда приложение шлёт ему ещё."""
-        for size in (150_000, 64 << 20):
+        for size in (60_000, 64 << 20):              # неотправленного в сокете — до LOWAT (64 КБ), дальше — канал
             ls = socket.socket()
             ls.bind((ts.SITE, 0))
             ls.listen(1)

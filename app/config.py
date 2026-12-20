@@ -135,6 +135,7 @@ SNI_PROXY_PORT = int(os.environ.get("SNI_PROXY_PORT", "10443"))
 SOX_PORTS = range(10500, 12500)
 SNIFF_MARK = 0xD000            # пакет клиента → в sniproxy.py
 SNIFF_OUT_BASE = 0xD100        # соединения sniproxy.py: метка = база + номер политики клиента
+DIRECT_CT_MARK = 0x2000        # метка в conntrack у такого соединения «напрямую» (MARK_BASE: выхода с номером 0 не бывает)
 # QUIC по имени (sniproxy.py, очередь ядра): номер очереди и метки вердикта
 QUIC_QUEUE = 2310
 QUIC_PASS_MARK = 0xE100        # сайт не из правил: дальше обычные правила политики

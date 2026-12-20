@@ -17,6 +17,7 @@ SOCKSOUT = os.path.join(APP_DIR, "socksout.py")
 CTFLUSH = os.path.join(APP_DIR, "ctflush.py")
 SOX_CONF = os.path.join(RUN_DIR, "socksout.json")
 SOX_CTL = os.path.join(RUN_DIR, "socksout.sock")
+SOX_HAND = os.path.join(RUN_DIR, "socksout-in.sock")  # сюда посредник правил по доменам отдаёт соединения клиентов
 SOX_BEAT = os.path.join(RUN_DIR, "socksout-beat")   # пульс программы: время файла обновляется раз в секунду
 SOX_HANG = 15            # с: пульс прежний дольше — программа зависла
 SOX_PAUSE = 10           # с: между запусками — столько: проработавшая дольше поднимается сразу, в этом же проходе
@@ -78,7 +79,7 @@ class SoxMixin:
             for (_, o), j in zip(p["rules"], p.get("lims") or ()):
                 if j is not None and isinstance(o, int):
                     out.add((ids.get(int(o)), j))
-            for (_, o), j in zip(p["domain"], p.get("dlims") or ()):       # QUIC по имени сайта — с меткой выхода
+            for (_, o), j in zip(p["domain"], p.get("dlims") or ()):       # QUIC по имени сайта — с меткой выхода; TCP — от посредника
                 eff = self.resolve(o, st) if j is not None else None
                 if isinstance(eff, int):
                     out.add((ids.get(int(eff)), j))
@@ -182,7 +183,7 @@ class SoxMixin:
         if wait > 0:
             return None
         self._sox_retry = clock()
-        for p in (SOX_BEAT, SOX_CTL):
+        for p in (SOX_BEAT, SOX_CTL, SOX_HAND):
             try:
                 os.unlink(p)
             except OSError:
@@ -190,7 +191,8 @@ class SoxMixin:
         logp = os.path.join(LOG_DIR, "socksout.log")
         _trim_log(logp)
         with open(logp, "a") as logf:
-            proc = subprocess.Popen(["nsenter", "-t", str(t.pid), "-n", "--", "python3", SOCKSOUT, "--conf", SOX_CONF, "--ctl", SOX_CTL],
+            proc = subprocess.Popen(["nsenter", "-t", str(t.pid), "-n", "--", "python3", SOCKSOUT, "--conf", SOX_CONF, "--ctl", SOX_CTL,
+                                     "--hand", SOX_HAND],
                                     stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
         d = HelperRT(proc, t.key, h)
         end = clock() + SOX_START
@@ -222,7 +224,7 @@ class SoxMixin:
                 d.proc.wait(5)
             except subprocess.TimeoutExpired:
                 d.proc.kill()
-        for p in (SOX_CONF, SOX_CTL):
+        for p in (SOX_CONF, SOX_CTL, SOX_HAND):
             try:
                 os.unlink(p)
             except OSError:

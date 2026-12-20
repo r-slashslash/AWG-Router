@@ -95,6 +95,12 @@ import sys
 import termios
 import time
 
+try:                                    # в образе и тестах — пакет app, у запущенного файла — файлы рядом
+    from . import tcpmem
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import tcpmem  # type: ignore[no-redef]  # noqa: E402
+
 log = logging.getLogger("awgr.socks")
 
 VERSION = 1                       # формат файла настроек входа
@@ -122,6 +128,10 @@ UDP_BATCH = 64                    # датаграмм за одно пробу�
 RST_WAIT = 30.0                  # сторона оборвала: остаток ждёт другую, пока хоть что-то доходит, и ещё столько
 RST_POLL = 0.5                    # как часто смотреть, дошёл ли остаток (Ш2.06: раз в 0,1 с 4000 таких — четверть ядра)
 COPY_MAX = 65_536                 # байт за раз, когда канала ядра нет (Ш2.04)
+LOWAT, LOWAT_FAST = 65_536, 262_144  # неотправленного в сокете не больше (как у программы выходов, socksout.py): остальное ждёт у
+                                  # отправителя, а не в памяти сервера; второе — быстрой стороне
+FAST = 6_000_000                  # быстрая — от стольких байт/с (и пока не стала вчетверо медленнее)
+TCP_NOTSENT_LOWAT = 25            # в модуле socket есть не у каждого Python
 PIPES_FREE = 64                   # пустых каналов ядра в запасе (Н27): больше — закрываются
 ASSOC_QUIET = 5.0                 # сопоставление группы, которое молчит столько, — тихое: его и отдаёт кончившаяся связка (Н26)
 ASSOC_TURN = 3.0                  # очередь логинов одного адреса: связка, молчащая столько, закрывается, если ждёт другой (Ч6.09)
@@ -585,10 +595,10 @@ class Pump:
     запаса (Pipes) только на время передачи: взят при чтении, отдан, когда всё прочитанное дошло (Н27). Размер канала —
     какой даст ядро: каналы считаются пределом пользователя (pipe-user-pages-soft), и большой канал на соединение быстро
     его исчерпал бы. Канала не дали (дескрипторы кончились) — байты идут через буфер программы (copy)."""
-    __slots__ = ("s", "src", "dst", "sfd", "dfd", "pipe", "rp", "wp", "cap", "n", "eof", "blocked", "done")
+    __slots__ = ("s", "i", "src", "dst", "sfd", "dfd", "pipe", "rp", "wp", "cap", "n", "eof", "blocked", "done", "fast")
 
-    def __init__(self, s: "Session", src: socket.socket, dst: socket.socket):
-        self.s, self.src, self.dst = s, src, dst
+    def __init__(self, s: "Session", i: int, src: socket.socket, dst: socket.socket):
+        self.s, self.i, self.src, self.dst, self.fast = s, i, src, dst, False
         self.sfd, self.dfd = src.fileno(), dst.fileno()
         self.n = 0
         self.eof = self.blocked = self.done = False
@@ -641,6 +651,7 @@ class Pump:
             self.s.loop.remove_reader(self.sfd)
         else:
             self.n += k
+            self.s.got(self.i, k)
         self.flush()
 
     def copy(self) -> None:
@@ -674,6 +685,8 @@ class Pump:
         left = k
         while left:
             left -= self.src.recv_into(buf, left) or left
+        if k:
+            self.s.got(self.i, k)
         if k < n and not self.blocked:
             self.blocked = True
             self.s.loop.remove_reader(self.sfd)
@@ -715,7 +728,7 @@ class Pump:
 class Session:
     """Одно подключение клиента к прокси: до логина, CONNECT (два Pump) или управляющее соединение UDP ASSOCIATE."""
     __slots__ = ("srv", "loop", "cli", "ip", "out", "site", "user", "pumps", "closed", "assoc", "halves", "task", "pkey",
-                 "lost", "timer")
+                 "lost", "timer", "took", "hot")
 
     def __init__(self, srv: "Server", cli: socket.socket, ip: str):
         self.srv, self.loop, self.cli, self.ip = srv, srv.loop, cli, ip
@@ -730,6 +743,24 @@ class Session:
         self.halves = 0
         self.lost: Pump | None = None      # одна сторона оборвала соединение (broken): Pump, который отдаёт другой остаток
         self.timer = None             # ждём, пока остаток дойдёт (last)
+        self.took, self.hot = [0, 0], False     # для потолка памяти TCP (tcpmem.Ceiling)
+
+    @property
+    def socks(self) -> tuple:
+        return (self.cli, self.out) if self.out is not None else (self.cli,)
+
+    def got(self, i: int, k: int) -> None:
+        self.took[i] += k
+        if not self.hot:
+            self.srv.ceil.add(self)
+
+    def pace(self, i: int, rate: float) -> None:
+        """Скорость стороны i за последний просмотр потолка: быстрой — запас неотправленного больше."""
+        if i < len(self.pumps):
+            p = self.pumps[i]
+            if p.fast != (rate > (FAST / 4 if p.fast else FAST)):
+                p.fast = not p.fast
+                _lowat(p.dst, LOWAT_FAST if p.fast else LOWAT)
 
     def half(self) -> None:
         self.halves += 1
@@ -796,6 +827,7 @@ class Session:
             self.timer = None
         for p in self.pumps:
             p.close()
+        self.srv.ceil.forget(self)
         if self.assoc is not None:
             self.srv.drop_assoc(self.assoc)
             self.assoc = None
@@ -955,6 +987,7 @@ class Server:
         self.ubuf = bytearray(65536 + 300)
         self.umv = memoryview(self.ubuf)
         self.pipes = Pipes()                          # каналы ядра для os.splice — только на время передачи (Н27)
+        self.ceil = tcpmem.Ceiling(lambda *a: self.loop.call_later(*a), recv=False)     # память ядра под соединения
         self._ctl = None
         self._tasks: set = set()
         self._spare: list[int] = []                   # запасные дескрипторы для панели (Ч3а.06)
@@ -1455,7 +1488,9 @@ class Server:
         await self.reply(s, REP_OK)       # адрес пользователя программе не нужен: нули
         if s.closed:
             return
-        s.pumps = (Pump(s, s.cli, out), Pump(s, out, s.cli))
+        s.pumps = (Pump(s, 0, s.cli, out), Pump(s, 1, out, s.cli))
+        _lowat(s.cli, LOWAT)
+        _lowat(out, LOWAT)
         for p in s.pumps:
             p.start()
 
@@ -2307,6 +2342,13 @@ def _keepalive(s: socket.socket) -> None:
     for opt, v in (("TCP_KEEPIDLE", KEEPIDLE), ("TCP_KEEPINTVL", KEEPINTVL), ("TCP_KEEPCNT", KEEPCNT)):
         if hasattr(socket, opt):
             s.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), v)
+
+
+def _lowat(s: socket.socket, n: int) -> None:
+    try:
+        s.setsockopt(socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, n)
+    except OSError:
+        pass
 
 
 def _rep_of(e: BaseException) -> int:

@@ -302,9 +302,7 @@ class SniproxyRuleNumberTest(unittest.TestCase):
         self.assertEqual(s.decide("10.8.1.2", "www.youtube.com")[1], "yt")         # прежний вид ответа — как был
         self.assertEqual(s.miss("10.8.1.2", "5.6.7.8"), ("direct", 1))
         self.assertEqual(s.miss("10.8.1.2", "8.8.8.8"), ("u1", D))
-        s.counter("10.8.1.2", "u1", 0)[1] += 7
-        s.counter("10.8.1.2", "u1")[1] += 1
-        self.assertEqual(s.bytes, {"10.8.1.2|u1|0": [0, 7], "10.8.1.2|u1": [0, 1]})
+        self.assertEqual((s.acct_key("10.8.1.2", "u1", 0), s.acct_key("10.8.1.2", "u1")), ("10.8.1.2|u1|0", "10.8.1.2|u1"))
 
 
 class EngineRulesTest(unittest.TestCase):
@@ -734,10 +732,14 @@ class RuleSpeedTest(unittest.TestCase):
         s.nets = {"ru": sniproxy.Nets(["5.0.0.0/8"])}
         s.net = sniproxy.ipaddress.ip_network("10.8.1.0/24")
         s.stats = {"conns": 0, "active": 0, "matched": 0, "no_name": 0, "errors": 0, "by_list": {}}
-        s.bytes, s.buckets = {}, {}
+        s.bytes, s.live, s.exits, s.ceil = {}, set(), sniproxy.Exits(s), mock.Mock()
         self.assertEqual(s.miss_rule("10.8.1.2", "5.1.1.1"), ("direct", 1, 0x20000))
         self.assertEqual(s.miss_rule("10.8.1.2", "8.8.8.8"), ("u1", D, 0))
-        for name, dip, want in (("www.youtube.com", "1.1.1.1", 0x30000), (None, "5.1.1.1", 0x20000)):
+
+        async def run(relay):
+            return True
+        for name, dip, mark in (("www.youtube.com", "1.1.1.1", 0x32001), (None, "5.1.1.1", 0x2D100)):
+            want = mark & config.RULE_LIM_MASK
             sock = mock.Mock()
             sock.getpeername.return_value = ("10.8.1.2", 5)
             sock.getsockname.return_value = ("10.8.1.1", 10443)
@@ -746,11 +748,13 @@ class RuleSpeedTest(unittest.TestCase):
             async def peek(sk, port, name=name):
                 return b"x", name
             with mock.patch.object(sniproxy, "peek_name", peek), \
-                    mock.patch.object(s, "open_upstream", side_effect=OSError("stop")) as up:
+                    mock.patch.object(sniproxy, "direct_socket", mock.AsyncMock()) as up, \
+                    mock.patch.object(sniproxy, "send_all", mock.AsyncMock()), mock.patch.object(sniproxy.Relay, "run", run):
                 asyncio.run(s.client(sock))
+            self.assertEqual(s.stats["errors"], 0)
             # сокет к клиенту своей метки не имеет: номер ограничения — со служебной меткой (rl_lab снимает обе)
             sock.setsockopt.assert_any_call(sniproxy.socket.SOL_SOCKET, sniproxy.SO_MARK, config.RULE_LIM_TAG | want)
-            self.assertEqual(up.call_args.args[-1], want)
+            self.assertEqual(up.await_args.args[-1], mark)
 
     def test_foreign_marks_untouched(self):
         """Вход: набор с метками и ограничениями (сервер «на хосте»: цепочки видят пакеты всех программ). Ожидание:
@@ -814,8 +818,8 @@ class RuleSpeedTest(unittest.TestCase):
                 except OSError:
                     pass
         self.e._rlim_key = None
-        self.assertNotIn("lim", seen[0])
-        self.assertEqual(seen[-1]["lim"], 1 << config.RULE_LIM_SHIFT)
+        # там, где его читает посредник (Sniffer.client): до 1.27.0 он лежал рядом с «to», и сайты шли без ограничения
+        self.assertEqual([x["to"].get("lim") for x in (seen[0], seen[-1])], [None, 1 << config.RULE_LIM_SHIFT])
 
 
 class MonthlyReportTest(unittest.TestCase):

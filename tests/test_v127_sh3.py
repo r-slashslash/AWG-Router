@@ -316,11 +316,13 @@ class DropQueueTest(unittest.TestCase):
         self.assertEqual(self.heard(), [[A]])
 
 
-class Sock:
+class Stop:
+    """Чем закрыть соединение (sniproxy.Live.stop)."""
+
     def __init__(self):
         self.shut = False
 
-    def shutdown(self, how):
+    def __call__(self):
         self.shut = True
 
 
@@ -338,11 +340,11 @@ class SnifferDropTest(unittest.TestCase):
             f.write("video.example\n")
         self.conf([])
         self.s = sniproxy.Sniffer(self.p)
-        self.socks = {k: (Sock(), Sock()) for k in ("yt", "other", "b", "opening")}
-        self.s.live = {1: (A, "video.example", "203.0.113.1", "de", *self.socks["yt"]),
-                       2: (A, "site.example", "203.0.113.2", "direct", *self.socks["other"]),
-                       3: (B, "video.example", "203.0.113.1", "de", *self.socks["b"]),
-                       4: (B, None, "203.0.113.4", "nl", self.socks["opening"][0], None)}
+        self.stops = {k: Stop() for k in ("yt", "other", "b", "opening")}
+        self.s.live = {sniproxy.Live(A, "video.example", "203.0.113.1", "de", self.stops["yt"]),
+                       sniproxy.Live(A, "site.example", "203.0.113.2", "direct", self.stops["other"]),
+                       sniproxy.Live(B, "video.example", "203.0.113.1", "de", self.stops["b"]),
+                       sniproxy.Live(B, None, "203.0.113.4", "nl", self.stops["opening"])}
         self.s.qdone = {(A, 5, "1.1.1.1", 443): (1, 0), (B, 5, "1.1.1.1", 443): (1, 0)}
         patch(self, mock.patch.object(sniproxy, "log"))
 
@@ -353,21 +355,21 @@ class SnifferDropTest(unittest.TestCase):
     def apply(self, *drop):
         self.conf(list(drop))
         self.s.apply(sniproxy.load(self.p, self.s.files))
-        return sorted(k for k, (a, _) in self.socks.items() if a.shut)
+        return sorted(k for k, x in self.stops.items() if x.shut)
 
     def test_every_batch_once(self):
         one = {"gen": 1, "clients": {A: {"old": self.OLD, "new": self.NEW}}, "exits": []}
         two = {"gen": 2, "clients": {B: {"old": self.OLD, "new": self.NEW}}, "exits": []}
         self.assertEqual(self.apply(one, two), ["b", "yt"])      # обе, хотя файл прочитан один раз
         self.assertEqual(self.s.stats["drop"], 2)
-        self.s.live = {9: (A, "video.example", "203.0.113.1", "de", *self.socks["other"])}
+        self.s.live = {sniproxy.Live(A, "video.example", "203.0.113.1", "de", self.stops["other"])}
         self.assertEqual(self.apply(one, two), ["b", "yt"])      # сделанные — не повторяются: соединение уже новое
 
     def test_exit_with_a_used_up_limit(self):
         self.assertEqual(self.apply({"gen": 1, "clients": {}, "exits": ["de"]}), ["b", "yt"])
         self.assertEqual(self.s.qdone, {})                       # и решения QUIC, которых ещё нет в conntrack
         self.assertEqual(self.apply({"gen": 2, "clients": {}, "exits": ["nl"]}), ["b", "opening", "yt"])
-        self.assertEqual(list(self.s.live), [2])
+        self.assertEqual([x.out for x in self.s.live], ["direct"])
 
     def test_only_its_clients_forget_quic(self):
         self.apply({"gen": 1, "clients": {A: {"old": self.OLD, "new": self.NEW}}, "exits": []})
@@ -430,15 +432,15 @@ class OpeningTest(unittest.TestCase):
             site.sendall(says)
         app.settimeout(3)
         with mock.patch.object(sniproxy, "peek_name", peek), mock.patch.object(sniproxy, "direct_socket", direct), \
-                mock.patch.object(sniproxy, "no_delay"), mock.patch.object(sniproxy, "keepalive"), mock.patch.object(sniproxy, "log"):
+                mock.patch.object(sniproxy, "tune"), mock.patch.object(sniproxy, "log"):
             task = asyncio.ensure_future(s.client(Conn()))
             got = await asyncio.get_running_loop().run_in_executor(None, lambda: app.recv(100))
             if not got:                                         # закрыто сразу, а не когда сайт сам закроет соединение
-                await asyncio.wait_for(asyncio.shield(task), 2)
+                self.assertTrue((await asyncio.wait([task], timeout=2))[0])
             for x in (app, site):
                 x.close()
-            await asyncio.wait_for(task, 5)
-        self.assertEqual(s.live, {})
+            self.assertTrue((await asyncio.wait([task], timeout=5))[0])
+        self.assertEqual(s.live, set())
         return got
 
 

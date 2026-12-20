@@ -145,7 +145,7 @@ class DockerPublishedViaExitTest(unittest.TestCase):
         s = sniproxy.Sniffer(p)
         got = {}
         for dip, to in (("203.0.113.5", {"mark": 0x2001}), ("198.51.100.7", {"mark": 0x2001}),
-                        ("203.0.113.5", {"socks": {"ip": "192.0.2.9", "port": 1080}})):
+                        ("203.0.113.5", {"exit": "u1"})):
             sock = mock.MagicMock()
             sock.getpeername.return_value = ("10.8.1.2", 50000)
             sock.getsockname.return_value = ("10.8.1.1", 10443)
@@ -153,13 +153,13 @@ class DockerPublishedViaExitTest(unittest.TestCase):
             up = mock.AsyncMock(side_effect=OSError("stop"))
             with mock.patch.object(sniproxy, "peek_name", mock.AsyncMock(return_value=(b"x", "cloud.example"))), \
                     mock.patch.object(s, "decide_rule", return_value=(to, "yt", 0)), \
-                    mock.patch.object(s, "open_upstream", up), \
+                    mock.patch.object(sniproxy, "direct_socket", up), \
                     mock.patch.object(sniproxy, "own_addrs", return_value=frozenset({"203.0.113.5"})):
                 asyncio.run(s.client(sock))
-            got[(dip, "socks" in to)] = up.await_args.args[0]
-        self.assertEqual(got[("203.0.113.5", False)].get("mark"), 0)
-        self.assertFalse(got[("203.0.113.5", True)].get("socks"))
-        self.assertEqual(got[("198.51.100.7", False)].get("mark"), 0x2001)         # чужой адрес — по правилам
+            got[(dip, "exit" in to)] = up.await_args.args[2]
+        self.assertEqual(got[("203.0.113.5", False)], 0)
+        self.assertEqual(got[("203.0.113.5", True)], 0)                             # и не программе выходов
+        self.assertEqual(got[("198.51.100.7", False)], 0x2001)         # чужой адрес — по правилам
 
     def test_own_addresses_from_the_kernel_table(self):
         d = tempfile.mkdtemp()
