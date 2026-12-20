@@ -120,6 +120,7 @@ FAIL_MAX, FAIL_NET_MAX, FAIL_WINDOW = 8, 32, 600.0
 FAIL_KEYS_MAX = 100_000           # адресов в счётчике перебора (больше — забываются самые старые)
 SESSIONS_MAX = 16_384             # соединений всего (у каждого — до 6 дескрипторов)
 USER_SESSIONS_MAX = 2048          # соединений одного логина (Ч3а.02; честной программе — десятки, «всему телефону» — сотни)
+PRUNE_EVERY = 60                  # как часто забывать старое и смотреть, не оборвал ли кто незаметно
 ACCEPT_PAUSE = 0.2                # дескрипторы кончились: столько ждём, прежде чем пробовать снова (Ч3а.06)
 UDP_EXTRA = 8                     # запасных портов UDP: второму и следующим логинам с того же адреса (Ш2.01)
 CTL_SPARE = 4 + UDP_EXTRA         # запасных дескрипторов: соединение управления, файл настроек и сокеты порта от панели (Ш2.03)
@@ -1069,17 +1070,21 @@ class Server:
 
     async def _prune_loop(self) -> None:
         while True:
-            await asyncio.sleep(60)
+            await asyncio.sleep(PRUNE_EVERY)
             self.prune()
+            self.look()
 
-    def prune(self, now: float | None = None) -> None:
-        """Забыть старое: счётчики перебора, неверные пароли за сутки, кэш имён. И заметить обрыв там, где его не видно: приложение
-        перестало читать, а сайт тем временем оборвал — его сокет мы не читаем, пока не ушло прежнее."""
-        now = time.monotonic() if now is None else now
+    def look(self) -> None:
+        """Заметить обрыв там, где его не видно: приложение перестало читать, а сайт тем временем оборвал — его сокет мы не читаем,
+        пока не ушло прежнее."""
         for s in list(self.sessions):
             for p in s.pumps:
                 if p.blocked and s.lost is None and _dead(p.src):
                     s.broken(p.src)
+
+    def prune(self, now: float | None = None) -> None:
+        """Забыть старое: счётчики перебора, неверные пароли за сутки, кэш имён."""
+        now = time.monotonic() if now is None else now
         for k in [k for k, v in self.fails.items() if not v or v[-1] < now - FAIL_WINDOW]:
             del self.fails[k]
         for k in [k for k in self.fail_pairs if k not in self.fails]:

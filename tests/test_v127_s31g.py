@@ -562,15 +562,17 @@ class JoinTest(Case):
         return {"n1": os.path.join(d, "n1")}
 
     def test_program_is_stuck(self):
-        """Программа не отвечает — клиенту сброс через CONNECT_TIMEOUT, а ожившей сказано, что соединения больше нет."""
+        """Программа не отвечает — через CONNECT_TIMEOUT посредник больше не ждёт, а ожившей сказано, что соединения больше нет: клиенту
+        сброс. Раньше он его не увидит — сокет едет к ней в сообщении; не ожила — панель её перезапустит (SOX_HANG), и сброс пошлёт ядро."""
         _, b, d = self.both()
         with mock.patch.object(sniproxy, "CONNECT_TIMEOUT", 0.3):
             stop = threading.Event()
-            b.loop.call_soon_threadsafe(stop.wait, 5)
+            b.loop.call_soon_threadsafe(stop.wait, 8)
             c = self.app(d, OTHER)
-            self.assertEqual(e31.ending(c), "reset")
-        stop.set()
+            e31.until(lambda: d.stat("active", "errors") == (0, 1), 3, what="the handler gave up")
         self.quiet(d)
+        stop.set()
+        self.assertEqual(e31.ending(c), "reset")
         e31.until(lambda: not b.prog.exits["e1"].sessions, what="no sessions")
 
     def test_program_dies_while_asked(self):
