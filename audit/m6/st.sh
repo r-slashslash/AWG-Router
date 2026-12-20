@@ -370,7 +370,8 @@ archives() { # из этого кода: br — образ ветки; bpx, brx 
   # nobuild — и сборка не проходит (RUN false). Без PANEL_REF (LOCAL) — без IMAGES: образ собирает установщик
   local t z
   t=$(mktemp -d); mkdir -p "$t/awg-router"
-  (cd "$SRC" && git -c safe.directory='*' ls-files | grep -vE '^(audit|\.github)/' | tar -cf - -T -) | tar -x -C "$t/awg-router"
+  if [ -f "$SRC/.code.tar" ]; then tar -xf "$SRC/.code.tar" -C "$t/awg-router"; else
+  (cd "$SRC" && git -c safe.directory='*' ls-files | grep -vE '^(audit|\.github)/' | tar -cf - -T -) | tar -x -C "$t/awg-router"; fi
   mk() { # $1 имя, $2 образ (пусто — без IMAGES)
     rm -f "$t/awg-router/IMAGES"
     if [ -n "$2" ]; then printf 'PANEL_IMAGE=%s\n' "$2" >"$t/awg-router/IMAGES"; fi
