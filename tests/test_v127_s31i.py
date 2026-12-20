@@ -548,21 +548,26 @@ class TabTest(unittest.TestCase):
 # ------------------------------------------------------------------------------------------ сброс от ядра
 class LateResetTest(unittest.TestCase):
     """Посредник правил по доменам и туннель выхода перезапустили вместе, а сайт шлёт дальше: сокета нет, и ядро отвечает сбросом без
-    метки. Он шёл основной таблицей — мимо выхода, с адресом туннеля (стенд части 4; так было и в 1.26.0)."""
+    метки. Он шёл основной таблицей — мимо выхода, с адресом туннеля (стенд части 4; так было и в 1.26.0, у выходов AmneziaWG)."""
 
-    def rules(self, **kw) -> str:
-        ups = [{"id": "u1", "num": 1, "kind": "awg", "mtu": 1280}]
-        return nftgen.generate("awg0", {}, ups, {"rules": [], "default": "direct", **kw}, {}, 10443)
+    def late(self, *ups) -> list[str]:
+        txt = nftgen.generate("awg0", {}, list(ups), {"rules": [], "default": "direct"}, {})
+        m = re.search(r"chain c_late \{\n(.*?)\n\t\}", txt, re.S)
+        return [x.strip() for x in m[1].splitlines()] if m else []
 
-    def test_goes_the_way_of_its_connection(self):
-        chain = re.search(r"chain c_output \{\n(.*?)\n\t\}", self.rules(domain=[(["d"], "u1")]), re.S)[1].splitlines()
-        reset = [x.strip() for x in chain if "rst" in x]
-        self.assertEqual(reset, ["meta mark 0x0 tcp flags & rst == rst ct state established ct mark 0x2000-0x21ff goto c_pin"])
-        # только сброс без метки: остальные свои пакеты сервера без метки — не наши (на хосте — чужих программ)
-        self.assertEqual([x for x in chain if "meta mark 0x0 " in x and "rst" not in x], [])
+    def test_goes_to_the_exit_of_its_connection(self):
+        """Чьё соединение — по адресу туннеля, которым оно подменено: метки conntrack у соединений посредника по имени и DNS нет."""
+        a, b = ({"num": n, "snat": f"10.97.0.{n}", "mtu": 1280} for n in (2, 3))
+        sox = {"num": 4, "snat": None, "mtu": 8500, "sox": {"port": 10500}}
+        rule = "meta mark 0x0 tcp flags & rst == rst ct state established ct reply ip daddr 10.97.0.{} meta mark set {:#x}"
+        self.assertEqual(self.late(a, b, sox), ["type route hook output priority mangle - 2; policy accept;",
+                                                rule.format(2, 0x2002), rule.format(3, 0x2003)])
+        # одинаковый адрес у двух выходов (у WARP он у всех один) — одно правило: сброс может уйти не в тот выход, но не мимо выходов
+        self.assertEqual(self.late(a, {**b, "snat": a["snat"]})[1:], [rule.format(2, 0x2002)])
 
-    def test_no_domain_rules_no_chain(self):
-        self.assertNotIn("rst ==", self.rules())
+    def test_no_tunnels_no_chain(self):
+        self.assertEqual(self.late({"num": 4, "snat": None, "mtu": 8500, "sox": {"port": 10500}}), [])
+        self.assertEqual(self.late(), [])
 
 
 # ------------------------------------------------------------------------------------------ панель уходит
