@@ -282,9 +282,16 @@ class AddrsMixin:
         faces_pending = (getattr(self, "public_v4", None) is None and getattr(self, "public_v4_state", None) != "failed") \
             or any((rt.get(a) or {}).get("state") in (None, "checking") for a in out_ips)
         self._addr_restore(out_ips + in_ips, host)
+        # внутренний адрес (сеть провайдера), который на сервере и без панели: в интернет с него не выйти, и проверка интернетом звала его
+        # «нет на сервере», а клиенты из этой сети через него работают (#70, Н10). Пропал — ставить его на интерфейс интернета незачем
+        self._addr_inside = {ip for ip in host if srcaddr.private(ip) and ip not in r["ours"]}
         want, held = [], set()
         for ip in out_ips + in_ips:
             st_ = (rt.get(ip) or {}).get("state")
+            if ip in in_ips and (ip in self._addr_inside or (ip not in host and (rt.get(ip) or {}).get("inside"))):
+                rt[ip] = {"state": "ok" if ip in host else "failed", "error": None if ip in host else Msg("addr.gone"),
+                          "at": time.time(), "inside": True}
+                continue
             if ip in in_ips and ip not in host and ip in faces:
                 rt[ip] = {"state": "ok", "seen": ip, "at": time.time(), "face": True}
                 continue
@@ -304,6 +311,7 @@ class AddrsMixin:
             want.append(ip)
         for ip in want:
             if ip in host:
+                (rt.get(ip) or {}).pop("removed", None)
                 if ip in r["ours"] and host[ip]["dev"] != r["ours"][ip]:
                     r["ours"].pop(ip)       # на другом интерфейсе — не наш
                     changed = True
@@ -330,6 +338,8 @@ class AddrsMixin:
             if ip not in keep:
                 self._addr_del(ip, dev)
                 r["ours"].pop(ip)
+                if ip in rt:
+                    rt[ip]["removed"] = True    # «убран из системы» — только про тот, который панель и правда убрала (#70, Н9)
                 changed = True
         if changed:
             self._addr_save()
@@ -392,7 +402,7 @@ class AddrsMixin:
         for ip in out_ips + in_ips:
             x = rt.get(ip) or {}
             s, at = x.get("state"), x.get("at") or 0
-            if x.get("face"):
+            if x.get("face") or x.get("inside"):
                 continue
             if s in (None, "checking") or (s == "ok" and now - at >= (ADDR_SOON if x.get("fails") else ADDR_RECHECK)) \
                     or (s == "failed" and now - at >= ADDR_RETRY):
@@ -481,7 +491,7 @@ class AddrsMixin:
             x["state"] = "bad"
             self._addr_last(ip, None)
             if not x.pop("retry", False):
-                self.event("warn", Msg("ev.addr_bad", addr=ip, error=err))
+                self.event("warn", Msg("ev.addr_bad" if ip in r["ours"] else "ev.addr_bad_here", addr=ip, error=err))
             self.addrs_wake()
             return
         if x.get("state") == "ok" and x["fails"] < ADDR_FAILS:
@@ -583,7 +593,8 @@ class AddrsMixin:
         def one(ip: str) -> dict:
             x = rt.get(ip) or {}
             return {"ip": ip, "state": x.get("state") or "checking", "seen": x.get("seen"), "cc": x.get("cc"),
-                    "error": x.get("error"), "ours": ip in own}
+                    "error": x.get("error"), "ours": ip in own, "removed": bool(x.get("removed")),
+                    "inside": ip in (getattr(self, "_addr_inside", None) or ())}
         uses: dict[str, dict] = {}
         if srcaddr.out_hosts(st):
             for key, o, f, label in srcaddr.places(st):
@@ -594,8 +605,8 @@ class AddrsMixin:
                     if len(u["direct"]) < 4:
                         u["direct"].append(label)
             for x in st["upstreams"]:
-                uses.setdefault(srcaddr.bind_of(st, x), {"direct": [], "direct_n": 0, "exits": []})["exits"].append(
-                    x["name"])
+                at = srcaddr.SYSTEM if self.exit_inside(x) else srcaddr.bind_of(st, x)
+                uses.setdefault(at, {"direct": [], "direct_n": 0, "exits": []})["exits"].append(x["name"])
         return {"system": {"ip": self.system_v4(), "seen": getattr(self, "public_v4", None),
                            "cc": getattr(self, "public_cc", None)},
                 # основной — у каждого протокола свой (Ч2б.03): «Напрямую» в выборе выхода — адрес тех, чьё это место

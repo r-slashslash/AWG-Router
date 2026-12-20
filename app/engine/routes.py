@@ -102,10 +102,10 @@ class RoutesMixin:
         return nftgen.Addr(a, k)
 
     def bind_ok(self, st: dict, u: dict) -> bool:
-        """Выход может подключиться к своему серверу: с адреса системы — всегда, с исходящего адреса — если тот
-        работает и его путь стоит (иначе туннель стучится в никуда: маршрут адреса — unreachable)."""
+        """Выход может подключиться к своему серверу: с адреса системы и к серверу во внутренней сети — всегда, с исходящего адреса —
+        если тот работает и его путь стоит (иначе туннель стучится в никуда: маршрут адреса — unreachable)."""
         b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM:
+        if b == srcaddr.SYSTEM or self.exit_inside(u):
             return True
         return isinstance(self.direct_out(srcaddr.PFX + b, st), nftgen.Addr)
 
@@ -116,9 +116,10 @@ class RoutesMixin:
         return b != srcaddr.SYSTEM and not self.bind_ok(st, u) and self.addr_state(b) not in ("failed", "bad")
 
     def exit_mark(self, st: dict, u: dict) -> int:
-        """Метка внешних пакетов туннеля выхода («Подключаться с адреса»): 0 — адрес системы, иначе метка адреса."""
+        """Метка внешних пакетов туннеля выхода («Подключаться с адреса»): 0 — адрес системы (и к серверу во внутренней сети,
+        exit_inside), иначе метка адреса."""
         b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM:
+        if b == srcaddr.SYSTEM or self.exit_inside(u):
             return 0
         k = self.addr_slot(b)
         if not k:                       # адресов больше, чем номеров: не бывает (srcaddr.OUT_HOSTS_MAX = ADDR_MAX)
@@ -910,13 +911,13 @@ class RoutesMixin:
         self._cut_sox(job, over)                # выходы SOCKS5: их соединения держит программа, без неё они остались бы на прежнем
         self._cut_socks(t, job)
 
-    def _cut_socks(self, t: system.Target, job: dict) -> None:
+    def _cut_socks(self, t: system.Target, job: dict, more=()) -> None:
         """Открытые соединения пользователей SOCKS5, чей путь сменился, — сбросить в самой программе входа (Ч6.27): приложение,
         которое только читает (загрузка файла), иначе узнало бы об этом через минуты. Какие — решает то же правило
         (ctflush.changed), но по списку программы, а не по удалённым записям conntrack: запись соединения с подменой адреса
         ядро убирает и само, как только первый его пакет уходит через другой интерфейс, — к приходу ctflush.py её уже нет.
         После него, а не до: новое соединение приложения не должно попасть под удаление записей. Программа не ответила — не
-        ошибка прохода: соединения кончатся сами, как у клиентов VPN."""
+        ошибка прохода: соединения кончатся сами, как у клиентов VPN. more — и эти [(IP, сайт)]: их записи удалил ctflush.strayed."""
         from .. import socksbox
         srv = getattr(t, "socks", None)
         users = sorted(c["ip"] for c in getattr(self, "clients", None) or []
@@ -926,6 +927,7 @@ class RoutesMixin:
         try:
             rows = [{"src": a, "dst": d, "proto": socket.IPPROTO_TCP} for a, d in socksbox.sites(srv.hd, users)]
             conns = [[e["src"], e["dst"]] for e in ctflush.changed(job, rows)] if rows else []
+            conns += [list(x) for x in more if list(x) not in conns]
             if conns:
                 log.info("SOCKS5 connections with a new path: %d cut", socksbox.cut(srv.hd, conns))
         except (OSError, ValueError) as e:

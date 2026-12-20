@@ -58,7 +58,7 @@ function directOptions(selected, ps) {
 function bindHintHtml(v) {
   if (typeof v !== "string" || !v.startsWith("up:") || !directAddrs().length) return "";
   const u = upstreamById(v.slice(3));
-  if (!u) return "";
+  if (!u || u.inside) return "";                                       // сервер во внутренней сети: подключается через неё (#70)
   const ip = addrOf(u.bind ? "direct@" + u.bind : "direct", ["awg"]);      // выходы подключаются с основного адреса AmneziaWG
   return th("addr.exit_from", { name: `<bdi>${esc(u.name)}</bdi>`, addr: `<bdi dir="ltr">${esc(ip)}</bdi>` });
 }
@@ -75,7 +75,7 @@ function inState(h) {
   const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h)
     || (h === (A.system || {}).ip || h === (A.system || {}).seen ? { state: "ok" } : null);
   if (!x || x.state === "checking") return { cls: "muted", key: "addr.checking" };
-  return x.state === "ok" ? { cls: "ok-text", key: "ra.in_ok", dot: "ok" } : { cls: "bad-text", key: "ra.in_bad", dot: "bad", error: x.error };
+  return x.state === "ok" || x.inside ? { cls: "ok-text", key: "ra.in_ok", dot: "ok" } : { cls: "bad-text", key: "ra.in_bad", dot: "bad", error: x.error };
 }
 /** «Открытые соединения оборвутся» после сохранения, которое сменило путь */
 function reconnectToast(r) { if (r && r.reconnect) toast(t("toast.reconnect")); }
@@ -113,17 +113,24 @@ function outMainOptions() {
   for (const x of A.out || []) if ((x.state !== "bad" && mine.includes(x.ip)) || x.ip === cur) opts.push([x.ip, x.ip]);
   return opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
 }
+/** IPv4 из частной сети — как srcaddr.PRIVATE_NETS */
+function privateIp(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip || ""), a = m && +m[1], b = m && +m[2];
+  return !!m && (a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128));
+}
 /** строка «адрес — что с ним» под полем дополнительных адресов */
 function addrLine(x, out) {
   const ip = `<bdi dir="ltr">${esc(x.ip)}</bdi>`;
   const err = esc(x.error ? tm(x.error) : "—");
-  if (x.state === "ok") {
-    const s = out ? th("addr.st_works", { ip, sees: seesHtml(x.seen, x.cc, true) }) : th(x.ours ? "addr.st_added" : "addr.st_here", { ip });
+  if (x.state === "ok" || (!out && x.inside)) {
+    const s = out ? th("addr.st_works", { ip, sees: seesHtml(x.seen, x.cc, true) })
+      : th(x.ours ? "addr.st_added" : "addr.st_here", { ip }) + (x.inside ? ` · ${esc(t("addr.in_inside_hint"))}` : "");
     return `<div class="small addr-st ok">✓ ${s}</div>`;
   }
   if (!out && (x.state === "failed" || x.state === "bad")) return `<div class="small addr-st bad">✕ ${th("addr.st_in_bad", { ip, error: err })}</div>`;
   if (x.state === "failed") return `<div class="small addr-st bad">✕ ${th("addr.st_failed", { ip, error: err })}</div>`;
-  if (x.state === "bad") return `<div class="small addr-st bad">✕ ${th("addr.st_bad", { ip, error: err })}</div>`;
+  if (x.state === "bad") return `<div class="small addr-st bad">✕ ${th(x.removed ? "addr.st_bad" : "addr.st_bad_here", { ip, error: err })}</div>${
+    privateIp(x.ip) ? `<div class="small addr-st muted">${esc(t("addr.out_inside_hint"))}</div>` : ""}`;
   return `<div class="small addr-st muted">… ${th("addr.st_checking", { ip })}</div>`;
 }
 /** состояния входящих (kind "in") или исходящих ("out") адресов — опрос обновляет их (drawAddrStatus) */

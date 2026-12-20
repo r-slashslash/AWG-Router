@@ -196,7 +196,8 @@ class ReresolveTest(unittest.TestCase):
 
     def make(self, endpoint="relay.example.com:30070"):
         eng = engine.Engine.__new__(engine.Engine)
-        eng._rr_busy = set()
+        eng._rr_busy, eng.lock, eng.store = set(), threading.RLock(), mock.Mock()
+        eng.exit_mark = lambda st, u: 0
         eng.event = mock.Mock()
         pc = awgconf.parse_upstream(conf(endpoint))
         eng.parsed = lambda u: pc

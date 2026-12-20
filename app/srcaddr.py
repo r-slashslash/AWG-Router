@@ -271,6 +271,16 @@ def refs(st: dict, a: str, proto: str | None = None, proto_of=None) -> list[Msg]
     return out
 
 
+# Частные сети (#70): внутренняя сеть провайдера между серверами, CGNAT облака, сеть Docker этой машины
+PRIVATE_NETS = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
+
+
+def private(ip) -> bool:
+    """IPv4 из частной сети (PRIVATE_NETS)."""
+    v = ipv4(ip)
+    return bool(v) and any(ipaddress.IPv4Address(v) in n for n in PRIVATE_NETS)
+
+
 def bind_of(st: dict, u: dict) -> str:
     """С какого адреса выход подключается к своему серверу: system или IPv4 (основной, если не задан)."""
     b = u.get("bind") or ""
