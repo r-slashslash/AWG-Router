@@ -1040,7 +1040,7 @@ class Engine(TunnelsMixin, SoxMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixi
                 except ValueError:
                     pass
                 routernet.flush_exits(t, self._nets_of_clients(t), range(config.MARK_BASE + 1, config.MARK_BASE + config.MAX_UPSTREAMS + 1),
-                                      self._tunnel_ips(away), timeout=3)
+                                      [ip for _, ip in self._tunnel_ips(away)], timeout=3)
                 self._addr_live, self._addr_routes = {}, None
             self.applied_hash = None
 

@@ -191,6 +191,8 @@ def side_by_side(check, eng, passes, site_ns: str, site_gw: str, clients: dict[s
             for uid, name, conf, fb in (("uxwg", "X WireGuard", w.conf(), "block"), ("uxawg", "X AmneziaWG", a.conf(), "block")):
                 s["upstreams"].append({"id": uid, "name": name, "num": Store.free_num(s), "config": conf, "enabled": True,
                                        "fallback": fb, "created": time.time()})
+            # без правил сценария: с правилом по сайтам TCP 80 берёт посредник и ждёт, что первым заговорит клиент, а GET здесь молчит
+            s["routing"]["rules"] = []
         eng.store.mutate(add)
 
         # ---- тест видит дорогу мимо
