@@ -34,5 +34,6 @@
 {"id": "vmrb-focal-c", "chain": "sxrb", "mode": "own", "where": "vm", "vm": "focal"},
 {"id": "vmrb-focal-h", "chain": "sxrb", "mode": "host", "where": "vm", "vm": "focal"},
 {"id": "vmrb-bullseye-h", "chain": "sxrb", "mode": "host", "where": "vm", "vm": "bullseye"},
-{"id": "vmrb-bullseye-c", "chain": "sxrb", "mode": "own", "where": "vm", "vm": "bullseye"}
+{"id": "vmrb-bullseye-c", "chain": "sxrb", "mode": "own", "where": "vm", "vm": "bullseye"},
+{"id": "vmrmup-focal-c", "chain": "sxrmup", "mode": "own", "where": "vm", "vm": "focal"}
 ]

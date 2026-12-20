@@ -17,6 +17,7 @@ apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends git cu
 P=$(ls -d /root/py/cpython-3.13*/bin | head -1); mkdir -p /root/wrap; ln -sf "$P/python3.13" /root/wrap/python3
 /root/wrap/python3 --version; python3 --version; nft --version
 sysctl -w net.netfilter.nf_log_all_netns=1
+git config --global --add safe.directory '*'; git -C /root/src ls-files | wc -l     # -c safe.directory git 2.25 и 2.30 не слушает
 V
   exit
 fi

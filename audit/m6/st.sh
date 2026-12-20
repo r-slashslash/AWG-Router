@@ -375,8 +375,8 @@ archives() { # из этого кода: br — образ ветки; bpx, brx 
     rm -f "$t/awg-router/IMAGES"
     if [ -n "$2" ]; then printf 'PANEL_IMAGE=%s\n' "$2" >"$t/awg-router/IMAGES"; fi
     tar -C "$t" -czf "$LOGS/$1.tgz" awg-router
-    # git до 2.3x с исключениями «:!» терял файлы корня, и «обновлялось» всё, кроме самого установщика (Ubuntu 20.04, Debian 11)
-    tar -tzf "$LOGS/$1.tgz" | grep -qx awg-router/install.sh || echo "FAIL the archive $1 has no install.sh"
+    # git отказался отдать файлы (чужая папка) — в архиве был один IMAGES, и «обновлялся» только образ
+    tar -tzf "$LOGS/$1.tgz" | grep -x awg-router/install.sh >/dev/null || { echo "FAIL the archive $1 has no install.sh"; exit 1; }
   }
   mk br "${PANEL_REF:-}"
   cp "$t/awg-router/Dockerfile" "$t/Dockerfile.p"
