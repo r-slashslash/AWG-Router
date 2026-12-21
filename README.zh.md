@@ -90,7 +90,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 添加或删除客户端即时生效，不会断开其他人。服务器端参数通过重启接口生效，只需几秒钟。
 
 **路由**
-- 出口是来自其他 AmneziaWG 服务器的客户端配置或 SOCKS5 代理（`socks5://用户名:密码@地址:端口`）。TCP 和 UDP 都会经过 SOCKS5 出口（UDP 需要代理支持 UDP ASSOCIATE）；HTTP/3（QUIC，UDP 443）只有在出口窗口中勾选「允许 QUIC（HTTP/3）经由代理」时才经过它，否则浏览器直接用 HTTPS 打开网站。出口的 **检查** 按钮会显示代理是否支持 UDP，面板也会每隔几分钟检查一次：不支持 UDP 的代理会在其卡片上注明——请开启服务器上的 DNS，否则经由它的客户端无法解析域名（基于 UDP 的通话和游戏也无法经由这样的代理）。出口故障时，其流量可按你的选择改为直连、阻断或切换到另一个出口。如果出口服务器还有第二个地址，请在出口窗口的 **服务器备用地址** 中填写（AmneziaWG 和 WireGuard 出口）：主地址无响应时，隧道会在几秒内切换到备用地址，已打开的连接不会断开，之后会自动返回。AmneziaWG 出口在停止响应 1–3 分钟后被视为故障，或者在流量无法再经由它通过时：面板每分钟经由出口访问 1.1.1.1、8.8.8.8、77.88.8.8 和 223.5.5.5，连续三次失败后出口即视为故障——只针对用当前配置至少有一次互联网响应过的出口，因此通往没有互联网的办公网络的出口照常工作。一次检查未响应的代理会立即再检查一次：连续两次失败后，其客户端才会转到备用。
+- 出口是来自其他 AmneziaWG 或 WireGuard 服务器（VPN 服务、Cloudflare WARP）的客户端配置或 SOCKS5 代理（`socks5://用户名:密码@地址:端口`）。TCP 和 UDP 都会经过 SOCKS5 出口（UDP 需要代理支持 UDP ASSOCIATE）；HTTP/3（QUIC，UDP 443）只有在出口窗口中勾选「允许 QUIC（HTTP/3）经由代理」时才经过它，否则浏览器直接用 HTTPS 打开网站。出口的 **检查** 按钮会显示代理是否支持 UDP，面板也会每隔几分钟检查一次：不支持 UDP 的代理会在其卡片上注明——请开启服务器上的 DNS，否则经由它的客户端无法解析域名（基于 UDP 的通话和游戏也无法经由这样的代理）。出口故障时，其流量可按你的选择改为直连、阻断或切换到另一个出口。如果出口服务器还有第二个地址，请在出口窗口的 **服务器备用地址** 中填写（AmneziaWG 和 WireGuard 出口）：主地址无响应时，隧道会在几秒内切换到备用地址，已打开的连接不会断开，之后会自动返回。配置中有 `ListenPort` 而没有 `Endpoint` 的出口会等待它的服务器主动连接过来（出口服务器在家里或 NAT 之后，或者只有它能连到本服务器）：面板在本服务器上打开这个 UDP 端口，只有持有该出口密钥的服务器才会得到回应；如果它约三分钟没有连接过来，面板和 Telegram 会提示。AmneziaWG 出口在停止响应 1–3 分钟后被视为故障，或者在流量无法再经由它通过时：面板每分钟经由出口访问 1.1.1.1、8.8.8.8、77.88.8.8 和 223.5.5.5，连续三次失败后出口即视为故障——只针对用当前配置至少有一次互联网响应过的出口，因此通往没有互联网的办公网络的出口照常工作。一次检查未响应的代理会立即再检查一次：连续两次失败后，其客户端才会转到备用。沉默 3 分钟的出口会换一个新的源端口连接：有些运营商在服务器恢复可达后仍会继续封锁原来的端口。出口故障、由备用接管其客户端时，或出口恢复时，经由另一条路径打开的连接会立即断开，应用会重新连接（备用为 **阻止** 时，连接会等待出口恢复）。
 - 每个出口和直连的本月及累计流量，以及每个客户端本月按出口划分的流量。出口可设置每月限额：用完后，到下月 1 日前其流量改为直连、被阻止或切换到另一个出口，由你选择（或仅发送通知）。
 - 规则把列表映射到出口。列表可以是国家、自治系统（ASN）、从 URL 获取的列表、你自己的子网或域名，并会自动更新。每条规则都在自己的窗口中设置（**路由** → **+ 添加规则**，或点击规则）：名称、列表（已有列表、国家，或直接在窗口中新建）、域名规则的专用 DNS 以及出口。不再有单独的列表部分：不再出现在任何规则中的列表会随规则一起删除。
 - 域名规则可指向任意出口（AmneziaWG、SOCKS5、直连或阻止）：列表中的 `example.com` 同时匹配它的所有子域名，也可以填写整个域名区（`.cn`、`.ru`、`.net`）；也可以粘贴现成列表的链接（普通域名列表、dnsmasq、hosts、Adblock、v2ray）。服务器从 HTTPS、HTTP 或 HTTP/3 连接开头的网站名称（TCP 443 和 80、UDP 443）识别网站。经 SOCKS5 时把名称交给代理，由代理自己解析地址，因此运营商的 DNS 污染不受影响；经 AmneziaWG 和直连时，连接发往设备从自己的 DNS 得到的地址；服务器上的 DNS 会经规则的出口解析这些名称——地址不会被篡改，并且靠近出口。客户端的 DNS 和配置都不变。这类规则在地址规则之前检查。同一所有者的域名（`google.com` 和 `youtube.com`）请放在同一个列表中：浏览器可能通过已与其中一个网站建立的连接打开另一个网站，后者就会按前者的规则走。
@@ -267,7 +267,7 @@ AmneziaWG 容器——面板自己的容器（`amnezia-awg2`，由安装程序�
 
 AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go` 程序运行。
 
-- **内核模块**（推荐）在内核中加密，占用的系统资源少数倍，速度更高。在客户端多的低配 VPS 上，以及每个数据包都要加密两次（在服务器上和通往出口的隧道中）的级联中尤为明显。模块针对你的内核编译（DKMS），内核更新时会自动重新编译。需要 Ubuntu 22.04+ 或 Debian 12+（包括 7.x 内核）、x86_64 或 aarch64，且 VPS 不是 OpenVZ/LXC。
+- **内核模块**（推荐）在内核中加密，占用的系统资源少数倍，速度更高。在客户端多的低配 VPS 上，以及每个数据包都要加密两次（在服务器上和通往出口的隧道中）的级联中尤为明显。模块针对你的内核编译（DKMS），内核更新时会自动重新编译（会同时安装与你的内核类型对应的头文件）。需要 Ubuntu 22.04+ 或 Debian 12+（包括 7.x 内核）、x86_64 或 aarch64，且 VPS 不是 OpenVZ/LXC。
 - **amneziawg-go** 可在任何服务器上运行（包括 OpenVZ/LXC），随面板一起提供，但加密会占用相当一部分系统资源。
 
 如何安装模块：
@@ -278,6 +278,7 @@ AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go`
 如果模块出了问题，服务器仍保持可用：
 - 模块编译或加载失败——安装程序或按钮会提示，服务器使用 amneziawg-go 运行；
 - 内核更新后模块无法加载——服务器会自行以 amneziawg-go 启动，面板会提示（Telegram 中也会）并建议重新安装模块；
+- 服务器在等待重启进入新内核，或内核已过时且其头文件已经没有了——**安装模块** 和安装程序会给出要执行的命令（它们自己不会更新或重启任何东西）；
 - 服务器重启两次后仍无法在模块上启动——面板会停用模块，将服务器切换到 amneziawg-go 并通知你；**重试** 按钮可恢复模块；
 - 模块无法启动通往出口的隧道——AmneziaWG 出口改用 amneziawg-go，直到下次重启服务器。
 
@@ -326,11 +327,11 @@ AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go`
 ## 路由原理
 
 面板运行在独立容器中（`network_mode: host`、`pid: host`、`privileged`），通过 `nsenter` 进入规则所在的网络命名空间：主机模式下就是主机本身；容器模式下（自 1.27.0 起）是路由容器 `awg-router-net`。AmneziaWG 容器通过 Docker 内部网络（`awgr-link`）把客户端的每个数据包交给路由容器，自己只保留服务器和一个守卫：没有路由容器，客户端的流量无处可去。
-- 每个出口都有自己的路由表。AmneziaWG 出口是隧道 `awgrN`。经 SOCKS5 出口的连接由面板自己的程序（`socksout.py`，所有此类出口共用一个）在服务器上接收，再经代理转发；发往该出口的数据包没有其他路径可以离开服务器。
+- 每个出口都有自己的路由表。AmneziaWG 或 WireGuard 出口是隧道 `awgrN`（WireGuard 出口使用内核自带的 WireGuard）；由出口服务器主动连接过来的出口，其隧道在服务器本机上监听自己的 UDP 端口，两种模式都是如此。经 SOCKS5 出口的连接由面板自己的程序（`socksout.py`，所有此类出口共用一个）在服务器上接收，再经代理转发；发往该出口的数据包没有其他路径可以离开服务器。
 - 域名规则：有这类规则的客户端的 TCP 80/443 会被重定向到服务器网络中的处理程序（`sniproxy.py`）。它读取网站名称（SNI 或 Host）；匹配时通过 SOCKS5 代理按名称连接，AmneziaWG 出口和直连则带着该出口的标记连到原地址；否则带着客户端策略的标记连到原地址，由通常的地址规则选择路径（output 钩子中的 nftables `type route` 链）。数据在内核中转发（`splice`），不经过 Python 复制。这类客户端的 HTTP/3（QUIC，UDP 443）：这类客户端新连接的最初几个数据包进入内核队列（NFQUEUE）；处理程序从 QUIC Initial 数据包中读取名称（v1 和 v2，被拆到多个数据包中的 ClientHello 会重新拼合），并给数据包打上出口标记（AmneziaWG 出口、直连），或对「阻止」以及未勾选「允许 QUIC（HTTP/3）经由代理」的 SOCKS5 拒绝（浏览器改用 HTTPS，代理在那里拿到名称）；勾选后 QUIC 经由代理的 UDP ASSOCIATE 传输；不在列表中的网站按通常规则走；该决定记入 conntrack，用于连接的其余数据包。100 毫秒内没有拼合的 ClientHello 会被拒绝。开启服务器上的 DNS 后，域名规则中的名称经规则的出口解析。面板每秒检查一次处理程序，它退出或卡住时会重启它；处理程序不工作期间，面板会移除重定向，只按地址规则走——或者勾选 **路由 → 域名规则不工作时，阻止其客户端的全部流量** 后，这类客户端在它恢复前全部被阻止。面板本身不运行时（已停止、正在重启或更新，或服务器刚启动而面板还没启动），这类客户端的 TCP 80/443 和 QUIC 会被拒绝，因此域名规则中的网站绝不会按地址规则走。
 - 客户端数据包由 `ip awgr` 表中的 nftables 规则打标记。
 - 出口服务器上的隧道地址通过 SNAT 替换，不会与你的客户端冲突。
-- 出站地址：**直连 — 地址** 有自己的标记和路由表（`default via <网关> src <地址>`）。在主机上，面板把地址添加到连接互联网的接口（标签 `<接口>:awgr`），并把发送方地址换成它（`snat`，在普通 masquerade 之前）；在容器模式下，每个地址是一个带 `com.docker.network.host_ipv4` 的 Docker 网络，连接到路由容器，路由容器中按标记的路由指向它。`c_forward` 和 `postrouting` 中的防护会丢弃将从错误接口或错误地址离开的带标记数据包，因此出问题的地址绝不会让流量从主地址泄漏出去。从某个地址连接的出口也带有该标记（AmneziaWG 隧道的 `FwMark`、与 SOCKS5 代理连接的 `SO_MARK`）。手动更改出口时，面板只关闭路径发生变化的连接（`ctflush.py`，通过 netlink 操作 conntrack；域名处理程序自己关闭它的连接）；负载均衡和备用出口不会关闭任何连接。
+- 出站地址：**直连 — 地址** 有自己的标记和路由表（`default via <网关> src <地址>`）。在主机上，面板把地址添加到连接互联网的接口（标签 `<接口>:awgr`），并把发送方地址换成它（`snat`，在普通 masquerade 之前）；在容器模式下，每个地址是一个带 `com.docker.network.host_ipv4` 的 Docker 网络，连接到路由容器，路由容器中按标记的路由指向它。`c_forward` 和 `postrouting` 中的防护会丢弃将从错误接口或错误地址离开的带标记数据包，因此出问题的地址绝不会让流量从主地址泄漏出去。从某个地址连接的出口也带有该标记（AmneziaWG 隧道的 `FwMark`、与 SOCKS5 代理连接的 `SO_MARK`）。手动更改出口时，面板只关闭路径发生变化的连接（`ctflush.py`，通过 netlink 操作 conntrack；域名处理程序自己关闭它的连接）；出口故障、其客户端改走另一条路径（备用出口、负载均衡的其他出口）时，或出口恢复时也是如此——依据每个连接被替换成的地址来判断。负载均衡因负载而迁移客户端时不会关闭任何连接。
 - 如果隧道消失，其路由表中会保留 `unreachable` 路由，流量不会绕过出口泄漏。
 - 面板停止、重启或更新期间，经出口的流量会被阻止，有域名规则的客户端也打不开网站（这样这些规则中的网站不会绕过其出口）；**系统 → 设置 → 面板停止时 → 全部改为直连** 会让所有流量改从本服务器的 IP 发出（绕过出口）。例外：容器模式下，如果服务器内核不支持 macvlan（OpenVZ、精简内核），重启后在面板运行之前客户端无法连接。
 - 刚启动的出口（面板启动或更新、AWG 服务器重启、修改了出口）最多有 30 秒时间响应，在此期间其客户端被阻止，而不是改走备用；通常一秒内就会响应。以前备用为「直连」时，每次面板启动后其客户端约有 10 秒直接上网。
@@ -389,7 +390,7 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 
 <table>
 <tr>
-<td align="center" valign="top" width="33%"><a href="https://github.com/Neborya"><img src="https://github.com/Neborya.png?size=128" width="72" alt=""><br><b>Neborya</b></a><br>🐛 💡<br><sub>Debian 13 上的 Compose 软件包 <a href="https://github.com/r-slashslash/AWG-Router/issues/1">#1</a>、按出口统计流量 <a href="https://github.com/r-slashslash/AWG-Router/issues/2">#2</a>、经由出口发送 Telegram <a href="https://github.com/r-slashslash/AWG-Router/issues/3">#3</a>、与 Web 服务器共用 80 端口 <a href="https://github.com/r-slashslash/AWG-Router/issues/4">#4</a>、配置中的客户端名称 <a href="https://github.com/r-slashslash/AWG-Router/issues/7">#7</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/Neborya"><img src="https://github.com/Neborya.png?size=128" width="72" alt=""><br><b>Neborya</b></a><br>🐛 💡<br><sub>Debian 13 上的 Compose 软件包 <a href="https://github.com/r-slashslash/AWG-Router/issues/1">#1</a>、按出口统计流量 <a href="https://github.com/r-slashslash/AWG-Router/issues/2">#2</a>、经由出口发送 Telegram <a href="https://github.com/r-slashslash/AWG-Router/issues/3">#3</a>、与 Web 服务器共用 80 端口 <a href="https://github.com/r-slashslash/AWG-Router/issues/4">#4</a>、配置中的客户端名称 <a href="https://github.com/r-slashslash/AWG-Router/issues/7">#7</a>, 从新端口恢复的出口 <a href="https://github.com/r-slashslash/AWG-Router/issues/76">#76</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/koo-pub"><img src="https://github.com/koo-pub.png?size=128" width="72" alt=""><br><b>koo-pub</b></a><br>🐛 💻 🔍<br><sub>在 Android 版 AmneziaWG 中可稳定扫描的二维码 <a href="https://github.com/r-slashslash/AWG-Router/issues/5">#5</a>、客户端配置中的面板域名 <a href="https://github.com/r-slashslash/AWG-Router/issues/22">#22</a> <a href="https://github.com/r-slashslash/AWG-Router/pull/23">#23</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/LCF30"><img src="https://github.com/LCF30.png?size=128" width="72" alt=""><br><b>LCF30</b></a><br>🐛 💻 🔍<br><sub>Endpoint 使用域名的出口 <a href="https://github.com/r-slashslash/AWG-Router/issues/6">#6</a>、面向俄罗斯、中国和伊朗的现成镜像 <a href="https://github.com/r-slashslash/AWG-Router/issues/8">#8</a>、SOCKS5 出口健康检查 <a href="https://github.com/r-slashslash/AWG-Router/issues/9">#9</a>、不依赖故障出口的 Telegram 通知 <a href="https://github.com/r-slashslash/AWG-Router/issues/10">#10</a>、github.com 无法下载时通过 GitHub API 下载版本 <a href="https://github.com/r-slashslash/AWG-Router/pull/13">#13</a></sub></td>
 </tr>
@@ -407,6 +408,15 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 <td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>安装程序错误中说明 Docker Compose 未能安装的原因 <a href="https://github.com/r-slashslash/AWG-Router/issues/57">#57</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/OhSirius"><img src="https://github.com/OhSirius.png?size=128" width="72" alt=""><br><b>OhSirius</b></a><br>💻<br><sub>机器人「状态」屏幕上的处理器核心数和负载 <a href="https://github.com/r-slashslash/AWG-Router/pull/72">#72</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/aarpro"><img src="https://github.com/aarpro.png?size=128" width="72" alt=""><br><b>aarpro</b></a><br>💡<br><sub>按信道带宽进行负载均衡，仅在信道拥挤时才迁移客户端 <a href="https://github.com/r-slashslash/AWG-Router/issues/89">#89</a></sub></td>
+</tr>
+<tr>
+<td align="center" valign="top" width="33%"><a href="https://github.com/Dimon41248"><img src="https://github.com/Dimon41248.png?size=128" width="72" alt=""><br><b>Dimon41248</b></a><br>🐛<br><sub>默认为「阻止」的客户端也能使用服务器上的 DNS <a href="https://github.com/r-slashslash/AWG-Router/issues/65">#65</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/variatto"><img src="https://github.com/variatto.png?size=128" width="72" alt=""><br><b>variatto</b></a><br>💡<br><sub>AmneziaWG 旁边的普通 WireGuard <a href="https://github.com/r-slashslash/AWG-Router/issues/67">#67</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/koctakoff"><img src="https://github.com/koctakoff.png?size=128" width="72" alt=""><br><b>koctakoff</b></a><br>💡<br><sub>托管商内网中的出口和服务器备用地址 <a href="https://github.com/r-slashslash/AWG-Router/discussions/70">#70</a></sub></td>
+</tr>
+<tr>
+<td align="center" valign="top" width="33%"><a href="https://github.com/hehmonke"><img src="https://github.com/hehmonke.png?size=128" width="72" alt=""><br><b>hehmonke</b></a><br>💻<br><sub>反向出口：出口服务器主动连接本服务器 <a href="https://github.com/r-slashslash/AWG-Router/pull/71">#71</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/LeoYako"><img src="https://github.com/LeoYako.png?size=128" width="72" alt=""><br><b>LeoYako</b></a><br>🐛<br><sub>从新端口恢复的出口 <a href="https://github.com/r-slashslash/AWG-Router/issues/75">#75</a></sub></td>
 </tr>
 </table>
 

@@ -7,9 +7,12 @@ it grows, so every user-visible change gets a new version.
 
 In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to AmneziaWG — their servers are in, in both
 modes, with settings, speed limits and backups of their own on the **Server** tab and the same DNS for clients as
-AmneziaWG, and rules and **Default** of their own; exits with a WireGuard config run on the kernel's own WireGuard; the
-clients of both servers in the panel and the bot come stage by stage. An own port for an additional incoming address comes later. The independent check of these servers, of DNS and of the installer (147
-findings, 2026-12-16) is worked into the items below. Most important first.
+AmneziaWG, and rules and **Default** of their own. Exits: SOCKS5 ones on a program of the panel's own, ones with a WireGuard
+config on the kernel's own WireGuard, exits whose server calls in, a spare address of an exit's server, and load balancing
+that keeps clients on their exits. The clients of both servers in the panel and the bot (and the tick for a server that
+calls a client) come with the next stage; an own port for an additional incoming address comes later. The independent
+check of these servers, of DNS and of the installer (147 findings, 2026-12-16) and the narrow check of its fixes (37,
+2026-12-18) are worked into the items below. Most important first.
 
 - **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the panel's
   rules off before it stopped the AmneziaWG server on the host, and for about a second and a half its clients went

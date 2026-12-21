@@ -12,7 +12,7 @@ browser / Telegram bot
    panel (app/panel.py, app/api/*, app/web.py)  ──  state.json, traffic.json, tls.json  (./data)
         │
    engine (app/engine/*)  ──►  AWG server  (container, host or demo "Target")
-        │                         exits: AmneziaWG tunnels awgrN, SOCKS5 proxies
+        │                         exits: AmneziaWG and WireGuard tunnels awgrN, SOCKS5 proxies (socksout.py)
         ├─ nftables / ip rule / tc      (routing, accounting, speed limits)
         ├─ sniproxy.py                  (domain rules; quic.py, nfqueue.py — HTTP/3 by name)
         └─ dnsproxy.py                  (optional DNS on the server)
@@ -34,8 +34,9 @@ server itself; in host mode all of it is on the host.
 | Server addresses (1.25.0) | `app/srcaddr.py` (the "Direct — address" value in memory, on disk and in backups, every place an exit is chosen), `app/engine/addrs.py` (adding, checking and removing addresses, Docker networks), `app/srcnet.py` (the panel's own connections from a chosen address), `app/ctflush.py` (closing connections whose path changed) |
 | Input checks, one per kind of thing | `app/checks.py`; the server's client settings in `users.py` (one check for every protocol's fields, `ServerManager._section_patch`) |
 | Settings per protocol (1.27.0) | `app/protos.py`: the protocols (AmneziaWG, WireGuard, SOCKS5 — one line each in `PROTOS`), where each one's settings live (AmneziaWG's right in `settings`, the others in `settings.<protocol>`), their switch and defaults (a new install switches all three off by a record — `store.NEW_INSTALL`, the file the installer writes where the panel has no settings yet), the one-time copy of AmneziaWG's settings to WireGuard on an update |
-| Engine (`Engine`, one class in parts) | `app/engine/`: `__init__` (the pass, loops, events), `tunnels` (exits' tunnels, health, traffic, quotas), `sox` (the program of SOCKS5 exits: its settings and ports, start and watch, cutting connections whose path changed), `routes` (routing decisions, nftables, ip rule), `sni` (domain rules, QUIC by name), `dns` (DNS on the server), `server` (AWG server, kernel module, rules "before the panel"), `addrs` (server addresses), `speed` (`tc`), `diag` (exit check, route check), `common` |
+| Engine (`Engine`, one class in parts) | `app/engine/`: `__init__` (the pass, loops, events), `tunnels` (exits' tunnels, health, traffic, quotas), `sox` (the program of SOCKS5 exits: its settings and ports, start and watch, cutting connections whose path changed), `roads` (an exit's road: which network and source port its tunnel takes to its server, changed on the go; the connections an exit that stopped or came back leaves on the other way), `spare` (the spare address of an exit's server: the road moves to it and back without a restart), `routes` (routing decisions, nftables, ip rule), `sni` (domain rules, QUIC by name), `dns` (DNS on the server), `server` (AWG server, kernel module, rules "before the panel"), `addrs` (server addresses), `speed` (`tc`), `diag` (exit check, route check), `common` |
 | SOCKS5 exits of our own (1.27.0, stage 3.1) | `app/socksout.py` (one process for every such exit: TCP and UDP of clients to the proxies, speed limits, counters, its control socket), `app/engine/sox.py` (the engine's side), `nftgen.sox_chains` (the way in: an exit's mark → `local default dev lo` → tproxy to the exit's port), `app/tcpmem.py` (one ceiling of kernel TCP memory for all its connections; the domain handler and the SOCKS5 input have their own) |
+| Reverse exits (1.27.0, stage 3.1; PR #71) | `app/revexit.py` (side A — an exit whose config has `ListenPort` and no `Endpoint`, so its server calls in: its port in the one port check, the INPUT rule on the host — the tunnel's socket is in the host's network in both modes — how the previous release sees it, what leaves with the panel), `revexit.dial_back` with `engine/tunnels.py` (the tunnel knocks where its server last called from, `data/rexit-seen.json`); side B — the server calls a client of its own: `st["dial"]`, `ServerManager.sync_dials` (`Endpoint` and `PersistentKeepalive = 25` in the server's config without a restart), `Engine.name_ip` (a name looked up again every minute), `PUT /api/dial/<key>` |
 | Interface | `app/static/js/`, loaded in the order of `index.html`: `core.js` first (helpers, API, state, header, windows), `addrs.js` (server addresses: Direct — address in exit choices, the Server fields and Routing → Server addresses), a file per tab (`overview`, `clients`, `routing` — rules and the rule window with its lists, also used for a client's own rules, `clientrules` — the Client rules section of Routing (1.24.0), `exits`, `server`, `system`, and `settings` — the System tab's Telegram, password and backup sections); a window over a window (the rule window over the client window) is the second `dialog`, `#modal2`, `start.js` last; texts in `i18n.js`; the light or dark theme — `theme.js` in `<head>` (also on the client's page) |
 
 ## The AWG server ("Target")
@@ -159,7 +160,7 @@ interface.
 
 ## Routing
 
-For every exit N the panel creates a tunnel interface `awgrN` and sets up:
+For every AmneziaWG or WireGuard exit N the panel creates a tunnel interface `awgrN` (a SOCKS5 exit has none: its packets go to `socksout.py`, see the table above) and sets up:
 
 1. nftables `prerouting` puts a mark `MARK_BASE + N` on a client's packets;
 2. an `ip rule` with priority `RULE_PRIO_BASE + N` sends marked packets to the table `TABLE_BASE + N`;
@@ -253,7 +254,10 @@ Outgoing addresses (`settings.out_hosts`, the main one `out_main`, "" — the sy
   (`Engine.paths`); only connections whose path changed are closed: `ctflush.py` in the engine target's network — the router container or the host (conntrack over
   netlink, by client and destination), `sniproxy.drop` for the domain handler, QUIC verdicts of clients whose domain
   rules changed; a SOCKS5 user's connections are reset by the input's program itself (`Engine._cut_socks`), so an app
-  that only reads notices at once. Balancing moves and fallbacks never close anything.
+  that only reads notices at once. An exit that stops while its clients go another way (its fallback, the other exits of load
+  balancing), or comes back, closes the connections opened the other way (stage 3.1, part 5: `ctflush` "ways" — judged by the
+  address the record masks the client with, so other clients and exits keep theirs; with the fallback Block they wait). A
+  balancing move because of load closes nothing.
 
 ## Domain rules
 
