@@ -1,0 +1,10 @@
+[
+ {"id": "lim-mac", "case": "lim", "kind": "mac", "os": "ubuntu-24.04"},
+ {"id": "lim-mac-22", "case": "lim", "kind": "mac", "os": "ubuntu-22.04"},
+ {"id": "lim-host", "case": "lim", "kind": "host", "os": "ubuntu-24.04"},
+ {"id": "lim-host-22", "case": "lim", "kind": "host", "os": "ubuntu-22.04"},
+ {"id": "ports-mac", "case": "ports", "kind": "mac", "os": "ubuntu-24.04"},
+ {"id": "ports-mac-22", "case": "ports", "kind": "mac", "os": "ubuntu-22.04"},
+ {"id": "ports-host", "case": "ports", "kind": "host", "os": "ubuntu-24.04"},
+ {"id": "ports-host-22", "case": "ports", "kind": "host", "os": "ubuntu-22.04"}
+]

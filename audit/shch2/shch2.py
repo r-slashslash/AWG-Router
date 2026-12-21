@@ -1,0 +1,204 @@
+"""ВРЕМЕННЫЙ стенд проверки Щ, часть 2 (ветка audit-tmp-shch-2-net; код панели — 38b8460). Зовётся крючком audit/shch2/patch.py.
+SHCH=lim — 2.04: лимит кончился на выходе WireGuard ядра и на обратном, под одним сокетом TCP и одним UDP.
+SHCH=ports — 2.06: состояние «как после копии» — порт обратного выхода у двоих (сервер WireGuard, второй обратный, 53)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+import exit_srv as X
+from app import config, protos, wginput
+from app.store import Store
+
+LONG = r"""
+import socket,sys,threading,time
+ip=sys.argv[1]; t0=time.time()
+def tcp():
+    s=None
+    while True:
+        try:
+            if s is None:
+                s=socket.create_connection((ip,5354),3); s.settimeout(3); print(f"{time.time()-t0:.1f} T open",flush=True)
+            s.sendall(b"x"); d=s.recv(100)
+            if not d: raise OSError("eof")
+            print(f"{time.time()-t0:.1f} T {d.decode().strip()}",flush=True)
+        except OSError as e:
+            print(f"{time.time()-t0:.1f} T FAIL {type(e).__name__} {e}",flush=True)
+            if not isinstance(e, TimeoutError) or s is None: s=None
+        time.sleep(0.5)
+threading.Thread(target=tcp,daemon=True).start()
+u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.settimeout(0.5); u.connect((ip,5353))
+while True:
+    try: u.send(b"x"); print(f"{time.time()-t0:.1f} U {u.recv(100).decode()}",flush=True); time.sleep(0.5)
+    except OSError as e: print(f"{time.time()-t0:.1f} U FAIL {type(e).__name__}",flush=True)
+"""
+
+
+def short(path):
+    """Строки подряд одинаковые — одной: «с какого времени, сколько раз»."""
+    out = []
+    for ln in open(path).read().splitlines():
+        t, _, what = ln.partition(" ")
+        if out and out[-1][1] == what:
+            out[-1][2] += 1
+        else:
+            k = next((x for x in reversed(out) if x[1][:1] == what[:1]), None)
+            if k and k[1] == what:
+                k[2] += 1
+            else:
+                out.append([t, what, 1])
+    return "; ".join(f"{t}s {w} x{n}" for t, w, n in out)
+
+
+def common_up(site_ns, site_gw, clients, exits, procs):
+    X.nx(site_ns, "ip", "addr", "add", f"{X.X_SITE}/32", "dev", "lo", check=False)
+    X.sh("ip", "route", "replace", f"{X.X_SITE}/32", "via", site_gw)
+    for ns, dev in clients.values():
+        X.nx(ns, "ip", "route", "replace", f"{X.X_SITE}/32", "dev", dev)
+    for x in exits:
+        x.up()
+    for ns, name in [(site_ns, "PAST"), *((x.ns, x.name) for x in exits)]:
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", X.ECHO, name, X.X_SITE]))
+
+
+def down(site_ns, clients, exits, procs):
+    for p in procs:
+        p.kill()
+    for x in exits:
+        x.down()
+    X.sh("ip", "route", "del", f"{X.X_SITE}/32", check=False)
+    X.nx(site_ns, "ip", "addr", "del", f"{X.X_SITE}/32", "dev", "lo", check=False)
+    for ns, dev in clients.values():
+        X.nx(ns, "ip", "route", "del", f"{X.X_SITE}/32", "dev", dev, check=False)
+
+
+def rev_conf(x, port):
+    return (f"[Interface]\nPrivateKey = {x.cpriv}\nAddress = {x.inner}.2/32\nListenPort = {port}\nMTU = 1380\n\n"
+            f"[Peer]\nPublicKey = {x.spub}\nAllowedIPs = 0.0.0.0/0, ::/0\n")
+
+
+def calls(x, port):
+    X.nx(x.ns, "wg", "set", x.dev, "peer", x.cpub, "endpoint", f"{x.host}:{port}", "persistent-keepalive", "5", "allowed-ips", f"{x.inner}.2/32")
+
+
+def lim(check, eng, passes, site_ns, site_gw, clients):
+    was, procs = eng.store.snapshot(), []
+    w, r = X.Exit(6, "LWG", False), X.Exit(7, "LREV", False)
+    try:
+        common_up(site_ns, site_gw, clients, [w, r], procs)
+
+        def add(s):
+            for uid, x, conf in (("ul6", w, w.conf()), ("ul7", r, rev_conf(r, 51937))):
+                s["upstreams"].append({"id": uid, "name": x.name, "num": Store.free_num(s), "config": conf, "enabled": True, "fallback": "block", "created": time.time()})
+            s["routing"].update(default="up:ul7", rules=[])
+            protos.set_route(s, "wg", "up:ul6")
+        eng.store.mutate(add)
+        passes(2)
+        calls(r, 51937)
+        end = time.time() + 60
+        while time.time() < end and not all((eng.health.get(u) or {}).get("state") == "up" for u in ("ul6", "ul7")):
+            passes(1)
+            time.sleep(0.5)
+        print("SHCH2 health", {u: (eng.health.get(u) or {}).get("state") for u in ("ul6", "ul7")}, flush=True)
+        for to in ("direct", "block"):
+            passes(2)
+            logs, ps = {}, []
+            for who, (ns, _) in clients.items():
+                logs[who] = tempfile.mktemp()
+                ps.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", LONG, X.X_SITE], stdout=open(logs[who], "w")))
+            time.sleep(6)
+            st = eng.store.snapshot()
+            real = eng.__dict__.get("over_quota"), eng.__dict__.get("quota_target")
+            eng.over_quota = lambda u: u["id"] in ("ul6", "ul7")
+            eng.quota_target = lambda u: to if u["id"] in ("ul6", "ul7") else None
+            eng.limit_reached(st, exits={"ul6": to, "ul7": to})
+            t = time.time()
+            passes(1)
+            print(f"SHCH2 limit -> {to}: at ~6 s, the pass took {time.time() - t:.1f} s", flush=True)
+            time.sleep(12)
+            for p in ps:
+                p.kill()
+            for k, v in zip(("over_quota", "quota_target"), real):
+                eng.__dict__.pop(k, None)
+                if v is not None:
+                    setattr(eng, k, v)
+            for who, exit_name in (("wg", "LWG"), ("awg", "LREV")):
+                text = short(logs[who])
+                print(f"SHCH2 {to} {who}: {text}", flush=True)
+                tail = [ln.split(" ", 1)[1] for ln in open(logs[who]).read().splitlines() if float(ln.split()[0]) > 13]
+                want = (lambda x: "PAST" in x or "open" in x) if to == "direct" else (lambda x: "FAIL" in x)
+                check(f"лимит -> {to}, {who} через {exit_name}: через 7 с и дальше всё новым путём", tail and all(want(x) for x in tail), text)
+            passes(3)
+    finally:
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        passes(3)
+        down(site_ns, clients, [w, r], procs)
+
+
+def ports(check, eng, passes, site_ns, site_gw, clients):
+    was, procs = eng.store.snapshot(), []
+    a, b = X.Exit(6, "PA", False), X.Exit(7, "PB", False)
+    wport = (wginput.read_conf() or type("N", (), {"port": 0})).port
+    awg = users_port(eng)
+    try:
+        common_up(site_ns, site_gw, clients, [a, b], procs)
+        for name, pp in (("порт сервера WireGuard", [(a, wport)]), ("порт сервера AmneziaWG", [(a, awg)]), ("порт 53", [(a, 53)]), ("два обратных на одном", [(a, 51936), (b, 51936)])):
+            if not all(p for _, p in pp):
+                print(f"SHCH2 {name}: нет такого порта", pp, flush=True)
+                continue
+            n0 = time.time()
+
+            def put(s, pp=pp):
+                s["upstreams"] = [u for u in s["upstreams"] if u["id"] not in ("upa", "upb")]
+                for x, p in pp:
+                    s["upstreams"].append({"id": "up" + x.name[1].lower(), "name": x.name, "num": Store.free_num(s), "config": rev_conf(x, p), "enabled": True, "fallback": "block", "created": time.time()})
+            eng.store.mutate(put)
+            for _ in range(6):
+                passes(1)
+                time.sleep(1)
+            for x, p in pp:
+                calls(x, p)
+            time.sleep(8)
+            passes(2)
+            ev = [str(m["msg"])[:160] for m in eng.events if m["t"] >= n0]
+            print(f"SHCH2 {name} {[p for _, p in pp]}: выходы {json.dumps({u: {k: str((eng.health.get(u) or {}).get(k))[:150] for k in ('state', 'error')} for u in ('upa', 'upb')}, ensure_ascii=False)} | события {ev} | слушают {X.sh('ss', '-Huanp', check=False).stdout.count(':' + str(pp[0][1]) + ' ')} | INPUT {[ln for ln in X.sh('iptables', '-S', 'INPUT').stdout.splitlines() if 'rexit' in ln]}", flush=True)
+            # сервер WireGuard перезапустили, пока порт у выхода
+            if pp[0][1] == wport and getattr(eng.target, "wg", None) is not None:
+                try:
+                    eng.target.wg.restart()
+                    r = "ok"
+                except Exception as e:  # noqa: BLE001
+                    r = repr(e)[:200]
+                time.sleep(5)
+                passes(2)
+                print("SHCH2 сервер WireGuard перезапущен:", r, "| выход:", (eng.health.get("upa") or {}).get("state"), "| порт сервера:", (wginput.read_conf() or None) and wginput.read_conf().port, "| события", [str(m["msg"])[:160] for m in eng.events if m["t"] >= n0][-4:], flush=True)
+        check("порты: стенд дошёл до конца", True)
+    finally:
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
+        passes(3)
+        down(site_ns, clients, [a, b], procs)
+
+
+def users_port(eng):
+    from app import awgserver
+    try:
+        return awgserver.parse(eng.target.read_file(eng.target.conf_path)).port
+    except Exception as e:  # noqa: BLE001
+        print("SHCH2 no AmneziaWG port:", e, flush=True)
+        return 0
+
+
+CASES = {"lim": lim, "ports": ports}
+
+
+def run_container(results, eng, passes, site_ns, site_gw, clients, kind, wg, second):
+    check = lambda name, good, detail="": results.append((f"shch: {name}", bool(good), detail))  # noqa: E731
+    print("SHCH2 container mode", kind, "wg input:", wg.get("on"), flush=True)
+    CASES[os.environ["SHCH"]](check, eng, passes, site_ns, site_gw, clients)
+
+
+def run_host(check, eng, passes, site_ns, site_gw, clients, host2):
+    print("SHCH2 host mode", flush=True)
+    CASES[os.environ["SHCH"]](check, eng, passes, site_ns, site_gw, clients)
