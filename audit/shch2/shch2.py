@@ -181,6 +181,79 @@ def ports(check, eng, passes, site_ns, site_gw, clients):
         down(site_ns, clients, [a, b], procs)
 
 
+STREAM = r"""
+import socket,sys,threading
+t=socket.socket(); t.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); t.bind((sys.argv[1],5355)); t.listen(16)
+def one(c):
+    try:
+        while True: c.sendall(bytes(65536))
+    except OSError: pass
+while True: threading.Thread(target=one,args=(t.accept()[0],),daemon=True).start()
+"""
+LOAD = r"""
+import socket,sys,time
+s=socket.create_connection((sys.argv[1],5355),5); s.settimeout(5); time.sleep(0); t0=time.time(); n=0; skip=float(sys.argv[2]); secs=float(sys.argv[3])
+try:
+    while time.time()-t0 < skip+secs:
+        k=len(s.recv(1<<18))
+        if time.time()-t0 > skip: n+=k
+        if not k: break
+    print(f"{n*8/secs/1e6:.1f}")
+except OSError as e: print("FAIL",e)
+"""
+
+
+def rlim(check, eng, passes, site_ns, site_gw, clients):
+    """Правило «не больше 8 Мбит/с» с балансировкой между выходом WireGuard и выходом SOCKS5: сколько получают двое вместе."""
+    from app import lists
+    was, procs = eng.store.snapshot(), []
+    w, p = X.Exit(6, "RWG", False), X.Exit(7, "RPX", False)
+    try:
+        common_up(site_ns, site_gw, clients, [w, p], procs)
+        for x in (w, p):
+            procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{x.ns}", "--", sys.executable, "-c", STREAM, X.X_SITE]))
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{p.ns}", "--", sys.executable, os.path.join(X.HERE, "e2e_servers.py"), "socks", p.ip, "1080"]))
+        os.makedirs(os.path.dirname(lists.path_for("shx")), exist_ok=True)
+        with open(lists.path_for("shx"), "w") as f:
+            f.write(f"{X.X_SITE}/32\n")
+
+        def add(s):
+            s["lists"].append({"id": "shx", "kind": "manual", "name": "shx", "source": f"{X.X_SITE}/32"})
+            for uid, name, conf in (("ul6", "RWG", w.conf()), ("ul7", "RPX", f"socks5://{p.ip}:1080")):
+                s["upstreams"].append({"id": uid, "name": name, "num": Store.free_num(s), "config": conf, "enabled": True, "fallback": "block", "created": time.time()})
+            s["routing"].update(default="block", rules=[{"id": "r_shx", "lists": ["shx"], "outbound": "up:ul6", "enabled": True, "comment": "", "rate_down": 8.0}])
+            protos.set_route(s, "wg", "block")
+        eng.store.mutate(add)
+        for what, rule in (("один выход WireGuard", {"outbound": "up:ul6"}), ("один выход SOCKS5", {"outbound": "up:ul7"}),
+                           ("балансировка между ними", {"outbound": "up:ul6", "balance": ["ul6", "ul7"], "balance_fb": "block"})):
+            def put(s, rule=rule):
+                r = s["routing"]["rules"][0]
+                r.pop("balance", None)
+                r.pop("balance_fb", None)
+                r.update(rule)
+            eng.store.mutate(put)
+            end = time.time() + 60
+            while time.time() < end:
+                passes(1)
+                if all((eng.health.get(u) or {}).get("state") == "up" for u in ("ul6", "ul7")):
+                    break
+                time.sleep(1)
+            for _ in range(8):
+                passes(1)
+                time.sleep(1)
+            plan = (getattr(eng, "rbal_plan", None) or {}).get("r_shx") or {}
+            ps = {who: subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", LOAD, X.X_SITE, "3", "8"], stdout=subprocess.PIPE, text=True)
+                  for who, (ns, _) in clients.items()}
+            got = {who: x.communicate(timeout=40)[0].strip() for who, x in ps.items()}
+            total = sum(float(v) for v in got.values() if not v.startswith("FAIL") and v)
+            print(f"SHCH2 правило 8 Мбит/с, {what}: по клиентам {got}, вместе {total:.1f} Мбит/с; кто где {sorted(plan.values())}; выходы { {u: (eng.health.get(u) or {}).get('state') for u in ('ul6', 'ul7')} }", flush=True)
+        check("rlim: стенд дошёл до конца", True)
+    finally:
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"], lists=was["lists"]))
+        passes(3)
+        down(site_ns, clients, [w, p], procs)
+
+
 def users_port(eng):
     from app import awgserver
     try:
@@ -190,7 +263,7 @@ def users_port(eng):
         return 0
 
 
-CASES = {"lim": lim, "ports": ports}
+CASES = {"lim": lim, "ports": ports, "rlim": rlim}
 
 
 def run_container(results, eng, passes, site_ns, site_gw, clients, kind, wg, second):
