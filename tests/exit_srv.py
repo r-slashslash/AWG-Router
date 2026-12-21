@@ -952,6 +952,17 @@ class Device:
         nx(self.ns, "ip", "route", "replace", "default", "via", self.host2)
         nx(self.ns, "ip", "addr", "del", f"{self.ip}/30", "dev", "eth0")
 
+    def both(self) -> None:
+        """Прежний адрес снова есть рядом с новым (переезд с перекрытием: имя уже на одном, а другой ещё отвечает)."""
+        sh("ip", "addr", "add", f"{self.host}/30", "dev", self.veth)
+        nx(self.ns, "ip", "addr", "add", f"{self.ip}/30", "dev", "eth0")
+
+    def only_first(self) -> None:
+        """Второго адреса (192.0.9.*) не стало ни у устройства, ни у хоста."""
+        nx(self.ns, "ip", "route", "replace", "default", "via", self.host)
+        nx(self.ns, "ip", "addr", "del", f"{self.ip2}/30", "dev", "eth0")
+        sh("ip", "addr", "del", f"{self.host2}/30", "dev", self.veth)
+
     def handshake(self) -> int:
         out = nx(self.ns, self.tool, "show", self.dev, "latest-handshakes", check=False).stdout.split()
         return int(out[1]) if len(out) > 1 and out[1].isdigit() else 0
@@ -977,7 +988,7 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
     devs, exits, made, drops = {}, [], {}, []
     with open("/etc/hosts") as f:
         hosts0 = f.read()
-    rr = roads.RERESOLVE_EVERY
+    rr, lost0 = roads.RERESOLVE_EVERY, users.DIAL_LOST_AFTER
     P, N = {"awg": 51940, "wg": 51941}, {"awg": 9, "wg": 10}
     get = lambda who: nx(devs[who].ns, sys.executable, "-c", GET, X_SITE, check=False, timeout=20).stdout.strip()  # noqa: E731
 
@@ -991,6 +1002,12 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
         srv = users.server_of(eng.target, proto)
         sc = eng.srv.load(srv, names=False)[0]
         return dict(sc.peer(made[proto]).extra)
+
+    def endpoint(proto: str) -> str:
+        """Куда звонит сервер сейчас (ядро, а не файл)."""
+        srv = users.server_of(eng.target, proto)
+        out = srv.native([srv.awg_bin, "show", srv.iface, "endpoints"], check=False).stdout
+        return next((ln.split()[1] for ln in out.splitlines() if ln.startswith(made[proto])), "?")
 
     def keepalive(proto: str) -> str:
         srv = users.server_of(eng.target, proto)
@@ -1074,6 +1091,28 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
         check("сторона B: устройство сменило адрес — панель разобрала имя заново и звонит на новый, сервер не перезапускался",
               moved and heard, (moved, heard, round(time.time() - t0), peer("wg"), d.rx(), rx0))
 
+        # ---- ядро сервера увело адрес к прежнему адресу устройства (оттуда ещё шли его пакеты), а прежнего потом не стало (стенд двух
+        # панелей, часть 6в): в файле уже нужный адрес — syncconf молчит; панель видит, что сервер звонит не туда и не дозванивается, и
+        # даёт адрес снова. Устройство — как за блокировкой: само начать не может, только ответить
+        d.both()
+        nx(d.ns, "nft", "-f", "-", input=("table inet e2e_dev {\n chain pre {\n  type filter hook prerouting priority -300; policy accept;\n"
+                                          f"  ip daddr {d.ip} udp drop\n }}\n}}\n"))
+        with open("/etc/hosts", "w") as f:
+            f.write(hosts0 + f"\n{d.ip} {DIAL_NAME}\n")
+        named = wait(lambda: peer("wg").get("Endpoint") == f"{d.ip}:{P['wg']}", 30)
+        get("wg")                                       # устройство шлёт с прежнего адреса: ядро сервера уводит адрес к нему
+        back = wait(lambda: endpoint("wg") == f"{d.ip2}:{P['wg']}", 20)
+        d.only_first()
+        nx(d.ns, "nft", "-f", "-", input=("table inet e2e_dev\ndelete table inet e2e_dev\ntable inet e2e_dev {\n chain out {\n"
+                                          "  type filter hook output priority 0; policy accept;\n"
+                                          f"  ip saddr {d.ip} udp ct state new drop\n }}\n}}\n"))
+        users.DIAL_LOST_AFTER = -90                     # «не дозванивается» — через 30 с без рукопожатия, а не через 190
+        rx0, t0 = d.rx(), time.time()
+        again = wait(lambda: d.rx() > rx0 and endpoint("wg") == f"{d.ip}:{P['wg']}", 120)
+        check("сторона B: ядро сервера увело адрес к прежнему адресу устройства, а того не стало — панель снова звонит по адресу из конфига",
+              named and back and again, (named, back, again, round(time.time() - t0), endpoint("wg"), peer("wg"), d.rx(), rx0))
+        users.DIAL_LOST_AFTER = lost0
+
         # ---- галочку сняли: строки панели прочь, keepalive сервера — off, запись — прочь
         eng.store.mutate(lambda s: s["dial"].__setitem__(made["wg"], ""))
         passes(2)
@@ -1081,7 +1120,7 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
               peer("wg") == {} and keepalive("wg") in ("off", "0") and made["wg"] not in (eng.store.snapshot().get("dial") or {}),
               (peer("wg"), keepalive("wg"), eng.store.snapshot().get("dial")))
     finally:
-        roads.RERESOLVE_EVERY = rr
+        roads.RERESOLVE_EVERY, users.DIAL_LOST_AFTER = rr, lost0
         with open("/etc/hosts", "w") as f:
             f.write(hosts0)
         for pk in made.values():

@@ -8,6 +8,7 @@ import copy
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -271,6 +272,37 @@ class PanelTest(unittest.TestCase):
         c = {"public_key": self.pk, "live": {"handshake": 1766300000}}
         self.assertEqual(self.state._dial_view(self.panel.store.snapshot(), c)["called"], 1766300000)
         self.assertIsNone(self.state._dial_view(self.panel.store.snapshot(), {**c, "live": {"handshake": 0}})["called"])
+
+    def test_a_lost_call_goes_back_to_the_address(self):
+        """Стенд части 6в: имя сменилось, панель записала новый адрес, а ядро сервера увело его назад к прежнему (оттуда ещё шли пакеты
+        клиента); прежнего не стало — сервер звонил туда без конца, а файл уже верный, и syncconf молчит. Теперь: рукопожатия нет
+        дольше RekeyAfterTime + 70 и звонит не туда — адрес снова (`set … endpoint`), без записи и перезапуска. Рукопожатия идут —
+        не трогаем (клиент на связи и с другого адреса); живого нет (клиент выключен, сервер не прочитан) — ничего."""
+        self.route("PUT", f"/api/dial/{self.pk}", {"dial": "203.0.113.9:51936"})
+        st, now, rows0 = self.panel.store.snapshot(), time.time(), self.e.clients
+        self.addCleanup(setattr, self.e, "clients", rows0)
+        want = f"awg set awg0 peer {self.pk} endpoint 203.0.113.9:51936"
+        for live, rekey, call in (({"endpoint": "198.51.100.7:51936", "handshake": now - 191}, None, True),
+                                  ({"endpoint": "198.51.100.7:51936", "handshake": now - 150}, None, False),
+                                  ({"endpoint": "198.51.100.7:51936", "handshake": now - 191}, 300, False),
+                                  ({"endpoint": "198.51.100.7:51936", "handshake": now - 371}, 300, True),
+                                  ({"endpoint": "203.0.113.9:51936", "handshake": now - 900}, None, False),
+                                  ({"endpoint": "198.51.100.7:51936", "handshake": 0}, None, True),
+                                  ({"endpoint": None, "handshake": 0}, None, True),
+                                  (None, None, False)):
+            other = {"endpoint": "198.51.100.8:1", "handshake": now - 900 if live and live["handshake"] > now - 200 else now}
+            self.e.clients = [{"public_key": self.other, "live": other}, {"public_key": self.pk, "live": live}]
+            self.t.log.clear()
+            with mock.patch.object(users.ServerManager, "_write") as w, \
+                    mock.patch.object(awgserver.ServerConf, "params", return_value={"RekeyAfterTime": str(rekey)} if rekey else {}):
+                self.e.srv.sync_dials(st)
+            w.assert_not_called()
+            self.assertEqual([c for c in self.t.log if " endpoint " in c], [want] if call else [], (live, rekey))
+        self.assertEqual((awgconf.rekey_after({"RekeyAfterTime": "100-130"}), awgconf.rekey_after({}),
+                          awgconf.rekey_after({"rekeyaftertime": "90"})), (130, 120, 90))
+        conf = (f"[Interface]\nPrivateKey = {K1}\nAddress = 10.0.0.2/32\n" + "".join(f"{k} = {v}\n" for k, v in MASK.items())
+                + f"RekeyAfterTime = 300\n\n[Peer]\nPublicKey = {K2}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 203.0.113.1:51820\n")
+        self.assertEqual(awgconf.parse_upstream(conf).rekey_after, 300)         # сторона A (выход «лёг») берёт тот же разбор
 
     def test_taken_off(self):
         """Сняли — строки панели прочь, keepalive в работающем интерфейсе — 0 (syncconf его не снимает), запись — прочь после прохода."""

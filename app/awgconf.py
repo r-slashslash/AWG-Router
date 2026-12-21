@@ -269,6 +269,11 @@ def _range_max(v: str, default: int) -> int:
     return max(nums) if nums else default
 
 
+def rekey_after(params: dict) -> int:
+    """RekeyAfterTime из параметров [Interface] (AmneziaWG 3.1 задаёт его сам, бывает диапазоном — берётся верх), иначе 120 с."""
+    return _range_max(next((str(v) for k, v in params.items() if k.lower() == "rekeyaftertime"), ""), 120)
+
+
 def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     """strict — сохранение из окна выхода: строка, которой awg setconf не знает, — ошибка. Проход и восстановление
     копии разбирают как раньше (сохранённое не перепроверяется: копия с такой строкой не отказывается целиком)."""
@@ -373,7 +378,7 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         mtu=mtu,
         endpoint=endpoint,
         peer_public_key=plow["publickey"],
-        rekey_after=_range_max(ilow.get("rekeyaftertime", ""), 120),
+        rekey_after=rekey_after(ilow),
         params=params,
         version=protocol_version(ilow),
         plain=_is_plain(params, peer),
