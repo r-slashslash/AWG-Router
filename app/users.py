@@ -255,6 +255,19 @@ def copy_settings(st: dict, proto: str, patch: dict) -> dict:
     return s
 
 
+DIAL_LOST_AFTER = 70     # с сверх RekeyAfterTime без рукопожатия — сервер не дозванивается (как «выход лёг» у стороны A)
+
+
+def _dial_lost(live: dict | None, ep: str, limit: int) -> bool:
+    """Сервер звонит клиенту сам (сторона B, часть 6б), в конфиге уже нужный адрес ep, а сервер звонит не туда и не дозванивается
+    (рукопожатия нет дольше limit — RekeyAfterTime + 70, как «выход лёг» у стороны A): ядро само уводит адрес туда, откуда пришёл
+    последний пакет клиента, и, пока прежний адрес клиента ещё отвечал, увело на него (стенд части 6в: имя сменилось, панель
+    записала новый адрес, клиент ответил с прежнего, потом прежнего не стало — сервер звонил туда без конца, syncconf молчит: файл
+    уже верный). Работающее не трогаем: пока рукопожатия идут, клиент на связи и с другого адреса. Живого нет (сервер не прочитан,
+    клиент выключен) — не знаем, ничего."""
+    return bool(live) and live.get("endpoint") != ep and time.time() - (live.get("handshake") or 0) > limit
+
+
 class ServerManager:
     def __init__(self, engine):
         self.e = engine
@@ -822,11 +835,13 @@ class ServerManager:
         разбирается в фоне, Engine.name_ip, и при смене адреса проход пишет новый) и PersistentKeepalive = 25 — без перезапуска
         сервера (`syncconf`). Снятое ("" в записи) — строки панели прочь, keepalive в работающем интерфейсе — 0 (syncconf его не
         снимает, Endpoint ядро помнит до перезапуска — безвредно: клиент звонит сам). Каждый проход, только когда записи есть;
-        пишет, только когда в конфиге не то. Сервер, который сейчас не читается или выключен (WireGuard), — в следующий раз."""
+        пишет, только когда в конфиге не то. Сервер, который сейчас не читается или выключен (WireGuard), — в следующий раз.
+        В конфиге уже нужный адрес, а сервер звонит не туда и не дозванивается — адрес снова, без записи (_dial_lost, этап 3.1, часть 6в)."""
         dial = st.get("dial") or {}
         if not dial:
             return
         done: list[str] = []
+        live = {c.get("public_key"): c.get("live") for c in self.e.clients or ()}
         with self.e.lock:
             try:
                 servers = self._servers()
@@ -840,7 +855,8 @@ class ServerManager:
                 except UserError:
                     continue
                 v6 = self.dial_v6_ok()
-                changed, quiet = False, []
+                changed, quiet, recall = False, [], []
+                limit = awgconf.rekey_after(sc.params()) + DIAL_LOST_AFTER
                 for p in sc.peers:
                     if p.public_key not in dial:
                         continue
@@ -849,7 +865,10 @@ class ServerManager:
                         host, port = awgconf.split_endpoint(want)
                         ip = self.e.name_ip(host)
                         ip = ip if ip and (v6 or ":" not in ip) else ""
-                        extra = awgserver.dial_extra(p, awgconf.hostport(ip, port) if ip else "")
+                        ep = awgconf.hostport(ip, port) if ip else ""
+                        extra = awgserver.dial_extra(p, ep)
+                        if ep and extra == p.extra and _dial_lost(live.get(p.public_key), ep, limit):
+                            recall.append((p.public_key, ep))
                     else:
                         extra = awgserver.undial_extra(p)
                         done.append(p.public_key)
@@ -857,6 +876,12 @@ class ServerManager:
                             quiet.append(p.public_key)
                     if extra != p.extra:
                         p.extra, changed = extra, True
+                for pk, ep in recall:
+                    try:
+                        t.native([t.awg_bin, "set", t.iface, "peer", pk, "endpoint", ep], timeout=10)
+                        log.info("dial: the server called %s again", ep)
+                    except Exception as e:  # noqa: BLE001 — интерфейса нет (перезапускается): поднимется с адресом из файла
+                        log.info("dial again: %s", e)
                 if not changed:
                     continue
                 try:
