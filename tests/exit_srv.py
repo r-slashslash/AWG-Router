@@ -5,6 +5,8 @@
 Сайт X_SITE есть у каждого внутри (отвечает своим именем: видно, через какой выход пришёл клиент) и за хостом — туда попадает
 только то, что прошло мимо выхода (счётчик: должно быть 0). X_PUSH — сайт правила по доменам внутри выхода WireGuard: шлёт без конца.
 
+dial_clients (часть 6б): сервер панели сам звонит клиенту (сторона B обратного выхода) — устройству с конфигом, который выдала панель.
+
 road_changes (часть 5): дорога выхода меняется на ходу. Выход упал или вернулся — открытые соединения («звонок» по UDP одним сокетом и
 долгое TCP) не молчат; сервер выхода во внутренней сети (#70) — через неё, что бы ни было с исходящими адресами; режут поток (адрес и
 порт отправителя, #75, #76) — новый порт; у сервера выхода два адреса (#70) — переход на запасной и обратно без обрыва.
@@ -18,7 +20,7 @@ import tempfile
 import threading
 import time
 
-from app import config, lists, protos
+from app import awgconf, config, lists, protos, users
 from app.engine import common, roads, spare, tunnels
 from app.store import Store
 
@@ -898,3 +900,205 @@ def reverse_exits(check, eng, passes, site_ns: str, site_gw: str, clients: dict[
         nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
         for ns, dev in clients.values():
             nx(ns, "ip", "route", "del", f"{X_SITE}/32", "dev", dev, check=False)
+
+
+# ======================================================================= сторона B: сервер панели звонит сам (этап 3.1, часть 6б)
+DIAL_NAME = "awgr-dial.test"
+
+
+class Device:
+    """Устройство с белым адресом (роутер, другой сервер — и панель A), которому сервер панели звонит сам: конфиг — тот, что выдала панель
+    (без Endpoint, с ListenPort), разобран тем же разбором, каким его берёт панель A обратным выходом (awgconf.parse_upstream → setconf).
+    n — номер: сеть 192.0.8.<4n>/30; «переехал» — 192.0.9.<4n>/30 на той же связи, прежнего адреса нет."""
+
+    def __init__(self, n: int, conf: str):
+        self.n, self.pc, self.procs = n, awgconf.parse_upstream(conf), []
+        self.ns, self.dev, self.veth = f"awgrxd{n}", f"awgrdev{n}", f"awgrxdh{n}"
+        self.host, self.ip = f"192.0.8.{4 * n + 1}", f"192.0.8.{4 * n + 2}"
+        self.host2, self.ip2 = f"192.0.9.{4 * n + 1}", f"192.0.9.{4 * n + 2}"
+        self.tool = "wg" if self.pc.plain else "awg"
+
+    def up(self) -> "Device":
+        sh("ip", "netns", "add", self.ns)
+        sh("ip", "link", "add", self.veth, "type", "veth", "peer", "name", "eth0", "netns", self.ns)
+        sh("ip", "addr", "add", f"{self.host}/30", "dev", self.veth)
+        sh("ip", "link", "set", self.veth, "up")
+        for c in (["addr", "add", f"{self.ip}/30", "dev", "eth0"], ["link", "set", "eth0", "up"], ["link", "set", "lo", "up"],
+                  ["route", "add", "default", "via", self.host]):
+            nx(self.ns, "ip", *c)
+        if self.pc.plain:
+            nx(self.ns, "ip", "link", "add", self.dev, "type", "wireguard")
+        else:
+            log = open(f"/tmp/{self.dev}.log", "w")
+            self.procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{self.ns}", "--", "amneziawg-go", "-f", self.dev],
+                                               stdout=log, stderr=log))
+            for _ in range(50):
+                if os.path.exists(f"/var/run/amneziawg/{self.dev}.sock"):
+                    break
+                time.sleep(0.1)
+        with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+            f.write(self.pc.setconf)
+        nx(self.ns, self.tool, "setconf", self.dev, f.name)
+        os.unlink(f.name)
+        nx(self.ns, "ip", "addr", "add", f"{self.pc.address}/32", "dev", self.dev)
+        nx(self.ns, "ip", "link", "set", self.dev, "mtu", str(self.pc.mtu or 1376), "up")
+        nx(self.ns, "ip", "route", "add", f"{X_SITE}/32", "dev", self.dev)
+        return self
+
+    def move(self) -> None:
+        """Сменил адрес (DDNS): новый есть, прежнего нет."""
+        sh("ip", "addr", "add", f"{self.host2}/30", "dev", self.veth)
+        nx(self.ns, "ip", "addr", "add", f"{self.ip2}/30", "dev", "eth0")
+        nx(self.ns, "ip", "route", "replace", "default", "via", self.host2)
+        nx(self.ns, "ip", "addr", "del", f"{self.ip}/30", "dev", "eth0")
+
+    def handshake(self) -> int:
+        out = nx(self.ns, self.tool, "show", self.dev, "latest-handshakes", check=False).stdout.split()
+        return int(out[1]) if len(out) > 1 and out[1].isdigit() else 0
+
+    def rx(self) -> int:
+        out = nx(self.ns, self.tool, "show", self.dev, "transfer", check=False).stdout.split()
+        return int(out[1]) if len(out) > 1 and out[1].isdigit() else 0
+
+    def down(self) -> None:
+        for p in self.procs:
+            p.kill()
+        sh("ip", "netns", "del", self.ns, check=False)
+        sh("ip", "link", "del", self.veth, check=False)
+
+
+def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
+    """Сервер панели сам звонит клиенту (сторона B обратного выхода, PR #71; этап 3.1, часть 6б): у клиента AmneziaWG — адрес, у клиента
+    WireGuard — имя (DDNS, /etc/hosts). Устройство поднято конфигом, который выдала панель, — так же его берёт панель A. В режиме
+    контейнера звонок идёт из входа через NAT Docker, в режиме хоста — с хоста; к устройству от хоста — «отказ всем, кроме ответов», как
+    у ufw. Клиент с галочкой — обычный клиент: правило ведёт его в выход (сайт видит выход) или в блок, мимо выходов — 0. Устройство сменило
+    адрес — панель звонит на новый (имя разобрано заново); галочку сняли — строки прочь, keepalive сервера — off."""
+    was, said = eng.store.snapshot(), list(eng.events)
+    devs, exits, made, drops = {}, [], {}, []
+    with open("/etc/hosts") as f:
+        hosts0 = f.read()
+    rr = roads.RERESOLVE_EVERY
+    P, N = {"awg": 51940, "wg": 51941}, {"awg": 9, "wg": 10}
+    get = lambda who: nx(devs[who].ns, sys.executable, "-c", GET, X_SITE, check=False, timeout=20).stdout.strip()  # noqa: E731
+
+    def past() -> int:
+        p = sh("nft", "-j", "list", "table", "inet", "e2e_x", check=False)
+        return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
+
+    def peer(proto: str) -> dict:
+        """Строки клиента в конфиге его сервера на диске."""
+        srv = users.server_of(eng.target, proto)
+        sc = eng.srv.load(srv, names=False)[0]
+        return dict(sc.peer(made[proto]).extra)
+
+    def keepalive(proto: str) -> str:
+        srv = users.server_of(eng.target, proto)
+        out = srv.native([srv.awg_bin, "show", srv.iface, "persistent-keepalive"], check=False).stdout
+        return next((ln.split()[1] for ln in out.splitlines() if ln.startswith(made[proto])), "?")
+
+    def wait(cond, secs: float) -> bool:
+        end = time.time() + secs
+        while time.time() < end:
+            if cond():
+                return True
+            passes(1)
+            time.sleep(1)
+        return cond()
+    try:
+        nx(site_ns, "ip", "addr", "add", f"{X_SITE}/32", "dev", "lo", check=False)
+        sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
+        tunnels_of = ", ".join(f'"{config.IFACE_PREFIX}{n}"' for n in range(1, 10))
+        sh("nft", "-f", "-", input=("table inet e2e_x {\n chain f {\n  type filter hook postrouting priority -10; policy accept;\n"
+                                    f"  oifname != {{ {tunnels_of} }} ip daddr {X_SITE} counter\n }}\n}}\n"))
+        dx = Exit(8, "DX", False)
+        exits.append(dx.up())
+        with open("/etc/hosts", "a") as f:
+            f.write(f"\n192.0.8.{4 * N['wg'] + 2} {DIAL_NAME}\n")
+        roads.RERESOLVE_EVERY = 3
+        for p in P:
+            made[p] = eng.srv.add_client(f"dial {p}", p)
+        dial = {"awg": f"192.0.8.{4 * N['awg'] + 2}:{P['awg']}", "wg": f"{DIAL_NAME}:{P['wg']}"}
+
+        def setup(s):
+            s.setdefault("dial", {}).update({made[p]: dial[p] for p in P})
+            s["upstreams"].append({"id": "ux8", "name": "X dial", "num": Store.free_num(s), "config": dx.conf(), "enabled": True,
+                                   "fallback": "block", "created": time.time()})
+            s["clients"].update({made["awg"]: {"outbound": "up:ux8"}, made["wg"]: {"outbound": "block"}})
+        eng.store.mutate(setup)
+        confs = {p: eng.srv.client_config(made[p]) for p in P}
+        check("сторона B: конфиг клиента — без Endpoint, с ListenPort, без vpn://; панель A берёт его обратным выходом",
+              all(f"ListenPort = {P[p]}" in c["conf"] and "Endpoint" not in c["conf"] and c["link"] is None for p, c in confs.items())
+              and all(awgconf.parse_upstream(c["conf"]).listen_port == P[p] for p, c in confs.items()), confs)
+        for p in P:
+            devs[p] = Device(N[p], confs[p]["conf"]).up()
+        # к устройствам с хоста — как у ufw: от них только ответы (звонок начинает сервер)
+        for d in devs.values():
+            for src in (d.ip, d.ip2):
+                for r in (["-s", src, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"], ["-s", src, "-j", "DROP"]):
+                    sh("iptables", "-A", "INPUT", *r)
+                    drops.append(r)
+        passes(2)
+        z = past()
+
+        # ---- сервер звонит сам: устройство на связи, Endpoint — адрес (имя разобрано), keepalive — 25
+        good = wait(lambda: all(d.handshake() for d in devs.values()), 60)
+        passes(1)                                       # живые данные клиентов — с прохода, что был после рукопожатия
+        lines = {p: peer(p) for p in P}
+        live = {c["public_key"]: (c.get("live") or {}).get("handshake") for c in eng.clients if c["public_key"] in made.values()}
+        check("сторона B: сервер панели сам дозвонился до устройства (AmneziaWG — по адресу, WireGuard — по имени), без перезапуска",
+              good and lines == {p: {"Endpoint": f"192.0.8.{4 * N[p] + 2}:{P[p]}", "PersistentKeepalive": "25"} for p in P}
+              and all(live.values()) and {p: keepalive(p) for p in P} == {"awg": "25", "wg": "25"},
+              (good, lines, live, {p: keepalive(p) for p in P}, {p: d.handshake() for p, d in devs.items()}))
+
+        # ---- клиент с галочкой — как все: правило ведёт его в выход или в блок, мимо выходов — 0
+        got = {}
+        for p, want in (("awg", "DX "), ("wg", "FAIL")):
+            end = time.time() + 30
+            while True:
+                got[p] = get(p)
+                if got[p].startswith(want) or time.time() > end:
+                    break
+                passes(1)
+        check("сторона B: трафик клиента — по его правилам (выход — сайт видит выход; «Блокировать» — ничего), мимо выходов — 0",
+              got["awg"].startswith("DX ") and got["wg"].startswith("FAIL") and past() == z, (got, past() - z))
+
+        # ---- устройство сменило адрес (DDNS): панель звонит на новый, прежнего нет
+        d = devs["wg"]
+        d.move()
+        with open("/etc/hosts", "w") as f:
+            f.write(hosts0 + f"\n{d.ip2} {DIAL_NAME}\n")
+        moved = wait(lambda: peer("wg").get("Endpoint") == f"{d.ip2}:{P['wg']}", 30)
+        rx0, t0 = d.rx(), time.time()
+        heard = wait(lambda: d.rx() > rx0, 40)
+        check("сторона B: устройство сменило адрес — панель разобрала имя заново и звонит на новый, сервер не перезапускался",
+              moved and heard, (moved, heard, round(time.time() - t0), peer("wg"), d.rx(), rx0))
+
+        # ---- галочку сняли: строки панели прочь, keepalive сервера — off, запись — прочь
+        eng.store.mutate(lambda s: s["dial"].__setitem__(made["wg"], ""))
+        passes(2)
+        check("сторона B: сняли — Endpoint и PersistentKeepalive из конфига сервера прочь, keepalive — off, записи нет",
+              peer("wg") == {} and keepalive("wg") in ("off", "0") and made["wg"] not in (eng.store.snapshot().get("dial") or {}),
+              (peer("wg"), keepalive("wg"), eng.store.snapshot().get("dial")))
+    finally:
+        roads.RERESOLVE_EVERY = rr
+        with open("/etc/hosts", "w") as f:
+            f.write(hosts0)
+        for pk in made.values():
+            try:
+                eng.srv.delete_client(pk)
+            except Exception:  # noqa: BLE001
+                pass
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"],
+                                            clients=was["clients"], dial=was.get("dial") or {}))
+        passes(3)
+        eng.events[:] = said
+        for r in drops:
+            sh("iptables", "-D", "INPUT", *r, check=False)
+        for d in devs.values():
+            d.down()
+        for x in exits:
+            x.down()
+        sh("nft", "delete", "table", "inet", "e2e_x", check=False)
+        sh("ip", "route", "del", f"{X_SITE}/32", check=False)
+        nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
