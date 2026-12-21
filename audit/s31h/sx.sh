@@ -330,6 +330,7 @@ sx_chain() {
     sxrb)     # короче: только обновление, откат, вперёд
       ufw_on; install_from_rel; prep 1.26.0 || return 1; sx_up; sx_upd br 1.27.0 before; sx_upd rel 1.26.0 was; sx_upd br 1.27.0 before ;;
     sxwarp) sx_warp ;;      # Cloudflare WARP (С19), только с «да» владельца
+    sxtwo) tw_chain ;;      # этап 3.1, часть 6в: обратный выход на двух настоящих панелях (audit/s31n/tw.sh, BMODE)
     sxfall)   # выход упал, резерв — «Напрямую», и вернулся: открытые соединения не молчат (часть 5)
       install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; sx_up
       api PUT "clients/$(sx_q "$(cat "$LOGS/usa.pk")")" "{\"outbound\": \"up:$(cat "$LOGS/sx-u2")\", \"rules_mode\": \"custom\", \"rules\": []}" | cut -c1-100; sleep 20
@@ -391,3 +392,5 @@ sx_chain() {
   esac
 }
 sx_snap() { { ip rule; ip route show table all | grep -vE 'usite|uc[01]|usa|usb|usc|usd|px[01]|docker|cache|fe80|ff00|^broadcast|^multicast'; iptables -S INPUT; } 2>/dev/null | grep -vE 'awgr-|px0|ufw|f2b|DOCKER|linkdown|expires' | sed 's/ proto [a-z]*//' | sort >"$LOGS/sx-snap-$1"; }
+# shellcheck source=/dev/null
+. "$SRC/audit/s31n/tw.sh"   # этап 3.1, часть 6в: две панели

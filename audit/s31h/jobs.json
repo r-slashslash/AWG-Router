@@ -44,5 +44,9 @@
 {"id": "fall-c", "chain": "sxfall", "mode": "own"},
 {"id": "fall-h", "chain": "sxfall", "mode": "host"},
 {"id": "rate-h-k", "chain": "sxrate", "mode": "host", "engine": "kernel"},
-{"id": "warp", "chain": "sxwarp", "mode": "own"}
+{"id": "warp", "chain": "sxwarp", "mode": "own"},
+{"id": "two-cc", "chain": "sxtwo", "mode": "own", "bmode": "own", "ufw": "1", "where": "two"},
+{"id": "two-ch", "chain": "sxtwo", "mode": "own", "bmode": "host", "ufw": "1", "ufwb": "1", "where": "two"},
+{"id": "two-hc", "chain": "sxtwo", "mode": "host", "bmode": "own", "ufw": "1", "where": "two"},
+{"id": "two-hh", "chain": "sxtwo", "mode": "host", "bmode": "host", "ufw": "1", "ufwb": "1", "where": "two"}
 ]

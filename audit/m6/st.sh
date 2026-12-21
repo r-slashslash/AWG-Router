@@ -1873,6 +1873,7 @@ install_from_rel() {
 
 case "${1:-}" in
   chain) chain "$2" ;;
+  fn) shift; "$@" ;;   # этап 3.1, часть 6в: функция стенда (панель B внутри LXD — audit/s31n/tw.sh)
   renet) renet ;;
   state) state "${2:-now}" ;;
   win) win "${2:-now}" ;;

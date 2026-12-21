@@ -23,6 +23,7 @@ jobs:
       jobs: ${{ steps.p.outputs.jobs }}
       lxc: ${{ steps.p.outputs.lxc }}
       vm: ${{ steps.p.outputs.vm }}
+      two: ${{ steps.p.outputs.two }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Which jobs
@@ -37,7 +38,7 @@ jobs:
           bad = [x for x in want if x != "all" and x not in {j["id"] for j in jobs}]
           assert not bad, bad
           jobs = [j for j in jobs if ("all" in want and not j["id"].startswith("warp")) or j["id"] in want]      # warp-* — только названные
-          for k in ("jobs", "lxc", "vm"):
+          for k in ("jobs", "lxc", "vm", "two"):
               got = [j for j in jobs if j.get("where", "jobs") == k]
               print(f"{k}=" + json.dumps(got))
           PY
@@ -135,6 +136,36 @@ jobs:
       - name: Logs
         if: always()
         run: $IN logs || true
+
+  two:      # этап 3.1, часть 6в: панель A — на машине, панель B — в контейнере LXD на ней же; B звонит A (audit/s31n/tw.sh)
+    needs: images
+    if: needs.images.outputs.two != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.two) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.j.mode }} BMODE=${{ matrix.j.bmode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} UFWB=${{ matrix.j.ufwb }} SXK=wg ENGINE=go F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Machine
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: LXD and the container
+        run: sudo env LXNET=two bash audit/m6/lxc.sh
+      - name: Chain
+        run: $ST0 bash audit/m6/st.sh chain ${{ matrix.j.chain }}
+      - name: Logs
+        if: always()
+        run: |
+          $ST0 bash audit/m6/st.sh logs || true
+          echo "== B"; sudo lxc exec awgr -- env MODE=${{ matrix.j.bmode }} CHAIN=${{ matrix.j.id }}/B F2_LOGS=/root/sx bash /root/src/audit/m6/st.sh logs 2>&1 | tail -n 120 || true
+          echo "== the bridge"; sudo tail -n 30 /root/sx/twcap.log 2>/dev/null || true
 
   vm:
     needs: images
