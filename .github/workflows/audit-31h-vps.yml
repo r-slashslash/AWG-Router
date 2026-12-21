@@ -77,20 +77,29 @@ jobs:
         if: env.GO == 'true'
         run: $V sxprep
       - name: Speed and memory on 1.26.0
-        if: env.GO == 'true' && !contains(github.event.head_commit.message, 'diag:yes')
+        if: env.GO == 'true' && !contains(github.event.head_commit.message, 'diag')
         run: $V sxspeed 1.26.0
       - name: Where the processor goes on 1.26.0 (diag:yes)
         if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag:yes')
         run: $V sxdiag 1.26.0
+      - name: Round 2 on 1.26.0 - rules, perf by hook, frozen panel (diag2:yes)
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag2:yes')
+        run: $V sxdiag2 1.26.0
       - name: Update 1.26.0 to the branch - a real download
         if: env.GO == 'true'
         run: $V sxup
       - name: Speed and memory on the branch
-        if: env.GO == 'true' && !contains(github.event.head_commit.message, 'diag:yes')
+        if: env.GO == 'true' && !contains(github.event.head_commit.message, 'diag')
         run: $V sxspeed branch
       - name: Where the processor goes on the branch (diag:yes)
         if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag:yes')
         run: $V sxdiag branch
+      - name: Round 2 on the branch (diag2:yes)
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag2:yes')
+        run: $V sxdiag2 branch
+      - name: Round 2 on the branch with the WireGuard server off (diag2:yes)
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag2:yes')
+        run: $V sxwgoff
       - name: The two states side by side (diag:yes)
         if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag:yes')
         run: $V sxdiffstate

@@ -530,6 +530,8 @@ PY
 . "$SRC/audit/s31o/diag.sh"
 case "$STEP" in
 sxdiag) vsx_diag "$3" ;;
+sxdiag2) vsx_diag2 "$3" ;;
+sxwgoff) vsx_wgoff ;;
 sxdiffstate) vsx_diffstate ;;
 perfin) vsx_perfin ;;
 perfout) vsx_perfout ;;
