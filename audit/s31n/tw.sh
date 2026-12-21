@@ -138,6 +138,51 @@ table inet twblock {
 NFT
 }
 tw_unblock() { nft delete table inet twblock 2>/dev/null; }
+tw_diag_on() { # счётчики раньше всех таблиц хоста: с какого адреса A шлёт B и на какой B звонит; после conntrack — новый ли это поток
+  nft -f - <<NFT
+table inet twdiag
+delete table inet twdiag
+table inet twdiag {
+  chain pre {
+    type filter hook prerouting priority -400; policy accept;
+    ip saddr $BADDR ip daddr $TWA udp dport $TWP1 counter comment "in-awg-old"
+    ip saddr $BADDR ip daddr $TWA2 udp dport $TWP1 counter comment "in-awg-new"
+    ip saddr $BADDR ip daddr $TWA udp dport $TWP2 counter comment "in-wg-old"
+    ip saddr $BADDR ip daddr $TWA2 udp dport $TWP2 counter comment "in-wg-new"
+  }
+  chain out {
+    type filter hook output priority -400; policy accept;
+    ip daddr $BADDR ip saddr $TWA udp sport $TWP1 counter comment "out-awg-old"
+    ip daddr $BADDR ip saddr $TWA2 udp sport $TWP1 counter comment "out-awg-new"
+    ip daddr $BADDR ip saddr $TWA udp sport $TWP2 counter comment "out-wg-old"
+    ip daddr $BADDR ip saddr $TWA2 udp sport $TWP2 counter comment "out-wg-new"
+  }
+  chain outct {
+    type filter hook output priority -150; policy accept;
+    ip daddr $BADDR udp sport $TWP1 ct state new counter comment "out-awg-ctnew"
+    ip daddr $BADDR udp sport $TWP2 ct state new counter comment "out-wg-ctnew"
+  }
+}
+NFT
+}
+tw_adump() { # A: что видит туннель обратного выхода (адрес B, рукопожатие, байты) — без ключей
+  local i l
+  for i in $(api GET state | twpy aview "$(cat "$LOGS/tw-r1")" "$(cat "$LOGS/tw-r2")" | grep -o 'iface=awgr[0-9]*' | cut -d= -f2 | sort -u); do
+    l=$( { docker exec awg-router awg show "$i" dump || docker exec awg-router wg show "$i" dump || docker exec awg-router-net wg show "$i" dump \
+      || docker exec awg-router-net awg show "$i" dump; } 2>/dev/null | awk -v now="$(date +%s)" 'NR > 1 {printf "endpoint=%s handshake=%s rx=%s tx=%s", $3, ($5 > 0 ? now - $5 "s" : "never"), $6, $7}')
+    printf '%s: %s; ' "$i" "${l:-?}"
+  done
+}
+tw_diag() { # $1 метка
+  res "$1: counters: $(nft -j list table inet twdiag 2>/dev/null | python3 -c 'import json, sys
+out = []
+for x in json.load(sys.stdin).get("nftables", []):
+    r = x.get("rule")
+    if r and r.get("comment"):
+        out.append("%s=%s" % (r["comment"], sum(e["counter"]["packets"] for e in r.get("expr") or [] if "counter" in e)))
+print(" ".join(out))' 2>/dev/null) tspu_refused=$(tw_tspu_cnt)"
+  res "$1: A's tunnels: $(tw_adump)"
+}
 tw_b_setup() { # B: клиенты с dial (имя A), выход B; конфиги клиентов — A
   local k1 k2 bx i
   res "tw: B resolves $TWNAME: [$(lxc exec awgr -- getent ahostsv4 "$TWNAME" | awk 'NR == 1 {print $1}')], the panel's resolv.conf: [$(lxc exec awgr -- docker exec awg-router cat /etc/resolv.conf 2>/dev/null | grep -v '^#' | tr '\n' ' ')]"
@@ -201,19 +246,22 @@ tw_silent() { # B молчит для rev-awg: его звонки к порту
 tw_move() { # имя A — на другой адрес: B звонит туда без перезапуска; прежний закрыт
   local t c0; note "tw: $TWNAME moves to $TWA2"
   # сначала DNS моста (LXD при этом заново настраивает мост и стирает адреса, вписанные руками), потом новый адрес A на мосту
-  lxc network set lxdbr0 raw.dnsmasq "address=/$TWNAME/$TWA2"; sleep 3
+  tw_diag_on; lxc network set lxdbr0 raw.dnsmasq "address=/$TWNAME/$TWA2"; sleep 3
   ip addr add "$TWA2/32" dev lxdbr0 2>/dev/null; c0=$(date +%s)
   res "tw move: A's addresses on the bridge: [$(ip -4 -o addr show lxdbr0 | awk '{print $4}' | tr '\n' ' ')]"
   for t in $(seq 1 200); do bapi GET state | twpy bview | grep -q "panel-a: to=$TWNAME:$TWP1 at=$TWA2:$TWP1" && break; sleep 1; done
   tw_bview "tw move: B looked the name up again (${t}s)"
-  tw_bview "tw move: before the old address is gone"
+  tw_bview "tw move: before the old address is gone"; tw_diag "tw move: before the old address is gone"
   # прежнего адреса больше нет: ни к нему, ни с него (у людей — хостер отдал адрес другому)
   tw_block "ip daddr $TWA udp dport { $TWP1, $TWP2 } counter drop" "ip saddr $TWA udp sport { $TWP1, $TWP2 } counter drop"; tw_base; c0=$(date +%s)
+  ( sleep 150; tw_diag "tw move: 150s after the old address is gone"; sleep 100; tw_diag "tw move: 250s after the old address is gone" ) &
   t=$(tw_see 400 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: through B after the old address is gone (${t}s)" || res "tw move: FAIL not through B in 400s: $(tw_say)"
+  wait; tw_diag "tw move: the window is over"
   res "tw move: A's addresses on the bridge now: [$(ip -4 -o addr show lxdbr0 | awk '{print $4}' | tr '\n' ' ')]"
   tw_bview "tw move: after"; tw_win "tw move: the old address is gone" "S7=b,none S8=px,none S9=b,none S11=b,px,none S10=none"; tw_capsum "tw move" "$c0"
   res "tw move: A's tries to open a flow to B that the 'blocking' refused so far: $(tw_tspu_cnt)"
   tw_unblock; t=$(tw_see 200 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: the old address is back: through B (${t}s)" || res "tw move: FAIL the old address is back: $(tw_say)"
+  tw_diag "tw move: the old address is back"
 }
 tw_chain() {
   local t c0 k1
