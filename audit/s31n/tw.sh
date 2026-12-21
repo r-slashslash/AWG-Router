@@ -107,6 +107,37 @@ tw_junk() { # $1 метка: чужой в порты A — из LXD (адрес
   res "$1: a stranger from LXD: $(lxc exec awgr -- python3 /root/src/audit/s31n/twjunk.py "$TWA" "$TWP1" "${h1:--}") ; $(lxc exec awgr -- python3 /root/src/audit/s31n/twjunk.py "$TWA" "$TWP2" -)"
   res "$1: a stranger from another network: $(ip netns exec ucli python3 "$TWD/twjunk.py" "$(hostip)" "$TWP1" "${h1:--}") ; $(ip netns exec ucli python3 "$TWD/twjunk.py" "$(hostip)" "$TWP2" -)"
 }
+tw_tspu() { # «блокировка у провайдера» (ради неё обратный выход): A не может начать новый поток к B — только ответы на его звонок;
+  # своя таблица nft хоста (панель её не трогает), счётчик — сколько попыток A не пустили
+  nft -f - <<NFT
+table inet twtspu
+delete table inet twtspu
+table inet twtspu {
+  chain out {
+    type filter hook output priority -10; policy accept;
+    ip daddr $BADDR udp sport { $TWP1, $TWP2 } ct state new counter drop
+  }
+}
+NFT
+}
+tw_tspu_cnt() { nft -j list table inet twtspu 2>/dev/null | python3 -c 'import json, sys; d = json.load(sys.stdin); print(sum(e["counter"]["packets"] for x in d.get("nftables", []) for e in (x.get("rule", {}).get("expr") or []) if "counter" in e))' 2>/dev/null; }
+tw_block() { # $1 строки правил (prerouting и output) — своя таблица nft хоста: iptables панель переставляет (её разрешение — выше общих запретов)
+  nft -f - <<NFT
+table inet twblock
+delete table inet twblock
+table inet twblock {
+  chain pre {
+    type filter hook prerouting priority -300; policy accept;
+    ${1:-}
+  }
+  chain out {
+    type filter hook output priority -300; policy accept;
+    ${2:-}
+  }
+}
+NFT
+}
+tw_unblock() { nft delete table inet twblock 2>/dev/null; }
 tw_b_setup() { # B: клиенты с dial (имя A), выход B; конфиги клиентов — A
   local k1 k2 bx i
   res "tw: B resolves $TWNAME: [$(lxc exec awgr -- getent ahostsv4 "$TWNAME" | awk 'NR == 1 {print $1}')], the panel's resolv.conf: [$(lxc exec awgr -- docker exec awg-router cat /etc/resolv.conf 2>/dev/null | grep -v '^#' | tr '\n' ' ')]"
@@ -152,7 +183,7 @@ tw_again() { # $1 метка, $2 с, остальное — что случил�
 }
 tw_silent() { # B молчит для rev-awg: его звонки к порту A — в DROP на A; резерв, «Блокировать», балансировка
   local t r1; r1=$(cat "$LOGS/tw-r1"); note "tw: B's calls to $TWP1 dropped on A"; tw_base
-  iptables -I INPUT 1 -i lxdbr0 -p udp --dport "$TWP1" -j DROP
+  tw_block "iifname \"lxdbr0\" udp dport $TWP1 counter drop"
   for t in $(seq 1 300); do api GET state | twpy aview "$r1" | grep -q 'healthy=False' && break; sleep 1; done
   res "tw silent: rev-awg is down after ${t}s: $(api GET state | twpy aview "$r1")"
   tw_win "tw silent: until the exit is down (into the tunnel, B still gets it)" "S7=b S8=px S9=b S11=b,px S10=none"
@@ -163,7 +194,7 @@ tw_silent() { # B молчит для rev-awg: его звонки к порту
   sleep 10; tw_base; sleep 20; tw_win "tw silent: the fallback Direct (A's own address is right)" "S7=past S8=px S9=past S11=px S10=none"
   res "tw silent: ura now: $(sx_last ura T)"
   api PUT "upstreams/$r1" '{"fallback": "block"}' >/dev/null; sleep 10
-  iptables -D INPUT -i lxdbr0 -p udp --dport "$TWP1" -j DROP; tw_base
+  tw_unblock; tw_base
   t=$(tw_see 200 "ura:T=$BADDR" "ura:U=$BADDR" "urr:T=$BADDR") && res "tw silent: B is heard again, through it (${t}s)" || res "tw silent: FAIL not through B again: $(tw_say)"
   sleep 8; tw_win "tw silent: B is heard again" "S7=b S8=px S9=b S11=b,px S10=none"
 }
@@ -173,10 +204,13 @@ tw_move() { # имя A — на другой адрес: B звонит туда
   lxc network set lxdbr0 raw.dnsmasq "address=/$TWNAME/$TWA2"; c0=$(date +%s)
   for t in $(seq 1 200); do bapi GET state | twpy bview | grep -q "panel-a: to=$TWNAME:$TWP1 at=$TWA2:$TWP1" && break; sleep 1; done
   tw_bview "tw move: B looked the name up again (${t}s)"
-  iptables -I INPUT 1 -i lxdbr0 -d "$TWA" -p udp -m multiport --dports "$TWP1,$TWP2" -j DROP; tw_base; sleep 40
-  t=$(tw_see 60 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: through B with the old address closed (${t}s more)" || res "tw move: FAIL not through B: $(tw_say)"
-  tw_win "tw move: the old address closed" "S7=b S8=px S9=b S11=b,px S10=none"; tw_capsum "tw move" "$c0"
-  iptables -D INPUT -i lxdbr0 -d "$TWA" -p udp -m multiport --dports "$TWP1,$TWP2" -j DROP
+  tw_bview "tw move: before the old address is gone"
+  # прежнего адреса больше нет: ни к нему, ни с него (у людей — хостер отдал адрес другому)
+  tw_block "ip daddr $TWA udp dport { $TWP1, $TWP2 } counter drop" "ip saddr $TWA udp sport { $TWP1, $TWP2 } counter drop"; tw_base; c0=$(date +%s)
+  t=$(tw_see 400 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: through B after the old address is gone (${t}s)" || res "tw move: FAIL not through B in 400s: $(tw_say)"
+  tw_bview "tw move: after"; tw_win "tw move: the old address is gone" "S7=b,none S8=px,none S9=b,none S11=b,px,none S10=none"; tw_capsum "tw move" "$c0"
+  res "tw move: A's tries to open a flow to B that the 'blocking' refused so far: $(tw_tspu_cnt)"
+  tw_unblock; t=$(tw_see 200 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: the old address is back: through B (${t}s)" || res "tw move: FAIL the old address is back: $(tw_say)"
 }
 tw_chain() {
   local t c0 k1
@@ -190,7 +224,7 @@ tw_chain() {
   [ "$(bapi GET state | jqp 'd["version"]["current"]' 2>/dev/null)" = 1.27.0 ] || { res "tw: FAIL B is not on 1.27.0"; return 1; }
   tw_sites
   nohup python3 "$TWD/twcap.py" run lxdbr0 "$TWP1,$TWP2" "$LOGS/twcap.log" 7000 >"$LOGS/twcap.out" 2>&1 &
-  tw_b_setup || return 1
+  tw_tspu; tw_b_setup || return 1
   tw_a_setup || return 1
   tw_base; t=$(tw_see 120 "ura:T=$BADDR" "ura:U=$BADDR" "urw:T=$PX" "urr:T=$BADDR") && res "tw: A's clients go through B (${t}s)" || res "tw: FAIL A's clients do not go through B: $(tw_say)"
   t=$(tw_see 60 "urg:T=$BADDR") || t=$(tw_see 30 "urg:T=$PX"); res "tw: urg (balancing) now: $(sx_last urg T)"
@@ -213,8 +247,9 @@ tw_chain() {
   tw_silent
   tw_move
   # откат A на 1.26.0: клиенты A ждут, B звонит дальше; снова вперёд
-  c0=$(date +%s); upd rel 1.26.0; tw_base; sleep 30
-  tw_win "tw: A on 1.26.0: its clients wait" "S7=none,b S8=none,px S9=none,b S11=none,b,px S10=none"
+  upd rel 1.26.0; c0=$(date +%s); tw_base; sleep 30
+  tw_win "tw: A on 1.26.0: its clients wait" "S7=none S8=none S9=none S11=none S10=none"
+  res "tw: A on 1.26.0: the reverse ports: host [$(ss -Hlunp 2>/dev/null | grep -E ':(5190[01]) ' | tr -s ' ' | tr '\n' ';')] INPUT [$(iptables -S INPUT | grep -c rexit)] tunnels [$(ip -o link show | grep -oE 'awgr[0-9]+' | tr '\n' ' ')]"
   tw_capsum "tw: A on 1.26.0" "$c0"; tw_bview "tw: A on 1.26.0"
   upd br 1.27.0; tw_base
   t=$(tw_see 240 "ura:T=$BADDR" "ura:U=$BADDR" "urw:T=$PX" "urr:T=$BADDR") && res "tw: A forward again: through B (${t}s)" || res "tw: FAIL A forward: $(tw_say)"
@@ -228,4 +263,5 @@ tw_chain() {
   t=$(tw_see 240 "ura:T=$BADDR" "urw:T=$PX" "urr:T=$BADDR") && res "tw: B forward again: through B (${t}s)" || res "tw: FAIL B forward: $(tw_say)"
   sleep 8; tw_win "tw: B forward again" "S7=b S8=px S9=b S11=b,px S10=none"; tw_bview "tw: B forward again"
   tw_junk "tw: the port at the end"; tw_capsum "tw: the whole run" 0
+  res "tw: A's tries to open a flow to B that the 'blocking' refused in the whole run: $(tw_tspu_cnt)"
 }

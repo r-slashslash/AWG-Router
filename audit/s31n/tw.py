@@ -28,7 +28,7 @@ def bview():
             continue
         called = v.get("called")
         age = f"{time.time() - called:.0f}s ago" if isinstance(called, (int, float)) and called > 1e9 else str(called)
-        out.append(f"{c.get('name')}: to={v.get('to')} at={v.get('at')} called={age}")
+        out.append(f"{c.get('name')}: to={v.get('to')} at={v.get('at')} called={age} live={(c.get('live') or {}).get('endpoint')}")
     print("; ".join(out) or "no clients the server calls" + (f" ({d.get('_err')})" if d.get("_err") else ""))
 
 

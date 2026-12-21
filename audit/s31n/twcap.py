@@ -63,10 +63,12 @@ def summary(path, t0, t1, ports):
         mine = [x for x in rows if x[2] == p]
         d = collections.Counter(x[1] for x in mine)
         wg = collections.Counter(f"{x[1]}-{WG[x[6]]}" for x in mine if x[6] in WG)
+        busy = {e for e, n in collections.Counter(x[4] for x in mine).items() if n > 2}       # чужие сокеты twjunk.py шлют по 1–2 пакета
+        tun = sum(1 for x in mine if x[6] in WG and x[4] in busy)
         other = collections.Counter(x[6] for x in mine if x[6] not in WG)
         to = collections.Counter(x[3] for x in mine if x[1] == "in")
         fr = collections.Counter(x[4] for x in mine if x[1] == "in")
-        print(f"port {p}: in={d['in']} out={d['out']} with_a_WireGuard_header={sum(wg.values())} "
+        print(f"port {p}: in={d['in']} out={d['out']} tunnel_packets_with_a_WireGuard_header={tun} all_with_it={sum(wg.values())} "
               f"[{' '.join(f'{k}={v}' for k, v in sorted(wg.items()))}] other_first_bytes={len(other)} kinds, top "
               f"[{' '.join(f'{k}={v}' for k, v in other.most_common(4))}] calls_to [{' '.join(f'{k}={v}' for k, v in sorted(to.items()))}] "
               f"from [{' '.join(f'{k}={v}' for k, v in fr.most_common(3))}]")
