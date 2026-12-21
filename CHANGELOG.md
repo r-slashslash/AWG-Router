@@ -106,7 +106,7 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   uninstall.
   The other side too: the server can call a client of its own, AmneziaWG or WireGuard — give the client's address or name
   and port. The server gets `Endpoint` and `PersistentKeepalive = 25` for that client without a restart; a name is looked
-  up again every minute, and a new address is called at once. The client's config then has `ListenPort` and no
+  up again every minute, and a new address takes over at once, still without a restart. The client's config then has `ListenPort` and no
   `Endpoint` — the config of a reverse exit on the other panel, or of a router with a public address. The client is an
   ordinary client for rules, limits and traffic.
 - **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
