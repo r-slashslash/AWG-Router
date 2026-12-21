@@ -194,6 +194,19 @@ class Prog:
         if name == "direct":
             rules(dev, None)
             return
+        if name.startswith("sni"):       # посредник правил по доменам, «Напрямую»: sni — как у людей, sni-free — без потолка, sni-old — 1.26.0
+            code = os.path.join(HERE, "..", "..", *(["old126"] if name == "sni-old" else []))
+            os.environ["HELLO"] = "GET / HTTP/1.1\r\nHost: video.example\r\n\r\n"
+            with open(f"{W}/names", "w") as f:
+                f.write("video.example\n")
+            with open(f"{W}/sni.json", "w") as f:
+                json.dump({"listen": "0.0.0.0", "port": 10080, "clients": "0.0.0.0/0", "lists": {"yt": f"{W}/names"}, "stats": f"{W}/sni.stats", "tcp_mem": [int(os.environ.get("TCPMEM", "9825"))] * 3, "sox": {"path": "", "exits": []},
+                           "policies": {"p_global": {"mark": 0, "acct": {"default": "direct"}, "rules": [{"lists": ["yt"], "to": {"mark": 0, "acct": "direct"}}]}}}, f)
+            rules(dev, None)
+            nft(f'table ip snr\ndelete table ip snr\ntable ip snr {{\n chain p {{\n  type nat hook prerouting priority dstnat;\n  iifname "{dev}" tcp dport 5002 redirect to :10080\n }}\n}}\n')
+            self.p = bg("s31r", *PY, "-c", f"import sys; sys.path.insert(0, {os.path.abspath(code)!r}); sys.argv = ['sni', '{W}/sni.json']; from app import sniproxy; sniproxy.main()", log="sni", env={**os.environ, "DATA_DIR": W})
+            time.sleep(1.5)
+            return
         if name.startswith("hev"):
             cfg = f"{W}/hev.yml"
             with open(cfg, "w") as f:
@@ -571,6 +584,10 @@ for i in range(n):
     except BlockingIOError: pass
     cs.append(s)
     if how=="gradual": time.sleep(0.1)
+import os
+if os.environ.get("HELLO"):
+    time.sleep(0.5)
+    for s in cs: s.send(os.environ["HELLO"].encode())
 if how=="paused":        # как видео на паузе: скачали по 2 МБ и перестали читать
     sel=selectors.DefaultSelector(); got={}; end=time.time()+40
     for s in cs: sel.register(s,1); got[s]=0
