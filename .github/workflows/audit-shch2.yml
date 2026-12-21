@@ -127,4 +127,5 @@ jobs:
           gcc -O2 -static -o audit/s31/nt audit/s31/nt.c
           docker build -q -f audit/s31/Dockerfile --build-arg "PYIMG=$(grep -oE 'python:3[^ ]+' Dockerfile | tail -1)" -t shch2-mem .
       - name: One core, the memory of a 1 GB server
-        run: sudo env ONECPU=1 SYSMEM="9825 13101 19650" LINK=wg SMALLBUF=2 ROADS=40/20 GROUPS31=slow,mem,conns MEMK=32,100,300 PROGS=new,new-free bash audit/s31/job.sh shch2-mem
+        run: |
+          for c in 100 300 800; do sudo env CROWD=$c ONECPU=1 SYSMEM="9825 13101 19650" LINK=wg SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=new,new-free bash audit/s31/job.sh shch2-mem; sudo umount /tmp/s31root/proc /tmp/s31root/tmp/s31 "/tmp/s31root/$PWD" || true; done

@@ -566,12 +566,15 @@ STUCK = r"""
 import socket,sys,time
 n=int(sys.argv[2]); cs=[]
 for i in range(n):
-    s=socket.socket(); s.bind(("",20000+i)); s.setblocking(False)
+    s=socket.socket(); s.setsockopt(1,8,2048); s.bind(("",20000+i)); s.setblocking(False)
     try: s.connect((sys.argv[1],5002))
     except BlockingIOError: pass
     cs.append(s)
 print("open",flush=True); sys.stdin.readline()
 """
+
+
+CROWD = int(os.environ.get("CROWD", "300"))
 
 
 def g_slow(dev, progs):
@@ -584,7 +587,7 @@ def g_slow(dev, progs):
             netem(40, 20)
             c0, h = tcpext("s31r", *CNT), None
             if how != "no crowd":
-                h = bg("s31c", sys.executable, "-c", STUCK, SITE, "300", log="stuck", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                h = bg("s31c", sys.executable, "-c", STUCK, SITE.rsplit(".", 1)[0] + ".77", str(CROWD), log="stuck", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
                 h.stdout.readline()
                 time.sleep(1.5 if how == "vanished" else 6)
                 if how == "vanished":
@@ -599,7 +602,7 @@ def g_slow(dev, progs):
                 mem.append(st.get("mem", 0) / 2**20)
                 glob.append(int(next(x for x in open("/proc/net/sockstat") if x.startswith("TCP:")).split()[-1]) / 256)
             r = json.loads(d.communicate(timeout=40)[0] or "{}")
-            result(prog=n, scn=f"slow {how}", mbps=r.get("mbps"), lo=r.get("lo"), hi=r.get("hi"), err=r.get("err"), crowd_mb=round(before, 1), ours_max=round(max(mem), 1), all_max=round(max(glob), 1),
+            result(prog=n, scn=f"slow {how}", mbps=r.get("mbps"), lo=r.get("lo"), hi=r.get("hi"), err=r.get("err"), crowd_mb=round(before, 1), ours_max=round(max(mem), 1), ours_last=round(mem[-1], 1), low_mb=round(st.get('mem_low', 0) / 2**20, 1), all_max=round(max(glob), 1), crowd=CROWD if h else 0,
                    tcp=(st.get("exits") or {}).get("e1", {}).get("tcp"), cpu_s=round(pr.cpu(), 2), cnt={x: v - c0[x] for x, v in tcpext("s31r", *CNT).items() if v - c0[x]})
             if h:
                 h.kill()
