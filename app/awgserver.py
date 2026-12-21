@@ -509,14 +509,18 @@ def url_host(host: str, brackets: bool = True) -> str:
 
 
 def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
-                override: dict[str, str] | None = None) -> str:
-    """override — свои параметры клиента поверх серверных (I1–I5; пустое значение — убрать)."""
+                override: dict[str, str] | None = None, listen: int = 0) -> str:
+    """override — свои параметры клиента поверх серверных (I1–I5; пустое значение — убрать). listen — сервер звонит клиенту сам
+    (сторона B обратного выхода, этап 3.1, часть 6б): у клиента ListenPort — порт, на который звонят, и нет Endpoint (такой конфиг и
+    есть обратный выход панели A, PR #71)."""
     params = {**sc.params(), **(override or {})}
     _one_line(prof, peer, priv, params)
     lines = ["[Interface]", f"Address = {peer.ip}/32"]
     if prof.dns:
         lines.append("DNS = " + ", ".join(prof.dns))
     lines.append(f"PrivateKey = {priv}")
+    if listen:
+        lines.append(f"ListenPort = {int(listen)}")
     if prof.mtu:
         lines.append(f"MTU = {prof.mtu}")
     for k in PARAM_ORDER:
@@ -525,9 +529,28 @@ def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
     lines += ["", "[Peer]", f"PublicKey = {prof.server_pub}"]
     if peer.psk:
         lines.append(f"PresharedKey = {peer.psk}")
-    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {url_host(prof.host)}:{prof.port}",
-              f"PersistentKeepalive = {prof.keepalive}", ""]
+    lines.append("AllowedIPs = 0.0.0.0/0, ::/0")
+    if not listen:
+        lines.append(f"Endpoint = {url_host(prof.host)}:{prof.port}")
+    lines += [f"PersistentKeepalive = {prof.keepalive}", ""]
     return "\n".join(lines)
+
+
+DIAL_KEEPALIVE = "25"       # сервер, который звонит клиенту сам: держит открытым свой NAT (Docker, роутер) и дорогу к клиенту
+
+
+def dial_extra(p: Peer, endpoint: str) -> list[tuple[str, str]]:
+    """Строки клиента в конфиге сервера, который звонит ему сам: Endpoint (адрес, а не имя — `setconf` с именем при загрузке без DNS
+    не поднял бы сервер целиком) и PersistentKeepalive. endpoint "" — имя ещё не разобрано: прежний Endpoint остаётся. Свои строки
+    человека у этого клиента заменяются: этим местом теперь ведает панель."""
+    ep = endpoint or dict(p.extra).get("Endpoint", "")
+    return ([("Endpoint", ep)] if ep else []) + [("PersistentKeepalive", DIAL_KEEPALIVE)] + \
+        [kv for kv in p.extra if kv[0] not in PEER_EXTRA]
+
+
+def undial_extra(p: Peer) -> list[tuple[str, str]]:
+    """Звонить сам больше не нужно: строки панели прочь (клиент звонит серверу, как все)."""
+    return [kv for kv in p.extra if kv[0] not in PEER_EXTRA]
 
 
 def default_keepalive(params: dict[str, str]) -> str:

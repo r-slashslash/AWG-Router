@@ -108,6 +108,18 @@ def get_state(req):
     return {**out, **vol}
 
 
+def _dial_view(st: dict, c: dict) -> dict | None:
+    """Сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б; строка в окне клиента и пометка в боте — этап 3.2):
+    to — как вписано, at — куда звонит сейчас (None — имя ещё не разобрано), called — последнее рукопожатие («дозвонился N с назад»;
+    None — ни разу с запуска сервера)."""
+    v = (st.get("dial") or {}).get(c["public_key"])
+    if not v:
+        return None
+    host, port = awgconf.split_endpoint(v)
+    ip = engine.name_ip(host, wake=False, ask=False)
+    return {"to": v, "at": awgconf.hostport(ip, port) if ip else None, "called": (c.get("live") or {}).get("handshake") or None}
+
+
 def _state_view() -> dict:
     st = store.snapshot()
     t = engine.target
@@ -137,6 +149,7 @@ def _state_view() -> dict:
                        if bot_name and c["public_key"] in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(c["public_key"])),
             "host": engine.srv.own_host(st, c["public_key"], c.get("proto") or "awg"),
+            "dial": _dial_view(st, c),
             "policy": {"outbound": cp.get("outbound", "inherit"),
                        "rules_mode": cp.get("rules_mode", "inherit"),
                        "rules": cp.get("rules") or [], "note": cp.get("note", "")},

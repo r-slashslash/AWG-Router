@@ -430,6 +430,20 @@ def spare_endpoint(v: str, port: str) -> tuple[str, str]:
     return host, str(int(own)) if own else port
 
 
+def dial_endpoint(v: str) -> tuple[str, str]:
+    """Адрес клиента, которому сервер звонит сам (сторона B обратного выхода, PR #71; этап 3.1, часть 6б): IP или имя **и порт** — порт
+    клиент слушает (ListenPort его конфига), своего у сервера для него нет. Тот же разбор, что у «Запасного адреса» (IPv6 с портом — в
+    скобках); адрес «никуда» (0.0.0.0, групповой) — отказ."""
+    try:
+        host, port = spare_endpoint(v, "")
+        ip = ipaddress.ip_address(host) if not SPARE_NAME.fullmatch(host) else None
+    except (ConfigError, ValueError):
+        raise ConfigError(Msg("cl.bad_dial")) from None
+    if not port or ip is not None and (ip.is_unspecified or ip.is_multicast):
+        raise ConfigError(Msg("cl.bad_dial"))
+    return host, port
+
+
 def _lookup(host: str, out: list) -> None:
     """Разбор имени в отдельном потоке: getaddrinfo нельзя прервать, а ждать его без предела нельзя."""
     for fam in (socket.AF_INET, socket.AF_INET6):

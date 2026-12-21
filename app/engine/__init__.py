@@ -689,6 +689,11 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
                     limits.first_seen(self)
                 except Exception:  # noqa: BLE001
                     log.exception("limits")
+            if listed and st.get("dial"):
+                try:
+                    self.srv.sync_dials(st)     # сервер звонит клиенту сам: Endpoint по имени (сторона B обратного выхода, часть 6б)
+                except Exception:  # noqa: BLE001
+                    log.exception("dial")
             self.balancer.feed(self.traffic.take_recent(), clock())
 
             # пути исходящих адресов (1.25.0): сеть Docker, ip rule, таблицы — до выходов (туннель подключается с адреса)

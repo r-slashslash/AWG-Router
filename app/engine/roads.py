@@ -75,21 +75,33 @@ class RoadsMixin:
         host, port = self.road_host(u, spare)
         if not host:
             return ""
+        ip = self.name_ip(host, wake=False)
+        return awgconf.hostport(ip, port) if ip else ""
+
+    def name_ip(self, host: str, wake: bool = True, ask: bool = True) -> str:
+        """Адрес имени: IP — сам он; имя разбирается в фоне, не чаще раза в RERESOLVE_EVERY, ответ — к следующему взгляду, а пока —
+        прежний ("" — ещё ни разу). Одно на дорогу выхода (запасной адрес, #70) и на клиента, которому сервер звонит сам (сторона B
+        обратного выхода, этап 3.1, часть 6б). wake — адрес сменился: проход сразу (он и перепишет конфиг сервера), а не через минуту;
+        ask=False — только то, что уже известно (опрос страницы разбор не начинает)."""
         try:
-            return awgconf.hostport(str(ipaddress.ip_address(host)), port)
+            return str(ipaddress.ip_address(host))
         except ValueError:
             pass
         known, asked = self.__dict__.setdefault("_ep_ip", {}), self.__dict__.setdefault("_ep_asked", {})
-        if clock() - asked.get(host, -RERESOLVE_EVERY) >= RERESOLVE_EVERY:
+        if ask and clock() - asked.get(host, -RERESOLVE_EVERY) >= RERESOLVE_EVERY:
             asked[host] = clock()
 
             def run():
                 try:
-                    known[host] = awgconf.resolve_host(host)
+                    ip = awgconf.resolve_host(host)
                 except awgconf.ConfigError as e:
                     log.info("%s", e)
+                    return
+                was, known[host] = known.get(host), ip
+                if wake and ip != was:
+                    self.trigger()
             threading.Thread(target=run, name="road-name", daemon=True).start()
-        return awgconf.hostport(known[host], port) if known.get(host) else ""
+        return known.get(host) or ""
 
     @staticmethod
     def up_hash(pc: awgconf.UpstreamConf, mark: int) -> str:

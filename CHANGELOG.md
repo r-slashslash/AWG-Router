@@ -99,9 +99,16 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   for its server to connect: the exit's server calls this one (handy when this server can't reach it, but it can reach this
   server). The port is opened on the server in both modes, also behind ufw; it can't be the port of a server of any protocol,
   and the other way round. Balancing, the fallback and **Block** work as with any exit; when its server doesn't connect for
-  about three minutes, the journal and Telegram say "the exit server isn't connecting — check it", once. A rollback to 1.26.0
+  about three minutes, the journal and Telegram say "the exit server isn't connecting — check it", once. After an update, a
+  panel restart or an edit of the exit, the tunnel knocks at the address its server last called from, so the exit is back
+  in seconds instead of the 2–3 minutes the server would take to call again by itself. A rollback to 1.26.0
   doesn't know such exits: their clients wait instead of going direct, and the port is closed by the rollback and by an
   uninstall.
+  The other side too: the server can call a client of its own, AmneziaWG or WireGuard — give the client's address or name
+  and port. The server gets `Endpoint` and `PersistentKeepalive = 25` for that client without a restart; a name is looked
+  up again every minute, and a new address is called at once. The client's config then has `ListenPort` and no
+  `Endpoint` — the config of a reverse exit on the other panel, or of a router with a public address. The client is an
+  ordinary client for rules, limits and traffic.
 - **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
   answering, its fallback (another exit or Direct) took its clients over, but connections already open kept the address
   of the old way and hung until the app gave up: a call, another VPN inside, a download — minutes. The same when the

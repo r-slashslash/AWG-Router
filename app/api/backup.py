@@ -354,6 +354,12 @@ def _clean_backup_state(new: dict) -> dict:
     for pk, h in obj("chost").items():
         st["chost"][pk] = at(f"chost.{pk[:12]}", lambda: checks.client_key(pk) and checks.host_text(h))
 
+    # сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б): та же проверка, что у API; IPv6 — как в копии (работает
+    # ли он здесь, решает проход: на этом сервере такого звонка просто не будет). Снятое и ещё не убранное ("") копии не нужно
+    for pk, h in obj("dial").items():
+        if v := at(f"dial.{pk[:12]}", lambda: checks.client_key(pk) and checks.dial(h)):
+            st["dial"][pk] = v
+
     # свои I1–I5 клиентов
     for pk, e in obj("cps").items():
         f = f"cps.{pk[:12]}"

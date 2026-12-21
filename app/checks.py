@@ -187,6 +187,23 @@ def spare(v, pc) -> str:
     return v.strip()
 
 
+def dial(v, v6: bool = True) -> str:
+    """Сервер сам звонит клиенту (сторона B обратного выхода, PR #71; этап 3.1, часть 6б): "" — нет, иначе «IP или имя и порт» →
+    «ip:порт», «[v6]:порт» или «имя:порт» (одна запись у панели, API и копии). v6=False — IPv6 на этом сервере не работает (режим
+    контейнера: у сети Docker входа его нет; хост без публичного IPv6) — отказ у поля, а не звонок в никуда."""
+    if v in (None, ""):
+        return ""
+    if not isinstance(v, str):
+        bad("cl.bad_dial")
+    try:
+        host, port = awgconf.dial_endpoint(v)
+    except awgconf.ConfigError as e:
+        bad(e.msg)
+    if not v6 and ":" in host:
+        bad(Msg("srv.dns_v6", value=host))
+    return awgconf.hostport(host, port)
+
+
 def own_src(st: dict, v) -> str:
     """С какого адреса выходит сам сервер (обновления, списки, сертификат; 1.25.0): "" — как в системе, иначе один из
     дополнительных исходящих адресов."""

@@ -294,6 +294,12 @@ def add_user(req):
     for k in ("login", "password"):
         if body.get(k) is not None and proto != "socks":
             bad("err.bad_value", field=k)
+    # сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б; галочка в «Добавить клиента» — этап 3.2): проверка до
+    # создания, у пользователя SOCKS5 — нет (это не VPN)
+    with checks.field("dial"):
+        dial = checks.dial(body.get("dial"), engine.srv.dial_v6_ok())
+    if dial and proto not in protos.CONFIGS:
+        bad("err.bad_value", field="dial")
     if body.get("login") is not None:
         with checks.field("login"):
             login = checks.socks_login(body["login"])
@@ -306,6 +312,8 @@ def add_user(req):
         bad(e.msg, field="login" if e.msg.key == "err.socks_login_taken" else None)
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
+    if dial:
+        _dial_now(pk, dial)
     engine.trigger()
     if proto == "socks":
         # логин и пароль — в ответе (окно клиента SOCKS5 с ними — этап 3.2): адрес, порт, логин, пароль, ссылки
@@ -368,6 +376,41 @@ def put_client_host(req, pk):
             m.pop(pk, None)
     store.mutate(fn)
     return {"ok": True, "host": host or None}
+
+
+@app.put("/api/dial/{pk:path}")
+def put_dial(req, pk):
+    """Сервер сам звонит клиенту (сторона B обратного выхода, PR #71; этап 3.1, часть 6б; галочка и поле в окне клиента — этап 3.2):
+    {"dial": "IP или имя и порт"} — в конфиге его сервера Endpoint и PersistentKeepalive = 25 без перезапуска, а в конфиге клиента —
+    ListenPort и нет Endpoint (клиенту нужен новый конфиг); "" — снять. Только клиент AmneziaWG и WireGuard."""
+    _pk(pk)
+    c = next((c for c in engine.clients if c["public_key"] == pk), None)
+    if c is None:
+        bad("err.not_found", 404)
+    body = req.json()
+    with checks.field("dial"):
+        dial = checks.dial(body.get("dial") if isinstance(body, dict) else None, engine.srv.dial_v6_ok())
+        if (c.get("proto") or "awg") not in protos.CONFIGS and dial:
+            bad("err.bad_value")
+    _dial_now(pk, dial)
+    return {"ok": True, "dial": dial or None}
+
+
+def _dial_now(pk: str, dial: str) -> None:
+    """Запись и сразу — конфиг сервера (адрес — сразу, имя — когда разберётся: проход по ответу). Снятое — "" до прохода, который уберёт
+    строки панели из конфига (ServerManager.sync_dials)."""
+    def fn(st):
+        m = st.setdefault("dial", {})
+        if dial:
+            m[pk] = dial
+        elif m.get(pk):
+            m[pk] = ""
+    store.mutate(fn)
+    try:
+        engine.srv.sync_dials(store.snapshot())
+    except Exception:  # noqa: BLE001 — не вышло сейчас (сервер перезапускается) — сделает проход
+        pass
+    engine.trigger()
 
 
 @app.put("/api/users/{pk:path}")

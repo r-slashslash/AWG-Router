@@ -563,6 +563,13 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         awg = awgserver.parse(b["server"]["files"]["awg0.conf"])
         b["server"]["files"]["awg0.conf"] = b["server"]["files"]["awg0.conf"].replace(
             f"ListenPort = {awg.port}", f"ListenPort = {awg.port + 1}")      # ожидающая правка выключенного
+        # сервер звонит клиенту сам (этап 3.1, часть 6б): прошлый выпуск записи не знает, а строки клиента в конфиге сервера оставляет —
+        # звонок по последнему адресу идёт и после отката
+        dpk = awg.peers[0].public_key
+        b["state"]["dial"] = {dpk: "home.example.net:4500"}
+        sc_b = awgserver.parse(b["server"]["files"]["awg0.conf"])
+        sc_b.peer(dpk).extra = [("Endpoint", "198.51.100.4:4500"), ("PersistentKeepalive", "25")]
+        b["server"]["files"]["awg0.conf"] = sc_b.render()
         self.put_wg(wg_conf(net="10.8.3.1/24", peers=[]))
         wg0 = rd(os.path.join(self.hd, "awgw0.conf"))
         work = tempfile.mkdtemp()
@@ -612,6 +619,8 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         got = awgserver.parse(out["conf"])
         self.assertEqual(got.get("PrivateKey"), awg.get("PrivateKey"))
         self.assertEqual([x.public_key for x in got.peers], [x.public_key for x in awg.peers])
+        self.assertEqual(got.peer(dpk).extra, [("Endpoint", "198.51.100.4:4500"), ("PersistentKeepalive", "25")])
+        self.assertNotIn("dial", st)
         # сервер WireGuard прошлый выпуск не знает — его папка как была; вход SOCKS5 — тоже (раздел server_socks не читается)
         self.assertEqual(rd(os.path.join(self.hd, "awgw0.conf")), wg0)
         self.assertEqual(rd(os.path.join(sd, "socks.conf")), "[Interface]\nAddress = 10.8.6.1/24\nListenPort = 4888\n")
