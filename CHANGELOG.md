@@ -465,10 +465,11 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   label names the minutes; right to left (Persian) the numbers read from the right edge, like the label. When the
   picture can't be drawn, the text version has the same two lines. A server that reports neither shows a dash, as it
   does for uptime and RAM.
-- lego (the program that gets the HTTPS certificate) 5.7.0 → 5.8.2, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
-  0.39.1 (#69): fixes and a new DNS provider in lego, no security fixes; the flags and the Cloudflare token the panel
-  passes are the same. Compose and buildx are pinned with the sha256 of every CPU as before; the install of or the
-  update to this release brings a server to them.
+- lego (the program that gets the HTTPS certificate) 5.7.0 → 5.10.3, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
+  0.39.1 (#69, #78): fixes in lego (retries, the files of the webroot method) and new DNS providers, no security fixes;
+  the flags and the Cloudflare token the panel passes are the same, and the key stays EC256 (lego's own default is now
+  EC384; the panel names the type). Compose and buildx are pinned with the sha256 of every CPU as before; the install of
+  or the update to this release brings a server to them.
 - **Port and subnet of a server are checked the same way everywhere** — on **Server**, in **Create server**, in a
   backup and by the installer: a port of another protocol is refused, and so is a subnet that can't work — one of this
   server's Docker networks, the server's own address, a loopback or multicast network. A new AmneziaWG server next to
