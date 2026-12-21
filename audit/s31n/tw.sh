@@ -200,14 +200,17 @@ tw_silent() { # B молчит для rev-awg: его звонки к порту
 }
 tw_move() { # имя A — на другой адрес: B звонит туда без перезапуска; прежний закрыт
   local t c0; note "tw: $TWNAME moves to $TWA2"
-  ip addr add "$TWA2/32" dev lxdbr0 2>/dev/null
-  lxc network set lxdbr0 raw.dnsmasq "address=/$TWNAME/$TWA2"; c0=$(date +%s)
+  # сначала DNS моста (LXD при этом заново настраивает мост и стирает адреса, вписанные руками), потом новый адрес A на мосту
+  lxc network set lxdbr0 raw.dnsmasq "address=/$TWNAME/$TWA2"; sleep 3
+  ip addr add "$TWA2/32" dev lxdbr0 2>/dev/null; c0=$(date +%s)
+  res "tw move: A's addresses on the bridge: [$(ip -4 -o addr show lxdbr0 | awk '{print $4}' | tr '\n' ' ')]"
   for t in $(seq 1 200); do bapi GET state | twpy bview | grep -q "panel-a: to=$TWNAME:$TWP1 at=$TWA2:$TWP1" && break; sleep 1; done
   tw_bview "tw move: B looked the name up again (${t}s)"
   tw_bview "tw move: before the old address is gone"
   # прежнего адреса больше нет: ни к нему, ни с него (у людей — хостер отдал адрес другому)
   tw_block "ip daddr $TWA udp dport { $TWP1, $TWP2 } counter drop" "ip saddr $TWA udp sport { $TWP1, $TWP2 } counter drop"; tw_base; c0=$(date +%s)
   t=$(tw_see 400 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: through B after the old address is gone (${t}s)" || res "tw move: FAIL not through B in 400s: $(tw_say)"
+  res "tw move: A's addresses on the bridge now: [$(ip -4 -o addr show lxdbr0 | awk '{print $4}' | tr '\n' ' ')]"
   tw_bview "tw move: after"; tw_win "tw move: the old address is gone" "S7=b,none S8=px,none S9=b,none S11=b,px,none S10=none"; tw_capsum "tw move" "$c0"
   res "tw move: A's tries to open a flow to B that the 'blocking' refused so far: $(tw_tspu_cnt)"
   tw_unblock; t=$(tw_see 200 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: the old address is back: through B (${t}s)" || res "tw move: FAIL the old address is back: $(tw_say)"

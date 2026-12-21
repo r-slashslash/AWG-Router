@@ -953,8 +953,8 @@ class Device:
         nx(self.ns, "ip", "addr", "del", f"{self.ip}/30", "dev", "eth0")
 
     def both(self) -> None:
-        """Прежний адрес снова есть рядом с новым (переезд с перекрытием: имя уже на одном, а другой ещё отвечает)."""
-        sh("ip", "addr", "add", f"{self.host}/30", "dev", self.veth)
+        """Прежний адрес снова есть рядом с новым (переезд с перекрытием: имя уже на одном, а другой ещё отвечает). Адрес хоста на связи
+        с устройством — с первого раза (move его не убирает)."""
         nx(self.ns, "ip", "addr", "add", f"{self.ip}/30", "dev", "eth0")
 
     def only_first(self) -> None:
@@ -1096,7 +1096,7 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
         # даёт адрес снова. Устройство — как за блокировкой: само начать не может, только ответить
         d.both()
         nx(d.ns, "nft", "-f", "-", input=("table inet e2e_dev {\n chain pre {\n  type filter hook prerouting priority -300; policy accept;\n"
-                                          f"  ip daddr {d.ip} udp drop\n }}\n}}\n"))
+                                          f"  ip daddr {d.ip} meta l4proto udp drop\n }}\n}}\n"))
         with open("/etc/hosts", "w") as f:
             f.write(hosts0 + f"\n{d.ip} {DIAL_NAME}\n")
         named = wait(lambda: peer("wg").get("Endpoint") == f"{d.ip}:{P['wg']}", 30)
@@ -1105,7 +1105,7 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
         d.only_first()
         nx(d.ns, "nft", "-f", "-", input=("table inet e2e_dev\ndelete table inet e2e_dev\ntable inet e2e_dev {\n chain out {\n"
                                           "  type filter hook output priority 0; policy accept;\n"
-                                          f"  ip saddr {d.ip} udp ct state new drop\n }}\n}}\n"))
+                                          f"  ip saddr {d.ip} meta l4proto udp ct state new drop\n }}\n}}\n"))
         users.DIAL_LOST_AFTER = -90                     # «не дозванивается» — через 30 с без рукопожатия, а не через 190
         rx0, t0 = d.rx(), time.time()
         again = wait(lambda: d.rx() > rx0 and endpoint("wg") == f"{d.ip}:{P['wg']}", 120)
