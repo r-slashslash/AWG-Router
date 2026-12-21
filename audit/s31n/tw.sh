@@ -252,16 +252,21 @@ tw_move() { # имя A — на другой адрес: B звонит туда
   for t in $(seq 1 200); do bapi GET state | twpy bview | grep -q "panel-a: to=$TWNAME:$TWP1 at=$TWA2:$TWP1" && break; sleep 1; done
   tw_bview "tw move: B looked the name up again (${t}s)"
   tw_bview "tw move: before the old address is gone"; tw_diag "tw move: before the old address is gone"
-  # прежнего адреса больше нет: ни к нему, ни с него (у людей — хостер отдал адрес другому)
-  tw_block "ip daddr $TWA udp dport { $TWP1, $TWP2 } counter drop" "ip saddr $TWA udp sport { $TWP1, $TWP2 } counter drop"; tw_base; c0=$(date +%s)
-  ( sleep 150; tw_diag "tw move: 150s after the old address is gone"; sleep 100; tw_diag "tw move: 250s after the old address is gone" ) &
+  # прежнего адреса больше нет: ни к нему, ни с него (у людей — хостер отдал адрес другому), и A сам шлёт с нового: у сервера с одним
+  # адресом другого нет. Прежний остаётся на мосту только потому, что B без него без шлюза; источник к B — новый (src маршрута).
+  # Без этого amneziawg-go на A отвечает с главного адреса моста, а не с того, куда звонил B (круги 4 и 5) — это «у A два адреса», этап 4
+  tw_block "ip daddr $TWA udp dport { $TWP1, $TWP2 } counter drop" "ip saddr $TWA udp sport { $TWP1, $TWP2 } counter drop"
+  ip route replace "$TWN.0/24" dev lxdbr0 proto kernel scope link src "$TWA2"; tw_base; c0=$(date +%s)
+  res "tw move: A's own way to B now: [$(ip -4 route show "$TWN.0/24" dev lxdbr0)]"
+  local dp; ( sleep 150; tw_diag "tw move: 150s after the old address is gone"; sleep 100; tw_diag "tw move: 250s after the old address is gone" ) & dp=$!
   t=$(tw_see 400 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: through B after the old address is gone (${t}s)" || res "tw move: FAIL not through B in 400s: $(tw_say)"
-  wait; tw_diag "tw move: the window is over"
+  wait "$dp"; tw_diag "tw move: the window is over"
   res "tw move: A's addresses on the bridge now: [$(ip -4 -o addr show lxdbr0 | awk '{print $4}' | tr '\n' ' ')]"
   tw_bview "tw move: after"; tw_win "tw move: the old address is gone" "S7=b,none S8=px,none S9=b,none S11=b,px,none S10=none"; tw_capsum "tw move" "$c0"
   res "tw move: A's tries to open a flow to B that the 'blocking' refused so far: $(tw_tspu_cnt)"
-  tw_unblock; t=$(tw_see 200 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: the old address is back: through B (${t}s)" || res "tw move: FAIL the old address is back: $(tw_say)"
-  tw_diag "tw move: the old address is back"
+  # прежний адрес снова открыт (A по-прежнему шлёт с нового, B звонит по имени — на новый): дальше цепочка идёт так
+  tw_unblock; t=$(tw_see 200 "ura:T=$BADDR" "urw:T=$PX") && res "tw move: the old address is open again: through B (${t}s)" || res "tw move: FAIL the old address is open again: $(tw_say)"
+  tw_diag "tw move: the old address is open again"
 }
 tw_chain() {
   local t c0 k1
