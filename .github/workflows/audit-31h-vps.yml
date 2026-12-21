@@ -61,6 +61,9 @@ jobs:
       - name: The machine and ghcr.io
         if: env.GO == 'true'
         run: $V machine
+      - name: perf for the stand (linux-tools; perf:yes)
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'perf:yes')
+        run: $V perfin
       - name: The branch archives
         if: env.GO == 'true'
         run: $V branch "${{ needs.images.outputs.panel }}"
@@ -74,14 +77,23 @@ jobs:
         if: env.GO == 'true'
         run: $V sxprep
       - name: Speed and memory on 1.26.0
-        if: env.GO == 'true'
+        if: env.GO == 'true' && !contains(github.event.head_commit.message, 'diag:yes')
         run: $V sxspeed 1.26.0
+      - name: Where the processor goes on 1.26.0 (diag:yes)
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag:yes')
+        run: $V sxdiag 1.26.0
       - name: Update 1.26.0 to the branch - a real download
         if: env.GO == 'true'
         run: $V sxup
       - name: Speed and memory on the branch
-        if: env.GO == 'true'
+        if: env.GO == 'true' && !contains(github.event.head_commit.message, 'diag:yes')
         run: $V sxspeed branch
+      - name: Where the processor goes on the branch (diag:yes)
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag:yes')
+        run: $V sxdiag branch
+      - name: The two states side by side (diag:yes)
+        if: env.GO == 'true' && contains(github.event.head_commit.message, 'diag:yes')
+        run: $V sxdiffstate
       - name: The same with WireGuard exits on the AmneziaWG engine
         if: env.GO == 'true' && contains(github.event.head_commit.message, 'ab:yes')
         run: $V sxab
@@ -115,6 +127,9 @@ jobs:
       - name: The VPS as it was - the kernel module with its source, kernel.panic
         if: always()
         run: $V vpsback
+      - name: perf away (only what the stand installed)
+        if: always()
+        run: $V perfout
       - name: Clean up the stand
         if: always()
         run: $V clean

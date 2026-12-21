@@ -526,7 +526,13 @@ PY
 }
 # shellcheck source=/dev/null
 . "$SRC/audit/s31h/vsx.sh"
+# shellcheck source=/dev/null
+. "$SRC/audit/s31o/diag.sh"
 case "$STEP" in
+sxdiag) vsx_diag "$3" ;;
+sxdiffstate) vsx_diffstate ;;
+perfin) vsx_perfin ;;
+perfout) vsx_perfout ;;
 sxprep) vsx_prep ;;
 sxspeed) vsx_speed "$3" ;;
 sxab) sx_engine off; vsx_speed "branch, WireGuard exits on the AmneziaWG engine"; sx_engine on ;;
