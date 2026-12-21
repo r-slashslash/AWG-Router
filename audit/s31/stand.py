@@ -563,13 +563,24 @@ def g_mem(dev, progs):
 
 
 STUCK = r"""
-import socket,sys,time
-n=int(sys.argv[2]); cs=[]
+import selectors,socket,sys,time
+n=int(sys.argv[2]); how=sys.argv[3]; cs=[]; buf=32768 if how=="paused" else 2048
 for i in range(n):
-    s=socket.socket(); s.setsockopt(1,8,2048); s.bind(("",20000+i)); s.setblocking(False)
+    s=socket.socket(); s.setsockopt(1,8,buf); s.bind(("",20000+i)); s.setblocking(False)
     try: s.connect((sys.argv[1],5002))
     except BlockingIOError: pass
     cs.append(s)
+    if how=="gradual": time.sleep(0.1)
+if how=="paused":        # как видео на паузе: скачали по 2 МБ и перестали читать
+    sel=selectors.DefaultSelector(); got={}; end=time.time()+40
+    for s in cs: sel.register(s,1); got[s]=0
+    while got and time.time()<end:
+        for k,_ in sel.select(1):
+            try: d=len(k.fileobj.recv(65536))
+            except BlockingIOError: continue
+            got[k.fileobj]+=d
+            if not d or got[k.fileobj]>2_000_000: sel.unregister(k.fileobj); del got[k.fileobj]
+    print("left",len(got),file=sys.stderr)
 print("open",flush=True); sys.stdin.readline()
 """
 
@@ -580,19 +591,21 @@ CROWD = int(os.environ.get("CROWD", "300"))
 def g_slow(dev, progs):
     """Толпа, которая не читает (стоит) или пропала (телефон ушёл из сети), и рядом четыре обычные загрузки."""
     low = os.environ.get("LOWMEM", "9825")
-    for how in ("no crowd", "stuck", "vanished"):
+    for how in os.environ.get("CROWDHOW", "no crowd,stuck,vanished").split(","):
         for n in progs:
             os.environ["TCPMEM"] = "100000000" if "free" in n else low
             pr = Prog(n, dev)
             netem(40, 20)
             c0, h = tcpext("s31r", *CNT), None
             if how != "no crowd":
-                h = bg("s31c", sys.executable, "-c", STUCK, SITE.rsplit(".", 1)[0] + ".77", str(CROWD), log="stuck", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                h = bg("s31c", sys.executable, "-c", STUCK, SITE.rsplit(".", 1)[0] + (".78" if how == "paused" else ".77"), str(CROWD), how, log="stuck", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
                 h.stdout.readline()
                 time.sleep(1.5 if how == "vanished" else 6)
+                ours0 = pr.stats().get("mem", 0) / 2**20
                 if how == "vanished":
-                    run("nft", "-f", "-", ns="s31c", input="table ip gone {\n chain o {\n  type filter hook output priority 0;\n  tcp sport 20000-20299 drop\n }\n chain i {\n  type filter hook input priority 0;\n  tcp dport 20000-20299 drop\n }\n}\n")
+                    run("nft", "-f", "-", ns="s31c", input="table ip gone {\n chain o {\n  type filter hook output priority 0;\n  tcp sport 20000-20999 drop\n }\n chain i {\n  type filter hook input priority 0;\n  tcp dport 20000-20999 drop\n }\n}\n")
                     time.sleep(5)
+            ours0 = ours0 if h else 0
             before = int(next(x for x in open("/proc/net/sockstat") if x.startswith("TCP:")).split()[-1]) / 256
             d = start_cli("down", SITE, 4, 8, 3)
             mem, glob = [], []
@@ -602,7 +615,7 @@ def g_slow(dev, progs):
                 mem.append(st.get("mem", 0) / 2**20)
                 glob.append(int(next(x for x in open("/proc/net/sockstat") if x.startswith("TCP:")).split()[-1]) / 256)
             r = json.loads(d.communicate(timeout=40)[0] or "{}")
-            result(prog=n, scn=f"slow {how}", mbps=r.get("mbps"), lo=r.get("lo"), hi=r.get("hi"), err=r.get("err"), crowd_mb=round(before, 1), ours_max=round(max(mem), 1), ours_last=round(mem[-1], 1), low_mb=round(st.get('mem_low', 0) / 2**20, 1), all_max=round(max(glob), 1), crowd=CROWD if h else 0,
+            result(prog=n, scn=f"slow {how}", mbps=r.get("mbps"), lo=r.get("lo"), hi=r.get("hi"), err=r.get("err"), crowd_mb=round(before, 1), crowd_ours=round(ours0, 1), ours_max=round(max(mem), 1), ours_last=round(mem[-1], 1), low_mb=round(st.get('mem_low', 0) / 2**20, 1), all_max=round(max(glob), 1), crowd=CROWD if h else 0,
                    tcp=(st.get("exits") or {}).get("e1", {}).get("tcp"), cpu_s=round(pr.cpu(), 2), cnt={x: v - c0[x] for x, v in tcpext("s31r", *CNT).items() if v - c0[x]})
             if h:
                 h.kill()

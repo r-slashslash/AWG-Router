@@ -39,7 +39,9 @@ static void nodelay(int s) { int o = 1; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, 
 static struct sockaddr_in sa(const char *ip, int port) { struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)}; inet_pton(AF_INET, ip, &a.sin_addr); return a; }
 /* толпа стенда ходит к сайту x.x.x.77: у таких соединений очереди самого стенда крошечные — память ядра на машине одна на всех */
 static void tiny(int s) { int v = 2048; setsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, sizeof v); setsockopt(s, SOL_SOCKET, SO_RCVBUF, &v, sizeof v); }
-static int is77(struct in_addr a) { return (ntohl(a.s_addr) & 255) == 77; }
+static void small(int s, int v) { setsockopt(s, SOL_SOCKET, SO_SNDBUF, &v, sizeof v); }
+static int is78(struct in_addr a) { return (ntohl(a.s_addr) & 255) == 78; } /* .78 — толпа, которая сначала скачала своё: очередь прокси к серверу 64 КБ */
+static int is77(struct in_addr a) { return (ntohl(a.s_addr) & 255) == 77 || is78(a); }
 static int cmp(const void *a, const void *b) { double x = *(double *)a, y = *(double *)b; return x < y ? -1 : x > y; }
 
 /* ------------------------------------------------------------------ сайт */
@@ -97,7 +99,7 @@ static void pcli(int s) { struct fdst *f = &F[s]; ssize_t k;
         else if (f->st == 1) { int ul = (unsigned char)f->b[1], pl = (unsigned char)f->b[2 + ul]; int ok = ul == (int)strlen(PU) && !memcmp(f->b + 2, PU, ul) && pl == (int)strlen(PP) && !memcmp(f->b + 3 + ul, PP, pl);
             send(s, ok ? "\x01\x00" : "\x01\x01", 2, MSG_NOSIGNAL); if (!ok) { pclose2(s); return; } f->st = 2; f->n = 0; }
         else if (f->st == 2) { if (f->b[3] != 1) { reply(s, 8, 0); pclose2(s); return; }
-            if (f->b[1] == 1) { int c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0); if (c < 0 || c >= MAXFD) { pclose2(s); return; } nodelay(c); struct sockaddr_in a = {.sin_family = AF_INET}; memcpy(&a.sin_addr, f->b + 4, 4); memcpy(&a.sin_port, f->b + 8, 2); if (is77(a.sin_addr)) { tiny(c); tiny(s); }
+            if (f->b[1] == 1) { int c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0); if (c < 0 || c >= MAXFD) { pclose2(s); return; } nodelay(c); struct sockaddr_in a = {.sin_family = AF_INET}; memcpy(&a.sin_addr, f->b + 4, 4); memcpy(&a.sin_port, f->b + 8, 2); if (is77(a.sin_addr)) { tiny(c); if (is78(a.sin_addr)) small(s, 32768); else tiny(s); }
                 memset(&F[c], 0, 60); F[c].ca_ok = 0; F[c].kind = K_OUT; F[c].peer = s; f->peer = c; mkpipe(f); mkpipe(&F[c]); f->st = 8; if (connect(c, (void *)&a, sizeof a) && errno != EINPROGRESS) { reply(s, 5, 0); pclose2(s); return; }
                 add(c, EPOLLOUT | EPOLLIN | EPOLLET); return; }
             int u = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0), o = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0), big = 4 << 20; if (o < 0 || o >= MAXFD) { pclose2(s); return; }
