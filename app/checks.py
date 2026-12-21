@@ -174,6 +174,36 @@ def bind(st: dict, v) -> str:
     return "" if not _any_addr.get() and srcaddr.fold(st, srcaddr.PFX + v, ["awg"]) == "direct" else v
 
 
+def spare(v, pc) -> str:
+    """«Запасной адрес сервера» выхода AmneziaWG или WireGuard (#70): "" — нет. У SOCKS5 и обратного выхода его не бывает."""
+    if v in (None, "") or pc.kind != "awg" or not pc.endpoint:     # и у обратного выхода (PR #71): его сервер звонит сам
+        return ""
+    if not isinstance(v, str):
+        bad("ex.bad_spare")
+    try:
+        awgconf.spare_endpoint(v, "1")
+    except awgconf.ConfigError as e:
+        bad(e.msg)
+    return v.strip()
+
+
+def dial(v, v6: bool = True) -> str:
+    """Сервер сам звонит клиенту (сторона B обратного выхода, PR #71; этап 3.1, часть 6б): "" — нет, иначе «IP или имя и порт» →
+    «ip:порт», «[v6]:порт» или «имя:порт» (одна запись у панели, API и копии). v6=False — IPv6 на этом сервере не работает (режим
+    контейнера: у сети Docker входа его нет; хост без публичного IPv6) — отказ у поля, а не звонок в никуда."""
+    if v in (None, ""):
+        return ""
+    if not isinstance(v, str):
+        bad("cl.bad_dial")
+    try:
+        host, port = awgconf.dial_endpoint(v)
+    except awgconf.ConfigError as e:
+        bad(e.msg)
+    if not v6 and ":" in host:
+        bad(Msg("srv.dns_v6", value=host))
+    return awgconf.hostport(host, port)
+
+
 def own_src(st: dict, v) -> str:
     """С какого адреса выходит сам сервер (обновления, списки, сертификат; 1.25.0): "" — как в системе, иначе один из
     дополнительных исходящих адресов."""

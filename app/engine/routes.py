@@ -102,12 +102,8 @@ class RoutesMixin:
         return nftgen.Addr(a, k)
 
     def bind_ok(self, st: dict, u: dict) -> bool:
-        """Выход может подключиться к своему серверу: с адреса системы и к серверу во внутренней сети — всегда, с исходящего адреса —
-        если тот работает и его путь стоит (иначе туннель стучится в никуда: маршрут адреса — unreachable)."""
-        b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM or self.exit_inside(u):
-            return True
-        return isinstance(self.direct_out(srcaddr.PFX + b, st), nftgen.Addr)
+        """Выход может подключиться к своему серверу — той дорогой, по которой идёт сейчас (roads.road_ok)."""
+        return self.road_ok(st, u, self.on_spare(u))
 
     def bind_pending(self, st: dict, u: dict) -> bool:
         """Адрес «Подключаться с адреса» выхода ещё не сказал, работает ли: не проверялся, проверяется, или работает,
@@ -116,15 +112,8 @@ class RoutesMixin:
         return b != srcaddr.SYSTEM and not self.bind_ok(st, u) and self.addr_state(b) not in ("failed", "bad")
 
     def exit_mark(self, st: dict, u: dict) -> int:
-        """Метка внешних пакетов туннеля выхода («Подключаться с адреса»): 0 — адрес системы (и к серверу во внутренней сети,
-        exit_inside), иначе метка адреса."""
-        b = srcaddr.bind_of(st, u)
-        if b == srcaddr.SYSTEM or self.exit_inside(u):
-            return 0
-        k = self.addr_slot(b)
-        if not k:                       # адресов больше, чем номеров: не бывает (srcaddr.OUT_HOSTS_MAX = ADDR_MAX)
-            raise system.SysError(Msg("addr.no_slot", addr=b))
-        return nftgen.addr_mark(k)
+        """Метка внешних пакетов, с которой выход запускается: по основной дороге."""
+        return self.road_mark(st, u, False)
 
     def policy_for(self, st: dict, pk: str | None) -> dict:
         """Политика в терминах настроек (до резолва), с учётом настроек клиента. Общая — у каждого протокола своя (этап 3.1,

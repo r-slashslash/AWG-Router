@@ -222,6 +222,10 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                      "quota_action": "direct", "routing": {"domains": "a.example"},
                                      "rate_down": 80, "rate_up": 20, "width_down": 300, "width_up": 100,
                                      "quic": True}))["id"]
+            # «Запасной адрес сервера» (1.27.0, #70) — только у выхода AmneziaWG и WireGuard
+            key = "A" * 42 + "E="
+            y = exits.add_upstream(R({"name": "Y", "spare": "203.0.113.7:99", "config": f"[Interface]\nPrivateKey = {key}\nAddress = 10.97.0.2/32\n"
+                                      f"[Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.0.0.3:51820\n"}))["id"]
             pk = panel.engine.clients[0]["public_key"]
             st0 = panel.store.snapshot()
             try:
@@ -240,6 +244,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 clients.put_client(R({"outbound": "up:" + x, "rules_mode": "custom", "note": "n",
                                       "rules": [{"lists": ["ru"], "outbound": "direct@198.51.100.30"}]}), pk)
                 clients.put_client_host(R({"host": "198.51.100.20"}), pk)
+                # сервер звонит клиенту сам (сторона B обратного выхода, 1.27.0, этап 3.1, часть 6б) — запись без прохода и конфига сервера
+                panel.store.mutate(lambda s: s.setdefault("dial", {}).__setitem__(pk, "home.example.net:4500"))
                 panel.store.mutate(lambda s: s["routing"].update(balance={"on": True, "skip": [x]}, strict=True))
                 # правило с балансировкой (1.24.0) — его поля тоже в копии (без put_routing: тот удалил бы списки
                 # других правил, а их ждут следующие тесты)
@@ -274,7 +280,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 new = backup.clean_backup_state(st)
             finally:
                 panel.store.mutate(lambda s: s.update(clients=st0["clients"], limits=st0["limits"], routing=st0["routing"],
-                                                     shares=st0["shares"], cps=st0["cps"], chost=st0.get("chost", {})))
+                                                     shares=st0["shares"], cps=st0["cps"], chost=st0.get("chost", {}),
+                                                     dial=st0.get("dial", {})))
                 panel.store.mutate(lambda s: [s["settings"].pop(k, None) for k in ("panel_dns", "panel_dns_enc", "shaping",
                                                                                    "extra_hosts", "out_hosts", "own_src",
                                                                                    "docker_visible", "wg", "awg_on",
@@ -285,6 +292,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                    if "socks" in st0["settings"] else None)
                 panel.store.mutate(lambda s: [s["routing"].pop(k, None) for k in ("balance", "strict")])
                 exits.del_upstream(R({"replace": "direct"}), x)
+                exits.del_upstream(R({"replace": "direct"}), y)
+        self.assertEqual(next(u for u in new["upstreams"] if u["id"] == y)["spare"], "203.0.113.7:99")
 
         def walk(a, b, path=""):
             if isinstance(a, dict):

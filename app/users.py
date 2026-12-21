@@ -16,7 +16,7 @@ import secrets
 import subprocess
 import time
 
-from . import awgserver, config, cps, hostnet, protos, srcaddr, system
+from . import awgconf, awgserver, config, cps, hostnet, protos, srcaddr, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError, msg_of
 
@@ -768,6 +768,7 @@ class ServerManager:
                 st.get("limits", {}).pop(pk, None)
                 st.get("cps", {}).pop(pk, None)
                 st.get("chost", {}).pop(pk, None)
+                st.get("dial", {}).pop(pk, None)      # клиента нет — и строк в конфиге: звонить некому
                 st.get("await_first", {}).pop(pk, None)
                 st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
             self.e.store.mutate(forget)
@@ -788,21 +789,94 @@ class ServerManager:
             return self._socks_config(st, sc, rows, p)
         if not priv:
             raise UserError(Msg("usr.no_key"))
+        # сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б): в конфиге — ListenPort, Endpoint нет; ни адреса
+        # сервера, ни vpn:// (приложение AmneziaVPN такой конфиг не берёт)
+        listen = int(awgconf.split_endpoint(st["dial"][pk])[1]) if (st.get("dial") or {}).get(pk) else 0
         if getattr(t, "proto", "awg") == "wg":
             # обычный файл WireGuard (Р10): без параметров маскировки и без vpn:// — это формат приложения AmneziaVPN
-            conf = awgserver.client_conf(sc, self.profile(st, sc, pk, "wg"), p, priv, None)
+            conf = awgserver.client_conf(sc, self.profile(st, sc, pk, "wg"), p, priv, None, listen)
             return {"name": self._name(rows, pk) or p.ip, "conf": conf, "filename": conf_filename(pk), "link": None,
-                    "warn_host": not self.client_host(st, pk, "wg"), "proto": "wg"}
+                    "warn_host": not listen and not self.client_host(st, pk, "wg"), "proto": "wg"}
         prof = self.profile(st, sc, pk)
         override = cps.for_client(st.get("cps", {}).get(pk))      # свои I1–I5 клиента
-        conf = awgserver.client_conf(sc, prof, p, priv, override)
+        conf = awgserver.client_conf(sc, prof, p, priv, override, listen)
         name = self._name(rows, pk) or p.ip
         # Название подключения — 8 цифр клиента (conf_label), и в имени файла, и в vpn:// для AmneziaVPN: ни
         # имени клиента, ни адреса сервера (его приложение и так показывает; issue #7). В .conf и QR названия
         # нет вовсе: приложения AmneziaWG берут его из имени файла или спрашивают. name — только для панели.
         return {"name": name, "conf": conf, "filename": conf_filename(pk),
-                "link": awgserver.vpn_link(sc, prof, p, priv, conf, conf_label(pk), override),
-                "warn_host": not self.client_host(st, pk)}
+                "link": None if listen else awgserver.vpn_link(sc, prof, p, priv, conf, conf_label(pk), override),
+                "warn_host": not listen and not self.client_host(st, pk)}
+
+    # ------------------------------------------------- сервер звонит клиенту сам (сторона B обратного выхода)
+    def dial_v6_ok(self) -> bool:
+        """Позвонить на адрес IPv6 сервер может: режим хоста и у машины есть публичный IPv6. В режиме контейнера у сети Docker входа
+        IPv6 нет (правило «готово к IPv6»: где не работает — отказ у поля)."""
+        if config.DRY_RUN:
+            return True
+        s = server_of(self.e.target) if self.e.target else None
+        return getattr(s, "base_kind", getattr(s, "kind", "")) == "host" and bool(hostnet.global_ipv6())
+
+    def sync_dials(self, st: dict) -> None:
+        """Клиенты, которым сервер звонит сам (st["dial"]; этап 3.1, часть 6б): в конфиге их сервера — Endpoint (адрес: имя
+        разбирается в фоне, Engine.name_ip, и при смене адреса проход пишет новый) и PersistentKeepalive = 25 — без перезапуска
+        сервера (`syncconf`). Снятое ("" в записи) — строки панели прочь, keepalive в работающем интерфейсе — 0 (syncconf его не
+        снимает, Endpoint ядро помнит до перезапуска — безвредно: клиент звонит сам). Каждый проход, только когда записи есть;
+        пишет, только когда в конфиге не то. Сервер, который сейчас не читается или выключен (WireGuard), — в следующий раз."""
+        dial = st.get("dial") or {}
+        if not dial:
+            return
+        done: list[str] = []
+        with self.e.lock:
+            try:
+                servers = self._servers()
+            except UserError:
+                return
+            for t in servers:
+                if getattr(t, "proto", "awg") not in protos.CONFIGS:
+                    continue                    # пользователи SOCKS5 — не VPN: звонить нечем
+                try:
+                    sc, _rows = self.load(t, names=False)
+                except UserError:
+                    continue
+                v6 = self.dial_v6_ok()
+                changed, quiet = False, []
+                for p in sc.peers:
+                    if p.public_key not in dial:
+                        continue
+                    want = dial[p.public_key]
+                    if want:
+                        host, port = awgconf.split_endpoint(want)
+                        ip = self.e.name_ip(host)
+                        ip = ip if ip and (v6 or ":" not in ip) else ""
+                        extra = awgserver.dial_extra(p, awgconf.hostport(ip, port) if ip else "")
+                    else:
+                        extra = awgserver.undial_extra(p)
+                        done.append(p.public_key)
+                        if p.enabled and dict(p.extra).get("PersistentKeepalive"):
+                            quiet.append(p.public_key)
+                    if extra != p.extra:
+                        p.extra, changed = extra, True
+                if not changed:
+                    continue
+                try:
+                    self._write(t, sc)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("dial: %s", e)
+                    done = [pk for pk in done if not sc.peer(pk)]
+                    continue
+                for pk in quiet:
+                    try:
+                        t.native([t.awg_bin, "set", t.iface, "peer", pk, "persistent-keepalive", "0"], timeout=10)
+                    except Exception as e:  # noqa: BLE001 — без интерфейса (выключен, перезапускается) keepalive и так нет
+                        log.info("dial off: %s", e)
+        if done:
+            def clear(s):           # снятое и убранное из конфига — из записи; снова отмеченное за это время — остаётся
+                m = s.get("dial") or {}
+                for pk in done:
+                    if not m.get(pk):
+                        m.pop(pk, None)
+            self.e.store.mutate(clear)
 
     def _socks_config(self, st: dict, sc: ServerConf, rows: list[dict], p) -> dict:
         """Что нужно для подключения к прокси (этап 2.4, часть 3б2; окно клиента, личная страница и бот — этап 3.2, Р28): не
@@ -1436,6 +1510,22 @@ class ServerManager:
         st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in keep}
         # убранный исходящий адрес: где он стоял — основной; новый основной — «просто Напрямую» (переезд)
         srcaddr.normalize(st)
+
+    def proto_ports(self) -> list[int]:
+        """Порты серверов всех протоколов — и выключенных (с диска): их не берёт порт обратного выхода (этап 3.1, часть 6а; одна
+        проверка — wginput.port_problem, обратно — wginput.EXIT_PORTS)."""
+        from . import wginput
+        out = []
+        try:
+            out.append(self.load(self._alive(server_of(self.e.target)), names=False)[0].port)
+        except Exception:  # noqa: BLE001 — сервера нет или он выключен: его порт — в awg_held_ports
+            pass
+        try:
+            out.append((wginput.read_conf() or awgserver.ServerConf()).port)
+        except Exception:  # noqa: BLE001
+            pass
+        out += [self._socks_port(), *system.awg_held_ports()]
+        return [int(p) for p in out if p]
 
     def _socks_port(self) -> int | None:
         """Порт входа SOCKS5 (из его файла — и у выключенного: включат, и он откроет порт снова) — его не берёт порт AmneziaWG и

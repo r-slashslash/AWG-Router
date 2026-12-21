@@ -86,6 +86,52 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   WireGuard (OpenVZ, some LXC) they run as before. Nothing to set up: an update restarts each of them once, a rollback
   to 1.26.0 brings the old engine back. **Server → AmneziaWG engine** names the two apart — **AmneziaWG exits** and
   **WireGuard exits**. `EXIT_ENGINE=go` in `.env` still puts every exit on amneziawg-go.
+- **A spare address for the server of an exit** (#70). **Spare server address** in the window of an AmneziaWG or WireGuard
+  exit is a second way to the same server: an IP or a name, with a port of its own if it differs. When the main address
+  (the config's `Endpoint`) stops answering, the tunnel moves to the spare one without a restart — in about 2 seconds under
+  load, in about 7 when the exit is idle, — and open connections live on. The main address is asked every 3 minutes (a ping
+  past the tunnel, then a trial of 2 seconds) and less often if it keeps failing; a server that doesn't answer pings is tried
+  once an hour. While both are silent the panel tries them in turn every 10 seconds, and **If the server stops responding**
+  applies only then. The journal and Telegram say "switched to the spare one" and "is back on the server's main address". To a
+  spare address outside, the exit connects from the address in **Connect from address**. The price: one small DNS question
+  through such an exit every 5 seconds while it is idle (up to 5 MB a day). SOCKS5 exits have no spare address.
+- **Reverse exits** (#71, hehmonke). An AmneziaWG or WireGuard exit whose config has `ListenPort` and no `Endpoint` waits
+  for its server to connect: the exit's server calls this one (handy when this server can't reach it, but it can reach this
+  server). The port is opened on the server in both modes, also behind ufw; it can't be the port of a server of any protocol,
+  and the other way round. Balancing, the fallback and **Block** work as with any exit; when its server doesn't connect for
+  about three minutes, the journal and Telegram say "the exit server isn't connecting — check it", once. After an update, a
+  panel restart or an edit of the exit, the tunnel knocks at the address its server last called from, so the exit is back
+  in seconds instead of the 2–3 minutes the server would take to call again by itself. A rollback to 1.26.0
+  doesn't know such exits: their clients wait instead of going direct, and the port is closed by the rollback and by an
+  uninstall.
+  The other side too: the server can call a client of its own, AmneziaWG or WireGuard — give the client's address or name
+  and port. The server gets `Endpoint` and `PersistentKeepalive = 25` for that client without a restart; a name is looked
+  up again every minute, and a new address takes over at once, still without a restart. The client's config then has `ListenPort` and no
+  `Endpoint` — the config of a reverse exit on the other panel, or of a router with a public address. The client is an
+  ordinary client for rules, limits and traffic.
+- **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
+  answering, its fallback (another exit or Direct) took its clients over, but connections already open kept the address
+  of the old way and hung until the app gave up: a call, another VPN inside, a download — minutes. The same when the
+  exit came back. Now such connections are closed at once, and the apps connect again over the new way. Connections on their own way — other clients', other exits', sites with rules — aren't touched. With
+  the fallback **Block** there is nowhere to go, so connections wait and go on when the exit is back. With load
+  balancing only the connections of the exit that stopped are closed. The price: an app that only reads (a download
+  over TCP) notices by its own timeout, as with a way changed by hand.
+- **An exit that doesn't answer connects from a new port** (#75, #76). Some providers block not only the address of
+  the exit's server but the flow itself — the sender's address and port — and keep it blocked after the server is
+  reachable again, so the exit came back only after a restart by hand. An AmneziaWG or WireGuard exit that has been
+  silent for 3 minutes now takes a new source port, and again every 3 minutes; the tunnel isn't restarted. The journal
+  says so once per outage.
+- **A SOCKS5 exit is back about 15 seconds after its proxy**, not up to a minute: a proxy that is down is checked every
+  15 seconds. A proxy set by name is looked up again while it is down, so it is found at its new address.
+- **An exit in an internal network works with additional outgoing addresses** (#70). When the server of an exit has an
+  internal address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, or a name that leads there) and an
+  outgoing address was chosen for it or is the main one, the panel sent the tunnel to the internet from that address, and
+  it never connected. Now it goes the way the server itself goes there; **Connect from address** doesn't apply to it, and
+  an outgoing address that stops working doesn't take it down. The exit window says so.
+- **The panel tells the truth about internal addresses** (#70). An outgoing address that didn't work was called "removed
+  from the system" even when the panel had never added it. An internal incoming address was checked through the internet
+  and called "not on the server", though clients of that network connected to it; now it is "present on the server". An
+  address moved from incoming to outgoing is checked from the start.
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
@@ -430,6 +476,15 @@ findings, 2026-12-16) is worked into the items below. Most important first.
   password or the language used to drop it without a word; now the panel asks to save or discard it, as on **Server**.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
   panel answered with an error and dropped the client from the list while its access stayed.
+- **"Install the kernel module" on a server that hasn't been rebooted for a while.** Debian keeps kernel headers only for its
+  current kernels, so on a stock kernel the module failed with "a custom kernel?" (in 1.26.0 too). Now the installer and
+  **Server → AmneziaWG engine** tell the two real cases apart and give the command: a newer kernel is installed and waits for
+  a reboot (`reboot`), or the running kernel is outdated (`apt-get update && apt-get install -y linux-image-<kind>
+  linux-headers-<kind> && reboot`, with the kernel's own kind — `cloud-amd64`, `amd64`, `generic`, `aws` …). The installer
+  updates and reboots nothing by itself. With the module the headers of the kernel's kind are installed too, so the next
+  kernel update rebuilds the module by itself (checked on Debian 13: without them the module was gone after the reboot). And
+  **Install** after such an update no longer removes the module ("built but doesn't load"): it is rebuilt for the running
+  kernel.
 - **The kernel module installs even when some package source of the server doesn't answer.** An error of `apt-get
   update` in a source that has nothing to do with AmneziaWG left the server on the slower engine; now only missing
   packages stop it, and the installer names the source that doesn't answer.

@@ -111,6 +111,18 @@ def _after_exit_routing(lists_changed: tuple) -> None:
         routing.refresh_now_or_bg(refresh)           # свои сайты выхода со ссылками скачиваются в фоне
 
 
+def _reverse_port(pc: awgconf.UpstreamConf, current: int | None = None) -> None:
+    """Порт обратного выхода (PR #71; этап 3.1, часть 6а) — той же проверкой, что порты серверов (wginput.port_problem): не порт DNS,
+    не порт сервера протокола (и выключенного) и не порт другого обратного выхода (EXIT_PORTS), не занятый на хосте."""
+    if not (pc.kind == "awg" and pc.listen_port and not pc.endpoint):
+        return
+    from .. import wginput
+    from ..users import ServerManager
+    m = wginput.port_problem(pc.listen_port, current, used=wginput.udp_ports_in_use(), others=ServerManager(engine).proto_ports())
+    if m:
+        bad(m, field="config")
+
+
 @app.post("/api/upstreams")
 def add_upstream(req):
     body = req.json()
@@ -120,6 +132,7 @@ def add_upstream(req):
     with field("quic"):
         quic = checks.quic(body["quic"]) if "quic" in body else None
     pc = checks.exit_config(body.get("config", ""), strict=True)
+    _reverse_port(pc)
     with field("name"):
         name = checks.name(body.get("name"))
 
@@ -137,6 +150,9 @@ def add_upstream(req):
         with field("bind"):                     # «Подключаться с адреса» (1.25.0); пусто — основной
             if b := checks.bind(st, body.get("bind")):
                 u["bind"] = b
+        with field("spare"):                    # «Запасной адрес сервера» (#70)
+            if s := checks.spare(body.get("spare"), pc):
+                u["spare"] = s
         st["upstreams"].append(u)
         for _, rec in protos.routes(st) if body.get("make_default") else ():
             if rec["default"] in ("direct", "block"):
@@ -145,6 +161,7 @@ def add_upstream(req):
             ch = apply_exit_routing(st, u["id"], body["routing"], name) if body.get("routing") else (None, None)
         return u["id"], ch
     (uid, ch), changed = routing.mutate_paths(fn)
+    engine.exit_ports_known(store.snapshot())
     _after_exit_routing(ch)
     engine.trigger()
     return {"id": uid, **routing.reconnect(changed)}
@@ -178,6 +195,15 @@ def edit_upstream(req, uid):
     rates = _exit_rates(body)
     with field("quic"):
         quic = checks.quic(body["quic"]) if "quic" in body else None
+    pc = None
+    if body.get("config"):              # порт обратного выхода — до записи и не под замком состояния: проверка читает файлы серверов
+        pc = checks.exit_config(body["config"], strict=True)
+        u0 = Store.upstream(store.snapshot(), uid)
+        try:
+            was = (engine.parsed(u0).listen_port or None) if u0 else None
+        except awgconf.ConfigError:
+            was = None
+        _reverse_port(pc, was)
 
     def fn(st):
         u = Store.upstream(st, uid)
@@ -200,8 +226,7 @@ def edit_upstream(req, uid):
                     u["bind"] = b
                 else:
                     u.pop("bind", None)
-        if body.get("config"):
-            pc = checks.exit_config(body["config"], strict=True)
+        if pc:
             # тип выхода не меняется: у AWG и SOCKS5 разные туннели, проверки и поля — это новый выход
             try:
                 old_kind = engine.parsed(u).kind
@@ -210,6 +235,12 @@ def edit_upstream(req, uid):
             if old_kind and pc.kind != old_kind:
                 bad("err.exit_kind_change", field="config")
             u["config"] = pc.raw
+        if "spare" in body:
+            with field("spare"):
+                if s := checks.spare(body["spare"], engine.parsed(u)):
+                    u["spare"] = s
+                else:
+                    u.pop("spare", None)
         if "quota_gb" in body:
             with field("quota_action"):
                 action = checks.quota_action(st, body.get("quota_action"), uid)
@@ -235,6 +266,7 @@ def edit_upstream(req, uid):
                 return apply_exit_routing(st, uid, body["routing"], u["name"])
         return None, None
     ch, changed = routing.mutate_paths(fn)
+    engine.exit_ports_known(store.snapshot())
     _after_exit_routing(ch)
     engine.trigger()
     return {"ok": True, **routing.reconnect(changed)}

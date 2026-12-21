@@ -4,10 +4,13 @@
 репозитория).
 python3 -m unittest tests.test_v127_s31j"""
 import contextlib
+import inspect
+import io
 import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_v127_s31f as f31  # noqa: E402
 
-from app import awgconf, balance, ctflush, nftgen, srcaddr  # noqa: E402
+from app import awgconf, balance, ctflush, engine, nftgen, srcaddr  # noqa: E402
 from app.engine import common, roads, tunnels  # noqa: E402
 
 INNER = bool(os.environ.get("AWGR_S31J_INNER"))
@@ -162,6 +165,16 @@ class DropsTest(f31.UnitCase):
         self.look(st, u1=True)
         self.assertEqual(self.look(st, u1=None), [])                # перезапущен: подключается — ничего не трогать
         self.assertEqual(self.look(st, u1=True), [])
+        self.assertEqual(self.way(self.look(st, u1=False)), "-")    # упал снова — то же, что в первый раз
+
+    def test_each_protocol_has_its_own_fallback(self):
+        """«Напрямую» резерва — с основного адреса протокола клиента: у WireGuard он ещё не работает — закрыто, соединения ждут."""
+        self.e.clients[1]["proto"] = "wg"
+        st = f31.state([up(1, fallback="direct")], clients={"b": {"outbound": "up:u1"}})
+        self.look(st, u1=True)
+        with mock.patch.object(self.e, "resolve", lambda out, st, depth=0, proto=None: "block" if proto == "wg" else "direct"):
+            got = self.look(st, u1=False)
+        self.assertEqual((self.way(got), self.way(got, OTHER)), ("direct", "-"))
 
     def test_restart_of_the_panel_waits(self):
         """Выходы ещё подключаются: ни одного соединения не трогать; первый ответ — и разобраться."""
@@ -203,6 +216,9 @@ class DropsTest(f31.UnitCase):
         got = self.look(st, u1=False)
         self.assertEqual((self.way(got), got[0]["live"]), ("bal=" + A2, {"8194": A2}))
         self.assertEqual(list(self.e._drops_sni), ["up:u1"])        # и соединения посредника через него
+        self.e._drops_sni.clear()
+        self.look(st, u1=True)
+        self.assertEqual((len(self.look(st, u1=False)), list(self.e._drops_sni)), (1, ["up:u1"]))     # упал второй раз — снова
         self.e.bal = {}
         self.assertEqual(self.way(self.look(st, u2=False)), "direct")       # лежат все — «По умолчанию»
 
@@ -218,10 +234,11 @@ class DropsTest(f31.UnitCase):
         self.assertEqual(self.look(st, u1=False), [])
 
     def test_no_exits_no_questions(self):
-        self.assertEqual(self.look(f31.state([], default="direct")), [])
-        self.e.clients = []
+        was, self.e.clients = self.e.clients, []
         self.assertEqual(self.look(f31.state([up(1)]), u1=True), [])
         self.assertFalse(hasattr(self.e, "_road_was"))              # клиенты не прочитаны — разобраться, когда прочитаются
+        self.e.clients = was
+        self.assertEqual(self.look(f31.state([], default="direct")), [])
 
     def test_exit_deleted_or_switched_off(self):
         st = f31.state([up(1, fallback="direct")])
@@ -247,6 +264,27 @@ class DropsTest(f31.UnitCase):
         self.look(st, u1=True)
         self.look(st, u1=False)
         self.assertEqual(self.e._drops_sni, {})
+        st = f31.state([f31.up(1, fallback="direct")])               # выход SOCKS5: свои соединения закроет программа (_sox_drops)
+        self.run_exit(1)
+        self.look(st, u1=True)
+        self.assertEqual((len(self.look(st, u1=False)), self.e._drops_sni), (1, {}))
+
+    def test_the_pass_asks_after_the_rules(self):
+        src = inspect.getsource(engine.Engine.reconcile)
+        at = [src.index(x) for x in ("self._sync_rules(t)\n", "self._run_drops(t, st)", "self._road_drops(t, st)", "self._sox_drops(t, st)")]
+        self.assertEqual(at, sorted(at))
+
+    def test_the_answer_names_the_connections_of_socks_users(self):
+        rows = [StrayedTest.row(A1, src=s, proto=p) for s, p in ((OTHER, 6), (OTHER, 6), (OTHER, 17), (CLIENT, 6))]
+        for tell in ([OTHER], []):
+            job = {"ways": {"pols": [{"rules": [], "default": "direct"}], "who": {CLIENT: 0, OTHER: 0}, "live": {}, "marks": [], "tunnels": [A1],
+                            "tell": tell}}
+            out = io.StringIO()
+            with mock.patch.object(ctflush.socket, "socket"), mock.patch.object(ctflush, "dump", return_value=rows), \
+                    mock.patch.object(ctflush, "delete", side_effect=lambda s, e: len(e)), \
+                    mock.patch.object(sys, "stdin", io.StringIO(json.dumps(job))), contextlib.redirect_stdout(out):
+                ctflush.main()
+            self.assertEqual(json.loads(out.getvalue()), {"seen": 4, "deleted": 4, **({"gone": [[OTHER, SITE]]} if tell else {})})
 
     def test_socks_users_are_reset_by_their_program(self):
         """Приложение пользователя SOCKS5, которое только читает, узнаёт об обрыве от самой программы входа."""
@@ -457,6 +495,17 @@ class ProxyCheckTest(f31.UnitCase):
                     threading.Event().wait(0.01)
             self.assertEqual(c.call_count, asks, (ok, age))
 
+    def test_name_of_a_silent_proxy_is_asked_again(self):
+        u, r = f31.up(1), self.run_exit(1)
+        self.e.sox_alive, self.e._socks_udp = lambda *a: True, lambda *a: None
+        self.e._exit_said = self.e.trigger = mock.Mock()
+        r.started, now = time.time() - tunnels.RERESOLVE_AFTER - 1, time.time()
+        for ok, want in ((False, 1), (True, 0)):
+            self.e._socks_res["u1"] = {"ok": ok, "at": now, "ms": 1, "error": None}
+            with mock.patch.object(self.e, "_reresolve") as f:
+                self.e._socks_health(self.t, u, r, now, {}, f31.state([u]))
+            self.assertEqual([c.args[3] for c in f.call_args_list], [{"endpoint": "192.0.2.7:1080"}] * want)
+
 
 # ============================================================================================ правда об адресах сервера (Н9, Н10)
 IN, OUT = "10.0.0.2", "198.51.100.9"
@@ -489,7 +538,7 @@ class AddressTruthTest(unittest.TestCase):
         self.assertEqual((x["state"], x["removed"], x["inside"], self.t.host.removed), ("bad", True, False, [OUT]))
         self.assertEqual(self.t.events, ["ev.addr_bad"])
         self.t.host.addrs[OUT] = {"dev": "eth1", "label": "eth1"}       # человек добавил его сам
-        self.t.eng.addrs_wake(retry=[OUT])
+        self.t.eng.addr_rt()[OUT]["at"] = 0                             # прошло 15 минут: новая проверка
         self.assertIs(self.tick()[OUT]["removed"], False)
 
     def test_incoming_inside(self):
@@ -502,6 +551,15 @@ class AddressTruthTest(unittest.TestCase):
         self.assertEqual((x["state"], x["inside"], x["error"].key, self.t.host.added), ("failed", False, "addr.gone", []))
         self.t.host.addrs[IN] = {"dev": "eth1", "label": "eth1"}
         self.assertEqual(self.tick()[IN]["state"], "ok")
+
+    def test_from_incoming_to_outgoing(self):
+        """«Есть на сервере» входящего адреса — не «работает» исходящего: он проверяется с начала."""
+        self.t.host.addrs[IN] = {"dev": "eth1", "label": "eth1"}
+        self.assertEqual(self.tick(extra_hosts=[IN])[IN]["state"], "ok")
+        self.assertEqual(self.tick(extra_hosts=[], out_hosts=[IN])[IN]["state"], "bad")
+        self.t.eng.public_v4 = OUT                                      # облако: внешний адрес сервера — «уже на сервере»
+        self.assertEqual(self.tick(extra_hosts=[OUT])[OUT]["state"], "ok")
+        self.assertEqual(self.tick(extra_hosts=[], out_hosts=[OUT])[OUT]["state"], "bad")
 
     def test_incoming_that_is_not_there(self):
         """Внутренний адрес, которого на сервере нет: как раньше — проверка и «нет на сервере»."""
@@ -549,9 +607,11 @@ class TabTest(unittest.TestCase):
           await editUpstream("u1");                     // сохранённый конфиг не меняли: имя во внутренней сети
           seen.push(!EL["#u-inside"].hidden);
           put(conf("other.example.com"));
+          put(conf("10.0.0.3"));
+          for (const v of ["203.0.113.7:99", "10.0.0.4:99", ""]) { $("#u-spare").value = v; $("#u-spare").oninput(); seen.push(!EL["#u-inside"].hidden); }
           return [seen, bindHintHtml("up:u1"), bindHintHtml("up:u2") !== ""];""", {"system": {"ip": "203.0.113.5"}, "main": "", "mains": {},
                                                                                   "out": [{"ip": "198.51.100.7", "state": "ok"}]})
-        self.assertEqual(got, [[False, True, False, False, False, True, False, True, False], "", True])
+        self.assertEqual(got, [[False, True, False, False, False, True, False, True, False, True, False, True, True], "", True])
 
     def test_the_view(self):
         from app.api import state as api_state
@@ -562,6 +622,20 @@ class TabTest(unittest.TestCase):
 
 
 # ============================================================================================ настоящее ядро
+def hwaddr(dev: str) -> bytes:
+    """MAC интерфейса в сети этого потока."""
+    import fcntl
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        return fcntl.ioctl(s.fileno(), 0x8927, struct.pack("256s", dev.encode()))[18:24]       # SIOCGIFHWADDR
+
+
+def neigh(dev: str, ip: str, mac: bytes) -> None:
+    """Постоянная запись ARP: ip — за этим MAC."""
+    import sox_net
+    body = struct.pack("BBHiHBB", socket.AF_INET, 0, 0, socket.if_nametoindex(dev), 0x80, 0, 1)        # NUD_PERMANENT
+    sox_net.ask(28, sox_net.CREATE | sox_net.REPLACE, body + sox_net.attr(1, socket.inet_aton(ip)) + sox_net.attr(2, mac))   # RTM_NEWNEIGH
+
+
 def real_case():
     """Класс с настоящей дорогой — функцией, чтобы прямой прогон модуля его не находил."""
     import sox_net
@@ -580,13 +654,17 @@ def real_case():
                 x.wire(f"awgr{n}", "x0")
                 sox_net.link_up(f"awgr{n}")
                 sox_net.addr(f"awgr{n}", f"169.254.200.{n}/32")
-                sox_net.sysctl(f"net.ipv4.conf.awgr{n}.proxy_arp", 1)
+                mac = hwaddr(f"awgr{n}")
 
-                def inner(n=n, a=a):
+                def inner(n=n, a=a, mac=mac):
                     for d in ("lo", "x0"):
                         sox_net.link_up(d)
                     sox_net.addr("x0", "10.99.0.1/24")
                     sox_net.route(a + "/32", dev="x0")
+                    neigh("x0", a, mac)         # адрес туннеля — за awgrN, без proxy ARP
+                    # вопрос ARP о сайте приходит с адреса awgrN: без пути к нему его отбросит rp_filter, а он у новой сети — от системы
+                    # (у Ubuntu 2, в песочнице 0: здесь проходило, на машине GitHub — нет)
+                    sox_net.route(f"169.254.200.{n}/32", dev="x0")
                     for s in (SITE, SITE2):
                         sox_net.addr("lo", s + "/32")
                         self.serve(f"X{n}", (s, 443))

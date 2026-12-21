@@ -205,6 +205,12 @@ def udp_ports_in_use(paths=("/proc/net/udp", "/proc/net/udp6")) -> set[int]:
     return out
 
 
+# Порты обратных выходов (этап 3.1, часть 6а; revexit): их сокет слушает на хосте. Порт сервера протокола не может быть таким портом —
+# одна проверка на все протоколы и пути, и выбор свободного порта их обходит. Держит движок (каждым проходом и сразу после
+# сохранения выхода, Engine.exit_ports_known)
+EXIT_PORTS: frozenset[int] = frozenset()
+
+
 def port_problem(port, current: int | None = None, used: set[int] | None = None, others=()) -> Msg | None:
     """Порт, вписанный для сервера протокола (С9, Р6): число 1–65535, не порт DNS (system.AWG_RESERVED; STUN 3478 из
     AWG_AVOID обходит только случайный выбор порта — вписать его можно, проверка Ц, Ц1-04), не порт сервера другого
@@ -223,7 +229,7 @@ def port_problem(port, current: int | None = None, used: set[int] | None = None,
     if port in system.AWG_RESERVED:
         return Msg("srv.port_dns", port=port)
     used = udp_ports_in_use() if used is None else used
-    if port in {int(p) for p in others if p}:
+    if port in {int(p) for p in others if p} or port in EXIT_PORTS:
         return Msg("srv.port_busy", port=port)
     if port in used:
         from . import socksbox
@@ -282,7 +288,7 @@ def pick_port(avoid=(), used: set[int] | None = None) -> int:
     """Случайный свободный порт 1000–9999 с исключениями порта AmneziaWG (system.AWG_AVOID, AWG_RESERVED), не порт
     AmneziaWG и панели (avoid), не занятый на хосте ни программой, ни опубликованным портом Docker."""
     used = udp_ports_in_use() if used is None else used
-    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p}
+    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | EXIT_PORTS
     free = [p for p in range(1000, 10000) if p not in bad]
     if not free:
         raise system.SysError(Msg("sys.wg_no_port"))

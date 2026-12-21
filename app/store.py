@@ -13,7 +13,7 @@ import shutil
 import threading
 import time
 
-from . import config, dnsaddr, protos, srcaddr
+from . import config, dnsaddr, protos, revexit, srcaddr
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.store")
@@ -69,6 +69,9 @@ DEFAULT_STATE = {
     "shares": {},     # личные ссылки клиентов: токен → {pk, created}
     "cps": {},        # свои I1–I5 клиента: pk → {preset: имя шаблона | "custom", values}
     "chost": {},      # свой адрес сервера в конфиге клиента: pk → адрес из host_choices (с 1.21.0, #37)
+    # сервер сам звонит клиенту (сторона B обратного выхода, этап 3.1, часть 6б): pk → «ip|имя:порт»; "" — снято, строки Endpoint и
+    # PersistentKeepalive панели ещё в конфиге его сервера (их убирает проход — ServerManager.sync_dials)
+    "dial": {},
     # «Клиенты видят друг друга» (проверка Ф, Ф1-04): у новой установки — нет; у обновившихся поля нет — да, как раньше
     "settings": {"list_update_hours": 24, "client_to_client": False},
 }
@@ -436,7 +439,7 @@ class Store:
             if not isinstance(d, dict):
                 raise ValueError("state is not an object")
             # «Напрямую — адрес» (1.25.0): в памяти одной строкой "direct@…"; свой DNS правила — весь список в "dns"
-            return protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(d)))
+            return revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(d))))
         try:
             return load(self.path)
         except (OSError, ValueError) as e:
@@ -504,7 +507,8 @@ class Store:
             # «Напрямую — адрес» — как поймёт панель до 1.25.0: "direct" и адрес рядом (srcaddr.to_disk); в своём DNS
             # правила — только обычные адреса, DoH и DoT — рядом (dnsaddr.to_disk); «только для WireGuard» — выключенным
             # правилом и отметкой рядом (protos.to_disk)
-            json.dump(dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(state))), f, ensure_ascii=False, indent=2)
+            # обратный выход (этап 3.1, часть 6а): его резерв — «Блокировать» для прежнего выпуска, настоящий — рядом (revexit.to_disk)
+            json.dump(dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(revexit.to_disk(state)))), f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
         # прежняя версия — жёсткой ссылкой рядом (тот же файл, без копирования): её читает _read
@@ -597,7 +601,7 @@ class Store:
                         l["source"] = self._read_text(l)
                         l.pop("text", None)
                 # «Напрямую — адрес» и свой DNS правила в копии — как на диске (прежние выпуски поймут)
-                st = dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(st)))
+                st = dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(revexit.to_disk(st))))
             return st
 
     def peek(self, fn):

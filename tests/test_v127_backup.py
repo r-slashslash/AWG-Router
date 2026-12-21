@@ -23,6 +23,7 @@ sys.path.insert(0, ROOT)
 from app import awgserver, config, lists, panel, protos, system, wginput  # noqa: E402
 from app.api import backup  # noqa: E402
 from app.web import HTTPError  # noqa: E402
+from app.store import Store  # noqa: E402
 
 
 def key() -> str:
@@ -509,7 +510,13 @@ body = {"backup": b, "server": True, "server_wg": True, "server_socks": True}
 with mock.patch.object(panel.engine, "refresh_lists"):
     res = backup.restore_backup(type("R", (), {"json": lambda s, *a: body})())
 t = panel.engine.target
-print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf": t.read_file(t.conf_path),
+with mock.patch.object(lists, "_fetch", side_effect=OSError("offline")):
+    panel.engine.reconcile()
+st = panel.store.snapshot()
+# демо «отвечает» за любой туннель: куда пойдут клиенты, когда выход не отвечает (как туннель к 127.0.0.1 у настоящего) — его резерв
+panel.engine.health.update({u["id"]: {"state": "stale", "healthy": False} for u in st["upstreams"]})
+ways = {u["id"]: panel.engine.resolve("up:" + u["id"], st) for u in st["upstreams"]}
+print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf": t.read_file(t.conf_path), "ways": ways,
                   "version": __import__("app.version", fromlist=["VERSION"]).VERSION}))
 """
 
@@ -532,11 +539,18 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         lid = next(x["id"] for x in panel.store.snapshot()["lists"] if x["kind"] != "domains")
         panel.store.mutate(lambda st: (protos.set_route(st, "wg", "block"), st["routing"]["rules"].append(
             {"id": "r_only_wg", "lists": [lid], "outbound": "block", "enabled": True, "comment": "", "protos": ["wg"]})))
-        # ширина канала выхода (этап 3.1, часть 2б): прошлый выпуск её не знает — выход берёт, поле отбрасывает
-        panel.store.mutate(lambda st: st["upstreams"][0].update(width_down=300.0, width_up=50.0))
+        # ширина канала выхода (этап 3.1, часть 2б) и запасной адрес его сервера (часть 5): прошлый выпуск их не знает — выход берёт, поля
+        # отбрасывает
+        awg = next(i for i, u in enumerate(panel.store.snapshot()["upstreams"]) if "[Interface]" in u["config"])
+        panel.store.mutate(lambda st: (st["upstreams"][0].update(width_down=300.0, width_up=50.0), st["upstreams"][awg].update(spare="203.0.113.7")))
+        # обратный выход (этап 3.1, часть 6а): прошлый выпуск его конфиг не разберёт — его клиенты ждут, а не идут на его резерв «Напрямую»
+        revc = ("[Interface]\nPrivateKey = " + "a" * 42 + "A=\nAddress = 10.98.6.2/32\nListenPort = 51936\n\n[Peer]\nPublicKey = " + "b" * 42 +
+                "E=\nAllowedIPs = 0.0.0.0/0\n")
+        panel.store.mutate(lambda st: st["upstreams"].append({"id": "urev", "name": "reverse", "num": Store.free_num(st), "config": revc,
+                                                              "enabled": True, "fallback": "direct", "created": 1.0}))
         self.t.kind = self.kind0
         b = backup.make_backup()
-        self.assertEqual(b["state"]["upstreams"][0]["width_down"], 300.0)
+        self.assertEqual((b["state"]["upstreams"][0]["width_down"], b["state"]["upstreams"][awg]["spare"]), (300.0, "203.0.113.7"))
         self.assertEqual(b["panel_version"], __import__("app.version", fromlist=["VERSION"]).VERSION)
         b["server_wg"] = {"conf": "awgw0.conf", "files": {"awgw0.conf": wg_conf(), "clientsTable": wg_table()}}
         b["server_socks"] = {"conf": "socks.conf", "files": {
@@ -549,6 +563,13 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         awg = awgserver.parse(b["server"]["files"]["awg0.conf"])
         b["server"]["files"]["awg0.conf"] = b["server"]["files"]["awg0.conf"].replace(
             f"ListenPort = {awg.port}", f"ListenPort = {awg.port + 1}")      # ожидающая правка выключенного
+        # сервер звонит клиенту сам (этап 3.1, часть 6б): прошлый выпуск записи не знает, а строки клиента в конфиге сервера оставляет —
+        # звонок по последнему адресу идёт и после отката
+        dpk = awg.peers[0].public_key
+        b["state"]["dial"] = {dpk: "home.example.net:4500"}
+        sc_b = awgserver.parse(b["server"]["files"]["awg0.conf"])
+        sc_b.peer(dpk).extra = [("Endpoint", "198.51.100.4:4500"), ("PersistentKeepalive", "25")]
+        b["server"]["files"]["awg0.conf"] = sc_b.render()
         self.put_wg(wg_conf(net="10.8.3.1/24", peers=[]))
         wg0 = rd(os.path.join(self.hd, "awgw0.conf"))
         work = tempfile.mkdtemp()
@@ -577,7 +598,12 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertNotIn("rule_protos", st["settings"])
         self.assertEqual(st["routing"]["default"], new["routing"]["default"])
         self.assertEqual([(u["id"], u["name"]) for u in st["upstreams"]], [(u["id"], u["name"]) for u in new["upstreams"]])
-        self.assertFalse([k for u in st["upstreams"] for k in u if k.startswith("width")])
+        self.assertFalse([k for u in st["upstreams"] for k in u if k.startswith("width") or k == "spare"])
+        rv = next(u for u in st["upstreams"] if u["id"] == "urev")
+        self.assertEqual((rv["fallback"], out["ways"]["urev"]), ("block", "block"))      # мимо выхода — никогда
+        self.assertIn("Endpoint = 127.0.0.1:51936", rv["config"])            # конфиг разобран, копия восстановлена целиком
+        u0 = st["upstreams"][0]
+        self.assertEqual(out["ways"][u0["id"]], u0.get("fallback") or "direct")         # у обычного — его резерв, как был
         self.assertEqual(sorted(st["clients"]), sorted(new["clients"]))
         self.assertEqual(sorted(x["id"] for x in st["lists"]), sorted(x["id"] for x in new["lists"]))
         for k in ("client_dns", "client_mtu", "client_keepalive", "panel_dns", "shaping"):
@@ -593,6 +619,8 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         got = awgserver.parse(out["conf"])
         self.assertEqual(got.get("PrivateKey"), awg.get("PrivateKey"))
         self.assertEqual([x.public_key for x in got.peers], [x.public_key for x in awg.peers])
+        self.assertEqual(got.peer(dpk).extra, [("Endpoint", "198.51.100.4:4500"), ("PersistentKeepalive", "25")])
+        self.assertNotIn("dial", st)
         # сервер WireGuard прошлый выпуск не знает — его папка как была; вход SOCKS5 — тоже (раздел server_socks не читается)
         self.assertEqual(rd(os.path.join(self.hd, "awgw0.conf")), wg0)
         self.assertEqual(rd(os.path.join(sd, "socks.conf")), "[Interface]\nAddress = 10.8.6.1/24\nListenPort = 4888\n")

@@ -895,7 +895,11 @@ def router_mode(results, sc_priv) -> None:
             exit_srv.side_by_side(lambda name, good, detail="": results.append((f"3.1: {name}", good, detail)), eng, passes,
                                   SITE_NS, SITE_IP, {"awg": (CLI_NS, "awgc"), "wg": (WCLI_NS, "wgc")})
             exit_srv.road_changes(lambda name, good, detail="": results.append((f"3.1: {name}", good, detail)), eng, passes,
-                                  SITE_NS, SITE_IP, {"awg": (CLI_NS, "awgc"), "wg": (WCLI_NS, "wgc")}, (SECOND, "awgrsite0"))
+                                  SITE_NS, SITE_IP, {"awg": (CLI_NS, "awgc"), "wg": (WCLI_NS, "wgc")}, SECOND, "awgrsite0")
+            exit_srv.reverse_exits(lambda name, good, detail="": results.append((f"3.1: {name}", good, detail)), eng, passes,
+                                   SITE_NS, SITE_IP, {"awg": (CLI_NS, "awgc"), "wg": (WCLI_NS, "wgc")})
+            exit_srv.dial_clients(lambda name, good, detail="": results.append((f"3.1: {name}", good, detail)), eng, passes,
+                                  SITE_NS, SITE_IP)
             dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset)
             awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)

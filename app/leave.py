@@ -88,6 +88,18 @@ def start_input(name: str):
         return None
 
 
+def rev_drop() -> None:
+    """Обратные выходы (PR #71; этап 3.1, часть 6а): прежняя версия их конфиг не разберёт — их туннели в сети хоста (режим хоста; в
+    режиме контейнера — только оборванный переезд) и правило INPUT их порта прочь: иначе порт ждал бы звонка до перезагрузки."""
+    from . import revexit
+    from .store import Store
+    try:
+        for line in revexit.leave_host(system.HostTarget(config.AWG_IFACE or "awg0"), Store().snapshot()):
+            print(line[:1].upper() + line[1:])
+    except Exception as e:  # noqa: BLE001 — откату не мешает: туннель без панели никого никуда не ведёт
+        print(f"Could not take the reverse exits off the host: {_say(e)}")
+
+
 def _awg_setting_on() -> None:
     """Откат включил AmneziaWG — и выключатель в настройках: иначе снова вперёд на 1.27.0 выключил бы его заново, хотя
     после отката он работал (С17: «откат включает AmneziaWG»)."""
@@ -226,6 +238,7 @@ def main(argv=None) -> int:
         _awg_setting_on()
     if not a.free:
         away_drop()
+        rev_drop()
         if config.AWG_MODE == "host":
             # режим хоста: кабель входа SOCKS5, пересылка и NAT его подсети (часть 3в2) — и когда контейнера входа уже нет
             # (ниже, с контейнером, — то же): прежняя версия их не знает

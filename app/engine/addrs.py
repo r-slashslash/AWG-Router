@@ -267,8 +267,9 @@ class AddrsMixin:
             r["boot"] = boot
             changed = True
         rt = self.addr_rt()
-        for ip in list(rt):
-            if ip not in out_ips and ip not in in_ips:
+        for ip, x in list(rt.items()):
+            # убран из списка; или был входящим, который на сервере без проверки (ниже), а теперь исходящий — проверить с начала
+            if (ip not in out_ips and ip not in in_ips) or (ip in out_ips and (x.get("face") or x.get("inside"))):
                 rt.pop(ip, None)
         for ip in [ip for ip in r["last"] if ip not in out_ips and ip not in in_ips]:
             r["last"].pop(ip)                   # адрес убрали из списка: его прежнее состояние больше не нужно
@@ -402,7 +403,7 @@ class AddrsMixin:
         for ip in out_ips + in_ips:
             x = rt.get(ip) or {}
             s, at = x.get("state"), x.get("at") or 0
-            if x.get("face") or x.get("inside"):
+            if x.get("face"):
                 continue
             if s in (None, "checking") or (s == "ok" and now - at >= (ADDR_SOON if x.get("fails") else ADDR_RECHECK)) \
                     or (s == "failed" and now - at >= ADDR_RETRY):

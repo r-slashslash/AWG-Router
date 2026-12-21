@@ -29,7 +29,7 @@ on:
   schedule:
     - cron: "17 3 * * 1"
   push:                       # только задание next
-    branches: ["v[0-9]*", audit-tmp-31i-st]
+    branches: ["v[0-9]*"]
     paths: [install.sh, Dockerfile, docker-compose.yml, app/leave.py, app/uninstall.py, app/linkup.py, app/movehost.py,
             app/initserver.py, "tests/e2e/**", .github/workflows/e2e.yml]
   workflow_dispatch:

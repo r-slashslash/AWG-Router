@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, protos, routernet, socksbox, srcaddr,
+from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, protos, revexit, routernet, socksbox, srcaddr,
                 system, users, wginput)
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
@@ -227,8 +227,8 @@ def clean_backup_state(new: dict) -> dict:
     with checks.any_address():          # «Напрямую — адрес»: какие адреса есть у сервера, решает restore_state
         try:
             # и свой DNS правила с DoH/DoT, и «для кого» правила (как на диске)
-            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new):
-                new = protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new))))
+            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new) or revexit.marked(new):
+                new = revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new)))))
         except (TypeError, AttributeError, ValueError):
             pass    # поля неверного вида: проверка ниже назовёт поле, а не «внутренняя ошибка» (П57)
         return _clean_backup_state(new)
@@ -284,6 +284,8 @@ def _clean_backup_state(new: dict) -> dict:
             e["quic"] = True
         if u.get("bind") not in (None, "") and (b := at(f + ".bind", lambda: checks.bind(st, u["bind"]))):
             e["bind"] = b            # «Подключаться с адреса» (1.25.0); адрес чужого сервера снимет restore_state
+        if u.get("spare") not in (None, "") and (s := at(f + ".spare", lambda: checks.spare(u["spare"], pc))):
+            e["spare"] = s
         # свой список сайтов выхода (окно выхода): только если это список доменов из этой же
         # копии и он ещё не принадлежит другому выходу
         own = u.get("own_list")
@@ -351,6 +353,12 @@ def _clean_backup_state(new: dict) -> dict:
     # свой адрес сервера в конфиге клиента (#37); адреса, которых нет у этого сервера, снимает restore_state
     for pk, h in obj("chost").items():
         st["chost"][pk] = at(f"chost.{pk[:12]}", lambda: checks.client_key(pk) and checks.host_text(h))
+
+    # сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б): та же проверка, что у API; IPv6 — как в копии (работает
+    # ли он здесь, решает проход: на этом сервере такого звонка просто не будет). Снятое и ещё не убранное ("") копии не нужно
+    for pk, h in obj("dial").items():
+        if v := at(f"dial.{pk[:12]}", lambda: checks.client_key(pk) and checks.dial(h)):
+            st["dial"][pk] = v
 
     # свои I1–I5 клиентов
     for pk, e in obj("cps").items():

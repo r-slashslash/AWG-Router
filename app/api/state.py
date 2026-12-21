@@ -25,6 +25,7 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
     try:
         pc = engine.parsed(u)
         info = {"endpoint": pc.endpoint, "address": pc.address, "mtu": pc.mtu,
+                "listen_port": pc.listen_port or None,
                 "version": pc.version, "kind": pc.kind, "own_list": u.get("own_list"),
                 "socks_user": pc.socks.get("user") if pc.kind == "socks5" else None,
                 "quic": bool(u.get("quic")) if pc.kind == "socks5" else True,
@@ -36,6 +37,7 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
             "iface": f"{config.IFACE_PREFIX}{u['num']}", "enabled": u.get("enabled", True),
             "fallback": u.get("fallback", "direct"), "created": u.get("created"),
             "bind": u.get("bind") or "",                # «Подключаться с адреса» (1.25.0): пусто — основной
+            "spare": u.get("spare") or "",              # «Запасной адрес сервера» (#70); идёт ли по нему сейчас — в health
             "inside": engine.exit_inside(u),            # сервер во внутренней сети: исходящий адрес ни при чём (#70)
             **info, "health": engine.health.get(u["id"], {"state": "down"}), "effective": eff,
             "refs": Store.outbound_refs(st, "up:" + u["id"]),
@@ -106,6 +108,18 @@ def get_state(req):
     return {**out, **vol}
 
 
+def _dial_view(st: dict, c: dict) -> dict | None:
+    """Сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б; строка в окне клиента и пометка в боте — этап 3.2):
+    to — как вписано, at — куда звонит сейчас (None — имя ещё не разобрано), called — последнее рукопожатие («дозвонился N с назад»;
+    None — ни разу с запуска сервера)."""
+    v = (st.get("dial") or {}).get(c["public_key"])
+    if not v:
+        return None
+    host, port = awgconf.split_endpoint(v)
+    ip = engine.name_ip(host, wake=False, ask=False)
+    return {"to": v, "at": awgconf.hostport(ip, port) if ip else None, "called": (c.get("live") or {}).get("handshake") or None}
+
+
 def _state_view() -> dict:
     st = store.snapshot()
     t = engine.target
@@ -135,6 +149,7 @@ def _state_view() -> dict:
                        if bot_name and c["public_key"] in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(c["public_key"])),
             "host": engine.srv.own_host(st, c["public_key"], c.get("proto") or "awg"),
+            "dial": _dial_view(st, c),
             "policy": {"outbound": cp.get("outbound", "inherit"),
                        "rules_mode": cp.get("rules_mode", "inherit"),
                        "rules": cp.get("rules") or [], "note": cp.get("note", "")},

@@ -2,14 +2,16 @@
 этого на ходу — без перезапуска туннеля, — и что с открытыми соединениями клиентов, когда выход упал или вернулся."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import sys
+import threading
 
 from .. import awgconf, config, ctflush, nftgen, protos, srcaddr, system
 from ..i18n import Msg
 from .common import UpRT, _sha, clock, log
 from .routes import CTFLUSH
-from .tunnels import tool_of
+from .tunnels import RERESOLVE_EVERY, tool_of
 
 # с: выход не отвечает столько — новый порт отправителя, и дальше не чаще (#75, #76): режут не только адрес сервера, но и сам поток
 # (адрес и порт отправителя) — и после снятия блокировки адреса прежний порт, с которого туннель стучится без перерыва, так и не проходил
@@ -20,15 +22,86 @@ class RoadsMixin:
     """Дорога выходов и соединения, у которых она сменилась (часть Engine)."""
 
     # ------------------------------------------------------------ чьей сетью
-    def exit_inside(self, u: dict) -> bool:
+    def road_host(self, u: dict, spare: bool = False) -> tuple[str, str]:
+        """(адрес или имя сервера выхода, порт): из конфига или запасной. Нет его, он тот же или конфиг не разбирается — пусто."""
+        try:
+            pc = self.parsed(u)
+            if not pc.endpoint:                 # обратный выход (PR #71): дороги к серверу нет — сервер звонит сам
+                return "", ""
+            host, port = awgconf.split_endpoint(pc.endpoint)
+            two = awgconf.spare_endpoint(u.get("spare") or "", port) if spare else ("", "")
+        except awgconf.ConfigError:             # конфиг не разбирается: выход и так не запустится
+            return "", ""
+        return (host, port) if not spare else two if two != (host, port) else ("", "")
+
+    def reverse(self, u: dict) -> bool:
+        """Обратный выход (PR #71; этап 3.1, часть 6а): его сервер звонит сам — ни своей дороги, ни адреса подключения, ни нового
+        порта отправителя у него нет (порт — тот, на который звонят)."""
+        try:
+            pc = self.parsed(u)
+        except awgconf.ConfigError:
+            return False
+        return bool(pc.kind == "awg" and pc.listen_port and not pc.endpoint)
+
+    def exit_inside(self, u: dict, spare: bool = False) -> bool:
         """Сервер выхода — в частной сети (#70: внутренняя сеть провайдера, сеть Docker этой машины): туннель идёт туда дорогой самой
         системы, без метки исходящего адреса, и от него не зависит — путь исходящего адреса ведёт только в интернет. Имя — по
         последнему разбору (_ep_ip: запуск выхода, _reresolve); ещё не разобрано — как раньше, с адреса."""
-        try:
-            host = awgconf.split_endpoint(self.parsed(u).endpoint)[0]
-        except awgconf.ConfigError:             # конфиг не разбирается: выход и так не запустится
-            return False
+        host = self.road_host(u, spare)[0]
         return srcaddr.private(srcaddr.ipv4(host) or (getattr(self, "_ep_ip", None) or {}).get(host))
+
+    def road_ok(self, st: dict, u: dict, spare: bool) -> bool:
+        """С этой дороги выход может подключиться: с адреса системы и к серверу во внутренней сети — всегда, с исходящего адреса — если тот
+        работает и его путь стоит (иначе туннель стучится в никуда: маршрут адреса — unreachable)."""
+        b = srcaddr.bind_of(st, u)
+        if b == srcaddr.SYSTEM or self.exit_inside(u, spare) or self.reverse(u):
+            return True
+        return isinstance(self.direct_out(srcaddr.PFX + b, st), nftgen.Addr)
+
+    def road_mark(self, st: dict, u: dict, spare: bool) -> int:
+        """Метка внешних пакетов туннеля выхода («Подключаться с адреса»): 0 — адрес системы (и к серверу во внутренней сети,
+        exit_inside), иначе метка адреса."""
+        b = srcaddr.bind_of(st, u)
+        if b == srcaddr.SYSTEM or self.exit_inside(u, spare) or self.reverse(u):
+            return 0
+        k = self.addr_slot(b)
+        if not k:                       # адресов больше, чем номеров: не бывает (srcaddr.OUT_HOSTS_MAX = ADDR_MAX)
+            raise system.SysError(Msg("addr.no_slot", addr=b))
+        return nftgen.addr_mark(k)
+
+    def road_addr(self, u: dict, spare: bool) -> str:
+        """«ip:порт» дороги; пусто — её нет или имя ещё не разобрано. Имя разбирается в фоне, не чаще раза в RERESOLVE_EVERY: ответ — к
+        следующему взгляду, а пока — прежний."""
+        host, port = self.road_host(u, spare)
+        if not host:
+            return ""
+        ip = self.name_ip(host, wake=False)
+        return awgconf.hostport(ip, port) if ip else ""
+
+    def name_ip(self, host: str, wake: bool = True, ask: bool = True) -> str:
+        """Адрес имени: IP — сам он; имя разбирается в фоне, не чаще раза в RERESOLVE_EVERY, ответ — к следующему взгляду, а пока —
+        прежний ("" — ещё ни разу). Одно на дорогу выхода (запасной адрес, #70) и на клиента, которому сервер звонит сам (сторона B
+        обратного выхода, этап 3.1, часть 6б). wake — адрес сменился: проход сразу (он и перепишет конфиг сервера), а не через минуту;
+        ask=False — только то, что уже известно (опрос страницы разбор не начинает)."""
+        try:
+            return str(ipaddress.ip_address(host))
+        except ValueError:
+            pass
+        known, asked = self.__dict__.setdefault("_ep_ip", {}), self.__dict__.setdefault("_ep_asked", {})
+        if ask and clock() - asked.get(host, -RERESOLVE_EVERY) >= RERESOLVE_EVERY:
+            asked[host] = clock()
+
+            def run():
+                try:
+                    ip = awgconf.resolve_host(host)
+                except awgconf.ConfigError as e:
+                    log.info("%s", e)
+                    return
+                was, known[host] = known.get(host), ip
+                if wake and ip != was:
+                    self.trigger()
+            threading.Thread(target=run, name="road-name", daemon=True).start()
+        return known.get(host) or ""
 
     @staticmethod
     def up_hash(pc: awgconf.UpstreamConf, mark: int) -> str:
@@ -44,17 +117,18 @@ class RoadsMixin:
 
     def _move_road(self, t: system.Target, r: UpRT, pc: awgconf.UpstreamConf, addr: str, mark: int) -> None:
         """Другой адрес сервера у работающего туннеля, без перезапуска: соединения клиентов живут, пока живы обе дороги. Метка — с
-        какого адреса подключаться — вместе с ним: во внутреннюю сеть она увела бы в интернет."""
+        какого адреса подключаться — вместе с ним: во внутреннюю сеть она увела бы в интернет. Отпечаток (conf_hash) — дело того, кто
+        зовёт: он по основной дороге, и запасная его не меняет."""
         road = [] if mark == r.mark else ["fwmark", f"{mark:#x}"]
-        t.ns([tool_of(r), "set", r.iface, *road, "peer", pc.peer_public_key, "endpoint", addr], timeout=15)
-        r.mark, r.conf_hash = mark, self.up_hash(pc, mark)
+        t.ns([tool_of(r), "set", r.iface, *road, "peer", pc.peer_public_key, "endpoint", addr], timeout=10)
+        r.mark = mark
 
     # ------------------------------------------------------------ новый порт отправителя
     def _fresh_port(self, t: system.Target, u: dict, r: UpRT, alive: bool, fell: bool) -> None:
         """Выход не отвечает — подключаться с нового порта (PORT_EVERY). Туннель не перезапускается: перезапущенный полминуты
         «подключается», и клиенты, которые уже идут по резерву, сидели бы это время без связи. fell — работал и перестал: он и так
         молчал дольше PORT_EVERY (возраст рукопожатия) — новый порт сразу. Событие — одно на простой."""
-        if alive:
+        if alive or getattr(r, "rev", False):    # у обратного выхода порт — тот, на который звонит его сервер
             r.silent = None
             return
         now = clock()
@@ -126,6 +200,7 @@ class RoadsMixin:
         moved = {k for k, w in ways.items() if was.get(k) != w}
         left = {m for m, a in had.items() if live.get(m) != a}
         if not moved and not left:
+            self._road_was = ways, live         # вернулся той же дорогой — запомнить и это: упадёт снова, его соединения закрыть
             return
         pols, who, seen = [], {}, {}
         for c in self.clients:
