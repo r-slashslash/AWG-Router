@@ -101,11 +101,13 @@ LOWAT, LOWAT_FAST = 65_536, 262_144  # неотправленного в сок�
                                   # сервера. Мало — с начала: ядро растит окно по тому, как быстро мы читаем первые порции, и
                                   # медленному клиенту набирало мегабайты; быстрому — столько, чтобы не ждал нас
 FAST = 6_000_000                  # быстрый — от стольких байт/с (и пока не стал вчетверо медленнее)
+SLIM, SLIM_FAST = 16_384, 1_000_000  # открылось, когда на каждого меньше tcpmem.KEEP (полторы сотни соединений на 1 ГБ), — клиенту
+                                  # неотправленного столько, пока он не забирает быстрее: триста нечитающих держали 37 МБ, теперь 11
 PIPE = 262_144                    # байт за раз через канал ядра
 PIPES_FREE = 64                   # пустых каналов в запасе
 HELD_MAX = 16 << 20               # байт во всех каналах, чья другая сторона не читает: больше — читать мелко
-HELD_PIECE = 16_384
 COPY_MAX = 65_536                 # за раз, когда канала ядра не дали
+LOOK_EVERY = 60.0                 # с: приложение не читает — как часто смотреть, цел ли сайт (как у посредника и входа SOCKS5)
 RST_WAIT, RST_POLL = 30.0, 0.5    # остаток после обрыва: столько ждём, пока он доходит, и как часто смотрим
 PORTION = 0.005                   # порция предела скорости, с
 PORTION_MIN, PORTION_MAX = 4096, 65_536
@@ -131,6 +133,7 @@ LOG_EVERY = 60.0                  # одна и та же беда выхода 
 BEAT_STALE = 5.0                  # поток UDP стоит дольше — пульса нет
 
 SO_MARK = 36
+TCP_CLOSE = 7                     # tcp_info.tcpi_state
 TCP_NOTSENT_LOWAT = 25            # в модуле socket есть не у каждого Python
 IP_TRANSPARENT, IP_RECVORIGDSTADDR = 19, 20
 IPV6_TRANSPARENT, IPV6_RECVORIGDSTADDR = 75, 74
@@ -409,13 +412,14 @@ class Pipes:
 class Pump:
     """Одна сторона соединения: src → канал ядра → dst. Читает, только когда прежнее ушло."""
     __slots__ = ("s", "i", "src", "dst", "sfd", "dfd", "gates", "step", "lent", "pipe", "n", "eof", "blocked", "dead", "busy", "on",
-                 "held", "done", "fast")
+                 "held", "done", "fast", "slim", "miss", "nap")
 
     def __init__(self, s: "Session", i: int, src: socket.socket, dst: socket.socket):
         self.s, self.i, self.src, self.dst = s, i, src, dst
         self.sfd, self.dfd = src.fileno(), dst.fileno()
         self.gates, self.step, self.lent, self.pipe, self.n = (), 0, None, None, 0
-        self.eof = self.blocked = self.dead = self.busy = self.on = self.held = self.done = self.fast = False
+        self.eof = self.blocked = self.dead = self.busy = self.on = self.held = self.done = self.fast = self.slim = False
+        self.miss, self.nap = 0, None         # сколько раз подряд «готов», а места нет, и таймер вместо готовности (tcpmem.nap)
 
     # --- очередь предела скорости ---
     def again(self) -> None:
@@ -454,7 +458,7 @@ class Pump:
             return 0
         prog = self.s.prog
         if not self.fast:
-            most = min(most, LOWAT if prog.held < HELD_MAX else HELD_PIECE)
+            most = min(most, SLIM if self.slim or prog.held >= HELD_MAX else LOWAT)
         if self.pipe is None:
             try:
                 self.pipe = prog.pipes.take()
@@ -551,15 +555,28 @@ class Pump:
         if k:
             self.got(k)
         if k < n:
+            self.miss = 0 if k else self.miss + 1
             self.block()
         return k
 
     def block(self) -> None:
+        """Места в сокете нет — ждать его готовности, а если она обманывает — по часам."""
         if not self.blocked:
             self.blocked = True
             self.s.prog.held += self.n
             self.deaf()
+        self.awake()
+        pause = tcpmem.nap(self.miss)
+        if pause is None:
             LOOP.add_writer(self.dfd, self.flush)
+        else:
+            self.nap = LOOP.call_later(pause, self.flush)
+
+    def awake(self) -> None:
+        if self.nap is not None:
+            self.nap.cancel()
+            self.nap = None
+        LOOP.remove_writer(self.dfd)
 
     def flush(self) -> None:
         was = self.n
@@ -569,6 +586,7 @@ class Pump:
             except (BlockingIOError, InterruptedError):
                 if self.blocked:
                     self.s.prog.held -= was - self.n
+                self.miss = 0 if self.n < was else self.miss + 1
                 self.block()
                 return
             except OSError:
@@ -577,10 +595,12 @@ class Pump:
                 self.s.broken(self.dst)
                 return
         self.give()
+        if was:
+            self.miss = 0
         if self.blocked:
             self.blocked = False
             self.s.prog.held -= was
-            LOOP.remove_writer(self.dfd)
+            self.awake()
             self.listen()
         if self.eof and not self.done:
             self.done = True
@@ -600,7 +620,7 @@ class Pump:
         if self.blocked:
             self.blocked = False
             self.s.prog.held -= self.n
-            LOOP.remove_writer(self.dfd)
+            self.awake()
         self.give()
         self.n = 0
 
@@ -670,6 +690,9 @@ class Session:
     def run(self) -> None:
         self.pumps = (Pump(self, 0, self.cli, self.px), Pump(self, 1, self.px, self.cli))
         self.set_gates()
+        if self.prog.ceil.share() < tcpmem.KEEP:
+            self.pumps[1].slim = True
+            self.lowat(self.pumps[1], SLIM)
         first, self.first = self.first, b""
         if first:
             self.pumps[0].push(first)
@@ -684,10 +707,19 @@ class Session:
         """Скорость стороны i за последний просмотр (tcpmem): быстрой — порции и запас неотправленного больше."""
         if i < len(self.pumps):
             p = self.pumps[i]
-            if not p.dead and p.fast != (rate > (FAST / 4 if p.fast else FAST)):
+            if p.dead:
+                return
+            if p.slim and rate > SLIM_FAST:
+                p.slim = False
+                self.lowat(p, LOWAT)
+            if p.fast != (rate > (FAST / 4 if p.fast else FAST)):
                 p.fast = not p.fast
-                with contextlib.suppress(OSError):
-                    p.dst.setsockopt(socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, LOWAT_FAST if p.fast else LOWAT)
+                self.lowat(p, LOWAT_FAST if p.fast else LOWAT)
+
+    @staticmethod
+    def lowat(p: Pump, n: int) -> None:
+        with contextlib.suppress(OSError):
+            p.dst.setsockopt(socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, n)
 
     def half(self) -> None:
         self.halves += 1
@@ -1677,7 +1709,7 @@ class Program:
         self.ceil = tcpmem.Ceiling(LOOP.call_later, self.conf.tcp_mem)
         self.udp = UdpLoop(self)
         self.st = dict(accepted=0, refused=0, stray=0, fd_full=0, cut=0, reloads=0, taken=0, joined=0)
-        self._ctl, self._hand, self._spare, self._tasks, self._beat = None, None, [], set(), None
+        self._ctl, self._hand, self._spare, self._tasks, self._beat, self._look = None, None, [], set(), None, None
         self.said: dict[str, float] = {}      # строка журнала → когда написана
         self.born = time.monotonic()
 
@@ -1699,7 +1731,18 @@ class Program:
         self.udp.start()
         failed = self.apply(self.conf)[1]
         self.beat()
+        self._look = LOOP.call_later(LOOK_EVERY, self.look)
         return failed
+
+    def look(self) -> None:
+        """Заметить обрыв там, где его не видно: приложение перестало читать, а сайт тем временем оборвал — его сокет не читается, пока
+        не ушло прежнее (Щ2.15; как socksinput.Server.look). Дальше — как при любом обрыве: остаток, потом сброс."""
+        self._look = LOOP.call_later(LOOK_EVERY, self.look)
+        for ex in self.exits.values():
+            for s in list(ex.sessions):
+                p = next((p for p in s.pumps if p.blocked and s.lost is None and gone(p.src)), None)
+                if p is not None:
+                    s.broken(p.src)
 
     def close(self) -> None:
         for p in self.ports.values():
@@ -1720,8 +1763,8 @@ class Program:
             self.udp.join(3)
         self.udp.shut()
         self.ports = {}
-        if self._beat is not None:
-            self._beat.cancel()
+        for h in filter(None, (self._beat, self._look)):
+            h.cancel()
         for sk in filter(None, (self._ctl, self._hand)):
             LOOP.remove_reader(sk.fileno())
             sk.close()
@@ -2079,6 +2122,14 @@ class Program:
             return {"ok": True, "cut": self.cut([self.exits[u] for u in req.get("exits") or [] if u in self.exits],
                                                 map(str, req.get("clients") or []), pairs)}
         return {"ok": False, "error": f"unknown op {op!r}"}
+
+
+def gone(s: socket.socket) -> bool:
+    """Соединения больше нет: другая сторона его оборвала (или ядро не дождалось ответа)."""
+    try:
+        return s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSE
+    except OSError:
+        return True
 
 
 def peer_uid(c: socket.socket) -> int:

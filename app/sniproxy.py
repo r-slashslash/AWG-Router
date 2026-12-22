@@ -408,16 +408,22 @@ class Relay:
                     self.ceil.add(self)
                 self.at = time.monotonic()
                 # Канал опустошается до следующего чтения: так EAGAIN при чтении означает только пустой сокет.
+                miss = 0
                 while n:
                     try:
                         k = os.splice(rp, dst.fileno(), n, flags=SPLICE_FLAGS)
                     except BlockingIOError:
-                        await _ready(dst.fileno(), True)
+                        miss += 1
+                        if (pause := tcpmem.nap(miss)) is None:
+                            await _ready(dst.fileno(), True)
+                        else:
+                            await asyncio.sleep(pause)
                         continue
                     except OSError as e:
                         raise Broken(1 - i, e) from None
                     n -= k
                     self.sent += k
+                    miss = 0
         finally:
             os.close(rp)
             os.close(wp)
