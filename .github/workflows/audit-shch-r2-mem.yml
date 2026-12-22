@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-22.04"]') }}
-        what: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["probe-new", "probe-old"]' || '["crowd-new", "sni", "down-new", "down-old"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["probe-new1", "probe-new2", "probe-new3", "probe-new4", "probe-new5", "probe-new6"]' || '["crowd-new", "sni", "down-new", "down-old"]') }}
     name: ${{ matrix.what }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -40,7 +40,7 @@ jobs:
               for c in 300; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,vanished" SMALLBUF=3 ROADS=40/20 GROUPS31=slow PROGS=new; done
               ;;
             probe-*) [ "$WHAT" = probe-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
-              go CODE="$CODE" PARTS=0.3 SMALLBUF=3 ROADS=40/20,120/20 MEMK=8,32,100,300 GROUPS31=mem PROGS=new; go CODE="$CODE" PARTS=0.3 SMALLBUF=3 ROADS=120/20 MEMK=32,100 GROUPS31=mem PROGS=new ;;
+              for i in 1 2; do go CODE="$CODE" PARTS=0.3 SMALLBUF=3 ROADS=40/20,120/20 MEMK=100 GROUPS31=mem PROGS=new; done ;;
             down-*) [ "$WHAT" = down-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
               for i in 1 2; do go CODE="$CODE" SMALLBUF=3 ROADS=40/20,120/20 MEMK=8,32,100,300 GROUPS31=mem PROGS=new; done ;;
             sni) for c in 30 60 100 30 60 100; do go CROWD=$c CROWDHOW="stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=sni; done ;;
