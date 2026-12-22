@@ -597,7 +597,8 @@ class Pump:
     запаса (Pipes) только на время передачи: взят при чтении, отдан, когда всё прочитанное дошло (Н27). Размер канала —
     какой даст ядро: каналы считаются пределом пользователя (pipe-user-pages-soft), и большой канал на соединение быстро
     его исчерпал бы. Канала не дали (дескрипторы кончились) — байты идут через буфер программы (copy)."""
-    __slots__ = ("s", "i", "src", "dst", "sfd", "dfd", "pipe", "rp", "wp", "cap", "n", "eof", "blocked", "done", "fast")
+    __slots__ = ("s", "i", "src", "dst", "sfd", "dfd", "pipe", "rp", "wp", "cap", "n", "eof", "blocked", "done", "fast",
+                 "miss", "nap")
 
     def __init__(self, s: "Session", i: int, src: socket.socket, dst: socket.socket):
         self.s, self.i, self.src, self.dst, self.fast = s, i, src, dst, False
@@ -607,6 +608,7 @@ class Pump:
         self.pipe = None
         self.rp = self.wp = -1
         self.cap = 0
+        self.miss, self.nap = 0, None         # сколько раз подряд «готов», а места нет, и таймер вместо готовности (tcpmem.nap)
 
     def start(self) -> None:
         self.s.loop.add_reader(self.sfd, self.on_read)
@@ -621,7 +623,7 @@ class Pump:
         loop = self.s.loop
         loop.remove_reader(self.sfd)
         if self.blocked:
-            loop.remove_writer(self.dfd)
+            self._awake()
         self._give(self.n == 0)
         self.n = 0
 
@@ -690,11 +692,27 @@ class Pump:
         if k:
             self.s.got(self.i, k)
         if k < n and not self.blocked:
-            self.blocked = True
+            self.blocked, self.miss = True, 0 if k else self.miss + 1
             self.s.loop.remove_reader(self.sfd)
+            self._wait()
+
+    def _wait(self) -> None:
+        """Места в сокете нет — ждать его готовности, а если она обманывает — по часам."""
+        self._awake()
+        pause = tcpmem.nap(self.miss)
+        if pause is None:
             self.s.loop.add_writer(self.dfd, self.flush)
+        else:
+            self.nap = self.s.loop.call_later(pause, self.flush)
+
+    def _awake(self) -> None:
+        if self.nap is not None:
+            self.nap.cancel()
+            self.nap = None
+        self.s.loop.remove_writer(self.dfd)
 
     def flush(self) -> None:
+        was = self.n
         while self.n:
             try:
                 k = os.splice(self.rp, self.dfd, self.n, flags=SPLICE_FLAGS)
@@ -703,16 +721,19 @@ class Pump:
                     self.blocked = True
                     if not self.eof:
                         self.s.loop.remove_reader(self.sfd)
-                    self.s.loop.add_writer(self.dfd, self.flush)
+                self.miss = 0 if self.n < was else self.miss + 1
+                self._wait()
                 return
             except OSError:
                 self.s.broken(self.dst)
                 return
             self.n -= k
         self._give(True)                  # всё дошло — канал в запас: молчащее соединение его не держит (Н27)
+        if was:
+            self.miss = 0
         if self.blocked:
             self.blocked = False
-            self.s.loop.remove_writer(self.dfd)
+            self._awake()
             if not self.eof:
                 self.s.loop.add_reader(self.sfd, self.on_read)
         if self.eof and not self.done:

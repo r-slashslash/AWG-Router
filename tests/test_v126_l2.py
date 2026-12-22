@@ -690,7 +690,7 @@ class HostNatAfterFlushTest(unittest.TestCase):
         call = src.index('if t.kind == "host" and not system.awg_is_off(t) and \\\n                        (flushed or '
                          '(fresh and t.is_up() and not getattr(t, "starting", bool)())):\n                    '
                          'self._host_nat_back(t)')
-        self.assertLess(src.index('t.ns(["nft", "-f", path], timeout=60)', a), call)      # после удачного применения
+        self.assertLess(src.index('self._put_rules(t, st, path, text)', a), call)      # после удачного применения
         self.assertLess(call, src.index("self._save_hold(t, st)", call))
 
 

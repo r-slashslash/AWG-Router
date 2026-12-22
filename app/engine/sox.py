@@ -28,6 +28,7 @@ SOX_START = 3.0          # с: столько проход ждёт, пока з
 SOX_ASK = 2.0            # с: ответ программы на вопрос панели
 SOX_PAIRS_MAX = 512      # портов «выход, ограничение правила»; больше — такое правило на выходе SOCKS5 без своего ограничения
 PORT_BAD_SECS = 600      # с: порт занят другой программой — столько его не пробовать
+CUT_PART = 2500          # пар «клиент, сайт» в одной просьбе оборвать: больше программа за раз не примет (Щ2.03)
 PROBE = "awgr_probe"     # таблица nftables на миг проверки (sox_probe)
 TCP_MEM = "/proc/sys/net/ipv4/tcp_mem"
 
@@ -40,6 +41,11 @@ def tcp_mem(path: str = TCP_MEM) -> list[int] | None:
     except (OSError, ValueError):
         return None
     return v if len(v) == 3 and all(x > 0 for x in v) else None
+
+
+def _no_cuts() -> dict:
+    """Что осталось оборвать в программе: выходы целиком, пары «клиент, сайт»; who, udp — чьи записи потом проверить (_sox_stray)."""
+    return {"exits": set(), "conns": set(), "who": set(), "udp": False}
 
 
 def input_rule(t: system.Target, op: str) -> None:
@@ -144,6 +150,28 @@ class SoxMixin:
                 out |= {(uid, lim[0]) for uid in r["balance"] if uid in ids.values()}
         return {x for x in out if x[0]}
 
+    def _sox_shared(self, t: system.Target, st: dict, pairs: set) -> frozenset[int]:
+        """Чьи пределы скорости надо делить с ядром (share.py): правило ведёт и в выход SOCKS5, и мимо него — через туннель или
+        «Напрямую». Ведёт только в SOCKS5 — предел целиком у программы."""
+        ours, mine = {j for _, j in pairs}, {u["num"] for u in st["upstreams"] if u["id"] in self.sox_runs()}
+        if not ours or not self.share_allowed(t):
+            return frozenset()
+        out = set()
+        gp, cps = self._policies(st)
+        for p in [gp, *cps.values()]:
+            for (_, o), j in [*zip(p["rules"], p.get("lims") or ()), *zip(p["domain"], p.get("dlims") or ())]:
+                if j in ours and j not in out:
+                    eff = self.resolve(o, st) if isinstance(o, str) else o
+                    if eff != "block" and not (isinstance(eff, int) and int(eff) in mine):
+                        out.add(j)
+        lims, runs = self.rule_limits(st), self.sox_runs()
+        own = [(pk, r) for pk, c in st["clients"].items() if c.get("rules_mode") == "custom" for r in c.get("rules") or []]
+        for pk, r in [(None, r) for r in st["routing"]["rules"]] + own:
+            lim = lims.get(self.rule_group(r, pk, pk is not None)) if r.get("balance") and r.get("id") else None
+            if lim and lim[0] in ours and any(uid not in runs for uid in r["balance"]):
+                out.add(lim[0])
+        return frozenset(out)
+
     def _sox_assign(self, exits: dict, pairs: set) -> dict[tuple[str, int | None], int]:
         """Порты программы: {(выход, номер ограничения | None): порт}. Порт остаётся за своей парой, пока она есть. Ушедшая пара
         держит его ещё один проход (без предела): прежние правила nftables ведут туда до конца этого. Порт прошлого прохода другой
@@ -175,13 +203,14 @@ class SoxMixin:
     def _sox_conf(self, t: system.Target, st: dict, exits: dict) -> dict:
         pairs = self._sox_pairs(st)
         ports = self._sox_assign(exits, pairs)
+        self._shared = self._sox_shared(t, st, pairs)
         if config.DRY_RUN:
             return {}
         rates = self.limit_rates(st) if pairs else {}
         lims = sorted({j for _, j in ports if j is not None})
         mem = tcp_mem()
         return {"version": 1, "beat": SOX_BEAT, "cc": "bbr", **({"tcp_mem": mem} if mem else {}), "exits": exits,
-                "limits": {str(j): {"down": rates[j][0], "up": rates[j][1]} for j in lims},
+                "limits": {str(j): {"down": rates[j][0], "up": rates[j][1], **({"shared": True} if j in self._shared else {})} for j in lims},
                 "nets": sorted(self.own_nets(t)),
                 "listen": [{"port": p, "exit": uid, "lim": None if j is None else str(j)} for (uid, j), p in ports.items()]
                 + [{"port": p, "exit": uid, "lim": None} for p, uid in self._sox_late.items()]}
@@ -196,7 +225,7 @@ class SoxMixin:
             if d:
                 self._stop_sox()
                 self._sox_input(t, "del")
-            self._sox_retry, self._sox_ports, self._sox_late = 0.0, {}, {}
+            self._sox_retry, self._sox_ports, self._sox_late, self._shared = 0.0, {}, {}, frozenset()
             return
         if d and (d.key != t.key or d.proc.poll() is not None or self._sox_hung()):
             if d.key == t.key:
@@ -308,6 +337,28 @@ class SoxMixin:
                 log.info("SOCKS5 exits: no answer to %s: %s", msg.get("op"), e)
             return None
 
+    _lost_seen: tuple = (None, {})            # (запуск программы, что она говорила в прошлый раз)
+    _lost: dict = {"outs": {}, "rules": {}}   # вычесть из трафика выходов — {(адрес клиента, интерфейс выхода): байт} — и правил:
+                                              # {(адрес клиента, номер правила): байт}
+
+    def _sox_lost(self, st: dict) -> None:
+        """Сколько UDP от клиентов программа выбросила с прошлого раза (сверх предела скорости, прокси без UDP): ядро считает пакеты
+        клиента на входе, ещё до неё, и в трафик и месячный лимит шло то, что никуда не ушло (Щ2.12)."""
+        got = self.sox_ask({"op": "lost"}, quiet=True) if self.sox else None
+        if not got or not isinstance(got.get("lost"), list):
+            return
+        num = {u["id"]: f"{config.IFACE_PREFIX}{u['num']}" for u in st["upstreams"]}
+        now = {(ip, uid, slot): n for ip, uid, slot, n in got["lost"]}
+        was = self._lost_seen[1] if self._lost_seen[0] == got["born"] else {}
+        self._lost_seen = (got["born"], now)
+        outs, rules = dict(self._lost["outs"]), dict(self._lost["rules"])
+        for (ip, uid, slot), n in now.items():
+            if (n := n - was.get((ip, uid, slot), 0)) > 0:
+                for d, k in ((outs, (ip, num.get(uid))), (rules, (ip, slot))):
+                    if k[1] is not None:
+                        d[k] = d.get(k, 0) + n
+        self._lost = {"outs": outs, "rules": rules}
+
     def _sox_input(self, t: system.Target, op: str) -> None:
         """Входящие соединения программы в файрволе хоста (input_rule)."""
         input_rule(t, op)
@@ -366,31 +417,81 @@ class SoxMixin:
         was, self._sox_on = getattr(self, "_sox_on", set()), now
         return {uid for uid in was - now if uid in runs}
 
-    def _cut_sox(self, job: dict, exits) -> bool:
+    def _cut_sox(self, t: system.Target, job: dict, exits) -> bool:
         """Оборвать в программе соединения, чей путь сменился: какие — решает то же правило, что у записей conntrack (ctflush.changed),
         exits — все через эти выходы. После новых правил и ctflush: приложение подключится заново уже новым путём. Программа не
-        ответила (→ False) — следующий проход (_sox_todo, _sox_jobs)."""
-        todo = self.__dict__.setdefault("_sox_todo", {"exits": set(), "conns": set()})
+        ответила (→ False) — следующий проход (_sox_todo, _sox_jobs). И вопрос, и просьба — частями: все соединения большого
+        сервера в одну строку не помещаются, и не обрывалось бы ни одного (Щ2.03)."""
+        todo = self.__dict__.setdefault("_sox_todo", _no_cuts())
         todo["exits"] |= set(exits)
         clients = sorted({*job.get("clients", ()), *job.get("quic", ())})
         if self.sox is None or config.DRY_RUN:
-            self._sox_todo = {"exits": set(), "conns": set()}
+            self._sox_todo = _no_cuts()
             return True
+        n = 0
+        if todo["exits"]:                       # выход целиком — раньше списка и независимо от него
+            n = self._sox_cut_part(todo, {"exits": sorted(todo["exits"])})
+            if n is None:
+                self._sox_keep(job if clients else None)
+                return False
+            todo["who"] |= {c["ip"] for c in self.clients if c.get("ip")}
+            todo["exits"] = set()
         if clients:
-            got = self.sox_ask({"op": "conns", "clients": clients})
-            if got is None:
-                self._sox_jobs = [*getattr(self, "_sox_jobs", []), job][-8:]
+            rows = self._sox_conns(clients)
+            if rows is None:
+                self._sox_keep(job)
                 return False
-            rows = [{"src": c, "dst": s, "proto": proto, "dport": port,
-                     "mark": ctflush.QUIC_CT_BIT if proto == socket.IPPROTO_UDP else 0} for c, s, _, proto, port in got["conns"]]
             todo["conns"] |= {(e["src"], e["dst"]) for e in ctflush.changed({k: v for k, v in job.items() if k != "who"}, rows)}
-        if todo["exits"] or todo["conns"]:
-            got = self.sox_ask({"op": "cut", "exits": sorted(todo["exits"]), "conns": sorted(map(list, todo["conns"]))})
-            if got is None:
+        while todo["conns"]:
+            part = sorted(todo["conns"])[:CUT_PART]
+            k = self._sox_cut_part(todo, {"conns": list(map(list, part))})
+            if k is None:
                 return False
-            log.info("SOCKS5 exits: connections with a new path: %s cut", got.get("cut"))
-            self._sox_todo = {"exits": set(), "conns": set()}
+            n += k
+            todo["who"] |= {src for src, _ in part}
+            todo["conns"].difference_update(part)
+        if n:
+            log.info("SOCKS5 exits: connections with a new path: %s cut", n)
+        self._sox_todo = _no_cuts()
+        if todo["udp"] and todo["who"]:
+            self._sox_stray(t, todo["who"])
         return True
+
+    def _sox_keep(self, job: dict | None) -> None:
+        """Программа не ответила: смены пути — следующему проходу."""
+        if job:
+            self._sox_jobs = [*getattr(self, "_sox_jobs", []), job][-8:]
+
+    def _sox_conns(self, clients: list[str]) -> list[dict] | None:
+        """Открытые соединения этих клиентов у программы — как записи conntrack, для ctflush.changed. None — не ответила."""
+        rows, after = [], None
+        while True:
+            got = self.sox_ask({"op": "conns", "clients": clients, **({"after": after} if after else {})})
+            if got is None:
+                return None
+            rows += [{"src": c, "dst": s, "proto": proto, "dport": port,
+                      "mark": ctflush.QUIC_CT_BIT if proto == socket.IPPROTO_UDP else 0} for c, s, _, proto, port in got["conns"]]
+            if not got.get("more") or not got["conns"]:
+                return rows
+            after = got["conns"][-1]
+
+    def _sox_cut_part(self, todo: dict, what: dict) -> int | None:
+        """Одна просьба оборвать → сколько соединений TCP. todo["udp"] — закрыт хоть один живой поток UDP; просьба без ответа могла
+        и сделаться, и тогда в следующий раз закрывать уже нечего — тоже «да»."""
+        got = self.sox_ask({"op": "cut", "exits": [], "conns": [], **what})
+        if got is None:
+            todo["udp"] = True
+            return None
+        todo["udp"] = todo["udp"] or bool(got.get("udp"))
+        return int(got.get("cut") or 0)
+
+    def _sox_stray(self, t: system.Target, who) -> None:
+        """Записи conntrack потоков UDP, которые программа только что закрыла (Щ1.05). Между удалением прежних (ctflush) и обрывом сокет
+        потока ещё жив: пакет звонка в этот миг ядро отдаёт ему и заводит новую запись — без подмены адреса, и дальше звонок шёл бы
+        новым путём с внутренним адресом клиента, молча, сколько бы ни продолжался. Теперь сокета нет — убрать их."""
+        job = {"stray": sorted(who), "marks": [nftgen.mark_for(r.num) for r in self.sox_runs().values()], "skip": list(nftgen.LOCAL_NETS)}
+        p = t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
+        log.info("SOCKS5 exits: UDP records left without NAT: %s", (p.stdout or p.stderr or "").strip()[:200])
 
     def _sox_drops(self, t: system.Target, st: dict) -> None:
         """Конец прохода, новые правила стоят: выходы, которые только что перестали работать, и то, что в прошлый раз не дошло. Записи
@@ -403,10 +504,10 @@ class SoxMixin:
             t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         jobs, self._sox_jobs = getattr(self, "_sox_jobs", []), []
         todo = getattr(self, "_sox_todo", None) or {}
-        if not jobs and (left or todo.get("exits") or todo.get("conns")):
+        if not jobs and (left or any(todo.values())):
             jobs = [{}]
         for i, job in enumerate(jobs):
-            if not self._cut_sox(job, left):
+            if not self._cut_sox(t, job, left):
                 self._sox_jobs += jobs[i + 1:]       # не отвечает: каждый вопрос держал бы проход SOX_ASK
                 break
             left = ()

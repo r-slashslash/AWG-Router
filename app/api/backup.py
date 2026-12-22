@@ -22,6 +22,7 @@ from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
 from ..store import DEFAULT_STATE, Store
 from ..version import VERSION
+from . import routing
 
 log = logging.getLogger("awgr")
 # ------------------------------------------------------- резервная копия
@@ -637,7 +638,7 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
     if files:
         store.restoring(True)   # до первой записи; не записалась (нет места) — ничего и не тронуто
     try:
-        moved = store.mutate(lambda st: restore_state(st, new))
+        moved, changed = routing.mutate_paths(lambda st: restore_state(st, new))      # путь клиента сменился — обрыв (Щ2.05)
     except BaseException:
         if files:
             store.restoring(False)
@@ -685,7 +686,7 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
     engine.applied_hash = None
     engine.trigger()
     threading.Thread(target=lambda: engine.refresh_lists(False), daemon=True).start()
-    out = {"ok": True, "restarted": restarted}
+    out = {"ok": True, "restarted": restarted, **routing.reconnect(changed)}
     if moved:                   # места с адресами, которых у этого сервера нет: теперь основной адрес
         out.update(moved=moved[:6], moved_n=len(moved))
     if notes:                   # порт сервера из копии здесь занят (kept — не взят): его клиентам нужны новые конфиги

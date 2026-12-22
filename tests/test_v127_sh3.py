@@ -242,7 +242,7 @@ class DropQueueTest(unittest.TestCase):
         self.flushed = []
         e.sni, e.sni_stats = mock.Mock(), lambda: {}            # посредник работает, до смен ещё не дошёл
         e.trigger, e._cidrs, e._cut_socks, e.clients = mock.Mock(), lambda lid: [], mock.Mock(), []
-        e.paths = lambda s: {ip: {"rules": [], "drules": [], "default": str(s[ip])} for ip in s}
+        e.paths = lambda s, down=frozenset(): {ip: {"rules": [], "drules": [], "default": str(s[ip])} for ip in s}
         self.t = mock.Mock()
         self.t.ns = lambda cmd, input=None, **k: (self.flushed.append(sorted(json.loads(input)["clients"])),
                                                   types.SimpleNamespace(stdout="", stderr=""))[1]

@@ -859,6 +859,7 @@ class WindowTest(unittest.TestCase):
                 + "const els = {}; const $ = (s) => (els[s] = els[s] || {checked: true});\n"
                 + "const fmtDay = String, dtSep = () => '', dateFmt = () => ({format: String}), S = {target: {kind: 'container'}};\n"
                 + "const api = async (m, p) => (p === 'restore' ? " + json.dumps(answer) + " : {});\n"
+                + _fn(p4.read("app", "static", "js", "addrs.js"), "function reconnectToast(") + "\n"
                 + _fn(js, "function bkClients(") + "\n" + _fn(js, "async function showRestore(") + "\n"
                 + "(async () => { await showRestore({format: 'awg-router-backup', state: {}}); out.modals = [];"
                 + " await $('#bk-go').onclick(); console.log(JSON.stringify(out)); })();\n")

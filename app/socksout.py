@@ -13,7 +13,8 @@ TCP — команда CONNECT и os.splice через общий запас к�
 соединение — приложение сначала получает всё пришедшее, потом видит обрыв (а не обычный конец: недокачанный файл выглядел бы
 целым). Размер очередей подбирает ядро, вместе они не больше потолка (tcpmem.py).
 **Рукопожатие** (решение 7): приветствие, логин и запрос — одной отправкой, если прокси это понимает ("burst": true — панель
-узнаёт при проверке прокси); не ответил на них, а по шагам ответил — дальше по шагам. Первые байты приложения вместе с запросом
+узнаёт при проверке прокси); не ответил на них, а по шагам ответил — дальше по шагам; сбросил или не сказал ни слова — это
+соединение по шагам, а остальные — после трёх раз подряд (Щ2.14). Первые байты приложения вместе с запросом
 не шлются никогда: часть прокси их теряет.
 **К клиенту — BBR** (решение 8): только у этих соединений, настройки сервера не меняются; ядро не умеет — как обычно.
 UDP — свой поток: одна связка UDP ASSOCIATE на адрес и порт клиента (не на каждого собеседника), ответ — с адреса того, кто
@@ -28,7 +29,8 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
    "nets": [подсети клиентов: предел «на один адрес» — только для них, а не для соединений самого сервера],
    "exits": {id: {"ip", "port", "user", "password", "mark": метка сокетов к прокси, "burst": true|false,
                   "up": байт/с от клиентов, "down": к клиентам}},
-   "limits": {номер: {"up", "down"}} — предел правила, один на все выходы,
+   "limits": {номер: {"up", "down", "shared": true}} — предел правила, один на все выходы; shared — он же у ядра, для туннелей и
+       «Напрямую»: программе — доля (parts), какая — решает панель (engine/share.py),
    "listen": [{"port", "exit": id, "lim": номер или null}]}
 У выхода сменился прокси (адрес, логин, метка) или выхода нет — его соединения обрываются; остальные не замечают. Сменился
 предел — соединения остаются.
@@ -37,10 +39,14 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
   {"op": "reload"} → {"ok": true, "cut": N, "failed": {порт: ошибка}} или {"ok": false, "error"};
   {"op": "stats"} → {"ok": true, "exits": {id: {"up", "down" — байт с запуска, "tcp", "udp" — открыто, "fails", "error",
       "error_age", "burst"}}, "ports": [порты], "conf": отпечаток файла, …};
-  {"op": "conns", "clients": [адрес]} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт сайта], …]};
-      без соединений посредника: их путь решает имя сайта, и смену пути для них считает он сам (Link, "cut");
-  {"op": "cut", "exits": [id], "clients": [адрес], "conns": [[клиент, сайт], …]} → {"ok": true, "cut": N} — оборвать: всё
-      через эти выходы, всё этих клиентов, эти пары (из conns). **Смена пути без cut открытое не переводит** — ни TCP, ни UDP с
+  {"op": "lost"} → {"ok": true, "born", "lost": [[клиент, выход, номер правила | null, байт]]} — Program.losses;
+  {"op": "shares", "table": таблица nftables} и {"op": "share", "set": {номер: {"u" | "d": доля}}} — предел, общий с ядром: Program.shares;
+  {"op": "conns", "clients": [адрес], "after": строка} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт
+      сайта], …], "more": есть ли ещё} — по порядку, не больше CONNS_PART за раз; дальше — "after": последняя строка (Щ2.03); без
+      соединений посредника: их путь решает имя сайта, и смену пути для них считает он сам (Link, "cut");
+  {"op": "cut", "exits": [id], "clients": [адрес], "conns": [[клиент, сайт], …]} → {"ok": true, "cut": N, "udp": M} — оборвать:
+      всё через эти выходы, всё этих клиентов, эти пары (из conns; большой список — частями). Ответ — когда закрыты и сокеты UDP
+      (их M): с этого мига пакет клиента идёт только по правилам. **Смена пути без cut открытое не переводит** — ни TCP, ни UDP с
       соединённым сокетом: ядро отдаёт пакеты ему раньше, чем спрашивает маршрут.
 "error" — последняя неудача любого соединения (и «сайт отказал»), а не здоровье выхода: его знает проверка прокси.
 Пульс — файл beat, раз в секунду, пока живы оба потока: стоит — панель перезапускает программу."""
@@ -48,6 +54,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import bisect
 import collections
 import contextlib
 import ctypes
@@ -72,18 +79,22 @@ import time
 import traceback
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from . import tcpmem
+    from . import nftread, tcpmem
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import nftread  # type: ignore[no-redef]  # noqa: E402
     import tcpmem  # type: ignore[no-redef]  # noqa: E402
 
 VERSION = 1
 # --------------------------------------------------------------------------------- сроки и пределы
 DIAL_SECS = 10.0                  # от приёма соединения клиента до ответа прокси «открыто»
 BURST_SECS = 2.0                  # прокси выбрал вход по логину, а на сам логин молчит — пачку он не понял
-BURST_SLOW = 3.0                  # без логина: ответа на запрос нет столько — сайт медленный или пачку не поняли
+BURST_SLOW = 3.0                  # без логина: ответа на запрос нет столько — сайт медленный или пачку не поняли; и столько прокси
+                                  # может не сказать ни слова (кроме того, кто и способ входа называет только с ответом сайта)
 BURST_TRUST = 600.0               # но не когда пачку этот прокси понимал только что
 BURST_QUICK = 1.0                 # тот же запрос по шагам ответил быстрее — значит, не поняли
+BURST_MISSES = 3                  # на пачку — сброс или ни слова: столько раз подряд — дальше по шагам. От одного раза — нет:
+                                  # соединение могло оборваться и само (Щ2.14)
 SESSIONS_MAX = 16_384             # соединений всего
 CLIENT_MAX = 4096                 # и у одного адреса: один клиент не занимает все места
 ACCEPT_PAUSE = 0.2                # дескрипторы кончились: столько ждём, прежде чем принимать снова
@@ -94,11 +105,13 @@ LOWAT, LOWAT_FAST = 65_536, 262_144  # неотправленного в сок�
                                   # сервера. Мало — с начала: ядро растит окно по тому, как быстро мы читаем первые порции, и
                                   # медленному клиенту набирало мегабайты; быстрому — столько, чтобы не ждал нас
 FAST = 6_000_000                  # быстрый — от стольких байт/с (и пока не стал вчетверо медленнее)
+SLIM, SLIM_FAST = 16_384, 1_000_000  # открылось, когда на каждого меньше tcpmem.KEEP (полторы сотни соединений на 1 ГБ), — клиенту
+                                  # неотправленного столько, пока он не забирает быстрее: триста нечитающих держали 37 МБ, теперь 11
 PIPE = 262_144                    # байт за раз через канал ядра
 PIPES_FREE = 64                   # пустых каналов в запасе
 HELD_MAX = 16 << 20               # байт во всех каналах, чья другая сторона не читает: больше — читать мелко
-HELD_PIECE = 16_384
 COPY_MAX = 65_536                 # за раз, когда канала ядра не дали
+LOOK_EVERY = 60.0                 # с: приложение не читает — как часто смотреть, цел ли сайт (как у посредника и входа SOCKS5)
 RST_WAIT, RST_POLL = 30.0, 0.5    # остаток после обрыва: столько ждём, пока он доходит, и как часто смотрим
 PORTION = 0.005                   # порция предела скорости, с
 PORTION_MIN, PORTION_MAX = 4096, 65_536
@@ -115,6 +128,8 @@ SPOOFS = 1024                     # сокетов с адресами сайт�
 UDP_BUF = 4 << 20
 QUIET_SECS, QUIET_PART = 0.25, 8  # тихий поток UDP: за столько — не больше такой части предела
 CTL_SECS, CTL_MAX = 5.0, 262_144
+LOST_ASK = 2000                   # у скольких потоков за раз узнавать правило: у остальных — только выход
+CONNS_PART = 4000                 # соединений в одном ответе "conns": ответ целиком не поместился бы у панели (Щ2.03)
 HAND_MAX = 131_072                # сообщение посредника: строка JSON и первые байты клиента (до 64 КБ)
 HAND_EVERY = 1.0                  # как часто говорить ему, сколько прошло и что кончилось
 HAND_PART = 1000                  # ключей учёта и номеров в одном сообщении
@@ -123,6 +138,7 @@ LOG_EVERY = 60.0                  # одна и та же беда выхода 
 BEAT_STALE = 5.0                  # поток UDP стоит дольше — пульса нет
 
 SO_MARK = 36
+TCP_CLOSE = 7                     # tcp_info.tcpi_state
 TCP_NOTSENT_LOWAT = 25            # в модуле socket есть не у каждого Python
 IP_TRANSPARENT, IP_RECVORIGDSTADDR = 19, 20
 IPV6_TRANSPARENT, IPV6_RECVORIGDSTADDR = 75, 74
@@ -241,7 +257,7 @@ class Conf:
         self.tcp_mem = d.get("tcp_mem")
         self.cc = str(d.get("cc") or "")
         self.nets = [ipaddress.ip_network(n) for n in d.get("nets") or ()]
-        self.exits, self.limits, self.listen = {}, {}, {}
+        self.exits, self.limits, self.listen, self.shared = {}, {}, {}, set()
         for uid, e in (d.get("exits") or {}).items():
             user, pw = str(e.get("user") or "").encode(), str(e.get("password") or "").encode()
             if len(user) > 255 or len(pw) > 255:
@@ -251,6 +267,8 @@ class Conf:
                                "rates": (_rate(e.get("up")), _rate(e.get("down")))}
         for k, v in (d.get("limits") or {}).items():
             self.limits[str(k)] = (_rate(v.get("up")), _rate(v.get("down")))
+            if v.get("shared") is True:
+                self.shared.add(str(k))
         for x in d.get("listen") or []:
             lim = None if x.get("lim") is None else str(x["lim"])
             if x["exit"] not in self.exits or lim is not None and lim not in self.limits:
@@ -276,6 +294,8 @@ class Fair:
         self.mu = threading.Lock()
         self.t = time.monotonic()
         self.half = 0.0
+        self.got = self.lack = 0              # байт прошло и сколько раз не хватило (очередь, выброшенная датаграмма) — с начала
+        self.who: set[str] = set()            # чьи — с прошлого вопроса панели (Program.shares)
         self.set_rate(rate)
         self.tokens = self.burst
 
@@ -295,6 +315,7 @@ class Fair:
     def take(self, n: int) -> None:
         with self.mu:
             self.tokens -= n
+            self.got += n
 
     def udp(self, n: int, quiet: bool) -> int:
         """Сколько из n байт UDP пропустить сейчас. Качает и TCP — им поровну (half): иначе UDP, который ни в чём не ждёт, забрал
@@ -304,10 +325,22 @@ class Fair:
             room = self.half if self.timer is not None else self.tokens + self.slack
             if quiet:
                 room = max(room, self.tokens + 3 * self.slack)
-            n = min(n, int(room)) if room > 0 else 0
+            can = min(n, int(room)) if room > 0 else 0
+            self.lack += can < n
+            n = can
             self.tokens -= n
-            self.half -= n
+            self.got += n
+            self.half = max(-self.slack, self.half - n)       # шёл один и брал весь предел — долга за это нет (Щ2.08)
             return n
+
+    def back(self, n: int) -> None:
+        """Взятое UDP вперёд и не пригодившееся: датаграмма целиком не влезла (Щ4.06) или её выбросил следующий предел (Щ2.13) —
+        назад и пределу, и доле UDP. Без доли она таяла на выброшенном, и рядом с загрузкой UDP доставалась 1/7 вместо половины."""
+        if n > 0:
+            with self.mu:
+                self.tokens = min(self.burst, self.tokens + n)
+                self.got -= n
+                self.half = min(self.slack, self.half + n)
 
     def enter(self, p: "Pump") -> None:
         (self.old if p.busy else self.new).append(p)
@@ -341,6 +374,7 @@ class Fair:
         finally:
             self.running = False
         if (self.new or self.old) and self.timer is None:
+            self.lack += 1
             self.timer = self.loop.call_later(max(0.001, -self.tokens / self.rate), self.run)
 
     def drop(self) -> None:
@@ -393,13 +427,14 @@ class Pipes:
 class Pump:
     """Одна сторона соединения: src → канал ядра → dst. Читает, только когда прежнее ушло."""
     __slots__ = ("s", "i", "src", "dst", "sfd", "dfd", "gates", "step", "lent", "pipe", "n", "eof", "blocked", "dead", "busy", "on",
-                 "held", "done", "fast")
+                 "held", "done", "fast", "slim", "miss", "nap")
 
     def __init__(self, s: "Session", i: int, src: socket.socket, dst: socket.socket):
         self.s, self.i, self.src, self.dst = s, i, src, dst
         self.sfd, self.dfd = src.fileno(), dst.fileno()
         self.gates, self.step, self.lent, self.pipe, self.n = (), 0, None, None, 0
-        self.eof = self.blocked = self.dead = self.busy = self.on = self.held = self.done = self.fast = False
+        self.eof = self.blocked = self.dead = self.busy = self.on = self.held = self.done = self.fast = self.slim = False
+        self.miss, self.nap = 0, None         # сколько раз подряд «готов», а места нет, и таймер вместо готовности (tcpmem.nap)
 
     # --- очередь предела скорости ---
     def again(self) -> None:
@@ -409,6 +444,10 @@ class Pump:
         self.listen()
 
     def repay(self, n: int) -> None:
+        """Прошло n: взятое у первого предела вперёд — назад; и чьё это — каждому пределу."""
+        if n:
+            for g in self.gates:
+                g.who.add(self.s.client)
         if self.lent:
             self.lent[0].take(n - self.lent[1])
             self.lent = None
@@ -438,7 +477,7 @@ class Pump:
             return 0
         prog = self.s.prog
         if not self.fast:
-            most = min(most, LOWAT if prog.held < HELD_MAX else HELD_PIECE)
+            most = min(most, SLIM if self.slim or prog.held >= HELD_MAX else LOWAT)
         if self.pipe is None:
             try:
                 self.pipe = prog.pipes.take()
@@ -535,15 +574,28 @@ class Pump:
         if k:
             self.got(k)
         if k < n:
+            self.miss = 0 if k else self.miss + 1
             self.block()
         return k
 
     def block(self) -> None:
+        """Места в сокете нет — ждать его готовности, а если она обманывает — по часам."""
         if not self.blocked:
             self.blocked = True
             self.s.prog.held += self.n
             self.deaf()
+        self.awake()
+        pause = tcpmem.nap(self.miss)
+        if pause is None:
             LOOP.add_writer(self.dfd, self.flush)
+        else:
+            self.nap = LOOP.call_later(pause, self.flush)
+
+    def awake(self) -> None:
+        if self.nap is not None:
+            self.nap.cancel()
+            self.nap = None
+        LOOP.remove_writer(self.dfd)
 
     def flush(self) -> None:
         was = self.n
@@ -553,6 +605,7 @@ class Pump:
             except (BlockingIOError, InterruptedError):
                 if self.blocked:
                     self.s.prog.held -= was - self.n
+                self.miss = 0 if self.n < was else self.miss + 1
                 self.block()
                 return
             except OSError:
@@ -561,10 +614,12 @@ class Pump:
                 self.s.broken(self.dst)
                 return
         self.give()
+        if was:
+            self.miss = 0
         if self.blocked:
             self.blocked = False
             self.s.prog.held -= was
-            LOOP.remove_writer(self.dfd)
+            self.awake()
             self.listen()
         if self.eof and not self.done:
             self.done = True
@@ -584,7 +639,7 @@ class Pump:
         if self.blocked:
             self.blocked = False
             self.s.prog.held -= self.n
-            LOOP.remove_writer(self.dfd)
+            self.awake()
         self.give()
         self.n = 0
 
@@ -654,6 +709,9 @@ class Session:
     def run(self) -> None:
         self.pumps = (Pump(self, 0, self.cli, self.px), Pump(self, 1, self.px, self.cli))
         self.set_gates()
+        if self.prog.ceil.share() < tcpmem.KEEP:
+            self.pumps[1].slim = True
+            self.lowat(self.pumps[1], SLIM)
         first, self.first = self.first, b""
         if first:
             self.pumps[0].push(first)
@@ -668,10 +726,19 @@ class Session:
         """Скорость стороны i за последний просмотр (tcpmem): быстрой — порции и запас неотправленного больше."""
         if i < len(self.pumps):
             p = self.pumps[i]
-            if not p.dead and p.fast != (rate > (FAST / 4 if p.fast else FAST)):
+            if p.dead:
+                return
+            if p.slim and rate > SLIM_FAST:
+                p.slim = False
+                self.lowat(p, LOWAT)
+            if p.fast != (rate > (FAST / 4 if p.fast else FAST)):
                 p.fast = not p.fast
-                with contextlib.suppress(OSError):
-                    p.dst.setsockopt(socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, LOWAT_FAST if p.fast else LOWAT)
+                self.lowat(p, LOWAT_FAST if p.fast else LOWAT)
+
+    @staticmethod
+    def lowat(p: Pump, n: int) -> None:
+        with contextlib.suppress(OSError):
+            p.dst.setsockopt(socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, n)
 
     def half(self) -> None:
         self.halves += 1
@@ -746,15 +813,17 @@ class Session:
 class Dial:
     """Соединение с прокси до ответа «открыто» (CONNECT и UDP ASSOCIATE). done(сокет, (адрес, порт) из ответа) или done(None).
     Лишнего не читает: данные сайта, пришедшие сразу за ответом, остаются в сокете."""
-    __slots__ = ("ex", "req", "done", "to", "user", "login", "sk", "fd", "buf", "need", "stage", "burst", "timer", "end", "asked", "doubt")
+    __slots__ = ("ex", "req", "done", "to", "user", "login", "sk", "fd", "buf", "need", "stage", "burst", "timer", "began", "end", "asked",
+                 "doubt")
 
     def __init__(self, ex: "Exit", cmd: int, key: bytes, done):
         self.ex, self.req, self.done = ex, b"\x05" + bytes([cmd]) + b"\x00" + key, done
         # копии: сменится прокси выхода, пока мы подключаемся, — новый логин не должен уйти прежнему
         self.to, self.user, self.login = (ex.ip, ex.port), ex.user, ex.login
-        self.end = LOOP.time() + DIAL_SECS
+        self.began = LOOP.time()
+        self.end = self.began + DIAL_SECS
         self.sk = self.timer = None
-        self.burst, self.doubt = ex.burst, False
+        self.burst, self.doubt = ex.burst, 0      # doubt: пачку прокси, похоже, не понял: 2 — выбрал способ входа и замолчал, 1 — ни слова
 
     def start(self) -> None:
         ex = self.ex
@@ -798,7 +867,7 @@ class Dial:
 
     def late(self) -> None:
         self.timer = None
-        if self.burst and len(self.buf) >= 2 and LOOP.time() < self.end - 0.05:
+        if self.burst and LOOP.time() < self.end - 0.05:
             self.steps()
         else:
             self.fail("timed out")
@@ -806,7 +875,7 @@ class Dial:
     def steps(self) -> None:
         """Пачку прокси, похоже, не понял: то же по шагам, новым соединением, в оставшееся время."""
         self.stop()
-        self.burst, self.doubt = False, True
+        self.burst, self.doubt = False, 2 if len(self.buf) >= 2 else 1
         self.start()
 
     def on_open(self) -> None:
@@ -824,7 +893,8 @@ class Dial:
             data = b"\x05\x02\x00\x02" if self.user else b"\x05\x01\x00"
             self.need, self.stage = 2, "method"
         LOOP.add_reader(self.fd, self.on_data)
-        self.say(data)
+        if self.say(data) and self.burst and not self.ex.tardy:
+            self.arm(BURST_SLOW)
 
     def say(self, data: bytes) -> bool:
         self.asked = LOOP.time()
@@ -850,6 +920,10 @@ class Dial:
             return
         was = len(self.buf)
         self.buf += b
+        if self.stage == "burst" and not was:
+            if LOOP.time() - self.asked > BURST_QUICK:
+                self.ex.tardy = True          # отвечает на всё разом, когда ответит сайт: его молчание ничего не значит
+            self.arm(DIAL_SECS)
         try:
             if len(self.buf) >= self.need:
                 self.parse()
@@ -882,7 +956,7 @@ class Dial:
 
     def gone(self, why: str) -> None:
         """Прокси закрыл соединение, не ответив до конца."""
-        if self.stage == "burst" and (len(self.buf) >= 2 or why == "closed by the proxy"):
+        if self.stage == "burst":
             self.steps()
         else:
             self.fail(why)
@@ -925,10 +999,11 @@ class Dial:
 
     def ready(self, b: bytes) -> None:
         if self.doubt and LOOP.time() - self.asked < BURST_QUICK and self.ex.burst:
-            self.ex.burst = False             # пачка осталась без ответа, а по шагам ответил сразу
-            log(f"exit {self.ex.uid}: the proxy doesn't take the request in one go, step by step from now on")
+            if self.doubt > 1 or self.ex.missed(self.began):
+                self.ex.burst = False         # пачка осталась без ответа, а по шагам ответил сразу
+                log(f"exit {self.ex.uid}: the proxy doesn't take the request in one go, step by step from now on")
         elif self.burst:
-            self.ex.proved = LOOP.time()
+            self.ex.proved, self.ex.misses = LOOP.time(), 0
         ip, port = self.to[0], struct.unpack("!H", b[-2:])[0]
         if self.stage == "tail1":
             ip = socket.inet_ntoa(b[:4])
@@ -1179,7 +1254,10 @@ class Batch:
             iov[2 * i + 1] = n + hl
             tot += n
         if c.gates[0]:
+            had, was = k, tot
             k, tot = f.cut(c.gates[0], 0, [ln[16 * i + 14] for i in range(k)], tot)
+            if k < had:
+                f.loop.lose(f, c.key, had - k, was - tot)
         self.send(f.fd, self.up_s, k)
         f.moved(0, tot, k)
 
@@ -1241,12 +1319,15 @@ class Flow:
 
     def cut(self, gates: tuple, i: int, sizes: list, tot: int) -> tuple[int, int]:
         """Сколько датаграмм пачки проходит под пределами и сколько в них байт; остальные — выброшены: ждать им негде."""
-        quiet = self.quiet(i, tot, min(g.rate for g in gates))
+        quiet, took = self.quiet(i, tot, min(g.rate for g in gates)), []
         for g in gates:
             can = g.udp(tot, quiet)
+            g.who.add(self.src[0])
+            took.append((g, can))
             while sizes and tot > can:
                 tot -= sizes.pop()
-            g.take(tot - can)                 # взято больше, чем пригодилось
+        for g, can in took:                   # у каждого — ровно то, что прошло все
+            g.back(can - tot)
         return len(sizes), tot
 
     # --- связка ---
@@ -1306,11 +1387,13 @@ class Flow:
 
     def up(self, port: "Port", key: bytes, data: memoryview) -> None:
         """Датаграмма клиента с общего сокета: начало потока, редкие собеседники."""
-        if self.wait is None and self.out is None:
-            return                            # прокси связку не дал
         n = len(data)
+        if self.wait is None and self.out is None:
+            self.loop.lose(self, key, 1, n)
+            return                            # прокси связку не дал
         gates = self.ex.prog.gates(port.ex, port.lim, 0)
         if gates and self.cut(gates, 0, [n], n)[0] < 1:
+            self.loop.lose(self, key, 1, n)
             return
         p = self.peers.get(key)
         if p is None:
@@ -1324,6 +1407,8 @@ class Flow:
                 pkt = b"\0\0\0" + key + bytes(data)
                 self.wait.append(pkt)
                 self.loop.held += len(pkt)
+            else:
+                self.loop.lose(self, key, 1, n)
         else:
             self.put(b"\0\0\0" + key + bytes(data))
             if p[0] >= UDP_LIVE and key not in self.conns and len(self.conns) < UDP_CONNS:
@@ -1340,6 +1425,9 @@ class Flow:
         if self.dead:
             return
         self.dead = True
+        for p in self.wait or ():             # связки так и не дождались
+            hl = 10 if p[3] == 1 else 22
+            self.loop.lose(self, p[3:hl], 1, len(p) - hl)
         self.unwait()
         self.loop.forget(self)
         for c in list(self.conns.values()):
@@ -1397,8 +1485,18 @@ class UdpLoop(threading.Thread):
         self.spoofs: dict[bytes, socket.socket] = {}
         self.batches: dict[int, Batch] = {}
         self.held, self.alive, self.over = 0, time.monotonic(), False
+        self.cuts = 0                         # сокетов живых потоков закрыто по просьбе панели
+        self.mu = threading.Lock()
+        self.lost: dict[tuple, int] = {}      # (выход, адрес и порт клиента, куда) → байт от клиента, которые дальше не пошли (lose)
         self.buf = memoryview(bytearray(65_536))
         self.on(self.wake, self.calls)
+
+    def lose(self, f: "Flow", key: bytes, k: int, n: int) -> None:
+        """k датаграмм клиента (n байт) выброшены — пределом или потому, что прокси связку не дал. Ядро их уже посчитало в его трафик,
+        вместе с заголовками IP и UDP: панель вычтет (Щ2.12)."""
+        x = (f.ex.uid, *f.src[:2], key)
+        with self.mu:
+            self.lost[x] = self.lost.get(x, 0) + n + k * (28 if key[0] == 1 else 48)
 
     def batch(self, hl: int) -> Batch:
         b = self.batches.get(hl)
@@ -1521,9 +1619,11 @@ class UdpLoop(threading.Thread):
     def cut(self, exits: set, clients: set, pairs: set) -> None:
         for f in list(self.flows.values()):
             if f.ex in exits or f.src[0] in clients:
+                self.cuts += len(f.conns)
                 f.close()
                 continue
             for k in [k for k in f.conns if (f.src[0], of_key(k)[0]) in pairs]:
+                self.cuts += 1
                 f.conns[k].close()
 
     def regate(self) -> None:
@@ -1553,7 +1653,7 @@ class Exit:
         self.sessions: set[Session] = set()
         self.bytes, self.ubytes = [0, 0], [0, 0]
         self.fails, self.error, self.error_at = 0, None, 0.0
-        self.proved = -BURST_TRUST            # когда прокси последний раз понял пачку
+        self.strange()
         self.fair: list[Fair | None] = [None, None]
         self.set(d)
 
@@ -1561,6 +1661,18 @@ class Exit:
         self.d = d
         self.ip, self.port, self.user, self.mark, self.burst = d["ip"], d["port"], d["user"], d["mark"], d["burst"]
         self.login = b"\x01" + bytes([len(d["user"])]) + d["user"] + bytes([len(d["password"])]) + d["password"]
+
+    def strange(self) -> None:
+        """Прокси новый: что узнали о прежнем, к нему не относится."""
+        self.proved = -BURST_TRUST            # когда прокси последний раз понял пачку
+        self.tardy = False                    # первое слово говорит только с ответом сайта
+        self.misses, self.missed_at = 0, -1e9 # подряд: пачка — сброс или ни слова, а по шагам ответил сразу
+
+    def missed(self, began: float) -> bool:
+        """Ещё один такой раз (соединение начали в began) → пора ли по шагам всегда. Начатые вместе — один раз: сбой был один."""
+        if began > self.missed_at:
+            self.misses, self.missed_at = self.misses + 1, LOOP.time()
+        return self.misses >= BURST_MISSES
 
     def note(self, why: str) -> None:
         """Соединение через прокси не открылось."""
@@ -1624,6 +1736,9 @@ class Program:
         self.conf = self.read()
         self.exits: dict[str, Exit] = {}
         self.lims: dict[str, list] = {}       # номер → [Fair от клиентов, Fair к клиентам]
+        self.parts: dict[str, list] = {}      # номер общего с ядром предела → наша доля [от клиентов, к клиентам]
+        self.nft: tuple = ("", None)          # (таблица, nftread.Reader)
+        self.lost: dict[tuple, int] = {}      # (клиент, выход, номер правила | None) → байт UDP от него выброшено с запуска (Щ2.12)
         self.ports: dict[tuple, Port] = {}
         self.clients: dict[str, int] = {}     # адрес клиента → его соединений
         self.count = 0                        # соединений всего
@@ -1636,7 +1751,7 @@ class Program:
         self.ceil = tcpmem.Ceiling(LOOP.call_later, self.conf.tcp_mem)
         self.udp = UdpLoop(self)
         self.st = dict(accepted=0, refused=0, stray=0, fd_full=0, cut=0, reloads=0, taken=0, joined=0)
-        self._ctl, self._hand, self._spare, self._tasks, self._beat = None, None, [], set(), None
+        self._ctl, self._hand, self._spare, self._tasks, self._beat, self._look = None, None, [], set(), None, None
         self.said: dict[str, float] = {}      # строка журнала → когда написана
         self.born = time.monotonic()
 
@@ -1658,7 +1773,18 @@ class Program:
         self.udp.start()
         failed = self.apply(self.conf)[1]
         self.beat()
+        self._look = LOOP.call_later(LOOK_EVERY, self.look)
         return failed
+
+    def look(self) -> None:
+        """Заметить обрыв там, где его не видно: приложение перестало читать, а сайт тем временем оборвал — его сокет не читается, пока
+        не ушло прежнее (Щ2.15; как socksinput.Server.look). Дальше — как при любом обрыве: остаток, потом сброс."""
+        self._look = LOOP.call_later(LOOK_EVERY, self.look)
+        for ex in self.exits.values():
+            for s in list(ex.sessions):
+                p = next((p for p in s.pumps if p.blocked and s.lost is None and gone(p.src)), None)
+                if p is not None:
+                    s.broken(p.src)
 
     def close(self) -> None:
         for p in self.ports.values():
@@ -1679,8 +1805,10 @@ class Program:
             self.udp.join(3)
         self.udp.shut()
         self.ports = {}
-        if self._beat is not None:
-            self._beat.cancel()
+        for h in filter(None, (self._beat, self._look)):
+            h.cancel()
+        if self.nft[1] is not None:
+            self.nft[1].close()
         for sk in filter(None, (self._ctl, self._hand)):
             LOOP.remove_reader(sk.fileno())
             sk.close()
@@ -1739,14 +1867,18 @@ class Program:
             if ex is None:
                 ex = self.exits[uid] = Exit(self, uid, d)
             elif ex.d != d:
-                learned = ex.burst if ex.d["burst"] == d["burst"] and Conf.same_proxy(ex.d, d) else d["burst"]
+                same = Conf.same_proxy(ex.d, d)
+                learned = ex.burst if ex.d["burst"] == d["burst"] and same else d["burst"]
                 ex.set(d)
+                if not same:
+                    ex.strange()
                 ex.burst = learned            # что прокси не понимает пачку, программа могла узнать и сама
             ex.fair = [self.fair(ex.fair[i], d["rates"][i]) for i in (0, 1)]
         old, self.lims = self.lims, {}
+        self.parts = {k: self.parts.get(k) or [0.5, 0.5] for k in c.shared}
         for k, r in c.limits.items():
-            was = old.pop(k, (None, None))
-            self.lims[k] = [self.fair(was[i], r[i]) for i in (0, 1)]
+            was, part = old.pop(k, (None, None)), self.parts.get(k, (1, 1))
+            self.lims[k] = [self.fair(was[i], r[i] * part[i]) for i in (0, 1)]
         for pair in old.values():
             for g in filter(None, pair):
                 g.drop()
@@ -1908,6 +2040,57 @@ class Program:
                                 "error_age": round(now - ex.error_at) if ex.error else None, "burst": ex.burst}
                           for uid, ex in self.exits.items()}}
 
+    # --- предел, общий с ядром (engine/share.py) ---
+    def shares(self, table: str) -> dict:
+        """Что идёт под общими пределами у нас и у ядра: по сторонам [от клиентов, к клиентам] — сколько прошло и не поместилось с
+        начала, и у скольких клиентов что-то шло. kern — null: счётчиков ядра не прочесть."""
+        if self.nft[0] != table and self.parts:
+            if self.nft[1] is not None:
+                self.nft[1].close()
+            try:
+                self.nft = (table, nftread.Reader(table))
+            except OSError as e:
+                log(f"the kernel's counters: {e}")
+                self.nft = ("", None)
+        nft, out = self.nft[1], {}
+        for k, part in self.parts.items():
+            pair, who = self.lims[k], set()
+            for g in filter(None, pair):
+                who |= g.who
+                g.who = set()
+            on = [w if g else None for w, g in zip("ud", pair)]
+            out[k] = {"part": part, "got": [g.got if g else 0 for g in pair], "lack": [g.lack if g else 0 for g in pair], "who": len(who),
+                      "kern": nft and {"got": [w and nft.counter(f"rp_{k}_{w}") for w in on],
+                                       "lost": [w and nft.counter(f"rd_{k}_{w}") for w in on], "who": nft.count(f"rc_{k}")}}
+        return {"ok": True, "lims": out}
+
+    def losses(self) -> dict:
+        """Сколько UDP от клиентов выброшено с запуска: [[клиент, выход, номер правила, байт], …]. Номер правила — из метки соединения в
+        conntrack (её ставят правила nftables, по ней ядро и считает); записи уже нет — null."""
+        with self.udp.mu:
+            new, self.udp.lost = self.udp.lost, {}
+        ct = None
+        if new:
+            with contextlib.suppress(OSError):
+                ct = nftread.Reader()
+        for i, ((uid, ip, port, key), n) in enumerate(new.items()):
+            slot = ct.rule(ip, port, *of_key(key)) if ct is not None and i < LOST_ASK else None
+            k = (ip, uid, slot)
+            self.lost[k] = self.lost.get(k, 0) + n
+        if ct is not None:
+            ct.close()
+        return {"ok": True, "born": self.born, "lost": [[*k, n] for k, n in self.lost.items()]}
+
+    def share(self, want: dict) -> dict:
+        """Новые доли: {номер: {"u" | "d": доля}}."""
+        for k, ways in want.items():
+            for i, w in enumerate("ud"):
+                if k in self.parts and w in ways:
+                    self.parts[k][i] = min(1.0, max(0.01, float(ways[w])))
+                    if self.lims[k][i]:
+                        self.lims[k][i].set_rate(self.conf.limits[k][i] * self.parts[k][i])
+        return {"ok": True}
+
     # --- дескрипторы кончились ---
     def spare(self) -> None:
         while len(self._spare) < CTL_SPARE:
@@ -1972,7 +2155,7 @@ class Program:
     @staticmethod
     def trusted(c: socket.socket) -> bool:
         """С той стороны — root или свой пользователь."""
-        return struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] in (0, os.geteuid())
+        return peer_uid(c) in (0, os.geteuid())
 
     def hand_accept(self) -> None:
         """Подключился посредник правил по доменам."""
@@ -2002,12 +2185,23 @@ class Program:
                     if not part or len(buf) > CTL_MAX:
                         return
                     buf += part
-                await LOOP.sock_sendall(c, json.dumps(self.do(json.loads(buf.split(b"\n", 1)[0]))).encode() + b"\n")
+                req, was = json.loads(buf.split(b"\n", 1)[0]), self.udp.cuts
+                ans = self.do(req)
+                if isinstance(req, dict) and req.get("op") == "cut" and ans["ok"]:
+                    ans["udp"] = await self.udp_done() - was
+                await LOOP.sock_sendall(c, json.dumps(ans).encode() + b"\n")
         except (*BAD, TimeoutError) as e:
             log(f"a control message is refused: {e!r}")
         finally:
             c.close()
             self.spare()
+
+    async def udp_done(self) -> int:
+        """Поток UDP сделал всё, о чём его просили до этого, — сколько его живых сокетов закрыто по просьбам панели. Не дождаться
+        (CTL_SECS) — ответа не будет, и панель спросит снова: сокет, закрытый позже ответа, успел бы принять ещё пакет клиента."""
+        f = LOOP.create_future()
+        self.udp.call(lambda: LOOP.call_soon_threadsafe(lambda n=self.udp.cuts: f.done() or f.set_result(n)))
+        return await f
 
     def do(self, req) -> dict:
         op = req.get("op") if isinstance(req, dict) else None
@@ -2015,13 +2209,34 @@ class Program:
             return self.reload()
         if op == "stats":
             return self.stats()
+        if op == "shares":
+            return self.shares(str(req.get("table") or ""))
+        if op == "share":
+            return self.share(req["set"])
+        if op == "lost":
+            return self.losses()
         if op == "conns":
-            return {"ok": True, "conns": self.conns(req.get("clients") or [])}
+            rows, after = self.conns(req.get("clients") or []), req.get("after")
+            rows = rows[bisect.bisect_right(rows, after):] if after else rows
+            return {"ok": True, "conns": rows[:CONNS_PART], "more": len(rows) > CONNS_PART}
         if op == "cut":
             pairs = [tuple(map(str, x)) for x in req.get("conns") or [] if isinstance(x, list) and len(x) == 2]
             return {"ok": True, "cut": self.cut([self.exits[u] for u in req.get("exits") or [] if u in self.exits],
                                                 map(str, req.get("clients") or []), pairs)}
         return {"ok": False, "error": f"unknown op {op!r}"}
+
+
+def gone(s: socket.socket) -> bool:
+    """Соединения больше нет: другая сторона его оборвала (или ядро не дождалось ответа)."""
+    try:
+        return s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSE
+    except OSError:
+        return True
+
+
+def peer_uid(c: socket.socket) -> int:
+    """Чей процесс на той стороне сокета Unix — отвечает ядро."""
+    return struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
 
 
 def reset(c: socket.socket) -> None:

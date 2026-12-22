@@ -1509,7 +1509,7 @@ def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
     sc0 = socksbox.read_conf(hd)
     net0 = str(sc0.network.network)
     pid = next(p.public_key for p in sc0.peers if socksbox.login_of(p)[0] == login)
-    patches = lambda: (mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store),  # noqa: E731
+    patches = lambda: (mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store),  # noqa: E731
                        mock.patch.object(eng, "refresh_lists"))
     eng.srv.update_socks({"accept": {"internet": False, "local": True}})       # в копии — одна «Из локальной сети»
     p1, p2, p3 = patches()
@@ -2769,7 +2769,7 @@ def wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg) -> None:
     pk = next(c["public_key"] for c in eng.srv.list_clients(eng.target) if c["proto"] == "wg")
     conf = eng.srv.client_config(pk)["conf"]
     port0 = wginput.read_conf().port
-    with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+    with mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store), \
             mock.patch.object(eng, "refresh_lists"):
         b = backup.make_backup()
         sw = b.get("server_wg") or {}
@@ -2827,7 +2827,7 @@ def wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg) -> None:
     got = visit(WCLI_NS)
     results.append(("2.3, 1д: тот же порт, другие клиенты — клиента из копии нет, не ходит (тест видит дорогу)",
                     not got.startswith("SITE") and wginput.read_conf().port == port0, got))
-    with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+    with mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store), \
             mock.patch.object(eng, "refresh_lists"):
         res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": True}))
         passes()
