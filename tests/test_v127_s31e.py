@@ -1389,6 +1389,10 @@ class Sk:
         if (lev, opt) == (socket.IPPROTO_TCP, socket.TCP_INFO):
             self.asked += 1
             return (bytes(tcpmem.RTT_AT) + struct.pack("=I", int(self.rtt * 1e6)) + bytes(100))[:n]
+        if opt == tcpmem.SO_BUF_LOCK:
+            if not self.lock:
+                raise OSError(errno.ENOPROTOOPT, "x")
+            return 0
         assert (lev, opt) == (socket.SOL_SOCKET, tcpmem.SO_MEMINFO)
         return struct.pack("=9i", self.r, self.buf[0], 0, self.buf[1], -5, self.w, 0, 0, 0)
 
@@ -1572,14 +1576,16 @@ class CeilingTest(unittest.TestCase):
         self.assertFalse(self.c.tight)
 
     def test_crowd_opens_with_small_windows(self):
-        """Две сотни загрузок открылись разом, раньше первого просмотра: окна сразу малые. Немного — обычные; прошла толпа — снова. «Прежний
-        размер» — тот, что был, а не придуманный (Щ2.17: с «4 МБ» окно росло до мегабайт там, где его никто не просил)."""
+        """Две сотни загрузок открылись разом, раньше первого просмотра: окна сразу малые и сами не растут. Немного — обычные; прошла
+        толпа — снова. «Прежний размер» — тот, что был, а не придуманный (Щ2.17: с «4 МБ» окно росло до мегабайт там, где его
+        никто не просил)."""
         sks = [Sk(rb=131_072) for _ in range(2000)]
         for s in sks:
             self.c.open(s)
-        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 127)
-        self.assertEqual([sks[i].buf[0] for i in (199, 399, 1999)], [int(32 * MB / n / 2) // 2 * 2 for n in (200, 400)] + [2 * tcpmem.L_MIN])
-        self.assertEqual((len(self.c.tight), {*self.c.tight.values()}), (2000 - 128, {131_072}))
+        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 31)
+        self.assertEqual([sks[i].buf[0] for i in (40, 199, 399, 1999)],
+                         [131_072] + [int(32 * MB / n / 2) // 2 * 2 for n in (200, 400)] + [2 * tcpmem.L_MIN])
+        self.assertEqual((len(self.c.tight), {*self.c.tight.values()}), (2000 - 32, {131_072}))
         self.tick(Con(Sk(), Sk()))
         s = Sk(rb=131_072)
         self.c.open(s)
@@ -1588,6 +1594,13 @@ class CeilingTest(unittest.TestCase):
         self.c.fresh, n = 5000, len(self.c.tight)
         self.c.open(Sk(force=False))
         self.assertEqual(len(self.c.tight), n)
+
+    def test_old_kernel_locks_only_when_it_must(self):
+        """До 5.14 запертое не отпереть: окно, запертое «на всякий случай», осталось бы таким навсегда."""
+        sks = [Sk(rb=131_072, lock=False) for _ in range(200)]
+        for s in sks:
+            self.c.open(s)
+        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 127)
 
     def test_forget(self):
         c = Con(Sk(w=90 * MB, sb=90 * MB), Sk(r=9 * MB, rb=9 * MB))

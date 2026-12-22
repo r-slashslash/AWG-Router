@@ -13,10 +13,11 @@ L, не мешает ничто, остальным — не больше L, а 
 которое только лежит (клиент медленнее прокси), убирается — у медленного клиента быстрый прокси наполнял мегабайты.
 **Тесно** (на каждое меньше ROOMY; решения Щ, часть 2 — Щ2.17). Окно, обещанное прокси, назад не забрать: приложение перестанет
 читать — прокси дошлёт всё, что обещано. Поэтому в тесноте считается не занятое, а обещанное, и окну положено не больше, чем нужно
-этому соединению: скорость, с которой у него читают, × дорога до прокси (need). Лишнее убирается; растёт окно, только когда
-мешает, и растит его ядро — оно делает это по тому же правилу, а наш предел для него только потолок. Открылась сотня соединений
-разом — окна сразу малые. Те, у кого ничего не идёт (пауза, пропавший телефон), своё уже заняли, — остальным делится то, что
-осталось, но не меньше RESERVE: одна загрузка рядом с толпой не должна стоять из-за неё.
+этому соединению: скорость, с которой у него читают, × дорога до прокси (need). Лишнее убирается, а окно, которое не мешает,
+заперто: растёт только то, что мешает, и растит его ядро (запертому больший размер окна не прибавляет — оно стоит на месте).
+Открылась сотня соединений разом — окна сразу малые. Сторона, где ничего не идёт (у загрузки — от клиента), не считается: сотня
+таких окон съедала весь запас, хотя не займёт ничего. Соединения, где не идёт ничего совсем (пауза, пропавший телефон), своё уже
+заняли, — остальным делится то, что осталось, но не меньше RESERVE: одна загрузка рядом с толпой не должна стоять из-за неё.
 Доля — половина нижней границы `tcp_mem`, но не больше того, что оставили другие программы сервера (`/proc/net/sockstat`
 считает всех): до границы, за которой ядро начинает сжимать, не доходит никто.
 
@@ -133,6 +134,7 @@ class Ceiling:
         self.each = INF               # тесно — сколько приходится на одно соединение, иначе INF
         self.grant = 0.0              # тесно — насколько сейчас может вырасти одна очередь приёма (0 — обещано больше, чем есть)
         self.armed, self.at = False, now()
+        self.back: bool | None = None
 
     def set_low(self, tcp_mem) -> None:
         self.low = low_bound(tcp_mem)
@@ -155,11 +157,12 @@ class Ceiling:
         if not self.recv:
             return
         self.fresh += 1
-        size = int(max(2 * L_MIN, self.share() / 2))
-        if size < KEEP:
+        each = self.share()
+        if each < ROOMY:
             was = self._size(sk, 0)
-            if size < was and self._set(sk, 0, size):
-                self.tight[(sk, 0)] = was
+            size = min(was, max(2 * L_MIN, each / 2))
+            if was and (size < was or self._back(sk)) and self._set(sk, 0, int(size)):
+                self.tight[(sk, 0)] = was           # и если размер прежний: само ядро его теперь не растит
 
     def forget(self, s) -> None:
         """Соединение закрывается: его сокетов больше нет."""
@@ -269,8 +272,8 @@ class Ceiling:
         lv = level([self._sent(sk, used, buf) if way else used for sk, way, used, buf, *_ in rows], room)
         self.L = None if lv is None else max(lv, L_MIN)
         needs = {sk: self.need(sk, took, dt) for sk, way, _, _, _, took, _ in rows if not way} if self.recv else {}
-        # окна обеих сторон: и к клиенту, откуда сейчас ничего не идёт, обещано
-        flows = [(sk, used, buf) for sk, way, used, buf, *_ in rows if not way and self.recv]
+        # только те, куда что-то идёт или шло недавно (idle: прочитано с начала просмотра, байт/с в прошлый)
+        flows = [(sk, used, buf) for sk, way, used, buf, *_ in rows if sk in needs and not way and (used or any(self.idle[sk][4:6]))]
         free = max(room - sum(used for _, way, used, *_ in rows if way), self.low * RESERVE / 2)
         given = sum(max(used, buf) for _, used, buf in flows)
         over = given > free
@@ -279,7 +282,9 @@ class Ceiling:
         for sk, way, used, buf, spare, _, _ in rows:
             if way:
                 self._fit(sk, 1, used, buf, self.L or INF, INF)
-            elif self.recv:
+            elif sk in needs:
+                if not over and (sk, 0) not in self.tight and needs[sk] <= buf <= spare and self._back(sk) and self._set(sk, 0, buf):
+                    self.tight[(sk, 0)] = buf                   # не мешает — пусть и не растёт
                 self._fit(sk, 0, used, buf, max(L_MIN, min(needs[sk], lv or INF, spare)) if over else spare, spare, buf < needs[sk] and not over)
 
     def _fit(self, sk, way: int, used: int, buf: int, most: float, spare: float, grow: bool | None = None) -> None:
@@ -308,6 +313,16 @@ class Ceiling:
                 self._free(sk, way, was)
             elif size - buf > buf / 8:
                 self._set(sk, way, int(size))
+
+    def _back(self, sk) -> bool:
+        """Возьмёт ли ядро назад подбор размера (5.14+). Нет — запертое осталось бы таким навсегда: запирать только по нужде."""
+        if self.back is None:
+            try:
+                sk.getsockopt(socket.SOL_SOCKET, SO_BUF_LOCK)
+                self.back = True
+            except OSError:
+                self.back = False
+        return self.back
 
     @staticmethod
     def _size(sk, way: int) -> int:

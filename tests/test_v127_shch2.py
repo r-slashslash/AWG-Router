@@ -392,7 +392,8 @@ class AnswerAfterTheSocketsTest(unittest.TestCase):
         order, hold = [], threading.Event()
         b.prog.udp.call(hold.wait, 5)
         conns = {b"\x01\x01\x01\x01\x01\x00\x35": mock.Mock(close=lambda: order.append("closed"))}
-        f = mock.Mock(ex=b.prog.exits["e1"], src=("10.9.0.1", 5), conns=conns, close=lambda: order.append("flow"))
+        f = mock.Mock(ex=b.prog.exits["e1"], src=("10.9.0.1", 5), conns=conns, close=lambda: order.append("flow"),
+                      stale=lambda now: False)
         b.prog.udp.flows[(f.ex, f.src)] = f
         self.addCleanup(b.prog.udp.flows.clear)
         t = threading.Thread(target=lambda: order.append(b.ask(op="cut", conns=[["10.9.0.1", "1.1.1.1"]])))
@@ -737,12 +738,34 @@ class CrowdTest(unittest.TestCase):
         need = tcpmem.WINDOWS * 1_000_000 * (0.02 + tcpmem.STALL)
         self.assertLess(sum(self.bufs(cs)), 51.2 * MB)
         self.assertTrue(all(b >= need * 0.95 for b in self.bufs(cs)))        # но не меньше, чем нужно: скорость прежняя
-        self.assertEqual({len([x for x in c.socks[0].sets]) for c in cs}, {0})
+        self.assertEqual({x for c in cs for x in c.socks[0].sets}, {(0, c.socks[0].buf[0]) for c in cs})      # к клиенту — без перемен
 
-    def test_fits_nobody_is_touched(self):
+    def test_only_where_something_goes(self):
+        """Сотня загрузок: от клиентов не идёт ничего, и их окна (13 МБ) не считаются. Раньше они съедали запас, и окна к прокси
+        сжимались до 16 КБ навсегда."""
+        self.c.low = 24 * MB
+        cs = [Con(Sk(w=60_000, rb=131_072), Sk(rb=60_000)) for _ in range(100)]
+        self.tick([(c, 1_500_000) for c in cs], n=10)
+        self.assertEqual({b > 60_000 for b in self.bufs(cs)}, {False})
+        self.assertEqual({b >= 50_000 for b in self.bufs(cs)}, {True})
+
+    def test_fits(self):
+        """Обещанное помещается. Окно, которое не мешает, заперто как есть; мешает — растит ядро, а не мы. Соединений мало — никого."""
         cs = [self.con(300_000) for _ in range(60)]
+        self.tick([(c, 1_000_000) for c in cs[:30]] + [(c, 9_000_000) for c in cs[30:]], n=20)
+        self.assertEqual([c.socks[1].sets for c in cs], [[(0, 300_000)]] * 30 + [[]] * 30)
+        self.tick([(cs[0], 9_000_000)] + [(c, 1_000_000) for c in cs[1:]])
+        self.assertEqual(cs[0].socks[1].sets[-1], ("lock", 0))
+        self.setUp()
+        cs = [self.con(300_000) for _ in range(20)]
         self.tick([(c, 1_000_000) for c in cs], n=20)
-        self.assertEqual([c.socks[1].sets for c in cs], [[]] * 60)          # растит окна ядро, а не мы
+        self.assertEqual([c.socks[1].sets for c in cs], [[]] * 20)
+
+    def test_old_kernel(self):
+        """Ядро до 5.14 размер назад не возьмёт — окно, которое не мешает, не запираем."""
+        cs = [self.con(300_000, lock=False) for _ in range(60)]
+        self.tick([(c, 1_000_000) for c in cs], n=20)
+        self.assertEqual([c.socks[1].sets for c in cs], [[]] * 60)
 
     def small(self, n=200):
         """Открылись толпой: окна малые, прежний размер — 128 КБ."""
@@ -750,7 +773,7 @@ class CrowdTest(unittest.TestCase):
         for c in cs:
             self.c.open(c.socks[1])
         c = cs[-1]
-        self.assertLess(c.socks[1].buf[0], 100_000)
+        self.assertLess(c.socks[1].buf[0], 131_072)
         return c, c.socks[1]
 
     def test_window_that_is_not_in_the_way_stays(self):
@@ -776,7 +799,7 @@ class CrowdTest(unittest.TestCase):
         live = [self.con(w=400_000, sb=MB) for _ in range(4)]
         self.tick([(c, 5_000_000) for c in live], n=10)
         self.assertGreater(self.c.total, 32 * MB)
-        self.assertEqual([c.socks[0].sets for c in live], [[]] * 4)
+        self.assertEqual([x for c in live for x in c.socks[0].sets if x[0] == 1], [])
         self.assertEqual(self.bufs(live), [131_072] * 4)
         self.assertEqual(self.bufs(crowd), [300_000] * 100)
 
