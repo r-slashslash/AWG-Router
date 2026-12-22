@@ -35,6 +35,11 @@ ORD = rev(endpoint="198.51.100.1:5").replace("ListenPort = 51936\n", "")
 R = lambda body: type("R", (), {"json": lambda s, *a: body})()  # noqa: E731
 
 
+def blank() -> None:
+    """Состояние панели без остатков других тестов: копия с ними может не восстановиться."""
+    panel.store.mutate(lambda st: st.update(upstreams=[], lists=[], clients={}, dial={}, chost={}, routing={"default": "direct", "rules": []}))
+
+
 def rule(rid, ids, fb="direct"):
     return {"id": rid, "lists": ["n1"], "outbound": "up:" + ids[0], "enabled": True, "comment": "", "balance": ids, "balance_fb": fb}
 
@@ -156,6 +161,12 @@ class EditedThereTest(unittest.TestCase):
 
 # ======================================================================= Щ2.07: запись испорчена в файле
 class BrokenRecordTest(unittest.TestCase):
+    def setUp(self):
+        # с адресом панели запуск сам пишет в блоки протоколов (Store.split_hosts): испорченный блок он заменил бы пустым
+        p = mock.patch.object(config, "PUBLIC_HOST", "203.0.113.5")
+        p.start()
+        self.addCleanup(p.stop)
+
     def load(self, wg=None, routing=None, ups=()):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
@@ -170,8 +181,9 @@ class BrokenRecordTest(unittest.TestCase):
         with open(p, "w") as f:
             json.dump(st, f)
         s = Store(p)
-        with open(p) as f:
-            self.assertEqual(json.load(f)["settings"].get("wg"), s.state["settings"].get("wg"))       # и на диске
+        with open(p) as f:                                                  # и на диске
+            disk = json.load(f)
+        self.assertEqual((disk["settings"].get("wg"), disk["routing"]["default"]), (s.state["settings"].get("wg"), s.state["routing"]["default"]))
         return s.state
 
     def test_not_readable_is_block_not_amneziawg(self):
@@ -180,7 +192,7 @@ class BrokenRecordTest(unittest.TestCase):
         for sec in ("x", [], 5):
             st = self.load(sec)
             self.assertEqual(protos.route(st, "wg"), {"default": "block"}, sec)
-            self.assertIn("client_host", st["settings"]["wg"]) if config.PUBLIC_HOST else None
+            self.assertEqual(st["settings"]["wg"]["client_host"], "203.0.113.5")                   # остальное у протокола — как без блока
 
     def test_no_record_is_amneziawg(self):
         for wg in (None, {"on": True}, {"on": True, "route": None}):
@@ -289,6 +301,7 @@ class RealPreviousReleaseTest(tb.Base):
         with open(b) as f:
             copy = json.load(f)
         self.assertEqual(copy["panel_version"], "1.26.0")
+        blank()
         with mock.patch.object(exits.engine, "trigger"):
             self.assertTrue(self.restore(copy, server_wg=False)["ok"])
             restored = panel.store.snapshot()
@@ -312,7 +325,7 @@ class RestoreExitPortsTest(tb.Base):
         for p in (mock.patch.object(panel.engine, "trigger"), mock.patch.object(backup, "_port_moves", return_value=True)):
             p.start()
             self.addCleanup(p.stop)
-        panel.store.mutate(lambda st: st.update(upstreams=[]))
+        blank()
         panel.engine.exit_ports_known(panel.store.snapshot())
         self.port0 = self.awg_port()
 
@@ -356,6 +369,7 @@ class RestoreExitPortsTest(tb.Base):
         for port, why in ((self.port0, "sys.exit_port_busy"), (53, "srv.port_dns")):
             self.assertEqual(self.notes(self.copy(up("u1", 1, rev(port)))), [("ev.restored_exit_port", "u1", why)])
             self.assertEqual(revexit.listen_port(panel.store.snapshot()["upstreams"][0]), port)            # восстановлен всё равно
+            self.assertEqual(wginput.EXIT_PORTS, {port})                        # и общая проверка портов о нём знает сразу
         self.assertEqual(self.notes(self.copy(up("u1", 1, rev()), up("u2", 2, rev()))), [("ev.restored_exit_port", "u2", "sys.exit_port_busy")])
         self.used = {51936}                                                     # чужая программа
         self.assertEqual(self.notes(self.copy(up("u1", 1, rev()), up("u2", 2, rev(51937)))), [("ev.restored_exit_port", "u1", "sys.exit_port_busy")])
@@ -455,7 +469,7 @@ class RealPortsTest(tb.Base):
         p = mock.patch.object(panel.engine, "trigger")
         p.start()
         self.addCleanup(p.stop)
-        panel.store.mutate(lambda st: st.update(upstreams=[]))
+        blank()
         self.t.kind = "router"
         self.put_wg(tb.wg_conf(port=5555))
         self.awg = awgserver.parse(self.t.read_file(self.t.conf_path)).port
@@ -526,6 +540,7 @@ class DialAfterACopyTest(tb.Base):
         p = mock.patch.object(panel.engine, "trigger")
         p.start()
         self.addCleanup(p.stop)
+        blank()
         self.pk = awgserver.parse(self.t.read_file(self.t.conf_path)).peers[0].public_key
         with mock.patch.object(panel.engine, "clients", [{"public_key": self.pk, "proto": "awg"}]):
             self.b = json.loads(json.dumps(backup.make_backup()))
@@ -665,6 +680,8 @@ class CardsTest(unittest.TestCase):
         s = s31c.state()
         s["upstreams"][0]["name"] = 'Нидерланды, "Амстердам"'
         self.assertIn('<span class="sub" title="Нидерланды, &quot;Амстердам&quot;">', s31c.node('return effChip("block", "up:u1");', s))
+        # «Напрямую — основной адрес» — тоже: обрезается то, что в bdi (.line > bdi)
+        self.assertEqual(s31c.node('return outChip("direct@' + s31c.A1 + '");', s), f'<span class="line direct" title="Напрямую — {s31c.A1}"><bdi>Напрямую — {s31c.A1}</bdi></span>')
 
 
 class ServerAddressesTest(unittest.TestCase):
@@ -690,9 +707,10 @@ class ServerAddressesTest(unittest.TestCase):
 
     def test_save_leaves_them_alone(self):
         """«Сохранить» в окне адреса системы: выход во внутреннюю сеть там отмечен — его настройка от этого не меняется."""
+        panel.store.mutate(lambda s: s["upstreams"][1].pop("bind"))
         api_addrs.put_addr_out(R({"addr": "system", "direct": [], "exits": ["u3"]}))
-        api_addrs.put_addr_out(R({"addr": s31c.A2, "direct": [], "exits": ["u2", "u4", "u1"]}))
-        self.assertEqual({u["id"]: u.get("bind") for u in panel.store.snapshot()["upstreams"]}, {"u1": s31c.A2, "u2": s31c.A2, "u3": None, "u4": s31c.A2})
+        api_addrs.put_addr_out(R({"addr": s31c.A2, "direct": [], "exits": ["u2", "u4", "u1"]}))            # и страница, открытая до обновления
+        self.assertEqual({u["id"]: u.get("bind") for u in panel.store.snapshot()["upstreams"]}, {"u1": s31c.A2, "u2": None, "u3": None, "u4": s31c.A2})
 
     def test_the_box_cannot_be_pressed(self):
         places = {"direct": [], "main": s31c.A1, "exits": [{"id": "u1", "name": "a", "addr": s31c.A1, "refs": []},

@@ -658,8 +658,8 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
         store.restoring(True)   # до первой записи; не записалась (нет места) — ничего и не тронуто
     try:
         # путь клиента сменился — обрыв (Щ2.05)
-        moved, changed = routing.mutate_paths(lambda st: restore_state(st, new, _peers(cur if sc is not None else None,
-                                                                                       wg["old"] if wg is not None else None)))
+        replaced = _peers(cur, wg["old"] if wg is not None else None)
+        moved, changed = routing.mutate_paths(lambda st: restore_state(st, new, replaced))
     except BaseException:
         if files:
             store.restoring(False)
