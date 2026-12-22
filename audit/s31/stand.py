@@ -204,7 +204,7 @@ class Prog:
                            "policies": {"p_global": {"mark": 0, "acct": {"default": "direct"}, "rules": [{"lists": ["yt"], "to": {"mark": 0, "acct": "direct"}}]}}}, f)
             rules(dev, None)
             nft(f'table ip snr\ndelete table ip snr\ntable ip snr {{\n chain p {{\n  type nat hook prerouting priority dstnat;\n  iifname "{dev}" tcp dport 5002 redirect to :10080\n }}\n}}\n')
-            self.p = bg("s31r", *PY, "-c", f"import sys; sys.path.insert(0, {os.path.abspath(code)!r}); sys.argv = ['sni', '{W}/sni.json']; from app import sniproxy; sniproxy.main()", log="sni", env={**os.environ, "DATA_DIR": W})
+            self.p = bg("s31r", *PY, "-c", f"import sys; sys.path.insert(0, {os.path.abspath(code)!r}); sys.argv = ['sni', '{W}/sni.json']; from app import sniproxy; sys.path.insert(0, {HERE!r}); import parts; sniproxy.main()", log="sni", env={**os.environ, "DATA_DIR": W})
             time.sleep(1.5)
             return
         if name.startswith("hev"):
