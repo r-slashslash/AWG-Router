@@ -11,5 +11,5 @@ nproc; lscpu | grep 'Model name'; uname -r; free -m | head -2; "$R/usr/local/bin
 if ! command -v wg >/dev/null; then mkdir -p /tmp/s31/bin; printf '#!/bin/sh\nexec chroot %s /usr/bin/wg "$@"\n' "$R" >/tmp/s31/bin/wg; chmod +x /tmp/s31/bin/wg; export PATH=/tmp/s31/bin:$PATH; fi
 export OWNPY="chroot $R /usr/local/bin/python3"
 python3 audit/s31/stand.py || { tail -n 20 /tmp/s31/*.log; exit 1; }
-grep -h PARTS /tmp/s31/new.log | head -400
+grep -h PARTS /tmp/s31/new.log | head -4000
 for f in /tmp/s31/*.log; do echo "== $f"; sort "$f" | uniq -c | sort -rn | head -5; done
