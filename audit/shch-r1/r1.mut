@@ -1,0 +1,285 @@
+# Щ, часть 1
+=== g1  4.08 закрытый не замечен (awg/wg)
+file: app/engine/server.py
+--- anchor
+            if not way:
+                return "the way to the router (the guard is a closed one)"
+            if f"lookup
+--- repl
+            if f"lookup
+=== g2  4.08 закрытый не замечен (socks)
+file: app/engine/server.py
+--- anchor
+        if lin and not way:
+            return "the way to the router (the guard is a closed one)"
+
+--- repl
+
+=== g3  4.08 файл не тот
+file: app/engine/server.py
+--- anchor
+routernet.GUARD_NAME.format(iface=srv.iface))) != file_text:
+--- repl
+routernet.GUARD_NAME.format(iface=srv.iface))) is None:
+=== g4  4.08 таблица есть = настоящий
+file: app/routernet.py
+--- anchor
+    return f'oifname "{link}" rt ip nexthop {ready} accept' in (p.stdout or "")
+--- repl
+    return True
+=== n1  3.04 чужое = своё
+file: app/routernet.py
+--- anchor
+    if rule.get("priority") != config.RULE_PRIO_CLIENTS or not rule.get("dst") or rule.get("dst") == "all" \
+            or str(rule.get("table")) not in ("main", "254") or rule.get("src", "all") != "all" \
+            or set(rule) - {"priority", "src", "dst", "dstlen", "table", "protocol"}:
+--- repl
+    if rule.get("priority") != config.RULE_PRIO_CLIENTS or not rule.get("dst"):
+=== n2  3.04 без to
+file: app/engine/routes.py
+--- anchor
+                    cmds.append(f"rule del {mine}")
+--- repl
+                    cmds.append("rule del priority 19990")
+=== n3  3.04 leave_host по номеру
+file: app/engine/sox.py
+--- anchor
+    cmds = [f"rule del {x}" for x in near]
+--- repl
+    cmds = ["rule del priority 19990" for x in prios if x == config.RULE_PRIO_CLIENTS]
+=== n4  3.04 teardown по номеру
+file: app/engine/__init__.py
+--- anchor
+                        if (near := routernet.near_rule(rule)):
+                            t.ns(["ip", "rule", "del", *near.split()], check=False)
+--- repl
+                        if prio == config.RULE_PRIO_CLIENTS:
+                            t.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
+=== n5  3.04 ошибка ip -batch молча
+file: app/engine/routes.py
+--- anchor
+            if err and err != getattr(self, "_rules_err", None):
+                log.warning("ip rules and routes of the exits: %s", err)
+
+--- repl
+
+=== n6  3.04 has_1270 по номеру
+file: install.sh
+--- anchor
+|| ip rule show 2>/dev/null | grep -E "$near" >/dev/null
+--- repl
+|| ip rule show 2>/dev/null | grep '^19990:' >/dev/null
+=== n7  3.04 exits_down по номеру
+file: install.sh
+--- anchor
+ip rule del priority 19990 to "$r" lookup main 2>/dev/null; done
+--- repl
+ip rule del priority 19990 2>/dev/null; done
+=== r1  3.06 туннели при замене маршрутизатора
+file: app/routernet.py
+--- anchor
+    tunnels_off(info)
+    system.docker_api("DELETE", f"/containers/{q(config.ROUTER_NAME)}?force=1", timeout=60)
+    log.info("router container %s removed: it is made again
+--- repl
+    system.docker_api("DELETE", f"/containers/{q(config.ROUTER_NAME)}?force=1", timeout=60)
+    log.info("router container %s removed: it is made again
+=== r3  3.06 ловушка router.sh
+file: awg-server/router.sh
+--- anchor
+trap leave TERM INT
+--- repl
+:
+=== b1  3.06 занятый порт — обычные паузы
+file: app/engine/tunnels.py
+--- anchor
+        if busy and now - since < BUSY_SECS:
+--- repl
+        if False:
+=== b2  3.06 без срока 150 с
+file: app/engine/tunnels.py
+--- anchor
+        if busy and now - since < BUSY_SECS:
+--- repl
+        if busy:
+=== b3  3.06 быстрые попытки идут в счёт пауз
+file: app/engine/tunnels.py
+--- anchor
+            slow += 1
+
+--- repl
+            slow = n
+
+=== p1  3.07 порт открыт на остановке
+file: app/engine/__init__.py
+--- anchor
+                    revexit.fw_drop(timeout=3)
+--- repl
+                    pass
+=== p2  3.07 лезет на хост без обратных выходов
+file: app/engine/__init__.py
+--- anchor
+                if getattr(self, "_rexit_fw", ()) != ():
+--- repl
+                if True:
+=== c10  3.03 rev_drop ничего не делает (как в проверке)
+file: app/leave.py
+--- anchor
+        for line in revexit.leave_host(system.HostTarget(config.AWG_IFACE or "awg0"), Store().snapshot()):
+--- repl
+        for line in ():
+=== c10b  3.03 откат её не зовёт
+file: app/leave.py
+--- anchor
+        rev_drop()
+--- repl
+        pass
+=== l1  3.08 подсети не известны
+file: app/leave.py
+--- anchor
+    t.awg_net, t.wg_net, t.socks_net = None if t.exists else _aside_net(t), known(wginput.subnet), known(socksbox.subnet)
+
+--- repl
+
+=== l2  3.08 без отложенной папки
+file: app/leave.py
+--- anchor
+None if t.exists else _aside_net(t)
+--- repl
+None
+=== l3  3.08 движок не смотрит awg_net
+file: app/engine/server.py
+--- anchor
+ or getattr(t, "awg_net", None), getattr(t, "wg_net"
+--- repl
+, getattr(t, "wg_net"
+=== l4  3.08 не самая свежая
+file: app/leave.py
+--- anchor
+split("-", 1)[-1], reverse=True)
+--- repl
+split("-", 1)[-1])
+=== s1  3.05 одна попытка
+file: install.sh
+--- anchor
+      for _ in 1 2; do                     # once more
+--- repl
+      for _ in 1; do                     # once more
+=== s2  3.05 страж остаётся
+file: install.sh
+--- anchor
+      elif guard_down "$OLD_IMAGE_ID"; then
+--- repl
+      elif false; then
+=== s3  3.05 свой контейнер не перезапущен
+file: install.sh
+--- anchor
+        [ -z "$GUARD_OWN" ] || docker restart -t 3 "$GUARD_OWN" >/dev/null 2>&1
+
+--- repl
+
+=== s4  3.02 правила выходов остаются
+file: install.sh
+--- anchor
+        socks_down
+        exits_down
+        wg_host_down
+
+--- repl
+        socks_down
+        wg_host_down
+
+=== s5  3.05 окно без закрытой таблицы
+file: install.sh
+--- anchor
+    printf "%s\n" "$T4" | sed "s/@IF@/$i/" | nft -f - || exit 1
+
+--- repl
+
+=== s6  3.05 правило 7000 остаётся
+file: install.sh
+--- anchor
+    p=7000; while [ "$p" -gt 6991 ]; do ip rule del pref "$p" 2>/dev/null; p=$((p - 1)); done
+
+--- repl
+
+=== s7  3.05 файлы стража остаются
+file: install.sh
+--- anchor
+    rm -f "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft || return 1
+
+--- repl
+
+=== s8  3.05 таблица стража остаётся
+file: install.sh
+--- anchor
+    nft delete table ip awgr_guard' >>
+--- repl
+    true' >>
+=== k1  3.01 совет без сверки с ядром
+file: install.sh
+--- anchor
+    kernel_newer "$cur" "$(kernel_of "$k")" && LC_ALL=C apt-get install -s -y "linux-image-$k" "linux-headers-$k" >/dev/null 2>&1 && { kind="$k"; break; }
+--- repl
+    kind="$k"; break
+=== k2  3.01 bpo не узнан
+file: install.sh
+--- anchor
+\+(deb[0-9]+|bpo)(\+[0-9]+)?-
+--- repl
+\+(deb[0-9]+)(\+[0-9]+)?-
+=== k3  3.01 чей вид привёл ядро
+file: install.sh
+--- anchor
+    if [[ " ${d//,/ } " == *" linux-image-$1 "* ]]; then mine+=("$k"); else rest+=("$k"); fi
+--- repl
+    rest+=("$k")
+=== k4  3.01 панель не показывает 6.12-amd64
+file: app/kernelmod.py
+--- anchor
+linux-image-((?:[0-9]+\.[0-9]+-)?[a-z]
+--- repl
+linux-image-([a-z]
+=== w1  0.01 шаг прячется
+file: .github/workflows/net-tests.yml
+--- anchor
+      - name: No unclosed files or sockets
+        if: ${{ !cancelled() }}
+--- repl
+      - name: No unclosed files or sockets
+        if: success()
+=== g5  4.08 страж не положен до запуска
+file: app/system.py
+--- anchor
+            _open_guard(name, cur, lay)
+
+--- repl
+            pass
+
+=== g6  4.08 прежние настройки — страж от новых
+file: app/system.py
+--- anchor
+                    _open_guard(name, prev, lay)
+--- repl
+                    pass
+=== r2  3.06 туннели при снятии маршрутизатора
+file: app/routernet.py
+--- anchor
+        tunnels_off(info)
+        system.docker_api(
+--- repl
+        system.docker_api(
+=== r4  3.06 exec вместо ожидания
+file: awg-server/router.sh
+--- anchor
+tail -f /dev/null &
+
+--- repl
+exec tail -f /dev/null
+
+=== k5  3.01 совет, который apt не выполнит
+file: install.sh
+--- anchor
+ && LC_ALL=C apt-get install -s -y "linux-image-$k" "linux-headers-$k" >/dev/null 2>&1 && { kind="$k"; break; }
+--- repl
+ && { kind="$k"; break; }
