@@ -1882,7 +1882,7 @@ def wg_backup_host(eng, passes):
     have = sh("ufw", "--force", "enable", check=False)
     w = Watch(AC_NS)
     try:
-        with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+        with mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store), \
                 mock.patch.object(eng, "refresh_lists"):
             b = backup.make_backup()
             sw = b.get("server_wg") or {}
@@ -2600,7 +2600,7 @@ def socks_backup_host(eng, passes, port, ua, uc, ips) -> None:
     c, lc, pc = uc
     net0 = socksbox.subnet(hd)
     ids0 = [p.public_key for p in socksbox.read_conf(hd).peers]
-    with mock.patch.object(backup, "engine", eng), mock.patch.object(backup, "store", eng.store), \
+    with mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store), \
             mock.patch.object(eng, "refresh_lists"):
         b = backup.make_backup()
         conf = ((b.get("server_socks") or {}).get("files") or {}).get("socks.conf", "")

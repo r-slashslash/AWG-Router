@@ -795,6 +795,26 @@ class CrowdTest(unittest.TestCase):
         self.tick([(c, s.buf[0] / 2 / 0.02), *((x, 200_000) for x in cs)], n=6)
         self.assertEqual((s.buf[0], s.sets[-1], (s, 0) in self.c.tight), (131_072, ("lock", 0), False))
 
+    def test_given_back_on_account_of_what_is_free(self):
+        """Шестьдесят начали разом, окно мешает каждому: отпущенное ядро растит вдвое за оборот, и все вместе набрали бы 80 МБ. Отпущены —
+        в счёт свободного; отпущенные ещё не выросли, а место за ними уже занято."""
+        cs = [self.con() for _ in range(60)]
+        for c in cs:
+            self.c.open(c.socks[1])
+        free = lambda: [c for c in cs if (c.socks[1], 0) not in self.c.tight]  # noqa: E731
+        soon, will = [], tcpmem.OPEN * tcpmem.WINDOWS * 3_000_000 * (0.02 + tcpmem.STALL)
+        self.c.later = lambda t, fn: (soon.append(t), self.todo.append(fn))
+        self.tick([(c, 3_000_000) for c in cs], dt=0.025)
+        self.assertTrue(0 < len(free()) * will < 16 * MB, len(free()))
+        self.assertEqual(soon[-1], tcpmem.SOON)                         # и посмотреть скоро
+        for _ in range(8):
+            self.tick([(c, 3_000_000) for c in cs], dt=0.025)
+            self.assertLess(len(free()) * will + (60 - len(free())) * 131_072, 32 * MB)
+        n = len(free())
+        self.assertGreater(n, 20)
+        self.tick([(c, 3_000_000) for c in cs], n=8)                    # не выросли, хоть и могли: место снова свободно
+        self.assertGreater(len(free()), n)
+
     def test_silent_crowd_does_not_stop_the_rest(self):
         """Те, у кого ничего не идёт, заняли всю долю: их не сжать, а остальным — не меньше RESERVE, а не крохи поровну со всеми."""
         crowd = [self.con(r=300_000, w=100_000, rb=300_000) for _ in range(100)]
@@ -1070,6 +1090,21 @@ class PartTest(unittest.TestCase):
             got += sum(a for a, _ in self.run_(p, 1, 2.0, 0.1) + self.run_(p, 9, 2.0, 0.0))
         self.assertGreater(got / 50, 0.9)
 
+    def test_enough_and_much(self):
+        """По клиентам ядру положено 5/6, а идёт 0,7 — ему хватает, но и отдавать нечего: доля не скачет между 5/6 и половиной."""
+        p = share.Part()
+        self.run_(p, 60, 0.7, 2.0, (5, 1))
+        self.assertAlmostEqual(p.kern, 5 / 6)
+        self.assertLessEqual(p.changes, 1)
+
+    def test_waves(self):
+        """Загрузка через ядро заполняет долю волнами — на шесть десятых, с потерей раз в четыре секунды: ей мало, и доля прежняя.
+        Раньше срока её урезали бы до того, что идёт, она упала бы снова, и так до крох."""
+        p = share.Part()
+        for i in range(60):
+            p.kern = p.step(0.6 * p.kern, i % 4 == 0, 1, 0.5, True, 1, 0.5)
+        self.assertEqual(p.kern, 0.5)
+
     def test_nobody(self):
         p = share.Part()
         self.run_(p, 10, kern=2.0)
@@ -1085,7 +1120,7 @@ class PartTest(unittest.TestCase):
             p = share.Part()
             for _ in range(4):
                 kern, prog = (rnd.choice((0, 0.05, 0.3, 0.7, 2.0)) for _ in "ab")
-                got = self.run_(p, 12, kern, prog, (rnd.randint(1, 5), rnd.randint(1, 5)))
+                got = self.run_(p, 16, kern, prog, (rnd.randint(1, 5), rnd.randint(1, 5)))
                 self.assertLessEqual(max(a + b for a, b in got), 1 + share.FLOOR + 1e-9)
                 self.assertGreaterEqual(sum(got[-1]), min(1.0, kern + prog) * 0.74, (kern, prog, p.kern))
 
@@ -1224,7 +1259,9 @@ class ShareRulesTest(f31.UnitCase):
         self.assertNotRegex(t, r"r[spdc]_4")
         self.assertEqual(re.findall(r"limit (r._3_\S+) {\s*rate over (\d+)", t), [("rl_3_d", "1000"), ("rs_3_d", "1000")])
         rows = [ln for ln in t.split("chain rl_f {")[1].split("\n\t}")[0].split("\n") if "label" in ln]
-        self.assertTrue(any("rs_3_d" in ln and "rd_3_d" in ln and "drop" in ln for ln in rows))
+        for kind in ("rs", "rl"):                       # сперва доля, потом сам предел: у новой доли в запасе секунда её скорости
+            self.assertTrue(any(f'limit name "{kind}_3_d" counter name "rd_3_d" drop' in ln for ln in rows), kind)
+        self.assertLess(*(next(i for i, ln in enumerate(rows) if f"{k}_3_d" in ln) for k in ("rs", "rl")))
         new = nftgen.with_rates(t, {(3, "d"): 40})
         self.assertEqual(re.findall(r"limit (r._3_\S+) {\s*rate over (\d+)", new), [("rl_3_d", "1000"), ("rs_3_d", "40")])
         swap = nftgen.limit_swap(t, {(3, "d"): 40})
@@ -1638,17 +1675,17 @@ def real_cases():
             self.road(rate_down=self.RATE)
             mean = lambda rows, k: sum(r.get(k, 0) for r in rows) / len(rows)  # noqa: E731
             self.load("direct")
-            self.assertGreater(mean(self.secs(8)[5:], "direct"), 0.85)
+            self.assertGreater(mean(self.secs(8)[5:], "direct"), 0.7)           # половина — это 0,5
             self.load("proxy")
             both = self.secs(9)
             self.assertGreater(mean(both[4:], "proxy"), 0.35)
-            self.assertGreater(mean(both[4:], "direct"), 0.35)
+            self.assertGreater(mean(both[4:], "direct"), 0.2)                   # загрузка через ядро свою долю заполняет волнами
             self.assertGreater(min(r["direct"] for r in both), 0.05)            # доля уходит, а не пропадает
             self.assertLess(mean(both, "proxy") + mean(both, "direct"), 1.12)
             self.assertLess(mean(both[4:], "proxy") + mean(both[4:], "direct"), 1.08)
             self.stop("direct")
             alone = self.secs(7)[5:]
-            self.assertGreater(mean(alone, "proxy"), 0.85)
+            self.assertGreater(mean(alone, "proxy"), 0.7)
             self.assertLess(mean(alone, "proxy"), 1.06)
 
     for n in unittest.TestLoader().getTestCaseNames(g31.real_case()):

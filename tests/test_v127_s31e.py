@@ -1604,12 +1604,15 @@ class CeilingTest(unittest.TestCase):
         self.c.open(s)
         self.assertEqual(s.sets, [(0, 131_072)])
         c = Con(Sk(), s)
+        self.c.add(c)
+        self.assertEqual(self.todo[0][0], tcpmem.SOON)
         self.tick(c)
         self.assertEqual((s.sets[-1], self.c.tight, self.c.each), (("lock", 0), {}, tcpmem.INF))
         self.c.open(Sk(rb=131_072))                                 # открылось и молчит
-        while self.todo:
+        for _ in range(10):
             self.now += 0.1
-            self.todo.pop()[1]()
+            for _, fn in [self.todo.pop() for _ in range(len(self.todo))]:
+                fn()
         self.assertEqual((self.c.armed, len(self.c.tight), self.c.busy), (False, 1, 0))
 
     def test_first_of_a_crowd(self):

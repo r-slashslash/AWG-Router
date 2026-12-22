@@ -23,13 +23,15 @@ def _known(st: dict, a) -> str:
 @app.get("/api/addr-places")
 def addr_places(req):
     """Для окна исходящего адреса: места «Напрямую» (ключ, подпись, адрес сейчас; mains — просто «Напрямую» у протоколов с
-    разными основными адресами) и выходы (адрес подключения, где стоят). Адрес system — адрес системы (в браузере — его IP)."""
+    разными основными адресами) и выходы (адрес подключения, где стоят). Адрес system — адрес системы (в браузере — его IP). К
+    серверу во внутренней сети (inside, #70) выход подключается с него, что бы ни стояло в «Подключаться с адреса»; обратного
+    выхода здесь нет — он никуда не подключается (Щ4.01)."""
     st = store.snapshot()
     return {"direct": [{"key": k, "label": label, "addr": srcaddr.addr_of(st, o[f], srcaddr.place_proto(st, k, engine.proto_of)),
                         "mains": len(srcaddr.place_addrs(st, k, o[f], engine.proto_of)) > 1}
                        for k, o, f, label in srcaddr.places(st)],
-            "exits": [{"id": u["id"], "name": u["name"], "addr": srcaddr.bind_of(st, u),
-                       "refs": Store.outbound_refs(st, "up:" + u["id"])[:4]} for u in st["upstreams"]],
+            "exits": [{"id": u["id"], "name": u["name"], "addr": engine.exit_addr(st, u), "inside": engine.exit_inside(u),
+                       "refs": Store.outbound_refs(st, "up:" + u["id"])[:4]} for u in st["upstreams"] if not engine.reverse(u)],
             "main": srcaddr.main(st) or srcaddr.SYSTEM}
 
 
@@ -54,6 +56,8 @@ def put_addr_out(req):
             elif srcaddr.addr_of(st, o[f], p) == a:
                 o[f] = srcaddr.DIRECT                       # снятая галочка — основной адрес
         for u in st["upstreams"]:
+            if engine.exit_inside(u) or engine.reverse(u):
+                continue        # исходящий адрес ему ни при чём
             if u["id"] in ids:
                 if b := checks.bind(st, a):
                     u["bind"] = b

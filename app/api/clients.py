@@ -309,7 +309,8 @@ def add_user(req):
     try:
         pk = engine.srv.add_client(_client_name(body.get("name")), proto, login, password)
     except (UserError, MsgError) as e:
-        bad(e.msg, field="login" if e.msg.key == "err.socks_login_taken" else None)
+        # отказ самого сервера — техническая строка, а не Msg: своего key у неё нет
+        bad(e.msg, field="login" if getattr(e.msg, "key", None) == "err.socks_login_taken" else None)
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
     if dial:
@@ -347,7 +348,7 @@ def socks_login(req, pk):
     try:
         return engine.srv.socks_login(key, login)
     except (UserError, MsgError) as e:
-        bad(e.msg, field="login" if e.msg.key == "err.socks_login_taken" else None)
+        bad(e.msg, field="login" if getattr(e.msg, "key", None) == "err.socks_login_taken" else None)
 
 
 def _client_host_value(value, proto: str | None = None) -> str:

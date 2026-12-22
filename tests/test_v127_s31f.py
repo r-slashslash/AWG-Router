@@ -315,7 +315,7 @@ class KeeperTest(UnitCase):
         self.now += sox.SOX_PAUSE
         self.e.sox.proc.returncode = -9
         self.go()
-        self.assertEqual((len(self.started), self.e.events), (2, [("warn", "ev.tunnel_down", "x1")]))
+        self.assertEqual((len(self.started), self.e.events), (2, [("warn", "ev.exit_down", "x1")]))
 
     def test_dead_at_once_waits(self):
         self.run_exit(1)
@@ -1146,7 +1146,7 @@ def real_cases():
             self.step(st)
             self.assertEqual(self.says(self.dial()), b"PROXY hi")
             self.assertEqual(self.e._sox_ports, ports)
-            self.assertEqual([c.args[1].key for c in self.e.event.call_args_list if c.args[0] == "warn"], ["ev.tunnel_down"])
+            self.assertEqual([c.args[1].key for c in self.e.event.call_args_list if c.args[0] == "warn"], ["ev.exit_down"])
 
         def test_kernel_route_never_leaves(self):
             """Ни программы, ни правил c_socks — пакет с меткой выхода всё равно не уходит с сервера."""

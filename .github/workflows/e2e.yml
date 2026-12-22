@@ -12,6 +12,8 @@
 #   опубликованный выпуск на другой и сломанной ветки не видит). Идёт и само — когда в ветке выпуска меняется то, чем
 #   ставят, обновляют, откатывают и удаляют. Тот же круг на готовом архиве выпуска — задание try в release.yml.
 # - restart: машины GitHub; панель из этого кода, перезапуск и «перезагрузка» сервера AWG (tests/e2e/restart.sh).
+# - onecore: машины GitHub с одним включённым ядром; новая установка из этого кода, протоколы включают — есть ли интернет у
+#   настоящего клиента (restart.sh, E2E_ONE; Щ4.08: на четырёх ядрах поломку видно раз из ста).
 # - russia: свой сервер в России (self-hosted runner с меткой russia) — настоящая фильтрация. Включается
 #   переменной репозитория RU_RUNNER=on (Settings → Secrets and variables → Actions → Variables), чтобы
 #   выключенный сервер не держал задание в очереди. Машина не одноразовая: cleanup.sh до и после.
@@ -122,6 +124,24 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: e2e-restart-${{ matrix.mode }}
+          path: ${{ runner.temp }}/e2e
+
+  # Обычный VPS — одно ядро: новая установка и включение протоколов на нём (tests/e2e/restart.sh, E2E_ONE; решения Щ, Щ4.08)
+  onecore:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: A new install on one core, a real client
+        run: sudo E2E_ONE=1 E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: e2e-onecore
           path: ${{ runner.temp }}/e2e
 
   russia:

@@ -260,7 +260,8 @@ def from_disk(st: dict) -> dict:
 
 def fix_routes(st: dict) -> bool:
     """Записи «По умолчанию» протоколов после прежнего выпуска: он о них не знает, и удалённый там выход остаётся в них. Такая
-    запись — «Блокировать», а не путь AmneziaWG: мимо выхода, который выбрал человек, его клиенты не идут. True — поменялось."""
+    запись — «Блокировать», а не путь AmneziaWG: мимо выхода, который выбрал человек, его клиенты не идут. При запуске панели и
+    для копии, сделанной там же (Щ2.01: копия не восстанавливалась целиком). True — поменялось."""
     ups = {"up:" + u["id"] for u in st.get("upstreams") or () if isinstance(u, dict) and isinstance(u.get("id"), str)}
     changed = False
     for p, r in routes(st):
@@ -272,4 +273,43 @@ def fix_routes(st: dict) -> bool:
         if isinstance(b, dict) and isinstance(b.get("skip"), list) and \
                 (keep := [x for x in b["skip"] if f"up:{x}" in ups]) != b["skip"]:
             b["skip"], changed = keep, True
+    return changed
+
+
+def fix_broken(st: dict) -> bool:
+    """Записи «По умолчанию», испорченные в файле (state.json правили руками; Щ2.07) — только при запуске, копию с такой записью
+    отвергает проверка поля. Запись есть, но не разбирается, — «Блокировать»: own_route счёл бы её «записи нет», и клиенты
+    протокола молча пошли бы туда же, куда AmneziaWG, — мимо своего выхода. Балансировка не того вида роняла весь проход: её — прочь,
+    а «Напрямую» рядом с ней — «Блокировать» (при балансировке это запасной путь, а не выбранный); пустая (false, 0) — просто
+    выключена. Список «не участвует» не того вида — прочь. True — поменялось."""
+    s = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    changed = False
+    for p in PROTOS:
+        if p == "awg":
+            box, key = st, "routing"
+            if not isinstance(st.get(key), dict):
+                continue
+        else:
+            if s.get(p) is not None and not isinstance(s[p], dict):
+                s[p], changed = {ROUTE: {"default": "block"}}, True
+            box, key = section(st, p), ROUTE
+            if box.get(key) is None:
+                continue                    # записи нет: туда же, куда AmneziaWG
+        r = box[key]
+        if not isinstance(r, dict) or not isinstance(r.get("default"), str):
+            if p == "awg":
+                r["default"] = "block"
+            else:
+                r = box[key] = {"default": "block"}
+            changed = True
+        b = r.get("balance")
+        if b is None:
+            continue
+        if not isinstance(b, dict):
+            r.pop("balance")
+            if b and r["default"].startswith("direct"):
+                r["default"] = "block"
+            changed = True
+        elif b.get("skip") is not None and not isinstance(b["skip"], list):
+            b["skip"], changed = [], True
     return changed

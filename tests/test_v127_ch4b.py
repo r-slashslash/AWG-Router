@@ -668,8 +668,22 @@ class BeforeReleaseTest(unittest.TestCase):
             self.assertIn(x, nxt)
         self.assertNotIn("\n    if:", nxt.split("steps:")[0])                # идёт на каждом событии
         self.assertRegex(wf, r"(?s)\n  push:.*branches: \[\"v\[0-9\]\*\"\].*install\.sh.*Dockerfile.*app/leave\.py.*app/uninstall\.py")
-        for other in ("github", "restart", "russia"):                         # остальные от правки ветки не запускаются
+        for other in ("github", "restart", "onecore", "russia"):                         # остальные от правки ветки не запускаются
             self.assertRegex(job(wf, other), r"\n    if: .*github\.event_name != 'push'")
+
+    def test_one_core(self):
+        """Новая установка на одном ядре — в каждом прогоне E2E, с настоящим клиентом, и ядра правда выключены (Щ4.08)."""
+        one = job(read(".github", "workflows", "e2e.yml"), "onecore")
+        self.assertIn("E2E_ONE=1", one)
+        self.assertNotIn("continue-on-error", one)
+        sh = read("tests", "e2e", "restart.sh")
+        part = sh[sh.index('if [ "${E2E_ONE:-0}" = 1 ]'):sh.index("новая установка: протоколы выключены")]
+        steps = ['late_nft && : >"$LATE" || die', 'api PUT server \'{"awg_on": true, "wg": {"on": true}}\'', 'one_check "a new install', 'one_check "round $i$how" || die',
+                 '[ "$FAILS" = 0 ] || die']
+        self.assertEqual([part.index(x) for x in steps], sorted(part.index(x) for x in steps))
+        off = sh.index('/cpu/online)" = 0 ] || die')
+        self.assertLess(off, sh.index('step "Install from this code'))               # одно ядро — и во время установки
+        self.assertIn("nothing was checked", sh[sh.index("one_check() {"):])       # опоздания не вышло — красный, а не «всё хорошо»
 
     def test_the_archive_itself_before_the_draft(self):
         """Черновик — только после того, как его архив поставили, откатили и удалили на обеих архитектурах."""

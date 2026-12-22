@@ -50,7 +50,7 @@ function viewOverview() {
     const dead = !u.enabled || !h.healthy || quotaSwitched(u);
     const na = assigned["up:" + u.id] || 0;
     const meta = [
-      `<span><bdi>${esc(exitServer(u))}</bdi></span>`,
+      u.listen_port ? `<span>${esc(t("srv.port"))} <bdi>${esc(u.listen_port)}</bdi></span>` : `<span><bdi>${esc(exitServer(u))}</bdi></span>`,
       h.healthy ? `<span>${esc(u.kind === "socks5" ? t("ov.socks_ms", { ms: h.latency_ms ?? "?" }) : t("ov.handshake", { ago: fmtAge(h.handshake_age) }))}</span>` : "",
       acctOn() ? `<span>${esc(t("ex.month"))} ${arrows(u.traffic)}</span>`
         : h.rx != null && u.enabled ? `<span>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</span>` : "",

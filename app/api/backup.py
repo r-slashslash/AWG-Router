@@ -187,17 +187,28 @@ def decrypt_backup(req):
 OWN_SETTINGS = ("public_host", "client_host", "extra_hosts", "out_hosts", "out_main", "own_src", "panel_name")
 
 
-def restore_state(st: dict, new: dict) -> list:
+def _peers(*confs) -> set[str]:
+    """Ключи клиентов в конфигах серверов."""
+    return {p.public_key for sc in confs if sc is not None for p in sc.peers}
+
+
+def restore_state(st: dict, new: dict, replaced=frozenset()) -> list:
     """Состояние из копии вместо текущего. Адреса и название этого сервера важнее, чем в копии (переезд): и свои из
     панели, и отсутствие своих — тогда остаётся PUBLIC_HOST из .env, а не IP старого сервера в конфигах, ссылке
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера. Исходящие адреса
     сервера из копии никогда не добавляются в его систему (новый сервер назвался бы чужим адресом): правила, клиенты и
-    выходы с адресом, которого здесь нет, переходят на основной. → эти места (для сообщения)."""
+    выходы с адресом, которого здесь нет, переходят на основной. replaced — клиенты серверов, чьи файлы тоже из копии. Клиент,
+    которому сервер звонит сам (dial), а в копии этого нет: его сервер остаётся как был, со строками панели в конфиге, — запись
+    «снято», и строки уберёт проход; без неё сервер звонил бы вечно, а в панели этого не видно и не снять (Щ2.16). → эти места
+    (для сообщения)."""
+    calls = {pk: "" for pk in st.get("dial") or {} if pk not in (new.get("dial") or {}) and pk not in replaced}
     own = {k: st["settings"].get(k) for k in OWN_SETTINGS}
     # у остальных протоколов адреса машины — тоже свои (С10): входящие и исходящие этого сервера, не из копии
     own_p = {p: {k: protos.get(st, p, k) for k in protos.OWN} for p in protos.PROTOS if p != "awg"}
     st.clear()
     st.update(new)
+    if calls:
+        st["dial"] = {**(st.get("dial") or {}), **calls}
     for k, v in own.items():
         st["settings"].pop(k, None)
         if v:
@@ -230,6 +241,8 @@ def clean_backup_state(new: dict) -> dict:
             # и свой DNS правила с DoH/DoT, и «для кого» правила (как на диске)
             if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new) or revexit.marked(new):
                 new = revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new)))))
+            # копия из 1.26.0 после отката: там удалили выход, который стоит в «По умолчанию» WireGuard или SOCKS5, — как при запуске
+            protos.fix_routes(new)
         except (TypeError, AttributeError, ValueError):
             pass    # поля неверного вида: проверка ниже назовёт поле, а не «внутренняя ошибка» (П57)
         return _clean_backup_state(new)
@@ -632,19 +645,28 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
     sx = _socks_plan(b["server_socks"]) if body.get("server_socks") and b.get("server_socks") is not None else None
     _check_subnets(sc, wg, sx, cur)
     want = sc.port if sc is not None else None
-    notes = _plan_ports(t, sc, cur, off, wg, sx)
+    # порты, которые держат туннели нынешних обратных выходов: те уйдут раньше, чем поднимутся серверы (Engine.exit_ports_free)
+    freed = engine.exit_ports_held()
+    rev = [(u["name"], p) for u in new["upstreams"] if (p := revexit.listen_port(u, engine.parsed))]
+    was = _ports_now(cur, wg, sx)
+    notes = _plan_ports(t, sc, cur, off, wg, sx, freed, {p for _, p in rev})
+    taken = _ports_after(t, sc, cur, off, wg, sx)
+    exits = _plan_exits(rev, taken, freed | (was - taken))
 
     files = sc is not None or wg is not None or sx is not None
     if files:
         store.restoring(True)   # до первой записи; не записалась (нет места) — ничего и не тронуто
     try:
-        moved, changed = routing.mutate_paths(lambda st: restore_state(st, new))      # путь клиента сменился — обрыв (Щ2.05)
+        # путь клиента сменился — обрыв (Щ2.05)
+        replaced = _peers(cur, wg["old"] if wg is not None else None)
+        moved, changed = routing.mutate_paths(lambda st: restore_state(st, new, replaced))
     except BaseException:
         if files:
             store.restoring(False)
         raise
     restarted = False
     try:
+        engine.exit_ports_free(store.snapshot(), taken)
         engine.tell()           # настройка копии, которой больше нет, была включена (Store: TELL)
         engine.traffic.replace(b.get("traffic") or {})
         if sc is not None:
@@ -680,6 +702,7 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
             said.append(Msg("ev.restored_port_socks", backup=want, port=got))
         else:
             said.append(Msg("ev.restored_port", proto=protos.TITLE.get(proto, proto), backup=want, port=got))
+    said += exits
     for m in said:
         engine.event("warn", m)
     _socks_now(store.snapshot())
@@ -839,7 +862,63 @@ def _port_moves(t) -> bool:
         return False
 
 
-def _plan_ports(t, sc, cur, off: bool, wg, sx=None) -> list[tuple[str, int, int, bool]]:
+def _awg_now(t, cur) -> int | None:
+    """Порт AmneziaWG этого сервера сейчас: из его конфига (cur — уже прочитанный)."""
+    if cur is not None:
+        return cur.port
+    try:
+        return awgserver.parse(t.read_file(t.conf_path) or "").port if t else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wg_now() -> int | None:
+    """Порт сервера WireGuard этого сервера (с диска, и у выключенного)."""
+    if getattr(engine.target, "kind", None) not in ("router", "host"):
+        return None
+    try:
+        now = wginput.read_conf()
+    except Exception:  # noqa: BLE001
+        return None
+    return now.port if now is not None else None
+
+
+def _ports_now(cur, wg, sx) -> set[int]:
+    """Порты, с которых серверы, чьи файлы — из копии, могут уйти."""
+    return {p for p in (cur.port if cur is not None else None,
+                        wg["old"].port if wg is not None and wg["old"] is not None else None,
+                        sx["old"].port if sx is not None and sx["old"] is not None else None) if p}
+
+
+def _ports_after(t, sc, cur, off: bool, wg, sx) -> set[int]:
+    """Порты серверов всех протоколов после восстановления (_plan_ports их уже выбрала) — и выключенных, и тот, что держит за собой
+    выключенный AmneziaWG."""
+    now = _awg_now(t, cur)
+    awg = sc.port if sc is not None else now
+    held = system.awg_held_ports() if sc is None else [_awg_port_now(off, now)] if off else []
+    return {int(p) for p in (awg, wg["sc"].port if wg is not None else _wg_now(),
+                             sx["sc"].port if sx is not None else _socks_port_now(), *held) if p}
+
+
+def _plan_exits(rev: list[tuple[str, int]], servers: set[int], freed: set[int]) -> list[Msg]:
+    """Порты обратных выходов копии — той же проверкой, что в окне выхода (api/exits._reverse_port; Щ2.02), но по тому, что будет
+    после восстановления: порты серверов — какими они станут, freed — порты, которые освобождаются (прежние выходы, серверы, ушедшие
+    на порт из копии). Занят — выход всё равно восстановлен, а человеку — строка: раньше ответ был «готово», а выход не запускался.
+    rev — [(имя, порт)] в порядке копии: из двух на одном порту работает первый."""
+    if not rev:
+        return []
+    used, others, said = wginput.udp_ports_in_use() - freed, set(servers), []
+    for name, port in rev:
+        why = wginput.port_problem(port, used=used, others=others, exits=())
+        if why is not None:
+            if why.key == "srv.port_busy":
+                why = Msg("sys.exit_port_busy", port=port)
+            said.append(Msg("ev.restored_exit_port", name=name, why=why))
+        others.add(port)
+    return said
+
+
+def _plan_ports(t, sc, cur, off: bool, wg, sx=None, freed=frozenset(), exits=frozenset()) -> list[tuple[str, int, int, bool]]:
     """Порты серверов после восстановления (до записи) — одна проверка порта (wginput.port_problem, как на «Сервере»): порт
     из копии свободен — он (старые конфиги клиентов работают и на новом сервере с тем же адресом); занят на этом сервере
     программой, опубликованным портом Docker или другим протоколом — нынешний порт этого сервера (нет нынешнего — случайный
@@ -848,32 +927,26 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None) -> list[tuple[str, int, int,
     никто (Ч6.05). Где панель порт поставить не может (_port_moves), — нынешний, и об этом — строкой. Порт сервера, который
     копия перезапускает, — не «занят»: он уходит; у выключенного — держится за ним до включения. Вход SOCKS5 (этап 2.4,
     часть 4в) — последним и по занятым TCP **и** UDP, с пробой самих сокетов (порт откроет панель в сети хоста), не на порту
-    AmneziaWG и WireGuard, какими они станут; его порт — нынешний или из копии — не берёт ни один другой протокол. Меняет ListenPort в конфигах sc, wg["sc"] и sx["sc"]. → [(протокол, порт из копии, порт после
+    AmneziaWG и WireGuard, какими они станут; его порт — нынешний или из копии — не берёт ни один другой протокол. Порты обратных
+    выходов — тоже по состоянию из копии, а не по нынешнему (Щ2.04): freed — их держат туннели, которые уйдут раньше, чем поднимется
+    сервер, — свободны; exits — порты выходов копии: порт сервера из копии важнее (по нему подключаются его клиенты), а нынешний и
+    случайный их обходят. Меняет ListenPort в конфигах sc, wg["sc"] и sx["sc"]. → [(протокол, порт из копии, порт после
     восстановления, порт свободен, но не взят)]."""
     notes = []
-    used = wginput.udp_ports_in_use()
+    used = wginput.udp_ports_in_use() - freed
     sx_old = sx["old"].port if sx is not None and sx["old"] is not None and sx["old"].port else None
     socks_port = sx["sc"].port if sx is not None else _socks_port_now()
     wg_old = wg["old"].port if wg is not None and wg["old"] is not None else None
-    awg_now = cur.port if cur is not None else None
-    if awg_now is None:
-        try:
-            awg_now = awgserver.parse(t.read_file(t.conf_path) or "").port if t else None
-        except Exception:  # noqa: BLE001
-            awg_now = None
+    awg_now = _awg_now(t, cur)
     if sc is not None and cur is not None and sc.port != cur.port and not _port_moves(t):
         notes.append(("awg", sc.port, cur.port, True))
         sc.set("ListenPort", str(cur.port))
     elif sc is not None:
         # порт из копии, если он здесь свободен (до 1.27.0 на хосте брался как есть — и на порту WireGuard этого сервера
         # AmneziaWG не поднялся бы)
-        if wg is not None:
-            wg_port = wg["sc"].port
-        else:
-            now = wginput.read_conf() if getattr(engine.target, "kind", None) in ("router", "host") else None
-            wg_port = now.port if now is not None else None
+        wg_port = wg["sc"].port if wg is not None else _wg_now()
         want = sc.port
-        got = _free_port(want, awg_now, [wg_port, socks_port], used - {awg_now} - ({wg_old} if wg is not None else set()))
+        got = _free_port(want, awg_now, [wg_port, socks_port], used - {awg_now} - ({wg_old} if wg is not None else set()), exits)
         if got != want:
             sc.set("ListenPort", str(got))
             notes.append(("awg", want, got, False))
@@ -884,26 +957,20 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None) -> list[tuple[str, int, int,
     if wg is not None:
         busy = used - ({awg_now} if sc is not None else set())      # AmneziaWG из копии уходит со своего порта
         want = wg["sc"].port
-        got = _free_port(want, wg_old, [awg_final, socks_port, *held], busy)
+        got = _free_port(want, wg_old, [awg_final, socks_port, *held], busy, exits)
         if got != want:
             wg["sc"].set("ListenPort", str(got))
             notes.append(("wg", want, got, False))
     if sx is not None:
-        wg_final = wg["sc"].port if wg is not None else None
-        if wg_final is None:
-            try:
-                now = wginput.read_conf()
-                wg_final = now.port if now is not None else None
-            except Exception:  # noqa: BLE001
-                wg_final = None
+        wg_final = wg["sc"].port if wg is not None else _wg_now()
         # уходят со своих портов AmneziaWG и WireGuard из копии — их порт вход может взять (сервер уходит с него сейчас, при
         # восстановлении, а порт входу передаёт проход позже). Нынешний порт самого входа — не «занят» (port_problem). Наоборот
         # — нет: порт, который держит работающая программа входа до прохода, серверу VPN, который поднимается прямо сейчас, не
         # отдать (Docker не опубликовал бы его) — у них порт входа в others
-        leaving = {p for p in (awg_now if sc is not None else None, wg_old if wg is not None else None) if p}
+        leaving = {p for p in (awg_now if sc is not None else None, wg_old if wg is not None else None) if p} | set(freed)
         busy = (used | socksbox.tcp_ports_in_use()) - leaving
         want = sx["sc"].port
-        got = _free_port(want, sx_old, [awg_final, wg_final, *held], busy, socksbox.pick_port,
+        got = _free_port(want, sx_old, [awg_final, wg_final, *held], busy, exits, socksbox.pick_port,
                          lambda p: p in leaving or socksbox.port_free(p))
         if got != want:
             sx["sc"].set("ListenPort", str(got))
@@ -911,17 +978,17 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None) -> list[tuple[str, int, int,
     return notes
 
 
-def _free_port(want, current, others, used, pick=None, probe=None) -> int:
+def _free_port(want, current, others, used, exits=(), pick=None, probe=None) -> int:
     """Порт из копии, если он здесь свободен (wginput.port_problem; probe — и пробой самих сокетов: у входа SOCKS5); иначе
-    нынешний (если не занят другим протоколом); иначе случайный свободный (pick: wginput.pick_port, у SOCKS5 —
-    socksbox.pick_port — свободный и для TCP, и не 1080)."""
+    нынешний (если не занят другим протоколом и обратным выходом копии — exits); иначе случайный свободный (pick:
+    wginput.pick_port, у SOCKS5 — socksbox.pick_port — свободный и для TCP, и не 1080)."""
     others = [p for p in others if p]
-    if want and wginput.port_problem(want, current, used=used, others=others) is None and \
+    if want and wginput.port_problem(want, current, used=used, others=others, exits=()) is None and \
             (probe is None or int(want) == current or probe(int(want))):
         return int(want)
-    if current and current not in others:
+    if current and current not in others and current not in exits:
         return int(current)
-    return (pick or wginput.pick_port)(avoid=others, used=used)
+    return (pick or wginput.pick_port)(avoid=[*others, *exits], used=used)
 
 
 def _restore_socks(sx: dict) -> bool:
