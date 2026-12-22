@@ -656,6 +656,18 @@ class UsersTest(Base):
         self.assertEqual(c.exception.field, "password")
         self.assertEqual(len(clients.socks_password(Req({}), other)["password"]), 20)
 
+    def test_the_servers_own_refusal_is_said(self):
+        """Сервер отказал технической строкой (включён только что, интерфейса ещё нет): 400 и эта строка, а не «Внутренняя ошибка:
+        'str' object has no attribute 'key'»."""
+        from app import system
+        from app.api import clients
+        why = "awg syncconf awg0: Unable to modify interface: No such device"
+        for name, call in (("add_client", lambda: clients.add_user(Req({"name": "x"}))),
+                           ("socks_login", lambda: clients.socks_login(Req({"login": "second"}), "A" * 43 + "="))):
+            with mock.patch.object(clients.engine.srv, name, side_effect=system.SysError(why)), self.assertRaises(HTTPError) as c:
+                call()
+            self.assertEqual((c.exception.code, str(c.exception.detail), c.exception.field), (400, why, None), name)
+
     def test_local_only_links(self):
         """Р28: одна «Из локальной сети» — снаружи порт молчит: ссылки с 127.0.0.1, адрес в локальной сети — в списке."""
         res = self.add()

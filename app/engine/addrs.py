@@ -606,7 +606,9 @@ class AddrsMixin:
                     if len(u["direct"]) < 4:
                         u["direct"].append(label)
             for x in st["upstreams"]:
-                at = srcaddr.SYSTEM if self.exit_inside(x) else srcaddr.bind_of(st, x)
+                if self.reverse(x):
+                    continue            # сам никуда не подключается: звонит его сервер (Щ4.01)
+                at = self.exit_addr(st, x)
                 uses.setdefault(at, {"direct": [], "direct_n": 0, "exits": []})["exits"].append(x["name"])
         return {"system": {"ip": self.system_v4(), "seen": getattr(self, "public_v4", None),
                            "cc": getattr(self, "public_cc", None)},

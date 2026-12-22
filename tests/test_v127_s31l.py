@@ -445,7 +445,7 @@ class FirewallTest(unittest.TestCase):
 
     def test_pass_keeps_it(self):
         e = engine.Engine.__new__(engine.Engine)
-        e._parsed, e.PARSED_MAX = {}, 100
+        e._parsed, e.PARSED_MAX, e.rt, e._up_fail = {}, 100, {}, {}
         st = {"upstreams": [up("u1", 1, rev(51936)), up("u2", 2, rev(51937), enabled=False), up("u3", 3, rev(endpoint="198.51.100.1:5"))]}
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(revexit, "fw_sync", return_value=[]) as fw:
             e._sync_rexit_fw(st)
@@ -464,7 +464,7 @@ class FirewallTest(unittest.TestCase):
     def test_no_reverse_exits_no_firewall(self):
         """Обратных выходов нет — проход файрвол хоста не трогает, и с самого запуска (ни одной команды)."""
         e = engine.Engine.__new__(engine.Engine)
-        e._parsed, e.PARSED_MAX = {}, 100
+        e._parsed, e.PARSED_MAX, e.rt, e._up_fail = {}, 100, {}, {}
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(revexit, "fw_sync", return_value=[]) as fw:
             e._sync_rexit_fw({"upstreams": [up("u3", 3, rev(endpoint="198.51.100.1:5"))]})
             fw.assert_not_called()
@@ -485,7 +485,8 @@ class DiskTest(unittest.TestCase):
         f = {u["id"]: u["fallback"] for u in d["upstreams"]}
         self.assertEqual(f, {"ur": "block", "uo": "direct", "ur2": "block"})
         self.assertEqual(d["routing"]["default"], "block")                  # балансировка из одних обратных
-        self.assertEqual([r["balance_fb"] for r in d["routing"]["rules"]], ["block", "direct"])
+        # и правило, где рядом с обратным — обычный: ляжет он там, и клиенты, которых здесь ведёт обратный, шли бы мимо (Щ2.09)
+        self.assertEqual([r["balance_fb"] for r in d["routing"]["rules"]], ["block", "block"])
         self.assertEqual(d["clients"]["pk1"]["rules"][0]["balance_fb"], "block")
         # конфиг, который прежний выпуск разберёт (иначе копию с ним он не восстановил бы целиком): Endpoint — сама машина
         pc = awgconf.parse_upstream(d["upstreams"][0]["config"])

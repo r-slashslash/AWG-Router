@@ -3,8 +3,9 @@
 * его порт: одна проверка портов на всё (порт сервера протокола не может быть его портом и наоборот — wginput.port_problem
   через EXIT_PORTS) и правило INPUT на хосте (сокет туннеля — в сети хоста в обоих режимах: engine.tunnels._start_up);
 * как его видит прежний выпуск (state.json и копия): 1.26.0 такой конфиг не разберёт — выход сломан, его клиенты пошли бы на резерв
-  (по умолчанию «Напрямую», мимо выхода), а копию с ним он не восстановил бы целиком. На диске у таких мест резерв — «Блокировать», а у
-  конфига Endpoint — 127.0.0.1 (to_disk); настоящие — рядом, в settings (from_disk возвращает их, если в прежнем выпуске их не меняли);
+  (по умолчанию «Напрямую», мимо выхода), а копию с ним он не восстановил бы целиком. На диске у таких мест резерв — «Блокировать» (у
+  включённых: клиентов выключенного ведёт его резерв и там, и здесь), а у конфига Endpoint — 127.0.0.1 (to_disk); настоящие — рядом, в
+  settings (from_disk возвращает их, если в прежнем выпуске их не меняли);
 * что убрать, когда панель уходит (откат, удаление): правило INPUT и в режиме хоста — сами туннели (leave_host)."""
 from __future__ import annotations
 
@@ -116,18 +117,22 @@ def _bal_rules(st: dict):
 
 
 def to_disk(st: dict) -> dict:
-    """Состояние для state.json и копии: резерв обратного выхода — «Блокировать»; так же резерв балансировки «По умолчанию» и
-    правила, когда все её выходы — обратные (прежний выпуск ни одного не запустит). Настоящие — в settings[KEEP]. Обратных выходов
-    нет — то же самое состояние, без копии."""
+    """Состояние для state.json и копии: резерв **включённого** обратного выхода — «Блокировать»; так же резерв балансировки «По
+    умолчанию» и правила, когда среди её выходов есть включённый обратный: клиентов ведёт он, а прежний выпуск его не запустит, и
+    если остальные выключены или лежат, клиенты пошли бы по резерву — мимо выхода (Щ2.09). Выключенный обратный клиентов и здесь не
+    ведёт — его резерв, как и резерв балансировки из одних выключенных, остаётся как выбран (Щ2.10). Настоящие — в settings[KEEP].
+    Обратных выходов нет — то же самое состояние, без копии."""
     rev = _reverse(st)
     if not rev:
         return st
     out = copy.deepcopy(st)
     keep: dict = {"up": {}, "bal": {}, "cfg": {}}
+    live = {u["id"] for u in out["upstreams"] if isinstance(u, dict) and u.get("id") in rev and u.get("enabled", True)}
     for u in out["upstreams"]:
         if isinstance(u, dict) and u.get("id") in rev:
-            keep["up"][u["id"]] = u.get("fallback")             # None — поля не было: «Напрямую», как всегда
-            u["fallback"] = "block"
+            if u["id"] in live:
+                keep["up"][u["id"]] = u.get("fallback")         # None — поля не было: «Напрямую», как всегда
+                u["fallback"] = "block"
             # копию с конфигом, которого прежний выпуск не разберёт, он не восстановит целиком (err.backup_field): Endpoint на себя
             # же — разберёт, туннель «не отвечает», и его клиенты на резерве «Блокировать»
             keep["cfg"][u["id"]] = u["config"]
@@ -135,14 +140,12 @@ def to_disk(st: dict) -> dict:
     r = out.get("routing") if isinstance(out.get("routing"), dict) else {}
     b = r.get("balance") if isinstance(r.get("balance"), dict) else {}
     if b.get("on"):
-        skip = set(b.get("skip") or ())
-        on = {u["id"] for u in out["upstreams"] if isinstance(u, dict) and u.get("id") not in skip and u.get("enabled", True)}
-        if on and on <= rev and isinstance(r.get("default"), str):
+        if live - set(b.get("skip") or ()) and isinstance(r.get("default"), str):
             keep["default"] = r["default"]
             r["default"] = "block"
     for where, rr in _bal_rules(out):
         ids = rr.get("balance") if isinstance(rr, dict) else None
-        if isinstance(ids, list) and ids and set(ids) <= rev and isinstance(rr.get("id"), str):
+        if isinstance(ids, list) and live & set(ids) and isinstance(rr.get("id"), str):
             keep["bal"][f"{where}|{rr['id']}"] = rr.get("balance_fb")
             rr["balance_fb"] = "block"
     out.setdefault("settings", {})[KEEP] = keep
@@ -156,31 +159,49 @@ def marked(st: dict) -> bool:
 
 def from_disk(st: dict) -> dict:
     """Обратно (в том же состоянии): настоящие резервы — на место, если на диске там всё ещё «Блокировать» (в прежнем выпуске их не
-    меняли; поменяли — его выбор и остаётся)."""
+    меняли; поменяли — его выбор и остаётся). Резерв — выход, который там удалили (о записи рядом он не знал и замены не спросил),
+    — остаётся «Блокировать»: ссылка в никуда не давала сохранить «Маршрутизацию» и восстановить любую копию (Щ4.11)."""
     if not marked(st):
         return st
     keep = st["settings"].pop(KEEP)
     if not isinstance(keep, dict):
         return st
+    ups = {"up:" + u["id"] for u in st.get("upstreams") or () if isinstance(u, dict) and isinstance(u.get("id"), str)}
+    gone = lambda v: isinstance(v, str) and v.startswith("up:") and v not in ups   # noqa: E731
     up = keep.get("up") if isinstance(keep.get("up"), dict) else {}
     cfg = keep.get("cfg") if isinstance(keep.get("cfg"), dict) else {}
     for u in st.get("upstreams") or ():
         if not isinstance(u, dict):
             continue
         was = cfg.get(u.get("id"))
-        if isinstance(was, str) and listen_port({"config": was}) and u.get("config") == _nowhere(was, listen_port({"config": was})):
-            u["config"] = was
-        if u.get("id") in up and u.get("fallback") == "block":
+        port = listen_port({"config": was}) if isinstance(was, str) else 0
+        if port and isinstance(u.get("config"), str):
+            u["config"] = was if u["config"] == _nowhere(was, port) else _somewhere(u["config"], port)
+        if u.get("id") in up and u.get("fallback") == "block" and not gone(up[u["id"]]):
             _put(u, "fallback", up[u["id"]])
+            if _circle(st, u["id"]):            # там его самого поставили резервом этого резерва: круг — «Напрямую» в копии
+                u["fallback"] = "block"
     r = st.get("routing") if isinstance(st.get("routing"), dict) else {}
-    if isinstance(keep.get("default"), str) and keep["default"] and r.get("default") == "block":
+    if isinstance(keep.get("default"), str) and keep["default"] and r.get("default") == "block" and not gone(keep["default"]):
         r["default"] = keep["default"]
     bal = keep.get("bal") if isinstance(keep.get("bal"), dict) else {}
     for where, rr in _bal_rules(st):
         k = f"{where}|{rr.get('id')}" if isinstance(rr, dict) else None
-        if k in bal and rr.get("balance_fb") == "block":
+        if k in bal and rr.get("balance_fb") == "block" and not gone(bal[k]):
             _put(rr, "balance_fb", bal[k])
     return st
+
+
+def _circle(st: dict, uid: str) -> bool:
+    """Резервы от выхода uid по цепочке возвращаются к нему же (как checks.fallback_loops: та — для проверенного состояния)."""
+    by = {u.get("id"): u for u in st.get("upstreams") or () if isinstance(u, dict)}
+    seen, v = set(), by[uid].get("fallback")
+    while isinstance(v, str) and v.startswith("up:") and v not in seen:
+        if v[3:] == uid:
+            return True
+        seen.add(v)
+        v = (by.get(v[3:]) or {}).get("fallback")
+    return False
 
 
 def _nowhere(conf: str, port: int) -> str:
@@ -191,6 +212,15 @@ def _nowhere(conf: str, port: int) -> str:
             lines.insert(i + 1, f"Endpoint = 127.0.0.1:{int(port)}")
             break
     return "\n".join(lines)
+
+
+def _somewhere(conf: str, port: int) -> str:
+    """Конфиг, который поправили в прежнем выпуске: своя строка _nowhere — прочь, правка человека остаётся (Щ2.06). port — порт из
+    настоящего конфига: ListenPort там могли сменить, а строка — с прежним. Без неё это уже не обратный выход (ListenPort убрали,
+    вписали другой адрес) — как есть."""
+    own = re.compile(rf"(?im)^[ \t]*Endpoint[ \t]*=[ \t]*127\.0\.0\.1:{int(port)}[ \t]*(?:\r?\n|\Z)")
+    new = own.sub("", conf, count=1)
+    return new if new != conf and listen_port({"config": new}) else conf
 
 
 def _put(o: dict, k: str, v) -> None:

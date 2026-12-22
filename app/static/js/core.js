@@ -264,7 +264,7 @@ function ruleOutChip(r, ps = r.protos) {
 }
 const balChip = (html) => `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${html}</span>`;
 function outChip(v, extra = "", ps = undefined) {
-  if (isDirect(v)) return `<span class="line direct">${esc(directName(v, ps))}${extra}</span>`;
+  if (isDirect(v)) { const name = esc(directName(v, ps)); return `<span class="line direct" title="${name}"><bdi>${name}</bdi>${extra}</span>`; }
   if (v === "block") return `<span class="line block">${esc(t("out.block"))}${extra}</span>`;
   if (typeof v === "string" && v.startsWith("up:")) {
     const u = upstreamById(v.slice(3));
@@ -281,7 +281,7 @@ function effChip(eff, wanted, proto = "awg") {
   const val = isDirect(eff) || eff === "block" ? eff : "up:" + (upstreamByNum(eff) || {}).id;
   if (wanted && !sameOut(wanted, val, ps)) {
     const w = wanted.startsWith("up:") ? (upstreamById(wanted.slice(3)) || {}).name : null;
-    const html = outChip(val, w ? ` <span class="sub">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "", ps);
+    const html = outChip(val, w ? ` <span class="sub" title="${esc(w)}">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "", ps);
     return html.replace('class="line', 'class="line fallback');
   }
   return outChip(val, "", ps);

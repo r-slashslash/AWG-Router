@@ -335,7 +335,10 @@ start_daemon() { # → 1: it does not start (the end of its log is shown)
 # again — its clients without a connection for 16–18 s (Ч4б.05).
 # And, unless $2 is given, what SOCKS5 exits have on the host in host mode (stage 3.1, part 3d): the rule with priority 19990 is there while
 # such an exit is (exits_down). Alone — WireGuard and SOCKS5 off — it was nobody's, and a rollback left all of it until a reboot.
+# Known by how it looks ("to a subnet of clients — the main table"), not by its number alone: the server's owner may have a rule of their own
+# with the same priority, and it went with a rollback and an uninstall (Щ3.04; routernet.near_rule)
 has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs only, "container" — of container mode → 0: there is
+  local near='^19990:[[:space:]]+from all to ([0-9][0-9./]*) lookup main[[:space:]]*$'       # the same in exits_down
   if docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
       || [ -f "$1/data/link.json" ] || docker container inspect awg-router-wg >/dev/null 2>&1; then
     return 0
@@ -345,7 +348,7 @@ has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs 
       && [ "$(docker container inspect -f '{{index .Config.Labels "awg-router.socks-mode"}}' awg-router-socks 2>/dev/null)" = host ] || return 0
   fi
   [ "${2:-}" != router ] && [ "${2:-}" != container ] && { [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] \
-      || [ -f "$1/data/awg-off.json" ] || ip rule show 2>/dev/null | grep '^19990:' >/dev/null \
+      || [ -f "$1/data/awg-off.json" ] || ip rule show 2>/dev/null | grep -E "$near" >/dev/null \
       || { command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -- '--comment awgr-rexit-' >/dev/null; }; }
 }
 
@@ -859,25 +862,42 @@ kernel_pkg() { # the module's package the lists have now, or nothing
 # newer one. The installer updates nothing and doesn't reboot. With AWGR_WHY=1 (the panel's button) a line "why=…" before the message
 # tells the panel which case it is; kernel.log keeps it, the panel hides it like "exit=".
 BOOT_DIR="${AWGR_BOOT:-/boot}"
-kernel_name_kind() { # the kind in a kernel's name: Debian 13 6.12.74+deb13+1-cloud-amd64, Debian 12 6.1.0-28-amd64, Ubuntu 6.8.0-45-generic
+kernel_name_kind() { # the kind in a kernel's name: Debian 13 6.12.74+deb13+1-cloud-amd64, Debian 12 6.1.0-28-amd64 and 6.12.9+bpo-amd64, Ubuntu 6.8.0-45-generic
   local k
-  if [[ "$1" =~ \+deb[0-9]+(\+[0-9]+)?-([a-z0-9.+-]+)$ ]]; then k="${BASH_REMATCH[2]}"
+  if [[ "$1" =~ \+(deb[0-9]+|bpo)(\+[0-9]+)?-([a-z0-9.+-]+)$ ]]; then k="${BASH_REMATCH[3]}"
   elif [[ "$1" =~ ^[0-9.]+-[0-9]+-([a-z][a-z0-9.+-]*)$ ]] && [ "$(. "$OS_RELEASE" 2>/dev/null && echo "${ID:-}")" = debian ]; then
     k="${BASH_REMATCH[1]}"
   else k="${1##*-}"
   fi
   [[ "$k" =~ ^[a-z][a-z0-9.+-]*$ ]] && echo "$k"
 }
-kernel_kind() { # the kind whose kernel and headers the lists have: the installed meta package first, else the running kernel's name
-  local p k
-  for p in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-*' 2>/dev/null | awk '$1 == "ii" {print $2}'); do
-    k="${p#linux-image-}"
-    [[ "$k" =~ ^[a-z][a-z0-9.+-]*$ ]] || continue            # linux-image-6.12.74+deb13+1-amd64 is one kernel, not a kind
-    apt-cache show "linux-image-$k" >/dev/null 2>&1 && apt-cache show "linux-headers-$k" >/dev/null 2>&1 && { echo "$k"; return 0; }
+# The kinds whose kernel and headers the lists have, the nearest to the running kernel first: the installed meta package that pulled it (it
+# may not be the first: linux-image-generic stands next to …-generic-hwe-24.04, and Debian 12 has 6.12 next to its own 6.1), then those of
+# its branch (6.12-cloud-amd64), then — not with $2 = near — the others: installed ones, the kind from its name, the newer branch of Ubuntu
+kernel_kinds() { # $1 the running kernel, $2 near
+  local p k d name branch="" mine=() rest=() near=() far=() seen=" "
+  [[ "$1" =~ ^([0-9]+\.[0-9]+) ]] && branch="${BASH_REMATCH[1]}"
+  while read -r k d; do
+    k="${k#linux-image-}"
+    # linux-image-6.12.74+deb13+1-amd64 is one kernel, not a kind; linux-image-6.12-amd64 is a kind
+    [[ "$k" =~ ^([0-9]+\.[0-9]+-)?[a-z][a-z0-9.+-]*$ ]] || continue
+    if [[ " ${d//,/ } " == *" linux-image-$1 "* ]]; then mine+=("$k"); else rest+=("$k"); fi
+  done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Depends}\n' 'linux-image-*' 2>/dev/null | sed -n 's/^ii *//p')
+  name="$(kernel_name_kind "$1")"
+  [ -z "$name" ] || rest=("$branch-$name" ${rest[@]+"${rest[@]}"} "$name" "$name-hwe-$(. "$OS_RELEASE" 2>/dev/null && echo "${VERSION_ID:-}")")
+  for p in ${mine[@]+"${mine[@]}"} - ${rest[@]+"${rest[@]}"}; do
+    [ "$p" != - ] || { mine=(); continue; }
+    [[ "$seen" != *" $p "* ]] || continue
+    seen="$seen$p "
+    apt-cache show "linux-image-$p" >/dev/null 2>&1 && apt-cache show "linux-headers-$p" >/dev/null 2>&1 || continue
+    if [ ${#mine[@]} != 0 ] || [[ "$(kernel_of "$p")" == "$branch".* ]]; then near+=("$p"); else far+=("$p"); fi
   done
-  k="$(kernel_name_kind "$1")" || return 0
-  apt-cache show "linux-image-$k" >/dev/null 2>&1 && apt-cache show "linux-headers-$k" >/dev/null 2>&1 && echo "$k"
+  [ "${2:-}" = near ] && far=()
+  for p in ${near[@]+"${near[@]}"} ${far[@]+"${far[@]}"}; do echo "$p"; done
 }
+kernel_kind() { kernel_kinds "$1" near | head -n 1; }
+kernel_newer() { [ -n "$2" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$2" ]; }    # is $2 newer than $1
+kernel_of() { LC_ALL=C apt-cache depends "linux-image-$1" 2>/dev/null | sed -nE 's/^[ |]*Depends: linux-image-([0-9][^ ]*).*/\1/p' | sort -V | tail -1; }  # the kernel a kind gives now
 kernel_waits() { # the newest kernel of the same kind in /boot, when it is newer than the running one
   local f v new="" kind; kind="$(kernel_name_kind "$1")"
   for f in "$BOOT_DIR"/vmlinuz-*; do
@@ -886,10 +906,10 @@ kernel_waits() { # the newest kernel of the same kind in /boot, when it is newer
     [ "$(kernel_name_kind "$v")" = "$kind" ] || continue
     new="$(printf '%s\n%s\n' "$new" "$v" | sort -V | tail -1)"
   done
-  [ -n "$new" ] && [ "$new" != "$1" ] && [ "$(printf '%s\n%s\n' "$1" "$new" | sort -V | tail -1)" = "$new" ] && echo "$new"
+  kernel_newer "$1" "$new" && echo "$new"
 }
 kernel_stale() { # → 1 when the headers are gone for one of the two known reasons (the message is said)
-  local cur new kind cmd; cur="$(uname -r)"
+  local cur new k kind="" cmd; cur="$(uname -r)"
   apt-cache show "linux-headers-$cur" >/dev/null 2>&1 && return 0
   new="$(kernel_waits "$cur")"
   if [ -n "$new" ]; then
@@ -901,7 +921,12 @@ kernel_stale() { # → 1 when the headers are gone for one of the two known reas
     sleep 30; kernel_apt_update
     apt-cache show "linux-headers-$cur" >/dev/null 2>&1 && return 0
   fi
-  kind="$(kernel_kind "$cur")"
+  # only a kernel newer than the running one: the boot loader starts the newest there is, and with an older one the reboot came back to the
+  # same kernel and the same advice, every time (Щ3.01). And only what apt can install: Debian 12 has a 6.12 kernel whose headers package
+  # is only a name — it asks for one that isn't in the lists (2026-12-22). None — the usual "no headers for this kernel"
+  for k in $(kernel_kinds "$cur"); do
+    kernel_newer "$cur" "$(kernel_of "$k")" && LC_ALL=C apt-get install -s -y "linux-image-$k" "linux-headers-$k" >/dev/null 2>&1 && { kind="$k"; break; }
+  done
   [ -n "$kind" ] || return 0
   cmd="apt-get update && apt-get install -y linux-image-$kind linux-headers-$kind && reboot"
   [ "${AWGR_WHY:-0}" = 1 ] && echo "why=old $cmd"
@@ -1397,7 +1422,7 @@ wg_host_down() {
 # older version knows none of it. The panel takes it away itself (app.leave, app.uninstall); this is for when it couldn't. What is left in the
 # exits' tables is "unreachable" — a marked packet goes nowhere. The same again is harmless.
 exits_down() {
-  local i n r t p ports=""
+  local i n r t p ports="" near='^19990:[[:space:]]+from all to ([0-9][0-9./]*) lookup main[[:space:]]*$'       # the same in has_1270
   # reverse exits (stage 3.1, part 6a): their tunnels wait on a port of the host, an older version can't read their configs — the
   # tunnels listening on those ports (host mode; container mode — only a move into the router cut off) and their INPUT rules go
   for t in iptables ip6tables; do
@@ -1435,7 +1460,7 @@ exits_down() {
       done
     done
   fi
-  while ip rule show 2>/dev/null | grep '^19990:' >/dev/null; do ip rule del priority 19990 2>/dev/null || break; done
+  ip rule show 2>/dev/null | sed -nE "s/$near/\\1/p" | while read -r r; do ip rule del priority 19990 to "$r" lookup main 2>/dev/null; done
   for n in $(ip rule show 2>/dev/null | sed -nE 's/^20[0-9]{3}:.* lookup (2[0-9]{3})( .*)?$/\1/p'); do
     ip route del local default dev lo table "$n" 2>/dev/null
   done
@@ -1468,6 +1493,51 @@ router_down() {
   # after its rules): normally open again by now — left closed, its clients would have no VPN until a reboot
   command -v nft >/dev/null 2>&1 && nft delete table inet awgr_gate >/dev/null 2>&1
   return 0
+}
+
+# The guard of 1.27.0 off the AmneziaWG container without the new panel (Щ3.05): an update whose new panel didn't start and whose
+# app.leave failed twice — a broken image fails every time. Left, the guard led the clients to a router nobody looks after: no connection
+# through the exits, and the older panel said they all work. Until the older panel's first pass (seconds) its clients are refused — the same
+# table "awgr" it replaces with its own (engine.server.closed_ruleset, a test compares) — and never go past the exits by the container's own
+# NAT. Our own container: files next to its config, start.sh puts them up before the server; GUARD_OWN — restart it once the router is gone. One not
+# made by the panel: in its network, with nft and ip of the previous panel's image, the one that is started next.
+GUARD_OWN=""
+closed_table() { # $1 the clients' interface
+  printf 'table ip awgr\ndelete table ip awgr\ntable ip awgr {\n\tchain c_forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tiifname "%s" reject with icmp type admin-prohibited\n\t}\n}\n' "$1"
+}
+closed_table6() {
+  printf 'table ip6 awgr6\nflush table ip6 awgr6\ntable ip6 awgr6 {\n\tchain forward {\n\t\ttype filter hook forward priority filter - 1; policy accept;\n\t\tiifname "%s" reject with icmpv6 type admin-prohibited\n\t}\n}\n' "$1"
+}
+guard_down() { # $1 the previous panel's image → 1: the guard is still there, the router must stay
+  local c="${AMN:-}"
+  GUARD_OWN=""
+  [ "${AWG_MODE:-}" = container ] && [ -n "$c" ] || return 0
+  if our_container "$c"; then
+    (umask 077; closed_table awg0 >"$SRV_DATA/awgr-hold-awg0.nft.tmp" && mv -f "$SRV_DATA/awgr-hold-awg0.nft.tmp" "$SRV_DATA/awgr-hold-awg0.nft" \
+      && closed_table6 awg0 >"$SRV_DATA/awgr-hold6-awg0.nft") || return 1
+    rm -f "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft || return 1
+    # switched off in the new panel: an older one has no switch (as a rollback, app/leave.py)
+    if [ -f "$DIR/data/awg-off.json" ]; then docker update --restart always "$c" >/dev/null 2>&1; rm -f "$DIR/data/awg-off.json"; fi
+    GUARD_OWN="$c"
+    return 0
+  fi
+  [ "$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null)" = running ] || return 0     # its network is gone, the guard with it
+  # the connections made under the guard keep its "no NAT" (routernet.guard_off): they go before its tables do — ctflush of the
+  # previous image is asked for every address of the clients' subnet as for a client whose way has changed
+  docker run --rm --network "container:$c" --cap-add NET_ADMIN --log-driver none -e "T4=$(closed_table @IF@)" -e "T6=$(closed_table6 @IF@)" --entrypoint sh "$1" -c '
+    i=$(nft list table ip awgr_guard 2>/dev/null | sed -n "s/^[[:space:]]*iifname \"\([a-z0-9]*\)\" reject with icmp.*/\1/p" | head -n 1)
+    [ -n "$i" ] || exit 0
+    printf "%s\n" "$T4" | sed "s/@IF@/$i/" | nft -f - || exit 1
+    printf "%s\n" "$T6" | sed "s/@IF@/$i/" | nft -f -         # no IPv6 in the kernel — nothing to close
+    net=$(ip rule show 2>/dev/null | sed -n "s/^7000:[[:space:]]*from \([0-9.]*\/[0-9]*\) .*/\1/p" | head -n 1)
+    p=7000; while [ "$p" -gt 6991 ]; do ip rule del pref "$p" 2>/dev/null; p=$((p - 1)); done
+    ip route flush table 7000 2>/dev/null
+    ip link del awlink0 2>/dev/null
+    [ -z "$net" ] || [ ! -f app/ctflush.py ] || python3 -c "import ipaddress, json, sys
+way = lambda d: {\"rules\": [], \"default\": d}
+print(json.dumps({\"clients\": {str(a): {\"old\": way(\"a\"), \"new\": way(\"b\")} for a in ipaddress.ip_network(sys.argv[1], False)}}))" "$net" | python3 app/ctflush.py
+    nft delete table ip6 awgr_guard6 2>/dev/null
+    nft delete table ip awgr_guard' >>"$DIR/data/router.log" 2>&1
 }
 
 # ------------------------------------------------------------------ "Remove them too" removes everything (stage 2.4, part 6b)
@@ -3622,17 +3692,29 @@ if [ ! -f "$DIR/data/status.json" ]; then
     if [ "$(old_panel_router)" = no ] && has_1270 "$DIR"; then
       panel_pause; PANEL_PAUSED=0          # it didn't start: `die` below doesn't start it again
       echo "--- $(date -u '+%F %T') app.leave (the new panel did not start)" >>"$DIR/data/router.log"
-      if { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave \
-             >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock"; then
+      left=0
+      for _ in 1 2; do                     # once more: it may have died of the memory that ran out (as the uninstall does, Ч4а.09)
+        { flock -w 30 8 2>/dev/null; own_session docker compose run --rm --no-deps -T ${PANEL_DIRS[@]+"${PANEL_DIRS[@]}"} awg-router python3 -m app.leave \
+            >>"$DIR/data/router.log" 2>&1; } 8>>"$DIR/data/autostart.lock" && { left=1; break; }
+      done
+      # not even then (a broken image fails every time): the shell takes it off itself — before, the router stayed, and the clients of the
+      # exits had no connection until the next update, while the older panel said its exits work (Щ3.05)
+      if [ "$left" = 1 ]; then
         router_down
+      elif guard_down "$OLD_IMAGE_ID"; then
+        echo "--- the guard is taken off without the panel" >>"$DIR/data/router.log"
+        router_down
+        [ -z "$GUARD_OWN" ] || docker restart -t 3 "$GUARD_OWN" >/dev/null 2>&1
       else
         warn "Could not move the routing back into the AmneziaWG container ($(last_line "$DIR/data/router.log")): run the update again"
         # the WireGuard service of host mode goes all the same: the shell needs no panel for it, and the older panel never
         # looks after it — left, it kept its clients and its own NAT next to the older panel, past its exits and Block,
         # after a reboot too (check Ts, Ts3-01: the keys and clients of WireGuard outlive a rollback, so it has clients).
         # The SOCKS5 input the same (stage 2.4, part 3c): the older panel never looks after it, and its open port would
-        # take logins that lead nowhere
+        # take logins that lead nowhere. And what the exits have on the host (Щ3.02), before wg_host_down: that one
+        # takes the panel's wg away, and exits_down looks for the tunnels of reverse exits with it
         socks_down
+        exits_down
         wg_host_down
       fi
     fi

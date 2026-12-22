@@ -73,6 +73,7 @@ jobs:
       # «вперёд, назад и снова вперёд» на одном файле состояния (tests/test_v127_ch8.py, OnceCopiedTest; правила и «По
       # умолчанию» протоколов — tests/test_v127_s31b.py, DowngradeTest)
       - name: The previous release reads this version's backup and state
+        if: ${{ !cancelled() }}      # и после красного шага выше: один упавший тест не прячет эту проверку (Щ0.01)
         run: |
           ver=$(python -c "from app.version import VERSION; print(VERSION)")
           prev=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
@@ -88,6 +89,7 @@ jobs:
       # QUIC клиента и сервера есть в OpenSSL 3.5+ образа панели, а не в системной libssl машины GitHub: DoH по HTTP/3
       # (tests/test_doh_http.py, H3Test) — в самом базовом образе из Dockerfile; пропуск там — ошибка (AWGR_TEST_H3)
       - name: DoH over HTTP/2 and HTTP/3 (the panel image's OpenSSL)
+        if: ${{ !cancelled() }}      # и после красного шага выше: один упавший тест не прячет эту проверку (Щ0.01)
         run: |
           set -o pipefail
           img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | sed -n 1p)
@@ -96,6 +98,7 @@ jobs:
              python3 -W always::ResourceWarning -m unittest tests.test_doh_http -v' 2>&1 | tee "$RUNNER_TEMP/doh.log"
 
       - name: No unclosed files or sockets
+        if: ${{ !cancelled() }}      # и после красного шага выше: один упавший тест не прячет эту проверку (Щ0.01)
         run: |
           if grep -n -A2 'ResourceWarning: ' "$RUNNER_TEMP"/unit.log "$RUNNER_TEMP"/prev.log "$RUNNER_TEMP"/doh.log; then
             echo "::error::a file or a socket is left open (the lines above)"
@@ -154,10 +157,10 @@ jobs:
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/wg_compat_e2e.py
 
-      - name: The roads of exits in the kernel (test_v127_s31f.py, test_v127_s31j.py)
+      - name: The roads of exits in the kernel (test_v127_s31f.py, test_v127_s31j.py, test_v127_shch2.py)
         # 1.27.0, этап 3.1: правила панели и проход движка, клиент в своей сети, программа socksout.py, прокси — без Docker
         if: always()
-        run: sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j -v
+        run: sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j tests.test_v127_shch2.RealTest -v
 
       - name: Server outgoing addresses (addrs_e2e.py)
         # 1.25.0: «Напрямую — адрес», защита, выходы AWG и SOCKS5 со второго адреса

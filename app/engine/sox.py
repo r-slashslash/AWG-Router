@@ -289,7 +289,7 @@ class SoxMixin:
                     tail = f.read()[-300:].strip()
             except OSError:
                 tail = ""
-            self.sox_error = Msg("sys.socks_start_failed", iface="SOCKS5", detail=tail or f"exit code {proc.returncode}")
+            self.sox_error = Msg("sys.socks_start_failed", detail=tail or f"exit code {proc.returncode}")
             log.warning("SOCKS5 exits: not started: %s", tail)
             return None
         self.sox, self.sox_error = d, None
@@ -322,7 +322,7 @@ class SoxMixin:
             runs = self.sox_runs()
             for u in st["upstreams"]:
                 if u["id"] in runs:
-                    self.event("warn", Msg("ev.tunnel_down", iface=runs[u["id"]].iface, name=u["name"]))
+                    self.event("warn", Msg("ev.exit_down", name=u["name"]))
 
     def _sox_hung(self) -> bool:
         d = self.sox

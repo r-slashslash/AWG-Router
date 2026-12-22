@@ -301,16 +301,16 @@ async function openAddrOut(key) {
   const x = key === "system" ? { ip: (A.system || {}).ip, ...(A.system || {}), state: "ok" } : (A.out || []).find((o) => o.ip === key) || { ip: key };
   const isMain = key === (P.main || "system");
   const ipOf = (a) => (a === "system" ? (A.system || {}).ip || "" : a);
-  const row = (attr, id, label, cur, onKey, extra = "", main = false) => {
+  const row = (attr, id, label, cur, onKey, extra = "", main = false, fixed = false) => {
     const on = cur === key;
     // «Напрямую» у клиентов разных протоколов — с разных адресов (этап 3.1): одним адресом место не подписать
     const where = main ? esc(t("ra.from_main")) : on ? th(onKey, { addr: `<bdi dir="ltr">${esc(ipOf(key))}</bdi>` }) : th("ra.now_from", { addr: `<bdi dir="ltr">${esc(ipOf(cur))}</bdi>` });
-    return `<label class="check addr-row"><input type="checkbox" ${attr}="${esc(id)}" ${on ? "checked" : ""} ${isMain && on ? "disabled" : ""}>
+    return `<label class="check addr-row"><input type="checkbox" ${attr}="${esc(id)}" ${on ? "checked" : ""} ${fixed || (isMain && on) ? "disabled" : ""}>
       <span>${label}<span class="small muted addr-now">${where}${extra}</span></span></label>`;
   };
   const direct = P.direct.map((p) => row("data-place", p.key, esc(tm(p.label)), p.addr, "ra.from", "", p.mains)).join("");
   const exits = P.exits.map((u) => row("data-exit", u.id, `<bdi>${esc(u.name)}</bdi>`, u.addr, "ra.exit_from",
-    u.refs.length ? ` · ${esc(tm(u.refs))}` : "")).join("");
+    u.refs.length ? ` · ${esc(tm(u.refs))}` : "", false, u.inside)).join("");       // во внутреннюю сеть — всегда с адреса системы (#70)
   const down = x.state === "failed";
   const ipHtml = (a) => `<bdi dir="ltr">${esc(ipOf(a))}</bdi>`;
   const mainsHtml = mainOf() !== null ? ipHtml(P.main || "system") : ["system", ...(A.out || []).map((o) => o.ip)].filter((a) => mainFor(a).length)

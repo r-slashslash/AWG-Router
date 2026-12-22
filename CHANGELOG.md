@@ -101,12 +101,12 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
 - **Reverse exits** (#71, hehmonke). An AmneziaWG or WireGuard exit whose config has `ListenPort` and no `Endpoint` waits
   for its server to connect: the exit's server calls this one (handy when this server can't reach it, but it can reach this
   server). The port is opened on the server in both modes, also behind ufw; it can't be the port of a server of any protocol,
-  and the other way round. Balancing, the fallback and **Block** work as with any exit; when its server doesn't connect for
+  and the other way round, and a restored backup whose exit's port is taken here says so. Balancing, the fallback and **Block** work as with any exit; when its server doesn't connect for
   about three minutes, the journal and Telegram say "the exit server isn't connecting — check it", once. After an update, a
   panel restart or an edit of the exit, the tunnel knocks at the address its server last called from, so the exit is back
   in seconds instead of the 2–3 minutes the server would take to call again by itself. A rollback to 1.26.0
-  doesn't know such exits: their clients wait instead of going direct, and the port is closed by the rollback and by an
-  uninstall.
+  doesn't know such exits: their clients, with load balancing too, wait instead of going direct (those of a switched-off one
+  go by its fallback, as before the rollback), and the port is closed by the rollback and by an uninstall.
   The other side too: the server can call a client of its own, AmneziaWG or WireGuard — give the client's address or name
   and port. The server gets `Endpoint` and `PersistentKeepalive = 25` for that client without a restart; a name is looked
   up again every minute, and a new address takes over at once, still without a restart; when the server calls an address
@@ -242,7 +242,7 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   exit that was down while the others worked doesn't pull its former clients back. The exit window has **Width for
   balancing** — download and upload, Mbit/s: it limits nothing and only tells load balancing how much the exit can carry; a
   speed limit still counts as the width, too. When some of the balanced exits have a width and others don't, an orange line
-  names those without. A client is moved to another exit only when a channel has been more than half busy for three minutes,
+  names those without. A client is moved to another exit only when the panel sees a channel more than half busy for three minutes,
   not to keep the numbers even (with no width known anywhere a channel counts as 100 Mbit/s): in a model of a busy server
   moves drop from over a hundred a day to a few. A new client goes where there will be more room with its own traffic,
   heavy clients are placed first, the traffic is the average of about five minutes, and load balancing of Default and of
@@ -373,6 +373,8 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   site isn't in a list went silent when any of its rules was edited, when an exit of the rules went down, or when load
   balancing moved the client: the app waited until it gave up by itself. Now such connections go on the way they were
   opened, and only those whose way was really changed are closed — at once, so that the app reconnects.
+- **Another exit chosen in the bot, by a restored backup or by an edited list closes open connections too.** Only a change
+  on **Routing** and in the windows did; after the others, what was already open went on by the old way or hung.
 - **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the
   site or the proxy reached the app as an ordinary end, so a file without a stated size was saved incomplete without
   an error. The app now gets everything that came and then the break, as it would without the panel.
@@ -477,6 +479,9 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   backup and by the installer: a port of another protocol is refused, and so is a subnet that can't work — one of this
   server's Docker networks, the server's own address, a loopback or multicast network. A new AmneziaWG server next to
   a WireGuard one kept from an earlier install takes a subnet of its own.
+- **A new exit no longer replaces "If all exits are unavailable".** With load balancing on, the window of a new AmneziaWG exit
+  ticked **All other traffic through this exit too** by itself; **Add** left the balancing as it was, but put the new exit in
+  the place of **Direct** there, without a word.
 - **What you typed on System is no longer lost.** Leaving the tab, closing the page, **Send a backup now**, a changed
   password or the language used to drop it without a word; now the panel asks to save or discard it, as on **Server**.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
