@@ -79,6 +79,14 @@ out.sort(); print("%.2f %.2f" % (out[len(out) // 2], out[-1]))
         big = page(1, 20_000_000, 3).communicate(timeout=100)[0].strip()
         d = down(1, 16, 3); time.sleep(1); b = page(30, 100_000, 12).communicate(timeout=100)[0].strip(); m = rcv(); r = val(d)
         print(f"{os.path.basename(CODE):5} {','.join(OPT) or '-':12} LOW {LOW} до прокси {2*float(PMS):.0f} мс, вкладок {n}: страница одна (середина/худшая) {a} с; 20 МБ {big} с; рядом с загрузкой {b} с, загрузка {r.get('mbps')} Мбит/с; сжато/МБ {m}", flush=True)
+    if SCN.startswith("with"):          # with:N[:KB] — страница из N соединений и в ту же секунду долгая загрузка (видео на той же странице); повторить REP раз
+        a = SCN.split(":"); n, kb = int(a[1]), int(a[2]) if len(a) > 2 else 100
+        got = []
+        for r in range(int(E("REP", "8"))):
+            d = down(1, 9, 5); pg = page(n, kb * 1000, 1).communicate(timeout=100)[0].split()[0] if n else "-"
+            time.sleep(4); t = rcv(); got.append((val(d).get("mbps"), pg, t[0])); time.sleep(.7)
+        v = sorted(g[0] for g in got)
+        print(f"{os.uname().release.split('-')[0]:8} {os.path.basename(CODE):5} {','.join(OPT) or '-':8} LOW {LOW} до прокси {2*float(PMS):.0f} мс, страница {n}×{kb} КБ и загрузка разом: загрузка через 5–14 с после начала, Мбит/с: {' '.join(f'{x:.0f}' if x >= 20 else f'{x:.1f}' for x in v)}; ниже четверти лучшей — {sum(x < v[-1] / 4 for x in v)} из {len(v)}; страница, с {got[0][1]}; сжато {[g[2] for g in got]}", flush=True)
 finally:
     for p in procs:
         if p.poll() is None: p.kill()

@@ -3,9 +3,10 @@ sudo apt-get update -qq
 sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
 sudo chmod 666 /dev/kvm
 case $1 in
-  focal|jammy) u=https://cloud-images.ubuntu.com/$1/current/$1-server-cloudimg-amd64.img ;;
+  focal|jammy|noble) u=https://cloud-images.ubuntu.com/$1/current/$1-server-cloudimg-amd64.img ;;
   bullseye) u=https://cloud.debian.org/images/cloud/bullseye/latest/debian-11-genericcloud-amd64.qcow2 ;;
   bookworm) u=https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2 ;;
+  trixie) u=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2 ;;
 esac
 curl -fsSL -o disk.img "$u"
 qemu-img resize disk.img 20G >/dev/null
