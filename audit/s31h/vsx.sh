@@ -200,7 +200,7 @@ vsx_ten() { # $1 сколько установок
       res "ten: round $i: $([ "$k" = open ] && echo PASS || echo FAIL) 20 s after switching on $c: $k; its start.sh: $(docker logs "$c" 2>&1 | grep -c 'clients wait for it') closed guard(s) put up"
     done
     bash "$self" own prep
-    ok=$(tail -n 8 "$L/probe.log" | awk '$3 == "OK"' | wc -l); res "ten: round $i: $([ "$ok" -ge 6 ] && echo PASS || echo FAIL) the AmneziaWG client's last 8 probes: $ok reach the site"
+    sleep 15; ok=$(tail -n 8 "$L/probe.log" | awk '$3 == "OK"' | wc -l); res "ten: round $i: $([ "$ok" -ge 6 ] && echo PASS || echo FAIL) the AmneziaWG client's last 8 probes: $ok reach the site"
     for j in 1 2 3 4 5; do      # выключил, подождал, включил
       api PUT server '{"awg_on": false}' >/dev/null; sleep 8; api PUT server '{"awg_on": true}' >/dev/null; k=$(ten_settle amnezia-awg2); n=$((n + 1))
       [ "$k" = open ] || { bad=$((bad + 1)); res "ten: round $i: FAIL switched off and on ($j): $k"; }
