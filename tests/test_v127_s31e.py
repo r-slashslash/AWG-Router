@@ -1383,8 +1383,12 @@ class Sk:
 
     def __init__(self, r=0, w=0, rb=6 << 20, sb=4 << 20, force=True, lock=True):
         self.r, self.w, self.buf, self.force, self.lock, self.sets = r, w, [rb, sb], force, lock, []
+        self.rtt, self.asked = 0.02, 0          # дорога до той стороны, с, и сколько раз о ней спросили
 
     def getsockopt(self, lev, opt, n=0):
+        if (lev, opt) == (socket.IPPROTO_TCP, socket.TCP_INFO):
+            self.asked += 1
+            return (bytes(tcpmem.RTT_AT) + struct.pack("=I", int(self.rtt * 1e6)) + bytes(100))[:n]
         assert (lev, opt) == (socket.SOL_SOCKET, tcpmem.SO_MEMINFO)
         return struct.pack("=9i", self.r, self.buf[0], 0, self.buf[1], -5, self.w, 0, 0, 0)
 
@@ -1568,13 +1572,14 @@ class CeilingTest(unittest.TestCase):
         self.assertFalse(self.c.tight)
 
     def test_crowd_opens_with_small_windows(self):
-        """Сотня загрузок открылась разом, раньше первого просмотра: окна сразу малые. Немного — обычные; прошла толпа — снова."""
+        """Две сотни загрузок открылись разом, раньше первого просмотра: окна сразу малые. Немного — обычные; прошла толпа — снова. «Прежний
+        размер» — тот, что был, а не придуманный (Щ2.17: с «4 МБ» окно росло до мегабайт там, где его никто не просил)."""
         sks = [Sk(rb=131_072) for _ in range(2000)]
         for s in sks:
             self.c.open(s)
-        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 31)
-        self.assertEqual([sks[i].buf[0] for i in (40, 399, 1999)], [131_072, int(32 * MB / 400 / 2) // 2 * 2, 2 * tcpmem.L_MIN])
-        self.assertEqual(len(self.c.tight), 2000 - 32)
+        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 127)
+        self.assertEqual([sks[i].buf[0] for i in (199, 399, 1999)], [int(32 * MB / n / 2) // 2 * 2 for n in (200, 400)] + [2 * tcpmem.L_MIN])
+        self.assertEqual((len(self.c.tight), {*self.c.tight.values()}), (2000 - 128, {131_072}))
         self.tick(Con(Sk(), Sk()))
         s = Sk(rb=131_072)
         self.c.open(s)
@@ -1583,22 +1588,6 @@ class CeilingTest(unittest.TestCase):
         self.c.fresh, n = 5000, len(self.c.tight)
         self.c.open(Sk(force=False))
         self.assertEqual(len(self.c.tight), n)
-
-    def test_crowd_grows_only_into_what_is_free(self):
-        """Тесно: окна растим мы, и всем вместе — не больше половины свободного за раз; те, что успело раздуть ядро, — не дальше."""
-        cs = [Con(Sk(rb=131_072), Sk(rb=200_000)) for _ in range(64)]
-        big = Con(Sk(rb=131_072), Sk(r=5 * MB, rb=6 * MB))
-        for c in cs:
-            self.c.tight[(c.socks[1], 0)] = 4 * MB
-        self.c.low = 32 * MB                                        # доля 16 МБ на 65 соединений
-        self.tick(big, *cs, took=(0, MB))
-        self.assertEqual({c.socks[1].buf[0] for c in cs}, {200_000 + int((16 - 5) * MB / 2 / 64)})
-        self.assertEqual((big.socks[1].sets, self.c.tight[(big.socks[1], 0)]), ([(0, 6 * MB)], 6 * MB))
-        for _ in range(40):
-            self.tick(big, *cs, took=(0, MB))
-        most = max(c.socks[1].buf[0] for c in cs)
-        self.assertGreater(most, 600_000)                           # втрое больше средней доли: почти все очереди пусты
-        self.assertLess(most, 9 * (16 - 5) * MB / 2 / 64)           # но не сколько угодно: встанут клиенты — наполнятся все
 
     def test_forget(self):
         c = Con(Sk(w=90 * MB, sb=90 * MB), Sk(r=9 * MB, rb=9 * MB))

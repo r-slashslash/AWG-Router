@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04]
-        what: [crowd-new, crowd-old, sni, down-new, down-old]
+        what: [crowd-new, sni, down-new, down-old]
     name: ${{ matrix.what }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -36,10 +36,10 @@ jobs:
                  sudo umount /tmp/s31root/proc /tmp/s31root/tmp/s31 "/tmp/s31root/$PWD" || true; sudo rm -rf /tmp/s31root; }
           case "$WHAT" in
             crowd-*) [ "$WHAT" = crowd-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
-              for c in 30 60 100; do go CODE="$CODE" CROWD=$c CROWDHOW="no crowd,stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=new; done
-              for c in 300 600; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,vanished" SMALLBUF=3 ROADS=40/20 GROUPS31=slow PROGS=new; done
-              [ "$WHAT" = crowd-old ] || go CODE="$CODE" NEWOPT="SLIM=65536" TAG=noslim CROWD=300 CROWDHOW="stuck,vanished" SMALLBUF=3 ROADS=40/20 GROUPS31=slow PROGS=new ;;
+              for c in 30 60 100 30 60 100; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=new; done
+              for c in 300; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,vanished" SMALLBUF=3 ROADS=40/20 GROUPS31=slow PROGS=new; done
+              ;;
             down-*) [ "$WHAT" = down-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
               for i in 1 2; do go CODE="$CODE" SMALLBUF=3 ROADS=40/20,120/20 MEMK=8,32,100,300 GROUPS31=mem PROGS=new; done ;;
-            sni) for c in 30 60 100; do go CROWD=$c CROWDHOW="no crowd,stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=sni-old,sni; done ;;
+            sni) for c in 30 60 100 30 60 100; do go CROWD=$c CROWDHOW="stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=sni; done ;;
           esac

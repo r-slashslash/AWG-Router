@@ -192,21 +192,21 @@ class Ceiling:
         """Размер очереди приёма, при котором окно соединению не мешает: сколько за один оборот до прокси у него забирают —
         сейчас или в прошлый просмотр, что больше."""
         x = self.idle[sk]
+        rate = max(took / dt, x[5])
+        if rate * WINDOWS < SMALL:            # и при дороге в секунду хватит: не спрашивать
+            return SMALL
         if x[6] is None:                      # дорога меняется редко: раз в HOLD
             try:
                 x[6] = struct.unpack_from("=I", sk.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, RTT_AT + 4), RTT_AT)[0] / 1e6
             except (OSError, struct.error):
                 x[6] = 0.1
-        return max(SMALL, WINDOWS * max(took / dt, x[5]) * (x[6] + STALL))
-
-    def rooms(self) -> tuple[float, float]:
-        """Сколько можно занять нашим соединениям вместе и сколько — если придёт и всё обещанное, байт."""
-        used = self.usage()
-        safe = self.low * SAFE - (max(0, used - self.total) if used is not None else 0)
-        return max(self.low * LEAST, min(self.low * SHARE, safe)), max(self.low * LEAST, safe)
+        return max(SMALL, WINDOWS * rate * (x[6] + STALL))
 
     def room(self) -> float:
-        return self.rooms()[0]
+        """Сколько можно занять нашим соединениям вместе, байт."""
+        used = self.usage()
+        others = max(0, used - self.total) if used is not None else 0
+        return max(self.low * LEAST, min(self.low * SHARE, self.low * SAFE - others))
 
     def tick(self) -> None:
         # затраты — временем процессора, а не по часам: сервер занят целиком — просмотр то и дело прерывают, и по часам он вышел бы
@@ -239,11 +239,11 @@ class Ceiling:
                 big.add(s)
         self.total, self.big = total, big
         self.peak = max(self.peak, total)
-        room, most = self.rooms()
+        room = self.room()
         self.busy, self.fresh = len(todo), 0
         each = room / max(1, self.busy)
         self.each = each if each < ROOMY else INF
-        self._crowd(rows, room, most, dt) if self.each < ROOMY else self._few(rows, room)
+        self._crowd(rows, room, dt) if self.each < ROOMY else self._few(rows, room)
         if self.big or self.tight or self.hot:
             self.armed = True
             self.later(max(SOON if total > room / 3 else EVERY, (self.cpu() - c0) * DUTY), self.tick)
@@ -260,21 +260,22 @@ class Ceiling:
             if way or self.recv:
                 self._fit(sk, way, used, buf, min(self.L or INF, spare), spare)
 
-    def _crowd(self, rows: list, room: float, most: float, dt: float) -> None:
-        """Тесно: очереди отправки делят занятое (room), как всегда, а очередям приёма считается обещанное: придёт всё — не больше
-        most, и каждому окну — не больше, чем ему нужно (need)."""
+    def _crowd(self, rows: list, room: float, dt: float) -> None:
+        """Тесно: очереди отправки делят занятое, как всегда, а очередям приёма считается обещанное — придёт всё, и вместе с
+        отправкой будет не больше room, — и каждому окну не больше, чем ему нужно (need)."""
         sunk = sum(used for _, _, used, _, _, _, still in rows if still)
         rows = [r for r in rows if not r[6]]
-        room, most = max(room - sunk, self.low * RESERVE), max(most - sunk, self.low * RESERVE)
+        room = max(room - sunk, self.low * RESERVE)
         lv = level([self._sent(sk, used, buf) if way else used for sk, way, used, buf, *_ in rows], room)
         self.L = None if lv is None else max(lv, L_MIN)
         needs = {sk: self.need(sk, took, dt) for sk, way, _, _, _, took, _ in rows if not way} if self.recv else {}
-        free = max(most - sum(used for _, way, used, *_ in rows if way), self.low * RESERVE / 2)
-        given = sum(max(used, buf) for _, way, used, buf, *_ in rows if not way)
+        # окна обеих сторон: и к клиенту, откуда сейчас ничего не идёт, обещано
+        flows = [(sk, used, buf) for sk, way, used, buf, *_ in rows if not way and self.recv]
+        free = max(room - sum(used for _, way, used, *_ in rows if way), self.low * RESERVE / 2)
+        given = sum(max(used, buf) for _, used, buf in flows)
         over = given > free
-        lv = level([min(needs[sk], buf) for sk, way, _, buf, *_ in rows if not way], free) if over and self.recv else None
-        self.grant = 0.0 if over else (free - given) / 2 / max(1, sum((sk, 0) in self.tight and buf < needs[sk] for sk, way, _, buf, *_ in rows
-                                                                      if not way and self.recv))
+        lv = level([min(needs[sk], buf) for sk, _, buf in flows], free) if over else None
+        self.grant = 0.0 if over else (free - given) / 2 / max(1, sum((sk, 0) in self.tight and buf < needs[sk] for sk, _, buf in flows))
         for sk, way, used, buf, spare, _, _ in rows:
             if way:
                 self._fit(sk, 1, used, buf, self.L or INF, INF)

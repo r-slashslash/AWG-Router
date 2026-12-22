@@ -3,6 +3,7 @@
 пришёл посреди обрыва (Щ1.05), посредник, которого панель остановила сама (Щ1.03). Настоящее ядро — в своей сети (`unshare -n`,
 только root): RealTest запускает этот же файл. Каждая защита проверена ломкой (скрипт вне репозитория).
 python3 -m unittest tests.test_v127_shch2"""
+import asyncio
 import contextlib
 import copy
 import json
@@ -25,7 +26,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, ctflush, domains, lists, nftgen, sniproxy, socksout as so  # noqa: E402
+from app import config, ctflush, domains, lists, nftgen, sniproxy, socksinput, socksout as so, tcpmem  # noqa: E402
 from app.engine import Engine, sox  # noqa: E402
 
 import test_v127_s31e as e31  # noqa: E402
@@ -695,6 +696,283 @@ class UdpUnderALimitTest(unittest.TestCase):
         got = self.run_(8, Grams(self.c, (rule, a), 40), Grams(self.c, (rule, b), 40))
         self.assertLess(sum(got), 10.6)
         self.assertGreater(sum(got), 9)
+
+
+# ---------------------------------------------------------------------------- Щ2.17: память в тесноте
+MB, Sk, Con = e31.MB, e31.Sk, e31.Con
+
+
+class CrowdTest(unittest.TestCase):
+    """Нижняя граница — 64 МБ: доля — 32, вместе с обещанным — не больше 51,2. Дорога до прокси — 20 мс."""
+
+    def setUp(self):
+        self.now, self.todo, self.used = 1000.0, [], None
+        self.c = tcpmem.Ceiling(lambda t, fn: self.todo.append(fn), [64 * 256], lambda: self.used, lambda: self.now, lambda: 7.0)
+
+    def tick(self, moving, n=1, dt=0.1):
+        """n просмотров через dt; moving — [(соединение, байт/с)], у остальных ничего не идёт."""
+        for _ in range(n):
+            for c, rate in moving:
+                c.took = [0, int(rate * dt)]
+                if not c.hot:
+                    self.c.add(c)
+            self.now += dt
+            todo, self.todo = self.todo, []
+            for fn in todo:
+                fn()
+
+    @staticmethod
+    def con(rb=131_072, r=0, w=0, **kw):
+        """Соединение: rb — окно к прокси, r — принято и не прочитано, w — не дошло до клиента."""
+        return Con(Sk(w=w, **kw), Sk(r=r, rb=rb, **kw))
+
+    @staticmethod
+    def bufs(cons):
+        return [c.socks[1].buf[0] for c in cons]
+
+    def test_promises_are_counted(self):
+        """Ядро раздуло окна, очереди пусты: занято ничего, а обещано 80 МБ. Встанут приложения — придёт всё; лишнее — убрать."""
+        cs = [self.con(2 * MB) for _ in range(40)]
+        self.tick([(c, 1_000_000) for c in cs], n=80)
+        need = tcpmem.WINDOWS * 1_000_000 * (0.02 + tcpmem.STALL)
+        self.assertLess(sum(self.bufs(cs)), 51.2 * MB)
+        self.assertTrue(all(b >= need * 0.95 for b in self.bufs(cs)))        # но не меньше, чем нужно: скорость прежняя
+        self.assertEqual({len([x for x in c.socks[0].sets]) for c in cs}, {0})
+
+    def test_fits_nobody_is_touched(self):
+        cs = [self.con(300_000) for _ in range(60)]
+        self.tick([(c, 1_000_000) for c in cs], n=20)
+        self.assertEqual([c.socks[1].sets for c in cs], [[]] * 60)          # растит окна ядро, а не мы
+
+    def small(self, n=200):
+        """Открылись толпой: окна малые, прежний размер — 128 КБ."""
+        cs = [self.con() for _ in range(n)]
+        for c in cs:
+            self.c.open(c.socks[1])
+        c = cs[-1]
+        self.assertLess(c.socks[1].buf[0], 100_000)
+        return c, c.socks[1]
+
+    def test_window_that_is_not_in_the_way_stays(self):
+        """Сайт отдаёт 200 КБ/с: очередь пуста всегда, а окно не мешает. Раньше оно удваивалось до 4 МБ."""
+        c, s = self.small(150)
+        cs = [self.con() for _ in range(60)]
+        size = s.buf[0]
+        self.assertGreater(size, tcpmem.SMALL)
+        self.tick([(x, 200_000) for x in [c, *cs]], n=50)
+        self.assertEqual(s.buf[0], size)
+
+    def test_window_in_the_way_grows_and_goes_back_to_the_kernel(self):
+        c, s = self.small()
+        cs = [self.con() for _ in range(60)]
+        self.tick([(c, s.buf[0] / 2 / 0.02), *((x, 200_000) for x in cs)], n=6)
+        self.assertEqual((s.buf[0], s.sets[-1], (s, 0) in self.c.tight), (131_072, ("lock", 0), False))
+
+    def test_silent_crowd_does_not_stop_the_rest(self):
+        """Те, у кого ничего не идёт, заняли всю долю: их не сжать, а остальным — не меньше RESERVE, а не крохи поровну со всеми."""
+        crowd = [self.con(r=300_000, w=100_000, rb=300_000) for _ in range(100)]
+        self.tick([(c, 1000) for c in crowd])
+        self.tick([], n=6)
+        live = [self.con(w=400_000, sb=MB) for _ in range(4)]
+        self.tick([(c, 5_000_000) for c in live], n=10)
+        self.assertGreater(self.c.total, 32 * MB)
+        self.assertEqual([c.socks[0].sets for c in live], [[]] * 4)
+        self.assertEqual(self.bufs(live), [131_072] * 4)
+        self.assertEqual(self.bufs(crowd), [300_000] * 100)
+
+    def test_silent_after_a_while(self):
+        """Молчит меньше HOLD — ещё не толпа: между порциями бывает и пауза."""
+        cs = [self.con(w=MB, sb=2 * MB) for _ in range(60)]
+        self.tick([(c, 1000) for c in cs])
+        self.assertEqual(self.c.L, tcpmem.level([MB, 0] * 60, 32 * MB))
+        self.tick([(cs[0], 1000)], n=int(tcpmem.HOLD / 0.1) + 1)
+        self.assertAlmostEqual(self.c.L, 64 * MB * tcpmem.RESERVE)      # одному из шестидесяти — всё, что осталось, а не шестидесятая часть
+
+    def test_need(self):
+        c = self.con()
+        s = c.socks[1]
+        self.c.spare(s, 0, 0, 0, self.now)
+        ask = lambda took, dt=0.1: self.c.need(s, took, dt)  # noqa: E731
+        self.assertEqual(ask(100), tcpmem.SMALL)
+        self.assertAlmostEqual(ask(1_000_000), 2.5 * 10_000_000 * 0.04)
+        self.now += 1
+        self.c.spare(s, 0, 0, 2_000_000, self.now)                      # за прошлую секунду — 2 МБ
+        s.rtt = 0.1
+        self.assertAlmostEqual(ask(0), 2.5 * 2_000_000 * 0.12)
+        self.assertEqual(s.asked, 2)                                    # дорогу спрашиваем раз за просмотр, а не каждый раз
+
+    def test_without_the_right_to_receive(self):
+        """Вход SOCKS5: окон не трогает и о них не спрашивает."""
+        self.c.recv = False
+        cs = [self.con(2 * MB, r=100_000, w=MB, sb=2 * MB) for _ in range(60)]
+        self.tick([(c, 1_000_000) for c in cs], n=5)
+        self.assertEqual([c.socks[1].sets for c in cs], [[]] * 60)
+        self.assertEqual({c.socks[0].buf[1] for c in cs}, {int(self.c.L) // 2 * 2})
+        self.assertEqual(sum(c.socks[1].asked for c in cs), 0)
+
+    def test_forget(self):
+        c = self.con(w=MB)
+        self.tick([(c, 1000)])
+        c.closed = True
+        self.c.forget(c)
+        self.assertEqual((self.c.alive, self.c.idle), ({}, {}))
+
+
+class SlimTest(e31.Case):
+    def test_small_reserve_in_a_very_big_crowd(self):
+        """Открылось в большой толпе — неотправленного клиенту немного, пока он не забирает быстро."""
+        b = self.box(self.proxy())
+        low = lambda s: s.cli.getsockopt(socket.IPPROTO_TCP, so.TCP_NOTSENT_LOWAT)  # noqa: E731
+
+        def one():
+            c = self.conn(b)
+            self.says(c)
+            return next(s for s in b.prog.exits["e1"].sessions if s.cli.getpeername() == c.getsockname())
+        a = one()
+        b.prog.ceil.busy = 100_000
+        s = one()
+        self.assertEqual((low(a), low(s), s.pumps[1].slim, s.pumps[0].slim), (so.LOWAT, so.SLIM, True, False))
+        for rate, want in ((so.SLIM_FAST / 2, so.SLIM), (so.SLIM_FAST * 2, so.LOWAT), (so.FAST * 2, so.LOWAT_FAST), (0, so.LOWAT)):
+            b.do(s.pace, 1, rate)
+            self.assertEqual(low(s), want)
+
+
+# ---------------------------------------------------------------------------- Щ4.07: «готов», а места нет
+class NoRoomTest(e31.Case):
+    """Память TCP кончилась: сокет «готов к записи», а запись не проходит. Все три программы повторяют её по часам."""
+
+    def setUp(self):
+        self.real, self.full, self.tries = os.splice, set(), 0
+
+        def splice(a, b, n, **kw):
+            if b in self.full:
+                self.tries += 1
+                raise BlockingIOError
+            return self.real(a, b, n, **kw)
+        p = mock.patch.object(os, "splice", splice)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_when(self):
+        self.assertEqual([tcpmem.nap(n) for n in (0, 1, 2)], [None] * 3)
+        self.assertEqual([tcpmem.nap(n) for n in (3, 4, 5, 6, 7, 10 ** 9)], [0.05, 0.1, 0.2, 0.4, 0.5, 0.5])
+
+    def starve(self, fd, get):
+        """Секунду места нет: попыток — единицы; появилось — всё дошло."""
+        self.full.add(fd)
+        time.sleep(1)
+        self.assertTrue(4 <= self.tries <= 12, self.tries)
+        self.full.clear()
+        self.assertEqual(get(), b"x" * 50_000)
+
+    def test_exits(self):
+        go = threading.Event()
+
+        def site(c, to):
+            e31.Proxy.hello(c)
+            go.wait(5)
+            c.sendall(b"x" * 50_000)
+            time.sleep(3)
+        b = self.box(self.proxy(site=site))
+        c = self.conn(b)
+        e31.until(lambda: any(s.pumps for s in b.prog.exits["e1"].sessions))
+        (s,) = b.prog.exits["e1"].sessions
+        self.full.add(s.cli.fileno())
+        go.set()
+        self.starve(s.cli.fileno(), lambda: e31.recvn(c, 50_000))
+        e31.until(lambda: b.prog.held == 0)
+        self.assertEqual((s.pumps[1].miss, s.pumps[1].nap, s.pumps[1].blocked), (0, None, False))
+
+    def test_closed_while_it_waits(self):
+        def site(c, to):
+            e31.Proxy.hello(c)
+            c.sendall(b"x" * 50_000)
+            time.sleep(3)
+        with mock.patch.object(so.Session, "run", autospec=True, side_effect=lambda s, run=so.Session.run: (self.full.add(s.cli.fileno()), run(s))[1]):
+            b = self.box(self.proxy(site=site))
+            self.conn(b)
+            e31.until(lambda: self.tries > so.tcpmem.MISSES)
+        (s,) = b.prog.exits["e1"].sessions
+        p = s.pumps[1]
+        self.assertIsNotNone(p.nap)
+        b.do(s.abort)
+        self.assertEqual((p.nap, b.prog.held), (None, 0))
+
+    def pair(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        a.setblocking(False)
+        return a, b
+
+    def test_domain_handler(self):
+        (src, far), (dst, app) = self.pair(), self.pair()
+        r = sniproxy.Relay(dst, src, None, mock.Mock())
+        self.full.add(dst.fileno())
+        far.sendall(b"x" * 50_000)
+
+        async def go():
+            t = asyncio.ensure_future(r.pipe(1))
+            await asyncio.get_running_loop().run_in_executor(None, self.starve, dst.fileno(), lambda: e31.recvn(app, 50_000))
+            t.cancel()
+            await asyncio.gather(t, return_exceptions=True)
+        asyncio.run(go())
+
+    def test_input(self):
+        (src, far), (dst, app) = self.pair(), self.pair()
+        self.full.add(dst.fileno())
+        far.sendall(b"x" * 50_000)
+
+        async def go():
+            loop = asyncio.get_running_loop()
+            pipes = socksinput.Pipes()
+            s = mock.Mock(loop=loop, lost=None, closed=False, srv=mock.Mock(pipes=pipes))
+            p = socksinput.Pump(s, 1, src, dst)
+            p.start()
+            await loop.run_in_executor(None, self.starve, dst.fileno(), lambda: e31.recvn(app, 50_000))
+            self.assertEqual((p.miss, p.nap, p.blocked), (0, None, False))
+            self.full.add(dst.fileno())
+            far.sendall(b"y")
+            await asyncio.sleep(0.3)
+            self.assertIsNotNone(p.nap)
+            p.close()
+            self.assertIsNone(p.nap)
+            pipes.close()
+        asyncio.run(go())
+
+
+# ---------------------------------------------------------------------------- Щ2.15
+class LookTest(e31.Case):
+    def test_site_is_gone_and_the_app_does_not_read(self):
+        """Приложение на паузе, а сайт оборвал: взгляд это замечает, и соединение не держится, пока приложение не вернётся. Живое — цело."""
+        dead = threading.Event()
+
+        def site(c, to):
+            e31.Proxy.hello(c)
+            c.settimeout(0.5)
+            with contextlib.suppress(OSError):
+                while True:
+                    c.sendall(bytes(65_536))
+            dead.wait(5)
+            if len(self.p.conns) == 1:                          # первое — оборвать, второе — держать
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, so.LINGER0)
+                c.close()
+            else:
+                time.sleep(5)
+        self.p = self.proxy(site=site)
+        with mock.patch.multiple(so, LOOK_EVERY=0.3, RST_WAIT=0.5, RST_POLL=0.1):
+            b = self.box(self.p)
+            a = self.conn(b)
+            ex = b.prog.exits["e1"]
+            e31.until(lambda: any(s.pumps and s.pumps[1].blocked for s in ex.sessions))
+            time.sleep(0.8)
+            self.assertEqual(len(ex.sessions), 1)               # сайт жив, приложение просто не читает
+            dead.set()
+            e31.until(lambda: not ex.sessions)
+            self.assertEqual(e31.ending(a), "reset")            # а не обычный конец: недокачанное не выглядит целым
+            self.assertFalse(b.prog._look.cancelled())
+            self.unbox()
+            self.assertTrue(b.prog._look.cancelled())
 
 
 # ---------------------------------------------------------------------------- настоящее ядро
