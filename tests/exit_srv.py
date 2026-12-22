@@ -35,6 +35,8 @@ try:
     s.connect((sys.argv[1], 80)); print(s.recv(100).decode() or "EMPTY")
 except OSError as e: print("FAIL", e)
 """
+# то же, как браузер: первым говорит клиент. С общим правилом по сайтам TCP 80 берёт посредник и ждёт имени, а GET молчит (Щ1.02)
+ASK = GET.replace("80)); print", "80)); s.sendall(b'GET / HTTP/1.1\\r\\nHost: dial.test\\r\\n\\r\\n'); print")
 PUSH = r"""
 import socket,sys,threading,time
 ls=socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); ls.bind((sys.argv[1], 80)); ls.listen(8)
@@ -990,7 +992,7 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
         hosts0 = f.read()
     rr, lost0 = roads.RERESOLVE_EVERY, users.DIAL_LOST_AFTER
     P, N = {"awg": 51940, "wg": 51941}, {"awg": 9, "wg": 10}
-    get = lambda who: nx(devs[who].ns, sys.executable, "-c", GET, X_SITE, check=False, timeout=20).stdout.strip()  # noqa: E731
+    get = lambda who: nx(devs[who].ns, sys.executable, "-c", ASK, X_SITE, check=False, timeout=20).stdout.strip()  # noqa: E731
 
     def past() -> int:
         p = sh("nft", "-j", "list", "table", "inet", "e2e_x", check=False)

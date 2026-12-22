@@ -18,6 +18,7 @@ from ..traffic import month_key
 from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, log
 
 SOCK_DIR = "/var/run/amneziawg"
+BURST_ODD = 2                # проверок прокси подряд, где пачка — без ответа, а по шагам он работает: дальше — по шагам (Щ2.14)
 RERESOLVE_AFTER = 30     # туннель с именем в Endpoint не отвечает столько секунд после запуска — разбираем заново
 RERESOLVE_EVERY = 60     # и потом не чаще, чем раз в столько секунд
 BUSY_PAUSE, BUSY_SECS = 5, 150           # порт обратного выхода занят: столько с повторять каждым проходом — скорее всего, его держит
@@ -1042,6 +1043,10 @@ class TunnelsMixin:
                 finally:
                     self._socks_busy.discard(uid)
                     learned = got.get("burst") if got else None         # None — не узнать: как было
+                    if got and got.get("ok") and "burst" in got:
+                        # …но не раз за разом: такой прокси пачку не понимает, а «понимает» осталось от прежнего (Щ2.14)
+                        r.burst_odd = r.burst_odd + 1 if learned is None else 0
+                        learned = False if r.burst_odd >= BURST_ODD else learned
                     news = learned is not None and learned != r.burst
                     if news:
                         r.burst = learned

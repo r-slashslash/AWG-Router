@@ -812,6 +812,7 @@ class Sniffer:
         self.cfg, self.lists, self.nets, self.net, self.files = c.cfg, c.lists, c.nets, c.net, c.files
         self.ceil.set_low(c.cfg.get("tcp_mem"))
         self.drop(old)
+        self.relist(old)
 
     def rule_path(self, pol: dict, maps: tuple, name: str | None, ip: str) -> str:
         """Путь соединения по пути настроек (drop): правила по доменам — по имени (они раньше), по адресам — по адресу
@@ -828,6 +829,36 @@ class Sniffer:
             except ValueError:
                 pass
         return str(pol.get("default"))
+
+    def way(self, x: Live, maps: tuple) -> tuple:
+        """Куда правила этих настроек ведут открытое соединение, если списки — maps (relist): (выход, у «Напрямую» — с какого адреса:
+        метка, а у правила по адресам, где её здесь не видно, — номер правила)."""
+        pol = self.policy(x.peer)
+        rule, _ = self.name_rule(pol, x.name, maps[0])
+        if rule is not None:
+            to = rule.get("to") or {}
+            out, how = to.get("acct"), to.get("mark") or None
+        else:
+            i, r = self.addr_rule(pol, x.ip, maps[1])
+            out, how = (r[1], ("rule", i)) if r else ((pol.get("acct") or {}).get("default"), None)
+        return out, how if out == "direct" else None
+
+    def relist(self, old: tuple) -> int:
+        """Содержимое списка сменилось (правка сайтов, автообновление; Щ4.10): соединения к сайтам, которые из-за этого идут теперь
+        другим путём, закрыть, остальные не трогать. Считается по нынешним настройкам с прежними и новыми списками: сменился ли
+        сам выбор выхода — дело панели (drop)."""
+        new = (self.lists, self.nets)
+        if not any(k in b and a[k] is not b[k] and a[k] != b[k] for a, b in zip(old, new) for k in a):
+            return 0
+        maps = tuple({**b, **{k: v for k, v in a.items() if k in b}} for a, b in zip(old, new))       # нового списка — как есть
+        gone = [x for x in self.live if self.way(x, maps) != self.way(x, new)]
+        for x in gone:
+            self.live.discard(x)
+            x.stop()
+        self.qdone = {}                     # и решения QUIC, которые ещё не в conntrack, — заново
+        if gone:
+            log(f"closed {len(gone)} connections: their sites changed lists")
+        return len(gone)
 
     def drop(self, old: tuple) -> int:
         """Смены пути от панели (настройки "drop": [{"gen", "clients", "exits"}, …] по порядку; 1.25.0): сменили руками выход или
@@ -886,12 +917,13 @@ class Sniffer:
             return rule.get("to") or {"mark": 0}, lid, rule.get("slot")
         return {"mark": int(pol.get("mark") or 0)}, None, None
 
-    def name_rule(self, pol: dict, name: str | None) -> tuple[dict | None, str | None]:
+    def name_rule(self, pol: dict, name: str | None, lists: dict | None = None) -> tuple[dict | None, str | None]:
         """Первое правило по доменам политики, в чьём списке есть имя, и этот список (одно для TCP и QUIC)."""
+        lists = self.lists if lists is None else lists
         if name:
             for rule in pol.get("rules") or []:
                 for lid in rule.get("lists") or []:
-                    if match(name, self.lists.get(lid, set())):
+                    if match(name, lists.get(lid, set())):
                         return rule, lid
         return None, None
 
@@ -1032,15 +1064,23 @@ class Sniffer:
 
     def miss_rule(self, client: str, ip: str) -> tuple[str | None, int | None, int]:
         """miss и номер ограничения скорости этого правила по адресам (биты метки, 0 — нет)."""
-        acct = self.policy(client).get("acct") or {}
+        pol = self.policy(client)
         try:
-            for r in acct.get("rules") or []:
-                lids, out = r[0], r[1]
-                if any(ip in self.nets[lid] for lid in lids if lid in self.nets):
-                    return out, (r[2] if len(r) > 2 else None), _lim(r[3] if len(r) > 3 else 0)
+            _, r = self.addr_rule(pol, ip, self.nets)
+            if r:
+                return r[1], (r[2] if len(r) > 2 else None), _lim(r[3] if len(r) > 3 else 0)
         except (ValueError, TypeError, IndexError):
             return None, None, 0
+        acct = pol.get("acct") or {}
         return acct.get("default"), acct.get("slot"), 0
+
+    @staticmethod
+    def addr_rule(pol: dict, ip: str, nets: dict) -> tuple[int | None, list | None]:
+        """Первое правило по адресам политики, в чьём списке есть адрес сайта: (номер, строка «acct»)."""
+        for i, r in enumerate((pol.get("acct") or {}).get("rules") or []):
+            if any(ip in nets[lid] for lid in r[0] if lid in nets):
+                return i, r
+        return None, None
 
     @staticmethod
     def acct_key(client: str, out: str | None, slot: int | None = None) -> str | None:

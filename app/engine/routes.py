@@ -557,6 +557,8 @@ class RoutesMixin:
         gp, cps = self._policies(st, labels)
         used = {lid for p in [gp, *cps.values()] for l, _ in p["rules"] for lid in l}
         lst = {lid: self._cidrs(lid) for lid in used}
+        if not hold and iface is None:
+            self._lists_now = lst               # с чем набор: что в списках сменилось — _run_drops
         # iface — для файла «до панели» маршрутизатора: имя интерфейса связи подставляет его router.sh (routernet.LINK_TOKEN).
         # Режим хоста с сервером WireGuard (этап 2.2, часть 3): клиенты — с двух интерфейсов, «видят друг друга» — у
         # каждого своё, между ними — никогда; выключенный WireGuard — его интерфейс закрыт
@@ -788,14 +790,29 @@ class RoutesMixin:
         return config.DRY_RUN or (self.sni_stats().get("quic") == "on")
 
     # ------------------------------------------------- ручная смена пути: обрыв соединений (1.25.0)
-    def path_sig(self, st: dict, out: str, proto: str = "awg") -> str:
+    def detour(self, st: dict, u: dict) -> str | None:
+        """Куда клиентов выхода ведёт сейчас не он сам: его «Если не работает» или «Лимит исчерпан». None — ведёт он или ещё
+        подключается (как resolve)."""
+        if not u.get("enabled", True):
+            return u.get("fallback") or "direct"
+        if u["id"] in self.pending_exits(st, {u["id"]}):
+            return None
+        if self.bind_ok(st, u) and (self.health.get(u["id"]) or {}).get("healthy"):
+            return self.quota_target(u) if self.over_quota(u) else None
+        return u.get("fallback") or "direct"
+
+    def path_sig(self, st: dict, out: str, proto: str = "awg", down=frozenset()) -> str:
         """Выход в настройках → строка пути: «Напрямую» — с адресом (основной протокола сейчас), чтобы смена основного тоже
-        была сменой пути; балансировка — её выходы и резерв (кого из них выбрала она сама — не смена)."""
+        была сменой пути; балансировка — её выходы и резерв (кого из них выбрала она сама — не смена). down — выходы, которых нет
+        ни «до», ни «после»: путь — и то, куда вместо них (Щ4.10)."""
         if srcaddr.is_direct(out):
             return srcaddr.PFX + (srcaddr.split(out)[1] or srcaddr.main(st, proto) or srcaddr.SYSTEM)
+        if out[3:] in down:
+            u = Store.upstream(st, out[3:])
+            return f"{out}>{self.path_sig(st, self.detour(st, u) or out, proto, down - {out[3:]})}"
         return str(out)
 
-    def paths(self, st: dict) -> dict[str, dict]:
+    def paths(self, st: dict, down=frozenset()) -> dict[str, dict]:
         """Пути клиентов в терминах настроек: {IP: {"rules": [[списки, путь]] — по адресам, "drules": — по доменам,
         "default": путь}}. Сравнение «до» и «после» сохранения — что поменял человек (note_change)."""
         dl = self.domain_lists(st)
@@ -808,15 +825,15 @@ class RoutesMixin:
             rules, drules = [], []
             for r in pol["rules"]:
                 if r.get("balance"):
-                    sig = f"bal:{','.join(r['balance'])}|{self.path_sig(st, r.get('balance_fb') or 'block', proto)}"
+                    sig = f"bal:{','.join(r['balance'])}|{self.path_sig(st, r.get('balance_fb') or 'block', proto, down)}"
                 else:
-                    sig = self.path_sig(st, r["outbound"], proto)
+                    sig = self.path_sig(st, r["outbound"], proto, down)
                 (drules if any(lid in dl for lid in r["lists"]) else rules).append([list(r["lists"]), sig])
             if pol.get("balanced"):
                 skip = ",".join(sorted((protos.route(st, proto).get("balance") or {}).get("skip") or []))
-                default = f"bal:-{skip}|{self.path_sig(st, pol['default'], proto)}"
+                default = f"bal:-{skip}|{self.path_sig(st, pol['default'], proto, down)}"
             else:
-                default = self.path_sig(st, pol["default"], proto)
+                default = self.path_sig(st, pol["default"], proto, down)
             out[c["ip"]] = {"rules": rules, "drules": drules, "default": default}
         return out
 
@@ -824,9 +841,12 @@ class RoutesMixin:
         """Сохранили выход или адрес правила, «По умолчанию», клиента (вручную) или кончился месячный лимит (limit_reached):
         соединения, у которых путь стал другим, оборвутся после того, как встанут новые правила (_run_drops), — иначе открытые
         соединения шли бы новым путём с прежней подменой адреса (зависали) или доживали на старом (посредник, решения QUIC).
-        Перенос балансировкой и переход на резерв сюда не попадают: они не сохраняют настроек. exits — выходы, чьи открытые
+        Перенос балансировкой и переход на резерв сюда не попадают: они не сохраняют настроек. Сам резерв («Если не работает»)
+        — часть пути, только пока выхода нет и «до», и «после»: у работающего его правка ничего не меняет (Щ4.10). Списки
+        сравниваются по содержимому отдельно, когда встанут их правила (_run_drops). exits — выходы, чьи открытые
         соединения закрыть все, каким бы путём они туда ни попали. True — такие соединения могут быть."""
-        a, b = self.paths(old), self.paths(new)
+        gone = [{u["id"] for u in st.get("upstreams") or () if self.detour(st, u) is not None} for st in (old, new)]
+        a, b = (self.paths(st, frozenset(gone[0] & gone[1])) for st in (old, new))
         changed = {ip: {"old": a[ip], "new": b[ip]} for ip in a.keys() & b.keys() if a[ip] != b[ip]}
         if not changed and not exits:
             return False
@@ -878,22 +898,47 @@ class RoutesMixin:
             o[f] = over.get(o.get(f), o.get(f))
         self.note_change(st, new, exits or ())
 
+    def _lists_moved(self) -> tuple[dict, dict, set]:
+        """Списки сетей правил: (с чем стояли прежние правила, с чем стоят эти; id → сети) и списки доменов, чьё содержимое сменилось
+        (Щ4.10: правка списка и его автообновление меняют путь сайтов, хотя настройки правил те же). Первый проход после запуска
+        панели — ничего: с чем стояли правила до него, неизвестно."""
+        now = getattr(self, "_lists_now", None) or {}
+        was, self._lists_was = getattr(self, "_lists_was", None), now
+        sums, self._names_sum = getattr(self, "_names_sum", None), getattr(self, "_names_now", None) or {}
+        if was is None:
+            return now, now, set()
+        return was, now, {k for k, v in self._names_sum.items() if (sums or {}).get(k, v) != v}
+
     def _run_drops(self, t: system.Target, st: dict) -> None:
         """После новых правил nftables: удалить записи conntrack соединений клиентов, чей путь сменился (ctflush.py в
         сети сервера AWG). Соединения посредника правил по доменам закрывает он сам (_sni_drops). Только смены, которые этот
         проход видел (drops_ready). Соединения пользователей SOCKS5 сбрасывает ещё и программа входа (_cut_socks)."""
         pend = self.drops_ready(getattr(self, "_drops", None) or {})
-        if not pend:
+        was, now, names = self._lists_moved()
+        moved = {lid for lid in was.keys() & now.keys() if was[lid] is not now[lid] and was[lid] != now[lid]}
+        if not pend and not moved and not names:
             return
         over = {k[3:] for k in pend if k.startswith("up:")}
         pend = {ip: x for ip, x in pend.items() if not ip.startswith("up:")}
+        if moved or names:                      # путь тот же, а сайты в списке — другие (Щ4.10)
+            pend = {**{ip: {"old": p, "new": p} for ip, p in self.paths(st).items()
+                       if any(lid in moved for lids, _ in p["rules"] for lid in lids) or
+                       any(lid in names for lids, _ in p["drules"] for lid in lids)}, **pend}
+        if not pend and not over:
+            return
+        # прежний путь — по спискам, с которыми стояли прежние правила: их содержимое могло смениться, а удалённого вместе с правилом
+        # списка на диске уже нет — и его соединения оставались прежним путём
         lids = {lid for x in pend.values() for p in (x["old"], x["new"]) for lids, _ in p["rules"] for lid in lids}
-        job = {"clients": {ip: {"old": {"rules": x["old"]["rules"], "default": x["old"]["default"]},
+        before = {lid for lid in lids if was.get(lid, ()) != now.get(lid, ()) and lid in was}
+        old = lambda p: [[[f"{lid}@was" if lid in before else lid for lid in lids], out] for lids, out in p["rules"]]  # noqa: E731
+        job = {"clients": {ip: {"old": {"rules": old(x["old"]), "default": x["old"]["default"]},
                                 "new": {"rules": x["new"]["rules"], "default": x["new"]["default"]}}
                            for ip, x in pend.items()},
-               "lists": {lid: self._cidrs(lid) for lid in sorted(lids)},
+               "lists": {**{lid: now[lid] if lid in now else self._cidrs(lid) for lid in sorted(lids)},
+                         **{f"{lid}@was": was[lid] for lid in sorted(before)}},
                "skip": list(nftgen.LOCAL_NETS),
-               "quic": sorted(ip for ip, x in pend.items() if x["old"]["drules"] != x["new"]["drules"])}
+               "quic": sorted(ip for ip, x in pend.items() if x["old"]["drules"] != x["new"]["drules"] or
+                              any(lid in names for lids, _ in x["new"]["drules"] for lid in lids))}
         marks = [nftgen.mark_for(u["num"]) for u in st["upstreams"] if u["id"] in over] if over else []
         if marks:           # лимит выхода: соединения, которые запомнили его сами (балансировка, QUIC по имени сайта)
             job |= {"marks": marks, "who": sorted(c["ip"] for c in self.clients if c.get("ip"))}
@@ -902,7 +947,7 @@ class RoutesMixin:
             return
         p = t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         log.info("connections with a new path: %s", (p.stdout or p.stderr or "").strip()[:200])
-        self._cut_sox(job, over)                # выходы SOCKS5: их соединения держит программа, без неё они остались бы на прежнем
+        self._cut_sox(t, job, over)             # выходы SOCKS5: их соединения держит программа, без неё они остались бы на прежнем
         self._cut_socks(t, job)
 
     def _cut_socks(self, t: system.Target, job: dict, more=()) -> None:

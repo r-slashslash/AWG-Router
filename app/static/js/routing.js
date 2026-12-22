@@ -363,6 +363,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
         else if (res) {
           toast(t("ls.saved", { name: listName(res.id), count: t(b.kind === "domains" ? "n.domains" : "n.networks", { n: res.count || 0 }) }));
           if (res.skipped_v6) toast(t("ls.skipped_v6", { n: res.skipped_v6 }));
+          reconnectToast(res);
         }
       } catch (err) { toast(err.message, true); save.disabled = false; save.textContent = label; }
     };

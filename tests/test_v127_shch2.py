@@ -1,0 +1,904 @@
+"""1.27.0, решения по проверке Щ, часть 2 — смена пути и программа выходов SOCKS5. Одно правило «сменился путь — обрыв»: бот и
+восстановление копии (Щ2.05), сайты списка и «Если не работает» (Щ4.10), больше десяти тысяч соединений (Щ2.03), звонок, чей пакет
+пришёл посреди обрыва (Щ1.05), посредник, которого панель остановила сама (Щ1.03). Настоящее ядро — в своей сети (`unshare -n`,
+только root): RealTest запускает этот же файл. Каждая защита проверена ломкой (скрипт вне репозитория).
+python3 -m unittest tests.test_v127_shch2"""
+import contextlib
+import copy
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("DRY_RUN", "1")
+os.environ.setdefault("PANEL_PASSWORD", "test-password")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from app import config, ctflush, domains, lists, nftgen, sniproxy, socksout as so  # noqa: E402
+from app.engine import Engine, sox  # noqa: E402
+
+import test_v127_s31e as e31  # noqa: E402
+import test_v127_s31f as f31  # noqa: E402
+import test_v127_s31g as g31  # noqa: E402
+import test_v127_s31h as h31  # noqa: E402
+import test_v127_sh3 as sh3  # noqa: E402
+
+INNER = os.environ.get("AWGR_SHCH2_INNER") == "1"
+CLIENT, SITE, SITE2 = f31.CLIENT, f31.SITE, f31.SITE2
+
+
+# ---------------------------------------------------------------------------- Щ1.03
+class HandlerStoppedByUsTest(h31.HandlerBackTest):
+    """Посредника остановила сама панель — он вернётся сразу, а не через паузу упавшего: до неё сайты из правил шли бы мимо выхода."""
+
+    def back(self, away):
+        e, st = self.e, f31.state([])
+        self.assertEqual(e._sync_sni(e.target, st), config.SNI_PROXY_PORT)
+        self.now += 5
+        away(e, st)
+        self.now += 5
+        return e._sync_sni(e.target, st)
+
+    def test_rules_are_back(self):
+        def off(e, st):
+            with mock.patch.object(e, "_policies", return_value=({"rules": [], "default": "direct", "domain": []}, {})):
+                self.assertIsNone(e._sync_sni(e.target, st))
+        self.assertEqual(self.back(off), config.SNI_PROXY_PORT)
+
+    def test_new_network(self):
+        self.assertEqual(self.back(lambda e, st: setattr(e.target, "key", "k2")), config.SNI_PROXY_PORT)
+
+
+# ---------------------------------------------------------------------------- Щ4.10: пути
+def way(default="up:u1", rules=(), drules=()):
+    return {"rules": [[list(a), b] for a, b in rules], "drules": [[list(a), b] for a, b in drules], "default": default}
+
+
+class ListsMovedTest(unittest.TestCase):
+    """Что уходит в ctflush.py, когда сменились сайты списка, а не правила."""
+
+    def setUp(self):
+        e = self.e = Engine.__new__(Engine)
+        self.jobs, self.cuts, self.now = [], [], {}
+        e.trigger, e._cut_socks, e.clients = mock.Mock(), mock.Mock(), []
+        e._cidrs = lambda lid: self.now.get(lid, [])
+        e._cut_sox = lambda t, job, over: self.cuts.append(job)
+        self.way = {CLIENT: way(rules=[(["n1", "n2"], "up:u2")], drules=[(["yt"], "up:u2")]), "10.8.1.3": way()}
+        e.paths = lambda st, down=frozenset(): copy.deepcopy(self.way)
+        self.t = mock.Mock()
+        self.t.ns = lambda cmd, input=None, **k: self.jobs.append(json.loads(input)) or types.SimpleNamespace(stdout="", stderr="")
+        p = mock.patch.object(config, "DRY_RUN", False)
+        p.start()
+        self.addCleanup(p.stop)
+        self.run_pass(n1=["203.0.113.0/24"], n2=["192.0.2.0/24"])
+
+    def run_pass(self, names=None, **nets):
+        """Проход, чьи правила стоят с этими списками."""
+        self.now = nets
+        self.e._lists_now, self.e._names_now = {k: list(v) for k, v in nets.items()}, names or {"yt": "a"}
+        self.e._run_drops(self.t, {"upstreams": []})
+        out, self.jobs = self.jobs, []
+        return out
+
+    def test_sites_moved(self):
+        (job,) = self.run_pass(n1=["203.0.113.0/25", "198.51.100.0/24"], n2=["192.0.2.0/24"])
+        self.assertEqual(list(job["clients"]), [CLIENT])                # у второго этого списка нет
+        self.assertEqual(job["quic"], [])
+        rows = [{"src": CLIENT, "dst": d, "proto": 6, "dport": 443, "mark": 0} for d in
+                ("203.0.113.5", "203.0.113.200", "198.51.100.7", "192.0.2.9", "9.9.9.9")]
+        self.assertEqual([r["dst"] for r in ctflush.changed(job, rows)], ["203.0.113.200", "198.51.100.7"])  # ушёл и пришёл
+        self.assertEqual(self.cuts, [job])
+
+    def test_nothing_moved(self):
+        self.assertEqual(self.run_pass(n1=["203.0.113.0/24"], n2=["192.0.2.0/24"]), [])      # скачали то же самое
+
+    def test_first_pass_knows_nothing(self):
+        self.e._lists_was = None
+        self.assertEqual(self.run_pass({"yt": "b"}, n1=["1.0.0.0/8"], n2=[]), [])
+
+    def test_rule_removed_with_its_list(self):
+        """Удалили правило, и список вместе с ним: на диске его уже нет, а открытое шло через него."""
+        self.e._drops = {CLIENT: {"old": self.way[CLIENT], "new": way()}}
+        self.way[CLIENT] = way()
+        (job,) = self.run_pass({})
+        row = {"src": CLIENT, "dst": "203.0.113.5", "proto": 6, "dport": 443, "mark": 0}
+        self.assertEqual(ctflush.changed(job, [row, {**row, "dst": "9.9.9.9"}]), [row])
+
+    def test_exit_and_sites_changed_together(self):
+        self.e._drops = {CLIENT: {"old": self.way[CLIENT], "new": way("block", [(["n1", "n2"], "up:u2")], [(["yt"], "up:u2")])}}
+        (job,) = self.run_pass(n1=["198.51.100.0/24"], n2=["192.0.2.0/24"])
+        rows = [{"src": CLIENT, "dst": d, "proto": 6, "dport": 443, "mark": 0} for d in ("203.0.113.5", "192.0.2.9", "9.9.9.9")]
+        self.assertEqual([r["dst"] for r in ctflush.changed(job, rows)], ["203.0.113.5", "9.9.9.9"])
+
+    def test_names_moved(self):
+        """Список доменов: решение QUIC по имени живёт в записи ядра, и к какому сайту оно было, не видно — убрать все этого клиента."""
+        (job,) = self.run_pass({"yt": "b"}, n1=["203.0.113.0/24"], n2=["192.0.2.0/24"])
+        self.assertEqual((job["quic"], list(job["clients"])), ([CLIENT], [CLIENT]))
+        rows = [{"src": CLIENT, "dst": "9.9.9.9", "proto": 17, "dport": 443, "mark": m} for m in (ctflush.QUIC_CT_BIT | 1, 0)]
+        self.assertEqual(ctflush.changed(job, rows), rows[:1])
+        self.assertEqual(self.run_pass({"yt": "b", "new": "c"}, n1=["203.0.113.0/24"], n2=["192.0.2.0/24"]), [])
+
+    def test_only_the_rules_that_stand(self):
+        """Содержимое — то, с которым собран набор правил; файлы «до панели» (hold) и маршрутизатора его не подменяют."""
+        with mock.patch.object(nftgen, "generate", return_value=""), mock.patch.object(f31.system, "client_ifaces", lambda t: ["awg0"]):
+            e = f31.engine(f31.FakeT("host"))
+            st = f31.state([], "direct", [{"id": "r", "lists": ["n1"], "outbound": "block", "enabled": True}])
+            e.build_ruleset(e.target, st)
+            self.assertEqual(e._lists_now, {"n1": [SITE2 + "/32"]})
+            e._cidrs = lambda lid: []
+            e._pol_memo = None
+            e.build_ruleset(e.target, st, hold=True)
+            e.build_ruleset(e.target, st, iface="eth9")
+            self.assertEqual(e._lists_now, {"n1": [SITE2 + "/32"]})
+
+
+class NamesOfTest(unittest.TestCase):
+    def test_content_not_time(self):
+        e, d = Engine.__new__(Engine), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, "yt")
+
+        def put(text, at):
+            with open(p, "w") as f:
+                f.write(text)
+            os.utime(p, (at, at))
+            return e._names_of("yt")
+        with mock.patch.object(domains, "path_for", lambda lid: p):
+            self.assertEqual(e._names_of("yt"), "")
+            a, b, c = put("a.example\n", 1), put("a.example\n", 2), put("b.example\n", 3)
+        self.assertEqual(a, b)
+        self.assertNotEqual(b, c)
+
+
+class FallbackIsAPathTest(f31.UnitCase):
+    """«Если не работает» — часть пути, только пока самого выхода нет: сам переход на резерв сменой человека не считается."""
+
+    def changed(self, healthy, was, now, default="up:u1", rules=(), **old):
+        a = f31.state([f31.up(1, fallback=was, **old), f31.up(2)], default, rules)
+        b = copy.deepcopy(a)
+        b["upstreams"][0].update(fallback=now)
+        self.e.health = {"u1": healthy, "u2": {"healthy": True}}
+        self.e._drops = {}
+        for n in (1, 2):
+            self.run_exit(n)
+        got = self.e.note_change(a, b)
+        self.assertEqual(got, bool(self.e._drops))
+        return got
+
+    def test_exit_is_down(self):
+        down = {"healthy": False}
+        self.assertTrue(self.changed(down, "up:u2", "direct"))
+        self.assertFalse(self.changed(down, "direct", "direct"))
+        self.assertTrue(self.changed({"healthy": True}, "up:u2", "block", enabled=False))
+        self.assertTrue(self.changed(down, "up:u2", "direct", "direct", [{"id": "r", "lists": ["n1"], "outbound": "up:u1", "enabled": True}]))
+        self.assertFalse(self.changed(down, "up:u2", "direct", "up:u2"))         # через u1 никто не идёт
+
+    def test_exit_works_or_is_connecting(self):
+        self.assertFalse(self.changed({"healthy": True}, "up:u2", "direct"))
+        self.assertFalse(self.changed({"healthy": False, "state": "connecting"}, "up:u2", "direct"))
+
+    def test_health_alone_is_not_a_change(self):
+        st = f31.state([f31.up(1, fallback="direct"), f31.up(2)])
+        self.e.health = {"u1": {"healthy": False}, "u2": {"healthy": True}}
+        self.assertFalse(self.e.note_change(st, copy.deepcopy(st)))
+
+    def test_a_chain_and_a_circle(self):
+        self.e.health = {"u1": {"healthy": False}, "u2": {"healthy": False}}
+        a = f31.state([f31.up(1, fallback="up:u2"), f31.up(2, fallback="direct")])
+        b = copy.deepcopy(a)
+        b["upstreams"][1]["fallback"] = "block"
+        self.assertTrue(self.e.note_change(a, b))
+        for st in (a, b):
+            st["upstreams"][1]["fallback"] = "up:u1"
+        self.assertFalse(self.e.note_change(a, b))
+
+    def test_limit_target(self):
+        """Лимит выхода исчерпан: ведёт «Лимит исчерпан», а не «Если не работает»."""
+        self.e.health = {"u1": {"healthy": True}, "u2": {"healthy": True}}
+        a = f31.state([f31.up(1, quota=1, quota_action="up:u2", fallback="block"), f31.up(2)])
+        b, c = copy.deepcopy(a), copy.deepcopy(a)
+        b["upstreams"][0]["quota_action"], c["upstreams"][0]["fallback"] = "direct", "direct"
+        with mock.patch.object(self.e.traffic, "out_used", lambda uid: 5):
+            self.assertTrue(self.e.note_change(a, b))
+            self.assertFalse(self.e.note_change(a, c))
+
+
+class RelistTest(unittest.TestCase):
+    """Посредник: сайт перешёл в другой список — его соединение закрыть, остальные не трогать."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.p = os.path.join(self.d, "sni.json")
+        self.lists(yt="video.example", ru="ru.example", n1="203.0.113.0/24", n2="198.51.100.0/24")
+        self.s = sniproxy.Sniffer(self.p)
+        self.stops = {}
+        self.s.live = {self.live(k, *x) for k, x in {"video": ("video.example", "192.0.2.1", "de"), "other": ("site.example", "192.0.2.2", "nl"),
+                       "ru": ("ru.example", "192.0.2.3", "direct"), "net": ("a.example", "203.0.113.7", "de"), "net2": (None, "198.51.100.7", "direct")}.items()}
+        p = mock.patch.object(sniproxy, "log")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def live(self, k, name, ip, out):
+        self.stops[k] = sh3.Stop()
+        return sniproxy.Live(CLIENT, name, ip, out, self.stops[k])
+
+    def lists(self, **text):
+        for k, v in text.items():
+            with open(os.path.join(self.d, k), "w") as f:
+                f.write(v.replace(" ", "\n") + "\n")
+        at = lambda *ks: {k: os.path.join(self.d, k) for k in ks}  # noqa: E731
+        with open(self.p, "w") as f:
+            json.dump({"listen": "127.0.0.1", "lists": at("yt", "ru"), "cidrs": at("n1", "n2"), "policies": {"p_global": {
+                "mark": 9, "rules": [{"lists": ["yt"], "to": {"exit": "de", "acct": "de"}}, {"lists": ["ru"], "to": {"mark": 0, "acct": "direct"}}],
+                "acct": {"rules": [[["n1"], "de"], [["n2"], "direct"]], "default": "nl"}}}}, f)
+
+    def closed(self, **text):
+        self.lists(**text)
+        self.s.apply(sniproxy.load(self.p, self.s.files))
+        return sorted(k for k, x in self.stops.items() if x.shut)
+
+    def test_name_is_out(self):
+        self.s.qdone = {(CLIENT, 5, "1.1.1.1", 443): (1, 0)}
+        self.assertEqual(self.closed(yt="film.example"), ["video"])
+        self.assertEqual(self.s.qdone, {})
+        self.assertNotIn(None, [x.name for x in self.s.live if x.name == "video.example"])
+
+    def test_name_is_in(self):
+        self.assertEqual(self.closed(yt="video.example site.example"), ["other"])
+
+    def test_address_moved(self):
+        self.assertEqual(self.closed(n1="203.0.113.0/30"), ["net"])
+        self.assertEqual(self.closed(n2="192.0.2.128/25"), ["net", "net2"])
+
+    def test_same_way_another_rule(self):
+        self.assertEqual(self.closed(yt="video.example a.example"), [])         # из списка сетей в список имён, а выход тот же
+        self.assertEqual(self.closed(yt="video.example a.example more.example"), [])
+
+    def test_same_content(self):
+        self.s.qdone = {1: (1, 0)}
+        os.utime(os.path.join(self.d, "yt"), (5, 5))
+        self.assertEqual((self.closed(), self.s.qdone), ([], {1: (1, 0)}))
+
+
+# ---------------------------------------------------------------------------- Щ2.05
+class WhoTellsTest(unittest.TestCase):
+    """Путь меняют не только в окне «Маршрутизация»: бот и восстановление копии — той же дорогой."""
+
+    def setUp(self):
+        from app import panel
+        from app.api import backup, routing, telegram
+        self.panel, self.backup, self.routing, self.telegram = panel, backup, routing, telegram
+        self.was = panel.store.snapshot()
+        self.addCleanup(lambda: panel.store.mutate(lambda s: (s.clear(), s.update(self.was))))
+        for n in ("refresh_lists", "refresh_lists_bg", "trigger"):
+            p = mock.patch.object(panel.engine, n)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(panel.engine, "clients", [{"public_key": "a" * 43 + "=", "ip": CLIENT, "proto": "awg"}])
+        p.start()
+        self.addCleanup(p.stop)
+        self.reset()
+
+    def reset(self, to="up:u1"):
+        ups = [{**f31.up(n, host=f"192.0.2.{n}"), "created": 1.0} for n in (1, 2)]
+        self.panel.store.mutate(lambda s: s.update(upstreams=ups, routing={"default": to, "rules": []}))
+        self.panel.engine.__dict__.update(_drops={}, _drops_sni={})
+
+    def queue(self):
+        e = self.panel.engine
+        return [(x["old"]["default"], x["new"]["default"]) for q in (e._drops, e._drops_sni) for x in q.values()]
+
+    @staticmethod
+    def req(body):
+        return type("R", (), {"json": lambda s, *a: body})()
+
+    def test_bot(self):
+        self.telegram.bot_ops.set_default("up:u2")
+        self.assertEqual(self.queue(), [("up:u1", "up:u2")] * 2)
+
+    def test_restore(self):
+        self.reset("up:u2")
+        b = json.loads(json.dumps(self.backup.make_backup()))
+        self.reset()
+        r = self.backup.restore_backup(self.req({"backup": b, "server": False}))
+        self.assertEqual((self.queue(), r.get("reconnect")), ([("up:u1", "up:u2")] * 2, True))
+        self.reset("up:u2")
+        self.assertNotIn("reconnect", self.backup.restore_backup(self.req({"backup": b, "server": False})))
+
+    def test_list_edit_says_so(self):
+        with mock.patch.object(self.panel.engine, "refresh_lists", Engine.refresh_lists.__get__(self.panel.engine)):
+            lid = self.routing.add_list(self.req({"kind": "manual", "source": "203.0.113.0/24", "name": "x"}))["id"]
+            self.addCleanup(lists.delete_cidrs, lid)
+            edit = lambda text: self.routing.edit_list(self.req({"source": text}), lid).get("reconnect")  # noqa: E731
+            self.assertIsNone(edit("203.0.113.0/25"))                   # ни в одном правиле его нет
+            self.panel.store.mutate(lambda s: s["routing"].update(rules=[{"id": "r", "lists": [lid], "outbound": "up:u2", "enabled": True}]))
+            self.assertTrue(edit("203.0.113.0/26"))
+            self.assertIsNone(edit("203.0.113.0/26"))
+
+
+# ---------------------------------------------------------------------------- Щ2.03, Щ1.05: обрыв в программе
+class ManyConnectionsTest(unittest.TestCase):
+    """Настоящие программа с её сокетом управления и _cut_sox; соединения — подделки в списке выхода."""
+
+    class S:
+        def __init__(self, ex, client, site):
+            self.ex, self.client, self.site, self.sport, self.link = ex, client, site, 443, None
+
+        def abort(self):
+            self.ex.sessions.discard(self)
+
+    def setUp(self):
+        self.b = e31.Box({"e1": {"ip": "127.0.0.1", "port": 9}, "e2": {"ip": "127.0.0.1", "port": 9}})
+        self.addCleanup(self.b.close)
+        self.addCleanup(lambda: [ex.sessions.clear() for ex in self.b.prog.exits.values()])
+        self.ips = [f"10.8.0.{i + 2}" for i in range(250)]
+        e = self.e = type("E", (sox.SoxMixin,), {})()
+        e.sox, e.rt, e.clients = types.SimpleNamespace(), {}, [{"ip": ip} for ip in self.ips]
+        self.t = mock.Mock()
+        for p in (mock.patch.object(config, "DRY_RUN", False), mock.patch.object(sox, "SOX_CTL", self.b.ctl)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fill(self, uid, n):
+        ex = self.b.prog.exits[uid]
+        ex.sessions |= {self.S(ex, self.ips[i % 250], f"142.{i >> 14 & 63}.{i >> 7 & 127}.{i % 250}") for i in range(n)}
+        return ex.sessions
+
+    def job(self, ips):
+        return {"clients": {ip: {"old": way("up:e1"), "new": way("block")} for ip in ips}, "lists": {}, "skip": [], "quic": []}
+
+    def test_sixteen_thousand(self):
+        live = self.fill("e1", 16_000)
+        self.assertTrue(self.e._cut_sox(self.t, self.job(self.ips[1:]), ()))
+        self.assertEqual({s.client for s in live}, {self.ips[0]})       # чей путь прежний — живёт
+        self.assertEqual(len(live), 64)
+
+    def test_whole_exit_does_not_wait_for_the_list(self):
+        """Список соединений не пришёл — выход, у которого кончился лимит, всё равно оборван."""
+        a, b, real = self.fill("e1", 50), self.fill("e2", 50), self.e.sox_ask
+        self.e.sox_ask = lambda m, quiet=False: None if m["op"] == "conns" else real(m, quiet)
+        self.assertFalse(self.e._cut_sox(self.t, self.job(self.ips), {"e2"}))
+        self.assertEqual((len(a), len(b), self.e._sox_todo["exits"], len(self.e._sox_jobs)), (50, 0, set(), 1))
+
+    def test_pages(self):
+        self.fill("e1", 9000)
+        got, after = [], None
+        for more in (True, True, False):
+            x = self.b.ask(op="conns", clients=self.ips, **({"after": after} if after else {}))
+            self.assertEqual((x["more"], len(x["conns"]) <= so.CONNS_PART), (more, True))
+            got += x["conns"]
+            after = got[-1]
+        self.assertEqual(got, self.b.prog.conns(self.ips))
+
+
+class AnswerAfterTheSocketsTest(unittest.TestCase):
+    def test_cut_waits_for_the_udp_thread(self):
+        """Ответ «оборвано» — когда закрыты и сокеты UDP: пакет клиента, пришедший в сокет после ответа, снова завёл бы запись без NAT."""
+        b = e31.Box({"e1": {"ip": "127.0.0.1", "port": 9}})
+        self.addCleanup(b.close)
+        order, hold = [], threading.Event()
+        b.prog.udp.call(hold.wait, 5)
+        conns = {b"\x01\x01\x01\x01\x01\x00\x35": mock.Mock(close=lambda: order.append("closed"))}
+        f = mock.Mock(ex=b.prog.exits["e1"], src=("10.9.0.1", 5), conns=conns, close=lambda: order.append("flow"))
+        b.prog.udp.flows[(f.ex, f.src)] = f
+        self.addCleanup(b.prog.udp.flows.clear)
+        t = threading.Thread(target=lambda: order.append(b.ask(op="cut", conns=[["10.9.0.1", "1.1.1.1"]])))
+        t.start()
+        time.sleep(0.3)
+        self.assertEqual(order, [])
+        hold.set()
+        t.join(5)
+        self.assertEqual(order, ["closed", {"ok": True, "cut": 0, "udp": 1}])
+        self.assertEqual(b.ask(op="cut", exits=["e1"])["udp"], 1)
+
+
+class StrayRecordsTest(f31.UnitCase):
+    """Когда звать уборку записей без подмены адреса и какие из них она берёт."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_exit(1)
+        self.run_exit(2)
+        self.e.sox = mock.Mock()
+        self.job = {"clients": {CLIENT: {"old": way("up:u1"), "new": way("direct")}}, "lists": {}}
+        self.answers["conns"] = lambda m: {"conns": [[CLIENT, SITE, "u1", 17, 5000]]}
+
+    def strays(self):
+        out, self.t.log = [json.loads(i) for c, i in self.t.log if "stray" in (i or "")], []
+        return out
+
+    def test_only_after_a_live_flow(self):
+        for udp, want in ((0, 0), (3, 1)):
+            self.answers["cut"] = lambda m, udp=udp: {"ok": True, "cut": 1, "udp": udp}
+            self.assertTrue(self.e._cut_sox(self.t, self.job, ()))
+            got = self.strays()
+            self.assertEqual(len(got), want)
+        self.assertEqual((got[0]["stray"], got[0]["marks"]), ([CLIENT], [nftgen.mark_for(1), nftgen.mark_for(2)]))
+
+    def test_no_answer_then_nothing_left(self):
+        """Просьба сделана, а ответ не дошёл: во второй раз закрывать нечего, а записи остались."""
+        def busy(m):
+            raise OSError("busy")
+        self.answers["cut"] = busy
+        self.assertFalse(self.e._cut_sox(self.t, self.job, ()))
+        self.answers["cut"] = lambda m: {"ok": True, "cut": 0, "udp": 0}
+        self.e.health = {"u1": {"healthy": True}, "u2": {"healthy": True}}
+        self.e._sox_drops(self.t, f31.state([f31.up(1), f31.up(2)]))
+        self.assertEqual(len(self.strays()), 1)
+        self.e._sox_drops(self.t, f31.state([f31.up(1), f31.up(2)]))
+        self.assertEqual(self.strays(), [])
+
+    def test_whole_exit_is_about_every_client(self):
+        self.answers["cut"] = lambda m: {"ok": True, "cut": 0, "udp": 1}
+        self.assertTrue(self.e._cut_sox(self.t, {}, {"u1"}))
+        self.assertEqual([x["stray"] for x in self.strays()], [[CLIENT]])
+
+    def test_which(self):
+        row = {"src": CLIENT, "dst": SITE, "rsrc": SITE, "rdst": CLIENT, "proto": 17, "dport": 5000, "mark": 0}
+        dead = nftgen.mark_for(5)
+        rows = [row, {**row, "mark": dead}, {**row, "proto": 6}, {**row, "rdst": "203.0.113.9"}, {**row, "rsrc": "10.8.1.1"},
+                {**row, "mark": f31.M1}, {**row, "mark": f31.M2 | ctflush.QUIC_CT_BIT}, {**row, "dst": "192.168.1.5", "rsrc": "192.168.1.5"}]
+        self.assertEqual(ctflush.orphans(rows, [f31.M1, f31.M2], nftgen.LOCAL_NETS), rows[:2])
+
+
+# ---------------------------------------------------------------------------- Щ2.14: быстрое приветствие
+class Odd(e31.Proxy):
+    """Прокси, которому приветствие одной отправкой не нравится: "rst" — сброс, "shut" — закрыл, "mute" — молчит; по шагам работает.
+    only — столько первых раз, дальше понимает. late — и способ входа называет только с ответом сайта."""
+
+    def __init__(self, how, only=10 ** 6, late=0.0, **kw):
+        self.how, self.only, self.late, self.odd = how, only, late, 0
+        super().__init__(**kw)
+
+    def talk(self, c):
+        b = c.recv(4096, socket.MSG_PEEK)
+        if len(b) > 2 + b[1] and self.odd < self.only:
+            self.odd += 1
+            c.recv(4096)
+            if self.how == "rst":
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, so.LINGER0)
+            if self.how != "mute":
+                c.close()
+            return
+        time.sleep(self.late)
+        super().talk(c)
+
+
+class BurstTest(e31.Case):
+    def one(self, b, secs=1.0):
+        t = time.monotonic()
+        self.says(self.conn(b))
+        self.assertLess(time.monotonic() - t, secs)
+        return time.monotonic() - t
+
+    def test_every_connection_opens(self):
+        """Сбросил, закрыл или молчит — это соединение всё равно открывается, по шагам; три раза подряд — дальше всегда по шагам."""
+        with mock.patch.object(so, "BURST_SLOW", 0.2):
+            for how in ("rst", "shut", "mute"):
+                p = self.proxy_(how)
+                b = self.box(p)
+                for i in range(1, 4):
+                    self.one(b)
+                    self.assertEqual((p.odd, b.stat()["burst"]), (i, i < 3), how)
+                self.assertLess(self.one(b), 0.2)
+                self.assertEqual((p.odd, b.stat()["fails"]), (3, 0))
+
+    def proxy_(self, how, **kw):
+        p = Odd(how, **kw)
+        self.addCleanup(p.close)
+        return p
+
+    def test_once_is_not_a_habit(self):
+        """Соединение с прокси оборвалось само: пачка остаётся, и прежний раз забыт, как только она прошла."""
+        p = self.proxy_("rst", only=2)
+        b = self.box(p)
+        for _ in range(3):
+            self.one(b)
+        self.assertEqual((p.odd, b.prog.exits["e1"].misses, b.stat()["burst"]), (2, 0, True))
+        p.odd = 0
+        self.one(b)
+        self.one(b)
+        self.assertTrue(b.stat()["burst"])
+
+    def test_a_crowd_is_one_time(self):
+        """Прокси перезапустили — двадцать соединений оборвались разом: один раз, а не двадцать."""
+        p = self.proxy_("mute")
+        with mock.patch.object(so, "BURST_SLOW", 0.3):
+            b = self.box(p)
+            cs = [self.conn(b) for _ in range(20)]
+            for c in cs:
+                self.says(c)
+        self.assertEqual((b.prog.exits["e1"].misses, b.stat()["burst"]), (1, True))
+
+    def test_talks_only_with_the_site(self):
+        """Такой прокси молчит, пока не ответит сайт: увидели это раз — молчание больше ничего не значит, второй раз не подключаться."""
+        with mock.patch.multiple(so, BURST_SLOW=0.5, BURST_QUICK=0.1):
+            p = self.proxy_("rst", only=0, late=0.3)
+            b = self.box(p)
+            self.one(b)
+            p.late = 0.9
+            self.one(b, 1.5)
+            self.assertEqual((len(p.bursts), b.stat()["burst"]), (2, True))
+            b.reload(exits={"e1": e31.exit_(p, password="other")})
+            self.assertFalse(b.prog.exits["e1"].tardy)          # прокси другой
+
+    def test_silent_for_good(self):
+        """Молчит и по шагам — отказ в тот же срок, что и раньше."""
+        with mock.patch.multiple(so, DIAL_SECS=0.8, BURST_SLOW=0.2):
+            b = self.box(self.proxy(mode="silent"))
+            t = time.monotonic()
+            self.turned_away(b)
+            self.assertTrue(0.6 < time.monotonic() - t < 1.6)
+            self.assertTrue(b.stat()["burst"])
+
+
+class PanelLearnsBurstTest(f31.UnitCase):
+    check_proxy = f31.AliveTest.check_proxy
+
+    def test_twice_in_a_row(self):
+        r = self.run_exit(1)
+        self.e.trigger = mock.Mock()
+        r.burst = True
+        for got, want in ((None, True), (True, True), (None, True), (None, False), (None, False), (True, True)):
+            self.check_proxy(r, burst=got)
+            self.assertIs(r.burst, want)
+        self.check_proxy(r, burst=None)
+        self.check_proxy(r, ok=False)                           # прокси лежит: про пачку это ничего не говорит
+        self.assertIs(r.burst, True)
+        self.check_proxy(r, burst=None)
+        self.assertIs(r.burst, False)
+
+
+# ---------------------------------------------------------------------------- Щ2.19
+class StrangerTest(e31.Case):
+    """К сокетам программы подключился чужой пользователь: ни ответа, ни места посредника. Права на файлы — первый слой."""
+
+    def test_both_sockets(self):
+        b = self.box(self.proxy())
+        with mock.patch.object(so, "peer_uid", lambda c: 12345), mock.patch.object(so.os, "geteuid", lambda: 54321):
+            with self.assertRaises((OSError, ValueError, TypeError, AssertionError)):
+                self.assertIsNotNone(b.ask(op="stats"))
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self.addCleanup(s.close)
+            s.settimeout(3)
+            s.connect(b.hand)
+            self.assertEqual(s.recv(10), b"")
+        self.assertEqual(b.ask(op="stats")["links"], 0)
+
+    def test_own(self):
+        a, c = socket.socketpair(socket.AF_UNIX)
+        with a, c:
+            self.assertEqual(so.peer_uid(a), os.geteuid())
+
+
+# ---------------------------------------------------------------------------- Щ2.08, Щ2.13, Щ4.06: UDP под пределом
+class Clock:
+    """Часы и цикл событий под ними."""
+
+    def __init__(self):
+        self.now, self.q = 1000.0, []
+
+    def call_later(self, d, fn, *a):
+        h = types.SimpleNamespace(at=self.now + d, fn=fn, a=a, dead=False)
+        h.cancel = lambda: setattr(h, "dead", True)
+        self.q.append(h)
+        return h
+
+    def go(self, secs, each):
+        end = self.now + secs
+        while self.now < end:
+            self.now += 0.0005
+            for h in [h for h in self.q if h.at <= self.now]:
+                self.q.remove(h)
+                if not h.dead:
+                    h.fn(*h.a)
+            each()
+
+
+class Load:
+    """Загрузка TCP: берёт всё, что дают."""
+
+    def __init__(self, g):
+        self.gates, self.step, self.lent, self.busy, self.dead, self.blocked, self.eof, self.n = (g,), 0, None, True, False, False, False, 0
+        g.enter(self)
+
+    def move(self, most):
+        self.n += most
+        return most
+
+    def repay(self, n):
+        self.lent = None
+
+    def again(self):
+        self.step = 0
+        self.gates[0].enter(self)
+
+
+class Grams:
+    """Поток UDP: rate Мбит/с датаграммами по size байт; got и lost — прошло и выброшено."""
+
+    def __init__(self, clock, gates, rate, size=1200):
+        self.clock, self.gates, self.size, self.gap, self.t = clock, gates, size, size / (rate * 125_000), clock.now
+        self.f = so.Flow.__new__(so.Flow)
+        self.f.win, self.got, self.lost = [0.0, 0, 0.0, 0], 0, 0
+
+    def go(self):
+        while self.t <= self.clock.now:
+            self.t += self.gap
+            n = self.f.cut(self.gates, 1, [self.size], self.size)[1]
+            self.got += n
+            self.lost += not n
+
+
+class UdpUnderALimitTest(unittest.TestCase):
+    """UDP и TCP делят предел пополам, пока качают оба, — сколько бы UDP ни просил и сколько бы ни шёл один; звонок проходит всегда."""
+
+    def setUp(self):
+        c = self.c = Clock()
+        p = mock.patch.object(so.time, "monotonic", lambda: c.now)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fair(self, mbit):
+        return so.Fair(mbit * 125_000, self.c)
+
+    def run_(self, secs, *flows):
+        was = [x.got for x in flows]
+        self.c.go(secs, lambda: [x.go() for x in flows])
+        return [round((x.got - w) / secs / 125_000, 1) for x, w in zip(flows, was)]
+
+    def test_asks_for_more_than_half(self):
+        for ask, want in ((4.8, 4.8), (5.5, 4.9), (12, 4.9)):
+            g = self.fair(10)
+            load, u, call = Load(g), Grams(self.c, (g,), ask), Grams(self.c, (g,), 0.08, 200)
+            got = self.run_(8, u, call)[0]
+            self.assertAlmostEqual(got, want, delta=0.4, msg=ask)
+            self.assertAlmostEqual(load.n / 8 / 125_000, 10 - got, delta=0.6, msg=ask)
+            self.assertEqual(call.lost, 0)
+
+    def test_had_been_alone(self):
+        g = self.fair(20)
+        u, call = Grams(self.c, (g,), 22), Grams(self.c, (g,), 0.08, 200)
+        self.assertGreater(self.run_(20, u, call)[0], 18.5)
+        load = Load(g)
+        self.assertGreater(self.run_(4, u, call)[0], 8.5)       # сразу, а не через полминуты
+        self.assertGreater(load.n / 4 / 125_000, 8.5)
+        self.assertEqual(call.lost, 0)
+
+    def test_the_rule_gets_back_what_the_exit_threw_away(self):
+        """Наплыв в узкий выход правила: второму выходу того же правила — всё, что он просит, и рядом с загрузкой."""
+        for busy in (False, True):
+            rule, slim, wide = self.fair(80), self.fair(0.8), self.fair(800)
+            if busy:
+                Load(rule)
+            flood, b, call = Grams(self.c, (rule, slim), 80), Grams(self.c, (rule, wide), 32), Grams(self.c, (rule, wide), 0.08, 200)
+            got = self.run_(4, flood, b, call)
+            self.assertAlmostEqual(got[1], 32, delta=1.5, msg=busy)
+            self.assertAlmostEqual(got[0], 0.7, delta=0.3, msg=busy)
+            self.assertEqual(call.lost, 0)
+
+    def test_together_not_more_than_the_limit(self):
+        """Возврат не выдаёт лишнего: наплывы двух выходов правила вместе — не больше его предела."""
+        rule, a, b = self.fair(10), self.fair(8), self.fair(8)
+        got = self.run_(8, Grams(self.c, (rule, a), 40), Grams(self.c, (rule, b), 40))
+        self.assertLess(sum(got), 10.6)
+        self.assertGreater(sum(got), 9)
+
+
+# ---------------------------------------------------------------------------- настоящее ядро
+def real_cases():
+    class Paths(f31.real_cases()[0].__base__):
+        """Настоящие проход, правила и программа (стенд части 3б)."""
+
+        def two(self):
+            t = self.make_proxy(b"TWO ")
+            return t, [f31.up(1, self.proxy.port), f31.up(2, t.port)]
+
+        def open(self, site):
+            s, u = self.dial(site), self.dial(site, 53, udp=True)
+            self.says(s)
+            for _ in range(20):
+                self.says(u)
+            return s, u
+
+        def moved(self, s, u, old_proxy, say):
+            """Открытое закрыто: TCP — сброс, поток UDP — новым путём, прежний прокси больше ничего не слышит."""
+            self.assertEqual(e31.ending(s), "reset")
+            self.assertEqual(self.says(u), say)
+            n = len(old_proxy.grams)
+            self.assertEqual(self.says(u), say)
+            self.assertEqual(len(old_proxy.grams), n)
+
+        def test_site_leaves_the_list(self):
+            t, ups = self.two()
+            st = f31.state(ups, "direct", [{"id": "r2", "lists": ["n1"], "outbound": "up:u2", "enabled": True}])
+            self.ready(st)
+            s, u = self.open(SITE2)
+            self.e._cidrs = lambda lid: ["203.0.113.0/24"]
+            self.step(st)
+            self.moved(s, u, t, b"DIRECT hi")
+
+        def test_site_comes_into_the_list(self):
+            t, ups = self.two()
+            self.e._cidrs = lambda lid: [SITE2 + "/32"]
+            st = f31.state(ups, "up:u1", [{"id": "r2", "lists": ["n1"], "outbound": "up:u2", "enabled": True}])
+            self.ready(st)
+            s, u = self.open(SITE)
+            live = self.open(SITE2)
+            self.e._cidrs = lambda lid: [SITE2 + "/32", SITE + "/32"]
+            self.step(st)
+            self.moved(s, u, self.proxy, b"TWO hi" if self.udp_named else b"hi")
+            self.assertEqual(self.says(live[0]), b"TWO hi")             # чей путь прежний — живёт
+        udp_named = False                       # прокси стенда на UDP отвечает эхом, без имени
+
+        def test_rule_removed_with_its_list(self):
+            t, ups = self.two()
+            st = f31.state(ups, "direct", [{"id": "r2", "lists": ["n1"], "outbound": "up:u2", "enabled": True}])
+            self.ready(st)
+            s, u = self.open(SITE2)
+            new = f31.state(ups, "direct")
+            self.e._cidrs = lambda lid: []                              # файл удалён вместе с правилом
+            self.e.note_change(st, new)
+            self.step(new)
+            self.moved(s, u, t, b"DIRECT hi")
+
+        def test_fallback_of_an_exit_that_is_off(self):
+            t, ups = self.two()
+            ups[0].update(enabled=False, fallback="up:u2")
+            st = f31.state(ups, "up:u1")
+            end = time.monotonic() + 10
+            while time.monotonic() < end and not (self.e.health.get("u2") or {}).get("healthy"):
+                self.step(st)
+                time.sleep(0.1)
+            self.step(st)
+            s, u = self.open(SITE)
+            new = copy.deepcopy(st)
+            new["upstreams"][0]["fallback"] = "direct"
+            self.assertTrue(self.e.note_change(st, new))
+            self.step(new)
+            self.moved(s, u, t, b"DIRECT hi")
+
+    class Calls(f31.real_cases()[0].__base__):
+        """Звонки (по сокету UDP на каждый, 50 пакетов в секунду) переживают смену пути: в «интернет» — только с адреса сервера."""
+        N = 20
+
+        def many(self, silent=False, rounds=4):
+            subprocess.run(["nft", "-f", "-"], input="table ip post {\n chain p {\n type nat hook postrouting priority 100; policy accept;\n"
+                           " oifname \"wan0\" masquerade\n }\n}\n", text=True, check=True)
+            seen: dict = {}
+
+            def peers():
+                out = []
+                for i in range(self.N):
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    s.bind((SITE, 5400 + i))
+                    s.settimeout(1)
+                    self.stack.callback(s.close)
+                    out.append(s)
+                return out
+
+            def serve(srv):
+                while True:
+                    try:
+                        d, a = srv.recvfrom(100)
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        return
+                    seen.setdefault(d, []).append((time.monotonic(), a[0]))
+            for srv in self.net.run(peers):
+                threading.Thread(target=serve, args=(srv,), daemon=True).start()
+            old, new = (f31.state([f31.up(1, self.proxy.port)], x) for x in ("up:u1", "direct"))
+            self.ready(old)
+            real, left = self.e.sox_ask, []
+            for r in range(rounds):
+                socks = [self.dial(port=5400 + i, udp=True) for i in range(self.N)]
+                stop = threading.Event()
+
+                def send(socks=socks, stop=stop, r=r):
+                    while not stop.wait(0.02):
+                        for i, s in enumerate(socks):
+                            with contextlib.suppress(OSError):
+                                s.send(b"%02d.%02d" % (r, i))
+                th = threading.Thread(target=send, daemon=True)
+                th.start()
+                time.sleep(0.7)
+                self.assertTrue(self.e.note_change(old, new))
+                self.e.sox_ask = (lambda m, quiet=False: None if m["op"] in ("conns", "cut") else real(m, quiet)) if silent else real
+                self.step(new)
+                self.e.sox_ask = real
+                if silent:
+                    time.sleep(0.5)
+                self.step(new)
+                time.sleep(1.2)
+                stop.set()
+                th.join()
+                t = time.monotonic()
+                left.append([{a for at, a in seen.get(b"%02d.%02d" % (r, i), []) if t - at < 0.7} for i in range(self.N)])
+                for s in socks:
+                    s.close()
+                self.e.note_change(new, old)
+                self.step(old)
+                self.step(old)
+            self.assertEqual(left, [[{"192.0.2.1"}] * self.N] * rounds)
+
+        def test_change(self):
+            self.many()
+
+        def test_program_did_not_answer(self):
+            self.many(True, 2)
+
+    class Living(g31.real_case()):
+        """Уборка записей без подмены адреса не трогает живое, у которого её нет законно: посредник, другой выход SOCKS5."""
+
+        def test_living_stay(self):
+            go = threading.Event()
+
+            def site(c, to):
+                e31.Proxy.hello(c)
+                c.sendall(b"R:" + c.recv(65536)[:4])
+                go.wait(20)
+                c.sendall(b"PUSH")
+                time.sleep(5)
+            st = self.st()
+            self.ready(st)
+            self.proxy.site = self.two.site = site
+            conns = []
+            for hello, port in ((g31.HELLO, 443), (g31.OTHER, 443), (b"abcd", 5002)):
+                s = self.dial(port=port, timeout=4)
+                s.sendall(hello)
+                self.assertEqual(s.recv(100)[:2], b"R:")
+                conns.append(s)
+            u = self.dial(port=53, udp=True)
+            for _ in range(20):
+                self.says(u)
+            with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, ctflush.NETLINK_NETFILTER) as nl:
+                nl.bind((0, 0))
+                self.assertGreater(len(ctflush.unnatted(ctflush.dump(nl, {CLIENT}))), 2)        # они и правда без подмены
+            self.e._sox_stray(self.e.target, [CLIENT])
+            go.set()
+            for s in conns:
+                self.assertEqual(s.recv(100), b"PUSH")
+            n = len(self.proxy.grams)
+            self.says(u)
+            self.assertEqual(len(self.proxy.grams), n + 1)
+
+    for n in unittest.TestLoader().getTestCaseNames(g31.real_case()):
+        setattr(Living, n, None)                # стенд — от части 3в, а её проверки здесь не повторять
+    return Paths, Calls, Living
+
+
+if INNER:
+    Paths, Calls, Living = real_cases()
+
+
+@unittest.skipUnless(os.geteuid() == 0 and not INNER and not f31.INNER and shutil.which("nft") and shutil.which("nsenter"),
+                     "нужны root, nft и своя сеть")
+class RealTest(unittest.TestCase):
+    """Каждая проверка — в своей сети и своём процессе."""
+
+
+if not INNER and not f31.INNER:
+    for _c in real_cases():
+        for _n in unittest.TestLoader().getTestCaseNames(_c):
+            if getattr(_c, _n):
+                _t = f31._in_a_network_of_its_own(_c.__name__, _n, "tests.test_v127_shch2", "AWGR_SHCH2_INNER")
+                _t.__doc__ = getattr(_c, _n).__doc__
+                setattr(RealTest, _n, _t)
+    del _c
+
+
+if __name__ == "__main__":
+    unittest.main()

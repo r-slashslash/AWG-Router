@@ -2,6 +2,7 @@
 имени сайта (метки выходов), счётчики трафика по сайтам."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -301,10 +302,26 @@ class SniMixin:
             self._sni_sent = sent
         return sent
 
+    def _names_of(self, lid: str) -> str:
+        """Отпечаток содержимого списка доменов; файл прежний — без чтения. Свои соединения по нему сравнивает сам посредник
+        (Sniffer.relist), а решения QUIC по имени живут в ядре — их у клиентов этого списка убирает _run_drops."""
+        try:
+            m = os.path.getmtime(p := domains.path_for(lid))
+        except OSError:
+            return ""
+        memo = self.__dict__.setdefault("_names_memo", {})
+        if memo.get(lid, (None,))[0] != m:
+            try:
+                with open(p, "rb") as f:
+                    memo[lid] = (m, hashlib.sha256(f.read()).hexdigest())
+            except OSError:
+                return ""
+        return memo[lid][1]
+
     def _sync_sni(self, t: system.Target, st: dict) -> int | None:
         """Держит sniproxy.py запущенным, пока в правилах есть списки доменов.
         → порт для nftables или None (правила по доменам сейчас не действуют)."""
-        self._sni_wait = False
+        self._sni_wait, self._names_now = False, {}
         gp, cps = self._policies(st)
         up_nums = {u["num"] for u in self._up_list(st)}
         policies, client_map = nftgen.layout(gp, cps, up_nums, self.sticky_nums())
@@ -312,6 +329,7 @@ class SniMixin:
         if not marks:
             self._stop_sni()
             self.sni_state = None
+            self._sni_retry = 0.0           # остановили сами: правила вернутся — запустить сразу, без паузы после падения (Щ1.03)
             return None
         las = self.listen_addrs(t)
         if not las:
@@ -339,6 +357,7 @@ class SniMixin:
             return config.SNI_PROXY_PORT
         lids = sorted({lid for n in marks for l, _ in policies[n]["domain"] for lid in l})
         files = {lid: domains.path_for(lid) for lid in lids}
+        self._names_now = {lid: self._names_of(lid) for lid in lids}        # имена в списке сменились — смена пути (_run_drops)
         # правила по адресам этих политик — для учёта: куда ушло соединение без совпадения по
         # домену (те же правила проверяет цепочка q_* в nftables)
         nets = sorted({lid for n in marks for l, _ in policies[n]["rules"] for lid in l})
@@ -408,6 +427,8 @@ class SniMixin:
                 self._sni_no_start = not os.path.exists(SNI_BEAT)
                 if not self._sni_no_start and clock() - d.started >= SNI_LIVED:
                     self._sni_retry = 0.0
+            else:
+                self._sni_retry = 0.0        # сеть сервера новая: посредник не падал — ждать нечего (Щ1.03)
             self._stop_sni()
             d = None
         if d is None or d.cfg_hash != h:

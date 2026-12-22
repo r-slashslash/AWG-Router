@@ -411,9 +411,8 @@ class HandshakeTest(Case):
 
     def refused(self, why, p, n=1, **kw):
         b = self.box(p, **kw)
-        c = self.conn(b)
         t = time.monotonic()
-        self.assertEqual(ending(c), "reset")
+        self.turned_away(b)
         self.assertLess(time.monotonic() - t, 3)
         st = b.stat()
         self.assertIn(why, st["error"])
@@ -1099,7 +1098,7 @@ class ControlTest(Case):
         for msg, gone in (({"exits": ["e1"]}, "abc"), ({"clients": ["127.0.0.6"]}, "cd"),
                           ({"conns": [["127.0.0.5", "198.51.100.2"], ["9.9.9.9", "198.51.100.1"]]}, "b"), ({"exits": ["nope"]}, ""), ({}, "")):
             cs = opened()
-            self.assertEqual(b.ask(op="cut", **msg), {"ok": True, "cut": len(gone)}, msg)
+            self.assertEqual(b.ask(op="cut", **msg), {"ok": True, "cut": len(gone), "udp": 0}, msg)
             for k, c in cs.items():
                 if k in gone:
                     self.assertEqual(ending(c), "reset", (msg, k))
@@ -1148,7 +1147,7 @@ class ControlTest(Case):
             for i in range(0, len(msg), 9000):
                 s.sendall(msg[i:i + 9000])
                 time.sleep(0.001)
-            self.assertEqual(json.loads(s.recv(1000)), {"ok": True, "conns": []})
+            self.assertEqual(json.loads(s.recv(1000)), {"ok": True, "conns": [], "more": False})
 
     def test_pulse(self):
         """Пульс — пока живы оба потока."""
