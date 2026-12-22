@@ -511,19 +511,21 @@ class FakeSocks(system.SocksTarget):
         super().__init__(config.SOCKS_NAME, pid, hd, started)
         self.link_if, self.calls, self.fail_nft = link_if, [], False
         self.tables, self.local, self.rule, self.way = set(), False, False, False
+        self.guard = ""                 # что в таблице стража сейчас (Щ4.08)
 
     def ns(self, cmd, **kw):
         self.calls.append(list(cmd))
         if cmd[:3] == ["ip", "-j", "-4"]:
             return tr.cp(tr.addr_json(self.link_if, LAY["socks"]) if self.link_if else "[]")
         if cmd[:3] == ["nft", "list", "table"]:
-            return tr.cp(rc=0 if cmd[4] in self.tables else 1)
+            return tr.cp(self.guard, rc=0 if cmd[4] in self.tables else 1)
         if cmd[:2] == ["nft", "-f"]:
             if self.fail_nft:
                 raise system.SysError("nft: boom")
             text = kw.get("input") if cmd[2] == "-" else slurp(cmd[2])
             self.calls[-1].append(text)
             self.tables.add(routernet.SOCKS_GUARD_TABLE)
+            self.guard = text
         if cmd[:3] == ["ip", "-force", "-batch"]:
             text = slurp(cmd[3])
             self.calls[-1].append(text)

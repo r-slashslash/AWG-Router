@@ -48,6 +48,21 @@ def _panel_dns() -> bool:
         return False
 
 
+def write_guard(folder: str, sub: str, lay: dict, iface: str = "awg0") -> None:
+    """Файлы стража своего контейнера AmneziaWG — до его запуска (новый контейнер — установщик, выключенный — выключатель,
+    system.awg_switch_on_container): start.sh ставит сразу настоящего, а не закрытого."""
+    dns_to = lay["router"] if _panel_dns() else None
+    for name, text in ((routernet.GUARD_NAME, routernet.guard_ruleset(iface, lay, sub, dns_to, c2c=_c2c())),
+                       (routernet.GUARD6_NAME, routernet.guard6_ruleset(iface))):
+        path = os.path.join(folder, name.format(iface=iface))
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
+
+
 def main(argv=None) -> int:
     signal.signal(signal.SIGHUP, signal.SIG_IGN)     # обрыв SSH не обрывает шаг на полпути (проверка Ф, Ф2-04)
     ap = argparse.ArgumentParser()
@@ -83,16 +98,7 @@ def main(argv=None) -> int:
         if not sub:
             print("no client subnet in awg0.conf: the guard stays closed until the panel")
             return 1
-        dns_to = lay["router"] if _panel_dns() else None
-        for name, text in ((routernet.GUARD_NAME, routernet.guard_ruleset("awg0", lay, sub, dns_to, c2c=_c2c())),
-                           (routernet.GUARD6_NAME, routernet.guard6_ruleset("awg0"))):
-            path = os.path.join(a.guard_dir, name.format(iface="awg0"))
-            fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(text)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(path + ".tmp", path)
+        write_guard(a.guard_dir, sub, lay)
         print("guard: written next to the server's config")
     return 0
 

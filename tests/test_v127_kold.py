@@ -53,14 +53,19 @@ class InstallerTest(unittest.TestCase):
             "systemd-detect-virt": 'echo none',
             "uname": 'case "$1" in -m) echo "${ARCH:-x86_64}";; -r) echo "$KREL";; *) echo Linux;; esac',
             # пакеты в списках apt — AVAIL (через пробел); поставленный модуль — файл dkms
-            "apt-cache": '[ "$1" = show ] || exit 0; [[ " $AVAIL " == *" ${@: -1} "* ]] && { echo "Package: ${@: -1}"; exit 0; }; exit 100',
+            # какое ядро даёт сейчас мета-пакет вида — GIVES: «вид=ядро»; не названо — следующее в ветке работающего
+            "apt-cache": 'if [ "$1" = depends ]; then k="${2#linux-image-}"; for x in ${GIVES:-}; do [ "${x%%=*}" = "$k" ] && '
+                         '{ [ -z "${x#*=}" ] || printf "%s\\n  Depends: linux-image-%s\\n  Depends: firmware\\n" "$2" "${x#*=}"; exit 0; }; done; '
+                         'IFS=.- read -r a b _ <<<"$KREL"; printf "%s\\n  Depends: linux-image-%s\\n" "$2" "$a.$b.999-$k"; exit 0; fi; '
+                         '[ "$1" = show ] || exit 0; [[ " $AVAIL " == *" ${@: -1} "* ]] && { echo "Package: ${@: -1}"; exit 0; }; exit 100',
             "apt-get": 'echo "apt-get $*" >> "$LOG"; [ "$1" = install ] && for a in "${@:2}"; do case "$a" in -*|*=*) ;; '
                        '*) [[ " $AVAIL " == *" $a "* ]] || exit 100;; esac; done; '
                        '[[ "$*" == *"install -y -qq amneziawg-dkms"* ]] && touch "$AWGR_SYS/dkms"; '
                        '[[ "$*" == "install -y -qq linux-headers-cloud-amd64 "* ]] && [ -n "${HEAD_RC:-}" ] && exit "$HEAD_RC"; exit 0',
-            # поставленные пакеты — INSTALLED: «имя» или «имя:состояние» (rc — убран, остались настройки)
-            "dpkg-query": 'pat="${@: -1}"; for x in $INSTALLED; do n="${x%%:*}"; s=ii; [[ "$x" == *:* ]] && s="${x#*:}"; '
-                          '[[ "$n" == $pat ]] || continue; if [[ "$*" == *Package* ]]; then echo "$s  $n"; else printf "%s " "$s"; fi; done',
+            # поставленные пакеты — INSTALLED: «имя» или «имя:состояние» (rc — убран, остались настройки); «имя=ядро» — мета-пакет, который тянет это ядро
+            "dpkg-query": 'pat="${@: -1}"; for x in $INSTALLED; do d=""; [[ "$x" == *=* ]] && { d="linux-image-${x#*=} (= 1), firmware"; x="${x%%=*}"; }; '
+                          'n="${x%%:*}"; s=ii; [[ "$x" == *:* ]] && s="${x#*:}"; '
+                          '[[ "$n" == $pat ]] || continue; if [[ "$*" == *Package* ]]; then echo "$s  $n $d"; else printf "%s " "$s"; fi; done',
             "add-apt-repository": 'echo "add-apt-repository $*" >> "$LOG"',
             "modprobe": 'echo "modprobe $*" >> "$LOG"; mkdir -p "$AWGR_SYS/module/amneziawg"; echo 3.1.20260812 > "$AWGR_SYS/module/amneziawg/version"',
             "rmmod": 'echo "rmmod $*" >> "$LOG"',
@@ -159,6 +164,61 @@ class InstallerTest(unittest.TestCase):
                                                "linux-image-eric linux-headers-eric")
                 self.assertEqual(rc, 1)
                 self.assertNotIn("why=old", out)
+
+    # ------------------------------------------------------------------ в списках ядро не новее работающего (Щ3.01)
+    def advice(self, krel, lists, gives="", installed="", os_id="debian", ver="12"):
+        """Вид в команде установщика; None — команды нет, прежнее «заголовков этого ядра нет»."""
+        avail = " ".join(f"linux-image-{k} linux-headers-{k}" for k in lists.split())
+        rc, out, _ = self.run_sh(krel=krel, os_id=os_id, ver=ver, avail=avail, installed=installed, GIVES=gives)
+        self.assertEqual(rc, 1)
+        if "why=" not in out:
+            self.assertIn(f"Could not install the kernel headers for {krel}", out)
+            return None
+        cmd = out[out.index("why=old "):].split("\n")[0]
+        self.assertTrue(kernelmod.WHY_OLD.match(cmd), cmd)                  # и панель эту команду покажет
+        return cmd.split("linux-image-")[1].split()[0]
+
+    def test_no_advice_when_the_reboot_would_bring_it_back(self):
+        """Настоящие репозитории 2026-12-22: команда ставила ядро старее работающего, и после перезагрузки ответ был тем же — по кругу."""
+        amd = "amd64=6.1.0-59-amd64 cloud-amd64=6.1.0-59-cloud-amd64"
+        for krel, installed in (("6.12.41+deb12-amd64", "linux-image-amd64"), ("6.12.9+bpo-cloud-amd64", "linux-image-cloud-amd64"),
+                                ("6.12.9+bpo-cloud-amd64", "")):
+            self.assertIsNone(self.advice(krel, "amd64 cloud-amd64", amd, installed), krel)
+        self.assertIsNone(self.advice("7.1.3+deb13-amd64", "amd64", "amd64=6.12.122+deb13-amd64", "linux-image-amd64", ver="13"))
+        self.assertIsNone(self.advice("6.12.122+deb13-amd64", "amd64", "amd64=6.12.122+deb13-amd64", "linux-image-amd64", ver="13"))  # то же самое
+        self.assertIsNone(self.advice("6.8.0-45-generic", "generic", "generic=5.15.0-161-generic", os_id="ubuntu", ver="22.04"))
+        self.assertIsNone(self.advice("6.12.41+deb12-amd64", "amd64", "amd64="))         # какое ядро он даёт, не узнать
+
+    def test_the_kind_of_its_own_branch(self):
+        """Ядро 6.12 даёт сам Debian 12 — своим мета-пакетом, вид с цифры: он и нужен, а не основной 6.1 рядом."""
+        gives = "amd64=6.1.0-59-amd64 6.12-amd64=6.12.113+deb12-amd64"
+        for installed in ("linux-image-amd64=6.1.0-41-amd64 linux-image-6.12-amd64=6.12.41+deb12-amd64", "linux-image-6.12-amd64", "linux-image-amd64", ""):
+            self.assertEqual(self.advice("6.12.41+deb12-amd64", "amd64 6.12-amd64", gives, installed), "6.12-amd64", installed)
+
+    def test_ubuntu_hwe(self):
+        gives = "generic=6.8.0-155-generic generic-hwe-24.04=6.17.0-14-generic"
+        ask = lambda krel, inst: self.advice(krel, "generic generic-hwe-24.04", gives, inst, "ubuntu", "24.04")  # noqa: E731
+        two = "linux-image-generic=6.8.0-155-generic linux-image-generic-hwe-24.04=6.11.0-19-generic"
+        self.assertEqual(ask("6.11.0-19-generic", two), "generic-hwe-24.04")          # работает ядро второго мета-пакета
+        self.assertEqual(ask("6.11.0-19-generic", ""), "generic-hwe-24.04")           # мета-пакета нет: новая ветка этой системы
+        self.assertEqual(ask("6.8.0-45-generic", ""), "generic")                      # основная ветка — в ней и остаться
+        self.assertEqual(ask("6.8.0-45-generic", "linux-image-generic=6.8.0-45-generic"), "generic")
+
+    def test_headers_of_the_running_branch(self):
+        """Модуль встал: заголовки — вида работающего ядра, иначе следующее обновление 6.12 модуль не пересобрало бы; чужой ветки — никакие."""
+        krel, gives = "6.12.41+deb12-amd64", "amd64=6.1.0-59-amd64 6.12-amd64=6.12.113+deb12-amd64"
+        both = "linux-image-amd64 linux-headers-amd64 linux-image-6.12-amd64 linux-headers-6.12-amd64 "
+        rc, out, calls = self.run_sh(krel=krel, avail=BASE + f"linux-headers-{krel} " + both, installed="linux-image-amd64", GIVES=gives)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install -y -qq linux-headers-6.12-amd64 ", calls)
+        self.assertNotIn("linux-headers-amd64", calls)
+        os.remove(self.log)
+        __import__("shutil").rmtree(self.sys)
+        os.makedirs(self.sys)
+        rc, out, calls = self.run_sh(krel=krel, avail=BASE + f"linux-headers-{krel} linux-image-amd64 linux-headers-amd64", installed="linux-image-amd64",
+                                     GIVES=gives)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("linux-headers-amd64", calls)
 
     # ------------------------------------------------------------------ новое ядро ждёт перезагрузки
     def test_newer_kernel_waits_for_a_reboot(self):

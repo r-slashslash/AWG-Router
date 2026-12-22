@@ -53,10 +53,11 @@ def fw_sync(ps, native=None) -> list[str]:
                               tcp=False)
 
 
-def fw_drop(native=None) -> list[str]:
+def fw_drop(native=None, timeout: int = 30) -> list[str]:
     """Правила INPUT обратных выходов прочь (любой порт: прежний мог остаться от оборванной правки). → что сделано, строками."""
     try:
-        out = (native or socksbox._host_native())(["sh", "-c", socksbox._fw_drop_script(FW_TAG)], check=False, timeout=30).stdout or ""
+        out = (native or socksbox._host_native())(["sh", "-c", socksbox._fw_drop_script(FW_TAG)], check=False,
+                                                timeout=timeout).stdout or ""
     except Exception as e:  # noqa: BLE001 — порт без туннеля и так никого не ждёт
         return [f"the INPUT rules of reverse exits could not be checked: {e}"]
     return ["the INPUT rules of reverse exits are removed"] if "AWGR_FW_DEL" in out else []

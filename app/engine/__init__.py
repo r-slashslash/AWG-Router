@@ -1037,14 +1037,19 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
                 self._input_rule(t, "del")
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
                 self._sox_input(t, "del")
+                if getattr(self, "_rexit_fw", ()) != ():
+                    # порт обратного выхода на хосте: туннеля уже нет, а открытым он оставался, пока панель стоит (Щ3.07)
+                    from .. import revexit
+                    revexit.fw_drop(timeout=3)          # срок — из 10 с, которые Docker даёт на остановку
+                    self._rexit_fw = ()
                 self._acct_key = None
                 self._racct_slots = None
                 p = t.ns(["ip", "-j", "rule", "show"], check=False)
                 try:
                     for rule in json.loads(p.stdout or "[]"):
                         prio = rule.get("priority", 0)
-                        if prio == config.RULE_PRIO_CLIENTS:
-                            t.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
+                        if (near := routernet.near_rule(rule)):
+                            t.ns(["ip", "rule", "del", *near.split()], check=False)
                         if config.RULE_PRIO_BASE < prio <= config.RULE_PRIO_BASE + config.MAX_UPSTREAMS:
                             t.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
                             t.ns(["ip", "route", "flush", "table",

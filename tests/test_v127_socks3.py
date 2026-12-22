@@ -405,7 +405,8 @@ class ShellTest(unittest.TestCase):
         a = SH.index('if [ ! -f "$DIR/data/status.json" ]; then')
         blk = SH[a:SH.index("\n  die \"The panel did not start\"\nfi\n", a)] + '\n  die "The panel did not start"\nfi\n'
         body = (sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
-                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down") + blk)
+                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down")
+                + sh_fn("our_container") + sh_fn("closed_table") + sh_fn("closed_table6") + sh_fn("guard_down") + blk)
         return self.run_sh(body, **env)
 
     def test_bad_panel_leave_failed(self):
@@ -414,7 +415,7 @@ class ShellTest(unittest.TestCase):
         r, ls = self.badpanel(RUN_RC="3", LEAVE_RC="1", SOCKS_THERE="1")
         self.assertIn("docker rm -f awg-router-socks", ls)
         self.assertLess(ls.index("docker rm -f awg-router-socks"), ls.index("docker tag sha256:old awg-router:latest"))
-        self.assertNotIn("docker rm -f awg-router-net", ls)               # маршрутизатор остаётся (F2-07)
+        self.assertIn("docker rm -f awg-router-net", ls)                  # и маршрутизатор: стража снимает оболочка (Щ3.05)
 
     def test_bad_panel_leave_done(self):
         r, ls = self.badpanel(RUN_RC="3", SOCKS_THERE="1")

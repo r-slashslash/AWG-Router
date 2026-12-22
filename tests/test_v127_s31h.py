@@ -49,7 +49,7 @@ class LeaveHostTest(f31.UnitCase):
         def ns(cmd, input=None, **kw):  # noqa: A002
             r = real(cmd, input, **kw)
             if cmd[-2:] == ["rule", "show"]:
-                r.stdout = rules if isinstance(rules, str) else json.dumps([{"priority": p} for p in rules])
+                r.stdout = rules if isinstance(rules, str) else json.dumps([x if isinstance(x, dict) else {"priority": x} for x in rules])
             return r
         t.ns = t.native = ns
         return t
@@ -58,9 +58,10 @@ class LeaveHostTest(f31.UnitCase):
         return [x for c, i in t.log if "-batch" in c for x in (i or "").split("\n") if x]
 
     def test_what_goes_and_what_stays(self):
-        t = self.host([0, 19989, 19990, 19990, 20000, 20001, 20007, 20200, 20201, 20301, 32766])
+        near = [{"priority": 19990, "src": "all", "dst": f"10.8.{i}.0", "dstlen": 24, "table": "main"} for i in (1, 2)]
+        t = self.host([0, 19989, 19990, *near, 20000, 20001, 20007, 20200, 20201, 20301, 32766])      # 19990 без «to» — чужое (Щ3.04)
         sox.leave_host(t)
-        self.assertEqual(self.batch(t), ["rule del priority 19990"] * 2 +
+        self.assertEqual(self.batch(t), [f"rule del priority 19990 to 10.8.{i}.0/24 lookup main" for i in (1, 2)] +
                          [f"route del local default dev lo table {n}" for n in (2001, 2007, 2200)])
         cmd = next(c for c, _ in t.log if c[0] == "sh")[-1]
         for i in ("awg0", config.WG_IFACE, config.SOCKS_IFACE):             # и у протокола, который уже выключили
@@ -113,7 +114,8 @@ class InstallerTest(unittest.TestCase):
 echo "ip $*" >>"$LOG"
 case "$1 $2" in
   "rule show") cat "$ST/rules" ;;
-  "rule del") grep -q "^$4:" "$ST/rules" || exit 2; awk -v p="$4:" '!d && $1 == p {d = 1; next} {print}' "$ST/rules" >"$ST/r2"; mv "$ST/r2" "$ST/rules" ;;
+  "rule del") grep -q "^$4:" "$ST/rules" || exit 2; to=""; [ "${5:-}" = to ] && to=" to $6 lookup main"      # priority N to NET lookup main
+              awk -v p="$4:" -v t="$to" '!d && $1 == p && (t == "" || index($0, t)) {d = 1; next} {print}' "$ST/rules" >"$ST/r2"; mv "$ST/r2" "$ST/rules" ;;
 esac
 '''
     IPT = r'''#!/bin/bash
@@ -199,7 +201,9 @@ case "$op" in -C) [ -n "$n" ] ;; -D) [ -n "$n" ] && sed -i "${n}d" "$ST/input" ;
         spec = "-m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT"
         self.assertIn(f"iptables -I INPUT -i awg0 {spec};", cmd)
         self.assertEqual(sh_fn("exits_down").count(f'INPUT -i "$i" {spec}'), 2)
-        self.assertIn(f"'^{config.RULE_PRIO_CLIENTS}:'", sh_fn("has_1270"))
+        near = f"near='^{config.RULE_PRIO_CLIENTS}:[[:space:]]+from all to ([0-9][0-9./]*) lookup main[[:space:]]*$'"
+        self.assertIn(near, sh_fn("has_1270"))
+        self.assertIn(near, sh_fn("exits_down"))
 
     def test_dns_and_handler_of_the_other_servers(self):
         """DNS на сервере и посредник у WireGuard и SOCKS5: 1.26.0 этих интерфейсов не знает — разрешения в INPUT убирает откат; строки awg0

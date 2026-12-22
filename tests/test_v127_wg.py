@@ -39,17 +39,18 @@ class FakeWg(system.WgTarget):
         self.calls = []
         self.link_if = link_if
         self.fail_nft = False
-        self.tables = set()
+        self.tables, self.guard = set(), ""
 
     def ns(self, cmd, **kw):
         self.calls.append(list(cmd))
         if cmd[:3] == ["nft", "list", "table"]:
-            return tr.cp(rc=0 if cmd[4] in self.tables else 1)
+            return tr.cp(self.guard if cmd[4] == routernet.GUARD_TABLE else "", rc=0 if cmd[4] in self.tables else 1)
         if cmd[:3] == ["nft", "delete", "table"]:
             self.tables.discard(cmd[4])
         if cmd[:2] == ["nft", "-f"] and cmd[2] == "-":
             self.calls[-1].append(kw.get("input", ""))
             self.tables.add(routernet.GUARD_TABLE)
+            self.guard = self.calls[-1][-1]
         if cmd[:3] == ["ip", "-j", "-4"]:
             return tr.cp(tr.addr_json(self.link_if, LAY["wg"]) if self.link_if else "[]")
         if cmd[:2] == ["nft", "-f"] and cmd[2] != "-":
@@ -59,6 +60,7 @@ class FakeWg(system.WgTarget):
                 self.calls[-1].append(f.read())
             if f"table ip {routernet.GUARD_TABLE} {{" in self.calls[-1][-1]:
                 self.tables.add(routernet.GUARD_TABLE)
+                self.guard = self.calls[-1][-1]
         if cmd[:3] == ["ip", "-force", "-batch"]:
             with open(cmd[3]) as f:
                 self.calls[-1].append(f.read())
