@@ -914,11 +914,14 @@ class ServerMixin:
 
     @staticmethod
     def _socks_guard_gone(srv: system.Target, lin: str | None, subnet: str, lay: dict, file_text: str) -> str | None:
-        """Что из стража входа SOCKS5 пропало (урок «частичный сброс»): таблица, файл стража, маршрут local пользователей,
-        правило и дорога на адрес готовности. Всё на месте — None."""
+        """Что из стража входа SOCKS5 пропало (урок «частичный сброс»): таблица (и настоящая ли — Щ4.08: закрытого ставит и
+        socksstart), файл стража, маршрут local пользователей, правило и дорога на адрес готовности. Всё на месте — None."""
         from .. import socksbox
-        if srv.ns(["nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE], check=False).returncode != 0:
+        way = routernet.guard_way(srv, lin or "", lay["ready"], "inet", routernet.SOCKS_GUARD_TABLE)
+        if way is None:
             return "the guard table"
+        if lin and not way:
+            return "the way to the router (the guard is a closed one)"
         try:
             with open(socksbox.guard_path(srv.hd), encoding="utf-8") as f:
                 if f.read() != file_text:
@@ -1450,7 +1453,8 @@ class ServerMixin:
         if t.kind == "router":
             nets = [n for n, _ in system.input_nets(t)]
         else:
-            nets = [system._client_net(system.server_of(t)), getattr(t, "wg_net", None), getattr(t, "socks_net", None)]
+            # awg_net — подсеть сервера, чья папка уже отложена (app.leave --host)
+            nets = [system._client_net(system.server_of(t)) or getattr(t, "awg_net", None), getattr(t, "wg_net", None), getattr(t, "socks_net", None)]
         return [n for n in nets if isinstance(n, str)]
 
     def _drop_away(self, t: system.Target) -> None:
@@ -1535,7 +1539,7 @@ class ServerMixin:
         # стража на прежнем интерфейсе пропали вместе с ним
         key = (srv.key, file_text, lin, idx)
         if key == getattr(self, "_guard_key" + sfx, None):
-            gone = self._guard_gone(srv, own, lin, lay["ready"], c2c=c2c, direct=direct)
+            gone = self._guard_gone(srv, file_text if own else None, lin, lay["ready"], c2c=c2c, direct=direct)
             if not gone:
                 # страж на месте, а ворота эта панель ещё держит: Docker не ответил на перезапуск за срок, nft не снял их с
                 # первого раза — сами они не откроются (Ч2а3.03)
@@ -1627,20 +1631,24 @@ class ServerMixin:
             self.event("error", Msg("ev.guard_closed" if proto == "awg" else "ev.guard_closed_wg", name=srv.name,
                                     error=why))
 
-    def _guard_gone(self, srv: system.Target, own: bool, lin: str | None, ready: str | None = None, c2c: bool = False,
+    def _guard_gone(self, srv: system.Target, file_text: str | None, lin: str | None, ready: str, c2c: bool = False,
                     direct=()) -> str | None:
         """Что из стража пропало у входа, который панель уже вела: таблица, правило маршрута, сама дорога в таблице
         стража (маршрут на адрес готовности), правила «клиенты видят друг друга» и DNS приложения, когда они должны быть,
-        или (свой контейнер) файл рядом с конфигом. Каждая часть — по факту: стирают и по одной (урок «частичный сброс»;
+        или (свой контейнер — file_text) файл рядом с конфигом. И таблица, и файл — те ли: закрытый страж сходил за настоящего
+        (Щ4.08, routernet.guard_way). Каждая часть — по факту: стирают и по одной (урок «частичный сброс»;
         проверка Ц, Ц1-05 — пропал только маршрут таблицы 7000: правило на месте, пакеты клиентов шли по основной таблице
         входа в отказ стража — VPN закрыт, а панель стража не ставила). Всё на месте — None."""
-        if not routernet.guard_standing(srv):
+        way = routernet.guard_way(srv, lin or "", ready)
+        if way is None:
             return "the table"
         if lin:
+            if not way:
+                return "the way to the router (the guard is a closed one)"
             if f"lookup {routernet.GUARD_RT}" not in (
                     srv.ns(["ip", "rule", "list", "pref", str(routernet.GUARD_RT)], check=False).stdout or ""):
                 return "the route rule"
-            if ready and f"default via {ready} " not in (
+            if f"default via {ready} " not in (
                     srv.ns(["ip", "route", "show", "table", str(routernet.GUARD_RT)], check=False).stdout or ""):
                 return "the route"
             prefs = [routernet.GUARD_RT - i for i in range(1, min(len(set(direct)), 7) + 1)]
@@ -1649,8 +1657,8 @@ class ServerMixin:
             for pref in prefs:
                 if not (srv.ns(["ip", "rule", "list", "pref", str(pref)], check=False).stdout or "").strip():
                     return f"the rule {pref}"
-        if own and srv.read_file(os.path.join(os.path.dirname(srv.conf_path),
-                                              routernet.GUARD_NAME.format(iface=srv.iface))) is None:
+        if file_text is not None and srv.read_file(os.path.join(
+                os.path.dirname(srv.conf_path), routernet.GUARD_NAME.format(iface=srv.iface))) != file_text:
             return "the file"
         return None
 

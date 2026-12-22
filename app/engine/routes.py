@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from .. import balance, config, ctflush, nftgen, protos, shaping, srcaddr, system
+from .. import balance, config, ctflush, nftgen, protos, routernet, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from .common import HELD, RUN_DIR, clock, log
@@ -952,12 +952,12 @@ class RoutesMixin:
         cmds, adds = [], []
         for rule in have:
             prio = rule.get("priority", 0)
-            if prio == config.RULE_PRIO_CLIENTS:
-                net = f"{rule.get('dst')}/{rule.get('dstlen', 32)}"
-                if net in nets and net not in near and str(rule.get("table")) == "main":
+            if (mine := routernet.near_rule(rule)):             # чужое правило с этим приоритетом не трогать (Щ3.04)
+                net = f"{rule['dst']}/{rule.get('dstlen', 32)}"
+                if net in nets and net not in near:
                     near.add(net)
                 elif not add_only and (nets or not sox):        # подсети не прочитались — «не знаю», а не «их нет»
-                    cmds.append(f"rule del priority {prio} to {net}")
+                    cmds.append(f"rule del {mine}")
             if not lo <= prio <= hi:
                 continue
             num = prio - config.RULE_PRIO_BASE
@@ -995,8 +995,12 @@ class RoutesMixin:
         self._rules_ok = None
         if p.returncode != 0:
             # Что-то не прошло (интерфейс как раз пропал и т. п.). Маршруты — заново на следующем проходе;
-            # недостающее правило — отдельной командой, и её ошибка видна, как раньше.
-            self._routes_key = None
+            # недостающее правило — отдельной командой, и её ошибка видна, как раньше. Что именно не прошло — в журнал: на строке,
+            # которую ip не разобрал, он бросает и всё, что за ней, и с -force (Щ3.04)
+            err = (p.stderr or p.stdout or "").strip()[-300:]
+            if err and err != getattr(self, "_rules_err", None):
+                log.warning("ip rules and routes of the exits: %s", err)
+            self._routes_key, self._rules_err = None, err
             if adds:
                 got = {r.get("priority", 0) - config.RULE_PRIO_BASE for r in self._ip_rules(t)}
                 for num, a in adds:

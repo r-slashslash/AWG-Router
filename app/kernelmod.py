@@ -118,7 +118,7 @@ def fit() -> dict:
 SERVICE = re.compile(r"^(?:exit=\d+|why=.*)\Z")
 # почему не нашлось заголовков ядра (install.sh, kernel_stale; доп. задача владельца 2026-12-21 05:07): новое ядро ждёт
 # перезагрузки или ядро устарело — тогда и команда, которой его обновить. Команда — только такого вида: её показывают человеку
-WHY_OLD = re.compile(r"why=old (apt-get update && apt-get install -y linux-image-([a-z][a-z0-9.+-]*) linux-headers-\2 && reboot)\Z")
+WHY_OLD = re.compile(r"why=old (apt-get update && apt-get install -y linux-image-((?:[0-9]+\.[0-9]+-)?[a-z][a-z0-9.+-]*) linux-headers-\2 && reboot)\Z")
 
 
 def status() -> dict:

@@ -81,7 +81,7 @@ class HostServiceStopFailsTest(Base):
     def badpanel(self, **env):
         body = (f'DIR="{self.tmp}" WG_DATA="{self.wgd}"\n' + HEAD + sh_fn("last_line") + sh_fn("old_panel_router")
                 + sh_fn("has_1270") + sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down")
-                + block('if [ ! -f "$DIR/data/status.json" ]; then'))
+                + sh_fn("guard_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
         return self.run_sh(body, **env)
 
     def test_bad_panel_leave_failed_and_systemd_refused(self):

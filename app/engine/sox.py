@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from .. import config, ctflush, nftgen, shaping, socksinput, system
+from .. import config, ctflush, nftgen, routernet, shaping, socksinput, system
 from ..i18n import Msg
 from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, _trim_log, clock, log
 
@@ -85,11 +85,12 @@ def leave_host(t: system.Target) -> None:
     own_input_drop(t)
     p = t.ns(["ip", "-j", "rule", "show"], check=False)
     try:
-        prios = [int(r.get("priority") or 0) for r in json.loads(p.stdout or "[]")]
+        rules = json.loads(p.stdout or "[]")
+        prios, near = [int(r.get("priority") or 0) for r in rules], [x for r in rules if (x := routernet.near_rule(r))]
     except (ValueError, TypeError, AttributeError):
         return
     lo, hi = config.RULE_PRIO_BASE + 1, config.RULE_PRIO_BASE + config.MAX_UPSTREAMS
-    cmds = [f"rule del priority {x}" for x in prios if x == config.RULE_PRIO_CLIENTS]
+    cmds = [f"rule del {x}" for x in near]
     cmds += [f"route del local default dev lo table {config.TABLE_BASE + x - config.RULE_PRIO_BASE}" for x in prios if lo <= x <= hi]
     if cmds:
         t.ns(["ip", "-force", "-batch", "-"], input="\n".join(cmds) + "\n", check=False)

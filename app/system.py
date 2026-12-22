@@ -1375,10 +1375,11 @@ def gate_has(ports) -> bool:
 
 def awg_switch_on_container(ready=None) -> str | None:
     """Включить вход AmneziaWG, выключенный выключателем (запись AWG_OFF): своему — прежняя политика перезапуска до запуска
-    (у поставленного не панелью её ведёт app-autostart, как всегда), потом запуск. Свой ставит стража сам (start.sh; файл до
-    прохода — закрытый), поставленный не панелью — через ворота порта, как любой его запуск панелью (О1, У7). Ворота
+    (у поставленного не панелью её ведёт app-autostart, как всегда), потом запуск. Свой ставит стража сам (start.sh): файл
+    стража до запуска — настоящий (_open_guard, Щ4.08), поставленный не панелью — через ворота порта, как любой его запуск
+    панелью (О1, У7). Ворота
     выключенного (без срока) снимает страж входа (Engine._guard_input — первый страж нового входа). ready — маршрутизатор
-    до запуска (Ф1-01). Запись уходит только после запуска: не вышло — следующий проход попробует снова. → имя или None
+    до запуска (Ф1-01) → адреса связи. Запись уходит только после запуска: не вышло — следующий проход попробует снова. → имя или None
     (записи нет).
 
     Выключенному меняли порт, подсеть или маскировку (часть 1г; запись «last» — awg_off_note) — включение становится
@@ -1413,9 +1414,10 @@ def awg_switch_on_container(ready=None) -> str | None:
                        body={"RestartPolicy": {"Name": pn, **({"MaximumRetryCount": int(c)} if c else {})}})
     back = False
     if not (info.get("State") or {}).get("Running"):
-        if ready is not None:
-            ready()
+        lay = ready() if ready is not None else None
         srv, cur, last = _off_confs(name, rec)
+        if own:
+            _open_guard(name, cur, lay)
         pending = cur is not None and last is not None and not cur.same_interface(last)
         bound = _bound_udp(info)
         if cur is not None and cur.port and bound and cur.port not in bound and \
@@ -1448,7 +1450,10 @@ def awg_switch_on_container(ready=None) -> str | None:
                 raise
             if pending and not _holds(lambda: _iface_in(name, srv.iface)):
                 log.warning("AmneziaWG: did not come up with the new settings — the previous ones are back")
-                _put_off_conf(srv, cur.with_interface(last).render())
+                prev = cur.with_interface(last)
+                _put_off_conf(srv, prev.render())
+                if own:
+                    _open_guard(name, prev, lay)            # подсеть — прежняя
                 gate_close(ports)
                 docker_api("POST", f"/containers/{q}/restart?t=3", timeout=40)
                 back = True
@@ -1459,6 +1464,21 @@ def awg_switch_on_container(ready=None) -> str | None:
         awg_switched.append(("back", name))
     log.info("AmneziaWG: on — %s is started", name)
     return name
+
+
+def _open_guard(name: str, sc: awgserver.ServerConf | None, lay: dict | None) -> None:
+    """Своему входу, который сейчас запустят, — настоящий файл стража вместо закрытого, с которым он лежал выключенным (Щ4.08).
+    С закрытым start.sh ставил «отказ всем» тогда же, когда проход — настоящего: опоздал — VPN не было ни у кого. Не вышло —
+    остаётся закрытый: проход увидит его и поставит настоящего (Engine._guard_gone)."""
+    from . import linkup
+    net = sc.network if sc is not None else None
+    d = routernet.input_dir(name) if lay and net else None
+    if not d:
+        return
+    try:
+        linkup.write_guard(d, str(net.network), lay, config.AWG_IFACE or "awg0")
+    except OSError as e:
+        log.warning("AmneziaWG: its guard before the start: %s", e)
 
 
 def _off_confs(name: str, rec: dict) -> tuple[AwgOff | None, awgserver.ServerConf | None, awgserver.ServerConf | None]:
@@ -2854,14 +2874,15 @@ def discover(awg_on: bool = True, missing_ok: bool = False, live: bool = False) 
     return t
 
 
-def _router_up() -> None:
+def _router_up() -> dict:
     """Связь и маршрутизатор — до запуска панелью контейнера, поставленного не панелью (Ф1-01): нет — SysError, контейнер
     стоит (VPN нет, но и мимо маршрутизатора ничего). Подсеть связи при её создании — мимо сетей Docker; сеть уже есть
-    (обычно) — та же; и мимо подсети WireGuard (Ц1-03)."""
+    (обычно) — та же; и мимо подсети WireGuard (Ц1-03). → адреса связи."""
     lay = routernet.ensure_link(busy=lambda: [n for n in [_wg_subnet()] if n])
     info = routernet.ensure_router(lay)
     if not (info.get("State") or {}).get("Running"):
         raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
+    return lay
 
 
 def router_target(srv: Target) -> RouterTarget:

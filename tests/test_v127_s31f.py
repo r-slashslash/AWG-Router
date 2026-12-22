@@ -781,13 +781,13 @@ class RoutesTest(UnitCase):
                 {"priority": 19990, "dst": "10.77.0.0", "dstlen": 24, "table": "main"}]
         self.run_exit(1)
         got = self.batch(False, have)
-        self.assertIn("rule del priority 19990 to 10.77.0.0/24", got)                 # подсеть сменили
-        self.assertNotIn("rule del priority 19990 to 10.8.1.0/24", got)
+        self.assertIn("rule del priority 19990 to 10.77.0.0/24 lookup main", got)     # подсеть сменили
+        self.assertNotIn("rule del priority 19990 to 10.8.1.0/24 lookup main", got)
         self.assertNotIn("rule add to 10.8.1.0/24 lookup main priority 19990", got)
         self.e.own_nets = lambda t: []                                                 # файл не прочитался — не «подсетей нет»
         self.assertNotIn("rule del", " ".join(self.batch(False, have)))
         self.e.rt.clear()
-        self.assertEqual(self.batch(False, have), [f"rule del priority 19990 to {n}" for n in ("10.8.1.0/24", "10.77.0.0/24")])
+        self.assertEqual(self.batch(False, have), [f"rule del priority 19990 to {n} lookup main" for n in ("10.8.1.0/24", "10.77.0.0/24")])
 
     def test_route_comes_with_the_end_of_the_pass(self):
         """Проход ставит маршруты дважды: до правил — без «всё — этот сервер», после — с ним, и больше не пишет."""
@@ -852,7 +852,8 @@ class BackTest(UnitCase):
 
     def test_taken_away(self):
         import test_v127_away as ta
-        rules = json.dumps([{"priority": p} for p in (0, 19989, 19990, 19991, 20001, 32766)])
+        rules = json.dumps([{"priority": 19990, "src": "all", "dst": "10.8.1.0", "dstlen": 24, "table": "main"},
+                            *({"priority": p} for p in (0, 19989, 19990, 19991, 20001, 32766))])
 
         def ns(cmd, **kw):
             calls.append(cmd)
@@ -872,7 +873,8 @@ class BackTest(UnitCase):
                 ta.StopTest.bare(self, t).teardown()
             else:
                 routernet.clean_input(srv)
-            self.assertEqual([c[-1] for c in calls if c[:3] == ["ip", "rule", "del"]], ["19990", "20001"], what)
+            self.assertEqual([" ".join(c[3:]) for c in calls if c[:3] == ["ip", "rule", "del"]],
+                             ["priority 19990 to 10.8.1.0/24 lookup main", "priority 20001"], what)
 
 
 class ProgramTest(e31.Case):

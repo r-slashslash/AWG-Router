@@ -20,6 +20,8 @@ from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, log
 SOCK_DIR = "/var/run/amneziawg"
 RERESOLVE_AFTER = 30     # туннель с именем в Endpoint не отвечает столько секунд после запуска — разбираем заново
 RERESOLVE_EVERY = 60     # и потом не чаще, чем раз в столько секунд
+BUSY_PAUSE, BUSY_SECS = 5, 150           # порт обратного выхода занят: столько с повторять каждым проходом — скорее всего, его держит
+                                         # прежний туннель в сети умершего маршрутизатора (~105 с, Щ3.06), — дальше как всех
 UP_PAUSES = (10, 30, 60, 120, 300)      # пауза перед новой попыткой запустить выход, с
 # параметры AWG 3.1: модуль ядра старше KERNEL_MIN их не принимает, и сервер не поднимается
 AWG31_KEYS = re.compile(r"^\s*(HeaderProtectionKey|ContentPaddingAddition|RandomTrailers|DisableCookies)\s*=",
@@ -616,8 +618,16 @@ class TunnelsMixin:
         событие — только при первой неудаче или другой ошибке, чтобы не засорять журнал и Telegram."""
         prev = self._up_fail.get(uid) or {}
         worked = (self.health.get(uid) or {}).get("healthy")
-        n = prev.get("n", 0) + 1
-        f = {"n": n, "sig": sig, "err": err, "next": time.time() + UP_PAUSES[min(n, len(UP_PAUSES)) - 1]}
+        n, now = prev.get("n", 0) + 1, time.time()
+        busy = getattr(err, "key", None) == "sys.exit_port_busy"
+        since = prev.get("since", now) if busy and str(prev.get("err")) == str(err) else now
+        slow = prev.get("slow", 0)              # сколько пауз из UP_PAUSES уже было
+        if busy and now - since < BUSY_SECS:
+            pause = BUSY_PAUSE
+        else:
+            slow += 1
+            pause = UP_PAUSES[min(slow, len(UP_PAUSES)) - 1]
+        f = {"n": n, "sig": sig, "err": err, "next": now + pause, "slow": slow, "since": since}
         self._up_fail[uid] = f
         # healthy: False — чтобы «снова работает» пришло, когда он встанет: раньше после неудачного запуска о выходе, который до
         # того работал, не приходило ни «перестал», ни «снова работает» (Ч2б2.17)

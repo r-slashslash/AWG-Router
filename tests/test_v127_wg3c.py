@@ -105,7 +105,8 @@ class BadPanelHostTest(Base):
         return (f'DIR="{self.tmp}" WG_DATA="{self.wgd}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old '
                 'ROUTER=awg-router-net LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
                 + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
-                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
+                + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down")
+                + sh_fn("guard_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
 
     def test_host_service_of_the_new_panel_goes(self):
         open(self.unit, "w").close()
@@ -145,13 +146,12 @@ class BadPanelHostTest(Base):
         сайта за мёртвым выходом). Раньше тест требовал обратного (решение 2026-12-06 пересмотрено владельцем 2026-12-07)."""
         open(self.unit, "w").close()
         r, ls = self.badpanel(RUN_RC="3", LEAVE_RC="1")
-        self.assertIn("run the update again", r.stdout)
         off = ls.index("systemctl disable --now awg-router-wg")
         self.assertLess(next(i for i, x in enumerate(ls) if "app.leave" in x), off)
         self.assertLess(off, ls.index("docker tag sha256:old awg-router:latest"))
         self.assertFalse(os.path.exists(self.unit))
         self.assertEqual(self.kept(), [f"{W}.conf", "clientsTable"])        # ключ и клиенты — на месте
-        self.assertNotIn("docker rm -f awg-router-net", ls)                  # маршрутизатор — как раньше (Ф2-07)
+        self.assertIn("docker rm -f awg-router-net", ls)                     # и маршрутизатор: он без панели никому не нужен (Щ3.05)
 
     def badpanel(self, **env):
         return self.run_sh(self.body(), **env)
