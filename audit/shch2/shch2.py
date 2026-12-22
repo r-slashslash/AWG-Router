@@ -256,6 +256,175 @@ def rlim(check, eng, passes, site_ns, site_gw, clients):
         down(site_ns, clients, [w, p], procs)
 
 
+# ---- проверка Э, В2: один предел на два вида выходов — настоящие клиенты AmneziaWG и WireGuard, три вида выходов, TCP и UDP, туда и обратно
+SINK = r"""
+import socket,sys,threading,time
+ip=sys.argv[1]; n=[0,0]; mu=threading.Lock()
+t=socket.socket(); t.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); t.bind((ip,5356)); t.listen(16)
+def one(c):
+    try:
+        while (k:=len(c.recv(1<<18))):
+            with mu: n[0]+=k
+    except OSError: pass
+def tcp():
+    while True: threading.Thread(target=one,args=(t.accept()[0],),daemon=True).start()
+u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.setsockopt(1,8,1<<22); u.bind((ip,5357))
+def udp():
+    while True:
+        k=len(u.recv(2000))
+        with mu: n[1]+=k+28
+for f in (tcp,udp): threading.Thread(target=f,daemon=True).start()
+while True:
+    time.sleep(0.25-time.time()%0.25)
+    with mu: a=n[:]; n[:]=[0,0]
+    print("%.2f %d %d"%(time.time(),*a),flush=True)
+"""
+WORK = r"""
+import socket,sys,threading,time
+ip,how,secs=sys.argv[1],sys.argv[2],float(sys.argv[3]); end=time.time()+secs; n=[0]; mu=threading.Lock()
+def down():
+    try:
+        s=socket.create_connection((ip,5355),5); s.settimeout(3)
+        while time.time()<end:
+            k=len(s.recv(1<<17))
+            with mu: n[0]+=k
+            if not k: break
+    except OSError as e: print("ERR",e,file=sys.stderr)
+def up():
+    try:
+        s=socket.create_connection((ip,5356),5); s.settimeout(3)
+        while time.time()<end: s.send(bytes(65536))
+    except OSError as e: print("ERR",e,file=sys.stderr)
+def udp():
+    u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.connect((ip,5357)); t0=time.time(); k=0
+    while time.time()<end:
+        while k<(time.time()-t0)*3_000_000:      # 24 Мбит/с от каждого
+            try: u.send(bytes(1200))
+            except OSError: pass
+            k+=1228
+        time.sleep(0.004)
+for h in how.split("+"):
+    f={"down":down,"up":up,"udp":udp}[h]
+    for _ in range(1 if h=="udp" else 3): threading.Thread(target=f,daemon=True).start()
+while time.time()<end:
+    time.sleep(0.25-time.time()%0.25)
+    with mu: a=n[0]; n[0]=0
+    print("%.2f %d"%(time.time(),a),flush=True)
+"""
+
+
+def eshare(check, eng, passes, site_ns, site_gw, clients):
+    from app import lists
+    import threading
+    was, procs = eng.store.snapshot(), []
+    w, p, r = X.Exit(6, "EWG", False), X.Exit(7, "EPX", False), X.Exit(8, "ERV", False)
+    threading.Thread(target=eng._watch_share, daemon=True).start()
+    d = tempfile.mkdtemp()
+    try:
+        common_up(site_ns, site_gw, clients, [w, p, r], procs)
+        for x in (w, p, r):
+            procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{x.ns}", "--", sys.executable, "-c", STREAM, X.X_SITE]))
+            procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{x.ns}", "--", sys.executable, "-c", SINK, X.X_SITE], stdout=open(f"{d}/{x.name}", "w")))
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{p.ns}", "--", sys.executable, os.path.join(X.HERE, "e2e_servers.py"), "socks", p.ip, "1080"]))
+        os.makedirs(os.path.dirname(lists.path_for("shx")), exist_ok=True)
+        with open(lists.path_for("shx"), "w") as f:
+            f.write(f"{X.X_SITE}/32\n")
+
+        def add(s):
+            s["lists"].append({"id": "shx", "kind": "manual", "name": "shx", "source": f"{X.X_SITE}/32"})
+            for uid, name, conf in (("ul6", "EWG", w.conf()), ("ul7", "EPX", f"socks5://{p.ip}:1080"), ("ul8", "ERV", rev_conf(r, 51938))):
+                s["upstreams"].append({"id": uid, "name": name, "num": Store.free_num(s), "config": conf, "enabled": True, "fallback": "block", "created": time.time()})
+            s["routing"].update(default="block", rules=[{"id": "r_shx", "lists": ["shx"], "outbound": "up:ul6", "enabled": True, "comment": ""}])
+            protos.set_route(s, "wg", "block")
+        eng.store.mutate(add)
+        passes(2)
+        calls(r, 51938)
+        end = time.time() + 90
+        while time.time() < end and not all((eng.health.get(u) or {}).get("state") == "up" for u in ("ul6", "ul7", "ul8")):
+            passes(1)
+            time.sleep(0.5)
+        print("EH health", {u: (eng.health.get(u) or {}).get("state") for u in ("ul6", "ul7", "ul8")}, flush=True)
+
+        def put(rule):
+            def fn(s):
+                x = s["routing"]["rules"][0]
+                for k in ("balance", "balance_fb", "rate_up", "rate_down"):
+                    x.pop(k, None)
+                x.update(rule)
+            eng.store.mutate(fn)
+
+        def measure(what, how, lim, secs=14, change=None):
+            """Сумма обоих клиентов посекундно, доля предела. change: (на какой секунде, новый предел)."""
+            t0 = time.time()
+            ps = {who: subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", WORK, X.X_SITE, how, str(secs)], stdout=open(f"{d}/{who}", "w"), stderr=subprocess.DEVNULL) for who, (ns, _) in clients.items()}
+            lims, nxt = [(0, lim)], 0
+            while time.time() - t0 < secs + 1:
+                if change and len(lims) == 1 and time.time() - t0 >= change[0]:
+                    put({**change[2], **{k: change[1] for k in ("rate_up", "rate_down")}})
+                    passes(1)
+                    lims.append((time.time() - t0, change[1]))
+                if time.time() - t0 >= nxt:
+                    passes(1)
+                    nxt = time.time() - t0 + 3
+                time.sleep(0.05)
+            [x.wait(20) for x in ps.values()]
+            up, dn = {}, {}
+            for name in ("EWG", "EPX", "ERV"):
+                for ln in open(f"{d}/{name}").read().splitlines():
+                    t, a, b = ln.split()
+                    if 0 <= float(t) - t0 < secs + 1:
+                        up.setdefault(int(float(t) - t0), {}).setdefault(name, [0, 0])
+                        v = up[int(float(t) - t0)][name]
+                        v[0] += int(a)
+                        v[1] += int(b)
+            for who in ps:
+                for ln in open(f"{d}/{who}").read().splitlines():
+                    t, a = ln.split()
+                    dn.setdefault(int(float(t) - t0), {}).setdefault(who, 0)
+                    dn[int(float(t) - t0)][who] += int(a)
+            at = lambda s: next(v for t, v in reversed(lims) if t <= s)
+            line = lambda get: " ".join(f"{get(s) * 8e-6 / at(s):.2f}" for s in range(1, secs))
+            plan = (getattr(eng, "rbal_plan", None) or {}).get("r_shx") or {}
+            msg = f"EH {what}, {how}, предел {' → '.join(str(v) + f' (с {t:.0f} с)' * bool(t) for t, v in lims)} Мбит/с, кто где {plan}:"
+            ok = []
+            if "down" in how:
+                f = lambda s: sum(dn.get(s, {}).values())
+                per = {who: sum(dn.get(s, {}).get(who, 0) for s in range(4, secs)) * 8e-6 / (secs - 4) for who in ps}
+                msg += f"\n   к клиентам, доля предела по секундам: {line(f)}; по клиентам {({k: round(v, 1) for k, v in per.items()})}"
+                ok.append(sum(f(s) * 8e-6 / at(s) for s in range(4, secs)) / (secs - 4))
+            if "up" in how or "udp" in how:
+                f = lambda s: sum(sum(v) for v in up.get(s, {}).values())
+                per = {n: [round(sum(up.get(s, {}).get(n, [0, 0])[i] for s in range(4, secs)) * 8e-6 / (secs - 4), 1) for i in (0, 1)] for n in ("EWG", "EPX", "ERV")}
+                msg += f"\n   от клиентов, доля предела по секундам: {line(f)}; по выходам [TCP, UDP] {per}"
+                ok.append(sum(f(s) * 8e-6 / at(s) for s in range(4, secs)) / (secs - 4))
+            print(msg, flush=True)
+            return ok
+
+        L = 8.0
+        for what, bal in (("WireGuard + SOCKS5", ["ul6", "ul7"]), ("обратный + SOCKS5", ["ul8", "ul7"]), ("WireGuard + обратный", ["ul6", "ul8"]), ("все три", ["ul6", "ul7", "ul8"])):
+            rule = {"outbound": "up:" + bal[0], "balance": bal, "balance_fb": "block"}
+            put({**rule, "rate_up": L, "rate_down": L})
+            for _ in range(5):
+                passes(1)
+                time.sleep(1)
+            for how in ("down", "up", "udp", "down+up", "up+udp"):
+                ok = measure(what, how, L)
+                check(f"{what}, {how}: среднее 0,8–1,15 предела", all(0.8 <= x <= 1.15 for x in ok), str([round(x, 2) for x in ok]))
+        rule = {"outbound": "up:ul6", "balance": ["ul6", "ul7"], "balance_fb": "block"}
+        for a, b in ((8.0, 32.0), (32.0, 8.0), (8.0, 2.0)):
+            put({**rule, "rate_up": a, "rate_down": a})
+            for _ in range(4):
+                passes(1)
+                time.sleep(1)
+            measure("предел меняют на ходу", "down+up", a, secs=18, change=(7, b, rule))
+        print("EH учёт: правило", json.dumps({k: v for k, v in eng.traffic.rules.items() if "shx" in k})[:300], flush=True)
+        check("eshare: стенд дошёл до конца", True)
+    finally:
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"], lists=was["lists"]))
+        passes(3)
+        down(site_ns, clients, [w, p, r], procs)
+
+
 def users_port(eng):
     from app import awgserver
     try:
@@ -265,7 +434,7 @@ def users_port(eng):
         return 0
 
 
-CASES = {"lim": lim, "ports": ports, "rlim": rlim}
+CASES = {"lim": lim, "ports": ports, "rlim": rlim, "eshare": eshare}
 
 
 def run_container(results, eng, passes, site_ns, site_gw, clients, kind, wg, second):

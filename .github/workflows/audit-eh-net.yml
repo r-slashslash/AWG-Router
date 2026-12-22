@@ -2,10 +2,10 @@
 # (tests/container_e2e.py router, tests/host_e2e.py) — крючок audit/shch2/patch.py ставится только на машине стенда.
 # Какие задания идут — слово в сообщении коммита: «go:<id>,<id>;» (список — audit/shch2/jobs.json). Случай — поле case (SHCH).
 # Удалить с веткой audit-tmp-shch-2-net.
-name: audit-shch2
+name: audit-eh-net
 on:
   push:
-    branches: [audit-tmp-shch-r2-net]
+    branches: [audit-tmp-eh-net]
 permissions:
   contents: read
 jobs:
