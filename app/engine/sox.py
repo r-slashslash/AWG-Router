@@ -337,6 +337,28 @@ class SoxMixin:
                 log.info("SOCKS5 exits: no answer to %s: %s", msg.get("op"), e)
             return None
 
+    _lost_seen: tuple = (None, {})            # (запуск программы, что она говорила в прошлый раз)
+    _lost_outs: dict = {}                     # {(адрес клиента, интерфейс выхода): байт} — вычесть из трафика выходов
+    _lost_rules: dict = {}                    # {(адрес клиента, номер правила): байт} — и правил
+
+    def _sox_lost(self, st: dict) -> None:
+        """Сколько UDP от клиентов программа выбросила с прошлого раза (сверх предела скорости, прокси без UDP): ядро считает пакеты
+        клиента на входе, ещё до неё, и в трафик и месячный лимит шло то, что никуда не ушло (Щ2.12)."""
+        got = self.sox_ask({"op": "lost"}, quiet=True) if self.sox else None
+        if not got or not isinstance(got.get("lost"), list):
+            return
+        num = {u["id"]: f"{config.IFACE_PREFIX}{u['num']}" for u in st["upstreams"]}
+        now = {(ip, uid, slot): n for ip, uid, slot, n in got["lost"]}
+        was = self._lost_seen[1] if self._lost_seen[0] == got["born"] else {}
+        self._lost_seen = (got["born"], now)
+        outs, rules = dict(self._lost_outs), dict(self._lost_rules)
+        for (ip, uid, slot), n in now.items():
+            if (n := n - was.get((ip, uid, slot), 0)) > 0:
+                for d, k in ((outs, (ip, num.get(uid))), (rules, (ip, slot))):
+                    if k[1] is not None:
+                        d[k] = d.get(k, 0) + n
+        self._lost_outs, self._lost_rules = outs, rules
+
     def _sox_input(self, t: system.Target, op: str) -> None:
         """Входящие соединения программы в файрволе хоста (input_rule)."""
         input_rule(t, op)

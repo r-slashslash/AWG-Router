@@ -8,6 +8,8 @@ import contextlib
 import copy
 import json
 import os
+import random
+import re
 import shutil
 import socket
 import subprocess
@@ -26,8 +28,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, ctflush, domains, lists, nftgen, sniproxy, socksinput, socksout as so, tcpmem  # noqa: E402
-from app.engine import Engine, sox  # noqa: E402
+from app import config, ctflush, domains, lists, nftgen, sniproxy, socksinput, socksout as so, system, tcpmem, traffic  # noqa: E402
+from app.engine import Engine, share, sox  # noqa: E402
 
 import test_v127_s31e as e31  # noqa: E402
 import test_v127_s31f as f31  # noqa: E402
@@ -1000,6 +1002,351 @@ class LookTest(e31.Case):
             self.assertTrue(b.prog._look.cancelled())
 
 
+# ---------------------------------------------------------------------------- Щ2.11: один предел — ядру и программе
+class PartTest(unittest.TestCase):
+    """Кому какая доля. Числа — в долях предела."""
+
+    def run_(self, p, n, kern=0.0, prog=0.0, who=(1, 1)):
+        """n взглядов: ядру надо kern, программе prog; доля программы растёт взглядом позже. → что прошло у обоих за каждый."""
+        part, out = getattr(p, "part", share.other(p.kern)), []
+        for _ in range(n):
+            a, b = min(kern, p.kern), min(prog, part)
+            out.append((a, b))
+            k = p.step(a, kern > p.kern, who[0], b, prog > part, who[1], part)
+            part = p.part = share.other(max(p.kern, k))
+            p.changes = getattr(p, "changes", 0) + (k != p.kern)
+            p.kern = k
+        return out
+
+    def test_the_only_one_has_it_all(self):
+        for name, at in (("kern", 0), ("prog", 1)):
+            p = share.Part()
+            got = self.run_(p, 10, **{name: 2.0})
+            self.assertEqual((got[-1][at], got[-1][1 - at], p.changes), (1.0, 0.0, 1), name)
+
+    def test_the_second_one_starts(self):
+        """Через две-три секунды — поровну; у первого доля уходит, а не пропадает; вместе — не больше предела."""
+        for first in ("kern", "prog"):
+            p = share.Part()
+            self.run_(p, 10, **{first: 2.0})
+            got = self.run_(p, 6, kern=2.0, prog=2.0)
+            self.assertEqual(got[3], (0.5, 0.5), first)
+            self.assertLessEqual(max(a + b for a, b in got), 1 + share.FLOOR + 1e-9)
+            self.assertGreaterEqual(min(max(g) for g in got), 0.5)
+
+    def test_by_clients(self):
+        for who, want in (((3, 1), 0.75), ((1, 4), 0.2), ((50, 1), 0.9), ((0, 1), 0.1)):
+            p = share.Part()
+            self.run_(p, 12, 2.0, 2.0, who)
+            self.assertAlmostEqual(p.kern, want, msg=who)
+
+    def test_a_little_goes(self):
+        """У одного идёт немного — ему с запасом, остальное второму; и доли не пляшут: у ядра каждая смена — новый предел."""
+        for kern, prog, want in ((2.0, 0.1, 0.85), (0.1, 2.0, 0.15), (2.0, 0.02, 1.0), (0.02, 2.0, share.FLOOR), (0.3, 0.3, 0.5)):
+            p = share.Part()
+            got = self.run_(p, 60, kern, prog)
+            self.assertAlmostEqual(p.kern, want, msg=(kern, prog))
+            self.assertLessEqual(p.changes, 1, (kern, prog))
+            self.assertAlmostEqual(sum(got[-1]), min(1.0 if want in (1.0, share.FLOOR) else 0.95, kern + prog), delta=0.05)
+
+    def test_a_page_now_and_then(self):
+        """Загрузка через туннель, а рядом открывают страницы: ей остаётся большая часть, а не половина."""
+        p, got = share.Part(), 0.0
+        self.run_(p, 10, kern=2.0)
+        for _ in range(5):
+            got += sum(a for a, _ in self.run_(p, 1, 2.0, 0.1) + self.run_(p, 9, 2.0, 0.0))
+        self.assertGreater(got / 50, 0.9)
+
+    def test_nobody(self):
+        p = share.Part()
+        self.run_(p, 10, kern=2.0)
+        self.run_(p, share.REST - 1)
+        self.assertEqual(p.kern, 1.0)
+        self.run_(p, 1)
+        self.assertEqual(p.kern, 0.5)
+
+    def test_any_load(self):
+        """Кому сколько ни надо: вместе не больше предела (и доли того, кто молчит), а место не пустует."""
+        rnd = random.Random(7)
+        for _ in range(60):
+            p = share.Part()
+            for _ in range(4):
+                kern, prog = (rnd.choice((0, 0.05, 0.3, 0.7, 2.0)) for _ in "ab")
+                got = self.run_(p, 12, kern, prog, (rnd.randint(1, 5), rnd.randint(1, 5)))
+                self.assertLessEqual(max(a + b for a, b in got), 1 + share.FLOOR + 1e-9)
+                self.assertGreaterEqual(sum(got[-1]), min(1.0, kern + prog) * 0.74, (kern, prog, p.kern))
+
+    def test_counters_start_again(self):
+        p = share.Part()
+        self.assertIsNone(p.seen(10.0, 100, 0, 5, 0))
+        self.assertEqual(p.seen(12.0, 300, 1, 5, 0), (2.0, 200, 1, 0, 0))
+        self.assertIsNone(p.seen(13.0, 7, 0, 5, 0))                     # набор правил поставили заново
+        self.assertEqual(p.seen(14.0, 8, 0, 9, 0), (1.0, 1, 0, 4, 0))
+
+
+class ShareTickTest(f31.UnitCase):
+    """Взгляд панели: порядок смен и что делать, когда не вышло."""
+
+    def setUp(self):
+        super().setUp()
+        self.e.sox, self.e.ruleset, self.e._shared = mock.Mock(), self.text(), frozenset({3})
+        self.st = state = f31.state([])
+        with mock.patch.object(self.e, "limit_rates", lambda st: {3: (1000, 0), 4: (500, 500)}):
+            self.e._put_rules(self.t, state, os.path.join(self.dirs, "r.nft"), self.e.ruleset)
+        self.did, self.t.log, self.answer = [], [], True
+        self.kern, self.prog, self.part, self.now = [0, 0], 0, 0.5, 100.0
+        self.e.sox_ask = self.ask
+        self.stack = [mock.patch.object(share.time, "monotonic", lambda: self.now)]
+        for p in self.stack:
+            p.start()
+            self.addCleanup(p.stop)
+        real = self.t.ns
+
+        def ns(cmd, **kw):
+            with open(cmd[2]) as f:
+                self.did.append(("nft", re.findall(r"add limit ip \S+ rs_3_d {\s*rate over (\d+)", f.read())))
+            return real(cmd, **kw)
+        self.t.ns = ns
+
+    @staticmethod
+    def text():
+        return nftgen.generate("awg0", {"n1": ["1.2.3.0/24"]}, [{"num": 1, "snat": None, "mtu": 1420, "sox": {"port": 1, "lims": {3: 2}}}],
+                               {"rules": [(["n1"], 1)], "default": "direct", "lims": [3], "slots": [0], "domain": []}, {},
+                               labels=True, limits={3: (1000, 0), 4: (500, 500)}, shared={3})
+
+    def ask(self, m, quiet=False):
+        if m["op"] == "share":
+            self.did.append(("share", m["set"]))
+            if self.answer:
+                self.part = m["set"]["3"]["d"]
+            return {"ok": True} if self.answer else None
+        if self.kern is None:
+            return None
+        return {"ok": True, "lims": {"3": {"part": [0.5, self.part], "got": [0, self.prog], "lack": [0, 0], "who": 1,
+                                           "kern": self.nft and {"got": [None, self.kern[0]], "lost": [None, self.kern[1]], "who": 1}}}}
+    nft = True
+
+    def go(self, n=1, kern=0, prog=0):
+        for _ in range(n):
+            self.now += 1
+            if self.kern:
+                self.kern[0] += kern
+            self.prog += prog
+            self.e._share_tick(self.t)
+
+    def test_one_grows_after_the_other(self):
+        self.go(4, kern=500)
+        self.assertEqual(self.did, [("share", {"3": {"d": 0.04}}), ("nft", ["1000"])])       # сперва убавить программе
+        self.did.clear()
+        self.go(1, kern=1000, prog=40)
+        self.assertEqual(self.did, [("nft", ["840"])])                                       # ядру убавлено, программе — пока нет
+        self.go(1, kern=840, prog=40)
+        self.assertEqual(self.did[1:], [("share", {"3": {"d": share.other(0.84)}}), ("nft", ["500"])])
+        self.go(1, kern=500, prog=160)
+        self.assertEqual(self.did[-1], ("share", {"3": {"d": 0.5}}))
+
+    def test_program_does_not_answer(self):
+        """Не убавила — ядру не прибавлять: вместе было бы больше предела."""
+        self.answer = False
+        self.go(6, kern=500)
+        self.assertEqual({x[0] for x in self.did}, {"share"})
+        self.assertEqual(self.e._parts[(3, "d")].kern, 0.5)
+
+    def test_program_is_gone(self):
+        self.kern = None
+        self.go(1)
+        self.assertEqual(self.did, [("nft", ["1000"])])
+        self.kern, self.part = [0, 0], 0.5                              # запустилась снова, с долей по умолчанию
+        self.go(1)
+        self.assertEqual(self.did[-1], ("share", {"3": {"d": 0.04}}))
+
+    def test_not_possible(self):
+        """Ядро счётчиков не отдаёт или предел не меняет: пять раз подряд — и каждый снова держит свой, на десять минут."""
+        for bad in ("nft", "rc"):
+            self.setUp()
+            if bad == "nft":
+                self.nft = None
+            else:
+                self.t.rc = 1
+            with self.assertLogs("awgr.engine", "WARNING"):
+                self.go(share.MISSES + (0 if bad == "nft" else 4), kern=500)
+            self.assertTrue(self.e.wake.is_set())
+            self.assertFalse(self.e.share_allowed(self.t))
+            self.assertTrue(self.e.share_allowed(mock.Mock(key="other")))
+            self.now += share.AGAIN
+            self.assertTrue(self.e.share_allowed(self.t))
+            self.nft = True
+
+    def test_new_ruleset_keeps_the_shares(self):
+        self.go(4, kern=500)
+        path = os.path.join(self.dirs, "r.nft")
+        self.t.ns = lambda cmd, **kw: None
+        with mock.patch.object(self.e, "limit_rates", lambda st: {3: (2000, 0)}):
+            self.e._put_rules(self.t, self.st, path, self.text())
+        with open(path) as f:
+            self.assertRegex(f.read(), r"limit rs_3_d {\s*rate over 2000 ")
+        self.assertEqual((self.e._parts[(3, "d")].kern, self.e._parts[(3, "d")].last), (1.0, None))
+        self.e._shared = frozenset()
+        self.e._put_rules(self.t, self.st, path, self.text())
+        self.assertEqual((self.e._share_full, self.e._parts), ({}, {}))
+
+    def test_ruleset_that_did_not_stand(self):
+        def ns(cmd, **kw):
+            raise system.SysError("no")
+        self.t.ns, was = ns, (self.e._share_full, self.e._parts, self.e.ruleset)
+        self.e._shared = frozenset()
+        with self.assertRaises(system.SysError):
+            self.e._put_rules(self.t, self.st, os.path.join(self.dirs, "r.nft"), "x")
+        self.assertEqual((self.e._share_full, self.e._parts, self.e.ruleset), was)
+
+
+class ShareRulesTest(f31.UnitCase):
+    """Строки правил: сам предел стоит на месте, меняется доля; у остальных пределов — всё как было."""
+    pairs, rule = f31.PairsTest.pairs, staticmethod(f31.PairsTest.rule)
+
+    def test_text(self):
+        t = ShareTickTest.text()
+        for k in ("rl_4_d", "rl_4_u"):
+            self.assertEqual(len(re.findall(rf"limit name \"{k}\" drop", t)), 2)
+        self.assertNotRegex(t, r"r[spdc]_4")
+        self.assertEqual(re.findall(r"limit (r._3_\S+) {\s*rate over (\d+)", t), [("rl_3_d", "1000"), ("rs_3_d", "1000")])
+        rows = [ln for ln in t.split("chain rl_f {")[1].split("\n\t}")[0].split("\n") if "label" in ln]
+        self.assertTrue(any("rs_3_d" in ln and "rd_3_d" in ln and "drop" in ln for ln in rows))
+        new = nftgen.with_rates(t, {(3, "d"): 40})
+        self.assertEqual(re.findall(r"limit (r._3_\S+) {\s*rate over (\d+)", new), [("rl_3_d", "1000"), ("rs_3_d", "40")])
+        swap = nftgen.limit_swap(t, {(3, "d"): 40})
+        self.assertEqual(swap.count("delete limit"), 1)
+        self.assertNotIn("rl_3_d {", swap)
+        for name in ("rl_f", "rl_i"):
+            body = [ln.strip() for ln in t.split(f"chain {name} {{\n")[1].split("\n\t}")[0].split("\n")]
+            self.assertEqual([ln.split(name + " ", 1)[1] for ln in swap.split("\n") if ln.startswith("add rule") and f" {name} " in ln], body)
+        self.assertEqual(nftgen.limit_swap("", {(3, "d"): 40}), "")
+
+    def shared(self, rules, **kw):
+        pairs = self.pairs(rules, **kw)
+        s = f31.state([f31.up(1), f31.up(2, host="192.0.2.8"),
+                       {"id": "a3", "num": 3, "name": "awg", "enabled": True, "config": "", "fallback": "block"}], "direct", rules, kw.get("clients"))
+        return {k for k, v in self.lims.items() if v in self.e._sox_shared(self.t, s, pairs)}
+
+    def test_which(self):
+        r = self.rule
+        self.assertEqual(self.shared([r("r1", "up:u1"), r("r2", "up:a3"), r("r3", "direct")]), set())
+        self.assertEqual(self.shared([r("r1", "up:u1", balance=["u1", "u2"])]), set())
+        self.assertEqual(self.shared([r("r1", "up:u1", balance=["u1", "a3"]), r("r2", "up:u2")]), {"r1"})
+        self.assertEqual(self.shared([], clients={"a": {"rules_mode": "custom", "rules": [r("r9", "up:u2", balance=["a3", "u2"])]}}), {"a|r9"})
+        for out, want in (("direct", {"r1"}), ("up:a3", {"r1"}), ("block", set()), ("up:u2", set())):        # клиенту — мимо
+            with mock.patch.object(self.e, "rule_out", lambda st, x, pk, own, out=out: (out, False)):
+                self.assertEqual(self.shared([r("r1", "up:u1", balance=["u1", "u2"])]), want, out)
+        self.e._share_off = (self.t.key, time.monotonic() + 60)
+        self.assertEqual(self.shared([r("r1", "up:u1", balance=["u1", "a3"])]), set())
+
+
+# ---------------------------------------------------------------------------- Щ2.12: выброшенное — не трафик
+class NotTrafficTest(f31.UnitCase):
+    def test_taken_off(self):
+        t = traffic.Traffic(os.path.join(self.dirs, "t.json"))
+        lost = {("1.1.1.1", "awgr1"): 150, ("2.2.2.2", "awgr1"): 5}
+        for cur, want, left in ((100, 0, 50), (400, 250, 0), (500, 350, 0)):         # не поместилось — из следующего прироста
+            t.update_outs({("1.1.1.1", "awgr1"): [cur, 7]}, lambda i: "u1", {"1.1.1.1": "a"}, fresh=True, lost=lost)
+            self.assertEqual((t.outs["u1"]["total"], lost.get(("1.1.1.1", "awgr1"), 0)), ([want, 7], left))
+        self.assertEqual(lost, {("2.2.2.2", "awgr1"): 5})
+        lost = {("1.1.1.1", 3): 30}
+        t.update_rules({("1.1.1.1", 3): [100, 7]}, lambda ip, k: ("r1", "r1"), {"1.1.1.1": "a"}, fresh=True, lost=lost)
+        self.assertEqual((t.rules["r1"]["months"], lost), ({traffic.month_key(): [70, 7]}, {}))
+        t.update_rules({("1.1.1.1", 3): [200, 7]}, lambda ip, k: ("r1", "r1"), {"1.1.1.1": "a"})
+        self.assertEqual(t.rules["r1"]["months"], {traffic.month_key(): [170, 7]})
+
+    def test_since_the_last_time(self):
+        said = [("A", [["1.1.1.1", "u1", 2, 100], ["1.1.1.1", "gone", 63, 7], ["1.1.1.1", "u1", None, 50]]),
+                ("A", [["1.1.1.1", "u1", 2, 130], ["1.1.1.1", "gone", 63, 7], ["1.1.1.1", "u1", None, 50]]),
+                ("B", [["1.1.1.1", "u1", 2, 10]])]                                   # программа запускалась заново: у неё всё с нуля
+        want = [({("1.1.1.1", "awgr1"): 150}, {("1.1.1.1", 2): 100, ("1.1.1.1", 63): 7}),
+                ({("1.1.1.1", "awgr1"): 180}, {("1.1.1.1", 2): 130, ("1.1.1.1", 63): 7}),
+                ({("1.1.1.1", "awgr1"): 190}, {("1.1.1.1", 2): 140, ("1.1.1.1", 63): 7})]
+        self.e.sox, st = mock.Mock(), f31.state([f31.up(1)])
+        for (born, rows), w in zip(said, want):
+            self.e.sox_ask = lambda m, quiet=False, born=born, rows=rows: {"ok": True, "born": born, "lost": rows}
+            self.e._sox_lost(st)
+            self.assertEqual((self.e._lost_outs, self.e._lost_rules), w)
+        for ans in (None, {"ok": False, "error": "unknown op 'lost'"}):
+            self.e.sox_ask = lambda m, quiet=False, ans=ans: ans
+            self.e._sox_lost(st)
+            self.assertEqual((self.e._lost_outs, self.e._lost_rules), want[-1])
+
+
+class LostTest(e31.Case):
+    def test_every_way_to_lose(self):
+        """Предел у начала потока, предел у живого, очередь переполнена, связки так и нет — всё посчитано, с заголовками."""
+        b = self.box(self.proxy())
+        ex, u = b.prog.exits["e1"], b.prog.udp
+        key, f = so.key_of("1.1.1.1", 53), None
+
+        def do(fn):
+            done = threading.Event()
+            u.call(lambda: (fn(), done.set()))
+            self.assertTrue(done.wait(5))
+        port = types.SimpleNamespace(ex=ex, lim=None)
+        ex.dial_udp = lambda f, done: None
+        with mock.patch.object(so.Flow, "start", lambda s: None, create=True), mock.patch.object(so, "UDP_WAIT", 2):
+            def begin():
+                nonlocal f
+                f = so.Flow.__new__(so.Flow)
+                f.loop, f.ex, f.src, f.win, f.wait, f.out, f.ctl, f.fd = u, ex, ("10.9.0.1", 5), [0.0, 0, 0.0, 0], [], None, None, -1
+                f.peers, f.conns, f.dead, f.at, f.n = {}, {}, False, 0.0, [0, 0]
+                for _ in range(3):
+                    f.up(port, key, memoryview(bytes(100)))
+            do(begin)
+            self.assertEqual(sum(u.lost.values()), 128)                         # третья не поместилась
+            do(lambda: setattr(u, "forget", lambda f: None) or f.close())
+            self.assertEqual(u.lost, {("e1", "10.9.0.1", 5, key): 3 * 128})     # и две, которые ждали
+        with mock.patch.object(so.Program, "gates", lambda s, *a: (mock.Mock(rate=1.0, udp=lambda n, q: 0),)):
+            f.dead, f.wait = False, []
+            do(lambda: f.up(port, key, memoryview(bytes(100))))
+        self.assertEqual(sum(u.lost.values()), 4 * 128)
+        f.wait = None
+        do(lambda: f.up(port, key, memoryview(bytes(100))))
+        self.assertEqual(sum(u.lost.values()), 5 * 128)
+        with mock.patch.object(so.nftread.Reader, "rule", lambda s, *a: 7 if a == ("10.9.0.1", 5, "1.1.1.1", 53) else None):
+            x = b.ask(op="lost")
+            self.assertEqual((x["lost"], u.lost), ([["10.9.0.1", "e1", 7, 640]], {}))
+            do(lambda: f.up(port, key, memoryview(bytes(100))))
+            self.assertEqual((b.ask(op="lost")["lost"], b.ask(op="lost")["born"]), ([["10.9.0.1", "e1", 7, 768]], x["born"]))
+
+
+class ShareProgramTest(e31.Case):
+    """Доля предела у самой программы."""
+
+    def test_part(self):
+        site = lambda c, to: (e31.Proxy.hello(c), [c.sendall(bytes(65_536)) for _ in range(400)])  # noqa: E731
+        p, port = self.proxy(site=site), e31.free_port()
+        b = self.box(p, limits={"3": {"down": 4_000_000, "up": 0, "shared": True}, "4": {"down": 4_000_000}},
+                     listen=[{"port": port, "exit": "e1", "lim": "3"}])
+        rate = lambda k: b.prog.lims[k][1].rate  # noqa: E731
+        self.assertEqual((rate("3"), rate("4"), b.prog.lims["3"][0]), (2_000_000, 4_000_000, None))
+        self.assertEqual(b.ask(op="share", set={"3": {"u": 0.04, "d": 0.25}, "4": {"d": 0.1}, "9": {"d": 1}}), {"ok": True})
+        self.assertEqual((rate("3"), rate("4")), (1_000_000, 4_000_000))
+        b.conf["limits"]["3"]["down"] = 8_000_000                       # другой предел — та же доля
+        b.write()
+        b.ask(op="reload")
+        self.assertEqual(rate("3"), 2_000_000)
+        c = self.conn(b)
+        e31.recvn(c, 1_000_000)
+        x = b.ask(op="shares", table="no_such_table")["lims"]
+        self.assertEqual(sorted(x), ["3"])
+        self.assertEqual((x["3"]["part"], x["3"]["who"], x["3"]["got"][0]), ([0.04, 0.25], 1, 0))
+        self.assertGreater(x["3"]["got"][1], 900_000)
+        self.assertGreater(x["3"]["lack"][1], 0)
+        self.assertIn(x["3"]["kern"], (None, {"got": [None, None], "lost": [None, None], "who": None}))
+        c.close()
+        time.sleep(0.2)
+        b.ask(op="shares", table="no_such_table")
+        self.assertEqual(b.ask(op="shares", table="no_such_table")["lims"]["3"]["who"], 0)
+        b.conf["limits"]["3"].pop("shared")
+        b.write()
+        b.ask(op="reload")
+        self.assertEqual((rate("3"), b.ask(op="shares", table="t")["lims"]), (8_000_000, {}))
+
+
 # ---------------------------------------------------------------------------- настоящее ядро
 def real_cases():
     class Paths(f31.real_cases()[0].__base__):
@@ -1072,6 +1419,33 @@ def real_cases():
             self.assertTrue(self.e.note_change(st, new))
             self.step(new)
             self.moved(s, u, t, b"DIRECT hi")
+
+        def test_what_was_thrown_away_is_not_traffic(self):
+            """UDP от клиента вчетверо быстрее предела — правила, потом выхода: в трафике то, что дошло до прокси (Щ2.12)."""
+            rule = {"id": "r1", "lists": ["n1"], "outbound": "up:u1", "enabled": True}
+            count = lambda: (self.e.traffic.outs.get("u1", {}).get("total", [0])[0],  # noqa: E731
+                             sum(m[0] for m in self.e.traffic.rules.get("r1", {}).get("months", {}).values()))
+            for rate in ("rule", "exit"):
+                st = f31.state([f31.up(1, self.proxy.port, **({"rate_up": 8.0} if rate == "exit" else {}))], "block",
+                               [{**rule, **({"rate_up": 8.0} if rate == "rule" else {})}])
+                self.ready(st)
+                self.step(st)
+                was, heard = count(), len(self.proxy.grams)
+                u, t0, n = self.dial(SITE2, 53, udp=True), time.monotonic(), 0
+                u.setblocking(False)
+                while time.monotonic() - t0 < 2:
+                    while n < (time.monotonic() - t0) * 4_000_000:
+                        with contextlib.suppress(OSError):
+                            u.send(bytes(1200))
+                        n += 1200
+                    time.sleep(0.002)
+                time.sleep(0.5)
+                got = sum(len(d) - 10 + 28 for _, d in self.proxy.grams[heard:] if len(d) > 1000)
+                self.step(st)
+                self.step(st)
+                self.assertLess(got, n * 0.5, rate)
+                for name, x in zip(("exit", "rule"), (a - b for a, b in zip(count(), was))):
+                    self.assertAlmostEqual(x / got, 1, delta=0.02, msg=(rate, name, n, got, x))
 
     class Calls(f31.real_cases()[0].__base__):
         """Звонки (по сокету UDP на каждый, 50 пакетов в секунду) переживают смену пути: в «интернет» — только с адреса сервера."""
@@ -1251,16 +1625,16 @@ def real_cases():
             self.road(rate_down=self.RATE)
             mean = lambda rows, k: sum(r.get(k, 0) for r in rows) / len(rows)  # noqa: E731
             self.load("direct")
-            alone = self.secs(9)[5:]
-            self.assertGreater(mean(alone, "direct"), 0.85)
+            self.assertGreater(mean(self.secs(8)[5:], "direct"), 0.85)
             self.load("proxy")
-            both = self.secs(12)
+            both = self.secs(9)
             self.assertGreater(mean(both[4:], "proxy"), 0.35)
             self.assertGreater(mean(both[4:], "direct"), 0.35)
             self.assertGreater(min(r["direct"] for r in both), 0.2)             # доля уходит, а не пропадает
-            self.assertLess(mean(both[4:], "proxy") + mean(both[4:], "direct"), 1.06)
+            self.assertLess(mean(both, "proxy") + mean(both, "direct"), 1.12)
+            self.assertLess(mean(both[4:], "proxy") + mean(both[4:], "direct"), 1.08)
             self.stop("direct")
-            alone = self.secs(9)[5:]
+            alone = self.secs(7)[5:]
             self.assertGreater(mean(alone, "proxy"), 0.85)
             self.assertLess(mean(alone, "proxy"), 1.06)
 

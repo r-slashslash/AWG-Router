@@ -39,6 +39,7 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
   {"op": "reload"} → {"ok": true, "cut": N, "failed": {порт: ошибка}} или {"ok": false, "error"};
   {"op": "stats"} → {"ok": true, "exits": {id: {"up", "down" — байт с запуска, "tcp", "udp" — открыто, "fails", "error",
       "error_age", "burst"}}, "ports": [порты], "conf": отпечаток файла, …};
+  {"op": "lost"} → {"ok": true, "born", "lost": [[клиент, выход, номер правила | null, байт]]} — Program.losses;
   {"op": "shares", "table": таблица nftables} и {"op": "share", "set": {номер: {"u" | "d": доля}}} — предел, общий с ядром: Program.shares;
   {"op": "conns", "clients": [адрес], "after": строка} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт
       сайта], …], "more": есть ли ещё} — по порядку, не больше CONNS_PART за раз; дальше — "after": последняя строка (Щ2.03); без
@@ -127,6 +128,7 @@ SPOOFS = 1024                     # сокетов с адресами сайт�
 UDP_BUF = 4 << 20
 QUIET_SECS, QUIET_PART = 0.25, 8  # тихий поток UDP: за столько — не больше такой части предела
 CTL_SECS, CTL_MAX = 5.0, 262_144
+LOST_ASK = 2000                   # у скольких потоков за раз узнавать правило: у остальных — только выход
 CONNS_PART = 4000                 # соединений в одном ответе "conns": ответ целиком не поместился бы у панели (Щ2.03)
 HAND_MAX = 131_072                # сообщение посредника: строка JSON и первые байты клиента (до 64 КБ)
 HAND_EVERY = 1.0                  # как часто говорить ему, сколько прошло и что кончилось
@@ -443,8 +445,9 @@ class Pump:
 
     def repay(self, n: int) -> None:
         """Прошло n: взятое у первого предела вперёд — назад; и чьё это — каждому пределу."""
-        for g in self.gates:
-            g.who.add(self.s.client)
+        if n:
+            for g in self.gates:
+                g.who.add(self.s.client)
         if self.lent:
             self.lent[0].take(n - self.lent[1])
             self.lent = None
@@ -1251,7 +1254,10 @@ class Batch:
             iov[2 * i + 1] = n + hl
             tot += n
         if c.gates[0]:
+            had, was = k, tot
             k, tot = f.cut(c.gates[0], 0, [ln[16 * i + 14] for i in range(k)], tot)
+            if k < had:
+                f.loop.lose(f, c.key, had - k, was - tot)
         self.send(f.fd, self.up_s, k)
         f.moved(0, tot, k)
 
@@ -1381,11 +1387,13 @@ class Flow:
 
     def up(self, port: "Port", key: bytes, data: memoryview) -> None:
         """Датаграмма клиента с общего сокета: начало потока, редкие собеседники."""
-        if self.wait is None and self.out is None:
-            return                            # прокси связку не дал
         n = len(data)
+        if self.wait is None and self.out is None:
+            self.loop.lose(self, key, 1, n)
+            return                            # прокси связку не дал
         gates = self.ex.prog.gates(port.ex, port.lim, 0)
         if gates and self.cut(gates, 0, [n], n)[0] < 1:
+            self.loop.lose(self, key, 1, n)
             return
         p = self.peers.get(key)
         if p is None:
@@ -1399,6 +1407,8 @@ class Flow:
                 pkt = b"\0\0\0" + key + bytes(data)
                 self.wait.append(pkt)
                 self.loop.held += len(pkt)
+            else:
+                self.loop.lose(self, key, 1, n)
         else:
             self.put(b"\0\0\0" + key + bytes(data))
             if p[0] >= UDP_LIVE and key not in self.conns and len(self.conns) < UDP_CONNS:
@@ -1415,6 +1425,9 @@ class Flow:
         if self.dead:
             return
         self.dead = True
+        for p in self.wait or ():             # связки так и не дождались
+            hl = 10 if p[3] == 1 else 22
+            self.loop.lose(self, p[3:hl], 1, len(p) - hl)
         self.unwait()
         self.loop.forget(self)
         for c in list(self.conns.values()):
@@ -1473,8 +1486,17 @@ class UdpLoop(threading.Thread):
         self.batches: dict[int, Batch] = {}
         self.held, self.alive, self.over = 0, time.monotonic(), False
         self.cuts = 0                         # сокетов живых потоков закрыто по просьбе панели
+        self.mu = threading.Lock()
+        self.lost: dict[tuple, int] = {}      # (выход, адрес и порт клиента, куда) → байт от клиента, которые дальше не пошли (lose)
         self.buf = memoryview(bytearray(65_536))
         self.on(self.wake, self.calls)
+
+    def lose(self, f: "Flow", key: bytes, k: int, n: int) -> None:
+        """k датаграмм клиента (n байт) выброшены — пределом или потому, что прокси связку не дал. Ядро их уже посчитало в его трафик,
+        вместе с заголовками IP и UDP: панель вычтет (Щ2.12)."""
+        x = (f.ex.uid, *f.src[:2], key)
+        with self.mu:
+            self.lost[x] = self.lost.get(x, 0) + n + k * (28 if key[0] == 1 else 48)
 
     def batch(self, hl: int) -> Batch:
         b = self.batches.get(hl)
@@ -1716,6 +1738,7 @@ class Program:
         self.lims: dict[str, list] = {}       # номер → [Fair от клиентов, Fair к клиентам]
         self.parts: dict[str, list] = {}      # номер общего с ядром предела → наша доля [от клиентов, к клиентам]
         self.nft: tuple = ("", None)          # (таблица, nftread.Reader)
+        self.lost: dict[tuple, int] = {}      # (клиент, выход, номер правила | None) → байт UDP от него выброшено с запуска (Щ2.12)
         self.ports: dict[tuple, Port] = {}
         self.clients: dict[str, int] = {}     # адрес клиента → его соединений
         self.count = 0                        # соединений всего
@@ -2041,6 +2064,23 @@ class Program:
                                        "lost": [w and nft.counter(f"rd_{k}_{w}") for w in on], "who": nft.count(f"rc_{k}")}}
         return {"ok": True, "lims": out}
 
+    def losses(self) -> dict:
+        """Сколько UDP от клиентов выброшено с запуска: [[клиент, выход, номер правила, байт], …]. Номер правила — из метки соединения в
+        conntrack (её ставят правила nftables, по ней ядро и считает); записи уже нет — null."""
+        with self.udp.mu:
+            new, self.udp.lost = self.udp.lost, {}
+        ct = None
+        if new:
+            with contextlib.suppress(OSError):
+                ct = nftread.Reader()
+        for i, ((uid, ip, port, key), n) in enumerate(new.items()):
+            slot = ct.rule(ip, port, *of_key(key)) if ct is not None and i < LOST_ASK else None
+            k = (ip, uid, slot)
+            self.lost[k] = self.lost.get(k, 0) + n
+        if ct is not None:
+            ct.close()
+        return {"ok": True, "born": self.born, "lost": [[*k, n] for k, n in self.lost.items()]}
+
     def share(self, want: dict) -> dict:
         """Новые доли: {номер: {"u" | "d": доля}}."""
         for k, ways in want.items():
@@ -2173,6 +2213,8 @@ class Program:
             return self.shares(str(req.get("table") or ""))
         if op == "share":
             return self.share(req["set"])
+        if op == "lost":
+            return self.losses()
         if op == "conns":
             rows, after = self.conns(req.get("clients") or []), req.get("after")
             rows = rows[bisect.bisect_right(rows, after):] if after else rows

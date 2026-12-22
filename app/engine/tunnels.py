@@ -1113,6 +1113,7 @@ class TunnelsMixin:
         if self.acct_state == "off" and self._acct_key == t.key and now < self._acct_retry:
             return
         fresh = False
+        self._sox_lost(st)                    # раньше счётчиков ядра: выброшенное программой в них уже есть
         p = t.ns(["nft", "-j", "list", "table", "ip", nftgen.ACCT_TABLE], check=False, timeout=20)
         counters, data = None, {}
         if p.returncode == 0:
@@ -1135,6 +1136,7 @@ class TunnelsMixin:
                 self._acct_key, self._acct_retry = t.key, now + 3600
                 return
             counters, fresh = {}, True
+            self._lost_outs = {}
         self.acct_state, self.acct_error, self._acct_key = "ok", None, t.key
         self._acct_sox(t, data if not fresh else {}, now)
         by_num = {u["num"]: u["id"] for u in st["upstreams"]}
@@ -1145,7 +1147,7 @@ class TunnelsMixin:
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic())
+        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost_outs)
 
     def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
         """Есть выход SOCKS5 — в таблице учёта и его цепочки (nftgen.acct_sox): его соединения кончаются на самом сервере."""
@@ -1229,10 +1231,10 @@ class TunnelsMixin:
                 return
             self._racct_slots = want
             if counters is None:
-                counters = {}
+                counters, self._lost_rules = {}, {}
         self.racct_state = "ok"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic())
+        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost_rules)
 
     @staticmethod
     def quota_target(u: dict) -> str | None:

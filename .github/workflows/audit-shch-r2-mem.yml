@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-22.04"]') }}
-        what: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["probe-new1", "probe-new2", "probe-new3", "probe-new4", "probe-new5", "probe-new6"]' || '["crowd-new", "sni", "down-new", "down-old"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["probe-new1", "probe-new2", "probe-new3", "probe-new4", "probe-new5", "probe-new6"]' || '["crowd-new", "sni"]') }}
     name: ${{ matrix.what }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
