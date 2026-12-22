@@ -1,0 +1,644 @@
+# Части 3–6: пределы, приветствие, память, взгляд
+=== b01 долг за время, когда шёл один
+file: app/socksout.py
+--- anchor
+            self.half = max(-self.slack, self.half - n) 
+--- repl
+            self.half -= n 
+=== b02 возврат доли UDP не делается
+file: app/socksout.py
+--- anchor
+                self.half = min(self.slack, self.half + n)
+--- repl
+                pass
+=== b03 возврат без верхней границы предела
+file: app/socksout.py
+--- anchor
+                self.tokens = min(self.burst, self.tokens + n)
+--- repl
+                pass
+=== b04 возвращается только своё, а не отброшенное следующим
+file: app/socksout.py
+--- anchor
+        for g, can in took:                   # у каждого — ровно то, что прошло все
+            g.back(can - tot)
+--- repl
+        g, can = took[-1]
+        g.back(can - tot)
+=== b05 сброс на пачку — неудача соединения
+file: app/socksout.py
+--- anchor
+        if self.stage == "burst":
+            self.steps()
+        else:
+            self.fail(why)
+--- repl
+        if self.stage == "burst" and len(self.buf) >= 2:
+            self.steps()
+        else:
+            self.fail(why)
+=== b06 один сброс — и всегда по шагам
+file: app/socksout.py
+--- anchor
+BURST_MISSES = 3 
+--- repl
+BURST_MISSES = 1 
+=== b07 начатые вместе — разные разы
+file: app/socksout.py
+--- anchor
+        if began > self.missed_at:
+--- repl
+        if True:
+=== b08 молчание не ждётся по часам
+file: app/socksout.py
+--- anchor
+        if self.say(data) and self.burst and not self.ex.tardy:
+--- repl
+        if self.say(data) and False:
+=== b09 поздний прокси — как молчащий
+file: app/socksout.py
+--- anchor
+                self.ex.tardy = True 
+--- repl
+                self.ex.tardy = False 
+=== b10 удача не сбрасывает счёт
+file: app/socksout.py
+--- anchor
+            self.ex.proved, self.ex.misses = LOOP.time(), 0
+--- repl
+            self.ex.proved = LOOP.time()
+=== b11 новый прокси — со старым счётом
+file: app/socksout.py
+--- anchor
+                if not same:
+                    ex.strange()
+--- repl
+                pass
+=== b12 панель: раз — и по шагам
+file: app/engine/tunnels.py
+--- anchor
+BURST_ODD = 2 
+--- repl
+BURST_ODD = 1 
+=== b13 панель: счёт не сбрасывается
+file: app/engine/tunnels.py
+--- anchor
+r.burst_odd + 1 if learned is None else 0
+--- repl
+r.burst_odd + 1 if learned is None else r.burst_odd
+=== b14 панель: никогда
+file: app/engine/tunnels.py
+--- anchor
+learned = False if r.burst_odd >= BURST_ODD else learned
+--- repl
+pass
+=== b15 чужой процесс — свой
+file: app/socksout.py
+--- anchor
+        return peer_uid(c) in (0, os.geteuid())
+--- repl
+        return True
+=== b16 пауза никогда
+file: app/tcpmem.py
+--- anchor
+    return None if misses < MISSES else min(
+--- repl
+    return None if True else min(
+=== b17 пауза без верхней границы
+file: app/tcpmem.py
+--- anchor
+min(NAP_MAX, NAP * 2 ** min(misses - MISSES, 8))
+--- repl
+NAP * 2 ** min(misses - MISSES, 8)
+=== b18 выходы: без паузы
+file: app/socksout.py
+--- anchor
+        pause = tcpmem.nap(self.miss)
+--- repl
+        pause = None
+=== b19 вход: без паузы
+file: app/socksinput.py
+--- anchor
+        pause = tcpmem.nap(self.miss)
+--- repl
+        pause = None
+=== b20 посредник: без паузы
+file: app/sniproxy.py
+--- anchor
+                        if (pause := tcpmem.nap(miss)) is None:
+--- repl
+                        if (pause := None) is None:
+=== b21 выходы: таймер паузы переживает соединение
+file: app/socksout.py
+--- anchor
+        if self.nap is not None:
+            self.nap.cancel()
+            self.nap = None
+--- repl
+        pass
+=== b22 вход: таймер паузы переживает соединение
+file: app/socksinput.py
+--- anchor
+        if self.nap is not None:
+            self.nap.cancel()
+            self.nap = None
+--- repl
+        pass
+=== b23 прошло — счёт пауз не сброшен (выходы)
+file: app/socksout.py
+--- anchor
+        if was:
+            self.miss = 0
+        if self.blocked:
+--- repl
+        if self.blocked:
+=== b24 взгляда нет
+file: app/socksout.py
+--- anchor
+        self._look = LOOP.call_later(LOOK_EVERY, self.look)
+        return failed
+--- repl
+        return failed
+=== b25 взгляд один раз
+file: app/socksout.py
+--- anchor
+        self._look = LOOP.call_later(LOOK_EVERY, self.look)
+        for ex in
+--- repl
+        for ex in
+=== b26 взгляд рвёт живых
+file: app/socksout.py
+--- anchor
+if p.blocked and s.lost is None and gone(p.src)
+--- repl
+if p.blocked and s.lost is None
+=== b27 взгляд переживает программу
+file: app/socksout.py
+--- anchor
+        for h in filter(None, (self._beat, self._look)):
+--- repl
+        for h in filter(None, (self._beat,)):
+=== b28 малый запас никогда
+file: app/socksout.py
+--- anchor
+        if self.prog.ceil.share() < tcpmem.KEEP:
+--- repl
+        if False:
+=== b29 малый запас навсегда
+file: app/socksout.py
+--- anchor
+            if p.slim and rate > SLIM_FAST:
+--- repl
+            if False:
+=== b30 обещанное не считается
+file: app/tcpmem.py
+--- anchor
+        given = sum(max(used, buf, self.let.get(sk, (0,))[0]) for sk, used, buf in flows)
+--- repl
+        given = sum(used for sk, used, buf in flows)
+=== b31 молчащие стороны считаются
+file: app/tcpmem.py
+--- anchor
+ and (used or any(self.idle[sk][4:6]))]
+--- repl
+]
+=== b32 окно, которое не мешает, растёт
+file: app/tcpmem.py
+--- anchor
+needs[sk] <= buf <= spare and self._back(sk) and self._set(sk, 0, buf)
+--- repl
+False
+=== b33 старое ядро запирается
+file: app/tcpmem.py
+--- anchor
+needs[sk] <= buf <= spare and self._back(sk) and
+--- repl
+needs[sk] <= buf <= spare and
+=== b34 старое ядро: открытое запирается без нужды
+file: app/tcpmem.py
+--- anchor
+        if was and (size < was or self._back(sk)) and
+--- repl
+        if was and
+=== b35 молчащая толпа отнимает всё
+file: app/tcpmem.py
+--- anchor
+        room = max(room - sunk, self.low * RESERVE)
+--- repl
+        room = max(room - sunk, 1)
+=== b36 молчащие делят со всеми
+file: app/tcpmem.py
+--- anchor
+            still = t0 - self.alive.setdefault(s, t0) >= HOLD 
+--- repl
+            still = False 
+=== b37 молчащие — сразу
+file: app/tcpmem.py
+--- anchor
+            still = t0 - self.alive.setdefault(s, t0) >= HOLD 
+--- repl
+            still = not went 
+=== b38 нужное окно — без дороги
+file: app/tcpmem.py
+--- anchor
+        return max(SMALL, WINDOWS * rate * (x[6] + STALL))
+--- repl
+        return SMALL
+=== b39 нужное — по нынешнему мигу
+file: app/tcpmem.py
+--- anchor
+        rate = max(took / dt, x[5])
+--- repl
+        rate = took / dt
+=== b40 дорогу спрашивать каждый раз
+file: app/tcpmem.py
+--- anchor
+        if x[6] is None:  
+--- repl
+        if True:  
+=== b41 окно к прокси растёт, когда не мешает
+file: app/tcpmem.py
+--- anchor
+needs[sk] if buf < needs[sk] and not over else 0)
+--- repl
+needs[sk] if not over else 0)
+=== b42 прежний размер — выдуманный
+file: app/tcpmem.py
+--- anchor
+            self.tight[(sk, 0)] = was
+
+--- repl
+            self.tight[(sk, 0)] = ROOMY * 4
+
+=== b43 открытым толпой — обычные окна
+file: app/tcpmem.py
+--- anchor
+max(2 * L_MIN, each / 2)) if each < ROOMY else was
+--- repl
+max(2 * L_MIN, each / 2)) if False else was
+=== b44 соединение закрыто, а помнится
+file: app/tcpmem.py
+--- anchor
+        self.alive.pop(s, None)
+
+--- repl
+
+=== b45 растёт сразу всё
+file: app/tcpmem.py
+--- anchor
+                size = min(size, buf + self.grant) 
+--- repl
+                size = size 
+=== b46 тесно — считать, как не тесно
+file: app/tcpmem.py
+--- anchor
+        self._crowd(rows, room, dt) if self.each < ROOMY else self._few(rows, room)
+--- repl
+        self._few(rows, room)
+=== b47 новое окно растёт до просмотра
+file: app/tcpmem.py
+--- anchor
+size < was or self._back(sk)
+--- repl
+size < was
+=== b48 новые не считаются в просмотре
+file: app/tcpmem.py
+--- anchor
+        each = room / max(1, self.busy, self._new())
+--- repl
+        each = room / max(1, self.busy)
+=== b49 новые — навсегда
+file: app/tcpmem.py
+--- anchor
+            self.fresh.popleft()
+--- repl
+            break
+=== b50 первый просмотр — как обычно
+file: app/tcpmem.py
+--- anchor
+SOON if self.fresh else EVERY, self.tick
+--- repl
+EVERY, self.tick
+=== b51 стихло, а просмотры идут
+file: app/tcpmem.py
+--- anchor
+        if todo:                      #
+--- repl
+        if todo or self.tight:        #
+=== b52 стихло — просмотра больше нет, счёт прежний
+file: app/tcpmem.py
+--- anchor
+        if todo:                      #
+--- repl
+        if self.big or self.hot:      #
+=== c01 один качает — половина
+file: app/engine/share.py
+--- anchor
+        if busy[0] and self.calm[1] >= CALM:
+--- repl
+        if False:
+=== c02 качает один SOCKS5 — половина
+file: app/engine/share.py
+--- anchor
+        if busy[1] and self.calm[0] >= CALM:
+--- repl
+        if False:
+=== c03 второй начал — доли те же
+file: app/engine/share.py
+--- anchor
+        if all(busy):
+--- repl
+        if False:
+=== c04 поровну, а не по клиентам
+file: app/engine/share.py
+--- anchor
+kern_who / max(1, kern_who + prog_who)
+--- repl
+0.5
+=== c05 одному — всё, хоть качают оба
+file: app/engine/share.py
+--- anchor
+min(MOST, max(1 - MOST, kern_who
+--- repl
+min(1.0, max(0.0, kern_who
+=== c06 доли пляшут на каждой странице
+file: app/engine/share.py
+--- anchor
+BUSY = 0.85 
+--- repl
+BUSY = 0.60 
+=== c07 уменьшать сразу
+file: app/engine/share.py
+--- anchor
+CALM = 3 
+--- repl
+CALM = 0 
+=== c08 стихли — доли прежние
+file: app/engine/share.py
+--- anchor
+            return 0.5 if self.rest >= REST else k
+--- repl
+            return k
+=== c09 счётчики с нуля — огромная скорость
+file: app/engine/share.py
+--- anchor
+any(b < a for a, b in zip(last[1:], n))
+--- repl
+False
+=== c10 программе прибавить сразу
+file: app/engine/share.py
+--- anchor
+            want = other(max(p.kern, new[(j, w)]))
+--- repl
+            want = other(new[(j, w)])
+=== c11 ядру прибавить, хоть программа не убавила
+file: app/engine/share.py
+--- anchor
+            return self._share_miss(t, "SOCKS5 exits: a share is not taken")
+--- repl
+            pass
+=== c12 программы нет — ядру половина
+file: app/engine/share.py
+--- anchor
+                new[(j, w)] = 1.0
+--- repl
+                new[(j, w)] = p.kern
+=== c13 не вышло — пробовать вечно
+file: app/engine/share.py
+--- anchor
+        if self._share_bad >= MISSES:
+--- repl
+        if False:
+=== c14 не вышло — навсегда
+file: app/engine/share.py
+--- anchor
+or time.monotonic() >= self._share_off[1]
+--- repl
+or False
+=== c15 не вышло у одной цели — у всех
+file: app/engine/share.py
+--- anchor
+        return self._share_off[0] != t.key or
+--- repl
+        return not self._share_off[0] or
+=== c16 новый набор — доли забыты
+file: app/engine/share.py
+--- anchor
+{k: self._parts.get(k) or Part() for k in full}
+--- repl
+{k: Part() for k in full}
+=== c17 новый набор — прежние счётчики
+file: app/engine/share.py
+--- anchor
+                p.last = None                             #
+--- repl
+                pass                                      #
+=== c18 набор — без долей
+file: app/engine/share.py
+--- anchor
+nftgen.with_rates(text, self.share_rates(plan))
+--- repl
+text
+=== c19 не встал, а доли новые
+file: app/engine/share.py
+--- anchor
+            t.ns(["nft", "-f", path], timeout=60)
+            self.ruleset = text
+            self._share_full, self._parts = plan
+--- repl
+            self._share_full, self._parts = plan
+            t.ns(["nft", "-f", path], timeout=60)
+            self.ruleset = text
+=== c20 доля вместо предела — секунда лишнего при каждой смене
+file: app/nftgen.py
+--- anchor
+for kind in ("rs", "rl")]
+--- repl
+for kind in ("rs",)]
+=== c21 выброшенное ядром не считается
+file: app/nftgen.py
+--- anchor
+counter name "rd_{j}_{d}" drop
+--- repl
+drop
+=== c22 делятся все пределы
+file: app/nftgen.py
+--- anchor
+                if j not in shared:
+--- repl
+                if False:
+=== c23 правило только в SOCKS5 — тоже делится
+file: app/engine/sox.py
+--- anchor
+                    if eff != "block" and not (isinstance(eff, int) and int(eff) in mine):
+--- repl
+                    if True:
+=== c24 балансировка в туннель не замечена
+file: app/engine/sox.py
+--- anchor
+any(uid not in runs for uid in r["balance"])
+--- repl
+False
+=== c25 выход клиента мимо не замечен
+file: app/engine/sox.py
+--- anchor
+                if j in ours and j not in out:
+--- repl
+                if False:
+=== c26 запрет делить не действует
+file: app/engine/sox.py
+--- anchor
+        if not ours or not self.share_allowed(t):
+--- repl
+        if not ours:
+=== c27 программа: доля забыта при новых настройках
+file: app/socksout.py
+--- anchor
+{k: self.parts.get(k) or [0.5, 0.5] for k in c.shared}
+--- repl
+{k: [0.5, 0.5] for k in c.shared}
+=== c28 программа: доля не действует
+file: app/socksout.py
+--- anchor
+self.lims[k][i].set_rate(self.conf.limits[k][i] * self.parts[k][i])
+--- repl
+pass
+=== c29 программа: не общий — тоже с долей
+file: app/socksout.py
+--- anchor
+                self.shared.add(str(k))
+--- repl
+                pass
+=== c30 программа: общий, а предел целиком
+file: app/socksout.py
+--- anchor
+self.fair(was[i], r[i] * part[i])
+--- repl
+self.fair(was[i], r[i])
+=== c31 программа: клиенты копятся
+file: app/socksout.py
+--- anchor
+                g.who = set()
+--- repl
+                pass
+=== c32 программа: нехватка не видна
+file: app/socksout.py
+--- anchor
+            self.lack += 1
+            self.timer
+--- repl
+            self.timer
+=== d01 выброшенное у живого потока не считается
+file: app/socksout.py
+--- anchor
+            if k < had:
+--- repl
+            if False:
+=== d02 выброшенное в начале потока не считается
+file: app/socksout.py
+--- anchor
+        if gates and self.cut(gates, 0, [n], n)[0] < 1:
+            self.loop.lose(self, key, 1, n)
+--- repl
+        if gates and self.cut(gates, 0, [n], n)[0] < 1:
+=== d03 связки нет — не считается
+file: app/socksout.py
+--- anchor
+        if self.wait is None and self.out is None:
+            self.loop.lose(self, key, 1, n)
+--- repl
+        if self.wait is None and self.out is None:
+=== d04 очередь переполнена — не считается
+file: app/socksout.py
+--- anchor
+            else:
+                self.loop.lose(self, key, 1, n)
+--- repl
+
+=== d05 не дождались связки — не считается
+file: app/socksout.py
+--- anchor
+            self.loop.lose(self, p[3:hl], 1, len(p) - hl)
+--- repl
+            pass
+=== d06 без заголовков
+file: app/socksout.py
+--- anchor
++ n + k * (28 if key[0] == 1 else 48)
+--- repl
++ n
+=== d07 номер правила не узнаётся
+file: app/nftread.py
+--- anchor
+        return (bits & -bits).bit_length() - 1 if bits else None
+--- repl
+        return None
+=== d08 каждый раз — с начала
+file: app/engine/sox.py
+--- anchor
+            if (n := n - was.get((ip, uid, slot), 0)) > 0:
+--- repl
+            if n > 0:
+=== d09 программа новая — прежний счёт
+file: app/engine/sox.py
+--- anchor
+self._lost_seen[1] if self._lost_seen[0] == got["born"] else {}
+--- repl
+self._lost_seen[1]
+=== d10 не поместилось — забыто
+file: app/traffic.py
+--- anchor
+            lost[key] -= n
+--- repl
+            lost[key] = 0
+=== d11 вычитается каждый раз
+file: app/traffic.py
+--- anchor
+            lost[key] -= n
+            if not lost[key]:
+                del lost[key]
+--- repl
+            pass
+=== d12 из правил не вычитается
+file: app/traffic.py
+--- anchor
+lost, (ip, slot))
+--- repl
+None, (ip, slot))
+=== d13 из выходов не вычитается
+file: app/traffic.py
+--- anchor
+lost, (ip, ifn))
+--- repl
+None, (ip, ifn))
+=== b53 окна ядру — без счёта
+file: app/tcpmem.py
+--- anchor
+                if grow is None or self._let(sk, buf, grow):
+--- repl
+                if True:
+=== b54 отпущенное не занимает места, пока не выросло
+file: app/tcpmem.py
+--- anchor
+max(used, buf, self.let.get(sk, (0,))[0])
+--- repl
+max(used, buf)
+=== b55 отпущено — а место за ним навсегда
+file: app/tcpmem.py
+--- anchor
+if x[1] > t0}
+--- repl
+if True}
+=== b56 отпущены, а смотреть не скоро
+file: app/tcpmem.py
+--- anchor
+total > room / 3 or self.let else EVERY
+--- repl
+total > room / 3 else EVERY
+=== b57 не хватило на всех — и запаса не осталось считать
+file: app/tcpmem.py
+--- anchor
+        self.left -= need * OPEN - buf
+
+--- repl
+
