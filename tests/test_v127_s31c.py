@@ -468,7 +468,7 @@ class DirectTest(unittest.TestCase):
         html = node('return [S.routing.rules.map((r) => ruleOutChip(r)), rulesSummary(S.routing.rules, "c", "wg"), insteadChip({ ...S.upstreams[0], fallback: "direct", effective: "direct@' + A1 + '" })];', s)
         self.assertIn("основной адрес", html[0][0])
         self.assertIn(A2, html[0][1])
-        self.assertEqual(html[1].count(A2), 2)                       # у клиента WireGuard — его адрес, а не «основной адрес»
+        self.assertEqual(html[1].count(A2 + "</bdi>"), 2)                  # у клиента WireGuard — его адрес, а не «основной адрес»
         self.assertIn("основной адрес", html[2])
 
     def test_main_marks_in_the_address_block(self):

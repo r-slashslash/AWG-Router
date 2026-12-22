@@ -264,7 +264,7 @@ function ruleOutChip(r, ps = r.protos) {
 }
 const balChip = (html) => `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${html}</span>`;
 function outChip(v, extra = "", ps = undefined) {
-  if (isDirect(v)) return `<span class="line direct">${esc(directName(v, ps))}${extra}</span>`;
+  if (isDirect(v)) { const name = esc(directName(v, ps)); return `<span class="line direct" title="${name}"><bdi>${name}</bdi>${extra}</span>`; }
   if (v === "block") return `<span class="line block">${esc(t("out.block"))}${extra}</span>`;
   if (typeof v === "string" && v.startsWith("up:")) {
     const u = upstreamById(v.slice(3));
