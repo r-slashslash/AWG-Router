@@ -29,7 +29,8 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
    "nets": [подсети клиентов: предел «на один адрес» — только для них, а не для соединений самого сервера],
    "exits": {id: {"ip", "port", "user", "password", "mark": метка сокетов к прокси, "burst": true|false,
                   "up": байт/с от клиентов, "down": к клиентам}},
-   "limits": {номер: {"up", "down"}} — предел правила, один на все выходы,
+   "limits": {номер: {"up", "down", "shared": true}} — предел правила, один на все выходы; shared — он же у ядра, для туннелей и
+       «Напрямую»: программе — доля (parts), какая — решает панель (engine/share.py),
    "listen": [{"port", "exit": id, "lim": номер или null}]}
 У выхода сменился прокси (адрес, логин, метка) или выхода нет — его соединения обрываются; остальные не замечают. Сменился
 предел — соединения остаются.
@@ -38,6 +39,7 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
   {"op": "reload"} → {"ok": true, "cut": N, "failed": {порт: ошибка}} или {"ok": false, "error"};
   {"op": "stats"} → {"ok": true, "exits": {id: {"up", "down" — байт с запуска, "tcp", "udp" — открыто, "fails", "error",
       "error_age", "burst"}}, "ports": [порты], "conf": отпечаток файла, …};
+  {"op": "shares", "table": таблица nftables} и {"op": "share", "set": {номер: {"u" | "d": доля}}} — предел, общий с ядром: Program.shares;
   {"op": "conns", "clients": [адрес], "after": строка} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт
       сайта], …], "more": есть ли ещё} — по порядку, не больше CONNS_PART за раз; дальше — "after": последняя строка (Щ2.03); без
       соединений посредника: их путь решает имя сайта, и смену пути для них считает он сам (Link, "cut");
@@ -76,9 +78,10 @@ import time
 import traceback
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from . import tcpmem
+    from . import nftread, tcpmem
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import nftread  # type: ignore[no-redef]  # noqa: E402
     import tcpmem  # type: ignore[no-redef]  # noqa: E402
 
 VERSION = 1
@@ -252,7 +255,7 @@ class Conf:
         self.tcp_mem = d.get("tcp_mem")
         self.cc = str(d.get("cc") or "")
         self.nets = [ipaddress.ip_network(n) for n in d.get("nets") or ()]
-        self.exits, self.limits, self.listen = {}, {}, {}
+        self.exits, self.limits, self.listen, self.shared = {}, {}, {}, set()
         for uid, e in (d.get("exits") or {}).items():
             user, pw = str(e.get("user") or "").encode(), str(e.get("password") or "").encode()
             if len(user) > 255 or len(pw) > 255:
@@ -262,6 +265,8 @@ class Conf:
                                "rates": (_rate(e.get("up")), _rate(e.get("down")))}
         for k, v in (d.get("limits") or {}).items():
             self.limits[str(k)] = (_rate(v.get("up")), _rate(v.get("down")))
+            if v.get("shared") is True:
+                self.shared.add(str(k))
         for x in d.get("listen") or []:
             lim = None if x.get("lim") is None else str(x["lim"])
             if x["exit"] not in self.exits or lim is not None and lim not in self.limits:
@@ -287,6 +292,8 @@ class Fair:
         self.mu = threading.Lock()
         self.t = time.monotonic()
         self.half = 0.0
+        self.got = self.lack = 0              # байт прошло и сколько раз не хватило (очередь, выброшенная датаграмма) — с начала
+        self.who: set[str] = set()            # чьи — с прошлого вопроса панели (Program.shares)
         self.set_rate(rate)
         self.tokens = self.burst
 
@@ -306,6 +313,7 @@ class Fair:
     def take(self, n: int) -> None:
         with self.mu:
             self.tokens -= n
+            self.got += n
 
     def udp(self, n: int, quiet: bool) -> int:
         """Сколько из n байт UDP пропустить сейчас. Качает и TCP — им поровну (half): иначе UDP, который ни в чём не ждёт, забрал
@@ -315,8 +323,11 @@ class Fair:
             room = self.half if self.timer is not None else self.tokens + self.slack
             if quiet:
                 room = max(room, self.tokens + 3 * self.slack)
-            n = min(n, int(room)) if room > 0 else 0
+            can = min(n, int(room)) if room > 0 else 0
+            self.lack += can < n
+            n = can
             self.tokens -= n
+            self.got += n
             self.half = max(-self.slack, self.half - n)       # шёл один и брал весь предел — долга за это нет (Щ2.08)
             return n
 
@@ -326,6 +337,7 @@ class Fair:
         if n > 0:
             with self.mu:
                 self.tokens = min(self.burst, self.tokens + n)
+                self.got -= n
                 self.half = min(self.slack, self.half + n)
 
     def enter(self, p: "Pump") -> None:
@@ -360,6 +372,7 @@ class Fair:
         finally:
             self.running = False
         if (self.new or self.old) and self.timer is None:
+            self.lack += 1
             self.timer = self.loop.call_later(max(0.001, -self.tokens / self.rate), self.run)
 
     def drop(self) -> None:
@@ -429,6 +442,9 @@ class Pump:
         self.listen()
 
     def repay(self, n: int) -> None:
+        """Прошло n: взятое у первого предела вперёд — назад; и чьё это — каждому пределу."""
+        for g in self.gates:
+            g.who.add(self.s.client)
         if self.lent:
             self.lent[0].take(n - self.lent[1])
             self.lent = None
@@ -1300,6 +1316,7 @@ class Flow:
         quiet, took = self.quiet(i, tot, min(g.rate for g in gates)), []
         for g in gates:
             can = g.udp(tot, quiet)
+            g.who.add(self.src[0])
             took.append((g, can))
             while sizes and tot > can:
                 tot -= sizes.pop()
@@ -1697,6 +1714,8 @@ class Program:
         self.conf = self.read()
         self.exits: dict[str, Exit] = {}
         self.lims: dict[str, list] = {}       # номер → [Fair от клиентов, Fair к клиентам]
+        self.parts: dict[str, list] = {}      # номер общего с ядром предела → наша доля [от клиентов, к клиентам]
+        self.nft: tuple = ("", None)          # (таблица, nftread.Reader)
         self.ports: dict[tuple, Port] = {}
         self.clients: dict[str, int] = {}     # адрес клиента → его соединений
         self.count = 0                        # соединений всего
@@ -1765,6 +1784,8 @@ class Program:
         self.ports = {}
         for h in filter(None, (self._beat, self._look)):
             h.cancel()
+        if self.nft[1] is not None:
+            self.nft[1].close()
         for sk in filter(None, (self._ctl, self._hand)):
             LOOP.remove_reader(sk.fileno())
             sk.close()
@@ -1831,9 +1852,10 @@ class Program:
                 ex.burst = learned            # что прокси не понимает пачку, программа могла узнать и сама
             ex.fair = [self.fair(ex.fair[i], d["rates"][i]) for i in (0, 1)]
         old, self.lims = self.lims, {}
+        self.parts = {k: self.parts.get(k) or [0.5, 0.5] for k in c.shared}
         for k, r in c.limits.items():
-            was = old.pop(k, (None, None))
-            self.lims[k] = [self.fair(was[i], r[i]) for i in (0, 1)]
+            was, part = old.pop(k, (None, None)), self.parts.get(k, (1, 1))
+            self.lims[k] = [self.fair(was[i], r[i] * part[i]) for i in (0, 1)]
         for pair in old.values():
             for g in filter(None, pair):
                 g.drop()
@@ -1995,6 +2017,40 @@ class Program:
                                 "error_age": round(now - ex.error_at) if ex.error else None, "burst": ex.burst}
                           for uid, ex in self.exits.items()}}
 
+    # --- предел, общий с ядром (engine/share.py) ---
+    def shares(self, table: str) -> dict:
+        """Что идёт под общими пределами у нас и у ядра: по сторонам [от клиентов, к клиентам] — сколько прошло и не поместилось с
+        начала, и у скольких клиентов что-то шло. kern — null: счётчиков ядра не прочесть."""
+        if self.nft[0] != table and self.parts:
+            if self.nft[1] is not None:
+                self.nft[1].close()
+            try:
+                self.nft = (table, nftread.Reader(table))
+            except OSError as e:
+                log(f"the kernel's counters: {e}")
+                self.nft = ("", None)
+        nft, out = self.nft[1], {}
+        for k, part in self.parts.items():
+            pair, who = self.lims[k], set()
+            for g in filter(None, pair):
+                who |= g.who
+                g.who = set()
+            on = [w if g else None for w, g in zip("ud", pair)]
+            out[k] = {"part": part, "got": [g.got if g else 0 for g in pair], "lack": [g.lack if g else 0 for g in pair], "who": len(who),
+                      "kern": nft and {"got": [w and nft.counter(f"rp_{k}_{w}") for w in on],
+                                       "lost": [w and nft.counter(f"rd_{k}_{w}") for w in on], "who": nft.count(f"rc_{k}")}}
+        return {"ok": True, "lims": out}
+
+    def share(self, want: dict) -> dict:
+        """Новые доли: {номер: {"u" | "d": доля}}."""
+        for k, ways in want.items():
+            for i, w in enumerate("ud"):
+                if k in self.parts and w in ways:
+                    self.parts[k][i] = min(1.0, max(0.01, float(ways[w])))
+                    if self.lims[k][i]:
+                        self.lims[k][i].set_rate(self.conf.limits[k][i] * self.parts[k][i])
+        return {"ok": True}
+
     # --- дескрипторы кончились ---
     def spare(self) -> None:
         while len(self._spare) < CTL_SPARE:
@@ -2113,6 +2169,10 @@ class Program:
             return self.reload()
         if op == "stats":
             return self.stats()
+        if op == "shares":
+            return self.shares(str(req.get("table") or ""))
+        if op == "share":
+            return self.share(req["set"])
         if op == "conns":
             rows, after = self.conns(req.get("clients") or []), req.get("after")
             rows = rows[bisect.bisect_right(rows, after):] if after else rows

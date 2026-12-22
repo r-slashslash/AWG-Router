@@ -15,7 +15,8 @@ L, не мешает ничто, остальным — не больше L, а 
 читать — прокси дошлёт всё, что обещано. Поэтому в тесноте считается не занятое, а обещанное, и окну положено не больше, чем нужно
 этому соединению: скорость, с которой у него читают, × дорога до прокси (need). Лишнее убирается, а окно, которое не мешает,
 заперто: растёт только то, что мешает, и растит его ядро (запертому больший размер окна не прибавляет — оно стоит на месте).
-Открылась сотня соединений разом — окна сразу малые. Сторона, где ничего не идёт (у загрузки — от клиента), не считается: сотня
+Окно нового
+соединения стоит до первого просмотра, а открылась сотня разом — оно сразу меньше. Сторона, где ничего не идёт (у загрузки — от клиента), не считается: сотня
 таких окон съедала весь запас, хотя не займёт ничего. Соединения, где не идёт ничего совсем (пауза, пропавший телефон), своё уже
 заняли, — остальным делится то, что осталось, но не меньше RESERVE: одна загрузка рядом с толпой не должна стоять из-за неё.
 Доля — половина нижней границы `tcp_mem`, но не больше того, что оставили другие программы сервера (`/proc/net/sockstat`
@@ -26,6 +27,7 @@ L, не мешает ничто, остальным — не больше L, а 
 очередь к нему стоит). Предел ставится на очередь (SO_RCVBUF, SO_SNDBUF) и снимается, когда снова всем хватает."""
 from __future__ import annotations
 
+import collections
 import socket
 import struct
 import time
@@ -54,6 +56,7 @@ EVERY, SOON = 0.1, 0.025          # как часто смотреть, пока
                                   # быстрая сеть кладёт десятки мегабайт
 DUTY = 20                         # и не чаще, чем раз в столько затрат процессора на сам просмотр (тысячи соединений)
 PRESSED, EMPTY = 0.7, 0.3         # очередь занята на столько — соединению мало того, что есть; почти пуста — мешает окно
+FRESH = 0.5                       # столько секунд соединение — новое: сколько их вместе, ещё не видно
 MISSES, NAP, NAP_MAX = 3, 0.05, 0.5     # «готов», а места нет: столько раз подряд — дальше по часам (nap)
 INF = float("inf")
 
@@ -130,7 +133,8 @@ class Ceiling:
         self.total = 0                # занято нашими соединениями в прошлый просмотр
         self.peak = 0
         self.L: float | None = None
-        self.busy = self.fresh = 0    # соединений, где что-то шло, в прошлый просмотр и открытых после него
+        self.busy = 0                 # соединений, где что-то шло, в прошлый просмотр
+        self.fresh: collections.deque = collections.deque()       # когда открылись новые
         self.each = INF               # тесно — сколько приходится на одно соединение, иначе INF
         self.grant = 0.0              # тесно — насколько сейчас может вырасти одна очередь приёма (0 — обещано больше, чем есть)
         self.armed, self.at = False, now()
@@ -144,25 +148,29 @@ class Ceiling:
         self.hot.append(s)
         if not self.armed:
             self.armed, self.at = True, self.now()
-            self.later(EVERY, self.tick)
+            self.later(SOON if self.fresh else EVERY, self.tick)
 
     def share(self) -> float:
         """Сколько приходится на одно соединение вместе с теми, что открылись только что."""
-        return self.low * SHARE / max(1, self.busy + self.fresh)
+        return self.low * SHARE / max(1, self.busy + self._new())
+
+    def _new(self) -> int:
+        """Сколько соединений открылось за последние FRESH секунд."""
+        while self.fresh and self.fresh[0] <= self.now() - FRESH:
+            self.fresh.popleft()
+        return len(self.fresh)
 
     def open(self, sk) -> None:
-        """Соединение с прокси открылось. Вместе с теми, что открылись только что, на сервере тесно — окно сразу малое, растёт по
-        мере надобности (tick): сотня загрузок разом набирала всё, что есть, раньше, чем мы посмотрим, — ядро растит окно вдвое
-        за каждый оборот."""
+        """Соединение с прокси открылось. До первого просмотра его окно не растёт: сотня загрузок разом набирала всё, что есть, раньше,
+        чем мы посмотрим, — ядро растит окно вдвое за каждый оборот, а первые из сотни не знали, что они не одни. Вместе с теми, что
+        открылись только что, на сервере тесно — окно сразу меньше обычного."""
         if not self.recv:
             return
-        self.fresh += 1
-        each = self.share()
-        if each < ROOMY:
-            was = self._size(sk, 0)
-            size = min(was, max(2 * L_MIN, each / 2))
-            if was and (size < was or self._back(sk)) and self._set(sk, 0, int(size)):
-                self.tight[(sk, 0)] = was           # и если размер прежний: само ядро его теперь не растит
+        self.fresh.append(self.now())
+        each, was = self.share(), self._size(sk, 0)
+        size = min(was, max(2 * L_MIN, each / 2)) if each < ROOMY else was
+        if was and (size < was or self._back(sk)) and self._set(sk, 0, int(size)):
+            self.tight[(sk, 0)] = was
 
     def forget(self, s) -> None:
         """Соединение закрывается: его сокетов больше нет."""
@@ -243,11 +251,11 @@ class Ceiling:
         self.total, self.big = total, big
         self.peak = max(self.peak, total)
         room = self.room()
-        self.busy, self.fresh = len(todo), 0
-        each = room / max(1, self.busy)
+        self.busy = len(todo)
+        each = room / max(1, self.busy, self._new())
         self.each = each if each < ROOMY else INF
         self._crowd(rows, room, dt) if self.each < ROOMY else self._few(rows, room)
-        if self.big or self.tight or self.hot:
+        if todo:                      # стихло всё — ещё один просмотр, и до следующих байт их нет
             self.armed = True
             self.later(max(SOON if total > room / 3 else EVERY, (self.cpu() - c0) * DUTY), self.tick)
 

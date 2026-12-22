@@ -1048,7 +1048,7 @@ def real_cases():
             if self.balanced:
                 e._balance(st)
             e._sync_sox(t, st)
-            t.ns(["nft", "-f", "-"], input=e.build_ruleset(t, st, e._sync_sni(t, st) if self.names else None))
+            e._put_rules(t, st, os.path.join(common.RUN_DIR, "ruleset.nft"), e.build_ruleset(t, st, e._sync_sni(t, st) if self.names else None))
             e._sync_rules(t)
             if drops:
                 e._run_drops(t, st)

@@ -150,6 +150,28 @@ class SoxMixin:
                 out |= {(uid, lim[0]) for uid in r["balance"] if uid in ids.values()}
         return {x for x in out if x[0]}
 
+    def _sox_shared(self, t: system.Target, st: dict, pairs: set) -> frozenset[int]:
+        """Чьи пределы скорости надо делить с ядром (share.py): правило ведёт и в выход SOCKS5, и мимо него — через туннель или
+        «Напрямую». Ведёт только в SOCKS5 — предел целиком у программы."""
+        ours, mine = {j for _, j in pairs}, {u["num"] for u in st["upstreams"] if u["id"] in self.sox_runs()}
+        if not ours or not self.share_allowed(t):
+            return frozenset()
+        out = set()
+        gp, cps = self._policies(st)
+        for p in [gp, *cps.values()]:
+            for (_, o), j in [*zip(p["rules"], p.get("lims") or ()), *zip(p["domain"], p.get("dlims") or ())]:
+                if j in ours and j not in out:
+                    eff = self.resolve(o, st) if isinstance(o, str) else o
+                    if eff != "block" and not (isinstance(eff, int) and int(eff) in mine):
+                        out.add(j)
+        lims, runs = self.rule_limits(st), self.sox_runs()
+        own = [(pk, r) for pk, c in st["clients"].items() if c.get("rules_mode") == "custom" for r in c.get("rules") or []]
+        for pk, r in [(None, r) for r in st["routing"]["rules"]] + own:
+            lim = lims.get(self.rule_group(r, pk, pk is not None)) if r.get("balance") and r.get("id") else None
+            if lim and lim[0] in ours and any(uid not in runs for uid in r["balance"]):
+                out.add(lim[0])
+        return frozenset(out)
+
     def _sox_assign(self, exits: dict, pairs: set) -> dict[tuple[str, int | None], int]:
         """Порты программы: {(выход, номер ограничения | None): порт}. Порт остаётся за своей парой, пока она есть. Ушедшая пара
         держит его ещё один проход (без предела): прежние правила nftables ведут туда до конца этого. Порт прошлого прохода другой
@@ -181,13 +203,14 @@ class SoxMixin:
     def _sox_conf(self, t: system.Target, st: dict, exits: dict) -> dict:
         pairs = self._sox_pairs(st)
         ports = self._sox_assign(exits, pairs)
+        self._shared = self._sox_shared(t, st, pairs)
         if config.DRY_RUN:
             return {}
         rates = self.limit_rates(st) if pairs else {}
         lims = sorted({j for _, j in ports if j is not None})
         mem = tcp_mem()
         return {"version": 1, "beat": SOX_BEAT, "cc": "bbr", **({"tcp_mem": mem} if mem else {}), "exits": exits,
-                "limits": {str(j): {"down": rates[j][0], "up": rates[j][1]} for j in lims},
+                "limits": {str(j): {"down": rates[j][0], "up": rates[j][1], **({"shared": True} if j in self._shared else {})} for j in lims},
                 "nets": sorted(self.own_nets(t)),
                 "listen": [{"port": p, "exit": uid, "lim": None if j is None else str(j)} for (uid, j), p in ports.items()]
                 + [{"port": p, "exit": uid, "lim": None} for p, uid in self._sox_late.items()]}
@@ -202,7 +225,7 @@ class SoxMixin:
             if d:
                 self._stop_sox()
                 self._sox_input(t, "del")
-            self._sox_retry, self._sox_ports, self._sox_late = 0.0, {}, {}
+            self._sox_retry, self._sox_ports, self._sox_late, self._shared = 0.0, {}, {}, frozenset()
             return
         if d and (d.key != t.key or d.proc.poll() is not None or self._sox_hung()):
             if d.key == t.key:

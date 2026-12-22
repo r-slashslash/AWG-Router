@@ -573,7 +573,7 @@ class RoutesMixin:
                                frozenset() if hold else self.sticky_nums(),
                                quic=quic,
                                strict=sniff_port is None and self.strict(st), slots=self._sniff_slots, labels=labels,
-                               limits=self.limit_rates(st) if labels else None,
+                               limits=self.limit_rates(st) if labels else None, shared=() if hold else self._shared,
                                # правила «до панели» — без путей адресов: после перезагрузки их ip rule ещё нет
                                addrs=None if hold else (getattr(self, "_addr_live", None) or {}),
                                dns_to=self.dns_targets(t, st), sni_wait=sniff_port is None and (hold or sni_wait),

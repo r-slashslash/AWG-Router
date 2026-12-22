@@ -34,6 +34,7 @@ import test_v127_s31f as f31  # noqa: E402
 import test_v127_s31g as g31  # noqa: E402
 import test_v127_s31h as h31  # noqa: E402
 import test_v127_sh3 as sh3  # noqa: E402
+import sox_net  # noqa: E402
 
 INNER = os.environ.get("AWGR_SHCH2_INNER") == "1"
 CLIENT, SITE, SITE2 = f31.CLIENT, f31.SITE, f31.SITE2
@@ -634,6 +635,7 @@ class Grams:
     def __init__(self, clock, gates, rate, size=1200):
         self.clock, self.gates, self.size, self.gap, self.t = clock, gates, size, size / (rate * 125_000), clock.now
         self.f = so.Flow.__new__(so.Flow)
+        self.f.src = ("10.9.0.1", 5)
         self.f.win, self.got, self.lost = [0.0, 0, 0.0, 0], 0, 0
 
     def go(self):
@@ -1176,13 +1178,99 @@ def real_cases():
             self.says(u)
             self.assertEqual(len(self.proxy.grams), n + 1)
 
+    class Shares(f31.real_cases()[0].__base__):
+        """Одно правило ведёт одного клиента в выход SOCKS5, другого — «Напрямую»; предел у них один (Щ2.11)."""
+        RATE = 40                               # Мбит/с
+
+        def road(self, **rate):
+            other = CLIENT[:-1] + "9"
+            self.cli.run(lambda: sox_net.addr("c0", other + "/24"))
+            self.who = {"proxy": CLIENT, "direct": other}
+            self.e.clients.append({"public_key": "b", "ip": other, "name": "b", "proto": "awg"})
+            self.e.rule_out = lambda st, r, pk, own: ("direct" if pk == "b" else "up:u1", False)
+            self.st = f31.state([f31.up(1, self.proxy.port)], "direct", [
+                {"id": "r1", "lists": ["n1"], "outbound": "up:u1", "balance": ["u1", "u9"], "enabled": True, **rate}])
+
+            def flood(s):
+                with contextlib.suppress(OSError):
+                    while True:
+                        c, z = s.accept()[0], bytes(65_536)
+
+                        def go(c=c):
+                            with contextlib.suppress(OSError):
+                                while True:
+                                    c.sendall(z)
+                        threading.Thread(target=go, daemon=True).start()
+
+            def site():
+                s = socket.create_server((SITE2, 5001))
+                self.stack.callback(s.close)
+                threading.Thread(target=flood, args=(s,), daemon=True).start()
+            self.net.run(site)
+            self.ready(self.st)
+            self.got, self.socks = {}, {}
+
+        def load(self, name):
+            """Загрузка этого клиента: читает, пока не закроют."""
+            def dial():
+                s = socket.socket()
+                s.bind((self.who[name], 0))
+                s.settimeout(5)
+                s.connect((SITE2, 5001))
+                return s
+            s = self.socks[name] = self.cli.run(dial)
+            self.stack.callback(s.close)
+            self.got.setdefault(name, 0)
+
+            def read():
+                buf = bytearray(1 << 18)
+                with contextlib.suppress(OSError):
+                    while n := s.recv_into(buf):
+                        self.got[name] += n
+            threading.Thread(target=read, daemon=True).start()
+
+        def stop(self, name):
+            self.socks[name].shutdown(socket.SHUT_RDWR)
+
+        def secs(self, n, tick=True):
+            """n взглядов панели через секунду → сколько за каждую секунду прошло у каждого, в долях предела."""
+            out = []
+            for _ in range(n):
+                was, t0 = dict(self.got), time.monotonic()
+                time.sleep(1)
+                dt = time.monotonic() - t0
+                out.append({k: (self.got[k] - was.get(k, 0)) / dt / self.RATE / 125_000 for k in self.got})
+                if tick:
+                    self.e._share_tick(self.e.target)
+                if os.environ.get("SHOW"):
+                    p = self.e._parts.get((0, "d"))
+                    print({k: round(v, 2) for k, v in out[-1].items()}, p and round(p.kern, 2), file=sys.stderr, flush=True)
+            return out
+
+        def test_one_limit(self):
+            self.road(rate_down=self.RATE)
+            mean = lambda rows, k: sum(r.get(k, 0) for r in rows) / len(rows)  # noqa: E731
+            self.load("direct")
+            alone = self.secs(9)[5:]
+            self.assertGreater(mean(alone, "direct"), 0.85)
+            self.load("proxy")
+            both = self.secs(12)
+            self.assertGreater(mean(both[4:], "proxy"), 0.35)
+            self.assertGreater(mean(both[4:], "direct"), 0.35)
+            self.assertGreater(min(r["direct"] for r in both), 0.2)             # доля уходит, а не пропадает
+            self.assertLess(mean(both[4:], "proxy") + mean(both[4:], "direct"), 1.06)
+            self.stop("direct")
+            alone = self.secs(9)[5:]
+            self.assertGreater(mean(alone, "proxy"), 0.85)
+            self.assertLess(mean(alone, "proxy"), 1.06)
+
     for n in unittest.TestLoader().getTestCaseNames(g31.real_case()):
         setattr(Living, n, None)                # стенд — от части 3в, а её проверки здесь не повторять
-    return Paths, Calls, Living
+    return Paths, Calls, Living, Shares
 
 
 if INNER:
-    Paths, Calls, Living = real_cases()
+    Paths, Calls, Living, Shares = real_cases()
 
 
 @unittest.skipUnless(os.geteuid() == 0 and not INNER and not f31.INNER and shutil.which("nft") and shutil.which("nsenter"),

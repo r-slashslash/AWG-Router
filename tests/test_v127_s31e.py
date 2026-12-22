@@ -1285,7 +1285,7 @@ class BatchTest(unittest.TestCase):
 
     def test_limit_cuts_the_tail(self):
         f = so.Flow.__new__(so.Flow)
-        f.win = [0.0, 0, 0.0, 0]
+        f.win, f.src = [0.0, 0, 0.0, 0], ("10.9.0.1", 5)
         g = so.Fair(1e6, mock.Mock())
         with g.mu:
             g.tokens, g.t = 5000 - g.slack, time.monotonic()
@@ -1534,9 +1534,10 @@ class CeilingTest(unittest.TestCase):
             self.todo.pop()[1]()
         self.assertEqual(self.c.total, 3 * MB)
         c.socks[0].w = 0
-        self.now += 0.1
-        self.todo.pop()[1]()
-        self.assertEqual((self.c.total, self.todo, self.c.armed), (0, [], False))
+        for _ in range(2):                                          # стихло — ещё один просмотр, и всё
+            self.now += 0.1
+            self.todo.pop()[1]()
+        self.assertEqual((self.c.total, self.c.busy, self.todo, self.c.armed), (0, 0, [], False))
         self.tick(c)
         self.assertEqual(c.rates[0], (0, 0.0))
 
@@ -1576,24 +1577,49 @@ class CeilingTest(unittest.TestCase):
         self.assertFalse(self.c.tight)
 
     def test_crowd_opens_with_small_windows(self):
-        """Две сотни загрузок открылись разом, раньше первого просмотра: окна сразу малые и сами не растут. Немного — обычные; прошла
-        толпа — снова. «Прежний размер» — тот, что был, а не придуманный (Щ2.17: с «4 МБ» окно росло до мегабайт там, где его
-        никто не просил)."""
+        """Две сотни загрузок открылись разом, раньше первого просмотра: окна сразу малые, а у первых из них — прежние, но до просмотра
+        не растут. «Прежний размер» — тот, что был, а не придуманный (Щ2.17: с «4 МБ» окно росло до мегабайт там, где его никто не
+        просил). Прошла толпа — обычные."""
         sks = [Sk(rb=131_072) for _ in range(2000)]
         for s in sks:
             self.c.open(s)
-        self.assertEqual([i for i, s in enumerate(sks) if not s.sets][-1], 31)
-        self.assertEqual([sks[i].buf[0] for i in (40, 199, 399, 1999)],
-                         [131_072] + [int(32 * MB / n / 2) // 2 * 2 for n in (200, 400)] + [2 * tcpmem.L_MIN])
-        self.assertEqual((len(self.c.tight), {*self.c.tight.values()}), (2000 - 32, {131_072}))
+        self.assertEqual([sks[i].buf[0] for i in (0, 40, 199, 399, 1999)],
+                         [131_072] * 2 + [int(32 * MB / n / 2) // 2 * 2 for n in (200, 400)] + [2 * tcpmem.L_MIN])
+        self.assertEqual({len(s.sets) for s in sks}, {1})
+        self.assertEqual((len(self.c.tight), {*self.c.tight.values()}), (2000, {131_072}))
+        self.now += tcpmem.FRESH
         self.tick(Con(Sk(), Sk()))
         s = Sk(rb=131_072)
         self.c.open(s)
-        self.assertEqual(s.sets, [])
+        self.assertEqual(s.buf[0], 131_072)
+        n = len(self.c.tight)
         self.assertFalse(self.c._set(Sk(force=False), 0, 65536))
-        self.c.fresh, n = 5000, len(self.c.tight)
+        self.c.busy = 5000
         self.c.open(Sk(force=False))
         self.assertEqual(len(self.c.tight), n)
+
+    def test_new_one_waits_for_the_first_look(self):
+        """Одна загрузка: её окно отпущено первым же просмотром, а он — сразу за первыми байтами. Стихло — просмотров нет."""
+        s, c = Sk(rb=131_072), None
+        self.c.open(s)
+        self.assertEqual(s.sets, [(0, 131_072)])
+        c = Con(Sk(), s)
+        self.tick(c)
+        self.assertEqual((s.sets[-1], self.c.tight, self.c.each), (("lock", 0), {}, tcpmem.INF))
+        self.c.open(Sk(rb=131_072))                                 # открылось и молчит
+        while self.todo:
+            self.now += 0.1
+            self.todo.pop()[1]()
+        self.assertEqual((self.c.armed, len(self.c.tight), self.c.busy), (False, 1, 0))
+
+    def test_first_of_a_crowd(self):
+        """Сотня открылась разом, а байты пока у десятка: их уже много, и окна десятка ещё стоят."""
+        cs = [Con(Sk(), Sk(rb=131_072)) for _ in range(100)]
+        for c in cs:
+            self.c.open(c.socks[1])
+        self.tick(*cs[:10])
+        self.assertEqual({c.socks[1].buf[0] for c in cs[:10]}, {131_072})
+        self.assertEqual(len(self.c.tight), 100 + 10)               # и к клиентам: не мешают — пусть не растут
 
     def test_old_kernel_locks_only_when_it_must(self):
         """До 5.14 запертое не отпереть: окно, запертое «на всякий случай», осталось бы таким навсегда."""
