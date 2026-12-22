@@ -16,17 +16,21 @@ if os.environ.get("PARTS"):                 # из чего складывает
     def tick(self):
         if time.monotonic() - last[0] > float(os.environ["PARTS"]):
             last[0] = time.monotonic()
-            t = dict(cli=[0, 0, 0], px=[0, 0, 0]); n = 0; bufs = []
-            for x in self.big.union(self.hot):
+            t = dict(cli=[0, 0, 0], px=[0, 0, 0]); n = 0; rb = dict(cli=[], px=[]); sb = []; cw = []; still = 0
+            for x in set(self.alive) | self.big.union(self.hot):
                 if x.closed: continue
                 n += 1
+                still += last[0] - self.alive.get(x, last[0]) >= tcpmem.HOLD if hasattr(tcpmem, "HOLD") else 0
                 for k, sk in zip(("cli", "px"), x.socks):
                     m = struct.unpack("=9i", sk.getsockopt(1, 55, 36))
                     for i, v in enumerate((m[0], m[5], m[4])): t[k][i] += v
-                    if k == "px": bufs.append(m[1])
-            bufs.sort()
-            sys.stderr.write("PARTS %s t=%.2f n=%d L=%s cli r/s/f %s px r/s/f %s rcvbuf p50 %d max %d tight %d room %.1f\n" % (os.environ.get("PROGNAME", ""), last[0] % 1000, n, self.L and int(self.L), *[[round(v / 2**20, 1) for v in t[k]] for k in ("cli", "px")],
-                             bufs[len(bufs) // 2] if bufs else 0, bufs[-1] if bufs else 0, len(self.tight), self.room() / 2**20))
+                    rb[k].append(m[1])
+                    if k == "cli":
+                        sb.append(m[3]); cw.append(struct.unpack_from("=I", sk.getsockopt(6, 11, 104), 80)[0])
+            for v in (*rb.values(), sb, cw): v.sort()
+            q = lambda v: "%d/%d" % (v[len(v) // 2] // 1024, v[-1] // 1024) if v else "-"
+            sys.stderr.write("PARTS t=%.2f n=%d still=%d busy=%d L=%s cli r/s/f %s px r/s/f %s rcvbuf px sum %.1f p50/max %s cli %s sndbuf cli %s cwnd %s tight %d/%d room %.1f all %.1f\n" % (last[0] % 1000, n, still, getattr(self, "busy", 0), self.L and int(self.L), *[[round(v / 2**20, 1) for v in t[k]] for k in ("cli", "px")],
+                             sum(rb["px"]) / 2**20, q(rb["px"]), q(rb["cli"]), q(sb), "%d/%d" % (cw[len(cw) // 2], cw[-1]) if cw else "-", sum(w == 0 for _, w in self.tight), sum(w for _, w in self.tight), self.room() / 2**20, (self.usage() or 0) / 2**20))
         real(self)
     tcpmem.Ceiling.tick = tick
 sys.exit(socksout.main())
