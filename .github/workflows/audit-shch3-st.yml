@@ -1,0 +1,237 @@
+# ВРЕМЕННЫЙ стенд решений Щ, часть 1 (исправленный код), взят из проверки Щ, части 3: выходы SOCKS5 на путях обновления, отката, удаления и смены режима (audit/s31h/sx.sh на стенде
+# установщика audit/m6). Какие задания идут — слово в сообщении коммита: «go:<id>,<id>;» или «go:all;» (список — audit/s31h/jobs.json).
+# «socks:yes» — выход стенда SOCKS5 (как в части 3г), без него — обычный WireGuard (часть 4).
+# Удалить с веткой audit-tmp-shch-r1-st; метки audit-shch3-* в ghcr.io — владелец.
+name: audit-shch3-st
+on:
+  push:
+    branches: [audit-tmp-shch-r1-st]
+permissions:
+  contents: read
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'go:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      panelx: ${{ steps.b.outputs.panelx }}
+      panellate: ${{ steps.b.outputs.panellate }}
+      panellatebad: ${{ steps.b.outputs.panellatebad }}
+      jobs: ${{ steps.p.outputs.jobs }}
+      lxc: ${{ steps.p.outputs.lxc }}
+      vm: ${{ steps.p.outputs.vm }}
+      two: ${{ steps.p.outputs.two }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Which jobs
+        id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          jobs = json.load(open("audit/s31h/jobs.json"))
+          want = re.search(r"go:([A-Za-z0-9_,-]+);", os.environ["MSG"]).group(1).split(",")
+          bad = [x for x in want if x != "all" and x not in {j["id"] for j in jobs}]
+          assert not bad, bad
+          jobs = [j for j in jobs if ("all" in want and not j["id"].startswith("warp")) or j["id"] in want]      # warp-* — только названные
+          for k in ("jobs", "lxc", "vm", "two"):
+              got = [j for j in jobs if j.get("where", "jobs") == k]
+              print(f"{k}=" + json.dumps(got))
+          PY
+          cat "$GITHUB_OUTPUT"
+      - name: Build and push the images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3; do docker build -q -t "$r:audit-shch3-panel" . && break; [ $i = 3 ] && exit 1; sleep 30; done
+          printf 'FROM %s\nRUN echo another >/another\n' "$r:audit-shch3-panel" | docker build -q -t "$r:audit-shch3-panelx" -
+          # panellate: 40 с работает как настоящая (ставит свои правила и программы), потом падает до status.json
+          rm -rf /tmp/pl && mkdir /tmp/pl && cp app/main.py /tmp/pl/
+          python3 - /tmp/pl/main.py <<'PY'
+          import sys
+          p = sys.argv[1]
+          t = open(p).read()
+          old = "    write_status()\n"
+          assert t.count(old) == 1, "write_status() not found once"
+          t = t.replace(old, "    import time as _t\n    _t.sleep(40)\n    print('stand: the late panel dies before status.json', flush=True)\n    os._exit(1)\n")
+          open(p, "w").write(t)
+          PY
+          printf 'FROM %s\nCOPY main.py /opt/awg-router/app/main.py\nRUN rm -rf /opt/awg-router/app/__pycache__/main.*\n' "$r:audit-shch3-panel" >/tmp/pl/Dockerfile
+          docker build -q -t "$r:audit-shch3-panellate" /tmp/pl
+          # panellatebad: как panellate, и её app.leave отвечает ошибкой (3.05)
+          printf 'import sys\nprint("stand: app.leave fails")\nsys.exit(1)\n' >/tmp/pl/leave.py
+          printf 'FROM %s\nCOPY leave.py /opt/awg-router/app/leave.py\nRUN rm -rf /opt/awg-router/app/__pycache__/leave.*\n' "$r:audit-shch3-panellate" >/tmp/pl/Dockerfile
+          docker build -q -t "$r:audit-shch3-panellatebad" /tmp/pl
+          for t in panel panelx panellate panellatebad; do
+            for i in 1 2 3; do docker push -q "$r:audit-shch3-$t" >/dev/null && break; sleep 10; done
+            echo "$t=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-shch3-$t" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    if: needs.images.outputs.jobs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.jobs) }}
+    runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} CUT=${{ matrix.j.cut }} CUTHOW=${{ matrix.j.cuthow || 'kill' }} UFW=${{ matrix.j.ufw }} NOWG=${{ matrix.j.nowg || '0' }} ENGINE=${{ matrix.j.engine || 'go' }} SXK=${{ contains(github.event.head_commit.message, 'socks:yes') && 'socks' || 'wg' }} F2_LOGS=/root/sx WARP_OK=${{ contains(github.event.head_commit.message, 'warp:yes') && 'yes' || 'no' }}
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELLATE_REF=${{ matrix.j.late == 'bad' && needs.images.outputs.panellatebad || needs.images.outputs.panellate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.j.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.j.docker }}\." | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        run: |
+          if [ "${{ matrix.j.local }}" = 1 ]; then R=""; else R="$REFS"; fi
+          # shellcheck disable=SC2086
+          $ST0 $R bash audit/m6/st.sh chain ${{ matrix.j.chain }}
+      - name: Logs
+        if: always()
+        run: $ST0 bash audit/m6/st.sh logs || true
+
+  lxc:
+    needs: images
+    if: needs.images.outputs.lxc != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.lxc) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    env:
+      IN: sudo lxc exec awgr -- env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} SXK=${{ contains(github.event.head_commit.message, 'socks:yes') && 'socks' || 'wg' }} ENGINE=go F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} bash /root/src/audit/m6/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: LXD and the container
+        run: sudo bash audit/m6/lxc.sh
+      - name: Chain
+        run: $IN chain ${{ matrix.j.chain }}
+      - name: Logs
+        if: always()
+        run: $IN logs || true
+
+  two:      # этап 3.1, часть 6в: панель A — на машине, панель B — в контейнере LXD на ней же; B звонит A (audit/s31n/tw.sh)
+    needs: images
+    if: needs.images.outputs.two != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.two) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.j.mode }} BMODE=${{ matrix.j.bmode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} UFWB=${{ matrix.j.ufwb }} SXK=wg ENGINE=go F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Machine
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: LXD and the container
+        run: sudo env LXNET=two bash audit/m6/lxc.sh
+      - name: Chain
+        run: $ST0 bash audit/m6/st.sh chain ${{ matrix.j.chain }}
+      - name: Logs
+        if: always()
+        run: |
+          $ST0 bash audit/m6/st.sh logs || true
+          echo "== B"; sudo lxc exec awgr -- env MODE=${{ matrix.j.bmode }} CHAIN=${{ matrix.j.id }}/B F2_LOGS=/root/sx bash /root/src/audit/m6/st.sh logs 2>&1 | tail -n 120 || true
+          echo "== the bridge"; sudo tail -n 30 /root/sx/twcap.log 2>/dev/null || true
+
+  vm:
+    needs: images
+    if: needs.images.outputs.vm != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.vm) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Boot
+        run: bash audit/kern/boot.sh ${{ matrix.j.vm }}
+      - name: Setup
+        run: bash audit/s31h/vmin.sh setup
+      - name: Chain
+        env:
+          E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} UFW=${{ matrix.j.ufw }} SXK=${{ contains(github.event.head_commit.message, 'socks:yes') && 'socks' || 'wg' }} ENGINE=go SXTAIL=200 F2_LOGS=/root/sx PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }}
+        run: bash audit/s31h/vmin.sh run "$E" chain ${{ matrix.j.chain }}
+      - name: Logs
+        if: always()
+        env:
+          E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} F2_LOGS=/root/sx
+        run: bash audit/s31h/vmin.sh run "$E" logs || true
+
+  apt:      # 3.06: что дают репозитории Debian и Ubuntu (слово «apt:yes»)
+    if: contains(github.event.head_commit.message, 'apt:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: bash audit/shch3/kreal.sh
+
+  kern:      # модуль ядра на ядре, которое не самое новое (audit/kold ветки audit-tmp-31l-kern): прежний круг и Щ3.01 (слово «kern:yes»)
+    if: contains(github.event.head_commit.message, 'kern:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        c: [loop12]
+    name: kern-${{ matrix.c }}
+    env:
+      REC: "on"
+      META: "yes"
+      REL: ${{ matrix.c == 'loop12' && 'bookworm' || 'trixie' }}
+      NUM: ${{ matrix.c == 'loop12' && '12' || '13' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Boot
+        run: bash audit/kold/boot.sh
+      - name: Setup
+        run: bash audit/kold/in.sh setup
+      - name: The round of stage 3.1 - outdated, waits for a reboot, built, updated
+        if: matrix.c == 'round13'
+        run: for s in old pending reboot built newer reboot final; do bash audit/kold/in.sh $s || exit 1; done
+      - name: The advice followed twice on a kernel newer than the repository
+        if: matrix.c == 'loop12'
+        run: |
+          bash audit/kold/in.sh bp12; bash audit/kold/in.sh reboot
+          for n in 1 2; do bash audit/kold/in.sh loop $n; bash audit/kold/in.sh reboot; done
+          bash audit/kold/in.sh loop 3
