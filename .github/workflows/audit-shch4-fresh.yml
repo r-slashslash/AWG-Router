@@ -1,0 +1,63 @@
+# ВРЕМЕННЫЙ стенд решений Щ, часть 1 (исправленный код, образ — из прогона 50993688951): новая установка в режиме контейнера
+# много раз — доходит ли клиент до сайта (audit/shch4/fresh.sh). Удалить с веткой audit-tmp-shch-r1-one.
+name: audit-shch4-fresh
+on:
+  push:
+    branches: [audit-tmp-shch-r1-one]
+permissions:
+  contents: read
+jobs:
+  one:      # одно ядро, как на обычном VPS: новая установка (fresh) и «выключить оба протокола — включить» (both)
+    if: contains(github.event.head_commit.message, 'go:one')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        w: [fresh1, both1, both4]
+        exclude: [{w: both4, n: 7}, {w: both4, n: 8}, {w: both4, n: 9}, {w: both4, n: 10}, {w: both4, n: 11}, {w: both4, n: 12}, {w: both1, n: 9}, {w: both1, n: 10}, {w: both1, n: 11}, {w: both1, n: 12}]
+    name: ${{ matrix.w }}-${{ matrix.n }}
+    env:
+      E: MODE=own CHAIN=${{ matrix.w }}-${{ matrix.n }} ENGINE=go SXK=wg F2_LOGS=/root/sx PANEL_REF=ghcr.io/r-slashslash/awg-router@sha256:ed124ab9572dbbe8deec7c9321f5a2382033be8cbe1fbc883fadef26f4ea2fe8 PANELX_REF=ghcr.io/r-slashslash/awg-router@sha256:314b3723802dfe641f55afc4149722822af0cf2729505130a430d9f7906bef99
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Machine
+        run: |
+          sudo apt-get install -y -qq wireguard-tools conntrack tcpdump >/dev/null 2>&1 || true
+          docker version --format 'docker {{.Server.Version}}'; uname -r; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Rounds
+        run: |
+          case "${{ matrix.w }}" in
+            fresh1) sudo env $E ONE=1 bash audit/shch4/fresh.sh 14 ;;
+            both1) sudo env $E ONE=1 ONLY=both bash audit/shch4/starts.sh 100 ;;
+            both4) sudo env $E ONLY=both bash audit/shch4/starts.sh 100 ;;
+          esac
+  order:      # ровно один раз на свежей машине с одним ядром: установка, выключатель — как у человека (awg, both, page) и сразу всё (rush)
+    if: contains(github.event.head_commit.message, 'go:order')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        w: [awg, both, page, rush]
+    name: order-${{ matrix.w }}-${{ matrix.n }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Once
+        run: sudo env ONE=1 HOW=${{ matrix.w }} MODE=own CHAIN=order-${{ matrix.w }}-${{ matrix.n }} ENGINE=go SXK=wg F2_LOGS=/root/sx PANEL_REF=ghcr.io/r-slashslash/awg-router@sha256:ed124ab9572dbbe8deec7c9321f5a2382033be8cbe1fbc883fadef26f4ea2fe8 PANELX_REF=ghcr.io/r-slashslash/awg-router@sha256:314b3723802dfe641f55afc4149722822af0cf2729505130a430d9f7906bef99 bash audit/shch4/order.sh
+  human:      # одно ядро, вход уже работал: выключить, подождать, включить — в темпе человека
+    if: contains(github.event.head_commit.message, 'go:human')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    name: human-${{ matrix.n }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Rounds
+        run: sudo env ONE=1 ONLY=human MODE=own CHAIN=human-${{ matrix.n }} ENGINE=go SXK=wg F2_LOGS=/root/sx PANEL_REF=ghcr.io/r-slashslash/awg-router@sha256:ed124ab9572dbbe8deec7c9321f5a2382033be8cbe1fbc883fadef26f4ea2fe8 PANELX_REF=ghcr.io/r-slashslash/awg-router@sha256:314b3723802dfe641f55afc4149722822af0cf2729505130a430d9f7906bef99 bash audit/shch4/starts.sh 20

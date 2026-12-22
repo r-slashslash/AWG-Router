@@ -1,0 +1,1429 @@
+[
+{
+"id": "rb-pull-c",
+"chain": "c4rb",
+"mode": "own",
+"var": "pull"
+},
+{
+"id": "rb-pull-a",
+"chain": "c4rb",
+"mode": "app",
+"var": "pull"
+},
+{
+"id": "rb-pull-h",
+"chain": "c4rb",
+"mode": "host",
+"var": "pull"
+},
+{
+"id": "rb-pull-hn",
+"chain": "c4rb",
+"mode": "host",
+"var": "pull",
+"nosocks": "1"
+},
+{
+"id": "rb-int-c",
+"chain": "c4rb",
+"mode": "own",
+"var": "int"
+},
+{
+"id": "rb-int-h",
+"chain": "c4rb",
+"mode": "host",
+"var": "int"
+},
+{
+"id": "rb-ssh-h",
+"chain": "c4rb",
+"mode": "host",
+"var": "ssh"
+},
+{
+"id": "dk-hs",
+"chain": "c4dk",
+"mode": "host",
+"nowg": "1"
+},
+{
+"id": "off-c",
+"chain": "c4off",
+"mode": "own"
+},
+{
+"id": "off-c-d29",
+"chain": "c4off",
+"mode": "own",
+"docker": "29"
+},
+{
+"id": "off-c-d20",
+"chain": "c4off",
+"mode": "own",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "hostapp-h",
+"chain": "c4hostapp",
+"mode": "host"
+},
+{
+"id": "full-c",
+"chain": "c4full",
+"mode": "own"
+},
+{
+"id": "dk-c",
+"chain": "c4dk",
+"mode": "own"
+},
+{
+"id": "dk-a",
+"chain": "c4dk",
+"mode": "app"
+},
+{
+"id": "dk-h",
+"chain": "c4dk",
+"mode": "host"
+},
+{
+"id": "un-c",
+"chain": "c4un",
+"mode": "own"
+},
+{
+"id": "un-h",
+"chain": "c4un",
+"mode": "host"
+},
+{
+"id": "curl-c",
+"chain": "c4curl",
+"mode": "own"
+},
+{
+"id": "curl-a",
+"chain": "c4curl",
+"mode": "app"
+},
+{
+"id": "curl-h",
+"chain": "c4curl",
+"mode": "host"
+},
+{
+"id": "hand-c",
+"chain": "c4hand",
+"mode": "own"
+},
+{
+"id": "old-c",
+"chain": "c4old",
+"mode": "own"
+},
+{
+"id": "skip-125-c",
+"chain": "c4skip",
+"mode": "own",
+"var": "1.25.0"
+},
+{
+"id": "skip-125-a",
+"chain": "c4skip",
+"mode": "app",
+"var": "1.25.0"
+},
+{
+"id": "skip-125-h",
+"chain": "c4skip",
+"mode": "host",
+"var": "1.25.0"
+},
+{
+"id": "skip-124-c",
+"chain": "c4skip",
+"mode": "own",
+"var": "1.24.0"
+},
+{
+"id": "skip-124-h",
+"chain": "c4skip",
+"mode": "host",
+"var": "1.24.0"
+},
+{
+"id": "skip-122-c",
+"chain": "c4skip",
+"mode": "own",
+"var": "1.22.0"
+},
+{
+"id": "skip-120-c",
+"chain": "c4skip",
+"mode": "own",
+"var": "1.20.0"
+},
+{
+"id": "skip-1194-c",
+"chain": "c4skip",
+"mode": "own",
+"var": "1.19.4"
+},
+{
+"id": "room-c",
+"chain": "c4room",
+"mode": "own"
+},
+{
+"id": "build-c",
+"chain": "c4build",
+"mode": "own"
+},
+{
+"id": "build-c-d29",
+"chain": "c4build",
+"mode": "own",
+"docker": "29"
+},
+{
+"id": "unmod-h",
+"chain": "c4unmod",
+"mode": "host"
+},
+{
+"id": "rb-ssh-c",
+"chain": "c4rb",
+"mode": "own",
+"var": "ssh"
+},
+{
+"id": "unkill-h",
+"chain": "cutun",
+"mode": "host",
+"cut": "o:app.uninstall",
+"cuthow": "mod"
+},
+{
+"id": "unkill-c",
+"chain": "cutun",
+"mode": "own",
+"cut": "o:app.uninstall",
+"cuthow": "mod"
+},
+{
+"id": "unmod-c",
+"chain": "c4unmod",
+"mode": "own"
+},
+{
+"id": "oiup-c-d29",
+"chain": "oiup",
+"mode": "own",
+"docker": "29"
+},
+{
+"id": "oiup-a-d20",
+"chain": "oiup",
+"mode": "app",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "rmall-c",
+"chain": "rmall",
+"mode": "own",
+"ufw": "1",
+"engine": "kernel"
+},
+{
+"id": "rmall-h",
+"chain": "rmall",
+"mode": "host",
+"ufw": "1",
+"engine": "kernel"
+},
+{
+"id": "rmpre-c",
+"chain": "rmall",
+"mode": "own",
+"ufw": "1",
+"engine": "kernel",
+"modpre": "1"
+},
+{
+"id": "rmpre-h",
+"chain": "rmall",
+"mode": "host",
+"ufw": "1",
+"engine": "kernel",
+"modpre": "1"
+},
+{
+"id": "twice-c",
+"chain": "c4twice",
+"mode": "own",
+"var": "again"
+},
+{
+"id": "twice-h",
+"chain": "c4twice",
+"mode": "host",
+"var": "again"
+},
+{
+"id": "twice-a",
+"chain": "c4twice",
+"mode": "app",
+"var": "again"
+},
+{
+"id": "never-c",
+"chain": "c4twice",
+"mode": "own",
+"var": "never"
+},
+{
+"id": "never-h",
+"chain": "c4twice",
+"mode": "host",
+"var": "never"
+},
+{
+"id": "never-a",
+"chain": "c4twice",
+"mode": "app",
+"var": "never"
+},
+{
+"id": "init-hm7",
+"chain": "c5init",
+"mode": "host",
+"cut": "hm7",
+"after": "reboot"
+},
+{
+"id": "init-hm8",
+"chain": "c5init",
+"mode": "host",
+"cut": "hm8",
+"after": "reboot"
+},
+{
+"id": "init-lh",
+"chain": "c5init",
+"mode": "host",
+"cut": "lh",
+"after": "reboot"
+},
+{
+"id": "init-hm7-same",
+"chain": "c5init",
+"mode": "host",
+"cut": "hm7",
+"after": "same"
+},
+{
+"id": "init-lh-no",
+"chain": "c5init",
+"mode": "host",
+"cut": "lh",
+"after": "reboot",
+"noinit": "1"
+},
+{
+"id": "back-mh1-c",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "reboot"
+},
+{
+"id": "back-mh2-c",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "reboot"
+},
+{
+"id": "back-mh4-c",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "reboot"
+},
+{
+"id": "back-mh5-c",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh5",
+"after": "reboot"
+},
+{
+"id": "back-mh2-a",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "reboot"
+},
+{
+"id": "back-mh4-c-upd",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "reboot",
+"var": "update"
+},
+{
+"id": "back-mh4-a-upd",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "reboot",
+"var": "update"
+},
+{
+"id": "back-mh4-a-no",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "no",
+"var": "update"
+},
+{
+"id": "back-mh1-c-upd",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "reboot",
+"var": "update"
+},
+{
+"id": "back-mh1-a-upd",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "reboot",
+"var": "update"
+},
+{
+"id": "back-mh1-a-no",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "no",
+"var": "update"
+},
+{
+"id": "back-mh3-c-upd",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "reboot",
+"var": "update"
+},
+{
+"id": "back-mh3-a",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "reboot"
+},
+{
+"id": "back-mh3-a-upd",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "no",
+"var": "update"
+},
+{
+"id": "back-mh4-a-ufw",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "reboot",
+"var": "update",
+"ufw": "1"
+},
+{
+"id": "back-mh2-c-un",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "reboot",
+"var": "uninst"
+},
+{
+"id": "back-mh2-a-un",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "reboot",
+"var": "uninst"
+},
+{
+"id": "back-mh4-c-un",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "reboot",
+"var": "uninst"
+},
+{
+"id": "back-mh4-a-un",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "reboot",
+"var": "uninst"
+},
+{
+"id": "shm",
+"chain": "c5shm",
+"mode": "host"
+},
+{
+"id": "back-mh2-c-rb",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "reboot",
+"var": "rollback"
+},
+{
+"id": "back-mh4-c-rb",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "reboot",
+"var": "rollback"
+},
+{
+"id": "back-mh6-a-rb",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "reboot",
+"var": "rollback"
+},
+{
+"id": "mode-new",
+"chain": "c5mode",
+"mode": "app",
+"var": "new"
+},
+{
+"id": "mode-true",
+"chain": "c5mode",
+"mode": "app",
+"var": "true"
+},
+{
+"id": "mode-tty",
+"chain": "c5mode",
+"mode": "app",
+"var": "tty"
+},
+{
+"id": "mode-reconf",
+"chain": "c5mode",
+"mode": "app",
+"var": "reconf"
+},
+{
+"id": "mode-yes",
+"chain": "c5mode",
+"mode": "app",
+"var": "yes"
+},
+{
+"id": "env",
+"chain": "c5env",
+"mode": "own"
+},
+{
+"id": "for-move",
+"chain": "c5for",
+"mode": "host",
+"var": "move"
+},
+{
+"id": "for-move-6",
+"chain": "c5for",
+"mode": "host",
+"var": "move",
+"v6": "1"
+},
+{
+"id": "for-this-6",
+"chain": "c5for",
+"mode": "host",
+"var": "this",
+"v6": "1"
+},
+{
+"id": "for-new",
+"chain": "c5for",
+"mode": "host",
+"var": "new"
+},
+{
+"id": "ctrl",
+"chain": "c5ctrl",
+"mode": "host"
+},
+{
+"id": "noenv",
+"chain": "c5noenv",
+"mode": "own"
+},
+{
+"id": "upmode-h",
+"chain": "c5upmode",
+"mode": "host"
+},
+{
+"id": "upmode-c",
+"chain": "c5upmode",
+"mode": "own"
+},
+{
+"id": "h35",
+"chain": "c5h35",
+"mode": "own"
+},
+{
+"id": "mv-ma5",
+"chain": "mvcut",
+"mode": "app",
+"cut": "ma5"
+},
+{
+"id": "mv-ma2",
+"chain": "mvcut",
+"mode": "app",
+"cut": "ma2"
+},
+{
+"id": "back-mh2-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "reboot",
+"var": "tty"
+},
+{
+"id": "back-mh2-a-upd",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "reboot",
+"var": "update"
+},
+{
+"id": "ctrl-hup",
+"chain": "c5ctrl",
+"mode": "host",
+"var": "hup"
+},
+{
+"id": "mvt",
+"chain": "c5mvt",
+"mode": "app"
+},
+{
+"id": "for-move-6-d20",
+"chain": "c5for",
+"mode": "host",
+"var": "move",
+"v6": "1",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "hmchain-d20",
+"chain": "hmchain",
+"mode": "own",
+"os": "ubuntu-22.04",
+"docker": "20.10",
+"ufw": "1"
+},
+{
+"id": "hmchain-d29",
+"chain": "hmchain",
+"mode": "own",
+"docker": "29"
+},
+{
+"id": "hmchain-arm",
+"chain": "hmchain",
+"mode": "own",
+"os": "ubuntu-24.04-arm",
+"local": "1"
+},
+{
+"id": "mvupd-d20",
+"chain": "mvupd",
+"mode": "app",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "mvupd-arm",
+"chain": "mvupd",
+"mode": "app",
+"os": "ubuntu-24.04-arm",
+"local": "1"
+},
+{
+"id": "ssmode-c",
+"chain": "ssmode",
+"mode": "own"
+},
+{
+"id": "ssmode-h",
+"chain": "ssmode",
+"mode": "host"
+},
+{
+"id": "hmcut-hm2",
+"chain": "hmcut",
+"mode": "own",
+"cut": "hm2",
+"after": "reboot"
+},
+{
+"id": "hmcut-hm4",
+"chain": "hmcut",
+"mode": "own",
+"cut": "hm4",
+"after": "reboot"
+},
+{
+"id": "hmcut-hm6",
+"chain": "hmcut",
+"mode": "own",
+"cut": "hm6",
+"after": "reboot"
+},
+{
+"id": "hmbusy",
+"chain": "hmbusy",
+"mode": "own"
+},
+{
+"id": "hmoff",
+"chain": "hmoff",
+"mode": "own"
+},
+{
+"id": "hmoffcut-hm7",
+"chain": "hmoffcut",
+"mode": "own",
+"cut": "hm7",
+"after": "reboot"
+},
+{
+"id": "for-move-6-d24",
+"chain": "c5for",
+"mode": "host",
+"var": "move",
+"v6": "1",
+"os": "ubuntu-22.04",
+"docker": "24.0"
+},
+{
+"id": "for-move-6-d26",
+"chain": "c5for",
+"mode": "host",
+"var": "move",
+"v6": "1",
+"os": "ubuntu-22.04",
+"docker": "26.1"
+},
+{
+"id": "for-move-6-d27",
+"chain": "c5for",
+"mode": "host",
+"var": "move",
+"v6": "1",
+"os": "ubuntu-22.04",
+"docker": "27.5"
+},
+{
+"id": "own-host",
+"chain": "c5own",
+"mode": "own"
+},
+{
+"id": "both",
+"chain": "c5both",
+"mode": "host"
+},
+{
+"id": "apt-dead",
+"chain": "c5apt",
+"mode": "own",
+"var": "dead"
+},
+{
+"id": "apt-ok",
+"chain": "c5apt",
+"mode": "own",
+"var": "ok"
+},
+{
+"id": "back-mh3-c",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "reboot"
+},
+{
+"id": "back-mh6-c",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh6",
+"after": "reboot"
+},
+{
+"id": "back-mh6-a",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "reboot",
+"var": "update"
+},
+{
+"id": "back-mh2-pre",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "reboot",
+"pre": "appmove"
+},
+{
+"id": "back-mh4-pre",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "reboot",
+"pre": "appmove"
+},
+{
+"id": "back-mh6-pre",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "reboot",
+"pre": "appmove",
+"var": "update"
+},
+{
+"id": "back-mh2-off",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "reboot",
+"offawg": "1"
+},
+{
+"id": "init-hm7-un",
+"chain": "c5init",
+"mode": "host",
+"cut": "hm7",
+"after": "uninst"
+},
+{
+"id": "upcut-hm7",
+"chain": "c5upcut",
+"mode": "host",
+"cut": "hm7"
+},
+{
+"id": "upcut-hm8",
+"chain": "c5upcut",
+"mode": "host",
+"cut": "hm8"
+},
+{
+"id": "noimg-c",
+"chain": "c5noimg",
+"mode": "host",
+"var": "container"
+},
+{
+"id": "noimg-h",
+"chain": "c5noimg",
+"mode": "host",
+"var": "host"
+},
+{
+"id": "for-move-hook",
+"chain": "c5for",
+"mode": "host",
+"var": "move",
+"hook": "1"
+},
+{
+"id": "mode-side",
+"chain": "c5mode",
+"mode": "app",
+"var": "side"
+},
+{
+"id": "both-fail",
+"chain": "c5both",
+"mode": "host",
+"var": "fail"
+},
+{
+"id": "both-mr0",
+"chain": "c5both",
+"mode": "host",
+"cut": "mr0"
+},
+{
+"id": "both-mh2",
+"chain": "c5both",
+"mode": "host",
+"cut": "mh2"
+},
+{
+"id": "two",
+"chain": "c5two",
+"mode": "app"
+},
+{
+"id": "two-fail",
+"chain": "c5two",
+"mode": "app",
+"var": "fail"
+},
+{
+"id": "two-mr0",
+"chain": "c5two",
+"mode": "app",
+"cut": "mr0"
+},
+{
+"id": "two-mh2",
+"chain": "c5two",
+"mode": "app",
+"cut": "mh2"
+},
+{
+"id": "s1rep-mode",
+"chain": "s1rep",
+"mode": "host",
+"var": "mode"
+},
+{
+"id": "s1rep-ctl",
+"chain": "s1rep",
+"mode": "host",
+"var": "ctl"
+},
+{
+"id": "s1two",
+"chain": "s1two",
+"mode": "own"
+},
+{
+"id": "s1gone-move",
+"chain": "s1gone",
+"mode": "own",
+"var": "move"
+},
+{
+"id": "s1gone-upd",
+"chain": "s1gone",
+"mode": "own",
+"var": "upd"
+},
+{
+"id": "s1unit-all-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-all-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1unit-keep-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "keep",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-keep-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "keep",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1unit-rb-hang",
+"chain": "s1unit",
+"mode": "host",
+"var": "rb",
+"cuthow": "hang",
+"ufw": "1"
+},
+{
+"id": "s1unit-rb-failed",
+"chain": "s1unit",
+"mode": "host",
+"var": "rb",
+"cuthow": "failed",
+"ufw": "1"
+},
+{
+"id": "s1roff",
+"chain": "s1roff",
+"mode": "own"
+},
+{
+"id": "s1roff-d20",
+"chain": "s1roff",
+"mode": "own",
+"os": "ubuntu-22.04",
+"docker": "20.10"
+},
+{
+"id": "s1rr-c",
+"chain": "s1rr",
+"mode": "own",
+"cut": "mh3",
+"after": "reboot"
+},
+{
+"id": "s1rr-a",
+"chain": "s1rr",
+"mode": "app",
+"cut": "mh3",
+"after": "no"
+},
+{
+"id": "s1rr-start-a",
+"chain": "s1rr",
+"mode": "app",
+"cut": "mh2",
+"cut2": "o:app.leave+--start",
+"after": "no"
+},
+{
+"id": "s1cuts",
+"chain": "s1cuts",
+"mode": "host",
+"cut": "hm7",
+"cut2": "mh2"
+},
+{
+"id": "s1cuts-6",
+"chain": "s1cuts",
+"mode": "host",
+"cut": "hm8",
+"cut2": "mh6"
+},
+{
+"id": "s1stop",
+"chain": "s1stop",
+"mode": "app"
+},
+{
+"id": "nb-mh1-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh1-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh1-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh1",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh2-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh2-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh2-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh2",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh3-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh3-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh3-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh3",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh4-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh4-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh4-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh4",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh6-c-same",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh6",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh6-c-uninst",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh6",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh6-c-tty",
+"chain": "c5back",
+"mode": "own",
+"cut": "mh6",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh1-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh1-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh1-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh1",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh2-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh2-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh2-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh2",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh3-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh3-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh3-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh3",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh4-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh4-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh4-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh4",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "nb-mh6-a-same",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "no",
+"var": "same"
+},
+{
+"id": "nb-mh6-a-uninst",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "no",
+"var": "uninst"
+},
+{
+"id": "nb-mh6-a-tty",
+"chain": "c5back",
+"mode": "app",
+"cut": "mh6",
+"after": "no",
+"var": "tty"
+},
+{
+"id": "s1lost-h-upd",
+"chain": "s1lost",
+"mode": "host",
+"var": "upd"
+},
+{
+"id": "s1lost-h-same",
+"chain": "s1lost",
+"mode": "host",
+"var": "same"
+},
+{
+"id": "s1lost-a-upd",
+"chain": "s1lost",
+"mode": "app",
+"var": "appupd"
+},
+{
+"id": "s1lost-a-same",
+"chain": "s1lost",
+"mode": "app",
+"var": "appsame"
+},
+{
+"id": "s1mark",
+"chain": "s1mark",
+"mode": "host"
+},
+{
+"id": "s1tag",
+"chain": "s1tag",
+"mode": "own"
+},
+{
+"id": "s1goless",
+"chain": "s1goless",
+"mode": "host",
+"engine": "go"
+},
+{
+"id": "s1lost-h-upd-rb",
+"chain": "s1lost",
+"mode": "host",
+"var": "upd",
+"after": "reboot"
+},
+{
+"id": "s1tag-clean",
+"chain": "s1tag",
+"mode": "own",
+"var": "clean"
+},
+{
+"id": "s1unit-tocont-failed-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "failed",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-late-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "late",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-tocont-hang90-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "tocont",
+"cuthow": "hang90",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-all-failed-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "failed",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-all-hang90-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "all",
+"cuthow": "hang90",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1unit-rb-late-k",
+"chain": "s1unit",
+"mode": "host",
+"var": "rb",
+"cuthow": "late",
+"engine": "kernel",
+"ufw": "1"
+},
+{
+"id": "s1bad-cont",
+"chain": "s1bad",
+"mode": "own",
+"var": "cont",
+"cuthow": "late",
+"engine": "kernel"
+},
+{
+"id": "s1bad-host",
+"chain": "s1bad",
+"mode": "own",
+"var": "host",
+"cuthow": "late",
+"engine": "kernel"
+}
+]
