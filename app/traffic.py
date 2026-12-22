@@ -211,8 +211,19 @@ class Traffic:
             _add(x["months"], mk, delta)
             _trim(x["months"])
 
+    @staticmethod
+    def _without(delta: list[int], lost: dict | None, key: tuple) -> list[int]:
+        """Прирост без выброшенного: lost — сколько байт от клиента ядро посчитало, а дальше они не пошли (UDP сверх предела у выходов
+        SOCKS5, Щ2.12). Вычтенное из lost уходит; не поместилось — вычтется из следующего прироста."""
+        n = min(delta[0], (lost or {}).get(key, 0))
+        if n:
+            lost[key] -= n
+            if not lost[key]:
+                del lost[key]
+        return [delta[0] - n, delta[1]]
+
     def update_outs(self, counters: dict[tuple[str, str], list[int]], out_of, pk_of: dict[str, str],
-                    fresh: bool = False, now: float | None = None, own=()) -> None:
+                    fresh: bool = False, now: float | None = None, own=(), lost: dict | None = None) -> None:
         """Прирост счётчиков таблицы учёта → итоги выходов и разбивка клиентов.
 
         counters: {(ip, интерфейс): [от клиента, к клиенту]} — всё содержимое таблицы;
@@ -221,7 +232,8 @@ class Traffic:
         «клиент + интерфейс», поэтому новая пара считается целиком. Исключение — панель
         впервые видит уже существующую таблицу без своих записей (например, удалили
         traffic.json): тогда, как и у клиентов, первое значение — только точка отсчёта.
-        fresh — таблицу только что создали (в ней ничего не было); own — клиенты без счётчика VPN (SOCKS5): их итоги — отсюда."""
+        fresh — таблицу только что создали (в ней ничего не было); own — клиенты без счётчика VPN (SOCKS5): их итоги — отсюда.
+        lost — {(ip, интерфейс): байт} — не считать (_without)."""
         now = time.time() if now is None else now
         mk = month_key(now)
         with self.lock:
@@ -238,7 +250,7 @@ class Traffic:
                     if baseline:
                         continue
                     last = [0, 0]
-                delta = [cur[i] - last[i] if cur[i] >= last[i] else cur[i] for i in (0, 1)]
+                delta = self._without([cur[i] - last[i] if cur[i] >= last[i] else cur[i] for i in (0, 1)], lost, (ip, ifn))
                 out = out_of(ifn)
                 if not any(delta) or out is None:
                     continue
@@ -258,7 +270,7 @@ class Traffic:
         return r
 
     def update_rules(self, counters: dict[tuple[str, int], list[int]], rule_of, pk_of: dict[str, str],
-                     fresh: bool = False, now: float | None = None, own=()) -> None:
+                     fresh: bool = False, now: float | None = None, own=(), lost: dict | None = None) -> None:
         """Прирост счётчиков awgr_racct ({(ip, номер правила): [от клиента, к клиенту]}) → трафик правил клиентов и
         итоги правил. rule_of(ip, номер) → (ключ у клиента, ключ итога или None) | None — не считать (правила с таким
         номером у клиента уже нет). Первое чтение таблицы, которой нет в файле, — только точки отсчёта, как у
@@ -279,7 +291,7 @@ class Traffic:
                     if baseline:
                         continue
                     last = [0, 0]
-                delta = [cur[i] - last[i] if cur[i] >= last[i] else cur[i] for i in (0, 1)]
+                delta = self._without([cur[i] - last[i] if cur[i] >= last[i] else cur[i] for i in (0, 1)], lost, (ip, slot))
                 keys = rule_of(ip, slot) if any(delta) else None
                 if keys:
                     self._add_rule(pk_of.get(ip), keys, delta, mk, own)

@@ -481,15 +481,15 @@ class CutTest(UnitCase):
 
     def test_connections_with_a_new_path(self):
         self.answers["conns"] = lambda m: {"conns": [[CLIENT, SITE, "u1", 6, 443]]}
-        self.e._cut_sox(self.job, ())
+        self.e._cut_sox(self.t, self.job, ())
         self.assertEqual(self.cuts(), [([], [[CLIENT, SITE]])])
-        self.e._cut_sox({"clients": {CLIENT: {"old": self.job["clients"][CLIENT]["old"], "new": self.job["clients"][CLIENT]["old"]}},
+        self.e._cut_sox(self.t, {"clients": {CLIENT: {"old": self.job["clients"][CLIENT]["old"], "new": self.job["clients"][CLIENT]["old"]}},
                          "lists": {}, "nets": []}, ())
         self.assertEqual(self.cuts(), [])                           # путь тот же
 
     def test_no_answer_is_asked_again(self):
         self.answers["conns"] = self.busy
-        self.e._cut_sox(self.job, ())
+        self.e._cut_sox(self.t, self.job, ())
         self.assertEqual(self.cuts(), [])
         self.answers["conns"] = lambda m: {"conns": [[CLIENT, SITE, "u1", 17, 443]]}
         self.answers["cut"] = self.busy
@@ -517,13 +517,13 @@ class CutTest(UnitCase):
         self.assertEqual(self.cuts(), [])                           # один раз
 
     def test_limit_of_an_exit_is_reached(self):
-        self.e._cut_sox({}, {"u1"})
+        self.e._cut_sox(self.t, {}, {"u1"})
         self.assertEqual(self.cuts(), [(["u1"], [])])
 
     def test_no_program_no_connections(self):
         self.e.sox = None
-        self.e._cut_sox(self.job, {"u1"})
-        self.assertEqual((self.asked, self.e._sox_todo), ([], {"exits": set(), "conns": set()}))
+        self.e._cut_sox(self.t, self.job, {"u1"})
+        self.assertEqual((self.asked, any(self.e._sox_todo.values())), ([], False))
 
 
 class FirewallTest(UnitCase):
@@ -781,13 +781,13 @@ class RoutesTest(UnitCase):
                 {"priority": 19990, "dst": "10.77.0.0", "dstlen": 24, "table": "main"}]
         self.run_exit(1)
         got = self.batch(False, have)
-        self.assertIn("rule del priority 19990 to 10.77.0.0/24", got)                 # подсеть сменили
-        self.assertNotIn("rule del priority 19990 to 10.8.1.0/24", got)
+        self.assertIn("rule del priority 19990 to 10.77.0.0/24 lookup main", got)     # подсеть сменили
+        self.assertNotIn("rule del priority 19990 to 10.8.1.0/24 lookup main", got)
         self.assertNotIn("rule add to 10.8.1.0/24 lookup main priority 19990", got)
         self.e.own_nets = lambda t: []                                                 # файл не прочитался — не «подсетей нет»
         self.assertNotIn("rule del", " ".join(self.batch(False, have)))
         self.e.rt.clear()
-        self.assertEqual(self.batch(False, have), [f"rule del priority 19990 to {n}" for n in ("10.8.1.0/24", "10.77.0.0/24")])
+        self.assertEqual(self.batch(False, have), [f"rule del priority 19990 to {n} lookup main" for n in ("10.8.1.0/24", "10.77.0.0/24")])
 
     def test_route_comes_with_the_end_of_the_pass(self):
         """Проход ставит маршруты дважды: до правил — без «всё — этот сервер», после — с ним, и больше не пишет."""
@@ -852,7 +852,8 @@ class BackTest(UnitCase):
 
     def test_taken_away(self):
         import test_v127_away as ta
-        rules = json.dumps([{"priority": p} for p in (0, 19989, 19990, 19991, 20001, 32766)])
+        rules = json.dumps([{"priority": 19990, "src": "all", "dst": "10.8.1.0", "dstlen": 24, "table": "main"},
+                            *({"priority": p} for p in (0, 19989, 19990, 19991, 20001, 32766))])
 
         def ns(cmd, **kw):
             calls.append(cmd)
@@ -872,7 +873,8 @@ class BackTest(UnitCase):
                 ta.StopTest.bare(self, t).teardown()
             else:
                 routernet.clean_input(srv)
-            self.assertEqual([c[-1] for c in calls if c[:3] == ["ip", "rule", "del"]], ["19990", "20001"], what)
+            self.assertEqual([" ".join(c[3:]) for c in calls if c[:3] == ["ip", "rule", "del"]],
+                             ["priority 19990 to 10.8.1.0/24 lookup main", "priority 20001"], what)
 
 
 class ProgramTest(e31.Case):
@@ -1046,7 +1048,7 @@ def real_cases():
             if self.balanced:
                 e._balance(st)
             e._sync_sox(t, st)
-            t.ns(["nft", "-f", "-"], input=e.build_ruleset(t, st, e._sync_sni(t, st) if self.names else None))
+            e._put_rules(t, st, os.path.join(common.RUN_DIR, "ruleset.nft"), e.build_ruleset(t, st, e._sync_sni(t, st) if self.names else None))
             e._sync_rules(t)
             if drops:
                 e._run_drops(t, st)

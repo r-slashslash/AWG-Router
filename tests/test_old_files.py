@@ -159,8 +159,8 @@ class OldFilesTest(unittest.TestCase):
                 with self.subTest(v=v), mock.patch.object(panel.engine, "refresh_lists"), \
                         mock.patch.object(panel.engine, "notifier"):
                     b = read_json(v, "backup.json")
-                    self.assertEqual(backup.restore_backup(R({"backup": b, "server": True})),
-                                     {"ok": True, "restarted": True})
+                    self.assertEqual({**backup.restore_backup(R({"backup": b, "server": True})), "reconnect": None},
+                                     {"ok": True, "restarted": True, "reconnect": None})      # путь клиентов могла и сменить
                     exp = read_json(v, "expected.json")["backup"]
                     self.assertEqual(panel.store.snapshot()["upstreams"], exp["restored"]["upstreams"])
                     self.assertEqual(panel.store.snapshot(texts=True)["lists"], exp["restored"]["lists"])

@@ -1019,7 +1019,7 @@ class InputCeilingTest(unittest.TestCase):
                 calls.append((i, rate > 0))
         s = S()
         c.open(a)
-        self.assertEqual((c.fresh, c.tight), (0, {}))
+        self.assertEqual((len(c.fresh), c.tight), (0, {}))
         s.took = [5, 0]
         c.add(s)
         with mock.patch.object(tcpmem.Ceiling, "_set", side_effect=lambda sk, way, size: calls.append(("set", way)) or True), \

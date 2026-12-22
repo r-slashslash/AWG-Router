@@ -207,6 +207,11 @@ def _needs_net(l: dict) -> bool:
     return l["kind"] == "domains" and bool(domains.split_source(l.get("source") or store.list_text(l["id"]))[0])
 
 
+def _sites(lid: str) -> tuple:
+    """Собранный список: что в нём сейчас."""
+    return lists.load_cidrs(lid), domains.load(lid)
+
+
 def refresh_now_or_bg(lid: str) -> dict | None:
     l = Store.lst(store.snapshot(), lid)
     if l and _needs_net(l):
@@ -270,7 +275,10 @@ def edit_list(req, lid):
             d["source"] = l["source"]  # страну у существующего списка не меняем
         l.update(d)
     store.mutate(fn)
-    return refresh_now_or_bg(lid)
+    was = _sites(lid)
+    out = refresh_now_or_bg(lid)
+    # сайты в списке правила сменились: открытые соединения к ним оборвёт проход (Engine._run_drops, Щ4.10)
+    return {**(out or {}), **reconnect(bool(Store.list_refs(store.snapshot(), lid)) and was != _sites(lid))}
 
 
 @app.delete("/api/lists/{lid}")

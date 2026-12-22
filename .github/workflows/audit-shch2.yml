@@ -5,7 +5,7 @@
 name: audit-shch2
 on:
   push:
-    branches: [audit-tmp-shch-2-net]
+    branches: [audit-tmp-shch-r2-net]
 permissions:
   contents: read
 jobs:

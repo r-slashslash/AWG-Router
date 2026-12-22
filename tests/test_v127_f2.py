@@ -688,6 +688,8 @@ class ShellTest(unittest.TestCase):
         body = (f'DIR="{self.tmp}" NAME=awg-router IMAGE=awg-router:latest OLD_IMAGE_ID=sha256:old ROUTER=awg-router-net '
                 'LINK_NET=awgr-link\nwarn() { echo "WARN $1"; }; die() { echo "DIE $1"; exit 1; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
+                'for f in socks_down exits_down wg_host_down; do eval "$f() { echo \\"docker ${f^^}\\" >>\\"\$DOCKER_LOG\\"; }"; done\n'
+                'guard_down() { return 1; }\n'
                 + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + self.badpanel_block())
         return self.run_sh(body, **env)
 
@@ -711,9 +713,14 @@ class ShellTest(unittest.TestCase):
             self.assertFalse(any("app.leave" in x for x in ls), rc)
             self.assertIn("docker tag sha256:old awg-router:latest", ls)
 
-    def test_failed_move_keeps_the_router(self):
+    def test_failed_move_the_guard_stays_and_so_does_the_router(self):
+        """Стража не снял никто (guard_down → 1): маршрутизатор остаётся — без него страж вёл бы клиентов в никуда. Снят
+        оболочкой — tests/test_v127_shch1.py (Щ3.05)."""
         r, log = self.badpanel(RUN_RC="3", LEAVE_RC="1")
-        self.assertNotIn("docker ROUTER_DOWN", self.lines(log))
+        ls = self.lines(log)
+        self.assertEqual(sum("python3 -m app.leave" in x for x in ls), 2)       # повторён: мог кончиться память
+        self.assertNotIn("docker ROUTER_DOWN", ls)
+        self.assertEqual([x for x in ls if x.endswith("_DOWN")], ["docker SOCKS_DOWN", "docker EXITS_DOWN", "docker WG_HOST_DOWN"])
         self.assertIn("run the update again", r.stdout)
 
 

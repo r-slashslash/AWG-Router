@@ -427,13 +427,27 @@ class SiteResetTest(ts.Base):
 
     def test_silent_app_does_not_hold_it(self):
         """Приложение перестало читать: остаток ждёт его не вечно — столько, сколько ничего не доходит (RST_WAIT)."""
-        for size in (50_000, 150_000):      # до LOWAT — всё уже в сокете приложения; больше — остаток в канале, обрыв видит look
-            def act(c, size=size):
+        # до LOWAT — всё уже в сокете приложения; больше — остаток у нас, обрыв видит look. Сколько поместится в сокеты, решало ядро: 150 000
+        # иногда уходили в них целиком (раз на ~70), и обрыв был виден сразу (Щ0.01). Поэтому размеры очередей задаёт тест, а сайт
+        # начинает, когда они заданы: приложению уходит не больше ~160 КБ, остальное помещается в приём от сайта, и он дописывает всё
+        for size in (50_000, 300_000):
+            start = threading.Event()
+
+            def act(c, size=size, start=start):
+                start.wait(10)
                 c.sendall(b"z" * size)
                 delivered(c)
                 hard(c)
+
+            def queues():
+                for s in self.box.srv.sessions:
+                    for p in s.pumps:
+                        p.dst.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16_384)
+                        p.src.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 212_992)
             with mock.patch.object(si, "RST_WAIT", 0.5):
                 self.through(act, rcvbuf=4096)
+                self.box.call(queues)
+                start.set()
                 time.sleep(0.4)
                 self.assertFalse(self.gone(0.1))
                 if size > si.LOWAT:

@@ -682,10 +682,16 @@ def scenario(kind):
         expect("без связи: клиенту некуда идти", "foreign", "FAIL")
         no_leak("без связи")
         sh("inp", "ip", "addr", "add", f"{LAY['awg']}/{LAY['prefix']}", "dev", il, check=True)
-        e._guard_key = None                         # тот же «контейнер», но start.sh закрыл стража: панель ставит заново
+        # тот же «контейнер», тот же ключ, а страж от start.sh — закрытый: панель замечает это сама (Щ4.08)
         e._sync_guard(t, {"settings": {"panel_dns": False}})
         expect("связь вернулась, страж от панели: клиент AmneziaWG снова через маршрутизатор («Напрямую»)", "foreign",
                "DIRECT from 172.20.0.2")
+        # 8а. закрытый лёг поверх настоящего при целой связи (start.sh опоздал на одном ядре) — следующий проход возвращает
+        nft("inp", routernet.closed_ruleset("awg0"))
+        expect("закрытый страж поверх настоящего: клиенту некуда идти", "foreign", "FAIL")
+        e._sync_guard(t, {"settings": {"panel_dns": False}})
+        expect("следующий проход панели: страж снова настоящий, клиент ходит", "foreign", "DIRECT from 172.20.0.2")
+        no_leak("закрытый страж поверх настоящего")
 
         wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold)
     finally:
@@ -841,6 +847,12 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
     e._sync_guard(t, {"settings": {"panel_dns": False}})
     expect("страж снова: клиент AmneziaWG → клиент WireGuard — отказ", "10.8.2.2", "FAIL")
     no_leak("WireGuard: клиенты двух протоколов")
+    # закрытый страж start.sh поверх настоящего — и у входа WireGuard (Щ4.08)
+    nft("wgi", routernet.closed_ruleset(config.WG_IFACE))
+    wexpect("закрытый страж входа WireGuard поверх настоящего: клиенту некуда идти", "foreign", "FAIL")
+    e._sync_guard(t, {"settings": {"panel_dns": False}})
+    wexpect("следующий проход панели: клиент WireGuard снова через выход", "foreign", "UP1")
+    no_leak("WireGuard: закрытый страж поверх настоящего")
 
     if kind == "veth":
         # 5. вход WireGuard перезапущен: его пара ушла вместе с ним, пара AmneziaWG не тронута; панель кладёт его пару

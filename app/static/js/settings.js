@@ -304,6 +304,7 @@ async function showRestore(b) {
         openModal(t("bk.restore_title"), `<p style="margin-top:0">${esc(done)}</p>${notes.map((m) => `<p class="warn-text">${esc(tm(m))}</p>`).join("")}`,
           `<button class="btn primary" data-close>${esc(t("btn.close"))}</button>`);
       } else toast(done);
+      reconnectToast(r);
       setTimeout(refresh, 1500);
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); $("#bk-go").disabled = false; }
   };

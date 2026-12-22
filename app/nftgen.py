@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ipaddress
 import itertools
+import re
 
 from . import config
 
@@ -557,7 +558,40 @@ def _lim_label(j: int) -> str:
             f"ct label set {config.RULE_LIM_BASE + j} ct label set {config.RULE_LIM_ANY}\n")
 
 
-def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: bool = False) -> list[str]:
+SHARE_SEEN = 5          # с: клиент, от которого что-то приходило так недавно, — «качает» (деление предела с программой)
+
+
+def _limit_object(name: str, bps: float) -> str:
+    """Предел правила (rl_<номер>_<сторона>: d — к клиентам, u — от них) или доля ядра в нём (rs_…). Без burst: у «limit» в байтах ядро и так держит запас в секунду на
+    этой скорости (rate + burst) — с ним TCP через VPN с задержкой 100–200 мс добирает до предела; первая секунда после паузы может
+    быть быстрее."""
+    return f"limit {name} {{\n\t\trate over {max(1, int(bps))} bytes/second\n\t}}"
+
+
+def with_rates(text: str, rates: dict[tuple[int, str], float]) -> str:
+    """Набор правил с нынешними долями ядра в пределах, которые оно делит с программой выходов SOCKS5 (engine/share.py). Доли меняются на
+    ходу, поэтому в самом наборе доля — целый предел: сравнивается с ним."""
+    for (j, d), bps in rates.items():
+        text = re.sub(rf"limit rs_{j}_{d} {{[^}}]*}}", _limit_object(f"rs_{j}_{d}", bps), text)
+    return text
+
+
+def limit_swap(text: str, rates: dict[tuple[int, str], float]) -> str:
+    """Команды nft: сменить доли ядра на ходу, не трогая остального набора (text — то, что стоит). Обновлять «limit» ядро не
+    умеет, а удалить не даёт, пока на него ссылается правило: одной транзакцией — цепочки пределов пусты, предел новый, те же строки."""
+    out, back, T = [], [], config.NFT_TABLE  # noqa: N806
+    for name in ("rl_f", "rl_i"):
+        m = re.search(rf"\tchain {name} {{\n(.*?)\n\t}}", text, re.S)
+        if not m:
+            return ""
+        out.append(f"flush chain ip {T} {name}")
+        back += [f"add rule ip {T} {name} {ln.strip()}" for ln in m[1].split("\n") if ln.strip()]
+    for (j, d), bps in sorted(rates.items()):
+        out += [f"delete limit ip {T} rs_{j}_{d}", "add " + _limit_object(f"rs_{j}_{d}", bps).replace("limit ", f"limit ip {T} ", 1)]
+    return "\n".join([*out, *back]) + "\n"
+
+
+def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: bool = False, shared=()) -> list[str]:
     """Ограничение скорости правил (1.24.0). Предел — общий «limit» на правило и сторону; пакеты сверх него
     отбрасываются там, куда приходят: от клиента (транзитные — forward, к sniproxy.py — input) и из сети (транзитные к
     клиенту — forward, ответы сайтов посреднику — input). Потеря при приёме для отправителя — обычная потеря в сети:
@@ -568,7 +602,10 @@ def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: boo
     без своей метки); type route: с исходной меткой маршрут выбирается заново, до c_output. Только метки панели
     (_own_lim): на сервере «на хосте» цепочка видит пакеты всех программ, а Tailscale держит в тех же битах свои метки.
     sox — есть выход SOCKS5: предел правила на его дороге держит сама программа (порт пары «выход, номер»), и здесь её соединения
-    — мимо: и с клиентом (к посреднику — только перенаправленные, dnat), и с самим сервером (через lo)."""
+    — мимо: и с клиентом (к посреднику — только перенаправленные, dnat), и с самим сервером (через lo).
+    shared — номера, чей предел делят ядро и программа (engine/share.py): у них перед пределом — доля ядра (rs_: её меняют на ходу, а у
+    нового «limit» в запасе целая секунда — сам предел стоит на месте и лишнего не пропустит), счётчики прошедшего (rp_) и
+    выброшенного (rd_) по сторонам и список клиентов, от которых что-то приходило за последние секунды (rc_)."""
     out = []
     if labels:
         strip = 0xFFFFFFFF ^ config.RULE_LIM_MASK
@@ -585,12 +622,18 @@ def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: boo
     mine = "ct status dnat " if sox else ""
     for j, (down, up) in sorted(limits.items()):
         lab = f"ct label {config.RULE_LIM_BASE + j}"
-        if up:
-            fw.append(f'\t\tiifname {wg} {lab} limit name "rl_{j}_u" drop')
-            inp.append(f'\t\tiifname {wg} {mine}{lab} limit name "rl_{j}_u" drop')
-        if down:
-            fw.append(f'\t\toifname {wg} {lab} limit name "rl_{j}_d" drop')
-            inp.append(f'\t\tiifname != {inner} {lab} limit name "rl_{j}_d" drop')
+        if j in shared:
+            fw.append(f"\t\tiifname {wg} {lab} add @rc_{j} {{ ip saddr }}")
+            inp.append(f"\t\tiifname {wg} {mine}{lab} add @rc_{j} {{ ip saddr }}")
+        for d, on, who, whi in (("u", up, f"iifname {wg} ", f"iifname {wg} {mine}"), ("d", down, f"oifname {wg} ", f"iifname != {inner} ")):
+            if not on:
+                continue
+            for rows, cond in ((fw, who), (inp, whi)):
+                if j not in shared:
+                    rows.append(f'\t\t{cond}{lab} limit name "rl_{j}_{d}" drop')
+                    continue
+                rows += [f'\t\t{cond}{lab} limit name "{kind}_{j}_{d}" counter name "rd_{j}_{d}" drop' for kind in ("rs", "rl")]
+                rows.append(f'\t\t{cond}{lab} counter name "rp_{j}_{d}"')
     out.append("\tchain rl_f {\n" + "\n".join(fw) + "\n\t}")
     out.append("\tchain rl_i {\n" + "\n".join(inp) + "\n\t}")
     # до c_forward и до учёта (racct — filter + 11): отброшенное не считается
@@ -599,7 +642,6 @@ def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: boo
     out.append("\tchain c_rlim_in {\n\t\ttype filter hook input priority filter - 1; policy accept;\n"
                f"\t\tct label {config.RULE_LIM_ANY} jump rl_i\n\t}}")
     return out
-
 
 
 def _c2c_lines(names: list[str], c2c) -> list[str]:
@@ -696,7 +738,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
              link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(), late=(),
-             bal_wait=(), sox_reject: bool = True, host_nft: bool = False) -> str:
+             bal_wait=(), sox_reject: bool = True, host_nft: bool = False, shared=()) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -732,6 +774,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     у клиентов с правилами по доменам весь трафик (кроме местных сетей и самого сервера) — в блок.
     labels — учёт трафика по правилам (1.24.0): правила политик ставят метку conntrack (ct label) со своим номером.
     limits — ограничения скорости правил (1.24.0, только с labels): {номер j: (к клиентам, от клиентов) байт/с; 0 — нет}.
+    shared — номера ограничений, чей предел делят ядро и программа выходов SOCKS5 (engine/share.py): со счётчиками.
     addrs — исходящие адреса, чей путь стоит (1.25.0): {номер K: {"ip", "dev", "nat"}}; dev — интерфейс, через который
     уходит «Напрямую — адрес» (на хосте — интерфейс маршрута по умолчанию, в контейнере — сеть Docker адреса), nat:
     "snat" (на хосте: подменить адрес отправителя на этот) | "masq" (в контейнере: адрес этой сети, дальше — Docker).
@@ -792,9 +835,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     for j, pair in sorted(limits.items()):
         for d, bps in zip("du", pair):
             if bps:
-                # без burst: у «limit» в байтах ядро и так держит запас в секунду на этой скорости (rate + burst) — с ним
-                # TCP через VPN с задержкой 100–200 мс добирает до предела; первая секунда после паузы может быть быстрее
-                out.append(f"\tlimit rl_{j}_{d} {{\n\t\trate over {int(bps)} bytes/second\n\t}}")
+                out.append("\t" + _limit_object(f"rl_{j}_{d}", bps))
+                if j in shared:
+                    out += ["\t" + _limit_object(f"rs_{j}_{d}", bps), f"\tcounter rp_{j}_{d} {{\n\t}}", f"\tcounter rd_{j}_{d} {{\n\t}}"]
+        if j in shared and any(pair):
+            out.append(f"\tset rc_{j} {{\n\t\ttype ipv4_addr\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout {SHARE_SEEN}s\n\t}}")
 
     if not host_nft:
         to_policy = "\t\tip saddr vmap @clients\n"
@@ -925,7 +970,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         fwd += [_mss(f'oifname "{ifn}"', u), _mss(f'iifname "{ifn}"', u)]
     fwd.append("\t}")
     out.append("\n".join(fwd))
-    out.extend(_limit_chains(wg_iface, limits, labels, bool(sox)))
+    out.extend(_limit_chains(wg_iface, limits, labels, bool(sox), shared))
     if sox:
         out += sox_chains(wg_iface, sox, sox_reject)
 

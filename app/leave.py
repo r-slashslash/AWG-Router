@@ -32,13 +32,14 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import signal
 import sys
 import time
 import urllib.parse
 
-from . import config, routernet, system, uitext
+from . import awgserver, config, routernet, system, uitext
 from .i18n import msg_of
 
 START_SECS = 20                 # сколько ждать, что запущенный откатом вход заработал
@@ -110,6 +111,22 @@ def _awg_setting_on() -> None:
         print(f"Could not mark AmneziaWG as on in the panel's settings: {_say(e)}")
 
 
+def _aside_net(t) -> str | None:
+    """Подсеть клиентов сервера AmneziaWG, чья папка на хосте уже отложена (переезд в контейнер, новый сервер вместо него): из самой
+    свежей отложенной — `<папка>.moved-<дата>` или `.removed-<дата>` (install.sh, host_server_aside)."""
+    d, conf = config.HOST_AWG_DIR.rstrip("/"), f"{t.iface}.conf"
+    aside = [p for how in ("moved", "removed") for p in glob.glob(t.host_path(f"{glob.escape(d)}.{how}-*"))]
+    for p in sorted(aside, key=lambda p: p.rsplit(f"{os.path.basename(d)}.", 1)[-1].split("-", 1)[-1], reverse=True):
+        try:
+            with open(os.path.join(p, conf), encoding="utf-8") as f:
+                net = awgserver.parse(f.read()).network
+        except Exception:  # noqa: BLE001 — нет файла, не читается, испорчен: следующая
+            continue
+        if net:
+            return str(net.network)
+    return None
+
+
 def leave_host() -> int:
     """Режим хоста → режим контейнера (`awg-router reconfigure`, «Этот контейнер»; этап 2.3, часть 5а, решение владельца
     2026-12-09 «В: всегда останавливать»). Сервер AmneziaWG на хосте вела панель режима хоста — без неё он работал на её
@@ -127,7 +144,7 @@ def leave_host() -> int:
     (`t.exists` ложно), и здесь только правила панели, туннели выходов и файлы «до панели». До части 6б в этих случаях сюда
     не заходили вовсе: туннели выходов режима хоста стучались к выходным серверам рядом с туннелями маршрутизатора с теми же
     ключами до перезагрузки. Запись выключенного на хосте перенос уже переписал на свой контейнер — её не трогать."""
-    from . import socksbox
+    from . import socksbox, wginput
     from .engine import Engine
     from .store import Store
     iface = config.AWG_IFACE or "awg0"
@@ -158,6 +175,15 @@ def leave_host() -> int:
         else:
             print(f"The AmneziaWG server on the host is stopped; its keys and clients stay in {config.HOST_AWG_DIR} "
                   "(awg-router reconfigure → the server on the host brings it back)")
+    # подсети клиентов всех трёх протоколов — в саму цель: проход их сюда ещё не ставил, а папка сервера AmneziaWG может быть уже
+    # отложена. Без них записи соединений через выходы оставались на сервере (до 5 дней), и после возвращения в режим хоста ядро
+    # отвечало сайтам на хвосты прежних соединений мимо выхода (Щ3.08)
+    def known(f):
+        try:
+            return f()
+        except (system.SysError, OSError, ValueError):       # папки протокола нет — нет и его клиентов
+            return None
+    t.awg_net, t.wg_net, t.socks_net = None if t.exists else _aside_net(t), known(wginput.subnet), known(socksbox.subnet)
     eng = Engine(Store())
     eng.target = t
     try:

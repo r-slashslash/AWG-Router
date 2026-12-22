@@ -48,12 +48,13 @@ class FakeSrv(system.ContainerTarget):
         self.link_if = link_if
         self.fail_nft = False
         self.tables, self.rules = set(), set()       # таблицы nft и приоритеты ip rule в сети входа — как у ядра
+        self.guard = ""                              # что в таблице стража: последнее, что поставили (Щ4.08)
         self.routes = []                             # маршруты таблицы стража (7000)
 
     def ns(self, cmd, **kw):
         self.calls.append(list(cmd))
         if cmd[:3] == ["nft", "list", "table"]:
-            return cp(rc=0 if cmd[4] in self.tables else 1)
+            return cp(self.guard if cmd[4] == routernet.GUARD_TABLE else "", rc=0 if cmd[4] in self.tables else 1)
         if cmd[:3] == ["nft", "delete", "table"]:
             self.tables.discard(cmd[4])
         if cmd[:3] == ["ip", "rule", "list"]:
@@ -63,6 +64,7 @@ class FakeSrv(system.ContainerTarget):
         if cmd[:2] == ["nft", "-f"] and cmd[2] == "-":
             self.calls[-1].append(kw.get("input", ""))
             self.tables.add(routernet.GUARD_TABLE)
+            self.guard = self.calls[-1][-1]
         if cmd[:3] == ["ip", "-j", "-4"]:
             if not self.link_if:
                 return cp("[]")
@@ -76,6 +78,7 @@ class FakeSrv(system.ContainerTarget):
                 self.calls[-1].append(f.read())
             if f"table ip {routernet.GUARD_TABLE} {{" in self.calls[-1][-1]:
                 self.tables.add(routernet.GUARD_TABLE)
+                self.guard = self.calls[-1][-1]
         if cmd[:3] == ["ip", "-force", "-batch"]:
             with open(cmd[3]) as f:
                 self.calls[-1].append(f.read())
@@ -865,7 +868,7 @@ class EngineRouterTest(unittest.TestCase):
         src = read("app", "engine", "__init__.py")
         self.assertIn("if self._hold_rules(t, st):\n                    self._router_ready(t)", src)
         i = src.index("self._save_hold(t, st)\n            try:\n                self._router_ready(t)")
-        self.assertGreater(i, src.index('t.ns(["nft", "-f", path], timeout=60)'))
+        self.assertGreater(i, src.index('self._put_rules(t, st, path, text)'))
 
     def test_dns_and_listen_on_the_router(self):
         self.assertEqual(self.e.dns_redirect(self.t, st(panel_dns=True)), LAY["router"])

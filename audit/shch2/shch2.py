@@ -208,6 +208,8 @@ def rlim(check, eng, passes, site_ns, site_gw, clients):
     from app import lists
     was, procs = eng.store.snapshot(), []
     w, p = X.Exit(6, "RWG", False), X.Exit(7, "RPX", False)
+    import threading
+    threading.Thread(target=eng._watch_share, daemon=True).start()          # в панели его запускает Engine.start
     try:
         common_up(site_ns, site_gw, clients, [w, p], procs)
         for x in (w, p):

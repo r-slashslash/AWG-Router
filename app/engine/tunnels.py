@@ -18,8 +18,11 @@ from ..traffic import month_key
 from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, log
 
 SOCK_DIR = "/var/run/amneziawg"
+BURST_ODD = 2                # проверок прокси подряд, где пачка — без ответа, а по шагам он работает: дальше — по шагам (Щ2.14)
 RERESOLVE_AFTER = 30     # туннель с именем в Endpoint не отвечает столько секунд после запуска — разбираем заново
 RERESOLVE_EVERY = 60     # и потом не чаще, чем раз в столько секунд
+BUSY_PAUSE, BUSY_SECS = 5, 150           # порт обратного выхода занят: столько с повторять каждым проходом — скорее всего, его держит
+                                         # прежний туннель в сети умершего маршрутизатора (~105 с, Щ3.06), — дальше как всех
 UP_PAUSES = (10, 30, 60, 120, 300)      # пауза перед новой попыткой запустить выход, с
 # параметры AWG 3.1: модуль ядра старше KERNEL_MIN их не принимает, и сервер не поднимается
 AWG31_KEYS = re.compile(r"^\s*(HeaderProtectionKey|ContentPaddingAddition|RandomTrailers|DisableCookies)\s*=",
@@ -616,8 +619,16 @@ class TunnelsMixin:
         событие — только при первой неудаче или другой ошибке, чтобы не засорять журнал и Telegram."""
         prev = self._up_fail.get(uid) or {}
         worked = (self.health.get(uid) or {}).get("healthy")
-        n = prev.get("n", 0) + 1
-        f = {"n": n, "sig": sig, "err": err, "next": time.time() + UP_PAUSES[min(n, len(UP_PAUSES)) - 1]}
+        n, now = prev.get("n", 0) + 1, time.time()
+        busy = getattr(err, "key", None) == "sys.exit_port_busy"
+        since = prev.get("since", now) if busy and str(prev.get("err")) == str(err) else now
+        slow = prev.get("slow", 0)              # сколько пауз из UP_PAUSES уже было
+        if busy and now - since < BUSY_SECS:
+            pause = BUSY_PAUSE
+        else:
+            slow += 1
+            pause = UP_PAUSES[min(slow, len(UP_PAUSES)) - 1]
+        f = {"n": n, "sig": sig, "err": err, "next": now + pause, "slow": slow, "since": since}
         self._up_fail[uid] = f
         # healthy: False — чтобы «снова работает» пришло, когда он встанет: раньше после неудачного запуска о выходе, который до
         # того работал, не приходило ни «перестал», ни «снова работает» (Ч2б2.17)
@@ -1032,6 +1043,10 @@ class TunnelsMixin:
                 finally:
                     self._socks_busy.discard(uid)
                     learned = got.get("burst") if got else None         # None — не узнать: как было
+                    if got and got.get("ok") and "burst" in got:
+                        # …но не раз за разом: такой прокси пачку не понимает, а «понимает» осталось от прежнего (Щ2.14)
+                        r.burst_odd = r.burst_odd + 1 if learned is None else 0
+                        learned = False if r.burst_odd >= BURST_ODD else learned
                     news = learned is not None and learned != r.burst
                     if news:
                         r.burst = learned
@@ -1098,6 +1113,7 @@ class TunnelsMixin:
         if self.acct_state == "off" and self._acct_key == t.key and now < self._acct_retry:
             return
         fresh = False
+        self._sox_lost(st)                    # раньше счётчиков ядра: выброшенное программой в них уже есть
         p = t.ns(["nft", "-j", "list", "table", "ip", nftgen.ACCT_TABLE], check=False, timeout=20)
         counters, data = None, {}
         if p.returncode == 0:
@@ -1120,6 +1136,7 @@ class TunnelsMixin:
                 self._acct_key, self._acct_retry = t.key, now + 3600
                 return
             counters, fresh = {}, True
+            self._lost["outs"].clear()
         self.acct_state, self.acct_error, self._acct_key = "ok", None, t.key
         self._acct_sox(t, data if not fresh else {}, now)
         by_num = {u["num"]: u["id"] for u in st["upstreams"]}
@@ -1130,7 +1147,7 @@ class TunnelsMixin:
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic())
+        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["outs"])
 
     def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
         """Есть выход SOCKS5 — в таблице учёта и его цепочки (nftgen.acct_sox): его соединения кончаются на самом сервере."""
@@ -1215,9 +1232,10 @@ class TunnelsMixin:
             self._racct_slots = want
             if counters is None:
                 counters = {}
+                self._lost["rules"].clear()
         self.racct_state = "ok"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic())
+        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["rules"])
 
     @staticmethod
     def quota_target(u: dict) -> str | None:

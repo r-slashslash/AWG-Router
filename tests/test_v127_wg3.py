@@ -586,7 +586,7 @@ class HostPassTest(unittest.TestCase):
         import inspect
         from app import engine
         src = inspect.getsource(engine.Engine.reconcile)
-        self.assertLess(src.index('t.ns(["nft", "-f", path], timeout=60)'), src.index("self._wg_host_up(t)"))
+        self.assertLess(src.index('self._put_rules(t, st, path, text)'), src.index("self._wg_host_up(t)"))
         self.assertLess(src.index("self._save_hold(t, st)"), src.index("self._wg_host_up(t)"))
         self.assertLess(src.index("self._sync_wg_input(t, st)"), src.index("self.build_ruleset(t, st, sniff, quic"))
         self.assertIn("self._applied_ifaces = ifs", src)

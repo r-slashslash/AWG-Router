@@ -35,6 +35,7 @@ from .roads import RoadsMixin
 from .routes import RoutesMixin
 from .server import ServerMixin
 from .sni import SniMixin
+from .share import ShareMixin
 from .sox import SoxMixin
 from .spare import SpareMixin
 from .speed import SpeedMixin
@@ -69,7 +70,7 @@ def wmem_msg(err: str) -> Msg | None:
                keep=f"echo net.core.wmem_max={need} > /etc/sysctl.d/90-awg-router.conf")
 
 
-class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
+class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
     def __init__(self, store: Store):
         self.store = store
         self.lock = threading.RLock()
@@ -219,6 +220,7 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
         threading.Thread(target=self._detect_host, name="public-ip", daemon=True).start()
         threading.Thread(target=self._watch_addrs, name="addresses", daemon=True).start()    # адреса сервера (1.25.0)
         threading.Thread(target=self._watch_sni, name="sni-watch", daemon=True).start()
+        threading.Thread(target=self._watch_share, name="rule-shares", daemon=True).start()
         if not config.DRY_RUN:
             threading.Thread(target=self._watch_connecting, name="exit-connecting", daemon=True).start()
             threading.Thread(target=self._watch_spare, name="exit-spare", daemon=True).start()     # запасные адреса выходов (#70)
@@ -754,10 +756,8 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
             flushed = not present and bool(self.applied_hash)
             if h != self.applied_hash or not present:
                 path = os.path.join(RUN_DIR, "ruleset.nft")
-                with open(path, "w") as f:
-                    f.write(text)
                 try:
-                    t.ns(["nft", "-f", path], timeout=60)
+                    self._put_rules(t, st, path, text)
                 except (subprocess.TimeoutExpired, OSError):
                     if not present:
                         self._close_forward(t)  # nft завис или не запустился — тоже не «без правил» (П14)
@@ -788,9 +788,7 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
                     self.event("warn", Msg("ev.quic_no_queue"))
                     text = self.build_ruleset(t, st, sniff, False, sni_wait=getattr(self, "_sni_wait", False))
                     h = _sha(text)
-                    with open(path, "w") as f:
-                        f.write(text)
-                    t.ns(["nft", "-f", path], timeout=60)
+                    self._put_rules(t, st, path, text)
                 if quic and self._quic_nft is None:
                     self._quic_nft = True
                 # набор с q_lab стоит: со следующей настройки посредника вердикт QUIC несёт номер правила
@@ -800,7 +798,6 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
                 if self.applied_hash and present:
                     self.event("info", Msg("ev.rules_applied"))
                 self.applied_hash = h
-                self.ruleset = text
                 self.last_apply = time.time()
                 self._applied_ifaces = ifs
                 self._applied_closed = tuple(system.closed_ifaces(t))   # режим хоста: закрытые (выключенные) — не «стоят»
@@ -1037,14 +1034,19 @@ class Engine(TunnelsMixin, SoxMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMix
                 self._input_rule(t, "del")
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
                 self._sox_input(t, "del")
+                if getattr(self, "_rexit_fw", ()) != ():
+                    # порт обратного выхода на хосте: туннеля уже нет, а открытым он оставался, пока панель стоит (Щ3.07)
+                    from .. import revexit
+                    revexit.fw_drop(timeout=3)          # срок — из 10 с, которые Docker даёт на остановку
+                    self._rexit_fw = ()
                 self._acct_key = None
                 self._racct_slots = None
                 p = t.ns(["ip", "-j", "rule", "show"], check=False)
                 try:
                     for rule in json.loads(p.stdout or "[]"):
                         prio = rule.get("priority", 0)
-                        if prio == config.RULE_PRIO_CLIENTS:
-                            t.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
+                        if (near := routernet.near_rule(rule)):
+                            t.ns(["ip", "rule", "del", *near.split()], check=False)
                         if config.RULE_PRIO_BASE < prio <= config.RULE_PRIO_BASE + config.MAX_UPSTREAMS:
                             t.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
                             t.ns(["ip", "route", "flush", "table",

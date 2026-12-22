@@ -10,7 +10,9 @@
 шедшие через эти выходы (панель ушла, этап 3.1, часть 3г): по метке и по адресу туннеля, которым подменён адрес клиента;
 или {"ways": {"pols": [путь, …], "who": {IP клиента: номер пути}, "live": {метка: адрес туннеля}, "marks": [метки всех выходов],
 "tunnels": [адреса туннелей], "tell": [IP]}, "lists", "skip"} — записи, которые правила ведут теперь не той дорогой, под какую подменён
-их адрес: выход упал или вернулся (этап 3.1, часть 5; strayed); об удалённых TCP клиентов "tell" — в ответе, "gone": [[IP, сайт], …].
+их адрес: выход упал или вернулся (этап 3.1, часть 5; strayed); об удалённых TCP клиентов "tell" — в ответе, "gone": [[IP, сайт], …];
+или {"stray": [IP клиентов], "marks": [метки работающих выходов SOCKS5], "skip"} — записи UDP, которые завёл пакет, пришедший в
+сокет программы выходов SOCKS5 перед самым её обрывом (Щ1.05; orphans).
 путь — {"rules": [[[id списков], выход], …] (правила по адресам по порядку), "default": выход}; выход — строка
 настроек («up:id», «direct@адрес», «block», балансировка). Запись conntrack клиента (адрес отправителя — клиент) к
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
@@ -251,6 +253,15 @@ def unnatted(entries: list[dict]) -> list[dict]:
     return [e for e in entries if e.get("rdst") == e["src"]]
 
 
+def orphans(entries: list[dict], marks, skip) -> list[dict]:
+    """Записи UDP без подмены адреса, за которыми больше никого нет (Щ1.05): не перенаправленные (посредник, DNS на сервере, порт
+    Docker), не к местным сетям и без метки работающего выхода SOCKS5 — у тех трёх подмены нет законно, и без записи живое
+    соединение молчало бы. Остальным, у кого её нет законно, удаление не вредит: следующий пакет заведёт такую же."""
+    marks, skip = set(marks), Nets(skip)
+    return [e for e in unnatted(entries) if e["proto"] == socket.IPPROTO_UDP and e["rsrc"] == e["dst"]
+            and e["mark"] & ~QUIC_CT_BIT not in marks and int(ipaddress.IPv4Address(e["dst"])) not in skip]
+
+
 def through(entries: list[dict], marks, nat=()) -> list[dict]:
     """Записи соединений, шедших через выходы с этими метками или с подменой адреса на адрес туннеля (nat): у выходов AmneziaWG и
     WireGuard метку записи ставят только балансировка и решение по имени, остальное видно по подмене (этап 3.1, часть 4)."""
@@ -289,6 +300,9 @@ def main() -> None:
                 todo = [e for e in todo if e["dport"] == job["dport"]]
             if job.get("marks"):
                 todo = through(todo, job["marks"], job.get("nat") or ())
+        elif job.get("stray"):
+            mine = dump(s, frozenset(job["stray"]))
+            todo = orphans(mine, job.get("marks") or (), job.get("skip") or [])
         elif job.get("ways"):
             mine = dump(s, frozenset(job["ways"]["who"]))
             todo = strayed(job, mine)

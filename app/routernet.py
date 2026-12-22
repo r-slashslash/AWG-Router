@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 import urllib.parse
 
 from . import config
@@ -600,6 +601,16 @@ def guard_standing(srv) -> bool:
     return srv.ns(["nft", "list", "table", "ip", GUARD_TABLE], check=False).returncode == 0
 
 
+def guard_way(srv, link: str, ready: str, fam: str = "ip", table: str = GUARD_TABLE) -> bool | None:
+    """Чей страж стоит во входе **сейчас**: None — никакого, True — настоящий (в нём строка «в связь на адрес готовности»), False —
+    закрытый. Стража ставят двое — start.sh входа и проход панели, — и порядка между ними нет: «таблица есть» закрытого, который
+    лёг поверх настоящего, не отличало, и VPN не было ни у кого, а панель была зелёной (Щ4.08)."""
+    p = srv.ns(["nft", "list", "table", fam, table], check=False)
+    if p.returncode != 0:
+        return None
+    return f'oifname "{link}" rt ip nexthop {ready} accept' in (p.stdout or "")
+
+
 def close_input(srv) -> bool:
     """«Не можешь поставить настоящего стража — закрытый» (проверка Ф, Ф1-01): вход работает, а стража в нём нет никакого
     (маршрутизатор не встал, страж не применился) — трафик клиентов в отказ. Без этого контейнер, поставленный не
@@ -741,6 +752,7 @@ def router_refresh(image: str | None = None) -> bool:
     want = (system.docker_get(f"/images/{q(image or config.ROUTER_IMAGE)}/json") or {}).get("Id")
     if not want or info.get("Image") == want:
         return False
+    tunnels_off(info)
     system.docker_api("DELETE", f"/containers/{q(config.ROUTER_NAME)}?force=1", timeout=60)
     log.info("router container %s removed: it is made again from the new image", config.ROUTER_NAME)
     return True
@@ -776,6 +788,31 @@ def drop_tunnels(srv) -> None:
             srv.ns(["ip", "link", "del", n], check=False)
 
 
+def near_rule(rule: dict) -> str | None:
+    """Правило «к подсети клиентов — основная таблица» (приоритет RULE_PRIO_CLIENTS) из `ip -j rule` → чем его удалить («priority … to …
+    lookup main»); None — не оно. Узнаётся по виду, а не по номеру: на сервере с тем же приоритетом может жить чужое правило — его
+    панель стирала, а без «to» ещё и спотыкалась на нём, и выходы SOCKS5 не работали (Щ3.04)."""
+    if rule.get("priority") != config.RULE_PRIO_CLIENTS or not rule.get("dst") or rule.get("dst") == "all" \
+            or str(rule.get("table")) not in ("main", "254") or rule.get("src", "all") != "all" \
+            or set(rule) - {"priority", "src", "dst", "dstlen", "table", "protocol"}:
+        return None
+    return f"priority {config.RULE_PRIO_CLIENTS} to {rule['dst']}/{rule.get('dstlen', 32)} lookup main"
+
+
+def tunnels_off(info: dict) -> None:
+    """Туннели выходов — прочь раньше самого маршрутизатора (info — его inspect), которого сейчас уберут силой: ловушка router.sh
+    при этом не сработает. Его сеть переживает контейнер, пока в ней есть незакрытое соединение (~105 с), а с ней и сокет
+    туннеля обратного выхода на хосте: новый туннель всё это время получал «порт занят» (Щ3.06)."""
+    from . import system
+    st = info.get("State") or {}
+    if not st.get("Running") or not st.get("Pid"):
+        return
+    try:
+        drop_tunnels(types.SimpleNamespace(ns=lambda cmd, **kw: system.run([*_in(st["Pid"]), *cmd], **{"timeout": 15, **kw})))
+    except Exception as e:  # noqa: BLE001 — убирать маршрутизатор это не мешает: порт освободится сам, позже
+        log.info("exit tunnels of the router before it goes: %s", e)
+
+
 def clean_input(srv, keep=()) -> None:
     """Из сети входа — всё, что панель ставила туда до 1.27.0 (правила, учёт, «фильтр по DNS», IPv6, туннели выходов, их ip
     rule). Обновление с 1.26.0: у контейнера, поставленного не панелью, сеть та же (Engine._clean_input); откат и удаление
@@ -792,7 +829,9 @@ def clean_input(srv, keep=()) -> None:
     try:
         for rule in json.loads(p.stdout or "[]"):
             prio = rule.get("priority", 0)
-            if prio == config.RULE_PRIO_CLIENTS or config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
+            if (near := near_rule(rule)):
+                srv.ns(["ip", "rule", "del", *near.split()], check=False)
+            if config.RULE_PRIO_BASE < prio <= config.ADDR_PRIO_BASE + config.ADDR_MAX:
                 srv.ns(["ip", "rule", "del", "priority", str(prio)], check=False)
             for lo, table, n in ((config.RULE_PRIO_BASE, config.TABLE_BASE, config.MAX_UPSTREAMS),
                                  (config.ADDR_PRIO_BASE, config.ADDR_TABLE_BASE, config.ADDR_MAX)):
@@ -1052,7 +1091,8 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
                               body={"Container": name, "Force": True})
         except system.SysError as e:
             log.info("link network: disconnect %s: %s", name, e)
-    if system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json"):
+    if (info := system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json")):
+        tunnels_off(info)
         system.docker_api("DELETE", f"/containers/{q(config.ROUTER_NAME)}?force=1", timeout=60)
         done.append(f"the router container {config.ROUTER_NAME} is removed")
     try:

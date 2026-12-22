@@ -155,7 +155,7 @@ def set_default_outbound(out: str) -> None:
             rec["default"] = new
             if (rec.get("balance") or {}).get("on"):
                 rec["balance"]["on"] = False
-    store.mutate(fn)
+    routing.mutate_paths(fn)            # открытое прежним выходом — оборвать, как из окна «Маршрутизация» (Щ2.05)
     engine.trigger()
 
 

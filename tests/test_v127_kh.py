@@ -275,6 +275,7 @@ envget() { :; }
 our_container() { return 1; }
 app_autostart_back() { echo "app_autostart_back"; }
 router_down() { echo "router_down"; }
+guard_down() { echo "guard_down"; return 1; }
 leftovers() { :; }
 last_line() { tail -n 1 "$1" 2>/dev/null; }
 rm() { case "$*" in */usr/local/bin/*) echo "rm $*" ;; *) command rm "$@" ;; esac; }
@@ -340,7 +341,7 @@ class HangupTest(unittest.TestCase):
         return SH[a:SH.index("\nfi\n", a) + 4]
 
     def panel_back_block(self):
-        a = SH.index("      if { flock -w 30 8 2>/dev/null; own_session docker compose run")
+        a = SH.index("      left=0\n      for _ in 1 2; do")
         return SH[a:SH.index("\n      fi\n", a) + 10]
 
     def test_host_mode(self):
@@ -353,7 +354,9 @@ class HangupTest(unittest.TestCase):
         out, log = self.hang_up("trap '' HUP\n" + self.panel_back_block() + "echo rc=$?\n")
         self.assertIn("done app.leave", log)
         self.assertNotIn("warn:", out)                          # «run the update again» — перенос не умер
+        self.assertNotIn("guard_down", out)
         self.assertIn("router_down", out)
+        self.assertEqual(log.count("done app.leave"), 1)        # с первого раза: второй — только после отказа
 
     def test_the_two_blocks_run_after_the_installers_trap(self):
         """Тесты выше ставят `trap '' HUP` сами — в установщике он стоит раньше этих мест (после последнего вопроса)."""

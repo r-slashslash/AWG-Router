@@ -263,7 +263,7 @@ class RestoreContainerTest(Base):
         conf = wg_conf()
         with mock.patch.object(panel.engine, "event") as ev:
             r = self.restore(self.backup_with_wg(conf))
-        self.assertEqual(r, {"ok": True, "restarted": True})
+        self.assertEqual({**r, "reconnect": None}, {"ok": True, "restarted": True, "reconnect": None})      # путь могла и сменить
         self.assertEqual(self.wg_now().get("PrivateKey"), awgserver.parse(conf).get("PrivateKey"))
         self.assertEqual(self.wg_now().port, 5555)                     # порт из копии свободен — он
         self.assertEqual([p.public_key for p in self.wg_now().peers], [p[0] for p in PEERS])
@@ -279,7 +279,7 @@ class RestoreContainerTest(Base):
         b = self.backup_with_wg()
         b["state"]["settings"]["wg"] = {"on": False}
         r = self.restore(b)
-        self.assertEqual(r, {"ok": True, "restarted": False})
+        self.assertEqual({**r, "reconnect": None}, {"ok": True, "restarted": False, "reconnect": None})      # путь могла и сменить
         self.assertEqual(self.wg_now().port, 5555)
         self.recreate.assert_not_called()
 
