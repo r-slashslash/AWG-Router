@@ -88,5 +88,6 @@ bp12)   # проверка Щ, Щ3.01: Debian 12 на ядре 6.12, как ег
 loop)   # $2 раз: «Установить модуль» → ровно та команда, что в ответе (без «&& reboot» — его делает in.sh)
   inst "loop $2"
   cmd=$(grep -E '^why=old ' /root/k.log | tail -1 | sed 's/^why=old //; s/ && reboot$//'); [ -n "$cmd" ] || { R "loop $2 no command"; exit 0; }
-  before=$(uname -r); bash -c "$cmd" >/root/cmd.log 2>&1; R "loop $2 running $before; the command: rc=$? kernels in /boot: $(ls /boot/vmlinuz-* | sed 's,.*/vmlinuz-,,' | sort -V | tr '\n' ' ')" ;;
+  before=$(uname -r); bash -c "$cmd" >/root/cmd.log 2>&1; R "loop $2 running $before; the command: rc=$? kernels in /boot: $(ls /boot/vmlinuz-* | sed 's,.*/vmlinuz-,,' | sort -V | tr '\n' ' ')"
+  tail -n 25 /root/cmd.log | cut -c1-300; for p in linux-image-6.12-cloud-amd64 linux-headers-6.12-cloud-amd64; do echo "--- $p"; apt-get install -s "$p" 2>&1 | tail -n 14; apt-cache policy "$p" | head -8; apt-cache depends "$p"; done ;;
 esac
