@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, config, cps, limits, nftgen, protos, socks, system, traffic
+from .. import awgconf, config, cps, limits, nftgen, protos, revexit, socks, system, traffic
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
@@ -166,7 +166,7 @@ class TunnelsMixin:
         born = system.HostTarget(config.AWG_IFACE or "awg0").ns if away else t.ns
         if pc.listen_port:
             r.rev = True
-            port = pc.listen_port
+            r.port = port = pc.listen_port
             if away:
                 born(["ip", "link", "del", ifn], check=False)       # кусок оборванного переезда
             if port in system.AWG_RESERVED:
@@ -177,7 +177,7 @@ class TunnelsMixin:
             self._start_socks(t, r, pc)
             self.rt[uid] = r
             self._socks_res.pop(uid, None)
-            self.event("info", Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint))
+            self.event("info", Msg("ev.exit_up", name=u["name"], endpoint=pc.endpoint))        # туннеля у него нет (Щ4.05)
             return
         setconf = pc.setconf
         if not config.DRY_RUN and pc.endpoint:
@@ -197,7 +197,6 @@ class TunnelsMixin:
             self._start_road(r, pc, host, ip)
         if r.rev:
             # перезапуск: B со старым сеансом заново сам позвонит не раньше чем через 2 минуты — стучимся к нему сами (revexit.dial_back)
-            from .. import revexit
             setconf = revexit.dial_back(setconf, self._rev_seen().get(uid))
         setconf = awgconf.with_fwmark(setconf, r.mark)
         r.engine = engine or self.up_engine(t, pc)
@@ -498,7 +497,7 @@ class TunnelsMixin:
         self._start_road(r, pc, host, ip)
         why = self.sox_probe(t)
         if why not in ("reject", "drop"):
-            raise system.SysError(Msg("sys.socks_start_failed", iface=r.iface, detail=why))
+            raise system.SysError(Msg("sys.socks_start_failed", detail=why))
         r.socks_ip = ip
 
     def _links(self, t: system.Target) -> set[str] | None:
@@ -519,8 +518,26 @@ class TunnelsMixin:
 
     def exit_ports_known(self, st: dict) -> None:
         """Порты обратных выходов — в общую проверку портов (wginput.EXIT_PORTS): каждым проходом и сразу после сохранения выхода."""
-        from .. import revexit, wginput
+        from .. import wginput
         wginput.EXIT_PORTS = frozenset(revexit.ports(st, self.parsed))
+
+    def exit_ports_held(self) -> set[int]:
+        """Порты хоста, которые сейчас держат туннели обратных выходов."""
+        return {r.port for r in self.rt.values() if r.rev and r.port}
+
+    def exit_ports_free(self, st: dict, servers=()) -> None:
+        """Восстановление из копии (st — уже новое состояние): туннели обратных выходов, которых в нём нет или порт другой, и тех,
+        чей порт берёт сервер протокола (servers), — прочь сразу, а не следующим проходом: сервер из копии поднимается раньше него, и
+        на занятом порту не поднялся бы (Щ2.04). Клиенты выхода до прохода — в отказ (unreachable в его таблице)."""
+        stay = {u["id"]: p for u in st["upstreams"] if u.get("enabled", True) and (p := revexit.listen_port(u, self.parsed))}
+        for uid, r in list(self.rt.items()):
+            if r.rev and r.port and (stay.get(uid) != r.port or r.port in servers):
+                log.info("restore: the tunnel of the reverse exit %s leaves port %s", uid, r.port)
+                try:
+                    self._stop_up(uid)
+                except Exception as e:  # noqa: BLE001 — `ip` не ответил: порт, может быть, занят, но копия восстановится целиком
+                    log.warning("restore: the reverse exit %s: %s", uid, e)
+        self.exit_ports_known(st)
 
     def _sync_upstreams(self, t: system.Target, st: dict) -> None:
         self.exit_ports_known(st)
@@ -590,13 +607,15 @@ class TunnelsMixin:
     def _sync_rexit_fw(self, st: dict) -> None:
         """Правило INPUT портов обратных выходов на хосте (PR #71; этап 3.1, часть 6а): сокет их туннелей слушает в сети хоста в обоих
         режимах, а файрвол хоста (ufw) звонок их сервера иначе не пропустил бы. По факту — при смене портов сразу, иначе раз в
-        HOST_NAT_EVERY (ufw reload, iptables -F); портов нет — прочь. Выключенный выход порт не держит."""
-        from .. import revexit, socksbox
+        HOST_NAT_EVERY (ufw reload, iptables -F); портов нет — прочь. Выключенный выход порт не держит, и не запустившийся — тоже:
+        порт занят чужой программой, и правило открыло бы её интернету (Щ4.09); ещё не пробовал (ждёт движка) — открыт заранее.
+        Порт DNS — никогда: его не слушает и работающий (_start_up)."""
+        from .. import socksbox
         from . import HOST_NAT_EVERY
         if config.DRY_RUN:
             return
-        want = tuple(sorted(p for p, uid in revexit.ports(st, self.parsed).items()
-                            if (Store.upstream(st, uid) or {}).get("enabled", True)))
+        up = {uid for u in st["upstreams"] if u.get("enabled", True) and ((uid := u["id"]) in self.rt or uid not in self._up_fail)}
+        want = tuple(sorted(p for p, uid in revexit.ports(st, self.parsed).items() if uid in up and p not in system.AWG_RESERVED))
         now = time.time()
         # с запуска — «правил нет»: без обратных выходов панель файрвол не трогает (остатки чужого запуска убирают откат и удаление)
         if want == getattr(self, "_rexit_fw", ()) and now < getattr(self, "_rexit_fw_at", 0):
@@ -879,7 +898,6 @@ class TunnelsMixin:
 
     def _rev_learn(self, st: dict, uid: str, ep) -> None:
         """Сервер обратного выхода на связи с адреса ep — запомнить (на диск — только когда адрес сменился)."""
-        from .. import revexit
         seen = self._rev_seen()
         if not revexit.seen_ok(ep) or seen.get(uid) == ep:
             return

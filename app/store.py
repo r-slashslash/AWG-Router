@@ -128,11 +128,13 @@ class Store:
             for k, v in DEFAULT_STATE.items():
                 self.state.setdefault(k, copy.deepcopy(v))
             self._texts = self._text_refs(self.state)
+            # раньше всего, что пишет в блоки протоколов: испорченный блок они заменили бы пустым — «записи нет» (Щ2.07)
+            broken = protos.fix_broken(self.state)
             # копия настроек AmneziaWG в WireGuard (С10) — раньше всего, что пишет адреса протоколов: WireGuard берёт
             # адреса AmneziaWG как были, а не адрес панели
             copied = Store.wg_settings_once(self.state)
             moved = self._installer_host()
-            if self._upgrade() or moved or copied or not os.path.exists(path):  # нет файла — взяли копию (_read)
+            if self._upgrade() or moved or copied or broken or not os.path.exists(path):  # нет файла — взяли копию (_read)
                 self._write()
             elif self._damaged:
                 try:

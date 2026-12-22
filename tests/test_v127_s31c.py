@@ -349,7 +349,7 @@ class ExitTest(unittest.TestCase):
         self.assertEqual(self.window("u1", on=("awg",)), [[True, []], True])
         self.assertEqual(self.window("u2", on=("awg",), box=True), [[False, []], True])
         self.assertEqual(self.window("u3", on=("wg",), wg="up:u3"), [[True, []], True])       # его запись, а не AmneziaWG
-        self.assertEqual(self.window("u1", on=("awg",), balance={"on": True, "skip": []})[0], [True, []])     # как было
+        self.assertEqual(self.window("u1", on=("awg",), balance={"on": True, "skip": []})[0], [False, []])    # резерв балансировки (Щ4.03)
 
     def test_nothing_touched_sends_no_routing(self):
         self.assertEqual(self.window("u1", touch=False)[1], "none")

@@ -89,7 +89,7 @@ bind.exits = () => {
   $$("[data-del]").forEach((b) => b.onclick = () => deleteUpstream(upstreamById(b.dataset.del), b));
 };
 
-/** «Через него идут: …» на карточке выхода (Р13; этап 3.1): чей трафик сейчас идёт сюда — «По умолчанию» включённых
+/** «Через него идут: …» на карточке выхода (у неработающего — «Используется: …»; Р13; этап 3.1): чей трафик идёт сюда — «По умолчанию» включённых
     протоколов и их балансировка, включённые правила, клиенты с этим выходом; резерв — отдельной фразой. Идут так клиенты всех
     включённых протоколов — без имён, как строка на «Обзоре». Всё, где выход стоит и бездействует (выключенное правило, запись выключенного
     протокола), называет окно удаления — u.refs */
@@ -126,7 +126,9 @@ function throughHtml(u) {
     if (x.quota && x.quota_action === out) spare.push(t("ref.quota", { name: x.name }));
   }
   const s = spare.join(sep("refs")), dot = LANG === "zh" ? "。" : ". ";
-  const text = [way.length ? t("ex.through", { refs: way.join(sep("refs")) }) : "", s && s[0].toLocaleUpperCase(LANG) + s.slice(1)].filter(Boolean).join(dot);
+  // лежит, выключен или исчерпал лимит — его клиентов ведёт резерв: «идут через него» было бы неправдой (Щ4.02)
+  const dead = !u.enabled || !(u.health || {}).healthy || quotaSwitched(u);
+  const text = [way.length ? t(dead ? "ex.used_by" : "ex.through", { refs: way.join(sep("refs")) }) : "", s && s[0].toLocaleUpperCase(LANG) + s.slice(1)].filter(Boolean).join(dot);
   return text ? `<div class="small muted">${esc(text)}</div>` : "";
 }
 /** удаление выхода: если он где-то используется — выбрать, что встанет на его место */
@@ -246,7 +248,7 @@ async function editUpstream(id) {
       ${group(t("ex.route_nlists"), nlists)}
       ${balRules.map(balLine).join("")}
       ${defPs.length > 1 ? `<div class="field"><span>${esc(t("ex.route_default_p"))}</span>${protoPicks("u-rdefs", defPs, out ? defPs.filter((p) => !defOf(p).balance.on && defOf(p).default === out) : [])}</div>`
-    : `<label class="check"><input type="checkbox" id="u-rdef" ${out && defOf(defPs[0]).default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>`}
+    : `<label class="check"><input type="checkbox" id="u-rdef" ${out && !defOf(defPs[0]).balance.on && defOf(defPs[0]).default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>`}
     </fieldset>
     <label class="field" id="u-sparef"><span>${esc(t("ex.spare"))}</span>
       <input type="text" data-field="spare" id="u-spare" dir="ltr" spellcheck="false" autocomplete="off" maxlength="300" value="${esc(u ? u.spare || "" : "")}">
@@ -255,7 +257,7 @@ async function editUpstream(id) {
       <select data-field="fallback" id="u-fb">${outOptions(u ? u.fallback : "block", { exclude: out })}</select>
       <span class="hint">${esc(t("ex.fallback_hint"))}</span>
     </label>
-    ${directAddrs().length ? `<label class="field"><span>${esc(t("ex.bind"))}</span>
+    ${directAddrs().length ? `<label class="field" id="u-bindf"><span>${esc(t("ex.bind"))}</span>
       <select data-field="bind" id="u-bind">${bindOptions(u ? u.bind || "" : "")}</select>
       <span class="hint" id="u-inside" hidden>${esc(t("ex.bind_inside_hint"))}</span></label>` : ""}
     <div class="row2">
@@ -278,24 +280,30 @@ async function editUpstream(id) {
         <input type="text" data-field="width_up" id="u-wu" inputmode="decimal" autocomplete="off" value="${u && u.width_up ? u.width_up : ""}"></label>
     </div>
   `, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
-  u && u.iface);
+  u && u.kind !== "socks5" && u.iface);          // у SOCKS5 туннеля нет
   const F = { host: $("#u-sh"), port: $("#u-sp"), user: $("#u-su"), pass: $("#u-sw") };
   const ta = $("#u-conf");
   let routeTouched = false, rdefTouched = false;
   // новый выход AWG становится основным, если основного ещё нет и в нём не вписаны свои сайты: вписали сайты — выход для
-  // них, а не для всего трафика (решение владельца 2026-11-21)
+  // них, а не для всего трафика (решение владельца 2026-11-21). При балансировке «По умолчанию» — её резерв, и нажатая сама галочка
+  // молча меняла его на новый выход (Щ4.03)
   const rdefAuto = () => {
-    const auto = kind !== "socks5" && !$("#u-doms").value.trim();
-    if ($("#u-rdef")) $("#u-rdef").checked = auto && defOf(defPs[0]).default === "direct";
-    $$("#u-rdefs [data-pp]").forEach((x) => { const d = defOf(x.dataset.pp); x.checked = auto && !d.balance.on && d.default === "direct"; });
+    const auto = (p) => kind !== "socks5" && !$("#u-doms").value.trim() && !defOf(p).balance.on && defOf(p).default === "direct";
+    if ($("#u-rdef")) $("#u-rdef").checked = auto(defPs[0]);
+    $$("#u-rdefs [data-pp]").forEach((x) => { x.checked = auto(x.dataset.pp); });
   };
   const toFields = () => {
     const f = socksParse(ta.value);
     if (f) for (const k in F) F[k].value = f[k];
   };
   // сервер выхода во внутренней сети (#70): выбранный адрес там ни при чём — кроме запасного снаружи. Имя знает только панель: для сохранённого
+  // обратный выход (ListenPort без Endpoint): его сервер звонит сам — ни запасного адреса, ни адреса подключения у него нет (Щ4.01)
+  const reverse = () => kind !== "socks5" && (u && u.listen_port && ta.value.trim() === conf.trim()
+    || /^\s*ListenPort\s*=\s*\d/im.test(ta.value) && !/^\s*Endpoint\s*=/im.test(ta.value));
   const inside = () => {
+    $("#u-sparef").hidden = kind === "socks5" || reverse();     // у SOCKS5 запасного адреса тоже нет
     if (!$("#u-inside")) return;
+    $("#u-bindf").hidden = reverse();
     const ep = kind === "socks5" ? (socksParse(ta.value) || {}).host : (/^\s*Endpoint\s*=\s*(.*):\d+\s*$/im.exec(ta.value) || [])[1];
     const spare = kind === "socks5" ? "" : $("#u-spare").value.trim().replace(/:\d+$/, "");
     $("#u-inside").hidden = !(privateIp((ep || "").trim()) || (u && u.inside && ta.value.trim() === conf.trim())) || !!(spare && !privateIp(spare));
@@ -307,7 +315,7 @@ async function editUpstream(id) {
       b.disabled = !!u && b.dataset.v !== kind;          // тип существующего выхода не меняется
     });
     $("#u-sf").hidden = !socks;
-    $("#u-filef").hidden = $("#u-sparef").hidden = socks;       // у SOCKS5 запасного адреса нет
+    $("#u-filef").hidden = socks;
     // новый выход AWG, пока ничего не выбрано, становится основным, если основного ещё нет (как раньше)
     if (!u && !routeTouched) rdefAuto();
     $("#u-conf-l").textContent = t(socks ? "ex.socks_line" : "ex.config");
@@ -344,7 +352,7 @@ async function editUpstream(id) {
   };
   draw();
   $("#u-save").onclick = async () => {
-    const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value, spare: kind === "socks5" ? "" : $("#u-spare").value.trim(),
+    const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value, spare: $("#u-sparef").hidden ? "" : $("#u-spare").value.trim(),
       quota_gb: $("#u-quota").value.trim(), quota_action: $("#u-qa").value,
       rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null,
       width_down: $("#u-wd").value.trim() || null, width_up: $("#u-wu").value.trim() || null };
@@ -353,7 +361,7 @@ async function editUpstream(id) {
     if (kind === "socks5" && c && !/^socks(5h?)?:\/\//i.test(c) && !/^[^\s:@\/\[\]]+:\d{1,5}:/.test(c)) c = "socks5://" + c;
     if (!u || c !== conf.trim()) body.config = c;
     if (kind === "socks5") body.quic = $("#u-quic").checked;
-    if ($("#u-bind")) body.bind = $("#u-bind").value;          // «Подключаться с адреса» (1.25.0)
+    if ($("#u-bind")) body.bind = $("#u-bindf").hidden ? "" : $("#u-bind").value;          // «Подключаться с адреса» (1.25.0)
     if (routeTouched || !u) {
       const ticked = $$("#u-route [data-rl]").filter((x) => x.checked).map((x) => x.dataset.rl);
       const def = $("#u-rdef") ? $("#u-rdef").checked : picked($("#u-rdefs"));

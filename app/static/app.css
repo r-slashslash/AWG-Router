@@ -247,7 +247,7 @@ textarea.short { min-height: 64px; }
 .line.block { --c: var(--block); }
 .line.block::before { border-radius: 2px; transform: rotate(45deg); width: 9px; height: 9px; }
 .line.fallback { border-style: dashed; }
-.line .sub { font-weight: 400; color: var(--muted); }
+.line .sub { font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }     /* «вместо «имя выхода»» — тоже */
 
 /* ---------- route map ---------- */
 .map-lines { display: grid; gap: 10px; min-width: 0; }

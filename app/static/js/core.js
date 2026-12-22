@@ -281,7 +281,7 @@ function effChip(eff, wanted, proto = "awg") {
   const val = isDirect(eff) || eff === "block" ? eff : "up:" + (upstreamByNum(eff) || {}).id;
   if (wanted && !sameOut(wanted, val, ps)) {
     const w = wanted.startsWith("up:") ? (upstreamById(wanted.slice(3)) || {}).name : null;
-    const html = outChip(val, w ? ` <span class="sub">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "", ps);
+    const html = outChip(val, w ? ` <span class="sub" title="${esc(w)}">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "", ps);
     return html.replace('class="line', 'class="line fallback');
   }
   return outChip(val, "", ps);

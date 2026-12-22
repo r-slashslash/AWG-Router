@@ -211,12 +211,13 @@ def udp_ports_in_use(paths=("/proc/net/udp", "/proc/net/udp6")) -> set[int]:
 EXIT_PORTS: frozenset[int] = frozenset()
 
 
-def port_problem(port, current: int | None = None, used: set[int] | None = None, others=()) -> Msg | None:
+def port_problem(port, current: int | None = None, used: set[int] | None = None, others=(), exits=None) -> Msg | None:
     """Порт, вписанный для сервера протокола (С9, Р6): число 1–65535, не порт DNS (system.AWG_RESERVED; STUN 3478 из
     AWG_AVOID обходит только случайный выбор порта — вписать его можно, проверка Ц, Ц1-04), не порт сервера другого
     протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний current — не
     «занят»). → сообщение для ошибки у поля или None. Одна проверка на все протоколы (этап 2.3): её зовут и смена порта
-    WireGuard, и смена порта AmneziaWG (users.update_server). Порт, который держит запасным прокси SOCKS5 (Ш2.01), — свободен:
+    WireGuard, и смена порта AmneziaWG (users.update_server). exits — порты обратных выходов: None — нынешние (EXIT_PORTS);
+    восстановление из копии считает их само — нынешние выходы уходят (Щ2.04). Порт, который держит запасным прокси SOCKS5 (Ш2.01), — свободен:
     программа входа отдаёт его тут же (socksbox.give_way), и минуту его никто не возьмёт снова (Engine._socks_reserve)."""
     if isinstance(port, bool) or not (isinstance(port, int) or (isinstance(port, str) and port.strip().isascii()
                                                                 and port.strip().isdigit())):
@@ -229,7 +230,7 @@ def port_problem(port, current: int | None = None, used: set[int] | None = None,
     if port in system.AWG_RESERVED:
         return Msg("srv.port_dns", port=port)
     used = udp_ports_in_use() if used is None else used
-    if port in {int(p) for p in others if p} or port in EXIT_PORTS:
+    if port in {int(p) for p in others if p} or port in (EXIT_PORTS if exits is None else exits):
         return Msg("srv.port_busy", port=port)
     if port in used:
         from . import socksbox

@@ -51,13 +51,12 @@ def apply_exit_routing(st: dict, uid: str, r: dict, name: str) -> tuple[str | No
         if any(p not in protos.PROTOS for p in d):
             bad("err.bad_rules")
         routing.set_defaults(st, out, d, [p for p in protos.PROTOS if protos.is_on(st, p)])
-    # галочка (включён один протокол; страница, открытая до обновления) — у всех включённых. Своя запись выключенного остаётся:
-    # на экране её нет, и снятая галочка молча увела бы его клиентов «Напрямую»
+    # галочка (включён один протокол; страница, открытая до обновления) — у всех включённых, тем же смыслом: при балансировке нажатая
+    # её выключает, а не подменяет молча её резерв (Щ4.03). Своя запись выключенного остаётся: на экране её нет, и снятая галочка
+    # молча увела бы его клиентов «Напрямую»
     elif isinstance(d, bool):
-        for p in [p for p in protos.PROTOS if protos.is_on(st, p)] or ["awg"]:
-            rec = protos.route(st, p)
-            if d or rec["default"] == out:
-                rec["default"] = out if d else "direct"
+        shown = [p for p in protos.PROTOS if protos.is_on(st, p)]
+        routing.set_defaults(st, out, (shown or ["awg"]) if d else [], shown)
     if drop and not Store.list_refs(st, drop):
         st["lists"] = [x for x in st["lists"] if x["id"] != drop]
         u.pop("own_list", None)
@@ -148,7 +147,7 @@ def add_upstream(req):
         if quic and pc.kind == "socks5":
             u["quic"] = True
         with field("bind"):                     # «Подключаться с адреса» (1.25.0); пусто — основной
-            if b := checks.bind(st, body.get("bind")):
+            if (b := checks.bind(st, body.get("bind"))) and not engine.reverse(u):
                 u["bind"] = b
         with field("spare"):                    # «Запасной адрес сервера» (#70)
             if s := checks.spare(body.get("spare"), pc):
@@ -241,6 +240,9 @@ def edit_upstream(req, uid):
                     u["spare"] = s
                 else:
                     u.pop("spare", None)
+        if engine.reverse(u):               # конфиг стал обратным: ни запасного адреса, ни адреса подключения у него нет
+            u.pop("spare", None)
+            u.pop("bind", None)
         if "quota_gb" in body:
             with field("quota_action"):
                 action = checks.quota_action(st, body.get("quota_action"), uid)

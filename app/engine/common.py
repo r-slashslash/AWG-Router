@@ -75,6 +75,7 @@ class UpRT:
         self.burst_odd = 0                      # подряд: по шагам прокси ответил, а на пачку — сброс или ни слова
         self.sox_lost: float | None = None      # SOCKS5: с какого времени программа выход не держит (clock)
         self.rev = False                        # обратный выход: ждёт звонка своего сервера (ListenPort, без Endpoint; PR #71)
+        self.port = 0                           # …на этом порту хоста
         self.no_call_said = False               # про «выходной сервер не подключается» в этот простой уже сказано
 
 
