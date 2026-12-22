@@ -1,0 +1,583 @@
+# «Решения Щ», часть 3
+=== d01 выключенный обратный — тоже «Блокировать»
+file: app/revexit.py
+--- anchor
+and u.get("id") in rev and u.get("enabled", True)}
+--- repl
+and u.get("id") in rev}
+=== d02 правило — только когда все обратные
+file: app/revexit.py
+--- anchor
+live & set(ids) and
+--- repl
+set(ids) <= live and
+=== d03 «По умолчанию» — только когда все обратные
+file: app/revexit.py
+--- anchor
+if live - set(b.get("skip") or ()) and
+--- repl
+if {u["id"] for u in out["upstreams"]} == live and
+=== d04 «не участвует» не смотрим
+file: app/revexit.py
+--- anchor
+if live - set(b.get("skip") or ()) and
+--- repl
+if live and
+=== d05 резерв выхода — у всех
+file: app/revexit.py
+--- anchor
+            if u["id"] in live:
+--- repl
+            if True:
+=== d06 конфиг выключенного — как есть
+file: app/revexit.py
+--- anchor
+            keep["cfg"][u["id"]] = u["config"]
+            u["config"] = _nowhere(u["config"], listen_port(u, None) or 1)
+--- repl
+            if u["id"] in live:
+                keep["cfg"][u["id"]] = u["config"]
+                u["config"] = _nowhere(u["config"], listen_port(u, None) or 1)
+=== f01 резерв удалён: у выхода
+file: app/revexit.py
+--- anchor
+u.get("fallback") == "block" and not gone(up[u["id"]])
+--- repl
+u.get("fallback") == "block"
+=== f02 резерв удалён: «По умолчанию»
+file: app/revexit.py
+--- anchor
+ and not gone(keep["default"])
+--- repl
+
+=== f03 резерв удалён: правило
+file: app/revexit.py
+--- anchor
+ and not gone(bal[k])
+--- repl
+
+=== f04 круг
+file: app/revexit.py
+--- anchor
+if _circle(st, u["id"]):
+--- repl
+if False:
+=== f05 правка конфига — не трогаем
+file: app/revexit.py
+--- anchor
+else _somewhere(u["config"], port)
+--- repl
+else u["config"]
+=== f06 порт — нынешний, а не прежний
+file: app/revexit.py
+--- anchor
+port = listen_port({"config": was}) if isinstance(was, str) else 0
+--- repl
+port = (listen_port({"config": was}) and int((re.findall(r"(?m)^ListenPort = (\d+)", u["config"]) or [1])[0])) if isinstance(was, str) else 0
+=== f07 уже не обратный — строку прочь всё равно
+file: app/revexit.py
+--- anchor
+return new if new != conf and listen_port({"config": new}) else conf
+--- repl
+return new
+=== f08 строка — только точно наша
+file: app/revexit.py
+--- anchor
+rf"(?im)^[ \t]*Endpoint[ \t]*=[ \t]*127
+--- repl
+rf"(?m)^Endpoint = 127
+=== f09 порт — с любым хвостом
+file: app/revexit.py
+--- anchor
+{int(port)}[ \t]*(?:\r?\n|\Z)")
+--- repl
+{int(port)}")
+=== f10 CRLF
+file: app/revexit.py
+--- anchor
+(?:\r?\n|\Z)
+--- repl
+(?:\n|\Z)
+=== b01 fix_broken не зовут
+file: app/store.py
+--- anchor
+broken = protos.fix_broken(self.state)
+--- repl
+broken = False
+=== b02 после тех, кто пишет блоки
+file: app/store.py
+--- anchor
+            broken = protos.fix_broken(self.state)
+--- repl
+            broken = Store.split_hosts(self.state) or True
+            broken = protos.fix_broken(self.state) or broken
+=== b03 не записывать
+file: app/store.py
+--- anchor
+ or copied or broken or not
+--- repl
+  or copied or not
+=== b04 запись не того вида — как «нет»
+file: app/protos.py
+--- anchor
+                r = box[key] = {"default": "block"}
+--- repl
+                r = box[key]
+                continue
+=== b05 блок не того вида
+file: app/protos.py
+--- anchor
+s[p], changed = {ROUTE: {"default": "block"}}, True
+--- repl
+pass
+=== b06 балансировка 5 — «Напрямую»
+file: app/protos.py
+--- anchor
+if b and r["default"].startswith("direct"):
+--- repl
+if False:
+=== b07 пустая балансировка — тоже блок
+file: app/protos.py
+--- anchor
+if b and r["default"].startswith("direct"):
+--- repl
+if r["default"].startswith("direct"):
+=== b08 «Напрямую — адрес» не «Напрямую»
+file: app/protos.py
+--- anchor
+if b and r["default"].startswith("direct"):
+--- repl
+if b and r["default"] == "direct":
+=== b09 skip не того вида
+file: app/protos.py
+--- anchor
+            b["skip"], changed = [], True
+--- repl
+            pass
+=== b10 AmneziaWG не чистим
+file: app/protos.py
+--- anchor
+            box, key = st, "routing"
+--- repl
+            continue
+            box, key = st, "routing"
+=== b11 default AmneziaWG
+file: app/protos.py
+--- anchor
+                r["default"] = "block"
+            else:
+--- repl
+                pass
+            else:
+=== b12 null — порча
+file: app/protos.py
+--- anchor
+            if box.get(key) is None:
+                continue 
+--- repl
+            if key not in box:
+                continue 
+=== c01 копия: fix_routes нет
+file: app/api/backup.py
+--- anchor
+            protos.fix_routes(new)
+--- repl
+
+=== c02 копия чинит и испорченное
+file: app/api/backup.py
+--- anchor
+            protos.fix_routes(new)
+--- repl
+            protos.fix_broken(new)
+            protos.fix_routes(new)
+=== c03 звонок: не ставим «снято»
+file: app/api/backup.py
+--- anchor
+    if calls:
+--- repl
+    if False:
+=== c04 звонок: и когда сервер из копии
+file: app/api/backup.py
+--- anchor
+ and pk not in replaced}
+--- repl
+}
+=== c06 звонок: серверы не различаем
+file: app/api/backup.py
+--- anchor
+replaced = _peers(cur, wg["old"] if wg is not None else None)
+--- repl
+replaced = _peers(engine.srv.load(t)[0], wg["old"] if wg is not None else None)
+=== c05 звонок: и когда в копии он есть
+file: app/api/backup.py
+--- anchor
+if pk not in (new.get("dial") or {}) and
+--- repl
+if
+=== p01 порт выхода копии не проверяем
+file: app/api/backup.py
+--- anchor
+    said += exits
+--- repl
+
+=== p02 порты серверов не те
+file: app/api/backup.py
+--- anchor
+exits = _plan_exits(rev, taken, freed | (was - taken))
+--- repl
+exits = _plan_exits(rev, set(), freed | (was - taken))
+=== p03 свой порт — «занят»
+file: app/api/backup.py
+--- anchor
+exits = _plan_exits(rev, taken, freed | (was - taken))
+--- repl
+exits = _plan_exits(rev, taken, was - taken)
+=== p04 порт ушедшего сервера — «занят»
+file: app/api/backup.py
+--- anchor
+exits = _plan_exits(rev, taken, freed | (was - taken))
+--- repl
+exits = _plan_exits(rev, taken, freed)
+=== p05 нынешние выходы мешают
+file: app/api/backup.py
+--- anchor
+why = wginput.port_problem(port, used=used, others=others, exits=())
+--- repl
+why = wginput.port_problem(port, used=used, others=others)
+=== p06 два на одном порту
+file: app/api/backup.py
+--- anchor
+        others.add(port)
+--- repl
+
+=== p07 сервер: порт ушедшего выхода занят на хосте
+file: app/api/backup.py
+--- anchor
+used = wginput.udp_ports_in_use() - freed
+--- repl
+used = wginput.udp_ports_in_use()
+=== p08 сервер: порт ушедшего выхода в общей проверке
+file: app/api/backup.py
+--- anchor
+wginput.port_problem(want, current, used=used, others=others, exits=()) is None
+--- repl
+wginput.port_problem(want, current, used=used, others=others) is None
+=== p09 нынешний порт — порт выхода копии
+file: app/api/backup.py
+--- anchor
+if current and current not in others and current not in exits:
+--- repl
+if current and current not in others:
+=== p10 случайный — без портов выходов копии
+file: app/api/backup.py
+--- anchor
+(avoid=[*others, *exits], used=used)
+--- repl
+(avoid=others, used=used)
+=== p11 туннели не уходят раньше
+file: app/api/backup.py
+--- anchor
+        engine.exit_ports_free(store.snapshot(), taken)
+--- repl
+
+=== p12 туннели — после сервера
+file: app/api/backup.py
+--- anchor
+        engine.exit_ports_free(store.snapshot(), taken)
+        engine.tell()
+--- repl
+        engine.tell()
+=== p13 SOCKS5: порт ушедшего выхода
+file: app/api/backup.py
+--- anchor
+ if p} | set(freed)
+--- repl
+ if p}
+=== p14 держит выключенный AmneziaWG
+file: app/api/backup.py
+--- anchor
+    held = system.awg_held_ports() if sc is None else [_awg_port_now(off, now)] if off else []
+    return {int(p)
+--- repl
+    held = []
+    return {int(p)
+=== p15 WireGuard: порты выходов
+file: app/api/backup.py
+--- anchor
+_free_port(want, wg_old, [awg_final, socks_port, *held], busy, exits)
+--- repl
+_free_port(want, wg_old, [awg_final, socks_port, *held], busy)
+=== p16 SOCKS5: порты выходов
+file: app/api/backup.py
+--- anchor
+_free_port(want, sx_old, [awg_final, wg_final, *held], busy, exits, socksbox
+--- repl
+_free_port(want, sx_old, [awg_final, wg_final, *held], busy, (), socksbox
+=== p17 AmneziaWG: порты выходов
+file: app/api/backup.py
+--- anchor
+({wg_old} if wg is not None else set()), exits)
+--- repl
+({wg_old} if wg is not None else set()))
+=== t01 уходит и тот же выход
+file: app/engine/tunnels.py
+--- anchor
+if r.rev and r.port and (stay.get(uid) != r.port or r.port in servers):
+--- repl
+if r.rev and r.port:
+=== t02 порт взял сервер — туннель остаётся
+file: app/engine/tunnels.py
+--- anchor
+(stay.get(uid) != r.port or r.port in servers)
+--- repl
+stay.get(uid) != r.port
+=== t03 порт сменился — туннель остаётся
+file: app/engine/tunnels.py
+--- anchor
+(stay.get(uid) != r.port or r.port in servers)
+--- repl
+(uid not in stay or r.port in servers)
+=== t04 выключенный в копии остаётся
+file: app/engine/tunnels.py
+--- anchor
+stay = {u["id"]: p for u in st["upstreams"] if u.get("enabled", True) and
+--- repl
+stay = {u["id"]: p for u in st["upstreams"] if
+=== t05 не ушёл — копия оборвана
+file: app/engine/tunnels.py
+--- anchor
+                except Exception as e:  # noqa: BLE001 — `ip` не ответил
+--- repl
+                except KeyError as e:  # `ip` не ответил
+=== t06 порты выходов — старые
+file: app/engine/tunnels.py
+--- anchor
+                    log.warning("restore: the reverse exit %s: %s", uid, e)
+        self.exit_ports_known(st)
+--- repl
+                    log.warning("restore: the reverse exit %s: %s", uid, e)
+=== t07 туннель порта не помнит
+file: app/engine/tunnels.py
+--- anchor
+            r.port = port = pc.listen_port
+--- repl
+            port = pc.listen_port
+=== w01 INPUT: не запустился — открыт
+file: app/engine/tunnels.py
+--- anchor
+((uid := u["id"]) in self.rt or uid not in self._up_fail)}
+--- repl
+(uid := u["id"])}
+=== w02 INPUT: ждёт движка — закрыт
+file: app/engine/tunnels.py
+--- anchor
+((uid := u["id"]) in self.rt or uid not in self._up_fail)}
+--- repl
+(uid := u["id"]) in self.rt}
+=== w03 INPUT: поднялся после неудачи — закрыт
+file: app/engine/tunnels.py
+--- anchor
+((uid := u["id"]) in self.rt or uid not in self._up_fail)}
+--- repl
+(uid := u["id"]) not in self._up_fail}
+=== w04 INPUT: порт DNS
+file: app/engine/tunnels.py
+--- anchor
+ and p not in system.AWG_RESERVED))
+--- repl
+))
+=== m01 proto_ports пуст
+file: app/users.py
+--- anchor
+        return [int(p) for p in out if p]
+
+    def _socks_port
+--- repl
+        return []
+
+    def _socks_port
+=== m13 после правки порты не переданы
+file: app/api/exits.py
+--- anchor
+    engine.exit_ports_known(store.snapshot())
+    _after_exit_routing(ch)
+    engine.trigger()
+    return {"ok": True
+--- repl
+    _after_exit_routing(ch)
+    engine.trigger()
+    return {"ok": True
+=== m14 правка: порт не проверяется
+file: app/api/exits.py
+--- anchor
+        _reverse_port(pc, was)
+--- repl
+        pass
+=== u01 спрятать запасной
+file: app/static/js/exits.js
+--- anchor
+$("#u-sparef").hidden = kind === "socks5" || reverse();
+--- repl
+$("#u-sparef").hidden = kind === "socks5";
+=== u02 спрятать адрес подключения
+file: app/static/js/exits.js
+--- anchor
+    $("#u-bindf").hidden = reverse();
+--- repl
+
+=== u03 слать запасной
+file: app/static/js/exits.js
+--- anchor
+spare: $("#u-sparef").hidden ? "" : $("#u-spare").value.trim()
+--- repl
+spare: kind === "socks5" ? "" : $("#u-spare").value.trim()
+=== u04 слать адрес
+file: app/static/js/exits.js
+--- anchor
+body.bind = $("#u-bindf").hidden ? "" : $("#u-bind").value;
+--- repl
+body.bind = $("#u-bind").value;
+=== u05 сохранён ссылкой
+file: app/static/js/exits.js
+--- anchor
+(u && u.listen_port && ta.value.trim() === conf.trim()
+    || 
+--- repl
+(
+=== u06 есть Endpoint
+file: app/static/js/exits.js
+--- anchor
+ && !/^\s*Endpoint\s*=/im.test(ta.value));
+--- repl
+);
+=== u07 слово у лежащего
+file: app/static/js/exits.js
+--- anchor
+t(dead ? "ex.used_by" : "ex.through"
+--- repl
+t("ex.through"
+=== u08 выключенный
+file: app/static/js/exits.js
+--- anchor
+const dead = !u.enabled || !(
+--- repl
+const dead = !(
+=== u09 лимит
+file: app/static/js/exits.js
+--- anchor
+.healthy || quotaSwitched(u);
+--- repl
+.healthy;
+=== u10 галочка нового выхода
+file: app/static/js/exits.js
+--- anchor
+ && !defOf(p).balance.on && defOf(p).default === "direct"
+--- repl
+ && defOf(p).default === "direct"
+=== u11 галочка при правке
+file: app/static/js/exits.js
+--- anchor
+${out && !defOf(defPs[0]).balance.on && defOf(
+--- repl
+${out && defOf(
+=== u12 awgrN у SOCKS5
+file: app/static/js/exits.js
+--- anchor
+u && u.kind !== "socks5" && u.iface)
+--- repl
+u && u.iface)
+=== u13 порт на «Обзоре»
+file: app/static/js/overview.js
+--- anchor
+u.listen_port ? `<span>
+--- repl
+false ? `<span>
+=== u14 плашка шире строки
+file: app/static/app.css
+--- anchor
+color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+--- repl
+color: var(--muted); }
+=== u15 «Напрямую — адрес» шире строки
+file: app/static/js/core.js
+--- anchor
+<bdi>${name}</bdi>${extra}</span>`; }
+--- repl
+${name}${extra}</span>`; }
+=== u16 галочка внутренней сети нажимается
+file: app/static/js/addrs.js
+--- anchor
+${fixed || (isMain && on)
+--- repl
+${(isMain && on)
+=== a01 обратный — в «Адресах сервера»
+file: app/engine/addrs.py
+--- anchor
+                if self.reverse(x):
+                    continue 
+--- repl
+                if False:
+                    continue 
+=== a02 обратный — в окне адреса
+file: app/api/addrs.py
+--- anchor
+ for u in st["upstreams"] if not engine.reverse(u)],
+--- repl
+ for u in st["upstreams"]],
+=== a03 внутренняя сеть в окне
+file: app/api/addrs.py
+--- anchor
+"addr": engine.exit_addr(st, u)
+--- repl
+"addr": srcaddr.bind_of(st, u)
+=== a04 «Сохранить» меняет внутренний
+file: app/api/addrs.py
+--- anchor
+if engine.exit_inside(u) or engine.reverse(u):
+--- repl
+if engine.reverse(u):
+=== a05 «Сохранить» меняет обратный
+file: app/api/addrs.py
+--- anchor
+if engine.exit_inside(u) or engine.reverse(u):
+--- repl
+if engine.exit_inside(u):
+=== a06 стал обратным: адреса остались
+file: app/api/exits.py
+--- anchor
+        if engine.reverse(u): 
+--- repl
+        if False: 
+=== a07 новый обратный с адресом
+file: app/api/exits.py
+--- anchor
+ and not engine.reverse(u):
+--- repl
+:
+=== a08 галочка: прежний смысл
+file: app/api/exits.py
+--- anchor
+        routing.set_defaults(st, out, (shown or ["awg"]) if d else [], shown)
+--- repl
+        for p in shown or ["awg"]:
+            rec = protos.route(st, p)
+            if d or rec["default"] == out:
+                rec["default"] = out if d else "direct"
+=== e01 событие SOCKS5 с интерфейсом
+file: app/engine/tunnels.py
+--- anchor
+Msg("ev.exit_up", name=u["name"], endpoint=pc.endpoint)
+--- repl
+Msg("ev.tunnel_up", iface=ifn, name=u["name"], endpoint=pc.endpoint)
+=== e02 падение программы с интерфейсом
+file: app/engine/sox.py
+--- anchor
+Msg("ev.exit_down", name=u["name"])
+--- repl
+Msg("ev.tunnel_down", iface=runs[u["id"]].iface, name=u["name"])
+=== e03 ошибка SOCKS5 с интерфейсом
+file: app/engine/tunnels.py
+--- anchor
+Msg("sys.socks_start_failed", detail=why)
+--- repl
+Msg("sys.socks_start_failed", iface=r.iface, detail=why)
