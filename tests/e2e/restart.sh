@@ -14,8 +14,15 @@
 #      сам сервер (свой контейнер: start.sh; хост: служба awg-quick); панель запускается — её правила;
 #   5. на хосте панель не меняет общий rp_filter; удаление панели убирает файл правил.
 #
+# E2E_ONE=1 (режим контейнера) — вместо шагов 2–5 новая установка на сервере с **одним ядром**, как обычный VPS: протоколы
+# включают, и настоящий клиент AmneziaWG доходит до сайта; потом выключают и включают ещё E2E_ROUNDS раз. На одном ядре
+# start.sh входа опаздывал и клал закрытого стража поверх настоящего: телефон подключён, интернета нет ни у кого, панель зелёная
+# (проверка Щ, Щ4.08). Сам по себе он опаздывает не на всякой машине (на трёх из восьми — ни разу за двадцать включений),
+# поэтому первое включение и каждое второе — с опозданием нарочно (late): nft входа ждёт, пока правила поставит панель.
+#
 # Только на одноразовой машине (машина GitHub Actions): ставит панель и сервер AWG в систему.
 #   sudo E2E_MODE=container|host bash tests/e2e/restart.sh
+#   sudo E2E_ONE=1 E2E_ROUNDS=10 bash tests/e2e/restart.sh
 set -uo pipefail
 
 MODE="${E2E_MODE:-container}"
@@ -46,6 +53,13 @@ if [ "$MODE" = host ] && command -v nft >/dev/null; then
 fi
 rp_all_before=$(sysctl -n net.ipv4.conf.all.rp_filter)
 rp_def_before=$(sysctl -n net.ipv4.conf.default.rp_filter)
+
+if [ "${E2E_ONE:-0}" = 1 ]; then          # до установки: на одном ядре у людей и она
+  [ "$MODE" = container ] || die "E2E_ONE=1 is for the container mode"
+  for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 >"$c"; done 2>/dev/null
+  [ "$(cat /sys/devices/system/cpu/online)" = 0 ] || die "the spare cores are not off: $(cat /sys/devices/system/cpu/online)"
+  ok "one core is left"
+fi
 
 # ---------------------------------------------------------------- установка из этой копии
 step "Install from this code (AmneziaWG: $MODE)"
@@ -130,6 +144,101 @@ wait_for() { # $1 — сколько секунд ждать, дальше ко�
   done
 }
 panel() { (cd "$DIR" && docker compose "$@") >/dev/null 2>&1; }
+awg_up() {
+  if [ "$MODE" = container ]; then docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1; else ip link show awg0 >/dev/null 2>&1; fi
+}
+
+# ---------------------------------------------------------------- одно ядро (E2E_ONE=1; Щ4.08)
+CLI=e2e-cli; SITE=198.51.100.80; ANSWER=e2e-one-core          # адрес сайта — не из частных сетей: к ним панель пускает мимо правил
+CLIW=$(mktemp -d)                                             # ключ клиента — не в папку журналов: её видят все
+client_net() { # клиент и сайт — в своих сетевых пространствах
+  local n h a b c
+  mkdir -p "$CLIW/www" && echo "$ANSWER" >"$CLIW/www/index.html"
+  docker cp awg-router:/usr/bin/awg "$CLIW/awg" >/dev/null && docker cp awg-router:/usr/bin/amneziawg-go "$CLIW/awg-go" >/dev/null || return 1
+  for n in "$CLI c 10.251.0 2" "e2e-site s 198.51.100 80"; do
+    read -r n h a b <<<"$n"
+    ip netns add "$n" && ip link add "e2e${h}0" type veth peer name "e2e${h}1" && ip link set "e2e${h}1" netns "$n" || return 1
+    ip addr add "$a.1/24" dev "e2e${h}0"; ip link set "e2e${h}0" up
+    ip netns exec "$n" sh -c "ip link set lo up; ip addr add $a.$b/24 dev e2e${h}1; ip link set e2e${h}1 up; ip route add default via $a.1"
+    for c in DOCKER-USER FORWARD; do iptables -I "$c" -i "e2e${h}0" -j ACCEPT; iptables -I "$c" -o "e2e${h}0" -j ACCEPT; done 2>/dev/null
+  done
+  (cd "$CLIW/www" && exec ip netns exec e2e-site setsid python3 -m http.server 80 --bind "$SITE" >/dev/null 2>&1) &
+}
+client_on() { # $1 — ключ клиента панели
+  local port
+  api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")/config" | jq_py 'd["conf"]' >"$CLIW/orig.conf"
+  port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$CLIW/orig.conf")
+  (umask 077; sed -E "/^(DNS|Address|MTU|Table) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/32#; s#^Endpoint *=.*#Endpoint = 10.251.0.1:$port#" "$CLIW/orig.conf" >"$CLIW/c.conf")
+  ip netns exec "$CLI" "$CLIW/awg-go" e2ec >"$LOGS/client.log" 2>&1; sleep 1
+  ip netns exec "$CLI" "$CLIW/awg" setconf e2ec "$CLIW/c.conf" || return 1
+  ip netns exec "$CLI" ip addr add "$(sed -n 's/^Address *= *\([^, ]*\).*/\1/p' "$CLIW/orig.conf")" dev e2ec
+  ip netns exec "$CLI" ip link set e2ec up; ip netns exec "$CLI" ip route add "$SITE/32" dev e2ec
+}
+through() { # клиент дошёл до сайта; нет — сессия заново: сам он ещё ~15 с держался бы за ту, которой сервер после запуска не знает
+  [ "$(ip netns exec "$CLI" curl -s --max-time 3 "http://$SITE/" 2>/dev/null)" = "$ANSWER" ] && return 0
+  ip netns exec "$CLI" "$CLIW/awg" setconf e2ec "$CLIW/c.conf"
+  return 1
+}
+guard_kind() { # $1 — контейнер входа: чей страж в нём стоит
+  local pid t; pid=$(pid_of "$1"); { [ -n "$pid" ] && [ "$pid" != 0 ]; } || { echo "not running"; return; }
+  t=$(nsenter -t "$pid" -n nft list table ip awgr_guard 2>/dev/null) || { echo none; return; }
+  case "$t" in *"rt ip nexthop"*) echo real ;; *) echo closed ;; esac
+}
+both_real() { [ "$(guard_kind amnezia-awg2) $(guard_kind awg-router-wg)" = "real real" ]; }
+LATE="$DIR/awg-server/data/e2e-late"                          # папка сервера — и в его контейнере
+late_nft() { # nft в контейнере AmneziaWG: есть файл e2e-late — свои правила start.sh ставит после панели (она ставит из своего контейнера)
+  docker cp amnezia-awg2:/usr/sbin/nft "$CLIW/nft" >/dev/null || return 1
+  cat >"$CLIW/nft-late" <<'SH'
+#!/bin/sh
+L=/opt/amnezia/awg/e2e-late
+if [ "$1 $2" = "-f -" ] && [ -f $L ]; then
+  t=$(mktemp); cat >"$t"
+  for _ in $(seq 1 100); do
+    /usr/sbin/nft.real list table ip awgr_guard 2>/dev/null | grep "rt ip nexthop" >/dev/null && { echo late >$L; break; }
+    sleep 0.1
+  done
+  exec /usr/sbin/nft.real -f "$t"
+fi
+exec /usr/sbin/nft.real "$@"
+SH
+  chmod 755 "$CLIW/nft-late"
+  docker cp "$CLIW/nft" amnezia-awg2:/usr/sbin/nft.real >/dev/null && docker cp "$CLIW/nft-late" amnezia-awg2:/usr/sbin/nft >/dev/null
+}
+one_check() { # $1 — после чего
+  local t
+  # опоздания не вышло (контейнер пересоздан, панель ждёт сервер) — проверка ничего не проверила
+  if [ -f "$LATE" ]; then
+    wait_for 20 grep -q late "$LATE" >/dev/null || bad "$1: the server's start was not late, nothing was checked"
+  fi
+  if t=$(wait_for 60 through) && wait_for 30 both_real >/dev/null; then ok "$1: a real client gets to the site (${t}s)"; return 0; fi
+  bad "$1: AmneziaWG and WireGuard are on, and clients have no connection; the guards: $(guard_kind amnezia-awg2), $(guard_kind awg-router-wg)"
+  ip netns exec "$CLI" "$CLIW/awg" show e2ec latest-handshakes | awk '{print "  last handshake: " $2}'
+  return 1
+}
+if [ "${E2E_ONE:-0}" = 1 ]; then
+  step "One core: a new install, AmneziaWG and WireGuard switched on"
+  wait_panel || die "the panel does not see the AmneziaWG server"
+  client_net || die "could not make the test client"
+  late_nft && : >"$LATE" || die "could not make the server's start late"
+  api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || die "could not switch AmneziaWG and WireGuard on"
+  wait_for 60 awg_up >/dev/null || die "AmneziaWG did not come up after switching it on"
+  pk=$(api POST users '{"name":"e2e-client"}' | jq_py 'd["public_key"]') || die "could not add a client"
+  client_on "$pk" || die "could not start the test client"
+  one_check "a new install, the server's rules come after the panel's" || die "a new install on one core has no connection"
+  step "One core: both protocols off and on, ${E2E_ROUNDS:-10} times"
+  for i in $(seq 1 "${E2E_ROUNDS:-10}"); do
+    api PUT server '{"awg_on": false, "wg": {"on": false}}' >/dev/null || die "could not switch the protocols off"
+    sleep 1
+    through && bad "round $i: the protocols are off, and the client still gets through"
+    rm -f "$LATE"; how=""; [ $((i % 2)) = 1 ] || { : >"$LATE"; how=", late"; }
+    api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || die "could not switch the protocols on"
+    api PUT server '{"awg_on": true}' >/dev/null
+    one_check "round $i$how" || die "no connection after the protocols were switched on again"
+  done
+  [ "$FAILS" = 0 ] || die "$FAILS checks"
+  printf '\n\033[32mPASS\033[0m a new install and switching on, one core\n'
+  exit 0
+fi
 
 # ---------------------------------------------------------------- новая установка: протоколы выключены (этап 2.5, часть 3б)
 # Новая установка — AmneziaWG, WireGuard и SOCKS5 выключены, портов нет (владелец 2026-12-13): выключенный сервер AmneziaWG —
@@ -183,9 +292,6 @@ else bad "SOCKS5, off, has no port or subnet after a new install"; fi
 [ -n "$wg_port" ] && [ "$wg_port" != "$socks_port" ] && [ "$wg_port" != "$awg_port" ] && [ "$socks_port" != "$awg_port" ] \
   && ok "three different ports" || bad "the ports of the servers are not all different ($awg_port, $wg_port, $socks_port)"
 api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || die "could not switch AmneziaWG and WireGuard on"
-awg_up() {
-  if [ "$MODE" = container ]; then docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1; else ip link show awg0 >/dev/null 2>&1; fi
-}
 t=$(wait_for 90 awg_up) && ok "switched on in the panel: AmneziaWG is up (${t}s)" || die "AmneziaWG did not come up after switching it on"
 if [ "$MODE" = container ]; then
   [ "$(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = always ] \
