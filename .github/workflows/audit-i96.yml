@@ -1,0 +1,14 @@
+# ВРЕМЕННЫЙ: issue #96 — что отвечает по DoH и DoT по адресу и по имени. Удалить с веткой.
+name: audit-i96
+on:
+  push:
+    branches: [audit-tmp-i96]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: python3 audit/i96/probe.py
