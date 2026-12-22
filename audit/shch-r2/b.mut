@@ -334,13 +334,13 @@ file: app/tcpmem.py
 === c01 один качает — половина
 file: app/engine/share.py
 --- anchor
-        if busy[0] and self.calm[1] >= CALM:
+        if busy[0] and calm[1]:
 --- repl
         if False:
 === c02 качает один SOCKS5 — половина
 file: app/engine/share.py
 --- anchor
-        if busy[1] and self.calm[0] >= CALM:
+        if busy[1] and calm[0]:
 --- repl
         if False:
 === c03 второй начал — доли те же
@@ -370,9 +370,27 @@ BUSY = 0.60
 === c07 уменьшать сразу
 file: app/engine/share.py
 --- anchor
-CALM = 3 
+CALM, LONG = 2, 6 
 --- repl
-CALM = 0 
+CALM, LONG = 0, 0 
+=== c33 немного идёт — как совсем ничего
+file: app/engine/share.py
+--- anchor
+CALM, LONG = 2, 6 
+--- repl
+CALM, LONG = 2, 2 
+=== c34 кому хватает — режется до половины
+file: app/engine/share.py
+--- anchor
+min(MOST, math.ceil
+--- repl
+min(0.5, math.ceil
+=== c35 потеря — не нехватка
+file: app/engine/share.py
+--- anchor
+lost and kern >= k / 4
+--- repl
+False
 === c08 стихли — доли прежние
 file: app/engine/share.py
 --- anchor
