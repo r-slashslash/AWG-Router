@@ -59,21 +59,25 @@ def one(code, dev, p, rnd):
     S.netem(40, p)
     try:
         txt(page(1, 1000, 2))                                  # прогрев
-        say("страница 30×100 КБ, с (середина/худшая)", txt(page(30, 100_000, 8)))
-        say("файл 20 МБ, с", txt(page(1, 20_000_000, 2)))
-        say("видео: кусок 4 МБ раз в 3 с, с", txt(page(1, 4_000_000, 5, 3)))
-        d, c = down(1, 14, 3), call(15); time.sleep(3)
-        a = txt(page(30, 100_000, 8)); t = tight(pr)
-        say("страница рядом с загрузкой и звонком, с", a); say("загрузка рядом со страницами, Мбит/с", js(d)); say("звонок рядом", callr(c)); say("сжато, МБ (рядом с загрузкой)", t)
-        h = S.start_cli("hold", S.SITE, 100); h.stdout.readline(); time.sleep(6)
-        say("одна загрузка, сто вкладок молчат, Мбит/с", js(down(1, 8, 4))); say("страница, сто вкладок молчат, с", txt(page(30, 100_000, 6)))
-        h.stdin.write("x\n"); h.stdin.flush(); h.stdin.close(); say("вкладки живы", (h.stdout.read() or "").strip()); h.wait()
-        s, c = py(SLOW, 12), call(12); say("медленный читатель, КБ/с (хочет 100)", txt(s)); say("звонок рядом с медленным читателем", callr(c))
-        cr = down(40, 5, 1); time.sleep(1.0); o = down(1, 20, 12); say("толпа 40 загрузок, Мбит/с", js(cr)); say("открытая в толпе — через 6 с после неё, Мбит/с", js(o))
-        o = down(1, 6, 44)                                     # «тесно» — «не тесно» по кругу десять раз, рядом одна загрузка
-        for _ in range(10): js(down(40, 1.6, 0.4)); time.sleep(2)
-        say("одна загрузка после десяти толп, Мбит/с", js(o))
-        if code != "hev": say("сжато, МБ (в конце)", tight(pr))
+        if os.environ.get("ONLY") != "crowds":
+            say("страница 30×100 КБ, с (середина/худшая)", txt(page(30, 100_000, 8)))
+            say("файл 20 МБ, с", txt(page(1, 20_000_000, 2)))
+            say("видео: кусок 4 МБ раз в 3 с, с", txt(page(1, 4_000_000, 5, 3)))
+            d, c = down(1, 14, 3), call(15); time.sleep(3)
+            a = txt(page(30, 100_000, 8)); t = tight(pr)
+            say("страница рядом с загрузкой и звонком, с", a); say("загрузка рядом со страницами, Мбит/с", js(d)); say("звонок рядом", callr(c)); say("сжато, МБ (рядом с загрузкой)", t)
+            h = S.start_cli("hold", S.SITE, 100); h.stdout.readline(); time.sleep(6)
+            say("одна загрузка, сто вкладок молчат, Мбит/с", js(down(1, 8, 4))); say("страница, сто вкладок молчат, с", txt(page(30, 100_000, 6)))
+            h.stdin.write("x\n"); h.stdin.flush(); h.stdin.close(); say("вкладки живы", (h.stdout.read() or "").strip()); h.wait()
+            s, c = py(SLOW, 12), call(12); say("медленный читатель, КБ/с (хочет 100)", txt(s)); say("звонок рядом с медленным читателем", callr(c))
+            cr = down(40, 5, 1); time.sleep(1.0); o = down(1, 20, 12); say("толпа 40 загрузок, Мбит/с", js(cr)); say("открытая в толпе — через 6 с после неё, Мбит/с", js(o))
+            o = down(1, 6, 44)                                     # «тесно» — «не тесно» по кругу десять раз, рядом одна загрузка
+            for _ in range(10): js(down(40, 1.6, 0.4)); time.sleep(2)
+            say("одна загрузка после десяти толп, Мбит/с", js(o))
+            if code != "hev": say("сжато, МБ (в конце)", tight(pr))
+        for n in [int(x) for x in os.environ.get("CROWDS", "").split(",") if x]:      # толпа подольше: с 4-й по 14-ю секунду
+            d = down(n, 10, 4); time.sleep(9); t = tight(pr) if code != "hev" else "-"; g = [x for x in open("/proc/net/sockstat") if x.startswith("TCP:")][0].split()[-1]
+            r = json.loads(txt(d)); say(f"{n} загрузок разом, 4–14 с, Мбит/с (всего; худшая; лучшая)", f"{r.get('mbps')}; {r.get('lo')}; {r.get('hi')}; сжато, МБ {t}; память TCP машины {int(g) // 256} МБ"); time.sleep(3)
     finally:
         pr.stop(); S.netem()
 
