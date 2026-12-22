@@ -1090,6 +1090,21 @@ class PartTest(unittest.TestCase):
             got += sum(a for a, _ in self.run_(p, 1, 2.0, 0.1) + self.run_(p, 9, 2.0, 0.0))
         self.assertGreater(got / 50, 0.9)
 
+    def test_enough_and_much(self):
+        """По клиентам ядру положено 5/6, а идёт 0,7 — ему хватает, но и отдавать нечего: доля не скачет между 5/6 и половиной."""
+        p = share.Part()
+        self.run_(p, 60, 0.7, 2.0, (5, 1))
+        self.assertAlmostEqual(p.kern, 5 / 6)
+        self.assertLessEqual(p.changes, 1)
+
+    def test_waves(self):
+        """Загрузка через ядро заполняет долю волнами — на шесть десятых, с потерей раз в четыре секунды: ей мало, и доля прежняя.
+        Раньше срока её урезали бы до того, что идёт, она упала бы снова, и так до крох."""
+        p = share.Part()
+        for i in range(60):
+            p.kern = p.step(0.6 * p.kern, i % 4 == 0, 1, 0.5, True, 1, 0.5)
+        self.assertEqual(p.kern, 0.5)
+
     def test_nobody(self):
         p = share.Part()
         self.run_(p, 10, kern=2.0)
@@ -1105,7 +1120,7 @@ class PartTest(unittest.TestCase):
             p = share.Part()
             for _ in range(4):
                 kern, prog = (rnd.choice((0, 0.05, 0.3, 0.7, 2.0)) for _ in "ab")
-                got = self.run_(p, 12, kern, prog, (rnd.randint(1, 5), rnd.randint(1, 5)))
+                got = self.run_(p, 16, kern, prog, (rnd.randint(1, 5), rnd.randint(1, 5)))
                 self.assertLessEqual(max(a + b for a, b in got), 1 + share.FLOOR + 1e-9)
                 self.assertGreaterEqual(sum(got[-1]), min(1.0, kern + prog) * 0.74, (kern, prog, p.kern))
 

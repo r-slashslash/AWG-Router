@@ -30,7 +30,8 @@ FLOOR = 0.04                 # доля того, кто не качает: св
 GROW = 4                     # во столько раз за взгляд растёт доля того, кто начал качать
 BUSY = 0.85                  # занято столько своей доли — мало
 HEAD, STEP = 1.3, 0.05       # не качает, а немного идёт — оставить во столько раз больше, шагами по стольку
-CALM = 3                     # столько взглядов подряд должно хватать, прежде чем долю уменьшить
+CALM, LONG = 2, 6            # столько взглядов подряд должно хватать, прежде чем долю уменьшить: не идёт ничего — и идёт, но мало (одна
+                             # загрузка через ядро свою долю заполняет волнами: потеря, половина скорости, снова рост)
 REST = 30                    # столько взглядов молчат оба — снова пополам
 MOST = 0.9                   # качают оба — одному не больше
 MISSES = 5                   # столько раз подряд не узнать или не поставить — предел снова держит каждый свой, как было,
@@ -45,7 +46,7 @@ def other(k: float) -> float:
 
 def spare(rate: float) -> float:
     """Доля для того, кто не качает: сколько у него идёт, с запасом."""
-    return FLOOR if rate * HEAD <= FLOOR else min(0.5, math.ceil(round(rate * HEAD / STEP, 6)) * STEP)
+    return FLOOR if rate * HEAD <= FLOOR else min(MOST, math.ceil(round(rate * HEAD / STEP, 6)) * STEP)
 
 
 class Part:
@@ -68,9 +69,10 @@ class Part:
         """Новая доля ядра. kern, prog — сколько прошло, в долях предела; lost, wait — не поместившееся было; who — клиентов; part —
         доля программы за это время (прибавляет она взглядом позже ядра)."""
         k, s = self.kern, other(self.kern)
-        busy = (kern >= BUSY * k or lost and kern >= k / 2, prog >= BUSY * part or wait and prog >= part / 2)
+        busy = (kern >= BUSY * k or lost and kern >= k / 4, prog >= BUSY * part or wait and prog >= part / 4)
         for i in (0, 1):
             self.calm[i] = 0 if busy[i] else self.calm[i] + 1
+        calm = [n >= (CALM if rate < FLOOR else LONG) for n, rate in zip(self.calm, (kern, prog))]
         self.rest = self.rest + 1 if kern < FLOOR / 4 and prog < FLOOR / 4 else 0
         if self.rest:
             return 0.5 if self.rest >= REST else k
@@ -79,10 +81,10 @@ class Part:
             if abs(fair - k) < STEP:
                 return k
             return min(fair, max(k, FLOOR) * GROW) if fair > k else 1 - min(1 - fair, s * GROW)
-        if busy[0] and self.calm[1] >= CALM:
+        if busy[0] and calm[1]:
             left = spare(prog)
             return max(k, 1.0 if left <= FLOOR else 1 - left)
-        if busy[1] and self.calm[0] >= CALM:
+        if busy[1] and calm[0]:
             return min(k, spare(kern))
         return k
 
