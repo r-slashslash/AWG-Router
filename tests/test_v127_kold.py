@@ -58,8 +58,9 @@ class InstallerTest(unittest.TestCase):
                          '{ [ -z "${x#*=}" ] || printf "%s\\n  Depends: linux-image-%s\\n  Depends: firmware\\n" "$2" "${x#*=}"; exit 0; }; done; '
                          'IFS=.- read -r a b _ <<<"$KREL"; printf "%s\\n  Depends: linux-image-%s\\n" "$2" "$a.$b.999-$k"; exit 0; fi; '
                          '[ "$1" = show ] || exit 0; [[ " $AVAIL " == *" ${@: -1} "* ]] && { echo "Package: ${@: -1}"; exit 0; }; exit 100',
+            # EMPTY — пакет в списках есть, а поставить его нельзя: просит тот, которого там нет
             "apt-get": 'echo "apt-get $*" >> "$LOG"; [ "$1" = install ] && for a in "${@:2}"; do case "$a" in -*|*=*) ;; '
-                       '*) [[ " $AVAIL " == *" $a "* ]] || exit 100;; esac; done; '
+                       '*) [[ " $AVAIL " == *" $a "* && " ${EMPTY:-} " != *" $a "* ]] || exit 100;; esac; done; '
                        '[[ "$*" == *"install -y -qq amneziawg-dkms"* ]] && touch "$AWGR_SYS/dkms"; '
                        '[[ "$*" == "install -y -qq linux-headers-cloud-amd64 "* ]] && [ -n "${HEAD_RC:-}" ] && exit "$HEAD_RC"; exit 0',
             # поставленные пакеты — INSTALLED: «имя» или «имя:состояние» (rc — убран, остались настройки); «имя=ядро» — мета-пакет, который тянет это ядро
@@ -166,10 +167,10 @@ class InstallerTest(unittest.TestCase):
                 self.assertNotIn("why=old", out)
 
     # ------------------------------------------------------------------ в списках ядро не новее работающего (Щ3.01)
-    def advice(self, krel, lists, gives="", installed="", os_id="debian", ver="12"):
+    def advice(self, krel, lists, gives="", installed="", os_id="debian", ver="12", empty=""):
         """Вид в команде установщика; None — команды нет, прежнее «заголовков этого ядра нет»."""
         avail = " ".join(f"linux-image-{k} linux-headers-{k}" for k in lists.split())
-        rc, out, _ = self.run_sh(krel=krel, os_id=os_id, ver=ver, avail=avail, installed=installed, GIVES=gives)
+        rc, out, _ = self.run_sh(krel=krel, os_id=os_id, ver=ver, avail=avail, installed=installed, GIVES=gives, EMPTY=empty)
         self.assertEqual(rc, 1)
         if "why=" not in out:
             self.assertIn(f"Could not install the kernel headers for {krel}", out)
@@ -195,6 +196,21 @@ class InstallerTest(unittest.TestCase):
         for installed in ("linux-image-amd64=6.1.0-41-amd64 linux-image-6.12-amd64=6.12.41+deb12-amd64", "linux-image-6.12-amd64", "linux-image-amd64", ""):
             self.assertEqual(self.advice("6.12.41+deb12-amd64", "amd64 6.12-amd64", gives, installed), "6.12-amd64", installed)
 
+    def test_only_what_apt_can_install(self):
+        """Настоящие списки Debian 12 2026-12-22: linux-headers-6.12-cloud-amd64 просит заголовки, которых в них нет, — команда кончалась
+        отказом apt. Дальше по списку — вид, который ставится; нет такого — команды нет."""
+        krel, empty = "6.12.113+deb12-cloud-amd64", "linux-headers-6.12-cloud-amd64"
+        gives = "cloud-amd64=6.1.0-59-cloud-amd64 6.12-cloud-amd64=6.12.121+deb12-cloud-amd64"
+        self.assertIsNone(self.advice(krel, "cloud-amd64 6.12-cloud-amd64", gives, "linux-image-cloud-amd64 linux-image-6.12-cloud-amd64", empty=empty))
+        gives = "cloud-amd64=6.18.5+deb13-cloud-amd64 6.12-cloud-amd64=6.12.121+deb12-cloud-amd64"
+        self.assertEqual(self.advice(krel, "cloud-amd64 6.12-cloud-amd64", gives, empty=empty), "cloud-amd64")
+
+    def test_backports_kind_from_the_name(self):
+        """Ядро из backports: «+bpo» — не часть вида, облачное остаётся облачным."""
+        gives = "amd64=6.12.90+bpo-amd64 cloud-amd64=6.12.90+bpo-cloud-amd64"
+        self.assertEqual(self.advice("6.12.9+bpo-cloud-amd64", "amd64 cloud-amd64", gives), "cloud-amd64")
+        self.assertEqual(self.advice("6.12.9+bpo-amd64", "amd64 cloud-amd64", gives), "amd64")
+
     def test_ubuntu_hwe(self):
         gives = "generic=6.8.0-155-generic generic-hwe-24.04=6.17.0-14-generic"
         ask = lambda krel, inst: self.advice(krel, "generic generic-hwe-24.04", gives, inst, "ubuntu", "24.04")  # noqa: E731
@@ -219,6 +235,16 @@ class InstallerTest(unittest.TestCase):
                                      GIVES=gives)
         self.assertEqual(rc, 0, out)
         self.assertNotIn("linux-headers-amd64", calls)
+
+    def test_headers_of_the_kind_that_brought_the_kernel(self):
+        """Два мета-пакета Ubuntu, работает ядро второго, а репозиторий ушёл на новую ветку: заголовки — второго, чьё ядро работает."""
+        krel, lists = "6.11.0-19-generic", "generic generic-hwe-24.04"
+        rc, out, calls = self.run_sh(krel=krel, os_id="ubuntu", ver="24.04", GIVES="generic=6.8.0-155-generic generic-hwe-24.04=6.17.0-14-generic",
+                                     avail=BASE + f"software-properties-common python3-launchpadlib linux-headers-{krel} " + " ".join(f"linux-image-{k} linux-headers-{k}" for k in lists.split()),
+                                     installed=f"linux-image-generic=6.8.0-155-generic linux-image-generic-hwe-24.04={krel}")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("linux-headers-generic-hwe-24.04", calls)
+        self.assertNotIn("linux-headers-generic ", calls)
 
     # ------------------------------------------------------------------ новое ядро ждёт перезагрузки
     def test_newer_kernel_waits_for_a_reboot(self):

@@ -922,9 +922,10 @@ kernel_stale() { # → 1 when the headers are gone for one of the two known reas
     apt-cache show "linux-headers-$cur" >/dev/null 2>&1 && return 0
   fi
   # only a kernel newer than the running one: the boot loader starts the newest there is, and with an older one the reboot came back to the
-  # same kernel and the same advice, every time (Щ3.01). None — the usual "no headers for this kernel"
+  # same kernel and the same advice, every time (Щ3.01). And only what apt can install: Debian 12 has a 6.12 kernel whose headers package
+  # is only a name — it asks for one that isn't in the lists (2026-12-22). None — the usual "no headers for this kernel"
   for k in $(kernel_kinds "$cur"); do
-    kernel_newer "$cur" "$(kernel_of "$k")" && { kind="$k"; break; }
+    kernel_newer "$cur" "$(kernel_of "$k")" && LC_ALL=C apt-get install -s -y "linux-image-$k" "linux-headers-$k" >/dev/null 2>&1 && { kind="$k"; break; }
   done
   [ -n "$kind" ] || return 0
   cmd="apt-get update && apt-get install -y linux-image-$kind linux-headers-$kind && reboot"
