@@ -965,6 +965,11 @@ class Device:
         nx(self.ns, "ip", "addr", "del", f"{self.ip2}/30", "dev", "eth0")
         sh("ip", "addr", "del", f"{self.host2}/30", "dev", self.veth)
 
+    def keepalive(self, secs: int) -> None:
+        """keepalive самого устройства; 0 — молчит, пока ему нечего слать."""
+        pk = re.search(r"(?m)^PublicKey\s*=\s*(\S+)", self.pc.setconf)[1]
+        nx(self.ns, self.tool, "set", self.dev, "peer", pk, "persistent-keepalive", str(secs))
+
     def handshake(self) -> int:
         out = nx(self.ns, self.tool, "show", self.dev, "latest-handshakes", check=False).stdout.split()
         return int(out[1]) if len(out) > 1 and out[1].isdigit() else 0
@@ -1082,16 +1087,25 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
         check("сторона B: трафик клиента — по его правилам (выход — сайт видит выход; «Блокировать» — ничего), мимо выходов — 0",
               got["awg"].startswith("DX ") and got["wg"].startswith("FAIL") and past() == z, (got, past() - z))
 
-        # ---- устройство сменило адрес (DDNS): панель звонит на новый, прежнего нет
+        # ---- устройство сменило адрес (DDNS): панель звонит на новый, прежнего нет. Устройство при этом молчит: таймер keepalive у
+        # WireGuard сдвигает любой пакет, и пока оно само шлёт свои (25 с, как в конфиге панели), сервер свой может не послать сколько
+        # угодно — проверка была красной через раз (Щ1.01). Куда звонит сервер — спрашиваем ядро, а не ждём пакета
         d = devs["wg"]
+        d.keepalive(0)
         d.move()
         with open("/etc/hosts", "w") as f:
             f.write(hosts0 + f"\n{d.ip2} {DIAL_NAME}\n")
         moved = wait(lambda: peer("wg").get("Endpoint") == f"{d.ip2}:{P['wg']}", 30)
+        at = wait(lambda: endpoint("wg") == f"{d.ip2}:{P['wg']}", 10)
+        check("сторона B: устройство сменило адрес — панель разобрала имя заново и звонит на новый, сервер не перезапускался",
+              moved and at, (moved, at, endpoint("wg"), peer("wg")))
         rx0, t0 = d.rx(), time.time()
         heard = wait(lambda: d.rx() > rx0, 40)
-        check("сторона B: устройство сменило адрес — панель разобрала имя заново и звонит на новый, сервер не перезапускался",
-              moved and heard, (moved, heard, round(time.time() - t0), peer("wg"), d.rx(), rx0))
+        check("сторона B: …и дозвонился — первый пакет устройство получило от него, само оно молчало", heard,
+              (round(time.time() - t0), endpoint("wg"), d.rx(), rx0))
+        # следующему сценарию нужно, чтобы устройство запомнило новый адрес своим (по принятому на него пакету) — и когда здесь не дождались
+        wait(lambda: d.rx() > rx0, 30)
+        d.keepalive(25)
 
         # ---- ядро сервера увело адрес к прежнему адресу устройства (оттуда ещё шли его пакеты), а прежнего потом не стало (стенд двух
         # панелей, часть 6в): в файле уже нужный адрес — syncconf молчит; панель видит, что сервер звонит не туда и не дозванивается, и

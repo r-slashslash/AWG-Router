@@ -50,6 +50,10 @@ class RoadsMixin:
         host = self.road_host(u, spare)[0]
         return srcaddr.private(srcaddr.ipv4(host) or (getattr(self, "_ep_ip", None) or {}).get(host))
 
+    def exit_addr(self, st: dict, u: dict) -> str:
+        """С какого адреса выход подключается к своему серверу по основной дороге: во внутреннюю сеть — всегда с адреса системы."""
+        return srcaddr.SYSTEM if self.exit_inside(u) else srcaddr.bind_of(st, u)
+
     def road_ok(self, st: dict, u: dict, spare: bool) -> bool:
         """С этой дороги выход может подключиться: с адреса системы и к серверу во внутренней сети — всегда, с исходящего адреса — если тот
         работает и его путь стоит (иначе туннель стучится в никуда: маршрут адреса — unreachable)."""

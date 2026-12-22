@@ -1010,7 +1010,10 @@ class ApiTest(unittest.TestCase):
                          [("rw", ["wg"], True), ("rb", ["awg", "wg"], True)])
         self.assertEqual(protos.route(got, "wg"), {"default": self.x, "balance": {"on": True, "skip": []}})
         self.assertNotIn("rule_protos", got["settings"])
-        for p, v in (("wg", {"default": "up:none"}), ("wg", "x"), ("socks", {"default": "inherit"})):
+        # выхода нет: его удалили в 1.26.0, который об этой записи не знает (Щ2.01), — «Блокировать», а не отказ всей копии
+        b["settings"].setdefault("socks", {})["route"] = {"default": "up:none"}
+        self.assertEqual(protos.route(backup.clean_backup_state(json.loads(json.dumps(b))), "socks"), {"default": "block"})
+        for p, v in (("wg", {"default": "none"}), ("wg", "x"), ("socks", {"default": "inherit"})):
             bad = json.loads(json.dumps(b))
             bad["settings"].setdefault(p, {})["route"] = v
             with self.assertRaises(HTTPError):

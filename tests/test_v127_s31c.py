@@ -349,7 +349,7 @@ class ExitTest(unittest.TestCase):
         self.assertEqual(self.window("u1", on=("awg",)), [[True, []], True])
         self.assertEqual(self.window("u2", on=("awg",), box=True), [[False, []], True])
         self.assertEqual(self.window("u3", on=("wg",), wg="up:u3"), [[True, []], True])       # его запись, а не AmneziaWG
-        self.assertEqual(self.window("u1", on=("awg",), balance={"on": True, "skip": []})[0], [True, []])     # как было
+        self.assertEqual(self.window("u1", on=("awg",), balance={"on": True, "skip": []})[0], [False, []])    # резерв балансировки (Щ4.03)
 
     def test_nothing_touched_sends_no_routing(self):
         self.assertEqual(self.window("u1", touch=False)[1], "none")
@@ -468,7 +468,7 @@ class DirectTest(unittest.TestCase):
         html = node('return [S.routing.rules.map((r) => ruleOutChip(r)), rulesSummary(S.routing.rules, "c", "wg"), insteadChip({ ...S.upstreams[0], fallback: "direct", effective: "direct@' + A1 + '" })];', s)
         self.assertIn("основной адрес", html[0][0])
         self.assertIn(A2, html[0][1])
-        self.assertEqual(html[1].count(A2), 2)                       # у клиента WireGuard — его адрес, а не «основной адрес»
+        self.assertEqual(html[1].count(A2 + "</bdi>"), 2)                  # у клиента WireGuard — его адрес, а не «основной адрес»
         self.assertIn("основной адрес", html[2])
 
     def test_main_marks_in_the_address_block(self):
