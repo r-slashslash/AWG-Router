@@ -868,7 +868,7 @@ class EngineRouterTest(unittest.TestCase):
         src = read("app", "engine", "__init__.py")
         self.assertIn("if self._hold_rules(t, st):\n                    self._router_ready(t)", src)
         i = src.index("self._save_hold(t, st)\n            try:\n                self._router_ready(t)")
-        self.assertGreater(i, src.index('t.ns(["nft", "-f", path], timeout=60)'))
+        self.assertGreater(i, src.index('self._put_rules(t, st, path, text)'))
 
     def test_dns_and_listen_on_the_router(self):
         self.assertEqual(self.e.dns_redirect(self.t, st(panel_dns=True)), LAY["router"])

@@ -653,7 +653,7 @@ class NoteChangeTest(unittest.TestCase):
         from app.engine import Engine
         self.e = Engine.__new__(Engine)
         self.e.clients = [{"ip": "10.8.1.2", "public_key": "k" * 43 + "="}]
-        self.e.bal, self.e.bal_new = {}, None
+        self.e.bal, self.e.bal_new, self.e.health = {}, None, {}
         self.e.trigger = lambda: None
         self.st = state(out_hosts=[A])
         self.st["routing"]["rules"] = [{"id": "r1", "lists": ["l1"], "outbound": "direct", "enabled": True,

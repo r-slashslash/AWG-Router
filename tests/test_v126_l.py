@@ -964,7 +964,7 @@ def _sniffer(rules, client_policy=None, net="10.8.1.0/24"):
     s = sniproxy.Sniffer.__new__(sniproxy.Sniffer)
     s.stats = {"conns": 0, "active": 0, "matched": 0, "errors": 0, "no_name": 0, "by_list": {}}
     s.qflows, s.qdone, s.queue = {}, {}, FakeQueue()
-    s.lists = {"dq": {"quic.test"}, "bl": {"listed.test"}}
+    s.lists, s.nets = {"dq": {"quic.test"}, "bl": {"listed.test"}}, {}
     s.net = ipaddress.ip_network(net)
     s.bytes, s.live, s.exits = {}, set(), sniproxy.Exits(s)
     s.cfg = {"client_policy": client_policy or {},

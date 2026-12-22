@@ -293,7 +293,7 @@ class RestoreContainerTest(Base):
         b["state"]["settings"]["socks"] = {"on": True, "accept": {"internet": False, "local": True}}
         with mock.patch.object(panel.engine, "event") as ev:
             r = self.restore(b)
-        self.assertEqual(r, {"ok": True, "restarted": False})
+        self.assertEqual({**r, "reconnect": None}, {"ok": True, "restarted": False, "reconnect": None})      # путь могла и сменить
         now = self.socks_now()
         self.assertEqual([p.public_key for p in now.peers], IDS)
         self.assertEqual(socksbox.login_of(now.peer(IDS[2])), ("bot_1", "bot-password-20chars"))

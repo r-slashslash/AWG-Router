@@ -48,6 +48,7 @@ WINDOWS, STALL = 2.5, 0.02        # окну нужно столько раз «
 RTT_AT = 68                       # tcp_info.tcpi_rtt, мкс
 SMALL = 65536                     # соединение, где лежит меньше, без движения не смотрим
 L_MIN = 16384                     # меньше не сжимаем: окно в несколько пакетов ещё работает
+OPEN = 2                          # ядро, которому отдали окно, растит его за пару оборотов примерно до стольких «нужно»
 KEEP = 131_072                    # принятого, которое другая сторона ещё не забрала, столько может лежать всегда
 HOLD, LAG = 0.5, 0.3              # лишнее — то, что пролежало столько секунд и больше, чем она забирает за столько
 GENTLE = 0.25                     # за раз уменьшать на столько от прочитанного
@@ -139,6 +140,8 @@ class Ceiling:
         self.grant = 0.0              # тесно — насколько сейчас может вырасти одна очередь приёма (0 — обещано больше, чем есть)
         self.armed, self.at = False, now()
         self.back: bool | None = None
+        self.let: dict = {}           # сокет → (до какого размера его окно, отпущенное ядру, скоро вырастет, до каких пор ждать)
+        self.left = 0.0               # тесно — сколько ещё можно обещать в этот просмотр отпущенным
 
     def set_low(self, tcp_mem) -> None:
         self.low = low_bound(tcp_mem)
@@ -181,6 +184,7 @@ class Ceiling:
 
     def leave(self, sk) -> None:
         self.idle.pop(sk, None)
+        self.let.pop(sk, None)
         if self.tight:
             self.tight.pop((sk, 0), None)
             self.tight.pop((sk, 1), None)
@@ -257,7 +261,7 @@ class Ceiling:
         self._crowd(rows, room, dt) if self.each < ROOMY else self._few(rows, room)
         if todo:                      # стихло всё — ещё один просмотр, и до следующих байт их нет
             self.armed = True
-            self.later(max(SOON if total > room / 3 else EVERY, (self.cpu() - c0) * DUTY), self.tick)
+            self.later(max(SOON if total > room / 3 or self.let else EVERY, (self.cpu() - c0) * DUTY), self.tick)
 
     def _sent(self, sk, used: int, buf: int) -> float:
         """Сколько нужно очереди отправки. Упёрлась в наш предел — на самом деле не видно: просит сколько дадут."""
@@ -283,8 +287,11 @@ class Ceiling:
         # только те, куда что-то идёт или шло недавно (idle: прочитано с начала просмотра, байт/с в прошлый)
         flows = [(sk, used, buf) for sk, way, used, buf, *_ in rows if sk in needs and not way and (used or any(self.idle[sk][4:6]))]
         free = max(room - sum(used for _, way, used, *_ in rows if way), self.low * RESERVE / 2)
-        given = sum(max(used, buf) for _, used, buf in flows)
+        t0 = self.now()
+        self.let = {sk: x for sk, x in self.let.items() if x[1] > t0}
+        given = sum(max(used, buf, self.let.get(sk, (0,))[0]) for sk, used, buf in flows)
         over = given > free
+        self.left = (free - given) / 2
         lv = level([min(needs[sk], buf) for sk, _, buf in flows], free) if over else None
         self.grant = 0.0 if over else (free - given) / 2 / max(1, sum((sk, 0) in self.tight and buf < needs[sk] for sk, _, buf in flows))
         for sk, way, used, buf, spare, _, _ in rows:
@@ -293,10 +300,22 @@ class Ceiling:
             elif sk in needs:
                 if not over and (sk, 0) not in self.tight and needs[sk] <= buf <= spare and self._back(sk) and self._set(sk, 0, buf):
                     self.tight[(sk, 0)] = buf                   # не мешает — пусть и не растёт
-                self._fit(sk, 0, used, buf, max(L_MIN, min(needs[sk], lv or INF, spare)) if over else spare, spare, buf < needs[sk] and not over)
+                    self.let.pop(sk, None)
+                self._fit(sk, 0, used, buf, max(L_MIN, min(needs[sk], lv or INF, spare)) if over else spare, spare,
+                          needs[sk] if buf < needs[sk] and not over else 0)
 
-    def _fit(self, sk, way: int, used: int, buf: int, most: float, spare: float, grow: bool | None = None) -> None:
-        """Предел одной очереди: не больше most. grow — может ли она расти (тесно; None — решает по тому, пуста ли она)."""
+    def _let(self, sk, buf: int, need: float) -> bool:
+        """Тесно: отдать окно ядру — оно растит его вдвое за оборот и до следующего просмотра не спросит. Поэтому — только в счёт
+        свободного: отпущенные разом шестьдесят окон набирали 80 МБ за треть секунды."""
+        if need * OPEN - buf > self.left:
+            return False
+        self.left -= need * OPEN - buf
+        self.let[sk] = need * OPEN, self.now() + HOLD
+        return True
+
+    def _fit(self, sk, way: int, used: int, buf: int, most: float, spare: float, grow: float | None = None) -> None:
+        """Предел одной очереди: не больше most. grow — тесно: до какого размера ей надо вырасти (0 — незачем; None — не тесно, решает
+        по тому, пуста ли она)."""
         was = self.tight.get((sk, way))
         if most < buf:
             if was is None and used <= most / 2 and spare == INF and grow is None:
@@ -318,7 +337,10 @@ class Ceiling:
             if grow:
                 size = min(size, buf + self.grant)            # мельче 1/8 не растёт — выходит, не больше восьми таких долей
             if size >= was:
-                self._free(sk, way, was)
+                if grow is None or self._let(sk, buf, grow):
+                    self._free(sk, way, was)
+                elif was > buf:
+                    self._set(sk, way, was)
             elif size - buf > buf / 8:
                 self._set(sk, way, int(size))
 

@@ -338,8 +338,8 @@ class SoxMixin:
             return None
 
     _lost_seen: tuple = (None, {})            # (запуск программы, что она говорила в прошлый раз)
-    _lost_outs: dict = {}                     # {(адрес клиента, интерфейс выхода): байт} — вычесть из трафика выходов
-    _lost_rules: dict = {}                    # {(адрес клиента, номер правила): байт} — и правил
+    _lost: dict = {"outs": {}, "rules": {}}   # вычесть из трафика выходов — {(адрес клиента, интерфейс выхода): байт} — и правил:
+                                              # {(адрес клиента, номер правила): байт}
 
     def _sox_lost(self, st: dict) -> None:
         """Сколько UDP от клиентов программа выбросила с прошлого раза (сверх предела скорости, прокси без UDP): ядро считает пакеты
@@ -351,13 +351,13 @@ class SoxMixin:
         now = {(ip, uid, slot): n for ip, uid, slot, n in got["lost"]}
         was = self._lost_seen[1] if self._lost_seen[0] == got["born"] else {}
         self._lost_seen = (got["born"], now)
-        outs, rules = dict(self._lost_outs), dict(self._lost_rules)
+        outs, rules = dict(self._lost["outs"]), dict(self._lost["rules"])
         for (ip, uid, slot), n in now.items():
             if (n := n - was.get((ip, uid, slot), 0)) > 0:
                 for d, k in ((outs, (ip, num.get(uid))), (rules, (ip, slot))):
                     if k[1] is not None:
                         d[k] = d.get(k, 0) + n
-        self._lost_outs, self._lost_rules = outs, rules
+        self._lost = {"outs": outs, "rules": rules}
 
     def _sox_input(self, t: system.Target, op: str) -> None:
         """Входящие соединения программы в файрволе хоста (input_rule)."""

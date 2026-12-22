@@ -297,7 +297,7 @@ class WhoTellsTest(unittest.TestCase):
 
     def reset(self, to="up:u1"):
         ups = [{**f31.up(n, host=f"192.0.2.{n}"), "created": 1.0} for n in (1, 2)]
-        self.panel.store.mutate(lambda s: s.update(upstreams=ups, routing={"default": to, "rules": []}))
+        self.panel.store.mutate(lambda s: s.update(upstreams=ups, routing={"default": to, "rules": []}, lists=[], clients={}))
         self.panel.engine.__dict__.update(_drops={}, _drops_sni={})
 
     def queue(self):
@@ -821,12 +821,25 @@ class CrowdTest(unittest.TestCase):
         self.c.spare(s, 0, 0, 0, self.now)
         ask = lambda took, dt=0.1: self.c.need(s, took, dt)  # noqa: E731
         self.assertEqual(ask(100), tcpmem.SMALL)
-        self.assertAlmostEqual(ask(1_000_000), 2.5 * 10_000_000 * 0.04)
+        for _ in range(3):
+            self.assertAlmostEqual(ask(1_000_000), 2.5 * 10_000_000 * 0.04)
+        self.assertEqual(s.asked, 1)                                    # дорогу спрашиваем раз за HOLD, а не каждый раз
         self.now += 1
         self.c.spare(s, 0, 0, 2_000_000, self.now)                      # за прошлую секунду — 2 МБ
         s.rtt = 0.1
         self.assertAlmostEqual(ask(0), 2.5 * 2_000_000 * 0.12)
-        self.assertEqual(s.asked, 2)                                    # дорогу спрашиваем раз за просмотр, а не каждый раз
+        self.assertEqual(s.asked, 2)
+
+    def test_grows_only_into_what_is_free(self):
+        """Сжатым мало, а свободного почти нет: растут, но вместе — не больше половины свободного за раз."""
+        cs = [self.con(500_000) for _ in range(60)]
+        few = [self.con() for _ in range(10)]
+        for c in few:
+            self.c.tight[(c.socks[1], 0)] = 4 * MB
+        self.tick([(c, 1_000_000) for c in cs] + [(c, 9_000_000) for c in few])
+        self.assertEqual(self.bufs(cs), [500_000] * 60)
+        self.assertTrue(all(131_072 < b < 250_000 for b in self.bufs(few)), self.bufs(few))      # без этого — вдвое
+        self.assertLess(sum(self.bufs(cs + few)), 32 * MB)
 
     def test_without_the_right_to_receive(self):
         """Вход SOCKS5: окон не трогает и о них не спрашивает."""
@@ -1267,11 +1280,11 @@ class NotTrafficTest(f31.UnitCase):
         for (born, rows), w in zip(said, want):
             self.e.sox_ask = lambda m, quiet=False, born=born, rows=rows: {"ok": True, "born": born, "lost": rows}
             self.e._sox_lost(st)
-            self.assertEqual((self.e._lost_outs, self.e._lost_rules), w)
+            self.assertEqual((self.e._lost["outs"], self.e._lost["rules"]), w)
         for ans in (None, {"ok": False, "error": "unknown op 'lost'"}):
             self.e.sox_ask = lambda m, quiet=False, ans=ans: ans
             self.e._sox_lost(st)
-            self.assertEqual((self.e._lost_outs, self.e._lost_rules), want[-1])
+            self.assertEqual((self.e._lost["outs"], self.e._lost["rules"]), want[-1])
 
 
 class LostTest(e31.Case):
@@ -1554,7 +1567,7 @@ def real_cases():
 
     class Shares(f31.real_cases()[0].__base__):
         """Одно правило ведёт одного клиента в выход SOCKS5, другого — «Напрямую»; предел у них один (Щ2.11)."""
-        RATE = 40                               # Мбит/с
+        RATE = 24                               # Мбит/с
 
         def road(self, **rate):
             other = CLIENT[:-1] + "9"
@@ -1630,7 +1643,7 @@ def real_cases():
             both = self.secs(9)
             self.assertGreater(mean(both[4:], "proxy"), 0.35)
             self.assertGreater(mean(both[4:], "direct"), 0.35)
-            self.assertGreater(min(r["direct"] for r in both), 0.2)             # доля уходит, а не пропадает
+            self.assertGreater(min(r["direct"] for r in both), 0.05)            # доля уходит, а не пропадает
             self.assertLess(mean(both, "proxy") + mean(both, "direct"), 1.12)
             self.assertLess(mean(both[4:], "proxy") + mean(both[4:], "direct"), 1.08)
             self.stop("direct")

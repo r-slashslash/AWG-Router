@@ -1136,7 +1136,7 @@ class TunnelsMixin:
                 self._acct_key, self._acct_retry = t.key, now + 3600
                 return
             counters, fresh = {}, True
-            self._lost_outs = {}
+            self._lost["outs"].clear()
         self.acct_state, self.acct_error, self._acct_key = "ok", None, t.key
         self._acct_sox(t, data if not fresh else {}, now)
         by_num = {u["num"]: u["id"] for u in st["upstreams"]}
@@ -1147,7 +1147,7 @@ class TunnelsMixin:
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost_outs)
+        self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["outs"])
 
     def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
         """Есть выход SOCKS5 — в таблице учёта и его цепочки (nftgen.acct_sox): его соединения кончаются на самом сервере."""
@@ -1231,10 +1231,11 @@ class TunnelsMixin:
                 return
             self._racct_slots = want
             if counters is None:
-                counters, self._lost_rules = {}, {}
+                counters = {}
+                self._lost["rules"].clear()
         self.racct_state = "ok"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
-        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost_rules)
+        self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["rules"])
 
     @staticmethod
     def quota_target(u: dict) -> str | None:
