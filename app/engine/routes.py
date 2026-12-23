@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from .. import balance, config, ctflush, groups, nftgen, protos, routernet, shaping, srcaddr, system
+from .. import balance, clbal, config, ctflush, groups, nftgen, protos, routernet, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from .common import HELD, RUN_DIR, clock, log
@@ -127,14 +127,18 @@ class RoutesMixin:
         else:
             rules = [r for r in st["routing"]["rules"] if not r.get("protos") or proto in protos.rule_protos(r)]
         default = protos.route(st, proto)["default"]
-        if cp.get("outbound") and cp["outbound"] != "inherit":
+        # своя балансировка клиента (#93): выход выбирает она, «По умолчанию» — её «Если все выходы недоступны» (как у общей)
+        bal = clbal.ids(cp)
+        if bal:
+            default = cp.get("balance_fb") or "block"
+        elif cp.get("outbound") and cp["outbound"] != "inherit":
             default = cp["outbound"]
         rules = [r for r in rules if r.get("enabled", True) and r.get("lists")]
         return {"rules": rules, "proto": proto,
                 "default": default, "custom": bool(cp) and (
                     cp.get("rules_mode") == "custom" or cp.get("outbound", "inherit") != "inherit"),
-                # выход по умолчанию — общий, и включена балансировка: выход выбирает она
-                "balanced": self.balance_on(st, proto) and cp.get("outbound", "inherit") == "inherit",
+                # выход по умолчанию — общий, и включена балансировка: выход выбирает она; "bal" — выходы своей балансировки клиента
+                "balanced": bool(bal) or self.balance_on(st, proto) and cp.get("outbound", "inherit") == "inherit", "bal": bal,
                 # правило с балансировкой (1.24.0): выход правила у каждого клиента свой — нужна его политика
                 "rbal": any(r.get("balance") for r in rules), "own": cp.get("rules_mode") == "custom"}
 
@@ -212,7 +216,52 @@ class RoutesMixin:
             return "block", False
         return r.get("balance_fb") or "block", False
 
-    def _balance_rules(self, st: dict, now: float) -> None:
+    # ------------------------------------------------- балансировка ведёт клиента, а не устройство (#88)
+    @staticmethod
+    def _people(st: dict, pks) -> dict[str, list[str]]:
+        """Ключи → {клиент: его ключи}. У клиента из устройств — по порядку устройств: назначение он берёт у первого, у кого оно есть."""
+        order = {pk: i for i, pk in enumerate(st.get("devices") or {})}
+        out: dict[str, list[str]] = {}
+        for pk in sorted(pks, key=lambda pk: order.get(pk, -1)) if order else pks:
+            out.setdefault(groups.of(st, pk), []).append(pk)
+        return out
+
+    @staticmethod
+    def by_client(st: dict, deltas: dict) -> dict:
+        """Прирост байт {(выход или правило, ключ): …} → {(…, клиент): …}: устройства клиента вместе."""
+        if not st.get("devices"):
+            return deltas
+        out: dict = {}
+        for (x, pk), d in deltas.items():
+            have = out.setdefault((x, groups.of(st, pk)), [0, 0])
+            have[0], have[1] = have[0] + d[0], have[1] + d[1]
+        return out
+
+    def _bal_names(self, st: dict) -> dict[str, str]:
+        """Кого с прошлого прохода зовут иначе (Balancer.rename): {ключ устройства: номер клиента}, а у клиента, которого больше нет
+        (осталось одно устройство), — {номер: ключ}."""
+        names = {pk: d["of"] for pk, d in (st.get("devices") or {}).items()}
+        was, self.__dict__["_bal_who"] = self.__dict__.get("_bal_who") or {}, names
+        here = {c["public_key"] for c in self.clients}
+        for pk, cid in was.items():
+            if cid not in (st.get("groups") or {}) and pk in here and pk not in names:
+                names = {cid: pk, **names}
+        return names
+
+    @staticmethod
+    def _bal_seed(b: balance.Balancer, who: dict[str, list[str]], was) -> None:
+        """Клиент, о котором балансировка ещё не знает (панель перезапущена; получил второе устройство, остался с одним, отделили;
+        запись «По умолчанию» протокола появилась или ушла), — на выходе, где были его устройства: was(ключ) → id выхода | None."""
+        for k, pks in who.items():
+            if k not in b.assign and k not in b.wait and (uid := next((u for pk in pks if (u := was(pk))), None)):
+                b.assign[k] = uid
+
+    @staticmethod
+    def _spread(plan: dict[str, str], who: dict[str, list[str]]) -> dict[str, str]:
+        """{клиент: выход} → {ключ: выход}: у всех устройств клиента выход один."""
+        return {pk: plan[k] for k, pks in who.items() if k in plan for pk in pks}
+
+    def _balance_rules(self, st: dict, now: float, names: dict | None = None) -> None:
         """Распределение клиентов правил с балансировкой. У каждого правила (у своего правила клиента — у пары
         «клиент, правило») свой Balancer: клиенты — те, кто идёт по этому правилу, скорость клиента — его трафик по
         правилу (учёт по правилам), загрузка выхода — весь трафик выхода (из основной балансировки)."""
@@ -222,30 +271,32 @@ class RoutesMixin:
         parts = {}
         for r in st["routing"]["rules"]:
             if r.get("balance") and r.get("enabled", True) and r.get("lists"):
-                parts[r["id"]] = (r, [pk for pk in general if self.proto_of(pk) in protos.rule_protos(r)])
-        for pk in sorted(own):              # своё правило клиента — одно на все его устройства
-            for r in groups.rec(st, pk).get("rules") or []:
+                parts[r["id"]] = (r, self._people(st, [pk for pk in general if self.proto_of(pk) in protos.rule_protos(r)]), False)
+        for k, pks in sorted(self._people(st, sorted(own)).items()):        # своё правило клиента — одно на все его устройства
+            for r in groups.rec(st, k).get("rules") or []:
                 if r.get("balance") and r.get("enabled", True) and r.get("lists"):
-                    parts.setdefault(self.rule_group(r, groups.of(st, pk), True), (r, []))[1].append(pk)
-        recent = self.traffic.take_recent_rules()
+                    parts[self.rule_group(r, k, True)] = (r, {k: pks}, True)
+        recent = self.by_client(st, self.traffic.take_recent_rules())
         old, saved = getattr(self, "rbal", None) or {}, self._bal_load()["rules"]
-        self.rbal, plans, news, nums = {}, {}, {}, set()
-        for g, (r, pks) in parts.items():
-            b = old.get(g)
-            if b is None:
-                b = balance.Balancer()
-                b.assign.update(saved.get(g) or {})         # панель перезапущена: клиенты — на выходах, где были
+        self.rbal, plans, news, nums, home = {}, {}, {}, set(), {}
+        for g, (r, who, mine) in parts.items():
+            b = old.get(g) or balance.Balancer()
+            b.rename(names or {})
+            # записано по устройствам: у своего правила и имя записи — с ключом устройства, а не с номером клиента
+            at = lambda pk, r=r, mine=mine: f"{pk}|{r['id']}" if mine else r["id"]  # noqa: E731
+            self._bal_seed(b, who, lambda pk, at=at: (saved.get(at(pk)) or {}).get(pk))
             b.exits = self.balancer.exits                   # выходы у всех балансировок общие: видят решения друг друга
-            b.feed_clients({(b.assign.get(pk), pk): d for (rid, pk), d in recent.items()
-                            if rid == r["id"] and pk in pks}, now)
+            b.feed_clients({(b.assign.get(k), k): d for (rid, k), d in recent.items() if rid == r["id"] and k in who}, now)
             members = self.rule_members(st, r)
-            plans[g] = b.plan(members, pks, now, self.pending_exits(st, r["balance"]))
+            plans[g] = self._spread(b.plan(members, list(who), now, self.pending_exits(st, r["balance"])), who)
             news[g] = b.pick(members)
             nums |= {m["num"] for m in members}
             if self.clients:                                # ещё не прочитаны — saved не потерять
                 self.rbal[g] = b
+            for pk, uid in self._spread(b.home(), who).items():
+                home.setdefault(at(pk), {})[pk] = uid
             self._bal_said(st, b, "ev.rule_balance_move", rule=r.get("comment") or ", ".join(r.get("lists") or []))
-        self.rbal_plan, self.rbal_new, self.rbal_nums = plans, news, nums
+        self.rbal_plan, self.rbal_new, self.rbal_nums, self._rbal_home = plans, news, nums, home
 
     def _bal_said(self, st: dict, b: balance.Balancer, key: str, **kw) -> None:
         """Балансировка перенесла клиента — событие, один раз."""
@@ -254,11 +305,12 @@ class RoutesMixin:
             return
         name = lambda uid: (Store.upstream(st, uid) or {}).get("name", uid)  # noqa: E731
         c = next((x for x in self.clients if x["public_key"] == mv["pk"]), {})
-        self.event("info", Msg(key, client=c.get("name") or c.get("ip") or mv["pk"][:8], **kw,
+        self.event("info", Msg(key, client=groups.title(st, mv["pk"]) or c.get("name") or c.get("ip") or mv["pk"][:8], **kw,
                                **{"from": name(mv["from"])}, to=name(mv["to"])))
 
     # кто на каком выходе — через перезапуск панели (#89, владелец 2026-12-19): после каждого обновления сайты видели бы клиента
-    # с другого адреса. Файл — не настройки: в копию не идёт, нет его или испорчен — клиенты раздаются заново
+    # с другого адреса. Файл — не настройки: в копию не идёт, нет его или испорчен — клиенты раздаются заново. Записаны ключи, а не
+    # номера клиентов из устройств: один и тот же файл верен, сколько бы устройств у клиента ни стало, пока панели не было
     def _bal_load(self) -> dict:
         saved = self.__dict__.get("_bal_saved")
         if saved is None:
@@ -266,81 +318,107 @@ class RoutesMixin:
             try:
                 with open(BALANCE_FILE, encoding="utf-8") as f:
                     v = json.load(f)
-                saved = {"default": own(v["default"]), "rules": {str(g): own(x) for g, x in v["rules"].items()}}
+                saved = {"default": own(v["default"]), "rules": {str(g): own(x) for g, x in v["rules"].items()}, "own": own(v.get("own") or {})}
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
-                saved = {"default": {}, "rules": {}}
+                saved = {"default": {}, "rules": {}, "own": {}}
             self.__dict__["_bal_saved"] = saved
         return saved
 
-    def _bal_save(self) -> None:
-        now = {"default": {}, "rules": {g: h for g, b in self.rbal.items() if (h := b.home())}}
-        for b in (self.balancer, *self._bals.values()):
-            now["default"].update(b.home())
+    def _bal_save(self, default: dict, own: dict) -> None:
+        now = {"default": default, "rules": self._rbal_home, "own": own}
         if now == self._bal_load():
             return
         try:
             tmp = BALANCE_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(now, f)
+                json.dump({k: v for k, v in now.items() if v or k != "own"}, f)
             os.replace(tmp, BALANCE_FILE)
         except OSError as e:
             log.warning("%s: %s", BALANCE_FILE, e)       # диск полон: назначения живут, пока жива панель
         self.__dict__["_bal_saved"] = now
 
+    def balanced_ids(self, st: dict) -> set[str]:
+        """Выходы всех балансировок: «По умолчанию» протоколов, правил (общих и своих) и своих балансировок клиентов."""
+        cps = (st.get("clients") or {}).values()
+        ids = {u for p, _ in protos.routes(st) for u in self.balance_ids(st, p)} | {u for c in cps for u in clbal.ids(c) or ()}
+        for rules in (st["routing"].get("rules") or [], *(c.get("rules") or [] for c in cps)):
+            ids.update(u for r in rules for u in r.get("balance") or ())
+        return ids
+
     def bal_wait(self, st: dict) -> set[int]:
         """Номера выходов балансировок, которые ещё подключаются: открытые через них соединения ждут их (nftgen, bal_wait)."""
-        ids = {u for p, _ in protos.routes(st) for u in self.balance_ids(st, p)}
-        for rules in (st["routing"].get("rules") or [], *(c.get("rules") or [] for c in (st.get("clients") or {}).values())):
-            ids.update(u for r in rules for u in r.get("balance") or ())
+        ids = self.balanced_ids(st)
         wait = self.pending_exits(st, ids) if ids else ()
         return {u["num"] for u in st["upstreams"] if u["id"] in wait}
 
     def sticky_nums(self) -> set[int]:
-        """Выходы, у которых открытые соединения держатся на выходе (Sticky): рабочие выходы основной балансировки и
-        балансировок в правилах. Одинаково для nftables, sniproxy.py и DNS на сервере (nftgen.layout)."""
-        return set(self.bal_nums) | set(getattr(self, "rbal_nums", None) or ())
+        """Выходы, у которых открытые соединения держатся на выходе (Sticky): рабочие выходы основной балансировки, балансировок в
+        правилах и своих балансировок клиентов. Одинаково для nftables, sniproxy.py и DNS на сервере (nftgen.layout)."""
+        return set(self.bal_nums) | set(getattr(self, "rbal_nums", None) or ()) | set(getattr(self, "own_nums", None) or ())
 
     def _balance(self, st: dict) -> None:
         now = clock()
-        if self.clients and not self.__dict__.get("_bal_back"):
-            # панель перезапущена: клиенты «По умолчанию» — на выходах, где были (первый проход, когда клиенты прочитаны)
-            self.__dict__["_bal_back"] = True
-            self.bal = dict(self._bal_load()["default"])
         keep = bool(self.clients)               # клиенты ещё не прочитаны — не «клиентов нет»: файл не трогать
+        names, saved = self._bal_names(st), self._bal_load()
+        self.balancer.rename(names)
         try:
-            self._balance_rules(st, now)
+            self._balance_rules(st, now, names)
         except Exception:  # noqa: BLE001  — без распределения правила идут на свой резерв, остальное как обычно
             log.exception("rule balance")
             keep = False
             self.rbal, self.rbal_plan, self.rbal_new, self.rbal_nums = {}, {}, {}, set()
         # балансировка у каждой записи «По умолчанию» своя (Р16, С15): протокол без своей записи — вместе с AmneziaWG, как было.
         # Скорости выходов и клиентов — общие: загрузка выхода — весь его трафик, чей бы он ни был
-        prev, was = dict(getattr(self, "bal", None) or {}), getattr(self, "_bals", None) or {}
+        was, was_own = getattr(self, "_bals", None) or {}, getattr(self, "_own_bals", None) or {}
         pks: dict[str, list[str]] = {}
+        mine: list[str] = []
         own = {p for p, _ in protos.routes(st)}
         for c in self.clients:
             if c.get("ip") and (pol := self.policy_for(st, c["public_key"]))["balanced"]:
-                pks.setdefault(pol["proto"] if pol["proto"] in own else "awg", []).append(c["public_key"])
-        self._bals, self.bal, self.bal_by = {}, {}, {}
+                (mine if pol["bal"] else pks.setdefault(pol["proto"] if pol["proto"] in own else "awg", [])).append(c["public_key"])
+        self._bals, self.bal, self.bal_by, home = {}, {}, {}, {}
+        lead: dict[str, tuple] = {}             # клиент → (выход, где он записан) у записи, которая решила раньше
         for p in sorted(own, key=protos.PROTOS.index):
-            b = self.balancer if p == "awg" else was.get(p)
-            if b is None:
-                b = balance.Balancer()
-            for pk in pks.get(p, ()):           # запись протокола появилась или ушла: клиенты — на своих нынешних выходах
-                if pk in prev:
-                    b.assign.setdefault(pk, prev[pk])
+            b = self.balancer if p == "awg" else was.get(p) or balance.Balancer()
             if p != "awg":
                 b.exits, b.client_avg = self.balancer.exits, self.balancer.client_avg
+                b.rename(names)
                 self._bals[p] = b
+            who = self._people(st, pks.get(p, []))
             ids = self.balance_ids(st, p)
             members = self.members_of(st, ids)
-            self.bal.update(b.plan(members, pks.get(p, []), now, self.pending_exits(st, ids)))
+            live = {m["id"] for m in members}
+            # устройства клиента под разными записями: выход, выбранный первой, — и у остальных, если он среди их выходов (один адрес
+            # для сайтов); решает и переносит она одна
+            led = {k: lead[k] for k in who if k in lead and lead[k][0] in live}
+            rest = {k: v for k, v in who.items() if k not in led}
+            self._bal_seed(b, rest, saved["default"].get)
+            plan = b.plan(members, list(rest), now, self.pending_exits(st, ids))
+            at = b.home()
+            for k in rest:
+                if k in plan:
+                    lead.setdefault(k, (plan[k], at.get(k)))
+            self.bal.update(self._spread({**plan, **{k: x[0] for k, x in led.items()}}, who))
+            home.update(self._spread({**at, **{k: x[1] for k, x in led.items() if x[1]}}, who))
             self.bal_by[p] = {"new": b.pick(members), "nums": {m["num"] for m in members}, "members": [m["id"] for m in members]}
             self._bal_said(st, b, "ev.balance_move")
         self.bal_new = self.bal_by["awg"]["new"]
         self.bal_nums = set().union(*(x["nums"] for x in self.bal_by.values()))
+        # свои балансировки клиентов (#93): у каждого своя, скорости и выходы — те же, что у «По умолчанию»
+        self._own_bals, self.own_bal, self.own_nums, at_own = {}, {}, set(), {}
+        for k, devs in sorted(self._people(st, mine).items()):
+            ids, b = clbal.ids(groups.rec(st, k)), was_own.get(k) or balance.Balancer()
+            b.exits, b.client_avg = self.balancer.exits, self.balancer.client_avg
+            b.rename(names)
+            self._own_bals[k] = b
+            self._bal_seed(b, {k: devs}, saved["own"].get)
+            members = self.members_of(st, ids)
+            self.own_bal.update(self._spread(b.plan(members, [k], now, self.pending_exits(st, ids)), {k: devs}))
+            self.own_nums |= {m["num"] for m in members}
+            at_own.update(self._spread(b.home(), {k: devs}))
+            self._bal_said(st, b, "ev.balance_move")
         if keep:
-            self._bal_save()
+            self._bal_save(home, at_own)
 
     def bal_of(self, st: dict, proto: str) -> dict:
         """Балансировка, по которой идут клиенты протокола «как у всех» (его запись или AmneziaWG): {"new": выход для нового
@@ -359,6 +437,10 @@ class RoutesMixin:
         if pol.get("balanced"):
             cid, _ = self.who(pk)
             proto = pol.get("proto") or "awg"
+            if pol.get("bal"):                  # своя балансировка клиента (#93)
+                uid = (getattr(self, "own_bal", None) or {}).get(cid)
+                return "up:" + uid if uid in pol["bal"] and Store.upstream(st, uid) else \
+                    "block" if self.rule_pending(st, pol["bal"]) else pol["default"]
             uid = self.bal.get(cid) if cid else self.bal_of(st, proto)["new"]
             if uid and Store.upstream(st, uid):
                 return "up:" + uid
@@ -504,7 +586,8 @@ class RoutesMixin:
             if dom and not keep and not held and all(self.resolve(o, st) == plain for _, o in dom) and \
                     all((int(o) if isinstance(o, int) else o) == plain for _, o in ip_rules):
                 dom, dslots, dlims = [], [], []
-            if pol.get("balanced") and isinstance(default, int) and default in self.bal_of(st, proto)["nums"]:
+            nums = getattr(self, "own_nums", None) or () if pol.get("bal") else self.bal_of(st, proto)["nums"]
+            if pol.get("balanced") and isinstance(default, int) and default in nums:
                 default = nftgen.Sticky(default)     # открытые соединения не переезжают
             # «dns» — все правила по сайтам по порядку со своим DNS (engine/dns.py), только если он у кого-то
             # задан; не выбрасываются вместе с dom выше: правило, ведущее туда же, нужно ради своего DNS
@@ -829,7 +912,9 @@ class RoutesMixin:
                 else:
                     sig = self.path_sig(st, r["outbound"], proto, down)
                 (drules if any(lid in dl for lid in r["lists"]) else rules).append([list(r["lists"]), sig])
-            if pol.get("balanced"):
+            if pol.get("bal"):
+                default = f"bal:{','.join(pol['bal'])}|{self.path_sig(st, pol['default'], proto, down)}"
+            elif pol.get("balanced"):
                 skip = ",".join(sorted((protos.route(st, proto).get("balance") or {}).get("skip") or []))
                 default = f"bal:-{skip}|{self.path_sig(st, pol['default'], proto, down)}"
             else:

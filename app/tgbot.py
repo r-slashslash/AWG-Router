@@ -22,7 +22,7 @@ import re
 import threading
 import time
 
-from . import config, groups, limits, notify, protos, qr, tgcard, uitext
+from . import clbal, config, groups, limits, notify, protos, qr, tgcard, uitext
 from .i18n import Msg
 
 log = logging.getLogger("awgr.tgbot")
@@ -2043,8 +2043,8 @@ class Bot:
             period = lim.get("period") or "month"
             lines.append(tr(L, "cd_quota_" + period, used=fmt_size(self.ops.used(pk, period), L),
                             quota=fmt_size(lim["quota"], L)))
-        lines.append(tr(L, "cd_exit_own" if self._own_out(st, pk) != "inherit" else
-                        "cd_exit_bal" if self.ops.balanced(pk) else "cd_exit", out=self._out_dot(c, self.ops.client_out(pk), st)))
+        lines.append(tr(L, "cd_exit_bal" if self.ops.balanced(pk) else
+                        "cd_exit_own" if self._own_out(st, pk) != "inherit" else "cd_exit", out=self._out_dot(c, self.ops.client_out(pk), st)))
         if not x.get("has_config"):
             lines.append("")
             lines.append(tr(L, "cd_app"))
@@ -2064,12 +2064,14 @@ class Bot:
 
     @staticmethod
     def _own_out(st: dict, pk: str) -> str:
-        return ((st.get("clients") or {}).get(pk) or {}).get("outbound") or "inherit"
+        """Что выбрано у клиента: выход, inherit — «как у всех», balance — своя балансировка (#93; выбирают её в панели)."""
+        cp = (st.get("clients") or {}).get(pk) or {}
+        return "balance" if clbal.ids(cp) else cp.get("outbound") or "inherit"
 
     def show_client_out(self, c: dict, pk: str, msg: dict | None) -> None:
         """«Сменить выход» клиента (PR #77; решение владельца 2026-12-10): «как у всех», напрямую и выходы — с номерами, пометками и
-        точками картинки «Выходы». Подтверждения нет: один человек, отменяется одним нажатием. «Блокировать» и «Напрямую — с адреса»
-        выбирают в панели: бот их не предлагает, а выбранные показывает текущим выбором — кнопкой, которая ничего не меняет."""
+        точками картинки «Выходы». Подтверждения нет: один человек, отменяется одним нажатием. «Блокировать», «Напрямую — с адреса» и
+        свою балансировку выбирают в панели: бот их не предлагает, а выбранные показывает текущим выбором — кнопкой, которая ничего не меняет."""
         L = c["lang"]
         x = self._client(pk)                 # клиента удалили, пока экран открыт — «такого клиента нет»
         st = self.ops.snapshot()
@@ -2089,8 +2091,9 @@ class Bot:
         every = tr(L, "o_bal", False) if (protos.route(st, p).get("balance") or {}).get("on") else \
             self._out_dot(c, protos.route(st, p)["default"], st)
         rows = [[(f"{tr(L, 'o_inherit', False)} · {every}{star('inherit')}", "cs:inherit:" + pk)]]
-        if cur == "block" or cur.startswith("direct@"):
-            rows.append([((tr(L, "o_block_at", False) if cur == "block" else "🏠 " + self.out_label(c, cur, st)) + " ⭐", "co:" + pk)])
+        if cur in ("block", "balance") or cur.startswith("direct@"):
+            rows.append([((tr(L, {"block": "o_block_at", "balance": "o_bal"}[cur], False) if cur in ("block", "balance") else
+                           "🏠 " + self.out_label(c, cur, st)) + " ⭐", "co:" + pk)])
         rows.append([("🏠 " + tr(L, "ex_direct", False) + star("direct"), "cs:direct:" + pk)])
         rows += [[(f"{i}. {DOTS[self._exit_state(u)]} {self._exit_tagged(u)}{star('up:' + u['id'])}",
                    f"cs:up:{oid(u['id'])}:{pk}")] for i, u in enumerate(self._exits(st), 1)]

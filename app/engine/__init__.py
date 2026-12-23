@@ -161,14 +161,18 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self._rr_busy: set[str] = set()          # выходы, у которых сейчас заново разбирается имя
         self._up_fail: dict[str, dict] = {}     # uid → {"n", "next", "sig", "err"}: неудачные запуски
         self.balancer = balance.Balancer()      # скорости выходов и распределение клиентов
-        self.bal: dict[str, str] = {}           # балансировка: клиент → id выхода (пусто — выключена)
+        self.bal: dict[str, str] = {}           # балансировка: ключ → id выхода (пусто — выключена); у устройств клиента — один
         self.bal_new: str | None = None         # выход для нового клиента (ещё не в self.bal)
         self.bal_nums: set[int] = set()         # номера рабочих выходов балансировок «По умолчанию» — всех протоколов
         # у каждой записи «По умолчанию» (protos.routes) своя балансировка (этап 3.1, часть 2): {протокол: {"new", "nums",
         # "members"}} и расчёт остальных, кроме AmneziaWG (self.balancer)
         self.bal_by: dict[str, dict] = {}
         self._bals: dict[str, balance.Balancer] = {}
-        # балансировка в правилах (1.24.0): {ключ группы: Balancer}, {ключ: {клиент: id выхода}}, {ключ: выход нового}
+        # свои балансировки клиентов (#93): {клиент: Balancer}, {ключ: id выхода}, номера рабочих выходов
+        self._own_bals: dict[str, balance.Balancer] = {}
+        self.own_bal: dict[str, str] = {}
+        self.own_nums: set[int] = set()
+        # балансировка в правилах (1.24.0): {ключ группы: Balancer}, {группа: {ключ: id выхода}}, {группа: выход нового}
         self.rbal: dict = {}
         self.rbal_plan: dict[str, dict[str, str]] = {}
         self.rbal_new: dict[str, str | None] = {}
@@ -696,7 +700,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self.srv.sync_dials(st)     # сервер звонит клиенту сам: Endpoint по имени (сторона B обратного выхода, часть 6б)
                 except Exception:  # noqa: BLE001
                     log.exception("dial")
-            self.balancer.feed(self.traffic.take_recent(), clock())
+            self.balancer.feed(self.by_client(st, self.traffic.take_recent()), clock())
 
             # пути исходящих адресов (1.25.0): сеть Docker, ip rule, таблицы — до выходов (туннель подключается с адреса)
             # и до правил nftables с метками адресов; не встал путь — «Напрямую — адрес» блокируется (Engine.resolve)

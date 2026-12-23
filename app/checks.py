@@ -259,16 +259,7 @@ def rules(st: dict, rules, self_dns=None, look=None) -> list[dict]:
             out[-1]["protos"] = ps
         # балансировка в правиле (1.24.0, #53): выходы группы и куда трафик, когда не работает ни один. Поле пишется,
         # только если задано; outbound — первый выход группы: панель до 1.24.0 поведёт правило через него
-        bal = r.get("balance")
-        if bal not in (None, "", []):
-            with field(f"rule_balance_{i}"):
-                if not isinstance(bal, list) or len(bal) > config.MAX_UPSTREAMS or \
-                        not all(isinstance(x, str) for x in bal):
-                    bad("err.bad_value")
-                ids = [outbound(st, "up:" + x)[3:] for x in dict.fromkeys(bal)]
-            with field(f"rule_balance_fb_{i}"):
-                fb = outbound(st, r.get("balance_fb") or "block", ps=ps)
-            out[-1].update(outbound="up:" + ids[0], balance=ids, balance_fb=fb)
+        out[-1].update(group(st, r, (f"rule_balance_{i}", f"rule_balance_fb_{i}"), ps))
         # месячный лимит правила (1.24.0): как у выхода — что делать, когда исчерпан; отметки событий — месяц
         with field(f"rule_quota_{i}"):
             q = quota_gb(r.get("quota_gb")) if "quota_gb" in r else quota(r.get("quota"))
@@ -297,6 +288,21 @@ def rules(st: dict, rules, self_dns=None, look=None) -> list[dict]:
             if dns:
                 out[-1]["dns"] = dns
     return out
+
+
+def group(st: dict, r: dict, fields: tuple[str, str], ps=None) -> dict:
+    """Балансировка правила (1.24.0) или клиента (#93): {"outbound": первый выход, "balance", "balance_fb"}; не задана — {}. fields —
+    имена полей для ошибки: выходы и «Если все выходы недоступны»."""
+    bal = r.get("balance")
+    if bal in (None, "", []):
+        return {}
+    with field(fields[0]):
+        if not isinstance(bal, list) or len(bal) > config.MAX_UPSTREAMS or not all(isinstance(x, str) for x in bal):
+            bad("err.bad_value")
+        ids = [outbound(st, "up:" + x)[3:] for x in dict.fromkeys(bal)]
+    with field(fields[1]):
+        fb = outbound(st, r.get("balance_fb") or "block", ps=ps)
+    return {"outbound": "up:" + ids[0], "balance": ids, "balance_fb": fb}
 
 
 RULE_DNS_MAX = 2
@@ -528,11 +534,13 @@ def list_id(st: dict, lid, fields: dict) -> str:
 
 # ------------------------------------------------------------------ клиент
 def client_policy(st: dict, body: dict, self_dns=None, look=None) -> dict:
-    """Куда идёт клиент: выход («как у всех» — inherit), свои правила или общие, заметка."""
+    """Куда идёт клиент: выход («как у всех» — inherit) или своя балансировка (#93: "balance" и "balance_fb", как у правила; тогда
+    outbound — первый из её выходов), свои правила или общие, заметка."""
     mode = body.get("rules_mode", "inherit")
     if mode not in ("inherit", "custom"):
         bad("err.bad_value")
-    return {"outbound": outbound(st, body.get("outbound", "inherit"), allow_inherit=True),
+    bal = group(st, body, ("balance", "balance_fb"))
+    return {"outbound": outbound(st, body.get("outbound", "inherit"), allow_inherit=True) if not bal else "", **bal,
             "rules_mode": mode,
             # «для кого» — только у общих правил: у клиента один протокол (Р14)
             "rules": [{k: x for k, x in r.items() if k != "protos"}

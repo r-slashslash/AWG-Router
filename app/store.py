@@ -13,7 +13,7 @@ import shutil
 import threading
 import time
 
-from . import config, dnsaddr, groups, protos, revexit, srcaddr
+from . import clbal, config, dnsaddr, groups, protos, revexit, srcaddr
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.store")
@@ -107,12 +107,12 @@ def new_id(prefix: str) -> str:
 def to_disk(st: dict) -> dict:
     """Состояние в памяти → для state.json и копии, как его поймёт прежний выпуск. Клиенты из устройств — первыми: остальные
     переводят и копии их правил у каждого устройства."""
-    return dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(revexit.to_disk(groups.to_disk(st)))))
+    return dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(revexit.to_disk(clbal.to_disk(groups.to_disk(st))))))
 
 
 def from_disk(st: dict) -> dict:
     """Обратно (в том же состоянии), в обратном порядке: отпечаток клиента из устройств сверяется с правилами, какие они в памяти."""
-    return groups.from_disk(revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(st)))))
+    return groups.from_disk(clbal.from_disk(revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(st))))))
 
 
 def fsync_dir(path: str) -> None:
@@ -522,7 +522,8 @@ class Store:
             # правила — только обычные адреса, DoH и DoT — рядом (dnsaddr.to_disk); «только для WireGuard» — выключенным
             # правилом и отметкой рядом (protos.to_disk)
             # обратный выход (этап 3.1, часть 6а): его резерв — «Блокировать» для прежнего выпуска, настоящий — рядом (revexit.to_disk);
-            # клиент из устройств (этап 3.2, часть 3а): каждое устройство — клиентом с копией правил и выхода (groups.to_disk)
+            # клиент из устройств (этап 3.2, часть 3а): каждое устройство — клиентом с копией правил и выхода (groups.to_disk);
+            # своя балансировка клиента (#93): выход, которым его поведёт прежний выпуск (clbal.to_disk)
             json.dump(to_disk(state), f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
@@ -670,7 +671,7 @@ class Store:
             if rec["default"] == target:
                 refs.append(srcaddr.of_default(state, p, Msg("ref.default")))
         # балансировка в правиле и куда трафик правила, когда его месячный лимит исчерпан (1.24.0)
-        uses = lambda rule: rule["outbound"] == target or rule.get("balance_fb") == target or (  # noqa: E731
+        uses = lambda rule: rule.get("outbound") == target or rule.get("balance_fb") == target or (  # noqa: E731
             rule.get("quota_action") == target) or (target.startswith("up:") and target[3:] in (rule.get("balance") or ()))
         for i, rule in enumerate(r["rules"]):
             if uses(rule):
@@ -684,7 +685,7 @@ class Store:
             refs.append(Msg("ref.telegram"))
         for pk, c in state["clients"].items():
             name = c.get("name") or pk[:8]
-            if c.get("outbound") == target:
+            if uses(c):
                 refs.append(Msg("ref.client", client=name))
             if c.get("rules_mode") == "custom":
                 for i, rule in enumerate(c.get("rules") or []):
@@ -737,7 +738,9 @@ class Store:
             if u.get("quota_action") == target:
                 u["quota_action"] = "notify" if new == own else pick(own, last="notify")
         for c in state["clients"].values():
-            if c.get("outbound") == target:
+            if clbal.ids(c):            # своя балансировка клиента (#93) — те же поля, что у правила
+                fix_rule(c)
+            elif c.get("outbound") == target:
                 c["outbound"] = pick()
             for rule in c.get("rules") or []:
                 fix_rule(rule)

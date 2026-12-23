@@ -6,7 +6,7 @@ import os
 import secrets
 import time
 
-from .. import (awgconf, checks, config, cps, groups, limits, protos)
+from .. import (awgconf, checks, clbal, config, cps, groups, limits, protos)
 from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
 from ..i18n import MsgError
@@ -279,7 +279,7 @@ def set_client_out(pk: str, out: str) -> bool:
         if to == "inherit" and old.get("rules_mode", "inherit") == "inherit" and not old.get("note"):
             st["clients"].pop(pk, None)                 # «как у всех» без своего и заметки — записи нет (как у put_client)
             return
-        st["clients"][pk] = {**old, "outbound": to, "rules_mode": old.get("rules_mode", "inherit"),
+        st["clients"][pk] = {**clbal.drop(old), "outbound": to, "rules_mode": old.get("rules_mode", "inherit"),
                              "rules": old.get("rules") or [], "note": old.get("note", ""), "name": _name_of(st, pk)}
     _, changed = routing.mutate_paths(fn)               # сброс соединений при смене пути, как у put_client
     engine.trigger()
@@ -609,11 +609,10 @@ def rule_traffic(req, pk):
     who = whose(pk)
     own, pks, rules = store.peek(lambda st: (groups.rec(st, who).get("rules_mode") == "custom", groups.members(st, who),
                                              groups.rules_used(st, engine.traffic, who)))
-    one = pk if pk in pks else next(iter(pks), pk)
-    plan = engine.rbal_plan or {}
-    # выход клиента в каждом правиле с балансировкой (окно клиента: «сейчас: …»)
-    assign = {g.split("|", 1)[1] if "|" in g else g: p[one] for g, p in plan.items()
-              if one in p and (g.startswith(who + "|") if own else "|" not in g)}
+    # выход клиента в каждом правиле с балансировкой (окно клиента: «сейчас: …»): у всех его устройств один; правило «только для …» знает
+    # не все
+    assign = {g.split("|", 1)[1] if "|" in g else g: uid for g, p in (engine.rbal_plan or {}).items()
+              if (g.startswith(who + "|") if own else "|" not in g) and (uid := next((p[x] for x in (pk, *pks) if x in p), None))}
     return {"state": engine.racct_state, "rules": rules, "assign": assign}
 
 

@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 
-from .. import (awgconf, checks, config, groups, hostnet, limits, lists, notify, protos,
+from .. import (awgconf, checks, clbal, config, groups, hostnet, limits, lists, notify, protos,
                 selfupdate, system, totp, users)
 from ..checks import field
 from ..i18n import Msg
@@ -59,16 +59,16 @@ SERVER_PROBLEMS = {"hand": Msg("srv.awg_stopped"), "awg": Msg("srv.no_awg"), "wg
 def _bal_protos(st: dict, members: dict[str, set]) -> dict[str, dict]:
     """Балансировка «По умолчанию» каждого протокола (Р16): {протокол: {"members": рабочие выходы, "clients": {выход: сколько его
     клиентов на нём}}} — у протокола без своей записи выходы общие с AmneziaWG, а клиенты — его."""
-    out = {p: {"members": sorted(members[p if p in members else "awg"]), "clients": {}} for p in protos.PROTOS}
+    by: dict[str, dict] = {p: {} for p in protos.PROTOS}
     for pk, uid in engine.bal.items():
-        n = out[engine.proto_of(pk)]["clients"]
-        n[uid] = n.get(uid, 0) + 1
-    return out
+        by[engine.proto_of(pk)][pk] = uid
+    return {p: {"members": sorted(members[p if p in members else "awg"]), "clients": _counts(st, by[p])} for p in protos.PROTOS}
 
 
-def _counts(plan: dict) -> dict[str, int]:
+def _counts(st: dict, plan: dict) -> dict[str, int]:
+    """{ключ: id выхода} → {id выхода: сколько клиентов}: у клиента из устройств выход один, и он — один человек."""
     out: dict[str, int] = {}
-    for uid in plan.values():
+    for _, uid in {(groups.of(st, pk), uid) for pk, uid in plan.items()}:
         out[uid] = out.get(uid, 0) + 1
     return out
 
@@ -125,9 +125,7 @@ def _state_view() -> dict:
     t = engine.target
     bal_protos = {p: {m["id"] for m in engine.balance_members(st, p)} for p, _ in protos.routes(st)}
     bal_members = set().union(*bal_protos.values())     # рабочие выходы балансировок «По умолчанию» — всех протоколов
-    bal_counts = {}
-    for uid in engine.bal.values():
-        bal_counts[uid] = bal_counts.get(uid, 0) + 1
+    bal_counts = _counts(st, engine.bal)
     # Адрес панели и ссылки — один раз на запрос: share_url() на каждого клиента заново копировал всё
     # состояние (panel_url → snapshot), и ответ на тысячу клиентов со ссылками занимал полторы секунды.
     origin = panel_origin()
@@ -152,7 +150,9 @@ def _state_view() -> dict:
             "dial": _dial_view(st, c),
             "policy": {"outbound": cp.get("outbound", "inherit"),
                        "rules_mode": cp.get("rules_mode", "inherit"),
-                       "rules": cp.get("rules") or [], "note": cp.get("note", "")},
+                       "rules": cp.get("rules") or [], "note": cp.get("note", ""),
+                       # своя балансировка клиента (#93): её выходы и «Если все выходы недоступны»
+                       **{k: cp[k] for k in clbal.KEYS if k in cp}},
             "default": out,
             # трафик по своим правилам за месяц — только у клиентов со своими правилами (раздел «Правила клиентов»);
             # остальным окно клиента берёт его отдельным запросом (/api/rule-traffic/…): опрос не должен расти
@@ -223,7 +223,7 @@ def _state_view() -> dict:
         "rule_traffic": {"state": engine.racct_state, "rules": engine.traffic.rules_month(),
                          "limits": engine.limits_on()},       # ограничение скорости правил действует (1.24.0)
         # балансировка в правилах (1.24.0): {правило | «клиент|правило»: {id выхода: сколько клиентов на нём}}
-        "rule_balance": {g: _counts(p) for g, p in (engine.rbal_plan or {}).items()},
+        "rule_balance": {g: _counts(st, p) for g, p in (engine.rbal_plan or {}).items()},
         "lists": [{**routing.list_view(l), "refs": Store.list_refs(st, l["id"])} for l in st["lists"]],
         "sni": engine.sni_view(),
         "clients": rows,
