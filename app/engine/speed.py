@@ -195,4 +195,4 @@ class SpeedMixin:
         for dev in ours:
             t.ns(["tc", "qdisc", "del", "dev", dev, "root"], check=False)
         self._shape, self._shape_key, self.shape_state = {}, None, None
-        self._splits, self._split_now = {}, {}
+        self._split_clear()

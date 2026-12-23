@@ -2,13 +2,14 @@
 
 Устройства одного протокола стоят в одной очереди tc (shaping: класс — один на клиента), и предел у них общий сам собой. У другого
 протокола очередь другая — на своём интерфейсе (режим хоста) или в своей ветке (маршрутизатор), — и пока каждая держала бы предел
-целиком, вместе они давали бы два. Поэтому предел делится между очередями: сумма долей не больше его самого.
+целиком, вместе они давали бы два. Поэтому предел делится между очередями: сколько идёт через все — не больше его самого.
 
-Чья доля какая — раз в секунду, по тому, где сейчас идёт (Split.step): качает одно — ему весь предел, остальным остаётся FLOOR — чтобы
-начать; качают несколько — поровну; кому столько не нужно — сколько идёт, с запасом, остаток остальным. За один взгляд доля растёт и
-уменьшается не больше чем в GROW раз: начавшему — половина через две секунды, а паузу в секунду загрузка почти не замечает. Поровну раз
-и навсегда нельзя: телефон, который качает один, получал бы половину. Стихли все — снова поровну. У предела правила (share.py) порядок
-строже: там ядро не умеет менять скорость на ходу, и у нового «limit» в запасе секунда.
+Чья доля какая — раз в секунду, по тому, где сейчас идёт (Split.step): качает одно — ему весь предел, остальным остаётся low — чтобы
+начать (на столько вместе бывает больше предела в первую секунду начавшего); качают несколько — поровну; кому столько не нужно — сколько
+идёт, с запасом, остаток остальным. За один взгляд доля растёт и уменьшается не больше чем в GROW раз: начавшему — половина через две
+секунды, а паузу в секунду загрузка почти не замечает. Поровну раз и навсегда нельзя: телефон, который качает один, получал бы половину.
+Стихли все — снова поровну. У предела правила (share.py) порядок строже: там ядро не умеет менять скорость на ходу, и у нового «limit» в
+запасе секунда.
 
 Меняется доля командой `tc class change`: очередь остаётся на месте, ни один пакет не пропадает. Сколько прошло, спрашивается у ядра
 (tcread). Не узнать — доли равные: предел держится и тогда."""
@@ -21,9 +22,12 @@ import threading
 import time
 
 from .. import shaping, tcread
-from .share import AGAIN, FLOOR, GROW, MISSES, REST, SHARE_EVERY, STEP, spare
+from .share import AGAIN, FLOOR, GROW, HEAD, MISSES, REST, SHARE_EVERY, STEP, spare
 
 log = logging.getLogger("awgr.engine")
+LOW = 2.0                                   # Мбит/с: меньше не оставлять и молчащей, если предел невелик. Ядро ведёт счёт в секундах, а
+                                            # пакеты бывают склеены по 64 КБ: на 0,2 Мбит/с один такой закрывает очередь на 2,6 с, и новая
+                                            # скорость этого долга не убавляет — начавшее загрузку устройство стояло бы (сетевой тест)
 FULL = 0.95                                 # занято столько своей доли — мало, и когда в очереди в этот миг никто не ждёт
 MU = threading.RLock()                      # очереди ставит проход, доли меняет присмотр — кто-то один
 
@@ -50,15 +54,14 @@ class Split:
 
     def __init__(self, rate: float, queues: list[shaping.Queue], was: Split | None = None):
         self.rate, self.queues, n = rate, queues, len(queues)
+        self.low = max(FLOOR, min(1 / n, LOW / rate))       # доля молчащей
         had = {(q.dev, q.parent): p for q, p in zip(was.queues, was.part)} if was else {}
         at = [(q.dev, q.parent) for q in queues]
-        if set(at) == set(had):                 # те же очереди: доли, как были (предел могли сменить)
-            self.part, self.rest = [had[a] for a in at], was.rest
-        else:                                   # новой — столько, чтобы начать: качающему сейчас половину не резать
-            self.part = [had.get(a, FLOOR) for a in at] if had.keys() & set(at) else [1 / n] * n
-            self.rest = 0
+        # знакомые очереди — со своими долями (предел могли сменить), новой — столько, чтобы начать: качающему половину не резать
+        self.part = [had.get(a, self.low) for a in at] if had.keys() & set(at) else [1 / n] * n
+        self.quiet = 0                          # взглядов подряд, когда не идёт ничего
         # (когда, [(прошло, ждёт, выброшено)]) прошлого взгляда: проход каждые 10 с смотреть заново не заставляет
-        self.last: tuple | None = was.last if was and set(at) == set(had) else None
+        self.seen: tuple | None = was.seen if was and set(at) == set(had) else None
         self.blind = 0                          # взглядов подряд, когда ядро не ответило
 
     def ceil(self, i: int) -> float:
@@ -67,11 +70,11 @@ class Split:
 
     def look(self, now: float, got: list[tuple[int, int, int] | None]) -> None:
         if None in got:
-            self.last, self.blind = None, self.blind + 1
+            self.blind += 1
             if self.blind >= MISSES:
                 self.part = [1 / len(got)] * len(got)
             return
-        last, self.last, self.blind = self.last, (now, got), 0
+        last, self.seen, self.blind = self.seen, (now, got), 0
         if last is None or now - last[0] < SHARE_EVERY / 4 or any(b[0] < a[0] for a, b in zip(last[1], got)):
             return                              # сравнивать не с чем: первый взгляд или очередь сделана заново
         full = self.rate * 125_000 * (now - last[0])
@@ -82,14 +85,15 @@ class Split:
     def step(self, use: list[float], waits: list[bool], tops: list[float]) -> list[float]:
         """Новые доли. use — сколько прошло через каждую, в долях предела; waits — пакетам пришлось ждать или пропасть; tops — больше ей не
         даст общий предел её протокола."""
-        p, n = self.part, len(self.part)
-        self.rest = self.rest + 1 if all(u < FLOOR / 4 for u in use) else 0
+        p, n, low = self.part, len(self.part), self.low
+        self.quiet = self.quiet + 1 if all(u < FLOOR / 4 for u in use) else 0
         # мало: пакеты ждут — и не по одной случайной капле (доля не занята и на четверть: держит что-то другое)
         few = [(w or u >= FULL * x) and u >= x / 4 for u, w, x in zip(use, waits, p)]
-        if self.rest or not any(few):
-            return [1 / n] * n if self.rest >= REST else p
-        want = {i: min(max(p[i], FLOOR) * GROW, tops[i]) if few[i] else max(spare(use[i]), p[i] / GROW, FLOOR) for i in range(n)}
-        pool = 1 + sum(FLOOR for v in want.values() if v <= FLOOR)          # молчащих — не вычитать: качающему одному — весь предел
+        if self.quiet or not any(few):
+            return [1 / n] * n if self.quiet >= REST else p
+        want = {i: min(max(p[i], low) * GROW, tops[i]) if few[i] else max(spare(use[i]), p[i] / GROW, low) for i in range(n)}
+        # запас молчащих не вычитать — только то, что через них идёт: качающему одному — весь предел
+        pool = 1 + sum(low - (0 if use[i] * HEAD <= FLOOR else min(low, spare(use[i]))) for i, v in want.items() if v <= low and not few[i])
         got = fill(pool, want)
         more = fill(max(0.0, pool - sum(got.values())), {i: max(0.0, tops[i] - got[i]) for i in range(n) if few[i]})
         new = [min(1.0, got[i] + more.get(i, 0.0)) for i in range(n)]
@@ -114,6 +118,10 @@ class SplitMixin:
     def _split_fresh(self, dev: str) -> None:
         """Очереди dev поставлены заново: пределы в них — целиком."""
         self._split_now = {k: v for k, v in self._split_now.items() if k[0] != dev}
+
+    def _split_clear(self) -> None:
+        """Очередей больше нет."""
+        self._splits, self._split_now = {}, {}
 
     def _split_apply(self, t) -> None:
         """Пределы очередей — по долям; у кого делить больше не с кем — снова целиком. Сперва убавить, потом прибавить."""

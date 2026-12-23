@@ -61,7 +61,6 @@ class Reader:
                 st = dict(_attrs(dict(_attrs(got[20:]))[STATS2]))
                 return struct.unpack_from("=Q", st[BASIC])[0], *struct.unpack_from("=xxxxII", st[QUEUE])
             except (OSError, LookupError, struct.error):
-                self.index.pop(dev, None)
                 if fresh:
                     return None
         return None

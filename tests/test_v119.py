@@ -138,7 +138,7 @@ class SyncShapingTest(unittest.TestCase):
         from app import engine as eng_mod
         os.makedirs(eng_mod.common.RUN_DIR, exist_ok=True)
 
-        class E:
+        class E(eng_mod.SplitMixin):
             _sync_shaping = eng_mod.Engine._sync_shaping
             _shape_failed = eng_mod.Engine._shape_failed
             _tc_batch = eng_mod.Engine._tc_batch

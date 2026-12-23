@@ -1020,8 +1020,9 @@ def devices(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, t
         time.sleep(3)
         mark()
         time.sleep(5)
-        quiet = [set(t.got("U")) for t in talks], [[x for x in t.got("T") if not x.startswith("END")] for t in talks]
-        check("устройства: клиенту «Блокировать» — ни одно устройство не проходит, мимо — 0", quiet == ([{"-"}, {"-"}], [[], []]) and not any(past()),
+        # прежнее TCP не обрывается, а ждёт без ответа: пакеты молча отбрасываются — ответить отказом некому
+        quiet = [set(t.got("U")) for t in talks], [{x for x in t.got("T") if not x.startswith("END")} - {"-"} for t in talks]
+        check("устройства: клиенту «Блокировать» — ни одно устройство не проходит, мимо — 0", quiet == ([{"-"}, {"-"}], [set(), set()]) and not any(past()),
               (quiet, past()))
 
         # ---- своя балансировка клиента (#93): один выход на оба устройства, упал — вместе на другой, упали оба — её резерв

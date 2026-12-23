@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v127_s32c as sc  # noqa: E402  — DATA_DIR и панель в демо
 from app import balance, checks, clbal, config, nftgen, panel, shaping, srcaddr, store, tcread, tgbot  # noqa: E402
 from app.api import addrs as api_addrs, backup, clients as api, exits as api_exits, routing as api_routing, state as api_state, telegram as api_tg  # noqa: E402
-from app.engine import routes, share, split  # noqa: E402
+from app.engine import routes, share, spare, split  # noqa: E402
 from app.traffic import Traffic, month_key  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 
@@ -202,6 +202,39 @@ class OneExitTest(Engines):
         e._balance(one)
         self.assertEqual(e.balancer.client_avg, {("w5", "u1"): [0.0, 7.0]})
 
+    def test_the_first_device_is_gone(self):
+        """Телефон — первое устройство — удалили, остался один роутер: среднее клиента — за роутером, а не за тем, кого нет."""
+        e = self.engine()
+        e._balance(self.state(("a5", "w5"), bal=ON))
+        e.balancer.client_avg = {(CID, "u1"): [0.0, 7.0]}
+        e.clients = [c for c in e.clients if c["public_key"] != "a5"]
+        e._balance(self.state((), bal=ON))
+        self.assertEqual(e.balancer.client_avg, {("w5", "u1"): [0.0, 7.0]})
+
+    def test_every_balancing_knows_the_new_name(self):
+        """Перенесённого только что не переносить снова и в правиле, и в балансировке другого протокола — хоть у него и появилось
+        второе устройство."""
+        r = [sb.rule("rb", "n1", "up:u1", balance=["u1", "u2"], balance_fb="block")]
+        e, one = self.engine(), self.state((), wg=("block", ON), rules=r)
+        e._balance(one)
+        e.rbal["rb"].moved["w5"] = e._bals["wg"].moved["w5"] = 77.0
+        e.rbal["rb"].client_avg = {("w5", "u1"): [0.0, 7e5]}
+        e._balance(self.state(("w5", "s5"), wg=("block", ON), rules=r))
+        self.assertEqual((e.rbal["rb"].moved, e._bals["wg"].moved, list(e.rbal["rb"].client_avg)), ({CID: 77.0}, {CID: 77.0}, [(CID, "u1")]))
+
+    def test_only_who_goes_by_the_rule(self):
+        """Свои правила клиента — копия общих с теми же id: его трафик по ним — не общего правила."""
+        r = sb.rule("rb", "n1", "up:u1", balance=["u1", "u2"], balance_fb="block")
+        e, st = self.engine(), self.state((), rules=[r])
+        st["clients"]["a6"] = {"outbound": "inherit", "rules_mode": "custom", "rules": [copy.deepcopy(r)]}
+        with mock.patch.object(routes, "clock", return_value=100.0):
+            e._balance(st)
+        e.traffic.take_recent_rules = lambda: {("rb", "a5"): [0, 1000], ("rb", "a6"): [0, 3000]}
+        with mock.patch.object(routes, "clock", return_value=110.0):
+            e._balance(st)
+        self.assertEqual([k for k, _ in e.rbal["rb"].client_avg], ["a5"])
+        self.assertEqual([k for k, _ in e.rbal["a6|rb"].client_avg], ["a6"])
+
     def test_move_is_said_by_the_name_of_the_client(self):
         e, st = self.engine(), self.state(bal=ON)
         e._balance(st)
@@ -317,6 +350,24 @@ class OwnBalanceTest(Engines):
         e._balance(st)
         self.assertEqual((e.own_bal, "a5" in e.bal, e.default_out(st, "a5")), ({"a5": "u3"}, False, "up:u3"))
         self.assertNotIn("a5", e.balancer.assign)
+
+    def test_the_settings_changed_before_the_pass(self):
+        """Назначение прошлого прохода — не по новым настройкам: ни через выход, который убрали из балансировки, ни через удалённый."""
+        e, st = self.engine(), self.st1(cp=self.own("u3"))
+        e._balance(st)
+        self.assertEqual(e.default_out(st, "a5"), "up:u3")
+        st["clients"]["a5"] = self.own("u1", "u2")
+        self.assertEqual(e.default_out(st, "a5"), "block")
+        st["clients"]["a5"], st["upstreams"] = self.own("u3", "u2"), [u for u in st["upstreams"] if u["id"] != "u3"]
+        self.assertEqual(e.default_out(st, "a5"), "block")
+
+    def test_move_is_said(self):
+        e, st = self.engine(), self.st1()
+        e._balance(st)
+        e._own_bals["a5"].last_move = {"pk": "a5", "from": "u1", "to": "u2"}
+        e.event.reset_mock()
+        e._balance(st)
+        self.assertEqual([c.args[1].key for c in e.event.call_args_list], ["ev.balance_move"])
 
     def test_spread_among_people(self):
         """Два человека со своей балансировкой по одним и тем же выходам видят выбор друг друга."""
@@ -494,7 +545,7 @@ class OwnBalanceStateTest(unittest.TestCase):
         st = self.st("u1", fb="direct@198.51.100.7")
         st["settings"]["out_hosts"] = ["198.51.100.7"]
         self.assertIn(("client_fb:" + K[2], "ra.p_client_fb"), [(k, m.key) for k, _, _, m in srcaddr.places(st)])
-        self.assertEqual(srcaddr.place_protos(st, "client_fb:" + K[2], lambda pk: "wg"), ["wg"])
+        self.assertEqual(srcaddr.place_protos(st, "client_fb:" + K[2], {K[2]: "wg"}.get), ["wg"])
         self.assertEqual(srcaddr.place_protos(st, "client:" + K[2], lambda pk: "wg"), ["wg"])
         d = sc.disk(st)["clients"][K[2]]
         self.assertEqual((d["balance_fb"], d["balance_fb_src"]), ("direct", "198.51.100.7"))
@@ -534,13 +585,14 @@ class OwnBalanceStateTest(unittest.TestCase):
         """В 1.26.0 удалили выход: из балансировки уходит он один, замена — на его месте, ссылок в никуда нет."""
         def gone(uid, out=None, *ids, fb="block"):
             d = sc.disk(self.st(*(ids or ("u1", "u2")), fb=fb))
-            d["upstreams"] = [u for u in d["upstreams"] if u["id"] != uid]
+            d["upstreams"] = [u for u in d["upstreams"] if u["id"] not in uid.split()]
             if out:
                 d["clients"][K[2]]["outbound"] = out
             c = sc.back(d)["clients"][K[2]]
             return c["outbound"], c.get("balance"), c.get("balance_fb")
         self.assertEqual(gone("u1", "up:u3"), ("up:u3", ["u3", "u2"], "block"))
         self.assertEqual(gone("u1", "up:u2"), ("up:u2", ["u2"], "block"))
+        self.assertEqual(gone("u1 u2", "up:u3"), ("up:u3", ["u3"], "block"))        # удалили оба, замена одна — и в списке она одна
         self.assertEqual(gone("u1", "direct"), ("up:u2", ["u2"], "block"))
         self.assertEqual(gone("u2"), ("up:u1", ["u1"], "block"))
         self.assertEqual(gone("u1", "direct", "u1"), ("direct", None, None))        # не осталось — то, что выбрали там
@@ -783,7 +835,7 @@ class ShareTest(unittest.TestCase):
     """Доли: модель очередей — сколько прошло, не больше своей доли; ждут, когда хотелось больше."""
 
     def q(self, n, *tops):
-        return [shaping.Queue(f"d{i}", "7a77:1", 0x100, 5.0, tops[i] if tops else 10.0) for i in range(n)]
+        return [shaping.Queue(f"d{i}", "7a77:1", 0x100, 5.0, tops[i] if tops else 100.0) for i in range(n)]
 
     def run_(self, s, *asks):
         """asks — по взгляду: сколько хочет каждая (в долях предела). → [(прошло, доли)]"""
@@ -795,36 +847,38 @@ class ShareTest(unittest.TestCase):
         return out
 
     def test_one_downloads_all_of_it(self):
-        got = self.run_(split.Split(10, self.q(2)), *[(9, 0)] * 4)
+        got = self.run_(split.Split(100, self.q(2)), *[(9, 0)] * 4)
         self.assertEqual(got[-1], ([1.0, 0.0], [1.0, share.FLOOR]))
         self.assertGreater(got[0][1][0], 0.8)                           # и уже через секунду — почти весь
 
     def test_the_second_one_gets_its_half(self):
-        s = split.Split(10, self.q(2))
+        s = split.Split(100, self.q(2))
         self.run_(s, *[(9, 0)] * 4)
         got = self.run_(s, *[(9, 9)] * 3)
         self.assertEqual([round(x, 2) for x in got[1][1]], [0.5, 0.5])      # половина — через две секунды
         self.assertEqual([round(x, 2) for x in self.run_(s, *[(9, 0)] * 4)[-1][1]], [1.0, 0.04])
 
     def test_a_little_is_enough_for_one(self):
-        got = self.run_(split.Split(10, self.q(2)), *[(9, 0.1)] * 8)
+        got = self.run_(split.Split(100, self.q(2)), *[(9, 0.1)] * 8)
         self.assertEqual([round(x, 2) for x in got[-1][1]], [0.85, 0.15])
         self.assertEqual(got[-1], got[-2])                              # и доля не дёргается
 
     def test_three(self):
-        got = self.run_(split.Split(10, self.q(3)), *[(9, 9, 9)] * 3, *[(9, 9, 0)] * 5)
+        got = self.run_(split.Split(100, self.q(3)), *[(9, 9, 9)] * 3, *[(9, 9, 0)] * 5)
         self.assertEqual([round(x, 2) for x in got[2][1]], [0.33] * 3)
         self.assertEqual([round(x, 2) for x in got[-1][1]], [0.5, 0.5, 0.04])
 
     def test_no_more_than_its_protocol_gives(self):
-        """Общий предел WireGuard — 2 Мбит/с из десяти: остальное — телефону, а не в запас."""
-        got = self.run_(split.Split(10, self.q(2, 10.0, 2.0)), *[(9, 9)] * 5)
+        """Общий предел WireGuard — 20 Мбит/с из ста: остальное — телефону, а не в запас."""
+        got = self.run_(split.Split(100, self.q(2, 100.0, 20.0)), *[(9, 9)] * 5)
         self.assertEqual([round(x, 2) for x in got[-1][1]], [0.8, 0.2])
+        s = split.Split(5, [q._replace(ceil=c) for q, c in zip(self.q(2), (5.0, 1.0))])       # и когда это меньше, чем оставляют молчащей
+        self.assertEqual([round(x, 2) for x in self.run_(s, *[(9, 9)] * 5)[-1][1]], [0.8, 0.2])
 
     def test_never_over_the_limit(self):
         r = random.Random(7)
         for n in (2, 3):
-            s, top = split.Split(10, self.q(n)), 1 + (n - 1) * share.FLOOR
+            s, top = split.Split(100, self.q(n)), 1 + (n - 1) * share.FLOOR
             ask = [0] * n
             for i in range(4000):
                 if i % 7 == 0:
@@ -835,18 +889,56 @@ class ShareTest(unittest.TestCase):
 
     def test_a_pause_of_a_second(self):
         """Загрузка споткнулась на секунду — не начинать с крошек."""
-        s = split.Split(10, self.q(2))
+        s = split.Split(100, self.q(2))
         self.run_(s, *[(9, 9)] * 3)
         self.assertGreater(self.run_(s, (9, 0))[-1][1][1], 0.1)
         self.assertEqual([round(x, 2) for x in self.run_(s, (9, 9))[-1][1]], [0.5, 0.5])
 
     def test_a_drop_is_not_a_queue(self):
         """В миг взгляда в очереди пакет, а через неё почти не идёт: держит не предел."""
-        s = split.Split(10, self.q(2))
+        s = split.Split(100, self.q(2))
         self.assertEqual(s.step([0.5, 0.01], [True, True], [1, 1])[1], 0.125)
 
+    def test_grows_step_by_step(self):
+        """Начавший отбирает у качающего не половину сразу: вчетверо больше, чем было, — может, столько ему и хватит."""
+        s = split.Split(100, self.q(2))
+        s.part = [1.0, share.FLOOR]
+        self.assertEqual([round(x, 2) for x in s.step([1.0, share.FLOOR], [True, True], [1, 1])], [0.84, 0.16])
+
+    def test_a_small_limit(self):
+        """Предел невелик: молчащей остаётся не крошка (LOW) — начавшее загрузку устройство ядро держало бы секундами за каждый склеенный
+        пакет. То, что через неё идёт, вычитается у качающего: вместе — не больше предела."""
+        for rate, low in ((1000, share.FLOOR), (20, 0.1), (5, 0.4), (1, 0.5)):
+            s = split.Split(rate, [q._replace(ceil=float(rate)) for q in self.q(2)])
+            self.assertEqual([round(x, 9) for x in self.run_(s, *[(9, 0)] * 6)[-1][1]], [1.0, low], rate)
+            use, part = self.run_(s, *[(9, 0.09)] * 6)[-1]
+            self.assertLessEqual(sum(use), 1.0 + 1e-9, rate)
+            self.assertGreaterEqual(part[1], low, rate)
+            self.assertEqual([round(x, 2) for x in self.run_(s, *[(9, 9)] * 2)[-1][1]], [0.5, 0.5], rate)
+        self.assertEqual(split.Split(1, self.q(3)).low, 1 / 3)
+
+    def test_what_nobody_takes(self):
+        """Первый стих, второй начал: свободное — ему сразу; у кого общий предел протокола меньше — остаток другому."""
+        s = split.Split(100, self.q(2))
+        s.part = [1.0, share.FLOOR]
+        self.assertEqual([round(x, 2) for x in s.step([0, share.FLOOR], [False, True], [1, 1])], [0.25, 0.75])
+        s = split.Split(100, self.q(3))
+        s.part = [share.FLOOR, share.FLOOR, 1.0]
+        self.assertEqual([round(x, 2) for x in s.step([share.FLOOR] * 2 + [0], [True, True, False], [1, 0.2, 1])], [0.55, 0.2, 0.25])
+
+    def test_a_trifle_is_not_a_change(self):
+        s = split.Split(100, self.q(2))
+        s.part = [0.86, 0.14]
+        self.assertIs(s.step([0.86, 0.1], [True, False], [1, 1]), s.part)
+
+    def test_silence_is_in_a_row(self):
+        """Молчание считается подряд: после него первый же, кто качает, получает своё."""
+        s = split.Split(100, self.q(2))
+        self.run_(s, *[(0, 0)] * 3)
+        self.assertGreater(self.run_(s, (9, 0))[-1][1][0], 0.8)
+
     def test_silence(self):
-        s = split.Split(10, self.q(2))
+        s = split.Split(100, self.q(2))
         self.run_(s, *[(9, 0)] * 4)
         self.run_(s, *[(0, 0)] * (share.REST - 1))
         self.assertEqual(s.part, [1.0, share.FLOOR])
@@ -854,19 +946,37 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(s.part, [0.5, 0.5])
 
     def test_look(self):
-        s = split.Split(8, self.q(2))                                   # 8 Мбит/с — миллион байт в секунду
+        s = split.Split(80, self.q(2))                                   # 80 Мбит/с — десять миллионов байт в секунду
         s.look(100.0, [(5, 0, 0), (7, 0, 0)])
         self.assertEqual(s.part, [0.5, 0.5])                            # сравнивать ещё не с чем
-        s.look(101.0, [(500_005, 0, 1), (7, 0, 0)])                     # выбросили пакет — тоже «мало»
+        s.look(101.0, [(5_000_005, 0, 1), (7, 0, 0)])                     # выбросили пакет — тоже «мало»
         self.assertEqual(s.part, [0.875, 0.125])
         s.look(102.0, [(10, 9, 9), (0, 9, 9)])                          # очередь сделана заново: счёт с нуля
         self.assertEqual(s.part, [0.875, 0.125])
-        s.look(102.1, [(900_000, 9, 9), (0, 9, 9)])                     # два взгляда подряд
+        s.look(102.1, [(9_000_000, 9, 9), (0, 9, 9)])                     # два взгляда подряд
         self.assertEqual(s.part, [0.875, 0.125])
+
+    def test_what_little_means(self):
+        """Доли мало: занята вся — или пакеты ждут, или их выбросили. Нет ничего из этого — достаточно."""
+        for a, b, grows in (((0, 0, 0), (3_000_000, 1, 0), True), ((0, 0, 0), (3_000_000, 0, 1), True), ((0, 0, 5), (4_900_000, 0, 5), True),
+                            ((0, 0, 5), (3_000_000, 0, 5), False)):
+            s = split.Split(80, self.q(2))
+            s.look(100.0, [a, (0, 0, 0)])
+            s.look(101.0, [b, (0, 0, 0)])
+            self.assertEqual(s.part[0] > 0.5, grows, b)
+
+    def test_one_queue_is_new(self):
+        """Дерево одного протокола поставлено заново — счёт там с нуля: этот взгляд не сравнивать, а не «через первую не идёт»."""
+        s = split.Split(80, self.q(2))
+        s.look(100.0, [(9_000_000, 0, 0), (0, 0, 0)])
+        s.look(101.0, [(4_000_000, 9, 0), (4_900_000, 9, 0)])
+        self.assertEqual(s.part, [0.5, 0.5])
+        s.look(102.0, [(4_000_000, 0, 0), (9_900_000, 9, 0)])
+        self.assertEqual(s.part, [0.125, 0.875])
 
     def test_blind(self):
         """Ядро не отвечает: пополам — предел держится и так."""
-        s = split.Split(10, self.q(2))
+        s = split.Split(100, self.q(2))
         self.run_(s, *[(9, 0)] * 4)
         for i in range(share.MISSES):
             self.assertEqual(s.part, [1.0, share.FLOOR])
@@ -874,18 +984,18 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(s.part, [0.5, 0.5])
 
     def test_the_same_queues_keep_their_shares(self):
-        s = split.Split(10, self.q(2))
+        s = split.Split(100, self.q(2))
         self.run_(s, *[(9, 0)] * 4)
-        s.last = (1.0, [(1, 0, 0), (1, 0, 0)])
-        n = split.Split(20, self.q(2), s)                               # предел сменили, очереди те же
-        self.assertEqual((n.part, n.last), ([1.0, share.FLOOR], s.last))
-        n = split.Split(10, self.q(3), s)                               # появился третий протокол: качающему половину не резать
-        self.assertEqual((n.part, n.last), ([1.0, share.FLOOR, share.FLOOR], None))
-        self.assertEqual(split.Split(10, [shaping.Queue("x", "y", 1, 1, 1)] * 2, s).part, [0.5, 0.5])
+        s.seen = (1.0, [(1, 0, 0), (1, 0, 0)])
+        n = split.Split(200, self.q(2), s)                               # предел сменили, очереди те же
+        self.assertEqual((n.part, n.seen), ([1.0, share.FLOOR], s.seen))
+        n = split.Split(100, self.q(3), s)                               # появился третий протокол: качающему половину не резать
+        self.assertEqual((n.part, n.seen), ([1.0, share.FLOOR, share.FLOOR], None))
+        self.assertEqual(split.Split(100, [shaping.Queue("x", "y", 1, 1, 1)] * 2, s).part, [0.5, 0.5])
 
     def test_ceil(self):
-        s = split.Split(10, self.q(2, 10.0, 2.0))
-        self.assertEqual([s.ceil(0), s.ceil(1)], [5.0, 2.0])
+        s = split.Split(100, self.q(2, 100.0, 20.0))
+        self.assertEqual([s.ceil(0), s.ceil(1)], [50.0, 20.0])
 
 
 class RouterTc(p3.FakeHost):
@@ -914,7 +1024,7 @@ class SpeedEngineTest(unittest.TestCase):
         self.e._split_reader = lambda t: mock.Mock(stat=lambda dev, cid: self.rows.get((dev, cid)))
 
     def st(self, devs=("A1", "W1"), **L):
-        st = p3.st(None, None, {CID if devs else "A1": {"rate_down": 10, **L}})
+        st = p3.st(None, None, {CID if devs else "A1": {"rate_down": 100, **L}})
         if devs:
             st.update(groups={CID: {"name": "Иван"}}, devices={k: {"of": CID} for k in devs})
         return st
@@ -932,28 +1042,50 @@ class SpeedEngineTest(unittest.TestCase):
         e = self.e
         e._sync_shaping(self.t, self.st())
         self.assertEqual(e.shape_state, {"state": "on"})
-        self.assertEqual(self.shares(), [("100", "5000"), ("101", "5000")])     # ни мига с двумя полными пределами после прохода
+        self.assertEqual(self.shares(), [("100", "50000"), ("101", "50000")])     # ни мига с двумя полными пределами после прохода
         self.batches.clear()
         self.look(100, 0, 0)
-        self.look(101, 5 * MB, 0)
-        self.assertEqual(self.shares(), [("101", "1250"), ("100", "8750")])     # сперва убавить, потом прибавить
+        self.look(101, 50 * MB, 0)
+        self.assertEqual(self.shares(), [("101", "12500"), ("100", "87500")])     # сперва убавить, потом прибавить
         self.batches.clear()
         e._sync_shaping(self.t, self.st())                              # тот же проход снова: ни деревьев, ни долей
         self.assertEqual(self.batches, [])
-        self.look(102, 14 * MB, 0)
-        self.assertEqual(self.shares(), [("101", "400"), ("100", "10000")])     # взгляд прошлой секунды проход не стёр
+        self.look(102, 140 * MB, 0)
+        self.assertEqual(self.shares(), [("101", "4000"), ("100", "100000")])     # взгляд прошлой секунды проход не стёр
         self.batches.clear()
-        self.look(103, 24 * MB, 0)
+        self.look(103, 240 * MB, 0)
         self.assertEqual(self.batches, [])                              # менять нечего — программа не запускается
 
     def test_a_new_tree_starts_whole(self):
         e = self.e
         e._sync_shaping(self.t, self.st())
-        self.look(100, 0, 0), self.look(101, 5 * MB, 0)
+        self.look(100, 0, 0), self.look(101, 50 * MB, 0)
         self.batches.clear()
-        e._sync_shaping(self.t, self.st(rate_down=20))                  # предел сменили: дерево заново, доли прежние
+        e._sync_shaping(self.t, self.st(rate_down=200))                  # предел сменили: дерево заново, доли прежние
         self.assertEqual([n for n, _ in self.batches], [self.t.iface, "split"])
-        self.assertEqual(sorted(self.shares()), [("100", "17500"), ("101", "2500")])
+        self.assertEqual(sorted(self.shares()), [("100", "175000"), ("101", "25000")])
+
+    def test_a_neighbour_changed(self):
+        """Дерево заново из-за предела соседа: в новом дереве классы — с полным пределом, доли ставятся ещё раз, хоть они и те же."""
+        e, st = self.e, self.st()
+        e._sync_shaping(self.t, st)
+        self.batches.clear()
+        st["limits"]["A2"] = {"rate_down": 3}
+        self.assertIn("A2", [c["public_key"] for c in e.clients])
+        e._sync_shaping(self.t, st)
+        self.assertEqual([n for n, _ in self.batches], [self.t.iface, "split"])
+        self.assertEqual({c for _, c in self.shares()}, {"50000"})
+        self.assertEqual(len(self.shares()), 2)
+
+    def test_the_server_is_not_running(self):
+        e = self.e
+        e._sync_shaping(self.t, self.st())
+        self.batches.clear()
+        del e._split_reader
+        e._split_tick(None)
+        self.assertEqual(self.batches, [])
+        self.assertTrue(split.MU.acquire(blocking=False))
+        split.MU.release()
 
     def test_nobody_to_share_with(self):
         """Устройство отключили — предел оставшегося снова целиком; клиент один — делить нечего."""
@@ -962,7 +1094,7 @@ class SpeedEngineTest(unittest.TestCase):
         self.batches.clear()
         next(c for c in e.clients if c["public_key"] == "W1")["enabled"] = False
         e._sync_shaping(self.t, self.st())
-        self.assertEqual(self.shares(), [("100", "10000"), ("101", "10000")])
+        self.assertEqual(self.shares(), [("100", "100000"), ("101", "100000")])
         self.assertEqual((e._splits, e._split_now), ({}, {}))
         self.batches.clear()
         self.look(100, 0, 0)
@@ -987,7 +1119,7 @@ class SpeedEngineTest(unittest.TestCase):
         now = dict(e._split_now)
         e._tc_batch = mock.Mock(return_value="no such class")
         with self.assertLogs("awgr.engine", "WARNING") as log:
-            self.look(100, 0, 0), self.look(101, 5 * MB, 0), self.look(102, 5 * MB, 0)
+            self.look(100, 0, 0), self.look(101, 50 * MB, 0), self.look(102, 50 * MB, 0)
         self.assertEqual((len(log.output), e._split_now, e._tc_batch.call_count), (1, now, 2))
 
     def test_cleared(self):
@@ -1028,6 +1160,10 @@ class SpeedEngineTest(unittest.TestCase):
             e._watch_share()
         self.assertEqual(tick.call_count, 2)
         e.stop_ev.wait.side_effect, e._splits = [False, True], {}
+        with mock.patch.object(e, "_split_tick") as tick:
+            e._watch_share()
+        tick.assert_not_called()
+        e.stop_ev.wait.side_effect, e._splits, config.DRY_RUN = [False, True], {1: 1}, True     # демо: tc не запускать
         with mock.patch.object(e, "_split_tick") as tick:
             e._watch_share()
         tick.assert_not_called()
@@ -1115,6 +1251,15 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(rd._ask(18, 0, b""), b"\2" * 16)
         sk.recv.side_effect = TimeoutError
         self.assertIsNone(rd.stat("d0", 1))
+        sk.recv.side_effect = [bytes(16)]                               # не разобрать — не читать его без конца
+        with self.assertRaises(OSError):
+            rd._ask(18, 0, b"")
+
+    def test_a_socket_in_the_network_of_the_server(self):
+        with mock.patch.object(spare.os, "setns", create=True) as ns:
+            sk = spare.sock_in(os.getpid(), split.socket.SOCK_RAW, tcread.NETLINK_ROUTE, 0, split.socket.AF_NETLINK)
+        self.addCleanup(sk.close)
+        self.assertEqual((sk.family, ns.call_count), (split.socket.AF_NETLINK, 1))
 
 
 if __name__ == "__main__":

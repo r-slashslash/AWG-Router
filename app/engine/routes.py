@@ -286,7 +286,7 @@ class RoutesMixin:
             at = lambda pk, r=r, mine=mine: f"{pk}|{r['id']}" if mine else r["id"]  # noqa: E731
             self._bal_seed(b, who, lambda pk, at=at: (saved.get(at(pk)) or {}).get(pk))
             b.exits = self.balancer.exits                   # выходы у всех балансировок общие: видят решения друг друга
-            b.feed_clients({(b.assign.get(k), k): d for (rid, k), d in recent.items() if rid == r["id"] and k in who}, now)
+            b.feed_clients({(b.assign.get(k), k): d for (rid, k), d in recent.items() if rid == r["id"]}, now)
             members = self.rule_members(st, r)
             plans[g] = self._spread(b.plan(members, list(who), now, self.pending_exits(st, r["balance"])), who)
             news[g] = b.pick(members)
@@ -409,7 +409,6 @@ class RoutesMixin:
         for k, devs in sorted(self._people(st, mine).items()):
             ids, b = clbal.ids(groups.rec(st, k)), was_own.get(k) or balance.Balancer()
             b.exits, b.client_avg = self.balancer.exits, self.balancer.client_avg
-            b.rename(names)
             self._own_bals[k] = b
             self._bal_seed(b, {k: devs}, saved["own"].get)
             members = self.members_of(st, ids)
@@ -587,8 +586,8 @@ class RoutesMixin:
             if dom and not keep and not held and all(self.resolve(o, st) == plain for _, o in dom) and \
                     all((int(o) if isinstance(o, int) else o) == plain for _, o in ip_rules):
                 dom, dslots, dlims = [], [], []
-            nums = getattr(self, "own_nums", None) or () if pol.get("bal") else self.bal_of(st, proto)["nums"]
-            if pol.get("balanced") and isinstance(default, int) and default in nums:
+            if pol.get("balanced") and isinstance(default, int) and default in (
+                    self.own_nums if pol.get("bal") else self.bal_of(st, proto)["nums"]):
                 default = nftgen.Sticky(default)     # открытые соединения не переезжают
             # «dns» — все правила по сайтам по порядку со своим DNS (engine/dns.py), только если он у кого-то
             # задан; не выбрасываются вместе с dom выше: правило, ведущее туда же, нужно ради своего DNS
